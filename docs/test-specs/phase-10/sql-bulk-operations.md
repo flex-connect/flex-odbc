@@ -28,12 +28,15 @@ T-SQL; the mock's modeled ANSI queries are the fixtures.
 - https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/updating-data-with-sqlbulkoperations?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/updating-rows-in-the-rowset-with-sqlsetpos?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/deleting-rows-in-the-rowset-with-sqlsetpos?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlparamdata-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlputdata-function?view=sql-server-ver17
 
 ## Reference digest
 
-Verbatim from the pages above (fetched 2026-12-22). Where a page is silent or
-explicitly driver-defined, ADR 0040 fixes the choice; the design-in-force
-section below names which sentences are driver-defined choices.
+Verbatim from the pages above (fetched 2026-12-22; the column data-at-execution
+text from the SQLParamData and SQLPutData pages was fetched 2026-12-24). Where
+a page is silent or explicitly driver-defined, ADR 0040 fixes the choice; the
+design-in-force section below names which sentences are driver-defined choices.
 
 ### `SQLBulkOperations`
 
@@ -114,10 +117,12 @@ Argument and comment rules (reference):
   before it calls SQLBulkOperations (except when going against an ODBC 2.x
   driver, in which case SQLFetch or SQLFetchScroll must be called before
   SQLBulkOperations ...)."
-- Long data: `SQLBulkOperations` can return `SQL_NEED_DATA` when a bound long
-  column (or data-at-execution parameter) is sent with `SQLParamData`/
-  `SQLPutData`; the reference's rows 22001/HY011/HY090 and the data-at-execution
-  paragraphs apply.
+- Long data: `SQLBulkOperations` can return `SQL_NEED_DATA` when a bound column
+  is sent with `SQLParamData`/`SQLPutData`; the reference's rows
+  22001/HY011/HY090 and the column data-at-execution paragraphs (below) apply.
+  `SQL_NEED_LONG_DATA_LEN` is the reference default `"N"`, so the length in
+  `SQL_LEN_DATA_AT_EXEC(length)` is ignored and no 22001/22026 length-mismatch
+  checks apply.
 - Row status array (summary): after `SQLBulkOperations`, the driver sets the
   row status array for every row in the rowset: `SQL_ROW_ADDED` for inserted
   rows, `SQL_ROW_UPDATED` for updated rows, `SQL_ROW_DELETED` for deleted rows,
@@ -465,6 +470,141 @@ Verbatim points:
   should not be targets; a per-row failure sets `SQL_ROW_ERROR` and
   `SQL_DIAG_ROW_NUMBER`.
 
+### Column data-at-execution (`SQLBulkOperations`, `SQLSetPos`, `SQLParamData`, `SQLPutData`)
+
+Verbatim from the `SQLBulkOperations` page ("Providing Long Data for Bulk
+Inserts and Updates"):
+
+1. "When it binds the data by using SQLBindCol, the application places an
+   application-defined value, such as the column number, in the
+   \**TargetValuePtr* buffer for data-at-execution columns. ... places the
+   result of the SQL_LEN_DATA_AT_EXEC(*length*) macro in the
+   \**StrLen_or_IndPtr* buffer ..."
+2. "When SQLBulkOperations is called, if there are data-at-execution columns,
+   the function returns SQL_NEED_DATA and proceeds to step 3."
+3. "The application calls SQLParamData to retrieve the address of the
+   \**TargetValuePtr* buffer for the first data-at-execution column to be
+   processed. SQLParamData returns SQL_NEED_DATA. The application retrieves the
+   application-defined value from the \**TargetValuePtr* buffer."
+   Note: "Data-at-execution columns are columns in a rowset for which data will
+   be sent with SQLPutData when a row is updated or inserted with
+   SQLBulkOperations. They are bound with SQLBindCol. The value returned by
+   SQLParamData is the address of the row in the \**TargetValuePtr* buffer that
+   is being processed."
+4. "The application calls SQLPutData one or more times to send data for the
+   column. More than one call is needed if all the data value cannot be
+   returned in the \**TargetValuePtr* buffer specified in SQLPutData; multiple
+   calls to SQLPutData for the same column are allowed only when sending
+   character C data to a column with a character, binary, or data
+   source-specific data type or when sending binary C data to a column with a
+   character, binary, or data source-specific data type."
+5. "The application calls SQLParamData again to signal that all data has been
+   sent for the column. - If there are more data-at-execution columns,
+   SQLParamData returns SQL_NEED_DATA and the address of the TargetValuePtr
+   buffer for the next data-at-execution column to be processed. The
+   application repeats steps 4 and 5. - If there are no more data-at-execution
+   columns, the process is complete. If the statement was executed
+   successfully, SQLParamData returns SQL_SUCCESS or SQL_SUCCESS_WITH_INFO; if
+   the execution failed, it returns SQL_ERROR. At this point, SQLParamData can
+   return any SQLSTATE that can be returned by SQLBulkOperations."
+
+Cancel/error rule: "If the operation is canceled or an error occurs in
+SQLParamData or SQLPutData after SQLBulkOperations returns SQL_NEED_DATA and
+before data is sent for all data-at-execution columns, the application can call
+only SQLCancel, SQLGetDiagField, SQLGetDiagRec, SQLGetFunctions, SQLParamData,
+or SQLPutData for the statement or the connection associated with the
+statement. If it calls any other function for the statement or the connection
+associated with the statement, the function returns SQL_ERROR and SQLSTATE
+HY010 (Function sequence error)." "If the application calls SQLCancel while the
+driver still needs data for data-at-execution columns, the driver cancels the
+operation. The application can then call SQLBulkOperations again; canceling
+does not affect the cursor state or the current cursor position."
+
+Verbatim from the `SQLSetPos` page ("Updating Data Using SQLSetPos"):
+
+- "An application can pass the value for a column either in the bound data
+  buffer or with one or more calls to SQLPutData. Columns whose data is passed
+  with SQLPutData are known as data-at-execution columns. These are commonly
+  used to send data for SQL_LONGVARBINARY and SQL_LONGVARCHAR columns and can
+  be mixed with other columns."
+- Step 1: "For data-at-execution columns, the application places an
+  application-defined value, such as the column number, in the
+  \**TargetValuePtr* buffer. The value can be used later to identify the
+  column. The application places the result of the SQL_LEN_DATA_AT_EXEC(*length*)
+  macro in the \**StrLen_or_IndPtr* buffer ..."
+- Step 2: "Calls SQLSetPos with the Operation argument set to SQL_UPDATE to
+  update the row of data. - If there are no data-at-execution columns, the
+  process is complete. - If there are any data-at-execution columns, the
+  function returns SQL_NEED_DATA and proceeds to step 3."
+- Step 3: "Calls SQLParamData to retrieve the address of the \**TargetValuePtr*
+  buffer for the first data-at-execution column to be processed. SQLParamData
+  returns SQL_NEED_DATA. The application retrieves the application-defined
+  value from the \**TargetValuePtr* buffer." Note: "Data-at-execution columns
+  are columns in a rowset for which data will be sent with SQLPutData when a
+  row is updated with SQLSetPos. They are bound with SQLBindCol. The value
+  returned by SQLParamData is the address of the row in the \**TargetValuePtr*
+  buffer that is being processed."
+- Step 4: the same multiple-`SQLPutData` chunking sentence as `SQLBulkOperations`
+  step 4.
+- Step 5: the same next-column/final sentence as `SQLBulkOperations` step 5,
+  ending "At this point, SQLParamData can return any SQLSTATE that can be
+  returned by SQLSetPos."
+- Cancel/error rule and cancel sentence: same as `SQLBulkOperations` above, with
+  `SQLSetPos` in place of `SQLBulkOperations`.
+
+Verbatim from the `SQLParamData` page:
+
+- "If the driver requires column data, the driver returns in the *ValuePtrPtr
+  buffer the address that the column was originally bound to, as follows:
+  Bound Address + Binding Offset + ((Row Number - 1) x Element Size) where
+  Bound Address = address specified with TargetValuePtr in SQLBindCol; Binding
+  Offset = value stored at address specified with SQL_ATTR_ROW_BIND_OFFSET_PTR;
+  Row Number = the 1-based number of the row in the rowset. For single-row
+  fetches, which are the default, this is 1; Element Size = the value of the
+  SQL_ATTR_ROW_BIND_TYPE statement attribute for both data and length/indicator
+  buffers."
+- "It also returns SQL_NEED_DATA, which is an indicator to the application
+  that it should call SQLPutData to send the data."
+- "After all the data has been sent for the column or parameter, the
+  application calls SQLParamData again. If SQLParamData again returns
+  SQL_NEED_DATA, data must be sent for another parameter or column. ... If all
+  data-at-execution data has been sent for all parameters or columns, then
+  SQLParamData returns SQL_SUCCESS or SQL_SUCCESS_WITH_INFO, the value in
+  *ValuePtrPtr is undefined, and the SQL statement can be executed or the
+  SQLBulkOperations or SQLSetPos call can be processed."
+- "If SQLParamData is called while sending data for a column being updated or
+  added with SQLBulkOperations or being updated with SQLSetPos, it can return
+  any SQLSTATE that can be returned by SQLBulkOperations or SQLSetPos."
+
+Verbatim from the `SQLPutData` page:
+
+- "SQLPutData can be called to supply data-at-execution data for two uses:
+  parameter data to be used in a call to SQLExecute or SQLExecDirect, or column
+  data to be used when a row is updated or added with SQLBulkOperations or is
+  updated by a call to SQLSetPos."
+- "If SQLPutData is called while sending data for a column being updated or
+  added with SQLBulkOperations or being updated with SQLSetPos, it can return
+  any SQLSTATE that can be returned by SQLBulkOperations or SQLSetPos."
+- Chunking: "An application can use SQLPutData to send data in parts only when
+  sending character C data to a column with a character, binary, or data
+  source-specific data type or when sending binary C data to a column with a
+  character, binary, or data source-specific data type. If SQLPutData is called
+  more than once under any other conditions, it returns SQL_ERROR and SQLSTATE
+  HY019 (Non-character and non-binary data sent in pieces)."
+- SQLSTATE rows relied on (verbatim): `07S01` "A parameter value, set with
+  SQLBindParameter, was SQL_DEFAULT_PARAM, and the corresponding parameter did
+  not have a default value."; `HY009` "The argument DataPtr was a null pointer,
+  and the argument StrLen_or_Ind was not 0, SQL_DEFAULT_PARAM, or
+  SQL_NULL_DATA."; `HY019` as quoted above; `HY020` "SQLPutData was called more
+  than once since the call that returned SQL_NEED_DATA, and in one of those
+  calls, the StrLen_or_Ind argument contained SQL_NULL_DATA or
+  SQL_DEFAULT_PARAM."; `HY090` "The argument DataPtr was not a null pointer, and
+  the argument StrLen_or_Ind was less than 0 but not equal to SQL_NTS or
+  SQL_NULL_DATA." The `SQLParamData` page's `HY010` row includes "SQLExecute,
+  SQLExecDirect, SQLBulkOperations, or SQLSetPos was called for the
+  StatementHandle and returned SQL_NEED_DATA. SQLCancel was called before data
+  was sent for all data-at-execution parameters or columns."
+
 ## Design in force (ADR 0040)
 
 The reference fixes the SQLSTATEs above and leaves precedence, bookmark
@@ -599,16 +739,91 @@ The operation applies to all `N = SQL_ATTR_ROW_ARRAY_SIZE` elements
 Bulk value collector (distinct from single-row `collect_update_values`, which
 rejects column 0 with `07009` and returns `21S02` on empty values): skip column
 0; reject bound column > result columns with `07009`; `SQL_COLUMN_IGNORE`
-omits; `SQL_NULL_DATA` is a null cell; data-at-execution length is `HYC00`
-(documented deviation); with a non-null data pointer, `SQL_NTS` on
-`SQL_C_CHAR`/`SQL_C_WCHAR`/`SQL_C_BINARY` reads NUL-terminated data and is not
-an error, and any other negative length is `HY090` (the reference names
-`SQL_C_CHAR`/`SQL_C_BINARY`; `SQL_C_WCHAR` is its Unicode twin); a null data
-pointer on a non-NULL, non-ignore column is `HY009` (host-defined: the
-reference is silent for `SQLBulkOperations` and its HY090 negative-length
-clause applies only when the data value is not a null pointer). Per-row value
-errors are row errors; a read-only column with a non-ignore indicator is sent
-and rejected per-row by the sidecar.
+omits; `SQL_NULL_DATA` is a null cell; a data-at-execution indicator
+(`SQL_DATA_AT_EXEC` or `SQL_LEN_DATA_AT_EXEC(length)` <=
+`SQL_LEN_DATA_AT_EXEC_OFFSET`) enters the column data-at-execution flow below
+instead of collecting a value at call time; with a non-null data pointer,
+`SQL_NTS` on `SQL_C_CHAR`/`SQL_C_WCHAR`/`SQL_C_BINARY` reads NUL-terminated
+data and is not an error, and any other negative length is `HY090` (the
+reference names `SQL_C_CHAR`/`SQL_C_BINARY`; `SQL_C_WCHAR` is its Unicode
+twin); a null data pointer on a non-NULL, non-ignore column is `HY009`
+(host-defined: the reference is silent for `SQLBulkOperations` and its HY090
+negative-length clause applies only when the data value is not a null pointer).
+Per-row value errors are row errors; a read-only column with a non-ignore
+indicator is sent and rejected per-row by the sidecar.
+
+#### Column data-at-execution flow (`SQL_ADD`, `SQL_UPDATE_BY_BOOKMARK`, multirow `SQL_UPDATE`, `SQLSetPos(SQL_ADD)`)
+
+Reference steps (digest above) with the driver-defined choices pinned here:
+
+- **Operations.** Only value-carrying operations inspect bound column
+  indicators for data-at-execution: `SQLBulkOperations(SQL_ADD)`,
+  `SQLBulkOperations(SQL_UPDATE_BY_BOOKMARK)`, multirow
+  `SQLSetPos(SQL_UPDATE, RowNumber = 0)`, and the `SQLSetPos(SQL_ADD)` alias
+  (which follows `SQL_ADD`). `SQL_DELETE_BY_BOOKMARK`,
+  `SQL_FETCH_BY_BOOKMARK`, `SQL_REFRESH`, and `SQL_DELETE` never read bound
+  values and never enter `SQL_NEED_DATA`.
+- **Trigger and order of validation.** All whole-call validation above
+  (steps 1–10, including `07009` and `21S02`) runs first. Then, if any
+  *targeted* cell has a length/indicator of `SQL_DATA_AT_EXEC` or
+  `SQL_LEN_DATA_AT_EXEC(length)` (`<= SQL_LEN_DATA_AT_EXEC_OFFSET`), the call
+  returns `SQL_NEED_DATA` (99) without sending a `bulk` request and without
+  writing row statuses, rows-fetched, bound buffers, or
+  `bulk_position_undefined`; cursor position is unchanged. A cell whose
+  indicator is `SQL_COLUMN_IGNORE` or `SQL_NULL_DATA` is not a data-at-execution
+  cell. Column 0 (the bookmark) is never a data-at-execution column (driver-
+  defined; the bookmark is read directly from the bound column-0 buffer). For
+  `SQL_ADD` and `SQL_UPDATE_BY_BOOKMARK` every rowset element `1..N` is
+  targeted; for multirow `SQL_UPDATE` only rows whose row operation array
+  element is `SQL_ROW_PROCEED` and whose status is not
+  `SQL_ROW_NOROW`/`SQL_ROW_DELETED`/`SQL_ROW_ERROR` are targeted. Per-row
+  errors on other cells (bookmarks, non-DAE values) are deferred to the final
+  operation result rather than suppressing `SQL_NEED_DATA`.
+- **Token order (driver-defined; the reference says "first"/"next"
+  column).** Row-major: targeted rowset elements in ascending 1-based order,
+  and within a row bound columns in ascending column number. Each
+  `SQLParamData` while cells remain returns `SQL_NEED_DATA` and writes the
+  cell's bound address to `*ValuePtrPtr`: `Bound Address + Binding Offset +
+  ((Row Number - 1) x Element Size)` using the existing host `bound_address` /
+  `binding_element_size` rule (row-wise binding uses `SQL_ATTR_ROW_BIND_TYPE`
+  as the stride for both data and indicator buffers and applies the binding
+  offset; column-wise binding uses `BufferLength` as the element size for
+  `SQL_C_CHAR`/`SQL_C_WCHAR`/`SQL_C_BINARY` and the C type's size otherwise).
+  The application's application-defined value stays in the
+  `TargetValuePtr` buffer at that address, so the returned pointer addresses
+  the token the application stored.
+- **Chunks.** `SQLPutData` supplies data for the current cell under the
+  existing parameter rules: character C data to a character/binary SQL target
+  may be sent in several calls; any other second call is `HY019`;
+  `SQL_NULL_DATA` supplies a NULL cell (`HY020` for data after NULL or NULL
+  after data); `SQL_DEFAULT_PARAM` is `07S01` (a column has no default value);
+  a null `DataPtr` with non-zero length is `HY009`; any negative length other
+  than `SQL_NTS`/`SQL_NULL_DATA` is `HY090`; `SQLPutData` before the cell's
+  token is reported or outside a sequence is `HY010`. A second `SQLParamData`
+  without an intervening `SQLPutData` is `HY010`; a null `ValuePtrPtr` while a
+  sequence is active is `HY009`; `SQLParamData` with no active sequence is
+  `HY010`. The host advertises `SQL_NEED_LONG_DATA_LEN = "N"`, so the length in
+  `SQL_LEN_DATA_AT_EXEC(length)` is ignored and the `22001`/`22026` length-
+  mismatch rules do not apply.
+- **Completion.** The `SQLParamData` after the last cell's data assembles all
+  collected cells with the existing per-row value rules and performs the
+  operation exactly as a direct call: it builds the same `BulkRequest`, sends
+  it, maps per-row and whole outcomes, writes statuses/rows-fetched/bookmarks,
+  sets `bulk_position_undefined` for a wire-reaching call, and returns the
+  operation's return code (the multirow return-code rule). Per-row errors
+  deferred from validation, assembled-value conversion errors, and sidecar
+  per-row/whole failures appear in that final result. The sequence is cleared
+  whether the final operation succeeds or fails.
+- **Cancel.** `SQLCancel`/`SQLCancelHandle` on the statement during the
+  sequence ends it and returns `SQL_SUCCESS` with no request, leaving cursor
+  state, current position, statuses, rows-fetched, bound buffers, and
+  `bulk_position_undefined` unchanged; the application can call
+  `SQLBulkOperations`/`SQLSetPos` again.
+- **Gates.** While the sequence is open the statement is in `SQL_NEED_DATA`,
+  so the call-lifetime gated entrypoints apply (statement entrypoints,
+  `SQLSetConnectAttr`/`SQLSetConnectAttrW`, and the environment-wide
+  `SQLSetEnvAttr` gate). `SQLParamData`, `SQLPutData`, and `SQLCancel` stay
+  available.
 
 Operations:
 
@@ -756,21 +971,24 @@ targeted rows is `SQL_SUCCESS` with rows-fetched 0.
 
 `SQL_UPDATE` value rules (single-row and multirow `UPDATE_ROWS`, matching the
 reference HY090 row): `SQL_NULL_DATA` sends null; `SQL_COLUMN_IGNORE` omits
-the column; a data-at-execution length is `HYC00` (documented deviation); a
-null data pointer with a length other than 0 (and not `SQL_NULL_DATA`,
-`SQL_COLUMN_IGNORE`, or data-at-execution) is `HY090`; a null data pointer
-with length 0 is `HY009` (host-defined: the reference is silent); with a
-non-null data pointer, `SQL_NTS` reads NUL-terminated data for
-`SQL_C_CHAR`/`SQL_C_WCHAR`/`SQL_C_BINARY` (the reference names
-`SQL_C_CHAR`/`SQL_C_BINARY`; `SQL_C_WCHAR` is its Unicode twin) and any other
-negative length is `HY090`; no updatable column is `21S02`.
+the column; a data-at-execution indicator enters the column
+data-at-execution flow above (multirow) or the single-row flow in
+`docs/test-specs/phase-9/sqlsetpos.md`; a null data pointer with a length
+other than 0 (and not `SQL_NULL_DATA`, `SQL_COLUMN_IGNORE`, or
+data-at-execution) is `HY090`; a null data pointer with length 0 is `HY009`
+(host-defined: the reference is silent); with a non-null data pointer,
+`SQL_NTS` reads NUL-terminated data for `SQL_C_CHAR`/`SQL_C_WCHAR`/
+`SQL_C_BINARY` (the reference names `SQL_C_CHAR`/`SQL_C_BINARY`; `SQL_C_WCHAR`
+is its Unicode twin) and any other negative length is `HY090`; no updatable
+column is `21S02`.
 
 Existing single-row `SQLSetPos` (`RowNumber != 0`, not `SQL_ADD`) is unchanged
 except `SQL_ADD` is the alias, `bulk_position_undefined` returns `HY109`, and
 the `SQL_UPDATE` value rules above (SQL_NTS accepted as NUL-terminated for
 `SQL_C_CHAR`/`SQL_C_WCHAR`/`SQL_C_BINARY`; a null data pointer with a non-zero,
 non-NULL, non-ignore, non-data-at-execution length is `HY090`, and with length
-0 is `HY009`).
+0 is `HY009`; a data-at-execution indicator follows the single-row column flow
+in `docs/test-specs/phase-9/sqlsetpos.md`).
 
 ### 5. `SQL_ATTR_ROW_OPERATION_PTR` ownership
 
@@ -840,10 +1058,13 @@ ignores; filtering happens before building `BulkRequest`.
   `docs/deferred/open.md` + archive (resolve
   `DEF-2026-12-12-bulk-operations-are-out-of-v1`; add
   `DEF-2026-12-22-sqlgetinfo-ca1-bit-values` and
-  `DEF-2026-12-22-bulk-data-at-execution-need-data`; both entries exist in
-  `docs/deferred/open.md` at capture time and stay open). Operator drafts under
-  `docs/agent-changes/` update `.claude/rules/wire-protocol.md` and
-  `.claude/rules/odbc-behavior.md`.
+  `DEF-2026-12-22-bulk-data-at-execution-need-data`; the follow-up task
+  `data-at-execution-phase-gaps` resolves
+  `DEF-2026-12-22-bulk-data-at-execution-need-data` with the column
+  data-at-execution flow and `DEF-2026-12-23-sqlsetenvattr-streamed-phase-gate`
+  with the environment phase gate, and amends ADR 0040 decision 8 and its grill
+  notes). Operator drafts under `docs/agent-changes/` update
+  `.claude/rules/wire-protocol.md` and `.claude/rules/odbc-behavior.md`.
 
 ### 7. Memory and bounds
 
@@ -862,9 +1083,10 @@ beyond the snapshot.
 
 ### 8. Deferred
 
-- Data-at-execution columns: `HYC00` at value collection, no `SQL_NEED_DATA`
-  (`DEF-2026-12-22-bulk-data-at-execution-need-data`), a documented deviation
-  from the reference.
+- Data-at-execution columns: implemented by the follow-up task
+  `data-at-execution-phase-gaps` (ADR 0040 decision 8 amended) with the
+  `SQL_NEED_DATA` flow above; `DEF-2026-12-22-bulk-data-at-execution-need-data`
+  is resolved and is no longer a deviation.
 - Optimistic concurrency (`SQL_CONCUR_VALUES`/`SQL_CONCUR_ROWVER`): existing
   substitution to `SQL_CONCUR_LOCK` with `01S02`; no version/value comparison.
 - `SQL_ATTR_ROW_OPERATION_PTR` ignored by `SQLBulkOperations`.
@@ -882,7 +1104,12 @@ beyond the snapshot.
 ## Required implementation (coder)
 
 No `tools/sqlserver-baseline` scenario and no baseline capture. The coder lands
-decisions 1–8 and these test surfaces:
+decisions 1–8 and these test surfaces. The follow-up task
+`data-at-execution-phase-gaps` amends decision 8 and its grill notes for the
+column data-at-execution flow: `bulk.rs`/`fetch.rs` value collection enters the
+`SQL_NEED_DATA` state instead of returning `HYC00`, `SQLParamData`/`SQLPutData`
+drive the column chunks, the final `SQLParamData` sends the `BulkRequest`, and
+the host tests replace the old `HYC00` assertions (no wire shape change).
 
 - **SDK host**: `sdk/src/odbc/functions.rs` (`SQL_API_SQLBULKOPERATIONS = 24`
   true, add to `SIDECAR_BACKED`), a `SQLBulkOperations` FFI export under
@@ -921,12 +1148,14 @@ decisions 1–8 and these test surfaces:
 ## Scenarios
 
 One line each; all are host-only, reference-derived tests. Test-file ownership:
-`statement_bulk_operations.rs` (new) for 1–32, 48–59, 62;
-`statement_set_pos.rs` for 33–47; `sdk/abi-tests/tests/connect.rs` for 52;
-`samples/rust-sample` tests for 57; guards in `test-harness/tests/` for 58–59.
-Tests needing the mock use the `bulk` mode; raw-gRPC tests use the
-`statement_parameter_arrays.rs` pattern (direct `SidecarClient`, `Pki`,
-`HelloRequest`).
+`statement_bulk_operations.rs` for the `bulk_operations_*` and
+`set_pos_multirow_*`/`set_pos_sql_add_alias_*` scenarios;
+`statement_set_pos.rs` for the single-row `set_pos_*` scenarios;
+`sdk/abi-tests/tests/connect.rs` for `get_functions_bulk_operations_supported`;
+`samples/rust-sample` tests for `bulk_operations_rust_sample_bulk_support`;
+guards in `test-harness/tests/` for the guard scenarios. Tests needing the mock
+use the `bulk` mode; raw-gRPC tests use the `statement_parameter_arrays.rs`
+pattern (direct `SidecarClient`, `Pki`, `HelloRequest`).
 
 - `bulk_operations_handle_and_connection_validation` — null, freed/stale, and disconnected-connection statement handles return `SQL_INVALID_HANDLE` with no request.
 - `bulk_operations_need_data_gate_is_hy010` — a statement inside an active `SQL_NEED_DATA` sequence returns `HY010` with no request.
@@ -940,7 +1169,7 @@ Tests needing the mock use the `bulk` mode; raw-gRPC tests use the
 - `bulk_operations_add_bound_column_past_result_is_07009` — `SQL_ADD` with a bound column greater than the result column count is whole-call `07009`, buffers and `bulk_position_undefined` unchanged.
 - `bulk_operations_update_no_updatable_bound_column_is_21s02` — `SQL_UPDATE_BY_BOOKMARK` with no bound updatable column (unbound, or only read-only per `ColumnDetail.updatable`) is whole-call `21S02`.
 - `bulk_operations_update_all_ignored_columns_is_per_row_21s02` — a row whose bound updatable columns are all `SQL_COLUMN_IGNORE` is per-row `21S02` (`SQL_ROW_ERROR` with row number), mixing with a successful row under the multirow return rule.
-- `bulk_operations_value_rules_are_per_row` — `SQL_NTS` on `SQL_C_CHAR` reads the NUL-terminated string and is accepted; any other negative length `HY090`, data-at-execution length `HYC00`, and null pointer with non-NULL/non-ignore `HY009` are row errors mixed with a good row; `SQL_NULL_DATA` sends null; `SQL_COLUMN_IGNORE` omits; `N = 1` failure is `SQL_ERROR`.
+- `bulk_operations_value_rules_are_per_row` — `SQL_NTS` on `SQL_C_CHAR` reads the NUL-terminated string and is accepted; any other negative length `HY090` and null pointer with non-NULL/non-ignore `HY009` are row errors mixed with a good row; a data-at-execution indicator is not a value error and enters the column data-at-execution flow below; `SQL_NULL_DATA` sends null; `SQL_COLUMN_IGNORE` omits; `N = 1` failure is `SQL_ERROR`.
 - `bulk_operations_add_inserts_rows_and_assigns_bookmarks` — rowset 2 `SQL_ADD` returns `SQL_SUCCESS`, statuses `[ADDED, ADDED]`, rows fetched 2; variable column-0 buffers receive `row_count+1`/`row_count+2` (8-byte LE); `SQL_FETCH_BY_BOOKMARK` reads them; `Page.row_count` and static fetch order unchanged.
 - `bulk_operations_add_before_fetch_succeeds` — `SQL_ADD` without a prior `SQLFetch`/`SQLFetchScroll` succeeds and inserts the rows.
 - `bulk_operations_add_fixed_bookmarks_no_write_back` — `SQL_UB_FIXED`/`SQL_UB_ON` with column 0 bound writes no bookmark back (driver-defined); variable mode keeps the bind-time `BufferLength` 8 `HY090` rule.
@@ -959,7 +1188,12 @@ Tests needing the mock use the `bulk` mode; raw-gRPC tests use the
 - `bulk_operations_after_extended_fetch_is_hy010` — `SQLExtendedFetch` then `SQLBulkOperations` on the same cursor is `HY010`.
 - `bulk_operations_add_does_not_join_buffered_page` — after `SQL_ADD` the buffered page rows/statuses are unchanged and the inserted rows are not in fetch order.
 - `bulk_operations_request_budget_and_reply_bounds` — host unit test of incremental budget stop (`HY000` before next row's values, transport usable after), final `encoded_len` check, rowset cap 65535, sidecar oversize reply whole-request `HY000` with empty `bulk_rows`, and `MAX_RECORDS` 16 diagnostic retention.
-- `bulk_operations_data_at_execution_is_hyc00` — a data-at-execution bound column for `SQL_ADD`/`SQL_UPDATE_BY_BOOKMARK` and multirow update returns `HYC00` at value collection, never `SQL_NEED_DATA` (`DEF-2026-12-22-bulk-data-at-execution-need-data`).
+- `bulk_operations_data_at_execution_need_data` — bulk mode, static cursor, rowset 1: a bound column whose indicator is `SQL_DATA_AT_EXEC` or `SQL_LEN_DATA_AT_EXEC(length)` makes `SQL_ADD` and `SQL_UPDATE_BY_BOOKMARK` return `SQL_NEED_DATA` (99) with no `bulk` request and no status/buffer/`bulk_position_undefined`/cursor change; `SQLParamData` writes the bound `TargetValuePtr` address as the token and returns `SQL_NEED_DATA`; `SQLPutData` supplies the value; the final `SQLParamData` sends one `bulk` request with the assembled value and returns the operation's code (`SQL_SUCCESS`, status `SQL_ROW_ADDED`/`SQL_ROW_UPDATED`, `bulk_position_undefined` set); an operation with no data-at-execution cell never returns `SQL_NEED_DATA` (`DEF-2026-12-22-bulk-data-at-execution-need-data`).
+- `bulk_operations_data_at_execution_multiple_columns_and_binding_offset` — rowset 2, two bound columns both data-at-execution, row-wise binding (`SQL_ATTR_ROW_BIND_TYPE` stride) with `SQL_ATTR_ROW_BIND_OFFSET_PTR`: `SQL_NEED_DATA`; tokens come row-major (row 1 column 1, row 1 column 2, row 2 column 1, row 2 column 2); each token equals `TargetValuePtr + binding offset + (row - 1) x stride` and the application's marker is readable at that address; values are assembled into the two request rows; column-wise binding tokens use `BufferLength` (variable C target) or the C type size; a `SQL_COLUMN_IGNORE` or `SQL_NULL_DATA` cell is not a data-at-execution cell and column 0 is never one (`DEF-2026-12-22-bulk-data-at-execution-need-data`).
+- `bulk_operations_data_at_execution_chunking_and_param_data_rules` — a data-at-execution column: character C data sent in several `SQLPutData` calls is concatenated; a fixed-width C type second call is `HY019`; `SQL_NULL_DATA` supplies a null cell; `SQL_DEFAULT_PARAM` is `07S01`; null `DataPtr` with non-zero length `HY009`; negative non-`SQL_NTS`/non-`SQL_NULL_DATA` length `HY090`; data after `SQL_NULL_DATA` (and NULL after data) `HY020`; `SQLPutData` before the token or outside a sequence `HY010`; a second `SQLParamData` without `SQLPutData` `HY010`; null `ValuePtrPtr` while active `HY009`; `SQLParamData` with no sequence `HY010`; `SQL_NEED_LONG_DATA_LEN` is `"N"` so the macro length is ignored (`DEF-2026-12-22-bulk-data-at-execution-need-data`).
+- `bulk_operations_data_at_execution_cancel_and_final_failure` — `SQLCancel` during the column sequence returns `SQL_SUCCESS` with no `bulk` request and leaves cursor state/position, statuses, rows-fetched, buffers, and `bulk_position_undefined` unchanged; a later `SQLBulkOperations` succeeds; a final `SQLParamData` whose operation fails per-row/whole returns the multirow return code (`SQL_SUCCESS_WITH_INFO` mixed, `SQL_ERROR` all/`N=1`/whole) with the operation's SQLSTATE and `SQL_DIAG_ROW_NUMBER`; the sequence is cleared after failure (`DEF-2026-12-22-bulk-data-at-execution-need-data`).
+- `set_pos_multirow_update_data_at_execution_need_data` — bulk mode, static cursor, rowset 2, `SQL_CONCUR_LOCK`, row operation array `[SQL_ROW_PROCEED, SQL_ROW_IGNORE]` (and a variant with two targeted rows): multirow `SQLSetPos(0, SQL_UPDATE, SQL_LOCK_NO_CHANGE)` with a data-at-execution column returns `SQL_NEED_DATA` with no `bulk` request; only targeted rows' data-at-execution cells are collected in ascending row then column order (ignored/`SQL_ROW_NOROW`/`SQL_ROW_DELETED` rows are not targeted); tokens are the bound `TargetValuePtr` addresses; the final `SQLParamData` sends one `UPDATE_ROWS` request with assembled values and returns the multirow return code; statuses, rows fetched, and updated values follow the non-DAE multirow rules (`DEF-2026-12-22-bulk-data-at-execution-need-data`).
+- `set_pos_sql_add_alias_data_at_execution_need_data` — bulk mode, `SQL_CONCUR_LOCK`, rowset 2: `SQLSetPos(0, SQL_ADD, SQL_LOCK_NO_CHANGE)` with a data-at-execution column follows the `SQL_ADD` column data-at-execution flow: `SQL_NEED_DATA`, row-major tokens, `SQLPutData` chunks, final `SQLParamData` sends `BULK_OPERATION_ADD` with assembled values, statuses `SQL_ROW_ADDED`, bookmark write-back, rows fetched 2, `bulk_position_undefined` set (`DEF-2026-12-22-bulk-data-at-execution-need-data`).
 - `set_pos_multirow_without_bulk_is_hyc00` — `set-pos` mode (and default): `RowNumber = 0` `SQL_REFRESH`/`SQL_UPDATE`/`SQL_DELETE` on a positioned static cursor returns `HYC00`; the existing `set_pos_multirow_without_bulk_is_hyc00` stays green.
 - `set_pos_multirow_validation_order` — forward-only cursor returns `HY109` and an unfetched static cursor `24000` before the capability check; positioned static without bulk is `HYC00`; `RowNumber = 0` with `SQL_POSITION` is `HY109` (also in bulk mode).
 - `set_pos_multirow_locks_are_hyc00` — bulk mode, rowset 2: multirow `SQL_REFRESH`/`SQL_UPDATE`/`SQL_DELETE` with `SQL_LOCK_EXCLUSIVE`/`SQL_LOCK_UNLOCK` return `SQL_ERROR`/`HYC00` with no `bulk` request, statuses and buffers unchanged; `SQL_REFRESH` + `SQL_LOCK_NO_CHANGE` succeeds.
@@ -975,7 +1209,7 @@ Tests needing the mock use the `bulk` mode; raw-gRPC tests use the
 - `set_pos_sql_add_alias_honors_row_number` — rowset size 2 (extra buffers for 3): `RowNumber = 2` inserts element 2 only; `RowNumber = 3` inserts the extra element at index 2 (reference example); `RowNumber = 4` is `HY107`; statuses/rows fetched/flag match.
 - `set_pos_sql_add_alias_capability_and_validation_order` — without bulk write capability `SQL_ADD` stays `HYC00` (existing `set_pos_add_is_hyc00` stays green); with capability a forward-only cursor is `HYC00` not `HY109`; a non-`SQL_LOCK_NO_CHANGE` lock is `HY092` in bulk/set-pos mode (bulk advertises `supports_set_pos`, so EXCLUSIVE/UNLOCK are valid locks; `SQL_ADD` requires `SQL_LOCK_NO_CHANGE`) before the `SQL_CONCUR_READ_ONLY` check; without `supports_set_pos` it stays `HYC00` from the bulk-write capability check; unknown lock `HY092` in bulk/set-pos mode; value/result-column rules match `SQLBulkOperations(SQL_ADD)`.
 - `set_pos_sql_add_alias_rejected_after_bulk_operations` — after a wire-reaching `SQLBulkOperations`, `SQLSetPos(SQL_ADD)` returns `HY109` (flag check first).
-- `set_pos_single_row_unchanged_in_bulk_mode` — existing single-row `SQL_POSITION`/`REFRESH`/`DELETE` behavior and validation are unchanged with bulk capability on, except that REFRESH with `SQL_LOCK_EXCLUSIVE` now succeeds (bulk advertises `supports_set_pos`, which enables the lock, per `static-cursor-self-update-detection`); `SQL_UPDATE` follows the reference value rules: `SQL_NTS` accepted for `SQL_C_CHAR`/`SQL_C_WCHAR`/`SQL_C_BINARY`, any other negative length `HY090`, a null data pointer with length 0 is `HY009` (host-defined), and a null data pointer with any other non-NULL/non-ignore/non-data-at-execution length is `HY090`.
+- `set_pos_single_row_unchanged_in_bulk_mode` — existing single-row `SQL_POSITION`/`REFRESH`/`DELETE` behavior and validation are unchanged with bulk capability on, except that REFRESH with `SQL_LOCK_EXCLUSIVE` now succeeds (bulk advertises `supports_set_pos`, which enables the lock, per `static-cursor-self-update-detection`); `SQL_UPDATE` follows the reference value rules: `SQL_NTS` accepted for `SQL_C_CHAR`/`SQL_C_WCHAR`/`SQL_C_BINARY`, any other negative length `HY090`, a null data pointer with length 0 is `HY009` (host-defined), a null data pointer with any other non-NULL/non-ignore/non-data-at-execution length is `HY090`, and a data-at-execution indicator follows the single-row column flow in `docs/test-specs/phase-9/sqlsetpos.md`.
 - `set_pos_optimistic_concurrency_substitution_unchanged` — `SQL_CONCUR_VALUES`/`ROWVER` still substitute `LOCK` (bulk mode) with `01S02` and make no version/value comparison; without `supports_set_pos` they substitute `READ_ONLY`.
 - `set_stmt_attr_row_operation_ptr_host_owned` — `SQLSetStmtAttr`/`SQLGetStmtAttr` round-trip any address including null; ARD header `SQL_DESC_ARRAY_STATUS_PTR` set/get shares the store; `value_width` treats it as pointer width; succeeds with no sidecar support and the mock no longer answers `HYC00`.
 - `set_stmt_attr_row_operation_ptr_read_at_call_time` — the array is read at the `SQLSetPos` call; changing the pointer between fetches changes targeting; `SQLBulkOperations` and `SQL_POSITION` ignore it.
@@ -988,7 +1222,7 @@ Tests needing the mock use the `bulk` mode; raw-gRPC tests use the
 - `bulk_operations_bulk_read_only_capability` — `MOCK_SIDECAR_BULK_NO_SET_POS=1`: `SQL_FETCH_BY_BOOKMARK` succeeds, write operations return `HY092` at effective read-only, multirow `SQL_REFRESH`/`SQL_UPDATE`/`SQL_DELETE` return `HYC00` at the existing `supports_set_pos` gate (no `BulkRequest` sent), and `SQLGetInfo` has only `0x80000`.
 - `bulk_operations_rust_sample_bulk_support` — sample hello advertises `supports_bulk_operations`; `bulk` requests are routed over the CSV snapshot; all seven operations and re-execute visibility work; advertised `set_pos` no longer returns `HYC00`; `UNIMPLEMENTED_FUNCTIONS` still excludes `SQLBulkOperations`/`SQLSetPos`.
 - `bulk_operations_csharp_java_dispatcher_updates` — `GovernedOperation`/`governedOperation` map `Bulk` to `"bulk"` and build-context ids; `server_operation_enum.rs` asserts 37 fields, `GOVERNED` 26 and `"bulk"` in the list; samples do not advertise `supports_bulk_operations`.
-- `bulk_operations_guard_test_and_docs_updates` — `statement_attributes.rs` row-operation test is the host-owned round-trip; `domain_types.rs` `CursorCapabilities` guard unchanged; docs listed in §6 updated; `DEF-2026-12-12-bulk-operations-are-out-of-v1` resolved/archived and the two `DEF-2026-12-22-*` entries present; operator drafts updated.
+- `bulk_operations_guard_test_and_docs_updates` — `statement_attributes.rs` row-operation test is the host-owned round-trip; `domain_types.rs` `CursorCapabilities` guard unchanged; docs listed in §6 updated; `DEF-2026-12-12-bulk-operations-are-out-of-v1` resolved/archived, `DEF-2026-12-22-sqlgetinfo-ca1-bit-values` resolved, and `DEF-2026-12-22-bulk-data-at-execution-need-data` resolved by the follow-up task `data-at-execution-phase-gaps`; operator drafts updated.
 - `bulk_operations_bound_numeric_uses_ard_precision_scale` — bulk mode, decimal column bound with `SQL_C_NUMERIC`, ARD `SQL_DESC_PRECISION` 5 / `SQL_DESC_SCALE` 2, struct magnitude 12345 with deliberate struct precision/scale bytes 9/7: `SQL_ADD` (or `SQL_UPDATE_BY_BOOKMARK`) succeeds and the raised `SetPosValue` decimal is 123.45, matching `SQLSetPos` UPDATE (`DEF-2026-12-23-sqlbulkoperations-numeric-ard-precision`); host-local test in `statement_bulk_operations.rs`, mirroring `set_pos_update_bound_numeric_uses_ard_scale` in `test-harness/tests/statement_set_pos.rs`.
 
 ## Expected outcomes
@@ -1007,7 +1241,7 @@ Tests needing the mock use the `bulk` mode; raw-gRPC tests use the
 | bulk_operations_add_bound_column_past_result_is_07009 | `07009` whole-call |
 | bulk_operations_update_no_updatable_bound_column_is_21s02 | `21S02` whole-call |
 | bulk_operations_update_all_ignored_columns_is_per_row_21s02 | per-row `21S02`, status `ERROR`; return per multirow rule |
-| bulk_operations_value_rules_are_per_row | `SQL_NTS` accepted; per-row `HY090`/`HYC00`/`HY009`; null/ignore sent; `N=1` `SQL_ERROR` |
+| bulk_operations_value_rules_are_per_row | `SQL_NTS` accepted; per-row `HY090`/`HY009`; data-at-execution indicator enters the column flow; null/ignore sent; `N=1` `SQL_ERROR` |
 | bulk_operations_add_inserts_rows_and_assigns_bookmarks | `SQL_SUCCESS`, `[ADDED, ADDED]`, fetched 2, bookmarks `row_count+k` |
 | bulk_operations_add_before_fetch_succeeds | `SQL_SUCCESS` without prior fetch |
 | bulk_operations_add_fixed_bookmarks_no_write_back | `SQL_SUCCESS`, no write-back in fixed mode |
@@ -1026,7 +1260,12 @@ Tests needing the mock use the `bulk` mode; raw-gRPC tests use the
 | bulk_operations_after_extended_fetch_is_hy010 | `HY010` |
 | bulk_operations_add_does_not_join_buffered_page | buffered page/fetch order unchanged |
 | bulk_operations_request_budget_and_reply_bounds | `HY000` before next row; transport usable; reply bound whole failure; 16 diags |
-| bulk_operations_data_at_execution_is_hyc00 | `HYC00`, never `SQL_NEED_DATA` |
+| bulk_operations_data_at_execution_need_data | `SQL_NEED_DATA` (99), no `bulk` request; token = bound `TargetValuePtr` address; final `SQLParamData` sends `bulk` and returns its code; no-DAE call never `SQL_NEED_DATA` |
+| bulk_operations_data_at_execution_multiple_columns_and_binding_offset | row-major token order; token address = bound + offset + (row - 1) x element size; column-wise element sizes; ignore/null/column 0 not DAE |
+| bulk_operations_data_at_execution_chunking_and_param_data_rules | chunks concatenated; `HY019`/`07S01`/`HY009`/`HY090`/`HY020`/`HY010`; macro length ignored (`SQL_NEED_LONG_DATA_LEN` `"N"`) |
+| bulk_operations_data_at_execution_cancel_and_final_failure | cancel `SQL_SUCCESS`, no request, state unchanged, retry works; final failure returns multirow code/SQLSTATE and row number |
+| set_pos_multirow_update_data_at_execution_need_data | `SQL_NEED_DATA`; only targeted rows' cells, ascending row then column; final `UPDATE_ROWS` with assembled values; multirow return/status rules |
+| set_pos_sql_add_alias_data_at_execution_need_data | `SQL_NEED_DATA`; row-major tokens; final `ADD` with assembled values; `[ADDED, ADDED]`, bookmarks, flag set |
 | set_pos_multirow_without_bulk_is_hyc00 | `HYC00` (existing test stays green) |
 | set_pos_multirow_validation_order | forward-only `HY109`; unfetched `24000`; then `HYC00`; `SQL_POSITION` 0 `HY109` |
 | set_pos_multirow_locks_are_hyc00 | EXCLUSIVE/UNLOCK `HYC00`, no `bulk` request, statuses/buffers unchanged; `NO_CHANGE` succeeds |
@@ -1042,7 +1281,7 @@ Tests needing the mock use the `bulk` mode; raw-gRPC tests use the
 | set_pos_sql_add_alias_honors_row_number | 1-based element; `n = N+1` allowed; `n > N+1` `HY107` |
 | set_pos_sql_add_alias_capability_and_validation_order | no cap `HYC00`; forward-only `HYC00`; EXCLUSIVE/UNLOCK lock valid in bulk mode so `SQL_ADD` rejects it `HY092` before `READ_ONLY`; without `supports_set_pos` stays `HYC00`; unknown lock `HY092`; bulk add rules |
 | set_pos_sql_add_alias_rejected_after_bulk_operations | `HY109` |
-| set_pos_single_row_unchanged_in_bulk_mode | single-row position/refresh/delete unchanged, REFRESH+EXCLUSIVE now succeeds in bulk mode; UPDATE `SQL_NTS` ok, other negative length `HY090`, null pointer length 0 `HY009` / non-zero `HY090` |
+| set_pos_single_row_unchanged_in_bulk_mode | single-row position/refresh/delete unchanged, REFRESH+EXCLUSIVE now succeeds in bulk mode; UPDATE `SQL_NTS` ok, other negative length `HY090`, null pointer length 0 `HY009` / non-zero `HY090`; DAE indicator enters single-row column flow |
 | set_pos_optimistic_concurrency_substitution_unchanged | `01S02` substitution unchanged, no version compare |
 | set_stmt_attr_row_operation_ptr_host_owned | round-trip + ARD header shared; no sidecar request; mock no `HYC00` |
 | set_stmt_attr_row_operation_ptr_read_at_call_time | read at call time; bulk/position ignore |
@@ -1067,7 +1306,7 @@ entry, and none is auto-pending. There is no `REQUIRED_SCENARIOS` name and no
 `test-data/expected` change, and `SQLBulkOperations` is never captured against
 SQL Server.
 
-Per-scenario outcome: all 62 scenarios fail on the pre-Phase-10 tree (red
+Per-scenario outcome: all 67 scenarios fail on the pre-Phase-10 tree (red
 contract: export, capability, `bulk` mode, wire messages, and host paths are
 absent) and pass once the coder lands ADR 0040 decisions 1–8. Expected outcomes
 are asserted directly (no `step_matches`; no DriverApi methods). The two
@@ -1077,6 +1316,19 @@ round-1 revision scenarios added for
 in `statement_bulk_operations.rs` are red until that task's host rules land
 (multirow lock `HYC00`, `SQL_ADD` lock `HY092`, updated-mark consumption);
 their other assertions are green now.
+
+`DEF-2026-12-22-bulk-data-at-execution-need-data`: no replay scenario (host-
+local, no baseline capture, no `REQUIRED_SCENARIOS` name). Its host-local
+tests are the six column data-at-execution scenarios above in
+`test-harness/tests/statement_bulk_operations.rs`
+(`bulk_operations_data_at_execution_need_data`,
+`bulk_operations_data_at_execution_multiple_columns_and_binding_offset`,
+`bulk_operations_data_at_execution_chunking_and_param_data_rules`,
+`bulk_operations_data_at_execution_cancel_and_final_failure`,
+`set_pos_multirow_update_data_at_execution_need_data`,
+`set_pos_sql_add_alias_data_at_execution_need_data`); they replace the removed
+`bulk_operations_data_at_execution_is_hyc00` deviation assertion and are red
+until the coder implements the column flow, then green.
 
 `bulk_operations_bound_numeric_uses_ard_precision_scale` covers
 `DEF-2026-12-23-sqlbulkoperations-numeric-ard-precision`: its host-local test in
@@ -1124,9 +1376,15 @@ builds.
   post-bulk fetch orientation (host leaves position unchanged), `SQL_ADD`
   bookmark write-back only in variable mode, and `SQLGetFunctions` returning
   true regardless of capability. All are pinned in Design in force.
-- **Documented deviation**: data-at-execution columns return `HYC00` at value
-  collection instead of `SQL_NEED_DATA`, recorded as
-  `DEF-2026-12-22-bulk-data-at-execution-need-data` in `docs/deferred/open.md`.
+- **Resolved deviation**: `DEF-2026-12-22-bulk-data-at-execution-need-data`
+  (data-at-execution columns returned `HYC00` at value collection instead of
+  `SQL_NEED_DATA`) is resolved by the follow-up task
+  `data-at-execution-phase-gaps` with the column data-at-execution flow in
+  Design in force and the host-local scenarios above; no baseline capture is
+  involved. The same task resolves
+  `DEF-2026-12-23-sqlsetenvattr-streamed-phase-gate` with the environment
+  phase gate in `docs/test-specs/phase-5/sql-get-env-attr.md` and
+  `docs/test-specs/phase-10/call-lifetime.md`.
 - **Reference HY090 and host-defined HY009 value rules**: the reference HY090
   rows name only `SQL_C_CHAR`/`SQL_C_BINARY` in the negative-length clause; the
   host treats `SQL_C_WCHAR` as the Unicode twin of `SQL_C_CHAR` and returns

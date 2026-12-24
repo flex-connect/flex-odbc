@@ -26,11 +26,14 @@ Scope: the validation order, the row status transitions, the capability gate
 supports_static_cursor && supports_set_pos` (6 && 11) and live gate
 `HelloResponse.supports_live_cursors = 26`), the concurrency rules that make
 update/delete reachable (including ADR 0041's optimistic concurrencies), the
-`HY090`/`21S02` update-value rules, and the export / `SQLGetFunctions`
+`HY090`/`21S02` update-value rules, the single-row `SQL_UPDATE` column
+data-at-execution flow (`SQL_NEED_DATA`, `SQLParamData`, `SQLPutData`; the
+shared flow is frozen in `docs/test-specs/phase-3/sql-param-data-put-data.md`
+and the column cases are below), and the export / `SQLGetFunctions`
 surface. Out of scope: `SQL_ADD` and `SQLBulkOperations`, the multirow form
-(`RowNumber = 0`) with the row-operation array, data-at-execution columns
-(`SQLPutData` per column), and positioning on a forward-only cursor (ADR 0040
-owns bulk/multirow; ADR 0010 decision 13's "Deferred" list). Optimistic
+(`RowNumber = 0`) with the row-operation array, and positioning on a
+forward-only cursor (ADR 0040 owns bulk/multirow; ADR 0010 decision 13's
+"Deferred" list). Optimistic
 concurrency is no longer out of scope: ADR 0041 specifies it in the
 capability-gated follow-up section below, which is **not yet implemented**.
 The existing scenarios for a no-live sidecar keep their expectations except
@@ -41,12 +44,16 @@ spec revision.
 
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetpos-function?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlparamdata-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlputdata-function?view=sql-server-ver17
 
 ## Reference digest
 
-Verbatim from the pages above (fetched 2026-12-12). The page names the third
-argument *Operation* (the task brief calls it `fOption`) and the fourth
-*LockType* (the brief calls it `fLock`).
+Verbatim from the pages above (fetched 2026-12-12; the column
+data-at-execution text from the `SQLSetPos`, `SQLParamData`, and `SQLPutData`
+pages was fetched 2026-12-24). The page names the third argument *Operation*
+(the task brief calls it `fOption`) and the fourth *LockType* (the brief calls
+it `fLock`).
 
 ### Syntax
 
@@ -196,6 +203,112 @@ SQLSTATE row used here:
 
 > | 01S02 | Option value changed | The driver did not support the value specified in *ValuePtr*, or the value specified in *ValuePtr* was invalid because of implementation working conditions, so the driver substituted a similar value. (**SQLGetStmtAttr** can be called to determine the temporarily substituted value.) The substitute value is valid for the *StatementHandle* until the cursor is closed, at which point the statement attribute reverts to its previous value. The statement attributes that can be changed are: SQL\_ATTR\_CONCURRENCY ... (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
 
+### Column data-at-execution (`SQLSetPos` "Updating Data Using SQLSetPos", `SQLParamData`, `SQLPutData`)
+
+Verbatim from the `SQLSetPos` page ("Updating Data Using SQLSetPos"):
+
+- "An application can pass the value for a column either in the bound data
+  buffer or with one or more calls to SQLPutData. Columns whose data is passed
+  with SQLPutData are known as data-at-execution columns. These are commonly
+  used to send data for SQL_LONGVARBINARY and SQL_LONGVARCHAR columns and can
+  be mixed with other columns."
+- Step 1: "For data-at-execution columns, the application places an
+  application-defined value, such as the column number, in the
+  \**TargetValuePtr* buffer. The value can be used later to identify the
+  column. The application places the result of the SQL_LEN_DATA_AT_EXEC(*length*)
+  macro in the \**StrLen_or_IndPtr* buffer ..."
+- Step 2: "Calls SQLSetPos with the Operation argument set to SQL_UPDATE to
+  update the row of data. - If there are no data-at-execution columns, the
+  process is complete. - If there are any data-at-execution columns, the
+  function returns SQL_NEED_DATA and proceeds to step 3."
+- Step 3: "Calls SQLParamData to retrieve the address of the \**TargetValuePtr*
+  buffer for the first data-at-execution column to be processed. SQLParamData
+  returns SQL_NEED_DATA. The application retrieves the application-defined
+  value from the \**TargetValuePtr* buffer." Note: "Data-at-execution columns
+  are columns in a rowset for which data will be sent with SQLPutData when a
+  row is updated with SQLSetPos. They are bound with SQLBindCol. The value
+  returned by SQLParamData is the address of the row in the \**TargetValuePtr*
+  buffer that is being processed."
+- Step 4: "The application calls SQLPutData one or more times to send data for
+  the column. More than one call is needed if all the data value cannot be
+  returned in the \**TargetValuePtr* buffer specified in SQLPutData; multiple
+  calls to SQLPutData for the same column are allowed only when sending
+  character C data to a column with a character, binary, or data
+  source-specific data type or when sending binary C data to a column with a
+  character, binary, or data source-specific data type."
+- Step 5: "The application calls SQLParamData again to signal that all data
+  has been sent for the column. - If there are more data-at-execution columns,
+  SQLParamData returns SQL_NEED_DATA and the address of the TargetValuePtr
+  buffer for the next data-at-execution column to be processed. The
+  application repeats steps 4 and 5. - If there are no more data-at-execution
+  columns, the process is complete. If the statement was executed
+  successfully, SQLParamData returns SQL_SUCCESS or SQL_SUCCESS_WITH_INFO; if
+  the execution failed, it returns SQL_ERROR. At this point, SQLParamData can
+  return any SQLSTATE that can be returned by SQLSetPos."
+
+Cancel/error rule: "If the operation is canceled or an error occurs in
+SQLParamData or SQLPutData after SQLSetPos returns SQL_NEED_DATA and before
+data is sent for all data-at-execution columns, the application can call only
+SQLCancel, SQLGetDiagField, SQLGetDiagRec, SQLGetFunctions, SQLParamData, or
+SQLPutData for the statement or the connection associated with the statement.
+If it calls any other function for the statement or the connection associated
+with the statement, the function returns SQL_ERROR and SQLSTATE HY010 (Function
+sequence error)." "If the application calls SQLCancel while the driver still
+needs data for data-at-execution columns, the driver cancels the operation. The
+application can then call SQLSetPos again; canceling does not affect the cursor
+state or the current cursor position."
+
+Verbatim from the `SQLParamData` page:
+
+- "If the driver requires column data, the driver returns in the *ValuePtrPtr
+  buffer the address that the column was originally bound to, as follows:
+  Bound Address + Binding Offset + ((Row Number - 1) x Element Size) where
+  Bound Address = address specified with TargetValuePtr in SQLBindCol; Binding
+  Offset = value stored at address specified with SQL_ATTR_ROW_BIND_OFFSET_PTR;
+  Row Number = the 1-based number of the row in the rowset. For single-row
+  fetches, which are the default, this is 1; Element Size = the value of the
+  SQL_ATTR_ROW_BIND_TYPE statement attribute for both data and length/indicator
+  buffers."
+- "After all the data has been sent for the column or parameter, the
+  application calls SQLParamData again. If SQLParamData again returns
+  SQL_NEED_DATA, data must be sent for another parameter or column. ... If all
+  data-at-execution data has been sent for all parameters or columns, then
+  SQLParamData returns SQL_SUCCESS or SQL_SUCCESS_WITH_INFO, the value in
+  *ValuePtrPtr is undefined, and the SQL statement can be executed or the
+  SQLBulkOperations or SQLSetPos call can be processed."
+- "If SQLParamData is called while sending data for a column being updated or
+  added with SQLBulkOperations or being updated with SQLSetPos, it can return
+  any SQLSTATE that can be returned by SQLBulkOperations or SQLSetPos."
+
+Verbatim from the `SQLPutData` page:
+
+- "SQLPutData can be called to supply data-at-execution data for two uses:
+  parameter data to be used in a call to SQLExecute or SQLExecDirect, or column
+  data to be used when a row is updated or added with SQLBulkOperations or is
+  updated by a call to SQLSetPos."
+- "If SQLPutData is called while sending data for a column being updated or
+  added with SQLBulkOperations or being updated with SQLSetPos, it can return
+  any SQLSTATE that can be returned by SQLBulkOperations or SQLSetPos."
+- Chunking: "An application can use SQLPutData to send data in parts only when
+  sending character C data to a column with a character, binary, or data
+  source-specific data type or when sending binary C data to a column with a
+  character, binary, or data source-specific data type. If SQLPutData is called
+  more than once under any other conditions, it returns SQL_ERROR and SQLSTATE
+  HY019 (Non-character and non-binary data sent in pieces)."
+- SQLSTATE rows relied on (verbatim): `07S01` "A parameter value, set with
+  SQLBindParameter, was SQL_DEFAULT_PARAM, and the corresponding parameter did
+  not have a default value."; `HY009` "The argument DataPtr was a null pointer,
+  and the argument StrLen_or_Ind was not 0, SQL_DEFAULT_PARAM, or
+  SQL_NULL_DATA."; `HY019` as quoted above; `HY020` "SQLPutData was called more
+  than once since the call that returned SQL_NEED_DATA, and in one of those
+  calls, the StrLen_or_Ind argument contained SQL_NULL_DATA or
+  SQL_DEFAULT_PARAM."; `HY090` "The argument DataPtr was not a null pointer, and
+  the argument StrLen_or_Ind was less than 0 but not equal to SQL_NTS or
+  SQL_NULL_DATA." The `SQLParamData` page's `HY010` row includes "SQLExecute,
+  SQLExecDirect, SQLBulkOperations, or SQLSetPos was called for the
+  StatementHandle and returned SQL_NEED_DATA. SQLCancel was called before data
+  was sent for all data-at-execution parameters or columns."
+
 ## Design in force (ADR 0010 decision 13, as amended by ADR 0041)
 
 Capability: the hello exchange gains `supports_set_pos` (field 11) on
@@ -219,8 +332,10 @@ Validation order (the reference leaves precedence open; the host fixes it):
    without `supports_set_pos` — `HYC00`;
 10. UPDATE value rules: `SQL_NULL_DATA` sends a null cell, `SQL_COLUMN_IGNORE`
     omits the column, an invalid negative length or a null data pointer with a
-    nonzero length is `HY090`, a data-at-execution length is `HYC00`; no
-    updatable column is `21S02`.
+    nonzero length is `HY090`, a data-at-execution indicator
+    (`SQL_DATA_AT_EXEC` or `SQL_LEN_DATA_AT_EXEC(length)` <=
+    `SQL_LEN_DATA_AT_EXEC_OFFSET`) enters the column data-at-execution flow
+    below; no updatable column is `21S02`.
 11. **UPDATE bound-column conversion.** For each updatable bound column the
     `SQLBindCol` C value is converted to the column's SQL type with the shared
     C-to-SQL converter (the `SQLBindParameter` matrix): `SQL_C_DEFAULT`
@@ -234,6 +349,57 @@ Validation order (the reference leaves precedence open; the host fixes it):
     `HYC00` (D3), range/fraction rules give `22003`/`01S07`, the same SQLSTATEs
     as `SQLExecDirect`; a rejected conversion sends no `SetPosRequest` and
     sets `SQL_ROW_ERROR`.
+
+**Single-row `SQL_UPDATE` column data-at-execution.** The reference steps
+(digest above) with the driver-defined choices pinned here; the shared
+`SQLParamData`/`SQLPutData` rules are in
+`docs/test-specs/phase-3/sql-param-data-put-data.md`, and the multirow
+`RowNumber = 0` / `SQL_ADD` alias column flow is in
+`docs/test-specs/phase-10/sql-bulk-operations.md`.
+
+- Only `SQL_UPDATE` reads bound values for data-at-execution. `SQL_POSITION`,
+  `SQL_REFRESH`, and `SQL_DELETE` never enter `SQL_NEED_DATA` and ignore a
+  data-at-execution indicator in a bound column.
+- After the validation order above (steps 1–11, including `21S02`), if the
+  target element's bound column has indicator `SQL_DATA_AT_EXEC` or
+  `SQL_LEN_DATA_AT_EXEC(length)` (`<= SQL_LEN_DATA_AT_EXEC_OFFSET`),
+  `SQLSetPos` returns `SQL_NEED_DATA` (99) without sending a `SetPosRequest`
+  and without changing the status array, bound buffers, cursor position, or
+  `SQL_ATTR_ROW_NUMBER`. A `SQL_COLUMN_IGNORE` or `SQL_NULL_DATA` cell is not a
+  data-at-execution cell; column 0 is never one (driver-defined).
+- `SQLParamData` reports the data-at-execution columns in ascending column
+  number, returning `SQL_NEED_DATA` and writing the cell's bound address to
+  `*ValuePtrPtr`: `Bound Address + Binding Offset + ((Row Number - 1) x
+  Element Size)` with the existing host `bound_address`/`binding_element_size`
+  rule (row-wise binding uses `SQL_ATTR_ROW_BIND_TYPE` for data and indicator
+  buffers and applies the binding offset; column-wise binding uses
+  `BufferLength` for `SQL_C_CHAR`/`SQL_C_WCHAR`/`SQL_C_BINARY` and the C type
+  size otherwise). The application's application-defined value stays in the
+  `TargetValuePtr` buffer at that address.
+- `SQLPutData` supplies chunks under the parameter rules: character C data to
+  a character/binary SQL target may be chunked, any other second call is
+  `HY019`; `SQL_NULL_DATA` supplies a null cell (`HY020` for data after NULL or
+  NULL after data); `SQL_DEFAULT_PARAM` is `07S01` (a column has no default);
+  null `DataPtr` with non-zero length `HY009`; negative length other than
+  `SQL_NTS`/`SQL_NULL_DATA` `HY090`; `SQLPutData` before the token or outside
+  a sequence `HY010`; a second `SQLParamData` without `SQLPutData` `HY010`;
+  null `ValuePtrPtr` while active `HY009`. `SQL_NEED_LONG_DATA_LEN` is `"N"`,
+  so the macro length is ignored and `22001`/`22026` length checks do not
+  apply.
+- The final `SQLParamData` assembles the values and sends the same
+  `SetPosRequest` as a direct `SQL_UPDATE`, returning its code: on success
+  `SQL_SUCCESS` (or `SQL_SUCCESS_WITH_INFO` with a warning), status
+  `SQL_ROW_UPDATED`, the buffered row refreshed and the cursor positioned on
+  the target row (ADR 0010 decision 13); on failure the `UPDATE` SQLSTATE and
+  `SQL_ROW_ERROR` (no request for a conversion error). The sequence is cleared
+  whether the final operation succeeds or fails.
+- `SQLCancel`/`SQLCancelHandle` during the sequence ends it with `SQL_SUCCESS`
+  and no request, leaving cursor state, current position, status array, and
+  bound buffers unchanged; `SQLSetPos` can be called again. While the sequence
+  is open the statement is in `SQL_NEED_DATA`, so the call-lifetime gated
+  entrypoints apply (statement entrypoints, `SQLSetConnectAttr`/
+  `SQLSetConnectAttrW`, and the environment-wide `SQLSetEnvAttr` gate);
+  `SQLParamData`, `SQLPutData`, and `SQLCancel` stay available.
 
 `SQL_LOCK_EXCLUSIVE` and `SQL_LOCK_UNLOCK` are accepted with
 `supports_set_pos` (no separate hello bit); the lock applies after the
@@ -538,8 +704,40 @@ scenario; all are host-only SDK conformance tests in
 - `set_pos_update_negative_length_is_hy090` - capability on, static, LOCK, bind
   `SQL_C_CHAR`; indicator -7 (not a special value) -> UPDATE `SQL_ERROR`/
   `HY090`.
-- `set_pos_update_data_at_execution_length_is_hyc00` - indicator
-  `SQL_LEN_DATA_AT_EXEC(0)` (-100) -> UPDATE `SQL_ERROR`/`HYC00`.
+- `set_pos_update_data_at_execution_need_data` - capability on, static, LOCK,
+  bind a column with indicator `SQL_LEN_DATA_AT_EXEC(0)` (-100) or
+  `SQL_DATA_AT_EXEC`: UPDATE 1 returns `SQL_NEED_DATA` (99) with no
+  `SetPosRequest`, status/buffers/current row unchanged; `SQLParamData` writes
+  the bound `TargetValuePtr` address as the token and returns `SQL_NEED_DATA`;
+  `SQLPutData` supplies the value (chunked); the final `SQLParamData` sends one
+  `SetPosRequest` with the assembled value and returns `SQL_SUCCESS`; status
+  `SQL_ROW_UPDATED`, `SQL_ATTR_ROW_NUMBER` 1, and a following `SQLGetData`
+  reads the new value; an UPDATE with no data-at-execution cell never returns
+  `SQL_NEED_DATA` (`DEF-2026-12-22-bulk-data-at-execution-need-data`).
+- `set_pos_update_data_at_execution_multiple_columns_and_param_data_rules` -
+  two data-at-execution bound columns: `SQLParamData` reports tokens in
+  ascending column number and values are assembled into one `SetPosRequest`;
+  character C data is concatenated across `SQLPutData` calls; a fixed-width C
+  type second call is `HY019`; `SQL_NULL_DATA` sends a null cell;
+  `SQL_DEFAULT_PARAM` is `07S01`; null `DataPtr` with non-zero length `HY009`;
+  negative non-`SQL_NTS`/non-`SQL_NULL_DATA` length `HY090`; data after NULL
+  (and NULL after data) `HY020`; `SQLPutData` before the token or outside a
+  sequence `HY010`; a second `SQLParamData` without `SQLPutData` `HY010`; null
+  `ValuePtrPtr` while active `HY009`; `SQL_NEED_LONG_DATA_LEN` is `"N"` so the
+  macro length is ignored (`DEF-2026-12-22-bulk-data-at-execution-need-data`).
+- `set_pos_update_data_at_execution_cancel_and_final_failure` - `SQLCancel`
+  during the column sequence returns `SQL_SUCCESS` with no `SetPosRequest` and
+  leaves cursor state/position, status array, and bound buffers unchanged; a
+  later UPDATE succeeds; a final `SQLParamData` whose UPDATE fails returns that
+  `UPDATE` SQLSTATE (for example a conversion error `07006`/`22003` or a
+  sidecar failure) with status `SQL_ROW_ERROR` and no request for a conversion
+  error; the sequence is cleared after failure
+  (`DEF-2026-12-22-bulk-data-at-execution-need-data`).
+- `set_pos_refresh_delete_and_position_ignore_data_at_execution_indicator` -
+  capability on, static, LOCK, a bound column with a data-at-execution
+  indicator: `SQL_POSITION`, `SQL_REFRESH`, and `SQL_DELETE` proceed with no
+  `SQL_NEED_DATA` (values are not read for these operations)
+  (`DEF-2026-12-22-bulk-data-at-execution-need-data`).
 - `set_pos_null_status_pointer_succeeds` - capability on, static, LOCK, no
   `SQL_ATTR_ROW_STATUS_PTR`; UPDATE -> `SQL_SUCCESS` (a null status array is not
   an error).
@@ -677,7 +875,10 @@ no SQL Server capture.
 | `set_pos_update_bound_conversion_error_07006` | UPDATE `SQL_ERROR`/`07006`, status `SQL_ROW_ERROR`, no request sent |
 | `set_pos_update_bound_conversion_error_22003` | UPDATE `SQL_ERROR`/`22003`, status `SQL_ROW_ERROR`, no request sent |
 | `set_pos_update_negative_length_is_hy090` | `SQL_ERROR`/`HY090` |
-| `set_pos_update_data_at_execution_length_is_hyc00` | `SQL_ERROR`/`HYC00` |
+| `set_pos_update_data_at_execution_need_data` | `SQL_NEED_DATA` (99), no request; token = bound `TargetValuePtr` address; final `SQLParamData` sends `SetPosRequest` and returns `SQL_SUCCESS`; status `SQL_ROW_UPDATED`, new value readable; no-DAE call never `SQL_NEED_DATA` |
+| `set_pos_update_data_at_execution_multiple_columns_and_param_data_rules` | ascending column tokens; values assembled; chunks concatenated; `HY019`/`07S01`/`HY009`/`HY090`/`HY020`/`HY010`; macro length ignored (`SQL_NEED_LONG_DATA_LEN` `"N"`) |
+| `set_pos_update_data_at_execution_cancel_and_final_failure` | cancel `SQL_SUCCESS`, no request, cursor/status/buffers unchanged, retry works; final failure returns `UPDATE` SQLSTATE and `SQL_ROW_ERROR` |
+| `set_pos_refresh_delete_and_position_ignore_data_at_execution_indicator` | POSITION/REFRESH/DELETE succeed without `SQL_NEED_DATA` |
 | `set_pos_null_status_pointer_succeeds` | `SQL_SUCCESS` |
 | `set_pos_row_status_norow_target_is_hy109` | `SQL_ERROR`/`HY109`, status[2] `SQL_ROW_ERROR` |
 | `set_pos_get_functions_reports_supported` | `SQL_SUCCESS`, `SQL_TRUE` |
@@ -734,8 +935,21 @@ Slices 1/3 (`set_pos_static_lock_sensitivity_is_unspecified`).
   are host-local conversion tests, while `07006`/`22003` assert no request is
   sent.
 - **Assertions**: direct conformance assertions; `step_matches` does not apply.
+- **Column data-at-execution (`DEF-2026-12-22-bulk-data-at-execution-need-data`)**:
+  no replay scenario (host-local, no baseline capture, no `REQUIRED_SCENARIOS`
+  name). Its host-local tests are the four scenarios above in
+  `test-harness/tests/statement_set_pos.rs`
+  (`set_pos_update_data_at_execution_need_data`,
+  `set_pos_update_data_at_execution_multiple_columns_and_param_data_rules`,
+  `set_pos_update_data_at_execution_cancel_and_final_failure`,
+  `set_pos_refresh_delete_and_position_ignore_data_at_execution_indicator`);
+  they replace the removed `set_pos_update_data_at_execution_length_is_hyc00`
+  deviation assertion, are red until the coder implements the single-row column
+  flow, and then pass.
 - **Per-scenario outcome**: the original 23 scenarios landed with the Phase 9
-  `SQLSetPos` slice and are green. The five positioning/refresh fix scenarios
+  `SQLSetPos` slice and are green (the old
+  `set_pos_update_data_at_execution_length_is_hyc00` deviation assertion is
+  replaced by the four column data-at-execution scenarios above). The five positioning/refresh fix scenarios
   are frozen in `docs/test-specs/phase-9/sqlsetpos-positioning.md`: they are
   green once the fix task `sqlsetpos-positioning` lands; none is pending after
   that. The cross-page scenario
@@ -798,7 +1012,16 @@ Slices 1/3 (`set_pos_static_lock_sensitivity_is_unspecified`).
    behavior but is not asserted here (no new `SQLGetDiagField` surface is part
    of this slice). The ADR 0041 follow-up `set_pos_live_conflict_01001`
    asserts `SQL_DIAG_ROW_NUMBER` on the `01001` conflict.
-7. **ADR 0041 recorded reference conflicts and deviations.** The follow-up
+7. **Resolved deviation (`DEF-2026-12-22-bulk-data-at-execution-need-data`).**
+   The old `HYC00` at value collection for data-at-execution columns is replaced
+   by the reference `SQL_NEED_DATA` flow above (single-row `SQL_UPDATE` here;
+   bulk/multirow in `docs/test-specs/phase-10/sql-bulk-operations.md`; shared
+   `SQLParamData`/`SQLPutData` rules in
+   `docs/test-specs/phase-3/sql-param-data-put-data.md`). Driver-defined
+   choices pinned there: ascending column token order, column 0 never a
+   data-at-execution column, `SQL_DEFAULT_PARAM` `07S01`, and `SQL_NEED_LONG_DATA_LEN`
+   `"N"` (macro length ignored). No baseline capture is involved.
+8. **ADR 0041 recorded reference conflicts and deviations.** The follow-up
    section inherits the ADR 0041 section 11 list: read-only keyset/dynamic
    read back `UNSPECIFIED`; a per-result-set live failure is `HY001`/`HY000`,
    not a `01S02` substitution; `01S06` is not emitted for unknown
