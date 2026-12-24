@@ -3,6 +3,11 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-24-perf-tolerance-docs-stale — other perf specs and ADR 0016 still state the old 50%/30% p95 tolerance — open
+- Function: docs
+- Needed: refresh the stale tolerance statements outside `perf-local.md`/`perf-mock.md`: `docs/test-specs/phase-0/java-sidecar-perf-target.md` (50% provisional tolerance, default 50.0), `docs/test-specs/phase-0/perf-dm-nightly.md` (default 50.0), and ADR 0016 §4/§8 (30%); the shared contract in `docs/test-specs/phase-0/perf-local.md` now sets the default to 200% with a per-phase override.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-24-perf-tolerance-docs-stale`
+
 ### DEF-2026-12-23-sql-browse-connect-wire-rule — `.claude/rules/wire-protocol.md` lacks the `browse_connect` envelope entry and `supports_browse_connect` capability — open
 - Function: SQLBrowseConnect, SQLBrowseConnectW
 - Needed: an operator edit to `.claude/rules/wire-protocol.md` for the additive capability-gated `browse_connect = 47` request (`BrowseConnectRequest { connection_id, in_connection_string }`), `browse_connect = 18` reply (`BrowseConnectResponse { success, sql_state, error_message, complete, out_connection_string, diagnostics }`), and `HelloRequest.supports_browse_connect = 19` / `HelloResponse.supports_browse_connect = 26` capability bits (no `PROTOCOL_VERSION` bump); the lane cannot write `.claude/`. Draft: `docs/agent-changes/browse-connect-wire-rule.md`.

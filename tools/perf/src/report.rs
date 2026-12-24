@@ -22,6 +22,9 @@ pub struct Report {
     pub generated_at: String,
     pub iterations: usize,
     pub warmup: usize,
+    pub scan_rows: usize,
+    pub environments: usize,
+    pub mock_mode: String,
     pub cargo_profile: String,
     pub machine_tag: MachineTag,
     pub phases: Vec<PhaseReport>,
@@ -188,6 +191,9 @@ pub struct Baseline {
 pub struct BaselinePhase {
     pub name: String,
     pub p95_ns: f64,
+    /// A per-phase tolerance override; `None` uses the baseline top-level
+    /// tolerance.
+    pub tolerance_percent: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -204,10 +210,12 @@ struct BaselineRaw {
 struct BaselinePhaseRaw {
     name: String,
     p95_ns: f64,
+    #[serde(default)]
+    tolerance_percent: Option<f64>,
 }
 
 fn default_tolerance() -> f64 {
-    50.0
+    200.0
 }
 
 /// Parse and validate a baseline report. A malformed baseline is a runtime
@@ -231,6 +239,7 @@ pub fn parse_baseline(text: &str) -> Result<Baseline, String> {
             .map(|phase| BaselinePhase {
                 name: phase.name,
                 p95_ns: phase.p95_ns,
+                tolerance_percent: phase.tolerance_percent,
             })
             .collect(),
     })
@@ -248,12 +257,12 @@ const UNMATCHED_TAG_KEYS: [&str; 1] = ["cpu"];
 
 /// Compare the current run against a validated baseline.
 ///
-/// `matched` is true only when every key the baseline tag records equals the
-/// current tag's value, and every optional key the current tag records
-/// (`target`, `transport`, `sidecar`, `dm_version`, `driver_registered`) is
-/// present and equal in the baseline tag. A mismatch produces no phase entries
-/// and never gates; `calibrator` is then the first candidate (absent when the
-/// preference list is empty).
+/// `matched` is true only on symmetric tag equality: every key on either side
+/// must be present and equal on both sides, except that the
+/// [`UNMATCHED_TAG_KEYS`] (`cpu`) are ignored when the comparison is
+/// normalized. A mismatch produces no phase entries and never gates;
+/// `calibrator` is then the first candidate (absent when the preference list is
+/// empty).
 ///
 /// `calibrators` is the preference list of calibrator phase names. The first
 /// name present in both the run and the baseline is chosen and recorded as
@@ -263,7 +272,9 @@ const UNMATCHED_TAG_KEYS: [&str; 1] = ["cpu"];
 /// calibrator phase itself is the scale and is not compared, and the CPU model
 /// joins the [`UNMATCHED_TAG_KEYS`] set because the ratio already accounts for
 /// it. An empty preference list is an absolute comparison: no calibrator, a
-/// scale of `1.0`, and the CPU model must match. When no candidate is present
+/// scale of `1.0`, and the CPU model must match. Every phase on either side,
+/// other than the chosen calibrator, must be present on both sides; a phase
+/// missing from either side is a runtime error. When no candidate is present
 /// in both sides it is a runtime failure naming the side lacking one.
 pub fn compare(
     current: &MachineTag,
@@ -308,31 +319,63 @@ pub fn compare(
         None => 1.0,
     };
 
-    let compared = phases
+    // Every current phase except the calibrator must have a baseline entry,
+    // and every baseline phase except the calibrator must have a current
+    // entry; a missing phase is a runtime failure, never a silent skip.
+    for phase in phases
         .iter()
         .filter(|phase| Some(phase.name.as_str()) != calibrator)
-        .filter_map(|phase| {
-            let baseline_phase = baseline
-                .phases
-                .iter()
-                .find(|candidate| candidate.name == phase.name)?;
-            let delta_percent = if baseline_phase.p95_ns <= 0.0 {
-                0.0
-            } else {
-                100.0 * (phase.p95_ns / scale - baseline_phase.p95_ns) / baseline_phase.p95_ns
-            };
-            let gated = baseline_phase.p95_ns >= GATE_FLOOR_NS;
-            Some(ComparisonPhase {
-                name: phase.name.clone(),
-                baseline_p95_ns: baseline_phase.p95_ns,
-                current_p95_ns: phase.p95_ns,
-                delta_percent,
-                tolerance_percent: baseline.tolerance_percent,
-                gated,
-                regressed: gated && delta_percent > baseline.tolerance_percent,
-            })
-        })
-        .collect();
+    {
+        if !baseline
+            .phases
+            .iter()
+            .any(|candidate| candidate.name == phase.name)
+        {
+            return Err(format!("missing phase {} from the baseline", phase.name));
+        }
+    }
+    for baseline_phase in baseline
+        .phases
+        .iter()
+        .filter(|phase| Some(phase.name.as_str()) != calibrator)
+    {
+        if !phases.iter().any(|phase| phase.name == baseline_phase.name) {
+            return Err(format!(
+                "missing phase {} from the run",
+                baseline_phase.name
+            ));
+        }
+    }
+
+    let mut compared = Vec::new();
+    for phase in phases
+        .iter()
+        .filter(|phase| Some(phase.name.as_str()) != calibrator)
+    {
+        let baseline_phase = baseline
+            .phases
+            .iter()
+            .find(|candidate| candidate.name == phase.name)
+            .ok_or_else(|| format!("missing phase {} from the baseline", phase.name))?;
+        let delta_percent = if baseline_phase.p95_ns <= 0.0 {
+            0.0
+        } else {
+            100.0 * (phase.p95_ns / scale - baseline_phase.p95_ns) / baseline_phase.p95_ns
+        };
+        let gated = baseline_phase.p95_ns >= GATE_FLOOR_NS;
+        let tolerance_percent = baseline_phase
+            .tolerance_percent
+            .unwrap_or(baseline.tolerance_percent);
+        compared.push(ComparisonPhase {
+            name: phase.name.clone(),
+            baseline_p95_ns: baseline_phase.p95_ns,
+            current_p95_ns: phase.p95_ns,
+            delta_percent,
+            tolerance_percent,
+            gated,
+            regressed: gated && delta_percent > tolerance_percent,
+        });
+    }
 
     Ok(Comparison {
         matched: true,
@@ -388,28 +431,23 @@ fn tag_matches(current: &MachineTag, baseline: &Baseline, normalized: bool) -> b
     let Ok(current_tag) = serde_json::to_value(current) else {
         return false;
     };
-    let keys_match = baseline
-        .machine_tag
-        .iter()
-        .filter(|(key, _)| !(normalized && UNMATCHED_TAG_KEYS.contains(&key.as_str())))
-        .all(|(key, expected)| {
-            current_tag
-                .get(key)
-                .is_some_and(|actual| actual == expected)
-        });
-    let optional_matches = [
-        "target",
-        "transport",
-        "sidecar",
-        "dm_version",
-        "driver_registered",
-    ]
-    .iter()
-    .all(|key| match current_tag.get(*key) {
-        Some(actual) => baseline.machine_tag.get(*key) == Some(actual),
-        None => true,
-    });
-    keys_match && optional_matches
+    let Some(current_tag) = current_tag.as_object() else {
+        return false;
+    };
+    // Symmetric equality: every key on either side must be present and equal
+    // on both sides, except the unmatched keys when normalized.
+    current_tag
+        .keys()
+        .chain(baseline.machine_tag.keys())
+        .all(|key| {
+            if normalized && UNMATCHED_TAG_KEYS.contains(&key.as_str()) {
+                return true;
+            }
+            match (current_tag.get(key), baseline.machine_tag.get(key)) {
+                (Some(actual), Some(expected)) => actual == expected,
+                _ => false,
+            }
+        })
 }
 
 /// The enforced exit code: `4` when `--require-match` sees a machine-tag
@@ -451,8 +489,11 @@ mod tests {
             generated_at: generated_at(),
             iterations: 30,
             warmup: 5,
+            scan_rows: 1_000_000,
+            environments: 4,
+            mock_mode: "none".to_owned(),
             cargo_profile: cargo_profile().to_owned(),
-            machine_tag: crate::machine::detect(),
+            machine_tag: tag(),
             phases,
             comparison: None,
         }
@@ -468,11 +509,19 @@ mod tests {
             ram_bytes: 1,
             rustc: "rustc test".to_owned(),
             cargo_profile: "debug".to_owned(),
+            iterations: 30,
+            warmup: 5,
+            scan_rows: 1_000_000,
+            environments: 4,
+            mock_mode: "none".to_owned(),
+            commit: "0123456789abcdef0123456789abcdef01234567".to_owned(),
             dm_version: None,
             driver_registered: None,
             target: None,
             transport: None,
             sidecar: None,
+            dll_sha256: None,
+            jar_sha256: None,
         }
     }
 
@@ -495,29 +544,36 @@ mod tests {
         }
     }
 
-    fn baseline(tolerance: f64, p95: f64) -> Baseline {
-        let mut machine_tag = serde_json::Map::new();
-        for (key, value) in [
-            ("os", "windows".to_owned()),
-            ("os_build", "22631".to_owned()),
-            ("arch", "x86_64".to_owned()),
-            ("cpu", "cpu".to_owned()),
-        ] {
-            machine_tag.insert(key.to_owned(), Value::String(value));
+    fn tag_map(tag: &MachineTag) -> serde_json::Map<String, Value> {
+        match serde_json::to_value(tag).expect("the tag serializes") {
+            Value::Object(map) => map,
+            other => panic!("the tag is not a JSON object: {other}"),
         }
-        machine_tag.insert("logical_cores".to_owned(), Value::from(20));
-        machine_tag.insert("ram_bytes".to_owned(), Value::from(1));
-        machine_tag.insert("rustc".to_owned(), Value::String("rustc test".to_owned()));
-        machine_tag.insert(
-            "cargo_profile".to_owned(),
-            Value::String("debug".to_owned()),
-        );
+    }
+
+    fn baseline_for(tag: &MachineTag, phases: &[(&str, f64)]) -> Baseline {
+        Baseline {
+            tolerance_percent: 200.0,
+            machine_tag: tag_map(tag),
+            phases: phases
+                .iter()
+                .map(|(name, p95_ns)| BaselinePhase {
+                    name: (*name).to_owned(),
+                    p95_ns: *p95_ns,
+                    tolerance_percent: None,
+                })
+                .collect(),
+        }
+    }
+
+    fn baseline(tolerance: f64, p95: f64) -> Baseline {
         Baseline {
             tolerance_percent: tolerance,
-            machine_tag,
+            machine_tag: tag_map(&tag()),
             phases: vec![BaselinePhase {
                 name: "local.getdata.char".to_owned(),
                 p95_ns: p95,
+                tolerance_percent: None,
             }],
         }
     }
@@ -544,14 +600,38 @@ mod tests {
             keys,
             [
                 "cargo_profile",
+                "environments",
                 "generated_at",
                 "iterations",
                 "machine_tag",
+                "mock_mode",
                 "mode",
                 "phases",
+                "scan_rows",
                 "schema",
                 "warmup",
             ]
+        );
+        let machine_tag = value["machine_tag"].as_object().expect("a tag object");
+        for key in [
+            "iterations",
+            "warmup",
+            "scan_rows",
+            "environments",
+            "mock_mode",
+        ] {
+            assert_eq!(
+                machine_tag.get(key),
+                value.as_object().expect("an object").get(key),
+                "tag {key} agrees with the report"
+            );
+        }
+        assert!(
+            machine_tag
+                .get("commit")
+                .and_then(Value::as_str)
+                .is_some_and(|commit| !commit.is_empty()),
+            "the tag carries a non-empty commit"
         );
 
         let phase = value["phases"][0].as_object().expect("a phase object");
@@ -596,8 +676,17 @@ mod tests {
             report.mode = "mock".to_owned();
             report.target = Some("mock".to_owned());
             report.transport = Some(transport.to_owned());
+            report.scan_rows = 250;
+            report.environments = 2;
+            report.mock_mode = "ok".to_owned();
             report.machine_tag.target = Some("mock".to_owned());
             report.machine_tag.transport = Some(transport.to_owned());
+            report.machine_tag.scan_rows = 250;
+            report.machine_tag.environments = 2;
+            report.machine_tag.mock_mode = "ok".to_owned();
+            if transport == "dll" {
+                report.machine_tag.dll_sha256 = Some("ab".repeat(32));
+            }
 
             let value = serde_json::to_value(&report).expect("report serializes");
             assert_eq!(value["mode"], "mock");
@@ -605,6 +694,18 @@ mod tests {
             assert_eq!(value["transport"], transport);
             assert_eq!(value["machine_tag"]["target"], "mock");
             assert_eq!(value["machine_tag"]["transport"], transport);
+            assert_eq!(value["machine_tag"]["scan_rows"], 250);
+            assert_eq!(value["machine_tag"]["environments"], 2);
+            assert_eq!(value["machine_tag"]["mock_mode"], "ok");
+            assert_eq!(value["machine_tag"]["iterations"], 30);
+            assert_eq!(value["machine_tag"]["warmup"], 5);
+            assert!(value["machine_tag"]["commit"].is_string());
+            assert!(!value["machine_tag"].get("jar_sha256").is_some());
+            if transport == "dll" {
+                assert_eq!(value["machine_tag"]["dll_sha256"], "ab".repeat(32));
+            } else {
+                assert!(value["machine_tag"].get("dll_sha256").is_none());
+            }
 
             // Exactly the required top-level keys; `comparison` is optional and
             // absent when no baseline was supplied.
@@ -612,11 +713,14 @@ mod tests {
                 sorted_keys(&value),
                 [
                     "cargo_profile",
+                    "environments",
                     "generated_at",
                     "iterations",
                     "machine_tag",
+                    "mock_mode",
                     "mode",
                     "phases",
+                    "scan_rows",
                     "schema",
                     "target",
                     "transport",
@@ -642,7 +746,7 @@ mod tests {
         compared.machine_tag.transport = Some("dll".to_owned());
         compared.comparison = Some(Comparison {
             matched: true,
-            tolerance_percent: 50.0,
+            tolerance_percent: 200.0,
             calibrator: None,
             scale: 1.0,
             phases: Vec::new(),
@@ -653,11 +757,14 @@ mod tests {
             [
                 "cargo_profile",
                 "comparison",
+                "environments",
                 "generated_at",
                 "iterations",
                 "machine_tag",
+                "mock_mode",
                 "mode",
                 "phases",
+                "scan_rows",
                 "schema",
                 "target",
                 "transport",
@@ -665,12 +772,34 @@ mod tests {
             ]
         );
 
-        // A `--local` report carries neither optional tag member.
+        // A `--local` report carries neither optional tag member, names the
+        // unused workload defaults, and carries no digest key.
         let local = sample_report();
         let value = serde_json::to_value(&local).expect("report serializes");
+        assert_eq!(value["scan_rows"], 1_000_000);
+        assert_eq!(value["environments"], 4);
+        assert_eq!(value["mock_mode"], "none");
         let machine_tag = value["machine_tag"].as_object().expect("a machine tag");
         assert!(!machine_tag.contains_key("target"));
         assert!(!machine_tag.contains_key("transport"));
+        assert!(!machine_tag.contains_key("dll_sha256"));
+        assert!(!machine_tag.contains_key("jar_sha256"));
+        assert_eq!(machine_tag.get("mock_mode"), Some(&Value::from("none")));
+        assert_eq!(machine_tag.get("scan_rows"), Some(&Value::from(1_000_000)));
+        assert_eq!(machine_tag.get("environments"), Some(&Value::from(4)));
+
+        // The mock tag compares only against a baseline with the same symmetric
+        // tag; a local baseline is a mismatch.
+        let mut mock_current = tag();
+        mock_current.target = Some("mock".to_owned());
+        mock_current.transport = Some("library".to_owned());
+        mock_current.mock_mode = "ok".to_owned();
+        mock_current.scan_rows = 250;
+        mock_current.environments = 2;
+        let phases = vec![phase("mock.connect", 100_000.0)];
+        let mock_baseline = baseline_for(&mock_current, &[("mock.connect", 100_000.0)]);
+        assert!(compare_absolute(&mock_current, &phases, &mock_baseline).matched);
+        assert!(!compare_absolute(&mock_current, &phases, &baseline(200.0, 100_000.0)).matched);
     }
 
     #[test]
@@ -736,41 +865,52 @@ mod tests {
     #[test]
     fn comparison_match_and_mismatch() {
         let current = tag();
-        let phases = vec![phase("local.getdata.char", 200_000.0)];
+        let phases = vec![phase("local.getdata.char", 300_000.0)];
 
-        // A matching tag compares the phase and computes the delta.
+        // A matching tag compares the phase and computes the delta. The default
+        // tolerance is 200%, so a 200% delta is at the limit, never a
+        // regression.
         let matched =
-            compare(&current, &phases, &baseline(50.0, 100_000.0), &[]).expect("compared");
+            compare(&current, &phases, &baseline(200.0, 100_000.0), &[]).expect("compared");
         assert!(matched.matched);
         assert_eq!(matched.calibrator, None);
         assert_eq!(matched.scale, 1.0);
         assert_eq!(matched.phases.len(), 1);
         assert!(matched.phases[0].gated);
-        assert!((matched.phases[0].delta_percent - 100.0).abs() < 1e-9);
-        assert!(matched.phases[0].regressed);
-        assert_eq!(enforced_exit(&matched, true, false), 3);
-        assert_eq!(enforced_exit(&matched, true, true), 3);
+        assert!((matched.phases[0].delta_percent - 200.0).abs() < 1e-9);
+        assert!(!matched.phases[0].regressed);
+        assert_eq!(enforced_exit(&matched, true, false), 0);
+        assert_eq!(enforced_exit(&matched, true, true), 0);
 
-        // Equality with the tolerance is not a regression.
+        // Just above the effective tolerance is a regression.
+        let hot_phases = vec![phase("local.getdata.char", 300_001.0)];
+        let hot =
+            compare(&current, &hot_phases, &baseline(200.0, 100_000.0), &[]).expect("compared");
+        assert!(hot.phases[0].regressed);
+        assert_eq!(enforced_exit(&hot, true, false), 3);
+        assert_eq!(enforced_exit(&hot, true, true), 3);
+
+        // Equality with a custom tolerance is not a regression.
         let at_limit =
-            compare(&current, &phases, &baseline(100.0, 100_000.0), &[]).expect("compared");
+            compare(&current, &phases, &baseline(100.0, 200_000.0), &[]).expect("compared");
+        assert!((at_limit.phases[0].delta_percent - 50.0).abs() < 1e-9);
         assert!(!at_limit.phases[0].regressed);
         assert_eq!(enforced_exit(&at_limit, true, false), 0);
         assert_eq!(enforced_exit(&at_limit, true, true), 0);
 
         // A baseline below the gate floor is reported, never gated.
-        let small = compare(&current, &phases, &baseline(50.0, 50_000.0), &[]).expect("compared");
+        let small = compare(&current, &phases, &baseline(200.0, 50_000.0), &[]).expect("compared");
         assert!(small.matched);
         assert!(!small.phases[0].gated);
         assert!(!small.phases[0].regressed);
         assert_eq!(enforced_exit(&small, true, false), 0);
 
         // Report-only mode never gates.
-        assert_eq!(enforced_exit(&matched, false, false), 0);
-        assert_eq!(enforced_exit(&matched, false, true), 0);
+        assert_eq!(enforced_exit(&hot, false, false), 0);
+        assert_eq!(enforced_exit(&hot, false, true), 0);
 
         // A zero baseline p95 maps to delta 0 and never regresses.
-        let zero = compare(&current, &phases, &baseline(50.0, 0.0), &[]).expect("compared");
+        let zero = compare(&current, &phases, &baseline(200.0, 0.0), &[]).expect("compared");
         assert_eq!(zero.phases[0].delta_percent, 0.0);
         assert!(!zero.phases[0].regressed);
 
@@ -784,7 +924,7 @@ mod tests {
         assert_eq!(enforced_exit(&faster, true, false), 3);
 
         // An absolute comparison still requires the same CPU model.
-        let mut other_cpu = baseline(50.0, 100_000.0);
+        let mut other_cpu = baseline(200.0, 100_000.0);
         other_cpu
             .machine_tag
             .insert("cpu".to_owned(), Value::String("another cpu".to_owned()));
@@ -796,7 +936,7 @@ mod tests {
 
         // A changed matched tag field is a mismatch with no phases. It stays
         // a report unless the caller requires a match.
-        let mut changed = baseline(50.0, 100_000.0);
+        let mut changed = baseline(200.0, 100_000.0);
         changed
             .machine_tag
             .insert("os_build".to_owned(), Value::String("19045".to_owned()));
@@ -819,14 +959,17 @@ mod tests {
         base.phases.push(BaselinePhase {
             name: "cal".to_owned(),
             p95_ns: 1_000_000.0,
+            tolerance_percent: None,
         });
         base.phases.push(BaselinePhase {
             name: "legacy".to_owned(),
             p95_ns: 2_000_000.0,
+            tolerance_percent: None,
         });
         base.phases.push(BaselinePhase {
             name: "small".to_owned(),
             p95_ns: 40_000.0,
+            tolerance_percent: None,
         });
 
         // The first candidate present in both is chosen and recorded.
@@ -873,16 +1016,32 @@ mod tests {
         assert!(hot.regressed);
         assert_eq!(enforced_exit(&compared, true, false), 3);
 
-        // A legacy baseline lacking the new calibrator falls back to the next
-        // candidate.
+        // A legacy baseline lacking the new calibrator while the run still has
+        // it chooses the legacy calibrator and then fails the missing-phase
+        // check on the run's new-calibrator phase.
         let mut legacy_base = base.clone();
         legacy_base.phases.retain(|phase| phase.name != "cal");
-        let compared =
-            compare(&current, &slow, &legacy_base, &["cal", "legacy"]).expect("compared");
+        let error = compare(&current, &slow, &legacy_base, &["cal", "legacy"])
+            .expect_err("the run's cal phase is missing from the baseline");
+        assert!(error.contains("cal"), "{error}");
+        assert!(error.contains("baseline"), "{error}");
+
+        // When both sides lack the new calibrator, the legacy fallback
+        // succeeds and normalizes by the next candidate.
+        let slow_without_cal: Vec<PhaseReport> = slow
+            .iter()
+            .filter(|phase| phase.name != "cal")
+            .cloned()
+            .collect();
+        let compared = compare(
+            &current,
+            &slow_without_cal,
+            &legacy_base,
+            &["cal", "legacy"],
+        )
+        .expect("compared");
         assert_eq!(compared.calibrator.as_deref(), Some("legacy"));
         assert!((compared.scale - 1.6).abs() < 1e-9);
-        // `cal` has no baseline entry and is skipped; the rest normalize by
-        // `legacy`.
         assert_eq!(compared.phases.len(), 2);
         for phase in &compared.phases {
             assert!(
@@ -1076,11 +1235,14 @@ mod tests {
                 sorted_keys(&value),
                 [
                     "cargo_profile",
+                    "environments",
                     "generated_at",
                     "iterations",
                     "machine_tag",
+                    "mock_mode",
                     "mode",
                     "phases",
+                    "scan_rows",
                     "schema",
                     "sidecar",
                     "target",
@@ -1103,7 +1265,7 @@ mod tests {
         let mut compared = sidecar_report("library");
         compared.comparison = Some(Comparison {
             matched: true,
-            tolerance_percent: 50.0,
+            tolerance_percent: 200.0,
             calibrator: None,
             scale: 1.0,
             phases: Vec::new(),
@@ -1114,11 +1276,14 @@ mod tests {
             [
                 "cargo_profile",
                 "comparison",
+                "environments",
                 "generated_at",
                 "iterations",
                 "machine_tag",
+                "mock_mode",
                 "mode",
                 "phases",
+                "scan_rows",
                 "schema",
                 "sidecar",
                 "target",
@@ -1243,11 +1408,14 @@ mod tests {
             keys,
             [
                 "cargo_profile",
+                "environments",
                 "generated_at",
                 "iterations",
                 "machine_tag",
+                "mock_mode",
                 "mode",
                 "phases",
+                "scan_rows",
                 "schema",
                 "target",
                 "transport",
@@ -1310,7 +1478,7 @@ mod tests {
         let phases = vec![phase("mock.connect", 1.0)];
         let current = dm_tag("mock");
 
-        let mut dm_baseline = baseline(50.0, 100.0);
+        let mut dm_baseline = baseline_for(&current, &[("mock.connect", 100.0)]);
         dm_baseline
             .machine_tag
             .insert("target".to_owned(), Value::String("mock".to_owned()));
@@ -1375,7 +1543,7 @@ mod tests {
         let value: Value = serde_json::from_str(&text).expect("the baseline parses");
         assert_eq!(value["schema"].as_u64(), Some(1));
         assert_eq!(value["mode"], "sidecar");
-        assert_eq!(value["tolerance_percent"].as_f64(), Some(50.0));
+        assert_eq!(value["tolerance_percent"].as_f64(), Some(200.0));
         assert_eq!(value["machine_tag"]["target"], "sidecar");
         assert!(value["machine_tag"]["transport"].is_string());
         assert!(value["machine_tag"]["sidecar"].is_string());
@@ -1393,6 +1561,154 @@ mod tests {
         }
 
         let parsed = parse_baseline(&text).expect("parse_baseline accepts it");
-        assert_eq!(parsed.tolerance_percent, 50.0);
+        assert_eq!(parsed.tolerance_percent, 200.0);
+    }
+
+    #[test]
+    fn per_phase_tolerance_and_default_200() {
+        let current = tag();
+        let phases = vec![phase("local.getdata.char", 175_000.0)];
+
+        // A baseline without a top-level tolerance defaults to 200%.
+        let baseline_json = serde_json::json!({
+            "schema": 1,
+            "mode": "local",
+            "machine_tag": tag_map(&current),
+            "phases": [{"name": "local.getdata.char", "p95_ns": 100_000.0}],
+        });
+        let parsed = parse_baseline(&baseline_json.to_string()).expect("the baseline parses");
+        assert_eq!(parsed.tolerance_percent, 200.0);
+        assert_eq!(parsed.phases[0].tolerance_percent, None);
+
+        let compared = compare_absolute(&current, &phases, &parsed);
+        assert_eq!(compared.tolerance_percent, 200.0);
+        assert_eq!(compared.phases[0].tolerance_percent, 200.0);
+        assert!(!compared.phases[0].regressed);
+
+        // A per-phase override is the effective tolerance for that phase; the
+        // top-level `comparison.tolerance_percent` stays the baseline value.
+        let mut overridden = parsed.clone();
+        overridden.phases[0].tolerance_percent = Some(75.0);
+        let at_limit = compare_absolute(&current, &phases, &overridden);
+        assert_eq!(at_limit.tolerance_percent, 200.0);
+        assert_eq!(at_limit.phases[0].tolerance_percent, 75.0);
+        assert!(!at_limit.phases[0].regressed);
+
+        let above_phases = vec![phase("local.getdata.char", 175_001.0)];
+        let above = compare_absolute(&current, &above_phases, &overridden);
+        assert_eq!(above.phases[0].tolerance_percent, 75.0);
+        assert!(above.phases[0].regressed);
+        assert_eq!(enforced_exit(&above, true, false), 3);
+
+        // A top-level tolerance applies to a phase without an override.
+        let mut top_level = parsed;
+        top_level.tolerance_percent = 50.0;
+        let regressed = compare_absolute(&current, &phases, &top_level);
+        assert_eq!(regressed.tolerance_percent, 50.0);
+        assert_eq!(regressed.phases[0].tolerance_percent, 50.0);
+        assert!(regressed.phases[0].regressed);
+    }
+
+    #[test]
+    fn symmetric_tag_match() {
+        let mut current = tag();
+        let phases = vec![phase("local.getdata.char", 300_000.0)];
+        let base = baseline(200.0, 100_000.0);
+        assert!(compare_absolute(&current, &phases, &base).matched);
+
+        // A current key missing from the baseline is a mismatch.
+        current.dll_sha256 = Some("ab".repeat(32));
+        assert!(!compare_absolute(&current, &phases, &base).matched);
+        current.dll_sha256 = None;
+
+        // A baseline key missing from the current tag is a mismatch.
+        let mut missing_current = base.clone();
+        missing_current
+            .machine_tag
+            .insert("jar_sha256".to_owned(), Value::String("cd".repeat(32)));
+        assert!(!compare_absolute(&current, &phases, &missing_current).matched);
+
+        // An extra baseline key is a mismatch.
+        let mut extra_baseline = base.clone();
+        extra_baseline
+            .machine_tag
+            .insert("extra".to_owned(), Value::String("value".to_owned()));
+        assert!(!compare_absolute(&current, &phases, &extra_baseline).matched);
+
+        // A changed value is a mismatch.
+        let mut changed = base;
+        changed
+            .machine_tag
+            .insert("commit".to_owned(), Value::String("fedcba".to_owned()));
+        assert!(!compare_absolute(&current, &phases, &changed).matched);
+
+        // `cpu` is ignored only when the comparison is normalized.
+        let normalized_phases = vec![
+            phase("cal", 1_000_000.0),
+            phase("local.getdata.char", 300_000.0),
+        ];
+        let normalized_base = baseline_for(
+            &current,
+            &[("cal", 1_000_000.0), ("local.getdata.char", 100_000.0)],
+        );
+
+        let mut missing_cpu = normalized_base.clone();
+        missing_cpu.machine_tag.remove("cpu");
+        let compared = compare(&current, &normalized_phases, &missing_cpu, &["cal"])
+            .expect("a normalized comparison");
+        assert!(compared.matched, "a missing cpu matches normalized");
+        assert!(!compare_absolute(&current, &phases, &missing_cpu).matched);
+
+        let mut other_cpu = normalized_base;
+        other_cpu
+            .machine_tag
+            .insert("cpu".to_owned(), Value::String("another cpu".to_owned()));
+        assert!(
+            compare(&current, &normalized_phases, &other_cpu, &["cal"])
+                .expect("a normalized comparison")
+                .matched
+        );
+        assert!(!compare_absolute(&current, &phases, &other_cpu).matched);
+    }
+
+    #[test]
+    fn missing_phase_is_an_error() {
+        let current = tag();
+        let phases = vec![phase("phase.a", 300_000.0), phase("phase.b", 300_000.0)];
+        let base = baseline_for(&current, &[("phase.a", 100_000.0), ("phase.b", 100_000.0)]);
+        assert!(compare_absolute(&current, &phases, &base).matched);
+
+        // A current phase absent from the baseline is an error naming the
+        // phase and the baseline side, never a silent skip.
+        let mut missing_baseline = base.clone();
+        missing_baseline
+            .phases
+            .retain(|baseline_phase| baseline_phase.name != "phase.b");
+        let error = compare(&current, &phases, &missing_baseline, &[])
+            .expect_err("the baseline lacks phase.b");
+        assert!(error.contains("phase.b"), "{error}");
+        assert!(error.contains("baseline"), "{error}");
+
+        // A baseline phase absent from the run is an error naming the phase
+        // and the run side.
+        let mut missing_run = base;
+        missing_run.phases.push(BaselinePhase {
+            name: "phase.c".to_owned(),
+            p95_ns: 100_000.0,
+            tolerance_percent: None,
+        });
+        let error =
+            compare(&current, &phases, &missing_run, &[]).expect_err("the run lacks phase.c");
+        assert!(error.contains("phase.c"), "{error}");
+        assert!(error.contains("run"), "{error}");
+
+        // The chosen calibrator is excluded from both checks.
+        let cal_phases = vec![phase("cal", 1_000_000.0), phase("phase.a", 300_000.0)];
+        let cal_base = baseline_for(&current, &[("cal", 1_000_000.0), ("phase.a", 100_000.0)]);
+        let compared = compare(&current, &cal_phases, &cal_base, &["cal"])
+            .expect("the calibrator is excluded");
+        assert!(compared.matched);
+        assert_eq!(compared.phases.len(), 1);
+        assert_eq!(compared.phases[0].name, "phase.a");
     }
 }

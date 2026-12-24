@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 
 mod cli;
 mod dm;
@@ -40,7 +40,8 @@ pub fn run<I>(args: I) -> ExitCode
 where
     I: IntoIterator<Item = OsString>,
 {
-    let parsed = match parse_args(args) {
+    let raw: Vec<OsString> = args.into_iter().collect();
+    let parsed = match parse_args(raw.clone()) {
         Ok(parsed) => parsed,
         Err(message) => {
             eprintln!("flex-odbc-perf: {message}");
@@ -48,6 +49,14 @@ where
             return ExitCode::from(2);
         }
     };
+    let is_child = is_warmup_child();
+    if warmup_needed(&parsed, is_child) {
+        let child_args = raw.get(1..).unwrap_or(&[]);
+        if let Err(message) = run_warmup_child(child_args) {
+            eprintln!("flex-odbc-perf: {message}");
+            return ExitCode::from(1);
+        }
+    }
     let options = match parsed {
         Parsed::Help => {
             println!("{USAGE}");
@@ -78,6 +87,73 @@ where
     }
 }
 
+/// The environment variable marking a discarded warm-up child process.
+fn warmup_child_env() -> (&'static str, &'static str) {
+    ("FLEX_ODBC_PERF_WARMUP_CHILD", "1")
+}
+
+fn is_warmup_child() -> bool {
+    let (key, value) = warmup_child_env();
+    std::env::var_os(key).is_some_and(|actual| actual.to_str() == Some(value))
+}
+
+/// Only a recorded benchmark run spawns a warm-up child; the child itself,
+/// `--help`, and `--serve` never do.
+fn warmup_needed(parsed: &Parsed, is_child: bool) -> bool {
+    !is_child && matches!(parsed, Parsed::Run(_))
+}
+
+/// Strip the flags the warm-up child must not receive: `--out <path>`,
+/// `--compare <path>`, `--enforce`, and `--require-match`.
+fn warmup_args(args: &[OsString]) -> Vec<OsString> {
+    let mut stripped = Vec::with_capacity(args.len());
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].to_string_lossy();
+        match flag.as_ref() {
+            "--out" | "--compare" => {
+                index += 2;
+            }
+            "--enforce" | "--require-match" => {
+                index += 1;
+            }
+            _ => {
+                stripped.push(args[index].clone());
+                index += 1;
+            }
+        }
+    }
+    stripped
+}
+
+/// Run one discarded warm-up process, capturing its stderr so a failure
+/// propagates the child's diagnostic.
+fn run_warmup_child(args: &[OsString]) -> Result<(), String> {
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("could not locate the benchmark binary: {error}"))?;
+    let (key, value) = warmup_child_env();
+    let output = Command::new(exe)
+        .args(warmup_args(args))
+        .env(key, value)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| format!("could not spawn the warm-up process run: {error}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let detail = stderr.trim();
+    if detail.is_empty() {
+        Err(format!(
+            "the warm-up process run failed with {}",
+            output.status
+        ))
+    } else {
+        Err(format!("the warm-up process run failed: {detail}"))
+    }
+}
+
 fn run_local(options: &Options) -> Result<u8, String> {
     // A baseline is read and validated before any phase runs, so a bad
     // baseline never writes a report.
@@ -86,7 +162,14 @@ fn run_local(options: &Options) -> Result<u8, String> {
         None => None,
     };
 
-    let machine_tag = machine::detect();
+    let mock_mode = machine::mock_mode_for(Target::Local, None);
+    let machine_tag = machine::detect(
+        options.iterations,
+        options.warmup,
+        options.scan_rows,
+        options.environments,
+        &mock_mode,
+    );
     let fixture = Fixture::new();
     let phases: Vec<report::PhaseReport> = fixture
         .run_all(options.iterations, options.warmup)
@@ -107,6 +190,9 @@ fn run_local(options: &Options) -> Result<u8, String> {
         generated_at: report::generated_at(),
         iterations: options.iterations,
         warmup: options.warmup,
+        scan_rows: options.scan_rows,
+        environments: options.environments,
+        mock_mode,
         cargo_profile: machine::cargo_profile().to_owned(),
         machine_tag,
         phases,
@@ -266,5 +352,61 @@ mod tests {
             error.contains("--require-match may appear only once"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn warmup_argument_stripping() {
+        let os = |args: &[&str]| -> Vec<OsString> { args.iter().map(OsString::from).collect() };
+        let args = os(&[
+            "--target",
+            "mock",
+            "--library",
+            "--iterations",
+            "3",
+            "--out",
+            "target/perf/out.json",
+            "--compare",
+            "target/perf/base.json",
+            "--enforce",
+            "--require-match",
+            "--scan-rows",
+            "250",
+        ]);
+        assert_eq!(
+            warmup_args(&args),
+            os(&[
+                "--target",
+                "mock",
+                "--library",
+                "--iterations",
+                "3",
+                "--scan-rows",
+                "250"
+            ])
+        );
+        assert_eq!(
+            warmup_args(&os(&["--local", "--out", "x.json", "--enforce"])),
+            os(&["--local"])
+        );
+        assert_eq!(warmup_child_env(), ("FLEX_ODBC_PERF_WARMUP_CHILD", "1"));
+
+        let run = parse(&["--local"]).expect("a run parses");
+        assert!(warmup_needed(&run, false));
+        assert!(!warmup_needed(&run, true));
+        let help = parse(&["--help"]).expect("help parses");
+        assert!(!warmup_needed(&help, false));
+        let serve = parse(&[
+            "--serve",
+            "--tls-cert",
+            "cert.pem",
+            "--tls-key",
+            "key.pem",
+            "--bind",
+            "127.0.0.1:0",
+            "--token-file",
+            "token.txt",
+        ])
+        .expect("serve parses");
+        assert!(!warmup_needed(&serve, false));
     }
 }

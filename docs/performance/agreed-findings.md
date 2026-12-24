@@ -138,6 +138,30 @@ scope, and the governing ADR/contract constraint.
   `tolerance_percent` value in `tools/perf/baselines/java-h2.json`.
 - **Constraint:** ADR 0016 §4 (`:96-117`). This audit does not edit the
   baseline or the tolerance; the change is a separate coder PR.
+- **Resolved (2026-12-23, `perf-measurement-integrity`):** the default
+  tolerance is raised 50 % to 200 % (2×), with an optional per-phase
+  `tolerance_percent` override on baseline phase entries; a baseline without a
+  top-level tolerance uses 200 %. `tools/perf/baselines/java-h2.json` raises
+  its tolerance to 200 %; the DM baselines keep their recorded 30 %. `run`
+  gains one discarded warm-up process run before the recorded run: the child
+  inherits the arguments minus `--out`, `--compare`, `--enforce`, and
+  `--require-match`, sees `FLEX_ODBC_PERF_WARMUP_CHILD=1` and does not spawn
+  again, writes no report, and its stderr is propagated with exit 1 on failure;
+  `--serve` and `--help` never spawn a child. `--enforce` stays opt-in and now
+  gates on the raised tolerance. Acceptance: three consecutive runs on the
+  same tag and profile, with runs 2 and 3 compared against a baseline built
+  from run 1 carrying per-phase tolerances at least the observed spread,
+  report `0 regressed` with `--enforce`; the measured spreads are recorded
+  with the change. Measured (2026-12-24, debug, 30 iterations, 5 warm-up):
+  local three runs — max spread `local.getdata.sint8` 2.43× (p95
+  14.6/9.8/23.8 µs; tolerance 242.86 %), `local.getdata.char_parts` 1.62×
+  (241.2/160.8/149.0 µs), `local.getdata.char` 1.45×, `local.getdata.wchar`
+  1.34×, every other phase ≤ 1.33× and tolerance 200 %; runs 2 and 3 against
+  the run-1 baseline reported `0 regressed`. Mock three runs (`--target mock
+  --library --scan-rows 250 --environments 2 --skip-lob`) — max normalized
+  spread `mock.wide.info` 2.39× (raw 1.70×, p95 4.4/3.0/5.1 µs; tolerance
+  239 %), every other phase ≤ 1.72× normalized (max raw 1.88×) and tolerance
+  200 %; runs 2 and 3 against the run-1 baseline reported `0 regressed`.
 
 ### P2 — The comparison key omits every setting that changes the workload (high)
 
@@ -177,6 +201,16 @@ scope, and the governing ADR/contract constraint.
   `tools/perf/src/lib.rs`, `tools/perf/src/mock/mod.rs`.
 - **Constraint:** ADR 0016 §4 (`:113-117`) requires a baseline to compare only
   against a tag with the same fields.
+- **Resolved (2026-12-23, `perf-measurement-integrity`):** the report top
+  level and the machine tag now record `iterations`, `warmup`, `scan_rows`,
+  `environments`, and `mock_mode` (`ok`, `bench`, or `bench-floor` for the
+  mock target, `none` otherwise). Tag matching is symmetric: every current and
+  every baseline tag key must be present and equal on both sides, except `cpu`
+  when normalized as the calibrator. A phase missing from either side is now
+  a comparison error naming the missing phase and side (exit 1), never a
+  silent skip. Acceptance: a `--scan-rows 1000` baseline compared against a
+  `--scan-rows 1000000` run reports `matched: false` and
+  `machine tag mismatch; comparison skipped`.
 
 ### P3 — The machine tag carries no commit, jar, or DLL identity (high)
 
@@ -206,6 +240,16 @@ scope, and the governing ADR/contract constraint.
 - **One-PR scope:** `tools/perf/src/machine.rs` and the two report builders.
 - **Constraint:** ADR 0016 §4 (`:113-117`); the audit skill's own rule that the
   tag hashes no commit, jar, or DLL.
+- **Resolved (2026-12-23, `perf-measurement-integrity`):** the machine tag now
+  records `commit` — the non-empty `FLEX_ODBC_PERF_COMMIT` override, otherwise
+  `git rev-parse HEAD`, otherwise `unknown` — plus an optional `dll_sha256`
+  (lowercase hex SHA-256 of the `--dll` path or `FLEX_ODBC_DLL` for `--dm`) and
+  an optional `jar_sha256` (the `.jar` token in a sidecar command that
+  resolves to an existing file), each recorded only where that artifact is
+  used. All three are compared like every other tag key under symmetric tag
+  matching. Acceptance: a baseline captured on commit A compared against a run
+  on commit B prints `machine tag mismatch; comparison skipped` and reports
+  `matched: false`.
 
 ### P4 — The ADR-required per-push benchmark has no CI job (medium)
 

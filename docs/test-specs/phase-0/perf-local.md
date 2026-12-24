@@ -6,12 +6,23 @@ This spec covers queued task `0-perf-core`. It creates the benchmark crate
 the machine tag, the JSON report, host-local timing over an in-process mock
 setup, and a report-only script.
 
+Task `perf-measurement-integrity` (performance findings P1, P2, P3) revises the
+shared contract recorded in this spec: the default p95 tolerance is 200% with
+an optional per-phase override, every benchmark run does one discarded warm-up
+process run, the report and machine tag record the workload keys
+(`iterations`, `warmup`, `scan_rows`, `environments`, `mock_mode`) and artifact
+identity (`commit`, optional `dll_sha256`/`jar_sha256`), and comparison
+requires symmetric tag equality and rejects a phase missing from either side.
+
 This is a **tooling** fixture, not an ODBC function capture. There is no SQL
-Server scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no
-baseline JSON, and no `PENDING_REPLAY` work. Nothing under
-`tools/sqlserver-baseline/`, `test-data/expected/`, `docs/deferred.md`, `sdk/`,
-`proto/`, `test-harness/`, or `samples/` changes. The spec file is the only
-tester artifact.
+Server scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, and no
+`PENDING_REPLAY` work. Nothing under `tools/sqlserver-baseline/`,
+`test-data/expected/`, `docs/deferred.md`, `sdk/`, `proto/`, `test-harness/`,
+or `samples/` changes. The tester artifacts for the measurement-integrity
+revision are this spec, `perf-mock.md`, and the P1/P2/P3 resolved lines in
+`docs/performance/agreed-findings.md`. No new baseline JSON is checked in; the
+coder raises `tools/perf/baselines/java-h2.json`'s `tolerance_percent` from
+50.0 to 200.0.
 
 **Revision (P10/P11/P14, performance findings).** This spec now also carries
 the `scripts/perf.ps1 -Profile` contract, the release-baseline contract, and
@@ -27,19 +38,27 @@ In scope:
 
 - the crate scaffolding, CLI parsing, machine tag, JSON report;
 - `--local`: host-local timing over an in-process mock setup;
-- `scripts/perf.ps1` report-only by default.
+- `scripts/perf.ps1` report-only by default;
+- the shared measurement-integrity contract for every benchmark target: 200%
+  default and per-phase tolerance, the discarded warm-up process run, the
+  workload and identity keys, symmetric tag matching, and the missing-phase
+  error.
 
-Out of scope (later tasks `0-perf-mock`, `0-perf-mock-bench`): `--target mock`,
-`--library`/`--dll` transports, the 1M-row paging scan,
-`MOCK_SIDECAR_MODE=bench`, and any scheduled Driver Manager job or `--dm`
-transport. The periodic DM job is scheduled in the follow-on Java epic (the
-2026-12-13 owner decision); it is not planned here.
+Out of scope: the `--target mock` and `--target sidecar` phase lists and
+workloads (`perf-mock.md`, `java-sidecar-perf-target.md`), the Driver Manager
+job (`perf-dm-nightly.md`), and any change to the conformance mock. The shared
+report, machine-tag, tolerance, warm-up, and comparison contract in this spec
+applies to every target.
 
 ## Normative sources
 
 - The task's settled contract: the architect owns the crate membership, the
   `--local` mechanics, the data page, the phase list, the CLI, the report
   schema, the machine-tag/tolerance rules, and the script.
+- The settled contract for task `perf-measurement-integrity`: the raised stock
+  tolerance and per-phase override, the warm-up process run, the completed
+  report comparison key, the artifact identity keys, and the comparison and
+  test requirements below.
 - `docs/adr/0016-performance-benchmarking.md`: the design. This task
   implements only the `--local` row of ADR 0016 §2 and the report-only stage
   of §8. The architect amends §6 to describe the workspace-membership decision
@@ -162,7 +181,10 @@ The crate is a member of the root Cargo workspace so the acceptance command
 - Dependencies (workspace deps only; no new native dependency):
   `flex-odbc = { path = "../../sdk" }`,
   `flex-odbc-proto = { path = "../../crates/flex-odbc-proto" }`,
-  `serde.workspace = true`, `serde_json.workspace = true`, and on Windows
+  `serde.workspace = true`, `serde_json.workspace = true`,
+  `sha2.workspace = true` (added by `perf-measurement-integrity` for the
+  lowercase hex SHA-256 artifact digests; `sha2` is already a workspace
+  dependency), and on Windows
   `windows-sys.workspace = true` with the features the machine tag needs
   (`Win32_Foundation`, `Win32_System_SystemInformation`; add a feature module
   if a chosen API lives elsewhere). Dev-dependency: `tempfile.workspace =
@@ -204,9 +226,14 @@ flex-odbc-perf --local [--iterations N] [--warmup N] [--out PATH]
   `--enforce` without `--compare` is a usage error.
 - Value flags may appear once; a duplicate is a usage error. `--enforce` may
   appear once.
-- `--target`, `--dm`, `--library`, and `--dll` are recognized only to produce a
-  clear "not implemented in this task" usage error naming the flag; they are
-  never silently ignored. Any other unknown flag is a usage error.
+- The `--local` form accepts only the flags above. `--target`, `--dm`,
+  `--library`, `--dll`, `--sidecar`, `--scan-rows`, `--environments`, and
+  `--skip-lob` belong to the mock, sidecar, and DM contracts
+  (`perf-mock.md`, `java-sidecar-perf-target.md`, `perf-dm-nightly.md`); with
+  `--local` they are usage errors naming the flag, never silently ignored. The
+  run also accepts `--require-match` with `--compare` (`perf-dm-nightly.md`),
+  which the warm-up child does not receive. Any other unknown flag is a usage
+  error.
 - `--help`/`-h` prints the usage line to stdout and exits 0.
 - The short human summary always goes to stderr. Stdout carries only the JSON
   report (when `--out` is absent), so a caller can pipe or capture it.
@@ -222,24 +249,32 @@ writes no report, and exits 2.
 
 Top level (all required): `schema` (integer, `1`), `mode` (`"local"`);
 `generated_at` (RFC3339 UTC string); `iterations` (integer); `warmup`
-(integer); `cargo_profile` (`"debug"` or `"release"`, from
-`cfg!(debug_assertions)`); `machine_tag` (object); `phases` (array). With
-`--compare` only: `comparison` (object).
+(integer); `scan_rows` (integer; `options.scan_rows`, default `1,000,000` and
+unused for `--local`); `environments` (integer; `options.environments`, default
+`4` and unused for `--local`); `mock_mode` (string; `"none"` for `--local` and
+`--target sidecar`, and the effective `MOCK_SIDECAR_MODE` for `--target mock`);
+`cargo_profile` (`"debug"` or `"release"`, from `cfg!(debug_assertions)`);
+`machine_tag` (object); `phases` (array). With `--compare` only: `comparison`
+(object).
 
 Per phase (all required): `name` (string), `samples` (integer, equals
 `iterations`), `p50_ns` / `p95_ns` / `p99_ns` (f64 nanoseconds),
 `throughput_per_sec` (f64).
 
 Full example (values illustrative; the phase list is truncated here only for
-size — a real report carries all 26 phases in the table order):
+size — a real report carries all 26 phases in the table order). `dll_sha256`
+and `jar_sha256` are absent for `--local`:
 
 ```json
 {
   "schema": 1,
   "mode": "local",
-  "generated_at": "2026-12-13T14:05:09Z",
+  "generated_at": "2026-12-23T14:05:09Z",
   "iterations": 30,
   "warmup": 5,
+  "scan_rows": 1000000,
+  "environments": 4,
+  "mock_mode": "none",
   "cargo_profile": "debug",
   "machine_tag": {
     "os": "windows",
@@ -249,7 +284,13 @@ size — a real report carries all 26 phases in the table order):
     "logical_cores": 20,
     "ram_bytes": 34359738368,
     "rustc": "rustc 1.100.1 (f9d1c9b0f 2025-11-14)",
-    "cargo_profile": "debug"
+    "cargo_profile": "debug",
+    "iterations": 30,
+    "warmup": 5,
+    "scan_rows": 1000000,
+    "environments": 4,
+    "mock_mode": "none",
+    "commit": "0123456789abcdef0123456789abcdef01234567"
   },
   "phases": [
     {
@@ -271,14 +312,14 @@ size — a real report carries all 26 phases in the table order):
   ],
   "comparison": {
     "matched": true,
-    "tolerance_percent": 50.0,
+    "tolerance_percent": 200.0,
     "phases": [
       {
         "name": "local.getdata.char",
         "baseline_p95_ns": 2000.0,
         "current_p95_ns": 2345.0,
         "delta_percent": 17.25,
-        "tolerance_percent": 50.0,
+        "tolerance_percent": 200.0,
         "regressed": false
       }
     ]
@@ -304,32 +345,73 @@ Required keys and sources (no new native dependency):
 | `ram_bytes` | integer | `GlobalMemoryStatusEx().ullTotalPhys` (`u64`) |
 | `rustc` | string | first line of `rustc -vV`; `"unknown"` if the command fails |
 | `cargo_profile` | string | `cfg!(debug_assertions)` → `"debug"`, else `"release"`; equals the top-level field |
+| `iterations` | integer | the run's `iterations`; equals the top-level field |
+| `warmup` | integer | the run's `warmup`; equals the top-level field |
+| `scan_rows` | integer | the run's `scan_rows`; equals the top-level field (default `1,000,000`; unused for `--local` and `--target sidecar`) |
+| `environments` | integer | the run's `environments`; equals the top-level field (default `4`; unused for `--local`) |
+| `mock_mode` | string | effective `MOCK_SIDECAR_MODE` for `--target mock`: `"ok"` when unset or empty, `"bench"`, or `"bench-floor"`; any other value maps to `"ok"`. `"none"` for `--local` and `--target sidecar` |
+| `commit` | string | `FLEX_ODBC_PERF_COMMIT` when set and non-empty; else the trimmed output of `git rev-parse HEAD`; else `"unknown"` (git missing, failing, or empty) |
 
-Room for later DM fields: define optional `dm_version` (string) and
-`driver_registered` (bool) members, omitted in local mode
-(`skip_serializing_if`). They are not part of this task's comparison.
+Optional keys and sources (`skip_serializing_if = "Option::is_none"`):
 
-The machine tag is assembled once before the timed phases. The `rustc -vV`
-subprocess is the only child process and runs outside every timed region;
-`--local` timing itself spawns no sidecar, TLS, IPC, or child process.
+| Key | Type | Source |
+| --- | --- | --- |
+| `target` | string | `"mock"` or `"sidecar"` (from `perf-mock.md` / the sidecar spec); absent for `--local` |
+| `transport` | string | `"library"`, `"dll"`, or `"dm"`; absent for `--local` |
+| `sidecar` | string | the exact `--sidecar` command line for `--target sidecar`; absent otherwise |
+| `dm_version` | string | the loaded `odbc32.dll` version for `--dm`; absent otherwise |
+| `driver_registered` | bool | whether the real ODBC keys resolve the DSN's driver to an existing DLL for `--dm`; absent otherwise |
+| `dll_sha256` | string | lowercase hex SHA-256 of the DLL file: hash `PATH` for `--dll PATH`, hash `FLEX_ODBC_DLL` for `--dm`; absent for `--library` and `--local` |
+| `jar_sha256` | string | lowercase hex SHA-256 of the sidecar JAR: present for `--target sidecar` when the sidecar command contains a whitespace-separated token ending in `.jar` that resolves to an existing file (the first such token when more than one qualifies); absent otherwise, including `--target mock` and `--local` |
+
+The first eight required keys are the 0-perf-core tag; the next six required
+keys and the two digest keys are added by `perf-measurement-integrity`. The
+optional `target`, `transport`, `sidecar`, `dm_version`, and
+`driver_registered` keys are unchanged from the mock, sidecar, and DM specs.
+
+The machine tag is assembled once before the timed phases. Tag assembly may run
+`git rev-parse HEAD` and `rustc -vV` subprocesses and read the referenced DLL or
+JAR for hashing, all outside every timed region. Before the recorded run,
+`lib.rs::run` also executes one discarded warm-up process run (see "Warm-up
+process run"); `--local` timing itself spawns no sidecar, TLS, IPC, or child
+process.
 
 ### Machine-tag matching and `comparison`
 
-The `--compare` baseline is a prior report JSON that additionally carries a
-top-level `tolerance_percent` (f64; default `50.0` when absent). It must have
-`schema: 1`, `mode`, `machine_tag`, and `phases`; otherwise the tool exits 1
-with a stderr message and writes no report.
+The `--compare` baseline is a prior report JSON that may additionally carry a
+top-level `tolerance_percent` (f64; default `200.0` when absent) and an optional
+per-phase `tolerance_percent` (f64, serde default `None`) on a phase entry. It
+must have `schema: 1`, `mode`, `machine_tag`, and `phases`; otherwise the tool
+exits 1 with a stderr message and writes no report. `parse_baseline` keeps
+reading `tolerance_percent`, `machine_tag`, and `phases`; the workload keys are
+carried in the tag.
 
-- `matched` is true only when, for every key the baseline `machine_tag`
-  records, the current machine tag has the same key with an equal JSON value.
-  A missing key or a different value is a mismatch. Extra keys in the current
-  tag are ignored (forward compatibility). A mismatch is reported
+- `matched` is true only when the current tag and the baseline tag are
+  **symmetrically equal**: for every key in either tag, the key must be present
+  and equal in both tags. Except `cpu` when the comparison is normalized
+  (`UNMATCHED_TAG_KEYS = ["cpu"]`, the mock and sidecar calibrator comparison),
+  a key missing from either side is a mismatch, as is a different value. An
+  extra baseline key or an extra current key is therefore a mismatch. This
+  covers the identity keys (`commit`, `dll_sha256`, `jar_sha256`) and the
+  workload keys (`iterations`, `warmup`, `scan_rows`, `environments`,
+  `mock_mode`) as well as all existing keys. A mismatch is reported
   (`comparison.matched = false`, `comparison.phases = []`) and is never a gate
   failure.
-- When `matched` is true, one `comparison.phases` entry is produced for every
-  current phase name that also exists in the baseline `phases`, in current
-  report order. A baseline phase absent from the run is ignored; a current
-  phase absent from the baseline is not compared.
+- When `matched` is true, calibrator selection (the normalized targets only)
+  requires a common candidate from the preference list; no common candidate is
+  a runtime failure (exit 1) naming the side lacking one. Then every current
+  phase except the chosen calibrator must have a baseline entry, and every
+  baseline phase except the chosen calibrator must have a current entry;
+  otherwise `compare` returns `Err` naming the missing phase and the side it
+  is missing from (`baseline` or `run`). That is a runtime failure (exit 1,
+  writes no report), never a gate verdict. A phase missing from either side is
+  never silently skipped.
+- The legacy calibrator fallback applies only when both sides lack the new
+  calibrator: a legacy baseline that lacks the new calibrator while the run
+  includes it chooses the legacy calibrator and then fails the missing-phase
+  check on the run's new-calibrator phase. The unit test case "a legacy
+  baseline lacking the new calibrator falls back to the next candidate" is
+  revised accordingly.
 - `delta_percent = 100.0 * (current_p95_ns - baseline_p95_ns) /
   baseline_p95_ns`, as f64. If `baseline_p95_ns <= 0`, `delta_percent = 0.0`.
   A normalized comparison (the mock and sidecar targets, `perf-dm-nightly.md`)
@@ -339,14 +421,21 @@ with a stderr message and writes no report.
 - `gated = baseline_p95_ns >= 100_000` (the 100 µs gate floor): a sub-floor
   phase is reported but cannot gate, because at that scale the p95 measures
   timer granularity and syscall jitter.
+- The effective tolerance for a compared phase is its baseline per-phase
+  `tolerance_percent` override when present, else the baseline top-level
+  `tolerance_percent` (default `200.0`). Each `comparison.phases` entry copies
+  that effective tolerance. A baseline may record per-phase tolerances at
+  least the observed three-run spread (at least 2x / 200% on noisy phases).
 - `regressed = gated && delta_percent > tolerance_percent` (strictly greater).
-  Each entry copies the baseline's `tolerance_percent`.
 - `--enforce` exits 3 when any entry has `regressed = true`; otherwise 0.
   Report-only mode always exits 0. `comparison.matched = false` never gates.
-- The initial enforced tolerance is a deliberately loose 50% p95, provisional.
-  It is tightened only from observed run-to-run spread once a dozen or more
-  matched-machine-tag runs exist, independently per machine tag. No baseline
-  is checked in by this task.
+- The default tolerance is 200% (2x), raised from the provisional 50%.
+  `--enforce` remains opt-in; with the raised tolerance and the warm-up
+  process run, `--enforce` gates on the effective tolerance. No new baseline
+  JSON is checked in by this task; the existing
+  `tools/perf/baselines/java-h2.json` raises its recorded
+  `tolerance_percent` from 50.0 to 200.0, and the DM baselines keep their
+  recorded 30.0.
 
 ## `--local` setup contract
 
@@ -623,13 +712,57 @@ and `SQLLEN` length outputs.
 
 See "Machine-tag matching and `comparison`" for the JSON shape. Behavior:
 
-- `--compare BASELINE` reads and validates the baseline before any phase runs;
-  a read, parse, or `schema` failure writes no report and exits 1.
+- In the recorded run, `--compare BASELINE` reads and validates the baseline
+  before any phase runs; a read, parse, or `schema` failure writes no report and
+  exits 1.
+- The effective tolerance is the baseline per-phase `tolerance_percent` when
+  present, else the baseline top-level `tolerance_percent` (default `200.0`).
 - Report-only (no `--enforce`) exits 0 even when a phase regressed.
 - `--enforce` exits 3 when at least one `comparison.phases` entry has
   `regressed = true`; otherwise 0.
 - A machine-tag mismatch reports `matched = false` and never fails the run,
   even with `--enforce`.
+- With matched tags, a current phase missing from the baseline or a baseline
+  phase missing from the run (other than the chosen calibrator) is a runtime
+  failure: `compare` returns an error naming the phase and side, the tool exits
+  1, and no report is written.
+
+## Warm-up process run
+
+Every benchmark run (`Parsed::Run`, for every target) performs one discarded
+warm-up process run before the recorded run:
+
+- `lib.rs::run` spawns `current_exe()` once with the same command-line
+  arguments minus `--out <path>`, `--compare <path>`, `--enforce`, and
+  `--require-match`, setting `FLEX_ODBC_PERF_WARMUP_CHILD=1` in the child
+  environment. It discards the child's stdout, captures the child's stderr,
+  and waits for the child to exit; then it runs the recorded benchmark.
+- A process that sees `FLEX_ODBC_PERF_WARMUP_CHILD=1` is the warm-up child and
+  skips spawning a warm-up child. `--serve` and `--help` never spawn a warm-up
+  child.
+- The warm-up child writes no `--out` file (the flag is stripped, so its report
+  goes to stdout and is discarded by the parent) and performs no comparison.
+  The recorded run's report is the only report; a run with `--out` writes
+  exactly one report and exits 0, and the warm-up child does not overwrite it.
+- If the warm-up child fails (a non-zero exit or a spawn failure), the parent
+  returns an error containing the child's stderr and exits 1. For example,
+  `--dll PATH` without the trust seam still exits 1 with `test trust seam
+  absent`. On success the child's stderr is discarded and the parent proceeds
+  with the recorded run.
+- For `--target mock` and `--target sidecar`, the warm-up child runs the full
+  benchmark including starting its own sidecar, so each recorded run
+  sequentially starts one warm-up child (and its sidecar) and then the
+  recorded run's own sidecar. The parent's recorded report is unchanged.
+- Warm-up argument stripping is a unit-testable helper: the child argv omits
+  `--out` and its value, `--compare` and its value, `--enforce`, and
+  `--require-match`, and preserves every other argument in order.
+- Acceptance: three consecutive runs on the same tag/profile, with run 2 and
+  run 3 compared against a baseline built from run 1 (carrying per-phase
+  `tolerance_percent` values at least the observed three-run spread), report 0
+  regressions with `--enforce` (exit 0). The coder records the measured
+  three-run spreads and the per-phase tolerances used in this spec's P1
+  acceptance evidence or in the P1 resolved line in
+  `docs/performance/agreed-findings.md`.
 
 ## `scripts/perf.ps1`
 
@@ -716,8 +849,9 @@ and the full ordered phase list. The local baseline has no top-level or tag
 `transport: "library"`, `machine_tag.target: "mock"`,
 `machine_tag.transport: "library"`. Neither carries `dll_sha256`, `jar_sha256`,
 `dm_version`, or `driver_registered` (library/local runs). `tolerance_percent`
-is optional (the comparison default is 50.0). The existing debug baselines
-(`java-h2.json`, `mock-dm.json`, `java-h2-dm.json`) are unchanged.
+is optional (the comparison default is 200.0). The existing debug baselines
+(`java-h2.json`, `mock-dm.json`, `java-h2-dm.json`) are unchanged by P10
+(`java-h2.json`'s `tolerance_percent` is raised to 200.0 by P1–P3).
 
 P10 acceptance: three consecutive release runs of
 `.\scripts\perf.ps1 -Target mock -Profile release -Out target\perf\release-mock-<n>.json`
@@ -740,22 +874,34 @@ that spawns `env!("CARGO_BIN_EXE_flex-odbc-perf")`), all run with
 | Test | Assertion |
 | --- | --- |
 | `percentiles_nearest_rank` | samples 1..=100 give p50 50, p95 95, p99 99; `n = 30` gives the 15th/29th/30th sorted values; `n = 1` gives the single value for all three |
-| `machine_tag_fields_present` | the built tag has non-empty `os`, `os_build`, `arch`, `cpu`, `rustc`; `os == "windows"`; `logical_cores >= 1`; `ram_bytes > 0`; `cargo_profile` agrees with `cfg!(debug_assertions)` |
-| `report_json_round_trip` | serialize then deserialize a report; the JSON object has exactly the required top-level keys and every phase has `name`, `samples`, `p50_ns`, `p95_ns`, `p99_ns`, `throughput_per_sec`; numeric metrics are JSON numbers (f64), not strings |
-| `comparison_match_and_mismatch` | equal tags → `matched = true` and per-phase `delta_percent`; one changed tag field → `matched = false`, `phases` empty, and `--enforce` still exits 0; `delta > tolerance` → `regressed = true`, equality → false; `delta = 0` for a zero baseline p95 |
+| `machine_tag_fields_present` | the built tag has non-empty `os`, `os_build`, `arch`, `cpu`, `rustc`, `commit`; `os == "windows"`; `logical_cores >= 1`; `ram_bytes > 0`; `cargo_profile` agrees with `cfg!(debug_assertions)`; `iterations`, `warmup`, `scan_rows`, `environments`, and `mock_mode` equal the run options; `dll_sha256`/`jar_sha256` are absent for a plain or `--library` run |
+| `report_json_round_trip` | serialize then deserialize a report; the JSON object has exactly the required top-level keys (`cargo_profile`, `generated_at`, `iterations`, `machine_tag`, `mode`, `phases`, `schema`, `scan_rows`, `environments`, `mock_mode`, `warmup`) and every phase has `name`, `samples`, `p50_ns`, `p95_ns`, `p99_ns`, `throughput_per_sec`; numeric metrics are JSON numbers (f64), not strings; the machine tag carries `iterations`, `warmup`, `scan_rows`, `environments`, `mock_mode`, and `commit` (plus the exact per-target key lists in `mock_report_round_trip`/`sidecar_report_round_trip`) |
+| `per_phase_tolerance_and_default_200` | a baseline without a top-level `tolerance_percent` uses 200.0; a baseline phase with `tolerance_percent: Some(x)` uses `x` as the compared phase's `tolerance_percent` and regression threshold; equality with the effective tolerance is not a regression and a delta just above it is; the top-level `comparison.tolerance_percent` stays the baseline top-level value |
+| `symmetric_tag_match` | equal tags match; a current tag key missing from the baseline, a baseline tag key missing from the current tag, an extra baseline key, an extra current key, and a changed value each give `matched = false`; `cpu` is ignored only when the comparison is normalized (missing or changed `cpu` matches normalized, mismatches absolute) |
+| `missing_phase_is_an_error` | with matched tags: a current phase absent from the baseline returns `Err` naming the phase and `baseline`; a baseline phase absent from the run returns `Err` naming the phase and `run`; the chosen calibrator is excluded from both checks; `comparison_normalizes_by_the_calibrator` is revised so the legacy fallback succeeds only when both sides lack the new calibrator (a run phase missing from the baseline is an error) |
+| `commit_resolution` | `FLEX_ODBC_PERF_COMMIT` set and non-empty overrides git; unset or empty falls back to the trimmed `git rev-parse HEAD`; a failing or unavailable git or empty output yields `"unknown"` |
+| `artifact_digest_presence_and_comparison` | `dll_sha256` is the lowercase hex SHA-256 of `PATH` for `--dll PATH` and of `FLEX_ODBC_DLL` for `--dm`, and absent for `--library`/`--local`; `jar_sha256` is present with the correct lowercase hex SHA-256 when a sidecar command has a whitespace-separated token ending in `.jar` that exists, and absent when no such token/file exists; changing `commit`, `dll_sha256`, or `jar_sha256` is a tag mismatch |
+| `mock_mode_mapping` | effective mock mode maps unset, empty, and any value other than `bench`/`bench-floor` to `"ok"`, `"bench"` to `"bench"`, and `"bench-floor"` to `"bench-floor"`; `--local` and `--target sidecar` report and tag `"none"` |
+| `warmup_argument_stripping` | the child-argument helper drops `--out` and its value, `--compare` and its value, `--enforce`, and `--require-match`, and preserves every other argument in order; the child environment sets `FLEX_ODBC_PERF_WARMUP_CHILD=1` |
+| `comparison_match_and_mismatch` | equal tags → `matched = true` and per-phase `delta_percent`; one changed tag field → `matched = false`, `phases` empty, and `--enforce` still exits 0; `delta > effective tolerance` → `regressed = true`, equality → false; `delta = 0` for a zero baseline p95; default with no top-level tolerance is 200.0 |
 | `cli_parsing_errors` | no args; `--enforce` without `--compare`; `--iterations 0`; `--warmup -1`; `--target mock`; `--dm`; `--library`; `--dll`; an unknown flag — each exits 2, names the offending flag, writes nothing to stdout, and writes the reason to stderr; `--help` exits 0 |
 | `generated_at_is_rfc3339_utc` | the string matches `YYYY-MM-DDTHH:MM:SSZ` and parses as a UTC instant (no date crate; assert the shape and the trailing `Z`) |
+| `java_h2_baseline_is_valid` (ignored) | `tools/perf/baselines/java-h2.json` has `tolerance_percent == 200.0` and `parse_baseline` returns 200.0; `mock-dm.json` and `java-h2-dm.json` keep 30.0 (`dm_baselines_are_valid`) |
 
 One end-to-end acceptance test (integration test spawning
 `env!("CARGO_BIN_EXE_flex-odbc-perf")`):
 
 | Test | Assertion |
 | --- | --- |
-| `local_report_covers_phases` | `--local --iterations 3 --warmup 1 --out <temp>` exits 0; the file parses; `schema == 1`, `mode == "local"`, `iterations == 3`, `warmup == 1`, `cargo_profile == "debug"` (the spawned binary is a test build); machine tag `os == "windows"`, `logical_cores >= 1`, `ram_bytes > 0`; `phases` names equal the 26 names in the phase table, in order; every phase has `samples == 3` and finite non-negative metrics |
+| `local_report_covers_phases` | `--local --iterations 3 --warmup 1 --out <temp>` exits 0; the file parses; `schema == 1`, `mode == "local"`, `iterations == 3`, `warmup == 1`, `scan_rows == 1000000`, `environments == 4`, `mock_mode == "none"`, `cargo_profile == "debug"` (the spawned binary is a test build); machine tag `os == "windows"`, `logical_cores >= 1`, `ram_bytes > 0`, `iterations == 3`, `warmup == 1`, `scan_rows == 1000000`, `environments == 4`, `mock_mode == "none"`, and a non-empty `commit` (the machine tag carries it; there is no top-level `commit`), with no `dll_sha256`/`jar_sha256`; `phases` names equal the 26 names in the phase table, in order; every phase has `samples == 3` and finite non-negative metrics; exactly one report file is written (the warm-up child does not create or overwrite one) |
 | `local_fixture_sanity` | driving the same setup in-process: row 0 `SQLGetData(1, SQL_C_CHAR)` is `"Alice"`; row 1 `SQLGetData(6, SQL_C_SLONG)` is `SQL_SUCCESS` with indicator `SQL_NULL_DATA`; row 2 `SQLGetData(1, SQL_C_CHAR)` is `SQL_SUCCESS` with indicator 0; row 3 `char_parts` needs 43 calls as specified and reassembles 300 `x` bytes; `SQLGetTypeInfo(SQL_ALL_TYPES)` then seven fetches all succeed |
+| `report_carries_workload_and_identity_keys` | for `--local` and (in `perf-mock.md`) a mock run, the report carries `scan_rows`, `environments`, and `mock_mode` at top level (no top-level `commit`), and the machine tag carries `iterations`, `warmup`, `scan_rows`, `environments`, `mock_mode`, and `commit` with the same values as the run |
+| `commit_mismatch_is_a_tag_mismatch` | a baseline whose `machine_tag.commit` differs from the run's gives `comparison.matched == false` with no compared phases, exits 0 even with `--enforce` (a tag mismatch never gates), and writes the report with the mismatch |
+| `missing_phase_exits_1` | a matched-tag baseline with one non-calibrator phase removed (and the reverse: a baseline phase absent from the run) makes the binary exit 1, write no report, and name the missing phase and side on stderr; it is never a gate verdict |
+| `out_written_once_with_warmup` | a `--local --out <temp>` run exits 0, writes exactly one report (the warm-up child's stdout report is discarded and it never writes `<temp>`), and leaves stdout empty |
 
-The same integration test also writes two temporary baselines from its own
-report: one with a matching machine tag and `tolerance_percent = 50.0`
+The same integration test also writes temporary baselines from its own
+report: one with a matching machine tag and `tolerance_percent = 200.0`
 (expects exit 0), and one with a matching tag, `tolerance_percent = -1000.0`,
 and every phase's `p95_ns = GATE_FLOOR_NS` so every phase is gated and
 regresses whatever the runner's measured speed (expects exit 3; do not use
@@ -763,7 +909,8 @@ regresses whatever the runner's measured speed (expects exit 3; do not use
 which never gates, and do not rely on a zero tolerance, which needs the
 measured p95 to exceed the baseline). A third
 baseline with one changed machine-tag field expects `matched = false` and exit
-0 even with `--enforce`. These are temp files under the test's `tempfile`
+0 even with `--enforce`. A baseline without a top-level tolerance expects the
+200.0 default. These are temp files under the test's `tempfile`
 directory, never `test-data/expected/`.
 
 ### Profile, release-baseline, and ADR pin tests (P10, P11, P14)
@@ -801,6 +948,22 @@ cargo test -p flex-odbc-perf
 cargo clippy -p flex-odbc-perf --all-targets -- -D warnings
 ```
 
+The P1 acceptance runs three consecutive `--local` runs on the same tag and
+profile, builds a baseline from run 1 (with per-phase `tolerance_percent`
+values at least the observed three-run spread), and compares runs 2 and 3
+against it under `--enforce`:
+
+```powershell
+cargo run -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --out target/perf/p1-run1.json
+cargo run -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --out target/perf/p1-run2.json
+cargo run -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --out target/perf/p1-run3.json
+cargo run -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --compare target/perf/p1-run1.json --enforce --out target/perf/p1-gate.json
+```
+
+(The gate run is against the run-1 baseline after its per-phase tolerances are
+set; `--enforce` must exit 0 and stderr must report `0 regressed`. The coder
+records the measured three-run spreads in this spec or the P1 resolved note.)
+
 The two release-baseline captures are run once by the coder with
 `-Out tools/perf/baselines/local-release.json` and
 `-Out tools/perf/baselines/mock-release.json` to commit the baselines. The
@@ -820,9 +983,9 @@ Acceptance matrix:
 
 | Command | Expected |
 | --- | --- |
-| `cargo run -q -p flex-odbc-perf -- --local` | exit 0; stdout is one JSON report with all 26 phases; stderr carries the summary; no sidecar, TLS, IPC, or benchmark-spawned process (the `rustc -vV` machine-tag subprocess is the only one and runs outside timing) |
-| `.\scripts\perf.ps1` | exit 0; `.local/perf/local.json` written and parses; stdout empty |
-| `.\scripts\perf.ps1 -Compare <baseline.json> -Enforce` | exit 0 when no phase exceeds its baseline tolerance; exit 3 on a matched regression; exit 0 on a machine-tag mismatch |
+| `cargo run -q -p flex-odbc-perf -- --local` | exit 0; stdout is one JSON report with all 26 phases, `scan_rows: 1000000`, `environments: 4`, `mock_mode: "none"`, and a machine-tag `commit` (no top-level `commit`); stderr carries the summary; the recorded run is preceded by one discarded warm-up child; machine-tag (`git`, `rustc`) and warm-up subprocesses run outside timing, and `--local` timing spawns no sidecar, TLS, IPC, or child process |
+| `.\scripts\perf.ps1` | exit 0; `.local/perf/local.json` written and parses; stdout empty; one warm-up child precedes the recorded run |
+| `.\scripts\perf.ps1 -Compare <baseline.json> -Enforce` | exit 0 when no phase exceeds its effective tolerance (per-phase override or top-level/default 200%); exit 3 on a matched regression; exit 0 on a machine-tag mismatch; exit 1 (no report) on a missing phase or malformed baseline |
 | `.\scripts\perf.ps1 -Profile bogus` (also `-Profile ''`, `-Profile Release`) | exit 2; stderr names `-Profile`; stdout empty; no report; no cargo invocation |
 | `.\scripts\perf.ps1 -Profile release` | exit 0; report `cargo_profile: "release"` and `machine_tag.cargo_profile: "release"`; default `-Out` `.local/perf/local.json` unchanged; cargo fallback `cargo run --locked --release -q -p flex-odbc-perf -- ...` |
 | `.\scripts\perf.ps1 -Target mock -Profile release -Out tools/perf/baselines/mock-release.json` | exit 0; baseline parses with `schema 1`, `mode "mock"`, `target "mock"`, `transport "library"`, `cargo_profile "release"`, 21 phases in order, no digest or DM keys |
@@ -838,7 +1001,10 @@ Acceptance matrix:
 - Classification: not applicable to tooling. Every test and every phase is a
   host-only tooling fixture (`replay: none`, `portability: host`). All run
   green in their own binary after implementation. No SQL Server capture, no
-  baseline JSON, no deviation entry in `docs/deferred.md`.
+  new baseline JSON, no deviation entry in `docs/deferred.md`. The only
+  checked-in fixture edit is `tools/perf/baselines/java-h2.json`'s
+  `tolerance_percent` (50.0 → 200.0); temp comparison baselines live under
+  each test's `tempfile` directory, never `test-data/expected/`.
 - The temporal-source refinement (no `SQL_TYPE_DATE`/`SQL_TYPE_TIME` source
   column) is a proto/host shape fact, not an ODBC behavior deviation; it is
   documented here and reported to the architect.
@@ -850,13 +1016,26 @@ Per-scenario outcome:
 | Scenario | Classification | Fixture commit (red) | After implementation |
 | --- | --- | --- | --- |
 | `percentiles_nearest_rank` | host-only tooling | red: package missing | **green** |
-| `machine_tag_fields_present` | host-only tooling | red: package missing | **green** |
-| `report_json_round_trip` | host-only tooling | red: package missing | **green** |
-| `comparison_match_and_mismatch` | host-only tooling | red: package missing | **green** |
+| `machine_tag_fields_present` | host-only tooling | red: package missing | **green** (updated for new keys) |
+| `report_json_round_trip` | host-only tooling | red: package missing | **green** (updated for new keys) |
+| `per_phase_tolerance_and_default_200` | host-only tooling | red: package missing | **green** |
+| `symmetric_tag_match` | host-only tooling | red: package missing | **green** |
+| `missing_phase_is_an_error` | host-only tooling | red: package missing | **green** |
+| `commit_resolution` | host-only tooling | red: package missing | **green** |
+| `artifact_digest_presence_and_comparison` | host-only tooling | red: package missing | **green** |
+| `mock_mode_mapping` | host-only tooling | red: package missing | **green** |
+| `warmup_argument_stripping` | host-only tooling | red: package missing | **green** |
+| `comparison_match_and_mismatch` | host-only tooling | red: package missing | **green** (updated) |
+| `comparison_normalizes_by_the_calibrator` | host-only tooling | red: package missing | **green** (legacy fallback revised) |
 | `cli_parsing_errors` | host-only tooling | red: package missing | **green** |
 | `generated_at_is_rfc3339_utc` | host-only tooling | red: package missing | **green** |
-| `local_report_covers_phases` | host-only tooling | red: `cargo run -p flex-odbc-perf` reports no such package | **green** |
+| `java_h2_baseline_is_valid` (ignored) | host-only tooling | red: package missing | **green** with 200.0 in `java-h2.json` |
+| `local_report_covers_phases` | host-only tooling | red: `cargo run -p flex-odbc-perf` reports no such package | **green** (updated) |
 | `local_fixture_sanity` | host-only tooling | red: `cargo run -p flex-odbc-perf` reports no such package | **green** |
+| `report_carries_workload_and_identity_keys` | host-only tooling | red: fields absent | **green** |
+| `commit_mismatch_is_a_tag_mismatch` | host-only tooling | red: no `commit` key | **green** |
+| `missing_phase_exits_1` | host-only tooling | red: missing phase silently skipped | **green** |
+| `out_written_once_with_warmup` | host-only tooling | red: no warm-up child / report count unchecked | **green** |
 | `.\scripts\perf.ps1` (report-only) | host-only tooling | red: script absent | **green** |
 | `.\scripts\perf.ps1 -Compare -Enforce` | host-only tooling | red: script absent | **green** |
 | `perf_script_profile` | host-only tooling (`replay: none`, `portability: host`) | red: `-Profile` is an unknown parameter | **green** |
@@ -867,8 +1046,25 @@ Per-scenario outcome:
 
 ## Conflicts / pending
 
-- None on the ODBC side. This is a tooling contract; the reference is silent
-  on benchmark CLI and report shape, and no capture contradicts it.
+- None in the ODBC reference sense: this is a tooling contract; the reference
+  is silent on benchmark CLI and report shape, and no capture contradicts it.
+- Documentation follow-up for the architect: ADR 0016 §4 and §8 record a 30%
+  p95 tolerance, while `perf-measurement-integrity` settles a 200% default
+  with optional per-phase overrides (the task brief is authoritative). The
+  spec follows the task. Amend §4/§8 as well as §6 (the workspace-membership
+  change) so the ADR matches.
+- Existing checked-in baseline tags predate the P2/P3 keys (`iterations`,
+  `warmup`, `scan_rows`, `environments`, `mock_mode`, `commit`, and optional
+  `dll_sha256`/`jar_sha256`). With symmetric tag matching they report
+  `matched: false` against new runs until re-captured. This task changes only
+  `java-h2.json`'s `tolerance_percent` to 200.0; `mock-dm.json` and
+  `java-h2-dm.json` keep their recorded 30.0 and are not re-captured here.
+  Recorded for the architect as a baseline-refresh follow-up.
+- The legacy calibrator fallback is narrowed as specified: it succeeds only
+  when both sides lack the new calibrator. The existing
+  `comparison_normalizes_by_the_calibrator` test case where the run has the
+  new calibrator and the baseline lacks it is revised to expect a missing-phase
+  error.
 - **P11/P14 already satisfied.** `-Dll` with `-Target mock`, `-ScanRows`,
   `-Environments`, and `--locked` are on `origin/main` from PR #812 (commit
   e79a7873), pinned by `perf_script_dll_mode`, `perf_script_environments`, and
@@ -890,10 +1086,6 @@ Per-scenario outcome:
   because `local.getdata.char_parts_probe` landed in #748. The spec, the
   release baseline, and `release_baselines_are_valid` use the 26-name
   `local::PHASES` order.
-- Documentation follow-up for the architect: ADR 0016 §4 and §8 record a 30%
-  p95 tolerance, while this task settles a provisional 50% p95 tolerance (the
-  task brief is authoritative). The spec follows the task. Amend §4/§8 as well
-  as §6 (the workspace-membership change) so the ADR matches.
 - Decisions refined beyond the brief, recorded for the architect:
   - The page carries temporal values as two `SQL_TYPE_TIMESTAMP` columns
     (`timestamp_col`, `date_value_col`) because the host cannot carry
@@ -903,5 +1095,9 @@ Per-scenario outcome:
     `cargo run -q -p flex-odbc-perf -- --local` produces the report.
   - `samples`/`iterations` below 30 are allowed for smoke runs; the default is
     30.
-  - The baseline's `tolerance_percent` defaults to 50.0 when absent.
+  - The baseline's `tolerance_percent` defaults to 200.0 when absent; a
+    per-phase `tolerance_percent` overrides it for that phase.
   - `scripts/perf.ps1` also accepts `-Warmup` (default 5) for smoke runs.
+  - Every benchmark run performs one discarded warm-up process run before the
+    recorded run; the child's report is discarded and its failure propagates
+    its stderr (exit 1).

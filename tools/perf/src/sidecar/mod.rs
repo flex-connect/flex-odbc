@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use flex_odbc::ipc::trust_roots::TrustRootsGuard;
 use flex_odbc_test_support::{DllTrustRootsGuard, DriverConfigFixture, GrpcCommandServer};
 
-use crate::cli::{Options, TransportChoice};
+use crate::cli::{Options, Target, TransportChoice};
 use crate::dm;
 use crate::machine;
 use crate::mock::capture_panic;
@@ -113,10 +113,24 @@ pub fn run(options: &Options) -> Result<u8, String> {
         &server.token_path().display().to_string(),
     );
 
-    let mut machine_tag = machine::detect();
+    let mock_mode = machine::mock_mode_for(Target::Sidecar, None);
+    let mut machine_tag = machine::detect(
+        options.iterations,
+        options.warmup,
+        options.scan_rows,
+        options.environments,
+        &mock_mode,
+    );
     machine_tag.target = Some("sidecar".to_owned());
     machine_tag.transport = Some(transport_choice.name().to_owned());
     machine_tag.sidecar = Some(command.to_owned());
+    let dm_env = std::env::var_os(dm::DLL_ENV).map(PathBuf::from);
+    machine::apply_artifact_identity(
+        &mut machine_tag,
+        transport_choice,
+        Some(command),
+        dm_env.as_deref(),
+    )?;
     if is_dm {
         machine_tag.dm_version = Some(dm::registry::dm_version());
         machine_tag.driver_registered = Some(dm::registry::driver_registered(
@@ -160,6 +174,9 @@ pub fn run(options: &Options) -> Result<u8, String> {
         generated_at: report::generated_at(),
         iterations: options.iterations,
         warmup: options.warmup,
+        scan_rows: options.scan_rows,
+        environments: options.environments,
+        mock_mode,
         cargo_profile: machine::cargo_profile().to_owned(),
         machine_tag,
         phases,

@@ -61,6 +61,32 @@ fn write_baseline(path: &Path, report: &Value) {
     fs::write(path, text).expect("the baseline is written");
 }
 
+fn read_report(path: &Path) -> Value {
+    let text = fs::read_to_string(path).expect("the report is written");
+    serde_json::from_str(&text).expect("the report parses")
+}
+
+fn run_local_baseline(directory: &Path, name: &str) -> (Value, std::path::PathBuf) {
+    let out = directory.join(name);
+    let output = run(&[
+        "--local",
+        "--iterations",
+        "1",
+        "--warmup",
+        "0",
+        "--out",
+        out.to_str().expect("a UTF-8 path"),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the local run succeeds: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = read_report(&out);
+    (report, out)
+}
+
 fn phase_names(value: &Value) -> Vec<String> {
     value["phases"]
         .as_array()
@@ -71,6 +97,7 @@ fn phase_names(value: &Value) -> Vec<String> {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn local_report_covers_phases() {
     let directory = tempfile::tempdir().expect("a temp directory");
     let out = directory.path().join("local.json");
@@ -93,10 +120,29 @@ fn local_report_covers_phases() {
     assert_eq!(report["mode"], "local");
     assert_eq!(report["iterations"].as_u64(), Some(3));
     assert_eq!(report["warmup"].as_u64(), Some(1));
+    assert_eq!(report["scan_rows"].as_u64(), Some(1_000_000));
+    assert_eq!(report["environments"].as_u64(), Some(4));
+    assert_eq!(report["mock_mode"], "none");
     assert_eq!(report["cargo_profile"], "debug");
     assert_eq!(report["machine_tag"]["os"], "windows");
     assert!(report["machine_tag"]["logical_cores"].as_u64().unwrap_or(0) >= 1);
     assert!(report["machine_tag"]["ram_bytes"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(report["machine_tag"]["iterations"].as_u64(), Some(3));
+    assert_eq!(report["machine_tag"]["warmup"].as_u64(), Some(1));
+    assert_eq!(report["machine_tag"]["scan_rows"].as_u64(), Some(1_000_000));
+    assert_eq!(report["machine_tag"]["environments"].as_u64(), Some(4));
+    assert_eq!(report["machine_tag"]["mock_mode"], "none");
+    assert!(
+        report["machine_tag"]["commit"]
+            .as_str()
+            .is_some_and(|commit| !commit.is_empty())
+    );
+    for key in ["dll_sha256", "jar_sha256"] {
+        assert!(
+            report["machine_tag"].get(key).is_none(),
+            "local tag has {key}"
+        );
+    }
 
     assert_eq!(phase_names(&report), PHASES, "phase order");
     for phase in report["phases"].as_array().expect("a phase array") {
@@ -290,4 +336,192 @@ fn local_fixture_sanity() {
 
     fixture.release_statement(catalog);
     fixture.release_statement(statement);
+}
+
+#[test]
+fn report_carries_workload_and_identity_keys() {
+    let directory = tempfile::tempdir().expect("a temp directory");
+    let out = directory.path().join("keys.json");
+    let output = run(&[
+        "--local",
+        "--iterations",
+        "1",
+        "--warmup",
+        "0",
+        "--out",
+        out.to_str().expect("a UTF-8 path"),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the local run succeeds: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty(), "--out keeps stdout empty");
+    let report = read_report(&out);
+    assert_eq!(report["iterations"].as_u64(), Some(1));
+    assert_eq!(report["warmup"].as_u64(), Some(0));
+    assert_eq!(report["scan_rows"].as_u64(), Some(1_000_000));
+    assert_eq!(report["environments"].as_u64(), Some(4));
+    assert_eq!(report["mock_mode"], "none");
+    let tag = &report["machine_tag"];
+    let commit = tag["commit"].as_str().expect("the tag carries a commit");
+    assert!(!commit.is_empty());
+    for (key, expected) in [
+        ("iterations", 1u64),
+        ("warmup", 0),
+        ("scan_rows", 1_000_000),
+        ("environments", 4),
+    ] {
+        assert_eq!(tag[key].as_u64(), Some(expected), "tag {key}");
+        assert_eq!(tag[key], report[key], "tag {key} matches the report");
+    }
+    assert_eq!(tag["mock_mode"], "none");
+    assert_eq!(tag["mock_mode"], report["mock_mode"]);
+    assert!(tag.get("dll_sha256").is_none());
+    assert!(tag.get("jar_sha256").is_none());
+}
+
+#[test]
+fn commit_mismatch_is_a_tag_mismatch() {
+    let directory = tempfile::tempdir().expect("a temp directory");
+    let (baseline, _) = run_local_baseline(directory.path(), "baseline.json");
+    let mut mismatched = baseline;
+    mismatched["machine_tag"]["commit"] = Value::from("fedcba9876543210fedcba9876543210fedcba98");
+    let baseline_path = directory.path().join("commit-mismatch.json");
+    write_baseline(&baseline_path, &mismatched);
+    let out = directory.path().join("mismatch-run.json");
+    let output = run(&[
+        "--local",
+        "--iterations",
+        "1",
+        "--warmup",
+        "0",
+        "--compare",
+        baseline_path.to_str().expect("a UTF-8 path"),
+        "--enforce",
+        "--out",
+        out.to_str().expect("a UTF-8 path"),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "a tag mismatch never gates: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty(), "--out keeps stdout empty");
+    let report = read_report(&out);
+    assert_eq!(report["comparison"]["matched"], false);
+    assert!(
+        report["comparison"]["phases"]
+            .as_array()
+            .expect("a phase array")
+            .is_empty()
+    );
+}
+
+#[test]
+fn missing_phase_exits_1() {
+    let directory = tempfile::tempdir().expect("a temp directory");
+    let (baseline, _) = run_local_baseline(directory.path(), "baseline.json");
+
+    // A current phase absent from the baseline is a runtime error naming the
+    // phase and the baseline side, with no report written.
+    let mut removed = baseline.clone();
+    let phases = removed["phases"].as_array_mut().expect("a phase array");
+    let removed_name = phases.last().expect("a phase")["name"]
+        .as_str()
+        .expect("a phase name")
+        .to_owned();
+    phases.pop();
+    let removed_path = directory.path().join("removed.json");
+    write_baseline(&removed_path, &removed);
+    let out = directory.path().join("removed-run.json");
+    let output = run(&[
+        "--local",
+        "--iterations",
+        "1",
+        "--warmup",
+        "0",
+        "--compare",
+        removed_path.to_str().expect("a UTF-8 path"),
+        "--out",
+        out.to_str().expect("a UTF-8 path"),
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty(), "stdout is empty");
+    assert!(!out.exists(), "no report is written");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(&removed_name), "stderr {stderr:?}");
+    assert!(stderr.contains("baseline"), "stderr {stderr:?}");
+
+    // A baseline phase absent from the run names the phase and the run side.
+    let mut extra = baseline;
+    extra["phases"]
+        .as_array_mut()
+        .expect("a phase array")
+        .push(serde_json::json!({
+            "name": "local.fake.phase",
+            "samples": 1,
+            "p50_ns": 100000.0,
+            "p95_ns": 100000.0,
+            "p99_ns": 100000.0,
+            "throughput_per_sec": 1.0
+        }));
+    let extra_path = directory.path().join("extra.json");
+    write_baseline(&extra_path, &extra);
+    let out = directory.path().join("extra-run.json");
+    let output = run(&[
+        "--local",
+        "--iterations",
+        "1",
+        "--warmup",
+        "0",
+        "--compare",
+        extra_path.to_str().expect("a UTF-8 path"),
+        "--out",
+        out.to_str().expect("a UTF-8 path"),
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty(), "stdout is empty");
+    assert!(!out.exists(), "no report is written");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("local.fake.phase"), "stderr {stderr:?}");
+    assert!(stderr.contains("run"), "stderr {stderr:?}");
+}
+
+#[test]
+fn out_written_once_with_warmup() {
+    let directory = tempfile::tempdir().expect("a temp directory");
+    let out = directory.path().join("once.json");
+    let output = run(&[
+        "--local",
+        "--iterations",
+        "1",
+        "--warmup",
+        "0",
+        "--out",
+        out.to_str().expect("a UTF-8 path"),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the run succeeds: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty(), "--out keeps stdout empty");
+    let entries: Vec<String> = fs::read_dir(directory.path())
+        .expect("the temp directory lists")
+        .map(|entry| {
+            entry
+                .expect("a directory entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(entries, ["once.json"], "exactly one report file is written");
+    let report = read_report(&out);
+    assert_eq!(report["mode"], "local");
+    assert_eq!(report["iterations"].as_u64(), Some(1));
 }
