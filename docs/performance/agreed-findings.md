@@ -451,7 +451,12 @@ scope, and the governing ADR/contract constraint.
   4 environments); the existing debug baselines are unchanged. Acceptance:
   three consecutive release mock runs on the same tag give a median
   `mock.execute` p95 at most 620,250 ns (50% of the debug median 1,240,500 ns,
-  per P6); the coder records the measured release values. Tests
+  per P6); the coder records the measured release values. Measured
+  (2026-12-24): the three consecutive release mock runs
+  (`tools/perf/baselines/mock-release.json`, `target/perf/release-mock-2.json`,
+  `target/perf/release-mock-3.json`) give `mock.execute` p95 229,100 / 345,200
+  / 198,100 ns → median 229,100 ns (within 620,250 ns); the debug-vs-release
+  compare is `matched: false` with `comparison.phases: []`. Tests
   (`perf_script_profile`, `release_baselines_are_valid`) are specified in
   `docs/test-specs/phase-0/perf-local.md` and `perf-mock.md`. Follow-up: PR
   #953 (`perf-measurement-integrity`, P1–P3) is not yet on `main`, so the

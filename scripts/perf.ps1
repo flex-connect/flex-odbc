@@ -34,6 +34,14 @@
     `-Environments N` (mock or java/h2, not local) sets the parallel
     environment count; it is passed through as `--environments <N>`.
 
+    `-Profile debug` (the default) or `-Profile release` selects the cargo
+    build profile of the benchmark tool. `release` inserts `--release`
+    immediately after `--locked` in the cargo fallback; `debug` leaves the
+    fallback argv unchanged. Any other value (matched case-sensitively,
+    including `Release` and the empty string) is a usage error. The prebuilt
+    `CARGO_BIN_EXE_flex-odbc-perf` binary runs directly for either profile and
+    reports its own cfg, and the default `-Out` does not change with `-Profile`.
+
     The privileged HKLM/HKCU registration, its cleanup, and the survivor check
     live in `scripts/dm-provisioning.ps1`, shared with `scripts/test-dm.ps1`.
 #>
@@ -45,6 +53,7 @@ param(
     [string]$Out,
     [int]$Iterations = 30,
     [int]$Warmup = 5,
+    [string]$Profile = "debug",
     [int]$ScanRows,
     [int]$Environments,
     [string]$Target = "local",
@@ -125,6 +134,9 @@ if ($Iterations -lt 1) {
 }
 if ($Warmup -lt 0) {
     Write-UsageError "-Warmup must be at least 0"
+}
+if ($Profile -cnotin @("debug", "release")) {
+    Write-UsageError "-Profile must be debug or release; got '$Profile'"
 }
 if ($PSBoundParameters.ContainsKey("ScanRows")) {
     if ($Target -ne "mock") {
@@ -262,6 +274,9 @@ try {
     $prebuilt = ${env:CARGO_BIN_EXE_flex-odbc-perf}
     if ($prebuilt -and (Test-Path -LiteralPath $prebuilt)) {
         & $prebuilt @toolArguments
+    }
+    elseif ($Profile -ceq "release") {
+        cargo run --locked --release -q -p flex-odbc-perf -- @toolArguments
     }
     else {
         cargo run --locked -q -p flex-odbc-perf -- @toolArguments
