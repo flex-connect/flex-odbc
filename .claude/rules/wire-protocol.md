@@ -31,7 +31,8 @@ paths:
   `auth_config = 35`, `get_special_columns = 36`, `refresh_auth = 37`,
   `set_attribute = 38`, `get_attribute = 39`, `free_cursor = 40`,
   `more_results = 41`, the capability-gated `set_pos = 42`, the setup engine's
-  capability-gated `enumerate = 43`, the statement
+  capability-gated `enumerate = 43`, the capability-gated `browse_connect =
+  47`, the statement
   entries `prepare = 18`, `execute = 19`, `exec_direct = 20`, `fetch = 21`, and
   `free_stmt = 22`, and the out-of-band `cancel = 30` control entry. The host
   sends every envelope entry today: the lifecycle
@@ -40,8 +41,10 @@ paths:
   exchange (`auth_config`, `refresh_auth`), the attribute pass-through
   (`set_attribute`, `get_attribute`), `free_cursor`, `more_results`, `set_pos`
   (only when the sidecar advertised `supports_set_pos`; `SQL_POSITION` never
-  crosses the wire), and `enumerate` (only from the setup engine's explicit
-  probe, when the sidecar advertised `supports_enumeration`).
+  crosses the wire), `enumerate` (only from the setup engine's explicit
+  probe, when the sidecar advertised `supports_enumeration`), and
+  `browse_connect` (only when the sidecar advertised
+  `supports_browse_connect`).
   The catalog requests (`GetTablesRequest` through
   `GetSpecialColumnsRequest`) carry their filter strings as
   proto3 `optional` fields, so presence distinguishes the application's null
@@ -88,7 +91,7 @@ paths:
   means the batch is exhausted. The response
   carries `hello = 10`, `operation = 11`, `get_info = 12`,
   `describe_param = 13`, `auth_config = 14`, `refresh_auth = 15`,
-  `attribute = 16`, `enumerate = 17`, and `cancel = 30`.
+  `attribute = 16`, `enumerate = 17`, `browse_connect = 18`, and `cancel = 30`.
   `OperationResponse.result` carries `Result`/`Column`
   metadata and `OperationResponse.page` carries a bounded `Page`/`Row`/`Cell`
   batch with `has_more`. A `Cell` is `{ null = 1; reserved 2, 3; value = 4 }`:
@@ -312,6 +315,27 @@ paths:
   (dropping exact duplicates and capping at `max_items`, setting `truncated`
   when it drops any). A sidecar that does not advertise the bit never receives
   a probe.
+- Browse connection sequences are negotiated by capability, not a protocol
+  version bump: `HelloRequest.supports_browse_connect = 19` says the host can
+  send the browse request and `HelloResponse.supports_browse_connect = 26` says
+  the sidecar serves an iterative browse sequence. `Request.browse_connect =
+  47` carries `BrowseConnectRequest { connection_id, in_connection_string }`;
+  the reply is `BrowseConnectResponse { success, sql_state, error_message,
+  complete, out_connection_string, diagnostics }` (`browse_connect = 18`). The
+  host sends it only when the sidecar advertised the response bit; without the
+  bit `SQLBrowseConnect`/`SQLBrowseConnectW` return `HYC00` before any browse
+  request while remaining exported and reported supported by `SQLGetFunctions`.
+  The first valid call binds a sidecar connection with `alloc_connect` (plus
+  the recorded pre-connect attribute replay) and sends the merged DSN/explicit
+  browse string; continuation calls reuse the same `connection_id` and send no
+  additional `alloc_connect`. A `success = false` reply maps through its
+  diagnostics (reply records when non-empty, else the `sql_state`/`error_message`
+  fallback), terminates the sequence, releases the sidecar binding, and writes
+  no output string. `success = true, complete = false` returns `SQL_NEED_DATA`
+  and carries the next browse result string; `success = true, complete = true`
+  connects the DBC and carries the completed connection string. A malformed
+  or unexpected reply is `HY000`. A sidecar that does not advertise the bit
+  never receives `browse_connect`.
 - There is no separate disconnect frame: every operation is carried in the
   envelope, and an empty message is a protocol error.
 - Protobuf `string` fields are UTF-8. ANSI ODBC entrypoints receive characters

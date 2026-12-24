@@ -13,11 +13,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: an operator edit to `.claude/rules/odbc-behavior.md` for the column data-at-execution flow in `SQLSetPos`/`SQLBulkOperations` (`SQL_NEED_DATA`, `SQLParamData` bound-address tokens, `SQLPutData` chunks, final `SQLParamData` performing the operation) and the environment-wide `SQLSetEnvAttr` `HY010` gate during the streamed-output and `SQL_NEED_DATA` phases; the lane cannot write `.claude/`. Draft: `docs/agent-changes/bulk-operations-behavior-rule.md`.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-24-claude-rules-odbc-behavior-data-at-execution`
 
-### DEF-2026-12-23-sql-browse-connect-wire-rule — `.claude/rules/wire-protocol.md` lacks the `browse_connect` envelope entry and `supports_browse_connect` capability — open
-- Function: SQLBrowseConnect, SQLBrowseConnectW
-- Needed: an operator edit to `.claude/rules/wire-protocol.md` for the additive capability-gated `browse_connect = 47` request (`BrowseConnectRequest { connection_id, in_connection_string }`), `browse_connect = 18` reply (`BrowseConnectResponse { success, sql_state, error_message, complete, out_connection_string, diagnostics }`), and `HelloRequest.supports_browse_connect = 19` / `HelloResponse.supports_browse_connect = 26` capability bits (no `PROTOCOL_VERSION` bump); the lane cannot write `.claude/`. Draft: `docs/agent-changes/browse-connect-wire-rule.md`.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sql-browse-connect-wire-rule`
-
 ### DEF-2026-12-21-longvarchar-200kb-capture-uses-text-type — 200 KB LONGVARCHAR query case captures SQL Server `text`/`varchar(max)` spellings — open
 - Function: cross-cutting
 - Needed: none while every sidecar backend accepts `varchar(max)`/`text`; if a backend rejects them, capture from a fixture table with a `text` column or drop the case to `SQL_VARCHAR` and revisit the cross-impl row.
