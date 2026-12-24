@@ -509,6 +509,61 @@ pub unsafe fn bound_column_value(
     convert(input, &parameter).map(|converted| converted.cell)
 }
 
+/// Build the `ParameterBinding` for one bound result column's
+/// data-at-execution value without reading the application buffer.
+///
+/// Mirrors [`bound_column_value`]'s binding construction. `SQL_C_DEFAULT`
+/// resolves to the SQL type's default C type when one exists; otherwise the raw
+/// target type is kept so the final conversion reports the reference error.
+pub fn bound_column_parameter_binding(
+    binding: &ColumnBinding,
+    sql_type: SQLSMALLINT,
+    column_size: SQLLEN,
+    target_decimal_digits: SQLLEN,
+    source_precision: SQLLEN,
+    source_scale: SQLLEN,
+) -> ParameterBinding {
+    let value_type =
+        resolve_value_type(binding.target_type, sql_type).unwrap_or(binding.target_type);
+    ParameterBinding {
+        value_type,
+        parameter_type: sql_type,
+        parameter_kind: SQL_PARAM_INPUT,
+        value: binding.target_value,
+        buffer_length: binding.buffer_length,
+        indicator: binding.indicator,
+        column_size,
+        decimal_digits: target_decimal_digits,
+        source_precision,
+        source_scale,
+    }
+}
+
+/// Convert one bound result column's assembled data-at-execution bytes to its
+/// SQL type family.
+///
+/// `None` is a `SQL_NULL_DATA` value and yields a null cell.
+///
+/// # Safety
+///
+/// For a fixed-width C type `bytes` must hold at least the C type's size; the
+/// state machine stores exactly that much.
+pub unsafe fn bound_column_assembled_value(
+    binding: &ParameterBinding,
+    bytes: Option<&[u8]>,
+) -> Result<Cell, ConvertError> {
+    let input = match bytes {
+        Some(bytes) => {
+            check_pair(binding.value_type, binding.parameter_type)?;
+            // SAFETY: forwarded from the caller; the state machine validated
+            // the chunk sizes.
+            Some(unsafe { input_from_bytes(binding, bytes)? })
+        }
+        None => None,
+    };
+    convert(input, binding).map(|converted| converted.cell)
+}
+
 /// One execution's wire parameters and the conversion warning, if any.
 ///
 /// The slice dereference exposes the parameters in binding order.

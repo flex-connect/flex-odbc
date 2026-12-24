@@ -172,6 +172,7 @@ struct BulkJob<'a> {
     outcomes: Vec<Option<RowMark>>,
     set_undefined: bool,
     request_name: &'static str,
+    assembled: Option<&'a handles::ColumnDaeValues>,
 }
 
 /// `SQLBulkOperations`: add, update, delete, or fetch rows by bookmark, or
@@ -186,8 +187,20 @@ unsafe fn bulk_operations(statement_handle: SQLHSTMT, operation: SQLUSMALLINT) -
     let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve_connected(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    clear_statement_diags(&stmt);
-    if let Some(return_code) = active_phase_gate(&stmt) {
+    bulk_operations_body(&stmt, &dbc, stmt_id, operation, None)
+}
+
+/// Run `SQLBulkOperations`; `assembled` carries the collected column values
+/// when a data-at-execution session completes.
+fn bulk_operations_body(
+    stmt: &handles::Statement,
+    dbc: &handles::Connection,
+    stmt_id: usize,
+    operation: SQLUSMALLINT,
+    assembled: Option<&handles::ColumnDaeValues>,
+) -> SQLRETURN {
+    clear_statement_diags(stmt);
+    if let Some(return_code) = active_phase_gate(stmt) {
         return return_code;
     }
 
@@ -267,7 +280,7 @@ unsafe fn bulk_operations(statement_handle: SQLHSTMT, operation: SQLUSMALLINT) -
     }
 
     // 8. By-bookmark operations need bookmarks on and column 0 bound.
-    let layout = BulkLayout::capture(&stmt);
+    let layout = BulkLayout::capture(stmt);
     if kind.needs_bookmark()
         && (layout.bookmark_mode == BookmarkMode::Off || layout.bookmark_binding.is_none())
     {
@@ -281,7 +294,7 @@ unsafe fn bulk_operations(statement_handle: SQLHSTMT, operation: SQLUSMALLINT) -
 
     // 9. SQL_ADD validates bound columns against the result shape whole-call.
     if kind == BulkKind::Add
-        && let Err(return_code) = validate_add_bound_columns(&stmt, &layout)
+        && let Err(return_code) = validate_add_bound_columns(stmt, &layout)
     {
         return return_code;
     }
@@ -301,23 +314,49 @@ unsafe fn bulk_operations(statement_handle: SQLHSTMT, operation: SQLUSMALLINT) -
     let rowset_size = usize::try_from(stmt.effective_ard().array_size())
         .unwrap_or(1)
         .max(1);
-    let targets = (0..rowset_size)
+    let targets: Vec<RunTarget> = (0..rowset_size)
         .map(|element_index| RunTarget {
             element_index,
             absolute: None,
         })
         .collect();
+
+    // 12. A value-carrying operation with a data-at-execution cell enters the
+    // column data-at-execution flow before any status or request is written.
+    if assembled.is_none() && kind.collects_values() {
+        let columns = collect_dae_columns(&layout, &targets);
+        if !columns.is_empty() {
+            stmt.begin_data_at_execution(handles::DataAtExecutionState::new_columns(
+                handles::ColumnDaeCompletion::Bulk { operation },
+                columns,
+            ));
+            return SQL_NEED_DATA;
+        }
+    }
+
     let outcomes = vec![None; rowset_size];
     run_bulk(BulkJob {
-        stmt: &stmt,
-        dbc: &dbc,
+        stmt,
+        dbc,
         stmt_id,
         kind,
         targets,
         outcomes,
         set_undefined: true,
         request_name: "SQLBulkOperations",
+        assembled,
     })
+}
+
+/// Complete a `SQLBulkOperations` column data-at-execution session.
+pub(super) fn complete_bulk_operations(
+    stmt: &handles::Statement,
+    dbc: &handles::Connection,
+    stmt_id: usize,
+    operation: SQLUSMALLINT,
+    assembled: &handles::ColumnDaeValues,
+) -> SQLRETURN {
+    bulk_operations_body(stmt, dbc, stmt_id, operation, Some(assembled))
 }
 
 /// Validate that `SQL_ADD` has no ordinary bound column past the result.
@@ -400,10 +439,80 @@ fn binding_at(
     }
 }
 
+/// Whether an indicator is a data-at-execution marker.
+fn is_dae_indicator(length: SQLLEN) -> bool {
+    length == SQL_DATA_AT_EXEC || length <= SQL_LEN_DATA_AT_EXEC_OFFSET
+}
+
+/// Collect the data-at-execution cells of the targeted rows in token order:
+/// targeted rowset elements ascending, then bound columns ascending.
+fn collect_dae_columns(
+    layout: &BulkLayout,
+    targets: &[RunTarget],
+) -> Vec<handles::DataAtExecutionColumn> {
+    let mut columns = Vec::new();
+    for target in targets {
+        for (number, binding) in &layout.bindings {
+            if *number == 0 {
+                continue;
+            }
+            let Some(column) = number
+                .checked_sub(1)
+                .and_then(|index| layout.columns.get(index))
+            else {
+                continue;
+            };
+            let element = binding_at(
+                *binding,
+                layout.bind_type,
+                layout.bind_offset,
+                target.element_index,
+            );
+            let indicator = if element.indicator == 0 {
+                None
+            } else {
+                // SAFETY: SQLBindCol validated a non-zero indicator as a
+                // writable SQLLEN, and the application keeps it valid while the
+                // binding is live.
+                Some(unsafe { *(element.indicator as *const SQLLEN) })
+            };
+            let Some(length) = indicator else { continue };
+            if !is_dae_indicator(length) {
+                continue;
+            }
+            let column_size = SQLLEN::try_from(column.column_size).unwrap_or(SQLLEN::MAX);
+            let target_decimal_digits = SQLLEN::try_from(column.decimal_digits).unwrap_or(0);
+            let (source_precision, source_scale) = u16::try_from(*number)
+                .ok()
+                .and_then(|column| layout.ard.record(column))
+                .map_or(
+                    (crate::odbc::descriptor::NUMERIC_SOURCE_PRECISION_DEFAULT, 0),
+                    |record| (record.source_precision(), record.source_scale()),
+                );
+            let parameter_binding = parameter::bound_column_parameter_binding(
+                &element,
+                column.type_code as SQLSMALLINT,
+                column_size,
+                target_decimal_digits,
+                source_precision,
+                source_scale,
+            );
+            columns.push(handles::DataAtExecutionColumn {
+                row_index: target.element_index,
+                column: *number,
+                token: element.target_value,
+                binding: parameter_binding,
+            });
+        }
+    }
+    columns
+}
+
 /// Collect the bound column values for one bulk row.
 fn collect_bulk_values(
     layout: &BulkLayout,
     row_index: usize,
+    assembled: Option<&handles::ColumnDaeValues>,
 ) -> Result<Vec<SetPosValue>, RowFailure> {
     let mut values = Vec::new();
     for (number, binding) in &layout.bindings {
@@ -428,6 +537,15 @@ fn collect_bulk_values(
             // live.
             Some(unsafe { *(element.indicator as *const SQLLEN) })
         };
+        let column_size = SQLLEN::try_from(column.column_size).unwrap_or(SQLLEN::MAX);
+        let target_decimal_digits = SQLLEN::try_from(column.decimal_digits).unwrap_or(0);
+        let (source_precision, source_scale) = u16::try_from(*number)
+            .ok()
+            .and_then(|column| layout.ard.record(column))
+            .map_or(
+                (crate::odbc::descriptor::NUMERIC_SOURCE_PRECISION_DEFAULT, 0),
+                |record| (record.source_precision(), record.source_scale()),
+            );
         match indicator {
             Some(SQL_NULL_DATA) => {
                 values.push(SetPosValue {
@@ -440,11 +558,39 @@ fn collect_bulk_values(
                 continue;
             }
             Some(SQL_COLUMN_IGNORE) => continue,
-            Some(length) if length == SQL_DATA_AT_EXEC || length <= SQL_LEN_DATA_AT_EXEC_OFFSET => {
-                return Err(RowFailure::new(
-                    "HYC00",
-                    "Data-at-execution values are not supported by SQLBulkOperations",
-                ));
+            Some(length) if is_dae_indicator(length) => {
+                let Some(assembled) = assembled else {
+                    return Err(RowFailure::new(
+                        "HY010",
+                        "Function sequence error: missing data-at-execution value",
+                    ));
+                };
+                let Some(bytes) = assembled.get(&(row_index, *number)) else {
+                    return Err(RowFailure::new(
+                        "HY010",
+                        "Function sequence error: missing data-at-execution value",
+                    ));
+                };
+                let parameter_binding = parameter::bound_column_parameter_binding(
+                    &element,
+                    column.type_code as SQLSMALLINT,
+                    column_size,
+                    target_decimal_digits,
+                    source_precision,
+                    source_scale,
+                );
+                // SAFETY: the state machine validated each chunk and the
+                // binding contract keeps fixed-width chunk sizes.
+                match unsafe {
+                    parameter::bound_column_assembled_value(&parameter_binding, bytes.as_deref())
+                } {
+                    Ok(cell) => values.push(SetPosValue {
+                        column: *number as u32,
+                        value: Some(cell),
+                    }),
+                    Err(error) => return Err(RowFailure::new(error.sql_state, error.message)),
+                }
+                continue;
             }
             _ => {}
         }
@@ -460,15 +606,6 @@ fn collect_bulk_values(
                 return Err(RowFailure::new("HY090", "Invalid string or buffer length"));
             }
         }
-        let column_size = SQLLEN::try_from(column.column_size).unwrap_or(SQLLEN::MAX);
-        let target_decimal_digits = SQLLEN::try_from(column.decimal_digits).unwrap_or(0);
-        let (source_precision, source_scale) = u16::try_from(*number)
-            .ok()
-            .and_then(|column| layout.ard.record(column))
-            .map_or(
-                (crate::odbc::descriptor::NUMERIC_SOURCE_PRECISION_DEFAULT, 0),
-                |record| (record.source_precision(), record.source_scale()),
-            );
         // SAFETY: the binding's target buffer and indicator are the
         // application's live SQLBindCol contract.
         match unsafe {
@@ -816,6 +953,7 @@ fn build_bulk_rows(
     targets: Vec<RunTarget>,
     outcomes: &mut [Option<RowMark>],
     reserve: usize,
+    assembled: Option<&handles::ColumnDaeValues>,
 ) -> Option<(Vec<BulkRow>, Vec<SentRow>)> {
     let mut rows = Vec::new();
     let mut sent = Vec::new();
@@ -839,7 +977,7 @@ fn build_bulk_rows(
             0
         };
         let values = if kind.collects_values() {
-            match collect_bulk_values(layout, target.element_index) {
+            match collect_bulk_values(layout, target.element_index, assembled) {
                 Ok(values) => {
                     if kind != BulkKind::Add && values.is_empty() {
                         outcomes[target.element_index] = Some(RowMark {
@@ -920,11 +1058,19 @@ fn run_bulk(job: BulkJob<'_>) -> SQLRETURN {
         mut outcomes,
         set_undefined,
         request_name,
+        assembled,
     } = job;
     let layout = BulkLayout::capture(stmt);
     let reserve = bulk_request_reserve(dbc.connection_id().get(), stmt_id, kind.wire());
-    let Some((rows, sent)) = build_bulk_rows(stmt, &layout, kind, targets, &mut outcomes, reserve)
-    else {
+    let Some((rows, sent)) = build_bulk_rows(
+        stmt,
+        &layout,
+        kind,
+        targets,
+        &mut outcomes,
+        reserve,
+        assembled,
+    ) else {
         return SQL_ERROR;
     };
 
@@ -1233,6 +1379,29 @@ pub(super) unsafe fn set_pos_add_alias(
     row_number: SQLSETPOSIROW,
     lock_type: SQLUSMALLINT,
 ) -> SQLRETURN {
+    set_pos_add_alias_body(stmt, dbc, stmt_id, row_number, lock_type, None)
+}
+
+/// Complete a `SQLSetPos(SQL_ADD)` column data-at-execution session.
+pub(super) fn complete_set_pos_add_alias(
+    stmt: &handles::Statement,
+    dbc: &handles::Connection,
+    stmt_id: usize,
+    row_number: SQLSETPOSIROW,
+    lock_type: SQLUSMALLINT,
+    assembled: &handles::ColumnDaeValues,
+) -> SQLRETURN {
+    set_pos_add_alias_body(stmt, dbc, stmt_id, row_number, lock_type, Some(assembled))
+}
+
+fn set_pos_add_alias_body(
+    stmt: &handles::Statement,
+    dbc: &handles::Connection,
+    stmt_id: usize,
+    row_number: SQLSETPOSIROW,
+    lock_type: SQLUSMALLINT,
+    assembled: Option<&handles::ColumnDaeValues>,
+) -> SQLRETURN {
     let cursor_type = stmt.cursor_shape().map(|(cursor_type, _)| cursor_type);
     if !dbc.capabilities().bulk_write() {
         stmt.diags().set(
@@ -1306,6 +1475,19 @@ pub(super) unsafe fn set_pos_add_alias(
     if let Err(return_code) = validate_add_bound_columns(stmt, &layout) {
         return return_code;
     }
+    if assembled.is_none() {
+        let columns = collect_dae_columns(&layout, &targets);
+        if !columns.is_empty() {
+            stmt.begin_data_at_execution(handles::DataAtExecutionState::new_columns(
+                handles::ColumnDaeCompletion::SetPosAdd {
+                    row_number,
+                    lock_type,
+                },
+                columns,
+            ));
+            return SQL_NEED_DATA;
+        }
+    }
     run_bulk(BulkJob {
         stmt,
         dbc,
@@ -1315,59 +1497,24 @@ pub(super) unsafe fn set_pos_add_alias(
         outcomes,
         set_undefined: true,
         request_name: "SQLSetPos",
+        assembled,
     })
 }
 
-/// Multirow `SQLSetPos(RowNumber = 0)` for `SQL_REFRESH`, `SQL_UPDATE`, and
-/// `SQL_DELETE` (ADR 0040).
-///
-/// # Safety
-///
-/// The statement's cursor is open and positioned; bound ARD buffers, the status
-/// array, the row operation array, and the rows-fetched cell are the
-/// application's ODBC contract.
-pub(super) unsafe fn set_pos_multirow(
+/// The targeted rows and deferred row failures of one multirow `SQLSetPos`.
+struct MultirowPlan {
+    outcomes: Vec<Option<RowMark>>,
+    targets: Vec<RunTarget>,
+    failures: Vec<(usize, RowFailure)>,
+}
+
+/// Classify each rowset element for a multirow `SQLSetPos` without recording
+/// diagnostics or writing statuses.
+fn multirow_plan(
     stmt: &handles::Statement,
-    dbc: &handles::Connection,
-    stmt_id: usize,
-    operation: SetPosOperation,
+    kind: BulkKind,
     position: RowsetPosition,
-    lock_type: SQLUSMALLINT,
-) -> SQLRETURN {
-    if lock_type != SQL_LOCK_NO_CHANGE {
-        stmt.diags().set(
-            SqlState::OptionalFeatureNotImplemented,
-            0,
-            "Optional feature not implemented: row locks are not supported for multirow SQLSetPos",
-        );
-        return SQL_ERROR;
-    }
-    let Some(kind) = BulkKind::from_set_pos_operation(operation) else {
-        stmt.diags().set(
-            SqlState::OptionalFeatureNotImplemented,
-            0,
-            "Optional feature not implemented: multirow SQLSetPos operation is not supported",
-        );
-        return SQL_ERROR;
-    };
-    if !dbc.capabilities().bulk_read() || !stmt.supports_set_pos() {
-        stmt.diags().set(
-            SqlState::OptionalFeatureNotImplemented,
-            0,
-            "Optional feature not implemented: the sidecar does not support multirow SQLSetPos",
-        );
-        return SQL_ERROR;
-    }
-    if matches!(kind, BulkKind::UpdateRows | BulkKind::DeleteRows)
-        && stmt.attributes().concurrency() == SQL_CONCUR_READ_ONLY
-    {
-        stmt.diags().set(
-            SqlState::InvalidAttributeIdentifier,
-            0,
-            "Invalid attribute or option identifier: the cursor is read-only",
-        );
-        return SQL_ERROR;
-    }
+) -> MultirowPlan {
     let start = match position {
         RowsetPosition::At(start) => start,
         RowsetPosition::BeforeStart | RowsetPosition::AfterEnd => 0,
@@ -1378,6 +1525,7 @@ pub(super) unsafe fn set_pos_multirow(
     let operation_pointer = stmt.effective_ard().array_status_ptr();
     let mut outcomes = vec![None; rowset_size];
     let mut targets = Vec::new();
+    let mut failures = Vec::new();
     for (element_index, outcome) in outcomes.iter_mut().enumerate() {
         let row_number = element_index + 1;
         let absolute = start.saturating_add(element_index);
@@ -1415,14 +1563,13 @@ pub(super) unsafe fn set_pos_multirow(
                         status: SQL_ROW_ERROR,
                         class: RowClass::Error,
                     });
-                    push_row_failure(
-                        stmt,
+                    failures.push((
+                        row_number,
                         RowFailure::new(
                             "HY109",
                             "Invalid cursor position: the target row is not positioned",
                         ),
-                        row_number,
-                    );
+                    ));
                     continue;
                 }
                 targets.push(RunTarget {
@@ -1433,15 +1580,125 @@ pub(super) unsafe fn set_pos_multirow(
             _ => {}
         }
     }
+    MultirowPlan {
+        outcomes,
+        targets,
+        failures,
+    }
+}
+
+/// Multirow `SQLSetPos(RowNumber = 0)` for `SQL_REFRESH`, `SQL_UPDATE`, and
+/// `SQL_DELETE` (ADR 0040).
+///
+/// # Safety
+///
+/// The statement's cursor is open and positioned; bound ARD buffers, the status
+/// array, the row operation array, and the rows-fetched cell are the
+/// application's ODBC contract.
+pub(super) unsafe fn set_pos_multirow(
+    stmt: &handles::Statement,
+    dbc: &handles::Connection,
+    stmt_id: usize,
+    operation: SetPosOperation,
+    position: RowsetPosition,
+    lock_type: SQLUSMALLINT,
+) -> SQLRETURN {
+    set_pos_multirow_body(stmt, dbc, stmt_id, operation, position, lock_type, None)
+}
+
+/// Complete a multirow `SQLSetPos` column data-at-execution session.
+pub(super) fn complete_set_pos_multirow(
+    stmt: &handles::Statement,
+    dbc: &handles::Connection,
+    stmt_id: usize,
+    operation: SetPosOperation,
+    position: RowsetPosition,
+    lock_type: SQLUSMALLINT,
+    assembled: &handles::ColumnDaeValues,
+) -> SQLRETURN {
+    set_pos_multirow_body(
+        stmt,
+        dbc,
+        stmt_id,
+        operation,
+        position,
+        lock_type,
+        Some(assembled),
+    )
+}
+
+fn set_pos_multirow_body(
+    stmt: &handles::Statement,
+    dbc: &handles::Connection,
+    stmt_id: usize,
+    operation: SetPosOperation,
+    position: RowsetPosition,
+    lock_type: SQLUSMALLINT,
+    assembled: Option<&handles::ColumnDaeValues>,
+) -> SQLRETURN {
+    if lock_type != SQL_LOCK_NO_CHANGE {
+        stmt.diags().set(
+            SqlState::OptionalFeatureNotImplemented,
+            0,
+            "Optional feature not implemented: row locks are not supported for multirow SQLSetPos",
+        );
+        return SQL_ERROR;
+    }
+    let Some(kind) = BulkKind::from_set_pos_operation(operation) else {
+        stmt.diags().set(
+            SqlState::OptionalFeatureNotImplemented,
+            0,
+            "Optional feature not implemented: multirow SQLSetPos operation is not supported",
+        );
+        return SQL_ERROR;
+    };
+    if !dbc.capabilities().bulk_read() || !stmt.supports_set_pos() {
+        stmt.diags().set(
+            SqlState::OptionalFeatureNotImplemented,
+            0,
+            "Optional feature not implemented: the sidecar does not support multirow SQLSetPos",
+        );
+        return SQL_ERROR;
+    }
+    if matches!(kind, BulkKind::UpdateRows | BulkKind::DeleteRows)
+        && stmt.attributes().concurrency() == SQL_CONCUR_READ_ONLY
+    {
+        stmt.diags().set(
+            SqlState::InvalidAttributeIdentifier,
+            0,
+            "Invalid attribute or option identifier: the cursor is read-only",
+        );
+        return SQL_ERROR;
+    }
+    let plan = multirow_plan(stmt, kind, position);
+    if assembled.is_none() && kind.collects_values() {
+        let layout = BulkLayout::capture(stmt);
+        let columns = collect_dae_columns(&layout, &plan.targets);
+        if !columns.is_empty() {
+            stmt.begin_data_at_execution(handles::DataAtExecutionState::new_columns(
+                handles::ColumnDaeCompletion::SetPosMultirow {
+                    operation,
+                    position,
+                    lock_type,
+                },
+                columns,
+            ));
+            return SQL_NEED_DATA;
+        }
+    }
+    for (row_number, failure) in plan.failures {
+        push_row_failure(stmt, failure, row_number);
+    }
     run_bulk(BulkJob {
         stmt,
         dbc,
         stmt_id,
         kind,
-        targets,
-        outcomes,
+        targets: plan.targets,
+        outcomes: plan.outcomes,
         set_undefined: false,
         request_name: "SQLSetPos",
+        assembled,
     })
 }
 

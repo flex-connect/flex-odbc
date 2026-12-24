@@ -33,16 +33,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: the reference states the `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS`/`SQL_ALL_TABLE_TYPES` enumeration special semantics without saying whether `SQL_ATTR_METADATA_ID = SQL_TRUE` preserves them, while the identifier rule makes `%`/`_` literal. Flex resolves it as: under `SQL_TRUE`, `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS` (`"%"`) in an identifier argument are literal text (so `SQLTables("%", "", "")` does not enumerate and returns zero rows from the fixture catalog), and `TableType`/`SQL_ALL_TABLE_TYPES` is a value list and stays unaffected; the Power BI schema-level empty-string divergence applies only under `SQL_FALSE`. Documented in `docs/test-specs/phase-5/sql-attributes.md`; the architect may confirm or overturn the resolution.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sql-attr-metadata-id-all-special-values`
 
-### DEF-2026-12-23-sqlsetenvattr-streamed-phase-gate — `SQLSetEnvAttr` is not gated while a streamed output parameter is available — open (deviation)
-- Function: SQLSetEnvAttr
-- Needed: gate `SQLSetEnvAttr` (and consider `SQL_NEED_DATA` parity) with `HY010` while any statement on the environment has a streamed output parameter available, per the `SQL_PARAM_DATA_AVAILABLE` function list; the host currently allows it — `SQL_ATTR_OUTPUT_NTS` succeeds, `SQL_ATTR_ODBC_VERSION` fails `HY010` only because connections exist, `SQL_ATTR_CP_MATCH` is `HYC00`
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sqlsetenvattr-streamed-phase-gate`
-
-### DEF-2026-12-22-bulk-data-at-execution-need-data — `SQLBulkOperations`/`SQLSetPos` data-at-execution columns return `HYC00` instead of `SQL_NEED_DATA` — open (deviation)
-- Function: SQLBulkOperations, SQLSetPos
-- Needed: a follow-up implementing the column data-at-execution flow (`SQLParamData`/`SQLPutData` for columns) for `SQLBulkOperations` and `SQLSetPos`; until then this is a documented deviation.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-bulk-data-at-execution-need-data`
-
 ### DEF-2026-12-22-describe-param-timeout-wire-rule — `.claude/rules/wire-protocol.md` still assigns `SQLDescribeParam` to `SQL_ATTR_QUERY_TIMEOUT` — open
 - Function: docs
 - Needed: an operator edit to `.claude/rules/wire-protocol.md` moving `SQLDescribeParam` from the `SQL_ATTR_QUERY_TIMEOUT` group to the `SQL_ATTR_CONNECTION_TIMEOUT` group in the data-dispatch deadline bullet; the lane cannot write `.claude/`. Draft: `docs/agent-changes/describe-param-timeout-wire-rule.md`.

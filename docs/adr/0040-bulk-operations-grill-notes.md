@@ -20,7 +20,8 @@ G1–G11, adversarial G1–G14).
 
 ## Outcome
 
-33 challenges: 33 resolved, 0 partial, 0 open.
+33 challenges: 33 resolved, 0 partial, 0 open (G34 records the 2026-12-24
+implementation amendment).
 
 ## Challenges
 
@@ -59,3 +60,4 @@ G1–G11, adversarial G1–G14).
 | G31 | adversarial | 21S02 is whole-call only; read-only columns and per-row SQL_COLUMN_IGNORE are ambiguous. | resolved — whole-call when no bound column is updatable (ColumnDetail.updatable or unbound); per-row 21S02 when a row's bound updatable columns are all SQL_COLUMN_IGNORE; SQL_ADD has no 21S02; read-only non-ignore columns are sent and rejected per-row. | Decision 3 |
 | G32 | adversarial | Base-table vs snapshot mutation contract and inserted-row visibility on re-execute are unstated. | resolved — stated the contract for all four operations and re-execute visibility; the mock mutates its snapshot and rebuilds on re-execute (spec pins the approximation). | Decisions 3, 6 |
 | G33 | adversarial | SQL_ATTR_ROW_BIND_TYPE row-wise binding is not mentioned. | resolved — bulk value collection and row writes honor SQL_ATTR_ROW_BIND_TYPE and SQL_ATTR_ROW_BIND_OFFSET_PTR. | Context; decisions 3, 4 |
+| G34 | reference | Column data-at-execution was deferred as HYC00 in decision 8; the reference requires SQL_NEED_DATA for SQLBulkOperations and SQLSetPos columns. | resolved — implemented the column data-at-execution flow (SQL_NEED_DATA, row-major SQLParamData cell addresses, SQLPutData chunking, SQLCancel) for SQLBulkOperations and SQLSetPos; ADR 0040 decision 8 amended and DEF-2026-12-22-bulk-data-at-execution-need-data resolved. | Decision 8; decisions 3, 4 |
