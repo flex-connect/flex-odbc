@@ -55,6 +55,16 @@ impl Mode {
     }
 }
 
+/// The `perf_scan` row count named by `MOCK_SIDECAR_SCAN_ROWS`; unset, empty,
+/// non-numeric, and zero values fall back to [`SCAN_ROWS`].
+fn scan_rows_from_env_value(value: Option<&str>) -> usize {
+    value
+        .filter(|value| !value.is_empty())
+        .and_then(|value| value.parse().ok())
+        .filter(|rows: &usize| *rows > 0)
+        .unwrap_or(SCAN_ROWS)
+}
+
 /// The options the hidden `--serve` mode parses.
 #[derive(Debug, Clone)]
 pub struct ServeOptions {
@@ -104,12 +114,8 @@ pub fn serve(options: &ServeOptions) -> Result<(), String> {
             .as_deref()
             .unwrap_or("ok"),
     );
-    let scan_rows = std::env::var("MOCK_SIDECAR_SCAN_ROWS")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .and_then(|value| value.parse().ok())
-        .filter(|rows: &usize| *rows > 0)
-        .unwrap_or(SCAN_ROWS);
+    let scan_rows =
+        scan_rows_from_env_value(std::env::var("MOCK_SIDECAR_SCAN_ROWS").ok().as_deref());
     let bound = flex_odbc_server::bind(config, PerfFactory { scan_rows, mode })
         .map_err(|error| error.to_string())?;
     eprintln!("grpc listening on {}", bound.local_addr());
@@ -1418,5 +1424,18 @@ mod tests {
             assert!(!first.success, "first_page {label}");
             assert_eq!(first.sql_state, "42000", "first_page {label}");
         }
+    }
+
+    /// `MOCK_SIDECAR_SCAN_ROWS` falls back to `SCAN_ROWS` when unset, empty,
+    /// non-numeric, or zero, and accepts a positive integer otherwise.
+    #[test]
+    fn mock_scan_rows_mapping() {
+        assert_eq!(scan_rows_from_env_value(None), SCAN_ROWS);
+        assert_eq!(scan_rows_from_env_value(Some("")), SCAN_ROWS);
+        assert_eq!(scan_rows_from_env_value(Some("abc")), SCAN_ROWS);
+        assert_eq!(scan_rows_from_env_value(Some("-5")), SCAN_ROWS);
+        assert_eq!(scan_rows_from_env_value(Some("0")), SCAN_ROWS);
+        assert_eq!(scan_rows_from_env_value(Some("1")), 1);
+        assert_eq!(scan_rows_from_env_value(Some("250")), 250);
     }
 }
