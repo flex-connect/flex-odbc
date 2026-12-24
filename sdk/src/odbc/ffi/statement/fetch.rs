@@ -40,7 +40,8 @@ impl FetchContract {
 }
 
 /// The rowset attributes and bound-buffer layout read once for one fetch call.
-struct FetchPlan {
+struct FetchPlan<'a> {
+    statement: &'a handles::Statement,
     rowset_size: usize,
     status_pointer: usize,
     rows_fetched_pointer: usize,
@@ -53,15 +54,16 @@ struct FetchPlan {
     extended: bool,
 }
 
-impl FetchPlan {
+impl<'a> FetchPlan<'a> {
     /// Snapshot the rowset attributes and bound-buffer layout for one fetch.
-    fn new(stmt: &handles::Statement, contract: FetchContract) -> Self {
+    fn new(stmt: &'a handles::Statement, contract: FetchContract) -> Self {
         let ard = stmt.effective_ard();
         let header = ard.header_snapshot();
         let rowset_size = usize::try_from(header.array_size).unwrap_or(1).max(1);
         let status_pointer = contract.row_status_pointer(stmt);
         let rows_fetched_pointer = contract.row_count_pointer(stmt);
-        let bindings = ard.bound_columns();
+        let mut bindings = stmt.take_fetch_bindings();
+        ard.bound_columns_into(&mut bindings);
         // A record-0 pointer stored while bookmarks were off is not an active
         // fetch binding (ADR 0010 decision 14).
         let bookmark_binding = ard.bookmark_binding(stmt.attributes().bookmark_mode());
@@ -82,6 +84,7 @@ impl FetchPlan {
             unsafe { result_set::bind_offset(bind_type, header.bind_offset_ptr) }
         };
         Self {
+            statement: stmt,
             rowset_size,
             status_pointer,
             rows_fetched_pointer,
@@ -104,6 +107,13 @@ impl FetchPlan {
             bookmark: self.bookmark_binding,
             ard: Some(&self.ard),
         }
+    }
+}
+
+impl Drop for FetchPlan<'_> {
+    fn drop(&mut self) {
+        self.statement
+            .restore_fetch_bindings(std::mem::take(&mut self.bindings));
     }
 }
 
@@ -1458,7 +1468,7 @@ unsafe fn fetch_forward_only(
     stmt: &handles::Statement,
     dbc: &handles::Connection,
     stmt_id: usize,
-    plan: &FetchPlan,
+    plan: &FetchPlan<'_>,
 ) -> SQLRETURN {
     // A disconnected connection has no live statement handles; the same
     // condition SQLDisconnect leaves behind after invalidating them.
@@ -1600,7 +1610,7 @@ unsafe fn fetch_forward_only(
 unsafe fn write_forward_rows(
     stmt: &handles::Statement,
     result_set: &mut ResultSet,
-    plan: &FetchPlan,
+    plan: &FetchPlan<'_>,
     scratch: &mut FetchScratchGuard<'_>,
     first_row: &mut Option<Row>,
     first_number: &mut usize,
@@ -1820,7 +1830,7 @@ fn request_static_page(
 /// A non-zero status pointer must address a `SQLUSMALLINT` array with at least
 /// `rowset_size` elements, and a non-zero rows-fetched pointer must be writable
 /// for a `SQLULEN`.
-unsafe fn write_fetch_outputs(plan: &FetchPlan, scratch: &mut FetchScratchGuard<'_>) {
+unsafe fn write_fetch_outputs(plan: &FetchPlan<'_>, scratch: &mut FetchScratchGuard<'_>) {
     if plan.status_pointer != 0 {
         let result_set::FetchScratch {
             outcomes,
@@ -1852,7 +1862,7 @@ unsafe fn write_fetch_outputs(plan: &FetchPlan, scratch: &mut FetchScratchGuard<
 
 /// Record `SQL_NO_DATA` for a fetch that produced no rows, writing 0 to the
 /// rows-fetched buffer.
-fn fetch_no_data(stmt: &handles::Statement, plan: &FetchPlan) -> SQLRETURN {
+fn fetch_no_data(stmt: &handles::Statement, plan: &FetchPlan<'_>) -> SQLRETURN {
     if plan.rows_fetched_pointer != 0 {
         // SAFETY: the application supplied a writable SQLULEN.
         unsafe { *(plan.rows_fetched_pointer as *mut SQLULEN) = 0 };
@@ -2166,7 +2176,7 @@ unsafe fn fetch_static(
     dbc: &handles::Connection,
     stmt_id: usize,
     orientation: FetchOrientation,
-    plan: &FetchPlan,
+    plan: &FetchPlan<'_>,
 ) -> SQLRETURN {
     // Resolve the new rowset start from the positioned state.
     let bookmark_request = match orientation {
@@ -2309,8 +2319,8 @@ unsafe fn fetch_static(
 
 /// The per-call state of a static fetch: the rowset plan, the resolved start
 /// row, and the rows written so far.
-struct StaticFetch<'a> {
-    plan: &'a FetchPlan,
+struct StaticFetch<'a, 'p> {
+    plan: &'a FetchPlan<'p>,
     start: usize,
     bookmark_request: Option<(u64, i64)>,
     scratch: FetchScratchGuard<'a>,
@@ -2326,7 +2336,7 @@ struct StaticFetch<'a> {
 unsafe fn fetch_static_host_local(
     stmt: &handles::Statement,
     result_set: &mut ResultSet,
-    state: &mut StaticFetch<'_>,
+    state: &mut StaticFetch<'_, '_>,
 ) -> Result<(), SQLRETURN> {
     while state.scratch.outcomes.len() < state.plan.rowset_size {
         match result_set.cursor.next_rowset(
@@ -2399,7 +2409,7 @@ unsafe fn fetch_static_remote(
     result_set: &mut ResultSet,
     dbc: &handles::Connection,
     stmt_id: usize,
-    state: &mut StaticFetch<'_>,
+    state: &mut StaticFetch<'_, '_>,
 ) -> Result<(), SQLRETURN> {
     let env = dbc.env().clone();
     // A bookmark fetch names its bookmark on the first page request; later

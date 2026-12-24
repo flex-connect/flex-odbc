@@ -1064,15 +1064,28 @@ impl Descriptor {
     /// honors descriptor-record binds as well as `SQLBindCol`. Per-record
     /// pointer and type overrides win over the stored binding.
     pub fn bound_columns(&self) -> Vec<(usize, ColumnBinding)> {
-        lock(&self.records)
-            .iter()
-            .enumerate()
-            .filter_map(|(index, record)| {
-                record
-                    .effective_column_binding()
-                    .map(|binding| (index + 1, binding))
-            })
-            .collect()
+        let mut columns = Vec::new();
+        self.bound_columns_into(&mut columns);
+        columns
+    }
+
+    /// Fill `columns` with the bound columns in ascending column order,
+    /// reusing the caller's allocation.
+    ///
+    /// The filter order and lock scope match [`Self::bound_columns`]; a fetch
+    /// reuses one buffer per statement instead of allocating a fresh `Vec`.
+    pub fn bound_columns_into(&self, columns: &mut Vec<(usize, ColumnBinding)>) {
+        columns.clear();
+        columns.extend(
+            lock(&self.records)
+                .iter()
+                .enumerate()
+                .filter_map(|(index, record)| {
+                    record
+                        .effective_column_binding()
+                        .map(|binding| (index + 1, binding))
+                }),
+        );
     }
 
     /// The ANSI `SQL_DESC_NAME` gate for a text write, applied before the text

@@ -98,7 +98,7 @@ const STATEMENT_ENTRYPOINTS: [&str; 64] = [
     "SQLCopyDesc",
 ];
 
-const STATEMENT_TESTS: [&str; 36] = [
+const STATEMENT_TESTS: [&str; 37] = [
     "header_field_ignores_rec_number_on_ard_and_explicit_descriptor",
     "cursor_name_copy_keeps_whole_encoded_characters",
     "catalog_pages_map_datetime_codes_and_binary_precision",
@@ -118,6 +118,7 @@ const STATEMENT_TESTS: [&str; 36] = [
     "data_at_execution_chunks_stop_at_the_total_request_limit",
     "wide_data_at_execution_chunks_shrink_on_the_wire_and_are_not_rejected",
     "a_one_row_fetch_reuses_the_scratch_buffers",
+    "a_bound_fetch_reuses_the_binding_buffer",
     "a_failed_fetch_still_sets_the_fetch_family",
     "install_result_leaves_no_ird_records_for_a_rejected_static_page",
     "need_data_blocks_the_statement_entrypoints",
