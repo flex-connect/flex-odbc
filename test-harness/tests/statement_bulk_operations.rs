@@ -10,7 +10,9 @@
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 
-use flex_odbc::odbc::convert::types::{SQL_C_BINARY, SQL_C_CHAR, SQL_C_SLONG, SQL_C_WCHAR};
+use flex_odbc::odbc::convert::types::{
+    SQL_C_BINARY, SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_NUMERIC, SQL_C_SLONG, SQL_C_WCHAR,
+};
 use flex_odbc_proto::{
     BulkOperation, BulkRequest, BulkRow, HelloRequest, HelloResponse, Operation, Request, request,
 };
@@ -2797,4 +2799,137 @@ fn bulk_operations_csharp_java_dispatcher_updates() {
     let operation_enum = repo_file("test-harness/tests/server_operation_enum.rs");
     assert!(operation_enum.contains("const GOVERNED: [&str; 27]"));
     assert!(operation_enum.contains("\"bulk\""));
+}
+
+/// A `SQLBulkOperations` bound `SQL_C_NUMERIC` input uses the ARD
+/// `SQL_DESC_PRECISION`/`SQL_DESC_SCALE`, not the struct's own bytes.
+#[test]
+fn bulk_operations_bound_numeric_uses_ard_precision_scale() {
+    let sidecar = mock();
+    sidecar.set_mode("bulk");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+    static_cursor(stmt);
+    writable(stmt);
+    variable_bookmarks(stmt);
+    rowset(stmt, 1);
+
+    let (return_code, ard) = get_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC);
+    assert_eq!(return_code, SQL_SUCCESS, "ARD handle");
+    assert_eq!(
+        set_desc_field_numeric(ard, 1, SQL_DESC_PRECISION as SQLSMALLINT, 5, 0),
+        SQL_SUCCESS,
+        "ARD precision"
+    );
+    assert_eq!(
+        set_desc_field_numeric(ard, 1, SQL_DESC_SCALE as SQLSMALLINT, 2, 0),
+        SQL_SUCCESS,
+        "ARD scale"
+    );
+
+    let mut bookmarks = [0u64];
+    let mut bookmark_ind = [0 as SQLLEN];
+    assert_eq!(
+        bind_bookmark(stmt, bookmarks.as_mut_ptr(), bookmark_ind.as_mut_ptr()),
+        SQL_SUCCESS
+    );
+    let mut numeric = [0u8; 19];
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(
+        bind_column(
+            stmt,
+            1,
+            SQL_C_NUMERIC,
+            numeric.as_mut_ptr().cast(),
+            19,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    let mut status = [SQL_ROW_NOROW];
+    let mut fetched: SQLULEN = 0;
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_STATUS_PTR, status.as_mut_ptr().cast()),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROWS_FETCHED_PTR,
+            std::ptr::addr_of_mut!(fetched).cast(),
+        ),
+        SQL_SUCCESS
+    );
+
+    let mut query = b"select revenue from orders order by order_id\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let fetched_row = fetch_scroll(stmt, SQL_FETCH_FIRST, 0);
+    assert!(
+        matches!(fetched_row, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO),
+        "fetch first: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // Magnitude 12345 with deliberate struct precision 9 / scale 7 bytes; the
+    // ARD's scale 2 makes the value 123.45.
+    bookmarks[0] = 1;
+    bookmark_ind[0] = 8;
+    numeric.fill(0);
+    numeric[0] = 9;
+    numeric[1] = 7;
+    numeric[2] = 1;
+    numeric[3..5].copy_from_slice(&12_345u16.to_le_bytes());
+    indicator = 19;
+    assert_eq!(
+        bulk(stmt, SQL_UPDATE_BY_BOOKMARK),
+        SQL_SUCCESS,
+        "update: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_UPDATED]);
+    assert_eq!(fetched, 1);
+
+    // Unbind so the fetch does not rewrite the numeric struct, then read the
+    // updated cell back as a double.
+    expect_success(free_stmt(stmt, SQL_UNBIND), "unbind");
+    bookmarks[0] = 1;
+    bookmark_ind[0] = 8;
+    assert_eq!(
+        bulk(stmt, SQL_FETCH_BY_BOOKMARK),
+        SQL_SUCCESS,
+        "fetch by bookmark: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let mut value: f64 = 0.0;
+    let mut indicator: SQLLEN = 0;
+    // SAFETY: the double and indicator are sized for SQL_C_DOUBLE.
+    let fetched_value = unsafe {
+        SQLGetData(
+            stmt,
+            1,
+            SQL_C_DOUBLE,
+            std::ptr::addr_of_mut!(value).cast(),
+            std::mem::size_of::<f64>() as SQLLEN,
+            &mut indicator,
+        )
+    };
+    assert_eq!(
+        fetched_value,
+        SQL_SUCCESS,
+        "getdata: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert!((value - 123.45).abs() < 1e-9, "updated value {value}");
+    assert_eq!(indicator, 8);
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
 }

@@ -1,7 +1,10 @@
 use super::fetch::{CursorGuard, read_row_status, set_pos_lock, write_row_status};
 use super::*;
 
+use std::sync::Arc;
+
 use crate::odbc::convert::types::{SQL_C_BINARY, SQL_C_CHAR, SQL_C_WCHAR};
+use crate::odbc::descriptor::Descriptor;
 
 use crate::ipc::grpc::MAX_MESSAGE_SIZE;
 use crate::odbc::diag::{DiagRecord, DiagSink};
@@ -113,6 +116,7 @@ impl RowFailure {
 
 /// The ARD bindings and bookmark layout snapshotted for one bulk call.
 struct BulkLayout {
+    ard: Arc<Descriptor>,
     bindings: Vec<(usize, ColumnBinding)>,
     columns: Vec<Column>,
     bind_type: SQLLEN,
@@ -138,6 +142,7 @@ impl BulkLayout {
         let bookmark_mode = stmt.attributes().bookmark_mode();
         let bookmark_binding = ard.bookmark_binding(bookmark_mode);
         Self {
+            ard,
             bindings,
             columns: stmt.result_columns(),
             bind_type,
@@ -457,6 +462,13 @@ fn collect_bulk_values(
         }
         let column_size = SQLLEN::try_from(column.column_size).unwrap_or(SQLLEN::MAX);
         let target_decimal_digits = SQLLEN::try_from(column.decimal_digits).unwrap_or(0);
+        let (source_precision, source_scale) = u16::try_from(*number)
+            .ok()
+            .and_then(|column| layout.ard.record(column))
+            .map_or(
+                (crate::odbc::descriptor::NUMERIC_SOURCE_PRECISION_DEFAULT, 0),
+                |record| (record.source_precision(), record.source_scale()),
+            );
         // SAFETY: the binding's target buffer and indicator are the
         // application's live SQLBindCol contract.
         match unsafe {
@@ -465,8 +477,8 @@ fn collect_bulk_values(
                 column.type_code as SQLSMALLINT,
                 column_size,
                 target_decimal_digits,
-                crate::odbc::descriptor::NUMERIC_SOURCE_PRECISION_DEFAULT,
-                0,
+                source_precision,
+                source_scale,
             )
         } {
             Ok(cell) => values.push(SetPosValue {
@@ -712,11 +724,12 @@ fn write_fetched_row(
                 &row_diags,
                 row,
                 &layout.bindings,
-                layout.bookmark_binding,
                 BoundRowLayout {
                     bind_type: layout.bind_type,
                     offset: bind_offset,
                     row_index: element_index,
+                    bookmark: layout.bookmark_binding,
+                    ard: Some(layout.ard.as_ref()),
                 },
                 stmt.attributes().max_length(),
             )

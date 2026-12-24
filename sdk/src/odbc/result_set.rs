@@ -21,7 +21,7 @@ use crate::odbc::convert::types::{
 use crate::odbc::convert::{
     Conversion, SQL_STATE_FRACTIONAL_TRUNCATION, SqlValue, convert, value_from_cell,
 };
-use crate::odbc::descriptor::ColumnBinding;
+use crate::odbc::descriptor::{ColumnBinding, Descriptor};
 use crate::odbc::diag::{DiagSink, Severity, SqlState};
 use crate::odbc::*;
 use crate::platform::{encode_ansi, is_ansi_lead_byte};
@@ -1015,6 +1015,26 @@ pub struct ResultSet {
     pub catalog_map: bool,
 }
 
+/// The ARD interval precision overrides for one column: the
+/// `SQL_DESC_DATETIME_INTERVAL_PRECISION` leading precision and the
+/// `SQL_DESC_PRECISION` seconds precision, or the conversion defaults when
+/// unset.
+pub(crate) fn ard_interval_precision(ard: &Descriptor, column_number: usize) -> IntervalPrecision {
+    u16::try_from(column_number)
+        .ok()
+        .and_then(|column| ard.record(column))
+        .map(|record| IntervalPrecision {
+            leading: record
+                .interval_leading_precision()
+                .and_then(|value| usize::try_from(value).ok())
+                .filter(|&precision| precision > 0),
+            seconds: record
+                .interval_seconds_precision()
+                .and_then(|value| usize::try_from(value).ok()),
+        })
+        .unwrap_or_default()
+}
+
 /// Target buffer and C type for one streamed parameter `SQLGetData` read.
 #[derive(Clone, Copy)]
 pub(crate) struct ParameterReadTarget {
@@ -1686,14 +1706,13 @@ impl ResultSet {
         diags: &DiagSink,
         row: &Row,
         bindings: &[(usize, ColumnBinding)],
-        bookmark: Option<ColumnBinding>,
-        layout: BoundRowLayout,
+        layout: BoundRowLayout<'_>,
         max_length: usize,
     ) -> BoundRow {
         let mut outcome = RowOutcome::Success;
         // Column 0 is written first when it is bound. A forward-only row has no
         // bookmark, so its bound cell is `SQL_NULL_DATA` (ADR 0010 decision 12).
-        if let Some(binding) = bookmark {
+        if let Some(binding) = layout.bookmark {
             // SAFETY: forwarded from the caller; the bookmark binding's target
             // buffer and indicator are the application's SQLBindCol contract.
             if let Err(bound) = unsafe { self.write_bound_bookmark(diags, row, binding, layout) } {
@@ -1729,7 +1748,7 @@ impl ResultSet {
         diags: &DiagSink,
         row: &Row,
         binding: ColumnBinding,
-        layout: BoundRowLayout,
+        layout: BoundRowLayout<'_>,
     ) -> Result<(), BoundRow> {
         let bookmark_value = if self.cursor_type == CursorType::Static {
             row.bookmark
@@ -1862,7 +1881,7 @@ impl ResultSet {
         row: &Row,
         column_number: usize,
         binding: &ColumnBinding,
-        layout: BoundRowLayout,
+        layout: BoundRowLayout<'_>,
         max_length: usize,
     ) -> Result<RowOutcome, BoundRow> {
         if column_number == 0 || column_number > self.result.columns.len() {
@@ -1944,14 +1963,22 @@ impl ResultSet {
         }
 
         let (value, truncated_cap) = apply_max_length(value, column.type_code, max_length);
-        let mut conversion =
-            match convert(&value, column, binding.target_type, binding.buffer_length) {
-                Ok(conversion) => conversion,
-                Err(error) => {
-                    diags.push(Severity::Error, error.sql_state, 0, error.message);
-                    return Err(BoundRow::Row(RowOutcome::Error));
-                }
-            };
+        let interval_precision = layout.ard.map_or_else(IntervalPrecision::default, |ard| {
+            ard_interval_precision(ard, column_number)
+        });
+        let mut conversion = match convert_with_interval_precision(
+            &value,
+            column,
+            binding.target_type,
+            binding.buffer_length,
+            interval_precision,
+        ) {
+            Ok(conversion) => conversion,
+            Err(error) => {
+                diags.push(Severity::Error, error.sql_state, 0, error.message);
+                return Err(BoundRow::Row(RowOutcome::Error));
+            }
+        };
         if truncated_cap.is_some() {
             conversion.warning = None;
         }
@@ -1976,12 +2003,14 @@ impl ResultSet {
     }
 }
 
-/// The bound-buffer placement for one row write.
+/// The bound-buffer placement and ARD snapshot for one row write.
 #[derive(Clone, Copy)]
-pub(crate) struct BoundRowLayout {
+pub(crate) struct BoundRowLayout<'a> {
     pub(crate) bind_type: SQLLEN,
     pub(crate) offset: isize,
     pub(crate) row_index: usize,
+    pub(crate) bookmark: Option<ColumnBinding>,
+    pub(crate) ard: Option<&'a Descriptor>,
 }
 
 /// Write one converted bound column into the application's target buffers.
@@ -3020,11 +3049,12 @@ mod tests {
                 diags,
                 &row,
                 bindings,
-                None,
                 BoundRowLayout {
                     bind_type,
                     offset,
                     row_index: 0,
+                    bookmark: None,
+                    ard: None,
                 },
                 0,
             )

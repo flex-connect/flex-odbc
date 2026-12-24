@@ -1,6 +1,9 @@
 use super::*;
 
+use std::sync::Arc;
+
 use crate::odbc::convert::types::{SQL_C_BINARY, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_WCHAR};
+use crate::odbc::descriptor::Descriptor;
 use crate::odbc::result_set::ParameterReadTarget;
 
 /// The output destinations and 2.x quirks of one fetch call.
@@ -36,20 +39,12 @@ impl FetchContract {
     }
 }
 
-/// The row-wise placement applied to each bound column of one fetch.
-#[derive(Clone, Copy)]
-pub(super) struct BindLayout {
-    pub(super) bind_type: SQLLEN,
-    pub(super) bind_offset: isize,
-    /// The column-0 bookmark binding, when the application bound one.
-    pub(super) bookmark: Option<ColumnBinding>,
-}
-
 /// The rowset attributes and bound-buffer layout read once for one fetch call.
 struct FetchPlan {
     rowset_size: usize,
     status_pointer: usize,
     rows_fetched_pointer: usize,
+    ard: Arc<Descriptor>,
     bindings: Vec<(usize, ColumnBinding)>,
     bookmark_binding: Option<ColumnBinding>,
     bind_type: SQLLEN,
@@ -90,6 +85,7 @@ impl FetchPlan {
             rowset_size,
             status_pointer,
             rows_fetched_pointer,
+            ard,
             bindings,
             bookmark_binding,
             bind_type,
@@ -99,12 +95,14 @@ impl FetchPlan {
         }
     }
 
-    /// The bound-buffer placement for each row of this fetch.
-    fn layout(&self) -> BindLayout {
-        BindLayout {
+    /// The bound-buffer placement and ARD snapshot for one row of this fetch.
+    fn bound_layout(&self, row_index: usize) -> BoundRowLayout<'_> {
+        BoundRowLayout {
             bind_type: self.bind_type,
-            bind_offset: self.bind_offset,
+            offset: self.bind_offset,
+            row_index,
             bookmark: self.bookmark_binding,
+            ard: Some(&self.ard),
         }
     }
 }
@@ -128,15 +126,9 @@ pub(super) unsafe fn write_row(
     result_set: &ResultSet,
     row: &Row,
     bindings: &[(usize, ColumnBinding)],
-    layout: BindLayout,
-    row_index: usize,
+    layout: BoundRowLayout<'_>,
     extended: bool,
 ) -> BoundRow {
-    let bound_layout = BoundRowLayout {
-        bind_type: layout.bind_type,
-        offset: layout.bind_offset,
-        row_index,
-    };
     let row_diags = crate::odbc::diag::DiagSink::new();
     let bound_columns = bindings.len() + usize::from(layout.bookmark.is_some());
     row_diags.set_record_cap(bound_columns.saturating_mul(2).saturating_add(1));
@@ -146,14 +138,17 @@ pub(super) unsafe fn write_row(
             &row_diags,
             row,
             bindings,
-            layout.bookmark,
-            bound_layout,
+            layout,
             stmt.attributes().max_length(),
         )
     };
     let records = row_diags.records();
     let is_row = matches!(outcome, BoundRow::Row(_));
-    let row_number = if is_row { (row_index + 1) as i64 } else { 0 };
+    let row_number = if is_row {
+        (layout.row_index + 1) as i64
+    } else {
+        0
+    };
     // A whole-function error is not a row group; only a row whose conversion
     // warned or failed gets the `01S01` record.
     if extended && is_row && !records.is_empty() {
@@ -996,12 +991,13 @@ unsafe fn set_pos_refresh_row(
                 result_set,
                 &row,
                 &bindings,
-                BindLayout {
+                BoundRowLayout {
                     bind_type,
-                    bind_offset,
+                    offset: bind_offset,
+                    row_index: index,
                     bookmark: bookmark_binding,
+                    ard: Some(&ard),
                 },
-                index,
                 false,
             )
         };
@@ -1432,8 +1428,7 @@ unsafe fn write_forward_rows(
                             result_set,
                             &row,
                             &plan.bindings,
-                            plan.layout(),
-                            index,
+                            plan.bound_layout(index),
                             plan.extended,
                         )
                     }
@@ -2159,8 +2154,7 @@ unsafe fn fetch_static_host_local(
                             result_set,
                             &row,
                             &state.plan.bindings,
-                            state.plan.layout(),
-                            index,
+                            state.plan.bound_layout(index),
                             state.plan.extended,
                         )
                     }
@@ -2282,8 +2276,7 @@ unsafe fn fetch_static_remote(
                                 result_set,
                                 &row,
                                 &state.plan.bindings,
-                                state.plan.layout(),
-                                index,
+                                state.plan.bound_layout(index),
                                 state.plan.extended,
                             )
                         }
@@ -2511,18 +2504,8 @@ fn resolve_get_data_target(
         && (requested_target_type == SQL_ARD_TYPE
             || (requested_target_type == SQL_C_DEFAULT && default_is_interval))
     {
-        stmt.effective_ard()
-            .record(column_number)
-            .map(|record| IntervalPrecision {
-                leading: record
-                    .interval_leading_precision()
-                    .and_then(|value| usize::try_from(value).ok())
-                    .filter(|&precision| precision > 0),
-                seconds: record
-                    .interval_seconds_precision()
-                    .and_then(|value| usize::try_from(value).ok()),
-            })
-            .unwrap_or_default()
+        let ard = stmt.effective_ard();
+        crate::odbc::result_set::ard_interval_precision(&ard, usize::from(column_number))
     } else {
         IntervalPrecision::default()
     };
