@@ -1037,7 +1037,12 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path target\perf | Out-Null
-          & pwsh -NoProfile -File .\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -ScanRows 100000 -Compare target\perf\baseline-mock-release.json -Enforce -RequireMatch -Out target\perf\mock-dll.json 2>&1 |
+          # Run the scan workload the merge-base baseline was captured with, so
+          # the machine tag's scan_rows key matches the baseline it is compared
+          # against. A refreshed baseline's value (100,000) takes effect on the
+          # first PR after it lands on main.
+          $scanRows = [int](Get-Content -Raw -LiteralPath target\perf\baseline-mock-release.json | ConvertFrom-Json).scan_rows
+          & pwsh -NoProfile -File .\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -ScanRows $scanRows -Compare target\perf\baseline-mock-release.json -Enforce -RequireMatch -Out target\perf\mock-dll.json 2>&1 |
               Tee-Object -FilePath target\perf\mock-dll.log
           if ($LASTEXITCODE -ne 0) {
               $why = switch ($LASTEXITCODE) {

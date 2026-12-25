@@ -200,12 +200,14 @@ The machine-tag identity keys (`commit`, `dll_sha256`, `jar_sha256`) and `cpu`
 are provenance only and are ignored in every comparison (§4).
 
 Runtime reduction (2026-12-24): the CI `perf` job's mock run passes
-`-ScanRows 100000` (the mock release baseline is captured with the same
-value), the mock warm-up child runs `--skip-lob --scan-rows 1000`, the `build`
-job also builds `flex-odbc-perf` in release so the shared cache carries the
-binary, and the LOB workload serves 600 rows (120 MB). The recorded workload
-and the 200% tolerance are unchanged; the mock baseline is re-captured with
-`-ScanRows 100000`.
+`-ScanRows` equal to the merge-base mock baseline's `scan_rows`, so the run's
+workload always matches the baseline it is compared against (the refreshed
+baseline is captured with `-ScanRows 100000`, which takes effect on the first
+PR after it lands on main), the mock warm-up child runs `--skip-lob
+--scan-rows 1000`, the `build` job also builds `flex-odbc-perf` in release so
+the shared cache carries the binary, and the LOB workload serves 600 rows
+(120 MB). The recorded workload and the 200% tolerance are unchanged; the mock
+baseline is re-captured with `-ScanRows 100000`.
 
 Single-phase retry (2026-12-24): when a matched comparison reports a regressed
 phase, the tool re-runs only that phase on a fresh connection before failing —
