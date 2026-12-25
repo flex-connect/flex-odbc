@@ -1605,7 +1605,7 @@ function Invoke-ToolingSelfTests {
     Write-Host 'PASS attempt-summary'
 
     # --- claude-output ------------------------------------------------------
-    $parsed = ConvertFrom-ClaudeOutput '{"type":"result","subtype":"success","result":"hello","usage":{"input_tokens":10,"cache_creation_input_tokens":2,"cache_read_input_tokens":5,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}},"total_cost_usd":0.25,"modelUsage":{"deepseek-standard":{"inputTokens":10,"outputTokens":3,"cacheReadInputTokens":5,"cacheCreationInputTokens":2,"costUSD":0.25}}}'
+    $parsed = ConvertFrom-ClaudeOutput '{"type":"result","subtype":"success","result":"hello","num_turns":4,"duration_ms":1200,"usage":{"input_tokens":10,"cache_creation_input_tokens":2,"cache_read_input_tokens":5,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}},"total_cost_usd":0.25,"modelUsage":{"deepseek-standard":{"inputTokens":10,"outputTokens":3,"cacheReadInputTokens":5,"cacheCreationInputTokens":2,"thinkingTokens":1,"costUSD":0.25}}}'
     Assert-TlEqual $parsed.Text 'hello' 'claude-output' 'the result text is unwrapped'
     Assert-TlEqual (Get-UsageNumber $parsed.Usage 'input_tokens') 10 'claude-output' 'input tokens are read'
     Assert-TlEqual (Get-UsageNumber $parsed.Usage 'cache_read_input_tokens') 5 'claude-output' 'cache reads are read'
@@ -1615,6 +1615,8 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ([Math]::Abs([double]$parsed.CostUsd - 0.25) -lt 1e-9) 'claude-output' 'the CLI cost estimate is carried'
     Assert-TlTrue ($null -ne $parsed.ModelUsage) 'claude-output' 'per-model usage is carried'
     Assert-TlEqual (Get-UsageNumber $parsed.ModelUsage.'deepseek-standard' 'inputTokens') 10 'claude-output' 'per-model input tokens are read'
+    Assert-TlEqual $parsed.NumTurns 4 'claude-output' 'num_turns is carried'
+    Assert-TlEqual $parsed.DurationMs 1200 'claude-output' 'duration_ms is carried'
     $plain = ConvertFrom-ClaudeOutput 'plain agent text'
     Assert-TlEqual $plain.Text 'plain agent text' 'claude-output' 'non-JSON stdout is the text'
     Assert-TlTrue ($null -eq $plain.Usage) 'claude-output' 'non-JSON stdout has no usage'
@@ -1622,8 +1624,17 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual $partial.Text '{"type":"result","result":"cut' 'claude-output' 'partial JSON falls back to raw text'
     Assert-TlTrue ($null -eq $partial.Usage) 'claude-output' 'partial JSON has no usage'
     $script:UsageTotals = $null
+    $savedLogPath = $script:LogPath
+    $usageLog = Join-Path ([System.IO.Path]::GetTempPath()) ("flex-odbc-usage-" + [guid]::NewGuid().ToString() + '.log')
+    $script:LogPath = $usageLog
     Add-ClaudeUsage $parsed 'test'
     Add-ClaudeUsage $parsed 'test'
+    $usageText = ''
+    if (Test-Path -LiteralPath $usageLog) { $usageText = Get-Content -LiteralPath $usageLog -Raw }
+    Assert-TlTrue ($usageText -match 'usage-model test model=deepseek-standard in=10 cache_read=5 cache_write=2 out=3 thinking=1 cli_cost_usd=0.250000') 'claude-usage' 'the per-model usage line is emitted'
+    Assert-TlTrue ($usageText -match 'usage-meta test turns=4 duration_ms=1200') 'claude-usage' 'the turns and duration line is emitted'
+    Remove-Item -LiteralPath $usageLog -Force -ErrorAction SilentlyContinue
+    $script:LogPath = $savedLogPath
     Assert-TlEqual $script:UsageTotals.calls 2 'claude-usage' 'both invocations are counted'
     Assert-TlEqual $script:UsageTotals.input 20 'claude-usage' 'input tokens accumulate'
     Assert-TlEqual $script:UsageTotals.output 6 'claude-usage' 'output tokens accumulate'

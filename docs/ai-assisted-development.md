@@ -635,11 +635,13 @@ The repository is public and the workflow has to be safe by construction.
   `tools/sqlserver-baseline/Scenarios/` are committed. Raw captures, DSNs,
   connection strings, `.env`, and `SQL.LOG` files stay local; they are never
   printed, committed, or uploaded, and they are not placed in prompts.
-- **Path-scoped rules.** The path-scoped `.claude/rules/odbc-*.md`, the config
-  rule (operator-applied draft in `docs/agent-changes/rules-split.md`), and
-  `.claude/rules/wire-protocol.md` files load automatically when a matching
-  file is read, so the per-function SQLSTATE rules travel with the code instead
-  of being restated in a prompt.
+- **Path-scoped rules.** The path-scoped `.claude/rules/odbc-*.md`,
+  `.claude/rules/config.md`, `.claude/rules/wire-protocol.md`,
+  `.claude/rules/wire-capabilities.md`, and `.claude/rules/wire-results.md`
+  files load automatically when a matching file is read, so the per-function
+  SQLSTATE rules travel with the code instead of being restated in a prompt.
+  `test-harness/**` loads `.claude/rules/test-harness.md`, which names the
+  rule file to read on demand.
 
 ## 9. Failure handling
 

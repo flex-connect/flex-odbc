@@ -1,8 +1,7 @@
 ---
 paths:
   - "sdk/src/odbc/result_set.rs"
-  - "sdk/src/odbc/ffi/statement/**"
-  - "sdk/src/odbc/ffi/statement/**/*"
+  - "sdk/src/odbc/ffi/statement/fetch.rs"
   - "sdk/src/odbc/convert/**"
   - "sdk/src/odbc/convert/**/*"
   - "sdk/abi-tests/tests/statement_describe.rs"

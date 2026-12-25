@@ -1,7 +1,15 @@
 ---
 paths:
-  - "sdk/src/odbc/ffi/**"
-  - "sdk/src/odbc/ffi/**/*"
+  - "sdk/src/odbc/ffi/strings.rs"
+  - "sdk/src/odbc/ffi/common.rs"
+  - "sdk/src/odbc/ffi/connection.rs"
+  - "sdk/src/odbc/ffi/diagnostics.rs"
+  - "sdk/src/odbc/ffi/catalog.rs"
+  - "sdk/src/odbc/ffi/statement/exec.rs"
+  - "sdk/src/odbc/ffi/statement/fetch.rs"
+  - "sdk/src/odbc/ffi/statement/catalog.rs"
+  - "sdk/src/odbc/ffi/statement/descriptor.rs"
+  - "sdk/src/odbc/ffi/statement/attributes.rs"
   - "sdk/src/odbc/convert/**"
   - "sdk/src/odbc/convert/**/*"
   - "sdk/abi-tests/**"

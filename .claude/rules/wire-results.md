@@ -1,12 +1,11 @@
 ---
 paths:
-  - "proto/**"
-  - "proto/**/*"
-  - "sdk/src/ipc/**"
-  - "sdk/src/ipc/**/*"
+  - "proto/result.proto"
+  - "proto/page.proto"
+  - "proto/row.proto"
+  - "proto/diagnostic.proto"
+  - "proto/statement.proto"
   - "sdk/src/sidecar.rs"
-  - "crates/flex-odbc-proto/**"
-  - "crates/flex-odbc-proto/**/*"
   - "crates/flex-odbc-server/**"
   - "crates/flex-odbc-server/**/*"
   - "samples/**"

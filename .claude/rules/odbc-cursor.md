@@ -1,8 +1,9 @@
 ---
 paths:
   - "sdk/src/odbc/result_set.rs"
-  - "sdk/src/odbc/ffi/statement/**"
-  - "sdk/src/odbc/ffi/statement/**/*"
+  - "sdk/src/odbc/ffi/statement/fetch.rs"
+  - "sdk/src/odbc/ffi/statement/bulk.rs"
+  - "sdk/src/odbc/ffi/statement/array.rs"
   - "sdk/abi-tests/tests/statement_execution.rs"
   - "docs/test-specs/phase-9/**"
   - "docs/test-specs/phase-9/**/*"

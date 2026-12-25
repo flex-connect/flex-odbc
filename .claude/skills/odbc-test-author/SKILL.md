@@ -155,9 +155,11 @@ knows which `PENDING_REPLAY` entries to move out when implementing.
 1. Fetch the Microsoft reference page for the target function once, and copy
    the Returns table, SQLSTATE table, and applicable argument rules verbatim
    into the spec's Reference digest.
-2. Search `docs/deferred/open.md` for this function and for `PENDING_REPLAY`. Read
+2. Search `docs/deferred/open.md` for this function. Search
+   `test-harness/src/function_baseline_replay.rs` for `PENDING_REPLAY`. Read
    only the matching sections (`Grep` or `Select-String -Context`, then `Read`
-   with `offset` and `limit`). Never read `docs/deferred/archive/` whole.
+   with `offset` and `limit`). Never read `docs/deferred/archive/` or
+   `function_baseline_replay.rs` whole.
 3. Search the matching file under `tools/sqlserver-baseline/Scenarios/`. Read
    only the scenarios you will change.
 4. Extract only this function's scenarios from

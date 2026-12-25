@@ -1,8 +1,9 @@
 # Static cursor self-update detection rules — applyable proposal
 
-- Targets: `.claude/rules/odbc-behavior.md` (`SQLSetPos`, `SQLFetchScroll`,
-  `SQLExtendedFetch`, `SQLGetInfo` bullets) and `.claude/rules/wire-protocol.md`
-  (the positioned-updates bullet).
+- Targets: `.claude/rules/odbc-cursor.md` (`SQLSetPos`),
+  `.claude/rules/odbc-fetch.md` (`SQLFetchScroll`, `SQLExtendedFetch`),
+  `.claude/rules/odbc-info.md` (`SQLGetInfo`), and
+  `.claude/rules/wire-results.md` (the positioned-updates bullet).
 - Status: proposal for the operator (the implementation lane cannot write
   `.claude/`).
 - Scope: merged Phase 9 task `static-cursor-self-update-detection`
@@ -12,7 +13,7 @@
   `DEF-2026-12-22-sqlsetpos-follow-up-refresh-failure-tests`). Also amend ADR
   0010 §8's GetInfo table and ADR 0041 §7 (architect owns ADR edits).
 
-## Apply step 1 — `SQLSetPos` bullet (behavior rule)
+## Apply step 1 — `SQLSetPos` bullet (`odbc-cursor.md`)
 
 Replace the lock and validation sentences:
 
@@ -41,7 +42,7 @@ Replace the lock and validation sentences:
   through the reply SQLSTATE, unexpected reply `HY000`, transport `08S01` with
   the sidecar shut down, timeout `HYT00`, cursor closed `HY010`.
 
-## Apply step 2 — fetch bullets (behavior rule)
+## Apply step 2 — fetch bullets (`odbc-fetch.md`)
 
 - `SQLFetchScroll` / `SQLExtendedFetch`: a static fetch reports the cursor's
   own positioned changes: `SQL_ROW_UPDATED` for a row updated by this cursor
@@ -52,7 +53,7 @@ Replace the lock and validation sentences:
   call-status only because inserted rows do not join the snapshot (ADR 0040).
   A refresh or delete overrides a redisplayed stale update status.
 
-## Apply step 3 — `SQLGetInfo` bullet (behavior rule)
+## Apply step 3 — `SQLGetInfo` bullet (`odbc-info.md`)
 
 - The cursor values use standard `um/sqlext.h` constants (`SQL_CA1_LOCK_NO_CHANGE`
   0x40, `LOCK_EXCLUSIVE` 0x80, `LOCK_UNLOCK` 0x100, `POS_POSITION` 0x200,
@@ -67,7 +68,7 @@ Replace the lock and validation sentences:
   Default static A1 is `0x20F`, A2 `0x2881`; bulk A1 `0xF1FCF`, A2 `0x28E3`;
   bulk read-only `0x8020F` / `0x2881`; forward-only A1 `0x1`, A2 `0x881`.
 
-## Apply step 4 — wire bullet (wire-protocol rule)
+## Apply step 4 — wire bullet (`wire-results.md`)
 
 In `- Positioned updates are capability-gated...`, replace "`SQL_POSITION`
 never crosses the wire" with: `SQL_POSITION` stays host-local for

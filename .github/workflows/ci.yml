@@ -158,6 +158,7 @@ jobs:
               @('.\scripts\queue-control.ps1', 'SelfTest'),
               @('.\scripts\check-fixture-freeze.ps1', 'SelfTest'),
               @('.\scripts\pr-state.ps1', 'SelfTest'),
+              @('.\scripts\queue-usage.ps1', 'SelfTest'),
               @('.\scripts\build-dev-bundle.ps1', 'SelfTest'),
               @('.\scripts\test-dev-bundle.ps1', 'SelfTest'),
               @('.\scripts\check-backlog.ps1', 'SelfTest'),

@@ -167,8 +167,10 @@ Guardrails:
 - PowerShell 7 (`pwsh`) on Windows; label fences `powershell` or `bash`;
   run `cargo`, `dotnet`, `mvn` through PowerShell.
 - Never `Read` a file over ~300 lines whole; search first, then `Read` with
-  offset/limit. Never read `docs/deferred/archive/2026-12.md` (~630 KB) or
-  `test-data/expected/function-baselines.json` (~4.85 MB) whole.
+  offset/limit. Never read `docs/deferred/archive/*.md`,
+  `test-data/expected/function-baselines.json` (~4.85 MB),
+  `.local/queue/tasks.json` (~3.26 MB), or `docs/queue-lanes.md` (~88 KB)
+  whole.
 - Rust edition 2024; follow ODBC names (drop the `SQL` prefix); `cargo fmt` and
   `cargo clippy --workspace --all-targets -- -D warnings` must pass.
 - Place host code by object and domain (ADR 0003); tests stay flat and

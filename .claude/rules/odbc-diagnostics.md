@@ -1,8 +1,11 @@
 ---
 paths:
   - "sdk/src/odbc/diag.rs"
+  - "sdk/src/odbc/error.rs"
   - "sdk/src/odbc/ffi/diagnostics.rs"
   - "sdk/src/odbc/ffi/common.rs"
+  - "sdk/src/odbc/ffi/trace.rs"
+  - "sdk/src/odbc/ffi/test_trust.rs"
   - "sdk/abi-tests/tests/diagnostics.rs"
   - "docs/test-specs/phase-1/**"
   - "docs/test-specs/phase-1/**/*"

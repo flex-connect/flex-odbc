@@ -5,9 +5,11 @@
 - Status: applied 2026-12-25. Rebased onto current `main` after #966: the
   live `odbc-behavior.md` (72,165 bytes) and `wire-protocol.md` (27,751 bytes)
   were split into path-scoped files under the 15 KB budget, `test-harness/**`
-  was dropped, `sdk/abi-tests/**` and `crates/flex-odbc-server/**` were added,
-  and `.claude/rules/config.md` was created. The six-file draft partition was
-  widened where a grown bullet would have exceeded 15 KB.
+  was dropped from the ODBC/wire lists, `sdk/abi-tests/**` and
+  `crates/flex-odbc-server/**` were added, `.claude/rules/config.md` was
+  created, and `.claude/rules/test-harness.md` points harness edits at the
+  split files. The original six-file draft partition was widened where a
+  grown bullet would have exceeded 15 KB.
 - Contract: `CLAUDE.md`, `docs/ai-assisted-development.md` §8, and the
   per-area rule files below.
 - Why: `odbc-behavior.md` is one 46,801-byte section and `test-harness/**`
@@ -936,26 +938,40 @@ paths:
 - Follow-ups: Linux/unixODBC (#4) and async execution (out of scope).
 ```
 
-## Existing drafts targeting `.claude/rules/odbc-behavior.md`
+## Path isolation after the split
 
-Ten existing drafts target the old file and must be applied before the split or
-rebased onto the new per-area files:
+ODBC `paths:` name the specific `sdk/src/odbc/ffi/` and
+`sdk/src/odbc/handles/` files each rule governs. `odbc-strings-wide.md` stays
+on the character-bearing FFI files plus specs and captures.
 
-- `sql-nullable-unknown-wire-rule.md`
-- `sqlbindparameter-null-indicator-rule.md`
-- `sqlbindparameter-validation-rule.md`
-- `sql-binary-target-layout-rule.md`
-- `sql-bind-parameter-character-binary-rule.md`
-- `sql-get-data-2x-c-ids-rule.md`
-- `rules-input-conversion.md`
-- `rules-doc-sweep.md`
-- `colattribute-numeric-buffer-length.md`
-- `page-size-wire-rule.md`
+Wire files isolate proto domains where possible: `wire-protocol.md` owns
+`driver.proto`/`service.proto`/`env.proto`/`connection.proto` and
+`sdk/src/ipc/**`; `wire-capabilities.md` owns `auth.proto`;
+`wire-results.md` owns `result.proto`/`page.proto`/`row.proto`/
+`diagnostic.proto`/`statement.proto`. Overlap is intentional for
+`sdk/src/sidecar.rs`, `crates/flex-odbc-server/**`, and `samples/**`: those
+implement the envelope, capabilities, and result decoding together.
+`proto/driver.proto` is shared by `wire-protocol.md` and
+`wire-capabilities.md` because the hello bits live on the envelope.
+
+## Existing drafts targeting the old rule files
+
+The ten drafts listed in the 2026-12-18 proposal were already applied on
+2026-12-20. Six later drafts still targeted the deleted files and were
+rebased onto the split names on 2026-12-25:
+
+- `bulk-operations-wire-rule.md` → `wire-protocol.md`, `wire-capabilities.md`
+- `get-info-advertisement-rule.md` → `wire-capabilities.md`, `odbc-info.md`
+- `host-local-07002-rule.md` → `odbc-execute.md`, `wire-protocol.md`
+- `static-cursor-self-update-detection-rules.md` → `odbc-cursor.md`,
+  `odbc-fetch.md`, `odbc-info.md`, `wire-results.md`
+- `txn-capable-forwarding-rule.md` → `wire-capabilities.md`, `odbc-info.md`
+- `type-info-request-rule.md` → `wire-protocol.md`, `wire-capabilities.md`,
+  `odbc-info.md`
 
 ## Verification
 
-Anchors checked against `cd4f5047` on 2026-12-18. The six per-area files carry
-the exact `paths:` frontmatter above and the verbatim line-range partition of
-`.claude/rules/odbc-behavior.md`; `test-harness/**` is dropped from every rule
-path, `sdk/abi-tests/**` is added to the ODBC rule set, and
-`crates/flex-odbc-server/**` is added to the wire rule.
+The applied split keeps every original rule line. Each rule file is under
+15 KB. `test-harness/**` loads only `test-harness.md`. `sdk/abi-tests/**` is
+on the ODBC strings rule, and `crates/flex-odbc-server/**` is on the wire
+rules.

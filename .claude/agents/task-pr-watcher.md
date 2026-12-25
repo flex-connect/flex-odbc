@@ -18,7 +18,9 @@ Read the PR once with the helper that already waits and prints one JSON line:
 Use the budget from the brief when it names one; otherwise keep the 300-second
 default. Do not poll `gh` yourself and do not loop. `scripts/pr-state.ps1`
 runs `gh pr checks --watch` inside one process, then prints a single compact
-JSON object. Return that JSON unchanged.
+JSON object. Exit code `3` means the budget expired while checks are still
+pending; the pending JSON is still printed, so return that JSON. Return the
+JSON unchanged.
 
 If the architect asks for the changed paths, you may also run
 `gh pr diff <n> --name-only` once.

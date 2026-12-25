@@ -1,7 +1,9 @@
 ---
 paths:
-  - "proto/**"
-  - "proto/**/*"
+  - "proto/driver.proto"
+  - "proto/service.proto"
+  - "proto/env.proto"
+  - "proto/connection.proto"
   - "sdk/src/ipc/**"
   - "sdk/src/ipc/**/*"
   - "sdk/src/sidecar.rs"

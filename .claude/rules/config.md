@@ -4,6 +4,8 @@ paths:
   - "sdk/src/transport.rs"
   - "sdk/src/sidecar.rs"
   - "sdk/src/launcher.rs"
+  - "sdk/src/odbc/enumerate.rs"
+  - "sdk/src/odbc/setup_glue.rs"
   - "sdk/src/setup_engine/**"
   - "sdk/src/setup_engine/**/*"
   - "sdk/src/ipc/**"

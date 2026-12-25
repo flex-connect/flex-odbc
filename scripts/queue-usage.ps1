@@ -55,8 +55,9 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $totalPattern = [regex]'usage total: calls=(\d+) in=(\d+) cache_read=(\d+) cache_write=(\d+) out=(\d+) thinking=(\d+) cli_cost_usd=([0-9.]+)'
-$callPattern = [regex]'usage ([a-z-]+): in=(\d+) cache_read=(\d+) cache_write=(\d+) out=(\d+) thinking=(\d+) cli_cost_usd=([0-9.]+)'
-$modelPattern = [regex]'usage-model ([a-z-]+) model=(\S+) in=(\d+) cache_read=(\d+) cache_write=(\d+) out=(\d+) cli_cost_usd=([0-9.]+)'
+$callPattern = [regex]'usage ([A-Za-z0-9._-]+): in=(\d+) cache_read=(\d+) cache_write=(\d+) out=(\d+) thinking=(\d+) cli_cost_usd=([0-9.]+)'
+$modelPattern = [regex]'usage-model ([A-Za-z0-9._-]+) model=(\S+) in=(\d+) cache_read=(\d+) cache_write=(\d+) out=(\d+)(?: thinking=(\d+))? cli_cost_usd=([0-9.]+)'
+$metaPattern = [regex]'usage-meta ([A-Za-z0-9._-]+) turns=(\d+) duration_ms=(\d+)'
 $logNamePattern = [regex]'^(?<id>.+)-attempt(?<attempt>\d+)-\d{8}-\d{6}\.log$'
 
 function New-UsageRow {
@@ -102,6 +103,8 @@ function ConvertFrom-UsageModelLine([string]$Line) {
     $match = $modelPattern.Match([string]$Line)
     if (-not $match.Success) { return $null }
     $groups = $match.Groups
+    $thinking = [long]0
+    if ($groups[7].Success -and $groups[7].Value) { $thinking = [long]$groups[7].Value }
     [pscustomobject]@{
         Label      = $groups[1].Value
         Model      = $groups[2].Value
@@ -110,7 +113,18 @@ function ConvertFrom-UsageModelLine([string]$Line) {
         CacheRead  = [long]$groups[4].Value
         CacheWrite = [long]$groups[5].Value
         Output     = [long]$groups[6].Value
-        CliCost    = [double]::Parse($groups[7].Value, [System.Globalization.CultureInfo]::InvariantCulture)
+        Thinking   = $thinking
+        CliCost    = [double]::Parse($groups[8].Value, [System.Globalization.CultureInfo]::InvariantCulture)
+    }
+}
+
+function ConvertFrom-UsageMetaLine([string]$Line) {
+    $match = $metaPattern.Match([string]$Line)
+    if (-not $match.Success) { return $null }
+    [pscustomobject]@{
+        Label      = $match.Groups[1].Value
+        Turns      = [long]$match.Groups[2].Value
+        DurationMs = [long]$match.Groups[3].Value
     }
 }
 
@@ -152,6 +166,7 @@ function Read-UsageLog([string]$Path) {
     $calls = $null
     $labels = @{}
     $models = @{}
+    $modelCalls = $null
     foreach ($line in Get-Content -LiteralPath $Path) {
         $call = ConvertFrom-UsageCallLine $line
         if ($call) {
@@ -170,14 +185,25 @@ function Read-UsageLog([string]$Path) {
         $model = ConvertFrom-UsageModelLine $line
         if ($model) {
             Add-UsageBucket $models $model.Model $model
-            Add-UsageBucket $labels ("{0}/{1}" -f $model.Label, $model.Model) $model
+            if (-not $modelCalls) {
+                $modelCalls = New-UsageRow -Task '' -Lane 0 -Attempts 0 -Calls 0 -InputTokens 0 -CacheRead 0 -CacheWrite 0 -Output 0 -Thinking 0 -Cost 0
+            }
+            $modelCalls.Calls += $model.Calls
+            $modelCalls.Input += $model.Input
+            $modelCalls.CacheRead += $model.CacheRead
+            $modelCalls.CacheWrite += $model.CacheWrite
+            $modelCalls.Output += $model.Output
+            $modelCalls.Thinking += $model.Thinking
+            $modelCalls.CliCost += $model.CliCost
         }
         $found = ConvertFrom-UsageTotalLine $line
         if ($found) { $total = $found }
+        $null = ConvertFrom-UsageMetaLine $line
     }
     $row = $null
     if ($total) { $total.Attempts = 1; $row = $total }
     elseif ($calls) { $calls.Attempts = 1; $row = $calls }
+    elseif ($modelCalls) { $modelCalls.Attempts = 1; $row = $modelCalls }
     if (-not $row) { return $null }
     $row | Add-Member -NotePropertyName Labels -NotePropertyValue $labels
     $row | Add-Member -NotePropertyName Models -NotePropertyValue $models
@@ -208,7 +234,7 @@ function Invoke-SelfTest {
     if (ConvertFrom-UsageCallLine '12:37:30 runner   : usage-total - usage total: calls=2 in=5020 cache_read=223000 cache_write=900 out=820 thinking=210 cli_cost_usd=0.050000') {
         throw 'self-test: a usage-total line must not parse as an invocation'
     }
-    $call = ConvertFrom-UsageCallLine '12:04:31 runner   : usage       - usage architect: in=4120 cache_read=182000 cache_write=900 out=640 thinking=210 cli_cost_usd=0.041000'
+    $call = ConvertFrom-UsageCallLine '12:04:31 runner   : usage - usage architect: in=4120 cache_read=182000 cache_write=900 out=640 thinking=210 cli_cost_usd=0.041000'
     if (-not $call -or $call.Calls -ne 1 -or $call.Input -ne 4120 -or $call.Output -ne 640) {
         throw 'self-test: a usage line does not parse'
     }
@@ -216,10 +242,18 @@ function Invoke-SelfTest {
     if (ConvertFrom-UsageCallLine '12:04:31 runner   : usage-model architect model=deepseek-standard in=10 cache_read=20 cache_write=3 out=4 cli_cost_usd=0.001000') {
         throw 'self-test: a usage-model line must not parse as an invocation'
     }
-    $model = ConvertFrom-UsageModelLine '12:04:31 runner   : usage      - usage-model architect model=deepseek-standard in=10 cache_read=20 cache_write=3 out=4 cli_cost_usd=0.001000'
+    $model = ConvertFrom-UsageModelLine '12:04:31 runner   : usage - usage-model architect model=deepseek-standard in=10 cache_read=20 cache_write=3 out=4 thinking=2 cli_cost_usd=0.001000'
     if (-not $model -or $model.Label -ne 'architect' -or $model.Model -ne 'deepseek-standard' -or
-        $model.Input -ne 10 -or $model.CacheRead -ne 20 -or $model.Output -ne 4) {
+        $model.Input -ne 10 -or $model.CacheRead -ne 20 -or $model.Output -ne 4 -or $model.Thinking -ne 2) {
         throw 'self-test: a usage-model line does not parse'
+    }
+    $legacyModel = ConvertFrom-UsageModelLine '12:04:31 runner   : usage - usage-model architect model=deepseek-standard in=10 cache_read=20 cache_write=3 out=4 cli_cost_usd=0.001000'
+    if (-not $legacyModel -or $legacyModel.Output -ne 4) {
+        throw 'self-test: a usage-model line without thinking does not parse'
+    }
+    $meta = ConvertFrom-UsageMetaLine '12:04:31 runner   : usage - usage-meta architect turns=12 duration_ms=84000'
+    if (-not $meta -or $meta.Turns -ne 12 -or $meta.DurationMs -ne 84000) {
+        throw 'self-test: a usage-meta line does not parse'
     }
     if ((Get-TaskIdFromLogName '10-secrets-auth-attempt2-20261217-103756.log') -ne '10-secrets-auth') {
         throw 'self-test: the task id is not read from the log name'
@@ -350,7 +384,7 @@ foreach ($row in $rows) {
             # Per-label rows come from `usage <label>:` lines. Combined
             # `<label>/<model>` keys are kept for the model table only when
             # they contain a slash.
-            if ($key -notmatch '/') { Add-UsageBucket $labelTotals $key $row.Labels[$key] }
+            Add-UsageBucket $labelTotals $key $row.Labels[$key]
         }
     }
     if ($row.Models) {
@@ -369,7 +403,15 @@ if ($labelTotals.Count -gt 0) {
 if ($modelTotals.Count -gt 0) {
     Write-Host 'Per model:'
     @($modelTotals.Values | Sort-Object Name | ForEach-Object {
-            $_.CliCost = [Math]::Round($_.CliCost, 6)
-            $_
-        }) | Format-Table Name, Calls, Input, CacheRead, CacheWrite, Output, CliCost -AutoSize
+            [pscustomobject]@{
+                Name       = $_.Name
+                Calls      = $_.Calls
+                Input      = $_.Input
+                CacheRead  = $_.CacheRead
+                CacheWrite = $_.CacheWrite
+                Output     = $_.Output
+                Thinking   = $_.Thinking
+                CliCost    = ('{0:F6}' -f $_.CliCost)
+            }
+        }) | Format-Table Name, Calls, Input, CacheRead, CacheWrite, Output, Thinking, CliCost -AutoSize
 }
