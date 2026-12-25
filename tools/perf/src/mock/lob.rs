@@ -174,14 +174,14 @@ mod tests {
         assert_eq!(LOB_ROW_BYTES, 200_000);
         const { assert!(LOB_ROWS >= 600, "the spec requires at least 600 rows") };
         assert_eq!(calls_per_row(), 4);
-        assert_eq!(expected_counts(), [50, 4_000]);
+        assert_eq!(expected_counts(), [30, 2_400]);
         assert_eq!(LOB_READ_BYTES - 1, 65_535);
     }
 
     #[test]
     fn the_last_page_is_bounded_by_the_rows_left() {
         assert_eq!(rows_in_page(0), LOB_PAGE_ROWS);
-        assert_eq!(rows_in_page(49), 20);
-        assert_eq!(rows_in_page(50), 0);
+        assert_eq!(rows_in_page(29), 20);
+        assert_eq!(rows_in_page(30), 0);
     }
 }

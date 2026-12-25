@@ -321,7 +321,12 @@ scope, and the governing ADR/contract constraint.
   absolute and normalized comparisons. The release baselines are re-captured
   on the `windows-latest` runner by the `perf_release_capture` dispatch job in
   `.github/workflows/perf-benchmark.yml` (the mock baseline is the DLL
-  transport, matching the job) and committed through a reviewed PR. Stage 2
+  transport, matching the job) and committed through a reviewed PR. Runtime
+  reduction (2026-12-24): the mock job passes `-ScanRows 100000` (the capture
+  job passes the same), the mock warm-up child runs `--skip-lob --scan-rows
+  1000`, the `build` job builds `flex-odbc-perf` in release so the shared cache
+  carries it, and the LOB workload serves 600 rows (120 MB); the mock baseline
+  is re-captured with `-ScanRows 100000`. Stage 2
   landed in #980/#984; Stage 3 remains open: collect 20 consecutive green
   enforced runs across at least two runner images, then the owner decision for
   required-check promotion (including the grill notes' open questions on

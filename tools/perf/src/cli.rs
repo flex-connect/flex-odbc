@@ -53,7 +53,7 @@ pub struct Options {
     pub sidecar_command: Option<String>,
     pub scan_rows: usize,
     pub environments: usize,
-    /// Omit the two LOB phases, which stream 200 MB each regardless of
+    /// Omit the two LOB phases, which stream 120 MB each regardless of
     /// `--iterations` and `--scan-rows`.
     pub skip_lob: bool,
 }

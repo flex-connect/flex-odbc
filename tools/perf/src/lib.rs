@@ -103,25 +103,49 @@ fn warmup_needed(parsed: &Parsed, is_child: bool) -> bool {
     !is_child && matches!(parsed, Parsed::Run(_))
 }
 
+/// The scan-row count the mock warm-up child uses: enough to touch every scan
+/// phase, small enough to finish in seconds.
+const WARMUP_SCAN_ROWS: &str = "1000";
+
 /// Strip the flags the warm-up child must not receive: `--out <path>`,
-/// `--compare <path>`, `--enforce`, and `--require-match`.
+/// `--compare <path>`, `--enforce`, `--require-match`, `--scan-rows <N>`, and
+/// `--skip-lob`. For `--target mock`, append `--skip-lob --scan-rows 1000` so
+/// the warm-up touches every phase without paying for the full scan or LOB
+/// workload; the recorded run still measures the full workload.
 fn warmup_args(args: &[OsString]) -> Vec<OsString> {
     let mut stripped = Vec::with_capacity(args.len());
+    let mut mock_target = false;
     let mut index = 0;
     while index < args.len() {
         let flag = args[index].to_string_lossy();
         match flag.as_ref() {
-            "--out" | "--compare" => {
+            "--out" | "--compare" | "--scan-rows" => {
                 index += 2;
             }
-            "--enforce" | "--require-match" => {
+            "--enforce" | "--require-match" | "--skip-lob" => {
                 index += 1;
+            }
+            "--target" => {
+                if let Some(value) = args.get(index + 1) {
+                    mock_target = value.to_string_lossy() == "mock";
+                    stripped.push(args[index].clone());
+                    stripped.push(value.clone());
+                    index += 2;
+                } else {
+                    stripped.push(args[index].clone());
+                    index += 1;
+                }
             }
             _ => {
                 stripped.push(args[index].clone());
                 index += 1;
             }
         }
+    }
+    if mock_target {
+        stripped.push(OsString::from("--skip-lob"));
+        stripped.push(OsString::from("--scan-rows"));
+        stripped.push(OsString::from(WARMUP_SCAN_ROWS));
     }
     stripped
 }
@@ -380,13 +404,54 @@ mod tests {
                 "--library",
                 "--iterations",
                 "3",
+                "--skip-lob",
                 "--scan-rows",
-                "250"
+                "1000"
+            ])
+        );
+        assert_eq!(
+            warmup_args(&os(&[
+                "--target",
+                "mock",
+                "--dll",
+                "flex_odbc.dll",
+                "--skip-lob",
+                "--scan-rows",
+                "100000",
+                "--out",
+                "x.json"
+            ])),
+            os(&[
+                "--target",
+                "mock",
+                "--dll",
+                "flex_odbc.dll",
+                "--skip-lob",
+                "--scan-rows",
+                "1000"
             ])
         );
         assert_eq!(
             warmup_args(&os(&["--local", "--out", "x.json", "--enforce"])),
             os(&["--local"])
+        );
+        assert_eq!(
+            warmup_args(&os(&[
+                "--target",
+                "sidecar",
+                "--library",
+                "--sidecar",
+                "mock-sidecar.exe",
+                "--out",
+                "x.json"
+            ])),
+            os(&[
+                "--target",
+                "sidecar",
+                "--library",
+                "--sidecar",
+                "mock-sidecar.exe"
+            ])
         );
         assert_eq!(warmup_child_env(), ("FLEX_ODBC_PERF_WARMUP_CHILD", "1"));
 

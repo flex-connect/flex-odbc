@@ -836,10 +836,11 @@ Every benchmark run (`Parsed::Run`, for every target) performs one discarded
 warm-up process run before the recorded run:
 
 - `lib.rs::run` spawns `current_exe()` once with the same command-line
-  arguments minus `--out <path>`, `--compare <path>`, `--enforce`, and
-  `--require-match`, setting `FLEX_ODBC_PERF_WARMUP_CHILD=1` in the child
-  environment. It discards the child's stdout, captures the child's stderr,
-  and waits for the child to exit; then it runs the recorded benchmark.
+  arguments minus `--out <path>`, `--compare <path>`, `--enforce`,
+  `--require-match`, `--scan-rows <N>`, and `--skip-lob`, setting
+  `FLEX_ODBC_PERF_WARMUP_CHILD=1` in the child environment. It discards the
+  child's stdout, captures the child's stderr, and waits for the child to
+  exit; then it runs the recorded benchmark.
 - A process that sees `FLEX_ODBC_PERF_WARMUP_CHILD=1` is the warm-up child and
   skips spawning a warm-up child. `--serve` and `--help` never spawn a warm-up
   child.
@@ -852,13 +853,18 @@ warm-up process run before the recorded run:
   `--dll PATH` without the trust seam still exits 1 with `test trust seam
   absent`. On success the child's stderr is discarded and the parent proceeds
   with the recorded run.
-- For `--target mock` and `--target sidecar`, the warm-up child runs the full
-  benchmark including starting its own sidecar, so each recorded run
-  sequentially starts one warm-up child (and its sidecar) and then the
+- For `--target mock`, the warm-up child is cheap: the parent appends
+  `--skip-lob --scan-rows 1000` to the stripped arguments, so the child
+  touches every phase (including starting its own sidecar) without paying for
+  the full scan or LOB workload. For `--target sidecar`, the warm-up child
+  runs the full benchmark including starting its own sidecar. Each recorded
+  run sequentially starts one warm-up child (and its sidecar) and then the
   recorded run's own sidecar. The parent's recorded report is unchanged.
 - Warm-up argument stripping is a unit-testable helper: the child argv omits
-  `--out` and its value, `--compare` and its value, `--enforce`, and
-  `--require-match`, and preserves every other argument in order.
+  `--out` and its value, `--compare` and its value, `--enforce`,
+  `--require-match`, `--scan-rows` and its value, and `--skip-lob`, and
+  preserves every other argument in order; for `--target mock` it appends
+  `--skip-lob --scan-rows 1000`.
 - Acceptance: three consecutive runs on the same tag/profile, with run 2 and
   run 3 compared against a baseline built from run 1 (carrying per-phase
   `tolerance_percent` values at least the observed three-run spread), report 0
@@ -944,14 +950,14 @@ and committed through a reviewed PR:
   phases in `local::PHASES` order, `samples == 30`).
 - `tools/perf/baselines/mock-release.json`:
   `.\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll
-  -Profile release -Out target\perf\mock-dll.json` (committed as
-  `mock-release.json`; the DLL transport matching the CI job; defaults: 30
-  iterations, 5 warmup, `--scan-rows 1000000`, `--environments 4`; all 28
+  -Profile release -ScanRows 100000 -Out target\perf\mock-dll.json` (committed
+  as `mock-release.json`; the DLL transport matching the CI job; defaults: 30
+  iterations, 5 warmup, `--scan-rows 100000`, `--environments 4`; all 28
   `mock.*` phases in `mock::PHASES` order, no `--skip-lob`; 22 non-scan/non-LOB
-  phases with `samples == 30`, `mock.scan.getdata.call` 8,000,000,
-  `mock.scan.getdata.page100` 10,000, `mock.scan.bindcol.call` 1,000,000,
-  `mock.scan.bindcol.page100` 10,000, and the two `mock.lob.*` phases
-  `[50, 4_000]`).
+  phases with `samples == 30`, `mock.scan.getdata.call` 800,000,
+  `mock.scan.getdata.page100` 1,000, `mock.scan.bindcol.call` 100,000,
+  `mock.scan.bindcol.page100` 1,000, and the two `mock.lob.*` phases
+  `[30, 2_400]`).
 
 P10 originally captured both baselines locally with the library transport;
 Stage 2 (#980) re-captured them on the runner so `-RequireMatch` compares
@@ -1002,7 +1008,7 @@ that spawns `env!("CARGO_BIN_EXE_flex-odbc-perf")`), all run with
 | `commit_resolution` | `FLEX_ODBC_PERF_COMMIT` set and non-empty overrides git; unset or empty falls back to the trimmed `git rev-parse HEAD`; a failing or unavailable git or empty output yields `"unknown"` |
 | `artifact_digest_presence_and_comparison` | `dll_sha256` is the lowercase hex SHA-256 of `PATH` for `--dll PATH` and of `FLEX_ODBC_DLL` for `--dm`, and absent for `--library`/`--local`; `jar_sha256` is present with the correct lowercase hex SHA-256 when a sidecar command has a whitespace-separated token ending in `.jar` that exists, and absent when no such token/file exists; changing `dll_sha256` or `jar_sha256` still matches in an absolute comparison, as do changed `commit` and `cpu` and a digest absent on either side (all four identity keys are ignored in every comparison), while a changed non-provenance key still mismatches (in `machine.rs`) |
 | `mock_mode_mapping` | effective mock mode maps unset, empty, and any value other than `bench`/`bench-floor` to `"ok"`, `"bench"` to `"bench"`, and `"bench-floor"` to `"bench-floor"`; `--local` and `--target sidecar` report and tag `"none"` |
-| `warmup_argument_stripping` | the child-argument helper drops `--out` and its value, `--compare` and its value, `--enforce`, and `--require-match`, and preserves every other argument in order; the child environment sets `FLEX_ODBC_PERF_WARMUP_CHILD=1` |
+| `warmup_argument_stripping` | the child-argument helper drops `--out` and its value, `--compare` and its value, `--enforce`, `--require-match`, `--scan-rows` and its value, and `--skip-lob`, preserves every other argument in order, and appends `--skip-lob --scan-rows 1000` for `--target mock` only; the child environment sets `FLEX_ODBC_PERF_WARMUP_CHILD=1` |
 | `comparison_match_and_mismatch` | equal tags → `matched = true` and per-phase `delta_percent`; one changed tag field → `matched = false`, `phases` empty, and `--enforce` still exits 0; `delta > effective tolerance` → `regressed = true`, equality → false; `delta = 0` for a zero baseline p95; default with no top-level tolerance is 200.0 |
 | `cli_parsing_errors` | no args; `--enforce` without `--compare`; `--iterations 0`; `--warmup -1`; `--target mock`; `--dm`; `--library`; `--dll`; an unknown flag — each exits 2, names the offending flag, writes nothing to stdout, and writes the reason to stderr; `--help` exits 0 |
 | `generated_at_is_rfc3339_utc` | the string matches `YYYY-MM-DDTHH:MM:SSZ` and parses as a UTC instant (no date crate; assert the shape and the trailing `Z`) |
@@ -1064,7 +1070,7 @@ host-only tooling tests (`replay: none`, `portability: host`).
 | Test | Kind | Assertion |
 | --- | --- | --- |
 | `perf_script_profile` | script (`tools/perf/tests/dm_script.rs` or a sibling `profile_script.rs`) | usage: `-Profile bogus`, `-Profile ''`, and `-Profile Release` (case-sensitive) each exit 2, stdout empty, stderr names `-Profile`, no report is written, and a stub `cargo` is never invoked; stub-cargo argv (a stub `cargo.cmd` first on `PATH`, `CARGO_BIN_EXE_flex-odbc-perf` unset): no `-Profile` and `-Profile debug` record `["run", "--locked", "-q", "-p", "flex-odbc-perf", "--", ...]` with no `--release`, while `-Profile release` records `["run", "--locked", "--release", "-q", "-p", "flex-odbc-perf", "--", ...]` with exactly one `--release` at index 2 and the tool arguments after `--` identical to the debug run (cover `-Target local` and `-Target mock`); prebuilt branch: with `CARGO_BIN_EXE_flex-odbc-perf` set to the test binary, `-Profile release` never invokes the stub cargo, exits 0, writes the report, and the report's `cargo_profile` equals that binary's own cfg (`"debug"` for the test build), not `"release"`; `-Profile release` without `-Out` leaves the default `-Out` unchanged |
-| `release_baselines_are_valid` | integration (`tools/perf/tests/`) | reads `tools/perf/baselines/local-release.json` and `tools/perf/baselines/mock-release.json` (never writes them): both parse, `schema == 1`, `iterations == 30`, `warmup == 5`, `cargo_profile == "release"`, `machine_tag.cargo_profile == "release"`, `generated_at` is a non-empty string, `machine_tag` has non-empty `os`/`os_build`/`arch`/`cpu`/`rustc`/`commit` with `os == "windows"`, `logical_cores >= 1`, `ram_bytes > 0`, and neither baseline nor tag carries `jar_sha256`, `dm_version`, or `driver_registered` (nor a top-level `dll_sha256`); `local-release.json` has `mode == "local"`, no `dll_sha256` in the tag, no top-level `target`/`transport`/`sidecar`, no tag `target`/`transport`, phase names equal `local::PHASES` (26) in order, and `samples == 30` for every phase; `mock-release.json` has `mode == "mock"`, `target == "mock"`, `transport == "dll"`, `machine_tag.target == "mock"`, `machine_tag.transport == "dll"`, `machine_tag.dll_sha256` is a 64-character lowercase hex string (the test DLL digest; a provenance-only comment in the test notes that `dll_sha256` is never matched), phase names equal `mock::PHASES` (28) in order, the 22 non-scan/non-LOB phases have `samples == 30`, the four `mock.scan.*` phases have `8_000_000` (`mock.scan.getdata.call`), `10_000` (`mock.scan.getdata.page100`), `1_000_000` (`mock.scan.bindcol.call`), `10_000` (`mock.scan.bindcol.page100`) samples at the default `--scan-rows 1000000`, and the two `mock.lob.*` phases have `[50, 4_000]`; every `p50_ns`, `p95_ns`, `p99_ns`, and `throughput_per_sec` is a finite non-negative JSON number; `report::compare` reports `matched == false` and an empty `phases` for two otherwise identical tags differing only in `cargo_profile` (both directions), and a debug-tag mock report compared against `mock-release.json` is `matched == false` |
+| `release_baselines_are_valid` | integration (`tools/perf/tests/`) | reads `tools/perf/baselines/local-release.json` and `tools/perf/baselines/mock-release.json` (never writes them): both parse, `schema == 1`, `iterations == 30`, `warmup == 5`, `cargo_profile == "release"`, `machine_tag.cargo_profile == "release"`, `generated_at` is a non-empty string, `machine_tag` has non-empty `os`/`os_build`/`arch`/`cpu`/`rustc`/`commit` with `os == "windows"`, `logical_cores >= 1`, `ram_bytes > 0`, and neither baseline nor tag carries `jar_sha256`, `dm_version`, or `driver_registered` (nor a top-level `dll_sha256`); `local-release.json` has `mode == "local"`, no `dll_sha256` in the tag, no top-level `target`/`transport`/`sidecar`, no tag `target`/`transport`, phase names equal `local::PHASES` (26) in order, and `samples == 30` for every phase; `mock-release.json` has `mode == "mock"`, `target == "mock"`, `transport == "dll"`, `scan_rows == 100000`, `machine_tag.target == "mock"`, `machine_tag.transport == "dll"`, `machine_tag.dll_sha256` is a 64-character lowercase hex string (the test DLL digest; a provenance-only comment in the test notes that `dll_sha256` is never matched), phase names equal `mock::PHASES` (28) in order, the 22 non-scan/non-LOB phases have `samples == 30`, the four `mock.scan.*` phases have `800_000` (`mock.scan.getdata.call`), `1_000` (`mock.scan.getdata.page100`), `100_000` (`mock.scan.bindcol.call`), `1_000` (`mock.scan.bindcol.page100`) samples at `--scan-rows 100000`, and the two `mock.lob.*` phases have `[30, 2_400]`; every `p50_ns`, `p95_ns`, `p99_ns`, and `throughput_per_sec` is a finite non-negative JSON number; `report::compare` reports `matched == false` and an empty `phases` for two otherwise identical tags differing only in `cargo_profile` (both directions), and a debug-tag mock report compared against `mock-release.json` is `matched == false` |
 | `adr_0016_names_dll_and_local_separately` | integration (`tools/perf/tests/`) | reads `docs/adr/0016-performance-benchmarking.md` from the crate's `../..`, collapses whitespace, asserts the §5 sentence `The gate runs --local and --target mock --dll <path> separately.` is present, and asserts the file contains neither `--dll --local` nor `--local --dll` (P14, satisfied by e79a7873) |
 | P11 re-assertion (no new test) | existing script tests | `perf_script_dll_mode`, `perf_script_environments`, and `perf_script_cargo_locked` in `tools/perf/tests/dm_script.rs` stay green: `-Dll` with `-Target mock`, `-ScanRows`, `-Environments`, and the `--locked` cargo fallback are already pinned by e79a7873 |
 
@@ -1134,7 +1140,7 @@ Acceptance matrix:
 | `.\scripts\perf.ps1 -Compare <baseline.json> -Enforce` | exit 0 when no phase exceeds its effective tolerance (per-phase override or top-level/default 200%); exit 3 on a matched regression; exit 0 on a machine-tag mismatch; exit 1 (no report) on a missing phase or malformed baseline |
 | `.\scripts\perf.ps1 -Profile bogus` (also `-Profile ''`, `-Profile Release`) | exit 2; stderr names `-Profile`; stdout empty; no report; no cargo invocation |
 | `.\scripts\perf.ps1 -Profile release` | exit 0; report `cargo_profile: "release"` and `machine_tag.cargo_profile: "release"`; default `-Out` `.local/perf/local.json` unchanged; cargo fallback `cargo run --locked --release -q -p flex-odbc-perf -- ...` |
-| `.\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -Out tools/perf/baselines/mock-release.json` | exit 0; baseline parses with `schema 1`, `mode "mock"`, `target "mock"`, `transport "dll"`, `cargo_profile "release"`, `machine_tag.dll_sha256` a 64-character lowercase hex digest of the test DLL, 28 phases in order, no `jar_sha256` or DM keys |
+| `.\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -ScanRows 100000 -Out tools/perf/baselines/mock-release.json` | exit 0; baseline parses with `schema 1`, `mode "mock"`, `target "mock"`, `transport "dll"`, `cargo_profile "release"`, `scan_rows 100000`, `machine_tag.dll_sha256` a 64-character lowercase hex digest of the test DLL, 28 phases in order, no `jar_sha256` or DM keys |
 | `.\scripts\perf.ps1 -Target mock -Profile debug -Compare tools/perf/baselines/mock-release.json` | exit 0; `comparison.matched == false`, `comparison.phases == []` (cross-profile tag mismatch never gates) |
 | `cargo test -p flex-odbc-perf` | all unit and integration tests green |
 | gate commands above | green, and the benchmark crate is not built by the workspace clippy/test invocations |

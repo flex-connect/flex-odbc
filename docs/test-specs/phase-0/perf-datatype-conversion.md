@@ -430,7 +430,7 @@ data buffer is left untouched; tests pre-fill it with a sentinel to prove that.
 - Every other phase's sample count is unchanged: the eleven small phases,
   `mock.env.parallel`, and `mock.calibrate.cpu` use `iterations`; the four scan
   phases keep `--scan-rows`-derived counts; the two `mock.lob.*` phases keep
-  their fixed counts (50 and 4,000).
+  their fixed counts (30 and 2,400).
 
 ## Report changes
 

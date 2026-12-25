@@ -45,9 +45,9 @@ pub const QUERY_LOB: &str = "select lob from perf_lob";
 /// The bytes in one P9 LOB value.
 pub const LOB_ROW_BYTES: usize = 200_000;
 
-/// The rows the P9 LOB query serves; more than the 600 the spec requires, so
-/// a byte-bounded run streams several pages.
-pub const LOB_ROWS: usize = 1_000;
+/// The rows the P9 LOB query serves: the 600 the spec requires, so a
+/// byte-bounded run streams several pages.
+pub const LOB_ROWS: usize = 600;
 
 /// The P15 mixed-type fact query: one 500-row page of sixteen columns, each
 /// read with a non-default conversion target.

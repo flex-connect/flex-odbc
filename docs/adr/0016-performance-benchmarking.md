@@ -199,6 +199,14 @@ runner by the `perf_release_capture` dispatch job in
 The machine-tag identity keys (`commit`, `dll_sha256`, `jar_sha256`) and `cpu`
 are provenance only and are ignored in every comparison (§4).
 
+Runtime reduction (2026-12-24): the CI `perf` job's mock run passes
+`-ScanRows 100000` (the mock release baseline is captured with the same
+value), the mock warm-up child runs `--skip-lob --scan-rows 1000`, the `build`
+job also builds `flex-odbc-perf` in release so the shared cache carries the
+binary, and the LOB workload serves 600 rows (120 MB). The recorded workload
+and the 200% tolerance are unchanged; the mock baseline is re-captured with
+`-ScanRows 100000`.
+
 The CI `perf` job starts non-required and is promoted to a required check only
 after 20 consecutive green enforced runs across at least two runner images.
 The nightly Driver Manager job (`perf_dm_nightly`, "Performance benchmark

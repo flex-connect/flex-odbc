@@ -856,7 +856,7 @@ flex-odbc-perf --serve --tls-cert PATH --tls-key PATH --bind ADDR --token-file P
   `--environments` are valid only with `--target mock`; supplying either with
   `--local` is a usage error naming the flag.
 - `--skip-lob` omits the two LOB phases (`mock.lob.getdata.page` and
-  `mock.lob.getdata.call`), which stream 200 MB each regardless of
+  `mock.lob.getdata.call`), which stream 120 MB each regardless of
   `--iterations` and `--scan-rows`. It is valid only with `--target mock`;
   supplying it with `--local` or `--target sidecar` is a usage error naming
   the flag. The report lists the remaining phases in order.
@@ -1247,8 +1247,8 @@ shown; `dll_sha256`/`jar_sha256` absent for `--library`):
     { "name": "mock.scan.bindcol.page100", "samples": 3, "p50_ns": 90000.0, "p95_ns": 95000.0, "p99_ns": 98000.0, "throughput_per_sec": 11111.1 },
     { "name": "mock.block.fetch", "samples": 3, "p50_ns": 90000.0, "p95_ns": 95000.0, "p99_ns": 97000.0, "throughput_per_sec": 11111.1 },
     { "name": "mock.block.fetch_scroll", "samples": 3, "p50_ns": 92000.0, "p95_ns": 97000.0, "p99_ns": 99000.0, "throughput_per_sec": 10869.6 },
-    { "name": "mock.lob.getdata.page", "samples": 50, "p50_ns": 2100000.0, "p95_ns": 2400000.0, "p99_ns": 2500000.0, "throughput_per_sec": 476190.5 },
-    { "name": "mock.lob.getdata.call", "samples": 4000, "p50_ns": 45000.0, "p95_ns": 60000.0, "p99_ns": 70000.0, "throughput_per_sec": 22222.2 }
+    { "name": "mock.lob.getdata.page", "samples": 30, "p50_ns": 2100000.0, "p95_ns": 2400000.0, "p99_ns": 2500000.0, "throughput_per_sec": 476190.5 },
+    { "name": "mock.lob.getdata.call", "samples": 2400, "p50_ns": 45000.0, "p95_ns": 60000.0, "p99_ns": 70000.0, "throughput_per_sec": 22222.2 }
   ]
 }
 ```
@@ -1293,10 +1293,10 @@ by the `perf_release_capture` dispatch job in `.github/workflows/perf-benchmark.
 with the same command the CI `perf` job runs (Stage 2, `perf-ci-stage2`):
 
 ```powershell
-.\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -Out target\perf\mock-dll.json
+.\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -ScanRows 100000 -Out target\perf\mock-dll.json
 ```
 
-DLL transport, defaults: 30 iterations, 5 warmup, `--scan-rows 1000000`,
+DLL transport, defaults: 30 iterations, 5 warmup, `--scan-rows 100000`,
 `--environments 4`, no `--skip-lob`. Required content: `schema: 1`,
 `mode: "mock"`, `target: "mock"`, `transport: "dll"`, `iterations: 30`,
 `warmup: 5`, `cargo_profile: "release"`, `machine_tag.cargo_profile:
@@ -1307,10 +1307,10 @@ DLL transport, defaults: 30 iterations, 5 warmup, `--scan-rows 1000000`,
 (including `mock.execute.param`, the two steady-state small phases,
 `mock.catalog.tables1000`, `mock.columns200.fetch`, `mock.block.fetch`, and
 `mock.block.fetch_scroll`) have `samples == 30`; the four `mock.scan.*` phases
-have, in phase order, `8_000_000` (`mock.scan.getdata.call`), `10_000`
-(`mock.scan.getdata.page100`), `1_000_000` (`mock.scan.bindcol.call`), and
-`10_000` (`mock.scan.bindcol.page100`) samples; the two `mock.lob.*` phases
-have `[50, 4_000]`. No `jar_sha256`, `dm_version`, or `driver_registered` key;
+have, in phase order, `800_000` (`mock.scan.getdata.call`), `1_000`
+(`mock.scan.getdata.page100`), `100_000` (`mock.scan.bindcol.call`), and
+`1_000` (`mock.scan.bindcol.page100`) samples; the two `mock.lob.*` phases
+have `[30, 2_400]`. No `jar_sha256`, `dm_version`, or `driver_registered` key;
 `tolerance_percent` is optional (default 200.0). The existing debug baselines
 (`java-h2.json`, `mock-dm.json`, `java-h2-dm.json`) are unchanged by P10
 (`java-h2.json`'s `tolerance_percent` is raised to 200.0 by P1–P3). The local
@@ -1373,8 +1373,8 @@ The 28-phase order, module ownership, and sample counts are fixed:
 | 24 | `mock.scan.bindcol.page100` | `scan` | `ceil(scan_rows / 100)` |
 | 25 | `mock.block.fetch` | `scan` (block) | `iterations` |
 | 26 | `mock.block.fetch_scroll` | `scan` (block) | `iterations` |
-| 27 | `mock.lob.getdata.page` | `lob` | `50` |
-| 28 | `mock.lob.getdata.call` | `lob` | `4_000` |
+| 27 | `mock.lob.getdata.page` | `lob` | `30` |
+| 28 | `mock.lob.getdata.call` | `lob` | `2_400` |
 
 `mock::PHASES` is the 28 names in this order; `workload::PHASES` is the 18
 names 1-18, `convert::PHASES` the 2 names 19-20, `scan::PHASES` the 6 names
@@ -1388,11 +1388,12 @@ names 1-18, `convert::PHASES` the 2 names 19-20, `scan::PHASES` the 6 names
 Every `--target mock` benchmark run (`Parsed::Run`) first performs the
 discarded warm-up process run specified in `perf-local.md` ("Warm-up process
 run"): `lib.rs::run` spawns `current_exe()` once with the same arguments minus
-`--out <path>`, `--compare <path>`, `--enforce`, and `--require-match`, with
-`FLEX_ODBC_PERF_WARMUP_CHILD=1`; the child runs the same mock workload
-(including its own `--serve` sidecar), writes no `--out` file, and does no
-comparison, and the parent then runs the recorded workload with its own
-`--serve` sidecar. The warm-up child's stdout is discarded and its stderr is
+`--out <path>`, `--compare <path>`, `--enforce`, `--require-match`,
+`--scan-rows <N>`, and `--skip-lob`, appending `--skip-lob --scan-rows 1000`,
+with `FLEX_ODBC_PERF_WARMUP_CHILD=1`; the child runs the mock workload with
+that cheap scan and no LOB phases (including its own `--serve` sidecar),
+writes no `--out` file, and does no comparison, and the parent then runs the
+recorded workload with its own `--serve` sidecar. The warm-up child's stdout is discarded and its stderr is
 captured; a failing warm-up child aborts the parent with an error containing
 the child's stderr and exit 1. A process that sees
 `FLEX_ODBC_PERF_WARMUP_CHILD=1` skips spawning a warm-up child, and `--serve`
@@ -1406,7 +1407,7 @@ the same `measure()` helper (warmup unrecorded, then `iterations` recorded
 samples), and its p95 is in the millisecond range (comparable to
 `mock.env.parallel`) so the scale is stable. It is report-only: the comparison
 excludes the chosen calibrator from compared phases. The two `mock.lob.*`
-phases stream the 200 MB `perf_lob` result (1,000 rows of 200,000 bytes) and
+phases stream the 120 MB `perf_lob` result (600 rows of 200,000 bytes) and
 ignore `--iterations` and `--scan-rows`; `--skip-lob` omits them.
 
 One environment (`SQLAllocHandle(SQL_HANDLE_ENV)`, then
@@ -1444,8 +1445,8 @@ allocates its own fresh statement where the table says so. Connection string is
 | `mock.scan.bindcol.page100` | one 100-row window of the bound scan variant is one sample; the window times the bound `SQLFetch` calls (§ Scan contract) | scan runs once |
 | `mock.block.fetch` | one 100-row block page: 10 `SQLFetch(stmt)` calls at row array size 10, each returning 10 rows (§ Block cursor phases) | `SQLFreeStmt(stmt, SQL_CLOSE)`, then `SQLExecute(stmt)` |
 | `mock.block.fetch_scroll` | one 100-row block page: 10 `SQLFetchScroll(stmt, SQL_FETCH_NEXT, 0)` calls at row array size 10, each returning 10 rows (§ Block cursor phases) | `SQLFreeStmt(stmt, SQL_CLOSE)`, then `SQLExecute(stmt)` |
-| `mock.lob.getdata.page` | reading one page of the `perf_lob` result (20 rows, each streamed with `SQLGetData`) is one sample; 50 samples | the LOB query executes once per variant; no per-sample reset |
-| `mock.lob.getdata.call` | each data-bearing `SQLGetData` call of the `perf_lob` stream is one sample (4 calls per row); 4,000 samples | the LOB query executes once per variant; no per-sample reset |
+| `mock.lob.getdata.page` | reading one page of the `perf_lob` result (20 rows, each streamed with `SQLGetData`) is one sample; 30 samples | the LOB query executes once per variant; no per-sample reset |
+| `mock.lob.getdata.call` | each data-bearing `SQLGetData` call of the `perf_lob` stream is one sample (4 calls per row); 2,400 samples | the LOB query executes once per variant; no per-sample reset |
 
 Buffer and binding table for `mock.getdata.small`, the scan, the steady-state
 small phases, `mock.bindcol.small`, `mock.columns200.fetch`, and the block
@@ -1808,7 +1809,7 @@ Acceptance matrix:
 | `--target mock --dll <release DLL>` | exit 1; stderr names the path and `test trust seam absent` (propagated from the warm-up child); no report |
 | `--target mock` with neither/both transports | exit 2; stderr names the flag; no report |
 | `--local` (shared contract from `perf-local.md`) | exit 0; the JSON keys and 26 phases are exactly `perf-local.md`'s, including `scan_rows: 1000000`, `environments: 4`, `mock_mode: "none"`, and the new tag keys; `machine_tag` has no `target`/`transport` and no digest keys |
-| `.\scripts\perf.ps1 -Target mock -Profile release -Out tools/perf/baselines/mock-release.json` | exit 0; baseline parses with `schema 1`, `mode "mock"`, `target "mock"`, `transport "library"`, `cargo_profile "release"`, 28 phases in order, `samples == 30` for the 22 non-scan/non-LOB phases, `[8_000_000, 10_000, 1_000_000, 10_000]` for the four scan phases in phase order, `[50, 4_000]` for `mock.lob.*`, no digest or DM keys |
+| `.\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -ScanRows 100000 -Out tools/perf/baselines/mock-release.json` | exit 0; baseline parses with `schema 1`, `mode "mock"`, `target "mock"`, `transport "dll"`, `cargo_profile "release"`, `scan_rows 100000`, 28 phases in order, `samples == 30` for the 22 non-scan/non-LOB phases, `[800_000, 1_000, 100_000, 1_000]` for the four scan phases in phase order, `[30, 2_400]` for `mock.lob.*`, no `jar_sha256` or DM keys |
 | three default debug runs on the audit tag (`perf.ps1 -Target mock -Profile debug`) | exit 0 each; the implementation commit records the three-run median p95 for `mock.execute.param`, `mock.catalog.tables1000`, `mock.columns200.fetch`, `mock.getdata.small.steady`, `mock.bindcol.small.steady`, `mock.block.fetch`, `mock.block.fetch_scroll`, and the P7 scan acceptance values (`p50(bindcol.page100)/100` vs `p50(bindcol.call)`, `p50(getdata.page100)/100` vs `8 * p50(getdata.call)`, each within 20%) and the P8 block/bindcol ratios |
 | `--target mock --library --iterations 1 --warmup 0 --scan-rows 200 --environments 1 --skip-lob` | exit 0; CI smoke passes with the 26 non-LOB phases and the short scan windows |
 | `.\scripts\perf.ps1 -Target mock -Profile debug -Compare tools/perf/baselines/mock-release.json` | exit 0; `comparison.matched == false`, `comparison.phases == []` |
@@ -1919,10 +1920,10 @@ Per-scenario outcome:
     (exit 1). A `--skip-lob` run against a full mock baseline (or a full run
     against a `--skip-lob` baseline) therefore errors naming the missing LOB
     phases; baseline and run phase sets must match.
-  - The warm-up process run doubles benchmark execution and sequentially
-    starts the perf sidecar twice (warm-up child, then recorded parent run).
-    The recorded report and its sample counts are unchanged; only elapsed wall
-    time grows.
+  - The warm-up process run sequentially starts the perf sidecar twice
+    (warm-up child, then recorded parent run). The mock warm-up child is cheap
+    (`--skip-lob --scan-rows 1000`), so it adds seconds rather than a second
+    full benchmark. The recorded report and its sample counts are unchanged.
   - `mock_mode` is read from the inherited `MOCK_SIDECAR_MODE` by both the
     parent and the warm-up child with the same mapping (unset/empty/other →
     `"ok"`), so the recorded value stays consistent with the sidecar that

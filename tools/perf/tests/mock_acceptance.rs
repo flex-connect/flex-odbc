@@ -632,8 +632,8 @@ fn convert_phase_sample_counts() {
         ("mock.scan.getdata.page100", 3),
         ("mock.scan.bindcol.call", 250),
         ("mock.scan.bindcol.page100", 3),
-        ("mock.lob.getdata.page", 50),
-        ("mock.lob.getdata.call", 4000),
+        ("mock.lob.getdata.page", 30),
+        ("mock.lob.getdata.call", 2400),
     ] {
         assert_eq!(
             phase(&report, name)["samples"].as_u64(),
