@@ -1,7 +1,7 @@
 # Bulk operations wire rule — applyable proposal
 
-- Target: `.claude/rules/wire-protocol.md` — the envelope-entry list and a new
-  capability bullet.
+- Target: `.claude/rules/wire-protocol.md` — the envelope-entry list — and
+  `.claude/rules/wire-capabilities.md` — a new capability bullet.
 - Status: proposal for the operator (the implementation lane cannot write
   `.claude/`).
 - Scope: ADR 0040 / Phase 10 (`bulk-operations`). No protocol version bump; the
@@ -34,7 +34,8 @@ crosses the wire`), `bulk` (only when the sidecar advertised
 
 ## Apply step 2 — new capability bullet
 
-Add after the positioned-updates bullet:
+In `.claude/rules/wire-capabilities.md`, add after the positioned-updates
+capability bullet:
 
 ```markdown
 - Bulk operations and multirow `SQLSetPos` are capability-gated: the host sets

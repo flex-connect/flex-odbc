@@ -1,10 +1,12 @@
 # SQLGetTypeInfo capability-gated catalog rules — applyable proposal
 
-- Targets: `.claude/rules/wire-protocol.md` and `.claude/rules/odbc-behavior.md`
+- Targets: `.claude/rules/wire-protocol.md`, `.claude/rules/wire-capabilities.md`,
+  and `.claude/rules/odbc-info.md`
 - Status: proposal for the operator (the implementation lane cannot write `.claude/`).
-- Scope: the `get_type_info` envelope entry and capability bullet in
-  `wire-protocol.md`, and the `SQLGetTypeInfo` bullet in `odbc-behavior.md`.
-  ADR 0026 adds no protocol version bump and no `ServerConfig` change.
+- Scope: the `get_type_info` envelope entry in `wire-protocol.md`, the
+  capability bullet in `wire-capabilities.md`, and the `SQLGetTypeInfo` bullet
+  in `odbc-info.md`. ADR 0026 adds no protocol version bump and no
+  `ServerConfig` change.
 
 ## Apply step — `.claude/rules/wire-protocol.md`
 
@@ -30,7 +32,8 @@ apply `is_valid_sql_type` on this path); its reply is the existing
    (`ExecuteRequest`, `ExecDirectRequest`, `FetchRequest`, `MoreResultsRequest`,
    and the ten catalog requests)"), add `GetTypeInfoRequest` to the list.
 
-5. Insert the new bullet below immediately after the bullet that begins
+5. In `.claude/rules/wire-capabilities.md`, insert the new bullet below
+   immediately after the bullet that begins
    "Enumeration is negotiated by capability, not a protocol version bump:":
 
 ```markdown
@@ -53,7 +56,7 @@ apply `is_valid_sql_type` on this path); its reply is the existing
   `Row.bookmark` and honors `start_row`/`bookmark`/`bookmark_offset`.
 ```
 
-## Apply step — `.claude/rules/odbc-behavior.md`
+## Apply step — `.claude/rules/odbc-info.md`
 
 Replace the `SQLGetTypeInfo` bullet with:
 

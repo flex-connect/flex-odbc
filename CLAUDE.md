@@ -74,11 +74,11 @@ Layers: `sdk/src/odbc/ffi/` → `sdk/src/odbc/handles/` → `sdk/src/sidecar.rs`
 
 ## Wire protocol
 
-Field-level protocol rules: `.claude/rules/wire-protocol.md` (path-scoped to
-`proto/`, `sdk/src/ipc/`, `sdk/src/sidecar.rs`, `crates/flex-odbc-proto/`,
+Field-level protocol rules: path-scoped `.claude/rules/wire-protocol.md`,
+`.claude/rules/wire-capabilities.md`, and `.claude/rules/wire-results.md`
+(`proto/`, `sdk/src/ipc/`, `sdk/src/sidecar.rs`, `crates/flex-odbc-proto/`,
 `crates/flex-odbc-server/`, `samples/`). Configuration discovery and lifecycle:
-the path-scoped config rule (operator-applied draft in
-`docs/agent-changes/rules-split.md`). Do not Read separately.
+path-scoped `.claude/rules/config.md`. Do not Read separately.
 
 ## Specification precedence and test-first workflow
 
@@ -167,7 +167,10 @@ Guardrails:
 - PowerShell 7 (`pwsh`) on Windows; label fences `powershell` or `bash`;
   run `cargo`, `dotnet`, `mvn` through PowerShell.
 - Never `Read` a file over ~300 lines whole; search first, then `Read` with
-  offset/limit.
+  offset/limit. Never read `docs/deferred/archive/*.md`,
+  `test-data/expected/function-baselines.json` (~4.85 MB),
+  `.local/queue/tasks.json` (~3.26 MB), or `docs/queue-lanes.md` (~88 KB)
+  whole.
 - Rust edition 2024; follow ODBC names (drop the `SQL` prefix); `cargo fmt` and
   `cargo clippy --workspace --all-targets -- -D warnings` must pass.
 - Place host code by object and domain (ADR 0003); tests stay flat and

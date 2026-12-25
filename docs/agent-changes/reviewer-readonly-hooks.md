@@ -8,8 +8,9 @@
   `.claude/agents/task-pr-watcher.md:4`, `docs/ai-assisted-development.md`
   §4.1.
 - Scope: enforce the read-only role of `task-reviewer` with a `PreToolUse` hook
-  keyed on the agent type, and remove the shell from `task-pr-watcher` so the
-  architect runs `scripts/pr-state.ps1` and passes the JSON. The runner half
+  keyed on the agent type. PR #993 has `task-pr-watcher` run
+  `scripts/pr-state.ps1` itself; if this draft later removes the watcher's
+  shell, allow that one helper and have the architect pass the JSON. The runner half
   (recording the reviewer-start tip and status and blocking on a change) is
   already implemented in `scripts/queue-runner.ps1` and
   `scripts/queue-control.ps1`.
@@ -131,9 +132,11 @@ file-writing cmdlets, `git add`/`commit`/`checkout`/`restore`/`stash`,
 
 ## 4. `.claude/agents/task-pr-watcher.md` — remove the shell
 
-The architect runs `.\scripts\pr-state.ps1 -PrNumber <n>` (read-only) and
-passes the JSON to the watcher. The watcher keeps `Read` and `Grep` for the
-brief and repository context, and has no shell.
+Current tree: the watcher runs `.\scripts\pr-state.ps1 -PrNumber <n>` once
+and returns its JSON, including exit code `3` (budget expired, pending JSON
+still printed). If this draft is applied later, the architect runs that
+helper and passes the JSON to the watcher. The watcher keeps `Read` and
+`Grep` for the brief and repository context, and has no shell.
 
 ### Frontmatter before (verbatim, lines 1-6)
 
@@ -194,12 +197,13 @@ appears, or the PR conflicts, closes, or merges.
 
 The JSON schema and rules (lines 22-37) are unchanged.
 
-## 5. Alternative: keep the shell with a read-only `gh` hook
+## 5. Alternative: keep the shell with a read-only helper hook
 
 If the operator prefers to keep `tools: Bash, PowerShell, Read, Grep` on
 `task-pr-watcher`, add a `PreToolUse` hook keyed on the agent type that allows
-only `gh pr view`, `gh pr checks`, and `gh pr diff`, and denies every other
-shell command. The frontmatter and body stay as they are today.
+only `.\scripts\pr-state.ps1` and, when changed paths are requested,
+`gh pr diff`, and denies every other shell command. The frontmatter and body
+stay as they are after PR #993.
 
 New `.claude/hooks/block-pr-watcher-shell.mjs`:
 

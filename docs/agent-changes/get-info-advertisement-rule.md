@@ -1,14 +1,14 @@
 # SQLGetInfo hello capability advertisement rules — applyable proposal
 
-- Targets: `.claude/rules/wire-protocol.md` and `.claude/rules/odbc-behavior.md`
+- Targets: `.claude/rules/wire-capabilities.md` and `.claude/rules/odbc-info.md`
 - Status: proposal for the operator (the implementation lane cannot write `.claude/`).
-- Scope: one new capability bullet in `wire-protocol.md` and one sentence in
-  the `SQLGetInfo` bullet of `odbc-behavior.md`. No other rule text changes; do
+- Scope: one new capability bullet in `wire-capabilities.md` and one sentence in
+  the `SQLGetInfo` bullet of `odbc-info.md`. No other rule text changes; do
   not reflow or renumber surrounding text. ADR 0028 adds no protocol version
   bump, no `Request.body` entry, no governed operation, and no `ServerConfig`
   change.
 
-## Apply step — `.claude/rules/wire-protocol.md`
+## Apply step — `.claude/rules/wire-capabilities.md`
 
 Insert the new bullet below immediately after the bullet that begins
 "Enumeration is negotiated by capability, not a protocol version bump:".
@@ -37,7 +37,7 @@ Insert the new bullet below immediately after the bullet that begins
   `SQL_TXN_CAPABLE` (46) and other non-advertisable ids are unchanged.
 ```
 
-## Apply step — `.claude/rules/odbc-behavior.md`
+## Apply step — `.claude/rules/odbc-info.md`
 
 In the `SQLGetInfo` bullet, append this sentence to the paragraph that begins
 "The capability group" (before the next sentence about every other defined

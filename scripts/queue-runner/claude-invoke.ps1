@@ -160,15 +160,28 @@ function ConvertFrom-ClaudeOutput([string]$Text) {
     }
     $isResult = $parsed -and $parsed.PSObject.Properties['type'] -and ([string]$parsed.type -eq 'result')
     if (-not $isResult) {
-        return [pscustomobject]@{ Text = $Text; Usage = $null; CostUsd = $null; ModelUsage = $null }
+        return [pscustomobject]@{
+            Text = $Text; Usage = $null; CostUsd = $null; ModelUsage = $null
+            NumTurns = $null; DurationMs = $null
+        }
     }
     $text = ''
     if ($parsed.PSObject.Properties['result'] -and $null -ne $parsed.result) { $text = [string]$parsed.result }
+    $numTurns = $null
+    $durationMs = $null
+    if ($parsed.PSObject.Properties['num_turns'] -and $null -ne $parsed.num_turns) {
+        try { $numTurns = [long]$parsed.num_turns } catch { }
+    }
+    if ($parsed.PSObject.Properties['duration_ms'] -and $null -ne $parsed.duration_ms) {
+        try { $durationMs = [long]$parsed.duration_ms } catch { }
+    }
     [pscustomobject]@{
         Text       = $text
         Usage      = $parsed.usage
         CostUsd    = $parsed.total_cost_usd
         ModelUsage = $parsed.modelUsage
+        NumTurns   = $numTurns
+        DurationMs = $durationMs
     }
 }
 
@@ -184,7 +197,52 @@ function Add-ClaudeUsage($Parsed, [string]$Label) {
     # Start-TaskLog resets. Token counts are what OpenRouter bills; the CLI's
     # own cost estimate is logged separately because a preset can carry a
     # provider price the first-party table does not know.
-    if (-not $Parsed -or -not $Parsed.Usage) { return }
+    # Per-model lines use the CLI `modelUsage` object (camelCase) so
+    # queue-usage.ps1 can split a call across the main agent and subagent
+    # tiers. The aggregate `usage <label>:` line stays unchanged.
+    if (-not $Parsed) { return }
+    $safeLabel = ([string]$Label).Trim()
+    if (-not $safeLabel) { $safeLabel = 'unknown' }
+    $safeLabel = ($safeLabel -replace '[^A-Za-z0-9._-]+', '-').Trim('-')
+    if (-not $safeLabel) { $safeLabel = 'unknown' }
+    if ($Parsed.ModelUsage) {
+        foreach ($prop in @($Parsed.ModelUsage.PSObject.Properties)) {
+            if (-not $prop -or -not $prop.Name -or -not $prop.Value) { continue }
+            $entry = $prop.Value
+            $modelInput = Get-UsageNumber $entry 'inputTokens'
+            if ($modelInput -eq 0) { $modelInput = Get-UsageNumber $entry 'input_tokens' }
+            $modelCacheRead = Get-UsageNumber $entry 'cacheReadInputTokens'
+            if ($modelCacheRead -eq 0) { $modelCacheRead = Get-UsageNumber $entry 'cache_read_input_tokens' }
+            $modelCacheWrite = Get-UsageNumber $entry 'cacheCreationInputTokens'
+            if ($modelCacheWrite -eq 0) { $modelCacheWrite = Get-UsageNumber $entry 'cache_creation_input_tokens' }
+            $modelOutput = Get-UsageNumber $entry 'outputTokens'
+            if ($modelOutput -eq 0) { $modelOutput = Get-UsageNumber $entry 'output_tokens' }
+            $modelThinking = Get-UsageNumber $entry 'thinkingTokens'
+            if ($modelThinking -eq 0) { $modelThinking = Get-UsageNumber $entry 'thinking_tokens' }
+            if ($modelThinking -eq 0) { $modelThinking = Get-UsageNumber $entry 'reasoningTokens' }
+            $modelCost = 0.0
+            foreach ($costName in @('costUSD', 'cost_usd', 'costUsd')) {
+                if (-not $entry.PSObject.Properties[$costName] -or $null -eq $entry.$costName) { continue }
+                try { $modelCost = [double]$entry.$costName; break } catch { }
+            }
+            $modelName = ([string]$prop.Name).Trim()
+            if (-not $modelName) { $modelName = 'unknown' }
+            $modelName = $modelName -replace '\s+', '_'
+            Write-RunnerLog ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture,
+                    "usage-model {0} model={1} in={2} cache_read={3} cache_write={4} out={5} thinking={6} cli_cost_usd={7:F6}",
+                    $safeLabel, $modelName, $modelInput, $modelCacheRead, $modelCacheWrite, $modelOutput, $modelThinking, $modelCost)) 'runner' 'usage'
+        }
+    }
+    if ($null -ne $Parsed.NumTurns -or $null -ne $Parsed.DurationMs) {
+        $turns = 0
+        $duration = 0
+        if ($null -ne $Parsed.NumTurns) { $turns = [long]$Parsed.NumTurns }
+        if ($null -ne $Parsed.DurationMs) { $duration = [long]$Parsed.DurationMs }
+        Write-RunnerLog ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture,
+                "usage-meta {0} turns={1} duration_ms={2}",
+                $safeLabel, $turns, $duration)) 'runner' 'usage'
+    }
+    if (-not $Parsed.Usage) { return }
     $usage = $Parsed.Usage
     $inputTokens = Get-UsageNumber $usage 'input_tokens'
     $cacheRead = Get-UsageNumber $usage 'cache_read_input_tokens'
@@ -213,7 +271,7 @@ function Add-ClaudeUsage($Parsed, [string]$Label) {
     # parse the line on any machine culture.
     Write-RunnerLog ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture,
             "usage {0}: in={1} cache_read={2} cache_write={3} out={4} thinking={5} cli_cost_usd={6:F6}",
-            $Label, $inputTokens, $cacheRead, $cacheWrite, $output, $thinking, $cost)) 'runner' 'usage'
+            $safeLabel, $inputTokens, $cacheRead, $cacheWrite, $output, $thinking, $cost)) 'runner' 'usage'
 }
 
 function Format-UsageTotal($Totals) {

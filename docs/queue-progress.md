@@ -66,12 +66,16 @@ last line of the attempt.
 
 The runner also records model usage. Every `claude -p` invocation runs with
 `--output-format json`; the runner unwraps the agent's `result` text for the
-log and the tails, and writes one `usage` line per invocation and one
-`usage-total` line per attempt:
+log and the tails, and writes one `usage` line per invocation, one
+`usage-model` line per model in the CLI `modelUsage` object, one `usage-meta`
+line with `num_turns` and `duration_ms`, and one `usage-total` line per
+attempt:
 
 ```
-14:05:12 runner   : usage       - usage architect: in=4120 cache_read=182000 cache_write=900 out=640 thinking=210 cli_cost_usd=0.041000
-14:21:40 runner   : usage       - usage pr-followup: in=900 cache_read=41000 cache_write=0 out=180 thinking=0 cli_cost_usd=0.009000
+14:05:12 runner   : usage - usage-model architect model=deepseek-standard in=4120 cache_read=182000 cache_write=900 out=640 thinking=210 cli_cost_usd=0.041000
+14:05:12 runner   : usage - usage-meta architect turns=12 duration_ms=84000
+14:05:12 runner   : usage - usage architect: in=4120 cache_read=182000 cache_write=900 out=640 thinking=210 cli_cost_usd=0.041000
+14:21:40 runner   : usage - usage pr-followup: in=900 cache_read=41000 cache_write=0 out=180 thinking=0 cli_cost_usd=0.009000
 14:37:30 runner   : usage-total - usage total: calls=2 in=5020 cache_read=223000 cache_write=900 out=820 thinking=210 cli_cost_usd=0.050000
 ```
 
@@ -89,10 +93,13 @@ Summarize them per task and lane with:
 
 `-Lane 1|2` filters to one lane, `-Task <id>` to one task (an exact id or a
 unique prefix), and `-Json` emits the per-task rows for further analysis. The
-table output prints one table per task, one per lane, and a total. The script
-only reads the logs, so it adds no work to a lane. An attempt killed before it
-wrote its `usage-total` line is summed from its `usage` lines instead; an
-attempt from a runner that predates the capture contributes no row.
+table output prints one table per task, one per lane, a total, and, when the
+logs contain them, per-label and per-model tables. `-Json` keeps the
+historical per-task row shape. The script only reads the logs, so it adds no
+work to a lane. An attempt killed before it wrote its `usage-total` line is
+summed from its `usage` lines instead; a log that has only `usage-model`
+lines still contributes a model row. An attempt from a runner that predates
+the capture contributes no row.
 
 | Event | Written by | When |
 |---|---|---|

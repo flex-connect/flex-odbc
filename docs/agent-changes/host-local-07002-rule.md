@@ -1,6 +1,6 @@
 # Host-local 07002 rule — applyable proposal
 
-- Target: `.claude/rules/odbc-behavior.md` — the `SQLExecDirect` and
+- Target: `.claude/rules/odbc-execute.md` — the `SQLExecDirect` and
   `SQLExecute` bullets; `.claude/rules/wire-protocol.md` — the parameter
   sentence in the envelope bullet.
 - Status: proposal for the operator (the implementation lane cannot write
@@ -12,7 +12,7 @@
 
 ## Apply step 1 — `SQLExecDirect` bullet
 
-In `.claude/rules/odbc-behavior.md`, in the `- SQLExecDirect validates the text
+In `.claude/rules/odbc-execute.md`, in the `- SQLExecDirect validates the text
 pointer...` bullet, replace the sentence fragment
 
 > The request carries the query, `max_rows = PAGE_SIZE`, and the current APD

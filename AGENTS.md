@@ -11,4 +11,7 @@ Quick pointers:
 - Work in your own worktree under `.worktrees/lane<N>`; never commit to local
   `main`.
 - Per-function ODBC behavior is in the path-scoped `.claude/rules/odbc-*.md`
-  files and the wire protocol rules in `.claude/rules/wire-protocol.md`.
+  files. Wire protocol rules are in `.claude/rules/wire-protocol.md`,
+  `.claude/rules/wire-capabilities.md`, and `.claude/rules/wire-results.md`.
+  Configuration is in `.claude/rules/config.md`. `test-harness/**` loads
+  `.claude/rules/test-harness.md`, which names the rule file to read.
