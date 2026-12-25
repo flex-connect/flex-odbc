@@ -274,8 +274,11 @@ jobs:
       - name: Build test-harness and perf benchmark tool
         run: cargo build -p flex-odbc-test-harness -p flex-odbc-perf
 
-      - name: Build release test-harness and mock sidecar
-        run: cargo build --release -p flex-odbc-test-harness
+      # The perf job runs the benchmark in release; building it here lets the
+      # shared cache carry the release binary so the perf job does not compile
+      # the tonic/tokio stack again.
+      - name: Build release test-harness, mock sidecar, and perf benchmark tool
+        run: cargo build --release -p flex-odbc-test-harness -p flex-odbc-perf
 
       - name: Build Driver Manager call tracer
         run: cargo build --release --manifest-path tools\dm-proxy\Cargo.toml
@@ -283,7 +286,7 @@ jobs:
       # The perf measurement job is separate. The mock run is a smoke test of
       # the tool, not a measurement: 200 rows is two 100-row pages, enough to
       # cross the paged-scan boundary without the tool's 1,000,000-row default,
-      # and --skip-lob omits the two 200 MB LOB phases. Run the built binary
+      # and --skip-lob omits the two 120 MB LOB phases. Run the built binary
       # directly so cargo does not re-resolve features and rebuild. The
       # crate's tests run locally.
       - name: Smoke-test perf benchmark tool
@@ -1023,7 +1026,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
               $why = switch ($LASTEXITCODE) {
                   3 { "a performance regression against the merge-base local-release.json" }
-                  4 { "the runner's machine tag does not match the merge-base local-release.json; refresh the baseline" }
+                  4 { "a machine-tag mismatch against the merge-base local-release.json; update the branch to the current origin/main baseline or refresh the baseline" }
                   default { "exit $LASTEXITCODE" }
               }
               throw "the local performance run failed: $why"
@@ -1034,12 +1037,17 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path target\perf | Out-Null
-          & pwsh -NoProfile -File .\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -Compare target\perf\baseline-mock-release.json -Enforce -RequireMatch -Out target\perf\mock-dll.json 2>&1 |
+          # Run the scan workload the merge-base baseline was captured with, so
+          # the machine tag's scan_rows key matches the baseline it is compared
+          # against. A refreshed baseline's value (100,000) takes effect on the
+          # first PR after it lands on main.
+          $scanRows = [int](Get-Content -Raw -LiteralPath target\perf\baseline-mock-release.json | ConvertFrom-Json).scan_rows
+          & pwsh -NoProfile -File .\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -ScanRows $scanRows -Compare target\perf\baseline-mock-release.json -Enforce -RequireMatch -Out target\perf\mock-dll.json 2>&1 |
               Tee-Object -FilePath target\perf\mock-dll.log
           if ($LASTEXITCODE -ne 0) {
               $why = switch ($LASTEXITCODE) {
                   3 { "a performance regression against the merge-base mock-release.json" }
-                  4 { "the runner's machine tag does not match the merge-base mock-release.json; refresh the baseline" }
+                  4 { "a machine-tag mismatch against the merge-base mock-release.json; update the branch to the current origin/main baseline or refresh the baseline" }
                   default { "exit $LASTEXITCODE" }
               }
               throw "the mock DLL performance run failed: $why"

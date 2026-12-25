@@ -1206,6 +1206,96 @@ pub fn run(
     phases
 }
 
+/// Re-run the named non-scan phases in the given order, each on a fresh
+/// environment and connection, and return their fresh samples.
+pub(crate) fn rerun(
+    names: &[&str],
+    transport: &dyn Transport,
+    connection_text: &[u8],
+    scan_rows: usize,
+    iterations: usize,
+    warmup: usize,
+    environments: usize,
+) -> Result<Vec<PhaseSamples>, String> {
+    let mut phases = Vec::with_capacity(names.len());
+    for &name in names {
+        let phase = match name {
+            "mock.env.handshake" => phase_handshake(transport, iterations, warmup),
+            "mock.env.parallel" => {
+                phase_env_parallel(transport, connection_text, iterations, warmup, environments)
+            }
+            "mock.calibrate.cpu" => phase_calibrate_cpu("mock.calibrate.cpu", iterations, warmup),
+            "mock.connect" => {
+                let env = alloc_env(transport);
+                set_odbc3(transport, env);
+                let phase = phase_connect(transport, env, connection_text, iterations, warmup);
+                check(
+                    transport.free_handle(SQL_HANDLE_ENV, env),
+                    "SQLFreeHandle(ENV) (retry)",
+                );
+                phase
+            }
+            _ => {
+                let env = alloc_env(transport);
+                set_odbc3(transport, env);
+                let dbc = alloc_dbc(transport, env);
+                driver_connect(transport, dbc, connection_text);
+                let phase = match name {
+                    "mock.prepare" => phase_prepare(transport, dbc, iterations, warmup),
+                    "mock.execute" => phase_execute(transport, dbc, iterations, warmup),
+                    "mock.execute.param" => phase_execute_param(transport, dbc, iterations, warmup),
+                    "mock.fetch.page" => phase_fetch_page(transport, dbc, iterations, warmup),
+                    "mock.getdata.small" => phase_getdata_small(transport, dbc, iterations, warmup),
+                    "mock.getdata.small.steady" => {
+                        phase_getdata_small_steady(transport, dbc, scan_rows, iterations, warmup)
+                    }
+                    "mock.bindcol.small" => phase_bindcol_small(transport, dbc, iterations, warmup),
+                    "mock.bindcol.small.steady" => {
+                        phase_bindcol_small_steady(transport, dbc, scan_rows, iterations, warmup)
+                    }
+                    "mock.catalog.tables" => {
+                        phase_catalog_tables(transport, dbc, iterations, warmup)
+                    }
+                    "mock.catalog.tables1000" => {
+                        phase_catalog_tables1000(transport, dbc, iterations, warmup)
+                    }
+                    "mock.info.dbms" => phase_info_dbms(transport, dbc, iterations, warmup),
+                    "mock.wide.exec_direct" => {
+                        phase_wide_exec_direct(transport, dbc, iterations, warmup)
+                    }
+                    "mock.wide.info" => phase_wide_info(transport, dbc, iterations, warmup),
+                    "mock.columns200.fetch" => {
+                        phase_columns200_fetch(transport, dbc, iterations, warmup)
+                    }
+                    other => {
+                        teardown(transport, env, dbc, "retry");
+                        return Err(format!("unknown mock workload phase {other}"));
+                    }
+                };
+                teardown(transport, env, dbc, "retry");
+                phase
+            }
+        };
+        phases.push(phase);
+    }
+    Ok(phases)
+}
+
+fn teardown(transport: &dyn Transport, env: SQLHENV, dbc: SQLHDBC, what: &str) {
+    check(
+        transport.disconnect(dbc),
+        &format!("SQLDisconnect ({what})"),
+    );
+    check(
+        transport.free_handle(SQL_HANDLE_DBC, dbc),
+        &format!("SQLFreeHandle(DBC) ({what})"),
+    );
+    check(
+        transport.free_handle(SQL_HANDLE_ENV, env),
+        &format!("SQLFreeHandle(ENV) ({what})"),
+    );
+}
+
 /// The unused type aliases keep the transport signatures self-documenting.
 const _: fn(SQLCHAR) = |_| {};
 const _: fn(SQLINTEGER) = |_| {};

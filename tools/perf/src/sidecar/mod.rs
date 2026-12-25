@@ -155,15 +155,14 @@ pub fn run(options: &Options) -> Result<u8, String> {
     }
 
     let phases: Vec<PhaseReport> = samples.iter().map(PhaseSamples::to_report).collect();
-    let comparison = match &baseline {
-        Some(baseline) => Some(report::compare(
-            &machine_tag,
-            &phases,
-            baseline,
-            &[CALIBRATOR, LEGACY_CALIBRATOR],
-        )?),
-        None => None,
-    };
+    let (phases, comparison, retry) = compare(
+        &machine_tag,
+        phases,
+        baseline.as_ref(),
+        transport.as_ref(),
+        &connection_text,
+        options,
+    )?;
 
     let report = report::Report {
         schema: 1,
@@ -181,6 +180,7 @@ pub fn run(options: &Options) -> Result<u8, String> {
         machine_tag,
         phases,
         comparison,
+        retry,
     };
 
     drop(dll_trust);
@@ -189,6 +189,49 @@ pub fn run(options: &Options) -> Result<u8, String> {
     drop(server);
 
     crate::write_and_report(options, &report)
+}
+
+/// The phases, optional comparison, and optional retry record after a run.
+type Compared = (
+    Vec<PhaseReport>,
+    Option<report::Comparison>,
+    Option<report::RetryReport>,
+);
+
+/// Compare the recorded phases against `baseline`, retrying regressed phases
+/// alone on fresh connections; without a baseline there is no comparison.
+fn compare(
+    machine_tag: &machine::MachineTag,
+    phases: Vec<PhaseReport>,
+    baseline: Option<&report::Baseline>,
+    transport: &dyn client::Transport,
+    connection_text: &[u8],
+    options: &Options,
+) -> Result<Compared, String> {
+    let Some(baseline) = baseline else {
+        return Ok((phases, None, None));
+    };
+    let (phases, comparison, retry) = crate::retry::compare_with_retry(
+        machine_tag,
+        phases,
+        baseline,
+        &[CALIBRATOR, LEGACY_CALIBRATOR],
+        |names| {
+            capture_panic(|| {
+                workload::rerun(
+                    names,
+                    transport,
+                    connection_text,
+                    options.iterations,
+                    options.warmup,
+                    options.environments,
+                )
+            })?
+        },
+        std::thread::sleep,
+        crate::retry::RETRY_BUDGET,
+    )?;
+    Ok((phases, Some(comparison), retry))
 }
 
 fn load_baseline(path: &PathBuf) -> Result<report::Baseline, String> {

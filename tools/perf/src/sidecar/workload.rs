@@ -559,3 +559,80 @@ pub fn run(
     }
     phases
 }
+
+/// Re-run the named sidecar phases in the given order, each on a fresh
+/// environment and connection, and return their fresh samples.
+pub(crate) fn rerun(
+    names: &[&str],
+    transport: &dyn Transport,
+    connection_text: &[u8],
+    iterations: usize,
+    warmup: usize,
+    environments: usize,
+) -> Result<Vec<PhaseSamples>, String> {
+    let mut phases = Vec::with_capacity(names.len());
+    for &name in names {
+        let phase = match name {
+            "sidecar.env.handshake" => phase_handshake(transport, iterations, warmup),
+            "sidecar.env.parallel" => {
+                phase_env_parallel(transport, connection_text, iterations, warmup, environments)
+            }
+            "sidecar.calibrate.cpu" => {
+                phase_calibrate_cpu("sidecar.calibrate.cpu", iterations, warmup)
+            }
+            "sidecar.connect" => {
+                let env = alloc_env(transport);
+                set_odbc3(transport, env);
+                let phase = phase_connect(transport, env, connection_text, iterations, warmup);
+                check(
+                    transport.free_handle(SQL_HANDLE_ENV, env),
+                    "SQLFreeHandle(ENV) (retry)",
+                );
+                phase
+            }
+            _ => {
+                let env = alloc_env(transport);
+                set_odbc3(transport, env);
+                let dbc = alloc_dbc(transport, env);
+                driver_connect(transport, dbc, connection_text);
+                let phase = match name {
+                    "sidecar.prepare" => phase_prepare(transport, dbc, iterations, warmup),
+                    "sidecar.execute" => phase_execute(transport, dbc, iterations, warmup),
+                    "sidecar.getdata.row" => phase_getdata_row(transport, dbc, iterations, warmup),
+                    "sidecar.bindcol.row" => phase_bindcol_row(transport, dbc, iterations, warmup),
+                    "sidecar.catalog.tables" => {
+                        phase_catalog_tables(transport, dbc, iterations, warmup)
+                    }
+                    "sidecar.info.dbms" => phase_info_dbms(transport, dbc, iterations, warmup),
+                    "sidecar.wide.exec_direct" => {
+                        phase_wide_exec_direct(transport, dbc, iterations, warmup)
+                    }
+                    "sidecar.wide.info" => phase_wide_info(transport, dbc, iterations, warmup),
+                    other => {
+                        teardown(transport, env, dbc, "retry");
+                        return Err(format!("unknown sidecar phase {other}"));
+                    }
+                };
+                teardown(transport, env, dbc, "retry");
+                phase
+            }
+        };
+        phases.push(phase);
+    }
+    Ok(phases)
+}
+
+fn teardown(transport: &dyn Transport, env: SQLHENV, dbc: SQLHDBC, what: &str) {
+    check(
+        transport.disconnect(dbc),
+        &format!("SQLDisconnect ({what})"),
+    );
+    check(
+        transport.free_handle(SQL_HANDLE_DBC, dbc),
+        &format!("SQLFreeHandle(DBC) ({what})"),
+    );
+    check(
+        transport.free_handle(SQL_HANDLE_ENV, env),
+        &format!("SQLFreeHandle(ENV) ({what})"),
+    );
+}

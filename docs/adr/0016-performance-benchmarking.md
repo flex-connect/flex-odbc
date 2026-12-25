@@ -3,9 +3,15 @@
 - **Status:** accepted (2026-12-12, project-owner direction)
 - **Date:** 2026-12-12
 - **Deciders:** project owner (direction), task architect
+- **Related:** `DEF-2026-12-24-perf-ci-stage2-compare-enforce`,
+  `docs/performance/agreed-findings.md` P4,
+  `docs/test-specs/phase-0/perf-ci-per-push.md`
+- **Amends:** §4, §5, and §8 amended in place by owner decision 2026-12-24
+  ([grill notes](0016-performance-benchmarking-grill-notes.md))
 - **Wire impact:** none. The benchmark is a test tool. The mock's bench mode
   is a test-only process mode (an environment variable), not a protocol
   change.
+- **Grill:** required — [notes](0016-performance-benchmarking-grill-notes.md)
 
 ## Context
 
@@ -104,7 +110,8 @@ is the sample.
 
 The gated metric is p95 per phase, for phases at or above the 100 µs gate
 floor (decision 9), and the nightly Driver Manager comparison is normalized by
-the target's `env.parallel` phase (decision 9). Throughput is reported and
+the target's calibrator phase (`mock.calibrate.cpu` / `sidecar.calibrate.cpu`,
+with `env.parallel` as the legacy fallback; decision 9). Throughput is reported and
 compared, not gated. The tool's `--compare <baseline.json>` compares against a
 baseline with a matching machine tag, and the script's `-Enforce` switch makes
 the run exit non-zero when a phase's p95 exceeds the baseline by more than the
@@ -112,7 +119,10 @@ tolerance. The default enforced tolerance is a deliberately loose **200% p95**,
 carried in the baseline file (top-level `tolerance_percent`, default 200.0 when
 absent) with an optional per-phase `tolerance_percent` override so each
 baseline tightens independently. It is tightened from the observed run-to-run
-spread once at least a dozen matched machine-tag runs exist; the CI `perf` job
+spread once at least a dozen matched machine-tag runs exist; because `cpu` is
+ignored for matching (§4), the spread is measured on runs that share the
+recorded `cpu` model (or the cross-model spread, whichever is larger), so CPU
+variance is not read as run noise. The CI `perf` job
 is the authoritative gate, and local runs are report-only by default and never
 tune the CI baselines. The nightly Driver Manager baselines use the same
 default and per-phase override (decision 9).
@@ -120,17 +130,16 @@ default and per-phase override (decision 9).
 The machine tag records at least the OS build, CPU model, logical core count,
 RAM, rustc version, cargo profile, and, for `--dm`, `dm_version` (the loaded
 `odbc32.dll` file version) and `driver_registered` (the DSN resolves through
-the ODBC registry to a driver DLL). A baseline only compares against a tag with
-the same fields, except that a normalized comparison (the nightly mock and
-sidecar runs, decision 9) does not match the CPU model, which the calibration
-ratio already accounts for; a mismatch is a report, not a gate failure, unless
-the run passes `--require-match`, which the nightly gate does (decision 9).
+the ODBC registry to a driver DLL). A baseline compares against every tag key
+except the four provenance keys (`commit`, `cpu`, `dll_sha256`, `jar_sha256`),
+which are ignored in every comparison (value, presence, and absence); a
+mismatch on any other key is a report, not a gate failure, unless the run
+passes `--require-match`, which the nightly gate does (decision 9).
 
 Amendment (owner decision, 2026-12-24, Stage 2): `commit` is provenance only
 and is ignored in **every** comparison, absolute and normalized, because the
 git HEAD changes on every push and would otherwise make every per-push run a
-tag mismatch. `dll_sha256` and `jar_sha256` stay ignored only in a normalized
-comparison. The per-push `--local` comparison remains absolute and matches
+tag mismatch. The per-push `--local` comparison remains absolute and matches
 `os_build`, `logical_cores`, `ram_bytes`, `rustc`, and the workload keys.
 
 Amendment (owner decision, 2026-12-24, after the first enforced run on `main`):
@@ -142,6 +151,20 @@ Model 17`, with identical OS build, core count, RAM, and rustc; the absolute
 `windows-latest` pool mixes CPU models (decision 9), so an absolute CPU match
 cannot hold for the per-push job either. The 200% default tolerance absorbs
 the model difference; the run's only gated phase (`local.info`) was +34%.
+
+Amendment (owner decision, 2026-12-24, identity keys): the machine-tag
+identity keys (`commit`, `dll_sha256`, `jar_sha256`) are provenance only for
+**both** absolute and normalized comparisons, like `cpu`. All four are ignored
+in every comparison (value, presence, and absence), so an absolute comparison
+is not tied to one commit, artifact build, or runner CPU model. This is a
+general consistency rule: the per-push `--local` run carries no artifact
+digests, and the per-push mock run is normalized, but any absolute comparison
+(a manual `--dll`/`--dm` run, or a future absolute target) uses the same rule.
+`cargo_profile` is the perf tool's profile, not the DLL build; pinning an
+artifact build would need a separate matched key (for example `dll_build`) as
+a future decision. The per-push `--local` comparison remains absolute and
+matches every tag key except the four provenance keys; the 200% default
+tolerance absorbs the CPU model difference.
 
 Checked-in baselines are machine-tagged. The direct-DLL numbers gate. The
 nightly Driver Manager numbers gate against their own machine-tagged baselines
@@ -166,9 +189,39 @@ The benchmark is not part of `scripts/gate.ps1`. It runs from
 switch passes `--compare` to the tool, and `-Enforce` makes a regression exit
 non-zero. The gate runs `--local` and `--target mock --dll <path>` separately.
 
+Stage 2 wiring (2026-12-24): the CI `perf` job checks out with `fetch-depth: 0`,
+resolves the merge-base release baselines from `origin/main` (`git merge-base
+HEAD origin/main` + `git show`), and passes `-Compare <baseline> -Enforce
+-RequireMatch` to both the `--local` and `--target mock --dll` runs; the job
+stays non-required. The release baselines are captured on the `windows-latest`
+runner by the `perf_release_capture` dispatch job in
+`.github/workflows/perf-benchmark.yml` and committed through a reviewed PR.
+The machine-tag identity keys (`commit`, `dll_sha256`, `jar_sha256`) and `cpu`
+are provenance only and are ignored in every comparison (§4).
+
+Runtime reduction (2026-12-24): the CI `perf` job's mock run passes
+`-ScanRows` equal to the merge-base mock baseline's `scan_rows`, so the run's
+workload always matches the baseline it is compared against (the refreshed
+baseline is captured with `-ScanRows 100000`, which takes effect on the first
+PR after it lands on main), the mock warm-up child runs `--skip-lob
+--scan-rows 1000`, the `build` job also builds `flex-odbc-perf` in release so
+the shared cache carries the binary, and the LOB workload serves 600 rows
+(120 MB). The recorded workload and the 200% tolerance are unchanged; the mock
+baseline is re-captured with `-ScanRows 100000`.
+
+Single-phase retry (2026-12-24): when a matched comparison reports a regressed
+phase, the tool re-runs only that phase on a fresh connection before failing —
+up to 3 retries per phase, a 1 s cooldown before each retry, and a 120 s total
+retry budget. The calibrator is never re-run, so `comparison.scale` stays the
+recorded run's; a transient spike clears on the retry, while a real regression
+or a systematic CPU-model bias stays regressed and still exits 3. The report
+records `retry: { attempts, phases }` when a retry ran. The tolerance and the
+gate verdict are unchanged.
+
 The CI `perf` job starts non-required and is promoted to a required check only
 after 20 consecutive green enforced runs across at least two runner images.
-The nightly Driver Manager job (`0-perf-dm`) runs on the nightly schedule, is
+The nightly Driver Manager job (`perf_dm_nightly`, "Performance benchmark
+(nightly)") runs on the nightly schedule, is
 non-required, publishes machine-tagged reports (`dm_version` and
 `driver_registered`) and artifacts, and enforces its own baselines (decision
 9): a regression or a machine-tag mismatch fails the scheduled run. Promotion
@@ -213,10 +266,18 @@ stable:
   and `--target mock --dll`, and the release baselines are captured on the
   `windows-latest` runner by the `perf_release_capture` dispatch job in
   `.github/workflows/perf-benchmark.yml` and committed through a reviewed PR.
+  The machine-tag identity keys (`commit`, `dll_sha256`, `jar_sha256`) and
+  `cpu` are provenance only and ignored in every comparison (§4), so the
+  per-push HEAD and hosted CPU model do not mismatch the baseline, and any
+  absolute comparison is not tied to one artifact build. Implemented by task
+  `perf-ci-stage2-enforce`.
 - **Stage 3 — required.** After 20 consecutive green enforced runs across at
   least two runner images, the job is promoted to a required check. Promotion
   is an owner decision recorded in `docs/deferred.md`; the evidence rule and
   the 200% default tolerance (with per-phase override) are fixed in §4 and §5.
+  The owner also decides whether the tag must record the runner image and
+  whether a demonstrated regression catch is part of the promotion evidence
+  (open question in the grill notes).
 - **Baseline updates.** A scheduled job may open a baseline-refresh PR; a
   reviewer approves the numbers and machine tag, and `main` is never committed
   to directly. The gate always compares against the merge-base baseline, not

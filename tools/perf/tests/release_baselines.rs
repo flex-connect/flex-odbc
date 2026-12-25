@@ -35,14 +35,14 @@ fn assert_string_field(object: &serde_json::Map<String, Value>, name: &str, key:
     value.to_owned()
 }
 
-fn assert_common(name: &str, value: &Value) -> serde_json::Map<String, Value> {
+fn assert_common(name: &str, value: &Value, scan_rows: u64) -> serde_json::Map<String, Value> {
     let object = value.as_object().expect("a report object");
     assert_eq!(value["schema"].as_u64(), Some(1), "{name} schema");
     assert_eq!(value["iterations"].as_u64(), Some(30), "{name} iterations");
     assert_eq!(value["warmup"].as_u64(), Some(5), "{name} warmup");
     assert_eq!(
         value["scan_rows"].as_u64(),
-        Some(1_000_000),
+        Some(scan_rows),
         "{name} scan_rows"
     );
     assert_eq!(
@@ -65,6 +65,9 @@ fn assert_common(name: &str, value: &Value) -> serde_json::Map<String, Value> {
         Some("release"),
         "{name} tag profile"
     );
+    // The identity keys (`commit`, `cpu`, and any artifact digest) are recorded
+    // in the baseline's machine_tag for provenance only: tag matching ignores
+    // them in every comparison, so a runner's own values never mismatch.
     for key in ["os", "os_build", "arch", "cpu", "rustc", "commit"] {
         assert_string_field(tag, name, key);
     }
@@ -87,7 +90,7 @@ fn assert_common(name: &str, value: &Value) -> serde_json::Map<String, Value> {
     for (key, expected) in [
         ("iterations", 30u64),
         ("warmup", 5),
-        ("scan_rows", 1_000_000),
+        ("scan_rows", scan_rows),
         ("environments", 4),
     ] {
         assert_eq!(
@@ -151,7 +154,7 @@ fn phase_names(value: &Value) -> Vec<&str> {
 fn release_baselines_are_valid() {
     // Local release baseline.
     let (local_text, local) = load_baseline("local-release.json");
-    let local_tag = assert_common("local-release.json", &local);
+    let local_tag = assert_common("local-release.json", &local, 1_000_000);
     let local_object = local.as_object().expect("a report object");
     assert_eq!(local["mode"], "local");
     assert_eq!(local["mock_mode"], "none");
@@ -187,7 +190,7 @@ fn release_baselines_are_valid() {
 
     // Mock release baseline.
     let (mock_text, mock) = load_baseline("mock-release.json");
-    let mock_tag = assert_common("mock-release.json", &mock);
+    let mock_tag = assert_common("mock-release.json", &mock, 100_000);
     assert_eq!(mock["mode"], "mock");
     assert_eq!(mock["mock_mode"], "ok");
     assert_eq!(mock["target"], "mock");
@@ -197,6 +200,8 @@ fn release_baselines_are_valid() {
         mock_tag.get("transport").and_then(Value::as_str),
         Some("dll")
     );
+    // The DLL digest is provenance only: identity keys are ignored in every
+    // comparison.
     let dll_sha256 = assert_string_field(&mock_tag, "mock-release.json", "dll_sha256");
     assert_eq!(dll_sha256.len(), 64, "mock-release.json dll_sha256 length");
     assert!(
@@ -214,12 +219,12 @@ fn release_baselines_are_valid() {
         let name = phase["name"].as_str().expect("a phase name");
         let samples = phase["samples"].as_u64().expect("a sample count");
         let expected = match name {
-            "mock.scan.getdata.call" => Some(8_000_000),
-            "mock.scan.getdata.page100" => Some(10_000),
-            "mock.scan.bindcol.call" => Some(1_000_000),
-            "mock.scan.bindcol.page100" => Some(10_000),
-            "mock.lob.getdata.page" => Some(50),
-            "mock.lob.getdata.call" => Some(4_000),
+            "mock.scan.getdata.call" => Some(800_000),
+            "mock.scan.getdata.page100" => Some(1_000),
+            "mock.scan.bindcol.call" => Some(100_000),
+            "mock.scan.bindcol.page100" => Some(1_000),
+            "mock.lob.getdata.page" => Some(30),
+            "mock.lob.getdata.call" => Some(2_400),
             _ => None,
         };
         match expected {

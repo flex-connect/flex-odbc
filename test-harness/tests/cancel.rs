@@ -26,7 +26,9 @@ use flex_odbc::odbc::convert::types::SQL_C_CHAR;
 use flex_odbc_test_harness::*;
 
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
-const WAIT: Duration = Duration::from_secs(2);
+// A failure ceiling, not a latency expectation: a loaded CI runner can stall a
+// freshly spawned mock child or its report write for more than a second.
+const WAIT: Duration = Duration::from_secs(10);
 const NORMAL_QUERY: &str = "select customer_id from customers order by customer_id";
 
 fn mock() -> SidecarConfig {

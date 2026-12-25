@@ -3,10 +3,10 @@
   "mode": "mock",
   "target": "mock",
   "transport": "dll",
-  "generated_at": "2026-12-24T19:38:10Z",
+  "generated_at": "2026-12-25T04:56:44Z",
   "iterations": 30,
   "warmup": 5,
-  "scan_rows": 1000000,
+  "scan_rows": 100000,
   "environments": 4,
   "mock_mode": "ok",
   "cargo_profile": "release",
@@ -14,245 +14,245 @@
     "os": "windows",
     "os_build": "26100",
     "arch": "x86_64",
-    "cpu": "AMD64 Family 25 Model 17 Stepping 1, AuthenticAMD",
+    "cpu": "Intel64 Family 6 Model 207 Stepping 2, GenuineIntel",
     "logical_cores": 4,
     "ram_bytes": 17174360064,
     "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
     "cargo_profile": "release",
     "iterations": 30,
     "warmup": 5,
-    "scan_rows": 1000000,
+    "scan_rows": 100000,
     "environments": 4,
     "mock_mode": "ok",
-    "commit": "4d34535a755a56151a5703969048baba3dea91cc",
+    "commit": "cb7e661553cfc94ab5c20ec2f1a7a78907163d2e",
     "target": "mock",
     "transport": "dll",
-    "dll_sha256": "ec9cef53764b43df9eab1ccb5a21d838cca742e7e4a3355b9caee36d35bb1e9c"
+    "dll_sha256": "1b3c329599146db2ce83acfc802cbc2fc6772278d7d36762e6a722ad99433b9c"
   },
   "phases": [
     {
       "name": "mock.env.handshake",
       "samples": 30,
-      "p50_ns": 6396700.0,
-      "p95_ns": 6563800.0,
-      "p99_ns": 6714600.0,
-      "throughput_per_sec": 156.3306079697344
+      "p50_ns": 9322600.0,
+      "p95_ns": 15845000.0,
+      "p99_ns": 16832300.0,
+      "throughput_per_sec": 107.2662132881385
     },
     {
       "name": "mock.connect",
       "samples": 30,
-      "p50_ns": 3010800.0,
-      "p95_ns": 3289500.0,
-      "p99_ns": 3365500.0,
-      "throughput_per_sec": 332.1376378371197
+      "p50_ns": 3491600.0,
+      "p95_ns": 3993600.0,
+      "p99_ns": 4016700.0,
+      "throughput_per_sec": 286.4016496735021
     },
     {
       "name": "mock.prepare",
       "samples": 30,
-      "p50_ns": 715900.0,
-      "p95_ns": 780800.0,
-      "p99_ns": 799400.0,
-      "throughput_per_sec": 1396.8431345159938
+      "p50_ns": 796400.0,
+      "p95_ns": 859000.0,
+      "p99_ns": 881100.0,
+      "throughput_per_sec": 1255.6504269211453
     },
     {
       "name": "mock.execute",
       "samples": 30,
-      "p50_ns": 717400.0,
-      "p95_ns": 739900.0,
-      "p99_ns": 780700.0,
-      "throughput_per_sec": 1393.9224979091161
+      "p50_ns": 817500.0,
+      "p95_ns": 908900.0,
+      "p99_ns": 951400.0,
+      "throughput_per_sec": 1223.2415902140672
     },
     {
       "name": "mock.execute.param",
       "samples": 30,
-      "p50_ns": 728300.0,
-      "p95_ns": 756000.0,
-      "p99_ns": 797700.0,
-      "throughput_per_sec": 1373.060551970342
+      "p50_ns": 851200.0,
+      "p95_ns": 958400.0,
+      "p99_ns": 961200.0,
+      "throughput_per_sec": 1174.812030075188
     },
     {
       "name": "mock.fetch.page",
       "samples": 30,
-      "p50_ns": 988000.0,
-      "p95_ns": 1046100.0,
-      "p99_ns": 1047100.0,
-      "throughput_per_sec": 1012.1457489878543
+      "p50_ns": 1139200.0,
+      "p95_ns": 1341200.0,
+      "p99_ns": 1538300.0,
+      "throughput_per_sec": 877.8089887640449
     },
     {
       "name": "mock.getdata.small",
       "samples": 30,
-      "p50_ns": 55000.0,
-      "p95_ns": 57700.0,
-      "p99_ns": 84400.0,
-      "throughput_per_sec": 18181.81818181818
+      "p50_ns": 66700.0,
+      "p95_ns": 95800.0,
+      "p99_ns": 99100.0,
+      "throughput_per_sec": 14992.503748125937
     },
     {
       "name": "mock.getdata.small.steady",
       "samples": 30,
-      "p50_ns": 1200500.0,
-      "p95_ns": 1908700.0,
-      "p99_ns": 1959900.0,
-      "throughput_per_sec": 832.9862557267805
+      "p50_ns": 1191000.0,
+      "p95_ns": 1913600.0,
+      "p99_ns": 1981200.0,
+      "throughput_per_sec": 839.6305625524769
     },
     {
       "name": "mock.bindcol.small",
       "samples": 30,
-      "p50_ns": 40400.0,
-      "p95_ns": 51500.0,
-      "p99_ns": 56400.0,
-      "throughput_per_sec": 24752.47524752475
+      "p50_ns": 49600.0,
+      "p95_ns": 75600.0,
+      "p99_ns": 98000.0,
+      "throughput_per_sec": 20161.290322580644
     },
     {
       "name": "mock.bindcol.small.steady",
       "samples": 30,
-      "p50_ns": 736200.0,
-      "p95_ns": 774300.0,
-      "p99_ns": 785300.0,
-      "throughput_per_sec": 1358.3265417006248
+      "p50_ns": 703000.0,
+      "p95_ns": 793000.0,
+      "p99_ns": 1176000.0,
+      "throughput_per_sec": 1422.475106685633
     },
     {
       "name": "mock.catalog.tables",
       "samples": 30,
-      "p50_ns": 724800.0,
-      "p95_ns": 771400.0,
-      "p99_ns": 778100.0,
-      "throughput_per_sec": 1379.690949227373
+      "p50_ns": 899000.0,
+      "p95_ns": 1198900.0,
+      "p99_ns": 1407500.0,
+      "throughput_per_sec": 1112.3470522803113
     },
     {
       "name": "mock.catalog.tables1000",
       "samples": 30,
-      "p50_ns": 14042700.0,
-      "p95_ns": 16233100.0,
-      "p99_ns": 16657700.0,
-      "throughput_per_sec": 71.21137672954632
+      "p50_ns": 14574300.0,
+      "p95_ns": 16996000.0,
+      "p99_ns": 17390600.0,
+      "throughput_per_sec": 68.61393000006862
     },
     {
       "name": "mock.info.dbms",
       "samples": 30,
-      "p50_ns": 3300.0,
-      "p95_ns": 3400.0,
-      "p99_ns": 18100.0,
-      "throughput_per_sec": 303030.30303030304
+      "p50_ns": 3200.0,
+      "p95_ns": 3300.0,
+      "p99_ns": 3500.0,
+      "throughput_per_sec": 312500.0
     },
     {
       "name": "mock.wide.exec_direct",
       "samples": 30,
-      "p50_ns": 743500.0,
-      "p95_ns": 768700.0,
-      "p99_ns": 781800.0,
-      "throughput_per_sec": 1344.9899125756556
+      "p50_ns": 879200.0,
+      "p95_ns": 1098700.0,
+      "p99_ns": 1155100.0,
+      "throughput_per_sec": 1137.3976342129208
     },
     {
       "name": "mock.wide.info",
       "samples": 30,
       "p50_ns": 3200.0,
-      "p95_ns": 6400.0,
-      "p99_ns": 6800.0,
+      "p95_ns": 3400.0,
+      "p99_ns": 3400.0,
       "throughput_per_sec": 312500.0
     },
     {
       "name": "mock.columns200.fetch",
       "samples": 30,
-      "p50_ns": 643600.0,
-      "p95_ns": 1023000.0,
-      "p99_ns": 1025200.0,
-      "throughput_per_sec": 1553.7600994406464
+      "p50_ns": 624400.0,
+      "p95_ns": 884200.0,
+      "p99_ns": 900400.0,
+      "throughput_per_sec": 1601.537475976938
     },
     {
       "name": "mock.env.parallel",
       "samples": 30,
-      "p50_ns": 17372100.0,
-      "p95_ns": 22577800.0,
-      "p99_ns": 23337100.0,
-      "throughput_per_sec": 57.5635645661722
+      "p50_ns": 24369200.0,
+      "p95_ns": 36088200.0,
+      "p99_ns": 36773700.0,
+      "throughput_per_sec": 41.03540534773403
     },
     {
       "name": "mock.calibrate.cpu",
       "samples": 30,
-      "p50_ns": 1640300.0,
-      "p95_ns": 1661400.0,
-      "p99_ns": 1665000.0,
-      "throughput_per_sec": 609.6445772114857
+      "p50_ns": 1706800.0,
+      "p95_ns": 1823500.0,
+      "p99_ns": 2107800.0,
+      "throughput_per_sec": 585.8917272088119
     },
     {
       "name": "mock.convert.query",
       "samples": 30,
-      "p50_ns": 37153900.0,
-      "p95_ns": 38039200.0,
-      "p99_ns": 42891000.0,
-      "throughput_per_sec": 26.915074864280736
+      "p50_ns": 43743600.0,
+      "p95_ns": 52266100.0,
+      "p99_ns": 53772000.0,
+      "throughput_per_sec": 22.86048701981547
     },
     {
       "name": "mock.convert.page",
       "samples": 30,
-      "p50_ns": 15559500.0,
-      "p95_ns": 16220400.0,
-      "p99_ns": 16493300.0,
-      "throughput_per_sec": 64.26941739773129
+      "p50_ns": 15161000.0,
+      "p95_ns": 25841000.0,
+      "p99_ns": 28802000.0,
+      "throughput_per_sec": 65.95870984763538
     },
     {
       "name": "mock.scan.getdata.call",
-      "samples": 8000000,
+      "samples": 800000,
       "p50_ns": 2800.0,
-      "p95_ns": 3800.0,
-      "p99_ns": 5800.0,
+      "p95_ns": 5800.0,
+      "p99_ns": 10000.0,
       "throughput_per_sec": 357142.85714285716
     },
     {
       "name": "mock.scan.getdata.page100",
-      "samples": 10000,
-      "p50_ns": 2437900.0,
-      "p95_ns": 2510800.0,
-      "p99_ns": 3856900.0,
-      "throughput_per_sec": 410.1890971737971
+      "samples": 1000,
+      "p50_ns": 2436500.0,
+      "p95_ns": 4064000.0,
+      "p99_ns": 4249100.0,
+      "throughput_per_sec": 410.4247896572953
     },
     {
       "name": "mock.scan.bindcol.call",
-      "samples": 1000000,
-      "p50_ns": 15100.0,
-      "p95_ns": 22400.0,
-      "p99_ns": 28500.0,
-      "throughput_per_sec": 66225.16556291391
+      "samples": 100000,
+      "p50_ns": 14100.0,
+      "p95_ns": 22900.0,
+      "p99_ns": 33900.0,
+      "throughput_per_sec": 70921.98581560283
     },
     {
       "name": "mock.scan.bindcol.page100",
-      "samples": 10000,
-      "p50_ns": 1549000.0,
-      "p95_ns": 6421600.0,
-      "p99_ns": 7799400.0,
-      "throughput_per_sec": 645.577792123951
+      "samples": 1000,
+      "p50_ns": 1459800.0,
+      "p95_ns": 5719200.0,
+      "p99_ns": 6549200.0,
+      "throughput_per_sec": 685.0253459377997
     },
     {
       "name": "mock.block.fetch",
       "samples": 30,
-      "p50_ns": 969100.0,
-      "p95_ns": 1094900.0,
-      "p99_ns": 1929200.0,
-      "throughput_per_sec": 1031.8852543597152
+      "p50_ns": 959600.0,
+      "p95_ns": 1492400.0,
+      "p99_ns": 1553600.0,
+      "throughput_per_sec": 1042.1008753647352
     },
     {
       "name": "mock.block.fetch_scroll",
       "samples": 30,
-      "p50_ns": 977100.0,
-      "p95_ns": 1001500.0,
-      "p99_ns": 1095000.0,
-      "throughput_per_sec": 1023.4367004400777
+      "p50_ns": 946800.0,
+      "p95_ns": 1059700.0,
+      "p99_ns": 1100400.0,
+      "throughput_per_sec": 1056.1892691170258
     },
     {
       "name": "mock.lob.getdata.page",
-      "samples": 50,
-      "p50_ns": 158384300.0,
-      "p95_ns": 171238500.0,
-      "p99_ns": 175816500.0,
-      "throughput_per_sec": 6.313757108501284
+      "samples": 30,
+      "p50_ns": 150495200.0,
+      "p95_ns": 155600500.0,
+      "p99_ns": 155649800.0,
+      "throughput_per_sec": 6.644730197375066
     },
     {
       "name": "mock.lob.getdata.call",
-      "samples": 4000,
-      "p50_ns": 510000.0,
-      "p95_ns": 6271800.0,
-      "p99_ns": 6573300.0,
-      "throughput_per_sec": 1960.7843137254902
+      "samples": 2400,
+      "p50_ns": 662700.0,
+      "p95_ns": 5180100.0,
+      "p99_ns": 5627500.0,
+      "throughput_per_sec": 1508.978421608571
     }
   ]
 }

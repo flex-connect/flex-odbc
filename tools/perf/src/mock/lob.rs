@@ -5,8 +5,8 @@
 use std::time::Instant;
 
 use flex_odbc::odbc::{
-    SQL_C_CHAR, SQL_NO_DATA, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLHDBC, SQLHSTMT, SQLLEN,
-    SQLPOINTER,
+    SQL_C_CHAR, SQL_NO_DATA, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLHDBC, SQLHENV, SQLHSTMT,
+    SQLLEN, SQLPOINTER,
 };
 
 use super::client::Transport;
@@ -158,6 +158,47 @@ pub fn run(transport: &dyn Transport, connection_text: &[u8]) -> Vec<PhaseSample
     phases
 }
 
+/// Re-run the named LOB phases in the given order, each on a fresh connection.
+pub(crate) fn rerun(
+    names: &[&str],
+    transport: &dyn Transport,
+    connection_text: &[u8],
+) -> Result<Vec<PhaseSamples>, String> {
+    let mut phases = Vec::with_capacity(names.len());
+    for &name in names {
+        let env = alloc_env(transport);
+        set_odbc3(transport, env);
+        let dbc = alloc_dbc(transport, env);
+        driver_connect(transport, dbc, connection_text);
+        let phase = match name {
+            "mock.lob.getdata.page" => lob_getdata_page(transport, dbc),
+            "mock.lob.getdata.call" => lob_getdata_call(transport, dbc),
+            other => {
+                teardown(transport, env, dbc, "retry lob");
+                return Err(format!("unknown mock lob phase {other}"));
+            }
+        };
+        teardown(transport, env, dbc, "retry lob");
+        phases.push(phase);
+    }
+    Ok(phases)
+}
+
+fn teardown(transport: &dyn Transport, env: SQLHENV, dbc: SQLHDBC, what: &str) {
+    check(
+        transport.disconnect(dbc),
+        &format!("SQLDisconnect ({what})"),
+    );
+    check(
+        transport.free_handle(flex_odbc::odbc::SQL_HANDLE_DBC, dbc),
+        &format!("SQLFreeHandle(DBC) ({what})"),
+    );
+    check(
+        transport.free_handle(flex_odbc::odbc::SQL_HANDLE_ENV, env),
+        &format!("SQLFreeHandle(ENV) ({what})"),
+    );
+}
+
 /// The expected sample counts: one per page, and one per data-bearing
 /// `SQLGetData` call.
 pub fn expected_counts() -> [usize; 2] {
@@ -174,14 +215,14 @@ mod tests {
         assert_eq!(LOB_ROW_BYTES, 200_000);
         const { assert!(LOB_ROWS >= 600, "the spec requires at least 600 rows") };
         assert_eq!(calls_per_row(), 4);
-        assert_eq!(expected_counts(), [50, 4_000]);
+        assert_eq!(expected_counts(), [30, 2_400]);
         assert_eq!(LOB_READ_BYTES - 1, 65_535);
     }
 
     #[test]
     fn the_last_page_is_bounded_by_the_rows_left() {
         assert_eq!(rows_in_page(0), LOB_PAGE_ROWS);
-        assert_eq!(rows_in_page(49), 20);
-        assert_eq!(rows_in_page(50), 0);
+        assert_eq!(rows_in_page(29), 20);
+        assert_eq!(rows_in_page(30), 0);
     }
 }

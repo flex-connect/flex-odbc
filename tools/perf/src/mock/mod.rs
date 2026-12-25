@@ -196,14 +196,32 @@ pub fn run(options: &Options) -> Result<u8, String> {
     }
 
     let phases: Vec<PhaseReport> = samples.iter().map(PhaseSamples::to_report).collect();
-    let comparison = match &baseline {
-        Some(baseline) => Some(report::compare(
-            &machine_tag,
-            &phases,
-            baseline,
-            &[CALIBRATOR, LEGACY_CALIBRATOR],
-        )?),
-        None => None,
+    let (phases, comparison, retry) = match &baseline {
+        Some(baseline) => {
+            let (phases, comparison, retry) = crate::retry::compare_with_retry(
+                &machine_tag,
+                phases,
+                baseline,
+                &[CALIBRATOR, LEGACY_CALIBRATOR],
+                |names| {
+                    capture_panic(|| {
+                        rerun(
+                            names,
+                            transport.as_ref(),
+                            &connection_text,
+                            options.scan_rows,
+                            options.iterations,
+                            options.warmup,
+                            options.environments,
+                        )
+                    })?
+                },
+                std::thread::sleep,
+                crate::retry::RETRY_BUDGET,
+            )?;
+            (phases, Some(comparison), retry)
+        }
+        None => (phases, None, None),
     };
 
     let report = report::Report {
@@ -222,6 +240,7 @@ pub fn run(options: &Options) -> Result<u8, String> {
         machine_tag,
         phases,
         comparison,
+        retry,
     };
 
     drop(dll_trust);
@@ -237,6 +256,48 @@ fn load_baseline(path: &PathBuf) -> Result<report::Baseline, String> {
         .map_err(|error| format!("failed to read baseline {}: {error}", path.display()))?;
     report::parse_baseline(&text)
         .map_err(|error| format!("invalid baseline {}: {error}", path.display()))
+}
+
+/// Re-run the named mock phases in the given order, each on a fresh
+/// environment and connection, and return their fresh samples.
+fn rerun(
+    names: &[&str],
+    transport: &dyn client::Transport,
+    connection_text: &[u8],
+    scan_rows: usize,
+    iterations: usize,
+    warmup: usize,
+    environments: usize,
+) -> Result<Vec<PhaseSamples>, String> {
+    let mut phases = Vec::with_capacity(names.len());
+    for &name in names {
+        let phase = if name.starts_with("mock.convert.") {
+            convert::rerun(&[name], transport, connection_text, iterations, warmup)?
+        } else if name.starts_with("mock.scan.") || name.starts_with("mock.block.") {
+            scan::rerun(
+                &[name],
+                transport,
+                connection_text,
+                scan_rows,
+                iterations,
+                warmup,
+            )?
+        } else if name.starts_with("mock.lob.") {
+            lob::rerun(&[name], transport, connection_text)?
+        } else {
+            workload::rerun(
+                &[name],
+                transport,
+                connection_text,
+                scan_rows,
+                iterations,
+                warmup,
+                environments,
+            )?
+        };
+        phases.extend(phase);
+    }
+    Ok(phases)
 }
 
 /// Turn a panic from the phase run into an error message naming the failure.

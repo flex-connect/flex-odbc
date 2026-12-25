@@ -10,7 +10,7 @@ use flex_odbc::odbc::convert::types::{
 use flex_odbc::odbc::{
     SQL_ATTR_ROW_ARRAY_SIZE, SQL_ATTR_ROW_BIND_TYPE, SQL_ATTR_ROW_STATUS_PTR,
     SQL_ATTR_ROWS_FETCHED_PTR, SQL_BIND_BY_COLUMN, SQL_FETCH_NEXT, SQL_ROW_NOROW, SQL_ROW_SUCCESS,
-    SQLHDBC, SQLHSTMT, SQLLEN, SQLPOINTER, SQLSMALLINT, SQLULEN, SQLUSMALLINT,
+    SQLHDBC, SQLHENV, SQLHSTMT, SQLLEN, SQLPOINTER, SQLSMALLINT, SQLULEN, SQLUSMALLINT,
 };
 
 use super::client::Transport;
@@ -354,6 +354,71 @@ pub fn run(
         debug_assert_eq!(phase.name, expected);
     }
     phases
+}
+
+/// Re-run the named scan and block phases in the given order, each on a fresh
+/// connection.
+pub(crate) fn rerun(
+    names: &[&str],
+    transport: &dyn Transport,
+    connection_text: &[u8],
+    scan_rows: usize,
+    iterations: usize,
+    warmup: usize,
+) -> Result<Vec<PhaseSamples>, String> {
+    let mut phases = Vec::with_capacity(names.len());
+    for &name in names {
+        let env = alloc_env(transport);
+        set_odbc3(transport, env);
+        let dbc = alloc_dbc(transport, env);
+        driver_connect(transport, dbc, connection_text);
+        let phase = match name {
+            "mock.scan.getdata.call" => scan_getdata_call(transport, dbc, scan_rows),
+            "mock.scan.getdata.page100" => scan_getdata_page100(transport, dbc, scan_rows),
+            "mock.scan.bindcol.call" => scan_bindcol_call(transport, dbc, scan_rows),
+            "mock.scan.bindcol.page100" => scan_bindcol_page100(transport, dbc, scan_rows),
+            "mock.block.fetch" => block_phase(
+                "mock.block.fetch",
+                false,
+                transport,
+                dbc,
+                scan_rows,
+                iterations,
+                warmup,
+            ),
+            "mock.block.fetch_scroll" => block_phase(
+                "mock.block.fetch_scroll",
+                true,
+                transport,
+                dbc,
+                scan_rows,
+                iterations,
+                warmup,
+            ),
+            other => {
+                teardown(transport, env, dbc, "retry scan");
+                return Err(format!("unknown mock scan phase {other}"));
+            }
+        };
+        teardown(transport, env, dbc, "retry scan");
+        phases.push(phase);
+    }
+    Ok(phases)
+}
+
+fn teardown(transport: &dyn Transport, env: SQLHENV, dbc: SQLHDBC, what: &str) {
+    check(
+        transport.disconnect(dbc),
+        &format!("SQLDisconnect ({what})"),
+    );
+    check(
+        transport.free_handle(flex_odbc::odbc::SQL_HANDLE_DBC, dbc),
+        &format!("SQLFreeHandle(DBC) ({what})"),
+    );
+    check(
+        transport.free_handle(flex_odbc::odbc::SQL_HANDLE_ENV, env),
+        &format!("SQLFreeHandle(ENV) ({what})"),
+    );
 }
 
 /// The expected sample counts for a scan of `scan_rows` rows.

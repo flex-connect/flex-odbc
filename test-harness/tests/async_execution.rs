@@ -15,7 +15,9 @@ use flex_odbc::odbc::convert::types::{SQL_C_CHAR, SQL_INTEGER, SQL_VARCHAR};
 use flex_odbc_test_harness::*;
 
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
-const WAIT: Duration = Duration::from_secs(3);
+// A failure ceiling, not a latency expectation: a loaded CI runner can stall a
+// freshly spawned mock child or its report write for more than a second.
+const WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(5);
 
 fn mock() -> SidecarConfig {
@@ -153,6 +155,45 @@ where
             "the original function never completed"
         );
         std::thread::sleep(POLL);
+    }
+}
+
+/// Start an async exec after a cancel and wait until the mock reports it
+/// entered the hold. The server keeps its data slot busy until the cancelled
+/// handler really returns, so the first attempt can complete with `HY010`
+/// without ever reaching the mock; retry that attempt within `WAIT`.
+fn start_async_exec_after_cancel(
+    driver: &dyn DriverApi,
+    stmt: SQLHSTMT,
+    config: &SidecarConfig,
+    expected_entered: usize,
+) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        assert_eq!(exec(driver, stmt, "select 1"), SQL_STILL_EXECUTING);
+        loop {
+            if report_count(config, "async-hold entered exec_direct") >= expected_entered {
+                return;
+            }
+            let polled = exec(driver, stmt, "select 1");
+            if polled == SQL_STILL_EXECUTING {
+                assert!(
+                    Instant::now() < deadline,
+                    "the async exec after cancel never reached the mock; report:\n{}",
+                    config.reported()
+                );
+                std::thread::sleep(POLL);
+                continue;
+            }
+            // The worker finished before reaching the mock. HY010 means the
+            // cancelled handler still held the server's data slot: retry.
+            let diagnostic = driver.diagnostics(SQL_HANDLE_STMT, stmt);
+            assert!(
+                polled == SQL_ERROR && diagnostic.starts_with("HY010") && Instant::now() < deadline,
+                "the async exec after cancel completed unexpectedly: {polled}: {diagnostic}"
+            );
+            break;
+        }
     }
 }
 
@@ -1934,9 +1975,10 @@ fn async_cancel_in_flight() {
         "cancelled async exec",
     );
 
-    // The session remains usable for the next asynchronous statement.
-    assert_eq!(exec(&driver, stmt, "select 1"), SQL_STILL_EXECUTING);
-    wait_for_report_count(&config, "async-hold entered exec_direct", 2);
+    // The session remains usable for the next asynchronous statement. The
+    // cancelled handler can hold the server's data slot for a moment, so the
+    // second exec may complete with HY010 before reaching the mock.
+    start_async_exec_after_cancel(&driver, stmt, &config, 2);
     assert_eq!(report_count(&config, "request exec_direct"), 2);
     release(&release_file);
     assert_eq!(

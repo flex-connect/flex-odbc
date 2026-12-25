@@ -250,6 +250,15 @@ scope, and the governing ADR/contract constraint.
   matching. Acceptance: a baseline captured on commit A compared against a run
   on commit B prints `machine tag mismatch; comparison skipped` and reports
   `matched: false`.
+- **Superseding note (2026-12-24, owner decision; `perf-ci-stage2`):** the
+  identity keys are provenance only for **both** absolute and normalized
+  comparisons, like `cpu` (ADR 0016 §4 amendment,
+  `docs/adr/0016-performance-benchmarking-grill-notes.md` G4/G18): `commit`,
+  `cpu`, `dll_sha256`, and `jar_sha256` are ignored in every comparison
+  (value, presence, and absence), so the sentence above that all three are
+  "compared like every other tag key" no longer holds. Every other tag key is
+  still matched symmetrically. Spec:
+  `docs/test-specs/phase-0/perf-local.md` (identity-keys revision).
 
 ### P4 — The ADR-required per-push benchmark has no CI job (medium)
 
@@ -301,16 +310,34 @@ scope, and the governing ADR/contract constraint.
   `baseline-mock-release.json`), and passes `-Compare <baseline> -Enforce
   -RequireMatch` to both the `--local` and `--target mock --dll` runs (exit 3
   names a regression, exit 4 a machine-tag mismatch). The job stays
-  non-required. `commit` and `cpu` are ignored in every comparison
-  (`ALWAYS_UNMATCHED_TAG_KEYS`); `--local` stays absolute and matches
-  `os_build`, `logical_cores`, `ram_bytes`, `rustc`, and the workload keys.
-  The first enforced run on `main` (run 51664359145) landed on a different
-  hosted CPU model (`AMD64 Family 25 Model 1` vs `Model 17`) and exited 4, so
-  `cpu` joined `commit` as provenance-only. The release
-  baselines are re-captured on the `windows-latest` runner by the
-  `perf_release_capture` dispatch job in `.github/workflows/perf-benchmark.yml`
-  (the mock baseline is the DLL transport, matching the job) and committed
-  through a reviewed PR. Spec: `docs/test-specs/phase-0/perf-ci-per-push.md`.
+  non-required. The four provenance keys (`commit`, `cpu`, `dll_sha256`,
+  `jar_sha256`) are ignored in every comparison (`ALWAYS_UNMATCHED_TAG_KEYS`,
+  owner decision 2026-12-24); `--local` stays absolute and matches
+  `os_build`, `logical_cores`, `ram_bytes`, `rustc`, `cargo_profile`, and the
+  workload keys. The first enforced run on `main` (run 51664359145) landed on
+  a different hosted CPU model (`AMD64 Family 25 Model 1` vs `Model 17`) and
+  exited 4, so `cpu` joined `commit` as provenance-only; the owner decision
+  2026-12-24 then extended that to `dll_sha256` and `jar_sha256` for both
+  absolute and normalized comparisons. The release baselines are re-captured
+  on the `windows-latest` runner by the `perf_release_capture` dispatch job in
+  `.github/workflows/perf-benchmark.yml` (the mock baseline is the DLL
+  transport, matching the job) and committed through a reviewed PR. Runtime
+  reduction (2026-12-24): the mock job passes `-ScanRows` equal to the
+  merge-base mock baseline's `scan_rows` (the capture job passes `-ScanRows
+  100000`, which takes effect on the first PR after the refreshed baseline
+  lands on main), the mock warm-up child runs `--skip-lob --scan-rows 1000`,
+  the `build` job builds `flex-odbc-perf` in release so the shared cache
+  carries it, and the LOB workload serves 600 rows (120 MB); the mock baseline
+  is re-captured with `-ScanRows 100000`. Single-phase retry (2026-12-24): a
+  matched regression re-runs only the regressed phases on a fresh connection
+  (up to 3 retries, 1 s cooldown, 120 s budget; the calibrator is never
+  re-run) before exit 3, and the report records `retry: { attempts, phases }`.
+  Stage 2
+  landed in #980/#984; Stage 3 remains open: collect 20 consecutive green
+  enforced runs across at least two runner images, then the owner decision for
+  required-check promotion (including the grill notes' open questions on
+  recording the runner image and requiring a demonstrated regression catch).
+  Spec: `docs/test-specs/phase-0/perf-ci-per-push.md`.
 
 ### P5 — Chunked `SQLGetData` re-decodes and re-encodes the whole value on every call (medium)
 
