@@ -167,6 +167,7 @@ function Read-UsageLog([string]$Path) {
     $labels = @{}
     $models = @{}
     $modelCalls = $null
+    $metaCalls = 0
     foreach ($line in Get-Content -LiteralPath $Path) {
         $call = ConvertFrom-UsageCallLine $line
         if ($call) {
@@ -198,12 +199,18 @@ function Read-UsageLog([string]$Path) {
         }
         $found = ConvertFrom-UsageTotalLine $line
         if ($found) { $total = $found }
-        $null = ConvertFrom-UsageMetaLine $line
+        if (ConvertFrom-UsageMetaLine $line) { $metaCalls++ }
     }
     $row = $null
     if ($total) { $total.Attempts = 1; $row = $total }
     elseif ($calls) { $calls.Attempts = 1; $row = $calls }
-    elseif ($modelCalls) { $modelCalls.Attempts = 1; $row = $modelCalls }
+    elseif ($modelCalls) {
+        $modelCalls.Attempts = 1
+        # One usage-meta line is written per invocation, so it gives the call
+        # count when a main+subagent invocation emits several usage-model lines.
+        if ($metaCalls -gt 0) { $modelCalls.Calls = $metaCalls }
+        $row = $modelCalls
+    }
     if (-not $row) { return $null }
     $row | Add-Member -NotePropertyName Labels -NotePropertyValue $labels
     $row | Add-Member -NotePropertyName Models -NotePropertyValue $models
@@ -254,6 +261,20 @@ function Invoke-SelfTest {
     $meta = ConvertFrom-UsageMetaLine '12:04:31 runner   : usage - usage-meta architect turns=12 duration_ms=84000'
     if (-not $meta -or $meta.Turns -ne 12 -or $meta.DurationMs -ne 84000) {
         throw 'self-test: a usage-meta line does not parse'
+    }
+    $fallbackLog = Join-Path ([System.IO.Path]::GetTempPath()) ("flex-odbc-usage-fallback-" + [guid]::NewGuid().ToString() + '.log')
+    try {
+        Set-Content -LiteralPath $fallbackLog -Encoding utf8 -Value @(
+            '12:04:31 runner   : usage - usage-model architect model=deepseek-standard in=10 cache_read=20 cache_write=3 out=4 thinking=2 cli_cost_usd=0.001000'
+            '12:04:31 runner   : usage - usage-model architect model=deepseek-quick in=20 cache_read=0 cache_write=0 out=5 thinking=0 cli_cost_usd=0.002000'
+            '12:04:31 runner   : usage - usage-meta architect turns=12 duration_ms=84000'
+        )
+        $fallback = Read-UsageLog $fallbackLog
+        if (-not $fallback -or $fallback.Calls -ne 1 -or $fallback.Input -ne 30 -or $fallback.Output -ne 9) {
+            throw 'self-test: a model-only log does not count one call per usage-meta line'
+        }
+    } finally {
+        Remove-Item -LiteralPath $fallbackLog -Force -ErrorAction SilentlyContinue
     }
     if ((Get-TaskIdFromLogName '10-secrets-auth-attempt2-20261217-103756.log') -ne '10-secrets-auth') {
         throw 'self-test: the task id is not read from the log name'
@@ -381,9 +402,7 @@ $modelTotals = @{}
 foreach ($row in $rows) {
     if ($row.Labels) {
         foreach ($key in @($row.Labels.Keys)) {
-            # Per-label rows come from `usage <label>:` lines. Combined
-            # `<label>/<model>` keys are kept for the model table only when
-            # they contain a slash.
+            # Per-label rows come from `usage <label>:` lines.
             Add-UsageBucket $labelTotals $key $row.Labels[$key]
         }
     }

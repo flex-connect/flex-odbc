@@ -28,7 +28,6 @@ Scope (current-facing):
 - `.claude/rules/odbc-*.md`, `.claude/rules/wire-*.md`,
   `.claude/rules/config.md`, and `.claude/rules/test-harness.md`.
 
-
 List but do not audit: dated snapshots and plans
 (`docs/architecture/grpc-runtime-spike.md`,
 `docs/claude-code-token-tuning*.md`, `docs/security-review.md`,

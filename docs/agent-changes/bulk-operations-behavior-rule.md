@@ -1,10 +1,12 @@
 # Bulk operations behavior rule — applyable proposal
 
-- Target: `.claude/rules/odbc-behavior.md` — the `SQLSetPos` bullet, a new
-  `SQLBulkOperations` bullet, and the `SQLGetFunctions`, `SQLGetInfo`, and
-  `SQLSetStmtAttr` bursts.
-- Status: proposal for the operator (the implementation lane cannot write
-  `.claude/`).
+- Target: `.claude/rules/odbc-cursor.md` (`SQLSetPos`, `SQLBulkOperations`),
+  `.claude/rules/odbc-attributes.md` (`SQL_ATTR_ROW_OPERATION_PTR`,
+  `SQLSetEnvAttr`/`SQLGetEnvAttr`), `.claude/rules/odbc-info.md`
+  (`SQLGetFunctions`, `SQLGetInfo`), and `.claude/rules/odbc-bind.md`
+  (`SQLParamData`, `SQLPutData`).
+- Status: applied 2026-12-25 (split from `odbc-behavior.md` into the per-area
+  rule files by PR #993).
 - Scope: ADR 0040 / Phase 10 (`bulk-operations`) and the
   `data-at-execution-phase-gaps` follow-up (column data-at-execution flow and
   the `SQLSetEnvAttr` phase gate).

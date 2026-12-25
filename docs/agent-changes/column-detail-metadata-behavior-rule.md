@@ -1,9 +1,8 @@
 # `SQLColAttribute` column detail fields rule — applyable proposal
 
-- Target: `.claude/rules/odbc-behavior.md`, the `SQLColAttribute` bullet
-  (currently lines 335-365; the replaced sentence is lines 352-356)
-- Status: proposed 2026-12-21 by `column-detail-metadata` (ADR 0033); the lane
-  cannot write `.claude/`, so the operator applies it.
+- Target: `.claude/rules/odbc-fetch.md`, the `SQLColAttribute` bullet.
+- Status: applied 2026-12-25 (split from `odbc-behavior.md` into the per-area
+  rule files by PR #993).
 - Scope: one sentence of the ANSI half of the bullet. The wide half and the
   rest of the bullet are unchanged. Do not reflow or renumber the rest of the
   bullet.

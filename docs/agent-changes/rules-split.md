@@ -951,8 +951,9 @@ Wire files isolate proto domains where possible: `wire-protocol.md` owns
 `diagnostic.proto`/`statement.proto`. Overlap is intentional for
 `sdk/src/sidecar.rs`, `crates/flex-odbc-server/**`, and `samples/**`: those
 implement the envelope, capabilities, and result decoding together.
-`proto/driver.proto` is shared by `wire-protocol.md` and
-`wire-capabilities.md` because the hello bits live on the envelope.
+`proto/driver.proto` and `proto/connection.proto` are shared by
+`wire-protocol.md` and `wire-capabilities.md` because the hello bits and the
+connection handshake live on the envelope.
 
 ## Existing drafts targeting the old rule files
 
