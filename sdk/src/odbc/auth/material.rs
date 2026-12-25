@@ -2133,9 +2133,12 @@ mod tests {
 
     #[test]
     fn auth_config_request_carries_connection_id_and_raw_string_with_no_secret() {
-        let request = auth_config_request(7, "DSN=mock;UID=u;PWD=p");
+        let redacted = wire_connection_string("DSN=mock;UID=u;PWD=p");
+        assert_eq!(redacted, "DSN=mock;UID=u;");
+        let request = auth_config_request(7, &redacted);
         assert_eq!(request.connection_id, 7);
-        assert_eq!(request.connection_string, "DSN=mock;UID=u;PWD=p");
+        assert_eq!(request.connection_string, "DSN=mock;UID=u;");
+        assert!(!request.connection_string.contains("PWD"));
         // The message has exactly the two fields the spec defines.
         let encoded = flex_odbc_proto::AuthConfigRequest {
             connection_id: request.connection_id,

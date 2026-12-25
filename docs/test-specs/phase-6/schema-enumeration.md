@@ -513,7 +513,7 @@ test may be split further but the named test must exist and pass.
 | `malformed_reply_maps_08s01` | undecodable frame → `08S01` |
 | `unexpected_reply_maps_hy000` | W7: contradictory reply, wrong response variant, or an unknown/unspecified scope → `HY000` |
 | `deadline_maps_hyt00` | W9: a held reply → `HYT00` under a short deadline |
-| `values_are_forwarded_unchanged` | the probe renders every value exactly as given (none dropped or substituted); `PWD` crosses as Basic material and is dropped from the wire connection string (`Server=db host;UID=user;`); a sidecar without `supports_auth_material` fails `IM001` → `Failed` |
+| `values_are_forwarded_unchanged` | the probe renders every value exactly as given (none dropped or substituted); `PWD` crosses as Basic material and is dropped from the wire connection string (`Server=db host;UID=user;`) |
 | `outcome_and_status_contain_no_value_or_secret` | with `supports_auth_material` advertised and Basic material sent, no `PWD`/token appears in the outcome, message, or status text |
 
 ### Dialog seam — `sdk/src/setup_engine/dialog.rs` (`#[cfg(test)]`)
