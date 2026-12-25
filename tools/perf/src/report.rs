@@ -245,62 +245,47 @@ pub fn parse_baseline(text: &str) -> Result<Baseline, String> {
     })
 }
 
-/// The tag keys a normalized comparison records but never matches.
-///
-/// The artifact digests (`dll_sha256`, `jar_sha256`) are recorded for
-/// provenance only: a comparison normalized by the target's calibrator phase
-/// already accounts for machine speed and is not tied to one artifact build,
-/// so every runner and build compares against the same baseline. A normalized
-/// comparison ignores these keys entirely (value, presence, and absence). An
-/// absolute comparison (no calibrator) requires every key in this set to be
-/// present and equal on both sides.
-const NORMALIZED_UNMATCHED_TAG_KEYS: [&str; 2] = ["dll_sha256", "jar_sha256"];
-
 /// The tag keys every comparison records but never matches.
 ///
-/// `commit` is the git HEAD of the run, which changes on every push, so a
-/// checked-in baseline can never match it. `cpu` is the runner's CPU model:
-/// the hosted `windows-latest` pool mixes models within the same OS build,
-/// core count, RAM, and rustc (ADR 0016 decision 9), so an absolute local
-/// comparison cannot pin it either. Both absolute and normalized comparisons
-/// ignore these keys entirely (value, presence, and absence).
-const ALWAYS_UNMATCHED_TAG_KEYS: [&str; 2] = ["commit", "cpu"];
+/// These are provenance only: both absolute and normalized comparisons ignore
+/// them entirely (value, presence, and absence). `commit` is the git HEAD of
+/// the run, which changes on every push, so a checked-in baseline can never
+/// match it. `cpu` is the runner's CPU model: the hosted `windows-latest` pool
+/// mixes models within the same OS build, core count, RAM, and rustc (ADR 0016
+/// decision 9), so an absolute local comparison cannot pin it either. The
+/// artifact digests (`dll_sha256`, `jar_sha256`) identify a build without
+/// pinning it, so every runner and build compares against the same baseline.
+const ALWAYS_UNMATCHED_TAG_KEYS: [&str; 4] = ["commit", "cpu", "dll_sha256", "jar_sha256"];
 
 /// Compare the current run against a validated baseline.
 ///
 /// `matched` is true only on symmetric tag equality: every key on either side
 /// must be present and equal on both sides, except that the
-/// [`ALWAYS_UNMATCHED_TAG_KEYS`] (`commit` and `cpu`) are ignored entirely
-/// (value, presence, and absence) in every comparison, and the
-/// [`NORMALIZED_UNMATCHED_TAG_KEYS`] (`dll_sha256` and `jar_sha256`) are
-/// ignored entirely when the comparison is normalized. An absolute comparison
-/// requires every key other than `commit` and `cpu`, including the artifact
-/// digests. A mismatch produces no phase entries and never gates;
-/// `calibrator` is then the first candidate (absent when the preference list is
-/// empty).
+/// [`ALWAYS_UNMATCHED_TAG_KEYS`] (`commit`, `cpu`, `dll_sha256`, and
+/// `jar_sha256`) are provenance only and are ignored entirely (value, presence,
+/// and absence) in every comparison, absolute and normalized alike. A mismatch
+/// produces no phase entries and never gates; `calibrator` is then the first
+/// candidate (absent when the preference list is empty).
 ///
 /// `calibrators` is the preference list of calibrator phase names. The first
 /// name present in both the run and the baseline is chosen and recorded as
 /// `calibrator`; each compared phase's p95 is divided by the run's
 /// machine-speed scale (the run's calibrator p95 over the baseline's), so a
 /// slower or faster runner does not read as a regression. The chosen
-/// calibrator phase itself is the scale and is not compared, and the artifact
-/// digests join the [`NORMALIZED_UNMATCHED_TAG_KEYS`] set because they are
-/// provenance only. An empty preference list is an absolute comparison: no
-/// calibrator, a scale of `1.0`, and every key other than `commit` and `cpu`,
-/// including the artifact digests, must be present and equal on both sides.
-/// Every phase on either side,
-/// other than the chosen calibrator, must be present on both sides; a phase
-/// missing from either side is a runtime error. When no candidate is present
-/// in both sides it is a runtime failure naming the side lacking one.
+/// calibrator phase itself is the scale and is not compared. An empty
+/// preference list is an absolute comparison: no calibrator, a scale of `1.0`,
+/// and every key outside [`ALWAYS_UNMATCHED_TAG_KEYS`] must be present and
+/// equal on both sides. Every phase on either side, other than the chosen
+/// calibrator, must be present on both sides; a phase missing from either side
+/// is a runtime error. When no candidate is present in both sides it is a
+/// runtime failure naming the side lacking one.
 pub fn compare(
     current: &MachineTag,
     phases: &[PhaseReport],
     baseline: &Baseline,
     calibrators: &[&str],
 ) -> Result<Comparison, String> {
-    let normalized = !calibrators.is_empty();
-    if !tag_matches(current, baseline, normalized) {
+    if !tag_matches(current, baseline) {
         return Ok(Comparison {
             matched: false,
             tolerance_percent: baseline.tolerance_percent,
@@ -446,23 +431,17 @@ fn select_calibrator<'a>(
 
 /// Whether the current tag map and the baseline tag map match symmetrically.
 ///
-/// Every comparison ignores each [`ALWAYS_UNMATCHED_TAG_KEYS`] entry (`commit`
-/// and `cpu`) entirely (value, presence, and absence). Normalized comparisons
-/// also ignore each [`NORMALIZED_UNMATCHED_TAG_KEYS`] entry (`dll_sha256`,
-/// `jar_sha256`); absolute comparisons require every other key on either side
-/// to be present and equal.
+/// Every comparison ignores each [`ALWAYS_UNMATCHED_TAG_KEYS`] entry (`commit`,
+/// `cpu`, `dll_sha256`, `jar_sha256`) entirely (value, presence, and absence).
+/// Every other key on either side must be present and equal on both sides.
 fn tag_maps_match(
     current: &serde_json::Map<String, Value>,
     baseline: &serde_json::Map<String, Value>,
-    normalized: bool,
 ) -> bool {
     // Symmetric equality: every key on either side must be present and equal
-    // on both sides, except the always-unmatched keys and, when normalized,
-    // the normalized-unmatched keys.
+    // on both sides, except the always-unmatched provenance keys.
     current.keys().chain(baseline.keys()).all(|key| {
-        if ALWAYS_UNMATCHED_TAG_KEYS.contains(&key.as_str())
-            || (normalized && NORMALIZED_UNMATCHED_TAG_KEYS.contains(&key.as_str()))
-        {
+        if ALWAYS_UNMATCHED_TAG_KEYS.contains(&key.as_str()) {
             return true;
         }
         match (current.get(key), baseline.get(key)) {
@@ -474,18 +453,17 @@ fn tag_maps_match(
 
 /// Whether the current machine tag matches the baseline's machine tag.
 ///
-/// Every comparison ignores [`ALWAYS_UNMATCHED_TAG_KEYS`] (`commit` and `cpu`)
-/// entirely; normalized comparisons also ignore [`NORMALIZED_UNMATCHED_TAG_KEYS`]
-/// (`dll_sha256`, `jar_sha256`); absolute comparisons require every other key
-/// on either side to be present and equal.
-fn tag_matches(current: &MachineTag, baseline: &Baseline, normalized: bool) -> bool {
+/// Every comparison ignores [`ALWAYS_UNMATCHED_TAG_KEYS`] (`commit`, `cpu`,
+/// `dll_sha256`, `jar_sha256`) entirely; every other key on either side must be
+/// present and equal.
+fn tag_matches(current: &MachineTag, baseline: &Baseline) -> bool {
     let Ok(current_tag) = serde_json::to_value(current) else {
         return false;
     };
     let Some(current_tag) = current_tag.as_object() else {
         return false;
     };
-    tag_maps_match(current_tag, &baseline.machine_tag, normalized)
+    tag_maps_match(current_tag, &baseline.machine_tag)
 }
 
 /// The enforced exit code: `4` when `--require-match` sees a machine-tag
@@ -1655,17 +1633,17 @@ mod tests {
         let base = baseline(200.0, 100_000.0);
         assert!(compare_absolute(&current, &phases, &base).matched);
 
-        // A current key missing from the baseline is a mismatch.
+        // The identity keys are provenance only, so each matches even when
+        // present on only one side.
         current.dll_sha256 = Some("ab".repeat(32));
-        assert!(!compare_absolute(&current, &phases, &base).matched);
+        assert!(compare_absolute(&current, &phases, &base).matched);
         current.dll_sha256 = None;
 
-        // A baseline key missing from the current tag is a mismatch.
         let mut missing_current = base.clone();
         missing_current
             .machine_tag
             .insert("jar_sha256".to_owned(), Value::String("cd".repeat(32)));
-        assert!(!compare_absolute(&current, &phases, &missing_current).matched);
+        assert!(compare_absolute(&current, &phases, &missing_current).matched);
 
         // An extra baseline key is a mismatch.
         let mut extra_baseline = base.clone();
@@ -1726,7 +1704,8 @@ mod tests {
     }
 
     #[test]
-    fn normalized_ignores_identity_keys() {
+    #[allow(clippy::too_many_lines)]
+    fn identity_keys_are_ignored_in_every_comparison() {
         let mut base_tag = tag();
         base_tag.dll_sha256 = Some("aa".repeat(32));
         base_tag.jar_sha256 = Some("aa".repeat(32));
@@ -1749,93 +1728,114 @@ mod tests {
                 .matched
         };
 
-        // normalized: changed identity values still match.
+        // Changed identity values still match in both modes.
         let mut changed_commit = base_tag.clone();
         changed_commit.commit = "f".repeat(40);
-        assert!(normalized(&changed_commit, &base));
         let mut changed_cpu = base_tag.clone();
         changed_cpu.cpu = "another cpu".to_owned();
-        assert!(normalized(&changed_cpu, &base));
         let mut changed_dll = base_tag.clone();
         changed_dll.dll_sha256 = Some("bb".repeat(32));
-        assert!(normalized(&changed_dll, &base));
         let mut changed_jar = base_tag.clone();
         changed_jar.jar_sha256 = Some("bb".repeat(32));
-        assert!(normalized(&changed_jar, &base));
+        for (key, changed) in [
+            ("commit", &changed_commit),
+            ("cpu", &changed_cpu),
+            ("dll_sha256", &changed_dll),
+            ("jar_sha256", &changed_jar),
+        ] {
+            assert!(
+                normalized(changed, &base),
+                "a changed {key} matches normalized"
+            );
+            assert!(absolute(changed, &base), "a changed {key} matches absolute");
+        }
 
-        // normalized: each identity key present only on the baseline still
-        // matches (missing from the current tag).
+        // Each identity key present only on the baseline still matches.
         let mut missing_commit = tag_map(&base_tag);
         missing_commit.remove("commit");
-        assert!(tag_maps_match(&missing_commit, &base.machine_tag, true));
         let mut missing_cpu = tag_map(&base_tag);
         missing_cpu.remove("cpu");
-        assert!(tag_maps_match(&missing_cpu, &base.machine_tag, true));
         let mut no_dll = base_tag.clone();
         no_dll.dll_sha256 = None;
-        assert!(normalized(&no_dll, &base));
         let mut no_jar = base_tag.clone();
         no_jar.jar_sha256 = None;
-        assert!(normalized(&no_jar, &base));
+        for (key, current) in [("commit", &missing_commit), ("cpu", &missing_cpu)] {
+            assert!(
+                tag_maps_match(current, &base.machine_tag),
+                "a missing {key} matches"
+            );
+        }
+        assert!(normalized(&no_dll, &base), "a missing dll_sha256 matches");
+        assert!(absolute(&no_dll, &base), "a missing dll_sha256 matches");
+        assert!(normalized(&no_jar, &base), "a missing jar_sha256 matches");
+        assert!(absolute(&no_jar, &base), "a missing jar_sha256 matches");
 
-        // normalized: each identity key present only on the current tag still
-        // matches (absent from the baseline).
+        // Each identity key present only on the current tag still matches.
         let mut no_base_commit = base.clone();
         no_base_commit.machine_tag.remove("commit");
-        assert!(normalized(&base_tag, &no_base_commit));
         let mut no_base_cpu = base.clone();
         no_base_cpu.machine_tag.remove("cpu");
-        assert!(normalized(&base_tag, &no_base_cpu));
         let mut no_base_dll = base.clone();
         no_base_dll.machine_tag.remove("dll_sha256");
-        assert!(normalized(&base_tag, &no_base_dll));
         let mut no_base_jar = base.clone();
         no_base_jar.machine_tag.remove("jar_sha256");
-        assert!(normalized(&base_tag, &no_base_jar));
+        for (key, baseline) in [
+            ("commit", &no_base_commit),
+            ("cpu", &no_base_cpu),
+            ("dll_sha256", &no_base_dll),
+            ("jar_sha256", &no_base_jar),
+        ] {
+            assert!(
+                normalized(&base_tag, baseline),
+                "a baseline-absent {key} matches normalized"
+            );
+            assert!(
+                absolute(&base_tag, baseline),
+                "a baseline-absent {key} matches absolute"
+            );
+        }
 
-        // absolute: `commit` and `cpu` are ignored in every comparison, so a
-        // changed value and each presence/absence difference still match.
-        assert!(absolute(&changed_commit, &base));
-        assert!(tag_maps_match(&missing_commit, &base.machine_tag, false));
-        assert!(absolute(&base_tag, &no_base_commit));
-        assert!(absolute(&changed_cpu, &base));
-        assert!(tag_maps_match(&missing_cpu, &base.machine_tag, false));
-        assert!(absolute(&base_tag, &no_base_cpu));
-
-        // absolute: the artifact digests are still matched, so each changed
-        // value and each presence/absence difference mismatches.
-        assert!(!absolute(&changed_dll, &base));
-        assert!(!absolute(&changed_jar, &base));
-        assert!(!absolute(&no_dll, &base));
-        assert!(!absolute(&no_jar, &base));
-        assert!(!absolute(&base_tag, &no_base_dll));
-        assert!(!absolute(&base_tag, &no_base_jar));
-
-        // normalized: a changed non-provenance key still mismatches.
+        // Non-identity keys still mismatch in both modes.
         let mut other = base_tag.clone();
         other.cargo_profile = "release".to_owned();
         assert!(!normalized(&other, &base));
+        assert!(!absolute(&other, &base));
         other = base_tag.clone();
         other.target = Some("mock".to_owned());
         assert!(!normalized(&other, &base));
+        assert!(!absolute(&other, &base));
+        other = base_tag.clone();
+        other.transport = Some("dll".to_owned());
+        assert!(!normalized(&other, &base));
+        assert!(!absolute(&other, &base));
         other = base_tag.clone();
         other.rustc = "rustc other".to_owned();
         assert!(!normalized(&other, &base));
+        assert!(!absolute(&other, &base));
+        other = base_tag.clone();
+        other.os_build = "19045".to_owned();
+        assert!(!normalized(&other, &base));
+        assert!(!absolute(&other, &base));
         other = base_tag.clone();
         other.iterations = 31;
         assert!(!normalized(&other, &base));
+        assert!(!absolute(&other, &base));
         other = base_tag.clone();
         other.warmup = 6;
         assert!(!normalized(&other, &base));
+        assert!(!absolute(&other, &base));
         other = base_tag.clone();
         other.scan_rows = 1_001;
         assert!(!normalized(&other, &base));
+        assert!(!absolute(&other, &base));
         other = base_tag.clone();
         other.environments = 2;
         assert!(!normalized(&other, &base));
+        assert!(!absolute(&other, &base));
         other = base_tag;
         other.mock_mode = "bench".to_owned();
         assert!(!normalized(&other, &base));
+        assert!(!absolute(&other, &base));
     }
 
     #[test]

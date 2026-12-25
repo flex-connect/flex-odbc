@@ -1023,7 +1023,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
               $why = switch ($LASTEXITCODE) {
                   3 { "a performance regression against the merge-base local-release.json" }
-                  4 { "the runner's machine tag does not match the merge-base local-release.json; refresh the baseline" }
+                  4 { "a machine-tag mismatch against the merge-base local-release.json; update the branch to the current origin/main baseline or refresh the baseline" }
                   default { "exit $LASTEXITCODE" }
               }
               throw "the local performance run failed: $why"
@@ -1039,7 +1039,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
               $why = switch ($LASTEXITCODE) {
                   3 { "a performance regression against the merge-base mock-release.json" }
-                  4 { "the runner's machine tag does not match the merge-base mock-release.json; refresh the baseline" }
+                  4 { "a machine-tag mismatch against the merge-base mock-release.json; update the branch to the current origin/main baseline or refresh the baseline" }
                   default { "exit $LASTEXITCODE" }
               }
               throw "the mock DLL performance run failed: $why"

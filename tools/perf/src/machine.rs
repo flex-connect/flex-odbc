@@ -416,7 +416,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::expect_used)]
+    #[allow(clippy::expect_used, clippy::too_many_lines)]
     fn artifact_digest_presence_and_comparison() {
         use crate::report::{Baseline, BaselinePhase, PhaseReport, compare};
 
@@ -489,8 +489,9 @@ mod tests {
         assert_eq!(sidecar_tag.dll_sha256, None);
         assert_eq!(sidecar_tag.jar_sha256.as_deref(), Some(expected));
 
-        // Changing dll_sha256 or jar_sha256 is a tag mismatch; `commit` and
-        // `cpu` are provenance and are ignored in every comparison.
+        // `commit`, `cpu`, `dll_sha256`, and `jar_sha256` are provenance only:
+        // a changed, missing, or baseline-absent identity key still matches in
+        // an absolute comparison.
         let phases = vec![PhaseReport {
             name: "phase.a".to_owned(),
             samples: 1,
@@ -534,16 +535,39 @@ mod tests {
                 .matched,
             "a changed cpu still matches"
         );
-        let changes: [fn(&mut MachineTag); 2] = [
-            |tag| tag.dll_sha256 = Some("00".repeat(32)),
-            |tag| tag.jar_sha256 = Some("11".repeat(32)),
+        type TagEdit = (&'static str, fn(&mut MachineTag));
+        let changes: [TagEdit; 2] = [
+            ("dll_sha256", |tag| tag.dll_sha256 = Some("00".repeat(32))),
+            ("jar_sha256", |tag| tag.jar_sha256 = Some("11".repeat(32))),
         ];
-        for change in changes {
+        for (key, change) in changes {
             let mut changed = full.clone();
             change(&mut changed);
             let comparison =
                 compare(&changed, &phases, &baseline_for(&full), &[]).expect("a comparison");
-            assert!(!comparison.matched, "a changed identity is a mismatch");
+            assert!(comparison.matched, "a changed {key} still matches");
+        }
+        let absences: [TagEdit; 2] = [
+            ("dll_sha256", |tag| tag.dll_sha256 = None),
+            ("jar_sha256", |tag| tag.jar_sha256 = None),
+        ];
+        for (key, clear) in absences {
+            let mut absent = full.clone();
+            clear(&mut absent);
+            assert!(
+                compare(&absent, &phases, &baseline_for(&full), &[])
+                    .expect("compared")
+                    .matched,
+                "an absent {key} still matches"
+            );
+            let mut baseline_absent = baseline_for(&full);
+            baseline_absent.machine_tag.remove(key);
+            assert!(
+                compare(&full, &phases, &baseline_absent, &[])
+                    .expect("compared")
+                    .matched,
+                "a baseline-absent {key} still matches"
+            );
         }
     }
 }

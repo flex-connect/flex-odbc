@@ -65,6 +65,9 @@ fn assert_common(name: &str, value: &Value) -> serde_json::Map<String, Value> {
         Some("release"),
         "{name} tag profile"
     );
+    // The identity keys (`commit`, `cpu`, and any artifact digest) are recorded
+    // in the baseline's machine_tag for provenance only: tag matching ignores
+    // them in every comparison, so a runner's own values never mismatch.
     for key in ["os", "os_build", "arch", "cpu", "rustc", "commit"] {
         assert_string_field(tag, name, key);
     }
@@ -197,6 +200,8 @@ fn release_baselines_are_valid() {
         mock_tag.get("transport").and_then(Value::as_str),
         Some("dll")
     );
+    // The DLL digest is provenance only: identity keys are ignored in every
+    // comparison.
     let dll_sha256 = assert_string_field(&mock_tag, "mock-release.json", "dll_sha256");
     assert_eq!(dll_sha256.len(), 64, "mock-release.json dll_sha256 length");
     assert!(

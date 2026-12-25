@@ -383,7 +383,7 @@ fn report_carries_workload_and_identity_keys() {
 }
 
 #[test]
-fn commit_and_cpu_mismatch_is_not_a_tag_mismatch() {
+fn identity_keys_mismatch_is_not_a_tag_mismatch() {
     let directory = tempfile::tempdir().expect("a temp directory");
     let (mut baseline, _) = run_local_baseline(directory.path(), "baseline.json");
     baseline["tolerance_percent"] = Value::from(50.0);
@@ -396,7 +396,9 @@ fn commit_and_cpu_mismatch_is_not_a_tag_mismatch() {
     }
     baseline["machine_tag"]["commit"] = Value::from("fedcba9876543210fedcba9876543210fedcba98");
     baseline["machine_tag"]["cpu"] = Value::from("a different cpu");
-    let baseline_path = directory.path().join("commit-mismatch.json");
+    baseline["machine_tag"]["dll_sha256"] = Value::from("ab".repeat(32));
+    baseline["machine_tag"]["jar_sha256"] = Value::from("cd".repeat(32));
+    let baseline_path = directory.path().join("identity-mismatch.json");
     write_baseline(&baseline_path, &baseline);
     let out = directory.path().join("mismatch-run.json");
     let output = run(&[
@@ -408,20 +410,21 @@ fn commit_and_cpu_mismatch_is_not_a_tag_mismatch() {
         "--compare",
         baseline_path.to_str().expect("a UTF-8 path"),
         "--enforce",
+        "--require-match",
         "--out",
         out.to_str().expect("a UTF-8 path"),
     ]);
     assert_eq!(
         output.status.code(),
         Some(0),
-        "a commit or cpu difference does not gate: {}",
+        "an identity-key difference does not gate: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(output.stdout.is_empty(), "--out keeps stdout empty");
     let report = read_report(&out);
     assert_eq!(
         report["comparison"]["matched"], true,
-        "commit and cpu are ignored in every comparison"
+        "commit, cpu, dll_sha256, and jar_sha256 are ignored in every comparison"
     );
     assert_eq!(
         report["comparison"]["phases"]
@@ -429,6 +432,32 @@ fn commit_and_cpu_mismatch_is_not_a_tag_mismatch() {
             .expect("a phase array")
             .len(),
         PHASES.len()
+    );
+
+    // A real non-identity tag mismatch still exits 4 under --require-match.
+    let mut real_mismatch = baseline;
+    real_mismatch["machine_tag"]["rustc"] = Value::from("rustc other");
+    let real_path = directory.path().join("real-mismatch.json");
+    write_baseline(&real_path, &real_mismatch);
+    let real_out = directory.path().join("real-mismatch-run.json");
+    let output = run(&[
+        "--local",
+        "--iterations",
+        "1",
+        "--warmup",
+        "0",
+        "--compare",
+        real_path.to_str().expect("a UTF-8 path"),
+        "--enforce",
+        "--require-match",
+        "--out",
+        real_out.to_str().expect("a UTF-8 path"),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(4),
+        "a real tag mismatch exits 4 under --require-match: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 
