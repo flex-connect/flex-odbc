@@ -33,7 +33,7 @@ failure SQLSTATEs.
 | Diagnostics | Per-handle diagnostic records, return codes, ANSI/wide text | Supplies `sql_state` and `error_message` for its failures |
 | ODBC attributes | Stores and validates stmt/connect/env attributes | Receives `set_env_attr` and the execution-time values it implies |
 | Configuration | Reads the `ODBCINST.INI` driver key, resolves DSNs and connection strings | Receives the final connection string plus optional auth material |
-| Data-source auth | Infers the credential family, carries bare credential values, runs OAuth2 and PKCE | Validates received material, applies the API-key name/placement, or parses the string when no material is sent |
+| Data-source auth | Infers the credential family, carries bare credential values, runs OAuth2 and PKCE | Validates received material and applies the API-key name/placement; a UID-only or anonymous connect may still read `UID` from the redacted string |
 | Transport auth | TLS client, optional client certificate, bearer token metadata | TLS listener, optional mutual TLS, bearer token check |
 | Authorization | Never authorizes; forwards the sidecar's denial SQLSTATE | Decides each governed request (ADR 0007 §4a), denies with `42000`, audits to stderr |
 | Data transport | One channel per environment, request ids, deadlines, paging policy, cancel scheduling | gRPC service, one application session per channel |
@@ -248,7 +248,7 @@ transport failure and leaves a host-only environment whose connect reports
 | Field | Meaning |
 |---|---|
 | `supports_cancel` | The sidecar can answer `CancelRequest` and interrupt or acknowledge a call |
-| `supports_auth_material` | The sidecar understands `ConnectRequest.auth` |
+| `supports_auth_material` | The sidecar understands `ConnectRequest.auth`; structured authentication is mandatory, so a sidecar without this bit is `IM001` before `auth_config` or `connect` for Basic (`UID`/`PWD`), bearer, API key, OAuth2, integrated, and certificate (a UID-only or anonymous connect carries no secret and still works) |
 | `supports_auth_config` | The sidecar understands the `auth_config` request |
 | `supports_static_cursor` | The sidecar can retain a bounded snapshot and serve position-addressed pages |
 | `supports_auth_refresh` | The sidecar understands the `refresh_auth` request |
@@ -418,9 +418,9 @@ handshake:
 1. After `alloc_connect` and before `connect`, the host sends `auth_config`
    only when both `supports_auth_material` and `supports_auth_config` are true.
    The request carries the connection id and the redacted connection string:
-   `OAuth2ClientSecret`, `OAuth2RefreshToken`, `OAuth2AccessToken`, and
-   `CertificatePassword` are always removed, and `PWD`, `ApiKey`, and
-   `AccessToken` are removed when the connect carries structured auth. A
+   `OAuth2ClientSecret`, `OAuth2RefreshToken`, `OAuth2AccessToken`,
+   `CertificatePassword`, `PWD`, `ApiKey`, and `AccessToken` are always
+   removed (structured authentication is mandatory; ADR 0009 decision 9). A
    sidecar must never log it.
 2. `AuthConfigResponse` reports the accepted `methods`, the `required` family,
    and optional OAuth2 provider metadata. An empty `methods` list means the
@@ -436,8 +436,12 @@ handshake:
    `OAuth2AccessToken`.
 4. The host sends `ConnectRequest.auth` only when `supports_auth_material` is
    true. When `auth` is present it is authoritative: the sidecar uses it and
-   does not parse credential keys from `connection_string`. When it is absent,
-   the sidecar parses the string. `IntegratedAuth` also requires
+   does not parse credential keys from `connection_string`. Structured
+   authentication is mandatory: a sidecar without `supports_auth_material` is
+   `IM001` before `auth_config` or `connect` for Basic (`UID`/`PWD`), bearer,
+   API key, OAuth2, integrated, and certificate; a UID-only or anonymous
+   connect carries no secret and may still send the redacted string (the
+   sidecar may read `UID` from it). `IntegratedAuth` also requires
    `supports_integrated_auth` and `CertificateAuth` also requires
    `supports_certificate_auth`; a missing bit is `IM001`.
 
@@ -1845,10 +1849,12 @@ points for a Rust server.
 - Echo `protocol_version = 1` and the exact `request_id`; send one reply per
   call and a matching `oneof` body.
 - Advertise only implemented capabilities. A false capability is safe; a false
-  `supports_auth_material` makes bearer, API-key, OAuth2, integrated, and
-  certificate families `IM001`. OAuth2 also requires `supports_auth_config`
-  and an `OAuth2Provider` message in the `auth_config` reply; a material-only
-  sidecar is `IM001` for OAuth2 even with a literal `OAuth2AccessToken`.
+  `supports_auth_material` makes Basic (`UID`/`PWD`), bearer, API-key, OAuth2,
+  integrated, and certificate families `IM001` (a UID-only or anonymous
+  connect carries no secret and still works). OAuth2 also requires
+  `supports_auth_config` and an `OAuth2Provider` message in the `auth_config`
+  reply; a material-only sidecar is `IM001` for OAuth2 even with a literal
+  `OAuth2AccessToken`.
 - Accept the normalized ANSI subset in §5b and key any exact-text lookup on the
   normalized text; never fall back to the raw application text. There is no
   capability bit to advertise or gate on.

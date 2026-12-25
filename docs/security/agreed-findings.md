@@ -308,6 +308,17 @@ and never dismisses or un-dismisses a CodeQL alert.
   and the code follows decision 4. High stands for a logging sidecar.
 - **Disposition.** `10-secrets-auth` Part 1: `wire_connection_string()` at
   `connect.rs:440,597`; ADR 0009 amendment; sentinel ABI test.
+- **Status update (2026-12-24, `structured-auth-mandatory`):** the legacy
+  connection-string credential path is resolved. `wire_connection_string`
+  drops all seven secret keys (`OAuth2ClientSecret`, `OAuth2RefreshToken`,
+  `OAuth2AccessToken`, `CertificatePassword`, `PWD`, `ApiKey`, `AccessToken`)
+  unconditionally at the `auth_config` and `connect` send sites, and Basic
+  (`UID`/`PWD`) requires `supports_auth_material` (else `IM001` before
+  `auth_config` or `connect`); a UID-only or anonymous connect carries no
+  secret. `browse_connect` keeps `PWD`, `ApiKey`, and `AccessToken` in
+  `in_connection_string` because `BrowseConnectRequest` has no auth material
+  field; that residual is `DEF-2026-12-24-browse-connect-pwd-residual` (ADR
+  0009 decision 9).
 
 ### G6-2 — resolved by contract — High — sidecar can remap token-response field names
 - **Evidence.** `from_provider` adopts the sidecar's names
@@ -382,6 +393,14 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Disposition.** `10-secrets-auth` Part 4: send by value (already landed in
   `fdbaccda`), `set_sensitive`, `Zeroizing` buffers, `skip_debug` plus
   redacting `Debug`, zeroize form fields.
+- **Status update (2026-12-24, OOB fix):** the tonic `AsciiMetadataValue`
+  Zeroize limitation is resolved (PR #987, commit `e74447dc`): `token_metadata`
+  backs the bearer metadata with a `Zeroizing<Vec<u8>>` owner via
+  `Bytes::from_owner`, so the header bytes are wiped when the last clone drops;
+  `set_sensitive(true)` stays set. The other Part 4 items landed:
+  `set_sensitive(true)` (`sdk/src/ipc/grpc.rs`), `Zeroizing` buffers and form
+  fields (`sdk/src/oauth/http.rs`), and `skip_debug` plus redacting `Debug`
+  for the auth messages (`crates/flex-odbc-proto/build.rs`).
 
 ### G6-6 — accepted — Low–Medium — `RequestContext` Debug carries the raw connection string
 - **Evidence.** `#[derive(Debug, Clone, Copy)]` with

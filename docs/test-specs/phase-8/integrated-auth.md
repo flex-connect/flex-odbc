@@ -451,7 +451,7 @@ Redaction (`auth.rs`; `sdk/src/secret.rs`; `sdk/src/config.rs`):
 | `trusted_connection_and_integrated_security_may_appear_in_a_trace` | These two keys are not redacted. |
 | `certificate_password_stays_in_the_redaction_list` | `CertificatePassword` is still redacted. |
 | `integrated_sentinel_never_appears_in_diagnostics_or_debug` | A sentinel in an ignored credential key is absent from `Debug` and diagnostics. |
-| `connection_string_is_forwarded_unchanged_and_never_logged` | The raw string reaches the request unchanged and is not logged. |
+| `connection_string_is_forwarded_unchanged_and_never_logged` | `OutConnectionString` echo leaves the supplied `PWD` unchanged and is never logged; the wire string is separately redacted (`wire_connection_string` drops all seven secret keys). |
 
 ### ABI (`sdk/abi-tests/tests/auth_integrated_abi.rs`)
 

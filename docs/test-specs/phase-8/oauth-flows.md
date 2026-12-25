@@ -357,8 +357,15 @@ run, in order:
    then acquire a token: literal pre-acquired token, cache reuse, silent
    refresh, client credentials, or the interactive authorization-code flow as
    the completion mode permits.
-4. Build one `AuthMaterial` and send `connect` with it only when
-   `supports_auth_material` is advertised.
+4. Structured authentication is mandatory. Every material family — Basic
+   (`UID`/`PWD`), bearer, API key, OAuth2, integrated, and certificate —
+   requires `supports_auth_material`; when it is absent the connect fails
+   `SQL_ERROR`/`IM001` before `auth_config` or `connect`, so no
+   credential-bearing frame is sent (Decision 8's `IM001` reuse). When the bit
+   is advertised, build one `AuthMaterial` and send `connect` with it. The
+   UID-only and anonymous carve-out still connects through the redacted
+   connection string when the bit is absent (UID-only keeps `UID`; anonymous
+   carries no credential).
 5. Map every failure through §7; a `success = false` auth-config reply posts
    its own state and sends no `connect`.
 
@@ -382,6 +389,7 @@ provider metadata. An explicit family the sidecar does not list is rejected
 |---|---|
 | Host auth configuration defect: a sidecar-owned OAuth2 provider key (naming the key and sidecar ownership), unknown provider `default_flow`/`client_auth`/`flows` entry, a provider `flows` list omitting the effective default flow, a missing required provider setting for the flow, provider non-https endpoint/`discovery_url`, invalid provider `redirect_uri` for authorization code, a `device_code` flow with a configured client secret, a removed credential key naming the replacement, a supplied `OAuth2CaFile`/`OAuth2CaCert` (naming the system store), issuer mismatch, invalid `OAuth2Proxy`, an `https://` proxy, an invalid `token_response_fields` name (over-length, control character, duplicate, reserved `error`, or reserved cross-name), or an unknown expiry mode | `IM001` |
 | Inferred OAuth2 family without both `supports_auth_material` and `supports_auth_config` (including a material-only sidecar and a literal access token) | `IM001` |
+| Material family (Basic, bearer, API key, OAuth2, integrated, certificate) without `supports_auth_material` | `IM001` (no `auth_config` or `connect` frame; UID-only and anonymous are the carve-out and still connect) |
 | OAuth2 selected with an empty `methods` list or an absent `OAuth2Provider` | `IM001` |
 | Sidecar rejects the OAuth2 material at connect | `28000` |
 | `AuthConfigResponse.success = false` | the reply's `sql_state` |

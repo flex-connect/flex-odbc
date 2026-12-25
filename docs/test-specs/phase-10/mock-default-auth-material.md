@@ -68,7 +68,7 @@ the task goal, the frozen shared mock auth contract in
   auth record lines. Because the mock logs the host's wire string (not the raw
   application string), in default mode the wire string omits `PWD`: the host
   now sees `supports_auth_material` and sends Basic material for `UID`/`PWD`,
-  and `wire_connection_string(..., auth_is_structured = true)` drops `PWD`.
+  and `wire_connection_string(...)` drops `PWD` unconditionally.
   For example `DSN=mock;UID=user;PWD=secret;` is reported as
   `DSN=mock;UID=user;` plus `auth basic`, with no `PWD=` and no secret.
 

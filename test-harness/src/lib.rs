@@ -7447,9 +7447,8 @@ pub fn run_ok_path<C: LifecycleConfig>(
     let configured = config.connection_string();
     let parsed = flex_odbc::setup_engine::dsn::ConnectionString::parse_lenient(configured);
     let echoed = configured;
-    let reported_line = redact_connection_string(&flex_odbc::odbc::auth::wire_connection_string(
-        &parsed, true,
-    ));
+    let reported_line =
+        redact_connection_string(&flex_odbc::odbc::auth::wire_connection_string(configured));
     let mut out = vec![0u8; configured.len() + 1];
 
     let mut input = connection_string_bytes(configured);

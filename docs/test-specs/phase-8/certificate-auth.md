@@ -159,8 +159,10 @@ six families are unchanged; this task activates the certificate family:
 - Once certificate is selected, every lower family is ignored, not an error:
   `OAuth2*`, `ApiKey`/`ApiKeyName`, `AccessToken`, `UID`/`PWD`, and vendor keys
   do not select and are not copied into `AuthMaterial`. The connection string
-  is still forwarded unchanged (ADR 0009 decisions 3 and 9), so a literal
-  `PWD` remains in that string, is never logged, and is never used.
+  is forwarded redacted by `wire_connection_string` (ADR 0009 decisions 3 and
+  9): all seven secret keys, including a literal `PWD` and
+  `CertificatePassword`, are dropped unconditionally, so the string is never
+  logged and the ignored `PWD` is never sent or used.
 - A selected certificate family with a missing or invalid required key is
   `IM001`; the host does not fall through to a lower family.
 - `Trusted_Connection`/`Integrated Security` truthiness, falsey tokens, and
@@ -303,8 +305,9 @@ message HelloResponse {
 - The private key never crosses the wire. The host sends a store thumbprint or
   a sidecar-local file path. The only new secret on the wire is
   `FileCertificate.password`.
-- The connection string is still forwarded unchanged. It may contain the
-  certificate keys, including `CertificatePassword`; the sidecar must not log
+- The connection string is forwarded redacted by `wire_connection_string`:
+  the non-secret certificate keys stay, while `CertificatePassword`, `PWD`, and
+  every other secret key are dropped unconditionally; the sidecar must not log
   it (ADR 0011 §3, §9).
 
 ## 5. Capability gate (ADR 0011 §4)
@@ -434,8 +437,9 @@ a valid selector without the sidecar's certificate bit is `IM001` and no
   unchanged; every other value, including the non-secret
   `CertificateThumbprint`, `CertificateStore`, `CertificateFile`, and
   `CertificateKeyFile` values, is echoed unchanged.
-- The connection string is forwarded unchanged and never logged. The host and
-  the sidecar never print it, and no wire trace prints it.
+- The connection string is forwarded redacted by `wire_connection_string`
+  (`CertificatePassword`, `PWD`, and every other secret key dropped) and never
+  logged. The host and the sidecar never print it, and no wire trace prints it.
 - The thumbprint and the path are not secrets (ADR 0011 §9), but diagnostics
   name the key and never echo the path, thumbprint, or password.
 - `CertificatePassword` is held behind `Secret` in the host and zeroized;
@@ -487,7 +491,7 @@ contract-only, see the note below). "Host" means before any `connect`;
 | S29 | `SQLCancelHandle(DBC)`, `supports_cancel` advertised | host | `HY008` |
 | S30 | `SQLCancelHandle(DBC)`, no `supports_cancel` | host (contract) | `HYC00` classification, no cancel frame, no DBC diagnostic from the cancel; proven by `plan_cancel` and the generic integrated ABI case (note below) |
 | S31 | Password echo/redaction | host | `***` only when supplied; never logged |
-| S32 | Connection string forwarded unchanged incl. ignored `PWD` sentinel | host → sidecar | exact forward; report shows non-secret keys, `PWD` as `***`; sentinel never logged |
+| S32 | Connection string forwarded redacted incl. ignored `PWD` sentinel | host → sidecar | non-secret certificate keys kept; `PWD` and `CertificatePassword` dropped; sentinel never on the wire or logged |
 
 Replay plan: not applicable. This task adds no
 `tools/sqlserver-baseline/Scenarios` entry, no `REQUIRED_SCENARIOS` row, and no
@@ -588,9 +592,9 @@ value, and presence booleans. They never record a real path or a thumbprint
 value. The pre-existing forwarded-connection-string line — the redacted
 `ConnectRequest.connection_string` — may carry the non-secret certificate keys
 unchanged (`CertificateStore`, `CertificateThumbprint`, `CertificateFile`,
-`CertificateKeyFile`; §9) and redacts `PWD` and `CertificatePassword` to
-`***`; no password or token value appears in any report line or on stderr, and
-no key material appears anywhere. The identity line is a fixed synthetic
+`CertificateKeyFile`; §9) and drops `PWD` and `CertificatePassword` (and every
+other secret key) under `wire_connection_string`; no password or token value
+appears in any report line or on stderr, and no key material appears anywhere. The identity line is a fixed synthetic
 fixture emitted only by the mock after its own scripted TLS exchange; the host
 never sends it. Its presence proves the sidecar (not the host) owns the
 certificate application.
@@ -634,7 +638,7 @@ Key grammar and inference (`auth.rs`):
 | `unrecognized_certificate_prefix_key_is_not_a_selector` | An unknown `Certificate*` key is forwarded and selects no family. |
 | `integrated_and_certificate_are_peer_selectors_and_im001` | Truthy integrated plus each certificate key is `IM001`; falsey integrated plus a valid selector is certificate. |
 | `certificate_wins_over_lower_families_and_copies_no_ignored_value` | Certificate plus OAuth2/API-key/bearer/`UID`/`PWD` selects certificate and copies no ignored value. |
-| `ignored_pwd_stays_in_the_forwarded_connection_string_and_is_not_used` | The raw string reaches the request with the `PWD` value unchanged; it is never in material or a log. |
+| `ignored_pwd_is_dropped_from_the_forwarded_connection_string_and_is_not_used` | `wire_connection_string` drops `PWD` and all other secret keys; only the non-secret certificate keys remain; it is never in material or a log. |
 
 Wire and capability (`auth.rs`):
 
@@ -672,7 +676,7 @@ Redaction (`auth.rs`; `sdk/src/secret.rs`; `sdk/src/config.rs`):
 | `certificate_diagnostics_name_the_key_never_the_path_thumbprint_or_password` | Diagnostics name the key; no path, thumbprint, or password is echoed. |
 | `certificate_material_debug_shows_only_kind_and_source` | `Debug` shows the variant and presence flags, no secret. |
 | `certificate_private_key_never_crosses_the_wire` | No key bytes in the material or a trace. |
-| `connection_string_is_forwarded_unchanged_and_never_logged` | The raw string reaches the request unchanged and is not logged. |
+| `connection_string_is_forwarded_unchanged_and_never_logged` | `OutConnectionString` echo leaves the supplied `PWD` unchanged and is never logged; the wire string is separately redacted (`wire_connection_string` drops `PWD`). |
 
 ### ABI (`sdk/abi-tests/tests/auth_certificate_abi.rs`)
 
@@ -722,7 +726,7 @@ Redaction (`auth.rs`; `sdk/src/secret.rs`; `sdk/src/config.rs`):
 | `required_certificate_without_a_selector_is_im001` | `required=certificate` and no selector: `SQL_ERROR`/`IM001`. |
 | `explicit_basic_with_required_certificate_is_28000_without_a_switch` | Report shows Basic; the connect is rejected `28000`. |
 | `empty_methods_list_uses_host_certificate_inference` | Empty `methods` plus a selector connects certificate. |
-| `connection_string_is_forwarded_unchanged` | The wire string is forwarded unchanged for non-secret values; the report shows the certificate keys unchanged and an ignored `PWD` only as `***`. |
+| `connection_string_forwarding_omits_pwd` | Non-secret certificate keys are forwarded unchanged; an ignored `PWD` sentinel is dropped entirely (never on the wire, never in the report, never in diagnostics). |
 | `certificate_gate_is_hermetic` | No real store, file, TLS, or network; the mock scripts every outcome. |
 
 ### Sample routing (`samples/rust-sample`, `samples/csharp-sample`, `samples/java-sample`)

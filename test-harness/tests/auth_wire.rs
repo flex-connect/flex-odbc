@@ -389,11 +389,84 @@ fn removed_keys_are_rejected_before_connect() {
 
 #[test]
 fn legacy_sidecar_without_bits_uses_the_connection_string() {
+    // Historical name retained: structured authentication is mandatory, so a
+    // Basic connect against a sidecar without `supports_auth_material` is
+    // IM001 before `auth_config` or `connect`.
     let sidecar = config();
     sidecar.set_mode("auth-none");
     let env = alloc_env();
     let dbc = alloc_connect(env);
     let (return_code, _) = connect_ansi(dbc, "DSN=mock;UID=user;PWD=password");
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "IM001",
+        "legacy Basic without the material bit",
+    );
+    let report = sidecar.reported();
+    assert_eq!(count(&report, "request auth_config"), 0, "{report}");
+    assert_eq!(count(&report, "request connect"), 0, "{report}");
+    free(env, dbc);
+}
+
+#[test]
+fn uid_only_and_anonymous_connect_without_the_material_bit() {
+    for (text, expected) in [
+        ("DSN=mock;UID=user", "DSN=mock;UID=user"),
+        ("DSN=mock", "DSN=mock"),
+    ] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let record = temp.path().join("connection-strings.txt");
+        let sidecar = plain_config();
+        sidecar.set_mode("auth-none");
+        sidecar.set_env(
+            "MOCK_SIDECAR_RECORD_CONNECTION_STRING",
+            &record.display().to_string(),
+        );
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        let (return_code, _) = connect_ansi(dbc, text);
+        assert_eq!(
+            return_code,
+            SQL_SUCCESS,
+            "{text}: {}",
+            diagnostics(SQL_HANDLE_DBC, dbc)
+        );
+        let report = sidecar.reported();
+        assert_eq!(count(&report, "request auth_config"), 0, "{text}: {report}");
+        assert_eq!(count(&report, "request connect"), 1, "{text}: {report}");
+        assert!(
+            !report.lines().any(|line| line.starts_with("auth ")),
+            "{text}: no structured material is sent: {report}"
+        );
+        let recorded = std::fs::read_to_string(&record).expect("record file");
+        assert_eq!(
+            recorded,
+            format!("connection_string connect {expected}\n"),
+            "{text}"
+        );
+        free(env, dbc);
+    }
+}
+
+#[test]
+fn unparseable_connection_string_is_redacted_and_sends_no_material() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let record = temp.path().join("connection-strings.txt");
+    let sidecar = plain_config();
+    sidecar.set_mode("auth-both");
+    sidecar.set_env(
+        "MOCK_SIDECAR_RECORD_CONNECTION_STRING",
+        &record.display().to_string(),
+    );
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let input = "DSN=mock;bare segment;UID=user;\
+        PWD=SENTINEL-unparseable-pwd;\
+        ApiKey=SENTINEL-unparseable-api-key;\
+        AccessToken=SENTINEL-unparseable-access-token";
+    let (return_code, _) = connect_ansi(dbc, input);
     assert_eq!(
         return_code,
         SQL_SUCCESS,
@@ -401,8 +474,26 @@ fn legacy_sidecar_without_bits_uses_the_connection_string() {
         diagnostics(SQL_HANDLE_DBC, dbc)
     );
     let report = sidecar.reported();
-    assert_eq!(count(&report, "request auth_config"), 0, "{report}");
-    assert!(!report.contains("auth basic"), "{report}");
+    assert_eq!(count(&report, "request auth_config"), 1, "{report}");
+    assert_eq!(count(&report, "request connect"), 1, "{report}");
+    assert!(
+        !report.lines().any(|line| line.starts_with("auth ")),
+        "an unparseable string sends no auth material: {report}"
+    );
+    let recorded = std::fs::read_to_string(&record).expect("record file");
+    for kind in ["auth_config", "connect"] {
+        let prefix = format!("connection_string {kind} ");
+        let line = recorded
+            .lines()
+            .find(|line| line.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("no {kind} line: {recorded}"));
+        for kept in ["DSN=mock", "bare segment", "UID=user"] {
+            assert!(line.contains(kept), "{kind} missing {kept}: {line}");
+        }
+        for dropped in ["PWD", "ApiKey", "AccessToken", "SENTINEL-unparseable"] {
+            assert!(!line.contains(dropped), "{kind} leaked {dropped}: {line}");
+        }
+    }
     free(env, dbc);
 }
 
