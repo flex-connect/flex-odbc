@@ -672,7 +672,7 @@ Transport policy (`sdk/src/oauth/http.rs`):
 The WinHTTP 307 no-resend real-TLS test `winhttp_does_not_follow_a_307`
 (`docs/test-specs/phase-10/secrets-auth.md`) is implemented by task
 `real-tls-307-no-resend-tier` (gate `FLEX_ODBC_REAL_TLS=1`, ignored in the
-default gate, GH job `real_tls_307`). The OAuth-flow cases in this table remain
+default gate, step `TLS 307 tests` in the `Unit tests` job). The OAuth-flow cases in this table remain
 a separate deferred follow-up.
 
 | Test | Contract |
