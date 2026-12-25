@@ -212,6 +212,40 @@ impl Fixture {
         phases
     }
 
+    /// Re-run the named phases in the given order on the same fixture and
+    /// return their fresh samples.
+    pub fn rerun(
+        &self,
+        names: &[&str],
+        iterations: usize,
+        warmup: usize,
+    ) -> Result<Vec<PhaseSamples>, String> {
+        let mut phases = Vec::with_capacity(names.len());
+        for &name in names {
+            let phase = if let Some(spec) = GETDATA_SPECS.iter().find(|spec| spec.name == name) {
+                self.phase_getdata(spec, iterations, warmup)
+            } else {
+                match name {
+                    "local.getdata.char_parts" => self.phase_char_parts(iterations, warmup),
+                    "local.getdata.char_parts_probe" => {
+                        self.phase_char_parts_probe(iterations, warmup)
+                    }
+                    "local.bindcol.fetch" => self.phase_bindcol_fetch(iterations, warmup),
+                    "local.descriptor.get" => self.phase_descriptor_get(iterations, warmup),
+                    "local.descriptor.set" => self.phase_descriptor_set(iterations, warmup),
+                    "local.descriptor.copy" => self.phase_descriptor_copy(iterations, warmup),
+                    "local.metadata.typeinfo" => self.phase_typeinfo(iterations, warmup),
+                    "local.metadata.describe" => self.phase_describe(iterations, warmup),
+                    "local.info" => self.phase_info(iterations, warmup),
+                    "local.diagnostics" => self.phase_diagnostics(iterations, warmup),
+                    other => return Err(format!("unknown local phase {other}")),
+                }
+            };
+            phases.push(phase);
+        }
+        Ok(phases)
+    }
+
     fn phase_getdata(&self, spec: &TargetSpec, iterations: usize, warmup: usize) -> PhaseSamples {
         let statement = PhaseStmt::new(self);
         let mut state = GetDataState::new(spec.kind);

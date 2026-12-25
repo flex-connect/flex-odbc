@@ -1337,6 +1337,137 @@ fn mock_missing_phase_exits_1() {
 }
 
 #[test]
+fn mock_retry_reruns_only_the_regressed_phase() {
+    let directory = tempfile::tempdir().expect("a temp directory");
+    let baseline_out = directory.path().join("baseline.json");
+    let args = [
+        "--target",
+        "mock",
+        "--library",
+        "--iterations",
+        "1",
+        "--warmup",
+        "0",
+        "--scan-rows",
+        "250",
+        "--environments",
+        "1",
+        "--skip-lob",
+    ];
+    let mut baseline_args = args.to_vec();
+    baseline_args.extend(["--out", baseline_out.to_str().expect("a UTF-8 path")]);
+    let output = run(&baseline_args);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the baseline run succeeds: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let baseline = read_report(&baseline_out);
+
+    // A baseline whose other phases are far above the run never regresses;
+    // `mock.connect` at the gate floor regresses on every run. The calibrator
+    // keeps its measured p95 so the scale stays near 1.0.
+    let mut regressing = baseline.clone();
+    for phase in regressing["phases"]
+        .as_array_mut()
+        .expect("a phase array")
+        .iter_mut()
+    {
+        let name = phase["name"].as_str().expect("a phase name").to_owned();
+        let p95 = match name.as_str() {
+            "mock.connect" => Value::from(100_000.0),
+            "mock.calibrate.cpu" => phase["p95_ns"].clone(),
+            _ => Value::from(1.0e12),
+        };
+        phase["p95_ns"] = p95;
+    }
+    let regressing_path = directory.path().join("regressing.json");
+    fs::write(
+        &regressing_path,
+        serde_json::to_string_pretty(&regressing).expect("a baseline serializes"),
+    )
+    .expect("the baseline is written");
+
+    let out = directory.path().join("retry.json");
+    let mut compare_args = args.to_vec();
+    compare_args.extend([
+        "--compare",
+        regressing_path.to_str().expect("a UTF-8 path"),
+        "--enforce",
+        "--out",
+        out.to_str().expect("a UTF-8 path"),
+    ]);
+    let output = run(&compare_args);
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "the regression still gates after the retries: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = read_report(&out);
+    assert_eq!(report["retry"]["attempts"].as_u64(), Some(3));
+    assert_eq!(
+        report["retry"]["phases"],
+        serde_json::json!(["mock.connect"])
+    );
+    let regressed: Vec<&str> = report["comparison"]["phases"]
+        .as_array()
+        .expect("a phase array")
+        .iter()
+        .filter(|phase| phase["regressed"].as_bool() == Some(true))
+        .map(|phase| phase["name"].as_str().expect("a phase name"))
+        .collect();
+    assert_eq!(regressed, ["mock.connect"]);
+    assert_eq!(phase(&report, "mock.connect")["samples"].as_u64(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("retried 1 phase(s) in 3 attempt(s): mock.connect"),
+        "stderr {stderr:?}"
+    );
+
+    // A baseline far above the run never regresses and never retries; the
+    // calibrator keeps its measured p95 so the scale stays near 1.0.
+    let mut loose = baseline;
+    for phase in loose["phases"]
+        .as_array_mut()
+        .expect("a phase array")
+        .iter_mut()
+    {
+        if phase["name"].as_str() != Some("mock.calibrate.cpu") {
+            phase["p95_ns"] = Value::from(1.0e12);
+        }
+    }
+    let loose_path = directory.path().join("loose.json");
+    fs::write(
+        &loose_path,
+        serde_json::to_string_pretty(&loose).expect("a baseline serializes"),
+    )
+    .expect("the baseline is written");
+    let loose_out = directory.path().join("loose-run.json");
+    let mut loose_args = args.to_vec();
+    loose_args.extend([
+        "--compare",
+        loose_path.to_str().expect("a UTF-8 path"),
+        "--enforce",
+        "--out",
+        loose_out.to_str().expect("a UTF-8 path"),
+    ]);
+    let output = run(&loose_args);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "a loose baseline does not gate: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = read_report(&loose_out);
+    assert!(
+        report.get("retry").is_none(),
+        "no retry without a regression"
+    );
+}
+
+#[test]
 fn dll_without_trust_seam_is_rejected() {
     let system_root = std::env::var_os("SystemRoot").expect("SystemRoot is set on Windows");
     let mut kernel32 = PathBuf::from(system_root);

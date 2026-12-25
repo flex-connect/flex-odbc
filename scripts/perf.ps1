@@ -7,10 +7,12 @@
     `-Target java/h2`, or the mock target with `-Target mock`, from the
     repository root and writes the JSON report to -Out. `-Compare
     <baseline.json>` compares against a prior report, and `-Enforce` makes an
-    enforced regression exit 3. `-RequireMatch` makes a baseline whose machine
-    tag does not match this machine exit 4, so a stale baseline fails the run
-    instead of silently skipping the comparison. The tool creates the output
-    directory; stdout stays empty and the summary goes to stderr.
+    enforced regression exit 3. A matched regression re-runs only the regressed
+    phases (up to 3 retries, 1 s cooldown, 120 s budget; the calibrator is
+    never re-run) before exiting 3. `-RequireMatch` makes a baseline whose
+    machine tag does not match this machine exit 4, so a stale baseline fails
+    the run instead of silently skipping the comparison. The tool creates the
+    output directory; stdout stays empty and the summary goes to stderr.
 
     `-Dm` drives the same target through the in-process Driver Manager
     (`odbc32.dll`) instead of the linked SDK: it requires `-Dsn`, resolves

@@ -18,6 +18,7 @@ mod machine;
 pub mod mock;
 mod page;
 pub mod report;
+mod retry;
 pub mod sidecar;
 
 pub use cli::{Options, Parsed, Target, TransportChoice, parse_args};
@@ -200,9 +201,20 @@ fn run_local(options: &Options) -> Result<u8, String> {
         .iter()
         .map(report::PhaseSamples::to_report)
         .collect();
-    let comparison = match &baseline {
-        Some(baseline) => Some(report::compare(&machine_tag, &phases, baseline, &[])?),
-        None => None,
+    let (phases, comparison, retry) = match &baseline {
+        Some(baseline) => {
+            let (phases, comparison, retry) = retry::compare_with_retry(
+                &machine_tag,
+                phases,
+                baseline,
+                &[],
+                |names| fixture.rerun(names, options.iterations, options.warmup),
+                std::thread::sleep,
+                retry::RETRY_BUDGET,
+            )?;
+            (phases, Some(comparison), retry)
+        }
+        None => (phases, None, None),
     };
 
     let report = report::Report {
@@ -221,6 +233,7 @@ fn run_local(options: &Options) -> Result<u8, String> {
         machine_tag,
         phases,
         comparison,
+        retry,
     };
 
     write_and_report(options, &report)
@@ -300,6 +313,14 @@ fn summarize(report: &report::Report) {
         } else {
             eprintln!("flex-odbc-perf: machine tag mismatch; comparison skipped");
         }
+    }
+    if let Some(retry) = &report.retry {
+        eprintln!(
+            "flex-odbc-perf: retried {} phase(s) in {} attempt(s): {}",
+            retry.phases.len(),
+            retry.attempts,
+            retry.phases.join(", ")
+        );
     }
 }
 

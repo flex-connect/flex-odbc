@@ -30,6 +30,19 @@ pub struct Report {
     pub phases: Vec<PhaseReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comparison: Option<Comparison>,
+    /// Present only when a comparison re-ran regressed phases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<RetryReport>,
+}
+
+/// The single-phase retry record written when a comparison re-ran regressed
+/// phases.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RetryReport {
+    /// The number of retry rounds performed (`1..=3`).
+    pub attempts: usize,
+    /// The phases re-run, in report order.
+    pub phases: Vec<String>,
 }
 
 /// One phase's measured metrics.
@@ -512,6 +525,7 @@ mod tests {
             machine_tag: tag(),
             phases,
             comparison: None,
+            retry: None,
         }
     }
 

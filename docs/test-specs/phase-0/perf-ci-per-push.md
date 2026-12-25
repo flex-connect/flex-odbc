@@ -86,6 +86,17 @@ spec, the four perf specs, the ledger, and the DEF entry; the coder folds the
 digests into `ALWAYS_UNMATCHED_TAG_KEYS` in `tools/perf/src/report.rs` and
 updates the tests named in `perf-local.md`.
 
+**Revision (single-phase retry, 2026-12-24).** An enforced run that reports a
+regressed phase now re-runs only that phase (on a fresh connection) before
+failing, so a transient spike on a shared runner does not fail the job: up to
+3 retries per phase, a 1 s cooldown before each retry, and a 120 s total retry
+budget; the calibrator is never re-run, so `comparison.scale` stays the
+recorded run's. A phase still regressed after the retries exits 3 as before; a
+real regression or a systematic CPU-model bias is not hidden. The report
+carries `retry: { attempts, phases }` when a retry ran and stderr prints
+`flex-odbc-perf: retried N phase(s) in M attempt(s): <names>`. No workflow
+change; the job stays non-required.
+
 ## Scope
 
 In scope:
@@ -327,11 +338,11 @@ Implementation notes the coder must preserve:
 | Weekly `schedule` run (`17 4 * * 1`) | `perf` job is skipped; `dependency_scan` still runs. |
 | Test DLL build step | `target\test-dll\debug\flex_odbc.dll` exists before either benchmark step. |
 | Merge-base baseline step | `fetch-depth: 0`; the step fetches `origin/main`, computes `git merge-base HEAD origin/main`, and writes `target\perf\baseline-local-release.json` and `target\perf\baseline-mock-release.json` from that commit; a failed fetch, missing merge base, or missing baseline file fails the job. |
-| Local benchmark step | `scripts/perf.ps1 -Profile release -Compare target\perf\baseline-local-release.json -Enforce -RequireMatch -Out target\perf\local.json` exits 0; `target\perf\local.json` and `target\perf\local.log` exist; the report's `comparison.matched` is true. |
-| Mock DLL benchmark step | `scripts/perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -ScanRows 100000 -Compare target\perf\baseline-mock-release.json -Enforce -RequireMatch -Out target\perf\mock-dll.json` exits 0; `target\perf\mock-dll.json` and `target\perf\mock-dll.log` exist; `comparison.matched` is true and `comparison.calibrator` is `mock.calibrate.cpu`. |
+| Local benchmark step | `scripts/perf.ps1 -Profile release -Compare target\perf\baseline-local-release.json -Enforce -RequireMatch -Out target\perf\local.json` exits 0; `target\perf\local.json` and `target\perf\local.log` exist; the report's `comparison.matched` is true; a regressed phase is retried alone (up to 3 times, 1 s cooldown, 120 s budget) before exit 3. |
+| Mock DLL benchmark step | `scripts/perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -ScanRows 100000 -Compare target\perf\baseline-mock-release.json -Enforce -RequireMatch -Out target\perf\mock-dll.json` exits 0; `target\perf\mock-dll.json` and `target\perf\mock-dll.log` exist; `comparison.matched` is true and `comparison.calibrator` is `mock.calibrate.cpu`; a regressed phase is retried alone (up to 3 times, 1 s cooldown, 120 s budget, calibrator never re-run) before exit 3. |
 | Non-zero exit from either benchmark | Exit 3 (a performance regression) or 4 (a machine-tag mismatch) throws a message naming the mode and reason; any other non-zero exit names the mode and exit code; the job fails; the upload step still runs. |
 | Upload step | Runs `if: always()`; uploads `perf-reports` with `local.json`, `mock-dll.json`, `baseline-*.json`, and the logs; a missing file warns (`if-no-files-found: warn`). |
-| Compare/enforce check | Both benchmark commands carry `-Compare <merge-base baseline> -Enforce -RequireMatch`; both reports carry a `comparison` object; the identity keys (`commit`, `cpu`, `dll_sha256`, `jar_sha256`) are ignored in every comparison. |
+| Compare/enforce check | Both benchmark commands carry `-Compare <merge-base baseline> -Enforce -RequireMatch`; both reports carry a `comparison` object; the identity keys (`commit`, `cpu`, `dll_sha256`, `jar_sha256`) are ignored in every comparison; a matched regression re-runs only the regressed phases (up to 3 retries, 1 s cooldown, 120 s budget, calibrator never re-run) and records `retry: { attempts, phases }` when a retry ran. |
 | Non-required check | The `perf` job is not in branch protection and no existing required check name changes; Stage 3 promotion remains the owner decision. |
 | Existing checks | `Build`, `Unit tests`, `ABI tests`, `Conformance tests`, `Docs checks`, `Dependency scan`, `Driver Manager tier`, and every other existing job keep their keys, names, and required status; branch protection is untouched. |
 | Timed calls | Unchanged from `perf-local.md`/`perf-mock.md`: every timed call `SQL_SUCCESS`; the job adds no ODBC behavior. |
@@ -362,7 +373,7 @@ timed sample).
 - `ci_perf_job_runs_mock_dll_release` — the job runs `.\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -ScanRows 100000 -Compare target\perf\baseline-mock-release.json -Enforce -RequireMatch -Out target\perf\mock-dll.json` as a separate invocation and tees to `target\perf\mock-dll.log`.
 - `ci_perf_job_fails_on_nonzero` — exit 3 (regression), exit 4 (machine-tag mismatch), or any other non-zero exit from either benchmark step fails that step with a named reason and the job; the upload step still runs.
 - `ci_perf_job_uploads_reports` — the `if: always()` upload publishes both JSON reports, the merge-base baseline copies (`baseline-*.json`), and logs as the `perf-reports` artifact with `if-no-files-found: warn`.
-- `ci_perf_job_enforced_nonrequired` — both benchmark commands pass `-Compare <merge-base baseline> -Enforce -RequireMatch`; the identity keys (`commit`, `cpu`, `dll_sha256`, `jar_sha256`) are ignored in every comparison; the job renames no existing job, changes no branch protection, and stays non-required until the Stage 3 evidence rule and owner decision.
+- `ci_perf_job_enforced_nonrequired` — both benchmark commands pass `-Compare <merge-base baseline> -Enforce -RequireMatch`; the identity keys (`commit`, `cpu`, `dll_sha256`, `jar_sha256`) are ignored in every comparison; a matched regression re-runs only the regressed phases (up to 3 retries, 1 s cooldown, 120 s budget, calibrator never re-run) before exit 3; the job renames no existing job, changes no branch protection, and stays non-required until the Stage 3 evidence rule and owner decision.
 
 ## Verification plan
 

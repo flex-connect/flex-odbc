@@ -1119,8 +1119,9 @@ Top level (all required): `schema` (integer, `1`), `mode` (`"mock"`),
 `--environments`), `mock_mode` (string; effective `MOCK_SIDECAR_MODE`: `"ok"`
 when unset or empty, `"bench"`, `"bench-floor"`, and any other value maps to
 `"ok"`), `cargo_profile`, `machine_tag` (object), `phases` (array). With
-`--compare` only: `comparison`. `--local` and `--target sidecar` report
-`mock_mode: "none"`.
+`--compare` only: `comparison` and, when a comparison re-ran regressed phases,
+the optional `retry` object (`perf-local.md`). `--local` and `--target sidecar`
+report `mock_mode: "none"`.
 
 `machine_tag` keeps the 0-perf-core keys, the shared measurement-integrity keys
 from `perf-local.md` (`iterations`, `warmup`, `scan_rows`, `environments`,
@@ -1184,6 +1185,15 @@ the mock-specific workload values:
   `regressed = gated && delta_percent > tolerance_percent` (strict `>`). All
   other comparison and enforcement behavior (per-phase delta, zero-or-negative
   baseline p95, `--enforce` exit 3, report-only exit 0) is unchanged.
+- Single-phase retry on regression is `perf-local.md`'s: when the comparison is
+  matched and a phase regressed, only the regressed phases are re-run (each on
+  a fresh environment/DBC/connection, up to `MAX_RETRIES = 3` rounds, 1 s
+  cooldown before each retry, `RETRY_BUDGET = 120s` total), their samples are
+  replaced, and the comparison is recomputed. The chosen calibrator
+  (`mock.calibrate.cpu`, or the legacy `mock.env.parallel`) is never re-run, so
+  `comparison.scale` stays the recorded run's. The report carries
+  `retry: { attempts, phases }` when a retry ran, and stderr prints
+  `flex-odbc-perf: retried N phase(s) in M attempt(s): <names>`.
 
 Full example (`--scan-rows 250`, `--environments 2`, `--iterations 3`,
 `--warmup 1`, `--transport library`; values illustrative, all 28 phases
@@ -1745,6 +1755,7 @@ spawn `env!("CARGO_BIN_EXE_flex-odbc-perf")` or use `GrpcCommandServer`.
 | `mock_report_carries_workload_and_identity_keys` | integration | `--target mock --library --iterations 2 --warmup 1 --scan-rows 250 --environments 2 --out <temp>` exits 0; the report top level carries `scan_rows: 250`, `environments: 2`, `mock_mode: "ok"` (and with `MOCK_SIDECAR_MODE=bench` in the environment, both report and tag carry `"bench"`), and no top-level `commit`; the tag carries `iterations`, `warmup`, `scan_rows`, `environments`, `mock_mode`, and `commit` with the same values |
 | `mock_scan_rows_mismatch_is_a_tag_mismatch` | integration | a baseline built from a `--scan-rows 1000` mock run compared against a `--scan-rows 1000000` run gives `comparison.matched == false` with no compared phases and exits 0 even with `--enforce` (the two runs differ in the tag's `scan_rows` key) |
 | `mock_missing_phase_exits_1` | integration | with otherwise matching tags, a baseline missing a non-calibrator mock phase (or a baseline phase the run does not have, e.g. a full baseline against `--skip-lob`) makes the binary exit 1, write no report, and name the missing phase and side on stderr; never a gate verdict |
+| `mock_retry_reruns_only_the_regressed_phase` | integration | a baseline built from a `--target mock --library --iterations 1 --warmup 0 --scan-rows 250 --environments 1 --skip-lob` run with `mock.connect` at `100_000.0`, every other non-calibrator phase at `1e12`, and `mock.calibrate.cpu` at its measured p95 makes only `mock.connect` regress; `--compare <baseline> --enforce` exits 3, the report has `retry.attempts == 3`, `retry.phases == ["mock.connect"]`, only `mock.connect` regressed with `samples == 1`, and stderr contains `retried 1 phase(s) in 3 attempt(s): mock.connect`; a baseline with every non-calibrator phase at `1e12` exits 0 and writes no `retry` object |
 | `dll_without_trust_seam_is_rejected` | integration | `--target mock --dll <System32>\kernel32.dll --iterations 1` exits 1, writes no report, and its stderr contains `test trust seam absent` (the `--dll` transport must refuse a DLL without the ADR 0008 decision 11 seam; the warm-up child fails with this error and the parent propagates the child's stderr) |
 | `dll_transport_parity` | integration, `#[ignore]` | with `FLEX_ODBC_DLL` naming the `test-trust-roots` DLL, the same small workload (`--scan-rows 250 --iterations 1`) via `--library` and via `--dll` returns identical rows for the deterministic queries; requires the explicit DLL build below; the `--dll` report carries `dll_sha256` equal to the lowercase hex SHA-256 of that DLL and the `--library` report has no `dll_sha256` |
 | `perf_script_profile` | script (spec in `perf-local.md`) | `-Target mock -Profile release` records `["run", "--locked", "--release", "-q", "-p", "flex-odbc-perf", "--", "--target", "mock", "--library", ...]` via the stub cargo and leaves the tool arguments unchanged from debug; `-Profile bogus`/`''`/`Release` exit 2 naming `-Profile`; the prebuilt branch never invokes cargo and reports the binary's own cfg |

@@ -236,6 +236,25 @@ pub fn run(
     phases
 }
 
+/// Re-run the named conversion phases in the given order on fresh connections.
+pub(crate) fn rerun(
+    names: &[&str],
+    transport: &dyn Transport,
+    connection_text: &[u8],
+    iterations: usize,
+    warmup: usize,
+) -> Result<Vec<PhaseSamples>, String> {
+    let mut phases = Vec::with_capacity(names.len());
+    for &name in names {
+        phases.push(match name {
+            "mock.convert.query" => convert_query(transport, connection_text, iterations, warmup),
+            "mock.convert.page" => convert_page(transport, connection_text, iterations, warmup),
+            other => return Err(format!("unknown mock convert phase {other}")),
+        });
+    }
+    Ok(phases)
+}
+
 #[cfg(test)]
 mod tests {
     use super::PHASES;

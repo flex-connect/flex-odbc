@@ -547,7 +547,8 @@ Top level (all required): `schema` (integer, `1`), `mode` (`"mock"` or
 task; `"library"`/`"dll"` unchanged), `generated_at` (RFC3339 UTC),
 `iterations` (integer), `warmup` (integer), `cargo_profile`, `machine_tag`
 (object), `phases` (array). Only a sidecar target carries `sidecar`. With
-`--compare` only: `comparison`.
+`--compare` only: `comparison` and, when a comparison re-ran regressed phases,
+the optional `retry` object (`perf-local.md`).
 
 `machine_tag` keeps the eight `perf-local.md` keys, the `target`/`transport`
 members, and the `sidecar` member for a sidecar target, and adds two optional
@@ -705,6 +706,17 @@ zero-or-negative baseline p95 → delta 0, `--enforce` exit 3, `--require-match`
 exit 4, the baseline `tolerance_percent` default 200.0 with per-phase
 override) is unchanged.
 
+Single-phase retry on regression is `perf-local.md`'s and applies to both DM
+targets: when the comparison is matched and a phase regressed, only the
+regressed phases are re-run (each on a fresh environment/DBC/connection, up to
+`MAX_RETRIES = 3` rounds, 1 s cooldown before each retry, `RETRY_BUDGET = 120s`
+total), their samples are replaced, and the comparison is recomputed. The
+chosen calibrator (`mock.calibrate.cpu` / `sidecar.calibrate.cpu`, or the
+legacy `env.parallel`) is never re-run, so `comparison.scale` stays the
+recorded run's. The report carries `retry: { attempts, phases }` when a retry
+ran, and stderr prints `flex-odbc-perf: retried N phase(s) in M attempt(s):
+<names>`.
+
 ## `scripts/perf.ps1`
 
 PowerShell 7, strict mode. The parameter block gains the Driver Manager
@@ -844,7 +856,9 @@ dependency-scan schedule and its `dependency_scan` guard.
   appends `-Compare tools\perf\baselines\<target>-dm.json -Enforce
   -RequireMatch` and turns exit `3` (regression) or `4` (the runner's machine
   tag does not match) into a named failure, so the scheduled run is red and
-  GitHub notifies the user who last modified the cron lines. Without
+  GitHub notifies the user who last modified the cron lines. A matched
+  regression re-runs only the regressed phases (up to 3 retries, 1 s cooldown,
+  120 s budget, calibrator never re-run) before exit 3. Without
   `perf_compare`, the same job captures a fresh report for a baseline refresh.
 - The checked-in baselines `tools/perf/baselines/mock-dm.json` and
   `java-h2-dm.json` carry the machine tag and the tolerance; the four

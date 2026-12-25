@@ -533,7 +533,9 @@ Top level (all required): `schema` (integer, `1`), `mode` (`"sidecar"`),
 `target` (`"sidecar"`), `transport` (`"library"` or `"dll"`), `sidecar` (the
 exact `--sidecar` command-line string), `generated_at` (RFC3339 UTC),
 `iterations` (integer), `warmup` (integer), `cargo_profile`, `machine_tag`
-(object), `phases` (array). With `--compare` only: `comparison`.
+(object), `phases` (array). With `--compare` only: `comparison` and, when a
+comparison re-ran regressed phases, the optional `retry` object
+(`perf-local.md`).
 
 `machine_tag` keeps the eight `perf-local.md` keys and the two optional
 `perf-mock.md` members, and adds one optional member, serialized only when
@@ -635,6 +637,16 @@ All other comparison behavior (per-phase `delta_percent`, strict `>`
 tolerance, zero-or-negative baseline p95 → delta 0, `--enforce` exit 3, the
 baseline `tolerance_percent` default 200.0 with per-phase override) is
 unchanged from `perf-local.md`.
+
+Single-phase retry on regression is `perf-local.md`'s: when the comparison is
+matched and a phase regressed, only the regressed phases are re-run (each on a
+fresh environment/DBC/connection, up to `MAX_RETRIES = 3` rounds, 1 s cooldown
+before each retry, `RETRY_BUDGET = 120s` total), their samples are replaced,
+and the comparison is recomputed. The chosen calibrator
+(`sidecar.calibrate.cpu`, or the legacy `sidecar.env.parallel`) is never
+re-run, so `comparison.scale` stays the recorded run's. The report carries
+`retry: { attempts, phases }` when a retry ran, and stderr prints
+`flex-odbc-perf: retried N phase(s) in M attempt(s): <names>`.
 
 ## Baseline
 

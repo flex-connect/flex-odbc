@@ -250,6 +250,65 @@ fn local_report_covers_phases() {
 }
 
 #[test]
+fn local_retry_reruns_only_the_regressed_phase() {
+    let directory = tempfile::tempdir().expect("a temp directory");
+    let (baseline, _) = run_local_baseline(directory.path(), "baseline.json");
+
+    // A zero tolerance makes any positive delta regress; only `local.info` is
+    // at the gate floor, so only it regresses.
+    let mut regressing = baseline;
+    regressing["tolerance_percent"] = Value::from(0.0);
+    for phase in regressing["phases"]
+        .as_array_mut()
+        .expect("a phase array")
+        .iter_mut()
+    {
+        phase["p95_ns"] = if phase["name"] == "local.info" {
+            Value::from(GATE_FLOOR_NS)
+        } else {
+            Value::from(1.0e12)
+        };
+    }
+    let regressing_path = directory.path().join("regressing.json");
+    write_baseline(&regressing_path, &regressing);
+    let out = directory.path().join("retry.json");
+    let output = run(&[
+        "--local",
+        "--iterations",
+        "1",
+        "--warmup",
+        "0",
+        "--out",
+        out.to_str().expect("a UTF-8 path"),
+        "--compare",
+        regressing_path.to_str().expect("a UTF-8 path"),
+        "--enforce",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "the regression still gates after the retries: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = read_report(&out);
+    assert_eq!(report["retry"]["attempts"].as_u64(), Some(3));
+    assert_eq!(report["retry"]["phases"], serde_json::json!(["local.info"]));
+    let regressed: Vec<&str> = report["comparison"]["phases"]
+        .as_array()
+        .expect("a phase array")
+        .iter()
+        .filter(|phase| phase["regressed"].as_bool() == Some(true))
+        .map(|phase| phase["name"].as_str().expect("a phase name"))
+        .collect();
+    assert_eq!(regressed, ["local.info"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("retried 1 phase(s) in 3 attempt(s): local.info"),
+        "stderr {stderr:?}"
+    );
+}
+
+#[test]
 fn local_fixture_sanity() {
     let fixture = Fixture::new();
 

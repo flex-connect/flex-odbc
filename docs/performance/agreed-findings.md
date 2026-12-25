@@ -326,7 +326,11 @@ scope, and the governing ADR/contract constraint.
   job passes the same), the mock warm-up child runs `--skip-lob --scan-rows
   1000`, the `build` job builds `flex-odbc-perf` in release so the shared cache
   carries it, and the LOB workload serves 600 rows (120 MB); the mock baseline
-  is re-captured with `-ScanRows 100000`. Stage 2
+  is re-captured with `-ScanRows 100000`. Single-phase retry (2026-12-24): a
+  matched regression re-runs only the regressed phases on a fresh connection
+  (up to 3 retries, 1 s cooldown, 120 s budget; the calibrator is never
+  re-run) before exit 3, and the report records `retry: { attempts, phases }`.
+  Stage 2
   landed in #980/#984; Stage 3 remains open: collect 20 consecutive green
   enforced runs across at least two runner images, then the owner decision for
   required-check promotion (including the grill notes' open questions on

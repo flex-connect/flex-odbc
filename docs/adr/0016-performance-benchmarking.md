@@ -207,6 +207,15 @@ binary, and the LOB workload serves 600 rows (120 MB). The recorded workload
 and the 200% tolerance are unchanged; the mock baseline is re-captured with
 `-ScanRows 100000`.
 
+Single-phase retry (2026-12-24): when a matched comparison reports a regressed
+phase, the tool re-runs only that phase on a fresh connection before failing —
+up to 3 retries per phase, a 1 s cooldown before each retry, and a 120 s total
+retry budget. The calibrator is never re-run, so `comparison.scale` stays the
+recorded run's; a transient spike clears on the retry, while a real regression
+or a systematic CPU-model bias stays regressed and still exits 3. The report
+records `retry: { attempts, phases }` when a retry ran. The tolerance and the
+gate verdict are unchanged.
+
 The CI `perf` job starts non-required and is promoted to a required check only
 after 20 consecutive green enforced runs across at least two runner images.
 The nightly Driver Manager job (`perf_dm_nightly`, "Performance benchmark
