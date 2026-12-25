@@ -84,6 +84,38 @@ difference. This revision edits this file, `perf-mock.md`, `perf-dm-nightly.md`,
 `tools/perf/src/report.rs`, `tools/perf/src/machine.rs`, and
 `tools/perf/tests/local_acceptance.rs`.
 
+**Revision (perf-ci-stage2 identity keys, 2026-12-24).** Owner decision
+2026-12-24 (ADR 0016 §4, §8; `0016-performance-benchmarking-grill-notes.md`):
+the machine-tag identity keys (`commit`, `dll_sha256`, `jar_sha256`) are
+provenance only for **both** absolute and normalized comparisons, like `cpu`.
+This supersedes the identity-key matching described in the two revisions above.
+`ALWAYS_UNMATCHED_TAG_KEYS = ["commit", "cpu", "dll_sha256", "jar_sha256"]`
+is ignored in every comparison (value, presence, and absence);
+`NORMALIZED_UNMATCHED_TAG_KEYS` and the `normalized` matching parameter are
+removed, and `tag_maps_match(&current, &baseline)` / `tag_matches` match every
+other key symmetrically. An absolute comparison (an empty calibrator list,
+`--local`) matches `os_build`, `logical_cores`, `ram_bytes`, `rustc`,
+`cargo_profile`, and the workload keys; the per-push `--local` run carries no
+artifact digests and the 200% default tolerance absorbs the runner CPU model
+difference. The fixture commit edits this file, `perf-dm-nightly.md`,
+`perf-mock.md`, `java-sidecar-perf-target.md`, `perf-ci-per-push.md`,
+`docs/performance/agreed-findings.md`, and the DEF entry (`docs/deferred/`).
+The coder's implementation commit edits `tools/perf/src/report.rs`,
+`tools/perf/src/machine.rs`, `tools/perf/tests/local_acceptance.rs`, and
+`tools/perf/tests/release_baselines.rs`: it folds the digests into
+`ALWAYS_UNMATCHED_TAG_KEYS`, removes `NORMALIZED_UNMATCHED_TAG_KEYS` and the
+`normalized` parameter, updates `symmetric_tag_match`,
+`normalized_ignores_identity_keys`, and
+`artifact_digest_presence_and_comparison`, renames
+`commit_and_cpu_mismatch_is_not_a_tag_mismatch` to
+`identity_keys_mismatch_is_not_a_tag_mismatch` and extends it to all four
+keys, and adds a provenance-only comment in `release_baselines.rs`. This
+revision also updates the P10 release-baseline section to the runner-captured
+baselines landed in #980 (`mock-release.json` is the DLL-transport runner
+capture matching the CI `perf` job). No ODBC reference fetch applies, and no
+SQL Server scenario, capture, `REQUIRED_SCENARIOS` change, or `PENDING_REPLAY`
+entry is added.
+
 ## Scope
 
 In scope:
@@ -111,11 +143,13 @@ applies to every target.
   tolerance and per-phase override, the warm-up process run, the completed
   report comparison key, the artifact identity keys, and the comparison and
   test requirements below.
-- The settled contract for task `perf-tag-identity-normalized`: normalized
-  comparisons ignore `cpu` and the identity keys (`commit`, `dll_sha256`,
-  `jar_sha256`); absolute comparisons require every key. No ODBC reference
-  fetch is needed: the reference is silent on benchmark tag matching, and this
-  is tooling, not an ODBC function.
+- The settled contract for task `perf-tag-identity-normalized` as amended by
+  owner decision 2026-12-24 (`perf-ci-stage2`): `cpu`, `commit`, `dll_sha256`,
+  and `jar_sha256` are provenance only and are ignored in every comparison
+  (value, presence, and absence); every other key is matched symmetrically in
+  absolute and normalized comparisons alike. No ODBC reference fetch is
+  needed: the reference is silent on benchmark tag matching, and this is
+  tooling, not an ODBC function.
 - `docs/adr/0016-performance-benchmarking.md`: the design. This task
   implements only the `--local` row of ADR 0016 §2 and the report-only stage
   of §8. The architect amends §6 to describe the workspace-membership decision
@@ -445,27 +479,26 @@ carried in the tag.
 
 - `matched` is true only when the current tag and the baseline tag are
   **symmetrically equal**: for every key in either tag, the key must be present
-  and equal in both tags. Two ignore sets apply. `ALWAYS_UNMATCHED_TAG_KEYS =
-  ["commit", "cpu"]` is ignored in **every** comparison (absolute and
-  normalized): the git HEAD changes on every push and the hosted runner pool
-  mixes CPU models, so both are provenance only. A **normalized** comparison
-  (a non-empty calibrator preference list: the mock and sidecar targets)
-  additionally ignores `NORMALIZED_UNMATCHED_TAG_KEYS = ["dll_sha256",
-  "jar_sha256"]` — the artifact digests. An ignored key matches regardless of
-  value, presence, or absence on either side. An **absolute** comparison (an
-  empty calibrator list, `--local`) ignores only `commit` and `cpu` and
-  requires every other key, including `dll_sha256` and `jar_sha256`, to be
-  present and equal on both sides. For every key outside
-  the applicable ignore set, a key missing from either side is a mismatch, as
-  is a different value, so an extra baseline key or an extra current key is a
-  mismatch. This covers the workload keys (`iterations`, `warmup`, `scan_rows`,
-  `environments`, `mock_mode`) and every existing key (`os`, `os_build`,
-  `arch`, `logical_cores`, `ram_bytes`, `rustc`, `cargo_profile`, and
-  per-target keys). A mismatch is reported (`comparison.matched = false`,
-  `comparison.phases = []`) and is never a gate failure. In
-  `tools/perf/src/report.rs`, `tag_maps_match` applies `ALWAYS_UNMATCHED_TAG_KEYS`
-  unconditionally and `NORMALIZED_UNMATCHED_TAG_KEYS` only when `normalized`,
-  and the doc comments on both sets, `compare`, `tag_maps_match`, and
+  and equal in both tags, except the four provenance keys in
+  `ALWAYS_UNMATCHED_TAG_KEYS = ["commit", "cpu", "dll_sha256", "jar_sha256"]`,
+  which are ignored in **every** comparison (absolute and normalized): the git
+  HEAD changes on every push, the hosted runner pool mixes CPU models, and the
+  artifact digests identify a build without pinning it. An ignored key matches
+  regardless of value, presence, or absence on either side. There is no
+  separate normalized ignore set: `NORMALIZED_UNMATCHED_TAG_KEYS` and the
+  `normalized` parameter are removed, so an **absolute** comparison (an empty
+  calibrator list, `--local`) and a **normalized** comparison (a non-empty
+  calibrator preference list: the mock and sidecar targets) use the same tag
+  rule and match every key outside `ALWAYS_UNMATCHED_TAG_KEYS` — `os`,
+  `os_build`, `arch`, `logical_cores`, `ram_bytes`, `rustc`, `cargo_profile`,
+  the workload keys (`iterations`, `warmup`, `scan_rows`, `environments`,
+  `mock_mode`), and the per-target keys — symmetrically. A key outside that
+  set missing from either side is a mismatch, as is a different value, so an
+  extra baseline key or an extra current key is a mismatch. A mismatch is
+  reported (`comparison.matched = false`, `comparison.phases = []`) and is
+  never a gate failure. In `tools/perf/src/report.rs`, `tag_maps_match` and
+  `tag_matches` apply `ALWAYS_UNMATCHED_TAG_KEYS` unconditionally, and the doc
+  comments on `ALWAYS_UNMATCHED_TAG_KEYS`, `compare`, `tag_maps_match`, and
   `tag_matches` state this rule.
 - When `matched` is true, calibrator selection (the normalized targets only)
   requires a common candidate from the preference list; no common candidate is
@@ -897,33 +930,49 @@ param(
   `$LASTEXITCODE` unchanged. The tool creates the `--out` parent directory and
   writes its summary to stderr.
 
-### Release baselines (P10)
+### Release baselines (P10; runner-captured since Stage 2)
 
-One release baseline per canonical target, captured by the coder with the
-wrapper and committed in the implementation commit:
+One release baseline per canonical target, now captured on the GitHub
+`windows-latest` runner by the `perf_release_capture` dispatch job in
+`.github/workflows/perf-benchmark.yml` (input `perf_release_capture: true`,
+which skips the nightly DM job) with the same commands the CI `perf` job runs,
+and committed through a reviewed PR:
 
 - `tools/perf/baselines/local-release.json`:
-  `.\scripts\perf.ps1 -Profile release -Out tools/perf/baselines/local-release.json`
-  (defaults: 30 iterations, 5 warmup; all 26 `local.*` phases in
-  `local::PHASES` order, `samples == 30`).
+  `.\scripts\perf.ps1 -Profile release -Out target\perf\local.json` (committed
+  as `local-release.json`; defaults: 30 iterations, 5 warmup; all 26 `local.*`
+  phases in `local::PHASES` order, `samples == 30`).
 - `tools/perf/baselines/mock-release.json`:
-  `.\scripts\perf.ps1 -Target mock -Profile release -Out tools/perf/baselines/mock-release.json`
-  (library transport; defaults: 30 iterations, 5 warmup, `--scan-rows
-  1000000`, `--environments 4`; all 28 `mock.*` phases in `mock::PHASES`
-  order, no `--skip-lob`; re-captured by the `perf-mock-phases` coder).
+  `.\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll
+  -Profile release -Out target\perf\mock-dll.json` (committed as
+  `mock-release.json`; the DLL transport matching the CI job; defaults: 30
+  iterations, 5 warmup, `--scan-rows 1000000`, `--environments 4`; all 28
+  `mock.*` phases in `mock::PHASES` order, no `--skip-lob`; 22 non-scan/non-LOB
+  phases with `samples == 30`, `mock.scan.getdata.call` 8,000,000,
+  `mock.scan.getdata.page100` 10,000, `mock.scan.bindcol.call` 1,000,000,
+  `mock.scan.bindcol.page100` 10,000, and the two `mock.lob.*` phases
+  `[50, 4_000]`).
+
+P10 originally captured both baselines locally with the library transport;
+Stage 2 (#980) re-captured them on the runner so `-RequireMatch` compares
+against a tag with the runner's `os_build`, `logical_cores`, `ram_bytes`, and
+`rustc`.
 
 Required content: `schema: 1`, `mode`, `target`/`transport` for the mock
 baseline, `cargo_profile: "release"`, `machine_tag.cargo_profile: "release"`,
 and the full ordered phase list. The local baseline has no top-level or tag
-`target`/`transport`/`sidecar`; the mock baseline has `target: "mock"`,
-`transport: "library"`, `machine_tag.target: "mock"`,
-`machine_tag.transport: "library"`. Neither carries `dll_sha256`, `jar_sha256`,
-`dm_version`, or `driver_registered` (library/local runs). `tolerance_percent`
-is optional (the comparison default is 200.0). The existing debug baselines
-(`java-h2.json`, `mock-dm.json`, `java-h2-dm.json`) are unchanged by P10
-(`java-h2.json`'s `tolerance_percent` is raised to 200.0 by P1–P3).
+`target`/`transport`/`sidecar`, and carries no `dll_sha256`, `jar_sha256`,
+`dm_version`, or `driver_registered`. The mock baseline has `target: "mock"`,
+`transport: "dll"`, `machine_tag.target: "mock"`,
+`machine_tag.transport: "dll"`, and `machine_tag.dll_sha256` — the lowercase
+hex SHA-256 of the test DLL, provenance only because the identity keys are
+ignored in every comparison; it carries no `jar_sha256`, `dm_version`, or
+`driver_registered`. `tolerance_percent` is optional (the comparison default is
+200.0). The existing debug baselines (`java-h2.json`, `mock-dm.json`,
+`java-h2-dm.json`) are unchanged by P10 (`java-h2.json`'s `tolerance_percent`
+is raised to 200.0 by P1–P3).
 
-P10 acceptance: three consecutive release runs of
+P10 acceptance (original local capture): three consecutive release runs of
 `.\scripts\perf.ps1 -Target mock -Profile release -Out target\perf\release-mock-<n>.json`
 on the same tag give a median `mock.execute` p95 of at most 620,250 ns (50% of
 the debug audit median 1,240,500 ns, per P6's acceptance); the coder cites the
@@ -947,11 +996,11 @@ that spawns `env!("CARGO_BIN_EXE_flex-odbc-perf")`), all run with
 | `machine_tag_fields_present` | the built tag has non-empty `os`, `os_build`, `arch`, `cpu`, `rustc`, `commit`; `os == "windows"`; `logical_cores >= 1`; `ram_bytes > 0`; `cargo_profile` agrees with `cfg!(debug_assertions)`; `iterations`, `warmup`, `scan_rows`, `environments`, and `mock_mode` equal the run options; `dll_sha256`/`jar_sha256` are absent for a plain or `--library` run |
 | `report_json_round_trip` | serialize then deserialize a report; the JSON object has exactly the required top-level keys (`cargo_profile`, `generated_at`, `iterations`, `machine_tag`, `mode`, `phases`, `schema`, `scan_rows`, `environments`, `mock_mode`, `warmup`) and every phase has `name`, `samples`, `p50_ns`, `p95_ns`, `p99_ns`, `throughput_per_sec`; numeric metrics are JSON numbers (f64), not strings; the machine tag carries `iterations`, `warmup`, `scan_rows`, `environments`, `mock_mode`, and `commit` (plus the exact per-target key lists in `mock_report_round_trip`/`sidecar_report_round_trip`) |
 | `per_phase_tolerance_and_default_200` | a baseline without a top-level `tolerance_percent` uses 200.0; a baseline phase with `tolerance_percent: Some(x)` uses `x` as the compared phase's `tolerance_percent` and regression threshold; equality with the effective tolerance is not a regression and a delta just above it is; the top-level `comparison.tolerance_percent` stays the baseline top-level value |
-| `symmetric_tag_match` | equal tags match; a current tag key missing from the baseline, a baseline tag key missing from the current tag, an extra baseline key, an extra current key, and a changed value (e.g. `rustc`) each give `matched = false` in an absolute comparison; a changed `commit` and a changed `cpu` still match in an absolute comparison |
-| `normalized_ignores_identity_keys` | normalized (calibrator list `["cal"]`): tags differing only in `commit`, `cpu`, `dll_sha256`, or `jar_sha256` match — for each of the four keys, a changed current value matches, a key present only on the baseline (missing from the current tag) matches, and a key present only on the current tag (absent from the baseline) matches; absolute (empty calibrator list): a changed, missing, or baseline-absent `commit` or `cpu` still matches (ignored in every comparison), while the same changed value and each presence/absence difference for `dll_sha256` and `jar_sha256` give `matched = false`; the ignore set is provenance-only — a normalized mismatch in keys such as `cargo_profile`, `target`, `rustc`, or a workload key (`iterations`, `warmup`, `scan_rows`, `environments`, `mock_mode`) still gives `matched = false` |
+| `symmetric_tag_match` | equal tags match; a current non-provenance key missing from the baseline (e.g. `target` or `sidecar`), a baseline non-provenance key missing from the current tag, an extra non-provenance key on either side, and a changed non-provenance value (e.g. `rustc`) each give `matched = false` in an absolute comparison; changed values and presence/absence differences for each of `commit`, `cpu`, `dll_sha256`, and `jar_sha256` still match in an absolute comparison (all four are ignored in every comparison) |
+| `normalized_ignores_identity_keys` | normalized (calibrator list `["cal"]`) and absolute (empty calibrator list): tags differing only in `commit`, `cpu`, `dll_sha256`, or `jar_sha256` match — for each of the four keys, a changed current value matches, a key present only on the baseline (missing from the current tag) matches, and a key present only on the current tag (absent from the baseline) matches; the ignore set is provenance-only — a changed matched key such as `cargo_profile`, `target`, `rustc`, or a workload key (`iterations`, `warmup`, `scan_rows`, `environments`, `mock_mode`) still gives `matched = false` in both a normalized and an absolute comparison |
 | `missing_phase_is_an_error` | with matched tags: a current phase absent from the baseline returns `Err` naming the phase and `baseline`; a baseline phase absent from the run returns `Err` naming the phase and `run`; the chosen calibrator is excluded from both checks; `comparison_normalizes_by_the_calibrator` is revised so the legacy fallback succeeds only when both sides lack the new calibrator (a run phase missing from the baseline is an error) |
 | `commit_resolution` | `FLEX_ODBC_PERF_COMMIT` set and non-empty overrides git; unset or empty falls back to the trimmed `git rev-parse HEAD`; a failing or unavailable git or empty output yields `"unknown"` |
-| `artifact_digest_presence_and_comparison` | `dll_sha256` is the lowercase hex SHA-256 of `PATH` for `--dll PATH` and of `FLEX_ODBC_DLL` for `--dm`, and absent for `--library`/`--local`; `jar_sha256` is present with the correct lowercase hex SHA-256 when a sidecar command has a whitespace-separated token ending in `.jar` that exists, and absent when no such token/file exists; changing `dll_sha256` or `jar_sha256` is a tag mismatch in an absolute comparison, while changing `commit` still matches (in `machine.rs`) |
+| `artifact_digest_presence_and_comparison` | `dll_sha256` is the lowercase hex SHA-256 of `PATH` for `--dll PATH` and of `FLEX_ODBC_DLL` for `--dm`, and absent for `--library`/`--local`; `jar_sha256` is present with the correct lowercase hex SHA-256 when a sidecar command has a whitespace-separated token ending in `.jar` that exists, and absent when no such token/file exists; changing `dll_sha256` or `jar_sha256` still matches in an absolute comparison, as do changed `commit` and `cpu` and a digest absent on either side (all four identity keys are ignored in every comparison), while a changed non-provenance key still mismatches (in `machine.rs`) |
 | `mock_mode_mapping` | effective mock mode maps unset, empty, and any value other than `bench`/`bench-floor` to `"ok"`, `"bench"` to `"bench"`, and `"bench-floor"` to `"bench-floor"`; `--local` and `--target sidecar` report and tag `"none"` |
 | `warmup_argument_stripping` | the child-argument helper drops `--out` and its value, `--compare` and its value, `--enforce`, and `--require-match`, and preserves every other argument in order; the child environment sets `FLEX_ODBC_PERF_WARMUP_CHILD=1` |
 | `comparison_match_and_mismatch` | equal tags → `matched = true` and per-phase `delta_percent`; one changed tag field → `matched = false`, `phases` empty, and `--enforce` still exits 0; `delta > effective tolerance` → `regressed = true`, equality → false; `delta = 0` for a zero baseline p95; default with no top-level tolerance is 200.0 |
@@ -962,21 +1011,25 @@ that spawns `env!("CARGO_BIN_EXE_flex-odbc-perf")`), all run with
 `normalized_ignores_identity_keys` assertions, one per line (unit test in
 `tools/perf/src/report.rs`, using a non-empty calibrator list such as `["cal"]`
 for normalized and `&[]` for absolute, matching the existing `tag()` /
-`baseline_for()` helpers):
+`baseline_for()` helpers; `tag_maps_match` takes `(&current, &baseline)` with
+no `normalized` flag):
 
 - normalized: a changed `commit` on the current tag still matches.
+- normalized: a changed `cpu` on the current tag still matches.
 - normalized: a changed `dll_sha256` on the current tag still matches.
 - normalized: a changed `jar_sha256` on the current tag still matches.
 - normalized: `commit` present only on the baseline (missing from the current tag) still matches.
+- normalized: `cpu` present only on the baseline (missing from the current tag) still matches.
 - normalized: `dll_sha256` present only on the baseline (missing from the current tag) still matches.
 - normalized: `jar_sha256` present only on the baseline (missing from the current tag) still matches.
 - normalized: `commit` present only on the current tag (absent from the baseline) still matches.
+- normalized: `cpu` present only on the current tag (absent from the baseline) still matches.
 - normalized: `dll_sha256` present only on the current tag (absent from the baseline) still matches.
 - normalized: `jar_sha256` present only on the current tag (absent from the baseline) still matches.
-- absolute: a changed, missing, or baseline-absent `commit` still matches (ignored in every comparison).
-- absolute: each of the two changed values (`dll_sha256`, `jar_sha256`) gives `matched = false`.
-- absolute: each of the two presence/absence differences (`dll_sha256`, `jar_sha256`) gives `matched = false`.
-- normalized: a changed matched key (`cargo_profile`, `target`, `rustc`, `iterations`, `warmup`, `scan_rows`, `environments`, or `mock_mode`) gives `matched = false`.
+- absolute: a changed value for each of `commit`, `cpu`, `dll_sha256`, and `jar_sha256` still matches.
+- absolute: each of the four keys present only on the baseline (missing from the current tag) still matches.
+- absolute: each of the four keys present only on the current tag (absent from the baseline) still matches.
+- normalized and absolute: a changed matched key (`cargo_profile`, `target`, `rustc`, `iterations`, `warmup`, `scan_rows`, `environments`, or `mock_mode`) gives `matched = false`.
 
 One end-to-end acceptance test (integration test spawning
 `env!("CARGO_BIN_EXE_flex-odbc-perf")`):
@@ -986,7 +1039,7 @@ One end-to-end acceptance test (integration test spawning
 | `local_report_covers_phases` | `--local --iterations 3 --warmup 1 --out <temp>` exits 0; the file parses; `schema == 1`, `mode == "local"`, `iterations == 3`, `warmup == 1`, `scan_rows == 1000000`, `environments == 4`, `mock_mode == "none"`, `cargo_profile == "debug"` (the spawned binary is a test build); machine tag `os == "windows"`, `logical_cores >= 1`, `ram_bytes > 0`, `iterations == 3`, `warmup == 1`, `scan_rows == 1000000`, `environments == 4`, `mock_mode == "none"`, and a non-empty `commit` (the machine tag carries it; there is no top-level `commit`), with no `dll_sha256`/`jar_sha256`; `phases` names equal the 26 names in the phase table, in order; every phase has `samples == 3` and finite non-negative metrics; exactly one report file is written (the warm-up child does not create or overwrite one) |
 | `local_fixture_sanity` | driving the same setup in-process: row 0 `SQLGetData(1, SQL_C_CHAR)` is `"Alice"`; row 1 `SQLGetData(6, SQL_C_SLONG)` is `SQL_SUCCESS` with indicator `SQL_NULL_DATA`; row 2 `SQLGetData(1, SQL_C_CHAR)` is `SQL_SUCCESS` with indicator 0; row 3 `char_parts` needs 43 calls as specified and reassembles 300 `x` bytes; `SQLGetTypeInfo(SQL_ALL_TYPES)` then seven fetches all succeed |
 | `report_carries_workload_and_identity_keys` | for `--local` and (in `perf-mock.md`) a mock run, the report carries `scan_rows`, `environments`, and `mock_mode` at top level (no top-level `commit`), and the machine tag carries `iterations`, `warmup`, `scan_rows`, `environments`, `mock_mode`, and `commit` with the same values as the run |
-| `commit_and_cpu_mismatch_is_not_a_tag_mismatch` | a baseline whose `machine_tag.commit` and `machine_tag.cpu` differ from the run's still matches (`comparison.matched == true`, every phase compared), exits 0 with `--enforce`, and writes the report; `commit` and `cpu` are ignored in every comparison, while a changed `rustc` is still a tag mismatch (`local_report_covers_phases`) |
+| `identity_keys_mismatch_is_not_a_tag_mismatch` (renamed from `commit_and_cpu_mismatch_is_not_a_tag_mismatch`) | a baseline whose `machine_tag.commit` and `machine_tag.cpu` differ from the run's and whose `machine_tag.dll_sha256` and `machine_tag.jar_sha256` are absent from the run's tag still matches (`comparison.matched == true`, every phase compared), exits 0 with `--enforce`, and writes the report; all four identity keys are ignored in every comparison (value, presence, and absence), while a changed non-provenance key (e.g. `rustc`) is still a tag mismatch |
 | `missing_phase_exits_1` | a matched-tag baseline with one non-calibrator phase removed (and the reverse: a baseline phase absent from the run) makes the binary exit 1, write no report, and name the missing phase and side on stderr; it is never a gate verdict |
 | `out_written_once_with_warmup` | a `--local --out <temp>` run exits 0, writes exactly one report (the warm-up child's stdout report is discarded and it never writes `<temp>`), and leaves stdout empty |
 
@@ -1011,7 +1064,7 @@ host-only tooling tests (`replay: none`, `portability: host`).
 | Test | Kind | Assertion |
 | --- | --- | --- |
 | `perf_script_profile` | script (`tools/perf/tests/dm_script.rs` or a sibling `profile_script.rs`) | usage: `-Profile bogus`, `-Profile ''`, and `-Profile Release` (case-sensitive) each exit 2, stdout empty, stderr names `-Profile`, no report is written, and a stub `cargo` is never invoked; stub-cargo argv (a stub `cargo.cmd` first on `PATH`, `CARGO_BIN_EXE_flex-odbc-perf` unset): no `-Profile` and `-Profile debug` record `["run", "--locked", "-q", "-p", "flex-odbc-perf", "--", ...]` with no `--release`, while `-Profile release` records `["run", "--locked", "--release", "-q", "-p", "flex-odbc-perf", "--", ...]` with exactly one `--release` at index 2 and the tool arguments after `--` identical to the debug run (cover `-Target local` and `-Target mock`); prebuilt branch: with `CARGO_BIN_EXE_flex-odbc-perf` set to the test binary, `-Profile release` never invokes the stub cargo, exits 0, writes the report, and the report's `cargo_profile` equals that binary's own cfg (`"debug"` for the test build), not `"release"`; `-Profile release` without `-Out` leaves the default `-Out` unchanged |
-| `release_baselines_are_valid` | integration (`tools/perf/tests/`) | reads `tools/perf/baselines/local-release.json` and `tools/perf/baselines/mock-release.json` (never writes them): both parse, `schema == 1`, `iterations == 30`, `warmup == 5`, `cargo_profile == "release"`, `machine_tag.cargo_profile == "release"`, `generated_at` is a non-empty string, `machine_tag` has non-empty `os`/`os_build`/`arch`/`cpu`/`rustc` with `os == "windows"`, `logical_cores >= 1`, `ram_bytes > 0`, and neither baseline nor tag carries `dll_sha256`, `jar_sha256`, `dm_version`, or `driver_registered`; `local-release.json` has `mode == "local"`, no top-level `target`/`transport`/`sidecar`, no tag `target`/`transport`, phase names equal `local::PHASES` (26) in order, and `samples == 30` for every phase; `mock-release.json` has `mode == "mock"`, `target == "mock"`, `transport == "library"`, `machine_tag.target == "mock"`, `machine_tag.transport == "library"`, phase names equal `mock::PHASES` (28) in order, the 22 non-scan/non-LOB phases have `samples == 30`, the four `mock.scan.*` phases have `8_000_000` (`mock.scan.getdata.call`), `10_000` (`mock.scan.getdata.page100`), `1_000_000` (`mock.scan.bindcol.call`), `10_000` (`mock.scan.bindcol.page100`) samples at the default `--scan-rows 1000000`, and the two `mock.lob.*` phases have `[50, 4_000]`; every `p50_ns`, `p95_ns`, `p99_ns`, and `throughput_per_sec` is a finite non-negative JSON number; `report::compare` reports `matched == false` and an empty `phases` for two otherwise identical tags differing only in `cargo_profile` (both directions), and a debug-tag mock report compared against `mock-release.json` is `matched == false` |
+| `release_baselines_are_valid` | integration (`tools/perf/tests/`) | reads `tools/perf/baselines/local-release.json` and `tools/perf/baselines/mock-release.json` (never writes them): both parse, `schema == 1`, `iterations == 30`, `warmup == 5`, `cargo_profile == "release"`, `machine_tag.cargo_profile == "release"`, `generated_at` is a non-empty string, `machine_tag` has non-empty `os`/`os_build`/`arch`/`cpu`/`rustc`/`commit` with `os == "windows"`, `logical_cores >= 1`, `ram_bytes > 0`, and neither baseline nor tag carries `jar_sha256`, `dm_version`, or `driver_registered` (nor a top-level `dll_sha256`); `local-release.json` has `mode == "local"`, no `dll_sha256` in the tag, no top-level `target`/`transport`/`sidecar`, no tag `target`/`transport`, phase names equal `local::PHASES` (26) in order, and `samples == 30` for every phase; `mock-release.json` has `mode == "mock"`, `target == "mock"`, `transport == "dll"`, `machine_tag.target == "mock"`, `machine_tag.transport == "dll"`, `machine_tag.dll_sha256` is a 64-character lowercase hex string (the test DLL digest; a provenance-only comment in the test notes that `dll_sha256` is never matched), phase names equal `mock::PHASES` (28) in order, the 22 non-scan/non-LOB phases have `samples == 30`, the four `mock.scan.*` phases have `8_000_000` (`mock.scan.getdata.call`), `10_000` (`mock.scan.getdata.page100`), `1_000_000` (`mock.scan.bindcol.call`), `10_000` (`mock.scan.bindcol.page100`) samples at the default `--scan-rows 1000000`, and the two `mock.lob.*` phases have `[50, 4_000]`; every `p50_ns`, `p95_ns`, `p99_ns`, and `throughput_per_sec` is a finite non-negative JSON number; `report::compare` reports `matched == false` and an empty `phases` for two otherwise identical tags differing only in `cargo_profile` (both directions), and a debug-tag mock report compared against `mock-release.json` is `matched == false` |
 | `adr_0016_names_dll_and_local_separately` | integration (`tools/perf/tests/`) | reads `docs/adr/0016-performance-benchmarking.md` from the crate's `../..`, collapses whitespace, asserts the §5 sentence `The gate runs --local and --target mock --dll <path> separately.` is present, and asserts the file contains neither `--dll --local` nor `--local --dll` (P14, satisfied by e79a7873) |
 | P11 re-assertion (no new test) | existing script tests | `perf_script_dll_mode`, `perf_script_environments`, and `perf_script_cargo_locked` in `tools/perf/tests/dm_script.rs` stay green: `-Dll` with `-Target mock`, `-ScanRows`, `-Environments`, and the `--locked` cargo fallback are already pinned by e79a7873 |
 
@@ -1032,7 +1085,7 @@ cargo run -q -p flex-odbc-perf -- --local
 .\scripts\perf.ps1
 .\scripts\perf.ps1 -Compare <baseline.json> -Enforce
 .\scripts\perf.ps1 -Profile release -Out target\perf\local-release.json
-.\scripts\perf.ps1 -Target mock -Profile release -Out target\perf\mock-release.json
+.\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -Out target\perf\mock-release.json
 .\scripts\perf.ps1 -Target mock -Profile debug -Compare tools/perf/baselines/mock-release.json -Out target\perf\mock-debug-vs-release.json
 cargo test -p flex-odbc-perf
 cargo clippy -p flex-odbc-perf --all-targets -- -D warnings
@@ -1054,11 +1107,14 @@ cargo run -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --compare t
 set; `--enforce` must exit 0 and stderr must report `0 regressed`. The coder
 records the measured three-run spreads in this spec or the P1 resolved note.)
 
-The two release-baseline captures are run once by the coder with
-`-Out tools/perf/baselines/local-release.json` and
-`-Out tools/perf/baselines/mock-release.json` to commit the baselines. The
-debug-vs-release compare exits 0 with `comparison.matched == false` and
-`comparison.phases == []` (cross-profile comparison is impossible).
+The two release baselines are captured on the `windows-latest` runner by the
+`perf_release_capture` dispatch job in `.github/workflows/perf-benchmark.yml`
+(since Stage 2, #980) with the commands above, and committed through a
+reviewed PR as `tools/perf/baselines/local-release.json` and
+`mock-release.json` (the mock baseline is the DLL transport, matching the CI
+`perf` job). The debug-vs-release compare exits 0 with
+`comparison.matched == false` and `comparison.phases == []` (cross-profile
+comparison is impossible).
 
 And the gate exclusion must stay green:
 
@@ -1078,7 +1134,7 @@ Acceptance matrix:
 | `.\scripts\perf.ps1 -Compare <baseline.json> -Enforce` | exit 0 when no phase exceeds its effective tolerance (per-phase override or top-level/default 200%); exit 3 on a matched regression; exit 0 on a machine-tag mismatch; exit 1 (no report) on a missing phase or malformed baseline |
 | `.\scripts\perf.ps1 -Profile bogus` (also `-Profile ''`, `-Profile Release`) | exit 2; stderr names `-Profile`; stdout empty; no report; no cargo invocation |
 | `.\scripts\perf.ps1 -Profile release` | exit 0; report `cargo_profile: "release"` and `machine_tag.cargo_profile: "release"`; default `-Out` `.local/perf/local.json` unchanged; cargo fallback `cargo run --locked --release -q -p flex-odbc-perf -- ...` |
-| `.\scripts\perf.ps1 -Target mock -Profile release -Out tools/perf/baselines/mock-release.json` | exit 0; baseline parses with `schema 1`, `mode "mock"`, `target "mock"`, `transport "library"`, `cargo_profile "release"`, 28 phases in order, no digest or DM keys |
+| `.\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -Out tools/perf/baselines/mock-release.json` | exit 0; baseline parses with `schema 1`, `mode "mock"`, `target "mock"`, `transport "dll"`, `cargo_profile "release"`, `machine_tag.dll_sha256` a 64-character lowercase hex digest of the test DLL, 28 phases in order, no `jar_sha256` or DM keys |
 | `.\scripts\perf.ps1 -Target mock -Profile debug -Compare tools/perf/baselines/mock-release.json` | exit 0; `comparison.matched == false`, `comparison.phases == []` (cross-profile tag mismatch never gates) |
 | `cargo test -p flex-odbc-perf` | all unit and integration tests green |
 | gate commands above | green, and the benchmark crate is not built by the workspace clippy/test invocations |
@@ -1109,6 +1165,21 @@ Acceptance matrix:
   (ignored in every comparison) and keeps the same tests green; the follow-up
   moves `cpu` there too and renames `commit_mismatch_is_not_a_tag_mismatch` to
   `commit_and_cpu_mismatch_is_not_a_tag_mismatch`.
+- The `perf-ci-stage2` identity-keys revision (owner decision 2026-12-24) folds
+  `dll_sha256` and `jar_sha256` into
+  `ALWAYS_UNMATCHED_TAG_KEYS = ["commit", "cpu", "dll_sha256", "jar_sha256"]`
+  (ignored in every comparison, value, presence, and absence), removes
+  `NORMALIZED_UNMATCHED_TAG_KEYS` and the `normalized` matching parameter, and
+  renames `commit_and_cpu_mismatch_is_not_a_tag_mismatch` to
+  `identity_keys_mismatch_is_not_a_tag_mismatch` (extended to all four keys).
+  It updates `symmetric_tag_match`, `normalized_ignores_identity_keys`, and
+  `artifact_digest_presence_and_comparison` to assert changed, missing, and
+  baseline-absent identity keys still match in absolute and normalized
+  comparisons, and updates `release_baselines_are_valid` for the
+  runner-captured DLL-transport `mock-release.json` (`dll_sha256` provenance
+  only). All are host-only tooling (`replay: none`, `portability: host`), run
+  green in their own binary after implementation, and add no SQL Server
+  scenario, capture, or `PENDING_REPLAY` entry.
 
 Per-scenario outcome:
 
@@ -1118,11 +1189,11 @@ Per-scenario outcome:
 | `machine_tag_fields_present` | host-only tooling | red: package missing | **green** (updated for new keys) |
 | `report_json_round_trip` | host-only tooling | red: package missing | **green** (updated for new keys) |
 | `per_phase_tolerance_and_default_200` | host-only tooling | red: package missing | **green** |
-| `symmetric_tag_match` | host-only tooling | red: package missing | **green** (unchanged) |
-| `normalized_ignores_identity_keys` | host-only tooling (`replay: none`, `portability: host`) | red: `NORMALIZED_UNMATCHED_TAG_KEYS` omits the identity keys | **green** |
+| `symmetric_tag_match` | host-only tooling (`replay: none`, `portability: host`) | red: absolute comparison mismatches a changed or absent identity key | **green** (updated: all four identity keys ignored in every comparison) |
+| `normalized_ignores_identity_keys` | host-only tooling (`replay: none`, `portability: host`) | red: absolute comparison mismatches changed or absent `dll_sha256`/`jar_sha256`; `tag_maps_match` still takes `normalized` | **green** (updated: all four ignored in both normalized and absolute) |
 | `missing_phase_is_an_error` | host-only tooling | red: package missing | **green** |
 | `commit_resolution` | host-only tooling | red: package missing | **green** |
-| `artifact_digest_presence_and_comparison` | host-only tooling | red: package missing | **green** (`machine.rs` absolute comparison; `commit` ignored) |
+| `artifact_digest_presence_and_comparison` | host-only tooling (`replay: none`, `portability: host`) | red: package missing (then red again: changed digests mismatch an absolute comparison) | **green** (`machine.rs` absolute comparison; all four identity keys ignored) |
 | `mock_mode_mapping` | host-only tooling | red: package missing | **green** |
 | `warmup_argument_stripping` | host-only tooling | red: package missing | **green** |
 | `comparison_match_and_mismatch` | host-only tooling | red: package missing | **green** (updated) |
@@ -1133,13 +1204,13 @@ Per-scenario outcome:
 | `local_report_covers_phases` | host-only tooling | red: `cargo run -p flex-odbc-perf` reports no such package | **green** (updated) |
 | `local_fixture_sanity` | host-only tooling | red: `cargo run -p flex-odbc-perf` reports no such package | **green** |
 | `report_carries_workload_and_identity_keys` | host-only tooling | red: fields absent | **green** |
-| `commit_and_cpu_mismatch_is_not_a_tag_mismatch` | host-only tooling | red: no `commit` key | **green** (`commit` and `cpu` ignored in every comparison) |
+| `identity_keys_mismatch_is_not_a_tag_mismatch` (renamed from `commit_and_cpu_mismatch_is_not_a_tag_mismatch`) | host-only tooling (`replay: none`, `portability: host`) | red: no `commit` key (then red again: `dll_sha256`/`jar_sha256` presence-only on the baseline mismatches) | **green** (`commit`, `cpu`, `dll_sha256`, and `jar_sha256` ignored in every comparison) |
 | `missing_phase_exits_1` | host-only tooling | red: missing phase silently skipped | **green** |
 | `out_written_once_with_warmup` | host-only tooling | red: no warm-up child / report count unchecked | **green** |
 | `.\scripts\perf.ps1` (report-only) | host-only tooling | red: script absent | **green** |
 | `.\scripts\perf.ps1 -Compare -Enforce` | host-only tooling | red: script absent | **green** |
 | `perf_script_profile` | host-only tooling (`replay: none`, `portability: host`) | red: `-Profile` is an unknown parameter | **green** |
-| `release_baselines_are_valid` | host-only tooling (`replay: none`, `portability: host`) | red: the release baselines do not exist | **green** (updated by `perf-mock-phases`: 28 mock phases, 22 non-scan/non-LOB) |
+| `release_baselines_are_valid` | host-only tooling (`replay: none`, `portability: host`) | red: the release baselines do not exist | **green** (updated by `perf-mock-phases`: 28 mock phases, 22 non-scan/non-LOB; updated for the runner-captured DLL baseline: `transport "dll"`, 64-hex `dll_sha256`, provenance-only comment) |
 | `adr_0016_names_dll_and_local_separately` | host-only tooling (`replay: none`, `portability: host`) | red: the test does not exist (the ADR sentence landed in e79a7873) | **green** |
 | `perf_script_dll_mode` / `perf_script_environments` / `perf_script_cargo_locked` (P11 re-assertion) | host-only tooling (`replay: none`, `portability: host`) | already green since e79a7873 | **green** |
 | `.\scripts\perf.ps1 -Profile release` / `-Profile bogus` | host-only tooling (`replay: none`, `portability: host`) | red: `-Profile` is an unknown parameter | **green** |

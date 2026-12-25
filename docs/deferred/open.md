@@ -3,9 +3,9 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
-### DEF-2026-12-24-perf-ci-stage2-compare-enforce — CI perf job is report-only; Stage 2 compare/enforce and runner-captured release baselines are not implemented — open
+### DEF-2026-12-24-perf-ci-stage2-compare-enforce — CI perf job Stage 2 compare/enforce landed; Stage 3 required-check promotion remains — open
 - Function: ci
-- Needed: Stage 2 landed in `perf-ci-stage2` (runner-captured release baselines, merge-base `-Compare ... -Enforce -RequireMatch` in the non-required CI `perf` job, `commit` and `cpu` ignored in every comparison); remaining: collect 20 green enforced runs across ≥2 runner images before proposing Stage 3, and the owner decision for the required-check promotion.
+- Needed: Stage 2 landed in `perf-ci-stage2` (#980/#984): runner-captured release baselines (`mock-release.json` is the DLL transport), merge-base `-Compare ... -Enforce -RequireMatch` in the non-required CI `perf` job, and all four provenance keys (`commit`, `cpu`, `dll_sha256`, `jar_sha256`) ignored in every comparison (value, presence, and absence; owner decision 2026-12-24); remaining: collect 20 green enforced runs across ≥2 runner images, then the owner decision for the required-check promotion (including the grill notes' open questions on recording the runner image and requiring a demonstrated regression catch).
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-24-perf-ci-stage2-compare-enforce`
 
 ### DEF-2026-12-24-browse-connect-pwd-residual — `browse_connect` still sends `PWD`, `ApiKey`, and `AccessToken` in `in_connection_string` — accepted

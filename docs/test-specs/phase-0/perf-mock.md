@@ -1144,18 +1144,18 @@ the mock-specific workload values:
 
 - `matched` is true only when the current and baseline tags are
   **symmetrically equal** (every key present on either side is present and
-  equal on both sides), except the provenance keys: `commit` and `cpu`
-  (`ALWAYS_UNMATCHED_TAG_KEYS`) are ignored in every comparison, and the mock
-  comparison is always normalized (it passes a non-empty calibrator preference
-  list), so `NORMALIZED_UNMATCHED_TAG_KEYS = ["dll_sha256", "jar_sha256"]` are
-  also ignored. A baseline captured on another CPU model or against another
-  commit, DLL digest, or JAR digest still matches, and an ignored key present
-  on only one side also matches. Missing keys on either side and extra keys on
-  either side are mismatches for every other key, including `target`,
-  `transport`, `iterations`, `warmup`, `scan_rows`, `environments`, and
-  `mock_mode`. An absolute comparison (`--local`, no calibrator) ignores only
-  `commit` and `cpu` and requires every other key, including `dll_sha256` and
-  `jar_sha256`. A local baseline compared against a
+  equal on both sides), except the four provenance keys: `commit`, `cpu`,
+  `dll_sha256`, and `jar_sha256` (`ALWAYS_UNMATCHED_TAG_KEYS`) are ignored in
+  every comparison (absolute and normalized, value, presence, and absence).
+  There is no separate normalized ignore set: `NORMALIZED_UNMATCHED_TAG_KEYS`
+  and the `normalized` matching parameter are removed, so the mock comparison
+  (normalized by the calibrator preference list) and an absolute `--local`
+  comparison use the same tag rule. A baseline captured on another CPU model
+  or against another commit, DLL digest, or JAR digest still matches, and an
+  ignored key present on only one side also matches. Missing keys on either
+  side and extra keys on either side are mismatches for every other key,
+  including `target`, `transport`, `iterations`, `warmup`, `scan_rows`,
+  `environments`, and `mock_mode`. A local baseline compared against a
   mock run is therefore a mismatch, and a mock baseline compared against a
   local run is a mismatch (the keys `target`/`transport` are absent from the
   local tag). A mismatch never gates.
