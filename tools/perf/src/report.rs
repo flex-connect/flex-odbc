@@ -1705,7 +1705,7 @@ mod tests {
 
     #[test]
     #[allow(clippy::too_many_lines)]
-    fn identity_keys_are_ignored_in_every_comparison() {
+    fn normalized_ignores_identity_keys() {
         let mut base_tag = tag();
         base_tag.dll_sha256 = Some("aa".repeat(32));
         base_tag.jar_sha256 = Some("aa".repeat(32));

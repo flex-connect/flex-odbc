@@ -569,5 +569,14 @@ mod tests {
                 "a baseline-absent {key} still matches"
             );
         }
+        // A changed non-provenance key still mismatches in an absolute comparison.
+        let mut changed_rustc = full.clone();
+        changed_rustc.rustc = "rustc other".to_owned();
+        let comparison =
+            compare(&changed_rustc, &phases, &baseline_for(&full), &[]).expect("compared");
+        assert!(
+            !comparison.matched,
+            "a changed non-provenance key still mismatches"
+        );
     }
 }
