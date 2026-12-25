@@ -44,9 +44,13 @@
 3. Provider burst: is the 14:00 Pareto-to-DeepInfra burst rate limiting, or a
    preset/routing setting that keeps a session on one provider without losing
    fallback safety?
-4. Reasoning: 57% of completion (12.31M; triage 86.8% thinking, architect
-   63.8%). Is disabling thinking on triage/pr-followup the right first trial,
-   or should the haiku preset be fixed instead? What quality metric gates it?
+4. Reasoning: 57% of completion (12.31M; the `triage` label 86.8% thinking,
+   `architect` 63.8%). The `triage` label runs `--agent task-architect`
+   (sonnet), not the haiku `task-triage` subagent, so the 86.8% is the
+   architect's recovery thinking; `task-triage` is `model: haiku`. Is
+   disabling thinking on the `triage`/`pr-followup` labels the right first
+   trial (it would hit the architect), or should `task-triage` be raised to
+   sonnet? What quality metric gates it?
 5. Rules split: is the current 11-file ODBC + 3-file wire partition the best
    split under the 15 KB budget, or would per-function rules or a rule index
    load less unrelated context?
