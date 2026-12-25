@@ -73,8 +73,7 @@ You are the authority for this task: use the context below, inspect the code,
 and decide what to do. You may fix work yourself or spawn task-tester,
 task-coder, and task-reviewer, and you may pass this context to them.
 
-Read .claude/agents/task-architect.md and follow it, except where this brief
-overrides it.
+This brief overrides the task-architect agent prompt where they differ.
 
 $context
 
@@ -107,10 +106,10 @@ function Get-TaskCompact($Task) {
     $fields | ConvertTo-Json -Depth 10 -Compress
 }
 
-function Get-TriageTimeline($Task) {
+function Get-TriageTimeline($Task, [int]$MaxEntries = 20) {
     if (-not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return '(no progress events)' }
     $entries = @($Task.progress)
-    if ($entries.Count -gt 40) { $entries = @($entries | Select-Object -Last 40) }
+    if ($entries.Count -gt $MaxEntries) { $entries = @($entries | Select-Object -Last $MaxEntries) }
     (@($entries | ForEach-Object { '{0} {1} - {2}' -f ([string]$_.at), ([string]$_.event), (Remove-CredentialText ([string]$_.detail)) }) -join "`n")
 }
 
@@ -159,7 +158,7 @@ function Get-ArchitectContext($Task, [string]$QueuePath) {
     $logTail = ''
     if ($attemptLog -and (Test-Path -LiteralPath $attemptLog)) {
         try {
-            $logTail = Remove-CredentialText ((@(Get-Content -LiteralPath $attemptLog -Tail 80 |
+            $logTail = Remove-CredentialText ((@(Get-Content -LiteralPath $attemptLog -Tail 40 |
                         Where-Object { $_ -notmatch '^\[claude-code:' }) -join "`n"))
         } catch { }
     }
@@ -239,7 +238,7 @@ function Get-LastCiConclusion($Task) {
 
 function Build-ArchitectRecoveryBrief($Task, [string]$LogPath) {
     $compact = Get-TaskCompact $Task
-    $timeline = Get-TriageTimeline $Task
+    $timeline = Get-TriageTimeline $Task -MaxEntries 40
     $logTail = ''
     if ($LogPath -and (Test-Path -LiteralPath $LogPath)) {
         try {
@@ -281,8 +280,8 @@ function Build-ArchitectRecoveryBrief($Task, [string]$LogPath) {
     }
     @"
 You are the task architect in blocked-task recovery mode for a blocked queued
-task. Read .claude/agents/task-architect.md and follow it, except where this
-brief overrides it. You are the first responder: diagnose and fix a mechanical
+task. This brief overrides the task-architect agent prompt where they differ.
+You are the first responder: diagnose and fix a mechanical
 failure yourself, or spawn task-triage as a first-pass diagnostician/fixer,
 task-coder for implementation, task-reviewer for review, and task-pr-watcher
 to read the current PR state. task-triage and task-pr-watcher are leaves and
@@ -335,7 +334,7 @@ Meaning:
   change tests, expectations, baselines, specs, the gate, or CodeQL policy.
 - skip: the task should stay blocked; its reason is recorded and it does not
   satisfy dependents.
-- defer: the issue is real but must be recorded in docs/deferred.md first.
+- defer: the issue is real but must be recorded in docs/deferred/open.md first.
 - escalate: an operator must decide; the task stays blocked and the lane
   keeps running.
 
@@ -401,8 +400,8 @@ reason; the runner will block the task for triage.
     }
     @"
 You are the task architect in delivery-conflict-repair mode for queued task '$($Task.id)' on PR #$PrNumber.
-Read .claude/agents/task-architect.md and follow it, except where this brief
-overrides it. In this mode, spawn task-coder in its delivery-conflict-repair
+This brief overrides the task-architect agent prompt where they differ.
+In this mode, spawn task-coder in its delivery-conflict-repair
 mode and give it the task record, repo rules, and steps below verbatim.
 task-coder reads .claude/agents/task-coder.md for its own role.
 
@@ -450,7 +449,7 @@ branch tip. Do not merge the PR.
 function Test-ArchitectConflictRepairBrief([string]$Brief) {
     return ($Brief -match 'You are the task architect in delivery-conflict-repair mode') -and
         ($Brief -match 'task-coder in its delivery-conflict-repair') -and
-        ($Brief -match '\.claude/agents/task-architect\.md')
+        ($Brief -match 'overrides the task-architect agent prompt')
 }
 
 # The normal task-architect launch is the orchestrator, not the deliverer: the
@@ -495,8 +494,8 @@ function Build-ArchitectPrFollowUpBrief($Task, [string]$PrNumber) {
     if (-not $excerpt) { $excerpt = '(no CI log excerpt)' }
     @"
 You are the task architect in delivery follow-up mode for queued task '$($Task.id)' on PR #$PrNumber.
-Read .claude/agents/task-architect.md and follow it, except where this brief
-overrides it. The runner pushed the branch and opened the PR; from here you
+This brief overrides the task-architect agent prompt where they differ.
+The runner pushed the branch and opened the PR; from here you
 direct and the runner executes. Spawn task-pr-watcher (task-pr-watcher is a
 leaf and spawns no agents) to poll the PR read-only and report its state. Do
 not edit, commit, push, merge, comment, or mutate the queue: when the watcher

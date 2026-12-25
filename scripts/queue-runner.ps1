@@ -371,7 +371,7 @@ $script:ArchitectRepairLimit = 3
 # same failure, so the runner blocks the task and lets triage/repair handle it.
 $script:IdenticalDeliveryFingerprints = 2
 # Bounded CI excerpt attached to triage and repair briefs.
-$script:CiExcerptMaxChars = 6000
+$script:CiExcerptMaxChars = 3000
 # A delivery-stage block whose failure is in the queue runner's own tooling
 # queues at most one fix/ task, independent of the architect and conflict
 # repair budgets.
