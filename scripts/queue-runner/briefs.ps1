@@ -55,6 +55,13 @@ The runner delivered an early PR already; do not push, open a PR, or merge. The
 runner delivers after 'reviewed'. If the fix cannot stay minimal, or it would
 touch a spec, baseline, protocol, or wire expectation, stop and exit non-zero
 with a one-line reason so the runner blocks the task for triage.
+
+If the failure is not in this branch (for example a non-required check that
+fails on main, or a failure already fixed upstream), do not commit: checkpoint
+'architect-blocked' with -Detail 'needs human input: <one-line reason>' and
+stop. The runner turns that into an operator block; the operator fixes the
+branch outside the queue and runs -MarkReady to resume delivery from the
+marker.
 "@
 }
 
@@ -174,6 +181,15 @@ function Get-ArchitectContext($Task, [string]$QueuePath) {
             if ($last.PSObject.Properties['diagnosis'] -and $last.diagnosis) {
                 $diagnosis += "`n" + [string]$last.diagnosis
             }
+        }
+        # The repair verdict can carry a stale reason (for example an earlier
+        # conflict that was already repaired). Put the latest recorded failure
+        # signal first so the brief names the failure the runner actually saw.
+        $failureEntries = @($Task.progress | Where-Object { [string]$_.event -in @('checks-failed', 'pr-conflict') })
+        if ($failureEntries.Count -gt 0) {
+            $lastFailure = $failureEntries[-1]
+            $failureLine = ('{0} {1} - {2}' -f [string]$lastFailure.at, [string]$lastFailure.event, [string]$lastFailure.detail)
+            $diagnosis = if ($diagnosis) { $failureLine + "`n" + $diagnosis } else { $failureLine }
         }
     }
     @"

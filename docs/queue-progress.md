@@ -128,6 +128,8 @@ attempt from a runner that predates the capture contributes no row.
 | `triage-invalid` | runner | a triage child timed out or returned no parseable verdict; `detail` starts with `triage invalid:`, the status is unchanged, and the task stays eligible for triage; credential-shaped text is scrubbed |
 | `delivery-blocked-identical` | runner | before claiming, two trailing `checks-failed` events had the same deterministic fingerprint on the unchanged branch tip; the task is blocked and no attempt is spent |
 | `architect-repair` | runner | a triage `repair` verdict routed a delivery-stage block back to the architect; `detail` is `architect repair <n>/3: <reason>`; the event may carry `fingerprint`, `tip`, `kind`, `diagnosis`, and `substantive` |
+| `repair-no-fix` | runner | a repair run exited without reaching `reviewed`/`done` (no change committed); the runner blocks the task once with an operator marker instead of retrying the same brief |
+| `operator-fixed` | queue-control | `-MarkReady` recorded that an operator fixed the branch outside the queue; `detail` is the operator note and the event carries `commit` (the branch tip). The task returns to `pending` at stage `reviewed` so the runner delivers |
 | `architect-blocked` | architect | the architect needs a human decision; `detail` is the one-line question. The runner turns a trailing event into an operator block (`operator block: architect needs human input: ...`) |
 | `tooling-fix-queued` | runner | a triage `tooling` verdict queued a `fix/` hotfix task; `detail` names the fix task id and the original task stays blocked |
 | `tooling-fix-merged` | runner | a tooling hotfix merged and its original task was reset to `pending`; `detail` names the fix PR and original task id |

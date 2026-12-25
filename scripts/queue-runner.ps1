@@ -904,13 +904,25 @@ try {
             Write-Tail $result.Stdout
         } elseif ($result.ExitCode -ne 0) {
             $firstError = Get-MeaningfulError $result.Stderr
-            Set-TaskFailure $task "claude exit $($result.ExitCode): $firstError"
-            Write-RunnerLog ('<== {0} failed: {1} (log: {2})' -f $task.id, $firstError, $script:LogPath)
+            if ($briefKind -eq 'repair') {
+                $reason = 'architect repair failed: {0}; fix the branch outside the queue and run -MarkReady {1}' -f $firstError, $task.id
+                Set-TaskRepairBlock $task.id $reason ('architect repair exited {0}: {1}' -f $result.ExitCode, $firstError)
+                Write-RunnerLog ('<== {0} blocked: {1} (log: {2})' -f $task.id, $reason, $script:LogPath)
+            } else {
+                Set-TaskFailure $task "claude exit $($result.ExitCode): $firstError"
+                Write-RunnerLog ('<== {0} failed: {1} (log: {2})' -f $task.id, $firstError, $script:LogPath)
+            }
             Write-Tail $result.Stdout
         } else {
             $stage = if ($after) { $after.stage } else { 'unknown' }
-            Set-TaskFailure $task "clean exit without reaching reviewed/done (stage $stage)"
-            Write-RunnerLog ('<== {0} stopped at {1} (log: {2})' -f $task.id, $stage, $script:LogPath)
+            if ($briefKind -eq 'repair') {
+                $reason = 'architect repair made no change; fix the branch outside the queue and run -MarkReady {0}' -f $task.id
+                Set-TaskRepairBlock $task.id $reason ('architect repair exited without a change at stage {0}' -f $stage)
+                Write-RunnerLog ('<== {0} blocked: {1} (log: {2})' -f $task.id, $reason, $script:LogPath)
+            } else {
+                Set-TaskFailure $task "clean exit without reaching reviewed/done (stage $stage)"
+                Write-RunnerLog ('<== {0} stopped at {1} (log: {2})' -f $task.id, $stage, $script:LogPath)
+            }
             Write-Tail $result.Stdout
         }
         # One summary per attempt, after the final outcome (including delivery

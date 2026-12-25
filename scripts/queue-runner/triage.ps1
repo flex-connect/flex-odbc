@@ -413,7 +413,7 @@ function Test-PendingArchitectRepair($Task) {
     $entries = @($Task.progress)
     for ($i = $entries.Count - 1; $i -ge 0; $i--) {
         $event = [string]$entries[$i].event
-        if ($event -in @('architect-repair', 'reviewed', 'implemented', 'merged')) {
+        if ($event -in @('architect-repair', 'reviewed', 'implemented', 'merged', 'operator-fixed')) {
             return ($event -eq 'architect-repair')
         }
     }
