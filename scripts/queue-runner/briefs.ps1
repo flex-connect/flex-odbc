@@ -5,7 +5,7 @@
 function Build-ArchitectRepairBrief($Task, [string]$QueuePath, [int]$QueueNumber) {
     $branch = if ($Task.PSObject.Properties['branch'] -and $Task.branch) { [string]$Task.branch } else { '(none)' }
     $stage = [string]$Task.stage
-    $context = Get-ArchitectContext $Task $QueuePath
+    $context = Get-ArchitectContext $Task $QueuePath -MaxEntries 40 -Tail 80
     @"
 You are the task architect and the authority for queued task '$($Task.id)' on
 queue lane $QueueNumber. This is a delivery repair, not the normal fixture flow:
@@ -149,16 +149,16 @@ function Get-DeferredOpenEntryTexts([string[]]$DefIds) {
 # The runner is the information authority: the architect and triage receive
 # the task record, timeline, logs, git state, and CI failure excerpt inline,
 # not a pointer they must re-read from disk.
-function Get-ArchitectContext($Task, [string]$QueuePath) {
+function Get-ArchitectContext($Task, [string]$QueuePath, [int]$MaxEntries = 20, [int]$Tail = 40) {
     $compact = Get-TaskCompact $Task
     $closes = @(Get-QueueTaskCloses $Task)
     $subItems = if ($closes.Count -gt 0) { Get-DeferredOpenEntryTexts $closes } else { '(none)' }
-    $timeline = Get-TriageTimeline $Task
+    $timeline = Get-TriageTimeline $Task -MaxEntries $MaxEntries
     $attemptLog = Get-TaskAttemptLogPath ([string]$Task.id)
     $logTail = ''
     if ($attemptLog -and (Test-Path -LiteralPath $attemptLog)) {
         try {
-            $logTail = Remove-CredentialText ((@(Get-Content -LiteralPath $attemptLog -Tail 40 |
+            $logTail = Remove-CredentialText ((@(Get-Content -LiteralPath $attemptLog -Tail $Tail |
                         Where-Object { $_ -notmatch '^\[claude-code:' }) -join "`n"))
         } catch { }
     }

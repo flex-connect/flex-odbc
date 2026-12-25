@@ -1027,7 +1027,7 @@ function Invoke-TriageVerdict([string]$TaskId, $Verdict, [string]$LogPath, [stri
     Add-AttemptLogLine $LogPath $detail
     if ($deferred) {
         $block = @(
-            ('--- docs/deferred.md entry for {0} ---' -f $TaskId),
+            ('--- docs/deferred/open.md entry for {0} ---' -f $TaskId),
             ('## {0}' -f $deferred.Title),
             '',
             $deferred.Body,

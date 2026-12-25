@@ -98,7 +98,8 @@ logs contain them, per-label and per-model tables. `-Json` keeps the
 historical per-task row shape. The script only reads the logs, so it adds no
 work to a lane. An attempt killed before it wrote its `usage-total` line is
 summed from its `usage` lines instead; a log that has only `usage-model`
-lines still contributes a model row. An attempt from a runner that predates
+lines still contributes a model row, and its call count comes from the
+`usage-meta` lines when present. An attempt from a runner that predates
 the capture contributes no row.
 
 | Event | Written by | When |

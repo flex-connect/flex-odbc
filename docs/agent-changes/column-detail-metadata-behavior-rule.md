@@ -1,20 +1,20 @@
-# `SQLColAttribute` column detail fields rule — applyable proposal
+# `SQLColAttribute` column detail fields rule — applied change
 
 - Target: `.claude/rules/odbc-fetch.md`, the `SQLColAttribute` bullet.
-- Status: applied 2026-12-25 (split from `odbc-behavior.md` into the per-area
-  rule files by PR #993).
+- Status: applied 2026-12-24 by PR #966; split from `odbc-behavior.md` into
+  the per-area rule files by PR #993 (2026-12-25).
 - Scope: one sentence of the ANSI half of the bullet. The wide half and the
   rest of the bullet are unchanged. Do not reflow or renumber the rest of the
   bullet.
 
 ## Apply step
 
-In `.claude/rules/odbc-behavior.md`, replace the four-line sentence identified
+In `.claude/rules/odbc-fetch.md`, replace the four-line sentence identified
 below with the replacement. The bullet opening "`SQLColAttribute` is
 host-local ..." and the following "Null output pointers are guarded. The wide
 form, `SQLColAttributeW`, ..." text are unchanged.
 
-## Before (verbatim, lines 352-356)
+## Before (verbatim, lines 352-356 of the pre-split `odbc-behavior.md`)
 
 ```markdown
   `CharacterAttributePtr` writes no text but still sets the length. Derived
@@ -51,4 +51,4 @@ form, `SQLColAttributeW`, ..." text are unchanged.
 - `docs/test-specs/phase-10/column-detail-metadata.md` Part 3 pins the fallback
   table; `test-harness/tests/statement_column_detail.rs` and the ABI tests pin
   the supplied and fallback paths.
-- No code, spec, or baseline change is part of this proposal.
+- No code, spec, or baseline change was part of this rule update.

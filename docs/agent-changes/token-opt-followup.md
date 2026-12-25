@@ -9,21 +9,28 @@
 ## Applied in this follow-up
 
 - `scripts/queue-usage.ps1`: stale `<label>/<model>` comment removed; the
-  model-only fallback counts one call per `usage-meta` line; self-test added.
+  model-only fallback counts one call per `usage-meta` line; self-test covers
+  one and two invocations.
 - `scripts/queue-runner/briefs.ps1`: the four architect briefs no longer tell
   the agent to read `.claude/agents/task-architect.md` (the runner already
   passes `--agent task-architect`); the normal brief keeps 20 timeline entries
-  and a 40-line log tail; the recovery brief keeps 40 timeline entries; the
-  recovery `defer` verdict names `docs/deferred/open.md`.
+  and a 40-line log tail; the recovery and repair briefs keep 40 timeline
+  entries and an 80-line log tail; the recovery `defer` verdict names
+  `docs/deferred/open.md`.
 - `scripts/queue-runner/task-state.ps1` and `scripts/queue-runner.ps1`: the CI
   failure excerpt cap is 3000 characters and keeps the tail (the failing
   assertion lines) instead of the head.
-- `docs/agent-changes/rules-split.md`: `proto/connection.proto` is listed as
-  shared by `wire-protocol.md` and `wire-capabilities.md`.
+- `scripts/queue-runner/triage.ps1` and `scripts/queue-runner.ps1`: the
+  deferred block label and help text name `docs/deferred/open.md`.
+- `docs/agent-changes/rules-split.md`: `wire-capabilities.md` is noted as also
+  listing `proto/driver.proto` and `proto/connection.proto`.
 - `.claude/agents/document-cartographer.md`: extra blank line removed.
+- `.claude/agents/performance-cartographer.md`: stale
+  `.claude/rules/wire-protocol.md` reference changed to `.claude/rules/wire-*.md`
+  (folded from duplicate PR #994).
 - `docs/agent-changes/bulk-operations-behavior-rule.md` and
-  `column-detail-metadata-behavior-rule.md`: marked applied and pointed at the
-  split rule files.
+  `column-detail-metadata-behavior-rule.md`: marked applied, attributed to PR
+  #966 and the PR #993 split, and pointed at the split rule files.
 
 ## Open questions
 
@@ -66,10 +73,15 @@ These were drafted with the analysis and are not in PR #993 or this follow-up:
   `~/.claude/settings.json`): `CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS=8000`,
   `skillOverrides` for the seven audit skills,
   `CLAUDE_CODE_DISABLE_FILE_MENTIONS=1` in user settings, and the
-  compaction-window steps (256000 -> 160000 -> 128000 -> 100000) in the
-  primary local settings.
+  compaction-window steps (256000 -> 192000 -> 160000 -> 128000 -> 100000;
+  192000 is the recommended first step, 160000 only if ~94.3% hit is
+  acceptable) in the primary local settings.
 - **Agent and skill descriptions**: one-line trims for 22 agents and 10 skills
   (the descriptions are always loaded; the bodies are not).
+- **Remaining deferred-log paths**: `.claude/agents/task-architect.md` (lines
+  51, 73), `task-tester.md` (line 41), and `task-triage.md` (line 84) still
+  say `docs/deferred.md`; the draft points them at `docs/deferred/open.md`.
+  The index file says existing references remain valid, so this is optional.
 - **CLAUDE.md output style**: the concise "answer first" section.
 - **Read guard hook**: a narrow `PreToolUse` `Read` hook that refuses
   whole-file reads of the large reference files (archive, baselines, queue

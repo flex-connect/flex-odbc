@@ -131,7 +131,7 @@ pre-triage tip, is the branch tip, the worktree is on the branch, the tracked
 tree is clean, and the paths are allowed, then runs the full gate itself and
 delivers). It may also
 return `retry` (hard budget of two), `skip`, `defer` (prints a ready-to-paste
-docs/deferred.md entry), `escalate` (operator note; the lane continues),
+docs/deferred/open.md entry), `escalate` (operator note; the lane continues),
 `repair` (routes a delivery-stage block with a recorded `pr-conflict` event
 or delivery-failure fingerprint back to the architect with the diagnosis and
 context; the architect fixes it itself or spawns subagents; without such a

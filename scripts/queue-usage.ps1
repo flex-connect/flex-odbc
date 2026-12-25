@@ -273,6 +273,16 @@ function Invoke-SelfTest {
         if (-not $fallback -or $fallback.Calls -ne 1 -or $fallback.Input -ne 30 -or $fallback.Output -ne 9) {
             throw 'self-test: a model-only log does not count one call per usage-meta line'
         }
+        Set-Content -LiteralPath $fallbackLog -Encoding utf8 -Value @(
+            '12:04:31 runner   : usage - usage-model architect model=deepseek-standard in=10 cache_read=20 cache_write=3 out=4 thinking=2 cli_cost_usd=0.001000'
+            '12:04:31 runner   : usage - usage-meta architect turns=12 duration_ms=84000'
+            '12:09:31 runner   : usage - usage-model architect model=deepseek-standard in=5 cache_read=0 cache_write=0 out=1 thinking=0 cli_cost_usd=0.001000'
+            '12:09:31 runner   : usage - usage-meta architect turns=3 duration_ms=12000'
+        )
+        $twoCalls = Read-UsageLog $fallbackLog
+        if (-not $twoCalls -or $twoCalls.Calls -ne 2 -or $twoCalls.Input -ne 15 -or $twoCalls.Output -ne 5) {
+            throw 'self-test: a model-only log with two invocations counts two calls'
+        }
     } finally {
         Remove-Item -LiteralPath $fallbackLog -Force -ErrorAction SilentlyContinue
     }
