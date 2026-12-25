@@ -184,7 +184,36 @@ function Add-ClaudeUsage($Parsed, [string]$Label) {
     # Start-TaskLog resets. Token counts are what OpenRouter bills; the CLI's
     # own cost estimate is logged separately because a preset can carry a
     # provider price the first-party table does not know.
-    if (-not $Parsed -or -not $Parsed.Usage) { return }
+    # Per-model lines use the CLI `modelUsage` object (camelCase) so
+    # queue-usage.ps1 can split a call across the main agent and subagent
+    # tiers. The aggregate `usage <label>:` line stays unchanged.
+    if (-not $Parsed) { return }
+    if ($Parsed.ModelUsage) {
+        foreach ($prop in @($Parsed.ModelUsage.PSObject.Properties)) {
+            if (-not $prop -or -not $prop.Name -or -not $prop.Value) { continue }
+            $entry = $prop.Value
+            $modelInput = Get-UsageNumber $entry 'inputTokens'
+            if ($modelInput -eq 0) { $modelInput = Get-UsageNumber $entry 'input_tokens' }
+            $modelCacheRead = Get-UsageNumber $entry 'cacheReadInputTokens'
+            if ($modelCacheRead -eq 0) { $modelCacheRead = Get-UsageNumber $entry 'cache_read_input_tokens' }
+            $modelCacheWrite = Get-UsageNumber $entry 'cacheCreationInputTokens'
+            if ($modelCacheWrite -eq 0) { $modelCacheWrite = Get-UsageNumber $entry 'cache_creation_input_tokens' }
+            $modelOutput = Get-UsageNumber $entry 'outputTokens'
+            if ($modelOutput -eq 0) { $modelOutput = Get-UsageNumber $entry 'output_tokens' }
+            $modelCost = 0.0
+            foreach ($costName in @('costUSD', 'cost_usd', 'costUsd')) {
+                if (-not $entry.PSObject.Properties[$costName] -or $null -eq $entry.$costName) { continue }
+                try { $modelCost = [double]$entry.$costName; break } catch { }
+            }
+            $modelName = ([string]$prop.Name).Trim()
+            if (-not $modelName) { $modelName = 'unknown' }
+            $modelName = $modelName -replace '\s+', '_'
+            Write-RunnerLog ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture,
+                    "usage-model {0} model={1} in={2} cache_read={3} cache_write={4} out={5} cli_cost_usd={6:F6}",
+                    $Label, $modelName, $modelInput, $modelCacheRead, $modelCacheWrite, $modelOutput, $modelCost)) 'runner' 'usage'
+        }
+    }
+    if (-not $Parsed.Usage) { return }
     $usage = $Parsed.Usage
     $inputTokens = Get-UsageNumber $usage 'input_tokens'
     $cacheRead = Get-UsageNumber $usage 'cache_read_input_tokens'

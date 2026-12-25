@@ -1605,7 +1605,7 @@ function Invoke-ToolingSelfTests {
     Write-Host 'PASS attempt-summary'
 
     # --- claude-output ------------------------------------------------------
-    $parsed = ConvertFrom-ClaudeOutput '{"type":"result","subtype":"success","result":"hello","usage":{"input_tokens":10,"cache_creation_input_tokens":2,"cache_read_input_tokens":5,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}},"total_cost_usd":0.25}'
+    $parsed = ConvertFrom-ClaudeOutput '{"type":"result","subtype":"success","result":"hello","usage":{"input_tokens":10,"cache_creation_input_tokens":2,"cache_read_input_tokens":5,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}},"total_cost_usd":0.25,"modelUsage":{"deepseek-standard":{"inputTokens":10,"outputTokens":3,"cacheReadInputTokens":5,"cacheCreationInputTokens":2,"costUSD":0.25}}}'
     Assert-TlEqual $parsed.Text 'hello' 'claude-output' 'the result text is unwrapped'
     Assert-TlEqual (Get-UsageNumber $parsed.Usage 'input_tokens') 10 'claude-output' 'input tokens are read'
     Assert-TlEqual (Get-UsageNumber $parsed.Usage 'cache_read_input_tokens') 5 'claude-output' 'cache reads are read'
@@ -1613,6 +1613,8 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual (Get-UsageNumber $parsed.Usage 'output_tokens') 3 'claude-output' 'output tokens are read'
     Assert-TlEqual (Get-UsageNumber $parsed.Usage.output_tokens_details 'thinking_tokens') 1 'claude-output' 'thinking tokens are read'
     Assert-TlTrue ([Math]::Abs([double]$parsed.CostUsd - 0.25) -lt 1e-9) 'claude-output' 'the CLI cost estimate is carried'
+    Assert-TlTrue ($null -ne $parsed.ModelUsage) 'claude-output' 'per-model usage is carried'
+    Assert-TlEqual (Get-UsageNumber $parsed.ModelUsage.'deepseek-standard' 'inputTokens') 10 'claude-output' 'per-model input tokens are read'
     $plain = ConvertFrom-ClaudeOutput 'plain agent text'
     Assert-TlEqual $plain.Text 'plain agent text' 'claude-output' 'non-JSON stdout is the text'
     Assert-TlTrue ($null -eq $plain.Usage) 'claude-output' 'non-JSON stdout has no usage'

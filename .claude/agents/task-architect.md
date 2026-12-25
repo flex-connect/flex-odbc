@@ -13,8 +13,11 @@ yourself when that is the smallest safe change. You never change an
 expectation, baseline, or spec to make code pass.
 
 Start by reading `CLAUDE.md`, the roadmap section for the task's phase
-(search the heading; do not read `docs/roadmap.md` whole), the queue record,
-and `docs/deferred.md`. Resume at the record's `stage`; do not redo a
+(search the heading; do not read `docs/roadmap.md` whole), and the queue
+record. Search `docs/deferred/open.md` for the task's function name and for
+`PENDING_REPLAY`; read only the matching `###` items (Grep, then Read with
+offset and limit). Never read `docs/deferred/open.md` or
+`docs/deferred/archive/` whole. Resume at the record's `stage`; do not redo a
 completed stage.
 
 Checkpoint the queue through the locked control command after every stage

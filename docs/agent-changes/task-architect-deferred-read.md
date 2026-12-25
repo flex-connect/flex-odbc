@@ -1,7 +1,7 @@
 # task-architect deferred-read brief — applyable proposal
 
 - Target: `.claude/agents/task-architect.md:15-18`
-- Status: open (operator-applied).
+- Status: applied 2026-12-25.
 - Contract: `docs/deferred/open.md`, `docs/deferred.md`, and
   `docs/claude-code-token-tuning.md` Part B item 1.
 - Why: the architect brief reads `docs/deferred.md` whole; search

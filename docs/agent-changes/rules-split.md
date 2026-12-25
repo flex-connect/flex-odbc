@@ -2,7 +2,12 @@
 
 - Targets: `.claude/rules/odbc-behavior.md` (split and delete),
   `.claude/rules/wire-protocol.md` (paths), and new `.claude/rules/config.md`
-- Status: open (operator-applied).
+- Status: applied 2026-12-25. Rebased onto current `main` after #966: the
+  live `odbc-behavior.md` (72,165 bytes) and `wire-protocol.md` (27,751 bytes)
+  were split into path-scoped files under the 15 KB budget, `test-harness/**`
+  was dropped, `sdk/abi-tests/**` and `crates/flex-odbc-server/**` were added,
+  and `.claude/rules/config.md` was created. The six-file draft partition was
+  widened where a grown bullet would have exceeded 15 KB.
 - Contract: `CLAUDE.md`, `docs/ai-assisted-development.md` §8, and the
   per-area rule files below.
 - Why: `odbc-behavior.md` is one 46,801-byte section and `test-harness/**`
