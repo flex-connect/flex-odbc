@@ -41,7 +41,7 @@ Scope and method:
   file and the copies, allocations, locks, and protobuf shapes on the path.
   Cover the catalog and metadata calls separately from the row path. Read
   `sdk/src/odbc/ffi/`, `handles/`, `convert/`, `sdk/src/ipc/`, and
-  `sdk/src/sidecar.rs`; link `proto/*.proto` and `.claude/rules/wire-protocol.md`
+  `sdk/src/sidecar.rs`; link `proto/*.proto` and `.claude/rules/wire-*.md`
   rather than restating field rules.
 - **Threading and transport topology.** Record the runtime/channel ownership,
   the one-request-in-flight-per-environment rule, the writer/reader split, and

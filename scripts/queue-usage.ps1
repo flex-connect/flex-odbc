@@ -6,9 +6,10 @@ Summarize the model usage the queue runner logs for each attempt.
 Reads the attempt logs under .local\queue\logs, takes the usage-total line
 from each attempt (or sums its per-invocation usage lines when the attempt
 ended before the total), joins the task's lane from tasks.json, and prints one
-row per task. Token counts are the provider's; cli_cost_usd is the CLI's own
-estimate and can differ from the provider invoice when a preset carries a
-custom price.
+row per task. When the runner logged per-model `usage-model` lines, the table
+also prints a per-label and per-model breakdown. Token counts are the
+provider's; cli_cost_usd is the CLI's own estimate and can differ from the
+provider invoice when a preset carries a custom price.
 
 The runner writes the lines itself; this script only reads them, so it adds no
 overhead to a lane or a task.
@@ -55,6 +56,7 @@ $ErrorActionPreference = 'Stop'
 
 $totalPattern = [regex]'usage total: calls=(\d+) in=(\d+) cache_read=(\d+) cache_write=(\d+) out=(\d+) thinking=(\d+) cli_cost_usd=([0-9.]+)'
 $callPattern = [regex]'usage ([a-z-]+): in=(\d+) cache_read=(\d+) cache_write=(\d+) out=(\d+) thinking=(\d+) cli_cost_usd=([0-9.]+)'
+$modelPattern = [regex]'usage-model ([a-z-]+) model=(\S+): in=(\d+) cache_read=(\d+) cache_write=(\d+) out=(\d+) thinking=(\d+) cli_cost_usd=([0-9.]+)'
 $logNamePattern = [regex]'^(?<id>.+)-attempt(?<attempt>\d+)-\d{8}-\d{6}\.log$'
 
 function New-UsageRow {
@@ -89,22 +91,60 @@ function ConvertFrom-UsageCallLine([string]$Line) {
     $match = $callPattern.Match([string]$Line)
     if (-not $match.Success) { return $null }
     $groups = $match.Groups
-    New-UsageRow -Task '' -Lane 0 -Attempts 0 -Calls 1 -InputTokens ([long]$groups[2].Value) `
+    $row = New-UsageRow -Task '' -Lane 0 -Attempts 0 -Calls 1 -InputTokens ([long]$groups[2].Value) `
         -CacheRead ([long]$groups[3].Value) -CacheWrite ([long]$groups[4].Value) -Output ([long]$groups[5].Value) `
         -Thinking ([long]$groups[6].Value) -Cost ([double]::Parse($groups[7].Value, [System.Globalization.CultureInfo]::InvariantCulture))
+    $row | Add-Member -NotePropertyName Label -NotePropertyValue $groups[1].Value -Force
+    $row
 }
 
-function Get-TaskIdFromLogName([string]$Name) {
-    $match = $logNamePattern.Match([string]$Name)
-    if (-not $match.Success) { return '' }
-    $match.Groups['id'].Value
+function ConvertFrom-UsageModelLine([string]$Line) {
+    $match = $modelPattern.Match([string]$Line)
+    if (-not $match.Success) { return $null }
+    $groups = $match.Groups
+    $row = New-UsageRow -Task '' -Lane 0 -Attempts 0 -Calls 1 -InputTokens ([long]$groups[3].Value) `
+        -CacheRead ([long]$groups[4].Value) -CacheWrite ([long]$groups[5].Value) -Output ([long]$groups[6].Value) `
+        -Thinking ([long]$groups[7].Value) -Cost ([double]::Parse($groups[8].Value, [System.Globalization.CultureInfo]::InvariantCulture))
+    $row | Add-Member -NotePropertyName Label -NotePropertyValue $groups[1].Value -Force
+    $row | Add-Member -NotePropertyName Model -NotePropertyValue $groups[2].Value -Force
+    $row
+}
+
+function Add-UsageTo([object]$Total, [object]$Row) {
+    $Total.Attempts += $Row.Attempts
+    $Total.Calls += $Row.Calls
+    $Total.Input += $Row.Input
+    $Total.CacheRead += $Row.CacheRead
+    $Total.CacheWrite += $Row.CacheWrite
+    $Total.Output += $Row.Output
+    $Total.Thinking += $Row.Thinking
+    $Total.CliCost += $Row.CliCost
+}
+
+function Add-UsageBreakdown([hashtable]$Map, [string]$Key, [object]$Row) {
+    if (-not $Key) { return }
+    if (-not $Map.ContainsKey($Key)) {
+        $Map[$Key] = New-UsageRow -Task $Key -Lane 0 -Attempts 0 -Calls 0 -InputTokens 0 -CacheRead 0 -CacheWrite 0 -Output 0 -Thinking 0 -Cost 0
+    }
+    Add-UsageTo $Map[$Key] $Row
+}
+
+function Merge-UsageMaps([hashtable]$Target, $Source) {
+    if (-not $Source) { return }
+    foreach ($key in @($Source.Keys)) {
+        Add-UsageBreakdown $Target ([string]$key) $Source[$key]
+    }
 }
 
 function Read-UsageLog([string]$Path) {
     # The total is written at the end of an attempt. An attempt killed before
     # that point has only per-invocation lines, so sum those instead.
+    # Per-label and per-model lines are independent of the total: they never
+    # change the task-row sums that existing consumers already read.
     $total = $null
     $calls = $null
+    $labels = @{}
+    $models = @{}
     foreach ($line in Get-Content -LiteralPath $Path) {
         $call = ConvertFrom-UsageCallLine $line
         if ($call) {
@@ -118,13 +158,30 @@ function Read-UsageLog([string]$Path) {
                 $calls.Thinking += $call.Thinking
                 $calls.CliCost += $call.CliCost
             }
+            if ($call.PSObject.Properties['Label']) {
+                Add-UsageBreakdown $labels ([string]$call.Label) $call
+            }
+        }
+        $model = ConvertFrom-UsageModelLine $line
+        if ($model) {
+            Add-UsageBreakdown $models ([string]$model.Model) $model
         }
         $found = ConvertFrom-UsageTotalLine $line
         if ($found) { $total = $found }
     }
-    if ($total) { $total.Attempts = 1; return $total }
-    if ($calls) { $calls.Attempts = 1; return $calls }
-    $null
+    $row = $null
+    if ($total) { $total.Attempts = 1; $row = $total }
+    elseif ($calls) { $calls.Attempts = 1; $row = $calls }
+    if (-not $row) { return $null }
+    $row | Add-Member -NotePropertyName Labels -NotePropertyValue $labels -Force
+    $row | Add-Member -NotePropertyName Models -NotePropertyValue $models -Force
+    $row
+}
+
+function Get-TaskIdFromLogName([string]$Name) {
+    $match = $logNamePattern.Match([string]$Name)
+    if (-not $match.Success) { return '' }
+    $match.Groups['id'].Value
 }
 
 function Get-LaneMap([string]$Path) {
@@ -152,8 +209,15 @@ function Invoke-SelfTest {
         throw 'self-test: a usage-total line must not parse as an invocation'
     }
     $call = ConvertFrom-UsageCallLine '12:04:31 runner   : usage       - usage architect: in=4120 cache_read=182000 cache_write=900 out=640 thinking=210 cli_cost_usd=0.041000'
-    if (-not $call -or $call.Calls -ne 1 -or $call.Input -ne 4120 -or $call.Output -ne 640) {
+    if (-not $call -or $call.Calls -ne 1 -or $call.Input -ne 4120 -or $call.Output -ne 640 -or $call.Label -ne 'architect') {
         throw 'self-test: a usage line does not parse'
+    }
+    if (ConvertFrom-UsageCallLine '12:04:31 runner   : usage-model - usage-model architect model=deepseek/flash: in=10 cache_read=20 cache_write=1 out=2 thinking=1 cli_cost_usd=0.001000') {
+        throw 'self-test: a usage-model line must not parse as an invocation'
+    }
+    $model = ConvertFrom-UsageModelLine '12:04:31 runner   : usage-model - usage-model architect model=deepseek/flash: in=10 cache_read=20 cache_write=1 out=2 thinking=1 cli_cost_usd=0.001000'
+    if (-not $model -or $model.Label -ne 'architect' -or $model.Model -ne 'deepseek/flash' -or $model.Input -ne 10 -or $model.Output -ne 2) {
+        throw 'self-test: a usage-model line does not parse'
     }
     if (ConvertFrom-UsageTotalLine 'no usage here') { throw 'self-test: a plain line must not parse' }
     if ((Get-TaskIdFromLogName '10-secrets-auth-attempt2-20261217-103756.log') -ne '10-secrets-auth') {
@@ -183,6 +247,8 @@ if ($Days -gt 0) {
 }
 
 $byTask = @{}
+$byLabel = @{}
+$byModel = @{}
 foreach ($log in $logs) {
     $taskId = Get-TaskIdFromLogName $log.Name
     if (-not $taskId) { continue }
@@ -210,20 +276,13 @@ foreach ($log in $logs) {
         $sum.Output += $row.Output
         $sum.Thinking += $row.Thinking
         $sum.CliCost += $row.CliCost
+        if ($row.PSObject.Properties['Labels']) { Merge-UsageMaps $sum.Labels $row.Labels }
+        if ($row.PSObject.Properties['Models']) { Merge-UsageMaps $sum.Models $row.Models }
     }
     $byTask[$taskId].Lane = $taskLane
     $byTask[$taskId].Task = $taskId
-}
-
-function Add-UsageTo([object]$Total, [object]$Row) {
-    $Total.Attempts += $Row.Attempts
-    $Total.Calls += $Row.Calls
-    $Total.Input += $Row.Input
-    $Total.CacheRead += $Row.CacheRead
-    $Total.CacheWrite += $Row.CacheWrite
-    $Total.Output += $Row.Output
-    $Total.Thinking += $Row.Thinking
-    $Total.CliCost += $Row.CliCost
+    if ($row.PSObject.Properties['Labels']) { Merge-UsageMaps $byLabel $row.Labels }
+    if ($row.PSObject.Properties['Models']) { Merge-UsageMaps $byModel $row.Models }
 }
 
 $rows = @($byTask.Values | Sort-Object Lane, Task)
@@ -255,3 +314,17 @@ $total = New-UsageRow -Task '(total)' -Lane 0 -Attempts 0 -Calls 0 -InputTokens 
 foreach ($row in $rows) { Add-UsageTo $total $row }
 $total.CliCost = [Math]::Round($total.CliCost, 6)
 $total | Format-Table Task, Attempts, Calls, Input, CacheRead, CacheWrite, Output, Thinking, CliCost -AutoSize
+
+if ($byLabel.Count -gt 0) {
+    Write-Host 'Per label:'
+    $labelRows = @($byLabel.Values | Sort-Object Task)
+    foreach ($row in $labelRows) { $row.CliCost = [Math]::Round($row.CliCost, 6) }
+    $labelRows | Format-Table Task, Calls, Input, CacheRead, CacheWrite, Output, Thinking, CliCost -AutoSize
+}
+
+if ($byModel.Count -gt 0) {
+    Write-Host 'Per model:'
+    $modelRows = @($byModel.Values | Sort-Object Task)
+    foreach ($row in $modelRows) { $row.CliCost = [Math]::Round($row.CliCost, 6) }
+    $modelRows | Format-Table Task, Calls, Input, CacheRead, CacheWrite, Output, Thinking, CliCost -AutoSize
+}

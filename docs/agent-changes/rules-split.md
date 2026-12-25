@@ -2,7 +2,11 @@
 
 - Targets: `.claude/rules/odbc-behavior.md` (split and delete),
   `.claude/rules/wire-protocol.md` (paths), and new `.claude/rules/config.md`
-- Status: open (operator-applied).
+- Status: applied 2026-12-25 by the token-usage workflow PR. The Dec 18
+  line-range draft was rebased onto current `main` (including #966): every
+  live `odbc-behavior.md` and `wire-protocol.md` bullet was copied verbatim
+  into path-scoped files under the 15 KB budget, `wire-protocol.md` was split
+  because it was over budget, and `config.md` was added from this draft.
 - Contract: `CLAUDE.md`, `docs/ai-assisted-development.md` §8, and the
   per-area rule files below.
 - Why: `odbc-behavior.md` is one 46,801-byte section and `test-harness/**`

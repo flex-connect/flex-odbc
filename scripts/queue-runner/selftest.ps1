@@ -1613,6 +1613,13 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual (Get-UsageNumber $parsed.Usage 'output_tokens') 3 'claude-output' 'output tokens are read'
     Assert-TlEqual (Get-UsageNumber $parsed.Usage.output_tokens_details 'thinking_tokens') 1 'claude-output' 'thinking tokens are read'
     Assert-TlTrue ([Math]::Abs([double]$parsed.CostUsd - 0.25) -lt 1e-9) 'claude-output' 'the CLI cost estimate is carried'
+    $withModels = ConvertFrom-ClaudeOutput '{"type":"result","subtype":"success","result":"hello","usage":{"input_tokens":10,"cache_creation_input_tokens":2,"cache_read_input_tokens":5,"output_tokens":3},"total_cost_usd":0.25,"modelUsage":{"deepseek/flash":{"inputTokens":10,"outputTokens":3,"cacheReadInputTokens":5,"cacheCreationInputTokens":2,"costUSD":0.25}}}'
+    $modelEntries = @(Get-ClaudeModelUsageEntries $withModels.ModelUsage)
+    Assert-TlEqual $modelEntries.Count 1 'claude-output' 'one modelUsage entry is read'
+    Assert-TlEqual $modelEntries[0].Model 'deepseek/flash' 'claude-output' 'the model id is the modelUsage key'
+    Assert-TlEqual $modelEntries[0].Input 10 'claude-output' 'camelCase inputTokens are read'
+    Assert-TlEqual $modelEntries[0].CacheRead 5 'claude-output' 'camelCase cache reads are read'
+    Assert-TlEqual $modelEntries[0].Output 3 'claude-output' 'camelCase outputTokens are read'
     $plain = ConvertFrom-ClaudeOutput 'plain agent text'
     Assert-TlEqual $plain.Text 'plain agent text' 'claude-output' 'non-JSON stdout is the text'
     Assert-TlTrue ($null -eq $plain.Usage) 'claude-output' 'non-JSON stdout has no usage'
@@ -5200,6 +5207,7 @@ function Invoke-SplitSelfTests {
         'claude-invoke.ps1' = @(
             'Write-ProcessOutput', 'New-FlexJobObject', 'Add-ProcessToFlexJobObject',
             'Invoke-LanePreflightSweep', 'ConvertFrom-ClaudeOutput', 'Get-UsageNumber',
+            'Get-UsageNumberAny', 'Get-ClaudeModelUsageEntries', 'Write-ClaudeModelUsage',
             'Add-ClaudeUsage', 'Format-UsageTotal', 'Invoke-Claude'
         )
         'lane-loop.ps1' = @(

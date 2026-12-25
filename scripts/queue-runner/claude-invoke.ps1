@@ -179,12 +179,71 @@ function Get-UsageNumber($Usage, [string]$Name) {
     try { return [long]$value } catch { return [long]0 }
 }
 
+function Get-UsageNumberAny($Usage, [string[]]$Names) {
+    foreach ($name in $Names) {
+        if ($Usage -and $Usage.PSObject.Properties[$name]) {
+            return Get-UsageNumber $Usage $name
+        }
+    }
+    return [long]0
+}
+
+function Get-ClaudeModelUsageEntries($ModelUsage) {
+    # Claude Code reports modelUsage as an object keyed by model id. Accept
+    # both the documented camelCase fields and the snake_case usage aliases.
+    $entries = @()
+    if (-not $ModelUsage) { return $entries }
+    foreach ($property in @($ModelUsage.PSObject.Properties)) {
+        if (-not $property -or -not $property.Name) { continue }
+        $entry = $property.Value
+        if (-not $entry) { continue }
+        $thinking = [long]0
+        if ($entry.PSObject.Properties['output_tokens_details'] -and $entry.output_tokens_details) {
+            $thinking = Get-UsageNumberAny $entry.output_tokens_details @('thinking_tokens', 'thinkingTokens')
+        } else {
+            $thinking = Get-UsageNumberAny $entry @('thinking_tokens', 'thinkingTokens')
+        }
+        $cost = 0.0
+        foreach ($costName in @('costUSD', 'cost_usd', 'costUsd')) {
+            if ($entry.PSObject.Properties[$costName] -and $null -ne $entry.$costName) {
+                try { $cost = [double]$entry.$costName } catch { }
+                break
+            }
+        }
+        $model = ([string]$property.Name) -replace '\s+', '_'
+        if (-not $model) { continue }
+        $entries += [pscustomobject]@{
+            Model      = $model
+            Input      = Get-UsageNumberAny $entry @('inputTokens', 'input_tokens')
+            CacheRead  = Get-UsageNumberAny $entry @('cacheReadInputTokens', 'cache_read_input_tokens')
+            CacheWrite = Get-UsageNumberAny $entry @('cacheCreationInputTokens', 'cache_creation_input_tokens')
+            Output     = Get-UsageNumberAny $entry @('outputTokens', 'output_tokens')
+            Thinking   = $thinking
+            Cost       = $cost
+        }
+    }
+    return $entries
+}
+
+function Write-ClaudeModelUsage([string]$Label, $ModelUsage) {
+    foreach ($entry in @(Get-ClaudeModelUsageEntries $ModelUsage)) {
+        Write-RunnerLog ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture,
+                "usage-model {0} model={1}: in={2} cache_read={3} cache_write={4} out={5} thinking={6} cli_cost_usd={7:F6}",
+                $Label, $entry.Model, $entry.Input, $entry.CacheRead, $entry.CacheWrite,
+                $entry.Output, $entry.Thinking, $entry.Cost)) 'runner' 'usage-model'
+    }
+}
+
 function Add-ClaudeUsage($Parsed, [string]$Label) {
     # One `usage` line per invocation, and a running per-attempt total that
     # Start-TaskLog resets. Token counts are what OpenRouter bills; the CLI's
     # own cost estimate is logged separately because a preset can carry a
     # provider price the first-party table does not know.
-    if (-not $Parsed -or -not $Parsed.Usage) { return }
+    if (-not $Parsed) { return }
+    if (-not $Parsed.Usage) {
+        Write-ClaudeModelUsage $Label $Parsed.ModelUsage
+        return
+    }
     $usage = $Parsed.Usage
     $inputTokens = Get-UsageNumber $usage 'input_tokens'
     $cacheRead = Get-UsageNumber $usage 'cache_read_input_tokens'
@@ -214,6 +273,7 @@ function Add-ClaudeUsage($Parsed, [string]$Label) {
     Write-RunnerLog ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture,
             "usage {0}: in={1} cache_read={2} cache_write={3} out={4} thinking={5} cli_cost_usd={6:F6}",
             $Label, $inputTokens, $cacheRead, $cacheWrite, $output, $thinking, $cost)) 'runner' 'usage'
+    Write-ClaudeModelUsage $Label $Parsed.ModelUsage
 }
 
 function Format-UsageTotal($Totals) {

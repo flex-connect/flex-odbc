@@ -38,7 +38,7 @@ Meaning:
   delivery-stage block (`reviewed` or `pr_open`); use `repair` for an earlier
   stage. Run `git fetch origin` first so the task branch and `origin/main` are
   current, then make the minimal repair and commit it on the task branch. Run
-  the narrowest tests you need (`cargo test` / `dotnet test` / `mvn`); the
+  the narrowest tests you need (`cargo test -q` / `dotnet test` / `mvn`); the
   runner runs the full D3 gate on your committed tip and rejects the fix if it
   fails, so leave no uncommitted tracked changes and commit only the fix.
   Return `action=fix` with the new commit SHA and `gate="runner-verifies"`. If

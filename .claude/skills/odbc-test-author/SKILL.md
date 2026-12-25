@@ -26,8 +26,9 @@ files are generated human-readable views of the query baselines; tests read the
 JSON, never the CSVs. A query case is authored in `expected/<case>.csv` with
 `# name:` and `# query:` metadata lines. The reference decides behavior and
 SQLSTATEs. If a capture contradicts the reference, record the deviation in
-`docs/deferred.md` and proceed — an explicit `PENDING_REPLAY` entry, never the
-host expectation — escalating only when the reference is genuinely ambiguous.
+`docs/deferred/open.md` (and the archive month file) and proceed — an explicit
+`PENDING_REPLAY` entry, never the host expectation — escalating only when the
+reference is genuinely ambiguous.
 
 ## Captured SQL is ANSI / ODBC standard
 
@@ -133,10 +134,10 @@ Enforcement is mechanical, not assumed — the harness tests fail otherwise:
   today. A new scenario whose calls are all mapped changes that set, so the
   test fails until you classify it deliberately:
   - green against the mock (run
-    `cargo test -p flex-odbc-test-harness -- --test-threads=1`, which
+    `cargo test -q -p flex-odbc-test-harness -- --test-threads=1`, which
     builds the mock) → add it to the golden list;
   - red because of a real capture/host deviation → add it to `PENDING_REPLAY`
-    with the deviation reason, record the deviation in `docs/deferred.md`,
+    with the deviation reason, record the deviation in `docs/deferred/open.md`,
     and leave the golden list unchanged;
   - never make a deviation pass by deleting a `match` field — the match policy
     is part of the captured contract.
@@ -155,9 +156,10 @@ knows which `PENDING_REPLAY` entries to move out when implementing.
 1. Fetch the Microsoft reference page for the target function once, and copy
    the Returns table, SQLSTATE table, and applicable argument rules verbatim
    into the spec's Reference digest.
-2. Search `docs/deferred.md` for this function and for `PENDING_REPLAY`. Read
-   only the matching sections (`Grep` or `Select-String -Context`, then `Read`
-   with `offset` and `limit`).
+2. Search `docs/deferred/open.md` for this function and for `PENDING_REPLAY`.
+   Read only the matching sections (`Grep` or `Select-String -Context`, then
+   `Read` with `offset` and `limit`). Do not read `docs/deferred/archive/`
+   whole.
 3. Search the matching file under `tools/sqlserver-baseline/Scenarios/`. Read
    only the scenarios you will change.
 4. Extract only this function's scenarios from
@@ -202,7 +204,7 @@ knows which `PENDING_REPLAY` entries to move out when implementing.
 7. Validate the checked-in fixture, including the replay classification:
 
    ```powershell
-   cargo test -p flex-odbc-test-harness -- --test-threads=1
+   cargo test -q -p flex-odbc-test-harness -- --test-threads=1
    git diff --stat test-data
    ```
 

@@ -51,6 +51,8 @@
       "PowerShell(.\\scripts\\check-audit-deliverable.ps1:*)",
       "PowerShell(scripts\\check-audit-deliverable.ps1:*)",
       "PowerShell(.\\scripts\\build-sdk.ps1:*)",
+      "PowerShell(.\\scripts\\pr-state.ps1:*)",
+      "PowerShell(scripts\\pr-state.ps1:*)",
       "WebFetch(domain:learn.microsoft.com)"
     ],
     "deny": [

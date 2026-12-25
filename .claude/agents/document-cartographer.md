@@ -25,7 +25,8 @@ Scope (current-facing):
 - `docs/developer/grpc-deployment.md`, `docs/developer/sidecar-guide.md`,
   `docs/odbcinst-config-plan.md`, `docs/ai-assisted-development.md`,
   `docs/queue-lanes.md`, `docs/queue-progress.md`.
-- `.claude/rules/odbc-behavior.md` and `.claude/rules/wire-protocol.md`.
+- `.claude/rules/odbc-*.md`, `.claude/rules/wire-*.md`, and
+  `.claude/rules/config.md`.
 
 List but do not audit: dated snapshots and plans
 (`docs/architecture/grpc-runtime-spike.md`,
