@@ -1,44 +1,33 @@
 # Agreed architecture findings
 
-Current state (2026-12-14): the architecture audit ran against `origin/main` @
-`98983e42` (#610; the tree includes the Java H2/sample chain, the portable query
-fixture, `S4` constant-time token comparison, the queue
-triage/architect-recovery/conflict-repair tooling, and the F16/F19/F21 fixes).
-While it ran, #609 (Java `CsvBackend` removal) and #611 (D54–D58 rule apply)
-landed, so every finding is re-verified against `4b2f09a0` (#611). Carried from
-the 2026-12-14 ledger (F1–F21), **one finding remains open** — F15 (medium),
-reduced by #611 to one residual wire bullet — and **three closed this run** —
-F16, F19, and F21, fixed by #597, #601, and #603. Four new findings were
-evaluated: **F22–F25 are accepted (low)**. Nothing is disputed.
+Current state (2026-12-26): the architecture audit ran against `origin/main` @
+`64fbc701` (#998; the tree is `b91f730c`, whose code is identical to the base —
+only docs differ). Carried from the 2026-12-14 ledger (F1–F25), **five findings
+were open** — F15 (medium) and F22–F25 (low) — and **all five closed this run**:
+the intervening work fixed F15's residual wire-direction text and F22–F25.
+Three new findings were evaluated: **F26 (medium), F27 (low), F28 (low)**.
+Nothing is disputed.
 
-- Counts: **1 carried open** (F15), **3 closed this run** (F16, F19, F21),
-  **4 new** (F22–F25), **0 disputed**, **0 withdrawn this run**.
-  Cumulative: **17 fixed, 2 withdrawn, 1 rejected, 5 accepted-open.**
-- Intake: `7-arch-findings-intake-r5-20261214` re-verified F22–F25 at
-  `origin/main` (`68013557`) and queued each as one task; F15 stays
-  interactive-only because its fix edits `.claude/rules/`, which a
-  non-interactive lane cannot write. Counts: **4 queued, 1 skipped**. See
-  "Intake — queue mapping" below.
-- Audit date: 2026-12-14. Audit-start base: `98983e42` (`origin/main` at run
-  start, #610); re-verified at `4b2f09a0` (#611). Prior audit base:
-  `b86ae758` (#587). Branch `feat/architecture-audit-r5-20261214`.
-- Inputs: `docs/architecture/code-map.md` (cartographer refresh at `98983e42`)
-  and `docs/architecture/design-review.md` (evaluator; new findings F22–F25),
-  both re-checked against `4b2f09a0`. They are git-ignored snapshots; this file
-  is the tracked deliverable.
-- Reconciliation: one cartographer counter-round re-verified F15 and F22–F25 in
-  code (`file:line`), accepting all four new findings and confirming F15 is
-  still open. After #611 landed, F15 was re-scoped to its one residual wire
-  bullet. No finding was disputed, so no second counter-round ran. Nothing
+- Counts: **5 carried open** (F15, F22–F25), **5 closed this run** (F15,
+  F22–F25), **3 new** (F26–F28), **0 disputed**, **0 withdrawn this run**.
+  Cumulative: **22 fixed, 2 withdrawn, 1 rejected, 3 accepted-open.**
+- Audit date: 2026-12-26. Audit base: `64fbc701` (`origin/main`, #998); tree
+  `b91f730c` (document-audit commit; code identical to the base). Prior audit
+  base: `98983e42` (#610), re-verified at `4b2f09a0` (#611). Branch
+  `chore/audit-2026-12-26`.
+- Inputs: `docs/architecture/code-map.md` (cartographer refresh at `64fbc701`,
+  767 lines) and `docs/architecture/design-review.md` (evaluator; new findings
+  F26–F28), both re-checked against `b91f730c`. They are git-ignored snapshots;
+  this file is the tracked deliverable.
+- Reconciliation: one cartographer counter-round re-verified F26–F28 in code
+  (`file:line`), accepting all three, and confirmed the prior-finding statuses
+  (F15, F22–F25 fixed; G1-X2 still open; G8-7 and G8-30 still open design
+  debt). No finding was disputed, so no second counter-round ran. Nothing
   requires a human decision.
-- Role note: the queue brief permits only `task-tester`, `task-coder`, and
-  `task-reviewer` children. The cartographer and evaluator stages therefore ran
-  as read-only `task-tester` instances against the same briefs; the architect
-  ran the counter-round and wrote this deliverable, and one `task-reviewer`
-  reviews the committed diff. No implementation code changed.
-- Line numbers below are at base `4b2f09a0` (#611); #609/#611 did not touch
-  `sdk/`, `test-harness/`, `scripts/`, or the two Java files behind F25, so the
-  F22–F25 cites are unchanged from the audit-start tree.
+- Role note: the cartographer and evaluator stages ran as their own read-only
+  agents against the same briefs; the architect ran the counter-round and wrote
+  this deliverable. No implementation code changed.
+- Line numbers below are at `b91f730c` (code identical to `64fbc701`).
 - No source code, test, spec, baseline, or configuration changed in this task.
   Each accepted finding maps to one reviewable change through the normal roles.
   Rule and agent-definition drift is recorded in `docs/deferred.md`.
@@ -49,11 +38,19 @@ These are findings, not a rewrite plan. Each is scoped to one reviewable change.
 
 | ID | Sev | Category | One line | Owning area |
 |---|---|---|---|---|
-| F15 | medium | specification drift / documented-rule violation | #611 fixed the count, output-parameter, C-target, and sample-backend drift; the normative wire rule still omits the parameter direction field (`input_output_type`/`OutputParameter`) | `.claude/rules/wire-protocol.md`, `scripts/check-docs-export-surface.ps1` |
-| F22 | low | dead-code suppression (judgment call) | A module-wide `#![allow(dead_code)]` in `platform/winhttp.rs` hides real dead code; the repo uses item-scoped allows | `sdk/src/platform/winhttp.rs` |
-| F23 | low | test-design correctness / documented-rule violation | The harness ANSI execute path sends UTF-8 `as_bytes()` where the rule requires the active code page (CP_ACP) | `test-harness/src/query_baseline_replay.rs`, `test-harness/src/dm/query.rs` |
-| F24 | low | test coverage (judgment call) | The shared privileged DM provisioning helper has no self-test beyond `-EnsureIniRoot` | `scripts/dm-provisioning.ps1`, `scripts/test-dm.ps1` |
-| F25 | low | comment convention / documented-rule violation | Two Java comments carry "legacy" history wording | `samples/java-sample/.../backend/SidecarBackend.java`, `.../backend/H2QueryFixtureCoverageTest.java` |
+| F26 | medium | adversarial input / performance | ANSI whole-character truncation re-encodes the growing prefix per character (O(n²)) on sidecar-controlled descriptor text | `sdk/src/odbc/ffi/strings.rs` |
+| F27 | low | guard that cannot fail / documented-rule violation | The export-surface guard cannot fail on the "N exported symbols" phrasing and does not scan `.claude/rules/`; counts already drift | `scripts/check-docs-export-surface.ps1`, `docs/developer/conformance-matrix.md`, `.claude/rules/odbc-info.md`, `.claude/rules/odbc-strings-wide.md` |
+| F28 | low | documented-rule violation | The normative wire rule still omits the `date`/`time` `Value` kinds (G1-X2 residual) | `.claude/rules/wire-protocol.md` |
+
+Closed this run (sections below, status updated):
+
+| ID | Sev | Category | One line | Owning area |
+|---|---|---|---|---|
+| F15 | medium | specification drift / documented-rule violation | Fixed: the wire rule now carries `input_output_type`; the residual guard gap is F27 | `.claude/rules/wire-protocol.md`, `scripts/check-docs-export-surface.ps1` |
+| F22 | low | dead-code suppression (judgment call) | Fixed: the module-wide `#![allow(dead_code)]` is gone | `sdk/src/platform/winhttp.rs` |
+| F23 | low | test-design correctness / documented-rule violation | Fixed: non-ASCII `ExecMode::Char` cases are rejected | `test-harness/src/query_baselines.rs` |
+| F24 | low | test coverage (judgment call) | Fixed: the shared DM provisioning helper has a mutating-path self-test | `scripts/dm-provisioning.ps1` |
+| F25 | low | comment convention / documented-rule violation | Fixed: the two cited Java comments no longer say "legacy" | `samples/java-sample/.../backend/SidecarBackend.java`, `.../backend/H2QueryFixtureCoverageTest.java` |
 
 ### F15 — medium — normative wire rule still omits the parameter direction (reduced by #611)
 
@@ -89,13 +86,14 @@ wire bullets. One drift class remains.
   `.claude/`); the guard edit can ride the same change.
 - Classification: documented-rule violation. Counter-round: accepted as still
   open; #611 reduced it to the wire bullet.
-- Status: open (medium). Carried from round 4, reduced by #611.
-- Not queued — operator-applied: the residual `.claude/rules/wire-protocol.md:53`
-  edit is a sensitive deliverable, so no lane task can apply it. The exact
-  before/after text is already in `docs/agent-changes/rules-doc-sweep.md`
-  §16–§17; apply it together with `scripts/check-docs-export-surface.ps1:251-257`
-  adding `.claude/rules/` to `$CountFiles`. The 2026-12-12 `docs/deferred.md`
-  F15 entry should be narrowed when it is next touched.
+- Status: **fixed** (2026-12-26). `.claude/rules/wire-protocol.md:63,67` now
+  carries `input_output_type` and `.claude/rules/wire-capabilities.md:26-29`
+  covers `supports_output_parameters`; the directionless `Parameter` bullet no
+  longer exists. The residual export-guard gap is F27.
+- Not queued — operator-applied (historical): the residual
+  `.claude/rules/wire-protocol.md:53` edit was a sensitive deliverable, so no
+  lane task could apply it. The 2026-12-12 `docs/deferred.md` F15 entry should
+  be narrowed when it is next touched.
 
 ### F22 — low — module-wide dead-code suppression in production host code
 
@@ -110,9 +108,10 @@ wire bullets. One drift class remains.
   test-only helpers.
 - Scope: one PR in `sdk/src/platform/winhttp.rs` plus a build/clippy check.
 - Classification: judgment call. Counter-round: accepted.
-- Status: open (low).
+- Status: **fixed** (2026-12-26). `sdk/src/platform/winhttp.rs:12-15` states no
+  `dead_code` allow is needed; no module-wide allow remains in `:1-25`.
 - Queued as `arch-f22-winhttp-dead-code`, branch
-  `feat/winhttp-scoped-dead-code`, lane 1.
+  `feat/winhttp-scoped-dead-code`, lane 1 (closed).
 
 ### F23 — low — harness ANSI execute path encodes UTF-8, not the active code page
 
@@ -136,9 +135,11 @@ wire bullets. One drift class remains.
   CP_ACP.
 - Classification: documented-rule violation (test device). Counter-round:
   accepted.
-- Status: open (low).
+- Status: **fixed** (2026-12-26). `test-harness/src/query_baselines.rs:272-275`
+  rejects non-ASCII `ExecMode::Char`; test `non_ascii_char_case_is_rejected` at
+  `:782`. `dm/query.rs` consumes `QueryCase` from `query_baselines`.
 - Queued as `arch-f23-harness-ansi-codepage`, branch
-  `fix/harness-ansi-codepage`, lane 2.
+  `fix/harness-ansi-codepage`, lane 2 (closed).
 
 ### F24 — low — shared DM provisioning helper lacks a mutating-path self-test
 
@@ -157,9 +158,11 @@ wire bullets. One drift class remains.
 - Scope: one PR in `scripts/{dm-provisioning,test-dm}.ps1`.
 - Classification: judgment call (D2 concentrated the logic into one shared
   file). Counter-round: accepted.
-- Status: open (low).
+- Status: **fixed** (2026-12-26). `scripts/dm-provisioning.ps1:307`
+  `Invoke-DmRegistryProvisioningSelfTest` exercises create/refuse/clean;
+  `-SelfTest` dispatch at `:492`.
 - Queued as `arch-f24-dm-provision-selftest`, branch
-  `fix/dm-provisioning-selftest`, lane 1.
+  `fix/dm-provisioning-selftest`, lane 1 (closed).
 
 ### F25 — low — history wording in Java comments
 
@@ -174,9 +177,115 @@ wire bullets. One drift class remains.
 - Smallest fix: reword both comments to state what the path/case is.
 - Scope: one PR in the two Java files.
 - Classification: documented-rule violation. Counter-round: accepted.
-- Status: open (low).
+- Status: **fixed** (2026-12-26). Both cited sites no longer contain "legacy"
+  (`SidecarBackend.java:33`, `H2QueryFixtureCoverageTest.java:77`). Spread:
+  six remaining "legacy" comments in `samples/` (`csharp-sample/.../ResponseFactory.cs:129`,
+  `ResultProjection.cs:96`; `java-sample/.../ResponseFactory.java:108`,
+  `H2NullabilityTest.java:22`; `rust-sample/.../response_factory.rs:114,291`)
+  describe the current fallback fields; `H2QueryFixtureCoverageTest.java:94,99`
+  has the identifier `LEGACY_KEYS`, not a comment. Judgment call, not refiled.
 - Queued as `arch-f25-java-comment-wording`, branch
-  `feat/java-comment-convention`, lane 2.
+  `feat/java-comment-convention`, lane 2 (closed).
+
+### F26 — medium — quadratic ANSI whole-character truncation on sidecar-controlled descriptor text
+
+- Evidence:
+  - `sdk/src/odbc/ffi/strings.rs:252-266` (`write_output_string_whole_chars`):
+    per character, `prefix.clone()` then `encode_ansi(&candidate)` over the
+    growing prefix.
+  - `sdk/src/odbc/ffi/strings.rs:364-378` (`write_desc_rec_name`): the same
+    prefix-clone + re-encode loop.
+  - Callers: `sdk/src/odbc/ffi/statement/descriptor.rs:456-466` (ANSI
+    `SQLGetDescField` character fields) and `sdk/src/odbc/ffi/catalog.rs:204`
+    (`SQLGetDescRec` name).
+  - Source strings: `sdk/src/odbc/descriptor/record.rs:364-385`
+    (`column.name`, `detail.type_name`, `detail.local_type_name`,
+    `detail.table_name`, `detail.base_column_name`, `detail.schema_name`,
+    `detail.catalog_name`) — sidecar `Column`/`ColumnDetail` values with no
+    read-side length bound. `MAX_IDENTIFIER_LEN = 128`
+    (`sdk/src/odbc/descriptor/mod.rs:68`) is enforced only on `SQLSetDescField`
+    (`descriptor/mod.rs:1113`), not on materialization.
+- Problem: a sidecar reply can carry a large `Column.name`/`type_name` (the
+  only cap is `MAX_MESSAGE_SIZE`, 64 MiB). An application that calls
+  `SQLGetDescField`/`SQLGetDescRec` with a large `BufferLength` makes the host
+  re-encode the growing prefix once per character: O(n²) `WideCharToMultiByte`
+  work and allocations. A 64 KiB name with a 64 KiB buffer is ~4 billion
+  character operations; a 1 MiB name is ~10¹². The host hangs on a reply it
+  accepted as valid.
+- Spread checked: `write_output_string_whole_chars_short`
+  (`strings.rs:288-328`) encodes each character once (O(n) calls, no prefix
+  clone); `write_desc_rec_name_wide` (`:402-440`), `write_wide_output_string`
+  (`:449-492`), `write_wide_output_string_bytes_whole_units` (`:506+`),
+  `write_output_string` (`:215-224`), and `write_bytes` (`:180-213`) are O(n).
+  Only the two ANSI whole-character helpers are quadratic.
+- Smallest fix: replace the prefix-clone loop in both helpers with the
+  per-character accumulate loop already used by
+  `write_output_string_whole_chars_short` (encode each character once into a
+  `Vec<u8>` until `capacity`), or encode the full string once and truncate at
+  the last character boundary that fits. Add a unit test with a long
+  multi-byte source and a large buffer.
+- Scope: one PR in `sdk/src/odbc/ffi/strings.rs` plus the unit test.
+- Classification: judgment call (no explicit rule against O(n²), but the host
+  must not perform unbounded work on a sidecar reply; CLAUDE.md's
+  "validate lengths before allocating" and the adversarial-input lens).
+- Counter-round: accepted (medium).
+- Status: open (medium).
+
+### F27 — low — export-surface guard cannot fail on the export count and does not scan `.claude/rules/`
+
+- Evidence:
+  - `scripts/check-docs-export-surface.ps1:89`:
+    `$ExportCountPattern = '(?i)\b(' + $NumberToken + ')\s+(?:exported\s+)?(?:exports|entrypoints)\b'`.
+    It matches "N exports"/"N entrypoints" but not the "N exported symbols"
+    phrasing used by the docs, so the export-count check is inert for them.
+  - `scripts/check-docs-export-surface.ps1:480-486`: `$CountFiles` lists
+    `docs/developer/conformance-matrix.md`, `docs/developer/odbc-support.md`,
+    `docs/roadmap.md`, `README.md`, `DEVELOPMENT.md`; it does not include
+    `.claude/rules/`.
+  - Concrete drift: `docs/developer/conformance-matrix.md:134` says "66
+    supported ids, 95 exported symbols, 31 wide"; `docs/developer/odbc-support.md:118`
+    says "67 supported ids, 96 exported symbols, 31 wide forms";
+    `sdk/abi-tests/exported-symbols.txt` has 96 symbols and 31 wide forms
+    (verified by count). `.claude/rules/odbc-info.md:83-84` says "65 supported
+    ids (93 exported symbols, 30 of them wide forms)";
+    `.claude/rules/odbc-strings-wide.md:44` says "thirty wide entrypoints".
+  - The wide-count pattern (`:90`, `:503-507`) does match "31 wide", so the
+    wide count is guarded; the export count is not.
+- Problem: the guard is the documented surface check for the export list, but
+  it cannot catch a wrong "N exported symbols" count, and it never reads the
+  normative `.claude/rules/` files. The docs already disagree (95 vs 96) and
+  the rules are stale (93/30 vs 96/31). This is the residual of F15's guard
+  gap.
+- Smallest fix: extend `$ExportCountPattern` to match `exported symbols`
+  (e.g. `(?:exports|entrypoints|exported\s+symbols)`), add `.claude/rules/`
+  to `$CountFiles`, and correct the stale counts in
+  `conformance-matrix.md:134`, `odbc-info.md:83-84`, and
+  `odbc-strings-wide.md:44`. Add a self-test case using the "N exported
+  symbols" phrasing.
+- Scope: one PR in `scripts/check-docs-export-surface.ps1` plus the doc/rule
+  count corrections. The `.claude/rules/` edit is interactive-only, as F15
+  noted.
+- Classification: documented-rule violation (the guard is the documented
+  surface check; the rule files are normative).
+- Counter-round: accepted (low).
+- Status: open (low).
+
+### F28 — low — normative wire rule still omits `date`/`time` `Value` kinds
+
+- Evidence: `.claude/rules/wire-protocol.md:100-101` says a non-NULL cell
+  carries a typed `Value` "(integer, decimal, double, bit, text, timestamp, or
+  binary)"; `proto/row.proto:31-32` defines `DateValue date = 8` and
+  `TimeValue time = 9`.
+- Problem: the path-scoped wire rule is the normative contract a coder or
+  tester follows; it lists seven kinds where the schema has nine. A reader
+  could treat `date`/`time` as unknown or omit them from a new decoder.
+- Smallest fix: add `date` and `time` to the list at
+  `.claude/rules/wire-protocol.md:100-101`.
+- Scope: one docs-only change to `.claude/rules/wire-protocol.md`.
+- Classification: documented-rule violation. Operator-applied (a lane cannot
+  write `.claude/`), same constraint as F15/G1-X2.
+- Counter-round: accepted (low).
+- Status: open (low). Residual of G1-X2.
 
 ## Intake — queue mapping (2026-12-14)
 
@@ -204,35 +313,59 @@ lane 2 already owns the in-flight `samples/java-sample/` tasks
 test-device code, which the same file keeps on lane 2. No source, test, spec,
 baseline, or configuration changed in this task.
 
-## Prior findings status (F1–F21)
+## Intake — queue mapping (2026-12-26)
 
-Every prior ID is re-verified against `4b2f09a0` (#611). None regressed into a
-new finding, and no ID was renumbered, reused, or dropped. F16, F19, and F21
-closed this run; F15 remains open (see above).
+F26 is a bounded code finding in `sdk/src/odbc/ffi/strings.rs` and was queued
+as one task. F27's fix includes `.claude/rules/odbc-info.md` and
+`.claude/rules/odbc-strings-wide.md` edits, which a non-interactive lane cannot
+write, so it is operator-applied (the guard-script change rides the same
+change). F28 is a docs-only `.claude/rules/wire-protocol.md` edit, also
+operator-applied.
+
+| ID | Disposition | Task / branch / lane |
+|---|---|---|
+| F26 | Queued | `arch-f26-ansi-whole-char-quadratic` — `fix/ansi-whole-char-quadratic` — lane 1 |
+| F27 | Not queued — operator-applied | guard pattern + `.claude/rules/` count corrections |
+| F28 | Not queued — operator-applied | `.claude/rules/wire-protocol.md:100-101` `date`/`time` kinds |
+
+Counts: **1 queued, 2 skipped** (F27, F28, operator-applied sensitive
+deliverables). No source, test, spec, baseline, or configuration changed in
+this task.
+
+## Prior findings status (F1–F25)
+
+Every prior ID is re-verified against `b91f730c` (code identical to
+`64fbc701`). None regressed into a new finding, and no ID was renumbered,
+reused, or dropped. F15 and F22–F25 closed this run; F1–F14, F16–F21 remain
+fixed, F4/F20 withdrawn, F12 rejected.
 
 | ID | Status | Current evidence |
 |---|---|---|
-| F1 | fixed — PR #307 | Notification-only frees take the central 1 s `TEARDOWN_TIMEOUT` (`sdk/src/odbc/handles/mod.rs:39`), used by `handles/connection.rs:90` and `ffi/statement.rs:127`. |
-| F2 | fixed — PR #310 | `DiagSink::set_warning` stores `SQL_SUCCESS_WITH_INFO` (`sdk/src/odbc/diag.rs:82-90`); record tests `:177-207`. |
-| F3 | fixed — PR #308 | `transport_applied_fate` includes `Server` (`sdk/src/error.rs:210-213`); `sdk/src/ipc/grpc.rs:467-477` maps `FailedPrecondition` and handler-panic `Internal` to `Server`. |
-| F4 | withdrawn (2026-12-09) | `docs/adr/0002-ipc-concurrency-cancellation.md:204,223` still defines cancellation as advisory; not reopened (see non-filed drift). |
-| F5 | fixed — PR #309 | Only `CommandSpec::parse_absolute` remains (`sdk/src/platform.rs:1120`); sole production caller `sdk/src/setup_engine/provider.rs:204`. |
-| F6 | fixed — PR #315 | `sdk/abi-tests/tests/` is nine behavior files plus `export_table.rs` and `tests/common/`; per-test symbol rebinding remains (accepted). |
-| F7 | fixed — PR #402 | DBC host-work cancel window (`sdk/src/odbc/auth.rs:1115-1202`); WinHTTP whole-exchange deadline plus cancel-observing watchdog (`sdk/src/platform/winhttp.rs:74-96,189-194`); 30 s handshake (`sdk/src/sidecar.rs:508`). |
-| F8 | fixed — PR #403 | `TokenCache` and `DiscoveryCache` bounded (`sdk/src/oauth/cache.rs:422`, `sdk/src/oauth/discovery.rs:26,223`). |
-| F9 | fixed — PR #405, #423 | No module-wide `allow(dead_code)` under `sdk/src/oauth/`. The earlier "only `transport.rs:298`" was globally inaccurate; the `winhttp.rs:15` allow is new F22, not a regression of F9. |
-| F10 | fixed — PR #399, #420 | `test-dm.ps1` wrappers (`:637,687`) delegate to the shared helper (see F19); `-SelfTest` at `:1873,1926`. Holds for the DM tier. |
-| F11 | fixed — PR #400, #422 | The stage block is `.github/actions/stage-binaries` and the conformance step `.github/actions/sample-conformance`; `ci.yml:268,313,475,513,546` call them. |
-| F12 | rejected (prior) | `sdk/src/odbc/ffi/statement.rs` remains one domain module, permitted by ADR 0003 and D16; F6 concerned the ABI *test* file. Not refiled. |
-| F13 | fixed | Aggregate parameter-size cap: `sdk/src/odbc/convert/parameter.rs:265-271` accumulates `encoded_len` and rejects past `MAX_MESSAGE_SIZE`. |
-| F14 | fixed | Warning-only success records `SQL_SUCCESS_WITH_INFO` (`sdk/src/odbc/diag.rs:82-96,104`). |
-| F15 | open (medium), reduced by #611 (`4b2f09a0`) | #611 fixed the count, output-parameter, C-target, and sample-backend drift; the residual is the directionless `Parameter` bullet at `.claude/rules/wire-protocol.md:53` versus `proto/statement.proto:52-57,62`, plus the export guard not scanning `.claude/rules`. See F15. |
-| F16 | fixed — PR #597 (`42f53dae8564`) | `sdk/src/odbc/connect.rs` imports no `ffi::` item; `ffi/mod.rs` no longer re-exports `alloc_env`/`release_connection`; `connect.rs:800` `env.establish_sidecar()`, `:899` `dbc.release()`, `:908` `env.dissolve(env_handshake_deadline())`. ADR 0003 §4 (`docs/adr/0003-odbc-object-model.md:120-132`) holds. |
-| F17 | fixed — PR #503 (`896db730`) | One helper `sdk/src/odbc/connect.rs:627-639`, called at `:487,528`; `auth.rs:1134` is a distinct function (name collision only). |
-| F18 | fixed — PR #493 (`caa4a830`) | `setup/src/lib.rs` no longer carries the crate-level `allow(clippy::undocumented_unsafe_blocks)`; the blocks keep their `// SAFETY` comments. |
-| F19 | fixed — PR #601 (`e9dd7f6ac3a1`) | `scripts/dm-provisioning.ps1` is the single implementation; `scripts/test-dm.ps1:86` and `scripts/perf.ps1:48` dot-source it and keep only tier wrappers/path constants. The missing mutating-path self-test is new F24. |
-| F20 | withdrawn (2026-12-14) | Perf mock/sidecar mirroring is the layout the phase-0 spec suggests; do not reopen (see Withdrawn). |
-| F21 | fixed — PR #603 (`90d7e93d24ed`) | `sdk/src/odbc/convert/to_c.rs:112-144` `default_c_type` maps the SQL-side `SQL_INTERVAL_*` constants; test `default_target_resolves_interval_sql_types` `:432-456`. |
+| F1 | fixed — PR #307 | `sdk/src/odbc/handles/mod.rs:59` `TEARDOWN_TIMEOUT = 1s`; used at `handles/connection.rs:404`, `ffi/statement/mod.rs:203`, `connect.rs:426,1061`, `ffi/env.rs:1131`. |
+| F2 | fixed — PR #310 | `sdk/src/odbc/diag.rs:581-594` `set_warning` sets `SQL_SUCCESS_WITH_INFO`. |
+| F3 | fixed — PR #308 | `sdk/src/error.rs:572-578` `transport_applied_fate` includes `Server`; `ipc/grpc.rs` maps `FailedPrecondition` and handler-panic `Internal` to `Server`. |
+| F4 | withdrawn (2026-12-09) | ADR 0002 advisory cancellation; not reopened (see non-filed drift). |
+| F5 | fixed — PR #309 | `sdk/src/platform.rs:87` `CommandSpec::parse_absolute`; sole production caller `setup_engine/provider.rs:241`. |
+| F6 | fixed — PR #315 | `sdk/abi-tests/tests/` now 20 files (was nine behavior files + `export_table.rs` + `common/`); per-test symbol rebinding remains. |
+| F7 | fixed — PR #402 | `odbc/auth/oauth_flow.rs` `ConnectCancel`; `platform/winhttp.rs:86-240` whole-exchange deadline + watchdog; `sidecar.rs:961` `ENV_HANDSHAKE_TIMEOUT = 30s`. |
+| F8 | fixed — PR #403 | `oauth/cache.rs:407` `MAX_ENTRIES`; `oauth/discovery.rs:27,198` `MAX_ENTRIES`. |
+| F9 | fixed — PR #405, #423 | No `allow(dead_code)` under `sdk/src/oauth/`. |
+| F10 | fixed — PR #399, #420 | `scripts/test-dm.ps1:84` dot-sources `dm-provisioning.ps1`; `-SelfTest` at `dm-provisioning.ps1:492`. |
+| F11 | fixed — PR #400, #422 | `.github/actions/stage-binaries/action.yml`, `.github/actions/sample-conformance/action.yml`; `ci.yml:719,763,893,930,962`. |
+| F12 | rejected (prior) | ADR 0003/D16; `ffi/statement/` is now split into submodules. Not refiled. |
+| F13 | fixed | `convert/parameter/mod.rs:765` budget `MAX_MESSAGE_SIZE - reserve`; `encoded_len` at `:804`; `array.rs:270`. |
+| F14 | fixed | `diag.rs:581-594` warning-only success records `SQL_SUCCESS_WITH_INFO`. |
+| F15 | **fixed** (2026-12-26) | `.claude/rules/wire-protocol.md:63,67` carries `input_output_type`; `wire-capabilities.md:26-29` covers `supports_output_parameters`. Residual guard gap is F27. |
+| F16 | fixed — PR #597 (`42f53dae8564`) | `odbc/connect.rs` imports no `ffi::` item in production (only the test module at `:1621`). |
+| F17 | fixed — PR #503 (`896db730`) | `connect.rs:1526` wrapper + `auth/oauth_flow.rs:175` engine (name collision only). |
+| F18 | fixed — PR #493 (`caa4a830`) | `setup/src/lib.rs` has no crate-level `allow(clippy::undocumented_unsafe_blocks)`. |
+| F19 | fixed — PR #601 (`e9dd7f6ac3a1`) | `scripts/dm-provisioning.ps1` is the single implementation; `test-dm.ps1:84` dot-sources it. |
+| F20 | withdrawn (2026-12-14) | Perf mock/sidecar mirroring is the phase-0 spec layout; not reopened (see Withdrawn). |
+| F21 | fixed — PR #603 (`90d7e93d24ed`) | `convert/to_c.rs:490,587-594` `default_c_type` maps interval SQL types. |
+| F22 | **fixed** (2026-12-26) | `sdk/src/platform/winhttp.rs:12-15` no module-wide `#![allow(dead_code)]`; comment states no allow is needed. |
+| F23 | **fixed** (2026-12-26) | `test-harness/src/query_baselines.rs:272-275` rejects non-ASCII `ExecMode::Char`; test `non_ascii_char_case_is_rejected` at `:782`. |
+| F24 | **fixed** (2026-12-26) | `scripts/dm-provisioning.ps1:307` `Invoke-DmRegistryProvisioningSelfTest` exercises create/refuse/clean; `-SelfTest` at `:492`. |
+| F25 | **fixed** (2026-12-26) | Cited sites `SidecarBackend.java:33` and `H2QueryFixtureCoverageTest.java:77` no longer contain "legacy"; six remaining "legacy" comments in `samples/` describe the current fallback fields (judgment call, not refiled). |
 
 ### Historical IDs from the superseded ledger (do not reuse)
 
@@ -242,9 +375,9 @@ with an old one. Both remain fixed (see the table above).
 
 ## Disputed — human decision required
 
-None this round. F15 is accepted open (medium) and was not contested; F22–F25
-were accepted by the counter-round. No high or medium finding is disputed, so
-no human decision is required.
+None this round. F26–F28 were accepted by the counter-round; F15 and F22–F25
+closed. No high or medium finding is disputed, so no human decision is
+required.
 
 ## Withdrawn (low, with evidence)
 
@@ -284,58 +417,55 @@ above.
   round trip.
 - **Documentation drift** — stale prose remains tracked in
   `docs/architecture/doc-code-audit.md` and `docs/deferred.md`; #611 corrected
-  the export-count text. They are not refiled here. F15 is the exception
-  because the two `.claude/rules` files are a normative, path-scoped contract,
-  not ordinary prose.
+  the export-count text. They are not refiled here. F27 and F28 are the
+  exceptions because the `.claude/rules` files are a normative, path-scoped
+  contract, not ordinary prose.
 - **Protocol-error-is-fatal** — pinned by
   `docs/test-specs/phase-7/grpc-transport-client.md:80,102`; the
   `Internal`-status consequence was resolved by F3.
 
 ## Code-map corrections and non-filed drift
 
-- `docs/architecture/code-map.md` was refreshed at `98983e42` (693 lines; 14
-  sections) and re-verified at `4b2f09a0`. It records the F16/F19/F21 fixes,
-  `#598` portable query fixture, `#602`/`#605` Java coverage, the `S4`
-  constant-time token compare, and #609's Java `CsvBackend` removal. The export
-  count is 92 (30 wide), matching `sdk/abi-tests/exported-symbols.txt` and
-  `DEVELOPMENT.md:390-391`; the snapshot is git-ignored and is not committed.
-- `.claude/agents/architecture-evaluator.md:39` still names the pre-rename
-  `sdk/src/setup/dialog.rs`; the module is `sdk/src/setup_engine/dialog.rs`.
-  Recorded in `docs/deferred.md` (2026-12-12) with the apply proposal at
-  `docs/agent-changes/architecture-evaluator-setup-path.md`.
-- `scripts/check-docs-export-surface.ps1:251-257` does not scan
-  `.claude/rules/`; #611 corrected the count to 92/30, but the guard still
-  cannot catch future drift. This is part of the F15 residual.
+- `docs/architecture/code-map.md` was refreshed at `64fbc701` (767 lines) and
+  re-verified at `b91f730c`. It records the current module layout (the
+  `ffi/statement/` split, `connstr`, `platform/`, `auth/`, `api`, `sync`,
+  `trace`, `odbc/error.rs`, `handles/ids.rs`, `descriptor/`), the end-to-end
+  flows, and the test-tier topology. The export count is 96 (31 wide), matching
+  `sdk/abi-tests/exported-symbols.txt`; the snapshot is git-ignored and is not
+  committed.
+- `.claude/agents/architecture-evaluator.md:61` now names
+  `sdk/src/setup_engine/dialog.rs`; the earlier pre-rename path drift is fixed.
+- `scripts/check-docs-export-surface.ps1:89` does not match the "N exported
+  symbols" phrasing and `:480-486` does not scan `.claude/rules/`; the guard
+  cannot catch the current count drift. This is F27.
 - `docs/deferred.md` D54–D58 and D77/D81 were marked resolved by #611; the
-  2026-12-12 F15 entry still lists the four original drift classes and should
-  be narrowed to the residual wire bullet when next touched.
-- Two `acquire_oauth2` functions (`sdk/src/odbc/connect.rs:627-639` wrapper and
-  `sdk/src/odbc/auth.rs:1134` engine) share a name across layers — a grep
-  hazard, not a defect; rename when next touched.
-- `docs/adr/0002-ipc-concurrency-cancellation.md:204` says a statement cancel
-  is no longer an advisory no-op while `:223` says cancellation is advisory;
-  F4 stays withdrawn, but the ADR owner should reconcile the sentence.
-- `.github/workflows/ci.yml:552-554` says the DM perf job "is the only job on
-  the nightly cron", but the `changes` job also runs on the nightly event
-  (skips the scan, `:17-18`). Prose only.
+  archived 2026-12-12 F15 entry still lists the four original drift classes and
+  should be narrowed to the residual wire bullet when next touched.
+- Two `acquire_oauth2` functions (`sdk/src/odbc/connect.rs:1526` wrapper and
+  `sdk/src/odbc/auth/oauth_flow.rs:175` engine) share a name across layers — a
+  grep hazard, not a defect; rename when next touched.
+- `docs/adr/0002-ipc-concurrency-cancellation.md:239` now says a statement
+  cancel "is no longer an advisory no-op"; the earlier contradictory sentence
+  is gone. F4 stays withdrawn.
+- The earlier `.github/workflows/ci.yml` "only job on the nightly cron" prose
+  drift is gone.
 
 ## Suggested order
 
 Ranked by structural impact, not effort:
 
-1. **F15** (medium, docs-only, interactive) — #611 fixed the count,
-   output-parameter, C-target, and sample-backend drift; finish the wire
-   `Parameter` direction bullet and add `.claude/rules/` to the export guard.
-2. **F23** (low, test-design correctness) — guard or CP_ACP-encode the harness
-   ANSI execute path before a non-ASCII case can silently mis-encode.
-3. **F24** (low, test coverage) — add a self-test for the shared privileged DM
-   provisioning create/refuse/remove/clean cycle.
-4. **F22** (low, no runtime effect) — replace the module-wide `allow(dead_code)`
-   with item-scoped allows.
-5. **F25** (low, cosmetic) — reword the two Java "legacy" comments.
+1. **F26** (medium, host hot path) — replace the prefix-clone loop in the two
+   ANSI whole-character helpers with the O(n) per-character accumulate loop;
+   add a long multi-byte unit test.
+2. **F27** (low, guard + docs) — make the export-count pattern match "exported
+   symbols", add `.claude/rules/` to `$CountFiles`, and correct the stale
+   counts; the `.claude/rules/` edit is interactive-only.
+3. **F28** (low, docs-only, interactive) — add `date` and `time` to the
+   `Value` kinds in `.claude/rules/wire-protocol.md:100-101`.
 
 Nothing above is roadmap-deferred; F12 stays rejected and F4/F20 stay
-withdrawn.
+withdrawn. G1-X2 remains open (low) with its residual raised as F28; G8-7 and
+G8-30 remain open design debt.
 
 ## Grok review intake (2026-12-16)
 
@@ -369,7 +499,7 @@ in this intake.
 | 4.3 | accepted (medium); pull-only by design | `10-wire-evolution` |
 | 4.4 | accepted (low); guard only | `10-wire-evolution` |
 | X1 | accepted (high) — oversize request kills env | `10-wire-evolution` |
-| X2 | accepted (low) — normative rule drift | operator-applied |
+| X2 | accepted (low) — normative rule drift; still open at 2026-12-26 (page size fixed; `Value` kinds residual raised as F28) | operator-applied |
 
 ### G1-1 — low — transport runs OAuth and creates SQLSTATEs
 
@@ -592,6 +722,10 @@ in this intake.
 - Disposition: operator-applied (same constraint as F15); no lane task. The
   edits are the two lines in the rule and the stale historical sentence in
   `deferred.md`.
+- Status at 2026-12-26: **still open (low)**. The page-size half is fixed
+  (`.claude/rules/wire-protocol.md:110` `PAGE_SIZE` 500); the `Value` kinds
+  still omit `date`/`time` (`:100-101` vs `proto/row.proto:31-32`), raised as
+  F28.
 
 ### Accepted by design
 
@@ -858,6 +992,10 @@ in this intake.
   debt and is not tasked" (`docs/architecture/agreed-findings.md:412-413`).
   The review's own checklist ranks it #24 (high risk, after P2/P1/M4/A5).
 - Disposition: accepted (high), design debt, not tasked in this intake.
+- Status at 2026-12-26: **still open (design debt)**. `handles/statement.rs`
+  still carries the flag/state fields (`:646` `dae`, `:811` `state`, `:858`
+  `streamed`, `:861` `bulk_position_undefined`, `:866` `async_op`); S1 OOB
+  discussion. Not refiled.
 
 ### G8-8 — high — SQL normalization has no extension seam
 
@@ -1131,6 +1269,10 @@ in this intake.
   `flex-odbc-rust-sample`.
 - Correction: not standalone; falls out of S1 + S6 + P1 + A5.
 - Disposition: accepted (medium), not standalone; no separate task.
+- Status at 2026-12-26: **still open (design debt)**.
+  `test-harness/Cargo.toml:27-31` still depends on `flex-odbc`,
+  `flex-odbc-rust-sample`, `flex-odbc-server`, and `flex-odbc-test-support`;
+  depends on S1. Not refiled.
 
 ### G8-31 — low — lints don't enforce the conventions the code already follows
 
