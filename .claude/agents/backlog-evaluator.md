@@ -1,6 +1,6 @@
 ---
 name: backlog-evaluator
-description: Use after backlog-cartographer to judge every open deferred item and grooming finding in flex-odbc against the current code, design, and git history — verdict, Priority, Effort, rationale, and evidence. Reads docs/deferred/backlog-map.md and the scan report, verifies in code, writes docs/deferred/backlog-review.md. Never edits implementation or the ledger.
+description: Judge open deferred items against code and history; write docs/deferred/backlog-review.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: opus
 ---

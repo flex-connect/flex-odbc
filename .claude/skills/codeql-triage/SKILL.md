@@ -1,6 +1,6 @@
 ---
 name: codeql-triage
-description: Pull open GitHub code scanning alerts, triage them into shipped-code defects, test-only findings, and false positives, and fix or dismiss them with human approval. Use when asked to work the code scanning list, CodeQL alerts, or security findings.
+description: Triage open CodeQL alerts and fix or dismiss them with human approval.
 ---
 
 # Triage code scanning alerts

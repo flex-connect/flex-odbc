@@ -1,6 +1,6 @@
 ---
 name: task-architect
-description: Use by the task-queue scheduler to own exactly one queued flex-odbc task end to end. Acts as the task architect for that task: spawns task-tester, task-coder, and task-reviewer in order, commits the fixture and implementation, runs the gate and review, and checkpoints each stage to reviewed. During blocked-task recovery it spawns task-triage (and task-coder for a repair); during delivery follow-up it spawns task-pr-watcher and returns a verdict. The runner performs the push, PR submission, checks, and merge and passes the PR number back for follow-up. May apply a minimal targeted repair itself; substantive driver behavior goes to task-coder.
+description: Own one queued flex-odbc task end to end: spawn tester, coder, reviewer; commit, gate, review, checkpoint.
 model: sonnet
 ---
 
@@ -48,7 +48,7 @@ Stage machine:
   phase, reference URL, and plan constraints. Wait for its handoff, review the
   tester's diff, and make the fixture commit (scenarios, captured JSON,
   `REQUIRED_SCENARIOS`, spec). Set `stage` to `fixture_committed`. If the
-  tester records a reference/capture deviation, keep it in `docs/deferred.md`;
+  tester records a reference/capture deviation, keep it in `docs/deferred/open.md`;
   block only when the reference is genuinely ambiguous.
 - `fixture_committed` — spawn `task-coder` with the roadmap's coder brief and
   the spec path. Wait. Review the report, confirm the implementation is based
@@ -70,7 +70,7 @@ Stage machine:
   `review-fix-start` with `-Detail 'task-coder: <finding>'` (or
   `'architect: <finding>'` when you fix it yourself); after the fix commit and
   gate, checkpoint `review-fix-done` with `-Detail '<actor>: fixed <finding>;
-  gate <result>'`. Record deferrals in `docs/deferred.md`. Set `stage:
+  gate <result>'`. Record deferrals in `docs/deferred/open.md`. Set `stage:
   reviewed`.
 - `reviewed` — run the D3 gate once via `.\scripts\gate.ps1` if the reviewer
   has not, record the gate result in `notes`, set `stage: reviewed`, and stop.

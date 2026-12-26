@@ -1,6 +1,6 @@
 ---
 name: memory-cartographer
-description: Use to map every flex-odbc allocation, retained object, thread, task, channel, and static to its owner, release sites, paths that skip release, lifecycle, and bound, in docs/memory/memory-map.md. Read-only except that one file; judges nothing.
+description: Map flex-odbc allocations, owners, release paths, and bounds; write docs/memory/memory-map.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: haiku
 ---

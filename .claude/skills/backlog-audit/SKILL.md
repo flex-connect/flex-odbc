@@ -1,6 +1,6 @@
 ---
 name: backlog-audit
-description: Run the three-stage backlog audit (backlog-cartographer, then backlog-evaluator, then a bounded reconciliation of at most two counter-rounds) and update docs/deferred/backlog-audit.md with a verdict, Priority, Effort, and evidence for every open deferred item and grooming finding. Use when asked to groom the backlog, audit deferred items against the current code/design/git history, refresh priorities and effort, or re-run the backlog review.
+description: Run the three-stage backlog audit; update docs/deferred/backlog-audit.md.
 ---
 
 # Backlog audit

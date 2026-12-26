@@ -1,6 +1,6 @@
 ---
 name: memory-evaluator
-description: Use after memory-cartographer to verify every leak, unbounded-growth, and high-water candidate in flex-odbc code and write docs/memory/memory-review.md. Read-only; never edits implementation; measurement is a queued follow-up.
+description: Verify leaks, unbounded growth, and high-water candidates; write docs/memory/memory-review.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: opus
 ---

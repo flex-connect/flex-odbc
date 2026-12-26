@@ -36,6 +36,20 @@
   `column-detail-metadata-behavior-rule.md`: marked applied, attributed to PR
   #966 and the PR #993 split, and pointed at the split rule files.
 
+## Applied in the low-risk follow-up (2026-12-26)
+
+- `.claude/settings.json`: `env.CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS=8000`,
+  `skillOverrides` for the seven audit skills (`user-invocable-only`), and the
+  PreToolUse `Read` hook entry for `read-guard.mjs`.
+- `.claude/hooks/read-guard.mjs`: narrow PreToolUse `Read` guard that refuses
+  whole-file reads of the large reference files (archive, baselines, queue
+  tasks, queue-lanes, test specs) unless `offset`/`limit` is given.
+- `CLAUDE.md`: `## Output style` section (answer first, concise reports).
+- `.claude/agents/*.md` (22) and `.claude/skills/*/SKILL.md` (10): trimmed
+  one-line descriptions.
+- `.claude/agents/task-architect.md`, `task-tester.md`, and `task-triage.md`:
+  `docs/deferred.md` → `docs/deferred/open.md`.
+
 ## Open questions
 
 1. Cost model: is uncached $0.075/M, cached $0.0015/M, completion $0.30/M the
@@ -75,30 +89,23 @@
 
 ## Remaining operator-applied drafts
 
-These were drafted with the analysis and are not in PR #993 or this follow-up:
+These were drafted with the analysis and are not in PR #993, the follow-up PR,
+or the low-risk follow-up:
 
-- **Settings** (`.claude/settings.json`, `.claude/settings.local.json`,
-  `~/.claude/settings.json`): `CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS=8000`,
-  `skillOverrides` for the seven audit skills,
-  `CLAUDE_CODE_DISABLE_FILE_MENTIONS=1` in user settings, and the
-  compaction-window steps (256000 -> 192000 -> 160000 -> 128000 -> 100000;
-  192000 is the recommended first step, 160000 only if ~94.3% hit is
-  acceptable) in the primary local settings.
-- **Agent and skill descriptions**: one-line trims for 22 agents and 10 skills
-  (the descriptions are always loaded; the bodies are not).
-- **Remaining deferred-log paths**: `.claude/agents/task-architect.md` (lines
-  51, 73), `task-tester.md` (line 41), and `task-triage.md` (line 84) still
-  say `docs/deferred.md`; the draft points them at `docs/deferred/open.md`.
-  The index file says existing references remain valid, so this is optional.
-- **CLAUDE.md output style**: the concise "answer first" section.
-- **Read guard hook**: a narrow `PreToolUse` `Read` hook that refuses
-  whole-file reads of the large reference files (archive, baselines, queue
-  tasks, queue-lanes, test specs) unless `offset`/`limit` is given.
+- **User settings** (`~/.claude/settings.json`): `CLAUDE_CODE_DISABLE_FILE_MENTIONS=1`
+  (shell/user/managed scope only; stops `@file` mentions bypassing the
+  PreToolUse Read hook).
+- **Compaction window** (`.claude/settings.local.json`): keep 256000 for now;
+  the steps are 256000 -> 192000 -> 160000 -> 128000 -> 100000 (192000 is the
+  recommended first step, 160000 only if ~94.3% hit is acceptable). Monitored
+  as `DEF-2026-12-26-token-opt-compaction-window`.
 - **Soft `maxTurns`**: optional cap on `task-coder` and `task-tester` only;
-  verify the frontmatter key in the installed CLI first.
+  verify the frontmatter key in the installed CLI first. Monitored as
+  `DEF-2026-12-26-token-opt-soft-maxturns`.
 - **Per-invocation reasoning**: `CLAUDE_CODE_DISABLE_THINKING=1` on the
   `triage` and `pr-followup` labels only; verify it stops thinking on the
-  configured preset before measuring.
+  configured preset before measuring. Monitored as
+  `DEF-2026-12-26-token-opt-per-invocation-reasoning`.
 - **Provider routing**: check all four OpenRouter presets for the same
   `max_price`/`allow_fallbacks`; keep `max_price: {prompt: 0.1, completion: 0.5}`
   and `allow_fallbacks: true`.

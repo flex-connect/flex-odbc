@@ -1,6 +1,6 @@
 ---
 name: queue-proposer
-description: Use once to propose ordered flex-odbc task-queue operations from the roadmap ledger, deferred log, phase specs, and existing queue, grouping related items by root cause or shared component. Proposal-only; never writes tasks.json.
+description: Propose ordered flex-odbc task-queue operations from roadmap, deferred log, and queue; proposal only.
 tools: Bash, PowerShell, Read, Write, Glob, Grep
 model: sonnet
 ---
