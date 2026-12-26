@@ -1,6 +1,6 @@
 ---
 name: workflow-evaluator
-description: Use after workflow-cartographer to find drift between the flex-odbc workflow documents and the queue code in both directions, verify every invariant and role boundary against code and self-tests, and write docs/workflow/workflow-review.md. Reads the map and the prior ledger; never edits implementation or docs.
+description: Find drift between workflow docs and queue code; write docs/workflow/workflow-review.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: opus
 ---

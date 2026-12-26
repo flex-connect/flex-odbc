@@ -1,6 +1,6 @@
 ---
 name: task-reviewer
-description: Use after the coder to review a flex-odbc diff for correctness, wire neutrality, test-first compliance, and ODBC spec conformance. Read and test only; never edit.
+description: Review a flex-odbc diff for correctness, wire neutrality, test-first compliance, and ODBC conformance.
 tools: Bash, PowerShell, Read, Glob, Grep, WebFetch
 model: sonnet
 ---

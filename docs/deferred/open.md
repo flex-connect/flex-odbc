@@ -3,6 +3,26 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-26-token-opt-compaction-window — compaction window 256000 -> 192000/160000 decision waits for a week of per-model usage data — open
+- Function: tooling
+- Needed: the token-optimization analysis says 256000 is cheapest at today's uncached rate and 192000 is ~+4.7% cost for ~32% less prompt volume (160000 only holds ~94.3% cache hit); keep 256000 until a week of normal lane traffic with the per-model `usage-model` logging from PR #993, then run `.\scripts\queue-usage.ps1 -Days 7` and decide against the gate (cache hit >= 95%, cost <= baseline, rework not rising). Operator-applied setting in `.claude/settings.local.json`; not a repo change.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-26-token-opt-compaction-window`
+
+### DEF-2026-12-26-token-opt-per-invocation-reasoning — `CLAUDE_CODE_DISABLE_THINKING=1` trial on the `triage`/`pr-followup` labels waits for per-model usage data and preset verification — open
+- Function: tooling
+- Needed: reasoning is 57% of completion tokens (the `triage` label 86.8% thinking, `architect` 63.8%); the `triage` label runs `--agent task-architect` on sonnet, so disabling thinking there hits the architect's recovery reasoning, and it is unverified whether `CLAUDE_CODE_DISABLE_THINKING=1` affects the configured DeepSeek presets. After a week of `usage-model` data, confirm which models the labels run and whether the variable stops thinking on the preset, then trial on one label with a quality gate (rework rate, turns/task, blocked rate) and revert if quality drops.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-26-token-opt-per-invocation-reasoning`
+
+### DEF-2026-12-26-token-opt-soft-maxturns — soft `maxTurns` cap on `task-coder`/`task-tester` waits for CLI frontmatter support verification — open
+- Function: tooling
+- Needed: the token-optimization drafts propose an optional soft `maxTurns` cap on `task-coder` and `task-tester` only; verify the installed CLI supports a `maxTurns` frontmatter key first, then trial and measure turns/task and rework, or drop the item.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-26-token-opt-soft-maxturns`
+
+### DEF-2026-12-26-token-opt-usage-open-questions — token-optimization open questions 1-3, 9, and 10 wait for a week of per-model usage data — open
+- Function: tooling
+- Needed: `docs/agent-changes/token-opt-followup.md` open questions 1-3 (cost model, large-prompt misses, provider burst), 9 (per-subagent usage), and 10 (priorities) need per-model usage data; PR #993 added `usage-model`/`usage-meta` logging and `scripts/queue-usage.ps1` reads it, but there is less than a week of post-change data. After a week of normal lane traffic, run `.\scripts\queue-usage.ps1 -Days 7` (and `-Json`), answer the questions, and record the answers in `docs/agent-changes/token-opt-followup.md`.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-26-token-opt-usage-open-questions`
+
 ### DEF-2026-12-24-perf-ci-stage2-compare-enforce — CI perf job Stage 2 compare/enforce landed; Stage 3 required-check promotion remains — open
 - Function: ci
 - Needed: Stage 2 landed in `perf-ci-stage2` (#980/#984): runner-captured release baselines (`mock-release.json` is the DLL transport), merge-base `-Compare ... -Enforce -RequireMatch` in the non-required CI `perf` job, and all four provenance keys (`commit`, `cpu`, `dll_sha256`, `jar_sha256`) ignored in every comparison (value, presence, and absence; owner decision 2026-12-24); remaining: collect 20 green enforced runs across ≥2 runner images, then the owner decision for the required-check promotion (including the grill notes' open questions on recording the runner image and requiring a demonstrated regression catch).

@@ -1,6 +1,6 @@
 ---
 name: document-evaluator
-description: Use after document-cartographer to verify each documented claim against the flex-odbc implementation, classify drift as doc-behind or code-deviation, and write docs/architecture/doc-review.md. Never edits docs or code.
+description: Verify documented claims against code; write docs/architecture/doc-review.md.
 tools: Read, Glob, Grep, PowerShell, WebFetch, Write
 model: opus
 ---

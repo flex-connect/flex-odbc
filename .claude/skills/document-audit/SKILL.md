@@ -1,6 +1,6 @@
 ---
 name: document-audit
-description: Run the three-stage documentation audit (document-cartographer, then document-evaluator, then a bounded reconciliation of at most two counter-rounds), refresh stale docs, and record accepted code issues in docs/architecture/doc-code-audit.md. Use when asked to audit docs against code, find documentation drift, verify README/BUILD/DEVELOPMENT/ADR/rules claims, or re-run the doc-code review.
+description: Run the three-stage documentation audit; record findings in docs/architecture/doc-code-audit.md.
 ---
 
 # Document audit

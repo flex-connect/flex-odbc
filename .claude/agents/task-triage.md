@@ -1,6 +1,6 @@
 ---
 name: task-triage
-description: Use by task-architect during blocked-task recovery to diagnose a blocked flex-odbc task and, for a delivery-stage block, make a minimal mechanical fix or return a precise repair diagnosis. Architect-dispatched; never spawns further agents.
+description: Diagnose a blocked flex-odbc task and make a minimal mechanical fix or return a repair diagnosis.
 tools: Bash, PowerShell, Read, Write, Edit, Glob, Grep, WebFetch
 model: sonnet
 ---
@@ -81,7 +81,7 @@ Meaning:
   the gate, or the CodeQL dismissal policy.
 - `skip`: the task should stay blocked; its reason is recorded and it does not
   satisfy dependents.
-- `defer`: the issue is real but must be recorded in `docs/deferred.md` first.
+- `defer`: the issue is real but must be recorded in `docs/deferred/open.md` first.
 - `escalate`: an operator must decide; the task stays blocked and the lane
   keeps running.
 

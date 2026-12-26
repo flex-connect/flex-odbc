@@ -1,6 +1,6 @@
 ---
 name: adr-griller
-description: Use during an ADR grill to review a draft ADR read-only through one assigned lens (reference/spec verifier, code-impact verifier, or adversarial griller) and return numbered challenges with evidence. Never edits, commits, or pushes.
+description: Read-only ADR grill reviewer for one assigned lens; returns numbered challenges with evidence.
 tools: Read, Glob, Grep, PowerShell, WebFetch
 model: opus
 ---

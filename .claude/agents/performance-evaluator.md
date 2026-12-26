@@ -1,6 +1,6 @@
 ---
 name: performance-evaluator
-description: Use after performance-cartographer to measure the flex-odbc hot paths with the report-only benchmark and judge them, writing docs/performance/performance-review.md. Read-only for tracked files except that one file; it may run only the declared report-only benchmark commands, and never edits code, tests, specs, baselines, or configuration.
+description: Measure hot paths with the report-only benchmark; write docs/performance/performance-review.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: opus
 ---
