@@ -1,6 +1,6 @@
 ---
 name: security-audit
-description: Run the three-stage security audit (security-cartographer, then security-evaluator, then a bounded reconciliation of at most two counter-rounds) and save docs/security/agreed-findings.md. Use when asked to re-review dismissed CodeQL alerts, audit docs/security-review.md against the code, check the security policy for drift, or re-run the two-agent security review.
+description: Run the three-stage security audit; save docs/security/agreed-findings.md.
 ---
 
 # Security audit

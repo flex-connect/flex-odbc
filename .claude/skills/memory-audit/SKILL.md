@@ -1,6 +1,6 @@
 ---
 name: memory-audit
-description: Run the three-stage memory audit (memory-cartographer, then memory-evaluator, then a bounded reconciliation of at most two counter-rounds) and save docs/memory/agreed-findings.md. Use when asked to audit handle/FFI ownership, transport tasks, result buffering, conversions, or static caches for leaks, unbounded growth, or memory high-water; to verify every allocation has a release path and a bound; or to re-run the two-agent memory review.
+description: Run the three-stage memory audit; save docs/memory/agreed-findings.md.
 ---
 
 # Memory audit

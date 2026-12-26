@@ -1,6 +1,6 @@
 ---
 name: adr-grill
-description: Run the bounded multi-agent grill for a high-impact ADR (draft, three independent read-only reviewers with distinct lenses, one counter-round, architect resolution, grill notes, ADR amendments, check script). Use when writing or amending an ADR that touches the wire protocol, public SDK/ABI surface, a guarded invariant, security, or a cross-cutting refactor.
+description: Run the bounded multi-agent ADR grill and save grill notes and amendments.
 ---
 
 # ADR grill

@@ -1,6 +1,6 @@
 ---
 name: workflow-cartographer
-description: Use to inventory the flex-odbc queue workflow — its documented roles, boundaries, invariants, rules, stages, statuses, and log formats — and map each to the implementing code and self-tests in docs/workflow/workflow-map.md. Read-only except that one file; does not judge and does not edit code.
+description: Map the flex-odbc queue workflow to implementing code and self-tests; write docs/workflow/workflow-map.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: haiku
 ---

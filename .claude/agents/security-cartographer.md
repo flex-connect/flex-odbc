@@ -1,6 +1,6 @@
 ---
 name: security-cartographer
-description: Use before security-evaluator to inventory the security policy, the dismissed CodeQL alerts, and the security surfaces of flex-odbc and write docs/security/security-map.md. Read-only except that one file; does not judge design.
+description: Inventory security policy, dismissed CodeQL alerts, and surfaces; write docs/security/security-map.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: haiku
 ---

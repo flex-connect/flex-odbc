@@ -177,6 +177,14 @@ Guardrails:
   domain-named (D16). Do not add the mapped ODBC 2.x alloc/free exports; keep
   `SQLFreeStmt` exported (D10).
 
+## Output style
+
+Answer first. One idea per sentence. No preamble, recap, closing summary, or
+filler. Drop articles and pleasantries where meaning survives. Keep code,
+paths, commands, errors, identifiers, numbers, and negations verbatim. State
+uncertainty plainly. Lists over prose for steps and findings. Do not restate
+tool output; cite `file:line`. Reports stay within their line cap.
+
 ## Auto mode context
 
 The auto mode classifier reads this file, so the project's trust and

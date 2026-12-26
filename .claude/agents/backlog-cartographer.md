@@ -1,6 +1,6 @@
 ---
 name: backlog-cartographer
-description: Use to inventory every open deferred item and grooming finding in flex-odbc against the scan report, deferred log, archive, roadmap, queue, and the code each item touches, and write docs/deferred/backlog-map.md. Read-only except that one file; does not judge verdicts.
+description: Inventory open deferred items and grooming findings; write docs/deferred/backlog-map.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: haiku
 ---

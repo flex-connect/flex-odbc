@@ -1,6 +1,6 @@
 ---
 name: workflow-audit
-description: Run the three-stage workflow audit (workflow-cartographer, then workflow-evaluator, then a bounded reconciliation of at most two counter-rounds) and save docs/workflow/agreed-findings.md. Use when asked to check the queue workflow's code against docs/ai-assisted-development.md, docs/queue-lanes.md, docs/queue-progress.md, CLAUDE.md, and the agent definitions; to map every documented invariant, role, boundary, rule, stage, status, and log mapping to code and a self-test; or to find code-only guards that are undocumented.
+description: Run the three-stage workflow audit; save docs/workflow/agreed-findings.md.
 ---
 
 # Workflow audit

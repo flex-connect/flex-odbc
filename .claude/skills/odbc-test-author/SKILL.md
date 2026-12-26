@@ -1,6 +1,6 @@
 ---
 name: odbc-test-author
-description: Author SQL Server baseline scenarios and replay test specifications for flex-odbc before implementation. Use when adding or changing an ODBC entrypoint, phase, error path, or baseline expectation.
+description: Author SQL Server baseline scenarios and replay test specs before implementation.
 ---
 
 # Author ODBC tests before implementation

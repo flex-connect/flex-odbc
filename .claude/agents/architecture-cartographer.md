@@ -1,6 +1,6 @@
 ---
 name: architecture-cartographer
-description: Use to inventory and explain the flex-odbc codebase module by module and write docs/architecture/code-map.md. Read-only except that one file; does not judge design.
+description: Inventory the flex-odbc codebase module by module; write docs/architecture/code-map.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: haiku
 ---

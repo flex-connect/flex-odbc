@@ -1,6 +1,6 @@
 ---
 name: performance-audit
-description: Run the three-stage performance audit (performance-cartographer, then performance-evaluator, then a bounded reconciliation of at most two counter-rounds) and save docs/performance/agreed-findings.md. Use when asked to measure the driver's hot paths, audit the benchmark tooling and its evidence, find performance regressions or coverage gaps, or re-run the two-agent performance review.
+description: Run the three-stage performance audit; save docs/performance/agreed-findings.md.
 ---
 
 # Performance audit

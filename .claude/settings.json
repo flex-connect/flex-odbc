@@ -1,4 +1,16 @@
 {
+  "env": {
+    "CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS": "8000"
+  },
+  "skillOverrides": {
+    "architecture-audit": "user-invocable-only",
+    "backlog-audit": "user-invocable-only",
+    "document-audit": "user-invocable-only",
+    "memory-audit": "user-invocable-only",
+    "performance-audit": "user-invocable-only",
+    "security-audit": "user-invocable-only",
+    "workflow-audit": "user-invocable-only"
+  },
   "permissions": {
     "allow": [
       "Bash(git status:*)",
@@ -86,6 +98,16 @@
           {
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/block-agent-worktree-isolation.mjs\"",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/read-guard.mjs\"",
             "timeout": 15
           }
         ]

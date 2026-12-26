@@ -1,6 +1,6 @@
 ---
 name: task-tester
-description: Use before implementing a flex-odbc entrypoint or phase to add SQL Server baseline scenarios, capture responses, update required-scenario names, and write the replay test spec. Do not implement driver behavior.
+description: Add baseline scenarios, capture responses, and write the replay test spec before implementation.
 tools: Bash, PowerShell, Read, Write, Edit, Glob, Grep, WebFetch
 model: haiku
 ---
@@ -38,7 +38,7 @@ You are the tester for flex-odbc. Follow
 - Run `dotnet build` / `dotnet run` with PowerShell, not the Bash tool.
 - The ODBC reference decides behavior and SQLSTATEs; a capture is the oracle
   only where the reference is silent or explicitly driver-defined. If a capture
-  contradicts the reference, record the deviation in `docs/deferred.md` and
+  contradicts the reference, record the deviation in `docs/deferred/open.md` and
   proceed (an explicit `PENDING_REPLAY` entry, never the host expectation);
   escalate only when the reference is genuinely ambiguous.
 - Return the skill's handoff report (40 lines or fewer).

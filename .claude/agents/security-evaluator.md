@@ -1,6 +1,6 @@
 ---
 name: security-evaluator
-description: Use after security-cartographer to re-review every dismissed CodeQL alert and check docs/security-review.md against the flex-odbc code and tests in both directions, writing docs/security/security-review.md. Read-only; never edits implementation, never dismisses or un-dismisses an alert.
+description: Re-review dismissed CodeQL alerts and docs/security-review.md; write docs/security/security-review.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: opus
 ---

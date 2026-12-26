@@ -1,6 +1,6 @@
 ---
 name: architecture-audit
-description: Run the three-stage architecture audit (architecture-cartographer, then architecture-evaluator, then a bounded reconciliation of at most two counter-rounds) and save docs/architecture/agreed-findings.md. Use when asked to refresh the code map, run the architecture evaluation, audit the codebase for anti-patterns, or re-run the two-agent review.
+description: Run the three-stage architecture audit; save docs/architecture/agreed-findings.md.
 ---
 
 # Architecture audit

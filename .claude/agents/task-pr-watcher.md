@@ -1,6 +1,6 @@
 ---
 name: task-pr-watcher
-description: Use by task-architect during delivery follow-up to poll a flex-odbc pull request read-only and report check, conflict, and mergeability state. Never edits, pushes, or merges.
+description: Poll a flex-odbc PR read-only and report check, conflict, and mergeability state as JSON.
 tools: Bash, PowerShell, Read, Grep
 model: haiku
 ---
