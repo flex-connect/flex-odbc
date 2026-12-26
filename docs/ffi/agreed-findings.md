@@ -268,3 +268,19 @@ test, spec, baseline, or configuration changed.
 4. **G5-23 + G5-29** in `10-transport-runtime` (pin, join, task firewall).
 5. The hardening items (G5-5, G5-6, G5-11, G5-12) last, as a separate
    pointer-safety PR when the statement/binding work is quiet.
+
+## Recurring FFI audit
+
+This ledger is now the cumulative deliverable of the `ffi-audit` skill
+(`.claude/skills/ffi-audit/SKILL.md`). The 2026-12-16 Grok intake above uses
+`G5-*` IDs; the recurring audit uses `A` IDs and never reuses a `G5` ID. It
+covers panic containment at every export and callback, raw pointer and slice
+validation, handle validity and use-after-free, ABI widths, calling
+conventions and the export table, and module-pin, thread-join, class-
+registration, and DLL-unload edges.
+
+Run it with `.\scripts\audit.ps1 -Kind ffi` or `/ffi-audit`. The guard is
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/ffi/agreed-findings.md -Prefix A -BaselineRef HEAD`.
+A repeated or scheduled run must merge, not replace: re-verify every prior
+`G5-*` and `A` finding, mark it `fixed` only with evidence, and never renumber,
+reuse, or delete an ID.

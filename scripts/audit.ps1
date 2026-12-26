@@ -5,7 +5,9 @@ Run one flex-odbc audit with a cumulative-ledger guard.
 .DESCRIPTION
 Starts one `claude -p` process that invokes the document-audit,
 architecture-audit, security-audit, workflow-audit, memory-audit,
-performance-audit, or backlog-audit skill. Before the run it snapshots the tracked deliverable;
+performance-audit, compliance-audit, ffi-audit, design-patterns-audit,
+concurrency-audit, test-quality-audit, wire-protocol-audit, or backlog-audit
+skill. Before the run it snapshots the tracked deliverable;
 after the run it verifies with `scripts/check-audit-deliverable.ps1` that every
 prior finding ID is still present. On a timeout, a nonzero exit, or a lost
 finding, it restores the snapshot and fails, so a repeated or scheduled run
@@ -33,6 +35,21 @@ read-only for tracked files except the cumulative ledger; the only other writes
 are report-only benchmark artifacts under `.local/perf/`. Accepted bounded code
 findings are queued with their measurement contract; tooling-only, baseline,
 protocol/ADR, and `.claude/` findings are not queued.
+`compliance` writes `docs/compliance/agreed-findings.md` with `C` IDs (the
+2026-12-16 Grok intake uses `C4-*`; new findings start at `C5`). It covers
+ODBC 3.5 compliance and the error/diagnostics surface.
+`ffi` writes `docs/ffi/agreed-findings.md` with `A` IDs (the 2026-12-16 Grok
+intake uses `G5-*`). It covers FFI, ABI, and panic safety.
+`design-patterns` writes
+`docs/architecture/design-patterns-agreed-findings.md` with `DP` IDs. It
+covers module-level design: cohesion, coupling, state, dispatch, errors, and
+domain placement.
+`concurrency` writes `docs/concurrency/agreed-findings.md` with `T` IDs. It
+covers locks, races, atomics, async tasks, and deadlocks.
+`test-quality` writes `docs/testing/agreed-findings.md` with `Q` IDs. It
+covers test assertions, flakiness, coverage, fixtures, tiers, and isolation.
+`wire-protocol` writes `docs/wire/agreed-findings.md` with `V` IDs. It covers
+proto compatibility, capabilities, version pins, and server SDK parity.
 `backlog` delegates to `scripts/backlog-audit.ps1`: it runs the deterministic
 backlog scan, then the backlog-audit skill, and updates
 `docs/deferred/backlog-audit.md` with a verdict, Priority, Effort, and evidence
@@ -64,11 +81,17 @@ audit runs, and no document, log, snapshot, or queue changes.
 .\scripts\audit.ps1 -Kind performance -WhatIf
 .\scripts\audit.ps1 -Kind backlog
 .\scripts\audit.ps1 -Kind backlog -WhatIf
+.\scripts\audit.ps1 -Kind compliance -WhatIf
+.\scripts\audit.ps1 -Kind ffi -WhatIf
+.\scripts\audit.ps1 -Kind design-patterns -WhatIf
+.\scripts\audit.ps1 -Kind concurrency -WhatIf
+.\scripts\audit.ps1 -Kind test-quality -WhatIf
+.\scripts\audit.ps1 -Kind wire-protocol -WhatIf
 .\scripts\audit.ps1 -Kind document -WhatIf
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [ValidateSet('document', 'architecture', 'security', 'workflow', 'memory', 'performance', 'backlog')][string]$Kind = 'document',
+    [ValidateSet('document', 'architecture', 'security', 'workflow', 'memory', 'performance', 'compliance', 'ffi', 'design-patterns', 'concurrency', 'test-quality', 'wire-protocol', 'backlog')][string]$Kind = 'document',
     [string]$ClaudePath = '',
     [int]$TimeoutMinutes = 120,
     [switch]$Queue,
@@ -113,6 +136,12 @@ switch ($auditKind) {
     'workflow' { $deliverable = 'docs\workflow\agreed-findings.md'; $prefix = 'W' }
     'memory' { $deliverable = 'docs\memory\agreed-findings.md'; $prefix = 'M' }
     'performance' { $deliverable = 'docs\performance\agreed-findings.md'; $prefix = 'P' }
+    'compliance' { $deliverable = 'docs\compliance\agreed-findings.md'; $prefix = 'C' }
+    'ffi' { $deliverable = 'docs\ffi\agreed-findings.md'; $prefix = 'A' }
+    'design-patterns' { $deliverable = 'docs\architecture\design-patterns-agreed-findings.md'; $prefix = 'DP' }
+    'concurrency' { $deliverable = 'docs\concurrency\agreed-findings.md'; $prefix = 'T' }
+    'test-quality' { $deliverable = 'docs\testing\agreed-findings.md'; $prefix = 'Q' }
+    'wire-protocol' { $deliverable = 'docs\wire\agreed-findings.md'; $prefix = 'V' }
 }
 $skill = "$auditKind-audit"
 $deliverablePath = Join-Path $script:RepoRoot $deliverable

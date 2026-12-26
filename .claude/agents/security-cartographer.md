@@ -43,9 +43,24 @@ Scope and method:
   each surface, list the code files, the tests, and the doc section, with
   paths. Include the self-tests that cover each surface when one exists; say
   "no test" when none does.
+- Inventory the **resilience** surfaces: TLS verification and redirect policy
+  (`sdk/src/ipc/grpc.rs`, `sdk/src/platform/winhttp.rs`,
+  `sdk/src/ipc/trust_roots.rs`), OAuth device-code and loopback flows
+  (`sdk/src/oauth/*`), launch and trust checks (`sdk/src/launcher.rs`,
+  `sdk/src/platform/security.rs`, `sdk/src/setup_engine/provider.rs`,
+  `setup/src/*`), server-side auth order and connection caps
+  (`crates/flex-odbc-server/src/*`), and wire resilience (malformed or
+  oversized messages, recursion depth, bounded diagnostics). For each, record
+  the code `file:line`, the test, and the failure mode.
+- Inventory the **supply-chain** surfaces: `deny.toml`, the CI
+  `dependency_scan` job (`.github/workflows/ci.yml`), `.github/dependabot.yml`,
+  `.github/workflows/scorecard.yml`, the detached `fuzz/Cargo.lock`, the NuGet
+  and Maven dependency files, and the GitHub Actions allowlist. Record what
+  each covers and what it does not.
 - Add a **Gaps and open questions** section: policy rows with no visible
   implementation or test, code allowances with no policy row, alerts you could
-  not read, and anything you could not verify. Mark inferences as "inferred".
+  not read, resilience surfaces with no test, supply-chain ecosystems with no
+  scan, and anything you could not verify. Mark inferences as "inferred".
 
 Do not judge design, assign severity, recommend fixes, or state a verdict; that
 is the security-evaluator's job. Never edit implementation, tests, specs,

@@ -5,10 +5,16 @@
   "skillOverrides": {
     "architecture-audit": "user-invocable-only",
     "backlog-audit": "user-invocable-only",
+    "compliance-audit": "user-invocable-only",
+    "concurrency-audit": "user-invocable-only",
+    "design-patterns-audit": "user-invocable-only",
     "document-audit": "user-invocable-only",
+    "ffi-audit": "user-invocable-only",
     "memory-audit": "user-invocable-only",
     "performance-audit": "user-invocable-only",
     "security-audit": "user-invocable-only",
+    "test-quality-audit": "user-invocable-only",
+    "wire-protocol-audit": "user-invocable-only",
     "workflow-audit": "user-invocable-only"
   },
   "permissions": {
