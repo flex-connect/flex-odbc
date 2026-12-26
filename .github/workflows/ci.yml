@@ -275,9 +275,9 @@ jobs:
       - name: Build test-harness and perf benchmark tool
         run: cargo build -p flex-odbc-test-harness -p flex-odbc-perf
 
-      # The perf job runs the benchmark in release; building it here lets the
-      # shared cache carry the release binary so the perf job does not compile
-      # the tonic/tokio stack again.
+      # The perf job runs the benchmark in release and needs this job, so it
+      # restores the cache saved here and does not compile the tonic/tokio
+      # stack again.
       - name: Build release test-harness, mock sidecar, and perf benchmark tool
         run: cargo build --release -p flex-odbc-test-harness -p flex-odbc-perf
 
@@ -967,8 +967,10 @@ jobs:
 
   perf:
     name: Performance benchmark
-    needs: changes
-    if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
+    # Build skips docs-only diffs and the weekly schedule, and a skipped or
+    # failed dependency skips this job too. Waiting for Build lets the cache
+    # restore see the release benchmark binary and test DLL Build just saved.
+    needs: build
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -994,6 +996,14 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
+      # The ADR 0008 decision 11 test DLL carries the trust seam for --dll.
+      # Build already built and staged it as flex_odbc_test.dll.
+      - name: Download binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: flex-odbc-binaries
+          path: artifacts
+
       # ADR 0016 §8: the gate compares against the merge-base baseline, never
       # the PR's own update, so a PR cannot loosen the baseline it is gated by.
       - name: Resolve the merge-base baselines
@@ -1018,10 +1028,6 @@ jobs:
               }
               $content | Set-Content -Path "target\perf\baseline-$name" -Encoding utf8NoBOM
           }
-
-      # The ADR 0008 decision 11 test DLL carries the trust seam for --dll.
-      - name: Build test DLL
-        run: cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
 
       - name: Benchmark the local workload
         shell: pwsh
@@ -1049,7 +1055,7 @@ jobs:
           # against. A refreshed baseline's value (100,000) takes effect on the
           # first PR after it lands on main.
           $scanRows = [int](Get-Content -Raw -LiteralPath target\perf\baseline-mock-release.json | ConvertFrom-Json).scan_rows
-          & pwsh -NoProfile -File .\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -ScanRows $scanRows -Compare target\perf\baseline-mock-release.json -Enforce -RequireMatch -Out target\perf\mock-dll.json 2>&1 |
+          & pwsh -NoProfile -File .\scripts\perf.ps1 -Target mock -Dll artifacts\flex_odbc_test.dll -Profile release -ScanRows $scanRows -Compare target\perf\baseline-mock-release.json -Enforce -RequireMatch -Out target\perf\mock-dll.json 2>&1 |
               Tee-Object -FilePath target\perf\mock-dll.log
           if ($LASTEXITCODE -ne 0) {
               $why = switch ($LASTEXITCODE) {
