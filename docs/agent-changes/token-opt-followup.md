@@ -103,3 +103,16 @@ These were drafted with the analysis and are not in PR #993 or this follow-up:
   `max_price`/`allow_fallbacks`; keep `max_price: {prompt: 0.1, completion: 0.5}`
   and `allow_fallbacks: true`.
 - **Memory index**: trim the user-level `MEMORY.md` index (not a repo file).
+
+## Monitored (deferred)
+
+These wait for a week of per-model usage data or a CLI check; each is recorded
+in `docs/deferred/open.md`:
+
+- `DEF-2026-12-26-token-opt-compaction-window` — compaction window 256000 ->
+  192000/160000 decision.
+- `DEF-2026-12-26-token-opt-per-invocation-reasoning` —
+  `CLAUDE_CODE_DISABLE_THINKING=1` trial on the `triage`/`pr-followup` labels.
+- `DEF-2026-12-26-token-opt-soft-maxturns` — soft `maxTurns` cap on
+  `task-coder`/`task-tester`.
+- `DEF-2026-12-26-token-opt-usage-open-questions` — open questions 1-3, 9, 10.
