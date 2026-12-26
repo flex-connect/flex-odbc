@@ -28,6 +28,10 @@
 - `.claude/agents/performance-cartographer.md`: stale
   `.claude/rules/wire-protocol.md` reference changed to `.claude/rules/wire-*.md`
   (folded from duplicate PR #994).
+- `.claude/agents/task-triage.md`: `model: haiku` → `model: sonnet`; the
+  `triage` queue label already runs `task-architect` on sonnet, and the
+  first-pass diagnosis now reasons at the same tier. The role table in
+  `docs/ai-assisted-development.md` is updated.
 - `docs/agent-changes/bulk-operations-behavior-rule.md` and
   `column-detail-metadata-behavior-rule.md`: marked applied, attributed to PR
   #966 and the PR #993 split, and pointed at the split rule files.
@@ -46,11 +50,11 @@
    fallback safety?
 4. Reasoning: 57% of completion (12.31M; the `triage` label 86.8% thinking,
    `architect` 63.8%). The `triage` label runs `--agent task-architect`
-   (sonnet), not the haiku `task-triage` subagent, so the 86.8% is the
-   architect's recovery thinking; `task-triage` is `model: haiku`. Is
-   disabling thinking on the `triage`/`pr-followup` labels the right first
-   trial (it would hit the architect), or should `task-triage` be raised to
-   sonnet? What quality metric gates it?
+   (sonnet), not the `task-triage` subagent, so the 86.8% is the architect's
+   recovery thinking; `task-triage` was `model: haiku` and is now `sonnet` in
+   this follow-up. Is disabling thinking on the `triage`/`pr-followup` labels
+   the right first trial (it would hit the architect)? What quality metric
+   gates it?
 5. Rules split: is the current 11-file ODBC + 3-file wire partition the best
    split under the 15 KB budget, or would per-function rules or a rule index
    load less unrelated context?
