@@ -318,13 +318,14 @@ impl Buffers {
         }
     }
 
-    /// Time each of the eight `SQLGetData` calls individually.
+    /// Time each of the eight `SQLGetData` calls individually, pushing each
+    /// call's elapsed time to `samples` and returning their sum.
     pub(crate) fn timed_getdata(
         &mut self,
         transport: &dyn Transport,
         stmt: SQLHSTMT,
         samples: &mut Vec<u64>,
-    ) {
+    ) -> u64 {
         let targets: [(u16, SQLSMALLINT, SQLPOINTER, SQLLEN); 8] = [
             (
                 1,
@@ -350,6 +351,7 @@ impl Buffers {
             ),
             (8, SQL_C_CHAR, self.binary.as_mut_ptr().cast(), 16),
         ];
+        let mut total = 0u64;
         for (index, (column, target, pointer, length)) in targets.into_iter().enumerate() {
             let start = Instant::now();
             let code = transport.get_data(
@@ -360,9 +362,12 @@ impl Buffers {
                 length,
                 &mut self.indicators[index],
             );
-            samples.push(start.elapsed().as_nanos() as u64);
+            let elapsed = start.elapsed().as_nanos() as u64;
+            samples.push(elapsed);
+            total += elapsed;
             check(code, "SQLGetData (scan)");
         }
+        total
     }
 
     fn family_target(&mut self, family: usize) -> (SQLSMALLINT, SQLPOINTER, SQLLEN) {

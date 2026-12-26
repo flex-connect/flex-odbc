@@ -209,6 +209,15 @@ the shared cache carries the binary, and the LOB workload serves 600 rows
 (120 MB). The recorded workload and the 200% tolerance are unchanged; the mock
 baseline is re-captured with `-ScanRows 100000`.
 
+Runtime reduction (2026-12-26): the mock scan variants and the LOB phases each
+run one pass that records both their `.call` and `.page`/`.page100` phases
+instead of one pass per phase, with the same phase names, order, sample
+counts, and p95 semantics; the mock warm-up child also runs `--iterations 1
+--warmup 0`; and the workflows pin `RUSTUP_TOOLCHAIN` to the installed
+toolchain so jobs that do not install `rustfmt`/`clippy` skip rustup's lazy
+component download from `rust-toolchain.toml`. The recorded workload, sample
+counts, and the 200% tolerance are unchanged; no baseline refresh is needed.
+
 Single-phase retry (2026-12-24): when a matched comparison reports a regressed
 phase, the tool re-runs only that phase on a fresh connection before failing —
 up to 3 retries per phase, a 1 s cooldown before each retry, and a 120 s total

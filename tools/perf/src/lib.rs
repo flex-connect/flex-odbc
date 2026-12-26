@@ -110,12 +110,16 @@ const WARMUP_SCAN_ROWS: &str = "1000";
 
 /// Strip the flags the warm-up child must not receive: `--out <path>`,
 /// `--compare <path>`, `--enforce`, `--require-match`, `--scan-rows <N>`, and
-/// `--skip-lob`. For `--target mock`, append `--skip-lob --scan-rows 1000` so
-/// the warm-up touches every phase without paying for the full scan or LOB
-/// workload; the recorded run still measures the full workload.
+/// `--skip-lob`. For `--target mock`, also strip `--iterations <N>` and
+/// `--warmup <N>` and append `--skip-lob --scan-rows 1000 --iterations 1
+/// --warmup 0` so the warm-up touches every phase once without paying for the
+/// full scan, LOB, or iteration workload; the recorded run still measures the
+/// full workload.
 fn warmup_args(args: &[OsString]) -> Vec<OsString> {
+    let mock_target = args
+        .windows(2)
+        .any(|pair| pair[0].to_string_lossy() == "--target" && pair[1].to_string_lossy() == "mock");
     let mut stripped = Vec::with_capacity(args.len());
-    let mut mock_target = false;
     let mut index = 0;
     while index < args.len() {
         let flag = args[index].to_string_lossy();
@@ -123,19 +127,11 @@ fn warmup_args(args: &[OsString]) -> Vec<OsString> {
             "--out" | "--compare" | "--scan-rows" => {
                 index += 2;
             }
+            "--iterations" | "--warmup" if mock_target => {
+                index += 2;
+            }
             "--enforce" | "--require-match" | "--skip-lob" => {
                 index += 1;
-            }
-            "--target" => {
-                if let Some(value) = args.get(index + 1) {
-                    mock_target = value.to_string_lossy() == "mock";
-                    stripped.push(args[index].clone());
-                    stripped.push(value.clone());
-                    index += 2;
-                } else {
-                    stripped.push(args[index].clone());
-                    index += 1;
-                }
             }
             _ => {
                 stripped.push(args[index].clone());
@@ -147,6 +143,10 @@ fn warmup_args(args: &[OsString]) -> Vec<OsString> {
         stripped.push(OsString::from("--skip-lob"));
         stripped.push(OsString::from("--scan-rows"));
         stripped.push(OsString::from(WARMUP_SCAN_ROWS));
+        stripped.push(OsString::from("--iterations"));
+        stripped.push(OsString::from("1"));
+        stripped.push(OsString::from("--warmup"));
+        stripped.push(OsString::from("0"));
     }
     stripped
 }
@@ -408,6 +408,8 @@ mod tests {
             "--library",
             "--iterations",
             "3",
+            "--warmup",
+            "2",
             "--out",
             "target/perf/out.json",
             "--compare",
@@ -423,11 +425,13 @@ mod tests {
                 "--target",
                 "mock",
                 "--library",
-                "--iterations",
-                "3",
                 "--skip-lob",
                 "--scan-rows",
-                "1000"
+                "1000",
+                "--iterations",
+                "1",
+                "--warmup",
+                "0"
             ])
         );
         assert_eq!(
@@ -449,7 +453,11 @@ mod tests {
                 "flex_odbc.dll",
                 "--skip-lob",
                 "--scan-rows",
-                "1000"
+                "1000",
+                "--iterations",
+                "1",
+                "--warmup",
+                "0"
             ])
         );
         assert_eq!(

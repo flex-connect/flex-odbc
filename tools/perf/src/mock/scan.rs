@@ -58,80 +58,76 @@ fn block_calls(scan_rows: usize) -> usize {
     scan_rows.min(BLOCK_ROWS).div_ceil(BLOCK_ROWSET)
 }
 
-fn scan_getdata_call(transport: &dyn Transport, dbc: SQLHDBC, scan_rows: usize) -> PhaseSamples {
-    let stmt = prepare_scan(transport, dbc);
-    let mut buffers = Buffers::new();
-    let mut samples = Vec::with_capacity(scan_rows.saturating_mul(8));
-    for _ in 0..scan_rows {
-        check(transport.fetch(stmt), "SQLFetch (scan getdata)");
-        buffers.timed_getdata(transport, stmt, &mut samples);
-    }
-    free_stmt_handle(transport, stmt);
-    PhaseSamples {
-        name: "mock.scan.getdata.call",
-        samples,
-    }
-}
-
-fn scan_getdata_page100(transport: &dyn Transport, dbc: SQLHDBC, scan_rows: usize) -> PhaseSamples {
+/// Run the getdata scan variant once, producing both the per-call and the
+/// per-page samples from the same pass.
+fn scan_getdata(
+    transport: &dyn Transport,
+    dbc: SQLHDBC,
+    scan_rows: usize,
+) -> (PhaseSamples, PhaseSamples) {
     let stmt = prepare_scan(transport, dbc);
     let mut buffers = Buffers::new();
     let pages = page_count(scan_rows);
-    let mut samples = Vec::with_capacity(pages);
+    let mut call_samples = Vec::with_capacity(scan_rows.saturating_mul(8));
+    let mut page_samples = Vec::with_capacity(pages);
     for page in 0..pages {
         let mut elapsed = 0u64;
         for _ in 0..rows_in_page(page, scan_rows) {
             // The advancing fetch runs outside the clock.
-            check(transport.fetch(stmt), "SQLFetch (scan getdata page100)");
-            let start = Instant::now();
-            buffers.read_cells(transport, stmt);
-            elapsed += start.elapsed().as_nanos() as u64;
+            check(transport.fetch(stmt), "SQLFetch (scan getdata)");
+            elapsed += buffers.timed_getdata(transport, stmt, &mut call_samples);
         }
-        samples.push(elapsed);
+        page_samples.push(elapsed);
     }
     free_stmt_handle(transport, stmt);
-    PhaseSamples {
-        name: "mock.scan.getdata.page100",
-        samples,
-    }
+    (
+        PhaseSamples {
+            name: "mock.scan.getdata.call",
+            samples: call_samples,
+        },
+        PhaseSamples {
+            name: "mock.scan.getdata.page100",
+            samples: page_samples,
+        },
+    )
 }
 
-fn scan_bindcol_call(transport: &dyn Transport, dbc: SQLHDBC, scan_rows: usize) -> PhaseSamples {
-    let stmt = prepare_scan(transport, dbc);
-    let mut buffers = Buffers::new();
-    buffers.bind_all(transport, stmt);
-    let mut samples = Vec::with_capacity(scan_rows);
-    for _ in 0..scan_rows {
-        let start = Instant::now();
-        let code = transport.fetch(stmt);
-        samples.push(start.elapsed().as_nanos() as u64);
-        check(code, "SQLFetch (scan bindcol)");
-    }
-    free_stmt_handle(transport, stmt);
-    PhaseSamples {
-        name: "mock.scan.bindcol.call",
-        samples,
-    }
-}
-
-fn scan_bindcol_page100(transport: &dyn Transport, dbc: SQLHDBC, scan_rows: usize) -> PhaseSamples {
+/// Run the bound scan variant once, producing both the per-call and the
+/// per-page samples from the same pass.
+fn scan_bindcol(
+    transport: &dyn Transport,
+    dbc: SQLHDBC,
+    scan_rows: usize,
+) -> (PhaseSamples, PhaseSamples) {
     let stmt = prepare_scan(transport, dbc);
     let mut buffers = Buffers::new();
     buffers.bind_all(transport, stmt);
     let pages = page_count(scan_rows);
-    let mut samples = Vec::with_capacity(pages);
+    let mut call_samples = Vec::with_capacity(scan_rows);
+    let mut page_samples = Vec::with_capacity(pages);
     for page in 0..pages {
-        let start = Instant::now();
+        let mut elapsed = 0u64;
         for _ in 0..rows_in_page(page, scan_rows) {
-            check(transport.fetch(stmt), "SQLFetch (scan bindcol page100)");
+            let start = Instant::now();
+            let code = transport.fetch(stmt);
+            let call_elapsed = start.elapsed().as_nanos() as u64;
+            call_samples.push(call_elapsed);
+            elapsed += call_elapsed;
+            check(code, "SQLFetch (scan bindcol)");
         }
-        samples.push(start.elapsed().as_nanos() as u64);
+        page_samples.push(elapsed);
     }
     free_stmt_handle(transport, stmt);
-    PhaseSamples {
-        name: "mock.scan.bindcol.page100",
-        samples,
-    }
+    (
+        PhaseSamples {
+            name: "mock.scan.bindcol.call",
+            samples: call_samples,
+        },
+        PhaseSamples {
+            name: "mock.scan.bindcol.page100",
+            samples: page_samples,
+        },
+    )
 }
 
 /// The column-wise array buffers for the block-cursor phases.
@@ -314,11 +310,13 @@ pub fn run(
     let dbc = alloc_dbc(transport, env);
     driver_connect(transport, dbc, connection_text);
 
+    let (getdata_call, getdata_page) = scan_getdata(transport, dbc, scan_rows);
+    let (bindcol_call, bindcol_page) = scan_bindcol(transport, dbc, scan_rows);
     let phases = vec![
-        scan_getdata_call(transport, dbc, scan_rows),
-        scan_getdata_page100(transport, dbc, scan_rows),
-        scan_bindcol_call(transport, dbc, scan_rows),
-        scan_bindcol_page100(transport, dbc, scan_rows),
+        getdata_call,
+        getdata_page,
+        bindcol_call,
+        bindcol_page,
         block_phase(
             "mock.block.fetch",
             false,
@@ -373,10 +371,22 @@ pub(crate) fn rerun(
         let dbc = alloc_dbc(transport, env);
         driver_connect(transport, dbc, connection_text);
         let phase = match name {
-            "mock.scan.getdata.call" => scan_getdata_call(transport, dbc, scan_rows),
-            "mock.scan.getdata.page100" => scan_getdata_page100(transport, dbc, scan_rows),
-            "mock.scan.bindcol.call" => scan_bindcol_call(transport, dbc, scan_rows),
-            "mock.scan.bindcol.page100" => scan_bindcol_page100(transport, dbc, scan_rows),
+            "mock.scan.getdata.call" | "mock.scan.getdata.page100" => {
+                let (call, page) = scan_getdata(transport, dbc, scan_rows);
+                if name == "mock.scan.getdata.call" {
+                    call
+                } else {
+                    page
+                }
+            }
+            "mock.scan.bindcol.call" | "mock.scan.bindcol.page100" => {
+                let (call, page) = scan_bindcol(transport, dbc, scan_rows);
+                if name == "mock.scan.bindcol.call" {
+                    call
+                } else {
+                    page
+                }
+            }
             "mock.block.fetch" => block_phase(
                 "mock.block.fetch",
                 false,

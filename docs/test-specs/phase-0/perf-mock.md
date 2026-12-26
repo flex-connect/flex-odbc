@@ -856,7 +856,7 @@ flex-odbc-perf --serve --tls-cert PATH --tls-key PATH --bind ADDR --token-file P
   `--environments` are valid only with `--target mock`; supplying either with
   `--local` is a usage error naming the flag.
 - `--skip-lob` omits the two LOB phases (`mock.lob.getdata.page` and
-  `mock.lob.getdata.call`), which stream 120 MB each regardless of
+  `mock.lob.getdata.call`), which share one 120 MB stream regardless of
   `--iterations` and `--scan-rows`. It is valid only with `--target mock`;
   supplying it with `--local` or `--target sidecar` is a usage error naming
   the flag. The report lists the remaining phases in order.
@@ -1399,9 +1399,11 @@ Every `--target mock` benchmark run (`Parsed::Run`) first performs the
 discarded warm-up process run specified in `perf-local.md` ("Warm-up process
 run"): `lib.rs::run` spawns `current_exe()` once with the same arguments minus
 `--out <path>`, `--compare <path>`, `--enforce`, `--require-match`,
-`--scan-rows <N>`, and `--skip-lob`, appending `--skip-lob --scan-rows 1000`,
-with `FLEX_ODBC_PERF_WARMUP_CHILD=1`; the child runs the mock workload with
-that cheap scan and no LOB phases (including its own `--serve` sidecar),
+`--scan-rows <N>`, `--skip-lob`, `--iterations <N>`, and `--warmup <N>`,
+appending `--skip-lob --scan-rows 1000 --iterations 1 --warmup 0`, with
+`FLEX_ODBC_PERF_WARMUP_CHILD=1`; the child runs the mock workload with
+that cheap scan, one iteration, no warmup, and no LOB phases (including its
+own `--serve` sidecar),
 writes no `--out` file, and does no comparison, and the parent then runs the
 recorded workload with its own `--serve` sidecar. The warm-up child's stdout is discarded and its stderr is
 captured; a failing warm-up child aborts the parent with an error containing
@@ -1417,8 +1419,8 @@ the same `measure()` helper (warmup unrecorded, then `iterations` recorded
 samples), and its p95 is in the millisecond range (comparable to
 `mock.env.parallel`) so the scale is stable. It is report-only: the comparison
 excludes the chosen calibrator from compared phases. The two `mock.lob.*`
-phases stream the 120 MB `perf_lob` result (600 rows of 200,000 bytes) and
-ignore `--iterations` and `--scan-rows`; `--skip-lob` omits them.
+phases share one pass over the 120 MB `perf_lob` result (600 rows of 200,000
+bytes) and ignore `--iterations` and `--scan-rows`; `--skip-lob` omits them.
 
 One environment (`SQLAllocHandle(SQL_HANDLE_ENV)`, then
 `SQLSetEnvAttr(SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC3)`), one DBC, and one
@@ -1449,14 +1451,14 @@ allocates its own fresh statement where the table says so. Connection string is
 | `mock.calibrate.cpu` | fixed CPU work in the benchmark process (no driver call, no I/O, no allocation), deterministic, `std::hint::black_box`; one sample is one execution of the fixed work | none |
 | `mock.convert.query` | one `SQLExecDirect` of the `perf_convert` query, then fetch every row and read every column with its non-default `SQLGetData` target (`perf-datatype-conversion.md`) | `SQLFreeStmt(stmt, SQL_CLOSE)` |
 | `mock.convert.page` | one page of `SQLFetch` calls over the 500 bound rows of the `perf_convert` query (one page, no round trip) | `SQLFreeStmt(stmt, SQL_CLOSE)`, then `SQLExecute(stmt)` |
-| `mock.scan.getdata.call` | each `SQLGetData` call of the scan variant is one sample | scan runs once; see below |
-| `mock.scan.getdata.page100` | one 100-row window of the scan variant is one sample; `SQLFetch` advances outside the clock and the window times the eight `SQLGetData` calls per row summed (§ Scan contract) | scan runs once |
-| `mock.scan.bindcol.call` | each `SQLFetch` call of the bound scan variant is one sample | scan runs once |
-| `mock.scan.bindcol.page100` | one 100-row window of the bound scan variant is one sample; the window times the bound `SQLFetch` calls (§ Scan contract) | scan runs once |
+| `mock.scan.getdata.call` | each `SQLGetData` call of the scan variant is one sample | scan runs once for both getdata phases; see below |
+| `mock.scan.getdata.page100` | one 100-row window of the scan variant is one sample; `SQLFetch` advances outside the clock and the window times the eight `SQLGetData` calls per row summed (§ Scan contract) | scan runs once for both getdata phases |
+| `mock.scan.bindcol.call` | each `SQLFetch` call of the bound scan variant is one sample | scan runs once for both bindcol phases |
+| `mock.scan.bindcol.page100` | one 100-row window of the bound scan variant is one sample; the window times the bound `SQLFetch` calls (§ Scan contract) | scan runs once for both bindcol phases |
 | `mock.block.fetch` | one 100-row block page: 10 `SQLFetch(stmt)` calls at row array size 10, each returning 10 rows (§ Block cursor phases) | `SQLFreeStmt(stmt, SQL_CLOSE)`, then `SQLExecute(stmt)` |
 | `mock.block.fetch_scroll` | one 100-row block page: 10 `SQLFetchScroll(stmt, SQL_FETCH_NEXT, 0)` calls at row array size 10, each returning 10 rows (§ Block cursor phases) | `SQLFreeStmt(stmt, SQL_CLOSE)`, then `SQLExecute(stmt)` |
-| `mock.lob.getdata.page` | reading one page of the `perf_lob` result (20 rows, each streamed with `SQLGetData`) is one sample; 30 samples | the LOB query executes once per variant; no per-sample reset |
-| `mock.lob.getdata.call` | each data-bearing `SQLGetData` call of the `perf_lob` stream is one sample (4 calls per row); 2,400 samples | the LOB query executes once per variant; no per-sample reset |
+| `mock.lob.getdata.page` | reading one page of the `perf_lob` result (20 rows, each streamed with `SQLGetData`) is one sample; 30 samples | the LOB query executes once for both LOB phases; no per-sample reset |
+| `mock.lob.getdata.call` | each data-bearing `SQLGetData` call of the `perf_lob` stream is one sample (4 calls per row); 2,400 samples | the LOB query executes once for both LOB phases; no per-sample reset |
 
 Buffer and binding table for `mock.getdata.small`, the scan, the steady-state
 small phases, `mock.bindcol.small`, `mock.columns200.fetch`, and the block
@@ -1499,7 +1501,8 @@ reference's Unicode rule.
 ### Scan contract
 
 Each scan variant executes `select n from perf_scan` once and walks every row
-(the phrase "samples equals the number of pages or calls" means these phases
+in a single pass that records both its `.call` and `.page100` phases (the
+phrase "samples equals the number of pages or calls" means these phases
 ignore `--iterations`):
 
 - `mock.scan.getdata.call`: `SQLFetch` each row and run the eight `SQLGetData`
@@ -1525,7 +1528,8 @@ of the host page size. A scan phase's report entry has
 `samples = P` or `samples = scan_rows * 8` / `scan_rows` as above, and the
 normalized metrics. `--warmup` does not apply to a scan phase; the scan's own
 pre-pass is the one execution. The scan is one pass per variant, so the four
-scan phases are four executions of the query. `mock.scan.getdata.page100` and
+scan phases are two executions of the query (one getdata pass, one bindcol
+pass). `mock.scan.getdata.page100` and
 `mock.scan.bindcol.page100` are the renamed `.page` phases; the `.page` names
 no longer exist in `mock::PHASES`, `scan::PHASES`, or a report.
 
@@ -1933,8 +1937,9 @@ Per-scenario outcome:
     phases; baseline and run phase sets must match.
   - The warm-up process run sequentially starts the perf sidecar twice
     (warm-up child, then recorded parent run). The mock warm-up child is cheap
-    (`--skip-lob --scan-rows 1000`), so it adds seconds rather than a second
-    full benchmark. The recorded report and its sample counts are unchanged.
+    (`--skip-lob --scan-rows 1000 --iterations 1 --warmup 0`), so it adds
+    seconds rather than a second full benchmark. The recorded report and its
+    sample counts are unchanged.
   - `mock_mode` is read from the inherited `MOCK_SIDECAR_MODE` by both the
     parent and the warm-up child with the same mapping (unset/empty/other →
     `"ok"`), so the recorded value stays consistent with the sidecar that
