@@ -332,7 +332,11 @@ scope, and the governing ADR/contract constraint.
   matched regression re-runs only the regressed phases on a fresh connection
   (up to 3 retries, 1 s cooldown, 120 s budget; the calibrator is never
   re-run) before exit 3, and the report records `retry: { attempts, phases }`.
-  Stage 2
+  After Build (2026-12-26): the `perf` job `needs: build` (no `if` guard; a
+  skipped or failed `build` skips it), downloads the `flex-odbc-binaries`
+  artifact, and passes `-Dll artifacts\flex_odbc_test.dll` to the mock run
+  instead of building the test DLL itself, so the cache `build` saves for the
+  same commit is visible to the restore. Stage 2
   landed in #980/#984; Stage 3 remains open: collect 20 consecutive green
   enforced runs across at least two runner images, then the owner decision for
   required-check promotion (including the grill notes' open questions on

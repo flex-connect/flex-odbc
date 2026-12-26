@@ -97,6 +97,22 @@ carries `retry: { attempts, phases }` when a retry ran and stderr prints
 `flex-odbc-perf: retried N phase(s) in M attempt(s): <names>`. No workflow
 change; the job stays non-required.
 
+**Revision (after Build, 2026-12-26).** The `perf` job now `needs: build` and
+runs alongside the other test jobs instead of in parallel with `build`:
+
+- `needs: build` replaces `needs: changes`; the `if` guard is dropped because
+  `build` already skips docs-only diffs and the weekly `schedule`, and a
+  skipped dependency skips `perf`. A failed `build` now also skips `perf`.
+- The job downloads the `flex-odbc-binaries` artifact and passes
+  `-Dll artifacts\flex_odbc_test.dll` to the mock run instead of building the
+  test-trust-roots DLL itself; the artifact is the same
+  `target\test-dll\debug\flex_odbc.dll` the `build` job builds and stages as
+  `flex_odbc_test.dll`.
+- The cache restore now sees the cache `build` saved for the same commit, so
+  the release benchmark binary and the tonic/tokio stack built by `build` are
+  reused on the same run rather than only on the next run's restore.
+- The job stays non-required; no other job changes.
+
 ## Scope
 
 In scope:
@@ -184,8 +200,7 @@ One new top-level job in `.github/workflows/ci.yml`:
 ```yaml
   perf:
     name: Performance benchmark
-    needs: changes
-    if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
+    needs: build
     runs-on: windows-latest
     timeout-minutes: 45
 ```
@@ -193,11 +208,11 @@ One new top-level job in `.github/workflows/ci.yml`:
 - Job key `perf`, display name `Performance benchmark` (no existing job or
   check uses either; the nightly job is `Performance benchmark (nightly)` in
   `perf-benchmark.yml`).
-- `needs: changes` reads the existing `changes` job's `docs_only` output.
-- The guard matches the `build` job exactly: it runs on `pull_request` and on
-  `push` to `main`, skips a docs-only diff (`docs_only == 'true'`), and skips
-  the weekly `schedule` run (`github.event_name == 'schedule'`). It does not
-  add `!cancelled()`, matching `build`, not `dependency_scan`/`scripts_selftest`.
+- `needs: build` waits for the `build` job and inherits its guard: `build`
+  runs on `pull_request` and on `push` to `main`, skips a docs-only diff
+  (`docs_only == 'true'`), and skips the weekly `schedule` run
+  (`github.event_name == 'schedule'`); a skipped or failed `build` skips
+  `perf`. No `if` guard is needed.
 - `runs-on: windows-latest`, `timeout-minutes: 45`.
 - No new workflow trigger, permission, concurrency, or job-level environment
   is added; the job inherits the workflow's `permissions: contents: read`,
@@ -206,7 +221,8 @@ One new top-level job in `.github/workflows/ci.yml`:
   guard changes. The `build` job's release step also builds `flex-odbc-perf`
   (`cargo build --release -p flex-odbc-test-harness -p flex-odbc-perf`) so the
   shared cache carries the release benchmark binary and the `perf` job does not
-  compile the tonic/tokio stack again.
+  compile the tonic/tokio stack again; `needs: build` makes that cache visible
+  on the same run.
 
 ### Steps, in order
 
@@ -216,11 +232,11 @@ The exact pins are the ones the other jobs use in this tree:
 | --- | --- | --- | --- |
 | 1 | Checkout | `actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7` with `fetch-depth: 0` | Stage 1 used a plain checkout; Stage 2 adds full history for the merge-base baseline step (`git rev-parse HEAD` still works). |
 | 2 | Install Rust | `dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1` with `toolchain: 1.100.1` | Same pin and toolchain as the other jobs; no `components` (no rustfmt/clippy step). |
-| 3 | Cache Cargo | `actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6` with the `test`/`abi_test` shape: `path` `~/.cargo/registry`, `~/.cargo/git`, `target`; `key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}`; `restore-keys: ${{ runner.os }}-cargo-` | Restore-only; only `build` saves the shared cache. |
-| 4 | Build test DLL | `cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll` | Produces `target\test-dll\debug\flex_odbc.dll` with the ADR 0008 decision 11 trust seam for the `--dll` transport. |
+| 3 | Cache Cargo | `actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6` with the `test`/`abi_test` shape: `path` `~/.cargo/registry`, `~/.cargo/git`, `target`; `key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}`; `restore-keys: ${{ runner.os }}-cargo-` | Restore-only; only `build` saves the shared cache, and `needs: build` means the restore sees the cache saved for this commit. |
+| 4 | Download binaries | `actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8` with `name: flex-odbc-binaries`, `path: artifacts` | Provides `artifacts\flex_odbc_test.dll`, the `build` job's `target\test-dll\debug\flex_odbc.dll` with the ADR 0008 decision 11 trust seam for the `--dll` transport. |
 | 5 | Resolve the merge-base baselines (Stage 2) | `shell: pwsh`; `git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main`; `git merge-base HEAD origin/main`; `git show "${base}:tools/perf/baselines/<name>"` into `target\perf\baseline-local-release.json` and `target\perf\baseline-mock-release.json` | Fails if the fetch, merge base, or either baseline file is missing; the gate compares against the merge-base baseline, never the PR's own update. |
 | 6 | Benchmark the local workload | `shell: pwsh`; create `target\perf`; `& pwsh -NoProfile -File .\scripts\perf.ps1 -Profile release -Compare target\perf\baseline-local-release.json -Enforce -RequireMatch -Out target\perf\local.json 2>&1 \| Tee-Object -FilePath target\perf\local.log`; fail the step on a non-zero exit | Enforced against the merge-base local baseline; exit 3 names a regression, exit 4 a machine-tag mismatch. |
-| 7 | Benchmark the mock target over the DLL transport | `shell: pwsh`; create `target\perf`; read `$scanRows` from the merge-base `target\perf\baseline-mock-release.json` (`scan_rows`); `& pwsh -NoProfile -File .\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -ScanRows $scanRows -Compare target\perf\baseline-mock-release.json -Enforce -RequireMatch -Out target\perf\mock-dll.json 2>&1 \| Tee-Object -FilePath target\perf\mock-dll.log`; fail the step on a non-zero exit | Separate invocation; enforced against the merge-base mock DLL baseline; the scan workload matches the baseline's `scan_rows` (1,000,000 against the pre-refresh baseline, 100,000 once the refreshed baseline is on main), so the machine tag's `scan_rows` key matches the baseline it is compared against. |
+| 7 | Benchmark the mock target over the DLL transport | `shell: pwsh`; create `target\perf`; read `$scanRows` from the merge-base `target\perf\baseline-mock-release.json` (`scan_rows`); `& pwsh -NoProfile -File .\scripts\perf.ps1 -Target mock -Dll artifacts\flex_odbc_test.dll -Profile release -ScanRows $scanRows -Compare target\perf\baseline-mock-release.json -Enforce -RequireMatch -Out target\perf\mock-dll.json 2>&1 \| Tee-Object -FilePath target\perf\mock-dll.log`; fail the step on a non-zero exit | Separate invocation; enforced against the merge-base mock DLL baseline; the scan workload matches the baseline's `scan_rows` (1,000,000 against the pre-refresh baseline, 100,000 once the refreshed baseline is on main), so the machine tag's `scan_rows` key matches the baseline it is compared against. |
 | 8 | Upload the performance reports | `if: always()`; `actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7`; `name: perf-reports`; `path` `target/perf/local.json`, `target/perf/mock-dll.json`, `target/perf/baseline-*.json`, `target/perf/*.log`; `if-no-files-found: warn` | Runs even when a benchmark step fails. |
 
 Implementation notes the coder must preserve:
@@ -255,7 +271,7 @@ Implementation notes the coder must preserve:
   wrapper's canonical measurement defaults: 30 iterations, 5 warm-up, 1,000,000
   scan rows, 4 environments, LOB phases included.
 - The mock invocation is exactly
-  `.\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -ScanRows $scanRows -Compare target\perf\baseline-mock-release.json -Enforce -RequireMatch -Out target\perf\mock-dll.json`,
+  `.\scripts\perf.ps1 -Target mock -Dll artifacts\flex_odbc_test.dll -Profile release -ScanRows $scanRows -Compare target\perf\baseline-mock-release.json -Enforce -RequireMatch -Out target\perf\mock-dll.json`,
   where `$scanRows` is the merge-base baseline's `scan_rows` (1,000,000
   against the pre-refresh baseline, 100,000 once the refreshed baseline is on
   main). The script resolves the non-rooted `-Dll` path against the repository
@@ -289,7 +305,8 @@ Implementation notes the coder must preserve:
     `transport: "dll"`, `cargo_profile: "release"`,
     `machine_tag.target: "mock"`, `machine_tag.transport: "dll"`,
     `machine_tag.cargo_profile: "release"`, `machine_tag.dll_sha256` equal to
-    the lowercase hex SHA-256 of `target\test-dll\debug\flex_odbc.dll`,
+    the lowercase hex SHA-256 of `artifacts\flex_odbc_test.dll` (the `build`
+    job's `target\test-dll\debug\flex_odbc.dll`),
     `iterations: 30`, `warmup: 5`, `scan_rows` equal to the merge-base
     baseline's `scan_rows` (1,000,000 against the pre-refresh baseline,
     100,000 once the refreshed baseline is on main), `environments: 4`,
@@ -337,14 +354,15 @@ Implementation notes the coder must preserve:
 
 | Scenario | Expected |
 | --- | --- |
-| Pull request with code changes | `perf` job `Performance benchmark` is scheduled, runs on `windows-latest`, and finishes green. |
-| Push to `main` with code changes | `perf` job runs and finishes green. |
-| Docs-only pull request or push (`changes.outputs.docs_only == 'true'`) | `perf` job is skipped. |
-| Weekly `schedule` run (`17 4 * * 1`) | `perf` job is skipped; `dependency_scan` still runs. |
-| Test DLL build step | `target\test-dll\debug\flex_odbc.dll` exists before either benchmark step. |
+| Pull request with code changes | `perf` job `Performance benchmark` is scheduled after `build`, runs on `windows-latest`, and finishes green. |
+| Push to `main` with code changes | `perf` job runs after `build` and finishes green. |
+| Docs-only pull request or push (`changes.outputs.docs_only == 'true'`) | `build` is skipped, so `perf` is skipped. |
+| Weekly `schedule` run (`17 4 * * 1`) | `build` is skipped, so `perf` is skipped; `dependency_scan` still runs. |
+| Failed `build` | `perf` is skipped. |
+| Download binaries step | `artifacts\flex_odbc_test.dll` exists before either benchmark step. |
 | Merge-base baseline step | `fetch-depth: 0`; the step fetches `origin/main`, computes `git merge-base HEAD origin/main`, and writes `target\perf\baseline-local-release.json` and `target\perf\baseline-mock-release.json` from that commit; a failed fetch, missing merge base, or missing baseline file fails the job. |
 | Local benchmark step | `scripts/perf.ps1 -Profile release -Compare target\perf\baseline-local-release.json -Enforce -RequireMatch -Out target\perf\local.json` exits 0; `target\perf\local.json` and `target\perf\local.log` exist; the report's `comparison.matched` is true; a regressed phase is retried alone (up to 3 times, 1 s cooldown, 120 s budget) before exit 3. |
-| Mock DLL benchmark step | `scripts/perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -ScanRows $scanRows -Compare target\perf\baseline-mock-release.json -Enforce -RequireMatch -Out target\perf\mock-dll.json` (with `$scanRows` read from the merge-base baseline's `scan_rows`) exits 0; `target\perf\mock-dll.json` and `target\perf\mock-dll.log` exist; `comparison.matched` is true and `comparison.calibrator` is `mock.calibrate.cpu`; a regressed phase is retried alone (up to 3 times, 1 s cooldown, 120 s budget, calibrator never re-run) before exit 3. |
+| Mock DLL benchmark step | `scripts/perf.ps1 -Target mock -Dll artifacts\flex_odbc_test.dll -Profile release -ScanRows $scanRows -Compare target\perf\baseline-mock-release.json -Enforce -RequireMatch -Out target\perf\mock-dll.json` (with `$scanRows` read from the merge-base baseline's `scan_rows`) exits 0; `target\perf\mock-dll.json` and `target\perf\mock-dll.log` exist; `comparison.matched` is true and `comparison.calibrator` is `mock.calibrate.cpu`; a regressed phase is retried alone (up to 3 times, 1 s cooldown, 120 s budget, calibrator never re-run) before exit 3. |
 | Non-zero exit from either benchmark | Exit 3 (a performance regression) or 4 (a machine-tag mismatch) throws a message naming the mode and reason; any other non-zero exit names the mode and exit code; the job fails; the upload step still runs. |
 | Upload step | Runs `if: always()`; uploads `perf-reports` with `local.json`, `mock-dll.json`, `baseline-*.json`, and the logs; a missing file warns (`if-no-files-found: warn`). |
 | Compare/enforce check | Both benchmark commands carry `-Compare <merge-base baseline> -Enforce -RequireMatch`; both reports carry a `comparison` object; the identity keys (`commit`, `cpu`, `dll_sha256`, `jar_sha256`) are ignored in every comparison; a matched regression re-runs only the regressed phases (up to 3 retries, 1 s cooldown, 120 s budget, calibrator never re-run) and records `retry: { attempts, phases }` when a retry ran. |
@@ -370,12 +388,12 @@ timed sample).
 ## Scenarios
 
 - `ci_perf_job_runs_on_pr_and_main_push` — a code-changing pull request and a push to `main` both run the `perf` job named `Performance benchmark`.
-- `ci_perf_job_skips_docs_only` — a docs-only diff (`needs.changes.outputs.docs_only == 'true'`) skips the `perf` job.
-- `ci_perf_job_skips_schedule` — the weekly schedule run skips the `perf` job while `dependency_scan` keeps its weekly guard.
-- `ci_perf_job_builds_test_dll` — the job builds the test-trust-roots DLL at `target\test-dll\debug\flex_odbc.dll` before the benchmark steps.
+- `ci_perf_job_skips_docs_only` — a docs-only diff (`changes.outputs.docs_only == 'true'`) skips `build`, so the `perf` job is skipped.
+- `ci_perf_job_skips_schedule` — the weekly schedule run skips `build`, so the `perf` job is skipped while `dependency_scan` keeps its weekly guard.
+- `ci_perf_job_uses_build_test_dll` — the job downloads the `flex-odbc-binaries` artifact and uses `artifacts\flex_odbc_test.dll` (the `build` job's test-trust-roots DLL) for the mock benchmark; it does not build the test DLL itself.
 - `ci_perf_job_resolves_merge_base_baselines` — the job checks out full history, fetches `origin/main`, computes `git merge-base HEAD origin/main`, and writes `target\perf\baseline-local-release.json` and `target\perf\baseline-mock-release.json` from that commit; the merge-base baseline is never the PR's own update.
 - `ci_perf_job_runs_local_release` — the job runs `.\scripts\perf.ps1 -Profile release -Compare target\perf\baseline-local-release.json -Enforce -RequireMatch -Out target\perf\local.json` and tees stdout/stderr to `target\perf\local.log`.
-- `ci_perf_job_runs_mock_dll_release` — the job reads `$scanRows` from the merge-base `target\perf\baseline-mock-release.json` (`scan_rows`) and runs `.\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -ScanRows $scanRows -Compare target\perf\baseline-mock-release.json -Enforce -RequireMatch -Out target\perf\mock-dll.json` as a separate invocation and tees to `target\perf\mock-dll.log`.
+- `ci_perf_job_runs_mock_dll_release` — the job reads `$scanRows` from the merge-base `target\perf\baseline-mock-release.json` (`scan_rows`) and runs `.\scripts\perf.ps1 -Target mock -Dll artifacts\flex_odbc_test.dll -Profile release -ScanRows $scanRows -Compare target\perf\baseline-mock-release.json -Enforce -RequireMatch -Out target\perf\mock-dll.json` as a separate invocation and tees to `target\perf\mock-dll.log`.
 - `ci_perf_job_fails_on_nonzero` — exit 3 (regression), exit 4 (machine-tag mismatch), or any other non-zero exit from either benchmark step fails that step with a named reason and the job; the upload step still runs.
 - `ci_perf_job_uploads_reports` — the `if: always()` upload publishes both JSON reports, the merge-base baseline copies (`baseline-*.json`), and logs as the `perf-reports` artifact with `if-no-files-found: warn`.
 - `ci_perf_job_enforced_nonrequired` — both benchmark commands pass `-Compare <merge-base baseline> -Enforce -RequireMatch`; the identity keys (`commit`, `cpu`, `dll_sha256`, `jar_sha256`) are ignored in every comparison; a matched regression re-runs only the regressed phases (up to 3 retries, 1 s cooldown, 120 s budget, calibrator never re-run) before exit 3; the job renames no existing job, changes no branch protection, and stays non-required until the Stage 3 evidence rule and owner decision.
@@ -402,19 +420,19 @@ if (-not $m.Success) { throw 'missing perf job' }
 $job = $m.Groups[1].Value
 foreach ($needle in @(
     'name: Performance benchmark',
-    'needs: changes',
+    'needs: build',
     'runs-on: windows-latest',
     'timeout-minutes: 45',
-    "if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'",
     'fetch-depth: 0',
     'toolchain: 1.100.1',
     'actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9',
+    'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333',
+    'name: flex-odbc-binaries',
     'Resolve the merge-base baselines',
     'git merge-base HEAD origin/main',
-    'cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll',
     '-Profile release -Compare target\perf\baseline-local-release.json -Enforce -RequireMatch -Out target\perf\local.json',
     '$scanRows = [int](Get-Content -Raw -LiteralPath target\perf\baseline-mock-release.json | ConvertFrom-Json).scan_rows',
-    '-Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -ScanRows $scanRows -Compare target\perf\baseline-mock-release.json -Enforce -RequireMatch -Out target\perf\mock-dll.json',
+    '-Target mock -Dll artifacts\flex_odbc_test.dll -Profile release -ScanRows $scanRows -Compare target\perf\baseline-mock-release.json -Enforce -RequireMatch -Out target\perf\mock-dll.json',
     'name: perf-reports',
     'target/perf/local.json',
     'target/perf/mock-dll.json',
@@ -425,9 +443,11 @@ foreach ($needle in @(
     'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9')) {
     if ($job -notmatch [regex]::Escape($needle)) { throw "perf job missing: $needle" }
 }
+if ($job -match 'needs: changes') { throw 'perf job must not need changes' }
+if ($job -match 'target-dir target\\test-dll') { throw 'perf job must not build the test DLL' }
 $last = -1
 foreach ($token in @('actions/checkout@', 'toolchain: 1.100.1', 'actions/cache/restore@',
-    'Resolve the merge-base baselines', 'target-dir target\test-dll', 'local.json',
+    'Download binaries', 'Resolve the merge-base baselines', 'local.json',
     'mock-dll.json', 'name: perf-reports')) {
     $i = $job.IndexOf($token)
     if ($i -le $last) { throw "perf step order wrong at: $token" }
@@ -486,9 +506,9 @@ Per-scenario outcome:
 | Scenario | Classification | Fixture commit (red) | After implementation |
 | --- | --- | --- | --- |
 | `ci_perf_job_runs_on_pr_and_main_push` | host-only tooling (CI) | red: no `perf` job in `ci.yml` | **green** on the PR's CI run |
-| `ci_perf_job_skips_docs_only` | host-only tooling (CI) | red: no `perf` job | **green** (job skipped when `docs_only == 'true'`) |
-| `ci_perf_job_skips_schedule` | host-only tooling (CI) | red: no `perf` job | **green** (job skipped on `schedule`; `dependency_scan` unchanged) |
-| `ci_perf_job_builds_test_dll` | host-only tooling (CI) | red: no `perf` job | **green** (`target\test-dll\debug\flex_odbc.dll` built before the benchmarks) |
+| `ci_perf_job_skips_docs_only` | host-only tooling (CI) | red: no `perf` job | **green** (`build` skipped when `docs_only == 'true'`, so `perf` is skipped) |
+| `ci_perf_job_skips_schedule` | host-only tooling (CI) | red: no `perf` job | **green** (`build` skipped on `schedule`, so `perf` is skipped; `dependency_scan` unchanged) |
+| `ci_perf_job_uses_build_test_dll` | host-only tooling (CI) | red: no `perf` job | **green** (`artifacts\flex_odbc_test.dll` downloaded from `flex-odbc-binaries` before the benchmarks) |
 | `ci_perf_job_resolves_merge_base_baselines` | host-only tooling (CI) | red: no merge-base step (Stage 1) | **green** (Stage 2: `fetch-depth: 0`, fetch `origin/main`, `git merge-base HEAD origin/main`, `git show` both baselines) |
 | `ci_perf_job_runs_local_release` | host-only tooling (CI) | red: no `perf` job | **green** (`local.json` + `local.log`, release profile, 26 phases, `-Compare ... -Enforce -RequireMatch`, `comparison.matched == true`) |
 | `ci_perf_job_runs_mock_dll_release` | host-only tooling (CI) | red: no `perf` job | **green** (`mock-dll.json` + `mock-dll.log`, `transport: "dll"`, `dll_sha256`, 28 phases, enforced against the merge-base DLL baseline) |
