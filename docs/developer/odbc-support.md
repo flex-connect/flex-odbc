@@ -313,8 +313,8 @@ a `.dsn` on `SAVEFILE`; the host reads and writes no `.dsn`, and a direct-FFI
 `FILEDSN` resolves nothing (supply `DRIVER`/`DSN` instead). When `SAVEFILE` is
 present the host omits secret-valued keywords from `OutConnectionString` so the
 Driver Manager cannot persist one (ADR 0014 decision 5; implemented
-2026-12-12). Statement-level asynchronous execution is host-local (ADR 0002
-§8); `SQL_ATTR_ASYNC_ENABLE` accepts off and on.
+2026-12-12). Asynchronous execution
+(`SQL_ATTR_ASYNC_ENABLE` accepts only the off value) is out of scope too.
 `SQL_ATTR_METADATA_ID` is supported at statement and connection scope (stores
 `SQL_FALSE`/`SQL_TRUE`, other values `HY024`, effective value statement else
 connection else `SQL_FALSE`) and drives the catalog identifier rules in

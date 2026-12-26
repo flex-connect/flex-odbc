@@ -18,12 +18,12 @@ speed and breadth. The process supplies memory, verification, and boundaries.
 
 ODBC is a specification-heavy C ABI. A single function can hinge on a
 SQLSTATE, a `BufferLength` unit, a null-pointer rule, or the order in which two
-calls are legal. The driver currently exports 96 entrypoints, 31 of them wide
+calls are legal. The driver currently exports 92 entrypoints, 30 of them wide
 `SQL...W` forms, and each one has its own returns table and diagnostic rules.
 
 Three properties of the domain break a single-context, single-agent approach:
 
-- **Context.** The reference pages, baselines, specs, and code for 96 functions
+- **Context.** The reference pages, baselines, specs, and code for 92 functions
   do not fit in one window. A model that loses the spec starts guessing.
 - **Ground truth.** The Microsoft ODBC Programmer's Reference decides behavior;
   a SQL Server capture decides only where the reference is silent or explicitly
@@ -61,7 +61,7 @@ exists to make the model's work checkable.
 
 ## 3. Who does what
 
-The project defines thirty-four agents in `.claude/agents/`. Each has a narrow tool
+The project defines twenty-one agents in `.claude/agents/`. Each has a narrow tool
 surface and a written boundary. `task-architect` drives the whole task: it
 spawns the tester, coder, and reviewer, and is started again by the runner to
 recover a blocked task (where it may spawn `task-triage` or `task-coder`) or
@@ -974,11 +974,11 @@ Rust or a test. It is the system around the model:
   everything else (queued tasks not touching CODEOWNERS paths), no hand-edited
   baselines or queue state, no credential or captured-data leakage, and no
   permission laundering between agents.
-- **Documented the operating model** in `CLAUDE.md`, forty-one ADRs, path-scoped
-  rules, sixteen project skills, and this guide, so the workflow is reproducible
+- **Documented the operating model** in `CLAUDE.md`, eighteen ADRs, path-scoped
+  rules, eight project skills, and this guide, so the workflow is reproducible
   by someone other than its author.
 
-*Last updated: 2026-12-26.*
+*Last updated: 2026-12-15.*
 
 ## 14. Repository map
 

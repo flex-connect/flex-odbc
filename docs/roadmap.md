@@ -135,11 +135,8 @@ same commit that completes a phase.
   `SQLNumParams` and `SQLDescribeParam` remain reference-derived and
   mock-verified (`docs/test-specs/phase-3/sql-bind-parameter.md`).
 - `SQLGetTypeInfo` is host-local and sends nothing to the sidecar. It installs
-  the host's eighteen basic types (`SQL_WVARCHAR`, `SQL_WCHAR`, `SQL_BIT`,
-  `SQL_BIGINT`, `SQL_VARBINARY`, `SQL_CHAR`, `SQL_DECIMAL`, `SQL_INTEGER`,
-  `SQL_SMALLINT`, `SQL_REAL`, `SQL_DOUBLE`, `SQL_DATE`, `SQL_TIME`,
-  `SQL_TIMESTAMP`, `SQL_VARCHAR`, `SQL_TYPE_DATE`, `SQL_TYPE_TIME`,
-  `SQL_TYPE_TIMESTAMP`) as the
+  the host's seven basic types (`SQL_WVARCHAR`, `SQL_BIT`, `SQL_DECIMAL`,
+  `SQL_INTEGER`, `SQL_DOUBLE`, `SQL_VARCHAR`, `SQL_TYPE_TIMESTAMP`) as the
   reference's 19-column result set in `DATA_TYPE` order; `SQL_ALL_TYPES` or one
   type code selects the rows, a valid but unsupported type returns an empty
   result set, and an invalid type is `HY004`. An open cursor is `24000`, a
@@ -271,8 +268,7 @@ same commit that completes a phase.
   request. A matching connection or statement cancel sends `CancelRequest`,
   the cancelled execute, fetch, or connect reports `HY008`, and a missed
   acknowledgement reports `08001` without ending the session. ODBC
-  statement-level asynchronous execution is host-local (ADR 0002 §8). One data
-  request is
+  asynchronous execution does not exist. One data request is
   outstanding per environment, and a missed deadline cancels the in-flight RPC
   and keeps the session (issue #1, ADR 0002).
 
@@ -986,7 +982,7 @@ not change the ledger.
 | 9 | done (ADR 0010: the cursor wire, cursor attributes and `SQLGetInfo` values, `SQLFetchScroll`, `SQLExtendedFetch`, `SQL_DIAG_CURSOR_ROW_COUNT` with the CRC availability bits, and decision 12 static-cursor bookmarks — the bookmark hello bit, `Row.bookmark`, bookmark-positioned fetch, host-owned `SQL_ATTR_USE_BOOKMARKS`/`SQL_ATTR_FETCH_BOOKMARK_PTR`, `SQLBindCol(0)`/`SQLGetData(0)`, `SQL_FETCH_BOOKMARK` in both fetch entrypoints, the `SQLGetInfo` bookmark bits, mock/sample support, and decision 14's bookmark descriptor record (column 0 in the IRD and record 0 in an implicit or explicit application descriptor) — landed) | `main` | none |
 | 10 | done (ADR 0040: `SQLBulkOperations`, the multirow `SQLSetPos` row-operation array, and the `SQLSetPos(SQL_ADD)` alias landed; column data-at-execution for `SQLBulkOperations`/`SQLSetPos` landed; wire evolution (page byte budget, multi-record diagnostics, schema guard), read-path cost, type-binding conformance, call lifetime, transport runtime, server resource bounds, secrets/auth hardening, FFI/ABI safety, SQL rewrite safety, column detail metadata, the phase-10 Part 6 diagnostics, and the real-TLS 30x no-resend tier landed (`winhttp_does_not_follow_a_307`, GH `TLS 307 tests` step in the `Unit tests` job); optimistic concurrency stays deferred) | `main` | `docs/deferred/open.md` (longvarchar 200 KB capture spelling, secrets/auth accepted limitations; optimistic concurrency deferred) |
 | 11 | done (ADR 0022 SQL normalization seam and ANSI/ODBC profile, ADR 0023 typed server SDK router, and ADR 0024 sidecar client seam landed; workspace lint guardrails, CI/gate parity, large-file splits, rulebook consolidation, module boundaries, repo hygiene checks, queue-runner hardening and split, handle encapsulation, crate surface, domain types, catalog-call template, SQLSTATE/diagnostic and ODBC error models, statement state, FFI hot path and statement split, mechanical sweeps, gitattributes normalization, server operation enum, and the second-family reviewer landed) | `main` | none |
-| 12 | in progress (ADR 0025; WiX v5 MSI project, Rust validation custom action, build/test scripts, CI installer jobs, and docs landed) | `main` | none |
+| 12 | in progress (ADR 0025; WiX v5 MSI project, Rust validation custom action, build/test scripts, CI installer jobs, and docs landed) | `feat/windows-installer` | none |
 
 The Phase 3 entry keeps its parameter functions in one branch and PR. That is a
 delivery-boundary exception to D18: `SQLBindParameter`, `SQLNumParams`,

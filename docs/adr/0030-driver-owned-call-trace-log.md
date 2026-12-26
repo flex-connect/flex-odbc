@@ -101,7 +101,7 @@ configuration at `SQLAllocHandle(ENV)`:
 
 ### 2. One line per exported ODBC call
 
-Every exported entrypoint in `sdk/abi-tests/exported-symbols.txt` (all 96
+Every exported entrypoint in `sdk/abi-tests/exported-symbols.txt` (all 92
 symbols, including the ODBC 2.x wrappers `SQLAllocEnv`, `SQLFreeEnv`,
 `SQLAllocConnect`, and `SQLFreeConnect`) writes one line after the call
 returns, under its own exported name. An exported wrapper that delegates to
