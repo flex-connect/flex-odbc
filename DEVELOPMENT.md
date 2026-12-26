@@ -334,7 +334,7 @@ The test tiers are:
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 1397 | One module, including private items |
 | Unit | `setup/src/**` (crate `flex-odbc-setup`) | 22 | Attribute grammar, scope resolution |
 | Unit | `samples/rust-sample/src/**` | 41 | Reduced starter: CSV backend, data parsing, envelope handling, the fixture queries, and its `HYC00` gaps |
-| Integration / ABI | `sdk/abi-tests/tests/{export_table,connect,timeouts,catalog,diagnostics,statement}.rs` | 126 | The built `flex_odbc.dll` (and the test DLL's two allowed seam exports), resolved via the shared `tests/common/mod.rs` loader |
+| Integration / ABI | `sdk/abi-tests/tests/{export_table,connect,timeouts,catalog_procedures_privileges,catalog_tables_columns,catalog_type_info,diagnostics,statement_attributes,statement_describe,statement_descriptor,statement_execution}.rs` | 126 | The built `flex_odbc.dll` (and the test DLL's two allowed seam exports), resolved via the shared `tests/common/mod.rs` loader |
 | Integration / ABI | `sdk/abi-tests/tests/auth_abi.rs` | 19 | Static and bare-value auth material, connect-cancel, echo redaction, and the auth-config exchange through the DLL |
 | Integration / ABI | `sdk/abi-tests/tests/auth_integrated_abi.rs` | 14 | Windows integrated selectors, the dual capability gate, certificate fail-closed `IM001`, and prompt outcomes through the DLL |
 | Integration / ABI | `sdk/abi-tests/tests/oauth_abi.rs` | 20 | OAuth2 NOPROMPT, discovery and sidecar discovery, device-code, refresh, and establish-failure SQLSTATEs through the DLL |

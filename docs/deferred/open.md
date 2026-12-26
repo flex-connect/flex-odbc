@@ -3,6 +3,11 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-26-doc-audit-round-5-claude-rules-drift-d83 — Doc-audit round 5: `.claude/rules` drift (D83–D88) — open
+- Function: docs
+- Needed: apply six doc-behind edits under `.claude/rules/` (odbc-info.md D83–D85, odbc-strings-wide.md D86, odbc-connect.md D87, odbc-execute.md D88); queue tasks cannot write `.claude/`.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-26-doc-audit-round-5-claude-rules-drift-d83`
+
 ### DEF-2026-12-26-token-opt-compaction-window — compaction window 256000 -> 192000/160000 decision waits for a week of per-model usage data — open
 - Function: tooling
 - Needed: the token-optimization analysis says 256000 is cheapest at today's uncached rate and 192000 is ~+4.7% cost for ~32% less prompt volume (160000 only holds ~94.3% cache hit); keep 256000 until a week of normal lane traffic with the per-model `usage-model` logging from PR #993, then run `.\scripts\queue-usage.ps1 -Days 7` and decide against the gate (cache hit >= 95%, cost <= baseline, rework not rising). Operator-applied setting in `.claude/settings.local.json`; not a repo change.
