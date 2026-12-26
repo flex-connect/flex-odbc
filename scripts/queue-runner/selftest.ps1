@@ -660,7 +660,7 @@ function Invoke-RepairSelfTests {
         Assert-RpTrue (Test-ArchitectConflictRepairBrief $repairBrief) 'repair-brief-agent' 'the brief names task-architect delivery repair'
         Assert-RpTrue ($repairBrief -match 'You are the task architect in delivery-conflict-repair mode') 'repair-brief-agent' 'the brief names the delivery mode'
         Assert-RpTrue ($repairBrief -match 'spawn task-coder in its delivery-conflict-repair') 'repair-brief-agent' 'the brief hands the replay to task-coder'
-        Assert-RpTrue ($repairBrief -match '\.claude/agents/task-architect\.md') 'repair-brief-agent' 'the brief points at the agent file'
+        Assert-RpTrue ($repairBrief -match 'overrides the task-architect agent prompt') 'repair-brief-agent' 'the brief overrides the agent prompt'
         Assert-RpTrue ($repairBrief -match 'PR #77') 'repair-brief-agent' 'the brief carries the PR number'
         Assert-RpTrue ($repairBrief -match 'sdk/src/lib\.rs') 'repair-brief-agent' 'the brief carries the conflict paths'
         Assert-RpTrue ($repairBrief -match 'abc1234') 'repair-brief-agent' 'the brief carries the replay source'
@@ -3595,7 +3595,7 @@ function Invoke-TriageSelfTests {
     }
     $triageBrief = Build-ArchitectRecoveryBrief $briefTask ''
     Assert-TrTrue ($triageBrief -match 'You are the task architect in blocked-task recovery mode') 'triage-brief-agent' 'the brief names architect recovery'
-    Assert-TrTrue ($triageBrief -match 'Read \.claude/agents/task-architect\.md and follow it') 'triage-brief-agent' 'the brief defers to the architect file'
+    Assert-TrTrue ($triageBrief -match 'overrides the task-architect agent prompt') 'triage-brief-agent' 'the brief overrides the agent prompt'
     Assert-TrTrue ($triageBrief -match 'spawn task-triage') 'triage-brief-agent' 'the brief lets the architect spawn task-triage'
     Assert-TrTrue ($triageBrief -match 'task-pr-watcher') 'triage-brief-agent' 'the brief lets the architect spawn task-pr-watcher'
     Assert-TrTrue ($triageBrief -match 'Return strict JSON only') 'triage-brief-agent' 'the brief carries the verdict contract'
@@ -5365,7 +5365,7 @@ function Invoke-SplitSelfTests {
         '$script:TriageEnabled = -not [bool]$NoTriageOnBlock',
         '$script:ArchitectRepairLimit = 3',
         '$script:IdenticalDeliveryFingerprints = 2',
-        '$script:CiExcerptMaxChars = 6000',
+        '$script:CiExcerptMaxChars = 3000',
         '$script:ToolingRepairLimit = 1',
         '$script:ReloadCheckPending = $false',
         '$script:FlexJobObjectTypeLoaded = $false',

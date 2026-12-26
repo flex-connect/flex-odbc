@@ -74,7 +74,7 @@ The entry point keeps, in this order:
    `$script:TriageEnabled = -not [bool]$NoTriageOnBlock`,
    `$script:ArchitectRepairLimit = 3`,
    `$script:IdenticalDeliveryFingerprints = 2`,
-   `$script:CiExcerptMaxChars = 6000`, `$script:ToolingRepairLimit = 1`,
+   `$script:CiExcerptMaxChars = 3000`, `$script:ToolingRepairLimit = 1`,
    `$script:ReloadCheckPending = $false`,
    `$script:FlexJobObjectTypeLoaded = $false`.
 8. `$RepoRoot = Split-Path -Parent $PSScriptRoot`,

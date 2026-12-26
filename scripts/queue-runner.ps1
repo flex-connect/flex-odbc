@@ -131,7 +131,7 @@ pre-triage tip, is the branch tip, the worktree is on the branch, the tracked
 tree is clean, and the paths are allowed, then runs the full gate itself and
 delivers). It may also
 return `retry` (hard budget of two), `skip`, `defer` (prints a ready-to-paste
-docs/deferred.md entry), `escalate` (operator note; the lane continues),
+docs/deferred/open.md entry), `escalate` (operator note; the lane continues),
 `repair` (routes a delivery-stage block with a recorded `pr-conflict` event
 or delivery-failure fingerprint back to the architect with the diagnosis and
 context; the architect fixes it itself or spawns subagents; without such a
@@ -371,7 +371,7 @@ $script:ArchitectRepairLimit = 3
 # same failure, so the runner blocks the task and lets triage/repair handle it.
 $script:IdenticalDeliveryFingerprints = 2
 # Bounded CI excerpt attached to triage and repair briefs.
-$script:CiExcerptMaxChars = 6000
+$script:CiExcerptMaxChars = 3000
 # A delivery-stage block whose failure is in the queue runner's own tooling
 # queues at most one fix/ task, independent of the architect and conflict
 # repair budgets.

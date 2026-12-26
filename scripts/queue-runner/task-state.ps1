@@ -261,7 +261,8 @@ function Get-CiFailureExcerpt([string]$PrNumber) {
     } catch { }
     $excerpt = Remove-CredentialText $excerpt
     if ($excerpt.Length -gt $script:CiExcerptMaxChars) {
-        $excerpt = $excerpt.Substring(0, $script:CiExcerptMaxChars) + "`n...(truncated)"
+        # Keep the tail: the failing assertion and error lines are at the end.
+        $excerpt = "...(truncated)`n" + $excerpt.Substring($excerpt.Length - $script:CiExcerptMaxChars)
     }
     $script:CiExcerptCache[$cacheKey] = $excerpt
     $excerpt

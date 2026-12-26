@@ -121,8 +121,8 @@ the harness model aliases in the user-scope `settings.json`:
 
 | Alias | User setting | Preset | Roles |
 |---|---|---|---|
-| `haiku` | `ANTHROPIC_DEFAULT_HAIKU_MODEL` | `deepseek-quick` | the seven `*-cartographer` agents, `task-pr-watcher`, `task-coder`, `task-triage`, `task-tester` |
-| `sonnet` | `ANTHROPIC_DEFAULT_SONNET_MODEL` | `deepseek-standard` | `queue-planner`, `task-architect`, `task-reviewer` |
+| `haiku` | `ANTHROPIC_DEFAULT_HAIKU_MODEL` | `deepseek-quick` | the seven `*-cartographer` agents, `task-pr-watcher`, `task-coder`, `task-tester` |
+| `sonnet` | `ANTHROPIC_DEFAULT_SONNET_MODEL` | `deepseek-standard` | `queue-planner`, `task-architect`, `task-reviewer`, `task-triage` |
 | `opus` | `ANTHROPIC_DEFAULT_OPUS_MODEL` | `deepseek-max` | `adr-griller`, the seven `*-evaluator` agents, reconciliation |
 | `fable` | `ANTHROPIC_DEFAULT_FABLE_MODEL` | `minimax-m4-review` | `second-family-reviewer` (risky diffs only) |
 
@@ -169,6 +169,10 @@ keeps medium reasoning rather than max as the quality gate; the six-review
 ledger rule above still applies if review quality regresses. Revert a role by
 changing its `model:` line in `.claude/agents/<role>.md`; compare review-finding
 counts and gate failures across tasks before keeping a downgrade.
+
+On 2026-12-25 `task-triage` moved back to `sonnet` (medium reasoning): the
+`triage` queue label runs `task-architect` on sonnet, and the first-pass
+diagnosis should reason at the same tier as the architect that dispatches it.
 
 ### Risky-diff trigger
 
