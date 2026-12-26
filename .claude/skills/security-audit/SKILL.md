@@ -6,7 +6,7 @@ description: Run the three-stage security audit; save docs/security/agreed-findi
 # Security audit
 
 The security policy and the code can drift in two directions, and a dismissed
-CodeQL alert can hide a real issue. This audit answers two questions with
+CodeQL alert can hide a real issue. This audit answers four questions with
 evidence:
 
 1. Did we accidentally dismiss a real security issue? Re-review every dismissed
@@ -15,6 +15,14 @@ evidence:
 2. Does the code match the human review document? Compare
    `docs/security-review.md` with the implementation, its comments, and its
    tests, in both directions.
+3. Is the resilience surface sound? Check TLS verification and redirects,
+   OAuth device-code and loopback URL validation, launch DACL/hash/argv
+   checks, server auth order and connection caps, deadline propagation,
+   cancellation cleanup, and malformed or oversized wire messages.
+4. Does the supply-chain coverage match the policy? Check `deny.toml`, the CI
+   `dependency_scan` job, Dependabot, Scorecard, the detached `fuzz/Cargo.lock`,
+   and the NuGet and Maven dependency files. The CI job is the deterministic
+   gate; the audit checks coverage and policy drift, not a duplicate scan.
 
 The audit is read-only for code and policy. It produces a cumulative findings
 ledger; it never fixes, dismisses, or un-dismisses an alert, and it never
@@ -33,8 +41,8 @@ Spawn the `security-cartographer` agent with a brief like:
 > `docs/security-review.md`, map their implementation in
 > `scripts/queue-runner.ps1`, list every dismissed CodeQL alert with
 > `.\scripts\codeql-alerts.ps1 -State dismissed -Format Json`, read the code at
-> each dismissed location, and inventory the security surfaces. Report gaps and
-> open questions.
+> each dismissed location, and inventory the security, resilience, and
+> supply-chain surfaces. Report gaps and open questions.
 
 It writes only `docs/security/security-map.md`, judges no design, and does not
 commit, build, or run the closure of any alert.
@@ -48,8 +56,9 @@ candidates belong in the review.
 > Read `docs/security/security-map.md`, verify every dismissed alert and the
 > policy table in code, and write `docs/security/security-review.md`. Compare
 > the policy with the implementation and self-tests in both directions, apply
-> the five-point checklist, and re-verify every prior finding in
-> `docs/security/agreed-findings.md`. Cite exact file:line.
+> the five-point checklist, the resilience lens, and the supply-chain lens,
+> and re-verify every prior finding in `docs/security/agreed-findings.md`. Cite
+> exact file:line.
 
 It writes only `docs/security/security-review.md`. Do not let it restate the map
 or edit code. Name every dismissed alert by number, including alert #103 when it

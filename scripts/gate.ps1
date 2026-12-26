@@ -104,7 +104,13 @@ try {
                 @{ Deliverable = 'docs/security/agreed-findings.md'; Prefix = 'S' },
                 @{ Deliverable = 'docs/workflow/agreed-findings.md'; Prefix = 'W' },
                 @{ Deliverable = 'docs/memory/agreed-findings.md'; Prefix = 'M' },
-                @{ Deliverable = 'docs/performance/agreed-findings.md'; Prefix = 'P' })) {
+                @{ Deliverable = 'docs/performance/agreed-findings.md'; Prefix = 'P' },
+                @{ Deliverable = 'docs/compliance/agreed-findings.md'; Prefix = 'C' },
+                @{ Deliverable = 'docs/ffi/agreed-findings.md'; Prefix = 'A' },
+                @{ Deliverable = 'docs/architecture/design-patterns-agreed-findings.md'; Prefix = 'DP' },
+                @{ Deliverable = 'docs/concurrency/agreed-findings.md'; Prefix = 'T' },
+                @{ Deliverable = 'docs/testing/agreed-findings.md'; Prefix = 'Q' },
+                @{ Deliverable = 'docs/wire/agreed-findings.md'; Prefix = 'V' })) {
             & (Join-Path $PSScriptRoot 'check-audit-deliverable.ps1') `
                 -Deliverable $check.Deliverable -Prefix $check.Prefix -BaselineRef $mergeBase
             if ($LASTEXITCODE -ne 0) {

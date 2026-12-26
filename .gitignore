@@ -86,17 +86,29 @@ SQL.LOG
 # security-cartographer and security-evaluator agents, the
 # workflow-cartographer and workflow-evaluator agents, the
 # memory-cartographer and memory-evaluator agents, the
-# performance-cartographer and performance-evaluator agents, or the
+# performance-cartographer and performance-evaluator agents, the
+# compliance-cartographer and compliance-evaluator agents, the
+# ffi-cartographer and ffi-evaluator agents, the
+# design-patterns-cartographer and design-patterns-evaluator agents, the
+# concurrency-cartographer and concurrency-evaluator agents, the
+# test-quality-cartographer and test-quality-evaluator agents, the
+# wire-protocol-cartographer and wire-protocol-evaluator agents, or the
 # backlog-cartographer and backlog-evaluator agents); only the actionable
 # deliverables (docs/architecture/agreed-findings.md,
 # docs/architecture/doc-code-audit.md, docs/security/agreed-findings.md,
 # docs/workflow/agreed-findings.md, docs/memory/agreed-findings.md,
-# docs/performance/agreed-findings.md, and docs/deferred/backlog-audit.md) are
+# docs/performance/agreed-findings.md, docs/compliance/agreed-findings.md,
+# docs/ffi/agreed-findings.md,
+# docs/architecture/design-patterns-agreed-findings.md,
+# docs/concurrency/agreed-findings.md, docs/testing/agreed-findings.md,
+# docs/wire/agreed-findings.md, and docs/deferred/backlog-audit.md) are
 # tracked.
 docs/architecture/code-map.md
 docs/architecture/design-review.md
 docs/architecture/doc-map.md
 docs/architecture/doc-review.md
+docs/architecture/design-patterns-map.md
+docs/architecture/design-patterns-review.md
 docs/security/security-map.md
 docs/security/security-review.md
 docs/workflow/workflow-map.md
@@ -105,6 +117,16 @@ docs/memory/memory-map.md
 docs/memory/memory-review.md
 docs/performance/performance-map.md
 docs/performance/performance-review.md
+docs/compliance/compliance-map.md
+docs/compliance/compliance-review.md
+docs/ffi/ffi-map.md
+docs/ffi/ffi-review.md
+docs/concurrency/concurrency-map.md
+docs/concurrency/concurrency-review.md
+docs/testing/test-quality-map.md
+docs/testing/test-quality-review.md
+docs/wire/wire-map.md
+docs/wire/wire-review.md
 docs/deferred/backlog-map.md
 docs/deferred/backlog-review.md
 

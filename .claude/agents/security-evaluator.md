@@ -30,6 +30,13 @@ policy allow". Cover at least:
 - lifetime edges: credential buffers and their zeroization, tokens in
   arguments or environment, module unload, thread join, panic across the FFI
   boundary;
+- resilience: TLS verification and redirect policy, OAuth device-code and
+  loopback URL validation, launch DACL/hash/argv checks, server auth order and
+  connection caps, deadline propagation, cancellation cleanup, and malformed
+  or oversized wire messages;
+- supply chain: what `deny.toml`, the CI `dependency_scan` job, Dependabot,
+  Scorecard, and the NuGet/Maven/fuzz dependency files cover and what they do
+  not;
 - spread: when a defect exists at one site, grep for the same class at every
   other site and say which you checked.
 
@@ -72,6 +79,33 @@ no secrets in logs, SQLSTATE text, or error strings; token zeroization; TLS
 verification never disabled; lengths validated before allocation or read;
 registry and configuration values treated as untrusted. Record each point as
 verified (with `file:line` and the test) or as a finding.
+
+Apply the resilience lens to the inventory:
+
+- TLS verification is never disabled, redirects are pinned, and trust roots
+  are loaded from the documented source;
+- OAuth device-code and loopback URLs are validated before opening a browser
+  or sending a request;
+- launch and trust checks cover the exe, its folders, the DACL, and the argv
+  or environment that carries a token;
+- the server checks auth before decoding, caps accepted connections, and
+  propagates deadlines and cancellation;
+- malformed or oversized wire messages, recursion depth, and diagnostic text
+  are bounded.
+
+Apply the supply-chain lens to the inventory:
+
+- `deny.toml` advisories, licenses, sources, and bans match the policy and the
+  CI job;
+- the detached `fuzz/Cargo.lock` is covered by a scan or recorded as a gap;
+- NuGet and Maven dependencies have a vulnerability and license check or are
+  recorded as a gap;
+- Dependabot covers every ecosystem, and Scorecard covers action pinning and
+  branch protection.
+
+Record each point as verified (with `file:line` and the test or job) or as a
+finding. A gap that the CI job already covers is not a finding; a gap the CI
+job does not cover is.
 
 Prior findings: read the committed `docs/security/agreed-findings.md` before
 evaluating. Re-verify every finding it records and report each in a **Prior

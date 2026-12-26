@@ -1,12 +1,13 @@
 # Offline guard: an audit deliverable must keep every prior finding ID.
 #
-# The document, architecture, security, workflow, memory, and performance
-# audits are cumulative. A repeated or scheduled run may update a finding's
-# status and evidence, but it must not drop a finding the baseline already
-# recorded. This script extracts the finding IDs (`D<n>`, `F<n>`, `S<n>`,
-# `W<n>`, `M<n>`, or `P<n>`) from a baseline ref or file and from the
-# working-tree deliverable, and exits 1 listing every baseline ID the new file
-# lost.
+# The document, architecture, security, workflow, memory, performance,
+# compliance, ffi, design-patterns, concurrency, test-quality, and
+# wire-protocol audits are cumulative. A repeated or scheduled run may update a
+# finding's status and evidence, but it must not drop a finding the baseline
+# already recorded. This script extracts the finding IDs (`D<n>`, `F<n>`,
+# `S<n>`, `W<n>`, `M<n>`, `P<n>`, `C<n>`, `A<n>`, `DP<n>`, `T<n>`, `Q<n>`, or
+# `V<n>`) from a baseline ref or file and from the working-tree deliverable,
+# and exits 1 listing every baseline ID the new file lost.
 #
 # For the `P` prefix, the percentile tokens `P50`, `P95`, and `P99` are not
 # finding IDs; the ledger writes percentiles lowercase, and the guard ignores
@@ -17,7 +18,7 @@
 # `-BaselinePath` for a snapshot a runner wrote before the audit.
 param(
     [string]$Deliverable = 'docs/architecture/doc-code-audit.md',
-    [ValidateSet('D', 'F', 'S', 'W', 'M', 'P')][string]$Prefix = 'D',
+    [ValidateSet('D', 'F', 'S', 'W', 'M', 'P', 'C', 'A', 'DP', 'T', 'Q', 'V')][string]$Prefix = 'D',
     [string]$BaselineRef = 'HEAD',
     [string]$BaselinePath = '',
     [switch]$SelfTest,
@@ -34,7 +35,7 @@ function Get-FindingIds([string]$Text, [string]$Prefix) {
         if ($Prefix -eq 'P' -and $match.Value -in @('P50', 'P95', 'P99')) { continue }
         [void]$ids.Add($match.Value)
     }
-    return @($ids | Sort-Object { [int]($_.Substring(1)) })
+    return @($ids | Sort-Object { [int]($_.Substring($Prefix.Length)) })
 }
 
 function Compare-FindingIds([string]$BaselineText, [string]$NewText, [string]$Prefix) {
@@ -60,7 +61,21 @@ if ($SelfTest) {
         @{ Name = 'memory-scoped'; Prefix = 'M'; Baseline = "| M1 | a |`n| W1 | b |`n| F1 | c |`n"; New = "| M1 | a |`n"; Missing = @() },
         @{ Name = 'performance-preserved'; Prefix = 'P'; Baseline = "| P1 | a |`n| P2 | b |`n"; New = "| P1 | a |`n| P2 | b |`n| P3 | c |`n"; Missing = @() },
         @{ Name = 'performance-missing'; Prefix = 'P'; Baseline = "| P1 | a |`n| P2 | b |`n"; New = "| P1 | a |`n"; Missing = @('P2') },
-        @{ Name = 'performance-percentiles-not-ids'; Prefix = 'P'; Baseline = "| P1 | a |`nP50 P95 P99 are percentiles.`n"; New = "| P1 | a |`np50 / p95 / p99`n"; Missing = @() }
+        @{ Name = 'performance-percentiles-not-ids'; Prefix = 'P'; Baseline = "| P1 | a |`nP50 P95 P99 are percentiles.`n"; New = "| P1 | a |`np50 / p95 / p99`n"; Missing = @() },
+        @{ Name = 'compliance-preserved'; Prefix = 'C'; Baseline = "| C4-1 | a |`n| C5 | b |`n"; New = "| C4-1 | a |`n| C5 | b |`n| C6 | c |`n"; Missing = @() },
+        @{ Name = 'compliance-missing'; Prefix = 'C'; Baseline = "| C4-1 | a |`n| C5 | b |`n"; New = "| C4-1 | a |`n"; Missing = @('C5') },
+        @{ Name = 'compliance-scoped'; Prefix = 'C'; Baseline = "| C5 | a |`n| F1 | b |`n| DP1 | c |`n"; New = "| C5 | a |`n"; Missing = @() },
+        @{ Name = 'ffi-preserved'; Prefix = 'A'; Baseline = "| G5-1 | a |`n| A1 | b |`n"; New = "| G5-1 | a |`n| A1 | b |`n| A2 | c |`n"; Missing = @() },
+        @{ Name = 'ffi-missing'; Prefix = 'A'; Baseline = "| A1 | a |`n| A2 | b |`n"; New = "| A1 | a |`n"; Missing = @('A2') },
+        @{ Name = 'design-patterns-preserved'; Prefix = 'DP'; Baseline = "| DP1 | a |`n| DP2 | b |`n"; New = "| DP1 | a |`n| DP2 | b |`n| DP10 | c |`n"; Missing = @() },
+        @{ Name = 'design-patterns-missing'; Prefix = 'DP'; Baseline = "| DP1 | a |`n| DP2 | b |`n"; New = "| DP1 | a |`n"; Missing = @('DP2') },
+        @{ Name = 'design-patterns-scoped'; Prefix = 'DP'; Baseline = "| DP1 | a |`n| D1 | b |`n| P1 | c |`n"; New = "| DP1 | a |`n"; Missing = @() },
+        @{ Name = 'concurrency-preserved'; Prefix = 'T'; Baseline = "| T1 | a |`n| T2 | b |`n"; New = "| T1 | a |`n| T2 | b |`n| T3 | c |`n"; Missing = @() },
+        @{ Name = 'concurrency-missing'; Prefix = 'T'; Baseline = "| T1 | a |`n| T2 | b |`n"; New = "| T1 | a |`n"; Missing = @('T2') },
+        @{ Name = 'test-quality-preserved'; Prefix = 'Q'; Baseline = "| Q1 | a |`n| Q2 | b |`n"; New = "| Q1 | a |`n| Q2 | b |`n| Q3 | c |`n"; Missing = @() },
+        @{ Name = 'test-quality-missing'; Prefix = 'Q'; Baseline = "| Q1 | a |`n| Q2 | b |`n"; New = "| Q1 | a |`n"; Missing = @('Q2') },
+        @{ Name = 'wire-protocol-preserved'; Prefix = 'V'; Baseline = "| V1 | a |`n| V2 | b |`n"; New = "| V1 | a |`n| V2 | b |`n| V3 | c |`n"; Missing = @() },
+        @{ Name = 'wire-protocol-missing'; Prefix = 'V'; Baseline = "| V1 | a |`n| V2 | b |`n"; New = "| V1 | a |`n"; Missing = @('V2') }
     )
     $failed = 0
     foreach ($case in $cases) {

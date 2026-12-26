@@ -1061,6 +1061,12 @@ mvn -B -f samples\java-sample\pom.xml verify                   # Java sample, in
 .\scripts\audit.ps1 -Kind memory -WhatIf                       # print the brief; run nothing
 .\scripts\audit.ps1 -Kind performance                          # cumulative performance audit; measures report-only, commits the ledger
 .\scripts\audit.ps1 -Kind performance -NoQueue                 # same, but print the -AddTask commands instead
+.\scripts\audit.ps1 -Kind compliance                           # cumulative ODBC compliance and diagnostics audit
+.\scripts\audit.ps1 -Kind ffi                                  # cumulative FFI, ABI, and panic-safety audit
+.\scripts\audit.ps1 -Kind design-patterns                      # cumulative module-level design-patterns audit
+.\scripts\audit.ps1 -Kind concurrency                          # cumulative concurrency and thread-safety audit
+.\scripts\audit.ps1 -Kind test-quality                         # cumulative test-quality and coverage audit
+.\scripts\audit.ps1 -Kind wire-protocol                        # cumulative wire-protocol compatibility audit
 .\scripts\audit.ps1 -Kind document -WhatIf                     # print the brief; run nothing
 .\scripts\audit.ps1 -Kind backlog                              # cumulative backlog audit (grooming); commits the ledger on the audit branch
 .\scripts\backlog-audit.ps1 -WhatIf                            # print the backlog audit brief; run nothing
@@ -1235,7 +1241,9 @@ process on every machine:
   and a `model` alias.
 - `.claude/rules/` and `.claude/skills/` — path-scoped rules and the test
   authoring, architecture-audit, document-audit, CodeQL-triage, security-audit,
-  workflow-audit, memory-audit, performance-audit, and backlog-audit skills.
+  workflow-audit, memory-audit, performance-audit, compliance-audit, ffi-audit,
+  design-patterns-audit, concurrency-audit, test-quality-audit,
+  wire-protocol-audit, and backlog-audit skills.
 - `.claude/skills/architecture-audit/` and `.claude/skills/document-audit/` —
   each spawns a cartographer/evaluator pair, reconciles at most two
   counter-rounds, and writes a cumulative deliverable
@@ -1246,11 +1254,49 @@ process on every machine:
   accepted code findings by default (`-NoQueue` prints them);
   `scripts/check-audit-deliverable.ps1` is the deterministic guard, and
   `gate.ps1` runs it before the docs-only early return. The security, workflow,
-  memory, and performance audits use the same three-stage pattern: their
-  ledgers are `docs/security/agreed-findings.md` (`S` IDs),
+  memory, performance, compliance, ffi, design-patterns, concurrency,
+  test-quality, and wire-protocol audits use the same three-stage pattern:
+  their ledgers are `docs/security/agreed-findings.md` (`S` IDs),
   `docs/workflow/agreed-findings.md` (`W` IDs),
-  `docs/memory/agreed-findings.md` (`M` IDs), and
-  `docs/performance/agreed-findings.md` (`P` IDs), selected with `-Kind`.
+  `docs/memory/agreed-findings.md` (`M` IDs),
+  `docs/performance/agreed-findings.md` (`P` IDs),
+  `docs/compliance/agreed-findings.md` (`C` IDs; the 2026-12-16 Grok intake
+  uses `C4-*`, new findings start at `C5`),
+  `docs/ffi/agreed-findings.md` (`A` IDs; the 2026-12-16 Grok intake uses
+  `G5-*`), `docs/architecture/design-patterns-agreed-findings.md` (`DP` IDs),
+  `docs/concurrency/agreed-findings.md` (`T` IDs),
+  `docs/testing/agreed-findings.md` (`Q` IDs), and
+  `docs/wire/agreed-findings.md` (`V` IDs), selected with `-Kind`.
+- `.claude/skills/compliance-audit/` — ODBC 3.5 compliance and the
+  error/diagnostics surface: handle state transitions, SQLSTATE mapping,
+  `SQLGetDiagRec`/`SQLGetDiagField`, truncation, redaction, `HY000` fallbacks,
+  buffer and encoding rules, fetch and parameter edge cases,
+  `SQLGetInfo`/`SQLGetFunctions` answers, escape translation, and
+  autocommit/transactions. The reference decides; a capture is the oracle only
+  where the reference is silent or driver-defined.
+- `.claude/skills/ffi-audit/` — panic containment at every export and Win32
+  callback, raw pointer and slice validation, handle validity and
+  use-after-free, ABI widths, calling conventions and the export table, and
+  module-pin, thread-join, class-registration, and DLL-unload edges.
+- `.claude/skills/design-patterns-audit/` — module-level design: cohesion,
+  coupling and cycles, visibility, state-machine ownership, stringly-typed
+  dispatch, error-type consistency, and domain placement.
+- `.claude/skills/concurrency-audit/` — lock ordering, locks held across I/O,
+  cancel/free/fetch races, `Send`/`Sync`, atomics and memory ordering, async
+  cancellation, task lifetime, and deadlocks.
+- `.claude/skills/test-quality-audit/` — tautological or assertion-free tests,
+  flaky timing and process-global state, missing refusal and error-path
+  coverage, baseline and `PENDING_REPLAY` drift, tier placement, and test
+  isolation.
+- `.claude/skills/wire-protocol-audit/` — proto field numbers and wire types,
+  backward and forward compatibility, capability negotiation and version
+  pinning, Rust/C#/Java server SDK and mock parity, and wire-rule drift.
+- `.claude/skills/security-audit/` also carries the resilience lens (TLS,
+  OAuth, launch/trust, server auth and caps, wire resilience) and the
+  supply-chain coverage lens (`deny.toml`, the CI `dependency_scan` job,
+  Dependabot, Scorecard, the detached `fuzz/Cargo.lock`, and the NuGet/Maven
+  dependency files). The CI job stays the deterministic gate; the audit checks
+  coverage and policy drift.
 - `.claude/skills/performance-audit/` — measures the SDK hot paths with the
   report-only `flex-odbc-perf` tool, records `P` findings with the command,
   report, machine tag, and commit, and writes

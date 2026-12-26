@@ -781,3 +781,22 @@ Ranked by client impact, within the grouped PRs:
    `10-type-binding-conformance`.
 6. **H5** (Low, DM-screened state gate), **D5/D6** (Low/Medium diagnostic
    polish), then the recorded/by-design items.
+
+## Recurring compliance audit
+
+This ledger is now the cumulative deliverable of the `compliance-audit` skill
+(`.claude/skills/compliance-audit/SKILL.md`). The 2026-12-16 Grok intake above
+uses `C4-*` IDs; the recurring audit continues at the next unused `C` number
+after the intake and never mints `C4`. It covers ODBC 3.5 compliance and the
+error/diagnostics surface:
+handle state transitions, SQLSTATE mapping, `SQLGetDiagRec`/`SQLGetDiagField`,
+truncation, redaction, `HY000` fallbacks, buffer and encoding rules, fetch and
+parameter edge cases, `SQLGetInfo`/`SQLGetFunctions` answers, escape
+translation, and autocommit/transactions.
+
+Run it with `.\scripts\audit.ps1 -Kind compliance` or `/compliance-audit`. The
+guard is
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/compliance/agreed-findings.md -Prefix C -BaselineRef HEAD`.
+A repeated or scheduled run must merge, not replace: re-verify every prior
+`C4-*` and `C` finding, mark it `fixed` only with evidence, and never renumber,
+reuse, or delete an ID.
