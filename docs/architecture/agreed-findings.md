@@ -333,6 +333,13 @@ wire bullets. One drift class remains.
   next to the message-limit case in `status_mapping_is_explicit` at
   `sdk/src/ipc/grpc.rs:1942-2030`.
 - Scope: one PR in `sdk/src/ipc/grpc.rs` plus the unit test.
+- Decision (2026-12-27, owner): option 1 — keep the ODBC timeout attributes as
+  the deadline source (`SQL_ATTR_QUERY_TIMEOUT` for query/catalog,
+  `SQL_ATTR_LOGIN_TIMEOUT` for connect/auth, `SQL_ATTR_CONNECTION_TIMEOUT` for
+  info/describe/attribute/disconnect) and map `Code::DeadlineExceeded` to
+  `IpcError::Timeout` so `request_failure` posts the operation's timeout
+  SQLSTATE (`HYT00` for query/login, `HYT01` for connection) and the session
+  stays usable. Option 2 (a `SQL_STILL_EXECUTING` response path) is not chosen.
 - Classification: documented-rule violation (wire rule) / transport error
   mapping.
 - Counter-round: accepted (high) from the Grok review reconciliation (Grok H1);

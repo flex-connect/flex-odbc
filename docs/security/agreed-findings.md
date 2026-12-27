@@ -376,6 +376,11 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 - Smallest proposed fix: map `Code::DeadlineExceeded` to
   `IpcError::Timeout { deadline_ms }` (or a per-request timeout error) in
   `map_status`; add a test where the server lets `grpc-timeout` expire.
+- Decision (2026-12-27, owner): option 1 — keep the ODBC timeout attributes
+  (`SQL_ATTR_QUERY_TIMEOUT`/`SQL_ATTR_LOGIN_TIMEOUT`/`SQL_ATTR_CONNECTION_TIMEOUT`)
+  as the deadline source and map `Code::DeadlineExceeded` to `IpcError::Timeout`
+  so the call returns `HYT00`/`HYT01` and the session stays usable; option 2
+  (`SQL_STILL_EXECUTING`) is not chosen.
 - Scope: one PR in `sdk/src/ipc/grpc.rs` plus a test. Status: **open**.
 - Policy: violates the resilience lens ("deadline propagation"); a timed-out
   call must not tear down the session.

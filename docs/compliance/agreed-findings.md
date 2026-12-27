@@ -1151,6 +1151,11 @@ ours-only sub-claims are not in Grok's review:
   (`IpcError::Timeout`) so the call returns `HYT00`/`HYT01` and the session
   stays alive; add a unit test next to the message-limit case in
   `status_mapping_is_explicit` (`sdk/src/ipc/grpc.rs:1943`).
+- **Decision (2026-12-27, owner).** Option 1: keep the ODBC timeout attributes
+  (`SQL_ATTR_QUERY_TIMEOUT`/`SQL_ATTR_LOGIN_TIMEOUT`/`SQL_ATTR_CONNECTION_TIMEOUT`)
+  as the deadline source and map `Code::DeadlineExceeded` to `IpcError::Timeout`
+  so the call returns `HYT00`/`HYT01` and the session stays usable. Option 2
+  (`SQL_STILL_EXECUTING`) is not chosen.
 - **Status (2026-12-27).** Open (High). From the Grok review reconciliation
   (Grok 2026-12-24 H2); re-verified at HEAD `b1dc7d0c`.
 
