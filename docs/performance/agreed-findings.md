@@ -39,8 +39,9 @@ ledger and are closed this run with evidence.
   intentional so small result sets exercise paging, and is documented as a
   conformance fixture choice. **2.2**, **4.2**, **4.1** — current design;
   prefetch, caller-thread gRPC, and per-connection concurrency are
-  enhancements, not findings or reverts. P25 is still open pending owner
-  input.
+  enhancements, not findings or reverts. **P25** — accepted by design:
+  `SessionHandler::call` is synchronous, so `spawn_blocking` keeps the async
+  runtime free; no low-effort fix, server-side effect unmeasured.
 - Audit date: 2026-12-26. Base commit: `2120401d` (`origin/main` at run time;
   HEAD `27cb6b59`, branch `chore/audit-2026-12-26`). The measured tree is HEAD
   `27cb6b59`; base `2120401d` carries two perf-CI commits (#998, #999) not on
@@ -1419,6 +1420,12 @@ scope, and the governing ADR/contract constraint.
 - **One-PR scope:** `crates/flex-odbc-server/src/service.rs`.
 - **Constraint:** the one-data-request-in-flight slot and cancel ordering
   (ADR 0002 §1/§3); no wire change.
+- **Decision (2026-12-27):** accepted by design. `SessionHandler::call` is
+  synchronous (`crates/flex-odbc-server/src/session.rs:45-51`), so
+  `spawn_blocking` keeps the async runtime free; running handlers on the async
+  worker would block it, and a dedicated worker pool is not a low-effort
+  change. Server-side effect is unmeasured (U-5). **Status:** accepted by
+  design.
 
 ## Disputed — human decision required
 
