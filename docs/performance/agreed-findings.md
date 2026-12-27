@@ -35,6 +35,12 @@ ledger and are closed this run with evidence.
   Cumulative after reconciliation: **25 P findings — 15 fixed (P1–P15),
   10 open (P16–P25). Header form: 25 accepted, 0 rejected, 0 disputed,
   0 withdrawn.**
+- Owner decisions (2026-12-27): **P23** — keep `PAGE_ROWS = 2`; it is
+  intentional so small result sets exercise paging, and is documented as a
+  conformance fixture choice. **2.2**, **4.2**, **4.1** — current design;
+  prefetch, caller-thread gRPC, and per-connection concurrency are
+  enhancements, not findings or reverts. P25 is still open pending owner
+  input.
 - Audit date: 2026-12-26. Base commit: `2120401d` (`origin/main` at run time;
   HEAD `27cb6b59`, branch `chore/audit-2026-12-26`). The measured tree is HEAD
   `27cb6b59`; base `2120401d` carries two perf-CI commits (#998, #999) not on
@@ -1371,6 +1377,9 @@ scope, and the governing ADR/contract constraint.
 - **One-PR scope:** `samples/rust-sample/src/model/page_policy.rs` and its
   docs.
 - **Constraint:** sample conformance fixtures; no wire change.
+- **Decision (2026-12-27):** keep `PAGE_ROWS = 2` — intentional so small
+  result sets exercise paging; document the 2-row cap as a conformance fixture
+  choice. **Status:** decided — accepted by design (keep 2; document).
 
 ### P24 — The Rust sample clones each page into `buffered` (low)
 
@@ -1942,17 +1951,22 @@ up.
   `docs/adr/0002-ipc-concurrency-cancellation.md:234-240`) and ledger R-1/A-2.
   The page-boundary stall cost is already P6's; the prefetch gain also needs
   reply-latency injection, which `tools/perf` does not have. Not tasked.
+  **Decision (2026-12-27):** current design (ADR 0002 §6); refetching the next
+  page is an enhancement, not a finding.
 - **4.2. Drive gRPC calls from the caller thread (remove writer/reader
   threads).** Reverses ADR 0002 §3 (writer/reader separation and the
   cancel-cannot-overtake-its-target ordering,
   `docs/adr/0002-ipc-concurrency-cancellation.md:111-132`;
   `sdk/src/sidecar.rs:866-884`). Hop count is confirmed, but no bench attributes
-  hop cost (U-6). Not tasked.
+  hop cost (U-6). Not tasked. **Decision (2026-12-27):** current design
+  (ADR 0002 §3); caller-thread gRPC is an enhancement, not a revert.
 - **4.1. Per-connection concurrency behind a Hello capability bit.** Reverses
   ADR 0002 §1 and ledger A-1/R-2. It also needs the server SDK's `begin_call`
   `HY010` and handler-lock rework (the review misses this), and
   `mock.env.parallel` varies environments, not connections, so it cannot
-  validate the claim. Not tasked.
+  validate the claim. Not tasked. **Decision (2026-12-27):** keep the
+  per-connection design (ADR 0002 §1); per-connection concurrency is an
+  enhancement.
 
 ### Queue mapping
 
