@@ -53,8 +53,8 @@ fn rows_in_page(page: usize) -> usize {
 }
 
 /// Stream one positioned row's LOB value in `LOB_READ_BYTES` parts. Each
-/// data-bearing call is timed into `samples` when it is given; the terminating
-/// `SQL_NO_DATA` call is not a sample.
+/// data-bearing call is timed into `samples`; every call's elapsed time,
+/// including the terminating `SQL_NO_DATA` call, is added to `page_elapsed`.
 #[allow(clippy::panic)]
 // A failed ODBC call aborts the phase run; `capture_panic` turns it into an
 // error message and exit 1.
@@ -63,7 +63,8 @@ fn read_row(
     stmt: SQLHSTMT,
     buffer: &mut [u8],
     indicator: &mut SQLLEN,
-    mut samples: Option<&mut Vec<u64>>,
+    samples: &mut Vec<u64>,
+    page_elapsed: &mut u64,
 ) {
     let target: SQLPOINTER = buffer.as_mut_ptr().cast();
     let length = buffer.len() as SQLLEN;
@@ -71,12 +72,9 @@ fn read_row(
         let start = Instant::now();
         let code = transport.get_data(stmt, 1, SQL_C_CHAR, target, length, indicator);
         let elapsed = start.elapsed().as_nanos() as u64;
+        *page_elapsed += elapsed;
         match code {
-            SQL_SUCCESS | SQL_SUCCESS_WITH_INFO => {
-                if let Some(samples) = samples.as_deref_mut() {
-                    samples.push(elapsed);
-                }
-            }
+            SQL_SUCCESS | SQL_SUCCESS_WITH_INFO => samples.push(elapsed),
             SQL_NO_DATA => break,
             other => panic!("SQLGetData (perf_lob) returned {other}"),
         }
@@ -87,46 +85,42 @@ fn fetch_row(transport: &dyn Transport, stmt: SQLHSTMT, what: &str) {
     check(transport.fetch(stmt), what);
 }
 
-fn lob_getdata_call(transport: &dyn Transport, dbc: SQLHDBC) -> PhaseSamples {
+/// Stream the `perf_lob` result once, producing both the per-page and the
+/// per-call samples from the same pass.
+fn lob_getdata(transport: &dyn Transport, dbc: SQLHDBC) -> (PhaseSamples, PhaseSamples) {
     let stmt = prepare_lob(transport, dbc);
     let mut buffer = vec![0u8; LOB_READ_BYTES];
     let mut indicator = 0;
-    let mut samples = Vec::with_capacity(LOB_ROWS * calls_per_row());
-    for _ in 0..LOB_ROWS {
-        fetch_row(transport, stmt, "SQLFetch (perf_lob getdata call)");
-        read_row(
-            transport,
-            stmt,
-            &mut buffer,
-            &mut indicator,
-            Some(&mut samples),
-        );
-    }
-    free_stmt_handle(transport, stmt);
-    PhaseSamples {
-        name: "mock.lob.getdata.call",
-        samples,
-    }
-}
-
-fn lob_getdata_page(transport: &dyn Transport, dbc: SQLHDBC) -> PhaseSamples {
-    let stmt = prepare_lob(transport, dbc);
-    let mut buffer = vec![0u8; LOB_READ_BYTES];
-    let mut indicator = 0;
-    let mut samples = Vec::with_capacity(page_count());
+    let mut call_samples = Vec::with_capacity(LOB_ROWS * calls_per_row());
+    let mut page_samples = Vec::with_capacity(page_count());
     for page in 0..page_count() {
-        let start = Instant::now();
+        let mut elapsed = 0u64;
         for _ in 0..rows_in_page(page) {
-            fetch_row(transport, stmt, "SQLFetch (perf_lob getdata page)");
-            read_row(transport, stmt, &mut buffer, &mut indicator, None);
+            let start = Instant::now();
+            fetch_row(transport, stmt, "SQLFetch (perf_lob)");
+            elapsed += start.elapsed().as_nanos() as u64;
+            read_row(
+                transport,
+                stmt,
+                &mut buffer,
+                &mut indicator,
+                &mut call_samples,
+                &mut elapsed,
+            );
         }
-        samples.push(start.elapsed().as_nanos() as u64);
+        page_samples.push(elapsed);
     }
     free_stmt_handle(transport, stmt);
-    PhaseSamples {
-        name: "mock.lob.getdata.page",
-        samples,
-    }
+    (
+        PhaseSamples {
+            name: "mock.lob.getdata.page",
+            samples: page_samples,
+        },
+        PhaseSamples {
+            name: "mock.lob.getdata.call",
+            samples: call_samples,
+        },
+    )
 }
 
 /// Run the two LOB phases in report order on a fresh connection.
@@ -136,10 +130,8 @@ pub fn run(transport: &dyn Transport, connection_text: &[u8]) -> Vec<PhaseSample
     let dbc = alloc_dbc(transport, env);
     driver_connect(transport, dbc, connection_text);
 
-    let phases = vec![
-        lob_getdata_page(transport, dbc),
-        lob_getdata_call(transport, dbc),
-    ];
+    let (page, call) = lob_getdata(transport, dbc);
+    let phases = vec![page, call];
 
     check(transport.disconnect(dbc), "SQLDisconnect (perf_lob)");
     check(
@@ -171,8 +163,14 @@ pub(crate) fn rerun(
         let dbc = alloc_dbc(transport, env);
         driver_connect(transport, dbc, connection_text);
         let phase = match name {
-            "mock.lob.getdata.page" => lob_getdata_page(transport, dbc),
-            "mock.lob.getdata.call" => lob_getdata_call(transport, dbc),
+            "mock.lob.getdata.page" | "mock.lob.getdata.call" => {
+                let (page, call) = lob_getdata(transport, dbc);
+                if name == "mock.lob.getdata.page" {
+                    page
+                } else {
+                    call
+                }
+            }
             other => {
                 teardown(transport, env, dbc, "retry lob");
                 return Err(format!("unknown mock lob phase {other}"));

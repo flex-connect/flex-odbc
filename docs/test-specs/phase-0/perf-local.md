@@ -880,7 +880,8 @@ warm-up process run before the recorded run:
 
 - `lib.rs::run` spawns `current_exe()` once with the same command-line
   arguments minus `--out <path>`, `--compare <path>`, `--enforce`,
-  `--require-match`, `--scan-rows <N>`, and `--skip-lob`, setting
+  `--require-match`, `--scan-rows <N>`, and `--skip-lob` (and, for
+  `--target mock`, minus `--iterations <N>` and `--warmup <N>`), setting
   `FLEX_ODBC_PERF_WARMUP_CHILD=1` in the child environment. It discards the
   child's stdout, captures the child's stderr, and waits for the child to
   exit; then it runs the recorded benchmark.
@@ -897,17 +898,19 @@ warm-up process run before the recorded run:
   absent`. On success the child's stderr is discarded and the parent proceeds
   with the recorded run.
 - For `--target mock`, the warm-up child is cheap: the parent appends
-  `--skip-lob --scan-rows 1000` to the stripped arguments, so the child
-  touches every phase (including starting its own sidecar) without paying for
-  the full scan or LOB workload. For `--target sidecar`, the warm-up child
-  runs the full benchmark including starting its own sidecar. Each recorded
-  run sequentially starts one warm-up child (and its sidecar) and then the
-  recorded run's own sidecar. The parent's recorded report is unchanged.
+  `--skip-lob --scan-rows 1000 --iterations 1 --warmup 0` to the stripped
+  arguments, so the child touches every phase once (including starting its own
+  sidecar) without paying for the full scan, LOB, or iteration workload. For
+  `--target sidecar`, the warm-up child runs the full benchmark including
+  starting its own sidecar. Each recorded run sequentially starts one warm-up
+  child (and its sidecar) and then the recorded run's own sidecar. The
+  parent's recorded report is unchanged.
 - Warm-up argument stripping is a unit-testable helper: the child argv omits
   `--out` and its value, `--compare` and its value, `--enforce`,
   `--require-match`, `--scan-rows` and its value, and `--skip-lob`, and
-  preserves every other argument in order; for `--target mock` it appends
-  `--skip-lob --scan-rows 1000`.
+  preserves every other argument in order; for `--target mock` it also omits
+  `--iterations` and its value and `--warmup` and its value, and appends
+  `--skip-lob --scan-rows 1000 --iterations 1 --warmup 0`.
 - Acceptance: three consecutive runs on the same tag/profile, with run 2 and
   run 3 compared against a baseline built from run 1 (carrying per-phase
   `tolerance_percent` values at least the observed three-run spread), report 0
@@ -1051,7 +1054,7 @@ that spawns `env!("CARGO_BIN_EXE_flex-odbc-perf")`), all run with
 | `commit_resolution` | `FLEX_ODBC_PERF_COMMIT` set and non-empty overrides git; unset or empty falls back to the trimmed `git rev-parse HEAD`; a failing or unavailable git or empty output yields `"unknown"` |
 | `artifact_digest_presence_and_comparison` | `dll_sha256` is the lowercase hex SHA-256 of `PATH` for `--dll PATH` and of `FLEX_ODBC_DLL` for `--dm`, and absent for `--library`/`--local`; `jar_sha256` is present with the correct lowercase hex SHA-256 when a sidecar command has a whitespace-separated token ending in `.jar` that exists, and absent when no such token/file exists; changing `dll_sha256` or `jar_sha256` still matches in an absolute comparison, as do changed `commit` and `cpu` and a digest absent on either side (all four identity keys are ignored in every comparison), while a changed non-provenance key still mismatches (in `machine.rs`) |
 | `mock_mode_mapping` | effective mock mode maps unset, empty, and any value other than `bench`/`bench-floor` to `"ok"`, `"bench"` to `"bench"`, and `"bench-floor"` to `"bench-floor"`; `--local` and `--target sidecar` report and tag `"none"` |
-| `warmup_argument_stripping` | the child-argument helper drops `--out` and its value, `--compare` and its value, `--enforce`, `--require-match`, `--scan-rows` and its value, and `--skip-lob`, preserves every other argument in order, and appends `--skip-lob --scan-rows 1000` for `--target mock` only; the child environment sets `FLEX_ODBC_PERF_WARMUP_CHILD=1` |
+| `warmup_argument_stripping` | the child-argument helper drops `--out` and its value, `--compare` and its value, `--enforce`, `--require-match`, `--scan-rows` and its value, and `--skip-lob`, preserves every other argument in order, and for `--target mock` only also drops `--iterations` and its value and `--warmup` and its value and appends `--skip-lob --scan-rows 1000 --iterations 1 --warmup 0`; the child environment sets `FLEX_ODBC_PERF_WARMUP_CHILD=1` |
 | `comparison_match_and_mismatch` | equal tags → `matched = true` and per-phase `delta_percent`; one changed tag field → `matched = false`, `phases` empty, and `--enforce` still exits 0; `delta > effective tolerance` → `regressed = true`, equality → false; `delta = 0` for a zero baseline p95; default with no top-level tolerance is 200.0 |
 | `no_regression_does_not_retry` | a matched comparison with no regressed phase calls neither `rerun` nor `sleep`, returns `retry = None`, and leaves the phases unchanged |
 | `tag_mismatch_does_not_retry` | a tag mismatch (`matched = false`) with a large delta calls neither `rerun` nor `sleep` and returns `retry = None` |

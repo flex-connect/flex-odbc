@@ -45,6 +45,10 @@ env:
   # CI builds are cold or cache-restored; incremental artifacts only inflate
   # the shared Cargo cache and slow its save and restore.
   CARGO_INCREMENTAL: "0"
+  # rust-toolchain.toml lists rustfmt and clippy, so rustup lazily downloads
+  # them the first time cargo runs in a job that installed only the minimal
+  # toolchain. Pin the installed toolchain so these jobs skip the download.
+  RUSTUP_TOOLCHAIN: "1.100.1"
 
 jobs:
   perf_dm_nightly:
