@@ -16,6 +16,13 @@ the reconciliation section at the end.
   Cumulative: 14 S-series findings — 11 open (S1, S5, S6, S7, S8, S9, S10,
   S11, S12, S13, S14), 3 fixed (S2, S3, S4). Header form: **14 accepted, 0
   rejected, 2 disputed, 0 withdrawn.**
+- Owner decisions (2026-12-27): S7 — immediate-parent directory DACL check
+  plus holding the check handle through `CreateProcessW`; ancestors stay a
+  documented deployment requirement. S9 — add `cargo deny` for
+  `fuzz/Cargo.toml` in CI; no NuGet/Maven CI scans; confirm the Dependabot
+  security-updates setting and record the residual gap. S1 — record #6 and #26
+  as documented deviations; operator reads the dismissal metadata; do not widen
+  the policy. S5 — run bare `cargo deny check` in CI.
 - Audit date: 2026-12-26. Base commit: `64fbc701` (HEAD `b04edd78`, branch
   `chore/audit-2026-12-26`).
 - Inputs: `docs/security/security-map.md` (cartographer refresh) and
@@ -110,15 +117,15 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 
 | ID | Status | Evidence |
 |---|---|---|
-| S1 | open | `scripts/queue-runner/delivery.ps1:157-181,213-272`; `docs/security-review.md:70-78`; old paths stale |
+| S1 | open — decided 2026-12-27: documented deviations; docs task pending | `scripts/queue-runner/delivery.ps1:157-181,213-272`; `docs/security-review.md:70-78`; old paths stale |
 | S2 | fixed | `scripts/queue-runner/selftest.ps1:2932-2933`; loop `:2926-2937` |
 | S3 | fixed | `sdk/src/ipc/grpc.rs:386-403`; tests `grpc.rs:1566,1582` |
 | S4 | fixed | `crates/flex-odbc-server/src/config.rs:156-178`; tests `config.rs:364-389` |
-| S5 | open | `docs/security-review.md:37,46-48`; `.github/workflows/ci.yml:211`; `deny.toml` no `[bans]`; `scripts/gate.ps1:83` |
+| S5 | open — decided 2026-12-27: bare `cargo deny check` in CI; task pending | `docs/security-review.md:37,46-48`; `.github/workflows/ci.yml:211`; `deny.toml` no `[bans]`; `scripts/gate.ps1:83` |
 | S6 | open (new) | `sdk/src/oauth/device.rs:220-224,417-429`; `sdk/src/platform/windows.rs:663-699` |
-| S7 | open (new; scope disputed) | `sdk/src/config.rs:750-775,779-793`; `sdk/src/platform/security.rs:108-118,146-237`; `sdk/src/launcher.rs:1225,1234` |
+| S7 | open — decided 2026-12-27: immediate-parent DACL check + hold handle through `CreateProcessW`; task pending | `sdk/src/config.rs:750-775,779-793`; `sdk/src/platform/security.rs:108-118,146-237`; `sdk/src/launcher.rs:1225,1234` |
 | S8 | open (new) | `docs/security-review.md:50-53`; `.github/workflows/fuzz.yml:38-45` |
-| S9 | open (new; scope disputed) | `Cargo.toml:15-17`; `.github/workflows/ci.yml:211`; `.github/dependabot.yml:6-7,32-49,51-121` |
+| S9 | open — decided 2026-12-27: fuzz `cargo deny` in CI; NuGet/Maven gap documented; task pending | `Cargo.toml:15-17`; `.github/workflows/ci.yml:211`; `.github/dependabot.yml:6-7,32-49,51-121` |
 | S10 | open (new) | `sdk/src/ipc/grpc.rs:807-826,842-847`; `sdk/src/error.rs:572-582`; `sdk/src/config.rs:49` |
 | S11 | open (new) | `sdk/src/setup_engine/provider.rs:239-244,272-278`; `sdk/src/platform.rs:87-116`; `sdk/src/config.rs:73,1013` |
 | S12 | open (new) | `sdk/src/oauth/config.rs:122-161`; `sdk/src/oauth/token.rs:276-280` |
@@ -163,6 +170,21 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   unchanged; #6 and #26 remain outside every approved class. The live CodeQL
   API was denied in this lane, so the per-alert dismissal metadata is still
   unverified.
+- **Decision (2026-12-27, owner).** Record #6 and #26 as documented deviations
+  with this evidence (security ledger plus a short "documented deviations" note
+  in `docs/security-review.md` below the approved table; no new table row, no
+  policy widening). Re-triage through the runner is not achievable: the runner
+  lists only `state=open` alerts (`delivery.ps1:297`) and has no reopen path;
+  if reopened, both refuse (#6 `ambiguous` past EOF `delivery.ps1:176`; #26
+  `ambiguous` path `delivery.ps1:169`) and any refusal empties the whole
+  dismissal set (`:268-271`). Operator reads `dismissed_reason`,
+  `dismissed_comment`, `dismissed_by`, `dismissed_at`, and
+  `most_recent_instance.ref` for #6 and #26 and attaches them to the record;
+  close S1 when that record exists. Evidence correction: with the current tree
+  #6 classifies `ambiguous` (not `shipped`): `sdk/src/odbc/auth.rs` is 228
+  lines, so line 1620 is past EOF (`delivery.ps1:176`); #26 is also `ambiguous`
+  (`delivery.ps1:169`).
+- **Status (2026-12-27).** Decided — documented-deviation record pending.
 
 ### S2 — low — two refusal paths have no self-test
 
@@ -254,8 +276,8 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 ### S5 — low — policy prose versus CI `cargo deny` scope
 
 - Evidence: `docs/security-review.md:46-48` ("CI runs the same scan"); local
-  gate `scripts/gate.ps1:82` runs bare `cargo deny check` (advisories, bans,
-  licenses, sources); CI `.github/workflows/ci.yml:114` runs `cargo deny check
+  gate `scripts/gate.ps1:83` runs bare `cargo deny check` (advisories, bans,
+  licenses, sources); CI `.github/workflows/ci.yml:211` runs `cargo deny check
   advisories licenses sources`, omitting `bans`; `deny.toml` has no `[bans]`
   table.
 - Problem: the policy statement is inaccurate. Practical impact is small
@@ -273,6 +295,12 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   `.github/workflows/ci.yml:211` still runs `cargo deny check advisories
   licenses sources`; `deny.toml` has no `[bans]`; local gate
   `scripts/gate.ps1:83` runs bare `cargo deny check`.
+- **Decision (2026-12-27, owner).** Run bare `cargo deny check` in CI
+  (`.github/workflows/ci.yml:211`), matching the policy and the local gate
+  (`scripts/gate.ps1:83`); `deny.toml` has no `[bans]` table today, so the
+  change is one line and picks up a future `[bans]` table automatically. Do
+  not narrow the prose.
+- **Status (2026-12-27).** Decided — CI change pending.
 
 ### S6 — medium — OAuth device-code `verification_uri_complete` opened without scheme validation
 
@@ -323,6 +351,17 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   folders).
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M2 (matched; same
   finding, Medium in Grok's scale).
+- **Decision (2026-12-27, owner).** Add an immediate-parent directory DACL
+  check (reuse `walk_dacl` with a directory mask: `FILE_ADD_FILE`,
+  `FILE_ADD_SUBDIRECTORY`, `DELETE`, `WRITE_DAC`, `WRITE_OWNER`,
+  `FILE_DELETE_CHILD`; open with `FILE_FLAG_BACKUP_SEMANTICS`; check at load
+  and at spawn) and close the TOCTOU by holding the `FILE_SHARE_READ` handle
+  from `recheck_launch_path` through `CreateProcessW`. Do not walk every
+  ancestor to the root; document that the executable must sit under an
+  admin-only tree (ancestors are not checked). The change touches
+  credential/execution handling, so it needs a grill under
+  `.claude/rules/adr-process.md`.
+- **Status (2026-12-27).** Decided — follow-up task pending.
 
 ### S8 — low — policy fuzz-target list omits `sql_normalize`
 
@@ -354,6 +393,14 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   the gap in `docs/deferred.md`.
 - Scope: one CI/docs PR. Status: **open**; scope disputed (see below).
 - Policy: judgment call (lens gap; map 7.4 records it as a gap).
+- **Decision (2026-12-27, owner).** Add `cargo deny --manifest-path
+  fuzz/Cargo.toml --config deny.toml check advisories licenses sources` to the
+  existing `dependency_scan` CI job (same pinned `cargo-deny 0.22.3`, no new
+  tool/secret/allowlist entry). Do not add NuGet/Maven CI scans; ask the
+  operator to confirm the Dependabot security-updates setting and record the
+  residual gap (no license scan, no CI-enforced vulnerability scan for the
+  samples) in `docs/deferred.md`.
+- **Status (2026-12-27).** Decided — follow-up task pending.
 
 ### S10 — high — gRPC `DeadlineExceeded` is mapped to fatal `IpcError::Protocol`
 
@@ -484,6 +531,8 @@ section below; each carries a 2026-12-26 status update.
 
 Both findings below are accepted as factual by the evaluator and the
 cartographer; only the scope/coverage decision is disputed. Neither is queued.
+Both scope questions were decided by the owner on 2026-12-27; the decisions are
+recorded under each item.
 
 - **S7 scope.** Is a parent-folder DACL check required, or is the exe-file DACL
   plus SHA-256 pin plus spawn-time recheck sufficient? Both sides:
@@ -492,6 +541,9 @@ cartographer; only the scope/coverage decision is disputed. Neither is queued.
   a writable folder allows replacement with a passing DACL. Question: should
   `validate_launch_path`/`recheck_launch_path` also check parent folder DACLs,
   or is the exe-file check the intended boundary?
+  - **Decision (2026-12-27, owner).** Immediate-parent directory DACL check
+    plus holding the `FILE_SHARE_READ` check handle through `CreateProcessW`;
+    ancestors stay a documented deployment requirement (admin-only tree).
 - **S9 scope.** Should the detached `fuzz/Cargo.lock` and NuGet/Maven
   dependencies be scanned in CI, or is Dependabot version updates the accepted
   coverage? Both sides: `.github/workflows/ci.yml:211` scans the root workspace
@@ -501,6 +553,9 @@ cartographer; only the scope/coverage decision is disputed. Neither is queued.
   records the gap. Question: is a vulnerability/license scan required for the
   detached fuzz lock and NuGet/Maven samples, or is Dependabot the accepted
   coverage?
+  - **Decision (2026-12-27, owner).** Add `cargo deny` for `fuzz/Cargo.toml`
+    in CI; no NuGet/Maven CI scans; confirm the Dependabot security-updates
+    setting and record the residual gap in `docs/deferred.md`.
 
 ## Withdrawn (low, with evidence)
 
@@ -612,15 +667,20 @@ below.
 1. **S6** — medium; a malicious or compromised authorization server can hand
    `ShellExecuteW("open", ...)` a `file://`, `javascript:`, UNC, or executable
    URL. The fix is small and local in `sdk/src/oauth/device.rs`.
-2. **S7** — low, scope disputed; a writable parent folder can replace the
-   launch exe with a file whose DACL passes. Human decision on whether the
-   parent-folder DACL check is required.
-3. **S9** — low, scope disputed; the detached fuzz lock and NuGet/Maven
-   dependencies have no vulnerability/license scan. Human decision on coverage.
+2. **S7** — low, decided 2026-12-27; a writable parent folder can replace the
+   launch exe with a file whose DACL passes. Follow-up task pending:
+   immediate-parent directory DACL check plus holding the check handle through
+   `CreateProcessW`; ancestors stay a documented deployment requirement.
+3. **S9** — low, decided 2026-12-27; the detached fuzz lock and NuGet/Maven
+   dependencies have no vulnerability/license scan. Follow-up task pending:
+   add `cargo deny` for `fuzz/Cargo.toml` in CI; no NuGet/Maven CI scans;
+   confirm the Dependabot security-updates setting and record the residual gap.
 4. **S1** — no live leak, but two dismissed alerts outside the standing policy
-   weaken the audit trail the alert process depends on; resolve before the next
-   code-scanning sweep.
+   weaken the audit trail the alert process depends on; decided 2026-12-27:
+   record #6 and #26 as documented deviations; operator reads the dismissal
+   metadata; do not widen the policy.
 5. **S5** — documentation/CI accuracy; lowest impact, no behavior change.
+   Decided 2026-12-27: run bare `cargo deny check` in CI.
 6. **S8** — policy fuzz-target list drift; docs-only correction.
 7. **S2, S3, S4** — fixed; no action.
 
@@ -645,9 +705,11 @@ briefs cannot write under `.claude/` and the architecture audit owns
   (the GitHub dismissal comment plus the `codeql-dismissed` progress event)
   cannot be verified from a lane. Extend the projection, or provide an
   allow-listed read for dismissal metadata.
-- S7 and S9 scope decisions (see **Disputed — human decision required**): the
-  parent-folder DACL check and the fuzz/NuGet/Maven scan coverage are human
-  decisions; neither is queued.
+- S7 and S9 scope decisions (see **Disputed — human decision required**): both
+  were decided by the owner on 2026-12-27 (S7: immediate-parent DACL check plus
+  holding the check handle through `CreateProcessW`; S9: fuzz `cargo deny` in
+  CI, no NuGet/Maven CI scans, confirm the Dependabot security-updates setting
+  and record the residual gap); neither is queued.
 - S9 nuance: `.github/dependabot.yml:6-7` says security advisories open their
   own PR; that is a GitHub security-update setting not represented in the file
   and not verifiable from this checkout. Confirm the repository setting before
