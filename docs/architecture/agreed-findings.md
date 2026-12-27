@@ -1,29 +1,34 @@
 # Agreed architecture findings
 
-Current state (2026-12-26): the architecture audit ran against `origin/main` @
+Current state (2026-12-27): the architecture audit ran against `origin/main` @
 `64fbc701` (#998; the tree is `b91f730c`, whose code is identical to the base —
 only docs differ). Carried from the 2026-12-14 ledger (F1–F25), **five findings
 were open** — F15 (medium) and F22–F25 (low) — and **all five closed this run**:
 the intervening work fixed F15's residual wire-direction text and F22–F25.
 Three new findings were evaluated: **F26 (medium), F27 (low), F28 (low)**.
-Nothing is disputed.
+The 2026-12-27 Grok review reconciliation added **six findings: F29 (high),
+F30–F32 (medium), F33–F34 (low)**. Nothing is disputed.
 
 - Counts: **5 carried open** (F15, F22–F25), **5 closed this run** (F15,
-  F22–F25), **3 new** (F26–F28), **0 disputed**, **0 withdrawn this run**.
-  Cumulative: **22 fixed, 2 withdrawn, 1 rejected, 3 accepted-open.**
-- Audit date: 2026-12-26. Audit base: `64fbc701` (`origin/main`, #998); tree
-  `b91f730c` (document-audit commit; code identical to the base). Prior audit
-  base: `98983e42` (#610), re-verified at `4b2f09a0` (#611). Branch
-  `chore/audit-2026-12-26`.
+  F22–F25), **3 new** (F26–F28), **6 Grok-reconciliation new** (F29–F34),
+  **0 disputed**, **0 withdrawn this run**. Cumulative: **22 fixed, 2
+  withdrawn, 1 rejected, 9 accepted-open.**
+- Audit date: 2026-12-26; Grok reconciliation: 2026-12-27. Audit base:
+  `64fbc701` (`origin/main`, #998); tree `b91f730c` (document-audit commit;
+  code identical to the base). Prior audit base: `98983e42` (#610),
+  re-verified at `4b2f09a0` (#611). Branch `chore/audit-2026-12-26`.
 - Inputs: `docs/architecture/code-map.md` (cartographer refresh at `64fbc701`,
   767 lines) and `docs/architecture/design-review.md` (evaluator; new findings
-  F26–F28), both re-checked against `b91f730c`. They are git-ignored snapshots;
-  this file is the tracked deliverable.
+  F26–F28), both re-checked against `b91f730c`; `.local/grok-reviews/01-architecture-review.md`
+  (Grok, tree `1b7ff536`, 2026-12-23) for the reconciliation. The code-map and
+  design-review are git-ignored snapshots; this file is the tracked deliverable.
 - Reconciliation: one cartographer counter-round re-verified F26–F28 in code
   (`file:line`), accepting all three, and confirmed the prior-finding statuses
   (F15, F22–F25 fixed; G1-X2 still open; G8-7 and G8-30 still open design
-  debt). No finding was disputed, so no second counter-round ran. Nothing
-  requires a human decision.
+  debt). No finding was disputed, so no second counter-round ran. The
+  2026-12-27 Grok reconciliation re-verified every Grok-only finding at
+  `b91f730c` (code identical to `64fbc701`); see the reconciliation section at
+  the end. Nothing requires a human decision.
 - Role note: the cartographer and evaluator stages ran as their own read-only
   agents against the same briefs; the architect ran the counter-round and wrote
   this deliverable. No implementation code changed.
@@ -41,6 +46,12 @@ These are findings, not a rewrite plan. Each is scoped to one reviewable change.
 | F26 | medium | adversarial input / performance | ANSI whole-character truncation re-encodes the growing prefix per character (O(n²)) on sidecar-controlled descriptor text | `sdk/src/odbc/ffi/strings.rs` |
 | F27 | low | guard that cannot fail / documented-rule violation | The export-surface guard cannot fail on the "N exported symbols" phrasing and does not scan `.claude/rules/`; counts already drift | `scripts/check-docs-export-surface.ps1`, `docs/developer/conformance-matrix.md`, `.claude/rules/odbc-info.md`, `.claude/rules/odbc-strings-wide.md` |
 | F28 | low | documented-rule violation | The normative wire rule still omits the `date`/`time` `Value` kinds (G1-X2 residual) | `.claude/rules/wire-protocol.md` |
+| F29 | high | transport error mapping / documented-rule violation | gRPC `DeadlineExceeded` maps to fatal `Protocol`, so a query timeout can shut down the session instead of returning `HYT00` | `sdk/src/ipc/grpc.rs`, `sdk/src/error.rs`, `sdk/src/odbc/response.rs`, `sdk/src/odbc/handles/channel.rs` |
+| F30 | medium | module boundaries / dependency cycles | Host modules form production dependency cycles (`oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `config`↔`odbc`/`setup_engine`, `trace`↔`odbc`) | `sdk/src/{oauth,odbc,platform,launcher,config,setup_engine,trace}` |
+| F31 | medium | concurrency / latent race | `CursorGuard` takes the cursor out of `StmtState` and `restore_cursor` can overwrite a state change made during a fetch | `sdk/src/odbc/ffi/statement/fetch.rs`, `sdk/src/odbc/handles/statement.rs` |
+| F32 | medium | SQL normalization / design gap | The default `tsql` profile unwraps `{fn ...}` without Appendix E renames, so ODBC scalar function names reach the sidecar | `sdk/src/odbc/sql_normalize/mappings.rs`, `sdk/src/odbc/sql_normalize/mod.rs` |
+| F33 | low | teardown / deferred notice | Deferred teardown notices flush only when a later request or notice takes the slot; an idle session keeps them queued | `sdk/src/sidecar.rs` |
+| F34 | low | encapsulation / visibility | `Cursor.page`, `ResultSet.result`, and `TypeInfo` fields expose proto types as `pub` | `sdk/src/odbc/result_set.rs`, `sdk/src/odbc/type_info.rs` |
 
 Closed this run (sections below, status updated):
 
@@ -287,6 +298,190 @@ wire bullets. One drift class remains.
 - Counter-round: accepted (low).
 - Status: open (low). Residual of G1-X2.
 
+### F29 — high — gRPC `DeadlineExceeded` is treated as a fatal protocol error
+
+- Evidence:
+  - `sdk/src/ipc/grpc.rs:683-700` (`with_deadline`) attaches the operation's
+    absolute deadline as `grpc-timeout`; `:807-826` (`map_status`) handles
+    `Cancelled`, `Unavailable`, auth codes, `FailedPrecondition`,
+    `ResourceExhausted`, the message-limit text, and handler-panic `Internal`;
+    every other code, including `Code::DeadlineExceeded`, falls to
+    `IpcError::Protocol` at `:820-824`.
+  - `sdk/src/ipc/grpc.rs:842-847` (`is_fatal`) treats `Protocol` as fatal;
+    `sdk/src/error.rs:572-582` (`transport_applied_fate`) does not list
+    `Protocol`; `sdk/src/odbc/response.rs:61-65` sets
+    `Fate::ShutdownTransport`; `sdk/src/odbc/error.rs:106-112` (`finish`) calls
+    `env.shutdown()`.
+  - `sdk/src/odbc/handles/channel.rs:62-70` has `HostOnly`, `Open`,
+    `IdleClosed`, `Dead`; only `IdleClosed` reopens (`:198-268`).
+  - The normative wire rule says a missed deadline cancels only that RPC and
+    keeps the session usable (`.claude/rules/wire-protocol.md`, "Data dispatch
+    is ordered" bullet); `docs/developer/sidecar-guide.md:1335-1342` says the
+    server answers `HYT00` in the envelope, not a gRPC `DeadlineExceeded`
+    status; `docs/test-specs/phase-10/server-resource-bounds.md:155-159,391-394`
+    records that `map_status` treats unknown statuses as fatal and `sdk/` is out
+    of scope.
+- Problem: the host sends the same absolute deadline to the server and enforces
+  it locally. When the client-side gRPC deadline expires first, tonic reports
+  `DeadlineExceeded`; `map_status` turns that into fatal `Protocol`, so a query
+  that hits `SQL_ATTR_QUERY_TIMEOUT` can shut down every connection on the
+  session instead of returning `HYT00`. The two timeouts race, and no code
+  handles `DeadlineExceeded`; the phase-10 spec records the fatal mapping as
+  out of scope.
+- Smallest fix: map `Code::DeadlineExceeded` to the per-request timeout
+  (`IpcError::Timeout` or `Server`) so the session stays usable; add a unit test
+  next to the message-limit case in `status_mapping_is_explicit` at
+  `sdk/src/ipc/grpc.rs:1942-2030`.
+- Scope: one PR in `sdk/src/ipc/grpc.rs` plus the unit test.
+- Classification: documented-rule violation (wire rule) / transport error
+  mapping.
+- Counter-round: accepted (high) from the Grok review reconciliation (Grok H1);
+  re-verified at `b91f730c`.
+- Status: open (high).
+
+### F30 — medium — module dependency cycles inside the host crate
+
+- Evidence (production code only):
+  - `oauth` → `odbc`: `sdk/src/oauth/browser.rs:17`, `oauth/config.rs:18`,
+    `oauth/device.rs:24`, `oauth/discovery.rs:19`, `oauth/http.rs:17`,
+    `oauth/mod.rs:161`, `oauth/token.rs:20`, `oauth/cache.rs:26`,
+    `oauth/interactive.rs:22`, `oauth/pkce.rs:20` import
+    `crate::odbc::auth::AuthError` (and `odbc::SQLUSMALLINT`). `odbc` → `oauth`:
+    `sdk/src/odbc/auth.rs:21-43`, `odbc/auth/oauth_flow.rs:13-19`,
+    `odbc/auth/seams.rs:9-19`, `odbc/handles/connection.rs:12-13`.
+  - `platform` → `oauth`: `sdk/src/platform/token_store.rs:18-19`,
+    `platform/winhttp.rs:37`. `oauth` → `platform`: `oauth/browser.rs:30`,
+    `oauth/cache.rs:202`, `oauth/device.rs:98`, `oauth/http.rs:1034`.
+  - `launcher` → `odbc`: `sdk/src/launcher.rs:28` (`use crate::odbc::handles::Channel`).
+    `odbc` → `launcher`: `odbc/handles/channel.rs:19`, `odbc/handles/env.rs:18`.
+  - `config` → `odbc`: `sdk/src/config.rs:24-26`; `config` → `setup_engine`:
+    `config.rs:28`. `setup_engine` → `config`: `setup_engine/engine.rs:23`;
+    `setup_engine` → `odbc`: `setup_engine/engine.rs:1321`
+    (`crate::odbc::sql_normalize::SqlDialect`).
+  - `trace` → `odbc`: `sdk/src/trace.rs:24-25`. `odbc` → `trace`:
+    `odbc/handles/channel.rs:512`, `odbc/ffi/allocation.rs:95`,
+    `odbc/auth/echo.rs:759`.
+- Problem: lower layers depend on the ODBC domain for error types, constants,
+  and small enums, and the domain depends back on them. Modules cannot be
+  understood, tested, or moved on their own; a change in `odbc` can ripple into
+  `config`, `oauth`, and `trace`.
+- Smallest fix: move `AuthError`, `SqlDialect`, and the ODBC constants that
+  `config`/`oauth`/`trace` need into neutral modules (next to `connstr`,
+  `secret`, `error`); make `config` import `Schema` from `connstr` directly
+  (`setup_engine/schema.rs:7` already re-exports it from there); give
+  `launcher` a small callback trait instead of `Channel`.
+- Scope: one PR per cycle group, or one module-boundary PR; overlaps the
+  existing `11-connstr-neutral`, `11-auth-split`, `11-platform-split`,
+  `11-trace-facade`, and `11-adr-sidecar-client-seam` tasks (G8-2, G8-5, G8-6,
+  G8-12, G8-32).
+- Classification: module boundaries / dependency cycles (judgment call).
+- Counter-round: accepted (medium) from the Grok review reconciliation (Grok
+  M2); re-verified at `b91f730c`.
+- Status: open (medium).
+
+### F31 — medium — a fetch holds the cursor outside the statement state
+
+- Evidence:
+  - `sdk/src/odbc/ffi/statement/fetch.rs:1430-1462` (`CursorGuard`) takes the
+    cursor with `statement.take_cursor()` and returns it on drop with
+    `statement.restore_cursor(...)`; callers at `:1184`, `:1264`, `:1321`,
+    `:1486`, `:2186`, `:2765`, and `ffi/statement/bulk.rs:849`.
+  - `sdk/src/odbc/handles/statement.rs:1017-1025` (`has_open_cursor`) is false
+    while the cursor is out; `:1041-1047` (`take_cursor`) leaves `cursor: None`;
+    `:1050-1078` (`restore_cursor`) writes the cursor back and can rebuild
+    `Executed` from `Prepared` or `Allocated`.
+  - `sdk/src/odbc/ffi/statement/mod.rs:285`, `:837-840`, `:1896-1899` also
+    take/restore the cursor.
+- Problem: taking the cursor out avoids holding the state lock across I/O,
+  which is good, but while a fetch runs the statement looks like it has no open
+  cursor. `restore_cursor` does not check whether another call changed the
+  state in between; it can put the old cursor back into a `Prepared` or
+  `Allocated` state. ODBC forbids most concurrent calls on one statement but
+  allows `SQLCancel`/`SQLCancelHandle` from another thread; any path that
+  changes statement state during a fetch can be overwritten by the restore.
+  Today cancel does not change cursor state, so this is latent.
+- Smallest fix: add a `cursor_checked_out` flag (or an `Executing` state); make
+  `restore_cursor` drop the cursor if the state changed while it was out.
+- Scope: one PR in `sdk/src/odbc/handles/statement.rs` and
+  `sdk/src/odbc/ffi/statement/fetch.rs` plus a regression test; overlaps the
+  G8-7 `StmtState` design debt and G8-25 cursor ownership.
+- Classification: concurrency / latent race (judgment call).
+- Counter-round: accepted (medium, latent) from the Grok review reconciliation
+  (Grok M4); re-verified at `b91f730c`.
+- Status: open (medium, latent).
+
+### F32 — medium — the default T-SQL profile passes ODBC scalar function names through
+
+- Evidence:
+  - `sdk/src/odbc/sql_normalize/mod.rs:20-24` makes `SqlDialect::Tsql` the
+    default.
+  - `sdk/src/odbc/sql_normalize/mappings.rs:65-72` defines `EscapeDialect::Tsql`
+    ("`{fn name(args)}` unwraps generically") and `EscapeDialect::Ansi`
+    (Appendix E mappings); `:596-632` (`map_escape`) drops `{ fn ` and the
+    trailing `}` for any non-`convert` function in the `Tsql` profile and
+    normalizes the arguments, leaving the function name unchanged; `:642-703`
+    (`map_ansi_fn`) applies `ANSI_RENAMES` (`:122-130`, e.g. `ucase` → `UPPER`)
+    and `ANSI_IDENTITY_FUNCTIONS` only in the `Ansi` profile.
+  - `docs/developer/sidecar-guide.md:670-685,800-838` documents the `tsql`
+    profile as the shared ODBC escape rewrite and the `ansi` profile as the one
+    with Appendix E scalar mappings.
+- Problem: the seam, dialect key, and raw-SQL opt-out exist (ADR 0022), and the
+  bracket false positive is fixed by context checks, but with the default
+  profile `{fn UCASE(x)}` still goes to the sidecar as `UCASE(x)`. Sidecars for
+  non-ODBC backends still need to know ODBC scalar function names unless the
+  DSN sets `SqlDialect=ansi` or the sidecar sets `supports_raw_sql`.
+- Smallest fix: add the Appendix E renames and `TIMESTAMPADD`/`TIMESTAMPDIFF`
+  handling to the `tsql` profile, or document that sidecar authors must handle
+  ODBC function names.
+- Scope: one PR in `sdk/src/odbc/sql_normalize/` plus tests; overlaps G8-8
+  (normalization seam) and G1-9 (bracket rewriting).
+- Classification: SQL normalization / design gap (judgment call).
+- Counter-round: accepted (medium) from the Grok review reconciliation (Grok
+  M5); re-verified at `b91f730c`.
+- Status: open (medium).
+
+### F33 — low — deferred teardown notices wait for the next request
+
+- Evidence:
+  - `sdk/src/sidecar.rs:548-571` (`notify`) uses `try_acquire`; when the slot is
+    busy it pushes a `DeferredNotice` (`:556-566`) and returns
+    `NotifyOutcome::Deferred`.
+  - `sdk/src/sidecar.rs:439-441` flushes deferred notices only when a later
+    request takes the slot; `:568-569` flushes only when a later notice takes
+    the slot; `:579-597` (`flush_deferred`) has no timer or background caller.
+  - Tests at `:2186` and `:2267` cover delivery on the next request.
+- Problem: if nothing else runs after a deferred `free_stmt`/`disconnect`
+  notice, the notice stays queued indefinitely. The sidecar keeps the
+  statement/connection state until the next request or notice.
+- Smallest fix: flush deferred notices when the slot frees (for example from
+  the slot guard's drop or a short background task), or document that the
+  notice is delivered on the next request.
+- Scope: one PR in `sdk/src/sidecar.rs` plus a test.
+- Classification: teardown / deferred notice (judgment call).
+- Counter-round: accepted (low) from the Grok review reconciliation (Grok Minor
+  2); re-verified at `b91f730c`.
+- Status: open (low).
+
+### F34 — low — public cursor and result fields expose proto types
+
+- Evidence:
+  - `sdk/src/odbc/result_set.rs:407-409` `Cursor { pub page: Page, ... }`;
+    `:987-991` `ResultSet { pub result: ResultMeta, ... }`.
+  - `sdk/src/odbc/type_info.rs:41-44` `TypeInfo { pub result: ResultMeta, pub page: Page }`.
+  - `sdk/src/odbc/descriptor/mod.rs:204` `pub diags: DiagSink` is a handle-object
+    public field covered by G8-4.
+- Problem: `Cursor`, `ResultSet`, and `TypeInfo` expose proto types as `pub`
+  fields. A wire change (columnar page, new value kind) reaches into cursor and
+  descriptor code; the fields are part of the crate's public surface.
+- Smallest fix: make the fields private and expose intent methods, or record
+  the ADR 0003 §3 decision in code comments if the fields must stay public.
+- Scope: one PR in `sdk/src/odbc/result_set.rs` and `sdk/src/odbc/type_info.rs`;
+  overlaps G1 1.1 (accepted by design) and G8-4 (handle encapsulation).
+- Classification: encapsulation / visibility (judgment call).
+- Counter-round: accepted (low) from the Grok review reconciliation (Grok Minor
+  4); re-verified at `b91f730c`.
+- Status: open (low).
+
 ## Intake — queue mapping (2026-12-14)
 
 `7-arch-findings-intake-r5-20261214` re-verified each accepted finding at
@@ -419,10 +614,16 @@ above.
   `docs/architecture/doc-code-audit.md` and `docs/deferred.md`; #611 corrected
   the export-count text. They are not refiled here. F27 and F28 are the
   exceptions because the `.claude/rules` files are a normative, path-scoped
-  contract, not ordinary prose.
+  contract, not ordinary prose. Grok 2026-12-23 Minor 7 (`sdk/src/lib.rs:3-5`
+  still says "per-environment sidecar" after ADR 0034) and Minor 8
+  (`proto/diagnostic.proto:3` package comment says `github.com/flex-connect/odbc`)
+  are specific instances; neither is currently listed in `doc-code-audit.md` or
+  `docs/deferred.md`, so the document audit should pick them up.
 - **Protocol-error-is-fatal** — pinned by
   `docs/test-specs/phase-7/grpc-transport-client.md:80,102`; the
-  `Internal`-status consequence was resolved by F3.
+  `Internal`-status consequence was resolved by F3. Grok 2026-12-23 H2
+  (matched) recommends a reopenable `Broken` state for transport loss, not for
+  protocol errors; the fatal mapping and no-reopen remain the decision.
 
 ## Code-map corrections and non-filed drift
 
@@ -466,6 +667,22 @@ Ranked by structural impact, not effort:
 Nothing above is roadmap-deferred; F12 stays rejected and F4/F20 stay
 withdrawn. G1-X2 remains open (low) with its residual raised as F28; G8-7 and
 G8-30 remain open design debt.
+
+Grok reconciliation additions (2026-12-27), ranked by structural impact:
+
+1. **F29** (high, transport) — map `Code::DeadlineExceeded` to a per-request
+   timeout so a query timeout cannot shut down the session; add a unit test.
+2. **F30** (medium, module boundaries) — break the host dependency cycles with
+   neutral types; overlaps the existing module-split tasks.
+3. **F31** (medium, latent race) — guard `restore_cursor` against a state change
+   during a fetch.
+4. **F32** (medium, SQL normalization) — add Appendix E renames and
+   `TIMESTAMPADD`/`TIMESTAMPDIFF` to the `tsql` profile, or document the
+   sidecar requirement.
+5. **F33** (low, teardown) — flush deferred notices without waiting for the
+   next request.
+6. **F34** (low, encapsulation) — make the `Cursor`/`ResultSet`/`TypeInfo` proto
+   fields private.
 
 ## Grok review intake (2026-12-16)
 
@@ -519,6 +736,9 @@ in this intake.
   `odbc::auth::RetryPolicy` called from `Environment::request_with_refresh`;
   clone only when `refresh.is_some() && supports_auth_refresh()`; move SQLSTATE
   creation to the ODBC layer. Tasked with 3.3.
+- Grok 2026-12-23: Minor 5 (matched; residual `sdk/src/ipc/grpc.rs:717-721`
+  `CallGuard` records `HY000` for a panicked call task, and the guard test at
+  `sdk/src/sidecar.rs:3040-3062` scans only `sidecar.rs` and `session.rs`).
 
 ### G1-2 — medium — the execute path installs the IRD before the cursor can fail
 
@@ -623,6 +843,8 @@ in this intake.
 - Fix shape: process-wide `OnceLock<Runtime>` with a small fixed worker count;
   `block_on(timeout(deadline, client.call(req)))`; remove the sender/receiver
   split and the per-environment runtime. Tasked with 1.2.
+- Grok 2026-12-23: M3 (matched; the shared runtime landed, the writer/reader
+  thread chain remains).
 
 ### G1-8 — high — DECIMAL(38) cannot cross the wire
 
@@ -695,6 +917,8 @@ in this intake.
   change the frozen hello exchange
   (`docs/test-specs/phase-7/grpc-transport-client.md:75-118`, ADR 0012 §4) and
   need an ADR; see Needs an ADR.
+- Grok 2026-12-23: Minor 6 (matched; the schema guard exists, and the version
+  is still checked per reply).
 
 ### G1-X1 — high — a host-built oversize request kills the environment
 
@@ -734,7 +958,8 @@ in this intake.
   protobuf payloads; `ResultSet`/`Cursor` keep `Page`/`Row`/`Cell`.
   Correction: `SqlValue` and `DescriptorRecord` are host models; the gap is
   only a result-set row/column layer. A `ColumnMeta`/`RowBatch` refactor
-  reverses this decision and is not tasked.
+  reverses this decision and is not tasked. Grok 2026-12-23 M1 (matched); the
+  public-field sub-point is raised as F34.
 - **2.3 transactions** — `docs/odbc-support.md:40` documents `SQLEndTran` as an
   autocommit-only no-op, and ADR 0012 §3 assigns autocommit policy to the
   sidecar (shipped sidecars reject `SQL_AUTOCOMMIT_OFF` with `HYC00`).
@@ -750,14 +975,17 @@ in this intake.
   (`:402-404`), `docs/deferred.md`, and performance A-1
   (`docs/performance/agreed-findings.md:633`). Intentional; the review's
   amplifier (a per-connection limit of 1 pushes apps to more connections that
-  share the slot) is real but is the decision.
+  share the slot) is real but is the decision. Grok 2026-12-23 C1 (matched;
+  ADR 0034 narrows the rule to one slot per session, so different driver keys
+  under one environment no longer share it).
 - **3.2 a fatal transport error is not reopened** — the fatal mapping and
   no-reopen are pinned by
   `docs/test-specs/phase-7/grpc-transport-client.md:75-118` and ADR 0007
   (`:396-400`). Correction: in tonic 0.14.9 a message-size overflow is
   `OutOfRange`, not `Internal`; the fatal outcome is unchanged. The real gap is
   that an ordinary wide page or oversize request reaches the limit, tasked as
-  G1-10/G1-X1.
+  G1-10/G1-X1. Grok 2026-12-23 H2 (matched; recommends a reopenable `Broken`
+  state for transport loss, not for protocol errors).
 - **X3 no wire kind for an unmappable backend type** — `proto/row.proto:18-21`
   makes the nine `Value` kinds the contract and a family mismatch a protocol
   error; a backend type outside the nine must map to one of them. A typed
@@ -772,7 +1000,8 @@ in this intake.
   is not locally atomic") plus CLAUDE.md's Driver Manager gate. The verifier's
   wider window (`ffi/allocation.rs:111-131` checks, then `Connection::release`
   does two sidecar round trips before `registry.rs:216` re-checks) is a
-  refinement of the same record, not a new defect.
+  refinement of the same record, not a new defect. Grok 2026-12-23 Minor 1
+  (matched; still tracked in `docs/deferred.md`).
 
 ### Refuted / withdrawn
 
@@ -946,6 +1175,8 @@ in this intake.
   require the `StmtState` enum.
 - Disposition: accepted (medium) → `11-handle-encapsulation` (after
   `11-handle-newtypes`).
+- Grok 2026-12-23: Minor 3 (matched; `sdk/src/odbc/descriptor/mod.rs:204`
+  `pub diags: DiagSink` is an additional handle-object site).
 
 ### G8-5 — medium — `odbc/auth.rs` mixes five responsibilities
 
@@ -1371,5 +1602,85 @@ Counts: **31 accepted** (some partial; M1, S2, S5, S6 re-evaluated from
 accepted-by-design/deferred), **0 accepted by design**, **1 design debt**
 (S1, OOB discussion), **0 deferred**, **1 not standalone** (E2), **0 wholly
 refuted**, **7 sub-claims corrected**.
+
+## Grok review reconciliation (2026-12-27)
+
+Provenance: `.local/grok-reviews/01-architecture-review.md` (Grok, tree
+`1b7ff536`, 2026-12-23; "Pass 1, re-run"). Reconciled 2026-12-27 against this
+ledger at `b91f730c` (code identical to `64fbc701`). The review's 16 findings
+(1 Critical, 2 High, 5 Medium, 8 Minor) are diffed by substance, not ID. Every
+Grok-only finding was re-verified in code at `b91f730c`; the 53 commits between
+`1b7ff536` and `64fbc701` did not fix any of them. No source, test, spec,
+baseline, or configuration changed in this reconciliation.
+
+Counts: **10 matched**, **6 Grok-only** (added as F29–F34), **3 current open
+ours-only** (F26–F28), plus prior F1–F25 ours-only/related as listed below.
+
+### Matched findings
+
+| Grok | Grok severity | Deliverable entry | Disposition / note |
+|---|---|---|---|
+| C1 | Critical (intentional) | G1 3.1 (accepted by design) | One data request per session; ADR 0002 §1, ADR 0034 narrows to per session. |
+| H2 | High (intentional) | G1 3.2 (accepted by design) | Fatal transport error not reopened; ADR 0007 / phase-7 spec. Grok recommends a reopenable `Broken` state for transport loss. |
+| M1 | Medium (accepted by design) | G1 1.1 (accepted by design) | Wire types in cursor/descriptors; ADR 0003 §3. Public-field sub-point raised as F34. |
+| M3 | Medium (partly fixed) | G1-7 / 3.3 (accepted, tasked `10-transport-runtime`) | Shared runtime landed; writer/reader thread chain remains. |
+| Minor 1 | Low | G1 3.4 (already tracked) | Parent teardown not atomic; `docs/deferred.md:5726`. |
+| Minor 3 | Low | G8-4 (accepted, `11-handle-encapsulation`) | `Descriptor.diags` at `descriptor/mod.rs:204` is an additional handle-object site. |
+| Minor 5 | Low | G1-1 (accepted, `10-transport-runtime`) | Residual `grpc.rs:717-721` `CallGuard` `HY000`; guard test scans only `sidecar.rs`/`session.rs`. |
+| Minor 6 | Low | G1-11 / 4.4 (accepted; guard only) | Version still checked per reply; schema guard exists. |
+| Minor 7 | Low | Documentation drift (accepted by design, not refiled) | `sdk/src/lib.rs:3-5` still says "per-environment sidecar"; not currently in `doc-code-audit.md`/`docs/deferred.md`. |
+| Minor 8 | Low | Documentation drift (accepted by design, not refiled) | `proto/diagnostic.proto:3` package comment says `github.com/flex-connect/odbc`; not currently in `doc-code-audit.md`/`docs/deferred.md`. |
+
+### Grok-only findings (added as F29–F34)
+
+| Grok | New ID | Severity | One line | Status |
+|---|---|---|---|---|
+| H1 | F29 | high | gRPC `DeadlineExceeded` maps to fatal `Protocol`; a query timeout can shut down the session instead of `HYT00` | open |
+| M2 | F30 | medium | Host module dependency cycles (`oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `config`↔`odbc`/`setup_engine`, `trace`↔`odbc`) | open |
+| M4 | F31 | medium | `CursorGuard` takes the cursor out of `StmtState`; `restore_cursor` can overwrite a state change during a fetch | open (latent) |
+| M5 | F32 | medium | Default `tsql` profile unwraps `{fn ...}` without Appendix E renames; ODBC scalar function names reach the sidecar | open |
+| Minor 2 | F33 | low | Deferred teardown notices flush only on the next request/notice; an idle session keeps them queued | open |
+| Minor 4 | F34 | low | `Cursor.page`, `ResultSet.result`, and `TypeInfo` fields expose proto types as `pub` | open |
+
+### Ours-only findings (not in the Grok 2026-12-23 review)
+
+Current open findings:
+
+| ID | Severity | One line | Grok mention |
+|---|---|---|---|
+| F26 | medium | Quadratic ANSI whole-character truncation on sidecar-controlled descriptor text | none — ours-only |
+| F27 | low | Export-surface guard cannot fail on "N exported symbols" and does not scan `.claude/rules/` | none — ours-only |
+| F28 | low | Normative wire rule omits `date`/`time` `Value` kinds | none — ours-only |
+
+Prior findings (F1–F25): all remain in the ledger with their existing statuses.
+Grok's progress table touches the substance of F2/F14 (2.2 diagnostics return
+code), F3 (H1/H2 gRPC status mapping), F4 (2.6 cancel / ADR 0002), F7 (1.2/2.5
+OAuth and deadline), F12 (1.3 `ffi/statement.rs` split), and F13 (G1-X1/H2
+oversize request budget), but names none of them. The remaining prior findings
+are ours-only: F1, F5, F6, F8, F9, F10, F11, F15, F16, F17, F18, F19, F20, F21,
+F22, F23, F24, F25.
+
+G1/G8 entries are prior Grok intakes, not ours-only. The new review's progress
+table confirms the G1 statuses: 1.1 still open by design, 1.2 fixed, 1.3 partly
+fixed, 2.1 mostly fixed, 2.2 fixed, 2.3 fixed, 2.4 fixed, 2.5 fixed, 2.6 fixed,
+2.7 fixed with new gap H1, 3.1 still open by design, 3.2 partly fixed, 3.3
+partly fixed, 3.4 partly fixed, 4.1 fixed, 4.2 mostly fixed, 4.3 mostly fixed,
+4.4 partly fixed, G1-X1 fixed. The review does not re-list the G8 findings.
+
+### Disputes / uncertainties
+
+- No finding is disputed. H1 (F29) is the only new high finding; it contradicts
+  the normative wire rule's "a missed deadline cancels only that RPC and keeps
+  the session usable" sentence and the phase-10 spec's note that `map_status`
+  treats unknown statuses as fatal.
+- M2 (F30) overlaps existing module-split tasks (G8-2, G8-5, G8-6, G8-12,
+  G8-32); the new finding records the cycles as a whole, not a duplicate task.
+- M4 (F31) is latent today because cancel does not change cursor state; it
+  becomes live if a cancel path starts changing statement state during a fetch.
+- M5 (F32) is a design gap, not a documented-rule violation: the sidecar guide
+  documents the `ansi` profile as the one with Appendix E mappings.
+- Minor 7 and Minor 8 are documentation drift; the architecture ledger does not
+  refile ordinary prose, and neither is currently listed in
+  `docs/architecture/doc-code-audit.md` or `docs/deferred.md`.
 
 
