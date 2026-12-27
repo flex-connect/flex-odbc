@@ -1,27 +1,35 @@
 # Agreed compliance findings
 
-Current state (2026-12-26): the recurring compliance audit re-verified the
+Current state (2026-12-27): the recurring compliance audit re-verified the
 2026-12-16 Grok intake (C4-1..C4-24) against base `2120401d` (HEAD `b1dc7d0c`,
-branch `chore/audit-2026-12-26`). It minted **0 new findings** (no `C5`). Of the
-24 prior findings: **7 closed this run** (C4-1, C4-5, C4-7, C4-17, C4-18,
-C4-22, C4-23), **6 already fixed** in the prior ledger (C4-8..C4-12, C4-14),
-**2 carried open** (C4-4, C4-15), **2 disputed** (C4-2, C4-19), **5 accepted by
-design** (C4-3, C4-6, C4-13, C4-21, C4-24), and **2 refuted** (C4-16, C4-20).
+branch `chore/audit-2026-12-26`). It minted **0 new findings** (no `C5` in that
+run). Of the 24 prior findings: **7 closed this run** (C4-1, C4-5, C4-7, C4-17,
+C4-18, C4-22, C4-23), **6 already fixed** in the prior ledger (C4-8..C4-12,
+C4-14), **2 carried open** (C4-4, C4-15), **2 disputed** (C4-2, C4-19), **5
+accepted by design** (C4-3, C4-6, C4-13, C4-21, C4-24), and **2 refuted**
+(C4-16, C4-20). The 2026-12-27 Grok review reconciliation
+(`.local/grok-reviews/04-odbc-compliance-review.md`, Pass 4 re-run at
+`8bda09a2`) added **9 findings: C5 (High), C6–C10 (Medium), C11–C13 (Low)**;
+C9–C13 were fixed between Grok's reviewed commit and the audit base.
 
-- Counts: **2 carried open, 7 closed this run, 0 new, 2 disputed.**
-- Audit date: 2026-12-26. Base commit: `2120401d` (`origin/main` at run time;
-  HEAD `b1dc7d0c`, branch `chore/audit-2026-12-26`). Code is identical between
-  base and HEAD (`git diff --stat 2120401d HEAD -- sdk proto crates samples
-  test-harness` is empty).
+- Counts: **2 carried open, 7 closed this run, 0 new, 2 disputed; 9
+  Grok-reconciliation findings (C5–C13: 4 open, 5 fixed).**
+- Audit date: 2026-12-26; Grok reconciliation: 2026-12-27. Base commit:
+  `2120401d` (`origin/main` at run time; HEAD `b1dc7d0c`, branch
+  `chore/audit-2026-12-26`). Code is identical between base and HEAD
+  (`git diff --stat 2120401d HEAD -- sdk proto crates samples test-harness` is
+  empty).
 - Inputs: `docs/compliance/compliance-map.md` (compliance-cartographer
   refresh) and `docs/compliance/compliance-review.md` (compliance-evaluator,
   prior-finding re-verification and cold-read candidates). Both are git-ignored
-  snapshots; this file is the tracked deliverable.
+  snapshots; this file is the tracked deliverable. The Grok reconciliation
+  input is `.local/grok-reviews/04-odbc-compliance-review.md`.
 - Reconciliation: one cartographer counter-round re-verified the prior-finding
   statuses and the two disputed items in code (`file:line`). No new finding was
   raised, so no finding was accepted, rejected, withdrawn, or disputed this
   round beyond the two carried disputes. The optional second counter-round was
-  not used.
+  not used. The 2026-12-27 Grok reconciliation re-verified every Grok-only
+  finding at `b1dc7d0c`; see the reconciliation section at the end.
 - Method: `.claude/skills/compliance-audit/SKILL.md`. Run it interactively with
   `/compliance-audit`, or unattended with `.\scripts\audit.ps1 -Kind
   compliance`, which snapshots the ledger, runs the audit, guards it against a
@@ -97,6 +105,15 @@ design** (C4-3, C4-6, C4-13, C4-21, C4-24), and **2 refuted** (C4-16, C4-20).
 | C4-19 | Medium | C-FETCH | reference-conflict | disputed (ADR 0029 Proposed) | parameter arrays forwarded, never executed. | `sdk/src/odbc/convert/parameter/array.rs`, `sdk/src/odbc/info.rs`, `sdk/src/odbc/ffi/statement/exec.rs` |
 | C4-22 | Medium | C-INFO | reference-conflict | fixed | ODBC 2.x applications get 3.x datetime SQL types. | `sdk/src/odbc/handles/env.rs`, `sdk/src/odbc/type_info.rs`, `sdk/src/odbc/ffi/statement` |
 | C4-23 | Medium | C-INFO | reference-conflict | fixed | capability metadata and type names. | `sdk/src/odbc/info.rs`, `sdk/src/odbc/type_info.rs` |
+| C5 | High | C-DIAG | reference-conflict | open | gRPC DeadlineExceeded is treated as a fatal protocol error (08S01) instead of a timeout (HYT00). | `sdk/src/ipc/grpc.rs`, `sdk/src/error.rs`, `sdk/src/odbc/response.rs` |
+| C6 | Medium | C-INFO | reference-conflict | open | many defined SQLGetInfo types still return the format default. | `sdk/src/odbc/info.rs` |
+| C7 | Medium | C-SQL | reference-conflict | open | ODBC escape sequences are only partly translated (default tsql profile lacks Appendix E renames; postgres pass-through). | `sdk/src/odbc/sql_normalize`, `sdk/src/odbc/info.rs` |
+| C8 | Medium | C-INFO | reference-conflict | open | SQLGetFunctions reports SQLBrowseConnect as supported even when the sidecar cannot do it. | `sdk/src/odbc/functions.rs`, `sdk/src/odbc/connect.rs` |
+| C9 | Medium | C-FETCH | reference-conflict | fixed (#955) | bound-column interval reads ignore the ARD interval precision. | `sdk/src/odbc/result_set.rs`, `sdk/src/odbc/convert/to_c.rs`, `sdk/src/odbc/ffi/statement/fetch.rs` |
+| C10 | Medium | C-FETCH | reference-conflict | fixed (#955) | SQLBulkOperations ignores the ARD SQL_C_NUMERIC precision and scale. | `sdk/src/odbc/ffi/statement/bulk.rs`, `sdk/src/odbc/descriptor/mod.rs` |
+| C11 | Low | C-FETCH | reference-conflict | fixed (data-at-execution-phase-gaps) | SQLBulkOperations/SQLSetPos data-at-execution columns return HYC00 instead of SQL_NEED_DATA. | `sdk/src/odbc/ffi/statement/bulk.rs`, `sdk/src/odbc/ffi/statement/fetch.rs` |
+| C12 | Low | C-HANDLE | reference-conflict | fixed (data-at-execution-phase-gaps) | SQLSetEnvAttr is not gated while a streamed output parameter is available. | `sdk/src/odbc/ffi/env.rs` |
+| C13 | Low | C-INFO | reference-conflict | fixed (sql-attr-metadata-id-async-adr-closeout) | Java sample keeps catalog-less identity under SQL_ATTR_METADATA_ID = SQL_TRUE for statistics, special columns, and privileges. | `samples/java-sample/src/main/java/dev/flexconnect/odbc/model` |
 
 ## Disputed — human decision required
 
@@ -272,6 +289,8 @@ above; the C4-* sections below keep their original line numbers and carry a
   disconnect, keeps the connection on `HYT01` timeout and on the observing
   `25000` path. Prior status: ACCEPT (High), tasked as an extension of
   `10-call-lifetime`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table H1
+  marks `SQLDisconnect` fixed.
 
 ### C4-2 — H2 — High — autocommit, SQLEndTran, and SQL_TXN_CAPABLE disagree
 
@@ -313,6 +332,10 @@ above; the C4-* sections below keep their original line numbers and carry a
   decision.
 - **Status (2026-12-26).** Disputed — fixed in code; ADR 0036 Proposed. See
   "Disputed — human decision required".
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 H1 (matched; residual
+  `SQL_AUTOCOMMIT_OFF` refused with `HYC00` for non-transaction sidecars; Grok
+  recommends `01S02` substitution, which is design option (1) in the Disputed
+  section).
 
 ### C4-3 — H3 — Low — ENV allocation failure has no diagnostic
 
@@ -328,6 +351,8 @@ above; the C4-* sections below keep their original line numbers and carry a
   which is a supportability gap, not a spec violation.
 - **Status (2026-12-26).** Accepted by design (Low); re-verified, citation
   refreshed to `sdk/src/odbc/ffi/allocation.rs:92-99`. No task.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 3 (matched; by
+  design).
 
 ### C4-4 — H4 — Low — SQLFreeHandle(DBC) does not check `connected`
 
@@ -341,6 +366,8 @@ above; the C4-* sections below keep their original line numbers and carry a
   stays as is".
 - **Status (2026-12-26).** Still open / already tracked (Low); re-verified at
   `sdk/src/odbc/ffi/allocation.rs:199-219`. No task.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 4 (matched;
+  tracked).
 
 ### C4-5 — H5 — Low — no SQL_NEED_DATA gate; SQLCancel does not leave need-data
 
@@ -380,6 +407,8 @@ above; the C4-* sections below keep their original line numbers and carry a
   refreshed to `sdk/src/odbc/ffi/allocation.rs:78-80`,
   `sdk/src/odbc/handles/env.rs:310`, and `sdk/src/odbc/ffi/env.rs:83-90`. No
   task.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 5 (matched; by
+  design).
 
 ### C4-7 — D1 — Low–Medium — one diagnostic per reply, native error always 0
 
@@ -568,6 +597,8 @@ above; the C4-* sections below keep their original line numbers and carry a
   `PENDING_REPLAY`) and `docs/odbc-support.md:83`.
 - **Status (2026-12-26).** Accepted by design / already tracked (Low);
   re-verified at `sdk/src/odbc/ffi/statement/fetch.rs:3469-3477`. No task.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 6 (matched;
+  recorded deviation).
 
 ### C4-14 — B1 — Medium — 1 MiB SQL cap vs SQL_MAX_STATEMENT_LEN = 0
 
@@ -607,6 +638,8 @@ above; the C4-* sections below keep their original line numbers and carry a
   consistency issue, not a reference violation. No task.
 - **Status (2026-12-26).** Still open / already tracked (Low); re-verified at
   `sdk/src/odbc/result_set.rs:2418-2425`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 1 (matched;
+  still open).
 
 ### C4-16 — B3 — refuted — column-wise bind offset
 
@@ -724,6 +757,9 @@ above; the C4-* sections below keep their original line numbers and carry a
   path.
 - **Status (2026-12-26).** Disputed — fixed in code; ADR 0029 Proposed. See
   "Disputed — human decision required".
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table F2
+  marks parameter arrays fixed; this ledger keeps C4-19 disputed because ADR
+  0029 is Proposed and `.claude/rules/odbc-info.md:52-55` is stale.
 
 ### C4-20 — F3 — refuted — SQLFetch after a non-query
 
@@ -755,6 +791,8 @@ above; the C4-* sections below keep their original line numbers and carry a
   not tasked because the cursor-retention behavior itself is intentional.
 - **Status (2026-12-26).** Accepted by design (Low); re-verified at
   `sdk/src/odbc/ffi/statement/attributes.rs:400`. No task.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 2 (matched; by
+  design).
 
 ### C4-22 — F5 — Medium — ODBC 2.x applications get 3.x datetime SQL types
 
@@ -833,6 +871,8 @@ above; the C4-* sections below keep their original line numbers and carry a
   lookup before advertised/host/default; `:609-639` valid values;
   `sdk/src/odbc/type_info.rs` 18 ANSI-named types. Prior status: ACCEPT
   (Medium, partial), tasked as the new `10-type-binding-conformance`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M1 (residual: ~80
+  defined `SQLGetInfo` types still return the format default; raised as C6).
 
 ### C4-24 — F7 — Low — mid-rowset transport errors lose consumed rows
 
@@ -850,6 +890,8 @@ above; the C4-* sections below keep their original line numbers and carry a
   it.
 - **Status (2026-12-26).** Accepted by design (Low); re-verified at
   `sdk/src/odbc/ffi/statement/fetch.rs:1752-1762,1811-1821`. No task.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 7 (matched; by
+  design).
 
 ### Cross-cutting observations (adjudicated)
 
@@ -1022,3 +1064,289 @@ guard is
 A repeated or scheduled run must merge, not replace: re-verify every prior
 `C4-*` and `C` finding, mark it `fixed` only with evidence, and never renumber,
 reuse, or delete an ID.
+
+## Grok review reconciliation (2026-12-27)
+
+Provenance: `.local/grok-reviews/04-odbc-compliance-review.md` (Grok, Pass 4
+re-run, reviewed `main` `8bda09a2`, 2026-12-24). Reconciled 2026-12-27 against
+this ledger at `b1dc7d0c` (code identical to the audit base `2120401d`). The
+review's 17 findings (2 High, 5 Medium, 10 Minor) are diffed by substance, not
+ID. Every Grok-only finding was re-verified in code at `b1dc7d0c`; five of them
+(C9–C13) were fixed between Grok's reviewed commit and the audit base. No
+source, test, spec, baseline, or configuration changed in this reconciliation.
+
+Counts: **8 matched** (H1, Minors 1–7), **9 Grok-only** (H2, M1–M5, Minors
+8–10; added as C5–C13), **0 ours-only findings** (all 24 C4 findings are in
+Grok's progress table; three ours-only sub-claims are listed below).
+
+### Matched findings
+
+| Grok | Grok severity | Deliverable entry | Disposition / note |
+|---|---|---|---|
+| H1 | High | C4-2 (H2, disputed) | `SQL_AUTOCOMMIT_OFF` refused with `HYC00` for non-transaction sidecars; Grok recommends `01S02` substitution (design option 1 in the Disputed section). |
+| Minor 1 | Low | C4-15 (B2, open) | Bound ANSI character truncation can split a DBCS character. |
+| Minor 2 | Low | C4-21 (F4, by-design) | `SQLCloseCursor`/`SQLFreeStmt(SQL_CLOSE)` can leave the cursor open. |
+| Minor 3 | Low | C4-3 (H3, by-design) | `SQLAllocHandle(ENV)` failure has no diagnostic. |
+| Minor 4 | Low | C4-4 (H4, open/tracked) | `SQLFreeHandle(DBC)` does not check `connected`. |
+| Minor 5 | Low | C4-6 (H6, by-design) | Small allocation and version gaps. |
+| Minor 6 | Low | C4-13 (D7, by-design) | `SQLRowCount` can return `SQL_NO_DATA` after `SQLMoreResults`. |
+| Minor 7 | Low | C4-24 (F7, by-design) | Mid-rowset transport error loses rows already copied. |
+
+Grok's progress table also confirms the status of all 24 Dec 16 findings
+(C4-1..C4-24): F1, H1, H5, D1–D6, B1, B4, F5, F6 fixed; H2 partly fixed
+(C4-2 disputed); H3, H6, D7, F4, F7 by design; H4, B2 tracked; B3, F3 refuted;
+F2 fixed in code (C4-19 disputed because ADR 0029 is Proposed). The only status
+nuance is F2: Grok marks it fixed, while this ledger keeps C4-19 disputed until
+ADR 0029 is accepted and `.claude/rules/odbc-info.md:52-55` is updated.
+
+### Grok-only findings (added as C5–C13)
+
+| Grok | New ID | Severity | One line | Status |
+|---|---|---|---|---|
+| H2 | C5 | High | gRPC `DeadlineExceeded` maps to fatal `Protocol`; a query timeout can shut down the session instead of `HYT00` | open |
+| M1 | C6 | Medium | Many defined `SQLGetInfo` types still return the format default (residual of C4-23/F6) | open |
+| M2 | C7 | Medium | ODBC escape sequences are only partly translated (default `tsql` profile lacks Appendix E renames; `postgres` pass-through) | open |
+| M3 | C8 | Medium | `SQLGetFunctions` reports `SQLBrowseConnect` as supported even when the sidecar cannot do it | open |
+| M4 | C9 | Medium | Bound-column interval reads ignore the ARD interval precision | fixed (#955; bound-column; streamed output-parameter residual noted) |
+| M5 | C10 | Medium | `SQLBulkOperations` ignores the ARD `SQL_C_NUMERIC` precision and scale | fixed (#955) |
+| Minor 8 | C11 | Low | `SQLBulkOperations`/`SQLSetPos` data-at-execution columns return `HYC00` instead of `SQL_NEED_DATA` | fixed (data-at-execution-phase-gaps) |
+| Minor 9 | C12 | Low | `SQLSetEnvAttr` is not gated while a streamed output parameter is available | fixed (data-at-execution-phase-gaps) |
+| Minor 10 | C13 | Low | Java sample keeps catalog-less identity under `SQL_ATTR_METADATA_ID = SQL_TRUE` for statistics, special columns, and privileges | fixed (sql-attr-metadata-id-async-adr-closeout) |
+
+### Ours-only findings (missed by Grok)
+
+No finding is ours-only: all 24 C4 findings are in Grok's progress table. Three
+ours-only sub-claims are not in Grok's review:
+
+| Deliverable entry | Ours-only sub-claim |
+|---|---|
+| C4-2 (X1) | `SQL_TXN_CAPABLE` is id 46 (2 bytes), not id 26 (`SQL_DEFAULT_TXN_ISOLATION`); the width is correct. |
+| C4-19 (F2) | The APD `SQL_DESC_ARRAY_SIZE` descriptor path was silently ignored; subsumed by ADR 0029. |
+| C4-22 (F5) | ODBC 2.x also switches approximate-numeric `COLUMN_SIZE` from decimal to binary precision in the four catalog functions. |
+
+### New findings (C5–C13)
+
+#### C5 — H2 — High — gRPC DeadlineExceeded is treated as a fatal protocol error
+
+- **Defect.** `with_deadline` attaches the operation deadline as `grpc-timeout`
+  (`sdk/src/ipc/grpc.rs:683-700`). `map_status` maps `Cancelled`, `Unavailable`,
+  auth codes, `FailedPrecondition`, `ResourceExhausted`, the message-limit text,
+  and handler-panic `Internal`; every other code, including
+  `Code::DeadlineExceeded`, falls to `IpcError::Protocol`
+  (`sdk/src/ipc/grpc.rs:807-826`). `is_fatal` treats `Protocol` as fatal
+  (`:842-847`); `transport_applied_fate` does not list `Protocol`
+  (`sdk/src/error.rs:572-582`); `request_failure` sets `Fate::ShutdownTransport`
+  for a non-per-request error (`sdk/src/odbc/response.rs:42-73`), and only
+  `IpcError::Timeout` gets the timeout SQLSTATE (`:48-56`).
+- **Impact.** When the client-side gRPC deadline expires before the host's own
+  timer, tonic reports `DeadlineExceeded`; the host reports `08S01` and shuts
+  the session down instead of `HYT00`/`HYT01`. Clients that treat `08S01` as
+  connection loss reconnect or drop the connection; every other connection on
+  the session fails until the environment is freed.
+- **Authority.** The wire rule says a missed deadline cancels only that RPC and
+  keeps the session usable (`.claude/rules/wire-protocol.md:150`);
+  `docs/developer/sidecar-guide.md:1335-1342` says the server answers `HYT00` in
+  the envelope, not a gRPC `DeadlineExceeded` status.
+- **Fix shape.** Map `Code::DeadlineExceeded` to the per-request timeout
+  (`IpcError::Timeout`) so the call returns `HYT00`/`HYT01` and the session
+  stays alive; add a unit test next to the message-limit case in
+  `status_mapping_is_explicit` (`sdk/src/ipc/grpc.rs:1943`).
+- **Status (2026-12-27).** Open (High). From the Grok review reconciliation
+  (Grok 2026-12-24 H2); re-verified at HEAD `b1dc7d0c`.
+
+#### C6 — M1 — Medium — many defined SQLGetInfo types still return the format default
+
+- **Defect.** `get_info` falls to `format.default_value()` for a defined type
+  with no cursor, parameter-array, host, capability, override, or advertised
+  value (`sdk/src/odbc/info.rs:110-139`); `default_value` returns `"N"` for
+  `YesNo`, `""` for `Text`, and 0 for numbers (`:74-81`). `defined_format` lists
+  the defined ids (`:322-353`), but `host_value` (`:528-550`) and
+  `capability_value` (`:609`) do not answer many of them. Examples:
+  `SQL_SUBQUERIES` (95) = 0, `SQL_UNION` (96) = 0, `SQL_LIKE_ESCAPE_CLAUSE`
+  (113) = `"N"`, `SQL_DESCRIBE_PARAMETER` (10002) = `"N"` (although
+  `SQLDescribeParam` is exported and `SQLGetFunctions` reports it supported
+  unless the sidecar lists it unimplemented; `sdk/src/odbc/functions.rs:131,214`),
+  `SQL_OUTER_JOINS` (38) = `""`, `SQL_KEYWORDS` (89) = `""`,
+  `SQL_PROCEDURE_TERM` (40) = `""`, `SQL_TXN_ISOLATION_OPTION` (72) = 0,
+  `SQL_DEFAULT_TXN_ISOLATION` (26) = 0, `SQL_PROCEDURES` (21) = `"N"`,
+  `SQL_EXPRESSIONS_IN_ORDERBY` (27) = `"N"`. The Rust sample advertises no
+  `get_info_values` (`samples/rust-sample/src/backend/mod.rs:36-37`), so the
+  defaults apply.
+- **Impact.** Power BI and Tableau use subquery, union, and predicate
+  capabilities to decide what SQL to send; with 0 they may avoid `UNION` or
+  subqueries, or pull more data. A blank outer-join or keyword answer gives
+  generic tools no guidance.
+- **Authority.** SQLGetInfo (Information Types table; default values for
+  defined but inapplicable types),
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17.
+- **Fix shape.** Give the common folding and metadata types honest host
+  defaults, or have each sidecar advertise them through `get_info_values`; make
+  `SQL_DESCRIBE_PARAMETER` follow the same sidecar capability that
+  `SQLGetFunctions` uses.
+- **Status (2026-12-27).** Open (Medium). From the Grok review reconciliation
+  (Grok 2026-12-24 M1, residual of Dec 16 F6 / C4-23); re-verified at HEAD
+  `b1dc7d0c`.
+
+#### C7 — M2 — Medium — ODBC escape sequences are only partly translated
+
+- **Defect.** The default dialect is `Tsql` (`sdk/src/odbc/sql_normalize/mod.rs:20-24`);
+  the `postgres` profile has `rewrites: Vec::new()` (pass-through) (`:124-131`).
+  `EscapeDialect::Tsql` unwraps `{fn name(args)}` generically
+  (`sdk/src/odbc/sql_normalize/mappings.rs:66-68`); `ANSI_RENAMES` (`ucase` →
+  `UPPER`, `lcase` → `LOWER`, `log` → `LN`, etc.) is used by the `ansi` profile
+  only (`:120-125`); `guid`, `call`, `escape`, and `{? = call ...}` pass through
+  unchanged (`:634`). `SQL_STRING_FUNCTIONS` advertises `UCASE` and `LCASE`
+  (`sdk/src/odbc/info.rs:698-704`).
+- **Impact.** With the default profile, `{fn UCASE(x)}` reaches the sidecar as
+  `UCASE(x)`, even though the driver says it supports `UCASE`. With
+  `SqlDialect=postgres`, no escape is rewritten, so `{d '...'}` and `{fn ...}`
+  reach the sidecar with braces. `{call ...}` and `{escape '...'}` pass through
+  in every profile. Clients that write escapes (MS Query, Excel, some BI and ORM
+  tools) get a syntax error from a backend that does not know ODBC function
+  names or brace escapes, unless the DSN sets `SqlDialect=ansi` or the sidecar
+  handles them.
+- **Authority.** SQLGetInfo `SQL_STRING_FUNCTIONS`; ODBC Appendix E scalar
+  functions; the sidecar guide documents the `tsql` profile as the shared ODBC
+  escape rewrite and the `ansi` profile as the one with Appendix E scalar
+  mappings (`docs/developer/sidecar-guide.md:660-690,800-838`).
+- **Fix shape.** Apply the Appendix E renames in the `tsql` profile too; make
+  the `postgres` profile at least strip the brace escapes; document which
+  escapes each sidecar must handle.
+- **Status (2026-12-27).** Open (Medium). From the Grok review reconciliation
+  (Grok 2026-12-24 M2); re-verified at HEAD `b1dc7d0c`. Overlaps architecture
+  F32.
+
+#### C8 — M3 — Medium — SQLGetFunctions reports SQLBrowseConnect as supported even when the sidecar cannot do it
+
+- **Defect.** `SQL_API_SQLBROWSECONNECT = 55` is marked supported
+  (`sdk/src/odbc/functions.rs:125`), and the test pins `SQL_TRUE` (`:407-416`).
+  `SIDECAR_BACKED` does not list `SQL_API_SQLBROWSECONNECT` (`:207-226`), so the
+  sidecar's `unimplemented_functions` cannot turn it off. `SQLBrowseConnect`
+  returns `HYC00` when the sidecar did not advertise `supports_browse_connect`
+  (`sdk/src/odbc/connect.rs:236-242`); the server SDK router default is
+  `supports_browse_connect: false` (`crates/flex-odbc-server/src/router.rs:304`).
+- **Impact.** A client that checks `SQLGetFunctions(SQL_API_SQLBROWSECONNECT)`
+  first is told the function works, then gets `HYC00`.
+- **Authority.** SQLGetFunctions: the driver reports whether it supports a
+  function; SQLBrowseConnect's `HYC00` row.
+- **Fix shape.** Report `SQL_FALSE` for `SQLBrowseConnect` when the connected
+  sidecar does not advertise `supports_browse_connect`, the same way
+  `SQLGetTypeInfo` follows its capability (`sdk/src/odbc/functions.rs:231-233`).
+- **Status (2026-12-27).** Open (Medium). From the Grok review reconciliation
+  (Grok 2026-12-24 M3); re-verified at HEAD `b1dc7d0c`.
+
+#### C9 — M4 — Medium — bound-column interval reads ignore the ARD interval precision
+
+- **Defect (at Grok's reviewed commit `8bda09a2`).** Bound fetch
+  (`write_bound_column`) called `convert(&value, column, binding.target_type,
+  binding.buffer_length)`; `convert` always passed `IntervalPrecision::default()`
+  (`sdk/src/odbc/convert/to_c.rs:79-91`); the streamed output-parameter read
+  (`read_parameter_data`) also used `convert`. `SQLGetData` read the ARD
+  `SQL_DESC_DATETIME_INTERVAL_PRECISION` and seconds precision for
+  `SQL_ARD_TYPE`/`SQL_C_DEFAULT` (`sdk/src/odbc/ffi/statement/fetch.rs:2709-2718`).
+- **Fix landed.** PR #955 (`17758d42`, 2026-12-24) added
+  `ard_interval_precision` (`sdk/src/odbc/result_set.rs:1022-1036`) and
+  `convert_with_interval_precision` (`sdk/src/odbc/convert/to_c.rs:96-102`);
+  `write_bound_column` now reads the ARD record's interval precision
+  (`sdk/src/odbc/result_set.rs:1966-1975`). Test:
+  `fetch_bound_interval_uses_ard_precision`
+  (`test-harness/tests/statement_fetch.rs`). The deferred entries
+  `DEF-2026-12-23-sqlfetch-bound-interval-ard-precision` and
+  `DEF-2026-12-23-sqlbulkoperations-numeric-ard-precision` were resolved and
+  archived (`docs/deferred/archive/2026-12.md:313-337`).
+- **Residual.** `read_parameter_data` still calls `convert` with the default
+  interval precision (`sdk/src/odbc/result_set.rs:1505`). Whether the APD/IPD
+  interval precision should apply to streamed output parameters is not
+  established by the reference; no separate finding is minted.
+- **Status (2026-12-27).** Fixed (bound-column; #955). From the Grok review
+  reconciliation (Grok 2026-12-24 M4); re-verified at HEAD `b1dc7d0c`.
+
+#### C10 — M5 — Medium — SQLBulkOperations ignores the ARD SQL_C_NUMERIC precision and scale
+
+- **Defect (at Grok's reviewed commit `8bda09a2`).** `SQLBulkOperations` called
+  `parameter::bound_column_value(..., NUMERIC_SOURCE_PRECISION_DEFAULT, 0)`
+  (`sdk/src/odbc/ffi/statement/bulk.rs:462-470`), using precision 38
+  (`sdk/src/odbc/descriptor/mod.rs:73`) and scale 0 instead of the ARD
+  `SQL_DESC_PRECISION`/`SQL_DESC_SCALE`; `SQLSetPos` UPDATE read the ARD
+  (`sdk/src/odbc/ffi/statement/fetch.rs:464-469`).
+- **Fix landed.** PR #955 (`17758d42`, 2026-12-24) reads
+  `record.source_precision()` and `record.source_scale()` from the ARD in the
+  bulk path (`sdk/src/odbc/ffi/statement/bulk.rs:485-498,542-548`). Test:
+  `bulk_operations_bound_numeric_uses_ard_precision_scale`
+  (`test-harness/tests/statement_bulk_operations.rs`).
+- **Status (2026-12-27).** Fixed (#955). From the Grok review reconciliation
+  (Grok 2026-12-24 M5); re-verified at HEAD `b1dc7d0c`.
+
+#### C11 — Minor 8 — Low — SQLBulkOperations/SQLSetPos data-at-execution columns return HYC00 instead of SQL_NEED_DATA
+
+- **Defect (at Grok's reviewed commit `8bda09a2`).** `SQLBulkOperations` and
+  `SQLSetPos` returned `HYC00` for data-at-execution columns
+  (`sdk/src/odbc/ffi/statement/bulk.rs:438-442`,
+  `sdk/src/odbc/ffi/statement/fetch.rs:335-340`); recorded deviation
+  `docs/deferred/open.md:46-50`.
+- **Fix landed.** `data-at-execution-phase-gaps` (2026-12-24) implemented the
+  column data-at-execution flow: `SQLBulkOperations` and `SQLSetPos` return
+  `SQL_NEED_DATA` (`sdk/src/odbc/ffi/statement/bulk.rs:329-333,1481-1488,1678-1686`;
+  `sdk/src/odbc/ffi/statement/fetch.rs:483,675`), `SQLParamData`/`SQLPutData`
+  drive the column chunks, and `SQLCancel` ends the sequence.
+  `DEF-2026-12-22-bulk-data-at-execution-need-data` resolved and archived
+  (`docs/deferred/archive/2026-12.md:388-413`).
+- **Status (2026-12-27).** Fixed (data-at-execution-phase-gaps). From the Grok
+  review reconciliation (Grok 2026-12-24 Minor 8); re-verified at HEAD
+  `b1dc7d0c`.
+
+#### C12 — Minor 9 — Low — SQLSetEnvAttr is not gated while a streamed output parameter is available
+
+- **Defect (at Grok's reviewed commit `8bda09a2`).** `SQLSetEnvAttr` did not
+  gate while a statement had a streamed output parameter available; recorded
+  deviation `docs/deferred/open.md:41-45`.
+- **Fix landed.** `data-at-execution-phase-gaps` (2026-12-24) added the
+  environment-wide phase gate: `SQLSetEnvAttr` returns `SQL_ERROR`/`HY010`
+  while any live statement under any connection is in the streamed-output phase
+  (`SQL_PARAM_DATA_AVAILABLE`) or `SQL_NEED_DATA`
+  (`sdk/src/odbc/ffi/env.rs:15-25,66-73`); `SQLGetEnvAttr` stays allowed.
+  `DEF-2026-12-23-sqlsetenvattr-streamed-phase-gate` resolved and archived
+  (`docs/deferred/archive/2026-12.md:339-363`).
+- **Status (2026-12-27).** Fixed (data-at-execution-phase-gaps). From the Grok
+  review reconciliation (Grok 2026-12-24 Minor 9); re-verified at HEAD
+  `b1dc7d0c`.
+
+#### C13 — Minor 10 — Low — Java sample keeps catalog-less identity under SQL_ATTR_METADATA_ID = SQL_TRUE for statistics, special columns, and privileges
+
+- **Defect (at Grok's reviewed commit `8bda09a2`).** The Java sample's
+  `StatisticsCatalog`, `SpecialColumnsCatalog`, `TablePrivilegesCatalog`, and
+  `ColumnPrivilegesCatalog` used `TableCatalog.identifierMatchesAbsent` for the
+  catalog filter under `SQL_TRUE`, matching only the empty identifier, while the
+  mock sidecar matches `flex_odbc_test`/`dbo`; recorded deviation
+  `docs/deferred/open.md:21-25`.
+- **Fix landed.** `sql-attr-metadata-id-async-adr-closeout` (2026-12-24)
+  changed the four catalogs to match the catalog identifier against
+  `flex_odbc_test` and the schema against `dbo` via
+  `TableCatalog.identifierMatches` under `SQL_TRUE`
+  (`samples/java-sample/src/main/java/dev/flexconnect/odbc/model/StatisticsCatalog.java:63-64`,
+  `SpecialColumnsCatalog.java:63-64`, `TablePrivilegesCatalog.java:49-50`,
+  `ColumnPrivilegesCatalog.java:71-72`).
+  `DEF-2026-12-23-java-catalog-identity-statistics-privileges` resolved and
+  archived (`docs/deferred/archive/2026-12.md:217-249`).
+- **Status (2026-12-27).** Fixed (sql-attr-metadata-id-async-adr-closeout).
+  From the Grok review reconciliation (Grok 2026-12-24 Minor 10); re-verified at
+  HEAD `b1dc7d0c`.
+
+### Disputes / uncertainties
+
+- No finding is disputed. C5 (Grok H2) is the only new High finding; it
+  contradicts the wire rule's "a missed deadline cancels only that RPC and keeps
+  the session usable" sentence and the sidecar guide's statement that the server
+  answers `HYT00` in the envelope, not a gRPC `DeadlineExceeded` status.
+- C9 (Grok M4) is fixed for the bound-column path by #955. The streamed
+  output-parameter read (`sdk/src/odbc/result_set.rs:1505`) still calls
+  `convert` with the default interval precision; whether the APD/IPD interval
+  precision should apply to streamed output parameters is not established by the
+  reference, so no separate finding is minted.
+- C6 (Grok M1) is the residual of C4-23 (F6): C4-23 fixed the invalid enums,
+  type names, and override lookup; the ~80 defined types that still fall to the
+  format default are new.
+- C7 (Grok M2) overlaps architecture F32 (the default `tsql` profile's `{fn}`
+  renames); this ledger records the compliance view (escape translation and the
+  `SQL_STRING_FUNCTIONS` advertisement).
+- C13 (Grok Minor 10) is sample-only; the host and mock are unchanged.
