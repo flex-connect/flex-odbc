@@ -860,3 +860,241 @@ test specs under `docs/test-specs/`, `test-data/**`, and
   `.claude/rules` fixes with the operator; it changed only this deliverable.
 - Changed no source code, test, spec, baseline, or configuration.
 
+# Documentation-versus-code audit — round 5 (2026-12-26)
+
+Base: `main` @ `7753b981`, branch `chore/audit-2026-12-26`, working tree clean
+at run start. Inputs: `docs/architecture/doc-map.md` (933 claims, C1–C933,
+across the current-facing documents) and `docs/architecture/doc-review.md`
+(stage 2). Scope: the root docs, ADRs 0001–0041, the roadmap and deferred
+ledgers, the conformance/support/deployment/sidecar/queue/AI-guide/
+strategic-direction docs, the 18 `.claude/rules/*.md` files, and the
+sample/tooling READMEs. Docs only; no driver, wire, sample, test, spec,
+baseline, or configuration was changed.
+
+Counts: **0 carried open, 0 closed this run, 21 new, 2 disputed, 1 historical**
+— 19 doc-behind (13 applied here, 6 recorded in `docs/deferred/open.md`), 2
+ambiguous (D89, D90), 0 code issues. All 81 prior findings were re-verified:
+69 fixed, 9 re-drifted (D16, D37, D44, D50, D51, D52, D53, D54, D75 —
+re-reported as D86, D96, D83, D95, D97, D97, D82, D83, D97), 1 historical
+(D14), 1 current (D22), 1 not-reproduced (D23). D77 and D81 are fixed by
+PR #608 and PR #610. The counter-round accepted all 21 findings and introduced
+no new finding. No finding was withdrawn or rejected. No code finding was
+accepted, so no task was queued.
+
+## Prior findings (D1–D81)
+
+`fixed` means the prior defect is absent on this tree; `re-drifted` names the
+new finding that supersedes it. Evidence is at base `7753b981`.
+
+| ID | Prior status | Current status | Evidence / check |
+|---|---|---|---|
+| D1 | fixed | fixed | `README.md:35-59` is gRPC/TLS only. |
+| D2 | fixed | fixed | `README.md:29` now 96/31; prior 92/30 evidence superseded. |
+| D3 | fixed | fixed | `BUILD.md:109-110` stale keys ignored. |
+| D4 | fixed | fixed | `BUILD.md:67`; `.github/workflows/ci.yml` defines `dm-tier`. |
+| D5 | fixed | fixed | No `sdk/src/supervisor.rs`; gRPC in `sdk/src/ipc`. |
+| D6 | fixed | fixed | `DEVELOPMENT.md:78` stale keys ignored. |
+| D7 | fixed | fixed | `test-harness/tests/cli_usage.rs`; `DEVELOPMENT.md:398`. |
+| D8 | fixed | fixed | `exported-symbols.txt:44-45` `SQLCancel`/`SQLCancelHandle`. |
+| D9 | fixed | fixed | No Job Object/reuse text; idle reuse covered. |
+| D10 | fixed | fixed | No 4-byte framing/spawn-at-alloc text. |
+| D11 | fixed | fixed | `CLAUDE.md:59` channel/`free_env` lifecycle present. |
+| D12 | fixed | fixed | `docs/grpc-deployment.md` gRPC-only. |
+| D13 | fixed | fixed | `docs/architecture/agreed-findings.md:3-10`. |
+| D14 | historical | historical | `docs/architecture/grpc-runtime-spike.md:3-5`, dated 2026-12-07. |
+| D15 | fixed | fixed | `wire-protocol.md` states no frame prefix. |
+| D16 | fixed | re-drifted | `.claude/rules/odbc-strings-wide.md:44` says thirty wide; actual 31 → **D86**. |
+| D17 | fixed | fixed | `roadmap.md:11` now 96; prior 92 evidence superseded. |
+| D18 | fixed | fixed | `roadmap.md:11-25` descriptor/row-wise/array work. |
+| D19 | fixed | fixed | `roadmap.md:501-505` Phase 9 implemented. |
+| D20 | fixed | fixed | `roadmap.md:980` gRPC-only Phase 7. |
+| D21 | fixed | fixed | No pipe-era transport bullets. |
+| D22 | current | current | Queue docs match runner/control scripts. |
+| D23 | not-reproduced | not-reproduced | `code-map.md`/`design-review.md` ignored (`.gitignore:84-85`). |
+| D24 | fixed | fixed | `README.md:51-53` removed keys `IM001`; `sdk/src/odbc/auth.rs`. |
+| D25 | fixed | fixed | `sidecar-guide.md:177,298,459` `supports_auth_refresh`. |
+| D26 | fixed | fixed | Wire rule `refresh_auth = 37`, reply 15. |
+| D27 | fixed | fixed | `proto/driver.proto:198` `affected_rows_unavailable`. |
+| D28 | fixed | fixed | `sdk/src/odbc/ffi/env.rs` CP_MATCH `HYC00`. |
+| D29 | fixed | fixed | Token-response pending text absent from `docs/deferred.md`/`open.md`; `docs/adr/0009-data-source-auth.md:3` accepted and implemented. |
+| D30 | fixed | fixed | `BUILD.md:75-77` key follows `lpszDriver`/`DRIVER`/DSN `Driver=`. |
+| D31 | fixed (re-drifted) | fixed | Via D73; `DEVELOPMENT.md:334-337` counts updated. |
+| D32 | fixed | fixed | `sidecar-guide.md:659-661` `HYT01`/`08S01` split. |
+| D33 | fixed | fixed | `proto/driver.proto:198-199`. |
+| D34 | fixed | fixed | `scripts/build-sdk.ps1` no `-TlsCa`. |
+| D35 | fixed | fixed | `odbc-support.md:117` `SQL_GETDATA_EXTENSIONS` host-local. |
+| D36 | fixed | fixed | No pipe-wire bullet in `grpc-deployment.md`. |
+| D37 | fixed | re-drifted | `docs/ai-assisted-development.md:64` says twenty-one agents; actual 34 → **D96**. |
+| D38 | decided/fixed | fixed | `REG_SZ`/`REG_EXPAND_SZ` text holds; `platform.rs` expands. |
+| D39 | fixed | fixed | `odbcinst-config-plan.md:9-12` superseded note. |
+| D40 | fixed | fixed | `roadmap.md:22-24` four catalog families with `W`. |
+| D41 | decided/fixed | fixed | ADR 0003 past tense; no `Query` type. |
+| D42 | fixed (re-drifted) | fixed | Via D76; `DEVELOPMENT.md:1242-1246` lists all skills. |
+| D43 | fixed | fixed | Wire rule lists `set_attribute`/`get_attribute`/`free_cursor`/`more_results`. |
+| D44 | fixed (re-drifted) | re-drifted | `.claude/rules/odbc-info.md:83` says 65/93/30; actual 67/96/31 → **D83**. |
+| D45 | fixed | fixed | `.claude/rules/odbc-attributes.md` states ADR 0012 split. |
+| D46 | fixed | fixed | `sidecar-guide.md:1294` malformed catalog → `HY000`. |
+| D47 | fixed | fixed | `conformance-matrix.md:148-166` no "not yet hardened". |
+| D48 | fixed | fixed | `README.md:108` idle reuse SDK-conformance. |
+| D49 | fixed (re-drifted) | fixed | Via D73; `DEVELOPMENT.md:334-337` counts updated. |
+| D50 | fixed (re-drifted) | re-drifted | `tools/client-simulator/README.md:316` says 64 of 94; actual 65 of 96 → **D95**. |
+| D51 | fixed (re-drifted) | re-drifted | `docs/ai-assisted-development.md:977-978` says eighteen ADRs/eight skills; actual 41/16 → **D97**. |
+| D52 | fixed (re-drifted) | re-drifted | Same as D51 → **D97**. |
+| D53 | fixed | re-drifted | `BUILD.md:554` says 92; actual 96 → **D82**. |
+| D54 | fixed (re-drifted) | re-drifted | `.claude/rules/odbc-info.md:83` 65/93/30; actual 67/96/31 → **D83**. |
+| D55 | fixed | fixed | `.claude/rules/odbc-bind.md` INPUT/OUTPUT/INPUT_OUTPUT implemented; streamed kinds `HYC00`. |
+| D56 | fixed | fixed | `.claude/rules/odbc-bind.md` C targets implemented; `SQL_C_BINARY` every family. |
+| D57 | fixed | fixed | `.claude/rules/wire-results.md` normalization bullets present. |
+| D58 | fixed | fixed | `.claude/rules/wire-protocol.md` Rust/C# CSV, Java H2 seeded. |
+| D59 | fixed | fixed | `CLAUDE.md` no `--odbc` text; sample details moved. |
+| D60 | fixed | fixed | `CLAUDE.md` no "both backends" text. |
+| D61 | fixed | fixed | `CLAUDE.md` no `CsvBackend` text. |
+| D62 | fixed | fixed | `CLAUDE.md` no `/ transport` text. |
+| D63 | fixed | fixed | `README.md:49-55` includes Windows integrated. |
+| D64 | fixed | fixed | `BUILD.md:504,508-511` Java H2 default. |
+| D65 | fixed | fixed | `docs/adr/0013:38,210` ADR 0011 accepted 2026-12-11. |
+| D66 | fixed | fixed | `docs/adr/0011:579` split CSV/H2. |
+| D67 | fixed | fixed | `docs/adr/0001:200-202` C# CSV-only, Java H2. |
+| D68 | fixed | fixed | `docs/adr/0015:101-102` 97 pending/697 runnable. |
+| D69 | fixed | fixed | `docs/adr/0015:206-212` Java H2 landed. |
+| D70 | fixed | fixed | `docs/deferred/archive/2026-12.md:2602-2605` resolved-in-part note. |
+| D71 | fixed | fixed | `roadmap.md:923` Phase 5 done; `conformance-matrix.md:169` implemented. |
+| D72 | fixed | fixed | `roadmap.md:927` branch `main`; no positioned-updates/`SQL_RD_OFF` deferral. |
+| D73 | fixed | fixed | `DEVELOPMENT.md:334-337` now 1397/41/126; prior 980/41/112 superseded. |
+| D74 | fixed | fixed | `DEVELOPMENT.md:402` now 210; prior 216 superseded. |
+| D75 | fixed (re-drifted) | re-drifted | `docs/ai-assisted-development.md:977-978` eighteen ADRs/eight skills; actual 41/16 → **D97**. |
+| D76 | fixed | fixed | `DEVELOPMENT.md:1242-1246` lists all skills. |
+| D77 | queued | fixed | `test-harness/README.md:342-346,458-461`; queue task `doc-d77-harness-readme-sample-waves` done/merged PR #608. |
+| D78 | fixed | fixed | `docs/grpc-deployment.md:71-74` `REG_EXPAND_SZ` expansion. |
+| D79 | fixed | fixed | `docs/odbc-support.md:198` `REG_SZ` or `REG_EXPAND_SZ`. |
+| D80 | fixed | fixed | `docs/odbcinst-config-plan.md:39` `REG_SZ`/`REG_EXPAND_SZ`. |
+| D81 | queued | fixed | `samples/rust-sample/README.md:154-162`; queue task `doc-d81-rust-sample-readme-invocations` done/merged PR #610. |
+
+No prior ID was renumbered, reused, or dropped.
+
+## Doc updates applied
+
+| ID | Doc file:line | Stale claim | Code evidence | Fix applied |
+|---|---|---|---|---|
+| D82 | `BUILD.md:554` | "all 92 ODBC entrypoints" | `sdk/abi-tests/exported-symbols.txt`: 96 SQL symbols, 31 wide | "96" |
+| D91 | `docs/developer/odbc-support.md:316-317` | asynchronous execution out of scope; `SQL_ATTR_ASYNC_ENABLE` accepts only off | `sdk/src/odbc/async_exec.rs`; `docs/developer/odbc-support.md:298`; ADR 0002 §8 amended 2026-12-24 | "Statement-level asynchronous execution is host-local (ADR 0002 §8); `SQL_ATTR_ASYNC_ENABLE` accepts off and on." |
+| D92 | `docs/roadmap.md:270-271` | "ODBC asynchronous execution does not exist." | `sdk/src/odbc/async_exec.rs`; `docs/roadmap.md:412-418,650`; ADR 0002 §8 | "ODBC statement-level asynchronous execution is host-local (ADR 0002 §8)." |
+| D93 | `docs/roadmap.md:137-139` | seven basic types | `sdk/src/odbc/type_info.rs:96,104` (18 types); `docs/developer/odbc-support.md:119` | replaced with the 18-type list in `DATA_TYPE` order |
+| D94 | `docs/roadmap.md:985` | Phase 12 branch `feat/windows-installer` | `git branch -a` has no such ref; Phase 12 in progress | branch → `main` |
+| D95 | `tools/client-simulator/README.md:316` | "64 of 94" | 96 SQL symbols, 31 wide → 65 ANSI | "65 of 96" |
+| D96 | `docs/ai-assisted-development.md:64` | "twenty-one agents" | `.claude/agents/*.md` has 34 files | "thirty-four agents" |
+| D97 | `docs/ai-assisted-development.md:977-978` | "eighteen ADRs"; "eight project skills" | `docs/adr/0001`–`0041` (41); `.claude/skills/*/SKILL.md` (16) | "forty-one ADRs"; "sixteen project skills" |
+| D98 | `docs/ai-assisted-development.md:21,26` | "92 entrypoints, 30 of them wide"; "92 functions" | 96 SQL symbols, 31 wide | "96 entrypoints, 31 of them wide"; "96 functions" |
+| D99 | `docs/strategic-direction.md:11-13,17-20` | 92 entrypoints; phases 0–9 landed, 6–7 in progress; `SQLEndTran` no-op; bulk/multirow `SQLSetPos` and async out of scope | 96 exports; `docs/roadmap.md:972-985` (0–5, 8–11 done; 6, 7, 12 in progress); `sdk/src/odbc/handles/connection.rs:529-533`; `docs/roadmap.md:983`; `sdk/src/odbc/async_exec.rs` | updated counts/phases; gaps now optimistic concurrency and Windows-only; `SQLEndTran` forwarding noted with ADR 0036 Proposed |
+| D100 | `docs/ai-assisted-development.md:981` | "Last updated: 2026-12-15" | file contains 2026-12-25 text at `:179` | "2026-12-26" |
+| D101 | `docs/adr/0030-driver-owned-call-trace-log.md:104` | "all 92 symbols" | 96 SQL symbols | "96" |
+| D102 | `DEVELOPMENT.md:337` | brace list `{export_table,connect,timeouts,catalog,diagnostics,statement}.rs` | `sdk/abi-tests/tests/` has no `catalog.rs`/`statement.rs`; actual files listed | replaced with the 11 actual file names |
+
+## Doc updates deferred (outside the task's touches)
+
+These are accepted doc-behind fixes to files a queue task may not write; each is
+recorded with its proposed edit in `docs/deferred/open.md` and
+`docs/deferred/archive/2026-12.md` (2026-12-26, doc-audit round 5).
+
+| ID | Doc file:line | Proposed fix | Why deferred |
+|---|---|---|---|
+| D83 | `.claude/rules/odbc-info.md:83-84` | 65/93/30 → 67 supported ids / 96 exports / 31 wide | `.claude/` is operator-applied |
+| D84 | `.claude/rules/odbc-info.md:99-103` | seven basic types → the 18-type list | `.claude/` |
+| D85 | `.claude/rules/odbc-info.md:24-25` | `SQL_GETDATA_EXTENSIONS` 7 → 23 (`SQL_GD_OUTPUT_PARAMS`) | `.claude/` |
+| D86 | `.claude/rules/odbc-strings-wide.md:44-53` | thirty → thirty-one; add `SQLBrowseConnectW` | `.claude/` |
+| D87 | `.claude/rules/odbc-connect.md:85-86` | negative `BufferLength` → no output buffer, connection result returned | `.claude/` |
+| D88 | `.claude/rules/odbc-execute.md:146-147` | direct-execute cursor describable while live; close/failed execute `HY010` | `.claude/` |
+
+## Code issues (accepted)
+
+None. Every finding is doc-behind or ambiguous: the code and the accepted ADRs
+agree, and the stale side is the document. No code-deviation survived
+verification, so no code task was queued.
+
+## Disputed — human decision required
+
+### D89 — high — ambiguous — `SQLEndTran` contract conflict
+
+- **Document:** `.claude/rules/odbc-connect.md:100-108`;
+  `docs/developer/odbc-support.md:42`.
+- **Claim:** `SQLEndTran` is the autocommit-only no-op; a connected DBC returns
+  `SQL_SUCCESS` for commit/rollback and the call sends nothing to the sidecar.
+- **Code:** `sdk/src/odbc/handles/connection.rs:495-533` forwards `end_tran`
+  when `transaction_capable()` and the autocommit mirror is not `On`; tests at
+  `:763-888` assert both the no-op and forwarding paths.
+- **Conflict:** `docs/developer/sidecar-guide.md:310-338,937` documents
+  `supports_transactions` (flags 17/23) and `end_tran` (field 45) as current;
+  ADR 0036 (`docs/adr/0036-end-tran-forwarding.md:3`) is **Proposed**.
+- **Question for the human:** is ADR 0036 accepted (then update the rule and
+  `odbc-support.md:42`), or is the forwarding code to be reverted until
+  acceptance?
+- **Status:** both agents agreed `ambiguous`; no document edit was applied.
+
+### D90 — high — ambiguous — `SQLGetInfo` capability-gated forwarding conflict
+
+- **Document:** `.claude/rules/odbc-info.md:52`;
+  `docs/developer/odbc-support.md:117`.
+- **Claim:** every other ODBC 3.5-defined InfoType returns the reference
+  default at its named width.
+- **Code:** `sdk/src/odbc/info.rs:116-121,152-155,296-302,904-931` forwards
+  `SQL_TXN_CAPABLE` (46) when `supports_txn_capable` and
+  `SQL_PARAM_ARRAY_ROW_COUNTS`/`SQL_PARAM_ARRAY_SELECTS` when
+  `supports_parameter_arrays`.
+- **Conflict:** `docs/developer/sidecar-guide.md:262-265,299-301,938`
+  documents both; ADR 0027 and ADR 0029 are **Proposed**.
+- **Question for the human:** are ADR 0027/0029 accepted (then update the rule
+  and `odbc-support.md:117`), or is the forwarding code to be reverted?
+- **Status:** both agents agreed `ambiguous`; no document edit was applied.
+
+## Withdrawn (low, with evidence)
+
+None. No finding was withdrawn.
+
+## Rejected / historical
+
+- D14 remains historical: `docs/architecture/grpc-runtime-spike.md:3-5` is an
+  explicitly dated 2026-12-07 spike; no action.
+- No finding was rejected.
+
+## Not audited
+
+Dated snapshots, plans, and generated artifacts stay out of scope:
+`docs/architecture/grpc-runtime-spike.md`, `agreed-findings.md`,
+`docs/design-patterns/agreed-findings.md`, `code-map.md`, `design-review.md`,
+`doc-map.md`, `doc-review.md`, and this deliverable itself;
+`docs/claude-code-token-tuning*.md` (no tracked files at `7753b981`),
+`docs/token-usage-baseline.md`, `docs/security-review.md`,
+`docs/ipc-spine-fixes-plan.md`, `docs/setup-dialog-plan.md`,
+`docs/spec-precedence-audit.md`, `docs/power-bi-connector-oauth-discovery.md`
+(root redirect; the developer copy is audited), `docs/complete_review_playbook.md`,
+`docs/agent-changes/*`, the per-audit `docs/*/agreed-findings.md`, the frozen
+test specs under `docs/test-specs/`, `test-data/**`,
+`tools/sqlserver-baseline/**`, and `docs/deferred/archive/*.md`.
+`docs/architecture/code-map.md` and `design-review.md` remain untracked and
+ignored (D23).
+
+## Suggested order
+
+1. **D89 and D90** — high, human decisions; they gate any follow-up.
+2. **D83–D88** — medium, `.claude/rules` drift; operator-applied (recorded in
+   `docs/deferred/open.md`).
+3. **D82, D91–D99, D102** — medium, user-facing counts/status/README drift;
+   fixed here.
+4. **D100, D101** — low; fixed here.
+
+## Changes in this round
+
+- Applied 13 accepted doc-behind fixes across `BUILD.md`, `DEVELOPMENT.md`,
+  `docs/adr/0030-driver-owned-call-trace-log.md`,
+  `docs/ai-assisted-development.md`, `docs/developer/odbc-support.md`,
+  `docs/roadmap.md`, `docs/strategic-direction.md`, and
+  `tools/client-simulator/README.md`.
+- Recorded 6 accepted doc-behind fixes under `.claude/rules/` in
+  `docs/deferred/open.md` and `docs/deferred/archive/2026-12.md` for the
+  operator.
+- Re-verified D1–D81: 69 fixed, 9 re-drifted (re-reported as D82, D83, D86,
+  D95, D96, D97), D14 historical, D22 current, D23 not-reproduced; D77 and
+  D81 are fixed by PR #608 and PR #610.
+- The counter-round accepted all 21 findings; no second round was needed.
+- Changed no source code, test, spec, baseline, or configuration.
+

@@ -1263,7 +1263,7 @@ process on every machine:
   `docs/compliance/agreed-findings.md` (`C` IDs; the 2026-12-16 Grok intake
   uses `C4-*`, new findings start at `C5`),
   `docs/ffi/agreed-findings.md` (`A` IDs; the 2026-12-16 Grok intake uses
-  `G5-*`), `docs/architecture/design-patterns-agreed-findings.md` (`DP` IDs),
+  `G5-*`), `docs/design-patterns/agreed-findings.md` (`DP` IDs),
   `docs/concurrency/agreed-findings.md` (`T` IDs),
   `docs/testing/agreed-findings.md` (`Q` IDs), and
   `docs/wire/agreed-findings.md` (`V` IDs), selected with `-Kind`.

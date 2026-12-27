@@ -49,7 +49,10 @@ paths:
   adds `SQL_CA2_LOCK_CONCURRENCY` with positioned updates), the
   keyset/dynamic attribute pairs, `SQL_BOOKMARK_PERSISTENCE` (0), and
   `SQL_CURSOR_COMMIT_BEHAVIOR`/`SQL_CURSOR_ROLLBACK_BEHAVIOR`
-  (`SQL_CB_PRESERVE`). Every other ODBC 3.5-defined InfoType returns the
+  (`SQL_CB_PRESERVE`), and `SQL_PARAM_ARRAY_ROW_COUNTS`/
+  `SQL_PARAM_ARRAY_SELECTS` (connection-scoped, host-local: `SQL_PARC_BATCH`/
+  `SQL_PAS_BATCH` when the sidecar advertises `supports_parameter_arrays`,
+  else 0; ADR 0029). Every other ODBC 3.5-defined InfoType returns the
   reference default at its named width; ODBC-reserved-undefined values
   (0-999 and 10000-19999) are `HY096`, and an unsupported driver-specific
   value is `HYC00`. An open

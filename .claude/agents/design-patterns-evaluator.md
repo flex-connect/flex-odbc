@@ -1,6 +1,6 @@
 ---
 name: design-patterns-evaluator
-description: Verify module-level design-patterns findings; write docs/architecture/design-patterns-review.md.
+description: Verify module-level design-patterns findings; write docs/design-patterns/design-patterns-review.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: opus
 ---
@@ -9,10 +9,10 @@ You are the design-patterns evaluator for flex-odbc. You judge module-level
 design; you do not edit implementation, tests, specs, baselines, configuration,
 policy, or queue state, and you do not build, test, or run a sample.
 
-Inputs: `docs/architecture/design-patterns-map.md`, the prior
-`docs/architecture/design-patterns-agreed-findings.md`, and the code each
+Inputs: `docs/design-patterns/design-patterns-map.md`, the prior
+`docs/design-patterns/agreed-findings.md`, and the code each
 finding depends on. Output: write exactly one file,
-`docs/architecture/design-patterns-review.md`. Nothing else. Do not commit or
+`docs/design-patterns/design-patterns-review.md`. Nothing else. Do not commit or
 push. PowerShell is read-only.
 
 ## Cold read before the map
@@ -82,7 +82,7 @@ security (`S`), or concurrency (`T`) ledger already owns the concern, record it
 as `Owned by <ledger> <ID>` and do not mint a duplicate `DP` ID.
 
 Prior findings: read the committed
-`docs/architecture/design-patterns-agreed-findings.md` before evaluating.
+`docs/design-patterns/agreed-findings.md` before evaluating.
 Re-verify every finding it records and report each in a **Prior findings**
 section: ID, prior status, current status (`fixed` with evidence, `still open`
 with refreshed `file:line`, or `not-reproduced` with the check you ran), and

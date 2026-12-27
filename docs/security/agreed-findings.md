@@ -1,45 +1,75 @@
 # Agreed security findings
 
-Current state (2026-12-14): the first security audit run is complete. It audited
-`origin/main` @ `b86ae758` and accepted **five new low findings — S1–S5** — with
-**0 rejected, 0 disputed, 0 withdrawn** this round. There were no prior findings
-to carry; the ledger was seeded empty on 2026-12-13.
+Current state (2026-12-26): the second security audit run is complete. It
+audited base `64fbc701` (HEAD `b04edd78`, branch `chore/audit-2026-12-26`) and
+accepted **four new findings — S6–S9** (1 medium, 3 low), with **0 rejected,
+2 disputed scope questions (S7, S9), 0 withdrawn** this round. Prior findings
+S1–S5 were re-verified: S2, S3, S4 are fixed; S1 and S5 remain open. The
+2026-12-27 Grok review reconciliation
+(`.local/grok-reviews/06-security-resilience-review.md`, Pass 6 re-run at
+`8bda09a2`) added **five findings — S10–S14** (1 high, 1 medium, 3 low); see
+the reconciliation section at the end.
 
-- Counts: **0 carried open, 0 closed this run, 5 new, 0 disputed, 0 withdrawn,
-  0 rejected.** Cumulative: 5 findings, all accepted-open and all low. Header
-  form: **5 accepted, 0 rejected, 0 disputed, 0 withdrawn.**
-- Audit date: 2026-12-14. Base commit: `b86ae758` (`origin/main` at run start).
-  Branch `feat/security-audit-20261214`. Base for the previous (seeded) ledger:
-  `e5a2c97f`; it recorded no findings.
+- Counts: **2 carried open (S1, S5), 1 closed this run (S2), 4 new (S6–S9),
+  2 disputed (S7 and S9 scope questions), 0 withdrawn, 0 rejected; 5
+  Grok-reconciliation findings (S10–S14: 5 open).**
+  Cumulative: 14 S-series findings — 11 open (S1, S5, S6, S7, S8, S9, S10,
+  S11, S12, S13, S14), 3 fixed (S2, S3, S4). Header form: **14 accepted, 0
+  rejected, 2 disputed, 0 withdrawn.**
+- Owner decisions (2026-12-27): S7 — immediate-parent directory DACL check
+  plus holding the check handle through `CreateProcessW`; ancestors stay a
+  documented deployment requirement. S9 — add `cargo deny` for
+  `fuzz/Cargo.toml` in CI; no NuGet/Maven CI scans; confirm the Dependabot
+  security-updates setting and record the residual gap. S1 — record #6 and #26
+  as documented deviations; operator reads the dismissal metadata; do not widen
+  the policy. S5 — run bare `cargo deny check` in CI.
+- Audit date: 2026-12-26. Base commit: `64fbc701` (HEAD `b04edd78`, branch
+  `chore/audit-2026-12-26`).
 - Inputs: `docs/security/security-map.md` (cartographer refresh) and
-  `docs/security/security-review.md` (evaluator, findings S1–S5). Both are
-  git-ignored snapshots; this file is the tracked deliverable. Policy source:
-  `docs/security-review.md` including its five-point checklist, automated
-  checks, and approved-false-positive table (2026-12-12 test-only rows and the
-  2026-12-13 perf-tool row), plus the `CodeQL test-only alerts` section of
-  `docs/queue-lanes.md`.
+  `docs/security/security-review.md` (evaluator, findings S6–S9 and
+  prior-finding re-verification). Both are git-ignored snapshots; this file is
+  the tracked deliverable. Policy source: `docs/security-review.md` including
+  its five-point checklist, automated checks, and approved-false-positive table
+  (2026-12-12 test-only rows and the 2026-12-13 perf-tool row), plus the
+  `CodeQL test-only alerts` section of `docs/queue-lanes.md`.
 - Dismissed-alert evidence: `.\scripts\codeql-alerts.ps1 -State dismissed
-  -Format Json -OutFile target\codeql-dismissed.json` returned **48** dismissed
-  alerts, numbers `1`–`33` and `89`–`103` (27
+  -Format Json` and `gh api --paginate 'repos/flex-connect/flex-odbc/code-scanning/alerts?state=dismissed&per_page=100'`
+  were denied in this lane; no live API result was obtained. The prior ledger
+  records **48** dismissed alerts, numbers `1`–`33` and `89`–`103` (27
   `rust/cleartext-logging`, 21 `rust/hard-coded-cryptographic-value`). Every
-  one was named and re-read at its current location; #103 is present
-  (`tools/perf/src/lib.rs:60`, the approved perf-tool row). No alert was
+  one is reported as **absent from the API result**, not as zero alerts; #103
+  is present in the prior record (`tools/perf/src/lib.rs:60`, the approved
+  perf-tool row; current sink `tools/perf/src/lib.rs:66-73`). No alert was
   dismissed or un-dismissed by this audit.
-- Reconciliation: one cartographer counter-round re-verified every finding and
-  the requested policy claims in code (`file:line`). It **accepted S1–S5**,
-  upheld the evaluator's correction that the "45 dismissed before 2026-12-12"
-  claim is not a dismissal-date count, and corrected two imprecise map
-  statements. Nothing remained disputed, so the optional second counter-round
-  was not used.
-- Role note: the queue brief permits only `task-tester` children. The
-  cartographer and evaluator stages therefore ran as read-only `task-tester`
-  instances against the same briefs (sonnet and opus respectively), and the
-  architect performed the reconciliation and wrote this deliverable. No
-  implementation code, test, spec, baseline, or configuration changed.
-- Line numbers below are at base `b86ae758`.
+- Reconciliation: one cartographer counter-round re-verified S6–S9 and the
+  prior-finding statuses in code (`file:line`). It **accepted S6–S9**; S7 and
+  S9 remain human-decision scope questions. It corrected two evaluator
+  citations: `sdk/src/odbc/convert/parameter/mod.rs:893,1071` are direct
+  `String::from_utf16_lossy` calls, not `read_wide_string` call sites; and
+  "all other G6 fixed" is not exact (G6-7 argv, G6-11 cancel-before-policy,
+  G6-1 browse residual, and G6-20 residual S7 remain). Nothing remained
+  disputed as a finding, so the optional second counter-round was not used.
+- Role note: this run spawned `security-cartographer` and `security-evaluator`
+  directly. No implementation code, test, spec, baseline, or configuration
+  changed.
+- Line numbers below are at base `64fbc701` / HEAD `b04edd78` unless noted.
 
 These are findings, not a rewrite plan. Each is scoped to one reviewable change
 through the normal roles.
+
+## Prior run (2026-12-14)
+
+The first security audit run audited `origin/main` @ `b86ae758` and accepted
+**five new low findings — S1–S5** — with **0 rejected, 0 disputed, 0
+withdrawn**. There were no prior findings to carry; the ledger was seeded empty
+on 2026-12-13. Branch `feat/security-audit-20261214`; base for the seeded
+ledger `e5a2c97f`. Its dismissed-alert command
+`.\scripts\codeql-alerts.ps1 -State dismissed -Format Json -OutFile target\codeql-dismissed.json`
+returned 48 dismissed alerts; every one was named and re-read at its then
+current location. The cartographer and evaluator stages ran as read-only
+`task-tester` instances because that queue brief permitted only `task-tester`
+children. Line numbers in the S1–S5 sections below are refreshed to the
+2026-12-26 tree where the code moved.
 
 ## Queue intake (2026-12-14)
 
@@ -55,28 +85,71 @@ through the normal roles.
   re-triage or documented-deviation decision) and **S5** (a policy
   prose-versus-CI-scope decision); both stay with the operator.
 
+## Queue intake (2026-12-26)
+
+- Accepted code finding to queue: **S6** (medium, `sdk/src/oauth/device.rs`).
+  Ready-to-run `-AddTask` JSON and command are printed in the architect's
+  report; `.local/queue/tasks.json` was not modified.
+- Not queued: **S7** and **S9** (scope disputed; human decision), **S8**
+  (operator-owned policy doc edit), **S1** and **S5** (operator-owned alert
+  triage / policy-CI decision).
+
 ## Accepted
 
 | ID | Sev | Category | One line | Owning area |
 |---|---|---|---|---|
-| S1 | low | policy / audit-trail coverage | Dismissed alerts #6 and #26 fall outside every approved-false-positive class; the current classifier would refuse both | `scripts/queue-runner.ps1` dismissal policy, alert triage trail |
-| S2 | low | test coverage | Two `Get-CodeQlAlertLocationClass` refusal paths (line past EOF, unresolved braces) have no `delivery-codeql-dismissal` self-test | `scripts/queue-runner.ps1` self-tests |
+| S1 | low | policy / audit-trail coverage | Dismissed alerts #6 and #26 fall outside every approved-false-positive class; the current classifier would refuse both | `scripts/queue-runner/delivery.ps1` dismissal policy, alert triage trail |
+| S2 | low | test coverage | Two `Get-CodeQlAlertLocationClass` refusal paths (line past EOF, unresolved braces) have no `delivery-codeql-dismissal` self-test | `scripts/queue-runner/selftest.ps1` |
 | S3 | low | token zeroization | The bearer token is copied into a plain heap `String` and session-lifetime `AsciiMetadataValue`, neither zeroized | `sdk/src/ipc/grpc.rs` |
 | S4 | low | authentication / timing | The Rust shared server compares the bearer token with ordinary `str` equality, unlike the constant-time C#/Java peers | `crates/flex-odbc-server/src/config.rs` |
 | S5 | low | documentation / CI drift | The policy says CI runs "the same scan", but CI's `cargo deny check` omits `bans` | `.github/workflows/ci.yml`, `docs/security-review.md` |
+| S6 | medium | resilience / OAuth browser launch | Device-code `verification_uri_complete` is opened via `ShellExecuteW("open", url)` without scheme validation | `sdk/src/oauth/device.rs`, `sdk/src/platform/windows.rs` |
+| S7 | low | launch trust / filesystem | Launch path trust checks the exe file DACL/SHA-256 only, not its parent folders | `sdk/src/config.rs`, `sdk/src/platform/security.rs` |
+| S8 | low | policy drift | Policy fuzz-target list omits `sql_normalize` | `docs/security-review.md`, `.github/workflows/fuzz.yml` |
+| S9 | low | supply chain | Detached `fuzz/Cargo.lock` and NuGet/Maven dependencies have no vulnerability/license scan | `Cargo.toml`, `.github/workflows/ci.yml`, `.github/dependabot.yml` |
+| S10 | high | resilience / deadline handling | A gRPC `DeadlineExceeded` maps to fatal `IpcError::Protocol`, so a timed-out call shuts the session down | `sdk/src/ipc/grpc.rs`, `sdk/src/error.rs` |
+| S11 | medium | launch trust / setup provider | `SetupProvider` exe is spawned with no DACL or SHA-256 check | `sdk/src/setup_engine/provider.rs`, `sdk/src/platform.rs` |
+| S12 | low | OAuth / token-response field map | Reserved-name check omits `id_token`, so a sidecar can map `access_token` to `id_token` | `sdk/src/oauth/config.rs` |
+| S13 | low | configuration / file read | `read_material` reads the whole token, cert, or key file with no size cap | `sdk/src/transport.rs` |
+| S14 | low | supply chain / review policy | Dependabot minor/patch updates auto-merge after required checks with no human review | `.github/workflows/dependabot-auto-merge.yml` |
+
+### Cumulative status (2026-12-26)
+
+| ID | Status | Evidence |
+|---|---|---|
+| S1 | open — decided 2026-12-27: documented deviations; docs task pending | `scripts/queue-runner/delivery.ps1:157-181,213-272`; `docs/security-review.md:70-78`; old paths stale |
+| S2 | fixed | `scripts/queue-runner/selftest.ps1:2932-2933`; loop `:2926-2937` |
+| S3 | fixed | `sdk/src/ipc/grpc.rs:386-403`; tests `grpc.rs:1566,1582` |
+| S4 | fixed | `crates/flex-odbc-server/src/config.rs:156-178`; tests `config.rs:364-389` |
+| S5 | open — decided 2026-12-27: bare `cargo deny check` in CI; task pending | `docs/security-review.md:37,46-48`; `.github/workflows/ci.yml:211`; `deny.toml` no `[bans]`; `scripts/gate.ps1:83` |
+| S6 | open (new) | `sdk/src/oauth/device.rs:220-224,417-429`; `sdk/src/platform/windows.rs:663-699` |
+| S7 | open — decided 2026-12-27: immediate-parent DACL check + hold handle through `CreateProcessW`; task pending | `sdk/src/config.rs:750-775,779-793`; `sdk/src/platform/security.rs:108-118,146-237`; `sdk/src/launcher.rs:1225,1234` |
+| S8 | open (new) | `docs/security-review.md:50-53`; `.github/workflows/fuzz.yml:38-45` |
+| S9 | open — decided 2026-12-27: fuzz `cargo deny` in CI; NuGet/Maven gap documented; task pending | `Cargo.toml:15-17`; `.github/workflows/ci.yml:211`; `.github/dependabot.yml:6-7,32-49,51-121` |
+| S10 | open (new) | `sdk/src/ipc/grpc.rs:807-826,842-847`; `sdk/src/error.rs:572-582`; `sdk/src/config.rs:49` |
+| S11 | open (new) | `sdk/src/setup_engine/provider.rs:239-244,272-278`; `sdk/src/platform.rs:87-116`; `sdk/src/config.rs:73,1013` |
+| S12 | open (new) | `sdk/src/oauth/config.rs:122-161`; `sdk/src/oauth/token.rs:276-280` |
+| S13 | open (new) | `sdk/src/transport.rs:622-629,632,654,712` |
+| S14 | open (new) | `.github/workflows/dependabot-auto-merge.yml:20-33`; `.github/dependabot.yml:10-11` |
 
 ### S1 — low — two dismissed alerts fall outside every approved class
 
-- Evidence: `docs/security-review.md:69-75` (approved table plus "Any other
-  rule or location is not covered"); classifier
-  `scripts/queue-runner.ps1:2803-2826`. Alert #6 at
-  `sdk/src/odbc/auth.rs:1620` classifies `shipped` (line 1620 precedes the
-  file's single `#[cfg(test)]` at `:1784`). Alert #26 at
+- Evidence (2026-12-26): `docs/security-review.md:70-78` (approved table plus
+  "Any other rule or location is not covered"); classifier
+  `scripts/queue-runner/delivery.ps1:157-181`; decision
+  `scripts/queue-runner/delivery.ps1:213-272`. Alert #6 at
+  `sdk/src/odbc/auth.rs:1620` classifies `shipped` (the current file is 258
+  lines; the old line does not exist and no logging macro was found in
+  `sdk/src/odbc/auth.rs` or `sdk/src/odbc/auth/*`). Alert #26 at
   `test-harness/src/bin/mock_sidecar.rs:7727` classifies `ambiguous`
   (`test-harness/src/bin/**` is not `test-harness/tests/**`,
-  `sdk/abi-tests/tests/**`, `sdk/**`, or the perf-tool file). The current
-  decision code refuses both and empties the dismissal set
-  (`scripts/queue-runner.ps1:2906-2915`; self-tests `:6702-6709`, `:6737`).
+  `sdk/abi-tests/tests/**`, `sdk/**`, or the perf-tool file; the single file
+  is absent and the current tree has `test-harness/src/bin/mock_sidecar/mod.rs`
+  and `handlers/*.rs`). The current decision code refuses both and empties the
+  dismissal set (`delivery.ps1:244-266`; self-tests
+  `scripts/queue-runner/selftest.ps1:2884-2939`). Prior evidence at 2026-12-14
+  cited `scripts/queue-runner.ps1:2803-2826` and `:2906-2915`, now moved to
+  `delivery.ps1`.
 - Problem: both alerts were created 2026-12-11, before the 2026-12-12
   approval (their dismissal dates are unverified), and neither sits in an
   approved rule/path class. The code at both
@@ -93,6 +166,25 @@ through the normal roles.
 - Skipped (operator): the fix is an alert re-triage under the current policy
   or a documented-deviation decision, and an alert/standing-approval change is
   not a lane deliverable.
+- **Status update (2026-12-26): still open.** Classification logic is
+  unchanged; #6 and #26 remain outside every approved class. The live CodeQL
+  API was denied in this lane, so the per-alert dismissal metadata is still
+  unverified.
+- **Decision (2026-12-27, owner).** Record #6 and #26 as documented deviations
+  with this evidence (security ledger plus a short "documented deviations" note
+  in `docs/security-review.md` below the approved table; no new table row, no
+  policy widening). Re-triage through the runner is not achievable: the runner
+  lists only `state=open` alerts (`delivery.ps1:297`) and has no reopen path;
+  if reopened, both refuse (#6 `ambiguous` past EOF `delivery.ps1:176`; #26
+  `ambiguous` path `delivery.ps1:169`) and any refusal empties the whole
+  dismissal set (`:268-271`). Operator reads `dismissed_reason`,
+  `dismissed_comment`, `dismissed_by`, `dismissed_at`, and
+  `most_recent_instance.ref` for #6 and #26 and attaches them to the record;
+  close S1 when that record exists. Evidence correction: with the current tree
+  #6 classifies `ambiguous` (not `shipped`): `sdk/src/odbc/auth.rs` is 228
+  lines, so line 1620 is past EOF (`delivery.ps1:176`); #26 is also `ambiguous`
+  (`delivery.ps1:169`).
+- **Status (2026-12-27).** Decided — documented-deviation record pending.
 
 ### S2 — low — two refusal paths have no self-test
 
@@ -114,6 +206,10 @@ through the normal roles.
   **open**.
 - Queued as `sec-s2-codeql-refusal-selftests`, branch
   `fix/codeql-refusal-selftests`, lane 1.
+- **Status update (2026-12-26): fixed.** The two missing refusal self-tests now
+  exist: line past end of file (`scripts/queue-runner/selftest.ps1:2932`) and
+  untrackable brace state (`:2933`), inside the ambiguous loop `:2926-2937`.
+  The prior evidence no longer holds.
 
 ### S3 — low — bearer token copied into a non-zeroized String and session metadata
 
@@ -143,6 +239,11 @@ through the normal roles.
   `AsciiMetadataValue` is now backed by a `Bytes` whose `Zeroizing` owner wipes
   the header bytes when the last clone drops (`sdk/src/ipc/grpc.rs`,
   `token_metadata`); `set_sensitive(true)` stays set.
+- **Status update (2026-12-26): fixed (re-verified).** `bearer_metadata` uses
+  `Bytes::from_owner(Zeroizing<Vec<u8>>)` and `token_metadata` wraps the value
+  in `Zeroizing::new(value)` with `set_sensitive(true)`
+  (`sdk/src/ipc/grpc.rs:386-403`); tests `grpc.rs:1566,1582`. The plain `String`
+  and session `AsciiMetadataValue` are gone.
 
 ### S4 — low — Rust shared server bearer compare is not constant-time
 
@@ -168,12 +269,15 @@ through the normal roles.
   The length early-return that remains is deliberate and documented in the doc
   comment; minted tokens are fixed 32 characters, so the review's 1.6 length
   item is Info, not a finding (G6-8).
+- **Status update (2026-12-26): fixed (re-verified).** `AuthToken::authorizes`
+  calls `constant_time_eq` (`crates/flex-odbc-server/src/config.rs:156-178`);
+  tests `config.rs:364-389`. Ordinary `==` is gone.
 
 ### S5 — low — policy prose versus CI `cargo deny` scope
 
 - Evidence: `docs/security-review.md:46-48` ("CI runs the same scan"); local
-  gate `scripts/gate.ps1:82` runs bare `cargo deny check` (advisories, bans,
-  licenses, sources); CI `.github/workflows/ci.yml:114` runs `cargo deny check
+  gate `scripts/gate.ps1:83` runs bare `cargo deny check` (advisories, bans,
+  licenses, sources); CI `.github/workflows/ci.yml:211` runs `cargo deny check
   advisories licenses sources`, omitting `bans`; `deny.toml` has no `[bans]`
   table.
 - Problem: the policy statement is inaccurate. Practical impact is small
@@ -186,24 +290,302 @@ through the normal roles.
 - Skipped (operator): the resolution is a policy/CI-scope decision (run bare
   `cargo deny check` in CI or narrow the policy prose); either changes the
   security policy or CI scope and stays with the operator.
+- **Status update (2026-12-26): still open.** `docs/security-review.md:37,46-48`
+  still says `cargo deny check` covers bans and "CI runs the same scan";
+  `.github/workflows/ci.yml:211` still runs `cargo deny check advisories
+  licenses sources`; `deny.toml` has no `[bans]`; local gate
+  `scripts/gate.ps1:83` runs bare `cargo deny check`.
+- **Decision (2026-12-27, owner).** Run bare `cargo deny check` in CI
+  (`.github/workflows/ci.yml:211`), matching the policy and the local gate
+  (`scripts/gate.ps1:83`); `deny.toml` has no `[bans]` table today, so the
+  change is one line and picks up a future `[bans]` table automatically. Do
+  not narrow the prose.
+- **Status (2026-12-27).** Decided — CI change pending.
+
+### S6 — medium — OAuth device-code `verification_uri_complete` opened without scheme validation
+
+- Evidence: `sdk/src/oauth/device.rs:220-224`
+  (`runner.browser.launch(complete.expose())`); `sdk/src/oauth/device.rs:417-429`
+  (`parse_authorization_response` accepts any non-empty string for
+  `verification_uri` and `verification_uri_complete`); `sdk/src/oauth/browser.rs:29-31`
+  (`SystemBrowser::launch` → `platform::open_browser`);
+  `sdk/src/platform/windows.rs:663-699` (`ShellExecuteW("open", url)`).
+- Problem: a malicious or compromised authorization server (or a
+  sidecar-configured device endpoint) can return `file://`, `javascript:`, a
+  UNC path, or an executable path; `ShellExecuteW("open", ...)` opens or
+  executes it. Tests only use `https://` URLs (`sdk/src/oauth/device.rs:1357-1438`).
+  The launch failure is ignored (`:220-223`), so the message box still shows
+  the base URI and code, but the invalid URL has already been handed to the
+  shell.
+- Smallest proposed fix: validate `verification_uri_complete` (and
+  `verification_uri`) is `https://` with no whitespace or control characters
+  before `browser.launch`; skip the launch on invalid.
+- Scope: one PR in `sdk/src/oauth/device.rs` (plus a unit test with a
+  non-https `verification_uri_complete`). Status: **open**.
+- Policy: violates the resilience lens ("OAuth device-code and loopback URLs
+  are validated before opening a browser or sending a request");
+  `docs/security-review.md` has no OAuth URL rule (judgment call).
+- Queue: accepted code finding; ready-to-run `-AddTask` JSON and command are
+  printed in the architect's report (not added to `.local/queue/tasks.json`).
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 H2 (matched; same
+  finding, High in Grok's scale).
+
+### S7 — low — launch path trust checks the exe file only, not its parent folders
+
+- Evidence: `sdk/src/config.rs:750-775` (`validate_launch_path` checks
+  absolute, exists, is_file, DACL, SHA-256); `sdk/src/config.rs:779-793`
+  (`recheck_launch_path`); `sdk/src/platform/security.rs:108-118`
+  (`check_launch_path_dacl` opens the file only); `security.rs:146-237`
+  (`walk_dacl` walks file ACEs only); `sdk/src/launcher.rs:1225` (recheck at
+  spawn, before `CreateProcessW` at `:1234`).
+- Problem: a writable parent folder allows replacement with a file whose DACL
+  passes (an attacker can set an ACE for the current user); without a SHA-256
+  pin the replacement runs; with a pin, TOCTOU between the recheck and
+  `CreateProcessW` remains.
+- Smallest proposed fix: check the executable's parent directory DACL (and any
+  user-writable ancestor) with the same `walk_dacl`, or require the exe under
+  an admin-only directory.
+- Scope: one PR in `sdk/src/config.rs` and `sdk/src/platform/security.rs` plus
+  tests. Status: **open**; scope disputed (see below).
+- Policy: judgment call (lens gap; `docs/security-review.md` does not mention
+  folders).
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M2 (matched; same
+  finding, Medium in Grok's scale).
+- **Decision (2026-12-27, owner).** Add an immediate-parent directory DACL
+  check (reuse `walk_dacl` with a directory mask: `FILE_ADD_FILE`,
+  `FILE_ADD_SUBDIRECTORY`, `DELETE`, `WRITE_DAC`, `WRITE_OWNER`,
+  `FILE_DELETE_CHILD`; open with `FILE_FLAG_BACKUP_SEMANTICS`; check at load
+  and at spawn) and close the TOCTOU by holding the `FILE_SHARE_READ` handle
+  from `recheck_launch_path` through `CreateProcessW`. Do not walk every
+  ancestor to the root; document that the executable must sit under an
+  admin-only tree (ancestors are not checked). The change touches
+  credential/execution handling, so it needs a grill under
+  `.claude/rules/adr-process.md`.
+- **Status (2026-12-27).** Decided — follow-up task pending.
+
+### S8 — low — policy fuzz-target list omits `sql_normalize`
+
+- Evidence: `docs/security-review.md:50-53` lists `protobuf` and `config`;
+  `.github/workflows/fuzz.yml:38-45` runs `protobuf`, `config`, and
+  `sql_normalize`; `fuzz/Cargo.toml` defines the three targets.
+- Problem: the `sql_normalize` fuzz target added for G6-14 is not documented in
+  the policy.
+- Smallest proposed fix: add `cargo +nightly fuzz run sql_normalize` to the
+  policy list (drift correction).
+- Scope: one docs PR to `docs/security-review.md`. Status: **open**.
+- Policy: violates "policy matches implementation" (drift). Operator-owned
+  policy edit; not a code finding.
+
+### S9 — low — detached `fuzz/Cargo.lock` and NuGet/Maven dependencies are not scanned
+
+- Evidence: `Cargo.toml:15-17` (`exclude = ["fuzz"]`);
+  `.github/workflows/ci.yml:211` (`cargo deny check advisories licenses sources`
+  in the root workspace); `fuzz/Cargo.toml` (detached `[workspace]`);
+  `.github/dependabot.yml:6-7,32-49,51-121` (version updates; the file says
+  security advisories open their own PR, which is a GitHub security-update
+  setting not represented in the file); `samples/csharp-sample/src/Sidecar.csproj`;
+  `samples/java-sample/pom.xml`.
+- Problem: the detached fuzz lock and the NuGet/Maven dependencies have no
+  vulnerability or license scan; Dependabot only updates versions (the
+  security-update setting is external and unverified from this checkout).
+- Smallest proposed fix: run `cargo deny check` against `fuzz/Cargo.toml` in
+  CI; add `dotnet list package --vulnerable` / `mvn dependency-check`, or record
+  the gap in `docs/deferred.md`.
+- Scope: one CI/docs PR. Status: **open**; scope disputed (see below).
+- Policy: judgment call (lens gap; map 7.4 records it as a gap).
+- **Decision (2026-12-27, owner).** Add `cargo deny --manifest-path
+  fuzz/Cargo.toml --config deny.toml check advisories licenses sources` to the
+  existing `dependency_scan` CI job (same pinned `cargo-deny 0.22.3`, no new
+  tool/secret/allowlist entry). Do not add NuGet/Maven CI scans; ask the
+  operator to confirm the Dependabot security-updates setting and record the
+  residual gap (no license scan, no CI-enforced vulnerability scan for the
+  samples) in `docs/deferred.md`.
+- **Status (2026-12-27).** Decided — follow-up task pending.
+
+### S10 — high — gRPC `DeadlineExceeded` is mapped to fatal `IpcError::Protocol`
+
+- Evidence: `sdk/src/ipc/grpc.rs:807-826` (`map_status` has no
+  `Code::DeadlineExceeded` arm; the fallback at `:820-824` returns
+  `IpcError::Protocol`); `sdk/src/ipc/grpc.rs:842-847` (`is_fatal` treats
+  `Protocol` as fatal); `sdk/src/ipc/grpc.rs:523-530` (`Shared::record` marks
+  the transport dead on a fatal error); `sdk/src/ipc/grpc.rs:587-591`
+  (`GrpcReceiver::recv` marks the transport dead on `Protocol`);
+  `sdk/src/error.rs:572-582` (`transport_applied_fate` excludes `Protocol`);
+  `sdk/src/ipc/grpc.rs:683-700` (`with_deadline` attaches `grpc-timeout`);
+  `sdk/src/config.rs:49` (`DEFAULT_TRANSPORT_MAX_CALL` 300 s);
+  `sdk/src/session.rs:607-618,629-631` (the host's local timer maps a missed
+  deadline to `IpcError::Timeout`, which keeps the session).
+- Problem: when the gRPC `grpc-timeout` expires, the peer/tonic reports
+  `DeadlineExceeded`; `map_status` turns it into `Protocol`, which is fatal, so
+  the whole session is torn down instead of returning a per-request timeout
+  (`HYT00`). The result depends on which timer wins the race: the host's local
+  timer keeps the session, the gRPC status kills it.
+- Smallest proposed fix: map `Code::DeadlineExceeded` to
+  `IpcError::Timeout { deadline_ms }` (or a per-request timeout error) in
+  `map_status`; add a test where the server lets `grpc-timeout` expire.
+- Decision (2026-12-27, owner): option 1 — keep the ODBC timeout attributes
+  (`SQL_ATTR_QUERY_TIMEOUT`/`SQL_ATTR_LOGIN_TIMEOUT`/`SQL_ATTR_CONNECTION_TIMEOUT`)
+  as the deadline source and map `Code::DeadlineExceeded` to `IpcError::Timeout`
+  so the call returns `HYT00`/`HYT01` and the session stays usable; option 2
+  (`SQL_STILL_EXECUTING`) is not chosen.
+- Scope: one PR in `sdk/src/ipc/grpc.rs` plus a test. Status: **open**.
+- Policy: violates the resilience lens ("deadline propagation"); a timed-out
+  call must not tear down the session.
+- From the Grok review reconciliation (Grok 2026-12-24 H1); re-verified at HEAD
+  `ea76897d`.
+
+### S11 — medium — `SetupProvider` exe is spawned with no DACL or SHA-256 check
+
+- Evidence: `sdk/src/setup_engine/provider.rs:239-244` (`from_command` only
+  calls `CommandSpec::parse_absolute`); `sdk/src/platform.rs:87-116`
+  (`parse_absolute` checks absolute and `is_file()` only);
+  `sdk/src/setup_engine/provider.rs:272-278` (`Command::new(...).spawn()`);
+  `sdk/src/config.rs:73,1013` (`SetupProvider` read from the driver key);
+  `sdk/src/setup_engine/engine.rs:398` (`SetupProvider::from_config`).
+  Compare `sdk/src/config.rs:750-775,779-793` and
+  `sdk/src/platform/security.rs:108-118` (the sidecar launch path checks the
+  exe DACL and optional SHA-256).
+- Problem: the setup provider is an exe named in the driver key and started by
+  the driver, but it gets none of the launch-path DACL or hash checks. A
+  user-writable folder or a replaced exe runs when the DSN setup dialog or a
+  prompted `SQLDriverConnect` invokes the provider.
+- Smallest proposed fix: call `check_launch_path_dacl` (and the parent-folder
+  check from S7) on the provider program before spawn, and add an optional
+  `SetupProviderSha256` pin.
+- Scope: one PR in `sdk/src/setup_engine/provider.rs` and `sdk/src/config.rs`
+  plus tests. Status: **open**.
+- Policy: violates the resilience lens ("launch DACL/hash/argv checks"); the
+  same risk G6-20 fixed for `SidecarLaunch`.
+- From the Grok review reconciliation (Grok 2026-12-24 M3); re-verified at HEAD
+  `ea76897d`.
+
+### S12 — low — token-response reserved-name check omits `id_token`
+
+- Evidence: `sdk/src/oauth/config.rs:122-161` (`TokenResponseFields::validate`;
+  `DEFAULT_NAMES` at `:134-140` lists `access_token`, `token_type`,
+  `expires_in`, `refresh_token`, `scope`, but not `id_token`);
+  `sdk/src/oauth/token.rs:276-280` (`parse_token_response` reads the
+  `fields.access_token` key from the JSON); `sdk/src/oauth/token.rs:178`
+  (comment names `id_token` as an unknown field).
+- Problem: a sidecar can set `access_token = "id_token"`; the check accepts it
+  because `id_token` is not a reserved default name, and the host then reads
+  the ID token from the token response and sends it to the sidecar as the
+  access token. This is a gap in the G6-2 reserved cross-name fix.
+- Smallest proposed fix: add `id_token` to the reserved names in
+  `TokenResponseFields::validate` (and its unit matrix).
+- Scope: one PR in `sdk/src/oauth/config.rs` plus a unit test. Status: **open**.
+- Policy: judgment call (resilience lens; token-response field mapping).
+- From the Grok review reconciliation (Grok 2026-12-24 m4); re-verified at HEAD
+  `ea76897d`.
+
+### S13 — low — `read_material` reads token, cert, and key files with no size cap
+
+- Evidence: `sdk/src/transport.rs:622-629` (`read_material` calls
+  `std::fs::read(path)` with no size bound); callers `:632` (`read_pem_certs`),
+  `:654` (`read_pem_key`), `:712` (`read_token_file`).
+- Problem: a token, certificate, or key file of arbitrary size is read whole
+  into memory. The path is admin configuration, so impact is low; a large or
+  wrong file can exhaust memory or stall the connect path.
+- Smallest proposed fix: cap the read (for example a bounded read with a
+  fixed maximum) and return a configuration error above the cap.
+- Scope: one PR in `sdk/src/transport.rs` plus a unit test. Status: **open**.
+- Policy: judgment call (resilience lens; bounded reads).
+- From the Grok review reconciliation (Grok 2026-12-24 m7); re-verified at HEAD
+  `ea76897d`.
+
+### S14 — low — Dependabot minor/patch updates auto-merge with no human review
+
+- Evidence: `.github/workflows/dependabot-auto-merge.yml:20-33` (the
+  `auto-merge` job runs `gh pr merge --auto --squash` for every Dependabot PR);
+  `.github/dependabot.yml:10-11` (a green Dependabot PR enables auto-merge and
+  merges once required checks pass); `.github/dependabot.yml:27-30,46-49`
+  (major bumps ignored, so every Dependabot PR is minor or patch).
+- Problem: minor and patch dependency updates from Dependabot are auto-merged
+  after required checks with no human review. Actions are pinned by SHA and
+  `cargo deny` runs, which lowers the risk, but a compromised or malicious
+  minor/patch release can land without review.
+- Smallest proposed fix: require human review for dependency PRs, or restrict
+  auto-merge to a narrower class (for example patch-only or a trusted
+  allowlist); record the decision in the policy.
+- Scope: one CI/policy PR. Status: **open**.
+- Policy: judgment call (supply-chain lens; review policy).
+- From the Grok review reconciliation (Grok 2026-12-24 m9); re-verified at HEAD
+  `ea76897d`.
 
 ## Prior findings status
 
-None. The seeded ledger recorded no findings; this run establishes the ledger
-with S1–S5.
+Re-verified at 2026-12-26 against base `64fbc701` / HEAD `b04edd78`:
+
+| ID | Prior status | Current status | Evidence |
+|---|---|---|---|
+| S1 | low, open | **still open** | `scripts/queue-runner/delivery.ps1:157-181,213-272`; `docs/security-review.md:70-78`; old paths stale |
+| S2 | low, open | **fixed** | `scripts/queue-runner/selftest.ps1:2932-2933`; loop `:2926-2937` |
+| S3 | low, closed by #595 | **fixed** | `sdk/src/ipc/grpc.rs:386-403`; tests `grpc.rs:1566,1582` |
+| S4 | low, closed by #604 | **fixed** | `crates/flex-odbc-server/src/config.rs:156-178`; tests `config.rs:364-389` |
+| S5 | low, open | **still open** | `docs/security-review.md:37,46-48`; `.github/workflows/ci.yml:211`; `deny.toml` no `[bans]`; `scripts/gate.ps1:83` |
+
+The G6-1..G6-22 intake entries are re-verified in the Grok review intake
+section below; each carries a 2026-12-26 status update.
 
 ## Disputed — human decision required
 
-None. Every finding was settled from code and artifacts in one counter-round;
-all five were accepted, so no second counter-round was needed.
+Both findings below are accepted as factual by the evaluator and the
+cartographer; only the scope/coverage decision is disputed. Neither is queued.
+Both scope questions were decided by the owner on 2026-12-27; the decisions are
+recorded under each item.
+
+- **S7 scope.** Is a parent-folder DACL check required, or is the exe-file DACL
+  plus SHA-256 pin plus spawn-time recheck sufficient? Both sides:
+  `sdk/src/config.rs:750-793` checks the file and rechecks at spawn;
+  `sdk/src/platform/security.rs:108-118,146-237` does not walk parent folders;
+  a writable folder allows replacement with a passing DACL. Question: should
+  `validate_launch_path`/`recheck_launch_path` also check parent folder DACLs,
+  or is the exe-file check the intended boundary?
+  - **Decision (2026-12-27, owner).** Immediate-parent directory DACL check
+    plus holding the `FILE_SHARE_READ` check handle through `CreateProcessW`;
+    ancestors stay a documented deployment requirement (admin-only tree).
+- **S9 scope.** Should the detached `fuzz/Cargo.lock` and NuGet/Maven
+  dependencies be scanned in CI, or is Dependabot version updates the accepted
+  coverage? Both sides: `.github/workflows/ci.yml:211` scans the root workspace
+  only; `.github/dependabot.yml:6-7,32-49,51-121` covers `/fuzz`, NuGet, and
+  Maven for version updates (and says security advisories open their own PR,
+  an external GitHub setting not verifiable from this checkout); map 7.4
+  records the gap. Question: is a vulnerability/license scan required for the
+  detached fuzz lock and NuGet/Maven samples, or is Dependabot the accepted
+  coverage?
+  - **Decision (2026-12-27, owner).** Add `cargo deny` for `fuzz/Cargo.toml`
+    in CI; no NuGet/Maven CI scans; confirm the Dependabot security-updates
+    setting and record the residual gap in `docs/deferred.md`.
 
 ## Withdrawn (low, with evidence)
 
-None.
+None. No finding was withdrawn this run.
 
 ## Rejected (non-actionable)
 
-None.
+None. The evaluator's cold-read candidates that were refuted or already known
+are recorded in the git-ignored `docs/security/security-review.md`; they are
+not findings. Refuted candidates: `pkce::validate_state` non-constant-time
+`!=` (CSPRNG state echoed in a single-shot loopback callback; no practical
+timing oracle); `map_status` "message length too large" handling (peer-
+controlled status; channel stays usable; no secret or authority impact);
+`authorize` returning `Ok` when `config.token` is `None` (`ServerConfig::validate`
+requires a token or a client CA; mTLS enforces); `auth_method(false, false)`
+returning `BearerToken` (unreachable; validate requires a token or client CA);
+`launch_material.rs` `payload.len() - start` underflow (`get(offset..offset+4)`
+succeeded before the subtraction); `split_authority` accepting `user@host`
+(WinHTTP host string with `@` fails DNS; no userinfo is sent); `interactive.rs`
+checking `request.len() > MAX_REQUEST_BYTES` after extending (reads bounded by
+1024-byte chunks; check runs before further reads); `skip_block_comment` depth
+counter with no cap (counter only, no recursion; O(n) scan); `validate_endpoint`
+with no length cap (https, control characters, and fragments validated; reply
+bounded by 64 MiB; diagnostics bounded); `parse_authorization_response`
+accepting unbounded strings (reply bounded by 64 MiB; diagnostics bounded; the
+launch risk is S6); `oauth/token.rs` `classify` including the server error code
+(bounded at the diagnostic sink); `oauth/discovery.rs` `parse` accepting
+unbounded issuer/endpoints (https and issuer match validated; diagnostics
+bounded); `registry.rs` `read_string` allocating `size` bytes (Windows registry
+value size is bounded; `RegQueryValueExW` returns the actual size).
 
 ## Accepted by design (not findings)
 
@@ -217,33 +599,90 @@ None.
   code defect; the release DLL carries no `test-trust-roots` seam.
 - Bearer metadata is not logged, echoed in a SQLSTATE message, or placed in a
   diagnostic record; the only token finding is the memory-residue gap S3.
+- `PinnedServerVerifier::verify_server_cert` ignores `_now`/`_server_name`
+  (`sdk/src/ipc/grpc.rs:302-318`): the SPKI pin of the minted leaf replaces the
+  system store (ADR 0008 decision 12).
+- `launch_failure_diagnostic` logs configured `args` verbatim
+  (`sdk/src/launcher.rs:1192-1207`): the token is delivered over stdin, not
+  argv (`sdk/src/launcher.rs:1215-1229`); `InvalidLaunchArgs` omits the value
+  (`sdk/src/error.rs:65-66,181-184`); G6-7 argv by-design.
+- `cancel` is handled before the policy gate
+  (`crates/flex-odbc-server/src/service.rs:95-97`): cancel is exempt (ADR 0007
+  §4a; G6-22 recorded exemption).
+- The policy runs only when `config.policy` is `Some`
+  (`crates/flex-odbc-server/src/service.rs:121`): policy is optional; default
+  `None` allows all (documented).
+- The host request channel is unbounded (`sdk/src/ipc/grpc.rs:202`): the host
+  allows one data request per environment (ADR 0002).
+- Launcher port TOCTOU (`sdk/src/launcher.rs:1311`): the SPKI pin verifies the
+  minted leaf (ADR 0008 decision 12).
+- `echo_connection_string` echoes `PWD` (`sdk/src/odbc/auth/echo.rs:107-120`):
+  ADR 0009 decision 9 and ADR 0011 decision 9; G6-8.
+- `browse_wire_connection_string` keeps `PWD`, `ApiKey`, and `AccessToken`
+  (`sdk/src/odbc/auth/echo.rs:55-63`): documented residual
+  `DEF-2026-12-24-browse-connect-pwd-residual` (ADR 0009 decision 9).
+- `{fn <any>(…)}` drops braces (`sdk/src/odbc/sql_normalize/mappings.rs`):
+  ADR 0017 §3; G6-17.
+- Loopback listener first-connection-wins (`sdk/src/oauth/interactive.rs`
+  `serve_one`): ADR 0009:879-881; G6-21.
+- `FLEX_ODBC_*` env seams are compiled into release (`sdk/src/config.rs:36`;
+  `sdk/src/platform/token_store.rs:25`; `sdk/src/setup_engine/registry.rs:23`):
+  documented deployment/test seam; G6-19.
+- `constant_time_eq` length early-return
+  (`crates/flex-odbc-server/src/config.rs:169-178`): deliberate and documented;
+  minted tokens are fixed 32 characters (G6-8).
 
 ## Unverified evidence (not findings)
 
+- Live dismissed CodeQL alert list (2026-12-26): `.\scripts\codeql-alerts.ps1
+  -State dismissed -Format Json` and `gh api --paginate 'repos/flex-connect/flex-odbc/code-scanning/alerts?state=dismissed&per_page=100'`
+  were denied in this lane; no API result was obtained. Every alert is reported
+  as absent from the API result, not as zero alerts.
 - Per-alert dismissal reason, comment, dismissed-by, and dismissed-at:
   `scripts/codeql-alerts.ps1:74-88` does not project them and direct `gh` is
   denied in this lane. No dismissal comment was invented.
 - Per-alert PR attribution: the projection omits `most_recent_instance.ref`.
+- Per-alert current code location for the 45 test-only alerts: not re-read per
+  alert because the API result was unavailable; known/historical locations were
+  read (`tools/perf/src/lib.rs:66-73`, `sdk/src/odbc/auth.rs`,
+  `test-harness/src/bin/mock_sidecar/mod.rs`, `handlers/auth.rs:664`).
 - The prior map's "45 dismissed before the 2026-12-12 approval" claim is not a
   dismissal-date count: dismissal timestamps are unreadable. By creation date,
   33 alerts predate 2026-12-12 (#1–#33) and 15 are dated 2026-12-13 (#89–#103).
   45 is the test-only class count, not a date count.
+- Scorecard actual score and branch-protection setting: the workflow runs; the
+  score is not readable from this checkout.
+- GitHub Actions allowlist: external organization/repository setting; no
+  in-tree file found; cannot verify from this checkout.
+- Dependabot security-update setting: `.github/dependabot.yml:6-7` says security
+  advisories open their own PR; the repository setting is external and not
+  verifiable from this checkout.
 
 ## Suggested order
 
-Ranked by security impact:
+Ranked by security impact (open findings first; fixed findings listed last).
+Grok-reconciliation findings S10–S14 are ranked in the reconciliation section
+below.
 
-1. **S3** — a live residue of the bearer credential in the shipped DLL's TLS
-   transport is the only finding that changes a security property in shipped
-   code; the fix is small and local.
-2. **S4** — a token-comparison timing channel, cheap to close and already
-   closed in the C#/Java peers; defense-in-depth outside the shipped DLL.
-3. **S1** — no live leak, but two dismissed alerts outside the standing policy
-   weaken the audit trail the alert process depends on; resolve before the next
-   code-scanning sweep.
-4. **S2** — test coverage for two reachable refusal paths; prevents a future
-   governance regression.
+1. **S6** — medium; a malicious or compromised authorization server can hand
+   `ShellExecuteW("open", ...)` a `file://`, `javascript:`, UNC, or executable
+   URL. The fix is small and local in `sdk/src/oauth/device.rs`.
+2. **S7** — low, decided 2026-12-27; a writable parent folder can replace the
+   launch exe with a file whose DACL passes. Follow-up task pending:
+   immediate-parent directory DACL check plus holding the check handle through
+   `CreateProcessW`; ancestors stay a documented deployment requirement.
+3. **S9** — low, decided 2026-12-27; the detached fuzz lock and NuGet/Maven
+   dependencies have no vulnerability/license scan. Follow-up task pending:
+   add `cargo deny` for `fuzz/Cargo.toml` in CI; no NuGet/Maven CI scans;
+   confirm the Dependabot security-updates setting and record the residual gap.
+4. **S1** — no live leak, but two dismissed alerts outside the standing policy
+   weaken the audit trail the alert process depends on; decided 2026-12-27:
+   record #6 and #26 as documented deviations; operator reads the dismissal
+   metadata; do not widen the policy.
 5. **S5** — documentation/CI accuracy; lowest impact, no behavior change.
+   Decided 2026-12-27: run bare `cargo deny check` in CI.
+6. **S8** — policy fuzz-target list drift; docs-only correction.
+7. **S2, S3, S4** — fixed; no action.
 
 ## Deferred (operator)
 
@@ -253,10 +692,9 @@ briefs cannot write under `.claude/` and the architecture audit owns
 
 - `.claude/skills/security-audit/SKILL.md` and the `security-cartographer` /
   `security-evaluator` agent definitions describe spawning those two agents
-  directly, but the queue brief permits only `task-tester` children. This run
-  reused the briefs through read-only `task-tester` instances (sonnet for the
-  cartographer, opus for the evaluator). An interactive session should
-  reconcile the skill text and the queue role constraint, or add the two
+  directly. This 2026-12-26 run spawned them directly; the 2026-12-14 run's
+  queue brief permitted only `task-tester` children. An interactive session
+  should reconcile the skill text and the queue role constraint, or add the two
   security agents to the permitted set.
 - The skill's guardrail says to record `.claude/` drift in `docs/deferred.md`;
   the task brief directs it into this deliverable so the lanes stay disjoint.
@@ -267,6 +705,15 @@ briefs cannot write under `.claude/` and the architecture audit owns
   (the GitHub dismissal comment plus the `codeql-dismissed` progress event)
   cannot be verified from a lane. Extend the projection, or provide an
   allow-listed read for dismissal metadata.
+- S7 and S9 scope decisions (see **Disputed — human decision required**): both
+  were decided by the owner on 2026-12-27 (S7: immediate-parent DACL check plus
+  holding the check handle through `CreateProcessW`; S9: fuzz `cargo deny` in
+  CI, no NuGet/Maven CI scans, confirm the Dependabot security-updates setting
+  and record the residual gap); neither is queued.
+- S9 nuance: `.github/dependabot.yml:6-7` says security advisories open their
+  own PR; that is a GitHub security-update setting not represented in the file
+  and not verifiable from this checkout. Confirm the repository setting before
+  treating Dependabot as vulnerability coverage.
 
 ## Cumulative rule
 
@@ -319,6 +766,12 @@ and never dismisses or un-dismisses a CodeQL alert.
   `in_connection_string` because `BrowseConnectRequest` has no auth material
   field; that residual is `DEF-2026-12-24-browse-connect-pwd-residual` (ADR
   0009 decision 9).
+- **Status update (2026-12-26): fixed** for `auth_config`/`connect`; browse
+  residual documented. `wire_connection_string` drops seven keys
+  (`sdk/src/odbc/auth/echo.rs:39-50`); `browse_wire_connection_string`
+  (`echo.rs:55-63`) keeps `PWD`/`ApiKey`/`AccessToken`; tests `echo.rs:239-313`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §1.1
+  marks fixed; browse residual noted.
 
 ### G6-2 — resolved by contract — High — sidecar can remap token-response field names
 - **Evidence.** `from_provider` adopts the sidecar's names
@@ -336,6 +789,11 @@ and never dismisses or un-dismisses a CodeQL alert.
   `auth-wire.md` §4). Implemented by `3fdd0ef6`: the reserved cross-name check
   in `TokenResponseFields::validate` (`sdk/src/oauth/config.rs`), its unit
   matrix, and the end-to-end conformance tests.
+- **Status update (2026-12-26): fixed.** Reserved cross-name check at
+  `sdk/src/oauth/config.rs:122-161`; tests `oauth/config.rs:839,1840`.
+  `access_token = "refresh_token"` is rejected.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §1.2
+  marks fixed; gap `id_token` added as S12.
 
 ### G6-3 — by-design — Medium — sidecar-chosen endpoints, scope, and discovery URL (SSRF)
 - **Evidence.** `merge_provider_defaults` fills endpoints, client id,
@@ -363,6 +821,11 @@ and never dismisses or un-dismisses a CodeQL alert.
   to the admin-configured token endpoint. The residual SSRF surface is the
   admin-configured sidecar itself, which is the trust boundary (ADR 0009
   decision 4; `docs/sidecar-guide.md` §5).
+- **Status update (2026-12-26): by-design (re-verified).**
+  `sdk/src/oauth/config.rs:467-538`; `sdk/src/oauth/discovery.rs:482-495`;
+  `sdk/src/odbc/auth/oauth_flow.rs:54-110`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §1.2
+  marks by design.
 
 ### G6-4 — accepted — Medium — WinHTTP redirect policy is not pinned
 - **Evidence.** `sdk/src/platform/winhttp.rs:126-136` sets only
@@ -377,6 +840,11 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Disposition.** `10-secrets-auth` Part 3:
   `WINHTTP_OPTION_DISABLE_FEATURE` + `WINHTTP_DISABLE_REDIRECTS` after
   `WinHttpOpenRequest` (`:157`); 3xx is `AuthError::protocol`; 307 test.
+- **Status update (2026-12-26): fixed.** Redirects are disabled
+  (`sdk/src/platform/winhttp.rs:296-316`); tests `winhttp.rs:604-627,763-821`;
+  CI TLS 307 `ci.yml:580-613`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §1.3
+  marks fixed.
 
 ### G6-5 — accepted-partial — Low — secrets in non-zeroized buffers
 - **Evidence.** `grpc.rs:377` clones the whole `Request`; the bearer
@@ -401,6 +869,14 @@ and never dismisses or un-dismisses a CodeQL alert.
   `set_sensitive(true)` (`sdk/src/ipc/grpc.rs`), `Zeroizing` buffers and form
   fields (`sdk/src/oauth/http.rs`), and `skip_debug` plus redacting `Debug`
   for the auth messages (`crates/flex-odbc-proto/build.rs`).
+- **Status update (2026-12-26): still open (partially fixed).** Fixed:
+  `sdk/src/ipc/grpc.rs:386-403`; `crates/flex-odbc-proto/build.rs:223-227`
+  `skip_debug`; `sdk/src/oauth/http.rs:224-249`; `http.rs:25-33`. Residual:
+  `sdk/src/odbc/auth/material.rs:164` and
+  `sdk/src/odbc/auth/oauth_flow.rs:744` clone the token into a plain
+  `OAuth2Auth.access_token`; `oauth_flow.rs:672-673` clones the retry body.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §1.4
+  marks fixed; this ledger keeps the residual open (see Disputes).
 
 ### G6-6 — accepted — Low–Medium — `RequestContext` Debug carries the raw connection string
 - **Evidence.** `#[derive(Debug, Clone, Copy)]` with
@@ -411,6 +887,11 @@ and never dismisses or un-dismisses a CodeQL alert.
   third-party-policy risk only. Low–Medium, not Medium.
 - **Disposition.** `10-secrets-auth` Part 1: hand-written `Debug` printing
   `Some("<redacted>")`; one redactor serves G6-1 and G6-6.
+- **Status update (2026-12-26): fixed.** `Debug` redacts `connection_string`
+  (`crates/flex-odbc-server/src/authorization.rs:51-66`); tests
+  `tests.rs:2045-2074`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §1.5
+  marks fixed.
 
 ### G6-7 — accepted (mint, echo) / by-design (argv) — Low — launch token and launch-arg diagnostics
 - **Evidence.** `TOKEN_FIRST + byte % 94` (`sdk/src/launcher.rs:63-64,84-88`) is
@@ -425,6 +906,12 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Disposition.** `10-secrets-auth` Part 5: rejection sampling or base64url,
   `token_bytes.zeroize()`, echo only the reason or redact `=`-values. The
   helper argv item is superseded by `8-remove-oauth-custom-scheme`.
+- **Status update (2026-12-26): fixed (mint/echo); by-design (argv).**
+  `sdk/src/launcher.rs:108-110`; `sdk/src/error.rs:65-66,181-184`; tests
+  `launcher.rs:1541,1673`, `error.rs:859-912`. The token is delivered over
+  stdin, not argv (`launcher.rs:1215-1229`).
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §1.6
+  marks fixed (mint/echo); argv by design.
 
 ### G6-8 — already-fixed / by-design — Info — constant-time length and `PWD` echo
 - **Evidence.** `constant_time_eq` folds every byte with one final test
@@ -435,6 +922,11 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Correction.** The review rates both Low; the length leak is Info and the
   echo is documented. S4's status is updated in place above.
 - **Disposition.** No task.
+- **Status update (2026-12-26): already-fixed/by-design (re-verified).**
+  `crates/flex-odbc-server/src/config.rs:169-178`;
+  `sdk/src/odbc/auth/echo.rs:107-120`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §1.6
+  and m2/m3 (matched; by design).
 
 ### G6-9 — already-queued — Medium — auth after a 64 MiB decode, no connection cap, session before TLS
 - **Evidence.** `service.rs:176-180` authorizes after decode; `server.rs:174-176`
@@ -444,6 +936,14 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Correction.** Medium, not High: nothing deploys a network-exposed sidecar
   and the default bind is loopback. Already queued verbatim.
 - **Disposition.** `10-server-resource-bounds` (no new task).
+- **Status update (2026-12-26): still open (partially fixed).** Fixed: lazy
+  session `crates/flex-odbc-server/src/session.rs:218-233,246-271`;
+  `server.rs:144`. Still open: auth after tonic decode
+  `service.rs:251-259`; `server.rs:210-211` allows 64 MiB decode; no
+  accepted-connection cap `server.rs:130-159`; `max_connections` caps live
+  sessions only `session.rs:141-159`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M1 (matched; partly
+  fixed; Grok adds no TLS handshake timeout).
 
 ### G6-10 — accepted — Medium — no h2/TCP keepalive; `None` deadlines wait forever (host)
 - **Evidence.** `tls_endpoint` sets only `.connect_timeout(CONNECT_TIMEOUT)`
@@ -458,6 +958,11 @@ and never dismisses or un-dismisses a CodeQL alert.
   (availability).
 - **Disposition.** `10-transport-runtime` (extend): host keepalive plus a
   transport backstop deadline.
+- **Status update (2026-12-26): fixed.** `sdk/src/ipc/grpc.rs:108-115`;
+  `sdk/src/config.rs:49,198`; `crates/flex-odbc-server/src/service.rs:181`;
+  `with_deadline`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §2.2
+  marks fixed.
 
 ### G6-11 — already-queued — Medium — hello/cancel bypass the busy rule; cancelled work keeps running
 - **Evidence.** `service.rs:80,91` `begin_call(id, !is_hello)`; `:111-113`
@@ -470,6 +975,13 @@ and never dismisses or un-dismisses a CodeQL alert.
   Medium, not High.
 - **Disposition.** Extend `10-server-resource-bounds` (hello cap) and
   `10-call-lifetime` Part 3 (RPC-drop path, per-call deadline). No new task.
+- **Status update (2026-12-26): fixed** (cancel-before-policy by-design).
+  `crates/flex-odbc-server/src/service.rs:100-106` (hello once); `:175-179`
+  (guard moved into `spawn_blocking`); `session.rs:485-495` (`InFlightGuard`
+  drop); `service.rs:181` (`call_timeout`); `service.rs:95-97` (cancel before
+  policy, by-design).
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §2.3
+  marks fixed.
 
 ### G6-12 — accepted — Low — server does not check `Request.protocol_version`
 - **Evidence.** `service.rs:70-147` never reads `request.protocol_version`; the
@@ -478,6 +990,10 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Correction.** None; the review is right.
 - **Disposition.** `10-server-resource-bounds` (extend): one check at the top of
   `dispatch`, a sidecar-guide bullet, and a server unit test.
+- **Status update (2026-12-26): fixed.** `crates/flex-odbc-server/src/service.rs:63-68`;
+  test `tests.rs:2306`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §2.4
+  marks fixed.
 
 ### G6-13 — accepted — Low–Medium — diagnostic text has no length bound
 - **Evidence.** `DiagSink::set`/`push` store `message.into()` with no cap
@@ -490,6 +1006,11 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Disposition.** `10-wire-evolution` (extend): 4 KiB truncation on a char
   boundary, control-character stripping except `\n`/`\t`, and a borrow/copy of
   only the requested record.
+- **Status update (2026-12-26): fixed.** `sdk/src/error.rs:506-525`;
+  `sdk/src/odbc/diag.rs:801-809`; `diag.rs:18`; tests `diag.rs:1403,1448`,
+  `error.rs:915`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §2.5
+  marks fixed.
 
 ### G6-14 — accepted — High — unbounded normalizer recursion and quadratic rescans
 - **Evidence.** Five recursion sites: `mappings.rs:256` (`rewrite_count_big`),
@@ -504,6 +1025,10 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Disposition.** `10-sql-rewrite-safety` Part 2: `MAX_ESCAPE_DEPTH` with
   pass-through, an O(n) brace/paren match table, a fuzz target, and a
   10k-nesting regression.
+- **Status update (2026-12-26): fixed.** `sdk/src/odbc/sql_normalize/mappings.rs:35,376,456`;
+  tests `mappings.rs:1238,1268`; fuzz target `sql_normalize`; `fuzz.yml:44-45`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §3.1
+  marks fixed.
 
 ### G6-15 — accepted-partial — Medium — bracket subscript corruption; dialect gaps by design
 - **Evidence.** `engine.rs:64-109,78-81` starts a `BracketIdentifier` at any
@@ -519,6 +1044,10 @@ and never dismisses or un-dismisses a CodeQL alert.
   `10-normalizer-bracket-context`): context-aware bracket recognition, goldens,
   and an ADR 0017 §3 plus sidecar-guide amendment. No dialect opt-in (reverses
   ADR 0017 §7).
+- **Status update (2026-12-26): fixed.** `sdk/src/odbc/sql_normalize/engine.rs:147-177`;
+  `engine.rs:88,133`; tests `engine.rs:432-450`, `mappings.rs:1328-1358`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §3.2
+  marks mostly fixed; m6 dialect gaps by design.
 
 ### G6-16 — accepted-partial — Low — ANSI double decode and lone-surrogate loss
 - **Evidence.** `mappings.rs:74-80` decodes, normalizes, converts with
@@ -531,6 +1060,17 @@ and never dismisses or un-dismisses a CodeQL alert.
   contradicting ADR 0017 §2 and `docs/deferred.md:431`.
 - **Disposition.** `10-sql-rewrite-safety` Part 3: normalize once;
   `MB_ERR_INVALID_CHARS` + `22018`; correct ADR 0017 §2 and the deferred text.
+- **Status update (2026-12-26): still open (partially fixed).** Fixed:
+  `sdk/src/odbc/sql_normalize/mod.rs:191`;
+  `sdk/src/odbc/ffi/statement/exec.rs:578-597`; call sites `:808-816,1082-1091`;
+  `sdk/src/odbc/ffi/connection.rs:2051-2060,2173-2186`. Residual:
+  `sdk/src/odbc/ffi/strings.rs:161-168` lossy `read_wide_string` at
+  `connection.rs:208,483,704`, `catalog.rs:264,307`, `attributes.rs:134`,
+  `descriptor.rs:1175`; `sdk/src/odbc/convert/parameter/mod.rs:893,1071` are
+  direct `String::from_utf16_lossy` calls on `SQL_C_WCHAR` parameter data.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §3.3
+  marks fixed per ledger scope; this ledger keeps the residual open (see
+  Disputes).
 
 ### G6-17 — by-design — Low — `{fn <any>(…)}` drops braces with no allowlist
 - **Evidence.** `mappings.rs:392-397` drops the braces, but ADR 0017 §3 line 93
@@ -540,6 +1080,11 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Correction.** The review frames a documented decision as a defect. An ODBC
   scalar map (`UCASE→UPPER`, `IFNULL→COALESCE`) is a new ADR decision.
 - **Disposition.** No task.
+- **Status update (2026-12-26): by-design (re-verified).**
+  `sdk/src/odbc/sql_normalize/mappings.rs`; ADR 0017 §3; tests
+  `mappings.rs:819-832`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §3.4
+  marks by design.
 
 ### G6-18 — accepted — Medium — TOP rewrite duplicates OFFSET/FETCH/LIMIT
 - **Evidence.** `top_rewrite` calls `has_top_level_disqualifier`
@@ -551,6 +1096,10 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Correction.** The review missed this; a correctness bug (invalid SQL).
 - **Disposition.** `10-sql-rewrite-safety` Part 4: disqualify on a top-level
   `OFFSET`/`FETCH`/`LIMIT`/second `TOP`; golden.
+- **Status update (2026-12-26): fixed.** `sdk/src/odbc/sql_normalize/mappings.rs:866`;
+  tests `mappings.rs:1328-1358`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 does not address this
+  finding (ours-only).
 
 ### G6-19 — accepted-partial — Low — env-var seams compiled into release
 - **Evidence.** Three path-moving variables, not two: `FLEX_ODBC_ODBCINST_ROOT`
@@ -566,6 +1115,11 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Disposition.** No task (documented seam). Ledger note: `ODBCINI_ROOT` is
   broader than its ADR; a future consistency change. `FLEX_ODBC_SCHEME_ROOT`
   is removed with the custom-scheme redirect removal.
+- **Status update (2026-12-26): still open (documented seam).**
+  `sdk/src/config.rs:36`; `sdk/src/platform/token_store.rs:25`;
+  `sdk/src/setup_engine/registry.rs:23,92-95`; not `cfg(test)`-gated.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §4.1
+  and m1 (matched; still open documented seam).
 
 ### G6-20 — accepted — Low–Medium — launch and pipe trust hardening
 - **Evidence.** `validate_launch_path` checks absolute/exists/is_file only
@@ -583,6 +1137,12 @@ and never dismisses or un-dismisses a CodeQL alert.
   rechecked on relaunch; reject a non-loopback `--bind`. The OAuth pipe
   DACL/flags and deterministic-name items are superseded by
   `8-remove-oauth-custom-scheme`.
+- **Status update (2026-12-26): fixed** (residual parent-folder gap is S7).
+  `sdk/src/config.rs:750-775,779-793,855-882`; `sdk/src/launcher.rs:1225`;
+  `sdk/src/platform/security.rs:108-118`; tests `launcher.rs:1561`,
+  `security.rs:551-762`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §4.2
+  marks mostly fixed; folder DACL gap is S7.
 
 ### G6-21 — by-design — Low — loopback listener first-connection-wins
 - **Evidence.** `serve_one` accepts one socket and drops the listener
@@ -591,6 +1151,10 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Correction.** ADR 0009:879-881 and the phase-8 spec `:326-327` freeze the
   one-shot listener; "keep listening" reverses a recorded decision. Low DoS.
 - **Disposition.** No task.
+- **Status update (2026-12-26): by-design (re-verified).**
+  `sdk/src/oauth/interactive.rs` `serve_one`; `handle_callback`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §4.4
+  and m8 (matched; by design).
 
 ### G6-22 — accepted-partial — Medium — authorization policy fails open on ungoverned operations
 - **Evidence.** `governed_operation` ends `_ => return None`
@@ -608,6 +1172,12 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Disposition.** `10-secrets-auth` Part 7: add the three operations in Rust,
   C#, and Java; make the match exhaustive; reject `body: None` when a policy is
   configured; amend ADR 0007 §4a and the phase-7 spec first.
+- **Status update (2026-12-26): fixed.** `crates/flex-odbc-proto/build.rs:4-32`;
+  `crates/flex-odbc-server/src/authorization.rs:136-146,149-262`;
+  `service.rs:121-140`; C# `GrpcService.cs:96,261,307`; Java
+  `GrpcService.java:86,238,308-389`; tests `tests.rs:1886-1933,1954-1996,2011-2023`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §4.5
+  marks fixed.
 
 ### Queue mapping
 | G6 | Task |
@@ -633,6 +1203,11 @@ Counts: **9 accepted** (G6-4, 6, 7, 10, 12, 13, 14, 18, 20), **1 resolved by
 contract** (G6-2, `8-oauth-sidecar-config`), **6 accepted-partial** (G6-1, 5,
 15, 16, 19, 22), **3 by-design** (G6-3, 17, 21), **1 already-fixed** (G6-8),
 **2 already-queued** (G6-9, 11).
+
+**2026-12-26 re-verification:** 14 fixed (G6-1, 2, 4, 6, 7, 10, 11, 12, 13, 14,
+15, 18, 20, 22), 4 still open (G6-5, 9, 16, 19), 4 by-design (G6-3, 8, 17, 21).
+G6-7 argv, G6-11 cancel-before-policy, G6-1 browse residual, and G6-20 residual
+S7 remain as noted in each section.
 
 **`10-secrets-auth` implementation scope.** After `3fdd0ef6` and
 `8-remove-oauth-custom-scheme`, the task lands Part 1 (wire and
@@ -674,3 +1249,201 @@ G6-16, and G6-18 to the extent frozen in
   ONLY` passes through unchanged.
 The `.claude/rules/wire-protocol.md` edit is operator-owned and recorded in
 `docs/deferred.md` (2026-12-18).
+
+## Grok review reconciliation (2026-12-27)
+
+Provenance: `.local/grok-reviews/06-security-resilience-review.md` (Grok,
+Pass 6 re-run, reviewed `main` `8bda09a2`, 2026-12-24). Reconciled 2026-12-27
+against this ledger at `ea76897d` (code identical to the audit base `64fbc701`
+for `sdk/`, `crates/`, and `.github/workflows/dependabot-auto-merge.yml`). The
+review's 14 findings (2 High, 3 Medium, 9 Minor) are diffed by substance, not
+ID. Every Grok-only finding was re-verified in code at `ea76897d`. No source,
+test, spec, baseline, or configuration changed in this reconciliation.
+
+Counts: **9 matched** (H2, M1, M2, m1, m2, m3, m5, m6, m8), **5 Grok-only**
+(H1, M3, m4, m7, m9; added as S10–S14), **8 ours-only findings** (S1–S5, S8,
+S9, G6-18; plus ledger entries Grok did not address, listed below).
+
+### Matched findings
+
+| Grok | Grok severity | Deliverable entry | Disposition / note |
+|---|---|---|---|
+| H2 | High | S6 (open) | Device-code `verification_uri_complete` opened with no `https` check. |
+| M1 | Medium | G6-9 (open, partly fixed) | Auth after decode, no accepted-connection cap; Grok adds no TLS handshake timeout. |
+| M2 | Medium | S7 (open, scope disputed) | Launch DACL check ignores parent folders. |
+| m1 | Low | G6-19 (open, documented seam) | Env overrides move the trust root. |
+| m2 | Low/Info | G6-8 / accepted by design | `constant_time_eq` length early-return. |
+| m3 | Low | G6-8 / accepted by design | `PWD` echoed in `OutConnectionString`. |
+| m5 | Low | accepted by design | Failed launch logs `SidecarLaunchArgs` and stderr tail; token is on stdin, not argv. |
+| m6 | Low | G6-15 (fixed; dialect gaps by design) | `tsql` dollar quotes and backslash escapes not lexed. |
+| m8 | Low | G6-21 (by design) | Loopback listener first-connection-wins. |
+
+Grok's progress table also confirms the status of the Dec 16 findings:
+G6-1, G6-2, G6-4, G6-6, G6-7, G6-10, G6-11, G6-12, G6-13, G6-14, G6-15,
+G6-20, G6-22 fixed; G6-3, G6-8, G6-17, G6-21 by design; G6-9 partly fixed
+(M1); G6-19 still open documented seam (m1); G6-5 and G6-16 marked fixed by
+Grok but still open (partially fixed) in this ledger (see Disputes). Grok does
+not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
+
+### Grok-only findings (added as S10–S14)
+
+| Grok | New ID | Severity | One line | Status |
+|---|---|---|---|---|
+| H1 | S10 | High | A gRPC `DeadlineExceeded` maps to fatal `IpcError::Protocol`, so a timed-out call shuts the session down | open |
+| M3 | S11 | Medium | `SetupProvider` exe is spawned with no DACL or SHA-256 check | open |
+| m4 | S12 | Low | Token-response reserved-name check omits `id_token` | open |
+| m7 | S13 | Low | `read_material` reads token, cert, and key files with no size cap | open |
+| m9 | S14 | Low | Dependabot minor/patch updates auto-merge with no human review | open |
+
+### Ours-only findings (missed by Grok)
+
+| Deliverable entry | Ours-only finding |
+|---|---|
+| S1 | Two dismissed alerts (#6, #26) fall outside every approved class; Grok does not review the dismissed-alert ledger. |
+| S2 | Two CodeQL refusal paths have no self-test; Grok does not review the runner self-tests. |
+| S3 | Bearer token copied into a non-zeroized `String` and session metadata (fixed); Grok's §1.4 marks the area fixed without naming this finding. |
+| S4 | Rust shared server bearer compare was not constant-time (fixed); Grok's §1.6/m2 only notes the length early-return. |
+| S5 | Policy prose versus CI `cargo deny` scope (`bans` omitted); Grok does not review the policy/CI drift. |
+| S8 | Policy fuzz-target list omits `sql_normalize`; Grok notes the fuzz target exists but not the policy drift. |
+| S9 | Detached `fuzz/Cargo.lock` and NuGet/Maven dependencies have no vulnerability/license scan; Grok does not address this coverage gap. |
+| G6-18 | TOP rewrite duplicates OFFSET/FETCH/LIMIT (fixed); Grok does not mention the TOP rewrite. |
+
+### New findings (S10–S14)
+
+#### S10 — H1 — High — gRPC `DeadlineExceeded` kills the session
+
+- **Evidence.** `sdk/src/ipc/grpc.rs:807-826` (`map_status`; the fallback at
+  `:820-824` returns `IpcError::Protocol`), `:842-847` (`is_fatal` treats
+  `Protocol` as fatal), `:523-530` (`Shared::record` marks the transport dead),
+  `:587-591` (`GrpcReceiver::recv` marks the transport dead on `Protocol`),
+  `:683-700` (`with_deadline` attaches `grpc-timeout`); `sdk/src/error.rs:572-582`
+  (`transport_applied_fate` excludes `Protocol`); `sdk/src/config.rs:49`
+  (`DEFAULT_TRANSPORT_MAX_CALL` 300 s); `sdk/src/session.rs:607-618,629-631`
+  (the host's local timer maps a missed deadline to `IpcError::Timeout`).
+- **Trigger.** A slow query or slow remote sidecar hits the gRPC timeout; the
+  peer/tonic reports `DeadlineExceeded` before the host's local timer fires.
+- **Consequence.** `map_status` turns `DeadlineExceeded` into `Protocol`, which
+  is fatal, so the whole session is torn down instead of returning a per-request
+  timeout (`HYT00`). All statements and connections on the channel fail.
+- **Problem.** The result depends on which timer wins the race: the host's
+  local timer keeps the session, the gRPC status kills it.
+- **Smallest proposed fix.** Map `Code::DeadlineExceeded` to
+  `IpcError::Timeout { deadline_ms }` (or a per-request timeout error) in
+  `map_status`; add a test where the server lets `grpc-timeout` expire.
+- **Scope.** One reviewable PR in `sdk/src/ipc/grpc.rs` plus a test.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 H1);
+  re-verified at HEAD `ea76897d`.
+
+#### S11 — M3 — Medium — `SetupProvider` exe is spawned with no DACL or hash check
+
+- **Evidence.** `sdk/src/setup_engine/provider.rs:239-244` (`from_command` only
+  calls `CommandSpec::parse_absolute`), `:272-278` (`Command::new(...).spawn()`);
+  `sdk/src/platform.rs:87-116` (`parse_absolute` checks absolute and `is_file()`
+  only); `sdk/src/config.rs:73,1013` (`SetupProvider` read from the driver key);
+  `sdk/src/setup_engine/engine.rs:398` (`SetupProvider::from_config`). Compare
+  `sdk/src/config.rs:750-775,779-793` and `sdk/src/platform/security.rs:108-118`
+  (the sidecar launch path checks the exe DACL and optional SHA-256).
+- **Trigger.** An admin sets `SetupProvider` to an exe in a user-writable
+  folder; a local user replaces it; the next DSN setup dialog or prompted
+  `SQLDriverConnect` runs it.
+- **Consequence.** The same risk G6-20 fixed for `SidecarLaunch` applies to the
+  setup provider: a replaced exe runs as the user who opens the dialog.
+- **Problem.** The setup provider is an exe named in the driver key and started
+  by the driver, but it gets none of the launch-path DACL or hash checks.
+- **Smallest proposed fix.** Call `check_launch_path_dacl` (and the
+  parent-folder check from S7) on the provider program before spawn, and add an
+  optional `SetupProviderSha256` pin.
+- **Scope.** One reviewable PR in `sdk/src/setup_engine/provider.rs` and
+  `sdk/src/config.rs` plus tests.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 M3);
+  re-verified at HEAD `ea76897d`.
+
+#### S12 — m4 — Low — token-response reserved-name check omits `id_token`
+
+- **Evidence.** `sdk/src/oauth/config.rs:122-161` (`TokenResponseFields::validate`;
+  `DEFAULT_NAMES` at `:134-140` lists `access_token`, `token_type`,
+  `expires_in`, `refresh_token`, `scope`, but not `id_token`);
+  `sdk/src/oauth/token.rs:276-280` (`parse_token_response` reads the
+  `fields.access_token` key from the JSON); `sdk/src/oauth/token.rs:178`
+  (comment names `id_token` as an unknown field).
+- **Trigger.** A sidecar sets `access_token = "id_token"` in
+  `token_response_fields`.
+- **Consequence.** The check accepts it because `id_token` is not a reserved
+  default name; the host reads the ID token from the token response and sends
+  it to the sidecar as the access token.
+- **Problem.** A gap in the G6-2 reserved cross-name fix.
+- **Smallest proposed fix.** Add `id_token` to the reserved names in
+  `TokenResponseFields::validate` (and its unit matrix).
+- **Scope.** One reviewable PR in `sdk/src/oauth/config.rs` plus a unit test.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 m4);
+  re-verified at HEAD `ea76897d`.
+
+#### S13 — m7 — Low — `read_material` reads token, cert, and key files with no size cap
+
+- **Evidence.** `sdk/src/transport.rs:622-629` (`read_material` calls
+  `std::fs::read(path)` with no size bound); callers `:632` (`read_pem_certs`),
+  `:654` (`read_pem_key`), `:712` (`read_token_file`).
+- **Trigger.** A token, certificate, or key file of arbitrary size.
+- **Consequence.** The whole file is read into memory; a large or wrong file
+  can exhaust memory or stall the connect path. The path is admin
+  configuration, so impact is low.
+- **Problem.** No size cap on the material read.
+- **Smallest proposed fix.** Cap the read (for example a bounded read with a
+  fixed maximum) and return a configuration error above the cap.
+- **Scope.** One reviewable PR in `sdk/src/transport.rs` plus a unit test.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 m7);
+  re-verified at HEAD `ea76897d`.
+
+#### S14 — m9 — Low — Dependabot minor/patch updates auto-merge with no human review
+
+- **Evidence.** `.github/workflows/dependabot-auto-merge.yml:20-33` (the
+  `auto-merge` job runs `gh pr merge --auto --squash` for every Dependabot PR);
+  `.github/dependabot.yml:10-11` (a green Dependabot PR enables auto-merge and
+  merges once required checks pass); `.github/dependabot.yml:27-30,46-49`
+  (major bumps ignored, so every Dependabot PR is minor or patch).
+- **Trigger.** A Dependabot minor or patch update PR passes the required
+  checks.
+- **Consequence.** The update merges with no human review. Actions are pinned
+  by SHA and `cargo deny` runs, which lowers the risk, but a compromised or
+  malicious minor/patch release can land without review.
+- **Problem.** The auto-merge policy has no human-review gate for dependency
+  updates.
+- **Smallest proposed fix.** Require human review for dependency PRs, or
+  restrict auto-merge to a narrower class (for example patch-only or a trusted
+  allowlist); record the decision in the policy.
+- **Scope.** One CI/policy PR.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 m9);
+  re-verified at HEAD `ea76897d`.
+
+### Suggested order (Grok reconciliation)
+
+1. **S10** — high; map `DeadlineExceeded` to a per-request timeout so a timed-out
+   call keeps the session.
+2. **S11** — medium; apply the launch DACL/hash check to `SetupProvider`.
+3. **S12** — low; add `id_token` to the reserved token-response names.
+4. **S13** — low; cap `read_material`.
+5. **S14** — low; decide the Dependabot auto-merge review policy.
+
+### Disputes / uncertainties
+
+- No finding is disputed.
+- G6-5 vs Grok: Grok's progress table §1.4 marks secrets in non-zeroized
+  buffers fixed; this ledger keeps G6-5 open (partially fixed) because
+  `sdk/src/odbc/auth/material.rs:164` and `sdk/src/odbc/auth/oauth_flow.rs:744`
+  still clone the token into a plain `OAuth2Auth.access_token`, and
+  `oauth_flow.rs:672-673` clones the retry body. No status change.
+- G6-16 vs Grok: Grok's progress table §3.3 marks ANSI double decode fixed
+  "per ledger scope; not re-checked line by line"; this ledger keeps G6-16 open
+  (partially fixed) because `sdk/src/odbc/ffi/strings.rs:161-168` still uses
+  `String::from_utf16_lossy` and `sdk/src/odbc/convert/parameter/mod.rs:893,1071`
+  are direct lossy calls. No status change.
+- S10 severity: Grok rates H1 High; this ledger keeps High (a timed-out call
+  tears down the whole session, affecting all statements and connections on the
+  channel).
+- S11 severity: Grok rates M3 Medium; this ledger keeps Medium (same risk class
+  as G6-20/S7 for a driver-key exe).
+- S12–S14 are Low per Grok; kept Low.
+- Grok's line numbers are from `8bda09a2`; this ledger cites `ea76897d` (code
+  identical to the audit base `64fbc701` for the cited files). For example Grok
+  cites `sdk/src/ipc/grpc.rs:725-746` for `map_status`; at `ea76897d` it is
+  `:807-826`.
