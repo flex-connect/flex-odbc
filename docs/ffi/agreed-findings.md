@@ -1,12 +1,16 @@
 # Agreed FFI, ABI, and panic-safety findings
 
-Current state (2026-12-26): recurring `ffi-audit` run against `main` at
-`2120401d` (worktree HEAD `21c16b49`; the diff since base is docs/CI/perf-tool
+Current state (2026-12-27): recurring `ffi-audit` run against `main` at
+`2120401d` (worktree HEAD `c5795686`; the diff since base is docs/CI/perf-tool
 only). Inputs: `docs/ffi/ffi-map.md` (cartographer), `docs/ffi/ffi-review.md`
 (evaluator), and the committed ledger below. No source, test, spec, baseline,
-or configuration changed.
+or configuration changed. The 2026-12-27 Grok review reconciliation
+(`.local/grok-reviews/05-ffi-abi-panic-safety-review.md`, Pass 5 re-run at
+`8bda09a2`) added **5 findings: A3–A4 (Medium), A5–A7 (Low)**; see the
+reconciliation section at the end.
 
-- Counts: **7 carried open, 12 closed this run, 2 new, 0 disputed**.
+- Counts: **7 carried open, 12 closed this run, 2 new, 0 disputed; 5
+  Grok-reconciliation findings (A3–A7: 5 open).**
 - New this run: **A1** (low, `A-PANIC`, dm-proxy exports lack a panic
   firewall), **A2** (low, `A-ABI`, dm-proxy variadic `forward_n` transmute).
 - Prior ledger: the 2026-12-16 Grok intake (`G5-1`..`G5-29`) is re-verified
@@ -20,6 +24,11 @@ or configuration changed.
 |---|---|---|---|---|---|
 | A1 | low | A-PANIC | code-path | dm-proxy's 57 exports have no `catch_unwind` firewall | `tools/dm-proxy` |
 | A2 | low | A-ABI | code-path | dm-proxy forwards every export through a variadic `fn(usize, ...) -> isize` transmute | `tools/dm-proxy` |
+| A3 | medium | A-LIFE | code-path | overlapping dialogs can leave the window class registered with a stale `WNDPROC` | `sdk/src/setup_engine/dialog.rs` |
+| A4 | medium | A-LIFE | code-path | setup provider pipe threads detach without a module pin when the job object is unavailable | `sdk/src/setup_engine/provider.rs` |
+| A5 | low | A-LIFE | code-path | failed `UnregisterClassW` result is ignored | `sdk/src/setup_engine/dialog.rs` |
+| A6 | low | A-LIFE | code-path | `dialog_module_handle` ignores `GetModuleHandleExW` failure | `sdk/src/setup_engine/dialog.rs` |
+| A7 | low | A-PTR | code-path | parameter array offsets use plain `+` (debug panic vs release wrap) | `sdk/src/odbc/convert/parameter/array.rs` |
 
 ### A1 — low — `A-PANIC` — `code-path` — open
 
@@ -64,6 +73,8 @@ or configuration changed.
   signature and returns `SQLRETURN`), keeping the raw-value logging. One file.
 - **Scope.** One reviewable PR.
 - **Status.** open.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 10 (matched;
+  dev-only DM proxy variadic forwarding).
 
 ### Prior findings (re-verified 2026-12-26)
 
@@ -288,6 +299,9 @@ Both are dev-only and low; neither blocks the host driver.
   `window_proc`), check the atom, pass it to `CreateWindowExW`, and
   `UnregisterClassW` after `DestroyWindow`; use a per-module class name for the
   two-DLL case.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §4.5
+  marks fixed with one gap: overlapping dialogs can leave the class registered
+  (M1, added as A3).
 - **G5-24 — 4.7 — low — `WM_QUIT` swallowed.** Covered by
   `10-ffi-abi-safety`. **Status (2026-12-26): fixed** — `WM_QUIT` re-post
   (`dialog.rs:2020-2022`); `-1` treated as error (`:2025-2027`); #772.
@@ -325,6 +339,10 @@ Both are dev-only and low; neither blocks the host driver.
   DLL" is not evidenced here (`setup/src/installer.rs:82` only loads
   `odbccp32.dll`); the unload is external DM behavior, and the trigger is
   conditional. Extend `10-transport-runtime` (pin the module, join `Presenter`).
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §4.6
+  marks mostly fixed; one new gap: setup provider detach path (M2, added as
+  A4). Grok considers the async worker covered by the transport pin; this
+  ledger keeps the residual owned by memory M8 (see Disputes).
 - **G5-29 — cross-cutting (05-a) — low — `run_call` panic degrades to a
   timeout.** **Status (2026-12-26): fixed** — `CallGuard` (`ipc/grpc.rs:708-724`)
   removes `in_flight` and records `HY000` on panic; `run_call` installs it at
@@ -363,11 +381,15 @@ Both are dev-only and low; neither blocks the host driver.
   write and the `unreachable!` arms key on a constructor-set enum
   (`result_set.rs:1009-1193`), so no concrete broken-handle state is reachable;
   an optional `poisoned` flag is hardening.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 3 (matched;
+  still open).
 - **G5-6 — 1.6 — accepted (informational).** **Status (2026-12-26): still open
   (informational).** `common.rs:50-70` and `setup/src/ffi.rs:69-79` run recovery
   after `catch_unwind`; `DiagSink::set` (`diag.rs:52-56`) can only fail by
   aborting on allocation. Structural, not reachable; an optional nested
   `catch_unwind`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 4 (matched;
+  still open).
 - **G5-11 — 2.4 — accepted (low).** **Status (2026-12-26): still open.** Rust-model
   UB only for an unaligned app pointer: `result_set.rs:1538`;
   `convert/parameter.rs:554,1090,3161,3295,3346`; `ffi/diagnostics.rs:136-293`
@@ -381,6 +403,9 @@ Both are dev-only and low; neither blocks the host driver.
   460,472,561,568,578,588,612,670,716,727`; `statement/descriptor.rs:775,779,
   784,791,795,799`; `statement/fetch.rs:2894,3139,3144,3149,3153,3321,3402,
   3474,3481`; `statement/exec.rs:1629,1712,2807,3034,3039,3045,3051`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 1 (matched;
+  still open; Grok adds sites including `ffi/complete_async.rs:82,87` and
+  `result_set.rs:2335`).
 - **G5-12 — 2.5 — accepted-partial (low, optional).** **Status (2026-12-26):
   still open.** `convert/parameter/character.rs:25,46` and `binary.rs:34,54`
   scan to NUL up to `MAX_PARAMETER_BYTES` regardless of `buffer_length`;
@@ -388,6 +413,8 @@ Both are dev-only and low; neither blocks the host driver.
   `BufferLength` as the `SQL_NTS` scan cap, and an unterminated buffer with
   `SQL_NTS` already violates the bind contract, so this is not a defect
   against a conforming caller. Optional hardening; no task.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 2 (matched;
+  still open).
 - **G5-15 — 2.8 — informational.** **Status (2026-12-26): still open
   (informational).** `statement/descriptor.rs:888-891` stores app pointers as
   `usize`; correct on Windows x64, but provenance is lost for strict-provenance
@@ -403,12 +430,16 @@ Both are dev-only and low; neither blocks the host driver.
   widens the window (recheck at `:113-128`, `dissolve` at `:145`, `free` at
   `:152`). Recorded at `docs/deferred.md:5726-5729` and
   `docs/architecture/agreed-findings.md` (Grok 3.4). No task.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 5 (matched;
+  still open/tracked).
 - **G5-21 — 4.4 — by design.** **Status (2026-12-26): still by design.**
   `odbc/mod.rs:28` is `u16`; the repo targets 64-bit Windows (`CLAUDE.md:24-25`)
   and tracks unixODBC under #4 (`docs/roadmap.md:556-557`). **Correction:** the
   review's "unixODBC default is 2-byte" contradicts `CLAUDE.md:25` ("32-bit on
   unixODBC"); moot under the Windows-only gate. No action beyond a note when #4
   starts.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 6 (matched;
+  by design).
 
 ### Confirmed sound surfaces
 
@@ -495,3 +526,178 @@ Run it with `.\scripts\audit.ps1 -Kind ffi` or `/ffi-audit`. The guard is
 A repeated or scheduled run must merge, not replace: re-verify every prior
 `G5-*` and `A` finding, mark it `fixed` only with evidence, and never renumber,
 reuse, or delete an ID.
+
+## Grok review reconciliation (2026-12-27)
+
+Provenance: `.local/grok-reviews/05-ffi-abi-panic-safety-review.md` (Grok,
+Pass 5 re-run, reviewed `main` `8bda09a2`, 2026-12-24). Reconciled 2026-12-27
+against this ledger at `c5795686` (code identical to the audit base `2120401d`
+except `tools/perf`). The review's 12 findings (2 Medium, 10 Minor) are diffed
+by substance, not ID. Every Grok-only finding was re-verified in code at
+`c5795686`. No source, test, spec, baseline, or configuration changed in this
+reconciliation.
+
+Counts: **7 matched** (Minors 1–6, Minor 10), **5 Grok-only** (M1, M2, Minors
+7–9; added as A3–A7), **1 ours-only finding** (A1; plus ledger entries Grok
+did not address, listed below).
+
+### Matched findings
+
+| Grok | Grok severity | Deliverable entry | Disposition / note |
+|---|---|---|---|
+| Minor 1 | Low | G5-11 (open) | Uneven alignment; Grok adds sites including `ffi/complete_async.rs:82,87` and `result_set.rs:2335`. |
+| Minor 2 | Low | G5-12 (open) | `SQL_NTS` parameter scan ignores `BufferLength`. |
+| Minor 3 | Low | G5-5 (open, hardening) | Poison recovery reuses state after a caught panic. |
+| Minor 4 | Low | G5-6 (open, informational) | Panic recovery runs outside the firewall. |
+| Minor 5 | Low | G5-17 (open, tracked) | Check-then-remove race in `free`. |
+| Minor 6 | Low | G5-21 (by design) | `SQLWCHAR` is `u16`. |
+| Minor 10 | Low | A2 (open) | Dev-only dm-proxy variadic forwarding. |
+
+Grok's progress table also confirms the status of the Dec 16 findings:
+G5-3, G5-4, G5-13, G5-14, G5-19, G5-20, G5-24, G5-28, G5-29 fixed; G5-22
+fixed with gap M1 (A3); G5-23 mostly fixed with gap M2 (A4); G5-5, G5-6,
+G5-11, G5-12, G5-17, G5-21 still open; G5-1, G5-8, G5-9, G5-16, G5-18 sound;
+G5-10 sound by contract (Grok Minor 9 references the fetch path's `wrapping_*`
+math); G5-25 confirmed (both export tests run in CI). Grok does not address
+G5-2 (informational panic-site count), G5-7 (`post_close` sound), G5-15
+(informational `SQLSetDescRec` pointer provenance), G5-26 (refuted CI dialog
+test), or G5-27 (refuted Miri).
+
+### Grok-only findings (added as A3–A7)
+
+| Grok | New ID | Severity | One line | Status |
+|---|---|---|---|---|
+| M1 | A3 | Medium | Two dialogs of the same DLL open at once can leave the window class registered with a stale `WNDPROC` | open |
+| M2 | A4 | Medium | Setup provider pipe threads detach without a module pin when the job object is unavailable | open |
+| Minor 7 | A5 | Low | Failed `UnregisterClassW` result is ignored (part of M1) | open |
+| Minor 8 | A6 | Low | `dialog_module_handle` ignores `GetModuleHandleExW` failure | open |
+| Minor 9 | A7 | Low | Parameter array offsets use plain `+` (debug panic vs release wrap) | open |
+
+### Ours-only findings (missed by Grok)
+
+| Deliverable entry | Ours-only finding |
+|---|---|
+| A1 | dm-proxy's 57 exports have no `catch_unwind` firewall; Grok's review does not mention the dm-proxy export surface. |
+
+### New findings (A3–A7)
+
+#### A3 — M1 — Medium — overlapping dialogs can leave the window class registered
+
+- **Evidence.** `sdk/src/setup_engine/dialog.rs:1602-1620`
+  (`ClassRegistration::unregister` unregisters only when `owned` is true),
+  `:1663-1695` (`register_dialog_class` returns `owned: false` on
+  `ERROR_CLASS_ALREADY_EXISTS`), `:1623-1627` (the class name is
+  `FlexOdbcSetupDialog_<hex HINSTANCE>`, shared by every dialog of one DLL),
+  `:1759-1763` and `:2069-2075` (cleanup calls `class.unregister()`).
+- **Trigger.** Two dialogs of the same DLL open at once (for example two
+  `SQL_DRIVER_PROMPT` connects, or a setup dialog and a prompt). The first
+  closes first; its `UnregisterClassW` fails because the second window still
+  uses the class, and the result is ignored. The second closes with
+  `owned: false` and does not unregister.
+- **Consequence.** The class stays registered with a `WNDPROC` inside the DLL.
+  After a later DLL unload and reload at a new base, the next `RegisterClassW`
+  gets `ERROR_CLASS_ALREADY_EXISTS`, and `CreateWindowExW` calls the stale
+  `window_proc` (access violation).
+- **Problem.** Class lifetime is per-registration, not per-live-window; only
+  the run that created the class unregisters it.
+- **Smallest proposed fix.** Count live users of the class and unregister when
+  the last dialog window of this class is destroyed, retrying on each later
+  close if an earlier unregister failed; or give each `run` its own class name
+  (for example add a counter) so each run owns and removes its own class.
+- **Scope.** One reviewable PR.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 M1);
+  re-verified at HEAD `c5795686`.
+
+#### A4 — M2 — Medium — setup provider pipe threads detach without a module pin
+
+- **Evidence.** `sdk/src/setup_engine/provider.rs:321-327` (writer and reader
+  threads run the pipe I/O), `:388-402` (on `TimedOut`, `TooLarge`, or
+  `WaitFailed` it calls `stop_provider`), `:459-473` (`stop_provider`: when
+  `job` is `None`, it reaps the child and returns, dropping both `JoinHandle`s
+  without a join), `:291-307` (`job` is `None` when `Job::create()` or
+  `job.assign(&child)` fails), `sdk/src/platform/windows.rs:112-116`
+  (`PinSite` has only `Presenter`, `Launcher`, and `Transport`; the provider is
+  not a pin site).
+- **Trigger.** A setup provider call times out (or gives an oversize reply or
+  wait failure) while the job object could not be created or assigned, and the
+  setup DLL is then unloaded after `ConfigDSN` returns. All three must happen,
+  so this is rare.
+- **Consequence.** The detached thread may still be blocked on a surviving
+  pipe and runs code from the driver or setup DLL; after the DLL is unloaded,
+  the thread returns into unmapped code.
+- **Problem.** Provider pipe threads can outlive the DLL without a module pin.
+- **Smallest proposed fix.** Call `pin_module` before the provider spawns its
+  pipe threads (add a `PinSite::Provider`), or wait a short bound for the
+  threads after killing the child and pin only if they are still running.
+- **Scope.** One reviewable PR.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 M2);
+  re-verified at HEAD `c5795686`.
+
+#### A5 — Minor 7 — Low — failed `UnregisterClassW` result is ignored
+
+- **Evidence.** `sdk/src/setup_engine/dialog.rs:1611-1618`
+  (`UnregisterClassW` result is not checked).
+- **Trigger.** `UnregisterClassW` fails, for example because another window
+  still uses the class (A3).
+- **Consequence.** A failed unregister is silent; the class remains registered
+  with a stale `WNDPROC` (part of A3).
+- **Problem.** The return value is ignored.
+- **Smallest proposed fix.** Check the `UnregisterClassW` result and
+  retry/record the failure; fold into A3's class-lifetime fix.
+- **Scope.** One reviewable PR (with A3).
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24
+  Minor 7); re-verified at HEAD `c5795686`.
+
+#### A6 — Minor 8 — Low — `dialog_module_handle` ignores `GetModuleHandleExW` failure
+
+- **Evidence.** `sdk/src/setup_engine/dialog.rs:1638-1648` ignores the
+  `GetModuleHandleExW` return; `module` stays null on failure.
+- **Trigger.** `GetModuleHandleExW` fails (very unlikely).
+- **Consequence.** `hinstance` stays null and the class would again be
+  registered in the EXE namespace (the old G5-22 Critical case).
+- **Problem.** The return value is not checked.
+- **Smallest proposed fix.** Check the return; on failure return an error or
+  cancel instead of registering under a null module.
+- **Scope.** One reviewable PR.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24
+  Minor 8); re-verified at HEAD `c5795686`.
+
+#### A7 — Minor 9 — Low — parameter array offsets use plain `+`
+
+- **Evidence.** `sdk/src/odbc/convert/parameter/array.rs:131-135` computes
+  `binding.value as isize + row * data_stride + offset` and the indicator
+  equivalent with plain `+`/`*`.
+- **Trigger.** A huge stride or offset in a parameter array binding.
+- **Consequence.** In a debug build the arithmetic panics (caught by the guard,
+  so `SQL_ERROR`); in release it wraps like the fetch path's `wrapping_*` math
+  (`sdk/src/odbc/result_set.rs:2302-2303`). Behavior differs by build profile.
+- **Problem.** Plain arithmetic instead of `wrapping_*`.
+- **Smallest proposed fix.** Use `wrapping_add`/`wrapping_mul` for the same
+  behavior in both builds.
+- **Scope.** One reviewable PR.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24
+  Minor 9); re-verified at HEAD `c5795686`.
+
+### Suggested order (Grok reconciliation)
+
+1. **A3 + A5 + A6** — dialog class lifetime and module-handle check; one
+   `dialog.rs` change.
+2. **A4** — provider module pin; one `provider.rs` plus `PinSite` change.
+3. **A7** — parameter array wrapping math; one `array.rs` change.
+
+### Disputes / uncertainties
+
+- No finding is disputed.
+- G5-23 vs Grok: Grok's progress table marks §4.6 mostly fixed and says the
+  async worker starts only after a sidecar request and every transport pins
+  first, so it considers the worker covered by the transport pin. This ledger
+  keeps the residual owned by memory M8 (detached, not joined, no direct pin);
+  no status change.
+- A5 is part of A3; both are open and can land in one PR.
+- A6 is very unlikely to fail (Grok's words); kept Low.
+- A7: Grok cites `result_set.rs:2273-2274` for the fetch path's wrapping math;
+  at `c5795686` the wrapping math is at `result_set.rs:2302-2303`
+  (`result_set.rs` changed between `8bda09a2` and `2120401d`). The `array.rs`
+  site is unchanged.
+- M1 and M2 are Medium in Grok's scale; this ledger keeps Medium per the
+  skill's definition (stale object after unload; missing guard on a rare path).
