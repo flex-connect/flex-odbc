@@ -38,10 +38,11 @@ ledger and are closed this run with evidence.
 - Owner decisions (2026-12-27): **P23** — keep `PAGE_ROWS = 2`; it is
   intentional so small result sets exercise paging, and is documented as a
   conformance fixture choice. **2.2**, **4.2**, **4.1** — current design;
-  prefetch, caller-thread gRPC, and per-connection concurrency are
-  enhancements, not findings or reverts. **P25** — accepted by design:
+  prefetch, caller-thread gRPC, and per-connection concurrency are enhancement
+  findings (not reverts). **P25** — open enhancement finding:
   `SessionHandler::call` is synchronous, so `spawn_blocking` keeps the async
-  runtime free; no low-effort fix, server-side effect unmeasured.
+  runtime free; a dedicated worker pool is not low-effort and the server-side
+  effect is unmeasured.
 - Audit date: 2026-12-26. Base commit: `2120401d` (`origin/main` at run time;
   HEAD `27cb6b59`, branch `chore/audit-2026-12-26`). The measured tree is HEAD
   `27cb6b59`; base `2120401d` carries two perf-CI commits (#998, #999) not on
@@ -1420,12 +1421,12 @@ scope, and the governing ADR/contract constraint.
 - **One-PR scope:** `crates/flex-odbc-server/src/service.rs`.
 - **Constraint:** the one-data-request-in-flight slot and cancel ordering
   (ADR 0002 §1/§3); no wire change.
-- **Decision (2026-12-27):** accepted by design. `SessionHandler::call` is
-  synchronous (`crates/flex-odbc-server/src/session.rs:45-51`), so
+- **Decision (2026-12-27):** open enhancement finding. `SessionHandler::call`
+  is synchronous (`crates/flex-odbc-server/src/session.rs:45-51`), so
   `spawn_blocking` keeps the async runtime free; running handlers on the async
   worker would block it, and a dedicated worker pool is not a low-effort
-  change. Server-side effect is unmeasured (U-5). **Status:** accepted by
-  design.
+  change. Server-side effect is unmeasured (U-5). **Status:** open —
+  enhancement finding.
 
 ## Disputed — human decision required
 
@@ -1959,21 +1960,21 @@ up.
   The page-boundary stall cost is already P6's; the prefetch gain also needs
   reply-latency injection, which `tools/perf` does not have. Not tasked.
   **Decision (2026-12-27):** current design (ADR 0002 §6); refetching the next
-  page is an enhancement, not a finding.
+  page is an enhancement finding (not a revert).
 - **4.2. Drive gRPC calls from the caller thread (remove writer/reader
   threads).** Reverses ADR 0002 §3 (writer/reader separation and the
   cancel-cannot-overtake-its-target ordering,
   `docs/adr/0002-ipc-concurrency-cancellation.md:111-132`;
   `sdk/src/sidecar.rs:866-884`). Hop count is confirmed, but no bench attributes
   hop cost (U-6). Not tasked. **Decision (2026-12-27):** current design
-  (ADR 0002 §3); caller-thread gRPC is an enhancement, not a revert.
+  (ADR 0002 §3); caller-thread gRPC is an enhancement finding (not a revert).
 - **4.1. Per-connection concurrency behind a Hello capability bit.** Reverses
   ADR 0002 §1 and ledger A-1/R-2. It also needs the server SDK's `begin_call`
   `HY010` and handler-lock rework (the review misses this), and
   `mock.env.parallel` varies environments, not connections, so it cannot
   validate the claim. Not tasked. **Decision (2026-12-27):** keep the
   per-connection design (ADR 0002 §1); per-connection concurrency is an
-  enhancement.
+  enhancement finding.
 
 ### Queue mapping
 
