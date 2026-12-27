@@ -5,7 +5,8 @@ Current state (2026-12-27): the recurring compliance audit re-verified the
 branch `chore/audit-2026-12-26`). It minted **0 new findings** (no `C5` in that
 run). Of the 24 prior findings: **7 closed this run** (C4-1, C4-5, C4-7, C4-17,
 C4-18, C4-22, C4-23), **6 already fixed** in the prior ledger (C4-8..C4-12,
-C4-14), **2 carried open** (C4-4, C4-15), **2 disputed** (C4-2, C4-19), **5
+C4-14), **2 carried open** (C4-4, C4-15), **2 disputed at audit time**
+(C4-2, C4-19; both decided 2026-12-27), **5
 accepted by design** (C4-3, C4-6, C4-13, C4-21, C4-24), and **2 refuted**
 (C4-16, C4-20). The 2026-12-27 Grok review reconciliation
 (`.local/grok-reviews/04-odbc-compliance-review.md`, Pass 4 re-run at
@@ -14,6 +15,13 @@ C9–C13 were fixed between Grok's reviewed commit and the audit base.
 
 - Counts: **2 carried open, 7 closed this run, 0 new, 2 disputed; 9
   Grok-reconciliation findings (C5–C13: 4 open, 5 fixed).**
+- Owner decisions (2026-12-27): C4-2 — follow the ODBC standard: default
+  autocommit ON; ask the sidecar `SQL_TXN_CAPABLE` before/after connection and
+  use it; autocommit mode decides `SQLEndTran` behavior; agree with Grok
+  2026-12-24 H1 option (1) (autocommit-only host gate: `01S02` and keep ON for
+  OFF, getter locally, do not forward 102) but ask the sidecar
+  `SQL_TXN_CAPABLE`. C4-19 — accept ADR 0029; update
+  `.claude/rules/odbc-info.md:52-55`.
 - Audit date: 2026-12-26; Grok reconciliation: 2026-12-27. Base commit:
   `2120401d` (`origin/main` at run time; HEAD `b1dc7d0c`, branch
   `chore/audit-2026-12-26`). Code is identical between base and HEAD
@@ -89,7 +97,7 @@ C9–C13 were fixed between Grok's reviewed commit and the audit base.
 | ID | Sev | Category | Evidence | Status | One line | Owning area |
 |---|---|---|---|---|---|---|
 | C4-1 | High | C-HANDLE | reference-conflict | fixed | SQLDisconnect tears down locally, then returns SQL_ERROR. | `sdk/src/odbc/ffi/connection.rs` |
-| C4-2 | High | C-SQL | reference-conflict | disputed (ADR 0036 Proposed) | autocommit, SQLEndTran, and SQL_TXN_CAPABLE disagree. | `sdk/src/odbc/handles/connection.rs`, `sdk/src/odbc/info.rs`, `sdk/src/odbc/ffi/connection.rs` |
+| C4-2 | High | C-SQL | reference-conflict | decided 2026-12-27 — follow-up task pending | autocommit, SQLEndTran, and SQL_TXN_CAPABLE disagree. | `sdk/src/odbc/handles/connection.rs`, `sdk/src/odbc/info.rs`, `sdk/src/odbc/ffi/connection.rs` |
 | C4-4 | Low | C-HANDLE | reference-silent | open (already tracked) | SQLFreeHandle(DBC) does not check `connected`. | `sdk/src/odbc/ffi/allocation.rs` |
 | C4-5 | Low | C-HANDLE | reference-conflict | fixed | no SQL_NEED_DATA gate; SQLCancel does not leave need-data. | `sdk/src/odbc/ffi/allocation.rs`, `sdk/src/odbc/ffi/cancel.rs`, `sdk/src/odbc/ffi/statement` |
 | C4-7 | Low–Medium | C-DIAG | reference-silent | fixed | one diagnostic per reply, native error always 0. | `proto/diagnostic.proto`, `sdk/src/odbc/response.rs`, `sdk/src/odbc/diag.rs` |
@@ -102,7 +110,7 @@ C9–C13 were fixed between Grok's reviewed commit and the audit base.
 | C4-15 | Low | C-BUFFER | reference-silent | open (already tracked) | bound ANSI character columns can split a DBCS character. | `sdk/src/odbc/result_set.rs` |
 | C4-17 | Medium | C-FETCH | reference-conflict | fixed | separate indicator/length buffers and descriptor binding. | `sdk/src/odbc/descriptor` |
 | C4-18 | Critical | C-FETCH | reference-conflict | fixed | SQL_C_LONG/SHORT/TINYINT rejected on output. | `sdk/src/odbc/convert/types.rs`, `sdk/src/odbc/convert/to_c.rs` |
-| C4-19 | Medium | C-FETCH | reference-conflict | disputed (ADR 0029 Proposed) | parameter arrays forwarded, never executed. | `sdk/src/odbc/convert/parameter/array.rs`, `sdk/src/odbc/info.rs`, `sdk/src/odbc/ffi/statement/exec.rs` |
+| C4-19 | Medium | C-FETCH | reference-conflict | fixed (ADR 0029 accepted 2026-12-27) | parameter arrays forwarded, never executed. | `sdk/src/odbc/convert/parameter/array.rs`, `sdk/src/odbc/info.rs`, `sdk/src/odbc/ffi/statement/exec.rs` |
 | C4-22 | Medium | C-INFO | reference-conflict | fixed | ODBC 2.x applications get 3.x datetime SQL types. | `sdk/src/odbc/handles/env.rs`, `sdk/src/odbc/type_info.rs`, `sdk/src/odbc/ffi/statement` |
 | C4-23 | Medium | C-INFO | reference-conflict | fixed | capability metadata and type names. | `sdk/src/odbc/info.rs`, `sdk/src/odbc/type_info.rs` |
 | C5 | High | C-DIAG | reference-conflict | open | gRPC DeadlineExceeded is treated as a fatal protocol error (08S01) instead of a timeout (HYT00). | `sdk/src/ipc/grpc.rs`, `sdk/src/error.rs`, `sdk/src/odbc/response.rs` |
@@ -116,6 +124,9 @@ C9–C13 were fixed between Grok's reviewed commit and the audit base.
 | C13 | Low | C-INFO | reference-conflict | fixed (sql-attr-metadata-id-async-adr-closeout) | Java sample keeps catalog-less identity under SQL_ATTR_METADATA_ID = SQL_TRUE for statistics, special columns, and privileges. | `samples/java-sample/src/main/java/dev/flexconnect/odbc/model` |
 
 ## Disputed — human decision required
+
+Both items were decided by the owner on 2026-12-27; the decisions are recorded
+under each item.
 
 ### C4-2 / H2 — `SQLEndTran` forwarding and `SQL_TXN_CAPABLE`
 
@@ -131,6 +142,20 @@ C9–C13 were fixed between Grok's reviewed commit and the audit base.
 - **Exact question for the human.** Is ADR 0036 accepted (then update the rule
   and `odbc-support.md:42`), or is the forwarding code to be reverted until
   acceptance? (Same question as doc-code-audit D89.)
+- **Decision (2026-12-27, owner).** Follow the ODBC standard: default
+  autocommit ON; ask the sidecar `SQL_TXN_CAPABLE` before/after connection and
+  use it; autocommit mode decides `SQLEndTran` behavior (autocommit ON: no-op;
+  manual-commit: forward commit/rollback). Agree with Grok 2026-12-24 H1
+  design option (1) for a sidecar that reports `SQL_TC_NONE`: autocommit-only
+  host gate — `SQL_AUTOCOMMIT_OFF` returns `SQL_SUCCESS_WITH_INFO`/`01S02` and
+  keeps ON, `SQLGetConnectAttr` answers ON locally, do not forward 102. The
+  gate is driven by the sidecar's `SQL_TXN_CAPABLE` answer, not a hardcoded
+  autocommit-only assumption; a sidecar reporting a transaction-capable value
+  (1–4) allows manual commit and `SQLEndTran` forwarding. ADR 0036 as written
+  (execution bit `supports_transactions = 23`, raw 102 forwarding) does not
+  match this decision; a follow-up task/ADR revision is needed, and the rule
+  `.claude/rules/odbc-connect.md:100-108` and `odbc-support.md:42` are updated
+  with that follow-up.
 
 ### C4-19 / F2 — parameter arrays and ADR 0029
 
@@ -145,6 +170,10 @@ C9–C13 were fixed between Grok's reviewed commit and the audit base.
 - **Exact question for the human.** Is ADR 0029 accepted (then update the
   rule), or is the parameter-array forwarding to be reverted until acceptance?
   (Same question as doc-code-audit D90.)
+- **Decision (2026-12-27, owner).** Accept ADR 0029 (parameter arrays); update
+  `.claude/rules/odbc-info.md:52-55` to reflect the
+  `SQL_PARAM_ARRAY_ROW_COUNTS`/`SQL_PARAM_ARRAY_SELECTS` forwarding. ADR 0029
+  status is Accepted; the rule is updated; C4-19 is fixed.
 
 ## Withdrawn (low, with evidence)
 
@@ -186,11 +215,12 @@ None. No finding was withdrawn.
 
 Ranked by client impact among the items still open or disputed:
 
-1. **C4-2 (H2, High, disputed)** — the ADR 0036 decision gates the
-   autocommit/`SQLEndTran` contract; without it the rule and `odbc-support.md`
-   contradict the code.
-2. **C4-19 (F2, Medium, disputed)** — the ADR 0029 decision gates the
-   parameter-array contract; the rule is stale.
+1. **C4-2 (H2, High, decided 2026-12-27)** — follow-up task pending: option
+   (1) autocommit-only host gate driven by the sidecar's `SQL_TXN_CAPABLE`
+   answer, default autocommit ON, autocommit mode decides `SQLEndTran`
+   behavior; ADR 0036 revision and the rule/`odbc-support.md` update.
+2. **C4-19 (F2, Medium, decided 2026-12-27)** — ADR 0029 accepted and
+   `.claude/rules/odbc-info.md:52-55` updated; fixed.
 3. **C4-4 (H4, Low, already tracked)** — direct-host childless connected-DBC
    free; the DM's `HY010` is `(DM)`-scoped. `docs/deferred.md:2765-2788`.
 4. **C4-15 (B2, Low, already tracked)** — one-shot bound-column DBCS truncation;
@@ -330,8 +360,22 @@ above; the C4-* sections below keep their original line numbers and carry a
   (forwarded attributes, sidecar-owned policy). No task until the ADR decides.
   The `SQL_SQL_CONFORMANCE`/`SQL_TXN_CAPABLE` contradiction is part of the same
   decision.
-- **Status (2026-12-26).** Disputed — fixed in code; ADR 0036 Proposed. See
-  "Disputed — human decision required".
+- **Decision (2026-12-27, owner).** Follow the ODBC standard: default
+  autocommit ON; ask the sidecar `SQL_TXN_CAPABLE` before/after connection and
+  use it; autocommit mode decides `SQLEndTran` behavior (autocommit ON: no-op;
+  manual-commit: forward commit/rollback). Agree with Grok 2026-12-24 H1
+  design option (1) for a sidecar that reports `SQL_TC_NONE`: autocommit-only
+  host gate — `SQL_AUTOCOMMIT_OFF` returns `SQL_SUCCESS_WITH_INFO`/`01S02` and
+  keeps ON, `SQLGetConnectAttr` answers ON locally, do not forward 102. The
+  gate is driven by the sidecar's `SQL_TXN_CAPABLE` answer, not a hardcoded
+  autocommit-only assumption; a sidecar reporting a transaction-capable value
+  (1–4) allows manual commit and `SQLEndTran` forwarding. ADR 0036 as written
+  (execution bit `supports_transactions = 23`, raw 102 forwarding) does not
+  match this decision; a follow-up task/ADR revision is needed, and the rule
+  `.claude/rules/odbc-connect.md:100-108` and `odbc-support.md:42` are updated
+  with that follow-up.
+- **Status (2026-12-27).** Decided — follow-up task pending; see "Disputed —
+  human decision required".
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 H1 (matched; residual
   `SQL_AUTOCOMMIT_OFF` refused with `HYC00` for non-transaction sidecars; Grok
   recommends `01S02` substitution, which is design option (1) in the Disputed
@@ -755,11 +799,14 @@ above; the C4-* sections below keep their original line numbers and carry a
   false and the host keeps the `HYC00` gate against them. The APD descriptor
   gate for `10-type-binding-conformance` is subsumed by the same host-owned
   path.
-- **Status (2026-12-26).** Disputed — fixed in code; ADR 0029 Proposed. See
-  "Disputed — human decision required".
+- **Decision (2026-12-27, owner).** Accept ADR 0029 (parameter arrays); update
+  `.claude/rules/odbc-info.md:52-55` to reflect the
+  `SQL_PARAM_ARRAY_ROW_COUNTS`/`SQL_PARAM_ARRAY_SELECTS` forwarding. ADR 0029
+  status is Accepted; the rule is updated; C4-19 is fixed.
+- **Status (2026-12-27).** Fixed — ADR 0029 accepted; rule updated.
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table F2
-  marks parameter arrays fixed; this ledger keeps C4-19 disputed because ADR
-  0029 is Proposed and `.claude/rules/odbc-info.md:52-55` is stale.
+  marks parameter arrays fixed; this ledger now agrees (ADR 0029 accepted and
+  `.claude/rules/odbc-info.md:52-55` updated).
 
 ### C4-20 — F3 — refuted — SQLFetch after a non-query
 
@@ -1083,7 +1130,7 @@ Grok's progress table; three ours-only sub-claims are listed below).
 
 | Grok | Grok severity | Deliverable entry | Disposition / note |
 |---|---|---|---|
-| H1 | High | C4-2 (H2, disputed) | `SQL_AUTOCOMMIT_OFF` refused with `HYC00` for non-transaction sidecars; Grok recommends `01S02` substitution (design option 1 in the Disputed section). |
+| H1 | High | C4-2 (H2, decided 2026-12-27) | `SQL_AUTOCOMMIT_OFF` refused with `HYC00` for non-transaction sidecars; Grok recommends `01S02` substitution (design option 1 in the Disputed section). Owner decision: agree with option (1) but ask the sidecar `SQL_TXN_CAPABLE` and use it. |
 | Minor 1 | Low | C4-15 (B2, open) | Bound ANSI character truncation can split a DBCS character. |
 | Minor 2 | Low | C4-21 (F4, by-design) | `SQLCloseCursor`/`SQLFreeStmt(SQL_CLOSE)` can leave the cursor open. |
 | Minor 3 | Low | C4-3 (H3, by-design) | `SQLAllocHandle(ENV)` failure has no diagnostic. |
@@ -1094,10 +1141,9 @@ Grok's progress table; three ours-only sub-claims are listed below).
 
 Grok's progress table also confirms the status of all 24 Dec 16 findings
 (C4-1..C4-24): F1, H1, H5, D1–D6, B1, B4, F5, F6 fixed; H2 partly fixed
-(C4-2 disputed); H3, H6, D7, F4, F7 by design; H4, B2 tracked; B3, F3 refuted;
-F2 fixed in code (C4-19 disputed because ADR 0029 is Proposed). The only status
-nuance is F2: Grok marks it fixed, while this ledger keeps C4-19 disputed until
-ADR 0029 is accepted and `.claude/rules/odbc-info.md:52-55` is updated.
+(C4-2 decided 2026-12-27, follow-up task pending); H3, H6, D7, F4, F7 by
+design; H4, B2 tracked; B3, F3 refuted; F2 fixed in code (C4-19 decided
+2026-12-27: ADR 0029 accepted and `.claude/rules/odbc-info.md:52-55` updated).
 
 ### Grok-only findings (added as C5–C13)
 
@@ -1343,6 +1389,10 @@ ours-only sub-claims are not in Grok's review:
   contradicts the wire rule's "a missed deadline cancels only that RPC and keeps
   the session usable" sentence and the sidecar guide's statement that the server
   answers `HYT00` in the envelope, not a gRPC `DeadlineExceeded` status.
+- C4-2 and C4-19 were decided by the owner on 2026-12-27: C4-2 follows the
+  ODBC standard (default autocommit ON, ask the sidecar `SQL_TXN_CAPABLE` and
+  use it, autocommit mode decides `SQLEndTran` behavior; option (1) gate for
+  `SQL_TC_NONE`); C4-19 accepts ADR 0029 and updates the rule.
 - C9 (Grok M4) is fixed for the bound-column path by #955. The streamed
   output-parameter read (`sdk/src/odbc/result_set.rs:1505`) still calls
   `convert` with the default interval precision; whether the APD/IPD interval
