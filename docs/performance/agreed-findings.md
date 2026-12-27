@@ -16,7 +16,108 @@ candidate hypotheses, not authority. They are never committed, they are absent
 on a clean clone, and a claim from them becomes a finding only with code
 evidence and a measurement (or an explicit `unmeasured / operator-run` marker).
 
-## Run header
+Current state (2026-12-26): the second performance audit run is complete. It
+audited base `2120401d` (HEAD `27cb6b59`, branch `chore/audit-2026-12-26`) and
+accepted **three new findings — P16–P18** (2 medium, 1 low), with **0 rejected,
+0 disputed, 0 withdrawn** this round. Prior findings P1–P15 were re-verified:
+P1–P4 and P6–P14 remain fixed; P5 and P15 carried no Resolved line in the prior
+ledger and are closed this run with evidence.
+
+- Counts: **0 carried open, 2 closed this run (P5, P15), 3 new (P16–P18),
+  0 disputed, 0 withdrawn, 0 rejected.** Cumulative: 18 P findings — 15 fixed
+  (P1–P15), 3 open (P16–P18). Header form: **18 accepted, 0 rejected,
+  0 disputed, 0 withdrawn.**
+- Audit date: 2026-12-26. Base commit: `2120401d` (`origin/main` at run time;
+  HEAD `27cb6b59`, branch `chore/audit-2026-12-26`). The measured tree is HEAD
+  `27cb6b59`; base `2120401d` carries two perf-CI commits (#998, #999) not on
+  this branch (`git diff --stat 2120401d HEAD -- tools/perf .github` is not
+  empty), so the measured tree lacks those two commits. The P4 "After Build"
+  note from base `2120401d` is carried forward below.
+- Inputs: `docs/performance/performance-map.md` (performance-cartographer
+  refresh) and `docs/performance/performance-review.md` (performance-evaluator,
+  findings P16–P18 and the prior-finding re-verification). Both are git-ignored
+  snapshots; this file is the tracked deliverable.
+- Reconciliation: one cartographer counter-round re-verified P16–P18 and the
+  prior-finding statuses in code (`file:line`). It accepted all three new
+  findings with precision notes: P16's two-lock count applies to the `write_row`
+  fetch path (the bulk path takes one lock); P18's `exec.rs:568` is an indirect
+  `supports_raw_sql()` call, not a direct `capabilities()` call. No finding was
+  disputed, withdrawn, or rejected; the optional second counter-round was not
+  used.
+- Method: `.claude/skills/performance-audit/SKILL.md`. Run it interactively with
+  `/performance-audit`, or unattended with `.\scripts\audit.ps1 -Kind
+  performance`, which snapshots the ledger, runs the audit, guards it against a
+  lost prior ID, and commits the result after a pass; it never pushes.
+- Scope: the host `flex_odbc.dll` hot paths, the `tools/perf` benchmark and its
+  baselines, the CI perf jobs, and the build profile. Out of scope: sidecar
+  backend time (U-1/U-5/U-6), TLS/HTTP2 attribution (U-6), and the Driver
+  Manager runs (U-3).
+- Line numbers below are at HEAD `27cb6b59` unless noted. The 2026-12-15
+  P1–P15 sections keep their original line numbers as the historical record and
+  carry a 2026-12-26 status line.
+
+## Run header (2026-12-26)
+
+- Date: 2026-12-26
+- Base commit: `2120401d85ac3275eb818d77638c3dcea6b4c1a3`
+- Measured tree: HEAD `27cb6b59420e1ba77fd68fe04d5c27dc956171ea` (branch
+  `chore/audit-2026-12-26`).
+- Inputs: `docs/performance/performance-map.md` and
+  `docs/performance/performance-review.md` (git-ignored snapshots).
+- Counts: **0 carried open, 2 closed this run (P5, P15), 3 new (P16–P18),
+  0 disputed.**
+- Profile: `debug` (`cargo_profile` in every report).
+- Machine tag (identical in all six reports; the mock reports add
+  `"target": "mock"` and `"transport": "library"`):
+
+```json
+{
+  "os": "windows",
+  "os_build": "26300",
+  "arch": "x86_64",
+  "cpu": "AMD64 Family 25 Model 117 Stepping 2, AuthenticAMD",
+  "logical_cores": 16,
+  "ram_bytes": 51307216896,
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "cargo_profile": "debug",
+  "iterations": 30,
+  "warmup": 5,
+  "scan_rows": 1000000,
+  "environments": 4,
+  "mock_mode": "none",
+  "commit": "27cb6b59420e1ba77fd68fe04d5c27dc956171ea"
+}
+```
+
+- Measurement: three consecutive same-session runs per mode on the same tag and
+  profile, no `--scan-rows` variation (default 1,000,000), no `--skip-lob`,
+  default 4 environments. All six exited 0; no run was denied or timed out.
+  Local output: `flex-odbc-perf: 26 phases x 30 iterations (5 warmup)`; mock
+  output: `flex-odbc-perf: 28 phases x 30 iterations (5 warmup)`.
+
+```powershell
+cargo run --locked -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --out .local/perf/audit-local-1.json
+cargo run --locked -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --out .local/perf/audit-local-2.json
+cargo run --locked -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --out .local/perf/audit-local-3.json
+cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out .local/perf/audit-mock-1.json
+cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out .local/perf/audit-mock-2.json
+cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out .local/perf/audit-mock-3.json
+```
+
+- Reports: `.local/perf/audit-local-{1,2,3}.json` and
+  `.local/perf/audit-mock-{1,2,3}.json` (git-ignored; the numbers are embedded
+  below).
+- No comparison is made against the checked-in baselines: the checked-in
+  `local-release.json` and `mock-release.json` are release-profile and carry a
+  different machine tag (os_build 26100, 4 logical cores, 17,174,360,064 bytes
+  RAM, different CPU and commit; `mock-release.json` is DLL transport with
+  `scan_rows` 100,000), and these six runs are debug. The checked-in
+  `java-h2.json` is debug/library and has no workflow consumer. No cross-tag,
+  cross-profile, or cross-`--scan-rows` comparison is made.
+- Guard: `.\scripts\check-audit-deliverable.ps1 -Deliverable
+  docs/performance/agreed-findings.md -Prefix P -BaselineRef HEAD`.
+
+## Prior run header (2026-12-15)
 
 - Date: 2026-12-15
 - Base commit: `58d3b436cb562dd08c412dd7b16d5a87573a0185`
@@ -61,6 +162,29 @@ cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 
 - The tag hashes no commit, jar, or DLL (P3), so the run header records the
   commit and the profile explicitly.
 
+## Prior findings status (2026-12-26)
+
+| ID | Prior | Current | Evidence |
+|---|---|---|---|
+| P1 | high, resolved 2026-12-23 | **fixed** | Default tolerance 200% (`tools/perf/src/report.rs:231`); discarded warm-up child (`tools/perf/src/lib.rs:54,93,103,109,149`); refreshed max local spread 1.50× (`local.info`), max mock 2.23× (`mock.info.dbms`, below the gate floor); all within 200%. |
+| P2 | high, resolved 2026-12-23 | **fixed** | Reports record `iterations`, `warmup`, `scan_rows`, `environments`, `mock_mode`; symmetric tag matching (`report.rs:271,295,447,472`); missing phase is an error (`report.rs:349,359,374`). |
+| P3 | high, resolved 2026-12-23; superseded 2026-12-24 | **fixed** | Tag records `commit` `27cb6b59...`; `ALWAYS_UNMATCHED_TAG_KEYS` (`report.rs:271`) makes `commit`, `cpu`, `dll_sha256`, `jar_sha256` provenance-only; mock tag records `target`/`transport`; no `dll_sha256` on the library transport. |
+| P4 | medium, resolved 2026-12-24 | **fixed** | `.github/workflows/ci.yml:969` `Performance benchmark`; `:1031` local `-Compare -Enforce -RequireMatch`; `:1052` mock `--dll` `-Compare -Enforce -RequireMatch`; `:1067` `perf-reports` artifact. Base `2120401d` adds the After Build change (see P4). |
+| P5 | medium, queued; no Resolved line in the prior ledger | **fixed (closed this run)** | `ReadState.encoded` (`sdk/src/odbc/result_set.rs:45`); continuation fast path (`:1210-1213`, `:1406-1423`); `write_character` (`:2594`); refreshed `local.getdata.char_parts` p50 140,900 ns, p95 151,800 ns, spread 1.05× (prior median p95 1,281,100 ns; 8.4× lower; acceptance ≤ 640,550 ns passes). |
+| P6 | medium, resolved 2026-12-17 | **fixed** | `PAGE_SIZE = 500` (`sdk/src/odbc/mod.rs:363`); `HOST_PAGE_BYTES = 4_194_304` (`:371`); refreshed `mock.scan.bindcol.page100` p50 1,154,000 ns / 100 = 11,540 ns/row vs `mock.scan.bindcol.call` p50 11,300 ns (+2.1%); `mock.fetch.page` p50 1,410,000 ns, p95 2,104,000 ns. |
+| P7 | medium, resolved 2026-12-24 | **fixed** | Phases `mock.scan.getdata.page100`/`mock.scan.bindcol.page100`; sample counts 8,000,000 / 10,000 / 1,000,000 / 10,000; `p50(bindcol.page100)/100` = 11,540 ns vs 11,300 ns (+2.1%, within 20%); `p50(getdata.page100)/100` = 17,987 ns vs 8 × 2,100 = 16,800 ns (+7.1%, within 20%). |
+| P8 | medium, resolved 2026-12-24 | **fixed** | `mock.block.fetch` p50 746,500 ns, p95 1,280,900 ns, spread 1.76×; `mock.block.fetch_scroll` p50 744,000 ns, p95 1,177,800 ns, spread 1.52×; per-row ratio to `mock.scan.bindcol.call` p50: (746,500/100)/11,300 = 0.66; p95: (1,280,900/100)/28,100 = 0.46. |
+| P9 | medium, resolved 2026-12-24 | **fixed** | `mock.execute.param` p50 775,700 ns, p95 1,361,300 ns, spread 1.53×; `mock.catalog.tables1000` p50 17,180,100 ns, p95 18,832,700 ns, spread 1.16×; `mock.columns200.fetch` p50 821,100 ns, p95 1,086,500 ns, spread 1.18×; LOB phases present. Parameter arrays remain uncovered (G2-2.4 known). |
+| P10 | medium, resolved 2026-12-24 | **fixed** | `scripts/perf.ps1:58,140-143,280-284` `-Profile`; `tools/perf/baselines/local-release.json` and `mock-release.json` exist; these runs are debug, so no release comparison is made. |
+| P11 | low, resolved 2026-12-24 | **fixed** | `scripts/perf.ps1:177-178,224-233,243,245,246,281,284` accepts `-Dll` with `-Target mock`, `-ScanRows`, `-Environments`, and `--locked`. |
+| P12 | low, resolved 2026-12-24 | **fixed** | `mock.getdata.small.steady` p50 879,900 ns / 50 = 17,598 ns/row vs 8 × 2,100 = 16,800 ns (+4.8%, within 20%); `mock.bindcol.small.steady` p50 554,200 ns / 50 = 11,084 ns/row vs 11,300 ns (-1.9%, within 20%). |
+| P13 | low, resolved 2026-12-24 | **fixed** | `fetch_bindings` reuse (`sdk/src/odbc/handles/statement.rs:1148-1165`); `FetchPlan` take/restore (`fetch.rs:65,116`); `Cursor::advance` `mem::take` (`result_set.rs:716`); first-row move (`fetch.rs:1647,2371,2493`); refreshed debug `mock.scan.bindcol.call` p50 11,300 ns, p95 28,100 ns, spread 1.01×; `local.bindcol.fetch` p50 12,600 ns, p95 12,900 ns, spread 1.05×. |
+| P14 | low, resolved 2026-12-24 | **fixed** | `docs/adr/0016-performance-benchmarking.md:190` reads "The gate runs `--local` and `--target mock --dll <path>` separately." |
+| P15 | medium, queued; no Resolved line in the prior ledger | **fixed (closed this run)** | `mock.convert.query` p50 37,476,000 ns, p95 51,503,700 ns, spread 1.31×; `mock.convert.page` p50 12,731,300 ns, p95 16,077,000 ns, spread 1.55×; phases exist (`tools/perf/src/mock/convert.rs:23`, `mock/mod.rs:47-48`). |
+
+G2 intake items re-verified: G2-1, G2-2, G2-4, G2-X1..G2-X4 fixed; G2-3
+partially fixed (`get_stmt_and_dbc` one-lookup part remains open; not a P ID).
+
 ## Accepted
 
 | ID | Sev | Category | One line | Owning area |
@@ -80,6 +204,9 @@ cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 
 | P13 | low | fetch and conversion allocations | A single-row bound fetch clones the row twice and re-collects the bindings. | `sdk/src/odbc/ffi/statement.rs`, `sdk/src/odbc/descriptor.rs` |
 | P14 | low | benchmark tooling / documentation | ADR 0016 names a mode the CLI cannot express. | `docs/adr/0016-performance-benchmarking.md` |
 | P15 | medium | benchmark coverage | No phase measures the common non-default conversions or a realistic mixed-type fact query. | `tools/perf` (the two `mock.convert.*` phases) |
+| P16 | medium | fetch and conversion allocations | A bound fetch allocates a `DiagSink` per row. | `sdk/src/odbc/ffi/statement` (fetch/bulk), `sdk/src/odbc/diag.rs` |
+| P17 | medium | serialization and decode / fetch and conversion allocations | GUID→character rendering allocates per byte. | `sdk/src/odbc/convert/guid.rs` |
+| P18 | low | handles, locks, and runtime / fetch and conversion allocations | `Sidecar::capabilities()` clones the capability snapshot per call. | `sdk/src/sidecar.rs`, `sdk/src/odbc/handles/connection.rs` |
 
 **Queue disposition.** P5 and P6 are accepted bounded code findings with a
 before number, machine tag, commit, expected effect, acceptance metric, and
@@ -89,7 +216,11 @@ the audit does not queue. P13 is a code finding; with the P10 release baseline
 in place it is queued as `perf-p13-bound-fetch-clones` and measured against the
 release p95 bound. P15 is a benchmark-coverage follow-up recorded
 2026-12-16 with the same record fields and the operator one-clock rule; it is
-queued as `perf-p15-datatype-conversion`.
+queued as `perf-p15-datatype-conversion`. P16 and P18 are accepted bounded code
+findings with a before number, machine tag, commit, expected effect, acceptance
+metric, and exact after command; they are queued as
+`perf-p16-bound-fetch-diagsink` and `perf-p18-capabilities-clone`. P17 is
+`operator-run` (no phase measures GUID→character) and is not queued.
 
 ## Finding sections
 
@@ -162,6 +293,11 @@ scope, and the governing ADR/contract constraint.
   spread `mock.wide.info` 2.39× (raw 1.70×, p95 4.4/3.0/5.1 µs; tolerance
   239 %), every other phase ≤ 1.72× normalized (max raw 1.88×) and tolerance
   200 %; runs 2 and 3 against the run-1 baseline reported `0 regressed`.
+- **Re-verified (2026-12-26):** fixed. Default tolerance 200%
+  (`tools/perf/src/report.rs:231`); discarded warm-up child
+  (`tools/perf/src/lib.rs:54,93,103,109,149`); refreshed max local spread 1.50×
+  (`local.info`), max mock 2.23× (`mock.info.dbms`, below the gate floor); all
+  within 200%.
 
 ### P2 — The comparison key omits every setting that changes the workload (high)
 
@@ -197,6 +333,10 @@ scope, and the governing ADR/contract constraint.
   `cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --scan-rows 1000 --compare target/perf/audit-mock-1.json --out target/perf/audit-mock-tagcheck.json`
   must print `machine tag mismatch; comparison skipped`
   (`tools/perf/src/lib.rs:177-179`).
+- **Re-verified (2026-12-26):** fixed. Reports record `iterations`, `warmup`,
+  `scan_rows`, `environments`, `mock_mode`; symmetric tag matching
+  (`report.rs:271,295,447,472`); missing phase is an error
+  (`report.rs:349,359,374`).
 - **One-PR scope:** `tools/perf/src/report.rs`, `tools/perf/src/machine.rs`,
   `tools/perf/src/lib.rs`, `tools/perf/src/mock/mod.rs`.
 - **Constraint:** ADR 0016 §4 (`:113-117`) requires a baseline to compare only
@@ -259,6 +399,10 @@ scope, and the governing ADR/contract constraint.
   "compared like every other tag key" no longer holds. Every other tag key is
   still matched symmetrically. Spec:
   `docs/test-specs/phase-0/perf-local.md` (identity-keys revision).
+- **Re-verified (2026-12-26):** fixed. Tag records `commit` `27cb6b59...`;
+  `ALWAYS_UNMATCHED_TAG_KEYS` (`report.rs:271`) makes `commit`, `cpu`,
+  `dll_sha256`, `jar_sha256` provenance-only; mock tag records
+  `target`/`transport`; no `dll_sha256` on the library transport.
 
 ### P4 — The ADR-required per-push benchmark has no CI job (medium)
 
@@ -332,12 +476,20 @@ scope, and the governing ADR/contract constraint.
   matched regression re-runs only the regressed phases on a fresh connection
   (up to 3 retries, 1 s cooldown, 120 s budget; the calibrator is never
   re-run) before exit 3, and the report records `retry: { attempts, phases }`.
-  Stage 2
+  After Build (2026-12-26): the `perf` job `needs: build` (no `if` guard; a
+  skipped or failed `build` skips it), downloads the `flex-odbc-binaries`
+  artifact, and passes `-Dll artifacts\flex_odbc_test.dll` to the mock run
+  instead of building the test DLL itself, so the cache `build` saves for the
+  same commit is visible to the restore. Stage 2
   landed in #980/#984; Stage 3 remains open: collect 20 consecutive green
   enforced runs across at least two runner images, then the owner decision for
   required-check promotion (including the grill notes' open questions on
   recording the runner image and requiring a demonstrated regression catch).
   Spec: `docs/test-specs/phase-0/perf-ci-per-push.md`.
+- **Re-verified (2026-12-26):** fixed. `.github/workflows/ci.yml:969`
+  `Performance benchmark`; `:1031` local `-Compare -Enforce -RequireMatch`;
+  `:1052` mock `--dll` `-Compare -Enforce -RequireMatch`; `:1067`
+  `perf-reports` artifact. Base `2120401d` adds the After Build change above.
 
 ### P5 — Chunked `SQLGetData` re-decodes and re-encodes the whole value on every call (medium)
 
@@ -378,6 +530,11 @@ scope, and the governing ADR/contract constraint.
 - **Constraint:** none beyond the ODBC part-read contract
   (`.claude/rules/odbc-behavior.md`, `SQLGetData`): the indicator, the `01004`
   warning, and the consumed state must not change.
+- **Resolved (2026-12-26, re-verified):** fixed. `ReadState.encoded`
+  (`sdk/src/odbc/result_set.rs:45`); continuation fast path (`:1210-1213`,
+  `:1406-1423`); `write_character` (`:2594`); refreshed
+  `local.getdata.char_parts` p50 140,900 ns, p95 151,800 ns, spread 1.05×
+  (prior median p95 1,281,100 ns; 8.4× lower; acceptance ≤ 640,550 ns passes).
 
 ### P6 — A 100-row page leaves a third of every scan row in the round trip (medium)
 
@@ -424,6 +581,11 @@ scope, and the governing ADR/contract constraint.
   row or byte bound and always returns at least one row. The measured run is
   `target/perf/g2-page-bytes-after.json`: `mock.lob.getdata.page` streams, and
   every pre-existing `mock.scan.*` p95 stays within the 50 % tolerance.
+- **Re-verified (2026-12-26):** fixed. `PAGE_SIZE = 500`
+  (`sdk/src/odbc/mod.rs:363`); `HOST_PAGE_BYTES = 4_194_304` (`:371`); refreshed
+  `mock.scan.bindcol.page100` p50 1,154,000 ns / 100 = 11,540 ns/row vs
+  `mock.scan.bindcol.call` p50 11,300 ns (+2.1%); `mock.fetch.page` p50
+  1,410,000 ns, p95 2,104,000 ns.
 
 ### P7 — The scan phases are not iteration samples and mix two statistics (medium)
 
@@ -467,6 +629,11 @@ scope, and the governing ADR/contract constraint.
   `8 * p50(getdata.call)`, from one run's values. The coder records the
   three-run measured values in the implementation commit. Spec:
   `docs/test-specs/phase-0/perf-mock.md` § Scan contract.
+- **Re-verified (2026-12-26):** fixed. Phases
+  `mock.scan.getdata.page100`/`mock.scan.bindcol.page100`; sample counts
+  8,000,000 / 10,000 / 1,000,000 / 10,000; `p50(bindcol.page100)/100` =
+  11,540 ns vs 11,300 ns (+2.1%, within 20%); `p50(getdata.page100)/100` =
+  17,987 ns vs 8 × 2,100 = 16,800 ns (+7.1%, within 20%).
 
 ### P8 — No phase measures a block cursor or a positioned rowset (medium)
 
@@ -518,6 +685,10 @@ scope, and the governing ADR/contract constraint.
   `SQL_GD_BLOCK` (`sdk/src/odbc/info.rs`); forward-only block `SQLGetData` is
   `HY109` per ADR 0010 decision 15, so bound columns only still holds. Spec:
   `docs/test-specs/phase-0/perf-mock.md` § Block cursor phases.
+- **Re-verified (2026-12-26):** fixed. `mock.block.fetch` p50 746,500 ns, p95
+  1,280,900 ns, spread 1.76×; `mock.block.fetch_scroll` p50 744,000 ns, p95
+  1,177,800 ns, spread 1.52×; per-row ratio to `mock.scan.bindcol.call` p50:
+  (746,500/100)/11,300 = 0.66; p95: (1,280,900/100)/28,100 = 0.46.
 
 ### P9 — LOB, wide-table, parameter-array, catalog-scale, and per-function paths have no phase (medium)
 
@@ -558,6 +729,11 @@ scope, and the governing ADR/contract constraint.
   added. Each new phase gets a baseline on the audit tag (three-run median p95,
   debug, default command) recorded in the implementation commit; no speed
   change. Spec: `docs/test-specs/phase-0/perf-mock.md` § P9 phases.
+- **Re-verified (2026-12-26):** fixed. `mock.execute.param` p50 775,700 ns, p95
+  1,361,300 ns, spread 1.53×; `mock.catalog.tables1000` p50 17,180,100 ns, p95
+  18,832,700 ns, spread 1.16×; `mock.columns200.fetch` p50 821,100 ns, p95
+  1,086,500 ns, spread 1.18×; LOB phases present. Parameter arrays remain
+  uncovered (G2-2.4 known).
 
 ### P10 — Every canonical run is the debug profile; no release evidence exists (medium)
 
@@ -615,6 +791,10 @@ scope, and the governing ADR/contract constraint.
   #953 (`perf-measurement-integrity`, P1–P3) is not yet on `main`, so the
   release baselines carry the current tag keys and need re-capture once
   symmetric tag matching lands, like the DM baselines.
+- **Re-verified (2026-12-26):** fixed. `scripts/perf.ps1:58,140-143,280-284`
+  `-Profile`; `tools/perf/baselines/local-release.json` and
+  `mock-release.json` exist; these runs are debug, so no release comparison is
+  made.
 
 ### P11 — The operator wrapper cannot run the ADR-required DLL mode (low)
 
@@ -645,6 +825,9 @@ scope, and the governing ADR/contract constraint.
   `perf_script_dll_mode`, `perf_script_environments`, and
   `perf_script_cargo_locked` in `tools/perf/tests/dm_script.rs`; no further
   code change is needed.
+- **Re-verified (2026-12-26):** fixed. `scripts/perf.ps1:177-178,224-233,243,245,246,281,284`
+  accepts `-Dll` with `-Target mock`, `-ScanRows`, `-Environments`, and
+  `--locked`.
 
 ### P12 — The non-scan phases measure cold-cache work after an IPC reset (low)
 
@@ -698,6 +881,10 @@ scope, and the governing ADR/contract constraint.
   p50 against `p50(mock.scan.bindcol.call)` and the cold small values, and
   documents the IPC-reset cold-cache effect per phase. Spec:
   `docs/test-specs/phase-0/perf-mock.md` § Steady-state small phases.
+- **Re-verified (2026-12-26):** fixed. `mock.getdata.small.steady` p50
+  879,900 ns / 50 = 17,598 ns/row vs 8 × 2,100 = 16,800 ns (+4.8%, within 20%);
+  `mock.bindcol.small.steady` p50 554,200 ns / 50 = 11,084 ns/row vs 11,300 ns
+  (-1.9%, within 20%).
 
 ### P13 — A single-row bound fetch clones the row twice and re-collects the bindings (low)
 
@@ -763,6 +950,12 @@ scope, and the governing ADR/contract constraint.
   missed the 1.1× spread bound), and its consecutive rerun 4-6 measured 3,800 /
   4,600 / 3,800 ns (median 3,800 ns, spread 1.21×; the 4,600 ns run missed
   the bound), so the consecutive rerun 7-9 is the accepted set.
+- **Re-verified (2026-12-26):** fixed. `fetch_bindings` reuse
+  (`sdk/src/odbc/handles/statement.rs:1148-1165`); `FetchPlan` take/restore
+  (`fetch.rs:65,116`); `Cursor::advance` `mem::take` (`result_set.rs:716`);
+  first-row move (`fetch.rs:1647,2371,2493`); refreshed debug
+  `mock.scan.bindcol.call` p50 11,300 ns, p95 28,100 ns, spread 1.01×;
+  `local.bindcol.fetch` p50 12,600 ns, p95 12,900 ns, spread 1.05×.
 
 ### P14 — ADR 0016 names a mode the CLI cannot express (low)
 
@@ -789,6 +982,8 @@ scope, and the governing ADR/contract constraint.
   `docs/test-specs/phase-0/perf-local.md`. The fixture commit for this task is
   docs-only (the gate skips the Rust tier); the pinning test lands with the
   coder's implementation commit.
+- **Re-verified (2026-12-26):** fixed. `docs/adr/0016-performance-benchmarking.md:190`
+  reads "The gate runs `--local` and `--target mock --dll <path>` separately."
 
 ### P15 — No phase measures the common non-default conversions or a mixed-type fact query (medium)
 
@@ -848,6 +1043,141 @@ scope, and the governing ADR/contract constraint.
   matrix (`docs/conversion-matrix.md` Matrix 1) fixes every expected pair as
   `ok`. The operator rule stands: measure the whole query or group with one
   clock per iteration, because less clock measuring is closer to real use.
+- **Resolved (2026-12-26, re-verified):** fixed. `mock.convert.query` p50
+  37,476,000 ns, p95 51,503,700 ns, spread 1.31×; `mock.convert.page` p50
+  12,731,300 ns, p95 16,077,000 ns, spread 1.55×; phases exist
+  (`tools/perf/src/mock/convert.rs:23`, `mock/mod.rs:47-48`).
+
+### P16 — A bound fetch allocates a `DiagSink` per row (medium)
+
+- **Category:** fetch and conversion allocations. **Owning area:**
+  `sdk/src/odbc/ffi/statement` (fetch/bulk) and `sdk/src/odbc/diag.rs`.
+- **Measurement:** the six commands in the 2026-12-26 run header; reports
+  `.local/perf/audit-mock-{1,2,3}.json` and
+  `.local/perf/audit-local-{1,2,3}.json`; tag above; commit `27cb6b59`;
+  profile `debug`; phase `mock.scan.bindcol.call` (mock, library) and
+  `local.bindcol.fetch` (local, in-process).
+  - `mock.scan.bindcol.call` p50 11,300 / 11,300 / 11,400 ns → median
+    **11,300 ns**; p95 28,000 / 28,100 / 28,200 ns → median **28,100 ns**,
+    spread **1.01×**.
+  - `local.bindcol.fetch` p50 13,200 / 12,500 / 12,600 ns → median
+    **12,600 ns**; p95 13,300 / 12,700 / 12,900 ns → median **12,900 ns**,
+    spread **1.05×**.
+- **Code evidence:** `write_row` creates `DiagSink::new()` per row
+  (`sdk/src/odbc/ffi/statement/fetch.rs:142`); `write_fetched_row` does the
+  same (`sdk/src/odbc/ffi/statement/bulk.rs:847`); `DiagSink::new()` allocates
+  `Arc<Mutex<DiagState>>` (`sdk/src/odbc/diag.rs:522-529`); `set_record_cap`
+  locks (`:544`); `records()` locks per record (`:768-772`). Grep for
+  `DiagSink::new()` found only these two per-row sites; the rest are
+  per-handle or tests. On the `write_row` fetch path the success path takes two
+  locks (`set_record_cap` at `fetch.rs:144` and `records()` at `:155`); the
+  bulk path takes one (`records()` at `bulk.rs:875`).
+- **Problem:** every bound row pays one heap allocation, one deallocation, and
+  two mutex locks for a diagnostic sink that is empty on the success path. The
+  ledger P13 after-change release measurement (release, library, `scan_rows`
+  1,000,000, commit `a68fcc37`) records `mock.scan.bindcol.call` p50 1,700 ns,
+  so the allocation is a visible share; in debug it is below the 1.01× noise.
+  The checked-in `tools/perf/baselines/mock-release.json` is a different
+  machine/tag (Intel, 4 cores, os_build 26100, `scan_rows` 100,000, DLL
+  transport, commit `cb7e6615`) and records p50 14,100 ns, p95 22,900 ns; it is
+  not comparable to these runs.
+- **Smallest fix:** reuse one scratch `DiagSink` per fetch call (clear per row),
+  or add it to `FetchScratch`; keep the per-row `01S01` ordering and
+  `MAX_RECORDS` cap.
+- **Expected effect:** remove one heap allocation and two mutex locks per bound
+  row; a small share of the release per-row p50, below debug noise.
+- **Acceptance metric:** a unit allocation-count test (like
+  `sdk/src/odbc/convert/text.rs:572-581`) proving no `DiagSink` allocation per
+  row, or a same-tag release A/B `mock.scan.bindcol.call` p50 ≤ 95% of the
+  release baseline (the ledger P13 after-change p50 1,700 ns → ≤ 1,615 ns)
+  with spread ≤ 1.1×. After command (three consecutive runs on the same tag and
+  profile):
+  `cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out .local/perf/audit-mock-after.json`
+- **One-PR scope:** `sdk/src/odbc/ffi/statement/fetch.rs`,
+  `sdk/src/odbc/ffi/statement/bulk.rs`, `sdk/src/odbc/diag.rs`.
+- **Constraint:** ODBC diagnostics contract (`.claude/rules/odbc-diagnostics.md`,
+  `.claude/rules/odbc-fetch.md`): per-row `01S01` ordering, `MAX_RECORDS` cap,
+  `SQL_ROW_SUCCESS_WITH_INFO`; ADR 0010 decision 9 (only the rowset's first
+  row is retained for `SQLGetData`). No wire change.
+
+### P17 — GUID→character rendering allocates per byte (medium)
+
+- **Category:** serialization and decode; fetch and conversion allocations.
+  **Owning area:** `sdk/src/odbc/convert/guid.rs`.
+- **Measurement:** the six commands in the 2026-12-26 run header; reports
+  `.local/perf/audit-mock-{1,2,3}.json` and
+  `.local/perf/audit-local-{1,2,3}.json`; tag above; commit `27cb6b59`;
+  profile `debug`. No phase reads a GUID as `SQL_C_CHAR`; the measured effect
+  is **unmeasured / operator-run**. The canonical mock command above is the
+  operator run after a GUID column is added to `mock.convert.*`.
+- **Code evidence:** `render_text` (`sdk/src/odbc/convert/guid.rs:22-34`) calls
+  `format!("{byte:02X}")` once per byte at `:31` — 16 temporary heap
+  allocations per 36-character cell, plus the result `String` at `:26`. Same
+  class as G2-X2's `render_hex`, fixed at `text.rs:158-166`. Reachable from the
+  character conversion path at `sdk/src/odbc/convert/text.rs:145-150` (binary
+  cell with `SQL_GUID` column) and `sdk/src/odbc/convert/parameter/binary.rs:98`.
+- **Problem:** a GUID→`SQL_C_CHAR` cell is 36 bytes; the 16 temporary
+  allocations dominate the conversion. The path is reached by `SQLGetData`
+  and bound `SQL_C_CHAR` on a GUID column.
+- **Smallest fix:** write hex from a nibble table into a pre-sized `String`
+  (like `render_hex`), no per-byte `format!`.
+- **Expected effect:** 16 temporary allocations → 0 per cell (O(1) total, like
+  `render_hex`).
+- **Acceptance metric:** a unit allocation-count test (like
+  `text.rs:572-581`) asserting `render_text` allocates ≤ 2 times per cell;
+  optionally add a GUID column to `mock.convert.*` and run the canonical mock
+  command:
+  `cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out .local/perf/audit-mock-after.json`
+- **One-PR scope:** `sdk/src/odbc/convert/guid.rs` plus the unit
+  allocation-count test.
+- **Constraint:** canonical 36-character uppercase GUID text
+  (`.claude/rules/odbc-get-data.md`; `docs/conversion-matrix.md` Matrix 1). No
+  wire change.
+
+### P18 — `Sidecar::capabilities()` clones the capability snapshot per call (low)
+
+- **Category:** handles, locks, and runtime; fetch and conversion allocations.
+  **Owning area:** `sdk/src/sidecar.rs` and
+  `sdk/src/odbc/handles/connection.rs`.
+- **Measurement:** the six commands in the 2026-12-26 run header; reports
+  `.local/perf/audit-mock-{1,2,3}.json`; tag above; commit `27cb6b59`;
+  profile `debug`; phase `mock.execute` (mock, library) and
+  `mock.execute.param` (mock, library).
+  - `mock.execute` p50 808,200 / 784,300 / 825,500 ns → median **808,200 ns**;
+    p95 1,429,000 / 1,353,800 / 1,436,700 ns → median **1,429,000 ns**, spread
+    **1.06×**.
+  - `mock.execute.param` p50 859,300 / 756,900 / 775,700 ns → median
+    **775,700 ns**; p95 1,454,700 / 1,361,300 / 953,900 ns → median
+    **1,361,300 ns**, spread **1.53×**.
+- **Code evidence:** `Sidecar::capabilities()` clones `SidecarCapabilities`
+  (`sdk/src/sidecar.rs:321-323`); `FunctionBitmap` (`:77-80`) holds
+  `BTreeSet<u16>` and `Vec<String>`. `Connection::capabilities()`
+  (`sdk/src/odbc/handles/connection.rs:188`) forwards to it; `exec.rs` calls
+  `dbc.capabilities()` at `:47,199,212,430,444,1300,1313,1379,1561,1800` (and
+  `:568` indirectly through `supports_raw_sql()` at `connection.rs:201-202`).
+  On the mock the `unimplemented` list is empty
+  (`tools/perf/src/mock/server.rs:376`), so the clone allocates nothing; it
+  still takes the capabilities mutex (`sidecar.rs:322`). On a real sidecar with
+  unimplemented names each call clones the set and strings.
+- **Problem:** the capability snapshot is immutable after handshake
+  (`sidecar.rs:111-113`), yet every call clones it. On a sidecar that declares
+  unimplemented functions, the execute path pays a `BTreeSet`/`Vec<String>`
+  clone per call.
+- **Smallest fix:** make the clone cheap (e.g., `Arc<FunctionBitmap>` or return
+  `Arc<SidecarCapabilities>`), plus call sites if the return type changes.
+- **Expected effect:** zero allocation on the mock; on a real sidecar, remove
+  the per-call `BTreeSet`/`Vec<String>` clone.
+- **Acceptance metric:** a unit allocation-count test with a non-empty
+  `unimplemented` list (e.g., 8 names) asserting `capabilities()` allocates 0
+  times; or a release A/B `mock.execute` p95 with a sidecar that declares
+  unimplemented names. After command (three consecutive runs on the same tag
+  and profile):
+  `cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out .local/perf/audit-mock-after.json`
+- **One-PR scope:** `sdk/src/sidecar.rs` (make the clone cheap), plus call
+  sites if the return type changes.
+- **Constraint:** capability bits are immutable after handshake
+  (`SidecarCapabilities` built once at handshake, `sidecar.rs:111-113`; ADR
+  0007). No wire change.
 
 ## Disputed — human decision required
 
@@ -936,6 +1266,12 @@ Ranked by measured impact and by what unblocks a trustworthy claim:
 9. **P7, P11, P12, P14** — tooling and documentation that make the numbers
    readable and the wrapper complete.
 10. **P13** — low, inside the debug noise; decide with a release A/B after P10.
+11. **P16** — medium, measured per-row allocation on the bound fetch path;
+    decide with a release A/B or the unit allocation-count test.
+12. **P17** — medium, 16 temporary allocations per GUID→character cell;
+    unmeasured, fix with the unit allocation-count test.
+13. **P18** — low, per-call capability clone; zero allocation on the mock,
+    real-sidecar effect unmeasured.
 
 ## Unmeasured / operator-run
 
@@ -966,6 +1302,13 @@ up.
 - **U-8. `SQLSetPos` and the static/scroll cursor paths.** Not measurable in the
   mock, which advertises neither capability; needs a sidecar that advertises
   them.
+- **U-9. GUID→`SQL_C_CHAR` (P17).** No phase reads a GUID as `SQL_C_CHAR`; the
+  operator command is the canonical mock command after a GUID column is added
+  to `mock.convert.*`.
+- **U-10. Real-sidecar capability clone (P18).** The mock declares no
+  unimplemented functions, so the clone allocates nothing there; the operator
+  command is the canonical mock command against a sidecar that declares
+  unimplemented names.
 
 ## Grok review intake (2026-12-16)
 
