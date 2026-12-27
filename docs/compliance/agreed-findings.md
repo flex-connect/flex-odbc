@@ -1,26 +1,192 @@
 # Agreed compliance findings
 
-Current state (2026-12-16): the ODBC 3.5 compliance intake adjudicates the
-third-party Grok pass `target/grok-reviews/04-odbc-compliance-review.md`. It
-adds one new ledger; the architecture, memory, performance, and security
-ledgers keep their own Grok intakes. Every accepted finding was reopened in
-code at `de3260f6` (the tree this intake reconciled on); the review read
-`9c9444dd`, and the delta to `de3260f6` touches only tests and docs. No source,
-test, spec, baseline, or configuration changed in this intake.
+Current state (2026-12-26): the recurring compliance audit re-verified the
+2026-12-16 Grok intake (C4-1..C4-24) against base `2120401d` (HEAD `b1dc7d0c`,
+branch `chore/audit-2026-12-26`). It minted **0 new findings** (no `C5`). Of the
+24 prior findings: **7 closed this run** (C4-1, C4-5, C4-7, C4-17, C4-18,
+C4-22, C4-23), **6 already fixed** in the prior ledger (C4-8..C4-12, C4-14),
+**2 carried open** (C4-4, C4-15), **2 disputed** (C4-2, C4-19), **5 accepted by
+design** (C4-3, C4-6, C4-13, C4-21, C4-24), and **2 refuted** (C4-16, C4-20).
 
-- Counts: **14 accepted and tasked**, **1 accepted but needs an ADR** (H2),
-  **4 accepted by design** (H3, H6, F4, F7), **3 already tracked** (H4, D7,
-  B2), **2 refuted** (B3, F3), and **4 sub-claims corrected** (the
-  `SQL_TXN_CAPABLE` width, the F2 shipped-sidecar mitigation, the F6 "all
-  capability values are zero" premise, and the F7 return contract).
-- Intake: the 24 review findings are grouped into the two existing phase-10
-  subsystem PRs (`10-call-lifetime`, `10-wire-evolution`) plus one new task,
-  `10-type-binding-conformance`. The owner asked for few gate/CI runs, so no
-  finding gets its own PR when a subsystem task exists. See "Queue mapping".
-- Provenance and method: see the intake section below. Line numbers are
-  current-tree `de3260f6`.
+- Counts: **2 carried open, 7 closed this run, 0 new, 2 disputed.**
+- Audit date: 2026-12-26. Base commit: `2120401d` (`origin/main` at run time;
+  HEAD `b1dc7d0c`, branch `chore/audit-2026-12-26`). Code is identical between
+  base and HEAD (`git diff --stat 2120401d HEAD -- sdk proto crates samples
+  test-harness` is empty).
+- Inputs: `docs/compliance/compliance-map.md` (compliance-cartographer
+  refresh) and `docs/compliance/compliance-review.md` (compliance-evaluator,
+  prior-finding re-verification and cold-read candidates). Both are git-ignored
+  snapshots; this file is the tracked deliverable.
+- Reconciliation: one cartographer counter-round re-verified the prior-finding
+  statuses and the two disputed items in code (`file:line`). No new finding was
+  raised, so no finding was accepted, rejected, withdrawn, or disputed this
+  round beyond the two carried disputes. The optional second counter-round was
+  not used.
+- Method: `.claude/skills/compliance-audit/SKILL.md`. Run it interactively with
+  `/compliance-audit`, or unattended with `.\scripts\audit.ps1 -Kind
+  compliance`, which snapshots the ledger, runs the audit, guards it against a
+  lost prior ID, and commits the result after a pass; it never pushes.
+- Line numbers below are at HEAD `b1dc7d0c` unless noted. The 2026-12-16
+  C4-* sections keep their original line numbers as the historical record and
+  carry a 2026-12-26 status line.
 - This is a findings ledger, not a rewrite plan. Each accepted finding maps to
   one reviewable change through the normal tester → coder → reviewer roles.
+
+## Run header (2026-12-26)
+
+- Date: 2026-12-26
+- Base commit: `2120401d85ac3275eb818d77638c3dcea6b4c1a3`
+- Measured tree: HEAD `b1dc7d0c2a6e14cfcd1d2dc6c04d3d3ae758b6f8` (branch
+  `chore/audit-2026-12-26`).
+- Inputs: `docs/compliance/compliance-map.md` and
+  `docs/compliance/compliance-review.md` (git-ignored snapshots).
+- Counts: **2 carried open (C4-4, C4-15), 7 closed this run (C4-1, C4-5,
+  C4-7, C4-17, C4-18, C4-22, C4-23), 0 new, 2 disputed (C4-2, C4-19).**
+- Prior ledger: `docs/compliance/agreed-findings.md` (C4-1..C4-24). New IDs
+  continue from `C5`; no `C4` ID is minted.
+- Guard: `.\scripts\check-audit-deliverable.ps1 -Deliverable
+  docs/compliance/agreed-findings.md -Prefix C -BaselineRef HEAD`.
+
+## Prior findings status (2026-12-26)
+
+| ID | Prior | Current | Evidence |
+|---|---|---|---|
+| C4-1 (H1) | ACCEPT (High), tasked | **fixed** | `sdk/src/odbc/ffi/connection.rs:1151-1223` (`disconnect_observing`) and `:1226-1330` (`SQLDisconnect`): a non-observing failed notice tears down locally and returns `SQL_SUCCESS_WITH_INFO`/`01002`; a timeout keeps the connection with `HYT01`; the observing `25000` path keeps the connection with `SQL_ERROR`; other observing failures tear down and return `01002` SWI. Prior evidence (teardown then `SQL_ERROR`) no longer holds. |
+| C4-2 (H2) | Needs an ADR (High) | **disputed — fixed in code; ADR 0036 Proposed** | `sdk/src/odbc/handles/connection.rs:499-573` forwards `EndTranRequest` when `transaction_capable()` and autocommit is not `On`; `sdk/src/odbc/info.rs:904-944` forwards `SQL_TXN_CAPABLE` when `supports_txn_capable`; `sdk/src/odbc/ffi/connection.rs:1580-1584` refuses autocommit OFF with `HYC00` when the sidecar lacks `supports_transactions`. Prior evidence (host no-op, `SQL_TC_NONE`) no longer holds. Rule `.claude/rules/odbc-connect.md:100-108` is stale; doc-code-audit D89. |
+| C4-3 (H3) | Accepted by design (Low) | **by-design** | `sdk/src/odbc/ffi/allocation.rs:92-99` (ENV `establish_sidecar` failure writes stderr and returns `SQL_ERROR`). Prior evidence holds; citation refreshed from `:34-49`. |
+| C4-4 (H4) | Already tracked (Low) | **still open / already tracked** | `sdk/src/odbc/ffi/allocation.rs:199-219` `free_handle_impl` DBC path checks only live statements/descriptors then `dbc.release()`; no `connected` check. Prior evidence holds. |
+| C4-5 (H5) | ACCEPT (Low), tasked | **fixed** | `sdk/src/odbc/ffi/allocation.rs:236-249` `SQLFreeHandle(STMT)` in need-data → `HY010`; `sdk/src/odbc/ffi/cancel.rs:144-147` `NoOperation` clears `data_at_execution` and discards streamed state; `need_data_gate`/`streamed_phase_gate`/`active_phase_gate` applied across entrypoints. Prior evidence (no gate) no longer holds. |
+| C4-6 (H6) | Accepted by design (Low) | **by-design** | `sdk/src/odbc/ffi/allocation.rs:78-80` null output → `SQL_INVALID_HANDLE`; `sdk/src/odbc/handles/env.rs:310` preset `SQL_OV_ODBC3`; `sdk/src/odbc/ffi/env.rs:83-90` `HY024`. Prior evidence holds; citations refreshed. |
+| C4-7 (D1) | ACCEPT (Low–Medium), Part 3 | **fixed** | `proto/diagnostic.proto:15-22` `Diagnostic` carries `native_error`/`row_number`/`column_number`/`class_origin`; repeated diagnostics on replies; `sdk/src/odbc/response.rs:159-160,208-222,244-245` use the diagnostics slice; `sdk/src/odbc/diag.rs:374-378` `DiagRecord::from_reply` carries `native_error`. Prior evidence (one diagnostic, native 0) no longer holds. |
+| C4-8 (D2) | ACCEPT (Medium), resolved 2026-12-22 | **fixed** | `sdk/src/odbc/diag.rs:413-468` `sanitize_state`/`sanitize_record`; class matches severity; raw state appended. Prior evidence holds as resolved. |
+| C4-9 (D3) | ACCEPT (Medium), resolved 2026-12-21 | **fixed** | `sdk/src/odbc/ffi/diagnostics.rs:281-700` implements `NUMBER`, `RETURNCODE`, `CURSOR_ROW_COUNT`, `ROW_COUNT`, `DYNAMIC_FUNCTION`, `DYNAMIC_FUNCTION_CODE`, `SQLSTATE`, `NATIVE`, `MESSAGE_TEXT`, `CLASS_ORIGIN`, `SUBCLASS_ORIGIN`, `CONNECTION_NAME`, `SERVER_NAME`, `ROW_NUMBER`, `COLUMN_NUMBER`; the `W` form mirrors. Prior evidence holds as resolved. |
+| C4-10 (D4) | ACCEPT (Medium), resolved 2026-12-22 | **fixed** | `sdk/src/odbc/diag.rs:807-835` `insert_record` sorts by `record_key` (row group, row, rank) and evicts the newest warning before errors; `push`/`push_reply` preserve `SQL_ERROR`. Prior evidence holds as resolved. |
+| C4-11 (D5) | ACCEPT (Low, partial), resolved 2026-12-22 | **fixed** | `sdk/src/odbc/ffi/connection.rs:1007-1016` `post_no_environment` → `08S01`; `sdk/src/odbc/connect.rs:1080-1086` auth/server failure → `08001`; cancel stays `08001` per ADR 0002. Prior evidence holds as resolved. |
+| C4-12 (D6) | ACCEPT (Medium), resolved 2026-12-22 | **fixed** | `sdk/src/odbc/ffi/diagnostics.rs:14,109-119` `MESSAGE_PREFIX` and `composed_message`; ANSI `MESSAGE_TEXT` uses `write_output_string_whole_chars_short` (`:414-419`). Prior evidence holds as resolved. |
+| C4-13 (D7) | Accepted by design / already tracked (Low) | **by-design / already tracked** | `sdk/src/odbc/ffi/statement/fetch.rs:3469-3477` `SQLRowCount` returns `SQL_NO_DATA` after a zero-row searched DML; `.claude/rules/odbc-execute.md` documents the deviation. Prior evidence holds. |
+| C4-14 (B1) | ACCEPT (Medium), satisfied by #817 | **fixed** | `sdk/src/odbc/statement_text.rs:13-19` `MAX_STATEMENT_BYTES = 64 MiB - 64 KiB`, `MAX_STATEMENT_UNITS = MAX_STATEMENT_BYTES / 2`; `sdk/src/odbc/info.rs:623` `SQL_MAX_STATEMENT_LEN = MAX_STATEMENT_UNITS as u32`; over-cap statement text → `HY000`. Prior evidence holds as satisfied. |
+| C4-15 (B2) | Already tracked (Low) | **still open / already tracked** | `sdk/src/odbc/result_set.rs:2418-2425` `write_bound_character` raw cut `capacity_bytes.min(encoded.len())`; bound ANSI character columns can split a DBCS character. Prior evidence holds. |
+| C4-16 (B3) | REFUTED | **refuted** | `sdk/src/odbc/result_set.rs:2359-2365` `bind_offset` returns 0 for column-wise binding or a null pointer; `:2293-2304` formula; no column-wise offset field. Prior evidence holds. |
+| C4-17 (B4) | ACCEPT (Medium), tasked | **fixed** | `sdk/src/odbc/descriptor/binding.rs:10-26` `ColumnBinding` has `octet_length`; `sdk/src/odbc/descriptor/record.rs:256` `effective_column_binding`; `sdk/src/odbc/descriptor/mod.rs:1077-1089` `bound_columns_into` uses it. Prior evidence no longer holds. |
+| C4-18 (F1) | ACCEPT (Critical), tasked | **fixed** | `sdk/src/odbc/convert/types.rs:136-138,182-184,284-291` `CType` `Long`/`Short`/`Tinyint` and `normalized()`; `sdk/src/odbc/convert/to_c.rs:117` applies `normalized()`; `:1702-1704` maps to signed 3.x types. Prior evidence no longer holds. |
+| C4-19 (F2) | ADDRESSED by ADR 0029 (Medium) | **disputed — fixed in code; ADR 0029 Proposed** | `sdk/src/odbc/convert/parameter/array.rs` parameter arrays; `sdk/src/odbc/info.rs:296-305` `SQL_PARAM_ARRAY_ROW_COUNTS`/`SQL_PARAM_ARRAY_SELECTS`; `sdk/src/odbc/ffi/statement/exec.rs` parameter-array execution. Prior evidence (forwarded, never executed) no longer holds. Rule `.claude/rules/odbc-info.md:52-55` is stale; doc-code-audit D90. |
+| C4-20 (F3) | REFUTED | **refuted** | `sdk/src/odbc/ffi/statement/fetch.rs:1988-1990,2002-2016` executed non-query → `24000`; same at `:2765-2776`. Prior evidence holds. |
+| C4-21 (F4) | Accepted by design (Low) | **by-design** | `sdk/src/odbc/ffi/statement/attributes.rs:400` `SQLCloseCursor`; `release_cursor` keeps the cursor on error, documented/pinned. Prior evidence holds. |
+| C4-22 (F5) | ACCEPT (Medium), tasked | **fixed** | `sdk/src/odbc/handles/env.rs:414-425` `sql_type_for_app`; `sdk/src/odbc/ffi/statement/fetch.rs:3137,3377`; `sdk/src/odbc/ffi/statement/exec.rs:3034`; `sdk/src/odbc/ffi/statement/mod.rs:98-131` catalog mapping + ODBC2 binary precision; `sdk/src/odbc/type_info.rs` `BASIC` 18 types includes 9/10/11 and 91/92/93. Prior evidence no longer holds. |
+| C4-23 (F6) | ACCEPT (Medium, partial), tasked | **fixed** | `sdk/src/odbc/info.rs:132-136` override lookup before advertised/host/default; `:609-639` valid values (`SQL_AF_ALL`, `MIXED`, `SENSITIVE`, `"Y"`, `"\\"`); `sdk/src/odbc/type_info.rs` 18 ANSI-named types. Prior evidence no longer holds. |
+| C4-24 (F7) | Accepted by design (Low) | **by-design** | `sdk/src/odbc/ffi/statement/fetch.rs:1752-1762,1811-1821` errors propagate before `write_fetch_outputs` (`:1591,2302`); mid-rowset failure leaves rows-fetched/status unwritten. Prior evidence holds. |
+
+## Accepted
+
+| ID | Sev | Category | Evidence | Status | One line | Owning area |
+|---|---|---|---|---|---|---|
+| C4-1 | High | C-HANDLE | reference-conflict | fixed | SQLDisconnect tears down locally, then returns SQL_ERROR. | `sdk/src/odbc/ffi/connection.rs` |
+| C4-2 | High | C-SQL | reference-conflict | disputed (ADR 0036 Proposed) | autocommit, SQLEndTran, and SQL_TXN_CAPABLE disagree. | `sdk/src/odbc/handles/connection.rs`, `sdk/src/odbc/info.rs`, `sdk/src/odbc/ffi/connection.rs` |
+| C4-4 | Low | C-HANDLE | reference-silent | open (already tracked) | SQLFreeHandle(DBC) does not check `connected`. | `sdk/src/odbc/ffi/allocation.rs` |
+| C4-5 | Low | C-HANDLE | reference-conflict | fixed | no SQL_NEED_DATA gate; SQLCancel does not leave need-data. | `sdk/src/odbc/ffi/allocation.rs`, `sdk/src/odbc/ffi/cancel.rs`, `sdk/src/odbc/ffi/statement` |
+| C4-7 | Low–Medium | C-DIAG | reference-silent | fixed | one diagnostic per reply, native error always 0. | `proto/diagnostic.proto`, `sdk/src/odbc/response.rs`, `sdk/src/odbc/diag.rs` |
+| C4-8 | Medium | C-DIAG | reference-conflict | fixed | sidecar SQLSTATEs are not validated. | `sdk/src/odbc/diag.rs` |
+| C4-9 | Medium | C-DIAG | reference-conflict | fixed | SQLGetDiagField lacks most record and header fields. | `sdk/src/odbc/ffi/diagnostics.rs` |
+| C4-10 | Medium | C-DIAG | reference-conflict | fixed | record ordering and eviction can drop the error. | `sdk/src/odbc/diag.rs` |
+| C4-11 | Low | C-DIAG | reference-conflict | fixed | wrong SQLSTATE classes on some host paths. | `sdk/src/odbc/ffi/connection.rs`, `sdk/src/odbc/connect.rs` |
+| C4-12 | Medium | C-DIAG | reference-conflict | fixed | diagnostic text has no ODBC message prefix. | `sdk/src/odbc/ffi/diagnostics.rs` |
+| C4-14 | Medium | C-BUFFER | reference-conflict | fixed | 1 MiB SQL cap vs SQL_MAX_STATEMENT_LEN = 0. | `sdk/src/odbc/statement_text.rs`, `sdk/src/odbc/info.rs` |
+| C4-15 | Low | C-BUFFER | reference-silent | open (already tracked) | bound ANSI character columns can split a DBCS character. | `sdk/src/odbc/result_set.rs` |
+| C4-17 | Medium | C-FETCH | reference-conflict | fixed | separate indicator/length buffers and descriptor binding. | `sdk/src/odbc/descriptor` |
+| C4-18 | Critical | C-FETCH | reference-conflict | fixed | SQL_C_LONG/SHORT/TINYINT rejected on output. | `sdk/src/odbc/convert/types.rs`, `sdk/src/odbc/convert/to_c.rs` |
+| C4-19 | Medium | C-FETCH | reference-conflict | disputed (ADR 0029 Proposed) | parameter arrays forwarded, never executed. | `sdk/src/odbc/convert/parameter/array.rs`, `sdk/src/odbc/info.rs`, `sdk/src/odbc/ffi/statement/exec.rs` |
+| C4-22 | Medium | C-INFO | reference-conflict | fixed | ODBC 2.x applications get 3.x datetime SQL types. | `sdk/src/odbc/handles/env.rs`, `sdk/src/odbc/type_info.rs`, `sdk/src/odbc/ffi/statement` |
+| C4-23 | Medium | C-INFO | reference-conflict | fixed | capability metadata and type names. | `sdk/src/odbc/info.rs`, `sdk/src/odbc/type_info.rs` |
+
+## Disputed — human decision required
+
+### C4-2 / H2 — `SQLEndTran` forwarding and `SQL_TXN_CAPABLE`
+
+- **Side A (code and ADR 0036).** `sdk/src/odbc/handles/connection.rs:499-573`
+  forwards `EndTranRequest` when `transaction_capable()` and autocommit is not
+  `On`; `sdk/src/odbc/info.rs:904-944` forwards `SQL_TXN_CAPABLE` when
+  `supports_txn_capable`; `sdk/src/odbc/ffi/connection.rs:1580-1584` refuses
+  autocommit OFF with `HYC00` when the sidecar lacks `supports_transactions`.
+  ADR 0036 (`docs/adr/0036-end-tran-forwarding.md:3`) is **Proposed**.
+- **Side B (rule and `odbc-support.md`).** `.claude/rules/odbc-connect.md:100-108`
+  and `docs/developer/odbc-support.md:42` still say `SQLEndTran` is the
+  autocommit-only no-op and sends nothing to the sidecar.
+- **Exact question for the human.** Is ADR 0036 accepted (then update the rule
+  and `odbc-support.md:42`), or is the forwarding code to be reverted until
+  acceptance? (Same question as doc-code-audit D89.)
+
+### C4-19 / F2 — parameter arrays and ADR 0029
+
+- **Side A (code and ADR 0029).** Parameter arrays are implemented
+  (`sdk/src/odbc/convert/parameter/array.rs`,
+  `sdk/src/odbc/info.rs:296-305`, `sdk/src/odbc/ffi/statement/exec.rs`).
+  ADR 0029 (`docs/adr/0029-parameter-arrays.md:3`) is **Proposed**.
+- **Side B (rule).** `.claude/rules/odbc-info.md:52-55` still says every other
+  ODBC 3.5-defined InfoType returns the reference default; the
+  `SQL_PARAM_ARRAY_ROW_COUNTS`/`SQL_PARAM_ARRAY_SELECTS` forwarding is not
+  reflected there.
+- **Exact question for the human.** Is ADR 0029 accepted (then update the
+  rule), or is the parameter-array forwarding to be reverted until acceptance?
+  (Same question as doc-code-audit D90.)
+
+## Withdrawn (low, with evidence)
+
+None. No finding was withdrawn.
+
+## Rejected (non-actionable)
+
+- **C4-16 (B3) — column-wise bind offset.** Refuted: the SQLBindCol "Buffer
+  Addresses" table says Binding Offset is 0 for column-wise binding or a null
+  `SQL_ATTR_ROW_BIND_OFFSET_PTR`; `sdk/src/odbc/result_set.rs:2359-2365`
+  implements exactly that and `:2293-2304` implements the formula. The frozen
+  specs pin it (`docs/test-specs/phase-5/sql-array-binding.md:688`,
+  `sql-row-wise-binding.md:571-574`). The review inverted the rule.
+- **C4-20 (F3) — SQLFetch after a non-query.** Refuted: `fetch_rowset` returns
+  `24000` for an executed statement with no result set
+  (`sdk/src/odbc/ffi/statement/fetch.rs:1988-1990,2002-2016,2765-2776`); fixed
+  in #360 and pinned by `test-harness/tests/statement_fetch.rs:245-299`.
+
+## Accepted by design (not findings)
+
+- **C4-3 (H3)** — a driver-level ENV allocation failure has no diagnostic
+  handle; the reference prescribes DM `IM004`, and the stderr detail is the
+  documented supportability path (`sdk/src/odbc/ffi/allocation.rs:92-99`).
+- **C4-6 (H6)** — null `OutputHandlePtr` `HY009` and before-version DBC `HY010`
+  are `(DM)`-scoped; the preset ODBC 3 version is documented design and
+  direct-FFI callers rely on it; `HY024` for `SQL_OV_ODBC3_80` is defensible for
+  a 3.5 driver.
+- **C4-13 (D7)** — `SQLRowCount` `SQL_NO_DATA` after a zero-row intermediate DML
+  follows the SQLMoreResults page; the capture stays a permanent deviation.
+  `docs/deferred.md:3662-3682`; `docs/odbc-support.md:83`.
+- **C4-21 (F4)** — a failed cursor release keeps the buffered cursor open by
+  design, documented in `docs/odbc-support.md:85-86` and pinned by
+  `test-harness/tests/statement_close_cursor_release.rs:176`.
+- **C4-24 (F7)** — the SQLFetch reference leaves rowset buffers undefined on a
+  non-SUCCESS/SWI return; `SQL_ERROR` is conformant. The mid-rowset loss is a
+  limitation, not a spec violation.
+
+## Suggested order (2026-12-26)
+
+Ranked by client impact among the items still open or disputed:
+
+1. **C4-2 (H2, High, disputed)** — the ADR 0036 decision gates the
+   autocommit/`SQLEndTran` contract; without it the rule and `odbc-support.md`
+   contradict the code.
+2. **C4-19 (F2, Medium, disputed)** — the ADR 0029 decision gates the
+   parameter-array contract; the rule is stale.
+3. **C4-4 (H4, Low, already tracked)** — direct-host childless connected-DBC
+   free; the DM's `HY010` is `(DM)`-scoped. `docs/deferred.md:2765-2788`.
+4. **C4-15 (B2, Low, already tracked)** — one-shot bound-column DBCS truncation;
+   the reference is silent. `docs/deferred.md:4223-4238` and `:4110-4127`.
+
+The 2026-12-16 order for the then-open findings is kept in the Grok intake
+section below as the historical record.
+
+## Grok review intake (2026-12-16)
+
+Historical record (2026-12-16). Current statuses are in the 2026-12-26 sections
+above; the C4-* sections below keep their original line numbers and carry a
+2026-12-26 status line.
 
 ## Grok review intake (2026-12-16)
 
@@ -101,7 +267,11 @@ test, spec, baseline, or configuration changed in this intake.
   `test-harness/tests/transport_failures.rs:225-239`, `docs/odbc-support.md:39`,
   and `docs/conformance-matrix.md:42`; the fix changes the fixture and docs.
   The DM-level free assertion needs `scripts/test-dm.ps1` (operator-run).
-- **Status.** ACCEPT (High). Tasked as an extension of `10-call-lifetime`.
+- **Status (2026-12-26).** Fixed: `sdk/src/odbc/ffi/connection.rs:1151-1223,1226-1330`
+  returns `01002` SWI after local teardown for a failed non-observing
+  disconnect, keeps the connection on `HYT01` timeout and on the observing
+  `25000` path. Prior status: ACCEPT (High), tasked as an extension of
+  `10-call-lifetime`.
 
 ### C4-2 — H2 — High — autocommit, SQLEndTran, and SQL_TXN_CAPABLE disagree
 
@@ -141,6 +311,8 @@ test, spec, baseline, or configuration changed in this intake.
   (forwarded attributes, sidecar-owned policy). No task until the ADR decides.
   The `SQL_SQL_CONFORMANCE`/`SQL_TXN_CAPABLE` contradiction is part of the same
   decision.
+- **Status (2026-12-26).** Disputed — fixed in code; ADR 0036 Proposed. See
+  "Disputed — human decision required".
 
 ### C4-3 — H3 — Low — ENV allocation failure has no diagnostic
 
@@ -154,7 +326,8 @@ test, spec, baseline, or configuration changed in this intake.
   contract. The review's expected `08001` from the first connect is not what
   the reference prescribes. Residual: the cause never reaches a GUI host,
   which is a supportability gap, not a spec violation.
-- **Status.** Accepted by design (Low). No task.
+- **Status (2026-12-26).** Accepted by design (Low); re-verified, citation
+  refreshed to `sdk/src/odbc/ffi/allocation.rs:92-99`. No task.
 
 ### C4-4 — H4 — Low — SQLFreeHandle(DBC) does not check `connected`
 
@@ -166,7 +339,8 @@ test, spec, baseline, or configuration changed in this intake.
   records the accepted divergence: the direct host frees a childless connected
   DBC, the DM tier pins the DM's `HY010` with a `NOTE`, and "the host behavior
   stays as is".
-- **Status.** Already tracked (Low). No task.
+- **Status (2026-12-26).** Still open / already tracked (Low); re-verified at
+  `sdk/src/odbc/ffi/allocation.rs:199-219`. No task.
 
 ### C4-5 — H5 — Low — no SQL_NEED_DATA gate; SQLCancel does not leave need-data
 
@@ -185,9 +359,11 @@ test, spec, baseline, or configuration changed in this intake.
   `SQL_NEED_DATA`, `SQLCancel` returns the statement to the pre-execute state;
   other functions in that state are `HY010`.
   https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcancel-function?view=sql-server-ver17
-- **Status.** ACCEPT (Low). `10-call-lifetime` Part 2 already clears
-  `data_at_execution` on cancel; extend it with the `HY010` gates on the other
-  entrypoints and the `SQLFreeHandle(STMT)` need-data gate.
+- **Status (2026-12-26).** Fixed: `sdk/src/odbc/ffi/allocation.rs:236-249`
+  `SQLFreeHandle(STMT)` in need-data → `HY010`; `sdk/src/odbc/ffi/cancel.rs:144-147`
+  `NoOperation` clears `data_at_execution` and discards streamed state; the
+  `HY010` gates are applied across the entrypoints. Prior status: ACCEPT (Low),
+  tasked as an extension of `10-call-lifetime`.
 
 ### C4-6 — H6 — Low — smaller allocation and version gaps
 
@@ -200,7 +376,10 @@ test, spec, baseline, or configuration changed in this intake.
   callers (ABI/harness) rely on it; `HY024` is a defensible response for a
   value outside a 3.5 driver's supported set (the DM's 3.8 pass-through is not
   established by the review). No host defect.
-- **Status.** Accepted by design (Low). No task.
+- **Status (2026-12-26).** Accepted by design (Low); re-verified, citations
+  refreshed to `sdk/src/odbc/ffi/allocation.rs:78-80`,
+  `sdk/src/odbc/handles/env.rs:310`, and `sdk/src/odbc/ffi/env.rs:83-90`. No
+  task.
 
 ### C4-7 — D1 — Low–Medium — one diagnostic per reply, native error always 0
 
@@ -212,8 +391,11 @@ test, spec, baseline, or configuration changed in this intake.
   High compliance bug the review claims. It is already queued as Part 3 of
   `10-wire-evolution` (multi-record `Diagnostic` with native, row, column, and
   class origin across every sql_state-bearing reply).
-- **Status.** ACCEPT (Low–Medium); already Part 3. No extra scope beyond D3/D4
-  below.
+- **Status (2026-12-26).** Fixed: `proto/diagnostic.proto:15-22` carries
+  `native_error`/`row_number`/`column_number`/`class_origin`; repeated
+  diagnostics on replies; `sdk/src/odbc/response.rs:159-160,208-222,244-245`
+  use the diagnostics slice; `sdk/src/odbc/diag.rs:374-378` carries
+  `native_error`. Prior status: ACCEPT (Low–Medium), Part 3.
 
 ### C4-8 — D2 — Medium — sidecar SQLSTATEs are not validated
 
@@ -246,6 +428,8 @@ test, spec, baseline, or configuration changed in this intake.
   (`HY000`/`01000` fallback, raw value kept in the message), pinned by
   `sanitize_state_*`, `sanitize_applies_on_every_sink_entry`, and ABI
   `diag_rec_sanitizes_invalid_sidecar_sqlstates`.
+- **Status (2026-12-26).** Fixed (resolved 2026-12-22); re-verified at
+  `sdk/src/odbc/diag.rs:413-468`.
 
 ### C4-9 — D3 — Medium — SQLGetDiagField lacks most record and header fields
 
@@ -274,6 +458,8 @@ test, spec, baseline, or configuration changed in this intake.
   (`docs/test-specs/phase-5/sql-get-diag-field-record-fields.md`): the
   remaining record and header fields, the defined-but-undefined rule, and the
   Windows DM copy sequence are implemented and tested on both forms.
+- **Status (2026-12-26).** Fixed (resolved 2026-12-21); re-verified at
+  `sdk/src/odbc/ffi/diagnostics.rs:281-700`.
 
 ### C4-10 — D4 — Medium — record ordering and eviction can drop the error
 
@@ -302,6 +488,8 @@ test, spec, baseline, or configuration changed in this intake.
   `push_orders_class_02_between_error_and_warning`,
   `full_sink_evicts_the_newest_warning_before_errors`,
   `push_does_not_downgrade_an_error`, and `statement_extended_fetch.rs`.
+- **Status (2026-12-26).** Fixed (resolved 2026-12-22); re-verified at
+  `sdk/src/odbc/diag.rs:807-835`.
 
 ### C4-11 — D5 — Low — wrong SQLSTATE classes on some host paths
 
@@ -333,6 +521,9 @@ test, spec, baseline, or configuration changed in this intake.
   `mid_session_authentication_rejection_reports_08001`,
   `sql_get_info_no_environment_reports_08s01`,
   `set_env_attr_auth_failure_stays_08s01`, and the existing cancel tests.
+- **Status (2026-12-26).** Fixed (resolved 2026-12-22); re-verified at
+  `sdk/src/odbc/ffi/connection.rs:1007-1016` and
+  `sdk/src/odbc/connect.rs:1080-1086`.
 
 ### C4-12 — D6 — Medium — diagnostic text has no ODBC message prefix
 
@@ -363,6 +554,8 @@ test, spec, baseline, or configuration changed in this intake.
   `diag_message_prefix_through_the_dll`, and
   `get_diag_rec_message_truncation_keeps_whole_characters`. The systemic
   bound-column DBCS split stays B2.
+- **Status (2026-12-26).** Fixed (resolved 2026-12-22); re-verified at
+  `sdk/src/odbc/ffi/diagnostics.rs:14,109-119,414-419`.
 
 ### C4-13 — D7 — Low — SQLRowCount can return SQL_NO_DATA
 
@@ -373,7 +566,8 @@ test, spec, baseline, or configuration changed in this intake.
   lists only SUCCESS/SWI/ERROR/INVALID_HANDLE. The host follows the first page.
   Recorded in `docs/deferred.md:3662-3682` (the scenario stays
   `PENDING_REPLAY`) and `docs/odbc-support.md:83`.
-- **Status.** Accepted by design / already tracked (Low). No task.
+- **Status (2026-12-26).** Accepted by design / already tracked (Low);
+  re-verified at `sdk/src/odbc/ffi/statement/fetch.rs:3469-3477`. No task.
 
 ### C4-14 — B1 — Medium — 1 MiB SQL cap vs SQL_MAX_STATEMENT_LEN = 0
 
@@ -399,6 +593,8 @@ test, spec, baseline, or configuration changed in this intake.
   Already satisfied by `10-statement-text-cap` (#817) and verified here by
   `phase-10-part-6-diagnostics`: `SQL_MAX_STATEMENT_LEN` reports
   33,521,664 and over-cap statement text is `HY000`.
+- **Status (2026-12-26).** Fixed (satisfied by #817); re-verified at
+  `sdk/src/odbc/statement_text.rs:13-19` and `sdk/src/odbc/info.rs:623`.
 
 ### C4-15 — B2 — Low — bound ANSI character columns can split a DBCS character
 
@@ -409,7 +605,8 @@ test, spec, baseline, or configuration changed in this intake.
   truncation; `docs/deferred.md:4223-4238` and `:4110-4127` explicitly keep
   the one-shot bound-column truncation unchanged. This is an internal
   consistency issue, not a reference violation. No task.
-- **Status.** Already tracked (Low).
+- **Status (2026-12-26).** Still open / already tracked (Low); re-verified at
+  `sdk/src/odbc/result_set.rs:2418-2425`.
 
 ### C4-16 — B3 — refuted — column-wise bind offset
 
@@ -421,7 +618,8 @@ test, spec, baseline, or configuration changed in this intake.
   formula (`:1470-1481`). The frozen specs pin it
   (`docs/test-specs/phase-5/sql-array-binding.md:688`,
   `sql-row-wise-binding.md:571-574`). The review inverted the rule.
-- **Status.** REFUTED. No task.
+- **Status (2026-12-26).** Refuted; re-verified at
+  `sdk/src/odbc/result_set.rs:2359-2365,2293-2304`. No task.
 
 ### C4-17 — B4 — Medium — separate indicator/length buffers and descriptor binding
 
@@ -451,7 +649,11 @@ test, spec, baseline, or configuration changed in this intake.
   indicator when it is 0); make `bound_columns()` synthesize a binding from a
   per-record `DATA_PTR` override (and honor the two pointer overrides), or
   reject the setter with `HYC00` — never accept a write that fetch ignores.
-- **Status.** ACCEPT (Medium). Tasked as the new `10-type-binding-conformance`.
+- **Status (2026-12-26).** Fixed: `sdk/src/odbc/descriptor/binding.rs:10-26`
+  `octet_length`; `sdk/src/odbc/descriptor/record.rs:256`
+  `effective_column_binding`; `sdk/src/odbc/descriptor/mod.rs:1077-1089`
+  `bound_columns_into`. Prior status: ACCEPT (Medium), tasked as the new
+  `10-type-binding-conformance`.
 
 ### C4-18 — F1 — Critical — SQL_C_LONG/SHORT/TINYINT rejected on output
 
@@ -482,8 +684,10 @@ test, spec, baseline, or configuration changed in this intake.
   `docs/conversion-matrix.md:354-360` documents the `HY003`;
   `docs/deferred.md:3063-3076` is the open record to resolve;
   `docs/odbc-support.md:82` overstates the matrix.
-- **Status.** ACCEPT (Critical). Tasked as the new
-  `10-type-binding-conformance`.
+- **Status (2026-12-26).** Fixed: `sdk/src/odbc/convert/types.rs:136-138,182-184,284-291`
+  `CType` `Long`/`Short`/`Tinyint` and `normalized()`;
+  `sdk/src/odbc/convert/to_c.rs:117,1702-1704` maps to signed 3.x types. Prior
+  status: ACCEPT (Critical), tasked as the new `10-type-binding-conformance`.
 
 ### C4-19 — F2 — Medium — parameter arrays forwarded, never executed
 
@@ -518,7 +722,8 @@ test, spec, baseline, or configuration changed in this intake.
   false and the host keeps the `HYC00` gate against them. The APD descriptor
   gate for `10-type-binding-conformance` is subsumed by the same host-owned
   path.
-- **Status.** ADDRESSED by ADR 0029 (Medium).
+- **Status (2026-12-26).** Disputed — fixed in code; ADR 0029 Proposed. See
+  "Disputed — human decision required".
 
 ### C4-20 — F3 — refuted — SQLFetch after a non-query
 
@@ -531,7 +736,9 @@ test, spec, baseline, or configuration changed in this intake.
   The inner `HY010` at `:2959` is unreachable in that state. The behavior
   landed in PR #360 and is pinned by
   `test-harness/tests/statement_fetch.rs:245-299`.
-- **Status.** REFUTED. No task; the review's suggested test is a duplicate.
+- **Status (2026-12-26).** Refuted; re-verified at
+  `sdk/src/odbc/ffi/statement/fetch.rs:1988-1990,2002-2016,2765-2776`. No task;
+  the review's suggested test is a duplicate.
 
 ### C4-21 — F4 — Low — SQLCloseCursor can leave the cursor open
 
@@ -546,7 +753,8 @@ test, spec, baseline, or configuration changed in this intake.
   `SWI 01000` remedy is a design preference. Residue: the transport arm's
   `08S01` is not in either function's SQLSTATE table; it is noted with D5 but
   not tasked because the cursor-retention behavior itself is intentional.
-- **Status.** Accepted by design (Low). No task.
+- **Status (2026-12-26).** Accepted by design (Low); re-verified at
+  `sdk/src/odbc/ffi/statement/attributes.rs:400`. No task.
 
 ### C4-22 — F5 — Medium — ODBC 2.x applications get 3.x datetime SQL types
 
@@ -576,8 +784,12 @@ test, spec, baseline, or configuration changed in this intake.
   install; add 9/10/11 and 91/92/93 rows to `SQL_ALL_TYPES`; switch the
   ODBC2 approximate-numeric `COLUMN_SIZE` in `SQLColumns`, `SQLGetTypeInfo`,
   `SQLProcedureColumns`, and `SQLSpecialColumns`.
-- **Status.** ACCEPT (Medium). Tasked as the new
-  `10-type-binding-conformance`.
+- **Status (2026-12-26).** Fixed: `sdk/src/odbc/handles/env.rs:414-425`
+  `sql_type_for_app`; `sdk/src/odbc/ffi/statement/fetch.rs:3137,3377`;
+  `sdk/src/odbc/ffi/statement/exec.rs:3034`;
+  `sdk/src/odbc/ffi/statement/mod.rs:98-131`; `sdk/src/odbc/type_info.rs`
+  `BASIC` 18 types includes 9/10/11 and 91/92/93. Prior status: ACCEPT
+  (Medium), tasked as the new `10-type-binding-conformance`.
 
 ### C4-23 — F6 — Medium — capability metadata and type names
 
@@ -617,8 +829,10 @@ test, spec, baseline, or configuration changed in this intake.
   escape); move the override lookup above the `host_value` branch. Do not add
   a sidecar-supplied type-info request here (record it as a follow-up); do not
   change `SQL_TXN_CAPABLE` (H2/ADR).
-- **Status.** ACCEPT (Medium, partial). Tasked as the new
-  `10-type-binding-conformance`.
+- **Status (2026-12-26).** Fixed: `sdk/src/odbc/info.rs:132-136` override
+  lookup before advertised/host/default; `:609-639` valid values;
+  `sdk/src/odbc/type_info.rs` 18 ANSI-named types. Prior status: ACCEPT
+  (Medium, partial), tasked as the new `10-type-binding-conformance`.
 
 ### C4-24 — F7 — Low — mid-rowset transport errors lose consumed rows
 
@@ -634,7 +848,8 @@ test, spec, baseline, or configuration changed in this intake.
   a wrong return contract. No deferred entry exists because the current return
   is reference-conformant; a future cursor-level retry design could revisit
   it.
-- **Status.** Accepted by design (Low). No task.
+- **Status (2026-12-26).** Accepted by design (Low); re-verified at
+  `sdk/src/odbc/ffi/statement/fetch.rs:1752-1762,1811-1821`. No task.
 
 ### Cross-cutting observations (adjudicated)
 
@@ -710,6 +925,9 @@ test, spec, baseline, or configuration changed in this intake.
 
 ### Needs an ADR
 
+2026-12-26: both items are now **Disputed — human decision required** (see the
+Disputed section above); the code has landed and the ADRs are Proposed.
+
 - **H2 — host-owned autocommit and transaction policy.** The host forwards
   `SQL_ATTR_AUTOCOMMIT` while `SQLEndTran` is a no-op and
   `SQL_TXN_CAPABLE = SQL_TC_NONE`, and the shipped sidecars reject every
@@ -729,6 +947,9 @@ test, spec, baseline, or configuration changed in this intake.
   against them.
 
 ### Queue mapping
+
+2026-12-26: the recurring audit minted no new finding and no new task; the
+2026-12-16 mapping below is the historical record.
 
 - `10-call-lifetime` (lane 1) — **H1** (SQLDisconnect `01002` after local
   teardown, both arms; fixture/doc changes) and **H5** (need-data `HY010`
@@ -767,7 +988,8 @@ contract).
 
 ### Suggested order
 
-Ranked by client impact, within the grouped PRs:
+2026-12-16 order (historical; the 2026-12-26 order for the remaining open and
+disputed items is above). Ranked by client impact, within the grouped PRs:
 
 1. **F1** (Critical, pyodbc signed-integer fetch) — first in
    `10-type-binding-conformance`.
