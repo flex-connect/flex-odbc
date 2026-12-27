@@ -4,13 +4,18 @@ Current state (2026-12-26): the second security audit run is complete. It
 audited base `64fbc701` (HEAD `b04edd78`, branch `chore/audit-2026-12-26`) and
 accepted **four new findings — S6–S9** (1 medium, 3 low), with **0 rejected,
 2 disputed scope questions (S7, S9), 0 withdrawn** this round. Prior findings
-S1–S5 were re-verified: S2, S3, S4 are fixed; S1 and S5 remain open.
+S1–S5 were re-verified: S2, S3, S4 are fixed; S1 and S5 remain open. The
+2026-12-27 Grok review reconciliation
+(`.local/grok-reviews/06-security-resilience-review.md`, Pass 6 re-run at
+`8bda09a2`) added **five findings — S10–S14** (1 high, 1 medium, 3 low); see
+the reconciliation section at the end.
 
 - Counts: **2 carried open (S1, S5), 1 closed this run (S2), 4 new (S6–S9),
-  2 disputed (S7 and S9 scope questions), 0 withdrawn, 0 rejected.**
-  Cumulative: 9 S-series findings — 6 open (S1, S5, S6, S7, S8, S9), 3 fixed
-  (S2, S3, S4). Header form: **9 accepted, 0 rejected, 2 disputed, 0
-  withdrawn.**
+  2 disputed (S7 and S9 scope questions), 0 withdrawn, 0 rejected; 5
+  Grok-reconciliation findings (S10–S14: 5 open).**
+  Cumulative: 14 S-series findings — 11 open (S1, S5, S6, S7, S8, S9, S10,
+  S11, S12, S13, S14), 3 fixed (S2, S3, S4). Header form: **14 accepted, 0
+  rejected, 2 disputed, 0 withdrawn.**
 - Audit date: 2026-12-26. Base commit: `64fbc701` (HEAD `b04edd78`, branch
   `chore/audit-2026-12-26`).
 - Inputs: `docs/security/security-map.md` (cartographer refresh) and
@@ -95,6 +100,11 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 | S7 | low | launch trust / filesystem | Launch path trust checks the exe file DACL/SHA-256 only, not its parent folders | `sdk/src/config.rs`, `sdk/src/platform/security.rs` |
 | S8 | low | policy drift | Policy fuzz-target list omits `sql_normalize` | `docs/security-review.md`, `.github/workflows/fuzz.yml` |
 | S9 | low | supply chain | Detached `fuzz/Cargo.lock` and NuGet/Maven dependencies have no vulnerability/license scan | `Cargo.toml`, `.github/workflows/ci.yml`, `.github/dependabot.yml` |
+| S10 | high | resilience / deadline handling | A gRPC `DeadlineExceeded` maps to fatal `IpcError::Protocol`, so a timed-out call shuts the session down | `sdk/src/ipc/grpc.rs`, `sdk/src/error.rs` |
+| S11 | medium | launch trust / setup provider | `SetupProvider` exe is spawned with no DACL or SHA-256 check | `sdk/src/setup_engine/provider.rs`, `sdk/src/platform.rs` |
+| S12 | low | OAuth / token-response field map | Reserved-name check omits `id_token`, so a sidecar can map `access_token` to `id_token` | `sdk/src/oauth/config.rs` |
+| S13 | low | configuration / file read | `read_material` reads the whole token, cert, or key file with no size cap | `sdk/src/transport.rs` |
+| S14 | low | supply chain / review policy | Dependabot minor/patch updates auto-merge after required checks with no human review | `.github/workflows/dependabot-auto-merge.yml` |
 
 ### Cumulative status (2026-12-26)
 
@@ -109,6 +119,11 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 | S7 | open (new; scope disputed) | `sdk/src/config.rs:750-775,779-793`; `sdk/src/platform/security.rs:108-118,146-237`; `sdk/src/launcher.rs:1225,1234` |
 | S8 | open (new) | `docs/security-review.md:50-53`; `.github/workflows/fuzz.yml:38-45` |
 | S9 | open (new; scope disputed) | `Cargo.toml:15-17`; `.github/workflows/ci.yml:211`; `.github/dependabot.yml:6-7,32-49,51-121` |
+| S10 | open (new) | `sdk/src/ipc/grpc.rs:807-826,842-847`; `sdk/src/error.rs:572-582`; `sdk/src/config.rs:49` |
+| S11 | open (new) | `sdk/src/setup_engine/provider.rs:239-244,272-278`; `sdk/src/platform.rs:87-116`; `sdk/src/config.rs:73,1013` |
+| S12 | open (new) | `sdk/src/oauth/config.rs:122-161`; `sdk/src/oauth/token.rs:276-280` |
+| S13 | open (new) | `sdk/src/transport.rs:622-629,632,654,712` |
+| S14 | open (new) | `.github/workflows/dependabot-auto-merge.yml:20-33`; `.github/dependabot.yml:10-11` |
 
 ### S1 — low — two dismissed alerts fall outside every approved class
 
@@ -284,6 +299,8 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   `docs/security-review.md` has no OAuth URL rule (judgment call).
 - Queue: accepted code finding; ready-to-run `-AddTask` JSON and command are
   printed in the architect's report (not added to `.local/queue/tasks.json`).
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 H2 (matched; same
+  finding, High in Grok's scale).
 
 ### S7 — low — launch path trust checks the exe file only, not its parent folders
 
@@ -304,6 +321,8 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   tests. Status: **open**; scope disputed (see below).
 - Policy: judgment call (lens gap; `docs/security-review.md` does not mention
   folders).
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M2 (matched; same
+  finding, Medium in Grok's scale).
 
 ### S8 — low — policy fuzz-target list omits `sql_normalize`
 
@@ -335,6 +354,111 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   the gap in `docs/deferred.md`.
 - Scope: one CI/docs PR. Status: **open**; scope disputed (see below).
 - Policy: judgment call (lens gap; map 7.4 records it as a gap).
+
+### S10 — high — gRPC `DeadlineExceeded` is mapped to fatal `IpcError::Protocol`
+
+- Evidence: `sdk/src/ipc/grpc.rs:807-826` (`map_status` has no
+  `Code::DeadlineExceeded` arm; the fallback at `:820-824` returns
+  `IpcError::Protocol`); `sdk/src/ipc/grpc.rs:842-847` (`is_fatal` treats
+  `Protocol` as fatal); `sdk/src/ipc/grpc.rs:523-530` (`Shared::record` marks
+  the transport dead on a fatal error); `sdk/src/ipc/grpc.rs:587-591`
+  (`GrpcReceiver::recv` marks the transport dead on `Protocol`);
+  `sdk/src/error.rs:572-582` (`transport_applied_fate` excludes `Protocol`);
+  `sdk/src/ipc/grpc.rs:683-700` (`with_deadline` attaches `grpc-timeout`);
+  `sdk/src/config.rs:49` (`DEFAULT_TRANSPORT_MAX_CALL` 300 s);
+  `sdk/src/session.rs:607-618,629-631` (the host's local timer maps a missed
+  deadline to `IpcError::Timeout`, which keeps the session).
+- Problem: when the gRPC `grpc-timeout` expires, the peer/tonic reports
+  `DeadlineExceeded`; `map_status` turns it into `Protocol`, which is fatal, so
+  the whole session is torn down instead of returning a per-request timeout
+  (`HYT00`). The result depends on which timer wins the race: the host's local
+  timer keeps the session, the gRPC status kills it.
+- Smallest proposed fix: map `Code::DeadlineExceeded` to
+  `IpcError::Timeout { deadline_ms }` (or a per-request timeout error) in
+  `map_status`; add a test where the server lets `grpc-timeout` expire.
+- Scope: one PR in `sdk/src/ipc/grpc.rs` plus a test. Status: **open**.
+- Policy: violates the resilience lens ("deadline propagation"); a timed-out
+  call must not tear down the session.
+- From the Grok review reconciliation (Grok 2026-12-24 H1); re-verified at HEAD
+  `ea76897d`.
+
+### S11 — medium — `SetupProvider` exe is spawned with no DACL or SHA-256 check
+
+- Evidence: `sdk/src/setup_engine/provider.rs:239-244` (`from_command` only
+  calls `CommandSpec::parse_absolute`); `sdk/src/platform.rs:87-116`
+  (`parse_absolute` checks absolute and `is_file()` only);
+  `sdk/src/setup_engine/provider.rs:272-278` (`Command::new(...).spawn()`);
+  `sdk/src/config.rs:73,1013` (`SetupProvider` read from the driver key);
+  `sdk/src/setup_engine/engine.rs:398` (`SetupProvider::from_config`).
+  Compare `sdk/src/config.rs:750-775,779-793` and
+  `sdk/src/platform/security.rs:108-118` (the sidecar launch path checks the
+  exe DACL and optional SHA-256).
+- Problem: the setup provider is an exe named in the driver key and started by
+  the driver, but it gets none of the launch-path DACL or hash checks. A
+  user-writable folder or a replaced exe runs when the DSN setup dialog or a
+  prompted `SQLDriverConnect` invokes the provider.
+- Smallest proposed fix: call `check_launch_path_dacl` (and the parent-folder
+  check from S7) on the provider program before spawn, and add an optional
+  `SetupProviderSha256` pin.
+- Scope: one PR in `sdk/src/setup_engine/provider.rs` and `sdk/src/config.rs`
+  plus tests. Status: **open**.
+- Policy: violates the resilience lens ("launch DACL/hash/argv checks"); the
+  same risk G6-20 fixed for `SidecarLaunch`.
+- From the Grok review reconciliation (Grok 2026-12-24 M3); re-verified at HEAD
+  `ea76897d`.
+
+### S12 — low — token-response reserved-name check omits `id_token`
+
+- Evidence: `sdk/src/oauth/config.rs:122-161` (`TokenResponseFields::validate`;
+  `DEFAULT_NAMES` at `:134-140` lists `access_token`, `token_type`,
+  `expires_in`, `refresh_token`, `scope`, but not `id_token`);
+  `sdk/src/oauth/token.rs:276-280` (`parse_token_response` reads the
+  `fields.access_token` key from the JSON); `sdk/src/oauth/token.rs:178`
+  (comment names `id_token` as an unknown field).
+- Problem: a sidecar can set `access_token = "id_token"`; the check accepts it
+  because `id_token` is not a reserved default name, and the host then reads
+  the ID token from the token response and sends it to the sidecar as the
+  access token. This is a gap in the G6-2 reserved cross-name fix.
+- Smallest proposed fix: add `id_token` to the reserved names in
+  `TokenResponseFields::validate` (and its unit matrix).
+- Scope: one PR in `sdk/src/oauth/config.rs` plus a unit test. Status: **open**.
+- Policy: judgment call (resilience lens; token-response field mapping).
+- From the Grok review reconciliation (Grok 2026-12-24 m4); re-verified at HEAD
+  `ea76897d`.
+
+### S13 — low — `read_material` reads token, cert, and key files with no size cap
+
+- Evidence: `sdk/src/transport.rs:622-629` (`read_material` calls
+  `std::fs::read(path)` with no size bound); callers `:632` (`read_pem_certs`),
+  `:654` (`read_pem_key`), `:712` (`read_token_file`).
+- Problem: a token, certificate, or key file of arbitrary size is read whole
+  into memory. The path is admin configuration, so impact is low; a large or
+  wrong file can exhaust memory or stall the connect path.
+- Smallest proposed fix: cap the read (for example a bounded read with a
+  fixed maximum) and return a configuration error above the cap.
+- Scope: one PR in `sdk/src/transport.rs` plus a unit test. Status: **open**.
+- Policy: judgment call (resilience lens; bounded reads).
+- From the Grok review reconciliation (Grok 2026-12-24 m7); re-verified at HEAD
+  `ea76897d`.
+
+### S14 — low — Dependabot minor/patch updates auto-merge with no human review
+
+- Evidence: `.github/workflows/dependabot-auto-merge.yml:20-33` (the
+  `auto-merge` job runs `gh pr merge --auto --squash` for every Dependabot PR);
+  `.github/dependabot.yml:10-11` (a green Dependabot PR enables auto-merge and
+  merges once required checks pass); `.github/dependabot.yml:27-30,46-49`
+  (major bumps ignored, so every Dependabot PR is minor or patch).
+- Problem: minor and patch dependency updates from Dependabot are auto-merged
+  after required checks with no human review. Actions are pinned by SHA and
+  `cargo deny` runs, which lowers the risk, but a compromised or malicious
+  minor/patch release can land without review.
+- Smallest proposed fix: require human review for dependency PRs, or restrict
+  auto-merge to a narrower class (for example patch-only or a trusted
+  allowlist); record the decision in the policy.
+- Scope: one CI/policy PR. Status: **open**.
+- Policy: judgment call (supply-chain lens; review policy).
+- From the Grok review reconciliation (Grok 2026-12-24 m9); re-verified at HEAD
+  `ea76897d`.
 
 ## Prior findings status
 
@@ -476,7 +600,9 @@ value size is bounded; `RegQueryValueExW` returns the actual size).
 
 ## Suggested order
 
-Ranked by security impact (open findings first; fixed findings listed last):
+Ranked by security impact (open findings first; fixed findings listed last).
+Grok-reconciliation findings S10–S14 are ranked in the reconciliation section
+below.
 
 1. **S6** — medium; a malicious or compromised authorization server can hand
    `ShellExecuteW("open", ...)` a `file://`, `javascript:`, UNC, or executable
@@ -577,6 +703,8 @@ and never dismisses or un-dismisses a CodeQL alert.
   residual documented. `wire_connection_string` drops seven keys
   (`sdk/src/odbc/auth/echo.rs:39-50`); `browse_wire_connection_string`
   (`echo.rs:55-63`) keeps `PWD`/`ApiKey`/`AccessToken`; tests `echo.rs:239-313`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §1.1
+  marks fixed; browse residual noted.
 
 ### G6-2 — resolved by contract — High — sidecar can remap token-response field names
 - **Evidence.** `from_provider` adopts the sidecar's names
@@ -597,6 +725,8 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Status update (2026-12-26): fixed.** Reserved cross-name check at
   `sdk/src/oauth/config.rs:122-161`; tests `oauth/config.rs:839,1840`.
   `access_token = "refresh_token"` is rejected.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §1.2
+  marks fixed; gap `id_token` added as S12.
 
 ### G6-3 — by-design — Medium — sidecar-chosen endpoints, scope, and discovery URL (SSRF)
 - **Evidence.** `merge_provider_defaults` fills endpoints, client id,
@@ -627,6 +757,8 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Status update (2026-12-26): by-design (re-verified).**
   `sdk/src/oauth/config.rs:467-538`; `sdk/src/oauth/discovery.rs:482-495`;
   `sdk/src/odbc/auth/oauth_flow.rs:54-110`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §1.2
+  marks by design.
 
 ### G6-4 — accepted — Medium — WinHTTP redirect policy is not pinned
 - **Evidence.** `sdk/src/platform/winhttp.rs:126-136` sets only
@@ -644,6 +776,8 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Status update (2026-12-26): fixed.** Redirects are disabled
   (`sdk/src/platform/winhttp.rs:296-316`); tests `winhttp.rs:604-627,763-821`;
   CI TLS 307 `ci.yml:580-613`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §1.3
+  marks fixed.
 
 ### G6-5 — accepted-partial — Low — secrets in non-zeroized buffers
 - **Evidence.** `grpc.rs:377` clones the whole `Request`; the bearer
@@ -674,6 +808,8 @@ and never dismisses or un-dismisses a CodeQL alert.
   `sdk/src/odbc/auth/material.rs:164` and
   `sdk/src/odbc/auth/oauth_flow.rs:744` clone the token into a plain
   `OAuth2Auth.access_token`; `oauth_flow.rs:672-673` clones the retry body.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §1.4
+  marks fixed; this ledger keeps the residual open (see Disputes).
 
 ### G6-6 — accepted — Low–Medium — `RequestContext` Debug carries the raw connection string
 - **Evidence.** `#[derive(Debug, Clone, Copy)]` with
@@ -687,6 +823,8 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Status update (2026-12-26): fixed.** `Debug` redacts `connection_string`
   (`crates/flex-odbc-server/src/authorization.rs:51-66`); tests
   `tests.rs:2045-2074`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §1.5
+  marks fixed.
 
 ### G6-7 — accepted (mint, echo) / by-design (argv) — Low — launch token and launch-arg diagnostics
 - **Evidence.** `TOKEN_FIRST + byte % 94` (`sdk/src/launcher.rs:63-64,84-88`) is
@@ -705,6 +843,8 @@ and never dismisses or un-dismisses a CodeQL alert.
   `sdk/src/launcher.rs:108-110`; `sdk/src/error.rs:65-66,181-184`; tests
   `launcher.rs:1541,1673`, `error.rs:859-912`. The token is delivered over
   stdin, not argv (`launcher.rs:1215-1229`).
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §1.6
+  marks fixed (mint/echo); argv by design.
 
 ### G6-8 — already-fixed / by-design — Info — constant-time length and `PWD` echo
 - **Evidence.** `constant_time_eq` folds every byte with one final test
@@ -718,6 +858,8 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Status update (2026-12-26): already-fixed/by-design (re-verified).**
   `crates/flex-odbc-server/src/config.rs:169-178`;
   `sdk/src/odbc/auth/echo.rs:107-120`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §1.6
+  and m2/m3 (matched; by design).
 
 ### G6-9 — already-queued — Medium — auth after a 64 MiB decode, no connection cap, session before TLS
 - **Evidence.** `service.rs:176-180` authorizes after decode; `server.rs:174-176`
@@ -733,6 +875,8 @@ and never dismisses or un-dismisses a CodeQL alert.
   `service.rs:251-259`; `server.rs:210-211` allows 64 MiB decode; no
   accepted-connection cap `server.rs:130-159`; `max_connections` caps live
   sessions only `session.rs:141-159`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M1 (matched; partly
+  fixed; Grok adds no TLS handshake timeout).
 
 ### G6-10 — accepted — Medium — no h2/TCP keepalive; `None` deadlines wait forever (host)
 - **Evidence.** `tls_endpoint` sets only `.connect_timeout(CONNECT_TIMEOUT)`
@@ -750,6 +894,8 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Status update (2026-12-26): fixed.** `sdk/src/ipc/grpc.rs:108-115`;
   `sdk/src/config.rs:49,198`; `crates/flex-odbc-server/src/service.rs:181`;
   `with_deadline`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §2.2
+  marks fixed.
 
 ### G6-11 — already-queued — Medium — hello/cancel bypass the busy rule; cancelled work keeps running
 - **Evidence.** `service.rs:80,91` `begin_call(id, !is_hello)`; `:111-113`
@@ -767,6 +913,8 @@ and never dismisses or un-dismisses a CodeQL alert.
   (guard moved into `spawn_blocking`); `session.rs:485-495` (`InFlightGuard`
   drop); `service.rs:181` (`call_timeout`); `service.rs:95-97` (cancel before
   policy, by-design).
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §2.3
+  marks fixed.
 
 ### G6-12 — accepted — Low — server does not check `Request.protocol_version`
 - **Evidence.** `service.rs:70-147` never reads `request.protocol_version`; the
@@ -777,6 +925,8 @@ and never dismisses or un-dismisses a CodeQL alert.
   `dispatch`, a sidecar-guide bullet, and a server unit test.
 - **Status update (2026-12-26): fixed.** `crates/flex-odbc-server/src/service.rs:63-68`;
   test `tests.rs:2306`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §2.4
+  marks fixed.
 
 ### G6-13 — accepted — Low–Medium — diagnostic text has no length bound
 - **Evidence.** `DiagSink::set`/`push` store `message.into()` with no cap
@@ -792,6 +942,8 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Status update (2026-12-26): fixed.** `sdk/src/error.rs:506-525`;
   `sdk/src/odbc/diag.rs:801-809`; `diag.rs:18`; tests `diag.rs:1403,1448`,
   `error.rs:915`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §2.5
+  marks fixed.
 
 ### G6-14 — accepted — High — unbounded normalizer recursion and quadratic rescans
 - **Evidence.** Five recursion sites: `mappings.rs:256` (`rewrite_count_big`),
@@ -808,6 +960,8 @@ and never dismisses or un-dismisses a CodeQL alert.
   10k-nesting regression.
 - **Status update (2026-12-26): fixed.** `sdk/src/odbc/sql_normalize/mappings.rs:35,376,456`;
   tests `mappings.rs:1238,1268`; fuzz target `sql_normalize`; `fuzz.yml:44-45`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §3.1
+  marks fixed.
 
 ### G6-15 — accepted-partial — Medium — bracket subscript corruption; dialect gaps by design
 - **Evidence.** `engine.rs:64-109,78-81` starts a `BracketIdentifier` at any
@@ -825,6 +979,8 @@ and never dismisses or un-dismisses a CodeQL alert.
   ADR 0017 §7).
 - **Status update (2026-12-26): fixed.** `sdk/src/odbc/sql_normalize/engine.rs:147-177`;
   `engine.rs:88,133`; tests `engine.rs:432-450`, `mappings.rs:1328-1358`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §3.2
+  marks mostly fixed; m6 dialect gaps by design.
 
 ### G6-16 — accepted-partial — Low — ANSI double decode and lone-surrogate loss
 - **Evidence.** `mappings.rs:74-80` decodes, normalizes, converts with
@@ -845,6 +1001,9 @@ and never dismisses or un-dismisses a CodeQL alert.
   `connection.rs:208,483,704`, `catalog.rs:264,307`, `attributes.rs:134`,
   `descriptor.rs:1175`; `sdk/src/odbc/convert/parameter/mod.rs:893,1071` are
   direct `String::from_utf16_lossy` calls on `SQL_C_WCHAR` parameter data.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §3.3
+  marks fixed per ledger scope; this ledger keeps the residual open (see
+  Disputes).
 
 ### G6-17 — by-design — Low — `{fn <any>(…)}` drops braces with no allowlist
 - **Evidence.** `mappings.rs:392-397` drops the braces, but ADR 0017 §3 line 93
@@ -857,6 +1016,8 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Status update (2026-12-26): by-design (re-verified).**
   `sdk/src/odbc/sql_normalize/mappings.rs`; ADR 0017 §3; tests
   `mappings.rs:819-832`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §3.4
+  marks by design.
 
 ### G6-18 — accepted — Medium — TOP rewrite duplicates OFFSET/FETCH/LIMIT
 - **Evidence.** `top_rewrite` calls `has_top_level_disqualifier`
@@ -870,6 +1031,8 @@ and never dismisses or un-dismisses a CodeQL alert.
   `OFFSET`/`FETCH`/`LIMIT`/second `TOP`; golden.
 - **Status update (2026-12-26): fixed.** `sdk/src/odbc/sql_normalize/mappings.rs:866`;
   tests `mappings.rs:1328-1358`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 does not address this
+  finding (ours-only).
 
 ### G6-19 — accepted-partial — Low — env-var seams compiled into release
 - **Evidence.** Three path-moving variables, not two: `FLEX_ODBC_ODBCINST_ROOT`
@@ -888,6 +1051,8 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Status update (2026-12-26): still open (documented seam).**
   `sdk/src/config.rs:36`; `sdk/src/platform/token_store.rs:25`;
   `sdk/src/setup_engine/registry.rs:23,92-95`; not `cfg(test)`-gated.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §4.1
+  and m1 (matched; still open documented seam).
 
 ### G6-20 — accepted — Low–Medium — launch and pipe trust hardening
 - **Evidence.** `validate_launch_path` checks absolute/exists/is_file only
@@ -909,6 +1074,8 @@ and never dismisses or un-dismisses a CodeQL alert.
   `sdk/src/config.rs:750-775,779-793,855-882`; `sdk/src/launcher.rs:1225`;
   `sdk/src/platform/security.rs:108-118`; tests `launcher.rs:1561`,
   `security.rs:551-762`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §4.2
+  marks mostly fixed; folder DACL gap is S7.
 
 ### G6-21 — by-design — Low — loopback listener first-connection-wins
 - **Evidence.** `serve_one` accepts one socket and drops the listener
@@ -919,6 +1086,8 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Disposition.** No task.
 - **Status update (2026-12-26): by-design (re-verified).**
   `sdk/src/oauth/interactive.rs` `serve_one`; `handle_callback`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §4.4
+  and m8 (matched; by design).
 
 ### G6-22 — accepted-partial — Medium — authorization policy fails open on ungoverned operations
 - **Evidence.** `governed_operation` ends `_ => return None`
@@ -940,6 +1109,8 @@ and never dismisses or un-dismisses a CodeQL alert.
   `crates/flex-odbc-server/src/authorization.rs:136-146,149-262`;
   `service.rs:121-140`; C# `GrpcService.cs:96,261,307`; Java
   `GrpcService.java:86,238,308-389`; tests `tests.rs:1886-1933,1954-1996,2011-2023`.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §4.5
+  marks fixed.
 
 ### Queue mapping
 | G6 | Task |
@@ -1011,3 +1182,201 @@ G6-16, and G6-18 to the extent frozen in
   ONLY` passes through unchanged.
 The `.claude/rules/wire-protocol.md` edit is operator-owned and recorded in
 `docs/deferred.md` (2026-12-18).
+
+## Grok review reconciliation (2026-12-27)
+
+Provenance: `.local/grok-reviews/06-security-resilience-review.md` (Grok,
+Pass 6 re-run, reviewed `main` `8bda09a2`, 2026-12-24). Reconciled 2026-12-27
+against this ledger at `ea76897d` (code identical to the audit base `64fbc701`
+for `sdk/`, `crates/`, and `.github/workflows/dependabot-auto-merge.yml`). The
+review's 14 findings (2 High, 3 Medium, 9 Minor) are diffed by substance, not
+ID. Every Grok-only finding was re-verified in code at `ea76897d`. No source,
+test, spec, baseline, or configuration changed in this reconciliation.
+
+Counts: **9 matched** (H2, M1, M2, m1, m2, m3, m5, m6, m8), **5 Grok-only**
+(H1, M3, m4, m7, m9; added as S10–S14), **8 ours-only findings** (S1–S5, S8,
+S9, G6-18; plus ledger entries Grok did not address, listed below).
+
+### Matched findings
+
+| Grok | Grok severity | Deliverable entry | Disposition / note |
+|---|---|---|---|
+| H2 | High | S6 (open) | Device-code `verification_uri_complete` opened with no `https` check. |
+| M1 | Medium | G6-9 (open, partly fixed) | Auth after decode, no accepted-connection cap; Grok adds no TLS handshake timeout. |
+| M2 | Medium | S7 (open, scope disputed) | Launch DACL check ignores parent folders. |
+| m1 | Low | G6-19 (open, documented seam) | Env overrides move the trust root. |
+| m2 | Low/Info | G6-8 / accepted by design | `constant_time_eq` length early-return. |
+| m3 | Low | G6-8 / accepted by design | `PWD` echoed in `OutConnectionString`. |
+| m5 | Low | accepted by design | Failed launch logs `SidecarLaunchArgs` and stderr tail; token is on stdin, not argv. |
+| m6 | Low | G6-15 (fixed; dialect gaps by design) | `tsql` dollar quotes and backslash escapes not lexed. |
+| m8 | Low | G6-21 (by design) | Loopback listener first-connection-wins. |
+
+Grok's progress table also confirms the status of the Dec 16 findings:
+G6-1, G6-2, G6-4, G6-6, G6-7, G6-10, G6-11, G6-12, G6-13, G6-14, G6-15,
+G6-20, G6-22 fixed; G6-3, G6-8, G6-17, G6-21 by design; G6-9 partly fixed
+(M1); G6-19 still open documented seam (m1); G6-5 and G6-16 marked fixed by
+Grok but still open (partially fixed) in this ledger (see Disputes). Grok does
+not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
+
+### Grok-only findings (added as S10–S14)
+
+| Grok | New ID | Severity | One line | Status |
+|---|---|---|---|---|
+| H1 | S10 | High | A gRPC `DeadlineExceeded` maps to fatal `IpcError::Protocol`, so a timed-out call shuts the session down | open |
+| M3 | S11 | Medium | `SetupProvider` exe is spawned with no DACL or SHA-256 check | open |
+| m4 | S12 | Low | Token-response reserved-name check omits `id_token` | open |
+| m7 | S13 | Low | `read_material` reads token, cert, and key files with no size cap | open |
+| m9 | S14 | Low | Dependabot minor/patch updates auto-merge with no human review | open |
+
+### Ours-only findings (missed by Grok)
+
+| Deliverable entry | Ours-only finding |
+|---|---|
+| S1 | Two dismissed alerts (#6, #26) fall outside every approved class; Grok does not review the dismissed-alert ledger. |
+| S2 | Two CodeQL refusal paths have no self-test; Grok does not review the runner self-tests. |
+| S3 | Bearer token copied into a non-zeroized `String` and session metadata (fixed); Grok's §1.4 marks the area fixed without naming this finding. |
+| S4 | Rust shared server bearer compare was not constant-time (fixed); Grok's §1.6/m2 only notes the length early-return. |
+| S5 | Policy prose versus CI `cargo deny` scope (`bans` omitted); Grok does not review the policy/CI drift. |
+| S8 | Policy fuzz-target list omits `sql_normalize`; Grok notes the fuzz target exists but not the policy drift. |
+| S9 | Detached `fuzz/Cargo.lock` and NuGet/Maven dependencies have no vulnerability/license scan; Grok does not address this coverage gap. |
+| G6-18 | TOP rewrite duplicates OFFSET/FETCH/LIMIT (fixed); Grok does not mention the TOP rewrite. |
+
+### New findings (S10–S14)
+
+#### S10 — H1 — High — gRPC `DeadlineExceeded` kills the session
+
+- **Evidence.** `sdk/src/ipc/grpc.rs:807-826` (`map_status`; the fallback at
+  `:820-824` returns `IpcError::Protocol`), `:842-847` (`is_fatal` treats
+  `Protocol` as fatal), `:523-530` (`Shared::record` marks the transport dead),
+  `:587-591` (`GrpcReceiver::recv` marks the transport dead on `Protocol`),
+  `:683-700` (`with_deadline` attaches `grpc-timeout`); `sdk/src/error.rs:572-582`
+  (`transport_applied_fate` excludes `Protocol`); `sdk/src/config.rs:49`
+  (`DEFAULT_TRANSPORT_MAX_CALL` 300 s); `sdk/src/session.rs:607-618,629-631`
+  (the host's local timer maps a missed deadline to `IpcError::Timeout`).
+- **Trigger.** A slow query or slow remote sidecar hits the gRPC timeout; the
+  peer/tonic reports `DeadlineExceeded` before the host's local timer fires.
+- **Consequence.** `map_status` turns `DeadlineExceeded` into `Protocol`, which
+  is fatal, so the whole session is torn down instead of returning a per-request
+  timeout (`HYT00`). All statements and connections on the channel fail.
+- **Problem.** The result depends on which timer wins the race: the host's
+  local timer keeps the session, the gRPC status kills it.
+- **Smallest proposed fix.** Map `Code::DeadlineExceeded` to
+  `IpcError::Timeout { deadline_ms }` (or a per-request timeout error) in
+  `map_status`; add a test where the server lets `grpc-timeout` expire.
+- **Scope.** One reviewable PR in `sdk/src/ipc/grpc.rs` plus a test.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 H1);
+  re-verified at HEAD `ea76897d`.
+
+#### S11 — M3 — Medium — `SetupProvider` exe is spawned with no DACL or hash check
+
+- **Evidence.** `sdk/src/setup_engine/provider.rs:239-244` (`from_command` only
+  calls `CommandSpec::parse_absolute`), `:272-278` (`Command::new(...).spawn()`);
+  `sdk/src/platform.rs:87-116` (`parse_absolute` checks absolute and `is_file()`
+  only); `sdk/src/config.rs:73,1013` (`SetupProvider` read from the driver key);
+  `sdk/src/setup_engine/engine.rs:398` (`SetupProvider::from_config`). Compare
+  `sdk/src/config.rs:750-775,779-793` and `sdk/src/platform/security.rs:108-118`
+  (the sidecar launch path checks the exe DACL and optional SHA-256).
+- **Trigger.** An admin sets `SetupProvider` to an exe in a user-writable
+  folder; a local user replaces it; the next DSN setup dialog or prompted
+  `SQLDriverConnect` runs it.
+- **Consequence.** The same risk G6-20 fixed for `SidecarLaunch` applies to the
+  setup provider: a replaced exe runs as the user who opens the dialog.
+- **Problem.** The setup provider is an exe named in the driver key and started
+  by the driver, but it gets none of the launch-path DACL or hash checks.
+- **Smallest proposed fix.** Call `check_launch_path_dacl` (and the
+  parent-folder check from S7) on the provider program before spawn, and add an
+  optional `SetupProviderSha256` pin.
+- **Scope.** One reviewable PR in `sdk/src/setup_engine/provider.rs` and
+  `sdk/src/config.rs` plus tests.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 M3);
+  re-verified at HEAD `ea76897d`.
+
+#### S12 — m4 — Low — token-response reserved-name check omits `id_token`
+
+- **Evidence.** `sdk/src/oauth/config.rs:122-161` (`TokenResponseFields::validate`;
+  `DEFAULT_NAMES` at `:134-140` lists `access_token`, `token_type`,
+  `expires_in`, `refresh_token`, `scope`, but not `id_token`);
+  `sdk/src/oauth/token.rs:276-280` (`parse_token_response` reads the
+  `fields.access_token` key from the JSON); `sdk/src/oauth/token.rs:178`
+  (comment names `id_token` as an unknown field).
+- **Trigger.** A sidecar sets `access_token = "id_token"` in
+  `token_response_fields`.
+- **Consequence.** The check accepts it because `id_token` is not a reserved
+  default name; the host reads the ID token from the token response and sends
+  it to the sidecar as the access token.
+- **Problem.** A gap in the G6-2 reserved cross-name fix.
+- **Smallest proposed fix.** Add `id_token` to the reserved names in
+  `TokenResponseFields::validate` (and its unit matrix).
+- **Scope.** One reviewable PR in `sdk/src/oauth/config.rs` plus a unit test.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 m4);
+  re-verified at HEAD `ea76897d`.
+
+#### S13 — m7 — Low — `read_material` reads token, cert, and key files with no size cap
+
+- **Evidence.** `sdk/src/transport.rs:622-629` (`read_material` calls
+  `std::fs::read(path)` with no size bound); callers `:632` (`read_pem_certs`),
+  `:654` (`read_pem_key`), `:712` (`read_token_file`).
+- **Trigger.** A token, certificate, or key file of arbitrary size.
+- **Consequence.** The whole file is read into memory; a large or wrong file
+  can exhaust memory or stall the connect path. The path is admin
+  configuration, so impact is low.
+- **Problem.** No size cap on the material read.
+- **Smallest proposed fix.** Cap the read (for example a bounded read with a
+  fixed maximum) and return a configuration error above the cap.
+- **Scope.** One reviewable PR in `sdk/src/transport.rs` plus a unit test.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 m7);
+  re-verified at HEAD `ea76897d`.
+
+#### S14 — m9 — Low — Dependabot minor/patch updates auto-merge with no human review
+
+- **Evidence.** `.github/workflows/dependabot-auto-merge.yml:20-33` (the
+  `auto-merge` job runs `gh pr merge --auto --squash` for every Dependabot PR);
+  `.github/dependabot.yml:10-11` (a green Dependabot PR enables auto-merge and
+  merges once required checks pass); `.github/dependabot.yml:27-30,46-49`
+  (major bumps ignored, so every Dependabot PR is minor or patch).
+- **Trigger.** A Dependabot minor or patch update PR passes the required
+  checks.
+- **Consequence.** The update merges with no human review. Actions are pinned
+  by SHA and `cargo deny` runs, which lowers the risk, but a compromised or
+  malicious minor/patch release can land without review.
+- **Problem.** The auto-merge policy has no human-review gate for dependency
+  updates.
+- **Smallest proposed fix.** Require human review for dependency PRs, or
+  restrict auto-merge to a narrower class (for example patch-only or a trusted
+  allowlist); record the decision in the policy.
+- **Scope.** One CI/policy PR.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 m9);
+  re-verified at HEAD `ea76897d`.
+
+### Suggested order (Grok reconciliation)
+
+1. **S10** — high; map `DeadlineExceeded` to a per-request timeout so a timed-out
+   call keeps the session.
+2. **S11** — medium; apply the launch DACL/hash check to `SetupProvider`.
+3. **S12** — low; add `id_token` to the reserved token-response names.
+4. **S13** — low; cap `read_material`.
+5. **S14** — low; decide the Dependabot auto-merge review policy.
+
+### Disputes / uncertainties
+
+- No finding is disputed.
+- G6-5 vs Grok: Grok's progress table §1.4 marks secrets in non-zeroized
+  buffers fixed; this ledger keeps G6-5 open (partially fixed) because
+  `sdk/src/odbc/auth/material.rs:164` and `sdk/src/odbc/auth/oauth_flow.rs:744`
+  still clone the token into a plain `OAuth2Auth.access_token`, and
+  `oauth_flow.rs:672-673` clones the retry body. No status change.
+- G6-16 vs Grok: Grok's progress table §3.3 marks ANSI double decode fixed
+  "per ledger scope; not re-checked line by line"; this ledger keeps G6-16 open
+  (partially fixed) because `sdk/src/odbc/ffi/strings.rs:161-168` still uses
+  `String::from_utf16_lossy` and `sdk/src/odbc/convert/parameter/mod.rs:893,1071`
+  are direct lossy calls. No status change.
+- S10 severity: Grok rates H1 High; this ledger keeps High (a timed-out call
+  tears down the whole session, affecting all statements and connections on the
+  channel).
+- S11 severity: Grok rates M3 Medium; this ledger keeps Medium (same risk class
+  as G6-20/S7 for a driver-key exe).
+- S12–S14 are Low per Grok; kept Low.
+- Grok's line numbers are from `8bda09a2`; this ledger cites `ea76897d` (code
+  identical to the audit base `64fbc701` for the cited files). For example Grok
+  cites `sdk/src/ipc/grpc.rs:725-746` for `map_status`; at `ea76897d` it is
+  `:807-826`.
