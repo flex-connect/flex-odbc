@@ -13,17 +13,22 @@ roles. The two stage snapshots (`docs/architecture/design-patterns-map.md` and
 ## Run header
 
 - Date: 2026-12-27.
-- Base commit: `2120401d` (worktree HEAD `3d71d3c1`; code identical to the
+- Base commit: `2120401d` (worktree HEAD `45489c17`; code identical to the
   base for the audited paths).
 - Inputs: `docs/architecture/design-patterns-map.md` (cartographer refresh at
   `2120401d`, 63,210 bytes) and `docs/architecture/design-patterns-review.md`
   (evaluator; DP1–DP6), both git-ignored snapshots. Prior deliverable recorded
   0 findings.
-- Counts: **0 carried open, 0 closed this run, 6 new, 0 disputed.**
+- Counts: **0 carried open, 0 closed this run, 6 new, 0 disputed; 13
+  Grok-reconciliation findings (DP7–DP19: 1 high, 4 medium, 8 low, all open).**
 - Reconciliation: one cartographer counter-round re-verified DP1–DP6 in code
   and accepted all six, with metric corrections to DP2 and DP3 and a nuance on
   DP4. No finding was disputed, so no second counter-round ran.
-- Evidence status: 6 `code-path`, 0 `existing-instrumentation`, 0 `unverified`.
+- Grok reconciliation: `.local/grok-reviews/08-design-patterns-review.md`
+  (Grok, Pass 8 re-run, reviewed `main` `17758d42`, 2026-12-24) was diffed by
+  substance against DP1–DP6 and reconciled 2026-12-27 at worktree HEAD
+  `45489c17`. It added DP7–DP19; see the reconciliation section at the end.
+- Evidence status: 19 `code-path`, 0 `existing-instrumentation`, 0 `unverified`.
 - No source code, test, spec, baseline, configuration, or queue state changed
   in this task.
 
@@ -37,6 +42,19 @@ roles. The two stage snapshots (`docs/architecture/design-patterns-map.md` and
 | DP4 | medium | DP-COUPLING | `code-path` | Production module cycles remain in the `odbc` SCC and `config <-> odbc` | `sdk/src/config.rs`, `sdk/src/odbc/` |
 | DP5 | low | DP-COHESION | `code-path` | `too_many_lines` ratchet scans only `sdk/src`; server crate allows are unratcheted | `test-harness/tests/ffi_hot_path.rs`, `crates/flex-odbc-server/src/` |
 | DP6 | low | DP-COUPLING | `code-path` | `live_handles` is `pub` though only tests call it | `sdk/src/odbc/handles/registry.rs`, `sdk/src/odbc/handles/mod.rs` |
+| DP7 | high | DP-STATE | `code-path` | Async execution uses panic unwinding as control flow and runs the entry body twice | `sdk/src/odbc/async_exec.rs`, `sdk/src/odbc/handles/env.rs`, `sdk/src/odbc/ffi/statement/exec.rs` |
+| DP8 | medium | DP-COHESION | `code-path` | FFI statement modules still hold the statement domain; `fetch.rs` and `exec.rs` exceed 3,000 lines | `sdk/src/odbc/ffi/statement/` |
+| DP9 | medium | DP-COUPLING | `code-path` | Domain code still posts diagnostics and returns `SQLRETURN` as a side effect | `sdk/src/odbc/connect.rs`, `sdk/src/odbc/result_set.rs`, `sdk/src/odbc/ffi/` |
+| DP10 | medium | DP-COHESION | `code-path` | Long functions remain: 44 over 120 lines, 4 over 200; 30 `too_many_lines` allows in `sdk/src` | `sdk/src/odbc/attributes.rs`, `sdk/src/odbc/ffi/diagnostics.rs`, `sdk/src/setup_engine/engine.rs`, `sdk/src/connstr.rs` |
+| DP11 | medium | DP-COHESION | `code-path` | Mock sidecar `mod.rs` is 10,741 lines with string-based mode dispatch | `test-harness/src/bin/mock_sidecar/mod.rs` |
+| DP12 | low | DP-COUPLING | `code-path` | FFI code still passes statement ids as `usize` | `sdk/src/odbc/ffi/common.rs`, `sdk/src/odbc/ffi/catalog.rs`, `sdk/src/odbc/ffi/statement/` |
+| DP13 | low | DP-COHESION | `code-path` | `take_cursor` means both "check out" and "discard" | `sdk/src/odbc/ffi/statement/exec.rs`, `sdk/src/odbc/handles/statement.rs` |
+| DP14 | low | DP-COUPLING | `code-path` | `Descriptor.diags` is `pub` | `sdk/src/odbc/descriptor/mod.rs` |
+| DP15 | low | DP-COUPLING | `code-path` | `TIMEOUT_OVERRIDE_MS` test seam is not behind `test-seams` | `sdk/src/setup_engine/provider.rs` |
+| DP16 | low | DP-COUPLING | `code-path` | `Cursor` exposes public fields read directly by statement code | `sdk/src/odbc/result_set.rs`, `sdk/src/odbc/handles/statement.rs` |
+| DP17 | low | DP-STATE | `code-path` | `SidecarCapabilities` sits behind a `Mutex` and is cloned on every read | `sdk/src/sidecar.rs` |
+| DP18 | low | DP-COUPLING | `code-path` | Wire proto types leak into descriptor and conversion domain data | `sdk/src/odbc/descriptor/mod.rs`, `sdk/src/odbc/descriptor/record.rs`, `sdk/src/odbc/convert/value.rs` |
+| DP19 | low | DP-COHESION | `code-path` | A few diagnostic message copies remain | `sdk/src/odbc/ffi/statement/bulk.rs`, `sdk/src/odbc/connect.rs`, `sdk/src/odbc/enumerate.rs`, `sdk/src/odbc/auth/oauth_flow.rs` |
 
 ## Findings
 
@@ -64,6 +82,10 @@ roles. The two stage snapshots (`docs/architecture/design-patterns-map.md` and
   cursor.
 - **Scope.** One reviewable PR.
 - **Status.** open.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M8 (matched; same
+  finding, Medium in Grok's scale). Grok cites `handles/statement.rs:908-941`
+  and `ffi/statement/fetch.rs:1224-1255` at `17758d42`; at HEAD the sites are
+  `statement.rs:1041-1078` and `fetch.rs:1430-1462`.
 
 ### DP2 — medium — DP-STATE — `code-path`
 
@@ -95,6 +117,11 @@ roles. The two stage snapshots (`docs/architecture/design-patterns-map.md` and
   lock-free reads if needed.
 - **Scope.** One reviewable PR.
 - **Status.** open.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 L12 (matched in
+  substance; Grok rated it a Minor readability nit on `connected`,
+  `ever_connected`, and `browse_active`). This ledger keeps Medium because the
+  split also covers `refresh`, `session`, and `ConnectCancel` and the connect
+  ordering window.
 
 ### DP3 — medium — DP-COHESION — `code-path`
 
@@ -118,6 +145,10 @@ roles. The two stage snapshots (`docs/architecture/design-patterns-map.md` and
   `#[cfg(test)]` in the adapter; add a `large_file_splits.rs` guard.
 - **Scope.** One reviewable PR.
 - **Status.** open.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M6 (matched; same
+  finding, Medium) and L11 (same file over the 3,000-line budget). Grok cites
+  `mod win32` at `:1130-5834`; at HEAD the file is 7,409 lines with the test
+  module at `:5834`.
 
 ### DP4 — medium — DP-COUPLING — `code-path`
 
@@ -151,6 +182,10 @@ roles. The two stage snapshots (`docs/architecture/design-patterns-map.md` and
   `config.rs:24-26` no longer imports `odbc`.
 - **Scope.** One reviewable PR per cycle.
 - **Status.** open.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M5 (matched; same
+  finding, Medium). Grok lists the same cycles plus `oauth`↔`odbc`,
+  `platform`↔`oauth`, `launcher`↔`odbc`, `trace`→`odbc`, and `ffi` cycles;
+  this ledger's DP4 evidence covers the `odbc` SCC and `config <-> odbc`.
 
 ### DP5 — low — DP-COHESION — `code-path`
 
@@ -172,6 +207,10 @@ roles. The two stage snapshots (`docs/architecture/design-patterns-map.md` and
   bound, and extract the ten catalog arms in `Router::call` into a helper.
 - **Scope.** One reviewable PR.
 - **Status.** open.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M9 is related but
+  distinct: M9 reports long functions and `too_many_lines` allows in `sdk/src`
+  (added as DP10); DP5 is the server-crate ratchet coverage gap. Grok does not
+  mention the server crate.
 
 ### DP6 — low — DP-COUPLING — `code-path`
 
@@ -189,6 +228,255 @@ roles. The two stage snapshots (`docs/architecture/design-patterns-map.md` and
   remove it from the `pub use` list (or gate the re-export with `#[cfg(test)]`).
 - **Scope.** One reviewable PR.
 - **Status.** open.
+- **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M7 (matched in
+  substance; Grok's scope is broader: all handle/registry `pub use` items at
+  `handles/mod.rs:24-34`, not only `live_handles`). This ledger keeps DP6
+  scoped to `live_handles`; the broader visibility surface is noted in the
+  reconciliation.
+
+### DP7 — high — DP-STATE — `code-path`
+
+- **Evidence.** `sdk/src/odbc/async_exec.rs:75-77` (`probe_check` calls
+  `resume_unwind(Box::new(AsyncProbe))`), `:145-164` (`run_async_capable` sets
+  a thread-local `PROBE`, runs `catch_unwind(&body)`, and on `AsyncProbe`
+  calls `start_worker`, which runs `body` again), `sdk/src/odbc/handles/env.rs:954,1001,1079`
+  (`probe_check()` at the start of `request_on`, `request`, and
+  `request_with_refresh_on`), `sdk/src/odbc/ffi/statement/exec.rs:752,848,1026,1123,1346,2360,2883`
+  (`run_async_capable` wrappers for `SQLExecDirect(W)`, `SQLPrepare(W)`,
+  `SQLExecute`, `SQLMoreResults`, and `SQLDescribeParam`). Contrast:
+  `sdk/src/odbc/ffi/catalog.rs:404-407` starts the worker with owned filters
+  and no probe.
+- **Pattern / anti-pattern.** Exceptions as control flow; hidden re-execution;
+  action at a distance.
+- **Problem.** Every step the body takes before its first sidecar request runs
+  twice: once in the probe, once in the worker. For `SQLExecDirect` that
+  includes `clear_statement_diags`, parameter conversion, and
+  `begin_exec_direct`, which resets execution state and closes the old cursor.
+  Nothing enforces that these steps are repeatable, so a new non-repeatable
+  step before the first request runs twice only when async is on. The async
+  decision is hidden in the transport send path (`env.rs`): a new request
+  helper that forgets `probe_check` runs synchronously, and a helper called
+  for a non-async reason during a probe unwinds by mistake. Unwinding runs
+  `Drop` code and interacts with the FFI `catch_unwind` firewall. Polling
+  depends on a thread-local function name set by the trace wrapper
+  (`ffi/trace.rs:92`) and compared as a string with `async_op.tag`
+  (`async_exec.rs:226-227`, `handles/statement.rs:906`).
+- **Smallest proposed fix.** Use the catalog pattern for all async-capable
+  calls: split each entry into a synchronous prepare step (validate, read
+  pointers into owned data, return a typed command) and a request step the
+  worker runs; pass the function identity as an enum instead of
+  `&'static str`.
+- **Scope.** One reviewable PR (or one per entry family).
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 H1);
+  re-verified at HEAD `45489c17`.
+
+### DP8 — medium — DP-COHESION — `code-path`
+
+- **Evidence.** `sdk/src/odbc/ffi/statement/`: `fetch.rs` 3,493 lines,
+  `exec.rs` 3,260, `mod.rs` 2,767, `catalog.rs` 1,812, `bulk.rs` 1,699,
+  `descriptor.rs` 1,233, `attributes.rs` 1,052, `array.rs` 624 (15,940 total).
+  Domain logic sits in non-export functions such as `exec_direct`
+  (`exec.rs:122`), `run_exec_direct` (`:413`), `run_execute` (`:1362`),
+  `finish_data_at_execution` (`:1790`), `set_pos` (`fetch.rs:554`),
+  `fetch_forward_only` (`:1467`), `fetch_rowset` (`:1974`), `fetch_static`
+  (`:2174`), and `bulk_operations` (`bulk.rs:186`). There is no `odbc::stmt`
+  domain module.
+- **Pattern / anti-pattern.** Adapter that holds the domain.
+- **Problem.** The file split (#803) cut merge conflicts, but the logic is
+  still tied to raw pointers, `SQLRETURN`, and the global registry, so it
+  cannot be unit-tested without the ABI. `fetch.rs` and `exec.rs` exceed the
+  3,000-line budget and are grandfathered
+  (`scripts/check-rs-line-budget.ps1`). This overlaps the "Accepted by design"
+  entry for the file split (ADR 0003 §4 sub-domain split; G8-1); Grok's
+  concern is domain placement, not file size.
+- **Smallest proposed fix.** Move the non-export logic into
+  `odbc::stmt::{exec, fetch, set_pos, bulk}` that takes typed inputs and
+  returns `Result<SqlOk, OdbcError>`; drive it with the existing
+  `FakeSidecar` seam.
+- **Scope.** One reviewable PR per family.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 M1);
+  re-verified at HEAD `45489c17`. Overlaps the Accepted by design entry; see
+  Disputes.
+
+### DP9 — medium — DP-COUPLING — `code-path`
+
+- **Evidence.** 35 `Result<_, SQLRETURN>` signatures in `sdk/src/odbc` at HEAD
+  (Grok counted 40 at `17758d42`): `ffi/statement/fetch.rs` 13, `connect.rs`
+  6, `ffi/common.rs` 5, `ffi/statement/exec.rs` 6, `array.rs` 2, `bulk.rs` 1,
+  `descriptor.rs` 1, `result_set.rs` 1. Example: `connect.rs:987-997`
+  `session_for_connect` calls `dbc.diags().set(failure.sql_state, ...)` and
+  returns `Err(SQL_ERROR)`. `result_set.rs:1156` `get_data` takes
+  `diags: &DiagSink` and returns `SQLRETURN` (31 direct `diags.set/push` calls
+  in `result_set.rs`). Some are fine: `StmtCtx::resolve` (`ffi/common.rs:105-110`)
+  returns `SQL_INVALID_HANDLE` with no diagnostic.
+- **Pattern / anti-pattern.** Errors as side effects.
+- **Problem.** `Err(SQLRETURN)` hides which diagnostic was posted. Callers
+  cannot use `?` into `OdbcError`, and tests must read the sink to know the
+  cause.
+- **Smallest proposed fix.** Return `Result<T, OdbcError>` (or a small
+  `ResolveError` for invalid handles) and let `finish` post the diagnostic.
+- **Scope.** One reviewable PR per module family.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 M3);
+  re-verified at HEAD `45489c17`.
+
+### DP10 — medium — DP-COHESION — `code-path`
+
+- **Evidence.** 44 non-test functions in `sdk/src` are over 120 lines, 4 are
+  over 200: `attributes.rs:614` `set` (231 lines, allow at `:613`),
+  `ffi/diagnostics.rs:281` `SQLGetDiagField` (222, allow at `:280`),
+  `setup_engine/engine.rs:661` `run_inner` (216, allow at `:660`),
+  `connstr.rs:630` `validate_property` (206, allow at `:629`). Others:
+  `fetch_rowset` (`fetch.rs:1974`, 198), `oauth_flow.rs:657` `run` (197, allow
+  at `:656`), `plan_connect` (`setup_glue.rs:74`, 179, allow at `:73`). 30
+  `#[allow(clippy::too_many_lines)]` sites in `sdk/src` at HEAD (Grok counted
+  29 at `17758d42`), and `too_many_arguments` allows (Grok counts 14).
+- **Pattern / anti-pattern.** Long Method.
+- **Problem.** Long functions are harder to review, and AI edits can break a
+  branch that is off screen. The lint is `warn` and the gate runs
+  `-D warnings`, so the allows are the only thing keeping the gate green;
+  there is no bound on new allows in `sdk/src` (DP5 covers the server crate).
+- **Smallest proposed fix.** Split the four functions over 200 lines first,
+  and turn the allows into a ratchet that can only go down.
+- **Scope.** One reviewable PR per function or family.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 M9);
+  re-verified at HEAD `45489c17`.
+
+### DP11 — medium — DP-COHESION — `code-path`
+
+- **Evidence.** `test-harness/src/bin/mock_sidecar/mod.rs` is 10,741 lines at
+  HEAD (Grok counted 10,740 at `17758d42`; about 7,395 before its test module
+  at `:7396`). Handlers are split into `handlers/*.rs`, but `mod.rs` still
+  holds the mode dispatch and reply builders (Grok counts 74 functions). The
+  mode list in the header doc (`:9-12`) is a long set of mode strings, and
+  `mod.rs` has 78 `mode == "..."` / `starts_with` checks at HEAD (Grok counted
+  about 75).
+- **Pattern / anti-pattern.** God module; stringly-typed dispatch.
+- **Problem.** Most ABI tests depend on this fixture. A typo in a mode string
+  is not caught by the compiler, and the file is hard to review.
+- **Smallest proposed fix.** Parse `MOCK_SIDECAR_MODE` once into an enum, and
+  move the remaining mode handling and reply builders out of `mod.rs`.
+- **Scope.** One reviewable PR.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 M10);
+  re-verified at HEAD `45489c17`.
+
+### DP12 — low — DP-COUPLING — `code-path`
+
+- **Evidence.** `StmtCtx.stmt_id: usize` (`ffi/common.rs:99`),
+  `run_catalog_request` `stmt_id: usize` (`ffi/catalog.rs:414`), and many
+  `stmt_id: usize` parameters in `fetch.rs`, `exec.rs`, and `bulk.rs` (for
+  example `bulk.rs:169,198,355,1378,1389,1400,1601,1613,1633`;
+  `fetch.rs:713,734,1036,1259,1470,1707,1771`). `impl From<usize> for
+  WireStmtId` (`handles/ids.rs:172`) lets any `usize` become a wire id.
+- **Pattern / anti-pattern.** Primitive obsession at the FFI boundary.
+- **Problem.** The typed `StmtId`/`WireStmtId` newtypes exist, but FFI helpers
+  still pass raw `usize`, so the compiler cannot catch a mix-up between
+  statement ids and other integers.
+- **Smallest proposed fix.** Thread `StmtId`/`WireStmtId` through the FFI
+  helpers and remove the blanket `From<usize>` conversion.
+- **Scope.** One reviewable PR.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 L1);
+  re-verified at HEAD `45489c17`.
+
+### DP13 — low — DP-COHESION — `code-path`
+
+- **Evidence.** `exec.rs:2249` `let _ = stmt.take_cursor();` drops the cursor;
+  `take_cursor` is also the checkout used by `CursorGuard` (`fetch.rs:1439`)
+  and other callers (`ffi/statement/mod.rs:285,837,1896`).
+- **Pattern / anti-pattern.** Overloaded method name / ambiguous API.
+- **Problem.** `take_cursor` means both "check out" and "discard"; a reader
+  cannot tell whether the cursor is restored or dropped.
+- **Smallest proposed fix.** Add a `drop_cursor` method for the discard case
+  and keep `take_cursor` for checkout.
+- **Scope.** One reviewable PR.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 L2);
+  re-verified at HEAD `45489c17`.
+
+### DP14 — low — DP-COUPLING — `code-path`
+
+- **Evidence.** `Descriptor.diags` is `pub` (`descriptor/mod.rs:204`), unlike
+  the private handle fields.
+- **Pattern / anti-pattern.** Over-broad visibility.
+- **Problem.** The diagnostic sink is exposed as a public field, so callers
+  can mutate it directly instead of going through the descriptor's methods.
+- **Smallest proposed fix.** Make `diags` private and expose the needed
+  accessor(s).
+- **Scope.** One reviewable PR.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 L3);
+  re-verified at HEAD `45489c17`.
+
+### DP15 — low — DP-COUPLING — `code-path`
+
+- **Evidence.** `setup_engine/provider.rs:35` `static TIMEOUT_OVERRIDE_MS:
+  AtomicU64` and `:39` `pub fn set_provider_timeout_override` are not behind
+  `test-seams`.
+- **Pattern / anti-pattern.** Test seam in production.
+- **Problem.** A test-only override ships in release builds and is reachable
+  from production code.
+- **Smallest proposed fix.** Gate the static and setter with
+  `#[cfg(any(test, feature = "test-seams"))]`.
+- **Scope.** One reviewable PR.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 L4);
+  re-verified at HEAD `45489c17`.
+
+### DP16 — low — DP-COUPLING — `code-path`
+
+- **Evidence.** `Cursor` has public fields (`result_set.rs:409-418`: `page`,
+  `next_row`, `exhausted`, `limit`, `delivered`, ...), read directly in
+  `handles/statement.rs:2291-2300` (Grok cites `:2086-2095` at `17758d42`).
+- **Pattern / anti-pattern.** Leaky encapsulation.
+- **Problem.** Statement code reaches into cursor internals instead of using
+  cursor methods, so cursor invariants are not enforced in one place.
+- **Smallest proposed fix.** Make the fields private and expose the needed
+  methods.
+- **Scope.** One reviewable PR.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 L5);
+  re-verified at HEAD `45489c17`.
+
+### DP17 — low — DP-STATE — `code-path`
+
+- **Evidence.** `sidecar.rs:220` `capabilities: Mutex<SidecarCapabilities>`;
+  `:321-323` `capabilities()` returns `lock(&self.capabilities).clone()`;
+  `:315-318` `install_capabilities` clones on write.
+- **Pattern / anti-pattern.** Mutable lock for a fixed handshake fact.
+- **Problem.** Capabilities are set once at handshake but sit behind a `Mutex`
+  and are cloned on every read.
+- **Smallest proposed fix.** Use `OnceLock<SidecarCapabilities>` (or an `Arc`
+  swap) and return a reference or cheap clone.
+- **Scope.** One reviewable PR.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 L6);
+  re-verified at HEAD `45489c17`.
+
+### DP18 — low — DP-COUPLING — `code-path`
+
+- **Evidence.** `descriptor/mod.rs:24` `use flex_odbc_proto::Column`;
+  `descriptor/record.rs:79-80` `DescriptorRecord { pub column: Column }`;
+  `convert/value.rs:9` imports proto `Cell`/`Column`/`Value` and
+  `value_from_cell` (`:35`) works on them.
+- **Pattern / anti-pattern.** Wire types leak into domain data.
+- **Problem.** Descriptor records and conversion code depend on generated
+  proto types, so a wire-schema change ripples into domain modules.
+- **Smallest proposed fix.** Map proto `Column`/`Cell`/`Value` to domain types
+  at the boundary and keep proto types out of descriptor records and
+  conversion.
+- **Scope.** One reviewable PR.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 L7);
+  re-verified at HEAD `45489c17`.
+
+### DP19 — low — DP-COHESION — `code-path`
+
+- **Evidence.** `ffi/statement/bulk.rs:606` `"Invalid string or buffer length"`
+  next to `INVALID_LENGTH_MESSAGE` (`diag.rs:62`); `"Sidecar communication
+  failed"` built by hand in `connect.rs:745,1092`, `enumerate.rs:371`, and
+  `auth/oauth_flow.rs:772,815` (Grok cites `bulk.rs:460`,
+  `connect.rs:744,1092`, `enumerate.rs:371`, `oauth_flow.rs:772` at
+  `17758d42`).
+- **Pattern / anti-pattern.** Duplicated message literals.
+- **Problem.** Message copies drift from the shared constants/helpers.
+- **Smallest proposed fix.** Use `INVALID_LENGTH_MESSAGE` and the shared
+  sidecar-communication message helper.
+- **Scope.** One reviewable PR.
+- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 L8);
+  re-verified at HEAD `45489c17`.
 
 ## Disputed — human decision required
 
@@ -273,3 +561,106 @@ numbering from the highest ID in this file.
 Run the audit with `.\scripts\audit.ps1 -Kind design-patterns` or
 `/design-patterns-audit`. The guard is
 `.\scripts\check-audit-deliverable.ps1 -Deliverable docs/architecture/design-patterns-agreed-findings.md -Prefix DP -BaselineRef HEAD`.
+
+## Grok review reconciliation (2026-12-27)
+
+Provenance: `.local/grok-reviews/08-design-patterns-review.md` (Grok, Pass 8
+re-run, reviewed `main` `17758d42`, 2026-12-24). Reconciled 2026-12-27 against
+this ledger at worktree HEAD `45489c17` (code identical to audit base
+`2120401d`). The review's 23 findings (1 High, 10 Medium, 12 Minor) are diffed
+by substance, not ID. Every Grok-only finding was re-verified in code at
+`45489c17`. No source, test, spec, baseline, or configuration changed in this
+reconciliation.
+
+Counts: **5 matched** (DP1↔M8, DP2↔L12, DP3↔M6/L11, DP4↔M5, DP6↔M7),
+**13 Grok-only findings added as DP7–DP19** (H1, M1, M3, M9, M10, L1–L8),
+**1 ours-only finding** (DP5; plus ledger entries Grok did not address, listed
+below). Two Grok-only findings (M2, M4) and L9 are owned by other ledgers and
+were not minted as DP IDs; L10 is covered by an Accepted by design entry.
+
+### Matched findings
+
+| Grok | Grok severity | Deliverable entry | Disposition / note |
+|---|---|---|---|
+| M8 | Medium | DP1 (open) | Cursor checkout/restore without a generation. |
+| L12 | Minor | DP2 (open) | Connection lifecycle split across atomics/mutexes; Grok rated it a readability nit, this ledger keeps Medium. |
+| M6, L11 | Medium, Minor | DP3 (open) | `setup_engine/dialog.rs` god module; L11 is the same file over the 3,000-line budget. |
+| M5 | Medium | DP4 (open) | Production module cycles; Grok lists the same cycles plus `oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `trace`→`odbc`, and `ffi` cycles. |
+| M7 | Medium | DP6 (open) | Handle/registry internals `pub`; Grok's scope is broader than DP6's `live_handles`. |
+
+### Grok-only findings (added as DP7–DP19)
+
+| Grok | New ID | Severity | One line | Status |
+|---|---|---|---|---|
+| H1 | DP7 | High | Async execution uses panic unwinding as control flow and runs the entry body twice | open |
+| M1 | DP8 | Medium | FFI statement modules still hold the statement domain; `fetch.rs` and `exec.rs` exceed 3,000 lines | open |
+| M3 | DP9 | Medium | Domain code still posts diagnostics and returns `SQLRETURN` as a side effect | open |
+| M9 | DP10 | Medium | Long functions remain: 44 over 120 lines, 4 over 200; 30 `too_many_lines` allows in `sdk/src` | open |
+| M10 | DP11 | Medium | Mock sidecar `mod.rs` is 10,741 lines with string-based mode dispatch | open |
+| L1 | DP12 | Low | FFI code still passes statement ids as `usize` | open |
+| L2 | DP13 | Low | `take_cursor` means both "check out" and "discard" | open |
+| L3 | DP14 | Low | `Descriptor.diags` is `pub` | open |
+| L4 | DP15 | Low | `TIMEOUT_OVERRIDE_MS` test seam is not behind `test-seams` | open |
+| L5 | DP16 | Low | `Cursor` exposes public fields read directly by statement code | open |
+| L6 | DP17 | Low | `SidecarCapabilities` sits behind a `Mutex` and is cloned on every read | open |
+| L7 | DP18 | Low | Wire proto types leak into descriptor and conversion domain data | open |
+| L8 | DP19 | Low | A few diagnostic message copies remain | open |
+
+### Grok-only findings not minted (owned by other ledgers or accepted by design)
+
+| Grok | Substance | Disposition |
+|---|---|---|
+| M2 | Streamed, bulk, and async phases live outside `StmtState` | Owned by architecture G8-7; already recorded in Rejected (no duplicate DP ID). |
+| M4 | SQLSTATE is still `&'static str` in four error types with a silent `HY000` fallback | Owned by architecture G8-21 / G8-29; already recorded in Rejected (no duplicate DP ID). |
+| L9 | `OdbcError` conversions fall back to `HY000` in silence | Same as M4; owned by architecture G8-21 / G8-29. |
+| L10 | Java and C# samples keep hand-written routers | Covered by the Accepted by design entry for cross-language sample/mock duplication (F20 withdrawn). |
+
+### Ours-only findings (missed by Grok)
+
+| Deliverable entry | Ours-only finding |
+|---|---|
+| DP5 | `too_many_lines` ratchet scans only `sdk/src`; server-crate allows are unratcheted. Grok M9 covers long functions and allows in `sdk/src` but does not mention the server crate. |
+
+Grok's progress table also confirms the Dec 17 status: 23 fixed, 10 partly
+fixed, 0 fully open. The remaining debt maps to DP1 (old M4/M8), DP3 (old M1
+residue), DP4 (old M2 residue), DP7 (new async probe), DP8 (old M1), DP9 (old
+E1), DP10 (old A4), and DP11 (old mock size).
+
+### Disputes / uncertainties
+
+- No finding is disputed.
+- DP8 (Grok M1) overlaps the "Accepted by design" entry for the
+  `ffi/statement/exec.rs` and `fetch.rs` file split (ADR 0003 §4; G8-1). The
+  accepted entry addresses file size and function-family mixing; Grok's
+  concern is domain placement (no `odbc::stmt` module, logic tied to raw
+  pointers and `SQLRETURN`). Kept open as DP8; a human decision can fold it
+  into the accepted entry or keep it as a finding.
+- DP2 vs Grok L12: Grok rated the split connection state a Minor readability
+  nit; this ledger keeps Medium because the split also covers `refresh`,
+  `session`, and `ConnectCancel` and the connect ordering window.
+- DP6 vs Grok M7: Grok's M7 is broader (all handle/registry `pub use` items at
+  `handles/mod.rs:24-34`); DP6 is scoped to `live_handles`. If the broader
+  visibility surface is wanted as its own finding, it can be split from DP6.
+- DP5 vs Grok M9: related but distinct (server-crate ratchet gap vs long
+  functions in `sdk/src`); both are open.
+- Grok's counts and line numbers are from `17758d42`; at HEAD `45489c17` the
+  counts are 35 `Result<_, SQLRETURN>` signatures (Grok 40), 30
+  `too_many_lines` allows in `sdk/src` (Grok 29), and 78 mock mode checks
+  (Grok about 75). The cited sites were re-verified at HEAD.
+- Grok's review is a re-run of the Dec 17 pass; its progress table is
+  consistent with this ledger's fresh audit and adds no status change to
+  DP1–DP6.
+
+### Suggested order (Grok reconciliation)
+
+1. **DP7** — high; replace the async probe with a prepare/request split (the
+   catalog path already shows the shape).
+2. **DP1** — medium; guard cursor restore (already first in the main order).
+3. **DP2** — medium; connection state enum.
+4. **DP4** — medium; break cycles one at a time.
+5. **DP9**, **DP8** — medium; return `OdbcError` instead of `SQLRETURN`, then
+   move FFI logic into domain modules.
+6. **DP3**, **DP10**, **DP11** — medium; split the dialog Win32 module, long
+   functions, and the mock sidecar.
+7. **DP5**, **DP6**, **DP12–DP19** — low; ratchet, visibility, and minor
+   cleanups.
