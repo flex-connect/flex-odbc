@@ -41,7 +41,7 @@ ODBC 3.5 compliance and the error/diagnostics surface.
 `ffi` writes `docs/ffi/agreed-findings.md` with `A` IDs (the 2026-12-16 Grok
 intake uses `G5-*`). It covers FFI, ABI, and panic safety.
 `design-patterns` writes
-`docs/architecture/design-patterns-agreed-findings.md` with `DP` IDs. It
+`docs/design-patterns/agreed-findings.md` with `DP` IDs. It
 covers module-level design: cohesion, coupling, state, dispatch, errors, and
 domain placement.
 `concurrency` writes `docs/concurrency/agreed-findings.md` with `T` IDs. It
@@ -138,7 +138,7 @@ switch ($auditKind) {
     'performance' { $deliverable = 'docs\performance\agreed-findings.md'; $prefix = 'P' }
     'compliance' { $deliverable = 'docs\compliance\agreed-findings.md'; $prefix = 'C' }
     'ffi' { $deliverable = 'docs\ffi\agreed-findings.md'; $prefix = 'A' }
-    'design-patterns' { $deliverable = 'docs\architecture\design-patterns-agreed-findings.md'; $prefix = 'DP' }
+    'design-patterns' { $deliverable = 'docs\design-patterns\agreed-findings.md'; $prefix = 'DP' }
     'concurrency' { $deliverable = 'docs\concurrency\agreed-findings.md'; $prefix = 'T' }
     'test-quality' { $deliverable = 'docs\testing\agreed-findings.md'; $prefix = 'Q' }
     'wire-protocol' { $deliverable = 'docs\wire\agreed-findings.md'; $prefix = 'V' }

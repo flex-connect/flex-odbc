@@ -107,7 +107,7 @@ try {
                 @{ Deliverable = 'docs/performance/agreed-findings.md'; Prefix = 'P' },
                 @{ Deliverable = 'docs/compliance/agreed-findings.md'; Prefix = 'C' },
                 @{ Deliverable = 'docs/ffi/agreed-findings.md'; Prefix = 'A' },
-                @{ Deliverable = 'docs/architecture/design-patterns-agreed-findings.md'; Prefix = 'DP' },
+                @{ Deliverable = 'docs/design-patterns/agreed-findings.md'; Prefix = 'DP' },
                 @{ Deliverable = 'docs/concurrency/agreed-findings.md'; Prefix = 'T' },
                 @{ Deliverable = 'docs/testing/agreed-findings.md'; Prefix = 'Q' },
                 @{ Deliverable = 'docs/wire/agreed-findings.md'; Prefix = 'V' })) {

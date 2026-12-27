@@ -7,16 +7,16 @@ owns system-level structure and the `F` ledger) and not a runtime-bug audit.
 
 The audit is read-only for source, tests, specs, baselines, configuration, and
 queue state. Each accepted finding maps to one reviewable PR through the normal
-roles. The two stage snapshots (`docs/architecture/design-patterns-map.md` and
-`docs/architecture/design-patterns-review.md`) are git-ignored.
+roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` and
+`docs/design-patterns/design-patterns-review.md`) are git-ignored.
 
 ## Run header
 
 - Date: 2026-12-27.
 - Base commit: `2120401d` (worktree HEAD `45489c17`; code identical to the
   base for the audited paths).
-- Inputs: `docs/architecture/design-patterns-map.md` (cartographer refresh at
-  `2120401d`, 63,210 bytes) and `docs/architecture/design-patterns-review.md`
+- Inputs: `docs/design-patterns/design-patterns-map.md` (cartographer refresh at
+  `2120401d`, 63,210 bytes) and `docs/design-patterns/design-patterns-review.md`
   (evaluator; DP1–DP6), both git-ignored snapshots. Prior deliverable recorded
   0 findings.
 - Counts: **0 carried open, 0 closed this run, 6 new, 0 disputed; 13
@@ -560,7 +560,7 @@ numbering from the highest ID in this file.
 
 Run the audit with `.\scripts\audit.ps1 -Kind design-patterns` or
 `/design-patterns-audit`. The guard is
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/architecture/design-patterns-agreed-findings.md -Prefix DP -BaselineRef HEAD`.
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/design-patterns/agreed-findings.md -Prefix DP -BaselineRef HEAD`.
 
 ## Grok review reconciliation (2026-12-27)
 

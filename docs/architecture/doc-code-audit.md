@@ -1060,7 +1060,7 @@ None. No finding was withdrawn.
 
 Dated snapshots, plans, and generated artifacts stay out of scope:
 `docs/architecture/grpc-runtime-spike.md`, `agreed-findings.md`,
-`design-patterns-agreed-findings.md`, `code-map.md`, `design-review.md`,
+`docs/design-patterns/agreed-findings.md`, `code-map.md`, `design-review.md`,
 `doc-map.md`, `doc-review.md`, and this deliverable itself;
 `docs/claude-code-token-tuning*.md` (no tracked files at `7753b981`),
 `docs/token-usage-baseline.md`, `docs/security-review.md`,

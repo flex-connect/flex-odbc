@@ -1,6 +1,6 @@
 ---
 name: design-patterns-cartographer
-description: Map flex-odbc module boundaries, cycles, sizes, visibility, and dispatch; write docs/architecture/design-patterns-map.md.
+description: Map flex-odbc module boundaries, cycles, sizes, visibility, and dispatch; write docs/design-patterns/design-patterns-map.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: haiku
 ---
@@ -11,7 +11,7 @@ dispatch style, error types, and duplication. Do not judge severity or change
 code.
 
 Output: write exactly one file,
-`docs/architecture/design-patterns-map.md`. Do not edit, create, or delete
+`docs/design-patterns/design-patterns-map.md`. Do not edit, create, or delete
 anything else. Do not commit or push. Do not run builds, tests, or samples;
 PowerShell is for read-only commands only (`git`, `Get-Content`,
 `Select-String`, and small read-only scripts that count lines or parse `use`

@@ -99,7 +99,7 @@ SQL.LOG
 # docs/workflow/agreed-findings.md, docs/memory/agreed-findings.md,
 # docs/performance/agreed-findings.md, docs/compliance/agreed-findings.md,
 # docs/ffi/agreed-findings.md,
-# docs/architecture/design-patterns-agreed-findings.md,
+# docs/design-patterns/agreed-findings.md,
 # docs/concurrency/agreed-findings.md, docs/testing/agreed-findings.md,
 # docs/wire/agreed-findings.md, and docs/deferred/backlog-audit.md) are
 # tracked.
@@ -107,8 +107,8 @@ docs/architecture/code-map.md
 docs/architecture/design-review.md
 docs/architecture/doc-map.md
 docs/architecture/doc-review.md
-docs/architecture/design-patterns-map.md
-docs/architecture/design-patterns-review.md
+docs/design-patterns/design-patterns-map.md
+docs/design-patterns/design-patterns-review.md
 docs/security/security-map.md
 docs/security/security-review.md
 docs/workflow/workflow-map.md
