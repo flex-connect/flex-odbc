@@ -29,6 +29,9 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
   substance against DP1–DP6 and reconciled 2026-12-27 at worktree HEAD
   `45489c17`. It added DP7–DP19; see the reconciliation section at the end.
 - Evidence status: 19 `code-path`, 0 `existing-instrumentation`, 0 `unverified`.
+- Owner decisions (2026-12-27): **DP8** — real issue, needs a fix; kept open as
+  a finding (not folded into the accepted file-split entry). **DP6** — folded
+  into architecture G8-3 (`11-visibility-facade`); marked covered by G8-3.
 - No source code, test, spec, baseline, configuration, or queue state changed
   in this task.
 
@@ -233,6 +236,9 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
   `handles/mod.rs:24-34`, not only `live_handles`). This ledger keeps DP6
   scoped to `live_handles`; the broader visibility surface is noted in the
   reconciliation.
+- **Decision (2026-12-27):** folded into architecture G8-3
+  (`11-visibility-facade`); marked covered by G8-3. **Status:** covered by
+  G8-3.
 
 ### DP7 — high — DP-STATE — `code-path`
 
@@ -297,6 +303,9 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
 - **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 M1);
   re-verified at HEAD `45489c17`. Overlaps the Accepted by design entry; see
   Disputes.
+- **Decision (2026-12-27):** real issue, needs a fix; kept open as a finding
+  (not folded into the accepted file-split entry). **Status:** open —
+  confirmed.
 
 ### DP9 — medium — DP-COUPLING — `code-path`
 
@@ -633,14 +642,15 @@ E1), DP10 (old A4), and DP11 (old mock size).
   `ffi/statement/exec.rs` and `fetch.rs` file split (ADR 0003 §4; G8-1). The
   accepted entry addresses file size and function-family mixing; Grok's
   concern is domain placement (no `odbc::stmt` module, logic tied to raw
-  pointers and `SQLRETURN`). Kept open as DP8; a human decision can fold it
-  into the accepted entry or keep it as a finding.
+  pointers and `SQLRETURN`). **Decided 2026-12-27:** real issue, needs a fix;
+  kept open as DP8 (not folded into the accepted entry).
 - DP2 vs Grok L12: Grok rated the split connection state a Minor readability
   nit; this ledger keeps Medium because the split also covers `refresh`,
   `session`, and `ConnectCancel` and the connect ordering window.
 - DP6 vs Grok M7: Grok's M7 is broader (all handle/registry `pub use` items at
-  `handles/mod.rs:24-34`); DP6 is scoped to `live_handles`. If the broader
-  visibility surface is wanted as its own finding, it can be split from DP6.
+  `handles/mod.rs:24-34`); DP6 is scoped to `live_handles`. **Decided
+  2026-12-27:** DP6 is folded into architecture G8-3 (`11-visibility-facade`)
+  and marked covered by G8-3.
 - DP5 vs Grok M9: related but distinct (server-crate ratchet gap vs long
   functions in `sdk/src`); both are open.
 - Grok's counts and line numbers are from `17758d42`; at HEAD `45489c17` the
