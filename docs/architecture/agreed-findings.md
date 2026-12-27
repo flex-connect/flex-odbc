@@ -422,15 +422,19 @@ wire bullets. One drift class remains.
   execute → fetch with the cursor out → an ODBC function that checks the open
   cursor. Current `StmtState` is `Allocated`, `Prepared { query, columns }`,
   `Executed { origin, row_count, cursor: Option<ResultSet> }`, and
-  `NeedData { prior, dae }` (`statement.rs:629-648`); there is no separate
-  open-cursor state. The statement owns the cursor and delegates; add a
-  `CursorOpen` state (not `Executing`; `Executing` is for query execution, and
-  after a successful execute that installs a result set the statement enters
-  `CursorOpen`) or a checked-out flag on that state so `has_open_cursor` stays
-  true while the cursor is out and `restore_cursor` cannot overwrite a state
-  change made during the fetch. Add a regression test: execute, fetch with the
-  cursor out, call an ODBC function that checks the open cursor (e.g.
-  `SQLPrepare`/`SQLExecute` → `24000`), plus a concurrent cancel case.
+  `NeedData { prior, dae }` (`statement.rs:629-648`). Keep `Executed` as the
+  post-execution state: it may or may not hold a cursor/result set (a query
+  with no result has no cursor, and `SQLMoreResults` may close or open a
+  cursor); do not add a separate `CursorOpen` state. Add an `Executing` state
+  for an in-flight query (cancel is allowed only while the query is executing);
+  optionally add a `Preparing` state so a prepare can be cancelled too. The
+  statement owns the cursor and delegates; while a fetch has the cursor checked
+  out, the statement stays in `Executed` (with a checked-out flag or
+  equivalent) so `has_open_cursor` stays true and `restore_cursor` cannot
+  overwrite a state change made during the fetch. Add a regression test:
+  execute, fetch with the cursor out, call an ODBC function that checks the
+  open cursor (e.g. `SQLPrepare`/`SQLExecute` → `24000`), plus a concurrent
+  cancel case.
 - Classification: concurrency / latent race (judgment call).
 - Counter-round: accepted (medium, latent) from the Grok review reconciliation
   (Grok M4); re-verified at `b91f730c`.
