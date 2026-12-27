@@ -711,13 +711,18 @@ Grok reconciliation additions (2026-12-27), ranked by structural impact:
 
 1. **F29** (high, transport) — map `Code::DeadlineExceeded` to a per-request
    timeout so a query timeout cannot shut down the session; add a unit test.
-2. **F30** (medium, module boundaries) — break the host dependency cycles with
-   neutral types; overlaps the existing module-split tasks.
-3. **F31** (medium, latent race) — guard `restore_cursor` against a state change
-   during a fetch.
-4. **F32** (medium, SQL normalization) — add Appendix E renames and
-   `TIMESTAMPADD`/`TIMESTAMPDIFF` to the `tsql` profile, or document the
-   sidecar requirement.
+2. **F30** (medium, module boundaries) — still open; needs a follow-up task to
+   break the host dependency cycles with neutral types. The five named
+   module-split tasks are landed and closed and did not break the cycles.
+3. **F31** (medium, latent race) — confirmed bug/latent race; keep `Executed`
+   (optional cursor), add `Executing` (and optional `Preparing`) states, and
+   keep the cursor checked out in `Executed` so `has_open_cursor` stays true
+   and `restore_cursor` cannot overwrite a state change during a fetch; add the
+   regression test.
+4. **F32** (medium, SQL normalization) — host normalizer is dialect-neutral:
+   tokenize and unescape ODBC escapes only; remove dialect-specific rewrites
+   and function-name renames. Positive tests use ANSI standard SQL; negative
+   tests assert non-ANSI syntax passes through unchanged.
 5. **F33** (low, teardown) — flush deferred notices without waiting for the
    next request.
 6. **F34** (low, encapsulation) — make the `Cursor`/`ResultSet`/`TypeInfo` proto
@@ -1714,10 +1719,20 @@ partly fixed, 3.4 partly fixed, 4.1 fixed, 4.2 mostly fixed, 4.3 mostly fixed,
   treats unknown statuses as fatal.
 - M2 (F30) overlaps existing module-split tasks (G8-2, G8-5, G8-6, G8-12,
   G8-32); the new finding records the cycles as a whole, not a duplicate task.
+  Owner decision (2026-12-27): still open; needs a follow-up task.
 - M4 (F31) is latent today because cancel does not change cursor state; it
   becomes live if a cancel path starts changing statement state during a fetch.
+  Owner decision (2026-12-27): confirmed bug/latent race; keep `Executed`
+  (optional cursor), add `Executing` (and optional `Preparing`) states, and
+  keep the cursor checked out in `Executed` so `has_open_cursor` stays true and
+  `restore_cursor` cannot overwrite a state change during a fetch; add the
+  regression test.
 - M5 (F32) is a design gap, not a documented-rule violation: the sidecar guide
-  documents the `ansi` profile as the one with Appendix E mappings.
+  documents the `ansi` profile as the one with Appendix E mappings. Owner
+  decision (2026-12-27): host normalizer is dialect-neutral — tokenize and
+  unescape ODBC escapes only; remove dialect-specific rewrites and
+  function-name renames; positive tests use ANSI standard SQL, negative tests
+  assert non-ANSI syntax passes through unchanged.
 - Minor 7 and Minor 8 are documentation drift; the architecture ledger does not
   refile ordinary prose, and neither is currently listed in
   `docs/architecture/doc-code-audit.md` or `docs/deferred.md`.
