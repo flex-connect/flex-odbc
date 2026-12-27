@@ -381,6 +381,12 @@ wire bullets. One drift class remains.
   existing `11-connstr-neutral`, `11-auth-split`, `11-platform-split`,
   `11-trace-facade`, and `11-adr-sidecar-client-seam` tasks (G8-2, G8-5, G8-6,
   G8-12, G8-32).
+- Decision (2026-12-27, owner): still open; needs a follow-up task. The five
+  named tasks are landed and closed and did not break the import cycles; queue
+  a new module-boundary task (or one per cycle group) to move `AuthError`,
+  `SqlDialect`, and the shared ODBC constants into neutral modules, make
+  `config` import `Schema` from `connstr`, and give `launcher` a callback trait
+  instead of `Channel`.
 - Classification: module boundaries / dependency cycles (judgment call).
 - Counter-round: accepted (medium) from the Grok review reconciliation (Grok
   M2); re-verified at `b91f730c`.
@@ -412,6 +418,19 @@ wire bullets. One drift class remains.
 - Scope: one PR in `sdk/src/odbc/handles/statement.rs` and
   `sdk/src/odbc/ffi/statement/fetch.rs` plus a regression test; overlaps the
   G8-7 `StmtState` design debt and G8-25 cursor ownership.
+- Decision (2026-12-27, owner): confirmed bug/latent race; no test covers
+  execute → fetch with the cursor out → an ODBC function that checks the open
+  cursor. Current `StmtState` is `Allocated`, `Prepared { query, columns }`,
+  `Executed { origin, row_count, cursor: Option<ResultSet> }`, and
+  `NeedData { prior, dae }` (`statement.rs:629-648`); there is no separate
+  open-cursor state. The statement owns the cursor and delegates; add a
+  `CursorOpen` state (not `Executing`; `Executing` is for query execution, and
+  after a successful execute that installs a result set the statement enters
+  `CursorOpen`) or a checked-out flag on that state so `has_open_cursor` stays
+  true while the cursor is out and `restore_cursor` cannot overwrite a state
+  change made during the fetch. Add a regression test: execute, fetch with the
+  cursor out, call an ODBC function that checks the open cursor (e.g.
+  `SQLPrepare`/`SQLExecute` → `24000`), plus a concurrent cancel case.
 - Classification: concurrency / latent race (judgment call).
 - Counter-round: accepted (medium, latent) from the Grok review reconciliation
   (Grok M4); re-verified at `b91f730c`.
@@ -442,6 +461,15 @@ wire bullets. One drift class remains.
   ODBC function names.
 - Scope: one PR in `sdk/src/odbc/sql_normalize/` plus tests; overlaps G8-8
   (normalization seam) and G1-9 (bracket rewriting).
+- Decision (2026-12-27, owner): the host normalizer is dialect-neutral:
+  tokenize the query and unescape ODBC escape sequences only. Remove the
+  dialect-specific parser and rewrites (T-SQL `TOP`, `COUNT_BIG`, bracket
+  identifiers) and do not rewrite function names (no Appendix E renames such as
+  `UCASE` → `UPPER`, and no `{fn CONVERT(...)}` → `CAST(...)` rewrite;
+  `{fn name(args)}` unwraps to `name(args)`). Positive tests use ANSI standard
+  SQL (e.g. `FETCH FIRST N ROWS ONLY OFFSET M ROWS` instead of `TOP`/`LIMIT`);
+  negative tests assert non-ANSI syntax (`LIMIT N OFFSET M`, `TOP N`) passes
+  through unchanged.
 - Classification: SQL normalization / design gap (judgment call).
 - Counter-round: accepted (medium) from the Grok review reconciliation (Grok
   M5); re-verified at `b91f730c`.
