@@ -27,6 +27,14 @@ ledger and are closed this run with evidence.
   0 disputed, 0 withdrawn, 0 rejected.** Cumulative: 18 P findings — 15 fixed
   (P1–P15), 3 open (P16–P18). Header form: **18 accepted, 0 rejected,
   0 disputed, 0 withdrawn.**
+- Reconciliation (2026-12-27): the Grok Pass 2 review
+  (`.local/grok-reviews/02-performance-review.md`, commit `1b7ff536`) was
+  reconciled against this ledger. Seven Grok-only findings were added as
+  **P19–P25** (2 high, 1 medium, 4 low); 13 Grok findings matched existing
+  entries; 13 P findings are ours-only. No prior ID or status changed.
+  Cumulative after reconciliation: **25 P findings — 15 fixed (P1–P15),
+  10 open (P16–P25). Header form: 25 accepted, 0 rejected, 0 disputed,
+  0 withdrawn.**
 - Audit date: 2026-12-26. Base commit: `2120401d` (`origin/main` at run time;
   HEAD `27cb6b59`, branch `chore/audit-2026-12-26`). The measured tree is HEAD
   `27cb6b59`; base `2120401d` carries two perf-CI commits (#998, #999) not on
@@ -207,6 +215,13 @@ partially fixed (`get_stmt_and_dbc` one-lookup part remains open; not a P ID).
 | P16 | medium | fetch and conversion allocations | A bound fetch allocates a `DiagSink` per row. | `sdk/src/odbc/ffi/statement` (fetch/bulk), `sdk/src/odbc/diag.rs` |
 | P17 | medium | serialization and decode / fetch and conversion allocations | GUID→character rendering allocates per byte. | `sdk/src/odbc/convert/guid.rs` |
 | P18 | low | handles, locks, and runtime / fetch and conversion allocations | `Sidecar::capabilities()` clones the capability snapshot per call. | `sdk/src/sidecar.rs`, `sdk/src/odbc/handles/connection.rs` |
+| P19 | high | fetch and conversion allocations | Each cell is copied 2–3 times between the page and the application buffer. | `sdk/src/odbc/convert`, `sdk/src/odbc/result_set.rs`, `sdk/src/platform/windows.rs` |
+| P20 | high | round trips and batching | A static cursor requests a page on every fetch even when the rows are already buffered. | `sdk/src/odbc/ffi/statement/fetch.rs`, `sdk/src/odbc/result_set.rs` |
+| P21 | medium | fetch and conversion allocations | Static cursor rows are cloned twice per row. | `sdk/src/odbc/result_set.rs`, `sdk/src/odbc/ffi/statement/fetch.rs` |
+| P22 | low | serialization and decode | The request size is measured twice per request. | `sdk/src/sidecar.rs`, `sdk/src/ipc/grpc.rs` |
+| P23 | low | benchmark coverage / samples | The reference samples cap pages at 2 rows. | `samples/rust-sample/src/model/page_policy.rs` |
+| P24 | low | fetch and conversion allocations / samples | The Rust sample clones each page into `buffered`. | `samples/rust-sample/src/model/row_cursor.rs` |
+| P25 | low | handles, locks, and runtime | The server runs every call on the blocking pool. | `crates/flex-odbc-server/src/service.rs` |
 
 **Queue disposition.** P5 and P6 are accepted bounded code findings with a
 before number, machine tag, commit, expected effect, acceptance metric, and
@@ -220,7 +235,9 @@ queued as `perf-p15-datatype-conversion`. P16 and P18 are accepted bounded code
 findings with a before number, machine tag, commit, expected effect, acceptance
 metric, and exact after command; they are queued as
 `perf-p16-bound-fetch-diagsink` and `perf-p18-capabilities-clone`. P17 is
-`operator-run` (no phase measures GUID→character) and is not queued.
+`operator-run` (no phase measures GUID→character) and is not queued. P19–P25
+are recorded by the 2026-12-27 Grok reconciliation; none is queued by this
+reconciliation.
 
 ## Finding sections
 
@@ -1179,6 +1196,221 @@ scope, and the governing ADR/contract constraint.
   (`SidecarCapabilities` built once at handshake, `sidecar.rs:111-113`; ADR
   0007). No wire change.
 
+### P19 — Each cell is copied 2–3 times between the page and the application buffer (high)
+
+- **Category:** fetch and conversion allocations. **Owning area:**
+  `sdk/src/odbc/convert`, `sdk/src/odbc/result_set.rs`, and
+  `sdk/src/platform/windows.rs`.
+- **Source:** Grok review reconciliation (2026-12-27), Grok H1. Previously
+  tracked under G2 intake 3.2 and P13/P5; P13 and P5 are fixed, and the
+  remaining per-cell copy chain is open.
+- **Measurement:** unmeasured / operator-run. No phase isolates the per-cell
+  copy chain; the P15 `mock.convert.*` phases and `mock.scan.*` phases are the
+  benchmark. Grok ran no benchmark; its gain is an estimate from the code.
+- **Code evidence:** `value_from_cell` always returns an owned `SqlValue`
+  (`sdk/src/odbc/convert/value.rs:35`), cloning text at `:102` and binary at
+  `:127`; `render_sql_c_char` clones text at
+  `sdk/src/odbc/convert/text.rs:49` and `render_character_text` at `:135`;
+  `to_c.rs:181` clones binary into `TargetData::Binary(bytes.clone())`;
+  `TargetData::Fixed(Vec<u8>)` (`sdk/src/odbc/convert/to_c.rs:45-47`) makes
+  fixed targets allocate (`sdk/src/odbc/convert/numeric.rs:34-41`, `:79-80`
+  `to_le_bytes().to_vec()`); bound `SQL_C_CHAR` encodes through `encode_ansi`
+  (`sdk/src/odbc/result_set.rs:2102`) and bound `SQL_C_WCHAR` builds a new
+  UTF-16LE `Vec<u8>` (`:2132-2135`); `SQLGetData` does the same into its cache
+  (`:2530`, `:2552-2555`); `encode_ansi` builds a `Vec<u16>` and calls
+  `WideCharToMultiByte` twice (`sdk/src/platform/windows.rs:269-296`, `:272`,
+  `:281`, `:299`). Grok's cites at `1b7ff536` were `result_set.rs:1956`,
+  `:1984-1987`, `:2356`, `:2378-2383`; the lines shifted.
+- **Problem:** text to `SQL_C_WCHAR` is cell → `SqlValue::Text` clone →
+  `render_character_text` clone → UTF-16 `Vec` → copy to the app buffer (3
+  copies, 3 allocations after the row is in hand); text to `SQL_C_CHAR` adds
+  `encode_ansi` (a `Vec<u16>`, two Win32 calls, a `Vec<u8>`) even for ASCII;
+  binary to `SQL_C_BINARY` is two clones; a 4-byte `SQL_C_LONG` or 8-byte
+  `SQL_C_DOUBLE` allocates a heap `Vec`. For a text-heavy scan this is the
+  largest host-side cost per cell.
+- **Smallest fix:** return a borrowed view from `value_from_cell` (for example
+  `SqlValueRef<'a>` with `Text(&'a str)` and `Binary(&'a [u8])`); make
+  `render_character_text` return `Cow<'a, str>`; replace
+  `TargetData::Fixed(Vec<u8>)` with an inline array of at least 28 bytes
+  (`SQL_C_NUMERIC` is 19 and every `SQL_C_INTERVAL_*` is 28,
+  `sdk/src/odbc/convert/types.rs:218-231`; the G2 intake 3.2 correction
+  supersedes Grok's `[u8; 19]`); write UTF-16 straight into the app buffer in
+  one pass and compute the full length for the indicator in the same pass; for
+  `SQL_C_CHAR`, copy ASCII bytes directly and call `encode_ansi` only for
+  non-ASCII text; keep the `SQLGetData` cache (`ReadState.encoded`).
+- **Expected effect:** remove the per-cell clones and fixed-target heap
+  allocations; the largest host-side read-path win. No wire change.
+- **Acceptance metric:** a unit allocation-count test (like
+  `sdk/src/odbc/convert/text.rs:572-581`) proving the per-cell copy chain
+  allocates O(1), or a same-tag release A/B on `mock.scan.bindcol.page`,
+  `mock.scan.getdata.page`, `mock.scan.getdata.call`, and the P15
+  `mock.convert.*` phases with an allocation count. After command (three
+  consecutive runs on the same tag and profile):
+  `cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out .local/perf/audit-mock-after.json`
+- **One-PR scope:** `sdk/src/odbc/convert/{value,text,to_c,numeric}.rs`,
+  `sdk/src/odbc/result_set.rs`, `sdk/src/platform/windows.rs`.
+- **Constraint:** ODBC conversion matrix (`docs/conversion-matrix.md` Matrix 1)
+  and the `SQLGetData` part-read contract (`.claude/rules/odbc-get-data.md`):
+  indicators, `01004`, and consumed state must not change. No wire change.
+
+### P20 — A static cursor requests a page on every fetch even when the rows are already buffered (high)
+
+- **Category:** round trips and batching. **Owning area:**
+  `sdk/src/odbc/ffi/statement/fetch.rs` and `sdk/src/odbc/result_set.rs`.
+- **Source:** Grok review reconciliation (2026-12-27), Grok H2 (new in scope;
+  static cursors landed after the Dec 16 review).
+- **Measurement:** unmeasured / operator-run. No static-cursor phase exists
+  (U-8); Grok recommends adding a static-cursor scan phase and comparing
+  rows/s and round trips per 1,000 rows against forward-only.
+- **Code evidence:** `fetch_static_remote`
+  (`sdk/src/odbc/ffi/statement/fetch.rs:2407`) loops on `needs_page`
+  (`:2419-2424`) and calls `request_static_page` (`:2433`, defined at `:1767`)
+  before reading any row; `needs_page` for `CursorType::Static` returns
+  `Some(next)` whenever `contains_row(next)` is true
+  (`sdk/src/odbc/result_set.rs:890-907`); `contains_row` only checks
+  `absolute >= 1 && absolute <= self.last_result_row` (`:831-833`) and does not
+  check whether the row is in `self.page`; only `host_local` result sets skip
+  the request (`fetch.rs:2234-2244`). ADR 0010 decision 9 says the host retains
+  one page (`docs/adr/0010-scroll-fetch.md:486-491`); ADR 0010 says the host
+  requests the page starting at the resolved start row (`:303-306`). Grok's
+  cites at `1b7ff536` were `fetch.rs:2185-2204`, `:1559-1581`, `:2020-2041`
+  and `result_set.rs:821-836`, `:762-764`; the lines shifted.
+- **Problem:** with `SQL_ATTR_ROW_ARRAY_SIZE = 1`, a static cursor does one
+  round trip per row, and each reply carries up to 500 rows that are thrown
+  away on the next fetch; a forward-only cursor does one round trip per 500
+  rows. Scrolling back to a row still in the buffered page also costs a round
+  trip. Each request also takes the session's only data slot (A-1/C1).
+- **Smallest fix:** before requesting, check whether the needed rows are in the
+  buffered page (`first_row <= start` and
+  `start + rowset_size - 1 <= first_row + page.rows.len() - 1`, or the page
+  ends the snapshot (`!has_more`)); serve from the page when covered and
+  re-fetch only when the rowset leaves the page or after
+  `SQLSetPos(SQL_REFRESH)`. Keep the snapshot rules in ADR 0010 decision 3.
+- **Expected effect:** up to about 500× fewer round trips for a plain forward
+  scan on a static cursor; no wire change.
+- **Acceptance metric:** a static-cursor scan phase (P8 asked for
+  block/positioned phases; U-8 records the missing capability) comparing
+  rows/s and round trips per 1,000 rows against forward-only, plus the
+  existing `mock.block.fetch`/`mock.block.fetch_scroll` phases staying within
+  the 200% tolerance.
+- **One-PR scope:** `sdk/src/odbc/ffi/statement/fetch.rs` and
+  `sdk/src/odbc/result_set.rs`.
+- **Constraint:** ADR 0010 decision 3 (snapshot rules) and decision 9 (one
+  retained page); no wire change.
+
+### P21 — Static cursor rows are cloned twice per row (medium)
+
+- **Category:** fetch and conversion allocations. **Owning area:**
+  `sdk/src/odbc/result_set.rs` and `sdk/src/odbc/ffi/statement/fetch.rs`.
+- **Source:** Grok review reconciliation (2026-12-27), Grok M3 (new in scope;
+  static cursors landed after the Dec 16 review).
+- **Measurement:** unmeasured / operator-run. No static-cursor phase exists
+  (U-8).
+- **Code evidence:** `take_positioned_row`
+  (`sdk/src/odbc/result_set.rs:670-689`) clones the row from the page (`:678`)
+  or from `current` (`:680`), then stores `self.current = Some(row.clone())`
+  (`:684`); `next_rowset` calls it for `CursorType::Static` (`:870-883`). The
+  returned row is moved into `state.first_row` only for the first row of the
+  rowset (`sdk/src/odbc/ffi/statement/fetch.rs:2370-2372`, `:2492-2494`), so
+  the copy stored in `current` by `take_positioned_row` is wasted for every
+  row. Grok's cites at `1b7ff536` were `result_set.rs:601-616`, `:806-811` and
+  `fetch.rs:2148-2149`, `:2271-2272`; the lines shifted. Forward-only
+  `advance` already takes the row with `std::mem::take`
+  (`result_set.rs:716`, P13).
+- **Problem:** a static cursor must keep its page, so it cannot move rows out
+  like forward-only does, but it clones each row twice per fetch.
+- **Smallest fix:** change `RowsetStep::Row` to carry a borrowed row or an
+  index for static cursors; copy only the first row of the rowset into
+  `current`.
+- **Expected effect:** remove one row clone per static-cursor row.
+- **Acceptance metric:** a unit allocation-count test on the static rowset
+  path, or a static-cursor phase (U-8) A/B; no wire change.
+- **One-PR scope:** `sdk/src/odbc/result_set.rs` and
+  `sdk/src/odbc/ffi/statement/fetch.rs`.
+- **Constraint:** ADR 0010 decision 9 (only the rowset's first row is retained
+  for `SQLGetData`); no wire change.
+
+### P22 — The request size is measured twice per request (low)
+
+- **Category:** serialization and decode. **Owning area:**
+  `sdk/src/sidecar.rs` and `sdk/src/ipc/grpc.rs`.
+- **Source:** Grok review reconciliation (2026-12-27), Grok Minor 3.
+- **Measurement:** unmeasured / operator-run. No phase isolates the
+  request-size check.
+- **Code evidence:** `sdk/src/sidecar.rs:1322` and `sdk/src/ipc/grpc.rs:545`
+  both call `request.encoded_len()`. Grok's `grpc.rs:460` cite is from
+  `1b7ff536`; the line shifted. G2 intake 1.3 records the request-body clones
+  in the same path; this is the duplicate size measurement.
+- **Problem:** the encoded length is computed twice per request on the send
+  path.
+- **Smallest fix:** compute `encoded_len` once and pass it to the gRPC send
+  path, or drop the redundant check.
+- **Expected effect:** one fewer `encoded_len` pass per request; small.
+- **Acceptance metric:** a unit test that the size check runs once, or a
+  same-tag release A/B on `mock.execute`; no wire change.
+- **One-PR scope:** `sdk/src/sidecar.rs` and `sdk/src/ipc/grpc.rs`.
+- **Constraint:** the `MAX_MESSAGE_SIZE` guard must stay on both the request
+  and the reply path; no wire change.
+
+### P23 — The reference samples cap pages at 2 rows (low)
+
+- **Category:** benchmark coverage / samples. **Owning area:**
+  `samples/rust-sample/src/model/page_policy.rs`.
+- **Source:** Grok review reconciliation (2026-12-27), Grok Minor 7.
+- **Measurement:** no phase; sample code.
+- **Code evidence:** `PAGE_ROWS: usize = 2`
+  (`samples/rust-sample/src/model/page_policy.rs:2`), used by
+  `PagePolicy::page_size` in `samples/rust-sample/src/model/row_cursor.rs:70`
+  and `:113`.
+- **Problem:** this is a conformance fixture choice, but anyone who copies the
+  sample as a sidecar template gets 250× more round trips than 500-row pages.
+- **Smallest fix:** document the 2-row cap as a conformance fixture choice, or
+  raise the sample default while keeping the fixture override.
+- **Expected effect:** no host change; a template that does not mislead.
+- **Acceptance metric:** docs-only or sample test; no wire change.
+- **One-PR scope:** `samples/rust-sample/src/model/page_policy.rs` and its
+  docs.
+- **Constraint:** sample conformance fixtures; no wire change.
+
+### P24 — The Rust sample clones each page into `buffered` (low)
+
+- **Category:** fetch and conversion allocations / samples. **Owning area:**
+  `samples/rust-sample/src/model/row_cursor.rs`.
+- **Source:** Grok review reconciliation (2026-12-27), Grok Minor 8.
+- **Measurement:** no phase; sample code.
+- **Code evidence:** `self.buffered = page.clone()`
+  (`samples/rust-sample/src/model/row_cursor.rs:85`) and
+  `self.buffered = result.clone()` (`:145`); `buffered` is only read for its
+  length (`:52-53`).
+- **Problem:** the sample clones every page into `buffered` only to report the
+  buffered row count.
+- **Smallest fix:** store the row count instead of cloning the page.
+- **Expected effect:** remove one page clone per page in the sample.
+- **Acceptance metric:** sample unit test; no wire change.
+- **One-PR scope:** `samples/rust-sample/src/model/row_cursor.rs`.
+- **Constraint:** sample behavior; no wire change.
+
+### P25 — The server runs every call on the blocking pool (low)
+
+- **Category:** handles, locks, and runtime. **Owning area:**
+  `crates/flex-odbc-server/src/service.rs`.
+- **Source:** Grok review reconciliation (2026-12-27), Grok Minor 9.
+- **Measurement:** unmeasured / operator-run; server-side time is out of scope
+  for the host benchmark (U-5).
+- **Code evidence:** `tokio::task::spawn_blocking`
+  (`crates/flex-odbc-server/src/service.rs:175`) plus a oneshot channel per
+  call (`:168`).
+- **Problem:** every sidecar call pays a blocking-pool dispatch and a oneshot
+  channel.
+- **Smallest fix:** run synchronous handlers on the async worker or use a
+  dedicated worker pool; needs a server-side measurement first.
+- **Expected effect:** unknown until measured; server-side.
+- **Acceptance metric:** a server-side benchmark or a same-tag A/B on
+  `mock.execute`; no wire change.
+- **One-PR scope:** `crates/flex-odbc-server/src/service.rs`.
+- **Constraint:** the one-data-request-in-flight slot and cancel ordering
+  (ADR 0002 §1/§3); no wire change.
+
 ## Disputed — human decision required
 
 None.
@@ -1272,6 +1504,12 @@ Ranked by measured impact and by what unblocks a trustworthy claim:
     unmeasured, fix with the unit allocation-count test.
 13. **P18** — low, per-call capability clone; zero allocation on the mock,
     real-sidecar effect unmeasured.
+14. **P19** — high, per-cell copy chain; the largest host-side read-path cost.
+15. **P20** — high for static cursors; serve buffered rows without a round
+    trip.
+16. **P21** — medium, static row clones; borrowed rows.
+17. **P22–P25** — low, double request-size measurement, sample page cap and
+    page clone, server blocking-pool dispatch.
 
 ## Unmeasured / operator-run
 
@@ -1729,5 +1967,94 @@ up.
 Merge note (scheduler, 2026-12-16): the page/request byte budget was proposed twice, once from the architecture intake and once here; it is one task, `10-wire-evolution`, and this ledger's references were remapped to it. Its dependents in this intake remain `10-read-path-cost` and `10-read-path-cost`.
 
 Consolidation note (scheduler, 2026-12-16): after the owner asked for fewer gate/CI runs, the four read-path tasks were merged into `10-read-path-cost` and the page-byte task into `10-wire-evolution`; the merge note above is superseded by this mapping.
+
+## Grok review reconciliation (2026-12-27)
+
+- **Provenance.** `.local/grok-reviews/02-performance-review.md` is the Grok
+  Pass 2 re-run, read against commit `1b7ff536` (2026-12-23). It was reconciled
+  against this ledger at HEAD `38ce25a0` (branch `chore/audit-2026-12-26`; code
+  identical to the measured tree `27cb6b59`). Grok ran no benchmark; every gain
+  in its review is an estimate from the code.
+- **Method.** Findings were diffed by substance, not by ID. A Grok finding is
+  matched when an existing ledger entry (P, A, R, U, or G2 intake) records the
+  same defect or disposition; it is Grok-only when no ledger entry records it
+  as an open finding; a P finding is ours-only when Grok did not report it.
+  Line numbers in the new P19–P25 sections are at HEAD `38ce25a0`; Grok's
+  `1b7ff536` cites are noted where they differ.
+- **Counts.** 20 Grok findings: 13 matched, 7 Grok-only (P19–P25). 18 prior P
+  findings: 5 matched by Grok (P5, P6, P10, P13, P16), 13 ours-only (P1–P4,
+  P7–P9, P11, P12, P14, P15, P17, P18). No prior ID or status changed.
+
+### Matched findings
+
+| Grok ID | Ledger entry | Status / note |
+|---|---|---|
+| C1 | A-1, R-2, G2 intake 4.1 | Accepted by design (ADR 0002 §1; ADR 0034 narrows to one session per environment and driver key). |
+| M1 | A-2, R-1, G2 intake 2.2 | By design / needs an ADR (ADR 0002 §6). |
+| M2 | R-6, G2 intake 2.3 | Rejected as a finding (protocol change is an ADR); shape documented. |
+| M4 | P16 | Matched; P16 open. |
+| M5 | G2-3 | Partially fixed; the `get_stmt_and_dbc` one-lookup part remains open (not a P ID). Grok adds the trace-wrapper lookup, bindings `Vec`, and cursor checkout locks. |
+| M6 | G2 intake 4.2 | Needs an ADR (ADR 0002 §3). |
+| Minor 1 | G2 intake 1.1 | Partly fixed; unmeasurable today. |
+| Minor 2 | G2 intake 1.3 | Mostly fixed; SQL text clones remain; unmeasurable today. |
+| Minor 4 | G2 intake 2.6, U-6 | Already tracked; mechanism corrected (BDP cap, not RTTs). |
+| Minor 5 | G2-X3 | Dispute: G2-X3 resolved in #967 (`d2911686`); Grok reviewed `1b7ff536` before the cache landed. |
+| Minor 6 | G2-X3 | By design (ADR 0012). |
+| Minor 10 | G2-X4 | Resolved; the 1 s `DISPATCH_CLOSE_WAIT` bound remains. |
+| Minor 11 | P10 | Fixed for canonical/per-push runs; the nightly DM workflow still builds debug and is out of scope (U-3). |
+
+### Grok-only findings (added as P19–P25)
+
+| Grok ID | New P ID | Severity | One line |
+|---|---|---|---|
+| H1 | P19 | high | Each cell is copied 2–3 times between the page and the application buffer. |
+| H2 | P20 | high | A static cursor requests a page on every fetch even when the rows are already buffered. |
+| M3 | P21 | medium | Static cursor rows are cloned twice per row. |
+| Minor 3 | P22 | low | The request size is measured twice per request. |
+| Minor 7 | P23 | low | The reference samples cap pages at 2 rows. |
+| Minor 8 | P24 | low | The Rust sample clones each page into `buffered`. |
+| Minor 9 | P25 | low | The server runs every call on the blocking pool. |
+
+### Ours-only findings (missed by Grok)
+
+P1, P2, P3, P4, P7, P8, P9, P11, P12, P14, P15, P17, P18. P1–P4, P7, P9,
+P11, P12, and P14 are benchmark measurement, tooling, CI, or ADR findings
+outside Grok's code-review lens; P8 and P15 are benchmark-coverage findings
+Grok cites in recommendations but does not report; P17 (GUID→character
+per-byte allocation) and P18 (`Sidecar::capabilities()` clone) are host code
+findings Grok did not report.
+
+### Grok progress-table cross-check
+
+Grok's "Progress since Dec 16 review" table agrees with the ledger's G2 intake
+and resolutions: 1.1 partly fixed (G2 intake 1.1), 1.2 still open/no action
+(G2 intake 1.2), 1.3 mostly fixed (G2 intake 1.3), 2.1 fixed (P6, G2-1), 2.2
+still open by design (A-2, R-1, G2 intake 2.2), 2.3 still open (R-6, G2 intake
+2.3), 2.4 fixed (G2 intake 2.4; benchmark coverage remains P9), 2.5 fixed
+(G2-2), 2.6 still open (G2 intake 2.6, U-6), 3.1 fixed for forward-only and
+open for static (P13; static is P21), 3.2 still open (P13/P5 fixed; remaining
+per-cell copies are P19), 3.3 partly fixed (G2-3, M5), 3.4 fixed (G2-4), 4.1
+still open by design (A-1, C1), 4.2 still open by design (G2 intake 4.2, M6),
+4.3 fixed (G2 intake 4.3), 4.4 fixed (A-4, G2-3), G2-X2 fixed (G2-X2), G2-X3
+still open (dispute: resolved in #967), G2-X4 changed (G2-X4 resolved).
+
+### Disputes and uncertainties
+
+- **Minor 5 (`SQLDescribeParam`).** Grok reports it still asks the sidecar on
+  every call at `1b7ff536`. The ledger's G2-X3 resolution landed in #967
+  (`d2911686`), after Grok's commit; the cache is present at
+  `sdk/src/odbc/handles/statement.rs:801,1716-1744` and consulted at
+  `sdk/src/odbc/ffi/statement/exec.rs:2954-3027`. No new finding.
+- **Minor 11 (debug profile).** P10 is fixed for the canonical and per-push
+  runs (`scripts/perf.ps1 -Profile release`, release baselines, CI perf job).
+  The nightly DM workflow `.github/workflows/perf-benchmark.yml:74-78` still
+  builds debug and runs `perf.ps1` without `-Profile release`; DM runs are out
+  of scope (U-3). Grok's `:70-73` cite is stale.
+- **P19 fixed-buffer size.** Grok suggests `[u8; 19]`; the G2 intake 3.2
+  correction records 28 bytes as the largest fixed target
+  (`SQL_C_INTERVAL_*`, `sdk/src/odbc/convert/types.rs:218-231`). P19 records
+  28.
+- **P25 server-side.** Server-side time is out of scope for the host benchmark
+  (U-5); P25 is recorded as low and unmeasured.
 
 
