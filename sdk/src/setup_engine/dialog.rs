@@ -1133,6 +1133,7 @@ mod win32 {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::ptr;
     use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use windows_sys::Win32::Foundation::{
         ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, RECT, SIZE,
@@ -1342,6 +1343,13 @@ mod win32 {
     }
 
     #[cfg(test)]
+    #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+    struct UnregisterProbe {
+        calls: usize,
+        succeeded: bool,
+    }
+
+    #[cfg(test)]
     #[derive(Clone, Default)]
     struct RunProbe {
         window: isize,
@@ -1366,6 +1374,10 @@ mod win32 {
         static CLASS_NAME_OVERRIDE: RefCell<Option<Vec<u16>>> = const { RefCell::new(None) };
         static LAST_RUN_PROBE: RefCell<RunProbe> = RefCell::new(RunProbe::default());
         static DIALOG_STATE_DROPS: Cell<usize> = const { Cell::new(0) };
+        static UNREGISTER_FAILURES: Cell<usize> = const { Cell::new(0) };
+        static LAST_UNREGISTER_PROBE: Cell<UnregisterProbe> =
+            const { Cell::new(UnregisterProbe { calls: 0, succeeded: false }) };
+        static FORCE_MODULE_HANDLE_FAILURE: Cell<bool> = const { Cell::new(false) };
     }
 
     #[cfg(test)]
@@ -1407,6 +1419,21 @@ mod win32 {
     #[cfg(test)]
     fn set_class_name_override(name: Option<Vec<u16>>) {
         CLASS_NAME_OVERRIDE.with(|slot| *slot.borrow_mut() = name);
+    }
+
+    #[cfg(test)]
+    fn set_unregister_failures(count: usize) {
+        UNREGISTER_FAILURES.with(|cell| cell.set(count));
+    }
+
+    #[cfg(test)]
+    fn last_unregister_probe() -> UnregisterProbe {
+        LAST_UNREGISTER_PROBE.with(Cell::get)
+    }
+
+    #[cfg(test)]
+    fn set_module_handle_failure(fail: bool) {
+        FORCE_MODULE_HANDLE_FAILURE.with(|cell| cell.set(fail));
     }
 
     #[cfg(test)]
@@ -1605,17 +1632,68 @@ mod win32 {
         owned: bool,
     }
 
+    /// Bounded attempts made to unregister an owned class before recording
+    /// the failure.
+    const UNREGISTER_ATTEMPTS: usize = 3;
+
+    /// Set when an owned class could not be unregistered within the retry
+    /// budget, so the failed outcome is recorded in production too.
+    static UNREGISTER_FAILED: AtomicBool = AtomicBool::new(false);
+
+    #[cfg(test)]
+    fn unregister_failed() -> bool {
+        UNREGISTER_FAILED.load(Ordering::Acquire)
+    }
+
+    /// Attempt one `UnregisterClassW` call. A test-only seam can force the
+    /// first calls to fail so the retry path is exercised deterministically.
+    fn try_unregister_class(name: &[u16], hinstance: HINSTANCE) -> bool {
+        #[cfg(test)]
+        if UNREGISTER_FAILURES.with(|cell| {
+            let remaining = cell.get();
+            if remaining > 0 {
+                cell.set(remaining - 1);
+                true
+            } else {
+                false
+            }
+        }) {
+            return false;
+        }
+        // SAFETY: `name` is a NUL-terminated buffer that outlives the call and
+        // `hinstance` is the module handle that registered the class.
+        unsafe { UnregisterClassW(name.as_ptr(), hinstance) != 0 }
+    }
+
     impl ClassRegistration {
-        /// Unregister the class when this registration owns it. A reused class
+        /// Unregister the class when this registration owns it, retrying a
+        /// bounded number of times and recording the outcome. A reused class
         /// is left registered.
         unsafe fn unregister(self) {
-            if self.owned {
-                // SAFETY: the name and module handle identify the class this
-                // registration created; the name buffer outlives the call.
-                unsafe {
-                    UnregisterClassW(self.name.as_ptr(), self.hinstance);
+            if !self.owned {
+                return;
+            }
+            UNREGISTER_FAILED.store(false, Ordering::Release);
+            let mut attempts = 0;
+            while attempts < UNREGISTER_ATTEMPTS {
+                attempts += 1;
+                let removed = try_unregister_class(&self.name, self.hinstance);
+                #[cfg(test)]
+                if removed || attempts == UNREGISTER_ATTEMPTS {
+                    LAST_UNREGISTER_PROBE.with(|probe| {
+                        probe.set(UnregisterProbe {
+                            calls: attempts,
+                            succeeded: removed,
+                        });
+                    });
+                }
+                if removed {
+                    return;
                 }
             }
+            // Record the failed outcome in production; a leftover class is
+            // repaired by the next registration's reuse path.
+            UNREGISTER_FAILED.store(true, Ordering::Release);
         }
     }
 
@@ -1634,17 +1712,27 @@ mod win32 {
         dialog_class_name(hinstance)
     }
 
-    /// The module that owns `window_proc`.
-    fn dialog_module_handle() -> HINSTANCE {
+    /// The module that owns `window_proc`, or `None` when the lookup fails.
+    fn dialog_module_handle() -> Option<HINSTANCE> {
         let mut module: HINSTANCE = ptr::null_mut();
         let flags =
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
         // SAFETY: `window_proc` is an address inside this module and the
         // unchanged-refcount flag adds no reference to release.
-        unsafe {
-            GetModuleHandleExW(flags, window_proc as *const () as *const u16, &mut module);
+        let ok = unsafe {
+            GetModuleHandleExW(flags, window_proc as *const () as *const u16, &mut module)
+        };
+        #[cfg(test)]
+        let ok = if FORCE_MODULE_HANDLE_FAILURE.with(Cell::get) {
+            0
+        } else {
+            ok
+        };
+        if ok == 0 || module.is_null() {
+            None
+        } else {
+            Some(module)
         }
-        module
     }
 
     fn init_common_controls() {
@@ -1918,7 +2006,9 @@ mod win32 {
         reset_run_probe();
         let state = Box::new(DialogState::new(plan, tester, _enumerator));
         let title = format!("flex-odbc setup: {}", state.model.borrow().terminal_label());
-        let hinstance = dialog_module_handle();
+        let Some(hinstance) = dialog_module_handle() else {
+            return state.model.borrow().cancel();
+        };
         let class_name = run_class_name(hinstance);
         let class = match register_dialog_class(&class_name, hinstance) {
             Ok(class) => class,
@@ -3156,6 +3246,9 @@ mod win32 {
     // SAFETY: `parent` is a live window; `class` and `text` are Rust strings
     // converted to NUL-terminated UTF-16 for the call.
     unsafe fn child(parent: HWND, class: &str, text: &str, style: u32, id: i32) -> HWND {
+        let Some(hinstance) = dialog_module_handle() else {
+            return ptr::null_mut();
+        };
         let class: Vec<u16> = class.encode_utf16().chain(Some(0)).collect();
         let text: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
         // SAFETY: both buffers are NUL-terminated and outlive the call; the id
@@ -3172,7 +3265,7 @@ mod win32 {
                 10,
                 parent,
                 id as usize as *mut c_void,
-                dialog_module_handle(),
+                hinstance,
                 ptr::null(),
             )
         }
@@ -3825,7 +3918,7 @@ mod win32 {
                 names: vec!["Sales".to_owned()],
                 truncated: false,
             }]);
-        let hinstance = dialog_module_handle();
+        let hinstance = dialog_module_handle().expect("dialog module handle");
         let name: Vec<u16> = format!("FlexOdbcDialogProbe_{:?}\0", std::thread::current().id())
             .encode_utf16()
             .collect();
@@ -3932,6 +4025,10 @@ mod win32 {
             set_headless(false);
             SHOW_MESSAGE_HOOK.with(|slot| *slot.borrow_mut() = None);
             set_class_name_override(None);
+            set_unregister_failures(0);
+            LAST_UNREGISTER_PROBE.with(|probe| probe.set(UnregisterProbe::default()));
+            UNREGISTER_FAILED.store(false, Ordering::Release);
+            set_module_handle_failure(false);
             RECORDED_DESTROY_USER_DATA.with(|cell| cell.set(0));
         }
 
@@ -4059,7 +4156,7 @@ mod win32 {
             width: i32,
             f: impl FnOnce(HWND, &DialogState<'_>) -> R,
         ) -> R {
-            let hinstance = dialog_module_handle();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
             let name = test_class_name(tag);
             let class = register_test_class(&name, hinstance, recording_window_proc);
             let hwnd = create_hidden_window_sized(&name, hinstance, width, 150);
@@ -4151,7 +4248,7 @@ mod win32 {
         #[test]
         fn window_proc_contains_a_panic_and_clears_user_data() {
             let _reset = SeamReset::new();
-            let hinstance = dialog_module_handle();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
             let name = test_class_name("window_proc_panic");
             let class = register_test_class(&name, hinstance, recording_window_proc);
             let hwnd = create_hidden_window(&name, hinstance);
@@ -4180,7 +4277,7 @@ mod win32 {
         #[test]
         fn window_proc_normal_dispatch_keeps_user_data() {
             let _reset = SeamReset::new();
-            let hinstance = dialog_module_handle();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
             let name = test_class_name("window_proc_normal");
             let class = register_test_class(&name, hinstance, recording_window_proc);
             let hwnd = create_hidden_window(&name, hinstance);
@@ -4212,7 +4309,7 @@ mod win32 {
         #[test]
         fn dialog_guard_clears_user_data_and_destroys_on_unwind() {
             let _reset = SeamReset::new();
-            let hinstance = dialog_module_handle();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
             let name = test_class_name("guard_unwind");
             let class = register_test_class(&name, hinstance, recording_window_proc);
             let hwnd = create_hidden_window(&name, hinstance);
@@ -4238,7 +4335,7 @@ mod win32 {
         #[test]
         fn dialog_guard_clears_user_data_on_normal_path() {
             let _reset = SeamReset::new();
-            let hinstance = dialog_module_handle();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
             let name = test_class_name("guard_normal");
             let class = register_test_class(&name, hinstance, recording_window_proc);
             let hwnd = create_hidden_window(&name, hinstance);
@@ -4260,7 +4357,7 @@ mod win32 {
         #[test]
         fn dialog_guard_releases_the_font_on_unwind() {
             let _reset = SeamReset::new();
-            let hinstance = dialog_module_handle();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
             let name = test_class_name("guard_font");
             let class = register_test_class(&name, hinstance, recording_window_proc);
             let hwnd = create_hidden_window(&name, hinstance);
@@ -4314,7 +4411,7 @@ mod win32 {
         #[test]
         fn dialog_position_uses_live_owner_and_falls_back_without_one() {
             let _reset = SeamReset::new();
-            let hinstance = dialog_module_handle();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
             let name = test_class_name("position");
             let class = register_test_class(&name, hinstance, recording_window_proc);
             let owner = create_hidden_window_sized(&name, hinstance, 400, 300);
@@ -4357,7 +4454,7 @@ mod win32 {
             let probe = last_run_probe();
             assert_eq!(probe.user_data_before_destroy, 0);
             assert!(!probe.window_alive_after_destroy);
-            let hinstance = dialog_module_handle();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
             assert!(!class_exists(hinstance, &dialog_class_name(hinstance)));
         }
 
@@ -4374,7 +4471,7 @@ mod win32 {
             assert_eq!(probe.status_text, INTERNAL_ERROR_STATUS);
             assert_eq!(probe.user_data_before_destroy, 0);
             assert!(!probe.window_alive_after_destroy);
-            let hinstance = dialog_module_handle();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
             assert!(!class_exists(hinstance, &dialog_class_name(hinstance)));
         }
 
@@ -4392,7 +4489,7 @@ mod win32 {
             assert_eq!(probe.status_text, INTERNAL_ERROR_STATUS);
             assert_eq!(probe.user_data_before_destroy, 0);
             assert!(!probe.window_alive_after_destroy);
-            let hinstance = dialog_module_handle();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
             assert!(!class_exists(hinstance, &dialog_class_name(hinstance)));
         }
 
@@ -4414,7 +4511,7 @@ mod win32 {
             assert_eq!(message.wParam, 7);
             let probe = last_run_probe();
             assert!(!probe.window_alive_after_destroy);
-            let hinstance = dialog_module_handle();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
             assert!(!class_exists(hinstance, &dialog_class_name(hinstance)));
         }
 
@@ -4436,14 +4533,14 @@ mod win32 {
             // SAFETY: message is a valid out-parameter.
             let peeked = unsafe { PeekMessageW(&mut message, ptr::null_mut(), 0, 0, PM_REMOVE) };
             assert_eq!(peeked, 0);
-            let hinstance = dialog_module_handle();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
             assert!(!class_exists(hinstance, &dialog_class_name(hinstance)));
         }
 
         #[test]
         fn finish_destroys_the_window_without_holding_a_state_borrow() {
             let _reset = SeamReset::new();
-            let hinstance = dialog_module_handle();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
             let name = test_class_name("finish");
             let class = register_test_class(&name, hinstance, recording_window_proc);
             let hwnd = create_hidden_window(&name, hinstance);
@@ -4471,7 +4568,7 @@ mod win32 {
         #[test]
         fn submit_error_shows_message_box_without_holding_a_state_borrow() {
             let _reset = SeamReset::new();
-            let hinstance = dialog_module_handle();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
             let name = test_class_name("submit");
             let class = register_test_class(&name, hinstance, recording_window_proc);
             let hwnd = create_hidden_window(&name, hinstance);
@@ -4532,7 +4629,7 @@ mod win32 {
         #[test]
         fn dialog_class_registers_and_unregisters_twice() {
             let _reset = SeamReset::new();
-            let hinstance = dialog_module_handle();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
             let name = dialog_class_name(hinstance);
             for _ in 0..2 {
                 let registration = register_dialog_class(&name, hinstance).expect("register");
@@ -4549,7 +4646,7 @@ mod win32 {
         #[test]
         fn dialog_class_reuses_an_already_registered_class() {
             let _reset = SeamReset::new();
-            let hinstance = dialog_module_handle();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
             let name = dialog_class_name(hinstance);
             let first = register_dialog_class(&name, hinstance).expect("first register");
             assert!(first.owned);
@@ -4570,7 +4667,7 @@ mod win32 {
         #[test]
         fn dialog_class_registration_reports_a_non_exists_failure() {
             let _reset = SeamReset::new();
-            let hinstance = dialog_module_handle();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
             assert!(register_dialog_class(&[], hinstance).is_err());
             set_headless(true);
             set_test_script(TestScript::Close);
@@ -4585,7 +4682,7 @@ mod win32 {
         #[test]
         fn dialog_class_registration_reports_a_register_class_error() {
             let _reset = SeamReset::new();
-            let hinstance = dialog_module_handle();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
             let long_name: Vec<u16> = format!("FlexOdbcDialogTest_{}\0", "A".repeat(300))
                 .encode_utf16()
                 .collect();
@@ -4604,7 +4701,7 @@ mod win32 {
         #[test]
         fn dialog_class_names_are_per_module_handle() {
             let _reset = SeamReset::new();
-            let first_handle = dialog_module_handle();
+            let first_handle = dialog_module_handle().expect("dialog module handle");
             let kernel32: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
             // SAFETY: the module name is NUL-terminated.
             let second_handle = unsafe { GetModuleHandleW(kernel32.as_ptr()) };
@@ -4630,7 +4727,7 @@ mod win32 {
         #[test]
         fn dialog_class_uses_the_module_handle_of_window_proc() {
             let _reset = SeamReset::new();
-            let hinstance = dialog_module_handle();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
             let mut direct: HINSTANCE = ptr::null_mut();
             let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
                 | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
@@ -4649,11 +4746,77 @@ mod win32 {
         }
 
         #[test]
+        fn dialog_class_unregister_retries_and_records_its_outcome() {
+            let _reset = SeamReset::new();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
+            let name = dialog_class_name(hinstance);
+
+            let registration = register_dialog_class(&name, hinstance).expect("register");
+            set_unregister_failures(2);
+            // SAFETY: the registration owns the class.
+            unsafe {
+                registration.unregister();
+            }
+            let probe = last_unregister_probe();
+            assert_eq!(probe.calls, 3);
+            assert!(probe.succeeded);
+            assert!(!unregister_failed());
+            assert!(!class_exists(hinstance, &name));
+
+            let registration = register_dialog_class(&name, hinstance).expect("register again");
+            set_unregister_failures(UNREGISTER_ATTEMPTS);
+            // SAFETY: the registration owns the class.
+            unsafe {
+                registration.unregister();
+            }
+            let probe = last_unregister_probe();
+            assert_eq!(probe.calls, UNREGISTER_ATTEMPTS);
+            assert!(!probe.succeeded);
+            assert!(unregister_failed());
+            assert!(class_exists(hinstance, &name));
+            set_unregister_failures(0);
+            // SAFETY: the name buffer outlives the call.
+            let removed = unsafe { UnregisterClassW(name.as_ptr(), hinstance) };
+            assert_ne!(removed, 0);
+            assert!(!class_exists(hinstance, &name));
+        }
+
+        #[test]
+        fn run_cancels_when_the_module_handle_is_unavailable() {
+            let _reset = SeamReset::new();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
+            let name: Vec<u16> = "FlexOdbcModuleFailureTest\0".encode_utf16().collect();
+            assert!(!class_exists(hinstance, &name));
+            set_class_name_override(Some(name.clone()));
+            set_headless(true);
+            set_test_script(TestScript::Close);
+            set_module_handle_failure(true);
+            assert!(dialog_module_handle().is_none());
+            let dialog_plan = plan(Mode::Add, Some("Sales"));
+            let (mut tester, mut enumerator) = scripted();
+            let outcome = run(0, &dialog_plan, &mut tester, &mut enumerator);
+            assert_eq!(outcome, DialogOutcome::Cancel);
+            assert_eq!(last_run_probe().window, 0);
+            assert!(!class_exists(hinstance, &name));
+            set_module_handle_failure(false);
+            assert!(dialog_module_handle().is_some());
+        }
+
+        #[test]
+        fn child_returns_null_when_the_module_handle_is_unavailable() {
+            let _reset = SeamReset::new();
+            set_module_handle_failure(true);
+            // SAFETY: the seam fails before the parent window is touched.
+            let hwnd = unsafe { child(ptr::null_mut(), "STATIC", "", 0, 1) };
+            assert!(hwnd.is_null());
+        }
+
+        #[test]
         fn run_registers_and_unregisters_the_class_around_the_loop() {
             let _reset = SeamReset::new();
             set_headless(true);
             set_test_script(TestScript::Close);
-            let hinstance = dialog_module_handle();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
             let name = dialog_class_name(hinstance);
             let dialog_plan = plan(Mode::Add, Some("Sales"));
             for _ in 0..2 {

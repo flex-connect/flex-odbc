@@ -10,7 +10,7 @@ or configuration changed. The 2026-12-27 Grok review reconciliation
 reconciliation section at the end.
 
 - Counts: **7 carried open, 12 closed this run, 2 new, 0 disputed; 5
-  Grok-reconciliation findings (A3–A7: 5 open).**
+  Grok-reconciliation findings (A3–A7: A5/A6 fixed, 3 open).**
 - New this run: **A1** (low, `A-PANIC`, dm-proxy exports lack a panic
   firewall), **A2** (low, `A-ABI`, dm-proxy variadic `forward_n` transmute).
 - Prior ledger: the 2026-12-16 Grok intake (`G5-1`..`G5-29`) is re-verified
@@ -569,8 +569,8 @@ test), or G5-27 (refuted Miri).
 |---|---|---|---|---|
 | M1 | A3 | Medium | Two dialogs of the same DLL open at once can leave the window class registered with a stale `WNDPROC` | open |
 | M2 | A4 | Medium | Setup provider pipe threads detach without a module pin when the job object is unavailable | open |
-| Minor 7 | A5 | Low | Failed `UnregisterClassW` result is ignored (part of M1) | open |
-| Minor 8 | A6 | Low | `dialog_module_handle` ignores `GetModuleHandleExW` failure | open |
+| Minor 7 | A5 | Low | Failed `UnregisterClassW` result is ignored (part of M1) | fixed |
+| Minor 8 | A6 | Low | `dialog_module_handle` ignores `GetModuleHandleExW` failure | fixed |
 | Minor 9 | A7 | Low | Parameter array offsets use plain `+` (debug panic vs release wrap) | open |
 
 ### Ours-only findings (missed by Grok)
@@ -645,8 +645,9 @@ test), or G5-27 (refuted Miri).
 - **Smallest proposed fix.** Check the `UnregisterClassW` result and
   retry/record the failure; fold into A3's class-lifetime fix.
 - **Scope.** One reviewable PR (with A3).
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24
-  Minor 7); re-verified at HEAD `c5795686`.
+- **Status.** fixed (2026-12-28, task `refactor-a5-a6-dialog-handle`). From
+  the Grok review reconciliation (Grok 2026-12-24 Minor 7); re-verified at
+  HEAD `c5795686`.
 
 #### A6 — Minor 8 — Low — `dialog_module_handle` ignores `GetModuleHandleExW` failure
 
@@ -659,8 +660,9 @@ test), or G5-27 (refuted Miri).
 - **Smallest proposed fix.** Check the return; on failure return an error or
   cancel instead of registering under a null module.
 - **Scope.** One reviewable PR.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24
-  Minor 8); re-verified at HEAD `c5795686`.
+- **Status.** fixed (2026-12-28, task `refactor-a5-a6-dialog-handle`). From
+  the Grok review reconciliation (Grok 2026-12-24 Minor 8); re-verified at
+  HEAD `c5795686`.
 
 #### A7 — Minor 9 — Low — parameter array offsets use plain `+`
 
@@ -693,8 +695,9 @@ test), or G5-27 (refuted Miri).
   first, so it considers the worker covered by the transport pin. This ledger
   keeps the residual owned by memory M8 (detached, not joined, no direct pin);
   no status change.
-- A5 is part of A3; both are open and can land in one PR.
-- A6 is very unlikely to fail (Grok's words); kept Low.
+- A5 is part of A3; A5 is fixed (retry and record `UnregisterClassW`), A3
+  remains open for the class-lifetime fix.
+- A6 is fixed; very unlikely to fail (Grok's words); kept Low.
 - A7: Grok cites `result_set.rs:2273-2274` for the fetch path's wrapping math;
   at `c5795686` the wrapping math is at `result_set.rs:2302-2303`
   (`result_set.rs` changed between `8bda09a2` and `2120401d`). The `array.rs`
