@@ -1876,6 +1876,9 @@ fn sql_text_literal(literal: &str) -> Option<String> {
     Some(inner.replace("''", "'"))
 }
 
+/// Serializes the report-file appends so concurrent lines stay whole.
+static REPORT_LOCK: Mutex<()> = Mutex::new(());
+
 /// The customer whose `name` matches, if any.
 fn customer_by_name(name: &str) -> Option<&'static str> {
     CUSTOMERS
@@ -1904,16 +1907,24 @@ fn env_var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
+/// Append one line to `path` while holding the process-global report lock.
+fn append_report_line(path: &str, line: &str) {
+    let _guard = REPORT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    drop(
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .and_then(|mut file| writeln!(file, "{line}")),
+    );
+}
+
 /// Append one diagnostic line to the report file when one is configured.
 fn report_line(line: &str) {
     if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
-        drop(
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(report)
-                .and_then(|mut file| writeln!(file, "{line}")),
-        );
+        append_report_line(&report, line);
     }
 }
 
@@ -1921,13 +1932,7 @@ fn report_line(line: &str) {
 /// named by `MOCK_SIDECAR_RECORD_CONNECTION_STRING`.
 fn record_connection_string(kind: &str, text: &str) {
     if let Some(path) = env_var("MOCK_SIDECAR_RECORD_CONNECTION_STRING") {
-        drop(
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .and_then(|mut file| writeln!(file, "connection_string {kind} {text}")),
-        );
+        append_report_line(&path, &format!("connection_string {kind} {text}"));
     }
 }
 
@@ -3879,18 +3884,21 @@ static BENCH_BUILDS: AtomicUsize = AtomicUsize::new(0);
 /// afterwards.
 fn bench_entry(query: &str, page_bound: u32) -> BenchEntry {
     let cache = BENCH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut entries = cache
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let key = (query.to_owned(), page_bound);
-    if let Some(entry) = entries.get(&key) {
-        return entry.clone();
-    }
-    #[cfg(test)]
-    BENCH_BUILDS.fetch_add(1, Ordering::SeqCst);
-    let entry = build_bench_entry(query, page_bound);
+    let entry = {
+        let mut entries = cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = entries.get(&key) {
+            return entry.clone();
+        }
+        #[cfg(test)]
+        BENCH_BUILDS.fetch_add(1, Ordering::SeqCst);
+        let entry = build_bench_entry(query, page_bound);
+        entries.insert(key, entry.clone());
+        entry
+    };
     report_line(&format!("bench_build {query} {page_bound}"));
-    entries.insert(key, entry.clone());
     entry
 }
 
@@ -7759,6 +7767,84 @@ mod tests {
             first.remainder.as_ref().map(|page| page.rows.len()),
             Some(47)
         );
+    }
+
+    /// Concurrent report-line and connection-string appends stay whole.
+    #[test]
+    fn concurrent_report_lines_are_whole() {
+        const THREADS: usize = 8;
+        const LINES_PER_THREAD: usize = 64;
+        let guard = flex_odbc_test_support::EnvGuard::new();
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |value| value.as_nanos());
+        let report = std::env::temp_dir().join(format!(
+            "flex-odbc-report-race-{}-{unique}.txt",
+            std::process::id()
+        ));
+        let record = std::env::temp_dir().join(format!(
+            "flex-odbc-record-race-{}-{unique}.txt",
+            std::process::id()
+        ));
+        drop(std::fs::remove_file(&report));
+        drop(std::fs::remove_file(&record));
+        guard.set("MOCK_SIDECAR_REPORT", &report);
+        guard.set("MOCK_SIDECAR_RECORD_CONNECTION_STRING", &record);
+
+        let mut handles = Vec::with_capacity(THREADS);
+        for thread in 0..THREADS {
+            handles.push(std::thread::spawn(move || {
+                let payload = format!("{thread:02}-{}", "x".repeat(2048));
+                for _ in 0..LINES_PER_THREAD {
+                    if thread % 2 == 0 {
+                        report_line(&format!("report {payload}"));
+                    } else {
+                        record_connection_string("connect", &payload);
+                    }
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("report writer thread");
+        }
+
+        let payload = |thread: usize| format!("{thread:02}-{}", "x".repeat(2048));
+        let mut expected_report = std::collections::HashMap::new();
+        let mut expected_record = std::collections::HashMap::new();
+        for thread in (0..THREADS).step_by(2) {
+            expected_report.insert(format!("report {}", payload(thread)), LINES_PER_THREAD);
+        }
+        for thread in (1..THREADS).step_by(2) {
+            expected_record.insert(
+                format!("connection_string connect {}", payload(thread)),
+                LINES_PER_THREAD,
+            );
+        }
+
+        let report_text = std::fs::read_to_string(&report).expect("report file");
+        let report_lines: Vec<&str> = report_text.lines().collect();
+        assert_eq!(report_lines.len(), THREADS / 2 * LINES_PER_THREAD);
+        for line in report_lines {
+            match expected_report.get_mut(line) {
+                Some(remaining) if *remaining > 0 => *remaining -= 1,
+                _ => panic!("fragmented or unexpected report line: {line:?}"),
+            }
+        }
+        assert!(expected_report.values().all(|remaining| *remaining == 0));
+
+        let record_text = std::fs::read_to_string(&record).expect("record file");
+        let record_lines: Vec<&str> = record_text.lines().collect();
+        assert_eq!(record_lines.len(), THREADS / 2 * LINES_PER_THREAD);
+        for line in record_lines {
+            match expected_record.get_mut(line) {
+                Some(remaining) if *remaining > 0 => *remaining -= 1,
+                _ => panic!("fragmented or unexpected record line: {line:?}"),
+            }
+        }
+        assert!(expected_record.values().all(|remaining| *remaining == 0));
+
+        drop(std::fs::remove_file(&report));
+        drop(std::fs::remove_file(&record));
     }
 
     /// One raw/normalized fixture pair from the shared pair table.

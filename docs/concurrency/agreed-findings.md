@@ -233,7 +233,7 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
 - **Scope.** One reviewable PR (`samples/java-sample`).
 - **Status.** open.
 
-### T8 — low — `T-RACE` — `code-path` — open
+### T8 — low — `T-RACE` — `code-path`
 
 - **Evidence.** `test-harness/src/bin/mock_sidecar/mod.rs:1908-1932,3881-3895`.
 - **Interleaving.** Concurrent mock handlers call
@@ -248,7 +248,12 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
 - **Smallest proposed fix.** A process-global report mutex (or a single writer
   thread) around the append; drop the `BENCH_CACHE` lock before `report_line`.
 - **Scope.** One reviewable PR (`test-harness/src/bin/mock_sidecar/mod.rs`).
-- **Status.** open.
+- **Status.** fixed (2026-12-28, task `refactor-t8-mock-report-race`) —
+  `REPORT_LOCK` (`test-harness/src/bin/mock_sidecar/mod.rs:1880`) serializes
+  `append_report_line` (`:1911-1922`) used by `report_line` (`:1925`) and
+  `record_connection_string` (`:1933`); `bench_entry` releases the
+  `BENCH_CACHE` guard before `report_line` (`:3885-3902`); test
+  `concurrent_report_lines_are_whole` (`:7774`).
 
 ### T9 — low — `T-RACE` — `code-path` — open
 
