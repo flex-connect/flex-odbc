@@ -90,7 +90,7 @@ pub(super) fn time_value(time: TimeStruct) -> TimeValue {
 pub(super) fn character_target(
     input: &InputValue,
     binding: &ParameterBinding,
-) -> Result<value::Kind, ConvertError> {
+) -> Result<ValueKind, ConvertError> {
     // The interval character row tests the column against the type's display
     // length, not the rendered text's length, so it renders separately.
     if let InputValue::Interval(interval) = input {
@@ -127,7 +127,7 @@ pub(super) fn character_target(
 pub(super) fn temporal_date_target(
     input: InputValue,
     binding: &ParameterBinding,
-) -> Result<value::Kind, ConvertError> {
+) -> Result<ValueKind, ConvertError> {
     let date = match input {
         InputValue::Text(text) => character_date_text(&text, binding)?,
         InputValue::Date(date) => {
@@ -166,7 +166,7 @@ pub(super) fn temporal_date_target(
             ));
         }
     };
-    Ok(value::Kind::Date(date))
+    Ok(ValueKind::Date(date))
 }
 
 /// The time target rows: a character time/timestamp literal, a time structure,
@@ -174,7 +174,7 @@ pub(super) fn temporal_date_target(
 pub(super) fn temporal_time_target(
     input: InputValue,
     binding: &ParameterBinding,
-) -> Result<value::Kind, ConvertError> {
+) -> Result<ValueKind, ConvertError> {
     let time = match input {
         InputValue::Text(text) => character_time_text(&text, binding)?,
         InputValue::Time(time) => {
@@ -213,7 +213,7 @@ pub(super) fn temporal_time_target(
             ));
         }
     };
-    Ok(value::Kind::Time(time))
+    Ok(ValueKind::Time(time))
 }
 
 /// The timestamp target rows: a character literal, a timestamp structure, a date
@@ -221,7 +221,7 @@ pub(super) fn temporal_time_target(
 pub(super) fn temporal_timestamp_target(
     input: InputValue,
     binding: &ParameterBinding,
-) -> Result<value::Kind, ConvertError> {
+) -> Result<ValueKind, ConvertError> {
     let timestamp = match input {
         InputValue::Text(text) => timestamp_text(&text, binding)?,
         InputValue::Timestamp(timestamp) => {
@@ -276,7 +276,7 @@ pub(super) fn temporal_timestamp_target(
             ));
         }
     };
-    Ok(value::Kind::Timestamp(timestamp))
+    Ok(ValueKind::Timestamp(timestamp))
 }
 
 /// Whether a timestamp structure's nanoseconds have digits below the bound
@@ -442,7 +442,7 @@ pub(super) fn check_character_length(
 pub(super) fn text_target(
     input: &InputValue,
     binding: &ParameterBinding,
-) -> Result<value::Kind, ConvertError> {
+) -> Result<ValueKind, ConvertError> {
     character_text(text_form(input)?, binding)
 }
 
@@ -451,7 +451,7 @@ pub(super) fn text_target(
 pub(super) fn character_text(
     text: String,
     binding: &ParameterBinding,
-) -> Result<value::Kind, ConvertError> {
+) -> Result<ValueKind, ConvertError> {
     let limit = binding.column_size;
     if limit > 0 {
         let wide = matches!(
@@ -471,7 +471,7 @@ pub(super) fn character_text(
             )));
         }
     }
-    Ok(value::Kind::Text(text))
+    Ok(ValueKind::Text(text))
 }
 
 pub(super) fn text_form(input: &InputValue) -> Result<String, ConvertError> {

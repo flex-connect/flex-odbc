@@ -10,7 +10,7 @@
 //! unchanged; the date struct discards a nonzero time and the time struct
 //! discards a nonzero fraction, each with `01S07`.
 
-use flex_odbc_proto::{DateValue, TimeValue, TimestampValue};
+use crate::odbc::domain::{DateValue, TimeValue, TimestampValue};
 
 use super::types::{SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP};
 use super::value::valid_timestamp;

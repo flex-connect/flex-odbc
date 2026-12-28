@@ -427,7 +427,10 @@ pub fn compare_page(actual: &Page, expected: &[Vec<String>], ordered: bool) -> R
         .map(|row| {
             row.cells
                 .iter()
-                .map(|cell| cell_text(cell).map_err(|error| error.message))
+                .map(|cell| {
+                    let cell = flex_odbc::odbc::domain::Cell::from(cell.clone());
+                    cell_text(&cell).map_err(|error| error.message)
+                })
                 .collect::<Result<Vec<_>, _>>()
         })
         .collect::<Result<Vec<_>, _>>()?;

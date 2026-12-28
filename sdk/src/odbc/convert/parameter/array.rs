@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use flex_odbc_proto::{Cell, Parameter};
+use flex_odbc_proto::Parameter;
 
 use super::{
     ConvertError, Converted, PARAMETER_FIELD_OVERHEAD, apply_wide_decimal_cell, check_pair,
@@ -17,6 +17,7 @@ use super::{
 };
 use crate::ipc::grpc::MAX_MESSAGE_SIZE;
 use crate::odbc::descriptor::{Descriptor, ParameterBinding, RowsProcessedWidth};
+use crate::odbc::domain::Cell;
 use crate::odbc::result_set::binding_element_size;
 use crate::odbc::{
     SQL_PARAM_IGNORE, SQL_ROW_ERROR, SQL_ROW_UPDATED, SQLLEN, SQLUINTEGER, SQLULEN, SQLUSMALLINT,
@@ -323,7 +324,7 @@ pub unsafe fn parameter_array_values(
         for &set in proceeded {
             // SAFETY: forwarded from the caller.
             let cell = unsafe { array_cell(binding, array, set, *number, offset, assembled) }?;
-            let mut cell = record_conversion(cell, &mut warning);
+            let mut cell: flex_odbc_proto::Cell = record_conversion(cell, &mut warning).into();
             apply_wide_decimal_cell(&mut cell, wide_decimal).map_err(|error| {
                 ArrayConvertError {
                     error,

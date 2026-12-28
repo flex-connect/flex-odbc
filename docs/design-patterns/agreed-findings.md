@@ -479,8 +479,9 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
   at the boundary and keep proto types out of descriptor records and
   conversion.
 - **Scope.** One reviewable PR.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 L7);
-  re-verified at HEAD `45489c17`.
+- **Status.** fixed (2026-12-28, task `refactor-dp18-proto-boundary`). From the
+  Grok review reconciliation (Grok 2026-12-24 L7); re-verified at HEAD
+  `45489c17`.
 
 ### DP19 — low — DP-COHESION — `code-path`
 
@@ -624,7 +625,7 @@ were not minted as DP IDs; L10 is covered by an Accepted by design entry.
 | L4 | DP15 | Low | `TIMEOUT_OVERRIDE_MS` test seam is not behind `test-seams` | fixed |
 | L5 | DP16 | Low | `Cursor` exposes public fields read directly by statement code | fixed |
 | L6 | DP17 | Low | `SidecarCapabilities` sits behind a `Mutex` and is cloned on every read | fixed |
-| L7 | DP18 | Low | Wire proto types leak into descriptor and conversion domain data | open |
+| L7 | DP18 | Low | Wire proto types leak into descriptor and conversion domain data | fixed |
 | L8 | DP19 | Low | A few diagnostic message copies remain | fixed |
 
 ### Grok-only findings not minted (owned by other ledgers or accepted by design)

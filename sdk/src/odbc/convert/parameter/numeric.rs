@@ -124,7 +124,7 @@ pub(super) fn numeric_integer(
 pub(super) fn numeric_target(
     numeric: &DecodedNumeric,
     binding: &ParameterBinding,
-) -> Result<(value::Kind, Option<&'static str>), ConvertError> {
+) -> Result<(ValueKind, Option<&'static str>), ConvertError> {
     match target_family(binding.parameter_type) {
         TargetFamily::Character => Ok((character_text(render_numeric(numeric), binding)?, None)),
         TargetFamily::ExactNumeric => match binding.parameter_type {
@@ -145,7 +145,7 @@ pub(super) fn numeric_target(
                     )));
                 }
                 Ok((
-                    value::Kind::DecimalValue(DecimalOutput { unscaled, scale }.to_wire()),
+                    ValueKind::DecimalValue(DecimalOutput { unscaled, scale }.to_wire()),
                     warning,
                 ))
             }
@@ -157,7 +157,7 @@ pub(super) fn numeric_target(
                     )
                 })?;
                 let value = integer_in_target(whole, binding.parameter_type)?;
-                Ok((value::Kind::Integer(value), warning))
+                Ok((ValueKind::Integer(value), warning))
             }
         },
         TargetFamily::Approximate => {
@@ -172,9 +172,9 @@ pub(super) fn numeric_target(
                     "an approximate parameter is out of range for SQL_REAL",
                 ));
             }
-            Ok((value::Kind::DoubleValue(value), None))
+            Ok((ValueKind::DoubleValue(value), None))
         }
-        TargetFamily::Bit => Ok((value::Kind::Bit(numeric_to_bit(numeric)?), None)),
+        TargetFamily::Bit => Ok((ValueKind::Bit(numeric_to_bit(numeric)?), None)),
         _ => Err(ConvertError::restricted(format!(
             "a numeric parameter cannot bind to SQL type {}",
             binding.parameter_type

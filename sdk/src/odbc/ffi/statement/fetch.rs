@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::odbc::convert::types::{SQL_C_BINARY, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_WCHAR};
 use crate::odbc::descriptor::Descriptor;
+use crate::odbc::domain::{Column, ValueKind};
 use crate::odbc::result_set::ParameterReadTarget;
 
 /// The output destinations and 2.x quirks of one fetch call.
@@ -362,7 +363,7 @@ fn collect_update_dae_cell(
     match unsafe { parameter::bound_column_assembled_value(&parameter_binding, bytes.as_deref()) } {
         Ok(cell) => Ok(UpdateDaeCell::Value(SetPosValue {
             column: context.number as u32,
-            value: Some(cell),
+            value: Some(cell.into()),
         })),
         Err(error) => {
             context.stmt.diags().set(error.sql_state, 0, error.message);
@@ -515,7 +516,7 @@ fn collect_update_values(
         } {
             Ok(cell) => values.push(SetPosValue {
                 column: number as u32,
-                value: Some(cell),
+                value: Some(cell.into()),
             }),
             Err(error) => {
                 stmt.diags().set(error.sql_state, 0, error.message);
@@ -2605,7 +2606,7 @@ unsafe fn streamed_parameter_get_data(
         };
         if let Some(cell) = param.value.as_ref()
             && let Some(value) = cell.value.as_ref()
-            && let Some(flex_odbc_proto::value::Kind::DecimalValue(decimal)) = value.kind.as_ref()
+            && let Some(ValueKind::DecimalValue(decimal)) = value.kind.as_ref()
             && matches!(param.parameter_type, SQL_NUMERIC | SQL_DECIMAL)
         {
             column.decimal_digits = decimal.scale;

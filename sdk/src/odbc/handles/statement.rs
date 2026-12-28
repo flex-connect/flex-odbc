@@ -4,9 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use flex_odbc_proto::{
-    Cell, Column, OutputParameter, Page, Result as ResultMeta, Row, SetPosOperation,
-};
+use flex_odbc_proto::{OutputParameter, Page, Result as ResultMeta, Row, SetPosOperation};
 
 use super::connection::Connection;
 use super::ids::{DescId, StmtId};
@@ -16,6 +14,7 @@ use crate::odbc::descriptor::{
     ColumnBinding, Descriptor, DescriptorKind, ParameterBinding, ParameterMetadata,
 };
 use crate::odbc::diag::{DiagSink, SqlState};
+use crate::odbc::domain::{Cell, Column};
 use crate::odbc::result_set::{
     BookmarkMode, CursorType, FetchMode, FetchOrientation, FetchScratch, ReadState, ResultSet,
     RowsetPosition,
@@ -1898,7 +1897,7 @@ impl Statement {
         } else {
             CursorType::ForwardOnly
         };
-        let columns = result.columns.clone();
+        let columns: Vec<Column> = result.columns.iter().cloned().map(Column::from).collect();
         match ResultSet::from_page(result, page, self.attributes.max_rows(), cursor_type) {
             Ok(result_set) => {
                 if let Err(error) = self.ird.materialize(&columns) {
@@ -2100,7 +2099,13 @@ impl Statement {
             StmtState::Executed {
                 cursor: Some(result_set),
                 ..
-            } => result_set.result.columns.clone(),
+            } => result_set
+                .result
+                .columns
+                .iter()
+                .cloned()
+                .map(Column::from)
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -2371,6 +2376,7 @@ mod tests {
         MAX_CURSOR_NAME_LENGTH, ParamDataStep, ParameterBinding, ParameterMetadata, ResultSet,
         RowNumberState, RowsetPosition, Statement, UNKNOWN_ROW_COUNT,
     };
+    use crate::odbc::domain::Column;
     use crate::odbc::handles::ids::{DbcId, StmtId, WireConnId};
 
     #[test]
@@ -2497,11 +2503,11 @@ mod tests {
         statement
             .ird()
             .materialize(&[
-                flex_odbc_proto::Column {
+                Column {
                     name: "customer_id".to_owned(),
                     ..Default::default()
                 },
-                flex_odbc_proto::Column {
+                Column {
                     name: "name".to_owned(),
                     ..Default::default()
                 },
@@ -2525,11 +2531,11 @@ mod tests {
         statement
             .ird()
             .materialize(&[
-                flex_odbc_proto::Column {
+                Column {
                     name: "customer_id".to_owned(),
                     ..Default::default()
                 },
-                flex_odbc_proto::Column {
+                Column {
                     name: "name".to_owned(),
                     ..Default::default()
                 },
@@ -2539,11 +2545,11 @@ mod tests {
         statement.mark_prepared(
             "select customer_id, name".to_owned(),
             vec![
-                flex_odbc_proto::Column {
+                Column {
                     name: "customer_id".to_owned(),
                     ..Default::default()
                 },
-                flex_odbc_proto::Column {
+                Column {
                     name: "name".to_owned(),
                     ..Default::default()
                 },
@@ -2579,11 +2585,11 @@ mod tests {
     fn closing_a_prepared_cursor_restores_the_prepare_time_ird() {
         let statement = Statement::new(StmtId::from(1), Connection::for_test(2));
         let prepared = vec![
-            flex_odbc_proto::Column {
+            Column {
                 name: "customer_id".to_owned(),
                 ..Default::default()
             },
-            flex_odbc_proto::Column {
+            Column {
                 name: "name".to_owned(),
                 ..Default::default()
             },
@@ -2595,7 +2601,7 @@ mod tests {
         statement.ird().clear_records();
         statement
             .ird()
-            .materialize(&[flex_odbc_proto::Column {
+            .materialize(&[Column {
                 name: "customer_id".to_owned(),
                 ..Default::default()
             }])
@@ -2618,7 +2624,7 @@ mod tests {
         let statement = Statement::new(StmtId::from(1), Connection::for_test(2));
         statement
             .ird()
-            .materialize(&[flex_odbc_proto::Column {
+            .materialize(&[Column {
                 name: "customer_id".to_owned(),
                 ..Default::default()
             }])

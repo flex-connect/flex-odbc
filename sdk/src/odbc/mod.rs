@@ -18,6 +18,7 @@ pub mod connect;
 pub mod convert;
 pub mod descriptor;
 pub mod diag;
+pub mod domain;
 pub mod enumerate;
 pub mod error;
 pub mod ffi;

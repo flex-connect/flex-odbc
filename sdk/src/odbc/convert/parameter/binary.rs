@@ -73,7 +73,7 @@ pub(super) fn guid_cell(
 ) -> Result<Cell, ConvertError> {
     let kind = match target_family(binding.parameter_type) {
         TargetFamily::Character => guid_text_target(&canonical, binding)?,
-        TargetFamily::Guid => value::Kind::Binary(canonical.to_vec()),
+        TargetFamily::Guid => ValueKind::Binary(canonical.to_vec()),
         _ => {
             return Err(ConvertError::restricted(format!(
                 "GUID data cannot bind to SQL type {}",
@@ -94,7 +94,7 @@ pub(super) fn guid_cell(
 pub(super) fn guid_text_target(
     canonical: &[u8; 16],
     binding: &ParameterBinding,
-) -> Result<value::Kind, ConvertError> {
+) -> Result<ValueKind, ConvertError> {
     let text = guid::render_text(canonical)
         .ok_or_else(|| ConvertError::invalid_length("a SQLGUID value must be exactly 16 bytes"))?;
     let limit = binding.column_size;
@@ -103,7 +103,7 @@ pub(super) fn guid_text_target(
             "GUID text is 36 characters but the column holds {limit}"
         )));
     }
-    Ok(value::Kind::Text(text))
+    Ok(ValueKind::Text(text))
 }
 
 /// Convert a binary C value to the binding's SQL type family. The C to SQL:
@@ -113,18 +113,16 @@ pub(super) fn binary_cell(bytes: &[u8], binding: &ParameterBinding) -> Result<Ce
         TargetFamily::Character => binary_text_target(bytes, binding)?,
         TargetFamily::Binary => binary_bytes_target(bytes, binding)?,
         TargetFamily::ExactNumeric => match binding.parameter_type {
-            SQL_NUMERIC | SQL_DECIMAL => {
-                value::Kind::DecimalValue(binary_decimal(bytes)?.to_wire())
-            }
-            _ => value::Kind::Integer(binary_integer(bytes, binding.parameter_type)?),
+            SQL_NUMERIC | SQL_DECIMAL => ValueKind::DecimalValue(binary_decimal(bytes)?.to_wire()),
+            _ => ValueKind::Integer(binary_integer(bytes, binding.parameter_type)?),
         },
         TargetFamily::Approximate => {
-            value::Kind::DoubleValue(binary_double(bytes, binding.parameter_type)?)
+            ValueKind::DoubleValue(binary_double(bytes, binding.parameter_type)?)
         }
-        TargetFamily::Bit => value::Kind::Bit(binary_bit(bytes)?),
-        TargetFamily::Date => value::Kind::Date(binary_date(bytes)?),
-        TargetFamily::Time => value::Kind::Time(binary_time(bytes)?),
-        TargetFamily::Timestamp => value::Kind::Timestamp(binary_timestamp(bytes)?),
+        TargetFamily::Bit => ValueKind::Bit(binary_bit(bytes)?),
+        TargetFamily::Date => ValueKind::Date(binary_date(bytes)?),
+        TargetFamily::Time => ValueKind::Time(binary_time(bytes)?),
+        TargetFamily::Timestamp => ValueKind::Timestamp(binary_timestamp(bytes)?),
         _ => {
             return Err(ConvertError::restricted(format!(
                 "binary data cannot bind to SQL type {}",
@@ -256,7 +254,7 @@ pub(super) fn binary_timestamp(bytes: &[u8]) -> Result<TimestampValue, ConvertEr
 pub(super) fn binary_text_target(
     bytes: &[u8],
     binding: &ParameterBinding,
-) -> Result<value::Kind, ConvertError> {
+) -> Result<ValueKind, ConvertError> {
     let text = decode_ansi(bytes);
     let limit = binding.column_size;
     if limit > 0 {
@@ -275,13 +273,13 @@ pub(super) fn binary_text_target(
             )));
         }
     }
-    Ok(value::Kind::Text(text))
+    Ok(ValueKind::Text(text))
 }
 
 pub(super) fn binary_bytes_target(
     bytes: &[u8],
     binding: &ParameterBinding,
-) -> Result<value::Kind, ConvertError> {
+) -> Result<ValueKind, ConvertError> {
     let limit = binding.column_size;
     if limit > 0 && bytes.len() > limit as usize {
         return Err(ConvertError::right_truncation(format!(
@@ -289,7 +287,7 @@ pub(super) fn binary_bytes_target(
             bytes.len()
         )));
     }
-    Ok(value::Kind::Binary(bytes.to_vec()))
+    Ok(ValueKind::Binary(bytes.to_vec()))
 }
 
 /// Convert character data to a binary target: each pair of hexadecimal digits
@@ -302,7 +300,7 @@ pub(super) fn binary_bytes_target(
 pub(super) fn character_binary_target(
     input: &InputValue,
     binding: &ParameterBinding,
-) -> Result<value::Kind, ConvertError> {
+) -> Result<ValueKind, ConvertError> {
     let InputValue::Text(text) = input else {
         return Err(ConvertError::restricted(
             "only character C data can bind to a binary parameter",
@@ -323,7 +321,7 @@ pub(super) fn character_binary_target(
         let low = hex_digit(pair[1]).ok_or_else(non_hexadecimal_pair)?;
         bytes.push((high << 4) | low);
     }
-    Ok(value::Kind::Binary(bytes))
+    Ok(ValueKind::Binary(bytes))
 }
 
 /// The value of one ASCII hexadecimal code unit, or `None` for any other unit.

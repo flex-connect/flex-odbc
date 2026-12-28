@@ -401,7 +401,7 @@ pub(super) fn collect_streamed_parameters(
             value_type: binding.value_type,
             parameter_type: binding.parameter_type,
             decimal_digits: binding.decimal_digits,
-            value: output.value.clone(),
+            value: output.value.clone().map(Into::into),
             read_state: None,
         });
     }
@@ -925,11 +925,13 @@ fn prepare(
             // The columns are retained so a later cursor close restores
             // the prepared IRD. A malformed nullability or detail installs
             // nothing.
-            if let Err(error) = stmt.ird().materialize(&result.columns) {
+            let columns: Vec<crate::odbc::domain::Column> =
+                result.columns.into_iter().map(Into::into).collect();
+            if let Err(error) = stmt.ird().materialize(&columns) {
                 stmt.diags().set(SqlState::GeneralError, 0, error.message());
                 return SQL_ERROR;
             }
-            stmt.mark_prepared(query, result.columns);
+            stmt.mark_prepared(query, columns);
             return_code
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
