@@ -66,7 +66,7 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
     // The row count is fixed when the result is installed: an empty initial
     // page is a zero-row result set, and a non-empty one reports "not
     // available".
-    let row_count = if catalog.page.rows.is_empty() && !catalog.page.has_more {
+    let row_count = if catalog.is_empty() {
         0
     } else {
         handles::UNKNOWN_ROW_COUNT
@@ -82,19 +82,8 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
     } else {
         CursorType::ForwardOnly
     };
-    let columns: Vec<crate::odbc::domain::Column> = catalog
-        .result
-        .columns
-        .iter()
-        .cloned()
-        .map(Into::into)
-        .collect();
-    match ResultSet::from_page(
-        catalog.result,
-        catalog.page,
-        stmt.attributes().max_rows(),
-        cursor_type,
-    ) {
+    let columns: Vec<crate::odbc::domain::Column> = catalog.columns();
+    match catalog.into_result_set(stmt.attributes().max_rows(), cursor_type) {
         Ok(mut result_set) => {
             // The catalog was built in the host; a static cursor serves it
             // from the buffered page and never requests a sidecar snapshot.
