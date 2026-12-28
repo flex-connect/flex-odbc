@@ -412,7 +412,7 @@
     <div class="help-body">
       <div>Each item gets an automatic priority; a manual override always wins. Overrides and notes are stored in <code>.local/queue/backlog-meta.json</code> — source files are never modified.</div>
       <ul>
-        <li><strong>Queue tasks:</strong> claimed → P0; pending with all dependencies done and lane 1 → P1; pending, ready, lane 2 → P2; pending with unmet dependencies → P3.</li>
+        <li><strong>Queue tasks:</strong> all dependencies done and lane 1 → P1; all dependencies done, lane 2 → P2; unmet dependencies → P3. Claimed tasks keep the same priority as pending tasks.</li>
         <li><strong>Tracking items:</strong> <code>high</code> → P1; <code>medium</code> → P2; <code>low</code> → P3; missing → P2.</li>
       </ul>
       <div>Priority levels: <strong>P0</strong> Critical · <strong>P1</strong> High · <strong>P2</strong> Medium · <strong>P3</strong> Low.</div>

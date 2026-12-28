@@ -96,8 +96,9 @@ and CI: a non-terminal item whose `- Task:` names only done tasks fails, a
 
 Every item gets an automatic priority; a manual override always wins.
 
-- **Queue tasks:** claimed → P0; pending, all dependencies done, lane 1 → P1;
-  pending, ready, lane 2 → P2; pending with unmet dependencies → P3.
+- **Queue tasks:** all dependencies done, lane 1 → P1; all dependencies done,
+  lane 2 → P2; unmet dependencies → P3. Claimed tasks keep the same priority
+  as pending tasks.
 - **Tracking items:** `high` → P1; `medium` → P2; `low` → P3; missing → P2.
 
 Levels: **P0** Critical · **P1** High · **P2** Medium · **P3** Low.

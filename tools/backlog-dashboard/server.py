@@ -380,8 +380,6 @@ def update_meta(patch: dict):
 def auto_priority(item: dict) -> str:
     source = item["source"]
     if source == "queue":
-        if item["status"] == "claimed":
-            return "P0"
         if item.get("ready"):
             return "P1" if item.get("lane") == 1 else "P2"
         return "P3"
@@ -919,6 +917,7 @@ def run_self_tests() -> int:
                     "id": "field-task",
                     "title": "Field task",
                     "status": "claimed",
+                    "queue": 1,
                     "goal": "Unrelated goal",
                 },
                 {
@@ -1062,6 +1061,14 @@ def run_self_tests() -> int:
         check("tracking priority low", by_id["T-2"]["priority"] == "P3")
         check("tracking accepted", by_id["T-4"]["status_group"] == "accepted")
         check("tracking priority medium", by_id["T-4"]["priority"] == "P2")
+        queue_by_id = {
+            item["id"]: item for item in backlog["items"] if item["source"] == "queue"
+        }
+        check(
+            "claimed queue task keeps computed priority",
+            queue_by_id["field-task"]["priority"] == "P1",
+            queue_by_id["field-task"]["priority"],
+        )
         check("tracking blocked", by_id["T-5"]["status_group"] == "blocked")
         check("tracking doing", by_id["T-6"]["status_group"] == "doing")
         check("tracking disputed", by_id["T-7"]["status_group"] == "disputed")
