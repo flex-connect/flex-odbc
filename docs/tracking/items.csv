@@ -69,7 +69,6 @@ C4-15,issue,open,compliance,low,L,2026-12-27,bound ANSI character columns can sp
 C4-4,issue,open,compliance,low,M,2026-12-27,SQLFreeHandle(DBC) does not check `connected`.,,,PT-19,2026-12-27
 F27,issue,open,architecture,low,M,2026-12-27,"The export-surface guard cannot fail on the ""N exported symbols"" phrasing and does not scan `.claude/rules/`; counts already drift",,,PT-20,2026-12-27
 F28,issue,open,architecture,low,M,2026-12-27,The normative wire rule still omits the `date`/`time` `Value` kinds (G1-X2 residual),,,PT-20,2026-12-27
-F33,issue,open,architecture,low,M,2026-12-27,Deferred teardown notices flush only when a later request or notice takes the slot; an idle session keeps them queued,,,"PT-08, PT-26",2026-12-27
 F34,issue,open,architecture,low,L,2026-12-27,"`Cursor.page`, `ResultSet.result`, and `TypeInfo` fields expose proto types as `pub`",,,"PT-16, PT-26",2026-12-27
 G1-X2,grooming,open,architecture,low,M,2026-12-27,the normative wire rule is stale on page size and value kinds,,,PT-20,2026-12-27
 G2-3,grooming,open,performance,low,M,2026-12-27,Cut the fixed per-call cost of `SQLFetch` / `SQLGetData`,,,PT-15,2026-12-27
@@ -166,6 +165,7 @@ DP18,issue,resolved,design-patterns,low,L,2026-12-27,Wire proto types leak into 
 DP19,issue,resolved,design-patterns,low,S,2026-12-27,A few diagnostic message copies remain,,,"PT-17, PT-26",2026-12-28
 DP5,issue,resolved,design-patterns,low,L,2026-12-27,`too_many_lines` ratchet scans only `sdk/src`; server crate allows are unratcheted,,,PT-23,2026-12-28
 DP6,issue,resolved,design-patterns,low,L,2026-12-27,`live_handles` is `pub` though only tests call it,,,PT-16,2026-12-28
+F33,issue,resolved,architecture,low,M,2026-12-27,Deferred teardown notices flush only when a later request or notice takes the slot; an idle session keeps them queued,,,"PT-08, PT-26",2026-12-28
 G1-1,grooming,resolved,architecture,low,S,2026-12-27,transport runs OAuth and creates SQLSTATEs,,,PT-17,2026-12-28
 G6-5,grooming,resolved,security,low,M,2026-12-27,secrets in non-zeroized buffers,,,PT-25,2026-12-28
 M13,issue,resolved,memory,low,M,2026-12-27,The server accept loop's `JoinSet` keeps finished connection tasks until shutdown because `join_next` runs only after the accept loop ends.,,,"PT-11, PT-25",2026-12-28
