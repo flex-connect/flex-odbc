@@ -86,7 +86,6 @@ G8,grooming,open,docs,low,S,2026-12-27,id-only Detail anchors,,,,2026-12-27
 G9,grooming,open,wire,low,S,2026-12-27,wire-capabilities rule drift,,,,2026-12-27
 M11,issue,open,memory,low,M,2026-12-27,"A page request is sent while the old page is still installed; the old page, wire buffer, and new page coexist until install.",,,"PT-14, PT-25",2026-12-27
 M12,issue,open,memory,low,M,2026-12-27,`take_positioned_row` clones the page row and then clones it again into `current`.,,,"PT-14, PT-25",2026-12-27
-M6,issue,open,memory,low,M,2026-12-27,`Connection.pre_connect_attributes` grows per successful pre-connect forwarded set with no dedup or cap and is not cleared on connect.,refactor-m6-preconnect-attr-cap,,PT-25,2026-12-27
 M7,issue,open,memory,low,M,2026-12-27,`Sidecar.deferred` is an unbounded `VecDeque<DeferredNotice>`; teardowns racing one long query queue without a cap.,,,"PT-08, PT-25",2026-12-27
 M8,issue,open,memory,low,M,2026-12-27,"The async worker thread is detached, never joined, and not module-pinned; it holds `Arc<Statement>` after the handle is freed.",refactor-m8-async-worker-pin,,PT-25,2026-12-27
 P18,issue,open,performance,low,M,2026-12-27,`Sidecar::capabilities()` clones the capability snapshot per call.,,,"PT-15, PT-24",2026-12-27
@@ -107,12 +106,11 @@ S5,issue,open,security,low,L,2026-12-27,"The policy says CI runs ""the same scan
 S7,issue,open,security,low,M,2026-12-27,"Launch path trust checks the exe file DACL/SHA-256 only, not its parent folders",,,PT-12,2026-12-27
 S8,issue,open,security,low,M,2026-12-27,Policy fuzz-target list omits `sql_normalize`,,,PT-26,2026-12-27
 S9,issue,open,security,low,L,2026-12-27,Detached `fuzz/Cargo.lock` and NuGet/Maven dependencies have no vulnerability/license scan,,,PT-21,2026-12-27
-T10,issue,open,concurrency,low,M,2026-12-27,`enumerate::establish` lacks the launcher `establishing` guard,refactor-t10-enumerate-establishing,,PT-29,2026-12-27
-T4,issue,open,concurrency,low,M,2026-12-27,`trace::WRITER_MUTEX` held across file I/O,refactor-t4-trace-writer-io,,PT-29,2026-12-27
+T10,issue,open,concurrency,low,M,2026-12-27,`enumerate::establish` lacks the launcher `establishing` guard,T10,,PT-29,2026-12-28
+T4,issue,open,concurrency,low,M,2026-12-27,`trace::WRITER_MUTEX` held across file I/O,T4,,PT-29,2026-12-28
 T5,issue,open,concurrency,low,M,2026-12-27,`restore_connections_on` vs concurrent DBC free leaks a sidecar connection,,,PT-19,2026-12-27
 T6,issue,open,concurrency,low,M,2026-12-27,Descriptor free vs `SQLSetStmtAttr(APP_ROW_DESC/APP_PARAM_DESC)` associate race,,,PT-19,2026-12-27
 T7,issue,open,concurrency,low,M,2026-12-27,Java `scheduleIdleClose` `future[0]` publication race,,,PT-29,2026-12-27
-T9,issue,open,concurrency,low,M,2026-12-27,`Channel::reserve_notice` bypasses `stop_claim`,refactor-t9-reserve-notice-stop-claim,,PT-29,2026-12-27
 V11,issue,open,wire,low,M,2026-12-27,Rust/C#/Java samples ignore `max_bytes` on page-carrying requests,,,PT-31,2026-12-27
 V5,issue,open,wire,low,M,2026-12-27,C#/Java `RequestRouter` default returns `08001` + close for unhandled `GetTypeInfo`/`Bulk`,,,PT-31,2026-12-27
 V6,issue,open,wire,low,M,2026-12-27,`wire-protocol.md` lists omit `get_type_info`/`end_tran`/`bulk`/`GetTypeInfoRequest`/`auth.proto`/`diagnostic.proto`; `service.proto` says pipe transport,,,PT-20,2026-12-27
@@ -170,11 +168,13 @@ G1-1,grooming,resolved,architecture,low,S,2026-12-27,transport runs OAuth and cr
 G6-5,grooming,resolved,security,low,M,2026-12-27,secrets in non-zeroized buffers,,,PT-25,2026-12-28
 M13,issue,resolved,memory,low,M,2026-12-27,The server accept loop's `JoinSet` keeps finished connection tasks until shutdown because `join_next` runs only after the accept loop ends.,,,"PT-11, PT-25",2026-12-28
 M14,issue,resolved,memory,low,M,2026-12-27,Pre-auth TCP connections are not capped by `max_connections`; the cap applies only when the first authorized call creates a session.,,,"PT-11, PT-25",2026-12-28
+M6,issue,resolved,memory,low,M,2026-12-27,`Connection.pre_connect_attributes` grows per successful pre-connect forwarded set with no dedup or cap and is not cleared on connect.,refactor-m6-preconnect-attr-cap,,PT-25,2026-12-28
 M9,issue,resolved,memory,low,M,2026-12-27,`read_material` reads a token/PEM file whole with no size cap before the parser rejects an oversized one.,,,PT-25,2026-12-28
 P22,issue,resolved,performance,low,M,2026-12-27,The request size is measured twice per request.,,,"PT-15, PT-24",2026-12-28
 P24,issue,resolved,performance,low,M,2026-12-27,The Rust sample clones each page into `buffered`.,,,PT-24,2026-12-28
 S12,issue,resolved,security,low,M,2026-12-27,"Reserved-name check omits `id_token`, so a sidecar can map `access_token` to `id_token`",,,PT-26,2026-12-28
 T8,issue,resolved,concurrency,low,M,2026-12-27,Mock `report_line`/`record_connection_string` append race,,,PT-29,2026-12-28
+T9,issue,resolved,concurrency,low,M,2026-12-27,`Channel::reserve_notice` bypasses `stop_claim`,refactor-t9-reserve-notice-stop-claim,,PT-29,2026-12-28
 G1,grooming,resolved,tooling,,,2026-12-27,stale-DEF warning for `DEF-2026-12-24-perf-mock-dm-baseline-stale`,,,,2026-12-27
 G5,grooming,resolved,docs,,,2026-12-27,roadmap Phase 12 drift,,,,2026-12-27
 G6,grooming,resolved,docs,,,2026-12-27,stale line-range citations in `docs/deferred/backlog-audit.md`,,,,2026-12-27
