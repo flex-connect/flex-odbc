@@ -400,13 +400,25 @@ def _highest_priority_label(labels) -> str:
     return best
 
 
+def _queue_in_band_retry(task: dict) -> bool:
+    """A pending task with attempts left after a failed attempt: the runner
+    will claim it again, so it is still in the fixing loop, not waiting for a
+    first run or an out-of-band requeue (which resets attempts to 0)."""
+    return (task.get("status") or "pending") == "pending" and int(task.get("attempts") or 0) > 0
+
+
 def _queue_status_label(task: dict) -> str:
     status = task.get("status") or "pending"
     stage = task.get("stage")
     if status == "claimed":
         return f"Fixing · {stage}" if stage else "Fixing"
     if status == "pending":
-        return f"Pending · {stage}" if stage else "Pending"
+        if _queue_in_band_retry(task):
+            return "Fixing · retry"
+        # attempts == 0: a new task or an out-of-band requeue (operator or
+        # triage). The default fixture stage is noise; other stages name the
+        # requeue point.
+        return f"Pending · {stage}" if stage and stage != "fixture" else "Pending"
     if status == "blocked":
         return f"Blocked · {stage}" if stage else "Blocked"
     return status
@@ -532,6 +544,8 @@ def build_backlog() -> dict:
             return "fixing"
         if status == "blocked":
             return "blocked"
+        if _queue_in_band_retry(task):
+            return "fixing"
         deps = [d for d in (task.get("depends_on") or []) if isinstance(d, str)]
         return "pending" if all(d in done_ids for d in deps) else "blocked"
 
@@ -1159,6 +1173,8 @@ def run_self_tests() -> int:
                     "id": "candidate-task",
                     "title": "Candidate task",
                     "status": "pending",
+                    "stage": "pr_open",
+                    "attempts": 1,
                     "goal": "Unrelated goal",
                 },
                 {
@@ -1320,6 +1336,12 @@ def run_self_tests() -> int:
             == "Fix DEF-2026-12-01-alpha-issue",
         )
         check("tracking deferred merged", by_key["tracking:T-2"]["source"] == "queue")
+        check(
+            "in-band retry row shows Fixing retry",
+            by_key["tracking:T-2"]["status_label"] == "Fixing · retry"
+            and by_key["tracking:T-2"]["status_group"] == "fixing",
+            f"{by_key['tracking:T-2']['status_label']}/{by_key['tracking:T-2']['status_group']}",
+        )
         check("tracking priority low", by_key["tracking:T-2"]["priority"] == "P3")
         check("tracking accepted merged", by_key["tracking:T-4"]["source"] == "queue")
         check("parent priority highest child", by_key["tracking:T-4"]["priority"] == "P1")
@@ -1342,6 +1364,39 @@ def run_self_tests() -> int:
         check("tracking wontfix label", by_key["tracking:T-8"]["status_label"] == "Wontfix")
         check("tracking open not terminal", by_key["tracking:T-6"]["terminal"] is False)
         check("tracking accepted groups open", _tracking_status_group("accepted") == "open")
+        check(
+            "claimed label keeps stage",
+            _queue_status_label({"status": "claimed", "stage": "reviewed"})
+            == "Fixing · reviewed",
+        )
+        check(
+            "in-band retry label is Fixing retry",
+            _queue_status_label({"status": "pending", "stage": "pr_open", "attempts": 2})
+            == "Fixing · retry",
+        )
+        check(
+            "in-band retry is a fixing group",
+            _queue_in_band_retry({"status": "pending", "stage": "pr_open", "attempts": 2}),
+        )
+        check(
+            "new task label is Pending",
+            _queue_status_label({"status": "pending", "stage": "fixture", "attempts": 0})
+            == "Pending",
+        )
+        check(
+            "oob requeue label keeps stage",
+            _queue_status_label({"status": "pending", "stage": "reviewed", "attempts": 0})
+            == "Pending · reviewed",
+        )
+        check(
+            "oob requeue is not an in-band retry",
+            not _queue_in_band_retry({"status": "pending", "stage": "reviewed", "attempts": 0}),
+        )
+        check(
+            "blocked label keeps stage",
+            _queue_status_label({"status": "blocked", "stage": "pr_open"})
+            == "Blocked · pr_open",
+        )
         check(
             "tracking url",
             by_key["tracking:T-6"]["url"].endswith("docs/tracking/items/2026-12/T-6.md"),

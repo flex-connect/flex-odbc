@@ -59,7 +59,11 @@ attempts, PR, progress). Legacy tasks with a synthetic id join through the
 item's `task` column, or an item id matching the task id.
 
 Queued items show their queue status from `tasks.json`: `Blocked`, `Fixing`,
-or `Pending`. Non-queued items show `Open` or `Deferred`; other non-terminal
+or `Pending`. A claimed task shows `Fixing · <stage>`. A pending task with
+attempts left after a failed attempt (the runner will claim it again) shows
+`Fixing · retry`. A pending task with zero attempts is a new task (`Pending`)
+or an out-of-band requeue from `Blocked` by the operator or triage
+(`Pending · <stage>`, for example `Pending · reviewed`). Non-queued items show `Open` or `Deferred`; other non-terminal
 tracking states group under `Open`. The status filter always lists `Blocked`,
 `Fixing`, `Pending`, `Open`, and `Deferred`; `Resolved` and `Wontfix` appear
 when **Show done items** is checked. The `track` column is the category. The Lane
