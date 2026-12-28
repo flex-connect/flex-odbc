@@ -167,7 +167,7 @@ jobs:
               @('.\scripts\build-dev-bundle.ps1', 'SelfTest'),
               @('.\scripts\test-dev-bundle.ps1', 'SelfTest'),
               @('.\scripts\check-backlog.ps1', 'SelfTest'),
-              @('.\scripts\check-backlog-audit.ps1', 'SelfTest'),
+              @('.\scripts\check-tracking.ps1', 'SelfTest'),
               @('.\scripts\cleanup-local.ps1', 'SelfTest'))) {
             $params = @{ $command[1] = $true }
             & $command[0] @params
@@ -672,10 +672,10 @@ jobs:
           .\scripts\check-backlog.ps1 -SkipQueue
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Backlog audit ledger
+      - name: Tracking store
         shell: pwsh
         run: |
-          .\scripts\check-backlog-audit.ps1 -SkipQueue -BaselineRef origin/main
+          .\scripts\check-tracking.ps1 -SkipQueue -BaselineRef origin/main
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Secret scan

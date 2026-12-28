@@ -5,15 +5,16 @@ Run the on-demand backlog audit with a cumulative-ledger guard.
 .DESCRIPTION
 Runs the deterministic backlog scan, then one `claude -p` process that invokes
 the backlog-audit skill (backlog-cartographer, backlog-evaluator, and the
-architect reconciliation). The audit compares the deferred log, archive,
-roadmap, and queue against the current code, design, and git history, and
-updates `docs/deferred/backlog-audit.md` with a verdict, Priority, Effort, and
-evidence for every open item.
+architect reconciliation). The audit compares the tracking item store,
+generated views, roadmap, and queue against the current code, design, and git
+history, and writes a verdict (Priority, Effort, rationale, evidence, and
+action) onto every non-terminal item in `docs/tracking/items/`.
 
 The wrapper snapshots the write surface before the run and restores it on a
 timeout, a nonzero exit, a lost prior id, or a broken invariant. The write
-surface is `docs/deferred/backlog-audit.md`, `docs/deferred/open.md`,
-`docs/deferred/archive/*.md`, `docs/deferred.md`, and `docs/roadmap.md`. The
+surface is `docs/tracking/items/*/*.md`, `docs/tracking/items.csv`,
+`docs/deferred/open.md`, `docs/deferred/archive/*.md`, `docs/deferred.md`, and
+`docs/roadmap.md`. The
 wrapper commits only those paths on the audit branch and never pushes.
 
 When the requested checkout is the primary checkout or is on `main`, the audit
@@ -220,7 +221,7 @@ $logPath = if ($auditLogArg) {
 $script:LogPath = $logPath
 $script:RepoRoot = $auditRoot
 
-$deliverableRel = 'docs/deferred/backlog-audit.md'
+$deliverableRel = 'docs/tracking/items.csv'
 $deliverablePath = Join-Path $auditRoot $deliverableRel
 $scanReportPath = Join-Path $queueDir 'backlog-scan.json'
 $baseCommit = (& git -C $auditRoot rev-parse --short $resolvedBase 2>$null | Select-Object -First 1)
@@ -233,11 +234,11 @@ Queue: add accepted code findings with scripts/queue-control.ps1 -AddTask -Queue
 
 $brief = @"
 Use the backlog-audit skill and follow it exactly.
-Base: $baseCommit ($resolvedBase). Deliverable: $deliverableRel. Scan report: $scanReportPath. Queue: $queuePath.
-The deliverable is cumulative. Before writing it, read the committed deliverable, re-verify every prior verdict, and carry forward every prior DEF and G id with its status. Never delete, renumber, or reuse an id. Add this run's new grooming findings with the next unused G ids. If the existing deliverable cannot be parsed, stop and report; do not overwrite it.
-Write surface: only docs/deferred/backlog-audit.md, docs/deferred/open.md, docs/deferred/archive/*.md, docs/deferred.md, and docs/roadmap.md. Do not edit code, tests, specs, baselines, scripts, .claude/, or .github/.
+Base: $baseCommit ($resolvedBase). Store: docs/tracking/items/<YYYY-MM>/ (generated views: $deliverableRel, docs/deferred/open.md, docs/deferred/archive/*.md). Scan report: $scanReportPath. Queue: $queuePath.
+The store is cumulative. Before editing, read the committed items, re-verify every prior verdict, and carry forward every prior DEF and G id with its state. Never delete, renumber, or reuse an id. Add this run's new grooming findings with the next unused G ids. If an existing item cannot be parsed, stop and report; do not overwrite it. After editing items, run .\scripts\update-tracking.ps1 to regenerate the views.
+Write surface: only docs/tracking/items/*/*.md, docs/tracking/items.csv, docs/deferred/open.md, docs/deferred/archive/*.md, docs/deferred.md, and docs/roadmap.md. Do not edit code, tests, specs, baselines, scripts, .claude/, or .github/.
 $queueLine
-Do not commit or push; this wrapper runs the guard and commits the allowlisted paths when it passes. It snapshots the write surface and runs scripts/check-backlog-audit.ps1 -RequireAllOpen after you finish; a lost prior id or a broken invariant restores the snapshot and fails the run.
+Do not commit or push; this wrapper runs the guard and commits the allowlisted paths when it passes. It snapshots the write surface and runs scripts/check-tracking.ps1 -RequireAllOpen after you finish; a lost prior id or a broken invariant restores the snapshot and fails the run.
 "@
 
 if ($WhatIfPreference) {
@@ -249,11 +250,16 @@ New-Item -ItemType Directory -Force -Path $queueDir | Out-Null
 $historyDir = Join-Path $primaryRoot ('.local\audit\history\backlog-' + (Get-Date).ToString('yyyyMMdd-HHmmss'))
 New-Item -ItemType Directory -Force -Path $historyDir | Out-Null
 $snapshotDeferred = Join-Path $historyDir 'deferred'
+$snapshotTracking = Join-Path $historyDir 'tracking'
 $snapshotIndex = Join-Path $historyDir 'deferred.md'
 $snapshotRoadmap = Join-Path $historyDir 'roadmap.md'
 $hadDeferred = Test-Path -LiteralPath (Join-Path $auditRoot 'docs\deferred')
 if ($hadDeferred) {
     Copy-Item -LiteralPath (Join-Path $auditRoot 'docs\deferred') -Destination $snapshotDeferred -Recurse
+}
+$hadTracking = Test-Path -LiteralPath (Join-Path $auditRoot 'docs\tracking')
+if ($hadTracking) {
+    Copy-Item -LiteralPath (Join-Path $auditRoot 'docs\tracking') -Destination $snapshotTracking -Recurse
 }
 $hadIndex = Test-Path -LiteralPath (Join-Path $auditRoot 'docs\deferred.md')
 if ($hadIndex) {
@@ -263,8 +269,6 @@ $hadRoadmap = Test-Path -LiteralPath (Join-Path $auditRoot 'docs\roadmap.md')
 if ($hadRoadmap) {
     Copy-Item -LiteralPath (Join-Path $auditRoot 'docs\roadmap.md') -Destination $snapshotRoadmap
 }
-$snapshotDeliverable = Join-Path $snapshotDeferred 'backlog-audit.md'
-$hadDeliverable = Test-Path -LiteralPath $snapshotDeliverable
 
 function Restore-WriteSurface {
     $deferredTarget = Join-Path $auditRoot 'docs\deferred'
@@ -273,6 +277,13 @@ function Restore-WriteSurface {
     }
     if ($hadDeferred) {
         Copy-Item -LiteralPath $snapshotDeferred -Destination $deferredTarget -Recurse
+    }
+    $trackingTarget = Join-Path $auditRoot 'docs\tracking'
+    if (Test-Path -LiteralPath $trackingTarget) {
+        Remove-Item -LiteralPath $trackingTarget -Recurse -Force
+    }
+    if ($hadTracking) {
+        Copy-Item -LiteralPath $snapshotTracking -Destination $trackingTarget -Recurse
     }
     $indexTarget = Join-Path $auditRoot 'docs\deferred.md'
     if ($hadIndex) {
@@ -332,36 +343,34 @@ if (-not (Test-Path -LiteralPath $deliverablePath)) {
 
 # 3. Guard: prior ids preserved, verdicts valid, every open item covered.
 $guardArgs = @{
-    Root          = $auditRoot
-    QueuePath     = $queuePath
+    Root           = $auditRoot
+    QueuePath      = $queuePath
     RequireAllOpen = $true
+    BaselineRef    = 'HEAD'
 }
-if ($hadDeliverable) {
-    $guardArgs.BaselinePath = $snapshotDeliverable
-} else {
-    $guardArgs.BaselineRef = 'HEAD'
-}
-& (Join-Path $PSScriptRoot 'check-backlog-audit.ps1') @guardArgs
+& (Join-Path $PSScriptRoot 'check-tracking.ps1') @guardArgs
 if ($LASTEXITCODE -ne 0) {
     Restore-WriteSurface
-    throw ("backlog audit broke a deliverable invariant; the write surface was restored. Log: {0}" -f $logPath)
+    throw ("backlog audit broke a tracking invariant; the write surface was restored. Log: {0}" -f $logPath)
 }
 
-# 4. Write-surface allowlist: only the deferred log, archive, index, roadmap,
-# and deliverable may change.
+# 4. Write-surface allowlist: only the item store, generated views, index, and
+# roadmap may change.
 $allowed = @(
-    'docs/deferred/backlog-audit.md',
+    'docs/tracking/items.csv',
     'docs/deferred/open.md',
     'docs/deferred.md',
     'docs/roadmap.md'
 )
-$postStatus = @(& git -C $auditRoot status --porcelain)
+$postStatus = @(& git -C $auditRoot status --porcelain -uall)
 $changedPaths = @()
 foreach ($line in $postStatus) {
     $path = $line.Substring(3).Trim('"').Replace('\', '/')
     if (-not $path) { continue }
     $changedPaths += $path
-    $isAllowed = ($allowed -contains $path) -or ($path -match '^docs/deferred/archive/[^/]+\.md$')
+    $isAllowed = ($allowed -contains $path) -or
+        ($path -match '^docs/tracking/items/[^/]+/[^/]+\.md$') -or
+        ($path -match '^docs/deferred/archive/[^/]+\.md$')
     if (-not $isAllowed) {
         Restore-WriteSurface
         throw ("backlog audit changed unexpected path(s): {0}. Nothing was committed. Log: {1}" -f $path, $logPath)
@@ -371,7 +380,7 @@ foreach ($line in $postStatus) {
 if ($changedPaths.Count -gt 0 -and -not $auditNoCommit) {
     & git -C $auditRoot add -- @changedPaths
     if ($LASTEXITCODE -ne 0) { throw 'git add failed after the backlog audit' }
-    $message = 'backlog audit {0}: update verdicts and deferred log' -f (Get-Date -Format 'yyyy-MM-dd')
+    $message = 'backlog audit {0}: update tracking items and views' -f (Get-Date -Format 'yyyy-MM-dd')
     & git -C $auditRoot commit -m $message
     if ($LASTEXITCODE -ne 0) { throw 'git commit failed after the backlog audit' }
     $commit = (& git -C $auditRoot rev-parse --short HEAD 2>$null | Select-Object -First 1)

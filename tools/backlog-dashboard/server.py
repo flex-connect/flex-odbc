@@ -774,7 +774,7 @@ def start_groom() -> dict:
                 "started_at": started_at,
                 "finished_at": None,
                 "exit_code": None,
-                "deliverable_path": str(ROOT / "docs" / "deferred" / "backlog-audit.md"),
+                "deliverable_path": str(ROOT / "docs" / "tracking" / "items.csv"),
                 "log_path": str(GROOM_LOG_PATH),
             },
         )

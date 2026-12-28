@@ -426,9 +426,9 @@
     <div class="help-body">
       <div>Deferred items are linked to queue tasks deterministically: a <code>- Task: &lt;id&gt;</code> field on the DEF entry, a DEF id named in a task's goal/notes/title, a task's <code>closes</code> array, or a conservative id-token match. A deferred item linked to an open or claimed task is <strong>covered</strong>; one linked only to done tasks is <strong>stale</strong> (needs cleanup). Covered and stale items are hidden from the default view and the “Open items” count; tick <strong>Show covered/stale</strong> to include them.</div>
       <ul>
-        <li><strong>Groom</strong> first runs the local reconciliation scan (no LLM, no mutation) and writes <code>.local/queue/backlog-scan.json</code>, then runs <code>scripts/backlog-audit.ps1</code> on demand: the backlog cartographer and evaluator compare the deferred log, archive, roadmap, and queue against the current code, design, and git history, and update <code>docs/deferred/backlog-audit.md</code>.</li>
+        <li><strong>Groom</strong> first runs the local reconciliation scan (no LLM, no mutation) and writes <code>.local/queue/backlog-scan.json</code>, then runs <code>scripts/backlog-audit.ps1</code> on demand: the backlog cartographer and evaluator compare the tracking item store, generated views, roadmap, and queue against the current code, design, and git history, and write verdicts onto the items in <code>docs/tracking/items/</code>.</li>
         <li>The audit is cumulative: it keeps prior verdicts and evidence, re-verifies them, and records Priority and Effort for every open item. It never edits the queue; accepted code findings are queued separately with <code>scripts/queue-control.ps1 -AddTask</code>.</li>
-        <li><code>scripts/check-backlog.ps1</code> and <code>scripts/check-backlog-audit.ps1</code> enforce the ledger and audit invariants in the gate and CI.</li>
+        <li><code>scripts/check-tracking.ps1</code> and <code>scripts/check-backlog.ps1</code> enforce the store, view, and deferred-log invariants in the gate and CI.</li>
       </ul>
     </div>
   </details>

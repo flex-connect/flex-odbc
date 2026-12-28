@@ -159,17 +159,18 @@ try {
         Write-StageTiming 'backlog' $backlogTimer
     }
 
-    # The cumulative backlog audit ledger must keep every prior id and agree
-    # with the deferred log and queue. This runs for docs-only changes too.
-    $backlogAuditTimer = [System.Diagnostics.Stopwatch]::StartNew()
+    # The tracking item store must keep every prior id, carry a verdict on
+    # every non-terminal item, and match its generated views. This runs for
+    # docs-only changes too.
+    $trackingTimer = [System.Diagnostics.Stopwatch]::StartNew()
     try {
-        Write-Host "Checking backlog audit ledger..." -ForegroundColor Cyan
-        & (Join-Path $PSScriptRoot 'check-backlog-audit.ps1') -BaselineRef $mergeBase
+        Write-Host "Checking tracking store..." -ForegroundColor Cyan
+        & (Join-Path $PSScriptRoot 'check-tracking.ps1') -BaselineRef $mergeBase
         if ($LASTEXITCODE -ne 0) {
-            throw "backlog audit ledger check failed with exit code $LASTEXITCODE"
+            throw "tracking store check failed with exit code $LASTEXITCODE"
         }
     } finally {
-        Write-StageTiming 'backlog-audit' $backlogAuditTimer
+        Write-StageTiming 'tracking' $trackingTimer
     }
 
     # The docs export surface, secret scan, and Rust line budget run for

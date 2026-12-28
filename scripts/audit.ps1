@@ -51,11 +51,11 @@ covers test assertions, flakiness, coverage, fixtures, tiers, and isolation.
 `wire-protocol` writes `docs/wire/agreed-findings.md` with `V` IDs. It covers
 proto compatibility, capabilities, version pins, and server SDK parity.
 `backlog` delegates to `scripts/backlog-audit.ps1`: it runs the deterministic
-backlog scan, then the backlog-audit skill, and updates
-`docs/deferred/backlog-audit.md` with a verdict, Priority, Effort, and evidence
-for every open item. It runs in the dedicated audit worktree when the current
-checkout is the primary checkout or on `main`; `-Queue`/`-NoQueue` do not apply
-because the audit is add-only for the queue.
+backlog scan, then the backlog-audit skill, and writes a verdict (Priority,
+Effort, rationale, evidence, and action) onto every non-terminal item in
+`docs/tracking/items/`, then regenerates the views. It runs in the dedicated
+audit worktree when the current checkout is the primary checkout or on `main`;
+`-Queue`/`-NoQueue` do not apply because the audit is add-only for the queue.
 
 .PARAMETER Queue
 The default: accepted code findings are added with
