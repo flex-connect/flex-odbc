@@ -52,7 +52,7 @@ one that owns `.local/queue/`) automatically.
 
 Every row comes from `docs/tracking/items.csv`. By default only non-terminal
 items are shown; **Show done items** adds terminal items (`resolved` and
-`wontfix`, shown as-is). A queue task's id is its tracking
+`wontfix`, shown capitalized). A queue task's id is its tracking
 item id, so the dashboard shows one row per item: the tracking item merged with
 its live queue task from `.local/queue/tasks.json` (status, stage, lane,
 attempts, PR, progress). Legacy tasks with a synthetic id join through the
