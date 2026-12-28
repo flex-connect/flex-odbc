@@ -411,7 +411,8 @@ Both are dev-only and low; neither blocks the host driver.
   and `binary.rs` now cap the `SQL_NTS` scan at
   `min(buffer_length, MAX_PARAMETER_BYTES)` when `buffer_length > 0` (a wide
   scan only tests a full two-byte unit within the cap) and return `HY090` with
-  the bound-buffer-length message when no terminator falls within it; with
+  the no-NUL-terminator-within-the-bound message when no terminator falls
+  within it; with
   `buffer_length <= 0` the 1 MiB cap still applies. The reference does not
   define `BufferLength` as the `SQL_NTS` scan cap, and an unterminated buffer
   with `SQL_NTS` already violates the bind contract, so this is not a defect

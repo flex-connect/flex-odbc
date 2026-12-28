@@ -41,7 +41,7 @@ pub(super) unsafe fn character_bytes(
         }
         if bounded && (buffer_length as usize) <= MAX_PARAMETER_BYTES {
             return Err(ConvertError::invalid_length(format!(
-                "parameter length {length} exceeds the bound buffer length {buffer_length}"
+                "no NUL terminator within the bound buffer length {buffer_length}"
             )));
         }
         return Err(ConvertError::invalid_length(
@@ -836,6 +836,11 @@ mod tests {
         // SAFETY: the buffer holds at least `buffer_length` bytes.
         let error = unsafe { parameter_values(&[(1, apd)]) }.expect_err("unbounded NTS");
         assert_eq!(error.sql_state, "HY090");
+        assert!(
+            error.message.contains("no NUL terminator"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]
@@ -851,6 +856,11 @@ mod tests {
         // SAFETY: the buffer holds at least `buffer_length` bytes.
         let error = unsafe { parameter_values(&[(1, apd)]) }.expect_err("even bound");
         assert_eq!(error.sql_state, "HY090");
+        assert!(
+            error.message.contains("no NUL terminator"),
+            "{}",
+            error.message
+        );
 
         // Odd bound: a full two-byte unit no longer fits, so the terminator
         // past it must not be read.
@@ -862,6 +872,11 @@ mod tests {
         // SAFETY: the buffer holds at least `buffer_length` bytes.
         let error = unsafe { parameter_values(&[(1, apd)]) }.expect_err("odd bound");
         assert_eq!(error.sql_state, "HY090");
+        assert!(
+            error.message.contains("no NUL terminator"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]
@@ -891,6 +906,41 @@ mod tests {
         assert_eq!(
             kind_of(&parameters[0]),
             &value::Kind::Text("wide".to_owned())
+        );
+    }
+
+    #[test]
+    fn nts_character_scan_past_the_cap_reports_the_one_mib_message() {
+        let mut ansi = vec![b'a'; MAX_PARAMETER_BYTES + 1];
+
+        // A bound above the cap still scans only the cap and reports 1 MiB.
+        let mut indicator: SQLLEN = SQLLEN::from(SQL_NTS);
+        let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
+        apd.value = ansi.as_mut_ptr() as usize;
+        apd.buffer_length = (MAX_PARAMETER_BYTES + 1) as SQLLEN;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        // SAFETY: the buffer holds `buffer_length` bytes and no terminator.
+        let error = unsafe { parameter_values(&[(1, apd)]) }.expect_err("bounded past cap");
+        assert_eq!(error.sql_state, "HY090");
+        assert!(
+            error.message.contains("longer than 1 MiB"),
+            "{}",
+            error.message
+        );
+
+        // No bound: the unbounded scan stops at the cap with the same error.
+        let mut indicator: SQLLEN = SQLLEN::from(SQL_NTS);
+        let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
+        apd.value = ansi.as_mut_ptr() as usize;
+        apd.buffer_length = 0;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        // SAFETY: the buffer holds `MAX_PARAMETER_BYTES + 1` bytes.
+        let error = unsafe { parameter_values(&[(1, apd)]) }.expect_err("unbounded past cap");
+        assert_eq!(error.sql_state, "HY090");
+        assert!(
+            error.message.contains("longer than 1 MiB"),
+            "{}",
+            error.message
         );
     }
 }
