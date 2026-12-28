@@ -99,6 +99,9 @@ pub(crate) struct SessionSlot {
     launcher: Option<Arc<SessionLauncher>>,
     /// Whether this slot holds a live-session slot in the launcher.
     created: AtomicBool,
+    /// Whether this slot holds a listener-wide pre-auth slot. Released on the
+    /// first authorized call or on close, exactly once.
+    pre_auth: AtomicBool,
 }
 
 /// Why the channel's session could not be created.
@@ -116,6 +119,7 @@ pub(crate) enum EnsureSessionError {
 pub(crate) struct SessionLauncher {
     factory: Arc<dyn DynSessionFactory>,
     live: Arc<AtomicUsize>,
+    pre_auth: Arc<AtomicUsize>,
     max_connections: usize,
 }
 
@@ -128,12 +132,39 @@ impl SessionLauncher {
         Self {
             factory,
             live,
+            pre_auth: Arc::new(AtomicUsize::new(0)),
             max_connections,
         }
     }
 
     pub(crate) fn live_count(&self) -> usize {
         self.live.load(Ordering::SeqCst)
+    }
+
+    /// Reserve one pre-auth connection slot at the listener, or fail when the
+    /// cap is reached. `0` means unlimited.
+    pub(crate) fn reserve_pre_auth(&self) -> bool {
+        if self.max_connections == 0 {
+            self.pre_auth.fetch_add(1, Ordering::SeqCst);
+            return true;
+        }
+        loop {
+            let current = self.pre_auth.load(Ordering::SeqCst);
+            if current >= self.max_connections {
+                return false;
+            }
+            if self
+                .pre_auth
+                .compare_exchange(current, current + 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                return true;
+            }
+        }
+    }
+
+    fn release_pre_auth(&self) {
+        self.pre_auth.fetch_sub(1, Ordering::SeqCst);
     }
 
     /// Reserve one live-session slot, or fail when the cap is reached. `0`
@@ -210,6 +241,7 @@ impl SessionSlot {
             hello_started: AtomicBool::new(false),
             launcher: None,
             created: AtomicBool::new(false),
+            pre_auth: AtomicBool::new(false),
         }
     }
 
@@ -229,6 +261,7 @@ impl SessionSlot {
             hello_started: AtomicBool::new(false),
             launcher: Some(launcher),
             created: AtomicBool::new(false),
+            pre_auth: AtomicBool::new(true),
         }
     }
 
@@ -244,6 +277,7 @@ impl SessionSlot {
     /// Create the channel's application session on the first authorized call.
     /// The live-session cap is checked before `create_session` runs.
     pub(crate) fn ensure_session(&self) -> Result<(), EnsureSessionError> {
+        self.release_pre_auth();
         if self.is_closed() || self.is_closing() {
             return Err(EnsureSessionError::Closed);
         }
@@ -441,7 +475,18 @@ impl SessionSlot {
                 session.close();
             }
         }
+        self.release_pre_auth();
         self.release_live();
+    }
+
+    /// Release the listener's pre-auth slot once, when the first authorized
+    /// call is handled or the channel closes.
+    fn release_pre_auth(&self) {
+        if self.pre_auth.swap(false, Ordering::AcqRel)
+            && let Some(launcher) = &self.launcher
+        {
+            launcher.release_pre_auth();
+        }
     }
 
     /// Release the listener's live-session slot once, when the session was

@@ -542,7 +542,13 @@ request bodies for up to the idle timeout without counting against
 **Smallest fix (one PR).** Cap concurrent accepted connections (or pre-auth
 tasks) at the listener, or check the cap before spawning. One file.
 
-**Scope.** One reviewable PR. **Status:** open.
+**Scope.** One reviewable PR. **Status:** fixed (2026-12-28) — the accept loop
+reserves a listener-wide pre-auth slot with cap `max_connections` before
+spawning (`crates/flex-odbc-server/src/server.rs:146`) and drops the accepted
+stream over the cap; the slot is released once on the first authorized call at
+`ensure_session` or on close (`crates/flex-odbc-server/src/session.rs:280,478,484-490`,
+launcher cap `:146-168`); tests
+`crates/flex-odbc-server/src/tests.rs:2588,2618,2651,2671`.
 
 ## Needs measurement
 
@@ -1331,7 +1337,7 @@ is below. No source, test, spec, baseline, or other doc changed.
 | M11 | Minor 1 — old/new page overlap during fetch | low | open |
 | M12 | Minor 2 — static cursor row cloned twice | low | open |
 | M13 | Minor 4 — server `JoinSet` keeps finished tasks | low | fixed |
-| M14 | Minor 5 — pre-auth connections not capped | low | open |
+| M14 | Minor 5 — pre-auth connections not capped | low | fixed |
 
 ### Ours-only findings (missed by Grok)
 
