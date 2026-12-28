@@ -3536,6 +3536,185 @@ mod tests {
     }
 
     #[test]
+    fn connect_replays_duplicate_pre_connect_attribute_once_with_latest_value() {
+        let fixture = KeyFixture::new_with_transactions(true, true);
+        assert_eq!(
+            fixture.set_attribute(SQL_ATTR_ACCESS_MODE, 1),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(
+            fixture.set_attribute(SQL_ATTR_ACCESS_MODE, 0),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc-alt;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        let alt = fixture.alt_probe();
+        let frames = alt.frames();
+        let alloc = frames
+            .iter()
+            .position(|frame| matches!(frame, Frame::AllocConnect { connection_id: 200 }))
+            .expect("alloc_connect on the alt session");
+        let connect = frames
+            .iter()
+            .position(|frame| {
+                matches!(
+                    frame,
+                    Frame::Connect {
+                        connection_id: 200,
+                        ..
+                    }
+                )
+            })
+            .expect("connect on the alt session");
+        assert!(alloc < connect);
+        let replayed: Vec<(u64, i32, Option<set_attribute_request::Value>)> = frames
+            [alloc + 1..connect]
+            .iter()
+            .filter_map(|frame| match frame {
+                Frame::SetAttribute {
+                    connection_id,
+                    attribute,
+                    value,
+                } => Some((*connection_id, *attribute, value.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            replayed,
+            vec![(
+                200,
+                SQL_ATTR_ACCESS_MODE,
+                Some(set_attribute_request::Value::Integer(0))
+            )]
+        );
+    }
+
+    #[test]
+    fn connect_replays_reset_distinct_pre_connect_attributes_once_in_first_set_order() {
+        let fixture = KeyFixture::new_with_transactions(true, true);
+        assert_eq!(
+            fixture.set_attribute(SQL_ATTR_ACCESS_MODE, 1),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(
+            fixture.set_attribute(102, 0),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(
+            fixture.set_attribute(SQL_ATTR_ACCESS_MODE, 0),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc-alt;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(
+            fixture.alt_probe().set_attributes(),
+            vec![
+                (
+                    200,
+                    SQL_ATTR_ACCESS_MODE,
+                    Some(set_attribute_request::Value::Integer(0))
+                ),
+                (200, 102, Some(set_attribute_request::Value::Integer(0))),
+            ]
+        );
+    }
+
+    #[test]
+    fn connect_reconnect_replays_duplicate_pre_connect_attribute_once_again() {
+        let fixture = KeyFixture::new_with_transactions(true, true);
+        assert_eq!(
+            fixture.set_attribute(SQL_ATTR_ACCESS_MODE, 1),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(
+            fixture.set_attribute(SQL_ATTR_ACCESS_MODE, 0),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc-alt;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(
+            fixture.alt_probe().set_attributes(),
+            vec![(
+                200,
+                SQL_ATTR_ACCESS_MODE,
+                Some(set_attribute_request::Value::Integer(0))
+            )]
+        );
+        assert_eq!(fixture.disconnect(), SQL_SUCCESS);
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        let default = fixture.default_probe();
+        let frames = default.frames();
+        let alloc = frames
+            .iter()
+            .position(|frame| matches!(frame, Frame::AllocConnect { connection_id: 101 }))
+            .expect("default alloc_connect");
+        let connect = frames
+            .iter()
+            .position(|frame| {
+                matches!(
+                    frame,
+                    Frame::Connect {
+                        connection_id: 101,
+                        ..
+                    }
+                )
+            })
+            .expect("default connect");
+        assert!(alloc < connect);
+        let replayed: Vec<(u64, i32, Option<set_attribute_request::Value>)> = frames
+            [alloc + 1..connect]
+            .iter()
+            .filter_map(|frame| match frame {
+                Frame::SetAttribute {
+                    connection_id,
+                    attribute,
+                    value,
+                } => Some((*connection_id, *attribute, value.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            replayed,
+            vec![(
+                101,
+                SQL_ATTR_ACCESS_MODE,
+                Some(set_attribute_request::Value::Integer(0))
+            )]
+        );
+    }
+
+    #[test]
     fn connect_replay_rejection_fails_with_the_reply_sqlstate_and_leaves_the_dbc_bound_to_the_resolved_session()
      {
         let fixture = KeyFixture::new();
