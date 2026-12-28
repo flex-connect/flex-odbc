@@ -7,7 +7,7 @@ use flex_odbc_proto::{
     attribute_response, request, response, set_attribute_request,
 };
 
-use crate::error::IpcError;
+use crate::error::{DriverError, IpcError};
 use crate::odbc::attributes::{AttributeValue, AutocommitMirror};
 use crate::odbc::connect::{
     BrowseConnectOutcome, DriverConnectOutcome, browse_connect, connect, driver_connect,
@@ -208,11 +208,18 @@ pub unsafe extern "system" fn SQLConnectW(
                         match unsafe { read_wide_string(ptr, i32::from(length)) } {
                             Ok(value) => Some(value),
                             Err(error) => {
-                                dbc.diags().set(
-                                    SqlState::InvalidStringOrBufferLength,
-                                    0,
-                                    format!("Invalid {what} length or buffer: {error}"),
-                                );
+                                match error {
+                                    DriverError::InvalidUtf16 => {
+                                        dbc.diags().invalid_character_value();
+                                    }
+                                    error => {
+                                        dbc.diags().set(
+                                            SqlState::InvalidStringOrBufferLength,
+                                            0,
+                                            format!("Invalid {what} length or buffer: {error}"),
+                                        );
+                                    }
+                                }
                                 None
                             }
                         }
@@ -484,11 +491,16 @@ pub unsafe extern "system" fn SQLDriverConnectW(
                 } {
                     Ok(value) => value,
                     Err(error) => {
-                        dbc.diags().set(
-                            SqlState::InvalidStringOrBufferLength,
-                            0,
-                            format!("Invalid connection string length or buffer: {error}"),
-                        );
+                        match error {
+                            DriverError::InvalidUtf16 => dbc.diags().invalid_character_value(),
+                            error => {
+                                dbc.diags().set(
+                                    SqlState::InvalidStringOrBufferLength,
+                                    0,
+                                    format!("Invalid connection string length or buffer: {error}"),
+                                );
+                            }
+                        }
                         return SQL_ERROR;
                     }
                 };
@@ -705,11 +717,16 @@ pub unsafe extern "system" fn SQLBrowseConnectW(
                 } {
                     Ok(value) => value,
                     Err(error) => {
-                        dbc.diags().set(
-                            SqlState::InvalidStringOrBufferLength,
-                            0,
-                            format!("Invalid connection string length or buffer: {error}"),
-                        );
+                        match error {
+                            DriverError::InvalidUtf16 => dbc.diags().invalid_character_value(),
+                            error => {
+                                dbc.diags().set(
+                                    SqlState::InvalidStringOrBufferLength,
+                                    0,
+                                    format!("Invalid connection string length or buffer: {error}"),
+                                );
+                            }
+                        }
                         return SQL_ERROR;
                     }
                 };
@@ -1724,11 +1741,16 @@ unsafe fn set_connect_attr<E: OdbcText>(
                     set_attribute_request::Value::Text(text)
                 }
                 Err(error) => {
-                    dbc.diags().set(
-                        SqlState::InvalidStringOrBufferLength,
-                        0,
-                        format!("Invalid current catalog value: {error}"),
-                    );
+                    match error {
+                        DriverError::InvalidUtf16 => dbc.diags().invalid_character_value(),
+                        error => {
+                            dbc.diags().set(
+                                SqlState::InvalidStringOrBufferLength,
+                                0,
+                                format!("Invalid current catalog value: {error}"),
+                            );
+                        }
+                    }
                     return SQL_ERROR;
                 }
             }

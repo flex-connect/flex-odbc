@@ -893,7 +893,10 @@ unsafe fn input_from_bytes(
                 .iter()
                 .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
                 .collect();
-            InputValue::Text(String::from_utf16_lossy(&units))
+            let text = String::from_utf16(&units).map_err(|_| {
+                ConvertError::invalid_character("a SQL_C_WCHAR parameter is not valid UTF-16")
+            })?;
+            InputValue::Text(text)
         }
         SQL_C_STINYINT | SQL_C_TINYINT => {
             // SAFETY: the state machine stores a fixed C value at its type's size.
@@ -1071,7 +1074,10 @@ unsafe fn read_input(binding: &ParameterBinding) -> Result<Option<InputValue>, C
                 .iter()
                 .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
                 .collect();
-            InputValue::Text(String::from_utf16_lossy(&units))
+            let text = String::from_utf16(&units).map_err(|_| {
+                ConvertError::invalid_character("a SQL_C_WCHAR parameter is not valid UTF-16")
+            })?;
+            InputValue::Text(text)
         }
         SQL_C_STINYINT | SQL_C_TINYINT => {
             // SAFETY: a fixed-size C target has its type's size.

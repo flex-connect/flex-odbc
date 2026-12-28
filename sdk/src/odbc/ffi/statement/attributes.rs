@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::DriverError;
 use crate::odbc::attributes;
 
 /// Set the name of the cursor associated with the statement.
@@ -133,6 +134,10 @@ pub unsafe extern "system" fn SQLSetCursorNameW(
                 let name =
                     match unsafe { read_wide_string(cursor_name, SQLINTEGER::from(name_length)) } {
                         Ok(name) => name,
+                        Err(DriverError::InvalidUtf16) => {
+                            stmt.diags().invalid_character_value();
+                            return SQL_ERROR;
+                        }
                         Err(error) => {
                             stmt.diags().invalid_length_detail(error);
                             return SQL_ERROR;

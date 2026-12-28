@@ -1177,6 +1177,10 @@ unsafe fn set_desc_field(
             };
             match text {
                 Ok(text) => DescriptorFieldValue::Text(text),
+                Err(crate::error::DriverError::InvalidUtf16) => {
+                    desc.diags().invalid_character_value();
+                    return SQL_ERROR;
+                }
                 Err(_) => {
                     desc.diags().invalid_length();
                     return SQL_ERROR;

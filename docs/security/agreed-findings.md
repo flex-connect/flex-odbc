@@ -1095,6 +1095,17 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §3.3
   marks fixed per ledger scope; this ledger keeps the residual open (see
   Disputes).
+- **Status update (2026-12-28): fixed.** `sdk/src/odbc/ffi/strings.rs`
+  `read_wide_string` decodes with `String::from_utf16` and returns
+  `DriverError::InvalidUtf16` on a lone surrogate. The wide callers
+  (`connection.rs` `SQLConnectW`/`SQLDriverConnectW`/`SQLBrowseConnectW`/
+  `SQLSetConnectAttrW`, `catalog.rs` wide filters,
+  `statement/attributes.rs` `SQLSetCursorNameW`, `statement/descriptor.rs`
+  `SQLSetDescFieldW`) post `SQL_ERROR`/`22018` for a lone surrogate and keep
+  `HY090` for an invalid length;
+  `sdk/src/odbc/convert/parameter/mod.rs` rejects a lone surrogate in bound
+  and data-at-execution `SQL_C_WCHAR` parameter data with
+  `ConvertError::invalid_character` (`22018`). Valid UTF-16 is unchanged.
 
 ### G6-17 — by-design — Low — `{fn <any>(…)}` drops braces with no allowlist
 - **Evidence.** `mappings.rs:392-397` drops the braces, but ADR 0017 §3 line 93

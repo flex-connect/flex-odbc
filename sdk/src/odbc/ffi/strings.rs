@@ -156,15 +156,15 @@ unsafe fn read_wide_units_with_cap(
 /// The length is a `SQLWCHAR` (16-bit unit) count, per the Unicode entrypoint
 /// convention. `SQL_NTS` scans to the first NUL unit, bounded; any other
 /// negative length is `DriverError::InvalidLength`. A null pointer is an empty
-/// string. The units are decoded as UTF-16LE; lone surrogates follow the host's
-/// lossy convention.
+/// string. The units are decoded as UTF-16LE; a lone surrogate is
+/// `DriverError::InvalidUtf16` (`SQL_ERROR`/`22018` at the entrypoint).
 pub(super) unsafe fn read_wide_string(
     pointer: *const SQLWCHAR,
     length: SQLINTEGER,
 ) -> Result<String, DriverError> {
     // SAFETY: forwarded from the caller.
     let units = unsafe { read_wide_units(pointer, length)? };
-    Ok(String::from_utf16_lossy(&units))
+    String::from_utf16(&units).map_err(|_| DriverError::InvalidUtf16)
 }
 
 /// Quote a connection-string value when ODBC's grammar requires it.
