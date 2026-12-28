@@ -1400,6 +1400,7 @@ scope, and the governing ADR/contract constraint.
 - **Acceptance metric:** sample unit test; no wire change.
 - **One-PR scope:** `samples/rust-sample/src/model/row_cursor.rs`.
 - **Constraint:** sample behavior; no wire change.
+- **Status.** fixed (2026-12-28, task `refactor-p24-rust-sample-rowcount`).
 
 ### P25 — The server runs every call on the blocking pool (low)
 

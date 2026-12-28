@@ -23,7 +23,7 @@ pub trait PageProvider: Send + fmt::Debug {
 #[derive(Debug)]
 pub struct RowCursor {
     provider: Box<dyn PageProvider>,
-    buffered: DataPage,
+    buffered_rows: usize,
     next: usize,
     row_limit: usize,
     total: Option<usize>,
@@ -37,7 +37,7 @@ impl RowCursor {
         let total = provider.row_count();
         Self {
             provider,
-            buffered: DataPage::default(),
+            buffered_rows: 0,
             next: 0,
             row_limit: 0,
             total,
@@ -50,7 +50,7 @@ impl RowCursor {
     /// The number of rows currently buffered by the cursor (at most one page).
     #[allow(dead_code)]
     pub fn buffered_rows(&self) -> usize {
-        self.buffered.rows.len()
+        self.buffered_rows
     }
 
     /// Truncate the result to a `SQL_ATTR_MAX_ROWS` limit.
@@ -82,7 +82,7 @@ impl RowCursor {
         self.next = self.next.saturating_add(page.rows.len());
         let has_more = page.has_more && (self.row_limit == 0 || self.next < self.row_limit);
         let page = DataPage { has_more, ..page };
-        self.buffered = page.clone();
+        self.buffered_rows = page.rows.len();
         if !has_more {
             self.exhausted = true;
             if !self.static_mode {
@@ -142,7 +142,7 @@ impl RowCursor {
             first_row,
             row_count,
         };
-        self.buffered = result.clone();
+        self.buffered_rows = result.rows.len();
         Some(result)
     }
 
@@ -164,7 +164,7 @@ impl RowCursor {
             return;
         }
         self.released = true;
-        self.buffered = DataPage::default();
+        self.buffered_rows = 0;
         self.provider.release();
     }
 }
