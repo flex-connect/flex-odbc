@@ -5,9 +5,10 @@
 //! line. It is usable as a library by the repository's tests and as the
 //! `flex-odbc-test-harness` binary by anyone implementing a sidecar.
 //!
-//! Each test binary runs a single test, so the process-global environment
-//! variables (`FLEX_ODBC_ODBCINST_ROOT`, `MOCK_SIDECAR_*`) cannot race with
-//! another test in the same process.
+//! Test binaries contain many tests, so the process-global environment
+//! variables (`FLEX_ODBC_ODBCINST_ROOT`, `MOCK_SIDECAR_*`) can race across
+//! tests in the same process unless the suite runs with `--test-threads=1`
+//! (see `DEVELOPMENT.md`).
 
 // The wrappers take ODBC handles as raw pointers and assume the caller passes
 // handles obtained from this harness; that contract is what keeps the test code
