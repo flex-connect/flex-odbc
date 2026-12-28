@@ -791,13 +791,11 @@ sidecar from stage 2.
   in library and DLL modes against it; the sample crate has no dependency on
   the harness. CI splits the build by profile: `build_debug` (`Build (debug)`)
   runs formatting and lint, builds the test DLL, debug setup DLL, debug harness
-  CLI, mock sidecar, `rust-sidecar.exe`, and debug perf tool, smoke-tests the
-  perf tool, and uploads the binaries as `flex-odbc-debug-binaries`;
-  `build_release` (`Build (release)`) runs `build-sdk.ps1` for the release DLLs
-  and schema, builds the release perf tool, and uploads the DLLs and schema as
-  `flex-odbc-release-binaries`; `build_harness_release` (`Build test-harness
-  (release)`) builds the release harness, mock sidecar, and dm-proxy for the
-  developer bundle, uploading `flex-odbc-harness-release-binaries`. `test`
+  CLI, mock sidecar, `rust-sidecar.exe`, debug perf tool, and dm-proxy,
+  smoke-tests the perf tool, and uploads the binaries as
+  `flex-odbc-debug-binaries`; `build_release` (`Build (release)`) runs
+  `build-sdk.ps1` for the release DLLs and schema, builds the release perf
+  tool, and uploads the DLLs and schema as `flex-odbc-release-binaries`. `test`
   (Unit tests) checks out the full
   history, then runs the host unit and proto contract tiers and the proto
   schema-compatibility guard after `build_debug`; `client-simulator` (E2E
@@ -848,27 +846,26 @@ count as code. The build jobs and `conformance` skip through a job-level `if:`
 on that output, and the artifact consumers skip because their build jobs are
 skipped.
 
-`build_debug`, `build_release`, and `build_harness_release` need only
-`changes` and skip on a documentation-only diff or a scheduled run. `test`,
-`installer_build`, and the three sample jobs need only `build_debug` or
+`build_debug` and `build_release` need only `changes` and skip on a
+documentation-only diff or a scheduled run. `test`, `installer_build`,
+`dev_bundle`, and the three sample jobs need only `build_debug` or
 `build_release`; `client-simulator`, `abi_test`, and `perf` need both;
 `installer_test` needs `installer_build` and `build_debug`; `dev_bundle`
-(`Build developer bundle`) needs `build_debug` and `build_harness_release` and
-compiles nothing itself. Those jobs keep the implicit `success()` check, so a
-failed or skipped prerequisite skips them without a hand-written condition.
-`docs_checks`, `scripts_selftest`, `dependency_scan`, and `conformance` are
-independent parallel checks that gate nothing: `docs_checks` and
-`scripts_selftest` each take minutes on their own runners, so the build does
-not wait for them; `conformance` compiles from the shared Cargo cache, consumes
-no build artifact, and is the long pole, so gating it on other jobs would only
-lengthen the run; `dependency_scan` produces no artifact. A skipped required
-check counts as a pass for branch protection, so `Docs checks`, `Script
-self-tests`, `Build (debug)`, `Build (release)`, `Build test-harness
-(release)`, `Build developer bundle`, `Conformance tests`, and `Dependency
-scan` are themselves required checks: a failure in one of them blocks the merge
-even though the jobs it skipped report skipped. `dependency_scan` and
-`scripts_selftest` also run when `changes` fails, so a failed change detection
-cannot silently skip a required check.
+(`Build developer bundle`) needs `build_debug` and compiles nothing itself.
+Those jobs keep the implicit `success()` check, so a failed or skipped
+prerequisite skips them without a hand-written condition. `docs_checks`,
+`scripts_selftest`, `dependency_scan`, and `conformance` are independent
+parallel checks that gate nothing: `docs_checks` and `scripts_selftest` each
+take minutes on their own runners, so the build does not wait for them;
+`conformance` compiles from the shared Cargo cache, consumes no build artifact,
+and is the long pole, so gating it on other jobs would only lengthen the run;
+`dependency_scan` produces no artifact. A skipped required check counts as a
+pass for branch protection, so `Docs checks`, `Script self-tests`, `Build
+(debug)`, `Build (release)`, `Build developer bundle`, `Conformance tests`,
+and `Dependency scan` are themselves required checks: a failure in one of them
+blocks the merge even though the jobs it skipped report skipped.
+`dependency_scan` and `scripts_selftest` also run when `changes` fails, so a
+failed change detection cannot silently skip a required check.
 
 The
 workflow trigger is never filtered: a skipped job is reported as skipped and

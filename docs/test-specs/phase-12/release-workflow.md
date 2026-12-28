@@ -150,7 +150,7 @@ Two jobs, so `contents: write` exists only where the release is created:
    - This step runs even when `Build installer` fails.
 8. **Build developer bundle** — `shell: pwsh`:
    `.\scripts\build-dev-bundle.ps1 -Version <version>` (no `-SkipBuild`; it
-   builds the release harness/mock and the `test-trust-roots` test DLL).
+   builds the debug harness/mock and the `test-trust-roots` test DLL).
 9. **Test developer bundle** — `shell: pwsh`:
    `.\scripts\test-dev-bundle.ps1 -RequireRun`.
 10. **Build debug harness and mock sidecar** — `shell: pwsh`:
