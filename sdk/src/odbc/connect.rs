@@ -25,7 +25,9 @@ use crate::oauth::ConnectCancel;
 use crate::oauth::cache::CacheKey;
 use crate::odbc::attributes::AutocommitMirror;
 use crate::odbc::auth;
-use crate::odbc::diag::{DiagRecord, SqlState, StateCode, unexpected_reply_message};
+use crate::odbc::diag::{
+    DiagRecord, SqlState, StateCode, sidecar_communication_message, unexpected_reply_message,
+};
 use crate::odbc::error::{Fate, OdbcError, SqlOk, finish, finish_dbc, finish_session};
 use crate::odbc::handles::{
     self, Connection, DbcId, EnvId, Session, SessionEstablishError, WireConnId,
@@ -742,7 +744,7 @@ pub(crate) fn alloc_connect_with_deadline(
             } else {
                 Fate::ShutdownTransport
             };
-            let message = format!("Sidecar communication failed: {error}");
+            let message = sidecar_communication_message("", &error);
             Err(AllocConnectError::Failed(OdbcError {
                 state: sql_state,
                 native: 0,
@@ -1089,7 +1091,7 @@ fn bind_connection(
             } else {
                 Fate::ShutdownTransport
             };
-            let message = format!("Sidecar communication failed: {error}");
+            let message = sidecar_communication_message("", &error);
             Err(finish_session(
                 dbc.diags(),
                 session,

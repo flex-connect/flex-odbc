@@ -486,8 +486,9 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
 - **Smallest proposed fix.** Use `INVALID_LENGTH_MESSAGE` and the shared
   sidecar-communication message helper.
 - **Scope.** One reviewable PR.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 L8);
-  re-verified at HEAD `45489c17`.
+- **Status.** fixed (2026-12-28, task refactor-dp19-shared-diag-messages). From
+  the Grok review reconciliation (Grok 2026-12-24 L8); re-verified at HEAD
+  `45489c17`.
 
 ## Disputed — human decision required
 
@@ -615,7 +616,7 @@ were not minted as DP IDs; L10 is covered by an Accepted by design entry.
 | L5 | DP16 | Low | `Cursor` exposes public fields read directly by statement code | open |
 | L6 | DP17 | Low | `SidecarCapabilities` sits behind a `Mutex` and is cloned on every read | fixed |
 | L7 | DP18 | Low | Wire proto types leak into descriptor and conversion domain data | open |
-| L8 | DP19 | Low | A few diagnostic message copies remain | open |
+| L8 | DP19 | Low | A few diagnostic message copies remain | fixed |
 
 ### Grok-only findings not minted (owned by other ledgers or accepted by design)
 

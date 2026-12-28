@@ -22,7 +22,7 @@ use flex_odbc_proto::{
 use crate::config::{DriverConfig, RegistryLocation};
 use crate::error::{ConfigError, IpcError, SidecarError};
 use crate::odbc::connect;
-use crate::odbc::diag::DiagSink;
+use crate::odbc::diag::{DiagSink, sidecar_communication_message};
 use crate::odbc::handles::{self, Connection, EnvId, Environment};
 use crate::odbc::{SQL_SUCCESS, SQL_SUCCESS_WITH_INFO};
 use crate::platform;
@@ -368,7 +368,7 @@ fn transport_outcome(
         let session = env.session_for_dbc(dbc);
         env.shutdown_on(&session);
     }
-    state_failure("08S01", format!("Sidecar communication failed: {error}"))
+    state_failure("08S01", sidecar_communication_message("", error))
 }
 
 fn outcome_from_diagnostics(diags: &DiagSink) -> EnumerateOutcome {
