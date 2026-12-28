@@ -1362,7 +1362,7 @@
     });
 
     const statusCounts = countBy(filteredItems({ ignore: 'status' }), (it) => it.status_group);
-    const allStatuses = new Set();
+    const allStatuses = new Set(['blocked', 'fixing', 'pending', 'open', 'deferred']);
     for (const it of state.data.items) {
       if (!baseVisible(it)) continue;
       allStatuses.add(it.status_group);

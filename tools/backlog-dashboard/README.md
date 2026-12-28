@@ -60,8 +60,9 @@ item's `task` column, or an item id matching the task id.
 
 Queued items show their queue status from `tasks.json`: `Blocked`, `Fixing`,
 or `Pending`. Non-queued items show `Open` or `Deferred`; other non-terminal
-tracking states group under `Open`. The status filter lists only the groups
-present in the loaded items. The `track` column is the category. The Lane
+tracking states group under `Open`. The status filter always lists `Blocked`,
+`Fixing`, `Pending`, `Open`, and `Deferred`; `Resolved` and `Wontfix` appear
+when **Show done items** is checked. The `track` column is the category. The Lane
 column shows the queue lane for queued items and `-` for items not queued or
 done. Each item's link points at its file under
 `docs/tracking/items/<YYYY-MM>/<id>.md`.
