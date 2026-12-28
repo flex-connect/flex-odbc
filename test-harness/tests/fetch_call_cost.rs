@@ -2,8 +2,10 @@
 //! returns or SQLSTATEs, so this file pins the one behavior a regression would
 //! change: a page is requested once per 100-row page, never per `SQLFetch`.
 //!
-//! The registry lock count and the reused scratch buffers are host-internal and
-//! are proven by `sdk/` unit tests. This tier drives the mock end to end.
+//! The reused scratch buffers and the O(1) per-cell text allocations are
+//! host-internal and are proven by `sdk/` unit tests. The registry lock is
+//! released before any round trip by construction; no unit test counts
+//! registry locks. This tier drives the mock end to end.
 
 #![allow(clippy::too_many_lines)]
 
