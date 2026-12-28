@@ -188,8 +188,9 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
   Broken: `config`, `oauth`, `trace`, and `launcher` no longer have production
   edges to `odbc`; neutral `auth_error`, `sql_dialect`, `odbc_types`,
   `odbc_info`, `redact`, and the `LauncherChannel` trait replace them.
-  Remaining: the internal `odbc` SCC (`attributes`/`descriptor`/`result_set`/
-  `error`/`handles`/`info`) and `odbc`↔`sidecar` (`functions`/`auth` refresh).
+  Remaining: the internal `odbc` SCC (`attributes`/`convert`/`descriptor`/
+  `error`/`handles`/`info`/`result_set`) and `odbc`↔`sidecar` (`functions`/
+  `auth` refresh).
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M5 (matched; same
   finding, Medium). Grok lists the same cycles plus `oauth`↔`odbc`,
   `platform`↔`oauth`, `launcher`↔`odbc`, `trace`→`odbc`, and `ffi` cycles;
