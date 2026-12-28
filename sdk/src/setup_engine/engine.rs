@@ -368,6 +368,14 @@ pub struct SetupEngine {
     provider: Option<provider::SetupProvider>,
 }
 
+/// A validated provider answer: an optional add name, the completed values,
+/// and the provider diagnostics.
+struct ProviderAnswer {
+    dsn: Option<String>,
+    values: BTreeMap<String, String>,
+    diagnostics: Vec<provider::SetupDiagnostic>,
+}
+
 impl SetupEngine {
     /// Load the schema and provider from `config`.
     pub fn from_config(
@@ -657,7 +665,6 @@ impl SetupEngine {
         self.run_inner(ini, options, dialog, confirm, enumerator)
     }
 
-    #[allow(clippy::too_many_lines)]
     fn run_inner(
         &self,
         ini: &registry::OdbcIni,
@@ -694,113 +701,27 @@ impl SetupEngine {
             });
         }
 
-        let registry_values = clear_values(
-            match mode {
-                Mode::Add => BTreeMap::new(),
-                Mode::Configure => {
-                    let Some(entry) = ini.read_dsn_in(options.scope, requested)? else {
-                        return Ok(Outcome::DsnNotFound {
-                            dsn: requested.to_owned(),
-                        });
-                    };
-                    entry_values(&entry)
-                }
-                Mode::ConnectPrompt => {
-                    if requested.is_empty() {
-                        BTreeMap::new()
-                    } else {
-                        ini.read_dsn(requested)?
-                            .map(|entry| entry_values(&entry))
-                            .unwrap_or_default()
-                    }
-                }
-                Mode::Remove => unreachable!("remove returns before the registry prefill"),
-            },
-            &options.clear_keys,
-        );
-        let explicit = clear_values(options.explicit.clone(), &options.clear_keys);
-
-        let mut prefilled = self.prefill(mode, &registry_values, &explicit);
-        for key in &options.clear_keys {
-            if let Some(property) = self.schema.property(key) {
-                prefilled.insert(property.key.clone(), String::new());
-            }
-        }
+        let Some(prefilled) = self.resolve_prefill(ini, options, mode, requested)? else {
+            return Ok(Outcome::DsnNotFound {
+                dsn: requested.to_owned(),
+            });
+        };
 
         let mut final_name = requested.to_owned();
         let candidate;
         let diagnostics;
 
         if let Some(provider) = self.provider.as_ref() {
-            let mut values = prefilled;
-            let mut retry: Option<provider::SetupRetry> = None;
-            let mut enumeration: Option<provider::EnumerationResult> = None;
-            let mut round_trips = 0usize;
-            loop {
-                let Some(mut request) = self.provider_request(
-                    mode,
-                    options.dsn.as_deref(),
-                    options.scope,
-                    options.hwnd.as_deref(),
-                    &values,
-                    retry.clone(),
-                    options.required_only,
-                    &options.editable_keys,
-                ) else {
-                    unreachable!("a dialog mode always builds a provider request");
-                };
-                request.enumeration = enumeration.clone();
-                let response = provider.invoke(&request)?;
-
-                match response.action {
-                    provider::SetupAction::Cancel => return Ok(Outcome::Cancelled),
-                    provider::SetupAction::Enumerate => {
-                        let action = response.enumeration.ok_or(EngineError::Provider(
-                            provider::ProviderError::EnumerateAction,
-                        ))?;
-                        let scope = enumerate_scope(&action.scope).ok_or(EngineError::Provider(
-                            provider::ProviderError::EnumerateAction,
-                        ))?;
-                        if round_trips >= ENUMERATE_ROUND_TRIP_LIMIT {
-                            return Err(EngineError::Provider(
-                                provider::ProviderError::EnumerateLimit,
-                            ));
-                        }
-                        let request = EnumerateRequest {
-                            driver: self.driver.clone(),
-                            values: self.without_ui_only(&values),
-                            secret_keys: self.secret_keys(),
-                            scope,
-                        };
-                        let outcome = enumerator.enumerate(&request);
-                        enumeration = Some(enumeration_result(&action.scope, outcome));
-                        round_trips += 1;
-                        // An enumerate action is not a rejected answer, so the
-                        // retry budget and values are untouched.
-                        continue;
-                    }
-                    provider::SetupAction::Ok => enumeration = None,
-                }
-
-                let completed = self.complete_with_cleared(&response.values, &options.clear_keys);
-                let problems = self.validate(&completed.values);
-                if problems.is_empty() {
-                    if mode == Mode::Add
-                        && requested.is_empty()
-                        && let Some(dsn) = response.dsn
-                    {
-                        final_name = dsn;
-                    }
-                    candidate = completed.values;
-                    diagnostics = response.diagnostics;
-                    break;
-                }
-                if retry.is_some() {
-                    return Err(EngineError::ProviderInvalid { problems });
-                }
-                values = completed.values;
-                retry = Some(provider_retry(&problems));
+            let Some(answer) =
+                self.run_provider(provider, mode, options, requested, prefilled, enumerator)?
+            else {
+                return Ok(Outcome::Cancelled);
+            };
+            if let Some(dsn) = answer.dsn {
+                final_name = dsn;
             }
+            candidate = answer.values;
+            diagnostics = answer.diagnostics;
         } else if let Some(dialog) = dialog.as_mut() {
             let Some(plan) = self.dialog_plan(
                 mode,
@@ -833,6 +754,21 @@ impl SetupEngine {
             diagnostics = Vec::new();
         }
 
+        self.finish(ini, options, final_name, &candidate, diagnostics, confirm)
+    }
+
+    /// Validate the final name and candidate, run the add overwrite
+    /// confirmation, and persist or report the terminal outcome.
+    fn finish(
+        &self,
+        ini: &registry::OdbcIni,
+        options: &RunOptions,
+        final_name: String,
+        candidate: &BTreeMap<String, String>,
+        diagnostics: Vec<provider::SetupDiagnostic>,
+        confirm: Option<&mut dyn SetupConfirm>,
+    ) -> Result<Outcome, EngineError> {
+        let mode = options.mode;
         if mode == Mode::Add
             && let Err(source) = dsn::validate_dsn_name(&final_name)
         {
@@ -842,7 +778,7 @@ impl SetupEngine {
             });
         }
 
-        let completed = self.complete_with_cleared(&candidate, &options.clear_keys);
+        let completed = self.complete_with_cleared(candidate, &options.clear_keys);
         let problems = self.validate(&completed.values);
         if !problems.is_empty() {
             return Ok(Outcome::Invalid { problems });
@@ -872,6 +808,132 @@ impl SetupEngine {
                 })
             }
             Mode::Remove => unreachable!("remove returns before the terminal action"),
+        }
+    }
+
+    /// The registry prefill for a non-remove mode, or `None` when a configure
+    /// request names a DSN the registry does not hold.
+    fn resolve_prefill(
+        &self,
+        ini: &registry::OdbcIni,
+        options: &RunOptions,
+        mode: Mode,
+        requested: &str,
+    ) -> Result<Option<BTreeMap<String, String>>, EngineError> {
+        let registry_values = clear_values(
+            match mode {
+                Mode::Add => BTreeMap::new(),
+                Mode::Configure => {
+                    let Some(entry) = ini.read_dsn_in(options.scope, requested)? else {
+                        return Ok(None);
+                    };
+                    entry_values(&entry)
+                }
+                Mode::ConnectPrompt => {
+                    if requested.is_empty() {
+                        BTreeMap::new()
+                    } else {
+                        ini.read_dsn(requested)?
+                            .map(|entry| entry_values(&entry))
+                            .unwrap_or_default()
+                    }
+                }
+                Mode::Remove => unreachable!("remove returns before the registry prefill"),
+            },
+            &options.clear_keys,
+        );
+        let explicit = clear_values(options.explicit.clone(), &options.clear_keys);
+
+        let mut prefilled = self.prefill(mode, &registry_values, &explicit);
+        for key in &options.clear_keys {
+            if let Some(property) = self.schema.property(key) {
+                prefilled.insert(property.key.clone(), String::new());
+            }
+        }
+        Ok(Some(prefilled))
+    }
+
+    /// The provider round-trip loop with one retry on a rejected answer, or
+    /// `None` when the provider cancels.
+    fn run_provider(
+        &self,
+        provider: &provider::SetupProvider,
+        mode: Mode,
+        options: &RunOptions,
+        requested: &str,
+        mut values: BTreeMap<String, String>,
+        enumerator: &mut dyn Enumerator,
+    ) -> Result<Option<ProviderAnswer>, EngineError> {
+        let mut dsn = None;
+        let mut retry: Option<provider::SetupRetry> = None;
+        let mut enumeration: Option<provider::EnumerationResult> = None;
+        let mut round_trips = 0usize;
+        loop {
+            let Some(mut request) = self.provider_request(
+                mode,
+                options.dsn.as_deref(),
+                options.scope,
+                options.hwnd.as_deref(),
+                &values,
+                retry.clone(),
+                options.required_only,
+                &options.editable_keys,
+            ) else {
+                unreachable!("a dialog mode always builds a provider request");
+            };
+            request.enumeration = enumeration.clone();
+            let response = provider.invoke(&request)?;
+
+            match response.action {
+                provider::SetupAction::Cancel => return Ok(None),
+                provider::SetupAction::Enumerate => {
+                    let action = response.enumeration.ok_or(EngineError::Provider(
+                        provider::ProviderError::EnumerateAction,
+                    ))?;
+                    let scope = enumerate_scope(&action.scope).ok_or(EngineError::Provider(
+                        provider::ProviderError::EnumerateAction,
+                    ))?;
+                    if round_trips >= ENUMERATE_ROUND_TRIP_LIMIT {
+                        return Err(EngineError::Provider(
+                            provider::ProviderError::EnumerateLimit,
+                        ));
+                    }
+                    let request = EnumerateRequest {
+                        driver: self.driver.clone(),
+                        values: self.without_ui_only(&values),
+                        secret_keys: self.secret_keys(),
+                        scope,
+                    };
+                    let outcome = enumerator.enumerate(&request);
+                    enumeration = Some(enumeration_result(&action.scope, outcome));
+                    round_trips += 1;
+                    // An enumerate action is not a rejected answer, so the
+                    // retry budget and values are untouched.
+                    continue;
+                }
+                provider::SetupAction::Ok => enumeration = None,
+            }
+
+            let completed = self.complete_with_cleared(&response.values, &options.clear_keys);
+            let problems = self.validate(&completed.values);
+            if problems.is_empty() {
+                if mode == Mode::Add
+                    && requested.is_empty()
+                    && let Some(response_dsn) = response.dsn
+                {
+                    dsn = Some(response_dsn);
+                }
+                return Ok(Some(ProviderAnswer {
+                    dsn,
+                    values: completed.values,
+                    diagnostics: response.diagnostics,
+                }));
+            }
+            if retry.is_some() {
+                return Err(EngineError::ProviderInvalid { problems });
+            }
+            values = completed.values;
+            retry = Some(provider_retry(&problems));
         }
     }
 

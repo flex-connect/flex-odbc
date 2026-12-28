@@ -277,7 +277,6 @@ pub unsafe extern "system" fn SQLGetDiagRecW(
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
-#[allow(clippy::too_many_lines)]
 pub unsafe extern "system" fn SQLGetDiagField(
     handle_type: SQLSMALLINT,
     handle: SQLHANDLE,
@@ -294,197 +293,14 @@ pub unsafe extern "system" fn SQLGetDiagField(
         || {
             guard_with_handle(handle_type, handle, || {
                 let Some(return_code) = with_diags(handle_type, handle, |object| {
-                    let diags = object.diags();
-
-                    // SAFETY: `diag_info` is interpreted according to the requested
-                    // diagnostic field; the Driver Manager guarantees a matching type
-                    // and buffer size.
-                    unsafe {
-                        match diag_identifier {
-                            SQL_DIAG_NUMBER => {
-                                let Some(count) = diag_info.cast::<SQLINTEGER>().as_mut() else {
-                                    return SQL_ERROR;
-                                };
-                                *count = i32::try_from(diags.len()).unwrap_or(i32::MAX);
-                                SQL_SUCCESS
-                            }
-                            SQL_DIAG_RETURNCODE => {
-                                let Some(return_code) = diag_info.cast::<SQLRETURN>().as_mut()
-                                else {
-                                    return SQL_ERROR;
-                                };
-                                *return_code = diags.last_return_code();
-                                SQL_SUCCESS
-                            }
-                            SQL_DIAG_CURSOR_ROW_COUNT => {
-                                let HandleObject::Stmt(stmt) = object else {
-                                    return SQL_ERROR;
-                                };
-                                let Some(count) = diag_info.cast::<SQLLEN>().as_mut() else {
-                                    return SQL_ERROR;
-                                };
-                                *count = stmt.cursor_row_count();
-                                SQL_SUCCESS
-                            }
-                            SQL_DIAG_ROW_COUNT => {
-                                let HandleObject::Stmt(stmt) = object else {
-                                    return SQL_ERROR;
-                                };
-                                let Some(count) = diag_info.cast::<SQLLEN>().as_mut() else {
-                                    return SQL_ERROR;
-                                };
-                                let Some(value) = stmt.diag_row_count() else {
-                                    return SQL_ERROR;
-                                };
-                                *count = value;
-                                SQL_SUCCESS
-                            }
-                            SQL_DIAG_DYNAMIC_FUNCTION => {
-                                let HandleObject::Stmt(_) = object else {
-                                    return SQL_ERROR;
-                                };
-                                write_bytes(
-                                    diag_info.cast::<SQLCHAR>(),
-                                    buffer_length,
-                                    b"",
-                                    string_length,
-                                )
-                            }
-                            SQL_DIAG_DYNAMIC_FUNCTION_CODE => {
-                                let HandleObject::Stmt(_) = object else {
-                                    return SQL_ERROR;
-                                };
-                                let Some(code) = diag_info.cast::<SQLINTEGER>().as_mut() else {
-                                    return SQL_ERROR;
-                                };
-                                *code = SQL_DIAG_UNKNOWN_STATEMENT;
-                                SQL_SUCCESS
-                            }
-                            _ => {
-                                if !is_defined_diag_identifier(diag_identifier) {
-                                    return SQL_ERROR;
-                                }
-                                if rec_number < 1 {
-                                    return SQL_ERROR;
-                                }
-                                let Some(record) = diags.record((rec_number - 1) as usize) else {
-                                    return SQL_NO_DATA;
-                                };
-                                match diag_identifier {
-                                    SQL_DIAG_SQLSTATE => {
-                                        if buffer_length < 0 {
-                                            return SQL_ERROR;
-                                        }
-                                        if !string_length.is_null() {
-                                            *string_length = SQL_STATE_LEN as SQLSMALLINT;
-                                        }
-                                        let capacity = buffer_length as usize;
-                                        if capacity == 0 {
-                                            return SQL_SUCCESS;
-                                        }
-                                        if diag_info.is_null() {
-                                            return SQL_ERROR;
-                                        }
-                                        // One byte is reserved for the NUL terminator.
-                                        let copied = SQL_STATE_LEN.min(capacity - 1);
-                                        if copied > 0 {
-                                            std::ptr::copy_nonoverlapping(
-                                                record.sql_state.as_ptr(),
-                                                diag_info.cast::<SQLCHAR>(),
-                                                copied,
-                                            );
-                                        }
-                                        *diag_info.cast::<SQLCHAR>().add(copied) = 0;
-                                        if copied < SQL_STATE_LEN {
-                                            SQL_SUCCESS_WITH_INFO
-                                        } else {
-                                            SQL_SUCCESS
-                                        }
-                                    }
-                                    SQL_DIAG_NATIVE => {
-                                        let Some(native) = diag_info.cast::<SQLINTEGER>().as_mut()
-                                        else {
-                                            return SQL_ERROR;
-                                        };
-                                        *native = record.native_error;
-                                        SQL_SUCCESS
-                                    }
-                                    SQL_DIAG_MESSAGE_TEXT => {
-                                        let message = composed_message(object, &record);
-                                        write_output_string_whole_chars_short(
-                                            diag_info.cast::<SQLCHAR>(),
-                                            buffer_length,
-                                            &message,
-                                            string_length,
-                                        )
-                                    }
-                                    SQL_DIAG_CLASS_ORIGIN => {
-                                        let origin = encode_ansi(class_origin(&record));
-                                        write_bytes(
-                                            diag_info.cast::<SQLCHAR>(),
-                                            buffer_length,
-                                            &origin,
-                                            string_length,
-                                        )
-                                    }
-                                    SQL_DIAG_SUBCLASS_ORIGIN => {
-                                        let origin = encode_ansi(subclass_origin(&record));
-                                        write_bytes(
-                                            diag_info.cast::<SQLCHAR>(),
-                                            buffer_length,
-                                            &origin,
-                                            string_length,
-                                        )
-                                    }
-                                    SQL_DIAG_CONNECTION_NAME => {
-                                        let (name, _) = connection_identity(object);
-                                        let name = encode_ansi(&name);
-                                        write_bytes(
-                                            diag_info.cast::<SQLCHAR>(),
-                                            buffer_length,
-                                            &name,
-                                            string_length,
-                                        )
-                                    }
-                                    SQL_DIAG_SERVER_NAME => {
-                                        let (_, server_name) = connection_identity(object);
-                                        let server_name = encode_ansi(&server_name);
-                                        write_bytes(
-                                            diag_info.cast::<SQLCHAR>(),
-                                            buffer_length,
-                                            &server_name,
-                                            string_length,
-                                        )
-                                    }
-                                    SQL_DIAG_ROW_NUMBER => {
-                                        let Some(row) = diag_info.cast::<SQLLEN>().as_mut() else {
-                                            return SQL_ERROR;
-                                        };
-                                        *row = if record.row_number == 0 {
-                                            SQL_NO_ROW_NUMBER
-                                        } else {
-                                            SQLLEN::try_from(record.row_number)
-                                                .unwrap_or(SQL_NO_ROW_NUMBER)
-                                        };
-                                        SQL_SUCCESS
-                                    }
-                                    SQL_DIAG_COLUMN_NUMBER => {
-                                        let Some(column) = diag_info.cast::<SQLINTEGER>().as_mut()
-                                        else {
-                                            return SQL_ERROR;
-                                        };
-                                        *column = if record.column_number == 0 {
-                                            SQL_NO_COLUMN_NUMBER
-                                        } else {
-                                            record.column_number
-                                        };
-                                        SQL_SUCCESS
-                                    }
-                                    _ => SQL_ERROR,
-                                }
-                            }
-                        }
-                    }
+                    get_diag_field(
+                        object,
+                        rec_number,
+                        diag_identifier,
+                        diag_info,
+                        buffer_length,
+                        string_length,
+                    )
                 }) else {
                     return SQL_INVALID_HANDLE;
                 };
@@ -499,6 +315,244 @@ pub unsafe extern "system" fn SQLGetDiagField(
             )
         },
     )
+}
+
+fn get_diag_field(
+    object: &HandleObject,
+    rec_number: SQLSMALLINT,
+    diag_identifier: SQLSMALLINT,
+    diag_info: SQLPOINTER,
+    buffer_length: SQLSMALLINT,
+    string_length: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    let diags = object.diags();
+
+    // SAFETY: `diag_info` is interpreted according to the requested
+    // diagnostic field; the Driver Manager guarantees a matching type
+    // and buffer size.
+    unsafe {
+        match diag_identifier {
+            SQL_DIAG_NUMBER => {
+                let Some(count) = diag_info.cast::<SQLINTEGER>().as_mut() else {
+                    return SQL_ERROR;
+                };
+                *count = i32::try_from(diags.len()).unwrap_or(i32::MAX);
+                SQL_SUCCESS
+            }
+            SQL_DIAG_RETURNCODE => {
+                let Some(return_code) = diag_info.cast::<SQLRETURN>().as_mut() else {
+                    return SQL_ERROR;
+                };
+                *return_code = diags.last_return_code();
+                SQL_SUCCESS
+            }
+            SQL_DIAG_CURSOR_ROW_COUNT => {
+                let HandleObject::Stmt(stmt) = object else {
+                    return SQL_ERROR;
+                };
+                let Some(count) = diag_info.cast::<SQLLEN>().as_mut() else {
+                    return SQL_ERROR;
+                };
+                *count = stmt.cursor_row_count();
+                SQL_SUCCESS
+            }
+            SQL_DIAG_ROW_COUNT => {
+                let HandleObject::Stmt(stmt) = object else {
+                    return SQL_ERROR;
+                };
+                let Some(count) = diag_info.cast::<SQLLEN>().as_mut() else {
+                    return SQL_ERROR;
+                };
+                let Some(value) = stmt.diag_row_count() else {
+                    return SQL_ERROR;
+                };
+                *count = value;
+                SQL_SUCCESS
+            }
+            SQL_DIAG_DYNAMIC_FUNCTION => {
+                let HandleObject::Stmt(_) = object else {
+                    return SQL_ERROR;
+                };
+                write_bytes(
+                    diag_info.cast::<SQLCHAR>(),
+                    buffer_length,
+                    b"",
+                    string_length,
+                )
+            }
+            SQL_DIAG_DYNAMIC_FUNCTION_CODE => {
+                let HandleObject::Stmt(_) = object else {
+                    return SQL_ERROR;
+                };
+                let Some(code) = diag_info.cast::<SQLINTEGER>().as_mut() else {
+                    return SQL_ERROR;
+                };
+                *code = SQL_DIAG_UNKNOWN_STATEMENT;
+                SQL_SUCCESS
+            }
+            _ => {
+                if !is_defined_diag_identifier(diag_identifier) {
+                    return SQL_ERROR;
+                }
+                if rec_number < 1 {
+                    return SQL_ERROR;
+                }
+                let Some(record) = diags.record((rec_number - 1) as usize) else {
+                    return SQL_NO_DATA;
+                };
+                get_diag_field_record(
+                    object,
+                    &record,
+                    diag_identifier,
+                    diag_info,
+                    buffer_length,
+                    string_length,
+                )
+            }
+        }
+    }
+}
+
+fn get_diag_field_record(
+    object: &HandleObject,
+    record: &DiagRecord,
+    diag_identifier: SQLSMALLINT,
+    diag_info: SQLPOINTER,
+    buffer_length: SQLSMALLINT,
+    string_length: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    // SAFETY: `diag_info` is interpreted according to the requested
+    // diagnostic field; the Driver Manager guarantees a matching type
+    // and buffer size.
+    unsafe {
+        match diag_identifier {
+            SQL_DIAG_SQLSTATE => {
+                if buffer_length < 0 {
+                    return SQL_ERROR;
+                }
+                if !string_length.is_null() {
+                    *string_length = SQL_STATE_LEN as SQLSMALLINT;
+                }
+                let capacity = buffer_length as usize;
+                if capacity == 0 {
+                    return SQL_SUCCESS;
+                }
+                if diag_info.is_null() {
+                    return SQL_ERROR;
+                }
+                // One byte is reserved for the NUL terminator.
+                let copied = SQL_STATE_LEN.min(capacity - 1);
+                if copied > 0 {
+                    std::ptr::copy_nonoverlapping(
+                        record.sql_state.as_ptr(),
+                        diag_info.cast::<SQLCHAR>(),
+                        copied,
+                    );
+                }
+                *diag_info.cast::<SQLCHAR>().add(copied) = 0;
+                if copied < SQL_STATE_LEN {
+                    SQL_SUCCESS_WITH_INFO
+                } else {
+                    SQL_SUCCESS
+                }
+            }
+            SQL_DIAG_NATIVE => {
+                let Some(native) = diag_info.cast::<SQLINTEGER>().as_mut() else {
+                    return SQL_ERROR;
+                };
+                *native = record.native_error;
+                SQL_SUCCESS
+            }
+            SQL_DIAG_MESSAGE_TEXT => {
+                let message = composed_message(object, record);
+                write_output_string_whole_chars_short(
+                    diag_info.cast::<SQLCHAR>(),
+                    buffer_length,
+                    &message,
+                    string_length,
+                )
+            }
+            SQL_DIAG_CLASS_ORIGIN => {
+                let origin = encode_ansi(class_origin(record));
+                write_bytes(
+                    diag_info.cast::<SQLCHAR>(),
+                    buffer_length,
+                    &origin,
+                    string_length,
+                )
+            }
+            SQL_DIAG_SUBCLASS_ORIGIN => {
+                let origin = encode_ansi(subclass_origin(record));
+                write_bytes(
+                    diag_info.cast::<SQLCHAR>(),
+                    buffer_length,
+                    &origin,
+                    string_length,
+                )
+            }
+            SQL_DIAG_CONNECTION_NAME => {
+                let (name, _) = connection_identity(object);
+                let name = encode_ansi(&name);
+                write_bytes(
+                    diag_info.cast::<SQLCHAR>(),
+                    buffer_length,
+                    &name,
+                    string_length,
+                )
+            }
+            SQL_DIAG_SERVER_NAME => {
+                let (_, server_name) = connection_identity(object);
+                let server_name = encode_ansi(&server_name);
+                write_bytes(
+                    diag_info.cast::<SQLCHAR>(),
+                    buffer_length,
+                    &server_name,
+                    string_length,
+                )
+            }
+            SQL_DIAG_ROW_NUMBER | SQL_DIAG_COLUMN_NUMBER => {
+                get_diag_field_record_row_column(record, diag_identifier, diag_info)
+            }
+            _ => SQL_ERROR,
+        }
+    }
+}
+
+fn get_diag_field_record_row_column(
+    record: &DiagRecord,
+    diag_identifier: SQLSMALLINT,
+    diag_info: SQLPOINTER,
+) -> SQLRETURN {
+    // SAFETY: `diag_info` is interpreted according to the requested
+    // diagnostic field; the Driver Manager guarantees a matching type
+    // and buffer size.
+    unsafe {
+        match diag_identifier {
+            SQL_DIAG_ROW_NUMBER => {
+                let Some(row) = diag_info.cast::<SQLLEN>().as_mut() else {
+                    return SQL_ERROR;
+                };
+                *row = if record.row_number == 0 {
+                    SQL_NO_ROW_NUMBER
+                } else {
+                    SQLLEN::try_from(record.row_number).unwrap_or(SQL_NO_ROW_NUMBER)
+                };
+                SQL_SUCCESS
+            }
+            SQL_DIAG_COLUMN_NUMBER => {
+                let Some(column) = diag_info.cast::<SQLINTEGER>().as_mut() else {
+                    return SQL_ERROR;
+                };
+                *column = if record.column_number == 0 {
+                    SQL_NO_COLUMN_NUMBER
+                } else {
+                    record.column_number
+                };
+                SQL_SUCCESS
+            }
+            _ => SQL_ERROR,
+        }
+    }
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]

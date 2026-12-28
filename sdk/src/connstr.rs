@@ -626,34 +626,12 @@ impl Property {
     }
 }
 
-#[allow(clippy::too_many_lines)]
 fn validate_property(
     raw: RawProperty,
     group: &str,
     keys: &mut Vec<(String, String)>,
 ) -> Result<Property, SchemaError> {
-    if raw.key.is_empty() {
-        return Err(SchemaError::EmptyKey {
-            group: group.to_owned(),
-        });
-    }
-    if let Some(character) = raw.key.chars().find(|c| matches!(c, '=' | ';' | '{' | '}')) {
-        return Err(SchemaError::InvalidKeyCharacter {
-            group: group.to_owned(),
-            key: raw.key,
-            character,
-        });
-    }
-    if let Some((_, first_group)) = keys
-        .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case(&raw.key))
-    {
-        return Err(SchemaError::DuplicateKey {
-            key: raw.key,
-            first_group: first_group.clone(),
-        });
-    }
-    keys.push((raw.key.clone(), group.to_owned()));
+    validate_key(&raw.key, group, keys)?;
 
     if raw.label.is_empty() {
         return Err(SchemaError::EmptyLabel {
@@ -662,151 +640,11 @@ fn validate_property(
         });
     }
 
-    let kind = match raw.kind.as_str() {
-        "string" => PropertyType::String,
-        "int" => PropertyType::Int,
-        "bool" => PropertyType::Bool,
-        "path" => PropertyType::Path,
-        "password" => PropertyType::Password,
-        "enum" => PropertyType::Enum,
-        _ => {
-            return Err(SchemaError::UnknownType {
-                group: group.to_owned(),
-                key: raw.key,
-                kind: raw.kind,
-            });
-        }
-    };
-
-    let mut choices = Vec::new();
-    if kind == PropertyType::Enum {
-        let declared = raw.choices.ok_or_else(|| SchemaError::MissingChoices {
-            group: group.to_owned(),
-            key: raw.key.clone(),
-        })?;
-        if declared.is_empty() {
-            return Err(SchemaError::MissingChoices {
-                group: group.to_owned(),
-                key: raw.key,
-            });
-        }
-        for choice in declared {
-            if choice.is_empty() {
-                return Err(SchemaError::EmptyChoice {
-                    group: group.to_owned(),
-                    key: raw.key,
-                });
-            }
-            if choices.contains(&choice) {
-                return Err(SchemaError::DuplicateChoice {
-                    group: group.to_owned(),
-                    key: raw.key,
-                    choice,
-                });
-            }
-            choices.push(choice);
-        }
-    } else if raw.choices.is_some() {
-        return Err(SchemaError::ChoicesNotAllowed {
-            group: group.to_owned(),
-            key: raw.key,
-            kind: kind.name(),
-        });
-    }
-
-    let ui = match raw.ui {
-        None => None,
-        Some(ui) => {
-            if ui != "auth" {
-                return Err(SchemaError::UnknownUi {
-                    group: group.to_owned(),
-                    key: raw.key,
-                    ui,
-                });
-            }
-            if kind != PropertyType::Enum {
-                return Err(SchemaError::UiNotAllowed {
-                    group: group.to_owned(),
-                    key: raw.key,
-                    kind: kind.name(),
-                });
-            }
-            if raw.required == Some(true) {
-                return Err(SchemaError::UiRequiredNotAllowed {
-                    group: group.to_owned(),
-                    key: raw.key,
-                });
-            }
-            Some(ui)
-        }
-    };
-
-    let secret = raw.secret.unwrap_or(false);
-    if secret
-        && matches!(
-            kind,
-            PropertyType::Int | PropertyType::Bool | PropertyType::Enum
-        )
-    {
-        return Err(SchemaError::SecretNotAllowed {
-            group: group.to_owned(),
-            key: raw.key,
-            kind: kind.name(),
-        });
-    }
-
-    if kind != PropertyType::Int && (raw.min.is_some() || raw.max.is_some()) {
-        return Err(SchemaError::BoundsNotAllowed {
-            group: group.to_owned(),
-            key: raw.key,
-            kind: kind.name(),
-        });
-    }
-    if let (Some(min), Some(max)) = (raw.min, raw.max)
-        && min > max
-    {
-        return Err(SchemaError::MinGreaterThanMax {
-            group: group.to_owned(),
-            key: raw.key,
-            min,
-            max,
-        });
-    }
-
-    let default = match raw.default {
-        None => None,
-        Some(Value::String(value))
-            if matches!(
-                kind,
-                PropertyType::String
-                    | PropertyType::Path
-                    | PropertyType::Password
-                    | PropertyType::Enum
-            ) =>
-        {
-            Some(PropertyValue::String(value))
-        }
-        Some(Value::Number(number)) if kind == PropertyType::Int => match number.as_i64() {
-            Some(value) => Some(PropertyValue::Int(value)),
-            None => {
-                return Err(SchemaError::DefaultTypeMismatch {
-                    group: group.to_owned(),
-                    key: raw.key,
-                    kind: kind.name(),
-                    found: number.to_string(),
-                });
-            }
-        },
-        Some(Value::Bool(value)) if kind == PropertyType::Bool => Some(PropertyValue::Bool(value)),
-        Some(other) => {
-            return Err(SchemaError::DefaultTypeMismatch {
-                group: group.to_owned(),
-                key: raw.key,
-                kind: kind.name(),
-                found: other.to_string(),
-            });
-        }
-    };
+    let kind = parse_kind(&raw.kind, group, &raw.key)?;
+    let choices = validate_choices(&raw, kind, group)?;
+    let ui = validate_ui(&raw, kind, group)?;
+    let secret = validate_secret_and_bounds(&raw, kind, group)?;
+    let default = validate_default(&raw, kind, group)?;
 
     if kind == PropertyType::Enum
         && let Some(PropertyValue::String(value)) = &default
@@ -832,6 +670,209 @@ fn validate_property(
         max: raw.max,
         ui,
     })
+}
+
+fn validate_key(
+    key: &str,
+    group: &str,
+    keys: &mut Vec<(String, String)>,
+) -> Result<(), SchemaError> {
+    if key.is_empty() {
+        return Err(SchemaError::EmptyKey {
+            group: group.to_owned(),
+        });
+    }
+    if let Some(character) = key.chars().find(|c| matches!(c, '=' | ';' | '{' | '}')) {
+        return Err(SchemaError::InvalidKeyCharacter {
+            group: group.to_owned(),
+            key: key.to_owned(),
+            character,
+        });
+    }
+    if let Some((_, first_group)) = keys
+        .iter()
+        .find(|(existing, _)| existing.eq_ignore_ascii_case(key))
+    {
+        return Err(SchemaError::DuplicateKey {
+            key: key.to_owned(),
+            first_group: first_group.clone(),
+        });
+    }
+    keys.push((key.to_owned(), group.to_owned()));
+    Ok(())
+}
+
+fn parse_kind(kind: &str, group: &str, key: &str) -> Result<PropertyType, SchemaError> {
+    match kind {
+        "string" => Ok(PropertyType::String),
+        "int" => Ok(PropertyType::Int),
+        "bool" => Ok(PropertyType::Bool),
+        "path" => Ok(PropertyType::Path),
+        "password" => Ok(PropertyType::Password),
+        "enum" => Ok(PropertyType::Enum),
+        _ => Err(SchemaError::UnknownType {
+            group: group.to_owned(),
+            key: key.to_owned(),
+            kind: kind.to_owned(),
+        }),
+    }
+}
+
+fn validate_choices(
+    raw: &RawProperty,
+    kind: PropertyType,
+    group: &str,
+) -> Result<Vec<String>, SchemaError> {
+    let mut choices = Vec::new();
+    if kind == PropertyType::Enum {
+        let declared = raw
+            .choices
+            .as_ref()
+            .ok_or_else(|| SchemaError::MissingChoices {
+                group: group.to_owned(),
+                key: raw.key.clone(),
+            })?;
+        if declared.is_empty() {
+            return Err(SchemaError::MissingChoices {
+                group: group.to_owned(),
+                key: raw.key.clone(),
+            });
+        }
+        for choice in declared {
+            if choice.is_empty() {
+                return Err(SchemaError::EmptyChoice {
+                    group: group.to_owned(),
+                    key: raw.key.clone(),
+                });
+            }
+            if choices.contains(choice) {
+                return Err(SchemaError::DuplicateChoice {
+                    group: group.to_owned(),
+                    key: raw.key.clone(),
+                    choice: choice.clone(),
+                });
+            }
+            choices.push(choice.clone());
+        }
+    } else if raw.choices.is_some() {
+        return Err(SchemaError::ChoicesNotAllowed {
+            group: group.to_owned(),
+            key: raw.key.clone(),
+            kind: kind.name(),
+        });
+    }
+    Ok(choices)
+}
+
+fn validate_ui(
+    raw: &RawProperty,
+    kind: PropertyType,
+    group: &str,
+) -> Result<Option<String>, SchemaError> {
+    match &raw.ui {
+        None => Ok(None),
+        Some(ui) => {
+            if ui.as_str() != "auth" {
+                return Err(SchemaError::UnknownUi {
+                    group: group.to_owned(),
+                    key: raw.key.clone(),
+                    ui: ui.clone(),
+                });
+            }
+            if kind != PropertyType::Enum {
+                return Err(SchemaError::UiNotAllowed {
+                    group: group.to_owned(),
+                    key: raw.key.clone(),
+                    kind: kind.name(),
+                });
+            }
+            if raw.required == Some(true) {
+                return Err(SchemaError::UiRequiredNotAllowed {
+                    group: group.to_owned(),
+                    key: raw.key.clone(),
+                });
+            }
+            Ok(Some(ui.clone()))
+        }
+    }
+}
+
+fn validate_secret_and_bounds(
+    raw: &RawProperty,
+    kind: PropertyType,
+    group: &str,
+) -> Result<bool, SchemaError> {
+    let secret = raw.secret.unwrap_or(false);
+    if secret
+        && matches!(
+            kind,
+            PropertyType::Int | PropertyType::Bool | PropertyType::Enum
+        )
+    {
+        return Err(SchemaError::SecretNotAllowed {
+            group: group.to_owned(),
+            key: raw.key.clone(),
+            kind: kind.name(),
+        });
+    }
+
+    if kind != PropertyType::Int && (raw.min.is_some() || raw.max.is_some()) {
+        return Err(SchemaError::BoundsNotAllowed {
+            group: group.to_owned(),
+            key: raw.key.clone(),
+            kind: kind.name(),
+        });
+    }
+    if let (Some(min), Some(max)) = (raw.min, raw.max)
+        && min > max
+    {
+        return Err(SchemaError::MinGreaterThanMax {
+            group: group.to_owned(),
+            key: raw.key.clone(),
+            min,
+            max,
+        });
+    }
+    Ok(secret)
+}
+
+fn validate_default(
+    raw: &RawProperty,
+    kind: PropertyType,
+    group: &str,
+) -> Result<Option<PropertyValue>, SchemaError> {
+    match &raw.default {
+        None => Ok(None),
+        Some(Value::String(value))
+            if matches!(
+                kind,
+                PropertyType::String
+                    | PropertyType::Path
+                    | PropertyType::Password
+                    | PropertyType::Enum
+            ) =>
+        {
+            Ok(Some(PropertyValue::String(value.clone())))
+        }
+        Some(Value::Number(number)) if kind == PropertyType::Int => match number.as_i64() {
+            Some(value) => Ok(Some(PropertyValue::Int(value))),
+            None => Err(SchemaError::DefaultTypeMismatch {
+                group: group.to_owned(),
+                key: raw.key.clone(),
+                kind: kind.name(),
+                found: number.to_string(),
+            }),
+        },
+        Some(Value::Bool(value)) if kind == PropertyType::Bool => {
+            Ok(Some(PropertyValue::Bool(*value)))
+        }
+        Some(other) => Err(SchemaError::DefaultTypeMismatch {
+            group: group.to_owned(),
+            key: raw.key.clone(),
+            kind: kind.name(),
+            found: other.to_string(),
+        }),
+    }
 }
 
 #[derive(Deserialize)]
