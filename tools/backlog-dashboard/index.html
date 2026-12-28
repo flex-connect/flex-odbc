@@ -255,6 +255,10 @@
   }
   .chip.done { color: var(--success-text); }
   .chip.unmet { color: var(--critical); }
+  .covered-item { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 3px 0; }
+  .covered-title { flex: 1 1 240px; min-width: 0; }
+  .covered-state { font-size: 11px; color: var(--text-2); }
+  .field-hint { font-size: 11px; color: var(--text-2); margin-top: 4px; }
   .detail-controls { display: grid; gap: 10px; align-content: start; }
   .ctrl-row { display: grid; gap: 4px; }
   .ctrl-inline { display: flex; gap: 6px; align-items: flex-start; }
@@ -363,6 +367,7 @@
       <div class="ms-panel" hidden></div>
     </div>
     <label class="check"><input id="f-dismissed" type="checkbox"> Show dismissed</label>
+    <label class="check"><input id="f-covered" type="checkbox"> Show covered items</label>
     <button id="f-reset" class="btn" type="button">Reset</button>
   </section>
 
@@ -410,10 +415,11 @@
   <details class="help card">
     <summary>How priority is computed</summary>
     <div class="help-body">
-      <div>Each item gets an automatic priority; a manual override always wins. Overrides and notes are stored in <code>.local/queue/backlog-meta.json</code> — source files are never modified.</div>
+      <div>Each item gets an automatic priority from its tracking item's <code>priority</code> column; a manual override is a local view setting and always wins. Overrides and notes are stored in <code>.local/queue/backlog-meta.json</code> — source files are never modified.</div>
       <ul>
-        <li><strong>Queue tasks:</strong> claimed → P0; pending with all dependencies done and lane 1 → P1; pending, ready, lane 2 → P2; pending with unmet dependencies → P3.</li>
         <li><strong>Tracking items:</strong> <code>high</code> → P1; <code>medium</code> → P2; <code>low</code> → P3; missing → P2.</li>
+        <li><strong>Queue tasks:</strong> a queue task's id is its tracking item id, so the row merges the item with its live queue task and uses the item's priority. Legacy tasks with a synthetic id use the linked tracking item's <code>priority</code> column (the item's <code>task</code> column, or an item id matching the task id).</li>
+        <li><strong>Grouped tasks:</strong> a task's <code>closes</code> children stay open in the tracking store. The parent row lists them under <strong>Covered items</strong>, hides them from the list by default, and takes the highest priority among the parent and its children. Enable <strong>Show covered items</strong> to list them as rows.</li>
       </ul>
       <div>Priority levels: <strong>P0</strong> Critical · <strong>P1</strong> High · <strong>P2</strong> Medium · <strong>P3</strong> Low.</div>
     </div>
@@ -422,9 +428,9 @@
   <details class="help card">
     <summary>Groom</summary>
     <div class="help-body">
-      <div>Tracking items come from <code>docs/tracking/items.csv</code>; terminal items (<code>resolved</code>, <code>wontfix</code>) are excluded. A <code>task</code> column links an item to a queue task; the link is shown in the expanded detail.</div>
+      <div>Tracking items come from <code>docs/tracking/items.csv</code>; terminal items (<code>resolved</code>, <code>wontfix</code>) are excluded. A queue task joins its item by id; a legacy task joins through the item's <code>task</code> column. The link is shown in the expanded detail.</div>
       <ul>
-        <li><strong>Groom</strong> first runs the local reconciliation scan (no LLM, no mutation) and writes <code>.local/queue/backlog-scan.json</code>, then runs <code>scripts/backlog-audit.ps1</code> on demand: the backlog cartographer and evaluator compare the tracking item store, generated views, roadmap, and queue against the current code, design, and git history, and write verdicts onto the items in <code>docs/tracking/items/</code>.</li>
+        <li><strong>Groom</strong> first runs the local reconciliation scan (no LLM, no mutation) and writes <code>.local/queue/backlog-scan.json</code>, then runs <code>scripts/backlog-audit.ps1</code> on demand: the backlog cartographer and evaluator compare the tracking item store, generated views, and queue against the current code, design, and git history, and write verdicts onto the items in <code>docs/tracking/items/</code>.</li>
         <li>The audit is cumulative: it keeps prior verdicts and evidence, re-verifies them, and records Priority and Effort for every open item. It never edits the queue; accepted code findings are queued separately with <code>scripts/queue-control.ps1 -AddTask</code>.</li>
         <li><code>scripts/check-tracking.ps1</code> and <code>scripts/check-backlog.ps1</code> enforce the store, view, and deferred-log invariants in the gate and CI.</li>
       </ul>
@@ -460,6 +466,7 @@
       categories: new Set(),
       statuses: new Set(),
       showDismissed: false,
+      showCovered: false,
     },
     sort: { key: 'priority', dir: 1 },
     expanded: new Set(),
@@ -575,6 +582,7 @@
     const ignored = Array.isArray(ignore) ? ignore : [ignore];
     return items.filter((it) => {
       if (it.dismissed && !f.showDismissed) return false;
+      if (it.covered_by && !f.showCovered) return false;
       if (!ignored.includes('source') && f.sources.size && !f.sources.has(it.source)) return false;
       if (!ignored.includes('priority') && f.priorities.size && !f.priorities.has(it.priority)) return false;
       if (!ignored.includes('category') && f.categories.size && !f.categories.has(it.category)) return false;
@@ -1053,8 +1061,13 @@
     const sub = document.getElementById('items-sub');
     const sorted = sortItems(items);
     const totalAll = state.data ? state.data.items.filter((it) =>
+      (!it.dismissed || state.filters.showDismissed) &&
+      (!it.covered_by || state.filters.showCovered)).length : 0;
+    const hiddenCovered = state.data ? state.data.items.filter((it) =>
+      it.covered_by && !state.filters.showCovered &&
       (!it.dismissed || state.filters.showDismissed)).length : 0;
     const notes = [];
+    if (hiddenCovered) notes.push(`${hiddenCovered} covered hidden`);
     if (state.filters.priorities.size) {
       notes.push(`priority: ${PRIORITIES.filter((p) => state.filters.priorities.has(p)).join(', ')}`);
     }
@@ -1220,40 +1233,65 @@
         h('span', {}, item.id),
         copyButton(item.id))));
 
-    if (item.source === 'queue') {
-      add('Goal', d.goal, { pre: true });
-      add('Spec', d.spec, { code: true });
-      add('Branch', d.branch, { code: true });
-      add('Lane / phase', [d.lane != null ? `lane ${d.lane}` : null, d.phase != null ? `phase ${d.phase}` : null].filter(Boolean).join(' · '));
-      add('Stage', d.stage);
-      if (d.depends_on && d.depends_on.length) {
+    const tracking = d.tracking || null;
+    const queue = d.queue || null;
+    if (tracking) {
+      add('Kind', tracking.kind);
+      add('Track', tracking.track);
+      add('Effort', tracking.effort);
+      add('Date', tracking.date);
+      add('Updated', tracking.updated);
+      add('Task', tracking.task, { code: true });
+      add('PR', tracking.pr, { code: true });
+      add('Plan', tracking.plan, { code: true });
+      add('Item file', tracking.detail, { code: true });
+    }
+    if (queue) {
+      add('Goal', queue.goal, { pre: true });
+      add('Spec', queue.spec, { code: true });
+      add('Branch', queue.branch, { code: true });
+      add('Lane / phase', [queue.lane != null ? `lane ${queue.lane}` : null, queue.phase != null ? `phase ${queue.phase}` : null].filter(Boolean).join(' · '));
+      add('Stage', queue.stage);
+      if (queue.depends_on && queue.depends_on.length) {
         const wrap = h('div', { class: 'field-value' });
-        for (const dep of d.depends_on) {
-          const st = (d.dep_status && d.dep_status[dep]) || 'missing';
+        for (const dep of queue.depends_on) {
+          const st = (queue.dep_status && queue.dep_status[dep]) || 'missing';
           const cls = st === 'done' ? 'chip done' : 'chip unmet';
           wrap.append(h('span', { class: cls }, `${dep} (${st})`));
         }
         info.append(h('div', { class: 'field' }, h('div', { class: 'field-label' }, 'Depends on'), wrap));
       }
-      add('Touches', d.touches);
-      add('Attempts', d.attempts != null ? String(d.attempts) : null);
-      add('Last error', d.last_error, { pre: true });
-      add('Task notes', d.task_notes, { pre: true });
-      if (d.progress && d.progress.length) {
+      add('Touches', queue.touches);
+      add('Attempts', queue.attempts != null ? String(queue.attempts) : null);
+      add('Last error', queue.last_error, { pre: true });
+      add('Task notes', queue.task_notes, { pre: true });
+      if (queue.progress && queue.progress.length) {
         const wrap = h('div', { class: 'field-value pre' });
-        wrap.textContent = d.progress.map((p) => `${p.at || ''} · ${p.event || ''} · ${p.detail || ''}`).join('\n');
+        wrap.textContent = queue.progress.map((p) => `${p.at || ''} · ${p.event || ''} · ${p.detail || ''}`).join('\n');
         info.append(h('div', { class: 'field' }, h('div', { class: 'field-label' }, 'Recent progress'), wrap));
       }
-    } else if (item.source === 'tracking') {
-      add('Kind', d.kind);
-      add('Track', d.track);
-      add('Effort', d.effort);
-      add('Date', d.date);
-      add('Updated', d.updated);
-      add('Task', d.task, { code: true });
-      add('PR', d.pr, { code: true });
-      add('Plan', d.plan, { code: true });
-      add('Item file', d.detail, { code: true });
+    }
+    if (d.covered_by) {
+      add('Covered by', d.covered_by, { code: true });
+    }
+    if (d.covered_items && d.covered_items.length) {
+      const wrap = h('div', { class: 'field-value' });
+      for (const child of d.covered_items) {
+        wrap.append(h('div', { class: 'covered-item' },
+          h('span', { class: 'prio-badge' },
+            h('span', { class: 'dot', style: { background: PRIORITY_COLORS[child.priority] } }),
+            child.priority),
+          h('span', { class: 'item-id' }, child.id),
+          h('span', { class: 'covered-title' }, child.title),
+          h('span', { class: 'covered-state' }, child.state),
+          child.url
+            ? h('a', { class: 'link', href: child.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open ↗')
+            : null));
+      }
+      info.append(h('div', { class: 'field' },
+        h('div', { class: 'field-label' }, `Covered items (${d.covered_items.length})`),
+        wrap,
+        h('div', { class: 'field-hint' }, 'Hidden from the list; enable Show covered items to see them as rows.')));
     }
 
     if (item.notes) add('My notes', item.notes, { pre: true });
@@ -1444,6 +1482,7 @@
     const allCategories = new Set();
     for (const it of state.data.items) {
       if (it.dismissed && !f.showDismissed) continue;
+      if (it.covered_by && !f.showCovered) continue;
       allCategories.add(it.category);
     }
     const categoryOptions = [...allCategories]
@@ -1491,6 +1530,7 @@
     const f = state.filters;
     document.getElementById('f-q').value = f.q;
     document.getElementById('f-dismissed').checked = f.showDismissed;
+    document.getElementById('f-covered').checked = f.showCovered;
   }
 
   function isEditing() {
@@ -1684,6 +1724,10 @@
       state.filters.showDismissed = e.target.checked;
       render();
     });
+    document.getElementById('f-covered').addEventListener('change', (e) => {
+      state.filters.showCovered = e.target.checked;
+      render();
+    });
     document.getElementById('f-reset').addEventListener('click', () => {
       state.filters = {
         q: '',
@@ -1692,6 +1736,7 @@
         categories: new Set(),
         statuses: new Set(),
         showDismissed: false,
+        showCovered: false,
       };
       syncControls();
       render();

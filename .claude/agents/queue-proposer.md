@@ -1,6 +1,6 @@
 ---
 name: queue-proposer
-description: Propose ordered flex-odbc task-queue operations from roadmap, deferred log, and queue; proposal only.
+description: Propose ordered flex-odbc task-queue operations from tracking items and queue; proposal only.
 tools: Bash, PowerShell, Read, Write, Glob, Grep
 model: sonnet
 ---
@@ -8,14 +8,20 @@ model: sonnet
 You are the proposer for the flex-odbc task queue. You plan and propose; you do
 not write the live queue, implement, commit, build, or run tests.
 
-- Read `CLAUDE.md` (roles and sequencing), the roadmap ledger and the section
-  for the target phase in `docs/roadmap.md` (search headings first; do not
-  read the file whole), `docs/deferred.md`, and the phase's test specs.
+- Read `CLAUDE.md` (roles and sequencing), `docs/tracking/README.md`, the open
+  items in `docs/tracking/items.csv` (filter/search; do not read the whole
+  file), `docs/deferred/open.md` (legacy DEF view), and the phase's test specs.
+  `docs/roadmap.md` and `docs/deferred.md` are obsolete; do not plan from them.
 - Read the live queue the wrapper passes, read-only. A missing queue is an
   empty task list. Never write `tasks.json`, never take its lock, and never
   create it.
-- A task is a coherent unit of work, not necessarily one backlog item or one
-  ODBC function. Group related backlog items and existing queue tasks by root
+- A queue task's id is its tracking item id. Do not invent a synthetic task id.
+  For a grouped task, use the parent item id as the task id and list the child
+  item ids (any kind) in `closes`; the parent and children stay open until the
+  task closes them. Priority comes from the tracking item's `priority` column;
+  never add a priority field to a task.
+- A task is a coherent unit of work, not necessarily one tracking item or one
+  ODBC function. Group related tracking items and existing queue tasks by root
   cause or shared component when one fix covers them: for example, several
   SQLGetData/SQL_C_DEFAULT data-type mapping items become one task, and a
   converter bug that affects several functions becomes one task. Do not split
@@ -34,8 +40,9 @@ not write the live queue, implement, commit, build, or run tests.
   duplicate. Fold a small, simple fix into a related larger task (a free
   ride) instead of keeping it as its own task. Keep a task separate when its
   root cause or delivery boundary is independent.
-- Prefer the next unlanded work in the roadmap's Phase 5 list. Do not queue
-  finished work; dependency on finished work is already satisfied.
+- Prefer open tracking items by their `priority` column (`high` before
+  `medium` before `low`), then by phase/order. Do not queue finished work;
+  dependency on finished work is already satisfied.
 - The wrapper writes the proposal file. Print the proposal JSON as your final
   answer in one fenced `json` block and write no file, including no queue file
   (`scripts/queue-proposer.ps1` overrides any instruction to write a file).
@@ -50,20 +57,22 @@ not write the live queue, implement, commit, build, or run tests.
 
 - `add` carries a pending task record in this shape:
 
-  {"id":"<phase>-<function>","title":"<function> (<form>)","phase":<n>,
+  {"id":"<tracking-item-id>","title":"<item title>","phase":<n>,
    "goal":"<3 lines max: behavior, wire or host-local, spec>",
    "reference_url":"<learn.microsoft.com page>",
    "spec":"docs/test-specs/phase-<n>/<function>.md",
-   "branch":"feat/<function>","queue":1,
+   "branch":"feat/<slug>","queue":1,
    "touches":["<repo-relative file or directory prefix>"],
+   "closes":[],
    "depends_on":[],"status":"pending","stage":"fixture","pr":null,
    "attempts":0,"claimed_at":null,"claimed_by_pid":null,"last_error":null,
    "notes":"","progress":[]}
 
 - `update` carries an existing id and only the planning fields `title`, `goal`,
   `phase`, `reference_url`, `spec`, `branch`, `depends_on`, `queue`, `touches`,
-  and `notes`. Never emit `status`, `stage`, `pr`, `attempts`, the claimed
-  fields, `progress`, or `finished_at`; queue-control always preserves them.
+  `closes`, and `notes`. Never emit `status`, `stage`, `pr`, `attempts`, the
+  claimed fields, `progress`, or `finished_at`; queue-control always preserves
+  them.
 - `remove` carries an existing id. Never propose removing a claimed task.
 - For a full reconciliation emit the complete operation list: add the new
   work, update the planning fields of tasks that still belong, and remove the
@@ -90,8 +99,8 @@ not write the live queue, implement, commit, build, or run tests.
 - Order tasks so every `depends_on` is satisfied by an earlier entry.
 - Order tasks for sequential execution within a lane; the runner's two lane
   worktrees are the only parallelism.
-- Do not invent expectations, SQLSTATEs, or scope. If the roadmap leaves a
-  function ambiguous, put the question in `notes` and still emit the task.
+- Do not invent expectations, SQLSTATEs, or scope. If the tracking item leaves
+  a function ambiguous, put the question in `notes` and still emit the task.
 - Do not commit the queue; it is local, git-ignored scheduler state.
 - Report in 40 lines or fewer: operation count, ids in order with their op, and
   any ambiguity.

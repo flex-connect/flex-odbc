@@ -98,7 +98,7 @@ if ($script:FeederMode) {
 
 $script:ProposalUpdateFields = @(
     'title', 'goal', 'phase', 'reference_url', 'spec', 'branch',
-    'depends_on', 'queue', 'touches', 'notes'
+    'depends_on', 'queue', 'touches', 'closes', 'notes'
 )
 
 function Get-ProposalDirectory([string]$Path) {
@@ -488,13 +488,13 @@ function Invoke-ProposerMain {
     $brief = @"
 Read $briefRelative and follow it exactly.
 Read the live queue at $QueuePath read-only. It currently holds $liveCount task(s). Never write tasks.json and never take its lock.
-Read the roadmap, deferred log, and phase test specs the agent brief names.
+Read the tracking item store, generated views, and phase test specs the agent brief names.
 Do NOT write any file: no proposal file, no tasks.json, nothing under .claude/. This overrides any instruction in the referenced agent brief that tells you to write a file.
 Print the proposal JSON as your FINAL answer inside one fenced code block: a line of three backticks followed by the word json, then the JSON object, then a closing line of three backticks. Do not write files.
 Proposal schema: {"version":1,"created_at":"<ISO-8601 Z>","mode":"full"|"adds","operations":[{"op":"add","task":{...}},{"op":"update","id":"<id>","fields":{...}},{"op":"remove","id":"<id>"}]}
 $modeLine
 $laneLine
-Operations are applied in order. update accepts only title, goal, phase, reference_url, spec, branch, depends_on, queue, touches, and notes; a claimed or otherwise non-pending task keeps its branch and queue.
+Operations are applied in order. update accepts only title, goal, phase, reference_url, spec, branch, depends_on, queue, touches, closes, and notes; a claimed or otherwise non-pending task keeps its branch and queue.
 Assign lanes by dependency and file overlap, not by phase. The two lanes run concurrently, so two unfinished tasks that may be in flight together must have disjoint touches; overlapping tasks belong on the same lane, where they run in order. Use the phase split only as a tie-breaker when the file sets do not decide: implementation on lane 1, docs/specs on lane 2. A task with no queue field means lane 1; always emit the field.
 Never change queue for a task whose status is not pending: keep its recorded lane so an in-flight claim is not reassigned.
 Every task must carry accurate touches: a JSON array of repo-relative files or directory prefixes the slice will change (for example ["sdk/src/config.rs"]). The runner moves a pending task to the other lane only when its touches are disjoint from every other unfinished task in both lanes; a missing or inaccurate list prevents rebalancing and can put two lanes on the same file.

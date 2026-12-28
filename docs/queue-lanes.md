@@ -577,8 +577,9 @@ are generated views: edit the item, then run `.\scripts\update-tracking.ps1`.
 `scripts/check-tracking.ps1` enforces the store and view invariants in the
 gate and CI: prior ids preserved (`-BaselineRef`), valid verdicts and
 Priority/Effort on every non-terminal item, generated views current, and the
-queue links (`- Task:` names a live task, `- PR:` is not merged, a done task's
-`closes` array does not list a non-terminal item). `-SkipQueue` runs only the
+queue links (`- Task:` names a live task, a task id equal to the item id is
+linked implicitly, `- PR:` is not merged, a done task's `closes` array does not
+list a non-terminal item of any kind). `-SkipQueue` runs only the
 docs checks (CI has no local queue); `-RequireAllOpen` is wrapper-only.
 `scripts/check-backlog.ps1` keeps the deferred-view consistency checks.
 
@@ -684,8 +685,9 @@ block) and the wrapper writes it to one JSON file under
  ]}
 ```
 
-`add` carries one pending task record, `update` carries an id and planning
-fields, and `remove` carries an id. Full reconciliation and a lane top-up share
+`add` carries one pending task record whose `id` is the tracking item id,
+`update` carries an id and planning fields, and `remove` carries an id. Full
+reconciliation and a lane top-up share
 the same shape: `mode` is `full` for add, update, and remove, or `adds` for the
 feeder's add-only pass. `-AddsOnly` on `-ApplyProposal` refuses every
 non-`add` operation.
@@ -705,23 +707,32 @@ active. Apply the proposal with queue-control, which takes the lock.
 
 ### Grouped tasks and `closes`
 
-When grooming, group related deferred entries into one parent task and submit
-only the parent. The parent carries an optional `closes` array of DEF ids (for
-example `["DEF-2026-12-22-bulk-data-at-execution-need-data",
-"DEF-2026-12-23-sqlsetenvattr-streamed-phase-gate"]`). The architect brief
-includes the full text of every listed `docs/deferred/open.md` entry and
-requires the architect to hand each sub-item to `task-tester`, `task-coder`,
-and `task-reviewer`; the tester writes a spec/test case per sub-item and the
-reviewer verifies every sub-item against the diff, tests, and closure.
+A queue task's id is its tracking item id; do not invent a synthetic task id.
+When grooming, group related tracking items into one parent item and submit
+only the parent task. The parent carries an optional `closes` array of tracking
+item ids of any kind (for example `["F34", "G5-12"]`). The parent item and its
+`closes` children stay open in the tracking store until the task completes. The
+architect brief includes the full text of every listed
+`docs/tracking/items/<YYYY-MM>/<id>.md` item and requires the architect to hand
+each sub-item to `task-tester`, `task-coder`, and `task-reviewer`; the tester
+writes a spec/test case per sub-item and the reviewer verifies every sub-item
+against the diff, tests, and closure.
 
-Closing the parent closes every sub-item: the PR removes each entry from
-`docs/deferred/open.md` and updates its archive status line in
-`docs/deferred/archive/2026-12.md`. `scripts/check-backlog.ps1` makes a done
-task whose `closes` entry is still open an error. If a sub-item is explicitly excluded during
-implementation, remove it from the parent before `reviewed` with
-`.\scripts\queue-control.ps1 -ExcludeSubItem <task-id> -DefId <DEF-id> [-Detail '<reason>']`;
-that records a `sub-item-excluded` progress event and leaves the entry open
-for a later task.
+Closing the parent closes every sub-item: the PR sets each item's `state` to
+`resolved` or `wontfix`, updates `status_text`, adds a `- Resolved` bullet, and
+regenerates the views with `.\scripts\update-tracking.ps1`. The parent item
+(the task id) is closed the same way. `scripts/check-tracking.ps1` makes a done
+task whose `closes` entry is still non-terminal an error, and a `closes` entry
+that is not a tracking item id an error. If a sub-item is explicitly excluded
+during implementation, remove it from the parent before `reviewed` with
+`.\scripts\queue-control.ps1 -ExcludeSubItem <task-id> -DefId <item-id> [-Detail '<reason>']`
+(the parameter also accepts `-ItemId`); that records a `sub-item-excluded`
+progress event and leaves the item open for a later task.
+
+The backlog dashboard hides `closes` children under the parent row by default,
+lists them under the parent's **Covered items** detail, and uses the highest
+priority among the parent and its children. **Show covered items** lists them
+as rows.
 
 ### Script self-tests
 
