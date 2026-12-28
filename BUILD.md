@@ -694,11 +694,14 @@ nightly Rust. Its targets decode the version-1 protobuf `Request` and
 parsers (connection string, transport endpoint, setup schema). Seeds are
 committed under `fuzz/corpus/`; `fuzz/artifacts/` and `fuzz/coverage/` are
 ignored. CI runs a bounded sweep weekly and on manual dispatch, never on a pull
-request:
+request. The Linux runner builds only the `protobuf` target: the `config` and
+`sql_normalize` targets depend on the Windows-only host crate, and cargo-fuzz
+runs only on Unix-like systems, so they need the `sdk` feature and a
+platform-neutral parser crate before CI can run them:
 
 ```powershell
 cargo +nightly fuzz run protobuf
-cargo +nightly fuzz run config
+cargo +nightly fuzz run config --features sdk
 cargo check --manifest-path fuzz/Cargo.toml          # stable syntax check
 ```
 
