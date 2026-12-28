@@ -28,9 +28,16 @@ change):
    `OpenOptions::open` (`:393`), and `write_all` (`:396`). A dedicated
    process-global trace writer thread owns all of that file I/O; `write_call_line`
    enqueues the bounded line non-blocking into a bounded queue and returns.
-2. **Implementation surface.** `sdk/src/trace.rs` only, apart from this
-   fixture/spec and the T4 status line in `docs/concurrency/agreed-findings.md`.
-   No new dependency and no public API change is required.
+2. **Implementation surface.** `sdk/src/trace.rs` for the writer thread and
+   unit tests; a test-only flush seam (`FlexOdbcTestFlushTrace`) under the
+   existing `test-trust-roots` feature in `sdk/src/odbc/ffi/test_trust.rs` and
+   its export in `sdk/src/odbc/ffi/mod.rs`; the ABI test seam allowlist in
+   `sdk/abi-tests/tests/common/mod.rs`; and flush calls in the ABI trace tests
+   (`sdk/abi-tests/tests/call_trace.rs`) and the in-crate trace-reading test
+   helpers (`sdk/src/odbc/ffi/trace.rs`, `sdk/src/odbc/handles/env.rs`). Apart
+   from this fixture/spec and the T4 status line in
+   `docs/concurrency/agreed-findings.md`. No new dependency and no public API
+   change is required.
 
 Out of scope:
 
@@ -51,6 +58,9 @@ Out of scope:
 - No change to `warn`: it stays synchronous, independent of the call trace,
   writes to `FLEX_ODBC_TRACE_FILE` when set and non-empty or stderr otherwise,
   and ignores file errors.
+- No change to release exports: the flush seam is compiled only under the
+  existing `test-trust-roots` feature and is listed in `TEST_SEAM_EXPORTS`; a
+  release DLL must not export it.
 - No wire-protocol, server, mock, sample, export-list, or conformance change.
 - No change to `docs/deferred/open.md` (no DEF entries).
 - No `.claude/` writes and no `Cargo.toml`/`Cargo.lock` change.
@@ -115,7 +125,11 @@ Chosen contract (the finding's smallest proposed fix):
   `warn_is_unchanged_and_independent_of_trace_config`) are updated to call the
   flush helper before reading the file. Bound every wait in the seam (for
   example a reply channel with `recv_timeout`) so a stuck writer cannot wedge
-  the suite.
+  the suite. Because the ABI tests load the built DLL and read trace files, the
+  seam is also exported as `FlexOdbcTestFlushTrace` under the existing
+  `test-trust-roots` feature (test-only DLL, listed in `TEST_SEAM_EXPORTS`), and
+  the ABI trace tests (`sdk/abi-tests/tests/call_trace.rs`) call it before
+  reading the trace file.
 - **Obsolete poison test is removed or replaced.** `poisoned_writer_mutex_is_recovered`
   (which locks `WRITER_MUTEX` directly) is removed or replaced with an
   equivalent best-effort test that proves a writer-thread failure or dropped
@@ -172,6 +186,11 @@ covering:
   helper) stays green: `warn` still writes synchronously to
   `FLEX_ODBC_TRACE_FILE` or stderr, appends with no rotation, and is not
   redirected by `TraceFile`/the call trace.
+- **(g) ABI trace tests flush through the test seam.** The ABI trace tests
+  (`sdk/abi-tests/tests/call_trace.rs`) call `FlexOdbcTestFlushTrace` before
+  reading the trace file, and the test DLL export allowlist
+  (`sdk/abi-tests/tests/common/mod.rs`) includes the seam; a release DLL still
+  exports none of the test seams.
 
 The structural test in `test-harness/tests/trace_writer_io.rs` is the red
 fixture; the coder's tests are the behavior oracle.
