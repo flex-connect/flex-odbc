@@ -30,7 +30,7 @@ reconciliation section at the end.
 | A6 | low | A-LIFE | code-path | `dialog_module_handle` ignores `GetModuleHandleExW` failure | `sdk/src/setup_engine/dialog.rs` |
 | A7 | low | A-PTR | code-path | parameter array offsets use plain `+` (debug panic vs release wrap) | `sdk/src/odbc/convert/parameter/array.rs` |
 
-### A1 — low — `A-PANIC` — `code-path` — open
+### A1 — low — `A-PANIC` — `code-path` — fixed
 
 - **Evidence.** `tools/dm-proxy/src/lib.rs:162-172` (`fwd!` emits
   `#[unsafe(no_mangle)] pub unsafe extern "system" fn ... -> isize` with no
@@ -52,9 +52,9 @@ reconciliation section at the end.
   exports in `std::panic::catch_unwind(AssertUnwindSafe(...))`, returning `-1`
   (`SQL_ERROR`) on panic. One file.
 - **Scope.** One reviewable PR.
-- **Status.** open.
+- **Status.** fixed (2026-12-28, task `refactor-a1-a2-dm-proxy-firewall`).
 
-### A2 — low — `A-ABI` — `code-path` — open
+### A2 — low — `A-ABI` — `code-path` — fixed
 
 - **Evidence.** `tools/dm-proxy/src/lib.rs:80-154` (`forward_n`), `:91`
   (`transmute` to `unsafe extern "system" fn(usize, ...) -> isize`), `:95-152`
@@ -72,7 +72,7 @@ reconciliation section at the end.
   typed `extern "system" fn` pointers (or a macro that declares the exact ODBC
   signature and returns `SQLRETURN`), keeping the raw-value logging. One file.
 - **Scope.** One reviewable PR.
-- **Status.** open.
+- **Status.** fixed (2026-12-28, task `refactor-a1-a2-dm-proxy-firewall`).
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 10 (matched;
   dev-only DM proxy variadic forwarding).
 
@@ -486,7 +486,7 @@ Both are dev-only and low; neither blocks the host driver.
 | G5-21 | by design — Windows-only |
 | G5-27 | refuted — no action |
 | G5-1, G5-7, G5-8, G5-9, G5-10, G5-16, G5-18 | sound — no action |
-| A1, A2 | no task — dev-only `tools/dm-proxy`; one reviewable PR each |
+| A1, A2 | fixed (2026-12-28, task `refactor-a1-a2-dm-proxy-firewall`) — dev-only `tools/dm-proxy` |
 
 - `10-ffi-abi-safety`: branch `feat/ffi-abi-safety`, spec
   `docs/test-specs/phase-10/ffi-abi-safety.md`; touches `dialog.rs`,
@@ -551,7 +551,7 @@ did not address, listed below).
 | Minor 4 | Low | G5-6 (open, informational) | Panic recovery runs outside the firewall. |
 | Minor 5 | Low | G5-17 (open, tracked) | Check-then-remove race in `free`. |
 | Minor 6 | Low | G5-21 (by design) | `SQLWCHAR` is `u16`. |
-| Minor 10 | Low | A2 (open) | Dev-only dm-proxy variadic forwarding. |
+| Minor 10 | Low | A2 (fixed, `refactor-a1-a2-dm-proxy-firewall`) | Dev-only dm-proxy variadic forwarding. |
 
 Grok's progress table also confirms the status of the Dec 16 findings:
 G5-3, G5-4, G5-13, G5-14, G5-19, G5-20, G5-24, G5-28, G5-29 fixed; G5-22
