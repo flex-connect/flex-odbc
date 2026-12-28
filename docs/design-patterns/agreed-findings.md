@@ -230,15 +230,17 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
 - **Smallest proposed fix.** Mark `live_handles` `#[cfg(test)] pub(crate)` and
   remove it from the `pub use` list (or gate the re-export with `#[cfg(test)]`).
 - **Scope.** One reviewable PR.
-- **Status.** open.
+- **Status.** fixed (2026-12-28, task `refactor-dp6-live-handles-visibility`).
+  `live_handles` is `#[cfg(test)] pub(crate)` and its re-export is gated with
+  `#[cfg(test)]`. From the Grok review reconciliation (Grok 2026-12-24 M7).
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M7 (matched in
   substance; Grok's scope is broader: all handle/registry `pub use` items at
   `handles/mod.rs:24-34`, not only `live_handles`). This ledger keeps DP6
   scoped to `live_handles`; the broader visibility surface is noted in the
   reconciliation.
 - **Decision (2026-12-27):** folded into architecture G8-3
-  (`11-visibility-facade`); marked covered by G8-3. **Status:** covered by
-  G8-3.
+  (`11-visibility-facade`). The narrow DP6 `live_handles` visibility was fixed
+  directly on 2026-12-28; the broader surface remains with G8-3.
 
 ### DP7 — high — DP-STATE — `code-path`
 
@@ -601,7 +603,7 @@ were not minted as DP IDs; L10 is covered by an Accepted by design entry.
 | L12 | Minor | DP2 (open) | Connection lifecycle split across atomics/mutexes; Grok rated it a readability nit, this ledger keeps Medium. |
 | M6, L11 | Medium, Minor | DP3 (open) | `setup_engine/dialog.rs` god module; L11 is the same file over the 3,000-line budget. |
 | M5 | Medium | DP4 (open) | Production module cycles; Grok lists the same cycles plus `oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `trace`→`odbc`, and `ffi` cycles. |
-| M7 | Medium | DP6 (open) | Handle/registry internals `pub`; Grok's scope is broader than DP6's `live_handles`. |
+| M7 | Medium | DP6 (fixed) | Handle/registry internals `pub`; Grok's scope is broader than DP6's `live_handles`. |
 
 ### Grok-only findings (added as DP7–DP19)
 
