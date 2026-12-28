@@ -432,6 +432,21 @@ async fn call_bounded(
         .expect("the call did not answer within WAIT")
 }
 
+/// Retry a TLS connection until the pre-auth slot is freed, bounded by `WAIT`.
+async fn connect_within_wait(addr: std::net::SocketAddr, pki: &TestPki) -> SidecarClient<Channel> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match try_connect(addr, pki, false).await {
+            Ok(client) => return client,
+            Err(error) if Instant::now() < deadline => {
+                let _ = error;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(error) => panic!("the connection was refused after the slot was freed: {error}"),
+        }
+    }
+}
+
 // --- tests ----------------------------------------------------------------
 
 #[test]
@@ -2565,6 +2580,108 @@ fn zero_max_connections_is_unlimited() {
             drop(first);
             drop(second);
             wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn pre_auth_connections_are_capped_at_max_connections() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let mut cfg = config(&pki, Some(TOKEN), Duration::ZERO);
+    cfg.max_connections = 1;
+    let bound = bind(cfg, Factory::new(&metrics, Mode::Echo)).expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let first = connect(addr, &pki, false).await;
+
+            let second = try_connect(addr, &pki, false).await;
+            assert!(
+                second.is_err(),
+                "a second pre-auth connection over the cap must be refused at accept"
+            );
+
+            drop(first);
+            let after_close = connect_within_wait(addr, &pki).await;
+            drop(after_close);
+            assert_eq!(
+                metrics.creates.load(Ordering::SeqCst),
+                0,
+                "a refused pre-auth connection creates no session"
+            );
+        });
+    });
+}
+
+#[test]
+fn first_authorized_call_releases_pre_auth_slot() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let mut cfg = config(&pki, Some(TOKEN), Duration::ZERO);
+    cfg.max_connections = 1;
+    let bound = bind(cfg, Factory::new(&metrics, Mode::Echo)).expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut first = connect(addr, &pki, false).await;
+            let first_hello = call_bounded(&mut first, hello(1), Some(TOKEN))
+                .await
+                .expect("the first client hello succeeds");
+            assert!(matches!(first_hello.body, Some(response::Body::Hello(_))));
+            wait_live(&bound, 1).await;
+
+            let mut second = connect(addr, &pki, false).await;
+            let refused = call_bounded(&mut second, hello(2), Some(TOKEN))
+                .await
+                .expect_err("the live-session cap refuses the second session");
+            assert_eq!(refused.code(), Code::ResourceExhausted);
+
+            let _third = connect(addr, &pki, false).await;
+
+            drop(second);
+            drop(_third);
+            drop(first);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn zero_max_connections_allows_unlimited_pre_auth_connections() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let mut cfg = config(&pki, Some(TOKEN), Duration::ZERO);
+    cfg.max_connections = 0;
+    let bound = bind(cfg, Factory::new(&metrics, Mode::Echo)).expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut clients = Vec::new();
+            for _ in 0..4 {
+                clients.push(connect(addr, &pki, false).await);
+            }
+            assert_eq!(clients.len(), 4);
+            drop(clients);
+        });
+    });
+}
+
+#[test]
+fn idle_timeout_closes_pre_auth_connection_and_frees_slot() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let mut cfg = config(&pki, Some(TOKEN), Duration::from_millis(100));
+    cfg.max_connections = 1;
+    let bound = bind(cfg, Factory::new(&metrics, Mode::Echo)).expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let first = connect(addr, &pki, false).await;
+
+            let after_idle = connect_within_wait(addr, &pki).await;
+            drop(first);
+            drop(after_idle);
         });
     });
 }

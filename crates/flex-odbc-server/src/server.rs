@@ -143,6 +143,12 @@ impl BoundServer {
                                 );
                                 continue;
                             }
+                            if !self.launcher.reserve_pre_auth() {
+                                // At the pre-auth cap: drop the accepted stream
+                                // and keep accepting. No task or session is
+                                // created.
+                                continue;
+                            }
                             let slot = Arc::new(SessionSlot::lazy(Arc::clone(&self.launcher)));
                             tasks.spawn(serve_connection(
                                 stream,
