@@ -1,8 +1,8 @@
 ---
 id: DP2
 kind: issue
-state: open
-status_text: open
+state: resolved
+status_text: resolved (2026-12-28, task refactor-dp2-connection-state, PR #1023)
 title: `Connection` lifecycle is split across four atomics, two mutexes, and `ConnectCancel`; no connection state enum
 date: 2026-12-27
 track: design-patterns
@@ -13,7 +13,7 @@ evidence: `sdk/src/odbc/handles/connection.rs`, `sdk/src/odbc/connect.rs`
 action: Introduce a `ConnectionState` enum behind one `Mutex` (or a single `ConnectionLifecycle` struct) with the connect/browse/disconnect transitions as methods; keep atomics only for lock-free reads if needed.
 source: docs/design-patterns/agreed-findings.md
 plan: PT-22
-updated: 2026-12-27
+updated: 2026-12-28
 ---
 
 - **Evidence.** `Connection` (`sdk/src/odbc/handles/connection.rs:29-82`)
@@ -49,3 +49,4 @@ updated: 2026-12-27
   `ever_connected`, and `browse_active`). This ledger keeps Medium because the
   split also covers `refresh`, `session`, and `ConnectCancel` and the connect
   ordering window.
+- Resolved (2026-12-28, task refactor-dp2-connection-state, PR #1023): introduced the `ConnectionState` enum behind one lock.

@@ -13,7 +13,7 @@ evidence: `sdk/src/config.rs`, `sdk/src/odbc/`
 action: Break one cycle per PR. First: move `MAX_ROW_ARRAY_SIZE` from `attributes.rs:174` to `odbc/mod.rs` (or a neutral `limits` module) so `descriptor/mod.rs:26` no longer imports `attributes`; then move `SqlDialect`/`InfoValue`/`SQLUSMALLINT` to a neutral module so `config.rs:24-26` no longer imports `odbc`.
 source: docs/design-patterns/agreed-findings.md
 plan: PT-16
-updated: 2026-12-27
+updated: 2026-12-28
 ---
 
 - **Evidence.** Production SCC `{odbc, config, oauth, platform, sidecar,
@@ -45,7 +45,7 @@ updated: 2026-12-27
   then move `SqlDialect`/`InfoValue`/`SQLUSMALLINT` to a neutral module so
   `config.rs:24-26` no longer imports `odbc`.
 - **Scope.** One reviewable PR per cycle.
-- **Status.** open.
+- **Status.** partly fixed (2026-12-28, task refactor-dp4-module-cycles, PR #1025); the remaining cycles are the internal odbc SCC and odbc<->sidecar.
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M5 (matched; same
   finding, Medium). Grok lists the same cycles plus `oauth`↔`odbc`,
   `platform`↔`oauth`, `launcher`↔`odbc`, `trace`→`odbc`, and `ffi` cycles;
