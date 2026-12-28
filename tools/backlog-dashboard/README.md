@@ -59,8 +59,9 @@ column, or an item id matching the task id.
 
 Tracking items show their `state` in the Status column; the status filter
 groups them into `open`, `pending`, `doing`, `deferred`, `blocked`,
-`disputed`, `accepted`, and `other`. A queued item shows its queue status
-(`Fixing`, `Pending`, `Blocked`) instead. The `track` column is the category.
+`disputed`, `accepted`, and `other` (unknown state), and lists only the groups
+present in the loaded items. A queued item shows its queue status (`Fixing`,
+`Pending`, `Blocked`) instead. The `track` column is the category.
 Each item's link points at its file under
 `docs/tracking/items/<YYYY-MM>/<id>.md`.
 

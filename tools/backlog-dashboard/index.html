@@ -1219,18 +1219,18 @@
   }
 
   // ---------------------------------------------------------------- filters + state
-  const STATUS_OPTIONS = [
-    ['blocked', 'Blocked'],
-    ['fixing', 'Fixing'],
-    ['pending', 'Pending'],
-    ['doing', 'Doing'],
-    ['accepted', 'Accepted'],
-    ['deferred', 'Deferred'],
-    ['disputed', 'Disputed'],
-    ['other', 'Other'],
-    ['open', 'Open'],
-  ];
-  const STATUS_LABELS = Object.fromEntries(STATUS_OPTIONS);
+  const STATUS_LABELS = {
+    blocked: 'Blocked',
+    fixing: 'Fixing',
+    pending: 'Pending',
+    doing: 'Doing',
+    accepted: 'Accepted',
+    deferred: 'Deferred',
+    disputed: 'Disputed',
+    other: 'Other',
+    open: 'Open',
+  };
+  const STATUS_ORDER = Object.keys(STATUS_LABELS);
 
   const multiSelects = [];
   let priorityMS = null;
@@ -1354,11 +1354,23 @@
     });
 
     const statusCounts = countBy(filteredItems({ ignore: 'status' }), (it) => it.status_group);
+    const allStatuses = new Set();
+    for (const it of state.data.items) {
+      if (it.dismissed && !f.showDismissed) continue;
+      if (it.covered_by && !f.showCovered) continue;
+      allStatuses.add(it.status_group);
+    }
+    const statusOptions = [...allStatuses]
+      .map((value) => ({ value, label: STATUS_LABELS[value] || value, count: statusCounts.get(value) || 0 }))
+      .sort((a, b) => {
+        const ai = STATUS_ORDER.indexOf(a.value);
+        const bi = STATUS_ORDER.indexOf(b.value);
+        if (ai !== -1 || bi !== -1) return (ai === -1 ? STATUS_ORDER.length : ai) - (bi === -1 ? STATUS_ORDER.length : bi);
+        return a.label.localeCompare(b.label);
+      });
     statusMS.update({
       allLabel: 'All statuses',
-      options: STATUS_OPTIONS.map(([value, label]) => ({
-        value, label, count: statusCounts.get(value) || 0,
-      })),
+      options: statusOptions,
       selected: f.statuses,
       onToggle: (v) => toggleSet('statuses', v),
       onClear: () => clearSet('statuses'),
