@@ -791,9 +791,7 @@ sidecar from stage 2.
   in library and DLL modes against it; the sample crate has no dependency on
   the harness. CI's `build` job runs formatting and lint, builds the release
   DLL and setup DLL, the harness CLI, the mock sidecar, and `rust-sidecar.exe`,
-  and uploads all six as the `flex-odbc-binaries` artifact; the release harness
-  and mock sidecar for the developer bundle build in `dev_bundle`, their only
-  consumer. Every other Rust
+  and uploads all six as the `flex-odbc-binaries` artifact. Every other Rust
   job needs `build` and downloads that artifact. `test` (Unit tests) checks out
   the full history, then runs the host unit and proto contract tiers and the
   proto schema-compatibility guard after `build`; `client-simulator` (E2E
@@ -842,10 +840,13 @@ output, and the artifact consumers skip because `build` is skipped.
 
 `build` needs only `changes` and skips on a documentation-only diff or a
 scheduled run; the artifact consumers (`test`, `client-simulator`, `abi-test`,
-the three sample jobs, `installer_build`, and `dev_bundle`) need only `build`,
-and `installer_test` needs only `installer_build`. Those jobs keep the implicit
+the three sample jobs, and `installer_build`) need only `build`, and
+`installer_test` needs only `installer_build`. Those jobs keep the implicit
 `success()` check, so a failed or skipped prerequisite skips them without a
-hand-written condition. `docs_checks`, `scripts_selftest`, `dependency_scan`,
+hand-written condition. `dev_bundle` (`Build developer bundle`) also needs only
+`changes` and carries the same `if:` as `build`: it builds every input the
+bundle needs itself, so it runs alongside `build` instead of after it.
+`docs_checks`, `scripts_selftest`, `dependency_scan`,
 and `conformance` are independent parallel checks that gate nothing:
 `docs_checks` and `scripts_selftest` each take minutes on their own runners,
 so the build does not wait for them; `conformance` compiles from the shared
