@@ -350,10 +350,11 @@ from the extracted root with `FLEX_ODBC_TEST_DATA` and
 `FLEX_ODBC_CONFORMANCE_SIDECARS` cleared; it requires exit 0 and the four
 `SUMMARY` lines with `failed=0`. `-RequireRun` turns a missing zip into a
 failure; `-SelfTest` runs the pure-output self-test (3 cases). CI's
-`Build developer bundle` job (`dev_bundle`) runs alongside `build`, builds the
-release harness/mock, test DLL, debug setup DLL, and dm-proxy itself, runs
-`build-dev-bundle.ps1` and `test-dev-bundle.ps1 -RequireRun`, and uploads the
-bundle as the `flex-odbc-dev-bundle` artifact.
+`Build developer bundle` job (`dev_bundle`) needs `Build (debug)` and
+`Build test-harness (release)`, downloads their artifacts, stages the test DLL,
+debug setup DLL, release harness/mock, and dm-proxy, runs
+`build-dev-bundle.ps1 -SkipBuild` and `test-dev-bundle.ps1 -RequireRun`, and
+uploads the bundle as the `flex-odbc-dev-bundle` artifact.
 
 ### Release
 

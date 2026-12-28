@@ -393,28 +393,30 @@ Green state: every case passes, exit 0, and the script prints
 
 ## CI contract
 
-`build` job (`.github/workflows/ci.yml`):
+Build jobs (`.github/workflows/ci.yml`):
 
-- Keeps building the release DLLs/setup DLL/schema, the test DLL
+- `build_debug` (`Build (debug)`) runs formatting and lint, builds the test DLL
   (`cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll`),
-  and the release perf benchmark tool.
-- Keeps the existing artifact names for other jobs: `artifacts\flex_odbc.dll`,
-  `artifacts\flex_odbc_setup.dll`, `artifacts\flex_odbc_test.dll` (for the
-  ABI/test jobs), and the debug harness/mock/rust-sidecar entries.
-- No longer builds the debug setup DLL or the Driver Manager call tracer;
-  `dev_bundle` is their only consumer.
+  the debug setup DLL, the debug harness/mock/rust-sidecar, and the debug perf
+  tool, and uploads `flex-odbc-debug-binaries`.
+- `build_release` (`Build (release)`) runs `build-sdk.ps1` for the release
+  DLLs/setup DLL/schema and builds the release perf benchmark tool, uploading
+  `flex-odbc-release-binaries`.
+- `build_harness_release` (`Build test-harness (release)`) builds the release
+  harness, mock sidecar, and dm-proxy, uploading
+  `flex-odbc-harness-release-binaries`.
+- The debug setup DLL and the Driver Manager call tracer are built only for
+  `dev_bundle`; no other job consumes them.
 
 `dev_bundle` job (`Build developer bundle`, job id `dev_bundle`):
 
-- Needs only `changes` and carries the same `if:` as `build`, so it runs
-  alongside `build` instead of after it.
-- Installs Rust and restores the shared Cargo cache (restore-only).
-- Runs `.\scripts\build-dev-bundle.ps1` without `-SkipBuild`, which builds the
-  release harness and mock sidecar, the test-trust-roots DLL, the debug setup
-  DLL, and the dm-proxy into their target paths.
-- Does **not** download `flex-odbc-binaries` and does **not** stage
-  `artifacts\flex_odbc.dll` or `artifacts\flex_odbc_setup.dll` into
-  `target\release\` for the bundle.
+- Needs `build_debug` and `build_harness_release`; it compiles nothing itself.
+- Downloads `flex-odbc-debug-binaries` and `flex-odbc-harness-release-binaries`
+  and stages the test DLL, debug setup DLL, release harness/mock, and dm-proxy
+  into their target paths.
+- Runs `.\scripts\build-dev-bundle.ps1 -SkipBuild`.
+- Does **not** stage `artifacts\flex_odbc.dll` or `artifacts\flex_odbc_setup.dll`
+  into `target\release\` for the bundle.
 - Runs `.\scripts\test-dev-bundle.ps1 -RequireRun`.
 - Uploads `flex-odbc-dev-bundle` with the zip and `.sha256`.
 
