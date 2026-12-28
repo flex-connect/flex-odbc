@@ -688,6 +688,11 @@ fn statement_text_error(stmt: &handles::Statement, error: DriverError) -> SQLRET
             stmt.diags().invalid_length_detail(error);
             SQL_ERROR
         }
+        // The statement-text readers return only length errors; a lone
+        // surrogate is rejected later by `normalize_wide_statement`.
+        DriverError::InvalidUtf16 => {
+            unreachable!("statement text readers return only length errors")
+        }
     }
 }
 

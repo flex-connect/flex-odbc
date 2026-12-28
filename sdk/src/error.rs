@@ -604,6 +604,9 @@ pub enum DriverError {
 
     #[error("string exceeds the maximum allowed length")]
     StringTooLong,
+
+    #[error("string is not valid UTF-16: lone surrogate")]
+    InvalidUtf16,
 }
 
 #[cfg(test)]

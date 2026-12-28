@@ -606,6 +606,40 @@ mod tests {
     }
 
     #[test]
+    fn cursor_name_w_lone_surrogate_is_22018() {
+        let (env, dbc, stmt) = connected_statement();
+        let mut name = [0xD800u16, b'a' as u16, 0];
+        // SAFETY: the buffer is NUL-terminated and the statement token is live.
+        let return_code = unsafe {
+            SQLSetCursorNameW(handles::to_handle(stmt.get()), name.as_mut_ptr(), SQL_NTS)
+        };
+        assert_eq!(return_code, SQL_ERROR);
+        assert_eq!(first_statement_sqlstate(stmt), "22018");
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn set_desc_fieldw_lone_surrogate_is_22018() {
+        let (env, dbc, stmt) = connected_statement();
+        let ipd =
+            handles::to_handle(handles::get_stmt(stmt).expect("stmt").descriptor_handles()[3]);
+        let mut name = [0xD800u16, b'a' as u16, 0];
+        // SAFETY: the buffer is NUL-terminated and the descriptor token is live.
+        let return_code = unsafe {
+            SQLSetDescFieldW(
+                ipd,
+                1,
+                SQL_DESC_NAME as SQLSMALLINT,
+                name.as_mut_ptr().cast(),
+                SQL_NTS as SQLINTEGER,
+            )
+        };
+        assert_eq!(return_code, SQL_ERROR);
+        assert_eq!(first_descriptor_sqlstate(ipd), "22018");
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
     fn catalog_pages_map_datetime_codes_and_binary_precision() {
         let env_id = handles::alloc_env();
         let env = handles::get_env(env_id).expect("env");

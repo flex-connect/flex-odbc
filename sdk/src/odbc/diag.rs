@@ -621,6 +621,15 @@ impl DiagSink {
         );
     }
 
+    /// Post `22018` for character data that cannot be decoded as text.
+    pub fn invalid_character_value(&self) {
+        self.set(
+            SqlState::InvalidCharacterValueForCast,
+            0,
+            "Invalid character value for cast specification",
+        );
+    }
+
     /// Post `24000` for a statement with an open cursor.
     pub fn open_cursor(&self) {
         self.set(

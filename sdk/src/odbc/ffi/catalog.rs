@@ -124,7 +124,7 @@ pub(super) trait OdbcText {
     unsafe fn read(
         pointer: *const std::ffi::c_void,
         length: SQLSMALLINT,
-    ) -> Result<Option<String>, ()>;
+    ) -> Result<Option<String>, DriverError>;
 
     /// Write a string into an ODBC output buffer with the byte-counted shape.
     ///
@@ -175,7 +175,7 @@ impl OdbcText for Ansi {
     unsafe fn read(
         pointer: *const std::ffi::c_void,
         length: SQLSMALLINT,
-    ) -> Result<Option<String>, ()> {
+    ) -> Result<Option<String>, DriverError> {
         // SAFETY: forwarded from the caller.
         unsafe { read_filter(pointer.cast::<SQLCHAR>(), length) }
     }
@@ -220,7 +220,7 @@ impl OdbcText for Wide {
     unsafe fn read(
         pointer: *const std::ffi::c_void,
         length: SQLSMALLINT,
-    ) -> Result<Option<String>, ()> {
+    ) -> Result<Option<String>, DriverError> {
         // SAFETY: forwarded from the caller.
         unsafe { read_wide_filter(pointer.cast::<SQLWCHAR>(), length) }
     }
@@ -275,14 +275,15 @@ impl OdbcText for Wide {
 ///
 /// The caller guarantees a non-null `pointer` is readable for `length` bytes,
 /// or NUL-terminated when `length` is `SQL_NTS`.
-unsafe fn read_filter(pointer: *const SQLCHAR, length: SQLSMALLINT) -> Result<Option<String>, ()> {
+unsafe fn read_filter(
+    pointer: *const SQLCHAR,
+    length: SQLSMALLINT,
+) -> Result<Option<String>, DriverError> {
     if pointer.is_null() {
         return Ok(None);
     }
     // SAFETY: forwarded from the caller.
-    unsafe { read_string(pointer, SQLINTEGER::from(length)) }
-        .map(Some)
-        .map_err(|_| ())
+    unsafe { read_string(pointer, SQLINTEGER::from(length)) }.map(Some)
 }
 
 /// Read one wide catalog filter argument.
@@ -290,7 +291,8 @@ unsafe fn read_filter(pointer: *const SQLCHAR, length: SQLSMALLINT) -> Result<Op
 /// A null pointer is the unconstrained (null) filter and its length is
 /// ignored, distinct from a valid zero-length filter. `SQL_NTS` and
 /// non-negative lengths read that many `SQLWCHAR` units; any other negative
-/// length is an invalid buffer length.
+/// length is an invalid buffer length, and a lone surrogate is an invalid
+/// character value.
 ///
 /// # Safety
 ///
@@ -299,17 +301,33 @@ unsafe fn read_filter(pointer: *const SQLCHAR, length: SQLSMALLINT) -> Result<Op
 unsafe fn read_wide_filter(
     pointer: *const SQLWCHAR,
     length: SQLSMALLINT,
-) -> Result<Option<String>, ()> {
+) -> Result<Option<String>, DriverError> {
     if pointer.is_null() {
         return Ok(None);
     }
     // SAFETY: forwarded from the caller.
-    unsafe { read_wide_string(pointer, SQLINTEGER::from(length)) }
-        .map(Some)
-        .map_err(|_| ())
+    unsafe { read_wide_string(pointer, SQLINTEGER::from(length)) }.map(Some)
 }
 
-/// Read one optional filter, posting `HY090` on an invalid length.
+/// Map a filter read error to its ODBC diagnostic: a lone surrogate is `22018`,
+/// and an invalid length is `HY090`.
+fn filter_read_error(error: &DriverError) -> OdbcError {
+    match error {
+        DriverError::InvalidUtf16 => OdbcError::new(
+            SqlState::InvalidCharacterValueForCast,
+            0,
+            "Invalid character value for cast specification",
+        ),
+        _ => OdbcError::new(
+            SqlState::InvalidStringOrBufferLength,
+            0,
+            INVALID_LENGTH_MESSAGE,
+        ),
+    }
+}
+
+/// Read one optional filter, posting `HY090` on an invalid length and `22018`
+/// on a lone surrogate.
 ///
 /// # Safety
 ///
@@ -328,16 +346,12 @@ unsafe fn read_optional<E: OdbcText>(
             }
             Ok(value)
         }
-        Err(()) => Err(OdbcError::new(
-            SqlState::InvalidStringOrBufferLength,
-            0,
-            INVALID_LENGTH_MESSAGE,
-        )),
+        Err(error) => Err(filter_read_error(&error)),
     }
 }
 
-/// Read one required filter, posting `HY009` for a null pointer and `HY090`
-/// for an invalid length.
+/// Read one required filter, posting `HY009` for a null pointer, `HY090` for
+/// an invalid length, and `22018` for a lone surrogate.
 ///
 /// # Safety
 ///
@@ -362,11 +376,12 @@ unsafe fn read_required<E: OdbcText>(
             crate::trace::note_text(key, &value);
             Ok(value)
         }
-        _ => Err(OdbcError::new(
+        Ok(None) => Err(OdbcError::new(
             SqlState::InvalidStringOrBufferLength,
             0,
             INVALID_LENGTH_MESSAGE,
         )),
+        Err(error) => Err(filter_read_error(&error)),
     }
 }
 
@@ -882,6 +897,34 @@ mod tests {
     use flex_odbc_proto::GetTypeInfoRequest;
 
     use super::*;
+
+    #[test]
+    fn wide_filter_lone_surrogate_is_22018() {
+        let units: [SQLWCHAR; 2] = [0xD800, b'a' as SQLWCHAR];
+        let args = [(
+            units.as_ptr().cast::<std::ffi::c_void>(),
+            units.len() as SQLSMALLINT,
+        )];
+        let raw = RawArgs::new(&args);
+        // SAFETY: `units` outlives the call and carries the declared count.
+        let error = unsafe { read_optional::<Wide>(&raw, 0, "table_name") }
+            .expect_err("a lone surrogate must be rejected");
+        assert_eq!(error.state.as_str(), "22018");
+    }
+
+    #[test]
+    fn required_wide_filter_lone_surrogate_is_22018() {
+        let units: [SQLWCHAR; 2] = [0xD800, b'a' as SQLWCHAR];
+        let args = [(
+            units.as_ptr().cast::<std::ffi::c_void>(),
+            units.len() as SQLSMALLINT,
+        )];
+        let raw = RawArgs::new(&args);
+        // SAFETY: `units` outlives the call and carries the declared count.
+        let error = unsafe { read_required::<Wide>(&raw, 0, "TableName", "table_name") }
+            .expect_err("a lone surrogate must be rejected");
+        assert_eq!(error.state.as_str(), "22018");
+    }
 
     fn max_bytes(body: request::Body) -> u32 {
         match body {

@@ -893,7 +893,10 @@ unsafe fn input_from_bytes(
                 .iter()
                 .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
                 .collect();
-            InputValue::Text(String::from_utf16_lossy(&units))
+            let text = String::from_utf16(&units).map_err(|_| {
+                ConvertError::invalid_character("a SQL_C_WCHAR parameter is not valid UTF-16")
+            })?;
+            InputValue::Text(text)
         }
         SQL_C_STINYINT | SQL_C_TINYINT => {
             // SAFETY: the state machine stores a fixed C value at its type's size.
@@ -1071,7 +1074,10 @@ unsafe fn read_input(binding: &ParameterBinding) -> Result<Option<InputValue>, C
                 .iter()
                 .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
                 .collect();
-            InputValue::Text(String::from_utf16_lossy(&units))
+            let text = String::from_utf16(&units).map_err(|_| {
+                ConvertError::invalid_character("a SQL_C_WCHAR parameter is not valid UTF-16")
+            })?;
+            InputValue::Text(text)
         }
         SQL_C_STINYINT | SQL_C_TINYINT => {
             // SAFETY: a fixed-size C target has its type's size.
@@ -3899,6 +3905,45 @@ mod tests {
         let mut indicator = buffer.len() as SQLLEN;
         let apd = wide_character_binding(&mut buffer, &mut indicator, SQL_BINARY, 1);
         assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22001");
+    }
+
+    #[test]
+    fn wide_parameter_rejects_lone_surrogate() {
+        for units in [[0xD800u16, b'a' as u16], [0xDC00u16, b'a' as u16]] {
+            let mut buffer: Vec<u8> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+            let mut indicator = buffer.len() as SQLLEN;
+            let apd = wide_character_binding(&mut buffer, &mut indicator, SQL_VARCHAR, 0);
+            let error = materialize_one(apd).expect_err("a lone surrogate must be rejected");
+            assert_eq!(error.sql_state, "22018");
+        }
+    }
+
+    #[test]
+    fn wide_data_at_execution_rejects_lone_surrogate() {
+        let mut indicator: SQLLEN = SQL_DATA_AT_EXEC;
+        let mut apd = binding(SQL_C_WCHAR, SQL_VARCHAR);
+        apd.value = 0;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        let mut assembled = BTreeMap::new();
+        assembled.insert(1, Some(vec![0x00, 0xD8, b'a', 0x00]));
+        // SAFETY: the assembled value covers the only data-at-execution
+        // binding, so its null application buffer is never read.
+        let error = unsafe {
+            parameter_values_with_data_at_execution(&[(1, apd)], Some(&assembled), false, 0)
+        }
+        .expect_err("a lone surrogate must be rejected");
+        assert_eq!(error.sql_state, "22018");
+    }
+
+    #[test]
+    fn wide_parameter_decodes_a_valid_surrogate_pair() {
+        let mut buffer = wide_bytes("😀");
+        let mut indicator = buffer.len() as SQLLEN;
+        let apd = wide_character_binding(&mut buffer, &mut indicator, SQL_VARCHAR, 0);
+        assert_eq!(
+            materialize_one(apd).expect("valid pair"),
+            value::Kind::Text("😀".to_owned())
+        );
     }
 
     #[test]
