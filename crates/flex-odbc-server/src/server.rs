@@ -128,8 +128,10 @@ impl BoundServer {
         tokio::pin!(shutdown);
 
         loop {
+            reap_finished_tasks(&mut tasks);
             tokio::select! {
                 _ = &mut shutdown => break,
+                Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
                 accepted = listener.accept() => {
                     match accepted {
                         Ok((stream, _peer)) => {
@@ -171,6 +173,11 @@ impl BoundServer {
             .map_err(|error| ServerError::Io(std::io::Error::other(error)))?;
         runtime.block_on(self.serve(std::future::pending::<()>()))
     }
+}
+
+/// Join every finished connection task without waiting for live ones.
+pub(crate) fn reap_finished_tasks(tasks: &mut JoinSet<()>) {
+    while tasks.try_join_next().is_some() {}
 }
 
 /// Bind, then own a runtime and serve until the process ends.
