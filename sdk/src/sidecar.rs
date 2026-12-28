@@ -3046,6 +3046,57 @@ mod tests {
             "the retry path clones the body exactly once"
         );
     }
+
+    #[test]
+    fn capability_reads_do_not_clone_the_snapshot() {
+        let names: Vec<String> = [
+            "SQL_API_SQLBINDCOL",
+            "SQL_API_SQLCANCEL",
+            "SQL_API_SQLCONNECT",
+            "SQL_API_SQLDISCONNECT",
+            "SQL_API_SQLFETCH",
+            "SQL_API_SQLGETINFO",
+            "SQL_API_SQLPREPARE",
+            "SQL_API_SQLTABLES",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let installed = SidecarCapabilities {
+            supports_cancel: true,
+            supports_transactions: true,
+            unimplemented: FunctionBitmap::from_names(&names),
+            ..SidecarCapabilities::default()
+        };
+        assert_eq!(installed.unimplemented.names().len(), 8);
+
+        // An uninstalled sidecar reports the default snapshot.
+        let (uninstalled, _requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        assert_eq!(uninstalled.capabilities(), SidecarCapabilities::default());
+
+        let (sidecar, _requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        sidecar.install_capabilities(installed.clone());
+        let (snapshot, allocations) =
+            crate::odbc::convert::alloc_counter::count_allocations(|| sidecar.capabilities());
+        assert_eq!(
+            allocations, 0,
+            "Sidecar::capabilities() allocated {allocations} times"
+        );
+        assert_eq!(snapshot, installed, "the installed snapshot is preserved");
+
+        // The connection forwards to the same installed snapshot without allocating.
+        let (_env, dbc, _sidecar) = environment_with_test_sidecar(sidecar);
+        let (connection_snapshot, allocations) =
+            crate::odbc::convert::alloc_counter::count_allocations(|| dbc.capabilities());
+        assert_eq!(
+            allocations, 0,
+            "Connection::capabilities() allocated {allocations} times"
+        );
+        assert_eq!(
+            connection_snapshot, installed,
+            "the connection sees the installed snapshot"
+        );
+    }
 }
 
 #[cfg(test)]
