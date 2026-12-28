@@ -621,9 +621,8 @@ mod tests {
     #[test]
     fn set_desc_fieldw_lone_surrogate_is_22018() {
         let (env, dbc, stmt) = connected_statement();
-        let ipd = handles::to_handle(
-            handles::get_stmt(stmt).expect("stmt").descriptor_handles()[3],
-        );
+        let ipd =
+            handles::to_handle(handles::get_stmt(stmt).expect("stmt").descriptor_handles()[3]);
         let mut name = [0xD800u16, b'a' as u16, 0];
         // SAFETY: the buffer is NUL-terminated and the descriptor token is live.
         let return_code = unsafe {

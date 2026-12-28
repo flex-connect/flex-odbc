@@ -766,8 +766,7 @@ mod tests {
             &[0xD800, 0xD800],
         ];
         for units in cases {
-            let result =
-                unsafe { read_wide_string(units.as_ptr(), units.len() as SQLINTEGER) };
+            let result = unsafe { read_wide_string(units.as_ptr(), units.len() as SQLINTEGER) };
             assert!(result.is_err(), "lone surrogate accepted: {units:?}");
         }
     }
@@ -777,9 +776,8 @@ mod tests {
         let text = "😀";
         let units: Vec<SQLWCHAR> = text.encode_utf16().collect();
         assert_eq!(units.len(), 2);
-        let value =
-            unsafe { read_wide_string(units.as_ptr(), units.len() as SQLINTEGER) }
-                .expect("valid pair");
+        let value = unsafe { read_wide_string(units.as_ptr(), units.len() as SQLINTEGER) }
+            .expect("valid pair");
         assert_eq!(value, text);
     }
 

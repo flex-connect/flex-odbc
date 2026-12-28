@@ -3919,10 +3919,7 @@ mod tests {
         apd.value = 0;
         apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
         let mut assembled = BTreeMap::new();
-        assembled.insert(
-            1,
-            Some(vec![0x00, 0xD8, b'a', 0x00]),
-        );
+        assembled.insert(1, Some(vec![0x00, 0xD8, b'a', 0x00]));
         // SAFETY: the assembled value covers the only data-at-execution
         // binding, so its null application buffer is never read.
         let error = unsafe {
