@@ -1,8 +1,8 @@
 ---
 id: DP5
 kind: issue
-state: open
-status_text: open
+state: resolved
+status_text: resolved (2026-12-28, task refactor-dp5-server-ratchet, PR #1011)
 title: `too_many_lines` ratchet scans only `sdk/src`; server crate allows are unratcheted
 date: 2026-12-27
 track: design-patterns
@@ -13,7 +13,7 @@ evidence: `test-harness/tests/ffi_hot_path.rs`, `crates/flex-odbc-server/src/`
 action: Extend `lint_config_and_ratchet` to `crates/flex-odbc-server/src` (and `crates/flex-odbc-proto/src`) with a bound, and extract the ten catalog arms in `Router::call` into a helper.
 source: docs/design-patterns/agreed-findings.md
 plan: PT-23
-updated: 2026-12-27
+updated: 2026-12-28
 ---
 
 - **Evidence.** `Router::call` `crates/flex-odbc-server/src/router.rs:380-643`
@@ -38,3 +38,4 @@ updated: 2026-12-27
   distinct: M9 reports long functions and `too_many_lines` allows in `sdk/src`
   (added as DP10); DP5 is the server-crate ratchet coverage gap. Grok does not
   mention the server crate.
+- Resolved (2026-12-28, task refactor-dp5-server-ratchet, PR #1011): extended the `too_many_lines` ratchet to the server crate.

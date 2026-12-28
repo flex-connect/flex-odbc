@@ -1,8 +1,8 @@
 ---
 id: DP6
 kind: issue
-state: open
-status_text: open
+state: resolved
+status_text: resolved (2026-12-28, task refactor-dp6-live-handles-visibility, PR #1013)
 title: `live_handles` is `pub` though only tests call it
 date: 2026-12-27
 track: design-patterns
@@ -13,7 +13,7 @@ evidence: `sdk/src/odbc/handles/registry.rs`, `sdk/src/odbc/handles/mod.rs`
 action: Mark `live_handles` `#[cfg(test)] pub(crate)` and remove it from the `pub use` list (or gate the re-export with `#[cfg(test)]`).
 source: docs/design-patterns/agreed-findings.md
 plan: PT-16
-updated: 2026-12-27
+updated: 2026-12-28
 ---
 
 - **Evidence.** `pub fn live_handles()` at
@@ -38,3 +38,4 @@ updated: 2026-12-27
 - **Decision (2026-12-27):** folded into architecture G8-3
   (`11-visibility-facade`); marked covered by G8-3. **Status:** covered by
   G8-3.
+- Resolved (2026-12-28, task refactor-dp6-live-handles-visibility, PR #1013): narrowed `live_handles` to `#[cfg(test)] pub(crate)`.
