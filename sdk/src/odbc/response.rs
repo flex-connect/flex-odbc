@@ -407,7 +407,7 @@ mod tests {
         let server = request_failure(
             IpcError::Server {
                 request_id: 1,
-                code: "HY000".to_owned(),
+                code: "Internal".to_owned(),
                 message: "rejected".to_owned(),
             },
             SqlState::ConnectionTimeoutExpired,
