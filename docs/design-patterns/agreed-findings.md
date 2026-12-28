@@ -84,7 +84,10 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
   `restore_cursor` restore only when the generation matches; otherwise drop the
   cursor.
 - **Scope.** One reviewable PR.
-- **Status.** open.
+- **Status.** fixed (2026-12-28, task `refactor-dp1-cursor-generation`).
+  `StatementState` wraps `StmtState` with a generation bumped on every
+  mutation; `take_cursor` returns it and `restore_cursor` restores only when
+  it matches, otherwise dropping the cursor.
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M8 (matched; same
   finding, Medium in Grok's scale). Grok cites `handles/statement.rs:908-941`
   and `ffi/statement/fetch.rs:1224-1255` at `17758d42`; at HEAD the sites are

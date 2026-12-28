@@ -841,10 +841,10 @@ mod tests {
             SQL_SUCCESS
         );
         {
-            let mut result = stmt.take_cursor();
+            let (mut result, generation) = stmt.take_cursor();
             let result_set = result.as_mut().expect("result set");
             result_set.cursor.set_position(RowsetPosition::At(1));
-            stmt.restore_cursor(result);
+            stmt.restore_cursor(result, generation);
         }
         let mut status = [SQL_ROW_SUCCESS; 1];
         attributes::set_row_status_ptr(stmt.ird(), status.as_mut_ptr() as usize);
@@ -1900,10 +1900,10 @@ mod tests {
             SQL_SUCCESS
         );
         {
-            let mut guard = statement.take_cursor();
+            let (mut guard, generation) = statement.take_cursor();
             let result_set = guard.as_mut().expect("result set");
             let _ = result_set.cursor.advance();
-            statement.restore_cursor(guard);
+            statement.restore_cursor(guard, generation);
         }
 
         // SAFETY: the statement token is live; the output buffers are valid.
