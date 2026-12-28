@@ -399,7 +399,9 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
 - **Smallest proposed fix.** Add a `drop_cursor` method for the discard case
   and keep `take_cursor` for checkout.
 - **Scope.** One reviewable PR.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 L2);
+- **Status.** fixed (2026-12-28, task `refactor-dp13-drop-cursor`).
+  `Statement::drop_cursor` discards the open cursor; `take_cursor` stays for
+  checkout. From the Grok review reconciliation (Grok 2026-12-24 L2);
   re-verified at HEAD `45489c17`.
 
 ### DP14 — low — DP-COUPLING — `code-path`
@@ -615,7 +617,7 @@ were not minted as DP IDs; L10 is covered by an Accepted by design entry.
 | M9 | DP10 | Medium | Long functions remain: 44 over 120 lines, 4 over 200; 30 `too_many_lines` allows in `sdk/src` | open |
 | M10 | DP11 | Medium | Mock sidecar `mod.rs` is 10,741 lines with string-based mode dispatch | open |
 | L1 | DP12 | Low | FFI code still passes statement ids as `usize` | open |
-| L2 | DP13 | Low | `take_cursor` means both "check out" and "discard" | open |
+| L2 | DP13 | Low | `take_cursor` means both "check out" and "discard" | fixed |
 | L3 | DP14 | Low | `Descriptor.diags` is `pub` | fixed |
 | L4 | DP15 | Low | `TIMEOUT_OVERRIDE_MS` test seam is not behind `test-seams` | fixed |
 | L5 | DP16 | Low | `Cursor` exposes public fields read directly by statement code | fixed |

@@ -1046,6 +1046,13 @@ impl Statement {
         }
     }
 
+    /// Discard the open cursor instead of checking it out for I/O. Returns
+    /// whether a cursor was dropped. Unlike [`Self::take_cursor`], the cursor
+    /// is not restored with [`Self::restore_cursor`].
+    pub fn drop_cursor(&self) -> bool {
+        self.take_cursor().is_some()
+    }
+
     /// Return a cursor taken by [`Self::take_cursor`].
     pub fn restore_cursor(&self, cursor: Option<ResultSet>) {
         let mut state = lock(&self.state);
