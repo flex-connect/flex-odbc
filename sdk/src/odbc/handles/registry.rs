@@ -386,7 +386,8 @@ pub fn free(handle_type: i16, handle: SQLHANDLE) -> SQLRETURN {
 }
 
 /// Number of live handles. Used by tests.
-pub fn live_handles() -> usize {
+#[cfg(test)]
+pub(crate) fn live_handles() -> usize {
     registry_read().len()
 }
 

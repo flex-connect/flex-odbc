@@ -29,10 +29,11 @@ pub(crate) use ids::DescriptorParent;
 pub use ids::{DbcId, DescId, EnvId, StmtId, WireConnId, WireStmtId};
 #[cfg(test)]
 pub(crate) use registry::alloc_env_with_connector;
+#[cfg(test)]
+pub(crate) use registry::live_handles;
 pub use registry::{
     HandleObject, alloc_dbc, alloc_desc, alloc_env, alloc_stmt, free, free_descriptors,
-    free_statements, from_handle, get, get_dbc, get_desc, get_env, get_stmt, live_handles,
-    to_handle,
+    free_statements, from_handle, get, get_dbc, get_desc, get_env, get_stmt, to_handle,
 };
 pub(crate) use registry::{alloc_env_object, env_object, free_environment_object, is_live};
 pub(crate) use statement::AsyncPoll;
