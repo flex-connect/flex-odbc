@@ -288,9 +288,9 @@
     position: fixed; z-index: 100; pointer-events: none;
     background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
     padding: 7px 10px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
-    font-size: 10px; max-width: 300px;
+    font-size: 11px; max-width: 300px;
   }
-  .tip-value { font-weight: 650; font-size: 11px; color: var(--text); }
+  .tip-value { font-weight: 650; font-size: 12px; color: var(--text); }
   .tip-label { color: var(--text-2); }
 
   body.refreshing .charts, body.refreshing .table-card, body.refreshing .kpis { opacity: 0.6; transition: opacity 0.15s ease; }
@@ -799,7 +799,7 @@
       }));
       svg.append(s('text', {
         x: left - 6, y: yy, 'text-anchor': 'end', 'dominant-baseline': 'middle',
-        fill: 'var(--text-2)', 'font-size': 8, 'font-variant-numeric': 'tabular-nums',
+        fill: 'var(--text-2)', 'font-size': 9, 'font-variant-numeric': 'tabular-nums',
       }, String(tick)));
     }
 
@@ -833,19 +833,19 @@
       }
       svg.append(s('text', {
         x: bx + barW / 2, y: by - 6, 'text-anchor': 'middle',
-        fill: 'var(--text)', 'font-size': 9, 'font-weight': 600,
+        fill: 'var(--text)', 'font-size': 10, 'font-weight': 600,
         class: dimmed ? 'dim' : '',
         'pointer-events': 'none',
       }, String(count)));
       svg.append(s('text', {
         x: left + i * band + band / 2, y: top + plotH + 16, 'text-anchor': 'middle',
-        fill: 'var(--text)', 'font-size': 9, 'font-weight': 600,
+        fill: 'var(--text)', 'font-size': 10, 'font-weight': 600,
         class: dimmed ? 'dim' : '',
         'pointer-events': 'none',
       }, p));
       svg.append(s('text', {
         x: left + i * band + band / 2, y: top + plotH + 29, 'text-anchor': 'middle',
-        fill: 'var(--text-2)', 'font-size': 8,
+        fill: 'var(--text-2)', 'font-size': 9,
         class: dimmed ? 'dim' : '',
         'pointer-events': 'none',
       }, PRIORITY_LABELS[p]));
@@ -927,7 +927,7 @@
       }
       svg.append(s('text', {
         x: x0 + barW + 6, y: barY + barH / 2, 'dominant-baseline': 'middle',
-        fill: 'var(--text)', 'font-size': 9, 'font-weight': 600,
+        fill: 'var(--text)', 'font-size': 10, 'font-weight': 600,
         class: dimmed ? 'dim' : '',
         'pointer-events': 'none',
       }, String(row.n)));
