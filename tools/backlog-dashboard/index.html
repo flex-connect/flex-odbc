@@ -435,6 +435,7 @@
       showDone: false,
     },
     sort: { key: 'priority', dir: 1 },
+    topCategories: new Set(),
     expanded: new Set(),
     chartTable: { priority: false, category: false },
     pendingRender: false,
@@ -556,7 +557,10 @@
     return items.filter((it) => {
       if (!baseVisible(it)) return false;
       if (!ignored.includes('priority') && f.priorities.size && !f.priorities.has(it.priority)) return false;
-      if (!ignored.includes('category') && f.categories.size && !f.categories.has(it.category)) return false;
+      if (!ignored.includes('category') && f.categories.size) {
+        const inOther = state.topCategories && !state.topCategories.has(it.category);
+        if (!f.categories.has(it.category) && !(f.categories.has('__other__') && inOther)) return false;
+      }
       if (!ignored.includes('status') && f.statuses.size && !f.statuses.has(it.status_group)) return false;
       if (q) {
         const hay = [it.title, it.id, it.category, it.notes, it.status_label]
@@ -574,6 +578,13 @@
       counts.set(key, (counts.get(key) || 0) + 1);
     }
     return counts;
+  }
+
+  function topCategorySet(items) {
+    const counts = new Map();
+    for (const it of items) counts.set(it.category, (counts.get(it.category) || 0) + 1);
+    const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    return new Set(sorted.slice(0, 10).map(([name]) => name));
   }
 
   function sortItems(items) {
@@ -863,9 +874,9 @@
     const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
     const top = sorted.slice(0, 10);
     const rest = sorted.slice(10);
-    const rows = top.map(([name, n]) => ({ name, n, other: false }));
+    const rows = top.map(([name, n]) => ({ name, n, other: false, value: name }));
     if (rest.length) {
-      rows.push({ name: 'Other', n: rest.reduce((acc, [, n]) => acc + n, 0), other: true });
+      rows.push({ name: 'Other', n: rest.reduce((acc, [, n]) => acc + n, 0), other: true, value: '__other__' });
     }
 
     if (state.chartTable.category) {
@@ -902,13 +913,13 @@
       const barH = 8;
       const barY = rowY + (rowH - barH) / 2;
       const barW = Math.max(row.n > 0 ? 2 : 0, (row.n / maxVal) * (x1 - x0));
-      const active = !row.other && state.filters.categories.has(row.name);
+      const active = state.filters.categories.has(row.value);
       const dimmed = anyActive && !active;
       const hit = s('rect', { x: 0, y: rowY, width: W, height: rowH, fill: 'transparent' });
       bindMark(hit, {
         value: `${row.n} item${row.n === 1 ? '' : 's'}`,
         label: `${row.name} · ${pct(row.n, total)} of items`,
-        onClick: row.other ? null : () => toggleSet('categories', row.name),
+        onClick: () => toggleSet('categories', row.value),
       });
       svg.append(hit);
       svg.append(s('text', {
@@ -961,7 +972,7 @@
       notes.push(`priority: ${PRIORITIES.filter((p) => state.filters.priorities.has(p)).join(', ')}`);
     }
     if (state.filters.categories.size) {
-      notes.push(`category: ${[...state.filters.categories].join(', ')}`);
+      notes.push(`category: ${[...state.filters.categories].map((c) => (c === '__other__' ? 'Other' : c)).join(', ')}`);
     }
     if (state.filters.statuses.size) {
       notes.push(`status: ${[...state.filters.statuses].map((s) => STATUS_LABELS[s] || s).join(', ')}`);
@@ -1344,7 +1355,8 @@
       onClear: () => clearSet('priorities'),
     });
 
-    const categoryCounts = countBy(filteredItems({ ignore: 'category' }), (it) => it.category);
+    const categoryItems = filteredItems({ ignore: 'category' });
+    const categoryCounts = countBy(categoryItems, (it) => it.category);
     const allCategories = new Set();
     for (const it of state.data.items) {
       if (!baseVisible(it)) continue;
@@ -1353,6 +1365,10 @@
     const categoryOptions = [...allCategories]
       .map((c) => ({ value: c, label: c, count: categoryCounts.get(c) || 0 }))
       .sort((a, b) => a.label.localeCompare(b.label));
+    if ([...allCategories].some((c) => !state.topCategories.has(c))) {
+      const otherCount = categoryItems.filter((it) => !state.topCategories.has(it.category)).length;
+      categoryOptions.push({ value: '__other__', label: 'Other', count: otherCount });
+    }
     categoryMS.update({
       allLabel: 'All categories',
       options: categoryOptions,
@@ -1424,6 +1440,7 @@
     // distribution so the counts stay stable and the charts do not
     // cross-filter each other while you toggle.
     const summaryItems = filteredItems({ ignore: ['priority', 'status', 'category'] });
+    state.topCategories = topCategorySet(summaryItems);
     const tableItems = filteredItems();
     updateMultiSelects();
     renderBanner();

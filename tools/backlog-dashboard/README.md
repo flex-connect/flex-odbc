@@ -143,7 +143,7 @@ Deep link to an item: `http://127.0.0.1:8765/#item=tracking:T-1`.
 - **By priority** — columns, ordinal blue ramp, count on each cap; click a
   column to toggle that priority in the Items filter.
 - **By category** — ranked horizontal bars, top 10 plus Other; click a bar to
-  filter.
+  filter. Other selects every category outside the top 10.
 
 Each chart has a **Table** toggle for the same values in tabular form.
 
