@@ -862,7 +862,7 @@ pub(crate) fn acquire(plan: &GrpcClientPlan) -> Result<Arc<Sidecar>, SidecarErro
     let mut tried: Vec<u16> = Vec::new();
     let mut attempts = 0;
     loop {
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        if deadline_expired(deadline) {
             return Err(launch_timeout_error(launch_timeout));
         }
         let (ensured, port, material) = entry.ensure_running(&tried)?;
@@ -878,7 +878,8 @@ pub(crate) fn acquire(plan: &GrpcClientPlan) -> Result<Arc<Sidecar>, SidecarErro
                 // The deadline path already consumed the child and carries
                 // its diagnostic here; otherwise fail_launch reports it.
                 let failure = entry.fail_launch(&material).unwrap_or(failure);
-                if attempts >= MAX_LAUNCH_ATTEMPTS {
+                let expired = deadline_expired(deadline);
+                if attempts >= MAX_LAUNCH_ATTEMPTS || expired {
                     return Err(SidecarError::Launch(LaunchError::NotReady {
                         attempts: attempts as u32,
                         exit_code: failure.exit_code,
@@ -913,6 +914,49 @@ fn launch_timeout_error(launch_timeout: Option<Duration>) -> SidecarError {
     SidecarError::Launch(LaunchError::Timeout {
         timeout_ms: launch_timeout.map_or(0, |timeout| timeout.as_millis()),
     })
+}
+
+/// Whether the readiness deadline has passed. A test hook can force expiry so
+/// the deadline-expired child-exit branch runs deterministically.
+fn deadline_expired(deadline: Option<Instant>) -> bool {
+    #[cfg(test)]
+    if test_hooks::take_deadline_expired() {
+        return true;
+    }
+    deadline.is_some_and(|deadline| Instant::now() >= deadline)
+}
+
+/// Test-only seam for the deadline-expired child-exit branch of `acquire`.
+#[cfg(test)]
+mod test_hooks {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static EXPIRE_ON_CHILD_EXIT: AtomicBool = AtomicBool::new(false);
+    static DEADLINE_EXPIRED: AtomicBool = AtomicBool::new(false);
+
+    /// Arm the hook: the next child-exit observation reports the deadline as
+    /// expired.
+    pub(super) fn arm_expire_on_child_exit() {
+        EXPIRE_ON_CHILD_EXIT.store(true, Ordering::SeqCst);
+    }
+
+    /// Clear both hook states.
+    pub(super) fn disarm() {
+        EXPIRE_ON_CHILD_EXIT.store(false, Ordering::SeqCst);
+        DEADLINE_EXPIRED.store(false, Ordering::SeqCst);
+    }
+
+    /// Record a child exit, arming deadline expiry when the hook is armed.
+    pub(super) fn on_child_exit() {
+        if EXPIRE_ON_CHILD_EXIT.swap(false, Ordering::SeqCst) {
+            DEADLINE_EXPIRED.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Consume a pending forced deadline expiry.
+    pub(super) fn take_deadline_expired() -> bool {
+        DEADLINE_EXPIRED.swap(false, Ordering::SeqCst)
+    }
 }
 
 /// Mark one environment's establishment in progress, so the idle stop does not
@@ -1073,6 +1117,8 @@ impl Entry {
     ) -> Result<Arc<Sidecar>, DialFailure> {
         loop {
             if self.child_has_exited() {
+                #[cfg(test)]
+                test_hooks::on_child_exit();
                 return Err(DialFailure::ChildExited(self.child_exit_failure(ensured)));
             }
             match Sidecar::connect_grpc(plan) {
@@ -1207,8 +1253,9 @@ impl Entry {
             self.changed.notify_all();
             (running, state.spec.clone())
         };
-        let exit_code = platform::child_exit_code(&mut running.child);
-        let exited = exit_code.is_some() || platform::child_exited(&mut running.child);
+        let status = platform::child_exit_status(&mut running.child);
+        let exited = status.is_some();
+        let exit_code = status.and_then(|status| status.code());
         if !exited {
             platform::terminate_child(&mut running.child);
         }
@@ -2898,6 +2945,47 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("UNIT_MARKER"), "{text}");
+    }
+
+    /// Disarms the deadline-expiry hook when a test exits or panics.
+    struct DeadlineExpiredHookGuard;
+
+    impl Drop for DeadlineExpiredHookGuard {
+        fn drop(&mut self) {
+            test_hooks::disarm();
+        }
+    }
+
+    #[test]
+    fn acquire_deadline_expired_child_exit_reports_not_ready() {
+        let _roots = test_roots();
+        test_hooks::arm_expire_on_child_exit();
+        let _hook = DeadlineExpiredHookGuard;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let plan = plan(
+            launchable_cmd(temp.path()),
+            "acquire_deadline_expired_child_exit_reports_not_ready",
+            "/c more >nul & echo UNIT_MARKER 1>&2 & exit /b 7 & rem".to_owned(),
+            Some(Duration::from_secs(10)),
+        );
+        let started = Instant::now();
+        let error = match acquire(&plan) {
+            Ok(_) => panic!("the child exited at the deadline"),
+            Err(error) => error,
+        };
+        assert!(started.elapsed() < Duration::from_secs(10));
+        match &error {
+            SidecarError::Launch(LaunchError::NotReady {
+                attempts,
+                exit_code,
+                tail,
+            }) => {
+                assert_eq!(*attempts, 1, "no retry after the deadline-expired exit");
+                assert_eq!(*exit_code, Some(7));
+                assert!(tail.contains("UNIT_MARKER"), "{tail}");
+            }
+            other => panic!("expected NotReady with the exit code, not Timeout: {other}"),
+        }
     }
 
     #[test]
