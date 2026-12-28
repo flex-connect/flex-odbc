@@ -488,7 +488,7 @@ mod tests {
     fn binding_for_set_wraps_huge_stride_and_offset_like_bound_address() {
         let stride = isize::MAX as SQLLEN;
         let array = ParameterArray {
-            set_count: 2,
+            set_count: 3,
             bind_type: stride,
             bind_offset_ptr: 0,
             operation_ptr: 0,
@@ -499,7 +499,7 @@ mod tests {
         let base = 0x1000usize;
         let indicator_base = 0x2000usize;
         let offset = isize::MAX;
-        let set = 2usize;
+        let set = 3usize;
         let binding = binding(base, indicator_base);
         // SAFETY: no dereference; the call only computes adjusted addresses.
         let adjusted = unsafe { array.binding_for_set(&binding, set, offset) };

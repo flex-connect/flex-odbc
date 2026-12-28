@@ -28,7 +28,7 @@ reconciliation section at the end.
 | A4 | medium | A-LIFE | code-path | setup provider pipe threads detach without a module pin when the job object is unavailable | `sdk/src/setup_engine/provider.rs` |
 | A5 | low | A-LIFE | code-path | failed `UnregisterClassW` result is ignored | `sdk/src/setup_engine/dialog.rs` |
 | A6 | low | A-LIFE | code-path | `dialog_module_handle` ignores `GetModuleHandleExW` failure | `sdk/src/setup_engine/dialog.rs` |
-| A7 | low | A-PTR | code-path | parameter array offsets use plain `+` (debug panic vs release wrap) — fixed | `sdk/src/odbc/convert/parameter/array.rs` |
+| A7 | low | A-PTR | code-path | parameter array offsets use plain `+` (debug panic vs release wrap) | `sdk/src/odbc/convert/parameter/array.rs` |
 
 ### A1 — low — `A-PANIC` — `code-path` — fixed
 
@@ -701,7 +701,7 @@ test), or G5-27 (refuted Miri).
 - A6 is fixed; very unlikely to fail (Grok's words); kept Low.
 - A7: Grok cites `result_set.rs:2273-2274` for the fetch path's wrapping math;
   at `c5795686` the wrapping math is at `result_set.rs:2302-2303`
-  (`result_set.rs` changed between `8bda09a2` and `2120401d`). The `array.rs`
-  site is unchanged.
+  (`result_set.rs` changed between `8bda09a2` and `2120401d`). A7 is fixed
+  (wrapping math in `binding_for_set`).
 - M1 and M2 are Medium in Grok's scale; this ledger keeps Medium per the
   skill's definition (stale object after unload; missing guard on a rare path).
