@@ -760,6 +760,9 @@ enum Ensured {
 struct AttemptFailure {
     exit_code: Option<i32>,
     tail: String,
+    /// Whether the child had already exited when the failure was observed;
+    /// `false` means it was still alive and the host terminated it.
+    exited: bool,
 }
 
 /// Why a readiness dial failed.
@@ -868,13 +871,29 @@ pub(crate) fn acquire(plan: &GrpcClientPlan) -> Result<Arc<Sidecar>, SidecarErro
         let dial = plan.for_launch_dial(port, material.token().clone(), material.pin());
         match entry.dial(&dial, &ensured, deadline, &material) {
             Ok(sidecar) => return Ok(sidecar),
-            Err(DialFailure::ChildExited(_) | DialFailure::PinMismatch) if spawned => {
+            Err(DialFailure::ChildExited(failure)) if spawned => {
                 attempts += 1;
                 // Terminate and reap the failed child, record its port, and
                 // draw a new one (with fresh material) for the next attempt.
+                // The deadline path already consumed the child and carries
+                // its diagnostic here; otherwise fail_launch reports it.
+                let failure = entry.fail_launch(&material).unwrap_or(failure);
+                if attempts >= MAX_LAUNCH_ATTEMPTS {
+                    return Err(SidecarError::Launch(LaunchError::NotReady {
+                        attempts: attempts as u32,
+                        exit_code: failure.exit_code,
+                        tail: failure.tail,
+                    }));
+                }
+            }
+            Err(DialFailure::PinMismatch) if spawned => {
+                attempts += 1;
+                // A pin mismatch does not consume the child in `dial`; reap
+                // it here and draw a new port for the next attempt.
                 let failure = entry.fail_launch(&material).unwrap_or(AttemptFailure {
                     exit_code: None,
                     tail: String::new(),
+                    exited: false,
                 });
                 if attempts >= MAX_LAUNCH_ATTEMPTS {
                     return Err(SidecarError::Launch(LaunchError::NotReady {
@@ -1086,8 +1105,7 @@ impl Entry {
                     }
                     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                         if matches!(ensured, Ensured::Spawned) {
-                            drop(self.fail_launch(material));
-                            return Err(DialFailure::Deadline);
+                            return Err(self.deadline_failure(material));
                         }
                         return Err(DialFailure::Fatal(error));
                     }
@@ -1105,6 +1123,7 @@ impl Entry {
             return AttemptFailure {
                 exit_code: None,
                 tail: String::new(),
+                exited: true,
             };
         }
         let (running, spec) = {
@@ -1116,6 +1135,7 @@ impl Entry {
             return AttemptFailure {
                 exit_code: None,
                 tail: String::new(),
+                exited: true,
             };
         };
         let exit_code = platform::child_exit_code(&mut running.child);
@@ -1135,7 +1155,11 @@ impl Entry {
             platform::terminate_child(&mut running.child);
             drop(running.stderr.finish());
         }
-        AttemptFailure { exit_code, tail }
+        AttemptFailure {
+            exit_code,
+            tail,
+            exited: true,
+        }
     }
 
     fn child_has_exited(&self) -> bool {
@@ -1144,6 +1168,17 @@ impl Entry {
             .child
             .as_mut()
             .is_some_and(|running| platform::child_exited(&mut running.child))
+    }
+
+    /// Resolve the readiness-deadline branch for a spawned attempt. The child
+    /// may have exited just as the deadline expired; report its exit so
+    /// `acquire` retries and surfaces `NotReady`. A child still alive at the
+    /// deadline is terminated and reported as `Deadline`.
+    fn deadline_failure(&self, material: &Arc<LaunchMaterial>) -> DialFailure {
+        match self.fail_launch(material) {
+            Some(failure) if failure.exited => DialFailure::ChildExited(failure),
+            _ => DialFailure::Deadline,
+        }
     }
 
     /// Terminate and reap the child after a launch failure and record the
@@ -1172,16 +1207,18 @@ impl Entry {
             self.changed.notify_all();
             (running, state.spec.clone())
         };
-        let exit_code = match platform::child_exit_code(&mut running.child) {
-            Some(code) => Some(code),
-            None => {
-                platform::terminate_child(&mut running.child);
-                None
-            }
-        };
+        let exit_code = platform::child_exit_code(&mut running.child);
+        let exited = exit_code.is_some() || platform::child_exited(&mut running.child);
+        if !exited {
+            platform::terminate_child(&mut running.child);
+        }
         let tail = running.stderr.finish();
         log_launch_failure(&spec, exit_code, &tail);
-        Some(AttemptFailure { exit_code, tail })
+        Some(AttemptFailure {
+            exit_code,
+            tail,
+            exited,
+        })
     }
 
     /// A channel claim failed because the channel was busy: undo the stop
@@ -2655,6 +2692,68 @@ mod tests {
         let state = entry.lock();
         assert_eq!(state.run, RunState::Gone);
         assert!(state.child.is_none());
+    }
+
+    #[test]
+    fn deadline_reports_a_child_that_exited_at_the_deadline() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let spec = LaunchSpec {
+            executable: launchable_cmd(temp.path()),
+            args: Some("/c more >nul & echo UNIT_MARKER 1>&2 & exit /b 7 & rem".to_owned()),
+            launch_timeout: Some(Duration::from_secs(10)),
+            idle_timeout: None,
+            sha256: None,
+        };
+        let entry = Arc::new(Entry::new(spec));
+        let _guard = EntryChildGuard(Arc::clone(&entry));
+        let (ensured, _port, material) = entry.ensure_running(&[]).expect("spawn the child");
+        assert!(matches!(ensured, Ensured::Spawned));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !entry.child_has_exited() {
+            assert!(Instant::now() < deadline, "the child did not exit");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let failure = match entry.deadline_failure(&material) {
+            DialFailure::ChildExited(failure) => failure,
+            _ => panic!("an exited child at the deadline is ChildExited"),
+        };
+        assert!(
+            entry.fail_launch(&material).is_none(),
+            "the deadline path consumed the child and acquire uses the carried diagnostic"
+        );
+        assert!(failure.exited);
+        assert_eq!(failure.exit_code, Some(7));
+        assert!(failure.tail.contains("UNIT_MARKER"), "{}", failure.tail);
+        assert!(
+            !failure.tail.contains(material.token().expose()),
+            "the diagnostic never carries the token"
+        );
+        let state = entry.lock();
+        assert_eq!(state.run, RunState::Gone);
+        assert!(state.child.is_none());
+    }
+
+    #[test]
+    fn deadline_returns_deadline_and_terminates_a_live_child() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let spec = LaunchSpec {
+            executable: launchable_cmd(temp.path()),
+            args: Some("/c \"ping -n 30 127.0.0.1 >nul & rem\"".to_owned()),
+            launch_timeout: Some(Duration::from_secs(10)),
+            idle_timeout: None,
+            sha256: None,
+        };
+        let entry = Arc::new(Entry::new(spec));
+        let _guard = EntryChildGuard(Arc::clone(&entry));
+        let (ensured, _port, material) = entry.ensure_running(&[]).expect("spawn the child");
+        assert!(matches!(ensured, Ensured::Spawned));
+        assert!(
+            matches!(entry.deadline_failure(&material), DialFailure::Deadline),
+            "a live child at the deadline is Deadline"
+        );
+        let state = entry.lock();
+        assert_eq!(state.run, RunState::Gone);
+        assert!(state.child.is_none(), "the live child was reaped");
     }
 
     #[test]

@@ -1,8 +1,8 @@
 ---
 id: FL1
 kind: issue
-state: open
-status_text: open
+state: resolved
+status_text: resolved (2026-12-28, task FL1)
 title: Flaky launch_echoed_launch_material_is_redacted_in_the_diagnostic ABI test reports Timeout instead of NotReady
 date: 2026-12-28
 track: flaky-tests
@@ -30,3 +30,9 @@ updated: 2026-12-28
 - Needed: Fix the deadline branch in `sdk/src/launcher.rs` and add a
   deterministic unit test covering the deadline-vs-child-exit race.
 - Task: FL1
+- Resolved (2026-12-28, task FL1): the readiness deadline branch in
+  `Entry::dial` now reaps the spawned child and returns
+  `DialFailure::ChildExited` with its exit code and stderr tail when the child
+  has already exited, leaving `DialFailure::Deadline` for a live child;
+  `acquire` carries that diagnostic into `NotReady`. Deterministic unit tests
+  cover both branches, and the ABI test assertions are unchanged.
