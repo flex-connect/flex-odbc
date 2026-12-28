@@ -1522,9 +1522,10 @@ fn check_router_catalog_calls(root: &Path, failures: &mut Vec<String>) {
         }
     };
     let non_test_tokens = tokenize_with_offsets(&source.non_test);
-    let Some(impl_tokens) =
-        find_impl_block_tokens(&non_test_tokens, &["impl", "SessionHandler", "for", "Router"])
-    else {
+    let Some(impl_tokens) = find_impl_block_tokens(
+        &non_test_tokens,
+        &["impl", "SessionHandler", "for", "Router"],
+    ) else {
         failures.push(format!(
             "{}: non-test `impl SessionHandler for Router` not found",
             router_path.display()
