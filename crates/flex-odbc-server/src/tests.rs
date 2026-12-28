@@ -989,6 +989,73 @@ fn channel_close_runs_session_cleanup() {
 }
 
 #[test]
+fn reap_finished_tasks_removes_only_completed_entries() {
+    client_runtime().block_on(async {
+        let mut tasks = tokio::task::JoinSet::new();
+        let finished = tasks.spawn(async {});
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let pending = tasks.spawn(async move {
+            release_rx.await.unwrap_or(());
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(finished.is_finished(), "the finished task did not complete");
+        assert!(!pending.is_finished());
+
+        crate::server::reap_finished_tasks(&mut tasks);
+        assert_eq!(tasks.len(), 1, "only the pending task must remain");
+        assert!(!pending.is_finished());
+
+        let started = Instant::now();
+        crate::server::reap_finished_tasks(&mut tasks);
+        assert!(started.elapsed() < WAIT, "the reap must not wait");
+        assert_eq!(tasks.len(), 1, "the pending task must stay in the set");
+
+        release_tx.send(()).unwrap_or(());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(pending.is_finished(), "the pending task did not complete");
+
+        crate::server::reap_finished_tasks(&mut tasks);
+        assert!(tasks.is_empty(), "the completed task must be reaped");
+    });
+}
+
+#[test]
+fn accept_serves_connection_after_close_and_shuts_down_cleanly() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let bound = bind(
+        config(&pki, Some(TOKEN), Duration::ZERO),
+        Factory::new(&metrics, Mode::Echo),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut first = connect(addr, &pki, false).await;
+            let reply = call_bounded(&mut first, hello(1), Some(TOKEN))
+                .await
+                .expect("first hello");
+            assert!(hello_response(&reply).supports_cancel);
+            wait_live(&bound, 1).await;
+            drop(first);
+            wait_live(&bound, 0).await;
+
+            let mut second = connect(addr, &pki, false).await;
+            let reply = call_bounded(&mut second, hello(2), Some(TOKEN))
+                .await
+                .expect("second hello");
+            assert!(hello_response(&reply).supports_cancel);
+            wait_live(&bound, 1).await;
+            drop(second);
+            wait_live(&bound, 0).await;
+        });
+    });
+
+    assert_eq!(metrics.creates.load(Ordering::SeqCst), 2);
+    assert_eq!(metrics.closes.load(Ordering::SeqCst), 2);
+}
+
+#[test]
 fn idle_channel_is_closed_and_cleaned_up() {
     let idle = Duration::from_millis(100);
 

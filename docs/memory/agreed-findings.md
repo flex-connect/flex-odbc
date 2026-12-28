@@ -506,7 +506,11 @@ connection until it stops.
 **Smallest fix (one PR).** Reap finished tasks in the accept loop with a
 non-blocking `try_join_next` or a periodic `join_next`. One file.
 
-**Scope.** One reviewable PR. **Status:** open.
+**Scope.** One reviewable PR. **Status:** fixed (2026-12-28) — the accept
+loop reaps finished connection tasks with `reap_finished_tasks`
+(`try_join_next`, `crates/flex-odbc-server/src/server.rs:131,179-181`) and a
+`join_next` select arm (`:134`) before the post-loop drain (`:163-164`); tests
+`crates/flex-odbc-server/src/tests.rs:992,1029`.
 
 ### M14 — low — M-TRANSPORT — `code-path`
 
@@ -1326,7 +1330,7 @@ is below. No source, test, spec, baseline, or other doc changed.
 | M10 | M4 — fetch diagnostic cap up to 262,140 records | medium | open |
 | M11 | Minor 1 — old/new page overlap during fetch | low | open |
 | M12 | Minor 2 — static cursor row cloned twice | low | open |
-| M13 | Minor 4 — server `JoinSet` keeps finished tasks | low | open |
+| M13 | Minor 4 — server `JoinSet` keeps finished tasks | low | fixed |
 | M14 | Minor 5 — pre-auth connections not capped | low | open |
 
 ### Ours-only findings (missed by Grok)
