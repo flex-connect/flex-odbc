@@ -1,6 +1,8 @@
 // Integration-test helpers run only under `cargo test`; clippy's test
 // allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::err_expect)]
 #![allow(clippy::expect_used)]
+#![allow(clippy::panic)]
 #![allow(clippy::too_many_lines)]
 
 //! SDK conformance: the headless `ConfigDSN` path.
@@ -78,7 +80,18 @@ impl TestRoot {
 
 impl Drop for TestRoot {
     fn drop(&mut self) {
-        platform_registry::delete(platform_registry::Root::CurrentUser, &self.0).unwrap_or(());
+        if let Err(code) = platform_registry::delete(platform_registry::Root::CurrentUser, &self.0)
+        {
+            let message = format!(
+                "failed to delete test registry key {}: Win32 error {}",
+                self.0, code
+            );
+            if std::thread::panicking() {
+                eprintln!("{message}");
+            } else {
+                panic!("{message}");
+            }
+        }
     }
 }
 
