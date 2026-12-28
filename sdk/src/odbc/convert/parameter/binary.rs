@@ -30,15 +30,27 @@ pub(super) unsafe fn binary_bytes(
     buffer_length: SQLLEN,
 ) -> Result<Vec<u8>, ConvertError> {
     if indicator == SQLLEN::from(SQL_NTS) {
+        let bounded = buffer_length > 0;
+        let cap = if bounded {
+            (buffer_length as usize).min(MAX_PARAMETER_BYTES)
+        } else {
+            MAX_PARAMETER_BYTES
+        };
         let mut length = 0usize;
-        while length < MAX_PARAMETER_BYTES {
+        while length < cap {
             // SAFETY: forwarded from the caller; a NUL-terminated buffer is
-            // readable through its terminator.
+            // readable through its terminator, and the bound above keeps the
+            // scan within the caller's `buffer_length`.
             if unsafe { *pointer.add(length) } == 0 {
                 // SAFETY: `length` readable bytes precede the terminator.
                 return Ok(unsafe { std::slice::from_raw_parts(pointer, length) }.to_vec());
             }
             length += 1;
+        }
+        if bounded && (buffer_length as usize) <= MAX_PARAMETER_BYTES {
+            return Err(ConvertError::invalid_length(format!(
+                "parameter length {length} exceeds the bound buffer length {buffer_length}"
+            )));
         }
         return Err(ConvertError::invalid_length(
             "binary parameter data is longer than 1 MiB",
@@ -336,4 +348,80 @@ pub(super) fn hex_digit(unit: u16) -> Option<u8> {
 
 pub(super) fn non_hexadecimal_pair() -> ConvertError {
     ConvertError::invalid_character("character parameter pair is not hexadecimal")
+}
+
+#[cfg(test)]
+mod tests {
+    use flex_odbc_proto::value;
+
+    use super::*;
+    use crate::odbc::convert::parameter::parameter_values;
+    use crate::odbc::descriptor::{NUMERIC_SOURCE_PRECISION_DEFAULT, ParameterBinding};
+
+    fn binding(value_type: SQLSMALLINT, parameter_type: SQLSMALLINT) -> ParameterBinding {
+        ParameterBinding {
+            value_type,
+            parameter_type,
+            parameter_kind: SQL_PARAM_INPUT,
+            value: 0,
+            buffer_length: 0,
+            indicator: 0,
+            column_size: 0,
+            decimal_digits: 0,
+            source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+            source_scale: 0,
+        }
+    }
+
+    fn kind_of(parameter: &flex_odbc_proto::Parameter) -> &value::Kind {
+        parameter
+            .value
+            .as_ref()
+            .and_then(|cell| cell.value.as_ref())
+            .and_then(|value| value.kind.as_ref())
+            .expect("a typed parameter")
+    }
+
+    #[test]
+    fn nts_binary_data_respects_the_bound() {
+        let mut bytes = b"ab\0".to_vec();
+        let mut indicator: SQLLEN = SQLLEN::from(SQL_NTS);
+        let mut apd = binding(SQL_C_BINARY, SQL_VARBINARY);
+        apd.value = bytes.as_mut_ptr() as usize;
+        apd.buffer_length = bytes.len() as SQLLEN;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        // SAFETY: the value buffer is NUL-terminated within its bound length.
+        let parameters = unsafe { parameter_values(&[(1, apd)]) }.expect("bounded binary NTS");
+        assert_eq!(
+            kind_of(&parameters[0]),
+            &value::Kind::Binary(b"ab".to_vec())
+        );
+
+        // The NUL sits one byte past the bound; it must not be read.
+        let mut bytes = b"abcd\0".to_vec();
+        let mut indicator: SQLLEN = SQLLEN::from(SQL_NTS);
+        let mut apd = binding(SQL_C_BINARY, SQL_VARBINARY);
+        apd.value = bytes.as_mut_ptr() as usize;
+        apd.buffer_length = 4;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        // SAFETY: the buffer holds at least `buffer_length` bytes.
+        let error = unsafe { parameter_values(&[(1, apd)]) }.expect_err("unbounded binary NTS");
+        assert_eq!(error.sql_state, "HY090");
+    }
+
+    #[test]
+    fn nts_binary_with_zero_buffer_length_scans_to_the_terminator() {
+        let mut bytes = b"ab\0".to_vec();
+        let mut indicator: SQLLEN = SQLLEN::from(SQL_NTS);
+        let mut apd = binding(SQL_C_BINARY, SQL_VARBINARY);
+        apd.value = bytes.as_mut_ptr() as usize;
+        apd.buffer_length = 0;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        // SAFETY: the value buffer is NUL-terminated.
+        let parameters = unsafe { parameter_values(&[(1, apd)]) }.expect("unbounded binary NTS");
+        assert_eq!(
+            kind_of(&parameters[0]),
+            &value::Kind::Binary(b"ab".to_vec())
+        );
+    }
 }
