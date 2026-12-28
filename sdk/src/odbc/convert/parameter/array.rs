@@ -128,12 +128,19 @@ impl ParameterArray {
             binding.buffer_length,
             true,
         ) as isize;
+        // Match the fetch path's wrapping arithmetic (`bound_address`) so a
+        // huge stride or offset behaves the same in debug and release builds.
         if binding.value != 0 {
-            adjusted.value = (binding.value as isize + row * data_stride + offset) as usize;
+            let row_term = row.wrapping_mul(data_stride);
+            adjusted.value = (binding.value as isize)
+                .wrapping_add(offset)
+                .wrapping_add(row_term) as usize;
         }
         if binding.indicator != 0 {
-            adjusted.indicator =
-                (binding.indicator as isize + row * indicator_stride + offset) as usize;
+            let row_term = row.wrapping_mul(indicator_stride);
+            adjusted.indicator = (binding.indicator as isize)
+                .wrapping_add(offset)
+                .wrapping_add(row_term) as usize;
         }
         adjusted
     }
@@ -454,3 +461,58 @@ pub fn unused_statuses(set_count: usize) -> Vec<SQLUSMALLINT> {
 
 /// The cell type used by the array materializer.
 pub type ArrayCell = Cell;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::odbc::convert::types::{SQL_C_CHAR, SQL_VARCHAR};
+    use crate::odbc::descriptor::RowsProcessedWidth;
+    use crate::odbc::result_set::bound_address;
+
+    fn binding(value: usize, indicator: usize) -> ParameterBinding {
+        ParameterBinding {
+            value_type: SQL_C_CHAR,
+            parameter_type: SQL_VARCHAR,
+            parameter_kind: crate::odbc::SQL_PARAM_INPUT,
+            value,
+            buffer_length: 0,
+            indicator,
+            column_size: 0,
+            decimal_digits: 0,
+            source_precision: 0,
+            source_scale: 0,
+        }
+    }
+
+    #[test]
+    fn binding_for_set_wraps_huge_stride_and_offset_like_bound_address() {
+        let stride = isize::MAX as SQLLEN;
+        let array = ParameterArray {
+            set_count: 3,
+            bind_type: stride,
+            bind_offset_ptr: 0,
+            operation_ptr: 0,
+            status_ptr: 0,
+            processed_ptr: 0,
+            processed_width: RowsProcessedWidth::Ulen,
+        };
+        let base = 0x1000usize;
+        let indicator_base = 0x2000usize;
+        let offset = isize::MAX;
+        let set = 3usize;
+        let binding = binding(base, indicator_base);
+        // SAFETY: no dereference; the call only computes adjusted addresses.
+        let adjusted = unsafe { array.binding_for_set(&binding, set, offset) };
+        let row = set - 1;
+        assert_eq!(adjusted.value, bound_address(base, offset, stride, row));
+        assert_eq!(
+            adjusted.indicator,
+            bound_address(indicator_base, offset, stride, row)
+        );
+        let row_term = (row as isize).wrapping_mul(stride);
+        assert_eq!(
+            adjusted.value as isize,
+            (base as isize).wrapping_add(offset).wrapping_add(row_term)
+        );
+    }
+}

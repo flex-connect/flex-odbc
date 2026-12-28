@@ -10,7 +10,7 @@ or configuration changed. The 2026-12-27 Grok review reconciliation
 reconciliation section at the end.
 
 - Counts: **7 carried open, 12 closed this run, 2 new, 0 disputed; 5
-  Grok-reconciliation findings (A3–A7: A5/A6 fixed, 3 open).**
+  Grok-reconciliation findings (A3–A7: A5/A6/A7 fixed, 2 open).**
 - New this run: **A1** (low, `A-PANIC`, dm-proxy exports lack a panic
   firewall), **A2** (low, `A-ABI`, dm-proxy variadic `forward_n` transmute).
 - Prior ledger: the 2026-12-16 Grok intake (`G5-1`..`G5-29`) is re-verified
@@ -571,7 +571,7 @@ test), or G5-27 (refuted Miri).
 | M2 | A4 | Medium | Setup provider pipe threads detach without a module pin when the job object is unavailable | open |
 | Minor 7 | A5 | Low | Failed `UnregisterClassW` result is ignored (part of M1) | fixed |
 | Minor 8 | A6 | Low | `dialog_module_handle` ignores `GetModuleHandleExW` failure | fixed |
-| Minor 9 | A7 | Low | Parameter array offsets use plain `+` (debug panic vs release wrap) | open |
+| Minor 9 | A7 | Low | Parameter array offsets use plain `+` (debug panic vs release wrap) | fixed |
 
 ### Ours-only findings (missed by Grok)
 
@@ -677,8 +677,9 @@ test), or G5-27 (refuted Miri).
 - **Smallest proposed fix.** Use `wrapping_add`/`wrapping_mul` for the same
   behavior in both builds.
 - **Scope.** One reviewable PR.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24
-  Minor 9); re-verified at HEAD `c5795686`.
+- **Status.** fixed (2026-12-28, task `refactor-a7-param-array-wrapping`).
+  From the Grok review reconciliation (Grok 2026-12-24 Minor 9); re-verified
+  at HEAD `f7bb48dc`.
 
 ### Suggested order (Grok reconciliation)
 
@@ -700,7 +701,7 @@ test), or G5-27 (refuted Miri).
 - A6 is fixed; very unlikely to fail (Grok's words); kept Low.
 - A7: Grok cites `result_set.rs:2273-2274` for the fetch path's wrapping math;
   at `c5795686` the wrapping math is at `result_set.rs:2302-2303`
-  (`result_set.rs` changed between `8bda09a2` and `2120401d`). The `array.rs`
-  site is unchanged.
+  (`result_set.rs` changed between `8bda09a2` and `2120401d`). A7 is fixed
+  (wrapping math in `binding_for_set`).
 - M1 and M2 are Medium in Grok's scale; this ledger keeps Medium per the
   skill's definition (stale object after unload; missing guard on a rare path).
