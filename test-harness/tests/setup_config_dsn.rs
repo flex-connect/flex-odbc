@@ -132,6 +132,38 @@ fn build_fixture(mode: &str, schema: Option<&str>, provider_args: Option<&str>) 
     }
 }
 
+/// A key-name component longer than 255 characters makes
+/// `RegDeleteTreeW` fail with `ERROR_INVALID_PARAMETER` without touching any
+/// existing key, so `TestRoot::drop` must record the failure instead of
+/// discarding it.
+#[test]
+fn failed_test_root_delete_panics_with_the_path_and_error() {
+    let path = format!(r"SOFTWARE\FlexOdbcTests\delete-error-{}", "a".repeat(300));
+    let code = platform_registry::delete(platform_registry::Root::CurrentUser, &path)
+        .expect_err("an over-long key name must fail deletion");
+    assert_eq!(code, 87, "ERROR_INVALID_PARAMETER");
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        drop(TestRoot(path.clone()));
+    }));
+    let payload = result
+        .err()
+        .expect("dropping TestRoot must panic on a failed delete");
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .expect("panic payload is a string");
+    assert!(
+        message.contains(&path),
+        "panic message must name the path: {message}"
+    );
+    assert!(
+        message.contains(&code.to_string()),
+        "panic message must name the error code: {message}"
+    );
+}
+
 #[test]
 fn dropping_the_fixture_restores_the_odbc_ini_root() {
     let prior = std::env::var_os(ODBCINI_ROOT_ENV);
