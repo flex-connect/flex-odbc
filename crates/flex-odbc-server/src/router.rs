@@ -373,6 +373,90 @@ impl Router {
             Ok(AttributeScope::Unspecified) | Err(_) => unsupported_scope(),
         }
     }
+
+    /// Dispatches a catalog request to the registered catalog backend.
+    fn catalog_operation(
+        &mut self,
+        request: CatalogRequest,
+        token: &CancelToken,
+    ) -> OperationResponse {
+        match request {
+            CatalogRequest::Tables(request) => {
+                self.catalog_call(token, "get_tables", |backend, token| {
+                    backend.get_tables(request, token)
+                })
+            }
+            CatalogRequest::Columns(request) => {
+                self.catalog_call(token, "get_columns", |backend, token| {
+                    backend.get_columns(request, token)
+                })
+            }
+            CatalogRequest::PrimaryKeys(request) => {
+                self.catalog_call(token, "get_primary_keys", |backend, token| {
+                    backend.get_primary_keys(request, token)
+                })
+            }
+            CatalogRequest::ForeignKeys(request) => {
+                self.catalog_call(token, "get_foreign_keys", |backend, token| {
+                    backend.get_foreign_keys(request, token)
+                })
+            }
+            CatalogRequest::Statistics(request) => {
+                self.catalog_call(token, "get_statistics", |backend, token| {
+                    backend.get_statistics(request, token)
+                })
+            }
+            CatalogRequest::Procedures(request) => {
+                self.catalog_call(token, "get_procedures", |backend, token| {
+                    backend.get_procedures(request, token)
+                })
+            }
+            CatalogRequest::ProcedureColumns(request) => {
+                self.catalog_call(token, "get_procedure_columns", |backend, token| {
+                    backend.get_procedure_columns(request, token)
+                })
+            }
+            CatalogRequest::TablePrivileges(request) => {
+                self.catalog_call(token, "get_table_privileges", |backend, token| {
+                    backend.get_table_privileges(request, token)
+                })
+            }
+            CatalogRequest::ColumnPrivileges(request) => {
+                self.catalog_call(token, "get_column_privileges", |backend, token| {
+                    backend.get_column_privileges(request, token)
+                })
+            }
+            CatalogRequest::SpecialColumns(request) => {
+                self.catalog_call(token, "get_special_columns", |backend, token| {
+                    backend.get_special_columns(request, token)
+                })
+            }
+        }
+    }
+
+    fn catalog_call<F>(&mut self, token: &CancelToken, name: &str, call: F) -> OperationResponse
+    where
+        F: FnOnce(&mut dyn CatalogBackend, &CancelToken) -> OperationResponse,
+    {
+        match &mut self.catalog {
+            Some(backend) => call(backend.as_mut(), token),
+            None => unsupported_operation(name),
+        }
+    }
+}
+
+/// The ten catalog request bodies routed through [`Router::catalog_operation`].
+enum CatalogRequest {
+    Tables(GetTablesRequest),
+    Columns(GetColumnsRequest),
+    PrimaryKeys(GetPrimaryKeysRequest),
+    ForeignKeys(GetForeignKeysRequest),
+    Statistics(GetStatisticsRequest),
+    Procedures(GetProceduresRequest),
+    ProcedureColumns(GetProcedureColumnsRequest),
+    TablePrivileges(GetTablePrivilegesRequest),
+    ColumnPrivileges(GetColumnPrivilegesRequest),
+    SpecialColumns(GetSpecialColumnsRequest),
 }
 
 impl SessionHandler for Router {
@@ -477,80 +561,74 @@ impl SessionHandler for Router {
                 };
                 (response::Body::GetInfo(reply), false)
             }
-            request::Body::GetTables(get_tables) => {
-                let reply = match &mut self.catalog {
-                    Some(backend) => backend.get_tables(get_tables, &token),
-                    None => unsupported_operation("get_tables"),
-                };
-                (response::Body::Operation(reply), false)
-            }
-            request::Body::GetColumns(get_columns) => {
-                let reply = match &mut self.catalog {
-                    Some(backend) => backend.get_columns(get_columns, &token),
-                    None => unsupported_operation("get_columns"),
-                };
-                (response::Body::Operation(reply), false)
-            }
+            request::Body::GetTables(get_tables) => (
+                response::Body::Operation(
+                    self.catalog_operation(CatalogRequest::Tables(get_tables), &token),
+                ),
+                false,
+            ),
+            request::Body::GetColumns(get_columns) => (
+                response::Body::Operation(
+                    self.catalog_operation(CatalogRequest::Columns(get_columns), &token),
+                ),
+                false,
+            ),
             request::Body::DescribeParam(describe_param) => (
                 response::Body::DescribeParam(self.statement.describe_param(describe_param)),
                 false,
             ),
-            request::Body::GetPrimaryKeys(get_primary_keys) => {
-                let reply = match &mut self.catalog {
-                    Some(backend) => backend.get_primary_keys(get_primary_keys, &token),
-                    None => unsupported_operation("get_primary_keys"),
-                };
-                (response::Body::Operation(reply), false)
-            }
-            request::Body::GetForeignKeys(get_foreign_keys) => {
-                let reply = match &mut self.catalog {
-                    Some(backend) => backend.get_foreign_keys(get_foreign_keys, &token),
-                    None => unsupported_operation("get_foreign_keys"),
-                };
-                (response::Body::Operation(reply), false)
-            }
-            request::Body::GetStatistics(get_statistics) => {
-                let reply = match &mut self.catalog {
-                    Some(backend) => backend.get_statistics(get_statistics, &token),
-                    None => unsupported_operation("get_statistics"),
-                };
-                (response::Body::Operation(reply), false)
-            }
-            request::Body::GetProcedures(get_procedures) => {
-                let reply = match &mut self.catalog {
-                    Some(backend) => backend.get_procedures(get_procedures, &token),
-                    None => unsupported_operation("get_procedures"),
-                };
-                (response::Body::Operation(reply), false)
-            }
-            request::Body::GetProcedureColumns(get_procedure_columns) => {
-                let reply = match &mut self.catalog {
-                    Some(backend) => backend.get_procedure_columns(get_procedure_columns, &token),
-                    None => unsupported_operation("get_procedure_columns"),
-                };
-                (response::Body::Operation(reply), false)
-            }
-            request::Body::GetTablePrivileges(get_table_privileges) => {
-                let reply = match &mut self.catalog {
-                    Some(backend) => backend.get_table_privileges(get_table_privileges, &token),
-                    None => unsupported_operation("get_table_privileges"),
-                };
-                (response::Body::Operation(reply), false)
-            }
-            request::Body::GetColumnPrivileges(get_column_privileges) => {
-                let reply = match &mut self.catalog {
-                    Some(backend) => backend.get_column_privileges(get_column_privileges, &token),
-                    None => unsupported_operation("get_column_privileges"),
-                };
-                (response::Body::Operation(reply), false)
-            }
-            request::Body::GetSpecialColumns(get_special_columns) => {
-                let reply = match &mut self.catalog {
-                    Some(backend) => backend.get_special_columns(get_special_columns, &token),
-                    None => unsupported_operation("get_special_columns"),
-                };
-                (response::Body::Operation(reply), false)
-            }
+            request::Body::GetPrimaryKeys(get_primary_keys) => (
+                response::Body::Operation(
+                    self.catalog_operation(CatalogRequest::PrimaryKeys(get_primary_keys), &token),
+                ),
+                false,
+            ),
+            request::Body::GetForeignKeys(get_foreign_keys) => (
+                response::Body::Operation(
+                    self.catalog_operation(CatalogRequest::ForeignKeys(get_foreign_keys), &token),
+                ),
+                false,
+            ),
+            request::Body::GetStatistics(get_statistics) => (
+                response::Body::Operation(
+                    self.catalog_operation(CatalogRequest::Statistics(get_statistics), &token),
+                ),
+                false,
+            ),
+            request::Body::GetProcedures(get_procedures) => (
+                response::Body::Operation(
+                    self.catalog_operation(CatalogRequest::Procedures(get_procedures), &token),
+                ),
+                false,
+            ),
+            request::Body::GetProcedureColumns(get_procedure_columns) => (
+                response::Body::Operation(self.catalog_operation(
+                    CatalogRequest::ProcedureColumns(get_procedure_columns),
+                    &token,
+                )),
+                false,
+            ),
+            request::Body::GetTablePrivileges(get_table_privileges) => (
+                response::Body::Operation(self.catalog_operation(
+                    CatalogRequest::TablePrivileges(get_table_privileges),
+                    &token,
+                )),
+                false,
+            ),
+            request::Body::GetColumnPrivileges(get_column_privileges) => (
+                response::Body::Operation(self.catalog_operation(
+                    CatalogRequest::ColumnPrivileges(get_column_privileges),
+                    &token,
+                )),
+                false,
+            ),
+            request::Body::GetSpecialColumns(get_special_columns) => (
+                response::Body::Operation(self.catalog_operation(
+                    CatalogRequest::SpecialColumns(get_special_columns),
+                    &token,
+                )),
+                false,
+            ),
             request::Body::AuthConfig(auth_config) => {
                 let reply = match &mut self.auth_config {
                     Some(backend) => backend.auth_config(auth_config),

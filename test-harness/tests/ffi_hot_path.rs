@@ -22,6 +22,19 @@ const NAMED_FUNCTIONS: [&str; 9] = [
 
 const LINE_LIMIT: usize = 120;
 const REMAINING_LONG_FUNCTION_BOUND: usize = 14;
+const SERVER_RATCHET_BOUND: usize = 2;
+const CATALOG_BACKEND_CALLS: [&str; 10] = [
+    "get_tables",
+    "get_columns",
+    "get_primary_keys",
+    "get_foreign_keys",
+    "get_statistics",
+    "get_procedures",
+    "get_procedure_columns",
+    "get_table_privileges",
+    "get_column_privileges",
+    "get_special_columns",
+];
 const TOO_MANY_ARGUMENTS_BOUND: usize = 14;
 const FFI_TOO_MANY_ARGUMENTS_BOUND: usize = 9;
 
@@ -1090,6 +1103,46 @@ fn find_fn_body_tokens(tokens: &[(String, usize)], name: &str) -> Option<Vec<(St
     None
 }
 
+fn find_impl_block_tokens<'a>(
+    tokens: &'a [(String, usize)],
+    header: &[&str],
+) -> Option<&'a [(String, usize)]> {
+    let mut i = 0;
+    while i + header.len() <= tokens.len() {
+        if header
+            .iter()
+            .enumerate()
+            .all(|(offset, word)| tokens[i + offset].0 == *word)
+        {
+            let mut j = i + header.len();
+            while j < tokens.len() && tokens[j].0 != "{" {
+                j += 1;
+            }
+            if j == tokens.len() {
+                return None;
+            }
+            let mut depth = 0usize;
+            let mut k = j;
+            while k < tokens.len() {
+                match tokens[k].0.as_str() {
+                    "{" => depth += 1,
+                    "}" => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(&tokens[j + 1..k]);
+                        }
+                    }
+                    _ => {}
+                }
+                k += 1;
+            }
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+
 fn strip_comment(line: &str) -> &str {
     match line.find('#') {
         Some(index) => &line[..index],
@@ -1345,11 +1398,7 @@ fn long_functions_are_extracted() {
     );
 }
 
-#[test]
-fn lint_config_and_ratchet() {
-    let root = repo_root();
-    let mut failures = Vec::new();
-
+fn check_lint_config(root: &Path, failures: &mut Vec<String>) {
     let manifest_path = root.join("Cargo.toml");
     match read_normalized(&manifest_path) {
         Ok(text) => {
@@ -1394,15 +1443,30 @@ fn lint_config_and_ratchet() {
         }
         Err(error) => failures.push(error),
     }
+}
 
+fn collect_ratchet_files(root: &Path, failures: &mut Vec<String>) -> Vec<(PathBuf, bool)> {
     let mut files = Vec::new();
     if let Err(error) = collect_rs_files_recursive(&root.join("sdk/src"), &mut files) {
         failures.push(error);
     }
+    let mut server_files = Vec::new();
+    for dir in ["crates/flex-odbc-server/src", "crates/flex-odbc-proto/src"] {
+        if let Err(error) = collect_rs_files_recursive(&root.join(dir), &mut server_files) {
+            failures.push(error);
+        }
+    }
+    files
+        .into_iter()
+        .map(|path| (path, true))
+        .chain(server_files.into_iter().map(|path| (path, false)))
+        .collect()
+}
+
+fn scan_ratchet_files(scanned: &[(PathBuf, bool)], failures: &mut Vec<String>) -> (usize, usize) {
     let mut allow_count = 0usize;
-    let mut long_without_allow = Vec::new();
-    let mut named_allowed = Vec::new();
-    for path in &files {
+    let mut server_allow_count = 0usize;
+    for (path, is_sdk) in scanned {
         let source = match read_cleaned_source(path) {
             Ok(source) => source,
             Err(error) => {
@@ -1411,7 +1475,12 @@ fn lint_config_and_ratchet() {
             }
         };
         let non_test_tokens = tokenize_with_offsets(&source.non_test);
-        allow_count += count_allow_attributes(&non_test_tokens, "too_many_lines");
+        let allow = count_allow_attributes(&non_test_tokens, "too_many_lines");
+        if *is_sdk {
+            allow_count += allow;
+        } else {
+            server_allow_count += allow;
+        }
         if has_crate_level_allow(&non_test_tokens, "too_many_lines") {
             failures.push(format!(
                 "{}: crate-level #![allow(clippy::too_many_lines)] defeats the ratchet",
@@ -1422,7 +1491,7 @@ fn lint_config_and_ratchet() {
         for def in find_functions(&source.original, &source.test_ranges) {
             let allowed = fn_has_allow(&original_tokens, def.fn_index, "too_many_lines");
             if def.line_count > LINE_LIMIT && !allowed {
-                long_without_allow.push(format!(
+                failures.push(format!(
                     "{}:{} `{}` is {} lines without #[allow(clippy::too_many_lines)]",
                     path.display(),
                     def.open_line,
@@ -1431,7 +1500,7 @@ fn lint_config_and_ratchet() {
                 ));
             }
             if NAMED_FUNCTIONS.contains(&def.name.as_str()) && allowed {
-                named_allowed.push(format!(
+                failures.push(format!(
                     "{}:{} `{}` must not carry #[allow(clippy::too_many_lines)]",
                     path.display(),
                     def.open_line,
@@ -1440,17 +1509,67 @@ fn lint_config_and_ratchet() {
             }
         }
     }
+    (allow_count, server_allow_count)
+}
+
+fn check_router_catalog_calls(root: &Path, failures: &mut Vec<String>) {
+    let router_path = root.join("crates/flex-odbc-server/src/router.rs");
+    let source = match read_cleaned_source(&router_path) {
+        Ok(source) => source,
+        Err(error) => {
+            failures.push(error);
+            return;
+        }
+    };
+    let non_test_tokens = tokenize_with_offsets(&source.non_test);
+    let Some(impl_tokens) = find_impl_block_tokens(
+        &non_test_tokens,
+        &["impl", "SessionHandler", "for", "Router"],
+    ) else {
+        failures.push(format!(
+            "{}: non-test `impl SessionHandler for Router` not found",
+            router_path.display()
+        ));
+        return;
+    };
+    let Some(body) = find_fn_body_tokens(impl_tokens, "call") else {
+        failures.push(format!(
+            "{}: non-test `Router::call` not found",
+            router_path.display()
+        ));
+        return;
+    };
+    for backend_call in CATALOG_BACKEND_CALLS {
+        if has_method_call(&body, backend_call) {
+            failures.push(format!(
+                "{}: non-test `Router::call` still contains catalog backend call `{backend_call}`",
+                router_path.display()
+            ));
+        }
+    }
+}
+
+#[test]
+fn lint_config_and_ratchet() {
+    let root = repo_root();
+    let mut failures = Vec::new();
+
+    check_lint_config(&root, &mut failures);
+
+    let scanned = collect_ratchet_files(&root, &mut failures);
+    let (allow_count, server_allow_count) = scan_ratchet_files(&scanned, &mut failures);
     if allow_count > REMAINING_LONG_FUNCTION_BOUND {
         failures.push(format!(
             "sdk/src has {allow_count} #[allow(clippy::too_many_lines)] attributes, ratchet bound is {REMAINING_LONG_FUNCTION_BOUND}"
         ));
     }
-    for item in long_without_allow {
-        failures.push(item);
+    if server_allow_count > SERVER_RATCHET_BOUND {
+        failures.push(format!(
+            "crates/flex-odbc-server/src + crates/flex-odbc-proto/src have {server_allow_count} non-test #[allow(clippy::too_many_lines)] attributes, ratchet bound is {SERVER_RATCHET_BOUND}"
+        ));
     }
-    for item in named_allowed {
-        failures.push(item);
-    }
+
+    check_router_catalog_calls(&root, &mut failures);
 
     assert!(
         failures.is_empty(),
