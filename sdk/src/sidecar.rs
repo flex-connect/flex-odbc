@@ -456,7 +456,7 @@ impl Sidecar {
         // it reaches the writer: it is a per-request failure, not a dead
         // channel. The parameter budget is reserved against this same bound so
         // the check normally fires only for a request the caller assembled.
-        check_request_size(&request)?;
+        let encoded_len = check_request_size(&request)?;
         let receiver = self.session.register(request_id);
 
         // Re-check after registering so a reader that exited concurrently
@@ -472,7 +472,7 @@ impl Sidecar {
         // its request cannot be written before the request it targets.
         let sent = self
             .transport
-            .write_after(request, Some(bound.at), || {
+            .write_after(request, encoded_len, Some(bound.at), || {
                 self.session.publish_in_flight(in_flight)
             })
             .is_ok();
@@ -589,7 +589,8 @@ impl Sidecar {
                 frame,
                 report,
             } = notice;
-            if let Err(error) = self.transport.write(request, None) {
+            let encoded_len = request.encoded_len();
+            if let Err(error) = self.transport.write(request, encoded_len, None) {
                 crate::trace::warn(format_args!(
                     "flex-odbc: the {frame} teardown notice failed: {error}"
                 ));
@@ -622,7 +623,12 @@ impl Sidecar {
         // The operation computed one absolute instant at entry; a notice with
         // no ODBC deadline is bounded by the transport backstop.
         let bound = self.session.call_deadline(deadline);
-        if self.transport.write(request, Some(bound.at)).is_err() {
+        let encoded_len = request.encoded_len();
+        if self
+            .transport
+            .write(request, encoded_len, Some(bound.at))
+            .is_err()
+        {
             self.session.remove_waiter(request_id);
             return NotifyOutcome::Failed(IpcError::Closed);
         }
@@ -712,7 +718,12 @@ impl Sidecar {
             return CancelOutcome::Transport;
         }
         let bound = self.session.call_deadline(deadline);
-        if self.transport.write(request, Some(bound.at)).is_err() {
+        let encoded_len = request.encoded_len();
+        if self
+            .transport
+            .write(request, encoded_len, Some(bound.at))
+            .is_err()
+        {
             self.session.remove_waiter(request_id);
             return CancelOutcome::Transport;
         }
@@ -1149,20 +1160,26 @@ struct TransportRuntime {
 
 /// The writer channel of a transport.
 ///
-/// The live channel carries the request's absolute deadline so the gRPC call
-/// sends it as `grpc-timeout`; the in-process test channel records the request
-/// alone.
+/// The live channel carries the request's measured encoded length and absolute
+/// deadline so the gRPC call checks the size and sends the deadline as
+/// `grpc-timeout`; the in-process test channel records the request alone and
+/// ignores the length.
 enum Writer {
-    Live(Sender<(Request, Option<Instant>)>),
+    Live(Sender<(Request, usize, Option<Instant>)>),
     #[cfg(test)]
     Test(Sender<Request>),
 }
 
 impl Writer {
-    fn send(&self, request: Request, deadline: Option<Instant>) -> Result<(), IpcError> {
+    fn send(
+        &self,
+        request: Request,
+        encoded_len: usize,
+        deadline: Option<Instant>,
+    ) -> Result<(), IpcError> {
         match self {
             Self::Live(sender) => sender
-                .send((request, deadline))
+                .send((request, encoded_len, deadline))
                 .map_err(|_| IpcError::Closed),
             #[cfg(test)]
             Self::Test(sender) => sender.send(request).map_err(|_| IpcError::Closed),
@@ -1203,7 +1220,8 @@ impl TransportRuntime {
         // The writer thread is the only writer, so messages stay atomic and
         // FIFO. Enqueueing is non-blocking even when the peer has stopped
         // reading.
-        let (request_sender, request_receiver) = mpsc::channel::<(Request, Option<Instant>)>();
+        let (request_sender, request_receiver) =
+            mpsc::channel::<(Request, usize, Option<Instant>)>();
         let writer_session = Arc::clone(session);
         let writer_thread = match std::thread::Builder::new()
             .name("flex-odbc-sidecar-writer".to_owned())
@@ -1245,8 +1263,13 @@ impl TransportRuntime {
     /// The short writer mutex serializes enqueueing with the request path, so
     /// a cancel request cannot overtake the data request it targets. Enqueueing
     /// is non-blocking and the writer thread keeps messages whole.
-    fn write(&self, request: Request, deadline: Option<Instant>) -> Result<(), IpcError> {
-        self.write_after(request, deadline, || {})
+    fn write(
+        &self,
+        request: Request,
+        encoded_len: usize,
+        deadline: Option<Instant>,
+    ) -> Result<(), IpcError> {
+        self.write_after(request, encoded_len, deadline, || {})
     }
 
     /// Enqueue one request, running `publish` under the same short writer lock.
@@ -1258,13 +1281,14 @@ impl TransportRuntime {
     fn write_after(
         &self,
         request: Request,
+        encoded_len: usize,
         deadline: Option<Instant>,
         publish: impl FnOnce(),
     ) -> Result<(), IpcError> {
         let sender = lock(&self.writer);
         let sender = sender.as_ref().ok_or(IpcError::Closed)?;
         publish();
-        sender.send(request, deadline)
+        sender.send(request, encoded_len, deadline)
     }
 
     /// Stop queueing requests by dropping the writer channel's sender.
@@ -1321,9 +1345,11 @@ impl TransportRuntime {
 
 /// Refuse a request the transport cannot carry before it reaches the writer.
 ///
-/// The failure is per-request: the session stays usable, and the calling
-/// handle reports `SQL_ERROR`/`HY000`.
-fn check_request_size(request: &Request) -> Result<(), IpcError> {
+/// Returns the measured encoded length so the caller passes it down the send
+/// path instead of measuring the request again. The failure is per-request:
+/// the session stays usable, and the calling handle reports
+/// `SQL_ERROR`/`HY000`.
+fn check_request_size(request: &Request) -> Result<usize, IpcError> {
     let encoded_len = request.encoded_len();
     if encoded_len > crate::ipc::grpc::MAX_MESSAGE_SIZE {
         Err(IpcError::OversizeRequest {
@@ -1331,7 +1357,7 @@ fn check_request_size(request: &Request) -> Result<(), IpcError> {
             limit: crate::ipc::grpc::MAX_MESSAGE_SIZE,
         })
     } else {
-        Ok(())
+        Ok(encoded_len)
     }
 }
 
@@ -1343,11 +1369,11 @@ fn check_request_size(request: &Request) -> Result<(), IpcError> {
 /// drops the sender.
 fn write_loop(
     mut sender: Box<dyn SessionSender>,
-    receiver: &Receiver<(Request, Option<Instant>)>,
+    receiver: &Receiver<(Request, usize, Option<Instant>)>,
     session: &Arc<Session>,
 ) {
-    while let Ok((request, deadline)) = receiver.recv() {
-        if sender.send(request, deadline).is_err() {
+    while let Ok((request, encoded_len, deadline)) = receiver.recv() {
+        if sender.send(request, encoded_len, deadline).is_err() {
             break;
         }
     }

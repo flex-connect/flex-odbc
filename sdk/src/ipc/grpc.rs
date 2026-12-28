@@ -26,6 +26,7 @@ use flex_odbc_proto::tonic::transport::{
 };
 use flex_odbc_proto::tonic::{Code, Status};
 use flex_odbc_proto::{Request, Response};
+#[cfg(test)]
 use prost::Message;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::WebPkiSupportedAlgorithms;
@@ -536,13 +537,17 @@ struct GrpcSender {
 }
 
 impl SessionSender for GrpcSender {
-    fn send(&mut self, request: Request, deadline: Option<Instant>) -> Result<(), IpcError> {
+    fn send(
+        &mut self,
+        request: Request,
+        encoded_len: usize,
+        deadline: Option<Instant>,
+    ) -> Result<(), IpcError> {
         let shared = &self.state.shared;
         if shared.dead.load(Ordering::Acquire) {
             return Err(IpcError::Closed);
         }
 
-        let encoded_len = request.encoded_len();
         if encoded_len > MAX_MESSAGE_SIZE {
             return Err(IpcError::Protocol(ProtocolError::new(format!(
                 "request of {encoded_len} bytes exceeds the {MAX_MESSAGE_SIZE}-byte gRPC message bound"

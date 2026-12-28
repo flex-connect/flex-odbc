@@ -1359,6 +1359,7 @@ scope, and the governing ADR/contract constraint.
 - **One-PR scope:** `sdk/src/sidecar.rs` and `sdk/src/ipc/grpc.rs`.
 - **Constraint:** the `MAX_MESSAGE_SIZE` guard must stay on both the request
   and the reply path; no wire change.
+- **Status.** fixed (2026-12-28, task `refactor-p22-request-size-twice`).
 
 ### P23 — The reference samples cap pages at 2 rows (low)
 

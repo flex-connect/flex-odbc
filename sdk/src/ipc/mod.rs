@@ -85,10 +85,17 @@ pub struct SessionParts {
 
 /// The send half of a session.
 pub trait SessionSender: Send + 'static {
-    /// Send one request. The absolute `deadline` travels with it so the
-    /// transport can attach the `grpc-timeout` metadata; `None` waits without
-    /// a deadline.
-    fn send(&mut self, request: Request, deadline: Option<Instant>) -> Result<(), IpcError>;
+    /// Send one request. The caller measures the encoded length once and
+    /// passes it as `encoded_len`; the transport checks that length against
+    /// its message bound. The absolute `deadline` travels with the request so
+    /// the transport can attach the `grpc-timeout` metadata; `None` waits
+    /// without a deadline.
+    fn send(
+        &mut self,
+        request: Request,
+        encoded_len: usize,
+        deadline: Option<Instant>,
+    ) -> Result<(), IpcError>;
 }
 
 /// The receive half of a session.
