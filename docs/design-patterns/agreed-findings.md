@@ -349,8 +349,9 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
 - **Smallest proposed fix.** Split the four functions over 200 lines first,
   and turn the allows into a ratchet that can only go down.
 - **Scope.** One reviewable PR per function or family.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 M9);
-  re-verified at HEAD `45489c17`.
+- **Status.** fixed (2026-12-28, task `refactor-dp10-long-functions`). From the
+  Grok review reconciliation (Grok 2026-12-24 M9); re-verified at HEAD
+  `45489c17`.
 
 ### DP11 — medium — DP-COHESION — `code-path`
 
@@ -617,7 +618,7 @@ were not minted as DP IDs; L10 is covered by an Accepted by design entry.
 | H1 | DP7 | High | Async execution uses panic unwinding as control flow and runs the entry body twice | open |
 | M1 | DP8 | Medium | FFI statement modules still hold the statement domain; `fetch.rs` and `exec.rs` exceed 3,000 lines | open |
 | M3 | DP9 | Medium | Domain code still posts diagnostics and returns `SQLRETURN` as a side effect | open |
-| M9 | DP10 | Medium | Long functions remain: 44 over 120 lines, 4 over 200; 30 `too_many_lines` allows in `sdk/src` | open |
+| M9 | DP10 | Medium | Long functions remain: 44 over 120 lines, 4 over 200; 30 `too_many_lines` allows in `sdk/src` | fixed |
 | M10 | DP11 | Medium | Mock sidecar `mod.rs` is 10,741 lines with string-based mode dispatch | open |
 | L1 | DP12 | Low | FFI code still passes statement ids as `usize` | fixed |
 | L2 | DP13 | Low | `take_cursor` means both "check out" and "discard" | fixed |

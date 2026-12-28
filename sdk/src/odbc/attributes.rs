@@ -610,7 +610,6 @@ impl StatementAttributes {
     /// `SQL_ATTR_MAX_ROWS` and `SQL_ATTR_KEYSET_SIZE` record only the
     /// application's request while the open cursor keeps its installed
     /// effective limit and keyset substitute.
-    #[allow(clippy::too_many_lines)]
     pub fn set(
         &self,
         attribute: SQLINTEGER,
@@ -619,53 +618,9 @@ impl StatementAttributes {
         cursor_open: bool,
     ) -> Result<AttributeSet, AttributeError> {
         let static_supported = caps.static_cursor;
-        let bookmarks_supported = caps.bookmarks;
-        let set_pos_supported = caps.set_pos;
         match attribute {
-            SQL_ATTR_MAX_ROWS => {
-                if value < 0 {
-                    return Err(AttributeError::InvalidValue(
-                        "SQL_ATTR_MAX_ROWS must not be negative".to_owned(),
-                    ));
-                }
-                self.requested_max_rows
-                    .store(value as usize, Ordering::Release);
-                if cursor_open {
-                    // The open cursor keeps the limit it was installed with;
-                    // the request applies to later result sets and is restored
-                    // when this cursor closes.
-                    Ok(AttributeSet::Substituted(
-                        "Option value changed: the open cursor keeps its row limit",
-                    ))
-                } else {
-                    self.max_rows.store(value as usize, Ordering::Release);
-                    Ok(AttributeSet::Applied)
-                }
-            }
-            SQL_ATTR_KEYSET_SIZE => {
-                if value < 0 {
-                    return Err(AttributeError::InvalidValue(
-                        "SQL_ATTR_KEYSET_SIZE must not be negative".to_owned(),
-                    ));
-                }
-                self.requested_keyset_size
-                    .store(value as usize, Ordering::Release);
-                if value == 0 {
-                    self.keyset_size.store(0, Ordering::Release);
-                    Ok(AttributeSet::Applied)
-                } else {
-                    // This driver has no keyset, so positively sized cursors
-                    // are substituted with 0. The open cursor keeps the
-                    // substitute it was installed with; the request is
-                    // restored when the cursor closes.
-                    if !cursor_open {
-                        self.keyset_size.store(0, Ordering::Release);
-                    }
-                    Ok(AttributeSet::Substituted(
-                        "Option value changed: the keyset size is substituted with 0",
-                    ))
-                }
-            }
+            SQL_ATTR_MAX_ROWS => self.set_max_rows(value, cursor_open),
+            SQL_ATTR_KEYSET_SIZE => self.set_keyset_size(value, cursor_open),
             SQL_ATTR_MAX_LENGTH => {
                 // This driver defines no data-source bounds: any value is
                 // stored and read back at SQLULEN width.
@@ -702,129 +657,11 @@ impl StatementAttributes {
                 self.query_timeout.store(value, Ordering::Release);
                 Ok(AttributeSet::Applied)
             }
-            SQL_ATTR_CURSOR_TYPE => match value {
-                SQL_CURSOR_FORWARD_ONLY
-                | SQL_CURSOR_KEYSET_DRIVEN
-                | SQL_CURSOR_DYNAMIC
-                | SQL_CURSOR_STATIC => {
-                    self.requested_cursor_type.store(value, Ordering::Release);
-                    Ok(self.apply_cursor_type(value, static_supported))
-                }
-                _ => Err(AttributeError::InvalidValue(format!(
-                    "SQL_ATTR_CURSOR_TYPE does not accept {value}"
-                ))),
-            },
-            SQL_ATTR_CONCURRENCY => match value {
-                SQL_CONCUR_READ_ONLY => {
-                    // Read-only concurrency implies an insensitive cursor
-                    // (ADR 0010 decision 2 consistency table).
-                    self.requested_concurrency
-                        .store(SQL_CONCUR_READ_ONLY, Ordering::Release);
-                    self.concurrency
-                        .store(SQL_CONCUR_READ_ONLY, Ordering::Release);
-                    self.sensitivity
-                        .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
-                    Ok(AttributeSet::Applied)
-                }
-                SQL_CONCUR_LOCK if static_supported && set_pos_supported => {
-                    // A static snapshot can position and lock the target row.
-                    self.requested_concurrency.store(value, Ordering::Release);
-                    self.concurrency.store(SQL_CONCUR_LOCK, Ordering::Release);
-                    self.sensitivity
-                        .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
-                    Ok(AttributeSet::Applied)
-                }
-                SQL_CONCUR_LOCK | SQL_CONCUR_ROWVER | SQL_CONCUR_VALUES
-                    if static_supported && set_pos_supported =>
-                {
-                    // Only LOCK is implemented; the optimistic modes substitute
-                    // LOCK with 01S02 (ADR 0010 decision 13).
-                    self.requested_concurrency.store(value, Ordering::Release);
-                    self.concurrency.store(SQL_CONCUR_LOCK, Ordering::Release);
-                    self.sensitivity
-                        .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
-                    Ok(AttributeSet::Substituted(
-                        "optimistic concurrency is not implemented; the concurrency is substituted with SQL_CONCUR_LOCK",
-                    ))
-                }
-                SQL_CONCUR_LOCK | SQL_CONCUR_ROWVER | SQL_CONCUR_VALUES => {
-                    // Every ordered substitute is itself unsupported, so the
-                    // chain terminates at read-only; the request is restored
-                    // when the cursor closes.
-                    self.requested_concurrency.store(value, Ordering::Release);
-                    self.concurrency
-                        .store(SQL_CONCUR_READ_ONLY, Ordering::Release);
-                    self.sensitivity
-                        .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
-                    Ok(AttributeSet::Substituted(
-                        "updatable cursors are not implemented; the concurrency stays read-only",
-                    ))
-                }
-                _ => Err(AttributeError::InvalidValue(format!(
-                    "SQL_ATTR_CONCURRENCY does not accept {value}"
-                ))),
-            },
-            SQL_ATTR_CURSOR_SCROLLABLE => match value {
-                SQL_NONSCROLLABLE => {
-                    self.set_effective_cursor_type(SQL_CURSOR_FORWARD_ONLY);
-                    Ok(AttributeSet::Applied)
-                }
-                SQL_SCROLLABLE if static_supported => {
-                    self.requested_cursor_type
-                        .store(SQL_CURSOR_STATIC, Ordering::Release);
-                    self.set_effective_cursor_type(SQL_CURSOR_STATIC);
-                    self.sensitivity
-                        .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
-                    Ok(AttributeSet::Applied)
-                }
-                // A valid value this environment cannot provide; the reference
-                // does not include this attribute in its 01S02 list.
-                SQL_SCROLLABLE => Err(AttributeError::Unsupported(
-                    "scrollable cursors are not supported by this sidecar",
-                )),
-                _ => Err(AttributeError::InvalidValue(format!(
-                    "SQL_ATTR_CURSOR_SCROLLABLE does not accept {value}"
-                ))),
-            },
-            SQL_ATTR_CURSOR_SENSITIVITY => match value {
-                // The consistency table has no implied cursor-type change for
-                // UNSPECIFIED; the application's value is simply read back.
-                SQL_SENSITIVITY_UNSPECIFIED => {
-                    self.sensitivity
-                        .store(SQL_SENSITIVITY_UNSPECIFIED, Ordering::Release);
-                    Ok(AttributeSet::Applied)
-                }
-                SQL_SENSITIVITY_INSENSITIVE if static_supported => {
-                    self.requested_cursor_type
-                        .store(SQL_CURSOR_STATIC, Ordering::Release);
-                    self.set_effective_cursor_type(SQL_CURSOR_STATIC);
-                    self.sensitivity
-                        .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
-                    Ok(AttributeSet::Applied)
-                }
-                SQL_SENSITIVITY_INSENSITIVE | SQL_SENSITIVITY_SENSITIVE => Err(
-                    AttributeError::Unsupported("cursor sensitivity is not supported"),
-                ),
-                _ => Err(AttributeError::InvalidValue(format!(
-                    "SQL_ATTR_CURSOR_SENSITIVITY does not accept {value}"
-                ))),
-            },
-            SQL_ATTR_USE_BOOKMARKS => match value {
-                SQL_UB_OFF => {
-                    self.bookmark_mode.store(SQL_UB_OFF, Ordering::Release);
-                    Ok(AttributeSet::Applied)
-                }
-                SQL_UB_ON | SQL_UB_VARIABLE if bookmarks_supported => {
-                    self.bookmark_mode.store(value, Ordering::Release);
-                    Ok(AttributeSet::Applied)
-                }
-                SQL_UB_ON | SQL_UB_VARIABLE => Err(AttributeError::Unsupported(
-                    "bookmarks are not supported by this sidecar",
-                )),
-                _ => Err(AttributeError::InvalidValue(format!(
-                    "SQL_ATTR_USE_BOOKMARKS does not accept {value}"
-                ))),
-            },
+            SQL_ATTR_CURSOR_TYPE => self.set_cursor_type(value, static_supported),
+            SQL_ATTR_CONCURRENCY => self.set_concurrency(value, caps),
+            SQL_ATTR_CURSOR_SCROLLABLE => self.set_cursor_scrollable(value, static_supported),
+            SQL_ATTR_CURSOR_SENSITIVITY => self.set_cursor_sensitivity(value, static_supported),
+            SQL_ATTR_USE_BOOKMARKS => self.set_use_bookmarks(value, caps.bookmarks),
             SQL_ATTR_FETCH_BOOKMARK_PTR => {
                 self.fetch_bookmark_ptr
                     .store(value as usize, Ordering::Release);
@@ -840,6 +677,220 @@ impl StatementAttributes {
                 "explicit descriptor attributes are not implemented",
             )),
             _ => Err(AttributeError::Unknown(attribute)),
+        }
+    }
+
+    fn set_max_rows(
+        &self,
+        value: isize,
+        cursor_open: bool,
+    ) -> Result<AttributeSet, AttributeError> {
+        if value < 0 {
+            return Err(AttributeError::InvalidValue(
+                "SQL_ATTR_MAX_ROWS must not be negative".to_owned(),
+            ));
+        }
+        self.requested_max_rows
+            .store(value as usize, Ordering::Release);
+        if cursor_open {
+            // The open cursor keeps the limit it was installed with;
+            // the request applies to later result sets and is restored
+            // when this cursor closes.
+            Ok(AttributeSet::Substituted(
+                "Option value changed: the open cursor keeps its row limit",
+            ))
+        } else {
+            self.max_rows.store(value as usize, Ordering::Release);
+            Ok(AttributeSet::Applied)
+        }
+    }
+
+    fn set_keyset_size(
+        &self,
+        value: isize,
+        cursor_open: bool,
+    ) -> Result<AttributeSet, AttributeError> {
+        if value < 0 {
+            return Err(AttributeError::InvalidValue(
+                "SQL_ATTR_KEYSET_SIZE must not be negative".to_owned(),
+            ));
+        }
+        self.requested_keyset_size
+            .store(value as usize, Ordering::Release);
+        if value == 0 {
+            self.keyset_size.store(0, Ordering::Release);
+            Ok(AttributeSet::Applied)
+        } else {
+            // This driver has no keyset, so positively sized cursors
+            // are substituted with 0. The open cursor keeps the
+            // substitute it was installed with; the request is
+            // restored when the cursor closes.
+            if !cursor_open {
+                self.keyset_size.store(0, Ordering::Release);
+            }
+            Ok(AttributeSet::Substituted(
+                "Option value changed: the keyset size is substituted with 0",
+            ))
+        }
+    }
+
+    fn set_cursor_type(
+        &self,
+        value: isize,
+        static_supported: bool,
+    ) -> Result<AttributeSet, AttributeError> {
+        match value {
+            SQL_CURSOR_FORWARD_ONLY
+            | SQL_CURSOR_KEYSET_DRIVEN
+            | SQL_CURSOR_DYNAMIC
+            | SQL_CURSOR_STATIC => {
+                self.requested_cursor_type.store(value, Ordering::Release);
+                Ok(self.apply_cursor_type(value, static_supported))
+            }
+            _ => Err(AttributeError::InvalidValue(format!(
+                "SQL_ATTR_CURSOR_TYPE does not accept {value}"
+            ))),
+        }
+    }
+
+    fn set_concurrency(
+        &self,
+        value: isize,
+        caps: CursorCapabilities,
+    ) -> Result<AttributeSet, AttributeError> {
+        let static_supported = caps.static_cursor;
+        let set_pos_supported = caps.set_pos;
+        match value {
+            SQL_CONCUR_READ_ONLY => {
+                // Read-only concurrency implies an insensitive cursor
+                // (ADR 0010 decision 2 consistency table).
+                self.requested_concurrency
+                    .store(SQL_CONCUR_READ_ONLY, Ordering::Release);
+                self.concurrency
+                    .store(SQL_CONCUR_READ_ONLY, Ordering::Release);
+                self.sensitivity
+                    .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
+                Ok(AttributeSet::Applied)
+            }
+            SQL_CONCUR_LOCK if static_supported && set_pos_supported => {
+                // A static snapshot can position and lock the target row.
+                self.requested_concurrency.store(value, Ordering::Release);
+                self.concurrency.store(SQL_CONCUR_LOCK, Ordering::Release);
+                self.sensitivity
+                    .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
+                Ok(AttributeSet::Applied)
+            }
+            SQL_CONCUR_LOCK | SQL_CONCUR_ROWVER | SQL_CONCUR_VALUES
+                if static_supported && set_pos_supported =>
+            {
+                // Only LOCK is implemented; the optimistic modes substitute
+                // LOCK with 01S02 (ADR 0010 decision 13).
+                self.requested_concurrency.store(value, Ordering::Release);
+                self.concurrency.store(SQL_CONCUR_LOCK, Ordering::Release);
+                self.sensitivity
+                    .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
+                Ok(AttributeSet::Substituted(
+                    "optimistic concurrency is not implemented; the concurrency is substituted with SQL_CONCUR_LOCK",
+                ))
+            }
+            SQL_CONCUR_LOCK | SQL_CONCUR_ROWVER | SQL_CONCUR_VALUES => {
+                // Every ordered substitute is itself unsupported, so the
+                // chain terminates at read-only; the request is restored
+                // when the cursor closes.
+                self.requested_concurrency.store(value, Ordering::Release);
+                self.concurrency
+                    .store(SQL_CONCUR_READ_ONLY, Ordering::Release);
+                self.sensitivity
+                    .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
+                Ok(AttributeSet::Substituted(
+                    "updatable cursors are not implemented; the concurrency stays read-only",
+                ))
+            }
+            _ => Err(AttributeError::InvalidValue(format!(
+                "SQL_ATTR_CONCURRENCY does not accept {value}"
+            ))),
+        }
+    }
+
+    fn set_cursor_scrollable(
+        &self,
+        value: isize,
+        static_supported: bool,
+    ) -> Result<AttributeSet, AttributeError> {
+        match value {
+            SQL_NONSCROLLABLE => {
+                self.set_effective_cursor_type(SQL_CURSOR_FORWARD_ONLY);
+                Ok(AttributeSet::Applied)
+            }
+            SQL_SCROLLABLE if static_supported => {
+                self.requested_cursor_type
+                    .store(SQL_CURSOR_STATIC, Ordering::Release);
+                self.set_effective_cursor_type(SQL_CURSOR_STATIC);
+                self.sensitivity
+                    .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
+                Ok(AttributeSet::Applied)
+            }
+            // A valid value this environment cannot provide; the reference
+            // does not include this attribute in its 01S02 list.
+            SQL_SCROLLABLE => Err(AttributeError::Unsupported(
+                "scrollable cursors are not supported by this sidecar",
+            )),
+            _ => Err(AttributeError::InvalidValue(format!(
+                "SQL_ATTR_CURSOR_SCROLLABLE does not accept {value}"
+            ))),
+        }
+    }
+
+    fn set_cursor_sensitivity(
+        &self,
+        value: isize,
+        static_supported: bool,
+    ) -> Result<AttributeSet, AttributeError> {
+        match value {
+            // The consistency table has no implied cursor-type change for
+            // UNSPECIFIED; the application's value is simply read back.
+            SQL_SENSITIVITY_UNSPECIFIED => {
+                self.sensitivity
+                    .store(SQL_SENSITIVITY_UNSPECIFIED, Ordering::Release);
+                Ok(AttributeSet::Applied)
+            }
+            SQL_SENSITIVITY_INSENSITIVE if static_supported => {
+                self.requested_cursor_type
+                    .store(SQL_CURSOR_STATIC, Ordering::Release);
+                self.set_effective_cursor_type(SQL_CURSOR_STATIC);
+                self.sensitivity
+                    .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
+                Ok(AttributeSet::Applied)
+            }
+            SQL_SENSITIVITY_INSENSITIVE | SQL_SENSITIVITY_SENSITIVE => Err(
+                AttributeError::Unsupported("cursor sensitivity is not supported"),
+            ),
+            _ => Err(AttributeError::InvalidValue(format!(
+                "SQL_ATTR_CURSOR_SENSITIVITY does not accept {value}"
+            ))),
+        }
+    }
+
+    fn set_use_bookmarks(
+        &self,
+        value: isize,
+        bookmarks_supported: bool,
+    ) -> Result<AttributeSet, AttributeError> {
+        match value {
+            SQL_UB_OFF => {
+                self.bookmark_mode.store(SQL_UB_OFF, Ordering::Release);
+                Ok(AttributeSet::Applied)
+            }
+            SQL_UB_ON | SQL_UB_VARIABLE if bookmarks_supported => {
+                self.bookmark_mode.store(value, Ordering::Release);
+                Ok(AttributeSet::Applied)
+            }
+            SQL_UB_ON | SQL_UB_VARIABLE => Err(AttributeError::Unsupported(
+                "bookmarks are not supported by this sidecar",
+            )),
+            _ => Err(AttributeError::InvalidValue(format!(
+                "SQL_ATTR_USE_BOOKMARKS does not accept {value}"
+            ))),
         }
     }
 
