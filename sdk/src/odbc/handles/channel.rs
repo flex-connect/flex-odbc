@@ -180,6 +180,11 @@ impl Channel {
     /// one a transport failure or shutdown ended (a real failure).
     pub(super) fn reserve_notice(&self) -> Reservation {
         let mut data = self.data();
+        if data.stop_claim {
+            // A process idle stop claimed this channel; the notice has no
+            // session to send on and must not take a slot the stop expects free.
+            return Reservation::NoSession;
+        }
         let sidecar = match &data.state {
             ChannelState::Open(sidecar) => Some(Arc::clone(sidecar)),
             _ => None,
@@ -629,7 +634,10 @@ fn idle_loop(channel: &Weak<Channel>) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Barrier;
+
     use super::*;
+    use crate::sidecar::test_support::FakeSidecarClient;
 
     fn plan(idle_timeout: Option<Duration>) -> GrpcClientPlan {
         GrpcClientPlan {
@@ -723,5 +731,139 @@ mod tests {
             "the bounded reopen wait took {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn claimed_channel_reports_no_session_and_keeps_slot_free() {
+        let channel = Arc::new(Channel::new());
+        let client = Arc::new(FakeSidecarClient::new());
+        channel.install(client.clone(), plan(None));
+
+        assert!(
+            channel.claim_process_stop(),
+            "an idle open channel must be claimable"
+        );
+        assert!(
+            matches!(channel.reserve_notice(), Reservation::NoSession),
+            "a claimed channel must report NoSession"
+        );
+        assert_eq!(
+            channel.data().in_flight,
+            0,
+            "a refused notice must not increment in_flight"
+        );
+        assert!(
+            client.requests().is_empty(),
+            "a refused notice must not touch the sidecar"
+        );
+
+        channel.release_process_stop_claim();
+        let sidecar = match channel.reserve_notice() {
+            Reservation::Acquired(sidecar) => sidecar,
+            _ => panic!("a released claim must let the notice acquire"),
+        };
+        assert_eq!(channel.data().in_flight, 1);
+        let active = channel.finish_acquired(sidecar);
+        drop(active);
+        assert_eq!(channel.data().in_flight, 0);
+        assert!(
+            channel.claim_process_stop(),
+            "the idle channel is claimable again after the notice completes"
+        );
+    }
+
+    #[test]
+    fn claim_process_stop_and_reserve_notice_never_overlap() {
+        let channel = Arc::new(Channel::new());
+        let client = Arc::new(FakeSidecarClient::new());
+        channel.install(client, plan(None));
+
+        const ITERATIONS: usize = 1_000;
+        for _ in 0..ITERATIONS {
+            let (claimed, active) = thread::scope(|scope| {
+                let barrier = Arc::new(Barrier::new(3));
+                let claim_channel = Arc::clone(&channel);
+                let claim_barrier = Arc::clone(&barrier);
+                let claim = scope.spawn(move || {
+                    claim_barrier.wait();
+                    claim_channel.claim_process_stop()
+                });
+                let reserve_channel = Arc::clone(&channel);
+                let reserve_barrier = Arc::clone(&barrier);
+                let reserve = scope.spawn(move || {
+                    reserve_barrier.wait();
+                    match reserve_channel.reserve_notice() {
+                        Reservation::Acquired(sidecar) => {
+                            Some(reserve_channel.finish_acquired(sidecar))
+                        }
+                        Reservation::NoSession => None,
+                        Reservation::Dead => panic!("an open channel must not be dead"),
+                    }
+                });
+                barrier.wait();
+                let claimed = claim.join().expect("claim thread");
+                let active = reserve.join().expect("reserve thread");
+                (claimed, active)
+            });
+
+            assert!(
+                !(claimed && active.is_some()),
+                "claim_process_stop and reserve_notice overlapped"
+            );
+            if claimed {
+                assert!(
+                    active.is_none(),
+                    "a successful claim must pair with NoSession"
+                );
+            }
+            if active.is_some() {
+                assert!(!claimed, "an Acquired notice must pair with a false claim");
+            }
+
+            if claimed {
+                channel.release_process_stop_claim();
+            }
+            drop(active);
+            assert_eq!(channel.data().in_flight, 0);
+        }
+    }
+
+    #[test]
+    fn process_stop_close_never_runs_with_an_acquired_notice() {
+        let channel = Arc::new(Channel::new());
+        let client = Arc::new(FakeSidecarClient::new());
+        channel.install(client.clone(), plan(None));
+
+        let sidecar = match channel.reserve_notice() {
+            Reservation::Acquired(sidecar) => sidecar,
+            _ => panic!("an open channel must acquire"),
+        };
+        let active = channel.finish_acquired(sidecar);
+        assert!(
+            !channel.claim_process_stop(),
+            "a channel with a notice in flight must not be claimed"
+        );
+        drop(active);
+        assert_eq!(channel.data().in_flight, 0);
+
+        assert!(channel.claim_process_stop());
+        assert!(matches!(channel.reserve_notice(), Reservation::NoSession));
+
+        channel.close_for_process_stop();
+        assert!(matches!(&channel.data().state, ChannelState::IdleClosed));
+        assert_eq!(client.shutdown_count(), 1);
+    }
+
+    #[test]
+    fn reservation_outcomes_distinguish_dead_host_only_and_idle_closed() {
+        let host_only = Arc::new(Channel::new());
+        assert!(matches!(host_only.reserve_notice(), Reservation::NoSession));
+
+        let idle = idle_closed(None);
+        assert!(matches!(idle.reserve_notice(), Reservation::NoSession));
+
+        let dead = Arc::new(Channel::new());
+        dead.data().state = ChannelState::Dead;
+        assert!(matches!(dead.reserve_notice(), Reservation::Dead));
     }
 }
