@@ -2415,6 +2415,144 @@ function Invoke-ToolingSelfTests {
     }
     Write-Host 'PASS replay-upstream-subsumed'
 
+    # --- replay-reviewed-tip ------------------------------------------------
+    # The architect can replay the branch onto origin/main during a review-fix
+    # round and record the reviewer-start at the replayed tip. The last
+    # reviewer-start tip then equals the branch tip while the fixture commit
+    # still points at the pre-replay commit. The delivery guard must re-record
+    # the stale fixture commit without requiring a runner replay marker, and
+    # must still fail closed when the stale commit cannot be mapped.
+    $reviewedTipTemp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-reviewed-tip-' + [guid]::NewGuid().ToString('N'))
+    $savedReviewedTipRepoRoot = $script:RepoRoot
+    $savedReviewedTipQueuePath = $script:QueuePath
+    try {
+        $rtRemote = Join-Path $reviewedTipTemp 'remote.git'
+        $rtRepo = Join-Path $reviewedTipTemp 'repo'
+        $rtOther = Join-Path $reviewedTipTemp 'other'
+        New-Item -ItemType Directory -Path $reviewedTipTemp -Force | Out-Null
+        & git init --bare --quiet $rtRemote
+        Assert-TlEqual $LASTEXITCODE 0 'replay-reviewed-tip' 'git init --bare failed'
+        & git --git-dir $rtRemote symbolic-ref HEAD refs/heads/main
+        & git init --quiet $rtRepo
+        Assert-TlEqual $LASTEXITCODE 0 'replay-reviewed-tip' 'git init failed'
+        & git -C $rtRepo config user.name 'selftest'
+        & git -C $rtRepo config user.email 'selftest@example.invalid'
+        & git -C $rtRepo config core.autocrlf false
+        Set-Content -LiteralPath (Join-Path $rtRepo 'base.txt') -Value 'base' -Encoding utf8
+        & git -C $rtRepo add -- base.txt
+        & git -C $rtRepo commit -q -m 'base'
+        & git -C $rtRepo remote add origin $rtRemote
+        & git -C $rtRepo push --quiet -u origin HEAD:main
+        Assert-TlEqual $LASTEXITCODE 0 'replay-reviewed-tip' 'git push main failed'
+
+        & git -C $rtRepo checkout -q -b fix/reviewed-tip
+        Set-Content -LiteralPath (Join-Path $rtRepo 'fixture.txt') -Value 'fixture' -Encoding utf8
+        & git -C $rtRepo add -- fixture.txt
+        & git -C $rtRepo commit -q -m 'reviewed-tip fixture commit'
+        $rtOldFixture = ((& git -C $rtRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        Set-Content -LiteralPath (Join-Path $rtRepo 'impl.txt') -Value 'impl' -Encoding utf8
+        & git -C $rtRepo add -- impl.txt
+        & git -C $rtRepo commit -q -m 'reviewed-tip implementation commit'
+        $rtOldImpl = ((& git -C $rtRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $rtRepo push --quiet -u origin fix/reviewed-tip
+        Assert-TlEqual $LASTEXITCODE 0 'replay-reviewed-tip' 'git push fix/reviewed-tip failed'
+
+        & git clone --quiet $rtRemote $rtOther
+        Assert-TlEqual $LASTEXITCODE 0 'replay-reviewed-tip' 'git clone failed'
+        & git -C $rtOther config user.name 'selftest'
+        & git -C $rtOther config user.email 'selftest@example.invalid'
+        & git -C $rtOther config core.autocrlf false
+        & git -C $rtOther checkout -q main
+        Set-Content -LiteralPath (Join-Path $rtOther 'main.txt') -Value 'main' -Encoding utf8
+        & git -C $rtOther add -- main.txt
+        & git -C $rtOther commit -q -m 'main advance'
+        & git -C $rtOther push --quiet origin main
+        Assert-TlEqual $LASTEXITCODE 0 'replay-reviewed-tip' 'git push main advance failed'
+
+        & git -C $rtRepo fetch --quiet origin
+        Assert-TlEqual $LASTEXITCODE 0 'replay-reviewed-tip' 'git fetch origin failed'
+        & git -C $rtRepo checkout -q -B fix/reviewed-tip origin/main
+        Assert-TlEqual $LASTEXITCODE 0 'replay-reviewed-tip' 'git checkout -B fix/reviewed-tip origin/main failed'
+        & git -C $rtRepo cherry-pick $rtOldFixture 2>&1 | Out-Null
+        Assert-TlEqual $LASTEXITCODE 0 'replay-reviewed-tip' 'the fixture commit replays'
+        $rtReplayedFixture = ((& git -C $rtRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $rtRepo cherry-pick $rtOldImpl 2>&1 | Out-Null
+        Assert-TlEqual $LASTEXITCODE 0 'replay-reviewed-tip' 'the implementation commit replays'
+        Set-Content -LiteralPath (Join-Path $rtRepo 'fix.txt') -Value 'fix' -Encoding utf8
+        & git -C $rtRepo add -- fix.txt
+        & git -C $rtRepo commit -q -m 'reviewed-tip review fix'
+        $rtNewTip = ((& git -C $rtRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        Assert-TlTrue ($rtReplayedFixture -ne $rtOldFixture -and $rtNewTip -ne $rtOldImpl) 'replay-reviewed-tip' 'the replay rewrites the fixture and tip SHAs'
+
+        $script:RepoRoot = $rtRepo
+        $rtState = Get-DeliveryPushState 'fix/reviewed-tip'
+        Assert-TlEqual $rtState.Kind 'replayed' 'replay-reviewed-tip' 'the replayed tip is classified as replayed'
+
+        $script:QueuePath = Join-Path $reviewedTipTemp 'tasks.json'
+        $rtQueue = [pscustomobject]@{
+            version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @(
+                [pscustomobject]@{
+                    id = 'replay-reviewed-tip'; title = 'replay-reviewed-tip'; status = 'claimed'
+                    stage = 'reviewed'; attempts = 1; queue = 1; branch = 'fix/reviewed-tip'
+                    touches = @('scripts/'); last_error = $null; notes = ''
+                    progress = @(
+                        [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $rtOldFixture },
+                        [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $rtOldImpl; status = '' },
+                        [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'review-fix-done'; detail = 'review fix'; commit = $rtNewTip },
+                        [pscustomobject]@{ at = '2026-12-12T00:03:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $rtNewTip; status = '' }
+                    )
+                }
+            )
+        }
+        Set-Content -LiteralPath $script:QueuePath -Value ($rtQueue | ConvertTo-Json -Depth 12) -Encoding utf8
+        $rtTask = Find-Task (Read-Queue) 'replay-reviewed-tip'
+        $rtFreezeBefore = Test-FixtureFreezeForTask $rtTask $rtRepo
+        Assert-TlTrue (-not $rtFreezeBefore.Ok) 'replay-reviewed-tip' ("the stale fixture commit must fail the freeze check; got Ok=$($rtFreezeBefore.Ok) Reason=$($rtFreezeBefore.Reason)")
+
+        # No replay marker is present, but the last reviewer-start tip equals
+        # the branch tip, so the guard re-records the stale fixture commit.
+        $rtGuard = Test-DeliveryGuard 'replay-reviewed-tip'
+        Assert-TlTrue $rtGuard.Ok 'replay-reviewed-tip' ("the delivery guard passes when the reviewer-start tip equals the branch tip; got Ok=$($rtGuard.Ok) Message=$($rtGuard.Message)")
+        $rtSaved = Find-Task (Read-Queue) 'replay-reviewed-tip'
+        $rtLastFixture = @($rtSaved.progress | Where-Object { $_.event -eq 'fixture-committed' })[-1]
+        Assert-TlEqual ([string]$rtLastFixture.commit) $rtReplayedFixture 'replay-reviewed-tip' 'the fixture commit is re-recorded to its replayed counterpart'
+        $rtLastReview = @($rtSaved.progress | Where-Object { $_.event -eq 'reviewer-start' })[-1]
+        Assert-TlEqual ([string]$rtLastReview.tip) $rtNewTip 'replay-reviewed-tip' 'the reviewer-start tip stays the current branch tip'
+
+        # A stale fixture commit with no unique subject match still fails
+        # closed even when the reviewer-start tip equals the branch tip.
+        & git -C $rtRepo checkout -q -b unmapped-base origin/main
+        Assert-TlEqual $LASTEXITCODE 0 'replay-reviewed-tip' 'git checkout -B unmapped-base failed'
+        Set-Content -LiteralPath (Join-Path $rtRepo 'unmapped.txt') -Value 'unmapped' -Encoding utf8
+        & git -C $rtRepo add -- unmapped.txt
+        & git -C $rtRepo commit -q -m 'unmapped fixture commit'
+        $rtUnmappedCommit = ((& git -C $rtRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $rtRepo checkout -q fix/reviewed-tip
+        Assert-TlEqual $LASTEXITCODE 0 'replay-reviewed-tip' 'git checkout fix/reviewed-tip failed'
+        $rtUnmappedQueue = [pscustomobject]@{
+            version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @(
+                [pscustomobject]@{
+                    id = 'replay-reviewed-tip-unmapped'; title = 'replay-reviewed-tip-unmapped'; status = 'claimed'
+                    stage = 'reviewed'; attempts = 1; queue = 1; branch = 'fix/reviewed-tip'
+                    touches = @('scripts/'); last_error = $null; notes = ''
+                    progress = @(
+                        [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $rtUnmappedCommit },
+                        [pscustomobject]@{ at = '2026-12-12T00:03:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $rtNewTip; status = '' }
+                    )
+                }
+            )
+        }
+        Set-Content -LiteralPath $script:QueuePath -Value ($rtUnmappedQueue | ConvertTo-Json -Depth 12) -Encoding utf8
+        $rtUnmappedGuard = Test-DeliveryGuard 'replay-reviewed-tip-unmapped'
+        Assert-TlTrue (-not $rtUnmappedGuard.Ok) 'replay-reviewed-tip' ("an unmappable stale fixture commit must still fail closed; got Ok=$($rtUnmappedGuard.Ok) Message=$($rtUnmappedGuard.Message)")
+        Assert-TlTrue ([string]$rtUnmappedGuard.Message -match 'not an ancestor') 'replay-reviewed-tip' ("the unmappable fixture commit fails the freeze check; got $($rtUnmappedGuard.Message)")
+    } finally {
+        $script:RepoRoot = $savedReviewedTipRepoRoot
+        $script:QueuePath = $savedReviewedTipQueuePath
+        Remove-Item -LiteralPath $reviewedTipTemp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host 'PASS replay-reviewed-tip'
+
     # --- triage-fix-gate ---------------------------------------------------
     $fixTask = [pscustomobject]@{ id = 'fix1'; branch = 'feat/x'; stage = 'pr_open' }
     $fixVerdict = [pscustomobject]@{ Action = 'fix'; Commit = 'abc1234'; Gate = 'gate.ps1 pass'; Reason = 'r'; Evidence = 'e' }

@@ -1267,11 +1267,15 @@ function Sync-TaskReplayProgress([string]$TaskId) {
 
 # A retried delivery can resume with a local branch that is already a replay of
 # the pushed remote tip but with stale recorded SHAs (for example when an
-# earlier conflict-repair push failed). Re-record the progress before the
-# delivery guards run when the local branch is a `replayed` tip of the pushed
-# branch AND the progress carries a runner-recorded replay marker after the
-# last reviewer-start. A missing marker, origin remote, or a non-replayed state
-# is a no-op, so a manual rebase or amend is not re-recorded.
+# earlier conflict-repair push failed, or when the architect replayed the
+# branch during a review-fix round and recorded the reviewer-start at the
+# replayed tip). Re-record the progress before the delivery guards run when the
+# local branch is a `replayed` tip of the pushed branch AND either the last
+# reviewer-start tip equals the branch tip (the reviewer reviewed the current
+# tip) or the progress carries a runner-recorded replay marker after the last
+# reviewer-start. A missing marker when the tip advanced past the
+# reviewer-start, a missing origin remote, or a non-replayed state is a no-op,
+# so a manual rebase or amend after review is not re-recorded.
 function Sync-ReplayedTaskProgress([string]$TaskId) {
     try {
         $queue = Read-Queue
@@ -1301,22 +1305,27 @@ function Sync-ReplayedTaskProgress([string]$TaskId) {
                 }
             }
         }
-        if (-not $recordedTip -or $recordedTip -eq $tip) { return $false }
-        # Only a runner-recorded replay marker after the last reviewer-start
+        if (-not $recordedTip) { return $false }
+        # When the last reviewer-start tip equals the branch tip, the reviewer
+        # reviewed the current tip, so a stale fixture/review-fix SHA can be
+        # re-recorded without a runner replay marker. Otherwise, only a
+        # runner-recorded replay marker after the last reviewer-start
         # authorizes re-recording. A manual rebase or amend also classifies as
         # `replayed` but carries no marker, so its stale SHAs still fail closed.
-        $replayMarker = $false
-        for ($i = $lastReviewerIndex + 1; $i -lt $entries.Count; $i++) {
-            $entry = $entries[$i]
-            if ($null -eq $entry) { continue }
-            $eventName = ''
-            if ($entry.PSObject.Properties['event'] -and $null -ne $entry.event) { $eventName = ([string]$entry.event).Trim() }
-            if ($eventName -eq 'pr-conflict' -or $eventName -eq 'pr-repair' -or $eventName -eq 'tip-replayed') {
-                $replayMarker = $true
-                break
+        if ($recordedTip -ne $tip) {
+            $replayMarker = $false
+            for ($i = $lastReviewerIndex + 1; $i -lt $entries.Count; $i++) {
+                $entry = $entries[$i]
+                if ($null -eq $entry) { continue }
+                $eventName = ''
+                if ($entry.PSObject.Properties['event'] -and $null -ne $entry.event) { $eventName = ([string]$entry.event).Trim() }
+                if ($eventName -eq 'pr-conflict' -or $eventName -eq 'pr-repair' -or $eventName -eq 'tip-replayed') {
+                    $replayMarker = $true
+                    break
+                }
             }
+            if (-not $replayMarker) { return $false }
         }
-        if (-not $replayMarker) { return $false }
         & git -C $script:RepoRoot fetch --quiet origin 2>$null | Out-Null
         if ($LASTEXITCODE -ne 0) { return $false }
         $state = Get-DeliveryPushState $branch
