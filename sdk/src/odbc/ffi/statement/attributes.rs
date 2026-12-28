@@ -65,7 +65,7 @@ pub unsafe extern "system" fn SQLSetCursorName(
                 };
                 crate::trace::note_text("cursor_name", &name);
 
-                stmt.set_cursor_name(&dbc, stmt_id, &name)
+                stmt.set_cursor_name(&dbc, stmt_id.get(), &name)
             })
         },
         move || {
@@ -140,7 +140,7 @@ pub unsafe extern "system" fn SQLSetCursorNameW(
                     };
                 crate::trace::note_text("cursor_name", &name);
 
-                stmt.set_cursor_name_wide(&dbc, stmt_id, &name)
+                stmt.set_cursor_name_wide(&dbc, stmt_id.get(), &name)
             })
         },
         move || {

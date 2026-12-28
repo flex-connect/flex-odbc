@@ -411,7 +411,7 @@ where
 }
 
 fn run_catalog_request<C: CatalogCall>(
-    stmt_id: usize,
+    stmt_id: handles::StmtId,
     stmt: &Arc<handles::Statement>,
     dbc: &Arc<handles::Connection>,
     env: &Arc<handles::Environment>,

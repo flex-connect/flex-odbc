@@ -710,7 +710,7 @@ pub(super) struct SetPosTarget {
 pub(super) fn complete_set_pos_update(
     stmt: &handles::Statement,
     dbc: &handles::Connection,
-    stmt_id: usize,
+    stmt_id: handles::StmtId,
     target: SetPosTarget,
     assembled: &handles::ColumnDaeValues,
 ) -> SQLRETURN {
@@ -731,7 +731,7 @@ pub(super) fn complete_set_pos_update(
 fn set_pos_execute(
     stmt: &handles::Statement,
     dbc: &handles::Connection,
-    stmt_id: usize,
+    stmt_id: handles::StmtId,
     operation_code: SetPosOperation,
     target: SetPosTarget,
     values: &[SetPosValue],
@@ -1033,7 +1033,7 @@ fn set_pos_position(stmt: &handles::Statement, absolute: usize) -> SQLRETURN {
 /// The inputs to [`set_pos_reply`].
 struct SetPosReply<'a> {
     stmt: &'a handles::Statement,
-    stmt_id: usize,
+    stmt_id: handles::StmtId,
     env: &'a handles::Environment,
     dbc: &'a handles::Connection,
     reply: Result<response::Body, crate::error::IpcError>,
@@ -1256,7 +1256,7 @@ unsafe fn set_pos_update_row(
     stmt: &handles::Statement,
     env: &handles::Environment,
     dbc: &handles::Connection,
-    stmt_id: usize,
+    stmt_id: handles::StmtId,
     absolute: usize,
     values: &[SetPosValue],
 ) -> SQLRETURN {
@@ -1467,7 +1467,7 @@ impl Drop for CursorGuard<'_> {
 unsafe fn fetch_forward_only(
     stmt: &handles::Statement,
     dbc: &handles::Connection,
-    stmt_id: usize,
+    stmt_id: handles::StmtId,
     plan: &FetchPlan<'_>,
 ) -> SQLRETURN {
     // A disconnected connection has no live statement handles; the same
@@ -1704,7 +1704,7 @@ fn request_forward_page(
     stmt: &handles::Statement,
     env: &handles::Environment,
     dbc: &handles::Connection,
-    stmt_id: usize,
+    stmt_id: handles::StmtId,
     start_row: u64,
 ) -> Result<ForwardPage, SQLRETURN> {
     let query_deadline = stmt.attributes().query_timeout();
@@ -1768,7 +1768,7 @@ fn request_static_page(
     stmt: &handles::Statement,
     env: &handles::Environment,
     dbc: &handles::Connection,
-    stmt_id: usize,
+    stmt_id: handles::StmtId,
     start_row: u64,
     bookmark: u64,
     bookmark_offset: i64,
@@ -2174,7 +2174,7 @@ unsafe fn fetch_rowset(
 unsafe fn fetch_static(
     stmt: &handles::Statement,
     dbc: &handles::Connection,
-    stmt_id: usize,
+    stmt_id: handles::StmtId,
     orientation: FetchOrientation,
     plan: &FetchPlan<'_>,
 ) -> SQLRETURN {
@@ -2408,7 +2408,7 @@ unsafe fn fetch_static_remote(
     stmt: &handles::Statement,
     result_set: &mut ResultSet,
     dbc: &handles::Connection,
-    stmt_id: usize,
+    stmt_id: handles::StmtId,
     state: &mut StaticFetch<'_, '_>,
 ) -> Result<(), SQLRETURN> {
     let env = dbc.env().clone();

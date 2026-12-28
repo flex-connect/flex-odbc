@@ -96,15 +96,17 @@ impl From<SQLRETURN> for ResolveFailure {
 /// bogus token, a missing connection, or a disconnected connection is
 /// `SQL_INVALID_HANDLE`.
 pub(super) struct StmtCtx {
-    pub(super) stmt_id: usize,
+    pub(super) stmt_id: handles::StmtId,
     pub(super) stmt: Arc<handles::Statement>,
     pub(super) dbc: Arc<handles::Connection>,
 }
 
 impl StmtCtx {
     pub(super) fn resolve(statement_handle: SQLHSTMT) -> Result<Self, SQLRETURN> {
-        let stmt_id = handles::from_handle(statement_handle).ok_or(SQL_INVALID_HANDLE)?;
-        let stmt = handles::get_stmt(handles::StmtId::from(stmt_id)).ok_or(SQL_INVALID_HANDLE)?;
+        let stmt_id = handles::StmtId::from(
+            handles::from_handle(statement_handle).ok_or(SQL_INVALID_HANDLE)?,
+        );
+        let stmt = handles::get_stmt(stmt_id).ok_or(SQL_INVALID_HANDLE)?;
         let dbc = Arc::clone(stmt.connection());
         Ok(Self { stmt_id, stmt, dbc })
     }

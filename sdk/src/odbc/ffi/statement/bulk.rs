@@ -166,7 +166,7 @@ struct SentRow {
 struct BulkJob<'a> {
     stmt: &'a handles::Statement,
     dbc: &'a handles::Connection,
-    stmt_id: usize,
+    stmt_id: handles::StmtId,
     kind: BulkKind,
     targets: Vec<RunTarget>,
     outcomes: Vec<Option<RowMark>>,
@@ -195,7 +195,7 @@ unsafe fn bulk_operations(statement_handle: SQLHSTMT, operation: SQLUSMALLINT) -
 fn bulk_operations_body(
     stmt: &handles::Statement,
     dbc: &handles::Connection,
-    stmt_id: usize,
+    stmt_id: handles::StmtId,
     operation: SQLUSMALLINT,
     assembled: Option<&handles::ColumnDaeValues>,
 ) -> SQLRETURN {
@@ -352,7 +352,7 @@ fn bulk_operations_body(
 pub(super) fn complete_bulk_operations(
     stmt: &handles::Statement,
     dbc: &handles::Connection,
-    stmt_id: usize,
+    stmt_id: handles::StmtId,
     operation: SQLUSMALLINT,
     assembled: &handles::ColumnDaeValues,
 ) -> SQLRETURN {
@@ -926,7 +926,11 @@ fn encoded_len_varint(mut value: u64) -> usize {
 }
 
 /// The encoded skeleton length of a bulk request with no rows.
-fn bulk_request_reserve(connection_id: u64, stmt_id: usize, operation: BulkOperation) -> usize {
+fn bulk_request_reserve(
+    connection_id: u64,
+    stmt_id: handles::StmtId,
+    operation: BulkOperation,
+) -> usize {
     parameter_reserve(request::Body::Bulk(BulkRequest {
         connection_id,
         statement_id: WireStmtId::from(stmt_id).get(),
@@ -1375,7 +1379,7 @@ fn bulk_return_code(outcomes: &[Option<RowMark>], top_warning: bool) -> SQLRETUR
 pub(super) unsafe fn set_pos_add_alias(
     stmt: &handles::Statement,
     dbc: &handles::Connection,
-    stmt_id: usize,
+    stmt_id: handles::StmtId,
     row_number: SQLSETPOSIROW,
     lock_type: SQLUSMALLINT,
 ) -> SQLRETURN {
@@ -1386,7 +1390,7 @@ pub(super) unsafe fn set_pos_add_alias(
 pub(super) fn complete_set_pos_add_alias(
     stmt: &handles::Statement,
     dbc: &handles::Connection,
-    stmt_id: usize,
+    stmt_id: handles::StmtId,
     row_number: SQLSETPOSIROW,
     lock_type: SQLUSMALLINT,
     assembled: &handles::ColumnDaeValues,
@@ -1397,7 +1401,7 @@ pub(super) fn complete_set_pos_add_alias(
 fn set_pos_add_alias_body(
     stmt: &handles::Statement,
     dbc: &handles::Connection,
-    stmt_id: usize,
+    stmt_id: handles::StmtId,
     row_number: SQLSETPOSIROW,
     lock_type: SQLUSMALLINT,
     assembled: Option<&handles::ColumnDaeValues>,
@@ -1598,7 +1602,7 @@ fn multirow_plan(
 pub(super) unsafe fn set_pos_multirow(
     stmt: &handles::Statement,
     dbc: &handles::Connection,
-    stmt_id: usize,
+    stmt_id: handles::StmtId,
     operation: SetPosOperation,
     position: RowsetPosition,
     lock_type: SQLUSMALLINT,
@@ -1610,7 +1614,7 @@ pub(super) unsafe fn set_pos_multirow(
 pub(super) fn complete_set_pos_multirow(
     stmt: &handles::Statement,
     dbc: &handles::Connection,
-    stmt_id: usize,
+    stmt_id: handles::StmtId,
     operation: SetPosOperation,
     position: RowsetPosition,
     lock_type: SQLUSMALLINT,
@@ -1630,7 +1634,7 @@ pub(super) fn complete_set_pos_multirow(
 fn set_pos_multirow_body(
     stmt: &handles::Statement,
     dbc: &handles::Connection,
-    stmt_id: usize,
+    stmt_id: handles::StmtId,
     operation: SetPosOperation,
     position: RowsetPosition,
     lock_type: SQLUSMALLINT,
@@ -1739,7 +1743,7 @@ mod tests {
 
     #[test]
     fn bulk_request_reserve_and_row_lengths_match_the_encoded_envelope() {
-        let reserve = bulk_request_reserve(42, 7, BulkOperation::Add);
+        let reserve = bulk_request_reserve(42, handles::StmtId::from(7), BulkOperation::Add);
         let row = BulkRow {
             bookmark: 0,
             row_number: 0,
