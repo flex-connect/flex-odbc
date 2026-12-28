@@ -7,8 +7,8 @@
 use std::borrow::Cow;
 use std::error::Error;
 
+use crate::auth_error::AuthError;
 use crate::odbc::attributes::AttributeError;
-use crate::odbc::auth::AuthError;
 use crate::odbc::convert::ConvertError;
 use crate::odbc::descriptor::DescriptorSetError;
 use crate::odbc::diag::{DiagRecord, DiagSink, SqlState};

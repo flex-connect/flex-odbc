@@ -14,9 +14,9 @@ use flex_odbc_proto::{
     OAuth2ClientAuth, OAuth2ExpiryMode, OAuth2Flow, OAuth2Provider, OAuth2TokenResponseFields,
 };
 
+use crate::auth_error::AuthError;
 use crate::oauth::http::{HttpPolicy, ProxyPolicy, TlsPolicy};
-use crate::odbc::auth::{AuthError, resolve_token_source};
-use crate::secret::Secret;
+use crate::secret::{Secret, resolve_token_source};
 use crate::setup_engine::dsn::ConnectionString;
 
 /// The default HTTP deadline.

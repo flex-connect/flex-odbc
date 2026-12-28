@@ -4,7 +4,7 @@
 //! `um/sqlext.h`, and `um/sqlucode.h`). This module is the single source of the
 //! identifiers; `crate::odbc` re-exports the ones its entrypoints use.
 
-use crate::odbc::SQLSMALLINT;
+use crate::odbc_types::SQLSMALLINT;
 
 pub const SQL_CHAR: SQLSMALLINT = 1;
 pub const SQL_NUMERIC: SQLSMALLINT = 2;

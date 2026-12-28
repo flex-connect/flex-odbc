@@ -21,7 +21,6 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::odbc::attributes::MAX_ROW_ARRAY_SIZE;
 use crate::odbc::convert::types::{
     CType, SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_DEFAULT, SQL_C_SBIGINT, SQL_C_SLONG,
     SQL_C_SSHORT, SQL_C_STINYINT, SQL_C_UBIGINT, SQL_C_ULONG, SQL_C_USHORT, SQL_C_UTINYINT,
@@ -53,6 +52,7 @@ use crate::odbc::{
     SQL_NTS, SQL_NULLABLE, SQL_NULLABLE_UNKNOWN, SQL_PARAM_INPUT, SQLINTEGER, SQLLEN, SQLSMALLINT,
     SQLUSMALLINT,
 };
+use crate::odbc_types::MAX_ROW_ARRAY_SIZE;
 mod binding;
 mod field;
 mod record;
@@ -61,10 +61,7 @@ pub use binding::*;
 pub use field::*;
 pub use record::*;
 
-/// `SQL_MAX_IDENTIFIER_LEN`: the maximum identifier length this driver
-/// declares, in characters. `SQLGetInfo` reports it as a capability value and
-/// the ANSI `SQLSetDescField` write of an IPD `SQL_DESC_NAME` enforces it.
-pub const MAX_IDENTIFIER_LEN: SQLINTEGER = 128;
+pub use crate::odbc_types::MAX_IDENTIFIER_LEN;
 
 /// The driver-defined default `SQL_DESC_PRECISION` of a `SQL_C_NUMERIC`
 /// source value: the `SQL_NUMERIC_STRUCT` maximum. The C API's unset value is

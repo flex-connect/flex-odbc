@@ -158,7 +158,7 @@ pub(crate) trait InteractiveConsent {
     ) -> Result<ConsentGrant, AuthError>;
 }
 
-use crate::odbc::auth::AuthError;
+use crate::auth_error::AuthError;
 use crate::sync::{CondvarExt, MutexExt};
 
 #[cfg(test)]

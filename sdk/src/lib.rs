@@ -24,6 +24,11 @@ compile_error!(
 );
 
 pub mod api;
+#[cfg_attr(
+    not(feature = "sdk-internals"),
+    allow(unreachable_pub, unused_imports, dead_code)
+)]
+pub(crate) mod auth_error;
 
 #[cfg(feature = "sdk-internals")]
 pub mod config;
@@ -72,6 +77,19 @@ pub mod odbc;
     allow(unreachable_pub, unused_imports, dead_code)
 )]
 pub(crate) mod odbc;
+#[cfg_attr(
+    not(feature = "sdk-internals"),
+    allow(unreachable_pub, unused_imports, dead_code)
+)]
+pub(crate) mod odbc_info;
+#[cfg(feature = "sdk-internals")]
+pub mod odbc_types;
+#[cfg(not(feature = "sdk-internals"))]
+#[cfg_attr(
+    not(feature = "sdk-internals"),
+    allow(unreachable_pub, unused_imports, dead_code)
+)]
+pub(crate) mod odbc_types;
 #[cfg(feature = "sdk-internals")]
 pub mod platform;
 #[cfg(not(feature = "sdk-internals"))]
@@ -80,6 +98,11 @@ pub mod platform;
     allow(unreachable_pub, unused_imports, dead_code)
 )]
 pub(crate) mod platform;
+#[cfg_attr(
+    not(feature = "sdk-internals"),
+    allow(unreachable_pub, unused_imports, dead_code)
+)]
+pub(crate) mod redact;
 #[cfg_attr(
     not(feature = "sdk-internals"),
     allow(unreachable_pub, unused_imports, dead_code)
@@ -103,6 +126,11 @@ pub(crate) mod setup_engine;
     allow(unreachable_pub, unused_imports, dead_code)
 )]
 pub(crate) mod sidecar;
+#[cfg_attr(
+    not(feature = "sdk-internals"),
+    allow(unreachable_pub, unused_imports, dead_code)
+)]
+pub(crate) mod sql_dialect;
 pub(crate) mod sync;
 #[cfg(test)]
 #[cfg_attr(

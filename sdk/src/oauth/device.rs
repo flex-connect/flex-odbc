@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 use zeroize::Zeroize;
 
+use crate::auth_error::AuthError;
 use crate::oauth::ConnectCancel;
 use crate::oauth::browser::BrowserLauncher;
 use crate::oauth::config::{OAuth2Config, TokenResponseFields};
@@ -21,7 +22,6 @@ use crate::oauth::http::{
     DEVICE_GRANT_TYPE, ExchangeCancel, FormRequest, HttpResponse, HttpTransport, reject_redirect,
 };
 use crate::oauth::token::{self, AccessToken, ZeroizingValue, take_string_from_object};
-use crate::odbc::auth::AuthError;
 use crate::secret::Secret;
 use crate::sync::MutexExt;
 

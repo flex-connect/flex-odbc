@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 
+use crate::auth_error::AuthError;
 use crate::oauth::http::{HttpTransport, reject_redirect};
-use crate::odbc::auth::AuthError;
 use crate::sync::{CondvarExt, MutexExt};
 
 /// The fixed metadata lifetime, measured from fetch completion (ADR 0009

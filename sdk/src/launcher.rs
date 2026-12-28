@@ -25,7 +25,6 @@ use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{ConfigError, IpcError, LaunchError, SidecarError};
-use crate::odbc::handles::Channel;
 use crate::platform;
 use crate::secret::Secret;
 use crate::sidecar::Sidecar;
@@ -637,6 +636,15 @@ struct RunningChild {
     stderr: StderrCapture,
 }
 
+/// The channel operations the launcher's idle stop needs, so the launcher does
+/// not depend on the ODBC handle module.
+pub(crate) trait LauncherChannel: Send + Sync {
+    fn is_idle(&self) -> bool;
+    fn claim_process_stop(&self) -> bool;
+    fn release_process_stop_claim(&self);
+    fn close_for_process_stop(&self);
+}
+
 struct EntryState {
     run: RunState,
     child: Option<RunningChild>,
@@ -648,7 +656,7 @@ struct EntryState {
     /// The most recently stopped child's port; a new spawn never reuses it.
     last_port: Option<u16>,
     /// Every channel installed for this key, for the process idle stop.
-    channels: Vec<Weak<Channel>>,
+    channels: Vec<Weak<dyn LauncherChannel>>,
     /// Connected connections across every environment of this key.
     connected: usize,
     /// The instant the idle stop fires; `None` is unarmed or disabled.
@@ -1345,7 +1353,7 @@ fn endpoint_accepts(plan: &GrpcClientPlan) -> bool {
 /// Register a channel so the process idle stop can close it. A first install
 /// also restarts the idle grace: the process is ready only now, so a slow
 /// startup must not count against the grace.
-pub(crate) fn register_channel(key: &LaunchKey, channel: Weak<Channel>) {
+pub(crate) fn register_channel(key: &LaunchKey, channel: Weak<dyn LauncherChannel>) {
     let Some(entry) = lookup(key) else {
         return;
     };
@@ -1461,7 +1469,8 @@ fn idle_loop(entry: &Weak<Entry>) {
             state = entry.wait_timeout(state, deadline - now);
             continue;
         }
-        let channels: Vec<Arc<Channel>> = state.channels.iter().filter_map(Weak::upgrade).collect();
+        let channels: Vec<Arc<dyn LauncherChannel>> =
+            state.channels.iter().filter_map(Weak::upgrade).collect();
         // Fast path: a busy channel defers to its next completion. The claim
         // phase below is the authoritative check; this only avoids entering a
         // stop that is already known to be deferred.
@@ -1479,7 +1488,7 @@ fn idle_loop(entry: &Weak<Entry>) {
         // Claim every channel before closing any. A busy channel defers the
         // whole stop to its next completion, so a request that acquired a
         // channel between the deadline and the claim is never torn down.
-        let mut claimed: Vec<Arc<Channel>> = Vec::with_capacity(channels.len());
+        let mut claimed: Vec<Arc<dyn LauncherChannel>> = Vec::with_capacity(channels.len());
         let mut busy = false;
         for channel in &channels {
             if channel.claim_process_stop() {

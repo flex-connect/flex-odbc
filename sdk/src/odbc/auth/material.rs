@@ -8,7 +8,7 @@ use flex_odbc_proto::{
 };
 
 use crate::connstr::ConnectionString;
-use crate::secret::Secret;
+use crate::secret::{Secret, resolve_token_source};
 
 use super::AuthError;
 use super::infer::Family;
@@ -360,19 +360,6 @@ pub fn build_validated_material(
     let material = build_material(family, connection_string)?.into_material();
     validate_material(&material)?;
     Ok(material)
-}
-
-/// Read one literal, non-empty credential value. An empty value counts as
-/// absent (ADR 0009 decision 1); the host never reads a file or environment
-/// variable (decision 2).
-pub(crate) fn resolve_token_source(
-    connection_string: &ConnectionString,
-    literal_key: &str,
-) -> Option<Secret<String>> {
-    connection_string
-        .get(literal_key)
-        .filter(|value| !value.is_empty())
-        .map(|value| Secret::new(value.to_owned()))
 }
 
 /// Validate the wire shape: exactly one kind, non-empty required fields, and a

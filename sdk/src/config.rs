@@ -20,12 +20,12 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::connstr::{MAX_SCHEMA_BYTES, Schema};
 use crate::error::ConfigError;
-use crate::odbc::SQLUSMALLINT;
-use crate::odbc::info::{self, InfoValue};
-use crate::odbc::sql_normalize::SqlDialect;
+use crate::odbc_info::{InfoValue, override_info_type, parse_override};
+use crate::odbc_types::SQLUSMALLINT;
 use crate::platform;
-use crate::setup_engine::schema::{self, Schema};
+use crate::sql_dialect::SqlDialect;
 use crate::transport::TransportEndpoint;
 
 /// The value-name prefix of a per-driver `SQLGetInfo` override.
@@ -1036,7 +1036,7 @@ fn info_override_info_name(value_name: &str) -> Option<&str> {
 /// Read and parse the driver key's `SqlGetInfo.<InfoTypeName>` overrides.
 ///
 /// The registry spelling knowledge stays here; the name table and payload
-/// decoding live in [`crate::odbc::info`]. Enumeration, a non-string type, an
+/// decoding live in [`crate::odbc_info`]. Enumeration, a non-string type, an
 /// empty value, and a per-value read failure are all ignored: an override that
 /// cannot be applied never fails configuration or a connection.
 #[cfg(windows)]
@@ -1058,14 +1058,14 @@ fn read_info_overrides(key: &platform::registry::Key) -> Vec<(SQLUSMALLINT, Info
         let Some(info_name) = info_override_info_name(&name) else {
             continue;
         };
-        let Some(info_type) = info::override_info_type(info_name) else {
+        let Some(info_type) = override_info_type(info_name) else {
             continue;
         };
         match platform::registry::read_string(key, &name) {
             Ok(Some(value)) if !value.is_empty() => {
                 // The name resolved above; `parse_override` decodes the payload
                 // and yields `None` when it is malformed.
-                let parsed = info::parse_override(info_name, &value).map(|(_, value)| value);
+                let parsed = parse_override(info_name, &value).map(|(_, value)| value);
                 groups.entry(info_type).or_default().push(parsed);
             }
             // Empty is absent; a non-string type or a vanished value is not a
@@ -1153,7 +1153,7 @@ pub(crate) fn setup_schema_from_config(path: Option<&Path>) -> Option<Schema> {
 fn read_setup_schema_file(path: &Path) -> Option<Schema> {
     let file = std::fs::File::open(path).ok()?;
     let mut bytes = Vec::new();
-    file.take(schema::MAX_SCHEMA_BYTES as u64 + 1)
+    file.take(MAX_SCHEMA_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .ok()?;
     Schema::parse_bytes(&bytes).ok()

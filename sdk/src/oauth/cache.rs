@@ -20,10 +20,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use sha2::{Digest, Sha256};
 
+use crate::auth_error::AuthError;
 use crate::oauth::config::{ExpiryMode, Flow};
 use crate::oauth::protected_store::{self, ProtectedTokenStore};
 use crate::oauth::token::AccessToken;
-use crate::odbc::auth::AuthError;
 use crate::secret::Secret;
 use crate::sync::MutexExt;
 

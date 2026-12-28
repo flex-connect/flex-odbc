@@ -21,13 +21,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::connstr::Schema;
-use crate::odbc::auth::trace_redact_connection_string;
-use crate::odbc::{
+use crate::odbc_types::{
     SQL_ERROR, SQL_INVALID_HANDLE, SQL_NEED_DATA, SQL_NO_DATA, SQL_NTS, SQL_SUCCESS,
     SQL_SUCCESS_WITH_INFO, SQLCHAR, SQLRETURN, SQLWCHAR,
 };
 #[cfg(test)]
 use crate::platform::decode_ansi;
+use crate::redact::trace_redact_connection_string;
 use crate::sync::MutexExt;
 
 /// The default active-file cap: 10 MiB.
