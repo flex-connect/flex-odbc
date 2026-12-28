@@ -1139,10 +1139,11 @@ re-records the progress: a conflict-repair replay re-records the replayed SHAs
 after verification and the combined-fix gate pass but before the force-push, so
 a failed push or retry does not leave stale SHAs. A retried delivery also
 re-records them before the delivery guards run when the local branch is a
-`replayed` tip of the pushed branch, but only when the task progress carries a
-runner-recorded replay marker (`pr-conflict`, `pr-repair`, or `tip-replayed`)
-after the last `reviewer-start`; a manual rebase or amend has no marker and is
-not re-recorded. `Sync-DeliveryBranch` records `tip-replayed` and
+`replayed` tip of the pushed branch, when either the last `reviewer-start` tip
+equals the branch tip (the reviewer reviewed the current tip) or the task
+progress carries a runner-recorded replay marker (`pr-conflict`, `pr-repair`,
+or `tip-replayed`) after the last `reviewer-start`; a manual rebase or amend
+after review has no marker and is not re-recorded. `Sync-DeliveryBranch` records `tip-replayed` and
 `Invoke-Delivery` re-records whenever it reports a replay/fast-forward detail
 (amended-tip replay, `replayed` push state, behind fast-forward). Each
 `fixture-committed` / `fixture_committed` `commit`, `triage-fix` `commit`, and
