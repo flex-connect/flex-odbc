@@ -807,8 +807,8 @@ sidecar from stage 2.
   sample`, `C# sample`, `Java sample`) each build only their own sidecar and
   run the harness in DLL mode against one `--sidecar` command. `conformance`
   does not depend on the build jobs: it starts with the `changes` job and runs
-  the harness conformance suite, because the suite builds the binaries it needs
-  and is the long pole.
+  the harness conformance suite, because the suite builds the test binaries it
+  needs and overlaps that compile with the build jobs.
 
 The DLL query tier over gRPC runs inside `abi-test` against the same default
 build; gRPC is the only transport, so it needs no separate job or
@@ -858,7 +858,8 @@ prerequisite skips them without a hand-written condition. `docs_checks`,
 parallel checks that gate nothing: `docs_checks` and `scripts_selftest` each
 take minutes on their own runners, so the build does not wait for them;
 `conformance` compiles from the shared Cargo cache, consumes no build artifact,
-and is the long pole, so gating it on other jobs would only lengthen the run;
+and overlaps its compile with the build jobs, so gating it on other jobs would
+only lengthen the run;
 `dependency_scan` produces no artifact. A skipped required check counts as a
 pass for branch protection, so `Docs checks`, `Script self-tests`, `Build
 (debug)`, `Build (release)`, `Build developer bundle`, `Conformance tests`,

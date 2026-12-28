@@ -926,9 +926,10 @@ jobs:
   conformance:
     name: Conformance tests
     # Conformance stays independent of the build jobs and of the fast checks:
-    # it compiles the harness suite from the shared Cargo cache, consumes no
-    # build artifact, and is the long pole, so waiting on other jobs would
-    # only lengthen the run. It starts as soon as change detection finishes.
+    # it compiles the harness test binaries from the shared Cargo cache,
+    # consumes no build artifact, and overlaps that compile with the build
+    # jobs, so waiting on other jobs would only lengthen the run. It starts as
+    # soon as change detection finishes.
     needs: changes
     if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
     runs-on: windows-latest
