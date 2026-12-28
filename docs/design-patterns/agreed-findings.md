@@ -119,7 +119,7 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
   connect/browse/disconnect transitions as methods; keep atomics only for
   lock-free reads if needed.
 - **Scope.** One reviewable PR.
-- **Status.** open.
+- **Status.** fixed (2026-12-28, task `refactor-dp2-connection-state`).
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 L12 (matched in
   substance; Grok rated it a Minor readability nit on `connected`,
   `ever_connected`, and `browse_active`). This ledger keeps Medium because the
@@ -606,7 +606,7 @@ were not minted as DP IDs; L10 is covered by an Accepted by design entry.
 | Grok | Grok severity | Deliverable entry | Disposition / note |
 |---|---|---|---|
 | M8 | Medium | DP1 (open) | Cursor checkout/restore without a generation. |
-| L12 | Minor | DP2 (open) | Connection lifecycle split across atomics/mutexes; Grok rated it a readability nit, this ledger keeps Medium. |
+| L12 | Minor | DP2 (fixed) | Connection lifecycle split across atomics/mutexes; Grok rated it a readability nit, this ledger keeps Medium. |
 | M6, L11 | Medium, Minor | DP3 (open) | `setup_engine/dialog.rs` god module; L11 is the same file over the 3,000-line budget. |
 | M5 | Medium | DP4 (open) | Production module cycles; Grok lists the same cycles plus `oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `trace`→`odbc`, and `ffi` cycles. |
 | M7 | Medium | DP6 (fixed) | Handle/registry internals `pub`; Grok's scope is broader than DP6's `live_handles`. |

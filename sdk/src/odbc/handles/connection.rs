@@ -1,7 +1,6 @@
 //! Connection handle.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use flex_odbc_proto::{
@@ -16,7 +15,7 @@ use crate::odbc::auth::RefreshContext;
 use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::error::finish_dbc;
 use crate::odbc::response::{map_end_tran_reply, request_failure};
-use crate::odbc::sql_normalize::{Normalizer, SqlDialect};
+use crate::odbc::sql_normalize::Normalizer;
 use crate::odbc::{
     SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLRETURN, SQLSMALLINT, SQLUSMALLINT,
 };
@@ -30,19 +29,14 @@ pub struct Connection {
     env: Arc<Environment>,
     /// This connection's registry token.
     handle: DbcId,
-    /// Identifier assigned by the sidecar for this connection object.
-    ///
-    /// Re-allocated when an idle-closed channel is re-established.
-    connection_id: AtomicU64,
+    /// The connection lifecycle state: connection id, open/browse state,
+    /// ever-connected flag, session binding, OAuth2 state, and normalizer
+    /// override, all behind one lock so transitions are observed atomically.
+    lifecycle: Mutex<ConnectionLifecycle>,
     /// Statements allocated under this connection.
     statements: Mutex<HashMap<usize, Weak<Statement>>>,
     /// Explicit descriptors allocated under this connection.
     descriptors: Mutex<HashSet<usize>>,
-    connected: AtomicBool,
-    /// Set on the first successful connect and never cleared. The Windows DM
-    /// probes host-owned `SQLGetInfo` values on an allocated-but-unconnected
-    /// DBC; after a later disconnect the reference's `08003` still applies.
-    ever_connected: AtomicBool,
     /// Host-local `SQLSetConnectAttr`/`SQLGetConnectAttr` state.
     attributes: crate::odbc::attributes::ConnectionAttributes,
     /// Serializes `SQLSetCursorName`'s connection-wide duplicate check and
@@ -50,35 +44,128 @@ pub struct Connection {
     /// statement-id snapshot and any sibling statement lock; see
     /// [`super::Statement::set_cursor_name`].
     cursor_name_lock: Mutex<()>,
-    /// The token-cache partition this connection acquired an OAuth2 token for.
-    /// A data call reporting `28000` evicts it so a new connect refreshes.
-    oauth2_cache_key: Mutex<Option<CacheKey>>,
-    /// The OAuth2 state a mid-session refresh needs (ADR 0009 decision 6).
-    /// Cleared on disconnect; absent for a non-OAuth2 connection.
-    refresh: Mutex<Option<Arc<RefreshContext>>>,
     /// The connect-in-progress window a DBC cancel observes (ADR 0009 §11).
+    /// Kept separate from the lifecycle lock because it carries a condition
+    /// variable and is shared with `RefreshContext`.
     connect: ConnectCancel,
-    /// Whether a `SQLBrowseConnect` sequence is active on this connection.
-    browse_active: AtomicBool,
     /// The per-connection cache of the two forwarded `SQLGetInfo` values that
     /// cannot change for a connection. Each slot fills on its own first
     /// successful reply and is cleared on disconnect and teardown.
     dbms_cache: Mutex<DbmsCache>,
-    /// The driver-key session this connection is bound to; `None` uses the
-    /// environment's default session.
-    session: Mutex<Option<Arc<super::env::Session>>>,
     /// Forwarded connect attributes successfully set while not connected, in
     /// order, replayed when the DBC binds to a non-default session.
     pre_connect_attributes: Mutex<Vec<(crate::odbc::SQLINTEGER, set_attribute_request::Value)>>,
-    /// The connection's own normalizer when a connection-string/DSN
-    /// `SqlDialect` override applied; `None` uses the bound session default.
-    normalizer: Mutex<Option<Arc<Normalizer>>>,
     /// The connection name and server name recorded at the last connect
     /// attempt (`SQL_DIAG_CONNECTION_NAME`, `SQL_DIAG_SERVER_NAME`, and
     /// `SQLGetInfo(SQL_DATA_SOURCE_NAME)`). Persists until the DBC is freed; a
     /// later connect attempt replaces it.
     identity: Mutex<ConnectionIdentity>,
     diags: DiagSink,
+}
+
+/// The lifecycle state of a connection handle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnectionState {
+    /// No open connection and no browse sequence.
+    Disconnected,
+    /// A `SQLBrowseConnect` sequence is active; `connected` records whether
+    /// the reply callback has already observed the completed connection.
+    Browsing { connected: bool },
+    /// The connection is open.
+    Connected,
+}
+
+impl ConnectionState {
+    fn is_connected(self) -> bool {
+        matches!(self, Self::Connected | Self::Browsing { connected: true })
+    }
+
+    fn is_browsing(self) -> bool {
+        matches!(self, Self::Browsing { .. })
+    }
+
+    fn mark_connected(&mut self) {
+        *self = match *self {
+            Self::Browsing { .. } => Self::Browsing { connected: true },
+            Self::Connected | Self::Disconnected => Self::Connected,
+        };
+    }
+
+    fn set_browsing(&mut self) {
+        let connected = self.is_connected();
+        *self = Self::Browsing { connected };
+    }
+
+    fn clear_browsing(&mut self) {
+        if let Self::Browsing { connected } = *self {
+            *self = if connected {
+                Self::Connected
+            } else {
+                Self::Disconnected
+            };
+        }
+    }
+
+    fn take_connected(&mut self) -> bool {
+        match *self {
+            Self::Connected => {
+                *self = Self::Disconnected;
+                true
+            }
+            Self::Browsing { connected: true } => {
+                *self = Self::Browsing { connected: false };
+                true
+            }
+            Self::Disconnected | Self::Browsing { connected: false } => false,
+        }
+    }
+}
+
+/// The connection lifecycle fields updated by the connect, browse, and
+/// disconnect transitions.
+struct ConnectionLifecycle {
+    /// Identifier assigned by the sidecar for this connection object.
+    ///
+    /// Re-allocated when an idle-closed channel is re-established.
+    connection_id: WireConnId,
+    state: ConnectionState,
+    /// Set on the first successful connect and never cleared. The Windows DM
+    /// probes host-owned `SQLGetInfo` values on an allocated-but-unconnected
+    /// DBC; after a later disconnect the reference's `08003` still applies.
+    ever_connected: bool,
+    /// The driver-key session this connection is bound to; `None` uses the
+    /// environment's default session.
+    session: Option<Arc<super::env::Session>>,
+    /// The connection's own normalizer when a connection-string/DSN
+    /// `SqlDialect` override applied; `None` uses the bound session default.
+    normalizer: Option<Arc<Normalizer>>,
+    /// The token-cache partition this connection acquired an OAuth2 token for.
+    /// A data call reporting `28000` evicts it so a new connect refreshes.
+    oauth2_cache_key: Option<CacheKey>,
+    /// The OAuth2 state a mid-session refresh needs (ADR 0009 decision 6).
+    /// Cleared on disconnect; absent for a non-OAuth2 connection.
+    refresh: Option<Arc<RefreshContext>>,
+}
+
+impl ConnectionLifecycle {
+    /// Record a successful connect atomically: opened, ever-opened, normalizer
+    /// override, OAuth2 cache key, then refresh context.
+    fn complete_connect(
+        &mut self,
+        normalizer: Option<Arc<Normalizer>>,
+        cache_key: Option<CacheKey>,
+        refresh: Option<Arc<RefreshContext>>,
+    ) {
+        self.state.mark_connected();
+        self.ever_connected = true;
+        self.normalizer = normalizer;
+        if let Some(key) = cache_key {
+            self.oauth2_cache_key = Some(key);
+        }
+        if let Some(context) = refresh {
+            self.refresh = Some(context);
+        }
+    }
 }
 
 /// The connection name and server name recorded at the last connect attempt.
@@ -122,21 +209,22 @@ impl Connection {
         Self {
             env,
             handle,
-            connection_id: AtomicU64::new(connection_id.get()),
+            lifecycle: Mutex::new(ConnectionLifecycle {
+                connection_id,
+                state: ConnectionState::Disconnected,
+                ever_connected: false,
+                session,
+                normalizer: None,
+                oauth2_cache_key: None,
+                refresh: None,
+            }),
             statements: Mutex::new(HashMap::new()),
             descriptors: Mutex::new(HashSet::new()),
-            connected: AtomicBool::new(false),
-            ever_connected: AtomicBool::new(false),
             attributes: crate::odbc::attributes::ConnectionAttributes::new(),
             cursor_name_lock: Mutex::new(()),
-            oauth2_cache_key: Mutex::new(None),
-            refresh: Mutex::new(None),
             connect: ConnectCancel::new(),
-            browse_active: AtomicBool::new(false),
             dbms_cache: Mutex::new(DbmsCache::default()),
-            session: Mutex::new(session),
             pre_connect_attributes: Mutex::new(Vec::new()),
-            normalizer: Mutex::new(None),
             identity: Mutex::new(ConnectionIdentity::default()),
             diags: DiagSink::new(),
         }
@@ -144,12 +232,12 @@ impl Connection {
 
     /// The session this connection is bound to, if explicitly bound.
     pub(crate) fn bound_session(&self) -> Option<Arc<super::env::Session>> {
-        self.session.lock_recover().clone()
+        self.lifecycle.lock_recover().session.clone()
     }
 
     /// Bind (or rebind) this connection to a session.
     pub(crate) fn bind_session(&self, session: Option<Arc<super::env::Session>>) {
-        *self.session.lock_recover() = session;
+        self.lifecycle.lock_recover().session = session;
     }
 
     /// The session this connection's configuration and capabilities come from:
@@ -286,38 +374,50 @@ impl Connection {
     /// The sidecar-assigned connection identifier, or 0 when the environment
     /// is host-only.
     pub fn connection_id(&self) -> WireConnId {
-        WireConnId::new(self.connection_id.load(Ordering::Acquire))
+        self.lifecycle.lock_recover().connection_id
     }
 
     /// Record the server-side connection assigned when a channel reopens.
     pub(crate) fn set_connection_id(&self, connection_id: WireConnId) {
-        self.connection_id
-            .store(connection_id.get(), Ordering::Release);
+        self.lifecycle.lock_recover().connection_id = connection_id;
     }
 
     /// Whether the connection is currently open.
     pub fn is_connected(&self) -> bool {
-        self.connected.load(Ordering::Acquire)
+        self.lifecycle.lock_recover().state.is_connected()
     }
 
     /// Record that the connection opened.
     pub fn mark_connected(&self) {
-        self.connected.store(true, Ordering::Release);
+        self.lifecycle.lock_recover().state.mark_connected();
+    }
+
+    /// Record a successful connect transition in one lock: opened, ever-opened,
+    /// normalizer override, OAuth2 cache key, then refresh context.
+    pub(crate) fn complete_connect(
+        &self,
+        normalizer: Option<Arc<Normalizer>>,
+        cache_key: Option<CacheKey>,
+        refresh: Option<Arc<RefreshContext>>,
+    ) {
+        self.lifecycle
+            .lock_recover()
+            .complete_connect(normalizer, cache_key, refresh);
     }
 
     /// Clear the open state, returning whether it was open.
     pub fn take_connected(&self) -> bool {
-        self.connected.swap(false, Ordering::AcqRel)
+        self.lifecycle.lock_recover().state.take_connected()
     }
 
     /// Whether the connection has ever been open.
     pub fn has_ever_connected(&self) -> bool {
-        self.ever_connected.load(Ordering::Acquire)
+        self.lifecycle.lock_recover().ever_connected
     }
 
     /// Record that the connection has been open at least once.
     pub fn mark_ever_connected(&self) {
-        self.ever_connected.store(true, Ordering::Release);
+        self.lifecycle.lock_recover().ever_connected = true;
     }
 
     /// Statements allocated under this connection.
@@ -372,18 +472,16 @@ impl Connection {
     /// The normalizer this connection uses: its own override, else the bound
     /// session's default, else the `tsql` default.
     pub(crate) fn normalizer(&self) -> Arc<Normalizer> {
-        if let Some(normalizer) = self.normalizer.lock_recover().clone() {
+        let (override_normalizer, bound) = {
+            let lifecycle = self.lifecycle.lock_recover();
+            (lifecycle.normalizer.clone(), lifecycle.session.clone())
+        };
+        if let Some(normalizer) = override_normalizer {
             return normalizer;
         }
-        if let Some(session) = self.effective_session() {
-            return session.normalizer();
-        }
-        Arc::new(Normalizer::for_dialect(SqlDialect::Tsql))
-    }
-
-    /// Install (or clear) the connection's `SqlDialect` override.
-    pub(crate) fn set_normalizer(&self, normalizer: Option<Arc<Normalizer>>) {
-        *self.normalizer.lock_recover() = normalizer;
+        bound
+            .unwrap_or_else(|| self.env.default_session())
+            .normalizer()
     }
 
     /// Best-effort release of a connection object before the host forgets it.
@@ -440,52 +538,42 @@ impl Connection {
 
     /// Whether a `SQLBrowseConnect` sequence is active on this connection.
     pub(crate) fn browse_active(&self) -> bool {
-        self.browse_active.load(Ordering::Acquire)
+        self.lifecycle.lock_recover().state.is_browsing()
     }
 
     /// Mark a `SQLBrowseConnect` sequence active.
     pub(crate) fn set_browse_active(&self) {
-        self.browse_active.store(true, Ordering::Release);
+        self.lifecycle.lock_recover().state.set_browsing();
     }
 
     /// Clear the active `SQLBrowseConnect` sequence state.
     pub(crate) fn clear_browse_active(&self) {
-        self.browse_active.store(false, Ordering::Release);
-    }
-
-    /// Remember the cache partition of the token acquired for this connect.
-    pub(crate) fn remember_oauth2_cache_key(&self, key: CacheKey) {
-        *self.oauth2_cache_key.lock_recover() = Some(key);
+        self.lifecycle.lock_recover().state.clear_browsing();
     }
 
     /// Forget any remembered cache partition (a pre-acquired token has none).
     pub(crate) fn clear_oauth2_cache_key(&self) {
-        *self.oauth2_cache_key.lock_recover() = None;
+        self.lifecycle.lock_recover().oauth2_cache_key = None;
     }
 
     /// Evict this connection's cached OAuth2 token after the data source
     /// rejected it, so the next connect acquires a fresh one.
     pub(crate) fn evict_oauth2_token(&self) {
-        let key = self.oauth2_cache_key.lock_recover().take();
+        let key = self.lifecycle.lock_recover().oauth2_cache_key.take();
         if let Some(key) = key {
             TokenCache::global().evict(&key);
         }
     }
 
-    /// Remember the OAuth2 refresh state a successful connect established.
-    pub(crate) fn remember_refresh_context(&self, context: Arc<RefreshContext>) {
-        *self.refresh.lock_recover() = Some(context);
-    }
-
     /// Forget the OAuth2 refresh state (a disconnect or a new connect start).
     pub(crate) fn clear_refresh_context(&self) {
-        *self.refresh.lock_recover() = None;
+        self.lifecycle.lock_recover().refresh = None;
     }
 
     /// The OAuth2 refresh state for this connection, if it connected with
     /// OAuth2 and has not disconnected.
     pub(crate) fn refresh_context(&self) -> Option<Arc<RefreshContext>> {
-        self.refresh.lock_recover().clone()
+        self.lifecycle.lock_recover().refresh.clone()
     }
 
     /// `SQLEndTran` for a connection scope.
