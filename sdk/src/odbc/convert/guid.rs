@@ -23,12 +23,14 @@ pub fn render_text(canonical: &[u8]) -> Option<String> {
     if canonical.len() != 16 {
         return None;
     }
+    const NIBBLES: [u8; 16] = *b"0123456789ABCDEF";
     let mut text = String::with_capacity(36);
     for (index, byte) in canonical.iter().enumerate() {
         if matches!(index, 4 | 6 | 8 | 10) {
             text.push('-');
         }
-        text.push_str(&format!("{byte:02X}"));
+        text.push(char::from(NIBBLES[usize::from(byte >> 4)]));
+        text.push(char::from(NIBBLES[usize::from(byte & 0x0F)]));
     }
     Some(text)
 }
@@ -64,5 +66,19 @@ mod tests {
             Some("6F9619FF-8B86-D011-B42D-00C04FC964FF")
         );
         assert_eq!(render_text(&[1]), None);
+    }
+
+    #[test]
+    fn guid_text_allocates_o1_per_cell() {
+        let (text, allocations) =
+            crate::odbc::convert::alloc_counter::count_allocations(|| render_text(&CANONICAL));
+        assert_eq!(
+            text.as_deref(),
+            Some("6F9619FF-8B86-D011-B42D-00C04FC964FF")
+        );
+        assert!(
+            allocations <= 2,
+            "guid text allocated {allocations} times for one cell; it must be O(1)"
+        );
     }
 }
