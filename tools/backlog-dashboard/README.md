@@ -1,11 +1,12 @@
 # Backlog dashboard
 
-A local, live view of the flex-odbc backlog: queue tasks, deferred items, and
-GitHub issues in one page, with totals, charts, filters, and manual
-priority/category/notes overrides.
+A local, live view of the flex-odbc backlog: queue tasks and tracking items in
+one page, with totals, charts, filters, and manual priority/category/notes
+overrides.
 
-Stdlib-only Python 3.10+; no packages to install. `gh` is optional (used for
-open GitHub issues; the page shows a banner if it is unavailable).
+Stdlib-only Python 3.10+; no packages to install. `gh` is optional (used by
+the Groom scan for open GitHub issues; the page shows a banner if it is
+unavailable).
 
 ## Run
 
@@ -25,7 +26,7 @@ The script runs `tools/backlog-dashboard/server.py` detached and tracks it with
 `.local/queue/backlog-dashboard.out.log` and `.err.log`.
 
 Then open <http://127.0.0.1:8765/>. The page polls the server every 5 seconds,
-so changes to the queue or the deferred log appear without a reload.
+so changes to the queue or the tracking item store appear without a reload.
 
 You can also run the server in the foreground:
 
@@ -52,28 +53,14 @@ one that owns `.local/queue/`) automatically.
 | Source | Where it reads | Open items |
 |---|---|---|
 | Queue | `.local/queue/tasks.json` (status != `done`) | pending + claimed tasks |
-| Deferred | `docs/deferred/open.md` | one item per `### DEF-…` heading |
-| Issues | `gh issue list --state open` (cached 60 s) | open GitHub issues |
+| Tracking | `docs/tracking/items.csv` | non-terminal items (`resolved` and `wontfix` excluded) |
 
-Deferred items show their raw state label in the Status column; the status
-filter groups them into `open`, `deferred`, `accepted`, `documented`,
-`capture`, and `other`. The archive (`docs/deferred/archive/YYYY-MM.md`) is
-not loaded as a source; each item's Detail link points at its archive entry.
-
-## Reconciliation
-
-Deferred items are linked to queue tasks deterministically:
-
-- a `- Task: <id>` field on the DEF entry (the durable link; comma-separated
-  ids are allowed),
-- a DEF id named in a task's `goal`, `notes`, or `title`, or
-- a conservative candidate match: every significant token of an open task id
-  appears in the DEF id.
-
-A deferred item linked to an open or claimed task is **covered**; one linked
-only to done tasks is **stale** (needs cleanup); the rest are **open**. Covered
-and stale items are hidden from the default view and the **Open items** KPI;
-tick **Show covered/stale** to include them.
+Tracking items show their `state` in the Status column; the status filter
+groups them into `open`, `pending`, `doing`, `deferred`, `blocked`,
+`disputed`, `accepted`, and `other`. The `track` column is the category. The
+`task` column links an item to a queue task; the link is shown in the expanded
+detail. Each item's link points at its file under
+`docs/tracking/items/<YYYY-MM>/<id>.md`.
 
 ## Groom
 
@@ -111,9 +98,7 @@ Every item gets an automatic priority; a manual override always wins.
 
 - **Queue tasks:** claimed → P0; pending, all dependencies done, lane 1 → P1;
   pending, ready, lane 2 → P2; pending with unmet dependencies → P3.
-- **Deferred items:** operator action or lane documentation lock → P1; open →
-  P2; accepted, deferred, deviation, scheduled, or by design → P3.
-- **GitHub issues:** a `P0`–`P3` label if present, otherwise P2.
+- **Tracking items:** `high` → P1; `medium` → P2; `low` → P3; missing → P2.
 
 Levels: **P0** Critical · **P1** High · **P2** Medium · **P3** Low.
 
@@ -121,8 +106,9 @@ Levels: **P0** Critical · **P1** High · **P2** Medium · **P3** Low.
 
 Each row shows the item's ID under the title with a **Copy** button (the
 expanded detail repeats it). The copied value is the queue task ID for queue
-items (for example `perf-calibration-phase`, usable with `queue-control.ps1`),
-the `DEF-…` ID for deferred items, and `#<n>` for issues.
+items (for example `perf-calibration-phase`, usable with `queue-control.ps1`)
+and the tracking item ID for tracking items (for example `C4-2` or
+`DEF-2026-12-26-token-opt-compaction-window`).
 
 Expand a row to:
 
@@ -149,11 +135,10 @@ Each chart has a **Table** toggle for the same values in tabular form.
 
 ## Filters
 
-Search, show dismissed, and show covered/stale scope the KPIs, charts, and
-table together.
+Search and show dismissed scope the KPIs, charts, and table together.
 
 Source, priority, category, and status are multi-select dropdowns: open one and
-tick any number of values (for example Queue + Deferred, P0 + P1, or Open +
+tick any number of values (for example Queue + Tracking, P0 + P1, or Open +
 Deferred). Each option shows its faceted count — how many items would match if
 you added it — and the button label reads "All …", the single value, or "N
 selected". The **All** row clears that dimension. Clicking a priority column,

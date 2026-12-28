@@ -322,7 +322,7 @@
     <div class="top-row">
       <div>
         <h1>flex-odbc backlog</h1>
-        <p class="sub">Queue tasks, deferred items, and GitHub issues in one view.</p>
+        <p class="sub">Queue tasks and tracking items in one view.</p>
       </div>
       <div class="top-actions">
         <span id="live" class="live"><span class="live-dot"></span><span id="live-text">Connecting…</span></span>
@@ -363,7 +363,6 @@
       <div class="ms-panel" hidden></div>
     </div>
     <label class="check"><input id="f-dismissed" type="checkbox"> Show dismissed</label>
-    <label class="check" title="Include deferred items already covered by a queue task or linked only to done tasks"><input id="f-reconciled" type="checkbox"> Show covered/stale</label>
     <button id="f-reset" class="btn" type="button">Reset</button>
   </section>
 
@@ -414,8 +413,7 @@
       <div>Each item gets an automatic priority; a manual override always wins. Overrides and notes are stored in <code>.local/queue/backlog-meta.json</code> — source files are never modified.</div>
       <ul>
         <li><strong>Queue tasks:</strong> claimed → P0; pending with all dependencies done and lane 1 → P1; pending, ready, lane 2 → P2; pending with unmet dependencies → P3.</li>
-        <li><strong>Deferred items:</strong> operator action or lane documentation lock → P1; open → P2; accepted, deferred, deviation, scheduled, or by design → P3.</li>
-        <li><strong>GitHub issues:</strong> a <code>P0</code>–<code>P3</code> label if present, otherwise P2.</li>
+        <li><strong>Tracking items:</strong> <code>high</code> → P1; <code>medium</code> → P2; <code>low</code> → P3; missing → P2.</li>
       </ul>
       <div>Priority levels: <strong>P0</strong> Critical · <strong>P1</strong> High · <strong>P2</strong> Medium · <strong>P3</strong> Low.</div>
     </div>
@@ -424,7 +422,7 @@
   <details class="help card">
     <summary>Groom</summary>
     <div class="help-body">
-      <div>Deferred items are linked to queue tasks deterministically: a <code>- Task: &lt;id&gt;</code> field on the DEF entry, a DEF id named in a task's goal/notes/title, a task's <code>closes</code> array, or a conservative id-token match. A deferred item linked to an open or claimed task is <strong>covered</strong>; one linked only to done tasks is <strong>stale</strong> (needs cleanup). Covered and stale items are hidden from the default view and the “Open items” count; tick <strong>Show covered/stale</strong> to include them.</div>
+      <div>Tracking items come from <code>docs/tracking/items.csv</code>; terminal items (<code>resolved</code>, <code>wontfix</code>) are excluded. A <code>task</code> column links an item to a queue task; the link is shown in the expanded detail.</div>
       <ul>
         <li><strong>Groom</strong> first runs the local reconciliation scan (no LLM, no mutation) and writes <code>.local/queue/backlog-scan.json</code>, then runs <code>scripts/backlog-audit.ps1</code> on demand: the backlog cartographer and evaluator compare the tracking item store, generated views, roadmap, and queue against the current code, design, and git history, and write verdicts onto the items in <code>docs/tracking/items/</code>.</li>
         <li>The audit is cumulative: it keeps prior verdicts and evidence, re-verifies them, and records Priority and Effort for every open item. It never edits the queue; accepted code findings are queued separately with <code>scripts/queue-control.ps1 -AddTask</code>.</li>
@@ -441,11 +439,10 @@
   'use strict';
 
   const SOURCE_META = {
-    queue:    { label: 'Queue',     color: 'var(--series-1)' },
-    deferred: { label: 'Deferred',  color: 'var(--series-2)' },
-    issue:    { label: 'Issues',    color: 'var(--series-3)' },
+    queue:    { label: 'Queue',    color: 'var(--series-1)' },
+    tracking: { label: 'Tracking', color: 'var(--series-2)' },
   };
-  const SOURCE_ORDER = ['queue', 'deferred', 'issue'];
+  const SOURCE_ORDER = ['queue', 'tracking'];
   const PRIORITIES = ['P0', 'P1', 'P2', 'P3'];
   const PRIORITY_LABELS = { P0: 'Critical', P1: 'High', P2: 'Medium', P3: 'Low' };
   const PRIORITY_COLORS = {
@@ -463,7 +460,6 @@
       categories: new Set(),
       statuses: new Set(),
       showDismissed: false,
-      showReconciled: false,
     },
     sort: { key: 'priority', dir: 1 },
     expanded: new Set(),
@@ -579,7 +575,6 @@
     const ignored = Array.isArray(ignore) ? ignore : [ignore];
     return items.filter((it) => {
       if (it.dismissed && !f.showDismissed) return false;
-      if (it.reconciled && !f.showReconciled) return false;
       if (!ignored.includes('source') && f.sources.size && !f.sources.has(it.source)) return false;
       if (!ignored.includes('priority') && f.priorities.size && !f.priorities.has(it.priority)) return false;
       if (!ignored.includes('category') && f.categories.size && !f.categories.has(it.category)) return false;
@@ -1058,8 +1053,7 @@
     const sub = document.getElementById('items-sub');
     const sorted = sortItems(items);
     const totalAll = state.data ? state.data.items.filter((it) =>
-      (!it.dismissed || state.filters.showDismissed) &&
-      (!it.reconciled || state.filters.showReconciled)).length : 0;
+      (!it.dismissed || state.filters.showDismissed)).length : 0;
     const notes = [];
     if (state.filters.priorities.size) {
       notes.push(`priority: ${PRIORITIES.filter((p) => state.filters.priorities.has(p)).join(', ')}`);
@@ -1250,26 +1244,16 @@
         wrap.textContent = d.progress.map((p) => `${p.at || ''} · ${p.event || ''} · ${p.detail || ''}`).join('\n');
         info.append(h('div', { class: 'field' }, h('div', { class: 'field-label' }, 'Recent progress'), wrap));
       }
-    } else if (item.source === 'deferred') {
-      if (item.reconcile_label) add('Queue link', item.reconcile_label);
-      if (d.task) add('Task field', d.task, { code: true });
-      if (item.linked_tasks && item.linked_tasks.length) {
-        add('Linked tasks', item.linked_tasks.map((l) => `${l.id} (${l.status}, ${l.source})`));
-      }
-      add('Needed', d.needed, { pre: true });
-      add('Function', d.function);
-      add('Draft', d.draft, { code: true });
-      add('Detail', d.detail, { code: true });
-      add('Found by', d.found_by);
-      add('Observed', d.observed, { pre: true });
-      add('Expected', d.expected, { pre: true });
-    } else if (item.source === 'issue') {
-      add('Body', d.body, { pre: true });
-      add('Labels', d.labels);
-      add('Assignees', d.assignees);
-      add('Milestone', d.milestone);
-      add('Created', d.created_at);
-      add('Updated', d.updated_at);
+    } else if (item.source === 'tracking') {
+      add('Kind', d.kind);
+      add('Track', d.track);
+      add('Effort', d.effort);
+      add('Date', d.date);
+      add('Updated', d.updated);
+      add('Task', d.task, { code: true });
+      add('PR', d.pr, { code: true });
+      add('Plan', d.plan, { code: true });
+      add('Item file', d.detail, { code: true });
     }
 
     if (item.notes) add('My notes', item.notes, { pre: true });
@@ -1332,10 +1316,10 @@
     ['blocked', 'Blocked'],
     ['fixing', 'Fixing'],
     ['pending', 'Pending'],
+    ['doing', 'Doing'],
     ['accepted', 'Accepted'],
     ['deferred', 'Deferred'],
-    ['documented', 'Documented'],
-    ['capture', 'Capture'],
+    ['disputed', 'Disputed'],
     ['other', 'Other'],
     ['open', 'Open'],
   ];
@@ -1460,7 +1444,6 @@
     const allCategories = new Set();
     for (const it of state.data.items) {
       if (it.dismissed && !f.showDismissed) continue;
-      if (it.reconciled && !f.showReconciled) continue;
       allCategories.add(it.category);
     }
     const categoryOptions = [...allCategories]
@@ -1508,7 +1491,6 @@
     const f = state.filters;
     document.getElementById('f-q').value = f.q;
     document.getElementById('f-dismissed').checked = f.showDismissed;
-    document.getElementById('f-reconciled').checked = f.showReconciled;
   }
 
   function isEditing() {
@@ -1702,10 +1684,6 @@
       state.filters.showDismissed = e.target.checked;
       render();
     });
-    document.getElementById('f-reconciled').addEventListener('change', (e) => {
-      state.filters.showReconciled = e.target.checked;
-      render();
-    });
     document.getElementById('f-reset').addEventListener('click', () => {
       state.filters = {
         q: '',
@@ -1714,7 +1692,6 @@
         categories: new Set(),
         statuses: new Set(),
         showDismissed: false,
-        showReconciled: false,
       };
       syncControls();
       render();
