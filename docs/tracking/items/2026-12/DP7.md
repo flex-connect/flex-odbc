@@ -1,6 +1,6 @@
 ---
 id: DP7
-kind: finding
+kind: issue
 state: open
 status_text: open
 title: Async execution uses panic unwinding as control flow and runs the entry body twice

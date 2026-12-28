@@ -1,6 +1,6 @@
 ---
 id: DP4
-kind: finding
+kind: issue
 state: open
 status_text: open
 title: Production module cycles remain in the `odbc` SCC and `config <-> odbc`

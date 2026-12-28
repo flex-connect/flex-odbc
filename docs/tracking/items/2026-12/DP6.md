@@ -1,6 +1,6 @@
 ---
 id: DP6
-kind: finding
+kind: issue
 state: open
 status_text: open
 title: `live_handles` is `pub` though only tests call it

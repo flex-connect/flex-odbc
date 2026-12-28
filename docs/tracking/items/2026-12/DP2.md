@@ -1,6 +1,6 @@
 ---
 id: DP2
-kind: finding
+kind: issue
 state: open
 status_text: open
 title: `Connection` lifecycle is split across four atomics, two mutexes, and `ConnectCancel`; no connection state enum

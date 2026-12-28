@@ -1,6 +1,6 @@
 ---
 id: DP8
-kind: finding
+kind: issue
 state: open
 status_text: open
 title: FFI statement modules still hold the statement domain; `fetch.rs` and `exec.rs` exceed 3,000 lines

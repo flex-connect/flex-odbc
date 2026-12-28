@@ -1,8 +1,8 @@
 id,kind,state,track,priority,effort,date,title,task,pr,plan,updated
-C4-2,finding,open,compliance,high,M,2026-12-27,"autocommit, SQLEndTran, and SQL_TXN_CAPABLE disagree.",compliance-c4-2-autocommit-txn-capable,,PT-04,2026-12-27
-C5,finding,open,compliance,high,S,2026-12-27,gRPC DeadlineExceeded is treated as a fatal protocol error (08S01) instead of a timeout (HYT00).,,,PT-01,2026-12-27
-DP7,finding,open,design-patterns,high,L,2026-12-27,Async execution uses panic unwinding as control flow and runs the entry body twice,,,PT-05,2026-12-27
-F29,finding,open,architecture,high,S,2026-12-27,"gRPC `DeadlineExceeded` maps to fatal `Protocol`, so a query timeout can shut down the session instead of returning `HYT00`",,,PT-01,2026-12-27
+C4-2,issue,open,compliance,high,M,2026-12-27,"autocommit, SQLEndTran, and SQL_TXN_CAPABLE disagree.",compliance-c4-2-autocommit-txn-capable,,PT-04,2026-12-27
+C5,issue,open,compliance,high,S,2026-12-27,gRPC DeadlineExceeded is treated as a fatal protocol error (08S01) instead of a timeout (HYT00).,,,PT-01,2026-12-27
+DP7,issue,open,design-patterns,high,L,2026-12-27,Async execution uses panic unwinding as control flow and runs the entry body twice,,,PT-05,2026-12-27
+F29,issue,open,architecture,high,S,2026-12-27,"gRPC `DeadlineExceeded` maps to fatal `Protocol`, so a query timeout can shut down the session instead of returning `HYT00`",,,PT-01,2026-12-27
 G3-3,grooming,open,memory,high,M,2026-12-27,"`SQLFreeHandle(STMT)` teardown is fire-and-forget, so server cursors leak",memory-g3-teardown-resend,,PT-08,2026-12-27
 G3-X1,grooming,open,memory,high,M,2026-12-27,`Connection::release` is a second fire-and-forget teardown that leaks a whole server connection,memory-g3-teardown-resend,,PT-08,2026-12-27
 G7-1,grooming,open,workflow,high,L,2026-12-27,"one model reviews its own work, and merges are automatic",,,PT-06,2026-12-27
@@ -11,27 +11,27 @@ G7-6,grooming,open,workflow,high,L,2026-12-27,"""one ODBC function per PR"" is t
 G7-7,grooming,open,workflow,high,M,2026-12-27,"lint guardrails are narrow, and 6 of 11 crates do not opt in",,,PT-20,2026-12-27
 G7-8,grooming,open,workflow,high,L,2026-12-27,very large source files fight the agent's read and edit tools,,,PT-23,2026-12-27
 G8-7,grooming,open,architecture,high,L,2026-12-27,"the statement lifecycle is flag soup, not a state machine",,,PT-22,2026-12-27
-P19,finding,open,performance,high,L,2026-12-27,Each cell is copied 2–3 times between the page and the application buffer.,,,PT-07,2026-12-27
-P20,finding,open,performance,high,S,2026-12-27,A static cursor requests a page on every fetch even when the rows are already buffered.,,,PT-03,2026-12-27
-Q1,finding,open,testing,high,M,2026-12-27,Deadline tests assert elapsed bounds only 1–1.8x the deadline,,,PT-30,2026-12-27
-S10,finding,open,security,high,S,2026-12-27,"A gRPC `DeadlineExceeded` maps to fatal `IpcError::Protocol`, so a timed-out call shuts the session down",,,PT-01,2026-12-27
-W23,finding,open,workflow,high,L,2026-12-27,workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift,,,"PT-06, PT-21",2026-12-27
-A3,finding,open,ffi,medium,M,2026-12-27,overlapping dialogs can leave the window class registered with a stale `WNDPROC`,,,PT-13,2026-12-27
-A4,finding,open,ffi,medium,M,2026-12-27,setup provider pipe threads detach without a module pin when the job object is unavailable,,,PT-13,2026-12-27
-C6,finding,open,compliance,medium,M,2026-12-27,many defined SQLGetInfo types still return the format default.,,,PT-10,2026-12-27
-C8,finding,open,compliance,medium,M,2026-12-27,SQLGetFunctions reports SQLBrowseConnect as supported even when the sidecar cannot do it.,,,PT-10,2026-12-27
-DP1,finding,open,design-patterns,medium,M,2026-12-27,"Cursor checkout/restore has no generation, so `restore_cursor` can resurrect a closed cursor or overwrite a concurrent state change",,,PT-08,2026-12-27
-DP10,finding,open,design-patterns,medium,L,2026-12-27,"Long functions remain: 44 over 120 lines, 4 over 200; 30 `too_many_lines` allows in `sdk/src`",,,PT-22,2026-12-27
-DP11,finding,open,design-patterns,medium,L,2026-12-27,"Mock sidecar `mod.rs` is 10,741 lines with string-based mode dispatch",,,PT-23,2026-12-27
-DP2,finding,open,design-patterns,medium,L,2026-12-27,"`Connection` lifecycle is split across four atomics, two mutexes, and `ConnectCancel`; no connection state enum",,,PT-22,2026-12-27
-DP3,finding,open,design-patterns,medium,L,2026-12-27,"`setup_engine/dialog.rs` is a 7,409-line god module mixing dialog model, Win32 adapter, and test hooks",,,PT-23,2026-12-27
-DP4,finding,open,design-patterns,medium,L,2026-12-27,Production module cycles remain in the `odbc` SCC and `config <-> odbc`,,,PT-16,2026-12-27
-DP8,finding,open,design-patterns,medium,L,2026-12-27,"FFI statement modules still hold the statement domain; `fetch.rs` and `exec.rs` exceed 3,000 lines",,,PT-22,2026-12-27
-DP9,finding,open,design-patterns,medium,L,2026-12-27,Domain code still posts diagnostics and returns `SQLRETURN` as a side effect,,,PT-22,2026-12-27
-F26,finding,open,architecture,medium,L,2026-12-27,ANSI whole-character truncation re-encodes the growing prefix per character (O(n²)) on sidecar-controlled descriptor text,arch-f26-ansi-whole-char-quadratic,,PT-18,2026-12-27
-F30,finding,open,architecture,medium,L,2026-12-27,"Host modules form production dependency cycles (`oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `config`↔`odbc`/`setup_engine`, `trace`↔`odbc`)",arch-f30-module-cycles,,PT-16,2026-12-27
-F31,finding,open,architecture,medium,M,2026-12-27,`CursorGuard` takes the cursor out of `StmtState` and `restore_cursor` can overwrite a state change made during a fetch,arch-f31-cursor-checkout-state,,PT-08,2026-12-27
-F32,finding,open,architecture,medium,M,2026-12-27,"The default `tsql` profile unwraps `{fn ...}` without Appendix E renames, so ODBC scalar function names reach the sidecar",arch-f32-dialect-neutral-normalizer,,PT-09,2026-12-27
+P19,issue,open,performance,high,L,2026-12-27,Each cell is copied 2–3 times between the page and the application buffer.,,,PT-07,2026-12-27
+P20,issue,open,performance,high,S,2026-12-27,A static cursor requests a page on every fetch even when the rows are already buffered.,,,PT-03,2026-12-27
+Q1,issue,open,testing,high,M,2026-12-27,Deadline tests assert elapsed bounds only 1–1.8x the deadline,,,PT-30,2026-12-27
+S10,issue,open,security,high,S,2026-12-27,"A gRPC `DeadlineExceeded` maps to fatal `IpcError::Protocol`, so a timed-out call shuts the session down",,,PT-01,2026-12-27
+W23,issue,open,workflow,high,L,2026-12-27,workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift,,,"PT-06, PT-21",2026-12-27
+A3,issue,open,ffi,medium,M,2026-12-27,overlapping dialogs can leave the window class registered with a stale `WNDPROC`,,,PT-13,2026-12-27
+A4,issue,open,ffi,medium,M,2026-12-27,setup provider pipe threads detach without a module pin when the job object is unavailable,,,PT-13,2026-12-27
+C6,issue,open,compliance,medium,M,2026-12-27,many defined SQLGetInfo types still return the format default.,,,PT-10,2026-12-27
+C8,issue,open,compliance,medium,M,2026-12-27,SQLGetFunctions reports SQLBrowseConnect as supported even when the sidecar cannot do it.,,,PT-10,2026-12-27
+DP1,issue,open,design-patterns,medium,M,2026-12-27,"Cursor checkout/restore has no generation, so `restore_cursor` can resurrect a closed cursor or overwrite a concurrent state change",,,PT-08,2026-12-27
+DP10,issue,open,design-patterns,medium,L,2026-12-27,"Long functions remain: 44 over 120 lines, 4 over 200; 30 `too_many_lines` allows in `sdk/src`",,,PT-22,2026-12-27
+DP11,issue,open,design-patterns,medium,L,2026-12-27,"Mock sidecar `mod.rs` is 10,741 lines with string-based mode dispatch",,,PT-23,2026-12-27
+DP2,issue,open,design-patterns,medium,L,2026-12-27,"`Connection` lifecycle is split across four atomics, two mutexes, and `ConnectCancel`; no connection state enum",,,PT-22,2026-12-27
+DP3,issue,open,design-patterns,medium,L,2026-12-27,"`setup_engine/dialog.rs` is a 7,409-line god module mixing dialog model, Win32 adapter, and test hooks",,,PT-23,2026-12-27
+DP4,issue,open,design-patterns,medium,L,2026-12-27,Production module cycles remain in the `odbc` SCC and `config <-> odbc`,,,PT-16,2026-12-27
+DP8,issue,open,design-patterns,medium,L,2026-12-27,"FFI statement modules still hold the statement domain; `fetch.rs` and `exec.rs` exceed 3,000 lines",,,PT-22,2026-12-27
+DP9,issue,open,design-patterns,medium,L,2026-12-27,Domain code still posts diagnostics and returns `SQLRETURN` as a side effect,,,PT-22,2026-12-27
+F26,issue,open,architecture,medium,L,2026-12-27,ANSI whole-character truncation re-encodes the growing prefix per character (O(n²)) on sidecar-controlled descriptor text,arch-f26-ansi-whole-char-quadratic,,PT-18,2026-12-27
+F30,issue,open,architecture,medium,L,2026-12-27,"Host modules form production dependency cycles (`oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `config`↔`odbc`/`setup_engine`, `trace`↔`odbc`)",arch-f30-module-cycles,,PT-16,2026-12-27
+F31,issue,open,architecture,medium,M,2026-12-27,`CursorGuard` takes the cursor out of `StmtState` and `restore_cursor` can overwrite a state change made during a fetch,arch-f31-cursor-checkout-state,,PT-08,2026-12-27
+F32,issue,open,architecture,medium,M,2026-12-27,"The default `tsql` profile unwraps `{fn ...}` without Appendix E renames, so ODBC scalar function names reach the sidecar",arch-f32-dialect-neutral-normalizer,,PT-09,2026-12-27
 G3-2,grooming,open,memory,medium,M,2026-12-27,`release_cursor` keeps the dead cursor's page after a fatal transport failure,memory-g3-2-release-cursor-fatal-drop,,PT-08,2026-12-27
 G5-17,grooming,open,ffi,medium,M,2026-12-27,parent teardown child-check/remove window is not locally atomic,,,PT-19,2026-12-27
 G6-9,grooming,open,security,medium,M,2026-12-27,"auth after a 64 MiB decode, no connection cap, session before TLS",,,PT-11,2026-12-27
@@ -41,53 +41,53 @@ G7-17,grooming,open,workflow,medium,L,2026-12-27,no fast in-loop feedback and no
 G7-22,grooming,open,workflow,medium,L,2026-12-27,"""read-only"" roles have write-capable shells",,,"PT-06, PT-21",2026-12-27
 G7-23,grooming,open,workflow,medium,L,2026-12-27,no server-side protection for the agent rulebook and CI,,,"PT-06, PT-21",2026-12-27
 G8-30,grooming,open,architecture,medium,L,2026-12-27,core flows need the ABI plus gRPC to test,,,PT-22,2026-12-27
-M10,finding,open,memory,medium,M,2026-12-27,"A fetch raises the statement diagnostic cap to `fetch_record_cap`, up to 262,140 records; they stay until the next statement call.",,,"PT-15, PT-25",2026-12-27
-P16,finding,open,performance,medium,M,2026-12-27,A bound fetch allocates a `DiagSink` per row.,,,PT-15,2026-12-27
-P17,finding,open,performance,medium,M,2026-12-27,GUID→character rendering allocates per byte.,,,"PT-15, PT-24",2026-12-27
-P21,finding,open,performance,medium,M,2026-12-27,Static cursor rows are cloned twice per row.,,,PT-14,2026-12-27
-Q2,finding,open,testing,medium,M,2026-12-27,2 s `WAIT` upper bounds on local fails-fast/cancel assertions,,,PT-30,2026-12-27
-Q3,finding,open,testing,medium,M,2026-12-27,Fixed sleeps used as synchronization with mock or worker,,,PT-30,2026-12-27
-Q4,finding,open,testing,medium,M,2026-12-27,Idle-close negative windows and reconnect race never prove a close,,,PT-30,2026-12-27
-Q5,finding,open,testing,medium,M,2026-12-27,"`PENDING_REPLAY` test asserts only `is_err()`, not the deviation",,,PT-30,2026-12-27
-Q6,finding,open,testing,medium,L,2026-12-27,`tools/perf` tests have no CI runner; clippy excludes the crate,,,"PT-21, PT-30",2026-12-27
-S11,finding,open,security,medium,M,2026-12-27,`SetupProvider` exe is spawned with no DACL or SHA-256 check,security-s7-parent-folder-dacl,,PT-12,2026-12-27
-S6,finding,open,security,medium,S,2026-12-27,"Device-code `verification_uri_complete` is opened via `ShellExecuteW(""open"", url)` without scheme validation",,,PT-02,2026-12-27
-T1,finding,open,concurrency,medium,M,2026-12-27,OAuth shared-flight wait holds a per-key mutex across network/consent I/O and ignores cancel,concurrency-t1-oauth-flight-cancel,,PT-29,2026-12-27
-T2,finding,open,concurrency,medium,M,2026-12-27,"Cancel during the pre-publish window (reopen, marker drop) is lost",concurrency-t2-cancel-pre-publish-window,,PT-29,2026-12-27
-T3,finding,open,concurrency,medium,M,2026-12-27,`cancel_queued` sets the flag without waking the slot waiter,concurrency-t3-cancel-queued-wakeup,,PT-29,2026-12-27
-V1,finding,open,wire,medium,M,2026-12-27,`ApiKeyAuth.location = 3` removed without `reserved 3;`,,,PT-31,2026-12-27
-V10,finding,open,wire,medium,M,2026-12-27,ADR 0041 proposed `supports_live_cursors = 19/26` collides with `supports_browse_connect = 19/26`,,,PT-31,2026-12-27
-V2,finding,open,wire,medium,M,2026-12-27,server SDK reply shape omits `BrowseConnect` (Rust/C#/Java) and `AuthConfig` (C#/Java),,,PT-31,2026-12-27
-V3,finding,open,wire,medium,M,2026-12-27,"cancel for a target not in flight returns `success=false` + SQLSTATE, contradicting ADR 0002",,,PT-31,2026-12-27
-V4,finding,open,wire,medium,M,2026-12-27,C#/Java server SDKs lack the one-data-request busy rule and release the in-flight entry on cancel,,,PT-31,2026-12-27
-W11,finding,open,workflow,medium,L,2026-12-27,§4.1 names `block-reviewer-writes.mjs` and `second-family-reviewer` as applied; neither exists,,,PT-06,2026-12-27
-W12,finding,open,workflow,medium,M,2026-12-27,"conflict-repair brief carries raw task JSON, bypassing `Remove-CredentialText`",,,PT-20,2026-12-27
-W13,finding,open,workflow,medium,M,2026-12-27,`Get-TriageGatePlan` docs-only mirror omits `CLAUDE.md`,,,PT-20,2026-12-27
-W14,finding,open,workflow,medium,M,2026-12-27,`Get-PrFollowUpDeniedTools` misses `MultiEdit`/`NotebookEdit` and `git worktree`,,,PT-20,2026-12-27
-W15,finding,open,workflow,medium,M,2026-12-27,`Wait-ForChecks` has no general failed-run rerun,,,PT-20,2026-12-27
-W25,finding,open,workflow,medium,L,2026-12-27,risky-path list for the second-family trigger misses security paths,,,"PT-06, PT-21",2026-12-27
+M10,issue,open,memory,medium,M,2026-12-27,"A fetch raises the statement diagnostic cap to `fetch_record_cap`, up to 262,140 records; they stay until the next statement call.",,,"PT-15, PT-25",2026-12-27
+P16,issue,open,performance,medium,M,2026-12-27,A bound fetch allocates a `DiagSink` per row.,,,PT-15,2026-12-27
+P17,issue,open,performance,medium,M,2026-12-27,GUID→character rendering allocates per byte.,,,"PT-15, PT-24",2026-12-27
+P21,issue,open,performance,medium,M,2026-12-27,Static cursor rows are cloned twice per row.,,,PT-14,2026-12-27
+Q2,issue,open,testing,medium,M,2026-12-27,2 s `WAIT` upper bounds on local fails-fast/cancel assertions,,,PT-30,2026-12-27
+Q3,issue,open,testing,medium,M,2026-12-27,Fixed sleeps used as synchronization with mock or worker,,,PT-30,2026-12-27
+Q4,issue,open,testing,medium,M,2026-12-27,Idle-close negative windows and reconnect race never prove a close,,,PT-30,2026-12-27
+Q5,issue,open,testing,medium,M,2026-12-27,"`PENDING_REPLAY` test asserts only `is_err()`, not the deviation",,,PT-30,2026-12-27
+Q6,issue,open,testing,medium,L,2026-12-27,`tools/perf` tests have no CI runner; clippy excludes the crate,,,"PT-21, PT-30",2026-12-27
+S11,issue,open,security,medium,M,2026-12-27,`SetupProvider` exe is spawned with no DACL or SHA-256 check,security-s7-parent-folder-dacl,,PT-12,2026-12-27
+S6,issue,open,security,medium,S,2026-12-27,"Device-code `verification_uri_complete` is opened via `ShellExecuteW(""open"", url)` without scheme validation",,,PT-02,2026-12-27
+T1,issue,open,concurrency,medium,M,2026-12-27,OAuth shared-flight wait holds a per-key mutex across network/consent I/O and ignores cancel,concurrency-t1-oauth-flight-cancel,,PT-29,2026-12-27
+T2,issue,open,concurrency,medium,M,2026-12-27,"Cancel during the pre-publish window (reopen, marker drop) is lost",concurrency-t2-cancel-pre-publish-window,,PT-29,2026-12-27
+T3,issue,open,concurrency,medium,M,2026-12-27,`cancel_queued` sets the flag without waking the slot waiter,concurrency-t3-cancel-queued-wakeup,,PT-29,2026-12-27
+V1,issue,open,wire,medium,M,2026-12-27,`ApiKeyAuth.location = 3` removed without `reserved 3;`,,,PT-31,2026-12-27
+V10,issue,open,wire,medium,M,2026-12-27,ADR 0041 proposed `supports_live_cursors = 19/26` collides with `supports_browse_connect = 19/26`,,,PT-31,2026-12-27
+V2,issue,open,wire,medium,M,2026-12-27,server SDK reply shape omits `BrowseConnect` (Rust/C#/Java) and `AuthConfig` (C#/Java),,,PT-31,2026-12-27
+V3,issue,open,wire,medium,M,2026-12-27,"cancel for a target not in flight returns `success=false` + SQLSTATE, contradicting ADR 0002",,,PT-31,2026-12-27
+V4,issue,open,wire,medium,M,2026-12-27,C#/Java server SDKs lack the one-data-request busy rule and release the in-flight entry on cancel,,,PT-31,2026-12-27
+W11,issue,open,workflow,medium,L,2026-12-27,§4.1 names `block-reviewer-writes.mjs` and `second-family-reviewer` as applied; neither exists,,,PT-06,2026-12-27
+W12,issue,open,workflow,medium,M,2026-12-27,"conflict-repair brief carries raw task JSON, bypassing `Remove-CredentialText`",,,PT-20,2026-12-27
+W13,issue,open,workflow,medium,M,2026-12-27,`Get-TriageGatePlan` docs-only mirror omits `CLAUDE.md`,,,PT-20,2026-12-27
+W14,issue,open,workflow,medium,M,2026-12-27,`Get-PrFollowUpDeniedTools` misses `MultiEdit`/`NotebookEdit` and `git worktree`,,,PT-20,2026-12-27
+W15,issue,open,workflow,medium,M,2026-12-27,`Wait-ForChecks` has no general failed-run rerun,,,PT-20,2026-12-27
+W25,issue,open,workflow,medium,L,2026-12-27,risky-path list for the second-family trigger misses security paths,,,"PT-06, PT-21",2026-12-27
 DEF-2026-12-24-perf-ci-stage2-compare-enforce,def,open,ci,medium,M,2026-12-24,CI perf job Stage 2 compare/enforce landed; Stage 3 required-check promotion remains,,,,2026-12-27
-A1,finding,open,ffi,low,M,2026-12-27,dm-proxy's 57 exports have no `catch_unwind` firewall,ffi-a1-a2-dm-proxy-firewall,,PT-26,2026-12-27
-A2,finding,open,ffi,low,M,2026-12-27,"dm-proxy forwards every export through a variadic `fn(usize, ...) -> isize` transmute",ffi-a1-a2-dm-proxy-firewall,,PT-26,2026-12-27
-A5,finding,open,ffi,low,M,2026-12-27,failed `UnregisterClassW` result is ignored,,,"PT-13, PT-26",2026-12-27
-A6,finding,open,ffi,low,M,2026-12-27,`dialog_module_handle` ignores `GetModuleHandleExW` failure,,,"PT-13, PT-26",2026-12-27
-A7,finding,open,ffi,low,L,2026-12-27,parameter array offsets use plain `+` (debug panic vs release wrap),,,"PT-18, PT-26",2026-12-27
-C4-15,finding,open,compliance,low,L,2026-12-27,bound ANSI character columns can split a DBCS character.,,,PT-18,2026-12-27
-C4-4,finding,open,compliance,low,M,2026-12-27,SQLFreeHandle(DBC) does not check `connected`.,,,PT-19,2026-12-27
-DP12,finding,open,design-patterns,low,L,2026-12-27,FFI code still passes statement ids as `usize`,,,PT-16,2026-12-27
-DP13,finding,open,design-patterns,low,M,2026-12-27,"`take_cursor` means both ""check out"" and ""discard""",,,PT-08,2026-12-27
-DP14,finding,open,design-patterns,low,L,2026-12-27,`Descriptor.diags` is `pub`,,,PT-16,2026-12-27
-DP15,finding,open,design-patterns,low,M,2026-12-27,`TIMEOUT_OVERRIDE_MS` test seam is not behind `test-seams`,,,PT-13,2026-12-27
-DP16,finding,open,design-patterns,low,L,2026-12-27,`Cursor` exposes public fields read directly by statement code,,,PT-16,2026-12-27
-DP17,finding,open,design-patterns,low,M,2026-12-27,`SidecarCapabilities` sits behind a `Mutex` and is cloned on every read,,,PT-26,2026-12-27
-DP18,finding,open,design-patterns,low,L,2026-12-27,Wire proto types leak into descriptor and conversion domain data,,,PT-16,2026-12-27
-DP19,finding,open,design-patterns,low,S,2026-12-27,A few diagnostic message copies remain,,,"PT-17, PT-26",2026-12-27
-DP5,finding,open,design-patterns,low,L,2026-12-27,`too_many_lines` ratchet scans only `sdk/src`; server crate allows are unratcheted,,,PT-23,2026-12-27
-DP6,finding,open,design-patterns,low,L,2026-12-27,`live_handles` is `pub` though only tests call it,,,PT-16,2026-12-27
-F27,finding,open,architecture,low,M,2026-12-27,"The export-surface guard cannot fail on the ""N exported symbols"" phrasing and does not scan `.claude/rules/`; counts already drift",,,PT-20,2026-12-27
-F28,finding,open,architecture,low,M,2026-12-27,The normative wire rule still omits the `date`/`time` `Value` kinds (G1-X2 residual),,,PT-20,2026-12-27
-F33,finding,open,architecture,low,M,2026-12-27,Deferred teardown notices flush only when a later request or notice takes the slot; an idle session keeps them queued,,,"PT-08, PT-26",2026-12-27
-F34,finding,open,architecture,low,L,2026-12-27,"`Cursor.page`, `ResultSet.result`, and `TypeInfo` fields expose proto types as `pub`",,,"PT-16, PT-26",2026-12-27
+A1,issue,open,ffi,low,M,2026-12-27,dm-proxy's 57 exports have no `catch_unwind` firewall,ffi-a1-a2-dm-proxy-firewall,,PT-26,2026-12-27
+A2,issue,open,ffi,low,M,2026-12-27,"dm-proxy forwards every export through a variadic `fn(usize, ...) -> isize` transmute",ffi-a1-a2-dm-proxy-firewall,,PT-26,2026-12-27
+A5,issue,open,ffi,low,M,2026-12-27,failed `UnregisterClassW` result is ignored,,,"PT-13, PT-26",2026-12-27
+A6,issue,open,ffi,low,M,2026-12-27,`dialog_module_handle` ignores `GetModuleHandleExW` failure,,,"PT-13, PT-26",2026-12-27
+A7,issue,open,ffi,low,L,2026-12-27,parameter array offsets use plain `+` (debug panic vs release wrap),,,"PT-18, PT-26",2026-12-27
+C4-15,issue,open,compliance,low,L,2026-12-27,bound ANSI character columns can split a DBCS character.,,,PT-18,2026-12-27
+C4-4,issue,open,compliance,low,M,2026-12-27,SQLFreeHandle(DBC) does not check `connected`.,,,PT-19,2026-12-27
+DP12,issue,open,design-patterns,low,L,2026-12-27,FFI code still passes statement ids as `usize`,,,PT-16,2026-12-27
+DP13,issue,open,design-patterns,low,M,2026-12-27,"`take_cursor` means both ""check out"" and ""discard""",,,PT-08,2026-12-27
+DP14,issue,open,design-patterns,low,L,2026-12-27,`Descriptor.diags` is `pub`,,,PT-16,2026-12-27
+DP15,issue,open,design-patterns,low,M,2026-12-27,`TIMEOUT_OVERRIDE_MS` test seam is not behind `test-seams`,,,PT-13,2026-12-27
+DP16,issue,open,design-patterns,low,L,2026-12-27,`Cursor` exposes public fields read directly by statement code,,,PT-16,2026-12-27
+DP17,issue,open,design-patterns,low,M,2026-12-27,`SidecarCapabilities` sits behind a `Mutex` and is cloned on every read,,,PT-26,2026-12-27
+DP18,issue,open,design-patterns,low,L,2026-12-27,Wire proto types leak into descriptor and conversion domain data,,,PT-16,2026-12-27
+DP19,issue,open,design-patterns,low,S,2026-12-27,A few diagnostic message copies remain,,,"PT-17, PT-26",2026-12-27
+DP5,issue,open,design-patterns,low,L,2026-12-27,`too_many_lines` ratchet scans only `sdk/src`; server crate allows are unratcheted,,,PT-23,2026-12-27
+DP6,issue,open,design-patterns,low,L,2026-12-27,`live_handles` is `pub` though only tests call it,,,PT-16,2026-12-27
+F27,issue,open,architecture,low,M,2026-12-27,"The export-surface guard cannot fail on the ""N exported symbols"" phrasing and does not scan `.claude/rules/`; counts already drift",,,PT-20,2026-12-27
+F28,issue,open,architecture,low,M,2026-12-27,The normative wire rule still omits the `date`/`time` `Value` kinds (G1-X2 residual),,,PT-20,2026-12-27
+F33,issue,open,architecture,low,M,2026-12-27,Deferred teardown notices flush only when a later request or notice takes the slot; an idle session keeps them queued,,,"PT-08, PT-26",2026-12-27
+F34,issue,open,architecture,low,L,2026-12-27,"`Cursor.page`, `ResultSet.result`, and `TypeInfo` fields expose proto types as `pub`",,,"PT-16, PT-26",2026-12-27
 G1-1,grooming,open,architecture,low,S,2026-12-27,transport runs OAuth and creates SQLSTATEs,,,PT-17,2026-12-27
 G1-X2,grooming,open,architecture,low,M,2026-12-27,the normative wire rule is stale on page size and value kinds,,,PT-20,2026-12-27
 G2-3,grooming,open,performance,low,M,2026-12-27,Cut the fixed per-call cost of `SQLFetch` / `SQLGetData`,,,PT-15,2026-12-27
@@ -104,63 +104,63 @@ G6-5,grooming,open,security,low,M,2026-12-27,secrets in non-zeroized buffers,,,P
 G7-24,grooming,open,workflow,low,L,2026-12-27,documentation and hygiene items,,,PT-21,2026-12-27
 G8,grooming,open,docs,low,S,2026-12-27,id-only Detail anchors,audit-g8-detail-anchor-convention,,,2026-12-27
 G9,grooming,open,wire,low,S,2026-12-27,wire-capabilities rule drift,audit-g9-wire-capabilities-rule,,,2026-12-27
-M11,finding,open,memory,low,M,2026-12-27,"A page request is sent while the old page is still installed; the old page, wire buffer, and new page coexist until install.",,,"PT-14, PT-25",2026-12-27
-M12,finding,open,memory,low,M,2026-12-27,`take_positioned_row` clones the page row and then clones it again into `current`.,,,"PT-14, PT-25",2026-12-27
-M13,finding,open,memory,low,M,2026-12-27,The server accept loop's `JoinSet` keeps finished connection tasks until shutdown because `join_next` runs only after the accept loop ends.,,,"PT-11, PT-25",2026-12-27
-M14,finding,open,memory,low,M,2026-12-27,Pre-auth TCP connections are not capped by `max_connections`; the cap applies only when the first authorized call creates a session.,,,"PT-11, PT-25",2026-12-27
-M6,finding,open,memory,low,M,2026-12-27,`Connection.pre_connect_attributes` grows per successful pre-connect forwarded set with no dedup or cap and is not cleared on connect.,memory-m6-pre-connect-attribute-retention,,PT-25,2026-12-27
-M7,finding,open,memory,low,M,2026-12-27,`Sidecar.deferred` is an unbounded `VecDeque<DeferredNotice>`; teardowns racing one long query queue without a cap.,memory-m7-deferred-teardown-queue-cap,,"PT-08, PT-25",2026-12-27
-M8,finding,open,memory,low,M,2026-12-27,"The async worker thread is detached, never joined, and not module-pinned; it holds `Arc<Statement>` after the handle is freed.",memory-m8-async-worker-pin,,PT-25,2026-12-27
-M9,finding,open,memory,low,M,2026-12-27,`read_material` reads a token/PEM file whole with no size cap before the parser rejects an oversized one.,memory-m9-read-material-size-cap,,PT-25,2026-12-27
-P18,finding,open,performance,low,M,2026-12-27,`Sidecar::capabilities()` clones the capability snapshot per call.,,,"PT-15, PT-24",2026-12-27
-P22,finding,open,performance,low,M,2026-12-27,The request size is measured twice per request.,,,"PT-15, PT-24",2026-12-27
-P24,finding,open,performance,low,M,2026-12-27,The Rust sample clones each page into `buffered`.,,,PT-24,2026-12-27
-P25,finding,open,performance,low,M,2026-12-27,The server runs every call on the blocking pool.,,,"PT-15, PT-24",2026-12-27
-Q10,finding,open,testing,low,M,2026-12-27,OAuth tests remove `FLEX_ODBC_OAUTH_CACHE_ROOT` without restoring,,,PT-30,2026-12-27
-Q11,finding,open,testing,low,M,2026-12-27,`replay-scenarios.ps1` waits for a scenario with no timeout,,,PT-30,2026-12-27
-Q12,finding,open,testing,low,L,2026-12-27,`check-fixture-freeze.ps1 -PrBase` is not run in CI,,,"PT-21, PT-30",2026-12-27
-Q13,finding,open,testing,low,L,2026-12-27,Hermetic script self-tests are not in the CI self-test list,,,"PT-21, PT-30",2026-12-27
-Q14,finding,open,testing,low,M,2026-12-27,Comment claims a registry lock-count proof that does not exist,,,PT-30,2026-12-27
-Q15,finding,open,testing,low,M,2026-12-27,`tools/dm-proxy` is built in CI but has no tests,,,PT-30,2026-12-27
-Q7,finding,open,testing,low,M,2026-12-27,Two `tools/perf` tests are `#[ignore]` and never run,,,PT-30,2026-12-27
-Q8,finding,open,testing,low,M,2026-12-27,`TestRoot::drop` discards registry delete error,,,PT-30,2026-12-27
-Q9,finding,open,testing,low,M,2026-12-27,Harness doc comment falsely says each test binary runs one test,,,PT-30,2026-12-27
-S1,finding,open,security,low,L,2026-12-27,Dismissed alerts #6 and #26 fall outside every approved-false-positive class; the current classifier would refuse both,security-s1-dismissed-alert-deviations,,PT-21,2026-12-27
-S12,finding,open,security,low,M,2026-12-27,"Reserved-name check omits `id_token`, so a sidecar can map `access_token` to `id_token`",,,PT-26,2026-12-27
-S13,finding,open,security,low,M,2026-12-27,"`read_material` reads the whole token, cert, or key file with no size cap",,,"PT-25, PT-26",2026-12-27
-S14,finding,open,security,low,L,2026-12-27,Dependabot minor/patch updates auto-merge after required checks with no human review,,,"PT-21, PT-26",2026-12-27
-S5,finding,open,security,low,L,2026-12-27,"The policy says CI runs ""the same scan"", but CI's `cargo deny check` omits `bans`",security-s5-ci-cargo-deny-bare,,PT-21,2026-12-27
-S7,finding,open,security,low,M,2026-12-27,"Launch path trust checks the exe file DACL/SHA-256 only, not its parent folders",security-s7-parent-folder-dacl,,PT-12,2026-12-27
-S8,finding,open,security,low,M,2026-12-27,Policy fuzz-target list omits `sql_normalize`,,,PT-26,2026-12-27
-S9,finding,open,security,low,L,2026-12-27,Detached `fuzz/Cargo.lock` and NuGet/Maven dependencies have no vulnerability/license scan,security-s9-fuzz-deny-scan,,PT-21,2026-12-27
-T10,finding,open,concurrency,low,M,2026-12-27,`enumerate::establish` lacks the launcher `establishing` guard,concurrency-t10-enumerate-establishing-guard,,PT-29,2026-12-27
-T4,finding,open,concurrency,low,M,2026-12-27,`trace::WRITER_MUTEX` held across file I/O,concurrency-t4-trace-writer-io,,PT-29,2026-12-27
-T5,finding,open,concurrency,low,M,2026-12-27,`restore_connections_on` vs concurrent DBC free leaks a sidecar connection,concurrency-t5-restore-connections-free-race,,PT-19,2026-12-27
-T6,finding,open,concurrency,low,M,2026-12-27,Descriptor free vs `SQLSetStmtAttr(APP_ROW_DESC/APP_PARAM_DESC)` associate race,concurrency-t6-descriptor-free-associate-race,,PT-19,2026-12-27
-T7,finding,open,concurrency,low,M,2026-12-27,Java `scheduleIdleClose` `future[0]` publication race,concurrency-t7-java-idle-future-publication,,PT-29,2026-12-27
-T8,finding,open,concurrency,low,M,2026-12-27,Mock `report_line`/`record_connection_string` append race,concurrency-t8-mock-report-append-race,,PT-29,2026-12-27
-T9,finding,open,concurrency,low,M,2026-12-27,`Channel::reserve_notice` bypasses `stop_claim`,concurrency-t9-reserve-notice-stop-claim,,PT-29,2026-12-27
-V11,finding,open,wire,low,M,2026-12-27,Rust/C#/Java samples ignore `max_bytes` on page-carrying requests,,,PT-31,2026-12-27
-V5,finding,open,wire,low,M,2026-12-27,C#/Java `RequestRouter` default returns `08001` + close for unhandled `GetTypeInfo`/`Bulk`,,,PT-31,2026-12-27
-V6,finding,open,wire,low,M,2026-12-27,`wire-protocol.md` lists omit `get_type_info`/`end_tran`/`bulk`/`GetTypeInfoRequest`/`auth.proto`/`diagnostic.proto`; `service.proto` says pipe transport,,,PT-20,2026-12-27
-V7,finding,open,wire,low,M,2026-12-27,`wire-results.md` scroll-field and diagnostics lists drift from the proto,,,PT-20,2026-12-27
-V8,finding,open,wire,low,M,2026-12-27,`wire-capabilities.md` auth_config gate and redaction rule drift from code,,,PT-20,2026-12-27
-V9,finding,open,wire,low,M,2026-12-27,"`SQL_POSITION` ""never crosses the wire"" contradicted by lock-changing `SetPosOperation::Position`",,,PT-20,2026-12-27
-W16,finding,open,workflow,low,M,2026-12-27,`Get-TaskDisplayState` shows `blocked (triaging)` for settled retry-exhausted/refused,,,PT-20,2026-12-27
-W17,finding,open,workflow,low,M,2026-12-27,`Get-EventLogFields` missing mappings for four events,,,PT-20,2026-12-27
-W18,finding,open,workflow,low,M,2026-12-27,`queue-progress.md` log example pads the stage; `Format-LogLine` pads only the actor,,,PT-20,2026-12-27
-W19,finding,open,workflow,low,M,2026-12-27,`Test-ReviewerTreeUnchanged` accepts `operator-fixed`; `queue-lanes.md` documents only `triage-fix`/`review-fix-done`,,,PT-20,2026-12-27
-W20,finding,open,workflow,low,L,2026-12-27,`task-architect.md` follow-up says recovery; code routes to the architect repair brief,,,"PT-06, PT-20",2026-12-27
-W21,finding,open,workflow,low,M,2026-12-27,`queue-lanes.md:1518-1527` stale staging text,,,PT-20,2026-12-27
-W22,finding,open,workflow,low,M,2026-12-27,`Get-TriageFixRefusal` does not forbid the CodeQL dismissal policy,,,PT-20,2026-12-27
-W26,finding,open,workflow,low,M,2026-12-27,CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1`,,,PT-20,2026-12-27
-W27,finding,open,workflow,low,M,2026-12-27,`CONTRIBUTING.md` tells contributors to use `.worktrees/lane<N>`,,,PT-20,2026-12-27
-W28,finding,open,workflow,low,M,2026-12-27,`CLAUDE.md` clippy command omits `--exclude flex-odbc-perf`,,,PT-20,2026-12-27
-W29,finding,open,workflow,low,L,2026-12-27,PR template and `task-reviewer.md` still say record deferrals in `docs/deferred.md`,,,"PT-06, PT-20",2026-12-27
-W30,finding,open,workflow,low,L,2026-12-27,`Test-ReviewerTreeUnchanged` returns OK without checking working-tree status after a recorded fix,,,PT-21,2026-12-27
-W31,finding,open,workflow,low,M,2026-12-27,"`fuzz`, `installer/custom-action`, and `tools/dm-proxy` are outside the workspace lints",,,PT-20,2026-12-27
-W7,finding,open,workflow,low,M,2026-12-27,"one emitted event is undocumented, one documented event has no producer, and `blocked` producers are misattributed",,,PT-20,2026-12-27
-W9,finding,open,workflow,low,M,2026-12-27,"the pending `.claude/` apply-record's ""before"" anchors are stale",,,PT-20,2026-12-27
+M11,issue,open,memory,low,M,2026-12-27,"A page request is sent while the old page is still installed; the old page, wire buffer, and new page coexist until install.",,,"PT-14, PT-25",2026-12-27
+M12,issue,open,memory,low,M,2026-12-27,`take_positioned_row` clones the page row and then clones it again into `current`.,,,"PT-14, PT-25",2026-12-27
+M13,issue,open,memory,low,M,2026-12-27,The server accept loop's `JoinSet` keeps finished connection tasks until shutdown because `join_next` runs only after the accept loop ends.,,,"PT-11, PT-25",2026-12-27
+M14,issue,open,memory,low,M,2026-12-27,Pre-auth TCP connections are not capped by `max_connections`; the cap applies only when the first authorized call creates a session.,,,"PT-11, PT-25",2026-12-27
+M6,issue,open,memory,low,M,2026-12-27,`Connection.pre_connect_attributes` grows per successful pre-connect forwarded set with no dedup or cap and is not cleared on connect.,memory-m6-pre-connect-attribute-retention,,PT-25,2026-12-27
+M7,issue,open,memory,low,M,2026-12-27,`Sidecar.deferred` is an unbounded `VecDeque<DeferredNotice>`; teardowns racing one long query queue without a cap.,memory-m7-deferred-teardown-queue-cap,,"PT-08, PT-25",2026-12-27
+M8,issue,open,memory,low,M,2026-12-27,"The async worker thread is detached, never joined, and not module-pinned; it holds `Arc<Statement>` after the handle is freed.",memory-m8-async-worker-pin,,PT-25,2026-12-27
+M9,issue,open,memory,low,M,2026-12-27,`read_material` reads a token/PEM file whole with no size cap before the parser rejects an oversized one.,memory-m9-read-material-size-cap,,PT-25,2026-12-27
+P18,issue,open,performance,low,M,2026-12-27,`Sidecar::capabilities()` clones the capability snapshot per call.,,,"PT-15, PT-24",2026-12-27
+P22,issue,open,performance,low,M,2026-12-27,The request size is measured twice per request.,,,"PT-15, PT-24",2026-12-27
+P24,issue,open,performance,low,M,2026-12-27,The Rust sample clones each page into `buffered`.,,,PT-24,2026-12-27
+P25,issue,open,performance,low,M,2026-12-27,The server runs every call on the blocking pool.,,,"PT-15, PT-24",2026-12-27
+Q10,issue,open,testing,low,M,2026-12-27,OAuth tests remove `FLEX_ODBC_OAUTH_CACHE_ROOT` without restoring,,,PT-30,2026-12-27
+Q11,issue,open,testing,low,M,2026-12-27,`replay-scenarios.ps1` waits for a scenario with no timeout,,,PT-30,2026-12-27
+Q12,issue,open,testing,low,L,2026-12-27,`check-fixture-freeze.ps1 -PrBase` is not run in CI,,,"PT-21, PT-30",2026-12-27
+Q13,issue,open,testing,low,L,2026-12-27,Hermetic script self-tests are not in the CI self-test list,,,"PT-21, PT-30",2026-12-27
+Q14,issue,open,testing,low,M,2026-12-27,Comment claims a registry lock-count proof that does not exist,,,PT-30,2026-12-27
+Q15,issue,open,testing,low,M,2026-12-27,`tools/dm-proxy` is built in CI but has no tests,,,PT-30,2026-12-27
+Q7,issue,open,testing,low,M,2026-12-27,Two `tools/perf` tests are `#[ignore]` and never run,,,PT-30,2026-12-27
+Q8,issue,open,testing,low,M,2026-12-27,`TestRoot::drop` discards registry delete error,,,PT-30,2026-12-27
+Q9,issue,open,testing,low,M,2026-12-27,Harness doc comment falsely says each test binary runs one test,,,PT-30,2026-12-27
+S1,issue,open,security,low,L,2026-12-27,Dismissed alerts #6 and #26 fall outside every approved-false-positive class; the current classifier would refuse both,security-s1-dismissed-alert-deviations,,PT-21,2026-12-27
+S12,issue,open,security,low,M,2026-12-27,"Reserved-name check omits `id_token`, so a sidecar can map `access_token` to `id_token`",,,PT-26,2026-12-27
+S13,issue,open,security,low,M,2026-12-27,"`read_material` reads the whole token, cert, or key file with no size cap",,,"PT-25, PT-26",2026-12-27
+S14,issue,open,security,low,L,2026-12-27,Dependabot minor/patch updates auto-merge after required checks with no human review,,,"PT-21, PT-26",2026-12-27
+S5,issue,open,security,low,L,2026-12-27,"The policy says CI runs ""the same scan"", but CI's `cargo deny check` omits `bans`",security-s5-ci-cargo-deny-bare,,PT-21,2026-12-27
+S7,issue,open,security,low,M,2026-12-27,"Launch path trust checks the exe file DACL/SHA-256 only, not its parent folders",security-s7-parent-folder-dacl,,PT-12,2026-12-27
+S8,issue,open,security,low,M,2026-12-27,Policy fuzz-target list omits `sql_normalize`,,,PT-26,2026-12-27
+S9,issue,open,security,low,L,2026-12-27,Detached `fuzz/Cargo.lock` and NuGet/Maven dependencies have no vulnerability/license scan,security-s9-fuzz-deny-scan,,PT-21,2026-12-27
+T10,issue,open,concurrency,low,M,2026-12-27,`enumerate::establish` lacks the launcher `establishing` guard,concurrency-t10-enumerate-establishing-guard,,PT-29,2026-12-27
+T4,issue,open,concurrency,low,M,2026-12-27,`trace::WRITER_MUTEX` held across file I/O,concurrency-t4-trace-writer-io,,PT-29,2026-12-27
+T5,issue,open,concurrency,low,M,2026-12-27,`restore_connections_on` vs concurrent DBC free leaks a sidecar connection,concurrency-t5-restore-connections-free-race,,PT-19,2026-12-27
+T6,issue,open,concurrency,low,M,2026-12-27,Descriptor free vs `SQLSetStmtAttr(APP_ROW_DESC/APP_PARAM_DESC)` associate race,concurrency-t6-descriptor-free-associate-race,,PT-19,2026-12-27
+T7,issue,open,concurrency,low,M,2026-12-27,Java `scheduleIdleClose` `future[0]` publication race,concurrency-t7-java-idle-future-publication,,PT-29,2026-12-27
+T8,issue,open,concurrency,low,M,2026-12-27,Mock `report_line`/`record_connection_string` append race,concurrency-t8-mock-report-append-race,,PT-29,2026-12-27
+T9,issue,open,concurrency,low,M,2026-12-27,`Channel::reserve_notice` bypasses `stop_claim`,concurrency-t9-reserve-notice-stop-claim,,PT-29,2026-12-27
+V11,issue,open,wire,low,M,2026-12-27,Rust/C#/Java samples ignore `max_bytes` on page-carrying requests,,,PT-31,2026-12-27
+V5,issue,open,wire,low,M,2026-12-27,C#/Java `RequestRouter` default returns `08001` + close for unhandled `GetTypeInfo`/`Bulk`,,,PT-31,2026-12-27
+V6,issue,open,wire,low,M,2026-12-27,`wire-protocol.md` lists omit `get_type_info`/`end_tran`/`bulk`/`GetTypeInfoRequest`/`auth.proto`/`diagnostic.proto`; `service.proto` says pipe transport,,,PT-20,2026-12-27
+V7,issue,open,wire,low,M,2026-12-27,`wire-results.md` scroll-field and diagnostics lists drift from the proto,,,PT-20,2026-12-27
+V8,issue,open,wire,low,M,2026-12-27,`wire-capabilities.md` auth_config gate and redaction rule drift from code,,,PT-20,2026-12-27
+V9,issue,open,wire,low,M,2026-12-27,"`SQL_POSITION` ""never crosses the wire"" contradicted by lock-changing `SetPosOperation::Position`",,,PT-20,2026-12-27
+W16,issue,open,workflow,low,M,2026-12-27,`Get-TaskDisplayState` shows `blocked (triaging)` for settled retry-exhausted/refused,,,PT-20,2026-12-27
+W17,issue,open,workflow,low,M,2026-12-27,`Get-EventLogFields` missing mappings for four events,,,PT-20,2026-12-27
+W18,issue,open,workflow,low,M,2026-12-27,`queue-progress.md` log example pads the stage; `Format-LogLine` pads only the actor,,,PT-20,2026-12-27
+W19,issue,open,workflow,low,M,2026-12-27,`Test-ReviewerTreeUnchanged` accepts `operator-fixed`; `queue-lanes.md` documents only `triage-fix`/`review-fix-done`,,,PT-20,2026-12-27
+W20,issue,open,workflow,low,L,2026-12-27,`task-architect.md` follow-up says recovery; code routes to the architect repair brief,,,"PT-06, PT-20",2026-12-27
+W21,issue,open,workflow,low,M,2026-12-27,`queue-lanes.md:1518-1527` stale staging text,,,PT-20,2026-12-27
+W22,issue,open,workflow,low,M,2026-12-27,`Get-TriageFixRefusal` does not forbid the CodeQL dismissal policy,,,PT-20,2026-12-27
+W26,issue,open,workflow,low,M,2026-12-27,CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1`,,,PT-20,2026-12-27
+W27,issue,open,workflow,low,M,2026-12-27,`CONTRIBUTING.md` tells contributors to use `.worktrees/lane<N>`,,,PT-20,2026-12-27
+W28,issue,open,workflow,low,M,2026-12-27,`CLAUDE.md` clippy command omits `--exclude flex-odbc-perf`,,,PT-20,2026-12-27
+W29,issue,open,workflow,low,L,2026-12-27,PR template and `task-reviewer.md` still say record deferrals in `docs/deferred.md`,,,"PT-06, PT-20",2026-12-27
+W30,issue,open,workflow,low,L,2026-12-27,`Test-ReviewerTreeUnchanged` returns OK without checking working-tree status after a recorded fix,,,PT-21,2026-12-27
+W31,issue,open,workflow,low,M,2026-12-27,"`fuzz`, `installer/custom-action`, and `tools/dm-proxy` are outside the workspace lints",,,PT-20,2026-12-27
+W7,issue,open,workflow,low,M,2026-12-27,"one emitted event is undocumented, one documented event has no producer, and `blocked` producers are misattributed",,,PT-20,2026-12-27
+W9,issue,open,workflow,low,M,2026-12-27,"the pending `.claude/` apply-record's ""before"" anchors are stale",,,PT-20,2026-12-27
 G7-16,grooming,deferred,workflow,medium,M,2026-12-27,"process-global test state forces single-threaded, flaky tests",,,PT-30,2026-12-27
 G7-20,grooming,deferred,workflow,medium,L,2026-12-27,each ODBC function forces edits across five layers and three languages,,,PT-22,2026-12-27
 DEF-2026-12-26-token-opt-compaction-window,def,deferred,tooling,low,S,2026-12-26,compaction window 256000 -> 192000/160000 decision waits for a week of per-model usage data,,,,2026-12-27
@@ -172,9 +172,9 @@ G10,grooming,accepted,docs,low,S,2026-12-27,open.md condensed format omits `- Ta
 G2,grooming,accepted,tooling,low,S,2026-12-27,stale-DEF warning for `DEF-2026-12-21-longvarchar-200kb-capture-uses-text-type`,,,,2026-12-27
 G3,grooming,accepted,tooling,low,S,2026-12-27,stale-DEF warning for `DEF-2026-12-24-perf-ci-stage2-compare-enforce`,,,,2026-12-27
 G4,grooming,accepted,tooling,low,S,2026-12-27,stale-DEF warning for `DEF-2026-12-24-browse-connect-pwd-residual`,,,,2026-12-27
-P23,finding,accepted,performance,low,M,2026-12-27,The reference samples cap pages at 2 rows.,,,PT-28,2026-12-27
+P23,issue,accepted,performance,low,M,2026-12-27,The reference samples cap pages at 2 rows.,,,PT-28,2026-12-27
 DEF-2026-12-24-browse-connect-pwd-residual,def,accepted,odbc,low,S,2026-12-24,"`browse_connect` still sends `PWD`, `ApiKey`, and `AccessToken` in `in_connection_string`",,,,2026-12-27
-C7,finding,resolved,compliance,medium,M,2026-12-27,ODBC escape sequences are only partly translated (default tsql profile lacks Appendix E renames; postgres pass-through).,,,PT-09,2026-12-27
+C7,issue,resolved,compliance,medium,M,2026-12-27,ODBC escape sequences are only partly translated (default tsql profile lacks Appendix E renames; postgres pass-through).,,,PT-09,2026-12-27
 G1,grooming,resolved,tooling,,,2026-12-27,stale-DEF warning for `DEF-2026-12-24-perf-mock-dm-baseline-stale`,,,,2026-12-27
 G5,grooming,resolved,docs,,,2026-12-27,roadmap Phase 12 drift,,,,2026-12-27
 G6,grooming,resolved,docs,,,2026-12-27,stale line-range citations in `docs/deferred/backlog-audit.md`,,,,2026-12-27

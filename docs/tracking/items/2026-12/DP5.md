@@ -1,6 +1,6 @@
 ---
 id: DP5
-kind: finding
+kind: issue
 state: open
 status_text: open
 title: `too_many_lines` ratchet scans only `sdk/src`; server crate allows are unratcheted

@@ -1,6 +1,6 @@
 ---
 id: DP9
-kind: finding
+kind: issue
 state: open
 status_text: open
 title: Domain code still posts diagnostics and returns `SQLRETURN` as a side effect

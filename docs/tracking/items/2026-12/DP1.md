@@ -1,6 +1,6 @@
 ---
 id: DP1
-kind: finding
+kind: issue
 state: open
 status_text: open
 title: Cursor checkout/restore has no generation, so `restore_cursor` can resurrect a closed cursor or overwrite a concurrent state change

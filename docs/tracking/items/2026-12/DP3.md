@@ -1,6 +1,6 @@
 ---
 id: DP3
-kind: finding
+kind: issue
 state: open
 status_text: open
 title: `setup_engine/dialog.rs` is a 7,409-line god module mixing dialog model, Win32 adapter, and test hooks
