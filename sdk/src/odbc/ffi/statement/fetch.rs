@@ -1431,13 +1431,16 @@ impl Drop for FetchScratchGuard<'_> {
 pub(super) struct CursorGuard<'a> {
     statement: &'a handles::Statement,
     cursor: Option<ResultSet>,
+    generation: u64,
 }
 
 impl<'a> CursorGuard<'a> {
     pub(super) fn take(statement: &'a handles::Statement) -> Self {
+        let (cursor, generation) = statement.take_cursor();
         Self {
             statement,
-            cursor: statement.take_cursor(),
+            cursor,
+            generation,
         }
     }
 }
@@ -1458,7 +1461,8 @@ impl std::ops::DerefMut for CursorGuard<'_> {
 
 impl Drop for CursorGuard<'_> {
     fn drop(&mut self) {
-        self.statement.restore_cursor(self.cursor.take());
+        self.statement
+            .restore_cursor(self.cursor.take(), self.generation);
     }
 }
 
