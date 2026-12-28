@@ -18,8 +18,71 @@
 // C ABI exports called by the Driver Manager; arguments mirror the ODBC
 // signatures and are forwarded verbatim.
 #![allow(clippy::missing_safety_doc)]
+#![allow(clippy::upper_case_acronyms)]
 use std::ffi::c_void;
 use std::sync::OnceLock;
+
+// ODBC C types, mirroring `sdk/src/odbc/mod.rs`.
+type SQLCHAR = u8;
+type SQLWCHAR = u16;
+type SQLSMALLINT = i16;
+type SQLUSMALLINT = u16;
+type SQLINTEGER = i32;
+type SQLLEN = isize;
+type SQLULEN = usize;
+type SQLRETURN = SQLSMALLINT;
+type SQLHANDLE = *mut c_void;
+type SQLHENV = SQLHANDLE;
+type SQLHDBC = SQLHANDLE;
+type SQLHSTMT = SQLHANDLE;
+type SQLHDESC = SQLHANDLE;
+type SQLHWND = *mut c_void;
+type SQLPOINTER = *mut c_void;
+
+const SQL_ERROR: SQLRETURN = -1;
+
+/// Raw `usize` value for the hex log. Wide integers keep their 64-bit bits;
+/// narrow integers keep the 32-bit widened value the Driver Manager passes on
+/// Windows x64.
+trait RawArg {
+    fn raw_usize(self) -> usize;
+}
+
+impl RawArg for SQLSMALLINT {
+    fn raw_usize(self) -> usize {
+        self as i32 as u32 as usize
+    }
+}
+
+impl RawArg for SQLUSMALLINT {
+    fn raw_usize(self) -> usize {
+        self as usize
+    }
+}
+
+impl RawArg for SQLINTEGER {
+    fn raw_usize(self) -> usize {
+        self as u32 as usize
+    }
+}
+
+impl RawArg for SQLLEN {
+    fn raw_usize(self) -> usize {
+        self as usize
+    }
+}
+
+impl RawArg for SQLULEN {
+    fn raw_usize(self) -> usize {
+        self
+    }
+}
+
+impl<T> RawArg for *mut T {
+    fn raw_usize(self) -> usize {
+        self as usize
+    }
+}
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -77,104 +140,60 @@ fn log_line(text: &str) {
     }
 }
 
-unsafe fn forward_n(name: &str, args: &[usize]) -> isize {
-    let p = proc(name);
-    if p.is_null() {
-        log_line(&format!("{name}: MISSING EXPORT"));
-        return -1;
-    }
-    let n = args.len();
-    let a = |i: usize| args.get(i).copied().unwrap_or(0);
-    // SAFETY: `p` is a live export address obtained from the target DLL; the
-    // caller forwards the same argument list the Driver Manager passed to the
-    // matching ODBC export.
-    let f: unsafe extern "system" fn(usize, ...) -> isize = unsafe { std::mem::transmute(p) };
-    // SAFETY: the argument count and values mirror the ODBC export's signature
-    // for this call.
-    unsafe {
-        match n {
-            1 => f(a(0)),
-            2 => f(a(0), a(1)),
-            3 => f(a(0), a(1), a(2)),
-            4 => f(a(0), a(1), a(2), a(3)),
-            5 => f(a(0), a(1), a(2), a(3), a(4)),
-            6 => f(a(0), a(1), a(2), a(3), a(4), a(5)),
-            7 => f(a(0), a(1), a(2), a(3), a(4), a(5), a(6)),
-            8 => f(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7)),
-            9 => f(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7), a(8)),
-            10 => f(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7), a(8), a(9)),
-            11 => f(
-                a(0),
-                a(1),
-                a(2),
-                a(3),
-                a(4),
-                a(5),
-                a(6),
-                a(7),
-                a(8),
-                a(9),
-                a(10),
-            ),
-            12 => f(
-                a(0),
-                a(1),
-                a(2),
-                a(3),
-                a(4),
-                a(5),
-                a(6),
-                a(7),
-                a(8),
-                a(9),
-                a(10),
-                a(11),
-            ),
-            13 => f(
-                a(0),
-                a(1),
-                a(2),
-                a(3),
-                a(4),
-                a(5),
-                a(6),
-                a(7),
-                a(8),
-                a(9),
-                a(10),
-                a(11),
-                a(12),
-            ),
-            _ => {
-                log_line(&format!("{name}: unsupported arity {n}"));
-                -1
-            }
-        }
-    }
-}
-
-/// The real return is an SQLRETURN (16-bit); the upper bits of the register
-/// are garbage, so log only the signed 16-bit value.
+/// The real return is an SQLRETURN (16-bit); log only the signed 16-bit value.
 fn ret16(r: isize) -> i16 {
     r as u16 as i16
 }
 
+type DiagFieldFn = unsafe extern "system" fn(
+    SQLSMALLINT,
+    SQLHANDLE,
+    SQLSMALLINT,
+    SQLSMALLINT,
+    SQLPOINTER,
+    SQLSMALLINT,
+    *mut SQLSMALLINT,
+) -> SQLRETURN;
+
 macro_rules! fwd {
-    ($name:ident, $($arg:ident),*) => {
+    ($name:ident, $($arg:ident: $ty:ty),*) => {
         #[unsafe(no_mangle)]
-        pub unsafe extern "system" fn $name($($arg: usize),*) -> isize {
-            let args = [$($arg),*];
-            let r = unsafe { forward_n(stringify!($name), &args) };
-            log_line(&format!("{} args={:x?} -> {}", stringify!($name), args, ret16(r)));
-            r
+        #[allow(clippy::too_many_arguments)]
+        pub unsafe extern "system" fn $name($($arg: $ty),*) -> SQLRETURN {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let args = [$($arg.raw_usize()),*];
+                let p = proc(stringify!($name));
+                let r = if p.is_null() {
+                    log_line(&format!("{}: MISSING EXPORT", stringify!($name)));
+                    SQL_ERROR
+                } else {
+                    // SAFETY: `p` is an export address obtained from the target
+                    // DLL; the pointer type is this export's ODBC signature.
+                    let f: unsafe extern "system" fn($($ty),*) -> SQLRETURN =
+                        unsafe { std::mem::transmute(p) };
+                    // SAFETY: the Driver Manager passed arguments matching this
+                    // export's ODBC signature; they are forwarded verbatim.
+                    unsafe { f($($arg),*) }
+                };
+                log_line(&format!(
+                    "{} args={:x?} -> {}",
+                    stringify!($name),
+                    args,
+                    ret16(r as isize)
+                ));
+                r
+            })) {
+                Ok(r) => r,
+                Err(_) => SQL_ERROR,
+            }
         }
     };
 }
 
-unsafe fn synth_empty(ansi: bool, buf: usize, buflen: usize, lenptr: usize) -> isize {
+unsafe fn synth_empty(ansi: bool, buf: usize, buflen: usize, lenptr: usize) -> SQLRETURN {
     let blen = (buflen & 0xFFFF) as i16;
     if blen < 0 {
-        return -1;
+        return SQL_ERROR;
     }
     if blen > 0 && buf != 0 {
         if ansi {
@@ -199,108 +218,496 @@ unsafe fn synth_empty(ansi: bool, buf: usize, buflen: usize, lenptr: usize) -> i
 unsafe fn diag_field(
     name: &str,
     ansi: bool,
-    a: usize,
-    b: usize,
-    c: usize,
-    d: usize,
-    e: usize,
-    f: usize,
-    g: usize,
-) -> isize {
-    let id = (d & 0xFFFF) as i16;
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE,
+    rec_number: SQLSMALLINT,
+    diag_identifier: SQLSMALLINT,
+    diag_info: SQLPOINTER,
+    buffer_length: SQLSMALLINT,
+    string_length: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    let id = diag_identifier;
     if shim_diag_fields() && (id == 10 || id == 11) {
-        let r = unsafe { synth_empty(ansi, e, f, g) };
-        log_line(&format!("{name} id={id} synth empty -> {}", ret16(r)));
+        let r = unsafe {
+            synth_empty(
+                ansi,
+                diag_info as usize,
+                buffer_length as usize,
+                string_length as usize,
+            )
+        };
+        log_line(&format!(
+            "{name} id={id} synth empty -> {}",
+            ret16(r as isize)
+        ));
         return r;
     }
-    let (fid, tag) = if shim_diag_fields() && id == 9 {
-        (8usize, " (synth subclass as class)")
+    let (fid, tag): (SQLSMALLINT, &str) = if shim_diag_fields() && id == 9 {
+        (8, " (synth subclass as class)")
     } else {
-        (d, "")
+        (diag_identifier, "")
     };
-    let args = [a, b, c, fid, e, f, g];
-    let r = unsafe { forward_n(name, &args) };
-    log_line(&format!("{name} args={:x?} -> {}{tag}", args, ret16(r)));
+    let args = [
+        handle_type.raw_usize(),
+        handle.raw_usize(),
+        rec_number.raw_usize(),
+        fid.raw_usize(),
+        diag_info.raw_usize(),
+        buffer_length.raw_usize(),
+        string_length.raw_usize(),
+    ];
+    let p = proc(name);
+    let r = if p.is_null() {
+        log_line(&format!("{name}: MISSING EXPORT"));
+        SQL_ERROR
+    } else {
+        // SAFETY: `p` is the SQLGetDiagField export address from the target
+        // DLL; `fid` is the forwarded diagnostic identifier.
+        let f: DiagFieldFn = unsafe { std::mem::transmute(p) };
+        unsafe {
+            f(
+                handle_type,
+                handle,
+                rec_number,
+                fid,
+                diag_info,
+                buffer_length,
+                string_length,
+            )
+        }
+    };
+    log_line(&format!(
+        "{name} args={:x?} -> {}{tag}",
+        args,
+        ret16(r as isize)
+    ));
     r
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLGetDiagField(
-    a: usize,
-    b: usize,
-    c: usize,
-    d: usize,
-    e: usize,
-    f: usize,
-    g: usize,
-) -> isize {
-    unsafe { diag_field("SQLGetDiagField", true, a, b, c, d, e, f, g) }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn SQLGetDiagFieldW(
-    a: usize,
-    b: usize,
-    c: usize,
-    d: usize,
-    e: usize,
-    f: usize,
-    g: usize,
-) -> isize {
-    unsafe { diag_field("SQLGetDiagFieldW", false, a, b, c, d, e, f, g) }
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE,
+    rec_number: SQLSMALLINT,
+    diag_identifier: SQLSMALLINT,
+    diag_info: SQLPOINTER,
+    buffer_length: SQLSMALLINT,
+    string_length: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        diag_field(
+            "SQLGetDiagField",
+            true,
+            handle_type,
+            handle,
+            rec_number,
+            diag_identifier,
+            diag_info,
+            buffer_length,
+            string_length,
+        )
+    })) {
+        Ok(r) => r,
+        Err(_) => SQL_ERROR,
+    }
 }
 
-fwd!(SQLAllocEnv, a);
-fwd!(SQLAllocConnect, a, b);
-fwd!(SQLFreeConnect, a);
-fwd!(SQLFreeEnv, a);
-fwd!(SQLAllocStmt, a, b);
-fwd!(SQLAllocHandle, a, b, c);
-fwd!(SQLFreeHandle, a, b);
-fwd!(SQLSetEnvAttr, a, b, c, d);
-fwd!(SQLGetEnvAttr, a, b, c, d, e);
-fwd!(SQLGetInfo, a, b, c, d, e);
-fwd!(SQLGetInfoW, a, b, c, d, e);
-fwd!(SQLGetFunctions, a, b, c);
-fwd!(SQLDisconnect, a);
-fwd!(SQLSetConnectAttr, a, b, c, d);
-fwd!(SQLSetConnectAttrW, a, b, c, d);
-fwd!(SQLGetConnectAttr, a, b, c, d, e);
-fwd!(SQLGetConnectAttrW, a, b, c, d, e);
-fwd!(SQLSetConnectOption, a, b, c);
-fwd!(SQLSetConnectOptionW, a, b, c);
-fwd!(SQLGetConnectOption, a, b, c);
-fwd!(SQLGetConnectOptionW, a, b, c);
-fwd!(SQLDriverConnect, a, b, c, d, e, f, g, h);
-fwd!(SQLDriverConnectW, a, b, c, d, e, f, g, h);
-fwd!(SQLConnect, a, b, c, d, e, f, g);
-fwd!(SQLConnectW, a, b, c, d, e, f, g);
-fwd!(SQLGetDiagRec, a, b, c, d, e, f, g, h);
-fwd!(SQLGetDiagRecW, a, b, c, d, e, f, g, h);
-fwd!(SQLFreeStmt, a, b);
-fwd!(SQLCloseCursor, a);
-fwd!(SQLCancel, a);
-fwd!(SQLCancelHandle, a, b);
-fwd!(SQLGetTypeInfo, a, b);
-fwd!(SQLGetTypeInfoW, a, b);
-fwd!(SQLNumResultCols, a, b);
-fwd!(SQLFetch, a);
-fwd!(SQLRowCount, a, b);
-fwd!(SQLSetStmtAttr, a, b, c, d);
-fwd!(SQLSetStmtAttrW, a, b, c, d);
-fwd!(SQLGetStmtAttr, a, b, c, d, e);
-fwd!(SQLGetStmtAttrW, a, b, c, d, e);
-fwd!(SQLExecDirect, a, b, c);
-fwd!(SQLExecDirectW, a, b, c);
-fwd!(SQLPrepare, a, b, c);
-fwd!(SQLPrepareW, a, b, c);
-fwd!(SQLGetData, a, b, c, d, e, f);
-fwd!(SQLBindCol, a, b, c, d, e, f);
-fwd!(SQLBindParameter, a, b, c, d, e, f, g, h, i, j);
-fwd!(SQLDescribeCol, a, b, c, d, e, f, g, h, i, j);
-fwd!(SQLDescribeColW, a, b, c, d, e, f, g, h, i, j);
-fwd!(SQLColAttribute, a, b, c, d, e, f, g, h, i);
-fwd!(SQLColAttributeW, a, b, c, d, e, f, g, h, i);
-fwd!(SQLTablesW, a, b, c, d, e, f, g, h, i, j);
-fwd!(SQLColumnsW, a, b, c, d, e, f, g, h, i, j, k, l);
-fwd!(SQLGetDescFieldW, a, b, c, d, e, f);
-fwd!(SQLSetDescFieldW, a, b, c, d, e);
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLGetDiagFieldW(
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE,
+    rec_number: SQLSMALLINT,
+    diag_identifier: SQLSMALLINT,
+    diag_info: SQLPOINTER,
+    buffer_length: SQLSMALLINT,
+    string_length: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        diag_field(
+            "SQLGetDiagFieldW",
+            false,
+            handle_type,
+            handle,
+            rec_number,
+            diag_identifier,
+            diag_info,
+            buffer_length,
+            string_length,
+        )
+    })) {
+        Ok(r) => r,
+        Err(_) => SQL_ERROR,
+    }
+}
+
+fwd!(SQLAllocEnv, output_handle: *mut SQLHENV);
+fwd!(
+    SQLAllocConnect,
+    environment_handle: SQLHENV,
+    connection_handle: *mut SQLHDBC
+);
+fwd!(SQLFreeConnect, connection_handle: SQLHDBC);
+fwd!(SQLFreeEnv, environment_handle: SQLHENV);
+fwd!(
+    SQLAllocStmt,
+    connection_handle: SQLHDBC,
+    statement_handle: *mut SQLHSTMT
+);
+fwd!(
+    SQLAllocHandle,
+    handle_type: SQLSMALLINT,
+    input_handle: SQLHANDLE,
+    output_handle: *mut SQLHANDLE
+);
+fwd!(
+    SQLFreeHandle,
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE
+);
+fwd!(
+    SQLSetEnvAttr,
+    environment_handle: SQLHENV,
+    attribute: SQLINTEGER,
+    value: SQLPOINTER,
+    string_length: SQLINTEGER
+);
+fwd!(
+    SQLGetEnvAttr,
+    environment_handle: SQLHENV,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+    buffer_length: SQLINTEGER,
+    string_length_pointer: *mut SQLINTEGER
+);
+fwd!(
+    SQLGetInfo,
+    connection_handle: SQLHDBC,
+    info_type: SQLUSMALLINT,
+    info_value: SQLPOINTER,
+    buffer_length: SQLSMALLINT,
+    string_length: *mut SQLSMALLINT
+);
+fwd!(
+    SQLGetInfoW,
+    connection_handle: SQLHDBC,
+    info_type: SQLUSMALLINT,
+    info_value: SQLPOINTER,
+    buffer_length: SQLSMALLINT,
+    string_length: *mut SQLSMALLINT
+);
+fwd!(
+    SQLGetFunctions,
+    connection_handle: SQLHDBC,
+    function_id: SQLUSMALLINT,
+    supported_ptr: *mut SQLUSMALLINT
+);
+fwd!(SQLDisconnect, connection_handle: SQLHDBC);
+fwd!(
+    SQLSetConnectAttr,
+    connection_handle: SQLHDBC,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+    string_length: SQLINTEGER
+);
+fwd!(
+    SQLSetConnectAttrW,
+    connection_handle: SQLHDBC,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+    string_length: SQLINTEGER
+);
+fwd!(
+    SQLGetConnectAttr,
+    connection_handle: SQLHDBC,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+    buffer_length: SQLINTEGER,
+    string_length_pointer: *mut SQLINTEGER
+);
+fwd!(
+    SQLGetConnectAttrW,
+    connection_handle: SQLHDBC,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+    buffer_length: SQLINTEGER,
+    string_length_pointer: *mut SQLINTEGER
+);
+fwd!(
+    SQLSetConnectOption,
+    connection_handle: SQLHDBC,
+    option: SQLUSMALLINT,
+    value: SQLULEN
+);
+fwd!(
+    SQLSetConnectOptionW,
+    connection_handle: SQLHDBC,
+    option: SQLUSMALLINT,
+    value: SQLULEN
+);
+fwd!(
+    SQLGetConnectOption,
+    connection_handle: SQLHDBC,
+    option: SQLUSMALLINT,
+    value: SQLPOINTER
+);
+fwd!(
+    SQLGetConnectOptionW,
+    connection_handle: SQLHDBC,
+    option: SQLUSMALLINT,
+    value: SQLPOINTER
+);
+fwd!(
+    SQLDriverConnect,
+    connection_handle: SQLHDBC,
+    window_handle: SQLHWND,
+    in_connection_string: *mut SQLCHAR,
+    string_length_1: SQLSMALLINT,
+    out_connection_string: *mut SQLCHAR,
+    string_length_2: SQLSMALLINT,
+    string_length_2_ptr: *mut SQLSMALLINT,
+    driver_completion: SQLUSMALLINT
+);
+fwd!(
+    SQLDriverConnectW,
+    connection_handle: SQLHDBC,
+    window_handle: SQLHWND,
+    in_connection_string: *mut SQLWCHAR,
+    string_length_1: SQLSMALLINT,
+    out_connection_string: *mut SQLWCHAR,
+    string_length_2: SQLSMALLINT,
+    string_length_2_ptr: *mut SQLSMALLINT,
+    driver_completion: SQLUSMALLINT
+);
+fwd!(
+    SQLConnect,
+    connection_handle: SQLHDBC,
+    server_name: *mut SQLCHAR,
+    name_length_1: SQLSMALLINT,
+    user_name: *mut SQLCHAR,
+    name_length_2: SQLSMALLINT,
+    authentication: *mut SQLCHAR,
+    name_length_3: SQLSMALLINT
+);
+fwd!(
+    SQLConnectW,
+    connection_handle: SQLHDBC,
+    server_name: *mut SQLWCHAR,
+    name_length_1: SQLSMALLINT,
+    user_name: *mut SQLWCHAR,
+    name_length_2: SQLSMALLINT,
+    authentication: *mut SQLWCHAR,
+    name_length_3: SQLSMALLINT
+);
+fwd!(
+    SQLGetDiagRec,
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE,
+    rec_number: SQLSMALLINT,
+    sql_state: *mut SQLCHAR,
+    native_error: *mut SQLINTEGER,
+    message_text: *mut SQLCHAR,
+    buffer_length: SQLSMALLINT,
+    text_length: *mut SQLSMALLINT
+);
+fwd!(
+    SQLGetDiagRecW,
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE,
+    rec_number: SQLSMALLINT,
+    sql_state: *mut SQLWCHAR,
+    native_error: *mut SQLINTEGER,
+    message_text: *mut SQLWCHAR,
+    buffer_length: SQLSMALLINT,
+    text_length: *mut SQLSMALLINT
+);
+fwd!(SQLFreeStmt, statement_handle: SQLHSTMT, option: SQLUSMALLINT);
+fwd!(SQLCloseCursor, statement_handle: SQLHSTMT);
+fwd!(SQLCancel, statement_handle: SQLHSTMT);
+fwd!(
+    SQLCancelHandle,
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE
+);
+fwd!(SQLGetTypeInfo, statement_handle: SQLHSTMT, data_type: SQLSMALLINT);
+fwd!(SQLGetTypeInfoW, statement_handle: SQLHSTMT, data_type: SQLSMALLINT);
+fwd!(
+    SQLNumResultCols,
+    statement_handle: SQLHSTMT,
+    column_count_ptr: *mut SQLSMALLINT
+);
+fwd!(SQLFetch, statement_handle: SQLHSTMT);
+fwd!(
+    SQLRowCount,
+    statement_handle: SQLHSTMT,
+    row_count_ptr: *mut SQLLEN
+);
+fwd!(
+    SQLSetStmtAttr,
+    statement_handle: SQLHSTMT,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+    string_length: SQLINTEGER
+);
+fwd!(
+    SQLSetStmtAttrW,
+    statement_handle: SQLHSTMT,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+    string_length: SQLINTEGER
+);
+fwd!(
+    SQLGetStmtAttr,
+    statement_handle: SQLHSTMT,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+    buffer_length: SQLINTEGER,
+    string_length_pointer: *mut SQLINTEGER
+);
+fwd!(
+    SQLGetStmtAttrW,
+    statement_handle: SQLHSTMT,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+    buffer_length: SQLINTEGER,
+    string_length_pointer: *mut SQLINTEGER
+);
+fwd!(
+    SQLExecDirect,
+    statement_handle: SQLHSTMT,
+    statement_text: *mut SQLCHAR,
+    text_length: SQLINTEGER
+);
+fwd!(
+    SQLExecDirectW,
+    statement_handle: SQLHSTMT,
+    statement_text: *mut SQLWCHAR,
+    text_length: SQLINTEGER
+);
+fwd!(
+    SQLPrepare,
+    statement_handle: SQLHSTMT,
+    statement_text: *mut SQLCHAR,
+    text_length: SQLINTEGER
+);
+fwd!(
+    SQLPrepareW,
+    statement_handle: SQLHSTMT,
+    statement_text: *mut SQLWCHAR,
+    text_length: SQLINTEGER
+);
+fwd!(
+    SQLGetData,
+    statement_handle: SQLHSTMT,
+    column_number: SQLUSMALLINT,
+    target_type: SQLSMALLINT,
+    target_value: SQLPOINTER,
+    buffer_length: SQLLEN,
+    length_or_indicator: *mut SQLLEN
+);
+fwd!(
+    SQLBindCol,
+    statement_handle: SQLHSTMT,
+    column_number: SQLUSMALLINT,
+    target_type: SQLSMALLINT,
+    target_value: SQLPOINTER,
+    buffer_length: SQLLEN,
+    length_or_indicator: *mut SQLLEN
+);
+fwd!(
+    SQLBindParameter,
+    statement_handle: SQLHSTMT,
+    parameter_number: SQLUSMALLINT,
+    input_output_type: SQLSMALLINT,
+    value_type: SQLSMALLINT,
+    parameter_type: SQLSMALLINT,
+    column_size: SQLULEN,
+    decimal_digits: SQLSMALLINT,
+    parameter_value_ptr: SQLPOINTER,
+    buffer_length: SQLLEN,
+    str_len_or_ind_ptr: *mut SQLLEN
+);
+fwd!(
+    SQLDescribeCol,
+    statement_handle: SQLHSTMT,
+    column_number: SQLUSMALLINT,
+    column_name: *mut SQLCHAR,
+    buffer_length: SQLSMALLINT,
+    name_length_ptr: *mut SQLSMALLINT,
+    data_type_ptr: *mut SQLSMALLINT,
+    column_size_ptr: *mut SQLULEN,
+    decimal_digits_ptr: *mut SQLSMALLINT,
+    nullable_ptr: *mut SQLSMALLINT
+);
+fwd!(
+    SQLDescribeColW,
+    statement_handle: SQLHSTMT,
+    column_number: SQLUSMALLINT,
+    column_name: *mut SQLWCHAR,
+    buffer_length: SQLSMALLINT,
+    name_length_ptr: *mut SQLSMALLINT,
+    data_type_ptr: *mut SQLSMALLINT,
+    column_size_ptr: *mut SQLULEN,
+    decimal_digits_ptr: *mut SQLSMALLINT,
+    nullable_ptr: *mut SQLSMALLINT
+);
+fwd!(
+    SQLColAttribute,
+    statement_handle: SQLHSTMT,
+    column_number: SQLUSMALLINT,
+    field_identifier: SQLUSMALLINT,
+    character_attribute: SQLPOINTER,
+    buffer_length: SQLSMALLINT,
+    string_length_ptr: *mut SQLSMALLINT,
+    numeric_attribute_ptr: *mut SQLLEN
+);
+fwd!(
+    SQLColAttributeW,
+    statement_handle: SQLHSTMT,
+    column_number: SQLUSMALLINT,
+    field_identifier: SQLUSMALLINT,
+    character_attribute: SQLPOINTER,
+    buffer_length: SQLSMALLINT,
+    string_length_ptr: *mut SQLSMALLINT,
+    numeric_attribute_ptr: *mut SQLLEN
+);
+fwd!(
+    SQLTablesW,
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLWCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLWCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLWCHAR,
+    name_length3: SQLSMALLINT,
+    table_type: *mut SQLWCHAR,
+    name_length4: SQLSMALLINT
+);
+fwd!(
+    SQLColumnsW,
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLWCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLWCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLWCHAR,
+    name_length3: SQLSMALLINT,
+    column_name: *mut SQLWCHAR,
+    name_length4: SQLSMALLINT
+);
+fwd!(
+    SQLGetDescFieldW,
+    descriptor_handle: SQLHDESC,
+    rec_number: SQLSMALLINT,
+    field_identifier: SQLSMALLINT,
+    value_pointer: SQLPOINTER,
+    buffer_length: SQLINTEGER,
+    string_length_pointer: *mut SQLINTEGER
+);
+fwd!(
+    SQLSetDescFieldW,
+    descriptor_handle: SQLHDESC,
+    rec_number: SQLSMALLINT,
+    field_identifier: SQLSMALLINT,
+    value_pointer: SQLPOINTER,
+    buffer_length: SQLINTEGER
+);
