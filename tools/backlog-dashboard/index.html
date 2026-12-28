@@ -777,7 +777,7 @@
     chartEl.hidden = false;
     tableEl.hidden = true;
 
-    const W = 360, H = 210;
+    const W = 360, H = 105;
     const left = 30, right = 10, top = 16, bottom = 40;
     const plotW = W - left - right;
     const plotH = H - top - bottom;
@@ -884,7 +884,7 @@
     }
 
     const W = 520;
-    const rowH = 30;
+    const rowH = 15;
     const H = rows.length * rowH + 6;
     const labelX = 168;
     const x0 = 176;
@@ -899,7 +899,7 @@
     const anyActive = state.filters.categories.size > 0;
     rows.forEach((row, i) => {
       const rowY = 3 + i * rowH;
-      const barH = 16;
+      const barH = 8;
       const barY = rowY + (rowH - barH) / 2;
       const barW = Math.max(row.n > 0 ? 2 : 0, (row.n / maxVal) * (x1 - x0));
       const active = !row.other && state.filters.categories.has(row.name);
