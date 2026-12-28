@@ -23,12 +23,14 @@ pub fn render_text(canonical: &[u8]) -> Option<String> {
     if canonical.len() != 16 {
         return None;
     }
+    const NIBBLES: [u8; 16] = *b"0123456789ABCDEF";
     let mut text = String::with_capacity(36);
     for (index, byte) in canonical.iter().enumerate() {
         if matches!(index, 4 | 6 | 8 | 10) {
             text.push('-');
         }
-        text.push_str(&format!("{byte:02X}"));
+        text.push(char::from(NIBBLES[usize::from(byte >> 4)]));
+        text.push(char::from(NIBBLES[usize::from(byte & 0x0F)]));
     }
     Some(text)
 }

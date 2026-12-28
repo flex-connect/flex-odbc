@@ -314,8 +314,8 @@ mod tests {
     };
 
     use super::{ansi_part_boundary, cell_text, render_decimal, render_hex, render_sql_c_char};
-    use crate::odbc::convert::alloc_counter;
     use crate::odbc::convert::SqlValue;
+    use crate::odbc::convert::alloc_counter;
 
     fn timestamp(nanosecond: u32) -> TimestampValue {
         TimestampValue {

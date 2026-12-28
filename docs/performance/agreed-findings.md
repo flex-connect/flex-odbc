@@ -1158,6 +1158,7 @@ scope, and the governing ADR/contract constraint.
 - **Constraint:** canonical 36-character uppercase GUID text
   (`.claude/rules/odbc-get-data.md`; `docs/conversion-matrix.md` Matrix 1). No
   wire change.
+- **Status.** fixed (2026-12-28, task `refactor-p17-guid-render-alloc`).
 
 ### P18 — `Sidecar::capabilities()` clones the capability snapshot per call (low)
 
