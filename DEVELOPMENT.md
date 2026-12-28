@@ -1068,10 +1068,11 @@ mvn -B -f samples\java-sample\pom.xml verify                   # Java sample, in
 .\scripts\audit.ps1 -Kind test-quality                         # cumulative test-quality and coverage audit
 .\scripts\audit.ps1 -Kind wire-protocol                        # cumulative wire-protocol compatibility audit
 .\scripts\audit.ps1 -Kind document -WhatIf                     # print the brief; run nothing
-.\scripts\audit.ps1 -Kind backlog                              # cumulative backlog audit (grooming); commits the ledger on the audit branch
+.\scripts\audit.ps1 -Kind backlog                              # cumulative backlog audit (grooming); commits the item store and views on the audit branch
 .\scripts\backlog-audit.ps1 -WhatIf                            # print the backlog audit brief; run nothing
+.\scripts\update-tracking.ps1                                  # regenerate the tracking views from docs/tracking/items/
+.\scripts\check-tracking.ps1 -SelfTest                         # tracking store and view guard self-test
 .\scripts\check-audit-deliverable.ps1 -SelfTest                # guard self-test (no git, no network)
-.\scripts\check-backlog-audit.ps1 -SelfTest                    # backlog audit ledger guard self-test
 cargo install cargo-deny --locked --version 0.22.3             # once per machine for the security scan
 cargo deny check                                               # advisories, licenses, sources, and bans
 cargo +nightly fuzz run protobuf                               # fuzz the protobuf envelope decode
@@ -1305,16 +1306,16 @@ process on every machine:
   allowed to build and run the benchmark; it never edits code or a baseline.
 - `.claude/skills/backlog-audit/` — runs the deterministic scan
   (`tools/backlog-dashboard/backlog_scan.py`), then the cartographer/evaluator
-  pair, and reconciles into the cumulative ledger
-  `docs/deferred/backlog-audit.md`: one verdict row per open DEF and per
-  grooming finding (`G<n>`) with Priority (`high`/`medium`/`low`), Effort
-  (`S`/`M`/`L`), a one-line rationale, evidence, and an action or trigger.
-  `scripts/backlog-audit.ps1` (also `scripts/audit.ps1 -Kind backlog` and the
-  dashboard's **Groom** button) snapshots the write surface, runs the audit,
-  restores on a lost prior id or broken invariant, commits only the deferred
-  log, archive, index, roadmap, and deliverable on the audit branch, and never
-  pushes. `scripts/check-backlog-audit.ps1` is the guard; `-RequireAllOpen` is
-  wrapper-only.
+  pair, and writes a verdict onto every non-terminal item in
+  `docs/tracking/items/` and adds grooming findings (`G<n>`) as items: Priority
+  (`high`/`medium`/`low`), Effort (`S`/`M`/`L`), a one-line rationale,
+  evidence, and an action or trigger. `scripts/backlog-audit.ps1` (also
+  `scripts/audit.ps1 -Kind backlog` and the dashboard's **Groom** button)
+  snapshots the write surface, runs the audit, restores on a lost prior id or
+  broken invariant, commits only the item store, generated views, index, and
+  roadmap on the audit branch, and never pushes. `scripts/check-tracking.ps1`
+  is the guard; `-RequireAllOpen` is wrapper-only. The store model and the
+  generated views are described in `docs/tracking/README.md`.
 - `scripts/queue-runner.ps1` — the durable task runner, in one or two lanes:
   `-QueueNumber 1|2`, `-Status`, `-Progress`, and the lane stop sentinels.
   `scripts/queue-control.ps1` owns every operator mutation and the locked

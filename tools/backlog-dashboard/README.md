@@ -88,10 +88,10 @@ order:
    candidate links, and open issues referenced by a task.
 2. Runs `scripts/backlog-audit.ps1` in the background. The script runs the
    `backlog-audit` skill (cartographer, evaluator, and architect
-   reconciliation), updates the cumulative ledger `docs/deferred/backlog-audit.md`
-   with a verdict, Priority, Effort, rationale, and evidence for every open
-   item, and commits only the deferred log, archive, index, roadmap, and
-   deliverable on the audit branch. It never pushes and never edits the queue
+   reconciliation), writes a verdict (Priority, Effort, rationale, and
+   evidence) onto every non-terminal item in `docs/tracking/items/`, regenerates
+   the views, and commits only the item store, generated views, index, and
+   roadmap on the audit branch. It never pushes and never edits the queue
    except through add-only `scripts/queue-control.ps1 -AddTask`.
 
 The dashboard shows a one-line status while it runs and the deliverable path
@@ -99,11 +99,11 @@ when it finishes; the status file is `.local/queue/backlog-groom-status.json`
 and the log is `.local/queue/backlog-groom.log`. `GET /api/groom/status`
 returns the last scan report and the job status.
 
-`scripts/check-backlog.ps1` enforces the durable rules in the gate and CI: an
-open DEF whose `- Task:` names only done tasks fails, and a `- PR:` naming a
-merged pull request fails. `docs/deferred.md` is an index only and carries no
-open-item counter. `scripts/check-backlog-audit.ps1` enforces the audit ledger
-invariants.
+`scripts/check-tracking.ps1` enforces the store and view invariants in the gate
+and CI: a non-terminal item whose `- Task:` names only done tasks fails, a
+`- PR:` naming a merged pull request fails, and a stale generated view fails.
+`docs/deferred.md` is an index only and carries no open-item counter.
+`scripts/check-backlog.ps1` keeps the deferred-view consistency checks.
 
 ## Priority
 

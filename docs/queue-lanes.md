@@ -552,43 +552,47 @@ remove. The feeder below runs it this way.
 `scripts/backlog-audit.ps1` is the on-demand backlog audit. It runs the
 deterministic scan (`tools/backlog-dashboard/backlog_scan.py`, writing
 `.local/queue/backlog-scan.json`), then one `claude -p` process that invokes
-the `backlog-audit` skill: the `backlog-cartographer` maps every open DEF and
-mechanical finding against the code, the `backlog-evaluator` verifies each
-against the current code, design, and git history, and the architect
-reconciles them into the cumulative ledger `docs/deferred/backlog-audit.md`
-with a verdict, Priority (`high`/`medium`/`low`), Effort (`S`/`M`/`L`), a
-one-line rationale, evidence, and an action or trigger for every open item and
-grooming finding (`G<n>`). The write surface is `docs/deferred/backlog-audit.md`,
+the `backlog-audit` skill: the `backlog-cartographer` maps every non-terminal
+tracking item and mechanical finding against the code, the
+`backlog-evaluator` verifies each against the current code, design, and git
+history, and the architect writes a verdict — Priority
+(`high`/`medium`/`low`), Effort (`S`/`M`/`L`), a one-line rationale, evidence,
+and an action or trigger — onto every non-terminal item in
+`docs/tracking/items/` and adds grooming findings (`G<n>`) as items. The write
+surface is `docs/tracking/items/*/*.md`, `docs/tracking/items.csv`,
 `docs/deferred/open.md`, `docs/deferred/archive/*.md`, `docs/deferred.md`, and
-`docs/roadmap.md`; the queue is add-only through
-`scripts/queue-control.ps1 -AddTask`. The wrapper snapshots the write surface,
-runs `scripts/check-backlog-audit.ps1 -RequireAllOpen`, restores the snapshot
-on a lost prior id or broken invariant, commits only the allowlisted paths on
-the audit branch, and never pushes. When the current checkout is the primary
-checkout or on `main`, it runs in `.worktrees/backlog-audit-run` on branch
-`feat/backlog-audit-run`. The backlog dashboard's **Groom** button runs the
-scan, then this script, and shows the status and log.
+`docs/roadmap.md`; the
+queue is add-only through `scripts/queue-control.ps1 -AddTask`. The wrapper
+snapshots the write surface, runs `scripts/check-tracking.ps1 -RequireAllOpen`,
+restores the snapshot on a lost prior id or broken invariant, commits only the
+allowlisted paths on the audit branch, and never pushes. When the current
+checkout is the primary checkout or on `main`, it runs in
+`.worktrees/backlog-audit-run` on branch `feat/backlog-audit-run`. The backlog
+dashboard's **Groom** button runs the scan, then this script, and shows the
+status and log.
 
-`scripts/check-backlog.ps1` enforces the durable rules in the gate and CI: an
-open DEF whose `- Task:` names only done tasks fails, and a `- PR:` naming a
-merged pull request fails. `docs/deferred.md` is an index only; it carries no
-hand-maintained open-item counter. When the local queue is available it also
-checks `- Task:` ids against the queue. `-SkipQueue` runs only the docs checks
-(CI has no local queue). `scripts/check-backlog-audit.ps1` enforces the audit
-ledger invariants (prior ids preserved, valid verdicts and Priority/Effort,
-closed rows match the archive and `open.md`, actionable rows match the queue
-and `- Task:` field); `-RequireAllOpen` is wrapper-only.
+`docs/tracking/items/<YYYY-MM>/<id>.md` is the canonical store; `docs/tracking/README.md`
+is the model. `docs/deferred/open.md` and `docs/deferred/archive/*.md`
+are generated views: edit the item, then run `.\scripts\update-tracking.ps1`.
+`scripts/check-tracking.ps1` enforces the store and view invariants in the
+gate and CI: prior ids preserved (`-BaselineRef`), valid verdicts and
+Priority/Effort on every non-terminal item, generated views current, and the
+queue links (`- Task:` names a live task, `- PR:` is not merged, a done task's
+`closes` array does not list a non-terminal item). `-SkipQueue` runs only the
+docs checks (CI has no local queue); `-RequireAllOpen` is wrapper-only.
+`scripts/check-backlog.ps1` keeps the deferred-view consistency checks.
 
 ```powershell
 .\scripts\backlog-audit.ps1
 .\scripts\backlog-audit.ps1 -WhatIf
 .\scripts\audit.ps1 -Kind backlog
+.\scripts\update-tracking.ps1
+.\scripts\check-tracking.ps1
+.\scripts\check-tracking.ps1 -SkipQueue
+.\scripts\check-tracking.ps1 -SelfTest
 .\scripts\check-backlog.ps1
 .\scripts\check-backlog.ps1 -SkipQueue
 .\scripts\check-backlog.ps1 -SelfTest
-.\scripts\check-backlog-audit.ps1
-.\scripts\check-backlog-audit.ps1 -SkipQueue
-.\scripts\check-backlog-audit.ps1 -SelfTest
 ```
 
 ### Queue feeder

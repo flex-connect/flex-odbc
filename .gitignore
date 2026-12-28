@@ -101,7 +101,7 @@ SQL.LOG
 # docs/ffi/agreed-findings.md,
 # docs/design-patterns/agreed-findings.md,
 # docs/concurrency/agreed-findings.md, docs/testing/agreed-findings.md,
-# docs/wire/agreed-findings.md, and docs/deferred/backlog-audit.md) are
+# docs/wire/agreed-findings.md, and docs/tracking/items/) are
 # tracked.
 docs/architecture/code-map.md
 docs/architecture/design-review.md
