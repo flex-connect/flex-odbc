@@ -186,7 +186,7 @@ def load_tasks():
 
 
 _TRACKING_TERMINAL_STATES = {"resolved", "wontfix"}
-_TRACKING_PRIORITY = {"high": "P1", "medium": "P2", "low": "P3"}
+_PRIORITY_FROM_LABEL = {"high": "P1", "medium": "P2", "low": "P3"}
 _TRACKING_STATUS_GROUP = {
     "open": "open",
     "pending": "pending",
@@ -221,8 +221,8 @@ def load_tracking():
     return result
 
 
-def _tracking_priority(value: str) -> str:
-    return _TRACKING_PRIORITY.get((value or "").strip().lower(), "P2")
+def _priority_from_label(value: str) -> str:
+    return _PRIORITY_FROM_LABEL.get((value or "").strip().lower(), "P2")
 
 
 def _tracking_status_group(state: str) -> str:
@@ -380,11 +380,9 @@ def update_meta(patch: dict):
 def auto_priority(item: dict) -> str:
     source = item["source"]
     if source == "queue":
-        if item.get("ready"):
-            return "P1" if item.get("lane") == 1 else "P2"
-        return "P3"
+        return _priority_from_label(item.get("task_priority") or "")
     if source == "tracking":
-        return _tracking_priority(item.get("tracking_priority") or "")
+        return _priority_from_label(item.get("tracking_priority") or "")
     return "P2"
 
 
@@ -411,6 +409,27 @@ def build_backlog() -> dict:
     done_ids = {tid for tid, status in status_by_id.items() if status == "done"}
     meta = load_meta()
     meta_items = meta.get("items") or {}
+
+    tracking = load_tracking()
+    tracking_priority_by_task: dict[str, str] = {}
+    tracking_priority_by_id: dict[str, str] = {}
+    for row in tracking["items"]:
+        priority = row.get("priority") or ""
+        item_id = (row.get("id") or "").strip()
+        if not item_id:
+            continue
+        tracking_priority_by_id[item_id.lower()] = priority
+        for task_id in _tracking_task_ids(row.get("task") or ""):
+            tracking_priority_by_task[task_id] = priority
+
+    def queue_task_priority(task_id: str) -> str:
+        if task_id in tracking_priority_by_task:
+            return tracking_priority_by_task[task_id]
+        lowered = f"-{task_id.lower()}-"
+        for tracking_id, priority in tracking_priority_by_id.items():
+            if f"-{tracking_id}-" in lowered:
+                return priority
+        return ""
 
     items: list[dict] = []
 
@@ -462,6 +481,7 @@ def build_backlog() -> dict:
                 "age_days": _age_days(first_seen, now),
                 "lane": task.get("queue"),
                 "phase": phase,
+                "task_priority": queue_task_priority(task["id"]),
                 "url": url,
                 "detail": {
                     "goal": task.get("goal"),
@@ -486,7 +506,6 @@ def build_backlog() -> dict:
         )
 
     # --- tracking items (non-terminal) ------------------------------------
-    tracking = load_tracking()
     for row in tracking["items"]:
         state = (row.get("state") or "").strip().lower()
         if state in _TRACKING_TERMINAL_STATES:
@@ -927,6 +946,12 @@ def run_self_tests() -> int:
                     "goal": "Unrelated goal",
                 },
                 {
+                    "id": "refactor-t-4-example",
+                    "title": "Refactor example",
+                    "status": "pending",
+                    "goal": "Unrelated goal",
+                },
+                {
                     "id": "issue-task",
                     "title": "Issue task",
                     "status": "pending",
@@ -982,7 +1007,7 @@ def run_self_tests() -> int:
                 [
                     "id,kind,state,track,priority,effort,date,title,task,pr,plan,updated",
                     "T-1,issue,open,compliance,high,M,2026-12-01,Alpha issue,open-task,,PT-01,2026-12-01",
-                    "T-2,def,deferred,tooling,low,S,2026-12-02,Beta def,,,,",
+                    "T-2,def,deferred,tooling,low,S,2026-12-02,Beta def,candidate-task,,,",
                     "T-3,grooming,resolved,docs,low,S,2026-12-03,Gamma resolved,,,,",
                     "T-4,issue,accepted,security,medium,M,2026-12-04,Delta accepted,,,,",
                     "T-5,issue,blocked,wire,high,L,2026-12-05,Epsilon blocked,,,,",
@@ -1064,9 +1089,12 @@ def run_self_tests() -> int:
         queue_by_id = {
             item["id"]: item for item in backlog["items"] if item["source"] == "queue"
         }
+        check("queue priority from linked tracking item", queue_by_id["open-task"]["priority"] == "P1")
+        check("queue priority from tracking task link", queue_by_id["candidate-task"]["priority"] == "P3")
+        check("queue priority from tracking id match", queue_by_id["refactor-t-4-example"]["priority"] == "P2")
         check(
-            "claimed queue task keeps computed priority",
-            queue_by_id["field-task"]["priority"] == "P1",
+            "claimed queue task uses tracking priority",
+            queue_by_id["field-task"]["priority"] == "P2",
             queue_by_id["field-task"]["priority"],
         )
         check("tracking blocked", by_id["T-5"]["status_group"] == "blocked")
@@ -1078,7 +1106,7 @@ def run_self_tests() -> int:
             by_id["T-1"]["url"].endswith("docs/tracking/items/2026-12/T-1.md"),
         )
         check("tracking source count", backlog["sources"]["tracking"]["count"] == 6)
-        check("queue source count", backlog["sources"]["queue"]["count"] == 4)
+        check("queue source count", backlog["sources"]["queue"]["count"] == 5)
         check("no deferred source", "deferred" not in backlog["sources"])
         check("no issue source", "issues" not in backlog["sources"])
 
