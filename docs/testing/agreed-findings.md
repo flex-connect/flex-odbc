@@ -198,7 +198,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   `tools/perf/tests/mock_acceptance.rs`, `.github/workflows/ci.yml`).
 - **Status.** open.
 
-### Q8 — low — `Q-ISOLATION` — `code-path` — open
+### Q8 — low — `Q-ISOLATION` — `code-path` — resolved
 
 - **Evidence.** `test-harness/tests/setup_config_dsn.rs:79-83`
   (`platform_registry::delete(...).unwrap_or(())` in `TestRoot::drop`).
@@ -209,7 +209,8 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
 - **Smallest proposed fix.** Record/assert the delete error (e.g., panic in
   `Drop` or log and fail the test).
 - **Scope.** One reviewable PR (`test-harness/tests/setup_config_dsn.rs`).
-- **Status.** open.
+- **Status.** resolved. `TestRoot::drop` panics with the path and Win32 error
+  code on delete failure, and logs to stderr when already panicking.
 
 ### Q9 — low — `Q-ISOLATION` — `code-path` — open
 

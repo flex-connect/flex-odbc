@@ -1,6 +1,8 @@
 // Integration-test helpers run only under `cargo test`; clippy's test
 // allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::err_expect)]
 #![allow(clippy::expect_used)]
+#![allow(clippy::panic)]
 #![allow(clippy::too_many_lines)]
 
 //! SDK conformance: the headless `ConfigDSN` path.
@@ -30,6 +32,7 @@ use flex_odbc_test_support::{DriverConfigFixture, EnvGuard};
 
 const STUB: &str = env!("CARGO_BIN_EXE_flex-odbc-stub-provider");
 const CONFIG_MODE_ENV: &str = "FLEX_ODBC_CONFIG_MODE";
+const PANIC_DROP_ENV: &str = "FLEX_ODBC_Q8_PANIC_DROP";
 
 const TEST_SCHEMA: &str = r#"{
   "version": 1,
@@ -78,7 +81,18 @@ impl TestRoot {
 
 impl Drop for TestRoot {
     fn drop(&mut self) {
-        platform_registry::delete(platform_registry::Root::CurrentUser, &self.0).unwrap_or(());
+        if let Err(code) = platform_registry::delete(platform_registry::Root::CurrentUser, &self.0)
+        {
+            let message = format!(
+                "failed to delete test registry key {}: Win32 error {}",
+                self.0, code
+            );
+            if std::thread::panicking() {
+                eprintln!("{message}");
+            } else {
+                panic!("{message}");
+            }
+        }
     }
 }
 
@@ -130,6 +144,70 @@ fn build_fixture(mode: &str, schema: Option<&str>, provider_args: Option<&str>) 
         _root_guard: root_guard,
         ini,
     }
+}
+
+/// A key-name component longer than 255 characters makes
+/// `RegDeleteTreeW` fail with `ERROR_INVALID_PARAMETER` without touching any
+/// existing key, so `TestRoot::drop` must record the failure instead of
+/// discarding it.
+#[test]
+fn failed_test_root_delete_panics_with_the_path_and_error() {
+    let path = format!(r"SOFTWARE\FlexOdbcTests\delete-error-{}", "a".repeat(300));
+    let code = platform_registry::delete(platform_registry::Root::CurrentUser, &path)
+        .expect_err("an over-long key name must fail deletion");
+    assert_eq!(code, 87, "ERROR_INVALID_PARAMETER");
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        drop(TestRoot(path.clone()));
+    }));
+    let payload = result
+        .err()
+        .expect("dropping TestRoot must panic on a failed delete");
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .expect("panic payload is a string");
+    assert!(
+        message.contains(&path),
+        "panic message must name the path: {message}"
+    );
+    assert!(
+        message.contains(&code.to_string()),
+        "panic message must name the error code: {message}"
+    );
+}
+
+/// Dropping a failing `TestRoot` while already unwinding logs the delete
+/// failure to stderr and returns without aborting the process.
+#[test]
+fn failed_test_root_drop_while_panicking_logs_without_aborting() {
+    let path = format!(r"SOFTWARE\FlexOdbcTests\delete-error-{}", "a".repeat(300));
+    if std::env::var_os(PANIC_DROP_ENV).is_some() {
+        let _root = TestRoot(path);
+        panic!("intentional panic to exercise TestRoot::drop during unwinding");
+    }
+
+    let exe = std::env::current_exe().expect("current test executable");
+    let output = std::process::Command::new(exe)
+        .arg("--exact")
+        .arg("failed_test_root_drop_while_panicking_logs_without_aborting")
+        .arg("--nocapture")
+        .env(PANIC_DROP_ENV, "1")
+        .output()
+        .expect("run the child test process");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(
+        output.status.code(),
+        Some(101),
+        "the child must exit as a failed test, not abort: {stderr}"
+    );
+    let expected = format!("failed to delete test registry key {path}: Win32 error 87");
+    assert!(
+        stderr.contains(&expected),
+        "stderr must contain the delete-failure message: {stderr}"
+    );
 }
 
 #[test]
