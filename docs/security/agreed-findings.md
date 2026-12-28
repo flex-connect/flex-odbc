@@ -129,7 +129,7 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 | S10 | open (new) | `sdk/src/ipc/grpc.rs:807-826,842-847`; `sdk/src/error.rs:572-582`; `sdk/src/config.rs:49` |
 | S11 | open (new) | `sdk/src/setup_engine/provider.rs:239-244,272-278`; `sdk/src/platform.rs:87-116`; `sdk/src/config.rs:73,1013` |
 | S12 | open (new) | `sdk/src/oauth/config.rs:122-161`; `sdk/src/oauth/token.rs:276-280` |
-| S13 | open (new) | `sdk/src/transport.rs:622-629,632,654,712` |
+| S13 | fixed (2026-12-28) | `sdk/src/transport.rs:623-651,736`; tests `:1316-1472`; fixture `test-harness/tests/read_material_cap.rs` |
 | S14 | open (new) | `.github/workflows/dependabot-auto-merge.yml:20-33`; `.github/dependabot.yml:10-11` |
 
 ### S1 — low — two dismissed alerts fall outside every approved class
@@ -488,7 +488,13 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   wrong file can exhaust memory or stall the connect path.
 - Smallest proposed fix: cap the read (for example a bounded read with a
   fixed maximum) and return a configuration error above the cap.
-- Scope: one PR in `sdk/src/transport.rs` plus a unit test. Status: **open**.
+- Scope: one PR in `sdk/src/transport.rs` plus a unit test. Status: **fixed**
+  (2026-12-28) — `read_material_capped` checks `std::fs::metadata(path)?.len()`
+  against the per-material cap (token 64 KiB, PEM cert/key 1 MiB) with a strict
+  `>` before `std::fs::read` (`sdk/src/transport.rs:623-651`), returning
+  `ConfigError::UnreadableMaterial` on excess; token caller `:736`; unit tests
+  `sdk/src/transport.rs:1316-1472`; fixture
+  `test-harness/tests/read_material_cap.rs` (6 tests).
 - Policy: judgment call (resilience lens; bounded reads).
 - From the Grok review reconciliation (Grok 2026-12-24 m7); re-verified at HEAD
   `ea76897d`.
@@ -1292,7 +1298,7 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
 | H1 | S10 | High | A gRPC `DeadlineExceeded` maps to fatal `IpcError::Protocol`, so a timed-out call shuts the session down | open |
 | M3 | S11 | Medium | `SetupProvider` exe is spawned with no DACL or SHA-256 check | open |
 | m4 | S12 | Low | Token-response reserved-name check omits `id_token` | open |
-| m7 | S13 | Low | `read_material` reads token, cert, and key files with no size cap | open |
+| m7 | S13 | Low | `read_material` reads token, cert, and key files with no size cap | fixed |
 | m9 | S14 | Low | Dependabot minor/patch updates auto-merge with no human review | open |
 
 ### Ours-only findings (missed by Grok)
@@ -1391,8 +1397,12 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
 - **Smallest proposed fix.** Cap the read (for example a bounded read with a
   fixed maximum) and return a configuration error above the cap.
 - **Scope.** One reviewable PR in `sdk/src/transport.rs` plus a unit test.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 m7);
-  re-verified at HEAD `ea76897d`.
+- **Status.** fixed (2026-12-28) — `read_material_capped` checks
+  `std::fs::metadata(path)?.len()` against the per-material cap (token 64 KiB,
+  PEM cert/key 1 MiB) with a strict `>` before `std::fs::read`
+  (`sdk/src/transport.rs:623-651`); tests `:1316-1472`; fixture
+  `test-harness/tests/read_material_cap.rs`. From the Grok review
+  reconciliation (Grok 2026-12-24 m7); re-verified at HEAD `ea76897d`.
 
 #### S14 — m9 — Low — Dependabot minor/patch updates auto-merge with no human review
 

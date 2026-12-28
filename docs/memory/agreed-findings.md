@@ -398,7 +398,13 @@ parser rejects it, the same class as M5 at a different site.
 documented cap (for example 64 KiB for the token file, 1 MiB for PEM) before
 `read_material` reads; on excess return the existing config error. One file.
 
-**Scope.** One reviewable PR. **Status:** open.
+**Scope.** One reviewable PR. **Status:** fixed (2026-12-28) —
+`read_material_capped` checks `std::fs::metadata(path)?.len()` against the
+per-material cap (token 64 KiB, PEM cert/key 1 MiB) with a strict `>` before
+`std::fs::read` (`sdk/src/transport.rs:623-651`), returning
+`ConfigError::UnreadableMaterial` on excess; token caller `:736`; unit tests
+`sdk/src/transport.rs:1316-1472`; fixture
+`test-harness/tests/read_material_cap.rs` (6 tests).
 
 ### M10 — medium — M-RESULT — `code-path`
 
@@ -1346,7 +1352,7 @@ is below. No source, test, spec, baseline, or other doc changed.
 | M6 | `Connection.pre_connect_attributes` grows per set and survives connect | open |
 | M7 | `Sidecar.deferred` is an unbounded `VecDeque` | open |
 | M8 | Detached async worker holds `Arc<Statement>` and is not module-pinned | open |
-| M9 | `read_material` reads token/PEM files whole with no size cap | open |
+| M9 | `read_material` reads token/PEM files whole with no size cap | fixed |
 
 ### Notes and corrections
 

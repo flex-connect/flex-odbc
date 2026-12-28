@@ -619,13 +619,37 @@ mod plan {
         }
     }
 
+    /// Maximum size of a bearer token file (`TransportTokenFile`).
+    pub(super) const MAX_TOKEN_FILE_BYTES: u64 = 64 * 1024;
+    /// Maximum size of a PEM certificate or private-key file.
+    pub(super) const MAX_PEM_FILE_BYTES: u64 = 1024 * 1024;
+
     pub(super) fn read_material(path: &Path) -> Result<Zeroizing<Vec<u8>>, ConfigError> {
-        std::fs::read(path)
-            .map(Zeroizing::new)
-            .map_err(|source| ConfigError::UnreadableMaterial {
-                path: path.to_owned(),
-                source,
-            })
+        read_material_capped(path, MAX_PEM_FILE_BYTES)
+    }
+
+    /// Read a material file only when its metadata length is at or below
+    /// `max_bytes`. A file strictly over the cap is rejected before any read.
+    pub(super) fn read_material_capped(
+        path: &Path,
+        max_bytes: u64,
+    ) -> Result<Zeroizing<Vec<u8>>, ConfigError> {
+        let unreadable = |source: std::io::Error| ConfigError::UnreadableMaterial {
+            path: path.to_owned(),
+            source,
+        };
+        let metadata = std::fs::metadata(path).map_err(&unreadable)?;
+        if metadata.len() > max_bytes {
+            return Err(unreadable(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "material file is {} bytes, exceeding the {} byte cap",
+                    metadata.len(),
+                    max_bytes
+                ),
+            )));
+        }
+        std::fs::read(path).map(Zeroizing::new).map_err(unreadable)
     }
 
     fn read_pem_certs(path: &Path) -> Result<Secret<Vec<u8>>, ConfigError> {
@@ -709,7 +733,7 @@ mod plan {
     }
 
     fn read_token_file(path: &Path) -> Result<Secret<String>, ConfigError> {
-        let bytes = read_material(path)?;
+        let bytes = read_material_capped(path, MAX_TOKEN_FILE_BYTES)?;
         let line = bytes.split(|byte| *byte == b'\n').next().unwrap_or(&[]);
         let line = trim_ascii(line);
         if line.is_empty() {
@@ -1286,6 +1310,164 @@ mod tests {
                     .expose()
                     .as_slice(),
                 second.client_key.as_bytes()
+            );
+        }
+
+        fn padded_to(prefix: &[u8], pad: u8, len: usize) -> Vec<u8> {
+            assert!(prefix.len() <= len, "prefix fits within target length");
+            let mut bytes = prefix.to_vec();
+            bytes.resize(len, pad);
+            bytes
+        }
+
+        fn assert_unreadable_material(error: &ConfigError, path: &Path, forbidden: Option<&str>) {
+            match error {
+                ConfigError::UnreadableMaterial { path: reported, .. } => {
+                    assert_eq!(reported, path, "the error names the material path")
+                }
+                other => panic!(
+                    "expected UnreadableMaterial for {}, got {other:?}",
+                    path.display()
+                ),
+            }
+            assert_im001(error);
+            let message = error.to_string();
+            assert!(
+                message.contains(&path.display().to_string()),
+                "the message names the path: {message}"
+            );
+            if let Some(forbidden) = forbidden {
+                assert!(
+                    !message.contains(forbidden),
+                    "the message must not echo file contents: {message}"
+                );
+            }
+        }
+
+        #[test]
+        fn oversized_token_file_is_rejected() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let token_cap = super::super::plan::MAX_TOKEN_FILE_BYTES as usize;
+            let content = padded_to(b"oversized-token-sentinel", b'a', token_cap + 1);
+            let token = write(temp.path(), "token", &content);
+            let config = grpc_config(
+                "https://example.com",
+                GrpcAuthKeys {
+                    token_file: Some(token.clone()),
+                    ..GrpcAuthKeys::default()
+                },
+            );
+            let error = config
+                .grpc_client_plan(temp.path())
+                .expect_err("an over-cap token file is rejected");
+            assert_unreadable_material(&error, &token, Some("oversized-token-sentinel"));
+        }
+
+        #[test]
+        fn oversized_cert_file_is_rejected() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let pem_cap = super::super::plan::MAX_PEM_FILE_BYTES as usize;
+            let identity = TlsIdentity::generate();
+            let key = write(temp.path(), "client.key", identity.client_key.as_bytes());
+            let mut content =
+                format!("{}\n# oversized-cert-sentinel\n", identity.client_cert).into_bytes();
+            content.resize(pem_cap + 1, b' ');
+            let cert = write(temp.path(), "client.pem", &content);
+            let error = identity_config(cert.clone(), key)
+                .grpc_client_plan(temp.path())
+                .expect_err("an over-cap certificate file is rejected");
+            assert_unreadable_material(&error, &cert, Some("oversized-cert-sentinel"));
+        }
+
+        #[test]
+        fn oversized_key_file_is_rejected() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let pem_cap = super::super::plan::MAX_PEM_FILE_BYTES as usize;
+            let identity = TlsIdentity::generate();
+            let cert = write(temp.path(), "client.pem", identity.client_cert.as_bytes());
+            let mut content =
+                format!("{}\n# oversized-key-sentinel\n", identity.client_key).into_bytes();
+            content.resize(pem_cap + 1, b' ');
+            let key = write(temp.path(), "client.key", &content);
+            let error = identity_config(cert, key.clone())
+                .grpc_client_plan(temp.path())
+                .expect_err("an over-cap key file is rejected");
+            assert_unreadable_material(&error, &key, Some("oversized-key-sentinel"));
+        }
+
+        #[test]
+        fn token_file_at_cap_is_accepted() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let token_cap = super::super::plan::MAX_TOKEN_FILE_BYTES as usize;
+            let content = vec![b'a'; token_cap];
+            let token = write(temp.path(), "token", &content);
+            let config = grpc_config(
+                "https://example.com",
+                GrpcAuthKeys {
+                    token_file: Some(token),
+                    ..GrpcAuthKeys::default()
+                },
+            );
+            config
+                .grpc_client_plan(temp.path())
+                .expect("a token file at the cap is accepted");
+        }
+
+        #[test]
+        fn pem_material_at_cap_is_accepted() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let pem_cap = super::super::plan::MAX_PEM_FILE_BYTES as usize;
+            let identity = TlsIdentity::generate();
+            let cert_bytes = padded_to(identity.client_cert.as_bytes(), b' ', pem_cap);
+            let key_bytes = padded_to(identity.client_key.as_bytes(), b' ', pem_cap);
+            let cert = write(temp.path(), "client.pem", &cert_bytes);
+            let key = write(temp.path(), "client.key", &key_bytes);
+            identity_config(cert, key)
+                .grpc_client_plan(temp.path())
+                .expect("cert/key PEM files at the cap are accepted");
+        }
+
+        #[test]
+        fn missing_material_maps_to_unreadable_material() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let missing_token = temp.path().join("missing-token");
+            let token_config = grpc_config(
+                "https://example.com",
+                GrpcAuthKeys {
+                    token_file: Some(missing_token.clone()),
+                    ..GrpcAuthKeys::default()
+                },
+            );
+            let error = token_config
+                .grpc_client_plan(temp.path())
+                .expect_err("a missing token file is unreadable");
+            assert_unreadable_material(&error, &missing_token, None);
+
+            let missing_cert = temp.path().join("missing-client.pem");
+            let identity = TlsIdentity::generate();
+            let key = write(temp.path(), "client.key", identity.client_key.as_bytes());
+            let error = identity_config(missing_cert.clone(), key)
+                .grpc_client_plan(temp.path())
+                .expect_err("a missing certificate file is unreadable");
+            assert_unreadable_material(&error, &missing_cert, None);
+        }
+
+        #[test]
+        fn over_cap_check_precedes_read() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let content = b"cap-sentinel-content";
+            let path = write(temp.path(), "material.pem", content);
+            // The tight cap triggers the metadata-length branch. Its message
+            // names the byte excess, proving the file was never read.
+            let error = super::super::plan::read_material_capped(&path, 4)
+                .expect_err("a file above the cap is rejected");
+            assert_unreadable_material(&error, &path, Some("cap-sentinel-content"));
+            let message = error.to_string();
+            assert!(message.contains("exceeding the 4 byte cap"), "{message}");
+            assert_eq!(
+                std::fs::metadata(&path).expect("metadata").len(),
+                content.len() as u64,
+                "the material file is unchanged"
             );
         }
 
