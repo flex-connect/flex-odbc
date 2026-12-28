@@ -1133,6 +1133,7 @@ mod win32 {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::ptr;
     use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use windows_sys::Win32::Foundation::{
         ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, RECT, SIZE,
@@ -1635,6 +1636,15 @@ mod win32 {
     /// the failure.
     const UNREGISTER_ATTEMPTS: usize = 3;
 
+    /// Set when an owned class could not be unregistered within the retry
+    /// budget, so the failed outcome is recorded in production too.
+    static UNREGISTER_FAILED: AtomicBool = AtomicBool::new(false);
+
+    #[cfg(test)]
+    fn unregister_failed() -> bool {
+        UNREGISTER_FAILED.load(Ordering::Acquire)
+    }
+
     /// Attempt one `UnregisterClassW` call. A test-only seam can force the
     /// first calls to fail so the retry path is exercised deterministically.
     fn try_unregister_class(name: &[u16], hinstance: HINSTANCE) -> bool {
@@ -1663,6 +1673,7 @@ mod win32 {
             if !self.owned {
                 return;
             }
+            UNREGISTER_FAILED.store(false, Ordering::Release);
             let mut attempts = 0;
             while attempts < UNREGISTER_ATTEMPTS {
                 attempts += 1;
@@ -1680,9 +1691,9 @@ mod win32 {
                     return;
                 }
             }
-            // No logger in this crate: the failed outcome is recorded by the
-            // test probe; a leftover class is repaired by the next
-            // registration's reuse path.
+            // Record the failed outcome in production; a leftover class is
+            // repaired by the next registration's reuse path.
+            UNREGISTER_FAILED.store(true, Ordering::Release);
         }
     }
 
@@ -1703,10 +1714,6 @@ mod win32 {
 
     /// The module that owns `window_proc`, or `None` when the lookup fails.
     fn dialog_module_handle() -> Option<HINSTANCE> {
-        #[cfg(test)]
-        if FORCE_MODULE_HANDLE_FAILURE.with(Cell::get) {
-            return None;
-        }
         let mut module: HINSTANCE = ptr::null_mut();
         let flags =
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
@@ -1714,6 +1721,12 @@ mod win32 {
         // unchanged-refcount flag adds no reference to release.
         let ok = unsafe {
             GetModuleHandleExW(flags, window_proc as *const () as *const u16, &mut module)
+        };
+        #[cfg(test)]
+        let ok = if FORCE_MODULE_HANDLE_FAILURE.with(Cell::get) {
+            0
+        } else {
+            ok
         };
         if ok == 0 || module.is_null() {
             None
@@ -4014,6 +4027,7 @@ mod win32 {
             set_class_name_override(None);
             set_unregister_failures(0);
             LAST_UNREGISTER_PROBE.with(|probe| probe.set(UnregisterProbe::default()));
+            UNREGISTER_FAILED.store(false, Ordering::Release);
             set_module_handle_failure(false);
             RECORDED_DESTROY_USER_DATA.with(|cell| cell.set(0));
         }
@@ -4746,6 +4760,7 @@ mod win32 {
             let probe = last_unregister_probe();
             assert_eq!(probe.calls, 3);
             assert!(probe.succeeded);
+            assert!(!unregister_failed());
             assert!(!class_exists(hinstance, &name));
 
             let registration = register_dialog_class(&name, hinstance).expect("register again");
@@ -4757,6 +4772,7 @@ mod win32 {
             let probe = last_unregister_probe();
             assert_eq!(probe.calls, UNREGISTER_ATTEMPTS);
             assert!(!probe.succeeded);
+            assert!(unregister_failed());
             assert!(class_exists(hinstance, &name));
             set_unregister_failures(0);
             // SAFETY: the name buffer outlives the call.
@@ -4784,6 +4800,15 @@ mod win32 {
             assert!(!class_exists(hinstance, &name));
             set_module_handle_failure(false);
             assert!(dialog_module_handle().is_some());
+        }
+
+        #[test]
+        fn child_returns_null_when_the_module_handle_is_unavailable() {
+            let _reset = SeamReset::new();
+            set_module_handle_failure(true);
+            // SAFETY: the seam fails before the parent window is touched.
+            let hwnd = unsafe { child(ptr::null_mut(), "STATIC", "", 0, 1) };
+            assert!(hwnd.is_null());
         }
 
         #[test]
