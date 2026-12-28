@@ -791,7 +791,9 @@ sidecar from stage 2.
   in library and DLL modes against it; the sample crate has no dependency on
   the harness. CI's `build` job runs formatting and lint, builds the release
   DLL and setup DLL, the harness CLI, the mock sidecar, and `rust-sidecar.exe`,
-  and uploads all six as the `flex-odbc-binaries` artifact. Every other Rust
+  and uploads all six as the `flex-odbc-binaries` artifact; the release harness
+  and mock sidecar for the developer bundle build in `dev_bundle`, their only
+  consumer. Every other Rust
   job needs `build` and downloads that artifact. `test` (Unit tests) checks out
   the full history, then runs the host unit and proto contract tiers and the
   proto schema-compatibility guard after `build`; `client-simulator` (E2E

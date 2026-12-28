@@ -397,35 +397,32 @@ Green state: every case passes, exit 0, and the script prints
 
 - Keeps building the release DLLs/setup DLL/schema, the test DLL
   (`cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll`),
-  the release harness/mock sidecar, and the Driver Manager call tracer
+  the release perf benchmark tool, and the Driver Manager call tracer
   (`cargo build --release --manifest-path tools\dm-proxy\Cargo.toml`).
 - Adds a debug setup DLL build: `cargo build -p flex-odbc-setup` (produces
   `target\debug\flex_odbc_setup.dll`), and stages it as
   `artifacts\flex_odbc_setup_debug.dll`.
 - Keeps the existing artifact names for other jobs: `artifacts\flex_odbc.dll`,
   `artifacts\flex_odbc_setup.dll`, `artifacts\flex_odbc_test.dll` (for the
-  ABI/test jobs), `artifacts\flex_odbc_dm_proxy.dll`,
-  `artifacts\release\flex-odbc-test-harness.exe`,
-  `artifacts\release\flex-odbc-mock-sidecar.exe`, and the debug
+  ABI/test jobs), `artifacts\flex_odbc_dm_proxy.dll`, and the debug
   harness/mock/rust-sidecar entries.
 
 `dev_bundle` job (`Developer bundle build`, job id `dev_bundle`):
 
 - Downloads `flex-odbc-binaries` and stages the bundle build outputs into
   their expected target paths:
-  `artifacts\release\flex-odbc-test-harness.exe` →
-  `target\release\flex-odbc-test-harness.exe`,
-  `artifacts\release\flex-odbc-mock-sidecar.exe` →
-  `target\release\flex-odbc-mock-sidecar.exe`,
   `artifacts\flex_odbc_test.dll` → `target\test-dll\debug\flex_odbc.dll`,
   `artifacts\flex_odbc_setup_debug.dll` → `target\debug\flex_odbc_setup.dll`,
   and `artifacts\flex_odbc_dm_proxy.dll` →
   `tools\dm-proxy\target\release\flex_odbc_dm_proxy.dll`.
+- Installs Rust, restores the shared Cargo cache, and builds the release
+  harness and mock sidecar itself
+  (`cargo build --release -p flex-odbc-test-harness`), because this bundle is
+  their only consumer and the build stays off the `build` critical path.
 - Does **not** stage `artifacts\flex_odbc.dll` or
   `artifacts\flex_odbc_setup.dll` into `target\release\` for the bundle.
 - Runs `.\scripts\build-dev-bundle.ps1 -SkipBuild` and
-  `.\scripts\test-dev-bundle.ps1 -RequireRun` without installing Rust or
-  restoring the Cargo cache.
+  `.\scripts\test-dev-bundle.ps1 -RequireRun`.
 - Uploads `flex-odbc-dev-bundle` with the zip and `.sha256`.
 
 `scripts_selftest` continues to run both
