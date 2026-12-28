@@ -3,7 +3,7 @@
 
 $script:ItemIdPattern = '^[A-Za-z][A-Za-z0-9-]*$'
 $script:DefIdPattern = 'DEF-\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*'
-$script:TaskIdPattern = '^[a-z0-9][a-z0-9-]*$'
+$script:TaskIdPattern = '^[A-Za-z0-9][A-Za-z0-9_.-]*$'
 $script:TrackPattern = '^[a-z][a-z0-9-]*$'
 $script:DatePattern = '^\d{4}-\d{2}-\d{2}$'
 
@@ -203,14 +203,10 @@ function Invoke-TrackingCheck {
 
     $openItems = @($items | Where-Object { $script:TrackingTerminalStates -notcontains $_.State })
     $openIds = @{}
-    foreach ($item in $openItems) {
-        if ($item.Id -match "^$($script:DefIdPattern)$") { $openIds[$item.Id] = $true }
-    }
+    foreach ($item in $openItems) { $openIds[$item.Id] = $true }
     $terminalIds = @{}
     foreach ($item in $items) {
-        if ($script:TrackingTerminalStates -contains $item.State -and $item.Id -match "^$($script:DefIdPattern)$") {
-            $terminalIds[$item.Id] = $true
-        }
+        if ($script:TrackingTerminalStates -contains $item.State) { $terminalIds[$item.Id] = $true }
     }
 
     foreach ($item in $openItems) {
@@ -250,19 +246,25 @@ function Invoke-TrackingCheck {
                 $closes = @(Get-TrackingTaskCloses -Task $task)
                 if ($closes.Count -eq 0) { continue }
                 $status = [string]$task.status
-                foreach ($defId in $closes) {
-                    if ($status -eq 'done' -and $openIds.ContainsKey($defId)) {
-                        $doneClosedOpen["$defId|$taskId"] = $true
-                        $errors.Add("$defId`: done task '$taskId' lists it in closes but the item is still non-terminal; close the item or remove it from closes before closing the task")
-                    } elseif ($status -ne 'done' -and $openIds.ContainsKey($defId)) {
-                        $openLinkedDefs[$defId] = $true
+                foreach ($closeId in $closes) {
+                    if (-not $seen.ContainsKey($closeId)) {
+                        $errors.Add("$taskId`: closes entry '$closeId' is not a tracking item id")
+                        continue
+                    }
+                    if ($status -eq 'done' -and $openIds.ContainsKey($closeId)) {
+                        $doneClosedOpen["$closeId|$taskId"] = $true
+                        $errors.Add("$closeId`: done task '$taskId' lists it in closes but the item is still non-terminal; close the item or remove it from closes before closing the task")
+                    } elseif ($status -ne 'done' -and $openIds.ContainsKey($closeId)) {
+                        $openLinkedDefs[$closeId] = $true
                     }
                 }
             }
             foreach ($item in $openItems) {
                 $openLinks = @()
                 $doneLinks = @()
-                foreach ($taskId in @(Get-TrackingTaskIds -Item $item)) {
+                $taskIds = @(Get-TrackingTaskIds -Item $item)
+                if ($taskById.ContainsKey($item.Id) -and $taskIds -notcontains $item.Id) { $taskIds += $item.Id }
+                foreach ($taskId in $taskIds) {
                     if (-not $taskById.ContainsKey($taskId)) {
                         $errors.Add("$($item.Id): - Task '$taskId' is not in the queue")
                         continue
@@ -461,6 +463,64 @@ track: odbc
         $result = Invoke-TrackingCheck -RepoRoot $repo -QueuePath $queuePath -SkipQueue $false -RequireAllOpen $false -BaselineRef ''
         Assert-TrackingTrue (@($result.Errors | Where-Object { $_ -match "is not in the queue" }).Count -eq 1) 'missing-task' 'a missing task link is an error'
         Write-Host 'PASS missing-task'
+        Set-Queue '{"version":1,"tasks":[{"id":"open-task","title":"Open","status":"pending","goal":"work"}]}'
+
+        # --- closes-any-kind -------------------------------------------------
+        $issueItem = @"
+---
+id: T-1
+kind: issue
+state: open
+status_text: open
+title: Issue item
+date: 2026-12-01
+track: odbc
+priority: high
+effort: S
+rationale: issue rationale
+evidence: issue evidence
+action: issue action
+---
+"@
+        Set-ItemFile 'T-1.md' $issueItem
+        Update-Views
+        Set-Queue '{"version":1,"tasks":[{"id":"group","title":"Group","status":"done","goal":"work","closes":["T-1"]}]}'
+        $result = Invoke-TrackingCheck -RepoRoot $repo -QueuePath $queuePath -SkipQueue $false -RequireAllOpen $false -BaselineRef ''
+        Assert-TrackingTrue (@($result.Errors | Where-Object { $_ -match "T-1: done task 'group' lists it in closes" }).Count -eq 1) 'closes-any-kind' 'a done task closing a non-DEF item is an error'
+        Write-Host 'PASS closes-any-kind'
+
+        # --- closes-unknown --------------------------------------------------
+        Set-Queue '{"version":1,"tasks":[{"id":"group","title":"Group","status":"pending","goal":"work","closes":["NOPE"]}]}'
+        $result = Invoke-TrackingCheck -RepoRoot $repo -QueuePath $queuePath -SkipQueue $false -RequireAllOpen $false -BaselineRef ''
+        Assert-TrackingTrue (@($result.Errors | Where-Object { $_ -match "closes entry 'NOPE' is not a tracking item id" }).Count -eq 1) 'closes-unknown' 'an unknown closes id is an error'
+        Write-Host 'PASS closes-unknown'
+
+        # --- implicit-task-link ----------------------------------------------
+        $implicitItem = @"
+---
+id: T-2
+kind: issue
+state: open
+status_text: open
+title: Implicit item
+date: 2026-12-01
+track: odbc
+priority: medium
+effort: S
+rationale: implicit rationale
+evidence: implicit evidence
+action: implicit action
+---
+"@
+        Set-ItemFile 'T-2.md' $implicitItem
+        Update-Views
+        Set-Queue '{"version":1,"tasks":[{"id":"open-task","title":"Open","status":"pending","goal":"work"},{"id":"T-2","title":"Implicit","status":"pending","goal":"work"}]}'
+        $result = Invoke-TrackingCheck -RepoRoot $repo -QueuePath $queuePath -SkipQueue $false -RequireAllOpen $false -BaselineRef ''
+        Assert-TrackingTrue ($result.Errors.Count -eq 0) 'implicit-task-link' ("expected no errors, got: " + ($result.Errors -join '; '))
+        Set-Queue '{"version":1,"tasks":[{"id":"open-task","title":"Open","status":"pending","goal":"work"},{"id":"T-2","title":"Implicit","status":"done","goal":"work"}]}'
+        $result = Invoke-TrackingCheck -RepoRoot $repo -QueuePath $queuePath -SkipQueue $false -RequireAllOpen $false -BaselineRef ''
+        Assert-TrackingTrue (@($result.Errors | Where-Object { $_ -match "T-2: - Task 'T-2' is done; close the item" }).Count -eq 1) 'implicit-task-link' 'a done task whose id is the item id requires closing the item'
+        Write-Host 'PASS implicit-task-link'
         Set-Queue '{"version":1,"tasks":[{"id":"open-task","title":"Open","status":"pending","goal":"work"}]}'
 
         # --- baseline-missing ------------------------------------------------

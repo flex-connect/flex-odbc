@@ -23,9 +23,11 @@ or in the primary checkout of a linked worktree), the queue checks also run:
 
   * a non-terminal item whose `- Task:` names a missing task is an error;
   * a non-terminal item whose `- Task:` names only done task(s) is an error
-    (close the item in the same PR that completes the task);
+    (close the item in the same PR that completes the task); a queue task whose
+    id equals the item id is linked implicitly;
   * a non-terminal item whose `- PR:` names a merged pull request is an error;
-  * a done task whose `closes` array lists a non-terminal item is an error;
+  * a done task whose `closes` array lists a non-terminal item (any kind) is an
+    error, and a `closes` entry that is not a tracking item id is an error;
   * a non-terminal item whose id is named in a done task's goal, notes, or
     title is a warning when no open `- Task:` link covers it;
   * an open task that names a terminal DEF is a warning.

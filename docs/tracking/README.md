@@ -94,7 +94,15 @@ Fields:
 The body keeps the full record: `- Function:`, `- Found by:`, `- Observed:`,
 `- Expected:`, `- Needed:`, and any `- Resolved (...)` or `- Progress` bullets.
 `- Task:` and `- PR:` in the body are durable links; the checker validates
-them against the local queue and merged PRs.
+them against the local queue and merged PRs. A queue task's id is its tracking
+item id, so a task whose id equals the item id is linked implicitly; the
+`task` column is only needed for legacy synthetic task ids.
+
+A grouped queue task lists the child item ids it closes in its `closes` array
+(any kind). The parent item and its children stay open until the task
+completes; the PR that closes the task closes the parent and every child. The
+backlog dashboard hides covered children under the parent row and uses the
+highest priority among the parent and its children.
 
 ## Workflow
 
@@ -106,7 +114,8 @@ them against the local queue and merged PRs.
 Close an item in the same PR that completes its linked task: set `state` to
 `resolved` or `wontfix`, update `status_text` (for example
 `resolved (2026-12-27, task <id>)`), add a `- Resolved (...)` bullet to the
-body, and regenerate the views. Never edit a generated view directly.
+body, and regenerate the views. A grouped task closes its parent item and every
+item in its `closes` array. Never edit a generated view directly.
 
 ## Grooming
 

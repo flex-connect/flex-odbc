@@ -52,15 +52,25 @@ one that owns `.local/queue/`) automatically.
 
 | Source | Where it reads | Open items |
 |---|---|---|
-| Queue | `.local/queue/tasks.json` (status != `done`) | pending + claimed tasks |
-| Tracking | `docs/tracking/items.csv` | non-terminal items (`resolved` and `wontfix` excluded) |
+| Queue | `.local/queue/tasks.json` (status != `done`) joined to `docs/tracking/items.csv` | items with a live queue task, plus legacy tasks with a synthetic id |
+| Tracking | `docs/tracking/items.csv` | non-terminal items (`resolved` and `wontfix` excluded) without a queue task |
+
+A queue task's id is its tracking item id, so the dashboard shows one row per
+item: the tracking item merged with its live queue task (status, stage, lane,
+attempts, PR, progress). Legacy tasks with a synthetic id join through the
+item's `task` column, or an item id matching the task id.
 
 Tracking items show their `state` in the Status column; the status filter
 groups them into `open`, `pending`, `doing`, `deferred`, `blocked`,
-`disputed`, `accepted`, and `other`. The `track` column is the category. The
-`task` column links an item to a queue task; the link is shown in the expanded
-detail. Each item's link points at its file under
+`disputed`, `accepted`, and `other`. A queued item shows its queue status
+(`Fixing`, `Pending`, `Blocked`) instead. The `track` column is the category.
+Each item's link points at its file under
 `docs/tracking/items/<YYYY-MM>/<id>.md`.
+
+A grouped task's `closes` children stay open in the tracking store. The
+dashboard hides them from the list by default, lists them under the parent's
+**Covered items** detail, and uses the highest priority among the parent and
+its children. Enable **Show covered items** to list them as rows.
 
 ## Groom
 
@@ -94,22 +104,26 @@ and CI: a non-terminal item whose `- Task:` names only done tasks fails, a
 
 ## Priority
 
-Every item gets an automatic priority; a manual override always wins.
+Every item gets an automatic priority from its tracking item's `priority`
+column; a manual override is a local view setting and always wins.
 
-- **Queue tasks:** the linked tracking item's `priority` column: `high` → P1;
-  `medium` → P2; `low` → P3; missing → P2. The link is the tracking item's
-  `task` column, or a tracking item id matching the queue task id.
 - **Tracking items:** `high` → P1; `medium` → P2; `low` → P3; missing → P2.
+- **Queue tasks:** a queue task's id is its tracking item id, so the merged row
+  uses the item's priority. Legacy tasks with a synthetic id use the linked
+  tracking item's `priority` column (the item's `task` column, or an item id
+  matching the task id).
+- **Grouped tasks:** the parent row takes the highest priority among the parent
+  item and its `closes` children.
 
 Levels: **P0** Critical · **P1** High · **P2** Medium · **P3** Low.
 
 ## Managing items
 
 Each row shows the item's ID under the title with a **Copy** button (the
-expanded detail repeats it). The copied value is the queue task ID for queue
-items (for example `perf-calibration-phase`, usable with `queue-control.ps1`)
-and the tracking item ID for tracking items (for example `C4-2` or
-`DEF-2026-12-26-token-opt-compaction-window`).
+expanded detail repeats it). The copied value is the tracking item ID (for
+example `C4-2` or `DEF-2026-12-26-token-opt-compaction-window`), which is also
+the queue task ID for queued items. Legacy queue tasks keep their synthetic
+task ID (for example `perf-calibration-phase`).
 
 Expand a row to:
 
@@ -122,7 +136,7 @@ Overrides are stored in `.local/queue/backlog-meta.json` (git-ignored). Source
 files are never modified. Clearing a field removes the override and returns the
 item to its automatic value.
 
-Deep link to an item: `http://127.0.0.1:8765/#item=queue:dev-bundle-build`.
+Deep link to an item: `http://127.0.0.1:8765/#item=tracking:T-1`.
 
 ## Charts
 
@@ -136,7 +150,8 @@ Each chart has a **Table** toggle for the same values in tabular form.
 
 ## Filters
 
-Search and show dismissed scope the KPIs, charts, and table together.
+Search, show dismissed, and show covered items scope the KPIs, charts, and
+table together.
 
 Source, priority, category, and status are multi-select dropdowns: open one and
 tick any number of values (for example Queue + Tracking, P0 + P1, or Open +

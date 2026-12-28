@@ -354,10 +354,10 @@ function Find-Task($queue, [string]$Id) {
     Get-Tasks $queue | Where-Object { $_.id -eq $Id } | Select-Object -First 1
 }
 
-# A grouped task lists the deferred entries it closes in its optional `closes`
-# array. Entries are DEF ids from docs/deferred/open.md; the architect brief
-# includes the full entry text for each id and check-backlog requires every
-# listed entry to be closed before the task is done.
+# A grouped task lists the tracking items it closes in its optional `closes`
+# array. Entries are tracking item ids of any kind; the architect brief includes
+# the full item text for each id and check-tracking requires every listed item
+# to be closed before the task is done.
 function Get-QueueTaskCloses($Task) {
     if ($null -eq $Task -or -not $Task.PSObject.Properties['closes'] -or $null -eq $Task.closes) { return @() }
     @($Task.closes | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
@@ -366,16 +366,16 @@ function Get-QueueTaskCloses($Task) {
 function ConvertTo-QueueTaskCloses($Value, [string]$Context) {
     if ($null -eq $Value) { return @() }
     if ($Value -is [string] -or $Value -isnot [System.Collections.IEnumerable]) {
-        throw "$Context closes must be an array of DEF ids."
+        throw "$Context closes must be an array of tracking item ids."
     }
     $ids = @()
     foreach ($item in @($Value)) {
-        $defId = ([string]$item).Trim()
-        if (-not $defId) { throw "$Context closes contains an empty DEF id." }
-        if ($defId -notmatch '^DEF-\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*$') {
-            throw "$Context closes entry '$defId' is not a DEF id (DEF-YYYY-MM-DD-slug)."
+        $itemId = ([string]$item).Trim()
+        if (-not $itemId) { throw "$Context closes contains an empty tracking item id." }
+        if ($itemId -notmatch '^[A-Za-z][A-Za-z0-9-]*$') {
+            throw "$Context closes entry '$itemId' is not a tracking item id."
         }
-        if ($ids -notcontains $defId) { $ids += $defId }
+        if ($ids -notcontains $itemId) { $ids += $itemId }
     }
     $ids
 }

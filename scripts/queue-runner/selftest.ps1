@@ -3243,23 +3243,40 @@ function Invoke-ToolingSelfTests {
     Write-Host 'PASS architect-brief-fixture-revision'
 
     # --- grouped-task-brief-closes -----------------------------------------
-    # A task with a closes array gets each DEF entry's full open.md text in the
+    # A task with a closes array gets each tracking item's full text in the
     # architect context and the grouped-task instructions in the brief.
     $groupedTemp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-grouped-brief-' + [guid]::NewGuid().ToString('N'))
-    $groupedDeferred = Join-Path $groupedTemp 'docs\deferred'
-    New-Item -ItemType Directory -Path $groupedDeferred -Force | Out-Null
-    Set-Content -LiteralPath (Join-Path $groupedDeferred 'open.md') -Encoding utf8 -Value @(
-        '# Open deferred items'
+    $groupedItems = Join-Path $groupedTemp 'docs\tracking\items\2026-12'
+    New-Item -ItemType Directory -Path $groupedItems -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $groupedItems 'DEF-2026-12-01-alpha-issue.md') -Encoding utf8 -Value @(
+        '---'
+        'id: DEF-2026-12-01-alpha-issue'
+        'kind: def'
+        'state: open'
+        'title: Alpha'
+        '---'
         ''
-        '### DEF-2026-12-01-alpha-issue'
-        ''
-        '- Task: grouped-brief'
         '- Alpha sub-item body marker.'
+    )
+    Set-Content -LiteralPath (Join-Path $groupedItems 'DEF-2026-12-01-beta-issue.md') -Encoding utf8 -Value @(
+        '---'
+        'id: DEF-2026-12-01-beta-issue'
+        'kind: def'
+        'state: open'
+        'title: Beta'
+        '---'
         ''
-        '### DEF-2026-12-01-beta-issue'
-        ''
-        '- Task: grouped-brief'
         '- Beta sub-item body marker.'
+    )
+    Set-Content -LiteralPath (Join-Path $groupedItems 'F34.md') -Encoding utf8 -Value @(
+        '---'
+        'id: F34'
+        'kind: issue'
+        'state: open'
+        'title: F34'
+        '---'
+        ''
+        '- F34 sub-item body marker.'
     )
     $savedGroupedRepoRoot = $script:RepoRoot
     try {
@@ -3269,14 +3286,15 @@ function Invoke-ToolingSelfTests {
             status = 'pending'; stage = 'fixture'; attempts = 0; last_error = ''
             touches = @('scripts/'); depends_on = @(); branch = 'feat/grouped-brief'
             pr = $null; notes = ''
-            closes = @('DEF-2026-12-01-alpha-issue', 'DEF-2026-12-01-beta-issue', 'DEF-2026-12-01-missing-issue')
+            closes = @('DEF-2026-12-01-alpha-issue', 'DEF-2026-12-01-beta-issue', 'F34', 'DEF-2026-12-01-missing-issue')
         }
         $groupedContext = Get-ArchitectContext $groupedTask (Join-Path $groupedTemp 'tasks.json')
         $groupedBrief = Build-ArchitectBrief $groupedTask (Join-Path $groupedTemp 'tasks.json') 1
         Assert-TlTrue ($groupedContext -match 'Alpha sub-item body marker') 'grouped-task-brief-closes' 'the context carries the first sub-item entry'
         Assert-TlTrue ($groupedContext -match 'Beta sub-item body marker') 'grouped-task-brief-closes' 'the context carries the second sub-item entry'
+        Assert-TlTrue ($groupedContext -match 'F34 sub-item body marker') 'grouped-task-brief-closes' 'the context carries a non-DEF item entry'
         Assert-TlTrue ($groupedContext -match 'DEF-2026-12-01-missing-issue') 'grouped-task-brief-closes' 'a missing sub-item id is still listed'
-        Assert-TlTrue ($groupedContext -match 'not found in docs/deferred/open\.md') 'grouped-task-brief-closes' 'a missing sub-item is flagged'
+        Assert-TlTrue ($groupedContext -match 'not found in docs/tracking/items') 'grouped-task-brief-closes' 'a missing sub-item is flagged'
         Assert-TlTrue ($groupedBrief -match 'Grouped task:') 'grouped-task-brief-closes' 'the brief names the grouped-task rule'
         Assert-TlTrue ($groupedBrief -match '-ExcludeSubItem') 'grouped-task-brief-closes' 'the brief names the exclusion command'
         Assert-TlTrue ($groupedBrief -match 'task-tester must add a spec/test case per sub-item') 'grouped-task-brief-closes' 'the brief requires a test per sub-item'
@@ -5265,7 +5283,7 @@ function Invoke-SplitSelfTests {
             'Build-ArchitectPrFollowUpBrief', 'Get-BaseDeniedTools',
             'Get-ConflictRepairDeniedTools', 'Get-PrFollowUpDeniedTools',
             'Build-ArchitectRecoveryBrief', 'Get-ArchitectContext', 'Get-TaskCompact',
-            'Get-DeferredOpenEntryTexts', 'Get-TriageTimeline', 'Get-LastCiConclusion'
+            'Get-TrackingItemTexts', 'Get-TriageTimeline', 'Get-LastCiConclusion'
         )
         'progress.ps1' = @(
             'Write-Tail', 'Format-TimeSpan', 'Get-TaskProgress', 'Get-ProgressTime',
