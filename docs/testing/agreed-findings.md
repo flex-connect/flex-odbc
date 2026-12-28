@@ -288,7 +288,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`).
 - **Status.** open.
 
-### Q14 — low — `Q-COVER` — `code-path` — open
+### Q14 — low — `Q-COVER` — `code-path` — resolved
 
 - **Evidence.** `test-harness/tests/fetch_call_cost.rs:5-6` ("The registry lock
   count and the reused scratch buffers ... are proven by `sdk/` unit tests");
@@ -303,7 +303,10 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   a fetch, or correct the comment.
 - **Scope.** One reviewable PR (`test-harness/tests/fetch_call_cost.rs` or
   `sdk/src`).
-- **Status.** open.
+- **Status.** resolved. The comment now states that the reused scratch buffers
+  and the O(1) per-cell text allocations are proven by `sdk/` unit tests, and
+  that the registry lock is released before any round trip by construction; no
+  unit test counts registry locks.
 
 ### Q15 — low — `Q-COVER` — `code-path` — open
 
