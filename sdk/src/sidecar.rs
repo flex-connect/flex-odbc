@@ -2502,7 +2502,7 @@ mod tests {
                 let deferred = requests
                     .recv_timeout(Duration::from_secs(2))
                     .expect("the deferred notice is written when the slot frees");
-                match deferred.body {
+                match &deferred.body {
                     Some(request::Body::FreeStmt(free)) => {
                         assert_eq!(free.statement_id, expected, "deferred notices stay FIFO")
                     }
