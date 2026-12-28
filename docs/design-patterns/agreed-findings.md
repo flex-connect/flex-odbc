@@ -232,8 +232,7 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
 - **Scope.** One reviewable PR.
 - **Status.** fixed (2026-12-28, task `refactor-dp6-live-handles-visibility`).
   `live_handles` is `#[cfg(test)] pub(crate)` and its re-export is gated with
-  `#[cfg(test)]`. From the Grok review reconciliation (Grok 2026-12-24 M7);
-  re-verified at HEAD `45489c17`.
+  `#[cfg(test)]`. From the Grok review reconciliation (Grok 2026-12-24 M7).
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M7 (matched in
   substance; Grok's scope is broader: all handle/registry `pub use` items at
   `handles/mod.rs:24-34`, not only `live_handles`). This ledger keeps DP6
