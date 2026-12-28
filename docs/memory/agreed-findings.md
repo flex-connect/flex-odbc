@@ -323,7 +323,14 @@ whole record is retained for the connection lifetime after connect.
 `connect.rs` (or dedup by attribute in `record_pre_connect_attribute`). One
 file, no wire change.
 
-**Scope.** One reviewable PR. **Status:** open.
+**Scope.** One reviewable PR. **Status:** fixed (2026-12-28) —
+`record_pre_connect_attribute` deduplicates by attribute id: a repeated set
+replaces the recorded value in place and keeps the entry's first-set position,
+and a first-time attribute appends (`sdk/src/odbc/handles/connection.rs:256-271`);
+replay still sends one frame per recorded entry and the record is not cleared on
+connect (`sdk/src/odbc/connect.rs:1112-1118`); unit tests
+`sdk/src/odbc/handles/connection.rs:992-1029`, `sdk/src/odbc/connect.rs:3538-3715`;
+fixture `test-harness/tests/preconnect_attr_cap.rs` (3 tests).
 
 ### M7 — low — M-TRANSPORT — `code-path`
 
@@ -1349,7 +1356,7 @@ is below. No source, test, spec, baseline, or other doc changed.
 
 | ID | Finding | Status |
 |---|---|---|
-| M6 | `Connection.pre_connect_attributes` grows per set and survives connect | open |
+| M6 | `Connection.pre_connect_attributes` grows per set and survives connect | fixed |
 | M7 | `Sidecar.deferred` is an unbounded `VecDeque` | open |
 | M8 | Detached async worker holds `Arc<Statement>` and is not module-pinned | open |
 | M9 | `read_material` reads token/PEM files whole with no size cap | fixed |

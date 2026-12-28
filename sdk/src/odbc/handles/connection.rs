@@ -251,17 +251,25 @@ impl Connection {
     }
 
     /// Record a successfully forwarded pre-connect attribute for replay.
+    /// A repeated set replaces the recorded value in place; first-set order
+    /// of distinct attributes is preserved.
     pub(crate) fn record_pre_connect_attribute(
         &self,
         attribute: crate::odbc::SQLINTEGER,
         value: set_attribute_request::Value,
     ) {
-        self.pre_connect_attributes
-            .lock_recover()
-            .push((attribute, value));
+        let mut recorded = self.pre_connect_attributes.lock_recover();
+        if let Some((_, recorded_value)) = recorded
+            .iter_mut()
+            .find(|(recorded_attribute, _)| *recorded_attribute == attribute)
+        {
+            *recorded_value = value;
+        } else {
+            recorded.push((attribute, value));
+        }
     }
 
-    /// The recorded pre-connect forwarded attributes, in set order.
+    /// The recorded pre-connect forwarded attributes, in first-set order.
     pub(crate) fn pre_connect_attributes(
         &self,
     ) -> Vec<(crate::odbc::SQLINTEGER, set_attribute_request::Value)> {
@@ -971,5 +979,52 @@ mod tests {
         assert!(dbc.transaction_capable());
         let (dbc, _client, _env_id, _dbc_id) = connected_dbc(false);
         assert!(!dbc.transaction_capable());
+    }
+
+    fn unconnected_connection() -> Connection {
+        Connection::new(
+            Arc::new(Environment::new()),
+            DbcId::from(1),
+            WireConnId::new(1),
+        )
+    }
+
+    #[test]
+    fn record_pre_connect_attribute_dedups_and_keeps_the_latest_value() {
+        use flex_odbc_proto::set_attribute_request::Value;
+
+        let connection = unconnected_connection();
+        connection.record_pre_connect_attribute(102, Value::Integer(1));
+        connection.record_pre_connect_attribute(102, Value::Integer(0));
+        assert_eq!(
+            connection.pre_connect_attributes(),
+            vec![(102, Value::Integer(0))]
+        );
+    }
+
+    #[test]
+    fn record_pre_connect_attribute_keeps_first_set_order_and_updates_in_place() {
+        use flex_odbc_proto::set_attribute_request::Value;
+
+        let connection = unconnected_connection();
+        connection.record_pre_connect_attribute(102, Value::Integer(1));
+        connection.record_pre_connect_attribute(103, Value::Integer(2));
+        connection.record_pre_connect_attribute(102, Value::Integer(3));
+        assert_eq!(
+            connection.pre_connect_attributes(),
+            vec![(102, Value::Integer(3)), (103, Value::Integer(2)),]
+        );
+    }
+
+    #[test]
+    fn clear_pre_connect_attributes_empties_a_deduplicated_record() {
+        use flex_odbc_proto::set_attribute_request::Value;
+
+        let connection = unconnected_connection();
+        connection.record_pre_connect_attribute(102, Value::Integer(1));
+        connection.record_pre_connect_attribute(102, Value::Integer(2));
+        connection.record_pre_connect_attribute(103, Value::Integer(3));
+        connection.clear_pre_connect_attributes();
+        assert!(connection.pre_connect_attributes().is_empty());
     }
 }
