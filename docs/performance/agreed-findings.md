@@ -1204,6 +1204,7 @@ scope, and the governing ADR/contract constraint.
 - **Constraint:** capability bits are immutable after handshake
   (`SidecarCapabilities` built once at handshake, `sidecar.rs:111-113`; ADR
   0007). No wire change.
+- **Status.** fixed (2026-12-28, task `P18`).
 
 ### P19 — Each cell is copied 2–3 times between the page and the application buffer (high)
 

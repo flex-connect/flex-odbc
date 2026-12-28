@@ -73,8 +73,17 @@ impl AuthCapabilities {
 /// The ODBC functions a sidecar advertised as unimplemented, as a bitmap of
 /// `SQL_API_*` ids built through [`crate::odbc::functions::id`], plus the
 /// original names for diagnostics.
+///
+/// The bitmap is immutable after handshake and shared behind an `Arc`, so
+/// cloning a [`SidecarCapabilities`] snapshot copies neither the set nor the
+/// strings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FunctionBitmap {
+    inner: Option<Arc<FunctionBitmapData>>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct FunctionBitmapData {
     ids: BTreeSet<u16>,
     names: Vec<String>,
 }
@@ -82,7 +91,10 @@ pub struct FunctionBitmap {
 impl FunctionBitmap {
     /// Build the bitmap from the names a `HelloResponse` advertised.
     pub fn from_names(names: &[String]) -> Self {
-        let mut bitmap = Self::default();
+        if names.is_empty() {
+            return Self::default();
+        }
+        let mut data = FunctionBitmapData::default();
         for name in names {
             let symbol = if name.starts_with("SQL_API_") {
                 name.clone()
@@ -90,21 +102,27 @@ impl FunctionBitmap {
                 format!("SQL_API_{}", name.to_ascii_uppercase())
             };
             if let Some(id) = crate::odbc::functions::id(&symbol) {
-                bitmap.ids.insert(id);
+                data.ids.insert(id);
             }
-            bitmap.names.push(name.clone());
+            data.names.push(name.clone());
         }
-        bitmap
+        Self {
+            inner: Some(Arc::new(data)),
+        }
     }
 
     /// Whether `function_id` is in the bitmap.
     pub fn contains(&self, function_id: u16) -> bool {
-        self.ids.contains(&function_id)
+        self.inner
+            .as_ref()
+            .is_some_and(|data| data.ids.contains(&function_id))
     }
 
     /// The advertised names, in the order the sidecar sent them.
     pub fn names(&self) -> &[String] {
-        &self.names
+        self.inner
+            .as_ref()
+            .map_or(&[], |data| data.names.as_slice())
     }
 }
 
