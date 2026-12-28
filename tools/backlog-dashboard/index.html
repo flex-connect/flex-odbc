@@ -1352,7 +1352,7 @@
     }
     const categoryOptions = [...allCategories]
       .map((c) => ({ value: c, label: c, count: categoryCounts.get(c) || 0 }))
-      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+      .sort((a, b) => a.label.localeCompare(b.label));
     categoryMS.update({
       allLabel: 'All categories',
       options: categoryOptions,
