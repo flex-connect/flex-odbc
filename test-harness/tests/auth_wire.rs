@@ -933,7 +933,7 @@ fn provider_validation_failures_are_im001_end_to_end() {
     let transport = install_scripted_transport(ScriptedTransport::new());
 
     // Provider value defects, validated fail-closed even with a literal token.
-    let value_cases: [(&str, Configure); 8] = [
+    let value_cases: [(&str, Configure); 10] = [
         ("unknown default_flow", |sidecar| {
             sidecar.set_env("MOCK_SIDECAR_AUTH_OAUTH2_FLOW", "not_a_flow");
         }),
@@ -968,6 +968,18 @@ fn provider_validation_failures_are_im001_end_to_end() {
             sidecar.set_env(
                 "MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_RESPONSE_ACCESS_TOKEN",
                 "refresh_token",
+            );
+        }),
+        ("access_token mapped to id_token", |sidecar| {
+            sidecar.set_env(
+                "MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_RESPONSE_ACCESS_TOKEN",
+                "id_token",
+            );
+        }),
+        ("refresh_token mapped to id_token", |sidecar| {
+            sidecar.set_env(
+                "MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_RESPONSE_REFRESH_TOKEN",
+                "id_token",
             );
         }),
     ];

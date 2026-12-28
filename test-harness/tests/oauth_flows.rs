@@ -2931,7 +2931,7 @@ fn provider_validation_failures_are_im001_end_to_end() {
 
     let _seams = begin();
     let transport = transport();
-    let cases: [(&str, Configure); 8] = [
+    let cases: [(&str, Configure); 10] = [
         ("unknown default_flow", |sidecar| {
             sidecar.set_env("MOCK_SIDECAR_AUTH_OAUTH2_FLOW", "not_a_flow");
         }),
@@ -2964,6 +2964,12 @@ fn provider_validation_failures_are_im001_end_to_end() {
         }),
         ("reserved cross-name token_response_fields", |sidecar| {
             sidecar.set_env(TOKEN_RESPONSE_ACCESS_TOKEN, "refresh_token");
+        }),
+        ("access_token mapped to id_token", |sidecar| {
+            sidecar.set_env(TOKEN_RESPONSE_ACCESS_TOKEN, "id_token");
+        }),
+        ("refresh_token mapped to id_token", |sidecar| {
+            sidecar.set_env(TOKEN_RESPONSE_REFRESH_TOKEN, "id_token");
         }),
     ];
     for (index, (name, configure)) in cases.into_iter().enumerate() {
