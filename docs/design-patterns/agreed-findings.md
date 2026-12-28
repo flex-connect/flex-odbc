@@ -209,7 +209,7 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
   `crates/flex-odbc-server/src` (and `crates/flex-odbc-proto/src`) with a
   bound, and extract the ten catalog arms in `Router::call` into a helper.
 - **Scope.** One reviewable PR.
-- **Status.** open.
+- **Status.** fixed (2026-12-28, task `refactor-dp5-server-ratchet`).
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M9 is related but
   distinct: M9 reports long functions and `too_many_lines` allows in `sdk/src`
   (added as DP10); DP5 is the server-crate ratchet coverage gap. Grok does not
