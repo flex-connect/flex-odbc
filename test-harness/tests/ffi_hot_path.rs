@@ -22,6 +22,19 @@ const NAMED_FUNCTIONS: [&str; 9] = [
 
 const LINE_LIMIT: usize = 120;
 const REMAINING_LONG_FUNCTION_BOUND: usize = 14;
+const SERVER_RATCHET_BOUND: usize = 2;
+const CATALOG_BACKEND_CALLS: [&str; 10] = [
+    "get_tables",
+    "get_columns",
+    "get_primary_keys",
+    "get_foreign_keys",
+    "get_statistics",
+    "get_procedures",
+    "get_procedure_columns",
+    "get_table_privileges",
+    "get_column_privileges",
+    "get_special_columns",
+];
 const TOO_MANY_ARGUMENTS_BOUND: usize = 14;
 const FFI_TOO_MANY_ARGUMENTS_BOUND: usize = 9;
 
@@ -1399,10 +1412,22 @@ fn lint_config_and_ratchet() {
     if let Err(error) = collect_rs_files_recursive(&root.join("sdk/src"), &mut files) {
         failures.push(error);
     }
+    let mut server_files = Vec::new();
+    for dir in ["crates/flex-odbc-server/src", "crates/flex-odbc-proto/src"] {
+        if let Err(error) = collect_rs_files_recursive(&root.join(dir), &mut server_files) {
+            failures.push(error);
+        }
+    }
+    let scanned: Vec<(PathBuf, bool)> = files
+        .into_iter()
+        .map(|path| (path, true))
+        .chain(server_files.into_iter().map(|path| (path, false)))
+        .collect();
     let mut allow_count = 0usize;
+    let mut server_allow_count = 0usize;
     let mut long_without_allow = Vec::new();
     let mut named_allowed = Vec::new();
-    for path in &files {
+    for (path, is_sdk) in &scanned {
         let source = match read_cleaned_source(path) {
             Ok(source) => source,
             Err(error) => {
@@ -1411,7 +1436,12 @@ fn lint_config_and_ratchet() {
             }
         };
         let non_test_tokens = tokenize_with_offsets(&source.non_test);
-        allow_count += count_allow_attributes(&non_test_tokens, "too_many_lines");
+        let allow = count_allow_attributes(&non_test_tokens, "too_many_lines");
+        if *is_sdk {
+            allow_count += allow;
+        } else {
+            server_allow_count += allow;
+        }
         if has_crate_level_allow(&non_test_tokens, "too_many_lines") {
             failures.push(format!(
                 "{}: crate-level #![allow(clippy::too_many_lines)] defeats the ratchet",
@@ -1445,11 +1475,40 @@ fn lint_config_and_ratchet() {
             "sdk/src has {allow_count} #[allow(clippy::too_many_lines)] attributes, ratchet bound is {REMAINING_LONG_FUNCTION_BOUND}"
         ));
     }
+    if server_allow_count > SERVER_RATCHET_BOUND {
+        failures.push(format!(
+            "crates/flex-odbc-server/src + crates/flex-odbc-proto/src have {server_allow_count} non-test #[allow(clippy::too_many_lines)] attributes, ratchet bound is {SERVER_RATCHET_BOUND}"
+        ));
+    }
     for item in long_without_allow {
         failures.push(item);
     }
     for item in named_allowed {
         failures.push(item);
+    }
+
+    let router_path = root.join("crates/flex-odbc-server/src/router.rs");
+    match read_cleaned_source(&router_path) {
+        Ok(source) => {
+            let non_test_tokens = tokenize_with_offsets(&source.non_test);
+            match find_fn_body_tokens(&non_test_tokens, "call") {
+                Some(body) => {
+                    for backend_call in CATALOG_BACKEND_CALLS {
+                        if has_method_call(&body, backend_call) {
+                            failures.push(format!(
+                                "{}: non-test `call` still contains catalog backend call `{backend_call}`",
+                                router_path.display()
+                            ));
+                        }
+                    }
+                }
+                None => failures.push(format!(
+                    "{}: non-test function `call` not found",
+                    router_path.display()
+                )),
+            }
+        }
+        Err(error) => failures.push(error),
     }
 
     assert!(
