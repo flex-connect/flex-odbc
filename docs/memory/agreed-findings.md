@@ -382,7 +382,15 @@ outlive a module unload because it is not pinned.
 `PinSite` variant and call `platform::pin_module`), matching the other
 long-lived threads. One file plus the `PinSite` enum.
 
-**Scope.** One reviewable PR. **Status:** open.
+**Scope.** One reviewable PR. **Status:** fixed (2026-12-28) —
+`start_worker` calls `pin_module(PinSite::AsyncWorker)` after `begin_async`
+succeeds and before spawning the `flex-odbc-async` thread, clearing the
+in-flight state and reporting the existing spawn-failure diagnostic when the
+pin fails (`sdk/src/odbc/async_exec.rs:107-116`); the variant is
+`sdk/src/platform/windows.rs:112-117`; unit tests
+`sdk/src/odbc/async_exec.rs:276-315` (`start_worker_pins_the_module_before_spawning`,
+`start_worker_keeps_the_in_flight_gate_before_pinning`); fixture
+`test-harness/tests/async_worker_pin.rs` (2 tests).
 
 ### M9 — low — M-STATIC — `code-path`
 
@@ -1358,7 +1366,7 @@ is below. No source, test, spec, baseline, or other doc changed.
 |---|---|---|
 | M6 | `Connection.pre_connect_attributes` grows per set and survives connect | fixed |
 | M7 | `Sidecar.deferred` is an unbounded `VecDeque` | open |
-| M8 | Detached async worker holds `Arc<Statement>` and is not module-pinned | open |
+| M8 | Detached async worker holds `Arc<Statement>` and is not module-pinned | fixed |
 | M9 | `read_material` reads token/PEM files whole with no size cap | fixed |
 
 ### Notes and corrections
