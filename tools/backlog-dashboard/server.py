@@ -196,10 +196,6 @@ _TRACKING_STATUS_GROUP = {
     "disputed": "open",
     "accepted": "open",
 }
-_TERMINAL_STATUS = {
-    "resolved": ("done", "Done"),
-    "wontfix": ("wontfix", "Won't do"),
-}
 
 
 def load_tracking():
@@ -693,7 +689,7 @@ def build_backlog() -> dict:
             "plan": row.get("plan"),
             "detail": detail_path,
         }
-        status_group, status_label = _TERMINAL_STATUS.get(state, ("done", state))
+        status_group, status_label = state, state
         items.append(
             {
                 "key": f"tracking:{item_id}",
@@ -1339,11 +1335,11 @@ def run_self_tests() -> int:
         check("tracking doing", by_key["tracking:T-6"]["status_group"] == "open")
         check("tracking priority medium", by_key["tracking:T-6"]["priority"] == "P2")
         check("tracking disputed", by_key["tracking:T-7"]["status_group"] == "open")
-        check("tracking resolved included", by_key["tracking:T-3"]["status_group"] == "done")
-        check("tracking resolved label", by_key["tracking:T-3"]["status_label"] == "Done")
+        check("tracking resolved included", by_key["tracking:T-3"]["status_group"] == "resolved")
+        check("tracking resolved label", by_key["tracking:T-3"]["status_label"] == "resolved")
         check("tracking resolved terminal", by_key["tracking:T-3"]["terminal"] is True)
         check("tracking wontfix included", by_key["tracking:T-8"]["status_group"] == "wontfix")
-        check("tracking wontfix label", by_key["tracking:T-8"]["status_label"] == "Won't do")
+        check("tracking wontfix label", by_key["tracking:T-8"]["status_label"] == "wontfix")
         check("tracking open not terminal", by_key["tracking:T-6"]["terminal"] is False)
         check("tracking accepted groups open", _tracking_status_group("accepted") == "open")
         check(
