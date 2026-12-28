@@ -63,7 +63,9 @@ Fields:
 - `id` (required): stable, never reused. DEF ids are
   `DEF-<YYYY-MM-DD>-<slug>`; grooming findings are `G<n>`; other kinds use a
   short uppercase prefix. The file name is `<id>.md`.
-- `kind` (required): `def`, `grooming`, `task`, or `issue`.
+- `kind` (required): `def`, `finding`, `grooming`, `task`, or `issue`.
+  `finding` is an accepted audit finding from a `docs/*/agreed-findings.md`
+  ledger; `grooming` is a Grok-review grooming finding (`G<n>` or `G<n>-<m>`).
 - `state` (required): `open`, `pending`, `doing`, `deferred`, `blocked`,
   `disputed`, `accepted`, `resolved`, or `wontfix`. `resolved` and `wontfix`
   are terminal.

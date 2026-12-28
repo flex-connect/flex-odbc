@@ -8,7 +8,7 @@
 
 $script:TrackingStates = @('open', 'pending', 'doing', 'deferred', 'blocked', 'disputed', 'accepted', 'resolved', 'wontfix')
 $script:TrackingTerminalStates = @('resolved', 'wontfix')
-$script:TrackingKinds = @('def', 'grooming', 'task', 'issue')
+$script:TrackingKinds = @('def', 'finding', 'grooming', 'task', 'issue')
 $script:TrackingPriorities = @('high', 'medium', 'low')
 $script:TrackingEfforts = @('S', 'M', 'L')
 $script:TrackingStateRank = @{ open = 0; doing = 1; pending = 2; blocked = 3; disputed = 4; deferred = 5; accepted = 6; resolved = 7; wontfix = 8 }
