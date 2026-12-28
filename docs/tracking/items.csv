@@ -9,7 +9,7 @@ G7-1,grooming,open,workflow,high,L,2026-12-27,"one model reviews its own work, a
 G7-3,grooming,open,workflow,high,L,2026-12-27,the frozen-fixture rule is not enforced on the main delivery path,,,PT-21,2026-12-27
 G7-6,grooming,open,workflow,high,L,2026-12-27,"""one ODBC function per PR"" is the rule, but recent PRs are large bundles",,,PT-21,2026-12-27
 G7-7,grooming,open,workflow,high,M,2026-12-27,"lint guardrails are narrow, and 6 of 11 crates do not opt in",,,PT-20,2026-12-27
-G7-8,grooming,open,workflow,high,L,2026-12-27,very large source files fight the agent's read and edit tools,,,PT-23,2026-12-27
+G7-8,grooming,open,workflow,high,L,2026-12-27,very large source files fight the agent's read and edit tools,G7-8,,PT-23,2026-12-27
 G8-7,grooming,open,architecture,high,L,2026-12-27,"the statement lifecycle is flag soup, not a state machine",,,PT-22,2026-12-27
 P19,issue,open,performance,high,L,2026-12-27,Each cell is copied 2–3 times between the page and the application buffer.,,,PT-07,2026-12-27
 P20,issue,open,performance,high,S,2026-12-27,A static cursor requests a page on every fetch even when the rows are already buffered.,,,PT-03,2026-12-27
@@ -20,7 +20,6 @@ A3,issue,open,ffi,medium,M,2026-12-27,overlapping dialogs can leave the window c
 A4,issue,open,ffi,medium,M,2026-12-27,setup provider pipe threads detach without a module pin when the job object is unavailable,,,PT-13,2026-12-27
 C6,issue,open,compliance,medium,M,2026-12-27,many defined SQLGetInfo types still return the format default.,,,PT-10,2026-12-27
 C8,issue,open,compliance,medium,M,2026-12-27,SQLGetFunctions reports SQLBrowseConnect as supported even when the sidecar cannot do it.,,,PT-10,2026-12-27
-DP1,issue,open,design-patterns,medium,M,2026-12-27,"Cursor checkout/restore has no generation, so `restore_cursor` can resurrect a closed cursor or overwrite a concurrent state change",,,PT-08,2026-12-27
 DP11,issue,open,design-patterns,medium,L,2026-12-27,"Mock sidecar `mod.rs` is 10,741 lines with string-based mode dispatch",,,PT-23,2026-12-27
 DP3,issue,open,design-patterns,medium,L,2026-12-27,"`setup_engine/dialog.rs` is a 7,409-line god module mixing dialog model, Win32 adapter, and test hooks",,,PT-23,2026-12-27
 DP4,issue,open,design-patterns,medium,L,2026-12-27,Production module cycles remain in the `odbc` SCC and `config <-> odbc`,,,PT-16,2026-12-28
@@ -69,7 +68,6 @@ C4-15,issue,open,compliance,low,L,2026-12-27,bound ANSI character columns can sp
 C4-4,issue,open,compliance,low,M,2026-12-27,SQLFreeHandle(DBC) does not check `connected`.,,,PT-19,2026-12-27
 F27,issue,open,architecture,low,M,2026-12-27,"The export-surface guard cannot fail on the ""N exported symbols"" phrasing and does not scan `.claude/rules/`; counts already drift",,,PT-20,2026-12-27
 F28,issue,open,architecture,low,M,2026-12-27,The normative wire rule still omits the `date`/`time` `Value` kinds (G1-X2 residual),,,PT-20,2026-12-27
-F34,issue,open,architecture,low,L,2026-12-27,"`Cursor.page`, `ResultSet.result`, and `TypeInfo` fields expose proto types as `pub`",,,"PT-16, PT-26",2026-12-27
 G1-X2,grooming,open,architecture,low,M,2026-12-27,the normative wire rule is stale on page size and value kinds,,,PT-20,2026-12-27
 G2-3,grooming,open,performance,low,M,2026-12-27,Cut the fixed per-call cost of `SQLFetch` / `SQLGetData`,,,PT-15,2026-12-27
 G3-4,grooming,open,memory,low,M,2026-12-27,"the ""disconnect frees all statements"" sidecar contract is implicit and untested",,,PT-08,2026-12-27
@@ -79,7 +77,6 @@ G5-15,grooming,open,ffi,low,M,2026-12-27,`SQLSetDescRec` stores app pointers as 
 G5-2,grooming,open,ffi,low,M,2026-12-27,remaining ~30 panic sites unchanged (informational count),,,PT-26,2026-12-27
 G5-5,grooming,open,ffi,low,M,2026-12-27,`AssertUnwindSafe` and poison-recovering locks unchanged (hardening),,,PT-26,2026-12-27
 G5-6,grooming,open,ffi,low,M,2026-12-27,recovery after `catch_unwind` (informational),,,PT-26,2026-12-27
-G6-16,grooming,open,security,low,M,2026-12-27,ANSI double decode and lone-surrogate loss,,,PT-25,2026-12-27
 G6-19,grooming,open,security,low,M,2026-12-27,env-var seams compiled into release,,,PT-25,2026-12-27
 G7-24,grooming,open,workflow,low,L,2026-12-27,documentation and hygiene items,,,PT-21,2026-12-27
 G8,grooming,open,docs,low,S,2026-12-27,id-only Detail anchors,,,,2026-12-27
@@ -142,6 +139,7 @@ G4,grooming,accepted,tooling,low,S,2026-12-27,stale-DEF warning for `DEF-2026-12
 P23,issue,accepted,performance,low,M,2026-12-27,The reference samples cap pages at 2 rows.,,,PT-28,2026-12-27
 DEF-2026-12-24-browse-connect-pwd-residual,def,accepted,odbc,low,S,2026-12-24,"`browse_connect` still sends `PWD`, `ApiKey`, and `AccessToken` in `in_connection_string`",,,,2026-12-27
 C7,issue,resolved,compliance,medium,M,2026-12-27,ODBC escape sequences are only partly translated (default tsql profile lacks Appendix E renames; postgres pass-through).,,,PT-09,2026-12-27
+DP1,issue,resolved,design-patterns,medium,M,2026-12-27,"Cursor checkout/restore has no generation, so `restore_cursor` can resurrect a closed cursor or overwrite a concurrent state change",,,PT-08,2026-12-28
 DP10,issue,resolved,design-patterns,medium,L,2026-12-27,"Long functions remain: 44 over 120 lines, 4 over 200; 30 `too_many_lines` allows in `sdk/src`",,,PT-22,2026-12-28
 DP2,issue,resolved,design-patterns,medium,L,2026-12-27,"`Connection` lifecycle is split across four atomics, two mutexes, and `ConnectCancel`; no connection state enum",,,PT-22,2026-12-28
 P17,issue,resolved,performance,medium,M,2026-12-27,GUID→character rendering allocates per byte.,,,"PT-15, PT-24",2026-12-28
@@ -160,7 +158,9 @@ DP19,issue,resolved,design-patterns,low,S,2026-12-27,A few diagnostic message co
 DP5,issue,resolved,design-patterns,low,L,2026-12-27,`too_many_lines` ratchet scans only `sdk/src`; server crate allows are unratcheted,,,PT-23,2026-12-28
 DP6,issue,resolved,design-patterns,low,L,2026-12-27,`live_handles` is `pub` though only tests call it,,,PT-16,2026-12-28
 F33,issue,resolved,architecture,low,M,2026-12-27,Deferred teardown notices flush only when a later request or notice takes the slot; an idle session keeps them queued,,,"PT-08, PT-26",2026-12-28
+F34,issue,resolved,architecture,low,L,2026-12-27,"`Cursor.page`, `ResultSet.result`, and `TypeInfo` fields expose proto types as `pub`",,,"PT-16, PT-26",2026-12-28
 G1-1,grooming,resolved,architecture,low,S,2026-12-27,transport runs OAuth and creates SQLSTATEs,,,PT-17,2026-12-28
+G6-16,grooming,resolved,security,low,M,2026-12-27,ANSI double decode and lone-surrogate loss,,,PT-25,2026-12-28
 G6-5,grooming,resolved,security,low,M,2026-12-27,secrets in non-zeroized buffers,,,PT-25,2026-12-28
 M13,issue,resolved,memory,low,M,2026-12-27,The server accept loop's `JoinSet` keeps finished connection tasks until shutdown because `join_next` runs only after the accept loop ends.,,,"PT-11, PT-25",2026-12-28
 M14,issue,resolved,memory,low,M,2026-12-27,Pre-auth TCP connections are not capped by `max_connections`; the cap applies only when the first authorized call creates a session.,,,"PT-11, PT-25",2026-12-28
