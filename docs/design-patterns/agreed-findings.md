@@ -452,8 +452,9 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
 - **Smallest proposed fix.** Use `OnceLock<SidecarCapabilities>` (or an `Arc`
   swap) and return a reference or cheap clone.
 - **Scope.** One reviewable PR.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 L6);
-  re-verified at HEAD `45489c17`.
+- **Status.** fixed (2026-12-28, task `refactor-dp17-capabilities-oncelock`).
+  From the Grok review reconciliation (Grok 2026-12-24 L6); re-verified at
+  HEAD `45489c17`.
 
 ### DP18 — low — DP-COUPLING — `code-path`
 
@@ -611,7 +612,7 @@ were not minted as DP IDs; L10 is covered by an Accepted by design entry.
 | L3 | DP14 | Low | `Descriptor.diags` is `pub` | open |
 | L4 | DP15 | Low | `TIMEOUT_OVERRIDE_MS` test seam is not behind `test-seams` | open |
 | L5 | DP16 | Low | `Cursor` exposes public fields read directly by statement code | open |
-| L6 | DP17 | Low | `SidecarCapabilities` sits behind a `Mutex` and is cloned on every read | open |
+| L6 | DP17 | Low | `SidecarCapabilities` sits behind a `Mutex` and is cloned on every read | fixed |
 | L7 | DP18 | Low | Wire proto types leak into descriptor and conversion domain data | open |
 | L8 | DP19 | Low | A few diagnostic message copies remain | open |
 
