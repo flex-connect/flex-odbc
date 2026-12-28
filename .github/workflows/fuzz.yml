@@ -40,11 +40,10 @@ jobs:
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked --version 0.13.2
 
+      # Only the protobuf target builds here: it needs just the platform-neutral
+      # proto crate. The config and sql_normalize targets depend on the
+      # Windows-only host crate, and cargo-fuzz runs only on Unix-like systems,
+      # so they stay out of this job until the pure parsers move to a
+      # platform-neutral crate.
       - name: Fuzz the protobuf envelope
         run: cargo fuzz run protobuf -- -max_total_time=120 -rss_limit_mb=2048
-
-      - name: Fuzz the config parsers
-        run: cargo fuzz run config -- -max_total_time=120 -rss_limit_mb=2048
-
-      - name: Fuzz the SQL normalizer
-        run: cargo fuzz run sql_normalize -- -max_total_time=120 -rss_limit_mb=2048 -timeout=5

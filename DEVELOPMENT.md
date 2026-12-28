@@ -1123,7 +1123,9 @@ weekly grouped update PRs for Cargo, NuGet, Maven, and GitHub Actions.
 The `fuzz/` crate is a separate workspace (excluded from the root workspace)
 with `cargo-fuzz` targets for the protobuf `Request`/`Response` decode path and
 the pure config parsers, seeded from `fuzz/corpus/`. The `Fuzz` workflow runs a
-bounded nightly sweep weekly and on manual dispatch, never as a PR gate. The
+bounded nightly sweep of the `protobuf` target weekly and on manual dispatch,
+never as a PR gate; the `config` and `sql_normalize` targets need the
+Windows-only host crate and are not built on the Linux runner. The
 `CodeQL` workflow analyzes the Rust workspace (`build-mode: none`) and the
 GitHub Actions workflows (buildless) on pull requests and pushes to `main` that
 change more than documentation, and weekly, and uploads its SARIF to code
