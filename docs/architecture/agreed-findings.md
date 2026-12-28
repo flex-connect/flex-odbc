@@ -499,7 +499,12 @@ wire bullets. One drift class remains.
 - Classification: teardown / deferred notice (judgment call).
 - Counter-round: accepted (low) from the Grok review reconciliation (Grok Minor
   2); re-verified at `b91f730c`.
-- Status: open (low).
+- Status: **fixed** (2026-12-28, task `refactor-f33-deferred-notices`).
+  `sdk/src/sidecar.rs:250-259` adds `SlotFlushGuard`, whose `Drop` calls
+  `flush_deferred` while the owned slot guard is still held; `request_as`
+  (`:448-452`) and `notify` (`:591-594`) wrap their slot acquisition in it
+  while keeping the pre-frame flush; tests at `:2418`, `:2463`, `:2511` cover
+  flush on release, FIFO order, and `08S01` reporting on failure.
 
 ### F34 — low — public cursor and result fields expose proto types
 
@@ -1686,7 +1691,7 @@ ours-only** (F26–F28), plus prior F1–F25 ours-only/related as listed below.
 | M2 | F30 | medium | Host module dependency cycles (`oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `config`↔`odbc`/`setup_engine`, `trace`↔`odbc`) | open |
 | M4 | F31 | medium | `CursorGuard` takes the cursor out of `StmtState`; `restore_cursor` can overwrite a state change during a fetch | open (latent) |
 | M5 | F32 | medium | Default `tsql` profile unwraps `{fn ...}` without Appendix E renames; ODBC scalar function names reach the sidecar | open |
-| Minor 2 | F33 | low | Deferred teardown notices flush only on the next request/notice; an idle session keeps them queued | open |
+| Minor 2 | F33 | low | Deferred teardown notices flush only on the next request/notice; an idle session keeps them queued | fixed |
 | Minor 4 | F34 | low | `Cursor.page`, `ResultSet.result`, and `TypeInfo` fields expose proto types as `pub` | open |
 
 ### Ours-only findings (not in the Grok 2026-12-23 review)

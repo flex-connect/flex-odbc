@@ -33,7 +33,7 @@ use crate::error::{
 };
 use crate::ipc::PROTOCOL_VERSION;
 use crate::ipc::{SessionAbort, SessionParts, SessionReceiver, SessionSender, SessionTransport};
-use crate::session::{self, CallDeadline, InFlight, Session, bounded_instant, lock};
+use crate::session::{self, CallDeadline, InFlight, Session, SlotGuard, bounded_instant, lock};
 
 pub(crate) use crate::session::{CancelOutcome, CancelTarget};
 
@@ -242,6 +242,22 @@ struct DeferredNotice {
     report: TeardownFailureReporter,
 }
 
+/// Holds the round-trip slot and flushes deferred teardown notices when the
+/// holder releases it.
+///
+/// The owned slot guard drops after this type's `Drop` returns, so the flush
+/// runs while the slot is still held and no other frame can take it.
+struct SlotFlushGuard<'a> {
+    sidecar: &'a Sidecar,
+    _slot: SlotGuard<'a>,
+}
+
+impl Drop for SlotFlushGuard<'_> {
+    fn drop(&mut self) {
+        self.sidecar.flush_deferred();
+    }
+}
+
 /// The disposition of a notification-only teardown frame.
 #[derive(Debug)]
 pub enum NotifyOutcome {
@@ -429,12 +445,16 @@ impl Sidecar {
         // The in-flight record carries the same instant, so a cancel of a
         // request with no ODBC deadline still waits under the backstop.
         in_flight.deadline = Some(bound.at);
-        let _slot = match self.session.acquire_until(bound.at, bound.report) {
+        let slot = match self.session.acquire_until(bound.at, bound.report) {
             Ok(slot) => slot,
             Err(error) => {
                 zeroize_body(&mut body);
                 return Err(error);
             }
+        };
+        let _slot = SlotFlushGuard {
+            sidecar: self,
+            _slot: slot,
         };
         // The slot is ours: the request is no longer queued for cancellation.
         if queued.as_ref().is_some_and(|queued| queued.is_cancelled()) {
@@ -564,7 +584,7 @@ impl Sidecar {
         frame: &'static str,
         report: TeardownFailureReporter,
     ) -> NotifyOutcome {
-        let Some(_slot) = self.session.try_acquire() else {
+        let Some(slot) = self.session.try_acquire() else {
             lock(&self.deferred).push_back(DeferredNotice {
                 request: Request {
                     protocol_version: PROTOCOL_VERSION,
@@ -575,6 +595,10 @@ impl Sidecar {
                 report,
             });
             return NotifyOutcome::Deferred;
+        };
+        let _slot = SlotFlushGuard {
+            sidecar: self,
+            _slot: slot,
         };
         // A deferred notice goes out first, in order, before this one.
         self.flush_deferred();
@@ -2389,6 +2413,201 @@ mod tests {
             sidecar
                 .request(2, exec_body(), Some(Duration::from_secs(2)))
                 .expect("the next request completes");
+        });
+        assert!(
+            env.diags().is_empty(),
+            "a successful deferred write records nothing"
+        );
+    }
+
+    /// A notice deferred while a real request holds the slot is written when
+    /// that request releases the slot, with no later request or notice.
+    #[test]
+    fn a_deferred_notice_is_written_when_the_in_flight_request_releases_the_slot() {
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        let session = Arc::clone(&sidecar.session);
+        std::thread::scope(|scope| {
+            let request_sidecar = &sidecar;
+            let handle = scope.spawn(move || {
+                request_sidecar.request(2, exec_body(), Some(Duration::from_secs(2)))
+            });
+            let exec = requests
+                .recv_timeout(Duration::from_secs(2))
+                .expect("the request reaches the writer");
+            let outcome = sidecar.notify(
+                1,
+                free_stmt_body(),
+                Some(Instant::now() + Duration::from_secs(1)),
+                "free_stmt",
+                Box::new(|_, _| {}),
+            );
+            assert_eq!(
+                outcome,
+                NotifyOutcome::Deferred,
+                "a busy slot defers the notice instead of waiting"
+            );
+            assert!(
+                requests.try_recv().is_err(),
+                "a deferred notice writes nothing while the request holds the slot"
+            );
+            session.dispatch(ok_operation(exec.request_id));
+            handle
+                .join()
+                .expect("request thread")
+                .expect("request completes");
+            let deferred = requests
+                .recv_timeout(Duration::from_secs(2))
+                .expect("the deferred notice is written when the slot frees");
+            assert!(
+                matches!(deferred.body, Some(request::Body::FreeStmt(_))),
+                "the deferred notice is written with no later request or notice"
+            );
+        });
+    }
+
+    /// Two notices deferred behind one request are written in FIFO queue order
+    /// as soon as the request releases the slot.
+    #[test]
+    fn deferred_notices_are_written_in_fifo_order_when_the_slot_frees() {
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        let session = Arc::clone(&sidecar.session);
+        std::thread::scope(|scope| {
+            let request_sidecar = &sidecar;
+            let handle = scope.spawn(move || {
+                request_sidecar.request(3, exec_body(), Some(Duration::from_secs(2)))
+            });
+            let exec = requests
+                .recv_timeout(Duration::from_secs(2))
+                .expect("the request reaches the writer");
+            for statement_id in [9, 10] {
+                let outcome = sidecar.notify(
+                    statement_id,
+                    request::Body::FreeStmt(flex_odbc_proto::FreeStmtRequest {
+                        connection_id: 7,
+                        statement_id,
+                    }),
+                    Some(Instant::now() + Duration::from_secs(1)),
+                    "free_stmt",
+                    Box::new(|_, _| {}),
+                );
+                assert_eq!(outcome, NotifyOutcome::Deferred);
+            }
+            assert!(requests.try_recv().is_err());
+            session.dispatch(ok_operation(exec.request_id));
+            handle
+                .join()
+                .expect("request thread")
+                .expect("request completes");
+            for expected in [9, 10] {
+                let deferred = requests
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("the deferred notice is written when the slot frees");
+                match &deferred.body {
+                    Some(request::Body::FreeStmt(free)) => {
+                        assert_eq!(free.statement_id, expected, "deferred notices stay FIFO")
+                    }
+                    other => panic!("expected free_stmt, got {other:?}"),
+                }
+            }
+        });
+    }
+
+    /// A deferred notice whose write fails on slot release records `08S01` on
+    /// the environment that queued it; a successful deferred write on slot
+    /// release records nothing.
+    #[test]
+    fn a_deferred_write_on_slot_release_reports_failure_and_success_records_nothing() {
+        // Failure case: the writer closes while the request holds the slot.
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        let (env, dbc, sidecar) = environment_with_test_sidecar(sidecar);
+        let session = Arc::clone(&sidecar.session);
+        std::thread::scope(|scope| {
+            let request_sidecar = Arc::clone(&sidecar);
+            let handle = scope.spawn(move || {
+                request_sidecar.request(2, exec_body(), Some(Duration::from_secs(2)))
+            });
+            let exec = requests
+                .recv_timeout(Duration::from_secs(2))
+                .expect("the request reaches the writer");
+            let outcome = env.notify(
+                "free_stmt",
+                &dbc,
+                |connection_id| {
+                    request::Body::FreeStmt(flex_odbc_proto::FreeStmtRequest {
+                        connection_id,
+                        statement_id: 9,
+                    })
+                },
+                Some(Duration::from_secs(1)),
+            );
+            assert_eq!(
+                outcome,
+                NotifyOutcome::Deferred,
+                "a busy slot defers the notice instead of waiting"
+            );
+            drop(requests);
+            session.dispatch(ok_operation(exec.request_id));
+            handle
+                .join()
+                .expect("request thread")
+                .expect("the in-flight request completes before the deferred flush");
+        });
+        let records = env.diags().records();
+        assert_eq!(
+            records.len(),
+            1,
+            "one failed deferred notice records one diagnostic"
+        );
+        assert_eq!(records[0].state_str(), "08S01");
+        assert_eq!(records[0].native_error, 0);
+        assert!(
+            records[0].message.contains("free_stmt"),
+            "the record names the frame: {}",
+            records[0].message
+        );
+        assert!(
+            records[0].message.contains(&IpcError::Closed.to_string()),
+            "the record names the error: {}",
+            records[0].message
+        );
+
+        // Success case: the writer stays alive and the environment records
+        // nothing.
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        let (env, dbc, sidecar) = environment_with_test_sidecar(sidecar);
+        let session = Arc::clone(&sidecar.session);
+        std::thread::scope(|scope| {
+            let request_sidecar = Arc::clone(&sidecar);
+            let handle = scope.spawn(move || {
+                request_sidecar.request(2, exec_body(), Some(Duration::from_secs(2)))
+            });
+            let exec = requests
+                .recv_timeout(Duration::from_secs(2))
+                .expect("the request reaches the writer");
+            let outcome = env.notify(
+                "free_stmt",
+                &dbc,
+                |connection_id| {
+                    request::Body::FreeStmt(flex_odbc_proto::FreeStmtRequest {
+                        connection_id,
+                        statement_id: 9,
+                    })
+                },
+                Some(Duration::from_secs(1)),
+            );
+            assert_eq!(outcome, NotifyOutcome::Deferred);
+            session.dispatch(ok_operation(exec.request_id));
+            handle
+                .join()
+                .expect("request thread")
+                .expect("request completes");
+            let deferred = requests
+                .recv_timeout(Duration::from_secs(2))
+                .expect("the deferred notice is written when the slot frees");
+            assert!(
+                matches!(deferred.body, Some(request::Body::FreeStmt(_))),
+                "the deferred notice is written with no later request"
+            );
         });
         assert!(
             env.diags().is_empty(),
