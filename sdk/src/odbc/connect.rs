@@ -1428,6 +1428,8 @@ fn send_connect(
     let (auth, cache_key, refresh_context) = connect_auth;
     let wire_string = auth::wire_connection_string(forwarded);
     let session = env.session_for_dbc(dbc);
+    let normalizer = dialect_override.map(|dialect| Arc::new(Normalizer::for_dialect(dialect)));
+    let refresh_context = refresh_context.map(Arc::new);
     match env.request_with_connection_then(
         dbc,
         |connection_id| {
@@ -1439,28 +1441,20 @@ fn send_connect(
         },
         login_deadline,
         |reply| {
-            // Record the connected state before the request slot is released,
-            // so the idle thread cannot close the channel between a successful
-            // connect and this transition.
+            // Record the completed connect state before the request slot is
+            // released, so the idle thread cannot close the channel between a
+            // successful connect and this transition, and a reader observes
+            // the normalizer, OAuth2 cache key, and refresh context atomically
+            // with `connected`.
             if let response::Body::Operation(operation) = reply
                 && operation_succeeded(operation)
             {
-                dbc.mark_connected();
+                dbc.complete_connect(normalizer, cache_key, refresh_context);
                 env.connection_connected_on(&session);
             }
         },
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            dbc.mark_ever_connected();
-            dbc.set_normalizer(
-                dialect_override.map(|dialect| Arc::new(Normalizer::for_dialect(dialect))),
-            );
-            if let Some(key) = cache_key {
-                dbc.remember_oauth2_cache_key(key);
-            }
-            if let Some(context) = refresh_context {
-                dbc.remember_refresh_context(std::sync::Arc::new(context));
-            }
             let return_code = handle_operation(dbc.diags(), &operation);
             let outcome = if return_code == SQL_SUCCESS_WITH_INFO {
                 SqlOk::WithInfo(dbc.diags().records())
