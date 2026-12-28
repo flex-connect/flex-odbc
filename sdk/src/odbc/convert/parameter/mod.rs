@@ -24,10 +24,7 @@
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use flex_odbc_proto::{
-    Cell, DateValue, DecimalValue, OutputParameter, Parameter, TimeValue, TimestampValue, Value,
-    value,
-};
+use flex_odbc_proto::{OutputParameter, Parameter};
 
 use super::ConvertError;
 use super::guid;
@@ -46,6 +43,9 @@ use super::types::{
 use super::value::{integer_in_range, valid_date, valid_time, valid_timestamp};
 use crate::ipc::grpc::MAX_MESSAGE_SIZE;
 use crate::odbc::descriptor::{ColumnBinding, ParameterBinding};
+use crate::odbc::domain::{
+    Cell, Column, DateValue, DecimalValue, TimeValue, TimestampValue, Value, ValueKind,
+};
 use crate::odbc::{
     SQL_DATA_AT_EXEC, SQL_DEFAULT_PARAM, SQL_LEN_DATA_AT_EXEC_OFFSET, SQL_NTS, SQL_NULL_DATA,
     SQL_PARAM_INPUT, SQL_PARAM_INPUT_OUTPUT, SQL_PARAM_INPUT_OUTPUT_STREAM, SQL_PARAM_OUTPUT,
@@ -784,12 +784,12 @@ pub unsafe fn parameter_values_with_data_at_execution(
                 }
                 None => None,
             };
-            Some(record_conversion(convert(input, binding)?, &mut warning))
+            Some(record_conversion(convert(input, binding)?, &mut warning).into())
         } else {
             // SAFETY: forwarded from the caller; the APD binding contract
             // guarantees the buffers outlive the execution.
             let input = unsafe { read_input(binding)? };
-            Some(record_conversion(convert(input, binding)?, &mut warning))
+            Some(record_conversion(convert(input, binding)?, &mut warning).into())
         };
         let number = u32::try_from(*number)
             .map_err(|_| ConvertError::out_of_range("parameter number exceeds the wire range"))?;
@@ -844,9 +844,12 @@ pub fn apply_wide_decimal(
 }
 
 /// Apply the negotiated wide-decimal capability to one materialized cell.
-pub fn apply_wide_decimal_cell(cell: &mut Cell, wide_decimal: bool) -> Result<(), ConvertError> {
-    let Some(Value {
-        kind: Some(value::Kind::DecimalValue(decimal)),
+pub fn apply_wide_decimal_cell(
+    cell: &mut flex_odbc_proto::Cell,
+    wide_decimal: bool,
+) -> Result<(), ConvertError> {
+    let Some(flex_odbc_proto::Value {
+        kind: Some(flex_odbc_proto::value::Kind::DecimalValue(decimal)),
     }) = cell.value.as_mut()
     else {
         return Ok(());
@@ -1255,14 +1258,14 @@ fn convert(
                 TargetFamily::Character => character_target(&input, binding)?,
                 TargetFamily::ExactNumeric => match binding.parameter_type {
                     SQL_NUMERIC | SQL_DECIMAL => {
-                        value::Kind::DecimalValue(decimal_target(input, binding)?.to_wire())
+                        ValueKind::DecimalValue(decimal_target(input, binding)?.to_wire())
                     }
-                    _ => value::Kind::Integer(integer_target(input, binding.parameter_type)?),
+                    _ => ValueKind::Integer(integer_target(input, binding.parameter_type)?),
                 },
                 TargetFamily::Approximate => {
-                    value::Kind::DoubleValue(double_target(input, binding.parameter_type)?)
+                    ValueKind::DoubleValue(double_target(input, binding.parameter_type)?)
                 }
-                TargetFamily::Bit => value::Kind::Bit(bit_target(input)?),
+                TargetFamily::Bit => ValueKind::Bit(bit_target(input)?),
                 TargetFamily::Binary => character_binary_target(&input, binding)?,
                 TargetFamily::Date => temporal_date_target(input, binding)?,
                 TargetFamily::Time => temporal_time_target(input, binding)?,
@@ -1348,7 +1351,8 @@ pub unsafe fn write_output_parameters(
         }
 
         let indicator = binding.indicator as *mut SQLLEN;
-        let null = match output.value.as_ref() {
+        let cell: Option<Cell> = output.value.clone().map(Into::into);
+        let null = match cell.as_ref() {
             None => true,
             Some(cell) => cell.null && cell.value.is_none(),
         };
@@ -1365,14 +1369,14 @@ pub unsafe fn write_output_parameters(
             continue;
         }
 
-        let Some(cell) = output.value.as_ref() else {
+        let Some(cell) = cell.as_ref() else {
             // The NULL check above handles `value: None`; reaching here means
             // the sidecar sent a non-NULL cell with no typed value.
             return Err(ConvertError::protocol(format!(
                 "output parameter {number} is not NULL but carries no value"
             )));
         };
-        let mut column = flex_odbc_proto::Column {
+        let mut column = Column {
             name: format!("parameter {number}"),
             type_code: i32::from(binding.parameter_type),
             decimal_digits: i32::try_from(binding.decimal_digits).unwrap_or(0),
@@ -1381,7 +1385,7 @@ pub unsafe fn write_output_parameters(
         // The returned decimal carries its own scale; the IPD's DecimalDigits
         // is the application's input scale and need not match.
         if let Some(value) = cell.value.as_ref()
-            && let Some(value::Kind::DecimalValue(decimal)) = value.kind.as_ref()
+            && let Some(ValueKind::DecimalValue(decimal)) = value.kind.as_ref()
             && matches!(binding.parameter_type, SQL_NUMERIC | SQL_DECIMAL)
         {
             column.decimal_digits = decimal.scale;
@@ -1549,6 +1553,10 @@ unsafe fn write_character_output(
 
 #[cfg(test)]
 mod tests {
+    use flex_odbc_proto::{
+        Cell, DateValue, DecimalValue, OutputParameter, TimeValue, TimestampValue, Value, value,
+    };
+
     use super::super::types::{
         SQL_C_INTERVAL_DAY, SQL_C_INTERVAL_DAY_TO_HOUR, SQL_C_INTERVAL_DAY_TO_MINUTE,
         SQL_C_INTERVAL_DAY_TO_SECOND, SQL_C_INTERVAL_HOUR, SQL_C_INTERVAL_HOUR_TO_MINUTE,
@@ -2925,8 +2933,10 @@ mod tests {
             (&mut indicator as *mut SQLLEN) as usize,
         );
         // SAFETY: the numeric struct and indicator outlive the call.
-        let cell =
-            unsafe { bound_column_value(&binding, SQL_DECIMAL, 5, 2, 5, 2) }.expect("ARD scale");
+        let cell: flex_odbc_proto::Cell =
+            unsafe { bound_column_value(&binding, SQL_DECIMAL, 5, 2, 5, 2) }
+                .expect("ARD scale")
+                .into();
         assert_eq!(
             kind(&cell),
             &value::Kind::DecimalValue(DecimalValue {
@@ -2946,8 +2956,10 @@ mod tests {
             (&mut indicator as *mut SQLLEN) as usize,
         );
         // SAFETY: the numeric struct and indicator outlive the call.
-        let cell =
-            unsafe { bound_column_value(&binding, SQL_DECIMAL, 38, 0, 38, 0) }.expect("defaults");
+        let cell: flex_odbc_proto::Cell =
+            unsafe { bound_column_value(&binding, SQL_DECIMAL, 38, 0, 38, 0) }
+                .expect("defaults")
+                .into();
         assert_eq!(
             kind(&cell),
             &value::Kind::DecimalValue(DecimalValue {
@@ -2983,8 +2995,10 @@ mod tests {
             (&mut indicator as *mut SQLLEN) as usize,
         );
         // SAFETY: the integer and indicator outlive the call.
-        let cell =
-            unsafe { bound_column_value(&binding, SQL_INTEGER, 10, 0, 38, 0) }.expect("default");
+        let cell: flex_odbc_proto::Cell =
+            unsafe { bound_column_value(&binding, SQL_INTEGER, 10, 0, 38, 0) }
+                .expect("default")
+                .into();
         assert_eq!(kind(&cell), &value::Kind::Integer(42));
     }
 

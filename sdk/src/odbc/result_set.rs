@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use flex_odbc_proto::{Cell, Column, Page, Result as ResultMeta, Row};
+use flex_odbc_proto::{Page, Result as ResultMeta, Row};
 
 use crate::odbc::SQLSMALLINT;
 use crate::odbc::convert::TargetData;
@@ -23,6 +23,7 @@ use crate::odbc::convert::{
 };
 use crate::odbc::descriptor::{ColumnBinding, Descriptor};
 use crate::odbc::diag::{DiagSink, Severity, SqlState};
+use crate::odbc::domain;
 use crate::odbc::*;
 use crate::platform::{encode_ansi, is_ansi_lead_byte};
 
@@ -1211,7 +1212,7 @@ impl ResultSet {
         };
 
         // The column bounds check above guarantees this metadata entry exists.
-        let column_metadata: &Column = &self.result.columns[column - 1];
+        let column_metadata = domain::Column::from(self.result.columns[column - 1].clone());
         let Some(cell) = row.cells.get(column - 1) else {
             diags.set(
                 SqlState::GeneralError,
@@ -1220,6 +1221,7 @@ impl ResultSet {
             );
             return SQL_ERROR;
         };
+        let cell = domain::Cell::from(cell.clone());
 
         // Decide the continuation fast path before decoding the cell.
         let (fresh, consumed, continuation) =
@@ -1249,7 +1251,7 @@ impl ResultSet {
             return SQL_NO_DATA;
         }
 
-        let value = match value_from_cell(column_metadata, cell) {
+        let value = match value_from_cell(&column_metadata, &cell) {
             Ok(value) => value,
             Err(error) => {
                 diags.set(error.sql_state, 0, error.message);
@@ -1274,7 +1276,7 @@ impl ResultSet {
 
         let mut conversion = match convert_with_interval_precision(
             &value,
-            column_metadata,
+            &column_metadata,
             target_type,
             buffer_length,
             interval_precision,
@@ -1448,8 +1450,8 @@ impl ResultSet {
     pub(crate) unsafe fn read_parameter_data(
         diags: &DiagSink,
         read_state: &mut Option<ReadState>,
-        column_metadata: &Column,
-        cell: Option<&Cell>,
+        column_metadata: &domain::Column,
+        cell: Option<&domain::Cell>,
         target: ParameterReadTarget,
     ) -> SQLRETURN {
         let ParameterReadTarget {
@@ -1906,7 +1908,7 @@ impl ResultSet {
             );
             return Err(BoundRow::FunctionError);
         }
-        let column = &self.result.columns[column_number - 1];
+        let column = domain::Column::from(self.result.columns[column_number - 1].clone());
         let Some(cell) = row.cells.get(column_number - 1) else {
             diags.set(
                 SqlState::GeneralError,
@@ -1915,7 +1917,8 @@ impl ResultSet {
             );
             return Err(BoundRow::FunctionError);
         };
-        let value = match value_from_cell(column, cell) {
+        let cell = domain::Cell::from(cell.clone());
+        let value = match value_from_cell(&column, &cell) {
             Ok(value) => value,
             Err(error) => {
                 diags.set(error.sql_state, 0, error.message);
@@ -1982,7 +1985,7 @@ impl ResultSet {
         });
         let mut conversion = match convert_with_interval_precision(
             &value,
-            column,
+            &column,
             binding.target_type,
             binding.buffer_length,
             interval_precision,

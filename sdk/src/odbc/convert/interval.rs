@@ -491,7 +491,7 @@ fn parse_second_parameters(parameters: Option<&str>) -> Option<(Option<usize>, O
 #[cfg(test)]
 mod tests {
     use flex_odbc_proto::{
-        Cell, Column, Page, Result as ResultMeta, Row, TimestampValue, Value, value,
+        Cell, Column as ProtoColumn, Page, Result as ResultMeta, Row, Value, value,
     };
 
     use super::*;
@@ -499,6 +499,7 @@ mod tests {
     use crate::odbc::convert::to_c::convert;
     use crate::odbc::convert::types::SQL_INTEGER;
     use crate::odbc::diag::DiagSink;
+    use crate::odbc::domain::{Column, TimestampValue};
     use crate::odbc::result_set::{CursorStep, ResultSet};
     use crate::odbc::{SQL_ERROR, SQL_NULL_DATA, SQL_SUCCESS, SQLLEN, SQLPOINTER};
 
@@ -861,7 +862,7 @@ mod tests {
     /// A positioned result set whose one column is an exact integer cell.
     fn positioned_integer(integer: i64) -> ResultSet {
         let result = ResultMeta {
-            columns: vec![Column {
+            columns: vec![ProtoColumn {
                 name: "value".to_owned(),
                 type_code: i32::from(SQL_INTEGER),
                 ..Default::default()
@@ -888,7 +889,7 @@ mod tests {
     /// A positioned result set whose one column is a NULL cell.
     fn positioned_null() -> ResultSet {
         let result = ResultMeta {
-            columns: vec![Column {
+            columns: vec![ProtoColumn {
                 name: "value".to_owned(),
                 type_code: i32::from(SQL_INTEGER),
                 ..Default::default()
@@ -1151,7 +1152,7 @@ mod tests {
 
     fn positioned_text(type_code: i32, text: &str) -> ResultSet {
         let result = ResultMeta {
-            columns: vec![Column {
+            columns: vec![ProtoColumn {
                 name: "value".to_owned(),
                 type_code,
                 ..Default::default()

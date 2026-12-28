@@ -148,7 +148,7 @@ pub(super) fn interval_display_length(identifier: SQLSMALLINT) -> Option<usize> 
 pub(super) fn interval_character_target(
     interval: IntervalInput,
     binding: &ParameterBinding,
-) -> Result<value::Kind, ConvertError> {
+) -> Result<ValueKind, ConvertError> {
     let fields = interval_fields(interval.value_type)
         .ok_or_else(|| ConvertError::restricted("the C type is not an interval"))?;
     let text = render_interval(fields, interval.sign, &interval.slots, 6);
@@ -161,7 +161,7 @@ pub(super) fn interval_character_target(
             "interval text is {required} characters but the column holds {limit}"
         )));
     }
-    Ok(value::Kind::Text(text))
+    Ok(ValueKind::Text(text))
 }
 
 /// The leading field of a single-field interval C value as a signed integer.
@@ -195,7 +195,7 @@ pub(super) fn interval_leading_integer(interval: IntervalInput) -> Result<i64, C
 pub(super) fn interval_target(
     input: &InputValue,
     binding: &ParameterBinding,
-) -> Result<value::Kind, ConvertError> {
+) -> Result<ValueKind, ConvertError> {
     let target_fields = interval_fields(binding.parameter_type)
         .ok_or_else(|| ConvertError::restricted("the SQL type is not an interval"))?;
     if let InputValue::Text(text) = input {
@@ -248,7 +248,7 @@ pub(super) fn interval_target(
         ));
     }
 
-    Ok(value::Kind::Text(render_interval(
+    Ok(ValueKind::Text(render_interval(
         target_fields,
         interval.sign,
         &slots,
@@ -273,7 +273,7 @@ fn character_interval_target(
     text: &str,
     binding: &ParameterBinding,
     target_fields: &[IntervalField],
-) -> Result<value::Kind, ConvertError> {
+) -> Result<ValueKind, ConvertError> {
     let parsed = parse_input_literal(text, binding.parameter_type, target_fields)?;
     let leading = parsed.slots[interval_slot(target_fields[0])];
     if leading.to_string().len() > 2 {
@@ -307,7 +307,7 @@ fn character_interval_target(
     } else {
         slots[4] = 0;
     }
-    Ok(value::Kind::Text(render_interval(
+    Ok(ValueKind::Text(render_interval(
         target_fields,
         parsed.sign,
         &slots,

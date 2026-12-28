@@ -21,8 +21,6 @@
 
 use std::sync::{Arc, Mutex};
 
-use flex_odbc_proto::Column;
-
 use crate::odbc::attributes::MAX_ROW_ARRAY_SIZE;
 use crate::odbc::convert::types::{
     CType, SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_DEFAULT, SQL_C_SBIGINT, SQL_C_SLONG,
@@ -36,6 +34,7 @@ use crate::odbc::convert::types::{
     is_known_sql_type,
 };
 use crate::odbc::diag::DiagSink;
+use crate::odbc::domain::Column;
 use crate::odbc::handles::{Connection, DescriptorParent, StmtId, lock};
 use crate::odbc::result_set::BookmarkMode;
 use crate::odbc::{
@@ -1840,7 +1839,7 @@ impl Descriptor {
 
 #[cfg(test)]
 mod tests {
-    use flex_odbc_proto::{Column, ColumnDetail};
+    use crate::odbc::domain::{Column, ColumnDetail};
 
     use super::{
         ColumnBinding, Descriptor, DescriptorFieldValue, DescriptorFieldValueKind, DescriptorKind,

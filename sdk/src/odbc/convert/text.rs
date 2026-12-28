@@ -9,7 +9,7 @@
 //! bit `0`/`1`, a fixed-scale decimal, and `YYYY-MM-DD HH:MM:SS[.f...]` with
 //! the column's declared fractional precision.
 
-use flex_odbc_proto::{Cell, DateValue, TimeValue, TimestampValue};
+use crate::odbc::domain::{Cell, Column, DateValue, TimeValue, TimestampValue};
 
 use super::types::SQL_GUID;
 use super::value::SqlValue;
@@ -117,7 +117,7 @@ pub fn ansi_part_boundary(
 /// uppercase hexadecimal with [`CharacterSource::Character`].
 pub fn render_character_text(
     value: &SqlValue,
-    column: &flex_odbc_proto::Column,
+    column: &Column,
 ) -> Result<(String, CharacterSource), ConvertError> {
     match value {
         SqlValue::Null => Err(ConvertError::protocol(
@@ -358,7 +358,9 @@ mod alloc_counter {
 
 #[cfg(test)]
 mod tests {
-    use flex_odbc_proto::{DateValue, DecimalValue, TimeValue, TimestampValue, Value, value};
+    use crate::odbc::domain::{
+        Cell, Column, DateValue, DecimalValue, TimeValue, TimestampValue, Value, ValueKind,
+    };
 
     use super::alloc_counter;
     use super::{ansi_part_boundary, cell_text, render_decimal, render_hex, render_sql_c_char};
@@ -509,7 +511,7 @@ mod tests {
         use super::render_character_text;
         use crate::odbc::convert::text::CharacterSource;
 
-        let binary_column = flex_odbc_proto::Column {
+        let binary_column = Column {
             name: "b".to_owned(),
             type_code: i32::from(crate::odbc::convert::types::SQL_BINARY),
             ..Default::default()
@@ -520,7 +522,7 @@ mod tests {
         assert_eq!(text, "0001FF");
         assert_eq!(source, CharacterSource::Character);
 
-        let guid_column = flex_odbc_proto::Column {
+        let guid_column = Column {
             name: "g".to_owned(),
             type_code: i32::from(crate::odbc::convert::types::SQL_GUID),
             ..Default::default()
@@ -537,10 +539,10 @@ mod tests {
 
     #[test]
     fn cell_text_renders_a_typed_cell() {
-        let cell = flex_odbc_proto::Cell {
+        let cell = Cell {
             null: false,
             value: Some(Value {
-                kind: Some(value::Kind::DecimalValue(DecimalValue {
+                kind: Some(ValueKind::DecimalValue(DecimalValue {
                     unscaled: 500_000,
                     scale: 2,
                     unscaled_be: Vec::new(),
@@ -552,7 +554,7 @@ mod tests {
 
     #[test]
     fn cell_text_rejects_a_null_cell() {
-        let cell = flex_odbc_proto::Cell {
+        let cell = Cell {
             null: true,
             value: None,
         };

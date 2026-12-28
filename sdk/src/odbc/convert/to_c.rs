@@ -25,7 +25,7 @@
 //! `22003`); the entrypoint owns part-read offsets and the `01004`
 //! truncation warning.
 
-use flex_odbc_proto::Column;
+use crate::odbc::domain::Column;
 
 use super::ConvertError;
 use super::guid;
@@ -476,7 +476,7 @@ fn convert_character(
 
 #[cfg(test)]
 mod tests {
-    use flex_odbc_proto::{Column, DateValue, TimeValue, TimestampValue};
+    use crate::odbc::domain::{Column, DateValue, TimeValue, TimestampValue};
 
     use super::*;
     use crate::odbc::convert::SqlValue;

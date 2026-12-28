@@ -82,7 +82,13 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
     } else {
         CursorType::ForwardOnly
     };
-    let columns = catalog.result.columns.clone();
+    let columns: Vec<crate::odbc::domain::Column> = catalog
+        .result
+        .columns
+        .iter()
+        .cloned()
+        .map(Into::into)
+        .collect();
     match ResultSet::from_page(
         catalog.result,
         catalog.page,
@@ -217,7 +223,9 @@ fn install_type_info_reply(
                 .to_owned(),
         );
     };
-    if let Err(error) = stmt.ird().validate_columns(&result.columns) {
+    let columns: Vec<crate::odbc::domain::Column> =
+        result.columns.iter().cloned().map(Into::into).collect();
+    if let Err(error) = stmt.ird().validate_columns(&columns) {
         return type_info_malformed(
             stmt,
             format!("Malformed catalog column metadata: {}", error.message()),

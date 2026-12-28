@@ -362,7 +362,14 @@ fn install_result(
             return SQL_ERROR;
         }
     };
-    if let Err(error) = stmt.ird().materialize(&result_set.result.columns) {
+    let columns: Vec<crate::odbc::domain::Column> = result_set
+        .result
+        .columns
+        .iter()
+        .cloned()
+        .map(Into::into)
+        .collect();
+    if let Err(error) = stmt.ird().materialize(&columns) {
         stmt.diags().set(SqlState::GeneralError, 0, error.message());
         return SQL_ERROR;
     }
@@ -1162,7 +1169,7 @@ mod tests {
     fn ird_nullability_reports_the_wire_tri_state_through_every_reader() {
         let (env, dbc, stmt) = connected_statement();
         let statement = handles::get_stmt(stmt).expect("stmt");
-        let column = Column {
+        let column = crate::odbc::domain::Column {
             name: "unknown_nullability".to_owned(),
             type_code: 4,
             column_size: 10,
@@ -1737,7 +1744,7 @@ mod tests {
         let stmt_id = handles::alloc_stmt(dbc).expect("stmt");
         let stmt = handles::get_stmt(stmt_id).expect("stmt");
 
-        let prepared = [Column {
+        let prepared = [crate::odbc::domain::Column {
             name: "prepared".to_owned(),
             ..Default::default()
         }];
@@ -2608,7 +2615,7 @@ mod tests {
     fn describe_col_and_get_desc_rec_ignore_column_detail() {
         let (env, dbc, stmt) = connected_statement();
         let statement = handles::get_stmt(stmt).expect("stmt");
-        let base = Column {
+        let base = crate::odbc::domain::Column {
             name: "c".to_owned(),
             type_code: i32::from(SQL_INTEGER),
             column_size: 10,
@@ -2617,8 +2624,8 @@ mod tests {
             nullability: Some(0),
             detail: None,
         };
-        let detailed = Column {
-            detail: Some(ColumnDetail {
+        let detailed = crate::odbc::domain::Column {
+            detail: Some(crate::odbc::domain::ColumnDetail {
                 type_name: Some("ignored_type".to_owned()),
                 local_type_name: Some("ignored_local".to_owned()),
                 base_catalog_name: Some("ignored_catalog".to_owned()),

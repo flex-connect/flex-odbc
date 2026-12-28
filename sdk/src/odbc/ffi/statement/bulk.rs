@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::odbc::convert::types::{SQL_C_BINARY, SQL_C_CHAR, SQL_C_WCHAR};
 use crate::odbc::descriptor::Descriptor;
+use crate::odbc::domain::Column;
 
 use crate::ipc::grpc::MAX_MESSAGE_SIZE;
 use crate::odbc::diag::{DiagRecord, DiagSink, INVALID_LENGTH_MESSAGE};
@@ -586,7 +587,7 @@ fn collect_bulk_values(
                 } {
                     Ok(cell) => values.push(SetPosValue {
                         column: *number as u32,
-                        value: Some(cell),
+                        value: Some(cell.into()),
                     }),
                     Err(error) => return Err(RowFailure::new(error.sql_state, error.message)),
                 }
@@ -620,7 +621,7 @@ fn collect_bulk_values(
         } {
             Ok(cell) => values.push(SetPosValue {
                 column: *number as u32,
-                value: Some(cell),
+                value: Some(cell.into()),
             }),
             Err(error) => return Err(RowFailure::new(error.sql_state, error.message)),
         }
