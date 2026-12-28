@@ -130,13 +130,15 @@ impl TokenResponseFields {
         for (category, name) in names {
             validate_field_name(category, name)?;
         }
-        // The RFC 6749 §5.1 default names, in the same slot order as `names`.
-        const DEFAULT_NAMES: [&str; 5] = [
+        // The RFC 6749 §5.1 default names, in the same slot order as `names`,
+        // plus the OpenID Connect ID-token name, which no slot may read.
+        const RESERVED_NAMES: [&str; 6] = [
             "access_token",
             "token_type",
             "expires_in",
             "refresh_token",
             "scope",
+            "id_token",
         ];
         for (index, (category, name)) in names.iter().enumerate() {
             if *name == "error" {
@@ -149,10 +151,10 @@ impl TokenResponseFields {
                     "the sidecar token-response {category} field name duplicates another effective name"
                 )));
             }
-            for (other_index, default_name) in DEFAULT_NAMES.iter().enumerate() {
-                if index != other_index && *name == *default_name {
+            for (other_index, reserved_name) in RESERVED_NAMES.iter().enumerate() {
+                if index != other_index && *name == *reserved_name {
                     return Err(AuthError::config(format!(
-                        "the sidecar token-response {category} field name reuses another slot's reserved RFC 6749 default name"
+                        "the sidecar token-response {category} field name reuses a reserved token-response field name"
                     )));
                 }
             }
@@ -1844,6 +1846,11 @@ mod tests {
             ("token_type", "scope"),
             ("scope", "expires_in"),
             ("expires_in", "token_type"),
+            ("access_token", "id_token"),
+            ("refresh_token", "id_token"),
+            ("token_type", "id_token"),
+            ("expires_in", "id_token"),
+            ("scope", "id_token"),
         ] {
             let mut fields = OAuth2TokenResponseFields::default();
             match slot {
@@ -1875,6 +1882,10 @@ mod tests {
             },
             OAuth2TokenResponseFields {
                 access_token: "refresh_token".to_owned(),
+                ..Default::default()
+            },
+            OAuth2TokenResponseFields {
+                access_token: "id_token".to_owned(),
                 ..Default::default()
             },
             OAuth2TokenResponseFields {

@@ -128,7 +128,7 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 | S9 | open — decided 2026-12-27: fuzz `cargo deny` in CI; NuGet/Maven gap documented; task pending | `Cargo.toml:15-17`; `.github/workflows/ci.yml:211`; `.github/dependabot.yml:6-7,32-49,51-121` |
 | S10 | open (new) | `sdk/src/ipc/grpc.rs:807-826,842-847`; `sdk/src/error.rs:572-582`; `sdk/src/config.rs:49` |
 | S11 | open (new) | `sdk/src/setup_engine/provider.rs:239-244,272-278`; `sdk/src/platform.rs:87-116`; `sdk/src/config.rs:73,1013` |
-| S12 | open (new) | `sdk/src/oauth/config.rs:122-161`; `sdk/src/oauth/token.rs:276-280` |
+| S12 | fixed (2026-12-28) | `sdk/src/oauth/config.rs:122-163,1842`; fixtures `test-harness/tests/oauth_flows.rs`, `test-harness/tests/auth_wire.rs` |
 | S13 | fixed (2026-12-28) | `sdk/src/transport.rs:623-651,736`; tests `:1316-1472`; fixture `test-harness/tests/read_material_cap.rs` |
 | S14 | open (new) | `.github/workflows/dependabot-auto-merge.yml:20-33`; `.github/dependabot.yml:10-11` |
 
@@ -473,7 +473,13 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   access token. This is a gap in the G6-2 reserved cross-name fix.
 - Smallest proposed fix: add `id_token` to the reserved names in
   `TokenResponseFields::validate` (and its unit matrix).
-- Scope: one PR in `sdk/src/oauth/config.rs` plus a unit test. Status: **open**.
+- Scope: one PR in `sdk/src/oauth/config.rs` plus a unit test. Status: **fixed**
+  (2026-12-28) — `TokenResponseFields::validate` reserves `id_token` alongside
+  the five RFC 6749 default names (`sdk/src/oauth/config.rs:122-163`), so no
+  slot can map to it; `AuthError::config` / `IM001` mapping and diagnostics are
+  unchanged; unit matrix `:1842`; fixtures
+  `test-harness/tests/oauth_flows.rs` and `test-harness/tests/auth_wire.rs`
+  (`provider_validation_failures_are_im001_end_to_end`).
 - Policy: judgment call (resilience lens; token-response field mapping).
 - From the Grok review reconciliation (Grok 2026-12-24 m4); re-verified at HEAD
   `ea76897d`.
@@ -1297,7 +1303,7 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
 |---|---|---|---|---|
 | H1 | S10 | High | A gRPC `DeadlineExceeded` maps to fatal `IpcError::Protocol`, so a timed-out call shuts the session down | open |
 | M3 | S11 | Medium | `SetupProvider` exe is spawned with no DACL or SHA-256 check | open |
-| m4 | S12 | Low | Token-response reserved-name check omits `id_token` | open |
+| m4 | S12 | Low | Token-response reserved-name check omits `id_token` | fixed |
 | m7 | S13 | Low | `read_material` reads token, cert, and key files with no size cap | fixed |
 | m9 | S14 | Low | Dependabot minor/patch updates auto-merge with no human review | open |
 
@@ -1381,8 +1387,12 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
 - **Smallest proposed fix.** Add `id_token` to the reserved names in
   `TokenResponseFields::validate` (and its unit matrix).
 - **Scope.** One reviewable PR in `sdk/src/oauth/config.rs` plus a unit test.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 m4);
-  re-verified at HEAD `ea76897d`.
+- **Status.** fixed (2026-12-28) — `TokenResponseFields::validate` reserves
+  `id_token` alongside the five RFC 6749 default names
+  (`sdk/src/oauth/config.rs:122-163`); unit matrix `:1842`; fixtures
+  `test-harness/tests/oauth_flows.rs` and `test-harness/tests/auth_wire.rs`
+  (`provider_validation_failures_are_im001_end_to_end`). From the Grok review
+  reconciliation (Grok 2026-12-24 m4); re-verified at HEAD `ea76897d`.
 
 #### S13 — m7 — Low — `read_material` reads token, cert, and key files with no size cap
 
