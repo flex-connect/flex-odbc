@@ -372,7 +372,11 @@ fn is_guard_call(tokens: &[String], index: usize) -> bool {
     if tokens[index] != "establishing" {
         return false;
     }
-    let preceded_by_path = index > 0 && (tokens[index - 1] == "::" || tokens[index - 1] == ".");
+    // `tokenize` emits each `:` as its own token, so a path call's `::` shows
+    // up as two adjacent `:` tokens immediately before `establishing`.
+    let preceded_by_colon_pair = index >= 2 && tokens[index - 1] == ":" && tokens[index - 2] == ":";
+    let preceded_by_path = index > 0
+        && (tokens[index - 1] == "::" || tokens[index - 1] == "." || preceded_by_colon_pair);
     let followed_by_call = index + 1 < tokens.len() && tokens[index + 1] == "(";
     preceded_by_path || followed_by_call
 }
