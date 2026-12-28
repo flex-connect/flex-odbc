@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use flex_odbc_proto::{
     AuthMaterial, Diagnostic, GetInfoResponse, OAuth2Auth, OAuth2Provider, OperationResponse,
-    RefreshAuthRequest, request, response,
+    RefreshAuthRequest, request, response, zeroize_body,
 };
 
 use crate::connstr::ConnectionString;
@@ -667,13 +667,14 @@ impl RetryPolicy {
         Send: FnMut(request::Body, bool) -> Result<response::Body, IpcError>,
         Shutdown: Fn(),
     {
+        let mut body = ZeroizeBody(Some(body));
         let retry_possible = context.is_some() && supports_refresh;
         // Keep the original for a retry only when one is possible; otherwise
         // the first send moves it and the call returns without a retry.
         let first_body = if retry_possible {
-            body.clone()
+            (*body).clone()
         } else {
-            let first = match send(body, false) {
+            let first = match send(body.take(), false) {
                 Ok(first) => first,
                 Err(error) => return (Err(error), false),
             };
@@ -795,8 +796,8 @@ impl RetryPolicy {
                 drop(window);
                 // The retry moves the original body, so its operation shape is
                 // captured first for a failure reply.
-                let get_info = matches!(&body, request::Body::GetInfo(_));
-                match send(body, true) {
+                let get_info = matches!(&*body, request::Body::GetInfo(_));
+                match send(body.take(), true) {
                     Ok(reply) => (Ok(reply), retry_possible),
                     Err(IpcError::Cancelled) => (
                         Ok(failure_body_for(
@@ -848,6 +849,38 @@ impl RetryPolicy {
                 )),
                 retry_possible,
             ),
+        }
+    }
+}
+
+/// Holds the original retry request body and zeroizes it when dropped unless
+/// it has been taken for the retry send (where `Request::drop` zeroizes it).
+struct ZeroizeBody(Option<request::Body>);
+
+impl std::ops::Deref for ZeroizeBody {
+    type Target = request::Body;
+
+    #[allow(clippy::expect_used)]
+    fn deref(&self) -> &request::Body {
+        self.0
+            .as_ref()
+            .expect("the request body is present until it is taken")
+    }
+}
+
+impl ZeroizeBody {
+    #[allow(clippy::expect_used)]
+    fn take(&mut self) -> request::Body {
+        self.0
+            .take()
+            .expect("the request body is present until it is taken")
+    }
+}
+
+impl Drop for ZeroizeBody {
+    fn drop(&mut self) {
+        if let Some(body) = self.0.as_mut() {
+            zeroize_body(body);
         }
     }
 }

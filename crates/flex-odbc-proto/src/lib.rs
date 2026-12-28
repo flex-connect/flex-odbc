@@ -354,6 +354,210 @@ mod tests {
         assert!(!rendered.contains("auth-config-sentinel"));
     }
 
+    fn text_cell(text: &str) -> Cell {
+        Cell {
+            null: false,
+            value: Some(Value {
+                kind: Some(value::Kind::Text(text.to_owned())),
+            }),
+        }
+    }
+
+    fn binary_cell() -> Cell {
+        Cell {
+            null: false,
+            value: Some(Value {
+                kind: Some(value::Kind::Binary(vec![1, 2, 3])),
+            }),
+        }
+    }
+
+    fn secret_parameter(text: &str) -> Parameter {
+        Parameter {
+            number: 1,
+            sql_type: 12,
+            value: Some(text_cell(text)),
+            input_output_type: 0,
+            values: vec![binary_cell()],
+        }
+    }
+
+    fn assert_parameter_zeroized(parameter: &Parameter) {
+        let Some(cell) = parameter.value.as_ref() else {
+            panic!("expected the parameter cell");
+        };
+        let Some(value) = cell.value.as_ref() else {
+            panic!("expected the parameter value");
+        };
+        match value.kind.as_ref() {
+            Some(value::Kind::Text(text)) => assert!(text.is_empty()),
+            other => panic!("expected a text parameter, got {other:?}"),
+        }
+        let Some(value) = parameter.values[0].value.as_ref() else {
+            panic!("expected the parameter-array value");
+        };
+        match value.kind.as_ref() {
+            Some(value::Kind::Binary(binary)) => assert!(binary.is_empty()),
+            other => panic!("expected a binary parameter-array value, got {other:?}"),
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn zeroize_body_clears_secret_bearing_fields() {
+        let mut connect = request::Body::Connect(ConnectRequest {
+            connection_string: "connect-secret".to_owned(),
+            connection_id: 1,
+            auth: Some(AuthMaterial {
+                kind: Some(auth_material::Kind::Oauth2(OAuth2Auth {
+                    access_token: "oauth-secret".to_owned(),
+                    token_type: "Bearer".to_owned(),
+                    expires_at_unix_seconds: 0,
+                    scope: String::new(),
+                    issuer: String::new(),
+                })),
+            }),
+        });
+        zeroize_body(&mut connect);
+        let request::Body::Connect(connect) = connect else {
+            panic!("expected connect");
+        };
+        assert!(connect.connection_string.is_empty());
+        match connect.auth.as_ref().and_then(|auth| auth.kind.as_ref()) {
+            Some(auth_material::Kind::Oauth2(oauth)) => assert!(oauth.access_token.is_empty()),
+            other => panic!("expected oauth2 auth, got {other:?}"),
+        }
+
+        let mut refresh = request::Body::RefreshAuth(RefreshAuthRequest {
+            connection_id: 1,
+            auth: Some(OAuth2Auth {
+                access_token: "refresh-secret".to_owned(),
+                token_type: "Bearer".to_owned(),
+                expires_at_unix_seconds: 0,
+                scope: String::new(),
+                issuer: String::new(),
+            }),
+        });
+        zeroize_body(&mut refresh);
+        let request::Body::RefreshAuth(refresh) = refresh else {
+            panic!("expected refresh_auth");
+        };
+        assert!(refresh.auth.as_ref().expect("auth").access_token.is_empty());
+
+        let mut execute = request::Body::Execute(ExecuteRequest {
+            parameters: vec![secret_parameter("execute-secret")],
+            ..Default::default()
+        });
+        zeroize_body(&mut execute);
+        let request::Body::Execute(execute) = execute else {
+            panic!("expected execute");
+        };
+        assert_parameter_zeroized(&execute.parameters[0]);
+
+        let mut exec_direct = request::Body::ExecDirect(ExecDirectRequest {
+            query: "exec-direct-secret".to_owned(),
+            parameters: vec![secret_parameter("exec-direct-param-secret")],
+            ..Default::default()
+        });
+        zeroize_body(&mut exec_direct);
+        let request::Body::ExecDirect(exec_direct) = exec_direct else {
+            panic!("expected exec_direct");
+        };
+        assert!(exec_direct.query.is_empty());
+        assert_parameter_zeroized(&exec_direct.parameters[0]);
+
+        let mut prepare = request::Body::Prepare(PrepareRequest {
+            query: "prepare-secret".to_owned(),
+            ..Default::default()
+        });
+        zeroize_body(&mut prepare);
+        let request::Body::Prepare(prepare) = prepare else {
+            panic!("expected prepare");
+        };
+        assert!(prepare.query.is_empty());
+
+        let mut browse = request::Body::BrowseConnect(BrowseConnectRequest {
+            connection_id: 1,
+            in_connection_string: "browse-secret".to_owned(),
+        });
+        zeroize_body(&mut browse);
+        let request::Body::BrowseConnect(browse) = browse else {
+            panic!("expected browse_connect");
+        };
+        assert!(browse.in_connection_string.is_empty());
+
+        let mut auth_config = request::Body::AuthConfig(AuthConfigRequest {
+            connection_id: 1,
+            connection_string: "auth-config-secret".to_owned(),
+        });
+        zeroize_body(&mut auth_config);
+        let request::Body::AuthConfig(auth_config) = auth_config else {
+            panic!("expected auth_config");
+        };
+        assert!(auth_config.connection_string.is_empty());
+
+        let mut set_attribute = request::Body::SetAttribute(SetAttributeRequest {
+            value: Some(set_attribute_request::Value::Text(
+                "attribute-secret".to_owned(),
+            )),
+            ..Default::default()
+        });
+        zeroize_body(&mut set_attribute);
+        let request::Body::SetAttribute(set_attribute) = set_attribute else {
+            panic!("expected set_attribute");
+        };
+        match set_attribute.value.as_ref() {
+            Some(set_attribute_request::Value::Text(text)) => assert!(text.is_empty()),
+            other => panic!("expected text attribute value, got {other:?}"),
+        }
+
+        let mut set_pos = request::Body::SetPos(SetPosRequest {
+            values: vec![SetPosValue {
+                column: 1,
+                value: Some(text_cell("set-pos-secret")),
+            }],
+            ..Default::default()
+        });
+        zeroize_body(&mut set_pos);
+        let request::Body::SetPos(set_pos) = set_pos else {
+            panic!("expected set_pos");
+        };
+        match set_pos.values[0]
+            .value
+            .as_ref()
+            .and_then(|cell| cell.value.as_ref())
+            .and_then(|value| value.kind.as_ref())
+        {
+            Some(value::Kind::Text(text)) => assert!(text.is_empty()),
+            other => panic!("expected text set_pos value, got {other:?}"),
+        }
+
+        let mut bulk = request::Body::Bulk(BulkRequest {
+            rows: vec![BulkRow {
+                bookmark: 0,
+                row_number: 1,
+                values: vec![SetPosValue {
+                    column: 1,
+                    value: Some(binary_cell()),
+                }],
+            }],
+            ..Default::default()
+        });
+        zeroize_body(&mut bulk);
+        let request::Body::Bulk(bulk) = bulk else {
+            panic!("expected bulk");
+        };
+        match bulk.rows[0].values[0]
+            .value
+            .as_ref()
+            .and_then(|cell| cell.value.as_ref())
+            .and_then(|value| value.kind.as_ref())
+        {
+            Some(value::Kind::Binary(binary)) => assert!(binary.is_empty()),
+            other => panic!("expected binary bulk value, got {other:?}"),
+        }
+    }
+
     #[test]
     #[allow(clippy::too_many_lines)]
     fn operation_maps_every_request_body_variant() {

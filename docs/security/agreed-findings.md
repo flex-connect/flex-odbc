@@ -894,11 +894,13 @@ and never dismisses or un-dismisses a CodeQL alert.
   field on drop through `zeroize_body` (connect/browse/auth-config strings,
   Basic/Bearer/API-key/OAuth2/certificate material, refresh auth, query
   text, parameter cells, attribute text, set-pos and bulk values) in
-  `crates/flex-odbc-proto/src/lib.rs`. The retry body clone in
-  `sdk/src/odbc/auth/oauth_flow.rs:674` is wiped on drop;
+  `crates/flex-odbc-proto/src/lib.rs` on the host send path. The
+  `RetryPolicy::run` guard (`sdk/src/odbc/auth/oauth_flow.rs`) zeroizes
+  the original body on every non-retry return and moves it into `send` on
+  the retry path; the retry body clone is wiped by `Request` drop.
   `sdk/src/sidecar.rs` `request_as` also zeroizes a body on its
-  pre-request early returns. No wire, proto field, diagnostic, or behavior
-  change.
+  pre-request early returns. The server-side `Request.body.take()` bypass
+  is deferred. No wire, proto field, diagnostic, or behavior change.
 
 ### G6-6 — accepted — Low–Medium — `RequestContext` Debug carries the raw connection string
 - **Evidence.** `#[derive(Debug, Clone, Copy)]` with
