@@ -3902,6 +3902,48 @@ mod tests {
     }
 
     #[test]
+    fn wide_parameter_rejects_lone_surrogate() {
+        for units in [[0xD800u16, b'a' as u16], [0xDC00u16, b'a' as u16]] {
+            let mut buffer: Vec<u8> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+            let mut indicator = buffer.len() as SQLLEN;
+            let apd = wide_character_binding(&mut buffer, &mut indicator, SQL_VARCHAR, 0);
+            let error = materialize_one(apd).expect_err("a lone surrogate must be rejected");
+            assert_eq!(error.sql_state, "22018");
+        }
+    }
+
+    #[test]
+    fn wide_data_at_execution_rejects_lone_surrogate() {
+        let mut indicator: SQLLEN = SQL_DATA_AT_EXEC;
+        let mut apd = binding(SQL_C_WCHAR, SQL_VARCHAR);
+        apd.value = 0;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        let mut assembled = BTreeMap::new();
+        assembled.insert(
+            1,
+            Some(vec![0x00, 0xD8, b'a', 0x00]),
+        );
+        // SAFETY: the assembled value covers the only data-at-execution
+        // binding, so its null application buffer is never read.
+        let error = unsafe {
+            parameter_values_with_data_at_execution(&[(1, apd)], Some(&assembled), false, 0)
+        }
+        .expect_err("a lone surrogate must be rejected");
+        assert_eq!(error.sql_state, "22018");
+    }
+
+    #[test]
+    fn wide_parameter_decodes_a_valid_surrogate_pair() {
+        let mut buffer = wide_bytes("😀");
+        let mut indicator = buffer.len() as SQLLEN;
+        let apd = wide_character_binding(&mut buffer, &mut indicator, SQL_VARCHAR, 0);
+        assert_eq!(
+            materialize_one(apd).expect("valid pair"),
+            value::Kind::Text("😀".to_owned())
+        );
+    }
+
+    #[test]
     fn character_hex_null_data_is_a_null_parameter() {
         let mut indicator: SQLLEN = SQL_NULL_DATA;
         let mut apd = binding(SQL_C_CHAR, SQL_VARBINARY);

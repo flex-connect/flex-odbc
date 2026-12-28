@@ -883,6 +883,34 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn wide_filter_lone_surrogate_is_22018() {
+        let units: [SQLWCHAR; 2] = [0xD800, b'a' as SQLWCHAR];
+        let args = [(
+            units.as_ptr().cast::<std::ffi::c_void>(),
+            units.len() as SQLSMALLINT,
+        )];
+        let raw = RawArgs::new(&args);
+        // SAFETY: `units` outlives the call and carries the declared count.
+        let error = unsafe { read_optional::<Wide>(&raw, 0, "table_name") }
+            .expect_err("a lone surrogate must be rejected");
+        assert_eq!(error.state.as_str(), "22018");
+    }
+
+    #[test]
+    fn required_wide_filter_lone_surrogate_is_22018() {
+        let units: [SQLWCHAR; 2] = [0xD800, b'a' as SQLWCHAR];
+        let args = [(
+            units.as_ptr().cast::<std::ffi::c_void>(),
+            units.len() as SQLSMALLINT,
+        )];
+        let raw = RawArgs::new(&args);
+        // SAFETY: `units` outlives the call and carries the declared count.
+        let error = unsafe { read_required::<Wide>(&raw, 0, "TableName", "table_name") }
+            .expect_err("a lone surrogate must be rejected");
+        assert_eq!(error.state.as_str(), "22018");
+    }
+
     fn max_bytes(body: request::Body) -> u32 {
         match body {
             request::Body::GetTables(request) => request.max_bytes,

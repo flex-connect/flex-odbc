@@ -754,6 +754,36 @@ mod tests {
     }
 
     #[test]
+    fn wide_lone_surrogates_are_rejected() {
+        let cases: [&[SQLWCHAR]; 4] = [
+            // Lone high surrogate followed by a non-low unit.
+            &[0xD800, b'a' as SQLWCHAR],
+            // Lone high surrogate at the end of the input.
+            &[b'a' as SQLWCHAR, 0xD800],
+            // Lone low surrogate.
+            &[0xDC00],
+            // Unpaired high surrogate followed by another high surrogate.
+            &[0xD800, 0xD800],
+        ];
+        for units in cases {
+            let result =
+                unsafe { read_wide_string(units.as_ptr(), units.len() as SQLINTEGER) };
+            assert!(result.is_err(), "lone surrogate accepted: {units:?}");
+        }
+    }
+
+    #[test]
+    fn wide_valid_surrogate_pair_decodes() {
+        let text = "😀";
+        let units: Vec<SQLWCHAR> = text.encode_utf16().collect();
+        assert_eq!(units.len(), 2);
+        let value =
+            unsafe { read_wide_string(units.as_ptr(), units.len() as SQLINTEGER) }
+                .expect("valid pair");
+        assert_eq!(value, text);
+    }
+
+    #[test]
     fn wide_output_buffer_is_truncated_with_info() {
         let mut buffer = [0xFFFFu16; 8];
         let mut length: SQLSMALLINT = 0;

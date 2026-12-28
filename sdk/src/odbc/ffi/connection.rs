@@ -2325,6 +2325,10 @@ mod tests {
         text.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
+    fn wide_lone_surrogate() -> Vec<u16> {
+        vec![0xD800, b'a' as u16, 0]
+    }
+
     /// An environment whose configuration discovery failed, plus a host-only
     /// DBC. `unusable` chooses `IM001` (an unusable endpoint) over `IM002` (a
     /// missing driver key).
@@ -2446,6 +2450,102 @@ mod tests {
         let connection = dbc_object(dbc);
         assert_eq!(connection.diags().records()[0].state_str(), "IM002");
         assert!(!connection.is_connected());
+        free_pair(env, dbc);
+    }
+
+    #[test]
+    fn connectw_lone_surrogate_is_22018() {
+        let (_temp, env, dbc) = config_failed_dbc(false);
+        let mut server = wide_lone_surrogate();
+        // SAFETY: valid buffer and live handle.
+        assert_eq!(
+            unsafe {
+                SQLConnectW(
+                    dbc,
+                    server.as_mut_ptr(),
+                    SQL_NTS,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            },
+            SQL_ERROR
+        );
+        let connection = dbc_object(dbc);
+        assert_eq!(connection.diags().records()[0].state_str(), "22018");
+        assert!(!connection.is_connected());
+        free_pair(env, dbc);
+    }
+
+    #[test]
+    fn driver_connectw_lone_surrogate_is_22018() {
+        let (_temp, env, dbc) = config_failed_dbc(false);
+        let mut input = wide_lone_surrogate();
+        // SAFETY: valid input buffer and live handle; output is null.
+        assert_eq!(
+            unsafe {
+                SQLDriverConnectW(
+                    dbc,
+                    std::ptr::null_mut(),
+                    input.as_mut_ptr(),
+                    SQL_NTS,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            },
+            SQL_ERROR
+        );
+        let connection = dbc_object(dbc);
+        assert_eq!(connection.diags().records()[0].state_str(), "22018");
+        assert!(!connection.is_connected());
+        free_pair(env, dbc);
+    }
+
+    #[test]
+    fn browse_connectw_lone_surrogate_is_22018() {
+        let (_temp, env, dbc) = config_failed_dbc(false);
+        let mut input = wide_lone_surrogate();
+        // SAFETY: valid input buffer and live handle; output is null.
+        assert_eq!(
+            unsafe {
+                SQLBrowseConnectW(
+                    dbc,
+                    input.as_mut_ptr(),
+                    SQL_NTS,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            },
+            SQL_ERROR
+        );
+        let connection = dbc_object(dbc);
+        assert_eq!(connection.diags().records()[0].state_str(), "22018");
+        assert!(!connection.is_connected());
+        free_pair(env, dbc);
+    }
+
+    #[test]
+    fn set_connect_attrw_catalog_lone_surrogate_is_22018() {
+        let (_temp, env, dbc) = config_failed_dbc(false);
+        let mut value = wide_lone_surrogate();
+        // SAFETY: the wide buffer is NUL-terminated; the handle is live.
+        assert_eq!(
+            unsafe {
+                SQLSetConnectAttrW(
+                    dbc,
+                    SQL_ATTR_CURRENT_CATALOG,
+                    value.as_mut_ptr().cast(),
+                    SQL_NTS as SQLINTEGER,
+                )
+            },
+            SQL_ERROR
+        );
+        let connection = dbc_object(dbc);
+        assert_eq!(connection.diags().records()[0].state_str(), "22018");
         free_pair(env, dbc);
     }
 
