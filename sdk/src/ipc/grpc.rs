@@ -1225,7 +1225,9 @@ mod tests {
         let server = TestServer::start(Echo);
         let (mut sender, mut receiver, _abort) = connect(server.endpoint());
 
-        sender.send(request(7), None).expect("send");
+        sender
+            .send(request(7), request(7).encoded_len(), None)
+            .expect("send");
         let response = recv_bounded(receiver.as_mut(), WAIT).expect("recv");
 
         assert_eq!(response.request_id, 7);
@@ -1237,8 +1239,12 @@ mod tests {
         let server = TestServer::start(Echo);
         let (mut sender, mut receiver, _abort) = connect(server.endpoint());
 
-        sender.send(request(11), None).expect("send first");
-        sender.send(request(22), None).expect("send second");
+        sender
+            .send(request(11), request(11).encoded_len(), None)
+            .expect("send first");
+        sender
+            .send(request(22), request(22).encoded_len(), None)
+            .expect("send second");
 
         let mut ids = vec![
             recv_bounded(receiver.as_mut(), WAIT)
@@ -1262,7 +1268,9 @@ mod tests {
         });
         let (mut sender, mut receiver, abort) = connect(server.endpoint());
 
-        sender.send(request(5), None).expect("send");
+        sender
+            .send(request(5), request(5).encoded_len(), None)
+            .expect("send");
         started_rx
             .recv_timeout(WAIT)
             .expect("handler did not start");
@@ -1311,11 +1319,30 @@ mod tests {
                 auth: None,
             })),
         };
-        assert!(oversize.encoded_len() > MAX_MESSAGE_SIZE);
+        let encoded_len = oversize.encoded_len();
+        assert!(encoded_len > MAX_MESSAGE_SIZE);
 
         let error = sender
-            .send(oversize, None)
+            .send(oversize, encoded_len, None)
             .expect_err("oversize send should fail");
+        assert!(matches!(error, IpcError::Protocol(_)), "got {error:?}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "the handler must not run");
+    }
+
+    #[test]
+    fn transport_checks_the_caller_measured_length() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let server = TestServer::start(CountingHandler {
+            calls: Arc::clone(&calls),
+        });
+        let (mut sender, _receiver, _abort) = connect(server.endpoint());
+
+        let small = request(12);
+        assert!(small.encoded_len() <= MAX_MESSAGE_SIZE);
+
+        let error = sender
+            .send(small, MAX_MESSAGE_SIZE + 1, None)
+            .expect_err("the passed length is over the bound");
         assert!(matches!(error, IpcError::Protocol(_)), "got {error:?}");
         assert_eq!(calls.load(Ordering::SeqCst), 0, "the handler must not run");
     }
@@ -1325,13 +1352,15 @@ mod tests {
         let server = TestServer::start(WrongVersion);
         let (mut sender, mut receiver, _abort) = connect(server.endpoint());
 
-        sender.send(request(3), None).expect("send");
+        sender
+            .send(request(3), request(3).encoded_len(), None)
+            .expect("send");
         let error = recv_bounded(receiver.as_mut(), WAIT).expect_err("recv should fail");
         assert!(matches!(error, IpcError::Protocol(_)), "got {error:?}");
 
         // A protocol error is unrecoverable: a later send fails fast.
         let error = sender
-            .send(request(4), None)
+            .send(request(4), request(4).encoded_len(), None)
             .expect_err("send should fail fast");
         assert!(matches!(error, IpcError::Closed), "got {error:?}");
     }
@@ -1364,7 +1393,9 @@ mod tests {
         let mut server = TestServer::start(Echo);
         let (mut sender, mut receiver, _abort) = connect(server.endpoint());
 
-        sender.send(request(1), None).expect("send before shutdown");
+        sender
+            .send(request(1), request(1).encoded_len(), None)
+            .expect("send before shutdown");
         let response = recv_bounded(receiver.as_mut(), WAIT).expect("recv before shutdown");
         assert_eq!(response.request_id, 1);
 
@@ -1381,7 +1412,7 @@ mod tests {
         let started = Instant::now();
         let error = loop {
             sender
-                .send(request(2), None)
+                .send(request(2), request(2).encoded_len(), None)
                 .expect("enqueue after shutdown");
             match recv_bounded(receiver.as_mut(), WAIT).expect_err("recv after shutdown") {
                 IpcError::Closed => break IpcError::Closed,
@@ -1393,7 +1424,7 @@ mod tests {
 
         let started = Instant::now();
         let error = sender
-            .send(request(3), None)
+            .send(request(3), request(3).encoded_len(), None)
             .expect_err("later send should fail");
         assert!(matches!(error, IpcError::Closed), "got {error:?}");
         assert!(
@@ -1700,7 +1731,9 @@ mod tests {
             mut receiver,
             abort: _abort,
         } = transport.into_split();
-        sender.send(request(21), None).expect("send");
+        sender
+            .send(request(21), request(21).encoded_len(), None)
+            .expect("send");
         let response = recv_bounded(receiver.as_mut(), WAIT).expect("recv");
         assert_eq!(response.request_id, 21);
     }
@@ -1784,7 +1817,10 @@ mod tests {
             Err(SidecarError::Connect(_)) => {}
             Ok(transport) => {
                 let mut parts = Box::new(transport).into_split();
-                parts.sender.send(request(1), None).expect("enqueue");
+                parts
+                    .sender
+                    .send(request(1), request(1).encoded_len(), None)
+                    .expect("enqueue");
                 let error = recv_bounded(parts.receiver.as_mut(), WAIT)
                     .expect_err("the call must fail without a client certificate");
                 assert!(

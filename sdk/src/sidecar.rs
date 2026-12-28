@@ -3039,6 +3039,21 @@ mod grpc_tests {
         );
         assert!(error.is_request_failure());
         assert!(error.transport_applied_fate());
+
+        let valid = Request {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: 10,
+            body: Some(request::Body::Connect(flex_odbc_proto::ConnectRequest {
+                connection_string: "valid".to_owned(),
+                connection_id: 0,
+                auth: None,
+            })),
+        };
+        let expected = valid.encoded_len();
+        assert_eq!(
+            check_request_size(&valid).expect("within the transport bound"),
+            expected
+        );
     }
 
     #[test]
