@@ -155,12 +155,21 @@ type DiagFieldFn = unsafe extern "system" fn(
     *mut SQLSMALLINT,
 ) -> SQLRETURN;
 
+/// Panic firewall for an ODBC export body: a panic becomes `SQL_ERROR`
+/// instead of unwinding across `extern "system"`.
+fn guard_export<F: FnOnce() -> SQLRETURN>(body: F) -> SQLRETURN {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+        Ok(r) => r,
+        Err(_) => SQL_ERROR,
+    }
+}
+
 macro_rules! fwd {
     ($name:ident, $($arg:ident: $ty:ty),*) => {
         #[unsafe(no_mangle)]
         #[allow(clippy::too_many_arguments)]
         pub unsafe extern "system" fn $name($($arg: $ty),*) -> SQLRETURN {
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            guard_export(|| {
                 let args = [$($arg.raw_usize()),*];
                 let p = proc(stringify!($name));
                 let r = if p.is_null() {
@@ -182,10 +191,7 @@ macro_rules! fwd {
                     ret16(r as isize)
                 ));
                 r
-            })) {
-                Ok(r) => r,
-                Err(_) => SQL_ERROR,
-            }
+            })
         }
     };
 }
@@ -294,7 +300,7 @@ pub unsafe extern "system" fn SQLGetDiagField(
     buffer_length: SQLSMALLINT,
     string_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+    guard_export(|| unsafe {
         diag_field(
             "SQLGetDiagField",
             true,
@@ -306,10 +312,7 @@ pub unsafe extern "system" fn SQLGetDiagField(
             buffer_length,
             string_length,
         )
-    })) {
-        Ok(r) => r,
-        Err(_) => SQL_ERROR,
-    }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -322,7 +325,7 @@ pub unsafe extern "system" fn SQLGetDiagFieldW(
     buffer_length: SQLSMALLINT,
     string_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+    guard_export(|| unsafe {
         diag_field(
             "SQLGetDiagFieldW",
             false,
@@ -334,10 +337,7 @@ pub unsafe extern "system" fn SQLGetDiagFieldW(
             buffer_length,
             string_length,
         )
-    })) {
-        Ok(r) => r,
-        Err(_) => SQL_ERROR,
-    }
+    })
 }
 
 fwd!(SQLAllocEnv, output_handle: *mut SQLHENV);
@@ -711,3 +711,13 @@ fwd!(
     value_pointer: SQLPOINTER,
     buffer_length: SQLINTEGER
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guard_export_returns_sql_error_on_panic() {
+        assert_eq!(guard_export(|| panic!("boom")), SQL_ERROR);
+    }
+}

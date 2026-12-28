@@ -30,7 +30,7 @@ reconciliation section at the end.
 | A6 | low | A-LIFE | code-path | `dialog_module_handle` ignores `GetModuleHandleExW` failure | `sdk/src/setup_engine/dialog.rs` |
 | A7 | low | A-PTR | code-path | parameter array offsets use plain `+` (debug panic vs release wrap) | `sdk/src/odbc/convert/parameter/array.rs` |
 
-### A1 — low — `A-PANIC` — `code-path` — open
+### A1 — low — `A-PANIC` — `code-path` — fixed
 
 - **Evidence.** `tools/dm-proxy/src/lib.rs:162-172` (`fwd!` emits
   `#[unsafe(no_mangle)] pub unsafe extern "system" fn ... -> isize` with no
@@ -54,7 +54,7 @@ reconciliation section at the end.
 - **Scope.** One reviewable PR.
 - **Status.** fixed (2026-12-28, task `refactor-a1-a2-dm-proxy-firewall`).
 
-### A2 — low — `A-ABI` — `code-path` — open
+### A2 — low — `A-ABI` — `code-path` — fixed
 
 - **Evidence.** `tools/dm-proxy/src/lib.rs:80-154` (`forward_n`), `:91`
   (`transmute` to `unsafe extern "system" fn(usize, ...) -> isize`), `:95-152`
