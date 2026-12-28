@@ -186,7 +186,7 @@ impl Fixture {
     pub fn clear_cursor(&self, handle: SQLHSTMT) {
         let id = handles::from_handle(handle).expect("a statement token");
         let statement = handles::get_stmt(handles::StmtId::from(id)).expect("the statement object");
-        let _ = statement.take_cursor();
+        statement.drop_cursor();
     }
 
     /// Run every phase in report order and collect the raw samples.
@@ -713,7 +713,7 @@ impl PhaseStmt {
     }
 
     fn clear_cursor(&self) {
-        let _ = self.statement.take_cursor();
+        self.statement.drop_cursor();
     }
 }
 
