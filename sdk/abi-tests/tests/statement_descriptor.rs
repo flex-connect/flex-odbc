@@ -10,14 +10,7 @@ use common::*;
 
 #[test]
 fn bind_parameter_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -307,14 +300,7 @@ fn describe_param_repeats_identical_metadata_and_reprepare_reasks_through_the_dl
 
 #[test]
 fn descriptor_handles_follow_the_captured_states() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -414,14 +400,7 @@ fn descriptor_handles_follow_the_captured_states() {
 /// buffer and indicator, and bind failures leave the earlier binding alone.
 #[test]
 fn bind_col_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -584,14 +563,7 @@ fn bind_col_through_the_dll() {
 /// handles, header and record reads, the read-only rule, and the error paths.
 #[test]
 fn get_desc_field_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -1166,14 +1138,7 @@ fn get_desc_field_through_the_dll() {
 /// truncation, the bookmark/index rules, and the explicit-descriptor defaults.
 #[test]
 fn get_desc_rec_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -1556,14 +1521,7 @@ fn get_desc_rec_through_the_dll() {
 /// bookmark/record guards, explicit-descriptor round trip, and handle errors.
 #[test]
 fn get_desc_rec_w_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -1992,14 +1950,7 @@ fn get_desc_rec_w_through_the_dll() {
 /// rejects.
 #[test]
 fn set_desc_rec_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -2627,14 +2578,7 @@ fn set_desc_rec_through_the_dll() {
 /// source is `SQL_INVALID_HANDLE` with no diagnostic.
 #[test]
 fn copy_desc_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -2848,14 +2792,7 @@ fn copy_desc_through_the_dll() {
 /// drives the parameterized lookup and the result is "Carol".
 #[test]
 fn copy_desc_ard_to_apd_executes_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -3025,14 +2962,7 @@ fn copy_desc_ard_to_apd_executes_through_the_dll() {
 /// tolerated), a null `ValuePtr`, and numeric parity.
 #[test]
 fn get_desc_field_w_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -3233,14 +3163,7 @@ fn get_desc_field_w_through_the_dll() {
 /// `HY090` and invalid-handle errors.
 #[test]
 fn set_desc_field_w_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -3614,14 +3537,7 @@ fn set_desc_field_w_through_the_dll() {
 /// exempt, and field validity (`HY091`, `HY016`, `07009`) outranks the rule.
 #[test]
 fn set_desc_field_identifier_length_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -3807,14 +3723,7 @@ fn set_desc_field_identifier_length_through_the_dll() {
 /// an IRD write stays `HY016`.
 #[test]
 fn set_desc_field_data_ptr_check_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -3991,14 +3900,7 @@ fn set_desc_field_data_ptr_check_through_the_dll() {
 /// record, on every writable descriptor kind and on bookmark record 0.
 #[test]
 fn set_desc_field_clear_on_type_change_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -4384,14 +4286,7 @@ fn set_desc_field_clear_on_type_change_through_the_dll() {
 /// targets.
 #[test]
 fn get_data_c_targets_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -4910,14 +4805,7 @@ fn get_data_c_targets_through_the_dll() {
 /// `"ab😀cd"` in an 8-byte buffer copies `ab` first, then `😀c`, then `d`.
 #[test]
 fn get_data_wchar_pair_part_read() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
     // SAFETY: symbols resolved with the signatures the driver exports.
@@ -5051,14 +4939,7 @@ fn get_data_wchar_pair_part_read() {
 /// without a truncation warning.
 #[test]
 fn get_data_wchar_pair_exact_fit() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
     // SAFETY: symbols resolved with the signatures the driver exports.
@@ -5150,14 +5031,7 @@ fn get_data_wchar_pair_exact_fit() {
 /// completes the pair.
 #[test]
 fn get_data_wchar_pair_insufficient_buffer() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
     // SAFETY: symbols resolved with the signatures the driver exports.
@@ -6811,14 +6685,7 @@ fn assert_ipd_length_precision_scale(
 /// verbose `SQL_DESC_TYPE` path is unchanged.
 #[test]
 fn datetime_descriptor_fields_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -7474,14 +7341,7 @@ fn datetime_descriptor_fields_through_the_dll() {
 /// in the wide form.
 #[test]
 fn column_detail_descriptor_fields_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
