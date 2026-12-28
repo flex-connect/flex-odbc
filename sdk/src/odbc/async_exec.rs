@@ -104,6 +104,15 @@ where
         );
         return SQL_ERROR;
     }
+    if crate::platform::pin_module(crate::platform::PinSite::AsyncWorker).is_err() {
+        stmt.clear_async();
+        stmt.diags().set(
+            SqlState::GeneralError,
+            0,
+            "Internal error: the asynchronous worker could not be started",
+        );
+        return SQL_ERROR;
+    }
     let worker_stmt = Arc::clone(stmt);
     let spawn = std::thread::Builder::new()
         .name("flex-odbc-async".to_owned())
@@ -261,4 +270,46 @@ pub(crate) fn gate_and_poll(
 /// entrypoints that need an argument-dependent slot check (SQLGetInfo).
 pub(crate) fn connection_has_async_in_flight(dbc: &handles::Connection) -> bool {
     !in_worker() && dbc.has_async_in_flight()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::odbc::handles::{AsyncPoll, Connection, Statement, StmtId};
+
+    #[test]
+    fn start_worker_pins_the_module_before_spawning() {
+        let stmt = Arc::new(Statement::new(StmtId::from(1), Connection::for_test(2)));
+        let return_code = start_worker(&stmt, "SQLExecDirect", || SQL_SUCCESS);
+        assert_eq!(return_code, SQL_STILL_EXECUTING);
+        assert!(
+            crate::platform::pinned_sites() & (1 << crate::platform::PinSite::AsyncWorker as u32)
+                != 0,
+            "start_worker pins the module before spawning the async worker"
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match stmt.poll_async() {
+                AsyncPoll::Done(SQL_SUCCESS) => break,
+                AsyncPoll::Running => {
+                    assert!(Instant::now() < deadline, "the async worker did not finish");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                other => panic!("unexpected async poll result: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn start_worker_keeps_the_in_flight_gate_before_pinning() {
+        let stmt = Arc::new(Statement::new(StmtId::from(1), Connection::for_test(2)));
+        assert!(stmt.begin_async("SQLExecDirect"));
+        let return_code = start_worker(&stmt, "SQLExecDirect", || SQL_SUCCESS);
+        assert_eq!(return_code, SQL_ERROR);
+        assert_eq!(stmt.async_tag(), Some("SQLExecDirect"));
+        assert_eq!(stmt.poll_async(), AsyncPoll::Running);
+        stmt.clear_async();
+    }
 }
