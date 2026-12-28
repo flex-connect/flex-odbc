@@ -134,7 +134,7 @@ fn type_info_sidecar_backed(dbc: &handles::Connection) -> bool {
 fn get_type_info_sidecar(
     stmt: &handles::Statement,
     dbc: &handles::Connection,
-    stmt_id: usize,
+    stmt_id: handles::StmtId,
     data_type: SQLSMALLINT,
 ) -> SQLRETURN {
     let env = match resolve_env(dbc) {

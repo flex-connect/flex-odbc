@@ -136,7 +136,7 @@ fn cancel_handle_impl(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN 
             let session = env.session_for_dbc(&dbc);
             let outcome = env.cancel_on(&session, || CancelTarget::Statement {
                 connection_id: dbc.connection_id().get(),
-                statement_id: handles::WireStmtId::from(stmt.handle().get()).get(),
+                statement_id: handles::WireStmtId::from(stmt.handle()).get(),
             });
             // A `SQL_NEED_DATA` sequence has no request in flight, so a
             // statement cancel ends it in the host; the original operation owns

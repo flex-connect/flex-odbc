@@ -169,12 +169,6 @@ impl From<StmtId> for WireStmtId {
     }
 }
 
-impl From<usize> for WireStmtId {
-    fn from(value: usize) -> Self {
-        Self(value as u64)
-    }
-}
-
 impl From<u64> for WireStmtId {
     fn from(value: u64) -> Self {
         Self(value)

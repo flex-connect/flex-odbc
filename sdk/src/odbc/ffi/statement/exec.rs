@@ -122,7 +122,7 @@ fn check_bound_parameter_count(
 pub(super) fn exec_direct(
     dbc: &handles::Connection,
     stmt: &handles::Statement,
-    statement_id: usize,
+    statement_id: handles::StmtId,
     query: String,
 ) -> SQLRETURN {
     let env = dbc.env().clone();
@@ -240,7 +240,7 @@ pub(super) fn exec_direct(
 struct ExecuteCall<'a> {
     dbc: &'a handles::Connection,
     stmt: &'a handles::Statement,
-    statement_id: usize,
+    statement_id: handles::StmtId,
     bindings: &'a [(usize, ParameterBinding)],
     parameters: Vec<flex_odbc_proto::Parameter>,
     parameter_warning: Option<&'static str>,
@@ -890,7 +890,7 @@ pub unsafe extern "system" fn SQLExecDirectW(
 fn prepare(
     dbc: &handles::Connection,
     stmt: &handles::Statement,
-    statement_id: usize,
+    statement_id: handles::StmtId,
     query: String,
 ) -> SQLRETURN {
     let env = dbc.env().clone();
@@ -1733,7 +1733,7 @@ unsafe fn streamed_param_data(
 fn complete_column_data_at_execution(
     dbc: &handles::Connection,
     stmt: &handles::Statement,
-    statement_id: usize,
+    statement_id: handles::StmtId,
     completion: &handles::ColumnDaeCompletion,
     assembled: &handles::ColumnDaeValues,
 ) -> SQLRETURN {
@@ -1790,7 +1790,7 @@ fn complete_column_data_at_execution(
 fn finish_data_at_execution(
     dbc: &handles::Connection,
     stmt: &handles::Statement,
-    statement_id: usize,
+    statement_id: handles::StmtId,
     state: &handles::DataAtExecutionState,
 ) -> SQLRETURN {
     if let handles::DataAtExecutionTarget::Columns(completion) = &state.target {
@@ -1907,7 +1907,7 @@ fn finish_data_at_execution(
 fn data_at_execution_reserve(
     dbc: &handles::Connection,
     stmt: &handles::Statement,
-    statement_id: usize,
+    statement_id: handles::StmtId,
     target: &handles::DataAtExecutionTarget,
 ) -> usize {
     let static_cursor = static_cursor_requested(dbc.env(), stmt);
@@ -2210,7 +2210,7 @@ pub unsafe extern "system" fn SQLPutData(
 fn more_results(
     dbc: &handles::Connection,
     stmt: &handles::Statement,
-    statement_id: usize,
+    statement_id: handles::StmtId,
 ) -> SQLRETURN {
     if stmt.has_streamed_phase() {
         if stmt.streamed_advance_set() {

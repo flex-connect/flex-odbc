@@ -190,14 +190,14 @@ pub(super) fn install_catalog_reply(
 pub(super) fn notify_free_stmt(stmt: &handles::Statement) {
     let dbc = stmt.connection();
     let env = dbc.env();
-    let statement_id = stmt.handle().get();
+    let statement_id = WireStmtId::from(stmt.handle()).get();
     let outcome = env.notify(
         "free_stmt",
         dbc,
         |connection_id| {
             request::Body::FreeStmt(FreeStmtRequest {
                 connection_id,
-                statement_id: WireStmtId::from(statement_id).get(),
+                statement_id,
             })
         },
         Some(TEARDOWN_TIMEOUT),
@@ -265,7 +265,7 @@ fn release_cursor(
     stmt: &handles::Statement,
     dbc: &handles::Connection,
     env: &handles::Environment,
-    statement_id: usize,
+    statement_id: handles::StmtId,
 ) -> SQLRETURN {
     let query_deadline = stmt.attributes().query_timeout();
     match env.request_with_refresh(
@@ -740,7 +740,7 @@ mod tests {
         );
         statement.effective_apd().set_array_size(2);
 
-        let return_code = exec_direct(&connection, &statement, stmt.get(), "select 1".to_owned());
+        let return_code = exec_direct(&connection, &statement, stmt, "select 1".to_owned());
 
         assert_eq!(return_code, SQL_ERROR);
         assert_eq!(statement.diags().records()[0].state_str(), "HYC00");
@@ -2891,7 +2891,7 @@ mod tests {
         let stmt = handles::get_stmt(stmt_id).expect("stmt");
 
         assert_eq!(
-            release_cursor(&stmt, &dbc, &env, stmt_id.get()),
+            release_cursor(&stmt, &dbc, &env, stmt_id),
             SQL_ERROR,
             "a non-fatal free_cursor failure is SQL_ERROR"
         );
@@ -2905,7 +2905,7 @@ mod tests {
             "the buffered row is still fetchable"
         );
         // A retry still attempts the release instead of reporting 24000.
-        assert_eq!(release_cursor(&stmt, &dbc, &env, stmt_id.get()), SQL_ERROR);
+        assert_eq!(release_cursor(&stmt, &dbc, &env, stmt_id), SQL_ERROR);
         assert_eq!(first_sql_state(stmt_id), "HY000");
         // The session is usable for another request.
         let follow_up = env
@@ -2914,7 +2914,7 @@ mod tests {
                 |connection_id| {
                     request::Body::FreeStmt(FreeStmtRequest {
                         connection_id,
-                        statement_id: WireStmtId::from(stmt_id.get()).get(),
+                        statement_id: WireStmtId::from(stmt_id).get(),
                     })
                 },
                 None,
@@ -2935,7 +2935,7 @@ mod tests {
         let stmt = handles::get_stmt(stmt_id).expect("stmt");
 
         assert_eq!(
-            release_cursor(&stmt, &dbc, &env, stmt_id.get()),
+            release_cursor(&stmt, &dbc, &env, stmt_id),
             SQL_ERROR,
             "a fatal free_cursor failure is SQL_ERROR"
         );
@@ -2952,7 +2952,7 @@ mod tests {
             "the buffered row is still fetchable"
         );
         // A retry still attempts the release instead of reporting 24000.
-        assert_eq!(release_cursor(&stmt, &dbc, &env, stmt_id.get()), SQL_ERROR);
+        assert_eq!(release_cursor(&stmt, &dbc, &env, stmt_id), SQL_ERROR);
         assert_eq!(first_sql_state(stmt_id), "08S01");
         free_connected_statement(env_id, dbc_id, stmt_id);
     }
