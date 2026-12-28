@@ -1489,14 +1489,18 @@ mod tests {
                 kind: Some(auth_material::Kind::Oauth2(OAuth2Auth {
                     access_token: String::new(),
                     token_type: "Bearer".to_owned(),
-                    ..Default::default()
+                    expires_at_unix_seconds: 0,
+                    scope: String::new(),
+                    issuer: String::new(),
                 })),
             },
             AuthMaterial {
                 kind: Some(auth_material::Kind::Oauth2(OAuth2Auth {
                     access_token: "t".to_owned(),
                     token_type: String::new(),
-                    ..Default::default()
+                    expires_at_unix_seconds: 0,
+                    scope: String::new(),
+                    issuer: String::new(),
                 })),
             },
         ];
@@ -1548,7 +1552,9 @@ mod tests {
                 kind: Some(auth_material::Kind::Oauth2(OAuth2Auth {
                     access_token: "t".to_owned(),
                     token_type: token_type.to_owned(),
-                    ..Default::default()
+                    expires_at_unix_seconds: 0,
+                    scope: String::new(),
+                    issuer: String::new(),
                 })),
             };
             let error = validate_material(&material).expect_err("non-Bearer type");
@@ -1559,7 +1565,9 @@ mod tests {
             kind: Some(auth_material::Kind::Oauth2(OAuth2Auth {
                 access_token: "t".to_owned(),
                 token_type: "bEaReR".to_owned(),
-                ..Default::default()
+                expires_at_unix_seconds: 0,
+                scope: String::new(),
+                issuer: String::new(),
             })),
         };
         validate_material(&material).expect("case-insensitive Bearer");

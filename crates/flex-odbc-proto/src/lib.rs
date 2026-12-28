@@ -13,6 +13,8 @@ include!(concat!(env!("OUT_DIR"), "/dev.flexconnect.odbc.rs"));
 
 include!(concat!(env!("OUT_DIR"), "/operation.rs"));
 
+use zeroize::Zeroize;
+
 /// The page size a sidecar uses when a page-carrying request leaves
 /// `max_rows = 0`.
 pub const PROTOCOL_DEFAULT_MAX_ROWS: u32 = 500;
@@ -36,6 +38,120 @@ pub mod grpc {
 /// Re-export of the gRPC runtime so callers can name generated request,
 /// response, and stream types without adding a second dependency.
 pub use tonic;
+
+impl Drop for OAuth2Auth {
+    fn drop(&mut self) {
+        self.access_token.zeroize();
+    }
+}
+
+fn zeroize_oauth2_auth(auth: &mut OAuth2Auth) {
+    auth.access_token.zeroize();
+}
+
+fn zeroize_auth_material(auth: &mut AuthMaterial) {
+    let Some(kind) = auth.kind.as_mut() else {
+        return;
+    };
+    match kind {
+        auth_material::Kind::Basic(basic) => basic.password.zeroize(),
+        auth_material::Kind::Bearer(bearer) => bearer.token.zeroize(),
+        auth_material::Kind::ApiKey(api_key) => api_key.value.zeroize(),
+        auth_material::Kind::Oauth2(oauth2) => zeroize_oauth2_auth(oauth2),
+        auth_material::Kind::Certificate(certificate) => {
+            if let Some(certificate_auth::Source::File(file)) = certificate.source.as_mut() {
+                file.password.zeroize();
+            }
+        }
+        auth_material::Kind::Anonymous(_)
+        | auth_material::Kind::UidOnly(_)
+        | auth_material::Kind::Integrated(_) => {}
+    }
+}
+
+fn zeroize_cell(cell: Option<&mut Cell>) {
+    let Some(cell) = cell else {
+        return;
+    };
+    let Some(value) = cell.value.as_mut() else {
+        return;
+    };
+    match value.kind.as_mut() {
+        Some(value::Kind::Text(text)) => text.zeroize(),
+        Some(value::Kind::Binary(binary)) => binary.zeroize(),
+        _ => {}
+    }
+}
+
+fn zeroize_parameter(parameter: &mut Parameter) {
+    zeroize_cell(parameter.value.as_mut());
+    for cell in &mut parameter.values {
+        zeroize_cell(Some(cell));
+    }
+}
+
+/// Zeroize every secret-bearing field of a request body in place.
+pub fn zeroize_body(body: &mut request::Body) {
+    match body {
+        request::Body::Connect(request) => {
+            request.connection_string.zeroize();
+            if let Some(auth) = request.auth.as_mut() {
+                zeroize_auth_material(auth);
+            }
+        }
+        request::Body::BrowseConnect(request) => {
+            request.in_connection_string.zeroize();
+        }
+        request::Body::AuthConfig(request) => {
+            request.connection_string.zeroize();
+        }
+        request::Body::RefreshAuth(request) => {
+            if let Some(auth) = request.auth.as_mut() {
+                zeroize_oauth2_auth(auth);
+            }
+        }
+        request::Body::Prepare(request) => {
+            request.query.zeroize();
+        }
+        request::Body::Execute(request) => {
+            for parameter in &mut request.parameters {
+                zeroize_parameter(parameter);
+            }
+        }
+        request::Body::ExecDirect(request) => {
+            request.query.zeroize();
+            for parameter in &mut request.parameters {
+                zeroize_parameter(parameter);
+            }
+        }
+        request::Body::SetAttribute(request) => {
+            if let Some(set_attribute_request::Value::Text(text)) = request.value.as_mut() {
+                text.zeroize();
+            }
+        }
+        request::Body::SetPos(request) => {
+            for value in &mut request.values {
+                zeroize_cell(value.value.as_mut());
+            }
+        }
+        request::Body::Bulk(request) => {
+            for row in &mut request.rows {
+                for value in &mut row.values {
+                    zeroize_cell(value.value.as_mut());
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        if let Some(body) = self.body.as_mut() {
+            zeroize_body(body);
+        }
+    }
+}
 
 impl std::fmt::Debug for BasicAuth {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

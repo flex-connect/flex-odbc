@@ -330,12 +330,10 @@ impl PerfSession {
 impl SessionHandler for PerfSession {
     #[allow(clippy::too_many_lines)]
     // The dispatch match mirrors the protocol envelope, one arm per request.
-    fn call(&mut self, request: Request, _token: CancelToken) -> SessionReply {
-        let Request {
-            protocol_version,
-            request_id,
-            body,
-        } = request;
+    fn call(&mut self, mut request: Request, _token: CancelToken) -> SessionReply {
+        let protocol_version = request.protocol_version;
+        let request_id = request.request_id;
+        let body = request.body.take();
 
         if protocol_version != 1 {
             return self.error(request_id, "08001", "unsupported protocol version", 0);

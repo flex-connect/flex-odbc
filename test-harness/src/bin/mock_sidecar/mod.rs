@@ -4454,7 +4454,7 @@ impl MockState {
         }
     }
 
-    fn dispatch(&mut self, request: Request) -> Dispatch {
+    fn dispatch(&mut self, mut request: Request) -> Dispatch {
         let request_id = request.request_id;
 
         if request.protocol_version != PROTOCOL_VERSION {
@@ -4468,7 +4468,7 @@ impl MockState {
             ));
         }
 
-        let Some(body) = request.body else {
+        let Some(body) = request.body.take() else {
             return Dispatch::exit_after(operation(
                 request_id,
                 false,

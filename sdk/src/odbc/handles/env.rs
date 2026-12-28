@@ -3258,8 +3258,8 @@ mod tests {
             ));
             let alloc_env = requests.recv().expect("alloc_env");
             responder_sidecar.dispatch_for_test(response(alloc_env.request_id, operation(true)));
-            let set_env_attr = requests.recv().expect("set_env_attr");
-            match set_env_attr.body {
+            let mut set_env_attr = requests.recv().expect("set_env_attr");
+            match set_env_attr.body.take() {
                 Some(request::Body::SetEnvAttr(request)) => {
                     assert_eq!(request.attribute, crate::odbc::SQL_ATTR_ODBC_VERSION);
                     assert_eq!(request.value, i64::from(crate::odbc::SQL_OV_ODBC2));

@@ -1565,7 +1565,7 @@ mod tests {
             self.seen.lock_recover().push(value);
 
             let request = request.into_inner();
-            match request.body {
+            match &request.body {
                 Some(request::Body::Hello(_)) => Ok(hello_reply(request.request_id)),
                 Some(request::Body::Cancel(cancel)) => {
                     Ok(cancel_reply(request.request_id, cancel.target_request_id))
@@ -1853,7 +1853,7 @@ mod tests {
             request: TonicRequest<Request>,
         ) -> Result<TonicResponse<Response>, Status> {
             let request = request.into_inner();
-            match request.body {
+            match &request.body {
                 Some(request::Body::Hello(_)) => Ok(hello_reply(request.request_id)),
                 _ => Err(Status::unauthenticated("rejected")),
             }

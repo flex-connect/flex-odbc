@@ -981,11 +981,11 @@ mod tests {
             &self,
             request: TonicRequest<Request>,
         ) -> Result<TonicResponse<Response>, Status> {
-            let request = request.into_inner();
+            let mut request = request.into_inner();
             let request_id = request.request_id;
             let body = {
                 let mut state = self.state.lock_recover();
-                match request.body {
+                match request.body.take() {
                     Some(request::Body::Hello(_)) => {
                         state.hellos += 1;
                         response::Body::Hello(HelloResponse {

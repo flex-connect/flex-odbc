@@ -2248,11 +2248,11 @@ mod tests {
             &self,
             request: TonicRequest<Request>,
         ) -> Result<TonicResponse<Response>, Status> {
-            let request = request.into_inner();
+            let mut request = request.into_inner();
             let request_id = request.request_id;
             let body = {
                 let mut state = self.state.lock_recover();
-                match request.body {
+                match request.body.take() {
                     Some(request::Body::Hello(_)) => response::Body::Hello(self.hello.clone()),
                     Some(request::Body::AllocEnv(_)) => info_operation_success(1),
                     Some(request::Body::SetEnvAttr(_)) => info_operation_success(1),
