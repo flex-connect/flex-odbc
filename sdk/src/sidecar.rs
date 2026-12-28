@@ -18,7 +18,7 @@ use std::collections::{BTreeSet, VecDeque};
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -217,7 +217,7 @@ pub struct Sidecar {
     /// The transport halves and their threads.
     transport: TransportRuntime,
     /// Capability bits from the handshake (ADR 0009, 0010, 0011, 0015, 0019).
-    capabilities: Mutex<SidecarCapabilities>,
+    capabilities: OnceLock<SidecarCapabilities>,
     /// The raw `HelloResponse.get_info_values` list from the handshake, before
     /// the environment validates and installs it (ADR 0028).
     get_info_values: Mutex<Vec<GetInfoValue>>,
@@ -291,7 +291,7 @@ impl Sidecar {
         Self {
             session,
             transport,
-            capabilities: Mutex::new(SidecarCapabilities::default()),
+            capabilities: OnceLock::new(),
             get_info_values: Mutex::new(Vec::new()),
             deferred: Mutex::new(VecDeque::new()),
             #[cfg(test)]
@@ -313,13 +313,13 @@ impl Sidecar {
 
     /// Install the capabilities the handshake reply advertised.
     pub fn install_capabilities(&self, capabilities: SidecarCapabilities) {
-        *lock(&self.capabilities) = capabilities.clone();
+        self.capabilities.get_or_init(|| capabilities.clone());
         self.session.install_capabilities(capabilities);
     }
 
     /// The capabilities the handshake reply advertised.
     pub fn capabilities(&self) -> SidecarCapabilities {
-        lock(&self.capabilities).clone()
+        self.capabilities.get().cloned().unwrap_or_default()
     }
 
     /// Record the raw `get_info_values` list the handshake reply carried.
@@ -345,7 +345,7 @@ impl Sidecar {
         let sidecar = Self {
             session: Arc::new(Session::new()),
             transport: TransportRuntime::from_parts(Box::new(NoopAbort), writer),
-            capabilities: Mutex::new(SidecarCapabilities::default()),
+            capabilities: OnceLock::new(),
             get_info_values: Mutex::new(Vec::new()),
             deferred: Mutex::new(VecDeque::new()),
             refresh_clones: std::sync::atomic::AtomicUsize::new(0),
@@ -368,7 +368,10 @@ impl Sidecar {
 
     /// The auth capability bits the handshake reply advertised.
     pub fn auth_capabilities(&self) -> AuthCapabilities {
-        self.capabilities().auth()
+        self.capabilities
+            .get()
+            .map(SidecarCapabilities::auth)
+            .unwrap_or_default()
     }
 
     /// Send one versioned request and decode the enveloped response.
@@ -942,7 +945,9 @@ impl Sidecar {
         let (result, cloned) = crate::odbc::auth::RetryPolicy::run(
             connection_id,
             refresh,
-            self.capabilities().supports_auth_refresh,
+            self.capabilities
+                .get()
+                .is_some_and(|caps| caps.supports_auth_refresh),
             body,
             send,
             || self.shutdown(),
@@ -1414,7 +1419,7 @@ mod tests {
         let sidecar = Sidecar {
             session: Arc::new(Session::new()),
             transport: TransportRuntime::from_parts(Box::new(RecordingAbort(aborts)), writer),
-            capabilities: Mutex::new(SidecarCapabilities::default()),
+            capabilities: OnceLock::new(),
             get_info_values: Mutex::new(Vec::new()),
             deferred: Mutex::new(VecDeque::new()),
             refresh_clones: std::sync::atomic::AtomicUsize::new(0),
