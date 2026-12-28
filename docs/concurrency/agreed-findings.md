@@ -143,7 +143,7 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   Related to architecture G1-5 (fixed); this is a residual gap in that fix.
 - **Status.** open.
 
-### T4 — low — `T-LOCK` — `code-path` — open
+### T4 — low — `T-LOCK` — `code-path`
 
 - **Evidence.** `sdk/src/trace.rs:360,378-396`.
 - **Interleaving.** With tracing enabled, every traced call takes the
@@ -159,7 +159,13 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
 - **Smallest proposed fix.** Move the file I/O to a dedicated trace writer
   thread with a bounded queue; callers enqueue the bounded line non-blocking.
 - **Scope.** One reviewable PR (`sdk/src/trace.rs`).
-- **Status.** open.
+- **Status.** fixed (2026-12-28, task `refactor-t4-trace-writer-io`) —
+  `write_call_line` bounds and enqueues non-blocking into a fixed-capacity
+  bounded queue (`sdk/src/trace.rs:422-432`); a lazily spawned dedicated
+  `std::thread` writer owns the metadata/rotation/open/write I/O
+  (`:380-393,439-472`); tests `caller_enqueue_is_non_blocking_and_overflow_lines_are_dropped`
+  (`:1254`), `writer_failures_are_ignored_and_callers_do_not_panic` (`:1222`),
+  `disabled_or_empty_config_writes_nothing` (`:1006`).
 
 ### T5 — low — `T-RACE` — `code-path` — open
 

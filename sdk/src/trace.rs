@@ -17,7 +17,9 @@ use std::fmt::Arguments;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+#[cfg(test)]
+use std::sync::Mutex;
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::connstr::Schema;
@@ -28,6 +30,7 @@ use crate::odbc_types::{
 #[cfg(test)]
 use crate::platform::decode_ansi;
 use crate::redact::trace_redact_connection_string;
+#[cfg(test)]
 use crate::sync::MutexExt;
 
 /// The default active-file cap: 10 MiB.
@@ -355,17 +358,67 @@ pub(crate) fn bound_line(line: &str, max_bytes: usize) -> String {
     format!("{}...\n", &line[..end])
 }
 
-/// The process-global writer mutex: serializes the size check, rotation, and
-/// append so concurrent calls do not interleave lines or race rotation.
-static WRITER_MUTEX: Mutex<()> = Mutex::new(());
+/// Maximum number of call lines queued for the trace writer thread.
+const WRITER_QUEUE_CAPACITY: usize = 1024;
+
+/// One item queued for the dedicated trace writer thread.
+enum WriterMessage {
+    Line {
+        path: PathBuf,
+        cap: u64,
+        bounded: String,
+    },
+    #[cfg(any(test, feature = "test-trust-roots"))]
+    Flush(std::sync::mpsc::Sender<()>),
+}
+
+/// The process-global trace writer queue, started lazily on the first line.
+static WRITER_SENDER: OnceLock<Option<std::sync::mpsc::SyncSender<WriterMessage>>> =
+    OnceLock::new();
+
+/// Return the lazily started writer queue, spawning the writer thread.
+fn writer_sender() -> Option<&'static std::sync::mpsc::SyncSender<WriterMessage>> {
+    WRITER_SENDER
+        .get_or_init(|| {
+            let (sender, receiver) =
+                std::sync::mpsc::sync_channel::<WriterMessage>(WRITER_QUEUE_CAPACITY);
+            match std::thread::Builder::new()
+                .name("flex-odbc-trace-writer".to_owned())
+                .spawn(move || writer_loop(&receiver))
+            {
+                Ok(_) => Some(sender),
+                Err(_) => None,
+            }
+        })
+        .as_ref()
+}
+
+/// Enqueue one bounded line without blocking; a full or closed queue drops it.
+fn enqueue_line(path: &Path, cap: u64, bounded: String) {
+    let Some(sender) = writer_sender() else {
+        return;
+    };
+    try_enqueue(
+        sender,
+        WriterMessage::Line {
+            path: path.to_path_buf(),
+            cap,
+            bounded,
+        },
+    );
+}
+
+/// Try to enqueue without blocking, dropping the item on a full or closed queue.
+fn try_enqueue(sender: &std::sync::mpsc::SyncSender<WriterMessage>, message: WriterMessage) {
+    drop(sender.try_send(message));
+}
 
 /// Write one call line to the configured trace file.
 ///
-/// The line is bounded to `min(4096, max_bytes)` including the newline. The
-/// writer opens the file per line (create+append), writes, and closes it. If
-/// the active file is non-empty and `size + line.len() > cap`, it removes an
-/// existing `<path>.1` (ignoring not-found) and renames `<path>` to
-/// `<path>.1`; a failure drops the line. Every file error is ignored.
+/// The line is bounded to `min(4096, max_bytes)` including the newline and
+/// enqueued non-blocking for the dedicated trace writer thread, which owns all
+/// file I/O. Overflow lines are dropped; the caller never waits on the queue or
+/// on file I/O.
 pub(crate) fn write_call_line(config: &TraceConfig, line: &str) {
     if !config.is_enabled() {
         return;
@@ -374,9 +427,16 @@ pub(crate) fn write_call_line(config: &TraceConfig, line: &str) {
         return;
     };
     let bounded = bound_line(line, config.max_bytes);
-    let cap = config.max_bytes as u64;
-    let _guard = WRITER_MUTEX.lock_recover();
+    enqueue_line(path, config.max_bytes as u64, bounded);
+}
 
+/// Write one bounded line to the configured trace file on the writer thread.
+///
+/// The writer opens the file per line (create+append), writes, and closes it.
+/// If the active file is non-empty and `size + line.len() > cap`, it removes an
+/// existing `<path>.1` (ignoring not-found) and renames `<path>` to
+/// `<path>.1`; a failure drops the line. Every file error is ignored.
+fn write_line_to_file(path: &Path, cap: u64, bounded: &str) {
     let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
     if size > 0 && size.saturating_add(bounded.len() as u64) > cap {
         let backup = backup_path(path);
@@ -394,6 +454,82 @@ pub(crate) fn write_call_line(config: &TraceConfig, line: &str) {
         return;
     };
     drop(file.write_all(bounded.as_bytes()));
+}
+
+/// Drain the writer queue for the process lifetime.
+fn writer_loop(receiver: &std::sync::mpsc::Receiver<WriterMessage>) {
+    while let Ok(message) = receiver.recv() {
+        #[cfg(test)]
+        test_pause_writer_once();
+        match message {
+            WriterMessage::Line { path, cap, bounded } => write_line_to_file(&path, cap, &bounded),
+            #[cfg(any(test, feature = "test-trust-roots"))]
+            WriterMessage::Flush(reply) => match reply.send(()) {
+                Ok(()) | Err(_) => {}
+            },
+        }
+    }
+}
+
+/// Test-only pause gate for the writer thread.
+#[cfg(test)]
+struct WriterPauseGate {
+    entered: std::sync::mpsc::Sender<()>,
+    release: Arc<(Mutex<bool>, std::sync::Condvar)>,
+}
+
+/// Test-only pause gate slot; set by `WriterPauseGuard` in tests.
+#[cfg(test)]
+static WRITER_PAUSE_GATE: Mutex<Option<WriterPauseGate>> = Mutex::new(None);
+
+/// Block the writer thread while a test pause gate is installed.
+#[cfg(test)]
+fn test_pause_writer_once() {
+    let release = {
+        let guard = WRITER_PAUSE_GATE.lock_recover();
+        let Some(gate) = guard.as_ref() else {
+            return;
+        };
+        match gate.entered.send(()) {
+            Ok(()) | Err(_) => {}
+        }
+        Arc::clone(&gate.release)
+    };
+    let (lock, condvar) = &*release;
+    let mut paused = lock.lock_recover();
+    while *paused {
+        paused = match condvar.wait(paused) {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+    }
+}
+
+/// Wait, with a bounded timeout, until every earlier line has been written.
+#[cfg(any(test, feature = "test-trust-roots"))]
+pub(crate) fn flush_writer() {
+    let Some(sender) = WRITER_SENDER.get().and_then(Option::as_ref) else {
+        return;
+    };
+    let (reply_sender, reply_receiver) = std::sync::mpsc::channel();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut message = WriterMessage::Flush(reply_sender);
+    loop {
+        match sender.try_send(message) {
+            Ok(()) => break,
+            Err(std::sync::mpsc::TrySendError::Full(returned)) => {
+                if std::time::Instant::now() >= deadline {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                message = returned;
+            }
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return,
+        }
+    }
+    match reply_receiver.recv_timeout(std::time::Duration::from_secs(10)) {
+        Ok(()) | Err(_) => {}
+    }
 }
 
 /// The single-backup path `<path>.1`.
@@ -487,6 +623,34 @@ mod tests {
 
     fn config(path: &Path, max_bytes: usize) -> TraceConfig {
         TraceConfig::new(Some(path.to_path_buf()), max_bytes, None)
+    }
+
+    struct WriterPauseGuard {
+        release: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl WriterPauseGuard {
+        fn pause() -> (Self, std::sync::mpsc::Receiver<()>) {
+            let (entered_sender, entered_receiver) = std::sync::mpsc::channel();
+            let release = Arc::new((Mutex::new(true), std::sync::Condvar::new()));
+            *WRITER_PAUSE_GATE.lock_recover() = Some(WriterPauseGate {
+                entered: entered_sender,
+                release: Arc::clone(&release),
+            });
+            (Self { release }, entered_receiver)
+        }
+    }
+
+    impl Drop for WriterPauseGuard {
+        fn drop(&mut self) {
+            {
+                let (lock, condvar) = &*self.release;
+                let mut paused = lock.lock_recover();
+                *paused = false;
+                condvar.notify_all();
+            }
+            *WRITER_PAUSE_GATE.lock_recover() = None;
+        }
     }
 
     #[test]
@@ -622,6 +786,7 @@ mod tests {
             ),
             SQL_SUCCESS
         );
+        flush_writer();
         let text = std::fs::read_to_string(&path).expect("read");
         assert!(
             text.contains(" SQLAllocHandle handle=none:null "),
@@ -830,11 +995,27 @@ mod tests {
         let disabled = TraceConfig::disabled();
         assert!(!disabled.is_enabled());
         write_call_line(&disabled, "line");
-        assert!(!path.exists());
         let empty = TraceConfig::new(Some(PathBuf::new()), DEFAULT_TRACE_MAX_BYTES, None);
         assert!(!empty.is_enabled());
         write_call_line(&empty, "line");
+        flush_writer();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn disabled_or_empty_config_writes_nothing() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        write_call_line(&TraceConfig::disabled(), "not-written");
+        write_call_line(
+            &TraceConfig::new(Some(PathBuf::new()), DEFAULT_TRACE_MAX_BYTES, None),
+            "not-written",
+        );
+        flush_writer();
+        let entries: Vec<_> = std::fs::read_dir(temp.path())
+            .expect("read dir")
+            .map(|entry| entry.expect("entry").path())
+            .collect();
+        assert!(entries.is_empty(), "{entries:?}");
     }
 
     #[test]
@@ -873,10 +1054,12 @@ mod tests {
         let trace_config = config(&path, DEFAULT_TRACE_MAX_BYTES);
         assert!(!path.exists());
         write_call_line(&trace_config, "first");
+        flush_writer();
         assert!(path.exists());
         let missing = temp.path().join("missing").join("trace.log");
         let trace_config = config(&missing, DEFAULT_TRACE_MAX_BYTES);
         write_call_line(&trace_config, "ignored");
+        flush_writer();
         assert!(!missing.exists());
     }
 
@@ -887,11 +1070,13 @@ mod tests {
         let config = config(&path, DEFAULT_TRACE_MAX_BYTES);
         write_call_line(&config, "one");
         write_call_line(&config, "two");
+        flush_writer();
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "one\ntwo\n");
         // The file is not held open between writes: it can be renamed.
         let moved = temp.path().join("moved.log");
         std::fs::rename(&path, &moved).expect("rename");
         write_call_line(&config, "three");
+        flush_writer();
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "three\n");
     }
 
@@ -905,6 +1090,7 @@ mod tests {
         let config = config(&path, 1024);
         let line = "x".repeat(1020);
         write_call_line(&config, &line);
+        flush_writer();
         assert_eq!(
             std::fs::read_to_string(&backup).expect("read"),
             "old-active\n"
@@ -922,6 +1108,7 @@ mod tests {
         let config = config(&path, 1024);
         let line = "x".repeat(1020);
         write_call_line(&config, &line);
+        flush_writer();
         assert_eq!(
             std::fs::read_to_string(backup_path(&path)).expect("read"),
             "old-active\n"
@@ -942,6 +1129,7 @@ mod tests {
         let config = config(&path, 1024);
         let line = "x".repeat(1020);
         write_call_line(&config, &line);
+        flush_writer();
         assert_eq!(
             std::fs::read_to_string(&path).expect("read"),
             "old-active\n"
@@ -956,6 +1144,7 @@ mod tests {
         let config = config(&path, 1024);
         let line = "x".repeat(2000);
         write_call_line(&config, &line);
+        flush_writer();
         assert!(!backup_path(&path).exists());
         let active = std::fs::read_to_string(&path).expect("read");
         assert!(active.len() <= 1024);
@@ -979,6 +1168,7 @@ mod tests {
         let config = config(&path, 1024);
         let line = "x".repeat(5000);
         write_call_line(&config, &line);
+        flush_writer();
         assert!(std::fs::read_to_string(&path).expect("read").len() <= 1024);
         assert_eq!(
             std::fs::read_to_string(backup_path(&path)).expect("backup"),
@@ -994,6 +1184,7 @@ mod tests {
         for index in 0..50 {
             write_call_line(&config, &format!("line-{index}-{}", "x".repeat(200)));
         }
+        flush_writer();
         let active = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         let backup = std::fs::metadata(backup_path(&path))
             .map(|m| m.len())
@@ -1011,6 +1202,7 @@ mod tests {
         for index in 0..20 {
             write_call_line(&config, &format!("line-{index}-{}", "x".repeat(300)));
         }
+        flush_writer();
         assert!(!temp.path().join("trace.log.2").exists());
         assert!(backup_path(&path).exists());
     }
@@ -1022,28 +1214,77 @@ mod tests {
         std::fs::create_dir(&dir_path).expect("create dir");
         let config = config(&dir_path, DEFAULT_TRACE_MAX_BYTES);
         write_call_line(&config, "line");
+        flush_writer();
         assert!(dir_path.is_dir());
     }
 
     #[test]
-    #[allow(clippy::disallowed_methods)]
-    fn poisoned_writer_mutex_is_recovered() {
+    fn writer_failures_are_ignored_and_callers_do_not_panic() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir_path = temp.path().join("trace-dir");
+        std::fs::create_dir(&dir_path).expect("create dir");
+        // Writing to a directory path fails when the writer opens it; the
+        // caller never panics and the line is dropped.
+        let dir_config = config(&dir_path, DEFAULT_TRACE_MAX_BYTES);
+        write_call_line(&dir_config, "line-into-directory");
+        // A missing parent directory also fails to open.
+        let missing = config(
+            &dir_path.join("missing").join("trace.log"),
+            DEFAULT_TRACE_MAX_BYTES,
+        );
+        write_call_line(&missing, "line-into-missing-parent");
+        flush_writer();
+        assert!(dir_path.is_dir());
+
+        // A queue whose receiver has been dropped drops lines safely.
+        let (sender, receiver) = std::sync::mpsc::sync_channel::<WriterMessage>(1);
+        drop(receiver);
+        try_enqueue(
+            &sender,
+            WriterMessage::Line {
+                path: dir_path.join("dropped.log"),
+                cap: DEFAULT_TRACE_MAX_BYTES as u64,
+                bounded: "dropped\n".to_owned(),
+            },
+        );
+        assert!(!dir_path.join("dropped.log").exists());
+    }
+
+    #[test]
+    fn caller_enqueue_is_non_blocking_and_overflow_lines_are_dropped() {
         let temp = tempfile::tempdir().expect("tempdir");
         let path = temp.path().join("trace.log");
         let config = config(&path, DEFAULT_TRACE_MAX_BYTES);
-        drop(
-            std::thread::spawn(|| {
-                let _guard = WRITER_MUTEX.lock().expect("lock");
-                panic!("poison the writer mutex");
-            })
-            .join(),
+        let (guard, entered) = WriterPauseGuard::pause();
+        write_call_line(&config, "paused-first");
+        entered
+            .recv_timeout(Duration::from_secs(5))
+            .expect("writer paused on the first line");
+
+        let capacity = WRITER_QUEUE_CAPACITY;
+        assert!(capacity >= 4, "fixed queue capacity");
+        let started = std::time::Instant::now();
+        for index in 0..capacity {
+            write_call_line(&config, &format!("fill-{index}"));
+        }
+        for index in 0..8 {
+            write_call_line(&config, &format!("overflow-{index}"));
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "write_call_line must not block on a full queue"
         );
-        assert!(WRITER_MUTEX.is_poisoned());
-        write_call_line(&config, "after-poison");
-        assert_eq!(
-            std::fs::read_to_string(&path).expect("read"),
-            "after-poison\n"
-        );
+
+        drop(guard);
+        flush_writer();
+        let text = std::fs::read_to_string(&path).expect("read");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), capacity + 1);
+        assert_eq!(lines[0], "paused-first");
+        for (index, line) in lines[1..].iter().enumerate() {
+            assert_eq!(*line, format!("fill-{index}"));
+        }
+        assert!(!text.contains("overflow-"));
     }
 
     #[test]
@@ -1058,19 +1299,24 @@ mod tests {
             let config = Arc::clone(&config);
             handles.push(std::thread::spawn(move || {
                 for index in 0..lines {
-                    write_call_line(&config, &format!("thread-{thread}-line-{index}"));
+                    write_call_line(
+                        &config,
+                        &format!("thread-{thread}-line-{index}-{}", "x".repeat(200)),
+                    );
                 }
             }));
         }
         for handle in handles {
             handle.join().expect("join");
         }
+        flush_writer();
         let text = std::fs::read_to_string(&path).expect("read");
         let recorded: Vec<&str> = text.lines().collect();
         assert_eq!(recorded.len(), threads * lines);
         for line in recorded {
             assert!(line.starts_with("thread-"), "torn line prefix");
             assert!(line.contains("-line-"), "torn line body");
+            assert!(line.ends_with('x'), "torn line suffix");
         }
     }
 
@@ -1094,6 +1340,7 @@ mod tests {
         for handle in handles {
             handle.join().expect("join");
         }
+        flush_writer();
         let active = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         let backup = std::fs::metadata(backup_path(&path))
             .map(|m| m.len())
@@ -1104,6 +1351,7 @@ mod tests {
             if let Ok(text) = std::fs::read_to_string(file) {
                 for line in text.lines() {
                     assert!(line.starts_with("thread-"), "torn line prefix");
+                    assert!(line.ends_with('x'), "torn line suffix");
                 }
             }
         }
@@ -1111,9 +1359,9 @@ mod tests {
 
     #[test]
     fn writer_mutex_is_not_held_across_the_odbc_call() {
-        // The wrapper acquires the writer mutex only inside `write_call_line`,
-        // after the entrypoint body returns. A traced call whose body blocks
-        // does not prevent another thread from writing a trace line.
+        // The trace line is enqueued only after the entrypoint body returns.
+        // A traced call whose body blocks does not prevent another thread from
+        // enqueueing a trace line.
         use crate::odbc::SQL_HANDLE_ENV;
         let temp = tempfile::tempdir().expect("tempdir");
         let path = temp.path().join("trace.log");
@@ -1161,6 +1409,7 @@ mod tests {
 
         release_tx.send(()).expect("release");
         assert_eq!(body.join().expect("body"), SQL_SUCCESS);
+        flush_writer();
         let text = std::fs::read_to_string(&path).expect("read");
         assert!(
             text.contains("from-other-thread"),
@@ -1286,6 +1535,7 @@ mod tests {
         // Setting TraceFile does not redirect warn.
         let config = config(&trace_path, DEFAULT_TRACE_MAX_BYTES);
         write_call_line(&config, "call-line");
+        flush_writer();
         assert_eq!(
             std::fs::read_to_string(&warning_path).expect("read"),
             warnings

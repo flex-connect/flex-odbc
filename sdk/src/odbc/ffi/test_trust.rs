@@ -41,6 +41,12 @@ pub unsafe extern "system" fn FlexOdbcTestClearTrustRoots() {
     guard_unit(trust_roots::clear);
 }
 
+/// Wait until every queued call-trace line has been written.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn FlexOdbcTestFlushTrace() {
+    guard_unit(crate::trace::flush_writer);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

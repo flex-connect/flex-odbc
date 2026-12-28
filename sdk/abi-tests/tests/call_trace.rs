@@ -44,7 +44,24 @@ fn ansi(text: &str) -> Vec<u8> {
     bytes
 }
 
+fn flush_trace() {
+    static DLL_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let path = DLL_PATH.get_or_init(dll_path);
+    let Ok(library) = (unsafe { Library::new(path) }) else {
+        return;
+    };
+    let Ok(flush) =
+        (unsafe { library.get::<unsafe extern "system" fn()>(b"FlexOdbcTestFlushTrace\0") })
+    else {
+        return;
+    };
+    // SAFETY: the test-trust-roots seam takes no arguments and only drains the
+    // trace writer queue.
+    unsafe { flush() };
+}
+
 fn read_trace(path: &Path) -> String {
+    flush_trace();
     std::fs::read_to_string(path).unwrap_or_default()
 }
 
@@ -1311,6 +1328,7 @@ fn trace_file_relative_path_resolves_against_the_dll_directory() {
         SQL_SUCCESS
     );
     assert_eq!(free_handle(&library, SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    flush_trace();
 
     assert!(
         !cwd.path().join(&relative).exists(),
@@ -1366,6 +1384,7 @@ fn trace_max_bytes_caps_and_rotates_the_file() {
         assert_eq!(rc, SQL_SUCCESS);
     }
     assert_eq!(free_handle(&library, SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    flush_trace();
 
     let backup = PathBuf::from(format!("{}.1", trace_path.display()));
     assert!(trace_path.is_file(), "active trace file exists");
@@ -2739,6 +2758,7 @@ fn trace_concurrent_calls_write_complete_lines() {
         handle.join().expect("thread");
     }
     assert_eq!(free_handle(&library, SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    flush_trace();
 
     let backup = PathBuf::from(format!("{}.1", trace_path.display()));
     assert!(trace_path.is_file());

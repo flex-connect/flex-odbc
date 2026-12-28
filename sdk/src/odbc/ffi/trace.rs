@@ -377,6 +377,7 @@ mod tests {
     }
 
     fn read_lines(path: &Path) -> Vec<String> {
+        crate::trace::flush_writer();
         std::fs::read_to_string(path)
             .unwrap_or_default()
             .lines()
@@ -460,6 +461,7 @@ mod tests {
         }
 
         fn reset_trace(&self) {
+            crate::trace::flush_writer();
             drop(std::fs::remove_file(&self.path));
             drop(std::fs::remove_file(format!("{}.1", self.path.display())));
         }
