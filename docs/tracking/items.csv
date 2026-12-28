@@ -1,4 +1,5 @@
 id,kind,state,track,priority,effort,date,title,task,pr,plan,updated
+FL1,issue,open,flaky-tests,high,S,2026-12-28,Flaky launch_echoed_launch_material_is_redacted_in_the_diagnostic ABI test reports Timeout instead of NotReady,FL1,,,2026-12-28
 C4-2,issue,open,compliance,high,M,2026-12-27,"autocommit, SQLEndTran, and SQL_TXN_CAPABLE disagree.",,,PT-04,2026-12-27
 C5,issue,open,compliance,high,S,2026-12-27,gRPC DeadlineExceeded is treated as a fatal protocol error (08S01) instead of a timeout (HYT00).,,,PT-01,2026-12-27
 DP7,issue,open,design-patterns,high,L,2026-12-27,Async execution uses panic unwinding as control flow and runs the entry body twice,,,PT-05,2026-12-27
