@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Local backlog dashboard for flex-odbc.
 
-Reads the local task queue (.local/queue/tasks.json), the deferred log
-(docs/deferred/open.md), and open GitHub issues (via `gh`); serves a live
-single-page dashboard on localhost.
+Reads the local task queue (.local/queue/tasks.json) and the canonical
+tracking item store view (docs/tracking/items.csv); serves a live single-page
+dashboard on localhost.
 
 Stdlib only (Python 3.10+). Manual priority/category/notes overrides are
 stored in .local/queue/backlog-meta.json; source files are never modified.
@@ -15,6 +15,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import csv
 import datetime as dt
 import hashlib
 import json
@@ -37,7 +38,7 @@ GITHUB_BLOB = "https://github.com/flex-connect/flex-odbc/blob/main/"
 GITHUB_PR = "https://github.com/flex-connect/flex-odbc/pull/"
 
 PRIORITIES = ("P0", "P1", "P2", "P3")
-SOURCE_ORDER = ("queue", "deferred", "issue")
+SOURCE_ORDER = ("queue", "tracking")
 
 VERBOSE = False
 
@@ -49,7 +50,7 @@ def _find_primary_root() -> Path:
     """Return the checkout that owns .local/queue (the primary checkout).
 
     The tool may live in a linked worktree, where .local/ is absent; the
-    queue and the deferred log live in the primary checkout.
+    queue and the tracking item store live in the primary checkout.
     """
     here = Path(__file__).resolve().parents[2]
     if (here / ".local" / "queue").exists():
@@ -68,7 +69,7 @@ def _find_primary_root() -> Path:
                 common = (here / common).resolve()
             candidate = common.parent
             if (candidate / ".local" / "queue").exists() or (
-                candidate / "docs" / "deferred" / "open.md"
+                candidate / "docs" / "tracking" / "items.csv"
             ).exists():
                 return candidate
     except Exception:  # noqa: BLE001 - fall back to the script's checkout
@@ -80,8 +81,7 @@ TOOL_ROOT = Path(__file__).resolve().parents[2]
 ROOT = _find_primary_root()
 QUEUE_DIR = ROOT / ".local" / "queue"
 TASKS_PATH = QUEUE_DIR / "tasks.json"
-DEFERRED_PATH = ROOT / "docs" / "deferred" / "open.md"
-ARCHIVE_DIR = ROOT / "docs" / "deferred" / "archive"
+TRACKING_CSV_PATH = ROOT / "docs" / "tracking" / "items.csv"
 ROADMAP_PATH = ROOT / "docs" / "roadmap.md"
 META_PATH = QUEUE_DIR / "backlog-meta.json"
 SCAN_REPORT_PATH = QUEUE_DIR / "backlog-scan.json"
@@ -94,14 +94,13 @@ INDEX_PATH = Path(__file__).resolve().parent / "index.html"
 
 def _set_root(root: Path) -> None:
     """Point every data path at another checkout (used by --root and tests)."""
-    global ROOT, QUEUE_DIR, TASKS_PATH, DEFERRED_PATH
-    global ARCHIVE_DIR, ROADMAP_PATH, META_PATH, SCAN_REPORT_PATH
+    global ROOT, QUEUE_DIR, TASKS_PATH, TRACKING_CSV_PATH
+    global ROADMAP_PATH, META_PATH, SCAN_REPORT_PATH
     global GROOM_STATUS_PATH, GROOM_LOG_PATH, GROOM_OUT_PATH
     ROOT = root
     QUEUE_DIR = ROOT / ".local" / "queue"
     TASKS_PATH = QUEUE_DIR / "tasks.json"
-    DEFERRED_PATH = ROOT / "docs" / "deferred" / "open.md"
-    ARCHIVE_DIR = ROOT / "docs" / "deferred" / "archive"
+    TRACKING_CSV_PATH = ROOT / "docs" / "tracking" / "items.csv"
     ROADMAP_PATH = ROOT / "docs" / "roadmap.md"
     META_PATH = QUEUE_DIR / "backlog-meta.json"
     SCAN_REPORT_PATH = QUEUE_DIR / "backlog-scan.json"
@@ -186,41 +185,63 @@ def load_tasks():
     return result
 
 
-def load_deferred():
-    stamp = _stamp(DEFERRED_PATH)
+_TRACKING_TERMINAL_STATES = {"resolved", "wontfix"}
+_TRACKING_PRIORITY = {"high": "P1", "medium": "P2", "low": "P3"}
+_TRACKING_STATUS_GROUP = {
+    "open": "open",
+    "pending": "pending",
+    "doing": "doing",
+    "deferred": "deferred",
+    "blocked": "blocked",
+    "disputed": "disputed",
+    "accepted": "accepted",
+}
+
+
+def load_tracking():
+    stamp = _stamp(TRACKING_CSV_PATH)
     if stamp is None:
-        return {"items": [], "error": "docs/deferred/open.md not found"}
-    cached = _cache_get("deferred", stamp)
+        return {"items": [], "error": "docs/tracking/items.csv not found"}
+    cached = _cache_get("tracking", stamp)
     if cached is not None:
         return cached
-    result = backlog_scan.load_deferred(ROOT)
-    _cache_put("deferred", stamp, result)
+    try:
+        with TRACKING_CSV_PATH.open("r", encoding="utf-8", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        items = []
+        for row in rows:
+            item_id = (row.get("id") or "").strip()
+            if not item_id:
+                continue
+            items.append({key: (value or "").strip() for key, value in row.items() if key})
+        result = {"items": items, "error": None}
+    except Exception as exc:  # noqa: BLE001 - surface a corrupt CSV in the banner
+        result = {"items": [], "error": str(exc)}
+    _cache_put("tracking", stamp, result)
     return result
 
 
-def _deferred_status_group(state: str) -> str:
-    """Map a deferred item's raw state label to a canonical filter group."""
-    lowered = (state or "").strip().lower()
-    if lowered.startswith("accepted"):
-        return "accepted"
-    if lowered.startswith("deferred") or "deferred" in lowered:
-        return "deferred"
-    if lowered.startswith("open") or lowered.endswith(" open"):
-        return "open"
-    if lowered.startswith("documented"):
-        return "documented"
-    if lowered.startswith("capture"):
-        return "capture"
-    return "other"
+def _tracking_priority(value: str) -> str:
+    return _TRACKING_PRIORITY.get((value or "").strip().lower(), "P2")
+
+
+def _tracking_status_group(state: str) -> str:
+    return _TRACKING_STATUS_GROUP.get((state or "").strip().lower(), "other")
+
+
+def _tracking_task_ids(raw: str) -> list[str]:
+    ids = []
+    for token in re.split(r"[,\s]+", raw or ""):
+        token = token.strip().strip("`.,;")
+        if token:
+            ids.append(token)
+    return ids
 
 
 # --------------------------------------------------------------------------
-# Reconciliation: deferred log <-> queue tasks (shared with backlog_scan.py)
+# Reconciliation helpers shared with backlog_scan.py
 # --------------------------------------------------------------------------
 
-_DEF_ID_RE = backlog_scan._DEF_ID_RE
-_task_text = backlog_scan._task_text
-reconcile_deferred = backlog_scan.reconcile_deferred
 _issue_covered_by_task = backlog_scan._issue_covered_by_task
 
 _issues_lock = threading.Lock()
@@ -364,21 +385,8 @@ def auto_priority(item: dict) -> str:
         if item.get("ready"):
             return "P1" if item.get("lane") == 1 else "P2"
         return "P3"
-    if source == "deferred":
-        state = (item.get("state") or "").lower()
-        if "operator" in state or "documentation lock" in state:
-            return "P1"
-        if "by design" in state:
-            return "P3"
-        if "open" in state:
-            return "P2"
-        return "P3"
-    if source == "issue":
-        for label in item.get("detail", {}).get("labels") or []:
-            match = re.search(r"\bP([0-3])\b", label, re.IGNORECASE)
-            if match:
-                return "P" + match.group(1)
-        return "P2"
+    if source == "tracking":
+        return _tracking_priority(item.get("tracking_priority") or "")
     return "P2"
 
 
@@ -479,46 +487,38 @@ def build_backlog() -> dict:
             }
         )
 
-    # --- deferred items ---------------------------------------------------
-    deferred = load_deferred()
-    reconcile_deferred(deferred["items"], tasks)
-    for entry in deferred["items"]:
-        fields = entry["fields"]
-        state = entry["state"]
-        date_match = re.match(r"DEF-(\d{4})-(\d{2})-(\d{2})", entry["id"])
+    # --- tracking items (non-terminal) ------------------------------------
+    tracking = load_tracking()
+    for row in tracking["items"]:
+        state = (row.get("state") or "").strip().lower()
+        if state in _TRACKING_TERMINAL_STATES:
+            continue
+        item_id = row["id"]
+        date_text = row.get("date") or ""
         age_days = None
-        if date_match:
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", date_text):
             try:
-                found = dt.date(
-                    int(date_match.group(1)),
-                    int(date_match.group(2)),
-                    int(date_match.group(3)),
-                )
+                found = dt.date.fromisoformat(date_text)
                 age_days = float((now.date() - found).days)
             except ValueError:
                 age_days = None
-        detail_path = (fields.get("detail") or "").strip().strip("`").strip()
-        url = GITHUB_BLOB + detail_path if detail_path else GITHUB_BLOB + "docs/deferred/open.md"
-        group = _deferred_status_group(state)
-        link_state = entry.get("link_state", "open")
-        linked_tasks = entry.get("linked_tasks") or []
-        reconcile_label = None
-        if link_state == "covered":
-            ids = [l["id"] for l in linked_tasks if l["status"] not in ("done", "missing")]
-            reconcile_label = "Covered by " + ", ".join(ids)
-        elif link_state == "stale":
-            ids = [l["id"] for l in linked_tasks if l["status"] == "done"]
-            reconcile_label = "Stale: " + ", ".join(ids) + " done"
+        month = date_text[:7] if len(date_text) >= 7 else ""
+        detail_path = (
+            f"docs/tracking/items/{month}/{item_id}.md"
+            if month
+            else "docs/tracking/items.csv"
+        )
+        task_ids = _tracking_task_ids(row.get("task") or "")
         items.append(
             {
-                "key": f"deferred:{entry['id']}",
-                "source": "deferred",
-                "id": entry["id"],
-                "title": entry["title"],
-                "category": fields.get("function") or "unknown",
+                "key": f"tracking:{item_id}",
+                "source": "tracking",
+                "id": item_id,
+                "title": row.get("title") or item_id,
+                "category": row.get("track") or "unknown",
                 "status": state,
                 "status_label": state,
-                "status_group": group,
+                "status_group": _tracking_status_group(state),
                 "state": state,
                 "ready": None,
                 "blocked_by": [],
@@ -526,65 +526,19 @@ def build_backlog() -> dict:
                 "age_days": age_days,
                 "lane": None,
                 "phase": None,
-                "url": url,
-                "link_state": link_state,
-                "linked_tasks": linked_tasks,
-                "reconciled": bool(entry.get("reconciled")),
-                "reconcile_label": reconcile_label,
+                "url": GITHUB_BLOB + detail_path,
+                "tracking_priority": row.get("priority") or "",
                 "detail": {
-                    "function": fields.get("function"),
-                    "needed": fields.get("needed"),
-                    "draft": fields.get("draft"),
+                    "kind": row.get("kind"),
+                    "track": row.get("track"),
+                    "effort": row.get("effort"),
+                    "date": date_text,
+                    "updated": row.get("updated"),
+                    "task": row.get("task"),
+                    "task_ids": task_ids,
+                    "pr": row.get("pr"),
+                    "plan": row.get("plan"),
                     "detail": detail_path,
-                    "found_by": fields.get("found by"),
-                    "observed": fields.get("observed"),
-                    "expected": fields.get("expected"),
-                    "task": fields.get("task"),
-                    "linked_tasks": linked_tasks,
-                },
-            }
-        )
-
-    # --- GitHub issues ----------------------------------------------------
-    issues, issue_error = load_issues()
-    for issue in issues:
-        if not isinstance(issue, dict) or issue.get("number") is None:
-            continue
-        labels = [
-            lab.get("name")
-            for lab in (issue.get("labels") or [])
-            if isinstance(lab, dict) and lab.get("name")
-        ]
-        milestone = issue.get("milestone")
-        items.append(
-            {
-                "key": f"issue:{issue['number']}",
-                "source": "issue",
-                "id": f"#{issue['number']}",
-                "title": issue.get("title") or f"Issue #{issue['number']}",
-                "category": labels[0] if labels else "issue",
-                "status": "open",
-                "status_label": "Open issue",
-                "status_group": "open",
-                "state": "open",
-                "ready": None,
-                "blocked_by": [],
-                "missing_deps": [],
-                "age_days": _age_days(issue.get("createdAt"), now),
-                "lane": None,
-                "phase": None,
-                "url": issue.get("url"),
-                "detail": {
-                    "body": (issue.get("body") or "")[:4000],
-                    "labels": labels,
-                    "assignees": [
-                        a.get("login")
-                        for a in (issue.get("assignees") or [])
-                        if isinstance(a, dict) and a.get("login")
-                    ],
-                    "milestone": milestone.get("title") if isinstance(milestone, dict) else None,
-                    "created_at": issue.get("createdAt"),
-                    "updated_at": issue.get("updatedAt"),
                 },
             }
         )
@@ -624,15 +578,10 @@ def build_backlog() -> dict:
             "error": tasks_data["error"],
             "updated_at": tasks_data["updated_at"],
         },
-        "deferred": {
-            "ok": deferred["error"] is None,
-            "count": source_counts["deferred"],
-            "error": deferred["error"],
-        },
-        "issues": {
-            "ok": issue_error is None,
-            "count": source_counts["issue"],
-            "error": issue_error,
+        "tracking": {
+            "ok": tracking["error"] is None,
+            "count": source_counts["tracking"],
+            "error": tracking["error"],
         },
     }
 
@@ -1028,6 +977,24 @@ def run_self_tests() -> int:
             "| 2026-12 | `docs/deferred/archive/2026-12.md` |\n",
             encoding="utf-8",
         )
+        (root / "docs" / "tracking").mkdir(parents=True)
+        (root / "docs" / "tracking" / "items.csv").write_text(
+            "\n".join(
+                [
+                    "id,kind,state,track,priority,effort,date,title,task,pr,plan,updated",
+                    "T-1,issue,open,compliance,high,M,2026-12-01,Alpha issue,open-task,,PT-01,2026-12-01",
+                    "T-2,def,deferred,tooling,low,S,2026-12-02,Beta def,,,,",
+                    "T-3,grooming,resolved,docs,low,S,2026-12-03,Gamma resolved,,,,",
+                    "T-4,issue,accepted,security,medium,M,2026-12-04,Delta accepted,,,,",
+                    "T-5,issue,blocked,wire,high,L,2026-12-05,Epsilon blocked,,,,",
+                    "T-6,grooming,doing,docs,medium,S,2026-12-06,Zeta doing,,,,",
+                    "T-7,issue,disputed,odbc,low,S,2026-12-07,Eta disputed,,,,",
+                    "T-8,issue,wontfix,odbc,low,S,2026-12-08,Theta wontfix,,,,",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
         (root / "docs" / "roadmap.md").write_text(
             "## Ledger\n\n| Phase | Status | Branch | Deferred |\n"
             "| --- | --- | --- | --- |\n"
@@ -1086,41 +1053,27 @@ def run_self_tests() -> int:
 
         backlog = build_backlog()
         by_id = {
-            item["id"]: item for item in backlog["items"] if item["source"] == "deferred"
+            item["id"]: item for item in backlog["items"] if item["source"] == "tracking"
         }
+        check("tracking open", by_id["T-1"]["status_group"] == "open")
+        check("tracking priority high", by_id["T-1"]["priority"] == "P1")
+        check("tracking task link", by_id["T-1"]["detail"]["task_ids"] == ["open-task"])
+        check("tracking deferred", by_id["T-2"]["status_group"] == "deferred")
+        check("tracking priority low", by_id["T-2"]["priority"] == "P3")
+        check("tracking accepted", by_id["T-4"]["status_group"] == "accepted")
+        check("tracking priority medium", by_id["T-4"]["priority"] == "P2")
+        check("tracking blocked", by_id["T-5"]["status_group"] == "blocked")
+        check("tracking doing", by_id["T-6"]["status_group"] == "doing")
+        check("tracking disputed", by_id["T-7"]["status_group"] == "disputed")
+        check("tracking terminal excluded", "T-3" not in by_id and "T-8" not in by_id)
         check(
-            "alpha covered",
-            by_id["DEF-2026-12-01-alpha-issue"]["link_state"] == "covered"
-            and by_id["DEF-2026-12-01-alpha-issue"]["reconciled"]
-            and by_id["DEF-2026-12-01-alpha-issue"]["reconcile_label"]
-            == "Covered by open-task",
-            str(by_id["DEF-2026-12-01-alpha-issue"].get("reconcile_label")),
+            "tracking url",
+            by_id["T-1"]["url"].endswith("docs/tracking/items/2026-12/T-1.md"),
         )
-        check(
-            "gamma covered by field",
-            by_id["DEF-2026-12-01-gamma-issue"]["link_state"] == "covered"
-            and by_id["DEF-2026-12-01-gamma-issue"]["detail"]["task"] == "field-task",
-        )
-        check(
-            "candidate covered",
-            by_id["DEF-2026-12-01-candidate-task"]["link_state"] == "covered",
-        )
-        check(
-            "beta stale",
-            by_id["DEF-2026-12-01-beta-issue"]["link_state"] == "stale"
-            and by_id["DEF-2026-12-01-beta-issue"]["reconcile_label"]
-            == "Stale: done-task done",
-            str(by_id["DEF-2026-12-01-beta-issue"].get("reconcile_label")),
-        )
-        check(
-            "delta open",
-            by_id["DEF-2026-12-01-delta-issue"]["link_state"] == "open"
-            and not by_id["DEF-2026-12-01-delta-issue"]["reconciled"],
-        )
-        check(
-            "epsilon open",
-            by_id["DEF-2026-12-01-epsilon-issue"]["link_state"] == "open",
-        )
+        check("tracking source count", backlog["sources"]["tracking"]["count"] == 6)
+        check("queue source count", backlog["sources"]["queue"]["count"] == 4)
+        check("no deferred source", "deferred" not in backlog["sources"])
+        check("no issue source", "issues" not in backlog["sources"])
 
         status = groom_job_status()
         check("groom idle", status.get("state") == "idle" and not status.get("running"))
@@ -1167,7 +1120,7 @@ def main() -> int:
     print(f"Backlog dashboard: {url}")
     print(f"  root:     {ROOT}")
     print(f"  queue:    {TASKS_PATH}")
-    print(f"  deferred: {DEFERRED_PATH}")
+    print(f"  tracking: {TRACKING_CSV_PATH}")
     print(f"  meta:     {META_PATH}")
     print("Press Ctrl+C to stop.")
     if args.open:
