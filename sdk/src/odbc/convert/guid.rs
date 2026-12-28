@@ -65,4 +65,18 @@ mod tests {
         );
         assert_eq!(render_text(&[1]), None);
     }
+
+    #[test]
+    fn guid_text_allocates_o1_per_cell() {
+        let (text, allocations) =
+            crate::odbc::convert::alloc_counter::count_allocations(|| render_text(&CANONICAL));
+        assert_eq!(
+            text.as_deref(),
+            Some("6F9619FF-8B86-D011-B42D-00C04FC964FF")
+        );
+        assert!(
+            allocations <= 2,
+            "guid text allocated {allocations} times for one cell; it must be O(1)"
+        );
+    }
 }

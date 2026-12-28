@@ -6,6 +6,9 @@
 //! with the per-family helpers in `numeric.rs`, `temporal.rs`, `text.rs`,
 //! `guid.rs`, and `interval.rs`.
 
+#[cfg(test)]
+mod alloc_counter;
+
 pub mod decimal;
 pub mod guid;
 pub mod interval;
