@@ -440,8 +440,10 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
 - **Smallest proposed fix.** Make the fields private and expose the needed
   methods.
 - **Scope.** One reviewable PR.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 L5);
-  re-verified at HEAD `45489c17`.
+- **Status.** fixed (2026-12-28, task `refactor-dp16-cursor-encapsulation`).
+  `Cursor` fields are private and `Statement::forward_fetch_needs_page`
+  delegates to `Cursor::forward_fetch_needs_page`. From the Grok review
+  reconciliation (Grok 2026-12-24 L5); re-verified at HEAD `45489c17`.
 
 ### DP17 — low — DP-STATE — `code-path`
 
@@ -614,7 +616,7 @@ were not minted as DP IDs; L10 is covered by an Accepted by design entry.
 | L2 | DP13 | Low | `take_cursor` means both "check out" and "discard" | open |
 | L3 | DP14 | Low | `Descriptor.diags` is `pub` | fixed |
 | L4 | DP15 | Low | `TIMEOUT_OVERRIDE_MS` test seam is not behind `test-seams` | fixed |
-| L5 | DP16 | Low | `Cursor` exposes public fields read directly by statement code | open |
+| L5 | DP16 | Low | `Cursor` exposes public fields read directly by statement code | fixed |
 | L6 | DP17 | Low | `SidecarCapabilities` sits behind a `Mutex` and is cloned on every read | fixed |
 | L7 | DP18 | Low | Wire proto types leak into descriptor and conversion domain data | open |
 | L8 | DP19 | Low | A few diagnostic message copies remain | fixed |

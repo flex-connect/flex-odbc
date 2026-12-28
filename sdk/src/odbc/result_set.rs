@@ -406,24 +406,24 @@ impl PageError {
 /// The position of the cursor within the current page.
 pub struct Cursor {
     /// The page the cursor is positioned in.
-    pub page: Page,
+    page: Page,
     /// Number of rows already returned from `page`.
-    pub next_row: usize,
+    next_row: usize,
     /// No more rows can be returned from this result set.
-    pub exhausted: bool,
+    exhausted: bool,
     /// The `SQL_ATTR_MAX_ROWS` limit; `None` means unlimited.
-    pub limit: Option<usize>,
+    limit: Option<usize>,
     /// Rows returned for this result set, for the `SQL_ATTR_MAX_ROWS` limit and
     /// the next rowset's start.
-    pub delivered: usize,
+    delivered: usize,
     /// The partial `SQLGetData` read for the current row, if any.
-    pub read_state: Option<ReadState>,
+    read_state: Option<ReadState>,
     /// The 1-based absolute row number of the current page's first row; 0 when
     /// the sidecar did not report it (forward-only).
-    pub first_row: usize,
+    first_row: usize,
     /// The static snapshot's total row count, clamped to the row limit; 0 when
     /// unknown (forward-only).
-    pub last_result_row: usize,
+    last_result_row: usize,
     /// The current row's data. After a block fetch this is the first row of the
     /// new rowset, which may have come from an earlier page than `page`.
     current: Option<Row>,
@@ -824,6 +824,20 @@ impl Cursor {
     /// unknown (forward-only).
     pub fn last_result_row(&self) -> usize {
         self.last_result_row
+    }
+
+    /// Whether a forward-only fetch of `rowset_size` rows will need a sidecar
+    /// page request after consuming the buffered rows.
+    pub fn forward_fetch_needs_page(&self, rowset_size: usize) -> bool {
+        if self.exhausted || !self.page.has_more {
+            return false;
+        }
+        let available = self.page.rows.len().saturating_sub(self.next_row);
+        if available >= rowset_size {
+            return false;
+        }
+        let remaining_limit = self.limit.map(|limit| limit.saturating_sub(self.delivered));
+        !remaining_limit.is_some_and(|remaining| remaining <= available)
     }
 
     /// Whether a 1-based absolute row lies within the static snapshot's clamped

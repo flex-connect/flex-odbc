@@ -2287,18 +2287,7 @@ impl Statement {
         else {
             return false;
         };
-        let cursor = &result_set.cursor;
-        if cursor.exhausted || !cursor.page.has_more {
-            return false;
-        }
-        let available = cursor.page.rows.len().saturating_sub(cursor.next_row);
-        if available >= rowset_size {
-            return false;
-        }
-        let remaining_limit = cursor
-            .limit
-            .map(|limit| limit.saturating_sub(cursor.delivered));
-        !remaining_limit.is_some_and(|remaining| remaining <= available)
+        result_set.cursor.forward_fetch_needs_page(rowset_size)
     }
 
     /// Whether a static-cursor fetch in `orientation` will need a sidecar page
