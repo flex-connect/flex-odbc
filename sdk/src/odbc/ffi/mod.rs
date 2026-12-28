@@ -30,7 +30,9 @@ pub(crate) mod trace;
 mod test_trust;
 
 #[cfg(feature = "test-trust-roots")]
-pub use test_trust::{FlexOdbcTestClearTrustRoots, FlexOdbcTestSetTrustRoots};
+pub use test_trust::{
+    FlexOdbcTestClearTrustRoots, FlexOdbcTestFlushTrace, FlexOdbcTestSetTrustRoots,
+};
 
 pub use allocation::{SQLAllocHandle, SQLFreeHandle};
 #[allow(unused_imports)]

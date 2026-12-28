@@ -957,8 +957,11 @@ pub fn pe_export_names(bytes: &[u8]) -> Result<Vec<String>, String> {
 }
 
 /// The test-only exports a `test-trust-roots` driver DLL may add.
-pub const TEST_SEAM_EXPORTS: [&str; 2] =
-    ["FlexOdbcTestSetTrustRoots", "FlexOdbcTestClearTrustRoots"];
+pub const TEST_SEAM_EXPORTS: [&str; 3] = [
+    "FlexOdbcTestSetTrustRoots",
+    "FlexOdbcTestClearTrustRoots",
+    "FlexOdbcTestFlushTrace",
+];
 
 /// Whether `path` names the test driver DLL: a path under `test-dll` or a file
 /// stem ending in `_test`.
@@ -976,7 +979,7 @@ pub fn is_test_dll_path(path: &Path) -> bool {
 }
 
 /// The export names in `actual` that are not in `expected`. A test DLL may
-/// additionally export exactly the two known test seams; a release DLL may not.
+/// additionally export the known test seams; a release DLL may not.
 pub fn unexpected_export_names(test_dll: bool, expected: &[&str], actual: &[&str]) -> Vec<String> {
     actual
         .iter()

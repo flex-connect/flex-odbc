@@ -1951,6 +1951,7 @@ mod tests {
 
     #[cfg(windows)]
     fn trace_lines(path: &std::path::Path) -> Vec<String> {
+        crate::trace::flush_writer();
         std::fs::read_to_string(path)
             .unwrap_or_default()
             .lines()
