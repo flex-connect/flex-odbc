@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::odbc::auth::AuthError;
+use crate::auth_error::AuthError;
 use crate::secret::Secret;
 use crate::sync::MutexExt;
 

@@ -25,7 +25,6 @@ use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{ConfigError, IpcError, LaunchError, SidecarError};
-use crate::odbc::handles::Channel;
 use crate::platform;
 use crate::secret::Secret;
 use crate::sidecar::Sidecar;
@@ -637,6 +636,15 @@ struct RunningChild {
     stderr: StderrCapture,
 }
 
+/// The channel operations the launcher's idle stop needs, so the launcher does
+/// not depend on the ODBC handle module.
+pub(crate) trait LauncherChannel: Send + Sync {
+    fn is_idle(&self) -> bool;
+    fn claim_process_stop(&self) -> bool;
+    fn release_process_stop_claim(&self);
+    fn close_for_process_stop(&self);
+}
+
 struct EntryState {
     run: RunState,
     child: Option<RunningChild>,
@@ -648,7 +656,7 @@ struct EntryState {
     /// The most recently stopped child's port; a new spawn never reuses it.
     last_port: Option<u16>,
     /// Every channel installed for this key, for the process idle stop.
-    channels: Vec<Weak<Channel>>,
+    channels: Vec<Weak<dyn LauncherChannel>>,
     /// Connected connections across every environment of this key.
     connected: usize,
     /// The instant the idle stop fires; `None` is unarmed or disabled.
@@ -1345,7 +1353,7 @@ fn endpoint_accepts(plan: &GrpcClientPlan) -> bool {
 /// Register a channel so the process idle stop can close it. A first install
 /// also restarts the idle grace: the process is ready only now, so a slow
 /// startup must not count against the grace.
-pub(crate) fn register_channel(key: &LaunchKey, channel: Weak<Channel>) {
+pub(crate) fn register_channel(key: &LaunchKey, channel: Weak<dyn LauncherChannel>) {
     let Some(entry) = lookup(key) else {
         return;
     };
@@ -1461,7 +1469,8 @@ fn idle_loop(entry: &Weak<Entry>) {
             state = entry.wait_timeout(state, deadline - now);
             continue;
         }
-        let channels: Vec<Arc<Channel>> = state.channels.iter().filter_map(Weak::upgrade).collect();
+        let channels: Vec<Arc<dyn LauncherChannel>> =
+            state.channels.iter().filter_map(Weak::upgrade).collect();
         // Fast path: a busy channel defers to its next completion. The claim
         // phase below is the authoritative check; this only avoids entering a
         // stop that is already known to be deferred.
@@ -1479,7 +1488,7 @@ fn idle_loop(entry: &Weak<Entry>) {
         // Claim every channel before closing any. A busy channel defers the
         // whole stop to its next completion, so a request that acquired a
         // channel between the deadline and the claim is never torn down.
-        let mut claimed: Vec<Arc<Channel>> = Vec::with_capacity(channels.len());
+        let mut claimed: Vec<Arc<dyn LauncherChannel>> = Vec::with_capacity(channels.len());
         let mut busy = false;
         for channel in &channels {
             if channel.claim_process_stop() {
@@ -1525,6 +1534,8 @@ fn idle_loop(entry: &Weak<Entry>) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
     use super::*;
 
     fn entry() -> Arc<Entry> {
@@ -1728,6 +1739,153 @@ mod tests {
             Some(expired),
             "the loop re-checks the expired deadline instead of losing the stop"
         );
+    }
+
+    struct FakeChannel {
+        idle: AtomicBool,
+        claimable: AtomicBool,
+        is_idle_calls: AtomicUsize,
+        claims: AtomicUsize,
+        releases: AtomicUsize,
+        closes: AtomicUsize,
+    }
+
+    impl FakeChannel {
+        fn new(idle: bool, claimable: bool) -> Self {
+            Self {
+                idle: AtomicBool::new(idle),
+                claimable: AtomicBool::new(claimable),
+                is_idle_calls: AtomicUsize::new(0),
+                claims: AtomicUsize::new(0),
+                releases: AtomicUsize::new(0),
+                closes: AtomicUsize::new(0),
+            }
+        }
+
+        fn count(counter: &AtomicUsize) -> usize {
+            counter.load(Ordering::SeqCst)
+        }
+    }
+
+    impl LauncherChannel for FakeChannel {
+        fn is_idle(&self) -> bool {
+            self.is_idle_calls.fetch_add(1, Ordering::SeqCst);
+            self.idle.load(Ordering::SeqCst)
+        }
+
+        fn claim_process_stop(&self) -> bool {
+            self.claims.fetch_add(1, Ordering::SeqCst);
+            self.claimable.load(Ordering::SeqCst)
+        }
+
+        fn release_process_stop_claim(&self) {
+            self.releases.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn close_for_process_stop(&self) {
+            self.closes.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// An entry with a due idle stop and `channel` registered.
+    fn due_entry(channel: &Arc<dyn LauncherChannel>) -> (Arc<Entry>, Instant) {
+        let entry = entry();
+        let deadline = Instant::now() - Duration::from_secs(1);
+        {
+            let mut state = entry.lock();
+            state.run = RunState::Running;
+            state.idle_deadline = Some(deadline);
+            state.channels.push(Arc::downgrade(channel));
+        }
+        (entry, deadline)
+    }
+
+    fn start_idle_loop(entry: &Arc<Entry>) {
+        let weak = Arc::downgrade(entry);
+        let _ = std::thread::spawn(move || idle_loop(&weak));
+    }
+
+    fn wait_until(what: &str, ready: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn idle_stop_claims_and_closes_an_idle_channel() {
+        let fake = Arc::new(FakeChannel::new(true, true));
+        let channel: Arc<dyn LauncherChannel> = fake.clone();
+        let (entry, _) = due_entry(&channel);
+
+        start_idle_loop(&entry);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let state = {
+            let mut observed = entry.lock();
+            while observed.run != RunState::Gone {
+                assert!(Instant::now() < deadline, "the idle stop did not finish");
+                observed = entry.wait_timeout(observed, Duration::from_millis(50));
+            }
+            observed
+        };
+        assert_eq!(FakeChannel::count(&fake.is_idle_calls), 1);
+        assert_eq!(FakeChannel::count(&fake.claims), 1);
+        assert_eq!(FakeChannel::count(&fake.releases), 0);
+        assert_eq!(FakeChannel::count(&fake.closes), 1);
+        assert!(!state.stopping);
+        assert!(state.idle_deadline.is_none());
+    }
+
+    #[test]
+    fn idle_stop_defers_when_a_channel_reports_busy() {
+        let fake = Arc::new(FakeChannel::new(false, true));
+        let channel: Arc<dyn LauncherChannel> = fake.clone();
+        let (entry, deadline) = due_entry(&channel);
+
+        start_idle_loop(&entry);
+
+        wait_until("the busy check", || {
+            FakeChannel::count(&fake.is_idle_calls) > 0
+        });
+        let state = entry.lock();
+        assert_eq!(FakeChannel::count(&fake.claims), 0);
+        assert_eq!(FakeChannel::count(&fake.releases), 0);
+        assert_eq!(FakeChannel::count(&fake.closes), 0);
+        assert_eq!(state.run, RunState::Running);
+        assert!(!state.stopping);
+        assert_eq!(state.idle_deadline, Some(deadline));
+    }
+
+    #[test]
+    fn idle_stop_releases_the_claim_and_defers_when_a_channel_is_not_claimable() {
+        let first = Arc::new(FakeChannel::new(true, true));
+        let busy = Arc::new(FakeChannel::new(true, false));
+        let first_trait: Arc<dyn LauncherChannel> = first.clone();
+        let busy_trait: Arc<dyn LauncherChannel> = busy.clone();
+        let (entry, _) = due_entry(&first_trait);
+        entry.lock().channels.push(Arc::downgrade(&busy_trait));
+
+        start_idle_loop(&entry);
+
+        wait_until("the busy claim", || FakeChannel::count(&busy.claims) > 0);
+        // Stop the retry loop from spinning on the still-expired deadline, as a
+        // concurrent completion would re-arm it.
+        let rearmed = Instant::now() + Duration::from_secs(30);
+        entry.lock().idle_deadline = Some(rearmed);
+        wait_until("the deferred stop", || !entry.lock().stopping);
+
+        let state = entry.lock();
+        assert!(FakeChannel::count(&first.claims) >= 1);
+        assert!(FakeChannel::count(&first.releases) >= 1);
+        assert_eq!(FakeChannel::count(&first.closes), 0);
+        assert!(FakeChannel::count(&busy.claims) >= 1);
+        assert_eq!(FakeChannel::count(&busy.releases), 0);
+        assert_eq!(FakeChannel::count(&busy.closes), 0);
+        assert_eq!(state.run, RunState::Running);
+        assert!(!state.stopping);
+        assert_eq!(state.idle_deadline, Some(rearmed));
     }
 
     fn cmd() -> PathBuf {

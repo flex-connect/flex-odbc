@@ -29,6 +29,7 @@ use std::time::Duration;
 use crate::odbc::descriptor::Descriptor;
 use crate::odbc::result_set::{BookmarkMode, CursorType};
 use crate::odbc::*;
+use crate::odbc_types::MAX_ROW_ARRAY_SIZE;
 
 impl AttributeError {
     /// The SQLSTATE the reference assigns to this failure.
@@ -163,15 +164,6 @@ pub(crate) fn set_row_bind_type(
 pub(crate) fn set_row_bind_offset_ptr(ard: &Descriptor, pointer: usize) {
     ard.set_bind_offset_ptr(pointer);
 }
-
-/// The host cap on the fetch rowset size (`SQL_ATTR_ROW_ARRAY_SIZE`, the
-/// `SQL_ROWSET_SIZE` alias, and the ARD header `SQL_DESC_ARRAY_SIZE`).
-///
-/// One fetch writes one `SQLUSMALLINT` row status per rowset element, so this
-/// bound keeps that status array at or below 128 KiB. A larger value is
-/// `HY024` on the statement-attribute path and `HY092` on the `SQLSetDescField`
-/// header write, and leaves the stored size unchanged.
-pub(crate) const MAX_ROW_ARRAY_SIZE: usize = 65_535;
 
 /// Validate and store `SQL_ATTR_ROW_ARRAY_SIZE` in the statement's ARD header
 /// `SQL_DESC_ARRAY_SIZE`.

@@ -98,6 +98,24 @@ pub(crate) struct Channel {
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
+impl crate::launcher::LauncherChannel for Channel {
+    fn is_idle(&self) -> bool {
+        Channel::is_idle(self)
+    }
+
+    fn claim_process_stop(&self) -> bool {
+        Channel::claim_process_stop(self)
+    }
+
+    fn release_process_stop_claim(&self) {
+        Channel::release_process_stop_claim(self);
+    }
+
+    fn close_for_process_stop(&self) {
+        Channel::close_for_process_stop(self);
+    }
+}
+
 impl Channel {
     pub(super) fn new() -> Self {
         Self {

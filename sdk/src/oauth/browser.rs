@@ -10,11 +10,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use crate::auth_error::AuthError;
 use crate::oauth::http::percent_encode;
 use crate::oauth::interactive::{
     AuthorizationParameters, authorization_parameters, parse_redirect, redirect_socket,
 };
-use crate::odbc::auth::AuthError;
 use crate::sync::MutexExt;
 
 /// Open `url` in the system browser.

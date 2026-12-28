@@ -19,6 +19,7 @@ use crate::odbc::sql_normalize::Normalizer;
 use crate::odbc::{
     SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLRETURN, SQLSMALLINT, SQLUSMALLINT,
 };
+use crate::odbc_info::InfoValue;
 use crate::sync::MutexExt;
 
 use super::env::Environment;
@@ -338,10 +339,7 @@ impl Connection {
     }
 
     /// The bound session's installed `SQLGetInfo` override.
-    pub(crate) fn info_override(
-        &self,
-        info_type: crate::odbc::SQLUSMALLINT,
-    ) -> Option<crate::odbc::info::InfoValue> {
+    pub(crate) fn info_override(&self, info_type: crate::odbc::SQLUSMALLINT) -> Option<InfoValue> {
         self.effective_session()
             .and_then(|session| session.info_override(info_type))
     }
@@ -350,7 +348,7 @@ impl Connection {
     pub(crate) fn advertised_info(
         &self,
         info_type: crate::odbc::SQLUSMALLINT,
-    ) -> Option<crate::odbc::info::InfoValue> {
+    ) -> Option<InfoValue> {
         self.effective_session()
             .and_then(|session| session.advertised_info(info_type))
     }

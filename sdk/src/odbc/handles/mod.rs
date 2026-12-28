@@ -21,7 +21,6 @@ mod ids;
 mod registry;
 mod statement;
 
-pub(crate) use channel::Channel;
 pub use connection::Connection;
 pub use env::{ConfigFailure, EnvReady, Environment};
 pub(crate) use env::{Session, SessionEstablishError};

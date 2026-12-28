@@ -9,6 +9,8 @@ use std::fmt;
 
 use zeroize::Zeroize;
 
+use crate::connstr::ConnectionString;
+
 /// A value that must never be printed or copied into a diagnostic.
 ///
 /// `Debug` prints `Secret(***)`; there is no `Display`. `Clone` is allowed so
@@ -62,6 +64,19 @@ impl<T: Zeroize + PartialEq> PartialEq for Secret<T> {
 }
 
 impl<T: Zeroize + Eq> Eq for Secret<T> {}
+
+/// Read one literal, non-empty credential value. An empty value counts as
+/// absent (ADR 0009 decision 1); the host never reads a file or environment
+/// variable (decision 2).
+pub(crate) fn resolve_token_source(
+    connection_string: &ConnectionString,
+    literal_key: &str,
+) -> Option<Secret<String>> {
+    connection_string
+        .get(literal_key)
+        .filter(|value| !value.is_empty())
+        .map(|value| Secret::new(value.to_owned()))
+}
 
 #[cfg(test)]
 mod tests {

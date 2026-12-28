@@ -48,15 +48,15 @@ pub use crate::oauth::http::{install_scripted_transport, take_scripted_transport
 /// sidecar and is re-exported here for the ODBC layer.
 pub use crate::sidecar::AuthCapabilities;
 
-pub(crate) use echo::trace_redact_connection_string;
+pub(crate) use crate::redact::trace_redact_connection_string;
 pub use echo::{browse_wire_connection_string, echo_connection_string, wire_connection_string};
 pub(crate) use infer::is_pwd_without_uid_error;
 pub use infer::{Family, infer_family};
+pub(crate) use material::auth_config_failure;
 pub use material::{
     CertificateSource, ResolvedAuth, Selection, auth_config_request, build_material,
     build_validated_material, integrated_material, merge_selection, validate_material,
 };
-pub(crate) use material::{auth_config_failure, resolve_token_source};
 #[cfg(test)]
 pub(crate) use oauth_flow::{AcquisitionSeams, DeviceFlowSeams, acquire_oauth2, resolve_endpoints};
 pub(crate) use oauth_flow::{RefreshContext, RetryPolicy, oauth2_material};
@@ -65,114 +65,10 @@ pub(crate) use seams::Seams;
 #[cfg(any(test, feature = "test-seams"))]
 pub use seams::{clear_token_cache, install_scripted_token_clock, take_scripted_token_clock};
 
-/// A host auth configuration defect (ADR 0009 decision 8).
-pub const STATE_CONFIG: &str = "IM001";
-/// A malformed auth-config reply or auth material (ADR 0009 decision 8).
-pub const STATE_PROTOCOL: &str = "HY000";
-/// A data-source connection-establishment failure (ADR 0009 decision 8).
-pub const STATE_CONNECTION: &str = "08001";
-/// A transport failure during the refresh or retry stage: the channel is gone,
-/// so the operation reports the session's connection state.
-pub(super) const STATE_TRANSPORT: &str = "08S01";
-/// An invalid authorization specification (ADR 0009 decision 8).
-pub const STATE_AUTHORIZATION: &str = "28000";
-/// The interactive consent wait expired or was cancelled, and it backs a
-/// cancelled host-side acquisition (ADR 0009 decisions 7 and 11). The same
-/// state serves the mid-session acquisition window.
-pub const STATE_TIMEOUT: &str = "HY008";
-
-/// A host-side auth failure with the SQLSTATE the connect entrypoint posts.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthError {
-    pub sql_state: &'static str,
-    pub message: String,
-    invalid_grant: bool,
-    transport: bool,
-}
-
-impl AuthError {
-    pub fn config(message: impl Into<String>) -> Self {
-        Self {
-            sql_state: STATE_CONFIG,
-            message: message.into(),
-            invalid_grant: false,
-            transport: false,
-        }
-    }
-
-    pub fn protocol(message: impl Into<String>) -> Self {
-        Self {
-            sql_state: STATE_PROTOCOL,
-            message: message.into(),
-            invalid_grant: false,
-            transport: false,
-        }
-    }
-
-    /// A token or discovery endpoint could not be reached (network or TLS).
-    pub fn connection(message: impl Into<String>) -> Self {
-        Self {
-            sql_state: STATE_CONNECTION,
-            message: message.into(),
-            invalid_grant: false,
-            transport: false,
-        }
-    }
-
-    /// A genuine transport failure (network, TLS, or timeout), which permits
-    /// the one best-effort discovery re-fetch. A bare non-2xx endpoint reply
-    /// is [`AuthError::connection`], not this.
-    pub fn transport(message: impl Into<String>) -> Self {
-        Self {
-            sql_state: STATE_CONNECTION,
-            message: message.into(),
-            invalid_grant: false,
-            transport: true,
-        }
-    }
-
-    /// A credential the authorization server or data source rejected.
-    pub fn authorization(message: impl Into<String>) -> Self {
-        Self {
-            sql_state: STATE_AUTHORIZATION,
-            message: message.into(),
-            invalid_grant: false,
-            transport: false,
-        }
-    }
-
-    /// An OAuth `invalid_grant` response, which permits a fresh-flow fallback.
-    pub fn invalid_grant(message: impl Into<String>) -> Self {
-        Self {
-            sql_state: STATE_AUTHORIZATION,
-            message: message.into(),
-            invalid_grant: true,
-            transport: false,
-        }
-    }
-
-    /// The interactive consent wait expired or was cancelled, or a host-side
-    /// acquisition window was signalled (the mid-session refresh included).
-    pub fn timeout(message: impl Into<String>) -> Self {
-        Self {
-            sql_state: STATE_TIMEOUT,
-            message: message.into(),
-            invalid_grant: false,
-            transport: false,
-        }
-    }
-
-    /// Whether the authorization server answered `invalid_grant`.
-    pub fn is_invalid_grant(&self) -> bool {
-        self.invalid_grant
-    }
-
-    /// Whether the failure was a genuine transport error (network, TLS, or
-    /// timeout) rather than an endpoint reply.
-    pub fn is_transport(&self) -> bool {
-        self.transport
-    }
-}
+pub(super) use crate::auth_error::STATE_TRANSPORT;
+pub use crate::auth_error::{
+    AuthError, STATE_AUTHORIZATION, STATE_CONFIG, STATE_CONNECTION, STATE_PROTOCOL, STATE_TIMEOUT,
+};
 
 #[cfg(test)]
 mod test_support {

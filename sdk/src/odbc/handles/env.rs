@@ -20,13 +20,13 @@ use crate::odbc::attributes::AutocommitMirror;
 use crate::odbc::auth::{AuthCapabilities, Seams};
 use crate::odbc::diag::{DiagRecord, DiagSink, SqlState, sidecar_communication_message};
 use crate::odbc::error::finish_dbc;
-use crate::odbc::info::InfoValue;
 use crate::odbc::response::{map_end_tran_reply, operation_succeeded, request_failure};
 use crate::odbc::sql_normalize::{Normalizer, SqlDialect};
 use crate::odbc::{
     SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLINTEGER, SQLRETURN,
     SQLSMALLINT, SQLUSMALLINT,
 };
+use crate::odbc_info::{InfoValue, advertised_info_values};
 use crate::session::{CallDeadline, bounded_instant};
 use crate::sidecar::{
     self, CancelOutcome, CancelTarget, EstablishFailure, GrpcSidecarConnector, NotifyOutcome,
@@ -163,8 +163,7 @@ impl Session {
         supports_get_info_advertisement: bool,
         values: &[GetInfoValue],
     ) {
-        let map =
-            crate::odbc::info::advertised_info_values(supports_get_info_advertisement, values);
+        let map = advertised_info_values(supports_get_info_advertisement, values);
         *lock(&self.advertised_info) = map;
     }
 
@@ -250,7 +249,8 @@ impl Session {
         next_request_id: u64,
     ) {
         if let Some(launch) = plan.launch.as_ref() {
-            launcher::register_channel(&launch.key, Arc::downgrade(&self.channel));
+            let channel: Arc<dyn launcher::LauncherChannel> = self.channel.clone();
+            launcher::register_channel(&launch.key, Arc::downgrade(&channel));
         }
         self.install_advertised_info_from(sidecar.as_ref());
         self.channel.install(sidecar, plan);

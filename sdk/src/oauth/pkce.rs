@@ -15,9 +15,9 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
 
+use crate::auth_error::AuthError;
 use crate::oauth::config::OAuth2Config;
 use crate::oauth::http::percent_encode;
-use crate::odbc::auth::AuthError;
 use crate::secret::Secret;
 
 /// A CSPRNG PKCE verifier. The value is zeroized on drop.

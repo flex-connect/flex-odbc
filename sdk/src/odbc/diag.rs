@@ -19,7 +19,7 @@ pub const MAX_RECORDS: usize = 16;
 
 /// Hard ceiling on retained records for a fetch rowset
 /// (`MAX_ROW_ARRAY_SIZE * 4`).
-pub const MAX_FETCH_RECORDS: usize = crate::odbc::attributes::MAX_ROW_ARRAY_SIZE * 4;
+pub const MAX_FETCH_RECORDS: usize = crate::odbc::MAX_ROW_ARRAY_SIZE * 4;
 
 /// The fetch record cap: `rowset_size * (2 * bound_columns + 2)`, clamped to
 /// `MAX_RECORDS..=MAX_FETCH_RECORDS`.

@@ -13,11 +13,11 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::auth_error::AuthError;
 use crate::oauth::config::{ClientAuth, ExpiryMode, OAuth2Config, TokenResponseFields};
 use crate::oauth::http::{
     ExchangeCancel, FormRequest, HttpResponse, HttpTransport, reject_redirect,
 };
-use crate::odbc::auth::AuthError;
 use crate::secret::Secret;
 
 /// One successful token response.

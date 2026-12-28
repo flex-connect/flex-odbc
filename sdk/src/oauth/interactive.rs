@@ -15,11 +15,11 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::auth_error::AuthError;
 use crate::oauth::browser::BrowserLauncher;
 use crate::oauth::pkce;
 use crate::oauth::{ConnectCancel, ConsentGrant, InteractiveConsent};
-use crate::odbc::SQLUSMALLINT;
-use crate::odbc::auth::AuthError;
+use crate::odbc_types::{SQL_DRIVER_NOPROMPT, SQLUSMALLINT};
 use crate::secret::Secret;
 
 /// How long the accept loop sleeps between non-blocking polls.
@@ -37,7 +37,7 @@ const ERROR_PAGE: &str = "<!doctype html><html><head><meta charset=\"utf-8\"><ti
 /// `SQL_DRIVER_NOPROMPT` never opens a browser; `SQL_DRIVER_PROMPT`,
 /// `SQL_DRIVER_COMPLETE`, and `SQL_DRIVER_COMPLETE_REQUIRED` may.
 pub(crate) fn interactive_allowed(completion: SQLUSMALLINT) -> bool {
-    completion != crate::odbc::SQL_DRIVER_NOPROMPT
+    completion != SQL_DRIVER_NOPROMPT
 }
 
 /// The loopback authorization-code consent.
