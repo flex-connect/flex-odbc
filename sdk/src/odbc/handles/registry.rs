@@ -36,7 +36,7 @@ impl HandleObject {
             HandleObject::Env(env) => env.diags(),
             HandleObject::Dbc(dbc) => dbc.diags(),
             HandleObject::Stmt(stmt) => stmt.diags(),
-            HandleObject::Desc(desc) => &desc.diags,
+            HandleObject::Desc(desc) => desc.diags(),
         }
     }
 }
@@ -352,7 +352,7 @@ pub fn free(handle_type: i16, handle: SQLHANDLE) -> SQLRETURN {
             // through SQLFreeHandle is invalid use of an automatically
             // allocated handle, and it stays live.
             if desc.kind().is_some() {
-                desc.diags.set(
+                desc.diags().set(
                     SqlState::InvalidUseOfAutoAllocatedDesc,
                     0,
                     "Invalid use of an automatically allocated descriptor handle",

@@ -1612,7 +1612,7 @@ mod tests {
         let expected = format!("{MESSAGE_PREFIX}[MockDB]missing");
         assert_eq!(read_rec_ansi(SQL_HANDLE_STMT, stmt_handle, 1).3, expected);
         desc_object
-            .diags
+            .diags()
             .set_reply(&[], DiagRecord::new("42S02", 0, "missing"), SQL_ERROR);
         assert_eq!(read_rec_ansi(SQL_HANDLE_DESC, desc_handle, 1).3, expected);
 
@@ -1830,7 +1830,7 @@ mod tests {
 
         let desc = handles::alloc_desc(dbc_id).expect("desc");
         let desc_object = handles::get_desc(desc).expect("desc");
-        desc_object.diags.set("IM002", 0, "message");
+        desc_object.diags().set("IM002", 0, "message");
         let (rc, text, _) = read_ansi(
             SQL_HANDLE_DESC,
             handles::to_handle(desc.get()),
