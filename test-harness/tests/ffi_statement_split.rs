@@ -98,7 +98,7 @@ const STATEMENT_ENTRYPOINTS: [&str; 64] = [
     "SQLCopyDesc",
 ];
 
-const STATEMENT_TESTS: [&str; 37] = [
+const STATEMENT_TESTS: [&str; 39] = [
     "header_field_ignores_rec_number_on_ard_and_explicit_descriptor",
     "cursor_name_copy_keeps_whole_encoded_characters",
     "catalog_pages_map_datetime_codes_and_binary_precision",
@@ -136,6 +136,8 @@ const STATEMENT_TESTS: [&str; 37] = [
     "wide_column_detail_truncation_is_pair_safe",
     "bulk_budget_stops_before_the_row_that_exceeds_the_limit",
     "bulk_request_reserve_and_row_lengths_match_the_encoded_envelope",
+    "cursor_name_w_lone_surrogate_is_22018",
+    "set_desc_fieldw_lone_surrogate_is_22018",
 ];
 
 const EXPORTED_SYMBOL_COUNT: usize = 96;
