@@ -9,7 +9,10 @@ use std::borrow::Cow;
 use flex_odbc_proto::{AttributeResponse, Diagnostic, OperationResponse, OperationStatus};
 
 use crate::error::IpcError;
-use crate::odbc::diag::{DiagRecord, DiagSink, SqlState, StateCode, unexpected_reply_message};
+use crate::odbc::diag::{
+    DiagRecord, DiagSink, SqlState, StateCode, sidecar_communication_message,
+    unexpected_reply_message,
+};
 use crate::odbc::error::{Fate, OdbcError};
 use crate::odbc::*;
 
@@ -57,7 +60,7 @@ pub(in crate::odbc) fn request_failure(
     // The formatted message includes the peer's error text; the sink bounds it
     // before it reaches the diagnostic record so a hostile transport error
     // cannot grow it.
-    let message = format!("Sidecar communication failed{context}: {error}");
+    let message = sidecar_communication_message(context, &error);
     let fate = if error.transport_applied_fate() {
         Fate::None
     } else {

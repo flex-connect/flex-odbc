@@ -17,6 +17,7 @@ use crate::oauth::device::{DeviceCodeClock, DeviceCodePresenter};
 use crate::oauth::http::{ExchangeCancel, FormRequest, HttpTransport};
 use crate::oauth::pkce::{self, CodeVerifier};
 use crate::oauth::{ConnectCancel, InteractiveConsent, device, discovery, token};
+use crate::odbc::diag::sidecar_communication_message;
 use crate::secret::Secret;
 use crate::sync::MutexExt;
 
@@ -769,7 +770,7 @@ impl RetryPolicy {
                     Ok(failure_body(
                         &body,
                         Self::sql_state(RefreshFailure::Transport, ""),
-                        &format!("Sidecar communication failed during refresh_auth: {error}"),
+                        &sidecar_communication_message(" during refresh_auth", error),
                     )),
                     retry_possible,
                 );
@@ -811,9 +812,7 @@ impl RetryPolicy {
                             Ok(failure_body_for(
                                 get_info,
                                 Self::sql_state(RefreshFailure::Transport, ""),
-                                &format!(
-                                    "Sidecar communication failed during the OAuth2 retry: {error}"
-                                ),
+                                &sidecar_communication_message(" during the OAuth2 retry", error),
                             )),
                             retry_possible,
                         )

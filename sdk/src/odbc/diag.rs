@@ -61,6 +61,15 @@ pub const STRING_TRUNCATED_MESSAGE: &str = "String data, right truncated";
 /// The standard message for an invalid string or buffer length.
 pub const INVALID_LENGTH_MESSAGE: &str = "Invalid string or buffer length";
 
+/// The message for a sidecar transport failure with `context` inserted after
+/// the prefix.
+pub(crate) fn sidecar_communication_message(
+    context: &str,
+    error: impl std::fmt::Display,
+) -> String {
+    format!("Sidecar communication failed{context}: {error}")
+}
+
 /// Every SQLSTATE code the host posts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SqlState {
@@ -633,11 +642,7 @@ impl DiagSink {
         context: &str,
         error: impl std::fmt::Display,
     ) {
-        self.set(
-            state,
-            0,
-            format!("Sidecar communication failed{context}: {error}"),
-        );
+        self.set(state, 0, sidecar_communication_message(context, error));
     }
 
     /// Append the standard right-truncation warning (`01004`).

@@ -7,7 +7,7 @@ use crate::odbc::convert::types::{SQL_C_BINARY, SQL_C_CHAR, SQL_C_WCHAR};
 use crate::odbc::descriptor::Descriptor;
 
 use crate::ipc::grpc::MAX_MESSAGE_SIZE;
-use crate::odbc::diag::{DiagRecord, DiagSink};
+use crate::odbc::diag::{DiagRecord, DiagSink, INVALID_LENGTH_MESSAGE};
 
 /// Which bulk operation a request carries.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -603,7 +603,7 @@ fn collect_bulk_values(
             let nts_allowed = length == SQLLEN::from(SQL_NTS)
                 && matches!(binding.target_type, SQL_C_CHAR | SQL_C_WCHAR | SQL_C_BINARY);
             if !nts_allowed {
-                return Err(RowFailure::new("HY090", "Invalid string or buffer length"));
+                return Err(RowFailure::new("HY090", INVALID_LENGTH_MESSAGE));
             }
         }
         // SAFETY: the binding's target buffer and indicator are the
