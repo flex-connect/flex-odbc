@@ -889,6 +889,18 @@ and never dismisses or un-dismisses a CodeQL alert.
   `OAuth2Auth.access_token`; `oauth_flow.rs:672-673` clones the retry body.
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §1.4
   marks fixed; this ledger keeps the residual open (see Disputes).
+- **Status update (2026-12-28): fixed.** `OAuth2Auth` zeroizes
+  `access_token` on drop, and `Request` zeroizes every secret-bearing body
+  field on drop through `zeroize_body` (connect/browse/auth-config strings,
+  Basic/Bearer/API-key/OAuth2/certificate material, refresh auth, query
+  text, parameter cells, attribute text, set-pos and bulk values) in
+  `crates/flex-odbc-proto/src/lib.rs` on the host send path. The
+  `RetryPolicy::run` guard (`sdk/src/odbc/auth/oauth_flow.rs`) zeroizes
+  the original body on every non-retry return and moves it into `send` on
+  the retry path; the retry body clone is wiped by `Request` drop.
+  `sdk/src/sidecar.rs` `request_as` also zeroizes a body on its
+  pre-request early returns. The server-side `Request.body.take()` bypass
+  is deferred. No wire, proto field, diagnostic, or behavior change.
 
 ### G6-6 — accepted — Low–Medium — `RequestContext` Debug carries the raw connection string
 - **Evidence.** `#[derive(Debug, Clone, Copy)]` with
@@ -1448,10 +1460,12 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
 
 - No finding is disputed.
 - G6-5 vs Grok: Grok's progress table §1.4 marks secrets in non-zeroized
-  buffers fixed; this ledger keeps G6-5 open (partially fixed) because
-  `sdk/src/odbc/auth/material.rs:164` and `sdk/src/odbc/auth/oauth_flow.rs:744`
-  still clone the token into a plain `OAuth2Auth.access_token`, and
-  `oauth_flow.rs:672-673` clones the retry body. No status change.
+  buffers fixed; this ledger now agrees. The 2026-12-26 residual
+  (`sdk/src/odbc/auth/material.rs:164` and
+  `sdk/src/odbc/auth/oauth_flow.rs:745` plain `OAuth2Auth.access_token`,
+  `oauth_flow.rs:674` retry body clone) is fixed by the 2026-12-28
+  `OAuth2Auth`/`Request` drop zeroization
+  (`crates/flex-odbc-proto/src/lib.rs`).
 - G6-16 vs Grok: Grok's progress table §3.3 marks ANSI double decode fixed
   "per ledger scope; not re-checked line by line"; this ledger keeps G6-16 open
   (partially fixed) because `sdk/src/odbc/ffi/strings.rs:161-168` still uses

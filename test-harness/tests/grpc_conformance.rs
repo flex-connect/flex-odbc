@@ -1098,7 +1098,9 @@ fn oauth2(access_token: &str) -> OAuth2Auth {
     OAuth2Auth {
         access_token: access_token.to_owned(),
         token_type: "Bearer".to_owned(),
-        ..Default::default()
+        expires_at_unix_seconds: 0,
+        scope: String::new(),
+        issuer: String::new(),
     }
 }
 

@@ -443,9 +443,9 @@ mod tests {
             &self,
             request: TonicRequest<Request>,
         ) -> Result<TonicResponse<Response>, flex_odbc_proto::tonic::Status> {
-            let request = request.into_inner();
+            let mut request = request.into_inner();
             let request_id = request.request_id;
-            let body = match request.body {
+            let body = match request.body.take() {
                 Some(request::Body::Hello(_)) => response::Body::Hello(HelloResponse {
                     version: PROTOCOL_VERSION,
                     implementation: "test".to_owned(),

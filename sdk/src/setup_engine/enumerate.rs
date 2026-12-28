@@ -134,11 +134,11 @@ mod tests {
             &self,
             request: TonicRequest<Request>,
         ) -> Result<TonicResponse<Response>, Status> {
-            let request = request.into_inner();
+            let mut request = request.into_inner();
             let request_id = request.request_id;
             let (body, hang) = {
                 let mut state = self.state.lock_recover();
-                match request.body {
+                match request.body.take() {
                     Some(request::Body::Hello(hello)) => {
                         state.frames.push("hello");
                         state.hello_enumeration.push(hello.supports_enumeration);

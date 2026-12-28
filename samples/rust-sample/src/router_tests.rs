@@ -335,7 +335,9 @@ fn refresh_auth_replies_with_its_own_body() {
             auth: Some(OAuth2Auth {
                 access_token: "refreshed".to_owned(),
                 token_type: "Bearer".to_owned(),
-                ..Default::default()
+                expires_at_unix_seconds: 0,
+                scope: String::new(),
+                issuer: String::new(),
             }),
         }),
     );

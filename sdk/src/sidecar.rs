@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use flex_odbc_proto::{
     AllocEnvRequest, CancelRequest, GetInfoValue, HelloRequest, HelloResponse, OperationResponse,
-    Request, request, response,
+    Request, request, response, zeroize_body,
 };
 use prost::Message as _;
 
@@ -410,7 +410,7 @@ impl Sidecar {
     fn request_as(
         &self,
         request_id: u64,
-        body: request::Body,
+        mut body: request::Body,
         deadline: CallDeadline,
         mut in_flight: InFlight,
     ) -> Result<response::Body, IpcError> {
@@ -429,12 +429,19 @@ impl Sidecar {
         // The in-flight record carries the same instant, so a cancel of a
         // request with no ODBC deadline still waits under the backstop.
         in_flight.deadline = Some(bound.at);
-        let _slot = self.session.acquire_until(bound.at, bound.report)?;
+        let _slot = match self.session.acquire_until(bound.at, bound.report) {
+            Ok(slot) => slot,
+            Err(error) => {
+                zeroize_body(&mut body);
+                return Err(error);
+            }
+        };
         // The slot is ours: the request is no longer queued for cancellation.
         if queued.as_ref().is_some_and(|queued| queued.is_cancelled()) {
             // A cancel tripped this request before its frame was written. The
             // transport reports a neutral cancellation; the ODBC layer maps it
             // to the cancel state.
+            zeroize_body(&mut body);
             return Err(IpcError::Cancelled);
         }
         drop(queued);
@@ -444,6 +451,7 @@ impl Sidecar {
         self.flush_deferred();
 
         if self.session.is_dead() {
+            zeroize_body(&mut body);
             return Err(IpcError::Closed);
         }
 
@@ -1888,7 +1896,7 @@ mod tests {
         let sent = requests
             .recv()
             .expect("the cancel frame reaches the writer");
-        match sent.body {
+        match &sent.body {
             Some(request::Body::Cancel(cancel)) => {
                 assert_eq!(cancel.target_request_id, 41);
             }
@@ -2133,10 +2141,10 @@ mod tests {
                 let first = requests.recv().expect("original");
                 session.dispatch(operation_reply(first.request_id, false, "28000"));
                 let refresh = requests.recv().expect("refresh");
-                match refresh.body {
+                match &refresh.body {
                     Some(request::Body::RefreshAuth(refresh)) => {
                         assert_eq!(refresh.connection_id, 7);
-                        let auth = refresh.auth.expect("OAuth2Auth");
+                        let auth = refresh.auth.as_ref().expect("OAuth2Auth");
                         assert!(!auth.access_token.is_empty());
                         assert_eq!(auth.token_type, "Bearer");
                         assert!(
@@ -2978,7 +2986,7 @@ mod grpc_tests {
         ) -> Result<TonicResponse<Response>, Status> {
             let request = request.into_inner();
             let request_id = request.request_id;
-            match request.body {
+            match &request.body {
                 Some(request::Body::Cancel(_)) => std::future::pending::<()>().await,
                 _ if request_id == 1 => {
                     self.started.send(()).unwrap_or(());

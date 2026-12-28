@@ -461,7 +461,7 @@ enum CatalogRequest {
 
 impl SessionHandler for Router {
     #[allow(clippy::too_many_lines)]
-    fn call(&mut self, request: Request, token: CancelToken) -> SessionReply {
+    fn call(&mut self, mut request: Request, token: CancelToken) -> SessionReply {
         let request_id = request.request_id;
         if request.protocol_version != PROTOCOL_VERSION {
             let response = Response {
@@ -480,7 +480,7 @@ impl SessionHandler for Router {
                 close: true,
             };
         }
-        let Some(body) = request.body else {
+        let Some(body) = request.body.take() else {
             let response = Response {
                 protocol_version: PROTOCOL_VERSION,
                 request_id,

@@ -1663,12 +1663,12 @@ mod tests {
             &self,
             request: TonicRequest<Request>,
         ) -> Result<TonicResponse<Response>, Status> {
-            let request = request.into_inner();
+            let mut request = request.into_inner();
             let request_id = request.request_id;
             let body = {
                 let mut state = self.state.lock_recover();
                 let caps = state.caps.expect("caps installed");
-                match request.body {
+                match request.body.take() {
                     Some(request::Body::Hello(hello)) => {
                         state.hello_integrated.push(hello.supports_integrated_auth);
                         state
@@ -2769,7 +2769,7 @@ mod tests {
             &self,
             request: TonicRequest<Request>,
         ) -> Result<TonicResponse<Response>, Status> {
-            let request = request.into_inner();
+            let mut request = request.into_inner();
             let request_id = request.request_id;
             if matches!(&request.body, Some(request::Body::SetAttribute(_)))
                 && self
@@ -2781,7 +2781,7 @@ mod tests {
             }
             let body = {
                 let mut state = self.state.lock_recover();
-                match request.body {
+                match request.body.take() {
                     Some(request::Body::Hello(_)) => {
                         state.frames.push(Frame::Hello);
                         if self.flags.hello_failure.load(Ordering::SeqCst) {
