@@ -166,8 +166,8 @@ fn cancel_handle_impl(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN 
             let Ok(DescCtx { desc, .. }) = DescCtx::resolve(handle) else {
                 return SQL_INVALID_HANDLE;
             };
-            desc.diags.clear();
-            desc.diags.set(
+            desc.diags().clear();
+            desc.diags().set(
                 SqlState::InvalidAttributeIdentifier,
                 0,
                 "Invalid handle type for cancellation",

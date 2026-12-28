@@ -410,8 +410,9 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
 - **Smallest proposed fix.** Make `diags` private and expose the needed
   accessor(s).
 - **Scope.** One reviewable PR.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 L3);
-  re-verified at HEAD `45489c17`.
+- **Status.** fixed (2026-12-28, task refactor-dp14-descriptor-diags-private).
+  From the Grok review reconciliation (Grok 2026-12-24 L3); re-verified at HEAD
+  `45489c17`.
 
 ### DP15 — low — DP-COUPLING — `code-path`
 
@@ -611,7 +612,7 @@ were not minted as DP IDs; L10 is covered by an Accepted by design entry.
 | M10 | DP11 | Medium | Mock sidecar `mod.rs` is 10,741 lines with string-based mode dispatch | open |
 | L1 | DP12 | Low | FFI code still passes statement ids as `usize` | open |
 | L2 | DP13 | Low | `take_cursor` means both "check out" and "discard" | open |
-| L3 | DP14 | Low | `Descriptor.diags` is `pub` | open |
+| L3 | DP14 | Low | `Descriptor.diags` is `pub` | fixed |
 | L4 | DP15 | Low | `TIMEOUT_OVERRIDE_MS` test seam is not behind `test-seams` | fixed |
 | L5 | DP16 | Low | `Cursor` exposes public fields read directly by statement code | open |
 | L6 | DP17 | Low | `SidecarCapabilities` sits behind a `Mutex` and is cloned on every read | fixed |

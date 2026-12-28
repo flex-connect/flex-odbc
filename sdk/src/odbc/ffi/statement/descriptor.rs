@@ -56,7 +56,7 @@ fn descriptor_need_data_gate(desc: &crate::odbc::descriptor::Descriptor) -> Opti
     }
     let diags = match desc.kind() {
         Some(_) => stmt.diags(),
-        None => &desc.diags,
+        None => desc.diags(),
     };
     diags.set(
         SqlState::FunctionSequenceError,
@@ -75,7 +75,7 @@ fn descriptor_active_phase_gate(desc: &crate::odbc::descriptor::Descriptor) -> O
     }
     let diags = match desc.kind() {
         Some(_) => stmt.diags(),
-        None => &desc.diags,
+        None => desc.diags(),
     };
     diags.set(
         SqlState::FunctionSequenceError,
@@ -241,7 +241,7 @@ unsafe fn get_desc_field(request: DescFieldRequest) -> SQLRETURN {
     let statement = desc.kind().and_then(|_| parent_statement(&desc));
     let diags = match &statement {
         Some(stmt) => stmt.diags(),
-        None => &desc.diags,
+        None => desc.diags(),
     };
     diags.clear();
     if let Some(return_code) = descriptor_need_data_gate(&desc) {
@@ -663,11 +663,11 @@ unsafe fn get_desc_rec<E: OdbcText>(
     if let Some(return_code) = descriptor_need_data_gate(&desc) {
         return return_code;
     }
-    desc.diags.clear();
+    desc.diags().clear();
 
     let record_number = i32::from(rec_number);
     if record_number < 0 {
-        desc.diags.set(
+        desc.diags().set(
             SqlState::InvalidDescriptorIndex,
             0,
             "Invalid descriptor index",
@@ -684,7 +684,7 @@ unsafe fn get_desc_rec<E: OdbcText>(
         match desc.kind() {
             Some(DescriptorKind::Ird) => {
                 let Some(stmt) = parent_statement(&desc) else {
-                    desc.diags.set(
+                    desc.diags().set(
                         SqlState::AssociatedStatementNotPrepared,
                         0,
                         "Associated statement is not prepared",
@@ -693,7 +693,7 @@ unsafe fn get_desc_rec<E: OdbcText>(
                 };
                 bookmark_mode = stmt.attributes().bookmark_mode();
                 if bookmark_mode == BookmarkMode::Off {
-                    desc.diags.set(
+                    desc.diags().set(
                         SqlState::InvalidDescriptorIndex,
                         0,
                         "Invalid descriptor index",
@@ -701,7 +701,7 @@ unsafe fn get_desc_rec<E: OdbcText>(
                     return SQL_ERROR;
                 }
                 if !(stmt.is_prepared() || stmt.row_count().is_some()) {
-                    desc.diags.set(
+                    desc.diags().set(
                         SqlState::AssociatedStatementNotPrepared,
                         0,
                         "Associated statement is not prepared",
@@ -713,7 +713,7 @@ unsafe fn get_desc_rec<E: OdbcText>(
                 }
             }
             Some(DescriptorKind::Apd) | Some(DescriptorKind::Ipd) => {
-                desc.diags.set(
+                desc.diags().set(
                     SqlState::InvalidDescriptorIndex,
                     0,
                     "Invalid descriptor index",
@@ -730,7 +730,7 @@ unsafe fn get_desc_rec<E: OdbcText>(
         let prepared_or_executed = parent_statement(&desc)
             .is_some_and(|stmt| stmt.is_prepared() || stmt.row_count().is_some());
         if !prepared_or_executed {
-            desc.diags.set(
+            desc.diags().set(
                 SqlState::AssociatedStatementNotPrepared,
                 0,
                 "Associated statement is not prepared",
@@ -759,11 +759,11 @@ unsafe fn get_desc_rec<E: OdbcText>(
     let name_code =
         unsafe { E::write_desc_name(name, buffer_length, &name_text, string_length_pointer) };
     if name_code == SQL_ERROR {
-        desc.diags.invalid_length();
+        desc.diags().invalid_length();
         return SQL_ERROR;
     }
     if name_code == SQL_SUCCESS_WITH_INFO {
-        desc.diags.truncated_warning();
+        desc.diags().truncated_warning();
         return_code = SQL_SUCCESS_WITH_INFO;
     }
 
@@ -883,7 +883,7 @@ fn set_desc_rec(
     if let Some(return_code) = descriptor_need_data_gate(&desc) {
         return return_code;
     }
-    desc.diags.clear();
+    desc.diags().clear();
 
     let data_ptr = (!data_pointer.is_null()).then_some(data_pointer as usize);
     let octet_length_ptr =
@@ -903,7 +903,7 @@ fn set_desc_rec(
     ) {
         Ok(()) => SQL_SUCCESS,
         Err(error) => {
-            set_descriptor_set_error(&desc.diags, error);
+            set_descriptor_set_error(desc.diags(), error);
             SQL_ERROR
         }
     }
@@ -1056,11 +1056,11 @@ fn copy_desc(source_desc_handle: SQLHDESC, target_desc_handle: SQLHDESC) -> SQLR
     if let Some(return_code) = descriptor_active_phase_gate(&target) {
         return return_code;
     }
-    target.diags.clear();
+    target.diags().clear();
 
     // An IRD cannot be a copy target; the reference spells this out as HY016.
     if target.kind() == Some(DescriptorKind::Ird) {
-        target.diags.set(
+        target.diags().set(
             SqlState::CannotModifyImplementationRowDesc,
             0,
             "Cannot modify an implementation row descriptor",
@@ -1073,7 +1073,7 @@ fn copy_desc(source_desc_handle: SQLHDESC, target_desc_handle: SQLHDESC) -> SQLR
         let prepared_or_executed = parent_statement(&source)
             .is_some_and(|stmt| stmt.is_prepared() || stmt.row_count().is_some());
         if !prepared_or_executed {
-            target.diags.set(
+            target.diags().set(
                 SqlState::AssociatedStatementNotPrepared,
                 0,
                 "Associated statement is not prepared",
@@ -1085,7 +1085,7 @@ fn copy_desc(source_desc_handle: SQLHDESC, target_desc_handle: SQLHDESC) -> SQLR
         // Copying `SQL_DESC_DATA_PTR` runs the target descriptor's consistency
         // check; the first inconsistent record aborts the call.
         if let Err(error) = target.copy_from(&source) {
-            target.diags.set(error.sql_state(), 0, error.message());
+            target.diags().set(error.sql_state(), 0, error.message());
             return SQL_ERROR;
         }
     }
@@ -1114,11 +1114,11 @@ unsafe fn set_desc_field(
     if let Some(return_code) = descriptor_need_data_gate(&desc) {
         return return_code;
     }
-    desc.diags.clear();
+    desc.diags().clear();
 
     let field = field_identifier as SQLUSMALLINT;
     let Some(mut value_kind) = set_field_value_kind(field) else {
-        desc.diags.set(
+        desc.diags().set(
             SqlState::InvalidDescriptorFieldIdentifier,
             0,
             "Invalid descriptor field identifier",
@@ -1144,7 +1144,7 @@ unsafe fn set_desc_field(
         DescriptorFieldValueKind::Pointer => DescriptorFieldValue::Pointer(value_pointer as usize),
         DescriptorFieldValueKind::Text => {
             if buffer_length < 0 && buffer_length != SQLINTEGER::from(SQL_NTS) {
-                desc.diags.invalid_length();
+                desc.diags().invalid_length();
                 return SQL_ERROR;
             }
             // The ANSI identifier-length rule is checked before the text is
@@ -1153,7 +1153,7 @@ unsafe fn set_desc_field(
             if matches!(text_width, DescriptorTextWidth::Ansi)
                 && let Err(error) = desc.check_name_field(i32::from(rec_number), buffer_length)
             {
-                set_descriptor_set_error(&desc.diags, error);
+                set_descriptor_set_error(desc.diags(), error);
                 return SQL_ERROR;
             }
             let text = match text_width {
@@ -1178,7 +1178,7 @@ unsafe fn set_desc_field(
             match text {
                 Ok(text) => DescriptorFieldValue::Text(text),
                 Err(_) => {
-                    desc.diags.invalid_length();
+                    desc.diags().invalid_length();
                     return SQL_ERROR;
                 }
             }
@@ -1188,7 +1188,7 @@ unsafe fn set_desc_field(
     match desc.set_field(i32::from(rec_number), field, value) {
         Ok(()) => SQL_SUCCESS,
         Err(error) => {
-            set_descriptor_set_error(&desc.diags, error);
+            set_descriptor_set_error(desc.diags(), error);
             SQL_ERROR
         }
     }

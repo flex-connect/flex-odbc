@@ -201,7 +201,7 @@ pub struct Descriptor {
     /// records so `SQL_DESC_COUNT` is unaffected (ADR 0010 decision 14). Only
     /// an ARD or an explicitly allocated application descriptor uses it.
     bookmark: Mutex<BookmarkRecordFields>,
-    pub diags: DiagSink,
+    diags: DiagSink,
 }
 
 /// The three ARD header fields a fetch needs, read under one lock.
@@ -262,6 +262,11 @@ impl Descriptor {
             DescriptorRole::Implicit(kind) => Some(kind),
             DescriptorRole::Explicit => None,
         }
+    }
+
+    /// The descriptor's diagnostic sink.
+    pub fn diags(&self) -> &DiagSink {
+        &self.diags
     }
 
     /// The parent handle: the statement for an implicit descriptor, the

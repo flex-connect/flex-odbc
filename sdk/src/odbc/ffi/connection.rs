@@ -1386,7 +1386,7 @@ pub unsafe extern "system" fn SQLEndTran(
                         }
                         if let Ok(cx) = DescCtx::resolve(handle) {
                             cx.desc
-                                .diags
+                                .diags()
                                 .set(SqlState::InvalidAttributeIdentifier, 0, message);
                             return SQL_ERROR;
                         }
