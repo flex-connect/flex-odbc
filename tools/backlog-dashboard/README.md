@@ -48,17 +48,14 @@ Server options:
 The tool may live in a linked worktree; it resolves the primary checkout (the
 one that owns `.local/queue/`) automatically.
 
-## Sources
+## Data
 
-| Source | Where it reads | Open items |
-|---|---|---|
-| Queue | `.local/queue/tasks.json` (status != `done`) joined to `docs/tracking/items.csv` | items with a live queue task, plus legacy tasks with a synthetic id |
-| Tracking | `docs/tracking/items.csv` | non-terminal items (`resolved` and `wontfix` excluded) without a queue task |
-
-A queue task's id is its tracking item id, so the dashboard shows one row per
-item: the tracking item merged with its live queue task (status, stage, lane,
-attempts, PR, progress). Legacy tasks with a synthetic id join through the
-item's `task` column, or an item id matching the task id.
+Every row comes from `docs/tracking/items.csv`; non-terminal items (`resolved`
+and `wontfix` excluded) are shown. A queue task's id is its tracking item id,
+so the dashboard shows one row per item: the tracking item merged with its live
+queue task from `.local/queue/tasks.json` (status, stage, lane, attempts, PR,
+progress). Legacy tasks with a synthetic id join through the item's `task`
+column, or an item id matching the task id.
 
 Tracking items show their `state` in the Status column; the status filter
 groups them into `open`, `pending`, `doing`, `deferred`, `blocked`,
@@ -144,7 +141,6 @@ Deep link to an item: `http://127.0.0.1:8765/#item=tracking:T-1`.
   column to toggle that priority in the Items filter.
 - **By category** — ranked horizontal bars, top 10 plus Other; click a bar to
   filter.
-- **By source** — tall segmented bar with legend; click a segment to filter.
 
 Each chart has a **Table** toggle for the same values in tabular form.
 
@@ -153,16 +149,15 @@ Each chart has a **Table** toggle for the same values in tabular form.
 Search, show dismissed, and show covered items scope the KPIs, charts, and
 table together.
 
-Source, priority, category, and status are multi-select dropdowns: open one and
-tick any number of values (for example Queue + Tracking, P0 + P1, or Open +
-Deferred). Each option shows its faceted count — how many items would match if
-you added it — and the button label reads "All …", the single value, or "N
-selected". The **All** row clears that dimension. Clicking a priority column,
-KPI tile, category bar, or source segment toggles that value in the matching
-dropdown.
+Priority, category, and status are multi-select dropdowns: open one and tick
+any number of values (for example P0 + P1, or Open + Deferred). Each option
+shows its faceted count — how many items would match if you added it — and the
+button label reads "All …", the single value, or "N selected". The **All** row
+clears that dimension. Clicking a priority column, KPI tile, or category bar
+toggles that value in the matching dropdown.
 
-The priority, status, source, and category selections are lenses on the
-**Items list only** — the KPI row and charts keep showing the full
-distribution, so the counts stay stable and the charts do not cross-filter
-each other while you toggle. The selections combine to filter the Items list,
-and its subtitle shows the active selections.
+The priority, status, and category selections are lenses on the **Items list
+only** — the KPI row and charts keep showing the full distribution, so the
+counts stay stable and the charts do not cross-filter each other while you
+toggle. The selections combine to filter the Items list, and its subtitle shows
+the active selections.

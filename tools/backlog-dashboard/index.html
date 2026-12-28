@@ -175,7 +175,7 @@
   .tile-prio { display: inline-flex; align-items: center; gap: 6px; }
   .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
 
-  .charts { display: grid; grid-template-columns: 1fr 1.35fr 1fr; gap: 12px; margin-bottom: 14px; }
+  .charts { display: grid; grid-template-columns: 1fr 1.35fr; gap: 12px; margin-bottom: 14px; }
   .card {
     background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
     padding: 14px 16px; box-shadow: var(--shadow); min-width: 0;
@@ -190,18 +190,7 @@
   .chart-table td:not(:first-child), table.twin td:not(:first-child) { text-align: right; }
   .chart-table th:not(:first-child), table.twin th:not(:first-child) { text-align: right; }
 
-  .segbar { display: flex; gap: 2px; height: 28px; margin: 10px 0 12px; }
-  .seg {
-    height: 28px; border-radius: 4px; min-width: 0; display: flex; align-items: center;
-    padding-left: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
-    overflow: visible; white-space: nowrap; transition: opacity 0.12s ease;
-  }
   .dim { opacity: 0.3; transition: opacity 0.12s ease; }
-  .seg:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-  .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--text); }
-  .legend-item { display: inline-flex; align-items: center; gap: 6px; }
-  .swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; flex: none; }
-  .legend-count { color: var(--text-2); }
 
   .mark { cursor: pointer; }
   .mark:hover, .mark:focus { filter: brightness(1.12); }
@@ -238,7 +227,6 @@
   .id-copy-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .prio-badge { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12px; white-space: nowrap; }
   .manual-tag { font-size: 10px; font-weight: 500; color: var(--text-2); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; margin-left: 4px; }
-  .src-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; }
   .age { font-variant-numeric: tabular-nums; color: var(--text-2); white-space: nowrap; }
   .chev { color: var(--text-2); font-size: 11px; }
 
@@ -342,12 +330,6 @@
 
   <section class="filters" aria-label="Filters">
     <input id="f-q" type="search" placeholder="Search title, id, category, notes…" aria-label="Search">
-    <div class="ms" id="f-source">
-      <button type="button" class="ms-btn" aria-haspopup="true" aria-expanded="false" aria-label="Source">
-        <span class="ms-label">All sources</span><span class="ms-caret">▾</span>
-      </button>
-      <div class="ms-panel" hidden></div>
-    </div>
     <div class="ms" id="f-priority">
       <button type="button" class="ms-btn" aria-haspopup="true" aria-expanded="false" aria-label="Priority">
         <span class="ms-label">All priorities</span><span class="ms-caret">▾</span>
@@ -384,19 +366,11 @@
     </article>
     <article class="card">
       <div class="card-head">
-        <div><h2>By category</h2><p class="card-sub">Top categories across all sources</p></div>
+        <div><h2>By category</h2><p class="card-sub">Top categories across all open items</p></div>
         <button class="btn btn-sm" type="button" data-table-toggle="category" aria-pressed="false">Table</button>
       </div>
       <div class="chart" id="chart-category"></div>
       <div class="chart-table" id="table-category" hidden></div>
-    </article>
-    <article class="card">
-      <div class="card-head">
-        <div><h2>By source</h2><p class="card-sub">Where the open items live</p></div>
-        <button class="btn btn-sm" type="button" data-table-toggle="source" aria-pressed="false">Table</button>
-      </div>
-      <div class="chart" id="chart-source"></div>
-      <div class="chart-table" id="table-source" hidden></div>
     </article>
   </section>
 
@@ -444,11 +418,6 @@
 (() => {
   'use strict';
 
-  const SOURCE_META = {
-    queue:    { label: 'Queue',    color: 'var(--series-1)' },
-    tracking: { label: 'Tracking', color: 'var(--series-2)' },
-  };
-  const SOURCE_ORDER = ['queue', 'tracking'];
   const PRIORITIES = ['P0', 'P1', 'P2', 'P3'];
   const PRIORITY_LABELS = { P0: 'Critical', P1: 'High', P2: 'Medium', P3: 'Low' };
   const PRIORITY_COLORS = {
@@ -461,7 +430,6 @@
     revision: null,
     filters: {
       q: '',
-      sources: new Set(),
       priorities: new Set(),
       categories: new Set(),
       statuses: new Set(),
@@ -470,7 +438,7 @@
     },
     sort: { key: 'priority', dir: 1 },
     expanded: new Set(),
-    chartTable: { priority: false, category: false, source: false },
+    chartTable: { priority: false, category: false },
     pendingRender: false,
     lastUpdate: null,
     polling: false,
@@ -583,12 +551,11 @@
     return items.filter((it) => {
       if (it.dismissed && !f.showDismissed) return false;
       if (it.covered_by && !f.showCovered) return false;
-      if (!ignored.includes('source') && f.sources.size && !f.sources.has(it.source)) return false;
       if (!ignored.includes('priority') && f.priorities.size && !f.priorities.has(it.priority)) return false;
       if (!ignored.includes('category') && f.categories.size && !f.categories.has(it.category)) return false;
       if (!ignored.includes('status') && f.statuses.size && !f.statuses.has(it.status_group)) return false;
       if (q) {
-        const hay = [it.title, it.id, it.category, it.notes, it.status_label, it.source]
+        const hay = [it.title, it.id, it.category, it.notes, it.status_label]
           .join(' ').toLowerCase();
         if (!hay.includes(q)) return false;
       }
@@ -607,13 +574,11 @@
 
   function sortItems(items) {
     const { key, dir } = state.sort;
-    const srcIdx = (it) => SOURCE_ORDER.indexOf(it.source);
     const prioIdx = (it) => PRIORITIES.indexOf(it.priority);
     const cmp = (a, b) => {
       let va, vb;
       switch (key) {
         case 'priority': va = prioIdx(a); vb = prioIdx(b); break;
-        case 'source': va = srcIdx(a); vb = srcIdx(b); break;
         case 'category': va = a.category.toLowerCase(); vb = b.category.toLowerCase(); break;
         case 'status': va = a.status_label.toLowerCase(); vb = b.status_label.toLowerCase(); break;
         case 'age': {
@@ -629,7 +594,6 @@
       if (va < vb) return -1 * dir;
       if (va > vb) return 1 * dir;
       if (prioIdx(a) !== prioIdx(b)) return prioIdx(a) - prioIdx(b);
-      if (srcIdx(a) !== srcIdx(b)) return srcIdx(a) - srcIdx(b);
       const aa = a.age_days == null ? -1 : a.age_days;
       const ab = b.age_days == null ? -1 : b.age_days;
       if (aa !== ab) return ab - aa;
@@ -960,94 +924,9 @@
     chartEl.replaceChildren(svg);
   }
 
-  function renderSourceChart(items) {
-    const chartEl = document.getElementById('chart-source');
-    const tableEl = document.getElementById('table-source');
-    const total = items.length;
-    const counts = {};
-    for (const src of SOURCE_ORDER) counts[src] = 0;
-    for (const it of items) counts[it.source] = (counts[it.source] || 0) + 1;
-
-    if (state.chartTable.source) {
-      chartEl.hidden = true;
-      tableEl.hidden = false;
-      renderTwin(tableEl, ['Source', 'Items', 'Share'],
-        SOURCE_ORDER.map((src) => [SOURCE_META[src].label, counts[src], pct(counts[src], total)]));
-      return;
-    }
-    chartEl.hidden = false;
-    tableEl.hidden = true;
-
-    if (!total) {
-      chartEl.replaceChildren(h('div', { class: 'empty' }, 'No items match the current filters.'));
-      return;
-    }
-
-    const bar = h('div', {
-      class: 'segbar',
-      role: 'img',
-      'aria-label': 'Open items by source: ' + SOURCE_ORDER.map((src) => `${SOURCE_META[src].label} ${counts[src]}`).join(', '),
-    });
-    const legend = h('div', { class: 'legend' });
-    const printed = {};
-    const anyActive = state.filters.sources.size > 0;
-
-    for (const src of SOURCE_ORDER) {
-      const n = counts[src];
-      if (!n) continue;
-      const meta = SOURCE_META[src];
-      const active = state.filters.sources.has(src);
-      const dimmed = anyActive && !active;
-      const seg = h('div', {
-        class: 'seg' + (dimmed ? ' dim' : ''),
-        style: { flex: `${n} 1 0`, background: meta.color },
-        tabindex: '0',
-        role: 'button',
-        'aria-label': `${meta.label}: ${n} items, ${pct(n, total)} of open`,
-        dataset: { source: src },
-      });
-      seg.addEventListener('click', () => toggleSet('sources', src));
-      seg.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSet('sources', src); }
-      });
-      seg.addEventListener('pointerenter', (e) => showTip(e, `${n} item${n === 1 ? '' : 's'}`, `${meta.label} · ${pct(n, total)} of open`));
-      seg.addEventListener('pointermove', (e) => placeTip(e.clientX, e.clientY));
-      seg.addEventListener('pointerleave', hideTip);
-      seg.addEventListener('focus', () => showTipAt(seg, `${n} item${n === 1 ? '' : 's'}`, `${meta.label} · ${pct(n, total)} of open`));
-      seg.addEventListener('blur', hideTip);
-      bar.append(seg);
-    }
-
-    chartEl.replaceChildren(bar, legend);
-
-    // Measure after layout: print the count inside a block only when it fits.
-    for (const seg of bar.children) {
-      if (seg.clientWidth >= 44) {
-        const srcName = seg.dataset.source;
-        seg.textContent = String(counts[srcName]);
-        seg.style.color = '#ffffff';
-        printed[srcName] = true;
-      }
-    }
-
-    for (const src of SOURCE_ORDER) {
-      const n = counts[src];
-      if (!n) continue;
-      const meta = SOURCE_META[src];
-      const dimmed = anyActive && !state.filters.sources.has(src);
-      const item = h('span', { class: 'legend-item' + (dimmed ? ' dim' : '') },
-        h('span', { class: 'swatch', style: { background: meta.color } }),
-        h('span', {}, meta.label),
-        printed[src] ? null : h('span', { class: 'legend-count' }, `· ${n}`)
-      );
-      legend.append(item);
-    }
-  }
-
   // ---------------------------------------------------------------- render: table
   const COLUMNS = [
     { key: 'priority', label: 'Priority', sortable: true },
-    { key: 'source', label: 'Source', sortable: true },
     { key: 'title', label: 'Item', sortable: false },
     { key: 'category', label: 'Category', sortable: true },
     { key: 'status', label: 'Status', sortable: true },
@@ -1070,9 +949,6 @@
     if (hiddenCovered) notes.push(`${hiddenCovered} covered hidden`);
     if (state.filters.priorities.size) {
       notes.push(`priority: ${PRIORITIES.filter((p) => state.filters.priorities.has(p)).join(', ')}`);
-    }
-    if (state.filters.sources.size) {
-      notes.push(`source: ${[...state.filters.sources].map((s) => (SOURCE_META[s] ? SOURCE_META[s].label : s)).join(', ')}`);
     }
     if (state.filters.categories.size) {
       notes.push(`category: ${[...state.filters.categories].join(', ')}`);
@@ -1110,7 +986,6 @@
     const frag = document.createDocumentFragment();
     for (const item of sorted) {
       const expanded = state.expanded.has(item.key);
-      const srcMeta = SOURCE_META[item.source] || { label: item.source, color: 'var(--text-2)' };
       const row = h('tr', { class: 'row' + (expanded ? ' expanded' : '') });
       row.addEventListener('click', (e) => {
         if (e.target.closest('button, a, input, textarea, select, label')) return;
@@ -1122,12 +997,6 @@
           h('span', { class: 'dot', style: { background: PRIORITY_COLORS[item.priority] } }),
           item.priority,
           item.priority_source === 'manual' ? h('span', { class: 'manual-tag' }, 'manual') : null
-        )
-      );
-      const srcCell = h('td', {},
-        h('span', { class: 'src-badge' },
-          h('span', { class: 'swatch', style: { background: srcMeta.color } }),
-          srcMeta.label
         )
       );
       const titleCell = h('td', {},
@@ -1145,7 +1014,7 @@
           : null);
       const ageCell = h('td', { class: 'age' }, item.age_days == null ? '—' : `${Math.round(item.age_days)}d`);
       const chevCell = h('td', {}, h('span', { class: 'chev' }, expanded ? '▾' : '▸'));
-      row.append(prioCell, srcCell, titleCell, catCell, statusCell, ageCell, chevCell);
+      row.append(prioCell, titleCell, catCell, statusCell, ageCell, chevCell);
       frag.append(row);
 
       if (expanded) {
@@ -1364,7 +1233,6 @@
   const STATUS_LABELS = Object.fromEntries(STATUS_OPTIONS);
 
   const multiSelects = [];
-  let sourceMS = null;
   let priorityMS = null;
   let categoryMS = null;
   let statusMS = null;
@@ -1454,17 +1322,6 @@
     if (!state.data) return;
     const f = state.filters;
 
-    const sourceCounts = countBy(filteredItems({ ignore: 'source' }), (it) => it.source);
-    sourceMS.update({
-      allLabel: 'All sources',
-      options: SOURCE_ORDER.map((src) => ({
-        value: src, label: SOURCE_META[src].label, count: sourceCounts.get(src) || 0,
-      })),
-      selected: f.sources,
-      onToggle: (v) => toggleSet('sources', v),
-      onClear: () => clearSet('sources'),
-    });
-
     // Priority counts ignore the priority selection itself, so they stay stable
     // while you toggle priorities (matching the KPI tiles and charts).
     const priorityCounts = countBy(filteredItems({ ignore: 'priority' }), (it) => it.priority);
@@ -1544,18 +1401,17 @@
   // ---------------------------------------------------------------- render root
   function render() {
     if (!state.data) return;
-    // The priority, status, source, and category selections are lenses on the
+    // The priority, status, and category selections are lenses on the
     // Items list only: the KPI row and charts keep showing the full
     // distribution so the counts stay stable and the charts do not
     // cross-filter each other while you toggle.
-    const summaryItems = filteredItems({ ignore: ['priority', 'status', 'source', 'category'] });
+    const summaryItems = filteredItems({ ignore: ['priority', 'status', 'category'] });
     const tableItems = filteredItems();
     updateMultiSelects();
     renderBanner();
     renderKpis(summaryItems);
     renderPriorityChart(summaryItems);
     renderCategoryChart(summaryItems);
-    renderSourceChart(summaryItems);
     renderTable(tableItems);
     renderLive();
   }
@@ -1712,7 +1568,6 @@
       state.filters.q = e.target.value;
       render();
     });
-    sourceMS = createMultiSelect('f-source');
     priorityMS = createMultiSelect('f-priority');
     categoryMS = createMultiSelect('f-category');
     statusMS = createMultiSelect('f-status');
@@ -1731,7 +1586,6 @@
     document.getElementById('f-reset').addEventListener('click', () => {
       state.filters = {
         q: '',
-        sources: new Set(),
         priorities: new Set(),
         categories: new Set(),
         statuses: new Set(),
