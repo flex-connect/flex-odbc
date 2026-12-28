@@ -21,16 +21,28 @@ pub(super) unsafe fn character_bytes(
     unit: usize,
 ) -> Result<Vec<u8>, ConvertError> {
     if indicator == SQLLEN::from(SQL_NTS) {
+        let bounded = buffer_length > 0;
+        let cap = if bounded {
+            (buffer_length as usize).min(MAX_PARAMETER_BYTES)
+        } else {
+            MAX_PARAMETER_BYTES
+        };
         let mut length = 0usize;
-        while length < MAX_PARAMETER_BYTES {
+        while length + unit <= cap {
             // SAFETY: forwarded from the caller; a NUL-terminated buffer is
-            // readable through its terminator.
+            // readable through its terminator, and the bound above keeps the
+            // scan within the caller's `buffer_length`.
             let terminated = (0..unit).all(|offset| unsafe { *pointer.add(length + offset) } == 0);
             if terminated {
                 // SAFETY: `length` readable bytes precede the terminator.
                 return Ok(unsafe { std::slice::from_raw_parts(pointer, length) }.to_vec());
             }
             length += unit;
+        }
+        if bounded && (buffer_length as usize) <= MAX_PARAMETER_BYTES {
+            return Err(ConvertError::invalid_length(format!(
+                "no NUL terminator within the bound buffer length {buffer_length}"
+            )));
         }
         return Err(ConvertError::invalid_length(
             "parameter text is longer than 1 MiB",
@@ -744,4 +756,191 @@ pub(super) fn civil_date_from_days(days_since_epoch: i64) -> (i32, u32, u32) {
     } as u32;
     let year = if month_prime <= 2 { year + 1 } else { year };
     (year as i32, month_prime, day)
+}
+
+#[cfg(test)]
+mod tests {
+    use flex_odbc_proto::value;
+
+    use super::*;
+    use crate::odbc::convert::parameter::parameter_values;
+    use crate::odbc::descriptor::{NUMERIC_SOURCE_PRECISION_DEFAULT, ParameterBinding};
+
+    fn binding(value_type: SQLSMALLINT, parameter_type: SQLSMALLINT) -> ParameterBinding {
+        ParameterBinding {
+            value_type,
+            parameter_type,
+            parameter_kind: SQL_PARAM_INPUT,
+            value: 0,
+            buffer_length: 0,
+            indicator: 0,
+            column_size: 0,
+            decimal_digits: 0,
+            source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+            source_scale: 0,
+        }
+    }
+
+    fn kind_of(parameter: &flex_odbc_proto::Parameter) -> &value::Kind {
+        parameter
+            .value
+            .as_ref()
+            .and_then(|cell| cell.value.as_ref())
+            .and_then(|value| value.kind.as_ref())
+            .expect("a typed parameter")
+    }
+
+    fn wide_bytes(text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn nts_character_text_within_the_bound_succeeds() {
+        let mut ansi = b"text\0".to_vec();
+        let mut indicator: SQLLEN = SQLLEN::from(SQL_NTS);
+        let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
+        apd.value = ansi.as_mut_ptr() as usize;
+        apd.buffer_length = ansi.len() as SQLLEN;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        // SAFETY: the value buffer is NUL-terminated within its bound length.
+        let parameters = unsafe { parameter_values(&[(1, apd)]) }.expect("bounded NTS");
+        assert_eq!(
+            kind_of(&parameters[0]),
+            &value::Kind::Text("text".to_owned())
+        );
+
+        let mut wide = wide_bytes("wide");
+        wide.extend_from_slice(&[0, 0]);
+        let mut indicator: SQLLEN = SQLLEN::from(SQL_NTS);
+        let mut apd = binding(SQL_C_WCHAR, SQL_VARCHAR);
+        apd.value = wide.as_mut_ptr() as usize;
+        apd.buffer_length = wide.len() as SQLLEN;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        // SAFETY: the value buffer is NUL-terminated within its bound length.
+        let parameters = unsafe { parameter_values(&[(1, apd)]) }.expect("bounded wide NTS");
+        assert_eq!(
+            kind_of(&parameters[0]),
+            &value::Kind::Text("wide".to_owned())
+        );
+    }
+
+    #[test]
+    fn nts_character_text_without_a_terminator_in_the_bound_is_hy090() {
+        // The NUL sits one byte past the bound; it must not be read.
+        let mut ansi = b"abcd\0".to_vec();
+        let mut indicator: SQLLEN = SQLLEN::from(SQL_NTS);
+        let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
+        apd.value = ansi.as_mut_ptr() as usize;
+        apd.buffer_length = 4;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        // SAFETY: the buffer holds at least `buffer_length` bytes.
+        let error = unsafe { parameter_values(&[(1, apd)]) }.expect_err("unbounded NTS");
+        assert_eq!(error.sql_state, "HY090");
+        assert!(
+            error.message.contains("no NUL terminator"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn nts_wide_text_without_a_terminator_in_the_bound_is_hy090() {
+        // Even bound: the two-byte terminator starts just past it.
+        let mut wide = wide_bytes("ab");
+        wide.extend_from_slice(&[0, 0]);
+        let mut indicator: SQLLEN = SQLLEN::from(SQL_NTS);
+        let mut apd = binding(SQL_C_WCHAR, SQL_VARCHAR);
+        apd.value = wide.as_mut_ptr() as usize;
+        apd.buffer_length = 4;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        // SAFETY: the buffer holds at least `buffer_length` bytes.
+        let error = unsafe { parameter_values(&[(1, apd)]) }.expect_err("even bound");
+        assert_eq!(error.sql_state, "HY090");
+        assert!(
+            error.message.contains("no NUL terminator"),
+            "{}",
+            error.message
+        );
+
+        // Odd bound: a full two-byte unit no longer fits, so the terminator
+        // past it must not be read.
+        let mut indicator: SQLLEN = SQLLEN::from(SQL_NTS);
+        let mut apd = binding(SQL_C_WCHAR, SQL_VARCHAR);
+        apd.value = wide.as_mut_ptr() as usize;
+        apd.buffer_length = 5;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        // SAFETY: the buffer holds at least `buffer_length` bytes.
+        let error = unsafe { parameter_values(&[(1, apd)]) }.expect_err("odd bound");
+        assert_eq!(error.sql_state, "HY090");
+        assert!(
+            error.message.contains("no NUL terminator"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn nts_character_with_zero_buffer_length_scans_to_the_terminator() {
+        let mut ansi = b"text\0".to_vec();
+        let mut indicator: SQLLEN = SQLLEN::from(SQL_NTS);
+        let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
+        apd.value = ansi.as_mut_ptr() as usize;
+        apd.buffer_length = 0;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        // SAFETY: the value buffer is NUL-terminated.
+        let parameters = unsafe { parameter_values(&[(1, apd)]) }.expect("unbounded NTS");
+        assert_eq!(
+            kind_of(&parameters[0]),
+            &value::Kind::Text("text".to_owned())
+        );
+
+        let mut wide = wide_bytes("wide");
+        wide.extend_from_slice(&[0, 0]);
+        let mut indicator: SQLLEN = SQLLEN::from(SQL_NTS);
+        let mut apd = binding(SQL_C_WCHAR, SQL_VARCHAR);
+        apd.value = wide.as_mut_ptr() as usize;
+        apd.buffer_length = 0;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        // SAFETY: the value buffer is NUL-terminated in two-byte units.
+        let parameters = unsafe { parameter_values(&[(1, apd)]) }.expect("unbounded wide NTS");
+        assert_eq!(
+            kind_of(&parameters[0]),
+            &value::Kind::Text("wide".to_owned())
+        );
+    }
+
+    #[test]
+    fn nts_character_scan_past_the_cap_reports_the_one_mib_message() {
+        let mut ansi = vec![b'a'; MAX_PARAMETER_BYTES + 1];
+
+        // A bound above the cap still scans only the cap and reports 1 MiB.
+        let mut indicator: SQLLEN = SQLLEN::from(SQL_NTS);
+        let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
+        apd.value = ansi.as_mut_ptr() as usize;
+        apd.buffer_length = (MAX_PARAMETER_BYTES + 1) as SQLLEN;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        // SAFETY: the buffer holds `buffer_length` bytes and no terminator.
+        let error = unsafe { parameter_values(&[(1, apd)]) }.expect_err("bounded past cap");
+        assert_eq!(error.sql_state, "HY090");
+        assert!(
+            error.message.contains("longer than 1 MiB"),
+            "{}",
+            error.message
+        );
+
+        // No bound: the unbounded scan stops at the cap with the same error.
+        let mut indicator: SQLLEN = SQLLEN::from(SQL_NTS);
+        let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
+        apd.value = ansi.as_mut_ptr() as usize;
+        apd.buffer_length = 0;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        // SAFETY: the buffer holds `MAX_PARAMETER_BYTES + 1` bytes.
+        let error = unsafe { parameter_values(&[(1, apd)]) }.expect_err("unbounded past cap");
+        assert_eq!(error.sql_state, "HY090");
+        assert!(
+            error.message.contains("longer than 1 MiB"),
+            "{}",
+            error.message
+        );
+    }
 }

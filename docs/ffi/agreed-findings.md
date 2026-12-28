@@ -93,7 +93,7 @@ Re-verified against the current tree. No ID renumbered, reused, or dropped.
 | G5-9 | sound | still sound | Negative `BufferLength` rejected, NUL room, even wide buffers, surrogate back-off (`ffi/strings.rs:128-511`; `common.rs:195-257`). |
 | G5-10 | sound | still sound | Wrapping math, `write_unaligned` indicators, `HY107` before status array (`result_set.rs`, `statement.rs`, `connection.rs`). |
 | G5-11 | accepted (low) | still open | Unaligned app-pointer UB: `diagnostics.rs` `.as_mut()` writes (`:305,312,323,333,357,405,460,472,561,568,578,588,612,670,716,727`), direct derefs in `statement/descriptor.rs:775,779,784,791,795,799`, `statement/fetch.rs:2894,3139,3144,3149,3153,3321,3402,3474,3481`, `statement/exec.rs:1629,1712,2807,3034,3039,3045,3051`, `strings.rs`. |
-| G5-12 | accepted-partial (low, optional) | still open | `convert/parameter/character.rs:25,46` and `binary.rs:34,54` NUL scan to `MAX_PARAMETER_BYTES` regardless of `buffer_length`; no task. |
+| G5-12 | accepted-partial (low, optional) | fixed | `SQL_NTS` scan in `character_bytes`/`binary_bytes` capped at `min(buffer_length, MAX_PARAMETER_BYTES)` when `buffer_length > 0`, `HY090` within a bound with no terminator; fixed 2026-12-28, task `refactor-g5-12-nts-scan-cap`. |
 | G5-13 | accepted+tasked | fixed | `window_proc` takes `&*state_ptr` (`dialog.rs:3220`); `dispatch_message` takes `&DialogState` (`:3246-3252`); no second `&mut`; #772. |
 | G5-14 | accepted+tasked | fixed | `decode_driver_ansi`/`decode_driver_wide` are `unsafe fn` with `# Safety` (`setup/src/ffi.rs:198-230`); #772. |
 | G5-15 | informational | still open (informational) | `SQLSetDescRec` stores app pointers as `usize` (`statement/descriptor.rs:888-891`); no deref. |
@@ -406,15 +406,19 @@ Both are dev-only and low; neither blocks the host driver.
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 1 (matched;
   still open; Grok adds sites including `ffi/complete_async.rs:82,87` and
   `result_set.rs:2335`).
-- **G5-12 — 2.5 — accepted-partial (low, optional).** **Status (2026-12-26):
-  still open.** `convert/parameter/character.rs:25,46` and `binary.rs:34,54`
-  scan to NUL up to `MAX_PARAMETER_BYTES` regardless of `buffer_length`;
-  `statement.rs:1420-1437` takes no length. The reference does not define
-  `BufferLength` as the `SQL_NTS` scan cap, and an unterminated buffer with
-  `SQL_NTS` already violates the bind contract, so this is not a defect
-  against a conforming caller. Optional hardening; no task.
+- **G5-12 — 2.5 — accepted-partial (low, optional).** **Status (2026-12-28):
+  fixed (task `refactor-g5-12-nts-scan-cap`).** `convert/parameter/character.rs`
+  and `binary.rs` now cap the `SQL_NTS` scan at
+  `min(buffer_length, MAX_PARAMETER_BYTES)` when `buffer_length > 0` (a wide
+  scan only tests a full two-byte unit within the cap) and return `HY090` with
+  the no-NUL-terminator-within-the-bound message when no terminator falls
+  within it; with
+  `buffer_length <= 0` the 1 MiB cap still applies. The reference does not
+  define `BufferLength` as the `SQL_NTS` scan cap, and an unterminated buffer
+  with `SQL_NTS` already violates the bind contract, so this is not a defect
+  against a conforming caller.
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 2 (matched;
-  still open).
+  fixed).
 - **G5-15 — 2.8 — informational.** **Status (2026-12-26): still open
   (informational).** `statement/descriptor.rs:888-891` stores app pointers as
   `usize`; correct on Windows x64, but provenance is lost for strict-provenance
@@ -481,7 +485,8 @@ Both are dev-only and low; neither blocks the host driver.
 | G5-3, G5-4, G5-13, G5-14, G5-19, G5-20, G5-22, G5-24, G5-28 | `10-ffi-abi-safety` — covered, fixed |
 | G5-2 (dialog path), G5-25, G5-26 (headless class test) | `10-ffi-abi-safety` — covered, fixed |
 | G5-23, G5-29 | `10-transport-runtime` (extend, lane 1) — fixed; G5-23 residual owned by memory M8 |
-| G5-5, G5-6, G5-11, G5-12, G5-15 | no task — hardening/informational |
+| G5-5, G5-6, G5-11, G5-15 | no task — hardening/informational |
+| G5-12 | fixed (2026-12-28, task `refactor-g5-12-nts-scan-cap`) — `SQL_NTS` scan capped at `buffer_length` |
 | G5-17 | already tracked — `docs/deferred/archive/2026-12.md:4584-4588` |
 | G5-21 | by design — Windows-only |
 | G5-27 | refuted — no action |
@@ -508,8 +513,9 @@ Both are dev-only and low; neither blocks the host driver.
    **Fixed (#772).**
 4. **G5-23 + G5-29** in `10-transport-runtime` (pin, join, task firewall).
    **Fixed (#753, #785); G5-23 residual owned by memory M8.**
-5. The hardening items (G5-5, G5-6, G5-11, G5-12) last, as a separate
-   pointer-safety PR when the statement/binding work is quiet. **Still open.**
+5. The hardening items (G5-5, G5-6, G5-11) last, as a separate
+   pointer-safety PR when the statement/binding work is quiet. **Still open;
+   G5-12 fixed (2026-12-28, task `refactor-g5-12-nts-scan-cap`).**
 
 ## Recurring FFI audit
 
@@ -546,7 +552,7 @@ did not address, listed below).
 | Grok | Grok severity | Deliverable entry | Disposition / note |
 |---|---|---|---|
 | Minor 1 | Low | G5-11 (open) | Uneven alignment; Grok adds sites including `ffi/complete_async.rs:82,87` and `result_set.rs:2335`. |
-| Minor 2 | Low | G5-12 (open) | `SQL_NTS` parameter scan ignores `BufferLength`. |
+| Minor 2 | Low | G5-12 (fixed, `refactor-g5-12-nts-scan-cap`) | `SQL_NTS` parameter scan capped at `BufferLength`. |
 | Minor 3 | Low | G5-5 (open, hardening) | Poison recovery reuses state after a caught panic. |
 | Minor 4 | Low | G5-6 (open, informational) | Panic recovery runs outside the firewall. |
 | Minor 5 | Low | G5-17 (open, tracked) | Check-then-remove race in `free`. |
@@ -555,8 +561,9 @@ did not address, listed below).
 
 Grok's progress table also confirms the status of the Dec 16 findings:
 G5-3, G5-4, G5-13, G5-14, G5-19, G5-20, G5-24, G5-28, G5-29 fixed; G5-22
-fixed with gap M1 (A3); G5-23 mostly fixed with gap M2 (A4); G5-5, G5-6,
-G5-11, G5-12, G5-17, G5-21 still open; G5-1, G5-8, G5-9, G5-16, G5-18 sound;
+fixed with gap M1 (A3); G5-23 mostly fixed with gap M2 (A4); G5-12 fixed
+(2026-12-28, task `refactor-g5-12-nts-scan-cap`); G5-5, G5-6,
+G5-11, G5-17, G5-21 still open; G5-1, G5-8, G5-9, G5-16, G5-18 sound;
 G5-10 sound by contract (Grok Minor 9 references the fetch path's `wrapping_*`
 math); G5-25 confirmed (both export tests run in CI). Grok does not address
 G5-2 (informational panic-site count), G5-7 (`post_close` sound), G5-15
