@@ -50,25 +50,24 @@ one that owns `.local/queue/`) automatically.
 
 ## Data
 
-Every row comes from `docs/tracking/items.csv`; non-terminal items (`resolved`
-and `wontfix` excluded) are shown. A queue task's id is its tracking item id,
-so the dashboard shows one row per item: the tracking item merged with its live
-queue task from `.local/queue/tasks.json` (status, stage, lane, attempts, PR,
-progress). Legacy tasks with a synthetic id join through the item's `task`
-column, or an item id matching the task id.
+Every row comes from `docs/tracking/items.csv`. By default only non-terminal
+items are shown; **Show done items** adds terminal items (`resolved` shown as
+**Done**, `wontfix` shown as **Won't do**). A queue task's id is its tracking
+item id, so the dashboard shows one row per item: the tracking item merged with
+its live queue task from `.local/queue/tasks.json` (status, stage, lane,
+attempts, PR, progress). Legacy tasks with a synthetic id join through the
+item's `task` column, or an item id matching the task id.
 
-Tracking items show their `state` in the Status column; the status filter
-groups them into `open`, `pending`, `doing`, `deferred`, `blocked`,
-`disputed`, `accepted`, and `other` (unknown state), and lists only the groups
-present in the loaded items. A queued item shows its queue status (`Fixing`,
-`Pending`, `Blocked`) instead. The `track` column is the category.
-Each item's link points at its file under
-`docs/tracking/items/<YYYY-MM>/<id>.md`.
+Queued items show their queue status from `tasks.json`: `Blocked`, `Fixing`,
+or `Pending`. Non-queued items show `Open` or `Deferred`; other non-terminal
+tracking states group under `Open`. The status filter lists only the groups
+present in the loaded items. The `track` column is the category. Each item's
+link points at its file under `docs/tracking/items/<YYYY-MM>/<id>.md`.
 
 A grouped task's `closes` children stay open in the tracking store. The
-dashboard hides them from the list by default, lists them under the parent's
-**Covered items** detail, and uses the highest priority among the parent and
-its children. Enable **Show covered items** to list them as rows.
+dashboard hides them from the list, lists them under the parent's **Covered
+items** detail, and uses the highest priority among the parent and its
+children.
 
 ## Groom
 
@@ -128,7 +127,7 @@ Expand a row to:
 - override the priority (Auto / P0–P3),
 - override the category,
 - add a note,
-- dismiss the item (hidden from the default view; toggle **Show dismissed**).
+- dismiss the item (hidden from the view).
 
 Overrides are stored in `.local/queue/backlog-meta.json` (git-ignored). Source
 files are never modified. Clearing a field removes the override and returns the
@@ -147,8 +146,7 @@ Each chart has a **Table** toggle for the same values in tabular form.
 
 ## Filters
 
-Search, show dismissed, and show covered items scope the KPIs, charts, and
-table together.
+Search and **Show done items** scope the KPIs, charts, and table together.
 
 Priority, category, and status are multi-select dropdowns: open one and tick
 any number of values (for example P0 + P1, or Open + Deferred). Each option

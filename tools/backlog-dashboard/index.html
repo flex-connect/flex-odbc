@@ -348,8 +348,7 @@
       </button>
       <div class="ms-panel" hidden></div>
     </div>
-    <label class="check"><input id="f-dismissed" type="checkbox"> Show dismissed</label>
-    <label class="check"><input id="f-covered" type="checkbox"> Show covered items</label>
+    <label class="check"><input id="f-done" type="checkbox"> Show done items</label>
     <button id="f-reset" class="btn" type="button">Reset</button>
   </section>
 
@@ -358,7 +357,7 @@
   <section class="charts">
     <article class="card">
       <div class="card-head">
-        <div><h2>By priority</h2><p class="card-sub">Open items per priority level — click to filter the list</p></div>
+        <div><h2>By priority</h2><p class="card-sub">Items per priority level — click to filter the list</p></div>
         <button class="btn btn-sm" type="button" data-table-toggle="priority" aria-pressed="false">Table</button>
       </div>
       <div class="chart" id="chart-priority"></div>
@@ -366,7 +365,7 @@
     </article>
     <article class="card">
       <div class="card-head">
-        <div><h2>By category</h2><p class="card-sub">Top categories across all open items</p></div>
+        <div><h2>By category</h2><p class="card-sub">Top categories across all items</p></div>
         <button class="btn btn-sm" type="button" data-table-toggle="category" aria-pressed="false">Table</button>
       </div>
       <div class="chart" id="chart-category"></div>
@@ -393,7 +392,7 @@
       <ul>
         <li><strong>Tracking items:</strong> <code>high</code> → P1; <code>medium</code> → P2; <code>low</code> → P3; missing → P2.</li>
         <li><strong>Queue tasks:</strong> a queue task's id is its tracking item id, so the row merges the item with its live queue task and uses the item's priority. Legacy tasks with a synthetic id use the linked tracking item's <code>priority</code> column (the item's <code>task</code> column, or an item id matching the task id).</li>
-        <li><strong>Grouped tasks:</strong> a task's <code>closes</code> children stay open in the tracking store. The parent row lists them under <strong>Covered items</strong>, hides them from the list by default, and takes the highest priority among the parent and its children. Enable <strong>Show covered items</strong> to list them as rows.</li>
+        <li><strong>Grouped tasks:</strong> a task's <code>closes</code> children stay open in the tracking store. The parent row lists them under <strong>Covered items</strong>, hides them from the list, and takes the highest priority among the parent and its children.</li>
       </ul>
       <div>Priority levels: <strong>P0</strong> Critical · <strong>P1</strong> High · <strong>P2</strong> Medium · <strong>P3</strong> Low.</div>
     </div>
@@ -402,7 +401,7 @@
   <details class="help card">
     <summary>Groom</summary>
     <div class="help-body">
-      <div>Tracking items come from <code>docs/tracking/items.csv</code>; terminal items (<code>resolved</code>, <code>wontfix</code>) are excluded. A queue task joins its item by id; a legacy task joins through the item's <code>task</code> column. The link is shown in the expanded detail.</div>
+      <div>Tracking items come from <code>docs/tracking/items.csv</code>; terminal items (<code>resolved</code>, <code>wontfix</code>) are hidden unless <strong>Show done items</strong> is checked. A queue task joins its item by id; a legacy task joins through the item's <code>task</code> column. The link is shown in the expanded detail.</div>
       <ul>
         <li><strong>Groom</strong> first runs the local reconciliation scan (no LLM, no mutation) and writes <code>.local/queue/backlog-scan.json</code>, then runs <code>scripts/backlog-audit.ps1</code> on demand: the backlog cartographer and evaluator compare the tracking item store, generated views, and queue against the current code, design, and git history, and write verdicts onto the items in <code>docs/tracking/items/</code>.</li>
         <li>The audit is cumulative: it keeps prior verdicts and evidence, re-verifies them, and records Priority and Effort for every open item. It never edits the queue; accepted code findings are queued separately with <code>scripts/queue-control.ps1 -AddTask</code>.</li>
@@ -433,8 +432,7 @@
       priorities: new Set(),
       categories: new Set(),
       statuses: new Set(),
-      showDismissed: false,
-      showCovered: false,
+      showDone: false,
     },
     sort: { key: 'priority', dir: 1 },
     expanded: new Set(),
@@ -542,6 +540,13 @@
   }
 
   // ---------------------------------------------------------------- filtering
+  function baseVisible(it) {
+    if (it.dismissed) return false;
+    if (it.covered_by) return false;
+    if (it.terminal && !state.filters.showDone) return false;
+    return true;
+  }
+
   function filteredItems(options = {}) {
     const items = state.data ? state.data.items : [];
     const f = state.filters;
@@ -549,8 +554,7 @@
     const ignore = options.ignore || [];
     const ignored = Array.isArray(ignore) ? ignore : [ignore];
     return items.filter((it) => {
-      if (it.dismissed && !f.showDismissed) return false;
-      if (it.covered_by && !f.showCovered) return false;
+      if (!baseVisible(it)) return false;
       if (!ignored.includes('priority') && f.priorities.size && !f.priorities.has(it.priority)) return false;
       if (!ignored.includes('category') && f.categories.size && !f.categories.has(it.category)) return false;
       if (!ignored.includes('status') && f.statuses.size && !f.statuses.has(it.status_group)) return false;
@@ -649,7 +653,7 @@
     }
     const f = state.filters;
     const hero = h('div', { class: 'hero' },
-      h('div', { class: 'hero-label' }, 'Open items'),
+      h('div', { class: 'hero-label' }, 'Items'),
       h('div', { class: 'hero-value' }, String(total)),
       h('div', { class: 'hero-sub' }, `${blocked} blocked · ${fixing} fixing · ${pending} pending`)
     );
@@ -669,7 +673,7 @@
           )
         ),
         h('div', { class: 'tile-value' }, String(byPrio[p])),
-        h('div', { class: 'tile-sub' }, `${pct(byPrio[p], total)} of open`)
+        h('div', { class: 'tile-sub' }, `${pct(byPrio[p], total)} of items`)
       );
       tiles.push(tile);
     }
@@ -776,7 +780,7 @@
     const svg = s('svg', {
       viewBox: `0 0 ${W} ${H}`,
       role: 'img',
-      'aria-label': 'Open items by priority: ' + PRIORITIES.map((p) => `${p} ${counts[p]}`).join(', '),
+      'aria-label': 'Items by priority: ' + PRIORITIES.map((p) => `${p} ${counts[p]}`).join(', '),
     });
 
     for (const tick of scale.ticks) {
@@ -807,7 +811,7 @@
       });
       bindMark(hit, {
         value: `${count} item${count === 1 ? '' : 's'}`,
-        label: `${p} · ${PRIORITY_LABELS[p]} · ${pct(count, total)} of open`,
+        label: `${p} · ${PRIORITY_LABELS[p]} · ${pct(count, total)} of items`,
         onClick: () => togglePriority(p),
       });
       svg.append(hit);
@@ -881,7 +885,7 @@
     const svg = s('svg', {
       viewBox: `0 0 ${W} ${H}`,
       role: 'img',
-      'aria-label': 'Open items by category: ' + rows.map((r) => `${r.name} ${r.n}`).join(', '),
+      'aria-label': 'Items by category: ' + rows.map((r) => `${r.name} ${r.n}`).join(', '),
     });
 
     const anyActive = state.filters.categories.size > 0;
@@ -895,7 +899,7 @@
       const hit = s('rect', { x: 0, y: rowY, width: W, height: rowH, fill: 'transparent' });
       bindMark(hit, {
         value: `${row.n} item${row.n === 1 ? '' : 's'}`,
-        label: `${row.name} · ${pct(row.n, total)} of open`,
+        label: `${row.name} · ${pct(row.n, total)} of items`,
         onClick: row.other ? null : () => toggleSet('categories', row.name),
       });
       svg.append(hit);
@@ -939,12 +943,9 @@
     const body = document.getElementById('items-body');
     const sub = document.getElementById('items-sub');
     const sorted = sortItems(items);
-    const totalAll = state.data ? state.data.items.filter((it) =>
-      (!it.dismissed || state.filters.showDismissed) &&
-      (!it.covered_by || state.filters.showCovered)).length : 0;
+    const totalAll = state.data ? state.data.items.filter((it) => baseVisible(it)).length : 0;
     const hiddenCovered = state.data ? state.data.items.filter((it) =>
-      it.covered_by && !state.filters.showCovered &&
-      (!it.dismissed || state.filters.showDismissed)).length : 0;
+      it.covered_by && !it.dismissed).length : 0;
     const notes = [];
     if (hiddenCovered) notes.push(`${hiddenCovered} covered hidden`);
     if (state.filters.priorities.size) {
@@ -1160,7 +1161,7 @@
       info.append(h('div', { class: 'field' },
         h('div', { class: 'field-label' }, `Covered items (${d.covered_items.length})`),
         wrap,
-        h('div', { class: 'field-hint' }, 'Hidden from the list; enable Show covered items to see them as rows.')));
+        h('div', { class: 'field-hint' }, 'Hidden from the list; listed here under the parent.')));
     }
 
     if (item.notes) add('My notes', item.notes, { pre: true });
@@ -1223,12 +1224,10 @@
     blocked: 'Blocked',
     fixing: 'Fixing',
     pending: 'Pending',
-    doing: 'Doing',
-    accepted: 'Accepted',
-    deferred: 'Deferred',
-    disputed: 'Disputed',
-    other: 'Other',
     open: 'Open',
+    deferred: 'Deferred',
+    done: 'Done',
+    wontfix: "Won't do",
   };
   const STATUS_ORDER = Object.keys(STATUS_LABELS);
 
@@ -1338,8 +1337,7 @@
     const categoryCounts = countBy(filteredItems({ ignore: 'category' }), (it) => it.category);
     const allCategories = new Set();
     for (const it of state.data.items) {
-      if (it.dismissed && !f.showDismissed) continue;
-      if (it.covered_by && !f.showCovered) continue;
+      if (!baseVisible(it)) continue;
       allCategories.add(it.category);
     }
     const categoryOptions = [...allCategories]
@@ -1356,8 +1354,7 @@
     const statusCounts = countBy(filteredItems({ ignore: 'status' }), (it) => it.status_group);
     const allStatuses = new Set();
     for (const it of state.data.items) {
-      if (it.dismissed && !f.showDismissed) continue;
-      if (it.covered_by && !f.showCovered) continue;
+      if (!baseVisible(it)) continue;
       allStatuses.add(it.status_group);
     }
     const statusOptions = [...allStatuses]
@@ -1398,8 +1395,7 @@
   function syncControls() {
     const f = state.filters;
     document.getElementById('f-q').value = f.q;
-    document.getElementById('f-dismissed').checked = f.showDismissed;
-    document.getElementById('f-covered').checked = f.showCovered;
+    document.getElementById('f-done').checked = f.showDone;
   }
 
   function isEditing() {
@@ -1587,12 +1583,8 @@
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') closeAllPanels();
     });
-    document.getElementById('f-dismissed').addEventListener('change', (e) => {
-      state.filters.showDismissed = e.target.checked;
-      render();
-    });
-    document.getElementById('f-covered').addEventListener('change', (e) => {
-      state.filters.showCovered = e.target.checked;
+    document.getElementById('f-done').addEventListener('change', (e) => {
+      state.filters.showDone = e.target.checked;
       render();
     });
     document.getElementById('f-reset').addEventListener('click', () => {
@@ -1601,8 +1593,7 @@
         priorities: new Set(),
         categories: new Set(),
         statuses: new Set(),
-        showDismissed: false,
-        showCovered: false,
+        showDone: false,
       };
       syncControls();
       render();
