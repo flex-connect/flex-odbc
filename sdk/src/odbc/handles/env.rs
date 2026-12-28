@@ -18,7 +18,7 @@ use crate::error::{
 use crate::launcher;
 use crate::odbc::attributes::AutocommitMirror;
 use crate::odbc::auth::{AuthCapabilities, Seams};
-use crate::odbc::diag::{DiagRecord, DiagSink, SqlState};
+use crate::odbc::diag::{DiagRecord, DiagSink, SqlState, sidecar_communication_message};
 use crate::odbc::error::finish_dbc;
 use crate::odbc::info::InfoValue;
 use crate::odbc::response::{map_end_tran_reply, operation_succeeded, request_failure};
@@ -1239,7 +1239,7 @@ impl Environment {
                 dbc.diags().set(
                     SqlState::ConnectionFailureDuringTransaction,
                     0,
-                    "Sidecar communication failed during end_tran: the session failed",
+                    sidecar_communication_message(" during end_tran", "the session failed"),
                 );
                 if first_failure.is_none() {
                     first_failure = dbc.diags().records().into_iter().next();
