@@ -189,12 +189,12 @@ _TRACKING_TERMINAL_STATES = {"resolved", "wontfix"}
 _PRIORITY_FROM_LABEL = {"high": "P1", "medium": "P2", "low": "P3"}
 _TRACKING_STATUS_GROUP = {
     "open": "open",
-    "pending": "pending",
-    "doing": "doing",
+    "pending": "open",
+    "doing": "open",
     "deferred": "deferred",
-    "blocked": "blocked",
-    "disputed": "disputed",
-    "accepted": "accepted",
+    "blocked": "open",
+    "disputed": "open",
+    "accepted": "open",
 }
 
 
@@ -608,6 +608,7 @@ def build_backlog() -> dict:
                     "status_label": _queue_status_label(task),
                     "status_group": queue_group(task),
                     "state": state,
+                    "terminal": False,
                     "queue_status": task.get("status") or "pending",
                     "ready": len(unmet) == 0,
                     "blocked_by": unmet,
@@ -639,6 +640,7 @@ def build_backlog() -> dict:
                     "status_label": state,
                     "status_group": _tracking_status_group(state),
                     "state": state,
+                    "terminal": False,
                     "queue_status": None,
                     "ready": None,
                     "blocked_by": [],
@@ -657,6 +659,67 @@ def build_backlog() -> dict:
                     },
                 }
             )
+
+    # --- terminal tracking items (resolved, wontfix) ----------------------
+    for row in tracking["items"]:
+        state = (row.get("state") or "").strip().lower()
+        if state not in _TRACKING_TERMINAL_STATES:
+            continue
+        item_id = row["id"]
+        priority_label = _highest_priority_label([row.get("priority") or ""])
+        date_text = row.get("date") or ""
+        age_days = None
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", date_text):
+            try:
+                found = dt.date.fromisoformat(date_text)
+                age_days = float((now.date() - found).days)
+            except ValueError:
+                age_days = None
+        detail_path = _tracking_detail_path(row)
+        task_ids = _tracking_task_ids(row.get("task") or "")
+        tracking_detail = {
+            "kind": row.get("kind"),
+            "track": row.get("track"),
+            "effort": row.get("effort"),
+            "date": date_text,
+            "updated": row.get("updated"),
+            "task": row.get("task"),
+            "task_ids": task_ids,
+            "pr": row.get("pr"),
+            "plan": row.get("plan"),
+            "detail": detail_path,
+        }
+        status_group, status_label = state, state.capitalize()
+        items.append(
+            {
+                "key": f"tracking:{item_id}",
+                "source": "tracking",
+                "id": item_id,
+                "title": row.get("title") or item_id,
+                "category": row.get("track") or "unknown",
+                "status": state,
+                "status_label": status_label,
+                "status_group": status_group,
+                "state": state,
+                "terminal": True,
+                "queue_status": None,
+                "ready": None,
+                "blocked_by": [],
+                "missing_deps": [],
+                "age_days": age_days,
+                "lane": None,
+                "phase": None,
+                "task_priority": priority_label,
+                "tracking_priority": priority_label,
+                "url": GITHUB_BLOB + detail_path,
+                "covered_by": None,
+                "detail": {
+                    "tracking": tracking_detail,
+                    "covered_items": [],
+                    "covered_by": None,
+                },
+            }
+        )
 
     # --- queue tasks without a tracking item (legacy synthetic ids) -------
     for task in open_tasks:
@@ -687,6 +750,7 @@ def build_backlog() -> dict:
                 "status_label": _queue_status_label(task),
                 "status_group": queue_group(task),
                 "state": task.get("status") or "pending",
+                "terminal": False,
                 "queue_status": task.get("status") or "pending",
                 "ready": len(unmet) == 0,
                 "blocked_by": unmet,
@@ -1265,16 +1329,19 @@ def run_self_tests() -> int:
         )
         check("covered child hidden marker", by_key["tracking:T-5"]["covered_by"] == "T-4")
         check("covered child keeps own priority", by_key["tracking:T-5"]["priority"] == "P1")
-        check("covered child status", by_key["tracking:T-5"]["status_group"] == "blocked")
+        check("covered child status", by_key["tracking:T-5"]["status_group"] == "open")
         check("parent priority parent wins", by_key["tracking:T-1"]["priority"] == "P1")
         check("covered child under merged parent", by_key["tracking:T-7"]["covered_by"] == "T-1")
-        check("tracking doing", by_key["tracking:T-6"]["status_group"] == "doing")
+        check("tracking doing", by_key["tracking:T-6"]["status_group"] == "open")
         check("tracking priority medium", by_key["tracking:T-6"]["priority"] == "P2")
-        check("tracking disputed", by_key["tracking:T-7"]["status_group"] == "disputed")
-        check(
-            "tracking terminal excluded",
-            "tracking:T-3" not in by_key and "tracking:T-8" not in by_key,
-        )
+        check("tracking disputed", by_key["tracking:T-7"]["status_group"] == "open")
+        check("tracking resolved included", by_key["tracking:T-3"]["status_group"] == "resolved")
+        check("tracking resolved label", by_key["tracking:T-3"]["status_label"] == "Resolved")
+        check("tracking resolved terminal", by_key["tracking:T-3"]["terminal"] is True)
+        check("tracking wontfix included", by_key["tracking:T-8"]["status_group"] == "wontfix")
+        check("tracking wontfix label", by_key["tracking:T-8"]["status_label"] == "Wontfix")
+        check("tracking open not terminal", by_key["tracking:T-6"]["terminal"] is False)
+        check("tracking accepted groups open", _tracking_status_group("accepted") == "open")
         check(
             "tracking url",
             by_key["tracking:T-6"]["url"].endswith("docs/tracking/items/2026-12/T-6.md"),
@@ -1295,7 +1362,7 @@ def run_self_tests() -> int:
             by_key["queue:field-task"]["priority"] == "P2",
             by_key["queue:field-task"]["priority"],
         )
-        check("tracking source count", backlog["sources"]["tracking"]["count"] == 1)
+        check("tracking source count", backlog["sources"]["tracking"]["count"] == 3)
         check("tracking covered count", backlog["sources"]["tracking"]["covered"] == 3)
         check("queue source count", backlog["sources"]["queue"]["count"] == 7)
         check("no deferred source", "deferred" not in backlog["sources"])
