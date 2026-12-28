@@ -255,7 +255,7 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   `BENCH_CACHE` guard before `report_line` (`:3885-3902`); test
   `concurrent_report_lines_are_whole` (`:7774`).
 
-### T9 — low — `T-RACE` — `code-path` — open
+### T9 — low — `T-RACE` — `code-path`
 
 - **Evidence.** `sdk/src/odbc/handles/channel.rs:163-177,395-404,420-450`.
 - **Interleaving.** The launcher idle loop calls `claim_process_stop` (sets
@@ -272,7 +272,13 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   `stop_claim` is set (or `claim_process_stop` re-checks `in_flight` after
   setting the claim and releases if a notice started).
 - **Scope.** One reviewable PR (`sdk/src/odbc/handles/channel.rs`).
-- **Status.** open.
+- **Status.** fixed (2026-12-28, task `refactor-t9-reserve-notice-stop-claim`) —
+  `reserve_notice` returns `Reservation::NoSession` when `stop_claim` is set
+  before reserving a slot (`sdk/src/odbc/handles/channel.rs:181-187`); tests
+  `claimed_channel_reports_no_session_and_keeps_slot_free` (`:737`),
+  `claim_process_stop_and_reserve_notice_never_overlap` (`:776`),
+  `process_stop_close_never_runs_with_an_acquired_notice` (`:832`),
+  `reservation_outcomes_distinguish_dead_host_only_and_idle_closed` (`:858`).
 
 ### T10 — low — `T-RACE` — `code-path` — open
 
