@@ -59,15 +59,25 @@ pub struct SpawnedChild {
     pub stderr: std::process::ChildStderr,
 }
 
+/// The exit status of a child that has already exited, without terminating it.
+///
+/// Returns `None` while the child is still running or when no status is
+/// available. Capture it once when both the exited state and the exit code
+/// come from one observation, so a child exiting between two probes never
+/// loses its code.
+pub fn child_exit_status(child: &mut std::process::Child) -> Option<std::process::ExitStatus> {
+    match child.try_wait() {
+        Ok(Some(status)) => Some(status),
+        Ok(None) | Err(_) => None,
+    }
+}
+
 /// The exit code of a child that has already exited, without terminating it.
 ///
 /// Returns `None` while the child is still running or when no status is
 /// available. On Windows an exception termination surfaces as a negative `i32`.
 pub fn child_exit_code(child: &mut std::process::Child) -> Option<i32> {
-    match child.try_wait() {
-        Ok(Some(status)) => status.code(),
-        Ok(None) | Err(_) => None,
-    }
+    child_exit_status(child).and_then(|status| status.code())
 }
 
 /// A parsed command line: the program plus its arguments.
@@ -129,7 +139,7 @@ pub fn terminate_child(child: &mut std::process::Child) {
 
 /// Whether a launched child has exited, reaping it when it has.
 pub fn child_exited(child: &mut std::process::Child) -> bool {
-    matches!(child.try_wait(), Ok(Some(_)))
+    child_exit_status(child).is_some()
 }
 
 /// Stream the file at `path` through SHA-256 and return the 32-byte digest.

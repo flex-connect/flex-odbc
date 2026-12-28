@@ -760,6 +760,9 @@ enum Ensured {
 struct AttemptFailure {
     exit_code: Option<i32>,
     tail: String,
+    /// Whether the child had already exited when the failure was observed;
+    /// `false` means it was still alive and the host terminated it.
+    exited: bool,
 }
 
 /// Why a readiness dial failed.
@@ -865,7 +868,7 @@ pub(crate) fn acquire(plan: &GrpcClientPlan) -> Result<Arc<Sidecar>, SidecarErro
     let mut tried: Vec<u16> = Vec::new();
     let mut attempts = 0;
     loop {
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        if deadline_expired(deadline) {
             return Err(launch_timeout_error(launch_timeout));
         }
         let (ensured, port, material) = entry.ensure_running(&tried)?;
@@ -874,13 +877,30 @@ pub(crate) fn acquire(plan: &GrpcClientPlan) -> Result<Arc<Sidecar>, SidecarErro
         let dial = plan.for_launch_dial(port, material.token().clone(), material.pin());
         match entry.dial(&dial, &ensured, deadline, &material) {
             Ok(sidecar) => return Ok(sidecar),
-            Err(DialFailure::ChildExited(_) | DialFailure::PinMismatch) if spawned => {
+            Err(DialFailure::ChildExited(failure)) if spawned => {
                 attempts += 1;
                 // Terminate and reap the failed child, record its port, and
                 // draw a new one (with fresh material) for the next attempt.
+                // The deadline path already consumed the child and carries
+                // its diagnostic here; otherwise fail_launch reports it.
+                let failure = entry.fail_launch(&material).unwrap_or(failure);
+                let expired = deadline_expired(deadline);
+                if attempts >= MAX_LAUNCH_ATTEMPTS || expired {
+                    return Err(SidecarError::Launch(LaunchError::NotReady {
+                        attempts: attempts as u32,
+                        exit_code: failure.exit_code,
+                        tail: failure.tail,
+                    }));
+                }
+            }
+            Err(DialFailure::PinMismatch) if spawned => {
+                attempts += 1;
+                // A pin mismatch does not consume the child in `dial`; reap
+                // it here and draw a new port for the next attempt.
                 let failure = entry.fail_launch(&material).unwrap_or(AttemptFailure {
                     exit_code: None,
                     tail: String::new(),
+                    exited: false,
                 });
                 if attempts >= MAX_LAUNCH_ATTEMPTS {
                     return Err(SidecarError::Launch(LaunchError::NotReady {
@@ -900,6 +920,49 @@ fn launch_timeout_error(launch_timeout: Option<Duration>) -> SidecarError {
     SidecarError::Launch(LaunchError::Timeout {
         timeout_ms: launch_timeout.map_or(0, |timeout| timeout.as_millis()),
     })
+}
+
+/// Whether the readiness deadline has passed. A test hook can force expiry so
+/// the deadline-expired child-exit branch runs deterministically.
+fn deadline_expired(deadline: Option<Instant>) -> bool {
+    #[cfg(test)]
+    if test_hooks::take_deadline_expired() {
+        return true;
+    }
+    deadline.is_some_and(|deadline| Instant::now() >= deadline)
+}
+
+/// Test-only seam for the deadline-expired child-exit branch of `acquire`.
+#[cfg(test)]
+mod test_hooks {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static EXPIRE_ON_CHILD_EXIT: AtomicBool = AtomicBool::new(false);
+    static DEADLINE_EXPIRED: AtomicBool = AtomicBool::new(false);
+
+    /// Arm the hook: the next child-exit observation reports the deadline as
+    /// expired.
+    pub(super) fn arm_expire_on_child_exit() {
+        EXPIRE_ON_CHILD_EXIT.store(true, Ordering::SeqCst);
+    }
+
+    /// Clear both hook states.
+    pub(super) fn disarm() {
+        EXPIRE_ON_CHILD_EXIT.store(false, Ordering::SeqCst);
+        DEADLINE_EXPIRED.store(false, Ordering::SeqCst);
+    }
+
+    /// Record a child exit, arming deadline expiry when the hook is armed.
+    pub(super) fn on_child_exit() {
+        if EXPIRE_ON_CHILD_EXIT.swap(false, Ordering::SeqCst) {
+            DEADLINE_EXPIRED.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Consume a pending forced deadline expiry.
+    pub(super) fn take_deadline_expired() -> bool {
+        DEADLINE_EXPIRED.swap(false, Ordering::SeqCst)
+    }
 }
 
 /// Mark one environment's establishment in progress, so the idle stop does not
@@ -1060,6 +1123,8 @@ impl Entry {
     ) -> Result<Arc<Sidecar>, DialFailure> {
         loop {
             if self.child_has_exited() {
+                #[cfg(test)]
+                test_hooks::on_child_exit();
                 return Err(DialFailure::ChildExited(self.child_exit_failure(ensured)));
             }
             match Sidecar::connect_grpc(plan) {
@@ -1092,8 +1157,7 @@ impl Entry {
                     }
                     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                         if matches!(ensured, Ensured::Spawned) {
-                            drop(self.fail_launch(material));
-                            return Err(DialFailure::Deadline);
+                            return Err(self.deadline_failure(material));
                         }
                         return Err(DialFailure::Fatal(error));
                     }
@@ -1111,6 +1175,7 @@ impl Entry {
             return AttemptFailure {
                 exit_code: None,
                 tail: String::new(),
+                exited: true,
             };
         }
         let (running, spec) = {
@@ -1122,6 +1187,7 @@ impl Entry {
             return AttemptFailure {
                 exit_code: None,
                 tail: String::new(),
+                exited: true,
             };
         };
         let exit_code = platform::child_exit_code(&mut running.child);
@@ -1141,7 +1207,11 @@ impl Entry {
             platform::terminate_child(&mut running.child);
             drop(running.stderr.finish());
         }
-        AttemptFailure { exit_code, tail }
+        AttemptFailure {
+            exit_code,
+            tail,
+            exited: true,
+        }
     }
 
     fn child_has_exited(&self) -> bool {
@@ -1150,6 +1220,17 @@ impl Entry {
             .child
             .as_mut()
             .is_some_and(|running| platform::child_exited(&mut running.child))
+    }
+
+    /// Resolve the readiness-deadline branch for a spawned attempt. The child
+    /// may have exited just as the deadline expired; report its exit so
+    /// `acquire` retries and surfaces `NotReady`. A child still alive at the
+    /// deadline is terminated and reported as `Deadline`.
+    fn deadline_failure(&self, material: &Arc<LaunchMaterial>) -> DialFailure {
+        match self.fail_launch(material) {
+            Some(failure) if failure.exited => DialFailure::ChildExited(failure),
+            _ => DialFailure::Deadline,
+        }
     }
 
     /// Terminate and reap the child after a launch failure and record the
@@ -1178,16 +1259,19 @@ impl Entry {
             self.changed.notify_all();
             (running, state.spec.clone())
         };
-        let exit_code = match platform::child_exit_code(&mut running.child) {
-            Some(code) => Some(code),
-            None => {
-                platform::terminate_child(&mut running.child);
-                None
-            }
-        };
+        let status = platform::child_exit_status(&mut running.child);
+        let exited = status.is_some();
+        let exit_code = status.and_then(|status| status.code());
+        if !exited {
+            platform::terminate_child(&mut running.child);
+        }
         let tail = running.stderr.finish();
         log_launch_failure(&spec, exit_code, &tail);
-        Some(AttemptFailure { exit_code, tail })
+        Some(AttemptFailure {
+            exit_code,
+            tail,
+            exited,
+        })
     }
 
     /// A channel claim failed because the channel was busy: undo the stop
@@ -2798,6 +2882,68 @@ mod tests {
     }
 
     #[test]
+    fn deadline_reports_a_child_that_exited_at_the_deadline() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let spec = LaunchSpec {
+            executable: launchable_cmd(temp.path()),
+            args: Some("/c more >nul & echo UNIT_MARKER 1>&2 & exit /b 7 & rem".to_owned()),
+            launch_timeout: Some(Duration::from_secs(10)),
+            idle_timeout: None,
+            sha256: None,
+        };
+        let entry = Arc::new(Entry::new(spec));
+        let _guard = EntryChildGuard(Arc::clone(&entry));
+        let (ensured, _port, material) = entry.ensure_running(&[]).expect("spawn the child");
+        assert!(matches!(ensured, Ensured::Spawned));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !entry.child_has_exited() {
+            assert!(Instant::now() < deadline, "the child did not exit");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let failure = match entry.deadline_failure(&material) {
+            DialFailure::ChildExited(failure) => failure,
+            _ => panic!("an exited child at the deadline is ChildExited"),
+        };
+        assert!(
+            entry.fail_launch(&material).is_none(),
+            "the deadline path consumed the child and acquire uses the carried diagnostic"
+        );
+        assert!(failure.exited);
+        assert_eq!(failure.exit_code, Some(7));
+        assert!(failure.tail.contains("UNIT_MARKER"), "{}", failure.tail);
+        assert!(
+            !failure.tail.contains(material.token().expose()),
+            "the diagnostic never carries the token"
+        );
+        let state = entry.lock();
+        assert_eq!(state.run, RunState::Gone);
+        assert!(state.child.is_none());
+    }
+
+    #[test]
+    fn deadline_returns_deadline_and_terminates_a_live_child() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let spec = LaunchSpec {
+            executable: launchable_cmd(temp.path()),
+            args: Some("/c \"ping -n 30 127.0.0.1 >nul & rem\"".to_owned()),
+            launch_timeout: Some(Duration::from_secs(10)),
+            idle_timeout: None,
+            sha256: None,
+        };
+        let entry = Arc::new(Entry::new(spec));
+        let _guard = EntryChildGuard(Arc::clone(&entry));
+        let (ensured, _port, material) = entry.ensure_running(&[]).expect("spawn the child");
+        assert!(matches!(ensured, Ensured::Spawned));
+        assert!(
+            matches!(entry.deadline_failure(&material), DialFailure::Deadline),
+            "a live child at the deadline is Deadline"
+        );
+        let state = entry.lock();
+        assert_eq!(state.run, RunState::Gone);
+        assert!(state.child.is_none(), "the live child was reaped");
+    }
+
+    #[test]
     fn stale_fail_launch_leaves_a_replacement_child_running() {
         let temp = tempfile::tempdir().expect("tempdir");
         let entry = Arc::new(Entry::new(LaunchSpec {
@@ -2939,6 +3085,47 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("UNIT_MARKER"), "{text}");
+    }
+
+    /// Disarms the deadline-expiry hook when a test exits or panics.
+    struct DeadlineExpiredHookGuard;
+
+    impl Drop for DeadlineExpiredHookGuard {
+        fn drop(&mut self) {
+            test_hooks::disarm();
+        }
+    }
+
+    #[test]
+    fn acquire_deadline_expired_child_exit_reports_not_ready() {
+        let _roots = test_roots();
+        test_hooks::arm_expire_on_child_exit();
+        let _hook = DeadlineExpiredHookGuard;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let plan = plan(
+            launchable_cmd(temp.path()),
+            "acquire_deadline_expired_child_exit_reports_not_ready",
+            "/c more >nul & echo UNIT_MARKER 1>&2 & exit /b 7 & rem".to_owned(),
+            Some(Duration::from_secs(10)),
+        );
+        let started = Instant::now();
+        let error = match acquire(&plan) {
+            Ok(_) => panic!("the child exited at the deadline"),
+            Err(error) => error,
+        };
+        assert!(started.elapsed() < Duration::from_secs(10));
+        match &error {
+            SidecarError::Launch(LaunchError::NotReady {
+                attempts,
+                exit_code,
+                tail,
+            }) => {
+                assert_eq!(*attempts, 1, "no retry after the deadline-expired exit");
+                assert_eq!(*exit_code, Some(7));
+                assert!(tail.contains("UNIT_MARKER"), "{tail}");
+            }
+            other => panic!("expected NotReady with the exit code, not Timeout: {other}"),
+        }
     }
 
     #[test]
