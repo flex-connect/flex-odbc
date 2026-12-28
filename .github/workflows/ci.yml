@@ -215,17 +215,14 @@ jobs:
       - name: Dependency and supply-chain scan
         run: cargo deny check advisories licenses sources
 
-  build:
-    name: Build
-    # Build waits only for change detection. Docs checks and Script self-tests
-    # are required checks that run in parallel on their own runners; gating
-    # the nine-minute build on them would only delay the whole run.
+  build_debug:
+    name: Build (debug)
+    # Build (debug) waits only for change detection. Docs checks and Script
+    # self-tests are required checks that run in parallel on their own runners;
+    # gating the build on them would only delay the whole run.
     needs: changes
     if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
     runs-on: windows-latest
-    # The Build job builds three profiles (debug, release, test-dll) and is the
-    # only job that saves the shared Cargo cache, so a cache-key change adds a
-    # full cache save on top of the build.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -236,33 +233,35 @@ jobs:
           toolchain: 1.100.1
           components: rustfmt, clippy
 
-      # Only build saves the shared cache. Every other job restores it, so a
-      # job that finishes first cannot spend minutes compressing a duplicate
-      # that the cache then rejects.
-      - name: Cache Cargo
+      # The shared dependency cache is saved by this job only; every other job
+      # restores it, so a job that finishes first cannot spend minutes
+      # compressing a duplicate that the cache then rejects.
+      - name: Cache Cargo dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-cargo-deps-
+
+      # Debug-profile artifacts only; the release profile has its own cache.
+      - name: Cache Cargo debug target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            target/debug
+            target/test-dll
+          key: ${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-debug-
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Lint
         run: cargo clippy --workspace --all-targets --exclude flex-odbc-perf -- -D warnings
-
-      # The SDK deliverable: the driver DLL, the setup DLL, and the setup
-      # schema. A driver also needs a sidecar implementation, which a developer
-      # supplies. build-sdk.ps1 builds the release binaries and stages the
-      # setup DLL and schema beside flex_odbc.dll.
-      - name: Build SDK
-        shell: pwsh
-        run: .\scripts\build-sdk.ps1
 
       # The ADR 0008 decision 11 test DLL carries the test-only trust-root seam.
       # It is a separate artifact; the release DLL stays system-store-only.
@@ -280,12 +279,13 @@ jobs:
       - name: Build test-harness and perf benchmark tool
         run: cargo build -p flex-odbc-test-harness -p flex-odbc-perf
 
-      # The perf job runs the benchmark in release and needs this job, so it
-      # restores the cache saved here and does not compile the tonic/tokio
-      # stack again.
-      - name: Build release test-harness, mock sidecar, and perf benchmark tool
-        run: cargo build --release -p flex-odbc-test-harness -p flex-odbc-perf
+      # The Rust sample sidecar ships in the debug artifact for the sample and
+      # E2E jobs.
+      - name: Build Rust sample sidecar
+        run: cargo build -p flex-odbc-rust-sample
 
+      # The Driver Manager call tracer ships in the debug artifact for the
+      # developer bundle; tools/dm-proxy is a standalone workspace.
       - name: Build Driver Manager call tracer
         run: cargo build --release --manifest-path tools\dm-proxy\Cargo.toml
 
@@ -303,14 +303,9 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $artifacts = Join-Path "${{ github.workspace }}" "artifacts"
-          $release = Join-Path "${{ github.workspace }}" "target\release"
           $debug = Join-Path "${{ github.workspace }}" "target\debug"
           New-Item -ItemType Directory -Force -Path $artifacts | Out-Null
           foreach ($file in @(
-              (Join-Path $release "flex_odbc.dll"),
-              (Join-Path $release "flex_odbc_setup.dll"),
-              (Join-Path $release "config\setup-schema.json"),
-              (Join-Path "${{ github.workspace }}" "tools\dm-proxy\target\release\flex_odbc_dm_proxy.dll"),
               (Join-Path $debug "flex-odbc-test-harness.exe"),
               (Join-Path $debug "flex-odbc-mock-sidecar.exe"),
               (Join-Path $debug "rust-sidecar.exe"))) {
@@ -324,25 +319,90 @@ jobs:
           $setupDebug = Join-Path $debug "flex_odbc_setup.dll"
           if (-not (Test-Path $setupDebug)) { throw "missing build artifact: $setupDebug" }
           Copy-Item $setupDebug (Join-Path $artifacts "flex_odbc_setup_debug.dll")
-          $releaseArtifacts = Join-Path $artifacts "release"
-          New-Item -ItemType Directory -Force -Path $releaseArtifacts | Out-Null
+          $dmProxy = Join-Path "${{ github.workspace }}" "tools\dm-proxy\target\release\flex_odbc_dm_proxy.dll"
+          if (-not (Test-Path $dmProxy)) { throw "missing build artifact: $dmProxy" }
+          Copy-Item $dmProxy $artifacts
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: flex-odbc-debug-binaries
+          path: artifacts
+          if-no-files-found: error
+
+  build_release:
+    name: Build (release)
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.100.1
+
+      # Restore-only: Build (debug) saves the shared dependency cache.
+      - name: Cache Cargo dependencies
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-deps-
+
+      # Release-profile artifacts only; this job is the only saver.
+      - name: Cache Cargo release target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: target/release
+          key: ${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-release-
+
+      # The SDK deliverable: the driver DLL, the setup DLL, and the setup
+      # schema. A driver also needs a sidecar implementation, which a developer
+      # supplies. build-sdk.ps1 builds the release binaries and stages the
+      # setup DLL and schema beside flex_odbc.dll.
+      - name: Build SDK
+        shell: pwsh
+        run: .\scripts\build-sdk.ps1
+
+      # The perf job runs the benchmark in release and needs this job, so it
+      # restores the cache saved here and does not compile the tonic/tokio
+      # stack again.
+      - name: Build release perf benchmark tool
+        run: cargo build --release -p flex-odbc-perf
+
+      - name: Stage binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $artifacts = Join-Path "${{ github.workspace }}" "artifacts"
+          $release = Join-Path "${{ github.workspace }}" "target\release"
+          New-Item -ItemType Directory -Force -Path $artifacts | Out-Null
           foreach ($file in @(
-              (Join-Path $release "flex-odbc-test-harness.exe"),
-              (Join-Path $release "flex-odbc-mock-sidecar.exe"))) {
+              (Join-Path $release "flex_odbc.dll"),
+              (Join-Path $release "flex_odbc_setup.dll"),
+              (Join-Path $release "config\setup-schema.json"))) {
               if (-not (Test-Path $file)) { throw "missing build artifact: $file" }
-              Copy-Item $file $releaseArtifacts
+              Copy-Item $file $artifacts
           }
 
       - name: Upload binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: flex-odbc-binaries
+          name: flex-odbc-release-binaries
           path: artifacts
           if-no-files-found: error
 
   installer_build:
     name: Installer build
-    needs: build
+    needs: build_release
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -351,7 +411,7 @@ jobs:
       - name: Download binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: flex-odbc-binaries
+          name: flex-odbc-release-binaries
           path: artifacts
 
       - name: Install Rust
@@ -406,7 +466,7 @@ jobs:
 
   installer_test:
     name: Installer test
-    needs: installer_build
+    needs: [installer_build, build_debug]
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -415,7 +475,7 @@ jobs:
       - name: Download binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: flex-odbc-binaries
+          name: flex-odbc-debug-binaries
           path: artifacts
 
       - name: Download installer
@@ -447,8 +507,10 @@ jobs:
           .\scripts\test-installer.ps1 -Msi $main -UpgradeMsi $upgrade[0].FullName -RequireRun
 
   dev_bundle:
-    name: Developer bundle build
-    needs: build
+    name: Build developer bundle
+    # Packages the debug harness, mock sidecar, test DLL, setup DLL, and
+    # dm-proxy from Build (debug); it compiles nothing itself.
+    needs: build_debug
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -457,19 +519,18 @@ jobs:
       - name: Download binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: flex-odbc-binaries
+          name: flex-odbc-debug-binaries
           path: artifacts
 
       - name: Stage binaries
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path target\release | Out-Null
           New-Item -ItemType Directory -Force -Path target\test-dll\debug | Out-Null
           New-Item -ItemType Directory -Force -Path target\debug | Out-Null
           New-Item -ItemType Directory -Force -Path tools\dm-proxy\target\release | Out-Null
-          Copy-Item artifacts\release\flex-odbc-test-harness.exe target\release\flex-odbc-test-harness.exe -Force
-          Copy-Item artifacts\release\flex-odbc-mock-sidecar.exe target\release\flex-odbc-mock-sidecar.exe -Force
+          Copy-Item artifacts\flex-odbc-test-harness.exe target\debug\flex-odbc-test-harness.exe -Force
+          Copy-Item artifacts\flex-odbc-mock-sidecar.exe target\debug\flex-odbc-mock-sidecar.exe -Force
           Copy-Item artifacts\flex_odbc_test.dll target\test-dll\debug\flex_odbc.dll -Force
           Copy-Item artifacts\flex_odbc_setup_debug.dll target\debug\flex_odbc_setup.dll -Force
           Copy-Item artifacts\flex_odbc_dm_proxy.dll tools\dm-proxy\target\release\flex_odbc_dm_proxy.dll -Force
@@ -493,7 +554,7 @@ jobs:
 
   test:
     name: Unit tests
-    needs: build
+    needs: build_debug
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -506,16 +567,25 @@ jobs:
         with:
           toolchain: 1.100.1
 
-      - name: Cache Cargo
+      - name: Cache Cargo dependencies
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-cargo-deps-
+
+      - name: Cache Cargo debug target
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            target/debug
+            target/test-dll
+          key: ${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-debug-
 
       - name: Workspace member coverage guard
         shell: pwsh
@@ -692,7 +762,7 @@ jobs:
 
   client-simulator:
     name: E2E tests
-    needs: build
+    needs: [build_debug, build_release]
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -703,21 +773,36 @@ jobs:
         with:
           toolchain: 1.100.1
 
-      - name: Cache Cargo
+      - name: Cache Cargo dependencies
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-cargo-deps-
 
-      - name: Download binaries
+      - name: Cache Cargo debug target
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            target/debug
+            target/test-dll
+          key: ${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-debug-
+
+      - name: Download debug binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: flex-odbc-binaries
+          name: flex-odbc-debug-binaries
+          path: artifacts
+
+      - name: Download release binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: flex-odbc-release-binaries
           path: artifacts
 
       - name: Stage downloaded binaries
@@ -736,7 +821,7 @@ jobs:
 
   abi_test:
     name: ABI tests
-    needs: build
+    needs: [build_debug, build_release]
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -747,21 +832,36 @@ jobs:
         with:
           toolchain: 1.100.1
 
-      - name: Cache Cargo
+      - name: Cache Cargo dependencies
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-cargo-deps-
 
-      - name: Download binaries
+      - name: Cache Cargo debug target
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            target/debug
+            target/test-dll
+          key: ${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-debug-
+
+      - name: Download debug binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: flex-odbc-binaries
+          name: flex-odbc-debug-binaries
+          path: artifacts
+
+      - name: Download release binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: flex-odbc-release-binaries
           path: artifacts
 
       - name: Stage downloaded binaries
@@ -825,10 +925,11 @@ jobs:
 
   conformance:
     name: Conformance tests
-    # Conformance stays independent of Build and of the fast checks: it
-    # compiles the harness suite from the shared Cargo cache, consumes no
-    # Build artifact, and is the long pole, so waiting on other jobs would
-    # only lengthen the run. It starts as soon as change detection finishes.
+    # Conformance stays independent of the build jobs and of the fast checks:
+    # it compiles the harness test binaries from the shared Cargo cache,
+    # consumes no build artifact, and overlaps that compile with the build
+    # jobs, so waiting on other jobs would only lengthen the run. It starts as
+    # soon as change detection finishes.
     needs: changes
     if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
     runs-on: windows-latest
@@ -841,16 +942,25 @@ jobs:
         with:
           toolchain: 1.100.1
 
-      - name: Cache Cargo
+      - name: Cache Cargo dependencies
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-cargo-deps-
+
+      - name: Cache Cargo debug target
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            target/debug
+            target/test-dll
+          key: ${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-debug-
 
       - name: Harness and SDK conformance tests (mock sidecar)
         run: cargo test -p flex-odbc-test-harness -- --test-threads=1
@@ -860,7 +970,7 @@ jobs:
   # job is reported as skipped, which branch protection accepts.
   samples_rust:
     name: Rust sample
-    needs: build
+    needs: build_debug
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -868,7 +978,7 @@ jobs:
       - name: Download binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: flex-odbc-binaries
+          name: flex-odbc-debug-binaries
           path: artifacts
 
       - name: Install Rust
@@ -876,16 +986,25 @@ jobs:
         with:
           toolchain: 1.100.1
 
-      - name: Cache Cargo
+      - name: Cache Cargo dependencies
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-cargo-deps-
+
+      - name: Cache Cargo debug target
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            target/debug
+            target/test-dll
+          key: ${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-debug-
 
       - name: Test Rust sample (unit)
         run: cargo test -p flex-odbc-rust-sample -- --test-threads=1
@@ -903,7 +1022,7 @@ jobs:
 
   samples_csharp:
     name: C# sample
-    needs: build
+    needs: build_debug
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -911,7 +1030,7 @@ jobs:
       - name: Download binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: flex-odbc-binaries
+          name: flex-odbc-debug-binaries
           path: artifacts
 
       - name: Install .NET
@@ -941,7 +1060,7 @@ jobs:
 
   samples_java:
     name: Java sample
-    needs: build
+    needs: build_debug
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -949,7 +1068,7 @@ jobs:
       - name: Download binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: flex-odbc-binaries
+          name: flex-odbc-debug-binaries
           path: artifacts
 
       - name: Install Java
@@ -972,10 +1091,11 @@ jobs:
 
   perf:
     name: Performance benchmark
-    # Build skips docs-only diffs and the weekly schedule, and a skipped or
-    # failed dependency skips this job too. Waiting for Build lets the cache
-    # restore see the release benchmark binary and test DLL Build just saved.
-    needs: build
+    # Build jobs skip docs-only diffs and the weekly schedule, and a skipped or
+    # failed dependency skips this job too. Waiting for Build (release) lets
+    # the cache restore see the release benchmark binary it just saved, and
+    # Build (debug) supplies the test DLL.
+    needs: [build_debug, build_release]
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -989,24 +1109,32 @@ jobs:
         with:
           toolchain: 1.100.1
 
-      # Restore-only: only Build saves the shared cache.
-      - name: Cache Cargo
+      # Restore-only: Build (debug) saves the shared dependency cache.
+      - name: Cache Cargo dependencies
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-cargo-deps-
+
+      # Restore-only: Build (release) saves the release target cache.
+      - name: Cache Cargo release target
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: target/release
+          key: ${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-release-
 
       # The ADR 0008 decision 11 test DLL carries the trust seam for --dll.
-      # Build already built and staged it as flex_odbc_test.dll.
+      # Build (debug) already built and staged it as flex_odbc_test.dll.
       - name: Download binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: flex-odbc-binaries
+          name: flex-odbc-debug-binaries
           path: artifacts
 
       # ADR 0016 §8: the gate compares against the merge-base baseline, never

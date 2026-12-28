@@ -1,4 +1,4 @@
-# Build the flex-odbc developer bundle: the release test harness and mock
+# Build the flex-odbc developer bundle: the debug test harness and mock
 # sidecar, the debug test-trust-roots host DLL (flex_odbc_debug.dll), the
 # debug setup DLL (flex_odbc_setup_debug.dll), the Driver Manager call tracer,
 # the setup schema, the sanitized fixtures, the protocol definitions, the
@@ -306,8 +306,8 @@ function Get-BundleReadme {
 function Get-MissingBuildOutputs {
     param([string]$RepoRoot)
     $outputs = @(
-        (Join-Path $RepoRoot 'target\release\flex-odbc-test-harness.exe'),
-        (Join-Path $RepoRoot 'target\release\flex-odbc-mock-sidecar.exe'),
+        (Join-Path $RepoRoot 'target\debug\flex-odbc-test-harness.exe'),
+        (Join-Path $RepoRoot 'target\debug\flex-odbc-mock-sidecar.exe'),
         (Join-Path $RepoRoot 'target\test-dll\debug\flex_odbc.dll'),
         (Join-Path $RepoRoot 'target\debug\flex_odbc_setup.dll'),
         (Join-Path $RepoRoot 'tools\dm-proxy\target\release\flex_odbc_dm_proxy.dll')
@@ -370,8 +370,8 @@ function Copy-BundleInputs {
     New-Item -ItemType Directory -Force -Path $StagingDir | Out-Null
 
     $binaries = @(
-        @{ Source = (Join-Path $RepoRoot 'target\release\flex-odbc-test-harness.exe'); Destination = 'flex-odbc-test-harness.exe' },
-        @{ Source = (Join-Path $RepoRoot 'target\release\flex-odbc-mock-sidecar.exe'); Destination = 'flex-odbc-mock-sidecar.exe' },
+        @{ Source = (Join-Path $RepoRoot 'target\debug\flex-odbc-test-harness.exe'); Destination = 'flex-odbc-test-harness.exe' },
+        @{ Source = (Join-Path $RepoRoot 'target\debug\flex-odbc-mock-sidecar.exe'); Destination = 'flex-odbc-mock-sidecar.exe' },
         @{ Source = (Join-Path $RepoRoot 'target\test-dll\debug\flex_odbc.dll'); Destination = 'flex_odbc_debug.dll' },
         @{ Source = (Join-Path $RepoRoot 'target\debug\flex_odbc_setup.dll'); Destination = 'flex_odbc_setup_debug.dll' },
         @{ Source = (Join-Path $RepoRoot 'tools\dm-proxy\target\release\flex_odbc_dm_proxy.dll'); Destination = 'flex_odbc_dm_proxy.dll' }
@@ -791,8 +791,8 @@ function Invoke-BundleSelfTest {
             $skipDir = Join-Path $tempRoot 'skipbuild'
             New-Item -ItemType Directory -Force -Path $skipDir | Out-Null
             $expected = @(
-                (Join-Path $skipDir 'target\release\flex-odbc-test-harness.exe'),
-                (Join-Path $skipDir 'target\release\flex-odbc-mock-sidecar.exe'),
+                (Join-Path $skipDir 'target\debug\flex-odbc-test-harness.exe'),
+                (Join-Path $skipDir 'target\debug\flex-odbc-mock-sidecar.exe'),
                 (Join-Path $skipDir 'target\test-dll\debug\flex_odbc.dll'),
                 (Join-Path $skipDir 'target\debug\flex_odbc_setup.dll'),
                 (Join-Path $skipDir 'tools\dm-proxy\target\release\flex_odbc_dm_proxy.dll')
@@ -938,10 +938,10 @@ Assert-BundleInputs -RepoRoot $RepoRoot
 Push-Location $RepoRoot
 try {
     if (-not $SkipBuild) {
-        Write-Host 'Building the release test harness and mock sidecar...' -ForegroundColor Cyan
-        & cargo build --release -p flex-odbc-test-harness
+        Write-Host 'Building the debug test harness and mock sidecar...' -ForegroundColor Cyan
+        & cargo build -p flex-odbc-test-harness
         if ($LASTEXITCODE -ne 0) {
-            throw "cargo build --release -p flex-odbc-test-harness failed with exit code $LASTEXITCODE."
+            throw "cargo build -p flex-odbc-test-harness failed with exit code $LASTEXITCODE."
         }
         Write-Host 'Building the test-trust-roots driver DLL...' -ForegroundColor Cyan
         & cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll

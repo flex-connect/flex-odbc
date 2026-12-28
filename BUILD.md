@@ -281,7 +281,7 @@ uninstall, major upgrade, and a Driver Manager smoke through `odbc32.dll`.
 `.\scripts\build-dev-bundle.ps1` builds the developer bundle for sidecar
 implementers and ODBC client developers: a prebuilt, no-MSI environment with
 the debug `test-trust-roots` host DLL (`flex_odbc_debug.dll`), the debug setup
-DLL (`flex_odbc_setup_debug.dll`), the release test harness and mock sidecar,
+DLL (`flex_odbc_setup_debug.dll`), the debug test harness and mock sidecar,
 the Driver Manager call tracer (`flex_odbc_dm_proxy.dll`), the setup schema,
 the sanitized fixtures, the protocol definitions, the sidecar and dm-proxy
 guides, and sample reference source. No release driver/setup DLLs, no
@@ -349,11 +349,10 @@ the extracted harness with
 from the extracted root with `FLEX_ODBC_TEST_DATA` and
 `FLEX_ODBC_CONFORMANCE_SIDECARS` cleared; it requires exit 0 and the four
 `SUMMARY` lines with `failed=0`. `-RequireRun` turns a missing zip into a
-failure; `-SelfTest` runs the pure-output self-test (3 cases). CI's `build`
-job builds the debug setup DLL and stages it as
-`artifacts\flex_odbc_setup_debug.dll`; CI's `Developer bundle build` job
-(`dev_bundle`) stages the harness/mock, test DLL, debug setup DLL, and
-dm-proxy into their target paths, runs `build-dev-bundle.ps1 -SkipBuild` and
+failure; `-SelfTest` runs the pure-output self-test (3 cases). CI's
+`Build developer bundle` job (`dev_bundle`) needs `Build (debug)`, downloads
+its artifact, stages the debug harness/mock, test DLL, debug setup DLL, and
+dm-proxy, runs `build-dev-bundle.ps1 -SkipBuild` and
 `test-dev-bundle.ps1 -RequireRun`, and uploads the bundle as the
 `flex-odbc-dev-bundle` artifact.
 
