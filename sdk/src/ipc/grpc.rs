@@ -716,7 +716,7 @@ impl Drop for CallGuard {
         if std::thread::panicking() {
             self.shared.record(Err(IpcError::Server {
                 request_id: self.request_id,
-                code: "HY000".to_owned(),
+                code: "Internal".to_owned(),
                 message: "the sidecar call task panicked".to_owned(),
             }));
         }
@@ -2343,7 +2343,7 @@ mod tests {
     }
 
     #[test]
-    fn a_panicking_call_task_reports_hy000_and_keeps_the_transport_usable() {
+    fn a_panicking_call_task_reports_a_server_failure_and_keeps_the_transport_usable() {
         let server = TestServer::start(EchoOperation);
         let session = Session::connect_grpc_plaintext(server.endpoint()).expect("connect");
         inject_call_panic(1);
@@ -2357,8 +2357,12 @@ mod tests {
             "the caller returns promptly instead of waiting out its deadline"
         );
         assert!(
-            matches!(&error, IpcError::Server { code, .. } if code == "HY000"),
-            "a task panic is a per-request HY000: {error}"
+            matches!(&error, IpcError::Server { code, .. } if code == "Internal"),
+            "a task panic is a per-request transport server failure: {error}"
+        );
+        assert!(
+            error.is_server_failure(),
+            "a task panic stays a server failure"
         );
 
         let body = session

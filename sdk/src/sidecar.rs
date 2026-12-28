@@ -3046,6 +3046,7 @@ mod grpc_tests {
         for (name, source) in [
             ("sidecar.rs", include_str!("sidecar.rs")),
             ("session.rs", include_str!("session.rs")),
+            ("ipc/grpc.rs", include_str!("ipc/grpc.rs")),
         ] {
             let production = source
                 .split_once("mod tests")

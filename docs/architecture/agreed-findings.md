@@ -783,6 +783,9 @@ in this intake.
 - Grok 2026-12-23: Minor 5 (matched; residual `sdk/src/ipc/grpc.rs:717-721`
   `CallGuard` records `HY000` for a panicked call task, and the guard test at
   `sdk/src/sidecar.rs:3040-3062` scans only `sidecar.rs` and `session.rs`).
+- Status: **fixed** (2026-12-28, task `refactor-g1-1-sqlstate-layer`).
+  `CallGuard` now records a transport-level `Internal` server failure, the ODBC
+  layer maps it to `HY000`, and the guard test scans `ipc/grpc.rs` too.
 
 ### G1-2 — medium — the execute path installs the IRD before the cursor can fail
 
@@ -1670,7 +1673,7 @@ ours-only** (F26–F28), plus prior F1–F25 ours-only/related as listed below.
 | M3 | Medium (partly fixed) | G1-7 / 3.3 (accepted, tasked `10-transport-runtime`) | Shared runtime landed; writer/reader thread chain remains. |
 | Minor 1 | Low | G1 3.4 (already tracked) | Parent teardown not atomic; `docs/deferred.md:5726`. |
 | Minor 3 | Low | G8-4 (accepted, `11-handle-encapsulation`) | `Descriptor.diags` at `descriptor/mod.rs:204` is an additional handle-object site. |
-| Minor 5 | Low | G1-1 (accepted, `10-transport-runtime`) | Residual `grpc.rs:717-721` `CallGuard` `HY000`; guard test scans only `sidecar.rs`/`session.rs`. |
+| Minor 5 | Low | G1-1 (fixed, `refactor-g1-1-sqlstate-layer`) | `CallGuard` records a transport-level `Internal` server failure, mapped to `HY000` in the ODBC layer; guard test scans `sidecar.rs`/`session.rs`/`ipc/grpc.rs`. |
 | Minor 6 | Low | G1-11 / 4.4 (accepted; guard only) | Version still checked per reply; schema guard exists. |
 | Minor 7 | Low | Documentation drift (accepted by design, not refiled) | `sdk/src/lib.rs:3-5` still says "per-environment sidecar"; not currently in `doc-code-audit.md`/`docs/deferred.md`. |
 | Minor 8 | Low | Documentation drift (accepted by design, not refiled) | `proto/diagnostic.proto:3` package comment says `github.com/flex-connect/odbc`; not currently in `doc-code-audit.md`/`docs/deferred.md`. |
