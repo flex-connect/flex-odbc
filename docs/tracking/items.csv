@@ -96,7 +96,6 @@ Q13,issue,open,testing,low,L,2026-12-27,Hermetic script self-tests are not in th
 Q14,issue,open,testing,low,M,2026-12-27,Comment claims a registry lock-count proof that does not exist,,,PT-30,2026-12-27
 Q15,issue,open,testing,low,M,2026-12-27,`tools/dm-proxy` is built in CI but has no tests,,,PT-30,2026-12-27
 Q7,issue,open,testing,low,M,2026-12-27,Two `tools/perf` tests are `#[ignore]` and never run,,,PT-30,2026-12-27
-Q9,issue,open,testing,low,M,2026-12-27,Harness doc comment falsely says each test binary runs one test,,,PT-30,2026-12-27
 S1,issue,open,security,low,L,2026-12-27,Dismissed alerts #6 and #26 fall outside every approved-false-positive class; the current classifier would refuse both,,,PT-21,2026-12-27
 S13,issue,open,security,low,M,2026-12-27,"`read_material` reads the whole token, cert, or key file with no size cap",,,"PT-25, PT-26",2026-12-27
 S14,issue,open,security,low,L,2026-12-27,Dependabot minor/patch updates auto-merge after required checks with no human review,,,"PT-21, PT-26",2026-12-27
@@ -172,6 +171,7 @@ M9,issue,resolved,memory,low,M,2026-12-27,`read_material` reads a token/PEM file
 P22,issue,resolved,performance,low,M,2026-12-27,The request size is measured twice per request.,,,"PT-15, PT-24",2026-12-28
 P24,issue,resolved,performance,low,M,2026-12-27,The Rust sample clones each page into `buffered`.,,,PT-24,2026-12-28
 Q8,issue,resolved,testing,low,M,2026-12-27,`TestRoot::drop` discards registry delete error,,,PT-30,2026-12-28
+Q9,issue,resolved,testing,low,M,2026-12-27,Harness doc comment falsely says each test binary runs one test,,,PT-30,2026-12-28
 S12,issue,resolved,security,low,M,2026-12-27,"Reserved-name check omits `id_token`, so a sidecar can map `access_token` to `id_token`",,,PT-26,2026-12-28
 T8,issue,resolved,concurrency,low,M,2026-12-27,Mock `report_line`/`record_connection_string` append race,,,PT-29,2026-12-28
 T9,issue,resolved,concurrency,low,M,2026-12-27,`Channel::reserve_notice` bypasses `stop_claim`,refactor-t9-reserve-notice-stop-claim,,PT-29,2026-12-28

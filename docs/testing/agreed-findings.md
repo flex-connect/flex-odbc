@@ -212,7 +212,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
 - **Status.** resolved. `TestRoot::drop` panics with the path and Win32 error
   code on delete failure, and logs to stderr when already panicking.
 
-### Q9 — low — `Q-ISOLATION` — `code-path` — open
+### Q9 — low — `Q-ISOLATION` — `code-path` — resolved
 
 - **Evidence.** `test-harness/src/lib.rs:8-10` ("Each test binary runs a single
   test, so the process-global environment variables ... cannot race with
@@ -225,7 +225,8 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
 - **Smallest proposed fix.** Correct the comment to state the
   `--test-threads=1` requirement.
 - **Scope.** One reviewable PR (`test-harness/src/lib.rs`).
-- **Status.** open.
+- **Status.** resolved. The harness doc comment now states that test binaries
+  contain many tests and that isolation depends on `--test-threads=1`.
 
 ### Q10 — low — `Q-ISOLATION` — `code-path` — open
 
