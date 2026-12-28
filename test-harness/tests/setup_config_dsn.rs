@@ -32,6 +32,7 @@ use flex_odbc_test_support::{DriverConfigFixture, EnvGuard};
 
 const STUB: &str = env!("CARGO_BIN_EXE_flex-odbc-stub-provider");
 const CONFIG_MODE_ENV: &str = "FLEX_ODBC_CONFIG_MODE";
+const PANIC_DROP_ENV: &str = "FLEX_ODBC_Q8_PANIC_DROP";
 
 const TEST_SCHEMA: &str = r#"{
   "version": 1,
@@ -174,6 +175,38 @@ fn failed_test_root_delete_panics_with_the_path_and_error() {
     assert!(
         message.contains(&code.to_string()),
         "panic message must name the error code: {message}"
+    );
+}
+
+/// Dropping a failing `TestRoot` while already unwinding logs the delete
+/// failure to stderr and returns without aborting the process.
+#[test]
+fn failed_test_root_drop_while_panicking_logs_without_aborting() {
+    let path = format!(r"SOFTWARE\FlexOdbcTests\delete-error-{}", "a".repeat(300));
+    if std::env::var_os(PANIC_DROP_ENV).is_some() {
+        let _root = TestRoot(path);
+        panic!("intentional panic to exercise TestRoot::drop during unwinding");
+    }
+
+    let exe = std::env::current_exe().expect("current test executable");
+    let output = std::process::Command::new(exe)
+        .arg("--exact")
+        .arg("failed_test_root_drop_while_panicking_logs_without_aborting")
+        .arg("--nocapture")
+        .env(PANIC_DROP_ENV, "1")
+        .output()
+        .expect("run the child test process");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(
+        output.status.code(),
+        Some(101),
+        "the child must exit as a failed test, not abort: {stderr}"
+    );
+    let expected = format!("failed to delete test registry key {path}: Win32 error 87");
+    assert!(
+        stderr.contains(&expected),
+        "stderr must contain the delete-failure message: {stderr}"
     );
 }
 
