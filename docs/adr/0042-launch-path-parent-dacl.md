@@ -1,6 +1,6 @@
 # 0042 — Launch path trust: parent and ancestor directory DACLs, held handles through spawn
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-27
 - **Deciders:** project owner (direction and sign-off), task architect (design)
 - **Grill:** required — [notes](0042-launch-path-parent-dacl-grill-notes.md)
