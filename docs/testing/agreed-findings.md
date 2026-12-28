@@ -228,7 +228,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
 - **Status.** resolved. The harness doc comment now states that test binaries
   contain many tests and that isolation depends on `--test-threads=1`.
 
-### Q10 — low — `Q-ISOLATION` — `code-path` — open
+### Q10 — low — `Q-ISOLATION` — `code-path` — resolved
 
 - **Evidence.** `test-harness/tests/oauth_flows.rs:96,154`
   (`remove_var(OAUTH_CACHE_ROOT)` on drop), `:111` and `:126` (direct
@@ -241,7 +241,8 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
 - **Smallest proposed fix.** Use `EnvGuard` or save/restore the prior value in
   `begin()`/`CacheRoot`/the direct `set_var`.
 - **Scope.** One reviewable PR (`test-harness/tests/oauth_flows.rs`).
-- **Status.** open.
+- **Status.** resolved. `Seams` and `CacheRoot` now save the prior
+  `FLEX_ODBC_OAUTH_CACHE_ROOT` via `EnvGuard` and restore it on drop.
 
 ### Q11 — low — `Q-FLAKE` — `code-path` — open
 

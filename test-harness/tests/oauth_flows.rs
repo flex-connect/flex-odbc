@@ -28,6 +28,7 @@ use flex_odbc::odbc::auth::{
 use flex_odbc::setup_engine::engine::take_scripted_dialog;
 use flex_odbc::setup_engine::engine::{DialogOutcome, ScriptedDialog, install_scripted_dialog};
 use flex_odbc_test_harness::*;
+use flex_odbc_test_support::EnvGuard;
 
 const MOCK: &str = env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar");
 
@@ -79,6 +80,7 @@ const RENAMED_SCOPE: &str = "renamed_scope";
 /// throwaway directory before and after a test.
 struct Seams {
     cache_root: Option<tempfile::TempDir>,
+    _env: EnvGuard,
 }
 
 impl Drop for Seams {
@@ -92,8 +94,7 @@ impl Drop for Seams {
         let _ = take_scripted_device_code_clock();
         clear_token_cache();
         let _dir = self.cache_root.take();
-        // SAFETY: the suite runs with `--test-threads=1`.
-        unsafe { std::env::remove_var(OAUTH_CACHE_ROOT) };
+        // `_env` restores the prior `OAUTH_CACHE_ROOT` value when dropped.
     }
 }
 
@@ -107,24 +108,26 @@ fn begin() -> Seams {
     let _ = take_scripted_device_code_clock();
     clear_token_cache();
     let cache_root = tempfile::tempdir().expect("a throwaway cache root");
-    // SAFETY: the suite runs with `--test-threads=1`.
-    unsafe { std::env::set_var(OAUTH_CACHE_ROOT, cache_root.path()) };
+    let env = EnvGuard::new();
+    env.set(OAUTH_CACHE_ROOT, cache_root.path());
     Seams {
         cache_root: Some(cache_root),
+        _env: env,
     }
 }
 
 /// A throwaway cache root whose files a persistence test inspects.
 struct CacheRoot {
     dir: tempfile::TempDir,
+    _env: EnvGuard,
 }
 
 impl CacheRoot {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("cache root");
-        // SAFETY: the suite runs with `--test-threads=1`.
-        unsafe { std::env::set_var(OAUTH_CACHE_ROOT, dir.path()) };
-        Self { dir }
+        let env = EnvGuard::new();
+        env.set(OAUTH_CACHE_ROOT, dir.path());
+        Self { dir, _env: env }
     }
 
     /// The protected `.bin` files, in name order.
@@ -145,13 +148,6 @@ impl CacheRoot {
             bytes.extend(std::fs::read(file).expect("a protected file"));
         }
         bytes
-    }
-}
-
-impl Drop for CacheRoot {
-    fn drop(&mut self) {
-        // SAFETY: the suite runs with `--test-threads=1`.
-        unsafe { std::env::remove_var(OAUTH_CACHE_ROOT) };
     }
 }
 
@@ -2073,6 +2069,67 @@ fn unusable_cache_root_does_not_fail_connect() {
     );
     free_pair(env, dbc);
     drop(sidecar);
+}
+
+#[test]
+fn seams_drop_restores_prior_oauth_cache_root() {
+    let sentinel = "q10-sentinel-seams";
+    let env = EnvGuard::new();
+    env.set(OAUTH_CACHE_ROOT, sentinel);
+    let seams = begin();
+    assert_ne!(
+        std::env::var(OAUTH_CACHE_ROOT).as_deref(),
+        Ok(sentinel),
+        "begin() must point the cache root at a throwaway directory"
+    );
+    drop(seams);
+    assert_eq!(
+        std::env::var(OAUTH_CACHE_ROOT).as_deref(),
+        Ok(sentinel),
+        "Seams::drop must restore the prior cache root"
+    );
+}
+
+#[test]
+fn cache_root_drop_restores_prior_oauth_cache_root() {
+    let sentinel = "q10-sentinel-cache-root";
+    let env = EnvGuard::new();
+    env.set(OAUTH_CACHE_ROOT, sentinel);
+    let root = CacheRoot::new();
+    assert_ne!(
+        std::env::var(OAUTH_CACHE_ROOT).as_deref(),
+        Ok(sentinel),
+        "CacheRoot::new must point the cache root at a throwaway directory"
+    );
+    drop(root);
+    assert_eq!(
+        std::env::var(OAUTH_CACHE_ROOT).as_deref(),
+        Ok(sentinel),
+        "CacheRoot::drop must restore the prior cache root"
+    );
+}
+
+#[test]
+fn seams_drop_restores_prior_oauth_cache_root_after_direct_set() {
+    let sentinel = "q10-sentinel-direct";
+    let env = EnvGuard::new();
+    env.set(OAUTH_CACHE_ROOT, sentinel);
+    let seams = begin();
+    // Mirrors `unusable_cache_root_does_not_fail_connect`: a direct override
+    // after `begin()`.
+    // SAFETY: the suite runs with `--test-threads=1`.
+    unsafe { std::env::set_var(OAUTH_CACHE_ROOT, "q10-direct-override") };
+    assert_eq!(
+        std::env::var(OAUTH_CACHE_ROOT).as_deref(),
+        Ok("q10-direct-override"),
+        "the direct override must apply"
+    );
+    drop(seams);
+    assert_eq!(
+        std::env::var(OAUTH_CACHE_ROOT).as_deref(),
+        Ok(sentinel),
+        "Seams::drop must restore the prior cache root after a direct override"
+    );
 }
 
 #[test]
