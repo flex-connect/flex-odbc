@@ -585,6 +585,14 @@
         case 'priority': va = prioIdx(a); vb = prioIdx(b); break;
         case 'category': va = a.category.toLowerCase(); vb = b.category.toLowerCase(); break;
         case 'status': va = a.status_label.toLowerCase(); vb = b.status_label.toLowerCase(); break;
+        case 'lane': {
+          const la = a.lane == null ? null : Number(a.lane);
+          const lb = b.lane == null ? null : Number(b.lane);
+          if (la == null && lb == null) return 0;
+          if (la == null) return 1;
+          if (lb == null) return -1;
+          return (la - lb) * dir;
+        }
         case 'age': {
           const aa = a.age_days == null ? null : a.age_days;
           const ab = b.age_days == null ? null : b.age_days;
@@ -934,6 +942,7 @@
     { key: 'title', label: 'Item', sortable: false },
     { key: 'category', label: 'Category', sortable: true },
     { key: 'status', label: 'Status', sortable: true },
+    { key: 'lane', label: 'Lane', sortable: true },
     { key: 'age', label: 'Age', sortable: true },
     { key: 'expand', label: '', sortable: false },
   ];
@@ -1013,9 +1022,10 @@
         item.reconcile_label
           ? h('span', { class: 'recon-label ' + (item.link_state || '') }, item.reconcile_label)
           : null);
+      const laneCell = h('td', { class: 'age' }, item.lane == null ? '-' : String(item.lane));
       const ageCell = h('td', { class: 'age' }, item.age_days == null ? '—' : `${Math.round(item.age_days)}d`);
       const chevCell = h('td', {}, h('span', { class: 'chev' }, expanded ? '▾' : '▸'));
-      row.append(prioCell, titleCell, catCell, statusCell, ageCell, chevCell);
+      row.append(prioCell, titleCell, catCell, statusCell, laneCell, ageCell, chevCell);
       frag.append(row);
 
       if (expanded) {
