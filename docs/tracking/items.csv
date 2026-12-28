@@ -77,7 +77,6 @@ C4-4,issue,open,compliance,low,M,2026-12-27,SQLFreeHandle(DBC) does not check `c
 DP12,issue,open,design-patterns,low,L,2026-12-27,FFI code still passes statement ids as `usize`,,,PT-16,2026-12-27
 DP13,issue,open,design-patterns,low,M,2026-12-27,"`take_cursor` means both ""check out"" and ""discard""",,,PT-08,2026-12-27
 DP14,issue,open,design-patterns,low,L,2026-12-27,`Descriptor.diags` is `pub`,,,PT-16,2026-12-27
-DP15,issue,open,design-patterns,low,M,2026-12-27,`TIMEOUT_OVERRIDE_MS` test seam is not behind `test-seams`,,,PT-13,2026-12-27
 DP16,issue,open,design-patterns,low,L,2026-12-27,`Cursor` exposes public fields read directly by statement code,,,PT-16,2026-12-27
 DP17,issue,open,design-patterns,low,M,2026-12-27,`SidecarCapabilities` sits behind a `Mutex` and is cloned on every read,,,PT-26,2026-12-27
 DP18,issue,open,design-patterns,low,L,2026-12-27,Wire proto types leak into descriptor and conversion domain data,,,PT-16,2026-12-27
@@ -175,6 +174,7 @@ G4,grooming,accepted,tooling,low,S,2026-12-27,stale-DEF warning for `DEF-2026-12
 P23,issue,accepted,performance,low,M,2026-12-27,The reference samples cap pages at 2 rows.,,,PT-28,2026-12-27
 DEF-2026-12-24-browse-connect-pwd-residual,def,accepted,odbc,low,S,2026-12-24,"`browse_connect` still sends `PWD`, `ApiKey`, and `AccessToken` in `in_connection_string`",,,,2026-12-27
 C7,issue,resolved,compliance,medium,M,2026-12-27,ODBC escape sequences are only partly translated (default tsql profile lacks Appendix E renames; postgres pass-through).,,,PT-09,2026-12-27
+DP15,issue,resolved,design-patterns,low,M,2026-12-27,`TIMEOUT_OVERRIDE_MS` test seam is not behind `test-seams`,,,PT-13,2026-12-28
 G1,grooming,resolved,tooling,,,2026-12-27,stale-DEF warning for `DEF-2026-12-24-perf-mock-dm-baseline-stale`,,,,2026-12-27
 G5,grooming,resolved,docs,,,2026-12-27,roadmap Phase 12 drift,,,,2026-12-27
 G6,grooming,resolved,docs,,,2026-12-27,stale line-range citations in `docs/deferred/backlog-audit.md`,,,,2026-12-27

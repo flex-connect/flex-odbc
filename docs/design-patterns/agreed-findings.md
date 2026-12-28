@@ -424,8 +424,9 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
 - **Smallest proposed fix.** Gate the static and setter with
   `#[cfg(any(test, feature = "test-seams"))]`.
 - **Scope.** One reviewable PR.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 L4);
-  re-verified at HEAD `45489c17`.
+- **Status.** fixed (2026-12-28, task refactor-dp15-provider-test-seam). From
+  the Grok review reconciliation (Grok 2026-12-24 L4); re-verified at HEAD
+  `45489c17`.
 
 ### DP16 — low — DP-COUPLING — `code-path`
 
@@ -609,7 +610,7 @@ were not minted as DP IDs; L10 is covered by an Accepted by design entry.
 | L1 | DP12 | Low | FFI code still passes statement ids as `usize` | open |
 | L2 | DP13 | Low | `take_cursor` means both "check out" and "discard" | open |
 | L3 | DP14 | Low | `Descriptor.diags` is `pub` | open |
-| L4 | DP15 | Low | `TIMEOUT_OVERRIDE_MS` test seam is not behind `test-seams` | open |
+| L4 | DP15 | Low | `TIMEOUT_OVERRIDE_MS` test seam is not behind `test-seams` | fixed |
 | L5 | DP16 | Low | `Cursor` exposes public fields read directly by statement code | open |
 | L6 | DP17 | Low | `SidecarCapabilities` sits behind a `Mutex` and is cloned on every read | open |
 | L7 | DP18 | Low | Wire proto types leak into descriptor and conversion domain data | open |

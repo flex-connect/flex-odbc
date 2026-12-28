@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+#[cfg(any(test, feature = "test-seams"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
@@ -32,14 +33,17 @@ const POLL_INTERVAL: Duration = Duration::from_millis(5);
 /// Test seam: a non-zero override shortens the deadline used by
 /// [`SetupProvider::from_config`] so a conformance test can observe a timeout
 /// without waiting for the production default. Production never sets it.
+#[cfg(any(test, feature = "test-seams"))]
 static TIMEOUT_OVERRIDE_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Replace the provider deadline used by the next [`SetupProvider::from_config`]
 /// calls. `0` clears the override. This is a test seam.
+#[cfg(any(test, feature = "test-seams"))]
 pub fn set_provider_timeout_override(ms: u64) {
     TIMEOUT_OVERRIDE_MS.store(ms, Ordering::Relaxed);
 }
 
+#[cfg(any(test, feature = "test-seams"))]
 fn timeout_override() -> Option<Duration> {
     let ms = TIMEOUT_OVERRIDE_MS.load(Ordering::Relaxed);
     (ms != 0).then(|| Duration::from_millis(ms))
@@ -228,10 +232,12 @@ impl SetupProvider {
         if raw.trim().is_empty() {
             return Ok(None);
         }
-        let mut provider = Self::from_command(raw)?;
-        if let Some(timeout) = timeout_override() {
-            provider.timeout = timeout;
-        }
+        let provider = Self::from_command(raw)?;
+        #[cfg(any(test, feature = "test-seams"))]
+        let provider = match timeout_override() {
+            Some(timeout) => provider.with_timeout(timeout),
+            None => provider,
+        };
         Ok(Some(provider))
     }
 
