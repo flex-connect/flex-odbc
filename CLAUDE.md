@@ -99,9 +99,9 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference
 
 ## Roles and role boundary
 
-Roles: scheduler, `task-architect`, `queue-proposer`, `task-tester`,
-`task-coder`, `task-reviewer`, `task-triage`, `task-pr-watcher`,
-`adr-griller`. Every change
+Roles: scheduler, `task-architect`, `queue-proposer`, `queue-repair`,
+`task-tester`, `task-coder`, `task-reviewer`, `task-triage`,
+`task-pr-watcher`, `adr-griller`. Every change
 under `sdk/`, `proto/`, the mock, and `samples/` is implemented by `task-coder`,
 not the architect. Detail: `docs/ai-assisted-development.md` §3,
 `docs/roadmap.md`.

@@ -201,8 +201,8 @@ Each worktree has its own `target/`, so the queue does not follow the
 worktree. Lane N always runs in `.worktrees\lane<N>` under the primary
 checkout, created detached at `origin/main` when missing; the primary checkout
 is never used for lane work. Both lanes take the same absolute `-QueuePath`.
-Start them with `scripts/start-lanes.ps1` (see
-[Starting the lanes](#starting-the-lanes)); the underlying commands are:
+Start each lane in its own standalone console window (see
+[Starting the lanes](#starting-the-lanes)); the commands are:
 
 ```powershell
 # runs in .worktrees\lane1, creating it on first use
@@ -260,45 +260,23 @@ Run each lane in its own standalone console window, outside VS Code and
 outside any Claude Code session. A lane started as a Claude Code background
 shell is tracked by the harness: its memory-pressure reaper can stop the
 runner and the in-flight `claude -p` architect with it, leaving the task
-claimed even when physical memory is not exhausted. `scripts/start-lanes.ps1`
-starts the lanes the supported way — one detached window per lane, from the
-primary checkout:
+claimed even when physical memory is not exhausted. Start one window per lane
+from the primary checkout:
 
 ```powershell
-# both lanes, one standalone pwsh window each
-.\scripts\start-lanes.ps1
-# lane 1 started in a standalone pwsh window (pid 41200): ...\scripts\queue-runner.ps1 -QueueNumber 1 -QueuePath ...
-# lane 2 started in a standalone pwsh window (pid 41204): ...
+# lane 1, in its own standalone pwsh window
+.\scripts\queue-runner.ps1 -QueueNumber 1 -QueuePath 'C:\src\flex-odbc\.local\queue\tasks.json'
 
-# one lane, a Windows Terminal window, or a dry run that starts nothing
-.\scripts\start-lanes.ps1 -Lane 2
-.\scripts\start-lanes.ps1 -WindowsTerminal
-.\scripts\start-lanes.ps1 -WhatIf
+# lane 2, in its own standalone pwsh window
+.\scripts\queue-runner.ps1 -QueueNumber 2 -QueuePath 'C:\src\flex-odbc\.local\queue\tasks.json'
 ```
 
-- `-Lane 1`, `-Lane 2`, or both (the default).
-- `-QueuePath` defaults to the primary checkout's
-  `.local\queue\tasks.json` and must be absolute. Every window receives it,
-  so both lanes and every `scripts/queue-control.ps1` write share one queue.
-  The file must already exist; run `scripts/queue-proposer.ps1` and apply its
-  proposal with `scripts/queue-control.ps1 -ApplyProposal`, or use
-  `/queue init`.
-- Each window runs
-  `pwsh -NoExit -File <primary>\scripts\queue-runner.ps1 -QueueNumber <N> -QueuePath <absolute>`
-  with the primary checkout as its working directory. The default launch
-  goes through `Start-Process -WindowStyle Normal`; `-WindowsTerminal` uses
-  `wt.exe -w new`. Either way it is a new console, not a job, a runspace, or
-  a tracked background shell, and `-NoExit` leaves the output readable after
-  the lane drains.
-- `-WindowsTerminal` opens the window with `wt.exe -w new`; it requires
-  Windows Terminal on `PATH`. The default `pwsh` window opens through the
-  machine's default terminal application.
-- The script refuses to run while `$env:CLAUDECODE` is set, because a window
-  started from a Claude Code tool shell is still inside that session; run it
-  from a normal terminal. `-Force` overrides the check for scripted use.
-- `-SelfTest` builds each lane's plan without starting a process and checks
-  the absolute queue path, the lane numbers, the per-lane argument list, and
-  the new-window launch.
+- Pass the same absolute `-QueuePath` to both lanes, so both lanes and every
+  `scripts/queue-control.ps1` write share one queue. The file must already
+  exist; run `scripts/queue-proposer.ps1` and apply its proposal with
+  `scripts/queue-control.ps1 -ApplyProposal`, or use `/queue init`.
+- Each window is a new console, not a job, a runspace, or a tracked background
+  shell. Keep it open after the lane drains so the output stays readable.
 
 If the reaper fires anyway, start Claude Code with
 `CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1`, free commit by closing unused
@@ -318,9 +296,9 @@ hand-edit:
 - a recycled PID delays that until `lease_minutes` has elapsed from
   `claimed_at`;
 - `-Status` shows the claimed task with its lane, attempt count, and last
-  error. Restarting the lane with `scripts/start-lanes.ps1`, or waiting for an
-  already-running lane's 10-second idle poll, applies the reset; a task left
-  `blocked` is retried with `-Unblock <id>`.
+  error. Restarting the lane window, or waiting for an already-running lane's
+  10-second idle poll, applies the reset; a task left `blocked` is retried with
+  `-Unblock <id>`.
 
 A killed architect can also leave a descendant alive: a hung `cargo test` keeps
 its lib-test binary running after the architect dies, and that binary holds an
@@ -338,8 +316,10 @@ on another branch logs that a restart is due instead.
 
 Each script has one job: `scripts/queue-runner.ps1` runs lanes and reports,
 `scripts/queue-control.ps1` performs every operator queue mutation,
-`scripts/queue-proposer.ps1` proposes work without writing the live queue, and
-`scripts/queue-feeder.ps1` tops up a drained lane through that proposal path.
+`scripts/queue-proposer.ps1` proposes work without writing the live queue,
+`scripts/queue-feeder.ps1` tops up a drained lane through that proposal path,
+and `scripts/queue-monitor.ps1` watches the lanes, repairs settled blocked
+tasks through `queue-repair`, and runs the feeder pass.
 
 ### Runner
 
@@ -365,8 +345,9 @@ The submodules hold only top-level function definitions and comments:
 `progress.ps1` (progress reports, summaries, status diagram), and
 `selftest.ps1` (the `-SelfTest*` cases, including `-SelfTestSplit`).
 `scripts/queue-control.ps1`, `scripts/queue-proposer.ps1`,
-`scripts/queue-feeder.ps1`, and `scripts/audit.ps1` dot-source
-`scripts/queue-runner.ps1` and still receive every function. Reload coverage
+`scripts/queue-feeder.ps1`, `scripts/queue-monitor.ps1`, and
+`scripts/audit.ps1` dot-source `scripts/queue-runner.ps1` and still receive
+every function. Reload coverage
 matches `scripts/queue-runner.ps1`, `scripts/harness-invocation.ps1`, and any
 `scripts/queue-runner/*.ps1` submodule (`Test-RunnerScriptChanged`), and
 `$script:RunnerScriptHash` hashes the entry point, the shared harness helper,
@@ -669,6 +650,75 @@ Safety rules:
   `.claude/agents/queue-proposer.md` (the rename in
   `docs/agent-changes/queue-proposer-agent.md` is applied). It fails before
   starting `claude -p` when the brief is missing.
+
+### Queue monitor
+
+`scripts/queue-monitor.ps1` watches the managed lanes (both by default) and
+does two things per pass:
+
+- **Repair.** A task is a repair candidate when its status is `blocked` and the
+  runner's triage has already settled it (`Test-TaskNeedsTriage` is false): an
+  operator block, a triage `escalate`/`skip`/`defer`, an exhausted retry
+  budget, or a settled `triage-invalid`. A task the runner is still triaging is
+  never touched. For the first eligible candidate in each lane, the monitor
+  creates a scratch worktree `.worktrees/queue-repair-<id>` from the task
+  branch, runs `claude -p --agent queue-repair` there, and parses its strict
+  JSON verdict. On `fixed` it verifies the commit is a new commit on top of the
+  task branch tip, touches no forbidden path (`.claude/`,
+  `test-data/expected/`, `docs/test-specs/`, `proto/`, `.github/workflows/`),
+  and leaves the worktree clean, then fast-forwards the task branch (or moves
+  the ref when the branch is not checked out) and calls
+  `scripts/queue-control.ps1 -Unblock <id>`. On `escalate`, `skip`, an invalid
+  verdict, a timeout, or a failed verification the task stays blocked and the
+  monitor backs off.
+- **Refill.** Unless `-NoRefill` is passed, the pass runs the feeder's
+  `Invoke-FeederPass` for the managed lanes, so a lane whose runnable pending
+  depth is at or below `-Threshold` is topped up through
+  `scripts/queue-proposer.ps1` and `scripts/queue-control.ps1 -AddsOnly`. The
+  feeder's cooldown and zero-gain backoff state lives in the monitor process,
+  so a watch-mode monitor does not rerun the proposer every pass.
+
+```powershell
+# One pass over both lanes.
+.\scripts\queue-monitor.ps1 -Once
+
+# Watch one lane and log the decisions, writing nothing.
+.\scripts\queue-monitor.ps1 -Lane 2 -Once -DryRun
+
+# Defaults: 60-second pass, repair cooldown 30 minutes, 2 repair attempts per
+# block fingerprint, 60-minute repair timeout, feeder threshold 2, count 2.
+.\scripts\queue-monitor.ps1
+
+# Repair only, or refill only.
+.\scripts\queue-monitor.ps1 -Once -NoRefill
+.\scripts\queue-monitor.ps1 -Once -NoRepair
+
+# Deterministic self-tests against fixture queues in a temp directory.
+.\scripts\queue-monitor.ps1 -SelfTest
+```
+
+- `-Lane 1|2` restricts a pass to one lane; the default checks both.
+- `-RepairCooldownMinutes <n>` (default `30`) is the minimum wait between repair
+  attempts for the same task and block fingerprint. `-RepairMaxAttempts <n>`
+  (default `2`) bounds attempts per fingerprint in one monitor process; a
+  changed fingerprint (status, `last_error`, or progress count) resets the
+  count. `-RepairTimeoutMinutes <n>` (default `60`) bounds one repair child.
+- `-NoRepair` skips the repair half; `-NoRefill` skips the feeder half.
+- `-DryRun` logs each lane's repair decision and the feeder decision without
+  creating a worktree, spawning `claude -p`, or writing the queue.
+- Each pass appends one timestamped line to `logs/queue-monitor.log` beside the
+  queue and prints it. Repair child output goes to `logs/queue-repair.log`.
+- The stop sentinel lives beside the queue. `monitor.stop` stops every monitor
+  instance, and `monitor<N>.stop` stops only the one watching lane `<N>`.
+- The monitor never writes `tasks.json` itself: every mutation goes through
+  `scripts/queue-control.ps1` under its lock. It reads the queue without the
+  lock and re-reads it before unblocking to confirm the task is still blocked
+  with the same fingerprint.
+- The repair child runs with the same disallowed tools as the runner's triage
+  child: it cannot push, mutate a PR, rewrite a branch, change worktrees, or
+  call `queue-control`/`queue-runner`. The monitor copies
+  `.claude/agents/queue-repair.md` into the scratch worktree for the child and
+  removes it afterwards.
 
 ### Proposals
 

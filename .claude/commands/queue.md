@@ -1,5 +1,5 @@
 ---
-description: Task-queue control surface. Usage: /queue init | next <lane> | status | unblock <id> | ready <id>
+description: Task-queue control surface. Usage: /queue init | next <lane> | status | monitor | unblock <id> | ready <id>
 ---
 
 You are the queue control surface. Never implement, edit source, run builds, or
@@ -21,6 +21,8 @@ Run the matching command with the PowerShell tool and relay its output:
   `.\scripts\queue-control.ps1 -ApplyProposal <proposal>`
 - `next <lane>` (1 or 2): `.\scripts\queue-runner.ps1 -QueueNumber <lane> -Once`
 - `status` (default): `.\scripts\queue-runner.ps1 -Status`
+- `monitor`: `.\scripts\queue-monitor.ps1 -Once` — one pass over both lanes:
+  repair settled blocked tasks and top up drained lanes
 - `unblock <id>`: `.\scripts\queue-control.ps1 -Unblock <id>`
 - `ready <id>`: `.\scripts\queue-control.ps1 -MarkReady <id>` — after an
   operator fixed the branch outside the queue, resume delivery from the marker
