@@ -21,6 +21,7 @@ use flex_odbc_proto::{
 
 use crate::config::{DriverConfig, RegistryLocation};
 use crate::error::{ConfigError, IpcError, SidecarError};
+use crate::launcher;
 use crate::odbc::connect;
 use crate::odbc::diag::{DiagSink, sidecar_communication_message};
 use crate::odbc::handles::{self, Connection, EnvId, Environment};
@@ -138,6 +139,9 @@ fn establish(
     if budget.remaining().is_none() {
         return Err(probe_timeout("the probe timed out before the handshake"));
     }
+    // Hold the launcher idle stop off until the probe channel is installed;
+    // otherwise the idle loop can stop the child between spawn and install.
+    let _establishing = plan.launch.as_ref().map(launcher::establishing);
     // The shared launch-aware connect spawns or relaunches a host-launched
     // sidecar, so enumeration dials the child's chosen port instead of the
     // plan's placeholder.
@@ -414,6 +418,7 @@ fn probe_timeout(message: impl Into<String>) -> EnumerateOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transport::GrpcClientPlan;
 
     #[test]
     fn probe_string_prefixes_the_loaded_driver_over_dialog_values() {
@@ -437,5 +442,118 @@ mod tests {
             render_probe_string("flex-odbc-alt", &BTreeMap::new()),
             "DRIVER=flex-odbc-alt;"
         );
+    }
+
+    fn launch_plan(driver: &str, idle_timeout: Option<Duration>) -> GrpcClientPlan {
+        GrpcClientPlan {
+            uri_host: "127.0.0.1".to_owned(),
+            port: 0,
+            server_name: "127.0.0.1".to_owned(),
+            loopback: true,
+            cert_pem: None,
+            key_pem: None,
+            token: None,
+            token_property: None,
+            idle_timeout: None,
+            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
+            pin: None,
+            launch: Some(crate::transport::LaunchPlan {
+                key: launcher::LaunchKey {
+                    driver: driver.to_owned(),
+                },
+                executable: std::path::PathBuf::from(r"C:\sidecar\mock.exe"),
+                args: None,
+                launch_timeout: None,
+                idle_timeout,
+                sha256: None,
+            }),
+        }
+    }
+
+    /// `establish` holds the launcher `establishing` guard across the handshake
+    /// and installs the probe channel, then releases it on both success and
+    /// failure.
+    ///
+    /// Seam note: `establish` runs through the existing fake sidecar
+    /// connector/client seam without a transport, and the launcher count is
+    /// read through the test-only `launcher::test_establishing_count` accessor
+    /// alongside the existing test-only launcher accessors.
+    #[test]
+    fn establish_holds_the_launcher_establishing_guard_and_releases_it() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use flex_odbc_proto::{HelloResponse, OperationResponse};
+
+        use crate::config::GrpcAuthKeys;
+        use crate::ipc::PROTOCOL_VERSION;
+        use crate::sidecar::test_support::{FakeSidecarClient, FakeSidecarConnector};
+
+        let config = DriverConfig::test_grpc("https://127.0.0.1:443", GrpcAuthKeys::default());
+        let location = RegistryLocation::for_connection(None);
+
+        for (label, succeeds) in [("ok", true), ("fail", false)] {
+            let driver = format!("enumerate-establishing-{}-{label}", std::process::id());
+            let plan = launch_plan(&driver, None);
+            let key = plan.launch.as_ref().expect("launch plan").key.clone();
+            crate::launcher::test_create_entry(plan.launch.as_ref().expect("launch plan"));
+            let client = Arc::new(FakeSidecarClient::new());
+            if succeeds {
+                client.push_reply(response::Body::Hello(HelloResponse {
+                    version: PROTOCOL_VERSION,
+                    ..Default::default()
+                }));
+                client.push_reply(response::Body::Operation(OperationResponse {
+                    success: true,
+                    ..Default::default()
+                }));
+            } else {
+                client.push_failure(IpcError::Closed);
+            }
+            let observed = Arc::new(AtomicUsize::new(0));
+            let callback_count = Arc::clone(&observed);
+            let callback_key = key.clone();
+            client.set_on_request(move |_| {
+                let count = crate::launcher::test_establishing_count(&callback_key)
+                    .expect("the launch entry exists");
+                callback_count.fetch_max(count, Ordering::SeqCst);
+            });
+            let connector: Arc<dyn crate::sidecar::SidecarConnector> =
+                Arc::new(FakeSidecarConnector::new(client));
+            let env = Arc::new(Environment::with_connector(connector));
+
+            let result = establish(
+                &env,
+                &config,
+                &location,
+                plan,
+                ProbeBudget::new(Duration::from_secs(5)),
+            );
+
+            assert_eq!(
+                observed.load(Ordering::SeqCst),
+                1,
+                "{label}: the guard is held during the handshake"
+            );
+            assert_eq!(
+                crate::launcher::test_establishing_count(&key),
+                Some(0),
+                "{label}: the guard is released when establish returns"
+            );
+            if succeeds {
+                assert!(result.is_ok(), "the fake handshake establishes the probe");
+            } else {
+                assert!(
+                    matches!(
+                        result,
+                        Err(EnumerateOutcome::Failed {
+                            sql_state: Some(ref state),
+                            ..
+                        }) if state == "08001"
+                    ),
+                    "a transport failure maps to 08001"
+                );
+            }
+            drop(env);
+        }
     }
 }
