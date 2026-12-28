@@ -282,7 +282,7 @@ fn release_cursor(
             // A SUCCESS_WITH_INFO reply released the cursor and then reports
             // its warning, exactly like the execute paths.
             let return_code = handle_operation(stmt.diags(), &operation);
-            if stmt.take_cursor().is_some() {
+            if stmt.drop_cursor() {
                 stmt.close_cursor();
             }
             return_code

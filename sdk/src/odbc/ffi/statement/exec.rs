@@ -2246,7 +2246,7 @@ fn more_results(
             let return_code = handle_operation(stmt.diags(), &operation);
             // Advancing to another result discards the current one and its
             // fetch/get-data read state before the next one is installed.
-            let _ = stmt.take_cursor();
+            stmt.drop_cursor();
             if let Some(page) = operation.page.take() {
                 // A result-set reply follows the execute row-count rule: an
                 // empty initial page is a zero-row result set and a non-empty
