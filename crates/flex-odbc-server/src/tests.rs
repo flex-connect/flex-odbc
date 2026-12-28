@@ -2648,6 +2648,46 @@ fn first_authorized_call_releases_pre_auth_slot() {
 }
 
 #[test]
+fn unauthenticated_hello_does_not_release_pre_auth_slot() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let mut cfg = config(&pki, Some(TOKEN), Duration::ZERO);
+    cfg.max_connections = 1;
+    let bound = bind(cfg, Factory::new(&metrics, Mode::Echo)).expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut first = connect(addr, &pki, false).await;
+
+            let missing = call_bounded(&mut first, hello(1), None)
+                .await
+                .expect_err("a hello without a token is unauthenticated");
+            assert_eq!(missing.code(), Code::Unauthenticated);
+
+            let wrong = call_bounded(&mut first, hello(2), Some("wrong-token"))
+                .await
+                .expect_err("a hello with a wrong token is unauthenticated");
+            assert_eq!(wrong.code(), Code::Unauthenticated);
+
+            let second = try_connect(addr, &pki, false).await;
+            assert!(
+                second.is_err(),
+                "an unauthenticated call must not release the pre-auth slot"
+            );
+            assert_eq!(
+                metrics.creates.load(Ordering::SeqCst),
+                0,
+                "an unauthenticated call creates no session"
+            );
+
+            drop(first);
+            let after_close = connect_within_wait(addr, &pki).await;
+            drop(after_close);
+        });
+    });
+}
+
+#[test]
 fn zero_max_connections_allows_unlimited_pre_auth_connections() {
     let pki = TestPki::generate();
     let metrics = Arc::new(Metrics::default());
