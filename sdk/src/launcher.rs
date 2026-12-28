@@ -814,6 +814,12 @@ pub(crate) fn test_connected_count(key: &LaunchKey) -> Option<usize> {
     lookup(key).map(|entry| entry.lock().connected)
 }
 
+/// Test-only: the launcher entry's in-progress establishment count for `key`.
+#[cfg(test)]
+pub(crate) fn test_establishing_count(key: &LaunchKey) -> Option<usize> {
+    lookup(key).map(|entry| entry.lock().establishing)
+}
+
 /// Test-only: create the entry for `plan` without spawning a child.
 #[cfg(test)]
 pub(crate) fn test_create_entry(plan: &LaunchPlan) {
@@ -1886,6 +1892,140 @@ mod tests {
         assert_eq!(state.run, RunState::Running);
         assert!(!state.stopping);
         assert_eq!(state.idle_deadline, Some(rearmed));
+    }
+
+    #[test]
+    fn establishing_guard_defers_idle_stop_then_rearms_and_stops_after_timeout() {
+        let idle_timeout = Duration::from_millis(100);
+        let launch = LaunchPlan {
+            key: LaunchKey {
+                driver: format!("establishing-idle-defer-{}", std::process::id()),
+            },
+            executable: PathBuf::from(r"C:\sidecar\mock.exe"),
+            args: None,
+            launch_timeout: None,
+            idle_timeout: Some(idle_timeout),
+            sha256: None,
+        };
+        let guard = establishing(&launch);
+        let entry = lookup(&launch.key).expect("the establishing guard creates the entry");
+        let fake = Arc::new(FakeChannel::new(true, true));
+        let channel: Arc<dyn LauncherChannel> = fake.clone();
+        let expired = Instant::now() - Duration::from_secs(1);
+        {
+            let mut state = entry.lock();
+            state.run = RunState::Running;
+            state.connected = 0;
+            state.idle_deadline = Some(expired);
+            state.channels.push(Arc::downgrade(&channel));
+        }
+
+        start_idle_loop(&entry);
+        // Bounded wait longer than the expired grace: the guard keeps the stop
+        // off even though the deadline is already due and nothing is connected.
+        std::thread::sleep(idle_timeout * 3);
+        {
+            let state = entry.lock();
+            assert_eq!(state.establishing, 1);
+            assert_eq!(
+                state.run,
+                RunState::Running,
+                "the child stays up while establishing"
+            );
+            assert_eq!(
+                state.idle_deadline,
+                Some(expired),
+                "the expired deadline is not consumed"
+            );
+            assert!(!state.stopping);
+        }
+        assert_eq!(FakeChannel::count(&fake.claims), 0);
+        assert_eq!(FakeChannel::count(&fake.closes), 0);
+
+        let released_at = Instant::now();
+        drop(guard);
+        {
+            let state = entry.lock();
+            assert_eq!(state.establishing, 0, "release decrements the count");
+            let rearmed = state.idle_deadline.expect("release re-arms the deadline");
+            assert!(rearmed > expired, "release replaces the expired deadline");
+            assert!(
+                rearmed >= released_at + idle_timeout / 2,
+                "release re-arms from the idle timeout"
+            );
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let state = {
+            let mut state = entry.lock();
+            while state.run != RunState::Gone {
+                assert!(
+                    Instant::now() < deadline,
+                    "the idle stop runs after the guard releases"
+                );
+                state = entry.wait_timeout(state, Duration::from_millis(50));
+            }
+            state
+        };
+        let elapsed = released_at.elapsed();
+        assert!(
+            elapsed >= idle_timeout - Duration::from_millis(20),
+            "the stop waits for the re-armed grace: {elapsed:?}"
+        );
+        assert_eq!(FakeChannel::count(&fake.claims), 1);
+        assert_eq!(FakeChannel::count(&fake.closes), 1);
+        assert!(state.idle_deadline.is_none());
+        assert!(!state.stopping);
+    }
+
+    #[test]
+    fn establishing_release_rearms_the_idle_deadline_only_on_the_last_guard() {
+        let idle_timeout = Duration::from_millis(50);
+        let launch = LaunchPlan {
+            key: LaunchKey {
+                driver: format!("establishing-release-{}", std::process::id()),
+            },
+            executable: PathBuf::from(r"C:\sidecar\mock.exe"),
+            args: None,
+            launch_timeout: None,
+            idle_timeout: Some(idle_timeout),
+            sha256: None,
+        };
+        let first = establishing(&launch);
+        let entry = lookup(&launch.key).expect("the establishing guard creates the entry");
+        let expired = Instant::now() - Duration::from_secs(1);
+        {
+            let mut state = entry.lock();
+            state.run = RunState::Running;
+            state.connected = 0;
+            state.idle_deadline = Some(expired);
+        }
+        let second = establishing(&launch);
+        assert_eq!(entry.lock().establishing, 2);
+
+        drop(first);
+        {
+            let state = entry.lock();
+            assert_eq!(state.establishing, 1);
+            assert_eq!(
+                state.idle_deadline,
+                Some(expired),
+                "a non-last release leaves the deadline alone"
+            );
+        }
+
+        let released_at = Instant::now();
+        drop(second);
+        let state = entry.lock();
+        assert_eq!(state.establishing, 0);
+        let rearmed = state
+            .idle_deadline
+            .expect("the last release re-arms the deadline");
+        assert!(rearmed > expired, "release replaces the expired deadline");
+        assert!(
+            rearmed >= released_at + idle_timeout / 2,
+            "release re-arms from the idle timeout"
+        );
     }
 
     fn cmd() -> PathBuf {

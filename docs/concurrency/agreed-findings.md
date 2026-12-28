@@ -286,7 +286,7 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   `process_stop_close_never_runs_with_an_acquired_notice` (`:832`),
   `reservation_outcomes_distinguish_dead_host_only_and_idle_closed` (`:858`).
 
-### T10 — low — `T-RACE` — `code-path` — open
+### T10 — low — `T-RACE` — `code-path`
 
 - **Evidence.** `sdk/src/odbc/enumerate.rs:131-194` (`connect_sidecar` at
   `:144`, handshake at `:166`, install at `:168`);
@@ -306,7 +306,15 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   `connect_sidecar` + handshake + `install_probe_session` in
   `enumerate::establish`.
 - **Scope.** One reviewable PR (`sdk/src/odbc/enumerate.rs`).
-- **Status.** open.
+- **Status.** fixed (2026-12-28, task `refactor-t10-enumerate-establishing`) —
+  `enumerate::establish` holds the launcher `establishing` guard from
+  `plan.launch` before `connect_sidecar` through `install_probe_session`
+  (`sdk/src/odbc/enumerate.rs:144`); tests
+  `establish_holds_the_launcher_establishing_guard_and_releases_it`
+  (`enumerate::tests`),
+  `establishing_guard_defers_idle_stop_then_rearms_and_stops_after_timeout` and
+  `establishing_release_rearms_the_idle_deadline_only_on_the_last_guard`
+  (`launcher::tests`).
 
 ## Disputed — human decision required
 
