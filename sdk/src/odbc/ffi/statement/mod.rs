@@ -2,9 +2,9 @@
 
 use flex_odbc_proto::{
     AttributeResponse, AttributeScope, BulkOperation, BulkRequest, BulkRow, BulkRowResult, Cell,
-    Column, DescribeParamRequest, ExecDirectRequest, ExecuteRequest, FetchRequest,
-    FreeCursorRequest, FreeStmtRequest, GetAttributeRequest, MoreResultsRequest, OperationStatus,
-    Page, PrepareRequest, Row, SetAttributeRequest, SetPosOperation, SetPosRequest, SetPosValue,
+    DescribeParamRequest, ExecDirectRequest, ExecuteRequest, FetchRequest, FreeCursorRequest,
+    FreeStmtRequest, GetAttributeRequest, MoreResultsRequest, OperationStatus, Page,
+    PrepareRequest, Row, SetAttributeRequest, SetPosOperation, SetPosRequest, SetPosValue,
     attribute_response, request, response, set_attribute_request, value,
 };
 
@@ -95,14 +95,12 @@ fn with_stmt(handle: SQLHSTMT, body: impl FnOnce(StmtCtx) -> SQLRETURN) -> SQLRE
 /// backend-owned (ADR 0026): the sidecar publishes the effective ODBC version
 /// family and the host does not remap its rows. A result without a `DATA_TYPE`
 /// column is untouched.
-fn map_catalog_page(env: &handles::Environment, columns: &[Column], page: &mut Page) {
-    let Some(data_type_index) = columns.iter().position(|column| column.name == "DATA_TYPE") else {
+fn map_catalog_page(env: &handles::Environment, columns: &[&str], page: &mut Page) {
+    let Some(data_type_index) = columns.iter().position(|&name| name == "DATA_TYPE") else {
         return;
     };
     let odbc2 = env.is_odbc2();
-    let column_size_index = columns
-        .iter()
-        .position(|column| column.name == "COLUMN_SIZE");
+    let column_size_index = columns.iter().position(|&name| name == "COLUMN_SIZE");
     for row in &mut page.rows {
         let Some(cell) = row.cells.get_mut(data_type_index) else {
             continue;
@@ -173,7 +171,12 @@ pub(super) fn install_catalog_reply(
     // A successful catalog reply always opens a cursor, even when the filtered
     // list is empty.
     let mut page = operation.page.unwrap_or_default();
-    map_catalog_page(env, &result.columns, &mut page);
+    let column_names: Vec<&str> = result
+        .columns
+        .iter()
+        .map(|column| column.name.as_str())
+        .collect();
+    map_catalog_page(env, &column_names, &mut page);
     let static_supported = stmt.connection().capabilities().supports_static_cursor;
     let installed = stmt.install_catalog_result(result, page, static_supported);
     if installed != SQL_SUCCESS {
@@ -362,13 +365,7 @@ fn install_result(
             return SQL_ERROR;
         }
     };
-    let columns: Vec<crate::odbc::domain::Column> = result_set
-        .result
-        .columns
-        .iter()
-        .cloned()
-        .map(Into::into)
-        .collect();
+    let columns: Vec<crate::odbc::domain::Column> = result_set.columns();
     if let Err(error) = stmt.ird().materialize(&columns) {
         stmt.diags().set(SqlState::GeneralError, 0, error.message());
         return SQL_ERROR;
@@ -490,7 +487,9 @@ mod tests {
     use flex_odbc_proto::grpc::sidecar_server::Sidecar as SidecarService;
     use flex_odbc_proto::tonic::codegen::async_trait;
     use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse, Status};
-    use flex_odbc_proto::{ColumnDetail, HelloResponse, OperationResponse, Request, Response};
+    use flex_odbc_proto::{
+        Column, ColumnDetail, HelloResponse, OperationResponse, Request, Response,
+    };
 
     use crate::error::{IpcError, ProtocolError, ReestablishError};
     use crate::ipc::PROTOCOL_VERSION;
@@ -610,16 +609,7 @@ mod tests {
     fn catalog_pages_map_datetime_codes_and_binary_precision() {
         let env_id = handles::alloc_env();
         let env = handles::get_env(env_id).expect("env");
-        let columns = [
-            Column {
-                name: "DATA_TYPE".to_owned(),
-                ..Default::default()
-            },
-            Column {
-                name: "COLUMN_SIZE".to_owned(),
-                ..Default::default()
-            },
-        ];
+        let columns = ["DATA_TYPE", "COLUMN_SIZE"];
         let cell = |value: i64| Cell {
             null: false,
             value: Some(flex_odbc_proto::Value {
@@ -664,14 +654,7 @@ mod tests {
 
         // A result without DATA_TYPE is untouched.
         let mut plain = page.clone();
-        map_catalog_page(
-            &env,
-            &[Column {
-                name: "COLUMN_SIZE".to_owned(),
-                ..Default::default()
-            }],
-            &mut plain,
-        );
+        map_catalog_page(&env, &["COLUMN_SIZE"], &mut plain);
         assert_eq!(plain, page);
         drop(env);
         assert_eq!(
@@ -687,16 +670,7 @@ mod tests {
     fn catalog_approximate_numeric_size_passes_through_under_odbc3() {
         let env_id = handles::alloc_env();
         let env = handles::get_env(env_id).expect("env");
-        let columns = [
-            Column {
-                name: "DATA_TYPE".to_owned(),
-                ..Default::default()
-            },
-            Column {
-                name: "COLUMN_SIZE".to_owned(),
-                ..Default::default()
-            },
-        ];
+        let columns = ["DATA_TYPE", "COLUMN_SIZE"];
         let cell = |value: i64| Cell {
             null: false,
             value: Some(flex_odbc_proto::Value {

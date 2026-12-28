@@ -1003,7 +1003,7 @@ pub struct ResultSet {
     /// The column metadata used for conversion; it survives across fetched
     /// pages. The statement's implicit IRD mirrors these columns for the
     /// metadata functions.
-    pub result: ResultMeta,
+    result: ResultMeta,
     /// The cursor over the current page.
     pub cursor: Cursor,
     /// The cursor type snapshotted when this result set opened.
@@ -1125,6 +1125,33 @@ impl ResultSet {
             catalog: false,
             catalog_map: false,
         })
+    }
+
+    /// The host domain columns for the result metadata, in column order.
+    pub fn columns(&self) -> Vec<domain::Column> {
+        self.result
+            .columns
+            .iter()
+            .cloned()
+            .map(Into::into)
+            .collect()
+    }
+
+    /// The column names of the result metadata, in column order.
+    pub fn column_names(&self) -> impl Iterator<Item = &str> {
+        self.result
+            .columns
+            .iter()
+            .map(|column| column.name.as_str())
+    }
+
+    /// The SQL type code of the 0-based column, or `None` past the result
+    /// columns.
+    pub fn column_type_code(&self, index: usize) -> Option<i32> {
+        self.result
+            .columns
+            .get(index)
+            .map(|column| column.type_code)
     }
 
     /// Read one unbound column of the current row. The caller has validated the
@@ -2823,6 +2850,87 @@ mod tests {
             has_more,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn columns_returns_host_domain_columns_in_order() {
+        let result_set = ResultSet::new(
+            ResultMeta {
+                columns: vec![
+                    Column {
+                        name: "customer_id".to_owned(),
+                        type_code: 4,
+                        ..Default::default()
+                    },
+                    Column {
+                        name: "customer_name".to_owned(),
+                        type_code: 12,
+                        ..Default::default()
+                    },
+                ],
+            },
+            page(0, false),
+        );
+
+        let columns = result_set.columns();
+        assert_eq!(columns.len(), 2);
+        assert_eq!(columns[0].name, "customer_id");
+        assert_eq!(columns[0].type_code, 4);
+        assert_eq!(columns[1].name, "customer_name");
+        assert_eq!(columns[1].type_code, 12);
+    }
+
+    #[test]
+    fn column_names_yields_every_name_in_order() {
+        let result_set = ResultSet::new(
+            ResultMeta {
+                columns: vec![
+                    Column {
+                        name: "alpha".to_owned(),
+                        ..Default::default()
+                    },
+                    Column {
+                        name: "beta".to_owned(),
+                        ..Default::default()
+                    },
+                    Column {
+                        name: "gamma".to_owned(),
+                        ..Default::default()
+                    },
+                ],
+            },
+            page(0, false),
+        );
+
+        let names: Vec<&str> = result_set.column_names().collect();
+        assert_eq!(names, ["alpha", "beta", "gamma"]);
+        assert_eq!(names.len(), result_set.columns().len());
+    }
+
+    #[test]
+    fn column_type_code_returns_the_code_or_none_out_of_range() {
+        let result_set = ResultSet::new(
+            ResultMeta {
+                columns: vec![
+                    Column {
+                        name: "alpha".to_owned(),
+                        type_code: 12,
+                        ..Default::default()
+                    },
+                    Column {
+                        name: "beta".to_owned(),
+                        type_code: -7,
+                        ..Default::default()
+                    },
+                ],
+            },
+            page(0, false),
+        );
+
+        assert_eq!(result_set.column_type_code(0), Some(12));
+        assert_eq!(result_set.column_type_code(1), Some(-7));
+        assert_eq!(result_set.column_type_code(2), None);
+        assert_eq!(result_set.column_type_code(99), None);
     }
 
     #[test]

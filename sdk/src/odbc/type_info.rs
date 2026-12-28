@@ -25,6 +25,8 @@ use crate::odbc::convert::types::{
     SQL_TIMESTAMP, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR,
     SQL_WCHAR, SQL_WVARCHAR,
 };
+use crate::odbc::domain;
+use crate::odbc::result_set::{CursorType, PageError, ResultSet};
 
 /// `DataType` selects every supported type (`SQL_ALL_TYPES`).
 pub const SQL_ALL_TYPES: SQLSMALLINT = 0;
@@ -39,8 +41,34 @@ pub enum TypeInfoError {
 
 /// A prepared catalog result: the 19 reference columns and the selected rows.
 pub struct TypeInfo {
-    pub result: ResultMeta,
-    pub page: Page,
+    result: ResultMeta,
+    page: Page,
+}
+
+impl TypeInfo {
+    /// The host domain columns for the 19 catalog columns, in reference order.
+    pub fn columns(&self) -> Vec<domain::Column> {
+        self.result
+            .columns
+            .iter()
+            .cloned()
+            .map(Into::into)
+            .collect()
+    }
+
+    /// Whether the catalog has no rows and no further pages.
+    pub fn is_empty(&self) -> bool {
+        self.page.rows.is_empty() && !self.page.has_more
+    }
+
+    /// Build the result set for this catalog, consuming the prepared result.
+    pub fn into_result_set(
+        self,
+        limit: usize,
+        cursor_type: CursorType,
+    ) -> Result<ResultSet, PageError> {
+        ResultSet::from_page(self.result, self.page, limit, cursor_type)
+    }
 }
 
 /// One basic type's attributes, in result-column order.
@@ -491,6 +519,7 @@ pub fn get_type_info(data_type: SQLSMALLINT) -> Result<TypeInfo, TypeInfoError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::odbc::result_set::CursorStep;
 
     fn cell_text(cell: &Cell) -> Option<&str> {
         match &cell.value {
@@ -656,6 +685,73 @@ mod tests {
             assert_eq!(catalog.result.columns.len(), 19, "type {data_type}");
             assert!(catalog.page.rows.is_empty(), "type {data_type}");
             assert!(!catalog.page.has_more);
+        }
+    }
+
+    #[test]
+    fn columns_returns_the_nineteen_host_domain_columns_in_reference_order() {
+        let catalog = get_type_info(SQL_ALL_TYPES).expect("all types");
+        let columns = catalog.columns();
+        assert_eq!(columns.len(), 19);
+        let names: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "TYPE_NAME",
+                "DATA_TYPE",
+                "COLUMN_SIZE",
+                "LITERAL_PREFIX",
+                "LITERAL_SUFFIX",
+                "CREATE_PARAMS",
+                "NULLABLE",
+                "CASE_SENSITIVE",
+                "SEARCHABLE",
+                "UNSIGNED_ATTRIBUTE",
+                "FIXED_PREC_SCALE",
+                "AUTO_UNIQUE_VALUE",
+                "LOCAL_TYPE_NAME",
+                "MINIMUM_SCALE",
+                "MAXIMUM_SCALE",
+                "SQL_DATA_TYPE",
+                "SQL_DATETIME_SUB",
+                "NUM_PREC_RADIX",
+                "INTERVAL_PRECISION",
+            ]
+        );
+        let types: Vec<i32> = columns.iter().map(|column| column.type_code).collect();
+        assert_eq!(
+            types,
+            [12, 5, 4, 12, 12, 12, 5, 5, 5, 5, 5, 5, 12, 5, 5, 5, 5, 4, 5]
+        );
+    }
+
+    #[test]
+    fn is_empty_reflects_whether_the_catalog_has_rows() {
+        assert!(!get_type_info(SQL_ALL_TYPES).expect("all types").is_empty());
+        assert!(
+            !get_type_info(SQL_INTEGER)
+                .expect("supported type")
+                .is_empty()
+        );
+        for data_type in [2, 6, 101, 144, -80, -92] {
+            assert!(
+                get_type_info(data_type).expect("valid type").is_empty(),
+                "type {data_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn into_result_set_builds_the_catalog_with_cursor_type_and_limit() {
+        for cursor_type in [CursorType::ForwardOnly, CursorType::Static] {
+            let catalog = get_type_info(SQL_ALL_TYPES).expect("all types");
+            let expected_columns = catalog.columns();
+            let mut result_set = catalog.into_result_set(1, cursor_type).expect("result set");
+            assert_eq!(result_set.cursor_type, cursor_type);
+            assert_eq!(result_set.columns(), expected_columns);
+            assert_eq!(result_set.columns().len(), 19);
+            assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+            assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
         }
     }
 

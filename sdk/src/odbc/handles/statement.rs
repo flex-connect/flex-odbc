@@ -2162,13 +2162,7 @@ impl Statement {
             StmtStateKind::Executed {
                 cursor: Some(result_set),
                 ..
-            } => result_set
-                .result
-                .columns
-                .iter()
-                .cloned()
-                .map(Column::from)
-                .collect(),
+            } => result_set.columns(),
             _ => Vec::new(),
         }
     }

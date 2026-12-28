@@ -524,7 +524,12 @@ wire bullets. One drift class remains.
 - Classification: encapsulation / visibility (judgment call).
 - Counter-round: accepted (low) from the Grok review reconciliation (Grok Minor
   4); re-verified at `b91f730c`.
-- Status: open (low).
+- Status: **fixed** (2026-12-28, task `refactor-f34-proto-boundary`).
+  `ResultSet.result` and `TypeInfo.result`/`TypeInfo.page` are private, and
+  `ResultSet::columns`/`column_names`/`column_type_code` and
+  `TypeInfo::columns`/`is_empty`/`into_result_set` replace direct field access
+  in `catalog.rs`, `fetch.rs`, `ffi/statement/mod.rs`, and
+  `handles/statement.rs`.
 
 ## Intake — queue mapping (2026-12-14)
 
@@ -1692,7 +1697,7 @@ ours-only** (F26–F28), plus prior F1–F25 ours-only/related as listed below.
 | M4 | F31 | medium | `CursorGuard` takes the cursor out of `StmtState`; `restore_cursor` can overwrite a state change during a fetch | open (latent) |
 | M5 | F32 | medium | Default `tsql` profile unwraps `{fn ...}` without Appendix E renames; ODBC scalar function names reach the sidecar | open |
 | Minor 2 | F33 | low | Deferred teardown notices flush only on the next request/notice; an idle session keeps them queued | fixed |
-| Minor 4 | F34 | low | `Cursor.page`, `ResultSet.result`, and `TypeInfo` fields expose proto types as `pub` | open |
+| Minor 4 | F34 | low | `Cursor.page`, `ResultSet.result`, and `TypeInfo` fields expose proto types as `pub` | fixed — task `refactor-f34-proto-boundary` |
 
 ### Ours-only findings (not in the Grok 2026-12-23 review)
 

@@ -1680,7 +1680,8 @@ fn absorb_forward_page(
     // page loop would never terminate. The rows collected so far (or
     // none) are handled below.
     if result_set.catalog_map {
-        map_catalog_page(env, &result_set.result.columns, &mut page);
+        let column_names: Vec<&str> = result_set.column_names().collect();
+        map_catalog_page(env, &column_names, &mut page);
     }
     match result_set
         .cursor
@@ -2447,7 +2448,8 @@ unsafe fn fetch_static_remote(
         first_request = false;
 
         if result_set.catalog_map {
-            map_catalog_page(&env, &result_set.result.columns, &mut page);
+            let column_names: Vec<&str> = result_set.column_names().collect();
+            map_catalog_page(&env, &column_names, &mut page);
         }
         match result_set
             .cursor
@@ -2807,8 +2809,7 @@ pub unsafe extern "system" fn SQLGetData(
                 // precision overrides.
                 let column_type_code = usize::from(column_number)
                     .checked_sub(1)
-                    .and_then(|index| result_set.result.columns.get(index))
-                    .map(|column| column.type_code);
+                    .and_then(|index| result_set.column_type_code(index));
                 let (target_type, interval_precision) = match resolve_get_data_target(
                     &stmt,
                     column_number,
