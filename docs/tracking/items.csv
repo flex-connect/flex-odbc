@@ -84,7 +84,6 @@ G9,grooming,open,wire,low,S,2026-12-27,wire-capabilities rule drift,,,,2026-12-2
 M11,issue,open,memory,low,M,2026-12-27,"A page request is sent while the old page is still installed; the old page, wire buffer, and new page coexist until install.",,,"PT-14, PT-25",2026-12-27
 M12,issue,open,memory,low,M,2026-12-27,`take_positioned_row` clones the page row and then clones it again into `current`.,,,"PT-14, PT-25",2026-12-27
 M7,issue,open,memory,low,M,2026-12-27,`Sidecar.deferred` is an unbounded `VecDeque<DeferredNotice>`; teardowns racing one long query queue without a cap.,,,"PT-08, PT-25",2026-12-27
-P18,issue,open,performance,low,M,2026-12-27,`Sidecar::capabilities()` clones the capability snapshot per call.,,,"PT-15, PT-24",2026-12-27
 P25,issue,open,performance,low,M,2026-12-27,The server runs every call on the blocking pool.,,,"PT-15, PT-24",2026-12-27
 Q11,issue,open,testing,low,M,2026-12-27,`replay-scenarios.ps1` waits for a scenario with no timeout,,,PT-30,2026-12-27
 Q12,issue,open,testing,low,L,2026-12-27,`check-fixture-freeze.ps1 -PrBase` is not run in CI,,,"PT-21, PT-30",2026-12-27
@@ -165,6 +164,7 @@ M14,issue,resolved,memory,low,M,2026-12-27,Pre-auth TCP connections are not capp
 M6,issue,resolved,memory,low,M,2026-12-27,`Connection.pre_connect_attributes` grows per successful pre-connect forwarded set with no dedup or cap and is not cleared on connect.,refactor-m6-preconnect-attr-cap,,PT-25,2026-12-28
 M8,issue,resolved,memory,low,M,2026-12-27,"The async worker thread is detached, never joined, and not module-pinned; it holds `Arc<Statement>` after the handle is freed.",refactor-m8-async-worker-pin,,PT-25,2026-12-28
 M9,issue,resolved,memory,low,M,2026-12-27,`read_material` reads a token/PEM file whole with no size cap before the parser rejects an oversized one.,,,PT-25,2026-12-28
+P18,issue,resolved,performance,low,M,2026-12-27,`Sidecar::capabilities()` clones the capability snapshot per call.,,,"PT-15, PT-24",2026-12-28
 P22,issue,resolved,performance,low,M,2026-12-27,The request size is measured twice per request.,,,"PT-15, PT-24",2026-12-28
 P24,issue,resolved,performance,low,M,2026-12-27,The Rust sample clones each page into `buffered`.,,,PT-24,2026-12-28
 Q10,issue,resolved,testing,low,M,2026-12-27,OAuth tests remove `FLEX_ODBC_OAUTH_CACHE_ROOT` without restoring,,,PT-30,2026-12-28

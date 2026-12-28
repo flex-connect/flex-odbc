@@ -73,8 +73,17 @@ impl AuthCapabilities {
 /// The ODBC functions a sidecar advertised as unimplemented, as a bitmap of
 /// `SQL_API_*` ids built through [`crate::odbc::functions::id`], plus the
 /// original names for diagnostics.
+///
+/// The bitmap is immutable after handshake and shared behind an `Arc`, so
+/// cloning a [`SidecarCapabilities`] snapshot copies neither the set nor the
+/// strings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FunctionBitmap {
+    inner: Option<Arc<FunctionBitmapData>>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct FunctionBitmapData {
     ids: BTreeSet<u16>,
     names: Vec<String>,
 }
@@ -82,7 +91,10 @@ pub struct FunctionBitmap {
 impl FunctionBitmap {
     /// Build the bitmap from the names a `HelloResponse` advertised.
     pub fn from_names(names: &[String]) -> Self {
-        let mut bitmap = Self::default();
+        if names.is_empty() {
+            return Self::default();
+        }
+        let mut data = FunctionBitmapData::default();
         for name in names {
             let symbol = if name.starts_with("SQL_API_") {
                 name.clone()
@@ -90,21 +102,27 @@ impl FunctionBitmap {
                 format!("SQL_API_{}", name.to_ascii_uppercase())
             };
             if let Some(id) = crate::odbc::functions::id(&symbol) {
-                bitmap.ids.insert(id);
+                data.ids.insert(id);
             }
-            bitmap.names.push(name.clone());
+            data.names.push(name.clone());
         }
-        bitmap
+        Self {
+            inner: Some(Arc::new(data)),
+        }
     }
 
     /// Whether `function_id` is in the bitmap.
     pub fn contains(&self, function_id: u16) -> bool {
-        self.ids.contains(&function_id)
+        self.inner
+            .as_ref()
+            .is_some_and(|data| data.ids.contains(&function_id))
     }
 
     /// The advertised names, in the order the sidecar sent them.
     pub fn names(&self) -> &[String] {
-        &self.names
+        self.inner
+            .as_ref()
+            .map_or(&[], |data| data.names.as_slice())
     }
 }
 
@@ -3044,6 +3062,57 @@ mod tests {
             sidecar.refresh_clone_count(),
             1,
             "the retry path clones the body exactly once"
+        );
+    }
+
+    #[test]
+    fn capability_reads_do_not_clone_the_snapshot() {
+        let names: Vec<String> = [
+            "SQL_API_SQLBINDCOL",
+            "SQL_API_SQLCANCEL",
+            "SQL_API_SQLCONNECT",
+            "SQL_API_SQLDISCONNECT",
+            "SQL_API_SQLFETCH",
+            "SQL_API_SQLGETINFO",
+            "SQL_API_SQLPREPARE",
+            "SQL_API_SQLTABLES",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let installed = SidecarCapabilities {
+            supports_cancel: true,
+            supports_transactions: true,
+            unimplemented: FunctionBitmap::from_names(&names),
+            ..SidecarCapabilities::default()
+        };
+        assert_eq!(installed.unimplemented.names().len(), 8);
+
+        // An uninstalled sidecar reports the default snapshot.
+        let (uninstalled, _requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        assert_eq!(uninstalled.capabilities(), SidecarCapabilities::default());
+
+        let (sidecar, _requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        sidecar.install_capabilities(installed.clone());
+        let (snapshot, allocations) =
+            crate::odbc::convert::alloc_counter::count_allocations(|| sidecar.capabilities());
+        assert_eq!(
+            allocations, 0,
+            "Sidecar::capabilities() allocated {allocations} times"
+        );
+        assert_eq!(snapshot, installed, "the installed snapshot is preserved");
+
+        // The connection forwards to the same installed snapshot without allocating.
+        let (_env, dbc, _sidecar) = environment_with_test_sidecar(sidecar);
+        let (connection_snapshot, allocations) =
+            crate::odbc::convert::alloc_counter::count_allocations(|| dbc.capabilities());
+        assert_eq!(
+            allocations, 0,
+            "Connection::capabilities() allocated {allocations} times"
+        );
+        assert_eq!(
+            connection_snapshot, installed,
+            "the connection sees the installed snapshot"
         );
     }
 }

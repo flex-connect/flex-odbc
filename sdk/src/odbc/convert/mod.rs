@@ -7,7 +7,7 @@
 //! `guid.rs`, and `interval.rs`.
 
 #[cfg(test)]
-mod alloc_counter;
+pub(crate) mod alloc_counter;
 
 pub mod decimal;
 pub mod guid;
