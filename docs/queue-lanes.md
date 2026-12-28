@@ -1153,9 +1153,10 @@ updated to its replayed counterpart when exactly one commit matches. The last
 `reviewer-start` `tip` moves to the new branch tip only when its recorded SHA
 was rewritten and uniquely mapped; earlier `reviewer-start` snapshots are left
 untouched. A missing or ambiguous subject match is left stale, so the guards
-fail closed. A manual rebase or amend after the recorded fixture commit is not
-re-recorded; the architect must re-checkpoint `fixture-committed` after a
-rebase/amend. Existing in-flight tasks without the recorded fields fail closed
+fail closed. A manual rebase or amend after review (the branch tip advanced
+past the last `reviewer-start` tip) is not re-recorded; the architect must
+re-checkpoint `fixture-committed` after a rebase/amend. Existing in-flight
+tasks without the recorded fields fail closed
 and block until the operator re-checkpoints or unblocks them.
 
 ## ADR grill
