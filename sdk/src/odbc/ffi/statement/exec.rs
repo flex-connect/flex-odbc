@@ -672,8 +672,8 @@ fn validate_statement_text(
     Ok(ctx)
 }
 
-/// Map a statement-text reader error: over-cap text is `HY000`, invalid UTF-16
-/// is `22018`, and any other invalid length is `HY090`.
+/// Map a statement-text reader error: over-cap text is `HY000`, and any other
+/// invalid length is `HY090`.
 fn statement_text_error(stmt: &handles::Statement, error: DriverError) -> SQLRETURN {
     match error {
         DriverError::StringTooLong => {
@@ -688,9 +688,10 @@ fn statement_text_error(stmt: &handles::Statement, error: DriverError) -> SQLRET
             stmt.diags().invalid_length_detail(error);
             SQL_ERROR
         }
+        // The statement-text readers return only length errors; a lone
+        // surrogate is rejected later by `normalize_wide_statement`.
         DriverError::InvalidUtf16 => {
-            stmt.diags().invalid_character_value();
-            SQL_ERROR
+            unreachable!("statement text readers return only length errors")
         }
     }
 }
