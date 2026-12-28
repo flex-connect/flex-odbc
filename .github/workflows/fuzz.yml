@@ -23,6 +23,11 @@ jobs:
     name: Fuzz targets
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # rust-toolchain.toml pins the stable release for the driver workspace and
+    # overrides the installed nightly default. cargo-fuzz needs nightly for the
+    # sanitizer runtime and -Z flags, so select it explicitly for every step.
+    env:
+      RUSTUP_TOOLCHAIN: nightly
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
