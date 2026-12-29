@@ -2447,6 +2447,74 @@ mod tests {
     }
 
     #[test]
+    fn txn_isolation_info_rejects_an_out_of_range_txn_capable_override() {
+        with_txn_sidecar(
+            false,
+            vec![(SQL_TXN_CAPABLE, InfoValue::SmallInt(5))],
+            Vec::new(),
+            |connection, handled| {
+                for info_type in [SQL_DEFAULT_TXN_ISOLATION, SQL_TXN_ISOLATION_OPTION] {
+                    assert!(
+                        matches!(get_info(connection, info_type), Err(InfoError::Malformed)),
+                        "InfoType {info_type}"
+                    );
+                }
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 0);
+            },
+        );
+    }
+
+    #[test]
+    fn txn_isolation_would_request_follows_the_txn_capable_gate() {
+        for info_type in [SQL_DEFAULT_TXN_ISOLATION, SQL_TXN_ISOLATION_OPTION] {
+            // Advertised with no override and no cache: the async in-flight
+            // gate treats both isolation InfoTypes as sidecar requests.
+            with_txn_sidecar(true, Vec::new(), Vec::new(), |connection, _| {
+                assert!(would_request(connection, info_type), "InfoType {info_type}");
+            });
+            // Without the sidecar bit the host answers locally.
+            with_txn_sidecar(false, Vec::new(), Vec::new(), |connection, _| {
+                assert!(
+                    !would_request(connection, info_type),
+                    "InfoType {info_type}"
+                );
+            });
+            // A SQL_TXN_CAPABLE override answers locally.
+            with_txn_sidecar(
+                true,
+                vec![(SQL_TXN_CAPABLE, InfoValue::SmallInt(SQL_TC_DML))],
+                Vec::new(),
+                |connection, _| {
+                    assert!(
+                        !would_request(connection, info_type),
+                        "InfoType {info_type}"
+                    );
+                },
+            );
+        }
+        // A successful isolation query caches SQL_TXN_CAPABLE, so the next
+        // would_request for either isolation InfoType is false.
+        for info_type in [SQL_DEFAULT_TXN_ISOLATION, SQL_TXN_ISOLATION_OPTION] {
+            with_txn_sidecar(
+                true,
+                Vec::new(),
+                vec![txn_number(i64::from(SQL_TC_DML))],
+                |connection, handled| {
+                    assert!(would_request(connection, info_type), "InfoType {info_type}");
+                    assert!(
+                        get_info(connection, info_type).is_ok(),
+                        "InfoType {info_type}"
+                    );
+                    assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 1);
+                    for other in [SQL_DEFAULT_TXN_ISOLATION, SQL_TXN_ISOLATION_OPTION] {
+                        assert!(!would_request(connection, other), "InfoType {other}");
+                    }
+                },
+            );
+        }
+    }
+
+    #[test]
     fn describe_parameter_follows_sql_get_functions() {
         use crate::odbc::functions;
 
