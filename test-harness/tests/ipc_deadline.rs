@@ -89,6 +89,39 @@ fn report_count(config: &SidecarConfig, needle: &str) -> usize {
         .count()
 }
 
+/// Poll the statement's executing gate until the queued execute has entered
+/// its call. `SQLGetStmtAttr` is `SQL_ERROR`/`HY010` while an execute is in
+/// progress, including while it waits for the environment's data slot.
+fn wait_for_executing(stmt: SQLHSTMT) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let mut value: SQLULEN = 0;
+        let mut length: SQLINTEGER = 0;
+        // SAFETY: the statement handle is live and the output buffer is a
+        // SQLULEN.
+        let return_code = unsafe {
+            SQLGetStmtAttr(
+                stmt,
+                SQL_ATTR_ROW_ARRAY_SIZE,
+                std::ptr::addr_of_mut!(value).cast(),
+                std::mem::size_of::<SQLULEN>() as SQLINTEGER,
+                &mut length,
+            )
+        };
+        if return_code == SQL_ERROR {
+            let (_, state) = get_diag_rec(SQL_HANDLE_STMT, stmt, 1);
+            if state.as_deref() == Some("HY010") {
+                return;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the queued exec_direct never started executing"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Join a worker under a deadline, so a regression reports a failure instead
 /// of wedging the test binary.
 fn join_bounded<T>(handle: std::thread::JoinHandle<T>, what: &str) -> T {
@@ -565,7 +598,10 @@ fn a_second_request_gets_hy010_until_the_timed_out_handler_returns() {
 #[test]
 fn cancel_reaches_a_queued_statement_without_sending_it() {
     let config = SidecarConfig::new(mock());
-    config.set_mode("hang-exec-direct");
+    // The release file keeps the first query in flight until the test cancels
+    // the queued one, so the slot cannot free before the cancel arrives.
+    config.set_mode("async-hold-exec-direct");
+    let release_file = release_path(&config);
 
     let env = alloc_env();
     let first_dbc = alloc_connect(env);
@@ -585,7 +621,7 @@ fn cancel_reaches_a_queued_statement_without_sending_it() {
             SQL_NTS.into(),
         )
     });
-    wait_for_report(&config, "request exec_direct", 1);
+    wait_for_report(&config, "async-hold entered exec_direct", 1);
 
     // The second query has no deadline, so without the cancel it would run
     // after the first and succeed.
@@ -598,13 +634,16 @@ fn cancel_reaches_a_queued_statement_without_sending_it() {
             SQL_NTS.into(),
         )
     });
-    std::thread::sleep(Duration::from_millis(200));
+    // Wait until the second call is executing and its queued marker is
+    // registered behind the first, then cancel it before releasing the slot.
+    wait_for_executing(second_stmt);
 
     assert_eq!(
         cancel(second_stmt),
         SQL_SUCCESS,
         "cancelling a queued statement reports success"
     );
+    release(&release_file);
     let second_return = join_bounded(second, "the queued exec_direct");
     assert_eq!(
         second_return, SQL_ERROR,
