@@ -17,6 +17,7 @@ use flex_odbc_proto::{Diagnostic, GetInfoRequest, get_info_response, request, re
 
 use crate::error::IpcError;
 use crate::odbc::diag::SqlState;
+use crate::odbc::functions;
 use crate::odbc::handles::Connection;
 use crate::odbc::*;
 use crate::sidecar::SidecarCapabilities;
@@ -27,7 +28,7 @@ pub(crate) use crate::odbc_info::{
     INFO_OVERRIDE_NAMES, InfoFormat, advertisable_info_type, advertised_info_values,
     override_info_type, parse_override, parse_override_value,
 };
-pub(crate) use crate::odbc_info::{capability_value, defined_format};
+pub(crate) use crate::odbc_info::{capability_value, defined_format, host_default_value};
 
 /// A failure resolving an information type.
 #[derive(Debug)]
@@ -66,6 +67,8 @@ pub fn get_info(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, 
     match info_type {
         SQL_DBMS_NAME | SQL_DBMS_VER => forward(dbc, info_type),
         SQL_TXN_CAPABLE => txn_capable(dbc),
+        SQL_DEFAULT_TXN_ISOLATION | SQL_TXN_ISOLATION_OPTION => txn_isolation_value(dbc),
+        SQL_DESCRIBE_PARAMETER => Ok(describe_parameter_value(dbc)),
         SQL_USER_NAME => user_name(dbc),
         // The connection's stored server name, recorded at the connect attempt;
         // empty when unknown. It is host-owned and never crosses the wire.
@@ -75,11 +78,14 @@ pub fn get_info(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, 
             // InfoType's classification, format, and availability are
             // unchanged. It is consulted before the hello advertisement, the
             // host-owned value, and the default, so it reaches every defined
-            // InfoType the driver answers (ADR 0028).
+            // InfoType the driver answers (ADR 0028). The honest
+            // connection-scoped host defaults follow the host-owned values and
+            // precede the reference default.
             Some(format) => Ok(dbc
                 .info_override(info_type)
                 .or_else(|| dbc.advertised_info(info_type))
                 .or_else(|| host_value(info_type))
+                .or_else(|| host_default_value(info_type))
                 .unwrap_or_else(|| format.default_value())),
             None => Err(range_error(info_type)),
         },
@@ -96,7 +102,7 @@ pub fn would_request(dbc: &Connection, info_type: SQLUSMALLINT) -> bool {
     match info_type {
         SQL_DBMS_NAME => dbc.cached_dbms_name().is_none(),
         SQL_DBMS_VER => dbc.cached_dbms_version().is_none(),
-        SQL_TXN_CAPABLE => {
+        SQL_TXN_CAPABLE | SQL_DEFAULT_TXN_ISOLATION | SQL_TXN_ISOLATION_OPTION => {
             dbc.info_override(SQL_TXN_CAPABLE).is_none()
                 && dbc.capabilities().supports_txn_capable
                 && dbc.cached_txn_capable().is_none()
@@ -370,6 +376,26 @@ fn forward(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, InfoE
 /// malformed reply caches nothing.
 fn txn_capable(dbc: &Connection) -> Result<InfoValue, InfoError> {
     txn_capable_value(dbc).map(InfoValue::SmallInt)
+}
+
+/// `SQL_DEFAULT_TXN_ISOLATION` and `SQL_TXN_ISOLATION_OPTION` follow the
+/// transaction-capable gate: with `SQL_TC_NONE` the host answers 0, and any
+/// transactional capability supports `SQL_TXN_READ_COMMITTED`.
+fn txn_isolation_value(dbc: &Connection) -> Result<InfoValue, InfoError> {
+    let isolation = match txn_capable_value(dbc)? {
+        SQL_TC_NONE => 0,
+        SQL_TC_DML..=SQL_TC_DDL_IGNORE => SQL_TXN_READ_COMMITTED as SQLUINTEGER,
+        _ => return Err(InfoError::Malformed),
+    };
+    Ok(InfoValue::Integer(isolation))
+}
+
+/// `SQL_DESCRIBE_PARAMETER` follows the same capability `SQLGetFunctions`
+/// reports for `SQLDescribeParam`.
+fn describe_parameter_value(dbc: &Connection) -> InfoValue {
+    let supported = functions::individual(functions::SQL_API_SQLDESCRIBEPARAM, &dbc.capabilities())
+        == functions::SQL_TRUE;
+    InfoValue::Text(if supported { "Y" } else { "N" }.to_owned())
 }
 
 /// Resolve the numeric `SQL_TXN_CAPABLE` value shared by `SQLGetInfo`, the

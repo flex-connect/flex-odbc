@@ -122,7 +122,7 @@ C9–C13 were fixed between Grok's reviewed commit and the audit base.
 | C4-22 | Medium | C-INFO | reference-conflict | fixed | ODBC 2.x applications get 3.x datetime SQL types. | `sdk/src/odbc/handles/env.rs`, `sdk/src/odbc/type_info.rs`, `sdk/src/odbc/ffi/statement` |
 | C4-23 | Medium | C-INFO | reference-conflict | fixed | capability metadata and type names. | `sdk/src/odbc/info.rs`, `sdk/src/odbc/type_info.rs` |
 | C5 | High | C-DIAG | reference-conflict | fixed (2026-12-28, task C5) | gRPC DeadlineExceeded is treated as a fatal protocol error (08S01) instead of a timeout (HYT00). | `sdk/src/ipc/grpc.rs`, `sdk/src/error.rs`, `sdk/src/odbc/response.rs` |
-| C6 | Medium | C-INFO | reference-conflict | open | many defined SQLGetInfo types still return the format default. | `sdk/src/odbc/info.rs` |
+| C6 | Medium | C-INFO | reference-conflict | fixed (2026-12-29, task C6) | many defined SQLGetInfo types still return the format default. | `sdk/src/odbc/info.rs`, `sdk/src/odbc_info.rs` |
 | C7 | Medium | C-SQL | reference-conflict | open | ODBC escape sequences are only partly translated (default tsql profile lacks Appendix E renames; postgres pass-through). | `sdk/src/odbc/sql_normalize`, `sdk/src/odbc/info.rs` |
 | C8 | Medium | C-INFO | reference-conflict | open | SQLGetFunctions reports SQLBrowseConnect as supported even when the sidecar cannot do it. | `sdk/src/odbc/functions.rs`, `sdk/src/odbc/connect.rs` |
 | C9 | Medium | C-FETCH | reference-conflict | fixed (#955) | bound-column interval reads ignore the ARD interval precision. | `sdk/src/odbc/result_set.rs`, `sdk/src/odbc/convert/to_c.rs`, `sdk/src/odbc/ffi/statement/fetch.rs` |
@@ -1168,7 +1168,7 @@ design; H4, B2 tracked; B3, F3 refuted; F2 fixed in code (C4-19 decided
 | Grok | New ID | Severity | One line | Status |
 |---|---|---|---|---|
 | H2 | C5 | High | gRPC `DeadlineExceeded` maps to fatal `Protocol`; a query timeout can shut down the session instead of `HYT00` | fixed (2026-12-28, task C5) |
-| M1 | C6 | Medium | Many defined `SQLGetInfo` types still return the format default (residual of C4-23/F6) | open |
+| M1 | C6 | Medium | Many defined `SQLGetInfo` types still return the format default (residual of C4-23/F6) | fixed (2026-12-29, task C6) |
 | M2 | C7 | Medium | ODBC escape sequences are only partly translated (default `tsql` profile lacks Appendix E renames; `postgres` pass-through) | open |
 | M3 | C8 | Medium | `SQLGetFunctions` reports `SQLBrowseConnect` as supported even when the sidecar cannot do it | open |
 | M4 | C9 | Medium | Bound-column interval reads ignore the ARD interval precision | fixed (#955; bound-column; streamed output-parameter residual noted) |
@@ -1257,9 +1257,10 @@ ours-only sub-claims are not in Grok's review:
   defaults, or have each sidecar advertise them through `get_info_values`; make
   `SQL_DESCRIBE_PARAMETER` follow the same sidecar capability that
   `SQLGetFunctions` uses.
-- **Status (2026-12-27).** Open (Medium). From the Grok review reconciliation
-  (Grok 2026-12-24 M1, residual of Dec 16 F6 / C4-23); re-verified at HEAD
-  `b1dc7d0c`.
+- **Status (2026-12-29).** Fixed (task C6): ten defined InfoTypes now return
+  honest connection-scoped host defaults and `SQL_DESCRIBE_PARAMETER` follows
+  the `SQLGetFunctions` capability. From the Grok review reconciliation
+  (Grok 2026-12-24 M1, residual of Dec 16 F6 / C4-23).
 
 #### C7 — M2 — Medium — ODBC escape sequences are only partly translated
 
