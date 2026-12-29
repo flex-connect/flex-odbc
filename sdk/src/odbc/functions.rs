@@ -16,7 +16,9 @@
 //! `HelloResponse.unimplemented_functions` is reported `SQL_FALSE` too. The
 //! override intersects the sidecar's advertisement with the host's
 //! sidecar-backed set, so a host-local function stays `SQL_TRUE` even if the
-//! sidecar lists it.
+//! sidecar lists it. `SQLBrowseConnect` has no host-local fallback, so it is
+//! also reported `SQL_FALSE` unless the sidecar advertises
+//! `HelloResponse.supports_browse_connect`.
 
 use crate::odbc::*;
 use crate::sidecar::SidecarCapabilities;
@@ -203,7 +205,9 @@ pub fn is_supported(function_id: SQLUSMALLINT) -> bool {
 ///
 /// `SQLGetTypeInfo` (47) is sidecar-backed only when the sidecar advertises
 /// `supports_type_info`; otherwise the host-local fallback implements it and it
-/// stays `SQL_TRUE`.
+/// stays `SQL_TRUE`. `SQLBrowseConnect` (55) is always sidecar-backed, but is
+/// reported `SQL_FALSE` whenever the sidecar does not advertise
+/// `supports_browse_connect` (see [`is_overridden`]).
 const SIDECAR_BACKED: &[SQLUSMALLINT] = &[
     SQL_API_SQLPREPARE,
     SQL_API_SQLCOLUMNS,
@@ -219,6 +223,7 @@ const SIDECAR_BACKED: &[SQLUSMALLINT] = &[
     SQL_API_SQLSETPOS,
     SQL_API_SQLBULKOPERATIONS,
     SQL_API_SQLTABLEPRIVILEGES,
+    SQL_API_SQLBROWSECONNECT,
     SQL_API_SQLGETCONNECTATTR,
     SQL_API_SQLGETSTMTATTR,
     SQL_API_SQLSETCONNECTATTR,
@@ -234,12 +239,17 @@ fn is_sidecar_backed(function_id: SQLUSMALLINT, capabilities: &SidecarCapabiliti
     SIDECAR_BACKED.contains(&function_id)
 }
 
-/// Whether the sidecar's `unimplemented_functions` advertisement overrides the
-/// host's supported answer for `function_id`.
+/// Whether the sidecar's capability or `unimplemented_functions` advertisement
+/// overrides the host's supported answer for `function_id`.
 ///
 /// Only sidecar-backed ids are overridden; a host-local function stays
-/// `SQL_TRUE` even if the sidecar lists it.
+/// `SQL_TRUE` even if the sidecar lists it. `SQLBrowseConnect` has no
+/// host-local fallback, so it is also overridden whenever the sidecar does not
+/// advertise `supports_browse_connect`.
 fn is_overridden(function_id: SQLUSMALLINT, capabilities: &SidecarCapabilities) -> bool {
+    if function_id == SQL_API_SQLBROWSECONNECT && !capabilities.supports_browse_connect {
+        return true;
+    }
     is_sidecar_backed(function_id, capabilities) && capabilities.unimplemented.contains(function_id)
 }
 

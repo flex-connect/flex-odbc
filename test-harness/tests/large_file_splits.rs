@@ -616,7 +616,7 @@ const STATEMENT_ATTRIBUTES_TEST_NAMES: [&str; 25] = [
     "native_sql_w_returns_normalized_units",
 ];
 
-const CONNECT_TEST_NAMES: [&str; 40] = [
+const CONNECT_TEST_NAMES: [&str; 41] = [
     "allocates_sets_env_attr_and_frees_through_the_dll",
     "environment_attributes_through_the_dll",
     "environment_attributes_through_a_host_only_dll",
@@ -656,6 +656,7 @@ const CONNECT_TEST_NAMES: [&str; 40] = [
     "browse_connect_unsupported_sidecar_hyc00",
     "browse_connect_invalid_handle",
     "browse_connect_get_functions_supported",
+    "browse_connect_get_functions_false_when_sidecar_withholds_capability",
     "browse_connect_through_the_dll",
 ];
 
