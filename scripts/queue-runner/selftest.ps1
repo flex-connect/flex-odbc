@@ -2947,8 +2947,22 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual $result.Reason 'conflict repair attempts exhausted (3)' 'early-pr-conflict' 'the failed repair reason is returned'
     Assert-TlEqual $repair.Calls 1 'early-pr-conflict' 'the failed repair action runs once'
 
-    # Wait-ForCheckRegistration keeps its conflict sentinel as the backstop;
-    # Invoke-CheckWaitSelfTests covers it in conflict-stops-registration-wait.
+    Assert-TlEqual (Get-EarlyPrRepairDecision ([pscustomobject]@{ Conflict = $true; Repaired = $true; Reason = '' })) 'restart' 'early-pr-conflict' 'a repaired conflict restarts the check wait'
+    Assert-TlEqual (Get-EarlyPrRepairDecision ([pscustomobject]@{ Conflict = $false; Repaired = $false; Reason = '' })) 'restart' 'early-pr-conflict' 'a clean result restarts the check wait'
+    Assert-TlEqual (Get-EarlyPrRepairDecision ([pscustomobject]@{ Conflict = $true; Repaired = $false; Reason = 'conflict-unverified' })) 'restart' 'early-pr-conflict' 'the conflict-unverified sentinel restarts the check wait'
+    Assert-TlEqual (Get-EarlyPrRepairDecision ([pscustomobject]@{ Conflict = $true; Repaired = $false; Reason = 'conflict repair attempts exhausted (3)' })) 'fail' 'early-pr-conflict' 'a confirmed conflict with a failure reason fails'
+    Assert-TlEqual (Get-EarlyPrRepairDecision ([pscustomobject]@{ Conflict = $true; Repaired = $false; Reason = '' })) 'fail' 'early-pr-conflict' 'a confirmed conflict with an empty reason fails'
+    Assert-TlEqual (Get-EarlyPrRepairDecision $null) 'fail' 'early-pr-conflict' 'a null repair result fails'
+
+    Assert-TlTrue (-not (Test-ConflictRepairFailure $null)) 'early-pr-conflict' 'a null repair reason is not a failure'
+    Assert-TlTrue (-not (Test-ConflictRepairFailure '')) 'early-pr-conflict' 'an empty repair reason is not a failure'
+    Assert-TlTrue (-not (Test-ConflictRepairFailure 'conflict-unverified')) 'early-pr-conflict' 'the conflict-unverified sentinel is not a failure'
+    Assert-TlTrue (Test-ConflictRepairFailure 'conflict repair attempts exhausted (3)') 'early-pr-conflict' 'a repair failure reason is a failure'
+
+    # Test-ConflictRepairFailure covers the sentinel guard Wait-ForChecks applies
+    # to an Invoke-ConflictRepairCycle result; Wait-ForChecks itself is not
+    # hermetically tested. Invoke-CheckWaitSelfTests covers
+    # Wait-ForCheckRegistration via conflict-stops-registration-wait.
     Write-Host 'PASS early-pr-conflict'
 
     # --- status-block ------------------------------------------------------
@@ -5651,7 +5665,8 @@ function Invoke-SplitSelfTests {
             'Sync-DeliveryBranch', 'Test-BranchBehindBase', 'Get-StaleBaseRefreshDecision',
             'Invoke-StaleBaseRefresh', 'Invoke-ArchitectPrFollowUp', 'Wait-ForChecks',
             'Test-EarlyPrSubmit', 'Invoke-EarlyPrSubmit', 'Get-EarlyPrSubmitAction',
-            'Invoke-EarlyPrConflictRepair', 'Get-FixtureFrozenPrefixes',
+            'Invoke-EarlyPrConflictRepair', 'Get-EarlyPrRepairDecision', 'Test-ConflictRepairFailure',
+            'Get-FixtureFrozenPrefixes',
             'Test-TaskTouchesFrozenPath', 'Test-FixtureFreezeForTask',
             'Test-ReviewerTreeUnchanged', 'Set-TaskGuardBlock', 'Test-DeliveryGuard',
             'Invoke-Delivery'
@@ -5729,7 +5744,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 246'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 253'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })
