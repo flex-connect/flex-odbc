@@ -106,15 +106,29 @@ const MAX_TOKEN_INFO: u32 = 4096;
 /// The returned reason is a fixed diagnostic fragment; it never contains a
 /// SID, ACE, or path text.
 pub(crate) fn check_launch_path_dacl(path: &Path) -> Result<(), &'static str> {
-    let handle =
+    drop(check_launch_path_dacl_guard(path)?);
+    Ok(())
+}
+
+/// A checked executable file held open with read-only sharing, denying write,
+/// delete, and rename while the guard is alive.
+pub(crate) struct LaunchPathGuard {
+    _file: FileHandle,
+}
+
+/// Check that `path` grants write access only to accepted principals, returning
+/// a guard that keeps the checked file open until dropped.
+pub(crate) fn check_launch_path_dacl_guard(path: &Path) -> Result<LaunchPathGuard, &'static str> {
+    let file =
         open_for_check(path).ok_or("the file could not be opened for a write-sharing check")?;
-    let descriptor = SecurityDescriptor::read(handle.raw()).ok_or(UNVERIFIABLE)?;
+    let descriptor = SecurityDescriptor::read(file.raw()).ok_or(UNVERIFIABLE)?;
     let dacl = descriptor.dacl;
     if dacl.is_null() {
         return Err(UNVERIFIABLE);
     }
     let current_user = current_user_sid().ok_or(UNVERIFIABLE)?;
-    walk_dacl(dacl, &current_user, descriptor.owner)
+    walk_dacl(dacl, &current_user, descriptor.owner)?;
+    Ok(LaunchPathGuard { _file: file })
 }
 
 /// Check that `path` hashes to `expected`.

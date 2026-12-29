@@ -184,6 +184,8 @@ pub struct SetupResponse {
 pub enum ProviderError {
     #[error("invalid setup provider command: {0}")]
     Command(#[from] PlatformError),
+    #[error("the setup provider program failed the launch-path check: {reason}")]
+    LaunchPath { reason: &'static str },
     #[error("failed to serialize the setup provider request: {0}")]
     RequestEncoding(#[source] serde_json::Error),
     #[error("the setup provider did not expose stdin/stdout pipes")]
@@ -221,6 +223,7 @@ pub enum ProviderError {
 pub struct SetupProvider {
     command: CommandSpec,
     timeout: Duration,
+    sha256: Option<[u8; 32]>,
 }
 
 impl SetupProvider {
@@ -232,7 +235,8 @@ impl SetupProvider {
         if raw.trim().is_empty() {
             return Ok(None);
         }
-        let provider = Self::from_command(raw)?;
+        let mut provider = Self::from_command(raw)?;
+        provider.sha256 = config.setup_provider_sha256;
         #[cfg(any(test, feature = "test-seams"))]
         let provider = match timeout_override() {
             Some(timeout) => provider.with_timeout(timeout),
@@ -246,6 +250,7 @@ impl SetupProvider {
         Ok(Self {
             command: CommandSpec::parse_absolute(raw)?,
             timeout: DEFAULT_PROVIDER_TIMEOUT,
+            sha256: None,
         })
     }
 
@@ -263,6 +268,10 @@ impl SetupProvider {
         self.timeout
     }
 
+    pub fn sha256(&self) -> Option<[u8; 32]> {
+        self.sha256
+    }
+
     /// Spawn one provider process and exchange the request and response.
     #[allow(clippy::too_many_lines)]
     pub fn invoke(&self, request: &SetupRequest) -> Result<SetupResponse, ProviderError> {
@@ -275,13 +284,30 @@ impl SetupProvider {
         let payload = serde_json::to_vec(request).map_err(ProviderError::RequestEncoding)?;
         let deadline = Instant::now().checked_add(self.timeout);
 
-        let mut child = Command::new(&self.command.program)
+        #[cfg(windows)]
+        let guard = crate::platform::security::check_launch_path_dacl_guard(&self.command.program)
+            .map_err(|reason| ProviderError::LaunchPath { reason })?;
+        if let Some(expected) = self.sha256 {
+            let digest = crate::platform::file_sha256(&self.command.program).map_err(|_| {
+                ProviderError::LaunchPath {
+                    reason: "the file could not be read for the SHA-256 check",
+                }
+            })?;
+            if digest != expected {
+                return Err(ProviderError::LaunchPath {
+                    reason: "the file's SHA-256 does not match SetupProviderSha256",
+                });
+            }
+        }
+        let spawn_result = Command::new(&self.command.program)
             .args(&self.command.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(ProviderError::Spawn)?;
+            .spawn();
+        #[cfg(windows)]
+        drop(guard);
+        let mut child = spawn_result.map_err(ProviderError::Spawn)?;
 
         // Best-effort: the host may already be in a job that refuses nesting.
         if let Err(error) = platform::keep_child_on_host_exit(&child) {
