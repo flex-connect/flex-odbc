@@ -1436,18 +1436,19 @@ fn write_loop(
 /// The in-flight record is cleared as soon as its response is dispatched, so a
 /// cancel cannot target a request the reader already finished.
 ///
-/// `IpcError::Aborted` is a per-request event: the request's own waiter has
-/// already stopped waiting, so the reader discards it and keeps receiving,
-/// which is how a timeout leaves the session usable. A server-reported
-/// per-request failure is routed by its request id and also keeps the session
-/// usable. Every other receive error or a clean EOF
-/// stops the loop and marks the transport dead, so waiters fail promptly; a
-/// decode failure surfaces as `IpcError::Decode` from `recv`.
+/// `IpcError::Aborted` and `IpcError::Timeout` are per-request events: the
+/// request's own waiter has already stopped waiting or expires on its own
+/// deadline, so the reader discards them and keeps receiving, which is how a
+/// timeout leaves the session usable. A server-reported per-request failure is
+/// routed by its request id and also keeps the session usable. Every other
+/// receive error or a clean EOF stops the loop and marks the transport dead,
+/// so waiters fail promptly; a decode failure surfaces as `IpcError::Decode`
+/// from `recv`.
 fn read_loop(mut receiver: Box<dyn SessionReceiver>, session: &Arc<Session>) {
     loop {
         match receiver.recv() {
             Ok(response) => session.dispatch(response),
-            Err(IpcError::Aborted) => continue,
+            Err(IpcError::Aborted | IpcError::Timeout { .. }) => continue,
             Err(error) if error.is_server_failure() => session.dispatch_failure(error),
             Err(error) => {
                 if error.is_auth_failure() {

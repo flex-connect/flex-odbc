@@ -1,8 +1,5 @@
 id,kind,state,track,priority,effort,date,title,task,pr,plan,updated
 C4-2,issue,open,compliance,high,M,2026-12-27,"autocommit, SQLEndTran, and SQL_TXN_CAPABLE disagree.",,,PT-04,2026-12-27
-C5,issue,open,compliance,high,S,2026-12-27,gRPC DeadlineExceeded is treated as a fatal protocol error (08S01) instead of a timeout (HYT00).,,,PT-01,2026-12-27
-DP7,issue,open,design-patterns,high,L,2026-12-27,Async execution uses panic unwinding as control flow and runs the entry body twice,,,PT-05,2026-12-27
-F29,issue,open,architecture,high,S,2026-12-27,"gRPC `DeadlineExceeded` maps to fatal `Protocol`, so a query timeout can shut down the session instead of returning `HYT00`",,,PT-01,2026-12-27
 G3-3,grooming,open,memory,high,M,2026-12-27,"`SQLFreeHandle(STMT)` teardown is fire-and-forget, so server cursors leak",,,PT-08,2026-12-27
 G3-X1,grooming,open,memory,high,M,2026-12-27,`Connection::release` is a second fire-and-forget teardown that leaks a whole server connection,,,PT-08,2026-12-27
 G7-1,grooming,open,workflow,high,L,2026-12-27,"one model reviews its own work, and merges are automatic",,,PT-06,2026-12-27
@@ -13,7 +10,6 @@ G8-7,grooming,open,architecture,high,L,2026-12-27,"the statement lifecycle is fl
 P19,issue,open,performance,high,L,2026-12-27,Each cell is copied 2–3 times between the page and the application buffer.,,,PT-07,2026-12-27
 P20,issue,open,performance,high,S,2026-12-27,A static cursor requests a page on every fetch even when the rows are already buffered.,,,PT-03,2026-12-27
 Q1,issue,open,testing,high,M,2026-12-27,Deadline tests assert elapsed bounds only 1–1.8x the deadline,,,PT-30,2026-12-27
-S10,issue,open,security,high,S,2026-12-27,"A gRPC `DeadlineExceeded` maps to fatal `IpcError::Protocol`, so a timed-out call shuts the session down",,,PT-01,2026-12-27
 W23,issue,open,workflow,high,L,2026-12-27,workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift,,,"PT-06, PT-21",2026-12-27
 A3,issue,open,ffi,medium,M,2026-12-27,overlapping dialogs can leave the window class registered with a stale `WNDPROC`,,,PT-13,2026-12-27
 A4,issue,open,ffi,medium,M,2026-12-27,setup provider pipe threads detach without a module pin when the job object is unavailable,,,PT-13,2026-12-27
@@ -134,7 +130,11 @@ G4,grooming,accepted,tooling,low,S,2026-12-27,stale-DEF warning for `DEF-2026-12
 P23,issue,accepted,performance,low,M,2026-12-27,The reference samples cap pages at 2 rows.,,,PT-28,2026-12-27
 DEF-2026-12-24-browse-connect-pwd-residual,def,accepted,odbc,low,S,2026-12-24,"`browse_connect` still sends `PWD`, `ApiKey`, and `AccessToken` in `in_connection_string`",,,,2026-12-27
 FL1,issue,resolved,flaky-tests,high,S,2026-12-28,Flaky launch_echoed_launch_material_is_redacted_in_the_diagnostic ABI test reports Timeout instead of NotReady,FL1,,,2026-12-28
+C5,issue,resolved,compliance,high,S,2026-12-27,gRPC DeadlineExceeded is treated as a fatal protocol error (08S01) instead of a timeout (HYT00).,,,PT-01,2026-12-28
+DP7,issue,resolved,design-patterns,high,L,2026-12-27,Async execution uses panic unwinding as control flow and runs the entry body twice,,,PT-05,2026-12-28
+F29,issue,resolved,architecture,high,S,2026-12-27,"gRPC `DeadlineExceeded` maps to fatal `Protocol`, so a query timeout can shut down the session instead of returning `HYT00`",,,PT-01,2026-12-28
 G7-8,grooming,resolved,workflow,high,L,2026-12-27,very large source files fight the agent's read and edit tools,G7-8,,PT-23,2026-12-28
+S10,issue,resolved,security,high,S,2026-12-27,"A gRPC `DeadlineExceeded` maps to fatal `IpcError::Protocol`, so a timed-out call shuts the session down",,,PT-01,2026-12-28
 C7,issue,resolved,compliance,medium,M,2026-12-27,ODBC escape sequences are only partly translated (default tsql profile lacks Appendix E renames; postgres pass-through).,,,PT-09,2026-12-27
 DP1,issue,resolved,design-patterns,medium,M,2026-12-27,"Cursor checkout/restore has no generation, so `restore_cursor` can resurrect a closed cursor or overwrite a concurrent state change",,,PT-08,2026-12-28
 DP10,issue,resolved,design-patterns,medium,L,2026-12-27,"Long functions remain: 44 over 120 lines, 4 over 200; 30 `too_many_lines` allows in `sdk/src`",,,PT-22,2026-12-28

@@ -344,7 +344,13 @@ wire bullets. One drift class remains.
   mapping.
 - Counter-round: accepted (high) from the Grok review reconciliation (Grok H1);
   re-verified at `b91f730c`.
-- Status: open (high).
+- Status: **fixed** (2026-12-28, task C5). `map_status` maps
+  `Code::DeadlineExceeded` and tonic's server timeout cancellation to
+  `IpcError::Timeout { deadline_ms }` with the call's whole-millisecond budget
+  (`sdk/src/ipc/grpc.rs`); `request_failure` posts the operation's timeout
+  SQLSTATE and the session stays usable. Tests:
+  `deadline_exceeded_maps_to_a_per_request_timeout` and
+  `a_server_expired_grpc_timeout_is_a_per_request_timeout`.
 
 ### F30 — medium — module dependency cycles inside the host crate
 
@@ -1692,7 +1698,7 @@ ours-only** (F26–F28), plus prior F1–F25 ours-only/related as listed below.
 
 | Grok | New ID | Severity | One line | Status |
 |---|---|---|---|---|
-| H1 | F29 | high | gRPC `DeadlineExceeded` maps to fatal `Protocol`; a query timeout can shut down the session instead of `HYT00` | open |
+| H1 | F29 | high | gRPC `DeadlineExceeded` maps to fatal `Protocol`; a query timeout can shut down the session instead of `HYT00` | fixed (2026-12-28, task C5) |
 | M2 | F30 | medium | Host module dependency cycles (`oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `config`↔`odbc`/`setup_engine`, `trace`↔`odbc`) | open |
 | M4 | F31 | medium | `CursorGuard` takes the cursor out of `StmtState`; `restore_cursor` can overwrite a state change during a fetch | open (latent) |
 | M5 | F32 | medium | Default `tsql` profile unwraps `{fn ...}` without Appendix E renames; ODBC scalar function names reach the sidecar | open |

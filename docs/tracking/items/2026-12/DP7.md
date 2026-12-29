@@ -1,8 +1,8 @@
 ---
 id: DP7
 kind: issue
-state: open
-status_text: open
+state: resolved
+status_text: resolved (2026-12-28, task DP7, PR #1061)
 title: Async execution uses panic unwinding as control flow and runs the entry body twice
 date: 2026-12-27
 track: design-patterns
@@ -13,7 +13,7 @@ evidence: `sdk/src/odbc/async_exec.rs`, `sdk/src/odbc/handles/env.rs`, `sdk/src/
 action: is hidden in the transport send path (`env.rs`): a new request helper that forgets `probe_check` runs synchronously, and a helper called for a non-async reason during a probe unwinds by mistake. Unwinding runs `Drop` code and interacts with the FFI `catch_unwind` firewall. Polling depends on a thread-local function name set by the trace wrapper (`ffi/trace.rs:92`) and compared as a string with `async_op.tag` (`async_exec.rs:226-227`, `handles/statement.rs:906`).
 source: docs/design-patterns/agreed-findings.md
 plan: PT-05
-updated: 2026-12-27
+updated: 2026-12-28
 ---
 
 - **Evidence.** `sdk/src/odbc/async_exec.rs:75-77` (`probe_check` calls
@@ -49,3 +49,7 @@ updated: 2026-12-27
 - **Scope.** One reviewable PR (or one per entry family).
 - **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 H1);
   re-verified at HEAD `45489c17`.
+- Resolved (2026-12-28, task DP7, PR #1061): replaced the panic-unwinding async
+  probe with a synchronous prepare step and a worker request step, and passed
+  the entrypoint identity as an `EntryFunction` enum; the DP7 task merged in
+  PR #1061 and this item was left open on main.

@@ -126,7 +126,7 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 | S7 | open — decided 2026-12-27: immediate-parent DACL check + hold handle through `CreateProcessW`; task pending | `sdk/src/config.rs:750-775,779-793`; `sdk/src/platform/security.rs:108-118,146-237`; `sdk/src/launcher.rs:1225,1234` |
 | S8 | open (new) | `docs/security-review.md:50-53`; `.github/workflows/fuzz.yml:38-45` |
 | S9 | open — decided 2026-12-27: fuzz `cargo deny` in CI; NuGet/Maven gap documented; task pending | `Cargo.toml:15-17`; `.github/workflows/ci.yml:211`; `.github/dependabot.yml:6-7,32-49,51-121` |
-| S10 | open (new) | `sdk/src/ipc/grpc.rs:807-826,842-847`; `sdk/src/error.rs:572-582`; `sdk/src/config.rs:49` |
+| S10 | fixed (2026-12-28, task C5) | `sdk/src/ipc/grpc.rs:839` `map_status` maps `DeadlineExceeded` and tonic's timeout cancellation to `IpcError::Timeout`; tests `deadline_exceeded_maps_to_a_per_request_timeout` (`:2169`) and `a_server_expired_grpc_timeout_is_a_per_request_timeout` (`:1973`) |
 | S11 | open (new) | `sdk/src/setup_engine/provider.rs:239-244,272-278`; `sdk/src/platform.rs:87-116`; `sdk/src/config.rs:73,1013` |
 | S12 | fixed (2026-12-28) | `sdk/src/oauth/config.rs:122-163,1842`; fixtures `test-harness/tests/oauth_flows.rs`, `test-harness/tests/auth_wire.rs` |
 | S13 | fixed (2026-12-28) | `sdk/src/transport.rs:623-651,736`; tests `:1316-1472`; fixture `test-harness/tests/read_material_cap.rs` |
@@ -428,7 +428,14 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   as the deadline source and map `Code::DeadlineExceeded` to `IpcError::Timeout`
   so the call returns `HYT00`/`HYT01` and the session stays usable; option 2
   (`SQL_STILL_EXECUTING`) is not chosen.
-- Scope: one PR in `sdk/src/ipc/grpc.rs` plus a test. Status: **open**.
+- Scope: one PR in `sdk/src/ipc/grpc.rs` plus a test. Status: **fixed**
+  (2026-12-28, task C5) — `map_status` maps `Code::DeadlineExceeded` and
+  tonic's server timeout cancellation (`Cancelled` `"Timeout expired"`) to
+  `IpcError::Timeout { deadline_ms }` with the call's whole-millisecond budget,
+  so `request_failure` posts `HYT00`/`HYT01` and the session stays usable;
+  tests `deadline_exceeded_maps_to_a_per_request_timeout` and
+  `a_server_expired_grpc_timeout_is_a_per_request_timeout` in
+  `sdk/src/ipc/grpc.rs`.
 - Policy: violates the resilience lens ("deadline propagation"); a timed-out
   call must not tear down the session.
 - From the Grok review reconciliation (Grok 2026-12-24 H1); re-verified at HEAD
@@ -1324,7 +1331,7 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
 
 | Grok | New ID | Severity | One line | Status |
 |---|---|---|---|---|
-| H1 | S10 | High | A gRPC `DeadlineExceeded` maps to fatal `IpcError::Protocol`, so a timed-out call shuts the session down | open |
+| H1 | S10 | High | A gRPC `DeadlineExceeded` maps to fatal `IpcError::Protocol`, so a timed-out call shuts the session down | fixed (2026-12-28, task C5) |
 | M3 | S11 | Medium | `SetupProvider` exe is spawned with no DACL or SHA-256 check | open |
 | m4 | S12 | Low | Token-response reserved-name check omits `id_token` | fixed |
 | m7 | S13 | Low | `read_material` reads token, cert, and key files with no size cap | fixed |
