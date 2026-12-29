@@ -81,6 +81,10 @@ struct Registry {
     handles: TokenMap<HandleObject>,
     parents: TokenMap<usize>,
     children: TokenMap<TokenSet>,
+    /// DBC ids whose child sets were torn down by `SQLDisconnect`
+    /// (`free_statements`/`free_descriptors`). Cleared when the connection
+    /// opens again or the DBC handle is freed.
+    closed_dbcs: TokenSet,
 }
 
 impl Registry {
@@ -100,6 +104,7 @@ impl Registry {
         if self.handles.remove(&id).is_none() {
             return false;
         }
+        self.closed_dbcs.remove(&id);
         if let Some(parent) = self.parents.remove(&id)
             && let Some(children) = self.children.get_mut(&parent)
         {
@@ -110,6 +115,57 @@ impl Registry {
         }
         self.children.remove(&id);
         true
+    }
+
+    /// Remove a handle together with every descendant in the parent-child
+    /// tree. Returns the removed ids.
+    fn remove_subtree(&mut self, id: usize) -> Vec<usize> {
+        let mut removed = Vec::new();
+        self.remove_subtree_into(id, &mut removed);
+        removed
+    }
+
+    fn remove_subtree_into(&mut self, id: usize, removed: &mut Vec<usize>) {
+        let descendants: Vec<usize> = self
+            .children
+            .get(&id)
+            .map(|children| children.iter().copied().collect())
+            .unwrap_or_default();
+        for child in descendants {
+            self.remove_subtree_into(child, removed);
+        }
+        if self.remove_handle(id) {
+            removed.push(id);
+        }
+    }
+
+    /// Remove every child of `parent` matching `predicate` together with its
+    /// descendants. Returns the removed ids.
+    fn remove_matching_children(
+        &mut self,
+        parent: usize,
+        predicate: impl Fn(&HandleObject) -> bool,
+    ) -> Vec<usize> {
+        let matches: Vec<usize> = self
+            .children
+            .get(&parent)
+            .map(|children| {
+                children
+                    .iter()
+                    .copied()
+                    .filter(|child| self.handles.get(child).is_some_and(&predicate))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut removed = Vec::new();
+        for id in matches {
+            self.remove_subtree_into(id, &mut removed);
+        }
+        removed
+    }
+
+    fn is_dbc_closed(&self, id: usize) -> bool {
+        self.closed_dbcs.contains(&id)
     }
 
     fn has_children(&self, id: usize) -> bool {
@@ -291,7 +347,7 @@ pub fn alloc_stmt(dbc_id: DbcId) -> Option<StmtId> {
     ];
     let inserted = {
         let mut registry = registry_write();
-        if registry.is_dbc_live(dbc_id.get()) {
+        if registry.is_dbc_live(dbc_id.get()) && !registry.is_dbc_closed(dbc_id.get()) {
             // The statement and its implicit descriptors enter the registry
             // together; the descriptors are children of the statement, not of
             // the connection, so they do not block a DBC free.
@@ -308,6 +364,22 @@ pub fn alloc_stmt(dbc_id: DbcId) -> Option<StmtId> {
         return None;
     }
     lock(dbc.statements()).insert(id, Arc::downgrade(&stmt));
+    // A concurrent disconnect teardown may have closed the connection between
+    // the registry insert and the object-view insert; roll the losing
+    // allocation back so no stale entry remains.
+    let lost = {
+        let mut registry = registry_write();
+        if registry.is_dbc_closed(dbc_id.get()) || !registry.handles.contains_key(&id) {
+            registry.remove_subtree(id);
+            true
+        } else {
+            false
+        }
+    };
+    if lost {
+        lock(dbc.statements()).remove(&id);
+        return None;
+    }
     Some(StmtId::from(id))
 }
 
@@ -317,7 +389,7 @@ pub fn alloc_desc(dbc_id: DbcId) -> Option<DescId> {
     let desc = Arc::new(Descriptor::explicit(Arc::clone(&dbc)));
     let inserted = {
         let mut registry = registry_write();
-        if registry.is_dbc_live(dbc_id.get()) {
+        if registry.is_dbc_live(dbc_id.get()) && !registry.is_dbc_closed(dbc_id.get()) {
             registry.insert_child(id, HandleObject::Desc(desc), dbc_id.get());
             true
         } else {
@@ -328,6 +400,22 @@ pub fn alloc_desc(dbc_id: DbcId) -> Option<DescId> {
         return None;
     }
     lock(dbc.descriptors()).insert(id);
+    // A concurrent disconnect teardown may have closed the connection between
+    // the registry insert and the object-view insert; roll the losing
+    // allocation back so no stale entry remains.
+    let lost = {
+        let mut registry = registry_write();
+        if registry.is_dbc_closed(dbc_id.get()) || !registry.handles.contains_key(&id) {
+            registry.remove_handle(id);
+            true
+        } else {
+            false
+        }
+    };
+    if lost {
+        lock(dbc.descriptors()).remove(&id);
+        return None;
+    }
     Some(DescId::from(id))
 }
 
@@ -350,46 +438,49 @@ pub(crate) fn free_environment_object(env: &Arc<Environment>) -> SQLRETURN {
 /// Drop every statement allocated under a connection.
 ///
 /// `SQLDisconnect` invalidates live statement handles, so the tokens are
-/// removed from the registry rather than merely marked closed. The statements
-/// lock is released before the registry lock is taken.
+/// removed from the registry rather than merely marked closed. The connection
+/// is marked closed under the same registry write lock so a concurrent
+/// `alloc_stmt`/`alloc_desc` cannot slip a child in during teardown; the
+/// object child set is drained after the registry lock is released.
 pub fn free_statements(dbc_id: DbcId) {
     let Some(dbc) = get_dbc(dbc_id) else {
         return;
     };
-    let entries: Vec<(usize, std::sync::Weak<Statement>)> = {
-        let mut statements = lock(dbc.statements());
-        statements.drain().collect()
-    };
-    let ids: Vec<usize> = entries.iter().map(|(id, _)| *id).collect();
-    let implicit: Vec<usize> = entries
-        .iter()
-        .filter_map(|(_, weak)| weak.upgrade())
-        .flat_map(|stmt| stmt.descriptor_handles())
-        .filter(|handle| *handle != 0)
-        .collect();
-    let mut registry = registry_write();
-    for id in ids {
-        registry.remove_handle(id);
+    {
+        let mut registry = registry_write();
+        registry.closed_dbcs.insert(dbc_id.get());
+        // Removing the registry children directly (with their implicit
+        // descriptor descendants) closes the window against a concurrent
+        // allocation that inserted into the registry before the object set.
+        registry.remove_matching_children(dbc_id.get(), |object| {
+            matches!(object, HandleObject::Stmt(_))
+        });
     }
-    for handle in implicit {
-        registry.remove_handle(handle);
-    }
+    lock(dbc.statements()).clear();
 }
 
 /// Drop every explicit descriptor allocated under a connection, invalidating
-/// their tokens. `SQLDisconnect` drops descriptors together with statements.
+/// their tokens. `SQLDisconnect` drops descriptors together with statements;
+/// the connection is marked closed under the registry write lock like
+/// [`free_statements`].
 pub fn free_descriptors(dbc_id: DbcId) {
     let Some(dbc) = get_dbc(dbc_id) else {
         return;
     };
-    let ids: Vec<usize> = {
-        let mut descriptors = lock(dbc.descriptors());
-        descriptors.drain().collect()
-    };
-    let mut registry = registry_write();
-    for id in ids {
-        registry.remove_handle(id);
+    {
+        let mut registry = registry_write();
+        registry.closed_dbcs.insert(dbc_id.get());
+        registry.remove_matching_children(dbc_id.get(), |object| {
+            matches!(object, HandleObject::Desc(_))
+        });
     }
+    lock(dbc.descriptors()).clear();
+}
+
+/// Clear the closed mark on a DBC when the connection opens again, so new
+/// statements and descriptors can be allocated under it.
+pub(super) fn mark_dbc_open(dbc_id: DbcId) {
+    registry_write().closed_dbcs.remove(&dbc_id.get());
 }
 
 enum EnvFreeOutcome {
@@ -964,6 +1055,103 @@ mod tests {
             assert!(alloc_stmt(dbc).is_none());
             assert!(alloc_desc(dbc).is_none());
             assert_eq!(free(SQL_HANDLE_ENV, to_handle(env.get())), SQL_SUCCESS);
+        }
+    }
+
+    #[test]
+    fn concurrent_disconnect_teardown_and_child_alloc_leaves_no_child() {
+        for _ in 0..4 {
+            let env = alloc_env();
+            let dbc = alloc_dbc(env, WireConnId::new(1)).expect("dbc");
+            let dbc_obj = get_dbc(dbc).expect("dbc");
+            dbc_obj.mark_connected();
+            std::thread::scope(|scope| {
+                for worker in 0..4 {
+                    scope.spawn(move || {
+                        for _ in 0..100 {
+                            if worker % 2 == 0 {
+                                let _ = alloc_stmt(dbc);
+                            } else {
+                                let _ = alloc_desc(dbc);
+                            }
+                        }
+                    });
+                }
+                let dbc_obj = Arc::clone(&dbc_obj);
+                scope.spawn(move || {
+                    for _ in 0..100 {
+                        free_statements(dbc);
+                        free_descriptors(dbc);
+                        dbc_obj.mark_connected();
+                    }
+                });
+            });
+
+            // Final teardown closes the connection's child sets.
+            free_statements(dbc);
+            free_descriptors(dbc);
+            assert!(alloc_stmt(dbc).is_none());
+            assert!(alloc_desc(dbc).is_none());
+            {
+                let registry = registry_read();
+                assert!(!registry.has_children(dbc.get()));
+                assert!(registry.is_dbc_closed(dbc.get()));
+            }
+            {
+                let connection = get_dbc(dbc).expect("dbc");
+                assert!(lock(connection.statements()).is_empty());
+                assert!(lock(connection.descriptors()).is_empty());
+            }
+
+            // Reopening the connection allows new children again.
+            get_dbc(dbc).expect("dbc").mark_connected();
+            let stmt = alloc_stmt(dbc).expect("stmt after reopen");
+            let desc = alloc_desc(dbc).expect("desc after reopen");
+            assert!(get_stmt(stmt).is_some());
+            assert!(get_desc(desc).is_some());
+            free_statements(dbc);
+            free_descriptors(dbc);
+            assert_eq!(free(SQL_HANDLE_DBC, to_handle(dbc.get())), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, to_handle(env.get())), SQL_SUCCESS);
+        }
+    }
+
+    fn concurrent_double_free(handle_type: i16, handle: SQLHANDLE) {
+        let barrier = std::sync::Barrier::new(2);
+        let raw = handle as usize;
+        let results: Vec<SQLRETURN> = std::thread::scope(|scope| {
+            let mut joins = Vec::new();
+            for _ in 0..2 {
+                let barrier = &barrier;
+                joins.push(scope.spawn(move || {
+                    barrier.wait();
+                    free(handle_type, raw as SQLHANDLE)
+                }));
+            }
+            joins
+                .into_iter()
+                .map(|join| join.join().expect("thread"))
+                .collect()
+        });
+        let successes = results.iter().filter(|&&r| r == SQL_SUCCESS).count();
+        let invalids = results.iter().filter(|&&r| r == SQL_INVALID_HANDLE).count();
+        assert_eq!(results.len(), 2);
+        assert_eq!(successes, 1, "exactly one free succeeds: {results:?}");
+        assert_eq!(invalids, 1, "the loser is invalid handle: {results:?}");
+    }
+
+    #[test]
+    fn concurrent_double_free_has_one_winner_for_every_handle_kind() {
+        for _ in 0..8 {
+            let env = alloc_env();
+            let dbc = alloc_dbc(env, WireConnId::new(1)).expect("dbc");
+            let stmt = alloc_stmt(dbc).expect("stmt");
+            let desc = alloc_desc(dbc).expect("desc");
+
+            concurrent_double_free(SQL_HANDLE_DESC, to_handle(desc.get()));
+            concurrent_double_free(SQL_HANDLE_STMT, to_handle(stmt.get()));
+            concurrent_double_free(SQL_HANDLE_DBC, to_handle(dbc.get()));
+            concurrent_double_free(SQL_HANDLE_ENV, to_handle(env.get()));
         }
     }
 }

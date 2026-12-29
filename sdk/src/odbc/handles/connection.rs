@@ -400,6 +400,7 @@ impl Connection {
     /// Record that the connection opened.
     pub fn mark_connected(&self) {
         self.lifecycle.lock_recover().state.mark_connected();
+        super::registry::mark_dbc_open(self.handle);
     }
 
     /// Record a successful connect transition in one lock: opened, ever-opened,
@@ -413,6 +414,7 @@ impl Connection {
         self.lifecycle
             .lock_recover()
             .complete_connect(normalizer, cache_key, refresh);
+        super::registry::mark_dbc_open(self.handle);
     }
 
     /// Clear the open state, returning whether it was open.
