@@ -711,6 +711,7 @@ fn apply_grpc_timeout(
 ///
 /// `None` sends no timeout. A deadline already in the past is clamped to one
 /// millisecond rather than underflowing.
+#[cfg(test)]
 pub(crate) fn with_deadline(
     request: flex_odbc_proto::tonic::Request<Request>,
     deadline: Option<Instant>,
