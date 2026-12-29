@@ -1462,6 +1462,8 @@ fn async_fetch_page_async_and_buffered_row_sync() {
     assert_eq!(driver.fetch(stmt), SQL_STILL_EXECUTING);
     wait_for_report_count(&config, "async-hold entered fetch", 1);
     assert_eq!(report_count(&config, "request fetch"), fetch_before + 1);
+    assert_eq!(driver.fetch(stmt), SQL_STILL_EXECUTING);
+    assert_eq!(report_count(&config, "request fetch"), fetch_before + 1);
     release(&release_file);
     assert_eq!(
         poll_complete_async(&driver, SQL_HANDLE_STMT, stmt),
@@ -1524,6 +1526,8 @@ fn async_fetch_page_async_and_buffered_row_sync() {
 
     assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_STILL_EXECUTING);
     wait_for_report_count(&config, "async-hold entered fetch", 3);
+    assert_eq!(report_count(&config, "request fetch"), scroll_before + 1);
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_STILL_EXECUTING);
     assert_eq!(report_count(&config, "request fetch"), scroll_before + 1);
     release(&release_file);
     assert_eq!(
