@@ -37,7 +37,7 @@ Out of scope:
 - No behavior, logic, SQLSTATE, wire-protocol, or baseline change.
 - No new dependencies, no Python, no PowerShell classes.
 - No edit to `scripts/queue-control.ps1`, `scripts/queue-proposer.ps1`,
-  `scripts/queue-feeder.ps1`, `scripts/audit.ps1`, `scripts/start-lanes.ps1`,
+  `scripts/queue-feeder.ps1`, `scripts/audit.ps1`,
   `scripts/gate.ps1`, `scripts/PSScriptAnalyzerSettings.psd1`, or
   `.github/workflows/ci.yml`.
 - No change to `tools/sqlserver-baseline/`, `test-data/expected/`, or

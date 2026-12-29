@@ -85,6 +85,7 @@ not touching CODEOWNERS paths).
 | `task-reviewer` | Reviews the diff for correctness, wire neutrality, test-first compliance, and reference conformance. Read-only, and fetches the reference independently. | No |
 | `second-family-reviewer` (architect-dispatched) | Cold-reads a risky diff from a different model family before reading the spec, the guide, or `task-reviewer`'s findings; reports adversarial findings with `file:line` and a one-line fix. Read-only; spawned only when the diff touches the risky-path list. | No |
 | `task-triage` (architect-dispatched) | Diagnoses a blocked task with the runner's task record, timeline, git state, and failed-CI excerpt. For a delivery-stage block it may fix a mechanical/tooling failure itself and commit it (the runner validates the commit, tree, paths, and runs the gate), or return `repair` with a diagnosis for the architect. It is a leaf: never for driver, mock, or sample code. | Yes, delivery-stage mechanical/tooling fixes only |
+| `queue-repair` (monitor-dispatched) | Repairs a settled blocked task in a scratch worktree from the task branch: diagnoses the block, fixes the cause, runs the gate, commits, and returns `fixed`/`escalate`/`skip`. The monitor validates the commit, tree, and paths, fast-forwards the task branch, and unblocks. It is a leaf: never pushes, mutates the queue, or writes `.claude/`. | Yes, the task branch fix only |
 | `task-coder` (delivery repair) | Replays the reviewed commits onto `origin/main` while preserving every reviewed subject. When the task also has a known deterministic failure and a bounded CI excerpt, it adds one fix commit on top of the replay; the runner validates and gates it, then force-pushes. | Yes, replay plus one known-failure fix |
 | `task-pr-watcher` (architect-dispatched) | Polls a submitted PR read-only — check states, mergeability, conflicts — and reports a strict JSON state to the architect. It never edits, pushes, or merges. | No |
 | `adr-griller` (architect-dispatched) | One independent read-only reviewer in an ADR grill, assigned one lens (`reference`, `code-impact`, or `adversarial`). Returns numbered challenges with evidence, then concedes or defends in one counter-round. It never edits, commits, pushes, or merges. | No |
@@ -128,7 +129,7 @@ the harness model aliases in the user-scope `settings.json`:
 | Alias | User setting | Preset | Roles |
 |---|---|---|---|
 | `haiku` | `ANTHROPIC_DEFAULT_HAIKU_MODEL` | `deepseek-quick` | the seven `*-cartographer` agents, `task-pr-watcher`, `task-coder`, `task-tester` |
-| `sonnet` | `ANTHROPIC_DEFAULT_SONNET_MODEL` | `deepseek-standard` | `queue-planner`, `task-architect`, `task-reviewer`, `task-triage` |
+| `sonnet` | `ANTHROPIC_DEFAULT_SONNET_MODEL` | `deepseek-standard` | `queue-planner`, `queue-repair`, `task-architect`, `task-reviewer`, `task-triage` |
 | `opus` | `ANTHROPIC_DEFAULT_OPUS_MODEL` | `deepseek-max` | `adr-griller`, the seven `*-evaluator` agents, reconciliation |
 | `fable` | `ANTHROPIC_DEFAULT_FABLE_MODEL` | `minimax-m4-review` | `second-family-reviewer` (risky diffs only) |
 
@@ -336,6 +337,7 @@ the function PR.
 | Runner | No code edits | `git`, `gh`, the gate, the test tiers | **Yes — the only actor under the task queue** | **Yes — the only actor** | Editing task code or bypassing the gate |
 | `task-architect` | Task branch code, tests, and docs | Tests, `gate.ps1`, `task-tester`/`task-coder`/`task-reviewer`/`second-family-reviewer`/`task-triage`/`task-pr-watcher`, and (for an ADR task) `adr-griller` | No | `queue-control -Checkpoint` only, per the brief | Push, PR, merge, specs/baselines, `.claude/**`; direct repair outside `scripts/`, `docs/`, and configuration (`sdk/`, `proto/`, the mock, and `samples/` go to `task-coder`) |
 | `task-triage` | Task branch code and tests, then commit | Narrow tests; no full gate (the runner gates) | No | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol, `scripts/` outside the task's declared `touches`, and driver, mock, or sample code (mechanical/tooling diagnosis only) |
+| `queue-repair` | Task branch code and tests in the monitor's scratch worktree, then commit | Tests and `gate.ps1` | No (the monitor updates the branch and unblocks) | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol, `.github/workflows/`, and killing processes |
 | `task-coder` (delivery repair) | Replay commits; at most one fix commit on top | Cherry-pick, `cargo fmt`, targeted `cargo check` | No (the runner pushes) | No | Amending a reviewed commit, substantive fixes, specs/baselines, `.claude/**` |
 | `task-pr-watcher` | Nothing (read-only) | `scripts/pr-state.ps1` (read-only) or no shell; `gh pr view`/`checks`/`diff` only if the operator keeps the shell | No | No | Any write, push, PR, or merge |
 | `adr-griller` | Nothing (read-only) | Reference fetch, read-only checks | No | No | Any write, commit, push, PR, or merge |

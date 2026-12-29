@@ -94,11 +94,11 @@ queue beside the script, which in a lane worktree is that worktree's own
 `.local/queue/`. Always pass the absolute primary-checkout path so both lanes
 and every `scripts/queue-control.ps1` write see one queue.
 
-Start the lanes with `scripts/start-lanes.ps1`, the supported method: one
-standalone `pwsh` or Windows Terminal window per lane from the primary
-checkout, outside VS Code and the Claude Code session.
+Start each lane in its own standalone `pwsh` or Windows Terminal window from
+the primary checkout, outside VS Code and the Claude Code session:
 
-    .\scripts\start-lanes.ps1
+    .\scripts\queue-runner.ps1 -QueueNumber 1 -QueuePath <absolute queue path>
+    .\scripts\queue-runner.ps1 -QueueNumber 2 -QueuePath <absolute queue path>
 
 Do not start a lane as a Claude Code background shell: the harness tracks it,
 and its memory-pressure reaper can stop the runner and the in-flight `claude -p`
@@ -291,7 +291,7 @@ dot-sourced function submodules under `scripts/queue-runner/`:
 `queue-store.ps1`, `task-state.ps1`, `claude-invoke.ps1`, `lane-loop.ps1`,
 `delivery.ps1`, `triage.ps1`, `briefs.ps1`, `progress.ps1`, and
 `selftest.ps1`. `scripts/queue-control.ps1`, `scripts/queue-proposer.ps1`,
-`scripts/queue-feeder.ps1`, and `scripts/audit.ps1` dot-source this entry
+`scripts/queue-monitor.ps1`, and `scripts/audit.ps1` dot-source this entry
 point and still receive every function. `-SelfTestSplit` verifies the split
 structure, dot-source contract, and reload coverage.
 
