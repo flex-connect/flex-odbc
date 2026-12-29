@@ -6,8 +6,8 @@ with the 2026-12-23 Grok review. Counts: **0 carried open, 5 closed this run
 needs-measurement, 0 rejected, 0 withdrawn.** Cumulative: 14 M findings
 (M1–M14) — 9 open (M6–M14), 5 fixed (M1–M5). Header form: **14 accepted, 0
 rejected, 0 disputed, 0 withdrawn.** The 2026-12-16 Grok intake `G3-*`
-entries are re-verified separately: 6 fixed (G3-1, G3-5, G3-6, G3-7, G3-X2,
-G3-X3), 4 still open (G3-2, G3-3, G3-4, G3-X1).
+entries are re-verified separately: 8 fixed (G3-1, G3-3, G3-5, G3-6, G3-7,
+G3-X1, G3-X2, G3-X3), 2 still open (G3-2, G3-4).
 
 - Audit date: 2026-12-26. Base commit: `64fbc701` (HEAD `d33128b0`, branch
   `chore/audit-2026-12-26`; the five commits between are audit-doc commits
@@ -61,12 +61,12 @@ G3-X3), 4 still open (G3-2, G3-3, G3-4, G3-X1).
 | M5 | low, open | **fixed** | `std::fs::metadata(&path).ok()?.len()` checked against `MAX_ENTRY_BYTES` before `std::fs::read` (`sdk/src/platform/token_store.rs:56-60`, read at `:65`); test `:725-751`. | progress M1–M5: fixed |
 | G3-1 | medium, open | **fixed** | `Cursor::finish` clears `page.rows`, shrinks, and clears `read_state` (`sdk/src/odbc/result_set.rs:695-702`); test `:2822`. | progress 1.1: fixed; residual overlap M11 |
 | G3-2 | medium, open | **still open** | `release_cursor` `Err` arm still keeps the buffered cursor on every error (`sdk/src/odbc/ffi/statement/mod.rs:296-310`); `finish_dbc` only sets diagnostics and shuts the session (`sdk/src/odbc/error.rs:128-140`), never takes `stmt.result`. | M1: still open |
-| G3-3 | medium-high, open | **still open** | `notify_free_stmt` still discards the reply/error (`sdk/src/odbc/ffi/statement/mod.rs:190-206`); `record_teardown_failure` only records a diagnostic (`sdk/src/odbc/handles/env.rs:1015-1019`); no resend/orphan list (grep). | M2: partly fixed |
+| G3-3 | medium-high, open | **fixed** | Failed `free_stmt` notices are recorded on `Connection` (`sdk/src/odbc/handles/connection.rs:442-467`) and resent before the connection's next request by both helpers via `flush_teardown_orphans` (`sdk/src/odbc/handles/env.rs:1264-1348`); deferred failures record too (`sdk/src/odbc/ffi/statement/mod.rs:197-222`); unit tests `sdk/src/odbc/ffi/statement/mod.rs:3476,3533,3606,3672`, `sdk/src/odbc/handles/env.rs:3952-4301`; fixture `test-harness/tests/teardown_orphan_resend.rs` (9 tests). | task G3-3: fixed |
 | G3-4 | low, open | **still open** | `proto/connection.proto:24-27` has no statement-free contract comment; `docs/developer/sidecar-guide.md:935` still says only "the session stays open"; no conformance statement-count test (grep). | Minor 7: still open |
 | G3-5 | medium, open | **fixed** | Consumed check precedes `value_from_cell` (`sdk/src/odbc/result_set.rs:1228-1238`); `advance` `mem::take`s the row (`:716`); block fetch moves `first_row` (`sdk/src/odbc/ffi/statement/fetch.rs:1647`); tests `result_set.rs:4787,4830`. | M3: partly fixed; residual in Measurement gap |
 | G3-6 | medium, open | **fixed** | `max_connections` (`crates/flex-odbc-server/src/server.rs:58`), stream/concurrency/keepalive limits (`:75-82`), TCP keepalive (`:96-101,137`), connected-session reaper (`:201-206`, `config.rs:243`); test `crates/flex-odbc-server/src/tests.rs:2699`. | progress 4.4: mostly fixed; residual M14 |
 | G3-7 | low, open | **fixed** | `RowCursor` is provider-backed with one buffered page and releases on exhaustion (`samples/rust-sample/src/model/row_cursor.rs:24-33,66-93,162-176`). | progress 2.5: fixed |
-| G3-X1 | medium-high, open | **still open** | `Connection::release` still sends `disconnect`/`free_connect` fire-and-forget (`sdk/src/odbc/handles/connection.rs:395-422`); `record_teardown_failure` only records a diagnostic; no resend (grep). | M2: partly fixed |
+| G3-X1 | medium-high, open | **fixed** | `Connection::release` records failed `disconnect`/`free_connect` orphans on the session keyed by connection id in failure order (`sdk/src/odbc/handles/connection.rs:540-620`; `sdk/src/odbc/handles/env.rs:157-221`) and `flush_teardown_orphans` resends them before the session's next request (`sdk/src/odbc/handles/env.rs:1264-1315`); unit tests `sdk/src/odbc/handles/connection.rs:1195-1768`, `sdk/src/odbc/handles/env.rs:3952-4301`; fixture `test-harness/tests/teardown_orphan_resend.rs` (9 tests). | task G3-3: fixed |
 | G3-X2 | medium, open | **fixed** | `hello` is gated by `begin_hello` (`crates/flex-odbc-server/src/service.rs:100-101`; `session.rs:293`). | progress G3-X2: fixed |
 | G3-X3 | medium, open | **fixed** | Accept creates a lazy slot, not a session (`crates/flex-odbc-server/src/server.rs:144`); config is `Arc::clone`d (`:148`); session created on first authorized call (`:110-114`). | progress G3-X3: fixed |
 
@@ -778,7 +778,7 @@ run does not re-chase them.
 Ranked by leak and growth impact at 2026-12-26. M1–M5 are fixed and drop out
 of the order.
 
-1. **G3-3 / G3-X1** (medium-high, still open) — fire-and-forget `free_stmt`,
+1. **G3-3 / G3-X1** (medium-high, fixed 2026-12-28, task G3-3) — fire-and-forget `free_stmt`,
    `disconnect`, and `free_connect` leak a server cursor or a whole server
    connection until the channel closes; the orphan-list/resend fix is the
    largest leak in the ledger.
@@ -936,10 +936,15 @@ before the connection's next request (or ride them on the next envelope); make
 `SQLDisconnect`/`FreeConnect` explicitly drop all statements (G3-4). Files:
 `sdk/src/odbc/handles/connection.rs`, `ffi/statement.rs`, `handles/env.rs`.
 
-**Status (2026-12-26):** still open — `notify_free_stmt` still discards the
-reply/error (`sdk/src/odbc/ffi/statement/mod.rs:190-206`);
-`record_teardown_failure` only records a diagnostic
-(`sdk/src/odbc/handles/env.rs:1015-1019`); no resend/orphan list (grep).
+**Status (2026-12-28):** fixed (task G3-3) — `notify_free_stmt` records a
+failed or failed-deferred `free_stmt` on its connection
+(`sdk/src/odbc/ffi/statement/mod.rs:197-222`;
+`sdk/src/odbc/handles/connection.rs:442-467`); both request helpers resend
+pending statement frees before the connection's next request under
+`TEARDOWN_TIMEOUT` (`sdk/src/odbc/handles/env.rs:1264-1348`); unit tests
+`sdk/src/odbc/ffi/statement/mod.rs:3476,3533,3606,3672`;
+`sdk/src/odbc/handles/env.rs:3952-4301`; fixture
+`test-harness/tests/teardown_orphan_resend.rs` (9 tests).
 
 **Grok cross-reference (2026-12-27):** Grok M2 (partly fixed; busy-slot
 deferral fixed, failed/timed-out notice still recorded only).
@@ -1089,10 +1094,16 @@ cross-cutting 1).
 statements server-side (G3-4). Files: `handles/connection.rs`,
 `handles/env.rs`.
 
-**Status (2026-12-26):** still open — `Connection::release` still sends
-`disconnect`/`free_connect` fire-and-forget
-(`sdk/src/odbc/handles/connection.rs:395-422`); `record_teardown_failure` only
-records a diagnostic; no resend (grep).
+**Status (2026-12-28):** fixed (task G3-3) — `Connection::release` keeps
+disconnect-then-free_connect sequence and records failed or failed-deferred
+notices on the session keyed by the released connection id
+(`sdk/src/odbc/handles/connection.rs:540-620`;
+`sdk/src/odbc/handles/env.rs:157-221`); `flush_teardown_orphans` resends
+pending teardown orphans before the session's next request under
+`TEARDOWN_TIMEOUT` (`sdk/src/odbc/handles/env.rs:1264-1315`); unit tests
+`sdk/src/odbc/handles/connection.rs:1195-1768`;
+`sdk/src/odbc/handles/env.rs:3952-4301`; fixture
+`test-harness/tests/teardown_orphan_resend.rs` (9 tests).
 
 **Grok cross-reference (2026-12-27):** Grok M2 (partly fixed; same
 lost-teardown class).
@@ -1231,11 +1242,12 @@ check must read code, not the header.
 
 **Resolved 2026-12-26:** the header and the M1–M5 status lines now record all
 five as fixed with current-tree evidence (see "Prior findings status
-(2026-12-26)"). The G3-* statuses are refreshed in the same table: G3-1, G3-5,
-G3-6, G3-7, G3-X2, G3-X3 fixed; G3-2, G3-3, G3-4, G3-X1 still open. The
+(2026-12-26)"). The G3-* statuses are refreshed in the same table: G3-1, G3-3,
+G3-5, G3-6, G3-7, G3-X1, G3-X2, G3-X3 fixed; G3-2, G3-4 still open (G3-3 and
+G3-X1 fixed 2026-12-28, task G3-3). The
 `10-call-lifetime` task that carried the G3-2/G3-3/G3-4/G3-X1 extend list is
-merged (PR #746), so those four remain open and are queued again in the
-2026-12-26 queue intake below.
+merged (PR #746), so those four were queued again in the 2026-12-26 queue
+intake below.
 
 ### Queue mapping
 

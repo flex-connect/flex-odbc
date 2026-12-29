@@ -5,7 +5,7 @@
 //! gRPC service, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|raw-sql|bench|bench-floor|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|execute-malformed-static-page|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|tables-no-result|tables-no-result-with-info|columns-no-result|columns-no-result-with-info|tables-no-page|columns-no-page|type-info-fail|type-info-no-result|type-info-no-page|type-info-malformed-page|type-info-malformed-static-page|type-info-wrong-body|type-info-distinct|type-info-static|type-info-extra-column|type-info-warn|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|free-connect-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|disconnect-fail|hang|hang-<operation>|slow|async-hold|async-hold-<operation>|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|cancel-scan|no-output-parameters|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
+//! - `MOCK_SIDECAR_MODE=ok|raw-sql|bench|bench-floor|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|execute-malformed-static-page|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|tables-no-result|tables-no-result-with-info|columns-no-result|columns-no-result-with-info|tables-no-page|columns-no-page|type-info-fail|type-info-no-result|type-info-no-page|type-info-malformed-page|type-info-malformed-static-page|type-info-wrong-body|type-info-distinct|type-info-static|type-info-extra-column|type-info-warn|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|free-connect-fail|disconnect-and-free-connect-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|disconnect-fail|hang|hang-<operation>|slow|async-hold|async-hold-<operation>|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|cancel-scan|no-output-parameters|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
 //!
 //! The default is `ok`. `bench` clones a prebuilt `Result` and first `Page`
 //! (and the multi-page remainder) from a process cache keyed by the exact raw
@@ -107,6 +107,9 @@
 //!   `MOCK_SIDECAR_SQLSTATE`/`MOCK_SIDECAR_MESSAGE`, `more-results-wrong-body`
 //!   answers it with an unrelated body, and `more-results-empty` answers it
 //!   with a successful operation carrying no result, page, or count
+//! `disconnect-and-free-connect-fail` makes both the `disconnect` and
+//! `free_connect` teardown notices return a failure operation reply so the
+//! host's orphan-resend order can be observed in one sidecar process.
 //! - `MOCK_SIDECAR_SQLSTATE`, `MOCK_SIDECAR_MESSAGE` (failure record for
 //!   connect, exec_direct, execute, and prepare; an `exec_direct` query containing
 //!   `FAIL` also fails with the connection-failure defaults)
@@ -5071,7 +5074,7 @@ impl MockState {
             request::Body::Disconnect(disconnect) => {
                 if mode == "disconnect-wrong-body" {
                     unexpected_body(request_id)
-                } else if mode == "disconnect-fail" {
+                } else if mode == "disconnect-fail" || mode == "disconnect-and-free-connect-fail" {
                     // A sidecar failure reply: the host still tears the
                     // connection down locally and reports 01002.
                     operation(
@@ -5153,7 +5156,7 @@ impl MockState {
                 session.clear_active_connection(free.connection_id);
                 session.clear_statement_attributes_connection(free.connection_id);
                 session.clear_connection_attributes(free.connection_id);
-                if mode == "free-connect-fail" {
+                if mode == "free-connect-fail" || mode == "disconnect-and-free-connect-fail" {
                     // A failed notification-only release: the host frees the
                     // DBC locally and leaves the environment usable.
                     operation(

@@ -1,13 +1,13 @@
 //! Environment handle.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use flex_odbc_proto::{
-    AllocConnectRequest, EndTranOperation, EndTranRequest, FreeEnvRequest, GetInfoValue,
-    SetEnvAttrRequest, request, response,
+    AllocConnectRequest, DisconnectRequest, EndTranOperation, EndTranRequest, FreeConnectRequest,
+    FreeEnvRequest, FreeStmtRequest, GetInfoValue, SetEnvAttrRequest, request, response,
 };
 
 use crate::config::{DriverConfig, RegistryLocation};
@@ -77,6 +77,39 @@ fn record_teardown_error(diags: &DiagSink, frame: &str, error: &IpcError) {
     ));
 }
 
+/// Invoked when a deferred teardown notice is written, to update its owner's
+/// orphan state: `Some(error)` is a failed write (record the orphan), `None`
+/// is a successful write (clear the orphan it resolved).
+pub(crate) type DeferredOrphanRecorder =
+    Box<dyn Fn(&str, Option<&IpcError>) + Send + Sync + 'static>;
+
+/// The kind of connection teardown notice recorded as an orphan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConnectionTeardownKind {
+    /// A failed `disconnect` notice.
+    Disconnect,
+    /// A failed `free_connect` notice.
+    FreeConnect,
+}
+
+/// Pending connection teardown orphans and freed connection ids for one
+/// session.
+#[derive(Default)]
+struct ConnectionTeardownOrphans {
+    /// Pending orphans in recorded order; for one connection id with both
+    /// kinds pending, `Disconnect` precedes `FreeConnect`.
+    pending: Vec<(u64, ConnectionTeardownKind)>,
+    /// Connection ids whose `free_connect` has succeeded while a deferred
+    /// `disconnect` notice for the same id was still outstanding. A late
+    /// deferred `disconnect` failure for one is superseded and never recorded;
+    /// the id is pruned once the last deferred `disconnect` resolves.
+    freed: HashSet<u64>,
+    /// Deferred `disconnect` notices queued and not yet written, per
+    /// connection id. Bounds `freed` to the connections with a notice still in
+    /// flight.
+    deferred_disconnects: HashMap<u64, usize>,
+}
+
 /// One driver-key session: its channel, configuration snapshot, and
 /// per-session protocol state.
 pub(crate) struct Session {
@@ -99,6 +132,9 @@ pub(crate) struct Session {
     /// The launcher was released once, on free or drop.
     launcher_released: AtomicBool,
     is_default: bool,
+    /// Failed connection teardown notices for this session, keyed by released
+    /// server connection id.
+    teardown_orphans: Mutex<ConnectionTeardownOrphans>,
 }
 
 impl Session {
@@ -114,7 +150,97 @@ impl Session {
             next_request_id: AtomicU64::new(0),
             launcher_released: AtomicBool::new(false),
             is_default,
+            teardown_orphans: Mutex::new(ConnectionTeardownOrphans::default()),
         }
+    }
+
+    /// Record a failed connection teardown notice orphan for this session.
+    pub(crate) fn record_connection_teardown_orphan(
+        &self,
+        connection_id: u64,
+        kind: ConnectionTeardownKind,
+    ) {
+        let mut state = lock(&self.teardown_orphans);
+        if kind == ConnectionTeardownKind::Disconnect && state.freed.contains(&connection_id) {
+            return;
+        }
+        if state.pending.contains(&(connection_id, kind)) {
+            return;
+        }
+        match kind {
+            ConnectionTeardownKind::Disconnect => {
+                // For one connection id, `disconnect` precedes `free_connect`.
+                if let Some(position) = state.pending.iter().position(|(id, existing)| {
+                    *id == connection_id && *existing == ConnectionTeardownKind::FreeConnect
+                }) {
+                    state.pending.insert(position, (connection_id, kind));
+                } else {
+                    state.pending.push((connection_id, kind));
+                }
+            }
+            ConnectionTeardownKind::FreeConnect => state.pending.push((connection_id, kind)),
+        }
+    }
+
+    /// The pending connection teardown orphans, in recorded order.
+    pub(crate) fn pending_connection_teardowns(&self) -> Vec<(u64, ConnectionTeardownKind)> {
+        lock(&self.teardown_orphans).pending.clone()
+    }
+
+    /// Mark a connection id freed by a successful `free_connect`: clear both
+    /// orphans for it and supersede any late deferred `disconnect` failure.
+    pub(crate) fn mark_connection_freed(&self, connection_id: u64) {
+        let mut state = lock(&self.teardown_orphans);
+        if state.deferred_disconnects.contains_key(&connection_id) {
+            state.freed.insert(connection_id);
+        }
+        state.pending.retain(|(id, _)| *id != connection_id);
+    }
+
+    /// Record that a `disconnect` teardown notice is queued for a later
+    /// deferred write, so a concurrent successful `free_connect` still
+    /// supersedes its failure.
+    pub(crate) fn begin_deferred_disconnect(&self, connection_id: u64) {
+        let mut state = lock(&self.teardown_orphans);
+        *state.deferred_disconnects.entry(connection_id).or_insert(0) += 1;
+    }
+
+    /// Record that one deferred `disconnect` notice resolved. Once none
+    /// remains for the connection id, drop its `freed` marker so a long-lived
+    /// session does not retain every released connection id.
+    pub(crate) fn finish_deferred_disconnect(&self, connection_id: u64) {
+        let mut state = lock(&self.teardown_orphans);
+        let Some(count) = state.deferred_disconnects.get_mut(&connection_id) else {
+            return;
+        };
+        *count -= 1;
+        if *count == 0 {
+            state.deferred_disconnects.remove(&connection_id);
+            state.freed.remove(&connection_id);
+        }
+    }
+
+    /// The number of freed connection ids still retained for an outstanding
+    /// deferred `disconnect` notice, for the pruning unit test.
+    #[cfg(test)]
+    pub(crate) fn freed_connection_count(&self) -> usize {
+        lock(&self.teardown_orphans).freed.len()
+    }
+
+    /// Clear only a pending `disconnect` orphan after a successful resend.
+    pub(crate) fn clear_connection_disconnect(&self, connection_id: u64) {
+        lock(&self.teardown_orphans).pending.retain(|(id, kind)| {
+            !(*id == connection_id && *kind == ConnectionTeardownKind::Disconnect)
+        });
+    }
+
+    /// Drop every connection teardown orphan (a fresh sidecar has no old
+    /// server state).
+    pub(crate) fn clear_connection_teardowns(&self) {
+        let mut state = lock(&self.teardown_orphans);
+        state.pending.clear();
+        state.freed.clear();
+        state.deferred_disconnects.clear();
     }
 
     pub(crate) fn is_default(&self) -> bool {
@@ -253,6 +379,7 @@ impl Session {
             launcher::register_channel(&launch.key, Arc::downgrade(&channel));
         }
         self.install_advertised_info_from(sidecar.as_ref());
+        self.clear_connection_teardowns();
         self.channel.install(sidecar, plan);
         self.next_request_id
             .store(next_request_id, Ordering::Relaxed);
@@ -868,6 +995,7 @@ impl Environment {
                 match session.channel.finish_reopen(sidecar) {
                     Some(active) => {
                         session.install_advertised_info_values(supports, &values);
+                        session.clear_connection_teardowns();
                         Ok(active)
                     }
                     None => Err(IpcError::Closed),
@@ -920,6 +1048,7 @@ impl Environment {
                     if operation.connection_id != 0 && operation_succeeded(&operation) =>
                 {
                     dbc.set_connection_id(WireConnId::from(operation.connection_id));
+                    dbc.clear_pending_statement_frees();
                     // A transparent reopen re-allocates the connection
                     // autocommit-ON with no transaction (ADR 0036).
                     dbc.attributes().reset_autocommit();
@@ -953,6 +1082,7 @@ impl Environment {
     ) -> Result<response::Body, IpcError> {
         let deadline = self.call_deadline_on(session, deadline);
         let active = self.acquire_on(session, deadline.at)?;
+        self.flush_teardown_orphans(session, None);
         let request_id = session.next_request_id();
         active.sidecar.request_until(request_id, body, deadline)
     }
@@ -999,6 +1129,7 @@ impl Environment {
     ) -> Result<response::Body, IpcError> {
         let deadline = self.call_deadline_on(session, deadline);
         let active = self.acquire_on(session, deadline.at)?;
+        self.flush_teardown_orphans(session, Some(dbc));
         let body = build(dbc.connection_id().get());
         let request_id = session.next_request_id();
         let reply = active.sidecar.request_until(request_id, body, deadline);
@@ -1025,6 +1156,33 @@ impl Environment {
         build: impl FnOnce(u64) -> request::Body,
         deadline: Option<Duration>,
     ) -> NotifyOutcome {
+        self.notify_on_impl(session, frame, connection_id, build, deadline, None)
+    }
+
+    /// Send a teardown notification on `session` that updates an orphan on its
+    /// owner when a deferred write resolves (`Some(error)` on failure, `None`
+    /// on success).
+    pub(crate) fn notify_on_with_orphan(
+        &self,
+        session: &Arc<Session>,
+        frame: &'static str,
+        connection_id: u64,
+        build: impl FnOnce(u64) -> request::Body,
+        deadline: Option<Duration>,
+        orphan: DeferredOrphanRecorder,
+    ) -> NotifyOutcome {
+        self.notify_on_impl(session, frame, connection_id, build, deadline, Some(orphan))
+    }
+
+    fn notify_on_impl(
+        &self,
+        session: &Arc<Session>,
+        frame: &'static str,
+        connection_id: u64,
+        build: impl FnOnce(u64) -> request::Body,
+        deadline: Option<Duration>,
+        orphan: Option<DeferredOrphanRecorder>,
+    ) -> NotifyOutcome {
         let deadline = self.call_deadline_on(session, deadline);
         let sidecar = match session.channel.reserve_notice() {
             Reservation::Acquired(sidecar) => sidecar,
@@ -1035,12 +1193,33 @@ impl Environment {
         let body = build(connection_id);
         let request_id = session.next_request_id();
         let diags = self.diags.clone();
-        let report: TeardownFailureReporter = Box::new(move |frame: &str, error: &IpcError| {
-            record_teardown_diagnostic(&diags, frame, error);
-        });
-        active
+        // Track an outstanding deferred disconnect before the notice can be
+        // flushed by another thread, so a concurrent `free_connect` still sees
+        // it and supersedes its late failure.
+        let tracks_deferred_disconnect = frame == "disconnect";
+        if tracks_deferred_disconnect {
+            session.begin_deferred_disconnect(connection_id);
+        }
+        let recorder_session = Arc::clone(session);
+        let report: TeardownFailureReporter =
+            Box::new(move |frame: &str, error: Option<&IpcError>| {
+                if let Some(error) = error {
+                    record_teardown_diagnostic(&diags, frame, error);
+                }
+                if let Some(orphan) = &orphan {
+                    orphan(frame, error);
+                }
+                if tracks_deferred_disconnect {
+                    recorder_session.finish_deferred_disconnect(connection_id);
+                }
+            });
+        let outcome = active
             .sidecar
-            .notify(request_id, body, Some(deadline.at), frame, report)
+            .notify(request_id, body, Some(deadline.at), frame, report);
+        if tracks_deferred_disconnect && outcome != NotifyOutcome::Deferred {
+            session.finish_deferred_disconnect(connection_id);
+        }
+        outcome
     }
 
     /// Send a teardown notification on the DBC's bound session.
@@ -1053,6 +1232,119 @@ impl Environment {
     ) -> NotifyOutcome {
         let session = self.session_for_dbc(dbc);
         self.notify_on(&session, frame, dbc.connection_id().get(), build, deadline)
+    }
+
+    /// Send a teardown notification on the DBC's bound session that updates an
+    /// orphan on its owner when a deferred write resolves.
+    pub fn notify_with_orphan(
+        &self,
+        frame: &'static str,
+        dbc: &Connection,
+        build: impl FnOnce(u64) -> request::Body,
+        deadline: Option<Duration>,
+        orphan: DeferredOrphanRecorder,
+    ) -> NotifyOutcome {
+        let session = self.session_for_dbc(dbc);
+        self.notify_on_with_orphan(
+            &session,
+            frame,
+            dbc.connection_id().get(),
+            build,
+            deadline,
+            orphan,
+        )
+    }
+
+    /// Resend pending teardown orphans before a forwarded request frame.
+    ///
+    /// Connection teardown orphans are session-scoped; statement-free orphans
+    /// belong to `statement_owner` and are resent only before that connection's
+    /// own request. Each resend is notification-only under the fixed teardown
+    /// deadline and never fails the application request.
+    fn flush_teardown_orphans(&self, session: &Arc<Session>, statement_owner: Option<&Connection>) {
+        let deadline = Some(super::TEARDOWN_TIMEOUT);
+        for (connection_id, kind) in session.pending_connection_teardowns() {
+            let frame = match kind {
+                ConnectionTeardownKind::Disconnect => "disconnect",
+                ConnectionTeardownKind::FreeConnect => "free_connect",
+            };
+            let recorder_session = Arc::clone(session);
+            let orphan: DeferredOrphanRecorder = match kind {
+                ConnectionTeardownKind::Disconnect => Box::new(move |_frame, error| {
+                    if error.is_none() {
+                        recorder_session.clear_connection_disconnect(connection_id);
+                    }
+                }),
+                ConnectionTeardownKind::FreeConnect => Box::new(move |_frame, error| {
+                    if error.is_none() {
+                        recorder_session.mark_connection_freed(connection_id);
+                    }
+                }),
+            };
+            let outcome = match kind {
+                ConnectionTeardownKind::Disconnect => self.notify_on_with_orphan(
+                    session,
+                    frame,
+                    connection_id,
+                    |connection_id| request::Body::Disconnect(DisconnectRequest { connection_id }),
+                    deadline,
+                    orphan,
+                ),
+                ConnectionTeardownKind::FreeConnect => self.notify_on_with_orphan(
+                    session,
+                    frame,
+                    connection_id,
+                    |connection_id| {
+                        request::Body::FreeConnect(FreeConnectRequest { connection_id })
+                    },
+                    deadline,
+                    orphan,
+                ),
+            };
+            if matches!(outcome, NotifyOutcome::Sent) {
+                match kind {
+                    ConnectionTeardownKind::Disconnect => {
+                        session.clear_connection_disconnect(connection_id);
+                    }
+                    ConnectionTeardownKind::FreeConnect => {
+                        session.mark_connection_freed(connection_id);
+                    }
+                }
+            }
+            self.record_teardown_failure(frame, &outcome);
+        }
+        let Some(dbc) = statement_owner else {
+            return;
+        };
+        let connection_id = dbc.connection_id().get();
+        if connection_id == 0 {
+            return;
+        }
+        for statement_id in dbc.pending_statement_frees() {
+            let pending = dbc.pending_statement_free_handle();
+            let orphan: DeferredOrphanRecorder = Box::new(move |_frame, error| {
+                if error.is_none() {
+                    lock(&pending).retain(|id| *id != statement_id);
+                }
+            });
+            let outcome = self.notify_on_with_orphan(
+                session,
+                "free_stmt",
+                connection_id,
+                |connection_id| {
+                    request::Body::FreeStmt(FreeStmtRequest {
+                        connection_id,
+                        statement_id,
+                    })
+                },
+                deadline,
+                orphan,
+            );
+            if matches!(outcome, NotifyOutcome::Sent) {
+                dbc.clear_pending_statement_free(statement_id);
+            }
+            self.record_teardown_failure("free_stmt", &outcome);
+        }
     }
 
     /// Send one data request on the DBC's bound session, refreshing once on a
@@ -1076,6 +1368,7 @@ impl Environment {
     ) -> Result<response::Body, IpcError> {
         let deadline = self.call_deadline_on(session, deadline);
         let active = self.acquire_on(session, deadline.at)?;
+        self.flush_teardown_orphans(session, Some(dbc));
         let connection_id = dbc.connection_id().get();
         let refresh = dbc.refresh_context();
         let sidecar = &active.sidecar;
@@ -3625,6 +3918,386 @@ mod tests {
         assert_eq!(need_data.diags().records()[0].state_str(), "HY010");
         assert!(other.diags().is_empty());
         assert_eq!(env.diags().records()[0].state_str(), "HY010");
+    }
+
+    fn orphan_frames(client: &FakeSidecarClient) -> Vec<&'static str> {
+        client
+            .requests()
+            .into_iter()
+            .map(|(_, body)| match body {
+                request::Body::Hello(_) => "hello",
+                request::Body::AllocEnv(_) => "alloc_env",
+                request::Body::Disconnect(_) => "disconnect",
+                request::Body::FreeConnect(_) => "free_connect",
+                request::Body::FreeStmt(_) => "free_stmt",
+                request::Body::AllocConnect(_) => "alloc_connect",
+                request::Body::EndTran(_) => "end_tran",
+                _ => "other",
+            })
+            .collect()
+    }
+
+    fn free_stmt_ids(client: &FakeSidecarClient) -> Vec<(u64, u64)> {
+        client
+            .requests()
+            .into_iter()
+            .filter_map(|(_, body)| match body {
+                request::Body::FreeStmt(free) => Some((free.connection_id, free.statement_id)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn teardown_orphans_are_resent_before_the_next_request_on_their_session() {
+        let (env, client, env_id) = transaction_env(false);
+        let (dbc, _dbc_id) = connected_dbc(env_id, 1, false);
+
+        env.default_session()
+            .record_connection_teardown_orphan(7, ConnectionTeardownKind::FreeConnect);
+        client.push_notify_outcome(NotifyOutcome::Sent);
+        client.push_reply(operation(true));
+        let reply = env.request_with_connection(
+            &dbc,
+            |connection_id| {
+                request::Body::EndTran(EndTranRequest {
+                    connection_id,
+                    operation: EndTranOperation::Commit as i32,
+                })
+            },
+            None,
+        );
+        assert!(reply.is_ok());
+        assert_eq!(
+            orphan_frames(&client),
+            vec!["hello", "alloc_env", "free_connect", "end_tran"],
+            "another connection's request resends the session orphan before its frame"
+        );
+
+        env.default_session()
+            .record_connection_teardown_orphan(8, ConnectionTeardownKind::Disconnect);
+        client.push_notify_outcome(NotifyOutcome::Sent);
+        client.push_reply(operation(true));
+        let reply = env.request(request::Body::AllocConnect(AllocConnectRequest {}), None);
+        assert!(reply.is_ok());
+        assert_eq!(
+            orphan_frames(&client),
+            vec![
+                "hello",
+                "alloc_env",
+                "free_connect",
+                "end_tran",
+                "disconnect",
+                "alloc_connect"
+            ],
+            "a session-scoped request resends the orphan before its frame"
+        );
+
+        let (alt_session, alt_client) = bound_session(&env, "alt", false);
+        env.default_session()
+            .record_connection_teardown_orphan(11, ConnectionTeardownKind::FreeConnect);
+        alt_client.push_reply(operation(true));
+        let reply = env.request_on(
+            &alt_session,
+            request::Body::AllocConnect(AllocConnectRequest {}),
+            None,
+        );
+        assert!(reply.is_ok());
+        assert_eq!(
+            orphan_frames(&alt_client),
+            vec!["alloc_connect"],
+            "a different session's request does not resend another session's orphan"
+        );
+    }
+
+    #[test]
+    fn statement_orphans_are_scoped_to_their_connection() {
+        let (env, client, env_id) = transaction_env(false);
+        let (first, _first_id) = connected_dbc(env_id, 1, false);
+        let (second, _second_id) = connected_dbc(env_id, 2, false);
+
+        first.record_pending_statement_free(41);
+        env.default_session()
+            .record_connection_teardown_orphan(9, ConnectionTeardownKind::FreeConnect);
+
+        client.push_notify_outcome(NotifyOutcome::Sent);
+        client.push_reply(operation(true));
+        let reply = env.request_with_connection(
+            &second,
+            |connection_id| {
+                request::Body::EndTran(EndTranRequest {
+                    connection_id,
+                    operation: EndTranOperation::Commit as i32,
+                })
+            },
+            None,
+        );
+        assert!(reply.is_ok());
+        assert_eq!(
+            orphan_frames(&client),
+            vec!["hello", "alloc_env", "free_connect", "end_tran"],
+            "connection 2's request resends the session orphan but not connection 1's statement orphan"
+        );
+        assert_eq!(first.pending_statement_frees(), vec![41]);
+        assert!(free_stmt_ids(&client).is_empty());
+
+        client.push_notify_outcome(NotifyOutcome::Sent);
+        client.push_reply(operation(true));
+        let reply = env.request_with_connection(
+            &first,
+            |connection_id| {
+                request::Body::EndTran(EndTranRequest {
+                    connection_id,
+                    operation: EndTranOperation::Commit as i32,
+                })
+            },
+            None,
+        );
+        assert!(reply.is_ok());
+        assert_eq!(
+            orphan_frames(&client),
+            vec![
+                "hello",
+                "alloc_env",
+                "free_connect",
+                "end_tran",
+                "free_stmt",
+                "end_tran"
+            ],
+            "connection 1's request resends its statement orphan before its frame"
+        );
+        assert_eq!(free_stmt_ids(&client), vec![(1, 41)]);
+        assert!(first.pending_statement_frees().is_empty());
+    }
+
+    #[test]
+    fn deferred_free_stmt_resend_success_clears_the_statement_orphan() {
+        let (env, client, env_id) = transaction_env(false);
+        let (dbc, _dbc_id) = connected_dbc(env_id, 1, false);
+
+        dbc.record_pending_statement_free(41);
+        client.push_notify_outcome(NotifyOutcome::Deferred);
+        client.push_reply(operation(true));
+        let reply = env.request_with_connection(
+            &dbc,
+            |connection_id| {
+                request::Body::EndTran(EndTranRequest {
+                    connection_id,
+                    operation: EndTranOperation::Commit as i32,
+                })
+            },
+            None,
+        );
+        assert!(reply.is_ok());
+        assert_eq!(
+            dbc.pending_statement_frees(),
+            vec![41],
+            "a deferred resend keeps the orphan until the write completes"
+        );
+        assert!(client.has_deferred_reporter());
+
+        client.fire_deferred_success();
+        assert!(
+            dbc.pending_statement_frees().is_empty(),
+            "a successful deferred free_stmt resend clears its orphan"
+        );
+
+        client.push_reply(operation(true));
+        let reply = env.request_with_connection(
+            &dbc,
+            |connection_id| {
+                request::Body::EndTran(EndTranRequest {
+                    connection_id,
+                    operation: EndTranOperation::Commit as i32,
+                })
+            },
+            None,
+        );
+        assert!(reply.is_ok());
+        assert_eq!(
+            orphan_frames(&client),
+            vec!["hello", "alloc_env", "free_stmt", "end_tran", "end_tran"],
+            "the cleared statement orphan is not resent again"
+        );
+    }
+
+    #[test]
+    fn freed_connection_ids_are_pruned_once_their_deferred_disconnect_resolves() {
+        let session = Session::create(false);
+
+        session.mark_connection_freed(1);
+        assert_eq!(
+            session.freed_connection_count(),
+            0,
+            "a freed id with no deferred disconnect outstanding keeps no marker"
+        );
+
+        for connection_id in 1..=64 {
+            session.begin_deferred_disconnect(connection_id);
+            session.mark_connection_freed(connection_id);
+            session.record_connection_teardown_orphan(
+                connection_id,
+                ConnectionTeardownKind::Disconnect,
+            );
+            assert!(
+                session.pending_connection_teardowns().is_empty(),
+                "the freed id supersedes a disconnect failure while the notice is outstanding"
+            );
+            assert_eq!(session.freed_connection_count(), 1);
+            session.finish_deferred_disconnect(connection_id);
+            assert_eq!(
+                session.freed_connection_count(),
+                0,
+                "the freed id is pruned once its deferred disconnect resolves"
+            );
+        }
+    }
+
+    #[test]
+    fn finish_deferred_disconnect_without_begin_is_a_no_op() {
+        let session = Session::create(false);
+
+        session.begin_deferred_disconnect(1);
+        session.mark_connection_freed(1);
+        assert_eq!(session.freed_connection_count(), 1);
+
+        session.finish_deferred_disconnect(2);
+        assert_eq!(
+            session.freed_connection_count(),
+            1,
+            "finishing an unknown connection id leaves tracked state untouched"
+        );
+
+        session.finish_deferred_disconnect(1);
+        assert_eq!(
+            session.freed_connection_count(),
+            0,
+            "the tracked connection id still resolves normally"
+        );
+    }
+
+    #[test]
+    fn freed_connection_marker_survives_until_the_last_deferred_disconnect_finishes() {
+        let session = Session::create(false);
+
+        session.begin_deferred_disconnect(7);
+        session.begin_deferred_disconnect(7);
+        session.mark_connection_freed(7);
+        assert_eq!(session.freed_connection_count(), 1);
+
+        session.finish_deferred_disconnect(7);
+        assert_eq!(
+            session.freed_connection_count(),
+            1,
+            "the freed marker is retained while a deferred disconnect remains"
+        );
+
+        session.finish_deferred_disconnect(7);
+        assert_eq!(
+            session.freed_connection_count(),
+            0,
+            "the freed marker is pruned once the last deferred disconnect finishes"
+        );
+    }
+
+    #[test]
+    fn failed_deferred_notice_records_the_orphan_and_08s01() {
+        let (env, client, env_id) = transaction_env(false);
+        let (dbc, _dbc_id) = connected_dbc(env_id, 1, false);
+        let connection = Arc::clone(&dbc);
+        let statement_id = 55;
+
+        client.push_notify_outcome(NotifyOutcome::Deferred);
+        let outcome = env.notify_with_orphan(
+            "free_stmt",
+            &dbc,
+            |connection_id| {
+                request::Body::FreeStmt(FreeStmtRequest {
+                    connection_id,
+                    statement_id,
+                })
+            },
+            Some(super::super::TEARDOWN_TIMEOUT),
+            Box::new(move |_frame, error| {
+                if error.is_some() {
+                    connection.record_pending_statement_free(statement_id);
+                }
+            }),
+        );
+        assert_eq!(outcome, NotifyOutcome::Deferred);
+        assert!(dbc.pending_statement_frees().is_empty());
+        assert!(
+            env.diags()
+                .records()
+                .iter()
+                .all(|record| record.state_str() != "08S01")
+        );
+        assert!(client.has_deferred_reporter());
+
+        client.fire_deferred_reporter(&IpcError::Closed);
+        assert_eq!(dbc.pending_statement_frees(), vec![statement_id]);
+        assert!(
+            env.diags()
+                .records()
+                .iter()
+                .any(|record| record.state_str() == "08S01"),
+            "the failed deferred notice posts 08S01 on the environment"
+        );
+
+        let session = env.default_session();
+        let reporter_session = Arc::clone(&session);
+        client.push_notify_outcome(NotifyOutcome::Deferred);
+        let outcome = env.notify_on_with_orphan(
+            &session,
+            "free_connect",
+            12,
+            |connection_id| request::Body::FreeConnect(FreeConnectRequest { connection_id }),
+            Some(super::super::TEARDOWN_TIMEOUT),
+            Box::new(move |_frame, error| {
+                if error.is_some() {
+                    reporter_session
+                        .record_connection_teardown_orphan(12, ConnectionTeardownKind::FreeConnect);
+                }
+            }),
+        );
+        assert_eq!(outcome, NotifyOutcome::Deferred);
+        assert!(session.pending_connection_teardowns().is_empty());
+        client.fire_deferred_reporter(&IpcError::Closed);
+        assert_eq!(
+            session.pending_connection_teardowns(),
+            vec![(12, ConnectionTeardownKind::FreeConnect)]
+        );
+
+        // A deferred notice that reports no failure records neither an orphan
+        // nor a diagnostic.
+        let before = env
+            .diags()
+            .records()
+            .iter()
+            .filter(|record| record.state_str() == "08S01")
+            .count();
+        client.push_notify_outcome(NotifyOutcome::Deferred);
+        let outcome = env.notify_on(
+            &session,
+            "free_connect",
+            13,
+            |connection_id| request::Body::FreeConnect(FreeConnectRequest { connection_id }),
+            Some(super::super::TEARDOWN_TIMEOUT),
+        );
+        assert_eq!(outcome, NotifyOutcome::Deferred);
+        assert_eq!(
+            session.pending_connection_teardowns(),
+            vec![(12, ConnectionTeardownKind::FreeConnect)]
+        );
+        assert_eq!(
+            env.diags()
+                .records()
+                .iter()
+                .filter(|record| record.state_str() == "08S01")
+                .count(),
+            before,
+            "a deferred write that does not fail posts nothing"
+        );
     }
 
     #[path = "../../weak_restore_tests.rs"]

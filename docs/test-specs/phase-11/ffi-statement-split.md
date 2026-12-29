@@ -37,9 +37,11 @@ Out of scope:
 - No change to the export table: `sdk/abi-tests/exported-symbols.txt` (92
   symbols) and the 63 statement entrypoints re-exported from `ffi/mod.rs` stay
   identical.
-- No change to the 23 `#[test]` functions in the old `statement.rs`; they may
-  live in `mod.rs` or a `tests.rs` submodule, but the count stays 23 and the
-  test bodies/assertions do not change.
+- No change to the 41 required `#[test]` functions in `STATEMENT_TESTS` (23
+  from the original split plus 18 added since); they may live in `mod.rs` or a
+  `tests.rs` submodule, but the test bodies and assertions do not change.
+  Additional tests may be added to the statement module (new tests do not have
+  to appear in the required list).
 - No change to `scripts/`, `proto/`, `samples/`, `test-data/`,
   `tools/sqlserver-baseline/`, or `docs/deferred.md`.
 - No new dependencies (the test uses `std` only).
@@ -49,7 +51,9 @@ Out of scope:
 `sdk/src/odbc/ffi/statement.rs` is 9,463 lines (the goal's 9,839 is from an
 older tree, before `11-ffi-hot-path`). It defines 63 `SQL*` entrypoints
 (`pub unsafe extern "system" fn`), re-exported by `sdk/src/odbc/ffi/mod.rs`,
-and holds one `#[cfg(test)] mod tests` with 23 `#[test]` functions.
+and holds one `#[cfg(test)] mod tests` with 23 `#[test]` functions (the
+guard's required set `STATEMENT_TESTS` has 41 names: those 23 plus 18 added
+since the split).
 `sdk/abi-tests/exported-symbols.txt` lists 92 symbols, 63 of them statement
 entrypoints.
 
@@ -73,9 +77,11 @@ entrypoints.
 
 ### 2. Tests
 
-- The 23 `#[test]` functions from the old `statement.rs` are preserved across
-  the statement module files (count 23, names unchanged).
-- The tests live in a `#[cfg(test)]` module (inline in `mod.rs` or a
+- The 41 required `#[test]` functions in `STATEMENT_TESTS` (23 from the
+  original split plus 18 added since) are preserved across the statement
+  module files (all 41 names present, no duplicate test names). Additional
+  tests are allowed.
+- Every test lives in a `#[cfg(test)]` module (inline in `mod.rs` or a
   `tests.rs` submodule declared by `#[cfg(test)] mod tests;`).
 
 ### 3. ADR 0003 §4
@@ -95,7 +101,9 @@ explicitly or with a glob.
   oracle and must stay green.
 - Export table unchanged: 92 symbols in `exported-symbols.txt`; 63 statement
   entrypoints re-exported from `ffi/mod.rs`; each defined exactly once.
-- Test count unchanged: 23 `#[test]` functions, bodies/assertions unchanged.
+- Required tests preserved: all 41 `#[test]` names in `STATEMENT_TESTS`
+  present, no duplicate test names, bodies/assertions unchanged; additional
+  tests allowed.
 - ADR 0003 §4 allows sub-domain FFI modules and keeps the no-module-per-function
   rule.
 - No new dependencies.
@@ -136,7 +144,7 @@ and test names, so formatting and whitespace do not matter.
 | --- | --- |
 | `statement_module_is_split_by_sub_domain` | `sdk/src/odbc/ffi/statement.rs` is absent; `sdk/src/odbc/ffi/statement/{mod.rs, exec.rs, fetch.rs, catalog.rs, descriptor.rs, attributes.rs}` exist and are non-empty; `mod.rs` declares `mod exec;`, `mod fetch;`, `mod catalog;`, `mod descriptor;`, and `mod attributes;` |
 | `statement_exports_are_preserved` | `sdk/src/odbc/ffi/mod.rs` declares `mod statement;` and re-exports the same 63 statement entrypoints (explicit list or glob); each of the 63 `SQL*` entrypoints is defined exactly once across the statement module files and no unexpected `fn SQL*` definition exists; `sdk/abi-tests/exported-symbols.txt` lists 92 unique symbols including all 63 statement symbols |
-| `statement_tests_are_preserved` | the 23 `#[test]` functions from the old `statement.rs` are present across the statement module files (total `#[test]` count 23, names unchanged, no duplicates); every test is inside a `#[cfg(test)]` module (inline or a `tests.rs` submodule declared by `#[cfg(test)] mod tests;`) |
+| `statement_tests_are_preserved` | all 41 required `#[test]` functions in `STATEMENT_TESTS` are present across the statement module files (every required name present, no duplicate `#[test]` function names; additional tests allowed); every `#[test]` function is inside a `#[cfg(test)]` module (inline or a `tests.rs` submodule declared by `#[cfg(test)] mod tests;`) |
 | `adr_0003_allows_sub_domain_ffi_modules` | `docs/adr/0003-odbc-object-model.md` §4 exists and states that sub-domain FFI modules are allowed (mentions sub-domain, module, allowed/permitted) and keeps the no-module-per-function rule |
 
 The test does not pin which entrypoints go in which sub-domain file, whether
@@ -162,7 +170,7 @@ Per-scenario outcome:
 | --- | --- | --- | --- |
 | `statement_module_is_split_by_sub_domain` | host-only tooling | red: `statement.rs` still exists and `statement/{mod.rs, exec.rs, fetch.rs, catalog.rs, descriptor.rs, attributes.rs}` are absent | **green** |
 | `statement_exports_are_preserved` | host-only tooling | red: `statement/` is absent, so the 63 entrypoints are not defined across the statement module files | **green** |
-| `statement_tests_are_preserved` | host-only tooling | red: `statement/` is absent, so the 23 tests are not present | **green** |
+| `statement_tests_are_preserved` | host-only tooling | red: `statement/` is absent, so the 41 required tests are not present | **green** |
 | `adr_0003_allows_sub_domain_ffi_modules` | host-only tooling | red: ADR 0003 §4 has no sub-domain-module amendment and no module-per-function rule | **green** |
 
 ## Conflicts / pending
@@ -172,10 +180,15 @@ Per-scenario outcome:
   `11-ffi-hot-path` is 9,463. The test does not assert a line count.
 - **Sub-domain boundaries not pinned.** The task allows the coder to choose
   which entrypoints go in which sub-domain file; the test requires the six
-  files and the 63-entrypoint/23-test invariants, not a specific placement.
-- **Test location not pinned.** The 23 tests may live in `mod.rs` or a
+  files, the 63 entrypoints, and the 41 required test names, not a specific
+  placement.
+- **Test location not pinned.** The tests may live in `mod.rs` or a
   `tests.rs` submodule; the test accepts either as long as they are inside a
   `#[cfg(test)]` module.
+- **Additional tests allowed (2026-12-28 fixture revision).** G3-3 added four
+  unit tests to `statement/mod.rs`. The guard now requires the 41 required
+  names in `STATEMENT_TESTS` and rejects duplicates and ungated tests, instead
+  of an exact count and exact name set.
 - **ADR grill notes not required.** ADR 0003 is grandfathered by
   `scripts/check-adr-grill.ps1`; the amendment is a clarification of the
   existing decision, not a new decision.

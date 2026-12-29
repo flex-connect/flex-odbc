@@ -1221,10 +1221,10 @@ fn statement_tests_are_preserved() {
         }
     }
 
-    if total_test_attrs != STATEMENT_TESTS.len() {
+    if total_test_attrs != test_names.len() {
         failures.push(format!(
-            "statement module files: total #[test] count is {total_test_attrs}, expected {}",
-            STATEMENT_TESTS.len()
+            "statement module files: {total_test_attrs} #[test] attributes but {} test functions",
+            test_names.len()
         ));
     }
     let expected: BTreeSet<String> = STATEMENT_TESTS
@@ -1235,17 +1235,14 @@ fn statement_tests_are_preserved() {
     for missing in expected.difference(&actual) {
         failures.push(format!("statement module files: missing test {missing}"));
     }
-    for extra in actual.difference(&expected) {
-        failures.push(format!("statement module files: unexpected test {extra}"));
-    }
     if test_names.len() != actual.len() {
         failures.push("statement module files: duplicate #[test] function names".to_string());
     }
 
     let gated = collect_cfg_test_gated_names(&token_files, &mut failures);
-    for missing in expected.difference(&gated) {
+    for ungated in actual.difference(&gated) {
         failures.push(format!(
-            "statement module files: test {missing} is not inside a #[cfg(test)] module"
+            "statement module files: test {ungated} is not inside a #[cfg(test)] module"
         ));
     }
 
