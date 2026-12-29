@@ -3756,6 +3756,18 @@ function Invoke-TriageSelfTests {
     Assert-TrTrue ($triageBrief -match 'task-pr-watcher') 'triage-brief-agent' 'the brief lets the architect spawn task-pr-watcher'
     Assert-TrTrue ($triageBrief -match 'Return strict JSON only') 'triage-brief-agent' 'the brief carries the verdict contract'
     Assert-TrTrue ($triageBrief -match 'Task record \(JSON\)') 'triage-brief-agent' 'the brief still carries the task context'
+    # The runner starts task-triage directly; its brief names the leaf role,
+    # carries the same verdict contract and context, and never tells the child
+    # to spawn another agent.
+    $triageLeafBrief = Build-TriageBrief $briefTask ''
+    Assert-TrTrue ($triageLeafBrief -match 'You are task-triage') 'triage-brief-agent' 'the triage brief names task-triage'
+    Assert-TrTrue ($triageLeafBrief -match 'never spawn further agents') 'triage-brief-agent' 'the triage brief forbids spawning'
+    Assert-TrTrue ($triageLeafBrief -match 'Return strict JSON only') 'triage-brief-agent' 'the triage brief carries the verdict contract'
+    Assert-TrTrue ($triageLeafBrief -match 'Task record \(JSON\)') 'triage-brief-agent' 'the triage brief carries the task context'
+    Assert-TrTrue ($triageLeafBrief -notmatch 'spawn task-triage') 'triage-brief-agent' 'the triage brief does not tell the child to spawn task-triage'
+    Assert-TrTrue ($triageLeafBrief -match 'operator-fixed') 'triage-brief-agent' 'the triage brief names the operator-fixed settlement'
+    Assert-TrTrue ($triageLeafBrief -match 'reviewer tree changed during review') 'triage-brief-agent' 'the triage brief names the reviewer-tree violation'
+    Assert-TrTrue ($triageLeafBrief -match 'do not run\s+cargo check --workspace') 'triage-brief-agent' 'the triage brief forbids the workspace check'
     Write-Host 'PASS triage-brief-agent'
 
     # --- escalate-keeps-lane-running ---------------------------------------
@@ -4674,6 +4686,189 @@ Done.
     Assert-TrTrue ($repairBrief -match 'docs/') 'triage-repair-brief-agent' 'the repair brief names the docs/ limit'
     Assert-TrTrue ($repairBrief -match 'review-fix-done') 'triage-repair-brief-agent' 'the repair brief instructs checkpointing review-fix-done so the repair commit is recorded'
     Write-Host 'PASS triage-repair-brief-agent'
+
+    # --- triage-abandoned-verdict ------------------------------------------
+    # A verdict that arrives after the task stopped needing triage is dropped.
+    # When the task is no longer blocked, the drop is recorded so the commit or
+    # action is not lost; a blocked-but-settled task is left alone so its
+    # settling triage event stays last.
+    function Invoke-AbandonCase($Fields, [string]$Kind, $VerdictFields) {
+        $dir = Join-Path $script:RepoRoot ('.local\selftest-abandon-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $queuePath = Join-Path $dir 'tasks.json'
+        @{ updated_at = (Get-UtcNow); tasks = @([pscustomobject]$Fields) } |
+            ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath -Encoding utf8
+        $savedQueuePath = $script:QueuePath
+        $savedLogPath = $script:LogPath
+        try {
+            $script:QueuePath = $queuePath
+            $script:LogPath = ''
+            if ($Kind -eq 'fix') {
+                Invoke-TriageFixVerdict ([string]$Fields.id) ([pscustomobject]$VerdictFields) '' ''
+            } else {
+                Invoke-TriageVerdict ([string]$Fields.id) ([pscustomobject]$VerdictFields) ''
+            }
+            Find-Task (Read-Queue) ([string]$Fields.id)
+        } finally {
+            $script:QueuePath = $savedQueuePath
+            $script:LogPath = $savedLogPath
+            Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    $record = Invoke-AbandonCase @{
+        id = 'ab1'; status = 'pending'; stage = 'reviewed'; attempts = 0
+        last_error = $null; branch = 'feat/ab1'
+    } 'verdict' @{ Action = 'escalate'; Reason = 'late'; Evidence = 'e' }
+    Assert-TrEqual $record.status 'pending' 'triage-abandoned-verdict' 'a late verdict leaves a pending task pending'
+    Assert-TrEqual ([string]$record.progress[-1].event) 'triage-abandoned' 'triage-abandoned-verdict' 'a late verdict records triage-abandoned'
+    Assert-TrEqual ([string]$record.progress[-1].detail) 'task is pending; escalate verdict dropped' 'triage-abandoned-verdict' 'the abandoned detail names the status and action'
+    Assert-TrEqual (@($record.progress | Where-Object { [string]$_.event -eq 'triage' }).Count) 0 'triage-abandoned-verdict' 'a late verdict records no settling triage event'
+
+    $record = Invoke-AbandonCase @{
+        id = 'ab2'; status = 'pending'; stage = 'reviewed'; attempts = 0
+        last_error = $null; branch = 'feat/ab2'
+    } 'fix' @{ Action = 'fix'; Reason = 'late'; Evidence = 'e'; Commit = 'abc1234' }
+    Assert-TrEqual $record.status 'pending' 'triage-abandoned-verdict' 'a late fix leaves a pending task pending'
+    Assert-TrEqual ([string]$record.progress[-1].event) 'triage-fix-abandoned' 'triage-abandoned-verdict' 'a late fix records triage-fix-abandoned'
+    Assert-TrEqual ([string]$record.progress[-1].detail) 'task is pending; fix dropped (commit abc1234)' 'triage-abandoned-verdict' 'the abandoned fix detail names the status and commit'
+
+    $settledProgress = @(
+        [pscustomobject]@{ at = 't'; event = 'triage'; detail = 'triage skip: settled' }
+    )
+    $record = Invoke-AbandonCase @{
+        id = 'ab3'; status = 'blocked'; stage = 'reviewed'; attempts = 0
+        last_error = 'x'; branch = 'feat/ab3'; progress = $settledProgress
+    } 'verdict' @{ Action = 'skip'; Reason = 'late'; Evidence = 'e' }
+    Assert-TrEqual $record.status 'blocked' 'triage-abandoned-verdict' 'a late verdict leaves a settled blocked task blocked'
+    Assert-TrEqual @($record.progress).Count 1 'triage-abandoned-verdict' 'a late verdict on a settled blocked task records no new event'
+    Assert-TrTrue (-not (Test-TaskNeedsTriage $record)) 'triage-abandoned-verdict' 'the settled task stays settled'
+
+    $record = Invoke-AbandonCase @{
+        id = 'ab4'; status = 'blocked'; stage = 'reviewed'; attempts = 0
+        last_error = 'x'; branch = 'feat/ab4'; progress = $settledProgress
+    } 'fix' @{ Action = 'fix'; Reason = 'late'; Evidence = 'e'; Commit = 'abc1234' }
+    Assert-TrEqual @($record.progress).Count 1 'triage-abandoned-verdict' 'a late fix on a settled blocked task records no new event'
+    Assert-TrTrue (-not (Test-TaskNeedsTriage $record)) 'triage-abandoned-verdict' 'the settled task stays settled after a late fix'
+    Write-Host 'PASS triage-abandoned-verdict'
+
+    # --- triage-operator-settlement ----------------------------------------
+    # An operator -MarkReady records operator-fixed with the branch tip. If the
+    # tip moves afterwards (for example a triage child merged origin/main), the
+    # reviewer-tree guard blocks again; the runner must not spawn another child
+    # and must tell the operator to re-run -MarkReady with the current tip.
+    $settleDir = Join-Path $script:RepoRoot ('.local\selftest-settle-' + [guid]::NewGuid().ToString('N'))
+    $savedRepoRoot = $script:RepoRoot
+    $savedQueuePath = $script:QueuePath
+    $savedLogPath = $script:LogPath
+    $savedTriageEnabled = $script:TriageEnabled
+    $savedDrainRequested = $script:DrainRequested
+    $savedInterruptCount = $script:InterruptCount
+    try {
+        New-Item -ItemType Directory -Force -Path $settleDir | Out-Null
+        & git -C $settleDir init -q -b main 2>$null
+        & git -C $settleDir config user.name 'selftest'
+        & git -C $settleDir config user.email 'selftest@example.invalid'
+        & git -C $settleDir config core.autocrlf false
+        Set-Content -LiteralPath (Join-Path $settleDir 'base.txt') -Value 'base' -Encoding utf8
+        & git -C $settleDir add -- base.txt
+        & git -C $settleDir commit -q -m 'base'
+        & git -C $settleDir checkout -q -b feat/settle
+        Set-Content -LiteralPath (Join-Path $settleDir 'one.txt') -Value 'one' -Encoding utf8
+        & git -C $settleDir add -- one.txt
+        & git -C $settleDir commit -q -m 'reviewed tip'
+        $settleCommit = ((& git -C $settleDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        Set-Content -LiteralPath (Join-Path $settleDir 'two.txt') -Value 'two' -Encoding utf8
+        & git -C $settleDir add -- two.txt
+        & git -C $settleDir commit -q -m 'moved after mark-ready'
+        $settleTip = ((& git -C $settleDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        $script:RepoRoot = $settleDir
+
+        $settleTask = [pscustomobject]@{
+            id = 'settle'; status = 'blocked'; stage = 'reviewed'; attempts = 0
+            branch = 'feat/settle'; last_error = ('reviewer tree changed during review: tip {0} -> {1}' -f $settleCommit, $settleTip)
+            progress = @(
+                [pscustomobject]@{ at = 't'; event = 'reviewer-start'; detail = 'reviewer'; tip = $settleCommit; status = '' },
+                [pscustomobject]@{ at = 't'; event = 'operator-fixed'; detail = 'operator: ready'; commit = $settleCommit },
+                [pscustomobject]@{ at = 't'; event = 'reviewer-tree-violation'; detail = 'reviewer tree changed during review' }
+            )
+        }
+        $settlement = Get-TriageOperatorSettlement $settleTask
+        $expectedSettlement = 'operator-fixed commit {0} is an ancestor of tip {1}; re-run -MarkReady settle with the current tip' -f $settleCommit.Substring(0, 12), $settleTip.Substring(0, 12)
+        Assert-TrEqual $settlement $expectedSettlement 'triage-operator-settlement' 'the reviewer-tree block with a moved tip names the re-mark-ready instruction'
+
+        $otherBlock = [pscustomobject]@{
+            id = 'other'; status = 'blocked'; stage = 'pr_open'; attempts = 0
+            branch = 'feat/settle'; last_error = 'PR #1 checks failed: Build FAILURE'
+            progress = $settleTask.progress
+        }
+        Assert-TrEqual (Get-TriageOperatorSettlement $otherBlock) '' 'triage-operator-settlement' 'a checks-failed block is not an operator settlement'
+
+        $noOperator = [pscustomobject]@{
+            id = 'noop'; status = 'blocked'; stage = 'reviewed'; attempts = 0
+            branch = 'feat/settle'; last_error = $settleTask.last_error
+            progress = @([pscustomobject]@{ at = 't'; event = 'reviewer-tree-violation'; detail = 'x' })
+        }
+        Assert-TrEqual (Get-TriageOperatorSettlement $noOperator) '' 'triage-operator-settlement' 'a reviewer-tree block without operator-fixed is not a settlement'
+
+        $sameTip = [pscustomobject]@{
+            id = 'same'; status = 'blocked'; stage = 'reviewed'; attempts = 0
+            branch = 'feat/settle'; last_error = $settleTask.last_error
+            progress = @([pscustomobject]@{ at = 't'; event = 'operator-fixed'; detail = 'operator: ready'; commit = $settleTip })
+        }
+        Assert-TrEqual (Get-TriageOperatorSettlement $sameTip) '' 'triage-operator-settlement' 'an unchanged tip is not a settlement'
+
+        $unrelated = [pscustomobject]@{
+            id = 'unrel'; status = 'blocked'; stage = 'reviewed'; attempts = 0
+            branch = 'feat/settle'; last_error = $settleTask.last_error
+            progress = @([pscustomobject]@{ at = 't'; event = 'operator-fixed'; detail = 'operator: ready'; commit = ('0' * 40) })
+        }
+        Assert-TrEqual (Get-TriageOperatorSettlement $unrelated) '' 'triage-operator-settlement' 'a non-ancestor operator-fixed commit is not a settlement'
+
+        $settleQueueDir = Join-Path $settleDir 'queue'
+        New-Item -ItemType Directory -Force -Path $settleQueueDir | Out-Null
+        $script:QueuePath = Join-Path $settleQueueDir 'tasks.json'
+        $script:LogPath = ''
+        $script:TriageEnabled = $true
+        $script:DrainRequested = $false
+        $script:InterruptCount = 0
+        @{ updated_at = (Get-UtcNow); tasks = @($settleTask) } |
+            ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:QueuePath -Encoding utf8
+        Invoke-TriageForTask 'settle'
+        $record = Find-Task (Read-Queue) 'settle'
+        Assert-TrEqual $record.status 'blocked' 'triage-operator-settlement' 'the task stays blocked'
+        Assert-TrEqual ([string]$record.progress[-1].event) 'triage' 'triage-operator-settlement' 'a settling triage event is recorded'
+        Assert-TrTrue (([string]$record.progress[-1].detail) -like 'triage escalate: operator-fixed commit *; re-run -MarkReady settle with the current tip') 'triage-operator-settlement' 'the settling detail carries the re-mark-ready instruction'
+        Assert-TrTrue (-not (Test-TaskNeedsTriage $record)) 'triage-operator-settlement' 'the settled task is not triaged again'
+    } finally {
+        $script:RepoRoot = $savedRepoRoot
+        $script:QueuePath = $savedQueuePath
+        $script:LogPath = $savedLogPath
+        $script:TriageEnabled = $savedTriageEnabled
+        $script:DrainRequested = $savedDrainRequested
+        $script:InterruptCount = $savedInterruptCount
+        Remove-Item -LiteralPath $settleDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host 'PASS triage-operator-settlement'
+
+    # --- triage-child-abort ------------------------------------------------
+    # A running triage child is killed as soon as the task stops needing
+    # triage: pending, done, removed, operator-blocked, or settled.
+    $abortBlocked = [pscustomobject]@{ id = 'a'; status = 'blocked'; stage = 'pr_open'; last_error = 'checks failed' }
+    Assert-TrTrue (-not (Test-TriageChildAborted $abortBlocked)) 'triage-child-abort' 'a blocked task awaiting triage keeps the child running'
+    $abortPending = [pscustomobject]@{ id = 'a'; status = 'pending'; stage = 'reviewed'; last_error = $null }
+    Assert-TrTrue (Test-TriageChildAborted $abortPending) 'triage-child-abort' 'a pending task aborts the child'
+    $abortDone = [pscustomobject]@{ id = 'a'; status = 'done'; stage = 'merged'; last_error = $null }
+    Assert-TrTrue (Test-TriageChildAborted $abortDone) 'triage-child-abort' 'a done task aborts the child'
+    $abortSettled = [pscustomobject]@{
+        id = 'a'; status = 'blocked'; stage = 'pr_open'; last_error = 'x'
+        progress = @([pscustomobject]@{ event = 'triage'; detail = 'triage skip: x' })
+    }
+    Assert-TrTrue (Test-TriageChildAborted $abortSettled) 'triage-child-abort' 'a settled blocked task aborts the child'
+    $abortOperator = [pscustomobject]@{ id = 'a'; status = 'blocked'; stage = 'pr_open'; last_error = 'operator block: x' }
+    Assert-TrTrue (Test-TriageChildAborted $abortOperator) 'triage-child-abort' 'an operator block aborts the child'
+    Assert-TrTrue (Test-TriageChildAborted $null) 'triage-child-abort' 'a removed task aborts the child'
+    Write-Host 'PASS triage-child-abort'
 }
 
 function Invoke-FixtureFreezeSelfTests {
@@ -5412,7 +5607,8 @@ function Invoke-SplitSelfTests {
             'Add-TriageOutputToLog', 'Invoke-TriageFixVerdict', 'Invoke-TriageVerdict',
             'Register-InvalidTriageVerdict', 'Invoke-TriageTask', 'Get-TriageCandidates',
             'Invoke-TriageForTask', 'Invoke-TriageCycle', 'Test-LastProgressTriage',
-            'Test-TaskNeedsTriage', 'Get-TriageRetryCount', 'Get-ConsecutiveInvalidTriageCount',
+            'Test-TaskNeedsTriage', 'Test-TriageChildAborted', 'Get-TriageOperatorSettlement',
+            'Get-TriageRetryCount', 'Get-ConsecutiveInvalidTriageCount',
             'Get-ArchitectRepairCount', 'Get-ToolingRepairCount'
         )
         'briefs.ps1' = @(
@@ -5420,7 +5616,8 @@ function Invoke-SplitSelfTests {
             'Build-ArchitectConflictRepairBrief', 'Test-ArchitectConflictRepairBrief',
             'Build-ArchitectPrFollowUpBrief', 'Get-BaseDeniedTools',
             'Get-ConflictRepairDeniedTools', 'Get-PrFollowUpDeniedTools',
-            'Build-ArchitectRecoveryBrief', 'Get-ArchitectContext', 'Get-TaskCompact',
+            'Build-ArchitectRecoveryBrief', 'Build-TriageBrief', 'Get-RecoveryContext',
+            'Get-TriageVerdictContract', 'Get-ArchitectContext', 'Get-TaskCompact',
             'Get-TrackingItemTexts', 'Get-TriageTimeline', 'Get-LastCiConclusion'
         )
         'progress.ps1' = @(
@@ -5471,7 +5668,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 238'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 243'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })

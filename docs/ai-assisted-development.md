@@ -63,9 +63,11 @@ exists to make the model's work checkable.
 
 The project defines twenty-one agents in `.claude/agents/`. Each has a narrow tool
 surface and a written boundary. `task-architect` drives the whole task: it
-spawns the tester, coder, and reviewer, and is started again by the runner to
-recover a blocked task (where it may spawn `task-triage` or `task-coder`) or
-follow up a submitted PR (where it spawns `task-pr-watcher`). For an ADR task
+spawns the tester, coder, and reviewer, and is started again by the runner when
+`task-triage` returns `repair` for a blocked task (where it may spawn
+`task-triage` or `task-coder`) or to follow up a submitted PR (where it spawns
+`task-pr-watcher`). The runner starts `task-triage` directly as the first
+responder for a blocked task. For an ADR task
 it also runs the ADR grill, spawning up to three read-only `adr-griller`
 children in parallel, one per lens.
 Conflict repair is a delivery mode of `task-coder`, not a separate role. Under
@@ -84,7 +86,7 @@ not touching CODEOWNERS paths).
 | `task-coder` | Implements the function and its tests against the frozen spec and baselines. | Yes |
 | `task-reviewer` | Reviews the diff for correctness, wire neutrality, test-first compliance, and reference conformance. Read-only, and fetches the reference independently. | No |
 | `second-family-reviewer` (architect-dispatched) | Cold-reads a risky diff from a different model family before reading the spec, the guide, or `task-reviewer`'s findings; reports adversarial findings with `file:line` and a one-line fix. Read-only; spawned only when the diff touches the risky-path list. | No |
-| `task-triage` (architect-dispatched) | Diagnoses a blocked task with the runner's task record, timeline, git state, and failed-CI excerpt. For a delivery-stage block it may fix a mechanical/tooling failure itself and commit it (the runner validates the commit, tree, paths, and runs the gate), or return `repair` with a diagnosis for the architect. It is a leaf: never for driver, mock, or sample code. | Yes, delivery-stage mechanical/tooling fixes only |
+| `task-triage` (runner-dispatched first responder; architect recovery) | Diagnoses a blocked task with the runner's task record, timeline, git state, and failed-CI excerpt. For a delivery-stage block it may fix a mechanical/tooling failure itself and commit it (the runner validates the commit, tree, paths, and runs the gate), or return `repair` with a diagnosis for the architect. It is a leaf: never for driver, mock, or sample code. | Yes, delivery-stage mechanical/tooling fixes only |
 | `queue-repair` (monitor-dispatched) | Repairs a settled blocked task in a scratch worktree from the task branch: diagnoses the block, fixes the cause, runs the gate, commits, and returns `fixed`/`escalate`/`skip`. The monitor validates the commit, tree, and paths, fast-forwards the task branch, and unblocks. It is a leaf: never pushes, mutates the queue, or writes `.claude/`. | Yes, the task branch fix only |
 | `task-coder` (delivery repair) | Replays the reviewed commits onto `origin/main` while preserving every reviewed subject. When the task also has a known deterministic failure and a bounded CI excerpt, it adds one fix commit on top of the replay; the runner validates and gates it, then force-pushes. | Yes, replay plus one known-failure fix |
 | `task-pr-watcher` (architect-dispatched) | Polls a submitted PR read-only — check states, mergeability, conflicts — and reports a strict JSON state to the architect. It never edits, pushes, or merges. | No |
@@ -178,8 +180,9 @@ changing its `model:` line in `.claude/agents/<role>.md`; compare review-finding
 counts and gate failures across tasks before keeping a downgrade.
 
 On 2026-12-25 `task-triage` moved back to `sonnet` (medium reasoning): the
-`triage` queue label runs `task-architect` on sonnet, and the first-pass
-diagnosis should reason at the same tier as the architect that dispatches it.
+runner starts `task-triage` directly on sonnet, and the first-pass diagnosis
+should reason at the same tier as the architect that receives a `repair`
+verdict.
 
 ### Risky-diff trigger
 
@@ -670,7 +673,7 @@ The workflow assumes things will go wrong and makes each failure recoverable.
 | Merge conflict during delivery | A bounded repair pass replays the reviewed commits and refetches before retrying; a failed lease never drops reviewed code. When a known deterministic failure also exists, the same pass adds one fix commit, and the runner gates and pushes once. |
 | Identical failure on an unchanged tip | The runner records a fingerprint; two trailing deterministic failures with the same fingerprint on the same tip block the task before claiming it (`delivery-blocked-identical`) and spend no further attempt. |
 | PR merged outside the runner | Delivery detects the merged state and records it instead of pushing again. |
-| A task blocks | The queue continues. The runner starts `task-architect` in recovery mode with the full context; the architect either fixes a mechanical failure itself or spawns `task-triage` (first responder), `task-coder` (implementation), or `task-reviewer` (review), then returns a verdict the runner applies. A human unblocks only when the failure is substantive or the bounded budgets are exhausted. |
+| A task blocks | The queue continues. The runner starts `task-triage` (first responder) with the full context; it either fixes a mechanical failure itself or returns `repair` for the runner to route to the architect, then returns a verdict the runner applies. A human unblocks only when the failure is substantive or the bounded budgets are exhausted. |
 | A checks or conflict failure after the PR opens | The runner starts `task-architect` in PR-follow-up mode after submission; the architect spawns `task-pr-watcher` and returns `merge`, `pending`, `repair`, or `blocked`. A `repair` runs the mechanical check wait first (CodeQL-only dismissal and stale-base refresh); a surviving failure routes through the same architect repair transition as a triage `repair` (one per distinct fingerprint, hard cap 3) instead of blocking. The runner still re-verifies every check before merging. |
 | A child claims a gate it did not run | The runner is the gate authority: it runs the path-scoped gate on the exact committed tip for a triage fix or combined replay (docs 5 minutes, Java sample 12 minutes, otherwise the full D3 gate with 20). |
 | A task delivers under `.claude/` | The lane cannot write there. Intake rejects the task; the pre-claim guard re-blocks an override; the operator applies the file and marks the task done. |
@@ -680,15 +683,14 @@ The workflow assumes things will go wrong and makes each failure recoverable.
 
 ### 9.1 Blocked-task recovery
 
-The runner starts `task-architect` in recovery mode; the architect is the
-first responder and may fix a mechanical failure itself or spawn `task-triage`
-with the task record, progress timeline, attempt-log tail, git state, current
-tip, and a bounded excerpt of the failed CI log. The architect returns one
-action:
+The runner starts `task-triage`; it is the first responder and may fix a
+mechanical failure itself with the task record, progress timeline, attempt-log
+tail, git state, current tip, and a bounded excerpt of the failed CI log. The
+triage child returns one action:
 
 | Action | What happens | Bound |
 |---|---|---|
-| `fix` | The architect or triage commits a repair on the task branch (or amends the tip commit message only, for example to add a missing `Fixture-Revision:` trailer); the runner validates the commit (descends from the pre-triage tip or is a pure message amend of the tip, is the branch tip, worktree on the branch, clean tree, no forbidden paths), re-records the amended SHAs, and runs the path-scoped gate; the task moves to `reviewed` and delivery. | Delivery-stage blocks only |
+| `fix` | The triage child commits a repair on the task branch (or amends the tip commit message only, for example to add a missing `Fixture-Revision:` trailer); the runner validates the commit (descends from the pre-triage tip or is a pure message amend of the tip, is the branch tip, worktree on the branch, clean tree, no forbidden paths), re-records the amended SHAs, and runs the path-scoped gate; the task moves to `reviewed` and delivery. | Delivery-stage blocks only |
 | `retry` | Reset to `pending`, attempts zero, replay the delivery. | 2 per task; refused on an identical failure at an unchanged tip |
 | `repair` | Route to the architect repair brief (`pending` at stage `implemented`, one trailing `architect-repair` event); the same transition serves a PR follow-up `repair` after its mechanical check wait. | One per distinct fingerprint, hard cap 3; same fingerprint refused |
 | `tooling` | Queue one `fix/` task for the runner or its helpers; the original stays blocked until that fix merges. | 1 per task |
@@ -810,7 +812,7 @@ Run these before merging a workflow change; all must exit 0.
 |---|---|---|---|
 | Claims, lanes, delivery, merge | `scripts/queue-runner.ps1` (entry point) plus `scripts/queue-runner/` submodules (`queue-store.ps1`, `task-state.ps1`, `claude-invoke.ps1`, `lane-loop.ps1`, `delivery.ps1`, `triage.ps1`, `briefs.ps1`, `progress.ps1`, `selftest.ps1`) | `-SelfTestLaneWorktree`, `-SelfTestCheckWait`, `-SelfTestRepair`, `-SelfTestSplit` | `docs/queue-lanes.md` |
 | Locked queue mutations | `scripts/queue-control.ps1`, `Enter-QueueLock` | `queue-control.ps1 -SelfTest` | `docs/queue-lanes.md` locking contract |
-| Blocked-task recovery (`task-architect`, `task-triage`) | `Invoke-TriageTask`, `Build-ArchitectRecoveryBrief`, `Invoke-TriageVerdict`, `Invoke-TriageFixVerdict`, `Invoke-ArchitectRepairRoute`, `Invoke-TriageFixGate`, `Get-TriageGatePlan`, `Format-TriageFixRefusalDetail` | `-SelfTestTriage` (`triage-brief-agent`, `triage-repair-brief-agent`), `-SelfTestTooling` (`triage-gate-scope`, `triage-gate-refusal-detail`) | `docs/queue-lanes.md` triage section |
+| Blocked-task recovery (`task-triage`, `task-architect`) | `Invoke-TriageTask`, `Build-TriageBrief`, `Build-ArchitectRecoveryBrief`, `Get-TriageOperatorSettlement`, `Test-TriageChildAborted`, `Invoke-TriageVerdict`, `Invoke-TriageFixVerdict`, `Invoke-ArchitectRepairRoute`, `Invoke-TriageFixGate`, `Get-TriageGatePlan`, `Format-TriageFixRefusalDetail` | `-SelfTestTriage` (`triage-brief-agent`, `triage-repair-brief-agent`, `triage-abandoned-verdict`, `triage-operator-settlement`, `triage-child-abort`), `-SelfTestTooling` (`triage-gate-scope`, `triage-gate-refusal-detail`) | `docs/queue-lanes.md` triage section |
 | Failure fingerprints and identical guard | `Get-CiFailureFingerprint`, `Get-IdenticalDeliveryBlock` | `-SelfTestTooling` | `docs/queue-progress.md` |
 | Repair budget and substantive guard | `Get-ArchitectRepairRefusal`, `Invoke-ArchitectRepairRoute` | `-SelfTestTooling` (`followup-repair-route`) | `docs/queue-lanes.md` |
 | PR follow-up (`task-architect`, `task-pr-watcher`) | `Invoke-ArchitectPrFollowUp`, `Build-ArchitectPrFollowUpBrief`, `ConvertFrom-PrFollowUpVerdict`, `Invoke-ArchitectRepairRoute` | `-SelfTestTriage` (`pr-followup-parsing`), `-SelfTestTooling` (`followup-repair-route`) | `docs/queue-lanes.md` delivery section |
