@@ -84,6 +84,9 @@ impl MockState {
             };
             if hang_here {
                 hold(self.hang);
+                // Report the end of the bounded hold so a test can wait for the
+                // held handler to finish instead of sleeping for its duration.
+                report_line(&format!("hold released {}", request_op.wire_name()));
             } else if mode.is_async_hold() {
                 // Hold an async-capable operation until the release file
                 // appears or the bounded fallback elapses, observing the
@@ -112,6 +115,9 @@ impl MockState {
                 if target == request_op {
                     held_operation = Some(request_id);
                     hold(HangMode::Cancel);
+                    // Report the end of the cancel hold so a follow-up request
+                    // waits for the handler to finish instead of sleeping.
+                    report_line(&format!("hold released {}", request_op.wire_name()));
                 }
             }
         }
