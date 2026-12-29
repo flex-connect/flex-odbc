@@ -1489,7 +1489,7 @@ unsafe fn fetch_forward_only(
     // more; the result lock is released before each sidecar round trip.
     let mut scratch = FetchScratchGuard::new(stmt);
     let mut cursor = CursorGuard::take(stmt);
-    let mut first_row: Option<Row> = None;
+    let mut first_row: Option<Arc<Row>> = None;
     let mut first_number = 0usize;
     // A warning carried by a successful page reply is posted by
     // `handle_operation`; it survives the row writes below and only
@@ -1592,7 +1592,7 @@ unsafe fn fetch_forward_only(
         };
         result_set
             .cursor
-            .install_rowset_current(first, first_number);
+            .install_rowset_current_shared(first, first_number);
         if matches!(scratch.outcomes.first(), Some(RowOutcome::Error)) {
             result_set.cursor.mark_current_invalid();
         }
@@ -1623,7 +1623,7 @@ unsafe fn write_forward_rows(
     result_set: &mut ResultSet,
     plan: &FetchPlan<'_>,
     scratch: &mut FetchScratchGuard<'_>,
-    first_row: &mut Option<Row>,
+    first_row: &mut Option<Arc<Row>>,
     first_number: &mut usize,
 ) -> Result<(), SQLRETURN> {
     while scratch.outcomes.len() < plan.rowset_size {
@@ -1661,7 +1661,7 @@ unsafe fn write_forward_rows(
                         scratch.outcomes.push(outcome);
                     }
                     BoundRow::FunctionError => {
-                        result_set.cursor.install_rowset_current(row, number);
+                        result_set.cursor.install_rowset_current_shared(row, number);
                         result_set.cursor.mark_current_invalid();
                         return Err(SQL_ERROR);
                     }
@@ -2305,7 +2305,9 @@ unsafe fn fetch_static(
         };
         result_set.cursor.set_position(RowsetPosition::At(start));
         result_set.cursor.set_previous_rowset_size(plan.rowset_size);
-        result_set.cursor.install_rowset_current(first, start);
+        result_set
+            .cursor
+            .install_rowset_current_shared(first, start);
         if matches!(state.scratch.outcomes.first(), Some(RowOutcome::Error)) {
             result_set.cursor.mark_current_invalid();
         }
@@ -2337,7 +2339,7 @@ struct StaticFetch<'a, 'p> {
     start: usize,
     bookmark_request: Option<(u64, i64)>,
     scratch: FetchScratchGuard<'a>,
-    first_row: Option<Row>,
+    first_row: Option<Arc<Row>>,
 }
 
 /// Serve a host-local static rowset from the buffered page.
@@ -2398,7 +2400,7 @@ unsafe fn fetch_static_host_local(
                         state.scratch.outcomes.push(outcome);
                     }
                     BoundRow::FunctionError => {
-                        result_set.cursor.install_rowset_current(row, number);
+                        result_set.cursor.install_rowset_current_shared(row, number);
                         result_set.cursor.mark_current_invalid();
                         return Err(SQL_ERROR);
                     }
@@ -2522,7 +2524,7 @@ unsafe fn fetch_static_remote(
                             consumed += 1;
                         }
                         BoundRow::FunctionError => {
-                            result_set.cursor.install_rowset_current(row, number);
+                            result_set.cursor.install_rowset_current_shared(row, number);
                             result_set.cursor.mark_current_invalid();
                             return Err(SQL_ERROR);
                         }
