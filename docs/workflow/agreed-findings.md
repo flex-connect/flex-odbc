@@ -950,6 +950,11 @@ or configuration changed in this intake.
   operator-applied.
 - Grok 2026-12-24: M11 (matched; splits landed, `mock_sidecar/mod.rs` 10,372
   lines and other large files remain).
+- Status: resolved in narrowed scope (2026-12-28, task G7-8): catalog ABI tests
+  split by function, descriptor and parameter tests split by responsibility,
+  test-harness and function-baseline replay split into module directories, and
+  repeated ABI fixture setup deduplicated; remaining large files (including
+  `ffi/statement.rs`, `mock_sidecar`, and `queue-runner.ps1`) stay deferred.
 
 ### G7-9 — medium — the `/queue` command and the coder's checkpoint command are broken
 
