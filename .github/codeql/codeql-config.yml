@@ -1,0 +1,21 @@
+name: "flex-odbc CodeQL config"
+
+# Scope the Rust analysis to code that ships or is a core library. The
+# developer bundle ships test-harness/src (flex-odbc-test-harness.exe and
+# flex-odbc-mock-sidecar.exe) and tools/dm-proxy (flex_odbc_dm_proxy.dll), so
+# those stay in scope. Test-only code that is not shipped (ABI tests, test
+# support, test-harness/tests, **/tests/**, **/tests.rs, fuzz), non-shipped
+# developer tools (client-simulator, perf, sqlserver-baseline), and samples
+# (reference source, consistent with the C#/Java sample exclusion) are
+# excluded. Keep this list in sync with the paths-ignore trigger filter in
+# .github/workflows/codeql.yml.
+paths-ignore:
+  - samples/**
+  - sdk/abi-tests/**
+  - crates/flex-odbc-test-support/**
+  - tools/client-simulator/**
+  - tools/perf/**
+  - tools/sqlserver-baseline/**
+  - fuzz/**
+  - "**/tests/**"
+  - "**/tests.rs"
