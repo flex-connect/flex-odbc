@@ -148,22 +148,27 @@ Deep link to an item: `http://127.0.0.1:8765/#item=tracking:T-1`.
   column to toggle that priority in the Items filter.
 - **By category** — ranked horizontal bars, top 10 plus Other; click a bar to
   filter. Other selects every category outside the top 10.
+- **By status** — ranked horizontal bars per status; click a bar to toggle that
+  status in the Items filter.
 
-Each chart has a **Table** toggle for the same values in tabular form.
+Each chart has a **Table** toggle for the same values in tabular form. The
+chart row also shows two count cards: **Total items** (all visible items,
+unaffected by filters) and **Filtered items** (items matching the current
+filters).
 
 ## Filters
 
-Search and **Show done items** scope the KPIs, charts, and table together.
+Search and **Show done items** scope the charts and table together.
 
 Priority, category, and status are multi-select dropdowns: open one and tick
 any number of values (for example P0 + P1, or Open + Deferred). Each option
 shows its faceted count — how many items would match if you added it — and the
 button label reads "All …", the single value, or "N selected". The **All** row
-clears that dimension. Clicking a priority column, KPI tile, or category bar
+clears that dimension. Clicking a priority column, category bar, or status bar
 toggles that value in the matching dropdown.
 
 The priority, status, and category selections are lenses on the **Items list
-only** — the KPI row and charts keep showing the full distribution, so the
-counts stay stable and the charts do not cross-filter each other while you
-toggle. The selections combine to filter the Items list, and its subtitle shows
-the active selections.
+only** — the charts keep showing the full distribution, so the counts stay
+stable and the charts do not cross-filter each other while you toggle. The
+selections combine to filter the Items list, and its subtitle shows the active
+selections.
