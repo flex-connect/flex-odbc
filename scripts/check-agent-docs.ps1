@@ -1,16 +1,23 @@
 # Offline guard: agent-facing docs must agree with the repository.
 #
 # Scans CLAUDE.md, .claude/agents/*.md, .claude/rules/*.md,
+# .claude/commands/**/*.md, .claude/skills/**/*.md,
 # docs/ai-assisted-development.md, and docs/queue-*.md for:
 #   1. scripts/*.ps1 paths that exist;
 #   2. -FlagName parameters declared by that script (or common parameters);
 #   3. backticked repo-relative paths that exist;
 #   4. quoted CI job names that exist in .github/workflows/*.yml.
 #
+# Open drafts in docs/agent-changes/*.md older than -DraftMaxAgeDays (default
+# 14 days) print a warning; warnings print before findings and do not fail the
+# check. Oversized rule files (over 15 KB) and CLAUDE.md (over 12 KB) are
+# always findings.
+#
 # Findings print as `path:line: message` and exit 1; a clean run prints a
 # one-line summary and exits 0. -SelfTest runs hermetic cases in a temp repo.
 param(
     [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
+    [int]$DraftMaxAgeDays = 14,
     [switch]$SelfTest
 )
 
@@ -26,6 +33,7 @@ $PendingOperatorChanges = @(
     @{ File = '.claude/agents/task-coder.md'; Token = '-Detail'; Draft = 'docs/agent-changes/queue-checkpoint-command.md' },
     @{ File = '.claude/agents/architecture-evaluator.md'; Token = 'sdk/src/setup/dialog.rs'; Draft = 'docs/agent-changes/architecture-evaluator-setup-path.md' },
     @{ File = '.claude/agents/task-architect.md'; Token = 'test-harness/src/function_baseline_replay.rs'; Draft = 'docs/agent-changes/task-architect-replay-path.md' },
+    @{ File = '.claude/skills/odbc-test-author/SKILL.md'; Token = 'test-harness/src/function_baseline_replay.rs'; Draft = 'docs/agent-changes/task-architect-replay-path.md' },
     @{ File = 'docs/queue-lanes.md'; Token = '.claude/agents/queue-proposer.md'; Draft = 'docs/agent-changes/queue-proposer-agent.md' },
     @{ File = 'docs/queue-progress.md'; Token = '.claude/agents/queue-proposer.md'; Draft = 'docs/agent-changes/queue-proposer-agent.md' }
 )
@@ -55,6 +63,14 @@ function Get-ScanFiles {
         if (-not (Test-Path -LiteralPath $full -PathType Container)) { continue }
         foreach ($item in Get-ChildItem -LiteralPath $full -File -Filter '*.md') {
             $files.Add(($directory + '/' + $item.Name))
+        }
+    }
+    foreach ($directory in @('.claude/commands', '.claude/skills')) {
+        $full = Join-Path $Root $directory
+        if (-not (Test-Path -LiteralPath $full -PathType Container)) { continue }
+        foreach ($item in Get-ChildItem -LiteralPath $full -Recurse -File -Filter '*.md') {
+            $relative = [System.IO.Path]::GetRelativePath($Root, $item.FullName) -replace '\\', '/'
+            $files.Add($relative)
         }
     }
     $ai = Join-Path $Root 'docs/ai-assisted-development.md'
@@ -211,6 +227,9 @@ function Test-BacktickedPath {
     if (Test-GitIgnored -Root $RepoRoot -Path $normalized) { return }
 
     $segments = @($normalized -split '/')
+    foreach ($segment in $segments) {
+        if ($segment -match '(YYYY|NNNN|MMMM)') { return }
+    }
     $last = $segments[$segments.Count - 1]
     $hasShape = ($last.Contains('.') -or $normalized.EndsWith('/') -or $segments.Count -le 2)
     if (-not $hasShape) { return }
@@ -225,6 +244,56 @@ function Invoke-Scan {
 
     $scanFiles = Get-ScanFiles -Root $Root
     $workflowJobs = Get-WorkflowJobNames -Root $Root
+
+    # Open drafts in docs/agent-changes/: warn when one sits longer than
+    # -DraftMaxAgeDays. A Status line naming open/proposed/proposal is open;
+    # applied/superseded (without an open word) is closed. With no Status line
+    # a draft is open unless its first line mentions superseded.
+    $draftDir = Join-Path $Root 'docs/agent-changes'
+    if (Test-Path -LiteralPath $draftDir -PathType Container) {
+        foreach ($item in Get-ChildItem -LiteralPath $draftDir -File -Filter '*.md') {
+            $draftLines = @(Get-Content -LiteralPath $item.FullName -TotalCount 15)
+            $statusText = $null
+            foreach ($draftLine in $draftLines) {
+                if ($draftLine -match '^\s*(?:[-*]\s*)?(?:\*\*)?Status(?:\*\*)?\s*:\s*(.*)$') {
+                    $statusText = $Matches[1]
+                    break
+                }
+            }
+            $isOpen = $true
+            if ($null -ne $statusText) {
+                if ($statusText -match '(?i)\b(open|proposed|proposal)\b') {
+                    $isOpen = $true
+                } elseif ($statusText -match '(?i)\b(applied|superseded)\b') {
+                    $isOpen = $false
+                }
+            } else {
+                $firstLine = if ($draftLines.Count -gt 0) { $draftLines[0] } else { '' }
+                if ($firstLine -match '(?i)superseded') { $isOpen = $false }
+            }
+            if (-not $isOpen) { continue }
+
+            $relative = 'docs/agent-changes/' + $item.Name
+            $createdUtc = $null
+            try {
+                $epochs = @(& git -C $Root log --diff-filter=A --format=%ct -- $relative 2>$null)
+                $validEpochs = @($epochs | ForEach-Object { $_.ToString().Trim() } | Where-Object { $_ -match '^\d+$' })
+                if ($validEpochs.Count -gt 0) {
+                    $oldestEpoch = ($validEpochs | ForEach-Object { [int64]$_ } | Measure-Object -Minimum).Minimum
+                    $createdUtc = [DateTimeOffset]::FromUnixTimeSeconds([int64]$oldestEpoch).UtcDateTime
+                }
+            } catch {
+                $createdUtc = $null
+            }
+            if ($null -eq $createdUtc) {
+                $createdUtc = $item.LastWriteTimeUtc
+            }
+            $age = [int][Math]::Floor(([DateTime]::UtcNow - $createdUtc).TotalDays)
+            if ($age -gt $DraftMaxAgeDays) {
+                $script:Warnings.Add(("{0}:1: warning: open draft is {1} days old (threshold {2} days)" -f $relative, $age, $DraftMaxAgeDays))
+            }
+        }
+    }
     foreach ($relative in $scanFiles) {
         $fullPath = Join-Path $Root $relative
         $lines = @(Get-Content -LiteralPath $fullPath)
@@ -325,8 +394,7 @@ function Invoke-Scan {
         }
     }
     # Size budget: CLAUDE.md must stay within 12 KB; rule files within 15 KB.
-    # While the rule split is pending (odbc-behavior.md still exists), an
-    # oversized rule file warns instead of failing.
+    # An oversized rule file is always a finding.
     $claudePath = Join-Path $Root 'CLAUDE.md'
     if (Test-Path -LiteralPath $claudePath -PathType Leaf) {
         $claudeBytes = (Get-Item -LiteralPath $claudePath).Length
@@ -336,16 +404,11 @@ function Invoke-Scan {
     }
     $rulesDir = Join-Path $Root '.claude/rules'
     if (Test-Path -LiteralPath $rulesDir -PathType Container) {
-        $splitPending = Test-Path -LiteralPath (Join-Path $rulesDir 'odbc-behavior.md') -PathType Leaf
         foreach ($item in Get-ChildItem -LiteralPath $rulesDir -File -Filter '*.md') {
             $ruleBytes = (Get-Item -LiteralPath $item.FullName).Length
             if ($ruleBytes -le 15360) { continue }
             $relative = '.claude/rules/' + $item.Name
-            if ($splitPending) {
-                $script:Warnings.Add(("{0}:1: warning: {1} bytes exceeds the 15 KB rule-file budget (15360 bytes); the rule split is pending" -f $relative, $ruleBytes))
-            } else {
-                Add-Finding -File $relative -Line 1 -Message ("{0} bytes exceeds the 15 KB rule-file budget (15360 bytes)" -f $ruleBytes) -Token ''
-            }
+            Add-Finding -File $relative -Line 1 -Message ("{0} bytes exceeds the 15 KB rule-file budget (15360 bytes)" -f $ruleBytes) -Token ''
         }
     }
     return $scanFiles.Count
