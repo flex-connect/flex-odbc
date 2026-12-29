@@ -1126,10 +1126,11 @@ the pure config parsers, seeded from `fuzz/corpus/`. The `Fuzz` workflow runs a
 bounded nightly sweep of the `protobuf` target weekly and on manual dispatch,
 never as a PR gate; the `config` and `sql_normalize` targets need the
 Windows-only host crate and are not built on the Linux runner. The
-`CodeQL` workflow analyzes the Rust workspace (`build-mode: none`) and the
-GitHub Actions workflows (buildless) on pull requests and pushes to `main` that
-change more than documentation, and weekly, and uploads its SARIF to code
-scanning; neither job is a required check. The coverage decision is in
+`CodeQL` workflow analyzes the Rust workspace (`build-mode: none`, scoped by
+`.github/codeql/codeql-config.yml` to shipped code) and the GitHub Actions
+workflows (buildless) on pull requests and pushes to `main` that change more
+than documentation, and weekly, and uploads its SARIF to code scanning; neither
+job is a required check. The coverage decision is in
 `docs/developer/static-analysis.md`. The reviewer checklist is
 `docs/security-review.md`.
 

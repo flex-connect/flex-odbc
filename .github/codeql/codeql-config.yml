@@ -1,0 +1,15 @@
+name: "flex-odbc CodeQL config"
+
+# Scope the Rust analysis to shipped code. Test harnesses, ABI tests, samples,
+# fuzz targets, and developer tools are not shipped; excluding them shrinks the
+# buildless extraction and the dataflow graph the security queries evaluate.
+# Keep this list in sync with the paths-ignore trigger filter in
+# .github/workflows/codeql.yml.
+paths-ignore:
+  - samples/**
+  - test-harness/**
+  - sdk/abi-tests/**
+  - crates/flex-odbc-test-support/**
+  - tools/**
+  - fuzz/**
+  - "**/tests/**"

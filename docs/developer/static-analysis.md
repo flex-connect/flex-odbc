@@ -24,6 +24,14 @@ a required check, so skipping a documentation-only change never blocks a
 merge. `.github/workflows/**` is not in `paths-ignore`, so a workflow change
 triggers both jobs.
 
+The Rust job is scoped by `.github/codeql/codeql-config.yml` to shipped code.
+`samples/**`, `test-harness/**`, `sdk/abi-tests/**`,
+`crates/flex-odbc-test-support/**`, `tools/**`, `fuzz/**`, and `**/tests/**`
+are excluded from the database, which shrinks buildless extraction and the
+dataflow graph the security queries evaluate. The workflow's `paths-ignore`
+lists mirror that scope, so a change that touches only excluded paths does not
+start the workflow. Keep the two lists in sync.
+
 ## C# and Java intentionally out of scope
 
 C# (`samples/csharp-sample/`, `tools/sqlserver-baseline/`) and Java
