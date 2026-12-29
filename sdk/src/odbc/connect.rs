@@ -1742,9 +1742,12 @@ mod tests {
     use crate::odbc::ffi::{SQLConnect, SQLDisconnect, SQLFreeHandle, SQLSetConnectAttr};
     use crate::odbc::handles;
     use crate::platform::registry;
+    use crate::session::lock;
     use crate::setup_engine::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
-    use crate::sidecar::Sidecar;
+    use crate::error::SidecarError;
+    use crate::sidecar::{Sidecar, SidecarClient, SidecarConnector};
     use crate::sync::MutexExt;
+    use std::sync::mpsc::{Receiver, Sender};
     use crate::test_certs::TlsIdentity;
     use crate::transport::GrpcClientPlan;
 
@@ -5069,5 +5072,323 @@ mod tests {
         assert!(!fixture.dbc.browse_active());
         assert_eq!(fixture.dbc.connection_id().get(), 0);
         assert_eq!(fixture.alt_probe().free_connect_ids(), vec![200]);
+    }
+
+    // --- Cancellation during an idle-closed reopen (T2) ---
+
+    fn reopen_plan() -> GrpcClientPlan {
+        GrpcClientPlan {
+            uri_host: "127.0.0.1".to_owned(),
+            port: 443,
+            server_name: "localhost".to_owned(),
+            loopback: true,
+            cert_pem: None,
+            key_pem: None,
+            token: None,
+            token_property: None,
+            idle_timeout: Some(Duration::from_millis(25)),
+            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
+            pin: None,
+            launch: None,
+        }
+    }
+
+    struct BlockingReopenConnector {
+        first: Mutex<Option<Arc<Sidecar>>>,
+        second: Mutex<Option<Arc<Sidecar>>>,
+        started: Mutex<Option<Sender<()>>>,
+        release: Mutex<Option<Receiver<()>>>,
+    }
+
+    impl SidecarConnector for BlockingReopenConnector {
+        fn connect(&self, _plan: &GrpcClientPlan) -> Result<Arc<dyn SidecarClient>, SidecarError> {
+            if let Some(sidecar) = lock(&self.first).take() {
+                let client: Arc<dyn SidecarClient> = sidecar;
+                return Ok(client);
+            }
+            if let Some(started) = lock(&self.started).take() {
+                let _ = started.send(());
+            }
+            if let Some(release) = lock(&self.release).take() {
+                let _ = release.recv();
+            }
+            let sidecar = lock(&self.second)
+                .take()
+                .expect("the reconnect connector returns one sidecar per call");
+            let client: Arc<dyn SidecarClient> = sidecar;
+            Ok(client)
+        }
+    }
+
+    fn spawn_reopen_handshake_responder(
+        sidecar: Arc<Sidecar>,
+        requests: Receiver<Request>,
+        supports_browse_connect: bool,
+    ) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let hello = requests.recv().expect("hello reaches the writer");
+            sidecar.dispatch_for_test(Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id: hello.request_id,
+                body: Some(response::Body::Hello(HelloResponse {
+                    version: PROTOCOL_VERSION,
+                    supports_browse_connect,
+                    ..Default::default()
+                })),
+            });
+            let alloc_env = requests.recv().expect("alloc_env reaches the writer");
+            sidecar.dispatch_for_test(Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id: alloc_env.request_id,
+                body: Some(response::Body::Operation(OperationResponse {
+                    success: true,
+                    ..Default::default()
+                })),
+            });
+        })
+    }
+
+    fn spawn_reopen_responder(
+        sidecar: Arc<Sidecar>,
+        requests: Receiver<Request>,
+        supports_browse_connect: bool,
+        frames: Arc<Mutex<Vec<&'static str>>>,
+        stop: Arc<AtomicBool>,
+    ) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let hello = requests.recv().expect("hello reaches the writer");
+            sidecar.dispatch_for_test(Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id: hello.request_id,
+                body: Some(response::Body::Hello(HelloResponse {
+                    version: PROTOCOL_VERSION,
+                    supports_browse_connect,
+                    ..Default::default()
+                })),
+            });
+            let alloc_env = requests.recv().expect("alloc_env reaches the writer");
+            sidecar.dispatch_for_test(Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id: alloc_env.request_id,
+                body: Some(response::Body::Operation(OperationResponse {
+                    success: true,
+                    ..Default::default()
+                })),
+            });
+            loop {
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                match requests.recv_timeout(Duration::from_millis(5)) {
+                    Ok(request) => {
+                        let name = match request.body.as_ref() {
+                            Some(request::Body::AllocConnect(_)) => "alloc_connect",
+                            Some(request::Body::Connect(_)) => "connect",
+                            Some(request::Body::BrowseConnect(_)) => "browse_connect",
+                            _ => "other",
+                        };
+                        frames.lock_recover().push(name);
+                        let reply = match request.body.as_ref() {
+                            Some(request::Body::AllocConnect(_)) => {
+                                response::Body::Operation(OperationResponse {
+                                    success: true,
+                                    connection_id: 1,
+                                    ..Default::default()
+                                })
+                            }
+                            Some(request::Body::BrowseConnect(_)) => {
+                                response::Body::BrowseConnect(BrowseConnectResponse {
+                                    success: true,
+                                    complete: true,
+                                    ..Default::default()
+                                })
+                            }
+                            _ => response::Body::Operation(OperationResponse {
+                                success: true,
+                                ..Default::default()
+                            }),
+                        };
+                        sidecar.dispatch_for_test(Response {
+                            protocol_version: PROTOCOL_VERSION,
+                            request_id: request.request_id,
+                            body: Some(reply),
+                        });
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            }
+        })
+    }
+
+    struct ReopenFixture {
+        env_id: EnvId,
+        dbc_id: DbcId,
+        dbc: Arc<Connection>,
+        started_rx: Receiver<()>,
+        release_tx: Sender<()>,
+        frames: Arc<Mutex<Vec<&'static str>>>,
+        stop: Arc<AtomicBool>,
+        responder: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl ReopenFixture {
+        fn finish(&mut self) -> Vec<&'static str> {
+            self.stop.store(true, Ordering::SeqCst);
+            self.responder
+                .take()
+                .expect("reopen responder")
+                .join()
+                .expect("reopen responder thread");
+            self.frames.lock_recover().clone()
+        }
+    }
+
+    fn reopen_fixture(supports_browse_connect: bool) -> ReopenFixture {
+        let (first, first_requests) = Sidecar::test_stub();
+        let first = Arc::new(first);
+        let (second, second_requests) = Sidecar::test_stub();
+        let second = Arc::new(second);
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let connector = Arc::new(BlockingReopenConnector {
+            first: Mutex::new(Some(Arc::clone(&first))),
+            second: Mutex::new(Some(Arc::clone(&second))),
+            started: Mutex::new(Some(started_tx)),
+            release: Mutex::new(Some(release_rx)),
+        });
+        let connector: Arc<dyn SidecarConnector> = connector;
+        let env_id = handles::alloc_env_with_connector(connector);
+        let env = handles::env_object(env_id).expect("environment object");
+        let first_responder =
+            spawn_reopen_handshake_responder(Arc::clone(&first), first_requests, false);
+        assert_eq!(
+            env.establish_with_plan(reopen_plan())
+                .expect("establish environment"),
+            handles::EnvReady::Connected
+        );
+        first_responder
+            .join()
+            .expect("first handshake responder");
+
+        let dbc_id = handles::alloc_dbc(env_id, WireConnId::new(0)).expect("connection");
+        let dbc = handles::get_dbc(dbc_id).expect("connection object");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while env.has_sidecar() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            !env.has_sidecar(),
+            "the channel idle-closes before the reopen"
+        );
+
+        let frames = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let responder = spawn_reopen_responder(
+            Arc::clone(&second),
+            second_requests,
+            supports_browse_connect,
+            Arc::clone(&frames),
+            Arc::clone(&stop),
+        );
+        ReopenFixture {
+            env_id,
+            dbc_id,
+            dbc,
+            started_rx,
+            release_tx,
+            frames,
+            stop,
+            responder: Some(responder),
+        }
+    }
+
+    #[test]
+    fn connect_cancelled_during_the_reopen_sends_no_alloc_connect_or_connect_frame() {
+        let mut fixture = reopen_fixture(false);
+        let dbc = Arc::clone(&fixture.dbc);
+        let _window = fixture.dbc.begin_connect().expect("connect window");
+        let handle = std::thread::spawn(move || connect_forwarded(&dbc, "DSN=mock;", false));
+        fixture
+            .started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the connect enters the reopen connector");
+        assert!(
+            fixture.dbc.connect_cancel().signal(),
+            "a connect is in the window"
+        );
+        fixture.release_tx.send(()).expect("release the reopen");
+        let return_code = handle.join().expect("connect thread");
+        drop(_window);
+        let frames = fixture.finish();
+        assert_eq!(return_code, SQL_ERROR);
+        assert_eq!(
+            fixture
+                .dbc
+                .diags()
+                .records()
+                .first()
+                .map(|record| record.state_str()),
+            Some("HY008"),
+            "a cancelled connect reports HY008"
+        );
+        assert!(
+            frames.is_empty(),
+            "a cancelled connect sends no alloc_connect or connect frame: {frames:?}"
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(fixture.dbc_id.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(fixture.env_id.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn browse_connect_cancelled_during_the_reopen_sends_no_alloc_connect_or_browse_frame() {
+        let mut fixture = reopen_fixture(true);
+        let dbc = Arc::clone(&fixture.dbc);
+        let _window = fixture.dbc.begin_connect().expect("connect window");
+        let handle = std::thread::spawn(move || browse_connect(&dbc, "DSN=mock;"));
+        fixture
+            .started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the browse enters the reopen connector");
+        assert!(
+            fixture.dbc.connect_cancel().signal(),
+            "a browse connect is in the window"
+        );
+        fixture.release_tx.send(()).expect("release the reopen");
+        let outcome = handle.join().expect("browse thread");
+        drop(_window);
+        let frames = fixture.finish();
+        assert!(
+            matches!(outcome, BrowseConnectOutcome::Failed),
+            "a cancelled browse connect fails"
+        );
+        assert_eq!(
+            fixture
+                .dbc
+                .diags()
+                .records()
+                .first()
+                .map(|record| record.state_str()),
+            Some("HY008"),
+            "a cancelled browse connect reports HY008"
+        );
+        assert!(
+            frames.is_empty(),
+            "a cancelled browse connect sends no alloc_connect or browse_connect frame: {frames:?}"
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(fixture.dbc_id.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(fixture.env_id.get())),
+            SQL_SUCCESS
+        );
     }
 }

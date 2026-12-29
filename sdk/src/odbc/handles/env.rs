@@ -4412,6 +4412,125 @@ mod tests {
         assert_eq!(client.shutdown_count(), 1);
     }
 
+    /// A connector that returns the first sidecar immediately and blocks the
+    /// reopen (the second call) until the test releases it.
+    struct BlockingReopenConnector {
+        first: Mutex<Option<Arc<Sidecar>>>,
+        second: Mutex<Option<Arc<Sidecar>>>,
+        started: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        release: Mutex<Option<Receiver<()>>>,
+    }
+
+    impl SidecarConnector for BlockingReopenConnector {
+        fn connect(&self, _plan: &GrpcClientPlan) -> Result<Arc<dyn SidecarClient>, SidecarError> {
+            if let Some(sidecar) = lock(&self.first).take() {
+                let client: Arc<dyn SidecarClient> = sidecar;
+                return Ok(client);
+            }
+            if let Some(started) = lock(&self.started).take() {
+                let _ = started.send(());
+            }
+            if let Some(release) = lock(&self.release).take() {
+                let _ = release.recv();
+            }
+            let sidecar = lock(&self.second)
+                .take()
+                .expect("the reconnect connector returns one sidecar per call");
+            let client: Arc<dyn SidecarClient> = sidecar;
+            Ok(client)
+        }
+    }
+
+    fn answer_handshake_and_return_requests(
+        sidecar: Arc<Sidecar>,
+        requests: Receiver<Request>,
+    ) -> Receiver<Request> {
+        let hello = requests.recv().expect("hello reaches the writer");
+        sidecar.dispatch_for_test(response(
+            hello.request_id,
+            response::Body::Hello(HelloResponse {
+                version: PROTOCOL_VERSION,
+                ..Default::default()
+            }),
+        ));
+        let alloc_env = requests.recv().expect("alloc_env reaches the writer");
+        sidecar.dispatch_for_test(response(alloc_env.request_id, operation(true)));
+        requests
+    }
+
+    /// A cancel during the reopen wait trips the queued request on the session,
+    /// returns `NoOperation` (no frame can be sent on a non-open channel), and
+    /// the request returns `Cancelled` without writing its frame.
+    #[test]
+    fn cancel_during_a_reopen_trips_the_queued_request_and_cancels_it_without_a_frame() {
+        let (first, first_requests) = Sidecar::test_stub();
+        let first = Arc::new(first);
+        let (second, second_requests) = Sidecar::test_stub();
+        let second = Arc::new(second);
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let connector = Arc::new(BlockingReopenConnector {
+            first: Mutex::new(Some(Arc::clone(&first))),
+            second: Mutex::new(Some(Arc::clone(&second))),
+            started: Mutex::new(Some(started_tx)),
+            release: Mutex::new(Some(release_rx)),
+        });
+        let env = Arc::new(Environment::with_connector(connector));
+        let first_responder = spawn_handshake_responder(
+            Arc::clone(&first),
+            first_requests,
+            Vec::new(),
+            HandshakeOutcome::Success,
+        );
+        assert_eq!(
+            env.establish_with_plan(plan()).expect("establish"),
+            EnvReady::Connected
+        );
+        first_responder.join().expect("first handshake responder");
+
+        let session = env.default_session();
+        session.channel.mark_idle_closed();
+
+        let second_sidecar = Arc::clone(&second);
+        let second_responder = std::thread::spawn(move || {
+            answer_handshake_and_return_requests(second_sidecar, second_requests)
+        });
+        let request_env = Arc::clone(&env);
+        let request_session = Arc::clone(&session);
+        let request = std::thread::spawn(move || {
+            request_env.request_on(
+                &request_session,
+                request::Body::Connect(flex_odbc_proto::ConnectRequest {
+                    connection_id: 7,
+                    connection_string: String::new(),
+                    auth: None,
+                }),
+                Some(Duration::from_millis(200)),
+            )
+        });
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the request enters the reopen connector");
+        let outcome = env.cancel_on(&session, || CancelTarget::Connection(7));
+        assert_eq!(
+            outcome,
+            CancelOutcome::NoOperation,
+            "cancel on a non-open channel sends no frame"
+        );
+        release_tx.send(()).expect("release the reopen");
+        let result = request.join().expect("request thread");
+        let second_requests = second_responder.join().expect("second handshake responder");
+        assert!(
+            matches!(&result, Err(IpcError::Cancelled)),
+            "a cancel during the reopen must cancel the request; ok={}",
+            result.is_ok()
+        );
+        assert!(
+            second_requests.try_recv().is_err(),
+            "the cancelled request must not write its Connect frame"
+        );
+    }
+
     #[path = "../../weak_restore_tests.rs"]
     mod weak_restore;
 }

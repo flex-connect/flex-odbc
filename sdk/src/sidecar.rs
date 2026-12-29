@@ -3171,6 +3171,91 @@ mod tests {
             "the connection sees the installed snapshot"
         );
     }
+
+    /// A cancel that trips the queued marker after the request holds the slot
+    /// but before the in-flight record is published cancels the request and
+    /// writes no frame.
+    #[test]
+    fn cancel_before_the_in_flight_record_is_published_returns_cancelled_without_a_frame() {
+        let (sidecar, requests) = Sidecar::test_stub();
+        let writer = crate::session::lock(&sidecar.transport.writer);
+        let (tripped, outcome) = std::thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                sidecar.request(
+                    1,
+                    request::Body::Connect(ConnectRequest {
+                        connection_id: 7,
+                        connection_string: String::new(),
+                        auth: None,
+                    }),
+                    Some(Duration::from_millis(200)),
+                )
+            });
+            let wait_until = Instant::now() + Duration::from_secs(5);
+            while sidecar.session.pending_is_empty() {
+                assert!(
+                    Instant::now() < wait_until,
+                    "the request never registered its response waiter"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let tripped = sidecar.session.cancel_queued(CancelTarget::Connection(7));
+            drop(writer);
+            let outcome = handle.join().expect("request thread");
+            (tripped, outcome)
+        });
+        assert!(
+            tripped,
+            "the queued marker must still be registered until the in-flight record is published"
+        );
+        assert!(
+            matches!(&outcome, Err(IpcError::Cancelled)),
+            "a cancel before publish must return Cancelled; ok={}",
+            outcome.is_ok()
+        );
+        assert!(
+            requests.try_recv().is_err(),
+            "a request cancelled before publish must write no frame"
+        );
+    }
+
+    /// A slot wait that expires after the queued marker was tripped reports
+    /// cancellation, not a timeout.
+    #[test]
+    fn slot_wait_expiry_after_cancel_returns_cancelled_not_timeout() {
+        let (sidecar, _requests) = Sidecar::test_stub();
+        let _held = sidecar.session.request_slot();
+        let outcome = std::thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                sidecar.request(
+                    1,
+                    request::Body::Connect(ConnectRequest {
+                        connection_id: 7,
+                        connection_string: String::new(),
+                        auth: None,
+                    }),
+                    Some(Duration::from_millis(200)),
+                )
+            });
+            let wait_until = Instant::now() + Duration::from_secs(5);
+            loop {
+                if sidecar.session.cancel_queued(CancelTarget::Connection(7)) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < wait_until,
+                    "the request never registered its queued marker"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            handle.join().expect("request thread")
+        });
+        assert!(
+            matches!(&outcome, Err(IpcError::Cancelled)),
+            "a tripped queued marker must report Cancelled after the slot wait expires; ok={}",
+            outcome.is_ok()
+        );
+    }
 }
 
 #[cfg(test)]
