@@ -1425,7 +1425,11 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
   optional `SetupProviderSha256` pin.
 - **Scope.** One reviewable PR in `sdk/src/setup_engine/provider.rs` and
   `sdk/src/config.rs` plus tests.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 M3);
+- **Status.** fixed (2026-12-29, task S11) — `SetupProvider::invoke` checks the
+  provider program with `check_launch_path_dacl_guard`, holds the file handle
+  across `Command::spawn()`, and checks the optional `SetupProviderSha256` pin
+  before spawn; residual: S7's parent-folder/ancestor directory DACL check
+  remains open. From the Grok review reconciliation (Grok 2026-12-24 M3);
   re-verified at HEAD `ea76897d`.
 
 #### S12 — m4 — Low — token-response reserved-name check omits `id_token`
