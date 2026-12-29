@@ -1666,8 +1666,8 @@ mod tests {
 
     #[test]
     fn sidecar_capabilities_copies_supports_transactions_independently() {
-        // Bit 23 is the execution capability alone; bit 19 stays the
-        // SQL_TXN_CAPABLE reporting gate (ADR 0036).
+        // Bit 19 is the SQL_TXN_CAPABLE reporting and transaction gate
+        // (ADR 0036); bit 23 is retained for wire compatibility only.
         let execution_only = HelloResponse {
             supports_transactions: true,
             ..Default::default()

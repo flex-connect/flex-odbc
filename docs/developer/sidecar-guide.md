@@ -118,8 +118,8 @@ failure reply) is recorded as `08S01` on the environment, and the host still
 frees its local handle. `SQLDisconnect` posts `01002` with
 `SQL_SUCCESS_WITH_INFO` after the local teardown when the notice fails; a
 `SQL_ATTR_CONNECTION_TIMEOUT` expiry stays `HYT01` and leaves the connection
-active. On a transaction-capable connection whose autocommit mirror is `Off`
-or `Unknown` (ADR 0036), `SQLDisconnect` instead sends `disconnect` on the
+active. On a connection whose autocommit mirror is `Off` or `Unknown`
+(ADR 0036), `SQLDisconnect` instead sends `disconnect` on the
 connection-scoped request path to observe `25000` (§5, §6).
 
 The server side creates one application session per accepted channel, lazily
@@ -259,8 +259,8 @@ transport failure and leaves a host-only environment whose connect reports
 | `supports_enumeration` | The sidecar answers the setup-only `EnumerateRequest` (field 15); `EnumerateResponse.supported` decides each scope |
 | `supports_get_info_advertisement` | The sidecar populates `HelloResponse.get_info_values` (field 21) with environment-scoped `SQLGetInfo` capability values; the host reads the list only when the request bit and the response bit are true |
 | `supports_type_info` | The sidecar answers `GetTypeInfoRequest` (field 44) with its own type catalog; absent or false keeps the host-local 18-row fallback |
-| `supports_txn_capable` | The sidecar answers `get_info` InfoType 46 (`SQL_TXN_CAPABLE`) with the connection's true value; this is the reporting gate only (ADR 0027). Execution capability is `supports_transactions` (ADR 0036) |
-| `supports_transactions` | The sidecar executes transactions (ADR 0036): the host sets `HelloRequest.supports_transactions` (field 17) unconditionally and the sidecar sets `HelloResponse.supports_transactions` (field 23) when it honors `end_tran`, `SQL_AUTOCOMMIT_OFF`, and the `25000` disconnect contract. The host forwards `end_tran`, accepts `SQL_AUTOCOMMIT_OFF`, and observes `25000` on `SQLDisconnect` only when the response bit is true; absent or false keeps the autocommit-only no-op fallback |
+| `supports_txn_capable` | The sidecar answers `get_info` InfoType 46 (`SQL_TXN_CAPABLE`) with the connection's true value; this is the reporting and transaction gate (ADR 0027, ADR 0036). A value of `SQL_TC_NONE` (0), or a withheld bit, keeps the host on the autocommit-only path; values 1–4 enable manual commit and `end_tran` forwarding |
+| `supports_transactions` | Retained for wire compatibility only (ADR 0036): the host sets `HelloRequest.supports_transactions` (field 17) unconditionally and the sidecar sets `HelloResponse.supports_transactions` (field 23) when it honors `end_tran`, `SQL_AUTOCOMMIT_OFF`, and the `25000` disconnect contract. The host gate is the sidecar's `SQL_TXN_CAPABLE` value, not this response bit |
 | `supports_user_name` | The sidecar answers `get_info` InfoType 47 (`SQL_USER_NAME`) with the connection's database user as a text value (ADR 0037); advertise only when it does, and answer every connected InfoType 47 with `success = true` and `text` (never `HYC00`); absent or false keeps the host's empty-string fallback with no request |
 | `supports_parameter_arrays` | The sidecar executes `Parameter.values` and returns `OperationResponse.parameter_rows` (field 22); the host sets `HelloRequest.supports_parameter_arrays` (field 16) unconditionally and sends `values` only when the response bit is true |
 | `supports_bulk_operations` | The sidecar serves `BulkRequest` (field 46) and returns `OperationResponse.bulk_rows` (field 14) (ADR 0040); the host sets `HelloRequest.supports_bulk_operations` (field 18) unconditionally and sends `bulk` only when the response bit (25) and `supports_static_cursor` are both true; bulk writes also need `supports_set_pos`; by-bookmark operations also need `supports_bookmarks` |
@@ -308,49 +308,66 @@ are host-owned and never cross the wire; the mock and the Java sample keep them
 in the forwarded `HYC00` group for an old host.
 
 **Transactions (ADR 0036).** The host sets `HelloRequest.supports_transactions =
-17` unconditionally. A sidecar that executes transactions sets
-`HelloResponse.supports_transactions = 23`; the host's execution capability is
-that response bit alone, independent of the `supports_txn_capable` reporting
-bit (19). Without it the host keeps the autocommit-only no-op: `SQLEndTran` is
-host-local `SQL_SUCCESS` and `SQL_AUTOCOMMIT_OFF` is `HYC00`. With it:
+17` unconditionally and keeps `HelloResponse.supports_transactions` (bit 23)
+for wire compatibility only. The transaction gate is the sidecar's
+`SQL_TXN_CAPABLE` answer: advertise `HelloResponse.supports_txn_capable` (bit
+19) and answer `get_info` InfoType 46 with a numeric value 0–4 per connection.
+`SQL_TC_NONE` (0), or a withheld bit, keeps the autocommit-only host gate;
+values 1–4 enable manual commit and `end_tran` forwarding. The sidecar contract
+for 1–4 is to accept and store `SQL_AUTOCOMMIT_OFF`, execute `end_tran`
+commit/rollback, and answer `25000` on `disconnect` with an incomplete
+transaction while keeping the connection and attribute store.
 
-- `SQLSetConnectAttr(SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF)` is forwarded;
-  the host keeps a tri-state mirror (`On`/`Off`/`Unknown`, default `On`) that
-  follows a successful forwarded set or connect replay, stays unchanged on a
-  rejection, and becomes `Unknown` on a timeout, cancel, transport failure, or
-  malformed reply. The mirror is never read for `SQLGetConnectAttr`; it resets
-  to `On` on a successful disconnect, a failed connect, release/free, and
-  `restore_connections_on`. A recorded `SQL_AUTOCOMMIT_OFF` replayed onto a
-  bound session without the capability is rejected with `HYC00` and fails the
-  connect.
-- `SQLEndTran(SQL_HANDLE_DBC, dbc, SQL_COMMIT|SQL_ROLLBACK)` sends
-  `EndTranRequest { connection_id, operation }` (`Request.end_tran = 45`) when
-  the connection is transaction-capable and the mirror is not `On`; otherwise
-  it is a local `SQL_SUCCESS` with no request. The reply maps `SUCCESS` to
-  `SQL_SUCCESS`, `SUCCESS_WITH_INFO` to a warning (default `01000`), a failure
-  or `success = false` to `SQL_ERROR` with the sidecar SQLSTATE (empty becomes
+- `SQLSetConnectAttr(SQL_ATTR_AUTOCOMMIT)` validates 0/1 (`HY024` otherwise).
+  Before connect it records the attribute with no frame and returns
+  `SQL_SUCCESS`; connect queries `SQL_TXN_CAPABLE` only when a pre-connect 102
+  was recorded, then `SQL_TC_NONE` drops it (mirror `On`, no 102 frame, no
+  warning), while 1–4 replays it after `GetInfo`. Connected on `SQL_TC_NONE`
+  (or withheld bit 19), `SQL_AUTOCOMMIT_OFF` answers
+  `SQL_SUCCESS_WITH_INFO`/`01S02` and keeps `On` with no 102 frame; `ON`
+  succeeds locally. With 1–4 the raw value is forwarded and the host keeps a
+  tri-state mirror (`On`/`Off`/`Unknown`, default `On`) that follows a
+  successful forwarded set or connect replay, stays unchanged on a rejection,
+  and becomes `Unknown` on a timeout, cancel, transport failure, or malformed
+  reply. The mirror is never read for `SQLGetConnectAttr`; it resets to `On` on
+  a successful disconnect, a failed connect, release/free, and
+  `restore_connections_on`. A `SQL_TXN_CAPABLE` query failure fails connect
+  after tearing down the binding (a transport failure also marks the mirror
+  `Unknown`).
+- `SQLGetConnectAttr(SQL_ATTR_AUTOCOMMIT)` answers `On` locally before connect
+  and when the sidecar reports `SQL_TC_NONE` (or withheld bit 19), with no
+  frame; with 1–4 it forwards `get_attribute`. A query failure posts its
+  diagnostics.
+- `SQLEndTran(SQL_HANDLE_DBC, dbc, SQL_COMMIT|SQL_ROLLBACK)` is a local
+  `SQL_SUCCESS` with no request when the mirror is `On`, the sidecar reports
+  `SQL_TC_NONE`, or the sidecar session is host-only. With manual commit and
+  capability 1–4 it sends `EndTranRequest { connection_id, operation }`
+  (`Request.end_tran = 45`). The reply maps `SUCCESS` to `SQL_SUCCESS`,
+  `SUCCESS_WITH_INFO` to a warning (default `01000`), a failure or
+  `success = false` to `SQL_ERROR` with the sidecar SQLSTATE (empty becomes
   `HY000`), `NO_DATA`/unexpected/malformed to `HY000`, a connection-timeout
   expiry to `HYT01`, a cancel to `HY008`, and a transport failure to `08007`
   with the sidecar shut down. `SQL_NEED_DATA` on the connection is `HY010`
   before any request.
 - `SQLEndTran(SQL_HANDLE_ENV, env, ...)` snapshots the live connections in
   ascending handle order and forwards to each eligible one sequentially; a
-  connection freed, disconnected, mirror-`On`, or not transaction-capable is
-  skipped. A per-connection failure, malformed reply, cancel, or `HY010`
-  continues the fan-out; a timeout stops it (recorded deviation); a transport
-  failure marks only that session's remaining connections `08007` without a
-  request. The ENV returns `SQL_SUCCESS`, `SQL_SUCCESS_WITH_INFO` (first
-  warning), or `SQL_ERROR` (first failure), and each failed DBC keeps its own
-  diagnostic.
-- `SQLDisconnect` on a transaction-capable connection whose mirror is `Off` or
-  `Unknown` sends `disconnect` on the connection-scoped request path (no
-  `28000` refresh retry) under `SQL_ATTR_CONNECTION_TIMEOUT` to observe
-  `25000`: a `25000` failure reply keeps the connection, its statements and
-  descriptors, the open transaction, and the mirror intact and posts the
-  sidecar's message on the DBC; any other failure reply tears down with
-  `01002`; a transport failure tears down with `01002` and shuts the sidecar
-  down; a timeout is `HYT01` and keeps the connection active. Other connections
-  keep the notification-only path, where `25000` is `01002`.
+  connection freed, disconnected, mirror-`On`, or reporting `SQL_TC_NONE` is
+  skipped. Each eligible connection's `SQL_TXN_CAPABLE` is queried; a query
+  failure is posted and recorded as a failure while the fan-out continues. A
+  per-connection failure, malformed reply, cancel, or `HY010` continues the
+  fan-out; a timeout stops it (recorded deviation); a transport failure marks
+  only that session's remaining connections `08007` without a request. The ENV
+  returns `SQL_SUCCESS`, `SQL_SUCCESS_WITH_INFO` (first warning), or
+  `SQL_ERROR` (first failure), and each failed DBC keeps its own diagnostic.
+- `SQLDisconnect` on a connection whose mirror is `Off` or `Unknown` sends
+  `disconnect` on the connection-scoped request path (no `28000` refresh retry)
+  under `SQL_ATTR_CONNECTION_TIMEOUT` to observe `25000`: a `25000` failure
+  reply keeps the connection, its statements and descriptors, the open
+  transaction, and the mirror intact and posts the sidecar's message on the
+  DBC; any other failure reply tears down with `01002`; a transport failure
+  tears down with `01002` and shuts the sidecar down; a timeout is `HYT01` and
+  keeps the connection active. Other connections keep the notification-only
+  path, where `25000` is `01002`.
 
 `HelloResponse.unimplemented_functions` is an additive, non-boolean field: the
 list of ODBC functions this sidecar does not implement. A starter sample
@@ -934,7 +951,7 @@ error. Every operation below is sent by the current host.
 | `connect` | `ConnectRequest` | `OperationResponse` | Connection; optional authoritative `auth` |
 | `disconnect` | `DisconnectRequest` | `OperationResponse` | Connection; the session stays open |
 | `free_connect` | `FreeConnectRequest` | `OperationResponse` | Connection; release the connection object |
-| `end_tran` | `EndTranRequest` | `OperationResponse` | Connection; `connection_id` and `operation` (`END_TRAN_OPERATION_COMMIT`/`ROLLBACK`); sent only when the sidecar advertised `supports_transactions` and the host autocommit mirror is not `On` (ADR 0036) |
+| `end_tran` | `EndTranRequest` | `OperationResponse` | Connection; `connection_id` and `operation` (`END_TRAN_OPERATION_COMMIT`/`ROLLBACK`); sent only when the sidecar's `SQL_TXN_CAPABLE` is 1–4 and the host autocommit mirror is not `On` (ADR 0036) |
 | `get_info` | `GetInfoRequest` | `GetInfoResponse` | Connection; text or numeric `oneof` value; InfoType 46 (`SQL_TXN_CAPABLE`) is sent only when the sidecar advertised `supports_txn_capable` (§5), and InfoType 47 (`SQL_USER_NAME`) only when it advertised `supports_user_name` (§5) |
 | `prepare` | `PrepareRequest` | `OperationResponse` | Statement; result metadata, no rows |
 | `execute` | `ExecuteRequest` | `OperationResponse` | Statement; result and first bounded page |
@@ -1345,8 +1362,8 @@ call gets `HY010` until then. A zero `call_timeout` leaves the call unbounded.
 notice as notification-only: a transport or sidecar failure posts `01002` with
 `SQL_SUCCESS_WITH_INFO` (the disconnect still succeeded locally), while a
 connection-timeout expiry posts `HYT01` and leaves the connection active. On a
-transaction-capable connection whose autocommit mirror is `Off` or `Unknown`
-(ADR 0036) the host instead sends `disconnect` on the connection-scoped request
+connection whose autocommit mirror is `Off` or `Unknown` (ADR 0036) the host
+instead sends `disconnect` on the connection-scoped request
 path to observe `25000`: a `25000` failure reply keeps the connection, its
 statements and descriptors, the open transaction, and the mirror intact and
 posts the sidecar's message on the DBC; any other failure reply tears down with
@@ -1693,15 +1710,21 @@ Its behavior is driven by `MOCK_SIDECAR_*` environment variables:
   `fetch-batches`, `wrong-request-id`, `no-response-body`, `hang`,
   `hang-<operation>`, `slow`, `cancel-hang`, the `auth-*` modes, and the
   catalog-specific failures. The binary's module comment is the full list.
+- `MOCK_SIDECAR_TXN_CAPABLE=<0-4>` sets the `SQL_TXN_CAPABLE` answer
+  (default `0`, `SQL_TC_NONE`); `MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE=1` withholds
+  `HelloResponse.supports_txn_capable` (default advertised);
+  `MOCK_SIDECAR_TXN_CAPABLE_FAIL_SQLSTATE` (with optional `_FAIL_MESSAGE`)
+  returns a failure and `MOCK_SIDECAR_TXN_CAPABLE_MALFORMED=<text|missing|out-of-range>`
+  returns a malformed success reply.
 - `MOCK_SIDECAR_TRANSACTIONS=1` enables transaction mode (ADR 0036) when the
   host also advertised `HelloRequest.supports_transactions`: the hello reply
-  sets `supports_transactions`, `SQL_TXN_CAPABLE` defaults to `SQL_TC_DML`,
-  `SQL_AUTOCOMMIT_OFF` is accepted and stored, a successful execute/exec-direct
-  in manual-commit mode opens a transaction, `end_tran` commit/rollback clears
-  it, and `disconnect` with an incomplete transaction answers `25000` while
-  keeping the connection and its attribute store. `MOCK_SIDECAR_MODE=end-tran-fail`
-  with `MOCK_SIDECAR_SQLSTATE`/`MESSAGE` rejects `end_tran`;
-  `MOCK_SIDECAR_END_TRAN_NO_DATA=1` answers `NO_DATA`;
+  sets `supports_transactions`, `SQL_TXN_CAPABLE` defaults to 1
+  (`SQL_TC_DML`), `SQL_AUTOCOMMIT_OFF` is accepted and stored, a successful
+  execute/exec-direct in manual-commit mode opens a transaction, `end_tran`
+  commit/rollback clears it, and `disconnect` with an incomplete transaction
+  answers `25000` while keeping the connection and its attribute store.
+  `MOCK_SIDECAR_MODE=end-tran-fail` with `MOCK_SIDECAR_SQLSTATE`/`MESSAGE`
+  rejects `end_tran`; `MOCK_SIDECAR_END_TRAN_NO_DATA=1` answers `NO_DATA`;
   `MOCK_SIDECAR_END_TRAN_UNEXPECTED=1` answers a non-operation reply;
   `hang-end-tran` and `cancel-end-tran` use the generic hold modes.
 - `MOCK_SIDECAR_SQLSTATE` and `MOCK_SIDECAR_MESSAGE` override the failure

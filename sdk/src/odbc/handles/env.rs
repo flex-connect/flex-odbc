@@ -20,11 +20,12 @@ use crate::odbc::attributes::AutocommitMirror;
 use crate::odbc::auth::{AuthCapabilities, Seams};
 use crate::odbc::diag::{DiagRecord, DiagSink, SqlState, sidecar_communication_message};
 use crate::odbc::error::finish_dbc;
+use crate::odbc::info::{self, InfoError};
 use crate::odbc::response::{map_end_tran_reply, operation_succeeded, request_failure};
 use crate::odbc::sql_normalize::{Normalizer, SqlDialect};
 use crate::odbc::{
-    SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLINTEGER, SQLRETURN,
-    SQLSMALLINT, SQLUSMALLINT,
+    SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_TC_NONE,
+    SQLINTEGER, SQLRETURN, SQLSMALLINT, SQLUSMALLINT,
 };
 use crate::odbc_info::{InfoValue, advertised_info_values};
 use crate::session::{CallDeadline, bounded_instant};
@@ -1518,10 +1519,10 @@ impl Environment {
                 continue;
             }
             let session = self.session_for_dbc(&dbc);
-            // Check the failed-session set before the capability check: a
-            // transport failure shut the session's channel down, so its
-            // capability reads false afterwards, but later DBCs bound to it
-            // still receive the 08007 record without a request.
+            // Check the failed-session set before resolving `SQL_TXN_CAPABLE`:
+            // a transport failure shut the session's channel down, so the
+            // query would fail again, but later DBCs bound to it still receive
+            // the 08007 record without a request.
             if failed_sessions
                 .iter()
                 .any(|failed| Arc::ptr_eq(failed, &session))
@@ -1536,8 +1537,18 @@ impl Environment {
                 }
                 continue;
             }
-            if !dbc.transaction_capable() {
-                continue;
+            match self.end_tran_capability(&dbc, &session) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err((failed_session, record)) => {
+                    if first_failure.is_none() {
+                        first_failure = Some(record);
+                    }
+                    if let Some(failed) = failed_session {
+                        failed_sessions.push(failed);
+                    }
+                    continue;
+                }
             }
             if dbc.has_pending_need_data() {
                 dbc.diags().set(
@@ -1589,6 +1600,44 @@ impl Environment {
         }
     }
 
+    /// Resolve the sidecar's `SQL_TXN_CAPABLE` for one ENV fan-out connection.
+    /// Returns `Ok(true)` to forward `end_tran`, `Ok(false)` for
+    /// `SQL_TC_NONE`, or the diagnostic plus a session that failed in
+    /// transport.
+    fn end_tran_capability(
+        &self,
+        dbc: &Arc<Connection>,
+        session: &Arc<Session>,
+    ) -> Result<bool, (Option<Arc<Session>>, DiagRecord)> {
+        match info::txn_capable_value(dbc) {
+            Ok(SQL_TC_NONE) => Ok(false),
+            Ok(_) => Ok(true),
+            Err(InfoError::Transport(error)) => {
+                let timeout = matches!(error, IpcError::Timeout { .. });
+                let cancelled = matches!(error, IpcError::Cancelled);
+                let transport = !timeout && !cancelled && !error.is_request_failure();
+                finish_dbc(
+                    dbc.diags(),
+                    self,
+                    dbc,
+                    Err(request_failure(
+                        error,
+                        SqlState::ConnectionTimeoutExpired,
+                        SqlState::ConnectionFailureDuringTransaction,
+                        " during end_tran",
+                    )),
+                );
+                let record = first_end_tran_record(dbc);
+                let failed = transport.then(|| Arc::clone(session));
+                Err((failed, record))
+            }
+            Err(error) => {
+                info::post_info_error(dbc, error);
+                Err((None, first_end_tran_record(dbc)))
+            }
+        }
+    }
+
     /// Send one connection's `end_tran` request and classify the outcome for
     /// the environment fan-out.
     fn end_tran_one(
@@ -1609,22 +1658,16 @@ impl Environment {
             },
             deadline,
         );
-        let first_record =
-            || {
-                dbc.diags().records().into_iter().next().unwrap_or_else(|| {
-                    DiagRecord::new(SqlState::GeneralError, 0, "end_tran failed")
-                })
-            };
         match reply {
             Ok(response::Body::Operation(reply)) => match map_end_tran_reply(dbc.diags(), &reply) {
                 SQL_SUCCESS => EndTranOutcome::Success,
-                SQL_SUCCESS_WITH_INFO => EndTranOutcome::Warning(first_record()),
-                _ => EndTranOutcome::Failure(first_record()),
+                SQL_SUCCESS_WITH_INFO => EndTranOutcome::Warning(first_end_tran_record(dbc)),
+                _ => EndTranOutcome::Failure(first_end_tran_record(dbc)),
             },
             Ok(_) => {
                 dbc.diags()
                     .unexpected_reply(SqlState::GeneralError, "end_tran");
-                EndTranOutcome::Failure(first_record())
+                EndTranOutcome::Failure(first_end_tran_record(dbc))
             }
             Err(error) => {
                 let timeout = matches!(error, IpcError::Timeout { .. });
@@ -1641,7 +1684,7 @@ impl Environment {
                         " during end_tran",
                     )),
                 );
-                let record = first_record();
+                let record = first_end_tran_record(dbc);
                 if timeout {
                     EndTranOutcome::Timeout(record)
                 } else if transport {
@@ -1652,6 +1695,14 @@ impl Environment {
             }
         }
     }
+}
+
+fn first_end_tran_record(dbc: &Connection) -> DiagRecord {
+    dbc.diags()
+        .records()
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| DiagRecord::new(SqlState::GeneralError, 0, "end_tran failed"))
 }
 
 impl Drop for Environment {
@@ -3625,12 +3676,12 @@ mod tests {
     // --- SQLEndTran environment fan-out (ADR 0036) ---
 
     fn transaction_env(
-        supports_transactions: bool,
+        supports_txn_capable: bool,
     ) -> (Arc<Environment>, Arc<FakeSidecarClient>, handles::EnvId) {
         let client = Arc::new(FakeSidecarClient::new());
         client.push_reply(response::Body::Hello(HelloResponse {
             version: PROTOCOL_VERSION,
-            supports_transactions,
+            supports_txn_capable,
             ..Default::default()
         }));
         client.push_reply(operation(true));
@@ -3652,6 +3703,7 @@ mod tests {
     ) -> (Arc<Connection>, handles::DbcId) {
         let dbc_id = handles::alloc_dbc(env_id, WireConnId::new(connection_id)).expect("dbc");
         let dbc = handles::get_dbc(dbc_id).expect("dbc");
+        dbc.cache_txn_capable(crate::odbc::SQL_TC_DML);
         dbc.mark_connected();
         if manual_commit {
             dbc.attributes()
@@ -3663,11 +3715,11 @@ mod tests {
     fn bound_session(
         env: &Environment,
         key: &str,
-        supports_transactions: bool,
+        supports_txn_capable: bool,
     ) -> (Arc<Session>, Arc<FakeSidecarClient>) {
         let client = Arc::new(FakeSidecarClient::new());
         client.install_capabilities(SidecarCapabilities {
-            supports_transactions,
+            supports_txn_capable,
             ..Default::default()
         });
         let session = Arc::new(Session::create(false));
@@ -4298,6 +4350,66 @@ mod tests {
             before,
             "a deferred write that does not fail posts nothing"
         );
+    }
+
+    #[test]
+    fn end_tran_env_skips_txn_capable_none_and_forwards_other_values() {
+        let (env, client, env_id) = transaction_env(true);
+        let (capable, _capable_id) = connected_dbc(env_id, 1, true);
+        capable.cache_txn_capable(crate::odbc::SQL_TC_ALL);
+        let (none, _none_id) = connected_dbc(env_id, 2, true);
+        none.cache_txn_capable(crate::odbc::SQL_TC_NONE);
+        let (_dml, _dml_id) = connected_dbc(env_id, 3, true);
+        client.push_reply(operation(true));
+        client.push_reply(operation(true));
+        assert_eq!(env.end_tran(SQL_COMMIT), SQL_SUCCESS);
+        assert_eq!(
+            end_tran_requests(&client),
+            vec![
+                (1, EndTranOperation::Commit as i32),
+                (3, EndTranOperation::Commit as i32),
+            ]
+        );
+        assert!(none.diags().is_empty());
+    }
+
+    #[test]
+    fn end_tran_env_txn_capable_query_failure_is_recorded_and_continues() {
+        let (env, client, env_id) = transaction_env(true);
+        let (failing, _failing_id) = connected_dbc(env_id, 1, true);
+        failing.clear_dbms_cache();
+        let (other, _other_id) = connected_dbc(env_id, 2, true);
+        client.push_reply(response::Body::GetInfo(flex_odbc_proto::GetInfoResponse {
+            success: false,
+            sql_state: "42000".to_owned(),
+            error_message: "query refused".to_owned(),
+            ..Default::default()
+        }));
+        client.push_reply(operation(true));
+        assert_eq!(env.end_tran(SQL_COMMIT), SQL_ERROR);
+        assert_eq!(failing.diags().records()[0].state_str(), "42000");
+        assert!(other.diags().is_empty());
+        assert_eq!(env.diags().records()[0].state_str(), "42000");
+        assert_eq!(
+            end_tran_requests(&client),
+            vec![(2, EndTranOperation::Commit as i32)]
+        );
+        assert_eq!(client.shutdown_count(), 0);
+    }
+
+    #[test]
+    fn end_tran_env_txn_capable_query_transport_failure_marks_the_session() {
+        let (env, client, env_id) = transaction_env(true);
+        let (first, _first_id) = connected_dbc(env_id, 1, true);
+        first.clear_dbms_cache();
+        let (second, _second_id) = connected_dbc(env_id, 2, true);
+        client.push_failure(IpcError::Closed);
+        assert_eq!(env.end_tran(SQL_COMMIT), SQL_ERROR);
+        assert_eq!(first.diags().records()[0].state_str(), "08007");
+        assert_eq!(second.diags().records()[0].state_str(), "08007");
+        assert_eq!(env.diags().records()[0].state_str(), "08007");
+        assert!(end_tran_requests(&client).is_empty());
+        assert_eq!(client.shutdown_count(), 1);
     }
 
     #[path = "../../weak_restore_tests.rs"]

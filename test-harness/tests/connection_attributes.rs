@@ -227,9 +227,9 @@ fn connection_attributes() {
     // --- Error mapping ---
     assert_eq!(
         set_attribute(dbc, SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF),
-        SQL_ERROR
+        SQL_SUCCESS_WITH_INFO
     );
-    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HYC00", "autocommit off");
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "01S02", "autocommit off");
     assert_eq!(
         set_attribute(dbc, SQL_ATTR_TXN_ISOLATION, SQL_TXN_SERIALIZABLE),
         SQL_ERROR
@@ -398,12 +398,13 @@ fn connection_attributes_forwarded_policy() {
         (SQL_SUCCESS, 45)
     );
 
-    // Autocommit and transaction isolation accept only their supported value.
+    // Under SQL_TC_NONE autocommit off warns 01S02 and stays ON; an invalid
+    // value is HY024. Transaction isolation accepts only its supported value.
     assert_eq!(
         set_attribute(dbc, SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF),
-        SQL_ERROR
+        SQL_SUCCESS_WITH_INFO
     );
-    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HYC00", "autocommit off");
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "01S02", "autocommit off");
     assert_eq!(set_attribute(dbc, SQL_ATTR_AUTOCOMMIT, 99), SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY024", "invalid autocommit");
     assert_eq!(

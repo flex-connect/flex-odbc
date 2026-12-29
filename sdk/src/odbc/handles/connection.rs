@@ -14,10 +14,12 @@ use crate::odbc::attributes::AutocommitMirror;
 use crate::odbc::auth::RefreshContext;
 use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::error::finish_dbc;
+use crate::odbc::info::{self, InfoError};
 use crate::odbc::response::{map_end_tran_reply, request_failure};
 use crate::odbc::sql_normalize::Normalizer;
 use crate::odbc::{
-    SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLRETURN, SQLSMALLINT, SQLUSMALLINT,
+    SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQL_TC_NONE, SQLRETURN, SQLSMALLINT,
+    SQLUSMALLINT,
 };
 use crate::odbc_info::InfoValue;
 use crate::sync::MutexExt;
@@ -305,12 +307,6 @@ impl Connection {
     /// Whether the bound session's sidecar opted out of host normalization.
     pub(crate) fn supports_raw_sql(&self) -> bool {
         self.capabilities().supports_raw_sql
-    }
-
-    /// Whether the bound session's sidecar advertised transaction execution
-    /// (`HelloResponse.supports_transactions`, bit 23 alone; ADR 0036).
-    pub(crate) fn transaction_capable(&self) -> bool {
-        self.capabilities().supports_transactions
     }
 
     /// Whether any live statement on this connection is in `SQL_NEED_DATA`.
@@ -679,11 +675,12 @@ impl Connection {
     /// `SQLEndTran` for a connection scope.
     ///
     /// Validation order: `CompletionType` (`HY012`), connected (`08003`), a
-    /// statement in `SQL_NEED_DATA` (`HY010`). A connection whose sidecar is
-    /// not transaction-capable, or whose autocommit mirror is `On`, is the
-    /// shipped local no-op success. Otherwise the commit or rollback is
-    /// forwarded as `end_tran` on the connection-scoped request path under
-    /// `SQL_ATTR_CONNECTION_TIMEOUT` (ADR 0036).
+    /// statement in `SQL_NEED_DATA` (`HY010`). With the autocommit mirror `On`
+    /// or the sidecar's `SQL_TXN_CAPABLE` `SQL_TC_NONE` the call is a local
+    /// no-op success. Otherwise (manual commit and a transaction-capable
+    /// sidecar, 1-4) the commit or rollback is forwarded as `end_tran` on the
+    /// connection-scoped request path under `SQL_ATTR_CONNECTION_TIMEOUT`
+    /// (ADR 0036).
     pub fn end_tran(&self, completion_type: SQLSMALLINT) -> SQLRETURN {
         if completion_type != SQL_COMMIT && completion_type != SQL_ROLLBACK {
             self.diags.set(
@@ -714,11 +711,29 @@ impl Connection {
             );
             return SQL_ERROR;
         }
-        if !self.transaction_capable() || self.attributes.autocommit() == AutocommitMirror::On {
+        if self.attributes.autocommit() == AutocommitMirror::On {
             self.diags.clear();
             return SQL_SUCCESS;
         }
-        self.forward_end_tran(completion_type)
+        match info::txn_capable_value(self) {
+            Ok(SQL_TC_NONE) => {
+                self.diags.clear();
+                SQL_SUCCESS
+            }
+            Ok(_) => self.forward_end_tran(completion_type),
+            Err(InfoError::Transport(error)) => finish_dbc(
+                &self.diags,
+                &self.env,
+                self,
+                Err(request_failure(
+                    error,
+                    SqlState::ConnectionTimeoutExpired,
+                    SqlState::ConnectionFailureDuringTransaction,
+                    " during end_tran",
+                )),
+            ),
+            Err(error) => info::post_info_error(self, error),
+        }
     }
 
     /// Send `end_tran` for a manual-commit connection and map the reply with
@@ -844,15 +859,16 @@ mod tests {
     use crate::odbc::handles::statement::{DataAtExecutionState, DataAtExecutionTarget};
     use crate::odbc::handles::{self, EnvReady};
     use crate::odbc::{
-        SQL_AUTOCOMMIT_OFF, SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO,
+        SQL_AUTOCOMMIT_OFF, SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS,
+        SQL_SUCCESS_WITH_INFO, SQL_TC_ALL, SQL_TC_DML, SQL_TC_NONE, SQL_TXN_CAPABLE, SQLUSMALLINT,
     };
     use crate::odbc_types::{SQL_HANDLE_DBC, SQL_HANDLE_ENV};
     use crate::sidecar::test_support::{FakeSidecarClient, FakeSidecarConnector};
     use crate::sidecar::{NotifyOutcome, SidecarConnector};
     use crate::transport::GrpcClientPlan;
     use flex_odbc_proto::{
-        EndTranOperation, HelloResponse, OperationResponse, OperationStatus, PrepareRequest,
-        request, response,
+        EndTranOperation, GetInfoResponse, HelloResponse, OperationResponse, OperationStatus,
+        PrepareRequest, get_info_response, request, response,
     };
     use std::sync::Arc;
 
@@ -874,7 +890,7 @@ mod tests {
     }
 
     fn connected_dbc(
-        supports_transactions: bool,
+        txn_capable: SQLUSMALLINT,
     ) -> (
         Arc<Connection>,
         Arc<FakeSidecarClient>,
@@ -884,7 +900,7 @@ mod tests {
         let client = Arc::new(FakeSidecarClient::new());
         client.push_reply(response::Body::Hello(HelloResponse {
             version: crate::ipc::PROTOCOL_VERSION,
-            supports_transactions,
+            supports_txn_capable: true,
             ..Default::default()
         }));
         client.push_reply(response::Body::Operation(OperationResponse {
@@ -901,6 +917,7 @@ mod tests {
         );
         let dbc_id = handles::alloc_dbc(env_id, WireConnId::new(1)).expect("dbc");
         let dbc = handles::get_dbc(dbc_id).expect("dbc");
+        dbc.cache_txn_capable(txn_capable);
         dbc.mark_connected();
         (dbc, client, env_id, dbc_id)
     }
@@ -951,21 +968,84 @@ mod tests {
     }
 
     #[test]
-    fn end_tran_is_a_local_noop_without_the_execution_capability_or_with_mirror_on() {
-        let (dbc, client, _env_id, _dbc_id) = connected_dbc(false);
+    fn end_tran_is_a_local_noop_with_txn_capable_none_or_with_mirror_on() {
+        let (dbc, client, _env_id, _dbc_id) = connected_dbc(SQL_TC_NONE);
         dbc.attributes().record_autocommit(SQL_AUTOCOMMIT_OFF);
         assert_eq!(dbc.end_tran(SQL_COMMIT), SQL_SUCCESS);
+        assert!(dbc.diags().is_empty());
         assert!(end_tran_requests(&client).is_empty());
 
-        let (dbc, client, _env_id, _dbc_id) = connected_dbc(true);
+        let (dbc, client, _env_id, _dbc_id) = connected_dbc(SQL_TC_DML);
+        let before = client.requests().len();
         assert_eq!(dbc.attributes().autocommit(), AutocommitMirror::On);
         assert_eq!(dbc.end_tran(SQL_ROLLBACK), SQL_SUCCESS);
+        assert_eq!(
+            client.requests().len(),
+            before,
+            "mirror On sends no SQL_TXN_CAPABLE query and no end_tran"
+        );
         assert!(end_tran_requests(&client).is_empty());
     }
 
     #[test]
+    fn end_tran_queries_uncached_txn_capable_and_forwards_when_capable() {
+        let (dbc, client, _env_id, _dbc_id) = connected_dbc(SQL_TC_DML);
+        dbc.clear_dbms_cache();
+        dbc.attributes().record_autocommit(SQL_AUTOCOMMIT_OFF);
+        client.push_reply(response::Body::GetInfo(GetInfoResponse {
+            success: true,
+            value: Some(get_info_response::Value::Number(i64::from(SQL_TC_ALL))),
+            ..Default::default()
+        }));
+        client.push_reply(operation(OperationStatus::Success, true));
+        assert_eq!(dbc.end_tran(SQL_COMMIT), SQL_SUCCESS);
+        let requests = client.requests();
+        let get_info_position = requests
+            .iter()
+            .position(|(_, body)| {
+                matches!(
+                    body,
+                    request::Body::GetInfo(get_info)
+                        if get_info.info_type == u32::from(SQL_TXN_CAPABLE)
+                )
+            })
+            .expect("SQL_TXN_CAPABLE query");
+        let end_tran_position = requests
+            .iter()
+            .position(|(_, body)| matches!(body, request::Body::EndTran(_)))
+            .expect("end_tran request");
+        assert!(get_info_position < end_tran_position);
+        assert_eq!(
+            end_tran_requests(&client),
+            vec![(1, EndTranOperation::Commit as i32)]
+        );
+    }
+
+    #[test]
+    fn end_tran_txn_capable_query_failure_posts_diagnostics_without_end_tran() {
+        let (dbc, client, _env_id, _dbc_id) = connected_dbc(SQL_TC_DML);
+        dbc.clear_dbms_cache();
+        dbc.attributes().record_autocommit(SQL_AUTOCOMMIT_OFF);
+        client.push_reply(response::Body::GetInfo(GetInfoResponse {
+            success: false,
+            sql_state: "42000".to_owned(),
+            error_message: "query refused".to_owned(),
+            ..Default::default()
+        }));
+        assert_eq!(dbc.end_tran(SQL_COMMIT), SQL_ERROR);
+        assert_eq!(dbc.diags().records()[0].state_str(), "42000");
+        assert!(end_tran_requests(&client).is_empty());
+
+        client.push_failure(IpcError::Closed);
+        assert_eq!(dbc.end_tran(SQL_COMMIT), SQL_ERROR);
+        assert_eq!(dbc.diags().records()[0].state_str(), "08007");
+        assert!(end_tran_requests(&client).is_empty());
+        assert_eq!(client.shutdown_count(), 1);
+    }
+
+    #[test]
     fn end_tran_forwards_commit_and_rollback_when_capable_and_manual_commit() {
-        let (dbc, client, _env_id, _dbc_id) = connected_dbc(true);
+        let (dbc, client, _env_id, _dbc_id) = connected_dbc(SQL_TC_DML);
         dbc.attributes().record_autocommit(SQL_AUTOCOMMIT_OFF);
         client.push_reply(operation(OperationStatus::Success, true));
         assert_eq!(dbc.end_tran(SQL_COMMIT), SQL_SUCCESS);
@@ -982,7 +1062,7 @@ mod tests {
 
     #[test]
     fn end_tran_forwards_when_the_mirror_is_unknown() {
-        let (dbc, client, _env_id, _dbc_id) = connected_dbc(true);
+        let (dbc, client, _env_id, _dbc_id) = connected_dbc(SQL_TC_DML);
         dbc.attributes().record_autocommit_unknown();
         client.push_reply(operation(OperationStatus::Success, true));
         assert_eq!(dbc.end_tran(SQL_COMMIT), SQL_SUCCESS);
@@ -991,7 +1071,7 @@ mod tests {
 
     #[test]
     fn end_tran_maps_warning_and_failure_replies() {
-        let (dbc, client, _env_id, _dbc_id) = connected_dbc(true);
+        let (dbc, client, _env_id, _dbc_id) = connected_dbc(SQL_TC_DML);
         dbc.attributes().record_autocommit(SQL_AUTOCOMMIT_OFF);
         client.push_reply(operation(OperationStatus::SuccessWithInfo, true));
         assert_eq!(dbc.end_tran(SQL_COMMIT), SQL_SUCCESS_WITH_INFO);
@@ -1010,7 +1090,7 @@ mod tests {
 
     #[test]
     fn end_tran_unexpected_reply_is_hy000() {
-        let (dbc, client, _env_id, _dbc_id) = connected_dbc(true);
+        let (dbc, client, _env_id, _dbc_id) = connected_dbc(SQL_TC_DML);
         dbc.attributes().record_autocommit(SQL_AUTOCOMMIT_OFF);
         client.push_reply(response::Body::Attribute(Default::default()));
         assert_eq!(dbc.end_tran(SQL_COMMIT), SQL_ERROR);
@@ -1019,7 +1099,7 @@ mod tests {
 
     #[test]
     fn end_tran_maps_timeout_cancel_and_transport_failures() {
-        let (dbc, client, _env_id, _dbc_id) = connected_dbc(true);
+        let (dbc, client, _env_id, _dbc_id) = connected_dbc(SQL_TC_DML);
         dbc.attributes().record_autocommit(SQL_AUTOCOMMIT_OFF);
 
         client.push_failure(IpcError::Timeout { deadline_ms: 1 });
@@ -1038,13 +1118,13 @@ mod tests {
 
     #[test]
     fn end_tran_validates_completion_type_and_connection_state() {
-        let (dbc, client, _env_id, _dbc_id) = connected_dbc(true);
+        let (dbc, client, _env_id, _dbc_id) = connected_dbc(SQL_TC_DML);
         dbc.attributes().record_autocommit(SQL_AUTOCOMMIT_OFF);
         assert_eq!(dbc.end_tran(2), SQL_ERROR);
         assert_eq!(dbc.diags().records()[0].state_str(), "HY012");
         assert!(end_tran_requests(&client).is_empty());
 
-        let (unconnected, client, _env_id, _dbc_id) = connected_dbc(true);
+        let (unconnected, client, _env_id, _dbc_id) = connected_dbc(SQL_TC_DML);
         unconnected.take_connected();
         unconnected
             .attributes()
@@ -1056,7 +1136,7 @@ mod tests {
 
     #[test]
     fn end_tran_is_hy010_while_a_statement_is_in_need_data() {
-        let (dbc, client, _env_id, dbc_id) = connected_dbc(true);
+        let (dbc, client, _env_id, dbc_id) = connected_dbc(SQL_TC_DML);
         dbc.attributes().record_autocommit(SQL_AUTOCOMMIT_OFF);
         let stmt_id = handles::alloc_stmt(dbc_id).expect("stmt");
         let stmt = handles::get_stmt(stmt_id).expect("stmt");
@@ -1068,14 +1148,6 @@ mod tests {
         assert_eq!(dbc.end_tran(SQL_COMMIT), SQL_ERROR);
         assert_eq!(dbc.diags().records()[0].state_str(), "HY010");
         assert!(end_tran_requests(&client).is_empty());
-    }
-
-    #[test]
-    fn transaction_capability_uses_bit_23_alone() {
-        let (dbc, _client, _env_id, _dbc_id) = connected_dbc(true);
-        assert!(dbc.transaction_capable());
-        let (dbc, _client, _env_id, _dbc_id) = connected_dbc(false);
-        assert!(!dbc.transaction_capable());
     }
 
     fn unconnected_connection() -> Connection {
@@ -1193,7 +1265,7 @@ mod tests {
 
     #[test]
     fn failed_release_records_and_resends_disconnect_then_free_connect() {
-        let (dbc, client, env_id, dbc_id) = connected_dbc(false);
+        let (dbc, client, env_id, dbc_id) = connected_dbc(SQL_TC_NONE);
         let env = handles::env_object(env_id).expect("env");
         let (second, second_id) = second_connection_on_session(env_id);
         let session = env.session_for_dbc(&dbc);
@@ -1267,7 +1339,7 @@ mod tests {
 
     #[test]
     fn failed_disconnect_with_successful_free_connect_leaves_no_orphan() {
-        let (dbc, client, env_id, dbc_id) = connected_dbc(false);
+        let (dbc, client, env_id, dbc_id) = connected_dbc(SQL_TC_NONE);
         let env = handles::env_object(env_id).expect("env");
         let (second, second_id) = second_connection_on_session(env_id);
         let session = env.session_for_dbc(&dbc);
@@ -1305,7 +1377,7 @@ mod tests {
 
     #[test]
     fn failed_release_resend_keeps_the_orphan() {
-        let (dbc, client, env_id, dbc_id) = connected_dbc(false);
+        let (dbc, client, env_id, dbc_id) = connected_dbc(SQL_TC_NONE);
         let env = handles::env_object(env_id).expect("env");
         let (second, second_id) = second_connection_on_session(env_id);
         let session = env.session_for_dbc(&dbc);
@@ -1400,7 +1472,7 @@ mod tests {
 
     #[test]
     fn successful_free_connect_resend_clears_a_pending_disconnect() {
-        let (dbc, client, env_id, dbc_id) = connected_dbc(false);
+        let (dbc, client, env_id, dbc_id) = connected_dbc(SQL_TC_NONE);
         let env = handles::env_object(env_id).expect("env");
         let (second, second_id) = second_connection_on_session(env_id);
         let session = env.session_for_dbc(&dbc);
@@ -1438,7 +1510,7 @@ mod tests {
 
     #[test]
     fn deferred_release_failure_records_the_orphan() {
-        let (dbc, client, env_id, dbc_id) = connected_dbc(false);
+        let (dbc, client, env_id, dbc_id) = connected_dbc(SQL_TC_NONE);
         let env = handles::env_object(env_id).expect("env");
         let (second, second_id) = second_connection_on_session(env_id);
         let session = env.session_for_dbc(&dbc);
@@ -1494,7 +1566,7 @@ mod tests {
     fn deferred_disconnect_failure_is_superseded_by_free_connect() {
         // A deferred disconnect failure reported after free_connect succeeded is
         // superseded and leaves no orphan.
-        let (dbc, client, env_id, dbc_id) = connected_dbc(false);
+        let (dbc, client, env_id, dbc_id) = connected_dbc(SQL_TC_NONE);
         let env = handles::env_object(env_id).expect("env");
         let (second, second_id) = second_connection_on_session(env_id);
         let session = env.session_for_dbc(&dbc);
@@ -1531,7 +1603,7 @@ mod tests {
         // A failed disconnect followed by a deferred free_connect records
         // nothing if the deferred write succeeds, and records both orphans in
         // order if it fails.
-        let (dbc, client, env_id, dbc_id) = connected_dbc(false);
+        let (dbc, client, env_id, dbc_id) = connected_dbc(SQL_TC_NONE);
         let env = handles::env_object(env_id).expect("env");
         let (second, second_id) = second_connection_on_session(env_id);
         let session = env.session_for_dbc(&dbc);
@@ -1560,7 +1632,7 @@ mod tests {
         );
         free_connection_handles(env_id, &[second_id, dbc_id]);
 
-        let (dbc, client, env_id, dbc_id) = connected_dbc(false);
+        let (dbc, client, env_id, dbc_id) = connected_dbc(SQL_TC_NONE);
         let env = handles::env_object(env_id).expect("env");
         let (second, second_id) = second_connection_on_session(env_id);
         let session = env.session_for_dbc(&dbc);
@@ -1601,7 +1673,7 @@ mod tests {
 
     #[test]
     fn deferred_disconnect_resend_success_clears_only_the_disconnect_orphan() {
-        let (dbc, client, env_id, dbc_id) = connected_dbc(false);
+        let (dbc, client, env_id, dbc_id) = connected_dbc(SQL_TC_NONE);
         let env = handles::env_object(env_id).expect("env");
         let (second, second_id) = second_connection_on_session(env_id);
         let session = env.session_for_dbc(&dbc);
@@ -1650,7 +1722,7 @@ mod tests {
 
     #[test]
     fn deferred_free_connect_resend_success_clears_both_orphans() {
-        let (dbc, client, env_id, dbc_id) = connected_dbc(false);
+        let (dbc, client, env_id, dbc_id) = connected_dbc(SQL_TC_NONE);
         let env = handles::env_object(env_id).expect("env");
         let (second, second_id) = second_connection_on_session(env_id);
         let session = env.session_for_dbc(&dbc);
@@ -1692,7 +1764,7 @@ mod tests {
 
     #[test]
     fn failed_deferred_disconnect_is_superseded_by_successful_deferred_free_connect() {
-        let (dbc, client, env_id, dbc_id) = connected_dbc(false);
+        let (dbc, client, env_id, dbc_id) = connected_dbc(SQL_TC_NONE);
         let env = handles::env_object(env_id).expect("env");
         let (second, second_id) = second_connection_on_session(env_id);
         let session = env.session_for_dbc(&dbc);
