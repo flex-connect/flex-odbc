@@ -1,4 +1,5 @@
 id,kind,state,track,priority,effort,date,title,task,pr,plan,updated
+W34,issue,open,workflow,high,M,2026-12-29,"runner delivery guard and conflict repair fail on catch-up merges, behind branches, and denied git merge",,#1072,,2026-12-29
 G7-1,grooming,open,workflow,high,L,2026-12-27,"one model reviews its own work, and merges are automatic",,,PT-06,2026-12-27
 G7-3,grooming,open,workflow,high,L,2026-12-27,the frozen-fixture rule is not enforced on the main delivery path,,,PT-21,2026-12-27
 G7-6,grooming,open,workflow,high,L,2026-12-27,"""one ODBC function per PR"" is the rule, but recent PRs are large bundles",,,PT-21,2026-12-27

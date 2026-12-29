@@ -34,7 +34,9 @@ You are the coder for flex-odbc.
   documented deviation in `docs/deferred.md`, never the expectation. Never edit
   the baseline yourself to make a test pass.
 - Work in the task worktree and branch the architect provides (roadmap D5);
-  do not create or switch worktrees yourself.
+  do not create or switch worktrees yourself. Do not rebase, replay,
+  cherry-pick onto `origin/main`, `git update-ref`, or recreate the branch. If
+  the gate fails only because of drift on `main`, stop and report it.
 - Publish coder sub-stage progress through queue-control's locked checkpoint as
   each sub-stage completes, passing the absolute queue path:
   `.\scripts\queue-control.ps1 -Checkpoint <task-id> -Event <slug> -Detail
@@ -51,8 +53,9 @@ You are the coder for flex-odbc.
   <crate> --test <name> -- --test-threads=1`, or a `--replay`-only harness
   run). Right before handoff, run once: `.\scripts\gate.ps1`. It skips the
   Rust gate for a documentation-only diff and otherwise runs fmt, clippy, and
-  `test.ps1 -Parallel`; pass `-Sequential` to confirm a parallel failure. Use
-  PowerShell on Windows (see `CLAUDE.md`).
+  `test.ps1 -Parallel`; pass `-Sequential` to confirm a parallel failure. The
+  gate reuses a prior green Rust result when only docs changed since that
+  green tree. Use PowerShell on Windows (see `CLAUDE.md`).
 - Report in 40 lines or fewer: files changed, commands and pass/fail, deferred
   items. No plan recap. No pasted logs or diffs — failing test names and the
   first error line only.
@@ -64,17 +67,20 @@ You are the coder for flex-odbc.
 names the task, replay source, conflict paths, and any known deterministic CI
 failure; those override the normal fixture/implementation flow.
 
-- Fetch, then replay the reviewed commits onto `origin/main` exactly as the
-  brief specifies: `git checkout -B <branch> origin/main`, then cherry-pick the
-  commits from the brief's replay source that `origin/main` lacks, oldest
-  first. Resolve textual conflicts by keeping the reviewed slice content plus
-  main's changes. Never drop reviewed code to make a conflict disappear.
+- Fetch, then check out the task branch. The runner starts the merge of
+  `origin/main`. When the merge conflicts, the runner leaves it in progress:
+  resolve each conflict keeping the reviewed slice content plus main's changes,
+  run `git add` on the resolved files, and commit the merge. Do not run
+  `git merge`; it is denied. Never drop reviewed code to make a conflict
+  disappear. Do not rebase, replay, cherry-pick onto `origin/main`,
+  `git update-ref`, or recreate the branch.
 - Never amend a reviewed commit. If the brief names a known deterministic CI
-  failure, add at most one fix commit on top of the replayed commits. Do not
+  failure, add at most one fix commit on top of the merge. Do not
   change behavior otherwise.
 - Run only targeted checks while repairing: `cargo fmt --all -- --check` and a
-  targeted `cargo check` for the crates the replay touches. The runner runs the
-  full gate on the final tip.
+  targeted `cargo check` for the crates the merge touches. In combined mode
+  (a fix commit on top of the merge) the runner runs the full gate on the
+  final tip; otherwise it verifies the merge and pushes.
 - Do not push, open or merge a PR, rewrite the branch, or edit specs,
   baselines, protocol definitions, or expectations. Do not edit `.claude/`.
 - If the conflict is substantive (a spec, baseline, or protocol change), or you

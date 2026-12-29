@@ -34,7 +34,8 @@ You are the tester for flex-odbc. Follow
 - Never hand-edit `test-data/expected/*`. Never edit `sdk/`, `proto/`,
   `samples/`, or scripts.
 - Work in the task worktree and branch the architect provides (roadmap D5);
-  do not create or switch worktrees yourself.
+  do not create or switch worktrees yourself. Do not rebase, replay,
+  cherry-pick onto `origin/main`, `git update-ref`, or recreate the branch.
 - Run `dotnet build` / `dotnet run` with PowerShell, not the Bash tool.
 - The ODBC reference decides behavior and SQLSTATEs; a capture is the oracle
   only where the reference is silent or explicitly driver-defined. If a capture

@@ -587,9 +587,27 @@ function Get-TriageGatePlan([string[]]$Paths) {
         return [pscustomobject]@{ Kind = 'full'; TimeoutMinutes = 20; Command = $gateCommand }
     }
     # Mirror scripts/gate.ps1 Test-DocsOnly: docs/ and *.md outside the tooling
-    # and configuration directories.
+    # and configuration directories, minus docs files that Rust tests read.
     $docsOnly = $true
+    $rustDocs = @(
+        'docs/developer/sidecar-guide.md',
+        'docs/developer/grpc-deployment.md',
+        'docs/adr/0003-odbc-object-model.md',
+        'docs/adr/0005-dsn-setup-dialog.md',
+        'docs/adr/0007-grpc-transport.md',
+        'docs/adr/0007-grpc-transport-grill-notes.md',
+        'docs/adr/0023-server-sdk-router.md',
+        'docs/agent-changes/gitattributes-agent-dir-normalize.md',
+        'docs/deferred.md',
+        'docs/deferred/open.md',
+        'AGENTS.md',
+        'CONTRIBUTING.md'
+    )
     foreach ($path in $paths) {
+        if ($rustDocs -contains $path -or $path -like 'docs/deferred/archive/*') {
+            $docsOnly = $false
+            break
+        }
         if ($path -like 'docs/*') { continue }
         if ($path -like '.claude/*' -or $path -like 'config/*' -or
             $path -like 'scripts/*' -or $path -like '.github/*') {
@@ -1148,6 +1166,45 @@ function Register-InvalidTriageVerdict([string]$TaskId, [string]$Detail, [string
     Add-AttemptLogLine $LogPath $line
 }
 
+# acceptEdits: the triage child may repair a mechanical failure directly.
+# The disallow list enforces the brief: it cannot push, mutate a PR, rewrite a
+# branch, or mutate the queue itself. Read-only gh pr view/list/checks/diff
+# stays available for diagnosis. The runner owns delivery and remains the sole
+# queue mutator.
+function Get-TriageDeniedTools {
+    @(
+        'Bash(git push:*)', 'PowerShell(git push:*)',
+        'Bash(gh pr create:*)', 'PowerShell(gh pr create:*)',
+        'Bash(gh pr merge:*)', 'PowerShell(gh pr merge:*)',
+        'Bash(gh pr comment:*)', 'PowerShell(gh pr comment:*)',
+        'Bash(gh pr ready:*)', 'PowerShell(gh pr ready:*)',
+        'Bash(git reset:*)', 'PowerShell(git reset:*)',
+        'Bash(git rebase:*)', 'PowerShell(git rebase:*)',
+        'Bash(git merge:*)', 'PowerShell(git merge:*)',
+        'Bash(git cherry-pick:*)', 'PowerShell(git cherry-pick:*)',
+        'Bash(git update-ref:*)', 'PowerShell(git update-ref:*)',
+        'Bash(git switch -c:*)', 'PowerShell(git switch -c:*)',
+        'Bash(git switch -C:*)', 'PowerShell(git switch -C:*)',
+        'Bash(git checkout -B:*)', 'PowerShell(git checkout -B:*)',
+        'Bash(git checkout -f:*)', 'PowerShell(git checkout -f:*)',
+        'Bash(git checkout --force:*)', 'PowerShell(git checkout --force:*)',
+        'Bash(git branch -f:*)', 'PowerShell(git branch -f:*)',
+        'Bash(git branch -D:*)', 'PowerShell(git branch -D:*)',
+        'Bash(git branch --delete:*)', 'PowerShell(git branch --delete:*)',
+        'Bash(git branch --force:*)', 'PowerShell(git branch --force:*)',
+        'Bash(git pull --rebase:*)', 'PowerShell(git pull --rebase:*)',
+        'Bash(git pull -r:*)', 'PowerShell(git pull -r:*)',
+        'Bash(git pull --no-rebase:*)', 'PowerShell(git pull --no-rebase:*)',
+        'Bash(git pull origin main:*)', 'PowerShell(git pull origin main:*)',
+        'Bash(git pull origin main)', 'PowerShell(git pull origin main)',
+        'Bash(git -C:*)', 'PowerShell(git -C:*)',
+        'Bash(git -c:*)', 'PowerShell(git -c:*)',
+        'Bash(git worktree:*)', 'PowerShell(git worktree:*)',
+        'Bash(*queue-control.ps1*)', 'PowerShell(*queue-control.ps1*)',
+        'Bash(*queue-runner.ps1*)', 'PowerShell(*queue-runner.ps1*)'
+    )
+}
+
 function Invoke-TriageTask([string]$TaskId) {
     $queue = Read-Queue
     $task = Find-Task $queue $TaskId
@@ -1158,24 +1215,7 @@ function Invoke-TriageTask([string]$TaskId) {
     # verified as a new commit on the task branch.
     $tipBefore = Get-TaskBranchTip ([string]$task.branch)
     $brief = Build-TriageBrief $task $logPath
-    # acceptEdits: the triage child may repair a mechanical failure directly.
-    # The disallow list enforces the brief: it cannot push, mutate a PR,
-    # rewrite a branch, or mutate the queue itself. Read-only gh pr
-    # view/list/checks/diff stays available for diagnosis. The runner owns
-    # delivery and remains the sole queue mutator.
-    $denied = @(
-        'Bash(git push:*)', 'PowerShell(git push:*)',
-        'Bash(gh pr create:*)', 'PowerShell(gh pr create:*)',
-        'Bash(gh pr merge:*)', 'PowerShell(gh pr merge:*)',
-        'Bash(gh pr comment:*)', 'PowerShell(gh pr comment:*)',
-        'Bash(gh pr ready:*)', 'PowerShell(gh pr ready:*)',
-        'Bash(git reset:*)', 'PowerShell(git reset:*)',
-        'Bash(git checkout -B:*)', 'PowerShell(git checkout -B:*)',
-        'Bash(git branch -f:*)', 'PowerShell(git branch -f:*)',
-        'Bash(git worktree:*)', 'PowerShell(git worktree:*)',
-        'Bash(*queue-control.ps1*)', 'PowerShell(*queue-control.ps1*)',
-        'Bash(*queue-runner.ps1*)', 'PowerShell(*queue-runner.ps1*)'
-    )
+    $denied = @(Get-TriageDeniedTools)
     $result = Invoke-Claude $brief $timeout $TaskId 0 'acceptEdits' $denied 'task-triage' 'triage' -AbortWhenNotBlocked
     Add-TriageOutputToLog $logPath $result
     if ($result.Aborted) {

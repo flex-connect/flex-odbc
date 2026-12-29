@@ -65,8 +65,11 @@ Stage machine:
   returns, checkpoint `reviewer-done` with `-Detail 'review provided: <clean |
   n findings>'`, so the log records the review result. Triage findings: a
   one-line fallout fix you may apply yourself and must name in your report;
-  anything substantive goes back to `task-coder` through a new Agent call, then
-  the reviewer again if needed. Before a fix starts, checkpoint
+  anything substantive goes back to `task-coder` through a new Agent call.
+  Batch every remaining `low` finding into one fix and do not spawn another
+  reviewer pass when only `low` findings remain. Re-review only when a
+  `medium` or higher finding, or a `security:` finding, remains. Before a fix
+  starts, checkpoint
   `review-fix-start` with `-Detail 'task-coder: <finding>'` (or
   `'architect: <finding>'` when you fix it yourself); after the fix commit and
   gate, checkpoint `review-fix-done` with `-Detail '<actor>: fixed <finding>;
@@ -76,7 +79,8 @@ Stage machine:
   has not, record the gate result in `notes`, set `stage: reviewed`, and stop.
   The reviewer need not repeat the full gate when the coder's green `gate-done`
   covered the exact reviewed tree and no later commit changed it; after any
-  review fix commit, the full gate runs again before `reviewed`. A
+  review fix commit, run `gate.ps1` again before `reviewed` (it reuses the
+  prior green Rust result when the fix is docs-only). A
   documentation-only diff has no coder gate to inherit, so the reviewer runs
   `gate.ps1` once (it skips the Rust gate). Record in `notes` which case
   applied. Merge is gated on this `reviewed` checkpoint plus green checks; the
@@ -91,7 +95,10 @@ Stage machine:
   `.\scripts\queue-control.ps1 -Block` on your own claimed task. A correction you can make — a wire field-number
   collision with `main`, a stale field or name in the frozen spec or ADR — is
   not a human decision: resume the tester for a spec revision, or commit a
-  documentation-only correction yourself with the reason in the notes.
+  documentation-only correction yourself with the reason in the notes. A
+  correction that touches a frozen path (`docs/test-specs/`,
+  `test-data/expected/`, `tools/sqlserver-baseline/Scenarios/`) must carry a
+  `Fixture-Revision:` trailer line in its commit message.
 
 A killed stage can leave the working tree dirty. On a retry, inspect
 `git status` and continue from the recorded stage; do not discard uncommitted
@@ -101,6 +108,12 @@ Rules:
 
 - One task, one branch, one PR. Never push to `main`. Never run two
   `task-tester`/`task-coder`/`task-reviewer` children at once for this task.
+- Do not sync with a moving `main` mid-task. Never rebase, replay, cherry-pick
+  onto `origin/main`, `git update-ref`, or recreate the branch. If the gate
+  fails only because of drift on `main` or another task's tracking rows,
+  checkpoint stage `reviewed` with `-Notes` recording the gate result and the
+  drift (`drift on main/tracking rows; runner merges origin/main at delivery`),
+  then stop. The runner merges `origin/main` at delivery.
 - Work only in the task's lane worktree (`.worktrees\lane<N>`); never use the
   primary checkout. A temporary worktree created outside the lanes under
   `.worktrees\<slug>` is removed with `git worktree remove` (and its merged
