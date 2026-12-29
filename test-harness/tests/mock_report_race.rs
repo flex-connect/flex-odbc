@@ -530,7 +530,7 @@ fn report_and_record_appends_are_serialized() {
 #[test]
 fn bench_entry_releases_cache_lock_before_report_line() {
     let root = repo_root();
-    let path = root.join("test-harness/src/bin/mock_sidecar/mod.rs");
+    let path = root.join("test-harness/src/bin/mock_sidecar/handlers/reply.rs");
     let text = match read_normalized(&path) {
         Ok(text) => text,
         Err(error) => panic!("{error}"),
@@ -539,7 +539,7 @@ fn bench_entry_releases_cache_lock_before_report_line() {
     let tokens = tokenize(&cleaned);
 
     let Some(body) = find_fn_body(&tokens, "bench_entry") else {
-        panic!("test-harness/src/bin/mock_sidecar/mod.rs: `fn bench_entry` not found");
+        panic!("test-harness/src/bin/mock_sidecar/handlers/reply.rs: `fn bench_entry` not found");
     };
 
     let mut failures = Vec::new();

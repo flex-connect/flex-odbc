@@ -71,12 +71,6 @@ pub(crate) fn type_info_advertised() -> bool {
     env_var("MOCK_SIDECAR_TYPE_INFO").is_none_or(|value| value != "0")
 }
 
-/// Whether the mock advertises `HelloResponse.supports_raw_sql`: only the
-/// `raw-sql` mode opts out of host normalization (ADR 0022 §4).
-pub(crate) fn raw_sql_advertised(mode: &str) -> bool {
-    mode == "raw-sql"
-}
-
 /// Whether the mock advertises `HelloResponse.supports_get_info_advertisement`
 /// (ADR 0028). On by default with an empty value list;
 /// `MOCK_SIDECAR_WITHHOLD_GET_INFO_VALUES=1` withholds the bit.

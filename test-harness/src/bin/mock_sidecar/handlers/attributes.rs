@@ -429,7 +429,7 @@ pub(crate) fn get_connection_attribute_value(
 /// Answer one `set_attribute` request under the forwarded policy.
 pub(crate) fn set_attribute_reply(
     request_id: u64,
-    mode: &str,
+    mode: Mode,
     session: &mut Session,
     set: SetAttributeRequest,
 ) -> Response {
@@ -438,7 +438,7 @@ pub(crate) fn set_attribute_reply(
         let Some(store) = session.connection_attributes.get_mut(&set.connection_id) else {
             return attribute_failure(request_id, "HY000", "unknown connection id");
         };
-        if mode == "set-attribute-fail" {
+        if matches!(mode, Mode::SetAttributeFail) {
             let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
             let message = env_var("MOCK_SIDECAR_MESSAGE")
                 .unwrap_or_else(|| "mock set_attribute failure".to_owned());
@@ -463,7 +463,7 @@ pub(crate) fn set_attribute_reply(
         Some(false) => return attribute_failure(request_id, "08003", "connection not open"),
         Some(true) => {}
     }
-    if mode == "set-attribute-fail" {
+    if matches!(mode, Mode::SetAttributeFail) {
         let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
         let message = env_var("MOCK_SIDECAR_MESSAGE")
             .unwrap_or_else(|| "mock set_attribute failure".to_owned());
@@ -489,7 +489,7 @@ pub(crate) fn set_attribute_reply(
 /// Answer one `get_attribute` request under the forwarded policy.
 pub(crate) fn get_attribute_reply(
     request_id: u64,
-    mode: &str,
+    mode: Mode,
     session: &Session,
     get: GetAttributeRequest,
 ) -> Response {
@@ -497,7 +497,7 @@ pub(crate) fn get_attribute_reply(
         let Some(store) = session.connection_attributes.get(&get.connection_id) else {
             return attribute_failure(request_id, "HY000", "unknown connection id");
         };
-        if mode == "get-attribute-fail" {
+        if matches!(mode, Mode::GetAttributeFail) {
             let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
             let message = env_var("MOCK_SIDECAR_MESSAGE")
                 .unwrap_or_else(|| "mock get_attribute failure".to_owned());
@@ -519,7 +519,7 @@ pub(crate) fn get_attribute_reply(
         Some(false) => return attribute_failure(request_id, "08003", "connection not open"),
         Some(true) => {}
     }
-    if mode == "get-attribute-fail" {
+    if matches!(mode, Mode::GetAttributeFail) {
         let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
         let message = env_var("MOCK_SIDECAR_MESSAGE")
             .unwrap_or_else(|| "mock get_attribute failure".to_owned());
@@ -545,7 +545,7 @@ pub(crate) fn get_attribute_reply(
 /// Answer one `end_tran` request (ADR 0036).
 pub(crate) fn end_tran_reply(
     request_id: u64,
-    mode: &str,
+    mode: Mode,
     session: &mut Session,
     end_tran: EndTranRequest,
 ) -> Response {
@@ -595,7 +595,7 @@ pub(crate) fn end_tran_reply(
             None,
         );
     }
-    if mode == "end-tran-fail" {
+    if matches!(mode, Mode::EndTranFail) {
         let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
         let message =
             env_var("MOCK_SIDECAR_MESSAGE").unwrap_or_else(|| "mock end_tran failure".to_owned());
