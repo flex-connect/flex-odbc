@@ -2891,6 +2891,66 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue (-not (Test-EarlyPrSubmit $early $true)) 'early-pr-submit' 'an already submitted task does not qualify'
     Write-Host 'PASS early-pr-submit'
 
+    # --- early-pr-conflict -------------------------------------------------
+    # Early PR submission detects a merge conflict as soon as the PR opens,
+    # before the review finishes. All probes are injected; no gh, git, queue
+    # file, child process, or sleep is used.
+    $conflictJson = '{"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"}'
+    $cleanJson = '{"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}'
+    $conflictState = { $conflictJson }.GetNewClosure()
+    $cleanState = { $cleanJson }.GetNewClosure()
+    $twoPathProbe = { @('docs/a.md', 'sdk/b.rs') }
+    $onePathProbe = { @('docs/a.md') }
+    $noPathProbe = { @() }
+
+    $paths = @(Get-PrConflictPaths -PrNumber '77' -Branch 'feat/early' -StateProbe $conflictState -PathProbe $twoPathProbe)
+    Assert-TlEqual $paths.Count 2 'early-pr-conflict' 'Get-PrConflictPaths returns both conflicting paths'
+    Assert-TlEqual ($paths -join ',') 'docs/a.md,sdk/b.rs' 'early-pr-conflict' 'Get-PrConflictPaths preserves path order'
+    $paths = @(Get-PrConflictPaths -PrNumber '77' -Branch 'feat/early' -StateProbe $conflictState -PathProbe $noPathProbe)
+    Assert-TlEqual $paths.Count 0 'early-pr-conflict' 'Get-PrConflictPaths returns no paths when git reports none'
+    $paths = @(Get-PrConflictPaths -PrNumber '77' -Branch 'feat/early' -StateProbe $cleanState -PathProbe $onePathProbe)
+    Assert-TlEqual $paths.Count 0 'early-pr-conflict' 'Get-PrConflictPaths ignores paths for a mergeable PR'
+    Assert-TlTrue (Test-PrConflicting -PrNumber '77' -Branch 'feat/early' -StateProbe $conflictState -PathProbe $twoPathProbe) 'early-pr-conflict' 'Test-PrConflicting delegates and returns true for conflicting paths'
+    Assert-TlTrue (-not (Test-PrConflicting -PrNumber '77' -Branch 'feat/early' -StateProbe $conflictState -PathProbe $noPathProbe)) 'early-pr-conflict' 'Test-PrConflicting delegates and returns false for no paths'
+
+    Assert-TlEqual (Get-EarlyPrSubmitAction $null) 'none' 'early-pr-conflict' 'no early submit result takes no action'
+    Assert-TlEqual (Get-EarlyPrSubmitAction ([pscustomobject]@{ Submitted = $false; PrNumber = ''; Conflict = $false; Paths = @() })) 'none' 'early-pr-conflict' 'an unsubmitted PR takes no action'
+    Assert-TlEqual (Get-EarlyPrSubmitAction ([pscustomobject]@{ Submitted = $true; PrNumber = '77'; Conflict = $false; Paths = @() })) 'none' 'early-pr-conflict' 'a clean early PR takes no action'
+    Assert-TlEqual (Get-EarlyPrSubmitAction ([pscustomobject]@{ Submitted = $true; PrNumber = '77'; Conflict = $true; Paths = @('docs/a.md') })) 'abort' 'early-pr-conflict' 'a conflicting early PR aborts the architect'
+
+    $repair = @{ Calls = 0 }
+    $repairOk = { $repair.Calls = $repair.Calls + 1; $null }.GetNewClosure()
+    $result = Invoke-EarlyPrConflictRepair -TaskId 'early-task' -PrNumber '77' -Branch 'feat/early' `
+        -ConflictProbe $twoPathProbe -RepairAction $repairOk
+    Assert-TlTrue $result.Conflict 'early-pr-conflict' 'a conflicting PR sets Conflict'
+    Assert-TlEqual (@($result.Paths).Count) 2 'early-pr-conflict' 'the conflict paths are returned'
+    Assert-TlEqual (@($result.Paths) -join ',') 'docs/a.md,sdk/b.rs' 'early-pr-conflict' 'the conflict paths keep their order'
+    Assert-TlTrue $result.Repaired 'early-pr-conflict' 'a clean repair returns Repaired true'
+    Assert-TlEqual $result.Reason '' 'early-pr-conflict' 'a clean repair has an empty reason'
+    Assert-TlEqual $repair.Calls 1 'early-pr-conflict' 'the repair action runs once'
+
+    $repair = @{ Calls = 0 }
+    $repairShouldNotRun = { $repair.Calls = $repair.Calls + 1; $null }.GetNewClosure()
+    $result = Invoke-EarlyPrConflictRepair -TaskId 'early-task' -PrNumber '77' -Branch 'feat/early' `
+        -ConflictProbe $noPathProbe -RepairAction $repairShouldNotRun
+    Assert-TlTrue (-not $result.Conflict) 'early-pr-conflict' 'a clean probe sets Conflict false'
+    Assert-TlEqual (@($result.Paths).Count) 0 'early-pr-conflict' 'a clean probe returns no paths'
+    Assert-TlTrue (-not $result.Repaired) 'early-pr-conflict' 'a clean probe is not a repair'
+    Assert-TlEqual $repair.Calls 0 'early-pr-conflict' 'the repair action does not run without a conflict'
+
+    $repair = @{ Calls = 0 }
+    $repairFailed = { $repair.Calls = $repair.Calls + 1; 'conflict repair attempts exhausted (3)' }.GetNewClosure()
+    $result = Invoke-EarlyPrConflictRepair -TaskId 'early-task' -PrNumber '77' -Branch 'feat/early' `
+        -ConflictProbe $onePathProbe -RepairAction $repairFailed
+    Assert-TlTrue $result.Conflict 'early-pr-conflict' 'a failed repair still reports Conflict'
+    Assert-TlTrue (-not $result.Repaired) 'early-pr-conflict' 'a failed repair reports Repaired false'
+    Assert-TlEqual $result.Reason 'conflict repair attempts exhausted (3)' 'early-pr-conflict' 'the failed repair reason is returned'
+    Assert-TlEqual $repair.Calls 1 'early-pr-conflict' 'the failed repair action runs once'
+
+    # Wait-ForCheckRegistration keeps its conflict sentinel as the backstop;
+    # Invoke-CheckWaitSelfTests covers it in conflict-stops-registration-wait.
+    Write-Host 'PASS early-pr-conflict'
+
     # --- status-block ------------------------------------------------------
     $blockTask = [pscustomobject]@{
         id = 'block-me'; status = 'pending'; stage = 'new'; attempts = 2
@@ -5579,7 +5639,7 @@ function Invoke-SplitSelfTests {
             'Wait-ForCodeQlCheckRestart', 'Get-MissingCheckContexts',
             'Get-RequiredCheckContexts', 'Get-ReportedCheckNames', 'Get-MissingRequiredChecks',
             'Wait-ForCheckRegistration', 'Get-MergeConflictState', 'Resolve-MergeConflictState',
-            'Test-PrConflicting', 'Get-ConflictMergeRef', 'Get-ConflictPathsFromMergeTree',
+            'Test-PrConflicting', 'Get-PrConflictPaths', 'Get-ConflictMergeRef', 'Get-ConflictPathsFromMergeTree',
             'Get-ConflictingPaths', 'Get-ReplayMergeCheck', 'Get-BranchCommitRecords', 'Get-BranchCommitSubjects',
             'Test-CommitIsMerge', 'Test-CommitUpstreamSubsumed', 'Get-MissingReplaySubjects', 'Get-MissingReplayCommits',
             'Get-RepairReplayPlan', 'Get-KnownReplayFailure', 'Get-CombinedReplayFixPaths', 'Get-CombinedReplayFixRefusal',
@@ -5590,7 +5650,8 @@ function Invoke-SplitSelfTests {
             'Invoke-PlainDeliveryPush', 'Push-BranchWithLease', 'Invoke-AmendedTipReplay',
             'Sync-DeliveryBranch', 'Test-BranchBehindBase', 'Get-StaleBaseRefreshDecision',
             'Invoke-StaleBaseRefresh', 'Invoke-ArchitectPrFollowUp', 'Wait-ForChecks',
-            'Test-EarlyPrSubmit', 'Invoke-EarlyPrSubmit', 'Get-FixtureFrozenPrefixes',
+            'Test-EarlyPrSubmit', 'Invoke-EarlyPrSubmit', 'Get-EarlyPrSubmitAction',
+            'Invoke-EarlyPrConflictRepair', 'Get-FixtureFrozenPrefixes',
             'Test-TaskTouchesFrozenPath', 'Test-FixtureFreezeForTask',
             'Test-ReviewerTreeUnchanged', 'Set-TaskGuardBlock', 'Test-DeliveryGuard',
             'Invoke-Delivery'
@@ -5668,7 +5729,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 243'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 246'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })
