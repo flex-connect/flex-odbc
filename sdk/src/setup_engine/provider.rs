@@ -184,6 +184,8 @@ pub struct SetupResponse {
 pub enum ProviderError {
     #[error("invalid setup provider command: {0}")]
     Command(#[from] PlatformError),
+    #[error("the setup provider program failed the launch-path check: {reason}")]
+    LaunchPath { reason: &'static str },
     #[error("failed to serialize the setup provider request: {0}")]
     RequestEncoding(#[source] serde_json::Error),
     #[error("the setup provider did not expose stdin/stdout pipes")]
@@ -221,6 +223,7 @@ pub enum ProviderError {
 pub struct SetupProvider {
     command: CommandSpec,
     timeout: Duration,
+    sha256: Option<[u8; 32]>,
 }
 
 impl SetupProvider {
@@ -232,7 +235,8 @@ impl SetupProvider {
         if raw.trim().is_empty() {
             return Ok(None);
         }
-        let provider = Self::from_command(raw)?;
+        let mut provider = Self::from_command(raw)?;
+        provider.sha256 = config.setup_provider_sha256;
         #[cfg(any(test, feature = "test-seams"))]
         let provider = match timeout_override() {
             Some(timeout) => provider.with_timeout(timeout),
@@ -246,6 +250,7 @@ impl SetupProvider {
         Ok(Self {
             command: CommandSpec::parse_absolute(raw)?,
             timeout: DEFAULT_PROVIDER_TIMEOUT,
+            sha256: None,
         })
     }
 
@@ -263,6 +268,10 @@ impl SetupProvider {
         self.timeout
     }
 
+    pub fn sha256(&self) -> Option<[u8; 32]> {
+        self.sha256
+    }
+
     /// Spawn one provider process and exchange the request and response.
     #[allow(clippy::too_many_lines)]
     pub fn invoke(&self, request: &SetupRequest) -> Result<SetupResponse, ProviderError> {
@@ -275,13 +284,30 @@ impl SetupProvider {
         let payload = serde_json::to_vec(request).map_err(ProviderError::RequestEncoding)?;
         let deadline = Instant::now().checked_add(self.timeout);
 
-        let mut child = Command::new(&self.command.program)
+        #[cfg(windows)]
+        let guard = crate::platform::security::check_launch_path_dacl_guard(&self.command.program)
+            .map_err(|reason| ProviderError::LaunchPath { reason })?;
+        if let Some(expected) = self.sha256 {
+            let digest = crate::platform::file_sha256(&self.command.program).map_err(|_| {
+                ProviderError::LaunchPath {
+                    reason: "the file could not be read for the SHA-256 check",
+                }
+            })?;
+            if digest != expected {
+                return Err(ProviderError::LaunchPath {
+                    reason: "the file's SHA-256 does not match SetupProviderSha256",
+                });
+            }
+        }
+        let spawn_result = Command::new(&self.command.program)
             .args(&self.command.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(ProviderError::Spawn)?;
+            .spawn();
+        #[cfg(windows)]
+        drop(guard);
+        let mut child = spawn_result.map_err(ProviderError::Spawn)?;
 
         // Best-effort: the host may already be in a job that refuses nesting.
         if let Err(error) = platform::keep_child_on_host_exit(&child) {
@@ -730,5 +756,131 @@ mod tests {
             serde_json::from_value::<EnumerationResult>(value).expect("parse"),
             result
         );
+    }
+
+    use crate::config::GrpcAuthKeys;
+
+    fn request() -> SetupRequest {
+        SetupRequest::new(
+            SetupMode::Configure,
+            "flex-odbc",
+            serde_json::json!({"version": 1}),
+        )
+    }
+
+    fn provider_config(program: &std::path::Path, sha256: Option<[u8; 32]>) -> DriverConfig {
+        let mut config = DriverConfig::test_grpc("https://127.0.0.1:443", GrpcAuthKeys::default());
+        config.setup_provider = Some(format!("\"{}\"", program.display()));
+        config.setup_provider_sha256 = sha256;
+        config
+    }
+
+    #[test]
+    fn from_config_copies_the_pin_and_from_command_has_none() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("provider.exe");
+        std::fs::write(&path, b"").expect("write");
+        let digest = [0x11_u8; 32];
+
+        let from_command =
+            SetupProvider::from_command(&format!("\"{}\"", path.display())).expect("from_command");
+        assert_eq!(from_command.sha256(), None);
+
+        let config = provider_config(&path, Some(digest));
+        let from_config = SetupProvider::from_config(&config)
+            .expect("from_config")
+            .expect("some provider");
+        assert_eq!(from_config.sha256(), Some(digest));
+    }
+
+    #[cfg(windows)]
+    fn executable_with_dacl(dir: &std::path::Path, sddl: &str) -> std::path::PathBuf {
+        let path = dir.join("provider.exe");
+        std::fs::write(&path, b"not a portable executable").expect("write");
+        assert!(crate::platform::security::set_test_dacl(&path, sddl));
+        path
+    }
+
+    #[cfg(windows)]
+    fn file_digest(path: &std::path::Path) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let bytes = std::fs::read(path).expect("read the provider");
+        let digest = Sha256::digest(&bytes);
+        let mut out = [0_u8; 32];
+        out.copy_from_slice(&digest);
+        out
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn invoke_refuses_a_provider_program_writable_by_everyone() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = executable_with_dacl(temp.path(), "D:P(A;;FA;;;OW)(A;;FA;;;WD)");
+        let provider =
+            SetupProvider::from_command(&format!("\"{}\"", path.display())).expect("provider");
+        let error = provider
+            .invoke(&request())
+            .expect_err("a foreign write ACE is refused before spawn");
+        assert!(
+            matches!(
+                &error,
+                ProviderError::LaunchPath { reason }
+                    if *reason == "the file grants write access to another principal"
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn invoke_refuses_a_provider_whose_sha256_does_not_match_the_pin() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = executable_with_dacl(temp.path(), "D:P(A;;FA;;;OW)");
+        let mut pin = file_digest(&path);
+        pin[0] ^= 0xFF;
+        let config = provider_config(&path, Some(pin));
+        let provider = SetupProvider::from_config(&config)
+            .expect("from_config")
+            .expect("some provider");
+        let error = provider
+            .invoke(&request())
+            .expect_err("a mismatched pin is refused before spawn");
+        assert!(
+            matches!(
+                &error,
+                ProviderError::LaunchPath { reason }
+                    if *reason == "the file's SHA-256 does not match SetupProviderSha256"
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn invoke_accepts_a_matching_sha256_pin_and_reaches_spawn() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = executable_with_dacl(temp.path(), "D:P(A;;FA;;;OW)");
+        let digest = file_digest(&path);
+        let config = provider_config(&path, Some(digest));
+        let provider = SetupProvider::from_config(&config)
+            .expect("from_config")
+            .expect("some provider");
+        match provider.invoke(&request()) {
+            Err(ProviderError::Spawn(_)) => {}
+            other => panic!("expected Spawn after the pin check passed, got {other:?}"),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn invoke_with_an_accepted_dacl_and_no_pin_reaches_spawn() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = executable_with_dacl(temp.path(), "D:P(A;;FA;;;OW)");
+        let provider =
+            SetupProvider::from_command(&format!("\"{}\"", path.display())).expect("provider");
+        match provider.invoke(&request()) {
+            Err(ProviderError::Spawn(_)) => {}
+            other => panic!("expected Spawn with no pin, got {other:?}"),
+        }
     }
 }

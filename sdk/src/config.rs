@@ -71,6 +71,7 @@ pub const REGISTRY_TRANSPORT_TLS_SERVER_NAME: &str = "TransportTlsServerName";
 pub const REGISTRY_TRANSPORT_TOKEN_FILE: &str = "TransportTokenFile";
 pub const REGISTRY_SETUP_SCHEMA: &str = "SetupSchema";
 pub const REGISTRY_SETUP_PROVIDER: &str = "SetupProvider";
+pub const REGISTRY_SETUP_PROVIDER_SHA256: &str = "SetupProviderSha256";
 pub const REGISTRY_SIDECAR_LAUNCH_EXECUTABLE: &str = "SidecarLaunchExecutable";
 pub const REGISTRY_SIDECAR_LAUNCH_ARGS: &str = "SidecarLaunchArgs";
 pub const REGISTRY_SIDECAR_LAUNCH_TIMEOUT: &str = "SidecarLaunchTimeoutMs";
@@ -90,6 +91,7 @@ pub const PROPERTY_TRANSPORT_TLS_SERVER_NAME: &str = "transport.tls.server_name"
 pub const PROPERTY_TRANSPORT_TOKEN_FILE: &str = "transport.token.file";
 pub const PROPERTY_SETUP_SCHEMA: &str = "setup.schema";
 pub const PROPERTY_SETUP_PROVIDER: &str = "setup.provider";
+pub const PROPERTY_SETUP_PROVIDER_SHA256: &str = "setup.provider_sha256";
 pub const PROPERTY_SIDECAR_LAUNCH_EXECUTABLE: &str = "sidecar.launch_executable";
 pub const PROPERTY_SIDECAR_LAUNCH_ARGS: &str = "sidecar.launch_args";
 pub const PROPERTY_SIDECAR_LAUNCH_TIMEOUT: &str = "sidecar.launch_timeout_ms";
@@ -139,6 +141,8 @@ pub struct DriverConfig {
     pub setup_schema: Option<PathBuf>,
     /// Raw `SetupProvider` value.
     pub setup_provider: Option<String>,
+    /// Optional SHA-256 pin of the setup provider program (`SetupProviderSha256`).
+    pub setup_provider_sha256: Option<[u8; 32]>,
     /// Per-driver `SqlGetInfo.<InfoTypeName>` overrides for the host-owned
     /// `SQLGetInfo` values. A malformed or ambiguous entry never appears here:
     /// the built-in default applies instead.
@@ -199,6 +203,7 @@ impl DriverConfig {
             grpc_auth: auth,
             setup_schema: None,
             setup_provider: None,
+            setup_provider_sha256: None,
             info_overrides: Vec::new(),
             sidecar_launch_executable: None,
             sidecar_launch_args: None,
@@ -224,6 +229,7 @@ impl DriverConfig {
             grpc_auth: auth,
             setup_schema: None,
             setup_provider: None,
+            setup_provider_sha256: None,
             info_overrides: Vec::new(),
             sidecar_launch_executable: Some(executable),
             sidecar_launch_args: None,
@@ -513,6 +519,7 @@ struct RegistryValues {
     token_file: Option<String>,
     setup_schema: Option<String>,
     setup_provider: Option<String>,
+    setup_provider_sha256: Option<String>,
     sidecar_launch_executable: Option<String>,
     sidecar_launch_args: Option<String>,
     sidecar_launch_timeout: Option<String>,
@@ -698,6 +705,12 @@ impl DriverConfig {
             }
         };
 
+        let setup_provider = value(&values.setup_provider);
+        let setup_provider_sha256 = parse_setup_provider_sha256(
+            setup_provider.as_deref(),
+            values.setup_provider_sha256.as_deref(),
+        )?;
+
         Ok(Self {
             protocol_type,
             transport_endpoint,
@@ -705,7 +718,8 @@ impl DriverConfig {
             transport_max_call,
             grpc_auth,
             setup_schema: value(&values.setup_schema).map(PathBuf::from),
-            setup_provider: value(&values.setup_provider),
+            setup_provider,
+            setup_provider_sha256,
             info_overrides: values.info_overrides.clone(),
             sidecar_launch_executable,
             sidecar_launch_args,
@@ -767,7 +781,7 @@ fn validate_launch_path(
     }
     #[cfg(windows)]
     crate::platform::security::check_launch_path_dacl(&path).map_err(invalid)?;
-    let sha256 = parse_launch_sha256(sha256_raw)?;
+    let sha256 = parse_launch_sha256(sha256_raw, REGISTRY_SIDECAR_LAUNCH_SHA256)?;
     if let Some(expected) = sha256 {
         check_launch_sha256(&path, expected).map_err(invalid)?;
     }
@@ -811,9 +825,24 @@ fn check_launch_sha256(path: &Path, expected: [u8; 32]) -> Result<(), &'static s
     }
 }
 
-/// Parse `SidecarLaunchSha256`: absent, empty, or whitespace-only is no pin;
+/// Parse `SetupProviderSha256` only when a provider is configured; without one
+/// the pin is inert.
+fn parse_setup_provider_sha256(
+    provider: Option<&str>,
+    raw: Option<&str>,
+) -> Result<Option<[u8; 32]>, ConfigError> {
+    if provider.is_none() {
+        return Ok(None);
+    }
+    parse_launch_sha256(raw, REGISTRY_SETUP_PROVIDER_SHA256)
+}
+
+/// Parse a SHA-256 pin property: absent, empty, or whitespace-only is no pin;
 /// otherwise ASCII-trimmed 64 hexadecimal characters (case-insensitive).
-fn parse_launch_sha256(raw: Option<&str>) -> Result<Option<[u8; 32]>, ConfigError> {
+fn parse_launch_sha256(
+    raw: Option<&str>,
+    property: &'static str,
+) -> Result<Option<[u8; 32]>, ConfigError> {
     let Some(text) = raw
         .map(|raw| raw.trim_matches(|character: char| character.is_ascii_whitespace()))
         .filter(|text| !text.is_empty())
@@ -821,6 +850,7 @@ fn parse_launch_sha256(raw: Option<&str>) -> Result<Option<[u8; 32]>, ConfigErro
         return Ok(None);
     };
     let invalid = || ConfigError::InvalidLaunchSha256 {
+        property,
         value: text.to_owned(),
     };
     let bytes = text.as_bytes();
@@ -974,6 +1004,17 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
     } else {
         None
     };
+    // The setup provider pin is read only when `SetupProvider` is present and
+    // non-empty; otherwise it is inert and not read at all.
+    let setup_provider = read(REGISTRY_SETUP_PROVIDER)?;
+    let setup_provider_on = setup_provider
+        .as_deref()
+        .is_some_and(|raw| !raw.trim().is_empty());
+    let setup_provider_sha256 = if setup_provider_on {
+        read(REGISTRY_SETUP_PROVIDER_SHA256)?
+    } else {
+        None
+    };
     let (
         transport_endpoint,
         transport_idle_timeout,
@@ -1010,7 +1051,8 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
         tls_server_name,
         token_file,
         setup_schema: read(REGISTRY_SETUP_SCHEMA)?,
-        setup_provider: read(REGISTRY_SETUP_PROVIDER)?,
+        setup_provider,
+        setup_provider_sha256,
         sidecar_launch_executable,
         sidecar_launch_args: read(REGISTRY_SIDECAR_LAUNCH_ARGS)?,
         sidecar_launch_timeout: read(REGISTRY_SIDECAR_LAUNCH_TIMEOUT)?,
@@ -1566,6 +1608,7 @@ mod tests {
         let key = grpc_key();
         key.set(REGISTRY_SETUP_SCHEMA, r"C:\setup\schema.json");
         key.set(REGISTRY_SETUP_PROVIDER, r"C:\setup\provider.exe");
+        key.set(REGISTRY_SETUP_PROVIDER_SHA256, &setup_hex(&[0x5A; 32]));
         let loaded = load(&key).expect("load");
         assert_eq!(
             loaded.config.setup_schema,
@@ -1575,6 +1618,7 @@ mod tests {
             loaded.config.setup_provider,
             Some(r"C:\setup\provider.exe".to_owned())
         );
+        assert_eq!(loaded.config.setup_provider_sha256, Some([0x5A; 32]));
     }
 
     #[cfg(windows)]
@@ -1583,6 +1627,150 @@ mod tests {
         let loaded = load(&grpc_key()).expect("load");
         assert_eq!(loaded.config.setup_schema, None);
         assert_eq!(loaded.config.setup_provider, None);
+        assert_eq!(loaded.config.setup_provider_sha256, None);
+    }
+
+    #[cfg(windows)]
+    fn setup_key() -> TestDriverKey {
+        let key = grpc_key();
+        key.set(REGISTRY_SETUP_PROVIDER, r"C:\setup\provider.exe");
+        key
+    }
+
+    #[cfg(windows)]
+    fn setup_hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn setup_provider_sha256_constants_match_the_driver_key_names() {
+        assert_eq!(REGISTRY_SETUP_PROVIDER_SHA256, "SetupProviderSha256");
+        assert_eq!(PROPERTY_SETUP_PROVIDER_SHA256, "setup.provider_sha256");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn setup_provider_sha256_absent_or_empty_is_none() {
+        for raw in [None, Some(""), Some("   "), Some("\t\n")] {
+            let key = setup_key();
+            if let Some(raw) = raw {
+                key.set(REGISTRY_SETUP_PROVIDER_SHA256, raw);
+            }
+            let loaded = load(&key).expect("load");
+            assert!(loaded.config.setup_provider_sha256.is_none(), "{raw:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn setup_provider_sha256_accepts_upper_and_lower_hex() {
+        let digest = [0xAB_u8; 32];
+        let lower = setup_hex(&digest);
+        let upper = lower.to_ascii_uppercase();
+        for raw in [
+            lower.clone(),
+            upper.clone(),
+            format!("  {lower}  "),
+            format!("\t{upper}\n"),
+        ] {
+            let key = setup_key();
+            key.set(REGISTRY_SETUP_PROVIDER_SHA256, &raw);
+            let loaded = load(&key).expect("load");
+            assert_eq!(loaded.config.setup_provider_sha256, Some(digest), "{raw:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn setup_provider_sha256_malformed_is_im001() {
+        let valid = setup_hex(&[0xAB; 32]);
+        let malformed = [
+            "abc".to_owned(),
+            valid[..63].to_owned(),
+            format!("{valid}0"),
+            "g".repeat(64),
+            format!("{} {}", &valid[..32], &valid[32..]),
+            format!("0x{}", &valid[..62]),
+            format!("\u{00A0}{valid}\u{00A0}"),
+            format!("\u{2003}{valid}"),
+        ];
+        for raw in malformed {
+            let key = setup_key();
+            key.set(REGISTRY_SETUP_PROVIDER_SHA256, &raw);
+            let error = load(&key).expect_err("malformed pin");
+            assert!(
+                matches!(
+                    &error,
+                    ConfigError::InvalidLaunchSha256 { property, .. }
+                        if *property == "SetupProviderSha256"
+                ),
+                "{raw:?}: {error}"
+            );
+            assert_eq!(error.sql_state(), "IM001");
+        }
+
+        let key = setup_key();
+        key.set(REGISTRY_SETUP_PROVIDER_SHA256, "abc");
+        let error = load(&key).expect_err("malformed pin");
+        assert_eq!(
+            error.to_string(),
+            "invalid SetupProviderSha256 'abc': expected 64 hexadecimal characters"
+        );
+        let rendered = format!("{error:?}");
+        assert!(rendered.contains("InvalidLaunchSha256"), "{rendered}");
+        assert!(rendered.contains("property"), "{rendered}");
+        assert!(rendered.contains("SetupProviderSha256"), "{rendered}");
+        assert!(rendered.contains("value"), "{rendered}");
+        assert!(rendered.contains("abc"), "{rendered}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn setup_provider_sha256_without_a_provider_is_inert() {
+        let valid = "0".repeat(64);
+        for provider in [None, Some(""), Some("   ")] {
+            for raw in ["abc", valid.as_str()] {
+                let key = grpc_key();
+                if let Some(provider) = provider {
+                    key.set(REGISTRY_SETUP_PROVIDER, provider);
+                }
+                key.set(REGISTRY_SETUP_PROVIDER_SHA256, raw);
+                let loaded = load(&key).expect("inert pin");
+                assert!(
+                    loaded.config.setup_provider_sha256.is_none(),
+                    "{provider:?} {raw:?}"
+                );
+            }
+
+            let key = grpc_key();
+            if let Some(provider) = provider {
+                key.set(REGISTRY_SETUP_PROVIDER, provider);
+            }
+            key.set_u32(REGISTRY_SETUP_PROVIDER_SHA256, 7);
+            let loaded = load(&key).expect("inert non-string pin");
+            assert!(
+                loaded.config.setup_provider_sha256.is_none(),
+                "{provider:?}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn setup_provider_sha256_non_string_with_provider_is_registry_type_im001() {
+        let key = setup_key();
+        key.set_u32(REGISTRY_SETUP_PROVIDER_SHA256, 7);
+        let error = load(&key).expect_err("non-string pin");
+        assert!(
+            matches!(
+                &error,
+                ConfigError::RegistryType { value, .. }
+                    if *value == "SetupProviderSha256"
+            ),
+            "{error}"
+        );
+        assert_eq!(error.sql_state(), "IM001");
     }
 
     #[cfg(windows)]

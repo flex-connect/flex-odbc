@@ -1374,6 +1374,7 @@ mod tests {
             grpc_auth: Default::default(),
             setup_schema: schema_path,
             setup_provider: provider_command.map(str::to_owned),
+            setup_provider_sha256: None,
             info_overrides: Vec::new(),
             sidecar_launch_executable: None,
             sidecar_launch_args: None,
