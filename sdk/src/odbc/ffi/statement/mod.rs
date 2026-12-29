@@ -517,7 +517,7 @@ mod tests {
     use crate::error::{IpcError, ProtocolError, ReestablishError};
     use crate::ipc::PROTOCOL_VERSION;
     use crate::ipc::grpc::test_support::{TestServer, WAIT};
-    use crate::odbc::ffi::SQLGetDiagRec;
+    use crate::odbc::ffi::{SQLCancel, SQLGetDiagRec};
     use crate::sidecar::Sidecar;
     use crate::sidecar::SidecarConnector;
     use crate::sidecar::test_support::{FakeSidecarClient, FakeSidecarConnector};
@@ -3726,5 +3726,92 @@ mod tests {
         );
         assert!(dbc.pending_statement_frees().is_empty());
         free_test_handles(env_id, dbc_id, &[stmt_id]);
+    }
+
+    #[test]
+    fn an_open_cursor_stays_open_while_checked_out_during_a_fetch() {
+        let (env, dbc, stmt, _server) = detail_environment(|request| match &request.body {
+            Some(request::Body::Prepare(_)) | Some(request::Body::Execute(_)) => {
+                operation_result(vec![detail_column(None)])
+            }
+            _ => OperationResponse {
+                success: true,
+                ..Default::default()
+            },
+        });
+        assert_eq!(prepare_text(stmt, "SELECT 1"), SQL_SUCCESS);
+        assert_eq!(
+            unsafe { SQLExecute(handles::to_handle(stmt.get())) },
+            SQL_SUCCESS
+        );
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        assert!(statement.has_open_cursor());
+
+        // Simulate a fetch holding the cursor outside the statement.
+        let (cursor, generation) = statement.take_cursor();
+        assert!(cursor.is_some());
+        assert!(statement.has_open_cursor());
+
+        assert_eq!(prepare_text(stmt, "SELECT 2"), SQL_ERROR);
+        assert_eq!(first_statement_sqlstate(stmt), "24000");
+        assert_eq!(
+            unsafe { SQLExecute(handles::to_handle(stmt.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_statement_sqlstate(stmt), "24000");
+
+        let handle = handles::to_handle(stmt.get()) as usize;
+        let cancel = std::thread::spawn(move || unsafe { SQLCancel(handle as SQLHSTMT) });
+        assert_eq!(cancel.join().expect("cancel thread"), SQL_SUCCESS);
+        assert!(statement.has_open_cursor());
+
+        statement.restore_cursor(cursor, generation);
+        assert!(statement.has_open_cursor());
+        assert!(statement.cursor_summary().is_some());
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn an_executing_statement_gates_calls_but_allows_cancel() {
+        let (env, dbc, stmt, _server) = detail_environment(|request| match &request.body {
+            Some(request::Body::Prepare(_)) | Some(request::Body::Execute(_)) => {
+                operation_result(vec![detail_column(None)])
+            }
+            _ => OperationResponse {
+                success: true,
+                ..Default::default()
+            },
+        });
+        assert_eq!(prepare_text(stmt, "SELECT 1"), SQL_SUCCESS);
+        assert_eq!(
+            unsafe { SQLExecute(handles::to_handle(stmt.get())) },
+            SQL_SUCCESS
+        );
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        assert!(statement.has_open_cursor());
+        assert!(statement.begin_executing());
+
+        assert_eq!(prepare_text(stmt, "SELECT 2"), SQL_ERROR);
+        assert_eq!(first_statement_sqlstate(stmt), "HY010");
+        assert_eq!(
+            unsafe { SQLExecute(handles::to_handle(stmt.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_statement_sqlstate(stmt), "HY010");
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_statement_sqlstate(stmt), "HY010");
+
+        // Cancellation stays available while a query is executing.
+        assert_eq!(
+            unsafe { SQLCancel(handles::to_handle(stmt.get())) },
+            SQL_SUCCESS
+        );
+
+        assert!(statement.finish_executing());
+        assert!(statement.has_open_cursor());
+        free_connected_statement(env, dbc, stmt);
     }
 }

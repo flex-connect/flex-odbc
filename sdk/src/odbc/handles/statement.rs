@@ -2584,11 +2584,95 @@ mod tests {
         let statement = cursor_statement();
         let (cursor, generation) = statement.take_cursor();
         assert!(cursor.is_some());
-        assert!(!statement.has_open_cursor());
+        // The cursor is only checked out for I/O; it is still open.
+        assert!(statement.has_open_cursor());
 
         statement.restore_cursor(cursor, generation);
 
         assert!(statement.has_open_cursor());
+        assert!(statement.cursor_summary().is_some());
+    }
+
+    #[test]
+    fn clear_data_at_execution_while_a_cursor_is_checked_out_does_not_disturb_it() {
+        let statement = cursor_statement();
+        let (cursor, generation) = statement.take_cursor();
+        assert!(cursor.is_some());
+        assert!(statement.has_open_cursor());
+
+        statement.clear_data_at_execution();
+
+        assert!(statement.has_open_cursor());
+        statement.restore_cursor(cursor, generation);
+        assert!(statement.has_open_cursor());
+        assert!(statement.cursor_summary().is_some());
+    }
+
+    #[test]
+    fn advance_data_at_execution_while_a_cursor_is_checked_out_does_not_disturb_it() {
+        let statement = cursor_statement();
+        let (cursor, generation) = statement.take_cursor();
+        assert!(cursor.is_some());
+        assert!(statement.has_open_cursor());
+
+        assert!(statement.advance_data_at_execution().is_none());
+
+        assert!(statement.has_open_cursor());
+        statement.restore_cursor(cursor, generation);
+        assert!(statement.has_open_cursor());
+        assert!(statement.cursor_summary().is_some());
+    }
+
+    #[test]
+    fn executing_transitions_restore_the_prior_state() {
+        let statement = Statement::new(StmtId::from(1), Connection::for_test(2));
+        statement.mark_prepared("select 1".to_owned(), Vec::new());
+        assert!(!statement.is_executing());
+        assert!(statement.begin_executing());
+        assert!(statement.is_executing());
+        // A second begin is refused and leaves the state unchanged.
+        assert!(!statement.begin_executing());
+        assert!(statement.is_executing());
+        assert!(statement.finish_executing());
+        assert!(!statement.is_executing());
+        assert!(statement.is_prepared());
+        // Finishing outside the executing state is refused.
+        assert!(!statement.finish_executing());
+    }
+
+    #[test]
+    fn preparing_transitions_restore_the_prior_state() {
+        let statement = cursor_statement();
+        assert!(!statement.is_preparing());
+        assert!(statement.begin_preparing());
+        assert!(statement.is_preparing());
+        assert!(!statement.begin_preparing());
+        assert!(statement.is_preparing());
+        assert!(statement.finish_preparing());
+        assert!(!statement.is_preparing());
+        assert!(statement.is_executed());
+        assert!(statement.has_open_cursor());
+        assert!(!statement.finish_preparing());
+    }
+
+    #[test]
+    fn resetting_execution_resets_the_prior_state_of_an_executing_statement() {
+        let statement = Statement::new(StmtId::from(1), Connection::for_test(2));
+        statement.mark_prepared("select 1".to_owned(), Vec::new());
+        assert!(statement.begin_executing());
+        statement.reset_execution();
+        assert!(!statement.is_executing());
+        assert!(statement.is_prepared());
+    }
+
+    #[test]
+    fn resetting_execution_resets_the_prior_state_of_a_preparing_statement() {
+        let statement = cursor_statement();
+        assert!(statement.begin_preparing());
+        statement.reset_execution();
+        assert!(!statement.is_preparing());
+        assert!(!statement.is_executed());
+        assert!(!statement.has_open_cursor());
     }
 
     #[test]
