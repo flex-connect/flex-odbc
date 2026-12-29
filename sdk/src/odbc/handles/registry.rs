@@ -1,6 +1,6 @@
 //! Registry of live handles and allocation/teardown entry points.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -65,7 +65,75 @@ impl Hasher for TokenHasher {
     }
 }
 
-type Registry = HashMap<usize, HandleObject, BuildHasherDefault<TokenHasher>>;
+type TokenMap<V> = HashMap<usize, V, BuildHasherDefault<TokenHasher>>;
+type TokenSet = HashSet<usize, BuildHasherDefault<TokenHasher>>;
+
+/// Live handles and their parent-child links.
+///
+/// The parent links live under the same lock as the handle table so a parent
+/// teardown (child check plus removal) and a child allocation (parent
+/// liveness check plus insertion) each happen in one critical section. The
+/// per-object child sets (`Environment.connections`, `Connection.statements`,
+/// `Connection.descriptors`) remain the child views for other callers and are
+/// only updated after the registry lock is released.
+#[derive(Default)]
+struct Registry {
+    handles: TokenMap<HandleObject>,
+    parents: TokenMap<usize>,
+    children: TokenMap<TokenSet>,
+}
+
+impl Registry {
+    fn insert(&mut self, id: usize, object: HandleObject) {
+        self.handles.insert(id, object);
+    }
+
+    fn insert_child(&mut self, id: usize, object: HandleObject, parent: usize) {
+        self.handles.insert(id, object);
+        self.parents.insert(id, parent);
+        self.children.entry(parent).or_default().insert(id);
+    }
+
+    /// Remove a handle and its parent link. Returns whether the handle was
+    /// live.
+    fn remove_handle(&mut self, id: usize) -> bool {
+        if self.handles.remove(&id).is_none() {
+            return false;
+        }
+        if let Some(parent) = self.parents.remove(&id)
+            && let Some(children) = self.children.get_mut(&parent)
+        {
+            children.remove(&id);
+            if children.is_empty() {
+                self.children.remove(&parent);
+            }
+        }
+        self.children.remove(&id);
+        true
+    }
+
+    fn has_children(&self, id: usize) -> bool {
+        self.children
+            .get(&id)
+            .is_some_and(|children| !children.is_empty())
+    }
+
+    fn has_child_matching(&self, id: usize, predicate: impl Fn(&HandleObject) -> bool) -> bool {
+        self.children.get(&id).is_some_and(|children| {
+            children
+                .iter()
+                .any(|child| self.handles.get(child).is_some_and(&predicate))
+        })
+    }
+
+    fn is_env_live(&self, id: usize) -> bool {
+        matches!(self.handles.get(&id), Some(HandleObject::Env(_)))
+    }
+
+    fn is_dbc_live(&self, id: usize) -> bool {
+        matches!(self.handles.get(&id), Some(HandleObject::Dbc(_)))
+    }
+}
 
 static REGISTRY: OnceLock<RwLock<Registry>> = OnceLock::new();
 static NEXT_HANDLE: AtomicUsize = AtomicUsize::new(1);
@@ -82,14 +150,14 @@ fn registry_write() -> RwLockWriteGuard<'static, Registry> {
         .write_recover()
 }
 
-fn register_with(build: impl FnOnce(usize) -> HandleObject) -> usize {
-    let id = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
-    registry_write().insert(id, build(id));
-    id
+fn next_handle() -> usize {
+    NEXT_HANDLE.fetch_add(1, Ordering::Relaxed)
 }
 
 fn register(object: HandleObject) -> usize {
-    register_with(|_| object)
+    let id = next_handle();
+    registry_write().insert(id, object);
+    id
 }
 
 /// Look up a handle, returning a clonable view of the object.
@@ -97,7 +165,7 @@ fn register(object: HandleObject) -> usize {
 /// The registry lock is released before the caller does anything with the
 /// object, so no I/O or object lock is ever held under the registry lock.
 pub fn get(id: usize) -> Option<HandleObject> {
-    registry_read().get(&id).cloned()
+    registry_read().handles.get(&id).cloned()
 }
 
 pub fn get_env(id: EnvId) -> Option<Arc<Environment>> {
@@ -134,7 +202,7 @@ pub fn get_stmt(id: StmtId) -> Option<Arc<Statement>> {
 /// A `Weak` upgrade races a concurrent free; checking the registry after the
 /// upgrade makes the race observable as the same miss `get_*` would return.
 pub(crate) fn is_live(id: usize) -> bool {
-    registry_read().contains_key(&id)
+    registry_read().handles.contains_key(&id)
 }
 
 pub fn get_desc(id: DescId) -> Option<Arc<Descriptor>> {
@@ -182,45 +250,83 @@ pub(crate) fn alloc_env_object_with_connector(
 
 pub fn alloc_dbc(env_id: EnvId, connection_id: WireConnId) -> Option<DbcId> {
     let env = get_env(env_id)?;
-    let id = register_with(|id| {
-        HandleObject::Dbc(Arc::new(Connection::new_with_session(
-            Arc::clone(&env),
-            DbcId::from(id),
-            connection_id,
-            Some(env.default_session()),
-        )))
-    });
-    let dbc = get_dbc(DbcId::from(id))?;
+    let id = next_handle();
+    let dbc = Arc::new(Connection::new_with_session(
+        Arc::clone(&env),
+        DbcId::from(id),
+        connection_id,
+        Some(env.default_session()),
+    ));
+    let inserted = {
+        let mut registry = registry_write();
+        if registry.is_env_live(env_id.get()) {
+            registry.insert_child(id, HandleObject::Dbc(Arc::clone(&dbc)), env_id.get());
+            true
+        } else {
+            false
+        }
+    };
+    if !inserted {
+        return None;
+    }
     lock(env.connections()).insert(id, Arc::downgrade(&dbc));
     Some(DbcId::from(id))
 }
 
 pub fn alloc_stmt(dbc_id: DbcId) -> Option<StmtId> {
     let dbc = get_dbc(dbc_id)?;
-    let id = register_with(|id| {
-        HandleObject::Stmt(Arc::new(Statement::new(StmtId::from(id), Arc::clone(&dbc))))
-    });
-    let stmt = get_stmt(StmtId::from(id))?;
+    let id = next_handle();
+    let stmt = Arc::new(Statement::new(StmtId::from(id), Arc::clone(&dbc)));
     // The four implicit descriptors share the statement's objects but get their
     // own stable registry tokens, so an application can reach them through
     // SQLGetStmtAttr and SQLGetDescField. They are owned by the statement and
     // are never inserted into the connection's explicit-descriptor set.
-    let handles = [
-        register(HandleObject::Desc(stmt.ard().clone())),
-        register(HandleObject::Desc(stmt.apd().clone())),
-        register(HandleObject::Desc(stmt.ird().clone())),
-        register(HandleObject::Desc(stmt.ipd().clone())),
-    ];
+    let handles = [next_handle(), next_handle(), next_handle(), next_handle()];
     stmt.set_descriptor_handles(handles);
+    let descriptors = [
+        HandleObject::Desc(stmt.ard().clone()),
+        HandleObject::Desc(stmt.apd().clone()),
+        HandleObject::Desc(stmt.ird().clone()),
+        HandleObject::Desc(stmt.ipd().clone()),
+    ];
+    let inserted = {
+        let mut registry = registry_write();
+        if registry.is_dbc_live(dbc_id.get()) {
+            // The statement and its implicit descriptors enter the registry
+            // together; the descriptors are children of the statement, not of
+            // the connection, so they do not block a DBC free.
+            registry.insert_child(id, HandleObject::Stmt(Arc::clone(&stmt)), dbc_id.get());
+            for (handle, object) in handles.into_iter().zip(descriptors) {
+                registry.insert_child(handle, object, id);
+            }
+            true
+        } else {
+            false
+        }
+    };
+    if !inserted {
+        return None;
+    }
     lock(dbc.statements()).insert(id, Arc::downgrade(&stmt));
     Some(StmtId::from(id))
 }
 
 pub fn alloc_desc(dbc_id: DbcId) -> Option<DescId> {
     let dbc = get_dbc(dbc_id)?;
-    let id = register(HandleObject::Desc(Arc::new(Descriptor::explicit(
-        Arc::clone(&dbc),
-    ))));
+    let id = next_handle();
+    let desc = Arc::new(Descriptor::explicit(Arc::clone(&dbc)));
+    let inserted = {
+        let mut registry = registry_write();
+        if registry.is_dbc_live(dbc_id.get()) {
+            registry.insert_child(id, HandleObject::Desc(desc), dbc_id.get());
+            true
+        } else {
+            false
+        }
+    };
+    if !inserted {
+        return None;
+    }
     lock(dbc.descriptors()).insert(id);
     Some(DescId::from(id))
 }
@@ -229,6 +335,7 @@ pub fn alloc_desc(dbc_id: DbcId) -> Option<DescId> {
 /// the object rather than its token).
 pub(crate) fn free_environment_object(env: &Arc<Environment>) -> SQLRETURN {
     let id = registry_read()
+        .handles
         .iter()
         .find_map(|(id, object)| match object {
             HandleObject::Env(found) if Arc::ptr_eq(found, env) => Some(*id),
@@ -262,10 +369,10 @@ pub fn free_statements(dbc_id: DbcId) {
         .collect();
     let mut registry = registry_write();
     for id in ids {
-        registry.remove(&id);
+        registry.remove_handle(id);
     }
     for handle in implicit {
-        registry.remove(&handle);
+        registry.remove_handle(handle);
     }
 }
 
@@ -281,14 +388,32 @@ pub fn free_descriptors(dbc_id: DbcId) {
     };
     let mut registry = registry_write();
     for id in ids {
-        registry.remove(&id);
+        registry.remove_handle(id);
     }
+}
+
+enum EnvFreeOutcome {
+    Missing,
+    HasChildren,
+    Removed,
+}
+
+enum DbcFreeOutcome {
+    Missing,
+    HasStatements,
+    HasDescriptors,
+    Removed,
 }
 
 /// `SQLFreeHandle` semantics.
 ///
 /// Freeing a parent that still owns children returns `SQL_ERROR` with `HY010`
 /// rather than deleting the parent out from under them. Free children first.
+///
+/// The child check and the parent removal (or the parent liveness check and
+/// child insertion in `alloc_*`) happen under the same registry write lock, so
+/// a concurrent child allocation cannot slip between them. Object child sets
+/// and diagnostics are only touched after the registry lock is released.
 pub fn free(handle_type: i16, handle: SQLHANDLE) -> SQLRETURN {
     let Some(id) = from_handle(handle) else {
         return SQL_INVALID_HANDLE;
@@ -298,97 +423,148 @@ pub fn free(handle_type: i16, handle: SQLHANDLE) -> SQLRETURN {
     };
 
     match (handle_type, object) {
-        (SQL_HANDLE_ENV, HandleObject::Env(env)) => {
-            if !lock(env.connections()).is_empty() {
-                env.diags().set(
-                    SqlState::FunctionSequenceError,
-                    0,
-                    "Function sequence error: the environment still has allocated connections",
-                );
-                return SQL_ERROR;
-            }
-            registry_write().remove(&id);
-            SQL_SUCCESS
-        }
-        (SQL_HANDLE_DBC, HandleObject::Dbc(dbc)) => {
-            if !lock(dbc.statements()).is_empty() {
-                dbc.diags().set(
-                    SqlState::FunctionSequenceError,
-                    0,
-                    "Function sequence error: the connection still has allocated statements",
-                );
-                return SQL_ERROR;
-            }
-            if !lock(dbc.descriptors()).is_empty() {
-                dbc.diags().set(
-                    SqlState::FunctionSequenceError,
-                    0,
-                    "Function sequence error: the connection still has allocated descriptors",
-                );
-                return SQL_ERROR;
-            }
-            lock(dbc.env().connections()).remove(&id);
-            registry_write().remove(&id);
-            drop(dbc);
-            SQL_SUCCESS
-        }
-        (SQL_HANDLE_STMT, HandleObject::Stmt(stmt)) => {
-            let implicit = stmt.descriptor_handles();
-            lock(stmt.connection().statements()).remove(&id);
-            {
-                let mut registry = registry_write();
-                registry.remove(&id);
-                for handle in implicit {
-                    if handle != 0 {
-                        registry.remove(&handle);
-                    }
-                }
-            }
-            drop(stmt);
-            SQL_SUCCESS
-        }
-        (SQL_HANDLE_DESC, HandleObject::Desc(desc)) => {
-            // An implicit descriptor is owned by its statement; freeing it
-            // through SQLFreeHandle is invalid use of an automatically
-            // allocated handle, and it stays live.
-            if desc.kind().is_some() {
-                desc.diags().set(
-                    SqlState::InvalidUseOfAutoAllocatedDesc,
-                    0,
-                    "Invalid use of an automatically allocated descriptor handle",
-                );
-                return SQL_ERROR;
-            }
-            // Every statement that associated this descriptor reverts to its
-            // implicit ARD/APD before the token disappears. The registry lock is
-            // released before each statement's association lock is taken.
-            let parent = match desc.parent() {
-                DescriptorParent::Connection(dbc) => Some(dbc),
-                DescriptorParent::Statement(_) => None,
-            };
-            if let Some(dbc) = &parent {
-                let siblings: Vec<std::sync::Weak<Statement>> =
-                    lock(dbc.statements()).values().cloned().collect();
-                for weak in siblings {
-                    if let Some(stmt) = weak.upgrade() {
-                        stmt.dissociate_descriptor(DescId::from(id));
-                    }
-                }
-                lock(dbc.descriptors()).remove(&id);
-            }
-            registry_write().remove(&id);
-            drop(desc);
-            SQL_SUCCESS
-        }
+        (SQL_HANDLE_ENV, HandleObject::Env(env)) => free_env(id, &env),
+        (SQL_HANDLE_DBC, HandleObject::Dbc(dbc)) => free_dbc(id, dbc),
+        (SQL_HANDLE_STMT, HandleObject::Stmt(stmt)) => free_stmt(id, stmt),
+        (SQL_HANDLE_DESC, HandleObject::Desc(desc)) => free_desc(id, desc),
         // Valid handle, wrong handle type (or a type with no object).
         _ => SQL_INVALID_HANDLE,
     }
 }
 
+fn free_env(id: usize, env: &Arc<Environment>) -> SQLRETURN {
+    let outcome = {
+        let mut registry = registry_write();
+        if !registry.handles.contains_key(&id) {
+            EnvFreeOutcome::Missing
+        } else if registry.has_children(id) {
+            EnvFreeOutcome::HasChildren
+        } else {
+            registry.remove_handle(id);
+            EnvFreeOutcome::Removed
+        }
+    };
+    match outcome {
+        EnvFreeOutcome::Missing => SQL_INVALID_HANDLE,
+        EnvFreeOutcome::HasChildren => {
+            env.diags().set(
+                SqlState::FunctionSequenceError,
+                0,
+                "Function sequence error: the environment still has allocated connections",
+            );
+            SQL_ERROR
+        }
+        EnvFreeOutcome::Removed => SQL_SUCCESS,
+    }
+}
+
+fn free_dbc(id: usize, dbc: Arc<Connection>) -> SQLRETURN {
+    let outcome = {
+        let mut registry = registry_write();
+        if !registry.handles.contains_key(&id) {
+            DbcFreeOutcome::Missing
+        } else if registry.has_children(id) {
+            if registry.has_child_matching(id, |object| matches!(object, HandleObject::Stmt(_))) {
+                DbcFreeOutcome::HasStatements
+            } else {
+                DbcFreeOutcome::HasDescriptors
+            }
+        } else {
+            registry.remove_handle(id);
+            DbcFreeOutcome::Removed
+        }
+    };
+    match outcome {
+        DbcFreeOutcome::Missing => SQL_INVALID_HANDLE,
+        DbcFreeOutcome::HasStatements => {
+            dbc.diags().set(
+                SqlState::FunctionSequenceError,
+                0,
+                "Function sequence error: the connection still has allocated statements",
+            );
+            SQL_ERROR
+        }
+        DbcFreeOutcome::HasDescriptors => {
+            dbc.diags().set(
+                SqlState::FunctionSequenceError,
+                0,
+                "Function sequence error: the connection still has allocated descriptors",
+            );
+            SQL_ERROR
+        }
+        DbcFreeOutcome::Removed => {
+            lock(dbc.env().connections()).remove(&id);
+            drop(dbc);
+            SQL_SUCCESS
+        }
+    }
+}
+
+fn free_stmt(id: usize, stmt: Arc<Statement>) -> SQLRETURN {
+    let implicit = stmt.descriptor_handles();
+    lock(stmt.connection().statements()).remove(&id);
+    let removed = {
+        let mut registry = registry_write();
+        if registry.handles.contains_key(&id) {
+            for handle in implicit {
+                if handle != 0 {
+                    registry.remove_handle(handle);
+                }
+            }
+            registry.remove_handle(id);
+            true
+        } else {
+            false
+        }
+    };
+    if !removed {
+        return SQL_INVALID_HANDLE;
+    }
+    drop(stmt);
+    SQL_SUCCESS
+}
+
+fn free_desc(id: usize, desc: Arc<Descriptor>) -> SQLRETURN {
+    // An implicit descriptor is owned by its statement; freeing it through
+    // SQLFreeHandle is invalid use of an automatically allocated handle, and it
+    // stays live.
+    if desc.kind().is_some() {
+        desc.diags().set(
+            SqlState::InvalidUseOfAutoAllocatedDesc,
+            0,
+            "Invalid use of an automatically allocated descriptor handle",
+        );
+        return SQL_ERROR;
+    }
+    // Every statement that associated this descriptor reverts to its implicit
+    // ARD/APD before the token disappears. The registry lock is released before
+    // each statement's association lock is taken.
+    let parent = match desc.parent() {
+        DescriptorParent::Connection(dbc) => Some(dbc),
+        DescriptorParent::Statement(_) => None,
+    };
+    if let Some(dbc) = &parent {
+        let siblings: Vec<std::sync::Weak<Statement>> =
+            lock(dbc.statements()).values().cloned().collect();
+        for weak in siblings {
+            if let Some(stmt) = weak.upgrade() {
+                stmt.dissociate_descriptor(DescId::from(id));
+            }
+        }
+        lock(dbc.descriptors()).remove(&id);
+    }
+    let removed = registry_write().remove_handle(id);
+    if !removed {
+        return SQL_INVALID_HANDLE;
+    }
+    drop(desc);
+    SQL_SUCCESS
+}
+
 /// Number of live handles. Used by tests.
 #[cfg(test)]
 pub(crate) fn live_handles() -> usize {
-    registry_read().len()
+    registry_read().handles.len()
 }
 
 #[cfg(test)]
@@ -563,5 +739,231 @@ mod tests {
             }
         });
         assert_eq!(free(SQL_HANDLE_ENV, to_handle(env.get())), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn parent_links_track_and_clean_up_children() {
+        let env = alloc_env();
+        let dbc = alloc_dbc(env, WireConnId::new(1)).expect("dbc");
+        {
+            let registry = registry_read();
+            assert_eq!(registry.parents.get(&dbc.get()), Some(&env.get()));
+            assert!(
+                registry
+                    .children
+                    .get(&env.get())
+                    .is_some_and(|children| children.contains(&dbc.get()))
+            );
+        }
+
+        let stmt = alloc_stmt(dbc).expect("stmt");
+        let implicit = get_stmt(stmt).expect("stmt object").descriptor_handles();
+        let desc = alloc_desc(dbc).expect("desc");
+        {
+            let registry = registry_read();
+            assert_eq!(registry.parents.get(&stmt.get()), Some(&dbc.get()));
+            assert_eq!(registry.parents.get(&desc.get()), Some(&dbc.get()));
+            let dbc_children = registry.children.get(&dbc.get()).expect("dbc children");
+            assert!(dbc_children.contains(&stmt.get()));
+            assert!(dbc_children.contains(&desc.get()));
+            for handle in implicit {
+                assert_eq!(registry.parents.get(&handle), Some(&stmt.get()));
+                let stmt_children = registry.children.get(&stmt.get()).expect("stmt children");
+                assert!(stmt_children.contains(&handle));
+                assert!(!dbc_children.contains(&handle));
+            }
+        }
+
+        assert_eq!(free(SQL_HANDLE_DESC, to_handle(desc.get())), SQL_SUCCESS);
+        {
+            let registry = registry_read();
+            assert!(!registry.parents.contains_key(&desc.get()));
+            assert!(
+                !registry
+                    .children
+                    .get(&dbc.get())
+                    .is_some_and(|children| children.contains(&desc.get()))
+            );
+        }
+
+        assert_eq!(free(SQL_HANDLE_STMT, to_handle(stmt.get())), SQL_SUCCESS);
+        {
+            let registry = registry_read();
+            for handle in implicit {
+                assert!(!registry.handles.contains_key(&handle));
+                assert!(!registry.parents.contains_key(&handle));
+            }
+            assert!(!registry.parents.contains_key(&stmt.get()));
+            assert!(
+                !registry
+                    .children
+                    .get(&dbc.get())
+                    .is_some_and(|children| children.contains(&stmt.get()))
+            );
+        }
+
+        assert_eq!(free(SQL_HANDLE_DBC, to_handle(dbc.get())), SQL_SUCCESS);
+        {
+            let registry = registry_read();
+            assert!(!registry.parents.contains_key(&dbc.get()));
+            assert!(!registry.has_children(env.get()));
+        }
+        assert_eq!(free(SQL_HANDLE_ENV, to_handle(env.get())), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn free_statements_and_descriptors_clean_parent_links() {
+        let env = alloc_env();
+        let dbc = alloc_dbc(env, WireConnId::new(1)).expect("dbc");
+        let stmt = alloc_stmt(dbc).expect("stmt");
+        let implicit = get_stmt(stmt).expect("stmt object").descriptor_handles();
+        let desc = alloc_desc(dbc).expect("desc");
+
+        free_statements(dbc);
+        {
+            let registry = registry_read();
+            assert!(!registry.handles.contains_key(&stmt.get()));
+            assert!(!registry.parents.contains_key(&stmt.get()));
+            assert!(!registry.children.contains_key(&stmt.get()));
+            for handle in implicit {
+                assert!(!registry.handles.contains_key(&handle));
+                assert!(!registry.parents.contains_key(&handle));
+            }
+            assert_eq!(registry.parents.get(&desc.get()), Some(&dbc.get()));
+        }
+
+        free_descriptors(dbc);
+        {
+            let registry = registry_read();
+            assert!(!registry.handles.contains_key(&desc.get()));
+            assert!(!registry.parents.contains_key(&desc.get()));
+            assert!(!registry.has_children(dbc.get()));
+        }
+
+        assert_eq!(free(SQL_HANDLE_DBC, to_handle(dbc.get())), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, to_handle(env.get())), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn parent_free_diagnostics_report_the_live_child_kind() {
+        let env = alloc_env();
+        let env_obj = get_env(env).expect("env");
+        let dbc = alloc_dbc(env, WireConnId::new(1)).expect("dbc");
+        let dbc_obj = get_dbc(dbc).expect("dbc");
+        let stmt = alloc_stmt(dbc).expect("stmt");
+
+        assert_eq!(free(SQL_HANDLE_ENV, to_handle(env.get())), SQL_ERROR);
+        assert_eq!(
+            env_obj.diags().records().last().expect("env diag").message,
+            "Function sequence error: the environment still has allocated connections"
+        );
+        assert_eq!(free(SQL_HANDLE_DBC, to_handle(dbc.get())), SQL_ERROR);
+        assert_eq!(
+            dbc_obj.diags().records().last().expect("dbc diag").message,
+            "Function sequence error: the connection still has allocated statements"
+        );
+
+        assert_eq!(free(SQL_HANDLE_STMT, to_handle(stmt.get())), SQL_SUCCESS);
+        let desc = alloc_desc(dbc).expect("desc");
+        assert_eq!(free(SQL_HANDLE_DBC, to_handle(dbc.get())), SQL_ERROR);
+        let records = dbc_obj.diags().records();
+        let last = records.last().expect("dbc diag");
+        assert_eq!(last.state_str(), "HY010");
+        assert_eq!(
+            last.message,
+            "Function sequence error: the connection still has allocated descriptors"
+        );
+
+        assert_eq!(free(SQL_HANDLE_DESC, to_handle(desc.get())), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, to_handle(dbc.get())), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, to_handle(env.get())), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn concurrent_child_alloc_racing_env_free_is_atomic() {
+        for _ in 0..4 {
+            let env = alloc_env();
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(move || {
+                        for _ in 0..100 {
+                            if let Some(dbc) = alloc_dbc(env, WireConnId::new(1)) {
+                                // A successful allocation means the parent was
+                                // live, so the child is reachable and freeable.
+                                assert!(get_dbc(dbc).is_some());
+                                assert_eq!(free(SQL_HANDLE_DBC, to_handle(dbc.get())), SQL_SUCCESS);
+                            }
+                        }
+                    });
+                }
+                scope.spawn(move || {
+                    loop {
+                        match free(SQL_HANDLE_ENV, to_handle(env.get())) {
+                            SQL_SUCCESS => break,
+                            SQL_ERROR => {
+                                let env_obj = get_env(env).expect("live env on HY010");
+                                let records = env_obj.diags().records();
+                                assert_eq!(records.last().expect("env diag").state_str(), "HY010");
+                                std::thread::yield_now();
+                            }
+                            other => panic!("unexpected free(ENV) return {other}"),
+                        }
+                    }
+                });
+            });
+            // No child is left under the freed parent.
+            assert!(get_env(env).is_none());
+            assert!(alloc_dbc(env, WireConnId::new(1)).is_none());
+        }
+    }
+
+    #[test]
+    fn concurrent_child_alloc_racing_dbc_free_is_atomic() {
+        for _ in 0..4 {
+            let env = alloc_env();
+            let dbc = alloc_dbc(env, WireConnId::new(1)).expect("dbc");
+            std::thread::scope(|scope| {
+                for worker in 0..4 {
+                    scope.spawn(move || {
+                        for _ in 0..100 {
+                            if worker % 2 == 0 {
+                                if let Some(stmt) = alloc_stmt(dbc) {
+                                    assert!(get_stmt(stmt).is_some());
+                                    assert_eq!(
+                                        free(SQL_HANDLE_STMT, to_handle(stmt.get())),
+                                        SQL_SUCCESS
+                                    );
+                                }
+                            } else if let Some(desc) = alloc_desc(dbc) {
+                                assert!(get_desc(desc).is_some());
+                                assert_eq!(
+                                    free(SQL_HANDLE_DESC, to_handle(desc.get())),
+                                    SQL_SUCCESS
+                                );
+                            }
+                        }
+                    });
+                }
+                scope.spawn(move || {
+                    loop {
+                        match free(SQL_HANDLE_DBC, to_handle(dbc.get())) {
+                            SQL_SUCCESS => break,
+                            SQL_ERROR => {
+                                let dbc_obj = get_dbc(dbc).expect("live dbc on HY010");
+                                let records = dbc_obj.diags().records();
+                                assert_eq!(records.last().expect("dbc diag").state_str(), "HY010");
+                                std::thread::yield_now();
+                            }
+                            other => panic!("unexpected free(DBC) return {other}"),
+                        }
+                    }
+                });
+            });
+            // No child is left under the freed connection.
+            assert!(get_dbc(dbc).is_none());
+            assert!(alloc_stmt(dbc).is_none());
+            assert!(alloc_desc(dbc).is_none());
+            assert_eq!(free(SQL_HANDLE_ENV, to_handle(env.get())), SQL_SUCCESS);
+        }
     }
 }

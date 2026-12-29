@@ -98,7 +98,7 @@ Re-verified against the current tree. No ID renumbered, reused, or dropped.
 | G5-14 | accepted+tasked | fixed | `decode_driver_ansi`/`decode_driver_wide` are `unsafe fn` with `# Safety` (`setup/src/ffi.rs:198-230`); #772. |
 | G5-15 | informational | still open (informational) | `SQLSetDescRec` stores app pointers as `usize` (`statement/descriptor.rs:888-891`); no deref. |
 | G5-16 | sound | still sound | Monotonic tokens never dereferenced; typed lookup; `Arc` clone before lock release (`handles/registry.rs:47-156,292-386`). |
-| G5-17 | already tracked | still open | `docs/deferred/archive/2026-12.md:4584-4588` ("Parent teardown is not locally atomic"); `handles/registry.rs:292-386` child-check/remove window unchanged. |
+| G5-17 | already tracked (medium) | fixed | Parent-child links moved into the registry under the handle-table lock: parent teardown checks children and removes the parent in one critical section, child allocation checks parent liveness and inserts the child plus parent link in one critical section; object child sets and diagnostics updated after the registry lock; fixed 2026-12-29, task `G5-17`. |
 | G5-18 | sound | still sound | 96 signatures match `sqltypes.h`; `SQLSetPos` now `SQLSETPOSIROW` (`statement/fetch.rs:1369-1374`); 64-bit gate unchanged. |
 | G5-19 | accepted+tasked | fixed | `SQLSetPos` `row_number: SQLSETPOSIROW` (`statement/fetch.rs:1371`); `set_pos` `SQLSETPOSIROW` (`:554-556`); internal `usize` (`:212,229`); #959 (`71aef748`). |
 | G5-20 | accepted+tasked | fixed | `fetch_forward_only` has no `#[unsafe(no_mangle)]` (`statement/fetch.rs:1467`); setup `.def` exports only `ConfigDSN`/`ConfigDSNW` (`setup/flex_odbc_setup.def:1-4`); `setup/Cargo.toml` `default-features = false`; `setup_exports.rs:230-243` asserts exact PE list; `export_table.rs:77-116` asserts exact host PE list; #772. |
@@ -426,16 +426,21 @@ Both are dev-only and low; neither blocks the host driver.
 
 ### Recorded elsewhere
 
-- **G5-17 — 3.2 — already tracked.** **Status (2026-12-26): still open** —
-  `docs/deferred/archive/2026-12.md:4584-4588` ("Parent teardown is not locally
-  atomic"); `handles/registry.rs:292-386` child-check/remove window unchanged.
-  `registry.rs:203-213` checks the children, releases the lock, then removes;
-  `alloc_dbc` resolves then inserts (`:110-118`), and `ffi/allocation.rs:101-153`
-  widens the window (recheck at `:113-128`, `dissolve` at `:145`, `free` at
-  `:152`). Recorded at `docs/deferred.md:5726-5729` and
-  `docs/architecture/agreed-findings.md` (Grok 3.4). No task.
+- **G5-17 — 3.2 — accepted (medium).** **Status (2026-12-29): fixed (task
+  `G5-17`).** `handles/registry.rs` now keeps parent-child links in the
+  registry under the same `RwLock` as the handle table. `free` checks a
+  parent's children and removes the parent under one write lock, and
+  `alloc_dbc`/`alloc_stmt`/`alloc_desc` check parent liveness and insert the
+  child plus its parent link (including the four implicit statement
+  descriptors, linked to the statement) under one write lock. The object child
+  sets remain the child views, updated only after the registry lock is
+  released, and `HY010` diagnostics are set after release. Previously the
+  child-check/remove window was `docs/deferred/archive/2026-12.md:4584-4588`
+  ("Parent teardown is not locally atomic"); recorded at
+  `docs/deferred.md:5726-5729` and `docs/architecture/agreed-findings.md`
+  (Grok 3.4).
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 5 (matched;
-  still open/tracked).
+  fixed).
 - **G5-21 — 4.4 — by design.** **Status (2026-12-26): still by design.**
   `odbc/mod.rs:28` is `u16`; the repo targets 64-bit Windows (`CLAUDE.md:24-25`)
   and tracks unixODBC under #4 (`docs/roadmap.md:556-557`). **Correction:** the
@@ -487,7 +492,7 @@ Both are dev-only and low; neither blocks the host driver.
 | G5-23, G5-29 | `10-transport-runtime` (extend, lane 1) — fixed; G5-23 residual owned by memory M8 |
 | G5-5, G5-6, G5-11, G5-15 | no task — hardening/informational |
 | G5-12 | fixed (2026-12-28, task `refactor-g5-12-nts-scan-cap`) — `SQL_NTS` scan capped at `buffer_length` |
-| G5-17 | already tracked — `docs/deferred/archive/2026-12.md:4584-4588` |
+| G5-17 | fixed (2026-12-29, task `G5-17`) — parent teardown and child allocation serialized under the registry lock |
 | G5-21 | by design — Windows-only |
 | G5-27 | refuted — no action |
 | G5-1, G5-7, G5-8, G5-9, G5-10, G5-16, G5-18 | sound — no action |
@@ -555,15 +560,16 @@ did not address, listed below).
 | Minor 2 | Low | G5-12 (fixed, `refactor-g5-12-nts-scan-cap`) | `SQL_NTS` parameter scan capped at `BufferLength`. |
 | Minor 3 | Low | G5-5 (open, hardening) | Poison recovery reuses state after a caught panic. |
 | Minor 4 | Low | G5-6 (open, informational) | Panic recovery runs outside the firewall. |
-| Minor 5 | Low | G5-17 (open, tracked) | Check-then-remove race in `free`. |
+| Minor 5 | Low | G5-17 (fixed, `G5-17`) | Check-then-remove race in `free`; parent teardown and child allocation serialized under the registry lock. |
 | Minor 6 | Low | G5-21 (by design) | `SQLWCHAR` is `u16`. |
 | Minor 10 | Low | A2 (fixed, `refactor-a1-a2-dm-proxy-firewall`) | Dev-only dm-proxy variadic forwarding. |
 
 Grok's progress table also confirms the status of the Dec 16 findings:
 G5-3, G5-4, G5-13, G5-14, G5-19, G5-20, G5-24, G5-28, G5-29 fixed; G5-22
 fixed with gap M1 (A3); G5-23 mostly fixed with gap M2 (A4); G5-12 fixed
-(2026-12-28, task `refactor-g5-12-nts-scan-cap`); G5-5, G5-6,
-G5-11, G5-17, G5-21 still open; G5-1, G5-8, G5-9, G5-16, G5-18 sound;
+(2026-12-28, task `refactor-g5-12-nts-scan-cap`); G5-17 fixed
+(2026-12-29, task `G5-17`); G5-5, G5-6, G5-11, G5-21 still open;
+G5-1, G5-8, G5-9, G5-16, G5-18 sound;
 G5-10 sound by contract (Grok Minor 9 references the fetch path's `wrapping_*`
 math); G5-25 confirmed (both export tests run in CI). Grok does not address
 G5-2 (informational panic-site count), G5-7 (`post_close` sound), G5-15
