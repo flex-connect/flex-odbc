@@ -324,7 +324,10 @@ pub(crate) fn gate_and_poll(
     match (handle_type, object?) {
         (SQL_HANDLE_STMT, HandleObject::Stmt(stmt)) => {
             if let Some(tag) = stmt.async_tag() {
-                if function == Some(tag) {
+                // `Other` is the unmapped sentinel; it must never match a
+                // caller, or any unmapped entrypoint would poll instead of
+                // being blocked by the in-flight gate.
+                if tag != EntryFunction::Other && function == Some(tag) {
                     return Some(match stmt.poll_async() {
                         AsyncPoll::Running => SQL_STILL_EXECUTING,
                         AsyncPoll::Done(return_code) => return_code,
