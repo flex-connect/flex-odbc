@@ -32,6 +32,7 @@ fn grpc_config(auth: GrpcAuthKeys) -> DriverConfig {
         grpc_auth: auth,
         setup_schema: None,
         setup_provider: None,
+        setup_provider_sha256: None,
         transport_idle_timeout: None,
         transport_max_call: DEFAULT_TRANSPORT_MAX_CALL,
         info_overrides: Vec::new(),
