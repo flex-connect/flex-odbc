@@ -62,6 +62,7 @@ W14,issue,open,workflow,medium,M,2026-12-27,`Get-PrFollowUpDeniedTools` misses `
 W15,issue,open,workflow,medium,M,2026-12-27,`Wait-ForChecks` has no general failed-run rerun,,,PT-20,2026-12-27
 W25,issue,open,workflow,medium,L,2026-12-27,risky-path list for the second-family trigger misses security paths,,,"PT-06, PT-21",2026-12-27
 DEF-2026-12-24-perf-ci-stage2-compare-enforce,def,open,ci,medium,M,2026-12-24,CI perf job Stage 2 compare/enforce landed; Stage 3 required-check promotion remains,,,,2026-12-27
+DOC1,issue,open,docs,low,S,2026-12-28,"Repository folder layout is undocumented for several top-level and docs folders, slowing agent navigation",,,,2026-12-28
 A7,issue,open,ffi,low,L,2026-12-27,parameter array offsets use plain `+` (debug panic vs release wrap),,,"PT-18, PT-26",2026-12-27
 C4-15,issue,open,compliance,low,L,2026-12-27,bound ANSI character columns can split a DBCS character.,,,PT-18,2026-12-27
 C4-4,issue,open,compliance,low,M,2026-12-27,SQLFreeHandle(DBC) does not check `connected`.,,,PT-19,2026-12-27
