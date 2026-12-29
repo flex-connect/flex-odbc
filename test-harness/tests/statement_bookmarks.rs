@@ -509,7 +509,8 @@ fn sidecar_catalog_pages_carry_bookmarks() {
     assert_eq!(return_code, SQL_SUCCESS);
     assert_eq!(text.as_deref(), Some("wvarchar"));
 
-    // SQL_FETCH_BOOKMARK positions at row 3 through a sidecar bookmark fetch.
+    // SQL_FETCH_BOOKMARK positions at row 3 from the buffered 15-row catalog
+    // page.
     let mut bookmark_cell = fixed_bookmark_cell(3);
     assert_eq!(
         set_pointer(
@@ -536,8 +537,8 @@ fn sidecar_catalog_pages_carry_bookmarks() {
         "the sidecar catalog must be requested: {reported}"
     );
     assert!(
-        reported.lines().any(|line| line.starts_with("fetch ")),
-        "the bookmark fetch must reach the sidecar: {reported}"
+        !reported.lines().any(|line| line.starts_with("fetch ")),
+        "the bookmark fetch is served from the buffered catalog page: {reported}"
     );
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
