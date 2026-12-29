@@ -586,6 +586,7 @@ mod tests {
         let key = key(Flow::AuthorizationCode);
         let entry = cache
             .acquire(
+                &|| false,
                 &key,
                 now(),
                 false,

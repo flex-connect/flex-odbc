@@ -150,7 +150,7 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
   `dialog/win32.rs` (Win32 adapter), and keep the test hooks behind
   `#[cfg(test)]` in the adapter; add a `large_file_splits.rs` guard.
 - **Scope.** One reviewable PR.
-- **Status.** open.
+- **Status.** fixed (2026-12-29, task DP3).
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M6 (matched; same
   finding, Medium) and L11 (same file over the 3,000-line budget). Grok cites
   `mod win32` at `:1130-5834`; at HEAD the file is 7,409 lines with the test
@@ -380,8 +380,8 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
 - **Smallest proposed fix.** Parse `MOCK_SIDECAR_MODE` once into an enum, and
   move the remaining mode handling and reply builders out of `mod.rs`.
 - **Scope.** One reviewable PR.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 M10);
-  re-verified at HEAD `45489c17`.
+- **Status.** fixed (2026-12-29, task DP11). From the Grok review
+  reconciliation (Grok 2026-12-24 M10); re-verified at HEAD `45489c17`.
 
 ### DP12 — low — DP-COUPLING — `code-path`
 
@@ -619,7 +619,7 @@ were not minted as DP IDs; L10 is covered by an Accepted by design entry.
 |---|---|---|---|
 | M8 | Medium | DP1 (open) | Cursor checkout/restore without a generation. |
 | L12 | Minor | DP2 (fixed) | Connection lifecycle split across atomics/mutexes; Grok rated it a readability nit, this ledger keeps Medium. |
-| M6, L11 | Medium, Minor | DP3 (open) | `setup_engine/dialog.rs` god module; L11 is the same file over the 3,000-line budget. |
+| M6, L11 | Medium, Minor | DP3 (fixed) | `setup_engine/dialog.rs` god module; L11 is the same file over the 3,000-line budget. |
 | M5 | Medium | DP4 (partly fixed) | Production module cycles; Grok lists the same cycles plus `oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `trace`→`odbc`, and `ffi` cycles. |
 | M7 | Medium | DP6 (fixed) | Handle/registry internals `pub`; Grok's scope is broader than DP6's `live_handles`. |
 
@@ -631,7 +631,7 @@ were not minted as DP IDs; L10 is covered by an Accepted by design entry.
 | M1 | DP8 | Medium | FFI statement modules still hold the statement domain; `fetch.rs` and `exec.rs` exceed 3,000 lines | open |
 | M3 | DP9 | Medium | Domain code still posts diagnostics and returns `SQLRETURN` as a side effect | open |
 | M9 | DP10 | Medium | Long functions remain: 44 over 120 lines, 4 over 200; 30 `too_many_lines` allows in `sdk/src` | fixed |
-| M10 | DP11 | Medium | Mock sidecar `mod.rs` is 10,741 lines with string-based mode dispatch | open |
+| M10 | DP11 | Medium | Mock sidecar `mod.rs` is 10,741 lines with string-based mode dispatch | fixed |
 | L1 | DP12 | Low | FFI code still passes statement ids as `usize` | fixed |
 | L2 | DP13 | Low | `take_cursor` means both "check out" and "discard" | fixed |
 | L3 | DP14 | Low | `Descriptor.diags` is `pub` | fixed |

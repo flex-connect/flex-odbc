@@ -1939,11 +1939,11 @@ fn end_tran_through_the_dll() {
             assert_eq!((rc, value, length), (SQL_SUCCESS, SQL_SC_SQL92_ENTRY, 4));
             assert_eq!(
                 get_info_u32(dbc, SQL_DEFAULT_TXN_ISOLATION),
-                (SQL_SUCCESS, 0, 4)
+                (SQL_SUCCESS, SQL_TXN_READ_COMMITTED as u32, 4)
             );
             assert_eq!(
                 get_info_u32(dbc, SQL_TXN_ISOLATION_OPTION),
-                (SQL_SUCCESS, 0, 4)
+                (SQL_SUCCESS, SQL_TXN_READ_COMMITTED as u32, 4)
             );
             assert_eq!(
                 get_info_u16(dbc, SQL_CURSOR_COMMIT_BEHAVIOR),
@@ -2554,7 +2554,7 @@ fn end_tran_through_the_dll() {
         let _default_config = mock_config_at(&mock);
         env_guard.remove("MOCK_SIDECAR_TRANSACTIONS");
 
-        // --- 27. Capability-absent fallback unchanged (default mock) ---
+        // --- 27. SQL_TC_NONE host gate (default mock) ---
         {
             let (env, dbc) = open_env();
             assert_eq!(connect_mock(dbc), SQL_SUCCESS);
@@ -2563,10 +2563,10 @@ fn end_tran_through_the_dll() {
                 (SQL_SUCCESS, SQL_TC_NONE, 2)
             );
             let set_before = frames("request set_attribute");
-            assert_eq!(set_off(dbc), SQL_ERROR);
+            assert_eq!(set_off(dbc), SQL_SUCCESS_WITH_INFO);
             assert_eq!(
                 diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
-                *b"HYC00"
+                *b"01S02"
             );
             assert_eq!(frames("request set_attribute"), set_before);
             assert_eq!(get_autocommit(dbc), (SQL_SUCCESS, SQL_AUTOCOMMIT_ON as u32));
@@ -2580,20 +2580,22 @@ fn end_tran_through_the_dll() {
         {
             let (env, dbc) = open_env();
             let set_before = frames("request set_attribute");
-            assert_eq!(set_off(dbc), SQL_ERROR);
-            assert_eq!(
-                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
-                *b"HYC00"
-            );
+            assert_eq!(set_off(dbc), SQL_SUCCESS);
             assert_eq!(frames("request set_attribute"), set_before);
             assert_eq!(get_autocommit(dbc), (SQL_SUCCESS, SQL_AUTOCOMMIT_ON as u32));
             assert_eq!(connect_mock(dbc), SQL_SUCCESS);
+            assert_eq!(
+                frames("request set_attribute"),
+                set_before,
+                "a recorded autocommit OFF is dropped under SQL_TC_NONE"
+            );
+            assert_eq!(get_autocommit(dbc), (SQL_SUCCESS, SQL_AUTOCOMMIT_ON as u32));
             assert_eq!(disconnect(dbc), SQL_SUCCESS);
             assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
             assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
         }
 
-        // --- 28. Bit 23 without bit 19 (contract-violating fixture) ---
+        // --- 28. Withheld bit 19 reports SQL_TC_NONE even with bit 23 ---
         {
             env_guard.set("MOCK_SIDECAR_TRANSACTIONS", "1");
             env_guard.set("MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE", "1");
@@ -2603,14 +2605,21 @@ fn end_tran_through_the_dll() {
                 get_info_u16(dbc, SQL_TXN_CAPABLE),
                 (SQL_SUCCESS, SQL_TC_NONE, 2)
             );
-            assert_eq!(set_off(dbc), SQL_SUCCESS);
+            let set_before = frames("request set_attribute");
+            assert_eq!(set_off(dbc), SQL_SUCCESS_WITH_INFO);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"01S02"
+            );
+            assert_eq!(frames("request set_attribute"), set_before);
+            assert_eq!(get_autocommit(dbc), (SQL_SUCCESS, SQL_AUTOCOMMIT_ON as u32));
             let mut stmt: SqlHandle = std::ptr::null_mut();
             assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
             assert_eq!(exec_customers(stmt), SQL_SUCCESS);
             assert_eq!(close_cursor(stmt), SQL_SUCCESS);
             let end_before = frames("request end_tran");
             assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_SUCCESS);
-            assert_eq!(frames("request end_tran"), end_before + 1);
+            assert_eq!(frames("request end_tran"), end_before);
             assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
             assert_eq!(disconnect(dbc), SQL_SUCCESS);
             assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
@@ -2618,7 +2627,7 @@ fn end_tran_through_the_dll() {
             env_guard.remove("MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE");
         }
 
-        // --- 29. Bit 19 without bit 23 (contract-violating fixture) ---
+        // --- 29. SQL_TXN_CAPABLE=1 without transaction mode forwards 102 ---
         {
             env_guard.remove("MOCK_SIDECAR_TRANSACTIONS");
             env_guard.set("MOCK_SIDECAR_TXN_CAPABLE", "1");
@@ -2634,7 +2643,8 @@ fn end_tran_through_the_dll() {
                 diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
                 *b"HYC00"
             );
-            assert_eq!(frames("request set_attribute"), set_before);
+            assert_eq!(frames("request set_attribute"), set_before + 1);
+            assert_eq!(get_autocommit(dbc), (SQL_SUCCESS, SQL_AUTOCOMMIT_ON as u32));
             let end_before = frames("request end_tran");
             assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_SUCCESS);
             assert_eq!(frames("request end_tran"), end_before);
@@ -5662,14 +5672,14 @@ fn connection_attributes_through_the_dll() {
         assert_eq!(&wide_output[..4], wide("cat").as_slice());
 
         // --- Error mapping ---
-        // Autocommit off is recognized but unimplemented.
+        // Autocommit off under SQL_TC_NONE warns 01S02 and keeps ON.
         assert_eq!(
             set_attr(dbc, SQL_ATTR_AUTOCOMMIT, std::ptr::null_mut(), 0),
-            SQL_ERROR
+            SQL_SUCCESS_WITH_INFO
         );
         assert_eq!(
             diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
-            *b"HYC00"
+            *b"01S02"
         );
         // SQL_ATTR_ASYNC_ENABLE is host-owned at connection scope: OFF/ON
         // round-trip at 4 bytes with no attribute frames, and HY024 on any

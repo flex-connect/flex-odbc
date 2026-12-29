@@ -4,12 +4,13 @@
 #![allow(clippy::unwrap_used, clippy::undocumented_unsafe_blocks)]
 #![allow(clippy::too_many_lines)]
 
-//! SDK conformance: formerly rejected T-SQL passes through the host.
+//! SDK conformance: recognized T-SQL passes through the host unchanged.
 //!
-//! Every SQL-bearing entrypoint forwards the application text per ADR 0017 §2;
-//! only the §3 mappings rewrite it. There is no SQL Server capture here: the
-//! spec in `docs/test-specs/phase-0/sql-normalization.md` and the golden
-//! `passthrough` cases are the oracle.
+//! Every SQL-bearing entrypoint forwards the application text after unescaping
+//! ODBC escapes (ADR 0043); T-SQL spellings are not rewritten. There is no SQL
+//! Server capture here: the spec in
+//! `docs/test-specs/phase-0/refactor-f32-dialect-neutral-normalizer.md` and the
+//! golden `passthrough` cases are the oracle.
 
 use std::path::Path;
 
@@ -213,16 +214,22 @@ fn native_sql_passes_recognized_t_sql_through_host_locally() {
     connect(dbc);
     let before = sidecar.reported();
 
-    // SQLNativeSql is host-local: it writes the input unchanged (or the §3
-    // mapping) and sends nothing to the mock.
+    // SQLNativeSql is host-local: it unwraps ODBC escapes, leaves T-SQL
+    // unchanged, and sends nothing to the mock.
     for (input, expected) in [
         ("select name from #temp", "select name from #temp"),
         ("select 0x0001ff", "select 0x0001ff"),
         ("select getdate()", "select getdate()"),
         ("select isnull(a, 0) from t", "select isnull(a, 0) from t"),
+        ("SELECT TOP 5 a FROM t", "SELECT TOP 5 a FROM t"),
+        ("SELECT [col] FROM [t]", "SELECT [col] FROM [t]"),
         (
-            "SELECT TOP 5 a FROM t",
-            "SELECT a FROM t FETCH FIRST 5 ROWS ONLY",
+            "SELECT {fn UCASE(name)} FROM t",
+            "SELECT UCASE(name) FROM t",
+        ),
+        (
+            "SELECT {d '2020-01-31'} FROM t",
+            "SELECT DATE '2020-01-31' FROM t",
         ),
     ] {
         let mut text = input.as_bytes().to_vec();
@@ -351,11 +358,10 @@ fn restored_catalog_queries_convert_through_get_data_and_bind_col() {
     assert_eq!(&text[..6], b"0001FF");
 }
 
-/// The `COUNT_BIG` mapping is driver-defined (ADR 0017 §3): the aggregate
-/// rewrites to `CAST(COUNT(...) AS BIGINT)` before the wire, while the
-/// analytic (windowed) form passes through byte for byte.
+/// `COUNT_BIG` is not rewritten: both the aggregate and analytic forms reach
+/// the mock unchanged (ADR 0043).
 #[test]
-fn exec_direct_rewrites_count_big_and_passes_the_window_form_through() {
+fn exec_direct_passes_count_big_through_unchanged() {
     let sidecar = config();
     let env = alloc_env();
     let dbc = alloc_connect(env);
@@ -363,35 +369,23 @@ fn exec_direct_rewrites_count_big_and_passes_the_window_form_through() {
     let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
     assert_eq!(stmt_return, SQL_SUCCESS);
 
-    let input = "select count_big(*) from \"flex_odbc_test\".\"dbo\".\"orders\"";
-    let expected = "select CAST(COUNT(*) AS BIGINT) from \"flex_odbc_test\".\"dbo\".\"orders\"";
-    execute(stmt, input);
-    assert_eq!(
-        last_exec_direct_query(&sidecar.reported()).as_deref(),
-        Some(expected),
-        "COUNT_BIG must reach the mock as CAST(COUNT(...) AS BIGINT)"
-    );
-    assert_eq!(
-        get_diag_rec(SQL_HANDLE_STMT, stmt, 1).0,
-        SQL_NO_DATA,
-        "no diagnostic for {input:?}"
-    );
-    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
-
-    // The analytic form is not the aggregate rewrite: `OVER` keeps it as is.
-    let window = "select count_big(*) over (partition by a) from t";
-    execute(stmt, window);
-    assert_eq!(
-        last_exec_direct_query(&sidecar.reported()).as_deref(),
-        Some(window),
-        "the windowed COUNT_BIG must pass through byte for byte"
-    );
-    assert_eq!(
-        get_diag_rec(SQL_HANDLE_STMT, stmt, 1).0,
-        SQL_NO_DATA,
-        "no diagnostic for {window:?}"
-    );
-    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    for input in [
+        "select count_big(*) from \"flex_odbc_test\".\"dbo\".\"orders\"",
+        "select count_big(*) over (partition by a) from t",
+    ] {
+        execute(stmt, input);
+        assert_eq!(
+            last_exec_direct_query(&sidecar.reported()).as_deref(),
+            Some(input),
+            "COUNT_BIG must reach the mock unchanged"
+        );
+        assert_eq!(
+            get_diag_rec(SQL_HANDLE_STMT, stmt, 1).0,
+            SQL_NO_DATA,
+            "no diagnostic for {input:?}"
+        );
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    }
 }
 
 /// The first byte in `0x80..=0xFF` that the active ANSI code page rejects, or
@@ -436,11 +430,11 @@ fn invalid_cp_acp_byte() -> Option<u8> {
     None
 }
 
-/// A subscript `[` is not a bracketed identifier: `ARRAY[1,2]`, `arr[1]`,
-/// `m['k']`, and nested subscripts pass through unchanged, while a real
-/// bracketed identifier still rewrites.
+/// Bracketed identifiers and subscripts pass through unchanged under the
+/// dialect-neutral profile: `[a]`, `[t]`, `ARRAY[1,2]`, `arr[1]`, `m['k']`,
+/// and nested subscripts all reach the mock verbatim.
 #[test]
-fn exec_direct_passes_bracket_subscripts_through() {
+fn exec_direct_passes_brackets_through() {
     let sidecar = config();
     let env = alloc_env();
     let dbc = alloc_connect(env);
@@ -448,16 +442,14 @@ fn exec_direct_passes_bracket_subscripts_through() {
     let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
     assert_eq!(stmt_return, SQL_SUCCESS);
 
-    for (input, expected) in [
-        ("SELECT ARRAY[1,2] FROM t", "SELECT ARRAY[1,2] FROM t"),
-        ("SELECT arr[1] FROM t", "SELECT arr[1] FROM t"),
-        ("SELECT m['k'] FROM t", "SELECT m['k'] FROM t"),
-        ("SELECT ARRAY[arr[1]] FROM t", "SELECT ARRAY[arr[1]] FROM t"),
-        (
-            "SELECT [a], ARRAY[1,2] FROM [t]",
-            "SELECT \"a\", ARRAY[1,2] FROM \"t\"",
-        ),
+    for input in [
+        "SELECT ARRAY[1,2] FROM t",
+        "SELECT arr[1] FROM t",
+        "SELECT m['k'] FROM t",
+        "SELECT ARRAY[arr[1]] FROM t",
+        "SELECT [a], ARRAY[1,2] FROM [t]",
     ] {
+        let expected = input;
         execute(stmt, input);
         assert_eq!(
             last_exec_direct_query(&sidecar.reported()).as_deref(),
@@ -473,8 +465,8 @@ fn exec_direct_passes_bracket_subscripts_through() {
     }
 }
 
-/// A top-level `OFFSET`, `FETCH`, `LIMIT`, or second `TOP` disqualifies the
-/// `TOP` rewrite, so the statement reaches the mock unchanged.
+/// `TOP` is not rewritten under the dialect-neutral profile, so every form
+/// reaches the mock unchanged.
 #[test]
 fn exec_direct_passes_top_disqualifiers_through() {
     let sidecar = config();

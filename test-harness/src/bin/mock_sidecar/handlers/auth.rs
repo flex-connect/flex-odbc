@@ -1,37 +1,5 @@
 use crate::*;
 
-pub(crate) fn is_auth_mode(mode: &str) -> bool {
-    mode.starts_with("auth-")
-}
-
-/// Whether the mode advertises and answers mid-session `refresh_auth`.
-pub(crate) fn is_refresh_mode(mode: &str) -> bool {
-    mode.starts_with("auth-refresh")
-}
-
-/// The hello capability bits each auth mode advertises (README auth modes).
-pub(crate) fn auth_bits(mode: &str) -> (bool, bool) {
-    match mode {
-        "auth-none" => (false, false),
-        "auth-material-only" => (true, false),
-        "auth-config-only" => (false, true),
-        "auth-both"
-        | "auth-config-empty"
-        | "auth-config-fail"
-        | "auth-config-malformed"
-        | "auth-config-hang"
-        | "auth-reject"
-        | "auth-record"
-        | "auth-reject-no-refresh" => (true, true),
-        mode if is_refresh_mode(mode) => (true, true),
-        mode if is_auth_mode(mode) => (true, true),
-        // Every non-auth mode advertises material only; `auth-none` above is
-        // the no-bits mode. Certificate and integrated bits still require an
-        // `auth-*` mode in the hello handler.
-        _ => (true, false),
-    }
-}
-
 /// The scripted integrated connect outcome.
 pub(crate) fn integrated_outcome() -> String {
     env_var("MOCK_SIDECAR_AUTH_INTEGRATED_OUTCOME")
@@ -121,8 +89,8 @@ pub(crate) fn late_rejection() -> (String, String) {
     (state, message)
 }
 
-pub(crate) fn auth_config_reply(mode: &str) -> AuthConfigResponse {
-    if mode == "auth-config-fail" {
+pub(crate) fn auth_config_reply(mode: Mode) -> AuthConfigResponse {
+    if matches!(mode, Mode::AuthConfigFail) {
         return AuthConfigResponse {
             success: false,
             sql_state: env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "28000".to_owned()),
@@ -131,17 +99,13 @@ pub(crate) fn auth_config_reply(mode: &str) -> AuthConfigResponse {
             ..Default::default()
         };
     }
-    if mode == "auth-config-empty" {
+    if matches!(mode, Mode::AuthConfigEmpty) {
         return AuthConfigResponse {
             success: true,
             ..Default::default()
         };
     }
-    if matches!(
-        mode,
-        "auth-both" | "auth-reject" | "auth-record" | "auth-reject-no-refresh"
-    ) || is_refresh_mode(mode)
-    {
+    if mode.auth_config_methods() {
         return AuthConfigResponse {
             success: true,
             methods: auth_methods_from_env(),
@@ -489,32 +453,32 @@ pub(crate) fn refresh_failure(sql_state: &str, message: &str) -> RefreshAuthResp
 
 /// Answer one `refresh_auth` frame according to the mode.
 pub(crate) fn refresh_reply(
-    mode: &str,
+    mode: Mode,
     request: &RefreshAuthRequest,
     session: &Session,
     hang: HangMode,
 ) -> RefreshAuthResponse {
-    if !is_refresh_mode(mode) {
+    if !mode.is_refresh_mode() {
         // A peer that did not negotiate the capability must not send this.
         return refresh_failure("HY000", "refresh_auth is not supported");
     }
     if let Err(message) = validate_refresh_auth(request) {
         return refresh_failure("HY000", &message);
     }
-    if mode == "auth-refresh-closed"
+    if matches!(mode, Mode::AuthRefreshClosed)
         || session.connections.get(&request.connection_id) != Some(&true)
     {
         return refresh_failure("08003", "connection not open");
     }
     match mode {
-        "auth-refresh-reject" => {
+        Mode::AuthRefreshReject => {
             refresh_failure("28000", "the sidecar rejected the refreshed access token")
         }
-        "auth-refresh-hang" => {
+        Mode::AuthRefreshHang => {
             hold(hang);
             refresh_failure("08003", "the refresh was abandoned")
         }
-        "auth-refresh-cancel" => {
+        Mode::AuthRefreshCancel => {
             hold(HangMode::Cancel);
             refresh_failure("08003", "the refresh was canceled")
         }
@@ -532,10 +496,10 @@ pub(crate) fn refresh_reply(
 pub(crate) fn legacy_connect(
     request_id: u64,
     connect: &ConnectRequest,
-    mode: &str,
+    mode: Mode,
     session: &mut Session,
 ) -> Response {
-    if mode == "connect-fail-once" && !session.connect_fail_once_used {
+    if matches!(mode, Mode::ConnectFailOnce) && !session.connect_fail_once_used {
         session.connect_fail_once_used = true;
         let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "28000".to_owned());
         let message =
@@ -549,7 +513,7 @@ pub(crate) fn legacy_connect(
             None,
         );
     }
-    let should_fail = mode == "fail" || connect.connection_string.contains("FAIL");
+    let should_fail = matches!(mode, Mode::Fail) || connect.connection_string.contains("FAIL");
     if should_fail {
         let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
         let message =
@@ -563,7 +527,7 @@ pub(crate) fn legacy_connect(
             None,
         );
     }
-    if mode == "connect-success-with-info" {
+    if matches!(mode, Mode::ConnectSuccessWithInfo) {
         // A warning connect still opened the data source; the host must report
         // SQL_SUCCESS_WITH_INFO and still echo the connection string.
         return match session.connections.get_mut(&connect.connection_id) {

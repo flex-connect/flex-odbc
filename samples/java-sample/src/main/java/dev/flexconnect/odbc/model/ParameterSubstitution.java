@@ -39,9 +39,9 @@ public final class ParameterSubstitution {
     }
 
     /**
-     * Indexes of {@code ?} markers outside SQL literals, quoted or bracketed
-     * identifiers, and {@code --}/{@code /* *}{@code /} comments. The host's
-     * {@code SQLNumParams} uses the same scan.
+     * Indexes of {@code ?} markers outside SQL literals, quoted identifiers,
+     * and {@code --}/{@code /* *}{@code /} comments; brackets are ordinary
+     * text. The host's {@code SQLNumParams} uses the same scan.
      */
     public static List<Integer> markerPositions(String query) {
         List<Integer> positions = new java.util.ArrayList<>();
@@ -62,14 +62,6 @@ public final class ParameterSubstitution {
                     }
                     index++;
                 }
-                continue;
-            }
-            if (character == '[') {
-                index++;
-                while (index < query.length() && query.charAt(index) != ']') {
-                    index++;
-                }
-                index++;
                 continue;
             }
             if (character == '-' && index + 1 < query.length() && query.charAt(index + 1) == '-') {

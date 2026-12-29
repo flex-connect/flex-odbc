@@ -1,6 +1,7 @@
 # 0022 — SQL normalization extension seam and sidecar opt-out
 
-- **Status:** Accepted and implemented (2026-12-24, project-owner approval).
+- **Status:** Superseded in part by ADR 0043 (2026-12-29; see its decision 6).
+  Originally accepted and implemented (2026-12-24, project-owner approval):
   #876 landed the `Rewrite`/`Normalizer` seam, `HelloResponse` field 17, the
   `SqlDialect` key, the `tsql` profile, the `SqlTranslator` interface, the raw
   branch, the mock/sample hello responses, the tests, and the

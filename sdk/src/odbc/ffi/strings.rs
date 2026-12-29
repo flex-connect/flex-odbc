@@ -250,20 +250,7 @@ pub(super) unsafe fn write_output_string_whole_chars(
     }
 
     let capacity = (buffer_length as usize).saturating_sub(1);
-    let mut prefix = String::new();
-    let mut encoded_prefix = Vec::new();
-    let mut fits = true;
-    for character in source.chars() {
-        let mut candidate = prefix.clone();
-        candidate.push(character);
-        let candidate_encoded = encode_ansi(&candidate);
-        if candidate_encoded.len() > capacity {
-            fits = false;
-            break;
-        }
-        prefix = candidate;
-        encoded_prefix = candidate_encoded;
-    }
+    let (encoded_prefix, fits) = encode_whole_char_prefix(source, capacity);
     // SAFETY: the caller guarantees `buffer_length` writable bytes.
     unsafe {
         std::ptr::copy_nonoverlapping(encoded_prefix.as_ptr(), destination, encoded_prefix.len());
@@ -274,6 +261,23 @@ pub(super) unsafe fn write_output_string_whole_chars(
     } else {
         SQL_SUCCESS_WITH_INFO
     }
+}
+
+/// Encode the longest prefix of whole characters of `source` whose encoding
+/// fits in `capacity` bytes, returning the encoded bytes and whether the full
+/// source fit.
+///
+/// Each character is encoded once, so the scan is O(n) in the source length.
+fn encode_whole_char_prefix(source: &str, capacity: usize) -> (Vec<u8>, bool) {
+    let mut copied = Vec::new();
+    for character in source.chars() {
+        let encoded = encode_ansi(&character.to_string());
+        if copied.len() + encoded.len() > capacity {
+            return (copied, false);
+        }
+        copied.extend_from_slice(&encoded);
+    }
+    (copied, true)
 }
 
 /// Copy diagnostic text into an ODBC output buffer whose length pair is
@@ -305,16 +309,7 @@ pub(super) unsafe fn write_output_string_whole_chars_short(
     }
 
     let capacity = (buffer_length as usize).saturating_sub(1);
-    let mut copied = Vec::new();
-    let mut fits = true;
-    for character in source.chars() {
-        let encoded = encode_ansi(&character.to_string());
-        if copied.len() + encoded.len() > capacity {
-            fits = false;
-            break;
-        }
-        copied.extend_from_slice(&encoded);
-    }
+    let (copied, fits) = encode_whole_char_prefix(source, capacity);
     // SAFETY: the caller guarantees `buffer_length` writable bytes.
     unsafe {
         std::ptr::copy_nonoverlapping(copied.as_ptr(), destination, copied.len());
@@ -362,20 +357,7 @@ pub(super) unsafe fn write_desc_rec_name(
     }
 
     let capacity = (buffer_length as usize).saturating_sub(1);
-    let mut prefix = String::new();
-    let mut encoded_prefix = Vec::new();
-    let mut fits = true;
-    for character in source.chars() {
-        let mut candidate = prefix.clone();
-        candidate.push(character);
-        let candidate_encoded = encode_ansi(&candidate);
-        if candidate_encoded.len() > capacity {
-            fits = false;
-            break;
-        }
-        prefix = candidate;
-        encoded_prefix = candidate_encoded;
-    }
+    let (encoded_prefix, fits) = encode_whole_char_prefix(source, capacity);
     // SAFETY: the caller guarantees `buffer_length` writable bytes.
     unsafe {
         std::ptr::copy_nonoverlapping(encoded_prefix.as_ptr(), destination, encoded_prefix.len());
@@ -1286,6 +1268,161 @@ mod tests {
             unsafe { write_desc_rec_name(buffer.as_mut_ptr(), -1, "customer_id", &mut length) },
             SQL_ERROR
         );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn whole_char_writers_scan_long_multibyte_sources() {
+        // A long multi-byte source exercises the growing-prefix scan in both
+        // `write_output_string_whole_chars` (`SQLINTEGER` length) and
+        // `write_desc_rec_name` (`SQLSMALLINT` length). Expected bytes come
+        // from `encode_ansi`, so the test holds for any active code page:
+        // single-byte, DBCS, or UTF-8.
+        let multibyte = '\u{6F22}';
+        let char_bytes = encode_ansi(&multibyte.to_string());
+        let mut source = String::new();
+        for index in 0..512 {
+            source.push_str(if index % 2 == 0 { "customer" } else { "column" });
+            source.push(multibyte);
+            source.push_str("name");
+        }
+        source.push(multibyte);
+        let full = encode_ansi(&source);
+        assert!(
+            full.len() > 2_000,
+            "source should be long: {} bytes",
+            full.len()
+        );
+        assert!(
+            full.len() + 8 <= SQLSMALLINT::MAX as usize,
+            "encoded length must fit SQLSMALLINT: {}",
+            full.len()
+        );
+
+        fn expected_whole_char_prefix(source: &str, capacity: usize) -> (Vec<u8>, bool) {
+            let mut prefix = Vec::new();
+            for character in source.chars() {
+                let encoded = encode_ansi(&character.to_string());
+                if prefix.len() + encoded.len() > capacity {
+                    return (prefix, false);
+                }
+                prefix.extend_from_slice(&encoded);
+            }
+            (prefix, true)
+        }
+
+        // Truncating capacities: one byte short of the exact fit, half the
+        // encoded length, and (when the character is multi-byte) a cut inside
+        // the final character.
+        let mut capacities = vec![full.len() - 1, full.len() / 2];
+        if char_bytes.len() >= 2 {
+            capacities.push(full.len() - char_bytes.len() + 1);
+        }
+
+        // `write_output_string_whole_chars`: exact fit, buffer_length =
+        // encoded_len + 1.
+        let mut buffer = vec![0xAAu8; full.len() + 8];
+        let mut length: SQLINTEGER = -1;
+        assert_eq!(
+            unsafe {
+                write_output_string_whole_chars(
+                    buffer.as_mut_ptr(),
+                    (full.len() + 1) as SQLINTEGER,
+                    &source,
+                    &mut length,
+                )
+            },
+            SQL_SUCCESS
+        );
+        assert_eq!(length as usize, full.len());
+        assert_eq!(&buffer[..full.len()], full.as_slice());
+        assert_eq!(buffer[full.len()], 0);
+        assert!(buffer[full.len() + 1..].iter().all(|&byte| byte == 0xAA));
+
+        for &capacity in &capacities {
+            let (expected, fits) = expected_whole_char_prefix(&source, capacity);
+            assert!(!fits, "capacity {capacity} must truncate");
+            let buffer_length = capacity + 1;
+            let mut buffer = vec![0xAAu8; buffer_length + 8];
+            let mut length: SQLINTEGER = -1;
+            let return_code = unsafe {
+                write_output_string_whole_chars(
+                    buffer.as_mut_ptr(),
+                    buffer_length as SQLINTEGER,
+                    &source,
+                    &mut length,
+                )
+            };
+            assert_eq!(return_code, SQL_SUCCESS_WITH_INFO, "capacity {capacity}");
+            assert_eq!(
+                length as usize,
+                full.len(),
+                "full length at capacity {capacity}"
+            );
+            assert_eq!(
+                &buffer[..expected.len()],
+                expected.as_slice(),
+                "whole-char prefix at capacity {capacity}"
+            );
+            assert_eq!(buffer[expected.len()], 0, "NUL at capacity {capacity}");
+            assert!(
+                buffer[expected.len() + 1..]
+                    .iter()
+                    .all(|&byte| byte == 0xAA)
+            );
+        }
+
+        // `write_desc_rec_name`: exact fit, buffer_length = encoded_len + 1.
+        let mut buffer = vec![0xAAu8; full.len() + 8];
+        let mut length: SQLSMALLINT = -1;
+        assert_eq!(
+            unsafe {
+                write_desc_rec_name(
+                    buffer.as_mut_ptr(),
+                    (full.len() + 1) as SQLSMALLINT,
+                    &source,
+                    &mut length,
+                )
+            },
+            SQL_SUCCESS
+        );
+        assert_eq!(length as usize, full.len());
+        assert_eq!(&buffer[..full.len()], full.as_slice());
+        assert_eq!(buffer[full.len()], 0);
+        assert!(buffer[full.len() + 1..].iter().all(|&byte| byte == 0xAA));
+
+        for &capacity in &capacities {
+            let (expected, fits) = expected_whole_char_prefix(&source, capacity);
+            assert!(!fits, "capacity {capacity} must truncate");
+            let buffer_length = capacity + 1;
+            let mut buffer = vec![0xAAu8; buffer_length + 8];
+            let mut length: SQLSMALLINT = -1;
+            let return_code = unsafe {
+                write_desc_rec_name(
+                    buffer.as_mut_ptr(),
+                    buffer_length as SQLSMALLINT,
+                    &source,
+                    &mut length,
+                )
+            };
+            assert_eq!(return_code, SQL_SUCCESS_WITH_INFO, "capacity {capacity}");
+            assert_eq!(
+                length as usize,
+                full.len(),
+                "full length at capacity {capacity}"
+            );
+            assert_eq!(
+                &buffer[..expected.len()],
+                expected.as_slice(),
+                "whole-char prefix at capacity {capacity}"
+            );
+            assert_eq!(buffer[expected.len()], 0, "NUL at capacity {capacity}");
+            assert!(
+                buffer[expected.len() + 1..]
+                    .iter()
+                    .all(|&byte| byte == 0xAA)
+            );
+        }
     }
 
     #[test]

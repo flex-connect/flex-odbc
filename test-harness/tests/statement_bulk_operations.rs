@@ -3790,10 +3790,9 @@ fn bulk_operations_wire_shape_and_governed_classification() {
     assert!(Operation::Bulk.governed());
     let authorization = repo_file("crates/flex-odbc-server/src/authorization.rs");
     assert!(authorization.contains("request::Body::Bulk("));
-    assert!(
-        repo_file("test-harness/src/bin/mock_sidecar/mod.rs")
-            .contains("request::Body::Bulk(_) => \"bulk\"")
-    );
+    let mock_mode = repo_file("test-harness/src/bin/mock_sidecar/mode.rs");
+    assert!(mock_mode.contains("request::Body::Bulk(_) => Operation::Bulk"));
+    assert!(mock_mode.contains("Self::Bulk => \"bulk\""));
     assert!(repo_file("sdk/src/ipc/mod.rs").contains("pub const PROTOCOL_VERSION: u32 = 1;"));
 
     // Generated field tags: hello request 18, hello response 25, request 46,

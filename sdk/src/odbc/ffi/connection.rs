@@ -17,7 +17,7 @@ use crate::odbc::connect::{
 use crate::odbc::diag::{DiagRecord, SqlState};
 use crate::odbc::error::SqlOk;
 use crate::odbc::handles::{self, Connection, Environment, Session};
-use crate::odbc::info::{self, InfoError, InfoValue};
+use crate::odbc::info::{self, InfoValue};
 use crate::odbc::sql_normalize::Mode;
 use crate::odbc::*;
 use crate::platform::encode_ansi;
@@ -959,77 +959,8 @@ unsafe fn get_info<E: OdbcText>(
             // `info_value` is null).
             unsafe { write_number(info_value, &value, string_length) }
         }
-        Err(InfoError::Unsupported) => {
-            dbc.diags().set(
-                SqlState::OptionalFeatureNotImplemented,
-                0,
-                "Optional feature not implemented",
-            );
-            SQL_ERROR
-        }
-        Err(InfoError::Reserved) => {
-            dbc.diags().set(
-                SqlState::InvalidInformationType,
-                0,
-                "Information type out of range for the supported ODBC version",
-            );
-            SQL_ERROR
-        }
-        Err(InfoError::NoEnvironment) => post_no_environment(dbc.diags()),
-        Err(InfoError::Sidecar {
-            state,
-            message,
-            diagnostics,
-        }) => {
-            let state = if state.is_empty() { "HY000" } else { &state };
-            let message = if message.is_empty() {
-                "The sidecar rejected the information request"
-            } else {
-                &message
-            };
-            dbc.diags().set_reply(
-                &diagnostics,
-                crate::odbc::diag::DiagRecord::new(state, 0, message),
-                SQL_ERROR,
-            );
-            SQL_ERROR
-        }
-        Err(InfoError::Malformed) => {
-            dbc.diags().set(
-                SqlState::GeneralError,
-                0,
-                "The sidecar returned a malformed information response",
-            );
-            SQL_ERROR
-        }
-        Err(InfoError::Transport(error)) => {
-            let state = if error.is_server_failure() {
-                SqlState::GeneralError
-            } else if matches!(error, crate::error::IpcError::Timeout { .. }) {
-                SqlState::ConnectionTimeoutExpired
-            } else {
-                SqlState::CommunicationLinkFailure
-            };
-            dbc.diags().transport(state, "", &error);
-            if !error.transport_applied_fate() {
-                let env = dbc.env();
-                let session = env.session_for_dbc(&dbc);
-                env.shutdown_on(&session);
-            }
-            SQL_ERROR
-        }
+        Err(error) => info::post_info_error(&dbc, error),
     }
-}
-
-/// Post the defensive `InfoError::NoEnvironment` diagnostic: `08S01` per the
-/// SQLGetInfo SQLSTATE table.
-fn post_no_environment(diags: &crate::odbc::diag::DiagSink) -> SQLRETURN {
-    diags.set(
-        SqlState::CommunicationLinkFailure,
-        0,
-        "The environment is not available",
-    );
-    SQL_ERROR
 }
 
 /// Write a numeric information value and its C width.
@@ -1161,10 +1092,10 @@ pub unsafe extern "system" fn SQLGetFunctions(
     )
 }
 
-/// The observing `SQLDisconnect` path for a transaction-capable connection in
-/// manual-commit mode (ADR 0036): send `disconnect` on the connection-scoped
-/// request path so an incomplete transaction's `25000` keeps the connection
-/// open.
+/// The observing `SQLDisconnect` path for a connection in manual-commit mode
+/// (ADR 0036): a successful `SQL_AUTOCOMMIT_OFF` means the sidecar is
+/// transaction-capable, so send `disconnect` on the connection-scoped request
+/// path and let an incomplete transaction's `25000` keep the connection open.
 fn disconnect_observing(
     dbc: &Arc<Connection>,
     env: &Arc<Environment>,
@@ -1282,16 +1213,17 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                         }
                         dbc.clear_refresh_context();
                         dbc.clear_dbms_cache();
+                        dbc.clear_pending_statement_frees();
                         dbc.attributes().reset_autocommit();
                         handles::free_statements(handles::DbcId::from(dbc_id));
                         handles::free_descriptors(handles::DbcId::from(dbc_id));
                     };
 
-                    // A transaction-capable connection in manual-commit mode
-                    // observes the reply so an incomplete transaction's
-                    // `25000` keeps the connection open (ADR 0036).
-                    let observing = dbc.transaction_capable()
-                        && dbc.attributes().autocommit() != AutocommitMirror::On;
+                    // A connection in manual-commit mode observes the reply so
+                    // an incomplete transaction's `25000` keeps the connection
+                    // open (ADR 0036). Only a transaction-capable sidecar
+                    // accepts `SQL_AUTOCOMMIT_OFF`, so the mirror is enough.
+                    let observing = dbc.attributes().autocommit() != AutocommitMirror::On;
                     if observing {
                         return disconnect_observing(&dbc, &env, &session, teardown);
                     }
@@ -1348,8 +1280,10 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
 
 /// Commit or roll back all active operations on a connection or environment.
 ///
-/// The host is autocommit-only and keeps no transaction, so a valid call is a
-/// host-local no-op. The validation order is pinned by the test spec: handle
+/// The host consults the sidecar's `SQL_TXN_CAPABLE` (ADR 0036): with
+/// autocommit ON or `SQL_TC_NONE` the call is a host-local no-op; with manual
+/// commit and a transaction-capable sidecar (1-4) the commit or rollback is
+/// forwarded. The validation order is pinned by the test spec: handle
 /// resolution, `HandleType`, token kind, `CompletionType`, connection state.
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLEndTran(
@@ -1590,14 +1524,53 @@ pub unsafe extern "system" fn SQLSetConnectAttrW(
     )
 }
 
-/// Whether `SQL_AUTOCOMMIT_OFF` is refused locally because the effective
-/// session has a sidecar that did not advertise `supports_transactions`
-/// (ADR 0036). A host-only environment has no session, so the gate is skipped
-/// and the existing no-transport mapping applies.
-fn autocommit_off_refused(dbc: &Connection) -> bool {
-    dbc.effective_session().is_some_and(|session| {
-        session.has_sidecar() && !session.capabilities().supports_transactions
-    })
+/// Whether the connection's effective session has a sidecar, so the
+/// `SQL_TXN_CAPABLE` gate on `SQL_ATTR_AUTOCOMMIT` applies (ADR 0036). A
+/// host-only environment has no session, so the existing no-transport mapping
+/// applies.
+fn has_sidecar_session(dbc: &Connection) -> bool {
+    dbc.effective_session()
+        .is_some_and(|session| session.has_sidecar())
+}
+
+/// Answer `SQL_ATTR_AUTOCOMMIT` locally under the sidecar's `SQL_TXN_CAPABLE`
+/// gate (ADR 0036). Returns `Some(return_code)` when the call was answered
+/// without a `set_attribute` frame, or `None` when the value must be forwarded
+/// (a transaction-capable sidecar after connect).
+fn gate_autocommit(dbc: &Connection, value: isize) -> Option<SQLRETURN> {
+    if value != SQL_AUTOCOMMIT_ON && value != SQL_AUTOCOMMIT_OFF {
+        dbc.diags().set(
+            SqlState::InvalidAttributeValue,
+            0,
+            format!("Invalid attribute value: SQL_ATTR_AUTOCOMMIT does not accept {value}"),
+        );
+        return Some(SQL_ERROR);
+    }
+    if !dbc.is_connected() {
+        // The value is replayed after a successful connect, once the sidecar's
+        // `SQL_TXN_CAPABLE` decides whether manual commit exists.
+        dbc.record_pre_connect_attribute(
+            SQL_ATTR_AUTOCOMMIT,
+            set_attribute_request::Value::Integer(value as u64),
+        );
+        return Some(SQL_SUCCESS);
+    }
+    match info::txn_capable_value(dbc) {
+        Ok(SQL_TC_NONE) => {
+            dbc.attributes().record_autocommit(SQL_AUTOCOMMIT_ON);
+            if value == SQL_AUTOCOMMIT_OFF {
+                dbc.diags().set_warning(
+                    SqlState::OptionValueChanged,
+                    0,
+                    "Option value changed: the sidecar does not support transactions; autocommit remains ON",
+                );
+                return Some(SQL_SUCCESS_WITH_INFO);
+            }
+            Some(SQL_SUCCESS)
+        }
+        Ok(_) => None,
+        Err(error) => Some(info::post_info_error(dbc, error)),
+    }
 }
 
 /// Shared body of `SQLSetConnectAttr` / `SQLSetConnectAttrW`.
@@ -1703,18 +1676,15 @@ unsafe fn set_connect_attr<E: OdbcText>(
     if let Some(return_code) = set_host_owned_connect_attr(&dbc, attribute, value_pointer) {
         return return_code;
     }
-    // `SQL_AUTOCOMMIT_OFF` requires a transaction-capable sidecar session
-    // (ADR 0036).
+    // `SQL_ATTR_AUTOCOMMIT` is gated by the sidecar's `SQL_TXN_CAPABLE`
+    // (ADR 0036): a sidecar without transactions keeps autocommit ON with
+    // `01S02` on an OFF request, while a transaction-capable sidecar receives
+    // the raw value (or a recorded value replays after connect).
     if attribute == SQL_ATTR_AUTOCOMMIT
-        && value_pointer as usize as isize == SQL_AUTOCOMMIT_OFF
-        && autocommit_off_refused(&dbc)
+        && has_sidecar_session(&dbc)
+        && let Some(return_code) = gate_autocommit(&dbc, value_pointer as usize as isize)
     {
-        dbc.diags().set(
-            SqlState::OptionalFeatureNotImplemented,
-            0,
-            "Optional feature not implemented: the sidecar does not support transactions",
-        );
-        return SQL_ERROR;
+        return return_code;
     }
 
     let value = if attribute == SQL_ATTR_CURRENT_CATALOG {
@@ -1934,40 +1904,60 @@ unsafe fn get_connect_attr<E: OdbcText>(
             );
             return SQL_ERROR;
         }
-        let env = dbc.env().clone();
-        let reply = match request_attribute(
-            &env,
-            &dbc,
-            |connection_id| {
-                request::Body::GetAttribute(GetAttributeRequest {
-                    scope: AttributeScope::Connection as i32,
-                    connection_id,
-                    statement_id: 0,
-                    attribute,
-                })
-            },
-            dbc.attributes().connection_timeout(),
-        ) {
-            Ok(reply) => reply,
-            Err(error) => return finish_dbc(dbc.diags(), &env, &dbc, Err(error)),
+        // `SQL_ATTR_AUTOCOMMIT` is answered from `SQL_TXN_CAPABLE` (ADR 0036):
+        // autocommit is ON before connect and whenever the sidecar reports
+        // `SQL_TC_NONE`; a transaction-capable sidecar is asked for the value.
+        let autocommit = if attribute == SQL_ATTR_AUTOCOMMIT && has_sidecar_session(&dbc) {
+            if !dbc.is_connected() {
+                Some(SQL_AUTOCOMMIT_ON)
+            } else {
+                match info::txn_capable_value(&dbc) {
+                    Ok(SQL_TC_NONE) => Some(SQL_AUTOCOMMIT_ON),
+                    Ok(_) => None,
+                    Err(error) => return info::post_info_error(&dbc, error),
+                }
+            }
+        } else {
+            None
         };
-        match map_reply(dbc.diags(), &reply) {
-            SQL_SUCCESS | SQL_SUCCESS_WITH_INFO => match reply.value {
-                Some(attribute_response::Value::Integer(value)) => {
-                    AttributeValue::Integer(value as isize)
-                }
-                Some(attribute_response::Value::Text(text)) => AttributeValue::Text(text),
-                Some(attribute_response::Value::Null(_)) | None => {
-                    dbc.diags().set(
-                        SqlState::GeneralError,
-                        0,
-                        "The sidecar returned no attribute value",
-                    );
-                    return SQL_ERROR;
-                }
-            },
-            SQL_NO_DATA => return finish_dbc(dbc.diags(), &env, &dbc, Ok(SqlOk::NoData)),
-            code => return code,
+        if let Some(value) = autocommit {
+            AttributeValue::Integer(value)
+        } else {
+            let env = dbc.env().clone();
+            let reply = match request_attribute(
+                &env,
+                &dbc,
+                |connection_id| {
+                    request::Body::GetAttribute(GetAttributeRequest {
+                        scope: AttributeScope::Connection as i32,
+                        connection_id,
+                        statement_id: 0,
+                        attribute,
+                    })
+                },
+                dbc.attributes().connection_timeout(),
+            ) {
+                Ok(reply) => reply,
+                Err(error) => return finish_dbc(dbc.diags(), &env, &dbc, Err(error)),
+            };
+            match map_reply(dbc.diags(), &reply) {
+                SQL_SUCCESS | SQL_SUCCESS_WITH_INFO => match reply.value {
+                    Some(attribute_response::Value::Integer(value)) => {
+                        AttributeValue::Integer(value as isize)
+                    }
+                    Some(attribute_response::Value::Text(text)) => AttributeValue::Text(text),
+                    Some(attribute_response::Value::Null(_)) | None => {
+                        dbc.diags().set(
+                            SqlState::GeneralError,
+                            0,
+                            "The sidecar returned no attribute value",
+                        );
+                        return SQL_ERROR;
+                    }
+                },
+                SQL_NO_DATA => return finish_dbc(dbc.diags(), &env, &dbc, Ok(SqlOk::NoData)),
+                code => return code,
+            }
         }
     };
     // SAFETY: forwarded from the caller.
@@ -2271,7 +2261,10 @@ mod tests {
         let env = handles::alloc_env();
         let dbc_id = handles::alloc_dbc(env, WireConnId::new(0)).expect("dbc");
         let dbc = handles::get_dbc(dbc_id).expect("dbc");
-        assert_eq!(post_no_environment(dbc.diags()), SQL_ERROR);
+        assert_eq!(
+            info::post_info_error(&dbc, info::InfoError::NoEnvironment),
+            SQL_ERROR
+        );
         let record = dbc.diags().records()[0].clone();
         assert_eq!(record.state_str(), "08S01");
         assert_eq!(record.message, "The environment is not available");
@@ -2805,7 +2798,7 @@ mod tests {
     }
 
     fn fake_connected_dbc(
-        supports_transactions: bool,
+        txn_capable: SQLUSMALLINT,
     ) -> (
         std::sync::Arc<Connection>,
         std::sync::Arc<FakeSidecarClient>,
@@ -2815,7 +2808,7 @@ mod tests {
         let client = std::sync::Arc::new(FakeSidecarClient::new());
         client.push_reply(response::Body::Hello(HelloResponse {
             version: crate::ipc::PROTOCOL_VERSION,
-            supports_transactions,
+            supports_txn_capable: true,
             ..Default::default()
         }));
         client.push_reply(response::Body::Operation(OperationResponse {
@@ -2832,6 +2825,7 @@ mod tests {
         );
         let dbc_id = handles::alloc_dbc(env_id, WireConnId::new(1)).expect("dbc");
         let dbc = handles::get_dbc(dbc_id).expect("dbc");
+        dbc.cache_txn_capable(txn_capable);
         dbc.mark_connected();
         (dbc, client, env_id, dbc_id)
     }
@@ -2888,39 +2882,88 @@ mod tests {
     }
 
     #[test]
-    fn autocommit_off_is_hyc00_without_the_transaction_capability() {
-        let (dbc, client, env_id, dbc_id) = fake_connected_dbc(false);
+    fn autocommit_with_txn_capable_none_is_host_local_and_keeps_on() {
+        let (dbc, client, env_id, dbc_id) = fake_connected_dbc(SQL_TC_NONE);
         let handle = handles::to_handle(dbc_id.get());
         assert_eq!(
             set_attr(handle, SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF as usize),
-            SQL_ERROR
+            SQL_SUCCESS_WITH_INFO
         );
-        assert_eq!(dbc.diags().records()[0].state_str(), "HYC00");
+        assert_eq!(dbc.diags().records()[0].state_str(), "01S02");
         assert_eq!(dbc.attributes().autocommit(), AutocommitMirror::On);
+        assert_eq!(
+            set_attr(handle, SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_ON as usize),
+            SQL_SUCCESS
+        );
+        assert_eq!(dbc.attributes().autocommit(), AutocommitMirror::On);
+        let (rc, value) = get_attr(handle, SQL_ATTR_AUTOCOMMIT);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(value, 1);
         assert!(
-            client
-                .requests()
-                .iter()
-                .all(|(_, body)| !matches!(body, request::Body::SetAttribute(_))),
-            "the local gate sends no request"
+            client.requests().iter().all(|(_, body)| !matches!(
+                body,
+                request::Body::SetAttribute(_) | request::Body::GetAttribute(_)
+            )),
+            "the local gate sends no attribute request"
         );
 
-        // Pre-connect on the same non-capable session.
+        // An out-of-set value is HY024 host-local.
+        assert_eq!(set_attr(handle, SQL_ATTR_AUTOCOMMIT, 2), SQL_ERROR);
+        assert_eq!(dbc.diags().records()[0].state_str(), "HY024");
+
+        // Pre-connect on the same session: recorded without a frame, getter ON.
         let pre_id = handles::alloc_dbc(env_id, WireConnId::new(2)).expect("dbc");
         let pre = handles::get_dbc(pre_id).expect("dbc");
         let pre_handle = handles::to_handle(pre_id.get());
         assert_eq!(
             set_attr(pre_handle, SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF as usize),
+            SQL_SUCCESS
+        );
+        assert_eq!(pre.attributes().autocommit(), AutocommitMirror::On);
+        assert_eq!(
+            pre.pre_connect_attributes(),
+            vec![(
+                SQL_ATTR_AUTOCOMMIT,
+                flex_odbc_proto::set_attribute_request::Value::Integer(0)
+            )]
+        );
+        let (rc, value) = get_attr(pre_handle, SQL_ATTR_AUTOCOMMIT);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(value, 1);
+        assert!(client.requests().iter().all(|(_, body)| !matches!(
+            body,
+            request::Body::SetAttribute(_) | request::Body::GetAttribute(_)
+        )));
+    }
+
+    #[test]
+    fn autocommit_txn_capable_query_failure_is_mapped_without_attribute_frames() {
+        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(SQL_TC_DML);
+        let handle = handles::to_handle(dbc_id.get());
+        dbc.clear_dbms_cache();
+        client.push_reply(response::Body::GetInfo(flex_odbc_proto::GetInfoResponse {
+            success: false,
+            sql_state: "42000".to_owned(),
+            error_message: "query refused".to_owned(),
+            ..Default::default()
+        }));
+        assert_eq!(
+            set_attr(handle, SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF as usize),
             SQL_ERROR
         );
-        assert_eq!(pre.diags().records()[0].state_str(), "HYC00");
-        assert_eq!(pre.attributes().autocommit(), AutocommitMirror::On);
-        assert!(pre.pre_connect_attributes().is_empty());
+        assert_eq!(dbc.diags().records()[0].state_str(), "42000");
+        assert_eq!(dbc.attributes().autocommit(), AutocommitMirror::On);
+
+        client.push_failure(IpcError::Timeout { deadline_ms: 1 });
+        let (rc, _value) = get_attr(handle, SQL_ATTR_AUTOCOMMIT);
+        assert_eq!(rc, SQL_ERROR);
+        assert_eq!(dbc.diags().records()[0].state_str(), "HYT01");
         assert!(
-            client
-                .requests()
-                .iter()
-                .all(|(_, body)| !matches!(body, request::Body::SetAttribute(_)))
+            client.requests().iter().all(|(_, body)| !matches!(
+                body,
+                request::Body::SetAttribute(_) | request::Body::GetAttribute(_)
+            )),
+            "a failed SQL_TXN_CAPABLE query forwards no attribute"
         );
     }
 
@@ -2943,7 +2986,7 @@ mod tests {
 
     #[test]
     fn autocommit_mirror_follows_successful_sets_and_ignores_rejections() {
-        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(true);
+        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(SQL_TC_DML);
         let handle = handles::to_handle(dbc_id.get());
         client.push_reply(attribute_ok());
         assert_eq!(
@@ -2979,7 +3022,7 @@ mod tests {
     #[test]
     fn autocommit_mirror_becomes_unknown_on_outcome_unknown_failures() {
         // Timeout.
-        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(true);
+        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(SQL_TC_DML);
         let handle = handles::to_handle(dbc_id.get());
         client.push_reply(attribute_ok());
         assert_eq!(
@@ -2995,7 +3038,7 @@ mod tests {
         assert_eq!(dbc.attributes().autocommit(), AutocommitMirror::Unknown);
 
         // Cancel.
-        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(true);
+        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(SQL_TC_DML);
         let handle = handles::to_handle(dbc_id.get());
         client.push_reply(attribute_ok());
         assert_eq!(
@@ -3011,7 +3054,7 @@ mod tests {
         assert_eq!(dbc.attributes().autocommit(), AutocommitMirror::Unknown);
 
         // Transport failure.
-        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(true);
+        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(SQL_TC_DML);
         let handle = handles::to_handle(dbc_id.get());
         client.push_reply(attribute_ok());
         assert_eq!(
@@ -3028,7 +3071,7 @@ mod tests {
         assert_eq!(client.shutdown_count(), 1);
 
         // Malformed/unexpected reply.
-        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(true);
+        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(SQL_TC_DML);
         let handle = handles::to_handle(dbc_id.get());
         client.push_reply(attribute_ok());
         assert_eq!(
@@ -3046,7 +3089,7 @@ mod tests {
 
     #[test]
     fn autocommit_get_never_reads_the_mirror() {
-        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(true);
+        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(SQL_TC_DML);
         let handle = handles::to_handle(dbc_id.get());
         client.push_reply(attribute_ok());
         assert_eq!(
@@ -3091,7 +3134,7 @@ mod tests {
 
     #[test]
     fn disconnect_observing_path_25000_keeps_connection_and_mirror() {
-        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(true);
+        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(SQL_TC_DML);
         let handle = handles::to_handle(dbc_id.get());
         client.push_reply(attribute_ok());
         assert_eq!(
@@ -3128,7 +3171,7 @@ mod tests {
 
     #[test]
     fn disconnect_observing_path_other_failure_is_01002_and_tears_down() {
-        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(true);
+        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(SQL_TC_DML);
         let handle = handles::to_handle(dbc_id.get());
         client.push_reply(attribute_ok());
         assert_eq!(
@@ -3145,7 +3188,7 @@ mod tests {
 
     #[test]
     fn disconnect_observing_path_transport_failure_is_01002_and_shuts_down() {
-        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(true);
+        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(SQL_TC_DML);
         let handle = handles::to_handle(dbc_id.get());
         client.push_reply(attribute_ok());
         assert_eq!(
@@ -3163,7 +3206,7 @@ mod tests {
 
     #[test]
     fn disconnect_observing_path_timeout_is_hyt01_and_keeps_connection() {
-        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(true);
+        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(SQL_TC_DML);
         let handle = handles::to_handle(dbc_id.get());
         client.push_reply(attribute_ok());
         assert_eq!(
@@ -3180,7 +3223,7 @@ mod tests {
 
     #[test]
     fn disconnect_notification_path_25000_is_01002() {
-        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(true);
+        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(SQL_TC_DML);
         let handle = handles::to_handle(dbc_id.get());
         // Mirror On: the notification-only path is taken.
         client.set_notify_outcome(NotifyOutcome::Failed(IpcError::Server {
@@ -3197,7 +3240,7 @@ mod tests {
 
     #[test]
     fn disconnect_with_unknown_mirror_takes_the_observing_path() {
-        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(true);
+        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(SQL_TC_DML);
         let handle = handles::to_handle(dbc_id.get());
         client.push_reply(attribute_ok());
         assert_eq!(
@@ -3225,7 +3268,7 @@ mod tests {
 
     #[test]
     fn release_and_free_reset_the_autocommit_mirror() {
-        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(true);
+        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(SQL_TC_DML);
         let handle = handles::to_handle(dbc_id.get());
         client.push_reply(attribute_ok());
         assert_eq!(

@@ -6533,8 +6533,8 @@ fn native_sql_returns_normalized_text() {
     let temp = tempfile::tempdir().expect("tempdir");
     let report = temp.path().join("report.log");
     let report_text = report.to_str().expect("report path").to_owned();
-    let input = encode_ansi("SELECT [café], 'naïve €' FROM t");
-    let expected = encode_ansi("SELECT \"café\", 'naïve €' FROM t");
+    let input = encode_ansi("SELECT {fn UCASE([café])}, 'naïve €' FROM t");
+    let expected = encode_ansi("SELECT UCASE([café]), 'naïve €' FROM t");
     assert_ne!(input, expected);
 
     with_mock_env(
@@ -6573,7 +6573,7 @@ fn native_sql_returns_normalized_text() {
             assert_eq!(out[expected.len()], 0);
             assert_eq!(
                 decode_ansi(&out[..expected.len()]),
-                "SELECT \"café\", 'naïve €' FROM t"
+                "SELECT UCASE([café]), 'naïve €' FROM t"
             );
 
             // One byte below the normalized length truncates and warns 01004,
@@ -6624,25 +6624,24 @@ fn native_sql_returns_normalized_text() {
     );
 }
 
-/// The wide `SQLNativeSqlW` input with a lone high surrogate in a bracketed
-/// identifier: 18 units.
+/// The wide `SQLNativeSqlW` input with a lone high surrogate in a scalar
+/// escape function: 28 units.
 fn surrogate_native_sql_input() -> Vec<u16> {
-    "SELECT ["
+    "SELECT {fn UCASE("
         .encode_utf16()
         .chain([0xD800u16])
-        .chain("a] FROM t".encode_utf16())
+        .chain("a)} FROM t".encode_utf16())
         .collect()
 }
 
-/// The normalized form of [`surrogate_native_sql_input`] per the golden
-/// `wide_lone_surrogate_in_bracket_identifier`: the bracket identifier becomes
-/// a double-quoted one and the plain `t` is unchanged, so the unit count stays
-/// 18 with the lone surrogate at index 8.
+/// The normalized form of [`surrogate_native_sql_input`]: the escape unwraps,
+/// the bracket-free expression is unchanged, and the lone surrogate moves from
+/// index 17 to index 13 in the 23-unit result.
 fn surrogate_native_sql_expected() -> Vec<u16> {
-    "SELECT \""
+    "SELECT UCASE("
         .encode_utf16()
         .chain([0xD800u16])
-        .chain("a\" FROM t".encode_utf16())
+        .chain("a) FROM t".encode_utf16())
         .collect()
 }
 
@@ -6655,8 +6654,8 @@ fn native_sql_w_returns_normalized_units() {
     let report_text = report.to_str().expect("report path").to_owned();
     let input = surrogate_native_sql_input();
     let expected = surrogate_native_sql_expected();
-    assert_eq!(input.len(), 18);
-    assert_eq!(expected.len(), 18);
+    assert_eq!(input.len(), 28);
+    assert_eq!(expected.len(), 23);
     assert_ne!(input, expected);
 
     with_mock_env(
@@ -6689,10 +6688,10 @@ fn native_sql_w_returns_normalized_units() {
                 )
             };
             assert_eq!(return_code, SQL_SUCCESS);
-            assert_eq!(length, 18);
-            assert_eq!(&out[..18], expected.as_slice());
-            assert_eq!(out[8], 0xD800);
-            assert_eq!(out[18], 0);
+            assert_eq!(length, 23);
+            assert_eq!(&out[..23], expected.as_slice());
+            assert_eq!(out[13], 0xD800);
+            assert_eq!(out[23], 0);
 
             // A 10-unit BufferLength keeps the first 9 units plus the NUL and
             // warns 01004, measuring the full normalized unit count.
@@ -6713,7 +6712,7 @@ fn native_sql_w_returns_normalized_units() {
                 diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, handles.dbc),
                 *b"01004"
             );
-            assert_eq!(length, 18);
+            assert_eq!(length, 23);
             assert_eq!(&short[..9], &expected[..9]);
             assert_eq!(short[9], 0);
 

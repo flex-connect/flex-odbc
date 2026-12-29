@@ -1223,11 +1223,12 @@ mod tests {
     }
 
     #[test]
-    fn describe_param_excludes_nested_comments_and_bracket_escapes() {
+    fn describe_param_excludes_nested_comments_and_quotes() {
         let (mut backend, id) = connected();
         let cases = [
             ("select ? -- and a ?\nfrom t /* ? /* nested ? */ ? */", true),
             ("select 'it''s ?' , \"a\"\"?\" , [a]]?] , ?", true),
+            ("select [?]", true),
             ("select /* unterminated ?", false),
         ];
         for (index, (text, has_marker)) in cases.iter().enumerate() {
@@ -1263,12 +1264,12 @@ mod tests {
         assert_eq!(page.rows.len(), 2);
         assert!(page.has_more);
 
-        // T-SQL-only spellings reach the backend unnormalized here and match no
+        // T-SQL-only spellings reach the backend normalized and match no
         // catalog key: there are two normalized keys and no raw fallback.
         let raw_variants = [
             "select top 6 customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id",
             "select [customer_id], name, country, created_at, credit_limit, active, rating from customers order by customer_id",
-            "select { fn convert(name, SQL_VARCHAR) } from customers order by customer_id",
+            "select convert(name, SQL_VARCHAR) from customers order by customer_id",
         ];
         for (index, text) in raw_variants.iter().enumerate() {
             let statement = index as u64 + 2;

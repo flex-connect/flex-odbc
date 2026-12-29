@@ -27,11 +27,11 @@ pub(crate) fn browse_connect_reply(
     request_id: u64,
     connection_id: u64,
     input: &str,
-    mode: &str,
+    mode: Mode,
     connections: &HashMap<u64, bool>,
     browse: &mut HashMap<u64, BrowseState>,
 ) -> Response {
-    if mode == "browse-fail" {
+    if matches!(mode, Mode::BrowseFail) {
         let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "08001".to_owned());
         let message =
             env_var("MOCK_SIDECAR_MESSAGE").unwrap_or_else(|| "mock browse failure".to_owned());

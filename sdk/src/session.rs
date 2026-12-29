@@ -188,35 +188,133 @@ impl InFlight {
     }
 }
 
+/// A table of requests queued for a data round-trip slot, trip-able by cancel.
+///
+/// The sidecar session owns one for requests that have reached its request
+/// path; an environment session owns one for requests still waiting for an
+/// idle-closed channel to reopen.
+#[derive(Clone)]
+pub(crate) struct QueuedRequests {
+    entries: Arc<Mutex<Vec<QueuedEntry>>>,
+    next_id: Arc<AtomicU64>,
+}
+
+impl QueuedRequests {
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: Arc::new(Mutex::new(Vec::new())),
+            next_id: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Register a queued marker and return its guard.
+    pub(crate) fn enqueue(&self, target: CancelTarget) -> QueuedRequest {
+        self.enqueue_with(target, Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Register a queued marker sharing an existing cancellation flag, so a
+    /// marker can span a channel reopen and a sidecar handoff.
+    pub(crate) fn enqueue_with(
+        &self,
+        target: CancelTarget,
+        cancelled: Arc<AtomicBool>,
+    ) -> QueuedRequest {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        lock(&self.entries).push(QueuedEntry {
+            id,
+            target,
+            cancelled: Arc::clone(&cancelled),
+        });
+        QueuedRequest {
+            requests: self.clone(),
+            id,
+            cancelled,
+        }
+    }
+
+    /// Trip every queued request `target` names; report whether any matched.
+    ///
+    /// A connection target matches any request on that connection, including a
+    /// connection-scope attribute request whose statement id is `0`, as
+    /// [`InFlight::matches`] does; a statement target needs both ids.
+    pub(crate) fn cancel(&self, target: CancelTarget) -> bool {
+        let entries = lock(&self.entries);
+        let mut matched = false;
+        for entry in entries.iter() {
+            if target_matches(target, entry.target) {
+                entry.cancelled.store(true, Ordering::Release);
+                matched = true;
+            }
+        }
+        matched
+    }
+
+    /// Remove a queued request's marker once it holds the slot or gave up.
+    fn dequeue(&self, id: u64) {
+        lock(&self.entries).retain(|entry| entry.id != id);
+    }
+}
+
 /// A data request queued for the environment's round-trip slot.
 ///
 /// Cancellation can trip this marker before the request runs, so a queued call
 /// returns `HY008` without writing its frame. The marker is registered before
-/// the slot wait and dropped once the request holds the slot.
-pub(crate) struct QueuedRequest<'a> {
-    session: &'a Session,
+/// the slot wait and dropped once the request holds the slot and publishes its
+/// in-flight record, or when it gives up.
+pub(crate) struct QueuedRequest {
+    requests: QueuedRequests,
     id: u64,
     cancelled: Arc<AtomicBool>,
 }
 
-impl QueuedRequest<'_> {
+impl QueuedRequest {
     /// Whether a cancel already targeted this queued request.
     pub(crate) fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
     }
-}
 
-impl Drop for QueuedRequest<'_> {
-    fn drop(&mut self) {
-        self.session.dequeue(self.id);
+    /// The cancellation flag this marker shares with other registrations.
+    pub(crate) fn shared_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancelled)
     }
 }
 
-/// One entry in the session's queued-request table.
+impl Drop for QueuedRequest {
+    fn drop(&mut self) {
+        self.requests.dequeue(self.id);
+    }
+}
+
+/// One entry in a queued-request table.
 struct QueuedEntry {
     id: u64,
     target: CancelTarget,
     cancelled: Arc<AtomicBool>,
+}
+
+/// Whether the queued request addressing `queued` is named by `target`.
+///
+/// A connection target matches any request on that connection; a statement
+/// target needs both ids.
+fn target_matches(target: CancelTarget, queued: CancelTarget) -> bool {
+    match target {
+        CancelTarget::Connection(connection_id) => match queued {
+            CancelTarget::Connection(id)
+            | CancelTarget::Statement {
+                connection_id: id, ..
+            } => id == connection_id,
+        },
+        CancelTarget::Statement {
+            connection_id,
+            statement_id,
+        } => matches!(
+            queued,
+            CancelTarget::Statement {
+                connection_id: queued_connection_id,
+                statement_id: queued_statement_id,
+            } if queued_connection_id == connection_id && queued_statement_id == statement_id
+        ),
+    }
 }
 
 /// The handle cancellation is aimed at.
@@ -429,8 +527,7 @@ pub(crate) struct Session {
     slot: Slot,
     /// Data requests waiting for `slot`, so a cancel can trip a queued one
     /// before it writes its frame.
-    queued: Mutex<Vec<QueuedEntry>>,
-    next_queued: AtomicU64,
+    queued: QueuedRequests,
     /// The request currently occupying `slot`, readable by cancel without the
     /// slot (ADR 0002 decision 3). The reader clears it as soon as the response
     /// arrives.
@@ -462,8 +559,7 @@ impl Session {
             pending: Mutex::new(HashMap::new()),
             dead: AtomicBool::new(false),
             slot: Slot::new(),
-            queued: Mutex::new(Vec::new()),
-            next_queued: AtomicU64::new(0),
+            queued: QueuedRequests::new(),
             in_flight: Mutex::new(None),
             cancel_slot: Mutex::new(()),
             capabilities: Mutex::new(SidecarCapabilities::default()),
@@ -509,19 +605,18 @@ impl Session {
     /// cancel targets the same handle before the request acquires the slot, so
     /// a queued call returns `HY008` without sending its frame (ADR 0002
     /// decision 5).
-    pub(crate) fn enqueue(&self, target: CancelTarget) -> QueuedRequest<'_> {
-        let id = self.next_queued.fetch_add(1, Ordering::Relaxed);
-        let cancelled = Arc::new(AtomicBool::new(false));
-        lock(&self.queued).push(QueuedEntry {
-            id,
-            target,
-            cancelled: Arc::clone(&cancelled),
-        });
-        QueuedRequest {
-            session: self,
-            id,
-            cancelled,
-        }
+    pub(crate) fn enqueue(&self, target: CancelTarget) -> QueuedRequest {
+        self.queued.enqueue(target)
+    }
+
+    /// Register a queued marker sharing a flag already registered elsewhere,
+    /// so a cancel of either registration trips the same request.
+    pub(crate) fn enqueue_shared(
+        &self,
+        target: CancelTarget,
+        cancelled: Arc<AtomicBool>,
+    ) -> QueuedRequest {
+        self.queued.enqueue_with(target, cancelled)
     }
 
     /// Trip the queued request `target` names, if one is still waiting.
@@ -529,20 +624,7 @@ impl Session {
     /// Returns whether a queued request matched. A request that already holds
     /// the slot is targeted through the in-flight record instead.
     pub(crate) fn cancel_queued(&self, target: CancelTarget) -> bool {
-        let entries = lock(&self.queued);
-        let mut matched = false;
-        for entry in entries.iter() {
-            if entry.target == target {
-                entry.cancelled.store(true, Ordering::Release);
-                matched = true;
-            }
-        }
-        matched
-    }
-
-    /// Remove a queued request's marker once it holds the slot or gave up.
-    fn dequeue(&self, id: u64) {
-        lock(&self.queued).retain(|entry| entry.id != id);
+        self.queued.cancel(target)
     }
 
     pub(crate) fn is_dead(&self) -> bool {
@@ -1276,6 +1358,81 @@ mod tests {
         assert!(
             !queued.is_cancelled(),
             "another statement's cancel leaves the queued request waiting"
+        );
+    }
+
+    #[test]
+    fn a_queued_request_for_another_connections_statement_is_not_tripped() {
+        let session = Session::new();
+        let queued = session.enqueue(CancelTarget::Statement {
+            connection_id: 8,
+            statement_id: 9,
+        });
+
+        assert!(
+            !session.cancel_queued(CancelTarget::Statement {
+                connection_id: 7,
+                statement_id: 9,
+            }),
+            "a cancel for the same statement id on another connection must not match"
+        );
+        assert!(
+            !queued.is_cancelled(),
+            "another connection's statement cancel leaves the queued request waiting"
+        );
+    }
+
+    #[test]
+    fn a_connection_cancel_does_not_trip_another_connections_statement() {
+        let session = Session::new();
+        let queued = session.enqueue(CancelTarget::Statement {
+            connection_id: 7,
+            statement_id: 0,
+        });
+
+        assert!(
+            !session.cancel_queued(CancelTarget::Connection(8)),
+            "a cancel for another connection must not match"
+        );
+        assert!(
+            !queued.is_cancelled(),
+            "another connection's cancel leaves the queued statement waiting"
+        );
+    }
+
+    #[test]
+    fn a_statement_cancel_does_not_trip_another_request_on_its_connection() {
+        let session = Session::new();
+        let queued = session.enqueue(CancelTarget::Connection(7));
+
+        assert!(
+            !session.cancel_queued(CancelTarget::Statement {
+                connection_id: 7,
+                statement_id: 9,
+            }),
+            "a statement cancel must not match a connection target"
+        );
+        assert!(
+            !queued.is_cancelled(),
+            "a statement cancel leaves a queued connection request waiting"
+        );
+    }
+
+    #[test]
+    fn a_connection_cancel_trips_a_statement_on_that_connection() {
+        let session = Session::new();
+        let queued = session.enqueue(CancelTarget::Statement {
+            connection_id: 7,
+            statement_id: 0,
+        });
+
+        assert!(
+            session.cancel_queued(CancelTarget::Connection(7)),
+            "a connection cancel must find a queued statement on that connection"
+        );
+        assert!(
+            queued.is_cancelled(),
+            "the queued statement observes the connection's cancel"
         );
     }
 

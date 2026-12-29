@@ -16,7 +16,8 @@
 use std::collections::HashMap;
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, TryLockError};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
@@ -29,6 +30,31 @@ use crate::sync::MutexExt;
 
 /// The 60-second reuse margin.
 const REUSE_MARGIN_SECONDS: u64 = 60;
+
+/// The bounded slice a shared-flight waiter waits before re-checking its
+/// caller's cancellation predicate.
+const FLIGHT_WAIT_INTERVAL: Duration = Duration::from_millis(5);
+
+/// Wait for the per-key `flight` mutex in bounded slices so a waiter observes
+/// its caller's cancellation predicate. A signalled waiter returns HY008
+/// without taking the flight, so the leader keeps its guard and finishes.
+fn lock_flight<'a>(
+    flight: &'a Mutex<()>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<std::sync::MutexGuard<'a, ()>, AuthError> {
+    loop {
+        if cancel() {
+            return Err(AuthError::timeout(
+                "the OAuth2 token acquisition wait was canceled",
+            ));
+        }
+        match flight.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(FLIGHT_WAIT_INTERVAL),
+        }
+    }
+}
 
 /// A partition key: a SHA-256 digest over the client identity and grant, with
 /// the non-secret flow kept beside it for payload validation.
@@ -217,6 +243,7 @@ impl TokenCache {
     /// token. Two concurrent callers with one key share one acquisition.
     pub(crate) fn acquire<F, R>(
         &self,
+        cancel: &dyn Fn() -> bool,
         key: &CacheKey,
         now: u64,
         allow_interactive: bool,
@@ -232,7 +259,7 @@ impl TokenCache {
         }
 
         let flight = self.flight(key);
-        let _guard = flight.lock_recover();
+        let _guard = lock_flight(flight.as_ref(), cancel)?;
         if let Some(entry) = self.reusable(key, now) {
             return Ok(entry);
         }
@@ -292,6 +319,7 @@ impl TokenCache {
     /// Other failures leave the entry so a later call can try again.
     pub(crate) fn refresh_rejected<F>(
         &self,
+        cancel: &dyn Fn() -> bool,
         key: &CacheKey,
         now: u64,
         rejected: &str,
@@ -302,7 +330,7 @@ impl TokenCache {
         F: FnOnce(&str) -> Result<AccessToken, AuthError>,
     {
         let flight = self.flight(key);
-        let _guard = flight.lock_recover();
+        let _guard = lock_flight(flight.as_ref(), cancel)?;
 
         if let Some(entry) = self.reusable(key, now)
             && entry.access_token.expose() != rejected
@@ -628,6 +656,7 @@ mod tests {
         // instead of failing a client-credentials connect.
         let fresh = cache
             .acquire(
+                &|| false,
                 &key,
                 0,
                 false,
@@ -651,6 +680,7 @@ mod tests {
             handles.push(std::thread::spawn(move || {
                 cache
                     .acquire(
+                        &|| false,
                         &key,
                         0,
                         false,
@@ -681,6 +711,7 @@ mod tests {
 
         let entry = cache
             .acquire(
+                &|| false,
                 &key,
                 100,
                 false,
@@ -721,6 +752,7 @@ mod tests {
 
         cache
             .acquire(
+                &|| false,
                 &key,
                 100,
                 false,
@@ -745,6 +777,7 @@ mod tests {
         // Expire the new entry and refresh again: the rotated token is used.
         cache
             .acquire(
+                &|| false,
                 &key,
                 3700,
                 false,
@@ -766,6 +799,7 @@ mod tests {
 
         let entry = cache
             .acquire(
+                &|| false,
                 &key,
                 100,
                 false,
@@ -792,6 +826,7 @@ mod tests {
 
         let error = cache
             .acquire(
+                &|| false,
                 &key,
                 100,
                 false,
@@ -831,10 +866,17 @@ mod tests {
         cache.insert(key, CacheEntry::test(0, Some("old-refresh")));
 
         let entry = cache
-            .refresh_rejected(&key, 100, "cached-access", None, |refresh_token| {
-                assert_eq!(refresh_token, "old-refresh");
-                Ok(access("refreshed", Some(3600), Some("new-refresh")))
-            })
+            .refresh_rejected(
+                &|| false,
+                &key,
+                100,
+                "cached-access",
+                None,
+                |refresh_token| {
+                    assert_eq!(refresh_token, "old-refresh");
+                    Ok(access("refreshed", Some(3600), Some("new-refresh")))
+                },
+            )
             .expect("refresh");
         assert_eq!(entry.access_token.expose(), "refreshed");
         assert_eq!(
@@ -856,7 +898,7 @@ mod tests {
         cache.insert(key, CacheEntry::test(0, Some("stale-refresh")));
 
         let error = cache
-            .refresh_rejected(&key, 100, "cached-access", None, |_| {
+            .refresh_rejected(&|| false, &key, 100, "cached-access", None, |_| {
                 Err(AuthError::invalid_grant("invalid_grant"))
             })
             .expect_err("invalid_grant fails the refresh");
@@ -896,6 +938,7 @@ mod tests {
         let key = key();
         cache
             .acquire(
+                &|| false,
                 &key,
                 100,
                 false,
@@ -907,6 +950,7 @@ mod tests {
 
         let warm = cache
             .acquire(
+                &|| false,
                 &key,
                 100,
                 false,
@@ -924,6 +968,7 @@ mod tests {
         let restarted = TokenCache::with_store(store.clone());
         let loaded = restarted
             .acquire(
+                &|| false,
                 &key,
                 100,
                 false,
@@ -946,6 +991,7 @@ mod tests {
         let key = partition(Flow::ClientCredentials);
         let entry = cache
             .acquire(
+                &|| false,
                 &key,
                 100,
                 false,
@@ -964,6 +1010,7 @@ mod tests {
         // It is still reused in memory for the ordinary margin.
         let reused = cache
             .acquire(
+                &|| false,
                 &key,
                 100,
                 false,
@@ -982,6 +1029,7 @@ mod tests {
             let key = partition(Flow::AuthorizationCode);
             cache
                 .acquire(
+                    &|| false,
                     &key,
                     100,
                     false,
@@ -1009,6 +1057,7 @@ mod tests {
         let key = partition(Flow::AuthorizationCode);
         cache
             .acquire(
+                &|| false,
                 &key,
                 100,
                 false,
@@ -1076,6 +1125,7 @@ mod tests {
 
         let entry = cache
             .acquire(
+                &|| false,
                 &key,
                 100,
                 true,
@@ -1116,6 +1166,7 @@ mod tests {
         );
         cache
             .acquire(
+                &|| false,
                 &base,
                 100,
                 false,
@@ -1179,6 +1230,7 @@ mod tests {
             let restarted = TokenCache::with_store(store.clone());
             let entry = restarted
                 .acquire(
+                    &|| false,
                     &variant,
                     100,
                     false,
@@ -1201,6 +1253,7 @@ mod tests {
         let key = key();
         first
             .acquire(
+                &|| false,
                 &key,
                 100,
                 false,
@@ -1212,6 +1265,7 @@ mod tests {
         let restarted = TokenCache::with_store(store.clone());
         let reused = restarted
             .acquire(
+                &|| false,
                 &key,
                 100,
                 false,
@@ -1226,6 +1280,7 @@ mod tests {
         let boundary = TokenCache::with_store(store);
         let refreshed = boundary
             .acquire(
+                &|| false,
                 &key,
                 101,
                 false,
@@ -1246,6 +1301,7 @@ mod tests {
         let key = key();
         first
             .acquire(
+                &|| false,
                 &key,
                 100,
                 false,
@@ -1257,6 +1313,7 @@ mod tests {
         let restarted = TokenCache::with_store(store.clone());
         let refreshed = restarted
             .acquire(
+                &|| false,
                 &key,
                 1000,
                 false,
@@ -1281,6 +1338,7 @@ mod tests {
         let third = TokenCache::with_store(store);
         let reused = third
             .acquire(
+                &|| false,
                 &key,
                 1000,
                 false,
@@ -1299,6 +1357,7 @@ mod tests {
         cache.insert(key, CacheEntry::test(10, None));
         let entry = cache
             .acquire(
+                &|| false,
                 &key,
                 100,
                 true,
@@ -1328,6 +1387,7 @@ mod tests {
         );
         let entry = cache
             .acquire(
+                &|| false,
                 &expired,
                 100,
                 true,
@@ -1350,6 +1410,7 @@ mod tests {
         let key = key();
         cache
             .acquire(
+                &|| false,
                 &key,
                 100,
                 false,
@@ -1361,6 +1422,7 @@ mod tests {
 
         let entry = cache
             .acquire(
+                &|| false,
                 &key,
                 1000,
                 true,
@@ -1384,6 +1446,7 @@ mod tests {
         let key = partition(Flow::AuthorizationCode);
         cache
             .acquire(
+                &|| false,
                 &key,
                 100,
                 false,
@@ -1393,6 +1456,7 @@ mod tests {
             .expect("acquisition");
         let error = cache
             .acquire(
+                &|| false,
                 &key,
                 1000,
                 false,
@@ -1416,6 +1480,7 @@ mod tests {
         let key = key();
         cache
             .acquire(
+                &|| false,
                 &key,
                 100,
                 false,
@@ -1426,7 +1491,7 @@ mod tests {
         assert!(store.contains(&key));
 
         let error = cache
-            .refresh_rejected(&key, 1000, "persisted", None, |_| {
+            .refresh_rejected(&|| false, &key, 1000, "persisted", None, |_| {
                 Err(AuthError::authorization(
                     "the data source rejected the token",
                 ))
@@ -1448,6 +1513,7 @@ mod tests {
         let key = key();
         cache
             .acquire(
+                &|| false,
                 &key,
                 100,
                 false,
@@ -1458,6 +1524,7 @@ mod tests {
 
         cache
             .acquire(
+                &|| false,
                 &key,
                 1000,
                 false,
@@ -1480,6 +1547,7 @@ mod tests {
         let restarted = TokenCache::with_store(store);
         restarted
             .acquire(
+                &|| false,
                 &key,
                 5000,
                 false,
@@ -1500,6 +1568,7 @@ mod tests {
         // Process A acquires and persists a refresh token.
         let a = TokenCache::with_store(store.clone());
         a.acquire(
+            &|| false,
             &key,
             100,
             false,
@@ -1511,6 +1580,7 @@ mod tests {
         // Process B loads the same entry while it is fresh.
         let b = TokenCache::with_store(store.clone());
         b.acquire(
+            &|| false,
             &key,
             100,
             false,
@@ -1521,6 +1591,7 @@ mod tests {
 
         // A rotates the refresh token.
         a.acquire(
+            &|| false,
             &key,
             200,
             false,
@@ -1536,6 +1607,7 @@ mod tests {
         // decision-6 fallback.
         let error = b
             .acquire(
+                &|| false,
                 &key,
                 200,
                 false,
@@ -1562,6 +1634,7 @@ mod tests {
         let key = key();
         cache
             .acquire(
+                &|| false,
                 &key,
                 100,
                 false,
@@ -1574,6 +1647,7 @@ mod tests {
         let restarted = TokenCache::with_store(store);
         let entry = restarted
             .acquire(
+                &|| false,
                 &key,
                 100,
                 false,
@@ -1592,6 +1666,7 @@ mod tests {
         let key = key();
         let entry = cache
             .acquire(
+                &|| false,
                 &key,
                 100,
                 false,
@@ -1608,6 +1683,7 @@ mod tests {
         let key = partition(Flow::AuthorizationCode);
         cache
             .acquire(
+                &|| false,
                 &key,
                 100,
                 false,
@@ -1618,6 +1694,7 @@ mod tests {
         store.fail(StoreOperation::Delete);
         let error = cache
             .acquire(
+                &|| false,
                 &key,
                 1000,
                 false,
@@ -1753,6 +1830,268 @@ mod tests {
         assert!(
             Arc::ptr_eq(&held, &cache.flight(&held_key)),
             "a held flight is never pruned"
+        );
+    }
+
+    struct GateRelease(Option<std::sync::mpsc::Sender<()>>);
+
+    impl GateRelease {
+        fn new() -> (Self, std::sync::mpsc::Receiver<()>) {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            (Self(Some(sender)), receiver)
+        }
+
+        fn release(&mut self) {
+            if let Some(sender) = self.0.take() {
+                sender.send(()).unwrap_or(());
+            }
+        }
+    }
+
+    impl Drop for GateRelease {
+        fn drop(&mut self) {
+            self.release();
+        }
+    }
+
+    #[test]
+    fn acquire_waiter_cancel_returns_hy008_while_the_leader_publishes() {
+        let cache = Arc::new(TokenCache::new());
+        let key = key();
+        let acquisitions = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (mut release, release_rx) = GateRelease::new();
+        let leader = {
+            let cache = Arc::clone(&cache);
+            let acquisitions = Arc::clone(&acquisitions);
+            std::thread::spawn(move || {
+                cache.acquire(
+                    &|| false,
+                    &key,
+                    0,
+                    false,
+                    || {
+                        acquisitions.fetch_add(1, Ordering::SeqCst);
+                        entered_tx.send(()).expect("leader signals entry");
+                        release_rx.recv().expect("leader gate opens");
+                        Ok(access("leader", Some(3600), None))
+                    },
+                    |_| panic!("no refresh token"),
+                )
+            })
+        };
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the leader reached fresh");
+
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let waiter_cancel = Arc::clone(&cancelled);
+        let (result_tx, result_rx) = std::sync::mpsc::channel();
+        let waiter = {
+            let cache = Arc::clone(&cache);
+            std::thread::spawn(move || {
+                let result = cache.acquire(
+                    &|| waiter_cancel.load(Ordering::SeqCst),
+                    &key,
+                    0,
+                    false,
+                    || panic!("a cancelled waiter must not become leader"),
+                    |_| panic!("no refresh token"),
+                );
+                drop(result_tx.send(result));
+            })
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            matches!(
+                result_rx.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Empty)
+            ),
+            "the waiter is blocked on the leader's flight"
+        );
+
+        let cancelled_at = std::time::Instant::now();
+        cancelled.store(true, Ordering::SeqCst);
+        let waiter_result = result_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the cancelled waiter returns promptly");
+        let error = waiter_result.expect_err("a cancelled waiter returns HY008");
+        assert_eq!(error.sql_state, "HY008");
+        assert!(
+            cancelled_at.elapsed() < Duration::from_secs(2),
+            "the waiter observes the cancel while the leader holds the flight"
+        );
+        assert_eq!(
+            acquisitions.load(Ordering::SeqCst),
+            1,
+            "the cancelled waiter did not run fresh"
+        );
+
+        release.release();
+        let leader_result = leader
+            .join()
+            .expect("leader thread")
+            .expect("the leader still completes");
+        assert_eq!(leader_result.access_token.expose(), "leader");
+        waiter.join().expect("waiter thread");
+
+        let shared = cache
+            .acquire(
+                &|| false,
+                &key,
+                10,
+                false,
+                || panic!("the leader published the shared token"),
+                |_| panic!("no refresh token"),
+            )
+            .expect("shared token");
+        assert_eq!(shared.access_token.expose(), "leader");
+        assert_eq!(acquisitions.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn acquire_recovers_from_a_poisoned_leader_flight() {
+        let cache = Arc::new(TokenCache::new());
+        let key = key();
+        // Keep the flight alive so the recovery acquire reuses the poisoned
+        // mutex instead of pruning it as idle.
+        let _flight = cache.flight(&key);
+        let leader = {
+            let cache = Arc::clone(&cache);
+            std::thread::spawn(move || {
+                cache.acquire(
+                    &|| false,
+                    &key,
+                    0,
+                    false,
+                    || panic!("the leader panics while holding the flight"),
+                    |_| panic!("no refresh token"),
+                )
+            })
+        };
+        assert!(
+            leader.join().is_err(),
+            "the leader thread panics while holding the flight"
+        );
+
+        let (result_tx, result_rx) = std::sync::mpsc::channel();
+        let recovery = {
+            let cache = Arc::clone(&cache);
+            std::thread::spawn(move || {
+                let result = cache.acquire(
+                    &|| false,
+                    &key,
+                    0,
+                    false,
+                    || Ok(access("recovered", Some(3600), None)),
+                    |_| panic!("no refresh token"),
+                );
+                drop(result_tx.send(result));
+            })
+        };
+        let entry = result_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the recovery acquire returns instead of hanging")
+            .expect("the poisoned flight recovers");
+        assert_eq!(entry.access_token.expose(), "recovered");
+        recovery.join().expect("recovery thread");
+
+        let shared = cache
+            .acquire(
+                &|| false,
+                &key,
+                0,
+                false,
+                || panic!("the recovered token was published"),
+                |_| panic!("no refresh token"),
+            )
+            .expect("shared token");
+        assert_eq!(shared.access_token.expose(), "recovered");
+    }
+
+    #[test]
+    fn refresh_rejected_waiter_cancel_returns_hy008_while_the_leader_rotates() {
+        let cache = Arc::new(TokenCache::new());
+        let key = key();
+        cache.insert(key, CacheEntry::test(0, Some("old-refresh")));
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (mut release, release_rx) = GateRelease::new();
+        let leader = {
+            let cache = Arc::clone(&cache);
+            std::thread::spawn(move || {
+                cache.refresh_rejected(
+                    &|| false,
+                    &key,
+                    100,
+                    "cached-access",
+                    None,
+                    |refresh_token| {
+                        assert_eq!(refresh_token, "old-refresh");
+                        entered_tx.send(()).expect("leader signals entry");
+                        release_rx.recv().expect("leader gate opens");
+                        Ok(access("rotated", Some(3600), Some("new-refresh")))
+                    },
+                )
+            })
+        };
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the leader reached refresh");
+
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let waiter_cancel = Arc::clone(&cancelled);
+        let (result_tx, result_rx) = std::sync::mpsc::channel();
+        let waiter = {
+            let cache = Arc::clone(&cache);
+            std::thread::spawn(move || {
+                let result = cache.refresh_rejected(
+                    &|| waiter_cancel.load(Ordering::SeqCst),
+                    &key,
+                    100,
+                    "cached-access",
+                    None,
+                    |_| panic!("a cancelled waiter must not refresh"),
+                );
+                drop(result_tx.send(result));
+            })
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            matches!(
+                result_rx.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Empty)
+            ),
+            "the waiter is blocked on the leader's refresh flight"
+        );
+
+        let cancelled_at = std::time::Instant::now();
+        cancelled.store(true, Ordering::SeqCst);
+        let waiter_result = result_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the cancelled waiter returns promptly");
+        let error = waiter_result.expect_err("a cancelled waiter returns HY008");
+        assert_eq!(error.sql_state, "HY008");
+        assert!(
+            cancelled_at.elapsed() < Duration::from_secs(2),
+            "the waiter observes the cancel while the leader holds the flight"
+        );
+
+        release.release();
+        let leader_entry = leader
+            .join()
+            .expect("leader thread")
+            .expect("the leader still completes its refresh");
+        assert_eq!(leader_entry.access_token.expose(), "rotated");
+        waiter.join().expect("waiter thread");
+        let cached = cache.peek(&key).expect("the rotated entry is cached");
+        assert_eq!(cached.access_token.expose(), "rotated");
+        assert_eq!(
+            cached
+                .refresh_token
+                .as_ref()
+                .expect("rotated refresh token")
+                .expose(),
+            "new-refresh"
         );
     }
 }

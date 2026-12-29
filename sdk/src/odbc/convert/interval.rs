@@ -21,6 +21,7 @@
 //! field decomposition. An approximate, bit, timestamp, or binary source is
 //! likewise `07006`.
 
+use super::to_c::FixedTarget;
 use super::types::{
     SQL_C_INTERVAL_DAY, SQL_C_INTERVAL_DAY_TO_HOUR, SQL_C_INTERVAL_DAY_TO_MINUTE,
     SQL_C_INTERVAL_DAY_TO_SECOND, SQL_C_INTERVAL_HOUR, SQL_C_INTERVAL_HOUR_TO_MINUTE,
@@ -57,15 +58,15 @@ pub struct IntervalValue {
 
 impl IntervalValue {
     /// The 28-byte `SQL_INTERVAL_STRUCT` at the capture's fixed field slots.
-    pub fn to_struct(self) -> Vec<u8> {
-        let mut bytes = vec![0_u8; 28];
+    pub fn to_struct(self) -> FixedTarget {
+        let mut bytes = [0_u8; 28];
         bytes[0..4].copy_from_slice(&self.type_code.to_le_bytes());
         bytes[4..6].copy_from_slice(&self.sign.to_le_bytes());
         for (index, value) in self.slots.iter().enumerate() {
             let offset = 8 + index * 4;
             bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         }
-        bytes
+        FixedTarget::from_slice(&bytes)
     }
 }
 
@@ -118,7 +119,7 @@ impl IntervalPrecision {
 
 /// Convert an interval literal to the matching C interval structure with the
 /// default target precision (leading 2, seconds 6).
-pub fn text_to_fixed(text: &str, target: i16) -> Result<Conversion, ConvertError> {
+pub fn text_to_fixed(text: &str, target: i16) -> Result<Conversion<'static>, ConvertError> {
     text_to_fixed_with_precision(text, target, IntervalPrecision::default())
 }
 
@@ -128,7 +129,7 @@ pub fn text_to_fixed_with_precision(
     text: &str,
     target: i16,
     precision: IntervalPrecision,
-) -> Result<Conversion, ConvertError> {
+) -> Result<Conversion<'static>, ConvertError> {
     let Some(expected) = interval_type(target) else {
         return Err(invalid());
     };
@@ -193,7 +194,13 @@ fn invalid() -> ConvertError {
 }
 
 fn decimal_digits(value: u32) -> usize {
-    value.to_string().len()
+    let mut digits = 1;
+    let mut remaining = value;
+    while remaining >= 10 {
+        remaining /= 10;
+        digits += 1;
+    }
+    digits
 }
 
 /// The semantic fields an interval type names, in leading-to-trailing order.
@@ -505,7 +512,7 @@ mod tests {
 
     fn bytes(target: i16, text: &str) -> Vec<u8> {
         match text_to_fixed(text, target).unwrap().data {
-            TargetData::Fixed(bytes) => bytes,
+            TargetData::Fixed(bytes) => bytes.as_slice().to_vec(),
             other => panic!("expected a fixed target, got {other:?}"),
         }
     }

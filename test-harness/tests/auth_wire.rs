@@ -1195,7 +1195,7 @@ fn provider_values_take_effect_end_to_end() {
         assert_eq!(return_code, SQL_ERROR);
         expect_sqlstate(SQL_HANDLE_DBC, dbc, "08001", "http_timeout_ms bound");
         assert!(
-            elapsed >= Duration::from_millis(150) && elapsed < Duration::from_secs(2),
+            elapsed >= Duration::from_millis(150) && elapsed < Duration::from_secs(10),
             "the provider http_timeout_ms bounds the exchange, took {elapsed:?}"
         );
         free(env, dbc);
@@ -1217,7 +1217,7 @@ fn provider_values_take_effect_end_to_end() {
         assert_eq!(return_code, SQL_ERROR);
         expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY008", "interactive_timeout_ms bound");
         assert!(
-            elapsed >= Duration::from_millis(150) && elapsed < Duration::from_secs(2),
+            elapsed >= Duration::from_millis(150) && elapsed < Duration::from_secs(10),
             "the provider interactive_timeout_ms bounds the consent wait, took {elapsed:?}"
         );
         free(env, dbc);

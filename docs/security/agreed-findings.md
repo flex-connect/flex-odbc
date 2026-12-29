@@ -13,8 +13,8 @@ the reconciliation section at the end.
 - Counts: **2 carried open (S1, S5), 1 closed this run (S2), 4 new (S6–S9),
   2 disputed (S7 and S9 scope questions), 0 withdrawn, 0 rejected; 5
   Grok-reconciliation findings (S10–S14: 5 open).**
-  Cumulative: 14 S-series findings — 11 open (S1, S5, S6, S7, S8, S9, S10,
-  S11, S12, S13, S14), 3 fixed (S2, S3, S4). Header form: **14 accepted, 0
+  Cumulative: 14 S-series findings — 9 open (S1, S5, S7, S8, S9, S10,
+  S12, S13, S14), 5 fixed (S2, S3, S4, S6, S11). Header form: **14 accepted, 0
   rejected, 2 disputed, 0 withdrawn.**
 - Owner decisions (2026-12-27): S7 — immediate-parent directory DACL check
   plus holding the check handle through `CreateProcessW`; ancestors stay a
@@ -122,12 +122,12 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 | S3 | fixed | `sdk/src/ipc/grpc.rs:386-403`; tests `grpc.rs:1566,1582` |
 | S4 | fixed | `crates/flex-odbc-server/src/config.rs:156-178`; tests `config.rs:364-389` |
 | S5 | open — decided 2026-12-27: bare `cargo deny check` in CI; task pending | `docs/security-review.md:37,46-48`; `.github/workflows/ci.yml:211`; `deny.toml` no `[bans]`; `scripts/gate.ps1:83` |
-| S6 | open (new) | `sdk/src/oauth/device.rs:220-224,417-429`; `sdk/src/platform/windows.rs:663-699` |
+| S6 | fixed (2026-12-29, task S6) | `sdk/src/oauth/device.rs:220-227,396-405` `valid_verification_uri` gates the launch on both URIs being `https://` with no whitespace or control character; tests `:1498-1788` |
 | S7 | open — decided 2026-12-27: immediate-parent DACL check + hold handle through `CreateProcessW`; task pending | `sdk/src/config.rs:750-775,779-793`; `sdk/src/platform/security.rs:108-118,146-237`; `sdk/src/launcher.rs:1225,1234` |
 | S8 | open (new) | `docs/security-review.md:50-53`; `.github/workflows/fuzz.yml:38-45` |
 | S9 | open — decided 2026-12-27: fuzz `cargo deny` in CI; NuGet/Maven gap documented; task pending | `Cargo.toml:15-17`; `.github/workflows/ci.yml:211`; `.github/dependabot.yml:6-7,32-49,51-121` |
 | S10 | fixed (2026-12-28, task C5) | `sdk/src/ipc/grpc.rs:839` `map_status` maps `DeadlineExceeded` and tonic's timeout cancellation to `IpcError::Timeout`; tests `deadline_exceeded_maps_to_a_per_request_timeout` (`:2169`) and `a_server_expired_grpc_timeout_is_a_per_request_timeout` (`:1973`) |
-| S11 | open (new) | `sdk/src/setup_engine/provider.rs:239-244,272-278`; `sdk/src/platform.rs:87-116`; `sdk/src/config.rs:73,1013` |
+| S11 | fixed (2026-12-29, task S11) | `sdk/src/setup_engine/provider.rs:277-309` `invoke` holds `check_launch_path_dacl_guard` across `Command::spawn()` and checks `SetupProviderSha256`; `sdk/src/platform/security.rs:108-134` guard; `sdk/src/config.rs:74,94,145,709-712,830-862,1010-1017` pin; tests `config.rs:1647-1775`, `security.rs:757-788`, `provider.rs:781-887` |
 | S12 | fixed (2026-12-28) | `sdk/src/oauth/config.rs:122-163,1842`; fixtures `test-harness/tests/oauth_flows.rs`, `test-harness/tests/auth_wire.rs` |
 | S13 | fixed (2026-12-28) | `sdk/src/transport.rs:623-651,736`; tests `:1316-1472`; fixture `test-harness/tests/read_material_cap.rs` |
 | S14 | open (new) | `.github/workflows/dependabot-auto-merge.yml:20-33`; `.github/dependabot.yml:10-11` |
@@ -321,7 +321,15 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   `verification_uri`) is `https://` with no whitespace or control characters
   before `browser.launch`; skip the launch on invalid.
 - Scope: one PR in `sdk/src/oauth/device.rs` (plus a unit test with a
-  non-https `verification_uri_complete`). Status: **open**.
+  non-https `verification_uri_complete`). Status: **fixed** (2026-12-29, task
+  S6) — `poll` validates both `verification_uri` and
+  `verification_uri_complete` (`https://` ASCII case-insensitive, no whitespace
+  or control character) before `browser.launch`; an invalid URI skips the
+  launch silently with no error or SQLSTATE change, and
+  `parse_authorization_response` acceptance is unchanged. Unit tests cover
+  non-https complete and base URIs, whitespace/control characters, uppercase
+  scheme, absent complete URI, no URI echo in errors, and parse acceptance in
+  `sdk/src/oauth/device.rs`.
 - Policy: violates the resilience lens ("OAuth device-code and loopback URLs
   are validated before opening a browser or sending a request");
   `docs/security-review.md` has no OAuth URL rule (judgment call).
@@ -460,7 +468,26 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   check from S7) on the provider program before spawn, and add an optional
   `SetupProviderSha256` pin.
 - Scope: one PR in `sdk/src/setup_engine/provider.rs` and `sdk/src/config.rs`
-  plus tests. Status: **open**.
+  plus tests.
+- Status: **fixed** (2026-12-29, task S11) — `SetupProvider::invoke`
+  (`sdk/src/setup_engine/provider.rs:277-309`) checks the provider program with
+  `check_launch_path_dacl_guard` (`sdk/src/platform/security.rs:115-134`),
+  holds the `GENERIC_READ`/`FILE_SHARE_READ` file handle across
+  `Command::spawn()`, and drops the guard once spawn returns. The optional
+  `SetupProviderSha256` pin (`sdk/src/config.rs:74,94,145,709-712,1010-1017`)
+  is read only when `SetupProvider` is present and non-empty, parsed with
+  `parse_setup_provider_sha256`/`parse_launch_sha256`
+  (`sdk/src/config.rs:830-862`) as `IM001` (`sdk/src/error.rs:69-73`) when
+  malformed, and checked before spawn on all platforms; mismatch or read
+  failure is `ProviderError::LaunchPath`
+  (`sdk/src/setup_engine/provider.rs:188`). Tests:
+  `sdk/src/config.rs:1647-1775`, `sdk/src/platform/security.rs:757-788`,
+  `sdk/src/setup_engine/provider.rs:781-887`.
+- Residual: S7's parent-folder/ancestor directory DACL check and the sidecar
+  launcher's held-handle contract remain open. The provider guard holds the
+  file handle across spawn (closing the file TOCTOU) but does not check the
+  parent folder, so a writable parent folder can still replace the provider
+  before the guard opens it; the SHA-256 pin is the integrity control.
 - Policy: violates the resilience lens ("launch DACL/hash/argv checks"); the
   same risk G6-20 fixed for `SidecarLaunch`.
 - From the Grok review reconciliation (Grok 2026-12-24 M3); re-verified at HEAD
@@ -683,25 +710,26 @@ Ranked by security impact (open findings first; fixed findings listed last).
 Grok-reconciliation findings S10–S14 are ranked in the reconciliation section
 below.
 
-1. **S6** — medium; a malicious or compromised authorization server can hand
-   `ShellExecuteW("open", ...)` a `file://`, `javascript:`, UNC, or executable
-   URL. The fix is small and local in `sdk/src/oauth/device.rs`.
-2. **S7** — low, decided 2026-12-27; a writable parent folder can replace the
+1. **S7** — low, decided 2026-12-27; a writable parent folder can replace the
    launch exe with a file whose DACL passes. Follow-up task pending:
    immediate-parent directory DACL check plus holding the check handle through
    `CreateProcessW`; ancestors stay a documented deployment requirement.
-3. **S9** — low, decided 2026-12-27; the detached fuzz lock and NuGet/Maven
+2. **S9** — low, decided 2026-12-27; the detached fuzz lock and NuGet/Maven
    dependencies have no vulnerability/license scan. Follow-up task pending:
    add `cargo deny` for `fuzz/Cargo.toml` in CI; no NuGet/Maven CI scans;
    confirm the Dependabot security-updates setting and record the residual gap.
-4. **S1** — no live leak, but two dismissed alerts outside the standing policy
+3. **S1** — no live leak, but two dismissed alerts outside the standing policy
    weaken the audit trail the alert process depends on; decided 2026-12-27:
    record #6 and #26 as documented deviations; operator reads the dismissal
    metadata; do not widen the policy.
-5. **S5** — documentation/CI accuracy; lowest impact, no behavior change.
+4. **S5** — documentation/CI accuracy; lowest impact, no behavior change.
    Decided 2026-12-27: run bare `cargo deny check` in CI.
-6. **S8** — policy fuzz-target list drift; docs-only correction.
-7. **S2, S3, S4** — fixed; no action.
+5. **S8** — policy fuzz-target list drift; docs-only correction.
+6. **S2, S3, S4, S6, S11** — fixed; no action. S6: device-code URIs are
+   validated as `https://` with no whitespace or control characters before
+   launch (`sdk/src/oauth/device.rs`). S11: the setup provider program is
+   checked with a held file DACL guard across spawn and an optional
+   `SetupProviderSha256` pin; the parent-folder check remains with S7.
 
 ## Deferred (operator)
 
@@ -1310,7 +1338,7 @@ S9, G6-18; plus ledger entries Grok did not address, listed below).
 
 | Grok | Grok severity | Deliverable entry | Disposition / note |
 |---|---|---|---|
-| H2 | High | S6 (open) | Device-code `verification_uri_complete` opened with no `https` check. |
+| H2 | High | S6 (fixed) | Device-code `verification_uri_complete` opened with no `https` check; now gated on `https://` plus no whitespace/control characters before launch. |
 | M1 | Medium | G6-9 (open, partly fixed) | Auth after decode, no accepted-connection cap; Grok adds no TLS handshake timeout. |
 | M2 | Medium | S7 (open, scope disputed) | Launch DACL check ignores parent folders. |
 | m1 | Low | G6-19 (open, documented seam) | Env overrides move the trust root. |
@@ -1332,7 +1360,7 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
 | Grok | New ID | Severity | One line | Status |
 |---|---|---|---|---|
 | H1 | S10 | High | A gRPC `DeadlineExceeded` maps to fatal `IpcError::Protocol`, so a timed-out call shuts the session down | fixed (2026-12-28, task C5) |
-| M3 | S11 | Medium | `SetupProvider` exe is spawned with no DACL or SHA-256 check | open |
+| M3 | S11 | Medium | `SetupProvider` exe is spawned with no DACL or SHA-256 check | fixed (2026-12-29, task S11) |
 | m4 | S12 | Low | Token-response reserved-name check omits `id_token` | fixed |
 | m7 | S13 | Low | `read_material` reads token, cert, and key files with no size cap | fixed |
 | m9 | S14 | Low | Dependabot minor/patch updates auto-merge with no human review | open |
@@ -1397,7 +1425,11 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
   optional `SetupProviderSha256` pin.
 - **Scope.** One reviewable PR in `sdk/src/setup_engine/provider.rs` and
   `sdk/src/config.rs` plus tests.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 M3);
+- **Status.** fixed (2026-12-29, task S11) — `SetupProvider::invoke` checks the
+  provider program with `check_launch_path_dacl_guard`, holds the file handle
+  across `Command::spawn()`, and checks the optional `SetupProviderSha256` pin
+  before spawn; residual: S7's parent-folder/ancestor directory DACL check
+  remains open. From the Grok review reconciliation (Grok 2026-12-24 M3);
   re-verified at HEAD `ea76897d`.
 
 #### S12 — m4 — Low — token-response reserved-name check omits `id_token`

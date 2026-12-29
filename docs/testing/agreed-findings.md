@@ -46,7 +46,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
 | Q14 | low | Q-COVER | code-path | Comment claims a registry lock-count proof that does not exist | `test-harness/tests/fetch_call_cost.rs` |
 | Q15 | low | Q-COVER | code-path | `tools/dm-proxy` is built in CI but has no tests | `tools/dm-proxy` |
 
-### Q1 — high — `Q-FLAKE` — `code-path` — open
+### Q1 — high — `Q-FLAKE` — `code-path` — resolved
 
 - **Evidence.** `test-harness/tests/ipc_deadline.rs:389` (`< 1800 ms` for a 1 s
   query timeout), `:452` (`< 1 s` for a 1 s teardown deadline), `:493`
@@ -77,7 +77,8 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   `test-harness/tests/grpc_conformance.rs`, `test-harness/tests/auth_wire.rs`,
   `test-harness/tests/oauth_flows.rs`, `sdk/abi-tests/tests/timeouts.rs`,
   `sdk/abi-tests/tests/launch.rs`).
-- **Status.** open.
+- **Status.** resolved (2026-12-29, task Q1). Elapsed bounds raised to 5-10x or
+  replaced with deterministic seams; SQLSTATE and return-code assertions kept.
 
 ### Q2 — medium — `Q-FLAKE` — `code-path` — open
 

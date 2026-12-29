@@ -5,7 +5,7 @@
 //! gRPC service, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|raw-sql|bench|bench-floor|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|execute-malformed-static-page|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|tables-no-result|tables-no-result-with-info|columns-no-result|columns-no-result-with-info|tables-no-page|columns-no-page|type-info-fail|type-info-no-result|type-info-no-page|type-info-malformed-page|type-info-malformed-static-page|type-info-wrong-body|type-info-distinct|type-info-static|type-info-extra-column|type-info-warn|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|free-connect-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|disconnect-fail|hang|hang-<operation>|slow|async-hold|async-hold-<operation>|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|cancel-scan|no-output-parameters|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
+//! - `MOCK_SIDECAR_MODE=ok|raw-sql|bench|bench-floor|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|execute-malformed-static-page|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|tables-no-result|tables-no-result-with-info|columns-no-result|columns-no-result-with-info|tables-no-page|columns-no-page|type-info-fail|type-info-no-result|type-info-no-page|type-info-malformed-page|type-info-malformed-static-page|type-info-wrong-body|type-info-distinct|type-info-static|type-info-extra-column|type-info-warn|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|free-connect-fail|disconnect-and-free-connect-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|disconnect-fail|hang|hang-<operation>|slow|async-hold|async-hold-<operation>|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|cancel-scan|no-output-parameters|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
 //!
 //! The default is `ok`. `bench` clones a prebuilt `Result` and first `Page`
 //! (and the multi-page remainder) from a process cache keyed by the exact raw
@@ -107,6 +107,9 @@
 //!   `MOCK_SIDECAR_SQLSTATE`/`MOCK_SIDECAR_MESSAGE`, `more-results-wrong-body`
 //!   answers it with an unrelated body, and `more-results-empty` answers it
 //!   with a successful operation carrying no result, page, or count
+//! `disconnect-and-free-connect-fail` makes both the `disconnect` and
+//! `free_connect` teardown notices return a failure operation reply so the
+//! host's orphan-resend order can be observed in one sidecar process.
 //! - `MOCK_SIDECAR_SQLSTATE`, `MOCK_SIDECAR_MESSAGE` (failure record for
 //!   connect, exec_direct, execute, and prepare; an `exec_direct` query containing
 //!   `FAIL` also fails with the connection-failure defaults)
@@ -189,7 +192,7 @@
 use std::collections::HashMap;
 use std::io::Write;
 #[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{LazyLock, Mutex, OnceLock};
 
 use serde::Deserialize;
@@ -212,13 +215,16 @@ use flex_odbc_server::{CancelToken, MAX_MESSAGE_SIZE};
 use prost::Message as _;
 
 mod handlers;
+mod mode;
 
 use handlers::attributes::*;
 use handlers::auth::*;
 use handlers::catalog::*;
 use handlers::info::*;
+use handlers::reply::*;
 use handlers::statement::*;
 use handlers::type_info::*;
+use mode::*;
 
 const PROTOCOL_VERSION: u32 = 1;
 const SQL_ATTR_ODBC_VERSION: i32 = 200;
@@ -1420,9 +1426,10 @@ const REPLAY_CASES: &[GoldenCase] = &[
     },
     // The two aliased IRD-name reads in the descriptor replay. The projection is
     // the fixture `name` column (SQL_WVARCHAR, 64, not null); the capture records
-    // no rows for the `where 1 = 0` execute.
+    // no rows for the `where 1 = 0` execute. The dialect-neutral host leaves
+    // the bracketed identifier unchanged (ADR 0043).
     GoldenCase {
-        sql: "select name as \"café😀\" from customers where 1 = 0",
+        sql: "select name as [café😀] from customers where 1 = 0",
         columns: &[GoldenColumn {
             name: "café😀",
             type_code: SQL_WVARCHAR,
@@ -1433,7 +1440,7 @@ const REPLAY_CASES: &[GoldenCase] = &[
         rows: &[],
     },
     GoldenCase {
-        sql: "select name as \"😀ab\" from customers where 1 = 0",
+        sql: "select name as [😀ab] from customers where 1 = 0",
         columns: &[GoldenColumn {
             name: "😀ab",
             type_code: SQL_WVARCHAR,
@@ -1794,48 +1801,6 @@ fn direct_query_case(query: &str) -> Option<&'static DirectQueryCase> {
     })
 }
 
-/// The result metadata of a DirectQuery case.
-fn direct_query_result(case: &DirectQueryCase) -> ResultMeta {
-    ResultMeta {
-        columns: case
-            .columns
-            .iter()
-            .map(|column| Column {
-                name: column.name.clone(),
-                type_code: column.type_code,
-                column_size: column.column_size,
-                decimal_digits: column.decimal_digits,
-                nullable: column.nullable,
-                nullability: known_nullability(column.nullable),
-                detail: None,
-            })
-            .collect(),
-    }
-}
-
-/// The one page of a DirectQuery case. The modeled result sets fit in a single
-/// page, so `has_more` is false.
-fn direct_query_page(case: &DirectQueryCase) -> Page {
-    let row_count = case.rows.len() as u64;
-    Page {
-        rows: case
-            .rows
-            .iter()
-            .map(|values| Row {
-                bookmark: 0,
-                cells: values
-                    .iter()
-                    .zip(&case.columns)
-                    .map(|(text, column)| typed_cell(column.type_code, column.decimal_digits, text))
-                    .collect(),
-            })
-            .collect(),
-        has_more: false,
-        first_row: if row_count == 0 { 0 } else { 1 },
-        row_count,
-    }
-}
-
 fn golden_case(query: &str) -> Option<&'static GoldenCase> {
     let query = normalize_sql(query);
     GOLDEN_CASES
@@ -1940,161 +1905,7 @@ fn record_connection_string(kind: &str, text: &str) {
 /// report file so a host-local test can observe every frame that reached the
 /// sidecar.
 fn request_name(body: &request::Body) -> &'static str {
-    match body {
-        request::Body::Hello(_) => "hello",
-        request::Body::AllocEnv(_) => "alloc_env",
-        request::Body::FreeEnv(_) => "free_env",
-        request::Body::SetEnvAttr(_) => "set_env_attr",
-        request::Body::AllocConnect(_) => "alloc_connect",
-        request::Body::Connect(_) => "connect",
-        request::Body::BrowseConnect(_) => "browse_connect",
-        request::Body::Disconnect(_) => "disconnect",
-        request::Body::FreeConnect(_) => "free_connect",
-        request::Body::GetInfo(_) => "get_info",
-        request::Body::GetTypeInfo(_) => "get_type_info",
-        request::Body::GetTables(_) => "get_tables",
-        request::Body::GetColumns(_) => "get_columns",
-        request::Body::GetPrimaryKeys(_) => "get_primary_keys",
-        request::Body::GetForeignKeys(_) => "get_foreign_keys",
-        request::Body::GetStatistics(_) => "get_statistics",
-        request::Body::GetSpecialColumns(_) => "get_special_columns",
-        request::Body::GetProcedures(_) => "get_procedures",
-        request::Body::GetProcedureColumns(_) => "get_procedure_columns",
-        request::Body::GetTablePrivileges(_) => "get_table_privileges",
-        request::Body::GetColumnPrivileges(_) => "get_column_privileges",
-        request::Body::AuthConfig(_) => "auth_config",
-        request::Body::RefreshAuth(_) => "refresh_auth",
-        request::Body::DescribeParam(_) => "describe_param",
-        request::Body::SetAttribute(_) => "set_attribute",
-        request::Body::GetAttribute(_) => "get_attribute",
-        request::Body::ExecDirect(_) => "exec_direct",
-        request::Body::Prepare(_) => "prepare",
-        request::Body::Execute(_) => "execute",
-        request::Body::Fetch(_) => "fetch",
-        request::Body::FreeStmt(_) => "free_stmt",
-        request::Body::FreeCursor(_) => "free_cursor",
-        request::Body::MoreResults(_) => "more_results",
-        request::Body::SetPos(_) => "set_pos",
-        request::Body::Bulk(_) => "bulk",
-        request::Body::Enumerate(_) => "enumerate",
-        request::Body::EndTran(_) => "end_tran",
-        request::Body::Cancel(_) => "cancel",
-    }
-}
-
-/// Answer a request whose ODBC function the mock advertises as unimplemented.
-///
-/// The declared list is the same `MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS` the
-/// hello reply carries. A name with no mapped request (for example
-/// `SQLGetData`) is advertised only and returns `None` here.
-fn unimplemented_reply(
-    request_id: u64,
-    body: &request::Body,
-    declared: &[String],
-) -> Option<Response> {
-    let declared = |function: &str| declared.iter().any(|name| name == function);
-    let operation_failure = || {
-        operation(
-            request_id,
-            false,
-            "HYC00",
-            "mock unimplemented function",
-            0,
-            None,
-        )
-    };
-    let message = "mock unimplemented function".to_owned();
-    match body {
-        request::Body::GetTypeInfo(_) if declared("SQLGetTypeInfo") => Some(operation_failure()),
-        request::Body::GetTables(_) if declared("SQLTables") => Some(operation_failure()),
-        request::Body::GetColumns(_) if declared("SQLColumns") => Some(operation_failure()),
-        request::Body::GetPrimaryKeys(_) if declared("SQLPrimaryKeys") => Some(operation_failure()),
-        request::Body::GetForeignKeys(_) if declared("SQLForeignKeys") => Some(operation_failure()),
-        request::Body::GetStatistics(_) if declared("SQLStatistics") => Some(operation_failure()),
-        request::Body::GetSpecialColumns(_) if declared("SQLSpecialColumns") => {
-            Some(operation_failure())
-        }
-        request::Body::GetProcedures(_) if declared("SQLProcedures") => Some(operation_failure()),
-        request::Body::GetProcedureColumns(_) if declared("SQLProcedureColumns") => {
-            Some(operation_failure())
-        }
-        request::Body::GetTablePrivileges(_) if declared("SQLTablePrivileges") => {
-            Some(operation_failure())
-        }
-        request::Body::GetColumnPrivileges(_) if declared("SQLColumnPrivileges") => {
-            Some(operation_failure())
-        }
-        request::Body::DescribeParam(_) if declared("SQLDescribeParam") => Some(response(
-            request_id,
-            response::Body::DescribeParam(DescribeParamResponse {
-                success: false,
-                sql_state: "HYC00".to_owned(),
-                error_message: message,
-                parameter: None,
-                diagnostics: Vec::new(),
-            }),
-        )),
-        request::Body::Prepare(_) if declared("SQLPrepare") => Some(operation_failure()),
-        request::Body::ExecDirect(_) if declared("SQLExecDirect") || declared("SQLExecDirectW") => {
-            Some(operation_failure())
-        }
-        request::Body::Execute(_) if declared("SQLExecute") => Some(operation_failure()),
-        request::Body::Fetch(_) if declared("SQLFetch") => Some(operation_failure()),
-        request::Body::MoreResults(_) if declared("SQLMoreResults") => Some(operation_failure()),
-        request::Body::FreeCursor(_) if declared("SQLCloseCursor") => Some(operation_failure()),
-        request::Body::EndTran(_) if declared("SQLEndTran") => Some(operation_failure()),
-        request::Body::GetInfo(_) if declared("SQLGetInfo") => Some(response(
-            request_id,
-            response::Body::GetInfo(GetInfoResponse {
-                success: false,
-                sql_state: "HYC00".to_owned(),
-                error_message: message,
-                value: None,
-                diagnostics: Vec::new(),
-            }),
-        )),
-        request::Body::SetAttribute(set) => {
-            let function = match set.scope {
-                scope if scope == AttributeScope::Connection as i32 => "SQLSetConnectAttr",
-                scope if scope == AttributeScope::Statement as i32 => "SQLSetStmtAttr",
-                _ => return None,
-            };
-            declared(function).then(|| {
-                response(
-                    request_id,
-                    response::Body::Attribute(AttributeResponse {
-                        success: false,
-                        sql_state: "HYC00".to_owned(),
-                        error_message: message,
-                        status: OperationStatus::Error as i32,
-                        value: None,
-                        diagnostics: Vec::new(),
-                    }),
-                )
-            })
-        }
-        request::Body::GetAttribute(get) => {
-            let function = match get.scope {
-                scope if scope == AttributeScope::Connection as i32 => "SQLGetConnectAttr",
-                scope if scope == AttributeScope::Statement as i32 => "SQLGetStmtAttr",
-                _ => return None,
-            };
-            declared(function).then(|| {
-                response(
-                    request_id,
-                    response::Body::Attribute(AttributeResponse {
-                        success: false,
-                        sql_state: "HYC00".to_owned(),
-                        error_message: message,
-                        status: OperationStatus::Error as i32,
-                        value: None,
-                        diagnostics: Vec::new(),
-                    }),
-                )
-            })
-        }
-        _ => None,
-    }
+    request_operation(body).wire_name()
 }
 
 struct Session {
@@ -2292,712 +2103,6 @@ impl CatalogCursor {
     }
 }
 
-/// One bounded page of a static snapshot, addressed by a 1-based absolute
-/// start row. `start_row` 0 is the initial page. An empty page echoes the
-/// requested start; `row_count` repeats the snapshot's total.
-fn static_page_from_rows(rows: &[Row], start_row: u64, max_rows: u32, max_bytes: u32) -> Page {
-    let total = rows.len();
-    let start = if start_row == 0 {
-        0
-    } else {
-        usize::try_from(start_row - 1).unwrap_or(usize::MAX)
-    };
-    let first_row = if start_row > 0 {
-        start_row
-    } else if start >= total {
-        0
-    } else {
-        (start + 1) as u64
-    };
-    // A static snapshot keeps the historical 500-row page cap.
-    let rows_per_page = max_rows.min(DEFAULT_PAGE_ROWS);
-    let (page_rows, next) = bounded_rows(
-        rows,
-        start,
-        rows_per_page,
-        max_bytes,
-        first_row,
-        total as u64,
-    );
-    Page {
-        rows: page_rows,
-        has_more: next < total,
-        first_row,
-        row_count: total as u64,
-    }
-}
-
-/// Materialize a query's rows into a static snapshot, bounded by `row_limit`
-/// when it is nonzero, and take the initial page.
-fn static_snapshot(
-    query: &str,
-    row_limit: u64,
-    max_rows: u32,
-    max_bytes: u32,
-) -> (StaticSnapshot, Page) {
-    let mut rows = demo_page(query).rows;
-    if row_limit > 0 {
-        let limit = usize::try_from(row_limit).unwrap_or(usize::MAX);
-        rows.truncate(limit);
-    }
-    // A bookmark is the row's 1-based position in the bounded snapshot
-    // (ADR 0010 decision 12).
-    for (index, row) in rows.iter_mut().enumerate() {
-        row.bookmark = index as u64 + 1;
-    }
-    let page = static_page_from_rows(&rows, 0, max_rows, max_bytes);
-    let deleted = vec![false; rows.len()];
-    let locked = vec![false; rows.len()];
-    let next_bookmark = rows.len() as u64 + 1;
-    let columns = demo_result(query).columns;
-    (
-        StaticSnapshot {
-            rows,
-            deleted,
-            locked,
-            set_pos_calls: 0,
-            columns,
-            inserted: Vec::new(),
-            next_bookmark,
-        },
-        page,
-    )
-}
-
-/// A static-row bookmark target: a fetch-order row or an inserted row.
-#[derive(Clone, Copy)]
-enum BulkTarget {
-    Static(usize),
-    Inserted(usize),
-}
-
-fn null_cell() -> Cell {
-    Cell {
-        null: true,
-        value: None,
-    }
-}
-
-/// The width of a snapshot's rows: its result columns, or the first static
-/// row's cells when the metadata is empty.
-fn snapshot_column_count(snapshot: &StaticSnapshot) -> usize {
-    snapshot
-        .columns
-        .len()
-        .max(snapshot.rows.first().map_or(0, |row| row.cells.len()))
-}
-
-/// Locate a 1-based bookmark in the snapshot: a fetch-order row or an inserted
-/// row. Zero, missing, and out-of-range bookmarks are `HY111`; a tombstoned
-/// row, static or inserted, is `HY109`.
-fn locate_bookmark(
-    snapshot: &StaticSnapshot,
-    bookmark: u64,
-) -> Result<BulkTarget, (&'static str, &'static str)> {
-    if bookmark == 0 {
-        return Err(("HY111", "invalid bookmark value"));
-    }
-    if bookmark <= snapshot.rows.len() as u64 {
-        let index = usize::try_from(bookmark - 1).unwrap_or(usize::MAX);
-        if snapshot.deleted[index] {
-            Err(("HY109", "the target row was deleted"))
-        } else {
-            Ok(BulkTarget::Static(index))
-        }
-    } else if let Some(index) = snapshot
-        .inserted
-        .iter()
-        .position(|row| row.bookmark == bookmark)
-    {
-        if snapshot.inserted[index].deleted {
-            Err(("HY109", "the target row was deleted"))
-        } else {
-            Ok(BulkTarget::Inserted(index))
-        }
-    } else {
-        Err(("HY111", "invalid bookmark value"))
-    }
-}
-
-/// Locate a 1-based absolute static row for multirow `SQLSetPos`.
-fn locate_absolute_row(
-    snapshot: &StaticSnapshot,
-    row_number: u64,
-) -> Result<usize, (&'static str, &'static str)> {
-    let index = usize::try_from(row_number.saturating_sub(1)).unwrap_or(usize::MAX);
-    if row_number == 0 || index >= snapshot.rows.len() {
-        return Err(("HY109", "row number is beyond the snapshot"));
-    }
-    if snapshot.deleted[index] {
-        return Err(("HY109", "the target row was deleted"));
-    }
-    Ok(index)
-}
-
-/// Validate and apply bulk column values to one row, validating every column
-/// before mutating so a rejected row keeps its previous cells.
-fn apply_bulk_values(
-    row: &mut Row,
-    values: &[SetPosValue],
-) -> Result<(), (&'static str, &'static str)> {
-    let mut updates = Vec::with_capacity(values.len());
-    for value in values {
-        let column = usize::try_from(value.column).unwrap_or(usize::MAX);
-        if column == 0 || column > row.cells.len() {
-            return Err(("HY090", "invalid column number"));
-        }
-        updates.push((column - 1, value.value.clone().unwrap_or_else(null_cell)));
-    }
-    for (index, cell) in updates {
-        row.cells[index] = cell;
-    }
-    Ok(())
-}
-
-/// Whether a 1-based request row matches a `MOCK_SIDECAR_BULK_*_ROW` knob.
-/// The value is a comma/semicolon-separated row list; `0` or `all` matches
-/// every row.
-fn bulk_knob_matches(name: &str, row_number: usize) -> bool {
-    let Some(value) = env_var(name) else {
-        return false;
-    };
-    value
-        .split([',', ';'])
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .any(|part| {
-            part.eq_ignore_ascii_case("all")
-                || part
-                    .parse::<usize>()
-                    .is_ok_and(|number| number == 0 || number == row_number)
-        })
-}
-
-fn bulk_row_success(bookmark: u64, row: Option<Row>) -> BulkRowResult {
-    BulkRowResult {
-        success: true,
-        sql_state: String::new(),
-        error_message: String::new(),
-        diagnostics: Vec::new(),
-        row,
-        bookmark,
-    }
-}
-
-fn bulk_row_failure(state: &str, message: &str) -> BulkRowResult {
-    BulkRowResult {
-        success: false,
-        sql_state: state.to_owned(),
-        error_message: message.to_owned(),
-        diagnostics: Vec::new(),
-        row: None,
-        bookmark: 0,
-    }
-}
-
-fn bulk_row_warning(result: &mut BulkRowResult) {
-    let state = env_var("MOCK_SIDECAR_BULK_WARN_SQLSTATE").unwrap_or_else(|| "01004".to_owned());
-    result.diagnostics.push(Diagnostic {
-        sql_state: state,
-        native_error: 0,
-        message: "mock bulk row warning".to_owned(),
-        row_number: 0,
-        column_number: 0,
-        class_origin: String::new(),
-    });
-}
-
-/// Serve one `bulk` request against the statement's static snapshot (ADR
-/// 0040). The handler mutates the snapshot rows and inserted-row set; there is
-/// no separate base table. A whole-request failure is the top-level
-/// `OperationResponse`; per-row outcomes fill `bulk_rows` in request order.
-fn bulk_reply(request_id: u64, session: &mut Session, bulk: BulkRequest) -> Response {
-    let connection_id = bulk.connection_id;
-    match session.connections.get(&connection_id) {
-        None => {
-            return operation(
-                request_id,
-                false,
-                "HY000",
-                "unknown connection id",
-                connection_id,
-                None,
-            );
-        }
-        Some(false) => {
-            return operation(
-                request_id,
-                false,
-                "08003",
-                "connection not open",
-                connection_id,
-                None,
-            );
-        }
-        Some(true) => {}
-    }
-    if env_flag("MOCK_SIDECAR_BULK_WHOLE_FAIL") {
-        let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
-        let message =
-            env_var("MOCK_SIDECAR_MESSAGE").unwrap_or_else(|| "mock bulk failure".to_owned());
-        return operation(request_id, false, &state, &message, connection_id, None);
-    }
-    let bulk_operation = match BulkOperation::try_from(bulk.operation) {
-        Ok(
-            operation @ (BulkOperation::Add
-            | BulkOperation::UpdateByBookmark
-            | BulkOperation::DeleteByBookmark
-            | BulkOperation::FetchByBookmark
-            | BulkOperation::RefreshRows
-            | BulkOperation::UpdateRows
-            | BulkOperation::DeleteRows),
-        ) => operation,
-        Ok(BulkOperation::Unspecified) | Err(_) => {
-            return operation(
-                request_id,
-                false,
-                "HY092",
-                "invalid bulk operation",
-                connection_id,
-                None,
-            );
-        }
-    };
-    let is_write = matches!(
-        bulk_operation,
-        BulkOperation::Add
-            | BulkOperation::UpdateByBookmark
-            | BulkOperation::DeleteByBookmark
-            | BulkOperation::UpdateRows
-            | BulkOperation::DeleteRows
-    );
-    if is_write && env_flag("MOCK_SIDECAR_BULK_NO_SET_POS") {
-        return operation(
-            request_id,
-            false,
-            "HYC00",
-            "bulk writes require positioned-update support",
-            connection_id,
-            None,
-        );
-    }
-    let Some(snapshot) = session
-        .static_snapshots
-        .get_mut(&(connection_id, bulk.statement_id))
-    else {
-        return operation(
-            request_id,
-            false,
-            "HY010",
-            "statement has no static snapshot",
-            connection_id,
-            None,
-        );
-    };
-    let mut results = Vec::with_capacity(bulk.rows.len());
-    for (index, row) in bulk.rows.into_iter().enumerate() {
-        let row_number = index + 1;
-        if bulk_knob_matches("MOCK_SIDECAR_BULK_FAIL_ROW", row_number) {
-            let state =
-                env_var("MOCK_SIDECAR_BULK_FAIL_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
-            results.push(bulk_row_failure(&state, "mock bulk row failure"));
-            continue;
-        }
-        let warn = bulk_knob_matches("MOCK_SIDECAR_BULK_WARN_ROW", row_number);
-        let mut result = match bulk_operation {
-            BulkOperation::Add => {
-                let mut inserted = Row {
-                    bookmark: 0,
-                    cells: (0..snapshot_column_count(snapshot))
-                        .map(|_| null_cell())
-                        .collect(),
-                };
-                match apply_bulk_values(&mut inserted, &row.values) {
-                    Err((state, message)) => bulk_row_failure(state, message),
-                    Ok(()) => {
-                        let bookmark = snapshot.next_bookmark;
-                        snapshot.next_bookmark += 1;
-                        inserted.bookmark = bookmark;
-                        snapshot.inserted.push(StaticInsertedRow {
-                            bookmark,
-                            row: inserted,
-                            deleted: false,
-                        });
-                        bulk_row_success(bookmark, None)
-                    }
-                }
-            }
-            BulkOperation::UpdateByBookmark => match locate_bookmark(snapshot, row.bookmark) {
-                Err((state, message)) => bulk_row_failure(state, message),
-                Ok(BulkTarget::Static(index)) => {
-                    match apply_bulk_values(&mut snapshot.rows[index], &row.values) {
-                        Err((state, message)) => bulk_row_failure(state, message),
-                        Ok(()) => bulk_row_success(row.bookmark, None),
-                    }
-                }
-                Ok(BulkTarget::Inserted(index)) => {
-                    match apply_bulk_values(&mut snapshot.inserted[index].row, &row.values) {
-                        Err((state, message)) => bulk_row_failure(state, message),
-                        Ok(()) => bulk_row_success(row.bookmark, None),
-                    }
-                }
-            },
-            BulkOperation::DeleteByBookmark => match locate_bookmark(snapshot, row.bookmark) {
-                Err((state, message)) => bulk_row_failure(state, message),
-                Ok(BulkTarget::Static(index)) => {
-                    snapshot.deleted[index] = true;
-                    bulk_row_success(row.bookmark, None)
-                }
-                Ok(BulkTarget::Inserted(index)) => {
-                    snapshot.inserted[index].deleted = true;
-                    bulk_row_success(row.bookmark, None)
-                }
-            },
-            BulkOperation::FetchByBookmark => match locate_bookmark(snapshot, row.bookmark) {
-                Err((state, message)) => bulk_row_failure(state, message),
-                Ok(BulkTarget::Static(index)) => {
-                    let mut fetched = snapshot.rows[index].clone();
-                    fetched.bookmark = row.bookmark;
-                    bulk_row_success(row.bookmark, Some(fetched))
-                }
-                Ok(BulkTarget::Inserted(index)) => {
-                    let mut fetched = snapshot.inserted[index].row.clone();
-                    fetched.bookmark = row.bookmark;
-                    bulk_row_success(row.bookmark, Some(fetched))
-                }
-            },
-            BulkOperation::RefreshRows => match locate_absolute_row(snapshot, row.row_number) {
-                Err((state, message)) => bulk_row_failure(state, message),
-                Ok(index) => {
-                    let mut refreshed = snapshot.rows[index].clone();
-                    refreshed.bookmark = row.row_number;
-                    bulk_row_success(row.row_number, Some(refreshed))
-                }
-            },
-            BulkOperation::UpdateRows => match locate_absolute_row(snapshot, row.row_number) {
-                Err((state, message)) => bulk_row_failure(state, message),
-                Ok(index) => match apply_bulk_values(&mut snapshot.rows[index], &row.values) {
-                    Err((state, message)) => bulk_row_failure(state, message),
-                    Ok(()) => bulk_row_success(row.row_number, None),
-                },
-            },
-            BulkOperation::DeleteRows => match locate_absolute_row(snapshot, row.row_number) {
-                Err((state, message)) => bulk_row_failure(state, message),
-                Ok(index) => {
-                    snapshot.deleted[index] = true;
-                    bulk_row_success(row.row_number, None)
-                }
-            },
-            BulkOperation::Unspecified => unreachable!("unspecified bulk operation rejected above"),
-        };
-        if warn && result.success {
-            bulk_row_warning(&mut result);
-        }
-        results.push(result);
-    }
-    let reply = response(
-        request_id,
-        response::Body::Operation(OperationResponse {
-            success: true,
-            sql_state: String::new(),
-            error_message: String::new(),
-            connection_id,
-            result: None,
-            page: None,
-            status: OperationStatus::Success as i32,
-            affected_rows: None,
-            affected_rows_unavailable: None,
-            output_parameters: Vec::new(),
-            diagnostics: Vec::new(),
-            parameter_rows: Vec::new(),
-            bulk_rows: results,
-        }),
-    );
-    let reply_limit = env_var("MOCK_SIDECAR_BULK_REPLY_LIMIT")
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|limit| *limit > 0)
-        .unwrap_or(MAX_MESSAGE_SIZE);
-    if reply.encoded_len() > reply_limit {
-        return operation(
-            request_id,
-            false,
-            "HY000",
-            "the bulk reply exceeds the 64 MiB message bound",
-            connection_id,
-            None,
-        );
-    }
-    reply
-}
-
-/// Serve one `set_pos` against the statement's static snapshot (ADR 0010
-/// decision 13). `SQL_POSITION` reaches the wire only when it carries a
-/// LockType other than `SQL_LOCK_NO_CHANGE`. A refresh replies with the
-/// one-row page at the target's absolute position, an update rewrites the
-/// snapshot cells, a delete tombstones the row so later row operations on it
-/// are `HY109`, and a Position does no data work. The lock type applies after
-/// the operation: `EXCLUSIVE`/`UNLOCK` set or clear the row's exclusive lock
-/// in the snapshot (repeating either is idempotent), and a delete clears the
-/// lock so a tombstoned row is never reported locked. The report records
-/// `set_pos row=<n> operation=<op> lock_type=<lock>` for every call and
-/// `set_pos_state row=<n> locked=<bool> deleted=<bool>` after a success.
-///
-/// `MOCK_SIDECAR_SET_POS_REFRESH_FAIL` fails the follow-up REFRESH (any
-/// REFRESH after an earlier set_pos on the same snapshot): `empty-page`,
-/// `no-data`, `error` (`MOCK_SIDECAR_SQLSTATE`/`MOCK_SIDECAR_MESSAGE`),
-/// `unexpected`, `cursor-closed`, `hang` (holds past the query deadline), or
-/// `transport` (the first set_pos succeeds and the mock exits on the next
-/// request, so the follow-up REFRESH fails on the transport). The second
-/// return value asks dispatch to set `die_after`.
-fn set_pos_reply(request_id: u64, session: &mut Session, set: SetPosRequest) -> (Response, bool) {
-    let connection_id = set.connection_id;
-    match session.connections.get(&connection_id) {
-        None => {
-            return (
-                operation(
-                    request_id,
-                    false,
-                    "HY000",
-                    "unknown connection id",
-                    connection_id,
-                    None,
-                ),
-                false,
-            );
-        }
-        Some(false) => {
-            return (
-                operation(
-                    request_id,
-                    false,
-                    "08003",
-                    "connection not open",
-                    connection_id,
-                    None,
-                ),
-                false,
-            );
-        }
-        Some(true) => {}
-    }
-    let Some(snapshot) = session
-        .static_snapshots
-        .get_mut(&(connection_id, set.statement_id))
-    else {
-        return (
-            operation(
-                request_id,
-                false,
-                "HY010",
-                "statement has no static snapshot",
-                connection_id,
-                None,
-            ),
-            false,
-        );
-    };
-    report_line(&format!(
-        "set_pos row={} operation={} lock_type={}",
-        set.row_number, set.operation, set.lock_type
-    ));
-    let call_number = snapshot.set_pos_calls;
-    snapshot.set_pos_calls += 1;
-    let operation_code = SetPosOperation::try_from(set.operation);
-    let follow_up_refresh = operation_code == Ok(SetPosOperation::Refresh) && call_number > 0;
-    let refresh_fail = env_var("MOCK_SIDECAR_SET_POS_REFRESH_FAIL");
-    if follow_up_refresh {
-        match refresh_fail.as_deref() {
-            Some("empty-page") => {
-                return (
-                    operation(
-                        request_id,
-                        true,
-                        "",
-                        "",
-                        connection_id,
-                        Some(Page {
-                            rows: Vec::new(),
-                            has_more: false,
-                            first_row: set.row_number,
-                            row_count: snapshot.rows.len() as u64,
-                        }),
-                    ),
-                    false,
-                );
-            }
-            Some("no-data") => {
-                return (
-                    operation_with_status(
-                        request_id,
-                        OperationStatus::NoData,
-                        "",
-                        "",
-                        connection_id,
-                        None,
-                        None,
-                    ),
-                    false,
-                );
-            }
-            Some("error") => {
-                let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
-                let message = env_var("MOCK_SIDECAR_MESSAGE")
-                    .unwrap_or_else(|| "set_pos refresh failed".to_owned());
-                return (
-                    operation_with_status(
-                        request_id,
-                        OperationStatus::Error,
-                        &state,
-                        &message,
-                        connection_id,
-                        None,
-                        None,
-                    ),
-                    false,
-                );
-            }
-            Some("unexpected") => return (unexpected_body(request_id), false),
-            Some("hang") => hold(HangMode::Bounded),
-            Some("cursor-closed") => {
-                return (
-                    operation(
-                        request_id,
-                        false,
-                        "HY010",
-                        "statement has no static snapshot",
-                        connection_id,
-                        None,
-                    ),
-                    false,
-                );
-            }
-            _ => {}
-        }
-    }
-    if set.row_number == 0 {
-        return (
-            operation(
-                request_id,
-                false,
-                "HY109",
-                "row number 0 is not a positioned row",
-                connection_id,
-                None,
-            ),
-            false,
-        );
-    }
-    let index = usize::try_from(set.row_number - 1).unwrap_or(usize::MAX);
-    if index >= snapshot.rows.len() {
-        return (
-            operation(
-                request_id,
-                false,
-                "HY109",
-                "row number is beyond the snapshot",
-                connection_id,
-                None,
-            ),
-            false,
-        );
-    }
-    if snapshot.deleted[index] {
-        return (
-            operation(
-                request_id,
-                false,
-                "HY109",
-                "the target row was deleted",
-                connection_id,
-                None,
-            ),
-            false,
-        );
-    }
-    if set.lock_type > 2 {
-        return (
-            operation(
-                request_id,
-                false,
-                "HY092",
-                "invalid SQLSetPos lock type",
-                connection_id,
-                None,
-            ),
-            false,
-        );
-    }
-    let mut page = None;
-    match operation_code {
-        Ok(SetPosOperation::Refresh) => {
-            let row = snapshot.rows[index].clone();
-            page = Some(Page {
-                rows: vec![row],
-                has_more: false,
-                first_row: set.row_number,
-                row_count: snapshot.rows.len() as u64,
-            });
-        }
-        Ok(SetPosOperation::Update) => {
-            let row = &mut snapshot.rows[index];
-            for value in set.values {
-                let column = usize::try_from(value.column).unwrap_or(usize::MAX);
-                if column == 0 || column > row.cells.len() {
-                    return (
-                        operation(
-                            request_id,
-                            false,
-                            "HY090",
-                            "invalid column number",
-                            connection_id,
-                            None,
-                        ),
-                        false,
-                    );
-                }
-                row.cells[column - 1] = value.value.unwrap_or_default();
-            }
-        }
-        Ok(SetPosOperation::Delete) => {
-            snapshot.deleted[index] = true;
-            snapshot.locked[index] = false;
-        }
-        Ok(SetPosOperation::Position) => {}
-        Ok(SetPosOperation::Unspecified) | Err(_) => {
-            return (
-                operation(
-                    request_id,
-                    false,
-                    "HY092",
-                    "invalid SQLSetPos operation",
-                    connection_id,
-                    None,
-                ),
-                false,
-            );
-        }
-    }
-    match set.lock_type {
-        0 => {}
-        1 => {
-            if !snapshot.deleted[index] {
-                snapshot.locked[index] = true;
-            }
-        }
-        2 => snapshot.locked[index] = false,
-        _ => unreachable!("validated lock_type above"),
-    }
-    report_line(&format!(
-        "set_pos_state row={} locked={} deleted={}",
-        set.row_number, snapshot.locked[index], snapshot.deleted[index]
-    ));
-    let die_after = refresh_fail.as_deref() == Some("transport") && call_number == 0;
-    (
-        operation(request_id, true, "", "", connection_id, page),
-        die_after,
-    )
-}
-
 impl Session {
     fn new() -> Self {
         Self {
@@ -3147,1149 +2252,6 @@ impl Session {
     }
 }
 
-/// The wide-decimal fixture's value: `10^38 - 1` for the plain query, or the
-/// substituted bound literal for the parameterized echo.
-fn wide_decimal_value(query: &str) -> Option<String> {
-    let normalized = normalize_sql(query);
-    if normalized == WIDE_DECIMAL_QUERY {
-        return Some(WIDE_DECIMAL_VALUE.to_owned());
-    }
-    normalized
-        .strip_prefix(WIDE_DECIMAL_PARAMETER_PREFIX)
-        .map(str::trim)
-        .filter(|literal| {
-            !literal.is_empty()
-                && literal
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || byte == b'-')
-        })
-        .map(str::to_owned)
-}
-
-/// The result metadata the mock returns for a query.
-fn demo_result(query: &str) -> ResultMeta {
-    if wide_decimal_value(query).is_some() {
-        return ResultMeta {
-            columns: vec![Column {
-                name: "wide_decimal".to_owned(),
-                type_code: SQL_DECIMAL,
-                column_size: 38,
-                decimal_digits: 0,
-                nullable: false,
-                nullability: known_nullability(false),
-                detail: None,
-            }],
-        };
-    }
-    if let Some(case) = direct_query_case(query) {
-        return direct_query_result(case);
-    }
-    if let Some(case) = golden_case(query) {
-        return ResultMeta {
-            columns: case
-                .columns
-                .iter()
-                .map(|column| Column {
-                    name: column.name.to_owned(),
-                    type_code: column.type_code,
-                    column_size: column.column_size,
-                    decimal_digits: column.decimal_digits,
-                    nullable: column.nullable,
-                    nullability: known_nullability(column.nullable),
-                    detail: None,
-                })
-                .collect(),
-        };
-    }
-
-    if modeled_batch_select(query) {
-        return batch_select_result(query);
-    }
-
-    if normalize_sql(query) == WIDE_ROW_QUERY {
-        return ResultMeta {
-            columns: (1..=WIDE_ROW_COLUMNS)
-                .map(|number| Column {
-                    name: format!("c{number}"),
-                    type_code: SQL_DOUBLE,
-                    column_size: 15,
-                    decimal_digits: 0,
-                    nullable: false,
-                    nullability: known_nullability(false),
-                    detail: None,
-                })
-                .collect(),
-        };
-    }
-
-    if normalize_sql(query) == UNKNOWN_NULLABILITY_QUERY {
-        return ResultMeta {
-            columns: vec![Column {
-                name: "unknown_nullability".to_owned(),
-                type_code: SQL_INTEGER,
-                column_size: 10,
-                decimal_digits: 0,
-                nullable: false,
-                nullability: Some(SQL_NULLABLE_UNKNOWN),
-                detail: None,
-            }],
-        };
-    }
-
-    let normalized = normalize_sql(query);
-    if normalized == INTERVAL_SQL_YEAR_QUERY || normalized == INTERVAL_SQL_SECOND_QUERY {
-        let (name, type_code, column_size) = if normalized == INTERVAL_SQL_YEAR_QUERY {
-            ("iv_col", SQL_INTERVAL_YEAR, 18)
-        } else {
-            ("iv_sec", SQL_INTERVAL_SECOND, 22)
-        };
-        return ResultMeta {
-            columns: vec![Column {
-                name: name.to_owned(),
-                type_code,
-                column_size,
-                decimal_digits: 0,
-                nullable: false,
-                nullability: known_nullability(false),
-                detail: None,
-            }],
-        };
-    }
-
-    let (name, type_code, column_size, nullable) =
-        if normalize_sql(query) == "select n from many_rows" {
-            ("n", 4, 10, false)
-        } else if query.contains("select cast(null as int) as nullable_value") {
-            ("nullable_value", 4, 10, true)
-        } else if query.contains("select 'ab😀cd' as pair_text") {
-            ("pair_text", -9, 6, false)
-        } else if query.contains("select '😀' as pair_text") {
-            ("pair_text", -9, 2, false)
-        } else if query.contains("select name from customers where customer_id = ")
-            || query.contains("select name from customers where name = ")
-            || query.contains("select name from customers where created_at = ")
-            || query.contains("select name from customers where cast(created_at as date) = ")
-            || query.contains("select name from customers order by customer_id")
-            || normalize_sql(query).ends_with("select name from customers where 1 = 0")
-        {
-            ("name", -9, 64, false)
-        } else {
-            ("customer_id", 4, 10, false)
-        };
-    ResultMeta {
-        columns: vec![Column {
-            name: name.to_owned(),
-            type_code,
-            column_size,
-            decimal_digits: 0,
-            nullable,
-            nullability: known_nullability(nullable),
-            detail: None,
-        }],
-    }
-}
-
-/// The metadata of the modeled batch result sets, matching the SQL Server
-/// capture's column list for the SQLMoreResults scenarios.
-fn batch_select_result(query: &str) -> ResultMeta {
-    let integer = |name: &str| Column {
-        name: name.to_owned(),
-        type_code: SQL_INTEGER,
-        column_size: 10,
-        decimal_digits: 0,
-        nullable: false,
-        nullability: known_nullability(false),
-        detail: None,
-    };
-    let columns = match normalize_sql(query).as_str() {
-        "select customer_id, name from customers where customer_id <= 2 order by customer_id" => {
-            vec![
-                integer("customer_id"),
-                Column {
-                    name: "name".to_owned(),
-                    type_code: SQL_WVARCHAR,
-                    column_size: 64,
-                    decimal_digits: 0,
-                    nullable: false,
-                    nullability: known_nullability(false),
-                    detail: None,
-                },
-            ]
-        }
-        "select customer_id from customers where customer_id <= 2 order by customer_id" => {
-            vec![integer("customer_id")]
-        }
-        "select order_id, customer_id, revenue from orders where order_id <= 1003 order by order_id" =>
-        {
-            vec![
-                integer("order_id"),
-                integer("customer_id"),
-                Column {
-                    name: "revenue".to_owned(),
-                    type_code: SQL_DECIMAL,
-                    column_size: 10,
-                    decimal_digits: 2,
-                    nullable: false,
-                    nullability: known_nullability(false),
-                    detail: None,
-                },
-            ]
-        }
-        "select order_id from orders where order_id <= 1003 order by order_id" => {
-            vec![integer("order_id")]
-        }
-        _ => Vec::new(),
-    };
-    ResultMeta { columns }
-}
-
-/// The first page of a modeled batch result set. The fixture's sets are small
-/// enough that one page holds every row.
-fn batch_select_page(query: &str) -> Page {
-    let rows = match normalize_sql(query).as_str() {
-        "select customer_id, name from customers where customer_id <= 2 order by customer_id" => {
-            vec![
-                Row {
-                    bookmark: 0,
-                    cells: vec![integer_cell(1), text_cell("Alice")],
-                },
-                Row {
-                    bookmark: 0,
-                    cells: vec![integer_cell(2), text_cell("Bob")],
-                },
-            ]
-        }
-        "select customer_id from customers where customer_id <= 2 order by customer_id" => {
-            vec![
-                Row {
-                    bookmark: 0,
-                    cells: vec![integer_cell(1)],
-                },
-                Row {
-                    bookmark: 0,
-                    cells: vec![integer_cell(2)],
-                },
-            ]
-        }
-        "select order_id, customer_id, revenue from orders where order_id <= 1003 order by order_id" =>
-        {
-            vec![
-                Row {
-                    bookmark: 0,
-                    cells: vec![
-                        integer_cell(1001),
-                        integer_cell(1),
-                        typed_cell(SQL_DECIMAL, 2, "100.00"),
-                    ],
-                },
-                Row {
-                    bookmark: 0,
-                    cells: vec![
-                        integer_cell(1002),
-                        integer_cell(2),
-                        typed_cell(SQL_DECIMAL, 2, "200.50"),
-                    ],
-                },
-                Row {
-                    bookmark: 0,
-                    cells: vec![
-                        integer_cell(1003),
-                        integer_cell(3),
-                        typed_cell(SQL_DECIMAL, 2, "50.25"),
-                    ],
-                },
-            ]
-        }
-        "select order_id from orders where order_id <= 1003 order by order_id" => vec![
-            Row {
-                bookmark: 0,
-                cells: vec![integer_cell(1001)],
-            },
-            Row {
-                bookmark: 0,
-                cells: vec![integer_cell(1002)],
-            },
-            Row {
-                bookmark: 0,
-                cells: vec![integer_cell(1003)],
-            },
-        ],
-        _ => Vec::new(),
-    };
-    Page {
-        rows,
-        has_more: false,
-        ..Default::default()
-    }
-}
-
-/// The first page the mock returns for a query.
-fn demo_page(query: &str) -> Page {
-    if let Some(value) = wide_decimal_value(query) {
-        return page_from_typed(&[&value], SQL_DECIMAL, 0);
-    }
-    if let Some(case) = direct_query_case(query) {
-        return direct_query_page(case);
-    }
-    if modeled_batch_select(query) {
-        return batch_select_page(query);
-    }
-    // The match is exact so a numeric prefix such as `where 1 = 0.5` is not
-    // treated as the empty-result query.
-    if normalize_sql(query).ends_with("where 1 = 0") {
-        return Page::default();
-    }
-    if normalize_sql(query) == "select n from many_rows" {
-        return Page {
-            rows: (1..=MANY_ROW_COUNT as i64)
-                .map(|value| Row {
-                    bookmark: 0,
-                    cells: vec![integer_cell(value)],
-                })
-                .collect(),
-            has_more: false,
-            ..Default::default()
-        };
-    }
-    if normalize_sql(query) == WIDE_ROW_QUERY {
-        return Page {
-            rows: vec![Row {
-                bookmark: 0,
-                cells: (0..WIDE_ROW_COLUMNS)
-                    .map(|_| typed_cell(SQL_DOUBLE, 0, "1.5"))
-                    .collect(),
-            }],
-            has_more: false,
-            ..Default::default()
-        };
-    }
-    if normalize_sql(query) == UNKNOWN_NULLABILITY_QUERY {
-        return page_from_typed(&["1"], SQL_INTEGER, 0);
-    }
-    if normalize_sql(query) == INTERVAL_SQL_YEAR_QUERY {
-        return page_from_typed(&["INTERVAL '123' YEAR(3)"], SQL_INTERVAL_YEAR, 0);
-    }
-    if normalize_sql(query) == INTERVAL_SQL_SECOND_QUERY {
-        return page_from_typed(&["INTERVAL '59.163' SECOND(3)"], SQL_INTERVAL_SECOND, 0);
-    }
-    if query.contains("select 'ab😀cd' as pair_text") {
-        return page_from_typed(&["ab😀cd"], SQL_WVARCHAR, 0);
-    }
-    if query.contains("select '😀' as pair_text") {
-        return page_from_typed(&["😀"], SQL_WVARCHAR, 0);
-    }
-    if let Some(case) = golden_case(query) {
-        return page_from_rows(&case.rows(), case.columns);
-    }
-    if query
-        .contains("select cast(null as int) as nullable_value from customers order by customer_id")
-    {
-        // One NULL per customer, as the SQL Server capture returns; the plain
-        // literal below has no FROM and is a single row.
-        return Page {
-            rows: (0..DEMO_ROW_COUNT)
-                .map(|_| Row {
-                    bookmark: 0,
-                    cells: vec![Cell {
-                        null: true,
-                        ..Default::default()
-                    }],
-                })
-                .collect(),
-            has_more: false,
-            ..Default::default()
-        };
-    }
-    if query.contains("select cast(null as int) as nullable_value") {
-        return Page {
-            rows: vec![Row {
-                bookmark: 0,
-                cells: vec![Cell {
-                    null: true,
-                    ..Default::default()
-                }],
-            }],
-            has_more: false,
-            ..Default::default()
-        };
-    }
-    if query.contains("select name from customers order by customer_id") {
-        return page_from_typed(
-            &["Alice", "Bob", "Carol", "Dan", "Eve", "Frank"],
-            SQL_WVARCHAR,
-            0,
-        );
-    }
-    if let Some(id) = customer_id_literal(query) {
-        // The substituted literal is what a parameterized lookup filters on; a
-        // NULL or non-integer literal matches no row.
-        let names = ["Alice", "Bob", "Carol", "Dan", "Eve", "Frank"];
-        return match id.parse::<usize>() {
-            Ok(id) if (1..=names.len()).contains(&id) => {
-                page_from_typed(&[names[id - 1]], SQL_WVARCHAR, 0)
-            }
-            _ => Page::default(),
-        };
-    }
-    if let Some(literal) = predicate_literal(query, "where name = ") {
-        let name = sql_text_literal(&literal);
-        return match name.as_deref().and_then(customer_by_name) {
-            Some(customer) => page_from_typed(&[customer], SQL_WVARCHAR, 0),
-            None => Page::default(),
-        };
-    }
-    if let Some(literal) = predicate_literal(query, "where created_at = ") {
-        let timestamp = sql_text_literal(&literal);
-        return match timestamp.as_deref().and_then(customer_by_created_at) {
-            Some(customer) => page_from_typed(&[customer], SQL_WVARCHAR, 0),
-            None => Page::default(),
-        };
-    }
-    if let Some(literal) = predicate_literal(query, "where cast(created_at as date) = ") {
-        let timestamp = sql_text_literal(&literal);
-        return match timestamp
-            .as_deref()
-            .and_then(|timestamp| timestamp.get(..10))
-            .and_then(customer_by_created_date)
-        {
-            Some(customer) => page_from_typed(&[customer], SQL_WVARCHAR, 0),
-            None => Page::default(),
-        };
-    }
-    if query.contains("select customer_id from customers order by customer_id") {
-        return page_from_typed(&["1", "2", "3", "4", "5", "6"], SQL_INTEGER, 0);
-    }
-    Page {
-        rows: (0..DEMO_ROW_COUNT).map(|_| Row::default()).collect(),
-        has_more: false,
-        ..Default::default()
-    }
-}
-
-fn page_from_typed(values: &[&str], type_code: i32, decimal_digits: i32) -> Page {
-    Page {
-        rows: values
-            .iter()
-            .map(|value| Row {
-                bookmark: 0,
-                cells: vec![typed_cell(type_code, decimal_digits, value)],
-            })
-            .collect(),
-        has_more: false,
-        ..Default::default()
-    }
-}
-
-fn page_from_rows(rows: &[Vec<Option<&'static str>>], columns: &[GoldenColumn]) -> Page {
-    for values in rows {
-        assert_eq!(
-            values.len(),
-            columns.len(),
-            "a golden row must have one value per column"
-        );
-    }
-    Page {
-        rows: rows
-            .iter()
-            .map(|values| Row {
-                bookmark: 0,
-                cells: values
-                    .iter()
-                    .zip(columns)
-                    .map(|(value, column)| golden_cell(column, *value))
-                    .collect(),
-            })
-            .collect(),
-        has_more: false,
-        ..Default::default()
-    }
-}
-
-/// Parse one golden text literal into the typed value its column describes; a
-/// missing literal is a NULL cell.
-fn golden_cell(column: &GoldenColumn, value: Option<&str>) -> Cell {
-    match value {
-        Some(text) => typed_cell(column.type_code, column.decimal_digits, text),
-        None => Cell {
-            null: true,
-            ..Default::default()
-        },
-    }
-}
-
-/// The first page of a golden case, bounded by the execute request's
-/// `max_rows`; any remainder is retained for the statement's next fetch.
-/// Returns `None` when the SQL is not a golden case.
-fn golden_page(
-    session: &mut Session,
-    connection_id: u64,
-    statement_id: u64,
-    query: &str,
-    max_rows: u32,
-    max_bytes: u32,
-) -> Option<Page> {
-    let case = golden_case(query)?;
-    let full = page_from_rows(&case.rows(), case.columns);
-    let total = full.rows.len();
-    let (rows, next) = bounded_rows(
-        &full.rows,
-        0,
-        max_rows,
-        max_bytes,
-        full.first_row,
-        full.row_count,
-    );
-    let has_more = next < total;
-    if has_more {
-        session.pending_fetch.insert(
-            (connection_id, statement_id),
-            Page {
-                rows: full.rows[next..].to_vec(),
-                has_more: false,
-                ..Default::default()
-            },
-        );
-        report_line(&format!(
-            "golden_page {connection_id} {statement_id} rows={} has_more={} remaining={}",
-            rows.len(),
-            has_more,
-            total - next,
-        ));
-    }
-    Some(Page {
-        rows,
-        has_more,
-        ..full
-    })
-}
-
-/// The effective page bound `golden_page` uses: the request's `max_rows`, or
-/// the default when the request left it at zero, clamped to the protocol
-/// maximum.
-fn effective_page_bound(max_rows: u32) -> u32 {
-    let requested = if max_rows == 0 {
-        DEFAULT_PAGE_ROWS
-    } else {
-        max_rows
-    };
-    requested.min(flex_odbc_proto::PROTOCOL_MAX_ROWS)
-}
-
-/// The number of bytes a varint needs.
-fn varint_len(value: u64) -> usize {
-    let mut value = value;
-    let mut len = 1;
-    while value >= 0x80 {
-        value >>= 7;
-        len += 1;
-    }
-    len
-}
-
-/// The encoded length of a `Page` carrying `row_lens`, without building it.
-///
-/// Repeated message fields cost a one-byte tag, the length varint, and the
-/// row; proto3 omits zero-valued scalars.
-fn page_len(row_lens: &[usize], has_more: bool, first_row: u64, row_count: u64) -> usize {
-    let mut len = 0;
-    for &row in row_lens {
-        len += 1 + varint_len(row as u64) + row;
-    }
-    if has_more {
-        len += 2;
-    }
-    if first_row != 0 {
-        len += 1 + varint_len(first_row);
-    }
-    if row_count != 0 {
-        len += 1 + varint_len(row_count);
-    }
-    len
-}
-
-/// Take the rows for one page from `rows[start..]`, stopping at the row count
-/// or the encoded `Page` length, whichever comes first.
-///
-/// At least one row is taken when the source has one, so a row larger than the
-/// byte budget becomes a one-row page. `max_bytes = 0` disables the byte stop.
-/// Returns the page rows and the index of the next unconsumed row.
-fn bounded_rows(
-    rows: &[Row],
-    start: usize,
-    max_rows: u32,
-    max_bytes: u32,
-    first_row: u64,
-    row_count: u64,
-) -> (Vec<Row>, usize) {
-    let end = start
-        .saturating_add(effective_page_bound(max_rows) as usize)
-        .min(rows.len());
-    if max_bytes == 0 {
-        return (rows[start..end].to_vec(), end);
-    }
-
-    let budget = max_bytes as usize;
-    let mut row_lens = Vec::with_capacity(end - start);
-    let mut taken = Vec::with_capacity(end - start);
-    let mut next = start;
-    for (offset, row) in rows[start..end].iter().enumerate() {
-        row_lens.push(row.encoded_len());
-        let has_more = start + offset + 1 < rows.len();
-        if page_len(&row_lens, has_more, first_row, row_count) > budget && !taken.is_empty() {
-            break;
-        }
-        taken.push(row.clone());
-        next = start + offset + 1;
-    }
-    (taken, next)
-}
-
-/// Take one bounded page from the statement's retained remainder, keeping any
-/// rows that do not fit for the next fetch.
-fn take_pending_page(
-    session: &mut Session,
-    key: (u64, u64),
-    max_rows: u32,
-    max_bytes: u32,
-) -> Page {
-    let Some(page) = session.pending_fetch.remove(&key) else {
-        return Page::default();
-    };
-    let total = page.rows.len();
-    let (rows, next) = bounded_rows(
-        &page.rows,
-        0,
-        max_rows,
-        max_bytes,
-        page.first_row,
-        page.row_count,
-    );
-    let has_more = next < total;
-    if has_more {
-        session.pending_fetch.insert(
-            key,
-            Page {
-                rows: page.rows[next..].to_vec(),
-                has_more: false,
-                first_row: page.first_row,
-                row_count: page.row_count,
-            },
-        );
-    }
-    Page {
-        rows,
-        has_more,
-        first_row: page.first_row,
-        row_count: page.row_count,
-    }
-}
-
-/// A one-row page whose encoded reply exceeds the 64 MiB transport bound.
-fn oversize_page() -> Page {
-    let text = "x".repeat(64 * 1024 * 1024 + 1);
-    Page {
-        rows: vec![Row {
-            cells: vec![text_cell(&text)],
-            bookmark: 0,
-        }],
-        ..Default::default()
-    }
-}
-
-/// The mock's `MOCK_SIDECAR_REQUIRE_MAX_BYTES`/`MOCK_SIDECAR_REQUIRE_MAX_ROWS`/// assertions: every page-carrying request must carry the host's page bounds.
-fn page_bounds_violation(body: &request::Body) -> Option<&'static str> {
-    let (max_rows, max_bytes) = match body {
-        request::Body::Execute(r) => (r.max_rows, r.max_bytes),
-        request::Body::ExecDirect(r) => (r.max_rows, r.max_bytes),
-        request::Body::Fetch(r) => (r.max_rows, r.max_bytes),
-        request::Body::MoreResults(r) => (r.max_rows, r.max_bytes),
-        request::Body::GetTypeInfo(r) => (r.max_rows, r.max_bytes),
-        request::Body::GetTables(r) => (r.max_rows, r.max_bytes),
-        request::Body::GetColumns(r) => (r.max_rows, r.max_bytes),
-        request::Body::GetPrimaryKeys(r) => (r.max_rows, r.max_bytes),
-        request::Body::GetStatistics(r) => (r.max_rows, r.max_bytes),
-        request::Body::GetSpecialColumns(r) => (r.max_rows, r.max_bytes),
-        request::Body::GetProcedures(r) => (r.max_rows, r.max_bytes),
-        request::Body::GetProcedureColumns(r) => (r.max_rows, r.max_bytes),
-        request::Body::GetTablePrivileges(r) => (r.max_rows, r.max_bytes),
-        request::Body::GetColumnPrivileges(r) => (r.max_rows, r.max_bytes),
-        request::Body::GetForeignKeys(r) => (r.max_rows, r.max_bytes),
-        _ => return None,
-    };
-    if env_var("MOCK_SIDECAR_REQUIRE_MAX_BYTES").as_deref() == Some("1") && max_bytes == 0 {
-        return Some("MOCK_SIDECAR_REQUIRE_MAX_BYTES: the request carried no max_bytes");
-    }
-    if let Some(minimum) =
-        env_var("MOCK_SIDECAR_REQUIRE_MAX_ROWS").and_then(|value| value.parse::<u32>().ok())
-        && max_rows < minimum
-    {
-        return Some("MOCK_SIDECAR_REQUIRE_MAX_ROWS: max_rows is below the minimum");
-    }
-    None
-}
-
-/// One prebuilt `bench` reply: the result metadata, the first page, and the
-/// remainder the fetch handler serves later, if the result spans more pages.
-#[derive(Clone)]
-struct BenchEntry {
-    result: ResultMeta,
-    page: Page,
-    remainder: Option<Page>,
-}
-
-/// Build the `bench` entry for one raw query text and effective page bound with
-/// the same `ok` builders: `demo_result` for the metadata, and the
-/// `golden_page` split plus `demo_page` fallback for the pages. Pure, so it
-/// never touches a session.
-fn build_bench_entry(query: &str, page_bound: u32) -> BenchEntry {
-    let result = demo_result(query);
-    let Some(case) = golden_case(query) else {
-        return BenchEntry {
-            result,
-            page: demo_page(query),
-            remainder: None,
-        };
-    };
-    let mut page = page_from_rows(&case.rows(), case.columns);
-    let size = usize::try_from(page_bound).unwrap_or(usize::MAX);
-    let remainder = if page.rows.len() > size {
-        let remaining = page.rows.split_off(size);
-        page.has_more = true;
-        Some(Page {
-            rows: remaining,
-            has_more: false,
-            ..Default::default()
-        })
-    } else {
-        None
-    };
-    BenchEntry {
-        result,
-        page,
-        remainder,
-    }
-}
-
-/// The process-wide `bench` cache, keyed by the exact raw query text and the
-/// effective page bound, so the two raw spellings the `ok` builders route
-/// differently never share an entry.
-static BENCH_CACHE: OnceLock<Mutex<HashMap<(String, u32), BenchEntry>>> = OnceLock::new();
-
-/// Counts `bench` cache builds so a unit test can prove a repeated key clones
-/// instead of building again.
-#[cfg(test)]
-static BENCH_BUILDS: AtomicUsize = AtomicUsize::new(0);
-
-/// The `bench` entry for one raw query text, built once per key and cloned
-/// afterwards.
-fn bench_entry(query: &str, page_bound: u32) -> BenchEntry {
-    let cache = BENCH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = (query.to_owned(), page_bound);
-    let entry = {
-        let mut entries = cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(entry) = entries.get(&key) {
-            return entry.clone();
-        }
-        #[cfg(test)]
-        BENCH_BUILDS.fetch_add(1, Ordering::SeqCst);
-        let entry = build_bench_entry(query, page_bound);
-        entries.insert(key, entry.clone());
-        entry
-    };
-    report_line(&format!("bench_build {query} {page_bound}"));
-    entry
-}
-
-// Fixture cell text is valid for its declared type; a malformed fixture
-// panics with the offending value.
-#[allow(clippy::panic)]
-fn typed_cell(type_code: i32, decimal_digits: i32, text: &str) -> Cell {
-    let kind = match type_code {
-        SQL_INTEGER => value::Kind::Integer(
-            text.parse()
-                .unwrap_or_else(|error| panic!("invalid integer {text:?}: {error}")),
-        ),
-        SQL_DECIMAL => value::Kind::DecimalValue(wire_decimal(
-            parse_decimal_unscaled(text, decimal_digits),
-            decimal_digits,
-        )),
-        SQL_FLOAT | SQL_DOUBLE => value::Kind::DoubleValue(
-            text.parse()
-                .unwrap_or_else(|error| panic!("invalid double {text:?}: {error}")),
-        ),
-        SQL_BIT => value::Kind::Bit(matches!(text.to_ascii_lowercase().as_str(), "true" | "1")),
-        SQL_TYPE_TIMESTAMP => value::Kind::Timestamp(parse_timestamp(text)),
-        SQL_TYPE_DATE => value::Kind::Date(parse_date(text)),
-        SQL_TYPE_TIME => value::Kind::Time(parse_time(text)),
-        SQL_BINARY | SQL_GUID => value::Kind::Binary(parse_hex_bytes(text)),
-        _ => value::Kind::Text(text.to_owned()),
-    };
-    Cell {
-        null: false,
-        value: Some(Value { kind: Some(kind) }),
-    }
-}
-
-/// Decode a lowercase hex literal into the raw bytes a binary or GUID cell
-/// carries. A GUID is the canonical 16 bytes (the host reorders them into the
-/// SQLGUID layout); a binary value is the byte string itself.
-// Fixture hex literals are valid; a malformed fixture panics with the value.
-#[allow(clippy::panic)]
-fn parse_hex_bytes(text: &str) -> Vec<u8> {
-    assert!(
-        text.len().is_multiple_of(2),
-        "hex literal {text:?} must have an even number of digits"
-    );
-    (0..text.len())
-        .step_by(2)
-        .map(|index| {
-            u8::from_str_radix(&text[index..index + 2], 16)
-                .unwrap_or_else(|error| panic!("invalid hex literal {text:?}: {error}"))
-        })
-        .collect()
-}
-
-// Fixture decimals are valid; a malformed fixture panics with the value.
-#[allow(clippy::expect_used, clippy::panic)]
-fn parse_decimal_unscaled(text: &str, scale: i32) -> i128 {
-    let text = text.trim();
-    let (sign, rest) = match text.strip_prefix('-') {
-        Some(rest) => (-1i128, rest),
-        None => (1i128, text),
-    };
-    let (whole, fraction) = rest.split_once('.').unwrap_or((rest, ""));
-    let scale = usize::try_from(scale).expect("decimal scale is non-negative");
-    assert!(
-        fraction.len() <= scale,
-        "decimal {text:?} has more than {scale} fraction digits"
-    );
-    let whole: i128 = whole
-        .parse()
-        .unwrap_or_else(|error| panic!("invalid decimal whole part {whole:?}: {error}"));
-    let fraction = format!("{fraction:0<scale$}");
-    let fraction: i128 = if fraction.is_empty() {
-        0
-    } else {
-        fraction
-            .parse()
-            .unwrap_or_else(|error| panic!("invalid decimal fraction {fraction:?}: {error}"))
-    };
-    sign * (whole * 10_i128.pow(scale as u32) + fraction)
-}
-
-/// The minimal two's-complement big-endian encoding of a decimal magnitude.
-fn minimal_unscaled_be(value: i128) -> Vec<u8> {
-    if value == 0 {
-        return Vec::new();
-    }
-    let bytes = value.to_be_bytes();
-    let fill = if value < 0 { 0xFF } else { 0x00 };
-    let mut start = 0;
-    while start < bytes.len() - 1 {
-        let next_sign = bytes[start + 1] & 0x80 != 0;
-        if bytes[start] == fill && next_sign == (fill == 0xFF) {
-            start += 1;
-        } else {
-            break;
-        }
-    }
-    bytes[start..].to_vec()
-}
-
-/// Decode a signed two's-complement big-endian value, accepting redundant sign
-/// extension.
-fn decode_unscaled_be(bytes: &[u8]) -> i128 {
-    if bytes.is_empty() {
-        return 0;
-    }
-    let mut start = 0;
-    while start + 1 < bytes.len() {
-        let next_sign = bytes[start + 1] & 0x80 != 0;
-        if (bytes[start] == 0x00 && !next_sign) || (bytes[start] == 0xFF && next_sign) {
-            start += 1;
-        } else {
-            break;
-        }
-    }
-    let significant = &bytes[start..];
-    assert!(
-        significant.len() <= 16,
-        "unscaled_be exceeds the i128 range"
-    );
-    let mut value: i128 = if significant[0] & 0x80 != 0 { -1 } else { 0 };
-    for &byte in significant {
-        value = (value << 8) | i128::from(byte);
-    }
-    value
-}
-
-/// The wire decimal for a value: the legacy `unscaled` field when it fits
-/// `i64`, else the minimal `unscaled_be`.
-fn wire_decimal(unscaled: i128, scale: i32) -> DecimalValue {
-    match i64::try_from(unscaled) {
-        Ok(unscaled) => DecimalValue {
-            unscaled,
-            scale,
-            unscaled_be: Vec::new(),
-        },
-        Err(_) => DecimalValue {
-            unscaled: 0,
-            scale,
-            unscaled_be: minimal_unscaled_be(unscaled),
-        },
-    }
-}
-
-// Fixture timestamps are valid; a malformed fixture panics with the value.
-#[allow(clippy::panic)]
-fn parse_timestamp(text: &str) -> TimestampValue {
-    let rest = text
-        .strip_suffix('Z')
-        .unwrap_or_else(|| panic!("timestamp {text:?} must end with Z"));
-    let (date, time) = rest
-        .split_once('T')
-        .unwrap_or_else(|| panic!("timestamp {text:?} must contain T"));
-    let mut date = date.split('-');
-    let mut time = time.split(':');
-    let year: i32 = parse_field(date.next(), "year");
-    let month: u32 = parse_field(date.next(), "month");
-    let day: u32 = parse_field(date.next(), "day");
-    let hour: u32 = parse_field(time.next(), "hour");
-    let minute: u32 = parse_field(time.next(), "minute");
-    let second_field = time.next().unwrap_or_default();
-    let (second, fraction) = second_field.split_once('.').unwrap_or((second_field, ""));
-    let second: u32 = parse_field(Some(second), "second");
-    let digits = format!("{fraction:0<9}");
-    let nanosecond: u32 = parse_field(Some(digits.get(..9).unwrap_or_default()), "nanosecond");
-    TimestampValue {
-        year,
-        month,
-        day,
-        hour,
-        minute,
-        second,
-        nanosecond,
-    }
-}
-
-// Fixture timestamp fields are valid; a malformed fixture panics with the
-// offending field.
-#[allow(clippy::panic)]
-fn parse_field<T: std::str::FromStr>(field: Option<&str>, what: &str) -> T
-where
-    <T as std::str::FromStr>::Err: std::fmt::Display,
-{
-    let field = field.unwrap_or_else(|| panic!("timestamp is missing {what}"));
-    field
-        .parse()
-        .unwrap_or_else(|error| panic!("invalid timestamp {what} {field:?}: {error}"))
-}
-
-fn parse_date(text: &str) -> DateValue {
-    let mut date = text.split('-');
-    DateValue {
-        year: parse_field(date.next(), "year"),
-        month: parse_field(date.next(), "month"),
-        day: parse_field(date.next(), "day"),
-    }
-}
-
-fn parse_time(text: &str) -> TimeValue {
-    let mut time = text.split(':');
-    let hour: u32 = parse_field(time.next(), "hour");
-    let minute: u32 = parse_field(time.next(), "minute");
-    let second_field = time.next().unwrap_or_default();
-    let (second, fraction) = second_field.split_once('.').unwrap_or((second_field, ""));
-    let second: u32 = parse_field(Some(second), "second");
-    let digits = format!("{fraction:0<9}");
-    let nanosecond: u32 = parse_field(Some(digits.get(..9).unwrap_or_default()), "nanosecond");
-    TimeValue {
-        hour,
-        minute,
-        second,
-        nanosecond,
-    }
-}
-
-fn response(request_id: u64, body: response::Body) -> Response {
-    Response {
-        protocol_version: PROTOCOL_VERSION,
-        request_id,
-        body: Some(body),
-    }
-}
-
-/// A well-formed envelope carrying a body the outstanding request cannot
-/// expect; the host must report a protocol error (`HY000`).
-fn unexpected_body(request_id: u64) -> Response {
-    response(
-        request_id,
-        response::Body::GetInfo(GetInfoResponse {
-            success: true,
-            sql_state: String::new(),
-            error_message: String::new(),
-            value: None,
-            diagnostics: Vec::new(),
-        }),
-    )
-}
-
-fn operation(
-    request_id: u64,
-    success: bool,
-    sql_state: &str,
-    error_message: &str,
-    connection_id: u64,
-    page: Option<Page>,
-) -> Response {
-    // Every reply carries an explicit status; a success reply is SUCCESS and a
-    // failed one is ERROR.
-    let status = if success {
-        OperationStatus::Success
-    } else {
-        OperationStatus::Error
-    };
-    operation_with_status(
-        request_id,
-        status,
-        sql_state,
-        error_message,
-        connection_id,
-        None,
-        page,
-    )
-}
-
-/// An operation reply with an explicit status, including the warning and
-/// no-data outcomes that `success` alone cannot express. `success` follows the
-/// status, as a protocol-v1-compatible sidecar sets it.
-fn operation_with_status(
-    request_id: u64,
-    status: OperationStatus,
-    sql_state: &str,
-    error_message: &str,
-    connection_id: u64,
-    result: Option<ResultMeta>,
-    page: Option<Page>,
-) -> Response {
-    let success = matches!(
-        status,
-        OperationStatus::Success | OperationStatus::SuccessWithInfo
-    );
-    response(
-        request_id,
-        response::Body::Operation(OperationResponse {
-            success,
-            sql_state: sql_state.to_owned(),
-            error_message: error_message.to_owned(),
-            connection_id,
-            result,
-            page,
-            status: status as i32,
-            affected_rows: None,
-            affected_rows_unavailable: None,
-            output_parameters: Vec::new(),
-            diagnostics: mode_diagnostics(status),
-            parameter_rows: Vec::new(),
-            bulk_rows: Vec::new(),
-        }),
-    )
-}
-
-/// The multi-record diagnostics the `MOCK_SIDECAR_DIAGNOSTIC_*` modes attach.
-fn mode_diagnostics(status: OperationStatus) -> Vec<Diagnostic> {
-    if status == OperationStatus::SuccessWithInfo
-        && env_var("MOCK_SIDECAR_DIAGNOSTIC_MULTI").as_deref() == Some("1")
-    {
-        return vec![
-            Diagnostic {
-                sql_state: "01004".to_owned(),
-                native_error: 0,
-                message: "String data, right truncated".to_owned(),
-                row_number: 1,
-                column_number: 2,
-                class_origin: "ISO 9075".to_owned(),
-            },
-            Diagnostic {
-                sql_state: "01S07".to_owned(),
-                native_error: 0,
-                message: "Fractional truncation".to_owned(),
-                row_number: 2,
-                column_number: 1,
-                class_origin: "ISO 9075".to_owned(),
-            },
-            Diagnostic {
-                sql_state: "01S02".to_owned(),
-                native_error: 0,
-                message: "Option value changed".to_owned(),
-                row_number: 3,
-                column_number: 0,
-                class_origin: "ISO 9075".to_owned(),
-            },
-        ];
-    }
-    if status == OperationStatus::Error
-        && env_var("MOCK_SIDECAR_DIAGNOSTIC_ERROR_WITH_WARNING").as_deref() == Some("1")
-    {
-        return vec![Diagnostic {
-            sql_state: "01004".to_owned(),
-            native_error: 42,
-            message: "warning attached to the failure".to_owned(),
-            row_number: 4,
-            column_number: 3,
-            class_origin: "ISO 9075".to_owned(),
-        }];
-    }
-    Vec::new()
-}
-
-/// A successful searched DML that affected `affected_rows` rows.
-fn affected_rows_operation(request_id: u64, connection_id: u64, affected_rows: u64) -> Response {
-    response(
-        request_id,
-        response::Body::Operation(OperationResponse {
-            success: true,
-            sql_state: String::new(),
-            error_message: String::new(),
-            connection_id,
-            result: None,
-            page: None,
-            status: OperationStatus::Success as i32,
-            affected_rows: Some(affected_rows),
-            affected_rows_unavailable: None,
-            output_parameters: Vec::new(),
-            diagnostics: Vec::new(),
-            parameter_rows: Vec::new(),
-            bulk_rows: Vec::new(),
-        }),
-    )
-}
-
-/// A successful searched DML whose affected-row count the backend cannot
-/// report. The host caches "not available" (`-1`) instead of the page fallback.
-fn affected_rows_unavailable_operation(request_id: u64, connection_id: u64) -> Response {
-    response(
-        request_id,
-        response::Body::Operation(OperationResponse {
-            success: true,
-            sql_state: String::new(),
-            error_message: String::new(),
-            connection_id,
-            result: None,
-            page: None,
-            status: OperationStatus::Success as i32,
-            affected_rows: None,
-            affected_rows_unavailable: Some(true),
-            output_parameters: Vec::new(),
-            diagnostics: Vec::new(),
-            parameter_rows: Vec::new(),
-            bulk_rows: Vec::new(),
-        }),
-    )
-}
-
 const GRPC_USAGE: &str = "\
 usage: flex-odbc-mock-sidecar --tls-cert <PEM> --tls-key <PEM>
            [--bind <ADDR>] (--token-file <PATH> | --client-ca <PEM>)
@@ -4302,101 +2264,9 @@ fn main() {
     grpc_mode::run(&args);
 }
 
-/// The request names an `async-hold` mode may hold: the async-capable
-/// operations from the host specification, using wire names.
-const ASYNC_HOLD_OPERATIONS: [&str; 16] = [
-    "exec_direct",
-    "prepare",
-    "execute",
-    "more_results",
-    "fetch",
-    "describe_param",
-    "get_tables",
-    "get_columns",
-    "get_primary_keys",
-    "get_foreign_keys",
-    "get_statistics",
-    "get_special_columns",
-    "get_procedures",
-    "get_procedure_columns",
-    "get_table_privileges",
-    "get_column_privileges",
-];
-
-/// How often `async-hold` polls for the release file or cancellation.
-const ASYNC_HOLD_POLL: std::time::Duration = std::time::Duration::from_millis(5);
-/// The longest an `async-hold` operation is withheld so teardown cannot hang.
-const ASYNC_HOLD_CAP: std::time::Duration = std::time::Duration::from_secs(10);
-/// The default `async-hold` hold when no release path is configured.
-const ASYNC_HOLD_DEFAULT_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
-
-/// Whether `mode` is `async-hold` or `async-hold-<operation>`. A malformed
-/// suffix still names a mode, but matches no operation.
-fn is_async_hold_mode(mode: &str) -> bool {
-    mode == "async-hold" || mode.starts_with("async-hold-")
-}
-
-/// Whether an `async-hold` mode holds the named wire operation. The mode uses
-/// hyphens (`async-hold-exec-direct`); requests use underscores
-/// (`exec_direct`). Non-async-capable requests are never held.
-fn async_hold_matches(mode: &str, operation: &str) -> bool {
-    if !ASYNC_HOLD_OPERATIONS.contains(&operation) {
-        return false;
-    }
-    if mode == "async-hold" {
-        return true;
-    }
-    mode.strip_prefix("async-hold-")
-        .is_some_and(|named| named.replace('-', "_") == operation)
-}
-
-/// The report line appended when an `async-hold` operation is entered.
-fn async_hold_entered_line(operation: &str) -> String {
-    format!("async-hold entered {operation}")
-}
-
-/// The report line appended when an `async-hold` operation is released.
-fn async_hold_released_line(operation: &str) -> String {
-    format!("async-hold released {operation}")
-}
-
-/// Parse `MOCK_SIDECAR_ASYNC_DELAY_MS`; absent, empty, or invalid uses the
-/// 500 ms default.
-fn async_hold_delay(configured: Option<&str>) -> std::time::Duration {
-    configured
-        .and_then(|value| value.parse::<u64>().ok())
-        .map(std::time::Duration::from_millis)
-        .unwrap_or(ASYNC_HOLD_DEFAULT_DELAY)
-}
-
-/// Wait for an `async-hold` release: the release file when one is configured
-/// (the delay is then ignored), otherwise the delay, bounded by `cap` and
-/// stopped as soon as `cancelled` reports true.
-fn wait_async_hold(
-    release_path: Option<&std::path::Path>,
-    delay: std::time::Duration,
-    cap: std::time::Duration,
-    cancelled: &dyn Fn() -> bool,
-) {
-    let started = std::time::Instant::now();
-    loop {
-        if cancelled() {
-            return;
-        }
-        let released = match release_path {
-            Some(path) => path.exists(),
-            None => started.elapsed() >= delay,
-        };
-        if released || started.elapsed() >= cap {
-            return;
-        }
-        std::thread::sleep(ASYNC_HOLD_POLL);
-    }
-}
-
 /// The per-session mock state.
 struct MockState {
-    mode: String,
+    mode: Mode,
     session: Session,
     env_live: bool,
     held_connect: Option<(u64, u64)>,
@@ -4449,7 +2319,7 @@ impl Dispatch {
 }
 
 impl MockState {
-    fn new(mode: String, hang: HangMode, get_info_values: Vec<GetInfoValue>) -> Self {
+    fn new(mode: Mode, hang: HangMode, get_info_values: Vec<GetInfoValue>) -> Self {
         Self {
             mode,
             session: Session::new(),
@@ -4459,2415 +2329,6 @@ impl MockState {
             cancel_token: None,
             hang,
             get_info_values,
-        }
-    }
-
-    fn dispatch(&mut self, mut request: Request) -> Dispatch {
-        let request_id = request.request_id;
-
-        if request.protocol_version != PROTOCOL_VERSION {
-            return Dispatch::exit_after(operation(
-                request_id,
-                false,
-                "08001",
-                "unsupported protocol version",
-                0,
-                None,
-            ));
-        }
-
-        let Some(body) = request.body.take() else {
-            return Dispatch::exit_after(operation(
-                request_id,
-                false,
-                "08001",
-                "request had no body",
-                0,
-                None,
-            ));
-        };
-
-        // A conformance run can require the host's page bounds so a missing
-        // `max_rows`/`max_bytes` fails the test instead of silently passing.
-        if let Some(message) = page_bounds_violation(&body) {
-            return Dispatch::new(operation(request_id, false, "HY000", message, 0, None));
-        }
-
-        // Take the mutable state out so the shared match can keep using the
-        // same local names.
-        let mode = self.mode.clone();
-        let mut session = std::mem::replace(&mut self.session, Session::new());
-        let mut env_live = self.env_live;
-        let mut held_connect = self.held_connect;
-        let mut held_operation = self.held_operation;
-
-        if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
-            drop(
-                std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(report)
-                    .and_then(|mut file| writeln!(file, "request {}", request_name(&body))),
-            );
-        }
-
-        // A function the mock advertises as unimplemented answers its mapped
-        // request with SQL_ERROR/HYC00 before the normal handling (ADR 0015).
-        let declared_functions = env_list("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS");
-        if !declared_functions.is_empty()
-            && let Some(reply) = unimplemented_reply(request_id, &body, &declared_functions)
-        {
-            self.session = session;
-            self.env_live = env_live;
-            self.held_connect = held_connect;
-            self.held_operation = held_operation;
-            return Dispatch::new(reply);
-        }
-
-        if env_live && !matches!(&body, request::Body::AllocConnect(_)) {
-            // `hang` holds every post-handshake request except `alloc_connect`
-            // (the host must be able to set a connection attribute before
-            // `connect`) and `free_env` (served so the host's shutdown can reap
-            // the process). `hang-<operation>` holds only that operation, so a
-            // test can reach a catalog or statement call before it stalls.
-            let hang_here = if mode == "hang" {
-                !matches!(
-                    &body,
-                    request::Body::AllocConnect(_)
-                        | request::Body::SetEnvAttr(_)
-                        | request::Body::FreeEnv(_)
-                )
-            } else {
-                // The mode names use hyphens (`hang-get-tables`); the request
-                // names use underscores.
-                mode.strip_prefix("hang-")
-                    .is_some_and(|operation| operation.replace('-', "_") == request_name(&body))
-            };
-            if hang_here {
-                hold(self.hang);
-            } else if is_async_hold_mode(&mode) {
-                // Hold an async-capable operation until the release file
-                // appears or the bounded fallback elapses, observing the
-                // call's cancellation token so a cancelled hold frees the
-                // session promptly.
-                let operation = request_name(&body);
-                if async_hold_matches(&mode, operation) {
-                    held_operation = Some(request_id);
-                    report_line(&async_hold_entered_line(operation));
-                    let release_path =
-                        env_var("MOCK_SIDECAR_ASYNC_RELEASE").map(std::path::PathBuf::from);
-                    let configured_delay = env_var("MOCK_SIDECAR_ASYNC_DELAY_MS");
-                    let delay = async_hold_delay(configured_delay.as_deref());
-                    let cancelled = || {
-                        self.cancel_token
-                            .as_ref()
-                            .is_some_and(CancelToken::is_cancelled)
-                    };
-                    wait_async_hold(release_path.as_deref(), delay, ASYNC_HOLD_CAP, &cancelled);
-                    report_line(&async_hold_released_line(operation));
-                }
-            } else if let Some(operation) = mode.strip_prefix("cancel-") {
-                // Hold the named operation so its cancel can arrive while it is
-                // in flight. The server SDK acknowledges the cancel and answers
-                // the held call with HY008; the mock only keeps it running.
-                if operation.replace('-', "_") == request_name(&body) {
-                    held_operation = Some(request_id);
-                    hold(HangMode::Cancel);
-                }
-            }
-        }
-        if mode == "slow" {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-
-        // A token rejected after connect fails the next data operation. The
-        // refresh modes reject a bounded number of operations so a correct host
-        // retries once and succeeds.
-        let data_operation = matches!(
-            &body,
-            request::Body::ExecDirect(_)
-                | request::Body::Execute(_)
-                | request::Body::Prepare(_)
-                | request::Body::Fetch(_)
-        );
-        let rejection = if !data_operation {
-            None
-        } else if is_refresh_mode(&mode) {
-            if session.reject_remaining > 0 {
-                session.reject_remaining -= 1;
-                Some(late_rejection())
-            } else {
-                None
-            }
-        } else if mode == "auth-reject-no-refresh" {
-            Some(late_rejection())
-        } else {
-            session.late_reject.take()
-        };
-        if let Some((state, message)) = rejection {
-            self.session = session;
-            self.env_live = env_live;
-            self.held_connect = held_connect;
-            return Dispatch::new(operation(request_id, false, &state, &message, 0, None));
-        }
-
-        let mut free_env = false;
-        let mut die_after = false;
-        let mut die_now = false;
-        let mut skip_reply = false;
-        let mut reply = match body {
-            request::Body::Hello(hello_request) => {
-                session.host_supports_parameter_arrays = hello_request.supports_parameter_arrays;
-                session.host_supports_transactions = hello_request.supports_transactions;
-                let version = if mode == "bad-version" {
-                    PROTOCOL_VERSION + 1
-                } else {
-                    PROTOCOL_VERSION
-                };
-                let advertise_get_info =
-                    hello_request.supports_get_info_advertisement && get_info_advertised();
-                let (mut supports_auth_material, supports_auth_config) = auth_bits(&mode);
-                // Every material-advertising auth mode advertises certificate
-                // support unless a test withholds it (the same rule as the
-                // integrated bit). The bit-without-material switch proves the
-                // certificate bit alone changes nothing.
-                let mut supports_certificate_auth = supports_auth_material
-                    && is_auth_mode(&mode)
-                    && !env_flag("MOCK_SIDECAR_AUTH_WITHHOLD_CERTIFICATE_BIT");
-                if env_flag("MOCK_SIDECAR_AUTH_CERTIFICATE_BIT_WITHOUT_MATERIAL") {
-                    supports_auth_material = false;
-                    supports_certificate_auth = true;
-                }
-                let supports_integrated_auth = supports_auth_material
-                    && is_auth_mode(&mode)
-                    && !env_flag("MOCK_SIDECAR_AUTH_WITHHOLD_INTEGRATED_BIT");
-                response(
-                    request_id,
-                    response::Body::Hello(HelloResponse {
-                        version,
-                        implementation: "mock-sidecar".to_owned(),
-                        // Cancel is advertised by default in every mode; the
-                        // server SDK overwrites this field from
-                        // `ServerConfig.advertise_cancel`, which
-                        // `MOCK_SIDECAR_WITHHOLD_CANCEL` maps to `false`.
-                        supports_cancel: !env_flag("MOCK_SIDECAR_WITHHOLD_CANCEL"),
-                        supports_auth_material,
-                        supports_auth_config,
-                        supports_integrated_auth,
-                        supports_certificate_auth,
-                        // `no-static-cursor` omits the capability so the
-                        // unsupported path is testable.
-                        supports_static_cursor: mode != "no-static-cursor",
-                        // Bookmarks ride on the static snapshot; both
-                        // `no-static-cursor` and `no-bookmarks` omit them.
-                        supports_bookmarks: mode != "no-static-cursor" && mode != "no-bookmarks",
-                        supports_auth_refresh: is_refresh_mode(&mode),
-                        // `no-output-parameters` omits the capability so the
-                        // unsupported write-back path is testable.
-                        supports_output_parameters: mode != "no-output-parameters",
-                        // Both `set-pos` and `bulk` mutate the static snapshot;
-                        // `bulk` can withhold set-pos to test the read-only
-                        // effective-bulk-write path (ADR 0040).
-                        supports_set_pos: mode == "set-pos"
-                            || (mode == "bulk" && !env_flag("MOCK_SIDECAR_BULK_NO_SET_POS")),
-                        supports_bulk_operations: mode == "bulk",
-                        // Advertised by default; `MOCK_SIDECAR_BROWSE_CONNECT=0`
-                        // withholds it so the HYC00 gate stays testable.
-                        supports_browse_connect: handlers::browse::browse_connect_advertised(),
-                        // Advertised only when a fixture variable opts in.
-                        supports_enumeration: enumeration_advertised(),
-                        supports_wide_decimal: wide_decimal_advertised(),
-                        // Only the `raw-sql` mode opts out of host
-                        // normalization (ADR 0022 §4).
-                        supports_raw_sql: raw_sql_advertised(&mode),
-                        // Advertised by default; `MOCK_SIDECAR_TYPE_INFO=0`
-                        // withholds it so the host-local fallback stays
-                        // testable (ADR 0026).
-                        supports_type_info: type_info_advertised(),
-                        // Advertised by default; `MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE=1`
-                        // withholds it so the host fallback stays testable
-                        // (ADR 0027).
-                        supports_txn_capable: txn_capable_advertised(),
-                        // Transaction execution is advertised only when the
-                        // fixture mode is on and the host advertised the
-                        // request bit (ADR 0036).
-                        supports_transactions: transactions_mode()
-                            && hello_request.supports_transactions,
-                        // Advertised by default with an empty list; the
-                        // request bit and the withhold switch gate the list
-                        // (ADR 0028).
-                        supports_get_info_advertisement: advertise_get_info,
-                        get_info_values: if advertise_get_info {
-                            self.get_info_values.clone()
-                        } else {
-                            Vec::new()
-                        },
-                        // Advertised by default; `MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS`
-                        // withholds it so the host's HYC00 gate stays testable
-                        // (ADR 0029).
-                        supports_parameter_arrays: parameter_arrays_advertised(),
-                        // Advertised by default; `MOCK_SIDECAR_WITHHOLD_USER_NAME=1`
-                        // withholds it so the host fallback stays testable
-                        // (ADR 0037).
-                        supports_user_name: user_name_advertised(),
-                        // Advertised only when a test opts in (ADR 0015).
-                        unimplemented_functions: env_list("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS"),
-                    }),
-                )
-            }
-            request::Body::AllocEnv(_) => {
-                if mode == "alloc-env-fail" {
-                    operation(
-                        request_id,
-                        false,
-                        "HY001",
-                        "mock alloc_env failure",
-                        0,
-                        None,
-                    )
-                } else {
-                    if mode == "die-after-env" {
-                        die_after = true;
-                    }
-                    env_live = true;
-                    operation(request_id, true, "", "", 0, None)
-                }
-            }
-            request::Body::FreeEnv(_) => {
-                free_env = true;
-                operation(request_id, true, "", "", 0, None)
-            }
-            request::Body::SetEnvAttr(attribute) => {
-                if attribute.attribute != SQL_ATTR_ODBC_VERSION {
-                    operation(
-                        request_id,
-                        false,
-                        "HY092",
-                        "unsupported environment attribute",
-                        0,
-                        None,
-                    )
-                } else if attribute.value != 2 && attribute.value != 3 {
-                    operation(
-                        request_id,
-                        false,
-                        "HY024",
-                        "invalid SQL_ATTR_ODBC_VERSION value",
-                        0,
-                        None,
-                    )
-                } else {
-                    session.odbc_version = attribute.value as i32;
-                    operation(request_id, true, "", "", 0, None)
-                }
-            }
-            request::Body::AllocConnect(_) => {
-                let connection_id = session.next_connection_id;
-                session.next_connection_id += 1;
-                session.connections.insert(connection_id, false);
-                session
-                    .connection_attributes
-                    .insert(connection_id, ConnectionAttributeStore::default());
-                operation(request_id, true, "", "", connection_id, None)
-            }
-            request::Body::AuthConfig(auth_config) => {
-                record_connection_string("auth_config", &auth_config.connection_string);
-                if mode == "auth-config-hang" {
-                    // The pipe's deadline kills the process; a gRPC session is
-                    // kept, so bound the hold and answer the abandoned call.
-                    hold(self.hang);
-                    response(
-                        request_id,
-                        response::Body::AuthConfig(auth_config_reply(&mode)),
-                    )
-                } else if mode == "auth-config-malformed" {
-                    unexpected_body(request_id)
-                } else {
-                    response(
-                        request_id,
-                        response::Body::AuthConfig(auth_config_reply(&mode)),
-                    )
-                }
-            }
-            request::Body::RefreshAuth(refresh) => {
-                if mode == "auth-refresh-malformed" {
-                    unexpected_body(request_id)
-                } else {
-                    response(
-                        request_id,
-                        response::Body::RefreshAuth(refresh_reply(
-                            &mode, &refresh, &session, self.hang,
-                        )),
-                    )
-                }
-            }
-            request::Body::Connect(connect) => {
-                record_connection_string("connect", &connect.connection_string);
-                if mode == "cancel-hang" {
-                    // Hold one connect without replying so the read loop stays
-                    // free to take its cancel. A second connect is an
-                    // in-flight conflict, not something to queue. The host
-                    // serializes data requests, so this branch is defensive:
-                    // only a direct-frame client can reach it.
-                    if held_connect.is_some() {
-                        operation(
-                            request_id,
-                            false,
-                            "HY010",
-                            "a data operation is already in flight",
-                            connect.connection_id,
-                            None,
-                        )
-                    } else {
-                        held_connect = Some((request_id, connect.connection_id));
-                        skip_reply = true;
-                        operation(request_id, true, "", "", connect.connection_id, None)
-                    }
-                } else {
-                    if mode == "die-after-connect" {
-                        die_after = true;
-                    }
-                    if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
-                        // Never record a password or token, whatever the mode.
-                        let logged = redact_connection_string(&connect.connection_string);
-                        drop(
-                            std::fs::OpenOptions::new()
-                                .create(true)
-                                .append(true)
-                                .open(report)
-                                .and_then(|mut file| writeln!(file, "{logged}")),
-                        );
-                    }
-
-                    // Every mode validates and records received material. In
-                    // auth modes it is authoritative (ADR 0009 decision 3);
-                    // the default and other non-auth modes keep their existing
-                    // connect behavior after recording it.
-                    if let Some(material) = &connect.auth {
-                        match validate_auth(material) {
-                            Err(message) => operation(
-                                request_id,
-                                false,
-                                "HY000",
-                                &message,
-                                connect.connection_id,
-                                None,
-                            ),
-                            Ok(kind) => {
-                                record_auth(material);
-                                if is_auth_mode(&mode) && mode != "auth-none" {
-                                    let reject = env_var("MOCK_SIDECAR_AUTH_REJECT_FAMILY")
-                                        .unwrap_or_else(|| "*".to_owned());
-                                    let outcome = match kind {
-                                        "integrated" => integrated_outcome(),
-                                        "certificate" => certificate_outcome(),
-                                        _ => String::new(),
-                                    };
-                                    if mode == "auth-reject"
-                                        && (reject == "*" || reject.eq_ignore_ascii_case(kind))
-                                    {
-                                        operation(
-                                            request_id,
-                                            false,
-                                            "28000",
-                                            "the sidecar rejected the authentication material",
-                                            connect.connection_id,
-                                            None,
-                                        )
-                                    } else if kind == "certificate"
-                                        && certificate_load_failure(&outcome)
-                                    {
-                                        // A store/file the sidecar cannot load is
-                                        // a configuration defect (ADR 0011 §6).
-                                        operation(
-                                            request_id,
-                                            false,
-                                            "IM001",
-                                            "the sidecar could not load the client certificate",
-                                            connect.connection_id,
-                                            None,
-                                        )
-                                    } else if kind == "certificate" && outcome == "malformed" {
-                                        // A well-formed failure with no SQLSTATE:
-                                        // the host maps it to HY000, the documented
-                                        // state for a malformed certificate reply.
-                                        operation(
-                                            request_id,
-                                            false,
-                                            "",
-                                            "malformed certificate reply",
-                                            connect.connection_id,
-                                            None,
-                                        )
-                                    } else if kind == "certificate" && outcome == "reject_28000" {
-                                        operation(
-                                            request_id,
-                                            false,
-                                            "28000",
-                                            "the data source rejected the certificate principal",
-                                            connect.connection_id,
-                                            None,
-                                        )
-                                    } else if kind == "certificate" && outcome == "handshake_08001"
-                                    {
-                                        operation(
-                                            request_id,
-                                            false,
-                                            "08001",
-                                            "the data source rejected the client certificate",
-                                            connect.connection_id,
-                                            None,
-                                        )
-                                    } else if kind == "certificate" && outcome == "hold" {
-                                        if held_connect.is_none() {
-                                            held_connect =
-                                                Some((request_id, connect.connection_id));
-                                            skip_reply = true;
-                                        }
-                                        operation(
-                                            request_id,
-                                            true,
-                                            "",
-                                            "",
-                                            connect.connection_id,
-                                            None,
-                                        )
-                                    } else if kind == "integrated" && outcome == "prompt_cancel" {
-                                        // The user cancelled the scripted credential
-                                        // prompt; the host maps NO_DATA to SQL_NO_DATA.
-                                        operation_with_status(
-                                            request_id,
-                                            OperationStatus::NoData,
-                                            "",
-                                            "",
-                                            connect.connection_id,
-                                            None,
-                                            None,
-                                        )
-                                    } else if kind == "integrated" && outcome == "cannot_prompt" {
-                                        operation(
-                                            request_id,
-                                            false,
-                                            "HY000",
-                                            "the sidecar cannot display the allowed credential prompt",
-                                            connect.connection_id,
-                                            None,
-                                        )
-                                    } else if kind == "integrated" && outcome == "malformed" {
-                                        // A well-formed failure with no SQLSTATE:
-                                        // the host maps it to HY000, the documented
-                                        // state for a malformed integrated reply.
-                                        operation(
-                                            request_id,
-                                            false,
-                                            "",
-                                            "malformed integrated reply",
-                                            connect.connection_id,
-                                            None,
-                                        )
-                                    } else if kind == "integrated" && outcome == "hold" {
-                                        if held_connect.is_none() {
-                                            held_connect =
-                                                Some((request_id, connect.connection_id));
-                                            skip_reply = true;
-                                        }
-                                        operation(
-                                            request_id,
-                                            true,
-                                            "",
-                                            "",
-                                            connect.connection_id,
-                                            None,
-                                        )
-                                    } else if let Some(connected) =
-                                        session.connections.get_mut(&connect.connection_id)
-                                    {
-                                        *connected = true;
-                                        if kind == "integrated" {
-                                            // The mock owns the scripted identity exchange;
-                                            // the host never sends or sees this fixture.
-                                            report_line(
-                                                "integrated identity flex-test-integrated-identity",
-                                            );
-                                        }
-                                        if kind == "certificate" {
-                                            // The mock owns the scripted certificate
-                                            // application; the host sends no identity.
-                                            report_line(
-                                                "certificate identity flex-test-certificate-identity",
-                                            );
-                                        }
-                                        if is_refresh_mode(&mode) {
-                                            session.reject_remaining =
-                                                env_var("MOCK_SIDECAR_AUTH_REJECT_COUNT")
-                                                    .and_then(|value| value.parse().ok())
-                                                    .unwrap_or(1);
-                                        }
-                                        if let Some(state) =
-                                            env_var("MOCK_SIDECAR_AUTH_LATE_REJECT_SQLSTATE")
-                                        {
-                                            let message = env_var("MOCK_SIDECAR_MESSAGE")
-                                                .unwrap_or_else(|| {
-                                                    "the data source rejected the token".to_owned()
-                                                });
-                                            session.late_reject = Some((state, message));
-                                        }
-                                        operation(
-                                            request_id,
-                                            true,
-                                            "",
-                                            "",
-                                            connect.connection_id,
-                                            None,
-                                        )
-                                    } else {
-                                        operation(
-                                            request_id,
-                                            false,
-                                            "HY000",
-                                            "unknown connection id",
-                                            connect.connection_id,
-                                            None,
-                                        )
-                                    }
-                                } else {
-                                    legacy_connect(request_id, &connect, &mode, &mut session)
-                                }
-                            }
-                        }
-                    } else {
-                        legacy_connect(request_id, &connect, &mode, &mut session)
-                    }
-                }
-            }
-            request::Body::BrowseConnect(browse) => {
-                record_connection_string("browse_connect", &browse.in_connection_string);
-                if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
-                    let logged = redact_connection_string(&browse.in_connection_string);
-                    drop(
-                        std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(report)
-                            .and_then(|mut file| writeln!(file, "{logged}")),
-                    );
-                }
-                if mode == "browse-wrong-body" {
-                    unexpected_body(request_id)
-                } else if mode == "browse-die" {
-                    die_now = true;
-                    unexpected_body(request_id)
-                } else {
-                    handlers::browse::browse_connect_reply(
-                        request_id,
-                        browse.connection_id,
-                        &browse.in_connection_string,
-                        &mode,
-                        &session.connections,
-                        &mut session.browse,
-                    )
-                }
-            }
-            request::Body::Disconnect(disconnect) => {
-                if mode == "disconnect-wrong-body" {
-                    unexpected_body(request_id)
-                } else if mode == "disconnect-fail" {
-                    // A sidecar failure reply: the host still tears the
-                    // connection down locally and reports 01002.
-                    operation(
-                        request_id,
-                        false,
-                        "HY000",
-                        "mock disconnect failure",
-                        disconnect.connection_id,
-                        None,
-                    )
-                } else {
-                    match session.connections.get(&disconnect.connection_id).copied() {
-                        Some(_) => {
-                            // In transaction mode an incomplete transaction
-                            // with autocommit OFF keeps the connection and its
-                            // attribute store intact (ADR 0036). The
-                            // `hang-disconnect` fixture is a slow normal
-                            // disconnect: it holds the reply and then applies
-                            // this same contract.
-                            let incomplete = session.transactions_active()
-                                && session
-                                    .connection_attributes
-                                    .get(&disconnect.connection_id)
-                                    .is_some_and(
-                                        ConnectionAttributeStore::in_incomplete_transaction,
-                                    );
-                            if incomplete {
-                                operation(
-                                    request_id,
-                                    false,
-                                    "25000",
-                                    "An incomplete transaction is active",
-                                    disconnect.connection_id,
-                                    None,
-                                )
-                            } else {
-                                session.connections.insert(disconnect.connection_id, false);
-                                session.browse.remove(&disconnect.connection_id);
-                                session.clear_prepared_connection(disconnect.connection_id);
-                                session.clear_direct_executed_connection(disconnect.connection_id);
-                                session.clear_batch_results_connection(disconnect.connection_id);
-                                session.clear_catalog_cursors_connection(disconnect.connection_id);
-                                session.clear_static_snapshots_connection(disconnect.connection_id);
-                                session.clear_active_connection(disconnect.connection_id);
-                                session.clear_statement_attributes_connection(
-                                    disconnect.connection_id,
-                                );
-                                if let Some(store) = session
-                                    .connection_attributes
-                                    .get_mut(&disconnect.connection_id)
-                                {
-                                    store.reset_transaction();
-                                }
-                                operation(request_id, true, "", "", disconnect.connection_id, None)
-                            }
-                        }
-                        None => operation(
-                            request_id,
-                            false,
-                            "08003",
-                            "connection not open",
-                            disconnect.connection_id,
-                            None,
-                        ),
-                    }
-                }
-            }
-            request::Body::FreeConnect(free) => {
-                session.connections.remove(&free.connection_id);
-                session.browse.remove(&free.connection_id);
-                session
-                    .pending_fetch
-                    .retain(|(connection_id, _), _| *connection_id != free.connection_id);
-                session.clear_prepared_connection(free.connection_id);
-                session.clear_direct_executed_connection(free.connection_id);
-                session.clear_batch_results_connection(free.connection_id);
-                session.clear_catalog_cursors_connection(free.connection_id);
-                session.clear_static_snapshots_connection(free.connection_id);
-                session.clear_active_connection(free.connection_id);
-                session.clear_statement_attributes_connection(free.connection_id);
-                session.clear_connection_attributes(free.connection_id);
-                if mode == "free-connect-fail" {
-                    // A failed notification-only release: the host frees the
-                    // DBC locally and leaves the environment usable.
-                    operation(
-                        request_id,
-                        false,
-                        "HY000",
-                        "mock free_connect failure",
-                        free.connection_id,
-                        None,
-                    )
-                } else {
-                    operation(request_id, true, "", "", free.connection_id, None)
-                }
-            }
-            request::Body::GetInfo(get_info) => {
-                let txn_default = if session.transactions_active() { 1 } else { 0 };
-                match session.connections.get(&get_info.connection_id) {
-                    Some(true) if get_info.info_type == 46 && txn_capable_configured() => {
-                        txn_capable_reply(request_id, txn_default)
-                    }
-                    Some(true) if get_info.info_type == 47 && user_name_configured() => {
-                        user_name_reply(request_id)
-                    }
-                    Some(true) if mode == "get-info-fail" => {
-                        info_failure(request_id, "HY000", "mock get_info failure")
-                    }
-                    Some(true) if mode == "get-info-malformed" => info_malformed(request_id),
-                    Some(true) => match get_info.info_type {
-                        // Mirror the captured backend identity.
-                        17 => info_text(request_id, "Microsoft SQL Server"),
-                        18 => info_text(request_id, "16.00.4245"),
-                        46 => txn_capable_reply(request_id, txn_default),
-                        47 => user_name_reply(request_id),
-                        _ => info_failure(request_id, "HYC00", "unsupported information type"),
-                    },
-                    _ => info_failure(request_id, "08003", "connection not open"),
-                }
-            }
-            request::Body::GetTypeInfo(type_info) => {
-                match session.connections.get(&type_info.connection_id) {
-                    None => operation(
-                        request_id,
-                        false,
-                        "HY000",
-                        "unknown connection id",
-                        type_info.connection_id,
-                        None,
-                    ),
-                    Some(false) => operation(
-                        request_id,
-                        false,
-                        "08003",
-                        "connection not open",
-                        type_info.connection_id,
-                        None,
-                    ),
-                    Some(true) if mode == "type-info-fail" => {
-                        let state =
-                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
-                        let message = env_var("MOCK_SIDECAR_MESSAGE")
-                            .unwrap_or_else(|| "mock get_type_info failure".to_owned());
-                        operation(
-                            request_id,
-                            false,
-                            &state,
-                            &message,
-                            type_info.connection_id,
-                            None,
-                        )
-                    }
-                    Some(true) if mode == "type-info-no-result" => {
-                        catalog_no_result(request_id, type_info.connection_id, false)
-                    }
-                    Some(true) if mode == "type-info-no-page" => {
-                        catalog_no_page(request_id, type_info.connection_id, type_info_result())
-                    }
-                    Some(true) if mode == "type-info-malformed-page" => {
-                        type_info_malformed_reply(request_id, type_info.connection_id)
-                    }
-                    Some(true) if mode == "type-info-malformed-static-page" => {
-                        type_info_malformed_static_reply(request_id, type_info.connection_id)
-                    }
-                    Some(true) if mode == "type-info-wrong-body" => unexpected_body(request_id),
-                    Some(true)
-                        if session.is_busy(type_info.connection_id, type_info.statement_id) =>
-                    {
-                        busy_operation(request_id, type_info.connection_id)
-                    }
-                    Some(true) => {
-                        let distinct = mode == "type-info-distinct";
-                        // `type-info-static` uses the same static/bookmark
-                        // catalog cursor as the default; the mode name records
-                        // the test's intent.
-                        let extra_column = mode == "type-info-extra-column";
-                        match filtered_type_info(
-                            type_info.data_type,
-                            session.odbc_version,
-                            distinct,
-                        ) {
-                            Err(()) => operation(
-                                request_id,
-                                false,
-                                "HY004",
-                                "Invalid SQL data type",
-                                type_info.connection_id,
-                                None,
-                            ),
-                            Ok(mut rows) => {
-                                let mut result = type_info_result();
-                                if extra_column {
-                                    // ADR 0026 decision 3: a driver may add
-                                    // columns beyond column 19; the host passes
-                                    // them through verbatim.
-                                    result.columns.push(Column {
-                                        name: "USERTYPE".to_owned(),
-                                        type_code: SQL_INTEGER,
-                                        column_size: 10,
-                                        decimal_digits: 0,
-                                        nullable: true,
-                                        nullability: known_nullability(true),
-                                        detail: None,
-                                    });
-                                    for row in &mut rows {
-                                        row.cells.push(integer_cell(7));
-                                    }
-                                }
-                                // A valid success replaces the statement's
-                                // query state; a rejected request above leaves
-                                // it unchanged.
-                                let key = (type_info.connection_id, type_info.statement_id);
-                                session.pending_fetch.remove(&key);
-                                session.prepared.remove(&key);
-                                let mut cursor = CatalogCursor { rows, next: 0 };
-                                let page =
-                                    cursor.take_page(type_info.max_rows, type_info.max_bytes);
-                                session.catalog_cursors.insert(key, cursor);
-                                session.activate(type_info.connection_id, type_info.statement_id);
-                                if mode == "type-info-warn" {
-                                    operation_with_status(
-                                        request_id,
-                                        OperationStatus::SuccessWithInfo,
-                                        "01000",
-                                        "mock get_type_info warning",
-                                        type_info.connection_id,
-                                        Some(result),
-                                        Some(page),
-                                    )
-                                } else {
-                                    result_operation(
-                                        request_id,
-                                        type_info.connection_id,
-                                        result,
-                                        page,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            request::Body::GetTables(tables) => {
-                match session.connections.get(&tables.connection_id) {
-                    None => operation(
-                        request_id,
-                        false,
-                        "HY000",
-                        "unknown connection id",
-                        tables.connection_id,
-                        None,
-                    ),
-                    Some(false) => operation(
-                        request_id,
-                        false,
-                        "08003",
-                        "connection not open",
-                        tables.connection_id,
-                        None,
-                    ),
-                    Some(true) if mode == "tables-fail" => {
-                        let state =
-                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
-                        let message = env_var("MOCK_SIDECAR_MESSAGE")
-                            .unwrap_or_else(|| "mock get_tables failure".to_owned());
-                        operation(
-                            request_id,
-                            false,
-                            &state,
-                            &message,
-                            tables.connection_id,
-                            None,
-                        )
-                    }
-                    Some(true)
-                        if mode == "tables-no-result" || mode == "tables-no-result-with-info" =>
-                    {
-                        catalog_no_result(
-                            request_id,
-                            tables.connection_id,
-                            mode == "tables-no-result-with-info",
-                        )
-                    }
-                    Some(true) if mode == "tables-no-page" => {
-                        catalog_no_page(request_id, tables.connection_id, tables_result())
-                    }
-                    Some(true) if session.is_busy(tables.connection_id, tables.statement_id) => {
-                        busy_operation(request_id, tables.connection_id)
-                    }
-                    Some(true) => {
-                        let metadata_id = session
-                            .effective_metadata_id(tables.connection_id, tables.statement_id);
-                        match filtered_tables_mode(
-                            &tables.catalog,
-                            &tables.schema,
-                            &tables.table,
-                            &tables.table_type,
-                            metadata_id,
-                        ) {
-                            Err((state, message)) => operation(
-                                request_id,
-                                false,
-                                state,
-                                message,
-                                tables.connection_id,
-                                None,
-                            ),
-                            Ok(rows) => {
-                                // A catalog call replaces the statement's query state.
-                                let key = (tables.connection_id, tables.statement_id);
-                                session.pending_fetch.remove(&key);
-                                session.prepared.remove(&key);
-                                let mut cursor = CatalogCursor { rows, next: 0 };
-                                let page = cursor.take_page(tables.max_rows, tables.max_bytes);
-                                session.catalog_cursors.insert(key, cursor);
-                                session.activate(tables.connection_id, tables.statement_id);
-                                result_operation(
-                                    request_id,
-                                    tables.connection_id,
-                                    tables_result(),
-                                    page,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            request::Body::GetColumns(columns) => {
-                match session.connections.get(&columns.connection_id) {
-                    None => operation(
-                        request_id,
-                        false,
-                        "HY000",
-                        "unknown connection id",
-                        columns.connection_id,
-                        None,
-                    ),
-                    Some(false) => operation(
-                        request_id,
-                        false,
-                        "08003",
-                        "connection not open",
-                        columns.connection_id,
-                        None,
-                    ),
-                    Some(true) if mode == "columns-fail" => {
-                        let state =
-                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
-                        let message = env_var("MOCK_SIDECAR_MESSAGE")
-                            .unwrap_or_else(|| "mock get_columns failure".to_owned());
-                        operation(
-                            request_id,
-                            false,
-                            &state,
-                            &message,
-                            columns.connection_id,
-                            None,
-                        )
-                    }
-                    Some(true)
-                        if mode == "columns-no-result" || mode == "columns-no-result-with-info" =>
-                    {
-                        catalog_no_result(
-                            request_id,
-                            columns.connection_id,
-                            mode == "columns-no-result-with-info",
-                        )
-                    }
-                    Some(true) if mode == "columns-no-page" => {
-                        catalog_no_page(request_id, columns.connection_id, columns_result())
-                    }
-                    Some(true) if session.is_busy(columns.connection_id, columns.statement_id) => {
-                        busy_operation(request_id, columns.connection_id)
-                    }
-                    Some(true) => {
-                        let metadata_id = session
-                            .effective_metadata_id(columns.connection_id, columns.statement_id);
-                        match filtered_columns_mode(
-                            &columns.catalog,
-                            &columns.schema,
-                            &columns.table,
-                            &columns.column,
-                            metadata_id,
-                        ) {
-                            Err((state, message)) => operation(
-                                request_id,
-                                false,
-                                state,
-                                message,
-                                columns.connection_id,
-                                None,
-                            ),
-                            Ok(rows) => {
-                                // A catalog call replaces the statement's query and
-                                // table-catalog state.
-                                let key = (columns.connection_id, columns.statement_id);
-                                session.pending_fetch.remove(&key);
-                                session.prepared.remove(&key);
-                                let rows = if mode == "columns-batches" {
-                                    batched_columns(rows)
-                                } else {
-                                    rows
-                                };
-                                let mut cursor = CatalogCursor { rows, next: 0 };
-                                let page = cursor.take_page(columns.max_rows, columns.max_bytes);
-                                session.catalog_cursors.insert(key, cursor);
-                                session.activate(columns.connection_id, columns.statement_id);
-                                result_operation(
-                                    request_id,
-                                    columns.connection_id,
-                                    columns_result(),
-                                    page,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            request::Body::GetPrimaryKeys(primary_keys) => {
-                match session.connections.get(&primary_keys.connection_id) {
-                    None => operation(
-                        request_id,
-                        false,
-                        "HY000",
-                        "unknown connection id",
-                        primary_keys.connection_id,
-                        None,
-                    ),
-                    Some(false) => operation(
-                        request_id,
-                        false,
-                        "08003",
-                        "connection not open",
-                        primary_keys.connection_id,
-                        None,
-                    ),
-                    Some(true) if mode == "primary-keys-fail" => {
-                        let state =
-                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
-                        let message = env_var("MOCK_SIDECAR_MESSAGE")
-                            .unwrap_or_else(|| "mock get_primary_keys failure".to_owned());
-                        operation(
-                            request_id,
-                            false,
-                            &state,
-                            &message,
-                            primary_keys.connection_id,
-                            None,
-                        )
-                    }
-                    Some(true)
-                        if session
-                            .is_busy(primary_keys.connection_id, primary_keys.statement_id) =>
-                    {
-                        busy_operation(request_id, primary_keys.connection_id)
-                    }
-                    Some(true) => {
-                        let metadata_id = session.effective_metadata_id(
-                            primary_keys.connection_id,
-                            primary_keys.statement_id,
-                        );
-                        match filtered_primary_keys_mode(
-                            &primary_keys.catalog,
-                            &primary_keys.schema,
-                            &primary_keys.table,
-                            metadata_id,
-                        ) {
-                            Err((state, message)) => operation(
-                                request_id,
-                                false,
-                                state,
-                                message,
-                                primary_keys.connection_id,
-                                None,
-                            ),
-                            Ok(rows) => {
-                                // A catalog call replaces the statement's query state.
-                                let key = (primary_keys.connection_id, primary_keys.statement_id);
-                                session.pending_fetch.remove(&key);
-                                session.prepared.remove(&key);
-                                let mut cursor = CatalogCursor { rows, next: 0 };
-                                let page =
-                                    cursor.take_page(primary_keys.max_rows, primary_keys.max_bytes);
-                                session.catalog_cursors.insert(key, cursor);
-                                session.activate(
-                                    primary_keys.connection_id,
-                                    primary_keys.statement_id,
-                                );
-                                result_operation(
-                                    request_id,
-                                    primary_keys.connection_id,
-                                    primary_keys_result(),
-                                    page,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            request::Body::GetForeignKeys(foreign_keys) => {
-                match session.connections.get(&foreign_keys.connection_id) {
-                    None => operation(
-                        request_id,
-                        false,
-                        "HY000",
-                        "unknown connection id",
-                        foreign_keys.connection_id,
-                        None,
-                    ),
-                    Some(false) => operation(
-                        request_id,
-                        false,
-                        "08003",
-                        "connection not open",
-                        foreign_keys.connection_id,
-                        None,
-                    ),
-                    Some(true) if mode == "foreign-keys-fail" => {
-                        let state =
-                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
-                        let message = env_var("MOCK_SIDECAR_MESSAGE")
-                            .unwrap_or_else(|| "mock get_foreign_keys failure".to_owned());
-                        operation(
-                            request_id,
-                            false,
-                            &state,
-                            &message,
-                            foreign_keys.connection_id,
-                            None,
-                        )
-                    }
-                    Some(true)
-                        if session
-                            .is_busy(foreign_keys.connection_id, foreign_keys.statement_id) =>
-                    {
-                        busy_operation(request_id, foreign_keys.connection_id)
-                    }
-                    Some(true) => {
-                        let metadata_id = session.effective_metadata_id(
-                            foreign_keys.connection_id,
-                            foreign_keys.statement_id,
-                        );
-                        match filtered_foreign_keys_mode(
-                            &foreign_keys.pk_catalog,
-                            &foreign_keys.pk_schema,
-                            &foreign_keys.pk_table,
-                            &foreign_keys.fk_catalog,
-                            &foreign_keys.fk_schema,
-                            &foreign_keys.fk_table,
-                            metadata_id,
-                        ) {
-                            Err((state, message)) => operation(
-                                request_id,
-                                false,
-                                state,
-                                message,
-                                foreign_keys.connection_id,
-                                None,
-                            ),
-                            Ok(rows) => {
-                                // A catalog call replaces the statement's query state.
-                                let key = (foreign_keys.connection_id, foreign_keys.statement_id);
-                                session.pending_fetch.remove(&key);
-                                session.prepared.remove(&key);
-                                let mut cursor = CatalogCursor { rows, next: 0 };
-                                let page =
-                                    cursor.take_page(foreign_keys.max_rows, foreign_keys.max_bytes);
-                                session.catalog_cursors.insert(key, cursor);
-                                session.activate(
-                                    foreign_keys.connection_id,
-                                    foreign_keys.statement_id,
-                                );
-                                result_operation(
-                                    request_id,
-                                    foreign_keys.connection_id,
-                                    foreign_keys_result(),
-                                    page,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            request::Body::GetStatistics(statistics) => {
-                match session.connections.get(&statistics.connection_id) {
-                    None => operation(
-                        request_id,
-                        false,
-                        "HY000",
-                        "unknown connection id",
-                        statistics.connection_id,
-                        None,
-                    ),
-                    Some(false) => operation(
-                        request_id,
-                        false,
-                        "08003",
-                        "connection not open",
-                        statistics.connection_id,
-                        None,
-                    ),
-                    Some(true) if mode == "statistics-fail" => {
-                        let state =
-                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
-                        let message = env_var("MOCK_SIDECAR_MESSAGE")
-                            .unwrap_or_else(|| "mock get_statistics failure".to_owned());
-                        operation(
-                            request_id,
-                            false,
-                            &state,
-                            &message,
-                            statistics.connection_id,
-                            None,
-                        )
-                    }
-                    Some(true)
-                        if session.is_busy(statistics.connection_id, statistics.statement_id) =>
-                    {
-                        busy_operation(request_id, statistics.connection_id)
-                    }
-                    Some(true) => {
-                        let metadata_id = session.effective_metadata_id(
-                            statistics.connection_id,
-                            statistics.statement_id,
-                        );
-                        match filtered_statistics_mode(
-                            &statistics.catalog,
-                            &statistics.schema,
-                            &statistics.table,
-                            statistics.unique,
-                            metadata_id,
-                        ) {
-                            Err((state, message)) => operation(
-                                request_id,
-                                false,
-                                state,
-                                message,
-                                statistics.connection_id,
-                                None,
-                            ),
-                            Ok(rows) => {
-                                // A catalog call replaces the statement's query state.
-                                let key = (statistics.connection_id, statistics.statement_id);
-                                session.pending_fetch.remove(&key);
-                                session.prepared.remove(&key);
-                                let mut cursor = CatalogCursor { rows, next: 0 };
-                                let page =
-                                    cursor.take_page(statistics.max_rows, statistics.max_bytes);
-                                session.catalog_cursors.insert(key, cursor);
-                                session.activate(statistics.connection_id, statistics.statement_id);
-                                result_operation(
-                                    request_id,
-                                    statistics.connection_id,
-                                    statistics_result(),
-                                    page,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            request::Body::GetSpecialColumns(columns) => {
-                match session.connections.get(&columns.connection_id) {
-                    None => operation(
-                        request_id,
-                        false,
-                        "HY000",
-                        "unknown connection id",
-                        columns.connection_id,
-                        None,
-                    ),
-                    Some(false) => operation(
-                        request_id,
-                        false,
-                        "08003",
-                        "connection not open",
-                        columns.connection_id,
-                        None,
-                    ),
-                    Some(true) if mode == "special-columns-fail" => {
-                        let state =
-                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
-                        let message = env_var("MOCK_SIDECAR_MESSAGE")
-                            .unwrap_or_else(|| "mock get_special_columns failure".to_owned());
-                        operation(
-                            request_id,
-                            false,
-                            &state,
-                            &message,
-                            columns.connection_id,
-                            None,
-                        )
-                    }
-                    Some(true) if session.is_busy(columns.connection_id, columns.statement_id) => {
-                        busy_operation(request_id, columns.connection_id)
-                    }
-                    Some(true) => {
-                        let metadata_id = session
-                            .effective_metadata_id(columns.connection_id, columns.statement_id);
-                        match filtered_special_columns_mode(
-                            &columns.catalog,
-                            &columns.schema,
-                            &columns.table,
-                            columns.identifier_type,
-                            columns.scope,
-                            metadata_id,
-                        ) {
-                            Err((state, message)) => operation(
-                                request_id,
-                                false,
-                                state,
-                                message,
-                                columns.connection_id,
-                                None,
-                            ),
-                            Ok(rows) => {
-                                // A catalog call replaces the statement's query state.
-                                let key = (columns.connection_id, columns.statement_id);
-                                session.pending_fetch.remove(&key);
-                                session.prepared.remove(&key);
-                                let mut cursor = CatalogCursor { rows, next: 0 };
-                                let page = cursor.take_page(columns.max_rows, columns.max_bytes);
-                                session.catalog_cursors.insert(key, cursor);
-                                session.activate(columns.connection_id, columns.statement_id);
-                                result_operation(
-                                    request_id,
-                                    columns.connection_id,
-                                    special_columns_result(),
-                                    page,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            request::Body::GetProcedures(procedures) => {
-                match session.connections.get(&procedures.connection_id) {
-                    None => operation(
-                        request_id,
-                        false,
-                        "HY000",
-                        "unknown connection id",
-                        procedures.connection_id,
-                        None,
-                    ),
-                    Some(false) => operation(
-                        request_id,
-                        false,
-                        "08003",
-                        "connection not open",
-                        procedures.connection_id,
-                        None,
-                    ),
-                    Some(true) if mode == "procedures-fail" => {
-                        let state =
-                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
-                        let message = env_var("MOCK_SIDECAR_MESSAGE")
-                            .unwrap_or_else(|| "mock get_procedures failure".to_owned());
-                        operation(
-                            request_id,
-                            false,
-                            &state,
-                            &message,
-                            procedures.connection_id,
-                            None,
-                        )
-                    }
-                    Some(true)
-                        if session.is_busy(procedures.connection_id, procedures.statement_id) =>
-                    {
-                        busy_operation(request_id, procedures.connection_id)
-                    }
-                    Some(true) => {
-                        let metadata_id = session.effective_metadata_id(
-                            procedures.connection_id,
-                            procedures.statement_id,
-                        );
-                        match filtered_procedures_mode(
-                            &procedures.catalog,
-                            &procedures.schema,
-                            &procedures.proc,
-                            metadata_id,
-                        ) {
-                            Err((state, message)) => operation(
-                                request_id,
-                                false,
-                                state,
-                                message,
-                                procedures.connection_id,
-                                None,
-                            ),
-                            Ok(rows) => {
-                                // A catalog call replaces the statement's query state.
-                                let key = (procedures.connection_id, procedures.statement_id);
-                                session.pending_fetch.remove(&key);
-                                session.prepared.remove(&key);
-                                let mut cursor = CatalogCursor { rows, next: 0 };
-                                let page =
-                                    cursor.take_page(procedures.max_rows, procedures.max_bytes);
-                                session.catalog_cursors.insert(key, cursor);
-                                session.activate(procedures.connection_id, procedures.statement_id);
-                                result_operation(
-                                    request_id,
-                                    procedures.connection_id,
-                                    procedures_result(),
-                                    page,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            request::Body::GetTablePrivileges(privileges) => {
-                match session.connections.get(&privileges.connection_id) {
-                    None => operation(
-                        request_id,
-                        false,
-                        "HY000",
-                        "unknown connection id",
-                        privileges.connection_id,
-                        None,
-                    ),
-                    Some(false) => operation(
-                        request_id,
-                        false,
-                        "08003",
-                        "connection not open",
-                        privileges.connection_id,
-                        None,
-                    ),
-                    Some(true) if mode == "table-privileges-fail" => {
-                        let state =
-                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
-                        let message = env_var("MOCK_SIDECAR_MESSAGE")
-                            .unwrap_or_else(|| "mock get_table_privileges failure".to_owned());
-                        operation(
-                            request_id,
-                            false,
-                            &state,
-                            &message,
-                            privileges.connection_id,
-                            None,
-                        )
-                    }
-                    Some(true)
-                        if session.is_busy(privileges.connection_id, privileges.statement_id) =>
-                    {
-                        busy_operation(request_id, privileges.connection_id)
-                    }
-                    Some(true) => {
-                        let metadata_id = session.effective_metadata_id(
-                            privileges.connection_id,
-                            privileges.statement_id,
-                        );
-                        match filtered_table_privileges_mode(
-                            &privileges.catalog,
-                            &privileges.schema,
-                            &privileges.table,
-                            metadata_id,
-                        ) {
-                            Err((state, message)) => operation(
-                                request_id,
-                                false,
-                                state,
-                                message,
-                                privileges.connection_id,
-                                None,
-                            ),
-                            Ok(rows) => {
-                                // A catalog call replaces the statement's query state.
-                                let key = (privileges.connection_id, privileges.statement_id);
-                                session.pending_fetch.remove(&key);
-                                session.prepared.remove(&key);
-                                let mut cursor = CatalogCursor { rows, next: 0 };
-                                let page =
-                                    cursor.take_page(privileges.max_rows, privileges.max_bytes);
-                                session.catalog_cursors.insert(key, cursor);
-                                session.activate(privileges.connection_id, privileges.statement_id);
-                                result_operation(
-                                    request_id,
-                                    privileges.connection_id,
-                                    table_privileges_result(),
-                                    page,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            request::Body::GetColumnPrivileges(privileges) => {
-                match session.connections.get(&privileges.connection_id) {
-                    None => operation(
-                        request_id,
-                        false,
-                        "HY000",
-                        "unknown connection id",
-                        privileges.connection_id,
-                        None,
-                    ),
-                    Some(false) => operation(
-                        request_id,
-                        false,
-                        "08003",
-                        "connection not open",
-                        privileges.connection_id,
-                        None,
-                    ),
-                    Some(true) if mode == "column-privileges-fail" => {
-                        let state =
-                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
-                        let message = env_var("MOCK_SIDECAR_MESSAGE")
-                            .unwrap_or_else(|| "mock get_column_privileges failure".to_owned());
-                        operation(
-                            request_id,
-                            false,
-                            &state,
-                            &message,
-                            privileges.connection_id,
-                            None,
-                        )
-                    }
-                    Some(true)
-                        if session.is_busy(privileges.connection_id, privileges.statement_id) =>
-                    {
-                        busy_operation(request_id, privileges.connection_id)
-                    }
-                    Some(true) => {
-                        let metadata_id = session.effective_metadata_id(
-                            privileges.connection_id,
-                            privileges.statement_id,
-                        );
-                        match filtered_column_privileges_mode(
-                            &privileges.catalog,
-                            &privileges.schema,
-                            &privileges.table,
-                            &privileges.column,
-                            metadata_id,
-                        ) {
-                            Err((state, message)) => operation(
-                                request_id,
-                                false,
-                                state,
-                                message,
-                                privileges.connection_id,
-                                None,
-                            ),
-                            Ok(rows) => {
-                                // A catalog call replaces the statement's query state.
-                                let key = (privileges.connection_id, privileges.statement_id);
-                                session.pending_fetch.remove(&key);
-                                session.prepared.remove(&key);
-                                let mut cursor = CatalogCursor { rows, next: 0 };
-                                let page =
-                                    cursor.take_page(privileges.max_rows, privileges.max_bytes);
-                                session.catalog_cursors.insert(key, cursor);
-                                session.activate(privileges.connection_id, privileges.statement_id);
-                                result_operation(
-                                    request_id,
-                                    privileges.connection_id,
-                                    column_privileges_result(),
-                                    page,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            request::Body::GetProcedureColumns(columns) => {
-                match session.connections.get(&columns.connection_id) {
-                    None => operation(
-                        request_id,
-                        false,
-                        "HY000",
-                        "unknown connection id",
-                        columns.connection_id,
-                        None,
-                    ),
-                    Some(false) => operation(
-                        request_id,
-                        false,
-                        "08003",
-                        "connection not open",
-                        columns.connection_id,
-                        None,
-                    ),
-                    Some(true) if mode == "procedure-columns-fail" => {
-                        let state =
-                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
-                        let message = env_var("MOCK_SIDECAR_MESSAGE")
-                            .unwrap_or_else(|| "mock get_procedure_columns failure".to_owned());
-                        operation(
-                            request_id,
-                            false,
-                            &state,
-                            &message,
-                            columns.connection_id,
-                            None,
-                        )
-                    }
-                    Some(true) if session.is_busy(columns.connection_id, columns.statement_id) => {
-                        busy_operation(request_id, columns.connection_id)
-                    }
-                    Some(true) => {
-                        let metadata_id = session
-                            .effective_metadata_id(columns.connection_id, columns.statement_id);
-                        match filtered_procedure_columns_mode(
-                            &columns.catalog,
-                            &columns.schema,
-                            &columns.proc,
-                            &columns.column,
-                            metadata_id,
-                        ) {
-                            Err((state, message)) => operation(
-                                request_id,
-                                false,
-                                state,
-                                message,
-                                columns.connection_id,
-                                None,
-                            ),
-                            Ok(rows) => {
-                                // A catalog call replaces the statement's query state.
-                                let key = (columns.connection_id, columns.statement_id);
-                                session.pending_fetch.remove(&key);
-                                session.prepared.remove(&key);
-                                let mut cursor = CatalogCursor { rows, next: 0 };
-                                let page = cursor.take_page(columns.max_rows, columns.max_bytes);
-                                session.catalog_cursors.insert(key, cursor);
-                                session.activate(columns.connection_id, columns.statement_id);
-                                result_operation(
-                                    request_id,
-                                    columns.connection_id,
-                                    procedure_columns_result(),
-                                    page,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            request::Body::ExecDirect(exec) => match session.connections.get(&exec.connection_id) {
-                None => operation(
-                    request_id,
-                    false,
-                    "HY000",
-                    "unknown connection id",
-                    exec.connection_id,
-                    None,
-                ),
-                Some(false) => operation(
-                    request_id,
-                    false,
-                    "08003",
-                    "connection not open",
-                    exec.connection_id,
-                    None,
-                ),
-                Some(true) if mode == "exec-direct-wrong-body" => unexpected_body(request_id),
-                Some(true) => {
-                    let reply = if let Some(reply) = parameter_array_response(
-                        &mut session,
-                        request_id,
-                        exec.connection_id,
-                        exec.statement_id,
-                        &exec.query,
-                        &exec.parameters,
-                        MAX_MESSAGE_SIZE,
-                        true,
-                    ) {
-                        let pre_execution = matches!(
-                            reply.body.as_ref(),
-                            Some(response::Body::Operation(operation))
-                                if !operation.success && operation.parameter_rows.is_empty()
-                        );
-                        if !pre_execution {
-                            session
-                                .prepared
-                                .remove(&(exec.connection_id, exec.statement_id));
-                            session
-                                .direct_executed
-                                .remove(&(exec.connection_id, exec.statement_id));
-                        }
-                        if matches!(
-                            reply.body.as_ref(),
-                            Some(response::Body::Operation(operation)) if operation.success
-                        ) {
-                            session.direct_executed.insert(
-                                (exec.connection_id, exec.statement_id),
-                                exec.query.clone(),
-                            );
-                        }
-                        reply
-                    } else {
-                        match substitute_parameters(&exec.query, &exec.parameters) {
-                            Err((state, message)) => operation(
-                                request_id,
-                                false,
-                                state,
-                                &message,
-                                exec.connection_id,
-                                None,
-                            ),
-                            Ok(query) => {
-                                // A new direct execution replaces the statement's
-                                // prepared and retained text; only a successful reply
-                                // retains the original query (before substitution).
-                                session
-                                    .prepared
-                                    .remove(&(exec.connection_id, exec.statement_id));
-                                session
-                                    .direct_executed
-                                    .remove(&(exec.connection_id, exec.statement_id));
-                                session.clear_batch_results(exec.connection_id, exec.statement_id);
-                                let reply = exec_direct_response(
-                                    &mut session,
-                                    request_id,
-                                    &exec,
-                                    &query,
-                                    &mode,
-                                );
-                                let reply =
-                                    attach_output_parameters(reply, &exec.query, &exec.parameters);
-                                let reply = attach_malformed_non_array_rows(reply);
-                                if matches!(
-                                    reply.body.as_ref(),
-                                    Some(response::Body::Operation(operation)) if operation.success
-                                ) {
-                                    session.direct_executed.insert(
-                                        (exec.connection_id, exec.statement_id),
-                                        exec.query.clone(),
-                                    );
-                                }
-                                reply
-                            }
-                        }
-                    };
-                    session.note_execution(exec.connection_id, &reply);
-                    reply
-                }
-            },
-            request::Body::Prepare(prepare) => {
-                match session.connections.get(&prepare.connection_id) {
-                    None | Some(false) => operation(
-                        request_id,
-                        false,
-                        "08003",
-                        "connection not open",
-                        prepare.connection_id,
-                        None,
-                    ),
-                    Some(true) if mode == "prepare-fail" => {
-                        let state =
-                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
-                        let message = env_var("MOCK_SIDECAR_MESSAGE")
-                            .unwrap_or_else(|| "mock prepare failure".to_owned());
-                        operation(
-                            request_id,
-                            false,
-                            &state,
-                            &message,
-                            prepare.connection_id,
-                            None,
-                        )
-                    }
-                    Some(true) => {
-                        if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
-                            drop(
-                                std::fs::OpenOptions::new()
-                                    .create(true)
-                                    .append(true)
-                                    .open(report)
-                                    .and_then(|mut file| {
-                                        writeln!(
-                                            file,
-                                            "prepare {} {} {}",
-                                            prepare.connection_id,
-                                            prepare.statement_id,
-                                            prepare.query
-                                        )
-                                    }),
-                            );
-                        }
-                        // `bench` returns the same metadata the cache holds; the
-                        // null-result control carries none.
-                        let result = if mode == "bench-floor" {
-                            None
-                        } else {
-                            known_result(&prepare.query)
-                        };
-                        session.clear_catalog_cursor(prepare.connection_id, prepare.statement_id);
-                        session.clear_batch_results(prepare.connection_id, prepare.statement_id);
-                        session
-                            .static_snapshots
-                            .remove(&(prepare.connection_id, prepare.statement_id));
-                        session
-                            .prepared
-                            .insert((prepare.connection_id, prepare.statement_id), prepare.query);
-                        if mode == "die-after-prepare" {
-                            die_after = true;
-                        }
-                        prepared_operation(request_id, prepare.connection_id, result)
-                    }
-                }
-            }
-            request::Body::Execute(execute) => {
-                match session.connections.get(&execute.connection_id) {
-                    None | Some(false) => operation(
-                        request_id,
-                        false,
-                        "08003",
-                        "connection not open",
-                        execute.connection_id,
-                        None,
-                    ),
-                    Some(true) if mode == "execute-fail" => {
-                        let state =
-                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
-                        let message = env_var("MOCK_SIDECAR_MESSAGE")
-                            .unwrap_or_else(|| "mock execute failure".to_owned());
-                        operation(
-                            request_id,
-                            false,
-                            &state,
-                            &message,
-                            execute.connection_id,
-                            None,
-                        )
-                    }
-                    Some(true) if mode == "execute-no-data" => operation_with_status(
-                        request_id,
-                        OperationStatus::NoData,
-                        "",
-                        "",
-                        execute.connection_id,
-                        None,
-                        None,
-                    ),
-                    Some(true) => {
-                        let query = session
-                            .prepared
-                            .get(&(execute.connection_id, execute.statement_id))
-                            .cloned();
-                        let reply = match query {
-                            // The prepared query is kept, so the statement can be
-                            // executed again after its cursor is closed.
-                            Some(query) => {
-                                if let Some(reply) = parameter_array_response(
-                                    &mut session,
-                                    request_id,
-                                    execute.connection_id,
-                                    execute.statement_id,
-                                    &query,
-                                    &execute.parameters,
-                                    MAX_MESSAGE_SIZE,
-                                    false,
-                                ) {
-                                    if mode == "die-after-execute" {
-                                        die_after = true;
-                                    }
-                                    reply
-                                } else {
-                                    match substitute_parameters(&query, &execute.parameters) {
-                                        Err((state, message)) => operation(
-                                            request_id,
-                                            false,
-                                            state,
-                                            &message,
-                                            execute.connection_id,
-                                            None,
-                                        ),
-                                        Ok(query) => {
-                                            let reply = execute_prepared(
-                                                &mut session,
-                                                request_id,
-                                                execute.connection_id,
-                                                execute.statement_id,
-                                                &query,
-                                                execute.static_cursor,
-                                                execute.row_limit,
-                                                execute.max_rows,
-                                                execute.max_bytes,
-                                                &mode,
-                                            );
-                                            let reply = attach_output_parameters(
-                                                reply,
-                                                &query,
-                                                &execute.parameters,
-                                            );
-                                            let reply = attach_malformed_non_array_rows(reply);
-                                            if mode == "die-after-execute" {
-                                                die_after = true;
-                                            }
-                                            reply
-                                        }
-                                    }
-                                }
-                            }
-                            None => operation(
-                                request_id,
-                                false,
-                                "HY010",
-                                "statement is not prepared",
-                                execute.connection_id,
-                                None,
-                            ),
-                        };
-                        session.note_execution(execute.connection_id, &reply);
-                        reply
-                    }
-                }
-            }
-            request::Body::Fetch(fetch) => match session.connections.get(&fetch.connection_id) {
-                None => operation(
-                    request_id,
-                    false,
-                    "HY000",
-                    "unknown connection id",
-                    fetch.connection_id,
-                    None,
-                ),
-                Some(false) => operation(
-                    request_id,
-                    false,
-                    "08003",
-                    "connection not open",
-                    fetch.connection_id,
-                    None,
-                ),
-                Some(true) if mode == "bench-floor" => {
-                    // The null-result control has no cursor, so a fetch is the
-                    // same empty success.
-                    operation(request_id, true, "", "", fetch.connection_id, None)
-                }
-                Some(true) if mode == "fetch-wrong-body" => unexpected_body(request_id),
-                Some(true) if mode == "fetch-success-no-page" => {
-                    operation(request_id, true, "", "", fetch.connection_id, None)
-                }
-                Some(true) => {
-                    let key = (fetch.connection_id, fetch.statement_id);
-                    report_line(&format!(
-                        "fetch {} {} start_row={}",
-                        fetch.connection_id, fetch.statement_id, fetch.start_row
-                    ));
-                    if env_var("MOCK_SIDECAR_OVERSIZE_REPLY").as_deref() == Some("1") {
-                        // Ignore `max_bytes` and answer with a page over the
-                        // 64 MiB transport bound: the host must report one
-                        // per-request failure and keep the session usable.
-                        return Dispatch::new(operation(
-                            request_id,
-                            true,
-                            "",
-                            "",
-                            fetch.connection_id,
-                            Some(oversize_page()),
-                        ));
-                    }
-                    let page = if let Some(cursor) = session.catalog_cursors.get_mut(&key) {
-                        if fetch.bookmark != 0 && fetch.bookmark > cursor.total() {
-                            Err("invalid bookmark value")
-                        } else {
-                            Ok(cursor.take_page_request(
-                                fetch.max_rows,
-                                fetch.max_bytes,
-                                fetch.start_row,
-                                fetch.bookmark,
-                                fetch.bookmark_offset,
-                            ))
-                        }
-                    } else if let Some(snapshot) = session.static_snapshots.get(&key) {
-                        let total = snapshot.rows.len() as u64;
-                        if fetch.bookmark != 0 {
-                            // A bookmark names a snapshot row; the offset
-                            // moves the rowset start relative to it.
-                            if fetch.bookmark > total {
-                                Err("invalid bookmark value")
-                            } else {
-                                let target = i64::try_from(fetch.bookmark)
-                                    .unwrap_or(i64::MAX)
-                                    .saturating_add(fetch.bookmark_offset);
-                                Ok(if target < 1 {
-                                    Page {
-                                        first_row: 0,
-                                        row_count: total,
-                                        ..Default::default()
-                                    }
-                                } else if target > total as i64 {
-                                    Page {
-                                        first_row: target as u64,
-                                        row_count: total,
-                                        ..Default::default()
-                                    }
-                                } else {
-                                    static_page_from_rows(
-                                        &snapshot.rows,
-                                        target as u64,
-                                        fetch.max_rows,
-                                        fetch.max_bytes,
-                                    )
-                                })
-                            }
-                        } else {
-                            Ok(static_page_from_rows(
-                                &snapshot.rows,
-                                fetch.start_row,
-                                fetch.max_rows,
-                                fetch.max_bytes,
-                            ))
-                        }
-                    } else {
-                        Ok(take_pending_page(
-                            &mut session,
-                            key,
-                            fetch.max_rows,
-                            fetch.max_bytes,
-                        ))
-                    };
-                    match page {
-                        Ok(page) => {
-                            operation(request_id, true, "", "", fetch.connection_id, Some(page))
-                        }
-                        Err(message) => operation(
-                            request_id,
-                            false,
-                            "HY111",
-                            message,
-                            fetch.connection_id,
-                            None,
-                        ),
-                    }
-                }
-            },
-            request::Body::SetPos(set) => {
-                if mode == "set-pos" || mode == "bulk" {
-                    let (reply, set_pos_die) = set_pos_reply(request_id, &mut session, set);
-                    if set_pos_die {
-                        die_after = true;
-                    }
-                    reply
-                } else {
-                    operation(
-                        request_id,
-                        false,
-                        "HYC00",
-                        "SQLSetPos is not supported in this mode",
-                        set.connection_id,
-                        None,
-                    )
-                }
-            }
-            request::Body::Bulk(bulk) => {
-                if mode == "bulk" {
-                    bulk_reply(request_id, &mut session, bulk)
-                } else {
-                    operation(
-                        request_id,
-                        false,
-                        "HYC00",
-                        "SQLBulkOperations is not supported in this mode",
-                        bulk.connection_id,
-                        None,
-                    )
-                }
-            }
-            request::Body::Enumerate(enumerate) => enumerate_reply(request_id, &enumerate),
-            request::Body::DescribeParam(describe) => {
-                if mode == "describe-param-malformed" {
-                    describe_param_malformed(request_id)
-                } else if session.connections.get(&describe.connection_id) != Some(&true) {
-                    describe_param_failure(request_id, "08003", "connection not open")
-                } else if let Some(query) = session
-                    .prepared
-                    .get(&(describe.connection_id, describe.statement_id))
-                    .or_else(|| {
-                        session
-                            .direct_executed
-                            .get(&(describe.connection_id, describe.statement_id))
-                    })
-                {
-                    // The mock parses markers so the host's SQLDescribeParam
-                    // path is exercised without a real data source. The
-                    // prepared text wins; otherwise the retained direct
-                    // execute text answers while its cursor is live.
-                    let count = parameter_marker_count(query) as u32;
-                    if describe.parameter_number == 0 || describe.parameter_number > count {
-                        describe_param_failure(request_id, "07009", "invalid parameter number")
-                    } else {
-                        describe_param_success(request_id, describe.parameter_number)
-                    }
-                } else {
-                    describe_param_failure(request_id, "HY010", "statement is not prepared")
-                }
-            }
-            request::Body::EndTran(end_tran) => {
-                end_tran_reply(request_id, &mode, &mut session, end_tran)
-            }
-            request::Body::SetAttribute(set) => {
-                set_attribute_reply(request_id, &mode, &mut session, set)
-            }
-            request::Body::GetAttribute(get) => {
-                get_attribute_reply(request_id, &mode, &session, get)
-            }
-            request::Body::FreeStmt(free) => {
-                session
-                    .pending_fetch
-                    .remove(&(free.connection_id, free.statement_id));
-                session.clear_batch_results(free.connection_id, free.statement_id);
-                session
-                    .catalog_cursors
-                    .remove(&(free.connection_id, free.statement_id));
-                session
-                    .static_snapshots
-                    .remove(&(free.connection_id, free.statement_id));
-                session
-                    .prepared
-                    .remove(&(free.connection_id, free.statement_id));
-                session
-                    .direct_executed
-                    .remove(&(free.connection_id, free.statement_id));
-                session
-                    .statement_attributes
-                    .remove(&(free.connection_id, free.statement_id));
-                session.deactivate(free.connection_id, free.statement_id);
-                if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
-                    drop(
-                        std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(report)
-                            .and_then(|mut file| {
-                                writeln!(
-                                    file,
-                                    "free_stmt {} {}",
-                                    free.connection_id, free.statement_id
-                                )
-                            }),
-                    );
-                }
-                if mode == "free-stmt-fail" {
-                    operation(
-                        request_id,
-                        false,
-                        "HY000",
-                        "mock free_stmt failure",
-                        free.connection_id,
-                        None,
-                    )
-                } else {
-                    operation(request_id, true, "", "", free.connection_id, None)
-                }
-            }
-            request::Body::FreeCursor(free) => {
-                if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
-                    drop(
-                        std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(report)
-                            .and_then(|mut file| {
-                                writeln!(
-                                    file,
-                                    "free_cursor {} {}",
-                                    free.connection_id, free.statement_id
-                                )
-                            }),
-                    );
-                }
-                if mode == "free-cursor-fail" {
-                    operation(
-                        request_id,
-                        false,
-                        "HY000",
-                        "mock free_cursor failure",
-                        free.connection_id,
-                        None,
-                    )
-                } else {
-                    // A cursor close releases the active-cursor state (the
-                    // slot, pending page, catalog cursor, and static snapshot)
-                    // but keeps the prepared text, retained direct-execute
-                    // text, and statement attributes. It is idempotent.
-                    let key = (free.connection_id, free.statement_id);
-                    session.pending_fetch.remove(&key);
-                    session.catalog_cursors.remove(&key);
-                    session.static_snapshots.remove(&key);
-                    session.clear_batch_results(free.connection_id, free.statement_id);
-                    session.deactivate(free.connection_id, free.statement_id);
-                    operation(request_id, true, "", "", free.connection_id, None)
-                }
-            }
-            request::Body::MoreResults(more) => {
-                match session.connections.get(&more.connection_id) {
-                    None => operation(
-                        request_id,
-                        false,
-                        "HY000",
-                        "unknown connection id",
-                        more.connection_id,
-                        None,
-                    ),
-                    Some(false) => operation(
-                        request_id,
-                        false,
-                        "08003",
-                        "connection not open",
-                        more.connection_id,
-                        None,
-                    ),
-                    Some(true) if mode == "more-results-fail" => {
-                        let state =
-                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
-                        let message = env_var("MOCK_SIDECAR_MESSAGE")
-                            .unwrap_or_else(|| "mock more_results failure".to_owned());
-                        operation(
-                            request_id,
-                            false,
-                            &state,
-                            &message,
-                            more.connection_id,
-                            None,
-                        )
-                    }
-                    Some(true) if mode == "more-results-wrong-body" => unexpected_body(request_id),
-                    Some(true) if mode == "more-results-empty" => {
-                        operation(request_id, true, "", "", more.connection_id, None)
-                    }
-                    Some(true) => {
-                        let key = (more.connection_id, more.statement_id);
-                        report_line(&format!(
-                            "more_results {} {}",
-                            more.connection_id, more.statement_id
-                        ));
-                        let item = match session.batch_results.get_mut(&key) {
-                            Some(items) if !items.is_empty() => Some(items.remove(0)),
-                            _ => None,
-                        };
-                        match item {
-                            None => {
-                                // No batch remains (a single-statement execute
-                                // or an exhausted batch): NO_DATA. The
-                                // statement no longer holds the connection slot.
-                                session.batch_results.remove(&key);
-                                session.pending_fetch.remove(&key);
-                                session.deactivate(more.connection_id, more.statement_id);
-                                operation_with_status(
-                                    request_id,
-                                    OperationStatus::NoData,
-                                    "",
-                                    "",
-                                    more.connection_id,
-                                    None,
-                                    None,
-                                )
-                            }
-                            Some(BatchResult::Result { result, page }) => {
-                                // The next result set replaces the current
-                                // cursor and its pending page.
-                                session.pending_fetch.remove(&key);
-                                if session.batch_results.get(&key).is_some_and(Vec::is_empty) {
-                                    session.batch_results.remove(&key);
-                                    session.deactivate(more.connection_id, more.statement_id);
-                                }
-                                result_operation(request_id, more.connection_id, result, page)
-                            }
-                            Some(BatchResult::Count {
-                                affected,
-                                unavailable,
-                            }) => {
-                                session.pending_fetch.remove(&key);
-                                if session.batch_results.get(&key).is_some_and(Vec::is_empty) {
-                                    session.batch_results.remove(&key);
-                                    session.deactivate(more.connection_id, more.statement_id);
-                                }
-                                count_operation(
-                                    request_id,
-                                    more.connection_id,
-                                    affected,
-                                    unavailable,
-                                )
-                            }
-                            Some(BatchResult::Error {
-                                sql_state,
-                                error_message,
-                                diagnostics,
-                            }) => {
-                                session.pending_fetch.remove(&key);
-                                if session.batch_results.get(&key).is_some_and(Vec::is_empty) {
-                                    session.batch_results.remove(&key);
-                                    session.deactivate(more.connection_id, more.statement_id);
-                                }
-                                error_operation(
-                                    request_id,
-                                    more.connection_id,
-                                    &sql_state,
-                                    &error_message,
-                                    diagnostics,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            // The server SDK intercepts a matching cancel before this handler
-            // and answers the held call with HY008. These branches cover a
-            // direct-frame client: a matching cancel is acknowledged, and one
-            // with no held operation is rejected.
-            request::Body::Cancel(cancel) => {
-                if mode == "cancel-hang" {
-                    match held_connect {
-                        Some((held_id, _)) if held_id == cancel.target_request_id => {
-                            held_connect = None;
-                            response(
-                                request_id,
-                                response::Body::Cancel(CancelResponse {
-                                    target_request_id: cancel.target_request_id,
-                                    accepted: true,
-                                    success: true,
-                                    sql_state: String::new(),
-                                    error_message: String::new(),
-                                    diagnostics: Vec::new(),
-                                }),
-                            )
-                        }
-                        // Defensive: the host validates the cancel target
-                        // against its in-flight record before writing a frame.
-                        _ => response(
-                            request_id,
-                            response::Body::Cancel(CancelResponse {
-                                target_request_id: cancel.target_request_id,
-                                accepted: false,
-                                success: false,
-                                sql_state: "HY010".to_owned(),
-                                error_message: "no matching operation in flight".to_owned(),
-                                diagnostics: Vec::new(),
-                            }),
-                        ),
-                    }
-                } else if mode.starts_with("cancel-") || is_async_hold_mode(&mode) {
-                    if held_operation == Some(cancel.target_request_id) {
-                        response(
-                            request_id,
-                            response::Body::Cancel(CancelResponse {
-                                target_request_id: cancel.target_request_id,
-                                accepted: true,
-                                success: true,
-                                sql_state: String::new(),
-                                error_message: String::new(),
-                                diagnostics: Vec::new(),
-                            }),
-                        )
-                    } else {
-                        response(
-                            request_id,
-                            response::Body::Cancel(CancelResponse {
-                                target_request_id: cancel.target_request_id,
-                                accepted: false,
-                                success: false,
-                                sql_state: "HY010".to_owned(),
-                                error_message: "no matching operation in flight".to_owned(),
-                                diagnostics: Vec::new(),
-                            }),
-                        )
-                    }
-                } else {
-                    response(
-                        request_id,
-                        response::Body::Cancel(CancelResponse {
-                            target_request_id: cancel.target_request_id,
-                            accepted: false,
-                            success: false,
-                            sql_state: "HYC00".to_owned(),
-                            error_message: "mock sidecar does not support cancellation".to_owned(),
-                            diagnostics: Vec::new(),
-                        }),
-                    )
-                }
-            }
-        };
-
-        self.session = session;
-        self.env_live = env_live;
-        self.held_connect = held_connect;
-        self.held_operation = held_operation;
-
-        // Reply-level faults live in the transport-neutral dispatch.
-        if mode == "wrong-request-id" {
-            reply.request_id = reply.request_id.wrapping_add(1);
-        } else if mode == "no-response-body" {
-            reply.body = None;
-        }
-
-        Dispatch {
-            reply,
-            free_env,
-            die_after,
-            die_now,
-            skip_reply,
         }
     }
 }
@@ -6896,7 +2357,7 @@ mod grpc_mode {
     };
 
     use super::{
-        GRPC_USAGE, GetInfoValue, HangMode, MockState, Request, env_flag, env_list, env_var,
+        GRPC_USAGE, GetInfoValue, HangMode, MockState, Mode, Request, env_flag, env_list, env_var,
         get_info_values_fixture, hold, operation, report_line, request,
     };
 
@@ -6975,12 +2436,12 @@ mod grpc_mode {
             None
         };
 
-        let mode = env_var("MOCK_SIDECAR_MODE").unwrap_or_else(|| "ok".to_owned());
+        let mode = Mode::parse(&env_var("MOCK_SIDECAR_MODE").unwrap_or_else(|| "ok".to_owned()));
         let get_info_values = match get_info_values_fixture() {
             Ok(values) => values,
             Err(message) => usage_error(&message),
         };
-        if mode == "close" {
+        if mode.is_close() {
             return;
         }
         if let Some(value) = env_var("MOCK_SIDECAR_BIND_DELAY_MS") {
@@ -7294,7 +2755,7 @@ mod grpc_mode {
     }
 
     struct MockFactory {
-        mode: String,
+        mode: Mode,
         exit_on_free_env: bool,
         get_info_values: Vec<GetInfoValue>,
     }
@@ -7304,11 +2765,7 @@ mod grpc_mode {
 
         fn create(&self) -> Result<Self::Session, String> {
             Ok(MockSession {
-                state: MockState::new(
-                    self.mode.clone(),
-                    HangMode::Bounded,
-                    self.get_info_values.clone(),
-                ),
+                state: MockState::new(self.mode, HangMode::Bounded, self.get_info_values.clone()),
                 die_after: false,
                 exit_on_free_env: self.exit_on_free_env,
             })
@@ -7362,7 +2819,7 @@ mod grpc_mode {
 
     impl SessionHandler for MockSession {
         fn call(&mut self, request: Request, token: CancelToken) -> SessionReply {
-            if self.state.mode == "cancel-scan"
+            if self.state.mode.is_cancel_scan()
                 && let Some(request::Body::ExecDirect(exec)) = &request.body
                 && exec.query.contains(CANCEL_SCAN_QUERY)
             {
@@ -7388,7 +2845,7 @@ mod grpc_mode {
             if dispatch.die_after {
                 self.die_after = true;
             }
-            if dispatch.free_env && self.exit_on_free_env && self.state.mode != "hang" {
+            if dispatch.free_env && self.exit_on_free_env && !self.state.mode.is_hang_all() {
                 // The host ignores the `free_env` reply; exiting here makes
                 // the environment free observable as process death.
                 std::process::exit(0);
@@ -7437,35 +2894,212 @@ mod tests {
 
     #[test]
     fn mock_raw_sql_advertised() {
-        assert!(!raw_sql_advertised("ok"));
-        assert!(raw_sql_advertised("raw-sql"));
-        assert!(!raw_sql_advertised("bench"));
-        assert!(!raw_sql_advertised(""));
+        assert!(!Mode::parse("ok").raw_sql_advertised());
+        assert!(Mode::parse("raw-sql").raw_sql_advertised());
+        assert!(!Mode::parse("bench").raw_sql_advertised());
+        assert!(!Mode::parse("").raw_sql_advertised());
+    }
+
+    #[test]
+    fn mode_parser_maps_every_documented_and_handled_string() {
+        let cases = [
+            ("ok", Mode::Ok),
+            ("raw-sql", Mode::RawSql),
+            ("bench", Mode::Bench),
+            ("bench-floor", Mode::BenchFloor),
+            ("fail", Mode::Fail),
+            ("connect-fail-once", Mode::ConnectFailOnce),
+            ("connect-success-with-info", Mode::ConnectSuccessWithInfo),
+            ("exec-fail", Mode::ExecFail),
+            ("exec-no-data", Mode::ExecNoData),
+            ("exec-success-with-info", Mode::ExecSuccessWithInfo),
+            (
+                "exec-success-with-info-affected",
+                Mode::ExecSuccessWithInfoAffected,
+            ),
+            (
+                "exec-affected-rows-overflow",
+                Mode::ExecAffectedRowsOverflow,
+            ),
+            ("execute-fail", Mode::ExecuteFail),
+            ("execute-no-data", Mode::ExecuteNoData),
+            (
+                "execute-malformed-static-page",
+                Mode::ExecuteMalformedStaticPage,
+            ),
+            ("prepare-fail", Mode::PrepareFail),
+            ("static-malformed-row-count", Mode::StaticMalformedRowCount),
+            ("static-malformed-first-row", Mode::StaticMalformedFirstRow),
+            ("exec-malformed-cell", Mode::ExecMalformedCell),
+            ("tables-fail", Mode::TablesFail),
+            ("tables-no-result", Mode::TablesNoResult),
+            ("tables-no-result-with-info", Mode::TablesNoResultWithInfo),
+            ("tables-no-page", Mode::TablesNoPage),
+            ("columns-fail", Mode::ColumnsFail),
+            ("columns-no-result", Mode::ColumnsNoResult),
+            ("columns-no-result-with-info", Mode::ColumnsNoResultWithInfo),
+            ("columns-no-page", Mode::ColumnsNoPage),
+            ("columns-batches", Mode::ColumnsBatches),
+            ("primary-keys-fail", Mode::PrimaryKeysFail),
+            ("foreign-keys-fail", Mode::ForeignKeysFail),
+            ("statistics-fail", Mode::StatisticsFail),
+            ("special-columns-fail", Mode::SpecialColumnsFail),
+            ("procedures-fail", Mode::ProceduresFail),
+            ("table-privileges-fail", Mode::TablePrivilegesFail),
+            ("column-privileges-fail", Mode::ColumnPrivilegesFail),
+            ("procedure-columns-fail", Mode::ProcedureColumnsFail),
+            ("type-info-fail", Mode::TypeInfoFail),
+            ("type-info-no-result", Mode::TypeInfoNoResult),
+            ("type-info-no-page", Mode::TypeInfoNoPage),
+            ("type-info-malformed-page", Mode::TypeInfoMalformedPage),
+            (
+                "type-info-malformed-static-page",
+                Mode::TypeInfoMalformedStaticPage,
+            ),
+            ("type-info-wrong-body", Mode::TypeInfoWrongBody),
+            ("type-info-distinct", Mode::TypeInfoDistinct),
+            ("type-info-static", Mode::TypeInfoStatic),
+            ("type-info-extra-column", Mode::TypeInfoExtraColumn),
+            ("type-info-warn", Mode::TypeInfoWarn),
+            ("get-info-fail", Mode::GetInfoFail),
+            ("get-info-malformed", Mode::GetInfoMalformed),
+            ("browse-fail", Mode::BrowseFail),
+            ("browse-wrong-body", Mode::BrowseWrongBody),
+            ("browse-die", Mode::BrowseDie),
+            ("wrong-request-id", Mode::WrongRequestId),
+            ("no-response-body", Mode::NoResponseBody),
+            ("alloc-env-fail", Mode::AllocEnvFail),
+            ("bad-version", Mode::BadVersion),
+            ("die-after-env", Mode::DieAfterEnv),
+            ("die-after-connect", Mode::DieAfterConnect),
+            ("die-after-prepare", Mode::DieAfterPrepare),
+            ("die-after-execute", Mode::DieAfterExecute),
+            ("more-results-fail", Mode::MoreResultsFail),
+            ("more-results-wrong-body", Mode::MoreResultsWrongBody),
+            ("more-results-empty", Mode::MoreResultsEmpty),
+            ("free-stmt-fail", Mode::FreeStmtFail),
+            ("free-cursor-fail", Mode::FreeCursorFail),
+            ("free-connect-fail", Mode::FreeConnectFail),
+            (
+                "disconnect-and-free-connect-fail",
+                Mode::DisconnectAndFreeConnectFail,
+            ),
+            ("disconnect-wrong-body", Mode::DisconnectWrongBody),
+            ("disconnect-fail", Mode::DisconnectFail),
+            ("fetch-batches", Mode::FetchBatches),
+            ("fetch-wrong-body", Mode::FetchWrongBody),
+            ("fetch-success-no-page", Mode::FetchSuccessNoPage),
+            ("exec-direct-wrong-body", Mode::ExecDirectWrongBody),
+            ("describe-param-malformed", Mode::DescribeParamMalformed),
+            ("slow", Mode::Slow),
+            ("set-attribute-fail", Mode::SetAttributeFail),
+            ("get-attribute-fail", Mode::GetAttributeFail),
+            ("end-tran-fail", Mode::EndTranFail),
+            ("no-static-cursor", Mode::NoStaticCursor),
+            ("no-bookmarks", Mode::NoBookmarks),
+            ("no-output-parameters", Mode::NoOutputParameters),
+            ("set-pos", Mode::SetPos),
+            ("bulk", Mode::Bulk),
+            ("cancel-hang", Mode::CancelHang),
+            ("cancel-scan", Mode::CancelScan),
+            ("cancel-exec-direct", Mode::Cancel(Operation::ExecDirect)),
+            ("cancel-execute", Mode::Cancel(Operation::Execute)),
+            ("cancel-fetch", Mode::Cancel(Operation::Fetch)),
+            ("hang", Mode::Hang(None)),
+            ("async-hold", Mode::AsyncHold(None)),
+            ("auth-none", Mode::AuthNone),
+            ("auth-material-only", Mode::AuthMaterialOnly),
+            ("auth-config-only", Mode::AuthConfigOnly),
+            ("auth-both", Mode::AuthBoth),
+            ("auth-config-empty", Mode::AuthConfigEmpty),
+            ("auth-config-fail", Mode::AuthConfigFail),
+            ("auth-config-malformed", Mode::AuthConfigMalformed),
+            ("auth-config-hang", Mode::AuthConfigHang),
+            ("auth-reject", Mode::AuthReject),
+            ("auth-record", Mode::AuthRecord),
+            ("auth-reject-no-refresh", Mode::AuthRejectNoRefresh),
+            ("auth-refresh", Mode::AuthRefresh),
+            ("auth-refresh-reject", Mode::AuthRefreshReject),
+            ("auth-refresh-malformed", Mode::AuthRefreshMalformed),
+            ("auth-refresh-closed", Mode::AuthRefreshClosed),
+            ("auth-refresh-hang", Mode::AuthRefreshHang),
+            ("auth-refresh-cancel", Mode::AuthRefreshCancel),
+            ("close", Mode::Close),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(Mode::parse(text), expected, "mode {text}");
+        }
+    }
+
+    #[test]
+    fn mode_parser_keeps_parameterized_and_auth_prefix_semantics() {
+        let hang = Mode::parse("hang-get-tables");
+        assert!(hang.hang_matches(Operation::GetTables));
+        assert!(!hang.hang_matches(Operation::GetColumns));
+
+        let async_hold = Mode::parse("async-hold-exec-direct");
+        assert!(async_hold.is_async_hold());
+        assert!(async_hold.async_hold_matches(Operation::ExecDirect));
+
+        let cancel = Mode::parse("cancel-get-columns");
+        assert!(cancel.is_cancel_mode());
+        assert_eq!(cancel.cancel_operation(), Some(Operation::GetColumns));
+
+        let auth_unknown = Mode::parse("auth-custom");
+        assert_eq!(auth_unknown, Mode::AuthUnknown { refresh: false });
+        assert!(auth_unknown.is_auth_mode());
+        assert!(!auth_unknown.is_refresh_mode());
+        assert_eq!(auth_unknown.auth_bits(), (true, true));
+
+        let refresh_unknown = Mode::parse("auth-refresh-custom");
+        assert_eq!(refresh_unknown, Mode::AuthUnknown { refresh: true });
+        assert!(refresh_unknown.is_auth_mode());
+        assert!(refresh_unknown.is_refresh_mode());
+        assert_eq!(refresh_unknown.auth_bits(), (true, true));
+
+        // Unknown non-prefixed strings keep behaving like `ok`.
+        assert_eq!(Mode::parse("nonsense"), Mode::Ok);
+        assert_eq!(Mode::parse(""), Mode::Ok);
+        assert_eq!(
+            Mode::parse("hang-unknown"),
+            Mode::Hang(Some(Operation::Unknown))
+        );
+        assert!(!Mode::parse("hang-unknown").hang_matches(Operation::ExecDirect));
+        let cancel_unknown = Mode::parse("cancel-unknown");
+        assert_eq!(cancel_unknown, Mode::Cancel(Operation::Unknown));
+        assert!(cancel_unknown.is_cancel_mode());
+        assert_eq!(cancel_unknown.cancel_operation(), Some(Operation::Unknown));
+        let async_unknown = Mode::parse("async-hold-unknown");
+        assert_eq!(async_unknown, Mode::AsyncHold(Some(Operation::Unknown)));
+        assert!(async_unknown.is_async_hold());
+        assert!(!async_unknown.async_hold_matches(Operation::ExecDirect));
     }
 
     #[test]
     fn async_hold_mode_parser_selects_only_async_capable_operations() {
+        let all = Mode::parse("async-hold");
         for operation in ASYNC_HOLD_OPERATIONS {
-            assert!(async_hold_matches("async-hold", operation));
+            assert!(all.async_hold_matches(operation));
         }
-        assert!(!async_hold_matches("async-hold", "get_info"));
-        assert!(!async_hold_matches("async-hold", "set_attribute"));
-        assert!(!async_hold_matches("async-hold", "connect"));
-        assert!(!async_hold_matches("async-hold", "get_type_info"));
+        assert!(!all.async_hold_matches(Operation::GetInfo));
+        assert!(!all.async_hold_matches(Operation::SetAttribute));
+        assert!(!all.async_hold_matches(Operation::Connect));
+        assert!(!all.async_hold_matches(Operation::GetTypeInfo));
         for operation in ASYNC_HOLD_OPERATIONS {
-            let mode = format!("async-hold-{}", operation.replace('_', "-"));
-            assert!(async_hold_matches(&mode, operation));
-            assert!(is_async_hold_mode(&mode));
+            let suffix = operation.wire_name().replace('_', "-");
+            let mode = Mode::parse(&format!("async-hold-{suffix}"));
+            assert!(mode.async_hold_matches(operation));
+            assert!(mode.is_async_hold());
             for other in ASYNC_HOLD_OPERATIONS {
                 if other != operation {
-                    assert!(!async_hold_matches(&mode, other));
+                    assert!(!mode.async_hold_matches(other));
                 }
             }
         }
-        assert!(is_async_hold_mode("async-hold"));
-        assert!(!is_async_hold_mode("ok"));
-        assert!(!is_async_hold_mode("async"));
-        assert!(!async_hold_matches("async-hold-bogus", "exec_direct"));
+        assert!(Mode::parse("async-hold").is_async_hold());
+        assert!(!Mode::parse("ok").is_async_hold());
+        assert!(!Mode::parse("async").is_async_hold());
+        assert!(!Mode::parse("async-hold-bogus").async_hold_matches(Operation::ExecDirect));
         assert_eq!(
             async_hold_entered_line("exec_direct"),
             "async-hold entered exec_direct"
@@ -7610,7 +3244,7 @@ mod tests {
         guard.remove("MOCK_SIDECAR_WITHHOLD_CANCEL");
 
         let mut state = MockState::new(
-            "async-hold-exec-direct".to_owned(),
+            Mode::parse("async-hold-exec-direct"),
             HangMode::Bounded,
             Vec::new(),
         );
@@ -7673,7 +3307,7 @@ mod tests {
 
         // The default `ok` mode still refuses a direct cancel and advertises
         // `supports_cancel` through hello as before.
-        state.mode = "ok".to_owned();
+        state.mode = Mode::Ok;
         let hello = transaction_hello(&mut state, false);
         assert!(hello.supports_cancel);
         let cancel = state.dispatch(transaction_request(
@@ -9413,17 +5047,6 @@ mod tests {
     #[test]
     fn fixture_pairs_are_host_normalizer_output() {
         for pair in fixture_pairs() {
-            if pair.name == "direct-query.created_at_count_projection" {
-                // The host moves this region's `TOP` operand to the whole
-                // statement's trailing fetch clause, outside the fragment.
-                assert_eq!(
-                    pair.raw.replacen("select top 1000001 ", "select ", 1),
-                    pair.normalized,
-                    "{} TOP-removal relation",
-                    pair.name
-                );
-                continue;
-            }
             assert_eq!(
                 normalize_units(&units(&pair.raw)),
                 units(&pair.normalized),
@@ -9523,7 +5146,7 @@ mod tests {
     #[test]
     fn direct_query_cases_route_normalized_text() {
         let sums = "select sum(\"revenue\") as \"c1\", \
-                    sum(CAST(\"quantity\" AS DOUBLE PRECISION)) as \"c2\"";
+                    sum(convert(\"quantity\", sql_float)) as \"c2\"";
         assert_eq!(
             direct_query_case(&format!(
                 "{sums} where \"itbl\".\"created_at\" >= '2023-01-01 00:00:00' \
@@ -9545,19 +5168,20 @@ mod tests {
             Some("join-revenue-quantity")
         );
 
-        // There is no raw fallback: a `TOP` or `{ fn convert ... }` shape is
-        // not in the normalized catalog.
-        let raw_top = "select top 501 \"country\" from \"flex_odbc_test\".\"dbo\".\"customers\" \
-                       group by \"country\" order by \"country\"";
+        // `TOP` stays in the normalized text, so the fragment routes.
+        let top = "select top 501 \"country\" from \"flex_odbc_test\".\"dbo\".\"customers\" \
+                   group by \"country\" order by \"country\"";
         assert_eq!(
-            direct_query_case(raw_top).map(|case| case.name.as_str()),
-            None
+            direct_query_case(top).map(|case| case.name.as_str()),
+            Some("country-group")
         );
-        let raw_convert = "select sum({ fn convert(\"quantity\", sql_float) }) as \"c1\" \
-                           from \"flex_odbc_test\".\"dbo\".\"orders\"";
+
+        // The ODBC escape unwraps but its function name and type stay as is.
+        let convert = "select sum(convert(\"quantity\", sql_float)) as \"c1\" \
+                       from \"flex_odbc_test\".\"dbo\".\"orders\"";
         assert_eq!(
-            direct_query_case(raw_convert).map(|case| case.name.as_str()),
-            None
+            direct_query_case(convert).map(|case| case.name.as_str()),
+            Some("join-quantity")
         );
     }
 
@@ -10052,8 +5676,8 @@ mod tests {
             .reply
     }
 
-    fn transaction_state(mode: &str) -> (MockState, u64) {
-        let mut state = MockState::new(mode.to_owned(), HangMode::Bounded, Vec::new());
+    fn transaction_state(mode: Mode) -> (MockState, u64) {
+        let mut state = MockState::new(mode, HangMode::Bounded, Vec::new());
         let hello = transaction_hello(&mut state, true);
         assert!(hello.supports_transactions);
         let connection_id = transaction_alloc_connect(&mut state, 2);
@@ -10066,7 +5690,7 @@ mod tests {
         let guard = flex_odbc_test_support::EnvGuard::new();
         guard.remove("MOCK_SIDECAR_TRANSACTIONS");
         guard.remove("MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE");
-        let mut state = MockState::new("ok".to_owned(), HangMode::Bounded, Vec::new());
+        let mut state = MockState::new(Mode::Ok, HangMode::Bounded, Vec::new());
         let hello = transaction_hello(&mut state, true);
         assert!(!hello.supports_transactions);
         assert!(hello.supports_txn_capable);
@@ -10090,7 +5714,7 @@ mod tests {
         let guard = flex_odbc_test_support::EnvGuard::new();
         guard.set("MOCK_SIDECAR_TRANSACTIONS", "1");
         guard.remove("MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE");
-        let mut state = MockState::new("ok".to_owned(), HangMode::Bounded, Vec::new());
+        let mut state = MockState::new(Mode::Ok, HangMode::Bounded, Vec::new());
         let hello = transaction_hello(&mut state, false);
         assert!(!hello.supports_transactions);
         let connection_id = transaction_alloc_connect(&mut state, 2);
@@ -10267,7 +5891,7 @@ mod tests {
         guard.remove("MOCK_SIDECAR_MESSAGE");
         guard.remove("MOCK_SIDECAR_END_TRAN_NO_DATA");
         guard.remove("MOCK_SIDECAR_END_TRAN_UNEXPECTED");
-        let (mut state, connection_id) = transaction_state("ok");
+        let (mut state, connection_id) = transaction_state(Mode::Ok);
         let query = "select customer_id, name from customers order by customer_id";
 
         // Autocommit ON: a successful execute does not open a transaction.
@@ -10358,7 +5982,7 @@ mod tests {
         );
 
         // A failure fixture leaves the open transaction unchanged.
-        state.mode = "end-tran-fail".to_owned();
+        state.mode = Mode::EndTranFail;
         guard.set("MOCK_SIDECAR_SQLSTATE", "40001");
         guard.set("MOCK_SIDECAR_MESSAGE", "serialization failure");
         let reply = transaction_exec_direct(&mut state, 17, connection_id, 1, query);
@@ -10388,7 +6012,7 @@ mod tests {
         guard.remove("MOCK_SIDECAR_MESSAGE");
         guard.remove("MOCK_SIDECAR_END_TRAN_NO_DATA");
         guard.remove("MOCK_SIDECAR_END_TRAN_UNEXPECTED");
-        let (mut state, connection_id) = transaction_state("ok");
+        let (mut state, connection_id) = transaction_state(Mode::Ok);
 
         let reply = transaction_end_tran(&mut state, 10, connection_id, 0);
         assert_eq!(operation_of(&reply).sql_state, "HY012");
@@ -10402,7 +6026,7 @@ mod tests {
         assert!(operation_of(&reply).success);
 
         // The failure fixture uses the shared SQLSTATE/MESSAGE switches.
-        state.mode = "end-tran-fail".to_owned();
+        state.mode = Mode::EndTranFail;
         guard.set("MOCK_SIDECAR_SQLSTATE", "HYC00");
         guard.set("MOCK_SIDECAR_MESSAGE", "rollback unsupported");
         let reply = transaction_end_tran(&mut state, 14, connection_id, 2);
@@ -10410,7 +6034,7 @@ mod tests {
         assert!(!operation.success);
         assert_eq!(operation.sql_state, "HYC00");
         assert_eq!(operation.error_message, "rollback unsupported");
-        state.mode = "ok".to_owned();
+        state.mode = Mode::Ok;
 
         guard.set("MOCK_SIDECAR_END_TRAN_NO_DATA", "1");
         let reply = transaction_end_tran(&mut state, 15, connection_id, 1);
@@ -10432,7 +6056,7 @@ mod tests {
 
         // Without transaction support active the request is HYC00.
         guard.remove("MOCK_SIDECAR_TRANSACTIONS");
-        let mut default_state = MockState::new("ok".to_owned(), HangMode::Bounded, Vec::new());
+        let mut default_state = MockState::new(Mode::Ok, HangMode::Bounded, Vec::new());
         let hello = transaction_hello(&mut default_state, true);
         assert!(!hello.supports_transactions);
         let default_connection = transaction_alloc_connect(&mut default_state, 2);
@@ -10447,7 +6071,7 @@ mod tests {
         guard.set("MOCK_SIDECAR_TRANSACTIONS", "1");
         guard.remove("MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE");
         guard.remove("MOCK_SIDECAR_MODE");
-        let (mut state, connection_id) = transaction_state("ok");
+        let (mut state, connection_id) = transaction_state(Mode::Ok);
         let query = "select customer_id, name from customers order by customer_id";
 
         // Autocommit OFF with no transaction open disconnects normally.
@@ -10608,7 +6232,7 @@ mod tests {
 
     #[test]
     fn metadata_id_scope_resolution_and_catalog_dispatch() {
-        let mut state = MockState::new("ok".to_owned(), HangMode::Bounded, Vec::new());
+        let mut state = MockState::new(Mode::Ok, HangMode::Bounded, Vec::new());
         let connection_id = transaction_alloc_connect(&mut state, 1);
         transaction_connect(&mut state, 2, connection_id);
 

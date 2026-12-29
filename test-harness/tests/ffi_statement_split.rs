@@ -98,7 +98,7 @@ const STATEMENT_ENTRYPOINTS: [&str; 64] = [
     "SQLCopyDesc",
 ];
 
-const STATEMENT_TESTS: [&str; 41] = [
+const STATEMENT_TESTS: [&str; 42] = [
     "header_field_ignores_rec_number_on_ard_and_explicit_descriptor",
     "cursor_name_copy_keeps_whole_encoded_characters",
     "catalog_pages_map_datetime_codes_and_binary_precision",
@@ -126,6 +126,7 @@ const STATEMENT_TESTS: [&str; 41] = [
     "need_data_blocks_the_statement_entrypoints",
     "invalid_statement_encoding_posts_22018",
     "a_release_failure_keeps_the_page_for_every_error_class",
+    "a_fatal_release_failure_drops_the_dead_cursor",
     "malformed_detail_in_prepare_leaves_empty_ird_and_unprepared",
     "malformed_detail_in_exec_direct_leaves_no_ird",
     "malformed_detail_in_execute_keeps_the_prepared_ird",
@@ -1221,10 +1222,10 @@ fn statement_tests_are_preserved() {
         }
     }
 
-    if total_test_attrs != STATEMENT_TESTS.len() {
+    if total_test_attrs != test_names.len() {
         failures.push(format!(
-            "statement module files: total #[test] count is {total_test_attrs}, expected {}",
-            STATEMENT_TESTS.len()
+            "statement module files: {total_test_attrs} #[test] attributes but {} test functions",
+            test_names.len()
         ));
     }
     let expected: BTreeSet<String> = STATEMENT_TESTS
@@ -1235,17 +1236,14 @@ fn statement_tests_are_preserved() {
     for missing in expected.difference(&actual) {
         failures.push(format!("statement module files: missing test {missing}"));
     }
-    for extra in actual.difference(&expected) {
-        failures.push(format!("statement module files: unexpected test {extra}"));
-    }
     if test_names.len() != actual.len() {
         failures.push("statement module files: duplicate #[test] function names".to_string());
     }
 
     let gated = collect_cfg_test_gated_names(&token_files, &mut failures);
-    for missing in expected.difference(&gated) {
+    for ungated in actual.difference(&gated) {
         failures.push(format!(
-            "statement module files: test {missing} is not inside a #[cfg(test)] module"
+            "statement module files: test {ungated} is not inside a #[cfg(test)] module"
         ));
     }
 

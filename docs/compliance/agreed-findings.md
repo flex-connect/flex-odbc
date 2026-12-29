@@ -1,5 +1,13 @@
 # Agreed compliance findings
 
+Update (2026-12-29): C4-2 is fixed by task `c4-2-end-tran-gate`. The host
+asks the sidecar's `SQL_TXN_CAPABLE` and gates `SQL_ATTR_AUTOCOMMIT`,
+`SQLGetConnectAttr(SQL_ATTR_AUTOCOMMIT)`, and `SQLEndTran` forwarding on its
+value (ADR 0036 revised in place, still Proposed); `supports_transactions`
+(bit 23) is wire-compatibility only. `docs/developer/odbc-support.md` and
+`docs/developer/sidecar-guide.md` follow the revised ADR; the rule file
+`.claude/rules/odbc-connect.md` is operator-applied.
+
 Current state (2026-12-27): the recurring compliance audit re-verified the
 2026-12-16 Grok intake (C4-1..C4-24) against base `2120401d` (HEAD `b1dc7d0c`,
 branch `chore/audit-2026-12-26`). It minted **0 new findings** (no `C5` in that
@@ -68,7 +76,7 @@ C9–C13 were fixed between Grok's reviewed commit and the audit base.
 | ID | Prior | Current | Evidence |
 |---|---|---|---|
 | C4-1 (H1) | ACCEPT (High), tasked | **fixed** | `sdk/src/odbc/ffi/connection.rs:1151-1223` (`disconnect_observing`) and `:1226-1330` (`SQLDisconnect`): a non-observing failed notice tears down locally and returns `SQL_SUCCESS_WITH_INFO`/`01002`; a timeout keeps the connection with `HYT01`; the observing `25000` path keeps the connection with `SQL_ERROR`; other observing failures tear down and return `01002` SWI. Prior evidence (teardown then `SQL_ERROR`) no longer holds. |
-| C4-2 (H2) | Needs an ADR (High) | **disputed — fixed in code; ADR 0036 Proposed** | `sdk/src/odbc/handles/connection.rs:499-573` forwards `EndTranRequest` when `transaction_capable()` and autocommit is not `On`; `sdk/src/odbc/info.rs:904-944` forwards `SQL_TXN_CAPABLE` when `supports_txn_capable`; `sdk/src/odbc/ffi/connection.rs:1580-1584` refuses autocommit OFF with `HYC00` when the sidecar lacks `supports_transactions`. Prior evidence (host no-op, `SQL_TC_NONE`) no longer holds. Rule `.claude/rules/odbc-connect.md:100-108` is stale; doc-code-audit D89. |
+| C4-2 (H2) | Needs an ADR (High) | **fixed (2026-12-29, task c4-2-end-tran-gate)** | `sdk/src/odbc/info.rs` `txn_capable_value` reads the sidecar's `SQL_TXN_CAPABLE` (InfoType 46, bit 19) and `sdk/src/odbc/ffi/connection.rs` `gate_autocommit` implements the `SQL_TC_NONE` autocommit-only gate (`01S02`/ON, local getter, no 102 frame); `sdk/src/odbc/handles/connection.rs` and `handles/env.rs` `end_tran` forward only for capability 1–4; `sdk/src/odbc/connect.rs` records pre-connect 102 and replays it after connect. ADR 0036 revised in place (still Proposed); `docs/developer/odbc-support.md` and `sidecar-guide.md` updated. Prior evidence (host no-op, `HYC00` refusal, bit-23 gate) no longer holds. Rule `.claude/rules/odbc-connect.md` is operator-applied. |
 | C4-3 (H3) | Accepted by design (Low) | **by-design** | `sdk/src/odbc/ffi/allocation.rs:92-99` (ENV `establish_sidecar` failure writes stderr and returns `SQL_ERROR`). Prior evidence holds; citation refreshed from `:34-49`. |
 | C4-4 (H4) | Already tracked (Low) | **still open / already tracked** | `sdk/src/odbc/ffi/allocation.rs:199-219` `free_handle_impl` DBC path checks only live statements/descriptors then `dbc.release()`; no `connected` check. Prior evidence holds. |
 | C4-5 (H5) | ACCEPT (Low), tasked | **fixed** | `sdk/src/odbc/ffi/allocation.rs:236-249` `SQLFreeHandle(STMT)` in need-data → `HY010`; `sdk/src/odbc/ffi/cancel.rs:144-147` `NoOperation` clears `data_at_execution` and discards streamed state; `need_data_gate`/`streamed_phase_gate`/`active_phase_gate` applied across entrypoints. Prior evidence (no gate) no longer holds. |
@@ -97,7 +105,7 @@ C9–C13 were fixed between Grok's reviewed commit and the audit base.
 | ID | Sev | Category | Evidence | Status | One line | Owning area |
 |---|---|---|---|---|---|---|
 | C4-1 | High | C-HANDLE | reference-conflict | fixed | SQLDisconnect tears down locally, then returns SQL_ERROR. | `sdk/src/odbc/ffi/connection.rs` |
-| C4-2 | High | C-SQL | reference-conflict | decided 2026-12-27 — follow-up task pending | autocommit, SQLEndTran, and SQL_TXN_CAPABLE disagree. | `sdk/src/odbc/handles/connection.rs`, `sdk/src/odbc/info.rs`, `sdk/src/odbc/ffi/connection.rs` |
+| C4-2 | High | C-SQL | reference-conflict | fixed (2026-12-29, task c4-2-end-tran-gate) | autocommit, SQLEndTran, and SQL_TXN_CAPABLE disagree. | `sdk/src/odbc/handles/connection.rs`, `sdk/src/odbc/handles/env.rs`, `sdk/src/odbc/info.rs`, `sdk/src/odbc/connect.rs`, `sdk/src/odbc/ffi/connection.rs` |
 | C4-4 | Low | C-HANDLE | reference-silent | open (already tracked) | SQLFreeHandle(DBC) does not check `connected`. | `sdk/src/odbc/ffi/allocation.rs` |
 | C4-5 | Low | C-HANDLE | reference-conflict | fixed | no SQL_NEED_DATA gate; SQLCancel does not leave need-data. | `sdk/src/odbc/ffi/allocation.rs`, `sdk/src/odbc/ffi/cancel.rs`, `sdk/src/odbc/ffi/statement` |
 | C4-7 | Low–Medium | C-DIAG | reference-silent | fixed | one diagnostic per reply, native error always 0. | `proto/diagnostic.proto`, `sdk/src/odbc/response.rs`, `sdk/src/odbc/diag.rs` |
@@ -114,7 +122,7 @@ C9–C13 were fixed between Grok's reviewed commit and the audit base.
 | C4-22 | Medium | C-INFO | reference-conflict | fixed | ODBC 2.x applications get 3.x datetime SQL types. | `sdk/src/odbc/handles/env.rs`, `sdk/src/odbc/type_info.rs`, `sdk/src/odbc/ffi/statement` |
 | C4-23 | Medium | C-INFO | reference-conflict | fixed | capability metadata and type names. | `sdk/src/odbc/info.rs`, `sdk/src/odbc/type_info.rs` |
 | C5 | High | C-DIAG | reference-conflict | fixed (2026-12-28, task C5) | gRPC DeadlineExceeded is treated as a fatal protocol error (08S01) instead of a timeout (HYT00). | `sdk/src/ipc/grpc.rs`, `sdk/src/error.rs`, `sdk/src/odbc/response.rs` |
-| C6 | Medium | C-INFO | reference-conflict | open | many defined SQLGetInfo types still return the format default. | `sdk/src/odbc/info.rs` |
+| C6 | Medium | C-INFO | reference-conflict | fixed (2026-12-29, task C6) | many defined SQLGetInfo types still return the format default. | `sdk/src/odbc/info.rs`, `sdk/src/odbc_info.rs` |
 | C7 | Medium | C-SQL | reference-conflict | open | ODBC escape sequences are only partly translated (default tsql profile lacks Appendix E renames; postgres pass-through). | `sdk/src/odbc/sql_normalize`, `sdk/src/odbc/info.rs` |
 | C8 | Medium | C-INFO | reference-conflict | open | SQLGetFunctions reports SQLBrowseConnect as supported even when the sidecar cannot do it. | `sdk/src/odbc/functions.rs`, `sdk/src/odbc/connect.rs` |
 | C9 | Medium | C-FETCH | reference-conflict | fixed (#955) | bound-column interval reads ignore the ARD interval precision. | `sdk/src/odbc/result_set.rs`, `sdk/src/odbc/convert/to_c.rs`, `sdk/src/odbc/ffi/statement/fetch.rs` |
@@ -156,6 +164,11 @@ under each item.
   match this decision; a follow-up task/ADR revision is needed, and the rule
   `.claude/rules/odbc-connect.md:100-108` and `odbc-support.md:42` are updated
   with that follow-up.
+- **Status (2026-12-29).** Fixed by task `c4-2-end-tran-gate`: ADR 0036 revised
+  in place (still Proposed) with the `SQL_TXN_CAPABLE` gate and host-local
+  `01S02`/ON substitution, `docs/developer/odbc-support.md` and
+  `docs/developer/sidecar-guide.md` updated, and the code and tests
+  aligned. `.claude/rules/odbc-connect.md` is operator-applied.
 
 ### C4-19 / F2 — parameter arrays and ADR 0029
 
@@ -215,10 +228,11 @@ None. No finding was withdrawn.
 
 Ranked by client impact among the items still open or disputed:
 
-1. **C4-2 (H2, High, decided 2026-12-27)** — follow-up task pending: option
-   (1) autocommit-only host gate driven by the sidecar's `SQL_TXN_CAPABLE`
-   answer, default autocommit ON, autocommit mode decides `SQLEndTran`
-   behavior; ADR 0036 revision and the rule/`odbc-support.md` update.
+1. **C4-2 (H2, High, decided 2026-12-27)** — fixed (2026-12-29, task
+   `c4-2-end-tran-gate`): option (1) autocommit-only host gate driven by the
+   sidecar's `SQL_TXN_CAPABLE` answer, default autocommit ON, autocommit mode
+   decides `SQLEndTran` behavior; ADR 0036 revised in place and
+   `odbc-support.md`/`sidecar-guide.md` updated.
 2. **C4-19 (F2, Medium, decided 2026-12-27)** — ADR 0029 accepted and
    `.claude/rules/odbc-info.md:52-55` updated; fixed.
 3. **C4-4 (H4, Low, already tracked)** — direct-host childless connected-DBC
@@ -374,8 +388,11 @@ above; the C4-* sections below keep their original line numbers and carry a
   match this decision; a follow-up task/ADR revision is needed, and the rule
   `.claude/rules/odbc-connect.md:100-108` and `odbc-support.md:42` are updated
   with that follow-up.
-- **Status (2026-12-27).** Decided — follow-up task pending; see "Disputed —
-  human decision required".
+- **Status (2026-12-29).** Fixed by task `c4-2-end-tran-gate`: the
+  `SQL_TXN_CAPABLE` gate, host-local `01S02`/ON substitution, pre-connect
+  record/replay, `SQLEndTran` DBC/ENV forwarding with capability 1–4, and the
+  `SQLDisconnect` observing path are implemented; ADR 0036 is revised in place
+  (still Proposed), and `.claude/rules/odbc-connect.md` is operator-applied.
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 H1 (matched; residual
   `SQL_AUTOCOMMIT_OFF` refused with `HYC00` for non-transaction sidecars; Grok
   recommends `01S02` substitution, which is design option (1) in the Disputed
@@ -1130,7 +1147,7 @@ Grok's progress table; three ours-only sub-claims are listed below).
 
 | Grok | Grok severity | Deliverable entry | Disposition / note |
 |---|---|---|---|
-| H1 | High | C4-2 (H2, decided 2026-12-27) | `SQL_AUTOCOMMIT_OFF` refused with `HYC00` for non-transaction sidecars; Grok recommends `01S02` substitution (design option 1 in the Disputed section). Owner decision: agree with option (1) but ask the sidecar `SQL_TXN_CAPABLE` and use it. |
+| H1 | High | C4-2 (H2, decided 2026-12-27; fixed 2026-12-29, task `c4-2-end-tran-gate`) | `SQL_AUTOCOMMIT_OFF` refused with `HYC00` for non-transaction sidecars; Grok recommends `01S02` substitution (design option 1 in the Disputed section). Owner decision: agree with option (1) but ask the sidecar `SQL_TXN_CAPABLE` and use it. Fixed with the `SQL_TXN_CAPABLE` gate and `01S02`/ON substitution. |
 | Minor 1 | Low | C4-15 (B2, open) | Bound ANSI character truncation can split a DBCS character. |
 | Minor 2 | Low | C4-21 (F4, by-design) | `SQLCloseCursor`/`SQLFreeStmt(SQL_CLOSE)` can leave the cursor open. |
 | Minor 3 | Low | C4-3 (H3, by-design) | `SQLAllocHandle(ENV)` failure has no diagnostic. |
@@ -1141,7 +1158,8 @@ Grok's progress table; three ours-only sub-claims are listed below).
 
 Grok's progress table also confirms the status of all 24 Dec 16 findings
 (C4-1..C4-24): F1, H1, H5, D1–D6, B1, B4, F5, F6 fixed; H2 partly fixed
-(C4-2 decided 2026-12-27, follow-up task pending); H3, H6, D7, F4, F7 by
+(C4-2 decided 2026-12-27, fixed 2026-12-29 by task `c4-2-end-tran-gate`);
+H3, H6, D7, F4, F7 by
 design; H4, B2 tracked; B3, F3 refuted; F2 fixed in code (C4-19 decided
 2026-12-27: ADR 0029 accepted and `.claude/rules/odbc-info.md:52-55` updated).
 
@@ -1150,7 +1168,7 @@ design; H4, B2 tracked; B3, F3 refuted; F2 fixed in code (C4-19 decided
 | Grok | New ID | Severity | One line | Status |
 |---|---|---|---|---|
 | H2 | C5 | High | gRPC `DeadlineExceeded` maps to fatal `Protocol`; a query timeout can shut down the session instead of `HYT00` | fixed (2026-12-28, task C5) |
-| M1 | C6 | Medium | Many defined `SQLGetInfo` types still return the format default (residual of C4-23/F6) | open |
+| M1 | C6 | Medium | Many defined `SQLGetInfo` types still return the format default (residual of C4-23/F6) | fixed (2026-12-29, task C6) |
 | M2 | C7 | Medium | ODBC escape sequences are only partly translated (default `tsql` profile lacks Appendix E renames; `postgres` pass-through) | open |
 | M3 | C8 | Medium | `SQLGetFunctions` reports `SQLBrowseConnect` as supported even when the sidecar cannot do it | open |
 | M4 | C9 | Medium | Bound-column interval reads ignore the ARD interval precision | fixed (#955; bound-column; streamed output-parameter residual noted) |
@@ -1239,9 +1257,10 @@ ours-only sub-claims are not in Grok's review:
   defaults, or have each sidecar advertise them through `get_info_values`; make
   `SQL_DESCRIBE_PARAMETER` follow the same sidecar capability that
   `SQLGetFunctions` uses.
-- **Status (2026-12-27).** Open (Medium). From the Grok review reconciliation
-  (Grok 2026-12-24 M1, residual of Dec 16 F6 / C4-23); re-verified at HEAD
-  `b1dc7d0c`.
+- **Status (2026-12-29).** Fixed (task C6): ten defined InfoTypes now return
+  honest connection-scoped host defaults and `SQL_DESCRIBE_PARAMETER` follows
+  the `SQLGetFunctions` capability. From the Grok review reconciliation
+  (Grok 2026-12-24 M1, residual of Dec 16 F6 / C4-23).
 
 #### C7 — M2 — Medium — ODBC escape sequences are only partly translated
 
@@ -1397,7 +1416,9 @@ ours-only sub-claims are not in Grok's review:
 - C4-2 and C4-19 were decided by the owner on 2026-12-27: C4-2 follows the
   ODBC standard (default autocommit ON, ask the sidecar `SQL_TXN_CAPABLE` and
   use it, autocommit mode decides `SQLEndTran` behavior; option (1) gate for
-  `SQL_TC_NONE`); C4-19 accepts ADR 0029 and updates the rule.
+  `SQL_TC_NONE`); C4-19 accepts ADR 0029 and updates the rule. C4-2 is fixed
+  as of 2026-12-29 by task `c4-2-end-tran-gate` (ADR 0036 revised in place,
+  still Proposed).
 - C9 (Grok M4) is fixed for the bound-column path by #955. The streamed
   output-parameter read (`sdk/src/odbc/result_set.rs:1505`) still calls
   `convert` with the default interval precision; whether the APD/IPD interval

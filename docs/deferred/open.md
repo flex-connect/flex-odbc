@@ -3,6 +3,11 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-29-sqlnumparams-bracketed-identifier-capture-deviation — SQLNumParams replay scenario prepare_marker_in_quoted_identifiers is a SQLSRV32 bracketed-identifier capture deviation — open
+- Function: SQLNumParams
+- Needed: SQLSRV32 treats the `?` inside `[name?column]` as identifier text and reports 0 markers; ADR 0043 decision 3 makes `[` ordinary text for every profile, so the host reports 1. The frozen baseline is unchanged; the scenario is in PENDING_REPLAY.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-29-sqlnumparams-bracketed-identifier-capture-deviation`
+
 ### DEF-2026-12-26-token-opt-compaction-window — compaction window 256000 -> 192000/160000 decision waits for a week of per-model usage data — open
 - Function: tooling
 - Needed: the token-optimization analysis says 256000 is cheapest at today's uncached rate and 192000 is ~+4.7% cost for ~32% less prompt volume (160000 only holds ~94.3% cache hit); keep 256000 until a week of normal lane traffic with the per-model `usage-model` logging from PR #993, then run `.\scripts\queue-usage.ps1 -Days 7` and decide against the gate (cache hit >= 95%, cost <= baseline, rework not rising). Operator-applied setting in `.claude/settings.local.json`; not a repo change.

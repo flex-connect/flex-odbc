@@ -52,6 +52,7 @@ fn config_with(provider: Option<&str>) -> DriverConfig {
         grpc_auth: Default::default(),
         setup_schema: None,
         setup_provider: provider.map(str::to_owned),
+        setup_provider_sha256: None,
         transport_idle_timeout: None,
         transport_max_call: flex_odbc::config::DEFAULT_TRANSPORT_MAX_CALL,
         info_overrides: Vec::new(),

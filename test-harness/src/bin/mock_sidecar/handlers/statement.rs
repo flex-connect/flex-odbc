@@ -360,7 +360,7 @@ pub(crate) fn exec_direct_response(
     request_id: u64,
     exec: &ExecDirectRequest,
     query: &str,
-    mode: &str,
+    mode: Mode,
 ) -> Response {
     let statements = split_batch(query);
     if statements.len() > 1 {
@@ -397,7 +397,7 @@ pub(crate) fn exec_direct_response(
             None,
         );
     }
-    if mode == "exec-no-data" {
+    if matches!(mode, Mode::ExecNoData) {
         // A searched statement that affected no rows: no payload and no
         // diagnostic, expressed through the explicit status.
         operation_with_status(
@@ -409,7 +409,7 @@ pub(crate) fn exec_direct_response(
             None,
             None,
         )
-    } else if mode == "exec-success-with-info" {
+    } else if matches!(mode, Mode::ExecSuccessWithInfo) {
         // A successful statement with an informational SQLSTATE, carrying the
         // same modeled Result/Page as a plain success.
         operation_with_status(
@@ -421,7 +421,7 @@ pub(crate) fn exec_direct_response(
             Some(demo_result(query)),
             Some(demo_page(query)),
         )
-    } else if mode == "exec-success-with-info-affected" {
+    } else if matches!(mode, Mode::ExecSuccessWithInfoAffected) {
         // A searched DML that warns: the affected count is cached and the
         // warning SQLSTATE is posted. No result or page is carried.
         response(
@@ -442,7 +442,7 @@ pub(crate) fn exec_direct_response(
                 bulk_rows: Vec::new(),
             }),
         )
-    } else if mode == "exec-affected-rows-overflow" {
+    } else if matches!(mode, Mode::ExecAffectedRowsOverflow) {
         // A success reply whose affected-row count does not fit SQLLEN, so the
         // host rejects the malformed count with HY000.
         affected_rows_operation(request_id, exec.connection_id, u64::MAX)
@@ -458,7 +458,7 @@ pub(crate) fn exec_direct_response(
             exec.connection_id,
             None,
         )
-    } else if mode == "exec-fail" {
+    } else if matches!(mode, Mode::ExecFail) {
         let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
         let message =
             env_var("MOCK_SIDECAR_MESSAGE").unwrap_or_else(|| "mock execute failure".to_owned());
@@ -531,12 +531,12 @@ pub(crate) fn exec_direct_response(
         if exec.static_cursor {
             let (snapshot, mut page) =
                 static_snapshot(query, exec.row_limit, exec.max_rows, exec.max_bytes);
-            if mode == "static-malformed-row-count" {
+            if matches!(mode, Mode::StaticMalformedRowCount) {
                 // A non-empty page that claims a smaller snapshot than the
                 // rows it returned.
                 page.row_count = 1;
                 page.has_more = false;
-            } else if mode == "static-malformed-first-row" {
+            } else if matches!(mode, Mode::StaticMalformedFirstRow) {
                 // A non-empty page that does not report its first row.
                 page.first_row = 0;
             } else {
@@ -551,7 +551,7 @@ pub(crate) fn exec_direct_response(
                     .insert((exec.connection_id, exec.statement_id), snapshot);
             }
             result_operation(request_id, exec.connection_id, demo_result(query), page)
-        } else if mode == "exec-malformed-cell" {
+        } else if matches!(mode, Mode::ExecMalformedCell) {
             let mut page = demo_page(query);
             // Replace the first cell with a value from the wrong type family;
             // the fetch succeeds and the host rejects the read.
@@ -561,7 +561,10 @@ pub(crate) fn exec_direct_response(
             result_operation(request_id, exec.connection_id, demo_result(query), page)
         } else if matches!(
             mode,
-            "fetch-batches" | "fetch-wrong-body" | "fetch-success-no-page" | "cancel-fetch"
+            Mode::FetchBatches
+                | Mode::FetchWrongBody
+                | Mode::FetchSuccessNoPage
+                | Mode::Cancel(Operation::Fetch)
         ) && !query.contains("where 1 = 0")
         {
             let mut full = demo_page(query);
@@ -579,7 +582,7 @@ pub(crate) fn exec_direct_response(
                 }
             };
             result_operation(request_id, exec.connection_id, demo_result(query), first)
-        } else if mode == "bench" {
+        } else if matches!(mode, Mode::Bench) {
             let entry = bench_entry(query, effective_page_bound(exec.max_rows));
             if let Some(remainder) = entry.remainder {
                 session
@@ -587,7 +590,7 @@ pub(crate) fn exec_direct_response(
                     .insert((exec.connection_id, exec.statement_id), remainder);
             }
             result_operation(request_id, exec.connection_id, entry.result, entry.page)
-        } else if mode == "bench-floor" {
+        } else if matches!(mode, Mode::BenchFloor) {
             // The null-result control: a success with no columns and no cursor.
             session.deactivate(exec.connection_id, exec.statement_id);
             operation(request_id, true, "", "", exec.connection_id, None)
@@ -736,15 +739,15 @@ pub(crate) fn count_operation(
     )
 }
 
-/// Byte offsets of `?` markers outside SQL literals, quoted or bracketed
-/// identifiers, and `--`/`/* */` comments, matching the host's scan.
+/// Byte offsets of `?` markers outside SQL literals, quoted identifiers, and
+/// `--`/`/* */` comments, matching the host's scan. Brackets are ordinary text
+/// under the dialect-neutral profile, so `[?]` contains one marker.
 pub(crate) fn marker_positions(query: &str) -> Vec<usize> {
     #[derive(Clone, Copy, PartialEq)]
     enum State {
         Plain,
         Single,
         Double,
-        Bracket,
         LineComment,
         BlockComment,
     }
@@ -759,7 +762,6 @@ pub(crate) fn marker_positions(query: &str) -> Vec<usize> {
             State::Plain => match byte {
                 b'\'' => state = State::Single,
                 b'"' => state = State::Double,
-                b'[' => state = State::Bracket,
                 b'-' if bytes.get(index + 1) == Some(&b'-') => {
                     state = State::LineComment;
                     index += 1;
@@ -787,11 +789,6 @@ pub(crate) fn marker_positions(query: &str) -> Vec<usize> {
                     } else {
                         state = State::Plain;
                     }
-                }
-            }
-            State::Bracket => {
-                if byte == b']' {
-                    state = State::Plain;
                 }
             }
             State::LineComment => {
@@ -1141,7 +1138,7 @@ pub(crate) fn execute_prepared(
     row_limit: u64,
     max_rows: u32,
     max_bytes: u32,
-    mode: &str,
+    mode: Mode,
 ) -> Response {
     let statements = split_batch(query);
     if statements.len() > 1 {
@@ -1190,7 +1187,7 @@ pub(crate) fn execute_prepared(
         session.activate(connection_id, statement_id);
         if static_cursor {
             let (snapshot, mut page) = static_snapshot(query, row_limit, max_rows, max_bytes);
-            if mode == "execute-malformed-static-page" {
+            if matches!(mode, Mode::ExecuteMalformedStaticPage) {
                 // A rejected static page whose reply also names an extra
                 // column. The host must not install the rejected result's
                 // metadata on the statement.
@@ -1211,7 +1208,7 @@ pub(crate) fn execute_prepared(
                 .insert((connection_id, statement_id), snapshot);
             return result_operation(request_id, connection_id, demo_result(query), page);
         }
-        if mode == "bench" {
+        if matches!(mode, Mode::Bench) {
             let entry = bench_entry(query, effective_page_bound(max_rows));
             if let Some(remainder) = entry.remainder {
                 session
@@ -1220,7 +1217,7 @@ pub(crate) fn execute_prepared(
             }
             return result_operation(request_id, connection_id, entry.result, entry.page);
         }
-        if mode == "bench-floor" {
+        if matches!(mode, Mode::BenchFloor) {
             // The null-result control: a success with no columns and no cursor.
             session.deactivate(connection_id, statement_id);
             return operation(request_id, true, "", "", connection_id, None);
@@ -1985,8 +1982,8 @@ pub(crate) fn parameter_array_response(
     let reply_limit = env_var("MOCK_SIDECAR_PARAMETER_ARRAY_REPLY_LIMIT")
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|limit| *limit > 0 && *limit < set_count);
-    let malformed =
-        env_var("MOCK_SIDECAR_PARAMETER_ARRAY_MALFORMED_REPLY").filter(|mode| mode != "non-array");
+    let malformed = env_var("MOCK_SIDECAR_PARAMETER_ARRAY_MALFORMED_REPLY")
+        .filter(|value| value != "non-array");
     let value_count = parameters
         .iter()
         .filter(|parameter| parameter.value.is_some())

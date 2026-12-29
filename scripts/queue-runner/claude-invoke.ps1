@@ -334,6 +334,8 @@ function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '
         $reason = ''
         $progressSeen = 0
         $earlySubmitted = $false
+        $conflictResult = $null
+        $conflictBranch = ''
         if ($TaskId) {
             try {
                 $initial = Find-Task (Read-Queue) $TaskId
@@ -377,7 +379,15 @@ function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '
                     $progressSeen = $progress.Count
 
                     if (-not $earlySubmitted -and (Test-EarlyPrSubmit $current $earlySubmitted)) {
-                        if (Invoke-EarlyPrSubmit $TaskId) { $earlySubmitted = $true }
+                        $earlyResult = Invoke-EarlyPrSubmit $TaskId
+                        if ($earlyResult -and $earlyResult.Submitted) {
+                            $earlySubmitted = $true
+                            if ((Get-EarlyPrSubmitAction $earlyResult) -eq 'abort') {
+                                $conflictResult = $earlyResult
+                                $conflictBranch = if ($current.PSObject.Properties['branch']) { [string]$current.branch } else { '' }
+                                break
+                            }
+                        }
                     }
 
                     if ($StageTimeoutMinutes -gt 0 -and $current.claimed_at) {
@@ -394,7 +404,7 @@ function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '
             }
         }
 
-        if ($timedOut -or $aborted) { try { $proc.Kill($true) } catch { } }
+        if ($timedOut -or $aborted -or $null -ne $conflictResult) { try { $proc.Kill($true) } catch { } }
         $proc.WaitForExit()
 
         # Close the job handle before reading the pipes: closing it kills any
@@ -411,6 +421,40 @@ function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '
         $stderrText = Get-BoundedReadResult $stderr $proc.StandardError 10
         $parsed = ConvertFrom-ClaudeOutput $stdoutText
         Add-ClaudeUsage $parsed $Label
+
+        if ($null -ne $conflictResult) {
+            $repaired = $false
+            $repairReason = ''
+            try {
+                $repair = Invoke-EarlyPrConflictRepair -TaskId $TaskId -PrNumber ([string]$conflictResult.PrNumber) -Branch $conflictBranch
+                if ((Get-EarlyPrRepairDecision $repair) -eq 'restart') {
+                    $repaired = $true
+                } else {
+                    $repairReason = if ($repair.Reason) { [string]$repair.Reason } else { 'early PR conflict repair did not confirm a repair' }
+                }
+            } catch {
+                $repairReason = $_.Exception.Message
+            }
+            if ($repaired) {
+                return Invoke-Claude -Brief $Brief -TimeoutMinutes $TimeoutMinutes -TaskId $TaskId `
+                    -StageTimeoutMinutes $StageTimeoutMinutes -PermissionMode $PermissionMode `
+                    -DisallowedTools $DisallowedTools -Agent $Agent -Label $Label `
+                    -AbortWhenNotBlocked:$AbortWhenNotBlocked
+            }
+            $failure = 'early PR #{0} conflict repair failed: {1}' -f $conflictResult.PrNumber, $repairReason
+            Write-RunnerLog ('    ' + $failure)
+            return [pscustomobject]@{
+                TimedOut   = $false
+                Aborted    = $false
+                Reason     = $failure
+                ExitCode   = 1
+                Stdout     = $parsed.Text
+                Stderr     = $repairReason
+                Usage      = $parsed.Usage
+                CostUsd    = $parsed.CostUsd
+                ModelUsage = $parsed.ModelUsage
+            }
+        }
 
         return [pscustomobject]@{
             TimedOut   = $timedOut

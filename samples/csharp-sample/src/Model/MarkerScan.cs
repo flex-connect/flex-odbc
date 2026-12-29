@@ -5,9 +5,9 @@ namespace FlexOdbc.Sidecar.CSharp.Model;
 /// <summary>
 /// The <c>?</c> marker scan used by the starter's retained <c>prepare</c> and
 /// <c>describe_param</c> handlers. It mirrors the host's <c>SQLNumParams</c>
-/// scan: string literals, quoted and bracketed identifiers, and <c>--</c> /
-/// nested <c>/* */</c> comments hide a marker, and an unterminated construct
-/// swallows the rest of the text.
+/// scan: string literals, quoted identifiers, and <c>--</c> / nested
+/// <c>/* */</c> comments hide a marker, brackets are ordinary text, and an
+/// unterminated construct swallows the rest of the text.
 /// </summary>
 public static class MarkerScan
 {
@@ -24,9 +24,6 @@ public static class MarkerScan
                 case '\'':
                 case '"':
                     index = SkipQuoted(query, index, character);
-                    break;
-                case '[':
-                    index = SkipBracketed(query, index);
                     break;
                 case '-' when index + 1 < query.Length && query[index + 1] == '-':
                     index = SkipLineComment(query, index);
@@ -58,34 +55,6 @@ public static class MarkerScan
             if (query[index] == delimiter)
             {
                 if (index + 1 < query.Length && query[index + 1] == delimiter)
-                {
-                    index += 2;
-                }
-                else
-                {
-                    return index + 1;
-                }
-            }
-            else
-            {
-                index++;
-            }
-        }
-        return query.Length;
-    }
-
-    /// <summary>
-    /// The first index after a bracketed identifier that opens at
-    /// <paramref name="start"/>, honoring the <c>]]</c> escape.
-    /// </summary>
-    private static int SkipBracketed(string query, int start)
-    {
-        int index = start + 1;
-        while (index < query.Length)
-        {
-            if (query[index] == ']')
-            {
-                if (index + 1 < query.Length && query[index + 1] == ']')
                 {
                     index += 2;
                 }

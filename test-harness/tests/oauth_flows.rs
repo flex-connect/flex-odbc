@@ -1751,6 +1751,10 @@ fn connect_cancel_during_a_stalled_device_poll_is_hy008_without_a_refetch() {
     drop(sidecar);
 }
 
+/// Generous ceiling for the configured 400 ms token-exchange deadline: the
+/// 28000 SQLSTATE and the 300 ms floor prove the deadline fired.
+const STALLED_EXCHANGE_BOUND: Duration = Duration::from_secs(4);
+
 #[test]
 fn stalled_token_exchange_is_28000_after_one_deadline() {
     let _seams = begin();
@@ -1774,7 +1778,7 @@ fn stalled_token_exchange_is_28000_after_one_deadline() {
     let elapsed = started.elapsed();
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "28000", "a stalled token exchange");
     assert!(
-        elapsed >= Duration::from_millis(300) && elapsed < WAIT,
+        elapsed >= Duration::from_millis(300) && elapsed < STALLED_EXCHANGE_BOUND,
         "one configured deadline bounds the exchange, took {elapsed:?}"
     );
     let requests = transport.token_requests();

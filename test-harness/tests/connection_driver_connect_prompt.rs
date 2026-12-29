@@ -3159,12 +3159,21 @@ fn driver_connect_complete_28000_retry_replays_pre_connect_attributes() {
         "the retry did not release the failed connection: {report}"
     );
     assert!(
-        between.contains(&"request set_attribute"),
-        "the retry did not replay the pre-connect attribute: {report}"
+        !between.contains(&"request set_attribute"),
+        "the recorded autocommit replays only after a successful connect: {report}"
     );
     assert!(
-        report_count(&report, "request set_attribute") >= 2,
-        "the pre-connect attribute was not set and replayed: {report}"
+        report_count(&report, "request set_attribute") >= 1,
+        "the pre-connect autocommit was not replayed after connect: {report}"
+    );
+    let set_attribute_lines: Vec<usize> = report
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| (line == "request set_attribute").then_some(index))
+        .collect();
+    assert!(
+        set_attribute_lines.iter().all(|index| *index > connects[1]),
+        "the autocommit replay must follow the successful connect: {report}"
     );
     free_pair(env, dbc);
 }

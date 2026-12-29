@@ -65,8 +65,11 @@ pub enum ConfigError {
     #[error("invalid SidecarLaunchArgs: {reason}")]
     InvalidLaunchArgs { value: String, reason: &'static str },
 
-    #[error("invalid SidecarLaunchSha256 '{value}': expected 64 hexadecimal characters")]
-    InvalidLaunchSha256 { value: String },
+    #[error("invalid {property} '{value}': expected 64 hexadecimal characters")]
+    InvalidLaunchSha256 {
+        property: &'static str,
+        value: String,
+    },
 
     #[error("could not choose a loopback port for the launched sidecar: {reason}")]
     LaunchPortUnavailable { reason: String },
@@ -182,7 +185,11 @@ impl fmt::Debug for ConfigError {
                 .debug_struct("InvalidLaunchArgs")
                 .field("reason", reason)
                 .finish(),
-            Self::InvalidLaunchSha256 { value } => debug_value(f, "InvalidLaunchSha256", value),
+            Self::InvalidLaunchSha256 { property, value } => f
+                .debug_struct("InvalidLaunchSha256")
+                .field("property", property)
+                .field("value", value)
+                .finish(),
             Self::LaunchPortUnavailable { reason } => f
                 .debug_struct("LaunchPortUnavailable")
                 .field("reason", reason)

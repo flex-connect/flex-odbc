@@ -106,15 +106,29 @@ const MAX_TOKEN_INFO: u32 = 4096;
 /// The returned reason is a fixed diagnostic fragment; it never contains a
 /// SID, ACE, or path text.
 pub(crate) fn check_launch_path_dacl(path: &Path) -> Result<(), &'static str> {
-    let handle =
+    drop(check_launch_path_dacl_guard(path)?);
+    Ok(())
+}
+
+/// A checked executable file held open with read-only sharing, denying write,
+/// delete, and rename while the guard is alive.
+pub(crate) struct LaunchPathGuard {
+    _file: FileHandle,
+}
+
+/// Check that `path` grants write access only to accepted principals, returning
+/// a guard that keeps the checked file open until dropped.
+pub(crate) fn check_launch_path_dacl_guard(path: &Path) -> Result<LaunchPathGuard, &'static str> {
+    let file =
         open_for_check(path).ok_or("the file could not be opened for a write-sharing check")?;
-    let descriptor = SecurityDescriptor::read(handle.raw()).ok_or(UNVERIFIABLE)?;
+    let descriptor = SecurityDescriptor::read(file.raw()).ok_or(UNVERIFIABLE)?;
     let dacl = descriptor.dacl;
     if dacl.is_null() {
         return Err(UNVERIFIABLE);
     }
     let current_user = current_user_sid().ok_or(UNVERIFIABLE)?;
-    walk_dacl(dacl, &current_user, descriptor.owner)
+    walk_dacl(dacl, &current_user, descriptor.owner)?;
+    Ok(LaunchPathGuard { _file: file })
 }
 
 /// Check that `path` hashes to `expected`.
@@ -735,6 +749,37 @@ mod tests {
         assert_eq!(
             check_launch_path_sha256(&path, [0_u8; 32]),
             Err("the file's SHA-256 does not match SidecarLaunchSha256")
+        );
+    }
+
+    #[test]
+    fn guard_holds_the_file_open_against_writes_until_dropped() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("provider.exe");
+        std::fs::write(&path, b"").expect("write");
+        assert!(set_test_dacl(&path, "D:P(A;;FA;;;OW)"));
+
+        let guard = check_launch_path_dacl_guard(&path).expect("accepted DACL");
+        assert!(
+            std::fs::OpenOptions::new().write(true).open(&path).is_err(),
+            "the held guard denies write access while it is alive"
+        );
+        drop(guard);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("writing is allowed once the guard is dropped");
+    }
+
+    #[test]
+    fn guard_refuses_a_foreign_write_ace() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("provider.exe");
+        std::fs::write(&path, b"").expect("write");
+        assert!(set_test_dacl(&path, "D:P(A;;FA;;;OW)(A;;FA;;;WD)"));
+        assert_eq!(
+            check_launch_path_dacl_guard(&path).err(),
+            Some("the file grants write access to another principal")
         );
     }
 

@@ -1,7 +1,7 @@
 # 0036 — `SQLEndTran` commit/rollback forwarding
 
 - **Status:** Proposed
-- **Date:** 2026-12-22
+- **Date:** 2026-12-22 (revised 2026-12-29 — C4-2: `SQL_TXN_CAPABLE` is the transaction gate)
 - **Deciders:** project owner (direction and sign-off), task architect (design)
 - **Related:** ADR 0001 (one sidecar per environment), ADR 0002 (per-environment
   serialization, deadlines, cancel), ADR 0003 (host code placement by object),
@@ -50,37 +50,40 @@
   in ADR 0027 decision 3 and settles the H2 transaction-policy scope it left
   open (transaction execution, autocommit ownership, the `SQLEndTran` wire
   path, the `SQL_SQL_CONFORMANCE` interaction, and the companion InfoTypes).
-  ADR 0027's reporting bit `HelloResponse.supports_txn_capable = 19` and the
-  `SQL_TXN_CAPABLE` forwarding mechanism are unchanged; ADR 0012 decision 3
-  (connection attributes, including `SQL_ATTR_AUTOCOMMIT` and
-  `SQL_ATTR_TXN_ISOLATION`, stay sidecar-owned and forwarded raw) is unchanged
-  for a transaction-capable connection. One host-local capability gate is added
-  in front of the raw forward: `SQL_AUTOCOMMIT_OFF` is refused with `HYC00`
-  without a request when the connection's sidecar does not advertise execution
-  capability (section 3); it is a capability gate like `SQLSetPos`'s `HYC00`,
-  not attribute policy ownership. The host's current autocommit-only no-op
-  contract is kept as the capability-absent fallback and as the autocommit-mode
-  behavior.
+  This revision (2026-12-29, C4-2 owner decision) makes the sidecar's
+  `SQL_TXN_CAPABLE` answer the transaction gate: `HelloResponse.supports_txn_capable
+  = 19` remains the reporting gate for InfoType 46 and now also gates the host's
+  transaction behavior, while `HelloResponse.supports_transactions = 23` is
+  retained for wire compatibility only. ADR 0012 decision 3 still leaves
+  `SQL_ATTR_AUTOCOMMIT` and `SQL_ATTR_TXN_ISOLATION` sidecar-owned and forwarded
+  raw for a transaction-capable connection (`SQL_TC_DML`..`SQL_TC_DDL_IGNORE`);
+  on a sidecar that reports `SQL_TC_NONE` (or withholds bit 19) the host applies
+  the autocommit-only gate of section 3: `SQL_AUTOCOMMIT_OFF` substitutes ON
+  with `01S02`, the getter answers ON locally, and no `SQL_ATTR_AUTOCOMMIT`
+  frame is sent. The host's autocommit-only no-op contract remains the fallback
+  for that connection and the autocommit-mode behavior.
 - **Wire impact:** additive. `HelloRequest.supports_transactions = 17` (next
   free; the host sets it on every hello like the other request bits) and
-  `HelloResponse.supports_transactions = 23` (next free). `Request.end_tran =
-  45` (next free) carrying a new `EndTranRequest` message and `EndTranOperation`
-  enum in `proto/connection.proto`; the reply reuses `Response.operation = 11`
+  `HelloResponse.supports_transactions = 23` (next free) are unchanged and bit
+  23 is now wire-compatibility only. `Request.end_tran = 45` (next free)
+  carrying a new `EndTranRequest` message and `EndTranOperation` enum in
+  `proto/connection.proto`; the reply reuses `Response.operation = 11`
   (`OperationResponse`), so no new `Response.body` entry. `end_tran` is a
   governed request: `crates/flex-odbc-proto/build.rs` adds it to `GOVERNED`
   (24 → 25) and `authorization.rs` extracts its `connection_id`. No
   `PROTOCOL_VERSION` bump, no new `ServerConfig` flag, no new attribute id. The
-  host sends `end_tran` only to a sidecar that advertised bit 23 and only after
-  the host advertised bit 17; a sidecar without bit 23 never receives it and
-  keeps the autocommit-only no-op, and the host refuses `SQL_AUTOCOMMIT_OFF`
-  locally with `HYC00` for that connection.
+  host sends `end_tran` only when the sidecar's `SQL_TXN_CAPABLE` is 1–4 (the
+  value is asked through `get_info` InfoType 46 only when bit 19 is advertised)
+  and only after the host advertised bit 17; a sidecar reporting `SQL_TC_NONE`
+  (or withholding bit 19) never receives it and keeps the autocommit-only no-op,
+  and the host handles its `SQL_AUTOCOMMIT_OFF` locally with `01S02`.
 - **Grill:** required — [notes](0036-end-tran-forwarding-grill-notes.md)
 
 ## Context
 
-### Shipped state: an autocommit-only host
+### Shipped state when written (2026-12-22): an autocommit-only host
 
-The host and every sidecar are autocommit-only today:
+The host and every sidecar were autocommit-only at the original draft date:
 
 - `SQLSetConnectAttr(SQL_ATTR_AUTOCOMMIT, ...)` is forwarded raw to the sidecar
   (`sdk/src/odbc/ffi/connection.rs:1230`, `sdk/src/odbc/attributes.rs`). The
@@ -127,6 +130,13 @@ shape (including any execution capability gating autocommit OFF and `SQLEndTran`
 forwarding) to that ADR. `docs/compliance/agreed-findings.md` C4-2/H2 records
 the contradiction: the host advertises `SQL_SC_SQL92_ENTRY` while its fallback
 `SQL_TXN_CAPABLE` is `SQL_TC_NONE`.
+
+Revision note (2026-12-29): the Slice 1 wire path and forwarding are
+implemented with the original bit-23 execution gate. The C4-2 owner decision
+revises that gate: the sidecar's `SQL_TXN_CAPABLE` answer drives autocommit and
+`SQLEndTran`, bit 23 is retained for wire compatibility only, and a
+`SQL_TC_NONE` sidecar gets the autocommit-only `01S02` host gate. The historical
+state above records the original draft date.
 
 ### What the reference requires
 
@@ -223,69 +233,69 @@ request, and the wire enum has only commit and rollback arms.
 
 ## Decision
 
-### 1. Capability negotiation: an execution bit reconciled with ADR 0027
+### 1. Capability negotiation: `SQL_TXN_CAPABLE` is the transaction gate
 
-Two additive hello fields, both boolean, no protocol-version bump:
+The host continues to advertise `HelloRequest.supports_transactions = 17` on
+every hello in `sdk/src/sidecar.rs::run_handshake`, and a sidecar may return
+`HelloResponse.supports_transactions = 23`. Bit 23 is retained for wire
+compatibility only; no revised host path reads it as an execution gate.
 
-- **`HelloRequest.supports_transactions = 17`** — the host can send
-  `EndTranRequest` and understands the transaction attribute policy. The host
-  sets it `true` on every hello in `sdk/src/sidecar.rs::run_handshake`, like
-  every other request capability bit.
-- **`HelloResponse.supports_transactions = 23`** — the sidecar can execute
-  transaction control: it accepts `SQL_AUTOCOMMIT_OFF`, commits on an
-  OFF→ON change, rejects a `SQL_ATTR_TXN_ISOLATION` change with an open
-  transaction as `HY011`, answers `disconnect` with `25000` while a transaction
-  is active, and processes `end_tran`.
-
-Reconciliation with ADR 0027:
-
-- **`HelloResponse.supports_txn_capable = 19` stays the reporting gate** for
-  `SQLGetInfo(SQL_TXN_CAPABLE)` (InfoType 46). The host's `txn_capable` path
-  (`sdk/src/odbc/info.rs:844`) is unchanged and consults only bit 19; there is
-  **no second independent gate** for `SQL_TXN_CAPABLE` reporting.
-- **Bit 23 alone is the execution gate.** `transaction_capable(dbc)` is the
-  bound session's `supports_transactions` (bit 23), independent of bit 19. The
-  two bits mean different things: bit 23 says commit/rollback can be forwarded
-  and `SQL_AUTOCOMMIT_OFF` is honored; bit 19 says InfoType 46 can be reported.
-- **Sidecar contract, both directions.** A sidecar sets bit 23 only when the
-  host advertised `HelloRequest.supports_transactions` (field 17) and the
-  sidecar supports transaction control. A sidecar that sets bit 23 must also
-  set bit 19 and answer `get_info` InfoType 46 with a non-`NONE` value (1–4)
-  for every connection; a sidecar that reports a non-`NONE` InfoType 46 must
-  set bit 23. The host trusts the hello contract, as for every other capability
-  bit (ADR 0027 decision 3), and its defensive behavior for the two
-  contract-violating combinations is: bit 23 without bit 19 is execution-capable
-  but `SQL_TXN_CAPABLE` reports the `SQL_TC_NONE` fallback (reporting stays
-  gated by bit 19); bit 19 without bit 23 is not execution-capable, so
-  `SQL_AUTOCOMMIT_OFF` is refused locally and `SQLEndTran` no-ops even though
-  `SQL_TXN_CAPABLE` may report 1–4.
-- **Host-local capability gate for `SQL_AUTOCOMMIT_OFF`.** A set of
-  `SQL_ATTR_AUTOCOMMIT` to `SQL_AUTOCOMMIT_OFF` on a connection whose sidecar
-  session lacks bit 23 is `SQL_ERROR`/`HYC00` with no request (and no mirror or
-  pre-connect record change), in both the connected and pre-connect state. The
-  gate uses the same effective-session resolution as the forwarded set (the
-  default session before connect, the bound session after) and runs before the
-  request. On a host-only (config-failed) environment there is no session, so
-  the gate is skipped and the existing no-transport mapping applies
-  (`SQL_ERROR`/`08S01`), as for every forwarded attribute
-  (`sql-attributes.md`, host-only environment). This prevents an application
-  from entering manual-commit
-  mode on a connection whose `SQLEndTran` cannot forward, including against a
-  sidecar that would accept `OFF` raw. If the default session advertises bit 23
-  but the session bound at connect does not, the connect replay rejects the
-  recorded `OFF` with `HYC00` and fails the connect. `SQL_AUTOCOMMIT_ON` still
-  forwards raw to the sidecar's policy.
-- **Old host, new sidecar.** The sidecar keys its behavior on the host's
-  request bit. When `HelloRequest.supports_transactions` is absent or false, a
-  transaction-capable sidecar behaves exactly as before this ADR for that
-  session: it leaves bit 23 false, rejects `SQL_AUTOCOMMIT_OFF` with `HYC00`,
-  answers `SQL_TXN_CAPABLE` with `SQL_TC_NONE` (0) so an old host's fallback
-  stays truthful, and does not accept `end_tran`. An old host therefore never
-  sees a transaction-capable claim it cannot forward.
-- **New host, old sidecar.** A sidecar that omits field 23 (proto3 false) is
-  not transaction-capable: the host refuses `SQL_AUTOCOMMIT_OFF` locally with
-  `HYC00` (the same SQLSTATE the old sidecar itself answered, now without the
-  request), never sends `end_tran`, and keeps the host-local no-op.
+- **`HelloResponse.supports_txn_capable = 19` is the reporting and transaction
+  gate** for `SQLGetInfo(SQL_TXN_CAPABLE)` (InfoType 46). The host resolves one
+  numeric value through a shared helper
+  (`sdk/src/odbc/info.rs::txn_capable_value`): the per-driver
+  `SQL_TXN_CAPABLE` ODBCINST override first, then `SQL_TC_NONE` (0) when bit 19
+  is absent, then the per-connection cache, then `get_info` InfoType 46
+  validated in 0–4 (`SQL_TC_NONE`=0, `SQL_TC_DML`=1, `SQL_TC_ALL`=2,
+  `SQL_TC_DDL_COMMIT`=3, `SQL_TC_DDL_IGNORE`=4). A success caches the value; a
+  failure or malformed reply caches nothing.
+- **Gate decision.** `SQL_TC_NONE` (or bit 19 absent) means no transactions:
+  the host applies the autocommit-only gate of section 3 and never forwards
+  `SQL_AUTOCOMMIT_OFF` or `end_tran`. Values 1–4 mean transactions exist: the
+  host forwards `SQL_ATTR_AUTOCOMMIT` (connected or replayed after connect) and
+  `end_tran` according to sections 3 and 4. Values 3 and 4 keep the same host
+  forwarding behavior; DDL-commit semantics stay sidecar-owned. The host does
+  not cross-validate InfoType 46 against bit 23.
+- **Host-local gate scope.** The gate applies when the connection's effective
+  session has a sidecar (`effective_session().is_some_and(|session|
+  session.has_sidecar())`): the default session before connect, the bound
+  session after. A host-only (configuration-failed) environment has no session,
+  so the gate is skipped and the existing no-transport mapping
+  (`SQL_ERROR`/`08S01`) applies, as for every forwarded attribute
+  (`sql-attributes.md`, host-only environment).
+- **Pre-connect `SQL_ATTR_AUTOCOMMIT`.** A set before connect validates
+  `SQL_AUTOCOMMIT_ON`/`SQL_AUTOCOMMIT_OFF` (any other value is
+  `SQL_ERROR`/`HY024` host-locally, no request), records the value with
+  `record_pre_connect_attribute`, and returns `SQL_SUCCESS` without a frame; the
+  mirror stays `On` and `SQLGetConnectAttr` answers `ON` locally. Other
+  pre-connect attributes still replay in `replay_pre_connect_attributes` before
+  the `connect` frame. A recorded pre-connect `SQL_ATTR_AUTOCOMMIT` is resolved
+  only after a successful `connect` reply (section 3): the host then queries
+  `SQL_TXN_CAPABLE`; `SQL_TC_NONE` drops the record without a 102 frame and
+  without `01S02` from connect; 1–4 forwards the recorded 102 once after the
+  `GetInfo`; a query failure posts diagnostics and fails the connect; a 102
+  transport failure sets the mirror `Unknown` and maps the error; any replay
+  failure tears the connection down with the browse-binding terminate pattern
+  (the DBC is left not connected, and an `Unknown` mirror is preserved for
+  teardown). No `SQL_TXN_CAPABLE` query is made at connect when no pre-connect
+  102 was recorded, so the first `SQLGetInfo` still crosses the wire.
+- **Sidecar contract.** A transaction-capable sidecar sets bit 19, answers
+  InfoType 46 with a value in 1–4, accepts `SQL_AUTOCOMMIT_OFF`, implements
+  `end_tran`, and answers `disconnect` with `25000` for an incomplete
+  transaction. An autocommit-only sidecar answers InfoType 46 with
+  `SQL_TC_NONE` (0) or withholds bit 19; it receives no `SQL_ATTR_AUTOCOMMIT`
+  frame and no `end_tran`. A sidecar may keep advertising bit 23 for older
+  hosts; the revised host ignores it for gating.
+- **Old host, new sidecar.** A transaction-capable sidecar that sees no
+  `HelloRequest.supports_transactions` (field 17) behaves as before this ADR:
+  it advertises neither bit 23 nor bit 19, rejects `SQL_AUTOCOMMIT_OFF` with
+  `HYC00`, answers InfoType 46 with `SQL_TC_NONE`, and does not accept
+  `end_tran`. An old host therefore never sees a transaction-capable claim it
+  cannot forward.
+- **New host, old sidecar.** A sidecar that omits bit 19 or omits field 23 is
+  treated as `SQL_TC_NONE` for gating: the host keeps autocommit ON with
+  `01S02` for OFF, answers the getter ON locally, never sends
+  `SQL_AUTOCOMMIT_OFF` or `end_tran`, and keeps the host-local no-op.
 
 ### 2. Wire request: `end_tran = 45` and `EndTranRequest`
 
@@ -337,33 +347,67 @@ Reconciliation with ADR 0027:
   - follows the mock/sidecar convention for an unknown connection id
     (`HY000`) and a closed connection (`08003`);
   - answers `HYC00` when transaction support is not active for the session
-    (bit 23 withheld, or the host did not advertise field 17).
+    (`SQL_TXN_CAPABLE` is `SQL_TC_NONE`, bit 19 is withheld, or the host did
+    not advertise field 17). The revised host sends `end_tran` only for
+    `SQL_TXN_CAPABLE` 1–4.
 
-### 3. Autocommit ownership: sidecar policy, host read-only mirror
+### 3. Autocommit ownership: `SQL_TXN_CAPABLE` gate, sidecar policy otherwise
 
-**Ownership.** The sidecar remains the owner of `SQL_ATTR_AUTOCOMMIT` (102) and
+**Ownership.** For a transaction-capable connection (`SQL_TXN_CAPABLE` 1–4) the
+sidecar remains the owner of `SQL_ATTR_AUTOCOMMIT` (102) and
 `SQL_ATTR_TXN_ISOLATION` (108): validation, storage, read-back, and policy stay
 forwarded raw under ADR 0012 decision 3, with no new attribute id and no change
-to the `set_attribute`/`get_attribute` messages. The host adds no attribute
-policy of its own; the single host-local gate is the execution-capability check
-on `SQL_AUTOCOMMIT_OFF` (section 1): a connection whose sidecar lacks bit 23
-answers `HYC00` with no request.
+to the `set_attribute`/`get_attribute` messages. For a sidecar that reports
+`SQL_TC_NONE` (or withholds bit 19) the host applies the autocommit-only gate
+below: `SQL_AUTOCOMMIT_OFF` substitutes ON with `01S02`, `SQL_AUTOCOMMIT_ON`
+succeeds, the getter answers ON locally, and no `SQL_ATTR_AUTOCOMMIT` frame is
+sent. The gate is scoped to `SQL_ATTR_AUTOCOMMIT` on a session with a sidecar;
+a host-only (configuration-failed) environment keeps the existing forwarded
+no-transport mapping (`08S01`).
 
-- A sidecar with execution capability (bit 23 advertised) accepts and stores
-  `SQL_AUTOCOMMIT_OFF` and `SQL_AUTOCOMMIT_ON`, defaults to ON, and returns the
-  stored value from `SQLGetConnectAttr`. A successful set to ON while the
-  stored value was OFF commits any open transaction before switching to
-  autocommit mode (reference). A `SQL_ATTR_TXN_ISOLATION` set while a
-  transaction is open is `SQL_ERROR`/`HY011` and leaves the stored value
-  unchanged. Any other value of `SQL_ATTR_AUTOCOMMIT` is `HY024` (existing
-  policy).
-- A sidecar without execution capability keeps the pre-0036 policy:
-  `SQL_AUTOCOMMIT_OFF` is `HYC00`, the getter returns ON, and
-  `SQL_ATTR_TXN_ISOLATION` keeps its existing policy.
-- `SQLDisconnect` on a transaction-capable sidecar with an incomplete
-  transaction (not committed or rolled back with `SQLEndTran`) answers
-  `OperationResponse success = false, sql_state = "25000"` and keeps the
-  connection open and the transaction unchanged (section 5).
+- **Connected set** (`SQLSetConnectAttr` with `SQL_ATTR_AUTOCOMMIT`): validate
+  `SQL_AUTOCOMMIT_ON`/`SQL_AUTOCOMMIT_OFF` first (any other value is
+  `SQL_ERROR`/`HY024` without a request). Resolve `SQL_TXN_CAPABLE`:
+  - `SQL_TC_NONE` — `SQL_AUTOCOMMIT_OFF` records the mirror `On`, posts
+    `SQL_SUCCESS_WITH_INFO` with `01S02` ("Option value changed: the sidecar
+    does not support transactions; autocommit remains ON"), and sends no
+    102 frame; `SQL_AUTOCOMMIT_ON` records `On` and returns `SQL_SUCCESS` with
+    no frame. A `SQL_TXN_CAPABLE` query failure maps through `post_info_error`
+    (sidecar reply SQLSTATE, malformed `HY000`, timeout `HYT01`, transport
+    `08S01` with shutdown) and sends no 102 frame.
+  - 1–4 — forward the raw value as before (ADR 0012). A successful forwarded
+    set updates the mirror; a rejection leaves it unchanged; a timeout, cancel,
+    transport failure, or malformed/unexpected reply sets `Unknown`.
+- **Pre-connect set**: validated and recorded without a frame (section 1); the
+  mirror stays `On` and the getter answers `ON` locally. After a successful
+  `connect`, a recorded value is resolved against `SQL_TXN_CAPABLE`: `NONE`
+  records `On` and sends no 102 frame (no `01S02` is added by connect); 1–4
+  forwards the recorded 102 once after the `GetInfo` (and after the other
+  pre-connect attribute replay), updating the mirror and propagating a
+  `SQL_SUCCESS_WITH_INFO` result from the forward; a rejected or malformed
+  reply fails the connect, a transport failure sets `Unknown` and maps the
+  error, and a `SQL_TXN_CAPABLE` query failure posts diagnostics and fails the
+  connect. A failed replay tears the connection down with
+  `terminate_browse_binding`, leaving the DBC not connected and preserving an
+  `Unknown` mirror for teardown.
+- **Getter** (`SQLGetConnectAttr` with `SQL_ATTR_AUTOCOMMIT`): with a sidecar
+  session it is host-local `SQL_AUTOCOMMIT_ON` before connect and whenever
+  `SQL_TXN_CAPABLE` is `SQL_TC_NONE`; for 1–4 it forwards `get_attribute` as
+  before. A `SQL_TXN_CAPABLE` query failure posts through `post_info_error` and
+  sends no attribute frame. A host-only environment forwards as before. The
+  mirror is never read for the getter.
+- **Transactions**: a sidecar with `SQL_TXN_CAPABLE` 1–4 accepts and stores
+  `SQL_AUTOCOMMIT_OFF` and `SQL_AUTOCOMMIT_ON`, defaults to ON, returns the
+  stored value from `SQLGetConnectAttr`, commits any open transaction on
+  OFF→ON, and rejects a `SQL_ATTR_TXN_ISOLATION` change while a transaction is
+  open with `SQL_ERROR`/`HY011` (reference). An autocommit-only sidecar
+  (`SQL_TC_NONE` or bit 19 absent) keeps its pre-0036 policy on the wire: it
+  never receives `SQL_AUTOCOMMIT_OFF`, the host getter returns ON, and
+  `SQL_ATTR_TXN_ISOLATION` keeps its existing policy. `SQLDisconnect` on a
+  transaction-capable sidecar with an incomplete transaction (not committed or
+  rolled back with `SQLEndTran`) answers `OperationResponse success = false,
+  sql_state = "25000"` and keeps the connection open and the transaction
+  unchanged (section 5).
 
 **Host mirror.** The host keeps a read-only, tri-state mirror of the
 connection's autocommit mode in `ConnectionAttributes`
@@ -374,17 +418,16 @@ connection's autocommit mode in `ConnectionAttributes`
   - a `SQL_SUCCESS`/`SQL_SUCCESS_WITH_INFO` reply stores `Off` when the value
     was `SQL_AUTOCOMMIT_OFF` and `On` otherwise (the sidecar rejects invalid
     values, so the mirror never sees one on a successful reply); a pre-connect
-    success is also recorded in `pre_connect_attributes` as today;
+    102 is recorded in `pre_connect_attributes` without a frame;
   - a non-success reply (the sidecar rejected the value, for example `HY024`
     or `HYC00`) leaves a known state unchanged;
   - a timeout (`HYT01`), cancel (`HY008`), transport failure, or
     malformed/unexpected reply sets `Unknown`, because the sidecar handler may
     have applied the value after the client stopped waiting (ADR 0002).
-- A successfully replayed pre-connect `SQL_ATTR_AUTOCOMMIT` set during
-  `replay_pre_connect_attributes` (`sdk/src/odbc/connect.rs:642`) updates the
-  mirror by the same rules; a rejected replay leaves a known state unchanged
-  and fails the connect, and an outcome-unknown replay sets `Unknown` and
-  fails the connect.
+- A successfully replayed pre-connect `SQL_ATTR_AUTOCOMMIT` during the
+  post-connect replay updates the mirror by the same rules; a rejected replay
+  leaves a known state unchanged and fails the connect, and an outcome-unknown
+  replay sets `Unknown` and fails the connect.
 - It resets to `On` on teardown: successful disconnect, failed connect,
   connection release/free, and `restore_connections_on`
   (`sdk/src/odbc/handles/env.rs:838`). A transparent reopen re-allocates the
@@ -392,19 +435,19 @@ connection's autocommit mode in `ConnectionAttributes`
   transaction and reverts the mirror to `On`. `shutdown_on` does not touch
   connections, so no reset is placed there. A pre-connect `Off` recorded before
   a failed connect is cleared with the pre-connect record on free.
-- It is **never** read for `SQLGetConnectAttr(SQL_ATTR_AUTOCOMMIT)` (that still
-  forwards to the sidecar) and never changes the attribute policy. Its only
-  readers are `SQLEndTran` (whether to cross the wire) and `SQLDisconnect`
-  (whether the disconnect is transaction-relevant): `Off` and `Unknown` take
-  the forwarding/observing paths when the sidecar is execution-capable, and
-  `On` takes the local no-op / notification path.
+- It is **never** read for `SQLGetConnectAttr(SQL_ATTR_AUTOCOMMIT)` and never
+  changes the attribute policy. Its only readers are `SQLEndTran` (whether to
+  cross the wire) and `SQLDisconnect` (whether the disconnect is
+  transaction-relevant): `Off` and `Unknown` take the forwarding/observing
+  paths (reachable only for a `SQL_TXN_CAPABLE` 1–4 connection), and `On`
+  takes the local no-op / notification path.
 
 The sidecar's stored value is authoritative. The mirror is stale only after an
 outcome-unknown failure (timeout, cancel, transport, malformed reply) or a
-sidecar that violates the capability contract (for example returns success for
-OFF without implementing it), which is the same trust model as every other
-hello bit. `Unknown` routes conservatively: `SQLEndTran` forwards `end_tran`
-(sidecar contract: `end_tran` in autocommit mode is a `SUCCESS` no-op) and
+sidecar that violates the contract (for example returns success for OFF without
+implementing it), which is the same trust model as every other hello bit.
+`Unknown` routes conservatively: `SQLEndTran` forwards `end_tran` (sidecar
+contract: `end_tran` in autocommit mode is a `SUCCESS` no-op) and
 `SQLDisconnect` uses the observing request path, so a sidecar that did apply
 `Off` still gets its commit/rollback and its `25000`.
 
@@ -436,18 +479,19 @@ reference marks them (DM); the `SQL_NEED_DATA` clause of the reference's `HY010`
 row is also (DM) and the host enforces it the same way. `SQL_COMMIT_AND_ROLLBACK`
 is not a value; any other `CompletionType` is step 4.
 
-**DBC scope.** Let `transaction_capable(dbc)` be
-`capabilities().supports_transactions` (bit 23) for the DBC's bound session
-(section 1).
+**DBC scope.** Let `txn_capable(dbc)` be the resolved `SQL_TXN_CAPABLE` value
+(section 1: per-driver override first, `SQL_TC_NONE` when bit 19 is absent,
+otherwise the cached `get_info` InfoType 46 reply validated in 0–4).
 
-- **Local no-op path** — `!transaction_capable(dbc)` **or** the autocommit
-  mirror is `On`: clear the DBC's diagnostics and return `SQL_SUCCESS` with no
-  request. This preserves today's contract for every old sidecar (autocommit /
-  no-transaction paragraphs of the reference) and keeps the autocommit-mode
-  rule for direct-FFI callers (the DM does not call the driver in autocommit
-  mode, and the host does not send a transaction request for a connection in
-  autocommit mode).
-- **Forward path** — `transaction_capable(dbc)` and the mirror is `Off` or
+- **Local no-op path** — `txn_capable(dbc)` is `SQL_TC_NONE` **or** the
+  autocommit mirror is `On`: clear the DBC's diagnostics and return
+  `SQL_SUCCESS` with no request. This preserves today's contract for every old
+  sidecar (autocommit / no-transaction paragraphs of the reference) and keeps
+  the autocommit-mode rule for direct-FFI callers (the DM does not call the
+  driver in autocommit mode, and the host does not send a transaction request
+  for a connection in autocommit mode). The mirror check runs first, so an
+  `On` connection never queries `SQL_TXN_CAPABLE` for `SQLEndTran`.
+- **Forward path** — `txn_capable(dbc)` is 1–4 and the mirror is `Off` or
   `Unknown`: send `EndTranRequest { connection_id: dbc.connection_id(),
   operation }` through the connection's bound session on the existing
   connection-scoped request path (`env.request_with_refresh`, the `get_info`
@@ -458,7 +502,11 @@ is not a value; any other `CompletionType` is step 4.
   is held across the round trip. The deadline SQLSTATE is `HYT01`: the
   reference's `SQL_ATTR_CONNECTION_TIMEOUT` description says `HYT00`, but the
   function-specific `SQLEndTran` diagnostics row names `HYT01` and wins, as
-  for `SQLDisconnect`.
+  for `SQLDisconnect`. A `SQL_TXN_CAPABLE` query failure on this path sends no
+  `end_tran`: a sidecar or malformed reply posts through `post_info_error`
+  (`SQL_ERROR` with the reply SQLSTATE/`HY000`), and a transport failure maps
+  through `finish_dbc`/`request_failure` as the end-tran transport row below
+  (`HYT01` on timeout, `HY008` on cancel, `08007` with shutdown otherwise).
 
 Reply mapping for the forward path. `SQLEndTran` uses a dedicated mapping, not
 the shared `map_reply`: `status = ERROR` or `success = false` is `SQL_ERROR`
@@ -471,6 +519,8 @@ the shared `map_reply`: `status = ERROR` or `success = false` is `SQL_ERROR`
 | `Response.operation`, `SUCCESS_WITH_INFO` | `SQL_SUCCESS_WITH_INFO` | post the reply's SQLSTATE (default `01000`) and diagnostics on the DBC |
 | `Response.operation`, `ERROR` or `success = false` | `SQL_ERROR` | post the sidecar's SQLSTATE (empty → `HY000`), message, and diagnostics on the DBC; transaction state is the sidecar's (a sidecar-supplied `25S01`/`25S02`/`25S03`/`40001`/`40002`/`HYC00` passes through) |
 | `Response.operation`, `NO_DATA` | `SQL_ERROR`/`HY000` | unexpected reply; sidecar must answer `SUCCESS` |
+| `SQL_TXN_CAPABLE` query sidecar failure, malformed reply, or unexpected response | `SQL_ERROR` | `post_info_error` posts the reply SQLSTATE (empty → `HY000`) or a malformed `HY000`; no `end_tran` request |
+| `SQL_TXN_CAPABLE` query transport failure | `SQL_ERROR`/`HYT01`/`HY008`/`08007` | `finish_dbc` maps timeout `HYT01`, cancel `HY008`, other transport `08007` with shutdown; no `end_tran` request |
 | any other response body, or malformed body | `SQL_ERROR`/`HY000` | unexpected reply; session stays usable |
 | missed `SQL_ATTR_CONNECTION_TIMEOUT` deadline | `SQL_ERROR`/`HYT01` | session stays usable |
 | cancelled (`IpcError::Cancelled`, or a sidecar `HY008` reply) | `SQL_ERROR`/`HY008` | post on the DBC; transaction outcome unknown; autocommit mirror unchanged, so a retry or `SQLDisconnect` applies |
@@ -493,9 +543,10 @@ performs the fan-out itself:
   across a round trip: resolve each DBC fresh before its turn and skip one
   that was freed or disconnected meanwhile.
 - Skip connections that are unconnected, whose autocommit mirror is `On`, or
-  whose sidecar is not transaction-capable (no active transaction to end; the
-  reference says inactive connections do not affect the transaction and the DM
-  does not call the driver in autocommit mode). If no connection is eligible
+  whose resolved `SQL_TXN_CAPABLE` is `SQL_TC_NONE` (no active transaction to
+  end; the reference says inactive connections do not affect the transaction
+  and the DM does not call the driver in autocommit mode). Resolve the value
+  after the failed-session and mirror checks; if no connection is eligible
   (including an empty ENV and a config-failed ENV), clear the ENV diagnostics
   and return `SQL_SUCCESS` with no request.
 - Send one `EndTranRequest` per eligible connection, sequentially, in the
@@ -504,6 +555,11 @@ performs the fan-out itself:
   respected by the existing channel slot.
 - An eligible connection with a statement in `SQL_NEED_DATA` gets no request
   and counts as a per-connection `HY010` failure; the fan-out continues.
+- A `SQL_TXN_CAPABLE` query failure on a connection posts on that DBC and
+  contributes the first failure (sidecar/malformed replies through
+  `post_info_error`; transport through `finish_dbc`, with a non-timeout,
+  non-cancel transport failure also marking that session failed for later
+  DBCs), and the fan-out continues with no `end_tran` for that connection.
 - A per-connection failure reply (`ERROR`/`success = false`) posts its
   SQLSTATE/message/diagnostics on that DBC and the fan-out **continues** to the
   remaining eligible connections: the reference says the driver attempts all
@@ -557,8 +613,9 @@ diagnostic path.
 ### 5. `SQLDisconnect` and an active transaction: a narrow exception
 
 The notification-only disconnect rule stays for every connection except one
-case: a **transaction-capable** connection in manual-commit mode (execution
-capability present and the autocommit mirror `Off` or `Unknown`).
+case: a **transaction-capable** connection in manual-commit mode (the
+autocommit mirror is `Off` or `Unknown`, reachable only after a forwarded or
+outcome-unknown 102 on a `SQL_TXN_CAPABLE` 1–4 connection).
 
 - For that connection, `SQLDisconnect` sends `disconnect` on the normal
   connection-scoped request path (`env.request_with_connection`, no `28000`
@@ -587,30 +644,32 @@ capability present and the autocommit mirror `Off` or `Unknown`).
   `SQL_ERROR`/`HYT01` and keeps the connection active for a retry.
 - A successful disconnect tears down locally and resets the autocommit mirror
   to `On`.
-- For every other connection (autocommit mirror `On`, or sidecar not
-  transaction-capable), `SQLDisconnect` keeps the existing notification-only
-  path and behavior unchanged. A `25000` reply on that path (a sidecar
-  contract violation, since no transaction can be active) remains `01002`.
+- For every other connection (autocommit mirror `On`, including a sidecar that
+  reports `SQL_TC_NONE` or withholds bit 19), `SQLDisconnect` keeps the
+  existing notification-only path and behavior unchanged. A `25000` reply on
+  that path (a sidecar contract violation, since no transaction can be active)
+  remains `01002`.
 
 ### 6. `SQL_TXN_CAPABLE`, `SQL_SQL_CONFORMANCE`, and the isolation InfoTypes
 
-- **`SQL_TXN_CAPABLE` (46)** keeps the ADR 0027 mechanism unchanged: bit 19
-  gates the forwarded `get_info` request, the reply is validated 0–4, cached
-  per connection, and cleared on disconnect; the `SQL_TXN_CAPABLE` ODBCINST
-  override stays first. With this ADR, a transaction-capable sidecar (bit 23
-  and bit 19) answers a value in 1–4 that matches its backend, so the host
-  reports it; an autocommit-only sidecar keeps reporting `SQL_TC_NONE` (or
-  withholding bit 19). The host does not cross-validate the InfoType 46 value
-  against bit 23; a bit-23-without-bit-19 sidecar therefore reports the
-  `SQL_TC_NONE` fallback (section 1).
+- **`SQL_TXN_CAPABLE` (46)** keeps the ADR 0027 mechanism and is the single
+  transaction gate (section 1): bit 19 gates the forwarded `get_info` request,
+  the reply is validated 0–4, cached per connection, and cleared on disconnect;
+  the `SQL_TXN_CAPABLE` ODBCINST override stays first; without bit 19 the host
+  answers `SQL_TC_NONE` with no request. A sidecar reporting 1–4 must
+  implement transaction control and the host forwards `SQL_ATTR_AUTOCOMMIT` and
+  `end_tran`; a sidecar reporting `SQL_TC_NONE` (or withholding bit 19) gets
+  the autocommit-only `01S02` gate and the local no-op. The host does not
+  cross-validate InfoType 46 against `supports_transactions` (bit 23); bit 23
+  is retained for wire compatibility only and changes no host path.
 - **`SQL_SQL_CONFORMANCE` (118)** stays the host-owned
   `SQL_SC_SQL92_ENTRY` constant on every DBC, including an
   allocated-but-never-connected DBC (the Driver Manager probes host-owned
   values before connect, and the reference defines only the four SQL-92
-  levels, with no "no conformance" constant). With a transaction-capable
-  sidecar the `SQL_TXN_CAPABLE` SQL-92 sentence is satisfied (a SQL-92
-  conformant driver never returns `SQL_TC_NONE`) and transaction control is
-  forwarded. The SQL-92 Entry requirements for `SQL_TXN_ISOLATION_OPTION` (72)
+  levels, with no "no conformance" constant). With a sidecar reporting
+  `SQL_TXN_CAPABLE` 1–4 the SQL-92 sentence is satisfied (a SQL-92 conformant
+  driver never returns `SQL_TC_NONE`) and transaction control is forwarded. The
+  SQL-92 Entry requirements for `SQL_TXN_ISOLATION_OPTION` (72)
   and `SQL_DEFAULT_TXN_ISOLATION` (26) remain unmet until Slice 3; with 72 = 0
   the reference's "valid values for *ValuePtr* can be determined by calling
   **SQLGetInfo** with *InfoType* equal to SQL_TXN_ISOLATION_OPTIONS" has no
@@ -658,8 +717,13 @@ capability present and the autocommit mirror `Off` or `Unknown`).
     `MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE=1` (a contract-violating fixture for the
     host's defensive fallback); InfoType 46 answers
     `MOCK_SIDECAR_TXN_CAPABLE` or, in the mode, the default `SQL_TC_DML` (1).
-    With the mode on but the host bit false, the session behaves as default
-    (bit 23 false, OFF `HYC00`, InfoType 46 answers 0).
+    `MOCK_SIDECAR_TXN_CAPABLE=<0-4>` can decouple the reported value from the
+    fixture's wire behavior (used to test the host's NONE gate against a sidecar
+    that would accept 102, and the forwarding path against one that would
+    reject it), and `MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE=1` withholds bit 19 while
+    leaving the transaction wire fixtures in place. With the mode on but the
+    host bit false, the session behaves as default (bit 23 false, OFF `HYC00`,
+    InfoType 46 answers 0).
   - Transaction state per connection in the mode: the connection attribute
     store gains an autocommit flag (default ON) and an `in_transaction` flag.
     Setting OFF stores it; setting ON while OFF commits (clears
@@ -700,20 +764,24 @@ capability present and the autocommit mirror `Off` or `Unknown`).
   and the test is renamed accordingly; the cases table grows 35 → 36 with an
   `EndTran` round-trip; `tests/wire.rs` adds the request/reply round-trip; the
   schema compatibility guard sees only additive fields.
-- **Host** (`sdk/src/`): `sidecar.rs` adds `supports_transactions` to
-  `SidecarCapabilities`, `From<&HelloResponse>`, and the handshake request;
-  `ipc/grpc.rs` updates its exhaustive `HelloRequest`/`HelloResponse` test
-  literals; `session.rs` adds the `EndTran` arm to its exhaustive body match;
+- **Host** (`sdk/src/`): `sidecar.rs` keeps `supports_transactions` in
+  `SidecarCapabilities`, `From<&HelloResponse>`, and the handshake request for
+  wire compatibility and bit 19 in `supports_txn_capable`; `ipc/grpc.rs`
+  updates its exhaustive `HelloRequest`/`HelloResponse` test literals;
+  `session.rs` adds the `EndTran` arm to its exhaustive body match;
   `odbc/attributes.rs` adds the tri-state autocommit mirror;
-  `odbc/handles/connection.rs` and `odbc/handles/env.rs` gain the wire path,
-  the ENV fan-out, and the `restore_connections_on` mirror reset;
-  `odbc/ffi/connection.rs` updates `SQLEndTran`, `set_connect_attr` (the
-  local `HYC00` gate), and `SQLDisconnect`; `odbc/ffi/cancel.rs` and
+  `odbc/info.rs` exposes the shared `txn_capable_value` and `post_info_error`
+  helpers; `odbc/handles/connection.rs` and `odbc/handles/env.rs` route
+  `SQLEndTran` through `txn_capable_value`, keep the ENV fan-out, and reset the
+  mirror in `restore_connections_on`; `odbc/ffi/connection.rs` updates
+  `SQLEndTran`, `set_connect_attr` (the `SQL_TXN_CAPABLE` gate with `01S02`
+  substitution and pre-connect recording), `get_connect_attr` (local ON under
+  `SQL_TC_NONE`/before connect), and `SQLDisconnect`; `odbc/ffi/cancel.rs` and
   `odbc/ffi/env.rs` update their exhaustive hello literals; `odbc/connect.rs`
-  updates the mirror and the capability gate during replay and its exhaustive
-  `HelloResponse` literal (`connect.rs:1180`); `odbc/response.rs` gains the
-  dedicated `end_tran` reply mapping; `odbc/diag.rs` adds the `25000` and
-  `08007` states. `odbc/info.rs` is unchanged.
+  skips 102 in the early replay, resolves `SQL_TXN_CAPABLE` after a successful
+  connect only when a pre-connect 102 was recorded, and replays or drops 102
+  with the mirror update; `odbc/response.rs` gains the dedicated `end_tran`
+  reply mapping; `odbc/diag.rs` adds the `25000` and `08007` states.
 - **Samples:** all three samples compile against the regenerated bindings
   (C#/Java generate at build time). The Rust sample's `HelloResponse` literal
   (`samples/rust-sample/src/view/response_factory.rs:221`) adds
@@ -725,40 +793,48 @@ capability present and the autocommit mirror `Off` or `Unknown`).
   C# CSV samples stay autocommit-only (no bit 23, `SQL_AUTOCOMMIT_OFF`
   refused, `SQL_TC_NONE`). The Java H2 sample keeps autocommit-only in Slice 1
   and gains transaction support in Slice 2.
-- **Tests:** unit tests for the tri-state mirror, capability copy, the local
-  `HYC00` gate, routing, reply mapping (including `HY008`, `08007`, `NO_DATA`),
-  ENV fan-out (per-session transport stop, `HY010`), and disconnect `25000`;
-  the ABI test `end_tran_through_the_dll` gains transaction-mode sections
+- **Tests:** unit tests for the tri-state mirror, capability copy, the
+  `SQL_TXN_CAPABLE` gate (`01S02`/ON for `SQL_TC_NONE`, `HY024` invalid value,
+  pre-connect recording and local getter, query-failure mapping), routing,
+  reply mapping (including `HY008`, `08007`, `NO_DATA`), ENV fan-out
+  (per-session transport stop, `HY010`, query failure), and disconnect `25000`;
+  the ABI test `end_tran_through_the_dll` covers the default `SQL_TC_NONE`
+  gate, withheld bit 19, `MOCK_SIDECAR_TXN_CAPABLE=1` without transaction mode
+  (forwarded OFF rejected by the mock), and the transaction-mode sections
   (`MOCK_SIDECAR_TRANSACTIONS=1`: OFF accepted, commit/rollback forwarded,
   OFF→ON commit, ENV fan-out with per-connection failures, `25000` disconnect
   keeps the connection, `HYT01`/`HY008`/`HY000`/`08007` mapping, capability-
-  absent fallback unchanged, `SQL_NEED_DATA` `HY010`); `test-harness/tests/
-  connection_attributes.rs` adds the transaction-mode attribute tests;
-  `test-harness/tests/server_operation_enum.rs` updates its `GOVERNED` copy
-  (24 → 25, add `end_tran`), the three `Request.body` field-count asserts
-  (35 → 36), the governed/exempt assert (24/11 → 25/11), and the names count
-  (35 → 36); `test-harness/src/grpc_conformance.rs` and
-  `tools/perf/src/mock/server.rs` update their hello literals;
-  cross-implementation runs exercise the mock and any advertising sample.
-- **Docs:** `docs/developer/sidecar-guide.md` capability table adds
-  `supports_transactions` (request 17, response 23) and the request table adds
-  `end_tran = 45` with its contract; `docs/test-specs/phase-5/sql-end-tran.md`
-  carries the forwarding contract (updated in Slice 0); the phase-4
-  `sql-get-info.md` H2 note is updated; `docs/developer/conformance-matrix.md`
-  and the deferred entry closure are updated; the `SQLEndTran`,
-  `SQLDisconnect`, and `SQLSetConnectAttr` behavior bullets in
-  `.claude/rules/odbc-behavior.md` and the envelope-entry list in
-  `.claude/rules/wire-protocol.md` (add `end_tran = 45`; also correct the
-  already-missing `get_type_info = 44`) are updated by operator-applied drafts
-  if the lane cannot write `.claude/`.
+  absent fallback unchanged, `SQL_NEED_DATA` `HY010`);
+  `test-harness/tests/connection_attributes.rs` covers the default/gate and
+  transaction-mode attributes; `test-harness/tests/connection_get_info.rs`
+  keeps the wire query behavior; `test-harness/tests/server_operation_enum.rs`
+  updates its `GOVERNED` copy (24 → 25, add `end_tran`), the three
+  `Request.body` field-count asserts (35 → 36), the governed/exempt assert
+  (24/11 → 25/11), and the names count (35 → 36);
+  `test-harness/src/grpc_conformance.rs` and `tools/perf/src/mock/server.rs`
+  update their hello literals; cross-implementation runs exercise the mock and
+  any advertising sample.
+- **Docs:** `docs/developer/sidecar-guide.md` capability table explains bit 19
+  as the reporting and transaction gate and bit 23 as wire-compatibility only,
+  the transaction section and request table carry the `SQL_TXN_CAPABLE` gate
+  and `end_tran = 45` contract; `docs/developer/odbc-support.md` updates
+  `SQLEndTran`, `SQLSetConnectAttr`, and `SQLGetConnectAttr`; the
+  `docs/developer/conformance-matrix.md` rows,
+  `docs/compliance/agreed-findings.md` C4-2 status, and the tracking item are
+  updated;
+  `docs/test-specs/phase-5/sql-end-tran.md` and the operator-applied
+  `.claude/rules/odbc-connect.md` update remain for the operator if the lane
+  cannot write them.
 
 ### 8. Staged slices
 
 - **Slice 0 (this task, docs-only):** ADR 0036, its grill notes, and the
   phase-5 `sql-end-tran.md` update. No proto, host, mock, or sample change.
 - **Slice 1 (follow-up task `end-tran-forwarding`):** the additive wire change
-  (proto, `build.rs`, server crate, proto tests), the host execution bit, the
-  local `SQL_AUTOCOMMIT_OFF` gate and tri-state autocommit mirror, the DBC and
+  (proto, `build.rs`, server crate, proto tests), the host execution bit (its
+  bit-23 gate and local `HYC00` refusal are superseded by the C4-2 revision
+  below), the local `SQL_AUTOCOMMIT_OFF` gate and tri-state autocommit mirror,
+  the DBC and
   ENV `SQLEndTran` paths (including the `HY010` gate, `HY008`/`08007` mapping,
   and per-session transport stop), the `SQLDisconnect` observing `25000` path,
   the mock transaction fixture mode and fixtures, the sample compile and
@@ -778,60 +854,75 @@ capability present and the autocommit mirror `Off` or `Unknown`).
   them capability-aware or forwarded through `get_info` and reconciling the
   sidecar's `SQL_ATTR_TXN_ISOLATION` policy with the SQL-92 Entry requirement
   (`SQL_TXN_SERIALIZABLE`).
-- **Removal (owner decides timing):** when every supported sidecar advertises
-  `supports_transactions`, the dual path can drop the capability gate, reserve
-  `HelloRequest` field 17 and `HelloResponse` field 23 (never reuse; ADR 0017
-  precedent), and keep `end_tran` and the host's autocommit-ON no-op. Until
-  then the gate and the no-op fallback stay.
+- **C4-2 revision (2026-12-29, task `c4-2-end-tran-gate`):** replaces the
+  bit-23 execution gate with the `SQL_TXN_CAPABLE` gate: shared value helper
+  and error mapping, `01S02`/ON host-local autocommit gate, local getter,
+  pre-connect 102 recording with post-connect resolution/replay, `SQLEndTran`
+  and ENV fan-out gated by the resolved value, unit/ABI/harness test updates,
+  and the developer/compliance/tracking docs. No protocol, proto, mock, or
+  sample change.
+- **Removal (owner decides timing):** when every supported sidecar reports
+  `SQL_TXN_CAPABLE` 1–4 (or the `supports_transactions` compatibility bit is
+  retired), the autocommit-only fallback can drop its `SQL_TC_NONE` gate,
+  reserve `HelloRequest` field 17 and `HelloResponse` field 23 (never reuse;
+  ADR 0017 precedent), and keep `end_tran` and the host's autocommit-ON no-op.
+  Until then the gate and the no-op fallback stay.
 
 ### 9. Compatibility and rollback
 
-| Host \ sidecar | old sidecar (no bit 23) | new sidecar (bit 23, host bit set) |
+| Host \ sidecar | sidecar reports `SQL_TC_NONE` (or withholds bit 19) | sidecar reports `SQL_TXN_CAPABLE` 1–4 |
 |---|---|---|
-| old host (no request bit 17) | unchanged: no-op, sidecar refuses OFF | sidecar sees no request bit: behaves autocommit-only, reports `SQL_TC_NONE`, refuses OFF; host no-op |
-| new host (request bit 17) | bit 23 absent: host refuses OFF locally with `HYC00` (no request), no-op fallback, no `end_tran` | manual-commit `SQLEndTran` forwarded; autocommit-ON no-op; `25000` disconnect honored |
+| old host (no request bit 17) | sidecar sees no request bit: behaves autocommit-only, reports `SQL_TC_NONE`, refuses OFF; host no-op | sidecar sees no request bit: behaves autocommit-only, reports `SQL_TC_NONE`, refuses OFF; host no-op |
+| new host (request bit 17) | `SQL_AUTOCOMMIT_OFF` substitutes ON with `01S02` (no 102 frame), getter answers ON locally, `SQLEndTran` no-op, no `end_tran` | manual-commit 102 forwarded/replayed, `SQLEndTran` forwarded when the mirror is `Off`/`Unknown`, autocommit-ON no-op, `25000` disconnect honored |
 
 The change is additive and capability-gated in both directions, so the
-rollback order is safe either way: reverting the sidecar first leaves the new
-host on the no-op fallback; reverting the host first leaves the new sidecar
-seeing no request bit and behaving autocommit-only. No existing request,
-attribute id, or `PROTOCOL_VERSION` changes.
+rollback order is safe either way: a sidecar may keep advertising
+`HelloResponse.supports_transactions` (bit 23) for older hosts while the
+revised host keys off `SQL_TXN_CAPABLE`; reverting the sidecar first leaves the
+new host on the `SQL_TXN_CAPABLE` gate; reverting the host first leaves the new
+sidecar seeing no request bit and behaving autocommit-only. No existing
+request, attribute id, or `PROTOCOL_VERSION` changes.
 
 ## Consequences
 
 - **Positive.** `SQLEndTran` commit and rollback cross the wire with an
-  additive capability-gated request and no protocol-version bump; the host
-  keeps its autocommit-only no-op for every old sidecar and for autocommit
-  mode, and refuses `SQL_AUTOCOMMIT_OFF` locally on a connection whose sidecar
-  cannot forward commit/rollback; autocommit and isolation ownership stays with
-  the sidecar under ADR 0012; the SQL-92 `SQL_TXN_CAPABLE` contradiction is
-  resolved for a transaction-capable sidecar; the `SQLDisconnect` `25000` rule
-  is honored without changing the notification-only rule for other
-  connections; the mock and the Java H2 sample can exercise the path.
+  additive capability-gated request and no protocol-version bump; one
+  sidecar-reported value (`SQL_TXN_CAPABLE`) drives autocommit and
+  `SQLEndTran`, so a `SQL_TC_NONE` sidecar gets the reference `01S02`/ON
+  substitution, a local getter, and the autocommit-only no-op while a 1–4
+  sidecar forwards manual commit; autocommit and isolation ownership stays with
+  the sidecar under ADR 0012 for transaction-capable connections; the SQL-92
+  `SQL_TXN_CAPABLE` contradiction is resolved for a 1–4 sidecar; the
+  `SQLDisconnect` `25000` rule is honored without changing the
+  notification-only rule for other connections; bit 23 stays wire-compatible;
+  the mock and the Java H2 sample can exercise the path.
 - **Negative.** The host grows a tri-state mirror that must stay synchronized
-  with a sidecar-owned attribute, and the ENV fan-out is sequential across
-  connections (one request per eligible connection, serialized by the
-  environment channel); the observing `SQLDisconnect` path for a manual-commit
-  connection is blocking and can wait behind another connection's request or
-  return `HYT01` where the notification path returns `SQL_SUCCESS`; the mock
-  gains transaction state and fixtures; the ABI and harness tests gain a
-  transaction-mode configuration; the `SQLDisconnect` rule gains a
+  with a sidecar-owned attribute and a `SQL_TXN_CAPABLE` query on the autocommit
+  and `SQLEndTran` paths, plus a late pre-connect 102 replay; the ENV fan-out is
+  sequential across connections (one request per eligible connection, serialized
+  by the environment channel); the observing `SQLDisconnect` path for a
+  manual-commit connection is blocking and can wait behind another connection's
+  request or return `HYT01` where the notification path returns `SQL_SUCCESS`;
+  the mock gains transaction state and fixtures; the ABI and harness tests gain
+  a transaction-mode configuration; the `SQLDisconnect` rule gains a
   capability-gated exception.
-- **Risks.** A sidecar that violates the hello contract can leave the
-  reporting and execution bits inconsistent (bit 23 without bit 19: execution
-  works but `SQL_TXN_CAPABLE` falls back to `SQL_TC_NONE`; bit 19 without bit
-  23: `SQL_TXN_CAPABLE` reports 1–4 while `SQLEndTran` no-ops and `OFF` is
-  refused locally), or can return success for OFF without implementing it; the
-  host trusts hello bits like every other capability, and the mock and
-  cross-implementation tests pin the contract. After an outcome-unknown failure
-  (timeout, cancel, transport, malformed reply) the mirror is `Unknown` and
-  routing is conservative (`end_tran` forwarded, observing disconnect). The ENV
-  fan-out's stop on a per-connection timeout leaves later connections
-  untouched; a transport failure stops only the failed session's remaining
-  connections and other sessions continue. `SQL_DEFAULT_TXN_ISOLATION` and
-  `SQL_TXN_ISOLATION_OPTION` remain 0 for a transaction-capable sidecar until
-  Slice 3. The cursor preserve contract depends on each sidecar keeping
-  snapshots across commit/rollback.
+- **Risks.** A sidecar that reports `SQL_TXN_CAPABLE` 1–4 without implementing
+  transaction control (or returns success for OFF without honoring it) can
+  still leave the host forwarding `end_tran` that the backend does not perform;
+  the host trusts the sidecar-reported value like every other capability, and
+  the mock and cross-implementation tests pin the contract. A sidecar that
+  withholds bit 19 is treated as `SQL_TC_NONE` even if bit 23 is set. After an
+  outcome-unknown failure (timeout, cancel, transport, malformed reply) the
+  mirror is `Unknown` and routing is conservative (`end_tran` forwarded,
+  observing disconnect). A pre-connect 102 whose `SQL_TXN_CAPABLE` query or
+  replay fails fails the connect and tears the connection down (keeping an
+  `Unknown` mirror on transport failure). The ENV fan-out's stop on a
+  per-connection end-tran timeout leaves later connections untouched; a
+  transport failure stops only the failed session's remaining connections and
+  other sessions continue; a `SQL_TXN_CAPABLE` query failure posts on its DBC
+  and continues. `SQL_DEFAULT_TXN_ISOLATION` and `SQL_TXN_ISOLATION_OPTION`
+  remain 0 for a transaction-capable sidecar until Slice 3. The cursor preserve
+  contract depends on each sidecar keeping snapshots across commit/rollback.
 - **Recorded deviations.** (1) InfoTypes 26/72 stay 0 for a transaction-capable
   sidecar while it reports `SQL_SC_SQL92_ENTRY` and `SQL_TXN_CAPABLE` 1–4
   (SQL-92 Entry requires 72 to include `SQL_TXN_SERIALIZABLE` and 26 to name a
@@ -849,17 +940,19 @@ attribute id, or `PROTOCOL_VERSION` changes.
   old host paired with a new sidecar would accept autocommit OFF and then
   silently never send commit; ADR 0019/0007 require additive,
   capability-gated evolution.
-- **Reusing `supports_txn_capable` (19) as the execution gate.** Rejected:
-  ADR 0027 defined it as a reporting capability; a sidecar may report
-  `SQL_TXN_CAPABLE` without forwarding commit/rollback, and conflating the two
-  would make the reporting gate a second independent gate for execution. A
-  separate execution bit (23), keyed to the host's request bit (17), keeps
-  reporting unchanged.
+- **Gating execution on the separate `supports_transactions` bit (23).**
+  Rejected in the 2026-12-29 C4-2 revision: the owner decision is to ask the
+  sidecar `SQL_TXN_CAPABLE` and use it; gating on bit 23 allowed a
+  `SQL_TC_NONE` connection to enter manual commit and made bit-19-only sidecars
+  report 1–4 while `SQLEndTran` no-ops. Bit 23 is kept for wire compatibility
+  only; the single value returned by InfoType 46 decides the host gate.
 - **Host-side transaction emulation or storing autocommit in the host.**
-  Rejected: the host has no connection to the data source and cannot execute
-  commit/rollback; moving `SQL_ATTR_AUTOCOMMIT` from forwarded to host-owned
-  would amend ADR 0012 decision 3 and duplicate the sidecar's state. The host
-  mirror is read-only routing state, never read-back.
+  Rejected for transaction-capable connections: the host has no connection to
+  the data source and cannot execute commit/rollback; moving
+  `SQL_ATTR_AUTOCOMMIT` from forwarded to host-owned would amend ADR 0012
+  decision 3 and duplicate the sidecar's state. The host mirror is read-only
+  routing state, never read-back. The host-local gate and ON substitution apply
+  only when the sidecar itself reports `SQL_TC_NONE` (or withholds bit 19).
 - **Reusing `set_attribute`/`get_attribute` or a connection attribute for
   commit/rollback.** Rejected: `SQLEndTran` is an operation, not an attribute
   value; overloading an attribute id would be ambiguous with
@@ -876,10 +969,14 @@ attribute id, or `PROTOCOL_VERSION` changes.
   and reports the first failure, leaving each connection's own diagnostic. A
   sidecar-supplied `25S01`/`25S02`/`25S03` still passes through.
 - **Forwarding `SQL_AUTOCOMMIT_OFF` raw to every sidecar.** Rejected: a
-  sidecar that accepted OFF without advertising execution capability (a
-  contract violation or an old sidecar) would leave the application in
-  manual-commit mode on a connection whose `SQLEndTran` is a no-op; the local
-  `HYC00` gate keeps manual commit unreachable without execution capability.
+  sidecar that reports `SQL_TC_NONE` must behave as always-autocommit; the
+  reference permits a `01S02` substitution and Grok H1 option (1) requires
+  answering ON with `01S02`, answering the getter locally, and sending no 102.
+- **Refusing `SQL_AUTOCOMMIT_OFF` with `HYC00` when the sidecar lacks
+  transactions.** Rejected in the 2026-12-29 revision: pyodbc defaults to
+  `autocommit=False` and treats a set failure as a connect failure; the
+  reference's `01S02` substitution keeps the connection usable while reporting
+  that autocommit remains ON.
 - **Keeping the notification-only `SQLDisconnect` and special-casing a `25000`
   failure in the deferred notice reporter.** Rejected: a deferred notice never
   observes a reply, so the connection could be torn down while its transaction

@@ -118,8 +118,8 @@ failure reply) is recorded as `08S01` on the environment, and the host still
 frees its local handle. `SQLDisconnect` posts `01002` with
 `SQL_SUCCESS_WITH_INFO` after the local teardown when the notice fails; a
 `SQL_ATTR_CONNECTION_TIMEOUT` expiry stays `HYT01` and leaves the connection
-active. On a transaction-capable connection whose autocommit mirror is `Off`
-or `Unknown` (ADR 0036), `SQLDisconnect` instead sends `disconnect` on the
+active. On a connection whose autocommit mirror is `Off` or `Unknown`
+(ADR 0036), `SQLDisconnect` instead sends `disconnect` on the
 connection-scoped request path to observe `25000` (§5, §6).
 
 The server side creates one application session per accepted channel, lazily
@@ -259,8 +259,8 @@ transport failure and leaves a host-only environment whose connect reports
 | `supports_enumeration` | The sidecar answers the setup-only `EnumerateRequest` (field 15); `EnumerateResponse.supported` decides each scope |
 | `supports_get_info_advertisement` | The sidecar populates `HelloResponse.get_info_values` (field 21) with environment-scoped `SQLGetInfo` capability values; the host reads the list only when the request bit and the response bit are true |
 | `supports_type_info` | The sidecar answers `GetTypeInfoRequest` (field 44) with its own type catalog; absent or false keeps the host-local 18-row fallback |
-| `supports_txn_capable` | The sidecar answers `get_info` InfoType 46 (`SQL_TXN_CAPABLE`) with the connection's true value; this is the reporting gate only (ADR 0027). Execution capability is `supports_transactions` (ADR 0036) |
-| `supports_transactions` | The sidecar executes transactions (ADR 0036): the host sets `HelloRequest.supports_transactions` (field 17) unconditionally and the sidecar sets `HelloResponse.supports_transactions` (field 23) when it honors `end_tran`, `SQL_AUTOCOMMIT_OFF`, and the `25000` disconnect contract. The host forwards `end_tran`, accepts `SQL_AUTOCOMMIT_OFF`, and observes `25000` on `SQLDisconnect` only when the response bit is true; absent or false keeps the autocommit-only no-op fallback |
+| `supports_txn_capable` | The sidecar answers `get_info` InfoType 46 (`SQL_TXN_CAPABLE`) with the connection's true value; this is the reporting and transaction gate (ADR 0027, ADR 0036). A value of `SQL_TC_NONE` (0), or a withheld bit, keeps the host on the autocommit-only path; values 1–4 enable manual commit and `end_tran` forwarding |
+| `supports_transactions` | Retained for wire compatibility only (ADR 0036): the host sets `HelloRequest.supports_transactions` (field 17) unconditionally and the sidecar sets `HelloResponse.supports_transactions` (field 23) when it honors `end_tran`, `SQL_AUTOCOMMIT_OFF`, and the `25000` disconnect contract. The host gate is the sidecar's `SQL_TXN_CAPABLE` value, not this response bit |
 | `supports_user_name` | The sidecar answers `get_info` InfoType 47 (`SQL_USER_NAME`) with the connection's database user as a text value (ADR 0037); advertise only when it does, and answer every connected InfoType 47 with `success = true` and `text` (never `HYC00`); absent or false keeps the host's empty-string fallback with no request |
 | `supports_parameter_arrays` | The sidecar executes `Parameter.values` and returns `OperationResponse.parameter_rows` (field 22); the host sets `HelloRequest.supports_parameter_arrays` (field 16) unconditionally and sends `values` only when the response bit is true |
 | `supports_bulk_operations` | The sidecar serves `BulkRequest` (field 46) and returns `OperationResponse.bulk_rows` (field 14) (ADR 0040); the host sets `HelloRequest.supports_bulk_operations` (field 18) unconditionally and sends `bulk` only when the response bit (25) and `supports_static_cursor` are both true; bulk writes also need `supports_set_pos`; by-bookmark operations also need `supports_bookmarks` |
@@ -308,49 +308,66 @@ are host-owned and never cross the wire; the mock and the Java sample keep them
 in the forwarded `HYC00` group for an old host.
 
 **Transactions (ADR 0036).** The host sets `HelloRequest.supports_transactions =
-17` unconditionally. A sidecar that executes transactions sets
-`HelloResponse.supports_transactions = 23`; the host's execution capability is
-that response bit alone, independent of the `supports_txn_capable` reporting
-bit (19). Without it the host keeps the autocommit-only no-op: `SQLEndTran` is
-host-local `SQL_SUCCESS` and `SQL_AUTOCOMMIT_OFF` is `HYC00`. With it:
+17` unconditionally and keeps `HelloResponse.supports_transactions` (bit 23)
+for wire compatibility only. The transaction gate is the sidecar's
+`SQL_TXN_CAPABLE` answer: advertise `HelloResponse.supports_txn_capable` (bit
+19) and answer `get_info` InfoType 46 with a numeric value 0–4 per connection.
+`SQL_TC_NONE` (0), or a withheld bit, keeps the autocommit-only host gate;
+values 1–4 enable manual commit and `end_tran` forwarding. The sidecar contract
+for 1–4 is to accept and store `SQL_AUTOCOMMIT_OFF`, execute `end_tran`
+commit/rollback, and answer `25000` on `disconnect` with an incomplete
+transaction while keeping the connection and attribute store.
 
-- `SQLSetConnectAttr(SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF)` is forwarded;
-  the host keeps a tri-state mirror (`On`/`Off`/`Unknown`, default `On`) that
-  follows a successful forwarded set or connect replay, stays unchanged on a
-  rejection, and becomes `Unknown` on a timeout, cancel, transport failure, or
-  malformed reply. The mirror is never read for `SQLGetConnectAttr`; it resets
-  to `On` on a successful disconnect, a failed connect, release/free, and
-  `restore_connections_on`. A recorded `SQL_AUTOCOMMIT_OFF` replayed onto a
-  bound session without the capability is rejected with `HYC00` and fails the
-  connect.
-- `SQLEndTran(SQL_HANDLE_DBC, dbc, SQL_COMMIT|SQL_ROLLBACK)` sends
-  `EndTranRequest { connection_id, operation }` (`Request.end_tran = 45`) when
-  the connection is transaction-capable and the mirror is not `On`; otherwise
-  it is a local `SQL_SUCCESS` with no request. The reply maps `SUCCESS` to
-  `SQL_SUCCESS`, `SUCCESS_WITH_INFO` to a warning (default `01000`), a failure
-  or `success = false` to `SQL_ERROR` with the sidecar SQLSTATE (empty becomes
+- `SQLSetConnectAttr(SQL_ATTR_AUTOCOMMIT)` validates 0/1 (`HY024` otherwise).
+  Before connect it records the attribute with no frame and returns
+  `SQL_SUCCESS`; connect queries `SQL_TXN_CAPABLE` only when a pre-connect 102
+  was recorded, then `SQL_TC_NONE` drops it (mirror `On`, no 102 frame, no
+  warning), while 1–4 replays it after `GetInfo`. Connected on `SQL_TC_NONE`
+  (or withheld bit 19), `SQL_AUTOCOMMIT_OFF` answers
+  `SQL_SUCCESS_WITH_INFO`/`01S02` and keeps `On` with no 102 frame; `ON`
+  succeeds locally. With 1–4 the raw value is forwarded and the host keeps a
+  tri-state mirror (`On`/`Off`/`Unknown`, default `On`) that follows a
+  successful forwarded set or connect replay, stays unchanged on a rejection,
+  and becomes `Unknown` on a timeout, cancel, transport failure, or malformed
+  reply. The mirror is never read for `SQLGetConnectAttr`; it resets to `On` on
+  a successful disconnect, a failed connect, release/free, and
+  `restore_connections_on`. A `SQL_TXN_CAPABLE` query failure fails connect
+  after tearing down the binding (a transport failure also marks the mirror
+  `Unknown`).
+- `SQLGetConnectAttr(SQL_ATTR_AUTOCOMMIT)` answers `On` locally before connect
+  and when the sidecar reports `SQL_TC_NONE` (or withheld bit 19), with no
+  frame; with 1–4 it forwards `get_attribute`. A query failure posts its
+  diagnostics.
+- `SQLEndTran(SQL_HANDLE_DBC, dbc, SQL_COMMIT|SQL_ROLLBACK)` is a local
+  `SQL_SUCCESS` with no request when the mirror is `On`, the sidecar reports
+  `SQL_TC_NONE`, or the sidecar session is host-only. With manual commit and
+  capability 1–4 it sends `EndTranRequest { connection_id, operation }`
+  (`Request.end_tran = 45`). The reply maps `SUCCESS` to `SQL_SUCCESS`,
+  `SUCCESS_WITH_INFO` to a warning (default `01000`), a failure or
+  `success = false` to `SQL_ERROR` with the sidecar SQLSTATE (empty becomes
   `HY000`), `NO_DATA`/unexpected/malformed to `HY000`, a connection-timeout
   expiry to `HYT01`, a cancel to `HY008`, and a transport failure to `08007`
   with the sidecar shut down. `SQL_NEED_DATA` on the connection is `HY010`
   before any request.
 - `SQLEndTran(SQL_HANDLE_ENV, env, ...)` snapshots the live connections in
   ascending handle order and forwards to each eligible one sequentially; a
-  connection freed, disconnected, mirror-`On`, or not transaction-capable is
-  skipped. A per-connection failure, malformed reply, cancel, or `HY010`
-  continues the fan-out; a timeout stops it (recorded deviation); a transport
-  failure marks only that session's remaining connections `08007` without a
-  request. The ENV returns `SQL_SUCCESS`, `SQL_SUCCESS_WITH_INFO` (first
-  warning), or `SQL_ERROR` (first failure), and each failed DBC keeps its own
-  diagnostic.
-- `SQLDisconnect` on a transaction-capable connection whose mirror is `Off` or
-  `Unknown` sends `disconnect` on the connection-scoped request path (no
-  `28000` refresh retry) under `SQL_ATTR_CONNECTION_TIMEOUT` to observe
-  `25000`: a `25000` failure reply keeps the connection, its statements and
-  descriptors, the open transaction, and the mirror intact and posts the
-  sidecar's message on the DBC; any other failure reply tears down with
-  `01002`; a transport failure tears down with `01002` and shuts the sidecar
-  down; a timeout is `HYT01` and keeps the connection active. Other connections
-  keep the notification-only path, where `25000` is `01002`.
+  connection freed, disconnected, mirror-`On`, or reporting `SQL_TC_NONE` is
+  skipped. Each eligible connection's `SQL_TXN_CAPABLE` is queried; a query
+  failure is posted and recorded as a failure while the fan-out continues. A
+  per-connection failure, malformed reply, cancel, or `HY010` continues the
+  fan-out; a timeout stops it (recorded deviation); a transport failure marks
+  only that session's remaining connections `08007` without a request. The ENV
+  returns `SQL_SUCCESS`, `SQL_SUCCESS_WITH_INFO` (first warning), or
+  `SQL_ERROR` (first failure), and each failed DBC keeps its own diagnostic.
+- `SQLDisconnect` on a connection whose mirror is `Off` or `Unknown` sends
+  `disconnect` on the connection-scoped request path (no `28000` refresh retry)
+  under `SQL_ATTR_CONNECTION_TIMEOUT` to observe `25000`: a `25000` failure
+  reply keeps the connection, its statements and descriptors, the open
+  transaction, and the mirror intact and posts the sidecar's message on the
+  DBC; any other failure reply tears down with `01002`; a transport failure
+  tears down with `01002` and shuts the sidecar down; a timeout is `HYT01` and
+  keeps the connection active. Other connections keep the notification-only
+  path, where `25000` is `01002`.
 
 `HelloResponse.unimplemented_functions` is an additive, non-boolean field: the
 list of ODBC functions this sidecar does not implement. A starter sample
@@ -634,32 +651,34 @@ The policy is synchronous and in-process, and must be cheap and non-blocking;
 an external decision service is out of scope. The SDKs ship no policy language,
 role model, or configuration file.
 
-# 5b. SQL text on the wire: normalized ANSI or raw opt-out
+# 5b. SQL text on the wire: dialect-neutral ODBC-escape normalization or raw opt-out
 
-By default the host normalizes SQL text before the wire (ADR 0022). Every
-SQL-bearing host entrypoint applies the connection's dialect profile before it
-builds the request, so `ExecDirectRequest.query` and `PrepareRequest.query`
+By default the host normalizes SQL text before the wire (ADR 0022, ADR 0043).
+Every SQL-bearing host entrypoint applies one dialect-neutral normalizer before
+it builds the request, so `ExecDirectRequest.query` and `PrepareRequest.query`
 carry the host-normalized text, and `SQLNativeSql`/`SQLNativeSqlW` return the
-same text host-locally with no round trip. The target is strict
-ANSI/non-ODBC; text the normalizer does not recognize passes through unchanged.
+same text host-locally with no round trip. The host tokenizes the query and
+unescapes recognized ODBC escape sequences only; it does not translate
+dialects or validate SQL, and text it does not recognize passes through
+unchanged. Sidecars own dialect-specific translation, including ODBC scalar
+function names and `SQL_*` type keywords.
 
 A sidecar that owns dialect handling can opt out with
 `HelloResponse.supports_raw_sql = 17` (proto3 default false = normalized; no
 `HelloRequest` mirror and no `PROTOCOL_VERSION` bump). When the bit is true the
-host forwards the application's raw SQL text and the profile's rewrites and
-translator are skipped, but the strict encoding validation still runs: invalid
-`CP_ACP` bytes in an ANSI entrypoint and a lone surrogate in a wide wire
-entrypoint are still `SQL_ERROR`/`22018` with no request. `SQLNativeSql`/
-`SQLNativeSqlW` return the raw text in that mode; `SQLNativeSqlW` still
-preserves lone surrogates.
+host forwards the application's raw SQL text with no unescaping or translator,
+but the strict encoding validation still runs: invalid `CP_ACP` bytes in an
+ANSI entrypoint and a lone surrogate in a wide wire entrypoint are still
+`SQL_ERROR`/`22018` with no request. `SQLNativeSql`/`SQLNativeSqlW` return the
+raw text in that mode; `SQLNativeSqlW` still preserves lone surrogates.
 
 The protocol version stays 1. `HelloResponse` field 12 formerly carried
 `supports_normalized_sql`; it is removed and reserved, so a sidecar must neither
 read nor advertise it.
 
-## Dialect profiles and `SqlDialect`
+## Dialect-neutral profile and `SqlDialect`
 
-The `SqlDialect` key selects the connection's input profile. The driver key
+The `SqlDialect` key stays accepted for compatibility. The driver key
 `SqlDialect` (absent, empty, or whitespace-only = `tsql`) is validated at
 configuration load; a connection-string or DSN `SqlDialect` value (ASCII
 case-insensitive key, explicit wins over the DSN) overrides it per connection.
@@ -667,58 +686,63 @@ Values are `tsql`, `postgres`, and `ansi` (trimmed, ASCII case-insensitive).
 An unknown non-empty value at either place is `SQL_ERROR`/`IM001` with no
 `connect` request.
 
-| Profile | Rewrites | Translator | Bracketed identifiers |
-|---|---|---|---|
-| `tsql` (default) | T-SQL rewrites plus the shared ODBC escape rewrite below | none | preserved (`[...]`) |
-| `ansi` | shared ODBC escape rewrite plus ANSI scalar mappings below; no T-SQL rewrites | none | not preserved (ordinary text) |
-| `postgres` | none (stage 1 pass-through) | none | not preserved |
+| Key | Profile | Bracketed identifiers |
+|---|---|---|
+| `tsql` (default) | shared ODBC escape rewrite | not preserved (`[` is ordinary text) |
+| `postgres` | same shared ODBC escape rewrite | not preserved (`[` is ordinary text) |
+| `ansi` | same shared ODBC escape rewrite | not preserved (`[` is ordinary text) |
 
-`tsql` applies the T-SQL rewrites (`TOP`, bracket identifiers, `COUNT_BIG`)
-plus the ODBC escape rewrite. `ansi` applies only the shared ODBC escape
-rewrite: ODBC escapes and Appendix E scalar functions map to their ANSI forms,
-`{call}`, `{? = call}`, `{escape}`, `{guid}`, unknown functions, and malformed
-escapes pass through unchanged, and there are no T-SQL rewrites (`[col]`,
-`TOP`, and `COUNT_BIG` stay literal). `postgres` stays stage-1 pass-through in
-this task (empty rewrite list, brackets not preserved); the PostgreSQL rewrites
-are a later stage. Under a profile that does not preserve bracketed
-identifiers, `[` is ordinary text, so `SQLNumParams` counts a `?` after it as a
-marker.
+Every `SqlDialect` value resolves to the same dialect-neutral profile: one ODBC
+escape rewrite and `ScanRules { bracket_identifiers: false }`.
+`Normalizer::name()` returns the configured key label (`tsql`, `postgres`, or
+`ansi`) as a configuration label only; it does not select different behavior.
+No configuration migration is required, but the switch is silent for existing
+users of non-default keys: `SqlDialect=ansi` users lose Appendix E function
+renames and `{fn CONVERT}` to `CAST` translation, `SqlDialect=postgres` users
+gain ODBC escape unescaping where the previous profile passed text through, and
+`SqlDialect=tsql` users lose the T-SQL `TOP`, `COUNT_BIG`, bracket-identifier,
+and `{fn CONVERT}` rewrites. No diagnostic or warning is emitted; sidecars key
+on the dialect-neutral text or advertise `supports_raw_sql`.
 
-`SQLNumParams` uses the same preserved-construct rules as the connection's
-profile: literals, double-quoted identifiers, comments, and — only when the
-profile preserves bracketed identifiers and the `bracket_starts_identifier`
-predicate holds — bracketed identifiers are skipped. Under `tsql`,
-`select [?] from t` reports 0; under `ansi`/`postgres`, brackets are ordinary
-text, so `select [?] from t`, `select ARRAY[?] from t`, `select [a]]?]`, and
-`select [abc ?` each report one marker. Markers inside string literals, quoted
-identifiers, and comments are not counted, while markers inside ODBC escapes
-are counted (the counter is escape-unaware): `select {fn UCASE(?)} from t`,
+`SQLNumParams` and the host `07002` marker check use the connection's
+`ScanRules`, with `bracket_identifiers: false` for every profile: string
+literals, double-quoted identifiers, and `--`/`/* */` comments are skipped, and
+`[` is ordinary text. `select [?] from t`, `select ARRAY[?] from t`,
+`select [a]]?]`, and `select [abc ?` each report one marker for every profile.
+Markers inside string literals, quoted identifiers, and comments are not
+counted, while markers inside ODBC escapes are counted (the counter is
+escape-unaware): `select {fn UCASE(?)} from t`,
 `select {fn CONVERT(?, SQL_INTEGER)} from t`, and `select {call myproc(?)}`
 each report 1, and `select {? = call myproc(?)}` reports 2. The count matches
 `SQLPrepare`'s prepared parameter count.
 
 ## What the host normalizes
 
-Every SQL-bearing host entrypoint applies the connection's profile before
+Every SQL-bearing host entrypoint applies the dialect-neutral normalizer before
 building a request: `SQLExecDirect`/`SQLExecDirectW`,
 `SQLPrepare`/`SQLPrepareW`, `SQLNativeSql`/`SQLNativeSqlW`, and any future path
 that forwards SQL text.
 
-The `tsql` normalizer is conservative, not a translator or validator:
+The normalizer tokenizes the query and unescapes recognized ODBC escape
+sequences only. It is conservative, not a dialect translator or validator:
 
-- It rewrites only the constructs in the tables below. Anything it does not
-  recognize passes through unchanged, byte for byte; it never rejects or
-  short-circuits a statement because the text does not parse.
-- It is idempotent: normalized ANSI in produces identical text out.
-- String literals, double-quoted and bracketed identifiers, and `--` / `/* */`
-  comments are preserved lexically, and `?` parameter markers stay in place and
-  in order.
-- It does no type analysis and no semantic rewriting. Where a rewrite would
-  need type information, the text is left alone.
-- Bracket-identifier escaping is decoded and re-encoded, not copied: `]]`
-  inside `[...]` denotes a literal `]`, written as `""` inside the ANSI
-  double-quoted identifier, and an embedded `"` in an already double-quoted
-  identifier is doubled.
+- It rewrites only the escapes in the table below. Anything it does not
+  recognize passes through unchanged, code unit for code unit; it never rejects
+  or short-circuits a statement because the text does not parse.
+- It is idempotent: normalized text in produces identical text out.
+- String literals, double-quoted identifiers, `--`/`/* */` comments, and `?`
+  parameter markers are preserved lexically, and markers stay in place and in
+  order. `[...]` brackets are ordinary text in every context and every profile:
+  `SELECT [col] FROM [t]`, `ARRAY[1,2]`, `[?]`, and
+  `SELECT [{fn UCASE(x)}] FROM [t]` keep their brackets, and a nested escape
+  inside brackets still unescapes.
+- It does no type analysis and no semantic rewriting. It removes no T-SQL
+  construct: `TOP`, `COUNT_BIG`, bracketed identifiers, and `LIMIT` pass
+  through unchanged. It renames no ODBC scalar function:
+  `{fn name(args)}` unwraps to `name(args)` with the name unchanged;
+  `{fn UCASE(x)}` becomes `UCASE(x)` and `{fn CONVERT(c, SQL_INTEGER)}`
+  becomes `CONVERT(c, SQL_INTEGER)`. `SQL_*` type keywords are ODBC-specific
+  and sidecar-owned.
 - The ANSI entrypoints decode `CP_ACP` once with `MB_ERR_INVALID_CHARS`. An
   invalid byte sequence is `SQL_ERROR`/`22018` with no request (a host
   decision; the reference is silent on statement-text encoding).
@@ -729,193 +753,90 @@ The `tsql` normalizer is conservative, not a translator or validator:
   surrogate is `SQL_ERROR`/`22018` with no request. `SQLNativeSqlW` stays
   host-local and preserves lone surrogates; it never round-trips through a
   Rust `String`.
-- Recursive rewrites are capped at `MAX_ESCAPE_DEPTH` (64). The outermost 64
-  nested rewrites apply; the 65th and deeper pass through verbatim (the whole
-  original span, no inner normalization). One O(n) brace/paren match table
-  makes `escape_span` and `find_matching_paren` O(1); `map_escape` does not
-  rescan the escape content; an unterminated `COUNT_BIG(` passes through
-  unchanged without scanning past the `(`.
+- Recursive escapes are capped at `MAX_ESCAPE_DEPTH` (64): the outermost 64
+  apply and the 65th and deeper pass through verbatim as their whole original
+  span with no inner normalization. One O(n) brace/paren match table makes
+  `escape_span` and `find_matching_paren` O(1); `map_escape` does not rescan
+  the escape content.
+- `SQL_ATTR_NOSCAN` is forwarded to the sidecar, and the host still unescapes
+  ODBC escapes when `SQL_NOSCAN_ON` is set (a pre-existing deviation tracked as
+  a follow-up).
 
-Rewrites:
+ODBC escape rewrites:
 
 | Input | Output | Notes |
 |---|---|---|
-| `SELECT TOP n ...`, `SELECT TOP (n) ...` | `... FETCH FIRST n ROWS ONLY` | Only a plain `TOP` whose operand is an integer literal in the outermost `SELECT`. Appended to that query; the host never invents an `ORDER BY`. Disqualified by a top-level `OFFSET`, `FETCH`, `LIMIT`, or a second top-level `TOP` (conservative case-insensitive word match), in addition to `;`, set operators, `OPTION`, `FOR`, and a trailing line comment. |
-| `[identifier]` | `"identifier"` | ANSI delimited identifier; see the escaping rules above. A `[` starts a bracketed identifier only when the immediately preceding code unit is start-of-input, whitespace, or one of `( , . ; + - * / % = < > ! & | ^ ~ { } :`; otherwise it is a subscript and passes through unchanged. |
-| `COUNT_BIG(<arg>)` | `CAST(COUNT(<arg>) AS BIGINT)` | T-SQL-only aggregate; `COUNT_BIG` returns `bigint`, so the cast preserves the value and type. Name matched case-insensitively with optional whitespace before `(`; `<arg>` is trimmed and normalized recursively. A schema-qualified name, an `OVER (...)` window, an empty argument list, or an unterminated argument passes through unchanged; comments count as whitespace in the qualification and `OVER` checks, but not before `(`. An unterminated `COUNT_BIG(` passes through unchanged without scanning past the `(`. |
-| `{ fn CONVERT(expr, sql_type) }` | `CAST(expr AS <ANSI type>)` | Explicit type map below. |
-| `{ fn name(args) }` (any other function) | `name(args)` | Braces and the `fn` keyword dropped; name and arguments unchanged. |
-| `{ d 'yyyy-mm-dd' }` | `DATE 'yyyy-mm-dd'` | |
-| `{ t 'hh:mm:ss[.f...]' }` | `TIME 'hh:mm:ss[.f...]'` | |
-| `{ ts 'yyyy-mm-dd hh:mm:ss[.f...]' }` | `TIMESTAMP 'yyyy-mm-dd hh:mm:ss[.f...]'` | |
-| `{ oj <joined-table> }` | `<joined-table>` | Braces unwrapped; the join syntax is already ANSI. |
-| `{ interval '...' <qualifier> }` | `INTERVAL '...' <qualifier>` | The braced form is the ODBC interval escape; the unbraced interval literal is ANSI. |
-| `catalog.schema.table` | Unchanged | Already ANSI. |
+| `{d 'yyyy-mm-dd'}` | `DATE 'yyyy-mm-dd'` | |
+| `{t 'hh:mm:ss[.f...]'}` | `TIME 'hh:mm:ss[.f...]'` | |
+| `{ts 'yyyy-mm-dd hh:mm:ss[.f...]'}` | `TIMESTAMP 'yyyy-mm-dd hh:mm:ss[.f...]'` | |
+| `{interval [+|-] '...' <qualifier>}` | `INTERVAL [+|-] '...' <qualifier>` | The optional sign is valid ODBC and is preserved: `{interval -'1' DAY}` becomes `INTERVAL -'1' DAY`. The body is normalized recursively. |
+| `{oj <joined-table>}` | `<joined-table>` | Braces unwrapped; the join syntax is already ANSI. Nested escapes are normalized. |
+| `{fn name(args)}` | `name(args)` | Braces and the `fn` keyword dropped; function name unchanged (no Appendix E renames, no `{fn CONVERT(...)}` to `CAST(...)`). Arguments are normalized recursively. The name starts with an ASCII letter or `_`; optional whitespace after `fn` is allowed and dropped; whitespace between the name and `(` is preserved. Parentheses must balance and no text may follow the closing `)`; arity is not validated (`{fn CONVERT(c)}` becomes `CONVERT(c)`). |
+| `{fn CONVERT(c, SQL_INTEGER)}` | `CONVERT(c, SQL_INTEGER)` | Just the generic `{fn}` unwrap; there is no type map, and `SQL_*` keywords stay for the sidecar. |
 
-Recursive rewrites (`COUNT_BIG`, `{interval}`, `{oj}`, generic `{fn}`, and
-`{fn CONVERT}`) are capped at `MAX_ESCAPE_DEPTH` (64). The outermost 64 nested
-rewrites apply; the 65th and deeper pass through verbatim (the whole original
-span, no inner normalization). The normalizer builds one O(n) brace/paren match
-table per statement, so `escape_span` and `find_matching_paren` are O(1) and
-`map_escape` does not rescan the escape content.
+Passed through unchanged and owned by the sidecar:
 
-`{fn CONVERT}` uses this type map, matched case-insensitively:
-
-| ODBC `sql_type` | ANSI target type |
-|---|---|
-| `SQL_CHAR` / `SQL_VARCHAR` / `SQL_LONGVARCHAR` | `CHAR` / `VARCHAR` / `CLOB` |
-| `SQL_WCHAR` / `SQL_WVARCHAR` / `SQL_WLONGVARCHAR` | `NCHAR` / `NVARCHAR` / `NCLOB` |
-| `SQL_DECIMAL` / `SQL_NUMERIC` | `DECIMAL` / `NUMERIC` |
-| `SQL_SMALLINT` / `SQL_INTEGER` / `SQL_BIGINT` | `SMALLINT` / `INTEGER` / `BIGINT` |
-| `SQL_REAL` / `SQL_FLOAT` / `SQL_DOUBLE` | `REAL` / `DOUBLE PRECISION` / `DOUBLE PRECISION` |
-| `SQL_BIT` | `BOOLEAN` |
-| `SQL_BINARY` / `SQL_VARBINARY` / `SQL_LONGVARBINARY` | `BINARY` / `VARBINARY` / `BLOB` |
-| `SQL_DATE` / `SQL_TIME` / `SQL_TIMESTAMP` | `DATE` / `TIME` / `TIMESTAMP` |
-
-A `sql_type` outside this map leaves the whole `{fn CONVERT(...)}` text
-unchanged.
-
-Passed through unchanged and owned by the sidecar: `{call ...}`,
-`{escape 'c'}`, and `{guid '...'}`. Translating `{call}` needs the database's
-procedure-call syntax, and translating `{escape}` means rewriting the
-associated `LIKE` predicate into an `ESCAPE` clause; the conservative
-normalizer does neither. `{guid '...'}` is supported only when the data source
-supports the GUID type.
-
-Forwarded unchanged: `+` for string concatenation (it is also numeric addition
-and needs types); vendor functions other than the mapped `COUNT_BIG`,
-`NVARCHAR` literals, and `OPTION (...)` clauses; and any construct the
-normalizer does not recognize. This includes the
-T-SQL-only constructs a former interim rule rejected: a statement-initial `SET`
-with a T-SQL session directive, a standalone `GO` line, an unquoted `#`/`##`
-temp-table identifier, a `0x` binary literal, the bare `uniqueidentifier` type,
-a `TOP` clause other than the mapped plain outermost `SELECT TOP n` /
-`TOP (n)`, and `ISNULL(...)` / `GETDATE()` calls. The sidecar owns executing or
-rejecting them.
+- `{call ...}`, `{? = call ...}`, `{escape 'c'}`, and `{guid '...'}` pass
+  through unchanged. Translating `{call}` needs the database's procedure-call
+  syntax; translating `{escape}` means rewriting the associated `LIKE`
+  predicate into an `ESCAPE` clause (its ANSI form is sidecar-owned here);
+  `{guid '...'}` is supported only when the data source supports the GUID
+  type.
+- Unknown escapes (`{foo ...}`) and malformed or unterminated recognized
+  escapes pass through unchanged. Only a recognized escape keyword (`d`, `t`,
+  `ts`, `fn`, `oj`, `interval`, `guid`, `call`, `escape`, or `{? = call}`)
+  starts an escape span; an unknown brace span is ordinary text, so a
+  recognized escape nested inside it still unescapes
+  (`{foo {fn UCASE(x)}}` becomes `{foo UCASE(x)}`). A recognized keyword with a
+  malformed body emits the whole span verbatim with no inner unescaping.
+  Malformed examples include an unterminated `{...}`, a missing or malformed
+  argument, trailing text before `}`, an empty or non-word function name,
+  `{fn 123(x)}`, `{fn UCASE(x) y}`, and an unterminated string literal. A
+  well-formed recognized escape nests recursively:
+  `{fn UCASE({fn GETDATE()})}` becomes `UCASE(GETDATE())`, and
+  `{fn VENDOR_FN({fn UCASE(x)})}` becomes `VENDOR_FN(UCASE(x))`.
+- T-SQL and other non-ANSI constructs pass through unchanged and are owned by
+  the sidecar: `SELECT TOP n ...`, `COUNT_BIG(...)`, `[identifier]` bracket
+  identifiers, `LIMIT N OFFSET M`, `+` string concatenation, `NVARCHAR`
+  literals, ODBC/vendor scalar function names such as `UCASE(...)` or
+  `CONVERT(...)`, `OPTION (...)` clauses, a statement-initial `SET` with a
+  T-SQL session directive, a standalone `GO` line, an unquoted `#`/`##`
+  temp-table identifier, a `0x` binary literal, and the bare
+  `uniqueidentifier` type. The sidecar owns executing, translating, or
+  rejecting them.
 
 A sidecar that cannot execute a construct that passed through answers `HYC00`
 (unsupported) or `HY000` with a diagnostic. Normalized mode is not a promise
 that the text is valid ANSI; the host is not a validator.
 
-### ANSI/ODBC profile (`SqlDialect=ansi`)
+### Sidecar-owned dialect translation
 
-The `ansi` profile uses the shared ODBC escape rewrite with brackets as
-ordinary text and no T-SQL rewrites. `[col]`, `[a]]b]`, `ARRAY[1,2]`, `TOP n`,
-and `COUNT_BIG(...)` stay literal, while an escape inside brackets rewrites
-(`SELECT [{fn UCASE(x)}] FROM [t]` becomes `SELECT [UPPER(x)] FROM [t]`).
+The host no longer translates ODBC scalar function names, `SQL_*` type
+keywords, or T-SQL constructs. A sidecar for a non-ODBC backend translates the
+host-normalized text (or advertises `supports_raw_sql`) and its marker parser
+matches the host `SQLNumParams` rules (`[` is ordinary text). For example, the
+Java H2 sample translates bracketed identifiers in identifier position to ANSI
+double-quoted identifiers before H2 execution: H2 has no bracketed identifier
+syntax, while the host leaves `[alias]` unchanged on the wire.
 
-Escape rewrites:
-
-| Escape | ANSI form |
-|---|---|
-| `{d 'yyyy-mm-dd'}` | `DATE 'yyyy-mm-dd'` |
-| `{t 'hh:mm:ss'}` | `TIME 'hh:mm:ss'` |
-| `{ts 'yyyy-mm-dd hh:mm:ss[.f...]'}` | `TIMESTAMP 'yyyy-mm-dd hh:mm:ss[.f...]'` |
-| `{oj outer-join}` | `outer-join` with nested escapes normalized |
-| `{interval 'value' qualifier}` | `INTERVAL 'value' qualifier` with the body normalized |
-| `{fn scalar-function}` | ANSI scalar form per the tables below |
-
-A signed interval (`{interval -'1' DAY}`) is malformed and passes through.
-
-ANSI scalar function renames (ASCII case-insensitive; emitted in canonical
-uppercase, whitespace between the name and `(` dropped, argument text preserved
-except nested escapes normalized):
-
-| ODBC name | ANSI form |
-|---|---|
-| `LCASE(expr)` | `LOWER(expr)` |
-| `UCASE(expr)` | `UPPER(expr)` |
-| `LOG(expr)` | `LN(expr)` |
-| `CURDATE()` | `CURRENT_DATE` |
-| `CURTIME()` | `CURRENT_TIME` |
-| `NOW()` | `CURRENT_TIMESTAMP` |
-| `IFNULL(a, b)` | `COALESCE(a, b)` |
-
-Niladic rule: for `CURRENT_DATE`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`, and
-`USER`, an empty or whitespace-only argument list emits the bare keyword
-(`{fn CURDATE()}` -> `CURRENT_DATE`, `{fn USER( )}` -> `USER`); a non-empty
-argument list is preserved (`{fn CURRENT_TIME(3)}` -> `CURRENT_TIME(3)`,
-`{fn CURRENT_TIMESTAMP(6)}` -> `CURRENT_TIMESTAMP(6)`).
-
-Identity ANSI names (braces and `fn` removed, canonical uppercase, arguments
-preserved with nested escapes normalized): `BIT_LENGTH`, `CHAR_LENGTH`,
-`CHARACTER_LENGTH`, `OCTET_LENGTH`, `POSITION`, `SUBSTRING`, `ABS`, `ACOS`,
-`ASIN`, `ATAN`, `ATAN2`, `CEILING`, `COS`, `COT`, `DEGREES`, `EXP`, `FLOOR`,
-`LOG10`, `MOD`, `PI`, `POWER`, `RADIANS`, `ROUND`, `SIGN`, `SIN`, `SQRT`,
-`TAN`, `CURRENT_DATE`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`, `EXTRACT`, `USER`,
-and `CAST`.
-
-`{fn CONVERT(value, sql_type)}` maps to `CAST(value AS <ANSI type>)` using the
-same 21-entry map as the T-SQL profile above (type matched case-insensitively;
-both arguments trimmed; `value` normalized recursively). `SQL_TINYINT`,
-`SQL_GUID`, `SQL_INTERVAL_*`, unknown types, wrong arity, and empty arguments
-leave the whole escape unchanged.
-
-Recognized Appendix E functions with no same-shape ANSI equivalent pass through
-unchanged (whole span, original name case and whitespace, nested escapes not
-normalized): `ASCII`, `CHAR`, `CONCAT`, `DIFFERENCE`, `INSERT`, `LEFT`,
-`LENGTH`, `LOCATE`, `LTRIM`, `REPEAT`, `REPLACE`, `RIGHT`, `RTRIM`, `SOUNDEX`,
-`SPACE`, `RAND`, `TRUNCATE`, `DAYNAME`, `DAYOFMONTH`, `DAYOFWEEK`, `DAYOFYEAR`,
-`HOUR`, `MINUTE`, `MONTH`, `MONTHNAME`, `QUARTER`, `SECOND`, `TIMESTAMPADD`,
-`TIMESTAMPDIFF`, `WEEK`, `YEAR`, and `DATABASE`. Per-function rationale:
-
-| Function | Pass-through rationale |
-| --- | --- |
-| `ASCII(expr)` | No ANSI/ODBC scalar name of the same shape; driver-defined Appendix E string function. |
-| `CHAR(code)` | No ANSI/ODBC scalar name of the same shape. |
-| `CONCAT(a, b)` | ANSI SQL uses the `||` operator, not a same-shape function. |
-| `DIFFERENCE(a, b)` | Soundex-specific; no ANSI SQL equivalent. |
-| `INSERT(s, start, len, t)` | ANSI has `OVERLAY`, different name and argument semantics. |
-| `LEFT(s, n)` | No ANSI/ODBC same-shape scalar name; driver-defined. |
-| `LENGTH(s)` | ANSI uses `CHAR_LENGTH`/`OCTET_LENGTH`; no ANSI `LENGTH` scalar. |
-| `LOCATE(a, b, start)` | ANSI uses `POSITION`, with different argument order and optional start. |
-| `LTRIM(s)` | ANSI SQL `TRIM(LEADING FROM s)` has a different shape. |
-| `REPEAT(s, n)` | No ANSI SQL same-shape function; driver-defined. |
-| `REPLACE(a, b, c)` | No ANSI/ODBC same-shape scalar name; driver-defined. |
-| `RIGHT(s, n)` | No ANSI/ODBC same-shape scalar name; driver-defined. |
-| `RTRIM(s)` | ANSI SQL `TRIM(TRAILING FROM s)` has a different shape. |
-| `SOUNDEX(s)` | Soundex-specific; no ANSI SQL equivalent. |
-| `SPACE(n)` | No ANSI SQL same-shape function; driver-defined. |
-| `RAND([n])` | Random-value semantics are driver-defined; no ANSI SQL equivalent. |
-| `TRUNCATE(x, n)` | No ANSI SQL same-shape scalar name; driver-defined. |
-| `DAYNAME(d)` | Locale-specific name; no ANSI SQL equivalent. |
-| `DAYOFMONTH(d)` | ANSI uses `EXTRACT(DAY FROM d)`; different shape. |
-| `DAYOFWEEK(d)` | No ANSI SQL equivalent; driver-defined week start. |
-| `DAYOFYEAR(d)` | No ANSI SQL equivalent. |
-| `HOUR(t)` | ANSI uses `EXTRACT(HOUR FROM t)`; different shape. |
-| `MINUTE(t)` | ANSI uses `EXTRACT(MINUTE FROM t)`; different shape. |
-| `MONTH(d)` | ANSI uses `EXTRACT(MONTH FROM d)`; different shape. |
-| `MONTHNAME(d)` | Locale-specific name; no ANSI SQL equivalent. |
-| `QUARTER(d)` | No ANSI SQL equivalent. |
-| `SECOND(t)` | ANSI uses `EXTRACT(SECOND FROM t)`; different shape. |
-| `TIMESTAMPADD(i, n, ts)` | ODBC interval extension; no ANSI SQL same-shape function. |
-| `TIMESTAMPDIFF(i, a, b)` | ODBC interval extension; no ANSI SQL same-shape function. |
-| `WEEK(d)` | Driver-defined week rules; no ANSI SQL equivalent. |
-| `YEAR(d)` | ANSI uses `EXTRACT(YEAR FROM d)`; different shape. |
-| `DATABASE()` | Driver-defined system function; no ANSI SQL equivalent. |
-
-`{call ...}`,
-`{? = call ...}`, `{escape 'c'}`, `{guid '...'}`, unknown escapes
-(`{foo ...}`), and malformed escapes (unterminated `{...}`, missing or
-malformed arguments, trailing text before `}`, empty or non-word function
-names, unterminated string literals) also pass through unchanged, including
-nested escapes in the span. An unknown function inside a known outer function
-leaves the inner span verbatim: `{fn UCASE({fn GETDATE()})}` ->
-`UPPER({fn GETDATE()})`.
-
-Nested escapes and scalar functions recurse under the same
-`MAX_ESCAPE_DEPTH` (64) cap; the 65th and deeper nested escape is emitted
-verbatim. Raw mode (`supports_raw_sql`) skips the profile entirely and returns
-the input unchanged (with strict encoding validation still enforced).
+Raw mode (`supports_raw_sql`) skips the normalizer entirely and returns the
+input unchanged (with strict encoding validation still enforced).
 
 ## Exact-text consumers must be rekeyed
 
 A sidecar that matches query text exactly—a query catalog, a dispatched case, a
-golden fixture—must key on the normalized text the host puts on the wire, not
-on the application's original T-SQL, and no lookup falls back to the raw text.
-The consumers rekeyed together are the mock's `REPLAY_CASES` and `GOLDEN_CASES`,
-the DirectQuery case fragments (the mock's embedded `direct-query-cases.json`),
-all three sample catalogs, and this guide. The capture itself is unchanged.
+golden fixture—must key on the dialect-neutral normalized text the host puts on
+the wire, not on the application's original SQL, and no lookup falls back to
+the raw text. Under ADR 0043 the normalized text leaves brackets bracketed,
+`{fn name(args)}` unwraps to `name(args)` with the name unchanged, and
+`{fn CONVERT(c, SQL_INTEGER)}` becomes `CONVERT(c, SQL_INTEGER)`; T-SQL `TOP`
+and `COUNT_BIG` stay literal. The consumers rekeyed together are the mock's
+`REPLAY_CASES` and `GOLDEN_CASES`, the DirectQuery case fragments (the mock's
+embedded `direct-query-cases.json`), all three sample catalogs, and this guide.
+Sidecars still keyed on the old T-SQL or Appendix E output must rekey to the
+dialect-neutral text or advertise `supports_raw_sql`; the Java H2 sample
+translates brackets to ANSI double-quoted identifiers before executing them on
+H2. The capture itself is unchanged.
 
 # 6. The request and response contract for every operation
 
@@ -934,7 +855,7 @@ error. Every operation below is sent by the current host.
 | `connect` | `ConnectRequest` | `OperationResponse` | Connection; optional authoritative `auth` |
 | `disconnect` | `DisconnectRequest` | `OperationResponse` | Connection; the session stays open |
 | `free_connect` | `FreeConnectRequest` | `OperationResponse` | Connection; release the connection object |
-| `end_tran` | `EndTranRequest` | `OperationResponse` | Connection; `connection_id` and `operation` (`END_TRAN_OPERATION_COMMIT`/`ROLLBACK`); sent only when the sidecar advertised `supports_transactions` and the host autocommit mirror is not `On` (ADR 0036) |
+| `end_tran` | `EndTranRequest` | `OperationResponse` | Connection; `connection_id` and `operation` (`END_TRAN_OPERATION_COMMIT`/`ROLLBACK`); sent only when the sidecar's `SQL_TXN_CAPABLE` is 1–4 and the host autocommit mirror is not `On` (ADR 0036) |
 | `get_info` | `GetInfoRequest` | `GetInfoResponse` | Connection; text or numeric `oneof` value; InfoType 46 (`SQL_TXN_CAPABLE`) is sent only when the sidecar advertised `supports_txn_capable` (§5), and InfoType 47 (`SQL_USER_NAME`) only when it advertised `supports_user_name` (§5) |
 | `prepare` | `PrepareRequest` | `OperationResponse` | Statement; result metadata, no rows |
 | `execute` | `ExecuteRequest` | `OperationResponse` | Statement; result and first bounded page |
@@ -1345,8 +1266,8 @@ call gets `HY010` until then. A zero `call_timeout` leaves the call unbounded.
 notice as notification-only: a transport or sidecar failure posts `01002` with
 `SQL_SUCCESS_WITH_INFO` (the disconnect still succeeded locally), while a
 connection-timeout expiry posts `HYT01` and leaves the connection active. On a
-transaction-capable connection whose autocommit mirror is `Off` or `Unknown`
-(ADR 0036) the host instead sends `disconnect` on the connection-scoped request
+connection whose autocommit mirror is `Off` or `Unknown` (ADR 0036) the host
+instead sends `disconnect` on the connection-scoped request
 path to observe `25000`: a `25000` failure reply keeps the connection, its
 statements and descriptors, the open transaction, and the mirror intact and
 posts the sidecar's message on the DBC; any other failure reply tears down with
@@ -1693,15 +1614,21 @@ Its behavior is driven by `MOCK_SIDECAR_*` environment variables:
   `fetch-batches`, `wrong-request-id`, `no-response-body`, `hang`,
   `hang-<operation>`, `slow`, `cancel-hang`, the `auth-*` modes, and the
   catalog-specific failures. The binary's module comment is the full list.
+- `MOCK_SIDECAR_TXN_CAPABLE=<0-4>` sets the `SQL_TXN_CAPABLE` answer
+  (default `0`, `SQL_TC_NONE`); `MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE=1` withholds
+  `HelloResponse.supports_txn_capable` (default advertised);
+  `MOCK_SIDECAR_TXN_CAPABLE_FAIL_SQLSTATE` (with optional `_FAIL_MESSAGE`)
+  returns a failure and `MOCK_SIDECAR_TXN_CAPABLE_MALFORMED=<text|missing|out-of-range>`
+  returns a malformed success reply.
 - `MOCK_SIDECAR_TRANSACTIONS=1` enables transaction mode (ADR 0036) when the
   host also advertised `HelloRequest.supports_transactions`: the hello reply
-  sets `supports_transactions`, `SQL_TXN_CAPABLE` defaults to `SQL_TC_DML`,
-  `SQL_AUTOCOMMIT_OFF` is accepted and stored, a successful execute/exec-direct
-  in manual-commit mode opens a transaction, `end_tran` commit/rollback clears
-  it, and `disconnect` with an incomplete transaction answers `25000` while
-  keeping the connection and its attribute store. `MOCK_SIDECAR_MODE=end-tran-fail`
-  with `MOCK_SIDECAR_SQLSTATE`/`MESSAGE` rejects `end_tran`;
-  `MOCK_SIDECAR_END_TRAN_NO_DATA=1` answers `NO_DATA`;
+  sets `supports_transactions`, `SQL_TXN_CAPABLE` defaults to 1
+  (`SQL_TC_DML`), `SQL_AUTOCOMMIT_OFF` is accepted and stored, a successful
+  execute/exec-direct in manual-commit mode opens a transaction, `end_tran`
+  commit/rollback clears it, and `disconnect` with an incomplete transaction
+  answers `25000` while keeping the connection and its attribute store.
+  `MOCK_SIDECAR_MODE=end-tran-fail` with `MOCK_SIDECAR_SQLSTATE`/`MESSAGE`
+  rejects `end_tran`; `MOCK_SIDECAR_END_TRAN_NO_DATA=1` answers `NO_DATA`;
   `MOCK_SIDECAR_END_TRAN_UNEXPECTED=1` answers a non-operation reply;
   `hang-end-tran` and `cancel-end-tran` use the generic hold modes.
 - `MOCK_SIDECAR_SQLSTATE` and `MOCK_SIDECAR_MESSAGE` override the failure

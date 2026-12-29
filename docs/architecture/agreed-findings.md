@@ -240,7 +240,10 @@ wire bullets. One drift class remains.
   must not perform unbounded work on a sidecar reply; CLAUDE.md's
   "validate lengths before allocating" and the adversarial-input lens).
 - Counter-round: accepted (medium).
-- Status: open (medium).
+- Status: **fixed** (2026-12-29, task F26). Both helpers now use the shared
+  `encode_whole_char_prefix` scan (each character encoded once, O(n)); the unit
+  test `whole_char_writers_scan_long_multibyte_sources` covers long multi-byte
+  sources.
 
 ### F27 — low — export-surface guard cannot fail on the export count and does not scan `.claude/rules/`
 
@@ -483,7 +486,11 @@ wire bullets. One drift class remains.
 - Classification: SQL normalization / design gap (judgment call).
 - Counter-round: accepted (medium) from the Grok review reconciliation (Grok
   M5); re-verified at `b91f730c`.
-- Status: open (medium).
+- Status: **fixed** (2026-12-29, task F32). The host normalizer is
+  dialect-neutral (ADR 0043): one profile for every `SqlDialect` value, ODBC
+  escape unescaping only; the T-SQL `TOP`/`COUNT_BIG`/bracket rewrites,
+  `{fn CONVERT}` to `CAST`, and Appendix E renames are removed; exact-text
+  consumers and docs are rekeyed.
 
 ### F33 — low — deferred teardown notices wait for the next request
 
@@ -1701,7 +1708,7 @@ ours-only** (F26–F28), plus prior F1–F25 ours-only/related as listed below.
 | H1 | F29 | high | gRPC `DeadlineExceeded` maps to fatal `Protocol`; a query timeout can shut down the session instead of `HYT00` | fixed (2026-12-28, task C5) |
 | M2 | F30 | medium | Host module dependency cycles (`oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `config`↔`odbc`/`setup_engine`, `trace`↔`odbc`) | open |
 | M4 | F31 | medium | `CursorGuard` takes the cursor out of `StmtState`; `restore_cursor` can overwrite a state change during a fetch | open (latent) |
-| M5 | F32 | medium | Default `tsql` profile unwraps `{fn ...}` without Appendix E renames; ODBC scalar function names reach the sidecar | open |
+| M5 | F32 | medium | Default `tsql` profile unwraps `{fn ...}` without Appendix E renames; ODBC scalar function names reach the sidecar | fixed (2026-12-29, F32) |
 | Minor 2 | F33 | low | Deferred teardown notices flush only on the next request/notice; an idle session keeps them queued | fixed |
 | Minor 4 | F34 | low | `Cursor.page`, `ResultSet.result`, and `TypeInfo` fields expose proto types as `pub` | fixed — task `refactor-f34-proto-boundary` |
 
