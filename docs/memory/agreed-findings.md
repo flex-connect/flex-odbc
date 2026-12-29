@@ -6,8 +6,8 @@ with the 2026-12-23 Grok review. Counts: **0 carried open, 5 closed this run
 needs-measurement, 0 rejected, 0 withdrawn.** Cumulative: 14 M findings
 (M1–M14) — 9 open (M6–M14), 5 fixed (M1–M5). Header form: **14 accepted, 0
 rejected, 0 disputed, 0 withdrawn.** The 2026-12-16 Grok intake `G3-*`
-entries are re-verified separately: 6 fixed (G3-1, G3-5, G3-6, G3-7, G3-X2,
-G3-X3), 4 still open (G3-2, G3-3, G3-4, G3-X1).
+entries are re-verified separately: 8 fixed (G3-1, G3-3, G3-5, G3-6, G3-7,
+G3-X1, G3-X2, G3-X3), 2 still open (G3-2, G3-4).
 
 - Audit date: 2026-12-26. Base commit: `64fbc701` (HEAD `d33128b0`, branch
   `chore/audit-2026-12-26`; the five commits between are audit-doc commits
@@ -778,7 +778,7 @@ run does not re-chase them.
 Ranked by leak and growth impact at 2026-12-26. M1–M5 are fixed and drop out
 of the order.
 
-1. **G3-3 / G3-X1** (medium-high, still open) — fire-and-forget `free_stmt`,
+1. **G3-3 / G3-X1** (medium-high, fixed 2026-12-28, task G3-3) — fire-and-forget `free_stmt`,
    `disconnect`, and `free_connect` leak a server cursor or a whole server
    connection until the channel closes; the orphan-list/resend fix is the
    largest leak in the ledger.
@@ -1242,11 +1242,12 @@ check must read code, not the header.
 
 **Resolved 2026-12-26:** the header and the M1–M5 status lines now record all
 five as fixed with current-tree evidence (see "Prior findings status
-(2026-12-26)"). The G3-* statuses are refreshed in the same table: G3-1, G3-5,
-G3-6, G3-7, G3-X2, G3-X3 fixed; G3-2, G3-3, G3-4, G3-X1 still open. The
+(2026-12-26)"). The G3-* statuses are refreshed in the same table: G3-1, G3-3,
+G3-5, G3-6, G3-7, G3-X1, G3-X2, G3-X3 fixed; G3-2, G3-4 still open (G3-3 and
+G3-X1 fixed 2026-12-28, task G3-3). The
 `10-call-lifetime` task that carried the G3-2/G3-3/G3-4/G3-X1 extend list is
-merged (PR #746), so those four remain open and are queued again in the
-2026-12-26 queue intake below.
+merged (PR #746), so those four were queued again in the 2026-12-26 queue
+intake below.
 
 ### Queue mapping
 
