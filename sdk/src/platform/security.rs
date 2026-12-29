@@ -739,6 +739,37 @@ mod tests {
     }
 
     #[test]
+    fn guard_holds_the_file_open_against_writes_until_dropped() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("provider.exe");
+        std::fs::write(&path, b"").expect("write");
+        assert!(set_test_dacl(&path, "D:P(A;;FA;;;OW)"));
+
+        let guard = check_launch_path_dacl_guard(&path).expect("accepted DACL");
+        assert!(
+            std::fs::OpenOptions::new().write(true).open(&path).is_err(),
+            "the held guard denies write access while it is alive"
+        );
+        drop(guard);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("writing is allowed once the guard is dropped");
+    }
+
+    #[test]
+    fn guard_refuses_a_foreign_write_ace() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("provider.exe");
+        std::fs::write(&path, b"").expect("write");
+        assert!(set_test_dacl(&path, "D:P(A;;FA;;;OW)(A;;FA;;;WD)"));
+        assert_eq!(
+            check_launch_path_dacl_guard(&path).err(),
+            Some("the file grants write access to another principal")
+        );
+    }
+
+    #[test]
     fn check_launch_path_sha256_reports_a_missing_or_unreadable_file() {
         let temp = tempfile::tempdir().expect("tempdir");
         let missing = temp.path().join("missing.exe");
