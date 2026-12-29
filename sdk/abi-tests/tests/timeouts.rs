@@ -300,9 +300,16 @@ fn free_handle_stmt_is_prompt_during_a_long_query_through_the_dll() {
         mock.display()
     );
 
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let report_path = config.dir().join("mock-report");
+    let release_path = config.dir().join("async-release");
     let env_guard = EnvGuard::new();
-    env_guard.set("MOCK_SIDECAR_MODE", "hang-exec-direct");
+    env_guard.set("MOCK_SIDECAR_MODE", "async-hold-exec-direct");
+    env_guard.set("MOCK_SIDECAR_REPORT", &report_path);
+    env_guard.set(
+        "MOCK_SIDECAR_ASYNC_RELEASE",
+        release_path.to_str().expect("UTF-8 release path"),
+    );
 
     let library = library();
 
@@ -362,19 +369,26 @@ fn free_handle_stmt_is_prompt_during_a_long_query_through_the_dll() {
         // the text is NUL-terminated.
         unsafe { exec(stmt_token as SqlHandle, sql.as_mut_ptr(), -3) }
     });
-    // Let the request reach the mock, which holds it for two seconds.
-    std::thread::sleep(Duration::from_millis(300));
+    // Wait until the request is held in the mock. The mock holds it until the
+    // release file exists, which this test writes only after the free returns;
+    // a blocking free would hit the mock's 10 s async-hold cap.
+    wait_for_report(
+        &report_path,
+        "async-hold entered exec_direct",
+        Duration::from_secs(10),
+    );
 
     let started = Instant::now();
     // SAFETY: the spare statement handle is live and owned by this test.
     let return_code = unsafe { free(SQL_HANDLE_STMT, spare) };
     let elapsed = started.elapsed();
+    std::fs::write(&release_path, b"release").expect("write the release file");
     // Join before asserting so a red run leaves no FFI call in flight.
     let stmt_return = join_bounded(worker, "the long exec_direct");
 
     assert_eq!(return_code, SQL_SUCCESS, "freeing a statement succeeds");
     assert!(
-        elapsed < Duration::from_secs(1),
+        elapsed < Duration::from_secs(5),
         "SQLFreeHandle(STMT) waited {:?} behind the query",
         elapsed
     );

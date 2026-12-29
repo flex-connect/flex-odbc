@@ -77,7 +77,8 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   `test-harness/tests/grpc_conformance.rs`, `test-harness/tests/auth_wire.rs`,
   `test-harness/tests/oauth_flows.rs`, `sdk/abi-tests/tests/timeouts.rs`,
   `sdk/abi-tests/tests/launch.rs`).
-- **Status.** resolved.
+- **Status.** resolved (2026-12-29, task Q1). Elapsed bounds raised to 5-10x or
+  replaced with deterministic seams; SQLSTATE and return-code assertions kept.
 
 ### Q2 — medium — `Q-FLAKE` — `code-path` — open
 

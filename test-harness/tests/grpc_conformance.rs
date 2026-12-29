@@ -607,7 +607,7 @@ fn per_request_timeout_keeps_the_session_alive() {
     while !worker.is_finished() {
         if Instant::now() >= deadline {
             block.release();
-            let _ = worker.join();
+            drop(worker.join());
             panic!("the host's 1 s query deadline did not fire while the stub was blocked");
         }
         std::thread::sleep(Duration::from_millis(5));
