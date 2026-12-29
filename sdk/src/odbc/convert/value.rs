@@ -6,6 +6,8 @@
 //! surfaces it as `SQL_ERROR`/`HY000` rather than panicking or failing the
 //! fetch that produced the row.
 
+use std::borrow::Cow;
+
 use crate::odbc::domain::{Cell, Column, DateValue, TimeValue, TimestampValue, Value, ValueKind};
 
 use super::ConvertError;
@@ -31,30 +33,408 @@ pub enum SqlValue {
     Binary(Vec<u8>),
 }
 
-/// Decode and validate a cell against its column descriptor.
-pub fn value_from_cell(column: &Column, cell: &Cell) -> Result<SqlValue, ConvertError> {
-    if cell.null {
-        if cell.value.is_some() {
-            return Err(ConvertError::protocol(format!(
-                "column {:?}: a NULL cell carries a value",
-                column.name
-            )));
+/// A borrowed decoded cell value.
+///
+/// Text and binary cells borrow from the wire or domain cell; the others are
+/// scalars. This is what the fetch and conversion paths decode into, so a
+/// per-cell conversion does not clone the cell payload.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SqlValueRef<'a> {
+    Null,
+    Integer(i64),
+    Decimal { unscaled: i128, scale: i32 },
+    Double(f64),
+    Bit(bool),
+    Text(Cow<'a, str>),
+    Timestamp(TimestampValue),
+    Date(DateValue),
+    Time(TimeValue),
+    Binary(Cow<'a, [u8]>),
+}
+
+impl SqlValueRef<'_> {
+    /// Take an owned copy of the borrowed value.
+    pub fn into_owned(self) -> SqlValue {
+        match self {
+            Self::Null => SqlValue::Null,
+            Self::Integer(integer) => SqlValue::Integer(integer),
+            Self::Decimal { unscaled, scale } => SqlValue::Decimal { unscaled, scale },
+            Self::Double(double) => SqlValue::Double(double),
+            Self::Bit(bit) => SqlValue::Bit(bit),
+            Self::Text(text) => SqlValue::Text(text.into_owned()),
+            Self::Timestamp(timestamp) => SqlValue::Timestamp(timestamp),
+            Self::Date(date) => SqlValue::Date(date),
+            Self::Time(time) => SqlValue::Time(time),
+            Self::Binary(bytes) => SqlValue::Binary(bytes.into_owned()),
         }
-        return Ok(SqlValue::Null);
+    }
+}
+
+impl PartialEq<SqlValue> for SqlValueRef<'_> {
+    fn eq(&self, other: &SqlValue) -> bool {
+        match (self, other) {
+            (Self::Null, SqlValue::Null) => true,
+            (Self::Integer(left), SqlValue::Integer(right)) => left == right,
+            (
+                Self::Decimal {
+                    unscaled: left_unscaled,
+                    scale: left_scale,
+                },
+                SqlValue::Decimal {
+                    unscaled: right_unscaled,
+                    scale: right_scale,
+                },
+            ) => left_unscaled == right_unscaled && left_scale == right_scale,
+            (Self::Double(left), SqlValue::Double(right)) => left == right,
+            (Self::Bit(left), SqlValue::Bit(right)) => left == right,
+            (Self::Text(left), SqlValue::Text(right)) => left.as_ref() == right,
+            (Self::Timestamp(left), SqlValue::Timestamp(right)) => left == right,
+            (Self::Date(left), SqlValue::Date(right)) => left == right,
+            (Self::Time(left), SqlValue::Time(right)) => left == right,
+            (Self::Binary(left), SqlValue::Binary(right)) => left.as_ref() == right.as_slice(),
+            _ => false,
+        }
+    }
+}
+
+/// A borrowed view of a value for conversion: owned `SqlValue` or `SqlValueRef`.
+pub trait ValueSource {
+    fn view(&self) -> SqlValueRef<'_>;
+}
+
+impl ValueSource for SqlValue {
+    fn view(&self) -> SqlValueRef<'_> {
+        match self {
+            Self::Null => SqlValueRef::Null,
+            Self::Integer(integer) => SqlValueRef::Integer(*integer),
+            Self::Decimal { unscaled, scale } => SqlValueRef::Decimal {
+                unscaled: *unscaled,
+                scale: *scale,
+            },
+            Self::Double(double) => SqlValueRef::Double(*double),
+            Self::Bit(bit) => SqlValueRef::Bit(*bit),
+            Self::Text(text) => SqlValueRef::Text(Cow::Borrowed(text.as_str())),
+            Self::Timestamp(timestamp) => SqlValueRef::Timestamp(*timestamp),
+            Self::Date(date) => SqlValueRef::Date(*date),
+            Self::Time(time) => SqlValueRef::Time(*time),
+            Self::Binary(bytes) => SqlValueRef::Binary(Cow::Borrowed(bytes.as_slice())),
+        }
+    }
+}
+
+impl ValueSource for SqlValueRef<'_> {
+    fn view(&self) -> SqlValueRef<'_> {
+        match self {
+            Self::Null => SqlValueRef::Null,
+            Self::Integer(integer) => SqlValueRef::Integer(*integer),
+            Self::Decimal { unscaled, scale } => SqlValueRef::Decimal {
+                unscaled: *unscaled,
+                scale: *scale,
+            },
+            Self::Double(double) => SqlValueRef::Double(*double),
+            Self::Bit(bit) => SqlValueRef::Bit(*bit),
+            Self::Text(text) => SqlValueRef::Text(Cow::Borrowed(text.as_ref())),
+            Self::Timestamp(timestamp) => SqlValueRef::Timestamp(*timestamp),
+            Self::Date(date) => SqlValueRef::Date(*date),
+            Self::Time(time) => SqlValueRef::Time(*time),
+            Self::Binary(bytes) => SqlValueRef::Binary(Cow::Borrowed(bytes.as_ref())),
+        }
+    }
+}
+
+/// The column descriptor fields conversion reads, for the domain and wire types.
+pub trait ColumnMeta {
+    fn name(&self) -> &str;
+    fn type_code(&self) -> i32;
+    fn decimal_digits(&self) -> i32;
+}
+
+impl ColumnMeta for Column {
+    fn name(&self) -> &str {
+        &self.name
     }
 
-    let Some(value) = &cell.value else {
-        return Err(ConvertError::protocol(format!(
-            "column {:?}: a non-NULL cell has no value",
-            column.name
-        )));
-    };
+    fn type_code(&self) -> i32 {
+        self.type_code
+    }
 
-    let decoded = SqlValue::from_value(value).map_err(|error| {
-        ConvertError::protocol(format!("column {:?}: {}", column.name, error.message))
+    fn decimal_digits(&self) -> i32 {
+        self.decimal_digits
+    }
+}
+
+impl ColumnMeta for flex_odbc_proto::Column {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn type_code(&self) -> i32 {
+        self.type_code
+    }
+
+    fn decimal_digits(&self) -> i32 {
+        self.decimal_digits
+    }
+}
+
+/// A wire or domain cell that can be decoded without cloning its payload.
+pub trait CellSource {
+    fn is_null(&self) -> bool;
+    fn has_value(&self) -> bool;
+    fn decode(&self) -> Result<SqlValueRef<'_>, ConvertError>;
+}
+
+impl CellSource for Cell {
+    fn is_null(&self) -> bool {
+        self.null
+    }
+
+    fn has_value(&self) -> bool {
+        self.value.is_some()
+    }
+
+    fn decode(&self) -> Result<SqlValueRef<'_>, ConvertError> {
+        let Some(value) = &self.value else {
+            return Err(ConvertError::protocol(
+                "a non-NULL cell has no value".to_owned(),
+            ));
+        };
+        let Some(kind) = value.kind.as_ref() else {
+            return Err(ConvertError::protocol(
+                "a non-NULL cell has no value kind".to_owned(),
+            ));
+        };
+        match kind {
+            ValueKind::Integer(integer) => Ok(SqlValueRef::Integer(*integer)),
+            ValueKind::DecimalValue(decimal) => {
+                decode_decimal(decimal.unscaled, decimal.scale, &decimal.unscaled_be)
+            }
+            ValueKind::DoubleValue(double) => decode_double(*double),
+            ValueKind::Bit(bit) => Ok(SqlValueRef::Bit(*bit)),
+            ValueKind::Text(text) => Ok(SqlValueRef::Text(Cow::Borrowed(text.as_str()))),
+            ValueKind::Timestamp(timestamp) => decode_timestamp(timestamp),
+            ValueKind::Binary(binary) => Ok(SqlValueRef::Binary(Cow::Borrowed(binary.as_slice()))),
+            ValueKind::Date(date) => decode_date(date),
+            ValueKind::Time(time) => decode_time(time),
+        }
+    }
+}
+
+impl CellSource for flex_odbc_proto::Cell {
+    fn is_null(&self) -> bool {
+        self.null
+    }
+
+    fn has_value(&self) -> bool {
+        self.value.is_some()
+    }
+
+    fn decode(&self) -> Result<SqlValueRef<'_>, ConvertError> {
+        use flex_odbc_proto::value::Kind;
+
+        let Some(value) = &self.value else {
+            return Err(ConvertError::protocol(
+                "a non-NULL cell has no value".to_owned(),
+            ));
+        };
+        let Some(kind) = value.kind.as_ref() else {
+            return Err(ConvertError::protocol(
+                "a non-NULL cell has no value kind".to_owned(),
+            ));
+        };
+        match kind {
+            Kind::Integer(integer) => Ok(SqlValueRef::Integer(*integer)),
+            Kind::DecimalValue(decimal) => {
+                decode_decimal(decimal.unscaled, decimal.scale, &decimal.unscaled_be)
+            }
+            Kind::DoubleValue(double) => decode_double(*double),
+            Kind::Bit(bit) => Ok(SqlValueRef::Bit(*bit)),
+            Kind::Text(text) => Ok(SqlValueRef::Text(Cow::Borrowed(text.as_str()))),
+            Kind::Timestamp(timestamp) => decode_timestamp(&TimestampValue {
+                year: timestamp.year,
+                month: timestamp.month,
+                day: timestamp.day,
+                hour: timestamp.hour,
+                minute: timestamp.minute,
+                second: timestamp.second,
+                nanosecond: timestamp.nanosecond,
+            }),
+            Kind::Binary(binary) => Ok(SqlValueRef::Binary(Cow::Borrowed(binary.as_slice()))),
+            Kind::Date(date) => decode_date(&DateValue {
+                year: date.year,
+                month: date.month,
+                day: date.day,
+            }),
+            Kind::Time(time) => decode_time(&TimeValue {
+                hour: time.hour,
+                minute: time.minute,
+                second: time.second,
+                nanosecond: time.nanosecond,
+            }),
+        }
+    }
+}
+
+fn decode_decimal(
+    unscaled: i64,
+    scale: i32,
+    unscaled_be: &[u8],
+) -> Result<SqlValueRef<'static>, ConvertError> {
+    // ODBC's maximum numeric precision is 38 digits; a scale above it is
+    // malformed and would otherwise drive an unbounded text allocation in the
+    // renderer.
+    if !(0..=38).contains(&scale) {
+        return Err(ConvertError::protocol(format!(
+            "decimal scale {scale} is outside 0..=38"
+        )));
+    }
+    // A non-empty `unscaled_be` is authoritative and widens the value to
+    // `i128`; an empty or absent field falls back to the legacy `i64` form.
+    let unscaled = if unscaled_be.is_empty() {
+        i128::from(unscaled)
+    } else {
+        super::decimal::decode_unscaled_be(unscaled_be).map_err(|_| {
+            ConvertError::protocol(
+                "a decimal unscaled_be value is outside the i128 range".to_owned(),
+            )
+        })?
+    };
+    Ok(SqlValueRef::Decimal { unscaled, scale })
+}
+
+fn decode_double(double: f64) -> Result<SqlValueRef<'static>, ConvertError> {
+    if !double.is_finite() {
+        return Err(ConvertError::protocol(
+            "a double value is not finite".to_owned(),
+        ));
+    }
+    Ok(SqlValueRef::Double(double))
+}
+
+fn decode_timestamp(timestamp: &TimestampValue) -> Result<SqlValueRef<'static>, ConvertError> {
+    if !valid_timestamp(timestamp) {
+        return Err(ConvertError::protocol(
+            "a timestamp value has an invalid calendar field".to_owned(),
+        ));
+    }
+    Ok(SqlValueRef::Timestamp(*timestamp))
+}
+
+fn decode_date(date: &DateValue) -> Result<SqlValueRef<'static>, ConvertError> {
+    if !valid_date(date) {
+        return Err(ConvertError::protocol(
+            "a date value has an invalid calendar field".to_owned(),
+        ));
+    }
+    Ok(SqlValueRef::Date(*date))
+}
+
+fn decode_time(time: &TimeValue) -> Result<SqlValueRef<'static>, ConvertError> {
+    if !valid_time(time) {
+        return Err(ConvertError::protocol(
+            "a time value has an invalid clock field".to_owned(),
+        ));
+    }
+    Ok(SqlValueRef::Time(*time))
+}
+
+/// Decode and validate a cell against its column descriptor, borrowing its payload.
+pub fn value_from_cell<'a, C, K>(column: &C, cell: &'a K) -> Result<SqlValueRef<'a>, ConvertError>
+where
+    C: ColumnMeta + ?Sized,
+    K: CellSource + ?Sized,
+{
+    if cell.is_null() {
+        if cell.has_value() {
+            return Err(ConvertError::protocol(format!(
+                "column {:?}: a NULL cell carries a value",
+                column.name()
+            )));
+        }
+        return Ok(SqlValueRef::Null);
+    }
+
+    let decoded = cell.decode().map_err(|error| {
+        ConvertError::protocol(format!("column {:?}: {}", column.name(), error.message))
     })?;
     decoded.validate_family(column)?;
     Ok(decoded)
+}
+
+impl SqlValueRef<'_> {
+    fn validate_family<C: ColumnMeta + ?Sized>(&self, column: &C) -> Result<(), ConvertError> {
+        let Ok(type_code) = i16::try_from(column.type_code()) else {
+            return Err(ConvertError::protocol(format!(
+                "column {:?}: SQL type {} is outside the SQLSMALLINT range",
+                column.name(),
+                column.type_code()
+            )));
+        };
+        let matches = match self {
+            Self::Null => true,
+            Self::Integer(integer) => integer_in_range(type_code, *integer),
+            Self::Decimal { scale, .. } => {
+                matches!(type_code, SQL_NUMERIC | SQL_DECIMAL) && *scale == column.decimal_digits()
+            }
+            Self::Double(_) => matches!(type_code, SQL_REAL | SQL_FLOAT | SQL_DOUBLE),
+            Self::Bit(_) => type_code == SQL_BIT,
+            Self::Text(_) => {
+                matches!(
+                    type_code,
+                    SQL_CHAR
+                        | SQL_VARCHAR
+                        | SQL_LONGVARCHAR
+                        | SQL_WCHAR
+                        | SQL_WVARCHAR
+                        | SQL_WLONGVARCHAR
+                ) || (101..=113).contains(&type_code)
+            }
+            Self::Timestamp(_) => type_code == SQL_TYPE_TIMESTAMP,
+            Self::Date(_) => type_code == SQL_TYPE_DATE,
+            Self::Time(_) => type_code == SQL_TYPE_TIME,
+            Self::Binary(bytes) => {
+                matches!(
+                    type_code,
+                    SQL_BINARY | SQL_VARBINARY | SQL_LONGVARBINARY | SQL_GUID
+                ) && (type_code != SQL_GUID || bytes.len() == 16)
+            }
+        };
+
+        if matches {
+            return Ok(());
+        }
+
+        let detail = match self {
+            Self::Integer(_) => "an integer is out of range".to_owned(),
+            Self::Decimal { scale, .. } => {
+                if matches!(type_code, SQL_NUMERIC | SQL_DECIMAL) {
+                    format!("decimal scale {scale} does not match decimal_digits")
+                } else {
+                    "the cell carries a decimal".to_owned()
+                }
+            }
+            _ => format!("the cell carries {}", self.variant_name()),
+        };
+        Err(ConvertError::protocol(format!(
+            "column {:?}: SQL type {type_code} does not accept {detail}",
+            column.name()
+        )))
+    }
+
+    fn variant_name(&self) -> &'static str {
+        match self {
+            Self::Null => "NULL",
+            Self::Integer(_) => "an integer",
+            Self::Decimal { .. } => "a decimal",
+            Self::Double(_) => "a double",
+            Self::Bit(_) => "a bit",
+            Self::Text(_) => "text",
+            Self::Timestamp(_) => "a timestamp",
+            Self::Date(_) => "a date",
+            Self::Time(_) => "a time",
+            Self::Binary(_) => "binary data",
+        }
+    }
 }
 
 impl SqlValue {
@@ -130,79 +510,6 @@ impl SqlValue {
             )),
         }
     }
-
-    fn validate_family(&self, column: &Column) -> Result<(), ConvertError> {
-        let Ok(type_code) = i16::try_from(column.type_code) else {
-            return Err(ConvertError::protocol(format!(
-                "column {:?}: SQL type {} is outside the SQLSMALLINT range",
-                column.name, column.type_code
-            )));
-        };
-        let matches = match self {
-            Self::Null => true,
-            Self::Integer(integer) => integer_in_range(type_code, *integer),
-            Self::Decimal { scale, .. } => {
-                matches!(type_code, SQL_NUMERIC | SQL_DECIMAL) && *scale == column.decimal_digits
-            }
-            Self::Double(_) => matches!(type_code, SQL_REAL | SQL_FLOAT | SQL_DOUBLE),
-            Self::Bit(_) => type_code == SQL_BIT,
-            Self::Text(_) => {
-                matches!(
-                    type_code,
-                    SQL_CHAR
-                        | SQL_VARCHAR
-                        | SQL_LONGVARCHAR
-                        | SQL_WCHAR
-                        | SQL_WVARCHAR
-                        | SQL_WLONGVARCHAR
-                ) || (101..=113).contains(&type_code)
-            }
-            Self::Timestamp(_) => type_code == SQL_TYPE_TIMESTAMP,
-            Self::Date(_) => type_code == SQL_TYPE_DATE,
-            Self::Time(_) => type_code == SQL_TYPE_TIME,
-            Self::Binary(bytes) => {
-                matches!(
-                    type_code,
-                    SQL_BINARY | SQL_VARBINARY | SQL_LONGVARBINARY | SQL_GUID
-                ) && (type_code != SQL_GUID || bytes.len() == 16)
-            }
-        };
-
-        if matches {
-            return Ok(());
-        }
-
-        let detail = match self {
-            Self::Integer(_) => "an integer is out of range".to_owned(),
-            Self::Decimal { scale, .. } => {
-                if matches!(type_code, SQL_NUMERIC | SQL_DECIMAL) {
-                    format!("decimal scale {scale} does not match decimal_digits")
-                } else {
-                    "the cell carries a decimal".to_owned()
-                }
-            }
-            _ => format!("the cell carries {}", self.variant_name()),
-        };
-        Err(ConvertError::protocol(format!(
-            "column {:?}: SQL type {type_code} does not accept {detail}",
-            column.name
-        )))
-    }
-
-    fn variant_name(&self) -> &'static str {
-        match self {
-            Self::Null => "NULL",
-            Self::Integer(_) => "an integer",
-            Self::Decimal { .. } => "a decimal",
-            Self::Double(_) => "a double",
-            Self::Bit(_) => "a bit",
-            Self::Text(_) => "text",
-            Self::Timestamp(_) => "a timestamp",
-            Self::Date(_) => "a date",
-            Self::Time(_) => "a time",
-            Self::Binary(_) => "binary data",
-        }
-    }
 }
 
 pub(super) fn integer_in_range(type_code: i16, value: i64) -> bool {
@@ -254,8 +561,12 @@ fn is_leap_year(year: i32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{SqlValue, value_from_cell};
-    use crate::odbc::convert::types::{SQL_INTEGER, SQL_VARCHAR};
+    use super::{SqlValue, SqlValueRef, value_from_cell};
+    use crate::odbc::convert::alloc_counter::count_allocations;
+    use crate::odbc::convert::types::{
+        SQL_BINARY, SQL_BIT, SQL_DOUBLE, SQL_INTEGER, SQL_NUMERIC, SQL_TYPE_DATE, SQL_TYPE_TIME,
+        SQL_TYPE_TIMESTAMP, SQL_VARCHAR,
+    };
     use crate::odbc::domain::{
         Cell, Column, DateValue, DecimalValue, TimeValue, TimestampValue, Value, ValueKind,
     };
@@ -290,7 +601,8 @@ mod tests {
 
     #[test]
     fn decodes_integer_families() {
-        let value = value_from_cell(&column(4, 0), &cell(ValueKind::Integer(-7)));
+        let value = value_from_cell(&column(4, 0), &cell(ValueKind::Integer(-7)))
+            .map(SqlValueRef::into_owned);
         assert_eq!(value, Ok(SqlValue::Integer(-7)));
         assert!(value_from_cell(&column(-5, 0), &cell(ValueKind::Integer(i64::MIN))).is_ok());
     }
@@ -305,7 +617,8 @@ mod tests {
     fn tinyint_cell_accepts_the_reference_range() {
         for integer in [-128_i64, -1, 0, 127, 200, 255] {
             assert_eq!(
-                value_from_cell(&column(-6, 0), &cell(ValueKind::Integer(integer))),
+                value_from_cell(&column(-6, 0), &cell(ValueKind::Integer(integer)))
+                    .map(SqlValueRef::into_owned),
                 Ok(SqlValue::Integer(integer)),
                 "integer {integer}"
             );
@@ -331,7 +644,8 @@ mod tests {
                 scale: 2,
                 unscaled_be: Vec::new(),
             })),
-        );
+        )
+        .map(SqlValueRef::into_owned);
         assert_eq!(
             value,
             Ok(SqlValue::Decimal {
@@ -353,7 +667,8 @@ mod tests {
                     scale: 0,
                     unscaled_be: Vec::new(),
                 })),
-            ),
+            )
+            .map(SqlValueRef::into_owned),
             Ok(SqlValue::Decimal {
                 unscaled: i128::from(legacy),
                 scale: 0,
@@ -373,7 +688,8 @@ mod tests {
                         scale: 0,
                         unscaled_be: super::super::decimal::encode_unscaled_be(unscaled),
                     })),
-                ),
+                )
+                .map(SqlValueRef::into_owned),
                 Ok(SqlValue::Decimal { unscaled, scale: 0 })
             );
         }
@@ -383,15 +699,13 @@ mod tests {
     fn a_38_digit_cell_round_trips_from_unscaled_be_to_text_and_numeric() {
         let max = super::super::decimal::MAX_NUMERIC_MAGNITUDE;
         for unscaled in [max, -max] {
-            let decoded = value_from_cell(
-                &column(3, 0),
-                &cell(ValueKind::DecimalValue(DecimalValue {
-                    unscaled: 0,
-                    scale: 0,
-                    unscaled_be: super::super::decimal::encode_unscaled_be(unscaled),
-                })),
-            )
-            .expect("a 38-digit unscaled_be decodes");
+            let cell = cell(ValueKind::DecimalValue(DecimalValue {
+                unscaled: 0,
+                scale: 0,
+                unscaled_be: super::super::decimal::encode_unscaled_be(unscaled),
+            }));
+            let decoded =
+                value_from_cell(&column(3, 0), &cell).expect("a 38-digit unscaled_be decodes");
             assert_eq!(decoded, SqlValue::Decimal { unscaled, scale: 0 });
 
             let text = crate::odbc::convert::text::render_sql_c_char(&decoded).unwrap();
@@ -465,7 +779,8 @@ mod tests {
     #[test]
     fn decodes_double_and_rejects_non_finite() {
         assert_eq!(
-            value_from_cell(&column(8, 0), &cell(ValueKind::DoubleValue(4.5))),
+            value_from_cell(&column(8, 0), &cell(ValueKind::DoubleValue(4.5)))
+                .map(SqlValueRef::into_owned),
             Ok(SqlValue::Double(4.5))
         );
         assert!(
@@ -477,11 +792,13 @@ mod tests {
     #[test]
     fn decodes_bit_and_text() {
         assert_eq!(
-            value_from_cell(&column(-7, 0), &cell(ValueKind::Bit(true))),
+            value_from_cell(&column(-7, 0), &cell(ValueKind::Bit(true)))
+                .map(SqlValueRef::into_owned),
             Ok(SqlValue::Bit(true))
         );
         assert_eq!(
-            value_from_cell(&column(-9, 0), &cell(ValueKind::Text("Alice".to_owned()))),
+            value_from_cell(&column(-9, 0), &cell(ValueKind::Text("Alice".to_owned())))
+                .map(SqlValueRef::into_owned),
             Ok(SqlValue::Text("Alice".to_owned()))
         );
         assert!(value_from_cell(&column(4, 0), &cell(ValueKind::Text("1".to_owned()))).is_err());
@@ -491,7 +808,8 @@ mod tests {
     fn validates_timestamp_calendar_fields() {
         let ok = timestamp(2024, 2, 29, 999_999_999);
         assert_eq!(
-            value_from_cell(&column(93, 0), &cell(ValueKind::Timestamp(ok))),
+            value_from_cell(&column(93, 0), &cell(ValueKind::Timestamp(ok)))
+                .map(SqlValueRef::into_owned),
             Ok(SqlValue::Timestamp(ok))
         );
 
@@ -517,7 +835,8 @@ mod tests {
             day: 29,
         };
         assert_eq!(
-            value_from_cell(&column(91, 0), &cell(ValueKind::Date(ok))),
+            value_from_cell(&column(91, 0), &cell(ValueKind::Date(ok)))
+                .map(SqlValueRef::into_owned),
             Ok(SqlValue::Date(ok))
         );
 
@@ -564,7 +883,8 @@ mod tests {
             nanosecond: 999_999_999,
         };
         assert_eq!(
-            value_from_cell(&column(92, 7), &cell(ValueKind::Time(ok))),
+            value_from_cell(&column(92, 7), &cell(ValueKind::Time(ok)))
+                .map(SqlValueRef::into_owned),
             Ok(SqlValue::Time(ok))
         );
 
@@ -643,7 +963,8 @@ mod tests {
     #[test]
     fn decodes_binary_for_the_binary_family() {
         assert_eq!(
-            value_from_cell(&column(-3, 0), &cell(ValueKind::Binary(vec![1, 2]))),
+            value_from_cell(&column(-3, 0), &cell(ValueKind::Binary(vec![1, 2])))
+                .map(SqlValueRef::into_owned),
             Ok(SqlValue::Binary(vec![1, 2]))
         );
         assert!(value_from_cell(&column(12, 0), &cell(ValueKind::Binary(vec![1]))).is_err());
@@ -656,7 +977,8 @@ mod tests {
             0xff,
         ];
         assert_eq!(
-            value_from_cell(&column(-11, 0), &cell(ValueKind::Binary(bytes.clone()))),
+            value_from_cell(&column(-11, 0), &cell(ValueKind::Binary(bytes.clone())))
+                .map(SqlValueRef::into_owned),
             Ok(SqlValue::Binary(bytes))
         );
         assert!(
@@ -685,7 +1007,10 @@ mod tests {
             null: true,
             value: None,
         };
-        assert_eq!(value_from_cell(&column(4, 0), &null), Ok(SqlValue::Null));
+        assert_eq!(
+            value_from_cell(&column(4, 0), &null).map(SqlValueRef::into_owned),
+            Ok(SqlValue::Null)
+        );
     }
 
     #[test]
@@ -700,6 +1025,70 @@ mod tests {
                 "type {type_code}: {}",
                 error.message
             );
+        }
+    }
+
+    #[test]
+    fn decoding_text_and_binary_cells_allocates_nothing() {
+        let text_column = column(SQL_VARCHAR, 0);
+        let text_cell = cell(ValueKind::Text("Alice".to_owned()));
+        let (_value, allocations) =
+            count_allocations(|| value_from_cell(&text_column, &text_cell).unwrap());
+        assert_eq!(allocations, 0, "text cell decode must borrow the text");
+
+        let binary_column = column(SQL_BINARY, 0);
+        let binary_cell = cell(ValueKind::Binary(vec![0, 1, 0xff]));
+        let (_value, allocations) =
+            count_allocations(|| value_from_cell(&binary_column, &binary_cell).unwrap());
+        assert_eq!(allocations, 0, "binary cell decode must borrow the bytes");
+    }
+
+    #[test]
+    fn decoding_scalar_cells_allocates_nothing() {
+        let cases = [
+            (SQL_INTEGER, 0, ValueKind::Integer(7)),
+            (SQL_DOUBLE, 0, ValueKind::DoubleValue(4.5)),
+            (
+                SQL_NUMERIC,
+                2,
+                ValueKind::DecimalValue(DecimalValue {
+                    unscaled: 500_000,
+                    scale: 2,
+                    unscaled_be: Vec::new(),
+                }),
+            ),
+            (SQL_BIT, 0, ValueKind::Bit(true)),
+            (
+                SQL_TYPE_TIMESTAMP,
+                0,
+                ValueKind::Timestamp(timestamp(2024, 2, 29, 123_456_789)),
+            ),
+            (
+                SQL_TYPE_DATE,
+                0,
+                ValueKind::Date(DateValue {
+                    year: 2024,
+                    month: 2,
+                    day: 29,
+                }),
+            ),
+            (
+                SQL_TYPE_TIME,
+                0,
+                ValueKind::Time(TimeValue {
+                    hour: 10,
+                    minute: 30,
+                    second: 0,
+                    nanosecond: 0,
+                }),
+            ),
+        ];
+        for (type_code, decimal_digits, kind) in cases {
+            let column = column(type_code, decimal_digits);
+            let cell = cell(kind);
+            let (_value, allocations) =
+                count_allocations(|| value_from_cell(&column, &cell).unwrap());
+            assert_eq!(allocations, 0, "SQL type {type_code} decode allocated");
         }
     }
 }

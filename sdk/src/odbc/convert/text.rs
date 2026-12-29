@@ -9,10 +9,12 @@
 //! bit `0`/`1`, a fixed-scale decimal, and `YYYY-MM-DD HH:MM:SS[.f...]` with
 //! the column's declared fractional precision.
 
-use crate::odbc::domain::{Cell, Column, DateValue, TimeValue, TimestampValue};
+use std::borrow::Cow;
+
+use crate::odbc::domain::{Cell, DateValue, TimeValue, TimestampValue};
 
 use super::types::SQL_GUID;
-use super::value::SqlValue;
+use super::value::{ColumnMeta, SqlValue, SqlValueRef, ValueSource};
 use super::{ConvertError, guid};
 
 /// Converted-character SQLSTATE categories that shape the buffer-length rules.
@@ -37,20 +39,25 @@ pub enum CharacterSource {
 
 /// Render a non-NULL value as the fixture/producer text shape used by the
 /// harness's typed page comparison.
-pub fn render_sql_c_char(value: &SqlValue) -> Result<String, ConvertError> {
+pub fn render_sql_c_char<V: ValueSource + ?Sized>(value: &V) -> Result<String, ConvertError> {
+    render_sql_c_char_view(value.view())
+}
+
+/// The borrowed-view form of [`render_sql_c_char`].
+pub(crate) fn render_sql_c_char_view(value: SqlValueRef<'_>) -> Result<String, ConvertError> {
     match value {
-        SqlValue::Null => Err(ConvertError::protocol(
+        SqlValueRef::Null => Err(ConvertError::protocol(
             "a NULL value has no SQL_C_CHAR form".to_owned(),
         )),
-        SqlValue::Integer(integer) => Ok(integer.to_string()),
-        SqlValue::Decimal { unscaled, scale } => render_decimal(*unscaled, *scale),
-        SqlValue::Double(double) => Ok(double.to_string()),
-        SqlValue::Bit(bit) => Ok(if *bit { "true" } else { "false" }.to_owned()),
-        SqlValue::Text(text) => Ok(text.clone()),
-        SqlValue::Timestamp(timestamp) => render_timestamp(timestamp),
-        SqlValue::Date(date) => Ok(render_date_text(date)),
-        SqlValue::Time(time) => Ok(render_time_iso(time)),
-        SqlValue::Binary(_) => Err(ConvertError::unsupported(
+        SqlValueRef::Integer(integer) => Ok(integer.to_string()),
+        SqlValueRef::Decimal { unscaled, scale } => render_decimal(unscaled, scale),
+        SqlValueRef::Double(double) => Ok(double.to_string()),
+        SqlValueRef::Bit(bit) => Ok(if bit { "true" } else { "false" }.to_owned()),
+        SqlValueRef::Text(text) => Ok(text.into_owned()),
+        SqlValueRef::Timestamp(timestamp) => render_timestamp(&timestamp),
+        SqlValueRef::Date(date) => Ok(render_date_text(&date)),
+        SqlValueRef::Time(time) => Ok(render_time_iso(&time)),
+        SqlValueRef::Binary(_) => Err(ConvertError::unsupported(
             "SQL_C_CHAR conversion for binary data is not supported",
         )),
     }
@@ -115,41 +122,61 @@ pub fn ansi_part_boundary(
 /// A `SQL_GUID` column's binary value renders as the canonical 36-character
 /// GUID text with [`CharacterSource::Guid`]; any other binary value renders as
 /// uppercase hexadecimal with [`CharacterSource::Character`].
-pub fn render_character_text(
-    value: &SqlValue,
-    column: &Column,
-) -> Result<(String, CharacterSource), ConvertError> {
+pub fn render_character_text<'a, V, C>(
+    value: &'a V,
+    column: &C,
+) -> Result<(Cow<'a, str>, CharacterSource), ConvertError>
+where
+    V: ValueSource + ?Sized,
+    C: ColumnMeta + ?Sized,
+{
+    render_character_text_view(value.view(), column)
+}
+
+/// Render a borrowed value view as canonical ODBC character text.
+pub(crate) fn render_character_text_view<'a, C: ColumnMeta + ?Sized>(
+    value: SqlValueRef<'a>,
+    column: &C,
+) -> Result<(Cow<'a, str>, CharacterSource), ConvertError> {
     match value {
-        SqlValue::Null => Err(ConvertError::protocol(
+        SqlValueRef::Null => Err(ConvertError::protocol(
             "a NULL value has no character form".to_owned(),
         )),
-        SqlValue::Integer(integer) => Ok((integer.to_string(), CharacterSource::Numeric)),
-        SqlValue::Decimal { unscaled, scale } => {
-            Ok((render_decimal(*unscaled, *scale)?, CharacterSource::Numeric))
+        SqlValueRef::Integer(integer) => {
+            Ok((Cow::Owned(integer.to_string()), CharacterSource::Numeric))
         }
-        SqlValue::Double(double) => Ok((double.to_string(), CharacterSource::Numeric)),
-        SqlValue::Bit(bit) => Ok((
-            if *bit { "1" } else { "0" }.to_owned(),
+        SqlValueRef::Decimal { unscaled, scale } => Ok((
+            Cow::Owned(render_decimal(unscaled, scale)?),
+            CharacterSource::Numeric,
+        )),
+        SqlValueRef::Double(double) => {
+            Ok((Cow::Owned(double.to_string()), CharacterSource::Numeric))
+        }
+        SqlValueRef::Bit(bit) => Ok((
+            Cow::Borrowed(if bit { "1" } else { "0" }),
             CharacterSource::Bit,
         )),
-        SqlValue::Text(text) => Ok((text.clone(), CharacterSource::Character)),
-        SqlValue::Timestamp(timestamp) => Ok((
-            render_timestamp_text(timestamp, column.decimal_digits)?,
+        SqlValueRef::Text(text) => Ok((text, CharacterSource::Character)),
+        SqlValueRef::Timestamp(timestamp) => Ok((
+            Cow::Owned(render_timestamp_text(&timestamp, column.decimal_digits())?),
             CharacterSource::Timestamp,
         )),
-        SqlValue::Date(date) => Ok((render_date_text(date), CharacterSource::Date)),
-        SqlValue::Time(time) => Ok((
-            render_time_text(time, column.decimal_digits),
+        SqlValueRef::Date(date) => Ok((Cow::Owned(render_date_text(&date)), CharacterSource::Date)),
+        SqlValueRef::Time(time) => Ok((
+            Cow::Owned(render_time_text(&time, column.decimal_digits())),
             CharacterSource::Time,
         )),
-        SqlValue::Binary(bytes) => {
-            if column.type_code == i32::from(SQL_GUID) {
-                let text = guid::render_text(bytes).ok_or_else(|| {
+        SqlValueRef::Binary(bytes) => {
+            if column.type_code() == i32::from(SQL_GUID) {
+                let text = guid::render_text(bytes.as_ref()).ok_or_else(|| {
                     ConvertError::protocol("a GUID value is not 16 bytes".to_owned())
                 })?;
-                return Ok((text, CharacterSource::Guid));
+                return Ok((Cow::Owned(text), CharacterSource::Guid));
             }
-            Ok((render_hex(bytes), CharacterSource::Character))
+            Ok((
+                Cow::Owned(render_hex(bytes.as_ref())),
+                CharacterSource::Character,
+            ))
         }
     }
 }
@@ -313,9 +340,13 @@ mod tests {
         Cell, Column, DateValue, DecimalValue, TimeValue, TimestampValue, Value, ValueKind,
     };
 
-    use super::{ansi_part_boundary, cell_text, render_decimal, render_hex, render_sql_c_char};
-    use crate::odbc::convert::SqlValue;
-    use crate::odbc::convert::alloc_counter;
+    use super::{
+        CharacterSource, ansi_part_boundary, cell_text, render_character_text, render_decimal,
+        render_hex, render_sql_c_char,
+    };
+    use crate::odbc::convert::types::SQL_VARCHAR;
+    use crate::odbc::convert::value_from_cell;
+    use crate::odbc::convert::{SqlValue, alloc_counter};
 
     fn timestamp(nanosecond: u32) -> TimestampValue {
         TimestampValue {
@@ -467,9 +498,8 @@ mod tests {
             type_code: i32::from(crate::odbc::convert::types::SQL_BINARY),
             ..Default::default()
         };
-        let (text, source) =
-            render_character_text(&SqlValue::Binary(vec![0x00, 0x01, 0xff]), &binary_column)
-                .unwrap();
+        let binary = SqlValue::Binary(vec![0x00, 0x01, 0xff]);
+        let (text, source) = render_character_text(&binary, &binary_column).unwrap();
         assert_eq!(text, "0001FF");
         assert_eq!(source, CharacterSource::Character);
 
@@ -482,8 +512,8 @@ mod tests {
             0x6f, 0x96, 0x19, 0xff, 0x8b, 0x86, 0xd0, 0x11, 0xb4, 0x2d, 0x00, 0xc0, 0x4f, 0xc9,
             0x64, 0xff,
         ];
-        let (text, source) =
-            render_character_text(&SqlValue::Binary(canonical.to_vec()), &guid_column).unwrap();
+        let guid = SqlValue::Binary(canonical.to_vec());
+        let (text, source) = render_character_text(&guid, &guid_column).unwrap();
         assert_eq!(text, "6F9619FF-8B86-D011-B42D-00C04FC964FF");
         assert_eq!(source, CharacterSource::Guid);
     }
@@ -619,5 +649,29 @@ mod tests {
         let copied = ansi_part_boundary(encoded, 4, 2, single_byte);
         assert_eq!(copied, 1);
         assert_eq!(&encoded[4..4 + copied], b"e");
+    }
+
+    #[test]
+    fn rendering_a_decoded_text_value_allocates_nothing() {
+        let column = Column {
+            name: "c".to_owned(),
+            type_code: i32::from(SQL_VARCHAR),
+            ..Default::default()
+        };
+        let cell = Cell {
+            null: false,
+            value: Some(Value {
+                kind: Some(ValueKind::Text("Alice".to_owned())),
+            }),
+        };
+        let value = value_from_cell(&column, &cell).unwrap();
+        let ((text, source), allocations) =
+            alloc_counter::count_allocations(|| render_character_text(&value, &column).unwrap());
+        assert_eq!(
+            allocations, 0,
+            "text rendering must borrow the decoded text"
+        );
+        assert_eq!(text, "Alice");
+        assert_eq!(source, CharacterSource::Character);
     }
 }
