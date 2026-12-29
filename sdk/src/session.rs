@@ -1362,6 +1362,60 @@ mod tests {
     }
 
     #[test]
+    fn a_connection_cancel_does_not_trip_another_connections_statement() {
+        let session = Session::new();
+        let queued = session.enqueue(CancelTarget::Statement {
+            connection_id: 7,
+            statement_id: 0,
+        });
+
+        assert!(
+            !session.cancel_queued(CancelTarget::Connection(8)),
+            "a cancel for another connection must not match"
+        );
+        assert!(
+            !queued.is_cancelled(),
+            "another connection's cancel leaves the queued statement waiting"
+        );
+    }
+
+    #[test]
+    fn a_statement_cancel_does_not_trip_another_request_on_its_connection() {
+        let session = Session::new();
+        let queued = session.enqueue(CancelTarget::Connection(7));
+
+        assert!(
+            !session.cancel_queued(CancelTarget::Statement {
+                connection_id: 7,
+                statement_id: 9,
+            }),
+            "a statement cancel must not match a connection target"
+        );
+        assert!(
+            !queued.is_cancelled(),
+            "a statement cancel leaves a queued connection request waiting"
+        );
+    }
+
+    #[test]
+    fn a_connection_cancel_trips_a_statement_on_that_connection() {
+        let session = Session::new();
+        let queued = session.enqueue(CancelTarget::Statement {
+            connection_id: 7,
+            statement_id: 0,
+        });
+
+        assert!(
+            session.cancel_queued(CancelTarget::Connection(7)),
+            "a connection cancel must find a queued statement on that connection"
+        );
+        assert!(
+            queued.is_cancelled(),
+            "the queued statement observes the connection's cancel"
+        );
+    }
+
+    #[test]
     fn a_none_deadline_is_bounded_by_the_transport_backstop() {
         let session = Session::with_backstop(Duration::from_millis(50));
         let (_sender, receiver) = mpsc::channel();
