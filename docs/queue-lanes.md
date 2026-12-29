@@ -713,8 +713,13 @@ does two things per pass:
   a lock whose owner pid is alive skips the candidate and logs
   `lane <n>: repair skipped <id> (repair lock held by pid <pid>)` without
   attempting a repair or changing the owner's lock file. A lock whose owner pid
-  is dead is stale: it is reclaimed and the repair proceeds. The repair
-  cooldown and budget and the mechanical pre-repair path are unchanged.
+  is dead, or whose `started_at` is older than the repair timeout plus five
+  minutes (a reused pid), is stale: reclaiming takes the lock exclusively,
+  verifies the stale pid/token under that handle, deletes only the verified
+  lock, and retries acquisition, so two monitors cannot reclaim each other's
+  fresh lock. An unreadable or empty lock is treated as held until it ages past
+  that threshold. The repair cooldown and budget and the mechanical pre-repair
+  path are unchanged.
 - The repair child runs with the same disallowed tools as the runner's triage
   child: it cannot push, mutate a PR, rewrite a branch, change worktrees, or
   call `queue-control`/`queue-runner`. The monitor copies

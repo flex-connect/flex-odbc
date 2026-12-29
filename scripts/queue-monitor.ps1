@@ -638,16 +638,67 @@ function Invoke-MonitorMechanicalRepair {
 
 # Per-task cross-process repair lock beside the queue. The lock file holds JSON
 # { pid, token, started_at }. It is created atomically; a live owner's lock is
-# reported and left untouched, and a dead owner's lock is reclaimed.
+# reported and left untouched, and a stale lock is reclaimed through an
+# exclusive open that verifies the owner before deleting it.
 function Get-MonitorRepairLockPath([string]$Path, [string]$TaskId) {
     $Path + '.repair-' + (Get-SafeTaskLogId $TaskId) + '.lock'
+}
+
+function Read-MonitorRepairLockInfo([System.IO.FileStream]$Stream) {
+    try {
+        if ($Stream.Length -le 0 -or $Stream.Length -gt 65536) { return $null }
+        $buffer = [byte[]]::new([int]$Stream.Length)
+        $read = $Stream.Read($buffer, 0, $buffer.Length)
+        if ($read -le 0) { return $null }
+        $raw = [System.Text.UTF8Encoding]::new($false).GetString($buffer, 0, $read)
+        if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
+        $info = $raw | ConvertFrom-Json
+        if ($null -eq $info -or -not $info.PSObject.Properties['pid'] -or $null -eq $info.pid) { return $null }
+        $ownerPid = 0
+        try { $ownerPid = [int]$info.pid } catch { return $null }
+        if ($ownerPid -le 0) { return $null }
+        $token = ''
+        if ($info.PSObject.Properties['token'] -and $null -ne $info.token) { $token = [string]$info.token }
+        $startedAt = $null
+        if ($info.PSObject.Properties['started_at'] -and -not [string]::IsNullOrWhiteSpace([string]$info.started_at)) {
+            try {
+                $startedAt = [System.DateTimeOffset]::Parse([string]$info.started_at,
+                    [System.Globalization.CultureInfo]::InvariantCulture,
+                    [System.Globalization.DateTimeStyles]::RoundtripKind).UtcDateTime
+            } catch { $startedAt = $null }
+        }
+        return [pscustomobject]@{ OwnerPid = $ownerPid; Token = $token; StartedAt = $startedAt }
+    } catch { return $null }
+}
+
+function Get-MonitorRepairLockInfo([string]$LockPath) {
+    try {
+        $stream = [System.IO.File]::Open($LockPath, [System.IO.FileMode]::Open,
+            [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+        try {
+            return Read-MonitorRepairLockInfo $stream
+        } finally {
+            $stream.Dispose()
+        }
+    } catch { return $null }
+}
+
+function Test-MonitorRepairLockStale($Info, [int]$MaxAgeMinutes) {
+    if ($null -eq $Info -or $null -eq $Info.OwnerPid -or $Info.OwnerPid -le 0) { return $false }
+    if ($null -eq (Get-Process -Id $Info.OwnerPid -ErrorAction SilentlyContinue)) { return $true }
+    # A live pid may be a reused pid from a dead owner whose lock aged out.
+    if ($null -ne $Info.StartedAt -and $MaxAgeMinutes -gt 0) {
+        if (([DateTime]::UtcNow - $Info.StartedAt).TotalMinutes -gt $MaxAgeMinutes) { return $true }
+    }
+    return $false
 }
 
 function Enter-MonitorRepairLock {
     param(
         [string]$Path,
         [string]$TaskId,
-        [string]$Token
+        [string]$Token,
+        [int]$MaxAgeMinutes = 65
     )
     $lockPath = Get-MonitorRepairLockPath $Path $TaskId
     $directory = Split-Path -Parent $lockPath
@@ -663,7 +714,8 @@ function Enter-MonitorRepairLock {
     for ($attempt = 0; $attempt -lt 5; $attempt++) {
         try {
             $stream = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::CreateNew,
-                [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
+                [System.IO.FileAccess]::Write,
+                ([System.IO.FileShare]::Read -bor [System.IO.FileShare]::Delete))
             try {
                 $stream.Write($bytes, 0, $bytes.Length)
             } finally {
@@ -672,52 +724,64 @@ function Enter-MonitorRepairLock {
             return [pscustomobject]@{ Acquired = $true; Path = $lockPath; Token = $Token; OwnerPid = $PID }
         } catch [System.IO.IOException] {
             if (-not (Test-Path -LiteralPath $lockPath)) { continue }
+            # Take the existing lock exclusively (write access denies other
+            # readers/writers while share delete still allows removal), then
+            # verify it is stale before deleting it.
+            $exclusive = $null
+            try {
+                $exclusive = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::Open,
+                    [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::Delete)
+            } catch {
+                if (-not (Test-Path -LiteralPath $lockPath)) { continue }
+                $heldInfo = Get-MonitorRepairLockInfo $lockPath
+                $heldPid = if ($null -ne $heldInfo) { $heldInfo.OwnerPid } else { $null }
+                return [pscustomobject]@{ Acquired = $false; Path = $lockPath; Token = ''; OwnerPid = $heldPid }
+            }
             $ownerPid = $null
-            # A lock just created by another process may still be mid-write.
-            for ($read = 0; $read -lt 5; $read++) {
-                if (-not (Test-Path -LiteralPath $lockPath)) { break }
-                try {
-                    $info = Get-Content -Raw -LiteralPath $lockPath | ConvertFrom-Json
-                    if ($null -ne $info -and $info.PSObject.Properties['pid'] -and $null -ne $info.pid) {
-                        $ownerPid = [int]$info.pid
-                        break
+            try {
+                $info = Read-MonitorRepairLockInfo $exclusive
+                if ($null -ne $info) {
+                    $ownerPid = $info.OwnerPid
+                    $reclaim = Test-MonitorRepairLockStale $info $MaxAgeMinutes
+                } else {
+                    # Unreadable or empty lock: do not treat it as stale while
+                    # another process may be mid-write; reclaim only by age.
+                    if ($MaxAgeMinutes -gt 0) {
+                        $age = ([DateTime]::UtcNow - [System.IO.File]::GetLastWriteTimeUtc($lockPath)).TotalMinutes
+                        $reclaim = ($age -gt $MaxAgeMinutes)
+                    } else {
+                        $reclaim = $false
                     }
-                } catch { }
-                Start-Sleep -Milliseconds 25
+                }
+                if (-not $reclaim) {
+                    return [pscustomobject]@{ Acquired = $false; Path = $lockPath; Token = ''; OwnerPid = $ownerPid }
+                }
+                try { [System.IO.File]::Delete($lockPath) } catch { }
+            } finally {
+                $exclusive.Dispose()
             }
-            if (-not (Test-Path -LiteralPath $lockPath)) { continue }
-            $ownerAlive = $false
-            if ($null -ne $ownerPid -and $ownerPid -gt 0) {
-                $ownerAlive = $null -ne (Get-Process -Id $ownerPid -ErrorAction SilentlyContinue)
-            }
-            if ($ownerAlive) {
-                return [pscustomobject]@{ Acquired = $false; Path = $lockPath; Token = ''; OwnerPid = $ownerPid }
-            }
-            # Stale (dead pid or unreadable lock): reclaim it and retry.
-            try { Remove-Item -LiteralPath $lockPath -Force -ErrorAction Stop } catch { }
+            continue
         }
     }
-    $ownerPid = $null
-    if (Test-Path -LiteralPath $lockPath) {
-        try {
-            $info = Get-Content -Raw -LiteralPath $lockPath | ConvertFrom-Json
-            if ($null -ne $info -and $info.PSObject.Properties['pid'] -and $null -ne $info.pid) {
-                $ownerPid = [int]$info.pid
-            }
-        } catch { }
-    }
+    $info = Get-MonitorRepairLockInfo $lockPath
+    $ownerPid = if ($null -ne $info) { $info.OwnerPid } else { $null }
     [pscustomobject]@{ Acquired = $false; Path = $lockPath; Token = ''; OwnerPid = $ownerPid }
 }
 
 function Exit-MonitorRepairLock($Lock) {
     if (-not $Lock -or -not $Lock.Acquired) { return }
-    try {
+    for ($attempt = 0; $attempt -lt 5; $attempt++) {
         if (-not (Test-Path -LiteralPath $Lock.Path)) { return }
-        $info = Get-Content -Raw -LiteralPath $Lock.Path | ConvertFrom-Json
-        if ($null -ne $info -and $info.PSObject.Properties['token'] -and ([string]$info.token) -eq $Lock.Token) {
-            Remove-Item -LiteralPath $Lock.Path -Force
-        }
-    } catch { }
+        try {
+            $info = Get-MonitorRepairLockInfo $Lock.Path
+            if ($null -ne $info) {
+                if ($info.Token -ne $Lock.Token) { return }
+                [System.IO.File]::Delete($Lock.Path)
+                return
+            }
+        } catch { }
+        if ($attempt -lt 4) { Start-Sleep -Milliseconds 50 }
+    }
 }
 
 function Invoke-MonitorRepair {
@@ -1053,7 +1117,8 @@ function Invoke-MonitorPass {
                 $repairLock = $null
                 try {
                     $repairLock = Enter-MonitorRepairLock -Path $Path -TaskId ([string]$candidate.id) `
-                        -Token ([guid]::NewGuid().ToString('N'))
+                        -Token ([guid]::NewGuid().ToString('N')) `
+                        -MaxAgeMinutes ([Math]::Max($RepairTimeoutMinutes + 5, 5))
                     if (-not $repairLock.Acquired) {
                         $lockSkip = 'skipped {0} (repair lock held by pid {1})' -f $candidate.id, $repairLock.OwnerPid
                         if (-not $skippedText) { $skippedText = $lockSkip }

@@ -170,8 +170,11 @@ branch update, and the `-MarkReady`/`-Unblock` call, and releases it in
 `finally` on success, failure, skip, and dry-run paths. A second monitor that
 finds a live owner skips the candidate and logs
 `lane <n>: repair skipped <id> (repair lock held by pid <pid>)` in the pass
-line and `logs/queue-monitor.log`; a lock whose owner pid is dead is stale and
-is reclaimed so it never blocks repair forever.
+line and `logs/queue-monitor.log`; a lock whose owner pid is dead, or whose
+`started_at` is older than the repair timeout plus five minutes (a reused pid),
+is stale and is reclaimed under an exclusive open that verifies the stale
+owner before deleting it, so it never blocks repair forever. An unreadable or
+empty lock is treated as held until it ages past that threshold.
 
 ## Coder sub-stage events
 
