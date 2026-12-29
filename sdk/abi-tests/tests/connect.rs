@@ -1939,11 +1939,11 @@ fn end_tran_through_the_dll() {
             assert_eq!((rc, value, length), (SQL_SUCCESS, SQL_SC_SQL92_ENTRY, 4));
             assert_eq!(
                 get_info_u32(dbc, SQL_DEFAULT_TXN_ISOLATION),
-                (SQL_SUCCESS, 0, 4)
+                (SQL_SUCCESS, SQL_TXN_READ_COMMITTED as u32, 4)
             );
             assert_eq!(
                 get_info_u32(dbc, SQL_TXN_ISOLATION_OPTION),
-                (SQL_SUCCESS, 0, 4)
+                (SQL_SUCCESS, SQL_TXN_READ_COMMITTED as u32, 4)
             );
             assert_eq!(
                 get_info_u16(dbc, SQL_CURSOR_COMMIT_BEHAVIOR),
