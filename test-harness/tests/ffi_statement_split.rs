@@ -98,7 +98,7 @@ const STATEMENT_ENTRYPOINTS: [&str; 64] = [
     "SQLCopyDesc",
 ];
 
-const STATEMENT_TESTS: [&str; 41] = [
+const STATEMENT_TESTS: [&str; 42] = [
     "header_field_ignores_rec_number_on_ard_and_explicit_descriptor",
     "cursor_name_copy_keeps_whole_encoded_characters",
     "catalog_pages_map_datetime_codes_and_binary_precision",
@@ -126,6 +126,7 @@ const STATEMENT_TESTS: [&str; 41] = [
     "need_data_blocks_the_statement_entrypoints",
     "invalid_statement_encoding_posts_22018",
     "a_release_failure_keeps_the_page_for_every_error_class",
+    "a_fatal_release_failure_drops_the_dead_cursor",
     "malformed_detail_in_prepare_leaves_empty_ird_and_unprepared",
     "malformed_detail_in_exec_direct_leaves_no_ird",
     "malformed_detail_in_execute_keeps_the_prepared_ird",

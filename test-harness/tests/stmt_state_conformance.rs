@@ -1293,7 +1293,7 @@ fn diag_row_count_is_a_statement_header_field() {
 // -------------------------------------------------------------------------
 
 #[test]
-fn fatal_release_failure_keeps_the_buffered_cursor() {
+fn fatal_release_failure_drops_the_buffered_cursor() {
     let config = SidecarConfig::new(mock());
     config.set_mode("die-after-execute");
     let env = alloc_env();
@@ -1328,19 +1328,21 @@ fn fatal_release_failure_keeps_the_buffered_cursor() {
         "the fatal transport failure leaves the sidecar exited"
     );
 
-    // The buffered cursor is kept so a retry can release it.
+    // The dead channel can never release the cursor, so the buffered cursor
+    // and its page are dropped instead of surviving until statement free.
     assert_eq!(
         fetch(stmt),
-        SQL_SUCCESS,
-        "the buffered row survives the fatal release failure: {}",
+        SQL_ERROR,
+        "the buffered row is gone after the fatal release failure: {}",
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY010", "fetch after fatal release");
     assert_eq!(
         close_cursor(stmt),
         SQL_ERROR,
-        "a retry close attempts the release instead of reporting 24000"
+        "a retry close reports no open cursor instead of sending a release"
     );
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "08S01", "retry free_cursor failure");
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "24000", "close after fatal release");
 
     config.clear_mode();
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
