@@ -571,8 +571,12 @@ through the normal roles; this task does not queue follow-ups (the dependent
   regular operator time to apply drafts.
 - Scope: one PR in `scripts/check-agent-docs.ps1` plus a self-test and a
   backlog/docs note; the draft applications are operator-applied.
-- Status: open (partly fixed; from the Grok review reconciliation, Grok
-  2026-12-24 H2; re-verified at HEAD `6561b2ee`).
+- Status: fixed by task W23: `scripts/check-agent-docs.ps1` scans
+  `.claude/commands/` and `.claude/skills/`, warns when an open draft is older
+  than the default 14 days (`-DraftMaxAgeDays`), always fails an oversized rule
+  file (no dead pending-split warning), and keeps `$PendingOperatorChanges` as
+  a residual for open drafts. From the Grok review reconciliation, Grok
+  2026-12-24 H2; originally re-verified at HEAD `6561b2ee`.
 
 ### W24 — medium — loaded ODBC rule was stale for `SQL_ATTR_MAX_LENGTH` and async
 
@@ -1295,7 +1299,7 @@ other than W5 and W11.
 
 | Grok | New ID | Severity | One line | Status |
 |---|---|---|---|---|
-| H2 | W23 | high | Workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift | open (partly fixed) |
+| H2 | W23 | high | Workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift | fixed |
 | M4 | W24 | medium | Loaded ODBC rule was stale for `SQL_ATTR_MAX_LENGTH` and async | fixed |
 | M9 | W25 | medium | Risky-path list for the second-family trigger misses security paths | open |
 | m1 | W26 | low | CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1` | open |
