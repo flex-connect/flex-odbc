@@ -1335,7 +1335,7 @@ Accepted code findings with `code-path` proof are queued as one task each under
 | G3-2 | Fixed (2026-12-29, task G3-2) | `memory-g3-2-release-cursor-fatal-drop` — `fix/memory-g3-2-release-cursor-fatal-drop` — lane 1 |
 | G3-3, G3-X1, G3-4 | Queued | `memory-g3-teardown-resend` — `fix/memory-g3-teardown-resend` — lane 1 |
 
-Counts: **6 queued, 0 skipped.** M1–M5 are fixed and need no task. G3-3,
+Counts: **5 queued, 1 fixed, 0 skipped.** M1–M5 are fixed and need no task. G3-3,
 G3-X1, and G3-4 share one teardown-resend change (the prior intake grouped
 them the same way); G3-2 is a separate one-arm fix. No source, test, spec,
 baseline, or configuration changed in this task.
