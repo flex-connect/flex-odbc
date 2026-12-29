@@ -100,7 +100,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   `test-harness/tests/grpc_idle_reuse.rs`).
 - **Status.** open.
 
-### Q3 — medium — `Q-FLAKE` — `code-path` — open
+### Q3 — medium — `Q-FLAKE` — `code-path` — resolved
 
 - **Evidence.** `test-harness/tests/ipc_deadline.rs:579` (`sleep(200 ms)`
   before cancelling a queued statement); `test-harness/tests/teardown_deadline.rs:249`
@@ -124,7 +124,11 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   `test-harness/tests/statement_get_type_info.rs`,
   `test-harness/tests/stmt_state_conformance.rs`,
   `sdk/abi-tests/tests/timeouts.rs`).
-- **Status.** open.
+- **Status.** resolved (2026-12-29, task Q3). Fixed sleeps replaced with
+  `wait_for_report`/state polling and the mock's release-file protocol across
+  the listed harness tests; `sdk/abi-tests/tests/timeouts.rs` already waits for
+  the `async-hold entered exec_direct` report before freeing the spare
+  statement, with only a poll interval left in the wait helpers.
 
 ### Q4 — medium — `Q-TAUT` — `code-path` — open
 

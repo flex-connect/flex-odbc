@@ -271,6 +271,39 @@ fn wait_for_report(config: &SidecarConfig, line: &str) {
     }
 }
 
+/// The release file for the mock's `async-hold` modes, under the fixture's
+/// temporary directory.
+fn release_path(config: &SidecarConfig) -> std::path::PathBuf {
+    let path = config.dir().join("async-release");
+    config.set_env(
+        "MOCK_SIDECAR_ASYNC_RELEASE",
+        path.to_str().expect("UTF-8 temp release path"),
+    );
+    path
+}
+
+fn release(path: &std::path::Path) {
+    std::fs::write(path, b"release").expect("write release marker");
+}
+
+/// Wait until a planted statement diagnostic has been cleared. `SQLGetTypeInfo`
+/// clears the statement's diagnostics on entry, so the clearance marks a queued
+/// catalog call as started even though catalog calls set no executing state.
+fn wait_for_catalog_call_start(stmt: SQLHSTMT) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (_, state) = get_diag_rec(SQL_HANDLE_STMT, stmt, 1);
+        if state.is_none() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the queued get_type_info never started"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn read_text_column(stmt: SQLHSTMT, column: SQLUSMALLINT) -> Option<String> {
     let (return_code, text, indicator) = get_data(stmt, column, SQL_C_CHAR, 128);
     assert_eq!(return_code, SQL_SUCCESS, "column {column}");
@@ -1355,8 +1388,8 @@ fn get_type_info_timeout() {
     assert_eq!(execute(stmt), SQL_ERROR);
     expect_state(stmt, "HY010", "execute after a timed-out catalog call");
 
-    // Wait out the mock's bounded hold before teardown.
-    std::thread::sleep(Duration::from_secs(2));
+    // Wait for the mock's bounded hold to release before teardown.
+    wait_for_report(&config, "hold released get_type_info");
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
@@ -1393,7 +1426,7 @@ fn get_type_info_cancel() {
     );
     expect_state(stmt, "HY008", "cancelled get_type_info");
     // Let the mock's cancel hold release before the follow-up execute.
-    std::thread::sleep(Duration::from_millis(800));
+    wait_for_report(&config, "hold released get_type_info");
     assert_eq!(execute(stmt), SQL_ERROR);
     expect_state(stmt, "HY010", "execute after a cancelled catalog call");
 
@@ -1409,7 +1442,10 @@ fn get_type_info_locally_tripped_cancel() {
     let config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
-    config.set_mode("hang-get-tables");
+    // The release file keeps the first catalog call in flight until the test
+    // cancels the queued one, so the slot cannot free before the cancel.
+    config.set_mode("async-hold-get-tables");
+    let release_file = release_path(&config);
     let env = alloc_env();
     let first_dbc = alloc_connect(env);
     connect(first_dbc);
@@ -1427,6 +1463,15 @@ fn get_type_info_locally_tripped_cancel() {
         ),
         SQL_SUCCESS
     );
+    // Plant a host-local diagnostic on the statement so the test can observe
+    // `SQLGetTypeInfo` clearing it on entry; the invalid value leaves the
+    // prepared state unchanged.
+    assert_eq!(
+        set_attribute(second_stmt, SQL_ATTR_ROW_ARRAY_SIZE, 0),
+        SQL_ERROR,
+        "an invalid rowset size fails locally"
+    );
+    expect_state(second_stmt, "HY024", "planted local diagnostic");
 
     let first_token = first_stmt as usize;
     let first = std::thread::spawn(move || {
@@ -1438,16 +1483,17 @@ fn get_type_info_locally_tripped_cancel() {
             FilterArg::null(),
         )
     });
-    wait_for_report(&config, "request get_tables");
+    wait_for_report(&config, "async-hold entered get_tables");
 
     let second_token = second_stmt as usize;
     let second = std::thread::spawn(move || get_type_info(second_token as SQLHSTMT, SQL_ALL_TYPES));
-    std::thread::sleep(Duration::from_millis(200));
+    wait_for_catalog_call_start(second_stmt);
     assert_eq!(
         cancel(second_stmt),
         SQL_SUCCESS,
         "cancelling a queued statement reports success"
     );
+    release(&release_file);
     assert_eq!(
         second.join().expect("the queued get_type_info finishes"),
         SQL_ERROR,

@@ -32,11 +32,24 @@ const UNDER_THE_FIXED_DEADLINE: Duration = Duration::from_secs(5);
 /// `HYT01` SQLSTATE proves the deadline fired.
 const UNDER_THE_ATTRIBUTE_DEADLINE: Duration = Duration::from_secs(5);
 
-/// The mock's bounded hold for a `hang-<operation>` mode.
-const MOCK_HOLD: Duration = Duration::from_secs(2);
-
 fn mock() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar"))
+}
+
+/// Wait for an exact mock report line.
+fn wait_for_report(config: &SidecarConfig, line: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if config.reported().lines().any(|entry| entry == line) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for report line {line:?}: {}",
+            config.reported()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn set_connect_attribute(dbc: SQLHDBC, attribute: SQLINTEGER, value: isize) -> SQLRETURN {
@@ -268,7 +281,7 @@ fn disconnect_keeps_the_connection_timeout_attribute() {
     // still-current 1 s connection timeout. Wait out the hold so the set is not
     // queued behind it and expired by the old deadline before it can raise the
     // timeout for the retry.
-    std::thread::sleep(MOCK_HOLD);
+    wait_for_report(&config, "hold released disconnect");
     assert_eq!(
         set_connect_attribute(dbc, SQL_ATTR_CONNECTION_TIMEOUT, 10),
         SQL_SUCCESS,
