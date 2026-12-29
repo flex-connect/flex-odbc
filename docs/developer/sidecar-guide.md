@@ -771,7 +771,7 @@ ODBC escape rewrites:
 | `{ts 'yyyy-mm-dd hh:mm:ss[.f...]'}` | `TIMESTAMP 'yyyy-mm-dd hh:mm:ss[.f...]'` | |
 | `{interval [+|-] '...' <qualifier>}` | `INTERVAL [+|-] '...' <qualifier>` | The optional sign is valid ODBC and is preserved: `{interval -'1' DAY}` becomes `INTERVAL -'1' DAY`. The body is normalized recursively. |
 | `{oj <joined-table>}` | `<joined-table>` | Braces unwrapped; the join syntax is already ANSI. Nested escapes are normalized. |
-| `{fn name(args)}` | `name(args)` | Braces and the `fn` keyword dropped; function name unchanged (no Appendix E renames, no `{fn CONVERT(...)}` to `CAST(...)`). Arguments are normalized recursively. The name starts with an ASCII letter or `_`; optional whitespace after `fn` and between the name and `(` is allowed and preserved. Parentheses must balance and no text may follow the closing `)`; arity is not validated (`{fn CONVERT(c)}` becomes `CONVERT(c)`). |
+| `{fn name(args)}` | `name(args)` | Braces and the `fn` keyword dropped; function name unchanged (no Appendix E renames, no `{fn CONVERT(...)}` to `CAST(...)`). Arguments are normalized recursively. The name starts with an ASCII letter or `_`; optional whitespace after `fn` is allowed and dropped; whitespace between the name and `(` is preserved. Parentheses must balance and no text may follow the closing `)`; arity is not validated (`{fn CONVERT(c)}` becomes `CONVERT(c)`). |
 | `{fn CONVERT(c, SQL_INTEGER)}` | `CONVERT(c, SQL_INTEGER)` | Just the generic `{fn}` unwrap; there is no type map, and `SQL_*` keywords stay for the sidecar. |
 
 Passed through unchanged and owned by the sidecar:

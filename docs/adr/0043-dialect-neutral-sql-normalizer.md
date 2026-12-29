@@ -81,9 +81,10 @@ it.
 - `{fn name(args)}` to `name(args)` with the arguments normalized recursively;
   the function name is unchanged (no Appendix E renames, no
   `{fn CONVERT(...)}` to `CAST(...)`). The name starts with an ASCII letter or
-  `_`; optional whitespace after `fn` and between the name and `(` is allowed
-  and preserved; the parentheses must balance and no text may follow the
-  closing `)`; unknown function names unwrap; the host does not validate
+  `_`; optional whitespace after `fn` is allowed and dropped; whitespace
+  between the name and `(` is preserved; the parentheses must balance and no
+  text may follow the closing `)`; unknown function names unwrap; the host
+  does not validate
   arity (`{fn CONVERT(c)}` unwraps to `CONVERT(c)`). `{fn 123(x)}` and
   `{fn UCASE(x) y}` are malformed and pass through unchanged.
 - Per-escape ANSI form: `{d}`, `{t}`, `{ts}`, `{interval}`, `{oj}`, and `{fn}`
