@@ -10,13 +10,14 @@ run-name: "CodeQL · ${{ github.event.pull_request.number && format('#{0}', gith
 # actions analysis is buildless with no build-mode input. C# and Java are
 # intentionally not analyzed, and GitHub Code Quality stays off; see
 # docs/developer/static-analysis.md for the coverage decision. The Rust job is
-# scoped by .github/codeql/codeql-config.yml to shipped code; the paths-ignore
-# lists below mirror that scope so a change that touches only excluded paths
-# does not start the workflow. The jobs run on pull requests and on pushes to
-# main that change anything the analysis can see, and weekly so updated query
-# packs are applied to unchanged code. 'Analyze Rust' and 'Analyze Actions' are
-# not required checks, so skipping a change that has no Rust or workflow content
-# never blocks a merge.
+# scoped by .github/codeql/codeql-config.yml to shipped and core code, including
+# the dev-bundle binaries (test-harness/src and tools/dm-proxy); the
+# paths-ignore lists below mirror that scope so a change that touches only
+# excluded paths does not start the workflow. The jobs run on pull requests and
+# on pushes to main that change anything the analysis can see, and weekly so
+# updated query packs are applied to unchanged code. 'Analyze Rust' and
+# 'Analyze Actions' are not required checks, so skipping a change that has no
+# Rust or workflow content never blocks a merge.
 on:
   pull_request:
     paths-ignore:
@@ -26,12 +27,14 @@ on:
       - 'config/**'
       - 'scripts/**'
       - 'samples/**'
-      - 'test-harness/**'
       - 'sdk/abi-tests/**'
       - 'crates/flex-odbc-test-support/**'
-      - 'tools/**'
+      - 'tools/client-simulator/**'
+      - 'tools/perf/**'
+      - 'tools/sqlserver-baseline/**'
       - 'fuzz/**'
       - '**/tests/**'
+      - '**/tests.rs'
   push:
     branches: [main]
     paths-ignore:
@@ -41,12 +44,14 @@ on:
       - 'config/**'
       - 'scripts/**'
       - 'samples/**'
-      - 'test-harness/**'
       - 'sdk/abi-tests/**'
       - 'crates/flex-odbc-test-support/**'
-      - 'tools/**'
+      - 'tools/client-simulator/**'
+      - 'tools/perf/**'
+      - 'tools/sqlserver-baseline/**'
       - 'fuzz/**'
       - '**/tests/**'
+      - '**/tests.rs'
   schedule:
     - cron: "47 4 * * 1"
   workflow_dispatch:

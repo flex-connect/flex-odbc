@@ -24,13 +24,25 @@ a required check, so skipping a documentation-only change never blocks a
 merge. `.github/workflows/**` is not in `paths-ignore`, so a workflow change
 triggers both jobs.
 
-The Rust job is scoped by `.github/codeql/codeql-config.yml` to shipped code.
-`samples/**`, `test-harness/**`, `sdk/abi-tests/**`,
-`crates/flex-odbc-test-support/**`, `tools/**`, `fuzz/**`, and `**/tests/**`
-are excluded from the database, which shrinks buildless extraction and the
-dataflow graph the security queries evaluate. The workflow's `paths-ignore`
-lists mirror that scope, so a change that touches only excluded paths does not
-start the workflow. Keep the two lists in sync.
+The Rust job is scoped by `.github/codeql/codeql-config.yml` to shipped and
+core code. The developer bundle ships `test-harness/src` as
+`flex-odbc-test-harness.exe` and `flex-odbc-mock-sidecar.exe`, and
+`tools/dm-proxy` as `flex_odbc_dm_proxy.dll`, so both stay in scope. Excluded
+are test-only code that is not shipped (`sdk/abi-tests/**`,
+`crates/flex-odbc-test-support/**`, `test-harness/tests/**`, `**/tests/**`,
+`**/tests.rs`, `fuzz/**`), non-shipped developer tools
+(`tools/client-simulator/**`, `tools/perf/**`, `tools/sqlserver-baseline/**`),
+and `samples/**` (reference source, consistent with the C#/Java sample
+exclusion). The workflow's `paths-ignore` lists mirror that scope, so a change
+that touches only excluded paths does not start the workflow. Keep the two
+lists in sync.
+
+Test-only code that runs locally and in CI is skipped because it is not part
+of a shipped artifact and often contains intentional test patterns (test
+certificates, fixture credentials, disabled verification) that CodeQL reports
+as noise. It is still compiled, linted, and tested in CI, and code review
+covers it. Revisit if a test crate ships or a test-only security issue
+appears.
 
 ## C# and Java intentionally out of scope
 
