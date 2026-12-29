@@ -1151,6 +1151,417 @@ function Invoke-MonitorSelfTests {
         & git -C $repo worktree remove --force $lanePath 2>$null | Out-Null
         & git -C $repo worktree remove --force $repairPath 2>$null | Out-Null
         Write-Host 'PASS branch-update'
+
+        # --- mechanical-repair ------------------------------------------------
+        # Pre-repair path for two guard-block classes: a fixture-freeze block
+        # caused by a replay onto origin/main, and a reviewer-tree violation
+        # whose branch tip is clean and descends from the recorded
+        # reviewer-start tip. Hermetic: temp repos, local bare remotes, and a
+        # stub queue-control.ps1 that records its arguments. The real
+        # check-fixture-freeze.ps1 runs against the temp repos.
+        $savedMechRepoRoot = $script:RepoRoot
+        $savedMechMonitorScriptRoot = $script:MonitorScriptRoot
+        $savedMechScriptRoot = $script:ScriptRoot
+        $mechRoot = Join-Path $testDir 'mechanical'
+        New-Item -ItemType Directory -Force -Path $mechRoot | Out-Null
+        $stubScripts = Join-Path $mechRoot 'scripts'
+        New-Item -ItemType Directory -Force -Path $stubScripts | Out-Null
+        $realCheckFreeze = Join-Path $savedMechScriptRoot 'check-fixture-freeze.ps1'
+        if (-not (Test-Path -LiteralPath $realCheckFreeze)) {
+            $realCheckFreeze = Join-Path $savedMechMonitorScriptRoot 'check-fixture-freeze.ps1'
+        }
+        Copy-Item -LiteralPath $realCheckFreeze -Destination (Join-Path $stubScripts 'check-fixture-freeze.ps1') -Force
+        $stubControl = @'
+param(
+    [string]$QueuePath = '',
+    [string]$MarkReady = '',
+    [string]$Unblock = '',
+    [string]$Detail = '',
+    [string]$RepoRoot = '',
+    [Parameter(ValueFromRemainingArguments = $true)]$Rest = @()
+)
+$line = @($MarkReady, $Unblock, $Detail, $QueuePath, ($Rest -join ' ')) -join "`t"
+Add-Content -LiteralPath (Join-Path $PSScriptRoot 'queue-control-calls.log') -Value $line -Encoding utf8
+Write-Output ("marked ready {0}" -f $MarkReady)
+exit 0
+'@
+        Set-Content -LiteralPath (Join-Path $stubScripts 'queue-control.ps1') -Value $stubControl -Encoding utf8
+        $controlLogPath = Join-Path $stubScripts 'queue-control-calls.log'
+
+        function Add-MechCommit([string]$Repo, [string]$Message, [string]$RelPath, [string]$Content) {
+            $full = Join-Path $Repo $RelPath
+            $dir = Split-Path -Parent $full
+            if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+            Set-Content -LiteralPath $full -Value $Content -Encoding utf8
+            & git -C $Repo add -- $RelPath 2>$null | Out-Null
+            & git -C $Repo commit -q -m $Message 2>$null | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "git commit failed in $Repo ('$Message')" }
+            ([string](& git -C $Repo rev-parse HEAD 2>$null | Select-Object -First 1)).Trim()
+        }
+
+        function New-MechRepo([string]$Repo) {
+            New-Item -ItemType Directory -Path $Repo -Force | Out-Null
+            & git -C $Repo init -q -b main 2>$null | Out-Null
+            & git -C $Repo config user.name 'monitor' 2>$null | Out-Null
+            & git -C $Repo config user.email 'monitor@example.invalid' 2>$null | Out-Null
+            & git -C $Repo config core.autocrlf false 2>$null | Out-Null
+            $bare = $Repo + '-origin.git'
+            & git init -q --bare $bare 2>$null | Out-Null
+            & git -C $Repo remote add origin $bare 2>$null | Out-Null
+            Set-Content -LiteralPath (Join-Path $Repo 'base.txt') -Value 'base' -Encoding utf8
+            & git -C $Repo add -- base.txt 2>$null | Out-Null
+            & git -C $Repo commit -q -m 'base' 2>$null | Out-Null
+            & git -C $Repo push -q -u origin main 2>$null | Out-Null
+            ([string](& git -C $Repo rev-parse HEAD 2>$null | Select-Object -First 1)).Trim()
+        }
+
+        # A task branch replayed onto a newer origin/main: the recorded SHAs
+        # keep their subjects but are no longer ancestors of the new tip.
+        function New-MechReplayRepo([string]$Repo, [string]$Branch) {
+            [void](New-MechRepo $Repo)
+            & git -C $Repo checkout -q -b $Branch 2>$null | Out-Null
+            $oldFixture = Add-MechCommit $Repo 'fixture: add spec' 'docs/test-specs/phase-0/spec.md' 'spec'
+            $oldReviewer = Add-MechCommit $Repo 'implementation' 'sdk/impl.txt' 'impl'
+            $oldReviewFix = Add-MechCommit $Repo 'review fix' 'sdk/fix.txt' 'fix'
+            & git -C $Repo update-ref refs/monitor-old $oldReviewFix 2>$null | Out-Null
+            & git -C $Repo checkout -q main 2>$null | Out-Null
+            $upstream = Add-MechCommit $Repo 'upstream main change' 'upstream.txt' 'upstream'
+            & git -C $Repo push -q origin main 2>$null | Out-Null
+            & git -C $Repo update-ref refs/remotes/origin/main $upstream 2>$null | Out-Null
+            & git -C $Repo checkout -q -B $Branch $upstream 2>$null | Out-Null
+            & git -C $Repo cherry-pick $oldFixture 2>$null | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "cherry-pick of the fixture commit failed in $Repo" }
+            $newFixture = ([string](& git -C $Repo rev-parse HEAD 2>$null | Select-Object -First 1)).Trim()
+            & git -C $Repo cherry-pick $oldReviewer 2>$null | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "cherry-pick of the reviewer snapshot failed in $Repo" }
+            $newReviewer = ([string](& git -C $Repo rev-parse HEAD 2>$null | Select-Object -First 1)).Trim()
+            & git -C $Repo cherry-pick $oldReviewFix 2>$null | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "cherry-pick of the review fix failed in $Repo" }
+            $newReviewFix = ([string](& git -C $Repo rev-parse HEAD 2>$null | Select-Object -First 1)).Trim()
+            [pscustomobject]@{
+                Repo = $Repo; Branch = $Branch; Upstream = $upstream
+                FixtureOld = $oldFixture; ReviewerOld = $oldReviewer; ReviewFixOld = $oldReviewFix
+                Fixture = $newFixture; Reviewer = $newReviewer; ReviewFix = $newReviewFix
+                Tip = $newReviewFix
+            }
+        }
+
+        function New-MechTask([string]$Id, [string]$Branch, [string]$LastError, [object[]]$Progress, [string]$Stage = 'reviewed') {
+            [pscustomobject]@{
+                id = $Id; title = $Id; status = 'blocked'; queue = 1; stage = $Stage
+                attempts = 1; branch = $Branch; last_error = $LastError; progress = @($Progress)
+            }
+        }
+
+        function Write-MechQueue([string]$Case, [object[]]$Tasks) {
+            $dir = Join-Path $mechRoot $Case
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            $q = Join-Path $dir 'tasks.json'
+            Write-MonitorJson $q ([pscustomobject]@{ version = 1; tasks = @($Tasks) })
+            $q
+        }
+
+        function Get-MechControlCalls {
+            if (-not (Test-Path -LiteralPath $controlLogPath)) { return @() }
+            @(Get-Content -LiteralPath $controlLogPath | Where-Object { $_ } | ForEach-Object {
+                    $p = ([string]$_) -split "`t"
+                    [pscustomobject]@{
+                        MarkReady = if ($p.Count -gt 0) { $p[0] } else { '' }
+                        Unblock = if ($p.Count -gt 1) { $p[1] } else { '' }
+                        Detail = if ($p.Count -gt 2) { $p[2] } else { '' }
+                        QueuePath = if ($p.Count -gt 3) { $p[3] } else { '' }
+                        Extra = if ($p.Count -gt 4) { $p[4] } else { '' }
+                    }
+                })
+        }
+
+        function Invoke-MechPass([string]$QueuePath, [string]$RepoDir, [int]$MaxAttempts = 2) {
+            $script:RepoRoot = $RepoDir
+            $out = @(Invoke-MonitorPass -Path $QueuePath -Lanes @(1) -DryRun $false -NoRepair $false -NoRefill $true `
+                    -RepairCooldownMinutes 30 -RepairMaxAttempts $MaxAttempts -RepairTimeoutMinutes 60 `
+                    -Threshold 2 -Count 2 -CooldownMinutes 15 -MaxCooldownMinutes 240 -PrimaryRoot $RepoDir)
+            [string]$out[-1]
+        }
+
+        function Get-MechMonitorLog([string]$QueuePath) {
+            $log = Join-Path (Join-Path (Split-Path -Parent $QueuePath) 'logs') 'queue-monitor.log'
+            if (-not (Test-Path -LiteralPath $log)) { return @() }
+            @(Get-Content -LiteralPath $log)
+        }
+
+        function Reset-MechStub {
+            if (Test-Path -LiteralPath $controlLogPath) { Remove-Item -LiteralPath $controlLogPath -Force }
+            $script:MonitorRepairState = @{}
+        }
+
+        try {
+            $script:MonitorScriptRoot = $stubScripts
+            $script:ScriptRoot = $stubScripts
+
+            # --- mechanical-replay-mapping (1, 3) -----------------------------
+            # Complete subject mapping on a settled blocked task (real F26/T2
+            # shape: fixture-freeze-blocked followed by a trailing triage
+            # event), last_error naming the stale fixture commit. MarkReady
+            # gets the exact detail and QueuePath, the real check-fixture-freeze
+            # passes with the mapped fixture and the tip, and the pass line/log
+            # record the mechanical outcome.
+            $repo1 = Join-Path $mechRoot 'repo-complete'
+            $i1 = New-MechReplayRepo $repo1 'feat/replay'
+            $freezeError1 = 'fixture freeze: fixture commit {0} is not an ancestor of {1}' -f $i1.FixtureOld, $i1.Tip
+            $task1 = New-MechTask 'mq-complete' 'feat/replay' $freezeError1 @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $i1.FixtureOld },
+                [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $i1.ReviewerOld; status = '' },
+                [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'review-fix-done'; detail = 'review fix'; commit = $i1.ReviewFixOld },
+                [pscustomobject]@{ at = '2026-12-12T00:03:00Z'; event = 'fixture-freeze-blocked'; detail = $freezeError1 },
+                [pscustomobject]@{ at = '2026-12-12T00:04:00Z'; event = 'triage'; detail = 'triage escalate: operator must re-run -MarkReady with the current tip' }
+            )
+            $q1 = Write-MechQueue 'q-complete' @($task1)
+            $checkOutput = @(& (Join-Path $stubScripts 'check-fixture-freeze.ps1') -FixtureCommit $i1.Fixture -Head $i1.Tip -RepoRoot $repo1 2>&1)
+            $checkCode = $LASTEXITCODE
+            Assert-MonitorEqual $checkCode 0 'mechanical-replay-mapping' ("the mapped fixture passes check-fixture-freeze: {0}" -f ($checkOutput -join ' | '))
+            Reset-MechStub
+            $line1 = Invoke-MechPass $q1 $repo1
+            $calls1 = @(Get-MechControlCalls)
+            Assert-MonitorEqual $calls1.Count 1 'mechanical-replay-mapping' 'the mechanical complete mapping calls queue-control once'
+            Assert-MonitorEqual $calls1[0].MarkReady 'mq-complete' 'mechanical-replay-mapping' '-MarkReady receives the task id'
+            Assert-MonitorEqual $calls1[0].Detail 'monitor: re-recorded replayed SHAs after replay onto origin/main' 'mechanical-replay-mapping' '-Detail carries the replay mapping detail'
+            Assert-MonitorEqual $calls1[0].QueuePath $q1 'mechanical-replay-mapping' '-QueuePath receives the queue path'
+            Assert-MonitorEqual $calls1[0].Unblock '' 'mechanical-replay-mapping' 'the mechanical path does not call -Unblock'
+            Assert-MonitorTrue ($line1 -match 'mechanical') 'mechanical-replay-mapping' ("the pass line records the mechanical outcome: {0}" -f $line1)
+            Assert-MonitorTrue ($line1 -match [regex]::Escape('marked ready mq-complete')) 'mechanical-replay-mapping' ("the pass line records the mark-ready outcome: {0}" -f $line1)
+            $log1 = @(Get-MechMonitorLog $q1)
+            Assert-MonitorEqual $log1[-1] $line1 'mechanical-replay-mapping' 'logs/queue-monitor.log records the mechanical pass line'
+            Write-Host 'PASS mechanical-replay-mapping'
+
+            # --- mechanical-raw-guard-not-touched -----------------------------
+            # A raw guard-block task with no trailing triage event is still
+            # being triaged (Test-TaskNeedsTriage is true): the monitor must
+            # not touch it — no MarkReady, no queue-repair, no worktree, no
+            # repair attempt.
+            $rawTask = New-MechTask 'mq-raw' 'feat/replay' $freezeError1 @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $i1.FixtureOld },
+                [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $i1.ReviewerOld; status = '' },
+                [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'review-fix-done'; detail = 'review fix'; commit = $i1.ReviewFixOld },
+                [pscustomobject]@{ at = '2026-12-12T00:03:00Z'; event = 'fixture-freeze-blocked'; detail = $freezeError1 }
+            )
+            $qRaw = Write-MechQueue 'q-raw' @($rawTask)
+            Reset-MechStub
+            $lineRaw = Invoke-MechPass $qRaw $repo1
+            Assert-MonitorEqual (@(Get-MechControlCalls)).Count 0 'mechanical-raw-guard-not-touched' 'a raw guard-block task does not call -MarkReady'
+            Assert-MonitorTrue ($lineRaw -match 'lane 1: repair none') 'mechanical-raw-guard-not-touched' ("a raw guard-block task reports no repair: {0}" -f $lineRaw)
+            Assert-MonitorTrue (-not $script:MonitorRepairState.ContainsKey('mq-raw')) 'mechanical-raw-guard-not-touched' 'a raw guard-block task spends no repair attempt'
+            Assert-MonitorTrue (-not (Test-Path -LiteralPath (Join-Path $repo1 '.worktrees'))) 'mechanical-raw-guard-not-touched' 'a raw guard-block task creates no repair worktree'
+            Write-Host 'PASS mechanical-raw-guard-not-touched'
+
+            # --- mechanical-replay-settled (3) --------------------------------
+            # Second settled shape: triage invalid budget exhausted (trailing
+            # triage event) while last_error still carries the fixture-freeze
+            # message; the last guard-block event is found by searching backward.
+            $settledTask = New-MechTask 'mq-settled' 'feat/replay' $freezeError1 @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $i1.FixtureOld },
+                [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $i1.ReviewerOld; status = '' },
+                [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'review-fix-done'; detail = 'review fix'; commit = $i1.ReviewFixOld },
+                [pscustomobject]@{ at = '2026-12-12T00:03:00Z'; event = 'fixture-freeze-blocked'; detail = $freezeError1 },
+                [pscustomobject]@{ at = '2026-12-12T00:04:00Z'; event = 'triage'; detail = 'triage invalid budget exhausted: no verdict' }
+            )
+            $q3 = Write-MechQueue 'q-settled' @($settledTask)
+            Reset-MechStub
+            $line3 = Invoke-MechPass $q3 $repo1
+            $calls3 = @(Get-MechControlCalls)
+            Assert-MonitorEqual $calls3.Count 1 'mechanical-replay-settled' 'a triage-settled guard block still takes the mechanical path'
+            Assert-MonitorEqual $calls3[0].MarkReady 'mq-settled' 'mechanical-replay-settled' '-MarkReady receives the settled task id'
+            Assert-MonitorEqual $calls3[0].Detail 'monitor: re-recorded replayed SHAs after replay onto origin/main' 'mechanical-replay-settled' '-Detail carries the replay mapping detail'
+            Assert-MonitorEqual $calls3[0].QueuePath $q3 'mechanical-replay-settled' '-QueuePath receives the queue path'
+            Assert-MonitorTrue ($line3 -match 'mechanical' -and $line3 -match [regex]::Escape('marked ready mq-settled')) 'mechanical-replay-settled' ("the pass line records the mechanical outcome: {0}" -f $line3)
+            $log3 = @(Get-MechMonitorLog $q3)
+            Assert-MonitorEqual $log3[-1] $line3 'mechanical-replay-settled' 'logs/queue-monitor.log records the mechanical pass line'
+            Write-Host 'PASS mechanical-replay-settled'
+
+            # --- mechanical-replay-incomplete (2) -----------------------------
+            # Missing subject match: the recorded fixture subject was rewritten
+            # during the replay, so the mapping is incomplete. No MarkReady;
+            # fall through to queue-repair (which fails here because the temp
+            # repo has no queue-repair agent brief, proving the path).
+            $repoMissing = Join-Path $mechRoot 'repo-missing'
+            [void](New-MechRepo $repoMissing)
+            & git -C $repoMissing checkout -q -b feat/replay 2>$null | Out-Null
+            $missFixtureOld = Add-MechCommit $repoMissing 'fixture: old spec' 'docs/test-specs/phase-0/spec.md' 'spec'
+            $missReviewerOld = Add-MechCommit $repoMissing 'implementation' 'sdk/impl.txt' 'impl'
+            $missReviewFixOld = Add-MechCommit $repoMissing 'review fix' 'sdk/fix.txt' 'fix'
+            & git -C $repoMissing update-ref refs/monitor-old $missReviewFixOld 2>$null | Out-Null
+            & git -C $repoMissing checkout -q main 2>$null | Out-Null
+            $missUpstream = Add-MechCommit $repoMissing 'upstream main change' 'upstream.txt' 'upstream'
+            & git -C $repoMissing push -q origin main 2>$null | Out-Null
+            & git -C $repoMissing update-ref refs/remotes/origin/main $missUpstream 2>$null | Out-Null
+            & git -C $repoMissing checkout -q -B feat/replay $missUpstream 2>$null | Out-Null
+            [void](Add-MechCommit $repoMissing 'fixture: new spec' 'docs/test-specs/phase-0/spec.md' 'spec')
+            [void](Add-MechCommit $repoMissing 'implementation' 'sdk/impl.txt' 'impl')
+            $missTip = Add-MechCommit $repoMissing 'review fix' 'sdk/fix.txt' 'fix'
+            $missError = 'fixture freeze: fixture commit {0} is not an ancestor of {1}' -f $missFixtureOld, $missTip
+            $taskMissing = New-MechTask 'mq-missing' 'feat/replay' $missError @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $missFixtureOld },
+                [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $missReviewerOld; status = '' },
+                [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'review-fix-done'; detail = 'review fix'; commit = $missReviewFixOld },
+                [pscustomobject]@{ at = '2026-12-12T00:03:00Z'; event = 'fixture-freeze-blocked'; detail = $missError },
+                [pscustomobject]@{ at = '2026-12-12T00:04:00Z'; event = 'triage'; detail = 'triage escalate: operator must re-run -MarkReady with the current tip' }
+            )
+            $qMissing = Write-MechQueue 'q-missing' @($taskMissing)
+            Reset-MechStub
+            $lineMissing = Invoke-MechPass $qMissing $repoMissing
+            Assert-MonitorEqual (@(Get-MechControlCalls)).Count 0 'mechanical-replay-incomplete' 'a missing subject match does not call -MarkReady'
+            Assert-MonitorTrue ($lineMissing -match 'repair failed: agent brief not found') 'mechanical-replay-incomplete' ("an incomplete mapping falls through to queue-repair: {0}" -f $lineMissing)
+            Assert-MonitorEqual $script:MonitorRepairState['mq-missing'].Count 1 'mechanical-replay-incomplete' 'the fall-through spends one repair attempt'
+            Write-Host 'PASS mechanical-replay-incomplete'
+
+            # Ambiguous subject match: two commits in origin/main..tip share
+            # the recorded subject, so the replayed fixture commit is not
+            # unique. No MarkReady; fall through to queue-repair.
+            $repoAmbiguous = Join-Path $mechRoot 'repo-ambiguous'
+            [void](New-MechRepo $repoAmbiguous)
+            & git -C $repoAmbiguous checkout -q -b feat/replay 2>$null | Out-Null
+            $ambFixtureOld = Add-MechCommit $repoAmbiguous 'fixture: add spec' 'docs/test-specs/phase-0/spec.md' 'spec'
+            $ambReviewerOld = Add-MechCommit $repoAmbiguous 'implementation' 'sdk/impl.txt' 'impl'
+            $ambReviewFixOld = Add-MechCommit $repoAmbiguous 'review fix' 'sdk/fix.txt' 'fix'
+            & git -C $repoAmbiguous update-ref refs/monitor-old $ambReviewFixOld 2>$null | Out-Null
+            & git -C $repoAmbiguous checkout -q main 2>$null | Out-Null
+            $ambUpstream = Add-MechCommit $repoAmbiguous 'upstream main change' 'upstream.txt' 'upstream'
+            & git -C $repoAmbiguous push -q origin main 2>$null | Out-Null
+            & git -C $repoAmbiguous update-ref refs/remotes/origin/main $ambUpstream 2>$null | Out-Null
+            & git -C $repoAmbiguous checkout -q -B feat/replay $ambUpstream 2>$null | Out-Null
+            [void](Add-MechCommit $repoAmbiguous 'fixture: add spec' 'docs/test-specs/phase-0/spec.md' 'spec')
+            [void](Add-MechCommit $repoAmbiguous 'fixture: add spec' 'docs/test-specs/phase-0/spec-2.md' 'spec 2')
+            [void](Add-MechCommit $repoAmbiguous 'implementation' 'sdk/impl.txt' 'impl')
+            $ambTip = Add-MechCommit $repoAmbiguous 'review fix' 'sdk/fix.txt' 'fix'
+            $ambError = 'fixture freeze: fixture commit {0} is not an ancestor of {1}' -f $ambFixtureOld, $ambTip
+            $taskAmbiguous = New-MechTask 'mq-ambiguous' 'feat/replay' $ambError @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $ambFixtureOld },
+                [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $ambReviewerOld; status = '' },
+                [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'review-fix-done'; detail = 'review fix'; commit = $ambReviewFixOld },
+                [pscustomobject]@{ at = '2026-12-12T00:03:00Z'; event = 'fixture-freeze-blocked'; detail = $ambError },
+                [pscustomobject]@{ at = '2026-12-12T00:04:00Z'; event = 'triage'; detail = 'triage escalate: operator must re-run -MarkReady with the current tip' }
+            )
+            $qAmbiguous = Write-MechQueue 'q-ambiguous' @($taskAmbiguous)
+            Reset-MechStub
+            $lineAmbiguous = Invoke-MechPass $qAmbiguous $repoAmbiguous
+            Assert-MonitorEqual (@(Get-MechControlCalls)).Count 0 'mechanical-replay-incomplete' 'an ambiguous subject match does not call -MarkReady'
+            Assert-MonitorTrue ($lineAmbiguous -match 'repair failed: agent brief not found') 'mechanical-replay-incomplete' ("an ambiguous mapping falls through to queue-repair: {0}" -f $lineAmbiguous)
+            Assert-MonitorEqual $script:MonitorRepairState['mq-ambiguous'].Count 1 'mechanical-replay-incomplete' 'the ambiguous fall-through spends one repair attempt'
+            Write-Host 'PASS mechanical-replay-ambiguous'
+
+            # --- mechanical-replay-check-failure ------------------------------
+            # The replay mapping is complete, but a commit after the mapped
+            # fixture changed a frozen path without a Fixture-Revision trailer,
+            # so check-fixture-freeze fails. No MarkReady; fall through.
+            $repoCheckFail = Join-Path $mechRoot 'repo-check-fail'
+            $iCheck = New-MechReplayRepo $repoCheckFail 'feat/replay'
+            $checkFailTip = Add-MechCommit $repoCheckFail 'baseline change after fixture' 'docs/test-specs/phase-0/spec.md' 'changed spec'
+            $checkFailError = 'fixture freeze: fixture commit {0} is not an ancestor of {1}' -f $iCheck.FixtureOld, $checkFailTip
+            $taskCheckFail = New-MechTask 'mq-check-fail' 'feat/replay' $checkFailError @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $iCheck.FixtureOld },
+                [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $iCheck.ReviewerOld; status = '' },
+                [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'review-fix-done'; detail = 'review fix'; commit = $iCheck.ReviewFixOld },
+                [pscustomobject]@{ at = '2026-12-12T00:03:00Z'; event = 'fixture-freeze-blocked'; detail = $checkFailError },
+                [pscustomobject]@{ at = '2026-12-12T00:04:00Z'; event = 'triage'; detail = 'triage escalate: operator must re-run -MarkReady with the current tip' }
+            )
+            $qCheckFail = Write-MechQueue 'q-check-fail' @($taskCheckFail)
+            Reset-MechStub
+            $lineCheckFail = Invoke-MechPass $qCheckFail $repoCheckFail
+            Assert-MonitorEqual (@(Get-MechControlCalls)).Count 0 'mechanical-replay-check-failure' 'a failed fixture-freeze check does not call -MarkReady'
+            Assert-MonitorTrue ($lineCheckFail -match 'repair failed: agent brief not found') 'mechanical-replay-check-failure' ("a failed freeze check falls through to queue-repair: {0}" -f $lineCheckFail)
+            Assert-MonitorEqual $script:MonitorRepairState['mq-check-fail'].Count 1 'mechanical-replay-check-failure' 'the failed-check fall-through spends one repair attempt'
+            Write-Host 'PASS mechanical-replay-check-failure'
+
+            # --- mechanical-reviewer-tree (4, 6) ------------------------------
+            # Reviewer-tree violation with a clean branch tip that descends
+            # from the recorded reviewer-start tip: -MarkReady with the current
+            # tip (queue-control resolves the tip itself).
+            $repoReview = Join-Path $mechRoot 'repo-review'
+            [void](New-MechRepo $repoReview)
+            & git -C $repoReview checkout -q -b feat/review 2>$null | Out-Null
+            $reviewStartTip = Add-MechCommit $repoReview 'reviewed snapshot' 'sdk/reviewed.txt' 'reviewed'
+            $reviewTip = Add-MechCommit $repoReview 'review fix' 'sdk/review-fix.txt' 'fix'
+            $reviewError = 'reviewer tree changed during review: tip {0} -> {1}' -f $reviewStartTip, $reviewTip
+            $reviewTask = New-MechTask 'mq-review' 'feat/review' $reviewError @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $reviewStartTip; status = '' },
+                [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-tree-violation'; detail = $reviewError },
+                [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'triage'; detail = 'triage escalate: operator must re-run -MarkReady with the current tip' }
+            )
+            $qReview = Write-MechQueue 'q-review' @($reviewTask)
+            Reset-MechStub
+            $lineReview = Invoke-MechPass $qReview $repoReview
+            $callsReview = @(Get-MechControlCalls)
+            Assert-MonitorEqual $callsReview.Count 1 'mechanical-reviewer-tree' 'a clean reviewer-tree violation calls queue-control once'
+            Assert-MonitorEqual $callsReview[0].MarkReady 'mq-review' 'mechanical-reviewer-tree' '-MarkReady receives the task id'
+            Assert-MonitorEqual $callsReview[0].QueuePath $qReview 'mechanical-reviewer-tree' '-QueuePath receives the queue path'
+            Assert-MonitorEqual $callsReview[0].Unblock '' 'mechanical-reviewer-tree' 'the reviewer-tree path does not call -Unblock'
+            Assert-MonitorTrue ($lineReview -match 'mechanical' -and $lineReview -match [regex]::Escape('marked ready mq-review')) 'mechanical-reviewer-tree' ("the pass line records the mechanical outcome: {0}" -f $lineReview)
+            $logReview = @(Get-MechMonitorLog $qReview)
+            Assert-MonitorEqual $logReview[-1] $lineReview 'mechanical-reviewer-tree' 'logs/queue-monitor.log records the mechanical pass line'
+            Write-Host 'PASS mechanical-reviewer-tree'
+
+            # Dirty branch tip: the reviewer-tree path refuses and falls through to
+            # queue-repair.
+            Set-Content -LiteralPath (Join-Path $repoReview 'sdk\review-fix.txt') -Value 'dirty' -Encoding utf8
+            $dirtyTask = New-MechTask 'mq-review-dirty' 'feat/review' $reviewError @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $reviewStartTip; status = '' },
+                [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-tree-violation'; detail = $reviewError },
+                [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'triage'; detail = 'triage escalate: operator must re-run -MarkReady with the current tip' }
+            )
+            $qDirty = Write-MechQueue 'q-review-dirty' @($dirtyTask)
+            Reset-MechStub
+            $lineDirty = Invoke-MechPass $qDirty $repoReview
+            Assert-MonitorEqual (@(Get-MechControlCalls)).Count 0 'mechanical-reviewer-tree-refusal' 'a dirty branch tip does not call -MarkReady'
+            Assert-MonitorTrue ($lineDirty -match 'repair failed: agent brief not found') 'mechanical-reviewer-tree-refusal' ("a dirty tip falls through to queue-repair: {0}" -f $lineDirty)
+            Assert-MonitorEqual $script:MonitorRepairState['mq-review-dirty'].Count 1 'mechanical-reviewer-tree-refusal' 'the dirty-tip fall-through spends one repair attempt'
+            & git -C $repoReview checkout -- . 2>$null | Out-Null
+
+            # Recorded reviewer-start tip is not an ancestor of the tip.
+            & git -C $repoReview checkout -q -b side-branch 2>$null | Out-Null
+            $sideTip = Add-MechCommit $repoReview 'side commit' 'sdk/side.txt' 'side'
+            & git -C $repoReview checkout -q feat/review 2>$null | Out-Null
+            $staleError = 'reviewer tree changed during review: tip {0} -> {1}' -f $sideTip, $reviewTip
+            $staleTask = New-MechTask 'mq-review-stale' 'feat/review' $staleError @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $sideTip; status = '' },
+                [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-tree-violation'; detail = $staleError },
+                [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'triage'; detail = 'triage escalate: operator must re-run -MarkReady with the current tip' }
+            )
+            $qStale = Write-MechQueue 'q-review-stale' @($staleTask)
+            Reset-MechStub
+            $lineStale = Invoke-MechPass $qStale $repoReview
+            Assert-MonitorEqual (@(Get-MechControlCalls)).Count 0 'mechanical-reviewer-tree-refusal' 'a non-ancestor reviewer-start tip does not call -MarkReady'
+            Assert-MonitorTrue ($lineStale -match 'repair failed: agent brief not found') 'mechanical-reviewer-tree-refusal' ("a non-ancestor reviewer-start tip falls through to queue-repair: {0}" -f $lineStale)
+            Assert-MonitorEqual $script:MonitorRepairState['mq-review-stale'].Count 1 'mechanical-reviewer-tree-refusal' 'the stale-tip fall-through spends one repair attempt'
+            Write-Host 'PASS mechanical-reviewer-tree-refusal'
+
+            # --- repair-fallthrough -------------------------------------------
+            # Other settled blocked blocks keep the queue-repair path and the
+            # repair cooldown/budget.
+            $otherTask = New-MechTask 'mq-other' 'feat/review' 'triage escalate: needs operator' @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'triage'; detail = 'triage escalate: needs operator' }
+            )
+            $qOther = Write-MechQueue 'q-other' @($otherTask)
+            Reset-MechStub
+            $lineOther = Invoke-MechPass $qOther $repoReview
+            Assert-MonitorEqual (@(Get-MechControlCalls)).Count 0 'repair-fallthrough' 'a non-mechanical block does not call -MarkReady'
+            Assert-MonitorTrue ($lineOther -match 'repair failed: agent brief not found') 'repair-fallthrough' ("another block uses queue-repair: {0}" -f $lineOther)
+            Assert-MonitorEqual $script:MonitorRepairState['mq-other'].Count 1 'repair-fallthrough' 'the repair attempt is recorded'
+            $lineCooldown = Invoke-MechPass $qOther $repoReview
+            Assert-MonitorTrue ($lineCooldown -match 'repair cooldown') 'repair-fallthrough' ("an immediate second pass waits for the cooldown: {0}" -f $lineCooldown)
+            Assert-MonitorEqual $script:MonitorRepairState['mq-other'].Count 1 'repair-fallthrough' 'the cooldown spends no repair attempt'
+            $otherFingerprint = Get-MonitorTaskFingerprint $otherTask
+            $script:MonitorRepairState['mq-other'] = [pscustomobject]@{
+                Count = 2; LastAttempt = [DateTime]::UtcNow.AddMinutes(-31); Fingerprint = $otherFingerprint
+            }
+            $lineBudget = Invoke-MechPass $qOther $repoReview -MaxAttempts 2
+            Assert-MonitorTrue ($lineBudget -match 'repair budget spent \(2/2\)') 'repair-fallthrough' ("the repair budget still stops attempts: {0}" -f $lineBudget)
+            Assert-MonitorEqual $script:MonitorRepairState['mq-other'].Count 2 'repair-fallthrough' 'the budget spends no repair attempt'
+            Write-Host 'PASS repair-fallthrough'
+        } finally {
+            $script:RepoRoot = $savedMechRepoRoot
+            $script:MonitorScriptRoot = $savedMechMonitorScriptRoot
+            $script:ScriptRoot = $savedMechScriptRoot
+            $script:MonitorRepairState = @{}
+        }
     } finally {
         $script:MonitorRepairState = @{}
         $script:FeederLastAttempt = @{}
