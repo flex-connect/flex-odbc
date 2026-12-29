@@ -20,7 +20,7 @@ attribute value).
 64-bit Windows (MSVC) only; 32-bit is rejected at compile time. Linux/unixODBC
 are #4 (`SQLWCHAR` is 16-bit on Windows, 32-bit on unixODBC).
 OS-specific host-core: `sdk/src/platform.rs`, `sdk/src/ipc/`. Setup Win32
-adapters: `sdk/src/setup_engine/dialog.rs`, `setup/src/confirm.rs`,
+adapters: `sdk/src/setup_engine/dialog/win32.rs`, `setup/src/confirm.rs`,
 `setup/src/installer.rs` (ADR 0005 decision 13).
 
 ## Build, lint, test

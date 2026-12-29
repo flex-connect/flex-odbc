@@ -31,7 +31,7 @@ $PendingOperatorChanges = @(
     @{ File = '.claude/agents/task-coder.md'; Token = '-Checkpoint'; Draft = 'docs/agent-changes/queue-checkpoint-command.md' },
     @{ File = '.claude/agents/task-coder.md'; Token = '-Event'; Draft = 'docs/agent-changes/queue-checkpoint-command.md' },
     @{ File = '.claude/agents/task-coder.md'; Token = '-Detail'; Draft = 'docs/agent-changes/queue-checkpoint-command.md' },
-    @{ File = '.claude/agents/architecture-evaluator.md'; Token = 'sdk/src/setup/dialog.rs'; Draft = 'docs/agent-changes/architecture-evaluator-setup-path.md' },
+    @{ File = '.claude/agents/architecture-evaluator.md'; Token = 'sdk/src/setup_engine/dialog.rs'; Draft = 'docs/agent-changes/architecture-evaluator-setup-path.md' },
     @{ File = '.claude/agents/task-architect.md'; Token = 'test-harness/src/function_baseline_replay.rs'; Draft = 'docs/agent-changes/task-architect-replay-path.md' },
     @{ File = '.claude/skills/odbc-test-author/SKILL.md'; Token = 'test-harness/src/function_baseline_replay.rs'; Draft = 'docs/agent-changes/task-architect-replay-path.md' },
     @{ File = 'docs/queue-lanes.md'; Token = '.claude/agents/queue-proposer.md'; Draft = 'docs/agent-changes/queue-proposer-agent.md' },

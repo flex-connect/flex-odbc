@@ -150,7 +150,7 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
   `dialog/win32.rs` (Win32 adapter), and keep the test hooks behind
   `#[cfg(test)]` in the adapter; add a `large_file_splits.rs` guard.
 - **Scope.** One reviewable PR.
-- **Status.** open.
+- **Status.** fixed (2026-12-29, task DP3).
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M6 (matched; same
   finding, Medium) and L11 (same file over the 3,000-line budget). Grok cites
   `mod win32` at `:1130-5834`; at HEAD the file is 7,409 lines with the test
@@ -619,7 +619,7 @@ were not minted as DP IDs; L10 is covered by an Accepted by design entry.
 |---|---|---|---|
 | M8 | Medium | DP1 (open) | Cursor checkout/restore without a generation. |
 | L12 | Minor | DP2 (fixed) | Connection lifecycle split across atomics/mutexes; Grok rated it a readability nit, this ledger keeps Medium. |
-| M6, L11 | Medium, Minor | DP3 (open) | `setup_engine/dialog.rs` god module; L11 is the same file over the 3,000-line budget. |
+| M6, L11 | Medium, Minor | DP3 (fixed) | `setup_engine/dialog.rs` god module; L11 is the same file over the 3,000-line budget. |
 | M5 | Medium | DP4 (partly fixed) | Production module cycles; Grok lists the same cycles plus `oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `trace`→`odbc`, and `ffi` cycles. |
 | M7 | Medium | DP6 (fixed) | Handle/registry internals `pub`; Grok's scope is broader than DP6's `live_handles`. |
 
