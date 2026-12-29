@@ -6,8 +6,8 @@ with the 2026-12-23 Grok review. Counts: **0 carried open, 5 closed this run
 needs-measurement, 0 rejected, 0 withdrawn.** Cumulative: 14 M findings
 (M1–M14) — 9 open (M6–M14), 5 fixed (M1–M5). Header form: **14 accepted, 0
 rejected, 0 disputed, 0 withdrawn.** The 2026-12-16 Grok intake `G3-*`
-entries are re-verified separately: 8 fixed (G3-1, G3-3, G3-5, G3-6, G3-7,
-G3-X1, G3-X2, G3-X3), 2 still open (G3-2, G3-4).
+entries are re-verified separately: 9 fixed (G3-1, G3-2, G3-3, G3-5, G3-6,
+G3-7, G3-X1, G3-X2, G3-X3), 1 still open (G3-4).
 
 - Audit date: 2026-12-26. Base commit: `64fbc701` (HEAD `d33128b0`, branch
   `chore/audit-2026-12-26`; the five commits between are audit-doc commits
@@ -60,7 +60,7 @@ G3-X1, G3-X2, G3-X3), 2 still open (G3-2, G3-4).
 | M4 | low, open | **fixed** | `impl Drop for Presenter` calls `dismiss` (`sdk/src/platform/windows.rs:856-860`); thread is module-pinned (`:774`). | progress M1–M5: fixed |
 | M5 | low, open | **fixed** | `std::fs::metadata(&path).ok()?.len()` checked against `MAX_ENTRY_BYTES` before `std::fs::read` (`sdk/src/platform/token_store.rs:56-60`, read at `:65`); test `:725-751`. | progress M1–M5: fixed |
 | G3-1 | medium, open | **fixed** | `Cursor::finish` clears `page.rows`, shrinks, and clears `read_state` (`sdk/src/odbc/result_set.rs:695-702`); test `:2822`. | progress 1.1: fixed; residual overlap M11 |
-| G3-2 | medium, open | **still open** | `release_cursor` `Err` arm still keeps the buffered cursor on every error (`sdk/src/odbc/ffi/statement/mod.rs:296-310`); `finish_dbc` only sets diagnostics and shuts the session (`sdk/src/odbc/error.rs:128-140`), never takes `stmt.result`. | M1: still open |
+| G3-2 | medium, open | **fixed** | Fatal `free_cursor` transport failure drops and closes the buffered cursor (`sdk/src/odbc/ffi/statement/mod.rs:317-336`); retryable failures keep it; unit test `sdk/src/odbc/ffi/statement/mod.rs:3350`. | task G3-2: fixed |
 | G3-3 | medium-high, open | **fixed** | Failed `free_stmt` notices are recorded on `Connection` (`sdk/src/odbc/handles/connection.rs:442-467`) and resent before the connection's next request by both helpers via `flush_teardown_orphans` (`sdk/src/odbc/handles/env.rs:1264-1348`); deferred failures record too (`sdk/src/odbc/ffi/statement/mod.rs:197-222`); unit tests `sdk/src/odbc/ffi/statement/mod.rs:3476,3533,3606,3672`, `sdk/src/odbc/handles/env.rs:3952-4301`; fixture `test-harness/tests/teardown_orphan_resend.rs` (9 tests). | task G3-3: fixed |
 | G3-4 | low, open | **still open** | `proto/connection.proto:24-27` has no statement-free contract comment; `docs/developer/sidecar-guide.md:935` still says only "the session stays open"; no conformance statement-count test (grep). | Minor 7: still open |
 | G3-5 | medium, open | **fixed** | Consumed check precedes `value_from_cell` (`sdk/src/odbc/result_set.rs:1228-1238`); `advance` `mem::take`s the row (`:716`); block fetch moves `first_row` (`sdk/src/odbc/ffi/statement/fetch.rs:1647`); tests `result_set.rs:4787,4830`. | M3: partly fixed; residual in Measurement gap |
@@ -782,8 +782,9 @@ of the order.
    `disconnect`, and `free_connect` leak a server cursor or a whole server
    connection until the channel closes; the orphan-list/resend fix is the
    largest leak in the ledger.
-2. **G3-2** (medium, still open) — `release_cursor`'s `Err` arm keeps a
-   buffered page (≤64 MiB) after a fatal transport failure; one arm, one file.
+2. **G3-2** (medium, fixed 2026-12-29, task G3-2) — `release_cursor`'s `Err`
+   arm drops a buffered page (≤64 MiB) after a fatal transport failure; one
+   arm, one file.
 3. **G3-4** (low, still open) — document the disconnect-frees-statements
    contract and add a conformance case; rides the G3-3/G3-X1 change.
 4. **M7** — the only unbounded host queue in the ledger; a cap and drop policy
@@ -898,12 +899,14 @@ test is `!error.transport_applied_fate()` (verifier A).
 `stmt.result` and `close_cursor()` before returning the diagnostic. One arm,
 one file; a dead-channel unit test pins it.
 
-**Status (2026-12-26):** still open — `release_cursor`'s `Err` arm still keeps
-the buffered cursor on every error (`sdk/src/odbc/ffi/statement/mod.rs:296-310`);
-`finish_dbc` only sets diagnostics and shuts the session
-(`sdk/src/odbc/error.rs:128-140`), never takes `stmt.result`.
+**Status (2026-12-29):** fixed (task G3-2) — `release_cursor`'s `Err` arm
+drops and closes the buffered cursor when `!error.transport_applied_fate()`
+(`sdk/src/odbc/ffi/statement/mod.rs:317-336`); retryable failures keep it for
+retry; unit test `a_fatal_release_failure_drops_the_dead_cursor`
+(`sdk/src/odbc/ffi/statement/mod.rs:3350`).
 
-**Grok cross-reference (2026-12-27):** Grok M1 (same finding, still open).
+**Grok cross-reference (2026-12-27):** Grok M1 (same finding; fixed 2026-12-29,
+task G3-2).
 
 ### G3-3 — medium-high — `SQLFreeHandle(STMT)` teardown is fire-and-forget, so server cursors leak
 
@@ -1243,8 +1246,8 @@ check must read code, not the header.
 **Resolved 2026-12-26:** the header and the M1–M5 status lines now record all
 five as fixed with current-tree evidence (see "Prior findings status
 (2026-12-26)"). The G3-* statuses are refreshed in the same table: G3-1, G3-3,
-G3-5, G3-6, G3-7, G3-X1, G3-X2, G3-X3 fixed; G3-2, G3-4 still open (G3-3 and
-G3-X1 fixed 2026-12-28, task G3-3). The
+G3-5, G3-6, G3-7, G3-X1, G3-X2, G3-X3 fixed; G3-2 fixed 2026-12-29, task
+G3-2; G3-4 still open (G3-3 and G3-X1 fixed 2026-12-28, task G3-3). The
 `10-call-lifetime` task that carried the G3-2/G3-3/G3-4/G3-X1 extend list is
 merged (PR #746), so those four were queued again in the 2026-12-26 queue
 intake below.
@@ -1329,10 +1332,10 @@ Accepted code findings with `code-path` proof are queued as one task each under
 | M7 | Queued | `memory-m7-deferred-teardown-queue-cap` — `fix/memory-m7-deferred-teardown-queue-cap` — lane 1 |
 | M8 | Queued | `memory-m8-async-worker-pin` — `fix/memory-m8-async-worker-pin` — lane 1 |
 | M9 | Queued | `memory-m9-read-material-size-cap` — `fix/memory-m9-read-material-size-cap` — lane 1 |
-| G3-2 | Queued | `memory-g3-2-release-cursor-fatal-drop` — `fix/memory-g3-2-release-cursor-fatal-drop` — lane 1 |
+| G3-2 | Fixed (2026-12-29, task G3-2) | `memory-g3-2-release-cursor-fatal-drop` — `fix/memory-g3-2-release-cursor-fatal-drop` — lane 1 |
 | G3-3, G3-X1, G3-4 | Queued | `memory-g3-teardown-resend` — `fix/memory-g3-teardown-resend` — lane 1 |
 
-Counts: **6 queued, 0 skipped.** M1–M5 are fixed and need no task. G3-3,
+Counts: **5 queued, 1 fixed, 0 skipped.** M1–M5 are fixed and need no task. G3-3,
 G3-X1, and G3-4 share one teardown-resend change (the prior intake grouped
 them the same way); G3-2 is a separate one-arm fix. No source, test, spec,
 baseline, or configuration changed in this task.
@@ -1353,7 +1356,7 @@ is below. No source, test, spec, baseline, or other doc changed.
 
 | Grok item | Our ID | Disposition |
 |---|---|---|
-| M1 (`release_cursor` keeps page after fatal failure) | G3-2 | matched, still open |
+| M1 (`release_cursor` keeps page after fatal failure) | G3-2 | matched, fixed |
 | M2 (lost `free_stmt`/`disconnect`/`free_connect` not resent) | G3-3, G3-X1 | matched, still open |
 | M3 (text/binary cell copied 2–3 times) | G3-5 | matched; safe subset fixed, residual copies are the Measurement gap item |
 | Minor 3 (data-at-execution values cloned) | Already tracked (4.2) | matched, bounded transient copy, no new task |
@@ -1365,7 +1368,7 @@ is below. No source, test, spec, baseline, or other doc changed.
 | Progress 1.2 | Accepted by design (diagnostics ring) | matched; fetch cap is M10 |
 | Progress 1.3, 2.1, 3.1, 3.4 | Accepted by design / sound | matched |
 | Progress 2.2 | Already tracked (`10-call-lifetime`) | matched, fixed |
-| Progress 2.3 | G3-2 | matched, still open |
+| Progress 2.3 | G3-2 | matched, fixed |
 | Progress 2.4 | Refuted | matched |
 | Progress 2.5 | G3-7 | matched, fixed |
 | Progress 3.2 | G3-3 | matched, still open |

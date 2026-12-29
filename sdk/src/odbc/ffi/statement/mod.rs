@@ -276,7 +276,12 @@ fn active_phase_gate(stmt: &handles::Statement) -> Option<SQLRETURN> {
 /// they hold a cursor. A sidecar error reply keeps the buffered cursor open
 /// (so a retry can release it) and is mapped through `OperationResponse`; a
 /// transport failure is `08S01` with the sidecar shut down and a missed
-/// deadline is `HYT00`. No object lock is held across the round trip.
+/// deadline is `HYT00`. A fatal transport failure (one where the transport did
+/// not apply the error's fate, so the session shuts down) drops and closes the
+/// buffered cursor before returning the diagnostic; retryable failures
+/// (`Timeout`, `Aborted`, `Cancelled`, `Server`, `OversizeRequest`,
+/// `Reestablish`) keep the buffered cursor for a retry. No object lock is held
+/// across the round trip.
 fn release_cursor(
     stmt: &handles::Statement,
     dbc: &handles::Connection,
@@ -310,8 +315,13 @@ fn release_cursor(
             SQL_ERROR
         }
         Err(error) => {
-            // A failed release keeps the buffered cursor so a retry can still
-            // release it and read the buffered rows.
+            // A fatal transport failure shuts the session down, so a retry can
+            // never release the cursor: drop the buffered page now. A retryable
+            // failure keeps the buffered cursor so a retry can release it and
+            // read the buffered rows.
+            if !error.transport_applied_fate() && stmt.drop_cursor() {
+                stmt.close_cursor();
+            }
             finish_dbc(
                 stmt.diags(),
                 env,
@@ -3252,9 +3262,9 @@ mod tests {
         (dbc_id, stmt_id)
     }
 
-    /// A failed `free_cursor` keeps the buffered page for every error class:
-    /// the fatal/non-fatal predicate truth table, and the retained cursor for a
-    /// non-fatal server rejection and a fatal closed channel.
+    /// A non-fatal `free_cursor` failure keeps the buffered page and the
+    /// session usable: the fatal/non-fatal predicate truth table, and the
+    /// retained cursor for a non-fatal server rejection.
     #[test]
     fn a_release_failure_keeps_the_page_for_every_error_class() {
         // The predicate truth table: non-fatal classes keep the session usable.
@@ -3331,9 +3341,13 @@ mod tests {
             response::Body::Operation(operation) if operation.success
         ));
         free_connected_statement(env_id, dbc_id, stmt_id);
+    }
 
-        // Fatal: a closed channel posts 08S01, shuts the sidecar down, and
-        // keeps the cursor and the buffered row.
+    /// A fatal `free_cursor` failure shuts the session down, so a retry can
+    /// never release the cursor; the buffered cursor and its page are dropped
+    /// instead of surviving until statement free.
+    #[test]
+    fn a_fatal_release_failure_drops_the_dead_cursor() {
         let (env_id, sidecar, _server) = sidecar_environment(true);
         let env = handles::get_env(env_id).expect("environment");
         let (dbc_id, stmt_id) = statement_with_buffered_page(env_id);
@@ -3346,20 +3360,29 @@ mod tests {
             "a fatal free_cursor failure is SQL_ERROR"
         );
         assert_eq!(first_sql_state(stmt_id), "08S01");
-        assert!(stmt.has_open_cursor(), "the buffered cursor is kept");
         assert!(
             sidecar.session_is_dead(),
             "the fatal failure shuts the sidecar down"
         );
+        assert!(
+            !stmt.has_open_cursor(),
+            "the dead cursor is dropped instead of waiting for statement free"
+        );
         // SAFETY: the statement token is live and connected.
         assert_eq!(
             unsafe { SQLFetch(handles::to_handle(stmt_id.get())) },
-            SQL_SUCCESS,
-            "the buffered row is still fetchable"
+            SQL_ERROR,
+            "the buffered row is gone"
         );
-        // A retry still attempts the release instead of reporting 24000.
-        assert_eq!(release_cursor(&stmt, &dbc, &env, stmt_id), SQL_ERROR);
-        assert_eq!(first_sql_state(stmt_id), "08S01");
+        assert_eq!(first_sql_state(stmt_id), "HY010");
+        // A retry through SQLCloseCursor sees no open cursor instead of sending
+        // a release the dead session can never satisfy.
+        // SAFETY: the statement token is live and connected.
+        assert_eq!(
+            unsafe { SQLCloseCursor(handles::to_handle(stmt_id.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_sql_state(stmt_id), "24000");
         free_connected_statement(env_id, dbc_id, stmt_id);
     }
 
