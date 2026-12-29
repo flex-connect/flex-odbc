@@ -1,5 +1,4 @@
 id,kind,state,track,priority,effort,date,title,task,pr,plan,updated
-C4-2,issue,open,compliance,high,M,2026-12-27,"autocommit, SQLEndTran, and SQL_TXN_CAPABLE disagree.",,,PT-04,2026-12-27
 G7-1,grooming,open,workflow,high,L,2026-12-27,"one model reviews its own work, and merges are automatic",,,PT-06,2026-12-27
 G7-3,grooming,open,workflow,high,L,2026-12-27,the frozen-fixture rule is not enforced on the main delivery path,,,PT-21,2026-12-27
 G7-6,grooming,open,workflow,high,L,2026-12-27,"""one ODBC function per PR"" is the rule, but recent PRs are large bundles",,,PT-21,2026-12-27
@@ -123,6 +122,7 @@ G4,grooming,accepted,tooling,low,S,2026-12-27,stale-DEF warning for `DEF-2026-12
 P23,issue,accepted,performance,low,M,2026-12-27,The reference samples cap pages at 2 rows.,,,PT-28,2026-12-27
 DEF-2026-12-24-browse-connect-pwd-residual,def,accepted,odbc,low,S,2026-12-24,"`browse_connect` still sends `PWD`, `ApiKey`, and `AccessToken` in `in_connection_string`",,,,2026-12-27
 FL1,issue,resolved,flaky-tests,high,S,2026-12-28,Flaky launch_echoed_launch_material_is_redacted_in_the_diagnostic ABI test reports Timeout instead of NotReady,FL1,,,2026-12-28
+C4-2,issue,resolved,compliance,high,M,2026-12-27,"autocommit, SQLEndTran, and SQL_TXN_CAPABLE disagree.",,,PT-04,2026-12-29
 C5,issue,resolved,compliance,high,S,2026-12-27,gRPC DeadlineExceeded is treated as a fatal protocol error (08S01) instead of a timeout (HYT00).,,,PT-01,2026-12-28
 DP7,issue,resolved,design-patterns,high,L,2026-12-27,Async execution uses panic unwinding as control flow and runs the entry body twice,,,PT-05,2026-12-28
 F29,issue,resolved,architecture,high,S,2026-12-27,"gRPC `DeadlineExceeded` maps to fatal `Protocol`, so a query timeout can shut down the session instead of returning `HYT00`",,,PT-01,2026-12-28

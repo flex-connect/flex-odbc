@@ -32,6 +32,7 @@ use crate::odbc::error::{Fate, OdbcError, SqlOk, finish, finish_dbc, finish_sess
 use crate::odbc::handles::{
     self, Connection, DbcId, EnvId, Session, SessionEstablishError, WireConnId,
 };
+use crate::odbc::info;
 use crate::odbc::sql_normalize::{Normalizer, SqlDialect};
 use crate::odbc::*;
 use crate::sidecar::{EstablishFailure, env_handshake_deadline};
@@ -299,7 +300,39 @@ fn send_browse_connect_request(dbc: &Connection, input: &str) -> BrowseConnectOu
         },
     );
     match result {
-        Ok(response::Body::BrowseConnect(reply)) => map_browse_connect_reply(dbc, &reply),
+        Ok(response::Body::BrowseConnect(reply)) => match map_browse_connect_reply(dbc, &reply) {
+            BrowseConnectOutcome::Complete {
+                output,
+                return_code,
+            } => {
+                if let Some(value) = recorded_pre_connect_autocommit(dbc) {
+                    match replay_autocommit_after_connect(
+                        dbc,
+                        &env,
+                        &session,
+                        value,
+                        login_deadline,
+                    ) {
+                        Ok(true) => {
+                            return BrowseConnectOutcome::Complete {
+                                output,
+                                return_code: SQL_SUCCESS_WITH_INFO,
+                            };
+                        }
+                        Ok(false) => {}
+                        Err(_) => {
+                            terminate_browse_binding(dbc);
+                            return BrowseConnectOutcome::Failed;
+                        }
+                    }
+                }
+                BrowseConnectOutcome::Complete {
+                    output,
+                    return_code,
+                }
+            }
+            outcome => outcome,
+        },
         Ok(_) => {
             dbc.diags()
                 .unexpected_reply(SqlState::GeneralError, "browse_connect");
@@ -1118,25 +1151,11 @@ fn replay_pre_connect_attributes(
     login_deadline: Option<Duration>,
 ) -> Result<(), SQLRETURN> {
     for (attribute, value) in dbc.pre_connect_attributes() {
-        let autocommit_value = if attribute == SQL_ATTR_AUTOCOMMIT {
-            match &value {
-                set_attribute_request::Value::Integer(raw) => Some(*raw as isize),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        // A recorded `SQL_AUTOCOMMIT_OFF` cannot be replayed onto a bound
-        // session that lacks the execution capability (ADR 0036).
-        if autocommit_value == Some(SQL_AUTOCOMMIT_OFF)
-            && !session.capabilities().supports_transactions
-        {
-            dbc.diags().set(
-                SqlState::OptionalFeatureNotImplemented,
-                0,
-                "Optional feature not implemented: the sidecar does not support transactions",
-            );
-            return Err(SQL_ERROR);
+        // `SQL_ATTR_AUTOCOMMIT` is replayed after a successful connect, once
+        // the sidecar's `SQL_TXN_CAPABLE` decides whether manual commit exists
+        // (ADR 0036).
+        if attribute == SQL_ATTR_AUTOCOMMIT {
+            continue;
         }
         let reply = env.request_with_connection_then_on(
             session,
@@ -1166,31 +1185,19 @@ fn replay_pre_connect_attributes(
                     }
                     return Err(SQL_ERROR);
                 }
-                if let Some(value) = autocommit_value {
-                    dbc.attributes().record_autocommit(value);
-                }
             }
             Ok(response::Body::Operation(operation)) => {
                 let return_code = handle_operation(dbc.diags(), &operation);
                 if !matches!(return_code, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO) {
                     return Err(SQL_ERROR);
                 }
-                if let Some(value) = autocommit_value {
-                    dbc.attributes().record_autocommit(value);
-                }
             }
             Ok(_) => {
-                if autocommit_value.is_some() {
-                    dbc.attributes().record_autocommit_unknown();
-                }
                 dbc.diags()
                     .unexpected_reply(SqlState::GeneralError, "set_attribute");
                 return Err(SQL_ERROR);
             }
             Err(error) => {
-                if autocommit_value.is_some() {
-                    dbc.attributes().record_autocommit_unknown();
-                }
                 return Err(finish_session(
                     dbc.diags(),
                     session,
@@ -1205,6 +1212,108 @@ fn replay_pre_connect_attributes(
         }
     }
     Ok(())
+}
+
+/// The recorded pre-connect `SQL_ATTR_AUTOCOMMIT` value, if any.
+fn recorded_pre_connect_autocommit(dbc: &Connection) -> Option<isize> {
+    dbc.pre_connect_attributes()
+        .into_iter()
+        .find_map(|(attribute, value)| {
+            if attribute != SQL_ATTR_AUTOCOMMIT {
+                return None;
+            }
+            match value {
+                set_attribute_request::Value::Integer(raw) => Some(raw as isize),
+                _ => None,
+            }
+        })
+}
+
+/// Replay the recorded pre-connect `SQL_ATTR_AUTOCOMMIT` after a successful
+/// connect, under the sidecar's `SQL_TXN_CAPABLE` gate (ADR 0036).
+///
+/// `Ok(true)` means a warning was posted, `Ok(false)` a clean success. On
+/// `Err` the diagnostics are posted and the caller tears the connection down.
+fn replay_autocommit_after_connect(
+    dbc: &Connection,
+    env: &handles::Environment,
+    session: &Arc<Session>,
+    value: isize,
+    login_deadline: Option<Duration>,
+) -> Result<bool, SQLRETURN> {
+    match info::txn_capable_value(dbc) {
+        Ok(SQL_TC_NONE) => {
+            dbc.attributes().record_autocommit(SQL_AUTOCOMMIT_ON);
+            Ok(false)
+        }
+        Ok(_) => {
+            let reply = env.request_with_connection_then_on(
+                session,
+                dbc,
+                |connection_id| {
+                    request::Body::SetAttribute(SetAttributeRequest {
+                        scope: AttributeScope::Connection as i32,
+                        connection_id,
+                        statement_id: 0,
+                        attribute: SQL_ATTR_AUTOCOMMIT,
+                        value: Some(set_attribute_request::Value::Integer(value as u64)),
+                    })
+                },
+                login_deadline,
+                |_| {},
+            );
+            match reply {
+                Ok(response::Body::Attribute(attribute_reply)) => {
+                    let return_code = map_reply(dbc.diags(), &attribute_reply);
+                    if !matches!(return_code, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO) {
+                        if return_code != SQL_ERROR {
+                            dbc.diags().set(
+                                SqlState::GeneralError,
+                                0,
+                                "The sidecar rejected a replayed attribute",
+                            );
+                        }
+                        Err(SQL_ERROR)
+                    } else {
+                        dbc.attributes().record_autocommit(value);
+                        Ok(return_code == SQL_SUCCESS_WITH_INFO)
+                    }
+                }
+                Ok(response::Body::Operation(operation)) => {
+                    let return_code = handle_operation(dbc.diags(), &operation);
+                    if !matches!(return_code, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO) {
+                        Err(SQL_ERROR)
+                    } else {
+                        dbc.attributes().record_autocommit(value);
+                        Ok(return_code == SQL_SUCCESS_WITH_INFO)
+                    }
+                }
+                Ok(_) => {
+                    dbc.attributes().record_autocommit_unknown();
+                    dbc.diags()
+                        .unexpected_reply(SqlState::GeneralError, "set_attribute");
+                    Err(SQL_ERROR)
+                }
+                Err(error) => {
+                    dbc.attributes().record_autocommit_unknown();
+                    Err(finish_session(
+                        dbc.diags(),
+                        session,
+                        Err(request_failure(
+                            error,
+                            SqlState::ConnectionTimeoutExpired,
+                            SqlState::CommunicationLinkFailure,
+                            "",
+                        )),
+                    ))
+                }
+            }
+        }
+        Err(error) => {
+            info::post_info_error(dbc, error);
+            Err(SQL_ERROR)
+        }
+    }
 }
 
 /// Reopen an idle-closed sidecar channel before the connect frames.
@@ -1457,7 +1566,20 @@ fn send_connect(
         },
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            let return_code = handle_operation(dbc.diags(), &operation);
+            let mut return_code = handle_operation(dbc.diags(), &operation);
+            if let Some(value) = recorded_pre_connect_autocommit(dbc) {
+                match replay_autocommit_after_connect(dbc, env, &session, value, login_deadline) {
+                    Ok(true) => return_code = SQL_SUCCESS_WITH_INFO,
+                    Ok(false) => {}
+                    Err(code) => {
+                        terminate_browse_binding(dbc);
+                        return SendConnectResult {
+                            return_code: code,
+                            reply_state: None,
+                        };
+                    }
+                }
+            }
             let outcome = if return_code == SQL_SUCCESS_WITH_INFO {
                 SqlOk::WithInfo(dbc.diags().records())
             } else {
@@ -1595,9 +1717,10 @@ mod tests {
     use flex_odbc_proto::tonic::codegen::async_trait;
     use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse};
     use flex_odbc_proto::{
-        AttributeResponse, AuthConfigResponse, AuthMaterial, AuthMethod, HelloResponse,
-        OAuth2TokenResponseFields, OperationResponse, OperationStatus, Request, Response,
-        auth_material, request, response, set_attribute_request,
+        AttributeResponse, AuthConfigResponse, AuthMaterial, AuthMethod, BrowseConnectResponse,
+        GetInfoResponse, HelloResponse, OAuth2TokenResponseFields, OperationResponse,
+        OperationStatus, Request, Response, auth_material, get_info_response, request, response,
+        set_attribute_request,
     };
 
     use std::collections::BTreeMap;
@@ -2623,10 +2746,13 @@ mod tests {
         fail_alloc_connect: AtomicBool,
         fail_connect: AtomicBool,
         reject_set_attribute: AtomicBool,
+        warn_set_attribute: AtomicBool,
         unexpected_set_attribute: AtomicBool,
         fail_set_attribute_transport: AtomicBool,
         hello_failure: AtomicBool,
         supports_transactions: AtomicBool,
+        fail_txn_capable: AtomicBool,
+        supports_browse_connect: AtomicBool,
     }
 
     struct KeyState {
@@ -2649,10 +2775,17 @@ mod tests {
             connection_id: u64,
             connection_string: String,
         },
+        BrowseConnect {
+            connection_id: u64,
+        },
         SetAttribute {
             connection_id: u64,
             attribute: i32,
             value: Option<set_attribute_request::Value>,
+        },
+        GetInfo {
+            connection_id: u64,
+            info_type: u32,
         },
         Disconnect {
             connection_id: u64,
@@ -2740,6 +2873,19 @@ mod tests {
                 })
                 .collect()
         }
+
+        fn get_info_requests(&self) -> Vec<(u64, u32)> {
+            self.frames()
+                .into_iter()
+                .filter_map(|frame| match frame {
+                    Frame::GetInfo {
+                        connection_id,
+                        info_type,
+                    } => Some((connection_id, info_type)),
+                    _ => None,
+                })
+                .collect()
+        }
     }
 
     fn operation_success(connection_id: u64) -> response::Body {
@@ -2765,6 +2911,7 @@ mod tests {
         state: Arc<Mutex<KeyState>>,
     }
 
+    #[allow(clippy::too_many_lines)]
     #[async_trait]
     impl SidecarService for KeyServer {
         async fn call(
@@ -2792,9 +2939,14 @@ mod tests {
                         response::Body::Hello(HelloResponse {
                             version: PROTOCOL_VERSION,
                             implementation: "key-test".to_owned(),
+                            supports_txn_capable: true,
                             supports_transactions: self
                                 .flags
                                 .supports_transactions
+                                .load(Ordering::SeqCst),
+                            supports_browse_connect: self
+                                .flags
+                                .supports_browse_connect
                                 .load(Ordering::SeqCst),
                             ..Default::default()
                         })
@@ -2838,6 +2990,16 @@ mod tests {
                             operation_success(connection_id)
                         }
                     }
+                    Some(request::Body::BrowseConnect(browse)) => {
+                        let connection_id = browse.connection_id;
+                        state.frames.push(Frame::BrowseConnect { connection_id });
+                        response::Body::BrowseConnect(BrowseConnectResponse {
+                            success: true,
+                            complete: true,
+                            out_connection_string: browse.in_connection_string,
+                            ..Default::default()
+                        })
+                    }
                     Some(request::Body::SetAttribute(set)) => {
                         let connection_id = set.connection_id;
                         let attribute = set.attribute;
@@ -2854,11 +3016,54 @@ mod tests {
                                 error_message: "attribute rejected".to_owned(),
                                 ..Default::default()
                             })
+                        } else if self.flags.warn_set_attribute.load(Ordering::SeqCst) {
+                            response::Body::Attribute(AttributeResponse {
+                                success: true,
+                                status: OperationStatus::SuccessWithInfo as i32,
+                                sql_state: "01000".to_owned(),
+                                error_message: "attribute warning".to_owned(),
+                                ..Default::default()
+                            })
                         } else if self.flags.unexpected_set_attribute.load(Ordering::SeqCst) {
                             response::Body::Hello(HelloResponse::default())
                         } else {
                             response::Body::Attribute(AttributeResponse {
                                 success: true,
+                                ..Default::default()
+                            })
+                        }
+                    }
+                    Some(request::Body::GetInfo(get_info)) => {
+                        state.frames.push(Frame::GetInfo {
+                            connection_id: get_info.connection_id,
+                            info_type: get_info.info_type,
+                        });
+                        if get_info.info_type == u32::from(SQL_TXN_CAPABLE) {
+                            if self.flags.fail_txn_capable.load(Ordering::SeqCst) {
+                                response::Body::GetInfo(GetInfoResponse {
+                                    success: false,
+                                    sql_state: "42000".to_owned(),
+                                    error_message: "txn capable query failed".to_owned(),
+                                    ..Default::default()
+                                })
+                            } else {
+                                let value =
+                                    if self.flags.supports_transactions.load(Ordering::SeqCst) {
+                                        SQL_TC_DML
+                                    } else {
+                                        SQL_TC_NONE
+                                    };
+                                response::Body::GetInfo(GetInfoResponse {
+                                    success: true,
+                                    value: Some(get_info_response::Value::Number(i64::from(value))),
+                                    ..Default::default()
+                                })
+                            }
+                        } else {
+                            response::Body::GetInfo(GetInfoResponse {
+                                success: false,
+                                sql_state: "HYC00".to_owned(),
+                                error_message: "information type not supported".to_owned(),
                                 ..Default::default()
                             })
                         }
@@ -3228,6 +3433,10 @@ mod tests {
             connect(&self.dbc, connection_string, false).0
         }
 
+        fn browse(&self, connection_string: &str) -> BrowseConnectOutcome {
+            browse_connect(&self.dbc, connection_string)
+        }
+
         fn disconnect(&self) -> SQLRETURN {
             // SAFETY: the handle is live and owned by this fixture.
             unsafe { SQLDisconnect(self.handle()) }
@@ -3526,6 +3735,43 @@ mod tests {
             .collect();
         assert_eq!(
             replayed,
+            vec![(
+                200,
+                SQL_ATTR_ACCESS_MODE,
+                Some(set_attribute_request::Value::Integer(1))
+            )]
+        );
+        // The recorded autocommit is replayed after the connect succeeds, once
+        // the sidecar's SQL_TXN_CAPABLE is known.
+        let after_connect = &frames[connect + 1..];
+        let txn_capable = after_connect
+            .iter()
+            .position(|frame| {
+                matches!(
+                    frame,
+                    Frame::GetInfo {
+                        connection_id: 200,
+                        info_type,
+                    } if *info_type == u32::from(SQL_TXN_CAPABLE)
+                )
+            })
+            .expect("SQL_TXN_CAPABLE query after connect");
+        let autocommit = after_connect
+            .iter()
+            .position(|frame| {
+                matches!(
+                    frame,
+                    Frame::SetAttribute {
+                        connection_id: 200,
+                        attribute: 102,
+                        ..
+                    }
+                )
+            })
+            .expect("recorded autocommit replay after connect");
+        assert!(txn_capable < autocommit);
+        assert_eq!(
+            fixture.alt_probe().set_attributes(),
             vec![
                 (
                     200,
@@ -4494,7 +4740,7 @@ mod tests {
     }
 
     #[test]
-    fn connect_replay_rejects_recorded_autocommit_off_without_the_transaction_capability() {
+    fn connect_replay_drops_recorded_autocommit_off_when_txn_capable_is_none() {
         let fixture = KeyFixture::new_with_transactions(true, false);
         assert_eq!(
             fixture.set_attribute(SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF as usize),
@@ -4502,23 +4748,56 @@ mod tests {
             "{}",
             fixture.diagnostic()
         );
-        assert_eq!(fixture.dbc.attributes().autocommit(), AutocommitMirror::Off);
-        let rc = fixture.connect("DRIVER=flex-odbc-alt;");
-        assert_eq!(rc, SQL_ERROR);
-        assert!(
-            fixture.diagnostic().starts_with("HYC00"),
-            "{}",
-            fixture.diagnostic()
-        );
-        assert!(fixture.bound_to_key("flex-odbc-alt"));
-        assert!(!fixture.dbc.is_connected());
-        assert_eq!(fixture.alt_probe().connect_count(), 0);
-        assert!(fixture.alt_probe().set_attributes().is_empty());
         assert_eq!(
             fixture.dbc.attributes().autocommit(),
             AutocommitMirror::On,
-            "a failed connect resets the mirror to On"
+            "a pre-connect set does not move the mirror"
         );
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc-alt;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.alt_probe().get_info_requests(), vec![(200, 46)]);
+        assert!(
+            fixture.alt_probe().set_attributes().is_empty(),
+            "SQL_TC_NONE drops the recorded autocommit without a 102 frame"
+        );
+        assert_eq!(fixture.dbc.attributes().autocommit(), AutocommitMirror::On);
+        assert!(fixture.dbc.is_connected());
+        assert!(fixture.dbc.diags().is_empty());
+    }
+
+    #[test]
+    fn connect_replay_txn_capable_query_failure_fails_connect_and_tears_down() {
+        let fixture = KeyFixture::new_with_transactions(true, true);
+        assert_eq!(
+            fixture.set_attribute(SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF as usize),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        fixture
+            .alt_probe()
+            .flags
+            .fail_txn_capable
+            .store(true, Ordering::SeqCst);
+        let rc = fixture.connect("DRIVER=flex-odbc-alt;");
+        assert_eq!(rc, SQL_ERROR);
+        assert!(
+            fixture.diagnostic().starts_with("42000"),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(!fixture.dbc.is_connected());
+        assert_eq!(
+            fixture.dbc.attributes().autocommit(),
+            AutocommitMirror::On,
+            "a failed query keeps the mirror On"
+        );
+        assert!(fixture.alt_probe().set_attributes().is_empty());
+        assert_eq!(fixture.alt_probe().free_connect_ids(), vec![200]);
     }
 
     #[test]
@@ -4530,7 +4809,11 @@ mod tests {
             "{}",
             fixture.diagnostic()
         );
-        assert_eq!(fixture.dbc.attributes().autocommit(), AutocommitMirror::Off);
+        assert_eq!(
+            fixture.dbc.attributes().autocommit(),
+            AutocommitMirror::On,
+            "a pre-connect set does not move the mirror"
+        );
         assert_eq!(
             fixture.connect("DRIVER=flex-odbc-alt;"),
             SQL_SUCCESS,
@@ -4538,6 +4821,10 @@ mod tests {
             fixture.diagnostic()
         );
         assert_eq!(fixture.dbc.attributes().autocommit(), AutocommitMirror::Off);
+        assert_eq!(
+            fixture.alt_probe().get_info_requests(),
+            vec![(200, SQL_TXN_CAPABLE as u32)]
+        );
         assert_eq!(
             fixture.alt_probe().set_attributes(),
             vec![(
@@ -4610,5 +4897,177 @@ mod tests {
             "an unexpected replay reply leaves the mirror Unknown"
         );
         assert!(!fixture.dbc.is_connected());
+    }
+
+    #[test]
+    fn connect_replay_rejection_fails_connect_and_tears_down() {
+        let fixture = KeyFixture::new_with_transactions(true, true);
+        assert_eq!(
+            fixture.set_attribute(SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF as usize),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        fixture
+            .alt_probe()
+            .flags
+            .reject_set_attribute
+            .store(true, Ordering::SeqCst);
+        let rc = fixture.connect("DRIVER=flex-odbc-alt;");
+        assert_eq!(rc, SQL_ERROR);
+        assert!(
+            fixture.diagnostic().starts_with("HY024"),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(
+            fixture.dbc.attributes().autocommit(),
+            AutocommitMirror::On,
+            "a rejected replay keeps the mirror On"
+        );
+        assert!(!fixture.dbc.is_connected());
+        assert_eq!(fixture.alt_probe().free_connect_ids(), vec![200]);
+    }
+
+    #[test]
+    fn connect_replay_success_with_info_propagates_connect_warning() {
+        let fixture = KeyFixture::new_with_transactions(true, true);
+        assert_eq!(
+            fixture.set_attribute(SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF as usize),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        fixture
+            .alt_probe()
+            .flags
+            .warn_set_attribute
+            .store(true, Ordering::SeqCst);
+        let rc = fixture.connect("DRIVER=flex-odbc-alt;");
+        assert_eq!(rc, SQL_SUCCESS_WITH_INFO, "{}", fixture.diagnostic());
+        assert!(
+            fixture.diagnostic().starts_with("01000"),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.dbc.attributes().autocommit(), AutocommitMirror::Off);
+        assert!(fixture.dbc.is_connected());
+    }
+
+    #[test]
+    fn browse_connect_replays_pre_connect_autocommit_after_completion() {
+        let fixture = KeyFixture::new_with_transactions(true, true);
+        fixture
+            .alt_probe()
+            .flags
+            .supports_browse_connect
+            .store(true, Ordering::SeqCst);
+        assert_eq!(
+            fixture.set_attribute(SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF as usize),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        let outcome = fixture.browse("DRIVER=flex-odbc-alt;");
+        assert!(
+            matches!(
+                outcome,
+                BrowseConnectOutcome::Complete {
+                    return_code: SQL_SUCCESS,
+                    ..
+                }
+            ),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(
+            fixture.alt_probe().get_info_requests(),
+            vec![(200, SQL_TXN_CAPABLE as u32)]
+        );
+        assert_eq!(
+            fixture.alt_probe().set_attributes(),
+            vec![(
+                200,
+                SQL_ATTR_AUTOCOMMIT,
+                Some(set_attribute_request::Value::Integer(0))
+            )]
+        );
+        assert_eq!(fixture.dbc.attributes().autocommit(), AutocommitMirror::Off);
+        assert!(fixture.dbc.is_connected());
+    }
+
+    #[test]
+    fn browse_connect_drops_pre_connect_autocommit_when_txn_capable_is_none() {
+        let fixture = KeyFixture::new_with_transactions(false, false);
+        fixture
+            .alt_probe()
+            .flags
+            .supports_browse_connect
+            .store(true, Ordering::SeqCst);
+        assert_eq!(
+            fixture.set_attribute(SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF as usize),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        let outcome = fixture.browse("DRIVER=flex-odbc-alt;");
+        assert!(
+            matches!(
+                outcome,
+                BrowseConnectOutcome::Complete {
+                    return_code: SQL_SUCCESS,
+                    ..
+                }
+            ),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(
+            fixture.alt_probe().get_info_requests(),
+            vec![(200, SQL_TXN_CAPABLE as u32)]
+        );
+        assert!(
+            fixture.alt_probe().set_attributes().is_empty(),
+            "SQL_TC_NONE drops the recorded autocommit without a 102 frame"
+        );
+        assert_eq!(fixture.dbc.attributes().autocommit(), AutocommitMirror::On);
+        assert!(fixture.dbc.is_connected());
+    }
+
+    #[test]
+    fn browse_connect_replay_rejection_fails_completion_and_tears_down() {
+        let fixture = KeyFixture::new_with_transactions(true, true);
+        fixture
+            .alt_probe()
+            .flags
+            .supports_browse_connect
+            .store(true, Ordering::SeqCst);
+        assert_eq!(
+            fixture.set_attribute(SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF as usize),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        fixture
+            .alt_probe()
+            .flags
+            .reject_set_attribute
+            .store(true, Ordering::SeqCst);
+        let outcome = fixture.browse("DRIVER=flex-odbc-alt;");
+        assert!(
+            matches!(outcome, BrowseConnectOutcome::Failed),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(
+            fixture.diagnostic().starts_with("HY024"),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.dbc.attributes().autocommit(), AutocommitMirror::On);
+        assert!(!fixture.dbc.is_connected());
+        assert!(!fixture.dbc.browse_active());
+        assert_eq!(fixture.dbc.connection_id().get(), 0);
+        assert_eq!(fixture.alt_probe().free_connect_ids(), vec![200]);
     }
 }
