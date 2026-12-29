@@ -4154,6 +4154,53 @@ mod tests {
     }
 
     #[test]
+    fn finish_deferred_disconnect_without_begin_is_a_no_op() {
+        let session = Session::create(false);
+
+        session.begin_deferred_disconnect(1);
+        session.mark_connection_freed(1);
+        assert_eq!(session.freed_connection_count(), 1);
+
+        session.finish_deferred_disconnect(2);
+        assert_eq!(
+            session.freed_connection_count(),
+            1,
+            "finishing an unknown connection id leaves tracked state untouched"
+        );
+
+        session.finish_deferred_disconnect(1);
+        assert_eq!(
+            session.freed_connection_count(),
+            0,
+            "the tracked connection id still resolves normally"
+        );
+    }
+
+    #[test]
+    fn freed_connection_marker_survives_until_the_last_deferred_disconnect_finishes() {
+        let session = Session::create(false);
+
+        session.begin_deferred_disconnect(7);
+        session.begin_deferred_disconnect(7);
+        session.mark_connection_freed(7);
+        assert_eq!(session.freed_connection_count(), 1);
+
+        session.finish_deferred_disconnect(7);
+        assert_eq!(
+            session.freed_connection_count(),
+            1,
+            "the freed marker is retained while a deferred disconnect remains"
+        );
+
+        session.finish_deferred_disconnect(7);
+        assert_eq!(
+            session.freed_connection_count(),
+            0,
+            "the freed marker is pruned once the last deferred disconnect finishes"
+        );
+    }
+
+    #[test]
     fn failed_deferred_notice_records_the_orphan_and_08s01() {
         let (env, client, env_id) = transaction_env(false);
         let (dbc, _dbc_id) = connected_dbc(env_id, 1, false);
