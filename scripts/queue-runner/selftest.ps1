@@ -3307,6 +3307,9 @@ function Invoke-ToolingSelfTests {
 
     $scriptPlan = Get-TriageGatePlan @('scripts/queue-runner.ps1')
     Assert-TlEqual ([string]$scriptPlan.Kind) 'full' 'triage-gate-scope' 'a scripts path is not docs'
+
+    $rustDocPlan = Get-TriageGatePlan @('docs/deferred/open.md')
+    Assert-TlEqual ([string]$rustDocPlan.Kind) 'full' 'triage-gate-scope' 'a Rust-read doc is a full change'
     Write-Host 'PASS triage-gate-scope'
 
     # --- triage-gate-refusal-detail ----------------------------------------

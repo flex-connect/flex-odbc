@@ -439,8 +439,8 @@ are the investigation's ranking, not the PR item numbers.
 |---|---|---|
 | 1. Scope the gate tracking check | Item 1 | Done. `scripts/gate.ps1` resolves the current task and passes `-TaskId`. Live-queue and merged-PR checks cover only items that task owns or changed. CI on `main` keeps `-SkipQueue`. |
 | 2. Batch low findings; no extra re-review | Item 2 | Done in briefs and agent prompts. `Test-ReviewNeedsRereview` covers the low-only rule. Round counts are still prompt-only and are not persisted. |
-| 3. Reuse a green gate when only docs changed | Item 3 | Done for the cache keyed by the last green commit and tree. Mid-loop targeted tests and "fmt first" stay open. |
-| 4. Freeze remap by patch-id / contents | Item 5 | Partial. A non-ancestor fixture SHA remaps by `git patch-id --stable` or frozen-file contents. Freeze still runs at delivery, not at `reviewer-start`. Approved spec revisions are still trailer-only. `task-architect.md` still omits the trailer on a documentation-only correction. |
+| 3. Reuse a green gate when only docs changed | Item 3 | Done for the cache keyed by the last green commit and tree. Docs that Rust tests read are not docs-only. Mid-loop targeted tests and "fmt first" stay open. |
+| 4. Freeze remap by patch-id / contents | Item 5 | Partial. A non-ancestor fixture SHA remaps by `git patch-id --stable` or by a frozen-tree delta whose parent signature matches the recorded fixture. Freeze still runs at delivery, not at `reviewer-start`. Approved spec revisions are still trailer-only. `task-architect.md` still omits the trailer on a documentation-only correction. |
 | 5. Slim the architect | — | Open. |
 | 6. Allow required scripts and `-Show` | — | Partial. Agents are told to stop and report unrelated gate drift. The permission allow list and `-Show` stay open. |
 | 7. Git allow list, runner merge, operator memories | Item 4 | Partial. Agents are forbidden to rebase, replay, cherry-pick onto `main`, `update-ref`, or recreate the branch. The runner merges `origin/main` at delivery and on a clean conflict-repair path. `PowerShell(git *)` and operator memories stay open. |

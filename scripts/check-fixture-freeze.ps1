@@ -80,6 +80,18 @@ function Get-CommitPatchId([string]$Commit) {
     return $parts[0]
 }
 
+function Get-RangePatchIdHits([string]$WantPatch, [string]$Range, [string]$SkipCommit) {
+    if (-not $WantPatch -or -not $Range) { return @() }
+    $lines = @(& git -C $RepoRoot log --no-color -p $Range 2>$null | & git -C $RepoRoot patch-id --stable 2>$null)
+    $hits = @()
+    foreach ($line in $lines) {
+        $parts = (([string]$line).Trim() -split '\s+')
+        if ($parts.Count -lt 2) { continue }
+        if ($parts[0] -eq $WantPatch -and $parts[1] -ne $SkipCommit) { $hits += $parts[1] }
+    }
+    return @($hits)
+}
+
 function Get-FrozenTreeSignature([string]$Commit) {
     $entries = @()
     foreach ($prefix in $script:FrozenPrefixes) {
@@ -116,24 +128,29 @@ function Find-EquivalentFixtureCommit([string]$FixtureCommit, [string]$Head) {
     $headSha = if ($resolvedHead.Output.Count -gt 0) { ([string]$resolvedHead.Output[0]).Trim() } else { '' }
     if ($resolvedHead.ExitCode -ne 0 -or -not $headSha) { return '' }
 
-    $wantPatch = Get-CommitPatchId $FixtureCommit
-    $patchHits = @()
-    if ($wantPatch) {
-        foreach ($sha in @(Get-HeadCandidateCommits $headSha)) {
-            if ($sha -eq $FixtureCommit) { continue }
-            if ((Get-CommitPatchId $sha) -eq $wantPatch) { $patchHits += $sha }
-        }
+    $range = $headSha
+    $upstream = Invoke-FixtureGit @('rev-parse', '--verify', '--quiet', 'origin/main^{commit}')
+    if ($upstream.ExitCode -eq 0 -and $upstream.Output.Count -gt 0) {
+        $range = "origin/main..$headSha"
     }
+
+    $wantPatch = Get-CommitPatchId $FixtureCommit
+    $patchHits = @(Get-RangePatchIdHits $wantPatch $range $FixtureCommit)
     if ($patchHits.Count -eq 1) { return $patchHits[0] }
     if ($patchHits.Count -gt 1) { return '' }
 
     $wantFrozen = Get-FrozenTreeSignature $FixtureCommit
     if (-not $wantFrozen) { return '' }
+    $fixtureParent = ([string](& git -C $RepoRoot rev-parse --verify --quiet "${FixtureCommit}^" 2>$null)).Trim()
+    $wantParentFrozen = if ($fixtureParent) { Get-FrozenTreeSignature $fixtureParent } else { '' }
     $contentHits = @()
     foreach ($sha in @(Get-HeadCandidateCommits $headSha -FrozenOnly)) {
+        if ($sha -eq $FixtureCommit) { continue }
         if ((Get-FrozenTreeSignature $sha) -ne $wantFrozen) { continue }
         $parent = ([string](& git -C $RepoRoot rev-parse --verify --quiet "${sha}^" 2>$null)).Trim()
-        if ($parent -and ((Get-FrozenTreeSignature $parent) -eq $wantFrozen)) { continue }
+        if (-not $parent) { continue }
+        if ((Get-FrozenTreeSignature $parent) -ne $wantParentFrozen) { continue }
+        if ((Get-FrozenTreeSignature $parent) -eq $wantFrozen) { continue }
         $contentHits += $sha
     }
     if ($contentHits.Count -eq 1) { return $contentHits[0] }
@@ -387,7 +404,8 @@ function Invoke-FixtureFreezeSelfTests {
         Add-TestCommit $repo 'sdk/impl.rs' 'impl' 'implementation' | Out-Null
         $oldTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
         & git -C $repo checkout -q main
-        Add-TestCommit $repo 'sdk/main.rs' 'main' 'main change' | Out-Null
+        $mainTip = Add-TestCommit $repo 'sdk/main.rs' 'main' 'main change'
+        & git -C $repo update-ref refs/remotes/origin/main $mainTip
         & git -C $repo checkout -q -B feat/ff main
         & git -C $repo cherry-pick $fixture 2>$null | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'rebased-equivalent: fixture cherry-pick failed' }
@@ -402,6 +420,69 @@ function Invoke-FixtureFreezeSelfTests {
         Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# changed spec' 'spec change' | Out-Null
         $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
         Assert-Case 'rebased-changed-without-trailer' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'docs/test-specs/phase-1/x\.md changed after fixture commit') ("exit $($r.Code): $($r.Output -join ' | ')")
+
+        # --- content-equivalent ---------------------------------------------
+        # Same frozen delta, extra non-frozen files so patch-id does not match.
+        $repo = New-TestRepo 'content-equivalent'
+        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' | Out-Null
+        & git -C $repo checkout -q -b feat/ff
+        $fixture = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# fixture spec' 'fixture commit'
+        & git -C $repo checkout -q main
+        $mainTip = Add-TestCommit $repo 'sdk/main.rs' 'main' 'main change'
+        & git -C $repo update-ref refs/remotes/origin/main $mainTip
+        & git -C $repo checkout -q -B feat/ff main
+        $specPath = Join-Path $repo 'docs/test-specs/phase-1/x.md'
+        $implPath = Join-Path $repo 'sdk/impl.rs'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $specPath) -Force | Out-Null
+        Set-Content -LiteralPath $specPath -Value '# fixture spec' -Encoding utf8
+        Set-Content -LiteralPath $implPath -Value 'impl' -Encoding utf8
+        & git -C $repo add -- 'docs/test-specs/phase-1/x.md' 'sdk/impl.rs'
+        & git -C $repo commit -q -m 'fixture and impl'
+        if ($LASTEXITCODE -ne 0) { throw 'content-equivalent: commit failed' }
+        $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
+        Assert-Case 'content-equivalent' ($r.Code -eq 0 -and ($r.Output -join "`n") -match 'remapped fixture commit') ("exit $($r.Code): $($r.Output -join ' | ')")
+
+        # --- content-revert -------------------------------------------------
+        # A later commit restores the fixture frozen tree after an extra frozen
+        # edit. Parent frozen signatures differ, so the remap must fail closed.
+        $repo = New-TestRepo 'content-revert'
+        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' | Out-Null
+        & git -C $repo checkout -q -b feat/ff
+        $fixture = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# fixture spec' 'fixture commit'
+        & git -C $repo checkout -q main
+        $mainTip = Add-TestCommit $repo 'sdk/main.rs' 'main' 'main change'
+        & git -C $repo update-ref refs/remotes/origin/main $mainTip
+        & git -C $repo checkout -q -B feat/ff main
+        $xPath = Join-Path $repo 'docs/test-specs/phase-1/x.md'
+        $yPath = Join-Path $repo 'docs/test-specs/phase-1/y.md'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $xPath) -Force | Out-Null
+        Set-Content -LiteralPath $xPath -Value '# fixture spec' -Encoding utf8
+        Set-Content -LiteralPath $yPath -Value 'other' -Encoding utf8
+        & git -C $repo add -- 'docs/test-specs/phase-1/x.md' 'docs/test-specs/phase-1/y.md'
+        & git -C $repo commit -q -m 'amended fixture'
+        Remove-Item -LiteralPath $yPath -Force
+        & git -C $repo add -- 'docs/test-specs/phase-1/y.md'
+        & git -C $repo commit -q -m 'restore extra spec'
+        $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
+        Assert-Case 'content-revert' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'is not an ancestor of HEAD') ("exit $($r.Code): $($r.Output -join ' | ')")
+
+        # --- patch-id-ambiguous ---------------------------------------------
+        $repo = New-TestRepo 'patch-id-ambiguous'
+        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' | Out-Null
+        & git -C $repo checkout -q -b feat/ff
+        $fixture = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# fixture spec' 'fixture commit'
+        & git -C $repo checkout -q main
+        $mainTip = Add-TestCommit $repo 'sdk/main.rs' 'main' 'main change'
+        & git -C $repo update-ref refs/remotes/origin/main $mainTip
+        & git -C $repo checkout -q -B feat/ff main
+        & git -C $repo cherry-pick $fixture 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'patch-id-ambiguous: first cherry-pick failed' }
+        & git -C $repo revert --no-edit HEAD 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'patch-id-ambiguous: revert failed' }
+        & git -C $repo cherry-pick $fixture 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'patch-id-ambiguous: second cherry-pick failed' }
+        $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
+        Assert-Case 'patch-id-ambiguous' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'is not an ancestor of HEAD') ("exit $($r.Code): $($r.Output -join ' | ')")
 
         # --- head-ref -------------------------------------------------------
         # The runner passes the task branch tip so the guard does not depend on

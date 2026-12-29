@@ -1,12 +1,13 @@
 # Run the handoff gate: formatting, lint, and the full test script.
 #
 # A documentation-only change (only docs/ and *.md outside the tooling
-# directories, the same rule the CI changes job uses) skips all three: it
-# cannot change the Rust build or the test surface.
+# directories, minus docs files that Rust tests read at runtime) skips all
+# three: it cannot change the Rust build or the test surface.
 #
 # After a green full gate, a later run whose only change since that green
 # tree is documentation reuses the earlier Rust result. The cache keys the
-# last green commit and tree; any non-doc path forces the full gate.
+# last green commit and tree; any non-doc path, including a Rust-read doc,
+# forces the full gate.
 #
 # When a queue task id is known (-TaskId, $env:FLEX_ODBC_QUEUE_TASK, or the
 # claimed task whose branch is checked out), the tracking check covers only
@@ -73,13 +74,34 @@ function Get-ChangedPathsSince {
     return @($paths | Where-Object { $_ } | Sort-Object -Unique)
 }
 
+function Test-RustSurfaceDoc([string]$Normalized) {
+    # Rust tests read these files at runtime. A change is a test-surface
+    # change, not a docs-only skip. Keep in sync with Get-TriageGatePlan.
+    $exact = @(
+        'docs/developer/sidecar-guide.md',
+        'docs/developer/grpc-deployment.md',
+        'docs/adr/0003-odbc-object-model.md',
+        'docs/adr/0005-dsn-setup-dialog.md',
+        'docs/adr/0007-grpc-transport.md',
+        'docs/adr/0007-grpc-transport-grill-notes.md',
+        'docs/adr/0023-server-sdk-router.md',
+        'docs/deferred.md',
+        'docs/deferred/open.md'
+    )
+    if ($exact -contains $Normalized) { return $true }
+    return [bool]($Normalized -like 'docs/deferred/archive/*')
+}
+
 function Test-DocsOnly {
     param([string[]]$Paths)
 
     if ($Paths.Count -eq 0) { return $false }
     foreach ($path in $Paths) {
         $normalized = $path -replace '\\', '/'
-        if ($normalized -like 'docs/*') { continue }
+        if ($normalized -like 'docs/*') {
+            if (Test-RustSurfaceDoc $normalized) { return $false }
+            continue
+        }
         # Tooling and configuration are code even when they hold markdown.
         if ($normalized -like '.claude/*' -or
             $normalized -eq 'CLAUDE.md' -or
@@ -91,6 +113,12 @@ function Test-DocsOnly {
         if ($normalized -like '*.md') { continue }
         return $false
     }
+    return $true
+}
+
+function Test-WriteDocsOnlyGateCache($Reuse, $Cache) {
+    if ([bool]$Reuse.Reuse) { return $true }
+    if ($null -ne $Cache -and [bool]$Cache.rust) { return $false }
     return $true
 }
 
@@ -226,10 +254,20 @@ function Invoke-GateSelfTests {
     Assert-Gate 'docs-only-scripts' (-not (Test-DocsOnly -Paths @('scripts/gate.ps1'))) 'scripts are code even when they are not Rust'
     Assert-Gate 'docs-only-claude' (-not (Test-DocsOnly -Paths @('CLAUDE.md'))) 'CLAUDE.md is tooling, not a docs-only skip'
     Assert-Gate 'docs-only-empty' (-not (Test-DocsOnly -Paths @())) 'an empty path list is not docs-only'
+    Assert-Gate 'docs-only-rust-read' (-not (Test-DocsOnly -Paths @('docs/deferred/open.md'))) 'a doc that Rust tests read is not docs-only'
+    Assert-Gate 'docs-only-rust-read-archive' (-not (Test-DocsOnly -Paths @('docs/deferred/archive/2026-12.md'))) 'a deferred archive that Rust tests read is not docs-only'
 
     $cache = [pscustomobject]@{ commit = 'aaa'; tree = 'ttt'; rust = $true; sequential = $false }
     $reuse = Get-GateReuseDecision -Cache $cache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('docs/foo.md') -Sequential $false -BranchDocsOnly $false
     Assert-Gate 'reuse-docs-since-green' ($reuse.Reuse -and $reuse.SkipRust) ("expected reuse; got Reuse=$($reuse.Reuse) SkipRust=$($reuse.SkipRust) Reason=$($reuse.Reason)")
+    $rustDoc = Get-GateReuseDecision -Cache $cache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('docs/deferred/open.md') -Sequential $false -BranchDocsOnly $false
+    Assert-Gate 'reuse-rust-read-docs-forces-full' ((-not $rustDoc.Reuse) -and (-not $rustDoc.SkipRust)) 'a Rust-read doc since the green gate must run the full gate'
+    $writeReuse = Test-WriteDocsOnlyGateCache -Reuse ([pscustomobject]@{ Reuse = $true }) -Cache $cache
+    Assert-Gate 'docs-only-cache-updates-on-reuse' $writeReuse 'a reused green gate still records the new tree'
+    $writePreserve = Test-WriteDocsOnlyGateCache -Reuse ([pscustomobject]@{ Reuse = $false }) -Cache $cache
+    Assert-Gate 'docs-only-cache-preserves-green' (-not $writePreserve) 'a docs-only branch skip must not overwrite a green cache'
+    $writeFresh = Test-WriteDocsOnlyGateCache -Reuse ([pscustomobject]@{ Reuse = $false }) -Cache $null
+    Assert-Gate 'docs-only-cache-when-no-green' $writeFresh 'a docs-only skip with no green cache may write rust=false'
     $code = Get-GateReuseDecision -Cache $cache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('sdk/src/lib.rs') -Sequential $false -BranchDocsOnly $false
     Assert-Gate 'reuse-code-forces-full' ((-not $code.Reuse) -and (-not $code.SkipRust)) ("a code change must run the full gate; got Reuse=$($code.Reuse) Reason=$($code.Reason)")
     $mixed = Get-GateReuseDecision -Cache $cache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('docs/foo.md', 'scripts/gate.ps1') -Sequential $false -BranchDocsOnly $false
@@ -451,7 +489,9 @@ try {
         } else {
             Write-Host "Docs-only change ($($changed.Count) path(s)); skipping fmt, clippy, and test.ps1." -ForegroundColor Green
         }
-        Write-GateCache -RepoRoot $RepoRoot -Commit $headCommit -Tree $headTree -RustRan ([bool]($cache -and $cache.rust -and $reuse.Reuse)) -Sequential ([bool]$Sequential)
+        if (Test-WriteDocsOnlyGateCache -Reuse $reuse -Cache $cache) {
+            Write-GateCache -RepoRoot $RepoRoot -Commit $headCommit -Tree $headTree -RustRan ([bool]($cache -and $cache.rust -and $reuse.Reuse)) -Sequential ([bool]$Sequential)
+        }
         return
     }
 
