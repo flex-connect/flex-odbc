@@ -1,6 +1,8 @@
 use super::*;
 use crate::error::DriverError;
+use crate::odbc::async_exec::EntryFunction;
 use crate::odbc::sql_normalize::{Mode, Normalizer};
+use std::sync::Arc;
 
 /// The inputs of a data-at-execution execute.
 struct NeedDataSetup<'a> {
@@ -111,6 +113,18 @@ fn check_bound_parameter_count(
     Some(SQL_ERROR)
 }
 
+/// The synchronous inputs of a direct-execute request.
+struct ExecDirectCommand {
+    dbc: Arc<handles::Connection>,
+    stmt: Arc<handles::Statement>,
+    statement_id: handles::StmtId,
+    query: String,
+    bindings: Vec<(usize, ParameterBinding)>,
+    parameters: Vec<flex_odbc_proto::Parameter>,
+    parameter_warning: Option<&'static str>,
+    array: Option<array::ArrayExecution>,
+}
+
 /// Shared execution path behind `SQLExecDirect` and `SQLExecDirectW`.
 ///
 /// The caller has already validated the handle, the connection state, the text
@@ -120,11 +134,35 @@ fn check_bound_parameter_count(
 /// the final `SQLParamData`. Otherwise it materializes the parameters and runs
 /// the direct execute.
 pub(super) fn exec_direct(
-    dbc: &handles::Connection,
-    stmt: &handles::Statement,
+    dbc: &Arc<handles::Connection>,
+    stmt: &Arc<handles::Statement>,
     statement_id: handles::StmtId,
     query: String,
 ) -> SQLRETURN {
+    exec_direct_async(EntryFunction::SqlExecDirect, dbc, stmt, statement_id, query)
+}
+
+fn exec_direct_async(
+    function: EntryFunction,
+    dbc: &Arc<handles::Connection>,
+    stmt: &Arc<handles::Statement>,
+    statement_id: handles::StmtId,
+    query: String,
+) -> SQLRETURN {
+    match prepare_exec_direct(dbc, stmt, statement_id, query) {
+        Ok(command) => {
+            crate::odbc::async_exec::run_or_start(function, stmt, command, run_exec_direct_command)
+        }
+        Err(return_code) => return_code,
+    }
+}
+
+fn prepare_exec_direct(
+    dbc: &Arc<handles::Connection>,
+    stmt: &Arc<handles::Statement>,
+    statement_id: handles::StmtId,
+    query: String,
+) -> Result<ExecDirectCommand, SQLRETURN> {
     let env = dbc.env().clone();
 
     // Snapshot the APD before resetting execution state: a conversion
@@ -135,24 +173,21 @@ pub(super) fn exec_direct(
     // A descriptor-set array size above one with a bound parameter requires
     // the sidecar's parameter-array capability; with no bound parameter the
     // size is ignored (ADR 0029).
-    let array = match array::array_execution(stmt, &apd, ipd, &bindings, dbc) {
-        Ok(array) => array,
-        Err(return_code) => return return_code,
-    };
+    let array = array::array_execution(stmt, &apd, ipd, &bindings, dbc)?;
     // The streamed-kind rules run before the output-capability check and the
     // data-at-execution path: a kind-8 input bound buffer is 07007.
     // SAFETY: SQLBindParameter requires the application buffers to remain
     // valid until the statement is executed.
     if let Err(error) = unsafe { parameter::validate_streamed_parameters(&bindings) } {
         stmt.diags().set(error.sql_state, 0, error.message);
-        return SQL_ERROR;
+        return Err(SQL_ERROR);
     }
     // Fewer bound parameters than markers is 07002 before the data-at-execution
     // branch and before any value conversion or request.
     if let Some(return_code) =
         check_bound_parameter_count(dbc, stmt, Some(&query), &bindings, array.as_ref())
     {
-        return return_code;
+        return Err(return_code);
     }
     let has_output = bindings
         .iter()
@@ -160,7 +195,7 @@ pub(super) fn exec_direct(
 
     let data_at_execution = array::data_at_execution_targets(&bindings, array.as_ref());
     if !data_at_execution.is_empty() {
-        return begin_data_at_execution(
+        return Err(begin_data_at_execution(
             NeedDataSetup {
                 dbc,
                 env: &env,
@@ -171,7 +206,7 @@ pub(super) fn exec_direct(
                 data_at_execution,
             },
             handles::DataAtExecutionTarget::Direct(query),
-        );
+        ));
     }
 
     // Reserve the envelope and query text in the parameter budget so the
@@ -189,19 +224,22 @@ pub(super) fn exec_direct(
 
     let (parameters, warning) = if let Some(execution) = &array {
         if execution.proceeded.is_empty() {
-            return array::finish_all_ignored(dbc, &env, stmt, execution, Some(&query));
+            return Err(array::finish_all_ignored(
+                dbc,
+                &env,
+                stmt,
+                execution,
+                Some(&query),
+            ));
         }
-        let values = match array::materialize_array(
+        let values = array::materialize_array(
             stmt,
             &bindings,
             execution,
             None,
             dbc.capabilities().supports_wide_decimal,
             reserve,
-        ) {
-            Ok(values) => values,
-            Err(return_code) => return return_code,
-        };
+        )?;
         (values.parameters, values.warning)
     } else {
         // SAFETY: SQLBindParameter requires the application buffers to remain
@@ -216,24 +254,33 @@ pub(super) fn exec_direct(
             Ok(values) => values,
             Err(error) => {
                 stmt.diags().set(error.sql_state, 0, error.message);
-                return SQL_ERROR;
+                return Err(SQL_ERROR);
             }
         };
         (values.parameters, values.warning)
     };
 
-    run_exec_direct(
-        ExecuteCall {
-            dbc,
-            stmt,
-            statement_id,
-            bindings: &bindings,
-            parameters,
-            parameter_warning: warning,
-            array: array.as_ref(),
-        },
+    // An output-capable binding needs a sidecar that returns output values;
+    // reject before any execute frame and before a worker starts.
+    if has_output && !dbc.capabilities().supports_output_parameters {
+        stmt.diags().set(
+            SqlState::OptionalFeatureNotImplemented,
+            0,
+            "Optional feature not implemented: the sidecar does not support output parameters",
+        );
+        return Err(SQL_ERROR);
+    }
+
+    Ok(ExecDirectCommand {
+        dbc: Arc::clone(dbc),
+        stmt: Arc::clone(stmt),
+        statement_id,
         query,
-    )
+        bindings,
+        parameters,
+        parameter_warning: warning,
+        array,
+    })
 }
 
 /// The shared inputs of an execute request.
@@ -549,6 +596,32 @@ fn run_exec_direct(call: ExecuteCall<'_>, query: String) -> SQLRETURN {
     }
 }
 
+/// Run a prepared direct-execute command's request step.
+fn run_exec_direct_command(command: ExecDirectCommand) -> SQLRETURN {
+    let ExecDirectCommand {
+        dbc,
+        stmt,
+        statement_id,
+        query,
+        bindings,
+        parameters,
+        parameter_warning,
+        array,
+    } = command;
+    run_exec_direct(
+        ExecuteCall {
+            dbc: &dbc,
+            stmt: &stmt,
+            statement_id,
+            bindings: &bindings,
+            parameters,
+            parameter_warning,
+            array: array.as_ref(),
+        },
+        query,
+    )
+}
+
 /// The `22018` error for statement text that is not valid in the active code
 /// page or contains a lone surrogate.
 pub(super) fn invalid_statement_encoding() -> OdbcError {
@@ -594,44 +667,6 @@ pub(super) fn normalize_wide_statement(
 ) -> Result<String, OdbcError> {
     let normalized = normalizer.normalize_units(units, mode);
     String::from_utf16(&normalized).map_err(|_| invalid_statement_encoding())
-}
-
-/// Copy validated ANSI statement text into an owned buffer for the async
-/// worker. `None` keeps the caller pointer so the synchronous body reports the
-/// pointer/length/over-cap error without starting a worker.
-fn own_ansi_statement(
-    statement_text: *mut SQLCHAR,
-    text_length: SQLINTEGER,
-) -> Option<std::sync::Arc<[SQLCHAR]>> {
-    if statement_text.is_null() {
-        return None;
-    }
-    if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
-        return None;
-    }
-    // SAFETY: the caller's pointer is non-null and valid for `text_length`
-    // bytes, or NUL-terminated when the length is `SQL_NTS`.
-    let mut bytes = unsafe { read_statement_bytes(statement_text, text_length) }.ok()?;
-    bytes.push(0);
-    Some(bytes.into())
-}
-
-/// Copy validated wide statement text into owned units for the async worker.
-fn own_wide_statement(
-    statement_text: *mut SQLWCHAR,
-    text_length: SQLINTEGER,
-) -> Option<std::sync::Arc<[SQLWCHAR]>> {
-    if statement_text.is_null() {
-        return None;
-    }
-    if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
-        return None;
-    }
-    // SAFETY: the caller's pointer is non-null and valid for `text_length`
-    // units, or NUL-terminated when the length is `SQL_NTS`.
-    let mut units = unsafe { read_statement_wide_units(statement_text, text_length) }.ok()?;
-    units.push(0);
-    Some(units.into())
 }
 
 /// Resolve the statement and run every pre-request validation that precedes a
@@ -696,40 +731,6 @@ fn statement_text_error(stmt: &handles::Statement, error: DriverError) -> SQLRET
     }
 }
 
-/// The `SQLExecDirect` body, also re-run by the async worker.
-unsafe fn exec_direct_entry(
-    statement_handle: SQLHSTMT,
-    statement_text: *mut SQLCHAR,
-    text_length: SQLINTEGER,
-) -> SQLRETURN {
-    let StmtCtx { stmt_id, stmt, dbc } = match validate_statement_text(
-        statement_handle,
-        statement_text.is_null(),
-        text_length,
-        false,
-    ) {
-        Ok(ctx) => ctx,
-        Err(return_code) => return return_code,
-    };
-
-    // SAFETY: the caller guarantees the buffer is readable for
-    // `text_length` bytes, or NUL-terminated for SQL_NTS.
-    let bytes = match unsafe { read_statement_bytes(statement_text, text_length) } {
-        Ok(bytes) => bytes,
-        Err(error) => return statement_text_error(&stmt, error),
-    };
-    crate::trace::note_text("statement_text", &crate::platform::decode_ansi(&bytes));
-    // Decode the validated CP_ACP bytes strictly and normalize once before
-    // the wire (ADR 0017 §2, §7, ADR 0022 §4). Invalid input is `22018`
-    // with no request in both modes.
-    let query = match normalize_ansi_statement(&dbc.normalizer(), &bytes, statement_mode(&dbc)) {
-        Ok(query) => query,
-        Err(error) => return finish_statement_error(&stmt, &dbc, error),
-    };
-
-    exec_direct(&dbc, &stmt, stmt_id, query)
-}
-
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLExecDirect(
     statement_handle: SQLHSTMT,
@@ -742,8 +743,6 @@ pub unsafe extern "system" fn SQLExecDirect(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let handle_bits = statement_handle as usize;
-                let text_bits = statement_text as usize;
                 let ctx = match validate_statement_text(
                     statement_handle,
                     statement_text.is_null(),
@@ -753,23 +752,27 @@ pub unsafe extern "system" fn SQLExecDirect(
                     Ok(ctx) => ctx,
                     Err(return_code) => return return_code,
                 };
-                let owned = own_ansi_statement(statement_text, text_length);
-                crate::odbc::async_exec::run_async_capable(
-                    "SQLExecDirect",
-                    Some(ctx.stmt),
-                    move || {
-                        let text_pointer =
-                            owned.as_deref().map_or(text_bits as *mut SQLCHAR, |bytes| {
-                                bytes.as_ptr() as *mut SQLCHAR
-                            });
-                        // SAFETY: an owned copy outlives the worker; otherwise
-                        // the body validates the original pointer before any
-                        // request can start a worker.
-                        unsafe {
-                            exec_direct_entry(handle_bits as SQLHSTMT, text_pointer, text_length)
-                        }
-                    },
-                )
+
+                // SAFETY: the caller guarantees the buffer is readable for
+                // `text_length` bytes, or NUL-terminated for SQL_NTS.
+                let bytes = match unsafe { read_statement_bytes(statement_text, text_length) } {
+                    Ok(bytes) => bytes,
+                    Err(error) => return statement_text_error(&ctx.stmt, error),
+                };
+                crate::trace::note_text("statement_text", &crate::platform::decode_ansi(&bytes));
+                // Decode the validated CP_ACP bytes strictly and normalize
+                // once before the wire (ADR 0017 §2, §7, ADR 0022 §4). Invalid
+                // input is `22018` with no request in both modes.
+                let query = match normalize_ansi_statement(
+                    &ctx.dbc.normalizer(),
+                    &bytes,
+                    statement_mode(&ctx.dbc),
+                ) {
+                    Ok(query) => query,
+                    Err(error) => return finish_statement_error(&ctx.stmt, &ctx.dbc, error),
+                };
+
+                exec_direct(&ctx.dbc, &ctx.stmt, ctx.stmt_id, query)
             })
         },
         move || {
@@ -792,40 +795,6 @@ pub unsafe extern "system" fn SQLExecDirect(
 /// prepare+execute path as the ANSI entrypoint. A null text pointer is
 /// `HY009` before the length check, and a length that is zero or negative other
 /// than `SQL_NTS` is `HY090`. There are no output arguments.
-/// The `SQLExecDirectW` body, also re-run by the async worker.
-unsafe fn exec_direct_wide_entry(
-    statement_handle: SQLHSTMT,
-    statement_text: *mut SQLWCHAR,
-    text_length: SQLINTEGER,
-) -> SQLRETURN {
-    let StmtCtx { stmt_id, stmt, dbc } = match validate_statement_text(
-        statement_handle,
-        statement_text.is_null(),
-        text_length,
-        false,
-    ) {
-        Ok(ctx) => ctx,
-        Err(return_code) => return return_code,
-    };
-
-    // SAFETY: the caller guarantees the buffer is readable for
-    // `text_length` units, or NUL-terminated for SQL_NTS.
-    let units = match unsafe { read_statement_wide_units(statement_text, text_length) } {
-        Ok(units) => units,
-        Err(error) => return statement_text_error(&stmt, error),
-    };
-    crate::trace::note_text("statement_text", &String::from_utf16_lossy(&units));
-    // Normalize the validated code units and convert strictly to UTF-8
-    // (ADR 0017 §2, §7, ADR 0022 §4). A lone surrogate is `22018` with no
-    // request in both modes.
-    let query = match normalize_wide_statement(&dbc.normalizer(), &units, statement_mode(&dbc)) {
-        Ok(query) => query,
-        Err(error) => return finish_statement_error(&stmt, &dbc, error),
-    };
-
-    exec_direct(&dbc, &stmt, stmt_id, query)
-}
-
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLExecDirectW(
     statement_handle: SQLHSTMT,
@@ -838,8 +807,6 @@ pub unsafe extern "system" fn SQLExecDirectW(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let handle_bits = statement_handle as usize;
-                let text_bits = statement_text as usize;
                 let ctx = match validate_statement_text(
                     statement_handle,
                     statement_text.is_null(),
@@ -849,27 +816,33 @@ pub unsafe extern "system" fn SQLExecDirectW(
                     Ok(ctx) => ctx,
                     Err(return_code) => return return_code,
                 };
-                let owned = own_wide_statement(statement_text, text_length);
-                crate::odbc::async_exec::run_async_capable(
-                    "SQLExecDirectW",
-                    Some(ctx.stmt),
-                    move || {
-                        let text_pointer = owned
-                            .as_deref()
-                            .map_or(text_bits as *mut SQLWCHAR, |units| {
-                                units.as_ptr() as *mut SQLWCHAR
-                            });
-                        // SAFETY: an owned copy outlives the worker; otherwise
-                        // the body validates the original pointer before any
-                        // request can start a worker.
-                        unsafe {
-                            exec_direct_wide_entry(
-                                handle_bits as SQLHSTMT,
-                                text_pointer,
-                                text_length,
-                            )
-                        }
-                    },
+
+                // SAFETY: the caller guarantees the buffer is readable for
+                // `text_length` units, or NUL-terminated for SQL_NTS.
+                let units = match unsafe { read_statement_wide_units(statement_text, text_length) }
+                {
+                    Ok(units) => units,
+                    Err(error) => return statement_text_error(&ctx.stmt, error),
+                };
+                crate::trace::note_text("statement_text", &String::from_utf16_lossy(&units));
+                // Normalize the validated code units and convert strictly to
+                // UTF-8 (ADR 0017 §2, §7, ADR 0022 §4). A lone surrogate is
+                // `22018` with no request in both modes.
+                let query = match normalize_wide_statement(
+                    &ctx.dbc.normalizer(),
+                    &units,
+                    statement_mode(&ctx.dbc),
+                ) {
+                    Ok(query) => query,
+                    Err(error) => return finish_statement_error(&ctx.stmt, &ctx.dbc, error),
+                };
+
+                exec_direct_async(
+                    EntryFunction::SqlExecDirectW,
+                    &ctx.dbc,
+                    &ctx.stmt,
+                    ctx.stmt_id,
+                    query,
                 )
             })
         },
@@ -886,7 +859,44 @@ pub unsafe extern "system" fn SQLExecDirectW(
     )
 }
 
-/// Shared prepare path behind `SQLPrepare` and `SQLPrepareW`.
+/// Owned inputs for the `prepare` request step.
+struct PrepareCommand {
+    dbc: Arc<handles::Connection>,
+    stmt: Arc<handles::Statement>,
+    statement_id: handles::StmtId,
+    query: String,
+}
+
+/// Request step for `SQLPrepare` and `SQLPrepareW`.
+fn run_prepare(command: PrepareCommand) -> SQLRETURN {
+    let PrepareCommand {
+        dbc,
+        stmt,
+        statement_id,
+        query,
+    } = command;
+    prepare(&dbc, &stmt, statement_id, query)
+}
+
+/// Validate, command-build, and either start the async worker or run the
+/// `prepare` request inline.
+fn prepare_async(
+    function: EntryFunction,
+    dbc: &Arc<handles::Connection>,
+    stmt: &Arc<handles::Statement>,
+    statement_id: handles::StmtId,
+    query: String,
+) -> SQLRETURN {
+    let command = PrepareCommand {
+        dbc: Arc::clone(dbc),
+        stmt: Arc::clone(stmt),
+        statement_id,
+        query,
+    };
+    crate::odbc::async_exec::run_or_start(function, stmt, command, run_prepare)
+}
+
+/// Shared prepare request path behind `SQLPrepare` and `SQLPrepareW`.
 ///
 /// The caller has already validated the handle, the connection state, the text
 /// pointer, the length, and the open-cursor gate, and decoded the text to
@@ -971,41 +981,6 @@ fn prepare(
 /// cursor before preparing again. Otherwise a successful prepare replaces the
 /// prior query and execution state (but not the ARD bindings) with the query
 /// and its IRD; it opens no cursor and caches no row count.
-/// The `SQLPrepare` body, also re-run by the async worker.
-unsafe fn prepare_entry(
-    statement_handle: SQLHSTMT,
-    statement_text: *mut SQLCHAR,
-    text_length: SQLINTEGER,
-) -> SQLRETURN {
-    let StmtCtx { stmt_id, stmt, dbc } = match validate_statement_text(
-        statement_handle,
-        statement_text.is_null(),
-        text_length,
-        true,
-    ) {
-        Ok(ctx) => ctx,
-        Err(return_code) => return return_code,
-    };
-
-    // SAFETY: the caller guarantees the buffer is readable for
-    // `text_length` bytes, or NUL-terminated for SQL_NTS.
-    let bytes = match unsafe { read_statement_bytes(statement_text, text_length) } {
-        Ok(bytes) => bytes,
-        Err(error) => return statement_text_error(&stmt, error),
-    };
-    crate::trace::note_text("statement_text", &crate::platform::decode_ansi(&bytes));
-
-    // Decode the validated CP_ACP bytes strictly and normalize once before
-    // the wire (ADR 0017 §2, §7, ADR 0022 §4). Invalid input is `22018`
-    // with no request in both modes.
-    let query = match normalize_ansi_statement(&dbc.normalizer(), &bytes, statement_mode(&dbc)) {
-        Ok(query) => query,
-        Err(error) => return finish_statement_error(&stmt, &dbc, error),
-    };
-
-    prepare(&dbc, &stmt, stmt_id, query)
-}
-
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLPrepare(
     statement_handle: SQLHSTMT,
@@ -1018,8 +993,6 @@ pub unsafe extern "system" fn SQLPrepare(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let handle_bits = statement_handle as usize;
-                let text_bits = statement_text as usize;
                 let ctx = match validate_statement_text(
                     statement_handle,
                     statement_text.is_null(),
@@ -1029,20 +1002,32 @@ pub unsafe extern "system" fn SQLPrepare(
                     Ok(ctx) => ctx,
                     Err(return_code) => return return_code,
                 };
-                let owned = own_ansi_statement(statement_text, text_length);
-                crate::odbc::async_exec::run_async_capable(
-                    "SQLPrepare",
-                    Some(ctx.stmt),
-                    move || {
-                        let text_pointer =
-                            owned.as_deref().map_or(text_bits as *mut SQLCHAR, |bytes| {
-                                bytes.as_ptr() as *mut SQLCHAR
-                            });
-                        // SAFETY: an owned copy outlives the worker; otherwise
-                        // the body validates the original pointer before any
-                        // request can start a worker.
-                        unsafe { prepare_entry(handle_bits as SQLHSTMT, text_pointer, text_length) }
-                    },
+                // SAFETY: the caller guarantees the buffer is readable for
+                // `text_length` bytes, or NUL-terminated for SQL_NTS.
+                let bytes = match unsafe { read_statement_bytes(statement_text, text_length) } {
+                    Ok(bytes) => bytes,
+                    Err(error) => return statement_text_error(&ctx.stmt, error),
+                };
+                crate::trace::note_text("statement_text", &crate::platform::decode_ansi(&bytes));
+
+                // Decode the validated CP_ACP bytes strictly and normalize once
+                // before the wire (ADR 0017 §2, §7, ADR 0022 §4). Invalid input
+                // is `22018` with no request in both modes.
+                let query = match normalize_ansi_statement(
+                    &ctx.dbc.normalizer(),
+                    &bytes,
+                    statement_mode(&ctx.dbc),
+                ) {
+                    Ok(query) => query,
+                    Err(error) => return finish_statement_error(&ctx.stmt, &ctx.dbc, error),
+                };
+
+                prepare_async(
+                    EntryFunction::SqlPrepare,
+                    &ctx.dbc,
+                    &ctx.stmt,
+                    ctx.stmt_id,
+                    query,
                 )
             })
         },
@@ -1068,41 +1053,6 @@ pub unsafe extern "system" fn SQLPrepare(
 /// `SQL_NTS` is `HY090`. An open cursor is `24000` before any request, and a
 /// successful prepare installs the IRD without opening a cursor or caching a
 /// row count. There are no output arguments.
-/// The `SQLPrepareW` body, also re-run by the async worker.
-unsafe fn prepare_wide_entry(
-    statement_handle: SQLHSTMT,
-    statement_text: *mut SQLWCHAR,
-    text_length: SQLINTEGER,
-) -> SQLRETURN {
-    let StmtCtx { stmt_id, stmt, dbc } = match validate_statement_text(
-        statement_handle,
-        statement_text.is_null(),
-        text_length,
-        true,
-    ) {
-        Ok(ctx) => ctx,
-        Err(return_code) => return return_code,
-    };
-
-    // SAFETY: the caller guarantees the buffer is readable for
-    // `text_length` units, or NUL-terminated for SQL_NTS.
-    let units = match unsafe { read_statement_wide_units(statement_text, text_length) } {
-        Ok(units) => units,
-        Err(error) => return statement_text_error(&stmt, error),
-    };
-    crate::trace::note_text("statement_text", &String::from_utf16_lossy(&units));
-
-    // Normalize the validated code units and convert strictly to UTF-8
-    // (ADR 0017 §2, §7, ADR 0022 §4). A lone surrogate is `22018` with no
-    // request in both modes.
-    let query = match normalize_wide_statement(&dbc.normalizer(), &units, statement_mode(&dbc)) {
-        Ok(query) => query,
-        Err(error) => return finish_statement_error(&stmt, &dbc, error),
-    };
-
-    prepare(&dbc, &stmt, stmt_id, query)
-}
-
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLPrepareW(
     statement_handle: SQLHSTMT,
@@ -1115,8 +1065,6 @@ pub unsafe extern "system" fn SQLPrepareW(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let handle_bits = statement_handle as usize;
-                let text_bits = statement_text as usize;
                 let ctx = match validate_statement_text(
                     statement_handle,
                     statement_text.is_null(),
@@ -1126,23 +1074,33 @@ pub unsafe extern "system" fn SQLPrepareW(
                     Ok(ctx) => ctx,
                     Err(return_code) => return return_code,
                 };
-                let owned = own_wide_statement(statement_text, text_length);
-                crate::odbc::async_exec::run_async_capable(
-                    "SQLPrepareW",
-                    Some(ctx.stmt),
-                    move || {
-                        let text_pointer = owned
-                            .as_deref()
-                            .map_or(text_bits as *mut SQLWCHAR, |units| {
-                                units.as_ptr() as *mut SQLWCHAR
-                            });
-                        // SAFETY: an owned copy outlives the worker; otherwise
-                        // the body validates the original pointer before any
-                        // request can start a worker.
-                        unsafe {
-                            prepare_wide_entry(handle_bits as SQLHSTMT, text_pointer, text_length)
-                        }
-                    },
+                // SAFETY: the caller guarantees the buffer is readable for
+                // `text_length` units, or NUL-terminated for SQL_NTS.
+                let units = match unsafe { read_statement_wide_units(statement_text, text_length) }
+                {
+                    Ok(units) => units,
+                    Err(error) => return statement_text_error(&ctx.stmt, error),
+                };
+                crate::trace::note_text("statement_text", &String::from_utf16_lossy(&units));
+
+                // Normalize the validated code units and convert strictly to
+                // UTF-8 (ADR 0017 §2, §7, ADR 0022 §4). A lone surrogate is
+                // `22018` with no request in both modes.
+                let query = match normalize_wide_statement(
+                    &ctx.dbc.normalizer(),
+                    &units,
+                    statement_mode(&ctx.dbc),
+                ) {
+                    Ok(query) => query,
+                    Err(error) => return finish_statement_error(&ctx.stmt, &ctx.dbc, error),
+                };
+
+                prepare_async(
+                    EntryFunction::SqlPrepareW,
+                    &ctx.dbc,
+                    &ctx.stmt,
+                    ctx.stmt_id,
+                    query,
                 )
             })
         },
@@ -1202,13 +1160,170 @@ fn parameter_metadata(parameter: flex_odbc_proto::ParameterMetadata) -> Option<P
 /// page, and `-1` otherwise. A sidecar failure is mapped from the operation
 /// reply, an unexpected response is `HY000`, and a transport failure is
 /// `08S01` with the sidecar shut down.
-/// The `SQLExecute` body, also re-run by the async worker.
-unsafe fn execute_entry(statement_handle: SQLHSTMT) -> SQLRETURN {
-    let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve_connected(statement_handle) else {
-        return SQL_INVALID_HANDLE;
+/// The synchronous inputs of a prepared `execute` request.
+struct ExecuteCommand {
+    dbc: Arc<handles::Connection>,
+    stmt: Arc<handles::Statement>,
+    statement_id: handles::StmtId,
+    bindings: Vec<(usize, ParameterBinding)>,
+    parameters: Vec<flex_odbc_proto::Parameter>,
+    parameter_warning: Option<&'static str>,
+    array: Option<array::ArrayExecution>,
+}
+
+/// Run a prepared execute command's request step.
+fn run_execute_command(command: ExecuteCommand) -> SQLRETURN {
+    let ExecuteCommand {
+        dbc,
+        stmt,
+        statement_id,
+        bindings,
+        parameters,
+        parameter_warning,
+        array,
+    } = command;
+    run_execute(ExecuteCall {
+        dbc: &dbc,
+        stmt: &stmt,
+        statement_id,
+        bindings: &bindings,
+        parameters,
+        parameter_warning,
+        array: array.as_ref(),
+    })
+}
+
+/// Validate the prepared execute and materialize its parameters without
+/// sending the request.
+fn prepare_execute(
+    dbc: &Arc<handles::Connection>,
+    stmt: &Arc<handles::Statement>,
+    statement_id: handles::StmtId,
+) -> Result<ExecuteCommand, SQLRETURN> {
+    let env = dbc.env().clone();
+
+    // Snapshot the APD before resetting execution state: a conversion
+    // failure is a validation failure and leaves the previous state alone.
+    let apd = stmt.effective_apd();
+    let ipd = stmt.ipd();
+    let bindings = apd.bound_parameters();
+    // A descriptor-set array size above one with a bound parameter requires
+    // the sidecar's parameter-array capability; with no bound parameter the
+    // size is ignored (ADR 0029).
+    let array = array::array_execution(stmt, &apd, ipd, &bindings, dbc)?;
+    // The streamed-kind rules run before the output-capability check and
+    // the data-at-execution path: a kind-8 input bound buffer is 07007.
+    // SAFETY: SQLBindParameter requires the application buffers to remain
+    // valid until the statement is executed.
+    if let Err(error) = unsafe { parameter::validate_streamed_parameters(&bindings) } {
+        stmt.diags().set(error.sql_state, 0, error.message);
+        return Err(SQL_ERROR);
+    }
+    // Fewer bound parameters than markers is 07002 before the data-at-execution
+    // branch and before any value conversion or request.
+    let prepared_query = stmt.prepared_query();
+    if let Some(return_code) = check_bound_parameter_count(
+        dbc,
+        stmt,
+        prepared_query.as_deref(),
+        &bindings,
+        array.as_ref(),
+    ) {
+        return Err(return_code);
+    }
+    let has_output = bindings
+        .iter()
+        .any(|(_, binding)| parameter::requires_output_capability(binding));
+    let data_at_execution = array::data_at_execution_targets(&bindings, array.as_ref());
+    if !data_at_execution.is_empty() {
+        return Err(begin_data_at_execution(
+            NeedDataSetup {
+                dbc,
+                env: &env,
+                stmt,
+                bindings,
+                array: array.as_ref(),
+                has_output,
+                data_at_execution,
+            },
+            handles::DataAtExecutionTarget::Prepared,
+        ));
+    }
+
+    // The execute request carries no query text; reserve the envelope and
+    // fixed fields in the parameter budget.
+    let reserve = parameter_reserve(request::Body::Execute(ExecuteRequest {
+        connection_id: dbc.connection_id().get(),
+        statement_id: WireStmtId::from(statement_id).get(),
+        max_rows: stmt.page_rows(),
+        max_bytes: HOST_PAGE_BYTES,
+        parameters: Vec::new(),
+        static_cursor: static_cursor_requested(&env, stmt),
+        row_limit: stmt.attributes().max_rows() as u64,
+    }));
+
+    let (parameters, warning) = if let Some(execution) = &array {
+        if execution.proceeded.is_empty() {
+            return Err(array::finish_all_ignored(dbc, &env, stmt, execution, None));
+        }
+        let values = array::materialize_array(
+            stmt,
+            &bindings,
+            execution,
+            None,
+            dbc.capabilities().supports_wide_decimal,
+            reserve,
+        )?;
+        (values.parameters, values.warning)
+    } else {
+        // SAFETY: SQLBindParameter requires the application buffers to
+        // remain valid until the statement is executed.
+        let values = match unsafe {
+            parameter::parameter_values_with_capabilities(
+                &bindings,
+                dbc.capabilities().supports_wide_decimal,
+                reserve,
+            )
+        } {
+            Ok(values) => values,
+            Err(error) => {
+                stmt.diags().set(error.sql_state, 0, error.message);
+                return Err(SQL_ERROR);
+            }
+        };
+        (values.parameters, values.warning)
     };
-    clear_statement_diags(&stmt);
-    if let Some(return_code) = active_phase_gate(&stmt) {
+
+    // An output-capable binding needs a sidecar that returns output values;
+    // reject before any execute frame and before a worker starts.
+    if has_output && !dbc.capabilities().supports_output_parameters {
+        stmt.diags().set(
+            SqlState::OptionalFeatureNotImplemented,
+            0,
+            "Optional feature not implemented: the sidecar does not support output parameters",
+        );
+        return Err(SQL_ERROR);
+    }
+
+    Ok(ExecuteCommand {
+        dbc: Arc::clone(dbc),
+        stmt: Arc::clone(stmt),
+        statement_id,
+        bindings,
+        parameters,
+        parameter_warning: warning,
+        array,
+    })
+}
+
+/// Validate, command-build, and either start the async worker or run the
+/// prepared execute request inline.
+fn execute(
+    dbc: &Arc<handles::Connection>,
+    stmt: &Arc<handles::Statement>,
+    statement_id: handles::StmtId,
+) -> SQLRETURN {
+    if let Some(return_code) = active_phase_gate(stmt) {
         return return_code;
     }
 
@@ -1230,115 +1345,15 @@ unsafe fn execute_entry(statement_handle: SQLHSTMT) -> SQLRETURN {
         return SQL_ERROR;
     }
 
-    let env = dbc.env().clone();
-
-    // Snapshot the APD before resetting execution state: a conversion
-    // failure is a validation failure and leaves the previous state alone.
-    let apd = stmt.effective_apd();
-    let ipd = stmt.ipd();
-    let bindings = apd.bound_parameters();
-    // A descriptor-set array size above one with a bound parameter requires
-    // the sidecar's parameter-array capability; with no bound parameter the
-    // size is ignored (ADR 0029).
-    let array = match array::array_execution(&stmt, &apd, ipd, &bindings, &dbc) {
-        Ok(array) => array,
-        Err(return_code) => return return_code,
-    };
-    // The streamed-kind rules run before the output-capability check and
-    // the data-at-execution path: a kind-8 input bound buffer is 07007.
-    // SAFETY: SQLBindParameter requires the application buffers to remain
-    // valid until the statement is executed.
-    if let Err(error) = unsafe { parameter::validate_streamed_parameters(&bindings) } {
-        stmt.diags().set(error.sql_state, 0, error.message);
-        return SQL_ERROR;
+    match prepare_execute(dbc, stmt, statement_id) {
+        Ok(command) => crate::odbc::async_exec::run_or_start(
+            EntryFunction::SqlExecute,
+            stmt,
+            command,
+            run_execute_command,
+        ),
+        Err(return_code) => return_code,
     }
-    // Fewer bound parameters than markers is 07002 before the data-at-execution
-    // branch and before any value conversion or request.
-    let prepared_query = stmt.prepared_query();
-    if let Some(return_code) = check_bound_parameter_count(
-        &dbc,
-        &stmt,
-        prepared_query.as_deref(),
-        &bindings,
-        array.as_ref(),
-    ) {
-        return return_code;
-    }
-    let has_output = bindings
-        .iter()
-        .any(|(_, binding)| parameter::requires_output_capability(binding));
-    let data_at_execution = array::data_at_execution_targets(&bindings, array.as_ref());
-    if !data_at_execution.is_empty() {
-        return begin_data_at_execution(
-            NeedDataSetup {
-                dbc: &dbc,
-                env: &env,
-                stmt: &stmt,
-                bindings,
-                array: array.as_ref(),
-                has_output,
-                data_at_execution,
-            },
-            handles::DataAtExecutionTarget::Prepared,
-        );
-    }
-
-    // The execute request carries no query text; reserve the envelope and
-    // fixed fields in the parameter budget.
-    let reserve = parameter_reserve(request::Body::Execute(ExecuteRequest {
-        connection_id: dbc.connection_id().get(),
-        statement_id: WireStmtId::from(stmt_id).get(),
-        max_rows: stmt.page_rows(),
-        max_bytes: HOST_PAGE_BYTES,
-        parameters: Vec::new(),
-        static_cursor: static_cursor_requested(&env, &stmt),
-        row_limit: stmt.attributes().max_rows() as u64,
-    }));
-
-    let (parameters, warning) = if let Some(execution) = &array {
-        if execution.proceeded.is_empty() {
-            return array::finish_all_ignored(&dbc, &env, &stmt, execution, None);
-        }
-        let values = match array::materialize_array(
-            &stmt,
-            &bindings,
-            execution,
-            None,
-            dbc.capabilities().supports_wide_decimal,
-            reserve,
-        ) {
-            Ok(values) => values,
-            Err(return_code) => return return_code,
-        };
-        (values.parameters, values.warning)
-    } else {
-        // SAFETY: SQLBindParameter requires the application buffers to
-        // remain valid until the statement is executed.
-        let values = match unsafe {
-            parameter::parameter_values_with_capabilities(
-                &bindings,
-                dbc.capabilities().supports_wide_decimal,
-                reserve,
-            )
-        } {
-            Ok(values) => values,
-            Err(error) => {
-                stmt.diags().set(error.sql_state, 0, error.message);
-                return SQL_ERROR;
-            }
-        };
-        (values.parameters, values.warning)
-    };
-
-    run_execute(ExecuteCall {
-        dbc: &dbc,
-        stmt: &stmt,
-        statement_id: stmt_id,
-        bindings: &bindings,
-        parameters,
-        parameter_warning: warning,
-        array: array.as_ref(),
-    })
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
@@ -1349,16 +1364,13 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let handle_bits = statement_handle as usize;
-                crate::odbc::async_exec::run_async_capable(
-                    "SQLExecute",
-                    StmtCtx::resolve(statement_handle).ok().map(|ctx| ctx.stmt),
-                    move || {
-                        // SAFETY: the handle value forwarded from the caller is
-                        // unchanged for the duration of the call.
-                        unsafe { execute_entry(handle_bits as SQLHSTMT) }
-                    },
-                )
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) =
+                    StmtCtx::resolve_connected(statement_handle)
+                else {
+                    return SQL_INVALID_HANDLE;
+                };
+                clear_statement_diags(&stmt);
+                execute(&dbc, &stmt, stmt_id)
             })
         },
         String::new,
@@ -2199,6 +2211,39 @@ pub unsafe extern "system" fn SQLPutData(
     )
 }
 
+/// The synchronous inputs of a `more_results` request.
+struct MoreResultsCommand {
+    dbc: Arc<handles::Connection>,
+    stmt: Arc<handles::Statement>,
+    statement_id: handles::StmtId,
+}
+
+/// Resolve the host-local `SQLMoreResults` paths and otherwise build the
+/// request command.
+fn prepare_more_results(
+    dbc: &Arc<handles::Connection>,
+    stmt: &Arc<handles::Statement>,
+    statement_id: handles::StmtId,
+) -> Result<MoreResultsCommand, SQLRETURN> {
+    if stmt.has_streamed_phase() {
+        if stmt.streamed_advance_set() {
+            stmt.diags().record_return(SQL_PARAM_DATA_AVAILABLE);
+            return Err(SQL_PARAM_DATA_AVAILABLE);
+        }
+        stmt.discard_streamed();
+        stmt.close_cursor();
+        return Err(finish_dbc(stmt.diags(), dbc.env(), dbc, Ok(SqlOk::NoData)));
+    }
+    if !stmt.is_executed() {
+        return Err(finish_dbc(stmt.diags(), dbc.env(), dbc, Ok(SqlOk::NoData)));
+    }
+    Ok(MoreResultsCommand {
+        dbc: Arc::clone(dbc),
+        stmt: Arc::clone(stmt),
+        statement_id,
+    })
+}
+
 /// Shared path behind `SQLMoreResults`: advance the statement to the sidecar's
 /// next result set or row count.
 ///
@@ -2215,22 +2260,30 @@ pub unsafe extern "system" fn SQLPutData(
 /// is mapped through the operation reply, an unexpected response is `HY000`,
 /// and a transport failure is `08S01` with the sidecar shut down.
 fn more_results(
-    dbc: &handles::Connection,
-    stmt: &handles::Statement,
+    dbc: &Arc<handles::Connection>,
+    stmt: &Arc<handles::Statement>,
     statement_id: handles::StmtId,
 ) -> SQLRETURN {
-    if stmt.has_streamed_phase() {
-        if stmt.streamed_advance_set() {
-            stmt.diags().record_return(SQL_PARAM_DATA_AVAILABLE);
-            return SQL_PARAM_DATA_AVAILABLE;
-        }
-        stmt.discard_streamed();
-        stmt.close_cursor();
-        return finish_dbc(stmt.diags(), dbc.env(), dbc, Ok(SqlOk::NoData));
+    match prepare_more_results(dbc, stmt, statement_id) {
+        Ok(command) => crate::odbc::async_exec::run_or_start(
+            EntryFunction::SqlMoreResults,
+            stmt,
+            command,
+            run_more_results,
+        ),
+        Err(return_code) => return_code,
     }
-    if !stmt.is_executed() {
-        return finish_dbc(stmt.diags(), dbc.env(), dbc, Ok(SqlOk::NoData));
-    }
+}
+
+/// Request step for `SQLMoreResults`.
+fn run_more_results(command: MoreResultsCommand) -> SQLRETURN {
+    let MoreResultsCommand {
+        dbc,
+        stmt,
+        statement_id,
+    } = command;
+    let dbc = &*dbc;
+    let stmt = &*stmt;
     let env = dbc.env().clone();
 
     let row_limit = stmt.attributes().max_rows();
@@ -2342,19 +2395,6 @@ fn more_results(
     }
 }
 
-/// `SQLMoreResults`: advance to the next result set or row count of a batch.
-/// The `SQLMoreResults` body, also re-run by the async worker.
-unsafe fn more_results_entry(statement_handle: SQLHSTMT) -> SQLRETURN {
-    let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve_connected(statement_handle) else {
-        return SQL_INVALID_HANDLE;
-    };
-    clear_statement_diags(&stmt);
-    if let Some(return_code) = need_data_gate(&stmt) {
-        return return_code;
-    }
-    more_results(&dbc, &stmt, stmt_id)
-}
-
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLMoreResults(statement_handle: SQLHSTMT) -> SQLRETURN {
     crate::odbc::ffi::trace::traced_handle(
@@ -2363,16 +2403,16 @@ pub unsafe extern "system" fn SQLMoreResults(statement_handle: SQLHSTMT) -> SQLR
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let handle_bits = statement_handle as usize;
-                crate::odbc::async_exec::run_async_capable(
-                    "SQLMoreResults",
-                    StmtCtx::resolve(statement_handle).ok().map(|ctx| ctx.stmt),
-                    move || {
-                        // SAFETY: the handle value forwarded from the caller is
-                        // unchanged for the duration of the call.
-                        unsafe { more_results_entry(handle_bits as SQLHSTMT) }
-                    },
-                )
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) =
+                    StmtCtx::resolve_connected(statement_handle)
+                else {
+                    return SQL_INVALID_HANDLE;
+                };
+                clear_statement_diags(&stmt);
+                if let Some(return_code) = need_data_gate(&stmt) {
+                    return return_code;
+                }
+                more_results(&dbc, &stmt, stmt_id)
             })
         },
         String::new,
@@ -2845,28 +2885,6 @@ pub unsafe extern "system" fn SQLNumParams(
 /// well-formed record is cached per statement and parameter number for the
 /// current query, so repeated calls send no request; failures, malformed
 /// replies, and transport errors are never cached.
-/// The `SQLDescribeParam` body, also re-run by the async worker.
-unsafe fn describe_param_entry(
-    statement_handle: SQLHSTMT,
-    parameter_number: SQLUSMALLINT,
-    data_type_ptr: *mut SQLSMALLINT,
-    parameter_size_ptr: *mut SQLULEN,
-    decimal_digits_ptr: *mut SQLSMALLINT,
-    nullable_ptr: *mut SQLSMALLINT,
-) -> SQLRETURN {
-    let Ok(ctx) = StmtCtx::resolve_connected(statement_handle) else {
-        return SQL_INVALID_HANDLE;
-    };
-    describe_param(
-        ctx,
-        parameter_number,
-        data_type_ptr,
-        parameter_size_ptr,
-        decimal_digits_ptr,
-        nullable_ptr,
-    )
-}
-
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLDescribeParam(
     statement_handle: SQLHSTMT,
@@ -2882,28 +2900,16 @@ pub unsafe extern "system" fn SQLDescribeParam(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let handle_bits = statement_handle as usize;
-                let data_type_bits = data_type_ptr as usize;
-                let parameter_size_bits = parameter_size_ptr as usize;
-                let decimal_digits_bits = decimal_digits_ptr as usize;
-                let nullable_bits = nullable_ptr as usize;
-                crate::odbc::async_exec::run_async_capable(
-                    "SQLDescribeParam",
-                    StmtCtx::resolve(statement_handle).ok().map(|ctx| ctx.stmt),
-                    move || {
-                        // SAFETY: the pointer values forwarded from the caller
-                        // are unchanged for the duration of the call.
-                        unsafe {
-                            describe_param_entry(
-                                handle_bits as SQLHSTMT,
-                                parameter_number,
-                                data_type_bits as *mut SQLSMALLINT,
-                                parameter_size_bits as *mut SQLULEN,
-                                decimal_digits_bits as *mut SQLSMALLINT,
-                                nullable_bits as *mut SQLSMALLINT,
-                            )
-                        }
-                    },
+                let Ok(ctx) = StmtCtx::resolve_connected(statement_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                describe_param(
+                    ctx,
+                    parameter_number,
+                    data_type_ptr,
+                    parameter_size_ptr,
+                    decimal_digits_ptr,
+                    nullable_ptr,
                 )
             })
         },
@@ -2917,6 +2923,145 @@ pub unsafe extern "system" fn SQLDescribeParam(
             )
         },
     )
+}
+
+/// The output pointer bits of `SQLDescribeParam` (raw pointers are not `Send`).
+#[derive(Clone, Copy)]
+struct DescribeParamOutputs {
+    data_type: usize,
+    parameter_size: usize,
+    decimal_digits: usize,
+    nullable: usize,
+}
+
+/// The synchronous inputs of a `describe_param` request.
+struct DescribeParamCommand {
+    dbc: Arc<handles::Connection>,
+    stmt: Arc<handles::Statement>,
+    statement_id: handles::StmtId,
+    parameter_number: SQLUSMALLINT,
+    generation: u64,
+    outputs: DescribeParamOutputs,
+}
+
+/// Write a `SQLDescribeParam` record into the caller's non-null outputs.
+fn write_describe_param_outputs(
+    env: &handles::Environment,
+    metadata: ParameterMetadata,
+    outputs: DescribeParamOutputs,
+) {
+    let data_type_ptr = outputs.data_type as *mut SQLSMALLINT;
+    if !data_type_ptr.is_null() {
+        // The ODBC 2.x environment reports the 2.x datetime concise codes.
+        // SAFETY: the pointer value forwarded from the caller is unchanged for
+        // the duration of the call and the null check guards the write.
+        unsafe { *data_type_ptr = env.sql_type_for_app(metadata.data_type) };
+    }
+    let parameter_size_ptr = outputs.parameter_size as *mut SQLULEN;
+    if !parameter_size_ptr.is_null() {
+        // SAFETY: checked non-null above.
+        unsafe {
+            *parameter_size_ptr = SQLULEN::try_from(metadata.column_size).unwrap_or(SQLULEN::MAX);
+        }
+    }
+    let decimal_digits_ptr = outputs.decimal_digits as *mut SQLSMALLINT;
+    if !decimal_digits_ptr.is_null() {
+        // SAFETY: checked non-null above.
+        unsafe {
+            *decimal_digits_ptr =
+                SQLSMALLINT::try_from(metadata.decimal_digits).unwrap_or(SQLSMALLINT::MAX);
+        }
+    }
+    let nullable_ptr = outputs.nullable as *mut SQLSMALLINT;
+    if !nullable_ptr.is_null() {
+        // SAFETY: checked non-null above.
+        unsafe { *nullable_ptr = metadata.nullable };
+    }
+}
+
+/// Request step for `SQLDescribeParam`.
+fn run_describe_param(command: DescribeParamCommand) -> SQLRETURN {
+    let DescribeParamCommand {
+        dbc,
+        stmt,
+        statement_id,
+        parameter_number,
+        generation,
+        outputs,
+    } = command;
+    let env = dbc.env().clone();
+    let metadata = match env.request_with_connection(
+        &dbc,
+        |connection_id| {
+            request::Body::DescribeParam(DescribeParamRequest {
+                connection_id,
+                statement_id: WireStmtId::from(statement_id).get(),
+                parameter_number: u32::from(parameter_number),
+            })
+        },
+        dbc.attributes().connection_timeout(),
+    ) {
+        Ok(response::Body::DescribeParam(reply)) if reply.success => match reply.parameter {
+            Some(parameter) => match parameter_metadata(parameter) {
+                Some(metadata) => metadata,
+                None => {
+                    stmt.diags().set(
+                        SqlState::GeneralError,
+                        0,
+                        "The sidecar returned malformed parameter metadata",
+                    );
+                    return SQL_ERROR;
+                }
+            },
+            None => {
+                stmt.diags().set(
+                    SqlState::GeneralError,
+                    0,
+                    "The sidecar returned no parameter metadata",
+                );
+                return SQL_ERROR;
+            }
+        },
+        Ok(response::Body::DescribeParam(reply)) => {
+            let state = if reply.sql_state.is_empty() {
+                "HY000"
+            } else {
+                reply.sql_state.as_str()
+            };
+            let message = if reply.error_message.is_empty() {
+                "The sidecar rejected SQLDescribeParam"
+            } else {
+                reply.error_message.as_str()
+            };
+            stmt.diags().set_reply(
+                &reply.diagnostics,
+                crate::odbc::diag::DiagRecord::new(state, 0, message),
+                SQL_ERROR,
+            );
+            return SQL_ERROR;
+        }
+        Ok(_) => {
+            stmt.diags()
+                .unexpected_reply(SqlState::GeneralError, "describe_param");
+            return SQL_ERROR;
+        }
+        Err(error) => {
+            return finish_dbc(
+                stmt.diags(),
+                &env,
+                &dbc,
+                Err(request_failure(
+                    error,
+                    SqlState::ConnectionTimeoutExpired,
+                    SqlState::CommunicationLinkFailure,
+                    "",
+                )),
+            );
+        }
+    };
+    stmt.cache_describe_param(parameter_number, metadata, generation);
+    write_describe_param_outputs(&env, metadata, outputs);
+    SQL_SUCCESS
 }
 
 fn describe_param(
@@ -2951,7 +3096,12 @@ fn describe_param(
         return SQL_ERROR;
     }
 
-    let env = dbc.env().clone();
+    let outputs = DescribeParamOutputs {
+        data_type: data_type_ptr as usize,
+        parameter_size: parameter_size_ptr as usize,
+        decimal_digits: decimal_digits_ptr as usize,
+        nullable: nullable_ptr as usize,
+    };
 
     // The prepared statement's parameter metadata is fixed until the query
     // state changes. A hit writes the same outputs without a round trip; only a
@@ -2959,105 +3109,25 @@ fn describe_param(
     // before the request so a late reply after an invalidation cannot install
     // stale metadata.
     let generation = stmt.describe_param_generation();
-    let metadata = if let Some(metadata) = stmt.cached_describe_param(parameter_number) {
-        metadata
-    } else {
-        let metadata = match env.request_with_connection(
-            &dbc,
-            |connection_id| {
-                request::Body::DescribeParam(DescribeParamRequest {
-                    connection_id,
-                    statement_id: WireStmtId::from(stmt_id).get(),
-                    parameter_number: u32::from(parameter_number),
-                })
-            },
-            dbc.attributes().connection_timeout(),
-        ) {
-            Ok(response::Body::DescribeParam(reply)) if reply.success => match reply.parameter {
-                Some(parameter) => match parameter_metadata(parameter) {
-                    Some(metadata) => metadata,
-                    None => {
-                        stmt.diags().set(
-                            SqlState::GeneralError,
-                            0,
-                            "The sidecar returned malformed parameter metadata",
-                        );
-                        return SQL_ERROR;
-                    }
-                },
-                None => {
-                    stmt.diags().set(
-                        SqlState::GeneralError,
-                        0,
-                        "The sidecar returned no parameter metadata",
-                    );
-                    return SQL_ERROR;
-                }
-            },
-            Ok(response::Body::DescribeParam(reply)) => {
-                let state = if reply.sql_state.is_empty() {
-                    "HY000"
-                } else {
-                    reply.sql_state.as_str()
-                };
-                let message = if reply.error_message.is_empty() {
-                    "The sidecar rejected SQLDescribeParam"
-                } else {
-                    reply.error_message.as_str()
-                };
-                stmt.diags().set_reply(
-                    &reply.diagnostics,
-                    crate::odbc::diag::DiagRecord::new(state, 0, message),
-                    SQL_ERROR,
-                );
-                return SQL_ERROR;
-            }
-            Ok(_) => {
-                stmt.diags()
-                    .unexpected_reply(SqlState::GeneralError, "describe_param");
-                return SQL_ERROR;
-            }
-            Err(error) => {
-                return finish_dbc(
-                    stmt.diags(),
-                    &env,
-                    &dbc,
-                    Err(request_failure(
-                        error,
-                        SqlState::ConnectionTimeoutExpired,
-                        SqlState::CommunicationLinkFailure,
-                        "",
-                    )),
-                );
-            }
-        };
-        stmt.cache_describe_param(parameter_number, metadata, generation);
-        metadata
-    };
+    if let Some(metadata) = stmt.cached_describe_param(parameter_number) {
+        write_describe_param_outputs(dbc.env(), metadata, outputs);
+        return SQL_SUCCESS;
+    }
 
-    if !data_type_ptr.is_null() {
-        // The ODBC 2.x environment reports the 2.x datetime concise codes.
-        // SAFETY: checked non-null above.
-        unsafe { *data_type_ptr = env.sql_type_for_app(metadata.data_type) };
-    }
-    if !parameter_size_ptr.is_null() {
-        // SAFETY: checked non-null above.
-        unsafe {
-            *parameter_size_ptr = SQLULEN::try_from(metadata.column_size).unwrap_or(SQLULEN::MAX);
-        }
-    }
-    if !decimal_digits_ptr.is_null() {
-        // SAFETY: checked non-null above.
-        unsafe {
-            *decimal_digits_ptr =
-                SQLSMALLINT::try_from(metadata.decimal_digits).unwrap_or(SQLSMALLINT::MAX);
-        }
-    }
-    if !nullable_ptr.is_null() {
-        // SAFETY: checked non-null above.
-        unsafe { *nullable_ptr = metadata.nullable };
-    }
-    SQL_SUCCESS
+    let command = DescribeParamCommand {
+        dbc: Arc::clone(&dbc),
+        stmt: Arc::clone(&stmt),
+        statement_id: stmt_id,
+        parameter_number,
+        generation,
+        outputs,
+    };
+    crate::odbc::async_exec::run_or_start(
+        EntryFunction::SqlDescribeParam,
+        &stmt,
+        command,
+        run_describe_param,
+    )
 }
 
 /// Bind a result column to an application data buffer, or unbind it.

@@ -9,6 +9,7 @@ use flex_odbc_proto::{OutputParameter, Page, Result as ResultMeta, Row, SetPosOp
 use super::connection::Connection;
 use super::ids::{DescId, StmtId};
 use super::lock;
+use crate::odbc::async_exec::EntryFunction;
 use crate::odbc::convert::parameter::ParameterArray;
 use crate::odbc::descriptor::{
     ColumnBinding, Descriptor, DescriptorKind, ParameterBinding, ParameterMetadata,
@@ -840,7 +841,7 @@ struct AsyncStatus {
 /// One statement-level asynchronous operation.
 #[derive(Debug, Clone, Copy)]
 struct AsyncOperation {
-    tag: &'static str,
+    tag: EntryFunction,
     status: AsyncStatus,
 }
 
@@ -951,14 +952,14 @@ impl Statement {
         lock(&self.async_op).is_some()
     }
 
-    /// The original function name of the in-flight asynchronous operation.
-    pub(crate) fn async_tag(&self) -> Option<&'static str> {
+    /// The original function of the in-flight asynchronous operation.
+    pub(crate) fn async_tag(&self) -> Option<EntryFunction> {
         lock(&self.async_op).map(|operation| operation.tag)
     }
 
     /// Record the start of an asynchronous operation. Returns false when one
     /// is already in flight.
-    pub(crate) fn begin_async(&self, tag: &'static str) -> bool {
+    pub(crate) fn begin_async(&self, tag: EntryFunction) -> bool {
         let mut slot = lock(&self.async_op);
         if slot.is_some() {
             return false;
@@ -3085,6 +3086,25 @@ mod tests {
 
         statement.effective_ard().set_array_size(20_000);
         assert_eq!(statement.page_rows(), flex_odbc_proto::PROTOCOL_MAX_ROWS);
+    }
+
+    #[test]
+    fn an_async_operation_keeps_its_entry_function_tag_until_delivered() {
+        use super::AsyncPoll;
+        use crate::odbc::async_exec::EntryFunction;
+
+        let statement = Statement::new(StmtId::from(1), Connection::for_test(2));
+        assert_eq!(statement.async_tag(), None);
+        assert!(statement.begin_async(EntryFunction::SqlExecDirect));
+        assert!(!statement.begin_async(EntryFunction::SqlExecute));
+        assert_eq!(statement.async_tag(), Some(EntryFunction::SqlExecDirect));
+        assert_eq!(statement.poll_async(), AsyncPoll::Running);
+        statement.finish_async(crate::odbc::SQL_SUCCESS_WITH_INFO);
+        assert_eq!(
+            statement.poll_async(),
+            AsyncPoll::Done(crate::odbc::SQL_SUCCESS_WITH_INFO)
+        );
+        assert_eq!(statement.async_tag(), None);
     }
 
     #[test]

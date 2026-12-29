@@ -284,8 +284,11 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
   worker runs; pass the function identity as an enum instead of
   `&'static str`.
 - **Scope.** One reviewable PR (or one per entry family).
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 H1);
-  re-verified at HEAD `45489c17`.
+- **Status.** fixed (2026-12-29, task `DP7`). Async-capable entries split into
+  a synchronous prepare step with a typed owned command and a request step run
+  by the worker; the function identity is an `EntryFunction` enum.
+  From the Grok review reconciliation (Grok 2026-12-24 H1); re-verified at HEAD
+  `45489c17`.
 
 ### DP8 — medium — DP-COHESION — `code-path`
 
@@ -624,7 +627,7 @@ were not minted as DP IDs; L10 is covered by an Accepted by design entry.
 
 | Grok | New ID | Severity | One line | Status |
 |---|---|---|---|---|
-| H1 | DP7 | High | Async execution uses panic unwinding as control flow and runs the entry body twice | open |
+| H1 | DP7 | High | Async execution uses panic unwinding as control flow and runs the entry body twice | fixed |
 | M1 | DP8 | Medium | FFI statement modules still hold the statement domain; `fetch.rs` and `exec.rs` exceed 3,000 lines | open |
 | M3 | DP9 | Medium | Domain code still posts diagnostics and returns `SQLRETURN` as a side effect | open |
 | M9 | DP10 | Medium | Long functions remain: 44 over 120 lines, 4 over 200; 30 `too_many_lines` allows in `sdk/src` | fixed |

@@ -89,7 +89,9 @@ pub(crate) fn traced_handle(
     body: impl FnOnce() -> SQLRETURN,
     format_args: impl FnOnce() -> String,
 ) -> SQLRETURN {
-    let _function = crate::odbc::async_exec::enter_function(function);
+    let _function = crate::odbc::async_exec::enter_function(
+        crate::odbc::async_exec::EntryFunction::from_name(function),
+    );
     let Some(kind) = handle_kind(handle_type) else {
         return body();
     };
