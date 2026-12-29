@@ -98,7 +98,7 @@ const STATEMENT_ENTRYPOINTS: [&str; 64] = [
     "SQLCopyDesc",
 ];
 
-const STATEMENT_TESTS: [&str; 39] = [
+const STATEMENT_TESTS: [&str; 41] = [
     "header_field_ignores_rec_number_on_ard_and_explicit_descriptor",
     "cursor_name_copy_keeps_whole_encoded_characters",
     "catalog_pages_map_datetime_codes_and_binary_precision",
@@ -120,6 +120,8 @@ const STATEMENT_TESTS: [&str; 39] = [
     "a_one_row_fetch_reuses_the_scratch_buffers",
     "a_bound_fetch_reuses_the_binding_buffer",
     "a_failed_fetch_still_sets_the_fetch_family",
+    "forward_only_fetch_across_pages_preserves_rows_and_limit",
+    "failed_forward_page_request_leaves_the_cursor_retryable",
     "install_result_leaves_no_ird_records_for_a_rejected_static_page",
     "need_data_blocks_the_statement_entrypoints",
     "invalid_statement_encoding_posts_22018",

@@ -1742,6 +1742,318 @@ mod tests {
         free_connected_statement(env, dbc, stmt_id);
     }
 
+    fn fetch_test_column() -> Column {
+        Column {
+            name: "id".to_owned(),
+            type_code: 4,
+            column_size: 10,
+            decimal_digits: 0,
+            nullable: true,
+            nullability: None,
+            detail: None,
+        }
+    }
+
+    fn fetch_test_row(number: i64) -> Row {
+        Row {
+            bookmark: 0,
+            cells: vec![Cell {
+                null: false,
+                value: Some(flex_odbc_proto::Value {
+                    kind: Some(value::Kind::Integer(number)),
+                }),
+            }],
+        }
+    }
+
+    fn fetch_test_page(numbers: impl IntoIterator<Item = i64>, has_more: bool) -> Page {
+        Page {
+            rows: numbers.into_iter().map(fetch_test_row).collect(),
+            has_more,
+            ..Default::default()
+        }
+    }
+
+    fn bind_slong_column(
+        stmt: handles::StmtId,
+        value: &mut i32,
+        indicator: &mut SQLLEN,
+    ) -> SQLRETURN {
+        // SAFETY: the bound buffers outlive the binding and match SQL_C_SLONG.
+        unsafe {
+            SQLBindCol(
+                handles::to_handle(stmt.get()),
+                1,
+                SQL_C_SLONG,
+                (value as *mut i32).cast(),
+                std::mem::size_of::<i32>() as SQLLEN,
+                indicator,
+            )
+        }
+    }
+
+    fn statement_row_number(stmt: handles::StmtId) -> (SQLRETURN, SQLULEN) {
+        let mut number: SQLULEN = 0;
+        // SAFETY: the statement token is live and the output buffer is
+        // `SQLULEN`-sized.
+        let return_code = unsafe {
+            SQLGetStmtAttr(
+                handles::to_handle(stmt.get()),
+                SQL_ATTR_ROW_NUMBER,
+                (&mut number as *mut SQLULEN).cast(),
+                std::mem::size_of::<SQLULEN>() as SQLINTEGER,
+                std::ptr::null_mut(),
+            )
+        };
+        (return_code, number)
+    }
+
+    fn forward_pages_environment(
+        continuation: fn() -> Page,
+    ) -> (handles::EnvId, handles::DbcId, handles::StmtId, TestServer) {
+        detail_environment(move |request| match &request.body {
+            Some(request::Body::Fetch(_)) => OperationResponse {
+                success: true,
+                page: Some(continuation()),
+                ..Default::default()
+            },
+            _ => OperationResponse {
+                success: true,
+                ..Default::default()
+            },
+        })
+    }
+
+    fn install_bound_forward_page(
+        stmt: handles::StmtId,
+        initial: Page,
+        limit: usize,
+        value: &mut i32,
+        indicator: &mut SQLLEN,
+    ) {
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        assert_eq!(
+            install_result(
+                &statement,
+                flex_odbc_proto::Result {
+                    columns: vec![fetch_test_column()],
+                },
+                initial,
+                limit,
+                CursorType::ForwardOnly,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(bind_slong_column(stmt, value, indicator), SQL_SUCCESS);
+    }
+
+    fn forward_page_rows_and_get_data() {
+        let (env, dbc, stmt, _server) =
+            forward_pages_environment(|| fetch_test_page([2, 3], false));
+        let mut value: i32 = 0;
+        let mut indicator: SQLLEN = 0;
+        install_bound_forward_page(
+            stmt,
+            fetch_test_page([1], true),
+            0,
+            &mut value,
+            &mut indicator,
+        );
+
+        for (expected, row_number) in [(1, 1), (2, 2)] {
+            value = 0;
+            indicator = 0;
+            // SAFETY: the statement token is live and the bound buffers outlive
+            // the call.
+            assert_eq!(
+                unsafe { SQLFetch(handles::to_handle(stmt.get())) },
+                SQL_SUCCESS,
+                "fetch row {expected}"
+            );
+            assert_eq!((value, indicator), (expected, 4));
+            assert_eq!(
+                statement_row_number(stmt),
+                (SQL_SUCCESS, row_number),
+                "row number after row {expected}"
+            );
+            if expected == 2 {
+                let mut text = [0u8; 32];
+                let mut text_indicator: SQLLEN = -1;
+                // SAFETY: the statement token is live and the text buffer has
+                // 32 writable bytes.
+                let get_data = unsafe {
+                    SQLGetData(
+                        handles::to_handle(stmt.get()),
+                        1,
+                        crate::odbc::convert::types::SQL_C_CHAR,
+                        text.as_mut_ptr().cast(),
+                        text.len() as SQLLEN,
+                        &mut text_indicator,
+                    )
+                };
+                assert_eq!(get_data, SQL_SUCCESS);
+                assert_eq!(&text[..1], b"2");
+                assert_eq!(text[1], 0);
+                assert_eq!(text_indicator, 1);
+            }
+        }
+
+        value = 0;
+        indicator = 0;
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt.get())) },
+            SQL_SUCCESS
+        );
+        assert_eq!((value, indicator), (3, 4));
+        assert_eq!(statement_row_number(stmt), (SQL_SUCCESS, 3));
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt.get())) },
+            SQL_NO_DATA
+        );
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt.get())) },
+            SQL_NO_DATA
+        );
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    fn forward_page_max_rows() {
+        let (env, dbc, stmt, _server) =
+            forward_pages_environment(|| fetch_test_page([2, 3, 4], true));
+        // SAFETY: the statement token is live and integer attributes are passed
+        // by value in ValuePtr.
+        assert_eq!(
+            unsafe {
+                SQLSetStmtAttr(
+                    handles::to_handle(stmt.get()),
+                    SQL_ATTR_MAX_ROWS,
+                    3 as SQLPOINTER,
+                    0,
+                )
+            },
+            SQL_SUCCESS
+        );
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        let limit = statement.attributes().max_rows();
+        assert_eq!(limit, 3);
+        let mut value: i32 = 0;
+        let mut indicator: SQLLEN = 0;
+        install_bound_forward_page(
+            stmt,
+            fetch_test_page([1], true),
+            limit,
+            &mut value,
+            &mut indicator,
+        );
+        for (expected, row_number) in [(1, 1), (2, 2), (3, 3)] {
+            value = 0;
+            indicator = 0;
+            // SAFETY: the statement token is live and the bound buffers outlive
+            // the call.
+            assert_eq!(
+                unsafe { SQLFetch(handles::to_handle(stmt.get())) },
+                SQL_SUCCESS,
+                "fetch limit row {expected}"
+            );
+            assert_eq!((value, indicator), (expected, 4));
+            assert_eq!(statement_row_number(stmt), (SQL_SUCCESS, row_number));
+        }
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt.get())) },
+            SQL_NO_DATA
+        );
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt.get())) },
+            SQL_NO_DATA
+        );
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    /// The rows, row numbers, `SQLGetData`, `SQL_NO_DATA`, and
+    /// `SQL_ATTR_MAX_ROWS` behavior stay unchanged across a forward-only page
+    /// boundary while the consumed page rows are released before the request.
+    #[test]
+    fn forward_only_fetch_across_pages_preserves_rows_and_limit() {
+        forward_page_rows_and_get_data();
+        forward_page_max_rows();
+    }
+
+    /// A failed forward-only page request installs no page: the current row,
+    /// row number, `has_more`, and retryability are kept.
+    #[test]
+    fn failed_forward_page_request_leaves_the_cursor_retryable() {
+        let (env_id, sidecar, _server) = failing_fetch_environment();
+        let dbc_id = handles::alloc_dbc(env_id, handles::WireConnId::new(1)).expect("dbc");
+        handles::get_dbc(dbc_id).expect("dbc").mark_connected();
+        let stmt_id = handles::alloc_stmt(dbc_id).expect("stmt");
+        let statement = handles::get_stmt(stmt_id).expect("stmt");
+        assert_eq!(
+            install_result(
+                &statement,
+                flex_odbc_proto::Result {
+                    columns: vec![fetch_test_column()],
+                },
+                fetch_test_page([1], true),
+                0,
+                CursorType::ForwardOnly,
+            ),
+            SQL_SUCCESS
+        );
+
+        // SAFETY: the statement token is live and connected.
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt_id.get())) },
+            SQL_SUCCESS
+        );
+        let cursor_state = || {
+            let (cursor, generation) = statement.take_cursor();
+            let state = {
+                let result_set = cursor.as_ref().expect("result set");
+                (
+                    result_set.cursor.row_number(),
+                    result_set.cursor.current_row().cloned(),
+                    result_set
+                        .cursor
+                        .needs_page(CursorType::ForwardOnly, 0, 0, 1),
+                    result_set.cursor.current_is_valid(),
+                )
+            };
+            statement.restore_cursor(cursor, generation);
+            state
+        };
+        let positioned = cursor_state();
+        assert_eq!(positioned.0, 1);
+        assert!(positioned.1.is_some());
+        assert_eq!(positioned.2, Some(0), "has_more and not exhausted");
+        assert!(positioned.3);
+
+        // The next fetch requests a page and the transport fails.
+        // SAFETY: the statement token is live and connected.
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt_id.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_sql_state(stmt_id), "08S01");
+        assert!(sidecar.session_is_dead());
+        assert_eq!(cursor_state(), positioned);
+
+        // A retry still attempts the page request and fails instead of
+        // reporting SQL_NO_DATA.
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt_id.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_sql_state(stmt_id), "08S01");
+        assert_eq!(cursor_state(), positioned);
+        free_connected_statement(env_id, dbc_id, stmt_id);
+    }
+
     /// A rejected static page must not leave its columns in the IRD: the
     /// prepare-time metadata stays, so `SQLNumResultCols` reports the prepared
     /// count rather than the rejected result's.
@@ -2795,6 +3107,70 @@ mod tests {
                 body: Some(body),
             }))
         }
+    }
+
+    /// A sidecar that answers the handshake and fails every `FetchRequest` with
+    /// a fatal unavailable status.
+    struct FailingFetch;
+
+    #[async_trait]
+    impl SidecarService for FailingFetch {
+        async fn call(
+            &self,
+            request: TonicRequest<Request>,
+        ) -> Result<TonicResponse<Response>, Status> {
+            let request = request.into_inner();
+            let request_id = request.request_id;
+            let body = match &request.body {
+                Some(request::Body::Hello(_)) => response::Body::Hello(HelloResponse {
+                    version: PROTOCOL_VERSION,
+                    implementation: "fetch-test".to_owned(),
+                    ..Default::default()
+                }),
+                Some(request::Body::AllocEnv(_)) => response::Body::Operation(OperationResponse {
+                    success: true,
+                    ..Default::default()
+                }),
+                Some(request::Body::Fetch(_)) => {
+                    return Err(Status::unavailable("the sidecar is gone"));
+                }
+                _ => response::Body::Operation(OperationResponse {
+                    success: true,
+                    ..Default::default()
+                }),
+            };
+            Ok(TonicResponse::new(Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id,
+                body: Some(body),
+            }))
+        }
+    }
+
+    /// An environment with a plaintext test sidecar that fails `FetchRequest`.
+    fn failing_fetch_environment() -> (handles::EnvId, Arc<Sidecar>, TestServer) {
+        let server = TestServer::start(FailingFetch);
+        let sidecar =
+            Arc::new(Sidecar::connect_grpc_plaintext(server.endpoint()).expect("sidecar"));
+        let next_request_id = crate::sidecar::run_handshake(&*sidecar, 0, WAIT).expect("handshake");
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("environment");
+        let plan = GrpcClientPlan {
+            uri_host: "127.0.0.1".to_owned(),
+            port: 1,
+            server_name: "localhost".to_owned(),
+            loopback: true,
+            cert_pem: None,
+            key_pem: None,
+            token: None,
+            token_property: None,
+            idle_timeout: None,
+            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
+            pin: None,
+            launch: None,
+        };
+        env.install_sidecar(sidecar.clone(), plan, next_request_id);
+        (env_id, sidecar, server)
     }
 
     /// An environment with a plaintext test sidecar installed, as in the

@@ -702,6 +702,16 @@ impl Cursor {
         self.read_state = None;
     }
 
+    /// Release the consumed row buffer of a forward-only page before its
+    /// continuation is requested, so the old rows do not stay allocated across
+    /// the sidecar round trip. The page's position metadata and `has_more`, the
+    /// current row, the row count, and any partial `SQLGetData` read state are
+    /// kept.
+    pub fn release_consumed_page(&mut self) {
+        self.page.rows.clear();
+        self.page.rows.shrink_to_fit();
+    }
+
     /// Advance within the buffered page, making the consumed row current.
     pub fn advance(&mut self) -> CursorStep {
         if self.exhausted {
@@ -2970,6 +2980,56 @@ mod tests {
         assert!(result_set.cursor.page.rows.is_empty());
         assert_eq!(result_set.cursor.read_state, None);
         assert_eq!(result_set.cursor.row_number(), 2);
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+    }
+
+    #[test]
+    fn releasing_consumed_forward_only_rows_keeps_page_state() {
+        let mut initial = page(1, true);
+        initial.first_row = 1;
+        initial.row_count = 5;
+        let mut result_set = ResultSet::new(result(), initial);
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.advance(), CursorStep::More);
+        let current = result_set.cursor.current_row().cloned();
+        let state = Some(read_state());
+        result_set.cursor.read_state = state.clone();
+        result_set.cursor.mark_row_deleted_in_place(4);
+
+        result_set.cursor.release_consumed_page();
+
+        assert!(result_set.cursor.page.rows.is_empty());
+        assert_eq!(result_set.cursor.page.rows.capacity(), 0);
+        assert!(result_set.cursor.page.has_more);
+        assert_eq!(result_set.cursor.page.first_row, 1);
+        assert_eq!(result_set.cursor.page.row_count, 5);
+        assert!(!result_set.cursor.exhausted);
+        assert_eq!(result_set.cursor.next_row, 1);
+        assert_eq!(result_set.cursor.delivered, 1);
+        assert_eq!(result_set.cursor.limit, None);
+        assert_eq!(result_set.cursor.read_state, state);
+        assert_eq!(result_set.cursor.current_row(), current.as_ref());
+        assert_eq!(result_set.cursor.row_number(), 1);
+        assert!(result_set.cursor.current_is_valid());
+        assert!(result_set.cursor.row_is_deleted(4));
+        assert_eq!(result_set.cursor.advance(), CursorStep::More);
+        assert_eq!(
+            result_set
+                .cursor
+                .needs_page(CursorType::ForwardOnly, 0, 0, 1),
+            Some(0)
+        );
+
+        assert!(
+            result_set
+                .cursor
+                .absorb(page(2, false), CursorType::ForwardOnly, 0)
+                .expect("absorb continuation page")
+        );
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.row_number(), 2);
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.row_number(), 3);
         assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
     }
 

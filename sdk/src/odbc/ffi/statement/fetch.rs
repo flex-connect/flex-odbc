@@ -1523,7 +1523,7 @@ unsafe fn fetch_forward_only(
         }
 
         let next_start_row = {
-            let Some(result_set) = cursor.as_ref() else {
+            let Some(result_set) = cursor.as_mut() else {
                 stmt.diags().set(
                     SqlState::FunctionSequenceError,
                     0,
@@ -1531,12 +1531,18 @@ unsafe fn fetch_forward_only(
                 );
                 return SQL_ERROR;
             };
-            result_set.cursor.needs_page(
+            let next_start_row = result_set.cursor.needs_page(
                 CursorType::ForwardOnly,
                 0,
                 scratch.outcomes.len(),
                 plan.rowset_size,
-            )
+            );
+            if next_start_row.is_some() {
+                // Drop the consumed forward-only rows before the sidecar round
+                // trip so the old page buffer is not held alongside the new one.
+                result_set.cursor.release_consumed_page();
+            }
+            next_start_row
         };
         let Some(next_start_row) = next_start_row else {
             break;
