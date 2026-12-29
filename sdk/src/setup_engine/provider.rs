@@ -30,6 +30,15 @@ pub const MAX_PROVIDER_RESPONSE_BYTES: usize = 1024 * 1024;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
+/// Test-only count of provider pipe threads spawned.
+#[cfg(test)]
+static PIPE_THREADS_SPAWNED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Test-only count of children reaped.
+#[cfg(test)]
+static CHILDREN_REAPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Test seam: a non-zero override shortens the deadline used by
 /// [`SetupProvider::from_config`] so a conformance test can observe a timeout
 /// without waiting for the production default. Production never sets it.
@@ -192,6 +201,8 @@ pub enum ProviderError {
     MissingStdio,
     #[error("failed to spawn the setup provider: {0}")]
     Spawn(#[source] std::io::Error),
+    #[error("could not pin the host module for the setup provider: {0}")]
+    ModulePin(#[source] PlatformError),
     #[error("failed to write the setup provider request: {0}")]
     Write(#[source] std::io::Error),
     #[error("failed to read the setup provider response: {0}")]
@@ -347,12 +358,29 @@ impl SetupProvider {
             return Err(ProviderError::MissingStdio);
         };
 
+        // Pin the module before either pipe thread can outlive this call: when
+        // the per-invocation job is unavailable, `stop_provider` drops the
+        // thread handles without a join, so a detached thread runs this DLL's
+        // code and must keep it mapped if the DLL is unloaded.
+        #[cfg(windows)]
+        if let Err(error) = platform::pin_module(platform::PinSite::Provider) {
+            if let Some(job) = job.as_ref() {
+                job.terminate();
+            }
+            reap(&mut child);
+            return Err(ProviderError::ModulePin(error));
+        }
+
         // Each pipe gets its own thread and result channel so the deadline
         // covers the write as well as the read, and neither is joined blindly.
+        #[cfg(test)]
+        PIPE_THREADS_SPAWNED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (write_tx, write_rx) = mpsc::channel();
         let writer = thread::spawn(move || {
             drop(write_tx.send(write_request(stdin, &payload)));
         });
+        #[cfg(test)]
+        PIPE_THREADS_SPAWNED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (read_tx, read_rx) = mpsc::channel();
         let reader = thread::spawn(move || {
             drop(read_tx.send(read_bounded(stdout)));
@@ -480,6 +508,8 @@ impl SetupProvider {
 }
 
 fn reap(child: &mut Child) {
+    #[cfg(test)]
+    CHILDREN_REAPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     drop(child.kill());
     drop(child.wait());
 }
@@ -869,6 +899,102 @@ mod tests {
             Err(ProviderError::Spawn(_)) => {}
             other => panic!("expected Spawn after the pin check passed, got {other:?}"),
         }
+    }
+
+    #[cfg(windows)]
+    fn launchable_cmd(dir: &std::path::Path) -> std::path::PathBuf {
+        let source = std::env::var_os("SystemRoot")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+            .join("System32")
+            .join("cmd.exe");
+        let target = dir.join("cmd.exe");
+        std::fs::copy(source, &target).expect("copy cmd.exe");
+        target
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn invoke_pins_the_module_before_spawning_the_pipe_threads() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cmd = launchable_cmd(temp.path());
+        let script = temp.path().join("respond.cmd");
+        std::fs::write(
+            &script,
+            "@echo {\"contract\":\"flex-odbc-setup/1\",\"action\":\"ok\"}\r\n",
+        )
+        .expect("write the stub provider script");
+        let provider = SetupProvider::from_command(&format!(
+            "\"{}\" /c \"{}\"",
+            cmd.display(),
+            script.display()
+        ))
+        .expect("provider");
+        let response = provider
+            .invoke(&request())
+            .expect("the stub provider returns a valid response");
+        assert_eq!(response.action, SetupAction::Ok);
+        assert!(
+            crate::platform::pinned_sites() & (1 << crate::platform::PinSite::Provider as u32) != 0,
+            "invoke pins the module before spawning the provider pipe threads"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn invoke_aborts_without_pipe_threads_when_the_module_pin_fails() {
+        use std::sync::atomic::Ordering;
+
+        use crate::platform::{Job, PinSite};
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cmd = launchable_cmd(temp.path());
+        let script = temp.path().join("respond.cmd");
+        std::fs::write(&script, "@ping -n 60 127.0.0.1 >nul\r\n")
+            .expect("write the stub provider script");
+        let provider = SetupProvider::from_command(&format!(
+            "\"{}\" /c \"{}\"",
+            cmd.display(),
+            script.display()
+        ))
+        .expect("provider");
+
+        let terminations_before = Job::terminations_for_test();
+        let spawns_before = PIPE_THREADS_SPAWNED.load(Ordering::Relaxed);
+        let reaps_before = CHILDREN_REAPED.load(Ordering::Relaxed);
+
+        let error = {
+            let _guard = PinSite::Provider.force_failure_for_test();
+            let error = provider
+                .invoke(&request())
+                .expect_err("a failed module pin aborts the invocation");
+            assert_eq!(
+                crate::platform::pinned_sites() & (1 << PinSite::Provider as u32),
+                0,
+                "a failed pin does not set the Provider pin bit"
+            );
+            error
+        };
+
+        assert!(
+            matches!(error, ProviderError::ModulePin(_)),
+            "expected ModulePin, got {error:?}"
+        );
+        assert_eq!(
+            Job::terminations_for_test(),
+            terminations_before + 1,
+            "the per-invocation job is terminated"
+        );
+        assert_eq!(
+            CHILDREN_REAPED.load(Ordering::Relaxed),
+            reaps_before + 1,
+            "the child is reaped"
+        );
+        assert_eq!(
+            PIPE_THREADS_SPAWNED.load(Ordering::Relaxed),
+            spawns_before,
+            "no pipe thread is spawned"
+        );
     }
 
     #[cfg(windows)]
