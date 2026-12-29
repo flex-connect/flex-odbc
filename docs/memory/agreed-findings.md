@@ -452,7 +452,15 @@ to 262,140 diagnostic records on one statement until the next call.
 example 1,024) and keep per-row status in the row status array, or reset the
 cap and drop records when the fetch returns. One file plus the fetch call.
 
-**Scope.** One reviewable PR. **Status:** open.
+**Scope.** One reviewable PR. **Status:** fixed (2026-12-29) —
+`MAX_FETCH_RECORDS` is the fixed constant `1_024`
+(`sdk/src/odbc/diag.rs:22`), `fetch_record_cap` still clamps
+`rowset_size * (2 * bound_columns + 2)` to `16..=1_024` (`:26-30`), and the
+fetch path still calls `set_record_cap(fetch_record_cap(...))` with the
+unchanged eviction rule and row-status array; unit tests
+`sdk/src/odbc/diag.rs` `fetch_record_cap_clamps_to_16_and_1024` and
+`fetch_cap_sink_retains_1024_and_evicts_by_rule`; fixture
+`test-harness/tests/fetch_diag_cap.rs` (4 tests).
 
 ### M11 — low — M-RESULT — `code-path`
 
@@ -795,7 +803,8 @@ of the order.
    module-pinned; one `PinSite` variant.
 7. **M9** — a metadata size check before `read_material`; lowest impact because
    the files are operator-configured TLS/token material.
-8. **M10** (medium, open) — lower the fetch diagnostic record cap; one file.
+8. **M10** (medium, fixed 2026-12-29, task M10) — lower the fetch diagnostic
+   record cap; one file.
 9. **M11** — clear consumed rows before a forward-only page request; one file.
 10. **M12** — remove the double clone in `take_positioned_row`; one file.
 11. **M13** — reap finished connection tasks in the server accept loop; one
@@ -1388,7 +1397,7 @@ is below. No source, test, spec, baseline, or other doc changed.
 
 | New ID | Grok item | Severity | Status |
 |---|---|---|---|
-| M10 | M4 — fetch diagnostic cap up to 262,140 records | medium | open |
+| M10 | M4 — fetch diagnostic cap up to 262,140 records | medium | fixed |
 | M11 | Minor 1 — old/new page overlap during fetch | low | fixed |
 | M12 | Minor 2 — static cursor row cloned twice | low | fixed |
 | M13 | Minor 4 — server `JoinSet` keeps finished tasks | low | fixed |

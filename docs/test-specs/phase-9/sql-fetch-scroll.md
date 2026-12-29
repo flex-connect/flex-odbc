@@ -3331,8 +3331,8 @@ agreed finding C4-10). Verbatim excerpts:
    - `rowset_size` is the fetch's effective rowset size (`FetchPlan.rowset_size`,
      the ARD `SQL_ATTR_ROW_ARRAY_SIZE`/`SQL_ROWSET_SIZE` value, at least 1),
    - `bound_columns = plan.bindings.len() + usize::from(plan.bookmark_binding.is_some())`,
-   - `MAX_FETCH_RECORDS = MAX_ROW_ARRAY_SIZE * 4 = 65_535 * 4 = 262_140` (hard
-     ceiling; beyond it the existing eviction rule applies).
+   - `MAX_FETCH_RECORDS = 1_024` (fixed hard ceiling; beyond it the existing
+     eviction rule applies, and per-row status stays in the row status array).
    The eviction rule is unchanged at every cap: when full, remove the **last
    (newest) class `01` warning in the current record order**, else remove the
    **first (oldest) record**; then insert at the row-number/rank position.
@@ -3399,7 +3399,7 @@ All are host-only (no `ScenarioDefinition`, no capture). One line per scenario:
 | `diag_orders_within_row_by_rank_stable` | Same-row ranking is unchanged: error, class `02`, warning, stable within each rank. | Same-row records pushed warning, class 02, error → `[error, 02000, warning]`; two same-rank records keep insertion order. | Unit `sdk/src/odbc/diag.rs` (`push_inserts_errors_before_warnings`, `push_orders_class_02_between_error_and_warning` extended with row numbers) |
 | `diag_sink_cap_configurable_and_clear_resets` | Default cap 16 for non-fetch; a raised cap retains up to that cap; `clear()` resets cap to 16 and empties the sink. | Set cap 40, push 20 → 20 retained; push 21 more → 40 retained; `clear()`; push 17 → 16 retained. Default sink: 17 pushes → 16 retained. | Unit `sdk/src/odbc/diag.rs` (`record_cap_is_configurable_and_clear_resets_it`; `sink_is_bounded` unchanged) |
 | `diag_sink_raised_cap_eviction_unchanged` | Eviction at a raised cap keeps the rule: newest warning first, else oldest error (FIFO). | Cap 32 with 31 warnings + 1 error, push error → newest warning removed, 32 records; cap 32 all errors + push → oldest removed. | Unit `sdk/src/odbc/diag.rs` (`raised_cap_evicts_newest_warning_before_errors`) |
-| `fetch_record_cap_formula_and_ceiling` | Fetch cap formula, minimum 16, and hard ceiling `MAX_FETCH_RECORDS = 262_140`. | Rowset 20, 1 bound column → 80; rowset 1, 0 bound columns → 16; rowset 10, 3 bound columns (2 + bookmark) → 10 * 8 = 80; rowset 65_535, 1 bound column → `min(262_140, 262_140)` = 262_140; rowset 65_535, 3 bound columns → capped at 262_140. | Unit `fetch_record_cap_clamps_to_16_and_262140` (helper in `fetch.rs` or `diag.rs`) |
+| `fetch_record_cap_formula_and_ceiling` | Fetch cap formula, minimum 16, and hard ceiling `MAX_FETCH_RECORDS = 1_024`. | Rowset 20, 1 bound column → 80; rowset 1, 0 bound columns → 16; rowset 10, 3 bound columns (2 + bookmark) → 10 * 8 = 80; rowset 65_535, 1 bound column → `min(262_140, 1_024)` = 1_024; rowset 65_535, 3 bound columns → capped at 1_024; rowset 100, 5 bound columns → `min(1_200, 1_024)` = 1_024. | Unit `fetch_record_cap_clamps_to_16_and_1024` (helper in `fetch.rs` or `diag.rs`) |
 | `extended_fetch_large_rowset_groups_retained` | `SQLExtendedFetch` rowset 20 over 1250 rows with `SQL_C_TYPE_DATE` on integer column `n` (`07006` per row) retains all 40 records with row numbers and order. | `SQL_SUCCESS_WITH_INFO`; RowCount 20; statuses 20 × `SQL_ROW_ERROR`; `SQL_DIAG_NUMBER` 40; records `[07006@i, 01S01@i]` for i = 1..20 in ascending row order; `SQL_DIAG_COLUMN_NUMBER` -1. | SDK conformance `test-harness/tests/statement_extended_fetch.rs` (`extended_fetch_large_rowset_groups_retained`) |
 | `extended_fetch_second_rowset_restarts_row_numbers` | `SQL_DIAG_ROW_NUMBER` is the rowset element, not the absolute result row: a second `SQLExtendedFetch` over rows 21-40 reports row numbers 1..20 again. | Second call: `SQL_SUCCESS_WITH_INFO`; RowCount 20; statuses 20 × `SQL_ROW_ERROR`; 40 records with row numbers `[1,1,2,2,...,20,20]`; columns -1. | SDK conformance `test-harness/tests/statement_extended_fetch.rs` (`extended_fetch_second_rowset_restarts_row_numbers`) |
 | `fetch_scroll_large_rowset_retains_row_error_records` | 3.x `SQLFetchScroll` rowset 20 with per-row `07006` errors retains all 20 records beyond the old 16 cap, with no `01S01`. | `SQL_ERROR` (every row errors); rows fetched 20; statuses 20 × `SQL_ROW_ERROR`; `SQL_DIAG_NUMBER` 20; records `07006` for rows 1..20 ascending, each row number i, column -1. | SDK conformance `test-harness/tests/statement_extended_fetch.rs` (or `statement_fetch_scroll.rs`) (`fetch_scroll_large_rowset_retains_row_error_records`) |
@@ -3422,7 +3422,7 @@ All are host-only (no `ScenarioDefinition`, no capture). One line per scenario:
 | `SQLFetchScroll` rowset 20, `many_rows`, column 1 `SQL_C_CHAR` BufferLength 2 | `SQL_SUCCESS_WITH_INFO` | rows fetched 20; statuses 1-9 `SQL_ROW_SUCCESS`, 10-20 `SQL_ROW_ERROR`; `SQL_DIAG_NUMBER` 11 | `22003@10` .. `22003@20` ascending, column -1 |
 | Fetch cap: rowset 20, 1 bound column | n/a | — | 80 (`20 * (2*1 + 2)`) |
 | Fetch cap: rowset 1, 0 bound columns / after `clear()` | n/a | — | 16 (minimum/default) |
-| Fetch cap: rowset 65_535, >= 1 bound column | n/a | — | 262_140 (`MAX_FETCH_RECORDS = 65_535 * 4`) |
+| Fetch cap: rowset 65_535, >= 1 bound column | n/a | — | 1_024 (`MAX_FETCH_RECORDS = 1_024`) |
 | Fetch cap: raised cap 32, mixed warnings/errors, push error | n/a | — | newest warning evicted; length 32; errors preserved |
 | Fetch cap: raised cap 32, all errors, push error | n/a | — | oldest error evicted; length 32 |
 | Extended scratch: `bound_columns = 20` | n/a | — | scratch cap at least 41 (`2*20 + 1`); one row's 20 records plus `01S01` copied without pre-copy eviction |
