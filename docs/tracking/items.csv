@@ -58,7 +58,6 @@ W15,issue,open,workflow,medium,M,2026-12-27,`Wait-ForChecks` has no general fail
 W25,issue,open,workflow,medium,L,2026-12-27,risky-path list for the second-family trigger misses security paths,,,"PT-06, PT-21",2026-12-27
 DEF-2026-12-24-perf-ci-stage2-compare-enforce,def,open,ci,medium,M,2026-12-24,CI perf job Stage 2 compare/enforce landed; Stage 3 required-check promotion remains,,,,2026-12-27
 DOC1,issue,open,docs,low,S,2026-12-28,"Repository folder layout is undocumented for several top-level and docs folders, slowing agent navigation",,,,2026-12-28
-A7,issue,open,ffi,low,L,2026-12-27,parameter array offsets use plain `+` (debug panic vs release wrap),,,"PT-18, PT-26",2026-12-27
 C4-15,issue,open,compliance,low,L,2026-12-27,bound ANSI character columns can split a DBCS character.,,,PT-18,2026-12-27
 C4-4,issue,open,compliance,low,M,2026-12-27,SQLFreeHandle(DBC) does not check `connected`.,,,PT-19,2026-12-27
 F27,issue,open,architecture,low,M,2026-12-27,"The export-surface guard cannot fail on the ""N exported symbols"" phrasing and does not scan `.claude/rules/`; counts already drift",,,PT-20,2026-12-27
@@ -67,7 +66,6 @@ G1-X2,grooming,open,architecture,low,M,2026-12-27,the normative wire rule is sta
 G2-3,grooming,open,performance,low,M,2026-12-27,Cut the fixed per-call cost of `SQLFetch` / `SQLGetData`,,,PT-15,2026-12-27
 G3-4,grooming,open,memory,low,M,2026-12-27,"the ""disconnect frees all statements"" sidecar contract is implicit and untested",,,PT-08,2026-12-27
 G5-11,grooming,open,ffi,low,L,2026-12-27,"unaligned app-pointer UB in diagnostics, descriptor, fetch, exec, and strings writes",,,PT-18,2026-12-27
-G5-12,grooming,open,ffi,low,L,2026-12-27,parameter NUL scan runs to `MAX_PARAMETER_BYTES` regardless of `buffer_length`,,,PT-18,2026-12-27
 G5-15,grooming,open,ffi,low,M,2026-12-27,`SQLSetDescRec` stores app pointers as `usize` (informational),,,PT-26,2026-12-27
 G5-2,grooming,open,ffi,low,M,2026-12-27,remaining ~30 panic sites unchanged (informational count),,,PT-26,2026-12-27
 G5-5,grooming,open,ffi,low,M,2026-12-27,`AssertUnwindSafe` and poison-recovering locks unchanged (hardening),,,PT-26,2026-12-27
@@ -143,6 +141,7 @@ A1,issue,resolved,ffi,low,M,2026-12-27,dm-proxy's 57 exports have no `catch_unwi
 A2,issue,resolved,ffi,low,M,2026-12-27,"dm-proxy forwards every export through a variadic `fn(usize, ...) -> isize` transmute",,,PT-26,2026-12-28
 A5,issue,resolved,ffi,low,M,2026-12-27,failed `UnregisterClassW` result is ignored,,,"PT-13, PT-26",2026-12-28
 A6,issue,resolved,ffi,low,M,2026-12-27,`dialog_module_handle` ignores `GetModuleHandleExW` failure,,,"PT-13, PT-26",2026-12-28
+A7,issue,resolved,ffi,low,L,2026-12-27,parameter array offsets use plain `+` (debug panic vs release wrap),,,"PT-18, PT-26",2026-12-29
 DP12,issue,resolved,design-patterns,low,L,2026-12-27,FFI code still passes statement ids as `usize`,,,PT-16,2026-12-28
 DP13,issue,resolved,design-patterns,low,M,2026-12-27,"`take_cursor` means both ""check out"" and ""discard""",,,PT-08,2026-12-28
 DP14,issue,resolved,design-patterns,low,L,2026-12-27,`Descriptor.diags` is `pub`,,,PT-16,2026-12-28
@@ -156,6 +155,7 @@ DP6,issue,resolved,design-patterns,low,L,2026-12-27,`live_handles` is `pub` thou
 F33,issue,resolved,architecture,low,M,2026-12-27,Deferred teardown notices flush only when a later request or notice takes the slot; an idle session keeps them queued,,,"PT-08, PT-26",2026-12-28
 F34,issue,resolved,architecture,low,L,2026-12-27,"`Cursor.page`, `ResultSet.result`, and `TypeInfo` fields expose proto types as `pub`",,,"PT-16, PT-26",2026-12-28
 G1-1,grooming,resolved,architecture,low,S,2026-12-27,transport runs OAuth and creates SQLSTATEs,,,PT-17,2026-12-28
+G5-12,grooming,resolved,ffi,low,L,2026-12-27,parameter NUL scan runs to `MAX_PARAMETER_BYTES` regardless of `buffer_length`,,,PT-18,2026-12-29
 G6-16,grooming,resolved,security,low,M,2026-12-27,ANSI double decode and lone-surrogate loss,,,PT-25,2026-12-28
 G6-5,grooming,resolved,security,low,M,2026-12-27,secrets in non-zeroized buffers,,,PT-25,2026-12-28
 M11,issue,resolved,memory,low,M,2026-12-27,"A page request is sent while the old page is still installed; the old page, wire buffer, and new page coexist until install.",,,"PT-14, PT-25",2026-12-29
