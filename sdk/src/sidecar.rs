@@ -2360,7 +2360,9 @@ mod tests {
             "a successful deferred write reports success to its owner once"
         );
         assert_eq!(failed.load(Ordering::SeqCst), 0);
-        let deferred = requests.try_recv().expect("the deferred notice was written");
+        let deferred = requests
+            .try_recv()
+            .expect("the deferred notice was written");
         assert!(
             matches!(&deferred.body, Some(request::Body::FreeStmt(_))),
             "the deferred notice was written"
