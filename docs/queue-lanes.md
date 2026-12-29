@@ -588,8 +588,11 @@ does two things per pass:
   never touched.
 - **Mechanical pre-repair.** Before the queue-repair decision, the monitor
   looks backward for the candidate's last guard-block event.
-  - A `fixture-freeze-blocked` block is replay-induced when `last_error` matches
-    `fixture freeze: fixture commit <sha> is not an ancestor of <tip>`. The
+  - A `fixture-freeze-blocked` block is replay-induced when the guard event's
+    `detail` matches `fixture freeze: fixture commit <sha> is not an ancestor of
+    <tip>`. A settled block's `last_error` is the triage escalate message, so
+    the monitor reads the raw guard message from the progress event detail, not
+    `last_error`. The
     monitor maps every recorded fixture commit, reviewer-start tip, triage-fix,
     and review-fix-done SHA through `Get-TaskReplayCommitMap` /
     `Get-ReplayedCommit`: each must be an ancestor of the branch tip or have a
@@ -599,7 +602,7 @@ does two things per pass:
     `scripts/queue-control.ps1 -MarkReady <id> -Detail 'monitor: re-recorded
     replayed SHAs after replay onto origin/main'`, which re-records the SHAs on
     the task record and appends `operator-fixed` at the tip.
-  - A `reviewer-tree-violation` block whose `last_error` starts
+  - A `reviewer-tree-violation` block whose guard event `detail` starts
     `reviewer tree changed during review:` takes the mechanical path when the
     branch tip is clean (no uncommitted changes in the worktree that checks it
     out) and the recorded reviewer-start tip is an ancestor of the branch tip.

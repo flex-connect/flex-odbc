@@ -563,14 +563,17 @@ function Invoke-MonitorMechanicalRepair {
         if ($guard.PSObject.Properties['event'] -and $null -ne $guard.event) { $eventName = ([string]$guard.event).Trim() }
         $branch = if ($Task.PSObject.Properties['branch']) { ([string]$Task.branch).Trim() } else { '' }
         if (-not $branch) { return [pscustomobject]@{ Ok = $false; Text = '' } }
-        $lastError = if ($Task.PSObject.Properties['last_error']) { [string]$Task.last_error } else { '' }
+        # A settled guard block carries the triage escalate message in
+        # last_error; the raw guard message stays in the progress event detail.
+        $guardDetail = ''
+        if ($guard.PSObject.Properties['detail'] -and $null -ne $guard.detail) { $guardDetail = ([string]$guard.detail).Trim() }
         $previousRepoRoot = $script:RepoRoot
         try {
             $script:RepoRoot = $PrimaryRoot
             $tip = Get-TaskBranchTip $branch $PrimaryRoot
             if ([string]::IsNullOrWhiteSpace($tip)) { return [pscustomobject]@{ Ok = $false; Text = '' } }
             if ($eventName -eq 'fixture-freeze-blocked') {
-                if ($lastError -notmatch '^fixture freeze: fixture commit \S+ is not an ancestor of') {
+                if ($guardDetail -notmatch '^fixture freeze: fixture commit \S+ is not an ancestor of') {
                     return [pscustomobject]@{ Ok = $false; Text = '' }
                 }
                 $fixtureCommit = Get-MonitorRecordedFixtureCommit $Task
@@ -595,7 +598,7 @@ function Invoke-MonitorMechanicalRepair {
                     -Detail 'monitor: re-recorded replayed SHAs after replay onto origin/main'
             }
             if ($eventName -eq 'reviewer-tree-violation') {
-                if (-not $lastError.StartsWith('reviewer tree changed during review:', [System.StringComparison]::Ordinal)) {
+                if (-not $guardDetail.StartsWith('reviewer tree changed during review:', [System.StringComparison]::Ordinal)) {
                     return [pscustomobject]@{ Ok = $false; Text = '' }
                 }
                 $recordedTip = ''
@@ -1382,6 +1385,9 @@ exit 0
 '@
         Set-Content -LiteralPath (Join-Path $stubScripts 'queue-control.ps1') -Value $stubControl -Encoding utf8
         $controlLogPath = Join-Path $stubScripts 'queue-control-calls.log'
+        # A settled guard block's last_error is the triage escalate message;
+        # the raw guard message stays in the progress event detail.
+        $settledError = 'triage escalate: operator must re-run -MarkReady with the current tip'
 
         function Add-MechCommit([string]$Repo, [string]$Message, [string]$RelPath, [string]$Content) {
             $full = Join-Path $Repo $RelPath
@@ -1496,14 +1502,15 @@ exit 0
             # --- mechanical-replay-mapping (1, 3) -----------------------------
             # Complete subject mapping on a settled blocked task (real F26/T2
             # shape: fixture-freeze-blocked followed by a trailing triage
-            # event), last_error naming the stale fixture commit. MarkReady
+            # event), with the triage escalate last_error and the stale fixture
+            # commit in the guard event detail. MarkReady
             # gets the exact detail and QueuePath, the real check-fixture-freeze
             # passes with the mapped fixture and the tip, and the pass line/log
             # record the mechanical outcome.
             $repo1 = Join-Path $mechRoot 'repo-complete'
             $i1 = New-MechReplayRepo $repo1 'feat/replay'
             $freezeError1 = 'fixture freeze: fixture commit {0} is not an ancestor of {1}' -f $i1.FixtureOld, $i1.Tip
-            $task1 = New-MechTask 'mq-complete' 'feat/replay' $freezeError1 @(
+            $task1 = New-MechTask 'mq-complete' 'feat/replay' $settledError @(
                 [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $i1.FixtureOld },
                 [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $i1.ReviewerOld; status = '' },
                 [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'review-fix-done'; detail = 'review fix'; commit = $i1.ReviewFixOld },
@@ -1550,9 +1557,10 @@ exit 0
 
             # --- mechanical-replay-settled (3) --------------------------------
             # Second settled shape: triage invalid budget exhausted (trailing
-            # triage event) while last_error still carries the fixture-freeze
-            # message; the last guard-block event is found by searching backward.
-            $settledTask = New-MechTask 'mq-settled' 'feat/replay' $freezeError1 @(
+            # triage event) with the triage escalate last_error; the raw
+            # fixture-freeze message stays in the guard event detail, found by
+            # searching backward.
+            $settledTask = New-MechTask 'mq-settled' 'feat/replay' $settledError @(
                 [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $i1.FixtureOld },
                 [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $i1.ReviewerOld; status = '' },
                 [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'review-fix-done'; detail = 'review fix'; commit = $i1.ReviewFixOld },
@@ -1593,7 +1601,7 @@ exit 0
             [void](Add-MechCommit $repoMissing 'implementation' 'sdk/impl.txt' 'impl')
             $missTip = Add-MechCommit $repoMissing 'review fix' 'sdk/fix.txt' 'fix'
             $missError = 'fixture freeze: fixture commit {0} is not an ancestor of {1}' -f $missFixtureOld, $missTip
-            $taskMissing = New-MechTask 'mq-missing' 'feat/replay' $missError @(
+            $taskMissing = New-MechTask 'mq-missing' 'feat/replay' $settledError @(
                 [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $missFixtureOld },
                 [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $missReviewerOld; status = '' },
                 [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'review-fix-done'; detail = 'review fix'; commit = $missReviewFixOld },
@@ -1628,7 +1636,7 @@ exit 0
             [void](Add-MechCommit $repoAmbiguous 'implementation' 'sdk/impl.txt' 'impl')
             $ambTip = Add-MechCommit $repoAmbiguous 'review fix' 'sdk/fix.txt' 'fix'
             $ambError = 'fixture freeze: fixture commit {0} is not an ancestor of {1}' -f $ambFixtureOld, $ambTip
-            $taskAmbiguous = New-MechTask 'mq-ambiguous' 'feat/replay' $ambError @(
+            $taskAmbiguous = New-MechTask 'mq-ambiguous' 'feat/replay' $settledError @(
                 [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $ambFixtureOld },
                 [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $ambReviewerOld; status = '' },
                 [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'review-fix-done'; detail = 'review fix'; commit = $ambReviewFixOld },
@@ -1651,7 +1659,7 @@ exit 0
             $iCheck = New-MechReplayRepo $repoCheckFail 'feat/replay'
             $checkFailTip = Add-MechCommit $repoCheckFail 'baseline change after fixture' 'docs/test-specs/phase-0/spec.md' 'changed spec'
             $checkFailError = 'fixture freeze: fixture commit {0} is not an ancestor of {1}' -f $iCheck.FixtureOld, $checkFailTip
-            $taskCheckFail = New-MechTask 'mq-check-fail' 'feat/replay' $checkFailError @(
+            $taskCheckFail = New-MechTask 'mq-check-fail' 'feat/replay' $settledError @(
                 [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $iCheck.FixtureOld },
                 [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $iCheck.ReviewerOld; status = '' },
                 [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'review-fix-done'; detail = 'review fix'; commit = $iCheck.ReviewFixOld },
@@ -1676,7 +1684,7 @@ exit 0
             $reviewStartTip = Add-MechCommit $repoReview 'reviewed snapshot' 'sdk/reviewed.txt' 'reviewed'
             $reviewTip = Add-MechCommit $repoReview 'review fix' 'sdk/review-fix.txt' 'fix'
             $reviewError = 'reviewer tree changed during review: tip {0} -> {1}' -f $reviewStartTip, $reviewTip
-            $reviewTask = New-MechTask 'mq-review' 'feat/review' $reviewError @(
+            $reviewTask = New-MechTask 'mq-review' 'feat/review' $settledError @(
                 [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $reviewStartTip; status = '' },
                 [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-tree-violation'; detail = $reviewError },
                 [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'triage'; detail = 'triage escalate: operator must re-run -MarkReady with the current tip' }
@@ -1697,7 +1705,7 @@ exit 0
             # Dirty branch tip: the reviewer-tree path refuses and falls through to
             # queue-repair.
             Set-Content -LiteralPath (Join-Path $repoReview 'sdk\review-fix.txt') -Value 'dirty' -Encoding utf8
-            $dirtyTask = New-MechTask 'mq-review-dirty' 'feat/review' $reviewError @(
+            $dirtyTask = New-MechTask 'mq-review-dirty' 'feat/review' $settledError @(
                 [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $reviewStartTip; status = '' },
                 [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-tree-violation'; detail = $reviewError },
                 [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'triage'; detail = 'triage escalate: operator must re-run -MarkReady with the current tip' }
@@ -1715,7 +1723,7 @@ exit 0
             $sideTip = Add-MechCommit $repoReview 'side commit' 'sdk/side.txt' 'side'
             & git -C $repoReview checkout -q feat/review 2>$null | Out-Null
             $staleError = 'reviewer tree changed during review: tip {0} -> {1}' -f $sideTip, $reviewTip
-            $staleTask = New-MechTask 'mq-review-stale' 'feat/review' $staleError @(
+            $staleTask = New-MechTask 'mq-review-stale' 'feat/review' $settledError @(
                 [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $sideTip; status = '' },
                 [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-tree-violation'; detail = $staleError },
                 [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'triage'; detail = 'triage escalate: operator must re-run -MarkReady with the current tip' }
@@ -1779,7 +1787,7 @@ Write-Output ("marked ready {0}" -f $MarkReady)
             $script:MonitorScriptRoot = $stubScriptsNoExit
             $script:ScriptRoot = $stubScriptsNoExit
             $controlLogPath = Join-Path $stubScriptsNoExit 'queue-control-calls.log'
-            $lastExitTask = New-MechTask 'mq-lastexit' 'feat/replay' $freezeError1 @(
+            $lastExitTask = New-MechTask 'mq-lastexit' 'feat/replay' $settledError @(
                 [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $i1.FixtureOld },
                 [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $i1.ReviewerOld; status = '' },
                 [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'review-fix-done'; detail = 'review fix'; commit = $i1.ReviewFixOld },
