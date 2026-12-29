@@ -38,7 +38,6 @@ Q4,issue,open,testing,medium,M,2026-12-27,Idle-close negative windows and reconn
 Q5,issue,open,testing,medium,M,2026-12-27,"`PENDING_REPLAY` test asserts only `is_err()`, not the deviation",,,PT-30,2026-12-27
 Q6,issue,open,testing,medium,L,2026-12-27,`tools/perf` tests have no CI runner; clippy excludes the crate,,,"PT-21, PT-30",2026-12-27
 S11,issue,open,security,medium,M,2026-12-27,`SetupProvider` exe is spawned with no DACL or SHA-256 check,,,PT-12,2026-12-27
-S6,issue,open,security,medium,S,2026-12-27,"Device-code `verification_uri_complete` is opened via `ShellExecuteW(""open"", url)` without scheme validation",,,PT-02,2026-12-27
 T1,issue,open,concurrency,medium,M,2026-12-27,OAuth shared-flight wait holds a per-key mutex across network/consent I/O and ignores cancel,,,PT-29,2026-12-27
 T2,issue,open,concurrency,medium,M,2026-12-27,"Cancel during the pre-publish window (reopen, marker drop) is lost",,,PT-29,2026-12-27
 T3,issue,open,concurrency,medium,M,2026-12-27,`cancel_queued` sets the flag without waking the slot waiter,,,PT-29,2026-12-27
@@ -137,6 +136,7 @@ DP1,issue,resolved,design-patterns,medium,M,2026-12-27,"Cursor checkout/restore 
 DP10,issue,resolved,design-patterns,medium,L,2026-12-27,"Long functions remain: 44 over 120 lines, 4 over 200; 30 `too_many_lines` allows in `sdk/src`",,,PT-22,2026-12-28
 DP2,issue,resolved,design-patterns,medium,L,2026-12-27,"`Connection` lifecycle is split across four atomics, two mutexes, and `ConnectCancel`; no connection state enum",,,PT-22,2026-12-28
 P17,issue,resolved,performance,medium,M,2026-12-27,GUID→character rendering allocates per byte.,,,"PT-15, PT-24",2026-12-28
+S6,issue,resolved,security,medium,S,2026-12-27,"Device-code `verification_uri_complete` is opened via `ShellExecuteW(""open"", url)` without scheme validation",,,PT-02,2026-12-29
 A1,issue,resolved,ffi,low,M,2026-12-27,dm-proxy's 57 exports have no `catch_unwind` firewall,,,PT-26,2026-12-28
 A2,issue,resolved,ffi,low,M,2026-12-27,"dm-proxy forwards every export through a variadic `fn(usize, ...) -> isize` transmute",,,PT-26,2026-12-28
 A5,issue,resolved,ffi,low,M,2026-12-27,failed `UnregisterClassW` result is ignored,,,"PT-13, PT-26",2026-12-28
