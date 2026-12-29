@@ -122,7 +122,7 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 | S3 | fixed | `sdk/src/ipc/grpc.rs:386-403`; tests `grpc.rs:1566,1582` |
 | S4 | fixed | `crates/flex-odbc-server/src/config.rs:156-178`; tests `config.rs:364-389` |
 | S5 | open — decided 2026-12-27: bare `cargo deny check` in CI; task pending | `docs/security-review.md:37,46-48`; `.github/workflows/ci.yml:211`; `deny.toml` no `[bans]`; `scripts/gate.ps1:83` |
-| S6 | fixed (2026-12-29, task S6) | `sdk/src/oauth/device.rs:220-227,396-405` `valid_verification_uri` gates the launch on both URIs being `https://` with no whitespace or control character; tests `:1498-1776` |
+| S6 | fixed (2026-12-29, task S6) | `sdk/src/oauth/device.rs:220-227,396-405` `valid_verification_uri` gates the launch on both URIs being `https://` with no whitespace or control character; tests `:1498-1788` |
 | S7 | open — decided 2026-12-27: immediate-parent DACL check + hold handle through `CreateProcessW`; task pending | `sdk/src/config.rs:750-775,779-793`; `sdk/src/platform/security.rs:108-118,146-237`; `sdk/src/launcher.rs:1225,1234` |
 | S8 | open (new) | `docs/security-review.md:50-53`; `.github/workflows/fuzz.yml:38-45` |
 | S9 | open — decided 2026-12-27: fuzz `cargo deny` in CI; NuGet/Maven gap documented; task pending | `Cargo.toml:15-17`; `.github/workflows/ci.yml:211`; `.github/dependabot.yml:6-7,32-49,51-121` |

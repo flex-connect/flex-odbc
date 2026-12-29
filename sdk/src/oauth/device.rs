@@ -1501,6 +1501,9 @@ mod tests {
             "file:///tmp/device",
             "javascript:alert(1)",
             "http://verify.example/device?user_code=ABCD-1234",
+            "",
+            "https:",
+            "https:/",
         ] {
             let transport = ScriptedTransport::new();
             let authorization = authorization_with("https://verify.example/device", Some(complete));
@@ -1532,7 +1535,13 @@ mod tests {
     #[test]
     fn non_https_verification_uri_skips_the_browser_launch() {
         let config = device_config(300_000);
-        for base in ["http://verify.example/device", "file:///tmp/device"] {
+        for base in [
+            "http://verify.example/device",
+            "file:///tmp/device",
+            "",
+            "https:",
+            "https:/",
+        ] {
             let transport = ScriptedTransport::new();
             let complete = "https://verify.example/device?user_code=ABCD-1234";
             let authorization = authorization_with(base, Some(complete));
