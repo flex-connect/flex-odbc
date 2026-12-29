@@ -33,7 +33,9 @@ use crate::error::{
 };
 use crate::ipc::PROTOCOL_VERSION;
 use crate::ipc::{SessionAbort, SessionParts, SessionReceiver, SessionSender, SessionTransport};
-use crate::session::{self, CallDeadline, InFlight, Session, SlotGuard, bounded_instant, lock};
+use crate::session::{
+    self, CallDeadline, InFlight, QueuedRequest, Session, SlotGuard, bounded_instant, lock,
+};
 
 pub(crate) use crate::session::{CancelOutcome, CancelTarget};
 
@@ -435,8 +437,20 @@ impl Sidecar {
         body: request::Body,
         deadline: CallDeadline,
     ) -> Result<response::Body, IpcError> {
+        self.request_until_queued(request_id, body, deadline, None)
+    }
+
+    /// Send one request under `deadline` with a queued marker registered
+    /// before the channel reopened, shared with the session's own marker.
+    pub(crate) fn request_until_queued(
+        &self,
+        request_id: u64,
+        body: request::Body,
+        deadline: CallDeadline,
+        queued: Option<QueuedRequest>,
+    ) -> Result<response::Body, IpcError> {
         let in_flight = InFlight::from_body(request_id, &body, Some(deadline.at));
-        self.request_as(request_id, body, deadline, in_flight)
+        self.request_as(request_id, body, deadline, in_flight, queued)
     }
 
     /// Send one request with the in-flight record cancellation reads.
@@ -450,12 +464,16 @@ impl Sidecar {
         mut body: request::Body,
         deadline: CallDeadline,
         mut in_flight: InFlight,
+        pre_queued: Option<QueuedRequest>,
     ) -> Result<response::Body, IpcError> {
         // Register the queued marker before the slot wait, so a cancel that
-        // targets this request trips it and the frame is never written.
-        let queued = in_flight
-            .target()
-            .map(|target| self.session.enqueue(target));
+        // targets this request trips it and the frame is never written. A
+        // marker registered before a channel reopen shares its flag with the
+        // session's marker, so either registration trips the same request.
+        let queued = in_flight.target().map(|target| match &pre_queued {
+            Some(pre) => self.session.enqueue_shared(target, pre.shared_flag()),
+            None => self.session.enqueue(target),
+        });
 
         // Hold the round-trip slot, never the environment's sidecar lock. The
         // operation computed one absolute instant at entry, so this wait and
@@ -470,6 +488,11 @@ impl Sidecar {
             Ok(slot) => slot,
             Err(error) => {
                 zeroize_body(&mut body);
+                // A cancel that tripped the queued marker before the wait
+                // expired reports cancellation, not a timeout.
+                if queued_cancelled(&queued, &pre_queued) {
+                    return Err(IpcError::Cancelled);
+                }
                 return Err(error);
             }
         };
@@ -477,15 +500,16 @@ impl Sidecar {
             sidecar: self,
             _slot: slot,
         };
-        // The slot is ours: the request is no longer queued for cancellation.
-        if queued.as_ref().is_some_and(|queued| queued.is_cancelled()) {
+        // The slot is ours; a cancel that tripped the marker before the frame
+        // is written still cancels it. The marker stays registered until the
+        // in-flight record is published under the writer lock.
+        if queued_cancelled(&queued, &pre_queued) {
             // A cancel tripped this request before its frame was written. The
             // transport reports a neutral cancellation; the ODBC layer maps it
             // to the cancel state.
             zeroize_body(&mut body);
             return Err(IpcError::Cancelled);
         }
-        drop(queued);
 
         // A deferred teardown notice goes out before this request, so it keeps
         // its place in the frame order.
@@ -518,17 +542,30 @@ impl Sidecar {
         // Publish the in-flight record and enqueue the request under the same
         // short lock. Enqueueing is non-blocking, so the caller is never stuck
         // in a write; a concurrent cancel goes through the same channel, so
-        // its request cannot be written before the request it targets.
+        // its request cannot be written before the request it targets. The
+        // queued marker is checked and dropped inside the publish closure while
+        // the writer lock is held: a cancel that took the same lock either
+        // tripped it first or sees the published in-flight record.
         let sent = self
             .transport
-            .write_after(request, encoded_len, Some(bound.at), || {
-                self.session.publish_in_flight(in_flight)
-            })
-            .is_ok();
-        if !sent {
+            .write_after(request, encoded_len, Some(bound.at), move || {
+                let cancelled = queued_cancelled(&queued, &pre_queued);
+                drop(queued);
+                drop(pre_queued);
+                if cancelled {
+                    return Err(IpcError::Cancelled);
+                }
+                self.session.publish_in_flight(in_flight);
+                Ok(())
+            });
+        if let Err(error) = sent {
             self.session.remove_waiter(request_id);
             self.session.clear_in_flight_if(request_id);
-            return Err(IpcError::Closed);
+            return Err(if matches!(error, IpcError::Cancelled) {
+                IpcError::Cancelled
+            } else {
+                IpcError::Closed
+            });
         }
 
         let response = match self.session.wait_bound(&receiver, bound) {
@@ -586,6 +623,7 @@ impl Sidecar {
             body,
             deadline,
             internal_in_flight(request_id, connection_id, Some(deadline.at)),
+            None,
         )
     }
 
@@ -725,8 +763,16 @@ impl Sidecar {
     /// target matches the in-flight record. A request still queued for the slot
     /// is tripped in place, so it returns `HY008` without writing its frame.
     pub fn cancel(&self, request_id: u64, target: CancelTarget) -> CancelOutcome {
-        let _queued = self.session.cancel_queued(target);
-        match self.session.plan_cancel(target) {
+        // The writer lock serializes the queued trip and the in-flight read
+        // with the publish closure in `write_after`, so a cancel that arrives
+        // as the request publishes either trips the marker first or observes
+        // the in-flight record. The frame send runs after the lock is released.
+        let plan = {
+            let _writer = lock(&self.transport.writer);
+            let _queued = self.session.cancel_queued(target);
+            self.session.plan_cancel(target)
+        };
+        match plan {
             session::CancelPlan::NoOperation => CancelOutcome::NoOperation,
             session::CancelPlan::Unsupported => CancelOutcome::Unsupported,
             session::CancelPlan::Send {
@@ -830,6 +876,22 @@ pub(crate) trait SidecarClient: Send + Sync + 'static {
         body: request::Body,
         deadline: CallDeadline,
     ) -> Result<response::Body, IpcError>;
+    /// Send one request with a queued marker registered before a channel
+    /// reopen; the marker stays registered until the request publishes.
+    fn request_until_queued(
+        &self,
+        request_id: u64,
+        body: request::Body,
+        deadline: CallDeadline,
+        queued: Option<QueuedRequest>,
+    ) -> Result<response::Body, IpcError> {
+        if queued.as_ref().is_some_and(|queued| queued.is_cancelled()) {
+            drop(queued);
+            return Err(IpcError::Cancelled);
+        }
+        drop(queued);
+        self.request_until(request_id, body, deadline)
+    }
     fn request_internal(
         &self,
         request_id: u64,
@@ -882,6 +944,16 @@ impl SidecarClient for Sidecar {
         deadline: CallDeadline,
     ) -> Result<response::Body, IpcError> {
         Self::request_until(self, request_id, body, deadline)
+    }
+
+    fn request_until_queued(
+        &self,
+        request_id: u64,
+        body: request::Body,
+        deadline: CallDeadline,
+        queued: Option<QueuedRequest>,
+    ) -> Result<response::Body, IpcError> {
+        Self::request_until_queued(self, request_id, body, deadline, queued)
     }
 
     fn request_internal(
@@ -1325,7 +1397,7 @@ impl TransportRuntime {
         encoded_len: usize,
         deadline: Option<Instant>,
     ) -> Result<(), IpcError> {
-        self.write_after(request, encoded_len, deadline, || {})
+        self.write_after(request, encoded_len, deadline, || Ok(()))
     }
 
     /// Enqueue one request, running `publish` under the same short writer lock.
@@ -1339,11 +1411,11 @@ impl TransportRuntime {
         request: Request,
         encoded_len: usize,
         deadline: Option<Instant>,
-        publish: impl FnOnce(),
+        publish: impl FnOnce() -> Result<(), IpcError>,
     ) -> Result<(), IpcError> {
         let sender = lock(&self.writer);
         let sender = sender.as_ref().ok_or(IpcError::Closed)?;
-        publish();
+        publish()?;
         sender.send(request, encoded_len, deadline)
     }
 
@@ -1397,6 +1469,14 @@ impl TransportRuntime {
             writer_thread: Mutex::new(Some(std::thread::spawn(|| {}))),
         }
     }
+}
+
+/// Whether either queued marker registration was tripped by a cancel.
+fn queued_cancelled(queued: &Option<QueuedRequest>, pre_queued: &Option<QueuedRequest>) -> bool {
+    queued.as_ref().is_some_and(|queued| queued.is_cancelled())
+        || pre_queued
+            .as_ref()
+            .is_some_and(|queued| queued.is_cancelled())
 }
 
 /// Refuse a request the transport cannot carry before it reaches the writer.
@@ -3169,6 +3249,133 @@ mod tests {
         assert_eq!(
             connection_snapshot, installed,
             "the connection sees the installed snapshot"
+        );
+    }
+
+    /// A cancel that trips the queued marker after the request holds the slot
+    /// but before the in-flight record is published cancels the request and
+    /// writes no frame.
+    #[test]
+    fn cancel_before_the_in_flight_record_is_published_returns_cancelled_without_a_frame() {
+        let (sidecar, requests) = Sidecar::test_stub();
+        let writer = crate::session::lock(&sidecar.transport.writer);
+        let (tripped, outcome) = std::thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                sidecar.request(
+                    1,
+                    request::Body::Connect(ConnectRequest {
+                        connection_id: 7,
+                        connection_string: String::new(),
+                        auth: None,
+                    }),
+                    Some(Duration::from_millis(200)),
+                )
+            });
+            let wait_until = Instant::now() + Duration::from_secs(5);
+            while sidecar.session.pending_is_empty() {
+                assert!(
+                    Instant::now() < wait_until,
+                    "the request never registered its response waiter"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let tripped = sidecar.session.cancel_queued(CancelTarget::Connection(7));
+            drop(writer);
+            let outcome = handle.join().expect("request thread");
+            (tripped, outcome)
+        });
+        assert!(
+            tripped,
+            "the queued marker must still be registered until the in-flight record is published"
+        );
+        assert!(
+            matches!(&outcome, Err(IpcError::Cancelled)),
+            "a cancel before publish must return Cancelled; ok={}",
+            outcome.is_ok()
+        );
+        assert!(
+            requests.try_recv().is_err(),
+            "a request cancelled before publish must write no frame"
+        );
+    }
+
+    /// A slot wait that expires after the queued marker was tripped reports
+    /// cancellation, not a timeout.
+    #[test]
+    fn slot_wait_expiry_after_cancel_returns_cancelled_not_timeout() {
+        let (sidecar, _requests) = Sidecar::test_stub();
+        let _held = sidecar.session.request_slot();
+        let outcome = std::thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                sidecar.request(
+                    1,
+                    request::Body::Connect(ConnectRequest {
+                        connection_id: 7,
+                        connection_string: String::new(),
+                        auth: None,
+                    }),
+                    Some(Duration::from_millis(200)),
+                )
+            });
+            let wait_until = Instant::now() + Duration::from_secs(5);
+            loop {
+                if sidecar.session.cancel_queued(CancelTarget::Connection(7)) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < wait_until,
+                    "the request never registered its queued marker"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            handle.join().expect("request thread")
+        });
+        assert!(
+            matches!(&outcome, Err(IpcError::Cancelled)),
+            "a tripped queued marker must report Cancelled after the slot wait expires; ok={}",
+            outcome.is_ok()
+        );
+    }
+
+    /// `Sidecar::cancel` takes the writer lock before tripping the queued
+    /// marker, so it waits for a request's publish closure and then trips the
+    /// marker once the lock is released.
+    #[test]
+    fn cancel_waits_for_the_writer_lock_and_then_trips_the_queued_marker() {
+        let (sidecar, _requests) = Sidecar::test_stub();
+        install_capabilities(&sidecar, |caps| caps.supports_cancel = true);
+        let queued = sidecar.session.enqueue(CancelTarget::Connection(7));
+        let writer = crate::session::lock(&sidecar.transport.writer);
+        std::thread::scope(|scope| {
+            let (outcome_tx, outcome_rx) = std::sync::mpsc::channel();
+            let sidecar_ref = &sidecar;
+            let handle = scope.spawn(move || {
+                let outcome = sidecar_ref.cancel(2, CancelTarget::Connection(7));
+                outcome_tx.send(outcome).expect("send the cancel outcome");
+            });
+            assert!(
+                matches!(
+                    outcome_rx.recv_timeout(Duration::from_millis(50)),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                ),
+                "cancel must wait for the writer lock"
+            );
+            assert!(
+                !queued.is_cancelled(),
+                "cancel must not trip the queued marker before taking the writer lock"
+            );
+            drop(writer);
+            assert_eq!(
+                outcome_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("the cancel completes after the writer lock is released"),
+                CancelOutcome::NoOperation
+            );
+            handle.join().expect("cancel thread");
+        });
+        assert!(
+            queued.is_cancelled(),
+            "the cancel trips the queued marker under the writer lock"
         );
     }
 }

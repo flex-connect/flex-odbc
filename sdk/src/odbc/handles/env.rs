@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use flex_odbc_proto::{
     AllocConnectRequest, DisconnectRequest, EndTranOperation, EndTranRequest, FreeConnectRequest,
     FreeEnvRequest, FreeStmtRequest, GetInfoValue, SetEnvAttrRequest, request, response,
+    zeroize_body,
 };
 
 use crate::config::{DriverConfig, RegistryLocation};
@@ -28,7 +29,7 @@ use crate::odbc::{
     SQLINTEGER, SQLRETURN, SQLSMALLINT, SQLUSMALLINT,
 };
 use crate::odbc_info::{InfoValue, advertised_info_values};
-use crate::session::{CallDeadline, bounded_instant};
+use crate::session::{CallDeadline, InFlight, QueuedRequest, QueuedRequests, bounded_instant};
 use crate::sidecar::{
     self, CancelOutcome, CancelTarget, EstablishFailure, GrpcSidecarConnector, NotifyOutcome,
     SidecarCapabilities, SidecarClient, SidecarConnector, TeardownFailureReporter,
@@ -58,6 +59,11 @@ pub enum EnvReady {
     /// The environment is host-only and carries the stored configuration
     /// failure for the connect entrypoints.
     HostOnly(ConfigFailure),
+}
+
+/// The cancel target a request body addresses, if any.
+fn request_target(body: &request::Body) -> Option<CancelTarget> {
+    InFlight::from_body(0, body, None).target()
 }
 
 /// Record a failed teardown notice on the environment's diagnostic sink.
@@ -136,6 +142,9 @@ pub(crate) struct Session {
     /// Failed connection teardown notices for this session, keyed by released
     /// server connection id.
     teardown_orphans: Mutex<ConnectionTeardownOrphans>,
+    /// Requests registered before an idle-closed channel reopened, so a cancel
+    /// during the reopen can trip them.
+    queued: QueuedRequests,
 }
 
 impl Session {
@@ -152,7 +161,19 @@ impl Session {
             launcher_released: AtomicBool::new(false),
             is_default,
             teardown_orphans: Mutex::new(ConnectionTeardownOrphans::default()),
+            queued: QueuedRequests::new(),
         }
+    }
+
+    /// Register a request queued before the channel reopened, so a cancel
+    /// during the reopen trips it and the request sends no frame.
+    pub(crate) fn enqueue_queued(&self, target: CancelTarget) -> QueuedRequest {
+        self.queued.enqueue(target)
+    }
+
+    /// Trip every queued request `target` names; report whether any matched.
+    pub(crate) fn cancel_queued(&self, target: CancelTarget) -> bool {
+        self.queued.cancel(target)
     }
 
     /// Record a failed connection teardown notice orphan for this session.
@@ -1031,6 +1052,10 @@ impl Environment {
             if !super::registry::is_live(id) {
                 continue;
             }
+            // A connection id of 0 has no server-side connection to restore.
+            if dbc.connection_id().get() == 0 {
+                continue;
+            }
             let bound_here = match dbc.bound_session() {
                 Some(bound) => Arc::ptr_eq(&bound, session),
                 None => session.is_default(),
@@ -1078,14 +1103,23 @@ impl Environment {
     pub(crate) fn request_on(
         &self,
         session: &Arc<Session>,
-        body: request::Body,
+        mut body: request::Body,
         deadline: Option<Duration>,
     ) -> Result<response::Body, IpcError> {
         let deadline = self.call_deadline_on(session, deadline);
-        let active = self.acquire_on(session, deadline.at)?;
+        let queued = request_target(&body).map(|target| session.enqueue_queued(target));
+        let active = match self.acquire_on(session, deadline.at) {
+            Ok(active) => active,
+            Err(error) => {
+                zeroize_body(&mut body);
+                return Err(error);
+            }
+        };
         self.flush_teardown_orphans(session, None);
         let request_id = session.next_request_id();
-        active.sidecar.request_until(request_id, body, deadline)
+        active
+            .sidecar
+            .request_until_queued(request_id, body, deadline, queued)
     }
 
     /// Send one request to the default session's sidecar under `deadline`.
@@ -1129,11 +1163,20 @@ impl Environment {
         then: impl FnOnce(&response::Body),
     ) -> Result<response::Body, IpcError> {
         let deadline = self.call_deadline_on(session, deadline);
-        let active = self.acquire_on(session, deadline.at)?;
+        let mut body = build(dbc.connection_id().get());
+        let queued = request_target(&body).map(|target| session.enqueue_queued(target));
+        let active = match self.acquire_on(session, deadline.at) {
+            Ok(active) => active,
+            Err(error) => {
+                zeroize_body(&mut body);
+                return Err(error);
+            }
+        };
         self.flush_teardown_orphans(session, Some(dbc));
-        let body = build(dbc.connection_id().get());
         let request_id = session.next_request_id();
-        let reply = active.sidecar.request_until(request_id, body, deadline);
+        let reply = active
+            .sidecar
+            .request_until_queued(request_id, body, deadline, queued);
         if let Ok(reply) = &reply {
             then(reply);
         }
@@ -1368,9 +1411,17 @@ impl Environment {
         deadline: Option<Duration>,
     ) -> Result<response::Body, IpcError> {
         let deadline = self.call_deadline_on(session, deadline);
-        let active = self.acquire_on(session, deadline.at)?;
-        self.flush_teardown_orphans(session, Some(dbc));
         let connection_id = dbc.connection_id().get();
+        let mut body = build(connection_id);
+        let mut queued = request_target(&body).map(|target| session.enqueue_queued(target));
+        let active = match self.acquire_on(session, deadline.at) {
+            Ok(active) => active,
+            Err(error) => {
+                zeroize_body(&mut body);
+                return Err(error);
+            }
+        };
+        self.flush_teardown_orphans(session, Some(dbc));
         let refresh = dbc.refresh_context();
         let sidecar = &active.sidecar;
         let send = |body: request::Body, internal: bool| {
@@ -1378,14 +1429,14 @@ impl Environment {
             if internal {
                 sidecar.request_internal(request_id, body, deadline, connection_id)
             } else {
-                sidecar.request_until(request_id, body, deadline)
+                sidecar.request_until_queued(request_id, body, deadline, queued.take())
             }
         };
         let (result, _cloned) = crate::odbc::auth::RetryPolicy::run(
             connection_id,
             refresh.as_deref(),
             sidecar.capabilities().supports_auth_refresh,
-            build(connection_id),
+            body,
             send,
             || sidecar.shutdown(),
         );
@@ -1398,12 +1449,16 @@ impl Environment {
         session: &Arc<Session>,
         build: impl FnOnce() -> CancelTarget,
     ) -> CancelOutcome {
+        let target = build();
+        // Trip a request registered before an idle-closed channel reopened even
+        // when no channel can carry a cancel frame.
+        session.cancel_queued(target);
         let Some(sidecar) = session.channel.reserve() else {
             return CancelOutcome::NoOperation;
         };
         let active = session.channel.finish_acquired(sidecar);
         let request_id = session.next_request_id();
-        active.sidecar.cancel(request_id, build())
+        active.sidecar.cancel(request_id, target)
     }
 
     /// Send a cancel frame on the default session.
@@ -4410,6 +4465,200 @@ mod tests {
         assert_eq!(env.diags().records()[0].state_str(), "08007");
         assert!(end_tran_requests(&client).is_empty());
         assert_eq!(client.shutdown_count(), 1);
+    }
+
+    /// A connector that returns the first sidecar immediately and blocks the
+    /// reopen (the second call) until the test releases it.
+    struct BlockingReopenConnector {
+        first: Mutex<Option<Arc<Sidecar>>>,
+        second: Mutex<Option<Arc<Sidecar>>>,
+        started: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        release: Mutex<Option<Receiver<()>>>,
+    }
+
+    impl SidecarConnector for BlockingReopenConnector {
+        fn connect(&self, _plan: &GrpcClientPlan) -> Result<Arc<dyn SidecarClient>, SidecarError> {
+            if let Some(sidecar) = lock(&self.first).take() {
+                let client: Arc<dyn SidecarClient> = sidecar;
+                return Ok(client);
+            }
+            if let Some(started) = lock(&self.started).take() {
+                let _started = started.send(());
+            }
+            if let Some(release) = lock(&self.release).take() {
+                let _released = release.recv();
+            }
+            let sidecar = lock(&self.second)
+                .take()
+                .expect("the reconnect connector returns one sidecar per call");
+            let client: Arc<dyn SidecarClient> = sidecar;
+            Ok(client)
+        }
+    }
+
+    fn answer_handshake_and_return_requests(
+        sidecar: &Sidecar,
+        requests: Receiver<Request>,
+    ) -> Receiver<Request> {
+        let hello = requests.recv().expect("hello reaches the writer");
+        sidecar.dispatch_for_test(response(
+            hello.request_id,
+            response::Body::Hello(HelloResponse {
+                version: PROTOCOL_VERSION,
+                ..Default::default()
+            }),
+        ));
+        let alloc_env = requests.recv().expect("alloc_env reaches the writer");
+        sidecar.dispatch_for_test(response(alloc_env.request_id, operation(true)));
+        requests
+    }
+
+    /// A cancel during the reopen wait trips the queued request on the session,
+    /// returns `NoOperation` (no frame can be sent on a non-open channel), and
+    /// the request returns `Cancelled` without writing its frame.
+    #[test]
+    fn cancel_during_a_reopen_trips_the_queued_request_and_cancels_it_without_a_frame() {
+        let (first, first_requests) = Sidecar::test_stub();
+        let first = Arc::new(first);
+        let (second, second_requests) = Sidecar::test_stub();
+        let second = Arc::new(second);
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let connector = Arc::new(BlockingReopenConnector {
+            first: Mutex::new(Some(Arc::clone(&first))),
+            second: Mutex::new(Some(Arc::clone(&second))),
+            started: Mutex::new(Some(started_tx)),
+            release: Mutex::new(Some(release_rx)),
+        });
+        let env = Arc::new(Environment::with_connector(connector));
+        let first_responder = spawn_handshake_responder(
+            Arc::clone(&first),
+            first_requests,
+            Vec::new(),
+            HandshakeOutcome::Success,
+        );
+        assert_eq!(
+            env.establish_with_plan(plan()).expect("establish"),
+            EnvReady::Connected
+        );
+        first_responder.join().expect("first handshake responder");
+
+        let session = env.default_session();
+        session.channel.mark_idle_closed();
+
+        let second_sidecar = Arc::clone(&second);
+        let second_responder = std::thread::spawn(move || {
+            answer_handshake_and_return_requests(&second_sidecar, second_requests)
+        });
+        let request_env = Arc::clone(&env);
+        let request_session = Arc::clone(&session);
+        let request = std::thread::spawn(move || {
+            request_env.request_on(
+                &request_session,
+                request::Body::Connect(flex_odbc_proto::ConnectRequest {
+                    connection_id: 7,
+                    connection_string: String::new(),
+                    auth: None,
+                }),
+                Some(Duration::from_millis(200)),
+            )
+        });
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the request enters the reopen connector");
+        let outcome = env.cancel_on(&session, || CancelTarget::Connection(7));
+        assert_eq!(
+            outcome,
+            CancelOutcome::NoOperation,
+            "cancel on a non-open channel sends no frame"
+        );
+        release_tx.send(()).expect("release the reopen");
+        let result = request.join().expect("request thread");
+        let second_requests = second_responder.join().expect("second handshake responder");
+        assert!(
+            matches!(&result, Err(IpcError::Cancelled)),
+            "a cancel during the reopen must cancel the request; ok={}",
+            result.is_ok()
+        );
+        assert!(
+            second_requests.try_recv().is_err(),
+            "the cancelled request must not write its Connect frame"
+        );
+    }
+
+    /// A connection-scope `SQLSetConnectAttr` registers with statement id `0`;
+    /// a DBC cancel during the reopen still trips it and the request returns
+    /// `Cancelled` without writing its frame.
+    #[test]
+    fn connection_scope_set_attribute_cancel_during_a_reopen_returns_cancelled_without_a_frame() {
+        let (first, first_requests) = Sidecar::test_stub();
+        let first = Arc::new(first);
+        let (second, second_requests) = Sidecar::test_stub();
+        let second = Arc::new(second);
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let connector = Arc::new(BlockingReopenConnector {
+            first: Mutex::new(Some(Arc::clone(&first))),
+            second: Mutex::new(Some(Arc::clone(&second))),
+            started: Mutex::new(Some(started_tx)),
+            release: Mutex::new(Some(release_rx)),
+        });
+        let env = Arc::new(Environment::with_connector(connector));
+        let first_responder = spawn_handshake_responder(
+            Arc::clone(&first),
+            first_requests,
+            Vec::new(),
+            HandshakeOutcome::Success,
+        );
+        assert_eq!(
+            env.establish_with_plan(plan()).expect("establish"),
+            EnvReady::Connected
+        );
+        first_responder.join().expect("first handshake responder");
+
+        let session = env.default_session();
+        session.channel.mark_idle_closed();
+
+        let second_sidecar = Arc::clone(&second);
+        let second_responder = std::thread::spawn(move || {
+            answer_handshake_and_return_requests(&second_sidecar, second_requests)
+        });
+        let request_env = Arc::clone(&env);
+        let request_session = Arc::clone(&session);
+        let request = std::thread::spawn(move || {
+            request_env.request_on(
+                &request_session,
+                request::Body::SetAttribute(flex_odbc_proto::SetAttributeRequest {
+                    scope: flex_odbc_proto::AttributeScope::Connection as i32,
+                    connection_id: 7,
+                    statement_id: 0,
+                    attribute: 0,
+                    value: Some(flex_odbc_proto::set_attribute_request::Value::Integer(1)),
+                }),
+                Some(Duration::from_millis(200)),
+            )
+        });
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the request enters the reopen connector");
+        let outcome = env.cancel_on(&session, || CancelTarget::Connection(7));
+        assert_eq!(
+            outcome,
+            CancelOutcome::NoOperation,
+            "cancel on a non-open channel sends no frame"
+        );
+        release_tx.send(()).expect("release the reopen");
+        let result = request.join().expect("request thread");
+        let second_requests = second_responder.join().expect("second handshake responder");
+        assert!(
+            matches!(&result, Err(IpcError::Cancelled)),
+            "a DBC cancel during the reopen must cancel a connection-scope attribute request; ok={}",
+            result.is_ok()
+        );
+        assert!(
+            second_requests.try_recv().is_err(),
+            "the cancelled request must not write its SetAttribute frame"
+        );
     }
 
     #[path = "../../weak_restore_tests.rs"]

@@ -153,6 +153,19 @@ mod inner {
             self.reply()
         }
 
+        fn request_until_queued(
+            &self,
+            request_id: u64,
+            body: request::Body,
+            deadline: CallDeadline,
+            queued: Option<crate::session::QueuedRequest>,
+        ) -> Result<response::Body, IpcError> {
+            if queued.as_ref().is_some_and(|queued| queued.is_cancelled()) {
+                return Err(IpcError::Cancelled);
+            }
+            self.request_until(request_id, body, deadline)
+        }
+
         fn request_internal(
             &self,
             request_id: u64,

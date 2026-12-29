@@ -97,7 +97,7 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   `refresh_oauth2_waiter_cancel_returns_hy008_while_the_leader_refreshes`, and
   `test-harness/tests/oauth_flight_cancel.rs`.
 
-### T2 — medium — `T-RACE` — `code-path` — open
+### T2 — medium — `T-RACE` — `code-path`
 
 - **Evidence.** `sdk/src/sidecar.rs:429-437,470-475`; `sdk/src/odbc/handles/env.rs:791-797,993-1011`;
   `sdk/src/odbc/connect.rs:936,1258,1418-1450,200-257`.
@@ -131,7 +131,26 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   queued marker before `acquire_on`).
 - **Scope.** One reviewable PR (`sdk/src/sidecar.rs`,
   `sdk/src/odbc/handles/env.rs`, `sdk/src/odbc/connect.rs`).
-- **Status.** open.
+- **Status.** fixed (2026-12-29, task `feat/t2-cancel-pre-publish-window`) —
+  the queued marker survives until the in-flight record is published and is
+  checked inside `write_after`'s publish closure under the writer lock, a
+  tripped marker reports `Cancelled` on `acquire_until` expiry, `Sidecar::cancel`
+  serializes the queued trip and in-flight read with that lock, the environment
+  session registers the queued marker before `acquire_on` and `cancel_on` trips
+  it even without an open channel, `restore_connections_on` skips unbound
+  connection id `0`, and the connect/browse path checks `ConnectCancel` after
+  `ensure_connect_sidecar`; a connection cancel also trips a queued request on
+  that connection with a statement-scoped target (connection-scope attribute
+  requests use statement id `0`), the request helpers zeroize a secret-bearing
+  body when `acquire_on` fails, and `Sidecar::cancel`'s writer-lock wait is
+  covered directly; tests
+  `cancel_before_the_in_flight_record_is_published_returns_cancelled_without_a_frame`,
+  `slot_wait_expiry_after_cancel_returns_cancelled_not_timeout`,
+  `cancel_during_a_reopen_trips_the_queued_request_and_cancels_it_without_a_frame`,
+  `connection_scope_set_attribute_cancel_during_a_reopen_returns_cancelled_without_a_frame`,
+  `connect_cancelled_during_the_reopen_sends_no_alloc_connect_or_connect_frame`,
+  `browse_connect_cancelled_during_the_reopen_sends_no_alloc_connect_or_browse_frame`,
+  `cancel_waits_for_the_writer_lock_and_then_trips_the_queued_marker`.
 
 ### T3 — medium — `T-RACE` — `code-path` — open
 
