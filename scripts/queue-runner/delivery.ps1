@@ -676,7 +676,7 @@ function Test-CommitIsMerge([string]$Commit) {
 # or an ancestor of it. Fetches origin/main first so the ancestry check is not
 # stale. Fails closed on a missing object, a non-merge, or an unresolvable
 # origin/main.
-function Test-MergeSecondParentIsOriginMain([string]$Commit, [string]$RepoRoot = $script:RepoRoot) {
+function Test-MergeSecondParentIsOriginMain([string]$Commit, [string]$RepoRoot = $script:RepoRoot, [switch]$NoFetch) {
     if (-not $Commit) { return $false }
     try {
         $resolved = ([string](@(& git -C $RepoRoot rev-parse --verify --quiet ("{0}^{{commit}}" -f $Commit) 2>$null) | Select-Object -First 1) ?? '').Trim()
@@ -686,8 +686,10 @@ function Test-MergeSecondParentIsOriginMain([string]$Commit, [string]$RepoRoot =
         $parentFields = @($parentsRaw -split '\s+' | Where-Object { $_ })
         if ($parentFields.Count -ne 3) { return $false }
         $secondParent = $parentFields[2]
-        & git -C $RepoRoot fetch --quiet origin 2>$null | Out-Null
-        if ($LASTEXITCODE -ne 0) { return $false }
+        if (-not $NoFetch) {
+            & git -C $RepoRoot fetch --quiet origin 2>$null | Out-Null
+            if ($LASTEXITCODE -ne 0) { return $false }
+        }
         $mainTip = ([string](@(& git -C $RepoRoot rev-parse --verify --quiet 'origin/main^{commit}' 2>$null) | Select-Object -First 1) ?? '').Trim()
         if (-not $mainTip) { return $false }
         & git -C $RepoRoot merge-base --is-ancestor $secondParent $mainTip 2>$null
@@ -732,6 +734,9 @@ function Test-IsRunnerMainCatchUpMerge($Task, [string]$RecordedTip, [string]$Bra
     try {
         $resolved = ([string](@(& git -C $RepoRoot rev-parse --verify --quiet ("{0}^{{commit}}" -f $BranchTip) 2>$null) | Select-Object -First 1) ?? '').Trim()
         if (-not $resolved) { return $false }
+        # Fetch once for the whole chain walk; each merge check reuses origin/main.
+        & git -C $RepoRoot fetch --quiet origin 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { return $false }
         $branch = ''
         if ($Task -and $Task.PSObject.Properties['branch']) { $branch = ([string]$Task.branch).Trim() }
         $remoteTip = ''
@@ -771,12 +776,12 @@ function Test-IsRunnerMainCatchUpMerge($Task, [string]$RecordedTip, [string]$Bra
             if (-not $parentsRaw) { return $false }
             $parentFields = @($parentsRaw -split '\s+' | Where-Object { $_ })
             if ($parentFields.Count -ne 3) { return $false }
-            if (-not (Test-MergeSecondParentIsOriginMain $current $RepoRoot)) { return $false }
+            if (-not (Test-MergeSecondParentIsOriginMain $current $RepoRoot -NoFetch)) { return $false }
             $firstParent = $parentFields[1]
             if (Test-CatchUpBase $firstParent $RecordedTip $remoteTip $fixCommits $recordedTree $RepoRoot) { return $true }
             $firstParentsRaw = ([string](@(& git -C $RepoRoot rev-list --parents -n 1 $firstParent 2>$null) | Select-Object -First 1) ?? '').Trim()
             $firstFields = @($firstParentsRaw -split '\s+' | Where-Object { $_ })
-            if ($firstFields.Count -eq 3 -and (Test-MergeSecondParentIsOriginMain $firstParent $RepoRoot)) {
+            if ($firstFields.Count -eq 3 -and (Test-MergeSecondParentIsOriginMain $firstParent $RepoRoot -NoFetch)) {
                 $current = $firstParent
                 continue
             }

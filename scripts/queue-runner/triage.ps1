@@ -1196,6 +1196,7 @@ function Get-TriageDeniedTools {
         'Bash(git pull -r:*)', 'PowerShell(git pull -r:*)',
         'Bash(git pull --no-rebase:*)', 'PowerShell(git pull --no-rebase:*)',
         'Bash(git pull origin main:*)', 'PowerShell(git pull origin main:*)',
+        'Bash(git pull origin main)', 'PowerShell(git pull origin main)',
         'Bash(git -C:*)', 'PowerShell(git -C:*)',
         'Bash(git -c:*)', 'PowerShell(git -c:*)',
         'Bash(git worktree:*)', 'PowerShell(git worktree:*)',

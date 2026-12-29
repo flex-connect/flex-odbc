@@ -987,6 +987,7 @@ function Invoke-RepairSelfTests {
             progress = @([pscustomobject]@{ event = 'reviewer-start'; tip = $chainReviewed; status = '' })
         }
         Assert-RpTrue (Test-IsRunnerMainCatchUpMerge $chainTask $chainReviewed $chainTip $repo) 'delivery-catchup-chain' 'a two-merge catch-up chain is accepted'
+        Assert-RpTrue (Test-MergeSecondParentIsOriginMain $chainTip $repo -NoFetch) 'delivery-catchup-chain' 'the chain check reuses the fetched origin/main without another fetch'
         $chainGuard = Test-ReviewerTreeUnchanged $chainTask $repo
         Assert-RpTrue ([bool]$chainGuard.Ok) 'delivery-catchup-chain' ("the two-merge chain passes the guard; got: $($chainGuard.Reason)")
         New-RpCommit $repo 'chain-extra.txt' 'extra' 'chain unrecorded commit'
@@ -3781,6 +3782,11 @@ function Invoke-ToolingSelfTests {
             Assert-TlTrue ($list -ccontains ("Bash({0}:*)" -f $pattern)) 'normal-mode-denylist' ("the role cannot run {0} (Bash)" -f $pattern)
             Assert-TlTrue ($list -ccontains ("PowerShell({0}:*)" -f $pattern)) 'normal-mode-denylist' ("the role cannot run {0} (PowerShell)" -f $pattern)
         }
+    }
+    # The exact command with no trailing arguments needs its own pattern.
+    foreach ($list in @($baseDenied, $conflictDenied, $followUpDenied, $triageDenied)) {
+        Assert-TlTrue ($list -ccontains 'Bash(git pull origin main)') 'normal-mode-denylist' 'the role cannot run the exact git pull origin main (Bash)'
+        Assert-TlTrue ($list -ccontains 'PowerShell(git pull origin main)') 'normal-mode-denylist' 'the role cannot run the exact git pull origin main (PowerShell)'
     }
     # Case-sensitive: checkout -B stays denied while checkout -b creates the branch.
     Assert-TlTrue (-not ($baseDenied -ccontains 'Bash(git checkout -b:*)')) 'normal-mode-denylist' 'the architect can create the task branch with checkout -b (Bash)'
