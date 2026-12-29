@@ -78,8 +78,9 @@ failure; those override the normal fixture/implementation flow.
   failure, add at most one fix commit on top of the merge. Do not
   change behavior otherwise.
 - Run only targeted checks while repairing: `cargo fmt --all -- --check` and a
-  targeted `cargo check` for the crates the merge touches. The runner runs the
-  full gate on the final tip.
+  targeted `cargo check` for the crates the merge touches. In combined mode
+  (a fix commit on top of the merge) the runner runs the full gate on the
+  final tip; otherwise it verifies the merge and pushes.
 - Do not push, open or merge a PR, rewrite the branch, or edit specs,
   baselines, protocol definitions, or expectations. Do not edit `.claude/`.
 - If the conflict is substantive (a spec, baseline, or protocol change), or you

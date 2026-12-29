@@ -129,6 +129,10 @@ Guardrails:
 - Never hand-edit `function-baselines.json`, `query-baselines.json`, or
   `test-data/expected/*.csv`; edit `tools/sqlserver-baseline/Scenarios/` and
   re-capture.
+- Any commit after the recorded fixture commit that touches a frozen path
+  (`docs/test-specs/`, `test-data/expected/`,
+  `tools/sqlserver-baseline/Scenarios/`) must carry a `Fixture-Revision:`
+  trailer line; `scripts/check-fixture-freeze.ps1` enforces it.
 - One ODBC function per branch and PR (D18), one commit pair. Intake-batch
   exception: at most 5 functions may share one PR when they are one intake
   batch; each function gets its own commit pair (fixture commit then

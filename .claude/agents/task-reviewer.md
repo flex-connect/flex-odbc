@@ -42,7 +42,7 @@ push, or merge.
   strings; zeroize on token paths; TLS verification never disabled; validate
   lengths before allocating or reading; registry and configuration values
   untrusted. Report a security finding as its own line,
-  `security: <severity> <file:line> — <one-line fix>`; it blocks approval
+  `security: <severity> <symbol or test name> — <one-line fix>`; it blocks approval
   until the architect fixes it or records an explicit deferral in
   `docs/deferred.md`. For a dependency addition, confirm
   `cargo deny check`/`.\scripts\gate.ps1 -Security` passes against

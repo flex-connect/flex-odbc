@@ -66,7 +66,7 @@ Meaning:
   `escalate` for an earlier commit.
 - `retry`: the block is a transient or fixable environment problem AND a
   replay is feasible: the conflicting paths are mechanical and the reviewed
-  commits can be cherry-picked onto `origin/main` without dropping reviewed
+  commits can be merged with `origin/main` without dropping reviewed
   code. If the conflict is substantive (spec, baseline, protocol), or the paths
   cannot be determined, choose `defer` or `escalate`. The runner may retry up
   to a hard budget of two. Do not choose `retry` when the last two

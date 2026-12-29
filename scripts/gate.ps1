@@ -74,6 +74,17 @@ function Get-ChangedPathsSince {
     return @($paths | Where-Object { $_ } | Sort-Object -Unique)
 }
 
+# Paths that differ between a tested tree and the current working tree,
+# including staged, unstaged, and untracked non-ignored files.
+function Get-ChangedPathsSinceTree {
+    param([string]$RepoRoot, [string]$SinceTree)
+
+    $paths = @()
+    $paths += git -C $RepoRoot diff --name-only --no-renames $SinceTree
+    $paths += git -C $RepoRoot ls-files --others --exclude-standard
+    return @($paths | Where-Object { $_ } | Sort-Object -Unique)
+}
+
 function Test-RustSurfaceDoc([string]$Normalized) {
     # Rust tests read these files at runtime. A change is a test-surface
     # change, not a docs-only skip. Keep in sync with Get-TriageGatePlan.
@@ -166,6 +177,33 @@ function Write-GateCache {
     [System.IO.File]::WriteAllText((Get-GateCachePath $RepoRoot), $json, [System.Text.UTF8Encoding]::new($false))
 }
 
+# The tree id of the working tree (HEAD plus tracked and untracked non-ignored
+# changes), computed through a temporary index so the real index is untouched.
+# Empty string means the tree could not be computed; callers fail closed.
+function Get-WorkingTreeId([string]$RepoRoot) {
+    if (-not $RepoRoot) { return '' }
+    $tempIndex = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-gate-index-' + [guid]::NewGuid().ToString('N'))
+    $savedIndex = $env:GIT_INDEX_FILE
+    try {
+        $env:GIT_INDEX_FILE = $tempIndex
+        & git -C $RepoRoot read-tree HEAD 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { return '' }
+        & git -C $RepoRoot add -A 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { return '' }
+        $tree = ([string](@(& git -C $RepoRoot write-tree 2>$null) | Select-Object -First 1) ?? '').Trim()
+        return $tree
+    } catch {
+        return ''
+    } finally {
+        if ($null -eq $savedIndex) {
+            Remove-Item Env:GIT_INDEX_FILE -ErrorAction SilentlyContinue
+        } else {
+            $env:GIT_INDEX_FILE = $savedIndex
+        }
+        Remove-Item -LiteralPath $tempIndex -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Get-GateReuseDecision {
     param(
         $Cache,
@@ -193,13 +231,14 @@ function Get-GateReuseDecision {
     if (-not $cachedCommit -or -not $cachedTree) {
         return [pscustomobject]@{ Reuse = $false; SkipRust = $false; Reason = 'cache is missing commit or tree' }
     }
-    if ($CurrentCommit -eq $cachedCommit -and $CurrentTree -eq $cachedTree -and @($SincePaths).Count -eq 0) {
+    $paths = @($SincePaths | Where-Object { $_ })
+    if ($CurrentTree -and $CurrentTree -eq $cachedTree) {
         return [pscustomobject]@{ Reuse = $true; SkipRust = $true; Reason = 'tree matches the last green gate' }
     }
-    if (@($SincePaths).Count -eq 0) {
+    if ($paths.Count -eq 0) {
         return [pscustomobject]@{ Reuse = $false; SkipRust = $false; Reason = 'no paths since the last green gate' }
     }
-    if (Test-DocsOnly -Paths $SincePaths) {
+    if (Test-DocsOnly -Paths $paths) {
         return [pscustomobject]@{ Reuse = $true; SkipRust = $true; Reason = 'only documentation changed since the last green gate' }
     }
     return [pscustomobject]@{ Reuse = $false; SkipRust = $false; Reason = 'a non-doc path changed since the last green gate' }
@@ -286,6 +325,10 @@ function Invoke-GateSelfTests {
     Assert-Gate 'reuse-requires-prior-rust' (-not $skipped.Reuse) 'a docs-only skip cannot stand in for a later code gate'
     $branchDocs = Get-GateReuseDecision -Cache $null -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @() -Sequential $false -BranchDocsOnly $true
     Assert-Gate 'branch-docs-only-skips-rust' ($branchDocs.SkipRust -and -not $branchDocs.Reuse) 'the existing branch docs-only skip stays'
+    $treeMatch = Get-GateReuseDecision -Cache $cache -CurrentCommit 'bbb' -CurrentTree 'ttt' -SincePaths $null -Sequential $false -BranchDocsOnly $false
+    Assert-Gate 'reuse-tree-match-null-since' ($treeMatch.Reuse -and $treeMatch.SkipRust) ("same tree must reuse even with null since paths; got Reuse=$($treeMatch.Reuse) Reason=$($treeMatch.Reason)")
+    $nullSince = Get-GateReuseDecision -Cache $cache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths $null -Sequential $false -BranchDocsOnly $false
+    Assert-Gate 'reuse-null-since-is-empty' (-not $nullSince.Reuse) ("null since paths must not count as one path; got Reuse=$($nullSince.Reuse) Reason=$($nullSince.Reason)")
 
     $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-gate-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $temp -Force | Out-Null
@@ -298,6 +341,21 @@ function Invoke-GateSelfTests {
         Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'base' -Encoding utf8
         & git -C $repo add README.md
         & git -C $repo commit -q -m 'base'
+        $headTree = ([string](& git -C $repo rev-parse 'HEAD^{tree}' 2>$null)).Trim()
+        $cleanTree = Get-WorkingTreeId $repo
+        Assert-Gate 'working-tree-clean-matches-head' ($cleanTree -and $cleanTree -eq $headTree) ("clean working tree must equal HEAD tree; got '$cleanTree' vs '$headTree'")
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'dirty' -Encoding utf8
+        $dirtyTree = Get-WorkingTreeId $repo
+        Assert-Gate 'working-tree-dirty-differs' ($dirtyTree -and $dirtyTree -ne $headTree) 'a tracked edit must change the working tree id'
+        $sinceTree = @(Get-ChangedPathsSinceTree -RepoRoot $repo -SinceTree $headTree)
+        Assert-Gate 'changed-paths-since-tree-dirty' ($sinceTree -contains 'README.md') ("a tracked edit must appear in the tree diff; got: " + ($sinceTree -join ', '))
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'base' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $repo 'untracked.txt') -Value 'new' -Encoding utf8
+        $untrackedTree = Get-WorkingTreeId $repo
+        Assert-Gate 'working-tree-untracked-differs' ($untrackedTree -and $untrackedTree -ne $headTree) 'an untracked non-ignored file must change the working tree id'
+        $sinceUntracked = @(Get-ChangedPathsSinceTree -RepoRoot $repo -SinceTree $headTree)
+        Assert-Gate 'changed-paths-since-tree-untracked' ($sinceUntracked -contains 'untracked.txt') ("an untracked file must appear in the tree diff; got: " + ($sinceUntracked -join ', '))
+        Remove-Item -LiteralPath (Join-Path $repo 'untracked.txt') -Force
         $queueDir = Join-Path $repo '.local\queue'
         New-Item -ItemType Directory -Path $queueDir -Force | Out-Null
         & git -C $repo checkout -q -b feat/g3-3
@@ -483,19 +541,19 @@ try {
     }
 
     $headCommit = ([string](& git -C $RepoRoot rev-parse HEAD 2>$null)).Trim()
-    $headTree = ([string](& git -C $RepoRoot rev-parse 'HEAD^{tree}' 2>$null)).Trim()
+    $workTree = Get-WorkingTreeId $RepoRoot
     $dirty = @(& git -C $RepoRoot status --porcelain 2>$null | Where-Object { $_ })
     $branchDocsOnly = Test-DocsOnly -Paths $changed
     $cache = Read-GateCache $RepoRoot
     $sincePaths = @()
-    if ($cache -and $cache.commit) {
-        $resolvedCache = ([string](& git -C $RepoRoot rev-parse --verify --quiet ("{0}^{{commit}}" -f [string]$cache.commit) 2>$null)).Trim()
-        if ($resolvedCache) {
-            $sincePaths = Get-ChangedPathsSince -RepoRoot $RepoRoot -SinceCommit $resolvedCache
+    if ($cache -and $cache.tree) {
+        $resolvedCacheTree = ([string](& git -C $RepoRoot rev-parse --verify --quiet ("{0}^{{tree}}" -f [string]$cache.tree) 2>$null)).Trim()
+        if ($resolvedCacheTree) {
+            $sincePaths = @(Get-ChangedPathsSinceTree -RepoRoot $RepoRoot -SinceTree $resolvedCacheTree | Where-Object { $_ })
         }
     }
-    $reuse = Get-GateReuseDecision -Cache $cache -CurrentCommit $headCommit -CurrentTree $headTree -SincePaths $sincePaths -Sequential ([bool]$Sequential) -BranchDocsOnly $branchDocsOnly
-    if ($dirty.Count -gt 0 -and $reuse.Reuse) {
+    $reuse = Get-GateReuseDecision -Cache $cache -CurrentCommit $headCommit -CurrentTree $workTree -SincePaths $sincePaths -Sequential ([bool]$Sequential) -BranchDocsOnly $branchDocsOnly
+    if ($dirty.Count -gt 0 -and $reuse.Reuse -and $workTree -ne [string]$cache.tree) {
         $dirtyPaths = @($dirty | ForEach-Object {
             $line = ([string]$_).Trim()
             if ($line.Length -ge 4) { $line.Substring(3).Trim() } else { $line }
@@ -512,10 +570,13 @@ try {
             Write-Host "Docs-only change ($($changed.Count) path(s)); skipping fmt, clippy, and test.ps1." -ForegroundColor Green
         }
         if (Test-WriteDocsOnlyGateCache -Reuse $reuse -Cache $cache) {
-            Write-GateCache -RepoRoot $RepoRoot -Commit $headCommit -Tree $headTree -RustRan ([bool]($cache -and $cache.rust -and $reuse.Reuse)) -Sequential ([bool]$Sequential)
+            Write-GateCache -RepoRoot $RepoRoot -Commit $headCommit -Tree $workTree -RustRan ([bool]($cache -and $cache.rust -and $reuse.Reuse)) -Sequential ([bool]$Sequential)
         }
         return
     }
+
+    $testedTree = Get-WorkingTreeId $RepoRoot
+    $testedCommit = $headCommit
 
     $fmtTimer = [System.Diagnostics.Stopwatch]::StartNew()
     try {
@@ -553,9 +614,12 @@ try {
         Write-StageTiming 'tests' $testsTimer
     }
 
-    $headCommit = ([string](& git -C $RepoRoot rev-parse HEAD 2>$null)).Trim()
-    $headTree = ([string](& git -C $RepoRoot rev-parse 'HEAD^{tree}' 2>$null)).Trim()
-    Write-GateCache -RepoRoot $RepoRoot -Commit $headCommit -Tree $headTree -RustRan $true -Sequential ([bool]$Sequential)
+    $afterTree = Get-WorkingTreeId $RepoRoot
+    if (-not $testedTree -or $afterTree -ne $testedTree) {
+        Write-Host "Working tree changed during the gate; not recording a reusable green cache." -ForegroundColor Yellow
+    } else {
+        Write-GateCache -RepoRoot $RepoRoot -Commit $testedCommit -Tree $testedTree -RustRan $true -Sequential ([bool]$Sequential)
+    }
 } finally {
     Pop-Location
 }

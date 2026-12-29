@@ -110,8 +110,10 @@ Rules:
   `task-tester`/`task-coder`/`task-reviewer` children at once for this task.
 - Do not sync with a moving `main` mid-task. Never rebase, replay, cherry-pick
   onto `origin/main`, `git update-ref`, or recreate the branch. If the gate
-  fails only because of drift on `main` or another task's tracking rows, stop
-  and report that drift. The runner merges `origin/main` at delivery.
+  fails only because of drift on `main` or another task's tracking rows,
+  checkpoint stage `reviewed` with `-Notes` recording the gate result and the
+  drift (`drift on main/tracking rows; runner merges origin/main at delivery`),
+  then stop. The runner merges `origin/main` at delivery.
 - Work only in the task's lane worktree (`.worktrees\lane<N>`); never use the
   primary checkout. A temporary worktree created outside the lanes under
   `.worktrees\<slug>` is removed with `git worktree remove` (and its merged

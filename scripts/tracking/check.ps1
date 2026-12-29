@@ -81,7 +81,7 @@ function Get-TrackingBaselineIds {
                 [void]$ids.Add([System.IO.Path]::GetFileNameWithoutExtension([string]$path))
             }
         }
-        return $ids
+        return ,$ids
     }
     $archiveFiles = & git -C $RepoRoot ls-tree -r --name-only $Ref docs/deferred/archive 2>$null
     if ($LASTEXITCODE -eq 0) {
@@ -103,14 +103,14 @@ function Get-TrackingBaselineIds {
             [void]$ids.Add($match.Groups[1].Value)
         }
     }
-    return $ids
+    return ,$ids
 }
 
 function Get-TrackingChangedItemIds {
     param([string]$RepoRoot, [string]$BaselineRef)
 
     $ids = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    if (-not $BaselineRef) { return $ids }
+    if (-not $BaselineRef) { return ,$ids }
     $paths = @()
     $paths += & git -C $RepoRoot diff --name-only --no-renames $BaselineRef HEAD -- docs/tracking/items 2>$null
     $paths += & git -C $RepoRoot diff --name-only --no-renames -- docs/tracking/items 2>$null
@@ -122,7 +122,7 @@ function Get-TrackingChangedItemIds {
             [void]$ids.Add($Matches[1])
         }
     }
-    return $ids
+    return ,$ids
 }
 
 function Test-TrackingItemInTaskScope {
@@ -659,6 +659,8 @@ action: own action
         Update-Views
         $changedIds = Get-TrackingChangedItemIds -RepoRoot $repo -BaselineRef 'HEAD'
         Assert-TrackingTrue ($changedIds.Contains('DP7')) 'task-scope-changed-item' ("expected DP7 in changed ids; got: " + (@($changedIds) -join ', '))
+        Assert-TrackingTrue ($changedIds -is [System.Collections.Generic.HashSet[string]]) 'task-scope-changed-item' 'changed ids must stay a set, not unroll to a string'
+        Assert-TrackingTrue (-not $changedIds.Contains('DP')) 'task-scope-changed-item' 'a single changed id must not match by substring'
         Set-Queue '{"version":1,"tasks":[{"id":"open-task","title":"Open","status":"pending","goal":"work"},{"id":"DP7","title":"Other","status":"done","goal":"work"},{"id":"G3-3","title":"Current","status":"pending","goal":"work"}]}'
         $result = Invoke-TrackingCheck -RepoRoot $repo -QueuePath $queuePath -SkipQueue $false -RequireAllOpen $false -BaselineRef 'HEAD' -TaskId 'G3-3'
         Assert-TrackingTrue (@($result.Errors | Where-Object { $_ -match "DP7: - Task 'DP7' is done; close the item" }).Count -eq 1) 'task-scope-changed-item' 'a changed item stays in the current task scope'

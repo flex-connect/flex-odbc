@@ -35,18 +35,14 @@ Repair procedure, in $script:RepoRoot:
    origin/main if the local branch does not exist yet.
 3. Fast-forward the local branch to its remote head: git pull --ff-only origin $branch
    If origin/$branch does not exist yet, skip this step.
-4. Merge-forward the base: git pull --no-rebase origin main
-   git merge, git rebase, and git reset are denied; use git pull as above.
-   If step 4 reports a real textual conflict, stop, exit non-zero with a
-   one-line reason, and let the runner block the task. Do not resolve it
-   yourself; the task-coder delivery-repair pass owns textual conflicts.
-5. Fix the build/test failure. You may fix it yourself or spawn task-coder;
-   spawn task-tester or task-reviewer if the fix needs verification. Prefer a
-   class-wide fix over the single reported symptom when the same failure can
-   recur. Do not change behavior, spec, baseline, protocol, or wire
-   expectations.
-6. Run the full D3 gate once: .\scripts\gate.ps1 -Base origin/main
-7. Commit the fix yourself, then checkpoint 'review-fix-done' with -Detail
+4. Fix the build/test failure. The runner already merged origin/main into the
+   branch at delivery; do not merge or pull origin/main yourself. You may fix
+   it yourself or spawn task-coder; spawn task-tester or task-reviewer if the
+   fix needs verification. Prefer a class-wide fix over the single reported
+   symptom when the same failure can recur. Do not change behavior, spec,
+   baseline, protocol, or wire expectations.
+5. Run the full D3 gate once: .\scripts\gate.ps1 -Base origin/main
+6. Commit the fix yourself, then checkpoint 'review-fix-done' with -Detail
    'architect: <repair summary>; gate <result>' (it records the fix commit so
    the reviewer-tree guard accepts the repair tip), then checkpoint stage
    'reviewed' with -Notes recording the repair and the gate result.
@@ -80,7 +76,7 @@ $context
 Checkpoint with: .\scripts\queue-control.ps1 -Checkpoint '$($Task.id)' -QueuePath '$QueuePath' -Event <slug> -Detail '<one-line text>' [-Stage <stage>] [-Notes '<gate result>']
 Run that from $script:RepoRoot. It takes the shared queue lock and updates only this task. Do not hand-edit tasks.json.
 Grouped task: every tracking item id in the task record's closes array is a sub-item this task must fix. Hand each sub-item's full item text (shown in the context above) to task-tester, task-coder, and task-reviewer; task-tester must add a spec/test case per sub-item and state each sub-item's test in the spec's replay plan; task-reviewer must verify every sub-item against the diff, tests, and item closure. Before checkpointing 'reviewer-start', every sub-item must be closed in docs/tracking/items/<YYYY-MM>/<id>.md (set state to resolved or wontfix, update status_text, add a - Resolved bullet) and the views regenerated with .\scripts\update-tracking.ps1; the task's own item (the task id) must be closed the same way. If you commit a docs-only tracking closure after 'reviewer-start', checkpoint 'review-fix-done' with -Detail 'architect: tracking closure; gate <result>' after that commit so the runner records the commit and the reviewer-tree guard accepts the tip; a 'reviewed' checkpoint whose tip moved after 'reviewer-start' without a review-fix-done or triage-fix event is refused. If a sub-item is explicitly excluded during implementation, remove it from closes with: .\scripts\queue-control.ps1 -ExcludeSubItem '$($Task.id)' -QueuePath '$QueuePath' -DefId <item-id> -Detail '<reason>' and record the reason in notes; never close the task with a sub-item silently dropped.
-Create or resume the feature branch without checking out local main: git fetch origin, then git checkout -b '$($Task.branch)' origin/main (or git checkout '$($Task.branch)' if it already exists). Never run git checkout main or git pull in this worktree. Do not rebase, replay, cherry-pick onto origin/main, git update-ref, or recreate the branch. If the gate fails only because of drift on main or another task's tracking rows, stop and report that drift; the runner merges origin/main at delivery.
+Create or resume the feature branch without checking out local main: git fetch origin, then git checkout -b '$($Task.branch)' origin/main (or git checkout '$($Task.branch)' if it already exists). Never run git checkout main or git pull in this worktree. Do not rebase, replay, cherry-pick onto origin/main, git update-ref, or recreate the branch. If the gate fails only because of drift on main or another task's tracking rows, checkpoint stage 'reviewed' with -Notes recording the gate result and the drift ('drift on main/tracking rows; runner merges origin/main at delivery'), then stop; the runner merges origin/main at delivery.
 Publish progress after every stage transition and subagent spawn through scripts/queue-control.ps1 -Checkpoint; it also refreshes claimed_at in the same locked write.
 Checkpoint 'reviewer-done' when the reviewer returns; checkpoint 'review-fix-start' and 'review-fix-done' around any review fix, naming the fixer (task-coder or architect) and the gate result.
 If the coder raises a spec/test defect, resume task-tester; the tester may revise the spec/test code and scenarios. Commit the revised fixture, re-checkpoint 'fixture-committed', then resume the coder.
@@ -329,11 +325,9 @@ Meaning:
   reviewer-tree violation (last_error starts with
   'reviewer tree changed during review:'), do not commit or merge: return
   escalate with reason 'operator must re-run -MarkReady with the current tip'.
-  Run git fetch origin first. If the
-  branch is behind origin/main, merge-forward the base first (git pull
-  --no-rebase origin main); the runner allows a merge of origin/main in a
-  triage fix. Do not merge origin/main when the last progress event is
-  'operator-fixed'. Make the minimal repair and commit it on the task branch.
+  Run git fetch origin first. Do not merge or pull origin/main yourself; the
+  runner merges origin/main at delivery. Make the minimal repair and commit it
+  on the task branch.
   If the block is a missing Fixture-Revision trailer on the tip commit (any
   commit after the recorded fixture commit that touches docs/test-specs/,
   test-data/expected/, or tools/sqlserver-baseline/Scenarios/ must carry a line
@@ -350,7 +344,7 @@ Meaning:
   at stage reviewed.
 - retry: the block is a transient or fixable environment problem AND a replay
   is feasible: the conflicting paths are mechanical and the reviewed commits
-  can be cherry-picked onto origin/main without dropping reviewed code. If the
+  can be merged with origin/main without dropping reviewed code. If the
   conflict is substantive (spec, baseline, protocol), or the paths cannot be
   determined, choose defer or escalate. The runner may retry up to a hard
   budget of two. Do not choose retry when the last two checks-failed entries
@@ -533,11 +527,25 @@ function Get-BaseDeniedTools {
         'Bash(gh pr comment:*)', 'PowerShell(gh pr comment:*)',
         'Bash(gh pr ready:*)', 'PowerShell(gh pr ready:*)',
         'Bash(git reset:*)', 'PowerShell(git reset:*)',
+        'Bash(git rebase:*)', 'PowerShell(git rebase:*)',
+        'Bash(git merge:*)', 'PowerShell(git merge:*)',
         'Bash(git cherry-pick:*)', 'PowerShell(git cherry-pick:*)',
         'Bash(git update-ref:*)', 'PowerShell(git update-ref:*)',
         'Bash(git switch -c:*)', 'PowerShell(git switch -c:*)',
+        'Bash(git switch -C:*)', 'PowerShell(git switch -C:*)',
         'Bash(git checkout -B:*)', 'PowerShell(git checkout -B:*)',
+        'Bash(git checkout -f:*)', 'PowerShell(git checkout -f:*)',
+        'Bash(git checkout --force:*)', 'PowerShell(git checkout --force:*)',
         'Bash(git branch -f:*)', 'PowerShell(git branch -f:*)',
+        'Bash(git branch -D:*)', 'PowerShell(git branch -D:*)',
+        'Bash(git branch --delete:*)', 'PowerShell(git branch --delete:*)',
+        'Bash(git branch --force:*)', 'PowerShell(git branch --force:*)',
+        'Bash(git pull --rebase:*)', 'PowerShell(git pull --rebase:*)',
+        'Bash(git pull -r:*)', 'PowerShell(git pull -r:*)',
+        'Bash(git pull --no-rebase:*)', 'PowerShell(git pull --no-rebase:*)',
+        'Bash(git pull origin main:*)', 'PowerShell(git pull origin main:*)',
+        'Bash(git -C:*)', 'PowerShell(git -C:*)',
+        'Bash(git -c:*)', 'PowerShell(git -c:*)',
         'Bash(git worktree:*)', 'PowerShell(git worktree:*)',
         'Bash(*queue-runner.ps1*)', 'PowerShell(*queue-runner.ps1*)'
     )
@@ -553,9 +561,21 @@ function Get-ConflictRepairDeniedTools {
         'Bash(git cherry-pick:*)', 'PowerShell(git cherry-pick:*)',
         'Bash(git update-ref:*)', 'PowerShell(git update-ref:*)',
         'Bash(git switch -c:*)', 'PowerShell(git switch -c:*)',
+        'Bash(git switch -C:*)', 'PowerShell(git switch -C:*)',
         'Bash(git checkout -b:*)', 'PowerShell(git checkout -b:*)',
         'Bash(git checkout -B:*)', 'PowerShell(git checkout -B:*)',
+        'Bash(git checkout -f:*)', 'PowerShell(git checkout -f:*)',
+        'Bash(git checkout --force:*)', 'PowerShell(git checkout --force:*)',
         'Bash(git branch -f:*)', 'PowerShell(git branch -f:*)',
+        'Bash(git branch -D:*)', 'PowerShell(git branch -D:*)',
+        'Bash(git branch --delete:*)', 'PowerShell(git branch --delete:*)',
+        'Bash(git branch --force:*)', 'PowerShell(git branch --force:*)',
+        'Bash(git pull --rebase:*)', 'PowerShell(git pull --rebase:*)',
+        'Bash(git pull -r:*)', 'PowerShell(git pull -r:*)',
+        'Bash(git pull --no-rebase:*)', 'PowerShell(git pull --no-rebase:*)',
+        'Bash(git pull origin main:*)', 'PowerShell(git pull origin main:*)',
+        'Bash(git -C:*)', 'PowerShell(git -C:*)',
+        'Bash(git -c:*)', 'PowerShell(git -c:*)',
         'Bash(git worktree:*)', 'PowerShell(git worktree:*)',
         'Bash(*queue-control.ps1*)', 'PowerShell(*queue-control.ps1*)',
         'Bash(*queue-runner.ps1*)', 'PowerShell(*queue-runner.ps1*)'
@@ -620,8 +640,25 @@ function Get-PrFollowUpDeniedTools {
         'Bash(gh pr comment:*)', 'PowerShell(gh pr comment:*)',
         'Bash(gh pr ready:*)', 'PowerShell(gh pr ready:*)',
         'Bash(git reset:*)', 'PowerShell(git reset:*)',
+        'Bash(git rebase:*)', 'PowerShell(git rebase:*)',
+        'Bash(git merge:*)', 'PowerShell(git merge:*)',
+        'Bash(git cherry-pick:*)', 'PowerShell(git cherry-pick:*)',
+        'Bash(git update-ref:*)', 'PowerShell(git update-ref:*)',
+        'Bash(git switch -c:*)', 'PowerShell(git switch -c:*)',
+        'Bash(git switch -C:*)', 'PowerShell(git switch -C:*)',
         'Bash(git checkout -B:*)', 'PowerShell(git checkout -B:*)',
+        'Bash(git checkout -f:*)', 'PowerShell(git checkout -f:*)',
+        'Bash(git checkout --force:*)', 'PowerShell(git checkout --force:*)',
         'Bash(git branch -f:*)', 'PowerShell(git branch -f:*)',
+        'Bash(git branch -D:*)', 'PowerShell(git branch -D:*)',
+        'Bash(git branch --delete:*)', 'PowerShell(git branch --delete:*)',
+        'Bash(git branch --force:*)', 'PowerShell(git branch --force:*)',
+        'Bash(git pull --rebase:*)', 'PowerShell(git pull --rebase:*)',
+        'Bash(git pull -r:*)', 'PowerShell(git pull -r:*)',
+        'Bash(git pull --no-rebase:*)', 'PowerShell(git pull --no-rebase:*)',
+        'Bash(git pull origin main:*)', 'PowerShell(git pull origin main:*)',
+        'Bash(git -C:*)', 'PowerShell(git -C:*)',
+        'Bash(git -c:*)', 'PowerShell(git -c:*)',
         'Bash(*queue-control.ps1*)', 'PowerShell(*queue-control.ps1*)',
         'Bash(*queue-runner.ps1*)', 'PowerShell(*queue-runner.ps1*)'
     )

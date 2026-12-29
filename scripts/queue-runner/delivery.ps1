@@ -695,23 +695,43 @@ function Test-MergeSecondParentIsOriginMain([string]$Commit, [string]$RepoRoot =
     } catch { return $false }
 }
 
+# True when the candidate is an accepted base for a runner catch-up merge:
+# the reviewed tip, an amend of it with the same tree, the latest recorded
+# review/triage-fix commit (with every recorded fix commit still an ancestor),
+# or the fast-forwarded origin/<branch> tip.
+function Test-CatchUpBase([string]$Candidate, [string]$RecordedTip, [string]$RemoteTip, [string[]]$FixCommits, [string]$RecordedTree, [string]$RepoRoot) {
+    if (-not $Candidate) { return $false }
+    $fixes = @($FixCommits | Where-Object { $_ })
+    if ($fixes.Count -gt 0) {
+        foreach ($fixCommit in $fixes) {
+            & git -C $RepoRoot merge-base --is-ancestor $fixCommit $Candidate 2>$null
+            if ($LASTEXITCODE -ne 0) { return $false }
+        }
+        $latestFix = $fixes[$fixes.Count - 1]
+        if ($Candidate -eq $latestFix) { return $true }
+        if ($RemoteTip -and $RemoteTip -eq $Candidate) { return $true }
+        return $false
+    }
+    if ($Candidate -eq $RecordedTip) { return $true }
+    $candidateTree = ([string](@(& git -C $RepoRoot rev-parse --verify --quiet ("{0}^{{tree}}" -f $Candidate) 2>$null) | Select-Object -First 1) ?? '').Trim()
+    if ($RecordedTree -and $candidateTree -and $RecordedTree -eq $candidateTree) { return $true }
+    if ($RemoteTip -and $RemoteTip -eq $Candidate) {
+        & git -C $RepoRoot merge-base --is-ancestor $RecordedTip $Candidate 2>$null
+        if ($LASTEXITCODE -eq 0) { return $true }
+    }
+    return $false
+}
+
 # True when the branch tip is the runner's catch-up merge of origin/main on top
-# of the reviewed snapshot. Accepts a two-parent merge whose second parent is
-# origin/main (or an ancestor) and whose first parent is the reviewed tip, an
-# amend of it (same rewrite key or tree), the latest recorded review/triage-fix
-# commit (with every recorded fix commit still an ancestor), or the
-# fast-forwarded origin/<branch> tip.
+# of the reviewed snapshot, or a chain of such merges (for example a second
+# delivery after main moved again). Each merge must have origin/main (or an
+# ancestor) as its second parent; walking back over the first-parent chain must
+# reach an accepted base.
 function Test-IsRunnerMainCatchUpMerge($Task, [string]$RecordedTip, [string]$BranchTip, [string]$RepoRoot = $script:RepoRoot) {
     if (-not $RecordedTip -or -not $BranchTip) { return $false }
     try {
         $resolved = ([string](@(& git -C $RepoRoot rev-parse --verify --quiet ("{0}^{{commit}}" -f $BranchTip) 2>$null) | Select-Object -First 1) ?? '').Trim()
         if (-not $resolved) { return $false }
-        $parentsRaw = ([string](@(& git -C $RepoRoot rev-list --parents -n 1 $resolved 2>$null) | Select-Object -First 1) ?? '').Trim()
-        if (-not $parentsRaw) { return $false }
-        $parentFields = @($parentsRaw -split '\s+' | Where-Object { $_ })
-        if ($parentFields.Count -ne 3) { return $false }
-        $firstParent = $parentFields[1]
-        if (-not (Test-MergeSecondParentIsOriginMain $resolved $RepoRoot)) { return $false }
         $branch = ''
         if ($Task -and $Task.PSObject.Properties['branch']) { $branch = ([string]$Task.branch).Trim() }
         $remoteTip = ''
@@ -738,30 +758,50 @@ function Test-IsRunnerMainCatchUpMerge($Task, [string]$RecordedTip, [string]$Bra
                 }
             }
         }
-        if ($fixCommits.Count -gt 0) {
-            $allAncestors = $true
-            foreach ($fixCommit in $fixCommits) {
-                & git -C $RepoRoot merge-base --is-ancestor $fixCommit $firstParent 2>$null
-                if ($LASTEXITCODE -ne 0) { $allAncestors = $false; break }
+        $recordedTree = ([string](@(& git -C $RepoRoot rev-parse --verify --quiet ("{0}^{{tree}}" -f $RecordedTip) 2>$null) | Select-Object -First 1) ?? '').Trim()
+        $current = $resolved
+        $seen = @{}
+        $depth = 0
+        while ($true) {
+            $depth++
+            if ($depth -gt 50) { return $false }
+            if ($seen.ContainsKey($current)) { return $false }
+            $seen[$current] = $true
+            $parentsRaw = ([string](@(& git -C $RepoRoot rev-list --parents -n 1 $current 2>$null) | Select-Object -First 1) ?? '').Trim()
+            if (-not $parentsRaw) { return $false }
+            $parentFields = @($parentsRaw -split '\s+' | Where-Object { $_ })
+            if ($parentFields.Count -ne 3) { return $false }
+            if (-not (Test-MergeSecondParentIsOriginMain $current $RepoRoot)) { return $false }
+            $firstParent = $parentFields[1]
+            if (Test-CatchUpBase $firstParent $RecordedTip $remoteTip $fixCommits $recordedTree $RepoRoot) { return $true }
+            $firstParentsRaw = ([string](@(& git -C $RepoRoot rev-list --parents -n 1 $firstParent 2>$null) | Select-Object -First 1) ?? '').Trim()
+            $firstFields = @($firstParentsRaw -split '\s+' | Where-Object { $_ })
+            if ($firstFields.Count -eq 3 -and (Test-MergeSecondParentIsOriginMain $firstParent $RepoRoot)) {
+                $current = $firstParent
+                continue
             }
-            if (-not $allAncestors) { return $false }
-            $latestFix = $fixCommits[$fixCommits.Count - 1]
-            if ($firstParent -eq $latestFix) { return $true }
-            if ($remoteTip -and $remoteTip -eq $firstParent) { return $true }
             return $false
         }
-        if ($firstParent -eq $RecordedTip) { return $true }
-        $recordedKey = Get-CommitRewriteKey $RecordedTip $RepoRoot
-        $firstKey = Get-CommitRewriteKey $firstParent $RepoRoot
-        if ($recordedKey -and $firstKey -and $recordedKey -eq $firstKey) { return $true }
-        $recordedTree = ([string](@(& git -C $RepoRoot rev-parse --verify --quiet ("{0}^{{tree}}" -f $RecordedTip) 2>$null) | Select-Object -First 1) ?? '').Trim()
-        $firstTree = ([string](@(& git -C $RepoRoot rev-parse --verify --quiet ("{0}^{{tree}}" -f $firstParent) 2>$null) | Select-Object -First 1) ?? '').Trim()
-        if ($recordedTree -and $firstTree -and $recordedTree -eq $firstTree) { return $true }
-        if ($remoteTip -and $remoteTip -eq $firstParent) {
-            & git -C $RepoRoot merge-base --is-ancestor $RecordedTip $firstParent 2>$null
-            if ($LASTEXITCODE -eq 0) { return $true }
-        }
-        return $false
+    } catch { return $false }
+}
+
+# True when the branch tip is the fast-forwarded origin/<branch> tip and the
+# reviewed snapshot is still an ancestor. The runner fast-forwards the local
+# branch before the delivery guard; main may not have moved since the review.
+function Test-IsRunnerRemoteTipFastForward($Task, [string]$RecordedTip, [string]$BranchTip, [string]$RepoRoot = $script:RepoRoot) {
+    if (-not $RecordedTip -or -not $BranchTip) { return $false }
+    try {
+        $branch = ''
+        if ($Task -and $Task.PSObject.Properties['branch']) { $branch = ([string]$Task.branch).Trim() }
+        if (-not $branch) { return $false }
+        $remotes = @(& git -C $RepoRoot remote 2>$null | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+        if ($remotes -notcontains 'origin') { return $false }
+        & git -C $RepoRoot fetch --quiet origin 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { return $false }
+        $remoteTip = ([string](@(& git -C $RepoRoot rev-parse --verify --quiet ("refs/remotes/origin/{0}" -f $branch) 2>$null) | Select-Object -First 1) ?? '').Trim()
+        if (-not $remoteTip -or $remoteTip -ne $BranchTip) { return $false }
+        & git -C $RepoRoot merge-base --is-ancestor $RecordedTip $BranchTip 2>$null
+        return ($LASTEXITCODE -eq 0)
     } catch { return $false }
 }
 
@@ -946,10 +986,20 @@ function Get-CombinedReplayFixPaths([string]$ReplayedTip, [string]$Tip) {
 # Empty string means the combined replay+fix is acceptable; otherwise a
 # one-line refusal. The replay parent must carry every reviewed subject and the
 # fix must be one allowed commit on top of it.
-function Get-CombinedReplayFixRefusal($Task, [string]$Tip, [string]$ReplayedTip, [string]$TipSubject, [string]$ReplayTipSubject, [string[]]$ReviewedSubjects, [string[]]$ReplayedSubjects, [string[]]$FixPaths, [bool]$TreeClean, [bool]$CommitExists, [bool]$OldTipIsAncestor, [bool]$HeadOnTaskBranch) {
+function Get-CombinedReplayFixRefusal($Task, [string]$Tip, [string]$ReplayedTip, [string]$TipSubject, [string]$ReplayTipSubject, [string[]]$ReviewedSubjects, [string[]]$ReplayedSubjects, [string[]]$FixPaths, [bool]$TreeClean, [bool]$CommitExists, [bool]$OldTipIsAncestor, [bool]$HeadOnTaskBranch, [string]$PreMergeTip = '') {
     if (-not $Tip) { return 'combined repair has no branch tip' }
     if (-not $ReplayedTip) { return 'combined repair has no replay parent' }
     if ($Tip -eq $ReplayedTip) { return 'combined repair has no fix commit on top of the replay' }
+    if (Test-CommitIsMerge $Tip) {
+        return 'combined repair fix must be a single commit on top of the replay, not a merge commit'
+    }
+    if ($PreMergeTip) {
+        $tipParentsRaw = ([string](@(& git -C $script:RepoRoot rev-list --parents -n 1 $Tip 2>$null) | Select-Object -First 1) ?? '').Trim()
+        $tipParentFields = @($tipParentsRaw -split '\s+' | Where-Object { $_ })
+        if ($tipParentFields.Count -ne 2 -or $tipParentFields[1] -ne $ReplayedTip) {
+            return 'combined repair fix must be a single commit on top of the replay'
+        }
+    }
     if ($TipSubject -and (@($ReviewedSubjects) -contains $TipSubject)) {
         return ('the tip is a reviewed commit, not a new fix commit: {0}' -f $TipSubject)
     }
@@ -959,6 +1009,13 @@ function Get-CombinedReplayFixRefusal($Task, [string]$Tip, [string]$ReplayedTip,
     if (Test-CommitIsMerge $ReplayedTip) {
         if (-not (Test-MergeSecondParentIsOriginMain $ReplayedTip)) {
             return 'combined repair replay parent must be a merge of origin/main'
+        }
+        if ($PreMergeTip) {
+            $replayParentsRaw = ([string](@(& git -C $script:RepoRoot rev-list --parents -n 1 $ReplayedTip 2>$null) | Select-Object -First 1) ?? '').Trim()
+            $replayParentFields = @($replayParentsRaw -split '\s+' | Where-Object { $_ })
+            if ($replayParentFields.Count -ne 3 -or $replayParentFields[1] -ne $PreMergeTip) {
+                return 'combined repair replay parent must be the merge of origin/main on top of the pre-merge tip'
+            }
         }
     } elseif (@($ReviewedSubjects) -notcontains $ReplayTipSubject) {
         return 'combined repair must add exactly one fix commit on top of the replayed commits'
@@ -985,9 +1042,9 @@ function Invoke-ArchitectConflictRepair([string]$TaskId, [string]$PrNumber, [str
     $briefPaths = @($Paths)
     while ($true) {
         $attempt++
-        # Fetch first, then resolve the replay plan. The runner pushes with the
-        # recorded remote tip as an explicit lease, so a branch that moved
-        # meanwhile fails the lease instead of being overwritten.
+        # Fetch first, then resolve the replay plan. The runner pushes without
+        # force, so a branch that moved meanwhile fails the push instead of
+        # being overwritten.
         & git -C $script:RepoRoot fetch --quiet origin 2>$null | Out-Null
         $plan = Get-RepairReplayPlan $branch
         if (-not $plan.Ok) {
@@ -1039,8 +1096,7 @@ function Invoke-ArchitectConflictRepair([string]$TaskId, [string]$PrNumber, [str
                 }
                 return [pscustomobject]@{ Ok = $false; Reason = ('replay still conflicts with origin/main after {0} attempt(s): {1}' -f $maxAttempts, ($stillConflicting -join ', ')) }
             }
-            $lease = 'refs/heads/{0}:{1}' -f $branch, $replaySource
-            $pushOutput = @(& git -C $script:RepoRoot push "--force-with-lease=$lease" origin $branch 2>&1)
+            $pushOutput = @(& git -C $script:RepoRoot push origin $branch 2>&1)
             if ($LASTEXITCODE -eq 0) {
                 return [pscustomobject]@{
                     Ok          = $true
@@ -1053,7 +1109,7 @@ function Invoke-ArchitectConflictRepair([string]$TaskId, [string]$PrNumber, [str
             $firstPushError = ($pushOutput | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ } | Select-Object -First 1)
             if (-not $firstPushError) { $firstPushError = 'no output' }
             [void](Restore-LaneBranchTip $branch $preMergeTip)
-            return [pscustomobject]@{ Ok = $false; Reason = ('push failed (lease {0}): {1}' -f $replaySource, $firstPushError) }
+            return [pscustomobject]@{ Ok = $false; Reason = ('push failed: {0}' -f $firstPushError) }
         }
         $brief = Build-ArchitectConflictRepairBrief $task $PrNumber $briefPaths $replaySource ([string]$known.Excerpt) $combine
         if (-not (Test-ArchitectConflictRepairBrief $brief)) {
@@ -1073,6 +1129,11 @@ function Invoke-ArchitectConflictRepair([string]$TaskId, [string]$PrNumber, [str
             [void](Restore-LaneBranchTip $branch $preMergeTip)
             return [pscustomobject]@{ Ok = $false; Reason = ("repair architect exited {0}: {1}" -f $result.ExitCode, $firstError) }
         }
+        $mergeHead = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet MERGE_HEAD 2>$null) | Select-Object -First 1) ?? '').Trim()
+        if ($mergeHead) {
+            [void](Restore-LaneBranchTip $branch $preMergeTip)
+            return [pscustomobject]@{ Ok = $false; Reason = 'repair architect left the merge uncommitted (MERGE_HEAD present)' }
+        }
         # A zero exit is not proof the replay kept the reviewed commits. Require
         # a non-empty replayed range that still contains every pre-repair subject.
         $replayedSubjects = @(Get-BranchCommitSubjects $branch)
@@ -1086,6 +1147,27 @@ function Invoke-ArchitectConflictRepair([string]$TaskId, [string]$PrNumber, [str
             return [pscustomobject]@{ Ok = $false; Reason = ('reviewed commits missing after replay: {0}' -f ($missing -join '; ')) }
         }
         $fixApplied = $false
+        if (-not $combine) {
+            $tip = ([string](& git -C $script:RepoRoot rev-parse --verify --quiet $branch 2>$null)).Trim()
+            if (-not $tip) {
+                [void](Restore-LaneBranchTip $branch $preMergeTip)
+                return [pscustomobject]@{ Ok = $false; Reason = 'task branch has no tip after conflict repair' }
+            }
+            if (-not (Test-CommitIsMerge $tip)) {
+                [void](Restore-LaneBranchTip $branch $preMergeTip)
+                return [pscustomobject]@{ Ok = $false; Reason = 'conflict repair must end at the merge commit; extra commits are not allowed' }
+            }
+            if (-not (Test-MergeSecondParentIsOriginMain $tip)) {
+                [void](Restore-LaneBranchTip $branch $preMergeTip)
+                return [pscustomobject]@{ Ok = $false; Reason = 'conflict repair tip must be a merge of origin/main' }
+            }
+            $tipParentsRaw = ([string](@(& git -C $script:RepoRoot rev-list --parents -n 1 $tip 2>$null) | Select-Object -First 1) ?? '').Trim()
+            $tipParentFields = @($tipParentsRaw -split '\s+' | Where-Object { $_ })
+            if ($tipParentFields.Count -ne 3 -or $tipParentFields[1] -ne $preMergeTip) {
+                [void](Restore-LaneBranchTip $branch $preMergeTip)
+                return [pscustomobject]@{ Ok = $false; Reason = 'conflict repair merge must be on top of the pre-merge tip' }
+            }
+        }
         if ($combine) {
             $tip = ([string](& git -C $script:RepoRoot rev-parse --verify --quiet $branch 2>$null)).Trim()
             $replayedTip = ''
@@ -1113,7 +1195,7 @@ function Invoke-ArchitectConflictRepair([string]$TaskId, [string]$PrNumber, [str
             }
             $replayedRange = @(Get-BranchCommitSubjects $replayedTip)
             $effectiveReviewedSubjects = @($reviewedCommits | Where-Object { ($replayedRange -contains $_.Subject) -or -not (Test-CommitUpstreamSubsumed $_.Sha) } | ForEach-Object { $_.Subject })
-            $refusal = Get-CombinedReplayFixRefusal $task $tip $replayedTip $tipSubject $replayTipSubject $effectiveReviewedSubjects $replayedRange $fixPaths $treeClean $commitExists $oldTipIsAncestor $headOnTaskBranch
+            $refusal = Get-CombinedReplayFixRefusal $task $tip $replayedTip $tipSubject $replayTipSubject $effectiveReviewedSubjects $replayedRange $fixPaths $treeClean $commitExists $oldTipIsAncestor $headOnTaskBranch $preMergeTip
             if ($refusal) {
                 [void](Restore-LaneBranchTip $branch $preMergeTip)
                 return [pscustomobject]@{ Ok = $false; Reason = ('combined replay fix refused: {0}' -f $refusal) }
@@ -1148,13 +1230,20 @@ function Invoke-ArchitectConflictRepair([string]$TaskId, [string]$PrNumber, [str
         if (Sync-TaskReplayProgress $TaskId) {
             Write-RunnerLog ('    task {0}: re-recorded the replayed fixture/tip commits' -f $TaskId)
         }
-        $lease = 'refs/heads/{0}:{1}' -f $branch, $replaySource
-        $pushOutput = @(& git -C $script:RepoRoot push "--force-with-lease=$lease" origin $branch 2>&1)
+        $pushOutput = @(& git -C $script:RepoRoot push origin $branch 2>&1)
         if ($LASTEXITCODE -ne 0) {
             $firstPushError = ($pushOutput | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ } | Select-Object -First 1)
             if (-not $firstPushError) { $firstPushError = 'no output' }
             [void](Restore-LaneBranchTip $branch $preMergeTip)
-            return [pscustomobject]@{ Ok = $false; Reason = ('push failed (lease {0}): {1}' -f $replaySource, $firstPushError) }
+            return [pscustomobject]@{ Ok = $false; Reason = ('push failed: {0}' -f $firstPushError) }
+        }
+        if ($fixApplied) {
+            $short = $tip.Substring(0, [Math]::Min(12, $tip.Length))
+            Add-DeliveryProgress $TaskId 'triage-fix' ('combined repair fix {0}: {1}' -f $short, [string]$known.Fingerprint) @{
+                commit = $tip
+                gate   = 'gate pass'
+                paths  = @($fixPaths)
+            }
         }
         [pscustomobject]@{
             Ok          = $true
@@ -1431,9 +1520,24 @@ function Restore-LaneBranchTip([string]$Branch, [string]$Tip) {
     $mergeHead = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet MERGE_HEAD 2>$null) | Select-Object -First 1) ?? '').Trim()
     if ($mergeHead) {
         & git -C $script:RepoRoot merge --abort 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-RunnerLog ('    restore {0} to {1} failed: git merge --abort exited {2}' -f $Branch, $Tip.Substring(0, [Math]::Min(12, $Tip.Length)), $LASTEXITCODE)
+            return $false
+        }
+    }
+    $headNow = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet HEAD 2>$null) | Select-Object -First 1) ?? '').Trim()
+    if ($headNow -eq $Tip) { return $true }
+    $dirty = @(& git -C $script:RepoRoot status --porcelain --untracked-files=no 2>$null | Where-Object { $_ })
+    if ($dirty.Count -gt 0) {
+        Write-RunnerLog ('    restore {0} to {1} skipped: working tree has uncommitted changes' -f $Branch, $Tip.Substring(0, [Math]::Min(12, $Tip.Length)))
+        return $false
     }
     & git -C $script:RepoRoot reset --hard $Tip 2>$null | Out-Null
-    return ($LASTEXITCODE -eq 0)
+    if ($LASTEXITCODE -ne 0) {
+        Write-RunnerLog ('    restore {0} to {1} failed: git reset --hard exited {2}' -f $Branch, $Tip.Substring(0, [Math]::Min(12, $Tip.Length)), $LASTEXITCODE)
+        return $false
+    }
+    return $true
 }
 
 # Fast-forward the lane's task branch to origin/<branch> when it is behind,
@@ -2370,9 +2474,24 @@ function Test-FixtureFreezeForTask($Task, [string]$RepoRoot = $script:RepoRoot) 
         return [pscustomobject]@{ Ok = $false; Reason = (Remove-CredentialText $_.Exception.Message) }
     }
     if ($code -eq 0) { return [pscustomobject]@{ Ok = $true; Reason = '' } }
-    $first = @($output | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) | Select-Object -First 1
+    # The remap notice is informational; the violation line follows it.
+    $first = @($output | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -and $_ -notmatch '^fixture freeze: remapped fixture commit ' }) | Select-Object -First 1
     if ([string]::IsNullOrWhiteSpace($first)) { $first = "check-fixture-freeze.ps1 exited $code" }
     return [pscustomobject]@{ Ok = $false; Reason = $first }
+}
+
+function Test-ReviewerWorkingTreeUnchanged([string]$RepoRoot, [string]$BranchTip, [string]$RecordedStatus) {
+    $current = Get-RepoHeadAndStatus $RepoRoot
+    if ($null -eq $current) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'cannot read git state' }
+    }
+    # The status snapshot belongs to the task branch. When the lane worktree
+    # is on another branch, the tip check is the meaningful one; the
+    # post-checkout guard inside Invoke-Delivery verifies the status.
+    if ($current.Tip -eq $BranchTip -and $current.Status -ne $RecordedStatus) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'working tree changed during review' }
+    }
+    return [pscustomobject]@{ Ok = $true; Reason = '' }
 }
 
 function Test-ReviewerTreeUnchanged($Task, [string]$RepoRoot = $script:RepoRoot) {
@@ -2423,6 +2542,8 @@ function Test-ReviewerTreeUnchanged($Task, [string]$RepoRoot = $script:RepoRoot)
                     if ($fixCommit -ne $recordedTip) {
                         & git -C $RepoRoot merge-base --is-ancestor $recordedTip $fixCommit 2>$null
                         if ($LASTEXITCODE -eq 0) {
+                            $statusCheck = Test-ReviewerWorkingTreeUnchanged $RepoRoot $branchTip $recordedStatus
+                            if (-not $statusCheck.Ok) { return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = $statusCheck.Reason } }
                             return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
                         }
                     }
@@ -2436,6 +2557,8 @@ function Test-ReviewerTreeUnchanged($Task, [string]$RepoRoot = $script:RepoRoot)
                     if ($branchTip -eq $fixCommit -and $fixCommit -ne $recordedTip) {
                         & git -C $RepoRoot merge-base --is-ancestor $recordedTip $fixCommit 2>$null
                         if ($LASTEXITCODE -eq 0) {
+                            $statusCheck = Test-ReviewerWorkingTreeUnchanged $RepoRoot $branchTip $recordedStatus
+                            if (-not $statusCheck.Ok) { return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = $statusCheck.Reason } }
                             return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
                         }
                     }
@@ -2444,12 +2567,16 @@ function Test-ReviewerTreeUnchanged($Task, [string]$RepoRoot = $script:RepoRoot)
                 if ($branchTip -ne $recordedTip) {
                     & git -C $RepoRoot merge-base --is-ancestor $recordedTip $branchTip 2>$null
                     if ($LASTEXITCODE -eq 0) {
-                        if (Test-IsRunnerMainCatchUpMerge $Task $recordedTip $branchTip $RepoRoot) {
+                        if ((Test-IsRunnerMainCatchUpMerge $Task $recordedTip $branchTip $RepoRoot) -or (Test-IsRunnerRemoteTipFastForward $Task $recordedTip $branchTip $RepoRoot)) {
+                            $statusCheck = Test-ReviewerWorkingTreeUnchanged $RepoRoot $branchTip $recordedStatus
+                            if (-not $statusCheck.Ok) { return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = $statusCheck.Reason } }
                             return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
                         }
                         $tipParentsRaw = ([string](@(& git -C $RepoRoot rev-list --parents -n 1 $branchTip 2>$null) | Select-Object -First 1) ?? '').Trim()
                         $tipParentFields = @($tipParentsRaw -split '\s+' | Where-Object { $_ })
                         if ($tipParentFields.Count -eq 2 -and $tipParentFields[1] -eq $recordedTip) {
+                            $statusCheck = Test-ReviewerWorkingTreeUnchanged $RepoRoot $branchTip $recordedStatus
+                            if (-not $statusCheck.Ok) { return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = $statusCheck.Reason } }
                             return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
                         }
                         if ($tipParentFields.Count -eq 3 -and (Test-MergeSecondParentIsOriginMain $branchTip $RepoRoot)) {
@@ -2457,6 +2584,8 @@ function Test-ReviewerTreeUnchanged($Task, [string]$RepoRoot = $script:RepoRoot)
                             $firstParentsRaw = ([string](@(& git -C $RepoRoot rev-list --parents -n 1 $firstParent 2>$null) | Select-Object -First 1) ?? '').Trim()
                             $firstParentFields = @($firstParentsRaw -split '\s+' | Where-Object { $_ })
                             if ($firstParentFields.Count -eq 2 -and $firstParentFields[1] -eq $recordedTip) {
+                                $statusCheck = Test-ReviewerWorkingTreeUnchanged $RepoRoot $branchTip $recordedStatus
+                                if (-not $statusCheck.Ok) { return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = $statusCheck.Reason } }
                                 return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
                             }
                         }
@@ -2466,21 +2595,17 @@ function Test-ReviewerTreeUnchanged($Task, [string]$RepoRoot = $script:RepoRoot)
             }
         }
     }
-    if ($branchTip -ne $recordedTip -and (Test-IsRunnerMainCatchUpMerge $Task $recordedTip $branchTip $RepoRoot)) {
+    if ($branchTip -ne $recordedTip -and ((Test-IsRunnerMainCatchUpMerge $Task $recordedTip $branchTip $RepoRoot) -or (Test-IsRunnerRemoteTipFastForward $Task $recordedTip $branchTip $RepoRoot))) {
+        $statusCheck = Test-ReviewerWorkingTreeUnchanged $RepoRoot $branchTip $recordedStatus
+        if (-not $statusCheck.Ok) { return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = $statusCheck.Reason } }
         return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
     }
     if ($branchTip -ne $recordedTip) {
         return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = ("tip {0} -> {1}" -f $recordedTip, $branchTip) }
     }
-    $current = Get-RepoHeadAndStatus $RepoRoot
-    if ($null -eq $current) {
-        return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = 'cannot read git state' }
-    }
-    # The status snapshot belongs to the task branch. When the lane worktree
-    # is on another branch, the tip check above is the meaningful one; the
-    # post-checkout guard inside Invoke-Delivery verifies the status.
-    if ($current.Tip -eq $branchTip -and $current.Status -ne $recordedStatus) {
-        return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = 'working tree changed during review' }
+    $statusCheck = Test-ReviewerWorkingTreeUnchanged $RepoRoot $branchTip $recordedStatus
+    if (-not $statusCheck.Ok) {
+        return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = $statusCheck.Reason }
     }
     return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
 }

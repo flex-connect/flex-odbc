@@ -959,6 +959,206 @@ function Invoke-RepairSelfTests {
         Assert-RpTrue ([bool]$remoteTipGuard.Ok) 'delivery-catchup-remote-tip' ("the remote-tip FF plus catch-up merge passes the guard; got: $($remoteTipGuard.Reason)")
         Write-Host 'PASS delivery-catchup-remote-tip'
 
+        # --- delivery-catchup-chain -----------------------------------------
+        # Two consecutive runner catch-up merges pass the guard; a non-merge
+        # commit or a merge of a non-main branch in the chain fails.
+        & git -C $repo fetch --quiet origin
+        & git -C $repo checkout -q -B fix/chain origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-chain' 'git checkout -B fix/chain failed'
+        New-RpCommit $repo 'chain-reviewed.txt' 'reviewed' 'chain reviewed change'
+        $chainReviewed = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q main
+        New-RpCommit $other 'chain-main1.txt' 'main1' 'chain main advance one'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-chain' 'git push main advance one failed'
+        $chainMerge1 = Merge-OriginMainIntoBranch 'fix/chain'
+        Assert-RpTrue ([bool]$chainMerge1.Ok -and [bool]$chainMerge1.Merged) 'delivery-catchup-chain' ("expected the first catch-up merge; got Ok=$($chainMerge1.Ok) Detail=$($chainMerge1.Detail)")
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q main
+        New-RpCommit $other 'chain-main2.txt' 'main2' 'chain main advance two'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-chain' 'git push main advance two failed'
+        $chainMerge2 = Merge-OriginMainIntoBranch 'fix/chain'
+        Assert-RpTrue ([bool]$chainMerge2.Ok -and [bool]$chainMerge2.Merged) 'delivery-catchup-chain' ("expected the second catch-up merge; got Ok=$($chainMerge2.Ok) Detail=$($chainMerge2.Detail)")
+        $chainTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $chainTask = [pscustomobject]@{
+            id = 'ch'; branch = 'fix/chain'
+            progress = @([pscustomobject]@{ event = 'reviewer-start'; tip = $chainReviewed; status = '' })
+        }
+        Assert-RpTrue (Test-IsRunnerMainCatchUpMerge $chainTask $chainReviewed $chainTip $repo) 'delivery-catchup-chain' 'a two-merge catch-up chain is accepted'
+        $chainGuard = Test-ReviewerTreeUnchanged $chainTask $repo
+        Assert-RpTrue ([bool]$chainGuard.Ok) 'delivery-catchup-chain' ("the two-merge chain passes the guard; got: $($chainGuard.Reason)")
+        New-RpCommit $repo 'chain-extra.txt' 'extra' 'chain unrecorded commit'
+        $chainExtraTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        Assert-RpTrue (-not (Test-IsRunnerMainCatchUpMerge $chainTask $chainReviewed $chainExtraTip $repo)) 'delivery-catchup-chain' 'a non-merge commit in the chain is refused'
+        $chainExtraGuard = Test-ReviewerTreeUnchanged $chainTask $repo
+        Assert-RpTrue (-not [bool]$chainExtraGuard.Ok) 'delivery-catchup-chain' 'a non-merge commit after the chain fails the guard'
+        & git -C $repo checkout -q -B fix/chain-side $chainReviewed
+        & git -C $repo checkout -q -B fix/chain-side-branch $chainReviewed
+        New-RpCommit $repo 'chain-side.txt' 'side' 'chain side branch change'
+        & git -C $repo checkout -q fix/chain-side
+        & git -C $repo -c user.name=test -c user.email=test@example.com merge --no-ff --no-edit fix/chain-side-branch 2>&1 | Out-Null
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-chain' 'git merge fix/chain-side-branch failed'
+        $chainSideTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $chainSideTask = [pscustomobject]@{
+            id = 'chs'; branch = 'fix/chain-side'
+            progress = @([pscustomobject]@{ event = 'reviewer-start'; tip = $chainReviewed; status = '' })
+        }
+        Assert-RpTrue (-not (Test-IsRunnerMainCatchUpMerge $chainSideTask $chainReviewed $chainSideTip $repo)) 'delivery-catchup-chain' 'a merge of a non-main branch is refused'
+        $chainSideGuard = Test-ReviewerTreeUnchanged $chainSideTask $repo
+        Assert-RpTrue (-not [bool]$chainSideGuard.Ok) 'delivery-catchup-chain' 'a merge of a non-main branch fails the guard'
+        Write-Host 'PASS delivery-catchup-chain'
+
+        # --- delivery-catchup-amend-changed ---------------------------------
+        # An amended reviewed tip with different content is not the reviewed
+        # snapshot; only a same-tree amend is accepted.
+        & git -C $repo fetch --quiet origin
+        & git -C $repo checkout -q -B fix/amend-changed origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-amend-changed' 'git checkout -B fix/amend-changed failed'
+        New-RpCommit $repo 'amend-changed.txt' 'reviewed' 'amend changed reviewed'
+        $amendChangedReviewed = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $amendChangedTree = ((& git -C $repo rev-parse 'HEAD^{tree}') | Select-Object -First 1).Trim()
+        Set-Content -LiteralPath (Join-Path $repo 'amend-changed.txt') -Value 'changed' -Encoding utf8
+        & git -C $repo add amend-changed.txt
+        & git -C $repo -c user.name=test -c user.email=test@example.com commit -q --amend --no-edit
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-amend-changed' 'git commit --amend failed'
+        $amendChangedTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        Assert-RpTrue (-not (Test-CatchUpBase $amendChangedTip $amendChangedReviewed '' @() $amendChangedTree $repo)) 'delivery-catchup-amend-changed' 'an amend with different content is not a catch-up base'
+        $amendChangedTask = [pscustomobject]@{
+            id = 'ac'; branch = 'fix/amend-changed'
+            progress = @([pscustomobject]@{ event = 'reviewer-start'; tip = $amendChangedReviewed; status = '' })
+        }
+        $amendChangedGuard = Test-ReviewerTreeUnchanged $amendChangedTask $repo
+        Assert-RpTrue (-not [bool]$amendChangedGuard.Ok) 'delivery-catchup-amend-changed' 'an amended tip with changed content fails the guard'
+        Write-Host 'PASS delivery-catchup-amend-changed'
+
+        # --- delivery-catchup-dirty -----------------------------------------
+        # A catch-up merge with uncommitted changes in the working tree fails
+        # the guard; the recorded status belongs to the reviewed snapshot.
+        & git -C $repo fetch --quiet origin
+        & git -C $repo checkout -q -B fix/catchup-dirty origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-dirty' 'git checkout -B fix/catchup-dirty failed'
+        New-RpCommit $repo 'catchup-dirty.txt' 'reviewed' 'catchup dirty reviewed'
+        $catchupDirtyReviewed = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q main
+        New-RpCommit $other 'catchup-dirty-main.txt' 'main' 'catchup dirty main advance'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-dirty' 'git push main advance failed'
+        $catchupDirtyMerge = Merge-OriginMainIntoBranch 'fix/catchup-dirty'
+        Assert-RpTrue ([bool]$catchupDirtyMerge.Ok -and [bool]$catchupDirtyMerge.Merged) 'delivery-catchup-dirty' ("expected a clean catch-up merge; got Ok=$($catchupDirtyMerge.Ok) Detail=$($catchupDirtyMerge.Detail)")
+        $catchupDirtyTask = [pscustomobject]@{
+            id = 'cd'; branch = 'fix/catchup-dirty'
+            progress = @([pscustomobject]@{ event = 'reviewer-start'; tip = $catchupDirtyReviewed; status = '' })
+        }
+        Set-Content -LiteralPath (Join-Path $repo 'catchup-dirty.txt') -Value 'dirty' -Encoding utf8
+        $catchupDirtyGuard = Test-ReviewerTreeUnchanged $catchupDirtyTask $repo
+        Assert-RpTrue (-not [bool]$catchupDirtyGuard.Ok) 'delivery-catchup-dirty' 'a dirty working tree after the catch-up merge fails the guard'
+        Assert-RpEqual $catchupDirtyGuard.Reason 'working tree changed during review' 'delivery-catchup-dirty' 'the dirty tree is reported as a working-tree change'
+        & git -C $repo checkout -- catchup-dirty.txt
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-dirty' 'git checkout -- catchup-dirty.txt failed'
+        $catchupDirtyCleanGuard = Test-ReviewerTreeUnchanged $catchupDirtyTask $repo
+        Assert-RpTrue ([bool]$catchupDirtyCleanGuard.Ok) 'delivery-catchup-dirty' ("a clean tree after the catch-up merge passes; got: $($catchupDirtyCleanGuard.Reason)")
+        Write-Host 'PASS delivery-catchup-dirty'
+
+        # --- delivery-remote-tip-ff -----------------------------------------
+        # A branch fast-forwarded to origin/<branch> passes the guard when the
+        # reviewed tip is an ancestor; a local-only commit on top fails.
+        & git -C $repo fetch --quiet origin
+        & git -C $repo checkout -q -B fix/remote-ff origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-remote-tip-ff' 'git checkout -B fix/remote-ff failed'
+        New-RpCommit $repo 'remote-ff-reviewed.txt' 'reviewed' 'remote ff reviewed change'
+        $remoteFfReviewed = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $repo push --quiet -u origin fix/remote-ff
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-remote-tip-ff' 'git push fix/remote-ff failed'
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q -B fix/remote-ff origin/fix/remote-ff
+        New-RpCommit $other 'remote-ff-extra.txt' 'extra' 'remote ff extra commit'
+        & git -C $other push --quiet origin fix/remote-ff
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-remote-tip-ff' 'git push remote ff extra failed'
+        & git -C $repo fetch --quiet origin
+        $remoteFfSync = Sync-LaneBranchFastForward 'fix/remote-ff'
+        Assert-RpTrue ([bool]$remoteFfSync.Ok -and [bool]$remoteFfSync.FastForwarded) 'delivery-remote-tip-ff' ("the branch fast-forwards; got Ok=$($remoteFfSync.Ok) FF=$($remoteFfSync.FastForwarded) Message=$($remoteFfSync.Message)")
+        $remoteFfTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $remoteFfTask = [pscustomobject]@{
+            id = 'rf'; branch = 'fix/remote-ff'
+            progress = @([pscustomobject]@{ event = 'reviewer-start'; tip = $remoteFfReviewed; status = '' })
+        }
+        Assert-RpTrue (Test-IsRunnerRemoteTipFastForward $remoteFfTask $remoteFfReviewed $remoteFfTip $repo) 'delivery-remote-tip-ff' 'the fast-forwarded remote tip is accepted'
+        Assert-RpTrue (-not (Test-IsRunnerRemoteTipFastForward $remoteFfTask $latestFix2 $remoteFfTip $repo)) 'delivery-remote-tip-ff' 'a recorded tip that is not an ancestor is refused'
+        $remoteFfGuard = Test-ReviewerTreeUnchanged $remoteFfTask $repo
+        Assert-RpTrue ([bool]$remoteFfGuard.Ok) 'delivery-remote-tip-ff' ("the remote-tip fast-forward passes the guard; got: $($remoteFfGuard.Reason)")
+        New-RpCommit $repo 'remote-ff-local.txt' 'local' 'remote ff local commit'
+        $remoteFfLocalTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        Assert-RpTrue (-not (Test-IsRunnerRemoteTipFastForward $remoteFfTask $remoteFfReviewed $remoteFfLocalTip $repo)) 'delivery-remote-tip-ff' 'a local-only commit on top of the remote tip is refused'
+        $remoteFfLocalGuard = Test-ReviewerTreeUnchanged $remoteFfTask $repo
+        Assert-RpTrue (-not [bool]$remoteFfLocalGuard.Ok) 'delivery-remote-tip-ff' 'a local-only commit after the fast-forward fails the guard'
+        Write-Host 'PASS delivery-remote-tip-ff'
+
+        # --- delivery-restore-dirty -----------------------------------------
+        # Restore-LaneBranchTip refuses to reset over tracked uncommitted
+        # changes and leaves HEAD where it was.
+        & git -C $repo fetch --quiet origin
+        & git -C $repo checkout -q -B fix/restore-dirty origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-restore-dirty' 'git checkout -B fix/restore-dirty failed'
+        New-RpCommit $repo 'restore-dirty.txt' 'one' 'restore dirty one'
+        $restoreDirtyOne = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        New-RpCommit $repo 'restore-dirty.txt' 'two' 'restore dirty two'
+        $restoreDirtyTwo = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        Set-Content -LiteralPath (Join-Path $repo 'restore-dirty.txt') -Value 'dirty' -Encoding utf8
+        Assert-RpTrue (-not (Restore-LaneBranchTip 'fix/restore-dirty' $restoreDirtyOne)) 'delivery-restore-dirty' 'Restore-LaneBranchTip refuses a dirty working tree'
+        $restoreDirtyHead = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        Assert-RpEqual $restoreDirtyHead $restoreDirtyTwo 'delivery-restore-dirty' 'HEAD stays at the tip when the tree is dirty'
+        & git -C $repo checkout -- restore-dirty.txt
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-restore-dirty' 'git checkout -- restore-dirty.txt failed'
+        Assert-RpTrue (Restore-LaneBranchTip 'fix/restore-dirty' $restoreDirtyOne) 'delivery-restore-dirty' 'Restore-LaneBranchTip resets a clean tree'
+        $restoreDirtyAfter = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        Assert-RpEqual $restoreDirtyAfter $restoreDirtyOne 'delivery-restore-dirty' 'HEAD is back at the requested tip'
+        Write-Host 'PASS delivery-restore-dirty'
+
+        # --- delivery-combined-topology -------------------------------------
+        # Combined repair accepts a single fix commit on top of the runner's
+        # merge of origin/main on top of the pre-merge tip; a merge commit tip,
+        # a wrong pre-merge tip, or a merge of a non-main branch is refused.
+        & git -C $repo fetch --quiet origin
+        & git -C $repo checkout -q -B fix/combined-topo origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-combined-topology' 'git checkout -B fix/combined-topo failed'
+        New-RpCommit $repo 'combined-reviewed.txt' 'reviewed' 'combined reviewed change'
+        $combinedReviewed = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q main
+        New-RpCommit $other 'combined-main.txt' 'main' 'combined main advance'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-combined-topology' 'git push main advance failed'
+        $combinedMerge = Merge-OriginMainIntoBranch 'fix/combined-topo'
+        Assert-RpTrue ([bool]$combinedMerge.Ok -and [bool]$combinedMerge.Merged) 'delivery-combined-topology' ("expected a clean catch-up merge; got Ok=$($combinedMerge.Ok) Detail=$($combinedMerge.Detail)")
+        $combinedMergeTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        New-RpCommit $repo 'combined-fix.txt' 'fix' 'combined fix commit'
+        $combinedFix = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $combinedTask = [pscustomobject]@{ id = 'ct'; status = 'blocked'; stage = 'pr_open'; branch = 'fix/combined-topo'; touches = @() }
+        $combinedOk = Get-CombinedReplayFixRefusal $combinedTask $combinedFix $combinedMergeTip 'combined fix commit' 'combined reviewed change' @('combined reviewed change') @('combined reviewed change') @('combined-fix.txt') $true $true $true $true $combinedReviewed
+        Assert-RpEqual $combinedOk '' 'delivery-combined-topology' 'a fix on top of the runner merge is accepted'
+        $combinedWrongPre = Get-CombinedReplayFixRefusal $combinedTask $combinedFix $combinedMergeTip 'combined fix commit' 'combined reviewed change' @('combined reviewed change') @('combined reviewed change') @('combined-fix.txt') $true $true $true $true $latestFix2
+        Assert-RpEqual $combinedWrongPre 'combined repair replay parent must be the merge of origin/main on top of the pre-merge tip' 'delivery-combined-topology' 'a merge on a different pre-merge tip is refused'
+        $combinedMergeTipRefusal = Get-CombinedReplayFixRefusal $combinedTask $combinedMergeTip $combinedReviewed 'combined reviewed change' 'combined reviewed change' @('combined reviewed change') @('combined reviewed change') @('combined-reviewed.txt') $true $true $true $true $combinedReviewed
+        Assert-RpEqual $combinedMergeTipRefusal 'combined repair fix must be a single commit on top of the replay, not a merge commit' 'delivery-combined-topology' 'a merge commit tip is refused'
+        $combinedWrongParent = Get-CombinedReplayFixRefusal $combinedTask $combinedFix $combinedReviewed 'combined fix commit' 'combined reviewed change' @('combined reviewed change') @('combined reviewed change') @('combined-fix.txt') $true $true $true $true $combinedReviewed
+        Assert-RpEqual $combinedWrongParent 'combined repair fix must be a single commit on top of the replay' 'delivery-combined-topology' 'a fix whose parent is not the replay tip is refused'
+        & git -C $repo checkout -q -B fix/combined-side $combinedReviewed
+        & git -C $repo checkout -q -B fix/combined-side-branch $combinedReviewed
+        New-RpCommit $repo 'combined-side.txt' 'side' 'combined side branch change'
+        & git -C $repo checkout -q fix/combined-side
+        & git -C $repo -c user.name=test -c user.email=test@example.com merge --no-ff --no-edit fix/combined-side-branch 2>&1 | Out-Null
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-combined-topology' 'git merge fix/combined-side-branch failed'
+        $combinedSideMerge = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        New-RpCommit $repo 'combined-side-fix.txt' 'fix' 'combined side fix commit'
+        $combinedSideFix = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $combinedSideTask = [pscustomobject]@{ id = 'cts'; status = 'blocked'; stage = 'pr_open'; branch = 'fix/combined-side'; touches = @() }
+        $combinedSideRefusal = Get-CombinedReplayFixRefusal $combinedSideTask $combinedSideFix $combinedSideMerge 'combined side fix commit' 'combined reviewed change' @('combined reviewed change') @('combined reviewed change') @('combined-side-fix.txt') $true $true $true $true $combinedReviewed
+        Assert-RpEqual $combinedSideRefusal 'combined repair replay parent must be a merge of origin/main' 'delivery-combined-topology' 'a replay parent merging a non-main branch is refused'
+        Write-Host 'PASS delivery-combined-topology'
+
         # --- delivery-conflict-leave-merge ----------------------------------
         # -LeaveConflict keeps MERGE_HEAD for the repair agent; the runner can
         # restore the pre-merge tip and refuses main or another branch.
@@ -3572,6 +3772,16 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ($baseDenied -contains 'PowerShell(git update-ref:*)') 'normal-mode-denylist' 'the architect cannot update refs (PowerShell)'
     Assert-TlTrue ($baseDenied -contains 'Bash(git switch -c:*)') 'normal-mode-denylist' 'the architect cannot create a branch with switch -c (Bash)'
     Assert-TlTrue ($baseDenied -contains 'PowerShell(git switch -c:*)') 'normal-mode-denylist' 'the architect cannot create a branch with switch -c (PowerShell)'
+    # Every role launch denies the branch-rewriting and main-pulling spellings.
+    $conflictDenied = @(Get-ConflictRepairDeniedTools)
+    $followUpDenied = @(Get-PrFollowUpDeniedTools)
+    $triageDenied = @(Get-TriageDeniedTools)
+    foreach ($pattern in @('git rebase', 'git merge', 'git switch -C', 'git checkout -f', 'git checkout --force', 'git branch -D', 'git branch --delete', 'git branch --force', 'git pull --rebase', 'git pull -r', 'git pull --no-rebase', 'git pull origin main', 'git -C', 'git -c')) {
+        foreach ($list in @($baseDenied, $conflictDenied, $followUpDenied, $triageDenied)) {
+            Assert-TlTrue ($list -ccontains ("Bash({0}:*)" -f $pattern)) 'normal-mode-denylist' ("the role cannot run {0} (Bash)" -f $pattern)
+            Assert-TlTrue ($list -ccontains ("PowerShell({0}:*)" -f $pattern)) 'normal-mode-denylist' ("the role cannot run {0} (PowerShell)" -f $pattern)
+        }
+    }
     # Case-sensitive: checkout -B stays denied while checkout -b creates the branch.
     Assert-TlTrue (-not ($baseDenied -ccontains 'Bash(git checkout -b:*)')) 'normal-mode-denylist' 'the architect can create the task branch with checkout -b (Bash)'
     Assert-TlTrue (-not ($baseDenied -ccontains 'PowerShell(git checkout -b:*)')) 'normal-mode-denylist' 'the architect can create the task branch with checkout -b (PowerShell)'
@@ -4572,6 +4782,8 @@ Done.
         New-Item -ItemType Directory -Force -Path $fixDir | Out-Null
         & git -C $fixDir init -q 2>$null
         Add-Content -LiteralPath (Join-Path $fixDir '.git/info/exclude') -Value 'tasks.json*'
+        Add-Content -LiteralPath (Join-Path $fixDir '.git/info/exclude') -Value 'gate-ok.ps1'
+        Add-Content -LiteralPath (Join-Path $fixDir '.git/info/exclude') -Value 'gate-fail.ps1'
         & git -C $fixDir config user.email 'selftest@example.invalid'
         & git -C $fixDir config user.name 'selftest'
         & git -C $fixDir config core.autocrlf false
@@ -6048,6 +6260,7 @@ function Invoke-SplitSelfTests {
             'Test-PrConflicting', 'Get-PrConflictPaths', 'Get-ConflictMergeRef', 'Get-ConflictPathsFromMergeTree',
             'Get-ConflictingPaths', 'Get-ReplayMergeCheck', 'Get-BranchCommitRecords', 'Get-BranchCommitSubjects',
             'Test-CommitIsMerge', 'Test-MergeSecondParentIsOriginMain', 'Test-IsRunnerMainCatchUpMerge',
+            'Test-CatchUpBase', 'Test-IsRunnerRemoteTipFastForward', 'Test-ReviewerWorkingTreeUnchanged',
             'Test-CommitUpstreamSubsumed', 'Get-MissingReplaySubjects', 'Get-MissingReplayCommits',
             'Get-RepairReplayPlan', 'Get-KnownReplayFailure', 'Get-CombinedReplayFixPaths', 'Get-CombinedReplayFixRefusal',
             'Invoke-ArchitectConflictRepair', 'Test-ConflictRepairRace', 'Get-ConflictRepairBudgetDecision',
@@ -6075,7 +6288,7 @@ function Invoke-SplitSelfTests {
             'Get-JsonObjectsFromText', 'ConvertFrom-TriageVerdict',
             'ConvertFrom-PrFollowUpVerdict', 'Get-PrFollowUpDeliveryStop', 'Add-AttemptLogLine',
             'Add-TriageOutputToLog', 'Invoke-TriageFixVerdict', 'Invoke-TriageVerdict',
-            'Register-InvalidTriageVerdict', 'Invoke-TriageTask', 'Get-TriageCandidates',
+            'Register-InvalidTriageVerdict', 'Get-TriageDeniedTools', 'Invoke-TriageTask', 'Get-TriageCandidates',
             'Invoke-TriageForTask', 'Invoke-TriageCycle', 'Test-LastProgressTriage',
             'Test-TaskNeedsTriage', 'Test-TriageChildAborted', 'Get-TriageOperatorSettlement',
             'Get-TriageRetryCount', 'Get-ConsecutiveInvalidTriageCount',
@@ -6139,7 +6352,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 258'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 259'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })

@@ -438,11 +438,11 @@ are the investigation's ranking, not the PR item numbers.
 | Ranked fix | PR item | Status |
 |---|---|---|
 | 1. Scope the gate tracking check | Item 1 | Done. `scripts/gate.ps1` resolves the current task and passes `-TaskId`. Live-queue and merged-PR checks cover only items that task owns or changed. Store-shape checks (unique ids, frontmatter, malformed `- Task:`) stay whole-checkout under `-TaskId`. CI on `main` keeps `-SkipQueue`. |
-| 2. Batch low findings; no extra re-review | Item 2 | Done in briefs and agent prompts. `Test-ReviewNeedsRereview` covers the low-only rule; keep the helper. Round counts are still prompt-only and are not persisted. |
-| 3. Reuse a green gate when only docs changed | Item 3 | Done for the cache keyed by the last green commit and tree. Docs that Rust tests read are not docs-only. Mid-loop targeted tests and "fmt first" stay open. |
+| 2. Batch low findings; no extra re-review | Item 2 | Done in briefs and agent prompts. `Test-ReviewNeedsRereview` covers the low-only rule but is not wired into the runner; keep the helper. Round counts are still prompt-only and are not persisted. |
+| 3. Reuse a green gate when only docs changed | Item 3 | Done for the cache keyed by the tested working-tree tree. Docs that Rust tests read are not docs-only. Mid-loop targeted tests and "fmt first" stay open. |
 | 4. Freeze remap by patch-id / contents | Item 5 | Partial. A non-ancestor fixture SHA remaps by `git patch-id --stable` or by a frozen-tree delta whose parent signature matches the recorded fixture. Freeze still runs at delivery, not at `reviewer-start`. Approved spec revisions are still trailer-only. `task-architect.md` now requires the `Fixture-Revision:` trailer on a documentation-only correction that touches a frozen path. |
 | 5. Slim the architect | — | Open. |
-| 6. Allow required scripts and `-Show` | — | Partial. Agents are told to stop and report unrelated gate drift. The permission allow list and `-Show` stay open. |
+| 6. Allow required scripts and `-Show` | — | Partial. Agents checkpoint `reviewed` with the gate result and drift note when the gate fails only on unrelated drift. The permission allow list and `-Show` stay open. |
 | 7. Git allow list, runner merge, operator memories | Item 4 | Partial. Agents are forbidden to rebase, replay, cherry-pick onto `main`, `update-ref`, or recreate the branch. The base deny list keeps `git checkout -b` allowed because the architect creates the task branch; `git switch -c` and `git checkout -B` stay denied. The runner merges `origin/main` at delivery and starts the merge on the conflict-repair path; on a conflict it leaves the merge in progress for the agent to resolve, `git add`, and commit. `PowerShell(git *)` and operator memories stay open. |
 | 8. Scripted triage and timeout extension | — | Open. |
 
