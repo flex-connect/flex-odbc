@@ -2,13 +2,14 @@
 
 - PR: https://github.com/flex-connect/flex-odbc/pull/1072
 - Branch: `cursor/g3-3-runner-reliability-921d`
-- Landed HEAD: `3ea3374a` (CI green). Do not merge; CODEOWNERS `@xsgao-github`.
+- Landed HEAD: `3ea3374a` (CI green) plus the fixes for the bugs below in
+  `7470545f` and later commits on this branch. Do not merge; CODEOWNERS
+  `@xsgao-github`.
 - Scope of this note: **blocking delivery defects** still open after `3ea3374a`.
   Not the leftover efficiency backlog (slim architect, timeouts, memories,
   `items.csv` split, replacing `PowerShell(git *)`).
-- WIP: a partial implementation was started and discarded. Self-test
-  `delivery-catchup-reviewer-tree` failed; the cause is recorded under
-  Pitfall below. The branch tip is still `3ea3374a`.
+- Status: the fixes below are implemented on this branch. The Pitfall section
+  is kept as a record of the first failed attempt.
 
 Owner asked for a fresh code review of the remaining code. Do not post
 counter-review comments; land the code, then review from a clean thread.

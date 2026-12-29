@@ -479,8 +479,9 @@ $combinedSection
 
 Give task-coder these steps in $script:RepoRoot:
 1. git fetch origin
-2. Check out $branch. Fast-forward it to the remote tip $ReplaySource if the
-   local branch lags origin/$branch.
+2. Check out $branch. The runner fast-forwarded it to the remote tip
+   $ReplaySource before starting the merge; if it still lags origin/$branch,
+   run git pull --ff-only origin $branch.
 3. If a merge is in progress (git rev-parse --verify MERGE_HEAD succeeds),
    resolve each conflict keeping the reviewed slice content plus main's
    changes, run git add on the resolved files, and commit the merge. Do not run
@@ -535,7 +536,6 @@ function Get-BaseDeniedTools {
         'Bash(git cherry-pick:*)', 'PowerShell(git cherry-pick:*)',
         'Bash(git update-ref:*)', 'PowerShell(git update-ref:*)',
         'Bash(git switch -c:*)', 'PowerShell(git switch -c:*)',
-        'Bash(git checkout -b:*)', 'PowerShell(git checkout -b:*)',
         'Bash(git checkout -B:*)', 'PowerShell(git checkout -B:*)',
         'Bash(git branch -f:*)', 'PowerShell(git branch -f:*)',
         'Bash(git worktree:*)', 'PowerShell(git worktree:*)',

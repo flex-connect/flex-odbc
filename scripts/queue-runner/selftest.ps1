@@ -798,6 +798,100 @@ function Invoke-RepairSelfTests {
         Assert-RpTrue ([bool]$amendGuard.Ok) 'delivery-catchup-amend' ("an amended reviewed tip passes the catch-up guard; got: $($amendGuard.Reason)")
         Write-Host 'PASS delivery-catchup-amend'
 
+        # --- delivery-catchup-legacy-fix ------------------------------------
+        # A legacy review-fix-done without a recorded commit accepts its single
+        # fix commit and a runner catch-up merge on top of it, but not a merge
+        # of an unrelated side branch.
+        & git -C $repo fetch --quiet origin
+        & git -C $repo checkout -q -B fix/legacy-fix origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-legacy-fix' 'git checkout -B fix/legacy-fix failed'
+        New-RpCommit $repo 'legacy-reviewed.txt' 'reviewed' 'legacy reviewed change'
+        $legacyReviewed = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        New-RpCommit $repo 'legacy-fix.txt' 'fix' 'legacy review fix'
+        $legacyFix = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q main
+        New-RpCommit $other 'legacy-main.txt' 'main' 'legacy main advance'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-legacy-fix' 'git push main advance failed'
+        $legacyMerge = Merge-OriginMainIntoBranch 'fix/legacy-fix'
+        Assert-RpTrue ([bool]$legacyMerge.Ok -and [bool]$legacyMerge.Merged) 'delivery-catchup-legacy-fix' ("expected a clean catch-up merge; got Ok=$($legacyMerge.Ok) Detail=$($legacyMerge.Detail)")
+        $legacyTask = [pscustomobject]@{
+            id = 'lf'; branch = 'fix/legacy-fix'
+            progress = @(
+                [pscustomobject]@{ event = 'reviewer-start'; tip = $legacyReviewed; status = '' },
+                [pscustomobject]@{ event = 'review-fix-done'; detail = 'architect: legacy fix' }
+            )
+        }
+        $legacyGuard = Test-ReviewerTreeUnchanged $legacyTask $repo
+        Assert-RpTrue ([bool]$legacyGuard.Ok) 'delivery-catchup-legacy-fix' ("legacy fix plus catch-up merge passes the guard; got: $($legacyGuard.Reason)")
+        & git -C $repo checkout -q -B fix/side-merge $legacyReviewed
+        & git -C $repo checkout -q -B fix/side-branch $legacyReviewed
+        New-RpCommit $repo 'side-branch.txt' 'side' 'side branch change'
+        & git -C $repo checkout -q fix/side-merge
+        & git -C $repo -c user.name=test -c user.email=test@example.com merge --no-ff --no-edit fix/side-branch 2>&1 | Out-Null
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-legacy-fix' 'git merge fix/side-branch failed'
+        $sideMergeTask = [pscustomobject]@{
+            id = 'sm'; branch = 'fix/side-merge'
+            progress = @(
+                [pscustomobject]@{ event = 'reviewer-start'; tip = $legacyReviewed; status = '' },
+                [pscustomobject]@{ event = 'review-fix-done'; detail = 'architect: legacy fix' }
+            )
+        }
+        $sideMergeGuard = Test-ReviewerTreeUnchanged $sideMergeTask $repo
+        Assert-RpTrue (-not [bool]$sideMergeGuard.Ok) 'delivery-catchup-legacy-fix' 'a merge of an unrelated side branch still fails the guard'
+        Write-Host 'PASS delivery-catchup-legacy-fix'
+
+        # --- delivery-catchup-latest-fix ------------------------------------
+        # A catch-up merge must sit on the latest recorded fix commit; a merge
+        # on an earlier fix commit that drops a later one is refused.
+        & git -C $repo fetch --quiet origin
+        & git -C $repo checkout -q -B fix/latest-fix origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-latest-fix' 'git checkout -B fix/latest-fix failed'
+        New-RpCommit $repo 'latest-reviewed.txt' 'reviewed' 'latest reviewed change'
+        $latestReviewed = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        New-RpCommit $repo 'latest-fix1.txt' 'fix1' 'latest fix one'
+        $latestFix1 = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        New-RpCommit $repo 'latest-fix2.txt' 'fix2' 'latest fix two'
+        $latestFix2 = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q main
+        New-RpCommit $other 'latest-main.txt' 'main' 'latest main advance'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-latest-fix' 'git push main advance failed'
+        & git -C $repo checkout -q -B fix/latest-fix $latestFix1
+        $latestEarlyMerge = Merge-OriginMainIntoBranch 'fix/latest-fix'
+        Assert-RpTrue ([bool]$latestEarlyMerge.Ok -and [bool]$latestEarlyMerge.Merged) 'delivery-catchup-latest-fix' ("expected a clean catch-up merge; got Ok=$($latestEarlyMerge.Ok) Detail=$($latestEarlyMerge.Detail)")
+        $latestTask = [pscustomobject]@{
+            id = 'lt'; branch = 'fix/latest-fix'
+            progress = @(
+                [pscustomobject]@{ event = 'reviewer-start'; tip = $latestReviewed; status = '' },
+                [pscustomobject]@{ event = 'triage-fix'; commit = $latestFix1 },
+                [pscustomobject]@{ event = 'review-fix-done'; commit = $latestFix2 }
+            )
+        }
+        $latestEarlyGuard = Test-ReviewerTreeUnchanged $latestTask $repo
+        Assert-RpTrue (-not [bool]$latestEarlyGuard.Ok) 'delivery-catchup-latest-fix' 'a catch-up merge on an earlier fix commit is refused'
+        & git -C $repo checkout -q -B fix/latest-fix $latestFix2
+        $latestMerge = Merge-OriginMainIntoBranch 'fix/latest-fix'
+        Assert-RpTrue ([bool]$latestMerge.Ok -and [bool]$latestMerge.Merged) 'delivery-catchup-latest-fix' ("expected a clean catch-up merge; got Ok=$($latestMerge.Ok) Detail=$($latestMerge.Detail)")
+        $latestGuard = Test-ReviewerTreeUnchanged $latestTask $repo
+        Assert-RpTrue ([bool]$latestGuard.Ok) 'delivery-catchup-latest-fix' ("a catch-up merge on the latest fix commit passes; got: $($latestGuard.Reason)")
+        Write-Host 'PASS delivery-catchup-latest-fix'
+
+        # --- delivery-merge-refuses-main ------------------------------------
+        $mainMerge = Merge-OriginMainIntoBranch 'main'
+        Assert-RpTrue (-not [bool]$mainMerge.Ok) 'delivery-merge-refuses-main' 'Merge-OriginMainIntoBranch refuses main'
+        $mainFf = Sync-LaneBranchFastForward 'main'
+        Assert-RpTrue (-not [bool]$mainFf.Ok) 'delivery-merge-refuses-main' 'Sync-LaneBranchFastForward refuses main'
+        $wrongHeadFf = Sync-LaneBranchFastForward 'fix/not-checked-out'
+        Assert-RpTrue (-not [bool]$wrongHeadFf.Ok) 'delivery-merge-refuses-main' 'Sync-LaneBranchFastForward refuses a branch that is not checked out'
+        Assert-RpTrue (-not (Test-MergeSecondParentIsOriginMain '0000000000000000000000000000000000000000')) 'delivery-merge-refuses-main' 'a missing commit is not a merge of origin/main'
+        $refusalTask = [pscustomobject]@{ id = 'mp'; status = 'blocked'; stage = 'pr_open'; branch = 'fix/latest-fix' }
+        $emptySubjectRefusal = Get-CombinedReplayFixRefusal $refusalTask $latestFix2 $latestFix1 'fix: known failure' '' @('reviewed') @('reviewed') @('sdk/a.rs') $true $true $true $true
+        Assert-RpEqual $emptySubjectRefusal 'combined repair replay parent has no subject' 'delivery-merge-refuses-main' 'an empty replay parent subject is refused'
+        Write-Host 'PASS delivery-merge-refuses-main'
+
         # --- delivery-behind-catchup ----------------------------------------
         # A local branch behind origin/<branch> with main advanced: FF first,
         # then the catch-up merge, so the push state is ahead, not diverged.
@@ -832,6 +926,39 @@ function Invoke-RepairSelfTests {
         Assert-RpTrue ([bool]$behindCatchupGuard.Ok) 'delivery-behind-catchup' ("the FF plus catch-up merge passes the guard; got: $($behindCatchupGuard.Reason)")
         Write-Host 'PASS delivery-behind-catchup'
 
+        # --- delivery-catchup-remote-tip ------------------------------------
+        # A branch fast-forwarded to origin/<branch> and then merged with
+        # origin/main passes the guard when the reviewed tip is an ancestor of
+        # the fast-forwarded remote tip.
+        & git -C $repo fetch --quiet origin
+        & git -C $repo checkout -q -B fix/remote-tip origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-remote-tip' 'git checkout -B fix/remote-tip failed'
+        New-RpCommit $repo 'remote-tip-reviewed.txt' 'reviewed' 'remote tip reviewed change'
+        $remoteTipReviewed = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $repo push --quiet -u origin fix/remote-tip
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-remote-tip' 'git push fix/remote-tip failed'
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q -B fix/remote-tip origin/fix/remote-tip
+        New-RpCommit $other 'remote-tip-extra.txt' 'extra' 'remote tip extra commit'
+        & git -C $other push --quiet origin fix/remote-tip
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-remote-tip' 'git push remote tip extra failed'
+        & git -C $other checkout -q main
+        New-RpCommit $other 'remote-tip-main.txt' 'main' 'remote tip main advance'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-remote-tip' 'git push main advance failed'
+        & git -C $repo fetch --quiet origin
+        $remoteTipFf = Sync-LaneBranchFastForward 'fix/remote-tip'
+        Assert-RpTrue ([bool]$remoteTipFf.Ok -and [bool]$remoteTipFf.FastForwarded) 'delivery-catchup-remote-tip' ("the branch fast-forwards; got Ok=$($remoteTipFf.Ok) FF=$($remoteTipFf.FastForwarded) Message=$($remoteTipFf.Message)")
+        $remoteTipMerge = Merge-OriginMainIntoBranch 'fix/remote-tip'
+        Assert-RpTrue ([bool]$remoteTipMerge.Ok -and [bool]$remoteTipMerge.Merged) 'delivery-catchup-remote-tip' ("expected a clean catch-up merge; got Ok=$($remoteTipMerge.Ok) Detail=$($remoteTipMerge.Detail)")
+        $remoteTipTask = [pscustomobject]@{
+            id = 'rt'; branch = 'fix/remote-tip'
+            progress = @([pscustomobject]@{ event = 'reviewer-start'; tip = $remoteTipReviewed; status = '' })
+        }
+        $remoteTipGuard = Test-ReviewerTreeUnchanged $remoteTipTask $repo
+        Assert-RpTrue ([bool]$remoteTipGuard.Ok) 'delivery-catchup-remote-tip' ("the remote-tip FF plus catch-up merge passes the guard; got: $($remoteTipGuard.Reason)")
+        Write-Host 'PASS delivery-catchup-remote-tip'
+
         # --- delivery-conflict-leave-merge ----------------------------------
         # -LeaveConflict keeps MERGE_HEAD for the repair agent; the runner can
         # restore the pre-merge tip and refuses main or another branch.
@@ -856,6 +983,20 @@ function Invoke-RepairSelfTests {
         Assert-RpEqual $restoredTip $conflictPreTip 'delivery-conflict-leave-merge' 'HEAD is back at the pre-merge tip'
         $mergeHeadAfter = ([string](@(& git -C $repo rev-parse --verify --quiet MERGE_HEAD 2>$null) | Select-Object -First 1) ?? '').Trim()
         Assert-RpTrue (-not $mergeHeadAfter) 'delivery-conflict-leave-merge' 'MERGE_HEAD is cleared after restore'
+        # Without -LeaveConflict the runner aborts the conflicting merge itself.
+        & git -C $repo fetch --quiet origin
+        & git -C $repo checkout -q -B fix/conflict-abort origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-conflict-leave-merge' 'git checkout -B fix/conflict-abort failed'
+        New-RpCommit $repo 'conflict-abort.txt' 'branch' 'conflict abort branch change'
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q main
+        New-RpCommit $other 'conflict-abort.txt' 'main' 'conflict abort main change'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-conflict-leave-merge' 'git push main advance failed'
+        $abortMerge = Merge-OriginMainIntoBranch 'fix/conflict-abort'
+        Assert-RpTrue ((-not [bool]$abortMerge.Ok) -and [bool]$abortMerge.Conflict) 'delivery-conflict-leave-merge' ("expected a conflict; got Ok=$($abortMerge.Ok) Conflict=$($abortMerge.Conflict) Detail=$($abortMerge.Detail)")
+        $abortMergeHead = ([string](@(& git -C $repo rev-parse --verify --quiet MERGE_HEAD 2>$null) | Select-Object -First 1) ?? '').Trim()
+        Assert-RpTrue (-not $abortMergeHead) 'delivery-conflict-leave-merge' 'a conflict without -LeaveConflict aborts the merge'
         Write-Host 'PASS delivery-conflict-leave-merge'
 
         # --- delivery-merge-no-origin ---------------------------------------
@@ -3431,8 +3572,9 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ($baseDenied -contains 'PowerShell(git update-ref:*)') 'normal-mode-denylist' 'the architect cannot update refs (PowerShell)'
     Assert-TlTrue ($baseDenied -contains 'Bash(git switch -c:*)') 'normal-mode-denylist' 'the architect cannot create a branch with switch -c (Bash)'
     Assert-TlTrue ($baseDenied -contains 'PowerShell(git switch -c:*)') 'normal-mode-denylist' 'the architect cannot create a branch with switch -c (PowerShell)'
-    Assert-TlTrue ($baseDenied -contains 'Bash(git checkout -b:*)') 'normal-mode-denylist' 'the architect cannot create a branch with checkout -b (Bash)'
-    Assert-TlTrue ($baseDenied -contains 'PowerShell(git checkout -b:*)') 'normal-mode-denylist' 'the architect cannot create a branch with checkout -b (PowerShell)'
+    # Case-sensitive: checkout -B stays denied while checkout -b creates the branch.
+    Assert-TlTrue (-not ($baseDenied -ccontains 'Bash(git checkout -b:*)')) 'normal-mode-denylist' 'the architect can create the task branch with checkout -b (Bash)'
+    Assert-TlTrue (-not ($baseDenied -ccontains 'PowerShell(git checkout -b:*)')) 'normal-mode-denylist' 'the architect can create the task branch with checkout -b (PowerShell)'
     Assert-TlTrue ($baseDenied -contains 'Bash(git worktree:*)') 'normal-mode-denylist' 'the architect cannot manage worktrees (Bash)'
     Assert-TlTrue ($baseDenied -contains 'PowerShell(git worktree:*)') 'normal-mode-denylist' 'the architect cannot manage worktrees (PowerShell)'
     Assert-TlTrue ($baseDenied -contains 'Bash(*queue-runner.ps1*)') 'normal-mode-denylist' 'the architect cannot run the runner (Bash)'
@@ -3699,6 +3841,9 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue (-not (Test-ReviewNeedsRereview @('low sdk/src/foo.rs stale comment'))) 'low-only-no-rereview' 'low-only findings do not need re-review'
     Assert-TlTrue (Test-ReviewNeedsRereview @('low one', 'medium two')) 'medium-needs-rereview' 'a medium finding still needs re-review'
     Assert-TlTrue (Test-ReviewNeedsRereview @('security: high sdk/src/ffi.rs')) 'security-needs-rereview' 'a security finding still needs re-review'
+    Assert-TlTrue (-not (Test-ReviewNeedsRereview @('pass'))) 'pass-no-rereview' 'a pass finding does not need re-review'
+    Assert-TlTrue (-not (Test-ReviewNeedsRereview @('', '   '))) 'empty-no-rereview' 'empty findings do not need re-review'
+    Assert-TlTrue (Test-ReviewNeedsRereview @('unclassified finding')) 'unknown-needs-rereview' 'an unknown severity still needs re-review'
     Write-Host 'PASS architect-brief-fixture-revision'
 
     # --- grouped-task-brief-closes -----------------------------------------
