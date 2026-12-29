@@ -1816,6 +1816,285 @@ Write-Output ("marked ready {0}" -f $MarkReady)
             $script:ScriptRoot = $savedMechScriptRoot
             $script:MonitorRepairState = @{}
         }
+
+        # --- repair-lock-* ---------------------------------------------------
+        # W35: per-task cross-process repair lock beside the queue. Lock path:
+        # <QueuePath>.repair-<safe-id>.lock, JSON { pid, token, started_at }.
+        # A held lock skips the candidate with "skipped <id> (repair lock held by
+        # pid <pid>)"; a dead pid's lock is reclaimed; the lock is held across
+        # the action and released in finally; a dry run leaves no lock file.
+        $savedLockRepoRoot = $script:RepoRoot
+        $savedLockMonitorScriptRoot = $script:MonitorScriptRoot
+        $savedLockScriptRoot = $script:ScriptRoot
+        $lockRoot = Join-Path $testDir 'repair-lock'
+        New-Item -ItemType Directory -Force -Path $lockRoot | Out-Null
+        $lockScripts = Join-Path $lockRoot 'scripts'
+        New-Item -ItemType Directory -Force -Path $lockScripts | Out-Null
+        $lockControlLog = Join-Path $lockScripts 'queue-control-calls.log'
+        $lockControlStub = @'
+param(
+    [string]$QueuePath = '',
+    [string]$MarkReady = '',
+    [string]$Unblock = '',
+    [string]$Detail = '',
+    [string]$RepoRoot = '',
+    [Parameter(ValueFromRemainingArguments = $true)]$Rest = @()
+)
+$id = if ($MarkReady) { $MarkReady } else { $Unblock }
+$safeId = ($id -replace '[^A-Za-z0-9_.-]', '-').Trim('-')
+if (-not $safeId) { $safeId = 'task' }
+$lockPath = "$QueuePath.repair-$safeId.lock"
+$lockExists = '0'
+$lockPid = ''
+$lockToken = ''
+$lockStartedAt = ''
+if ($id -and (Test-Path -LiteralPath $lockPath)) {
+    $lockExists = '1'
+    try {
+        $lockInfo = Get-Content -Raw -LiteralPath $lockPath | ConvertFrom-Json
+        if ($null -ne $lockInfo) {
+            if ($lockInfo.PSObject.Properties['pid']) { $lockPid = [string]$lockInfo.pid }
+            if ($lockInfo.PSObject.Properties['token']) { $lockToken = [string]$lockInfo.token }
+            if ($lockInfo.PSObject.Properties['started_at']) { $lockStartedAt = [string]$lockInfo.started_at }
+        }
+    } catch { }
+}
+$line = @($MarkReady, $Unblock, $Detail, $QueuePath, $lockExists, $lockPid, $lockToken, $lockStartedAt, ($Rest -join ' ')) -join "`t"
+Add-Content -LiteralPath (Join-Path $PSScriptRoot 'queue-control-calls.log') -Value $line -Encoding utf8
+if ($MarkReady) { Write-Output ("marked ready {0}" -f $MarkReady) }
+elseif ($Unblock) { Write-Output ("unblocked {0}" -f $Unblock) }
+exit 0
+'@
+        Set-Content -LiteralPath (Join-Path $lockScripts 'queue-control.ps1') -Value $lockControlStub -Encoding utf8
+
+        function Get-LockControlCalls {
+            if (-not (Test-Path -LiteralPath $lockControlLog)) { return @() }
+            @(Get-Content -LiteralPath $lockControlLog | Where-Object { $_ } | ForEach-Object {
+                    $p = ([string]$_) -split "`t"
+                    [pscustomobject]@{
+                        MarkReady = if ($p.Count -gt 0) { $p[0] } else { '' }
+                        Unblock = if ($p.Count -gt 1) { $p[1] } else { '' }
+                        Detail = if ($p.Count -gt 2) { $p[2] } else { '' }
+                        QueuePath = if ($p.Count -gt 3) { $p[3] } else { '' }
+                        LockExists = if ($p.Count -gt 4) { $p[4] } else { '' }
+                        LockPid = if ($p.Count -gt 5) { $p[5] } else { '' }
+                        LockToken = if ($p.Count -gt 6) { $p[6] } else { '' }
+                        LockStartedAt = if ($p.Count -gt 7) { $p[7] } else { '' }
+                    }
+                })
+        }
+
+        function Reset-LockStub {
+            if (Test-Path -LiteralPath $lockControlLog) { Remove-Item -LiteralPath $lockControlLog -Force }
+            $script:MonitorRepairState = @{}
+        }
+
+        function Write-LockQueue([string]$Case, [object[]]$Tasks) {
+            $dir = Join-Path $lockRoot $Case
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            $q = Join-Path $dir 'tasks.json'
+            Write-MonitorJson $q ([pscustomobject]@{ version = 1; tasks = @($Tasks) })
+            $q
+        }
+
+        function Get-QueueLockFiles([string]$QueueFile) {
+            $dir = Split-Path -Parent $QueueFile
+            $leaf = Split-Path -Leaf $QueueFile
+            @(Get-ChildItem -LiteralPath $dir -Filter ($leaf + '.repair-*.lock') -File -ErrorAction SilentlyContinue)
+        }
+
+        function Invoke-LockPass([string]$QueueFile, [string]$RepoDir, [bool]$DryRun = $false) {
+            $script:RepoRoot = $RepoDir
+            $out = @(Invoke-MonitorPass -Path $QueueFile -Lanes @(1) -DryRun $DryRun -NoRepair $false -NoRefill $true `
+                    -RepairCooldownMinutes 30 -RepairMaxAttempts 2 -RepairTimeoutMinutes 60 `
+                    -Threshold 2 -Count 2 -CooldownMinutes 15 -MaxCooldownMinutes 240 -PrimaryRoot $RepoDir)
+            [string]$out[-1]
+        }
+
+        function New-LockTask([string]$Id, [string]$Branch, [string]$LastError, [object[]]$Progress) {
+            New-MechTask $Id $Branch $LastError $Progress
+        }
+
+        $liveChild = $null
+        $deadChild = $null
+        try {
+            $script:MonitorScriptRoot = $lockScripts
+            $script:ScriptRoot = $lockScripts
+            $pwshExe = (Get-Process -Id $PID).Path
+            $nowStamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
+
+            # --- repair-lock-skip-held ----------------------------------------
+            # A second monitor pass sees another live process's per-task lock:
+            # it skips the candidate, logs the skip and owner pid, records no
+            # repair attempt, creates no worktree, calls no queue-control, and
+            # leaves the owner's lock file untouched.
+            $heldRepo = Join-Path $lockRoot 'repo-held'
+            [void](New-MechRepo $heldRepo)
+            & git -C $heldRepo checkout -q -b feat/held 2>$null | Out-Null
+            [void](Add-MechCommit $heldRepo 'held branch commit' 'sdk/held.txt' 'held')
+            $heldTask = New-LockTask 'mq-lockheld' 'feat/held' 'triage escalate: needs operator' @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'triage'; detail = 'triage escalate: needs operator' }
+            )
+            $qHeld = Write-LockQueue 'q-held' @($heldTask)
+            $heldLockPath = $qHeld + '.repair-' + (Get-SafeTaskLogId 'mq-lockheld') + '.lock'
+            $liveChild = Start-Process -FilePath $pwshExe -ArgumentList @('-NoProfile', '-Command', 'Start-Sleep -Seconds 300') -PassThru -WindowStyle Hidden
+            $ownerPid = $liveChild.Id
+            Write-MonitorJson $heldLockPath ([pscustomobject]@{
+                    pid = $ownerPid; token = 'other-process-token'; started_at = $nowStamp
+                })
+            $heldLockBefore = Read-MonitorBytes $heldLockPath
+            Reset-LockStub
+            $lineHeld = Invoke-LockPass $qHeld $heldRepo
+            $expectedSkip = 'lane 1: repair skipped mq-lockheld (repair lock held by pid {0})' -f $ownerPid
+            Assert-MonitorTrue ($lineHeld -match [regex]::Escape($expectedSkip)) 'repair-lock-skip-held' ("the pass line logs the skipped candidate: {0}" -f $lineHeld)
+            Assert-MonitorTrue (-not $script:MonitorRepairState.ContainsKey('mq-lockheld')) 'repair-lock-skip-held' 'a held lock records no repair attempt'
+            Assert-MonitorTrue (-not (Test-Path -LiteralPath (Join-Path $heldRepo '.worktrees'))) 'repair-lock-skip-held' 'a held lock creates no repair worktree'
+            Assert-MonitorTrue (-not (Test-Path -LiteralPath (Join-Path $heldRepo '.worktrees\queue-repair-mq-lockheld'))) 'repair-lock-skip-held' 'a held lock creates no per-task repair worktree'
+            Assert-MonitorEqual (@(Get-LockControlCalls)).Count 0 'repair-lock-skip-held' 'a held lock makes no queue-control call'
+            Assert-MonitorTrue (Test-Path -LiteralPath $heldLockPath) 'repair-lock-skip-held' 'the other owner lock file is left in place'
+            Assert-MonitorTrue (Test-MonitorBytesEqual $heldLockBefore (Read-MonitorBytes $heldLockPath)) 'repair-lock-skip-held' 'the other owner lock file is unchanged'
+            Write-Host 'PASS repair-lock-skip-held'
+
+            # --- repair-lock-skip-held-mechanical ------------------------------
+            # The lock is acquired before the mechanical pre-repair path too: a
+            # held lock on a mechanical candidate makes no MarkReady call.
+            $mechLockRepo = Join-Path $lockRoot 'repo-lock-mech'
+            [void](New-MechRepo $mechLockRepo)
+            & git -C $mechLockRepo checkout -q -b feat/mech 2>$null | Out-Null
+            $mechStartTip = Add-MechCommit $mechLockRepo 'reviewed snapshot' 'sdk/reviewed.txt' 'reviewed'
+            $mechFixTip = Add-MechCommit $mechLockRepo 'review fix' 'sdk/review-fix.txt' 'fix'
+            $mechGuardError = 'reviewer tree changed during review: tip {0} -> {1}' -f $mechStartTip, $mechFixTip
+            $mechHeldTask = New-LockTask 'mq-lockmechheld' 'feat/mech' 'triage escalate: operator must re-run -MarkReady with the current tip' @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $mechStartTip; status = '' },
+                [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-tree-violation'; detail = $mechGuardError },
+                [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'triage'; detail = 'triage escalate: operator must re-run -MarkReady with the current tip' }
+            )
+            $qMechHeld = Write-LockQueue 'q-lock-mech-held' @($mechHeldTask)
+            $mechHeldLockPath = $qMechHeld + '.repair-' + (Get-SafeTaskLogId 'mq-lockmechheld') + '.lock'
+            Write-MonitorJson $mechHeldLockPath ([pscustomobject]@{
+                    pid = $ownerPid; token = 'other-process-token'; started_at = $nowStamp
+                })
+            $mechHeldLockBefore = Read-MonitorBytes $mechHeldLockPath
+            Reset-LockStub
+            $lineMechHeld = Invoke-LockPass $qMechHeld $mechLockRepo
+            $expectedMechSkip = 'lane 1: repair skipped mq-lockmechheld (repair lock held by pid {0})' -f $ownerPid
+            Assert-MonitorTrue ($lineMechHeld -match [regex]::Escape($expectedMechSkip)) 'repair-lock-skip-held-mechanical' ("a held lock skips a mechanical candidate: {0}" -f $lineMechHeld)
+            Assert-MonitorEqual (@(Get-LockControlCalls)).Count 0 'repair-lock-skip-held-mechanical' 'a held lock makes no mechanical MarkReady call'
+            Assert-MonitorTrue (-not $script:MonitorRepairState.ContainsKey('mq-lockmechheld')) 'repair-lock-skip-held-mechanical' 'a held lock spends no repair attempt on a mechanical candidate'
+            Assert-MonitorTrue (Test-Path -LiteralPath $mechHeldLockPath) 'repair-lock-skip-held-mechanical' 'the other owner lock file is left in place'
+            Assert-MonitorTrue (Test-MonitorBytesEqual $mechHeldLockBefore (Read-MonitorBytes $mechHeldLockPath)) 'repair-lock-skip-held-mechanical' 'the other owner lock file is unchanged'
+            Write-Host 'PASS repair-lock-skip-held-mechanical'
+
+            # --- repair-lock-held-success-released -----------------------------
+            # On a mechanical success the lock is held while queue-control runs
+            # (contract JSON fields) and removed after the pass.
+            $mechLockTask = New-LockTask 'mq-lockmech' 'feat/mech' 'triage escalate: operator must re-run -MarkReady with the current tip' @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $mechStartTip; status = '' },
+                [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-tree-violation'; detail = $mechGuardError },
+                [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'triage'; detail = 'triage escalate: operator must re-run -MarkReady with the current tip' }
+            )
+            $qMechLock = Write-LockQueue 'q-lock-mech' @($mechLockTask)
+            $mechLockPath = $qMechLock + '.repair-' + (Get-SafeTaskLogId 'mq-lockmech') + '.lock'
+            Reset-LockStub
+            $lineMechLock = Invoke-LockPass $qMechLock $mechLockRepo
+            $mechLockCalls = @(Get-LockControlCalls)
+            Assert-MonitorEqual $mechLockCalls.Count 1 'repair-lock-held-success-released' 'a mechanical success calls queue-control once'
+            Assert-MonitorEqual $mechLockCalls[0].MarkReady 'mq-lockmech' 'repair-lock-held-success-released' '-MarkReady receives the task id'
+            Assert-MonitorEqual $mechLockCalls[0].LockExists '1' 'repair-lock-held-success-released' 'the repair lock is held when queue-control runs'
+            Assert-MonitorEqual $mechLockCalls[0].LockPid ([string]$PID) 'repair-lock-held-success-released' 'the held lock records the monitor pid'
+            Assert-MonitorTrue (-not [string]::IsNullOrWhiteSpace($mechLockCalls[0].LockToken)) 'repair-lock-held-success-released' 'the held lock records a token'
+            Assert-MonitorTrue ($mechLockCalls[0].LockStartedAt -match '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|\+00:00)$') 'repair-lock-held-success-released' ("the held lock records an ISO-8601 UTC started_at: {0}" -f $mechLockCalls[0].LockStartedAt)
+            Assert-MonitorTrue (-not (Test-Path -LiteralPath $mechLockPath)) 'repair-lock-held-success-released' 'the lock file is removed after a success'
+            Assert-MonitorEqual (@(Get-QueueLockFiles $qMechLock)).Count 0 'repair-lock-held-success-released' 'no repair lock file remains beside the queue after a success'
+            Assert-MonitorTrue ($lineMechLock -match 'mechanical' -and $lineMechLock -match [regex]::Escape('marked ready mq-lockmech')) 'repair-lock-held-success-released' ("the pass line records the mechanical success: {0}" -f $lineMechLock)
+            Write-Host 'PASS repair-lock-held-success-released'
+
+            # --- repair-lock-failure-released ----------------------------------
+            # A queue-repair failure ("agent brief not found" in a temp repo)
+            # still releases the lock in finally.
+            $failRepo = Join-Path $lockRoot 'repo-lock-fail'
+            [void](New-MechRepo $failRepo)
+            & git -C $failRepo checkout -q -b feat/fail 2>$null | Out-Null
+            [void](Add-MechCommit $failRepo 'fail branch commit' 'sdk/fail.txt' 'fail')
+            $failTask = New-LockTask 'mq-lockfail' 'feat/fail' 'triage escalate: needs operator' @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'triage'; detail = 'triage escalate: needs operator' }
+            )
+            $qFailLock = Write-LockQueue 'q-lock-fail' @($failTask)
+            $failLockPath = $qFailLock + '.repair-' + (Get-SafeTaskLogId 'mq-lockfail') + '.lock'
+            Reset-LockStub
+            $lineFailLock = Invoke-LockPass $qFailLock $failRepo
+            Assert-MonitorTrue ($lineFailLock -match 'repair failed: agent brief not found') 'repair-lock-failure-released' ("repair proceeds and fails on the missing brief: {0}" -f $lineFailLock)
+            Assert-MonitorEqual $script:MonitorRepairState['mq-lockfail'].Count 1 'repair-lock-failure-released' 'the failed repair spends one attempt'
+            Assert-MonitorTrue (-not (Test-Path -LiteralPath $failLockPath)) 'repair-lock-failure-released' 'the lock file is removed after a failure'
+            Assert-MonitorEqual (@(Get-QueueLockFiles $qFailLock)).Count 0 'repair-lock-failure-released' 'no repair lock file remains beside the queue after a failure'
+            Write-Host 'PASS repair-lock-failure-released'
+
+            # --- repair-lock-stale-reclaimed -----------------------------------
+            # A lock whose pid is a dead process is stale: the monitor reclaims
+            # it, proceeds with the repair, and leaves no lock file behind.
+            $staleRepo = Join-Path $lockRoot 'repo-lock-stale'
+            [void](New-MechRepo $staleRepo)
+            & git -C $staleRepo checkout -q -b feat/stale 2>$null | Out-Null
+            [void](Add-MechCommit $staleRepo 'stale branch commit' 'sdk/stale.txt' 'stale')
+            $staleTask = New-LockTask 'mq-lockstale' 'feat/stale' 'triage escalate: needs operator' @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'triage'; detail = 'triage escalate: needs operator' }
+            )
+            $qStaleLock = Write-LockQueue 'q-lock-stale' @($staleTask)
+            $staleLockPath = $qStaleLock + '.repair-' + (Get-SafeTaskLogId 'mq-lockstale') + '.lock'
+            $deadChild = Start-Process -FilePath $pwshExe -ArgumentList @('-NoProfile', '-Command', 'exit 0') -PassThru -WindowStyle Hidden
+            [void]$deadChild.WaitForExit(15000)
+            $deadPid = $deadChild.Id
+            $deadline = [DateTime]::UtcNow.AddSeconds(10)
+            while ((Get-Process -Id $deadPid -ErrorAction SilentlyContinue) -and [DateTime]::UtcNow -lt $deadline) {
+                Start-Sleep -Milliseconds 50
+            }
+            Assert-MonitorTrue (-not (Get-Process -Id $deadPid -ErrorAction SilentlyContinue)) 'repair-lock-stale-reclaimed' 'the stale owner pid is dead'
+            Write-MonitorJson $staleLockPath ([pscustomobject]@{
+                    pid = $deadPid; token = 'dead-process-token'; started_at = $nowStamp
+                })
+            Reset-LockStub
+            $lineStaleLock = Invoke-LockPass $qStaleLock $staleRepo
+            Assert-MonitorTrue ($lineStaleLock -match 'repair failed: agent brief not found') 'repair-lock-stale-reclaimed' ("a stale lock is reclaimed and repair proceeds: {0}" -f $lineStaleLock)
+            Assert-MonitorTrue ($lineStaleLock -notmatch 'skipped') 'repair-lock-stale-reclaimed' 'a reclaimed stale lock is not logged as skipped'
+            Assert-MonitorEqual $script:MonitorRepairState['mq-lockstale'].Count 1 'repair-lock-stale-reclaimed' 'a reclaimed stale lock spends one repair attempt'
+            Assert-MonitorTrue (-not (Test-Path -LiteralPath $staleLockPath)) 'repair-lock-stale-reclaimed' 'the stale lock file is removed after the pass'
+            Assert-MonitorEqual (@(Get-QueueLockFiles $qStaleLock)).Count 0 'repair-lock-stale-reclaimed' 'no repair lock file remains beside the queue after reclaiming a stale lock'
+            Write-Host 'PASS repair-lock-stale-reclaimed'
+
+            # --- repair-lock-dry-run-no-file -----------------------------------
+            # A dry run remains non-mutating: no leftover per-task lock file.
+            $dryLockRoot = Join-Path $lockRoot 'repo-lock-dry'
+            New-Item -ItemType Directory -Force -Path $dryLockRoot | Out-Null
+            $dryTask = New-LockTask 'mq-lockdry' 'feat/dry' 'triage escalate: needs operator' @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'triage'; detail = 'triage escalate: needs operator' }
+            )
+            $qDryLock = Write-LockQueue 'q-lock-dry' @($dryTask)
+            $dryLockPath = $qDryLock + '.repair-' + (Get-SafeTaskLogId 'mq-lockdry') + '.lock'
+            $dryBefore = Read-MonitorBytes $qDryLock
+            Reset-LockStub
+            $lineDryLock = Invoke-LockPass $qDryLock $dryLockRoot -DryRun $true
+            Assert-MonitorTrue ($lineDryLock -match 'dry-run: would repair mq-lockdry') 'repair-lock-dry-run-no-file' ("the dry run logs the would-repair decision: {0}" -f $lineDryLock)
+            Assert-MonitorTrue (Test-MonitorBytesEqual $dryBefore (Read-MonitorBytes $qDryLock)) 'repair-lock-dry-run-no-file' 'a dry run leaves tasks.json unchanged'
+            Assert-MonitorTrue (-not (Test-Path -LiteralPath $dryLockPath)) 'repair-lock-dry-run-no-file' 'a dry run leaves no per-task repair lock file'
+            Assert-MonitorEqual (@(Get-QueueLockFiles $qDryLock)).Count 0 'repair-lock-dry-run-no-file' 'a dry run leaves no repair lock file beside the queue'
+            Assert-MonitorTrue (-not (Test-Path -LiteralPath (Join-Path $dryLockRoot '.worktrees'))) 'repair-lock-dry-run-no-file' 'a dry run creates no repair worktree'
+            Write-Host 'PASS repair-lock-dry-run-no-file'
+        } finally {
+            if ($liveChild) {
+                try {
+                    if (-not $liveChild.HasExited) { Stop-Process -Id $liveChild.Id -Force -ErrorAction SilentlyContinue }
+                } catch { }
+            }
+            if ($deadChild) {
+                try {
+                    if (-not $deadChild.HasExited) { Stop-Process -Id $deadChild.Id -Force -ErrorAction SilentlyContinue }
+                } catch { }
+            }
+            $script:RepoRoot = $savedLockRepoRoot
+            $script:MonitorScriptRoot = $savedLockMonitorScriptRoot
+            $script:ScriptRoot = $savedLockScriptRoot
+            $script:MonitorRepairState = @{}
+        }
     } finally {
         $script:MonitorRepairState = @{}
         $script:FeederLastAttempt = @{}
