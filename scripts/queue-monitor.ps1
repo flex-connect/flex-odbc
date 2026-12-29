@@ -1581,10 +1581,11 @@ exit 0
             Write-Host 'PASS mechanical-replay-settled'
 
             # --- mechanical-replay-incomplete (2) -----------------------------
-            # Missing subject match: the recorded fixture subject was rewritten
-            # during the replay, so the mapping is incomplete. No MarkReady;
-            # fall through to queue-repair (which fails here because the temp
-            # repo has no queue-repair agent brief, proving the path).
+            # Missing subject match: the recorded fixture subject and content
+            # were rewritten during the replay, so neither subject, patch-id,
+            # nor frozen-content mapping resolves it. No MarkReady; fall
+            # through to queue-repair (which fails here because the temp repo
+            # has no queue-repair agent brief, proving the path).
             $repoMissing = Join-Path $mechRoot 'repo-missing'
             [void](New-MechRepo $repoMissing)
             & git -C $repoMissing checkout -q -b feat/replay 2>$null | Out-Null
@@ -1597,7 +1598,7 @@ exit 0
             & git -C $repoMissing push -q origin main 2>$null | Out-Null
             & git -C $repoMissing update-ref refs/remotes/origin/main $missUpstream 2>$null | Out-Null
             & git -C $repoMissing checkout -q -B feat/replay $missUpstream 2>$null | Out-Null
-            [void](Add-MechCommit $repoMissing 'fixture: new spec' 'docs/test-specs/phase-0/spec.md' 'spec')
+            [void](Add-MechCommit $repoMissing 'fixture: new spec' 'docs/test-specs/phase-0/spec.md' 'spec v2')
             [void](Add-MechCommit $repoMissing 'implementation' 'sdk/impl.txt' 'impl')
             $missTip = Add-MechCommit $repoMissing 'review fix' 'sdk/fix.txt' 'fix'
             $missError = 'fixture freeze: fixture commit {0} is not an ancestor of {1}' -f $missFixtureOld, $missTip
@@ -1617,8 +1618,9 @@ exit 0
             Write-Host 'PASS mechanical-replay-incomplete'
 
             # Ambiguous subject match: two commits in origin/main..tip share
-            # the recorded subject, so the replayed fixture commit is not
-            # unique. No MarkReady; fall through to queue-repair.
+            # the recorded subject, and neither matches the fixture patch-id or
+            # frozen content, so the replayed fixture commit is not unique. No
+            # MarkReady; fall through to queue-repair.
             $repoAmbiguous = Join-Path $mechRoot 'repo-ambiguous'
             [void](New-MechRepo $repoAmbiguous)
             & git -C $repoAmbiguous checkout -q -b feat/replay 2>$null | Out-Null
@@ -1631,7 +1633,7 @@ exit 0
             & git -C $repoAmbiguous push -q origin main 2>$null | Out-Null
             & git -C $repoAmbiguous update-ref refs/remotes/origin/main $ambUpstream 2>$null | Out-Null
             & git -C $repoAmbiguous checkout -q -B feat/replay $ambUpstream 2>$null | Out-Null
-            [void](Add-MechCommit $repoAmbiguous 'fixture: add spec' 'docs/test-specs/phase-0/spec.md' 'spec')
+            [void](Add-MechCommit $repoAmbiguous 'fixture: add spec' 'docs/test-specs/phase-0/spec.md' 'spec v2')
             [void](Add-MechCommit $repoAmbiguous 'fixture: add spec' 'docs/test-specs/phase-0/spec-2.md' 'spec 2')
             [void](Add-MechCommit $repoAmbiguous 'implementation' 'sdk/impl.txt' 'impl')
             $ambTip = Add-MechCommit $repoAmbiguous 'review fix' 'sdk/fix.txt' 'fix'
