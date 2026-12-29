@@ -1289,6 +1289,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn whole_char_writers_scan_long_multibyte_sources() {
         // A long multi-byte source exercises the growing-prefix scan in both
         // `write_output_string_whole_chars` (`SQLINTEGER` length) and
@@ -1370,11 +1371,7 @@ mod tests {
                     &mut length,
                 )
             };
-            assert_eq!(
-                return_code,
-                SQL_SUCCESS_WITH_INFO,
-                "capacity {capacity}"
-            );
+            assert_eq!(return_code, SQL_SUCCESS_WITH_INFO, "capacity {capacity}");
             assert_eq!(
                 length as usize,
                 full.len(),
@@ -1386,7 +1383,11 @@ mod tests {
                 "whole-char prefix at capacity {capacity}"
             );
             assert_eq!(buffer[expected.len()], 0, "NUL at capacity {capacity}");
-            assert!(buffer[expected.len() + 1..].iter().all(|&byte| byte == 0xAA));
+            assert!(
+                buffer[expected.len() + 1..]
+                    .iter()
+                    .all(|&byte| byte == 0xAA)
+            );
         }
 
         // `write_desc_rec_name`: exact fit, buffer_length = encoded_len + 1.
@@ -1422,11 +1423,7 @@ mod tests {
                     &mut length,
                 )
             };
-            assert_eq!(
-                return_code,
-                SQL_SUCCESS_WITH_INFO,
-                "capacity {capacity}"
-            );
+            assert_eq!(return_code, SQL_SUCCESS_WITH_INFO, "capacity {capacity}");
             assert_eq!(
                 length as usize,
                 full.len(),
@@ -1438,7 +1435,11 @@ mod tests {
                 "whole-char prefix at capacity {capacity}"
             );
             assert_eq!(buffer[expected.len()], 0, "NUL at capacity {capacity}");
-            assert!(buffer[expected.len() + 1..].iter().all(|&byte| byte == 0xAA));
+            assert!(
+                buffer[expected.len() + 1..]
+                    .iter()
+                    .all(|&byte| byte == 0xAA)
+            );
         }
     }
 
