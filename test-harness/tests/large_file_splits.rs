@@ -2151,3 +2151,198 @@ fn abi_test_helpers_are_deduplicated_without_splitting() {
         failures.join("\n")
     );
 }
+
+const DIALOG_MODULE_LINE_LIMIT: usize = 3000;
+const DIALOG_TEST_COUNT: usize = 97;
+
+const DIALOG_MODEL_PUBLIC_ITEMS: [&str; 19] = [
+    "DialogField",
+    "DialogTab",
+    "ControlKind",
+    "control_kind",
+    "control_style",
+    "TestStatus",
+    "TestRequest",
+    "ConnectionTester",
+    "TestOutcome",
+    "ScriptedConnectionTester",
+    "EnumerationStatus",
+    "EnumerateRequest",
+    "Enumerator",
+    "ScriptedEnumerator",
+    "DialogModel",
+    "MIN_LABEL_WIDTH",
+    "LABEL_GAP",
+    "label_column_width",
+    "INTERNAL_ERROR_STATUS",
+];
+
+const DIALOG_WIN32_TEST_HOOKS: [&str; 17] = [
+    "set_test_panic",
+    "set_test_script",
+    "set_headless",
+    "set_show_message_hook",
+    "set_class_name_override",
+    "set_unregister_failures",
+    "set_module_handle_failure",
+    "record_hinstance",
+    "record_window",
+    "record_window_hinstance",
+    "record_user_data_before_destroy",
+    "record_window_alive_after_destroy",
+    "record_status_text",
+    "record_class_name",
+    "record_class_during_loop",
+    "render_probe",
+    "test_model",
+];
+
+fn check_test_hook_is_cfg_test(source: &str, hook: &str) -> Result<(), String> {
+    let plain = format!("fn {hook}(");
+    let pub_super = format!("pub(super) fn {hook}(");
+    let lines: Vec<&str> = source.lines().collect();
+    let mut found = false;
+    for (index, raw) in lines.iter().enumerate() {
+        let line = raw.trim();
+        if !(line.starts_with(&plain) || line.starts_with(&pub_super)) {
+            continue;
+        }
+        found = true;
+        let previous = lines[..index]
+            .iter()
+            .rev()
+            .map(|line| line.trim())
+            .find(|line| !line.is_empty());
+        if previous != Some("#[cfg(test)]") {
+            return Err(format!(
+                "{hook}: defining line is not immediately preceded by #[cfg(test)]"
+            ));
+        }
+    }
+    if !found {
+        return Err(format!("missing `fn {hook}`"));
+    }
+    Ok(())
+}
+
+#[test]
+fn setup_dialog_is_split_into_model_and_win32_adapter() {
+    let root = repo_root();
+    let dir = root.join("sdk/src/setup_engine/dialog");
+    let legacy = root.join("sdk/src/setup_engine/dialog.rs");
+    let mod_rs = dir.join("mod.rs");
+    let win32_rs = dir.join("win32.rs");
+    let mut failures = Vec::new();
+
+    if legacy.exists() {
+        failures.push("sdk/src/setup_engine/dialog.rs must be removed".to_string());
+    }
+    assert_files_exist_non_empty(
+        &[mod_rs.clone(), win32_rs.clone()],
+        "sdk/src/setup_engine/dialog",
+        &mut failures,
+    );
+
+    if mod_rs.is_file() {
+        match read_normalized(&mod_rs) {
+            Ok(text) => {
+                if !declares_named_mod(&text, "win32") {
+                    failures.push(
+                        "sdk/src/setup_engine/dialog/mod.rs: missing `mod win32;`".to_string(),
+                    );
+                }
+                let (explicit, globs) = collect_pub_use_names(&text);
+                if !explicit.contains("Win32Dialog") && !globs.contains("win32") {
+                    failures.push(
+                        "sdk/src/setup_engine/dialog/mod.rs: missing `pub use` re-export of Win32Dialog"
+                            .to_string(),
+                    );
+                }
+                let defined = collect_pub_definitions(&text);
+                for item in DIALOG_MODEL_PUBLIC_ITEMS {
+                    if !defined.contains(item) {
+                        failures.push(format!(
+                            "sdk/src/setup_engine/dialog/mod.rs: missing public definition of {item}"
+                        ));
+                    }
+                }
+                if defined.contains("Win32Dialog") {
+                    failures.push(
+                        "sdk/src/setup_engine/dialog/mod.rs: must not define Win32Dialog (re-export it from win32)"
+                            .to_string(),
+                    );
+                }
+                let cleaned = strip_rust_comments_and_strings(&text);
+                if contains_identifier(&cleaned, "windows_sys") {
+                    failures.push(
+                        "sdk/src/setup_engine/dialog/mod.rs: must not reference windows_sys"
+                            .to_string(),
+                    );
+                }
+                if contains_identifier(&cleaned, "unsafe") {
+                    failures.push(
+                        "sdk/src/setup_engine/dialog/mod.rs: must not contain unsafe".to_string(),
+                    );
+                }
+                for hook in DIALOG_WIN32_TEST_HOOKS {
+                    if contains_identifier(&cleaned, hook) {
+                        failures.push(format!(
+                            "sdk/src/setup_engine/dialog/mod.rs: references Win32 test hook {hook}"
+                        ));
+                    }
+                }
+            }
+            Err(error) => failures.push(error),
+        }
+    }
+
+    if win32_rs.is_file() {
+        match read_normalized(&win32_rs) {
+            Ok(text) => {
+                let cleaned = strip_rust_comments_and_strings(&text);
+                for identifier in ["Win32Dialog", "window_proc", "run"] {
+                    if !contains_identifier(&cleaned, identifier) {
+                        failures.push(format!(
+                            "sdk/src/setup_engine/dialog/win32.rs: missing {identifier}"
+                        ));
+                    }
+                }
+                for hook in DIALOG_WIN32_TEST_HOOKS {
+                    if let Err(error) = check_test_hook_is_cfg_test(&text, hook) {
+                        failures.push(format!("sdk/src/setup_engine/dialog/win32.rs: {error}"));
+                    }
+                }
+            }
+            Err(error) => failures.push(error),
+        }
+    }
+
+    let files = collect_rs_files_recursive(&dir);
+    let mut total_tests = 0usize;
+    for file in &files {
+        match read_normalized(file) {
+            Ok(text) => {
+                let lines = text.lines().count();
+                if lines >= DIALOG_MODULE_LINE_LIMIT {
+                    failures.push(format!(
+                        "{}: {lines} lines, expected under {DIALOG_MODULE_LINE_LIMIT}",
+                        file.strip_prefix(&root).unwrap_or(file).display()
+                    ));
+                }
+                total_tests += count_test_attributes(&text);
+            }
+            Err(error) => failures.push(error),
+        }
+    }
+    if dir.is_dir() && total_tests != DIALOG_TEST_COUNT {
+        failures.push(format!(
+            "sdk/src/setup_engine/dialog: total #[test] count is {total_tests}, expected {DIALOG_TEST_COUNT}"
+        ));
+    }
+
+    assert!(
+        failures.is_empty(),
+        "setup dialog split:\n{}",
+        failures.join("\n")
+    );
+}
