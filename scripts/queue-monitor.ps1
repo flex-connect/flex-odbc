@@ -1750,6 +1750,55 @@ exit 0
             Assert-MonitorTrue ($lineBudget -match 'repair budget spent \(2/2\)') 'repair-fallthrough' ("the repair budget still stops attempts: {0}" -f $lineBudget)
             Assert-MonitorEqual $script:MonitorRepairState['mq-other'].Count 2 'repair-fallthrough' 'the budget spends no repair attempt'
             Write-Host 'PASS repair-fallthrough'
+
+            # --- mechanical-markready-lastexitcode ----------------------------
+            # queue-control.ps1 never calls exit on success, so $LASTEXITCODE is
+            # whatever last git command it ran (for example 128 from a failed
+            # fetch or an unresolvable SHA). A non-throwing invocation is
+            # success: the monitor must not misread a non-zero $LASTEXITCODE as
+            # failure and fall through to queue-repair.
+            $stubScriptsNoExit = Join-Path $mechRoot 'scripts-no-exit'
+            New-Item -ItemType Directory -Force -Path $stubScriptsNoExit | Out-Null
+            Copy-Item -LiteralPath (Join-Path $stubScripts 'check-fixture-freeze.ps1') -Destination (Join-Path $stubScriptsNoExit 'check-fixture-freeze.ps1') -Force
+            $stubControlNoExit = @'
+param(
+    [string]$QueuePath = '',
+    [string]$MarkReady = '',
+    [string]$Unblock = '',
+    [string]$Detail = '',
+    [string]$RepoRoot = '',
+    [Parameter(ValueFromRemainingArguments = $true)]$Rest = @()
+)
+& git -C $PSScriptRoot rev-parse --verify no-such-ref 2>$null | Out-Null
+$line = @($MarkReady, $Unblock, $Detail, $QueuePath, ($Rest -join ' ')) -join "`t"
+Add-Content -LiteralPath (Join-Path $PSScriptRoot 'queue-control-calls.log') -Value $line -Encoding utf8
+Write-Output ("marked ready {0}" -f $MarkReady)
+'@
+            Set-Content -LiteralPath (Join-Path $stubScriptsNoExit 'queue-control.ps1') -Value $stubControlNoExit -Encoding utf8
+            $script:MonitorScriptRoot = $stubScriptsNoExit
+            $script:ScriptRoot = $stubScriptsNoExit
+            $controlLogPath = Join-Path $stubScriptsNoExit 'queue-control-calls.log'
+            $lastExitTask = New-MechTask 'mq-lastexit' 'feat/replay' $freezeError1 @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $i1.FixtureOld },
+                [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $i1.ReviewerOld; status = '' },
+                [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'review-fix-done'; detail = 'review fix'; commit = $i1.ReviewFixOld },
+                [pscustomobject]@{ at = '2026-12-12T00:03:00Z'; event = 'fixture-freeze-blocked'; detail = $freezeError1 },
+                [pscustomobject]@{ at = '2026-12-12T00:04:00Z'; event = 'triage'; detail = 'triage escalate: operator must re-run -MarkReady with the current tip' }
+            )
+            $qLastExit = Write-MechQueue 'q-lastexit' @($lastExitTask)
+            Reset-MechStub
+            $lineLastExit = Invoke-MechPass $qLastExit $repo1
+            $callsLastExit = @(Get-MechControlCalls)
+            Assert-MonitorEqual $callsLastExit.Count 1 'mechanical-markready-lastexitcode' 'a non-exiting queue-control is invoked once'
+            Assert-MonitorEqual $callsLastExit[0].MarkReady 'mq-lastexit' 'mechanical-markready-lastexitcode' '-MarkReady receives the task id'
+            Assert-MonitorEqual $callsLastExit[0].Detail 'monitor: re-recorded replayed SHAs after replay onto origin/main' 'mechanical-markready-lastexitcode' '-Detail carries the replay mapping detail'
+            Assert-MonitorEqual $callsLastExit[0].QueuePath $qLastExit 'mechanical-markready-lastexitcode' '-QueuePath receives the queue path'
+            Assert-MonitorTrue (-not $script:MonitorRepairState.ContainsKey('mq-lastexit')) 'mechanical-markready-lastexitcode' 'a non-zero $LASTEXITCODE does not fall through to queue-repair'
+            Assert-MonitorTrue (-not (Test-Path -LiteralPath (Join-Path $repo1 '.worktrees'))) 'mechanical-markready-lastexitcode' 'a non-zero $LASTEXITCODE creates no repair worktree'
+            Assert-MonitorTrue ($lineLastExit -match 'mechanical' -and $lineLastExit -match [regex]::Escape('marked ready mq-lastexit')) 'mechanical-markready-lastexitcode' ("the pass line records the mechanical outcome: {0}" -f $lineLastExit)
+            $logLastExit = @(Get-MechMonitorLog $qLastExit)
+            Assert-MonitorEqual $logLastExit[-1] $lineLastExit 'mechanical-markready-lastexitcode' 'logs/queue-monitor.log records the mechanical pass line'
+            Write-Host 'PASS mechanical-markready-lastexitcode'
         } finally {
             $script:RepoRoot = $savedMechRepoRoot
             $script:MonitorScriptRoot = $savedMechMonitorScriptRoot
