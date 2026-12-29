@@ -31,10 +31,15 @@ subagents inherit this. Always pass `--test-threads=1`: conformance and config
 tests mutate `FLEX_ODBC_ODBCINST_ROOT` and `MOCK_SIDECAR_*`.
 
 Before handoff, run `.\scripts\gate.ps1`.
-Skips the Rust gate for a docs-only diff; otherwise it runs
+Skips the Rust gate for a docs-only diff, and reuses a prior green Rust
+result when only docs changed since that green tree; otherwise it runs
 `cargo fmt --all -- --check`,
 `cargo clippy --workspace --all-targets -- -D warnings`, and
 `.\scripts\test.ps1 -Parallel` (`-Sequential` for a parallel failure).
+The gate's live-queue tracking check is scoped to the current task.
+Queue agents must not rebase, replay, cherry-pick onto `origin/main`,
+`git update-ref`, or recreate the branch; the runner merges `origin/main`
+at delivery.
 
 Test tiers: unit, ABI, SDK conformance, cross-implementation, C#, Java;
 CI-only: Driver Manager — `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup`;

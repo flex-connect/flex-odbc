@@ -80,15 +80,15 @@ $context
 Checkpoint with: .\scripts\queue-control.ps1 -Checkpoint '$($Task.id)' -QueuePath '$QueuePath' -Event <slug> -Detail '<one-line text>' [-Stage <stage>] [-Notes '<gate result>']
 Run that from $script:RepoRoot. It takes the shared queue lock and updates only this task. Do not hand-edit tasks.json.
 Grouped task: every tracking item id in the task record's closes array is a sub-item this task must fix. Hand each sub-item's full item text (shown in the context above) to task-tester, task-coder, and task-reviewer; task-tester must add a spec/test case per sub-item and state each sub-item's test in the spec's replay plan; task-reviewer must verify every sub-item against the diff, tests, and item closure. Before checkpointing 'reviewer-start', every sub-item must be closed in docs/tracking/items/<YYYY-MM>/<id>.md (set state to resolved or wontfix, update status_text, add a - Resolved bullet) and the views regenerated with .\scripts\update-tracking.ps1; the task's own item (the task id) must be closed the same way. If you commit a docs-only tracking closure after 'reviewer-start', checkpoint 'review-fix-done' with -Detail 'architect: tracking closure; gate <result>' after that commit so the runner records the commit and the reviewer-tree guard accepts the tip; a 'reviewed' checkpoint whose tip moved after 'reviewer-start' without a review-fix-done or triage-fix event is refused. If a sub-item is explicitly excluded during implementation, remove it from closes with: .\scripts\queue-control.ps1 -ExcludeSubItem '$($Task.id)' -QueuePath '$QueuePath' -DefId <item-id> -Detail '<reason>' and record the reason in notes; never close the task with a sub-item silently dropped.
-Create or resume the feature branch without checking out local main: git fetch origin, then git checkout -b '$($Task.branch)' origin/main (or git checkout '$($Task.branch)' if it already exists). Never run git checkout main or git pull in this worktree.
+Create or resume the feature branch without checking out local main: git fetch origin, then git checkout -b '$($Task.branch)' origin/main (or git checkout '$($Task.branch)' if it already exists). Never run git checkout main or git pull in this worktree. Do not rebase, replay, cherry-pick onto origin/main, git update-ref, or recreate the branch. If the gate fails only because of drift on main or another task's tracking rows, stop and report that drift; the runner merges origin/main at delivery.
 Publish progress after every stage transition and subagent spawn through scripts/queue-control.ps1 -Checkpoint; it also refreshes claimed_at in the same locked write.
 Checkpoint 'reviewer-done' when the reviewer returns; checkpoint 'review-fix-start' and 'review-fix-done' around any review fix, naming the fixer (task-coder or architect) and the gate result.
 If the coder raises a spec/test defect, resume task-tester; the tester may revise the spec/test code and scenarios. Commit the revised fixture, re-checkpoint 'fixture-committed', then resume the coder.
-Iteration: allow at most 3 rounds of coder<->tester spec/test revision and at most 3 rounds of coder<->reviewer finding resolution. After 3, you decide. A correction you can make is not a human decision: a field-number collision with main, a stale field or name in the frozen spec or ADR, or another mechanical wire/doc defect is yours to resolve - resume task-tester to revise the spec/test contract and commit the revised fixture, re-checkpoint 'fixture-committed', and resume the coder; a documentation-only correction that changes no test contract you may commit yourself with the reason in -Notes. scripts/check-fixture-freeze.ps1 enforces the trailer rule: any commit after the recorded fixture commit that touches a frozen path (docs/test-specs/, test-data/expected/, tools/sqlserver-baseline/Scenarios/) must carry a commit-message line matching ^Fixture-Revision:[ \t]*\S; otherwise resume task-tester to revise the spec/test contract and re-checkpoint 'fixture-committed' (a documentation-only correction you commit yourself must include the Fixture-Revision trailer). Reserve 'architect-blocked' for a genuine owner decision (an ADR sign-off, an unresolved trade-off, a spec/reference conflict): checkpoint it with -Detail 'needs human input: <one-line question>' and stop; the runner turns it into an operator block and moves the lane to its next runnable task.
+Iteration: allow at most 3 rounds of coder<->tester spec/test revision and at most 3 rounds of coder<->reviewer finding resolution. After 3, you decide. Batch every remaining low finding into one fix and do not spawn another reviewer pass when only low findings remain. Re-review only when a medium or higher finding, or a security finding, remains. Reviewers cite the symbol, function, or test name, not a bare line number. A correction you can make is not a human decision: a field-number collision with main, a stale field or name in the frozen spec or ADR, or another mechanical wire/doc defect is yours to resolve - resume task-tester to revise the spec/test contract and commit the revised fixture, re-checkpoint 'fixture-committed', and resume the coder; a documentation-only correction that changes no test contract you may commit yourself with the reason in -Notes. scripts/check-fixture-freeze.ps1 enforces the trailer rule: any commit after the recorded fixture commit that touches a frozen path (docs/test-specs/, test-data/expected/, tools/sqlserver-baseline/Scenarios/) must carry a commit-message line matching ^Fixture-Revision:[ \t]*\S; otherwise resume task-tester to revise the spec/test contract and re-checkpoint 'fixture-committed' (a documentation-only correction you commit yourself must include the Fixture-Revision trailer). Reserve 'architect-blocked' for a genuine owner decision (an ADR sign-off, an unresolved trade-off, a spec/reference conflict): checkpoint it with -Detail 'needs human input: <one-line question>' and stop; the runner turns it into an operator block and moves the lane to its next runnable task.
 Do not write under .claude/; the harness guards it.
 Stop at stage 'reviewed'; the runner delivers (push, PR, checks, merge).
 The runner submits the PR automatically when you checkpoint stage 'implemented'; do not push or open a PR yourself.
-Review gate policy: if the coder's gate-done is green and you commit exactly the gated tree with no later change, the reviewer need not re-run the full D3 gate; after any review fix, run the full gate again before 'reviewed'. Record which case applied in the task's notes.
+Review gate policy: if the coder's gate-done is green and you commit exactly the gated tree with no later change, the reviewer need not re-run the full D3 gate; after any review fix, run .\scripts\gate.ps1 again before 'reviewed'. The gate reuses the prior green Rust result when only docs changed since that green tree, and logs the reuse. Record which case applied in the task's notes.
 Spawn only task-tester, task-coder, and task-reviewer; for an ADR task you may also spawn adr-griller (read-only, up to three lenses in parallel) per .claude/skills/adr-grill/SKILL.md. Do not spawn any other agents.
 "@
 }
@@ -436,8 +436,8 @@ function Build-ArchitectConflictRepairBrief($Task, [string]$PrNumber, [string[]]
 The task has a known deterministic CI failure from the previous run:
 $KnownExcerpt
 
-After the replay, add EXACTLY ONE fix commit on top of the replayed commits that
-addresses this failure. Do not amend the replayed commits. Prefer a fix that
+After the merge, add EXACTLY ONE fix commit on top of the merge commit that
+addresses this failure. Do not amend the reviewed commits. Prefer a fix that
 preserves coverage over skipping an assertion; for a wide-character fixture,
 honor its readAs mode rather than skipping the case. Do not change
 test-data/expected/*, function-baselines.json, query-baselines.json, specs,
@@ -460,9 +460,11 @@ Conflicting paths: $pathText
 Task record:
 $taskJson
 
-Repo rules. git rebase, git merge, git reset, and git push are denied: do not
-use them, and tell task-coder not to use them. Do not push: the runner verifies
-the replay and pushes the branch.
+Repo rules. git rebase, git reset, git cherry-pick, git update-ref, git checkout -B,
+and git push are denied: do not use them, and tell task-coder not to use them.
+The runner merges origin/main when the merge is clean. When the merge conflicts,
+task-coder runs git merge origin/main and resolves the conflict. Do not push:
+the runner verifies the merge and pushes the branch.
 Do not edit test-data/expected/*, function-baselines.json, query-baselines.json,
 specs, or expectations to make a check pass. Never resolve a conflict by dropping
 reviewed code; keep the reviewed slice content plus main's changes.
@@ -474,25 +476,35 @@ $combinedSection
 
 Give task-coder these steps in $script:RepoRoot:
 1. git fetch origin
-2. The replay base is the remote tip $ReplaySource. Do not replay from the
-   local branch tip: it can lag origin/$branch and omit a remote-only commit.
-3. git checkout -B $branch origin/main
-4. Cherry-pick the non-merge commits $ReplaySource that origin/main does not
-   have, oldest first (git rev-list --reverse --no-merges origin/main..$ReplaySource),
-   resolving each conflict as above. A triage conflict-resolution merge commit is
-   not a reviewed commit and is skipped. A commit whose changes origin/main
-   already carries (for example an upstream rewrite of the same lines) is
-   upstream work, not lost work: resolve it to main's version and, if the pick
-   is empty, skip it with git cherry-pick --skip.
+2. Check out $branch. Fast-forward it to the remote tip $ReplaySource if the
+   local branch lags origin/$branch.
+3. git merge origin/main
+4. If the merge conflicts, resolve each conflict keeping the reviewed slice
+   content plus main's changes, then commit the merge. Do not rebase, replay,
+   cherry-pick, update-ref, or recreate the branch. Existing commit SHAs,
+   including the recorded fixture commit, must stay ancestors of the new tip.
 5. Verify with: cargo fmt --all -- --check and a targeted cargo check for the
-   crates touched by the replay.
+   crates touched by the merge.
 6. If a known failure is listed above, add exactly one fix commit on top of the
-   replayed commits; otherwise do not change task behavior.
+   merge; otherwise do not change task behavior.
 7. Report the new branch tip: git rev-parse $branch
 
 Report what you and task-coder did in one short paragraph, including the new
 branch tip. Do not merge the PR.
 "@
+}
+
+function Test-ReviewNeedsRereview([string[]]$Findings) {
+    foreach ($finding in @($Findings)) {
+        $text = ([string]$finding).Trim()
+        if (-not $text) { continue }
+        if ($text -match '^(?i)pass$') { continue }
+        if ($text -match '^(?i)security:') { return $true }
+        if ($text -match '^(?i)(medium|high|critical)\b') { return $true }
+        if ($text -match '^(?i)low\b') { continue }
+        return $true
+    }
+    return $false
 }
 
 function Test-ArchitectConflictRepairBrief([string]$Brief) {
@@ -528,7 +540,9 @@ function Get-ConflictRepairDeniedTools {
         'Bash(gh pr:*)', 'PowerShell(gh pr:*)',
         'Bash(git reset:*)', 'PowerShell(git reset:*)',
         'Bash(git rebase:*)', 'PowerShell(git rebase:*)',
-        'Bash(git merge:*)', 'PowerShell(git merge:*)',
+        'Bash(git cherry-pick:*)', 'PowerShell(git cherry-pick:*)',
+        'Bash(git update-ref:*)', 'PowerShell(git update-ref:*)',
+        'Bash(git checkout -B:*)', 'PowerShell(git checkout -B:*)',
         'Bash(git worktree:*)', 'PowerShell(git worktree:*)',
         'Bash(*queue-control.ps1*)', 'PowerShell(*queue-control.ps1*)',
         'Bash(*queue-runner.ps1*)', 'PowerShell(*queue-runner.ps1*)'

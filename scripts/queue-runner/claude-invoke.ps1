@@ -299,6 +299,9 @@ function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '
     }
     $psi.WorkingDirectory = $script:RepoRoot
     $psi.UseShellExecute = $false
+    if ($TaskId) {
+        $psi.Environment['FLEX_ODBC_QUEUE_TASK'] = $TaskId
+    }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.CreateNoWindow = $true

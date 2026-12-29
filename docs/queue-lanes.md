@@ -561,6 +561,10 @@ queue links (`- Task:` names a live task, a task id equal to the item id is
 linked implicitly, `- PR:` is not merged, a done task's `closes` array does not
 list a non-terminal item of any kind). `-SkipQueue` runs only the
 docs checks (CI has no local queue); `-RequireAllOpen` is wrapper-only.
+The handoff gate passes `-TaskId` for the current queue task, so live-queue
+and merged-PR checks cover only the items that task owns or changed. Unrelated
+rows closed by another lane or PR do not fail that task's gate. CI on `main`
+keeps the full docs check.
 `scripts/check-backlog.ps1` keeps the deferred-view consistency checks.
 
 ```powershell
@@ -834,13 +838,16 @@ what to do. Each repair attempt works like this:
 - before spawning the architect, the runner records the reviewed commit subjects
   and the current remote tip of the branch (`git rev-parse origin/<branch>`,
   after a fetch);
-- the runner starts `task-architect` in delivery-conflict-repair mode with the
-  task record, the conflicting paths, and the rule that `git rebase`,
-  `git merge`, `git reset`, and `git push` are denied;
+- the runner first tries `git merge origin/main` on the lane branch. A clean
+  merge keeps every existing SHA, including the recorded fixture commit, as an
+  ancestor. The runner pushes that merge when the reviewed subjects survive;
+- when the merge conflicts, the runner starts `task-architect` in
+  delivery-conflict-repair mode with the task record, the conflicting paths,
+  and the rule that `git rebase`, `git cherry-pick`, `git reset`,
+  `git update-ref`, `git checkout -B`, and `git push` are denied;
 - the architect spawns `task-coder` in its delivery-conflict-repair mode and
-  passes the same steps. The coder runs `git fetch origin`, runs
-  `git checkout -B <branch> origin/main`,
-  cherry-picks the reviewed commits oldest first, resolves each conflict keeping
+  passes the same steps. The coder runs `git fetch origin`, checks out the
+  task branch, runs `git merge origin/main`, resolves each conflict keeping
   the reviewed slice content plus main's changes, verifies with
   `cargo fmt --all -- --check` and a targeted `cargo check` for the touched
   crates, and reports the new branch tip. Neither agent pushes: the push is the
@@ -912,9 +919,9 @@ fetches and classifies the divergence:
   `git pull --ff-only origin <branch>` and retries the push;
 - rewritten tip: every commit that exists only on the remote branch must have
   a local counterpart with the same parents and subject, the signature of an
-  amended commit. The runner replays the local commits onto `origin/main`,
-  verifies every reviewed subject survives, and force-pushes with the fetched
-  remote tip as an explicit lease;
+  amended commit. The runner merges `origin/main` into the amended tip so
+  existing SHAs stay ancestors, and force-pushes with the fetched remote tip
+  as an explicit lease;
 - replayed tip: a conflict-repair replay changes every parent, so the amend
   signature cannot match. Every remote-only commit must instead have a
   local-only counterpart with the same subject (the identity the replay
@@ -932,7 +939,7 @@ The signatures recognize a tip amend and a cherry-pick replay. A
 same-subject local counterpart and is classified as a divergence, which fails
 safe rather than forcing.
 
-A replay that conflicts with `origin/main` is aborted and the amended tip is
+A merge of `origin/main` that conflicts is aborted and the amended tip is
 force-pushed unchanged, so the task-coder delivery-repair path above integrates main.
 Each replacement records a `tip-replayed` delivery event.
 
@@ -1061,6 +1068,21 @@ returns that JSON. If a later operator change removes the watcher's shell
 (`docs/agent-changes/reviewer-readonly-hooks.md`), the architect runs the
 helper and passes the JSON instead.
 
+## G3-3 runner reliability
+
+Queue agents do not rebase, replay, cherry-pick onto `origin/main`,
+`git update-ref`, or recreate the branch. If the gate fails only because of
+drift on `main`, they stop and report it. Low review findings are fixed in one
+batch and do not start another reviewer pass; medium or higher findings, and
+`security:` findings, still re-review. `scripts/gate.ps1` reuses a prior green
+Rust result when only documentation changed since that green tree, and logs
+the reuse.
+
+
+The G3-3 investigation, the five reliability changes landed from it, and the
+remaining open items are in
+`docs/agent-changes/g3-3-runner-reliability-followup.md`.
+
 ## Fixture freeze and reviewer tree check
 
 `scripts/check-fixture-freeze.ps1` guards the frozen fixture surface
@@ -1068,8 +1090,12 @@ helper and passes the JSON instead.
 `tools/sqlserver-baseline/Scenarios/`). It has two modes and `-SelfTest`:
 
 - `-FixtureCommit <sha>` checks the commits after the fixture commit up to
-  `-Head <ref>` (default `HEAD`). There is no merge-base fallback: an empty,
-  missing, unresolvable, or non-ancestor SHA fails closed. A changed frozen path
+  `-Head <ref>` (default `HEAD`). An empty, missing, or unresolvable SHA fails
+  closed. When the recorded SHA is not an ancestor of the head, the check
+  remaps it by `git patch-id --stable` or by the frozen fixture files'
+  contents on an ancestor commit, logs `fixture freeze: remapped fixture
+  commit <old> to <new>`, and continues. A missing equivalent still fails
+  closed. A changed frozen path
   is a violation unless every offending commit carries a `Fixture-Revision:`
   trailer line matching `^Fixture-Revision:[ \t]*\S`; a trailer on a different
   commit does not exempt the path. Commits reachable from `origin/main` are
@@ -1161,8 +1187,9 @@ after review has no marker and is not re-recorded. `Sync-DeliveryBranch` records
 (amended-tip replay, `replayed` push state, behind fast-forward). Each
 `fixture-committed` / `fixture_committed` `commit`, `triage-fix` `commit`, and
 `review-fix-done` `commit` that is no longer an ancestor of the branch tip is
-matched by subject against the commits in `origin/main..<branch-tip>` and
-updated to its replayed counterpart when exactly one commit matches. The last
+matched by subject, then by `git patch-id --stable`, against the commits in
+`origin/main..<branch-tip>` and updated to its rewritten counterpart when
+exactly one commit matches. The last
 `reviewer-start` `tip` moves to the new branch tip only when its recorded SHA
 was rewritten and uniquely mapped; earlier `reviewer-start` snapshots are left
 untouched. A missing or ambiguous subject match is left stale, so the guards

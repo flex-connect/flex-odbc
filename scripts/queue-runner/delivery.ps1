@@ -851,7 +851,7 @@ function Get-CombinedReplayFixRefusal($Task, [string]$Tip, [string]$ReplayedTip,
     if ($TipSubject -and (@($ReviewedSubjects) -contains $TipSubject)) {
         return ('the tip is a reviewed commit, not a new fix commit: {0}' -f $TipSubject)
     }
-    if ($ReplayTipSubject -and (@($ReviewedSubjects) -notcontains $ReplayTipSubject)) {
+    if ($ReplayTipSubject -and (@($ReviewedSubjects) -notcontains $ReplayTipSubject) -and -not (Test-CommitIsMerge $ReplayedTip)) {
         return 'combined repair must add exactly one fix commit on top of the replayed commits'
     }
     $missing = @(Get-MissingReplaySubjects -Reviewed $ReviewedSubjects -Replayed $ReplayedSubjects)
@@ -889,6 +889,29 @@ function Invoke-ArchitectConflictRepair([string]$TaskId, [string]$PrNumber, [str
         $excerpt = if ($PrNumber) { Get-CiFailureExcerpt $PrNumber } else { '' }
         $known = Get-KnownReplayFailure $task $excerpt
         $combine = [bool]$known.Available
+        if (-not $combine) {
+            $runnerMerge = Merge-OriginMainIntoBranch $branch
+            if ($runnerMerge.Ok) {
+                $mergedSubjects = @(Get-BranchCommitSubjects $branch)
+                $missingMerge = @(Get-MissingReplayCommits -ReviewedCommits $reviewedCommits -Replayed $mergedSubjects)
+                if ($missingMerge.Count -eq 0) {
+                    $mergeCheck = Get-ReplayMergeCheck $branch
+                    if ($mergeCheck.Ok) {
+                        $lease = 'refs/heads/{0}:{1}' -f $branch, $replaySource
+                        $pushOutput = @(& git -C $script:RepoRoot push "--force-with-lease=$lease" origin $branch 2>&1)
+                        if ($LASTEXITCODE -eq 0) {
+                            return [pscustomobject]@{
+                                Ok          = $true
+                                Reason      = 'conflict repair succeeded'
+                                FixApplied  = $false
+                                Fingerprint = [string]$known.Fingerprint
+                                BaseMainTip = [string]$mergeCheck.MainTip
+                            }
+                        }
+                    }
+                }
+            }
+        }
         $brief = Build-ArchitectConflictRepairBrief $task $PrNumber $briefPaths $replaySource ([string]$known.Excerpt) $combine
         if (-not (Test-ArchitectConflictRepairBrief $brief)) {
             return [pscustomobject]@{ Ok = $false; Reason = 'conflict-repair brief is not the task-architect delivery-repair brief' }
@@ -1143,19 +1166,85 @@ function Get-ReplayedCommit([string]$Commit, [string]$NewTip) {
     if ($LASTEXITCODE -eq 0) { return $old }
     if ($LASTEXITCODE -ne 1) { return '' }
     $subject = Get-CommitSubject $old
-    if (-not $subject) { return '' }
     $output = @(& git -C $script:RepoRoot log --format='%H%x09%s' "origin/main..$NewTip" 2>$null)
     if ($LASTEXITCODE -ne 0) { return '' }
     $hits = @()
+    if ($subject) {
+        foreach ($line in $output) {
+            $text = ([string]$line).Trim()
+            if (-not $text) { continue }
+            $parts = $text -split "`t", 2
+            if ($parts.Count -lt 2) { continue }
+            if ($parts[1].Trim() -eq $subject) { $hits += $parts[0].Trim() }
+        }
+        if ($hits.Count -eq 1) { return $hits[0] }
+    }
+    $wantPatch = Get-DeliveryCommitPatchId $old
+    if (-not $wantPatch) { return '' }
+    $patchHits = @()
     foreach ($line in $output) {
         $text = ([string]$line).Trim()
         if (-not $text) { continue }
-        $parts = $text -split "`t", 2
-        if ($parts.Count -lt 2) { continue }
-        if ($parts[1].Trim() -eq $subject) { $hits += $parts[0].Trim() }
+        $sha = ($text -split "`t", 2)[0].Trim()
+        if (-not $sha) { continue }
+        if ((Get-DeliveryCommitPatchId $sha) -eq $wantPatch) { $patchHits += $sha }
     }
-    if ($hits.Count -eq 1) { return $hits[0] }
+    if ($patchHits.Count -eq 1) { return $patchHits[0] }
     ''
+}
+
+function Get-DeliveryCommitPatchId([string]$Commit) {
+    if (-not $Commit) { return '' }
+    $idLine = @(& git -C $script:RepoRoot show --no-color $Commit 2>$null | & git -C $script:RepoRoot patch-id --stable 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $idLine.Count -eq 0) { return '' }
+    $parts = (([string]$idLine[0]).Trim() -split '\s+')
+    if ($parts.Count -lt 1) { return '' }
+    return $parts[0]
+}
+
+# Runner-owned catch-up with origin/main. Merge keeps existing commit SHAs,
+# including the recorded fixture commit, as ancestors. A conflict is aborted
+# so the delivery-conflict-repair path can resolve it.
+function Merge-OriginMainIntoBranch([string]$Branch) {
+    if (-not $Branch) {
+        return [pscustomobject]@{ Ok = $false; Conflict = $false; Detail = 'task branch missing'; Paths = @() }
+    }
+    $null = @(& git -C $script:RepoRoot fetch --quiet origin 2>&1)
+    $mainOut = @(& git -C $script:RepoRoot rev-parse --verify --quiet 'origin/main^{commit}' 2>$null)
+    $mainTip = if ($mainOut.Count -gt 0 -and $null -ne $mainOut[0]) { ([string]$mainOut[0]).Trim() } else { '' }
+    if (-not $mainTip) {
+        return [pscustomobject]@{ Ok = $true; Conflict = $false; Detail = ''; Paths = @(); Merged = $false }
+    }
+    $current = ([string](& git -C $script:RepoRoot rev-parse --abbrev-ref HEAD 2>$null)).Trim()
+    if ($current -ne $Branch) {
+        & git -C $script:RepoRoot checkout --quiet $Branch 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            return [pscustomobject]@{ Ok = $false; Conflict = $false; Detail = ("git checkout {0} failed" -f $Branch); Paths = @() }
+        }
+    }
+    & git -C $script:RepoRoot merge-base --is-ancestor $mainTip HEAD 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        return [pscustomobject]@{ Ok = $true; Conflict = $false; Detail = ''; Paths = @(); Merged = $false }
+    }
+    $before = ([string](& git -C $script:RepoRoot rev-parse HEAD 2>$null)).Trim()
+    $merge = @(& git -C $script:RepoRoot merge --no-edit origin/main 2>&1)
+    if ($LASTEXITCODE -eq 0) {
+        $after = ([string](& git -C $script:RepoRoot rev-parse HEAD 2>$null)).Trim()
+        return [pscustomobject]@{
+            Ok = $true; Conflict = $false; Merged = ($after -ne $before); Paths = @()
+            Detail = ("merged origin/main into {0}" -f $Branch)
+        }
+    }
+    $paths = @(& git -C $script:RepoRoot diff --name-only --diff-filter=U 2>$null | Where-Object { $_ })
+    & git -C $script:RepoRoot merge --abort 2>$null | Out-Null
+    $mergeError = ((@($merge | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
+    if ($paths.Count -gt 0) {
+        return [pscustomobject]@{
+            Ok = $false; Conflict = $true; Merged = $false; Paths = $paths
+            Detail = ("merge of origin/main conflicts in: {0}" -f ($paths -join ', '))
+        }
+    }
+    return [pscustomobject]@{ Ok = $false; Conflict = $false; Merged = $false; Paths = @(); Detail = ("git merge origin/main failed: {0}" -f $mergeError) }
 }
 
 # Re-record the progress SHAs a runner replay rewrote. Pure: no git or queue IO.
@@ -1421,72 +1510,43 @@ function Push-BranchWithLease([string]$Branch, [string]$LeaseTip) {
     }
 }
 
-# Replace a pushed tip that a review fix amended locally. The local-only
-# commits are replayed onto origin/main and pushed under a lease on the fetched
-# remote tip; the lease tip and the replay source are deliberately separate.
-# If the replay conflicts with origin/main, the amended tip itself is pushed
-# unchanged so the task-coder delivery-repair path can integrate main without
-# dropping the reviewed work.
+# Replace a pushed tip that a review fix amended locally. The runner merges
+# origin/main into the amended tip so existing SHAs stay ancestors, then
+# force-pushes under a lease on the fetched remote tip. If the merge conflicts,
+# the amended tip itself is pushed unchanged so conflict repair can integrate
+# main without dropping the reviewed work.
 function Invoke-AmendedTipReplay([string]$Branch, $State, [string]$TaskId = '') {
     $reviewedTip = [string]$State.LocalTip
     $leaseTip = [string]$State.RemoteTip
-    $reviewedCommits = @(Get-BranchCommitRecords $Branch)
-    $commits = @(& git -C $script:RepoRoot rev-list --reverse --no-merges "origin/main..$reviewedTip" 2>$null | Where-Object { $_ })
-    if ($commits.Count -eq 0) {
-        return [pscustomobject]@{ Ok = $false; Message = ("the amended tip {0} has no commits over origin/main to replay" -f $reviewedTip) }
-    }
-
-    $checkout = @(& git -C $script:RepoRoot checkout -B $Branch origin/main 2>&1)
-    if ($LASTEXITCODE -ne 0) {
-        $checkoutError = ((@($checkout | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
-        return [pscustomobject]@{ Ok = $false; Message = ("could not reset {0} to origin/main for the replay: {1}" -f $Branch, $checkoutError) }
-    }
-
-    foreach ($commit in $commits) {
-        $pick = @(& git -C $script:RepoRoot cherry-pick $commit 2>&1)
-        if ($LASTEXITCODE -eq 0) { continue }
-        $pickError = ((@($pick | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
-        # Only an unresolved index conflict may fall back to pushing the
-        # amended tip. A missing identity, a signing failure, or a hook is a
-        # real replay error and must report itself.
-        $unmerged = @(& git -C $script:RepoRoot diff --name-only --diff-filter=U 2>$null | Where-Object { $_ })
-        & git -C $script:RepoRoot cherry-pick --abort 2>$null | Out-Null
-        if ($LASTEXITCODE -ne 0) { & git -C $script:RepoRoot cherry-pick --quit 2>$null | Out-Null }
-        & git -C $script:RepoRoot checkout -B $Branch $reviewedTip 2>$null | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            return [pscustomobject]@{ Ok = $false; Message = ("the amended tip could not be restored after a failed replay: {0}" -f $pickError) }
-        }
-        if ($unmerged.Count -eq 0) {
-            return [pscustomobject]@{ Ok = $false; Message = ("replaying {0} onto origin/main failed: {1}" -f $commit, $pickError) }
-        }
+    $merge = Merge-OriginMainIntoBranch $Branch
+    if ($merge.Conflict) {
         $restore = Push-BranchWithLease $Branch $leaseTip
         if (-not $restore.Ok) {
-            return [pscustomobject]@{ Ok = $false; Message = ("the reviewed tip conflicts with origin/main during replay and the fallback push failed: {0}" -f $restore.Error) }
+            return [pscustomobject]@{ Ok = $false; Message = ("the reviewed tip conflicts with origin/main during merge and the fallback push failed: {0}" -f $restore.Error) }
         }
         return [pscustomobject]@{
             Ok = $true
-            Detail = ("replaced the amended pushed tip {0}; the replay onto origin/main conflicts, so conflict repair will integrate main" -f $leaseTip.Substring(0, [Math]::Min(12, $leaseTip.Length)))
+            Detail = ("replaced the amended pushed tip {0}; the merge of origin/main conflicts, so conflict repair will integrate main" -f $leaseTip.Substring(0, [Math]::Min(12, $leaseTip.Length)))
         }
     }
-
-    $replayedSubjects = @(Get-BranchCommitSubjects $Branch)
-    $missing = @(Get-MissingReplayCommits -ReviewedCommits $reviewedCommits -Replayed $replayedSubjects)
-    if ($missing.Count -gt 0) {
-        & git -C $script:RepoRoot checkout -B $Branch $reviewedTip 2>$null | Out-Null
-        return [pscustomobject]@{ Ok = $false; Message = ('reviewed commits missing after replay: {0}' -f ($missing -join '; ')) }
+    if (-not $merge.Ok) {
+        return [pscustomobject]@{ Ok = $false; Message = [string]$merge.Detail }
+    }
+    & git -C $script:RepoRoot merge-base --is-ancestor $reviewedTip HEAD 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        return [pscustomobject]@{ Ok = $false; Message = ("the amended tip {0} is not an ancestor after merging origin/main" -f $reviewedTip) }
     }
 
     if ($TaskId) {
-        Add-DeliveryProgress $TaskId 'tip-replayed' ("replaying the reviewed commits onto origin/main to replace the amended pushed tip {0}" -f $leaseTip.Substring(0, [Math]::Min(12, $leaseTip.Length)))
+        Add-DeliveryProgress $TaskId 'tip-replayed' ("merged origin/main into the amended tip to replace the pushed tip {0}" -f $leaseTip.Substring(0, [Math]::Min(12, $leaseTip.Length)))
     }
     $push = Push-BranchWithLease $Branch $leaseTip
     if (-not $push.Ok) {
-        & git -C $script:RepoRoot checkout -B $Branch $reviewedTip 2>$null | Out-Null
         return [pscustomobject]@{ Ok = $false; Message = ('push failed (lease {0}): {1}' -f $leaseTip, $push.Error) }
     }
     [pscustomobject]@{
         Ok = $true
-        Detail = ("replayed the reviewed commits onto origin/main and replaced the amended pushed tip {0}" -f $leaseTip.Substring(0, [Math]::Min(12, $leaseTip.Length)))
+        Detail = ("merged origin/main into the amended tip and replaced the pushed tip {0}" -f $leaseTip.Substring(0, [Math]::Min(12, $leaseTip.Length)))
     }
 }
 
@@ -2217,6 +2277,16 @@ function Invoke-Delivery([string]$TaskId) {
                     $holders = (@(& git -C $script:RepoRoot worktree list) -join '; ')
                     throw "git checkout $branch failed in '$script:RepoRoot'; a branch can be checked out in only one worktree. Worktrees: $holders"
                 }
+            }
+
+            $catchUp = Merge-OriginMainIntoBranch $branch
+            if ($catchUp.Ok -and $catchUp.Merged) {
+                Write-RunnerLog ('    task {0}: {1}' -f $TaskId, $catchUp.Detail)
+                Add-DeliveryProgress $TaskId 'branch-updated' ([string]$catchUp.Detail)
+            } elseif ($catchUp.Conflict) {
+                Write-RunnerLog ('    task {0}: {1}' -f $TaskId, $catchUp.Detail)
+            } elseif (-not $catchUp.Ok -and $catchUp.Detail -and $catchUp.Detail -notmatch 'failed: $') {
+                Write-RunnerLog ('    task {0}: origin/main catch-up skipped: {1}' -f $TaskId, $catchUp.Detail)
             }
 
             $guard = Test-DeliveryGuard $TaskId

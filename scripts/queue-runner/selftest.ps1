@@ -659,7 +659,8 @@ function Invoke-RepairSelfTests {
         $repairBrief = Build-ArchitectConflictRepairBrief $briefTask '77' @('sdk/src/lib.rs') 'abc1234' '' $false
         Assert-RpTrue (Test-ArchitectConflictRepairBrief $repairBrief) 'repair-brief-agent' 'the brief names task-architect delivery repair'
         Assert-RpTrue ($repairBrief -match 'You are the task architect in delivery-conflict-repair mode') 'repair-brief-agent' 'the brief names the delivery mode'
-        Assert-RpTrue ($repairBrief -match 'spawn task-coder in its delivery-conflict-repair') 'repair-brief-agent' 'the brief hands the replay to task-coder'
+        Assert-RpTrue ($repairBrief -match 'spawn task-coder in its delivery-conflict-repair') 'repair-brief-agent' 'the brief hands the merge repair to task-coder'
+        Assert-RpTrue ($repairBrief -match 'git merge origin/main') 'repair-brief-agent' 'the brief tells the coder to merge origin/main'
         Assert-RpTrue ($repairBrief -match 'overrides the task-architect agent prompt') 'repair-brief-agent' 'the brief overrides the agent prompt'
         Assert-RpTrue ($repairBrief -match 'PR #77') 'repair-brief-agent' 'the brief carries the PR number'
         Assert-RpTrue ($repairBrief -match 'sdk/src/lib\.rs') 'repair-brief-agent' 'the brief carries the conflict paths'
@@ -671,7 +672,8 @@ function Invoke-RepairSelfTests {
         Assert-RpTrue ($denied -contains 'Bash(gh pr:*)') 'repair-brief-agent' 'the coder still cannot touch the PR'
         Assert-RpTrue ($denied -contains 'Bash(git reset:*)') 'repair-brief-agent' 'the coder still cannot rewrite the branch'
         Assert-RpTrue ($denied -contains 'Bash(git rebase:*)') 'repair-brief-agent' 'the coder still cannot rebase the branch'
-        Assert-RpTrue ($denied -contains 'Bash(git merge:*)') 'repair-brief-agent' 'the coder still cannot merge into the branch'
+        Assert-RpTrue ($denied -notcontains 'Bash(git merge:*)') 'repair-brief-agent' 'conflict repair may merge origin/main'
+        Assert-RpTrue ($denied -contains 'Bash(git cherry-pick:*)') 'repair-brief-agent' 'the coder cannot cherry-pick onto main'
         Write-Host 'PASS repair-brief-agent'
 
         # A reviewed tip amended after the early PR push: the pushed commit is
@@ -707,17 +709,36 @@ function Invoke-RepairSelfTests {
 
         $amendSync = Sync-DeliveryBranch 'fix/amend'
         Assert-RpTrue ([bool]$amendSync.Ok) 'delivery-amend' ("the amended tip is delivered (reason: {0})" -f $amendSync.Message)
-        Assert-RpTrue ($amendSync.Detail -match 'replayed the reviewed commits onto origin/main') 'delivery-amend' 'the successful replay is reported, not the fallback'
+        Assert-RpTrue ($amendSync.Detail -match 'merged origin/main into the amended tip') 'delivery-amend' 'the successful merge is reported, not the fallback'
         $newRemote = ((& git -C $repo rev-parse origin/fix/amend) | Select-Object -First 1).Trim()
         Assert-RpTrue ($newRemote -ne $pushedTip) 'delivery-amend' 'the pushed commit is replaced'
         $content = @(& git -C $repo show 'origin/fix/amend:impl.txt' 2>$null)
         Assert-RpTrue (($content -join "`n") -match 'impl-v2') 'delivery-amend' 'the reviewed amend content survives the replacement'
         & git -C $repo merge-base --is-ancestor $advancedMain origin/fix/amend
-        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-amend' 'the replayed tip contains the advanced origin/main'
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-amend' 'the merged tip contains the advanced origin/main'
+        & git -C $repo merge-base --is-ancestor $amendedTip origin/fix/amend
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-amend' 'the amended tip stays an ancestor after the merge'
         $deliveredSubjects = @(Get-BranchCommitSubjects 'fix/amend')
         Assert-RpTrue ($deliveredSubjects -contains 'fixture change') 'delivery-amend' 'the fixture subject survives'
         Assert-RpTrue ($deliveredSubjects -contains 'implementation change') 'delivery-amend' 'the implementation subject survives'
         Write-Host 'PASS delivery-amend'
+
+        # --- delivery-merge-keeps-ancestors ---------------------------------
+        & git -C $repo checkout -q -B fix/merge-main origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-merge-keeps-ancestors' 'git checkout -B fix/merge-main failed'
+        New-RpCommit $repo 'merge-fixture.txt' 'fixture' 'merge fixture change'
+        $mergeFixture = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        New-RpCommit $repo 'merge-impl.txt' 'impl' 'merge implementation change'
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q main
+        New-RpCommit $other 'merge-main-only.txt' 'main' 'merge main advance'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-merge-keeps-ancestors' 'git push main advance failed'
+        $merged = Merge-OriginMainIntoBranch 'fix/merge-main'
+        Assert-RpTrue ([bool]$merged.Ok -and [bool]$merged.Merged) 'delivery-merge-keeps-ancestors' ("expected a clean merge; got Ok=$($merged.Ok) Detail=$($merged.Detail)")
+        & git -C $repo merge-base --is-ancestor $mergeFixture HEAD
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-merge-keeps-ancestors' 'the fixture commit stays an ancestor after the merge'
+        Write-Host 'PASS delivery-merge-keeps-ancestors'
 
         # A remote-only commit with no local counterpart must never be forced
         # over: the delivery fails and leaves the remote tip alone.
@@ -896,7 +917,7 @@ function Invoke-RepairSelfTests {
         $script:RepoRoot = $repo
 
         $freezeBefore = Test-FixtureFreezeForTask $ckptTask $repo
-        Assert-RpTrue ((-not $freezeBefore.Ok) -and ([string]$freezeBefore.Reason) -match 'not an ancestor') 'replay-checkpoints' ("expected the stale fixture commit to fail as not an ancestor; got Ok=$($freezeBefore.Ok) Reason=$($freezeBefore.Reason)")
+        Assert-RpTrue ([bool]$freezeBefore.Ok) 'replay-checkpoints' ("the rewritten fixture is accepted by the content/patch-id fallback; got Ok=$($freezeBefore.Ok) Reason=$($freezeBefore.Reason)")
         $reviewBefore = Test-ReviewerTreeUnchanged $ckptTask $repo
         Assert-RpTrue ((-not $reviewBefore.Ok) -and ([string]$reviewBefore.Reason) -match '^tip ') 'replay-checkpoints' ("expected the stale reviewer tip mismatch; got Ok=$($reviewBefore.Ok) Reason=$($reviewBefore.Reason)")
 
@@ -1041,7 +1062,7 @@ function Invoke-RepairSelfTests {
         $reviewFixQueue = [pscustomobject]@{ version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @($reviewFixTask) }
         Set-Content -LiteralPath $QueuePath -Value ($reviewFixQueue | ConvertTo-Json -Depth 12) -Encoding utf8
         $freezeBeforeRf = Test-FixtureFreezeForTask $reviewFixTask $repo
-        Assert-RpTrue ((-not $freezeBeforeRf.Ok) -and ([string]$freezeBeforeRf.Reason) -match 'not an ancestor') 'replay-checkpoints-reviewfix' ("expected the stale fixture commit to fail as not an ancestor; got Ok=$($freezeBeforeRf.Ok) Reason=$($freezeBeforeRf.Reason)")
+        Assert-RpTrue ([bool]$freezeBeforeRf.Ok) 'replay-checkpoints-reviewfix' ("the rewritten fixture is accepted by the content/patch-id fallback; got Ok=$($freezeBeforeRf.Ok) Reason=$($freezeBeforeRf.Reason)")
         $reviewBeforeRf = Test-ReviewerTreeUnchanged $reviewFixTask $repo
         Assert-RpTrue ((-not $reviewBeforeRf.Ok) -and ([string]$reviewBeforeRf.Reason) -match '^tip ') 'replay-checkpoints-reviewfix' ("expected the stale review-fix commit to fail the reviewer guard; got Ok=$($reviewBeforeRf.Ok) Reason=$($reviewBeforeRf.Reason)")
 
@@ -2388,7 +2409,7 @@ function Invoke-ToolingSelfTests {
         Set-Content -LiteralPath $script:QueuePath -Value ($subsumedQueue | ConvertTo-Json -Depth 12) -Encoding utf8
         $subsumedTask = Find-Task (Read-Queue) 'replay-subsumed'
         $subsumedFreezeBefore = Test-FixtureFreezeForTask $subsumedTask $subsumedRepo
-        Assert-TlTrue (-not $subsumedFreezeBefore.Ok) 'replay-upstream-subsumed' ("the stale fixture commit must fail the freeze check; got Ok=$($subsumedFreezeBefore.Ok) Reason=$($subsumedFreezeBefore.Reason)")
+        Assert-TlTrue ([bool]$subsumedFreezeBefore.Ok) 'replay-upstream-subsumed' ("the rewritten fixture is accepted by the content/patch-id fallback; got Ok=$($subsumedFreezeBefore.Ok) Reason=$($subsumedFreezeBefore.Reason)")
 
         # Without a runner-recorded replay marker after the last reviewer-start
         # the re-record is refused, so a manual rebase still fails closed.
@@ -2507,7 +2528,7 @@ function Invoke-ToolingSelfTests {
         Set-Content -LiteralPath $script:QueuePath -Value ($rtQueue | ConvertTo-Json -Depth 12) -Encoding utf8
         $rtTask = Find-Task (Read-Queue) 'replay-reviewed-tip'
         $rtFreezeBefore = Test-FixtureFreezeForTask $rtTask $rtRepo
-        Assert-TlTrue (-not $rtFreezeBefore.Ok) 'replay-reviewed-tip' ("the stale fixture commit must fail the freeze check; got Ok=$($rtFreezeBefore.Ok) Reason=$($rtFreezeBefore.Reason)")
+        Assert-TlTrue ([bool]$rtFreezeBefore.Ok) 'replay-reviewed-tip' ("the rewritten fixture is accepted by the content/patch-id fallback; got Ok=$($rtFreezeBefore.Ok) Reason=$($rtFreezeBefore.Reason)")
 
         # No replay marker is present, but the last reviewer-start tip equals
         # the branch tip, so the guard re-records the stale fixture commit.
@@ -3378,6 +3399,11 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ($brief -match 'test-data/expected/') 'architect-brief-fixture-revision' 'the brief names test-data/expected/'
     Assert-TlTrue ($brief -match 'tools/sqlserver-baseline/Scenarios/') 'architect-brief-fixture-revision' 'the brief names the scenario path'
     Assert-TlTrue ($brief -match "re-checkpoint 'fixture-committed'") 'architect-brief-fixture-revision' 'the brief says to re-checkpoint fixture-committed'
+    Assert-TlTrue ($brief -match 'do not spawn another reviewer pass when only low findings remain') 'architect-brief-low-findings' 'the brief batches low findings without another review'
+    Assert-TlTrue ($brief -match 'Do not rebase, replay, cherry-pick onto origin/main') 'architect-brief-no-replay' 'the brief forbids mid-task replay'
+    Assert-TlTrue (-not (Test-ReviewNeedsRereview @('low sdk/src/foo.rs stale comment'))) 'low-only-no-rereview' 'low-only findings do not need re-review'
+    Assert-TlTrue (Test-ReviewNeedsRereview @('low one', 'medium two')) 'medium-needs-rereview' 'a medium finding still needs re-review'
+    Assert-TlTrue (Test-ReviewNeedsRereview @('security: high sdk/src/ffi.rs')) 'security-needs-rereview' 'a security finding still needs re-review'
     Write-Host 'PASS architect-brief-fixture-revision'
 
     # --- grouped-task-brief-closes -----------------------------------------
@@ -5585,7 +5611,8 @@ function Invoke-SplitSelfTests {
             'Get-RepairReplayPlan', 'Get-KnownReplayFailure', 'Get-CombinedReplayFixPaths', 'Get-CombinedReplayFixRefusal',
             'Invoke-ArchitectConflictRepair', 'Test-ConflictRepairRace', 'Get-ConflictRepairBudgetDecision',
             'Get-ConflictRepairStateUpdate', 'Invoke-ConflictRepairCycle', 'Get-CommitRewriteKey',
-            'Get-CommitSubject', 'Get-ReplayedCommit', 'Update-TaskReplayRecords',
+            'Get-CommitSubject', 'Get-ReplayedCommit', 'Get-DeliveryCommitPatchId',
+            'Merge-OriginMainIntoBranch', 'Update-TaskReplayRecords',
             'Get-TaskReplayCommitMap', 'Sync-TaskReplayProgress', 'Sync-ReplayedTaskProgress', 'Get-UpstreamEquivalentCommits', 'Get-DeliveryPushState',
             'Invoke-PlainDeliveryPush', 'Push-BranchWithLease', 'Invoke-AmendedTipReplay',
             'Sync-DeliveryBranch', 'Test-BranchBehindBase', 'Get-StaleBaseRefreshDecision',
@@ -5614,6 +5641,7 @@ function Invoke-SplitSelfTests {
         'briefs.ps1' = @(
             'Build-ArchitectRepairBrief', 'Build-ArchitectBrief',
             'Build-ArchitectConflictRepairBrief', 'Test-ArchitectConflictRepairBrief',
+            'Test-ReviewNeedsRereview',
             'Build-ArchitectPrFollowUpBrief', 'Get-BaseDeniedTools',
             'Get-ConflictRepairDeniedTools', 'Get-PrFollowUpDeniedTools',
             'Build-ArchitectRecoveryBrief', 'Build-TriageBrief', 'Get-RecoveryContext',
@@ -5668,7 +5696,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 243'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 246'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })
