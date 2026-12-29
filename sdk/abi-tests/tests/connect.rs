@@ -10,14 +10,7 @@ use common::*;
 
 #[test]
 fn allocates_sets_env_attr_and_frees_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -334,14 +327,7 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
 /// guarded null output, the `HYC00`/`HY092` mapping, and invalid handles.
 #[test]
 fn environment_attributes_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
     let library = library();
 
     // SAFETY: symbols resolved with the signatures the driver exports.
@@ -744,14 +730,7 @@ fn environment_attributes_through_a_host_only_dll() {
 /// lengths, truncation, and the shared connect validation.
 #[test]
 fn driver_connect_w_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -1055,15 +1034,10 @@ fn driver_connect_w_through_the_dll() {
 /// the mock's report file.
 #[test]
 fn connect_w_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
+    let mock = mock_path();
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config_at(&mock);
     let report = temp.path().join("report.log");
 
     let env_guard = EnvGuard::new();
@@ -1455,13 +1429,8 @@ fn end_tran_through_the_dll() {
     }
 
     // The remaining steps use the mock sidecar.
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let mock = mock_path();
+    let _config = mock_config_at(&mock);
 
     let mut env: SqlHandle = std::ptr::null_mut();
     let mut env_empty: SqlHandle = std::ptr::null_mut();
@@ -1955,7 +1924,7 @@ fn end_tran_through_the_dll() {
     // SAFETY: every call below passes live handles the driver allocated and
     // buffers sized for the call.
     unsafe {
-        let _txn_config = DriverConfigFixture::with_sidecar(mock.as_path());
+        let _txn_config = mock_config_at(&mock);
 
         // --- 17. Capability, attributes, commit/rollback, isolation, autocommit ON no-wire ---
         {
@@ -2582,7 +2551,7 @@ fn end_tran_through_the_dll() {
             assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
         }
 
-        let _default_config = DriverConfigFixture::with_sidecar(mock.as_path());
+        let _default_config = mock_config_at(&mock);
         env_guard.remove("MOCK_SIDECAR_TRANSACTIONS");
 
         // --- 27. Capability-absent fallback unchanged (default mock) ---
@@ -2820,14 +2789,7 @@ fn end_tran_through_the_dll() {
 
 #[test]
 fn get_functions_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -2970,12 +2932,7 @@ fn get_functions_through_the_dll() {
 /// nothing.
 #[test]
 fn get_functions_sidecar_unimplemented_override_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
+    let mock = mock_path();
 
     // Set before ENV allocation: the mock sidecar reads the list at handshake.
     let env_guard = EnvGuard::new();
@@ -2984,7 +2941,7 @@ fn get_functions_sidecar_unimplemented_override_through_the_dll() {
         "SQLColumns,SQLGetTypeInfo,SQLGetConnectAttr,SQLBulkOperations,SQLFetch,SQLNotAFunction",
     );
 
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config_at(&mock);
 
     let library = library();
 
@@ -3109,12 +3066,7 @@ fn get_functions_sidecar_unimplemented_override_through_the_dll() {
 /// keeps it `SQL_TRUE` even when the sidecar lists it.
 #[test]
 fn get_functions_type_info_gate_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
+    let mock = mock_path();
 
     // Set before ENV allocation: the mock sidecar reads both at handshake.
     let env_guard = EnvGuard::new();
@@ -3124,7 +3076,7 @@ fn get_functions_type_info_gate_through_the_dll() {
         "SQLGetTypeInfo,SQLColumns",
     );
 
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config_at(&mock);
 
     let library = library();
 
@@ -3209,14 +3161,7 @@ fn get_functions_type_info_gate_through_the_dll() {
 
 #[test]
 fn get_info_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -3519,14 +3464,7 @@ fn get_info_through_the_dll() {
 /// a posted `01004`, and the wide-only `HY090` even rule.
 #[test]
 fn get_info_w_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -4048,14 +3986,9 @@ fn get_info_w_through_the_dll() {
 
 #[test]
 fn get_info_override_changes_the_reported_value() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
+    let mock = mock_path();
 
-    let config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let config = mock_config_at(&mock);
     // Every override is written before SQLAllocHandle(ENV), which reads the
     // driver key once.
     config.set("SqlGetInfo.SQL_GROUP_BY", "1");
@@ -4101,12 +4034,7 @@ fn get_info_override_changes_the_reported_value() {
 
 #[test]
 fn get_info_hello_advertisement_and_override_precedence_at_the_abi() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
+    let mock = mock_path();
 
     let env_guard = EnvGuard::new();
     env_guard.set(
@@ -4115,7 +4043,7 @@ fn get_info_hello_advertisement_and_override_precedence_at_the_abi() {
     );
     env_guard.remove("MOCK_SIDECAR_WITHHOLD_GET_INFO_VALUES");
     env_guard.remove("MOCK_SIDECAR_GET_INFO_VALUES_MALFORMED");
-    let config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let config = mock_config_at(&mock);
     // The ODBCINST override beats the hello advertisement.
     config.set("SqlGetInfo.SQL_GROUP_BY", "2");
 
@@ -4163,14 +4091,9 @@ fn get_info_hello_advertisement_and_override_precedence_at_the_abi() {
 
 #[test]
 fn get_info_overrides_reach_defaulted_and_yes_no_info_types() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
+    let mock = mock_path();
 
-    let config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let config = mock_config_at(&mock);
     // SQL_AGGREGATE_FUNCTIONS is a defaulted SQLUINTEGER (the built-in value is
     // 127); SQL_MULT_RESULT_SETS is a YesNo character value (the built-in value
     // is "Y"). The override is consulted before both.
@@ -4228,14 +4151,7 @@ fn get_info_overrides_reach_defaulted_and_yes_no_info_types() {
 
 #[test]
 fn get_info_absent_override_keeps_the_default() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
     let library = library();
     // SAFETY: symbols resolved with the signatures the driver exports.
     let alloc: Symbol<'_, AllocHandleFn> =
@@ -4271,15 +4187,10 @@ fn get_info_absent_override_keeps_the_default() {
 
 #[test]
 fn get_info_malformed_override_reports_the_default() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
+    let mock = mock_path();
 
     for malformed in ["not-a-number", "65536"] {
-        let config = DriverConfigFixture::with_sidecar(mock.as_path());
+        let config = mock_config_at(&mock);
         config.set("SqlGetInfo.SQL_MAX_COLUMNS_IN_SELECT", malformed);
 
         let library = library();
@@ -4318,14 +4229,9 @@ fn get_info_malformed_override_reports_the_default() {
 
 #[test]
 fn get_info_override_is_visible_before_connect_and_in_the_wide_form() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
+    let mock = mock_path();
 
-    let config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let config = mock_config_at(&mock);
     config.set("SqlGetInfo.SQL_DRIVER_ODBC_VER", "03.60");
 
     let library = library();
@@ -4386,14 +4292,9 @@ fn get_info_override_is_visible_before_connect_and_in_the_wide_form() {
 
 #[test]
 fn get_info_override_does_not_relax_the_connection_rule() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
+    let mock = mock_path();
 
-    let config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let config = mock_config_at(&mock);
     config.set("SqlGetInfo.SQL_GROUP_BY", "1");
     config.set("SqlGetInfo.SQL_ODBC_VER", "override");
 
@@ -4503,12 +4404,7 @@ fn get_info_override_does_not_relax_the_connection_rule() {
 
 #[test]
 fn get_info_txn_capable_override_precedence_and_availability_at_the_abi() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
+    let mock = mock_path();
 
     let env_guard = EnvGuard::new();
     env_guard.set("MOCK_SIDECAR_TXN_CAPABLE", "2");
@@ -4516,7 +4412,7 @@ fn get_info_txn_capable_override_precedence_and_availability_at_the_abi() {
     env_guard.remove("MOCK_SIDECAR_TXN_CAPABLE_FAIL_SQLSTATE");
     env_guard.remove("MOCK_SIDECAR_TXN_CAPABLE_FAIL_MESSAGE");
     env_guard.remove("MOCK_SIDECAR_TXN_CAPABLE_MALFORMED");
-    let config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let config = mock_config_at(&mock);
     // The ODBCINST override beats the sidecar's value.
     config.set("SqlGetInfo.SQL_TXN_CAPABLE", "1");
 
@@ -4607,12 +4503,7 @@ fn get_info_txn_capable_override_precedence_and_availability_at_the_abi() {
 
 #[test]
 fn get_info_user_name_override_precedence_and_availability_at_the_abi() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
+    let mock = mock_path();
 
     let env_guard = EnvGuard::new();
     env_guard.set("MOCK_SIDECAR_USER_NAME", "alice");
@@ -4620,7 +4511,7 @@ fn get_info_user_name_override_precedence_and_availability_at_the_abi() {
     env_guard.remove("MOCK_SIDECAR_USER_NAME_FAIL_SQLSTATE");
     env_guard.remove("MOCK_SIDECAR_USER_NAME_FAIL_MESSAGE");
     env_guard.remove("MOCK_SIDECAR_USER_NAME_MALFORMED");
-    let config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let config = mock_config_at(&mock);
     // The ODBCINST override beats the sidecar's value.
     config.set("SqlGetInfo.SQL_USER_NAME", "bob");
 
@@ -4997,13 +4888,8 @@ fn config_unsupported_protocol_surfaces_im001_on_connect() {
 
 #[test]
 fn config_stale_keys_are_ignored_on_connect() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let mock = mock_path();
+    let _config = mock_config_at(&mock);
     _config.set("TransportType", "pipe");
     _config.set("SidecarCommand", r"C:\nope.exe");
     _config.set("IpcTimeoutMs", "1");
@@ -5278,15 +5164,10 @@ fn config_failed_handles_free_without_a_sidecar() {
 /// and the ANSI and wide forms share the policy.
 #[test]
 fn connection_attributes_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
+    let mock = mock_path();
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config_at(&mock);
     let report = temp.path().join("report.log");
     let env_guard = EnvGuard::new();
     env_guard.set("MOCK_SIDECAR_REPORT", &report);

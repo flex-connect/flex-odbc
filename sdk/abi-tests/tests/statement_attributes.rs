@@ -13,14 +13,7 @@ use flex_odbc::platform::{decode_ansi, encode_ansi};
 /// The `SQL_FUNC_EXISTS` macro over a 250-word ODBC3 bitmap.
 #[test]
 fn attributes_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
     let temp = tempfile::tempdir().expect("tempdir");
     let report = temp.path().join("report.log");
     let env_guard = EnvGuard::new();
@@ -1179,15 +1172,10 @@ fn attributes_through_the_dll() {
 /// out-of-band `SQLCancel` against the mock's `async-hold-exec-direct` mode.
 #[test]
 fn async_execution_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
+    let mock = mock_path();
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config_at(&mock);
     let report = temp.path().join("report.log");
     let release_file = temp.path().join("async-release");
     let env_guard = EnvGuard::new();
@@ -1443,14 +1431,7 @@ fn async_execution_through_the_dll() {
 /// `SQLGetStmtAttr`, and revert to the implicit descriptor for `SQL_NULL_DESC`.
 #[test]
 fn set_stmt_attr_app_descriptor_assignment_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -1604,14 +1585,7 @@ fn set_stmt_attr_app_descriptor_assignment_through_the_dll() {
 /// bits. There is no prepared or open-cursor gate.
 #[test]
 fn set_stmt_attr_row_bind_type_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -1814,14 +1788,7 @@ fn set_stmt_attr_row_bind_type_through_the_dll() {
 /// prepared or open-cursor gate.
 #[test]
 fn set_stmt_attr_row_bind_offset_ptr_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -1984,14 +1951,7 @@ fn set_stmt_attr_row_bind_offset_ptr_through_the_dll() {
 /// column-wise binding or when nothing is bound.
 #[test]
 fn fetch_applies_bind_offset_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -2250,14 +2210,7 @@ fn fetch_applies_bind_offset_through_the_dll() {
 /// offset pointer as ANSI, including the `HY024` negative case.
 #[test]
 fn wide_stmt_attr_bind_attributes_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -2374,14 +2327,7 @@ fn wide_stmt_attr_bind_attributes_through_the_dll() {
 /// `BufferLength`.
 #[test]
 fn wide_attributes_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -3292,14 +3238,7 @@ fn wide_attributes_through_the_dll() {
 /// handle is `SQL_INVALID_HANDLE`.
 #[test]
 fn set_cursor_name_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -3532,14 +3471,7 @@ fn set_cursor_name_through_the_dll() {
 /// ANSI form.
 #[test]
 fn set_cursor_name_w_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -3806,14 +3738,7 @@ fn set_cursor_name_w_through_the_dll() {
 /// `BufferLength` is `HY090`; a null or stale handle is `SQL_INVALID_HANDLE`.
 #[test]
 fn get_cursor_name_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -4058,14 +3983,7 @@ fn get_cursor_name_through_the_dll() {
 /// `BufferLength` is `HY090`; a null or stale handle is `SQL_INVALID_HANDLE`.
 #[test]
 fn get_cursor_name_w_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -4339,14 +4257,7 @@ fn get_cursor_name_w_through_the_dll() {
 /// `SQL_INVALID_HANDLE` for an unconnected/disconnected/freed DBC.
 #[test]
 fn native_sql_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 
@@ -4663,14 +4574,7 @@ fn native_sql_through_the_dll() {
 /// `08003`, `HY009`, `HY090`, and `SQL_INVALID_HANDLE`.
 #[test]
 fn native_sql_w_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let _config = mock_config();
 
     let library = library();
 

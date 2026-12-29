@@ -716,6 +716,27 @@ pub fn library() -> Library {
         .unwrap_or_else(|error| panic!("could not load {}: {error}", path.display()))
 }
 
+/// The built mock sidecar path, asserting that it exists.
+pub fn mock_path() -> PathBuf {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+    mock
+}
+
+/// A driver configuration fixture backed by the mock sidecar at `mock`.
+pub fn mock_config_at(mock: &Path) -> DriverConfigFixture {
+    DriverConfigFixture::with_sidecar(mock)
+}
+
+/// A driver configuration fixture backed by the built mock sidecar.
+pub fn mock_config() -> DriverConfigFixture {
+    mock_config_at(&mock_path())
+}
+
 /// Run `body` against the real DLL with the mock sidecar as its
 /// implementation, holding the process-global config lock for the duration.
 pub fn with_mock(body: impl FnOnce(&Library)) {
