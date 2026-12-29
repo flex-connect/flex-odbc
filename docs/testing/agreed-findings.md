@@ -169,7 +169,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   `test-harness/src/function_baseline_replay.rs`).
 - **Status.** open.
 
-### Q6 — medium — `Q-TIER` — `code-path` — open
+### Q6 — medium — `Q-TIER` — `code-path` — resolved
 
 - **Evidence.** `.github/workflows/ci.yml:252` (clippy excludes
   `flex-odbc-perf`), `:561-578` (test jobs omit perf), `:968` (`perf` job runs
@@ -183,7 +183,9 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   --test-threads=1` step (or a dedicated job) and include perf in clippy.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`,
   `scripts/gate.ps1`).
-- **Status.** open.
+- **Status.** resolved (2026-12-29, task Q6). CI's `Unit tests` job runs
+  `cargo test -p flex-odbc-perf -- --test-threads=1`, and `scripts/gate.ps1`
+  and the CI `Build (debug)` job's clippy pass include `flex-odbc-perf`.
 
 ### Q7 — low — `Q-TAUT` — `code-path` — open
 
