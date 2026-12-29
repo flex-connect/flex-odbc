@@ -236,6 +236,11 @@ pub(in crate::odbc) fn browse_connect(
     if ensure_connect_sidecar(dbc, &env, &target_session, login_deadline).is_err() {
         return BrowseConnectOutcome::Failed;
     }
+    if dbc.connect_cancel().is_cancelled() {
+        dbc.diags()
+            .set(SqlState::OperationCanceled, 0, "Operation canceled");
+        return BrowseConnectOutcome::Failed;
+    }
     if !target_session.capabilities().supports_browse_connect {
         dbc.diags().set(
             SqlState::OptionalFeatureNotImplemented,
@@ -909,6 +914,11 @@ fn connect_forwarded_inner_result(
     // and before the connect frames are sent. A failed reopen is the
     // establish-time classification on this entrypoint.
     ensure_connect_sidecar(dbc, &env, &target_session, login_deadline)?;
+    if dbc.connect_cancel().is_cancelled() {
+        dbc.diags()
+            .set(SqlState::OperationCanceled, 0, "Operation canceled");
+        return Err(SQL_ERROR);
+    }
     let current_session = env.session_for_dbc(dbc);
     let reusing_binding = !force_rebind
         && Arc::ptr_eq(&current_session, &target_session)
@@ -1735,6 +1745,7 @@ mod tests {
         REGISTRY_SIDECAR_LAUNCH_TIMEOUT, REGISTRY_SQL_DIALECT, REGISTRY_TRANSPORT_ENDPOINT,
         REGISTRY_TRANSPORT_TLS_SERVER_NAME, REGISTRY_TRANSPORT_TOKEN_FILE,
     };
+    use crate::error::SidecarError;
     use crate::ipc::PROTOCOL_VERSION;
     use crate::ipc::grpc::test_support::{TestServer, WAIT};
     use crate::ipc::trust_roots::TrustRootsGuard;
@@ -1744,12 +1755,11 @@ mod tests {
     use crate::platform::registry;
     use crate::session::lock;
     use crate::setup_engine::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
-    use crate::error::SidecarError;
     use crate::sidecar::{Sidecar, SidecarClient, SidecarConnector};
     use crate::sync::MutexExt;
-    use std::sync::mpsc::{Receiver, Sender};
     use crate::test_certs::TlsIdentity;
     use crate::transport::GrpcClientPlan;
+    use std::sync::mpsc::{Receiver, Sender};
 
     #[derive(Clone, Copy)]
     struct Caps {
@@ -5107,10 +5117,10 @@ mod tests {
                 return Ok(client);
             }
             if let Some(started) = lock(&self.started).take() {
-                let _ = started.send(());
+                let _started = started.send(());
             }
             if let Some(release) = lock(&self.release).take() {
-                let _ = release.recv();
+                let _released = release.recv();
             }
             let sidecar = lock(&self.second)
                 .take()
@@ -5267,9 +5277,7 @@ mod tests {
                 .expect("establish environment"),
             handles::EnvReady::Connected
         );
-        first_responder
-            .join()
-            .expect("first handshake responder");
+        first_responder.join().expect("first handshake responder");
 
         let dbc_id = handles::alloc_dbc(env_id, WireConnId::new(0)).expect("connection");
         let dbc = handles::get_dbc(dbc_id).expect("connection object");
