@@ -576,7 +576,7 @@ mod tests {
     };
     use crate::odbc::type_info::SQL_ALL_TYPES;
     use crate::platform::registry;
-    use crate::sidecar::{Sidecar, SidecarCapabilities};
+    use crate::sidecar::{FunctionBitmap, Sidecar, SidecarCapabilities};
     use crate::sync::MutexExt;
     use crate::test_certs::TlsIdentity;
 
@@ -1281,8 +1281,8 @@ mod tests {
                     get_info(connection, SQL_TXN_CAPABLE).unwrap(),
                     InfoValue::SmallInt(SQL_TC_NONE)
                 );
-                // SQL_DEFAULT_TXN_ISOLATION (26) stays a plain SQLUINTEGER
-                // default.
+                // SQL_DEFAULT_TXN_ISOLATION (26) is zero when
+                // SQL_TXN_CAPABLE resolves to SQL_TC_NONE.
                 assert_eq!(get_info(connection, 26).unwrap(), InfoValue::Integer(0));
                 assert_eq!(
                     get_info(connection, SQL_CURSOR_COMMIT_BEHAVIOR).unwrap(),
@@ -2236,6 +2236,246 @@ mod tests {
                     InfoValue::Text("flex_odbc.dll".to_owned()),
                     "SQL_DRIVER_NAME keeps the host identity"
                 );
+            },
+        );
+    }
+
+    /// The ISO/IEC 9075:1992 (SQL-92) reserved words: uppercase, sorted, no
+    /// duplicates, comma-separated with no spaces. `SQL_KEYWORDS` is defined as
+    /// a comma-separated list of reserved keywords; the ANSI sidecar contract
+    /// is SQL-92 Entry, so the host defaults to the SQL-92 reserved-word set.
+    const SQL92_RESERVED_KEYWORDS: &str = concat!(
+        "ABSOLUTE,ACTION,ADD,ALL,ALLOCATE,ALTER,AND,ANY,ARE,AS,ASC,ASSERTION,AT,",
+        "AUTHORIZATION,AVG,BEGIN,BETWEEN,BIT,BIT_LENGTH,BOTH,BY,CASCADE,CASCADED,CASE,CAST,",
+        "CATALOG,CHAR,CHARACTER,CHARACTER_LENGTH,CHAR_LENGTH,CHECK,CLOSE,COALESCE,COLLATE,",
+        "COLLATION,COLUMN,COMMIT,CONNECT,CONNECTION,CONSTRAINT,CONSTRAINTS,CONTINUE,",
+        "CONVERT,CORRESPONDING,COUNT,CREATE,CROSS,CURRENT,CURRENT_DATE,CURRENT_TIME,",
+        "CURRENT_TIMESTAMP,CURRENT_USER,CURSOR,DATE,DAY,DEALLOCATE,DEC,DECIMAL,DECLARE,",
+        "DEFAULT,DEFERRABLE,DEFERRED,DELETE,DESC,DESCRIBE,DESCRIPTOR,DIAGNOSTICS,",
+        "DISCONNECT,DISTINCT,DOMAIN,DOUBLE,DROP,ELSE,END,END-EXEC,ESCAPE,EXCEPT,",
+        "EXCEPTION,EXEC,EXECUTE,EXISTS,EXTERNAL,EXTRACT,FALSE,FETCH,FIRST,FLOAT,FOR,",
+        "FOREIGN,FOUND,FROM,FULL,GET,GLOBAL,GO,GOTO,GRANT,GROUP,HAVING,HOUR,IDENTITY,",
+        "IMMEDIATE,IN,INDICATOR,INITIALLY,INNER,INPUT,INSENSITIVE,INSERT,INT,INTEGER,",
+        "INTERSECT,INTERVAL,INTO,IS,ISOLATION,JOIN,KEY,LANGUAGE,LAST,LEADING,LEFT,",
+        "LEVEL,LIKE,LOCAL,LOWER,MATCH,MAX,MIN,MINUTE,MODULE,MONTH,NAMES,NATIONAL,",
+        "NATURAL,NCHAR,NEXT,NO,NOT,NULL,NULLIF,NUMERIC,OCTET_LENGTH,OF,ON,ONLY,OPEN,",
+        "OPTION,OR,ORDER,OUTER,OUTPUT,OVERLAPS,PAD,PARTIAL,POSITION,PRECISION,PREPARE,",
+        "PRESERVE,PRIMARY,PRIOR,PRIVILEGES,PROCEDURE,PUBLIC,READ,REAL,REFERENCES,",
+        "RELATIVE,RESTRICT,REVOKE,RIGHT,ROLLBACK,ROWS,SCHEMA,SCROLL,SECOND,SECTION,",
+        "SELECT,SESSION,SESSION_USER,SET,SIZE,SMALLINT,SOME,SPACE,SQL,SQLCODE,",
+        "SQLERROR,SQLSTATE,SUBSTRING,SUM,SYSTEM_USER,TABLE,TEMPORARY,THEN,TIME,",
+        "TIMESTAMP,TIMEZONE_HOUR,TIMEZONE_MINUTE,TO,TRAILING,TRANSACTION,TRANSLATE,",
+        "TRANSLATION,TRIM,TRUE,UNION,UNIQUE,UNKNOWN,UPDATE,UPPER,USAGE,USER,USING,",
+        "VALUE,VALUES,VARCHAR,VARYING,VIEW,WHEN,WHENEVER,WHERE,WITH,WORK,WRITE,YEAR,",
+        "ZONE",
+    );
+
+    #[test]
+    fn sql_keywords_is_the_sorted_sql92_reserved_word_list() {
+        let keywords = SQL92_RESERVED_KEYWORDS;
+        assert!(!keywords.contains(' '));
+        assert!(!keywords.contains('\n'));
+        let words: Vec<&str> = keywords.split(',').collect();
+        assert!(
+            words.windows(2).all(|pair| pair[0] < pair[1]),
+            "SQL-92 keywords must be sorted without duplicates"
+        );
+        for word in [
+            "SELECT", "FROM", "WHERE", "JOIN", "UNION", "GROUP", "ORDER", "HAVING",
+        ] {
+            assert!(words.contains(&word), "{word} is an SQL-92 reserved word");
+        }
+        assert!(
+            words.iter().all(|word| !word.starts_with("SQL_")),
+            "ODBC-specific SQL_* keywords are not SQL-92 reserved words"
+        );
+    }
+
+    #[test]
+    fn folding_and_metadata_info_types_have_honest_connection_defaults() {
+        with_env_and_dbc(Vec::new(), |connection| {
+            connection.mark_connected();
+            let expected = [
+                // SQL_SUBQUERIES: SQL_SQ_COMPARISON | SQL_SQ_EXISTS | SQL_SQ_IN |
+                // SQL_SQ_QUANTIFIED | SQL_SQ_CORRELATED_SUBQUERIES (0x1F).
+                (95, InfoValue::Integer(31)),
+                // SQL_UNION: SQL_U_UNION | SQL_U_UNION_ALL (0x3).
+                (96, InfoValue::Integer(3)),
+                // SQL_LIKE_ESCAPE_CLAUSE.
+                (113, InfoValue::Text("Y".to_owned())),
+                // SQL_OUTER_JOINS: full nested outer joins.
+                (38, InfoValue::Text("F".to_owned())),
+                // SQL_KEYWORDS.
+                (89, InfoValue::Text(SQL92_RESERVED_KEYWORDS.to_owned())),
+                // SQL_PROCEDURE_TERM.
+                (40, InfoValue::Text("procedure".to_owned())),
+                // SQL_PROCEDURES.
+                (21, InfoValue::Text("Y".to_owned())),
+                // SQL_EXPRESSIONS_IN_ORDERBY.
+                (27, InfoValue::Text("Y".to_owned())),
+                // No sidecar transaction capability: SQL_TXN_CAPABLE is SQL_TC_NONE.
+                (72, InfoValue::Integer(0)), // SQL_TXN_ISOLATION_OPTION.
+                (26, InfoValue::Integer(0)), // SQL_DEFAULT_TXN_ISOLATION.
+            ];
+            for (info_type, value) in expected {
+                assert_eq!(
+                    get_info(connection, info_type).unwrap(),
+                    value,
+                    "InfoType {info_type}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn connected_defaults_are_not_host_owned_advertisable_or_overridable() {
+        let types = [
+            (21, "SQL_PROCEDURES"),
+            (26, "SQL_DEFAULT_TXN_ISOLATION"),
+            (27, "SQL_EXPRESSIONS_IN_ORDERBY"),
+            (38, "SQL_OUTER_JOINS"),
+            (40, "SQL_PROCEDURE_TERM"),
+            (72, "SQL_TXN_ISOLATION_OPTION"),
+            (89, "SQL_KEYWORDS"),
+            (95, "SQL_SUBQUERIES"),
+            (96, "SQL_UNION"),
+            (113, "SQL_LIKE_ESCAPE_CLAUSE"),
+            (10002, "SQL_DESCRIBE_PARAMETER"),
+        ];
+        for (info_type, name) in types {
+            assert!(!is_host_owned(info_type), "{name} stays connection-scoped");
+            assert_eq!(host_value(info_type), None, "{name} host_value");
+            assert_eq!(capability_value(info_type), None, "{name} capability_value");
+            assert!(
+                !advertisable_info_type(info_type),
+                "{name} is not advertisable"
+            );
+            assert_eq!(override_info_type(name), None, "{name} is not overridable");
+            assert!(
+                defined_format(info_type).is_some(),
+                "{name} keeps its defined format"
+            );
+        }
+    }
+
+    #[test]
+    fn txn_isolation_info_follows_sql_txn_capable() {
+        for info_type in [26, 72] {
+            // Without the sidecar bit SQL_TXN_CAPABLE is SQL_TC_NONE and no
+            // request is sent.
+            with_txn_sidecar(false, Vec::new(), Vec::new(), |connection, handled| {
+                assert_eq!(
+                    get_info(connection, info_type).unwrap(),
+                    InfoValue::Integer(0),
+                    "InfoType {info_type}"
+                );
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 0);
+            });
+            // A sidecar that reports SQL_TC_NONE has no transaction capability.
+            with_txn_sidecar(
+                true,
+                Vec::new(),
+                vec![txn_number(i64::from(SQL_TC_NONE))],
+                |connection, handled| {
+                    assert_eq!(
+                        get_info(connection, info_type).unwrap(),
+                        InfoValue::Integer(0),
+                        "InfoType {info_type}"
+                    );
+                    assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 1);
+                },
+            );
+            // Every transactional capability supports SQL_TXN_READ_COMMITTED.
+            for txn_capable in [SQL_TC_DML, SQL_TC_ALL, SQL_TC_DDL_COMMIT, SQL_TC_DDL_IGNORE] {
+                with_txn_sidecar(
+                    true,
+                    Vec::new(),
+                    vec![txn_number(i64::from(txn_capable))],
+                    |connection, handled| {
+                        assert_eq!(
+                            get_info(connection, info_type).unwrap(),
+                            InfoValue::Integer(SQL_TXN_READ_COMMITTED as SQLUINTEGER),
+                            "InfoType {info_type} with SQL_TXN_CAPABLE {txn_capable}"
+                        );
+                        assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 1);
+                    },
+                );
+            }
+        }
+        // The SQL_TXN_CAPABLE override resolves through the same gate.
+        with_txn_sidecar(
+            false,
+            vec![(SQL_TXN_CAPABLE, InfoValue::SmallInt(SQL_TC_DML))],
+            Vec::new(),
+            |connection, handled| {
+                for info_type in [26, 72] {
+                    assert_eq!(
+                        get_info(connection, info_type).unwrap(),
+                        InfoValue::Integer(SQL_TXN_READ_COMMITTED as SQLUINTEGER),
+                        "InfoType {info_type}"
+                    );
+                }
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 0);
+            },
+        );
+    }
+
+    #[test]
+    fn describe_parameter_follows_sql_get_functions() {
+        use crate::odbc::functions;
+
+        // Default capabilities: SQLDescribeParam is supported.
+        with_env_and_dbc(Vec::new(), |connection| {
+            connection.mark_connected();
+            assert_eq!(
+                functions::individual(
+                    functions::SQL_API_SQLDESCRIBEPARAM,
+                    &connection.capabilities()
+                ),
+                functions::SQL_TRUE
+            );
+            assert_eq!(
+                get_info(connection, 10002).unwrap(),
+                InfoValue::Text("Y".to_owned())
+            );
+        });
+
+        // A sidecar whose unimplemented_functions omits SQL_API_SQLDESCRIBEPARAM.
+        with_sidecar_capabilities(
+            SidecarCapabilities::default(),
+            Vec::new(),
+            Vec::new(),
+            |connection, handled| {
+                assert_eq!(
+                    get_info(connection, 10002).unwrap(),
+                    InfoValue::Text("Y".to_owned())
+                );
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 0);
+            },
+        );
+
+        // A sidecar that lists SQL_API_SQLDESCRIBEPARAM as unimplemented.
+        let capabilities = SidecarCapabilities {
+            unimplemented: FunctionBitmap::from_names(&["SQL_API_SQLDESCRIBEPARAM".to_owned()]),
+            ..SidecarCapabilities::default()
+        };
+        with_sidecar_capabilities(
+            capabilities,
+            Vec::new(),
+            Vec::new(),
+            |connection, handled| {
+                assert_eq!(
+                    functions::individual(
+                        functions::SQL_API_SQLDESCRIBEPARAM,
+                        &connection.capabilities()
+                    ),
+                    functions::SQL_FALSE
+                );
+                assert_eq!(
+                    get_info(connection, 10002).unwrap(),
+                    InfoValue::Text("N".to_owned())
+                );
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 0);
             },
         );
     }
