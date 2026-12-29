@@ -238,7 +238,13 @@ sets `finished_at`, and appends a `done` progress event.
   a conflicting PR is detected or repaired, `checks-passed` or `checks-failed`
   (with the failing or pending check names), `branch-updated` when a required
   check context never reported, `tip-replayed` when the delivery push was not a
-  fast-forward, and `merged`. A repair replays
+  fast-forward, and `merged`. Early PR submission runs the conflict probe as
+  soon as the PR is recorded: a conflict stops the architect child, runs the
+  same bounded repair cycle (recording `pr-conflict`/`pr-repair`), and restarts
+  the architect at stage implemented on the repaired branch when the repair
+  succeeds or the local re-probe confirms no conflict, or returns a failed
+  result with the reason only for a confirmed conflict whose repair failed; the
+  check-wait conflict path remains the backstop. A repair replays
   from the recorded remote branch tip, never the local tip, so a commit that
   exists only on the remote branch survives the leased force-push; the replay
   must still contain every subject recorded from that remote tip. A triage

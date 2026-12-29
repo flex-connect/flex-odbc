@@ -505,7 +505,7 @@ function Resolve-MergeConflictState {
     'UNKNOWN'
 }
 
-function Test-PrConflicting {
+function Get-PrConflictPaths {
     param(
         [string]$PrNumber,
         [string]$Branch,
@@ -527,9 +527,18 @@ function Test-PrConflicting {
     $utcNow = { [DateTime]::UtcNow }
     $state = Resolve-MergeConflictState -Probe $StateProbe -WaitSeconds $script:MergeConflictWaitSeconds `
         -IntervalSeconds $script:MergeConflictPollSeconds -Sleep $sleep -UtcNow $utcNow
-    if ($state -ne 'CONFLICTING') { return $false }
-    $paths = @(& $PathProbe | Where-Object { $_ })
-    $paths.Count -gt 0
+    if ($state -ne 'CONFLICTING') { return @() }
+    @(& $PathProbe | Where-Object { $_ })
+}
+
+function Test-PrConflicting {
+    param(
+        [string]$PrNumber,
+        [string]$Branch,
+        [scriptblock]$StateProbe = $null,
+        [scriptblock]$PathProbe = $null
+    )
+    @(Get-PrConflictPaths -PrNumber $PrNumber -Branch $Branch -StateProbe $StateProbe -PathProbe $PathProbe).Count -gt 0
 }
 
 # Prefer the pushed tip; the local branch can be stale.
@@ -1059,7 +1068,7 @@ function Invoke-ConflictRepairCycle([string]$TaskId, [string]$PrNumber) {
         Add-DeliveryProgress $TaskId 'pr-conflict-unverified' $unverified
         Write-RunnerLog ('    PR #{0}: mergeability reported a conflict but the local merge-tree found no paths; not spending a repair attempt' -f $PrNumber)
         Start-Sleep -Seconds $script:MergeConflictPollSeconds
-        return $null
+        return 'conflict-unverified'
     }
     $pathText = $paths -join ', '
     $detail = 'PR #{0} conflicts with origin/main in: {1}' -f $PrNumber, $pathText
@@ -1738,7 +1747,7 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
             -Probe $probe -Sleep $sleep -UtcNow $utcNow -MergeableProbe $mergeableProbe
         if ($registration -and $registration.PSObject.Properties['Conflict'] -and $registration.Conflict) {
             $reason = Invoke-ConflictRepairCycle $TaskId $PrNumber
-            if ($null -ne $reason) { throw "merge conflict repair failed for PR #${PrNumber}: $reason" }
+            if ($null -ne $reason -and $reason -ne 'conflict-unverified') { throw "merge conflict repair failed for PR #${PrNumber}: $reason" }
             continue
         }
         if ($null -eq $registration) {
@@ -1767,7 +1776,7 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
 
         if ($conflict) {
             $reason = Invoke-ConflictRepairCycle $TaskId $PrNumber
-            if ($null -ne $reason) { throw "merge conflict repair failed for PR #${PrNumber}: $reason" }
+            if ($null -ne $reason -and $reason -ne 'conflict-unverified') { throw "merge conflict repair failed for PR #${PrNumber}: $reason" }
             continue
         }
 
@@ -1839,7 +1848,7 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
         }
         if ($conflict) {
             $reason = Invoke-ConflictRepairCycle $TaskId $PrNumber
-            if ($null -ne $reason) { throw "merge conflict repair failed for PR #${PrNumber}: $reason" }
+            if ($null -ne $reason -and $reason -ne 'conflict-unverified') { throw "merge conflict repair failed for PR #${PrNumber}: $reason" }
             continue
         }
     }
@@ -1860,18 +1869,61 @@ function Test-EarlyPrSubmit($Task, [bool]$AlreadySubmitted) {
     return $true
 }
 
+function Get-EarlyPrSubmitAction($Result) {
+    if ($null -eq $Result) { return 'none' }
+    if (-not $Result.PSObject.Properties['Submitted'] -or -not $Result.Submitted) { return 'none' }
+    if (-not $Result.PSObject.Properties['Conflict'] -or -not $Result.Conflict) { return 'none' }
+    $paths = @()
+    if ($Result.PSObject.Properties['Paths'] -and $Result.Paths) { $paths = @($Result.Paths) }
+    if ($paths.Count -eq 0) { return 'none' }
+    'abort'
+}
+
+function Invoke-EarlyPrConflictRepair {
+    param(
+        [string]$TaskId,
+        [string]$PrNumber,
+        [string]$Branch,
+        [scriptblock]$ConflictProbe = $null,
+        [scriptblock]$RepairAction = $null
+    )
+    if (-not $ConflictProbe) {
+        $ConflictProbe = { Get-ConflictingPaths $Branch }
+    }
+    if (-not $RepairAction) {
+        $RepairAction = { Invoke-ConflictRepairCycle $TaskId $PrNumber }
+    }
+    $paths = @(& $ConflictProbe | Where-Object { $_ })
+    if ($paths.Count -eq 0) {
+        return [pscustomobject]@{ Conflict = $false; Paths = @(); Repaired = $false; Reason = '' }
+    }
+    if ($null -eq $script:ConflictRepairsUsed) { $script:ConflictRepairsUsed = 0 }
+    if ($null -eq $script:ConflictRepairRaceRetriesUsed) { $script:ConflictRepairRaceRetriesUsed = 0 }
+    if ($null -eq $script:ConflictRepairMainTip) { $script:ConflictRepairMainTip = '' }
+    $reason = & $RepairAction
+    $reasonText = if ($null -eq $reason) { '' } else { [string]$reason }
+    [pscustomobject]@{
+        Conflict = $true
+        Paths    = @($paths)
+        Repaired = ($reasonText -eq '')
+        Reason   = $reasonText
+    }
+}
+
 # Push the task branch and open (or find) its PR without advancing the stage.
-# Any failure is logged and returns $false so the poll retries; delivery
-# repeats the push and PR lookup, so a miss only costs the overlap.
+# Any failure is logged and returns Submitted false so the poll retries; delivery
+# repeats the push and PR lookup, so a miss only costs the overlap. After the
+# PR is recorded, probe for a merge conflict immediately with the local
+# merge-tree so the architect can be stopped before review finishes.
 function Invoke-EarlyPrSubmit([string]$TaskId) {
     $task = $null
     try {
         $task = Find-Task (Read-Queue) $TaskId
     } catch {
         Write-RunnerLog ("    early pr submit skipped for {0}: {1}" -f $TaskId, $_.Exception.Message)
-        return $false
+        return [pscustomobject]@{ Submitted = $false; PrNumber = ''; Conflict = $false; Paths = @() }
     }
-    if (-not (Test-EarlyPrSubmit $task $false)) { return $false }
+    if (-not (Test-EarlyPrSubmit $task $false)) { return [pscustomobject]@{ Submitted = $false; PrNumber = ''; Conflict = $false; Paths = @() } }
 
     $branch = [string]$task.branch
     $pushed = $false
@@ -1882,7 +1934,7 @@ function Invoke-EarlyPrSubmit([string]$TaskId) {
         if ($LASTEXITCODE -ne 0) { throw 'git rev-parse --abbrev-ref HEAD failed' }
         if ($currentBranch -ne $branch) {
             Write-RunnerLog ("    early pr submit deferred: worktree is on '{0}', not '{1}'" -f $currentBranch, $branch)
-            return $false
+            return [pscustomobject]@{ Submitted = $false; PrNumber = ''; Conflict = $false; Paths = @() }
         }
 
         git push --quiet -u origin $branch
@@ -1925,10 +1977,20 @@ Generated by the task queue.
         }
         if ($opened) { Write-RunnerLog ('    PR #{0} opened early' -f $prNumber) }
         Write-RunnerLog $detail 'architect' 'pr'
-        return $true
+        $paths = @()
+        try {
+            $paths = @(Get-ConflictingPaths $branch | Where-Object { $_ })
+            if ($paths.Count -gt 0) {
+                Write-RunnerLog ('    PR #{0} early conflict with origin/main in: {1}' -f $prNumber, ($paths -join ', '))
+            }
+        } catch {
+            Write-RunnerLog ('    PR #{0} early conflict probe failed: {1}' -f $prNumber, $_.Exception.Message)
+            $paths = @()
+        }
+        return [pscustomobject]@{ Submitted = $true; PrNumber = $prNumber; Conflict = ($paths.Count -gt 0); Paths = @($paths) }
     } catch {
         Write-RunnerLog ("    early pr submit failed for {0}: {1}" -f $TaskId, $_.Exception.Message)
-        return $false
+        return [pscustomobject]@{ Submitted = $false; PrNumber = ''; Conflict = $false; Paths = @() }
     } finally {
         if ($pushed) { Pop-Location }
     }
