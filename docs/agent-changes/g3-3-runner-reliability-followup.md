@@ -514,6 +514,27 @@ mapping or re-record SHAs on replay, not keep agents warm.
 - **Expected savings.** Prevention. Same bucket as replacing
   `PowerShell(git *)`.
 
+### Check fixture freeze at `reviewer-start`
+
+- **Approach.** Run `scripts/check-fixture-freeze.ps1` when the
+  `reviewer-start` checkpoint is recorded, not only at delivery. Record
+  approved spec revisions in the queue instead of only in trailers.
+- **Risk.** Low-medium. Keep the expectations strict; a freeze failure at
+  review time must still block delivery.
+- **Expected savings.** Avoids late blocks (22 recorded in the investigation).
+
+### Efficiency backlog
+
+- **Approach.** The remaining ranked fixes stay open: slim the architect
+  (ranked 5), allow the required scripts and add `queue-control.ps1 -Show`
+  (ranked 6), and the scripted triage fast path plus one capped timeout
+  extension (ranked 8). See the ranked-fix table above.
+- **Risk.** Low to Medium per item; the architect split is Medium if tester
+  and coder roles are merged.
+- **Expected savings.** 20-40% tokens and 10-20 min on a G3-3-like run; about
+  4 min per deterministic triage; about 9 min per timeout that was still
+  making progress.
+
 ### Keep operator memories away from queue agents
 
 - **Approach.** Launch queue `claude -p` processes with a clean memory
