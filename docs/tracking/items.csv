@@ -6,7 +6,6 @@ G7-7,grooming,open,workflow,high,M,2026-12-27,"lint guardrails are narrow, and 6
 G8-7,grooming,open,architecture,high,L,2026-12-27,"the statement lifecycle is flag soup, not a state machine",,,PT-22,2026-12-27
 A4,issue,open,ffi,medium,M,2026-12-27,setup provider pipe threads detach without a module pin when the job object is unavailable,,,PT-13,2026-12-27
 C8,issue,open,compliance,medium,M,2026-12-27,SQLGetFunctions reports SQLBrowseConnect as supported even when the sidecar cannot do it.,,,PT-10,2026-12-27
-DP3,issue,open,design-patterns,medium,L,2026-12-27,"`setup_engine/dialog.rs` is a 7,409-line god module mixing dialog model, Win32 adapter, and test hooks",,,PT-23,2026-12-27
 DP4,issue,open,design-patterns,medium,L,2026-12-27,Production module cycles remain in the `odbc` SCC and `config <-> odbc`,,,PT-16,2026-12-28
 DP8,issue,open,design-patterns,medium,L,2026-12-27,"FFI statement modules still hold the statement domain; `fetch.rs` and `exec.rs` exceed 3,000 lines",,,PT-22,2026-12-27
 DP9,issue,open,design-patterns,medium,L,2026-12-27,Domain code still posts diagnostics and returns `SQLRETURN` as a side effect,,,PT-22,2026-12-27
@@ -132,6 +131,7 @@ DP1,issue,resolved,design-patterns,medium,M,2026-12-27,"Cursor checkout/restore 
 DP10,issue,resolved,design-patterns,medium,L,2026-12-27,"Long functions remain: 44 over 120 lines, 4 over 200; 30 `too_many_lines` allows in `sdk/src`",,,PT-22,2026-12-28
 DP11,issue,resolved,design-patterns,medium,L,2026-12-27,"Mock sidecar `mod.rs` is 10,741 lines with string-based mode dispatch",,,PT-23,2026-12-29
 DP2,issue,resolved,design-patterns,medium,L,2026-12-27,"`Connection` lifecycle is split across four atomics, two mutexes, and `ConnectCancel`; no connection state enum",,,PT-22,2026-12-28
+DP3,issue,resolved,design-patterns,medium,L,2026-12-27,"`setup_engine/dialog.rs` is a 7,409-line god module mixing dialog model, Win32 adapter, and test hooks",,,PT-23,2026-12-29
 F26,issue,resolved,architecture,medium,L,2026-12-27,ANSI whole-character truncation re-encodes the growing prefix per character (O(n²)) on sidecar-controlled descriptor text,,,PT-18,2026-12-29
 G3-2,grooming,resolved,memory,medium,M,2026-12-27,`release_cursor` keeps the dead cursor's page after a fatal transport failure,G3-2,,PT-08,2026-12-29
 P17,issue,resolved,performance,medium,M,2026-12-27,GUID→character rendering allocates per byte.,,,"PT-15, PT-24",2026-12-28
