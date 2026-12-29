@@ -95,7 +95,10 @@ Stage machine:
   `.\scripts\queue-control.ps1 -Block` on your own claimed task. A correction you can make — a wire field-number
   collision with `main`, a stale field or name in the frozen spec or ADR — is
   not a human decision: resume the tester for a spec revision, or commit a
-  documentation-only correction yourself with the reason in the notes.
+  documentation-only correction yourself with the reason in the notes. A
+  correction that touches a frozen path (`docs/test-specs/`,
+  `test-data/expected/`, `tools/sqlserver-baseline/Scenarios/`) must carry a
+  `Fixture-Revision:` trailer line in its commit message.
 
 A killed stage can leave the working tree dirty. On a retry, inspect
 `git status` and continue from the recorded stage; do not discard uncommitted

@@ -437,17 +437,44 @@ are the investigation's ranking, not the PR item numbers.
 
 | Ranked fix | PR item | Status |
 |---|---|---|
-| 1. Scope the gate tracking check | Item 1 | Done. `scripts/gate.ps1` resolves the current task and passes `-TaskId`. Live-queue and merged-PR checks cover only items that task owns or changed. CI on `main` keeps `-SkipQueue`. |
-| 2. Batch low findings; no extra re-review | Item 2 | Done in briefs and agent prompts. `Test-ReviewNeedsRereview` covers the low-only rule. Round counts are still prompt-only and are not persisted. |
+| 1. Scope the gate tracking check | Item 1 | Done. `scripts/gate.ps1` resolves the current task and passes `-TaskId`. Live-queue and merged-PR checks cover only items that task owns or changed. Store-shape checks (unique ids, frontmatter, malformed `- Task:`) stay whole-checkout under `-TaskId`. CI on `main` keeps `-SkipQueue`. |
+| 2. Batch low findings; no extra re-review | Item 2 | Done in briefs and agent prompts. `Test-ReviewNeedsRereview` covers the low-only rule; keep the helper. Round counts are still prompt-only and are not persisted. |
 | 3. Reuse a green gate when only docs changed | Item 3 | Done for the cache keyed by the last green commit and tree. Docs that Rust tests read are not docs-only. Mid-loop targeted tests and "fmt first" stay open. |
-| 4. Freeze remap by patch-id / contents | Item 5 | Partial. A non-ancestor fixture SHA remaps by `git patch-id --stable` or by a frozen-tree delta whose parent signature matches the recorded fixture. Freeze still runs at delivery, not at `reviewer-start`. Approved spec revisions are still trailer-only. `task-architect.md` still omits the trailer on a documentation-only correction. |
+| 4. Freeze remap by patch-id / contents | Item 5 | Partial. A non-ancestor fixture SHA remaps by `git patch-id --stable` or by a frozen-tree delta whose parent signature matches the recorded fixture. Freeze still runs at delivery, not at `reviewer-start`. Approved spec revisions are still trailer-only. `task-architect.md` now requires the `Fixture-Revision:` trailer on a documentation-only correction that touches a frozen path. |
 | 5. Slim the architect | — | Open. |
 | 6. Allow required scripts and `-Show` | — | Partial. Agents are told to stop and report unrelated gate drift. The permission allow list and `-Show` stay open. |
-| 7. Git allow list, runner merge, operator memories | Item 4 | Partial. Agents are forbidden to rebase, replay, cherry-pick onto `main`, `update-ref`, or recreate the branch. The runner merges `origin/main` at delivery and on a clean conflict-repair path. `PowerShell(git *)` and operator memories stay open. |
+| 7. Git allow list, runner merge, operator memories | Item 4 | Partial. Agents are forbidden to rebase, replay, cherry-pick onto `main`, `update-ref`, or recreate the branch. The runner merges `origin/main` at delivery and starts the merge on the conflict-repair path; on a conflict it leaves the merge in progress for the agent to resolve, `git add`, and commit. `PowerShell(git *)` and operator memories stay open. |
 | 8. Scripted triage and timeout extension | — | Open. |
 
 Item 4 of the PR also keeps the legacy remap path for already rewritten
 branches.
+
+## Agent process model: fresh processes, warm subagents
+
+Decision: keep the fresh-process design. Every runner invocation is a new
+`claude -p` process with no conversation history; `Invoke-Claude` passes no
+`--resume`, `--continue`, or `--session-id`
+(`scripts/queue-runner/claude-invoke.ps1`). That covers the main architect,
+conflict repair, PR follow-up, triage, queue repair, and proposer. Within one
+architect process, `task-tester`, `task-coder`, and `task-reviewer` are
+subagents spawned through the Agent tool; they live only inside that process,
+and "resume task-tester" in the brief means within the same architect session.
+State across restarts is the task record in `.local/queue/tasks.json` (stage,
+attempts, `last_error`, progress events, commits) and the brief built from it,
+not conversation history.
+
+Why fresh: the queue is the memory, so a task survives a crash, timeout, or
+abort; fresh context per task prevents anchoring on a previous task's
+assumptions and keeps review independent; context stays bounded; two lanes stay
+isolated without routing or ownership locks.
+
+What fresh costs: cold-start re-reads and incomplete handoff state. F26 and T2
+both blocked on fixture freeze because the architect replayed commits onto
+`origin/main` during review-fix and the queue record kept pre-replay SHAs;
+`Sync-ReplayedTaskProgress` no-ops when the last `reviewer-start` tip is the
+pre-replay tip and no replay marker follows. A warm agent would have known its
+own replay, but the fix belongs in the durable record: auto-record the replay
+mapping or re-record SHAs on replay, not keep agents warm.
 
 ## Open items
 
@@ -469,8 +496,9 @@ branches.
   list: `status`, `diff`, `log`, `add`, `commit`, `checkout <branch>`,
   `fetch`. Deny `switch -c`, `cherry-pick`, `update-ref`, `rebase`, `reset`,
   and `checkout -B`.
-- **Risk.** Medium. Conflict repair now needs `git merge origin/main`. The
-  allow list must keep that one merge form and still deny replay.
+- **Risk.** Medium. Conflict repair does not need agents to run
+  `git merge origin/main`: the runner starts the merge and leaves it in
+  progress. The allow list must still deny replay and branch rewrites.
 - **Expected savings.** Prevention. G3-3 spent two history rewrites on
   commands the deny list did not catch.
 
@@ -488,8 +516,9 @@ branches.
 
 - **Approach.** Tighten the architect brief so it does not read driver code
   or run the long gate itself. Resume the same tester, coder, and reviewer
-  instead of a cold Agent call. Store the brief and findings under
-  `.local/queue/` for the task.
+  within one architect process instead of a cold Agent call; cross-invocation
+  handoffs stay fresh (see "Agent process model" above). Store the brief and
+  findings under `.local/queue/` for the task.
 - **Risk.** Low for coordination-only. Medium if tester and coder roles are
   merged.
 - **Expected savings.** 20-40% tokens and 10-20 min on a G3-3-like run.

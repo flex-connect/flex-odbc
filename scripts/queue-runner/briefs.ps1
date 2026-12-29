@@ -461,10 +461,13 @@ Task record:
 $taskJson
 
 Repo rules. git rebase, git reset, git cherry-pick, git update-ref, git checkout -B,
-and git push are denied: do not use them, and tell task-coder not to use them.
-The runner merges origin/main when the merge is clean. When the merge conflicts,
-task-coder runs git merge origin/main and resolves the conflict. Do not push:
-the runner verifies the merge and pushes the branch.
+git branch -f, git switch -c, git checkout -b, git merge, and git push are denied:
+do not use them, and tell task-coder not to use them.
+The runner starts the merge of origin/main. When the merge is clean and a known
+failure needs a fix commit, task-coder adds the fix commit on top of the merge.
+When the merge conflicts, the runner leaves the merge in progress; task-coder
+resolves the conflict, runs git add, and commits the merge. Do not run git merge.
+Do not push: the runner verifies the merge and pushes the branch.
 Do not edit test-data/expected/*, function-baselines.json, query-baselines.json,
 specs, or expectations to make a check pass. Never resolve a conflict by dropping
 reviewed code; keep the reviewed slice content plus main's changes.
@@ -478,11 +481,13 @@ Give task-coder these steps in $script:RepoRoot:
 1. git fetch origin
 2. Check out $branch. Fast-forward it to the remote tip $ReplaySource if the
    local branch lags origin/$branch.
-3. git merge origin/main
-4. If the merge conflicts, resolve each conflict keeping the reviewed slice
-   content plus main's changes, then commit the merge. Do not rebase, replay,
-   cherry-pick, update-ref, or recreate the branch. Existing commit SHAs,
-   including the recorded fixture commit, must stay ancestors of the new tip.
+3. If a merge is in progress (git rev-parse --verify MERGE_HEAD succeeds),
+   resolve each conflict keeping the reviewed slice content plus main's
+   changes, run git add on the resolved files, and commit the merge. Do not run
+   git merge; the runner started it. If the merge is already clean, continue.
+4. Do not rebase, replay, cherry-pick, update-ref, or recreate the branch.
+   Existing commit SHAs, including the recorded fixture commit, must stay
+   ancestors of the new tip.
 5. Verify with: cargo fmt --all -- --check and a targeted cargo check for the
    crates touched by the merge.
 6. If a known failure is listed above, add exactly one fix commit on top of the
@@ -527,6 +532,10 @@ function Get-BaseDeniedTools {
         'Bash(gh pr comment:*)', 'PowerShell(gh pr comment:*)',
         'Bash(gh pr ready:*)', 'PowerShell(gh pr ready:*)',
         'Bash(git reset:*)', 'PowerShell(git reset:*)',
+        'Bash(git cherry-pick:*)', 'PowerShell(git cherry-pick:*)',
+        'Bash(git update-ref:*)', 'PowerShell(git update-ref:*)',
+        'Bash(git switch -c:*)', 'PowerShell(git switch -c:*)',
+        'Bash(git checkout -b:*)', 'PowerShell(git checkout -b:*)',
         'Bash(git checkout -B:*)', 'PowerShell(git checkout -B:*)',
         'Bash(git branch -f:*)', 'PowerShell(git branch -f:*)',
         'Bash(git worktree:*)', 'PowerShell(git worktree:*)',
@@ -540,9 +549,13 @@ function Get-ConflictRepairDeniedTools {
         'Bash(gh pr:*)', 'PowerShell(gh pr:*)',
         'Bash(git reset:*)', 'PowerShell(git reset:*)',
         'Bash(git rebase:*)', 'PowerShell(git rebase:*)',
+        'Bash(git merge:*)', 'PowerShell(git merge:*)',
         'Bash(git cherry-pick:*)', 'PowerShell(git cherry-pick:*)',
         'Bash(git update-ref:*)', 'PowerShell(git update-ref:*)',
+        'Bash(git switch -c:*)', 'PowerShell(git switch -c:*)',
+        'Bash(git checkout -b:*)', 'PowerShell(git checkout -b:*)',
         'Bash(git checkout -B:*)', 'PowerShell(git checkout -B:*)',
+        'Bash(git branch -f:*)', 'PowerShell(git branch -f:*)',
         'Bash(git worktree:*)', 'PowerShell(git worktree:*)',
         'Bash(*queue-control.ps1*)', 'PowerShell(*queue-control.ps1*)',
         'Bash(*queue-runner.ps1*)', 'PowerShell(*queue-runner.ps1*)'

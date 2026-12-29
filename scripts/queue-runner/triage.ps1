@@ -597,8 +597,11 @@ function Get-TriageGatePlan([string[]]$Paths) {
         'docs/adr/0007-grpc-transport.md',
         'docs/adr/0007-grpc-transport-grill-notes.md',
         'docs/adr/0023-server-sdk-router.md',
+        'docs/agent-changes/gitattributes-agent-dir-normalize.md',
         'docs/deferred.md',
-        'docs/deferred/open.md'
+        'docs/deferred/open.md',
+        'AGENTS.md',
+        'CONTRIBUTING.md'
     )
     foreach ($path in $paths) {
         if ($rustDocs -contains $path -or $path -like 'docs/deferred/archive/*') {

@@ -85,8 +85,11 @@ function Test-RustSurfaceDoc([string]$Normalized) {
         'docs/adr/0007-grpc-transport.md',
         'docs/adr/0007-grpc-transport-grill-notes.md',
         'docs/adr/0023-server-sdk-router.md',
+        'docs/agent-changes/gitattributes-agent-dir-normalize.md',
         'docs/deferred.md',
-        'docs/deferred/open.md'
+        'docs/deferred/open.md',
+        'AGENTS.md',
+        'CONTRIBUTING.md'
     )
     if ($exact -contains $Normalized) { return $true }
     return [bool]($Normalized -like 'docs/deferred/archive/*')
@@ -110,7 +113,10 @@ function Test-DocsOnly {
             $normalized -like '.github/*') {
             return $false
         }
-        if ($normalized -like '*.md') { continue }
+        if ($normalized -like '*.md') {
+            if (Test-RustSurfaceDoc $normalized) { return $false }
+            continue
+        }
         return $false
     }
     return $true
@@ -256,6 +262,9 @@ function Invoke-GateSelfTests {
     Assert-Gate 'docs-only-empty' (-not (Test-DocsOnly -Paths @())) 'an empty path list is not docs-only'
     Assert-Gate 'docs-only-rust-read' (-not (Test-DocsOnly -Paths @('docs/deferred/open.md'))) 'a doc that Rust tests read is not docs-only'
     Assert-Gate 'docs-only-rust-read-archive' (-not (Test-DocsOnly -Paths @('docs/deferred/archive/2026-12.md'))) 'a deferred archive that Rust tests read is not docs-only'
+    Assert-Gate 'docs-only-gitattributes-draft' (-not (Test-DocsOnly -Paths @('docs/agent-changes/gitattributes-agent-dir-normalize.md'))) 'a doc that Rust tests read is not docs-only'
+    Assert-Gate 'docs-only-agents' (-not (Test-DocsOnly -Paths @('AGENTS.md'))) 'AGENTS.md is read by Rust tests, not docs-only'
+    Assert-Gate 'docs-only-contributing' (-not (Test-DocsOnly -Paths @('CONTRIBUTING.md'))) 'CONTRIBUTING.md is read by Rust tests, not docs-only'
 
     $cache = [pscustomobject]@{ commit = 'aaa'; tree = 'ttt'; rust = $true; sequential = $false }
     $reuse = Get-GateReuseDecision -Cache $cache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('docs/foo.md') -Sequential $false -BranchDocsOnly $false
@@ -300,10 +309,23 @@ function Invoke-GateSelfTests {
             )
         } | ConvertTo-Json -Depth 5
         Set-Content -LiteralPath (Join-Path $queueDir 'tasks.json') -Value $queue -Encoding utf8
-        $resolved = Resolve-GateTaskId -Explicit '' -RepoRoot $repo
-        Assert-Gate 'resolve-task-from-branch' ($resolved -eq 'G3-3') ("expected G3-3 from the claimed branch; got '$resolved'")
-        $explicit = Resolve-GateTaskId -Explicit 'DP7' -RepoRoot $repo
-        Assert-Gate 'resolve-task-explicit' ($explicit -eq 'DP7') ("explicit -TaskId wins; got '$explicit'")
+        $savedTask = $env:FLEX_ODBC_QUEUE_TASK
+        try {
+            Remove-Item Env:FLEX_ODBC_QUEUE_TASK -ErrorAction SilentlyContinue
+            $resolved = Resolve-GateTaskId -Explicit '' -RepoRoot $repo
+            Assert-Gate 'resolve-task-from-branch' ($resolved -eq 'G3-3') ("expected G3-3 from the claimed branch; got '$resolved'")
+            $env:FLEX_ODBC_QUEUE_TASK = 'OTHER'
+            $fromEnv = Resolve-GateTaskId -Explicit '' -RepoRoot $repo
+            Assert-Gate 'resolve-task-from-env' ($fromEnv -eq 'OTHER') ("env wins over branch; got '$fromEnv'")
+            $explicit = Resolve-GateTaskId -Explicit 'DP7' -RepoRoot $repo
+            Assert-Gate 'resolve-task-explicit' ($explicit -eq 'DP7') ("explicit -TaskId wins; got '$explicit'")
+        } finally {
+            if ($null -eq $savedTask) {
+                Remove-Item Env:FLEX_ODBC_QUEUE_TASK -ErrorAction SilentlyContinue
+            } else {
+                $env:FLEX_ODBC_QUEUE_TASK = $savedTask
+            }
+        }
     } finally {
         Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
     }

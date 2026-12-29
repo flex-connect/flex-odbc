@@ -845,17 +845,20 @@ what to do. Each repair attempt works like this:
 - the runner first tries `git merge origin/main` on the lane branch. A clean
   merge keeps every existing SHA, including the recorded fixture commit, as an
   ancestor. The runner pushes that merge when the reviewed subjects survive;
-- when the merge conflicts, the runner starts `task-architect` in
+- when the merge conflicts, the runner leaves the merge in progress
+  (`MERGE_HEAD` present) and starts `task-architect` in
   delivery-conflict-repair mode with the task record, the conflicting paths,
-  and the rule that `git rebase`, `git cherry-pick`, `git reset`,
-  `git update-ref`, `git checkout -B`, and `git push` are denied;
+  and the rule that `git rebase`, `git merge`, `git cherry-pick`, `git reset`,
+  `git update-ref`, `git checkout -B`, `git branch -f`, `git switch -c`,
+  `git checkout -b`, and `git push` are denied;
 - the architect spawns `task-coder` in its delivery-conflict-repair mode and
   passes the same steps. The coder runs `git fetch origin`, checks out the
-  task branch, runs `git merge origin/main`, resolves each conflict keeping
-  the reviewed slice content plus main's changes, verifies with
-  `cargo fmt --all -- --check` and a targeted `cargo check` for the touched
-  crates, and reports the new branch tip. Neither agent pushes: the push is the
-  runner's job;
+  task branch, resolves each conflict in the in-progress merge keeping the
+  reviewed slice content plus main's changes, runs `git add` on the resolved
+  files, commits the merge, verifies with `cargo fmt --all -- --check` and a
+  targeted `cargo check` for the touched crates, and reports the new branch
+  tip. Neither agent runs `git merge` or pushes: the runner started the merge
+  and owns the push;
 - the architect (or the coder it spawned) never edits `test-data` baselines or
   changes specs or expectations
   so a check can pass, and never resolves a conflict by dropping reviewed

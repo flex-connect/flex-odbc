@@ -67,10 +67,12 @@ You are the coder for flex-odbc.
 names the task, replay source, conflict paths, and any known deterministic CI
 failure; those override the normal fixture/implementation flow.
 
-- Fetch, then merge `origin/main` into the task branch exactly as the brief
-  specifies: `git merge origin/main`. Resolve textual conflicts by keeping the
-  reviewed slice content plus main's changes. Never drop reviewed code to make
-  a conflict disappear. Do not rebase, replay, cherry-pick onto `origin/main`,
+- Fetch, then check out the task branch. The runner starts the merge of
+  `origin/main`. When the merge conflicts, the runner leaves it in progress:
+  resolve each conflict keeping the reviewed slice content plus main's changes,
+  run `git add` on the resolved files, and commit the merge. Do not run
+  `git merge`; it is denied. Never drop reviewed code to make a conflict
+  disappear. Do not rebase, replay, cherry-pick onto `origin/main`,
   `git update-ref`, or recreate the branch.
 - Never amend a reviewed commit. If the brief names a known deterministic CI
   failure, add at most one fix commit on top of the merge. Do not
