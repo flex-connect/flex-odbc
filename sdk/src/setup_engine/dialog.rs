@@ -1133,7 +1133,7 @@ mod win32 {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::ptr;
     use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use windows_sys::Win32::Foundation::{
         ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, RECT, SIZE,
@@ -1358,6 +1358,7 @@ mod win32 {
         user_data_before_destroy: isize,
         window_alive_after_destroy: bool,
         status_text: String,
+        class_name: Vec<u16>,
         class_existed_during_loop: bool,
         state_drops: usize,
     }
@@ -1487,6 +1488,11 @@ mod win32 {
     #[cfg(test)]
     fn record_status_text(text: String) {
         LAST_RUN_PROBE.with(|probe| probe.borrow_mut().status_text = text);
+    }
+
+    #[cfg(test)]
+    fn record_class_name(name: &[u16]) {
+        LAST_RUN_PROBE.with(|probe| probe.borrow_mut().class_name = name.to_vec());
     }
 
     #[cfg(test)]
@@ -1704,12 +1710,18 @@ mod win32 {
             .collect()
     }
 
+    /// Monotonic counter that keeps every dialog run's window class unique.
+    static RUN_CLASS_SERIAL: AtomicU64 = AtomicU64::new(0);
+
     fn run_class_name(hinstance: HINSTANCE) -> Vec<u16> {
         #[cfg(test)]
         if let Some(name) = CLASS_NAME_OVERRIDE.with(|slot| slot.borrow().clone()) {
             return name;
         }
-        dialog_class_name(hinstance)
+        let base = dialog_class_name(hinstance);
+        let serial = RUN_CLASS_SERIAL.fetch_add(1, Ordering::Relaxed);
+        let stem = String::from_utf16_lossy(&base[..base.len() - 1]);
+        format!("{stem}_{serial}\0").encode_utf16().collect()
     }
 
     /// The module that owns `window_proc`, or `None` when the lookup fails.
@@ -2015,7 +2027,10 @@ mod win32 {
             Err(()) => return state.model.borrow().cancel(),
         };
         #[cfg(test)]
-        record_hinstance(hinstance);
+        {
+            record_hinstance(hinstance);
+            record_class_name(&class_name);
+        }
         let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
         let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
         let client_height = initial_client_height();
@@ -4455,7 +4470,7 @@ mod win32 {
             assert_eq!(probe.user_data_before_destroy, 0);
             assert!(!probe.window_alive_after_destroy);
             let hinstance = dialog_module_handle().expect("dialog module handle");
-            assert!(!class_exists(hinstance, &dialog_class_name(hinstance)));
+            assert!(!class_exists(hinstance, &probe.class_name));
         }
 
         #[test]
@@ -4472,7 +4487,7 @@ mod win32 {
             assert_eq!(probe.user_data_before_destroy, 0);
             assert!(!probe.window_alive_after_destroy);
             let hinstance = dialog_module_handle().expect("dialog module handle");
-            assert!(!class_exists(hinstance, &dialog_class_name(hinstance)));
+            assert!(!class_exists(hinstance, &probe.class_name));
         }
 
         #[test]
@@ -4490,7 +4505,7 @@ mod win32 {
             assert_eq!(probe.user_data_before_destroy, 0);
             assert!(!probe.window_alive_after_destroy);
             let hinstance = dialog_module_handle().expect("dialog module handle");
-            assert!(!class_exists(hinstance, &dialog_class_name(hinstance)));
+            assert!(!class_exists(hinstance, &probe.class_name));
         }
 
         #[test]
@@ -4512,7 +4527,7 @@ mod win32 {
             let probe = last_run_probe();
             assert!(!probe.window_alive_after_destroy);
             let hinstance = dialog_module_handle().expect("dialog module handle");
-            assert!(!class_exists(hinstance, &dialog_class_name(hinstance)));
+            assert!(!class_exists(hinstance, &probe.class_name));
         }
 
         #[test]
@@ -4534,7 +4549,7 @@ mod win32 {
             let peeked = unsafe { PeekMessageW(&mut message, ptr::null_mut(), 0, 0, PM_REMOVE) };
             assert_eq!(peeked, 0);
             let hinstance = dialog_module_handle().expect("dialog module handle");
-            assert!(!class_exists(hinstance, &dialog_class_name(hinstance)));
+            assert!(!class_exists(hinstance, &probe.class_name));
         }
 
         #[test]
@@ -4817,8 +4832,8 @@ mod win32 {
             set_headless(true);
             set_test_script(TestScript::Close);
             let hinstance = dialog_module_handle().expect("dialog module handle");
-            let name = dialog_class_name(hinstance);
             let dialog_plan = plan(Mode::Add, Some("Sales"));
+            let mut names: Vec<Vec<u16>> = Vec::new();
             for _ in 0..2 {
                 let (mut tester, mut enumerator) = scripted();
                 let outcome = run(0, &dialog_plan, &mut tester, &mut enumerator);
@@ -4826,8 +4841,48 @@ mod win32 {
                 let probe = last_run_probe();
                 assert_eq!(probe.window_hinstance, hinstance as isize);
                 assert!(probe.class_existed_during_loop);
-                assert!(!class_exists(hinstance, &name));
+                assert!(!probe.class_name.is_empty());
+                assert!(!class_exists(hinstance, &probe.class_name));
+                names.push(probe.class_name);
             }
+            assert_ne!(names[0], names[1]);
+        }
+
+        #[test]
+        fn overlapping_dialog_runs_use_distinct_classes_and_unregister_independently() {
+            let _reset = SeamReset::new();
+            let hinstance = dialog_module_handle().expect("dialog module handle");
+            let first_name = run_class_name(hinstance);
+            let second_name = run_class_name(hinstance);
+            assert_ne!(first_name, second_name);
+            let first_class = register_dialog_class(&first_name, hinstance).expect("first class");
+            let second_class =
+                register_dialog_class(&second_name, hinstance).expect("second class");
+            assert!(first_class.owned && second_class.owned);
+            assert!(class_exists(hinstance, &first_name));
+            assert!(class_exists(hinstance, &second_name));
+            let first_hwnd = create_hidden_window(&first_name, hinstance);
+            let second_hwnd = create_hidden_window(&second_name, hinstance);
+            // SAFETY: first_hwnd is a live window.
+            unsafe {
+                DestroyWindow(first_hwnd);
+            }
+            // SAFETY: the first window is destroyed and first_class owns its class.
+            unsafe {
+                first_class.unregister();
+            }
+            assert!(!class_exists(hinstance, &first_name));
+            assert!(class_exists(hinstance, &second_name));
+            // SAFETY: second_hwnd is a live window.
+            unsafe {
+                DestroyWindow(second_hwnd);
+            }
+            // SAFETY: the second window is destroyed and second_class owns its class.
+            unsafe {
+                second_class.unregister();
+            }
+            assert!(!class_exists(hinstance, &first_name));
+            assert!(!class_exists(hinstance, &second_name));
         }
 
         #[test]
