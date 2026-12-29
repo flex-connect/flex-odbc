@@ -6,6 +6,7 @@
 //! cursor behavior on top.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use flex_odbc_proto::{Page, Result as ResultMeta, Row};
 
@@ -427,7 +428,7 @@ pub struct Cursor {
     last_result_row: usize,
     /// The current row's data. After a block fetch this is the first row of the
     /// new rowset, which may have come from an earlier page than `page`.
-    current: Option<Row>,
+    current: Option<Arc<Row>>,
     /// The 1-based number of the current row, or 0 before the first row. It is
     /// kept after the end so `advance`-level tests can read the last number;
     /// [`Self::current_row`] is `None` once the cursor is past the end.
@@ -464,7 +465,7 @@ pub enum RowsetStep {
     /// The cursor positioned `row` at 1-based row `number`; the FFI writes it
     /// into the bound buffers at 0-based rowset element `index`.
     Row {
-        row: Row,
+        row: Arc<Row>,
         number: usize,
         index: usize,
     },
@@ -511,7 +512,7 @@ impl Cursor {
     /// the cursor has not run past the result set. After a block fetch this is
     /// the first row of the new rowset.
     pub fn current_row(&self) -> Option<&Row> {
-        self.current.as_ref()
+        self.current.as_deref()
     }
 
     /// Forget the partial `SQLGetData` read for the previous row.
@@ -522,6 +523,11 @@ impl Cursor {
     /// Make `row` the current row of a block rowset. The partial `SQLGetData`
     /// read was reset when the rows were consumed.
     pub fn install_rowset_current(&mut self, row: Row, number: usize) {
+        self.install_rowset_current_shared(Arc::new(row), number);
+    }
+
+    /// Make the shared `row` the current row without another deep clone.
+    pub(crate) fn install_rowset_current_shared(&mut self, row: Arc<Row>, number: usize) {
         self.current = Some(row);
         self.current_number = number;
         self.current_valid = !self.deleted_rows.contains(&number);
@@ -564,7 +570,7 @@ impl Cursor {
             return Some(row.clone());
         }
         (self.current_number == absolute)
-            .then(|| self.current.clone())
+            .then(|| self.current.as_deref().cloned())
             .flatten()
     }
 
@@ -591,7 +597,7 @@ impl Cursor {
             *slot = row.clone();
         }
         if self.current_number == absolute && self.current.is_some() {
-            self.current = Some(row);
+            self.current = Some(Arc::new(row));
         }
     }
 
@@ -668,7 +674,7 @@ impl Cursor {
     /// `last_result_row`. The page is addressed by absolute row, so a page that
     /// starts at row 1 (a host-built catalog) still answers `SQL_FETCH_ABSOLUTE`
     /// and `SQL_FETCH_LAST`.
-    pub fn take_positioned_row(&mut self, absolute_number: usize) -> Option<Row> {
+    pub fn take_positioned_row(&mut self, absolute_number: usize) -> Option<Arc<Row>> {
         if self.exhausted {
             return None;
         }
@@ -676,13 +682,13 @@ impl Cursor {
             && let Some(row) = self.page.rows.get(index)
         {
             self.next_row = index + 1;
-            row.clone()
+            Arc::new(row.clone())
         } else if self.current_number == absolute_number {
-            self.current.clone()?
+            Arc::clone(self.current.as_ref()?)
         } else {
             return None;
         };
-        self.current = Some(row.clone());
+        self.current = Some(Arc::clone(&row));
         self.current_number = absolute_number;
         self.current_valid = !self.deleted_rows.contains(&absolute_number);
         self.reset_read_position();
@@ -727,7 +733,7 @@ impl Cursor {
             let row = std::mem::take(&mut self.page.rows[self.next_row]);
             self.next_row += 1;
             self.delivered += 1;
-            self.current = Some(row);
+            self.current = Some(Arc::new(row));
             self.current_number = self.delivered;
             self.current_valid = !self.deleted_rows.contains(&self.current_number);
             self.reset_read_position();
@@ -2822,6 +2828,8 @@ unsafe fn write_binary(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use flex_odbc_proto::{
         Cell, Column, DateValue, Page, Result as ResultMeta, Row, TimeValue, TimestampValue, Value,
         value,
@@ -2833,6 +2841,7 @@ mod tests {
         binding_element_size, bound_address, resolve_orientation, rowset_return_code,
         rowset_statuses,
     };
+    use crate::odbc::convert::alloc_counter::count_allocations;
     use crate::odbc::convert::types::{
         SQL_BIT, SQL_C_BINARY, SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP,
         SQL_C_WCHAR, SQL_GUID, SQL_INTEGER, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP,
@@ -4379,6 +4388,38 @@ mod tests {
         }
     }
 
+    fn text_row(bookmark: u64, text: &str) -> Row {
+        Row {
+            cells: vec![Cell {
+                null: false,
+                value: Some(Value {
+                    kind: Some(value::Kind::Text(text.to_owned())),
+                }),
+            }],
+            bookmark,
+        }
+    }
+
+    fn static_text_result(
+        rows: Vec<Row>,
+        first_row: u64,
+        row_count: u64,
+        has_more: bool,
+    ) -> ResultSet {
+        ResultSet::from_page(
+            result(),
+            Page {
+                rows,
+                has_more,
+                first_row,
+                row_count,
+            },
+            0,
+            CursorType::Static,
+        )
+        .expect("a valid static page")
+    }
+
     #[test]
     fn a_static_cursor_records_the_snapshot_and_pages_by_absolute_row() {
         let mut result_set =
@@ -4729,6 +4770,203 @@ mod tests {
     }
 
     #[test]
+    fn positioning_a_page_row_clones_the_row_at_most_once() {
+        let page_row = text_row(1, "one");
+        let mut result_set = static_text_result(vec![page_row.clone()], 1, 1, false);
+
+        let (row, allocations) = count_allocations(|| result_set.cursor.take_positioned_row(1));
+
+        assert!(
+            allocations <= 3,
+            "positioning a page row allocated {allocations} times"
+        );
+        let row = row.expect("page row 1");
+        assert_eq!(row.as_ref(), &page_row);
+        assert_eq!(result_set.cursor.current_row(), Some(&page_row));
+        assert_eq!(result_set.cursor.row_number(), 1);
+        assert!(result_set.cursor.current_is_valid());
+    }
+
+    #[test]
+    fn positioning_a_page_row_is_repeatable_and_reports_it_current() {
+        let row1 = text_row(1, "one");
+        let row2 = text_row(2, "two");
+        let row3 = text_row(3, "three");
+        let mut result_set =
+            static_text_result(vec![row1.clone(), row2.clone(), row3.clone()], 1, 3, false);
+
+        let middle = result_set.cursor.take_positioned_row(2).expect("row 2");
+        assert_eq!(middle.as_ref(), &row2);
+        assert_eq!(result_set.cursor.current_row(), Some(&row2));
+        assert_eq!(result_set.cursor.row_number(), 2);
+        assert!(result_set.cursor.current_is_valid());
+        assert_eq!(result_set.cursor.next_row, 2);
+
+        let repeated = result_set
+            .cursor
+            .take_positioned_row(2)
+            .expect("row 2 again");
+        assert_eq!(repeated.as_ref(), &row2);
+        assert_eq!(result_set.cursor.current_row(), Some(&row2));
+        assert_eq!(result_set.cursor.row_number(), 2);
+        assert_eq!(result_set.cursor.next_row, 2);
+
+        let later = result_set.cursor.take_positioned_row(3).expect("row 3");
+        assert_eq!(later.as_ref(), &row3);
+        assert_eq!(result_set.cursor.current_row(), Some(&row3));
+        assert_eq!(result_set.cursor.row_number(), 3);
+        assert_eq!(result_set.cursor.next_row, 3);
+
+        let earlier = result_set.cursor.take_positioned_row(1).expect("row 1");
+        assert_eq!(earlier.as_ref(), &row1);
+        assert_eq!(result_set.cursor.current_row(), Some(&row1));
+        assert_eq!(result_set.cursor.row_number(), 1);
+        assert_eq!(result_set.cursor.next_row, 1);
+    }
+
+    #[test]
+    fn positioning_a_current_row_outside_the_page_returns_it() {
+        let row1 = text_row(1, "one");
+        let row2 = text_row(2, "two");
+        let row3 = text_row(3, "three");
+        let row4 = text_row(4, "four");
+        let mut result_set = static_text_result(vec![row1, row2.clone()], 1, 4, true);
+        assert!(
+            result_set
+                .cursor
+                .load_page_at(
+                    Page {
+                        rows: vec![row3.clone(), row4],
+                        has_more: false,
+                        first_row: 3,
+                        row_count: 4,
+                    },
+                    3,
+                )
+                .expect("a valid addressed page")
+        );
+        result_set.cursor.install_rowset_current(row2.clone(), 2);
+
+        let returned = result_set
+            .cursor
+            .take_positioned_row(2)
+            .expect("current row 2");
+        assert_eq!(returned.as_ref(), &row2);
+        assert_eq!(result_set.cursor.current_row(), Some(&row2));
+        assert_eq!(result_set.cursor.row_number(), 2);
+        assert!(result_set.cursor.current_is_valid());
+        assert_eq!(result_set.cursor.row_at(3), Some(row3));
+
+        assert!(result_set.cursor.take_positioned_row(1).is_none());
+        assert_eq!(result_set.cursor.row_number(), 2);
+        assert_eq!(result_set.cursor.current_row(), Some(&row2));
+        assert!(result_set.cursor.current_is_valid());
+    }
+
+    #[test]
+    fn positioning_a_deleted_row_is_invalid() {
+        let row1 = text_row(1, "one");
+        let row2 = text_row(2, "two");
+        let row3 = text_row(3, "three");
+        let mut result_set =
+            static_text_result(vec![row1.clone(), row2.clone(), row3], 1, 3, false);
+
+        result_set.cursor.mark_row_deleted(2);
+        assert!(!result_set.cursor.current_is_valid());
+
+        let returned = result_set
+            .cursor
+            .take_positioned_row(2)
+            .expect("deleted row 2");
+        assert_eq!(returned.as_ref(), &row2);
+        assert_eq!(result_set.cursor.current_row(), Some(&row2));
+        assert_eq!(result_set.cursor.row_number(), 2);
+        assert!(!result_set.cursor.current_is_valid());
+
+        let valid = result_set.cursor.take_positioned_row(1).expect("row 1");
+        assert_eq!(valid.as_ref(), &row1);
+        assert!(result_set.cursor.current_is_valid());
+
+        let deleted_again = result_set
+            .cursor
+            .take_positioned_row(2)
+            .expect("deleted row 2 again");
+        assert_eq!(deleted_again.as_ref(), &row2);
+        assert!(!result_set.cursor.current_is_valid());
+    }
+
+    #[test]
+    fn positioning_an_exhausted_cursor_returns_none() {
+        let row1 = text_row(1, "one");
+        let row2 = text_row(2, "two");
+        let mut result_set = static_text_result(vec![row1, row2], 1, 2, false);
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+
+        assert!(result_set.cursor.take_positioned_row(2).is_none());
+        assert!(result_set.cursor.take_positioned_row(1).is_none());
+        assert_eq!(result_set.cursor.row_number(), 2);
+        assert!(result_set.cursor.current_row().is_none());
+        assert!(!result_set.cursor.current_is_valid());
+    }
+
+    #[test]
+    fn positioning_a_page_row_updates_next_row() {
+        let row1 = text_row(1, "one");
+        let row2 = text_row(2, "two");
+        let row3 = text_row(3, "three");
+        let mut result_set = static_text_result(vec![row1, row2, row3.clone()], 1, 3, false);
+
+        result_set
+            .cursor
+            .take_positioned_row(2)
+            .expect("page row 2");
+        assert_eq!(result_set.cursor.next_row, 2);
+
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.current_row(), Some(&row3));
+        assert_eq!(result_set.cursor.next_row, 3);
+    }
+
+    #[test]
+    fn positioning_a_row_resets_the_get_data_read_state() {
+        let row1 = text_row(1, "one");
+        let row2 = text_row(2, "two");
+        let mut result_set = static_text_result(vec![row1.clone(), row2.clone()], 1, 2, false);
+
+        result_set.cursor.read_state = Some(read_state());
+        result_set
+            .cursor
+            .take_positioned_row(1)
+            .expect("page row 1");
+        assert_eq!(result_set.cursor.read_state, None);
+
+        assert!(
+            result_set
+                .cursor
+                .load_page_at(
+                    Page {
+                        rows: vec![row2],
+                        has_more: false,
+                        first_row: 2,
+                        row_count: 2,
+                    },
+                    2,
+                )
+                .expect("a valid addressed page")
+        );
+        result_set.cursor.install_rowset_current(row1.clone(), 1);
+        result_set.cursor.read_state = Some(read_state());
+        let current = result_set
+            .cursor
+            .take_positioned_row(1)
+            .expect("current row 1");
+        assert_eq!(current.as_ref(), &row1);
+        assert_eq!(result_set.cursor.read_state, None);
+    }
+
+    #[test]
     fn bookmark_orientation_starts_at_the_bookmark_plus_its_offset() {
         // The target row is the bookmark plus the call's offset; a target
         // before the first row is the start of the result with no overlap
@@ -4850,7 +5088,7 @@ mod tests {
         // The positioned cell becomes malformed after the first part. A
         // continuation at a different BufferLength must serve the cached bytes
         // rather than decode the cell again.
-        result_set.cursor.current.as_mut().expect("row").cells[0].value = None;
+        Arc::make_mut(result_set.cursor.current.as_mut().expect("row")).cells[0].value = None;
 
         let (code, indicator, data) = read_char(&mut result_set, &diags, 512);
         assert_eq!((code, indicator), (SQL_SUCCESS, 293));
@@ -4995,7 +5233,7 @@ mod tests {
         // The positioned cell becomes malformed after the column was consumed.
         // The consumed check runs before the decode, so the answer stays
         // SQL_NO_DATA rather than a malformed-cell HY000.
-        result_set.cursor.current.as_mut().expect("row").cells[0].value = None;
+        Arc::make_mut(result_set.cursor.current.as_mut().expect("row")).cells[0].value = None;
 
         // SAFETY: as above; the consumed path returns before writing.
         let code = unsafe {
@@ -5047,7 +5285,7 @@ mod tests {
 
         // The positioned NULL cell becomes a malformed non-NULL cell after
         // consumption.
-        result_set.cursor.current.as_mut().expect("row").cells[0].null = false;
+        Arc::make_mut(result_set.cursor.current.as_mut().expect("row")).cells[0].null = false;
 
         // SAFETY: as above; the consumed path returns before writing.
         let code = unsafe {

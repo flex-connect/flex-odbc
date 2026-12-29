@@ -513,7 +513,16 @@ copies.
 **Smallest fix (one PR).** Clone once and store the other copy by move, or
 share the row via `Arc`/borrow. One file.
 
-**Scope.** One reviewable PR. **Status:** open.
+**Scope.** One reviewable PR. **Status:** fixed (2026-12-28) —
+`Cursor::take_positioned_row` clones the page row at most once and shares it
+between the returned `Arc<Row>` and `current`
+(`sdk/src/odbc/result_set.rs:677-696`); `Cursor::current` and
+`RowsetStep::Row` carry the shared row, and `fetch.rs` installs the first row
+through `install_rowset_current_shared` without another clone; unit tests
+`sdk/src/odbc/result_set.rs:4772-4967`
+(`positioning_a_page_row_clones_the_row_at_most_once` plus six
+behavior-preservation tests); fixture
+`test-harness/tests/positioned_row_clone.rs` (6 tests).
 
 ### M13 — low — M-TRANSPORT — `code-path`
 
@@ -1366,7 +1375,7 @@ is below. No source, test, spec, baseline, or other doc changed.
 |---|---|---|---|
 | M10 | M4 — fetch diagnostic cap up to 262,140 records | medium | open |
 | M11 | Minor 1 — old/new page overlap during fetch | low | fixed |
-| M12 | Minor 2 — static cursor row cloned twice | low | open |
+| M12 | Minor 2 — static cursor row cloned twice | low | fixed |
 | M13 | Minor 4 — server `JoinSet` keeps finished tasks | low | fixed |
 | M14 | Minor 5 — pre-auth connections not capped | low | fixed |
 
