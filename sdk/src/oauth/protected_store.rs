@@ -710,6 +710,7 @@ mod tests {
 
         cache
             .acquire(
+                &|| false,
                 &key,
                 1000,
                 false,
@@ -722,6 +723,7 @@ mod tests {
 
         cache
             .acquire(
+                &|| false,
                 &key,
                 20_000,
                 false,
@@ -736,6 +738,7 @@ mod tests {
         let restarted = crate::oauth::cache::TokenCache::with_store(store);
         let entry = restarted
             .acquire(
+                &|| false,
                 &key,
                 20_000 + MAX_AGE_SECONDS - 1,
                 false,

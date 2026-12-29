@@ -46,6 +46,7 @@ pub(crate) fn resolve_endpoints(
     config: &OAuth2Config,
     transport: &dyn HttpTransport,
     discovery_clock: &dyn Fn() -> Duration,
+    cancel: &dyn Fn() -> bool,
 ) -> Result<Endpoints, AuthError> {
     // A pre-acquired refresh token runs the refresh grant, which needs only the
     // token endpoint; no other endpoint is part of that flow.
@@ -77,8 +78,13 @@ pub(crate) fn resolve_endpoints(
                 "the OAuth2 flow requires an endpoint, discovery_url, or issuer for discovery",
             )
         })?;
-        let metadata =
-            discovery::discover(&point, transport, config.http_timeout, discovery_clock)?;
+        let metadata = discovery::discover(
+            &point,
+            transport,
+            config.http_timeout,
+            discovery_clock,
+            cancel,
+        )?;
         Endpoints {
             issuer: Some(metadata.issuer),
             authorization: config
@@ -187,7 +193,8 @@ pub(crate) fn acquire_oauth2(
         return Ok(preacquired_acquisition(config, access_token));
     }
 
-    let endpoints = resolve_endpoints(config, transport, seams.discovery_clock)?;
+    let cancel_predicate = || seams.cancel.is_some_and(|window| window.is_cancelled());
+    let endpoints = resolve_endpoints(config, transport, seams.discovery_clock, &cancel_predicate)?;
     let token_discovered = endpoints.token_discovered;
     let token_endpoint = endpoints.token.clone();
     let issuer = endpoints.issuer.clone();
@@ -212,6 +219,7 @@ pub(crate) fn acquire_oauth2(
         transport,
         config.http_timeout,
         refetch_clock,
+        &cancel_predicate,
     );
 
     // A connect cancel aborts an in-flight token POST through the same
@@ -230,6 +238,7 @@ pub(crate) fn acquire_oauth2(
     };
 
     let entry = cache.acquire(
+        &cancel_predicate,
         &key,
         now,
         allow_interactive,
@@ -999,8 +1008,10 @@ pub(crate) fn refresh_oauth2(context: &RefreshContext) -> Result<RefreshedToken,
         result
     };
 
+    let cancel_predicate = || context.host_work_cancelled();
     let entry = match context.cache_key {
         Some(key) => TokenCache::global().refresh_rejected(
+            &cancel_predicate,
             &key,
             now,
             rejected.expose(),
@@ -1369,7 +1380,7 @@ mod tests {
         let transport = DiscoveryTransport::new(
             br#"{"issuer":"https://issuer-no-authz.example","token_endpoint":"https://issuer-no-authz.example/token"}"#,
         );
-        let error = resolve_endpoints(&config, &transport, &|| Duration::ZERO)
+        let error = resolve_endpoints(&config, &transport, &|| Duration::ZERO, &|| false)
             .expect_err("discovery has no authorization endpoint");
         assert_eq!(error.sql_state, "HY000");
         assert!(
@@ -1578,5 +1589,279 @@ mod tests {
             "HY008",
             "a cancel that wins the retry is the cancel state"
         );
+    }
+
+    struct GateRelease(Option<std::sync::mpsc::Sender<()>>);
+
+    impl GateRelease {
+        fn new() -> (Self, std::sync::mpsc::Receiver<()>) {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            (Self(Some(sender)), receiver)
+        }
+
+        fn release(&mut self) {
+            if let Some(sender) = self.0.take() {
+                sender.send(()).unwrap_or(());
+            }
+        }
+    }
+
+    impl Drop for GateRelease {
+        fn drop(&mut self) {
+            self.release();
+        }
+    }
+
+    struct GatedTokenTransport {
+        response_body: String,
+        entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl HttpTransport for GatedTokenTransport {
+        fn get_json(&self, _: &str, _: Duration) -> Result<HttpResponse, HttpError> {
+            panic!("an explicit token endpoint must not GET");
+        }
+
+        fn post_form(&self, _: &mut FormRequest, _: Duration) -> Result<HttpResponse, HttpError> {
+            if let Some(entered) = self.entered.lock_recover().take() {
+                entered.send(()).unwrap_or(());
+            }
+            self.release
+                .lock_recover()
+                .recv()
+                .expect("the token gate opens");
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: Zeroizing::new(self.response_body.as_bytes().to_vec()),
+            })
+        }
+    }
+
+    fn client_credentials_config(unique: &str) -> OAuth2Config {
+        OAuth2Config {
+            flow: Flow::ClientCredentials,
+            client_id: Some(format!("client-{unique}")),
+            client_secret: None,
+            client_auth: ClientAuth::Basic,
+            issuer: None,
+            discovery_url: None,
+            authorization_endpoint: None,
+            token_endpoint: Some(format!("https://token-{unique}.invalid/token")),
+            device_authorization_endpoint: None,
+            scope: None,
+            redirect_uri: String::new(),
+            access_token: None,
+            refresh_token: None,
+            http_timeout: Duration::from_secs(5),
+            interactive_timeout: Duration::from_secs(5),
+            http_policy: HttpPolicy::default(),
+            token_response_fields: TokenResponseFields::default(),
+        }
+    }
+
+    #[test]
+    fn acquire_oauth2_waiter_cancel_returns_hy008_while_the_leader_exchanges() {
+        let config = client_credentials_config("flight-acquire");
+        let cache = std::sync::Arc::new(TokenCache::new());
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (mut release, release_rx) = GateRelease::new();
+        let transport = std::sync::Arc::new(GatedTokenTransport {
+            response_body:
+                r#"{"access_token":"leader-access","token_type":"Bearer","expires_in":3600}"#
+                    .to_owned(),
+            entered: Mutex::new(Some(entered_tx)),
+            release: Mutex::new(release_rx),
+        });
+        let leader = {
+            let config = config.clone();
+            let cache = std::sync::Arc::clone(&cache);
+            let transport = std::sync::Arc::clone(&transport);
+            std::thread::spawn(move || {
+                let clock = || Duration::ZERO;
+                let seams = AcquisitionSeams {
+                    interactive: None,
+                    device: None,
+                    cancel: None,
+                    discovery_clock: &clock,
+                };
+                acquire_oauth2(&config, &*transport, &cache, 0, None, false, &seams)
+            })
+        };
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the leader reached the token exchange");
+
+        let cancel_b = std::sync::Arc::new(ConnectCancel::new());
+        assert!(cancel_b.begin(), "the waiter's connect window is open");
+        let (result_tx, result_rx) = std::sync::mpsc::channel();
+        let waiter = {
+            let cache = std::sync::Arc::clone(&cache);
+            let transport = std::sync::Arc::clone(&transport);
+            let waiter_cancel = std::sync::Arc::clone(&cancel_b);
+            std::thread::spawn(move || {
+                let clock = || Duration::ZERO;
+                let seams = AcquisitionSeams {
+                    interactive: None,
+                    device: None,
+                    cancel: Some(waiter_cancel.as_ref()),
+                    discovery_clock: &clock,
+                };
+                let result = acquire_oauth2(&config, &*transport, &cache, 0, None, false, &seams);
+                drop(result_tx.send(result));
+            })
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            matches!(
+                result_rx.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Empty)
+            ),
+            "the waiter is blocked on the leader's token flight"
+        );
+
+        let cancelled_at = std::time::Instant::now();
+        assert!(
+            cancel_b.signal(),
+            "the waiter's connect window is signalled"
+        );
+        let waiter_result = result_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the cancelled waiter returns promptly");
+        let error = waiter_result
+            .err()
+            .expect("a cancelled waiter returns HY008");
+        assert_eq!(error.sql_state, "HY008");
+        assert!(
+            cancelled_at.elapsed() < Duration::from_secs(2),
+            "the waiter observes its connect cancel while the leader waits"
+        );
+
+        release.release();
+        let leader_result = leader
+            .join()
+            .expect("leader thread")
+            .expect("the leader still completes");
+        match leader_result.auth {
+            ResolvedAuth::OAuth2 { access_token, .. } => {
+                assert_eq!(access_token.expose(), "leader-access");
+            }
+            other => panic!("expected OAuth2, got {other:?}"),
+        }
+        waiter.join().expect("waiter thread");
+    }
+
+    #[test]
+    fn refresh_oauth2_waiter_cancel_returns_hy008_while_the_leader_refreshes() {
+        let _ = take_scripted_transport();
+        let _guard = ScriptedGuard;
+        let _transport =
+            install_scripted_transport(ScriptedTransport::new().token(TokenMode::InvalidGrant));
+        let unique = "flight-refresh";
+        let key = CacheKey::new(
+            &format!("https://token-{unique}.invalid/token"),
+            &format!("client-{unique}"),
+            "",
+            Flow::ClientCredentials,
+            None,
+            None,
+        );
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (mut release, release_rx) = GateRelease::new();
+        let leader = {
+            let fallback = Secret::new(format!("refresh-{unique}"));
+            let rejected = format!("rejected-{unique}");
+            std::thread::spawn(move || {
+                TokenCache::global().refresh_rejected(
+                    &|| false,
+                    &key,
+                    100,
+                    &rejected,
+                    Some(fallback.expose().as_str()),
+                    |refresh_token| {
+                        assert_eq!(refresh_token, fallback.expose().as_str());
+                        entered_tx.send(()).expect("leader signals entry");
+                        release_rx.recv().expect("leader gate opens");
+                        Ok(token::AccessToken {
+                            access_token: Secret::new("leader-new".to_owned()),
+                            token_type: "Bearer".to_owned(),
+                            expires_in: Some(3600),
+                            expiry_mode: ExpiryMode::RelativeSeconds,
+                            refresh_token: Some(Secret::new("leader-refresh".to_owned())),
+                            scope: None,
+                        })
+                    },
+                )
+            })
+        };
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the leader reached the refresh grant");
+
+        let provider = OAuth2Provider {
+            default_client_id: format!("client-{unique}"),
+            token_endpoint: format!("https://token-{unique}.invalid/token"),
+            http_timeout_ms: 5000,
+            ..Default::default()
+        };
+        let config = OAuth2Config::from_provider(
+            &provider,
+            &ConnectionString::parse(&format!(
+                "OAuth2AccessToken=rejected-{unique};OAuth2RefreshToken=refresh-{unique}"
+            ))
+            .expect("connection string"),
+        )
+        .expect("config");
+        let context = std::sync::Arc::new(RefreshContext::new(
+            config,
+            Some(format!("https://token-{unique}.invalid/token")),
+            Some(key),
+            Secret::new(format!("rejected-{unique}")),
+            Some(Secret::new(format!("refresh-{unique}"))),
+            String::new(),
+            Seams::capture(),
+        ));
+        let window = context.begin_host_work();
+        let (result_tx, result_rx) = std::sync::mpsc::channel();
+        let waiter = {
+            let context = std::sync::Arc::clone(&context);
+            std::thread::spawn(move || {
+                let result = refresh_oauth2(&context);
+                drop(result_tx.send(result));
+            })
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            matches!(
+                result_rx.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Empty)
+            ),
+            "the waiter is blocked on the leader's refresh flight"
+        );
+
+        let cancelled_at = std::time::Instant::now();
+        assert!(context.signal_host_work(), "the host work window is open");
+        let waiter_result = result_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the cancelled waiter returns promptly");
+        let error = waiter_result
+            .err()
+            .expect("a cancelled waiter returns HY008");
+        assert_eq!(error.sql_state, "HY008");
+        assert!(
+            cancelled_at.elapsed() < Duration::from_secs(2),
+            "the waiter observes its host-work cancel while the leader refreshes"
+        );
+
+        release.release();
+        let leader_entry = leader
+            .join()
+            .expect("leader thread")
+            .expect("the leader still completes its refresh");
+        assert_eq!(leader_entry.access_token.expose(), "leader-new");
+        waiter.join().expect("waiter thread");
+        drop(window);
+        TokenCache::global().evict(&key);
     }
 }
