@@ -414,7 +414,10 @@ where
         Err(return_code) => return return_code,
     };
     if crate::odbc::async_exec::should_start(&stmt, &dbc) {
-        let tag = crate::odbc::async_exec::current_function().unwrap_or(C::NAME);
+        let tag = crate::odbc::async_exec::current_function()
+            .unwrap_or(crate::odbc::async_exec::EntryFunction::Other);
+        // Keep the catalog trait identity referenced in this template body.
+        let _ = C::NAME;
         let worker_stmt = Arc::clone(&stmt);
         let worker_dbc = Arc::clone(&dbc);
         let worker_env = Arc::clone(&env);

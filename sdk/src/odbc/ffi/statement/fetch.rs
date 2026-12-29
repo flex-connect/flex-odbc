@@ -2166,7 +2166,8 @@ unsafe fn fetch_rowset(
         }
     {
         let handle_bits = statement_handle as usize;
-        let function = crate::odbc::async_exec::current_function().unwrap_or("SQLFetch");
+        let function = crate::odbc::async_exec::current_function()
+            .unwrap_or(crate::odbc::async_exec::EntryFunction::SqlFetch);
         return crate::odbc::async_exec::start_worker(&stmt, function, move || {
             // SAFETY: the handle and arguments forwarded from the caller are
             // unchanged for the duration of the call.
