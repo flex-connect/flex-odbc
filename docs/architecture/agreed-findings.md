@@ -240,7 +240,10 @@ wire bullets. One drift class remains.
   must not perform unbounded work on a sidecar reply; CLAUDE.md's
   "validate lengths before allocating" and the adversarial-input lens).
 - Counter-round: accepted (medium).
-- Status: open (medium).
+- Status: **fixed** (2026-12-29, task F26). Both helpers now use the shared
+  `encode_whole_char_prefix` scan (each character encoded once, O(n)); the unit
+  test `whole_char_writers_scan_long_multibyte_sources` covers long multi-byte
+  sources.
 
 ### F27 — low — export-surface guard cannot fail on the export count and does not scan `.claude/rules/`
 

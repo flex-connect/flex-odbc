@@ -250,20 +250,7 @@ pub(super) unsafe fn write_output_string_whole_chars(
     }
 
     let capacity = (buffer_length as usize).saturating_sub(1);
-    let mut prefix = String::new();
-    let mut encoded_prefix = Vec::new();
-    let mut fits = true;
-    for character in source.chars() {
-        let mut candidate = prefix.clone();
-        candidate.push(character);
-        let candidate_encoded = encode_ansi(&candidate);
-        if candidate_encoded.len() > capacity {
-            fits = false;
-            break;
-        }
-        prefix = candidate;
-        encoded_prefix = candidate_encoded;
-    }
+    let (encoded_prefix, fits) = encode_whole_char_prefix(source, capacity);
     // SAFETY: the caller guarantees `buffer_length` writable bytes.
     unsafe {
         std::ptr::copy_nonoverlapping(encoded_prefix.as_ptr(), destination, encoded_prefix.len());
@@ -274,6 +261,23 @@ pub(super) unsafe fn write_output_string_whole_chars(
     } else {
         SQL_SUCCESS_WITH_INFO
     }
+}
+
+/// Encode the longest prefix of whole characters of `source` whose encoding
+/// fits in `capacity` bytes, returning the encoded bytes and whether the full
+/// source fit.
+///
+/// Each character is encoded once, so the scan is O(n) in the source length.
+fn encode_whole_char_prefix(source: &str, capacity: usize) -> (Vec<u8>, bool) {
+    let mut copied = Vec::new();
+    for character in source.chars() {
+        let encoded = encode_ansi(&character.to_string());
+        if copied.len() + encoded.len() > capacity {
+            return (copied, false);
+        }
+        copied.extend_from_slice(&encoded);
+    }
+    (copied, true)
 }
 
 /// Copy diagnostic text into an ODBC output buffer whose length pair is
@@ -305,16 +309,7 @@ pub(super) unsafe fn write_output_string_whole_chars_short(
     }
 
     let capacity = (buffer_length as usize).saturating_sub(1);
-    let mut copied = Vec::new();
-    let mut fits = true;
-    for character in source.chars() {
-        let encoded = encode_ansi(&character.to_string());
-        if copied.len() + encoded.len() > capacity {
-            fits = false;
-            break;
-        }
-        copied.extend_from_slice(&encoded);
-    }
+    let (copied, fits) = encode_whole_char_prefix(source, capacity);
     // SAFETY: the caller guarantees `buffer_length` writable bytes.
     unsafe {
         std::ptr::copy_nonoverlapping(copied.as_ptr(), destination, copied.len());
@@ -362,20 +357,7 @@ pub(super) unsafe fn write_desc_rec_name(
     }
 
     let capacity = (buffer_length as usize).saturating_sub(1);
-    let mut prefix = String::new();
-    let mut encoded_prefix = Vec::new();
-    let mut fits = true;
-    for character in source.chars() {
-        let mut candidate = prefix.clone();
-        candidate.push(character);
-        let candidate_encoded = encode_ansi(&candidate);
-        if candidate_encoded.len() > capacity {
-            fits = false;
-            break;
-        }
-        prefix = candidate;
-        encoded_prefix = candidate_encoded;
-    }
+    let (encoded_prefix, fits) = encode_whole_char_prefix(source, capacity);
     // SAFETY: the caller guarantees `buffer_length` writable bytes.
     unsafe {
         std::ptr::copy_nonoverlapping(encoded_prefix.as_ptr(), destination, encoded_prefix.len());
