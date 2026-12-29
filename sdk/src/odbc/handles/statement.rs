@@ -2769,7 +2769,7 @@ mod tests {
     fn executing_guard_restores_the_prior_state_on_drop_and_finish() {
         let statement = cursor_statement();
         {
-            let guard = statement.begin_executing_guard();
+            let _guard = statement.begin_executing_guard();
             assert!(statement.is_executing());
             assert!(statement.has_open_cursor());
         }
@@ -2796,7 +2796,7 @@ mod tests {
     fn preparing_guard_restores_the_prior_state_on_drop_and_finish() {
         let statement = cursor_statement();
         {
-            let guard = statement.begin_preparing_guard();
+            let _guard = statement.begin_preparing_guard();
             assert!(statement.is_preparing());
             assert!(statement.has_open_cursor());
         }
