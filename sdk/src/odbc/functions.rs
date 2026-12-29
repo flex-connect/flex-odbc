@@ -16,7 +16,9 @@
 //! `HelloResponse.unimplemented_functions` is reported `SQL_FALSE` too. The
 //! override intersects the sidecar's advertisement with the host's
 //! sidecar-backed set, so a host-local function stays `SQL_TRUE` even if the
-//! sidecar lists it.
+//! sidecar lists it. `SQLBrowseConnect` has no host-local fallback, so it is
+//! also reported `SQL_FALSE` unless the sidecar advertises
+//! `HelloResponse.supports_browse_connect`.
 
 use crate::odbc::*;
 use crate::sidecar::SidecarCapabilities;
@@ -203,7 +205,9 @@ pub fn is_supported(function_id: SQLUSMALLINT) -> bool {
 ///
 /// `SQLGetTypeInfo` (47) is sidecar-backed only when the sidecar advertises
 /// `supports_type_info`; otherwise the host-local fallback implements it and it
-/// stays `SQL_TRUE`.
+/// stays `SQL_TRUE`. `SQLBrowseConnect` (55) is always sidecar-backed, but is
+/// reported `SQL_FALSE` whenever the sidecar does not advertise
+/// `supports_browse_connect` (see [`is_overridden`]).
 const SIDECAR_BACKED: &[SQLUSMALLINT] = &[
     SQL_API_SQLPREPARE,
     SQL_API_SQLCOLUMNS,
@@ -219,6 +223,7 @@ const SIDECAR_BACKED: &[SQLUSMALLINT] = &[
     SQL_API_SQLSETPOS,
     SQL_API_SQLBULKOPERATIONS,
     SQL_API_SQLTABLEPRIVILEGES,
+    SQL_API_SQLBROWSECONNECT,
     SQL_API_SQLGETCONNECTATTR,
     SQL_API_SQLGETSTMTATTR,
     SQL_API_SQLSETCONNECTATTR,
@@ -234,12 +239,17 @@ fn is_sidecar_backed(function_id: SQLUSMALLINT, capabilities: &SidecarCapabiliti
     SIDECAR_BACKED.contains(&function_id)
 }
 
-/// Whether the sidecar's `unimplemented_functions` advertisement overrides the
-/// host's supported answer for `function_id`.
+/// Whether the sidecar's capability or `unimplemented_functions` advertisement
+/// overrides the host's supported answer for `function_id`.
 ///
 /// Only sidecar-backed ids are overridden; a host-local function stays
-/// `SQL_TRUE` even if the sidecar lists it.
+/// `SQL_TRUE` even if the sidecar lists it. `SQLBrowseConnect` has no
+/// host-local fallback, so it is also overridden whenever the sidecar does not
+/// advertise `supports_browse_connect`.
 fn is_overridden(function_id: SQLUSMALLINT, capabilities: &SidecarCapabilities) -> bool {
+    if function_id == SQL_API_SQLBROWSECONNECT && !capabilities.supports_browse_connect {
+        return true;
+    }
     is_sidecar_backed(function_id, capabilities) && capabilities.unimplemented.contains(function_id)
 }
 
@@ -305,6 +315,16 @@ mod tests {
             supports_type_info,
             unimplemented: FunctionBitmap::from_names(&names),
             ..SidecarCapabilities::default()
+        }
+    }
+
+    fn capabilities_with_browse_connect(
+        names: &[&str],
+        supports_browse_connect: bool,
+    ) -> SidecarCapabilities {
+        SidecarCapabilities {
+            supports_browse_connect,
+            ..capabilities_with(names, true)
         }
     }
 
@@ -405,14 +425,35 @@ mod tests {
 
     #[test]
     fn sql_browse_connect_is_supported_in_all_selectors() {
-        let capabilities = SidecarCapabilities::default();
         let browse = id("SQL_API_SQLBROWSECONNECT").unwrap();
         assert_eq!(browse, 55);
         assert!(is_defined(browse));
         assert!(is_supported(browse));
-        assert_eq!(individual(browse, &capabilities), SQL_TRUE);
-        assert_eq!(all_functions_entry(browse, &capabilities), SQL_TRUE);
-        assert!(sql_func_exists(&bitmap(&capabilities), browse));
+
+        let advertised = capabilities_with_browse_connect(&[], true);
+        assert_eq!(individual(browse, &advertised), SQL_TRUE);
+        assert_eq!(all_functions_entry(browse, &advertised), SQL_TRUE);
+        assert!(sql_func_exists(&bitmap(&advertised), browse));
+
+        let withheld = capabilities_with_browse_connect(&[], false);
+        assert_eq!(individual(browse, &withheld), SQL_FALSE);
+        assert_eq!(all_functions_entry(browse, &withheld), SQL_FALSE);
+        assert!(!sql_func_exists(&bitmap(&withheld), browse));
+    }
+
+    #[test]
+    fn sql_browse_connect_unimplemented_override_is_gated_on_supports_browse_connect() {
+        let browse = id("SQL_API_SQLBROWSECONNECT").unwrap();
+
+        let overridden = capabilities_with_browse_connect(&["SQLBrowseConnect"], true);
+        assert_eq!(individual(browse, &overridden), SQL_FALSE);
+        assert_eq!(all_functions_entry(browse, &overridden), SQL_FALSE);
+        assert!(!sql_func_exists(&bitmap(&overridden), browse));
+
+        let withheld = capabilities_with_browse_connect(&["SQLBrowseConnect"], false);
+        assert_eq!(individual(browse, &withheld), SQL_FALSE);
+        assert_eq!(all_functions_entry(browse, &withheld), SQL_FALSE);
+        assert!(!sql_func_exists(&bitmap(&withheld), browse));
     }
 
     #[test]
