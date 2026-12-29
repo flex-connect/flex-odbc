@@ -416,9 +416,9 @@ def _queue_status_label(task: dict) -> str:
         if _queue_in_band_retry(task):
             return "Fixing · retry"
         # attempts == 0: a new task or an out-of-band requeue (operator or
-        # triage). The default fixture stage is noise; other stages name the
+        # triage). The default new stage is noise; other stages name the
         # requeue point.
-        return f"Pending · {stage}" if stage and stage != "fixture" else "Pending"
+        return f"Pending · {stage}" if stage and stage != "new" else "Pending"
     if status == "blocked":
         return f"Blocked · {stage}" if stage else "Blocked"
     return status
@@ -1380,7 +1380,7 @@ def run_self_tests() -> int:
         )
         check(
             "new task label is Pending",
-            _queue_status_label({"status": "pending", "stage": "fixture", "attempts": 0})
+            _queue_status_label({"status": "pending", "stage": "new", "attempts": 0})
             == "Pending",
         )
         check(

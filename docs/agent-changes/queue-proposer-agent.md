@@ -90,7 +90,7 @@ not write the live queue, implement, commit, build, or run tests.
    "spec":"docs/test-specs/phase-<n>/<function>.md",
    "branch":"feat/<function>","queue":1,
    "touches":["<repo-relative file or directory prefix>"],
-   "depends_on":[],"status":"pending","stage":"fixture","pr":null,
+   "depends_on":[],"status":"pending","stage":"new","pr":null,
    "attempts":0,"claimed_at":null,"claimed_by_pid":null,"last_error":null,
    "notes":"","progress":[]}
 

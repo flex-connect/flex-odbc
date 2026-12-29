@@ -146,7 +146,7 @@ For each accepted code finding:
    (3 lines max: the defect, the owning area, the evidence), `branch`
    (`fix/<slug>` for a defect, `feat/<slug>` for missing behavior), `queue`
    (1 or 2 by file overlap), `touches` (the owning area's repo-relative paths),
-   `depends_on: []`, `status: "pending"`, and `stage: "fixture"`.
+   `depends_on: []`, `status: "pending"`, and `stage: "new"`.
    Use `stage: "pr_open"` only when the finding already has an open PR.
 2. Append it with
    `.\scripts\queue-control.ps1 -AddTask .\.local\audit-queue\<id>.json`.

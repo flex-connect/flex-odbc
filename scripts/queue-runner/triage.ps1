@@ -415,7 +415,7 @@ Scope:
         queue           = $Lane
         touches         = @('scripts/', 'docs/')
         status          = 'pending'
-        stage           = 'fixture'
+        stage           = 'new'
         pr              = $null
         attempts        = 0
         claimed_by_pid  = $null

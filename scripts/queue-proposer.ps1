@@ -392,7 +392,7 @@ function Invoke-ProposerSelfTests {
         $livePath = Join-Path $testDir 'live.json'
         Write-ProposalJson $livePath ([pscustomobject]@{
                 version = 1; tasks = @(
-                    [pscustomobject]@{ id = 'live'; title = 'live'; status = 'pending'; stage = 'fixture'; attempts = 0; queue = 1 }
+                    [pscustomobject]@{ id = 'live'; title = 'live'; status = 'pending'; stage = 'new'; attempts = 0; queue = 1 }
                 )
             })
         $before = [System.IO.File]::ReadAllBytes($livePath)

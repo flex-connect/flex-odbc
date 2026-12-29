@@ -263,7 +263,7 @@ function Invoke-RebalanceSelfTests {
     }
 
     function New-RbTask([string]$Id, [int]$Lane, [string]$Status, $Touches, [string[]]$DependsOn = @(), [int]$Attempts = 0) {
-        $task = [pscustomobject]@{ id = $Id; status = $Status; queue = $Lane; stage = 'fixture'; attempts = $Attempts }
+        $task = [pscustomobject]@{ id = $Id; status = $Status; queue = $Lane; stage = 'new'; attempts = $Attempts }
         if ($null -ne $Touches) { $task | Add-Member -NotePropertyName touches -NotePropertyValue @($Touches) }
         if ($DependsOn.Count -gt 0) { $task | Add-Member -NotePropertyName depends_on -NotePropertyValue @($DependsOn) }
         $task
@@ -1287,7 +1287,7 @@ function Invoke-ToolingSelfTests {
     }
 
     function New-NormTask([string]$Id, [int]$Lane, [string]$Status, [string[]]$DependsOn = @(), $Progress = $null, [string]$FinishedAt = '') {
-        $task = [pscustomobject]@{ id = $Id; status = $Status; stage = 'fixture'; attempts = 0; queue = $Lane }
+        $task = [pscustomobject]@{ id = $Id; status = $Status; stage = 'new'; attempts = 0; queue = $Lane }
         if ($DependsOn.Count -gt 0) {
             $task | Add-Member -NotePropertyName depends_on -NotePropertyValue @($DependsOn)
         }
@@ -1329,20 +1329,20 @@ function Invoke-ToolingSelfTests {
 
     # --- diagram-order-and-badges ------------------------------------------
     $tasks = @(
-        (New-DgTask 'dependent' 1 'pending' 'fixture' 0 @('dependency')),
+        (New-DgTask 'dependent' 1 'pending' 'new' 0 @('dependency')),
         (New-DgTask 'dependency' 1 'done' 'merged' 1),
         (New-DgTask 'unrelated' 2 'done' 'merged' 1)
     )
     $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
     Assert-TlTrue ($text -match '(?m)^LANE 1[ \t]+LANE 2\r?$') 'diagram-order-and-badges' ('expected LANE 1 and LANE 2 side by side on one line; got: ' + $text)
-    Assert-TlTrue ($text.Contains('[pending] dependent  stage fixture  attempts 0')) 'diagram-order-and-badges' 'pending badge with stage and attempts'
+    Assert-TlTrue ($text.Contains('[pending] dependent  stage new  attempts 0')) 'diagram-order-and-badges' 'pending badge with stage and attempts'
     Assert-TlTrue (-not $text.Contains('[done] dependency')) 'diagram-order-and-badges' 'a finished dependency is hidden by default'
     Assert-TlTrue (-not ($text -match '(?m)^\s*v\s*$')) 'diagram-order-and-badges' 'a hidden finished dependency draws no connector'
     Assert-TlTrue (-not $text.Contains('[done] unrelated')) 'diagram-order-and-badges' 'finished tasks with no unfinished dependent are hidden by default'
     $allLines = @(Get-DiagramLines $tasks 0 $true)
     $text = $allLines -join "`n"
     Assert-TlTrue ($text.Contains('[done] dependency  stage merged  attempts 1')) 'diagram-order-and-badges' ('done badge with stage and attempts under -All; got: ' + $text)
-    Assert-TlTrue ($text.IndexOf('dependency  stage merged') -lt $text.IndexOf('dependent  stage fixture')) 'diagram-order-and-badges' 'a dependency must precede its dependent'
+    Assert-TlTrue ($text.IndexOf('dependency  stage merged') -lt $text.IndexOf('dependent  stage new')) 'diagram-order-and-badges' 'a dependency must precede its dependent'
     $depRow = Get-DgRow $allLines 'dependency'
     $dependentRow = Get-DgRow $allLines 'dependent'
     Assert-TlTrue ($dependentRow -eq $depRow + 2 -and $allLines[$depRow + 1] -match '^\s*v$') 'diagram-order-and-badges' ('a single v arrow line links the chain entries; dependency row {0}, dependent row {1}; got: {2}' -f $depRow, $dependentRow, $text)
@@ -1351,8 +1351,8 @@ function Invoke-ToolingSelfTests {
 
     # --- diagram-cross-lane-and-filters ------------------------------------
     $tasks = @(
-        (New-DgTask 'code' 2 'pending' 'fixture' 0 @('spec')),
-        (New-DgTask 'spec' 1 'pending' 'fixture' 0),
+        (New-DgTask 'code' 2 'pending' 'new' 0 @('spec')),
+        (New-DgTask 'spec' 1 'pending' 'new' 0),
         (New-DgTask 'other' 1 'done' 'merged' 1)
     )
     $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
@@ -1376,11 +1376,11 @@ function Invoke-ToolingSelfTests {
     # drawn, the finished dependency is hidden, and the single remaining edge
     # shares the provider's row as a straight run.
     $tasks = @(
-        (New-DgTask 'root' 1 'pending' 'fixture' 0),
-        (New-DgTask 'middle' 1 'pending' 'fixture' 0 @('root')),
-        (New-DgTask 'nearest' 1 'pending' 'fixture' 0 @('middle')),
+        (New-DgTask 'root' 1 'pending' 'new' 0),
+        (New-DgTask 'middle' 1 'pending' 'new' 0 @('root')),
+        (New-DgTask 'nearest' 1 'pending' 'new' 0 @('middle')),
         (New-DgTask 'finished' 1 'done' 'merged' 1),
-        (New-DgTask 'waiter' 2 'pending' 'fixture' 0 @('finished', 'root', 'middle', 'nearest'))
+        (New-DgTask 'waiter' 2 'pending' 'new' 0 @('finished', 'root', 'middle', 'nearest'))
     )
     $lines = @(Get-DiagramLines $tasks 0 $false)
     $text = $lines -join "`n"
@@ -1399,10 +1399,10 @@ function Invoke-ToolingSelfTests {
     # that row is free in the dependent's lane, otherwise the nearest free row
     # below (never provider.row+1, so a multi-row edge keeps a connector row).
     $tasks = @(
-        (New-DgTask 'provider' 1 'pending' 'fixture' 0),
-        (New-DgTask 'first' 2 'pending' 'fixture' 0 @('provider')),
-        (New-DgTask 'second' 2 'pending' 'fixture' 0 @('provider')),
-        (New-DgTask 'tail' 2 'pending' 'fixture' 0 @('second'))
+        (New-DgTask 'provider' 1 'pending' 'new' 0),
+        (New-DgTask 'first' 2 'pending' 'new' 0 @('provider')),
+        (New-DgTask 'second' 2 'pending' 'new' 0 @('provider')),
+        (New-DgTask 'tail' 2 'pending' 'new' 0 @('second'))
     )
     $lines = @(Get-DiagramLines $tasks 0 $false)
     $text = $lines -join "`n"
@@ -1433,10 +1433,10 @@ function Invoke-ToolingSelfTests {
     # after row alignment: the dependent is below it with a + corner, and a row
     # between them carries | at that column.
     $tasks = @(
-        (New-DgTask 'spec' 1 'pending' 'fixture' 0),
-        (New-DgTask 'p1' 2 'pending' 'fixture' 0),
-        (New-DgTask 'p2' 2 'pending' 'fixture' 0 @('p1')),
-        (New-DgTask 'code' 2 'pending' 'fixture' 0 @('p2', 'spec'))
+        (New-DgTask 'spec' 1 'pending' 'new' 0),
+        (New-DgTask 'p1' 2 'pending' 'new' 0),
+        (New-DgTask 'p2' 2 'pending' 'new' 0 @('p1')),
+        (New-DgTask 'code' 2 'pending' 'new' 0 @('p2', 'spec'))
     )
     $lines = @(Get-DiagramLines $tasks 0 $false)
     $text = $lines -join "`n"
@@ -1461,8 +1461,8 @@ function Invoke-ToolingSelfTests {
 
     # --- diagram-cross-lane-reverse ----------------------------------------
     $tasks = @(
-        (New-DgTask 'consumer' 1 'pending' 'fixture' 0 @('provider')),
-        (New-DgTask 'provider' 2 'pending' 'fixture' 0)
+        (New-DgTask 'consumer' 1 'pending' 'new' 0 @('provider')),
+        (New-DgTask 'provider' 2 'pending' 'new' 0)
     )
     $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
     Assert-TlTrue ($text -match '(?m)^\s+\[pending\] consumer[^\r\n]*<-+') 'diagram-cross-lane-reverse' ('the lane-1 dependent carries a left arrowhead; got: ' + $text)
@@ -1475,11 +1475,11 @@ function Invoke-ToolingSelfTests {
     # reverse riser after row alignment: + on the provider row, a + corner and
     # left arrowhead on the dependent row, and | between them at that column.
     $tasks = @(
-        (New-DgTask 'p1' 2 'pending' 'fixture' 0),
-        (New-DgTask 'p2' 2 'pending' 'fixture' 0 @('p1')),
-        (New-DgTask 'c0' 1 'pending' 'fixture' 0),
-        (New-DgTask 'c1' 1 'pending' 'fixture' 0 @('c0')),
-        (New-DgTask 'consumer' 1 'pending' 'fixture' 0 @('c1', 'p2'))
+        (New-DgTask 'p1' 2 'pending' 'new' 0),
+        (New-DgTask 'p2' 2 'pending' 'new' 0 @('p1')),
+        (New-DgTask 'c0' 1 'pending' 'new' 0),
+        (New-DgTask 'c1' 1 'pending' 'new' 0 @('c0')),
+        (New-DgTask 'consumer' 1 'pending' 'new' 0 @('c1', 'p2'))
     )
     $lines = @(Get-DiagramLines $tasks 0 $false)
     $text = $lines -join "`n"
@@ -1507,9 +1507,9 @@ function Invoke-ToolingSelfTests {
     # grid must keep that dependency order, put t1 on t3's row, keep t2 below
     # t1, and stay bounded instead of climbing an ever-growing column.
     $tasks = @(
-        (New-DgTask 't1' 1 'pending' 'fixture' 0 @('t3')),
-        (New-DgTask 't2' 2 'pending' 'fixture' 0 @('t1')),
-        (New-DgTask 't3' 2 'pending' 'fixture' 0)
+        (New-DgTask 't1' 1 'pending' 'new' 0 @('t3')),
+        (New-DgTask 't2' 2 'pending' 'new' 0 @('t1')),
+        (New-DgTask 't3' 2 'pending' 'new' 0)
     )
     $lines = @(Get-DiagramLines $tasks 0 $false)
     $text = $lines -join "`n"
@@ -1530,16 +1530,16 @@ function Invoke-ToolingSelfTests {
 
     # --- diagram-connectors -------------------------------------------------
     $tasks = @(
-        (New-DgTask 'alpha' 1 'pending' 'fixture' 0),
-        (New-DgTask 'beta' 1 'pending' 'fixture' 0)
+        (New-DgTask 'alpha' 1 'pending' 'new' 0),
+        (New-DgTask 'beta' 1 'pending' 'new' 0)
     )
     $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
     Assert-TlTrue (-not ($text -match '(?m)^\s*v\s*$')) 'diagram-connectors' 'independent tasks must not draw a connector'
     Assert-TlTrue (-not ($text -match '-+>')) 'diagram-connectors' 'independent tasks must not draw a cross-lane arrow'
     Assert-TlTrue (-not ($text -match '<+-')) 'diagram-connectors' 'independent tasks must not draw a reverse cross-lane arrow'
     $tasks = @(
-        (New-DgTask 'dependency' 1 'pending' 'fixture' 0),
-        (New-DgTask 'dependent' 1 'pending' 'fixture' 0 @('dependency'))
+        (New-DgTask 'dependency' 1 'pending' 'new' 0),
+        (New-DgTask 'dependent' 1 'pending' 'new' 0 @('dependency'))
     )
     $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
     Assert-TlTrue ($text -match '(?m)^\s*v\s*$') 'diagram-connectors' 'a dependency pair must draw a connector'
@@ -1551,11 +1551,11 @@ function Invoke-ToolingSelfTests {
     # dependent moves up onto its provider's row and the rest of lane 2
     # follows, leaving no blank row where the finished task used to be.
     $tasks = @(
-        (New-DgTask 'first' 1 'pending' 'fixture' 0),
-        (New-DgTask 'provider' 1 'pending' 'fixture' 0 @('first')),
-        (New-DgTask 'waiter' 2 'pending' 'fixture' 0 @('provider')),
-        (New-DgTask 'next' 2 'pending' 'fixture' 0),
-        (New-DgTask 'last' 2 'pending' 'fixture' 0)
+        (New-DgTask 'first' 1 'pending' 'new' 0),
+        (New-DgTask 'provider' 1 'pending' 'new' 0 @('first')),
+        (New-DgTask 'waiter' 2 'pending' 'new' 0 @('provider')),
+        (New-DgTask 'next' 2 'pending' 'new' 0),
+        (New-DgTask 'last' 2 'pending' 'new' 0)
     )
     $lines = @(Get-DiagramLines $tasks 0 $false)
     $text = $lines -join "`n"
@@ -1572,8 +1572,8 @@ function Invoke-ToolingSelfTests {
 
     # --- diagram-cross-lane-unselected -------------------------------------
     $tasks = @(
-        (New-DgTask 'consumer' 1 'pending' 'fixture' 0 @('provider')),
-        (New-DgTask 'provider' 2 'pending' 'fixture' 0)
+        (New-DgTask 'consumer' 1 'pending' 'new' 0 @('provider')),
+        (New-DgTask 'provider' 2 'pending' 'new' 0)
     )
     $text = (@(Get-DiagramLines $tasks 1 $true)) -join "`n"
     Assert-TlTrue ($text.Contains('consumer (lane 1) -> provider (lane 2)')) 'diagram-cross-lane-unselected' 'a cross-lane edge is named even when the endpoint is not selected'
@@ -2076,7 +2076,7 @@ function Invoke-ToolingSelfTests {
     }
     Assert-TlTrue (-not (Test-PendingArchitectRepair $normalAfter)) 'architect-repair-budget' 'a normal implemented task is not a repair'
     Assert-TlEqual (Get-ArchitectBriefKind $normalAfter) 'normal' 'architect-repair-budget' 'the normal brief is selected'
-    $nonDelivery = [pscustomobject]@{ stage = 'fixture'; progress = @() }
+    $nonDelivery = [pscustomobject]@{ stage = 'new'; progress = @() }
     Assert-TlTrue ((Get-ArchitectRepairRefusal $nonDelivery ([pscustomobject]@{ Reason = 'build'; Evidence = '' })) -like 'not a delivery-stage*') 'architect-repair-budget' 'a non-delivery stage is refused'
     $exhausted = [pscustomobject]@{
         stage = 'pr_open'
@@ -2560,7 +2560,7 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('scripts/queue-runner.ps1') $true $true) -like 'fix touches a scripts/ path outside the task touches*') 'triage-fix-gate' 'an undeclared scripts/ fix is refused'
     $toolingFix = [pscustomobject]@{ id = 'fix2'; branch = 'fix/x'; stage = 'pr_open'; touches = @('scripts/test-dm.ps1') }
     Assert-TlEqual (Get-TriageFixRefusal $toolingFix $fixVerdict 'old' 'abc1234' @('scripts/test-dm.ps1') $true $true) '' 'triage-fix-gate' 'a scripts/ path declared in touches is allowed'
-    $fixtureFix = [pscustomobject]@{ id = 'fix0'; branch = 'feat/x'; stage = 'fixture' }
+    $fixtureFix = [pscustomobject]@{ id = 'fix0'; branch = 'feat/x'; stage = 'new' }
     Assert-TlTrue ((Get-TriageFixRefusal $fixtureFix $fixVerdict 'old' 'abc1234' @('sdk/a.rs') $true $true) -like 'not a delivery-stage*') 'triage-fix-gate' 'a fixture-stage fix is refused'
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'old' @('sdk/a.rs') $true $true) -like '*nothing changed*') 'triage-fix-gate' 'an unchanged tip is refused'
     $noGate = [pscustomobject]@{ Action = 'fix'; Commit = 'abc1234'; Gate = ''; Reason = 'r'; Evidence = 'e' }
@@ -2761,7 +2761,7 @@ function Invoke-ToolingSelfTests {
     )
     $added = Add-QueueTaskRecord $q ([pscustomobject]@{ id = 'audit'; queue = 2 })
     Assert-TlEqual $added.status 'pending' 'add-task-record' 'a new task defaults to pending'
-    Assert-TlEqual $added.stage 'fixture' 'add-task-record' 'a new task defaults to the fixture stage'
+    Assert-TlEqual $added.stage 'new' 'add-task-record' 'a new task defaults to the new stage'
     Assert-TlEqual $added.attempts 0 'add-task-record' 'a new task starts at zero attempts'
     Assert-TlEqual $added.pr $null 'add-task-record' 'a new task has no PR'
     Assert-TlEqual (@($q.tasks).Count) 2 'add-task-record' 'the record is appended'
@@ -2817,7 +2817,7 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual $fields.Stage 'pr' 'log-format' 'pr-submitted is the pr status'
     $fields = Get-EventLogFields 'merged' $null
     Assert-TlEqual $fields.Stage 'merged' 'log-format' 'merged is the merged status'
-    $claimedTask = [pscustomobject]@{ stage = 'fixture' }
+    $claimedTask = [pscustomobject]@{ stage = 'new' }
     $fields = Get-EventLogFields 'claimed' $claimedTask
     Assert-TlEqual $fields.Actor 'runner' 'log-format' 'a fixture claim is a runner event'
     Assert-TlEqual $fields.Stage 'claim' 'log-format' 'a fixture claim is the claim status'
@@ -2863,7 +2863,7 @@ function Invoke-ToolingSelfTests {
     Write-Host 'PASS display-state'
 
     # --- checkpoint-notes --------------------------------------------------
-    $task = [pscustomobject]@{ id = 'note-task'; status = 'claimed'; stage = 'fixture'; notes = $null }
+    $task = [pscustomobject]@{ id = 'note-task'; status = 'claimed'; stage = 'new'; notes = $null }
     Set-TaskCheckpoint -Task $task -Now '2026-12-10T00:00:00.0000000Z' `
         -Event 'gate-done' -Detail 'gate green' -Stage 'reviewed' `
         -Notes 'gate green: 88 exports' -SetNotes $true
@@ -2877,7 +2877,7 @@ function Invoke-ToolingSelfTests {
         -Event 'reviewer-start' -Detail 'spawned reviewer' -SetNotes $false
     Assert-TlEqual $task.notes 'gate green: 88 exports' 'checkpoint-notes' 'omitting -Notes leaves notes unchanged'
     Assert-TlEqual $task.stage 'reviewed' 'checkpoint-notes' 'omitting -Stage leaves the stage unchanged'
-    $bare = [pscustomobject]@{ id = 'bare'; status = 'claimed'; stage = 'fixture' }
+    $bare = [pscustomobject]@{ id = 'bare'; status = 'claimed'; stage = 'new' }
     Set-TaskCheckpoint -Task $bare -Now '2026-12-10T00:02:00.0000000Z' -Notes 'created' -SetNotes $true
     Assert-TlEqual $bare.notes 'created' 'checkpoint-notes' 'a record without notes gains the property'
     Write-Host 'PASS checkpoint-notes'
@@ -2893,7 +2893,7 @@ function Invoke-ToolingSelfTests {
 
     # --- status-block ------------------------------------------------------
     $blockTask = [pscustomobject]@{
-        id = 'block-me'; status = 'pending'; stage = 'fixture'; attempts = 2
+        id = 'block-me'; status = 'pending'; stage = 'new'; attempts = 2
         claimed_at = '2026-12-10T00:00:00Z'; claimed_by_pid = 4242; last_error = $null
     }
     Set-TaskBlocked -Task $blockTask -Reason 'waiting on a spec'
@@ -2901,7 +2901,7 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual $blockTask.last_error 'operator block: waiting on a spec' 'status-block' 'the operator block prefix is recorded'
     Assert-TlEqual $blockTask.claimed_at $null 'status-block' 'the claim timestamp is cleared'
     Assert-TlEqual $blockTask.claimed_by_pid $null 'status-block' 'the claim pid is cleared'
-    Assert-TlEqual $blockTask.stage 'fixture' 'status-block' 'the stage is unchanged'
+    Assert-TlEqual $blockTask.stage 'new' 'status-block' 'the stage is unchanged'
     Assert-TlEqual $blockTask.attempts 2 'status-block' 'the attempt count is unchanged'
     Assert-TlEqual (@($blockTask.progress).Count) 1 'status-block' 'one progress event is appended'
     Assert-TlEqual $blockTask.progress[0].event 'blocked' 'status-block' 'the event is blocked'
@@ -2933,7 +2933,7 @@ function Invoke-ToolingSelfTests {
     # --- status-refused ----------------------------------------------------
     function New-StatusTask([string]$Status) {
         [pscustomobject]@{
-            id = 'refused'; status = $Status; stage = 'fixture'; attempts = 1
+            id = 'refused'; status = $Status; stage = 'new'; attempts = 1
             claimed_at = '2026-12-10T00:00:00Z'; claimed_by_pid = 4242; last_error = 'kept'
         }
     }
@@ -2956,7 +2956,7 @@ function Invoke-ToolingSelfTests {
         try { Set-TaskDone -Task $refused -Now '2026-12-11T00:04:00.0000000Z' } catch { $threw = $true }
         Assert-TlTrue $threw 'status-refused' $case.Label
         Assert-TlEqual $refused.status $case.Status 'status-refused' ('the status is unchanged for ' + $case.Label)
-        Assert-TlEqual $refused.stage 'fixture' 'status-refused' ('the stage is unchanged for ' + $case.Label)
+        Assert-TlEqual $refused.stage 'new' 'status-refused' ('the stage is unchanged for ' + $case.Label)
         Assert-TlTrue (-not $refused.PSObject.Properties['finished_at']) 'status-refused' ('no finished_at is set for ' + $case.Label)
     }
     $emptyReason = New-StatusTask 'pending'
@@ -3102,7 +3102,7 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual $fix.branch 'fix/tooling-demo-task-1' 'tooling-repair' 'the fix task uses a fix/ branch'
     Assert-TlEqual $fix.queue 1 'tooling-repair' 'the fix task keeps the lane'
     Assert-TlEqual $fix.status 'pending' 'tooling-repair' 'the fix task is pending'
-    Assert-TlEqual $fix.stage 'fixture' 'tooling-repair' 'the fix task starts at fixture'
+    Assert-TlEqual $fix.stage 'new' 'tooling-repair' 'the fix task starts at new'
     Assert-TlTrue ($null -eq (Get-TaskBranchError $fix.branch)) 'tooling-repair' 'the fix branch passes the branch gate'
     Assert-TlTrue ([string]$fix.goal -like '*Error formatting a string near offset 7*') 'tooling-repair' 'the goal carries the error'
     Assert-TlTrue ([string]$fix.goal -like '*CodeQL dismissal policy*') 'tooling-repair' 'the goal forbids policy changes'
@@ -3421,7 +3421,7 @@ function Invoke-ToolingSelfTests {
         $script:RepoRoot = $groupedTemp
         $groupedTask = [pscustomobject]@{
             id = 'grouped-brief'; title = 'grouped'; goal = 'close sub-items'; phase = 0
-            status = 'pending'; stage = 'fixture'; attempts = 0; last_error = ''
+            status = 'pending'; stage = 'new'; attempts = 0; last_error = ''
             touches = @('scripts/'); depends_on = @(); branch = 'feat/grouped-brief'
             pr = $null; notes = ''
             closes = @('DEF-2026-12-01-alpha-issue', 'DEF-2026-12-01-beta-issue', 'F34', 'DEF-2026-12-01-missing-issue')
@@ -3438,7 +3438,7 @@ function Invoke-ToolingSelfTests {
         Assert-TlTrue ($groupedBrief -match 'task-tester must add a spec/test case per sub-item') 'grouped-task-brief-closes' 'the brief requires a test per sub-item'
         $plainTask = [pscustomobject]@{
             id = 'plain-brief'; title = 'plain'; goal = 'no sub-items'; phase = 0
-            status = 'pending'; stage = 'fixture'; attempts = 0; last_error = ''
+            status = 'pending'; stage = 'new'; attempts = 0; last_error = ''
             touches = @('scripts/'); depends_on = @(); branch = 'feat/plain-brief'
             pr = $null; notes = ''
         }
@@ -3703,33 +3703,33 @@ function Invoke-TriageSelfTests {
     }
 
     # --- triage-guard-and-budget -------------------------------------------
-    $blocked = [pscustomobject]@{ id = 't'; status = 'blocked'; stage = 'fixture'; attempts = 3; last_error = 'x' }
+    $blocked = [pscustomobject]@{ id = 't'; status = 'blocked'; stage = 'new'; attempts = 3; last_error = 'x' }
     Assert-TrTrue (Test-TaskNeedsTriage $blocked) 'triage-guard-and-budget' 'a blocked task with no progress needs triage'
     foreach ($verdict in @('triage skip: permanent', 'triage defer: needs ADR', 'triage escalate: operator')) {
         $settled = [pscustomobject]@{
-            id = 's'; status = 'blocked'; stage = 'fixture'; attempts = 3; last_error = 'x'
+            id = 's'; status = 'blocked'; stage = 'new'; attempts = 3; last_error = 'x'
             progress = @([pscustomobject]@{ event = 'triage'; detail = $verdict })
         }
         Assert-TrTrue (-not (Test-TaskNeedsTriage $settled)) 'triage-guard-and-budget' ('a settled verdict does not re-triage: ' + $verdict)
     }
     $invalid = [pscustomobject]@{
-        id = 'i'; status = 'blocked'; stage = 'fixture'; attempts = 3; last_error = 'x'
+        id = 'i'; status = 'blocked'; stage = 'new'; attempts = 3; last_error = 'x'
         progress = @([pscustomobject]@{ event = 'triage-invalid'; detail = 'triage invalid: triage timed out after 40 minutes' })
     }
     Assert-TrTrue (Test-TaskNeedsTriage $invalid) 'triage-guard-and-budget' 'an invalid or timed-out triage stays eligible for triage'
-    $pending = [pscustomobject]@{ id = 'p'; status = 'pending'; stage = 'fixture'; attempts = 0 }
+    $pending = [pscustomobject]@{ id = 'p'; status = 'pending'; stage = 'new'; attempts = 0 }
     Assert-TrTrue (-not (Test-TaskNeedsTriage $pending)) 'triage-guard-and-budget' 'a non-blocked task is never triaged'
-    $retried = [pscustomobject]@{ id = 'r'; status = 'blocked'; stage = 'fixture'; attempts = 3 }
+    $retried = [pscustomobject]@{ id = 'r'; status = 'blocked'; stage = 'new'; attempts = 3 }
     $retried | Add-Member -NotePropertyName progress -NotePropertyValue @(
         [pscustomobject]@{ event = 'triage'; detail = 'triage retry 1/2: flake' },
-        [pscustomobject]@{ event = 'claimed'; detail = 'attempt 1 at stage fixture' },
+        [pscustomobject]@{ event = 'claimed'; detail = 'attempt 1 at stage new' },
         [pscustomobject]@{ event = 'blocked'; detail = 'again' }
     )
     Assert-TrEqual (Get-TriageRetryCount $retried) 1 'triage-guard-and-budget' 'one prior retry is counted'
     $retried.progress = @($retried.progress) + [pscustomobject]@{ event = 'triage'; detail = 'triage retry 2/2: flake' }
     Assert-TrEqual (Get-TriageRetryCount $retried) 2 'triage-guard-and-budget' 'two prior retries are counted; the third draws the budget'
     $twoInvalid = [pscustomobject]@{
-        id = 'ii'; status = 'blocked'; stage = 'fixture'; attempts = 3; last_error = 'x'
+        id = 'ii'; status = 'blocked'; stage = 'new'; attempts = 3; last_error = 'x'
         progress = @(
             [pscustomobject]@{ event = 'triage-invalid'; detail = 'triage invalid: one' },
             [pscustomobject]@{ event = 'triage-invalid'; detail = 'triage invalid: two' }
@@ -3890,7 +3890,7 @@ function Invoke-TriageSelfTests {
     Assert-TrEqual (Get-ArchitectRepairCount $record) 1 'triage-repair-routing' 'one architect-repair event follows conflict repair'
 
     $record = Invoke-RepairTriageCase @{
-        id = 'rep5'; status = 'blocked'; stage = 'fixture'; attempts = 1
+        id = 'rep5'; status = 'blocked'; stage = 'new'; attempts = 1
         claimed_at = $null; claimed_by_pid = $null; last_error = 'build failed'; queue = 1
     } @{ Action = 'repair'; Reason = 'build'; Evidence = 'e' }
     Assert-TrEqual $record.status 'blocked' 'triage-repair-routing' 'a non-delivery stage is refused'
@@ -4015,7 +4015,7 @@ function Invoke-TriageSelfTests {
     Assert-TrEqual (@($case.Queue.tasks | Where-Object { $_.id -like 'tooling-fix-tool8-*' }).Count) 0 'triage-tooling' 'a cross-field negated marker queues no fix task'
 
     $case = Invoke-ToolingTriageCase @{
-        id = 'tool6'; status = 'blocked'; stage = 'fixture'; attempts = 1
+        id = 'tool6'; status = 'blocked'; stage = 'new'; attempts = 1
         claimed_at = $null; claimed_by_pid = $null; queue = 1; last_error = 'runner crash'
     } @{ Action = 'tooling'; Reason = 'crash'; Evidence = 'scripts/queue-runner.ps1' }
     Assert-TrTrue ([string]$case.Task.last_error -like '*not a delivery-stage*') 'triage-tooling' 'a non-delivery stage is refused'
