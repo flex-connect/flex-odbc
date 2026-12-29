@@ -31,7 +31,10 @@ One pass over the managed lanes (both by default):
    pending depth is at or below `-Threshold` through
    `scripts/queue-proposer.ps1` and `scripts/queue-control.ps1 -AddsOnly`.
    The cooldown and zero-gain backoff state lives in this process, so a
-   watch-mode monitor does not rerun the proposer every pass.
+   watch-mode monitor does not rerun the proposer every pass. An operator
+   refill strategy in `refill-strategy.md` beside the queue is re-read on every
+   refill pass and passed to the proposer as `-StrategyPath`; the pass line
+   names its hash when a top-up is attempted.
 
 The monitor never writes `tasks.json` itself: every mutation goes through
 `scripts/queue-control.ps1` under its lock. It reads the queue without the
@@ -1027,13 +1030,36 @@ function Get-FeederLaneDecision {
     }
 }
 
-function Invoke-FeederProposer([string]$Path, [int]$Lane, [int]$Count) {
+# The operator refill strategy file sits beside the queue, like the stop
+# sentinel. It is re-read on every refill pass so an edit takes effect on the
+# next top-up without restarting the monitor.
+function Get-MonitorRefillStrategyPath([string]$Path) {
+    Join-Path (Split-Path -Parent $Path) 'refill-strategy.md'
+}
+
+# Read the operator refill strategy. Returns $null when the file is missing or
+# blank; otherwise the trimmed text and a short hash of the full text.
+function Read-MonitorRefillStrategy([string]$Path) {
+    $strategyPath = Get-MonitorRefillStrategyPath $Path
+    if (-not (Test-Path -LiteralPath $strategyPath -PathType Leaf)) { return $null }
+    $full = ([System.IO.File]::ReadAllText($strategyPath)).Trim()
+    if (-not $full) { return $null }
+    [pscustomobject]@{
+        Path = $strategyPath
+        Text = $full
+        Hash = (Get-TextShortHash $full)
+    }
+}
+
+function Invoke-FeederProposer([string]$Path, [int]$Lane, [int]$Count, [string]$StrategyPath = '') {
     $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss-fff', [System.Globalization.CultureInfo]::InvariantCulture)
     $proposalPath = Join-Path (Join-Path (Split-Path -Parent $Path) 'proposals') ('feeder-lane{0}-{1}.json' -f $Lane, $stamp)
     $proposer = Join-Path $script:MonitorScriptRoot 'queue-proposer.ps1'
+    $arguments = @('-QueuePath', $Path, '-Lane', $Lane, '-Count', $Count, '-ProposalPath', $proposalPath)
+    if ($StrategyPath) { $arguments += @('-StrategyPath', $StrategyPath) }
     # Out-Host keeps the child's success-stream output out of this pass line
     # while still showing it to the operator.
-    & $proposer -QueuePath $Path -Lane $Lane -Count $Count -ProposalPath $proposalPath | Out-Host
+    & $proposer @arguments | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "queue-proposer exited with code $LASTEXITCODE" }
     if (-not (Test-Path -LiteralPath $proposalPath)) {
         throw "queue-proposer wrote no proposal at $proposalPath"
@@ -1062,6 +1088,10 @@ function Invoke-FeederPass {
         [int]$MaxCooldownMinutes = 240
     )
     $queue = Read-FeederQueue $Path
+    $strategy = Read-MonitorRefillStrategy $Path
+    $strategyPath = if ($strategy) { $strategy.Path } else { '' }
+    $strategyNote = if ($strategy) { '; strategy {0}' -f $strategy.Hash } else { '' }
+    $strategyParen = if ($strategy) { ' (strategy {0})' -f $strategy.Hash } else { '' }
     $decisions = foreach ($managedLane in $Lanes) {
         Get-FeederLaneDecision -Queue $queue -Lane $managedLane -Threshold $Threshold `
             -Count $Count -CooldownMinutes $CooldownMinutes -DryRun $DryRun `
@@ -1071,12 +1101,15 @@ function Invoke-FeederPass {
     $parts = [System.Collections.Generic.List[string]]::new()
     foreach ($decision in @($decisions)) {
         $text = $decision.Text
+        if ($decision.Action -eq 'dry-run' -and $strategy) {
+            $text = '{0} with strategy {1}' -f $text, $strategy.Hash
+        }
         if ($decision.Attempt) {
             # The cooldown starts when the top-up is attempted, including a
             # failed one, so a persistent failure is not retried every pass.
             $script:FeederLastAttempt[[int]$decision.Lane] = [DateTime]::UtcNow
             try {
-                $proposalPath = Invoke-FeederProposer -Path $Path -Lane ([int]$decision.Lane) -Count $Count
+                $proposalPath = Invoke-FeederProposer -Path $Path -Lane ([int]$decision.Lane) -Count $Count -StrategyPath $strategyPath
                 Invoke-FeederApply -Path $Path -ProposalPath $proposalPath
                 # Re-read and measure the runnable gain so a top-up that adds
                 # only dependency-blocked work backs off instead of rerunning
@@ -1087,16 +1120,16 @@ function Invoke-FeederPass {
                 $next = Get-FeederNextZeroGain $state.Count ([int]$decision.Depth) $afterDepth
                 $script:FeederBackoff[[int]$decision.Lane] = [pscustomobject]@{ Count = $next; Depth = $afterDepth }
                 if ($next -eq 0) {
-                    $text = 'topped up (proposal {0}; depth {1}->{2})' -f `
-                        (Split-Path -Leaf $proposalPath), $decision.Depth, $afterDepth
+                    $text = 'topped up (proposal {0}{1}; depth {2}->{3})' -f `
+                        (Split-Path -Leaf $proposalPath), $strategyNote, $decision.Depth, $afterDepth
                 } else {
                     $effective = [int](Get-FeederEffectiveCooldown $CooldownMinutes $next $MaxCooldownMinutes)
-                    $text = 'topped up (proposal {0}; no runnable gain, depth {1}; backoff {2} min)' -f `
-                        (Split-Path -Leaf $proposalPath), $afterDepth, $effective
+                    $text = 'topped up (proposal {0}{1}; no runnable gain, depth {2}; backoff {3} min)' -f `
+                        (Split-Path -Leaf $proposalPath), $strategyNote, $afterDepth, $effective
                 }
             } catch {
                 $message = ($_.Exception.Message -replace '\s+', ' ').Trim()
-                $text = "top-up failed: $message"
+                $text = 'top-up failed{0}: {1}' -f $strategyParen, $message
             }
         }
         $parts.Add(('lane {0} depth {1}: {2}' -f $decision.Lane, $decision.Depth, $text))
@@ -1420,6 +1453,27 @@ function Invoke-MonitorSelfTests {
         Assert-MonitorTrue ($feederLine -match '^lane 1 depth 3: ') 'feeder-dry-run' 'the pass text is untimestamped and names the depth'
         Assert-MonitorTrue ($feederLine -match 'lane 2 depth 1: dry-run: would run queue-proposer -Lane 2 -Count 2') 'feeder-dry-run' 'the pass text names the decision'
         Write-Host 'PASS feeder-dry-run'
+
+        # --- refill-strategy -------------------------------------------------
+        $strategyPath = Get-MonitorRefillStrategyPath $feederQueuePath
+        Assert-MonitorEqual $strategyPath (Join-Path $feederDir 'refill-strategy.md') 'refill-strategy' 'the strategy file sits beside the queue'
+        Assert-MonitorTrue ($null -eq (Read-MonitorRefillStrategy $feederQueuePath)) 'refill-strategy' 'a missing strategy file reads as none'
+        Set-Content -LiteralPath $strategyPath -Value "  `n`t" -Encoding utf8NoBOM -NoNewline
+        Assert-MonitorTrue ($null -eq (Read-MonitorRefillStrategy $feederQueuePath)) 'refill-strategy' 'a blank strategy file reads as none'
+        Set-Content -LiteralPath $strategyPath -Value "Prefer docs tasks.`nAvoid sdk/." -Encoding utf8NoBOM
+        $strategy = Read-MonitorRefillStrategy $feederQueuePath
+        Assert-MonitorTrue ($null -ne $strategy) 'refill-strategy' 'a strategy file reads'
+        Assert-MonitorEqual $strategy.Text "Prefer docs tasks.`nAvoid sdk/." 'refill-strategy' 'the strategy text is trimmed'
+        Assert-MonitorEqual $strategy.Hash (Get-TextShortHash $strategy.Text) 'refill-strategy' 'the hash covers the strategy text'
+        $strategyLine = Invoke-FeederPass -Path $feederQueuePath -Lanes @(1, 2) -Threshold 2 -Count 2 `
+            -CooldownMinutes 15 -DryRun $true
+        Assert-MonitorTrue ($strategyLine -match ('lane 2 depth 1: dry-run: would run queue-proposer -Lane 2 -Count 2 with strategy ' + $strategy.Hash)) 'refill-strategy' 'a dry run names the strategy hash'
+        Assert-MonitorTrue ($strategyLine -match 'lane 1 depth 3: none \(above threshold 2\); lane 2') 'refill-strategy' 'a lane above the threshold does not name the strategy'
+        Remove-Item -LiteralPath $strategyPath -Force
+        $noStrategyLine = Invoke-FeederPass -Path $feederQueuePath -Lanes @(1, 2) -Threshold 2 -Count 2 `
+            -CooldownMinutes 15 -DryRun $true
+        Assert-MonitorTrue ($noStrategyLine -notmatch 'strategy') 'refill-strategy' 'no strategy file leaves the pass text unchanged'
+        Write-Host 'PASS refill-strategy'
 
         # --- feeder-cooldown -------------------------------------------------
         $attempts = @{}

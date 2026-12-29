@@ -6223,7 +6223,7 @@ function Invoke-SplitSelfTests {
     $expectedByModule = [ordered]@{
         'queue-store.ps1' = @(
             'Assert-QueueNumber', 'Get-TaskLane', 'Get-TaskBranchError', 'Get-UtcNow',
-            'Get-LogTimestamp', 'Format-LogLine', 'Format-TaskBoundary', 'Write-Stamped',
+            'Get-LogTimestamp', 'Get-TextShortHash', 'Format-LogLine', 'Format-TaskBoundary', 'Write-Stamped',
             'Ensure-QueueDirectory', 'Get-LogDirectory', 'Ensure-LogDirectory',
             'Get-SafeTaskLogId', 'Start-TaskLog', 'Write-RunnerLog', 'Write-TaskBoundary',
             'Remove-CredentialText', 'Read-Queue', 'Get-TaskDependencyIds',
@@ -6358,7 +6358,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 259'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 260'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })

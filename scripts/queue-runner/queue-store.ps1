@@ -32,6 +32,18 @@ function Get-UtcNow { [DateTime]::UtcNow.ToString('o') }
 
 function Get-LogTimestamp { (Get-Date).ToString('HH:mm:ss') }
 
+# Short stable hash (first 8 hex chars of SHA-256) for logging a text blob such
+# as the refill strategy without echoing its content.
+function Get-TextShortHash([string]$Text) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes([string]$Text))
+        ([System.BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant().Substring(0, 8)
+    } finally {
+        $sha.Dispose()
+    }
+}
+
 # Log4j-style line: "<local time> <actor (padded)>: <stage (padded)> - <message>".
 # The actor and stage are padded so the messages line up; long values are not
 # truncated, they simply push the message out.
