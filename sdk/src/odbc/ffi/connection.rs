@@ -1036,9 +1036,11 @@ pub unsafe extern "system" fn SQLGetFunctions(
                     return SQL_SUCCESS;
                 }
 
-                // The sidecar's `unimplemented_functions` advertisement rides the
-                // handshake; a missing, host-only, or idle-closed environment yields
-                // the default (empty) capabilities, so no override applies.
+                // The sidecar's capability and `unimplemented_functions`
+                // advertisements ride the handshake; a missing, host-only, or
+                // idle-closed environment yields the default capabilities, which
+                // withhold `supports_browse_connect` (so `SQLBrowseConnect` is
+                // reported `SQL_FALSE`) and list nothing unimplemented.
                 let capabilities = dbc.capabilities();
 
                 match function_id {
