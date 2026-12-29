@@ -33,7 +33,7 @@ Q3,issue,open,testing,medium,M,2026-12-27,Fixed sleeps used as synchronization w
 Q4,issue,open,testing,medium,M,2026-12-27,Idle-close negative windows and reconnect race never prove a close,,,PT-30,2026-12-27
 Q5,issue,open,testing,medium,M,2026-12-27,"`PENDING_REPLAY` test asserts only `is_err()`, not the deviation",,,PT-30,2026-12-27
 Q6,issue,open,testing,medium,L,2026-12-27,`tools/perf` tests have no CI runner; clippy excludes the crate,,,"PT-21, PT-30",2026-12-27
-S11,issue,open,security,medium,M,2026-12-27,`SetupProvider` exe is spawned with no DACL or SHA-256 check,,,PT-12,2026-12-27
+S11,issue,resolved,security,medium,M,2026-12-27,`SetupProvider` exe is spawned with no DACL or SHA-256 check,,,PT-12,2026-12-29
 T1,issue,open,concurrency,medium,M,2026-12-27,OAuth shared-flight wait holds a per-key mutex across network/consent I/O and ignores cancel,,,PT-29,2026-12-27
 T2,issue,open,concurrency,medium,M,2026-12-27,"Cancel during the pre-publish window (reopen, marker drop) is lost",,,PT-29,2026-12-27
 T3,issue,open,concurrency,medium,M,2026-12-27,`cancel_queued` sets the flag without waking the slot waiter,,,PT-29,2026-12-27
