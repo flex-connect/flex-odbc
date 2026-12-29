@@ -26,6 +26,10 @@ const DISCOVERY_TTL: Duration = Duration::from_secs(300);
 /// The fixed entry bound, the same as the persistent token store's cap.
 const MAX_ENTRIES: usize = crate::oauth::protected_store::MAX_ENTRIES;
 
+/// The bounded slice a follower waits on the flight condition variable before
+/// re-checking its caller's cancellation predicate.
+const DISCOVERY_WAIT_INTERVAL: Duration = Duration::from_millis(5);
+
 /// The endpoints discovery supplies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DiscoveryMetadata {
@@ -116,6 +120,7 @@ impl DiscoveryCache {
     fn acquire<F>(
         &self,
         key: &str,
+        cancel: &dyn Fn() -> bool,
         clock: &dyn Fn() -> Duration,
         reuse_fresh: bool,
         fetch: F,
@@ -171,7 +176,13 @@ impl DiscoveryCache {
                 if let Some(result) = published.as_ref() {
                     return result.clone();
                 }
-                published = flight.done.wait_recover(published);
+                if cancel() {
+                    return Err(AuthError::timeout("the OIDC discovery wait was canceled"));
+                }
+                let (guard, _) = flight
+                    .done
+                    .wait_timeout_recover(published, DISCOVERY_WAIT_INTERVAL);
+                published = guard;
             }
         }
     }
@@ -280,8 +291,9 @@ pub(crate) fn discover(
     transport: &dyn HttpTransport,
     timeout: Duration,
     clock: &dyn Fn() -> Duration,
+    cancel: &dyn Fn() -> bool,
 ) -> Result<DiscoveryMetadata, AuthError> {
-    discover_with_cache(global_cache(), point, transport, timeout, clock)
+    discover_with_cache(global_cache(), point, transport, timeout, clock, cancel)
 }
 
 /// Fetch or reuse metadata against an explicit cache and clock source.
@@ -294,12 +306,15 @@ pub(crate) fn discover_with_cache(
     transport: &dyn HttpTransport,
     timeout: Duration,
     clock: &dyn Fn() -> Duration,
+    cancel: &dyn Fn() -> bool,
 ) -> Result<DiscoveryMetadata, AuthError> {
     let key = point.cache_key();
     if let Some(metadata) = cache.fresh(key, clock()) {
         return Ok(metadata);
     }
-    cache.acquire(key, clock, true, || fetch(point, transport, timeout))
+    cache.acquire(key, cancel, clock, true, || {
+        fetch(point, transport, timeout)
+    })
 }
 
 /// Force one metadata re-fetch, bypassing the freshness check, against an
@@ -310,8 +325,9 @@ pub(crate) fn refetch_with_cache(
     transport: &dyn HttpTransport,
     timeout: Duration,
     clock: &dyn Fn() -> Duration,
+    cancel: &dyn Fn() -> bool,
 ) -> Result<DiscoveryMetadata, AuthError> {
-    cache.acquire(point.cache_key(), clock, false, || {
+    cache.acquire(point.cache_key(), cancel, clock, false, || {
         fetch(point, transport, timeout)
     })
 }
@@ -351,6 +367,7 @@ pub(crate) struct TokenFailureRefetch<'a> {
     transport: &'a dyn HttpTransport,
     timeout: Duration,
     clock: &'a dyn Fn() -> Duration,
+    cancel: &'a dyn Fn() -> bool,
 }
 
 impl<'a> TokenFailureRefetch<'a> {
@@ -360,6 +377,7 @@ impl<'a> TokenFailureRefetch<'a> {
         transport: &'a dyn HttpTransport,
         timeout: Duration,
         clock: &'a dyn Fn() -> Duration,
+        cancel: &'a dyn Fn() -> bool,
     ) -> Self {
         Self {
             cache,
@@ -367,6 +385,7 @@ impl<'a> TokenFailureRefetch<'a> {
             transport,
             timeout,
             clock,
+            cancel,
         }
     }
 
@@ -388,6 +407,7 @@ impl<'a> TokenFailureRefetch<'a> {
                 self.transport,
                 self.timeout,
                 self.clock,
+                self.cancel,
             ));
         }
         token
@@ -564,7 +584,19 @@ mod tests {
         timeout: Duration,
         clock: &dyn Fn() -> Duration,
     ) -> Result<DiscoveryMetadata, AuthError> {
-        super::discover_with_cache(cache, &issuer_point(issuer), transport, timeout, clock)
+        discover_with_cache_never(cache, &issuer_point(issuer), transport, timeout, clock)
+    }
+
+    /// The point form of [`super::discover_with_cache`] with a never-cancelled
+    /// predicate for the existing non-cancel tests.
+    fn discover_with_cache_never(
+        cache: &DiscoveryCache,
+        point: &DiscoveryPoint,
+        transport: &dyn HttpTransport,
+        timeout: Duration,
+        clock: &dyn Fn() -> Duration,
+    ) -> Result<DiscoveryMetadata, AuthError> {
+        super::discover_with_cache(cache, point, transport, timeout, clock, &|| false)
     }
 
     fn response(body: &str) -> Result<HttpResponse, HttpError> {
@@ -1149,6 +1181,7 @@ mod tests {
             &transport,
             TIMEOUT,
             &clock,
+            &|| false,
         );
         let guarded = refetch.guard(true, token_attempt(&transport));
         assert_eq!(guarded.expect_err("the original error").sql_state, "08001");
@@ -1197,6 +1230,7 @@ mod tests {
             &transport,
             TIMEOUT,
             &clock,
+            &|| false,
         );
         let guarded = refetch.guard(true, token_attempt(&transport));
         assert_eq!(guarded.expect_err("the original error").sql_state, "08001");
@@ -1243,6 +1277,7 @@ mod tests {
             &transport,
             TIMEOUT,
             &clock,
+            &|| false,
         );
 
         for error in [
@@ -1291,6 +1326,7 @@ mod tests {
             &transport,
             TIMEOUT,
             &clock,
+            &|| false,
         );
         let guarded: Result<(), AuthError> = refetch.guard(false, Err(AuthError::transport("x")));
         assert_eq!(guarded.expect_err("the original error").sql_state, "08001");
@@ -1303,7 +1339,7 @@ mod tests {
         let point = DiscoveryPoint::new(Some(url), None).expect("discovery URL point");
         let transport = FakeTransport::responding(&issuer_document("https://adopted.example"));
 
-        let metadata = super::discover_with_cache(
+        let metadata = discover_with_cache_never(
             &DiscoveryCache::new(),
             &point,
             &transport,
@@ -1392,8 +1428,10 @@ mod tests {
             r#"{"issuer":"https://issuer.example","token_endpoint":"https://issuer.example/token","device_authorization_endpoint":"https://issuer.example/device"}"#,
         );
         let endpoints =
-            crate::odbc::auth::resolve_endpoints(&config, &transport, &|| Duration::ZERO)
-                .expect("device discovery");
+            crate::odbc::auth::resolve_endpoints(&config, &transport, &|| Duration::ZERO, &|| {
+                false
+            })
+            .expect("device discovery");
         assert_eq!(
             transport.requests(),
             vec![discovery_url.to_owned()],
@@ -1423,8 +1461,10 @@ mod tests {
         .expect("complete device provider config");
         let transport = FakeTransport::responding("{}");
         let endpoints =
-            crate::odbc::auth::resolve_endpoints(&config, &transport, &|| Duration::ZERO)
-                .expect("complete endpoints");
+            crate::odbc::auth::resolve_endpoints(&config, &transport, &|| Duration::ZERO, &|| {
+                false
+            })
+            .expect("complete endpoints");
         assert!(
             transport.requests().is_empty(),
             "complete provider endpoints must not run discovery"
@@ -1491,7 +1531,7 @@ mod tests {
             "https://other.example/authorize",
             "https://other.example/token",
         ));
-        let error = super::discover_with_cache(
+        let error = discover_with_cache_never(
             &DiscoveryCache::new(),
             &point,
             &mismatch,
@@ -1506,7 +1546,7 @@ mod tests {
             "https://issuer.example/authorize",
             "https://issuer.example/token",
         ));
-        super::discover_with_cache(
+        discover_with_cache_never(
             &DiscoveryCache::new(),
             &point,
             &normalized,
@@ -1521,7 +1561,7 @@ mod tests {
         let point = DiscoveryPoint::new(Some("https://discovery.example/oidc-config"), None)
             .expect("point");
         let transport = FakeTransport::responding(&issuer_document(OTHER_ISSUER));
-        let metadata = super::discover_with_cache(
+        let metadata = discover_with_cache_never(
             &DiscoveryCache::new(),
             &point,
             &transport,
@@ -1549,7 +1589,7 @@ mod tests {
         .expect("point");
         assert_eq!(first.cache_key(), "https://issuer.example");
         let transport = FakeTransport::responding(&issuer_document(ISSUER));
-        super::discover_with_cache(
+        discover_with_cache_never(
             &cache,
             &first,
             &transport,
@@ -1557,7 +1597,7 @@ mod tests {
             &constant(Duration::ZERO),
         )
         .expect("first");
-        super::discover_with_cache(
+        discover_with_cache_never(
             &cache,
             &second,
             &transport,
@@ -1573,7 +1613,7 @@ mod tests {
             DiscoveryPoint::new(Some("https://discovery.example/config"), None).expect("point");
         assert_eq!(point.cache_key(), "https://discovery.example/config");
         let transport = FakeTransport::responding(&issuer_document(OTHER_ISSUER));
-        super::discover_with_cache(
+        discover_with_cache_never(
             &cache,
             &point,
             &transport,
@@ -1581,7 +1621,7 @@ mod tests {
             &constant(Duration::ZERO),
         )
         .expect("first");
-        super::discover_with_cache(
+        discover_with_cache_never(
             &cache,
             &point,
             &transport,
@@ -1591,7 +1631,7 @@ mod tests {
         .expect("the same URL reuses the entry");
         assert_eq!(transport.gets(), 1);
         let other = DiscoveryPoint::new(Some("https://other.example/config"), None).expect("point");
-        super::discover_with_cache(
+        discover_with_cache_never(
             &cache,
             &other,
             &transport,
@@ -1608,7 +1648,7 @@ mod tests {
         let point = DiscoveryPoint::new(Some(url), None).expect("point");
         let transport = FakeTransport::responding(&issuer_document(OTHER_ISSUER));
         let cache = DiscoveryCache::new();
-        super::discover_with_cache(
+        discover_with_cache_never(
             &cache,
             &point,
             &transport,
@@ -1618,7 +1658,8 @@ mod tests {
         .expect("seed");
 
         let clock = constant(Duration::from_secs(10));
-        let refetch = TokenFailureRefetch::new(&cache, Some(point), &transport, TIMEOUT, &clock);
+        let refetch =
+            TokenFailureRefetch::new(&cache, Some(point), &transport, TIMEOUT, &clock, &|| false);
         let guarded = refetch.guard(true, token_attempt(&transport));
         assert_eq!(guarded.expect_err("the original error").sql_state, "08001");
         assert_eq!(transport.posts(), 1, "the token request is not retried");
@@ -1698,5 +1739,152 @@ mod tests {
             "the oldest entry is evicted first"
         );
         assert_eq!(cache.entries.lock_recover().len(), 64);
+    }
+
+    struct GateRelease(Option<std::sync::mpsc::Sender<()>>);
+
+    impl GateRelease {
+        fn new() -> (Self, std::sync::mpsc::Receiver<()>) {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            (Self(Some(sender)), receiver)
+        }
+
+        fn release(&mut self) {
+            if let Some(sender) = self.0.take() {
+                sender.send(()).unwrap_or(());
+            }
+        }
+    }
+
+    impl Drop for GateRelease {
+        fn drop(&mut self) {
+            self.release();
+        }
+    }
+
+    struct GatedTransport {
+        document: String,
+        requests: AtomicUsize,
+        entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl HttpTransport for GatedTransport {
+        fn get_json(&self, _: &str, _: Duration) -> Result<HttpResponse, HttpError> {
+            self.requests.fetch_add(1, Ordering::SeqCst);
+            if let Some(entered) = self.entered.lock_recover().take() {
+                entered.send(()).unwrap_or(());
+            }
+            self.release
+                .lock_recover()
+                .recv()
+                .expect("the discovery gate opens");
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: Zeroizing::new(self.document.as_bytes().to_vec()),
+            })
+        }
+
+        fn post_form(&self, _: &mut FormRequest, _: Duration) -> Result<HttpResponse, HttpError> {
+            panic!("discovery must not POST");
+        }
+    }
+
+    #[test]
+    fn discovery_follower_cancel_returns_hy008_while_the_leader_fetches() {
+        let cache = Arc::new(DiscoveryCache::new());
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (mut release, release_rx) = GateRelease::new();
+        let transport = Arc::new(GatedTransport {
+            document: issuer_document(ISSUER),
+            requests: AtomicUsize::new(0),
+            entered: Mutex::new(Some(entered_tx)),
+            release: Mutex::new(release_rx),
+        });
+        let point = issuer_point(ISSUER);
+        let leader = {
+            let cache = Arc::clone(&cache);
+            let transport = Arc::clone(&transport);
+            let point = point.clone();
+            std::thread::spawn(move || {
+                super::discover_with_cache(
+                    &cache,
+                    &point,
+                    &*transport,
+                    TIMEOUT,
+                    &|| Duration::ZERO,
+                    &|| false,
+                )
+            })
+        };
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the leader reached get_json");
+
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let waiter_cancel = Arc::clone(&cancelled);
+        let (result_tx, result_rx) = std::sync::mpsc::channel();
+        let waiter = {
+            let cache = Arc::clone(&cache);
+            let transport = Arc::clone(&transport);
+            let point = point.clone();
+            std::thread::spawn(move || {
+                let result = super::discover_with_cache(
+                    &cache,
+                    &point,
+                    &*transport,
+                    TIMEOUT,
+                    &|| Duration::ZERO,
+                    &|| waiter_cancel.load(Ordering::SeqCst),
+                );
+                drop(result_tx.send(result));
+            })
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while cache.waiters(ISSUER) == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the follower never waited on the flight"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let cancelled_at = std::time::Instant::now();
+        cancelled.store(true, Ordering::SeqCst);
+        let waiter_result = result_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the cancelled follower returns promptly");
+        let error = waiter_result.expect_err("a cancelled follower returns HY008");
+        assert_eq!(error.sql_state, "HY008");
+        assert!(
+            cancelled_at.elapsed() < Duration::from_secs(2),
+            "the follower observes the cancel while the leader fetches"
+        );
+        assert_eq!(transport.requests.load(Ordering::SeqCst), 1);
+
+        release.release();
+        let metadata = leader
+            .join()
+            .expect("leader thread")
+            .expect("the leader still completes");
+        assert_eq!(metadata.token_endpoint, "https://issuer.example/token");
+        waiter.join().expect("waiter thread");
+
+        let again = super::discover_with_cache(
+            &cache,
+            &point,
+            &*transport,
+            TIMEOUT,
+            &|| Duration::ZERO,
+            &|| false,
+        )
+        .expect("the leader stored the metadata");
+        assert_eq!(again, metadata);
+        assert_eq!(
+            transport.requests.load(Ordering::SeqCst),
+            1,
+            "a later acquisition serves the stored metadata with no second GET"
+        );
     }
 }

@@ -41,7 +41,7 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
 | T9 | low | T-RACE | code-path | `Channel::reserve_notice` bypasses `stop_claim` | `sdk/src/odbc/handles/channel.rs` |
 | T10 | low | T-RACE | code-path | `enumerate::establish` lacks the launcher `establishing` guard | `sdk/src/odbc/enumerate.rs` |
 
-### T1 — medium — `T-LOCK` — `code-path` — open
+### T1 — medium — `T-LOCK` — `code-path`
 
 - **Evidence.** `sdk/src/oauth/cache.rs:234-235` (`TokenCache::acquire` locks
   the per-key `flight` mutex and holds it through `fresh()` at `:277`),
@@ -80,7 +80,22 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
 - **Scope.** One reviewable PR (`sdk/src/oauth/cache.rs`,
   `sdk/src/oauth/discovery.rs`, `sdk/src/odbc/auth/oauth_flow.rs`,
   `sdk/src/odbc/connect.rs`).
-- **Status.** open.
+- **Status.** fixed (2026-12-29, task `feat-t1-oauth-flight-cancel`) —
+  `TokenCache::acquire` and `refresh_rejected` wait for the per-key flight with
+  a bounded `try_lock` loop that checks the caller's cancellation predicate and
+  returns `AuthError::timeout` (HY008) while the leader keeps running
+  (`sdk/src/oauth/cache.rs`); `DiscoveryCache::acquire` waits on `flight.done`
+  with `wait_timeout_recover` in a bounded cancel-checking loop
+  (`sdk/src/oauth/discovery.rs`); `oauth_flow` threads the connect/refresh
+  predicate through `resolve_endpoints`, `cache.acquire`, and
+  `refresh_rejected` (`sdk/src/odbc/auth/oauth_flow.rs`); the post-acquire
+  cancel check in `sdk/src/odbc/connect.rs` stays; tests
+  `acquire_waiter_cancel_returns_hy008_while_the_leader_publishes`,
+  `refresh_rejected_waiter_cancel_returns_hy008_while_the_leader_rotates`,
+  `discovery_follower_cancel_returns_hy008_while_the_leader_fetches`,
+  `acquire_oauth2_waiter_cancel_returns_hy008_while_the_leader_exchanges`,
+  `refresh_oauth2_waiter_cancel_returns_hy008_while_the_leader_refreshes`, and
+  `test-harness/tests/oauth_flight_cancel.rs`.
 
 ### T2 — medium — `T-RACE` — `code-path` — open
 
