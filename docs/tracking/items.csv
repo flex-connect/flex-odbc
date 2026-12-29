@@ -1,5 +1,4 @@
 id,kind,state,track,priority,effort,date,title,task,pr,plan,updated
-W34,issue,open,workflow,high,M,2026-12-29,"runner delivery guard and conflict repair fail on catch-up merges, behind branches, and denied git merge",,#1072,,2026-12-29
 G7-1,grooming,open,workflow,high,L,2026-12-27,"one model reviews its own work, and merges are automatic",,,PT-06,2026-12-27
 G7-3,grooming,open,workflow,high,L,2026-12-27,the frozen-fixture rule is not enforced on the main delivery path,,,PT-21,2026-12-27
 G7-6,grooming,open,workflow,high,L,2026-12-27,"""one ODBC function per PR"" is the rule, but recent PRs are large bundles",,,PT-21,2026-12-27
@@ -105,6 +104,7 @@ G3,grooming,accepted,tooling,low,S,2026-12-27,stale-DEF warning for `DEF-2026-12
 G4,grooming,accepted,tooling,low,S,2026-12-27,stale-DEF warning for `DEF-2026-12-24-browse-connect-pwd-residual`,,,,2026-12-27
 P23,issue,accepted,performance,low,M,2026-12-27,The reference samples cap pages at 2 rows.,,,PT-28,2026-12-27
 DEF-2026-12-24-browse-connect-pwd-residual,def,accepted,odbc,low,S,2026-12-24,"`browse_connect` still sends `PWD`, `ApiKey`, and `AccessToken` in `in_connection_string`",,,,2026-12-27
+W34,issue,resolved,workflow,high,M,2026-12-29,"runner delivery guard and conflict repair fail on catch-up merges, behind branches, and denied git merge",,#1072,,2026-12-29
 FL1,issue,resolved,flaky-tests,high,S,2026-12-28,Flaky launch_echoed_launch_material_is_redacted_in_the_diagnostic ABI test reports Timeout instead of NotReady,FL1,,,2026-12-28
 C4-2,issue,resolved,compliance,high,M,2026-12-27,"autocommit, SQLEndTran, and SQL_TXN_CAPABLE disagree.",,,PT-04,2026-12-29
 C5,issue,resolved,compliance,high,S,2026-12-27,gRPC DeadlineExceeded is treated as a fatal protocol error (08S01) instead of a timeout (HYT00).,,,PT-01,2026-12-28
@@ -120,6 +120,7 @@ S10,issue,resolved,security,high,S,2026-12-27,"A gRPC `DeadlineExceeded` maps to
 W23,issue,resolved,workflow,high,L,2026-12-27,workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift,,,"PT-06, PT-21",2026-12-29
 W32,issue,resolved,workflow,medium,M,2026-12-29,early PR submission does not detect merge conflicts until review finishes,,,,2026-12-29
 W33,issue,resolved,workflow,medium,M,2026-12-29,queue-monitor cannot repair replay-induced fixture-freeze and reviewer-tree blocks,,,,2026-12-29
+W37,issue,resolved,workflow,medium,S,2026-12-29,queue-monitor refill has no operator strategy channel,,,,2026-12-29
 A3,issue,resolved,ffi,medium,M,2026-12-27,overlapping dialogs can leave the window class registered with a stale `WNDPROC`,,,PT-13,2026-12-29
 A4,issue,resolved,ffi,medium,M,2026-12-27,setup provider pipe threads detach without a module pin when the job object is unavailable,,,PT-13,2026-12-29
 C6,issue,resolved,compliance,medium,M,2026-12-27,many defined SQLGetInfo types still return the format default.,,,PT-10,2026-12-29

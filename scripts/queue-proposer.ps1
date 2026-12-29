@@ -38,6 +38,12 @@ operations, and refuses a proposal that names another lane, carries an update
 or a remove, or exceeds the add bound. `scripts/queue-monitor.ps1` runs it this
 way.
 
+`-StrategyPath <path>` reads an operator refill strategy file (trimmed, capped
+at 4000 characters) and inserts it into the prompt as an advisory section; the
+lane, count, schema, and safety rules still bind. A missing or blank file adds
+no section. The `proposal written` line names `strategy <hash>` (first 8 hex
+characters of the SHA-256 of the full trimmed text) or `strategy none`.
+
 .EXAMPLE
 .\scripts\queue-proposer.ps1
 .\scripts\queue-proposer.ps1 -QueuePath '.\.local\queue\tasks.json'
@@ -53,6 +59,7 @@ param(
     [int]$Lane = 0,
     [int]$Count = 2,
     [string]$ProposalPath = '',
+    [string]$StrategyPath = '',
     [switch]$SelfTest
 )
 
@@ -69,6 +76,7 @@ $proposerLane = $Lane
 $proposerCount = $Count
 $proposerCountSet = $PSBoundParameters.ContainsKey('Count')
 $proposerProposalPath = $ProposalPath
+$proposerStrategyPath = $StrategyPath
 $proposerSelfTest = [bool]$SelfTest
 
 # Load the queue and IPC helpers from the runner. Its main entrypoint does not
@@ -82,6 +90,7 @@ $AddsOnly = $proposerAddsOnly
 $Lane = $proposerLane
 $Count = $proposerCount
 $ProposalPath = $proposerProposalPath
+$StrategyPath = $proposerStrategyPath
 $SelfTest = $proposerSelfTest
 
 if ($Lane -notin 0, 1, 2) {
@@ -100,6 +109,7 @@ $script:ProposalUpdateFields = @(
     'title', 'goal', 'phase', 'reference_url', 'spec', 'branch',
     'depends_on', 'queue', 'touches', 'closes', 'notes'
 )
+$script:ProposerStrategyMaxChars = 4000
 
 function Get-ProposalDirectory([string]$Path) {
     Join-Path (Split-Path -Parent $Path) 'proposals'
@@ -313,6 +323,35 @@ function Invoke-ProposerSelfTests {
         Assert-ProposalTrue $threw 'brief-resolution' 'a missing brief throws'
         Write-Host 'PASS brief-resolution'
 
+        # --- strategy --------------------------------------------------------
+        $strategyMissing = Join-Path $testDir 'no-strategy.md'
+        Assert-ProposalTrue ($null -eq (Read-ProposerStrategy $strategyMissing)) 'strategy' 'a missing strategy file reads as none'
+        Assert-ProposalTrue ($null -eq (Read-ProposerStrategy '')) 'strategy' 'an empty strategy path reads as none'
+        $strategyBlank = Join-Path $testDir 'blank-strategy.md'
+        Set-Content -LiteralPath $strategyBlank -Value "  `n`t`n" -Encoding utf8NoBOM -NoNewline
+        Assert-ProposalTrue ($null -eq (Read-ProposerStrategy $strategyBlank)) 'strategy' 'a blank strategy file reads as none'
+        $strategyFile = Join-Path $testDir 'refill-strategy.md'
+        Set-Content -LiteralPath $strategyFile -Value "Prefer docs tasks.`nAvoid touching sdk/." -Encoding utf8NoBOM
+        $strategy = Read-ProposerStrategy $strategyFile
+        Assert-ProposalTrue ($null -ne $strategy) 'strategy' 'a strategy file reads'
+        Assert-ProposalEqual $strategy.Text "Prefer docs tasks.`nAvoid touching sdk/." 'strategy' 'the strategy text is trimmed'
+        Assert-ProposalTrue (-not $strategy.Truncated) 'strategy' 'a short strategy is not truncated'
+        Assert-ProposalEqual $strategy.Hash (Get-TextShortHash $strategy.Text) 'strategy' 'the hash covers the strategy text'
+        $section = Get-ProposerStrategySection $strategy $strategyFile
+        Assert-ProposalTrue ($section -match 'Operator refill strategy') 'strategy' 'the prompt section names the strategy'
+        Assert-ProposalTrue ($section -match 'Prefer docs tasks') 'strategy' 'the prompt section carries the strategy text'
+        Assert-ProposalTrue ($section -match [regex]::Escape($strategyFile)) 'strategy' 'the prompt section names the strategy file'
+        Assert-ProposalEqual (Get-ProposerStrategySection $null $strategyFile) '' 'strategy' 'no strategy yields no prompt section'
+        $longFile = Join-Path $testDir 'long-strategy.md'
+        $longText = 'x' * ($script:ProposerStrategyMaxChars + 50)
+        Set-Content -LiteralPath $longFile -Value $longText -Encoding utf8NoBOM -NoNewline
+        $long = Read-ProposerStrategy $longFile
+        Assert-ProposalTrue $long.Truncated 'strategy' 'a strategy over the cap is truncated'
+        Assert-ProposalEqual $long.Text.Length $script:ProposerStrategyMaxChars 'strategy' 'the truncated strategy stops at the cap'
+        Assert-ProposalEqual $long.Hash (Get-TextShortHash $longText) 'strategy' 'the hash covers the full strategy text'
+        Assert-ProposalTrue ((Get-ProposerStrategySection $long $longFile) -match '\(truncated\)') 'strategy' 'the prompt section marks a truncated strategy'
+        Write-Host 'PASS strategy'
+
         # --- shape-validation ----------------------------------------------
         $goodPath = Join-Path $testDir 'good.json'
         Write-ProposalJson $goodPath ([pscustomobject]@{
@@ -458,6 +497,39 @@ example sample text, not a proposal
     Write-Host 'all queue-proposer self-tests passed'
 }
 
+# Read the operator refill strategy file. Returns $null when the path is empty,
+# missing, or blank; otherwise the trimmed text, a short hash of the full text
+# for logging, and whether the prompt text was truncated to the cap.
+function Read-ProposerStrategy([string]$Path) {
+    if (-not $Path) { return $null }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    $full = ([System.IO.File]::ReadAllText($Path)).Trim()
+    if (-not $full) { return $null }
+    $text = $full
+    $truncated = $false
+    if ($text.Length -gt $script:ProposerStrategyMaxChars) {
+        $text = $text.Substring(0, $script:ProposerStrategyMaxChars).TrimEnd()
+        $truncated = $true
+    }
+    [pscustomobject]@{
+        Text = $text
+        Hash = (Get-TextShortHash $full)
+        Truncated = $truncated
+    }
+}
+
+# The prompt section that carries the operator refill strategy, or '' when no
+# strategy applies. The strategy is advisory: the lane, count, schema, and
+# safety rules in the rest of the brief still bind.
+function Get-ProposerStrategySection($Strategy, [string]$Path) {
+    if (-not $Strategy) { return '' }
+    $note = if ($Strategy.Truncated) { ' (truncated)' } else { '' }
+    @"
+Operator refill strategy (from $Path$note; follow it when choosing which tasks to add, within the lane, count, schema, and safety rules above):
+$($Strategy.Text)
+"@
+}
+
 function Invoke-ProposerMain {
     $agentDirectory = Join-Path $script:RepoRoot '.claude\agents'
     $briefFile = Resolve-ProposerBriefPath $agentDirectory
@@ -485,6 +557,13 @@ function Invoke-ProposerMain {
     } else {
         ''
     }
+    $strategy = $null
+    $strategyPath = ''
+    if ($StrategyPath) {
+        $strategyPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StrategyPath)
+        $strategy = Read-ProposerStrategy $strategyPath
+    }
+    $strategyLine = Get-ProposerStrategySection $strategy $strategyPath
     $brief = @"
 Read $briefRelative and follow it exactly.
 Read the live queue at $QueuePath read-only. It currently holds $liveCount task(s). Never write tasks.json and never take its lock.
@@ -494,6 +573,7 @@ Print the proposal JSON as your FINAL answer inside one fenced code block: a lin
 Proposal schema: {"version":1,"created_at":"<ISO-8601 Z>","mode":"full"|"adds","operations":[{"op":"add","task":{...}},{"op":"update","id":"<id>","fields":{...}},{"op":"remove","id":"<id>"}]}
 $modeLine
 $laneLine
+$strategyLine
 Operations are applied in order. update accepts only title, goal, phase, reference_url, spec, branch, depends_on, queue, touches, closes, and notes; a claimed or otherwise non-pending task keeps its branch and queue.
 Assign lanes by dependency and file overlap, not by phase. The two lanes run concurrently, so two unfinished tasks that may be in flight together must have disjoint touches; overlapping tasks belong on the same lane, where they run in order. Use the phase split only as a tie-breaker when the file sets do not decide: implementation on lane 1, docs/specs on lane 2. A task with no queue field means lane 1; always emit the field.
 Never change queue for a task whose status is not pending: keep its recorded lane so an in-flight claim is not reassigned.
@@ -534,8 +614,10 @@ Do not implement, commit, push, or run builds.
     }
     $updateCount = @($operations | Where-Object { $_.op -eq 'update' }).Count
     $removeCount = @($operations | Where-Object { $_.op -eq 'remove' }).Count
-    Write-Stamped ("proposal written: {0} ({1} add, {2} update, {3} remove; log: {4})" -f `
-            $proposalPath, $adds.Count, $updateCount, $removeCount, $script:LogPath)
+    $strategyNote = if ($strategy) { 'strategy {0}' -f $strategy.Hash } elseif ($StrategyPath) { 'strategy none' } else { '' }
+    $strategySuffix = if ($strategyNote) { "; $strategyNote" } else { '' }
+    Write-Stamped ("proposal written: {0} ({1} add, {2} update, {3} remove; log: {4}{5})" -f `
+            $proposalPath, $adds.Count, $updateCount, $removeCount, $script:LogPath, $strategySuffix)
 }
 
 if ($MyInvocation.InvocationName -eq '.') { return }
