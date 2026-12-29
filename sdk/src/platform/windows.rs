@@ -121,6 +121,45 @@ pub(crate) enum PinSite {
 #[cfg(windows)]
 static PINNED_SITES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// Test-only fault injection: the site whose [`pin_module`] call fails, or 0.
+#[cfg(all(windows, test))]
+static PIN_FAILURE_SITE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Test-only count of [`Job::terminate`] calls.
+#[cfg(all(windows, test))]
+static JOB_TERMINATIONS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Restores the test-only pin state when dropped.
+#[cfg(all(windows, test))]
+struct PinFailureGuard {
+    previous_pinned: u32,
+}
+
+#[cfg(all(windows, test))]
+impl Drop for PinFailureGuard {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering;
+
+        PIN_FAILURE_SITE.store(0, Ordering::Release);
+        PINNED_SITES.store(self.previous_pinned, Ordering::Release);
+    }
+}
+
+/// Test-only seam on the re-exported [`PinSite`]: make [`pin_module`] fail for
+/// this site until the returned guard drops, and report the site unpinned for
+/// that span.
+#[cfg(all(windows, test))]
+impl PinSite {
+    pub(crate) fn force_failure_for_test(self) -> impl Drop {
+        use std::sync::atomic::Ordering;
+
+        let previous_pinned = PINNED_SITES.load(Ordering::Acquire);
+        PINNED_SITES.store(previous_pinned & !(1u32 << self as u32), Ordering::Release);
+        PIN_FAILURE_SITE.store(self as u32, Ordering::Release);
+        PinFailureGuard { previous_pinned }
+    }
+}
+
 /// Pin this module in the process before a site starts its first thread.
 ///
 /// A thread that outlives `SQLFreeHandle` must keep the DLL's code mapped, so
@@ -138,6 +177,12 @@ pub(crate) fn pin_module(site: PinSite) -> Result<(), PlatformError> {
     let bit = 1u32 << site as u32;
     if PINNED_SITES.load(Ordering::Acquire) & bit != 0 {
         return Ok(());
+    }
+    #[cfg(test)]
+    if PIN_FAILURE_SITE.load(Ordering::Acquire) == site as u32 {
+        return Err(PlatformError::ModulePin(
+            "injected module pin failure".to_owned(),
+        ));
     }
     let address = pin_module as *const () as *const u16;
     let mut handle = std::ptr::null_mut();
@@ -410,9 +455,19 @@ impl Job {
         use windows_sys::Win32::Foundation::HANDLE;
         use windows_sys::Win32::System::JobObjects::TerminateJobObject;
 
+        #[cfg(test)]
+        JOB_TERMINATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // SAFETY: `self.0` is the job handle created in `create`; a non-zero
         // exit code is required by the API.
         unsafe { TerminateJobObject(self.0 as HANDLE, 1) };
+    }
+}
+
+/// Test-only observation of [`Job::terminate`] calls.
+#[cfg(all(windows, test))]
+impl Job {
+    pub(crate) fn terminations_for_test() -> u32 {
+        JOB_TERMINATIONS.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
