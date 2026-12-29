@@ -313,9 +313,13 @@ mod tests {
         Cell, Column, DateValue, DecimalValue, TimeValue, TimestampValue, Value, ValueKind,
     };
 
-    use super::{ansi_part_boundary, cell_text, render_decimal, render_hex, render_sql_c_char};
-    use crate::odbc::convert::SqlValue;
-    use crate::odbc::convert::alloc_counter;
+    use super::{
+        CharacterSource, ansi_part_boundary, cell_text, render_character_text, render_decimal,
+        render_hex, render_sql_c_char,
+    };
+    use crate::odbc::convert::types::SQL_VARCHAR;
+    use crate::odbc::convert::value_from_cell;
+    use crate::odbc::convert::{SqlValue, alloc_counter};
 
     fn timestamp(nanosecond: u32) -> TimestampValue {
         TimestampValue {
@@ -619,5 +623,29 @@ mod tests {
         let copied = ansi_part_boundary(encoded, 4, 2, single_byte);
         assert_eq!(copied, 1);
         assert_eq!(&encoded[4..4 + copied], b"e");
+    }
+
+    #[test]
+    fn rendering_a_decoded_text_value_allocates_nothing() {
+        let column = Column {
+            name: "c".to_owned(),
+            type_code: i32::from(SQL_VARCHAR),
+            ..Default::default()
+        };
+        let cell = Cell {
+            null: false,
+            value: Some(Value {
+                kind: Some(ValueKind::Text("Alice".to_owned())),
+            }),
+        };
+        let value = value_from_cell(&column, &cell).unwrap();
+        let ((text, source), allocations) =
+            alloc_counter::count_allocations(|| render_character_text(&value, &column).unwrap());
+        assert_eq!(
+            allocations, 0,
+            "text rendering must borrow the decoded text"
+        );
+        assert_eq!(text, "Alice");
+        assert_eq!(source, CharacterSource::Character);
     }
 }

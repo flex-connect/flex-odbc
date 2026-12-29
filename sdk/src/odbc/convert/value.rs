@@ -255,7 +255,11 @@ fn is_leap_year(year: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{SqlValue, value_from_cell};
-    use crate::odbc::convert::types::{SQL_INTEGER, SQL_VARCHAR};
+    use crate::odbc::convert::alloc_counter::count_allocations;
+    use crate::odbc::convert::types::{
+        SQL_BINARY, SQL_BIT, SQL_DOUBLE, SQL_INTEGER, SQL_NUMERIC, SQL_TYPE_DATE, SQL_TYPE_TIME,
+        SQL_TYPE_TIMESTAMP, SQL_VARCHAR,
+    };
     use crate::odbc::domain::{
         Cell, Column, DateValue, DecimalValue, TimeValue, TimestampValue, Value, ValueKind,
     };
@@ -700,6 +704,70 @@ mod tests {
                 "type {type_code}: {}",
                 error.message
             );
+        }
+    }
+
+    #[test]
+    fn decoding_text_and_binary_cells_allocates_nothing() {
+        let text_column = column(SQL_VARCHAR, 0);
+        let text_cell = cell(ValueKind::Text("Alice".to_owned()));
+        let (_value, allocations) =
+            count_allocations(|| value_from_cell(&text_column, &text_cell).unwrap());
+        assert_eq!(allocations, 0, "text cell decode must borrow the text");
+
+        let binary_column = column(SQL_BINARY, 0);
+        let binary_cell = cell(ValueKind::Binary(vec![0, 1, 0xff]));
+        let (_value, allocations) =
+            count_allocations(|| value_from_cell(&binary_column, &binary_cell).unwrap());
+        assert_eq!(allocations, 0, "binary cell decode must borrow the bytes");
+    }
+
+    #[test]
+    fn decoding_scalar_cells_allocates_nothing() {
+        let cases = [
+            (SQL_INTEGER, 0, ValueKind::Integer(7)),
+            (SQL_DOUBLE, 0, ValueKind::DoubleValue(4.5)),
+            (
+                SQL_NUMERIC,
+                2,
+                ValueKind::DecimalValue(DecimalValue {
+                    unscaled: 500_000,
+                    scale: 2,
+                    unscaled_be: Vec::new(),
+                }),
+            ),
+            (SQL_BIT, 0, ValueKind::Bit(true)),
+            (
+                SQL_TYPE_TIMESTAMP,
+                0,
+                ValueKind::Timestamp(timestamp(2024, 2, 29, 123_456_789)),
+            ),
+            (
+                SQL_TYPE_DATE,
+                0,
+                ValueKind::Date(DateValue {
+                    year: 2024,
+                    month: 2,
+                    day: 29,
+                }),
+            ),
+            (
+                SQL_TYPE_TIME,
+                0,
+                ValueKind::Time(TimeValue {
+                    hour: 10,
+                    minute: 30,
+                    second: 0,
+                    nanosecond: 0,
+                }),
+            ),
+        ];
+        for (type_code, decimal_digits, kind) in cases {
+            let column = column(type_code, decimal_digits);
+            let cell = cell(kind);
+            let (_value, allocations) =
+                count_allocations(|| value_from_cell(&column, &cell).unwrap());
+            assert_eq!(allocations, 0, "SQL type {type_code} decode allocated");
         }
     }
 }

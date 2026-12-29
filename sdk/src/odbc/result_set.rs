@@ -2880,7 +2880,7 @@ mod tests {
     use crate::odbc::convert::types::{
         SQL_BIT, SQL_C_BINARY, SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP,
         SQL_C_WCHAR, SQL_GUID, SQL_INTEGER, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP,
-        SQL_WVARCHAR,
+        SQL_VARBINARY, SQL_WVARCHAR,
     };
     use crate::odbc::descriptor::ColumnBinding;
     use crate::odbc::diag::DiagSink;
@@ -3292,6 +3292,69 @@ mod tests {
             BoundRow::Row(RowOutcome::SuccessWithInfo) => SQL_SUCCESS_WITH_INFO,
             BoundRow::Row(RowOutcome::Error) | BoundRow::FunctionError => SQL_ERROR,
         }
+    }
+
+    /// Write one bound column of the positioned row, borrowing the row so a
+    /// clone is not counted, and return its outcome with the allocation count.
+    fn count_bound_write(
+        result_set: &ResultSet,
+        diags: &DiagSink,
+        target_type: i16,
+        data: &mut [u8],
+        buffer_length: SQLLEN,
+        indicator: &mut SQLLEN,
+    ) -> (BoundRow, usize) {
+        let row = result_set.cursor.current_row().expect("a positioned row");
+        let mut column_binding = binding(
+            data.as_mut_ptr() as usize,
+            buffer_length,
+            indicator as *mut SQLLEN as usize,
+        );
+        column_binding.target_type = target_type;
+        let bindings = [(1usize, column_binding)];
+        count_allocations(|| {
+            // SAFETY: each test sizes its buffers for its binding.
+            unsafe {
+                result_set.write_bound_row(
+                    diags,
+                    row,
+                    &bindings,
+                    BoundRowLayout {
+                        bind_type: 0,
+                        offset: 0,
+                        row_index: 0,
+                        bookmark: None,
+                        ard: None,
+                    },
+                    0,
+                )
+            }
+        })
+    }
+
+    /// Call `get_data_defaults` for column 1 and return its return code with
+    /// the allocation count.
+    fn counted_get_data(
+        result_set: &mut ResultSet,
+        diags: &DiagSink,
+        target_type: i16,
+        target: SQLPOINTER,
+        buffer_length: SQLLEN,
+        indicator: *mut SQLLEN,
+    ) -> (SQLRETURN, usize) {
+        count_allocations(|| {
+            // SAFETY: each test sizes its target buffer for its binding.
+            unsafe {
+                result_set.get_data_defaults(
+                    diags,
+                    1,
+                    target_type,
+                    target,
+                    buffer_length,
+                    indicator,
+                )
+            }
+        })
     }
 
     #[test]
@@ -5495,5 +5558,466 @@ mod tests {
             )
         };
         assert_eq!(code, SQL_NO_DATA);
+    }
+
+    #[test]
+    fn bound_fetch_text_to_wchar_allocates_nothing() {
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(-9),
+            one_cell(value::Kind::Text("Alice".to_owned())),
+        );
+        let mut data = [0xFFu8; 64];
+        let mut indicator: SQLLEN = -1;
+        let (outcome, allocations) = count_bound_write(
+            &result_set,
+            &diags,
+            SQL_C_WCHAR,
+            &mut data,
+            64,
+            &mut indicator,
+        );
+        assert_eq!(allocations, 0, "bound text to SQL_C_WCHAR allocated");
+        assert_eq!(outcome, BoundRow::Row(RowOutcome::Success));
+        assert_eq!(indicator, 10);
+        assert_eq!(
+            &data[..12],
+            &[
+                0x41, 0x00, 0x6c, 0x00, 0x69, 0x00, 0x63, 0x00, 0x65, 0x00, 0x00, 0x00
+            ]
+        );
+    }
+
+    #[test]
+    fn bound_fetch_text_to_char_allocates_nothing() {
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(-9),
+            one_cell(value::Kind::Text("Alice".to_owned())),
+        );
+        let mut data = [0xFFu8; 64];
+        let mut indicator: SQLLEN = -1;
+        let (outcome, allocations) = count_bound_write(
+            &result_set,
+            &diags,
+            SQL_C_CHAR,
+            &mut data,
+            64,
+            &mut indicator,
+        );
+        assert_eq!(allocations, 0, "bound ASCII text to SQL_C_CHAR allocated");
+        assert_eq!(outcome, BoundRow::Row(RowOutcome::Success));
+        assert_eq!(indicator, 5);
+        assert_eq!(&data[..6], b"Alice\0");
+    }
+
+    #[test]
+    fn bound_fetch_binary_allocates_nothing() {
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(i32::from(SQL_VARBINARY)),
+            one_cell(value::Kind::Binary(vec![0, 1, 0xff])),
+        );
+        let mut data = [0xFFu8; 64];
+        let mut indicator: SQLLEN = -1;
+        let (outcome, allocations) = count_bound_write(
+            &result_set,
+            &diags,
+            SQL_C_BINARY,
+            &mut data,
+            64,
+            &mut indicator,
+        );
+        assert_eq!(allocations, 0, "bound binary to SQL_C_BINARY allocated");
+        assert_eq!(outcome, BoundRow::Row(RowOutcome::Success));
+        assert_eq!(indicator, 3);
+        assert_eq!(&data[..3], &[0, 1, 0xff]);
+    }
+
+    #[test]
+    fn bound_fetch_integer_allocates_nothing() {
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(i32::from(SQL_INTEGER)),
+            one_cell(value::Kind::Integer(7)),
+        );
+        let mut data = [0xFFu8; 4];
+        let mut indicator: SQLLEN = -1;
+        let (outcome, allocations) = count_bound_write(
+            &result_set,
+            &diags,
+            SQL_C_SLONG,
+            &mut data,
+            0,
+            &mut indicator,
+        );
+        assert_eq!(allocations, 0, "bound integer to SQL_C_SLONG allocated");
+        assert_eq!(outcome, BoundRow::Row(RowOutcome::Success));
+        assert_eq!(indicator, 4);
+        assert_eq!(data, 7_i32.to_le_bytes());
+    }
+
+    #[test]
+    fn bound_fetch_long_text_to_wchar_allocates_nothing() {
+        let diags = DiagSink::new();
+        let result = ResultMeta {
+            columns: vec![Column {
+                name: "value".to_owned(),
+                type_code: i32::from(SQL_WVARCHAR),
+                column_size: 4096,
+                ..Default::default()
+            }],
+        };
+        let text = "A".repeat(4096);
+        let result_set = positioned(result, one_cell(value::Kind::Text(text)));
+        let mut data = vec![0xFFu8; 4096 * 2 + 2];
+        let mut indicator: SQLLEN = -1;
+        let buffer_length = data.len() as SQLLEN;
+        let (outcome, allocations) = count_bound_write(
+            &result_set,
+            &diags,
+            SQL_C_WCHAR,
+            &mut data,
+            buffer_length,
+            &mut indicator,
+        );
+        assert_eq!(allocations, 0, "long bound text to SQL_C_WCHAR allocated");
+        assert_eq!(outcome, BoundRow::Row(RowOutcome::Success));
+        assert_eq!(indicator, 8192);
+        assert_eq!(&data[..4], &[0x41, 0x00, 0x41, 0x00]);
+        assert_eq!(&data[8190..8194], &[0x41, 0x00, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn getdata_wchar_text_part_read_continues_without_allocating() {
+        let diags = DiagSink::new();
+        let mut result_set = positioned(
+            text_result(-9),
+            one_cell(value::Kind::Text("Alice".to_owned())),
+        );
+        let mut data = [0xFFu8; 8];
+        let mut indicator: SQLLEN = -1;
+        // SAFETY: the target holds 8 bytes and the indicator is live.
+        let return_code = unsafe {
+            result_set.get_data_defaults(
+                &diags,
+                1,
+                SQL_C_WCHAR,
+                data.as_mut_ptr() as SQLPOINTER,
+                8,
+                &mut indicator,
+            )
+        };
+        assert_eq!((return_code, indicator), (SQL_SUCCESS_WITH_INFO, 10));
+        assert_eq!(&data[..6], &[0x41, 0x00, 0x6c, 0x00, 0x69, 0x00]);
+        assert_eq!(&data[6..], &[0x00, 0x00]);
+        assert_eq!(diags.records()[0].state_str(), "01004");
+
+        let mut continuation = [0xFFu8; 64];
+        let mut continuation_indicator: SQLLEN = -1;
+        let (return_code, allocations) = counted_get_data(
+            &mut result_set,
+            &diags,
+            SQL_C_WCHAR,
+            continuation.as_mut_ptr() as SQLPOINTER,
+            64,
+            &mut continuation_indicator,
+        );
+        assert_eq!(allocations, 0, "WCHAR continuation allocated");
+        assert_eq!((return_code, continuation_indicator), (SQL_SUCCESS, 4));
+        assert_eq!(&continuation[..4], &[0x63, 0x00, 0x65, 0x00]);
+        assert_eq!(&continuation[4..6], &[0x00, 0x00]);
+        assert!(
+            result_set
+                .cursor
+                .read_state
+                .as_ref()
+                .expect("read state")
+                .consumed
+        );
+
+        let mut consumed_data = [0xFFu8; 64];
+        let mut consumed_indicator: SQLLEN = 77;
+        let (return_code, allocations) = counted_get_data(
+            &mut result_set,
+            &diags,
+            SQL_C_WCHAR,
+            consumed_data.as_mut_ptr() as SQLPOINTER,
+            64,
+            &mut consumed_indicator,
+        );
+        assert_eq!(allocations, 0, "consumed WCHAR read allocated");
+        assert_eq!(return_code, SQL_NO_DATA);
+        assert_eq!(consumed_indicator, 77);
+        assert_eq!(consumed_data, [0xFFu8; 64]);
+    }
+
+    #[test]
+    fn getdata_first_wchar_read_allocates_at_most_the_cache() {
+        let diags = DiagSink::new();
+        let mut result_set = positioned(
+            text_result(-9),
+            one_cell(value::Kind::Text("Alice".to_owned())),
+        );
+        let mut data = [0xFFu8; 64];
+        let mut indicator: SQLLEN = -1;
+        let (return_code, allocations) = counted_get_data(
+            &mut result_set,
+            &diags,
+            SQL_C_WCHAR,
+            data.as_mut_ptr() as SQLPOINTER,
+            64,
+            &mut indicator,
+        );
+        assert!(
+            allocations <= 1,
+            "first WCHAR read allocated {allocations} times; only the encoded cache is allowed"
+        );
+        assert_eq!((return_code, indicator), (SQL_SUCCESS, 10));
+        assert_eq!(
+            &data[..10],
+            &[0x41, 0x00, 0x6c, 0x00, 0x69, 0x00, 0x63, 0x00, 0x65, 0x00]
+        );
+        assert_eq!(&data[10..12], &[0x00, 0x00]);
+        assert!(
+            result_set
+                .cursor
+                .read_state
+                .as_ref()
+                .expect("read state")
+                .consumed
+        );
+    }
+
+    #[test]
+    fn getdata_char_ascii_part_read_continues_without_allocating() {
+        let diags = DiagSink::new();
+        let mut result_set = positioned(
+            text_result(-9),
+            one_cell(value::Kind::Text("Alice".to_owned())),
+        );
+        let mut data = [0xFFu8; 4];
+        let mut indicator: SQLLEN = -1;
+        // SAFETY: the target holds 4 bytes and the indicator is live.
+        let return_code = unsafe {
+            result_set.get_data_defaults(
+                &diags,
+                1,
+                SQL_C_CHAR,
+                data.as_mut_ptr() as SQLPOINTER,
+                4,
+                &mut indicator,
+            )
+        };
+        assert_eq!((return_code, indicator), (SQL_SUCCESS_WITH_INFO, 5));
+        assert_eq!(&data[..4], b"Ali\0");
+        assert_eq!(diags.records()[0].state_str(), "01004");
+
+        let mut continuation = [0xFFu8; 64];
+        let mut continuation_indicator: SQLLEN = -1;
+        let (return_code, allocations) = counted_get_data(
+            &mut result_set,
+            &diags,
+            SQL_C_CHAR,
+            continuation.as_mut_ptr() as SQLPOINTER,
+            64,
+            &mut continuation_indicator,
+        );
+        assert_eq!(allocations, 0, "CHAR continuation allocated");
+        assert_eq!((return_code, continuation_indicator), (SQL_SUCCESS, 2));
+        assert_eq!(&continuation[..3], b"ce\0");
+        assert!(
+            result_set
+                .cursor
+                .read_state
+                .as_ref()
+                .expect("read state")
+                .consumed
+        );
+
+        let mut consumed_data = [0xFFu8; 64];
+        let mut consumed_indicator: SQLLEN = 77;
+        let (return_code, allocations) = counted_get_data(
+            &mut result_set,
+            &diags,
+            SQL_C_CHAR,
+            consumed_data.as_mut_ptr() as SQLPOINTER,
+            64,
+            &mut consumed_indicator,
+        );
+        assert_eq!(allocations, 0, "consumed CHAR read allocated");
+        assert_eq!(return_code, SQL_NO_DATA);
+        assert_eq!(consumed_indicator, 77);
+        assert_eq!(consumed_data, [0xFFu8; 64]);
+    }
+
+    #[test]
+    fn getdata_first_char_read_allocates_at_most_the_cache() {
+        let diags = DiagSink::new();
+        let mut result_set = positioned(
+            text_result(-9),
+            one_cell(value::Kind::Text("Alice".to_owned())),
+        );
+        let mut data = [0xFFu8; 64];
+        let mut indicator: SQLLEN = -1;
+        let (return_code, allocations) = counted_get_data(
+            &mut result_set,
+            &diags,
+            SQL_C_CHAR,
+            data.as_mut_ptr() as SQLPOINTER,
+            64,
+            &mut indicator,
+        );
+        assert!(
+            allocations <= 1,
+            "first CHAR read allocated {allocations} times; only the encoded cache is allowed"
+        );
+        assert_eq!((return_code, indicator), (SQL_SUCCESS, 5));
+        assert_eq!(&data[..6], b"Alice\0");
+        assert!(
+            result_set
+                .cursor
+                .read_state
+                .as_ref()
+                .expect("read state")
+                .consumed
+        );
+    }
+
+    #[test]
+    fn getdata_fixed_target_allocates_nothing() {
+        let diags = DiagSink::new();
+        let mut result_set = positioned(
+            text_result(i32::from(SQL_INTEGER)),
+            one_cell(value::Kind::Integer(7)),
+        );
+        let mut data = [0xFFu8; 4];
+        let mut indicator: SQLLEN = -1;
+        let (return_code, allocations) = counted_get_data(
+            &mut result_set,
+            &diags,
+            SQL_C_SLONG,
+            data.as_mut_ptr() as SQLPOINTER,
+            0,
+            &mut indicator,
+        );
+        assert_eq!(allocations, 0, "fixed SQL_C_SLONG read allocated");
+        assert_eq!((return_code, indicator), (SQL_SUCCESS, 4));
+        assert_eq!(data, 7_i32.to_le_bytes());
+        assert!(
+            result_set
+                .cursor
+                .read_state
+                .as_ref()
+                .expect("read state")
+                .consumed
+        );
+
+        let mut second_data = [0xFFu8; 4];
+        let mut second_indicator: SQLLEN = 77;
+        let (return_code, allocations) = counted_get_data(
+            &mut result_set,
+            &diags,
+            SQL_C_SLONG,
+            second_data.as_mut_ptr() as SQLPOINTER,
+            0,
+            &mut second_indicator,
+        );
+        assert_eq!(allocations, 0, "consumed fixed read allocated");
+        assert_eq!(return_code, SQL_NO_DATA);
+        assert_eq!(second_indicator, 77);
+        assert_eq!(second_data, [0xFFu8; 4]);
+    }
+
+    #[test]
+    fn getdata_binary_part_read_continues_without_allocating() {
+        let diags = DiagSink::new();
+        let mut result_set = positioned(
+            text_result(i32::from(SQL_VARBINARY)),
+            one_cell(value::Kind::Binary(vec![0, 1, 0xff])),
+        );
+        let mut data = [0xFFu8; 1];
+        let mut indicator: SQLLEN = -1;
+        // SAFETY: the target holds 1 byte and the indicator is live.
+        let return_code = unsafe {
+            result_set.get_data_defaults(
+                &diags,
+                1,
+                SQL_C_BINARY,
+                data.as_mut_ptr() as SQLPOINTER,
+                1,
+                &mut indicator,
+            )
+        };
+        assert_eq!((return_code, indicator), (SQL_SUCCESS_WITH_INFO, 3));
+        assert_eq!(&data[..1], &[0]);
+        assert_eq!(diags.records()[0].state_str(), "01004");
+
+        let mut continuation = [0xFFu8; 3];
+        let mut continuation_indicator: SQLLEN = -1;
+        let (return_code, allocations) = counted_get_data(
+            &mut result_set,
+            &diags,
+            SQL_C_BINARY,
+            continuation.as_mut_ptr() as SQLPOINTER,
+            3,
+            &mut continuation_indicator,
+        );
+        assert_eq!(allocations, 0, "BINARY continuation allocated");
+        assert_eq!((return_code, continuation_indicator), (SQL_SUCCESS, 2));
+        assert_eq!(&continuation[..2], &[1, 0xff]);
+        assert!(
+            result_set
+                .cursor
+                .read_state
+                .as_ref()
+                .expect("read state")
+                .consumed
+        );
+
+        let mut consumed_data = [0xFFu8; 3];
+        let mut consumed_indicator: SQLLEN = 77;
+        let (return_code, allocations) = counted_get_data(
+            &mut result_set,
+            &diags,
+            SQL_C_BINARY,
+            consumed_data.as_mut_ptr() as SQLPOINTER,
+            3,
+            &mut consumed_indicator,
+        );
+        assert_eq!(allocations, 0, "consumed BINARY read allocated");
+        assert_eq!(return_code, SQL_NO_DATA);
+        assert_eq!(consumed_indicator, 77);
+        assert_eq!(consumed_data, [0xFFu8; 3]);
+    }
+
+    #[test]
+    fn getdata_first_binary_read_allocates_nothing() {
+        let diags = DiagSink::new();
+        let mut result_set = positioned(
+            text_result(i32::from(SQL_VARBINARY)),
+            one_cell(value::Kind::Binary(vec![0, 1, 0xff])),
+        );
+        let mut data = [0xFFu8; 64];
+        let mut indicator: SQLLEN = -1;
+        let (return_code, allocations) = counted_get_data(
+            &mut result_set,
+            &diags,
+            SQL_C_BINARY,
+            data.as_mut_ptr() as SQLPOINTER,
+            64,
+            &mut indicator,
+        );
+        assert_eq!(allocations, 0, "binary read allocated");
+        assert_eq!((return_code, indicator), (SQL_SUCCESS, 3));
+        assert_eq!(&data[..3], &[0, 1, 0xff]);
+        assert!(
+            result_set
+                .cursor
+                .read_state
+                .as_ref()
+                .expect("read state")
+                .consumed
+        );
     }
 }

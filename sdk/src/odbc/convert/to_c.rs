@@ -476,20 +476,24 @@ fn convert_character(
 
 #[cfg(test)]
 mod tests {
-    use crate::odbc::domain::{Column, DateValue, TimeValue, TimestampValue};
+    use crate::odbc::domain::{
+        Cell, Column, DateValue, DecimalValue, TimeValue, TimestampValue, Value, ValueKind,
+    };
 
     use super::*;
     use crate::odbc::convert::SqlValue;
+    use crate::odbc::convert::alloc_counter::count_allocations;
     use crate::odbc::convert::types::{
         SQL_BINARY, SQL_BIT, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DATE, SQL_C_DEFAULT,
-        SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID, SQL_C_INTERVAL_DAY_TO_HOUR,
+        SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID, SQL_C_INTERVAL_DAY, SQL_C_INTERVAL_DAY_TO_HOUR,
         SQL_C_INTERVAL_MINUTE_TO_SECOND, SQL_C_INTERVAL_MONTH, SQL_C_INTERVAL_YEAR, SQL_C_LONG,
         SQL_C_NUMERIC, SQL_C_SHORT, SQL_C_SLONG, SQL_C_SSHORT, SQL_C_STINYINT, SQL_C_TIME,
         SQL_C_TIMESTAMP, SQL_C_TINYINT, SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP,
         SQL_C_UTINYINT, SQL_C_WCHAR, SQL_DECIMAL, SQL_DOUBLE, SQL_INTEGER,
-        SQL_INTERVAL_DAY_TO_HOUR, SQL_INTERVAL_MINUTE_TO_SECOND, SQL_INTERVAL_YEAR, SQL_TYPE_DATE,
-        SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARCHAR,
+        SQL_INTERVAL_DAY_TO_HOUR, SQL_INTERVAL_MINUTE_TO_SECOND, SQL_INTERVAL_YEAR, SQL_NUMERIC,
+        SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARCHAR,
     };
+    use crate::odbc::convert::value_from_cell;
 
     fn column(type_code: i16, decimal_digits: i32) -> Column {
         Column {
@@ -1712,5 +1716,75 @@ mod tests {
                 CType::try_from(three).unwrap().size().unwrap()
             );
         }
+    }
+
+    fn cell(kind: ValueKind) -> Cell {
+        Cell {
+            null: false,
+            value: Some(Value { kind: Some(kind) }),
+        }
+    }
+
+    #[test]
+    fn fixed_target_conversions_allocate_nothing() {
+        let cases = [
+            (SQL_INTEGER, 0, ValueKind::Integer(7), SQL_C_SLONG, 4),
+            (SQL_DOUBLE, 0, ValueKind::DoubleValue(4.5), SQL_C_DOUBLE, 8),
+            (
+                SQL_NUMERIC,
+                2,
+                ValueKind::DecimalValue(DecimalValue {
+                    unscaled: 500_000,
+                    scale: 2,
+                    unscaled_be: Vec::new(),
+                }),
+                SQL_C_NUMERIC,
+                19,
+            ),
+            (
+                SQL_TYPE_TIMESTAMP,
+                0,
+                ValueKind::Timestamp(timestamp()),
+                SQL_C_TYPE_TIMESTAMP,
+                16,
+            ),
+            (
+                SQL_VARCHAR,
+                0,
+                ValueKind::Text("INTERVAL '63' DAY".to_owned()),
+                SQL_C_INTERVAL_DAY,
+                28,
+            ),
+        ];
+        for (source_type, decimal_digits, kind, target, buffer_length) in cases {
+            let col = column(source_type, decimal_digits);
+            let source = cell(kind);
+            let value = value_from_cell(&col, &source).unwrap();
+            let (conversion, allocations) =
+                count_allocations(|| convert(&value, &col, target, buffer_length).unwrap());
+            let _ = conversion;
+            assert_eq!(allocations, 0, "target {target} allocated");
+        }
+    }
+
+    #[test]
+    fn character_and_binary_target_conversions_allocate_nothing() {
+        let text_col = column(SQL_VARCHAR, 0);
+        let text_cell = cell(ValueKind::Text("Alice".to_owned()));
+        let text_value = value_from_cell(&text_col, &text_cell).unwrap();
+        for target in [SQL_C_CHAR, SQL_C_WCHAR] {
+            let (conversion, allocations) =
+                count_allocations(|| convert(&text_value, &text_col, target, 64).unwrap());
+            let _ = conversion;
+            assert_eq!(allocations, 0, "ASCII text to target {target} allocated");
+        }
+
+        let binary_col = column(SQL_BINARY, 0);
+        let binary_cell = cell(ValueKind::Binary(vec![0, 1, 0xff]));
+        let binary_value = value_from_cell(&binary_col, &binary_cell).unwrap();
+        let (conversion, allocations) =
+            count_allocations(|| convert(&binary_value, &binary_col, SQL_C_BINARY, 3).unwrap());
+        let _ = conversion;
+        assert_eq!(allocations, 0, "binary source to SQL_C_BINARY allocated");
     }
 }
