@@ -1950,6 +1950,66 @@ mod tests {
     }
 
     #[test]
+    fn acquire_recovers_from_a_poisoned_leader_flight() {
+        let cache = Arc::new(TokenCache::new());
+        let key = key();
+        // Keep the flight alive so the recovery acquire reuses the poisoned
+        // mutex instead of pruning it as idle.
+        let _flight = cache.flight(&key);
+        let leader = {
+            let cache = Arc::clone(&cache);
+            std::thread::spawn(move || {
+                cache.acquire(
+                    &|| false,
+                    &key,
+                    0,
+                    false,
+                    || panic!("the leader panics while holding the flight"),
+                    |_| panic!("no refresh token"),
+                )
+            })
+        };
+        assert!(
+            leader.join().is_err(),
+            "the leader thread panics while holding the flight"
+        );
+
+        let (result_tx, result_rx) = std::sync::mpsc::channel();
+        let recovery = {
+            let cache = Arc::clone(&cache);
+            std::thread::spawn(move || {
+                let result = cache.acquire(
+                    &|| false,
+                    &key,
+                    0,
+                    false,
+                    || Ok(access("recovered", Some(3600), None)),
+                    |_| panic!("no refresh token"),
+                );
+                drop(result_tx.send(result));
+            })
+        };
+        let entry = result_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the recovery acquire returns instead of hanging")
+            .expect("the poisoned flight recovers");
+        assert_eq!(entry.access_token.expose(), "recovered");
+        recovery.join().expect("recovery thread");
+
+        let shared = cache
+            .acquire(
+                &|| false,
+                &key,
+                0,
+                false,
+                || panic!("the recovered token was published"),
+                |_| panic!("no refresh token"),
+            )
+            .expect("shared token");
+        assert_eq!(shared.access_token.expose(), "recovered");
+    }
+
+    #[test]
     fn refresh_rejected_waiter_cancel_returns_hy008_while_the_leader_rotates() {
         let cache = Arc::new(TokenCache::new());
         let key = key();
