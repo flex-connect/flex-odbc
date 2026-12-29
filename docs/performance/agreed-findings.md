@@ -1262,6 +1262,7 @@ scope, and the governing ADR/contract constraint.
 - **Constraint:** ODBC conversion matrix (`docs/conversion-matrix.md` Matrix 1)
   and the `SQLGetData` part-read contract (`.claude/rules/odbc-get-data.md`):
   indicators, `01004`, and consumed state must not change. No wire change.
+- **Status.** fixed (2026-12-29, task `P19`).
 
 ### P20 — A static cursor requests a page on every fetch even when the rows are already buffered (high)
 

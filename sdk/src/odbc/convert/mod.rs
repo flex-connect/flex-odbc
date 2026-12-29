@@ -23,7 +23,7 @@ pub mod value;
 pub use text::{cell_text, render_sql_c_char};
 pub use to_c::{Conversion, TargetData, convert};
 pub use types::SQL_C_CHAR;
-pub use value::{SqlValue, value_from_cell};
+pub use value::{SqlValue, SqlValueRef, value_from_cell};
 
 /// The warning SQLSTATE for a conversion that discarded a fractional part.
 pub const SQL_STATE_FRACTIONAL_TRUNCATION: &str = "01S07";

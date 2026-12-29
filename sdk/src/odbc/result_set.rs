@@ -5,6 +5,7 @@
 //! are the transport shape, so the result set owns them directly and adds the
 //! cursor behavior on top.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -20,7 +21,7 @@ use crate::odbc::convert::types::{
     SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR,
 };
 use crate::odbc::convert::{
-    Conversion, SQL_STATE_FRACTIONAL_TRUNCATION, SqlValue, convert, value_from_cell,
+    Conversion, SQL_STATE_FRACTIONAL_TRUNCATION, SqlValueRef, convert, value_from_cell,
 };
 use crate::odbc::descriptor::{ColumnBinding, Descriptor};
 use crate::odbc::diag::{DiagSink, Severity, SqlState};
@@ -113,32 +114,41 @@ fn source_cap_for(
 
 /// Apply a `SQL_ATTR_MAX_LENGTH` source-byte cap before conversion. Returns
 /// the possibly truncated value and the cap when truncation happened.
-fn apply_max_length(
-    value: SqlValue,
+fn apply_max_length<'a>(
+    value: SqlValueRef<'a>,
     type_code: i32,
     max_length: usize,
-) -> (SqlValue, Option<usize>) {
+) -> (SqlValueRef<'a>, Option<usize>) {
     if max_length == 0 {
         return (value, None);
     }
     match (max_length_source_kind(type_code), value) {
-        (Some(true), SqlValue::Text(text)) => {
+        (Some(true), SqlValueRef::Text(text)) => {
             if text.len() <= max_length {
-                return (SqlValue::Text(text), None);
+                return (SqlValueRef::Text(text), None);
             }
             let mut end = max_length;
             while end > 0 && !text.is_char_boundary(end) {
                 end -= 1;
             }
-            let truncated = text[..end].to_owned();
-            (SqlValue::Text(truncated), Some(max_length))
+            let truncated = match text {
+                Cow::Borrowed(text) => Cow::Borrowed(&text[..end]),
+                Cow::Owned(text) => Cow::Owned(text[..end].to_owned()),
+            };
+            (SqlValueRef::Text(truncated), Some(max_length))
         }
-        (Some(false), SqlValue::Binary(mut bytes)) => {
+        (Some(false), SqlValueRef::Binary(bytes)) => {
             if bytes.len() <= max_length {
-                return (SqlValue::Binary(bytes), None);
+                return (SqlValueRef::Binary(bytes), None);
             }
-            bytes.truncate(max_length);
-            (SqlValue::Binary(bytes), Some(max_length))
+            let truncated = match bytes {
+                Cow::Borrowed(bytes) => Cow::Borrowed(&bytes[..max_length]),
+                Cow::Owned(mut bytes) => {
+                    bytes.truncate(max_length);
+                    Cow::Owned(bytes)
+                }
+            };
+            (SqlValueRef::Binary(truncated), Some(max_length))
         }
         (_, value) => (value, None),
     }
@@ -1290,7 +1300,7 @@ impl ResultSet {
         };
 
         // The column bounds check above guarantees this metadata entry exists.
-        let column_metadata = domain::Column::from(self.result.columns[column - 1].clone());
+        let column_metadata = &self.result.columns[column - 1];
         let Some(cell) = row.cells.get(column - 1) else {
             diags.set(
                 SqlState::GeneralError,
@@ -1299,7 +1309,6 @@ impl ResultSet {
             );
             return SQL_ERROR;
         };
-        let cell = domain::Cell::from(cell.clone());
 
         // Decide the continuation fast path before decoding the cell.
         let (fresh, consumed, continuation) =
@@ -1329,7 +1338,7 @@ impl ResultSet {
             return SQL_NO_DATA;
         }
 
-        let value = match value_from_cell(&column_metadata, &cell) {
+        let value = match value_from_cell(column_metadata, cell) {
             Ok(value) => value,
             Err(error) => {
                 diags.set(error.sql_state, 0, error.message);
@@ -1337,7 +1346,7 @@ impl ResultSet {
             }
         };
 
-        if value == SqlValue::Null {
+        if matches!(&value, SqlValueRef::Null) {
             return self.get_data_null(diags, column, target_type, length_or_indicator);
         }
 
@@ -1354,7 +1363,7 @@ impl ResultSet {
 
         let mut conversion = match convert_with_interval_precision(
             &value,
-            &column_metadata,
+            column_metadata,
             target_type,
             buffer_length,
             interval_precision,
@@ -1428,8 +1437,8 @@ impl ResultSet {
 
     /// The positioned row for a `SQLGetData` read, or a diagnostic when the
     /// cursor is unpositioned or the row was deleted or could not be fetched.
-    fn current_row_for_get_data(&self, diags: &DiagSink) -> Option<&Row> {
-        let Some(row) = self.cursor.current_row() else {
+    fn current_row_for_get_data(&self, diags: &DiagSink) -> Option<Arc<Row>> {
+        let Some(row) = self.cursor.current.clone() else {
             diags.set(
                 SqlState::InvalidCursorState,
                 0,
@@ -1570,7 +1579,7 @@ impl ResultSet {
         }
 
         let value = match cell {
-            None => SqlValue::Null,
+            None => SqlValueRef::Null,
             Some(cell) => match value_from_cell(column_metadata, cell) {
                 Ok(value) => value,
                 Err(error) => {
@@ -1579,7 +1588,7 @@ impl ResultSet {
                 }
             },
         };
-        if value == SqlValue::Null {
+        if matches!(&value, SqlValueRef::Null) {
             if length_or_indicator.is_null() {
                 diags.set(
                     SqlState::IndicatorVariableRequired,
@@ -1986,7 +1995,7 @@ impl ResultSet {
             );
             return Err(BoundRow::FunctionError);
         }
-        let column = domain::Column::from(self.result.columns[column_number - 1].clone());
+        let column = &self.result.columns[column_number - 1];
         let Some(cell) = row.cells.get(column_number - 1) else {
             diags.set(
                 SqlState::GeneralError,
@@ -1995,8 +2004,7 @@ impl ResultSet {
             );
             return Err(BoundRow::FunctionError);
         };
-        let cell = domain::Cell::from(cell.clone());
-        let value = match value_from_cell(&column, &cell) {
+        let value = match value_from_cell(column, cell) {
             Ok(value) => value,
             Err(error) => {
                 diags.set(error.sql_state, 0, error.message);
@@ -2040,7 +2048,7 @@ impl ResultSet {
             layout.row_index,
         );
 
-        if value == SqlValue::Null {
+        if matches!(&value, SqlValueRef::Null) {
             if indicator == 0 {
                 diags.push(
                     Severity::Error,
@@ -2063,7 +2071,7 @@ impl ResultSet {
         });
         let mut conversion = match convert_with_interval_precision(
             &value,
-            &column,
+            column,
             binding.target_type,
             binding.buffer_length,
             interval_precision,
@@ -2126,7 +2134,7 @@ unsafe fn write_bound_conversion(
     target_value: *mut u8,
     indicator: usize,
     octet_length: usize,
-    conversion: Conversion,
+    conversion: Conversion<'_>,
     indicator_override: Option<SQLLEN>,
 ) -> RowOutcome {
     let mut outcome = RowOutcome::Success;
@@ -2194,7 +2202,11 @@ unsafe fn write_bound_conversion(
             }
         }
         TargetData::Char(text) => {
-            let encoded = encode_ansi(&text);
+            let encoded = if text.is_ascii() {
+                Cow::Borrowed(text.as_bytes())
+            } else {
+                Cow::Owned(encode_ansi(&text))
+            };
             if indicator_only {
                 if indicator != 0 || octet_length != 0 {
                     // SAFETY: as above, for the writable length cells. A bind
@@ -2212,7 +2224,7 @@ unsafe fn write_bound_conversion(
                         binding.buffer_length,
                         indicator,
                         octet_length,
-                        &encoded,
+                        encoded.as_ref(),
                         1,
                         indicator_override,
                     )
@@ -2224,28 +2236,23 @@ unsafe fn write_bound_conversion(
             }
         }
         TargetData::Wchar(text) => {
-            let mut bytes = Vec::with_capacity(text.len() * 2);
-            for unit in text.encode_utf16() {
-                bytes.extend_from_slice(&unit.to_le_bytes());
-            }
             if indicator_only {
+                let total = text.encode_utf16().count() * 2;
                 if indicator != 0 || octet_length != 0 {
                     // SAFETY: as above, for the writable length cells. A bind
                     // offset may leave them unaligned.
-                    unsafe {
-                        write_bound_lengths(indicator, octet_length, reported(bytes.len()), false)
-                    };
+                    unsafe { write_bound_lengths(indicator, octet_length, reported(total), false) };
                 }
             } else {
-                // SAFETY: as above, with UTF-16LE units.
+                // SAFETY: as above, with UTF-16LE units written directly into
+                // the application's buffer in one pass.
                 let truncated = unsafe {
-                    write_bound_character(
+                    write_bound_utf16(
                         target_value,
                         binding.buffer_length,
                         indicator,
                         octet_length,
-                        &bytes,
-                        2,
+                        text.as_ref(),
                         indicator_override,
                     )
                 };
@@ -2547,6 +2554,61 @@ unsafe fn write_bound_character(
     copied < encoded.len() || buffer_length < unit as SQLLEN
 }
 
+/// Write UTF-16LE text straight into a bound `SQL_C_WCHAR` buffer in one pass,
+/// computing the full byte length for the indicator as it goes.
+///
+/// # Safety
+///
+/// The caller guarantees the target buffer is writable for `buffer_length`
+/// bytes when non-null, and non-zero `indicator`/`octet_length` addresses are
+/// writable for an `SQLLEN`.
+unsafe fn write_bound_utf16(
+    target_value: *mut u8,
+    buffer_length: SQLLEN,
+    indicator: usize,
+    octet_length: usize,
+    text: &str,
+    indicator_override: Option<SQLLEN>,
+) -> bool {
+    let capacity_bytes = if buffer_length >= 2 {
+        ((buffer_length as usize / 2) - 1) * 2
+    } else {
+        0
+    };
+    let mut written = 0;
+    let mut total = 0;
+    for unit in text.encode_utf16() {
+        total += 2;
+        if written + 2 <= capacity_bytes {
+            let bytes = unit.to_le_bytes();
+            // SAFETY: the caller guarantees `buffer_length` writable bytes and
+            // `written + 2 <= capacity_bytes <= buffer_length`.
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), target_value.add(written), 2);
+            }
+            written += 2;
+        }
+    }
+    if buffer_length >= 2 {
+        // SAFETY: `written <= capacity_bytes <= buffer_length - 2`, so the
+        // terminator fits.
+        unsafe { std::ptr::write_bytes(target_value.add(written), 0, 2) };
+    }
+    if indicator != 0 || octet_length != 0 {
+        // SAFETY: as above, for the writable length cells. A bind offset may
+        // leave them unaligned.
+        unsafe {
+            write_bound_lengths(
+                indicator,
+                octet_length,
+                indicator_override.unwrap_or(total as SQLLEN),
+                false,
+            )
+        };
+    }
+    written < total || buffer_length < 2
+}
+
 /// Write a converted `SQLGetData` value into the application's target.
 ///
 /// # Safety
@@ -2580,7 +2642,7 @@ unsafe fn write_get_data_conversion_inner(
     buffer_length: SQLLEN,
     length_or_indicator: *mut SQLLEN,
     fresh: bool,
-    conversion: Conversion,
+    conversion: Conversion<'_>,
 ) -> SQLRETURN {
     match conversion.data {
         TargetData::Fixed(bytes) => {
@@ -2622,7 +2684,11 @@ unsafe fn write_get_data_conversion_inner(
             // Cache the whole encoded value so a continuation at the same
             // `BufferLength` slices it instead of re-encoding.
             if let Some(state) = read_state.as_mut() {
-                state.encoded = Some(encode_ansi(&text));
+                state.encoded = Some(if text.is_ascii() {
+                    text.as_bytes().to_vec()
+                } else {
+                    encode_ansi(&text)
+                });
                 state.warning = conversion.warning;
                 state.validated_buffer_length = buffer_length;
                 state.length_independent = conversion.length_independent;
@@ -2644,7 +2710,7 @@ unsafe fn write_get_data_conversion_inner(
         TargetData::Wchar(text) => {
             // Cache the whole UTF-16LE value so a continuation at the same
             // `BufferLength` slices it instead of re-encoding.
-            let mut encoded = Vec::with_capacity(text.len() * 2);
+            let mut encoded = Vec::with_capacity(text.encode_utf16().count() * 2);
             for unit in text.encode_utf16() {
                 encoded.extend_from_slice(&unit.to_le_bytes());
             }
