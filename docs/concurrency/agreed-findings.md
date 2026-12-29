@@ -139,12 +139,18 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   session registers the queued marker before `acquire_on` and `cancel_on` trips
   it even without an open channel, `restore_connections_on` skips unbound
   connection id `0`, and the connect/browse path checks `ConnectCancel` after
-  `ensure_connect_sidecar`; tests
+  `ensure_connect_sidecar`; a connection cancel also trips a queued request on
+  that connection with a statement-scoped target (connection-scope attribute
+  requests use statement id `0`), the request helpers zeroize a secret-bearing
+  body when `acquire_on` fails, and `Sidecar::cancel`'s writer-lock wait is
+  covered directly; tests
   `cancel_before_the_in_flight_record_is_published_returns_cancelled_without_a_frame`,
   `slot_wait_expiry_after_cancel_returns_cancelled_not_timeout`,
   `cancel_during_a_reopen_trips_the_queued_request_and_cancels_it_without_a_frame`,
+  `connection_scope_set_attribute_cancel_during_a_reopen_returns_cancelled_without_a_frame`,
   `connect_cancelled_during_the_reopen_sends_no_alloc_connect_or_connect_frame`,
-  `browse_connect_cancelled_during_the_reopen_sends_no_alloc_connect_or_browse_frame`.
+  `browse_connect_cancelled_during_the_reopen_sends_no_alloc_connect_or_browse_frame`,
+  `cancel_waits_for_the_writer_lock_and_then_trips_the_queued_marker`.
 
 ### T3 — medium — `T-RACE` — `code-path` — open
 

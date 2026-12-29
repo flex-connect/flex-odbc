@@ -3336,6 +3336,48 @@ mod tests {
             outcome.is_ok()
         );
     }
+
+    /// `Sidecar::cancel` takes the writer lock before tripping the queued
+    /// marker, so it waits for a request's publish closure and then trips the
+    /// marker once the lock is released.
+    #[test]
+    fn cancel_waits_for_the_writer_lock_and_then_trips_the_queued_marker() {
+        let (sidecar, _requests) = Sidecar::test_stub();
+        install_capabilities(&sidecar, |caps| caps.supports_cancel = true);
+        let queued = sidecar.session.enqueue(CancelTarget::Connection(7));
+        let writer = crate::session::lock(&sidecar.transport.writer);
+        std::thread::scope(|scope| {
+            let (outcome_tx, outcome_rx) = std::sync::mpsc::channel();
+            let sidecar_ref = &sidecar;
+            let handle = scope.spawn(move || {
+                let outcome = sidecar_ref.cancel(2, CancelTarget::Connection(7));
+                outcome_tx.send(outcome).expect("send the cancel outcome");
+            });
+            assert!(
+                matches!(
+                    outcome_rx.recv_timeout(Duration::from_millis(50)),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                ),
+                "cancel must wait for the writer lock"
+            );
+            assert!(
+                !queued.is_cancelled(),
+                "cancel must not trip the queued marker before taking the writer lock"
+            );
+            drop(writer);
+            assert_eq!(
+                outcome_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("the cancel completes after the writer lock is released"),
+                CancelOutcome::NoOperation
+            );
+            handle.join().expect("cancel thread");
+        });
+        assert!(
+            queued.is_cancelled(),
+            "the cancel trips the queued marker under the writer lock"
+        );
+    }
 }
 
 #[cfg(test)]

@@ -233,11 +233,15 @@ impl QueuedRequests {
     }
 
     /// Trip every queued request `target` names; report whether any matched.
+    ///
+    /// A connection target matches any request on that connection, including a
+    /// connection-scope attribute request whose statement id is `0`, as
+    /// [`InFlight::matches`] does; a statement target needs both ids.
     pub(crate) fn cancel(&self, target: CancelTarget) -> bool {
         let entries = lock(&self.entries);
         let mut matched = false;
         for entry in entries.iter() {
-            if entry.target == target {
+            if target_matches(target, entry.target) {
                 entry.cancelled.store(true, Ordering::Release);
                 matched = true;
             }
@@ -286,6 +290,31 @@ struct QueuedEntry {
     id: u64,
     target: CancelTarget,
     cancelled: Arc<AtomicBool>,
+}
+
+/// Whether the queued request addressing `queued` is named by `target`.
+///
+/// A connection target matches any request on that connection; a statement
+/// target needs both ids.
+fn target_matches(target: CancelTarget, queued: CancelTarget) -> bool {
+    match target {
+        CancelTarget::Connection(connection_id) => match queued {
+            CancelTarget::Connection(id)
+            | CancelTarget::Statement {
+                connection_id: id, ..
+            } => id == connection_id,
+        },
+        CancelTarget::Statement {
+            connection_id,
+            statement_id,
+        } => matches!(
+            queued,
+            CancelTarget::Statement {
+                connection_id: queued_connection_id,
+                statement_id: queued_statement_id,
+            } if queued_connection_id == connection_id && queued_statement_id == statement_id
+        ),
+    }
 }
 
 /// The handle cancellation is aimed at.
