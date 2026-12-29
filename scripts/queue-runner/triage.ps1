@@ -261,6 +261,40 @@ function Test-TaskNeedsTriage($Task) {
     -not (Test-LastProgressTriage $Task)
 }
 
+# True when a running triage child should be stopped: the task was removed,
+# left blocked, or was settled by another verdict or an operator while the
+# child ran. Its verdict would be dropped anyway.
+function Test-TriageChildAborted($Task) {
+    -not (Test-TaskNeedsTriage $Task)
+}
+
+# When an operator already settled the branch with -MarkReady and the branch
+# tip has since moved (for example a triage child merged origin/main before
+# the operator's mark-ready), the task is blocked again with the operator-fixed
+# commit as an ancestor of the tip. Return the one-line instruction to re-run
+# -MarkReady with the current tip instead of spawning another child; empty
+# string means no operator settlement applies.
+function Get-TriageOperatorSettlement($Task) {
+    if (-not $Task -or -not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return '' }
+    if ([string]$Task.last_error -notmatch '^reviewer tree changed during review:') { return '' }
+    $entries = @($Task.progress)
+    $last = $null
+    for ($i = $entries.Count - 1; $i -ge 0; $i--) {
+        if ([string]$entries[$i].event -eq 'operator-fixed') { $last = $entries[$i]; break }
+    }
+    if (-not $last) { return '' }
+    $commit = if ($last.PSObject.Properties['commit']) { ([string]$last.commit).Trim() } else { '' }
+    if (-not $commit) { return '' }
+    $branch = if ($Task.PSObject.Properties['branch']) { [string]$Task.branch } else { '' }
+    $tip = Get-TaskBranchTip $branch
+    if (-not $tip -or $tip -eq $commit) { return '' }
+    & git -C $script:RepoRoot merge-base --is-ancestor $commit $tip 2>$null
+    if ($LASTEXITCODE -ne 0) { return '' }
+    $shortCommit = $commit.Substring(0, [Math]::Min(12, $commit.Length))
+    $shortTip = $tip.Substring(0, [Math]::Min(12, $tip.Length))
+    return ('operator-fixed commit {0} is an ancestor of tip {1}; re-run -MarkReady {2} with the current tip' -f $shortCommit, $shortTip, $Task.id)
+}
+
 function Get-TriageRetryCount($Task) {
     if (-not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return 0 }
     @($Task.progress | Where-Object {
@@ -808,7 +842,36 @@ function Add-TriageOutputToLog([string]$Path, $Result) {
 function Invoke-TriageFixVerdict([string]$TaskId, $Verdict, [string]$LogPath, [string]$TipBefore) {
     $reason = if ($Verdict.Reason) { [string]$Verdict.Reason } else { '(no reason)' }
     $task = Find-Task (Read-Queue) $TaskId
-    if (-not $task -or -not (Test-TaskNeedsTriage $task)) { return }
+    if (-not $task -or -not (Test-TaskNeedsTriage $task)) {
+        # The child finished after the task stopped needing triage (operator
+        # mark-ready, another verdict, or removal). Record the dropped fix when
+        # the task is no longer blocked so the commit is not delivered
+        # unreported; a blocked-but-settled task is logged only, because a new
+        # event after its settling triage event would make it eligible again.
+        $rawCommit = if ($Verdict.PSObject.Properties['Commit']) { ([string]$Verdict.Commit).Trim() } else { '' }
+        if ($task -and [string]$task.status -ne 'blocked') {
+            $detail = if ($rawCommit) { 'task is {0}; fix dropped (commit {1})' -f $task.status, $rawCommit }
+                else { 'task is {0}; fix dropped' -f $task.status }
+            $lock = Enter-QueueLock
+            try {
+                $queue = Read-Queue
+                $current = Find-Task $queue $TaskId
+                if ($current -and [string]$current.status -ne 'blocked') {
+                    Add-TaskProgressEvent $current 'triage-fix-abandoned' $detail
+                    Save-Queue $queue
+                }
+            } finally {
+                $lock.Dispose()
+            }
+            Write-Stamped ('triage {0}: {1}' -f $TaskId, $detail)
+            Add-AttemptLogLine $LogPath $detail
+        } elseif ($task) {
+            Write-Stamped ('triage {0}: fix dropped; task is blocked and already settled' -f $TaskId)
+        } else {
+            Write-Stamped ('triage {0}: fix dropped; task not found' -f $TaskId)
+        }
+        return
+    }
 
     $commit = if ($Verdict.PSObject.Properties['Commit']) { ([string]$Verdict.Commit).Trim() } else { '' }
     $commitExists = $false
@@ -944,80 +1007,97 @@ function Invoke-TriageVerdict([string]$TaskId, $Verdict, [string]$LogPath, [stri
     $reason = if ($Verdict.Reason) { [string]$Verdict.Reason } else { '(no reason)' }
     $detail = ''
     $deferred = $null
+    $abandoned = $false
     $lock = Enter-QueueLock
     try {
         $queue = Read-Queue
         $task = Find-Task $queue $TaskId
-        if (-not $task -or -not (Test-TaskNeedsTriage $task)) { return }
-        $settle = $true
-        switch ($Verdict.Action) {
-            'retry' {
-                $prior = Get-TriageRetryCount $task
-                $retryTip = Get-TaskBranchTip ([string]$task.branch)
-                if (Get-IdenticalDeliveryBlock $task $retryTip) {
-                    $task.status = 'blocked'
-                    $detail = 'triage retry refused: identical deterministic failure on unchanged tip {0}' -f $retryTip
-                    $task.last_error = $detail
-                } elseif ($prior -lt 2) {
-                    $task.status = 'pending'
-                    $task.attempts = 0
-                    $task.claimed_at = $null
-                    $task.claimed_by_pid = $null
-                    $detail = 'triage retry {0}/2: {1}' -f ($prior + 1), $reason
-                } else {
-                    $detail = 'triage retry budget exhausted: {0}' -f $reason
-                    $task.last_error = $detail
-                }
+        if (-not $task -or -not (Test-TaskNeedsTriage $task)) {
+            # The child finished after the task stopped needing triage. Record
+            # the dropped verdict when the task is no longer blocked; a
+            # blocked-but-settled task is logged only so its settling triage
+            # event stays last.
+            $abandoned = $true
+            if ($task -and [string]$task.status -ne 'blocked') {
+                $detail = 'task is {0}; {1} verdict dropped' -f $task.status, $Verdict.Action
+                Add-TaskProgressEvent $task 'triage-abandoned' $detail
+                Save-Queue $queue
+            } elseif ($task) {
+                $detail = 'task is blocked and already settled; {0} verdict dropped' -f $Verdict.Action
+            } else {
+                $detail = 'task not found; {0} verdict dropped' -f $Verdict.Action
             }
-            'skip' {
-                $task.status = 'blocked'
-                $task.last_error = 'triage skip: {0}' -f $reason
-                $detail = 'triage skip: {0}' -f $reason
-            }
-            'defer' {
-                $detail = 'triage defer: {0}' -f $reason
-                $deferred = [pscustomobject]@{
-                    Title     = [string]$task.title
-                    Body      = ('Task {0} is blocked at {1}/{2}: {3}' -f $task.id, $task.stage, $task.status, $task.last_error)
-                    Rationale = ('Triage deferred with evidence: {0}' -f $(if ($Verdict.Evidence) { [string]$Verdict.Evidence } else { '(none)' }))
-                }
-            }
-            'escalate' {
-                $task.status = 'blocked'
-                $task.last_error = 'triage escalate: {0}' -f $reason
-                $detail = 'triage escalate: {0}' -f $reason
-            }
-            'repair' {
-                $route = Invoke-ArchitectRepairRoute $task $Verdict
-                if ($route.Routed) {
-                    $detail = $route.Detail
-                    $settle = $false
-                } else {
-                    $task.status = 'blocked'
-                    $task.last_error = 'triage escalate: architect repair refused: {0}' -f $route.Refusal
-                    $detail = $task.last_error
-                }
-            }
-            'tooling' {
-                $refusal = Get-ToolingRepairRefusal $task $Verdict
-                if (-not $refusal) {
-                    $fix = New-ToolingFixTask $task $Verdict (Get-TaskLane $task)
-                    if (-not (Find-Task $queue $fix.id)) {
-                        $queue.tasks = @($queue.tasks) + $fix
+        } else {
+            $settle = $true
+            switch ($Verdict.Action) {
+                'retry' {
+                    $prior = Get-TriageRetryCount $task
+                    $retryTip = Get-TaskBranchTip ([string]$task.branch)
+                    if (Get-IdenticalDeliveryBlock $task $retryTip) {
+                        $task.status = 'blocked'
+                        $detail = 'triage retry refused: identical deterministic failure on unchanged tip {0}' -f $retryTip
+                        $task.last_error = $detail
+                    } elseif ($prior -lt 2) {
+                        $task.status = 'pending'
+                        $task.attempts = 0
+                        $task.claimed_at = $null
+                        $task.claimed_by_pid = $null
+                        $detail = 'triage retry {0}/2: {1}' -f ($prior + 1), $reason
+                    } else {
+                        $detail = 'triage retry budget exhausted: {0}' -f $reason
+                        $task.last_error = $detail
                     }
+                }
+                'skip' {
                     $task.status = 'blocked'
-                    $detail = 'triage tooling: fix queued as {0}' -f $fix.id
-                    $task.last_error = $detail
-                    Add-TaskProgressEvent $task 'tooling-fix-queued' $detail
-                } else {
+                    $task.last_error = 'triage skip: {0}' -f $reason
+                    $detail = 'triage skip: {0}' -f $reason
+                }
+                'defer' {
+                    $detail = 'triage defer: {0}' -f $reason
+                    $deferred = [pscustomobject]@{
+                        Title     = [string]$task.title
+                        Body      = ('Task {0} is blocked at {1}/{2}: {3}' -f $task.id, $task.stage, $task.status, $task.last_error)
+                        Rationale = ('Triage deferred with evidence: {0}' -f $(if ($Verdict.Evidence) { [string]$Verdict.Evidence } else { '(none)' }))
+                    }
+                }
+                'escalate' {
                     $task.status = 'blocked'
-                    $task.last_error = 'triage escalate: tooling repair refused: {0}' -f $refusal
-                    $detail = $task.last_error
+                    $task.last_error = 'triage escalate: {0}' -f $reason
+                    $detail = 'triage escalate: {0}' -f $reason
+                }
+                'repair' {
+                    $route = Invoke-ArchitectRepairRoute $task $Verdict
+                    if ($route.Routed) {
+                        $detail = $route.Detail
+                        $settle = $false
+                    } else {
+                        $task.status = 'blocked'
+                        $task.last_error = 'triage escalate: architect repair refused: {0}' -f $route.Refusal
+                        $detail = $task.last_error
+                    }
+                }
+                'tooling' {
+                    $refusal = Get-ToolingRepairRefusal $task $Verdict
+                    if (-not $refusal) {
+                        $fix = New-ToolingFixTask $task $Verdict (Get-TaskLane $task)
+                        if (-not (Find-Task $queue $fix.id)) {
+                            $queue.tasks = @($queue.tasks) + $fix
+                        }
+                        $task.status = 'blocked'
+                        $detail = 'triage tooling: fix queued as {0}' -f $fix.id
+                        $task.last_error = $detail
+                        Add-TaskProgressEvent $task 'tooling-fix-queued' $detail
+                    } else {
+                        $task.status = 'blocked'
+                        $task.last_error = 'triage escalate: tooling repair refused: {0}' -f $refusal
+                        $detail = $task.last_error
+                    }
                 }
             }
+            if ($settle) { Add-TaskProgressEvent $task 'triage' $detail }
+            Save-Queue $queue
         }
-        if ($settle) { Add-TaskProgressEvent $task 'triage' $detail }
-        Save-Queue $queue
     } finally {
         $lock.Dispose()
     }
@@ -1025,6 +1105,7 @@ function Invoke-TriageVerdict([string]$TaskId, $Verdict, [string]$LogPath, [stri
 
     Write-Stamped ('triage {0}: {1}' -f $TaskId, $detail)
     Add-AttemptLogLine $LogPath $detail
+    if ($abandoned) { return }
     if ($deferred) {
         $block = @(
             ('--- docs/deferred/open.md entry for {0} ---' -f $TaskId),
@@ -1076,13 +1157,12 @@ function Invoke-TriageTask([string]$TaskId) {
     # Capture the branch tip before the child runs so a `fix` verdict can be
     # verified as a new commit on the task branch.
     $tipBefore = Get-TaskBranchTip ([string]$task.branch)
-    $brief = Build-ArchitectRecoveryBrief $task $logPath
-    # acceptEdits: the architect is the recovery orchestrator and may repair a
-    # mechanical failure directly or through task-triage. The disallow list
-    # enforces the brief: it cannot push, mutate a PR, rewrite a branch, or
-    # mutate the queue itself. Read-only gh pr view/list/checks/diff stays
-    # available so it can spawn task-pr-watcher. The runner owns delivery and
-    # remains the sole queue mutator.
+    $brief = Build-TriageBrief $task $logPath
+    # acceptEdits: the triage child may repair a mechanical failure directly.
+    # The disallow list enforces the brief: it cannot push, mutate a PR,
+    # rewrite a branch, or mutate the queue itself. Read-only gh pr
+    # view/list/checks/diff stays available for diagnosis. The runner owns
+    # delivery and remains the sole queue mutator.
     $denied = @(
         'Bash(git push:*)', 'PowerShell(git push:*)',
         'Bash(gh pr create:*)', 'PowerShell(gh pr create:*)',
@@ -1096,8 +1176,14 @@ function Invoke-TriageTask([string]$TaskId) {
         'Bash(*queue-control.ps1*)', 'PowerShell(*queue-control.ps1*)',
         'Bash(*queue-runner.ps1*)', 'PowerShell(*queue-runner.ps1*)'
     )
-    $result = Invoke-Claude $brief $timeout '' 0 'acceptEdits' $denied 'task-architect' 'triage'
+    $result = Invoke-Claude $brief $timeout $TaskId 0 'acceptEdits' $denied 'task-triage' 'triage' -AbortWhenNotBlocked
     Add-TriageOutputToLog $logPath $result
+    if ($result.Aborted) {
+        $abortLine = 'triage aborted: {0}' -f $result.Reason
+        Write-Stamped ('triage {0}: aborted ({1})' -f $TaskId, $result.Reason)
+        Add-AttemptLogLine $logPath $abortLine
+        return
+    }
     if ($result.TimedOut) {
         Register-InvalidTriageVerdict $TaskId ('triage timed out after {0} minutes' -f $timeout) $logPath
         return
@@ -1122,7 +1208,24 @@ function Invoke-TriageForTask([string]$TaskId) {
     if ($script:DrainRequested -or $script:InterruptCount -ge 1) { return }
     $fresh = Find-Task (Read-Queue) $TaskId
     if (-not $fresh -or -not (Test-TaskNeedsTriage $fresh)) { return }
-    Write-Stamped ('triage {0}: spawning architect recovery (last error: {1})' -f $fresh.id, $fresh.last_error)
+    $settlement = Get-TriageOperatorSettlement $fresh
+    if ($settlement) {
+        $detail = 'triage escalate: {0}' -f $settlement
+        $lock = Enter-QueueLock
+        try {
+            $queue = Read-Queue
+            $current = Find-Task $queue $TaskId
+            if ($current -and (Test-TaskNeedsTriage $current)) {
+                Add-TaskProgressEvent $current 'triage' $detail
+                Save-Queue $queue
+            }
+        } finally {
+            $lock.Dispose()
+        }
+        Write-Stamped ('triage {0}: {1}' -f $TaskId, $detail)
+        return
+    }
+    Write-Stamped ('triage {0}: spawning triage (last error: {1})' -f $fresh.id, $fresh.last_error)
     Invoke-TriageTask $TaskId
 }
 

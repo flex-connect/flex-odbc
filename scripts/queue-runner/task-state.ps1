@@ -86,6 +86,7 @@ function Get-EventLogFields([string]$Event, $Task = $null, [string]$Detail = '')
         'triage' { return [pscustomobject]@{ Actor = 'triage'; Stage = 'triage' } }
         'triage-fix' { return [pscustomobject]@{ Actor = 'triage'; Stage = 'fix' } }
         'triage-fix-abandoned' { return [pscustomobject]@{ Actor = 'triage'; Stage = 'abandon' } }
+        'triage-abandoned' { return [pscustomobject]@{ Actor = 'triage'; Stage = 'abandon' } }
         'architect-repair' { return [pscustomobject]@{ Actor = 'architect'; Stage = 'repair' } }
         'operator-fixed' { return [pscustomobject]@{ Actor = 'operator'; Stage = 'ready' } }
         'architect-blocked' { return [pscustomobject]@{ Actor = 'architect'; Stage = 'blocked' } }

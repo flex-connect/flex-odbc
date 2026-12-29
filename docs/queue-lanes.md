@@ -1187,16 +1187,15 @@ is reported to the owner; it never blocks the task or the lane. The rule is
 ## Triage and first response on block
 
 Triage is on by default; `-NoTriageOnBlock` opts out for a deterministic run.
-The runner starts one `claude -p --agent task-architect` per blocked task in
-recovery mode, in the lane worktree, one child at a time, before the runner
-claims the next task, and again right after a delivery or architect outcome
-leaves a task blocked. The architect is the first responder: it may fix a
-mechanical failure itself, or spawn `task-triage` (leaf), `task-coder`,
-`task-reviewer`, or `task-pr-watcher` (leaf). An operator block — a
+The runner starts one `claude -p --agent task-triage` per blocked task, in the
+lane worktree, one child at a time, before the runner claims the next task, and
+again right after a delivery or architect outcome leaves a task blocked. The
+triage agent is the first responder: it may fix a mechanical failure itself, or
+return `repair` for the runner to route to the architect. An operator block — a
 task whose `last_error` starts with `operator block:` — is never triaged: only
 `-Unblock <id>` returns it to the queue, and `-Done <id>` can finish it.
 
-The recovery architect runs with
+The triage child runs with
 `--permission-mode acceptEdits` and may edit code, run builds/tests, and commit
 on the task branch. The runner also passes a `--disallowedTools` list that
 denies `git push`, mutating `gh pr` commands (`create`, `merge`, `comment`,
@@ -1205,7 +1204,7 @@ changes, and `queue-control`/`queue-runner` calls, so the child cannot push,
 open/merge a PR, or mutate the queue even if it ignores the
 brief. It may not hand-edit `.local/queue/tasks.json`, kill processes, or write
 under `.claude/`. It may not change specs, baselines, protocol definitions, or
-the CodeQL dismissal policy. Direct architect/triage repair is limited to
+the CodeQL dismissal policy. Direct triage repair is limited to
 `scripts/`, `docs/`, and configuration: a fix under `sdk/`, `proto/`,
 `test-harness/src/bin/` (the mock), or `samples/` is implemented by
 `task-coder`. `task-triage` is a leaf for mechanical/tooling diagnosis, never
@@ -1229,7 +1228,19 @@ When the block came from a merge conflict, it also carries the PR number and
 branch, the latest `pr-conflict` paths and `pr-repair` detail, and the locally
 detected conflicting paths.
 
-- `fix` — the architect (or triage it spawned) repaired a mechanical failure
+While the child runs, the runner polls the task every 10 seconds and kills the
+child's process tree as soon as the task no longer needs triage (an operator
+`-MarkReady`, another verdict, or removal). A verdict that arrives after that
+is dropped: when the task is no longer blocked, the drop is recorded as
+`triage-abandoned` (or `triage-fix-abandoned` for a `fix`, naming the commit);
+a blocked-but-settled task is logged only so its settling `triage` event stays
+last. Before spawning, the runner checks whether the last `operator-fixed`
+commit is an ancestor of a branch tip that moved after it on a reviewer-tree
+violation; it records a settling
+`triage escalate: operator-fixed commit <sha> is an ancestor of tip <sha>; re-run -MarkReady <id> with the current tip`
+event instead of spawning another child.
+
+- `fix` — the triage child repaired a mechanical failure
   itself. Only for a
   delivery-stage block (`reviewed` or `pr_open`). It must commit on the task
   branch and report the commit SHA; it may run narrow tests, but the runner is
@@ -1290,8 +1301,8 @@ detected conflicting paths.
   <full-sha> remains on <branch>`, so the queue never leaves the gated commit
   unnamed. If the task
   state changes while the gate runs, the runner records
-  `triage-fix-abandoned` instead of applying the fix. The architect decides
-  whether a code fix needs `task-reviewer`.
+  `triage-fix-abandoned` instead of applying the fix. The runner gates the
+  committed tip and delivers it at stage `reviewed`.
 - `retry` — reset to `pending` with `attempts = 0` and record
   `triage retry <n>/2: <reason>`. The runner counts prior `triage retry`
   entries and stops at two per task; a third draw records

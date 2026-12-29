@@ -117,8 +117,8 @@ budget expires keeps waiting under a hard cap of one more
 `check_wait_minutes`, then fails with the pending names. The rollup verdict,
 not the watch exit code, decides the merge.
 
-Blocked-task recovery is a triage first response by default. A `claude -p` in
-acceptEdits mode returns a strict JSON verdict
+Blocked-task recovery is a triage first response by default. A
+`claude -p --agent task-triage` in acceptEdits mode returns a strict JSON verdict
 `{"action":"fix|retry|skip|defer|escalate|repair|tooling","reason":"...",
 "evidence":"...","commit":"...","gate":"...","substantive":false}` and the
 runner, the sole mutator, applies it under a fresh queue lock. The child also
@@ -146,7 +146,10 @@ tip; the runner also blocks such a task before claiming it, without spending
 an attempt. Triage runs after a delivery or architect block and at the top of
 each iteration. `-NoTriageOnBlock` opts out for a deterministic run. Two
 consecutive invalid verdicts settle the task without spawning another triage
-child.
+child. The runner kills the child when the task stops needing triage, and
+records a settling `triage escalate` event instead of spawning when an
+`operator-fixed` commit is an ancestor of a moved tip on a reviewer-tree
+violation.
 
 While checks are waited for, the runner polls PR mergeability. GitHub reports
 `mergeable: UNKNOWN` while it recomputes after a push, so the runner polls that

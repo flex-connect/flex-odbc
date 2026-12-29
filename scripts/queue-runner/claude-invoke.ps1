@@ -282,7 +282,7 @@ function Format-UsageTotal($Totals) {
         $Totals.output, $Totals.thinking, $Totals.cost)
 }
 
-function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '', [int]$StageTimeoutMinutes = 0, [string]$PermissionMode = 'acceptEdits', [string[]]$DisallowedTools = @(), [string]$Agent = '', [string]$Label = 'architect') {
+function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '', [int]$StageTimeoutMinutes = 0, [string]$PermissionMode = 'acceptEdits', [string[]]$DisallowedTools = @(), [string]$Agent = '', [string]$Label = 'architect', [switch]$AbortWhenNotBlocked) {
     if (-not $script:ClaudePath) { $script:ClaudePath = Get-ClaudePath }
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $script:ClaudePath
@@ -327,6 +327,7 @@ function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '
         $stderr = $proc.StandardError.ReadToEndAsync()
         $started = [DateTime]::UtcNow
         $timedOut = $false
+        $aborted = $false
         $reason = ''
         $progressSeen = 0
         $earlySubmitted = $false
@@ -350,6 +351,11 @@ function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '
             if ($TaskId) {
                 $current = $null
                 try { $current = Find-Task (Read-Queue) $TaskId } catch { }
+                if ($AbortWhenNotBlocked -and (Test-TriageChildAborted $current)) {
+                    $aborted = $true
+                    $reason = if (-not $current) { 'task removed' } elseif ([string]$current.status -ne 'blocked') { 'task is {0}' -f $current.status } else { 'task settled' }
+                    break
+                }
                 if ($current) {
                     $progress = @()
                     if ($current.PSObject.Properties['progress'] -and $current.progress) {
@@ -385,7 +391,7 @@ function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '
             }
         }
 
-        if ($timedOut) { try { $proc.Kill($true) } catch { } }
+        if ($timedOut -or $aborted) { try { $proc.Kill($true) } catch { } }
         $proc.WaitForExit()
 
         # Close the job handle before reading the pipes: closing it kills any
@@ -405,6 +411,7 @@ function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '
 
         return [pscustomobject]@{
             TimedOut   = $timedOut
+            Aborted    = $aborted
             Reason     = $reason
             ExitCode   = $proc.ExitCode
             Stdout     = $parsed.Text
