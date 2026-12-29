@@ -3283,4 +3283,38 @@ mod tests {
         );
         assert_eq!(dbc.attributes().autocommit(), AutocommitMirror::On);
     }
+
+    #[test]
+    fn free_handle_dbc_with_live_statement_is_hy010_and_sends_no_release() {
+        let (dbc, client, _env_id, dbc_id) = fake_connected_dbc(SQL_TC_DML);
+        let stmt_id = handles::alloc_stmt(dbc_id).expect("stmt");
+        let handle = handles::to_handle(dbc_id.get());
+        let before = client.requests().len();
+        // SAFETY: the DBC handle is live.
+        assert_eq!(unsafe { SQLFreeHandle(SQL_HANDLE_DBC, handle) }, SQL_ERROR);
+        let records = dbc.diags().records();
+        assert_eq!(records.last().expect("diagnostic").state_str(), "HY010");
+        assert!(handles::get_dbc(dbc_id).is_some(), "the DBC stays live");
+        assert!(dbc.is_connected(), "the connection stays established");
+        let requests = client.requests();
+        assert_eq!(requests.len(), before, "nothing sent on the failed free");
+        assert!(
+            !requests.iter().any(|(_, body)| matches!(
+                body,
+                request::Body::Disconnect(_) | request::Body::FreeConnect(_)
+            )),
+            "no disconnect or free_connect request"
+        );
+
+        // SAFETY: the statement handle is live.
+        assert_eq!(
+            unsafe { SQLFreeHandle(SQL_HANDLE_STMT, handles::to_handle(stmt_id.get())) },
+            SQL_SUCCESS
+        );
+        // SAFETY: the DBC handle is still live.
+        assert_eq!(
+            unsafe { SQLFreeHandle(SQL_HANDLE_DBC, handle) },
+            SQL_SUCCESS
+        );
+    }
 }

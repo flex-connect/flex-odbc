@@ -197,41 +197,31 @@ pub(super) fn free_handle_impl(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> S
 
     match handle_type {
         SQL_HANDLE_DBC => {
-            if let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(handle) {
-                if !handles::lock(dbc.statements()).is_empty() {
-                    dbc.diags().set(
-                        SqlState::FunctionSequenceError,
-                        0,
-                        "Function sequence error: the connection still has allocated statements",
-                    );
-                    return SQL_ERROR;
-                }
-                if !handles::lock(dbc.descriptors()).is_empty() {
-                    dbc.diags().set(
-                        SqlState::FunctionSequenceError,
-                        0,
-                        "Function sequence error: the connection still has allocated descriptors",
-                    );
-                    return SQL_ERROR;
-                }
+            let dbc = DbcCtx::resolve(handle).ok().map(|ctx| ctx.dbc);
+            // The child check and removal are atomic inside `handles::free`;
+            // tear down the sidecar connection only after the handle is
+            // actually freed, so a concurrent child allocation that keeps
+            // the DBC live never loses an established connection.
+            let result = handles::free(handle_type, handle);
+            if result == SQL_SUCCESS
+                && let Some(dbc) = dbc
+            {
                 dbc.release();
             }
+            return result;
         }
         SQL_HANDLE_ENV => {
-            if let Ok(EnvCtx { env, .. }) = EnvCtx::resolve(handle) {
-                if !handles::lock(env.connections()).is_empty() {
-                    env.diags().set(
-                        SqlState::FunctionSequenceError,
-                        0,
-                        "Function sequence error: the environment still has allocated connections",
-                    );
-                    return SQL_ERROR;
-                }
+            let env = EnvCtx::resolve(handle).ok().map(|ctx| ctx.env);
+            let result = handles::free(handle_type, handle);
+            if result == SQL_SUCCESS
+                && let Some(env) = env
+            {
                 // Stop and join the idle timer, then send `free_env` only
                 // to a channel that is still open. An idle-closed channel
                 // already ended its server session and sends nothing.
                 env.dissolve(env_handshake_deadline());
             }
+            return result;
         }
         SQL_HANDLE_STMT => {
             // A statement in `SQL_NEED_DATA` cannot be freed; the handle
