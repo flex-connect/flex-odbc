@@ -2748,6 +2748,94 @@ mod tests {
     }
 
     #[test]
+    fn dropping_a_checked_out_cursor_clears_it_and_bumps_the_generation() {
+        let statement = cursor_statement();
+        let (cursor, generation) = statement.take_cursor();
+        assert!(cursor.is_some());
+        assert!(statement.has_open_cursor());
+
+        assert!(statement.drop_cursor());
+        assert!(!statement.has_open_cursor());
+        assert!(statement.cursor_summary().is_none());
+
+        // The generation was bumped, so the old checked-out cursor is dropped
+        // instead of reviving a closed cursor.
+        statement.restore_cursor(cursor, generation);
+        assert!(!statement.has_open_cursor());
+        assert!(statement.cursor_summary().is_none());
+    }
+
+    #[test]
+    fn executing_guard_restores_the_prior_state_on_drop_and_finish() {
+        let statement = cursor_statement();
+        {
+            let guard = statement.begin_executing_guard();
+            assert!(statement.is_executing());
+            assert!(statement.has_open_cursor());
+        }
+        assert!(!statement.is_executing());
+        assert!(statement.has_open_cursor());
+        assert!(statement.is_executed());
+
+        let guard = statement.begin_executing_guard();
+        assert!(statement.is_executing());
+        guard.finish();
+        assert!(!statement.is_executing());
+        assert!(statement.has_open_cursor());
+        assert!(statement.is_executed());
+
+        // After finish the guard is disarmed and a new guard works normally.
+        let guard = statement.begin_executing_guard();
+        assert!(statement.is_executing());
+        guard.finish();
+        assert!(!statement.is_executing());
+        assert!(statement.is_executed());
+    }
+
+    #[test]
+    fn preparing_guard_restores_the_prior_state_on_drop_and_finish() {
+        let statement = cursor_statement();
+        {
+            let guard = statement.begin_preparing_guard();
+            assert!(statement.is_preparing());
+            assert!(statement.has_open_cursor());
+        }
+        assert!(!statement.is_preparing());
+        assert!(statement.has_open_cursor());
+        assert!(statement.is_executed());
+
+        let guard = statement.begin_preparing_guard();
+        assert!(statement.is_preparing());
+        guard.finish();
+        assert!(!statement.is_preparing());
+        assert!(statement.has_open_cursor());
+        assert!(statement.is_executed());
+    }
+
+    #[test]
+    fn an_inactive_guard_leaves_the_outer_state_active() {
+        let statement = cursor_statement();
+        let outer = statement.begin_executing_guard();
+        let inner = statement.begin_executing_guard();
+        assert!(statement.is_executing());
+        drop(inner);
+        assert!(statement.is_executing());
+        assert!(statement.has_open_cursor());
+        outer.finish();
+        assert!(!statement.is_executing());
+        assert!(statement.is_executed());
+
+        let outer = statement.begin_preparing_guard();
+        let inner = statement.begin_preparing_guard();
+        assert!(statement.is_preparing());
+        drop(inner);
+        assert!(statement.is_preparing());
+        outer.finish();
+        assert!(!statement.is_preparing());
+        assert!(statement.is_executed());
+    }
+
+    #[test]
     fn clear_data_at_execution_while_a_cursor_is_checked_out_does_not_disturb_it() {
         let statement = cursor_statement();
         let (cursor, generation) = statement.take_cursor();
