@@ -155,27 +155,14 @@
   .ms-count { color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
   .check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); cursor: pointer; }
 
-  .kpis {
-    display: grid; grid-template-columns: minmax(220px, 1.5fr) repeat(7, minmax(0, 1fr));
-    gap: 12px; margin-bottom: 14px;
-  }
-  .hero, .tile {
-    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
-    padding: 14px 16px; box-shadow: var(--shadow);
-  }
-  .hero-label, .tile-label { font-size: 12px; color: var(--text-2); }
-  .hero-value { font-size: 48px; font-weight: 650; line-height: 1.05; margin: 4px 0 2px; letter-spacing: -0.02em; }
-  .hero-sub { font-size: 12px; color: var(--text-2); }
-  .tile { cursor: pointer; text-align: left; font: inherit; color: inherit; transition: border-color 0.12s ease; }
-  .tile:hover { border-color: var(--axis); }
-  .tile:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; }
-  .tile.active { box-shadow: inset 0 0 0 2px var(--series-1); }
-  .tile-value { font-size: 26px; font-weight: 650; line-height: 1.15; margin: 2px 0; }
-  .tile-sub { font-size: 11px; color: var(--text-2); }
-  .tile-prio { display: inline-flex; align-items: center; gap: 6px; }
+  .count-col { display: grid; grid-template-rows: 1fr 1fr; gap: 12px; min-width: 0; }
+  .count-card { display: flex; flex-direction: column; justify-content: center; }
+  .count-label { font-size: 12px; color: var(--text-2); }
+  .count-value { font-size: 40px; font-weight: 650; line-height: 1.05; margin: 4px 0 2px; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  .count-sub { font-size: 12px; color: var(--text-2); }
   .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
 
-  .charts { display: grid; grid-template-columns: 1fr 1.35fr; gap: 12px; margin-bottom: 14px; }
+  .charts { display: grid; grid-template-columns: minmax(150px, 0.75fr) 1fr 1.35fr 1fr; gap: 12px; margin-bottom: 14px; }
   .card {
     background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
     padding: 14px 16px; box-shadow: var(--shadow); min-width: 0;
@@ -183,7 +170,9 @@
   .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
   .card h2 { font-size: 14px; font-weight: 600; margin: 0; }
   .card-sub { font-size: 12px; color: var(--text-2); margin: 2px 0 0; }
-  .chart svg { width: 100%; height: auto; display: block; }
+  .charts .card { display: flex; flex-direction: column; }
+  .chart { flex: 1 1 auto; min-height: 164px; }
+  .chart svg { width: 100%; height: 100%; display: block; }
   .chart-table table, table.twin { width: 100%; border-collapse: collapse; font-size: 12px; }
   .chart-table th, table.twin th { text-align: left; color: var(--text-2); font-weight: 500; padding: 4px 6px; border-bottom: 1px solid var(--border); }
   .chart-table td, table.twin td { padding: 4px 6px; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; }
@@ -268,7 +257,7 @@
   .recon-label.stale { color: var(--critical); }
   .recon-label.covered { color: var(--success-text); }
 
-  .groom-status { display: grid; gap: 6px; }
+  .groom-status { display: grid; gap: 6px; margin-top: 14px; margin-bottom: 0; }
   .groom-status .status-line { font-size: 12px; color: var(--text-2); margin: 0; }
   .groom-status .status-line strong { color: var(--text); }
   .groom-status details summary { cursor: pointer; font-size: 12px; color: var(--text-2); }
@@ -288,22 +277,19 @@
     position: fixed; z-index: 100; pointer-events: none;
     background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
     padding: 7px 10px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
-    font-size: 11px; max-width: 300px;
+    font-size: 10px; max-width: 300px;
   }
-  .tip-value { font-weight: 650; font-size: 12px; color: var(--text); }
+  .tip-value { font-weight: 650; font-size: 11px; color: var(--text); }
   .tip-label { color: var(--text-2); }
 
-  body.refreshing .charts, body.refreshing .table-card, body.refreshing .kpis { opacity: 0.6; transition: opacity 0.15s ease; }
+  body.refreshing .charts, body.refreshing .table-card { opacity: 0.6; transition: opacity 0.15s ease; }
 
   @media (max-width: 1100px) {
-    .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-    .hero { grid-column: span 3; }
-    .charts { grid-template-columns: 1fr; }
+    .charts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   @media (max-width: 760px) {
     .wrap { padding: 14px 12px 40px; }
-    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .hero { grid-column: span 2; }
+    .charts { grid-template-columns: 1fr; }
     .detail { grid-template-columns: 1fr; }
   }
 </style>
@@ -326,7 +312,6 @@
   </header>
 
   <div id="banner" class="banner" hidden></div>
-  <div id="groom-status" class="banner groom-status" hidden></div>
 
   <section class="filters" aria-label="Filters">
     <input id="f-q" type="search" placeholder="Search title, id, category, notes…" aria-label="Search">
@@ -352,9 +337,19 @@
     <button id="f-reset" class="btn" type="button">Reset</button>
   </section>
 
-  <section class="kpis" id="kpis" aria-label="Summary"></section>
-
   <section class="charts">
+    <div class="count-col" id="counts" aria-label="Summary">
+      <article class="card count-card">
+        <div class="count-label">Total items</div>
+        <div class="count-value" id="count-total">0</div>
+        <div class="count-sub" id="count-total-sub"></div>
+      </article>
+      <article class="card count-card">
+        <div class="count-label">Filtered items</div>
+        <div class="count-value" id="count-filtered">0</div>
+        <div class="count-sub" id="count-filtered-sub"></div>
+      </article>
+    </div>
     <article class="card">
       <div class="card-head">
         <div><h2>By priority</h2><p class="card-sub">Items per priority level — click to filter the list</p></div>
@@ -370,6 +365,14 @@
       </div>
       <div class="chart" id="chart-category"></div>
       <div class="chart-table" id="table-category" hidden></div>
+    </article>
+    <article class="card">
+      <div class="card-head">
+        <div><h2>By status</h2><p class="card-sub">Items per status — click to filter the list</p></div>
+        <button class="btn btn-sm" type="button" data-table-toggle="status" aria-pressed="false">Table</button>
+      </div>
+      <div class="chart" id="chart-status"></div>
+      <div class="chart-table" id="table-status" hidden></div>
     </article>
   </section>
 
@@ -409,6 +412,8 @@
       </ul>
     </div>
   </details>
+
+  <div id="groom-status" class="banner groom-status" hidden></div>
 </div>
 
 <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
@@ -437,7 +442,7 @@
     sort: { key: 'priority', dir: 1 },
     topCategories: new Set(),
     expanded: new Set(),
-    chartTable: { priority: false, category: false },
+    chartTable: { priority: false, category: false, status: false },
     pendingRender: false,
     lastUpdate: null,
     polling: false,
@@ -658,78 +663,20 @@
     text.textContent = `Disconnected — retrying (${message})`;
   }
 
-  // ---------------------------------------------------------------- render: KPIs
-  function renderKpis(items) {
-    const root = document.getElementById('kpis');
-    const total = items.length;
-    const byPrio = { P0: 0, P1: 0, P2: 0, P3: 0 };
+  // ---------------------------------------------------------------- render: counts
+  function renderCounts(allItems, filtered) {
+    const total = allItems.length;
     let pending = 0, blocked = 0, fixing = 0;
-    for (const it of items) {
-      if (byPrio[it.priority] != null) byPrio[it.priority] += 1;
+    for (const it of allItems) {
       if (it.status_group === 'pending') pending += 1;
       if (it.status_group === 'blocked') blocked += 1;
       if (it.status_group === 'fixing') fixing += 1;
     }
-    const f = state.filters;
-    const hero = h('div', { class: 'hero' },
-      h('div', { class: 'hero-label' }, 'Items'),
-      h('div', { class: 'hero-value' }, String(total)),
-      h('div', { class: 'hero-sub' }, `${blocked} blocked · ${fixing} fixing · ${pending} pending`)
-    );
-    const tiles = [];
-    for (const p of PRIORITIES) {
-      const active = f.priorities.has(p);
-      const tile = h('button', {
-        class: 'tile' + (active ? ' active' : ''),
-        type: 'button',
-        'aria-pressed': active ? 'true' : 'false',
-        onclick: () => togglePriority(p),
-      },
-        h('div', { class: 'tile-label' },
-          h('span', { class: 'tile-prio' },
-            h('span', { class: 'dot', style: { background: PRIORITY_COLORS[p] } }),
-            `${p} · ${PRIORITY_LABELS[p]}`
-          )
-        ),
-        h('div', { class: 'tile-value' }, String(byPrio[p])),
-        h('div', { class: 'tile-sub' }, `${pct(byPrio[p], total)} of items`)
-      );
-      tiles.push(tile);
-    }
-    const blockedActive = f.statuses.has('blocked');
-    tiles.push(h('button', {
-      class: 'tile' + (blockedActive ? ' active' : ''),
-      type: 'button',
-      'aria-pressed': blockedActive ? 'true' : 'false',
-      onclick: () => toggleSet('statuses', 'blocked'),
-    },
-      h('div', { class: 'tile-label' }, 'Blocked'),
-      h('div', { class: 'tile-value' }, String(blocked)),
-      h('div', { class: 'tile-sub' }, 'queue tasks, blocked')
-    ));
-    const fixingActive = f.statuses.has('fixing');
-    tiles.push(h('button', {
-      class: 'tile' + (fixingActive ? ' active' : ''),
-      type: 'button',
-      'aria-pressed': fixingActive ? 'true' : 'false',
-      onclick: () => toggleSet('statuses', 'fixing'),
-    },
-      h('div', { class: 'tile-label' }, 'Fixing'),
-      h('div', { class: 'tile-value' }, String(fixing)),
-      h('div', { class: 'tile-sub' }, 'queue tasks, claimed')
-    ));
-    const pendingActive = f.statuses.has('pending');
-    tiles.push(h('button', {
-      class: 'tile' + (pendingActive ? ' active' : ''),
-      type: 'button',
-      'aria-pressed': pendingActive ? 'true' : 'false',
-      onclick: () => toggleSet('statuses', 'pending'),
-    },
-      h('div', { class: 'tile-label' }, 'Pending'),
-      h('div', { class: 'tile-value' }, String(pending)),
-      h('div', { class: 'tile-sub' }, 'queue tasks, waiting')
-    ));
-    root.replaceChildren(hero, ...tiles);
+    document.getElementById('count-total').textContent = String(total);
+    document.getElementById('count-total-sub').textContent =
+      `${blocked} blocked · ${fixing} fixing · ${pending} pending`;
+    document.getElementById('count-filtered').textContent = String(filtered);
+    document.getElementById('count-filtered-sub').textContent = `${pct(filtered, total)} of total`;
   }
 
   // ---------------------------------------------------------------- render: charts
@@ -760,6 +707,13 @@
     return `M${x},${y} L${x + w - rr},${y} Q${x + w},${y} ${x + w},${y + rr} L${x + w},${y + hgt - rr} Q${x + w},${y + hgt} ${x + w - rr},${y + hgt} L${x},${y + hgt} Z`;
   }
 
+  function chartSize(el) {
+    return {
+      W: Math.max(200, Math.round(el.clientWidth)),
+      H: Math.max(120, Math.round(el.clientHeight)),
+    };
+  }
+
   function renderTwin(container, headers, rows) {
     const table = h('table', { class: 'twin' });
     table.append(h('thead', {}, h('tr', {}, ...headers.map((x) => h('th', {}, x)))));
@@ -788,8 +742,8 @@
     chartEl.hidden = false;
     tableEl.hidden = true;
 
-    const W = 360, H = 162;
-    const left = 30, right = 10, top = 16, bottom = 40;
+    const { W, H } = chartSize(chartEl);
+    const left = 34, right = 12, top = 18, bottom = 40;
     const plotW = W - left - right;
     const plotH = H - top - bottom;
     const maxVal = Math.max(1, ...PRIORITIES.map((p) => counts[p]));
@@ -810,12 +764,12 @@
       }));
       svg.append(s('text', {
         x: left - 6, y: yy, 'text-anchor': 'end', 'dominant-baseline': 'middle',
-        fill: 'var(--text-2)', 'font-size': 9, 'font-variant-numeric': 'tabular-nums',
+        fill: 'var(--text-2)', 'font-size': 11, 'font-variant-numeric': 'tabular-nums',
       }, String(tick)));
     }
 
     const band = plotW / PRIORITIES.length;
-    const barW = Math.min(24, band * 0.5);
+    const barW = Math.min(48, band * 0.5);
     const anyActive = PRIORITIES.some((p) => state.filters.priorities.has(p));
     PRIORITIES.forEach((p, i) => {
       const count = counts[p];
@@ -844,19 +798,19 @@
       }
       svg.append(s('text', {
         x: bx + barW / 2, y: by - 6, 'text-anchor': 'middle',
-        fill: 'var(--text)', 'font-size': 10, 'font-weight': 600,
+        fill: 'var(--text)', 'font-size': 12, 'font-weight': 600,
         class: dimmed ? 'dim' : '',
         'pointer-events': 'none',
       }, String(count)));
       svg.append(s('text', {
         x: left + i * band + band / 2, y: top + plotH + 16, 'text-anchor': 'middle',
-        fill: 'var(--text)', 'font-size': 10, 'font-weight': 600,
+        fill: 'var(--text)', 'font-size': 12, 'font-weight': 600,
         class: dimmed ? 'dim' : '',
         'pointer-events': 'none',
       }, p));
       svg.append(s('text', {
         x: left + i * band + band / 2, y: top + plotH + 29, 'text-anchor': 'middle',
-        fill: 'var(--text-2)', 'font-size': 9,
+        fill: 'var(--text-2)', 'font-size': 11,
         class: dimmed ? 'dim' : '',
         'pointer-events': 'none',
       }, PRIORITY_LABELS[p]));
@@ -894,12 +848,11 @@
       return;
     }
 
-    const W = 520;
-    const rowH = 15;
-    const H = rows.length * rowH + 6;
-    const labelX = 168;
-    const x0 = 176;
-    const x1 = 468;
+    const { W, H } = chartSize(chartEl);
+    const rowH = H / rows.length;
+    const labelX = 100;
+    const x0 = 108;
+    const x1 = W - 28;
     const maxVal = Math.max(1, ...rows.map((r) => r.n));
     const svg = s('svg', {
       viewBox: `0 0 ${W} ${H}`,
@@ -909,8 +862,8 @@
 
     const anyActive = state.filters.categories.size > 0;
     rows.forEach((row, i) => {
-      const rowY = 3 + i * rowH;
-      const barH = 8;
+      const rowY = i * rowH;
+      const barH = Math.min(14, rowH * 0.55);
       const barY = rowY + (rowH - barH) / 2;
       const barW = Math.max(row.n > 0 ? 2 : 0, (row.n / maxVal) * (x1 - x0));
       const active = state.filters.categories.has(row.value);
@@ -924,10 +877,10 @@
       svg.append(hit);
       svg.append(s('text', {
         x: labelX, y: barY + barH / 2, 'text-anchor': 'end', 'dominant-baseline': 'middle',
-        fill: 'var(--text)', 'font-size': 10,
+        fill: 'var(--text)', 'font-size': 12,
         class: dimmed ? 'dim' : '',
         'pointer-events': 'none',
-      }, truncate(row.name, 26)));
+      }, truncate(row.name, 20)));
       if (barW > 0) {
         svg.append(s('path', {
           d: barPathRight(x0, barY, barW, barH, 4),
@@ -938,7 +891,89 @@
       }
       svg.append(s('text', {
         x: x0 + barW + 6, y: barY + barH / 2, 'dominant-baseline': 'middle',
-        fill: 'var(--text)', 'font-size': 10, 'font-weight': 600,
+        fill: 'var(--text)', 'font-size': 12, 'font-weight': 600,
+        class: dimmed ? 'dim' : '',
+        'pointer-events': 'none',
+      }, String(row.n)));
+    });
+
+    chartEl.replaceChildren(svg);
+  }
+
+  function renderStatusChart(items) {
+    const chartEl = document.getElementById('chart-status');
+    const tableEl = document.getElementById('table-status');
+    const total = items.length;
+    const counts = new Map();
+    for (const it of items) counts.set(it.status_group, (counts.get(it.status_group) || 0) + 1);
+    const rows = STATUS_ORDER.map((value) => ({
+      value, name: STATUS_LABELS[value] || value, n: counts.get(value) || 0,
+    }));
+    for (const [value, n] of counts) {
+      if (!STATUS_ORDER.includes(value)) {
+        rows.push({ value, name: STATUS_LABELS[value] || value, n });
+      }
+    }
+
+    if (state.chartTable.status) {
+      chartEl.hidden = true;
+      tableEl.hidden = false;
+      renderTwin(tableEl, ['Status', 'Items', 'Share'],
+        rows.map((r) => [r.name, r.n, pct(r.n, total)]));
+      return;
+    }
+    chartEl.hidden = false;
+    tableEl.hidden = true;
+
+    if (!rows.length) {
+      chartEl.replaceChildren(h('div', { class: 'empty' }, 'No items match the current filters.'));
+      return;
+    }
+
+    const { W, H } = chartSize(chartEl);
+    const rowH = H / rows.length;
+    const labelX = 60;
+    const x0 = 68;
+    const x1 = W - 28;
+    const maxVal = Math.max(1, ...rows.map((r) => r.n));
+    const svg = s('svg', {
+      viewBox: `0 0 ${W} ${H}`,
+      role: 'img',
+      'aria-label': 'Items by status: ' + rows.map((r) => `${r.name} ${r.n}`).join(', '),
+    });
+
+    const anyActive = state.filters.statuses.size > 0;
+    rows.forEach((row, i) => {
+      const rowY = i * rowH;
+      const barH = Math.min(18, rowH * 0.5);
+      const barY = rowY + (rowH - barH) / 2;
+      const barW = Math.max(row.n > 0 ? 2 : 0, (row.n / maxVal) * (x1 - x0));
+      const active = state.filters.statuses.has(row.value);
+      const dimmed = anyActive && !active;
+      const hit = s('rect', { x: 0, y: rowY, width: W, height: rowH, fill: 'transparent' });
+      bindMark(hit, {
+        value: `${row.n} item${row.n === 1 ? '' : 's'}`,
+        label: `${row.name} · ${pct(row.n, total)} of items`,
+        onClick: () => toggleSet('statuses', row.value),
+      });
+      svg.append(hit);
+      svg.append(s('text', {
+        x: labelX, y: barY + barH / 2, 'text-anchor': 'end', 'dominant-baseline': 'middle',
+        fill: 'var(--text)', 'font-size': 11,
+        class: dimmed ? 'dim' : '',
+        'pointer-events': 'none',
+      }, truncate(row.name, 14)));
+      if (barW > 0) {
+        svg.append(s('path', {
+          d: barPathRight(x0, barY, barW, barH, 4),
+          fill: STATUS_COLORS[row.value] || 'var(--series-1)',
+          class: dimmed ? 'dim' : '',
+          'pointer-events': 'none',
+        }));
+      }
+      svg.append(s('text', {
+        x: x0 + barW + 6, y: barY + barH / 2, 'dominant-baseline': 'middle',
+        fill: 'var(--text)', 'font-size': 12, 'font-weight': 600,
         class: dimmed ? 'dim' : '',
         'pointer-events': 'none',
       }, String(row.n)));
@@ -1251,6 +1286,15 @@
     wontfix: 'Wontfix',
   };
   const STATUS_ORDER = Object.keys(STATUS_LABELS);
+  const STATUS_COLORS = {
+    blocked: 'var(--critical)',
+    fixing: 'var(--series-1)',
+    pending: 'var(--warning)',
+    open: 'var(--series-3)',
+    deferred: 'var(--series-2)',
+    resolved: 'var(--good)',
+    wontfix: 'var(--text-2)',
+  };
 
   const multiSelects = [];
   let priorityMS = null;
@@ -1343,7 +1387,7 @@
     const f = state.filters;
 
     // Priority counts ignore the priority selection itself, so they stay stable
-    // while you toggle priorities (matching the KPI tiles and charts).
+    // while you toggle priorities (matching the charts).
     const priorityCounts = countBy(filteredItems({ ignore: 'priority' }), (it) => it.priority);
     priorityMS.update({
       allLabel: 'All priorities',
@@ -1439,14 +1483,16 @@
     // Items list only: the KPI row and charts keep showing the full
     // distribution so the counts stay stable and the charts do not
     // cross-filter each other while you toggle.
+    const allVisible = state.data.items.filter(baseVisible);
     const summaryItems = filteredItems({ ignore: ['priority', 'status', 'category'] });
     state.topCategories = topCategorySet(summaryItems);
     const tableItems = filteredItems();
     updateMultiSelects();
     renderBanner();
-    renderKpis(summaryItems);
+    renderCounts(allVisible, tableItems.length);
     renderPriorityChart(summaryItems);
     renderCategoryChart(summaryItems);
+    renderStatusChart(summaryItems);
     renderTable(tableItems);
     renderLive();
   }
@@ -1652,6 +1698,11 @@
     });
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) poll();
+    });
+    let resizeTimer = null;
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => { if (state.data) render(); }, 100);
     });
   }
 
