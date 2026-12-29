@@ -2265,7 +2265,8 @@ unsafe fn fetch_static(
         };
         // SAFETY: the application guarantees every bound target is writable
         // for the size its C type selects.
-        if let Err(return_code) = unsafe { fetch_static_host_local(stmt, result_set, &mut state) } {
+        let served = unsafe { serve_static_buffered_rows(stmt, result_set, &mut state) };
+        if let Err(return_code) = served {
             return return_code;
         }
     } else {
@@ -2342,18 +2343,25 @@ struct StaticFetch<'a, 'p> {
     first_row: Option<Arc<Row>>,
 }
 
-/// Serve a host-local static rowset from the buffered page.
+/// Serve buffered static rows into the rowset until it is full or the
+/// buffered page has no row for the next absolute position.
 ///
 /// # Safety
 ///
 /// The application guarantees every bound target is writable for the size its
 /// C type selects.
-unsafe fn fetch_static_host_local(
+unsafe fn serve_static_buffered_rows(
     stmt: &handles::Statement,
     result_set: &mut ResultSet,
     state: &mut StaticFetch<'_, '_>,
 ) -> Result<(), SQLRETURN> {
     while state.scratch.outcomes.len() < state.plan.rowset_size {
+        // Serve only rows in the buffered page, not the current row when
+        // `SQL_REFRESH` left it outside the page.
+        let absolute = state.start.saturating_add(state.scratch.outcomes.len());
+        if !result_set.cursor.row_in_buffered_page(absolute) {
+            break;
+        }
         match result_set.cursor.next_rowset(
             CursorType::Static,
             state.start,
@@ -2427,21 +2435,37 @@ unsafe fn fetch_static_remote(
     state: &mut StaticFetch<'_, '_>,
 ) -> Result<(), SQLRETURN> {
     let env = dbc.env().clone();
-    // A bookmark fetch names its bookmark on the first page request; later
-    // pages of the rowset use the absolute start row.
+    // A bookmark fetch names its bookmark on the first page request when no
+    // buffered row was consumed; later pages of the rowset use the absolute
+    // start row.
     let mut first_request = true;
+    let mut requested: Option<u64> = None;
     loop {
-        let next = result_set.cursor.needs_page(
+        // SAFETY: forwarded from the caller; the application guarantees every
+        // bound target is writable for the size its C type selects.
+        unsafe { serve_static_buffered_rows(stmt, result_set, state)? };
+        if state.scratch.outcomes.len() >= state.plan.rowset_size {
+            break;
+        }
+        let Some(next) = result_set.cursor.needs_page(
             CursorType::Static,
             state.start,
             state.scratch.outcomes.len(),
             state.plan.rowset_size,
-        );
-        let Some(next) = next else {
+        ) else {
             break;
         };
+        if requested == Some(next) {
+            break;
+        }
+        requested = Some(next);
+        // Bookmark only when no buffered row was consumed: a bookmark fetch
+        // whose row is already buffered must request the next page by
+        // absolute start_row, not by bookmark.
         let (bookmark, bookmark_offset) = match state.bookmark_request {
-            Some((bookmark, offset)) if first_request => (bookmark, offset),
+            Some((bookmark, offset)) if first_request && state.scratch.outcomes.is_empty() => {
+                (bookmark, offset)
+            }
             _ => (0, 0),
         };
         let start_row = if bookmark != 0 { 0 } else { next };
@@ -2455,7 +2479,6 @@ unsafe fn fetch_static_remote(
             bookmark_offset,
         )?;
         first_request = false;
-
         if result_set.catalog_map {
             let column_names: Vec<&str> = result_set.column_names().collect();
             map_catalog_page(&env, &column_names, &mut page);
@@ -2474,67 +2497,6 @@ unsafe fn fetch_static_remote(
                 );
                 return Err(SQL_ERROR);
             }
-        }
-        let mut consumed = 0usize;
-        while state.scratch.outcomes.len() < state.plan.rowset_size {
-            match result_set.cursor.next_rowset(
-                CursorType::Static,
-                state.start,
-                state.scratch.outcomes.len(),
-            ) {
-                RowsetStep::Row { row, number, index } => {
-                    let deleted = result_set.cursor.row_is_deleted(number);
-                    let updated = result_set.cursor.row_is_updated(number);
-                    // `SQL_RD_OFF` consumes the row without touching the bound
-                    // buffers (or the bind-offset cell); an own-deleted row
-                    // also leaves its bound buffers untouched.
-                    let outcome = if deleted || !state.plan.retrieve_data {
-                        BoundRow::Row(RowOutcome::Success)
-                    } else {
-                        // SAFETY: forwarded from the caller.
-                        unsafe {
-                            write_row(
-                                stmt,
-                                result_set,
-                                &row,
-                                &state.plan.bindings,
-                                state.plan.bound_layout(index),
-                                state.plan.extended,
-                            )
-                        }
-                    };
-                    match outcome {
-                        BoundRow::Row(outcome) => {
-                            if state.first_row.is_none() {
-                                state.first_row = Some(row);
-                            }
-                            let mark = if deleted {
-                                Some(SQL_ROW_DELETED)
-                            } else if updated {
-                                Some(SQL_ROW_UPDATED)
-                            } else {
-                                None
-                            };
-                            // The fetch that includes the row consumes its
-                            // updated mark, regardless of the row's outcome;
-                            // the deleted mark persists.
-                            result_set.cursor.clear_row_updated(number);
-                            state.scratch.marks.push(mark);
-                            state.scratch.outcomes.push(outcome);
-                            consumed += 1;
-                        }
-                        BoundRow::FunctionError => {
-                            result_set.cursor.install_rowset_current_shared(row, number);
-                            result_set.cursor.mark_current_invalid();
-                            return Err(SQL_ERROR);
-                        }
-                    }
-                }
-                RowsetStep::NeedPage { .. } | RowsetStep::Done => break,
-            }
-        }
-        if consumed == 0 {
-            break;
         }
     }
     Ok(())

@@ -8,7 +8,6 @@ G7-6,grooming,open,workflow,high,L,2026-12-27,"""one ODBC function per PR"" is t
 G7-7,grooming,open,workflow,high,M,2026-12-27,"lint guardrails are narrow, and 6 of 11 crates do not opt in",,,PT-20,2026-12-27
 G8-7,grooming,open,architecture,high,L,2026-12-27,"the statement lifecycle is flag soup, not a state machine",,,PT-22,2026-12-27
 P19,issue,open,performance,high,L,2026-12-27,Each cell is copied 2–3 times between the page and the application buffer.,,,PT-07,2026-12-27
-P20,issue,open,performance,high,S,2026-12-27,A static cursor requests a page on every fetch even when the rows are already buffered.,,,PT-03,2026-12-27
 Q1,issue,open,testing,high,M,2026-12-27,Deadline tests assert elapsed bounds only 1–1.8x the deadline,,,PT-30,2026-12-27
 W23,issue,open,workflow,high,L,2026-12-27,workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift,,,"PT-06, PT-21",2026-12-27
 A3,issue,open,ffi,medium,M,2026-12-27,overlapping dialogs can leave the window class registered with a stale `WNDPROC`,,,PT-13,2026-12-27
@@ -133,6 +132,7 @@ C5,issue,resolved,compliance,high,S,2026-12-27,gRPC DeadlineExceeded is treated 
 DP7,issue,resolved,design-patterns,high,L,2026-12-27,Async execution uses panic unwinding as control flow and runs the entry body twice,,,PT-05,2026-12-28
 F29,issue,resolved,architecture,high,S,2026-12-27,"gRPC `DeadlineExceeded` maps to fatal `Protocol`, so a query timeout can shut down the session instead of returning `HYT00`",,,PT-01,2026-12-28
 G7-8,grooming,resolved,workflow,high,L,2026-12-27,very large source files fight the agent's read and edit tools,G7-8,,PT-23,2026-12-28
+P20,issue,resolved,performance,high,S,2026-12-27,A static cursor requests a page on every fetch even when the rows are already buffered.,,,PT-03,2026-12-28
 S10,issue,resolved,security,high,S,2026-12-27,"A gRPC `DeadlineExceeded` maps to fatal `IpcError::Protocol`, so a timed-out call shuts the session down",,,PT-01,2026-12-28
 C7,issue,resolved,compliance,medium,M,2026-12-27,ODBC escape sequences are only partly translated (default tsql profile lacks Appendix E renames; postgres pass-through).,,,PT-09,2026-12-27
 DP1,issue,resolved,design-patterns,medium,M,2026-12-27,"Cursor checkout/restore has no generation, so `restore_cursor` can resurrect a closed cursor or overwrite a concurrent state change",,,PT-08,2026-12-28

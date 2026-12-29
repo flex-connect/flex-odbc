@@ -2434,7 +2434,9 @@ impl Statement {
         matches!(
             outcome,
             crate::odbc::result_set::OrientationOutcome::Start { start, .. }
-                if result_set.cursor.contains_row(start)
+                if !result_set
+                    .cursor
+                    .static_rowset_buffered(start, rowset_size)
         )
     }
 }

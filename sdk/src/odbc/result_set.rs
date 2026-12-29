@@ -857,6 +857,35 @@ impl Cursor {
         !remaining_limit.is_some_and(|remaining| remaining <= available)
     }
 
+    /// Whether the static rowset starting at `start` is served by the
+    /// buffered page without a `FetchRequest`.
+    ///
+    /// A rowset is buffered when its rows to the snapshot end lie within the
+    /// current page, or when the page ends the snapshot (`!has_more`). A start
+    /// past the snapshot ends needs no page, and an empty rowset needs nothing.
+    pub fn static_rowset_buffered(&self, start: usize, rowset_size: usize) -> bool {
+        if rowset_size == 0 || !self.contains_row(start) {
+            return true;
+        }
+        let page = &self.page;
+        if page.rows.is_empty() || self.first_row > start {
+            return false;
+        }
+        let last_needed = start
+            .saturating_add(rowset_size - 1)
+            .min(self.last_result_row);
+        let page_end = self.first_row + page.rows.len() - 1;
+        last_needed <= page_end || !page.has_more
+    }
+
+    /// Whether a 1-based absolute row is in the currently buffered page (not
+    /// merely the current row).
+    pub fn row_in_buffered_page(&self, absolute: usize) -> bool {
+        absolute
+            .checked_sub(self.first_row)
+            .is_some_and(|index| index < self.page.rows.len())
+    }
+
     /// Whether a 1-based absolute row lies within the static snapshot's clamped
     /// row count.
     pub fn contains_row(&self, absolute: usize) -> bool {
@@ -931,7 +960,13 @@ impl Cursor {
         match cursor_type {
             CursorType::Static => {
                 let next = start.saturating_add(filled);
-                self.contains_row(next).then_some(next as u64)
+                if !self.contains_row(next) {
+                    return None;
+                }
+                if self.static_rowset_buffered(next, rowset_size - filled) {
+                    return None;
+                }
+                Some(next as u64)
             }
             CursorType::ForwardOnly => (self.page.has_more && !self.exhausted).then_some(0),
         }
@@ -4528,6 +4563,150 @@ mod tests {
                 .cursor
                 .load_page_at(static_page(1, 2, 3, false), 3)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn a_static_rowset_covered_by_the_buffered_page_needs_no_page() {
+        let result_set =
+            ResultSet::from_page(result(), static_page(2, 1, 4, true), 0, CursorType::Static)
+                .expect("a valid initial page");
+        assert!(result_set.cursor.static_rowset_buffered(1, 2));
+        assert!(result_set.cursor.static_rowset_buffered(2, 1));
+        assert_eq!(
+            result_set.cursor.needs_page(CursorType::Static, 1, 0, 2),
+            None
+        );
+        assert_eq!(
+            result_set.cursor.needs_page(CursorType::Static, 1, 1, 2),
+            None
+        );
+        // A full rowset needs nothing even when its next row is not buffered.
+        assert_eq!(
+            result_set.cursor.needs_page(CursorType::Static, 1, 2, 2),
+            None
+        );
+    }
+
+    #[test]
+    fn a_static_rowset_leaving_a_has_more_page_needs_the_next_page() {
+        let result_set =
+            ResultSet::from_page(result(), static_page(2, 1, 4, true), 0, CursorType::Static)
+                .expect("a valid initial page");
+        assert!(!result_set.cursor.static_rowset_buffered(2, 2));
+        assert_eq!(
+            result_set.cursor.needs_page(CursorType::Static, 2, 0, 2),
+            Some(2)
+        );
+        // Filled rows inside the page still leave a rowset that crosses past it.
+        assert_eq!(
+            result_set.cursor.needs_page(CursorType::Static, 1, 1, 3),
+            Some(2)
+        );
+        // A start past the snapshot ends needs no page.
+        assert!(result_set.cursor.static_rowset_buffered(5, 1));
+        assert_eq!(
+            result_set.cursor.needs_page(CursorType::Static, 5, 0, 1),
+            None
+        );
+    }
+
+    #[test]
+    fn a_static_rowset_extending_past_a_snapshot_ending_page_needs_no_page() {
+        let mut result_set =
+            ResultSet::from_page(result(), static_page(2, 1, 10, true), 0, CursorType::Static)
+                .expect("a valid initial page");
+        assert!(
+            result_set
+                .cursor
+                .load_page_at(static_page(2, 3, 10, false), 3)
+                .expect("a snapshot-ending page")
+        );
+        assert!(result_set.cursor.static_rowset_buffered(3, 5));
+        assert_eq!(
+            result_set.cursor.needs_page(CursorType::Static, 3, 0, 5),
+            None
+        );
+
+        // A rowset clamped to the snapshot end is covered by its last page.
+        let last_page =
+            ResultSet::from_page(result(), static_page(2, 1, 2, false), 0, CursorType::Static)
+                .expect("a valid snapshot page");
+        assert!(last_page.cursor.static_rowset_buffered(1, 10));
+        assert_eq!(
+            last_page.cursor.needs_page(CursorType::Static, 1, 0, 10),
+            None
+        );
+    }
+
+    #[test]
+    fn a_static_rowset_before_the_buffered_page_needs_the_page() {
+        let mut result_set =
+            ResultSet::from_page(result(), static_page(2, 1, 4, true), 0, CursorType::Static)
+                .expect("a valid initial page");
+        assert!(
+            result_set
+                .cursor
+                .load_page_at(static_page(2, 3, 4, false), 3)
+                .expect("a valid addressed page")
+        );
+        assert!(!result_set.cursor.static_rowset_buffered(1, 1));
+        assert_eq!(
+            result_set.cursor.needs_page(CursorType::Static, 1, 0, 1),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn an_empty_static_page_does_not_cover_a_rowset() {
+        // A snapshot row count with an empty buffered page still requests the
+        // page covering the start row.
+        let result_set =
+            ResultSet::from_page(result(), static_page(0, 0, 3, false), 0, CursorType::Static)
+                .expect("an empty execute page is valid");
+        assert_eq!(result_set.cursor.last_result_row, 3);
+        assert!(!result_set.cursor.static_rowset_buffered(1, 1));
+        assert_eq!(
+            result_set.cursor.needs_page(CursorType::Static, 1, 0, 1),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn a_static_rowset_outside_the_buffered_page_needs_the_page() {
+        let mut result_set =
+            ResultSet::from_page(result(), static_page(2, 1, 4, true), 0, CursorType::Static)
+                .expect("a valid initial page");
+        result_set
+            .cursor
+            .load_page_at(static_page(2, 3, 4, false), 3)
+            .expect("a valid addressed page");
+        // A refreshed current row outside the buffered page (`SQL_REFRESH`).
+        let refreshed = Row {
+            cells: Vec::new(),
+            bookmark: 1,
+        };
+        result_set.cursor.replace_rowset_row(refreshed, 1);
+        assert_eq!(result_set.cursor.current_row().map(|r| r.bookmark), Some(1));
+        assert!(!result_set.cursor.row_in_buffered_page(1));
+        assert!(result_set.cursor.row_in_buffered_page(3));
+        // A fetch serves rows only from the buffered page, so the out-of-page
+        // current row still requests its page.
+        assert_eq!(
+            result_set.cursor.needs_page(CursorType::Static, 1, 0, 1),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn an_empty_static_rowset_is_always_buffered() {
+        let result_set =
+            ResultSet::from_page(result(), static_page(2, 1, 4, true), 0, CursorType::Static)
+                .expect("a valid initial page");
+        assert!(result_set.cursor.static_rowset_buffered(3, 0));
+        assert_eq!(
+            result_set.cursor.needs_page(CursorType::Static, 3, 0, 0),
+            None
         );
     }
 
