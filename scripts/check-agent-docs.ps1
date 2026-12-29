@@ -372,9 +372,26 @@ function Invoke-SelfTest {
     }
 
     function Invoke-Check {
-        param([string]$Dir)
-        $output = & $pwshPath -NoProfile -NonInteractive -File $PSCommandPath -RepoRoot $Dir 2>&1 | Out-String
+        param([string]$Dir, [string[]]$Extra = @())
+        $invokeArgs = @('-NoProfile', '-NonInteractive', '-File', $PSCommandPath, '-RepoRoot', $Dir) + $Extra
+        $output = & $pwshPath @invokeArgs 2>&1 | Out-String
         return [pscustomobject]@{ Code = $LASTEXITCODE; Output = $output }
+    }
+
+    function Add-CaseCommit {
+        param([string]$Dir, [int]$DaysAgo = 0, [string]$Message = 'case')
+        $stamp = [DateTimeOffset]::UtcNow.AddDays(-$DaysAgo).ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
+        $savedAuthor = $env:GIT_AUTHOR_DATE
+        $savedCommitter = $env:GIT_COMMITTER_DATE
+        try {
+            $env:GIT_AUTHOR_DATE = $stamp
+            $env:GIT_COMMITTER_DATE = $stamp
+            & git -C $Dir add -A 2>$null | Out-Null
+            & git -C $Dir -c user.name=selftest -c user.email=selftest@example.invalid commit -q -m $Message 2>$null | Out-Null
+        } finally {
+            $env:GIT_AUTHOR_DATE = $savedAuthor
+            $env:GIT_COMMITTER_DATE = $savedCommitter
+        }
     }
 
     function Write-ExactFile {
@@ -594,6 +611,84 @@ The `unit_tests` job runs.
         $result = Invoke-Check $dir
         Assert-Case 'flag-in-later-span' ($result.Code -eq 0) $result.Output
 
+        # open draft committed 30 days ago warns (default threshold 14 days)
+        $dir = New-CaseRepo @{
+            'docs/agent-changes/old.md' = "# Draft`n`n- Status: open (operator-applied).`n"
+        }
+        Add-CaseCommit $dir 30
+        $result = Invoke-Check $dir
+        Assert-Case 'draft-age-warn' ($result.Code -eq 0 -and $result.Output -match 'docs/agent-changes/old\.md:1: warning: open draft is \d+ days old \(threshold 14 days\)') $result.Output
+
+        # open draft committed 1 day ago does not warn
+        $dir = New-CaseRepo @{
+            'docs/agent-changes/fresh.md' = "# Draft`n`n- Status: open.`n"
+        }
+        Add-CaseCommit $dir 1
+        $result = Invoke-Check $dir
+        Assert-Case 'draft-age-fresh' ($result.Code -eq 0 -and $result.Output -notmatch 'warning:') $result.Output
+
+        # applied draft committed 30 days ago does not warn
+        $dir = New-CaseRepo @{
+            'docs/agent-changes/applied.md' = "# Draft`n`n- Status: applied 2026-12-01 by operator.`n"
+        }
+        Add-CaseCommit $dir 30
+        $result = Invoke-Check $dir
+        Assert-Case 'draft-age-applied' ($result.Code -eq 0 -and $result.Output -notmatch 'warning:') $result.Output
+
+        # superseded draft with no status line committed 30 days ago does not warn
+        $dir = New-CaseRepo @{
+            'docs/agent-changes/superseded.md' = "# Superseded`n`nBody.`n"
+        }
+        Add-CaseCommit $dir 30
+        $result = Invoke-Check $dir
+        Assert-Case 'draft-age-superseded' ($result.Code -eq 0 -and $result.Output -notmatch 'warning:') $result.Output
+
+        # draft with no status line and no superseded heading is open and warns
+        $dir = New-CaseRepo @{
+            'docs/agent-changes/no-status.md' = "# Operator-applied update`n`nBody.`n"
+        }
+        Add-CaseCommit $dir 30
+        $result = Invoke-Check $dir
+        Assert-Case 'draft-age-no-status' ($result.Code -eq 0 -and $result.Output -match 'docs/agent-changes/no-status\.md:1: warning: open draft is \d+ days old \(threshold 14 days\)') $result.Output
+
+        # proposed and proposal statuses are open and warn
+        $dir = New-CaseRepo @{
+            'docs/agent-changes/proposed.md' = "# Draft`n`n- Status: proposed 2026-12-21 by reviewer.`n"
+            'docs/agent-changes/proposal.md' = "# Draft`n`n- Status: proposal for the operator.`n"
+        }
+        Add-CaseCommit $dir 30
+        $result = Invoke-Check $dir
+        Assert-Case 'draft-age-proposed' ($result.Code -eq 0 -and $result.Output -match 'docs/agent-changes/proposed\.md:1: warning: open draft is \d+ days old \(threshold 14 days\)' -and $result.Output -match 'docs/agent-changes/proposal\.md:1: warning: open draft is \d+ days old \(threshold 14 days\)') $result.Output
+
+        # threshold is configurable via -DraftMaxAgeDays
+        $dir = New-CaseRepo @{
+            'docs/agent-changes/old.md' = "# Draft`n`n- Status: open.`n"
+        }
+        Add-CaseCommit $dir 5
+        $low = Invoke-Check $dir -Extra @('-DraftMaxAgeDays', '3')
+        $high = Invoke-Check $dir -Extra @('-DraftMaxAgeDays', '10')
+        Assert-Case 'draft-age-threshold' ($low.Code -eq 0 -and $low.Output -match 'docs/agent-changes/old\.md:1: warning: open draft is \d+ days old \(threshold 3 days\)' -and $high.Code -eq 0 -and $high.Output -notmatch 'warning:') ($low.Output + $high.Output)
+
+        # .claude/commands/**/*.md is scanned
+        $dir = New-CaseRepo @{ '.claude/commands/foo.md' = 'Run `.\scripts\missing.ps1`.' }
+        $result = Invoke-Check $dir
+        Assert-Case 'scan-commands' ($result.Code -eq 1 -and $result.Output -match '\.claude/commands/foo\.md:1: script not found: scripts/missing\.ps1') $result.Output
+
+        # .claude/skills/**/*.md is scanned recursively and flags are validated
+        $dir = New-CaseRepo @{
+            '.claude/skills/bar/SKILL.md' = 'Run `.\scripts\with-params.ps1 -Bogus`.'
+            'scripts/with-params.ps1' = $withParams
+        }
+        $result = Invoke-Check $dir
+        Assert-Case 'scan-skills' ($result.Code -eq 1 -and $result.Output -match '\.claude/skills/bar/SKILL\.md:1: unknown parameter -Bogus for scripts/with-params\.ps1') $result.Output
+
+        # placeholder tokens are skipped by the backticked-path rule
+        $dir = New-CaseRepo @{
+            '.claude/skills/bar/SKILL.md' = 'See `docs/deferred/archive/YYYY-MM.md` and `docs/adr/NNNN-MMMM-grill-notes.md`.'
+        }
+        $result = Invoke-Check $dir
+        Assert-Case 'placeholder-tokens' ($result.Code -eq 0) $result.Output
+
         # size budget: CLAUDE.md at exactly 12,288 bytes passes
         $dir = New-CaseRepo @{}
         Write-ExactFile $dir 'CLAUDE.md' 12288
@@ -608,17 +703,16 @@ The `unit_tests` job runs.
 
         # size budget: rule file at exactly 15,360 bytes passes with no warning
         $dir = New-CaseRepo @{}
-        Write-ExactFile $dir '.claude/rules/odbc-behavior.md' 100
         Write-ExactFile $dir '.claude/rules/big.md' 15360
         $result = Invoke-Check $dir
         Assert-Case 'rule-15360' ($result.Code -eq 0 -and $result.Output -notmatch 'warning:') $result.Output
 
-        # size budget: rule file at 15,361 bytes warns while the split is pending
+        # size budget: an oversized rule file fails even while odbc-behavior.md exists
         $dir = New-CaseRepo @{}
         Write-ExactFile $dir '.claude/rules/odbc-behavior.md' 100
         Write-ExactFile $dir '.claude/rules/big.md' 15361
         $result = Invoke-Check $dir
-        Assert-Case 'rule-15361-pending' ($result.Code -eq 0 -and $result.Output -match '\.claude/rules/big\.md:1: warning: 15361 bytes exceeds the 15 KB rule-file budget \(15360 bytes\); the rule split is pending') $result.Output
+        Assert-Case 'rule-15361-with-old-file' ($result.Code -eq 1 -and $result.Output -match '\.claude/rules/big\.md:1: 15361 bytes exceeds the 15 KB rule-file budget \(15360 bytes\)' -and $result.Output -notmatch 'warning:') $result.Output
 
         # size budget: rule file at 15,361 bytes fails once the split is applied
         $dir = New-CaseRepo @{}
@@ -626,13 +720,14 @@ The `unit_tests` job runs.
         $result = Invoke-Check $dir
         Assert-Case 'rule-15361-split' ($result.Code -eq 1 -and $result.Output -match '\.claude/rules/big\.md:1: 15361 bytes exceeds the 15 KB rule-file budget \(15360 bytes\)' -and $result.Output -notmatch 'warning:') $result.Output
 
-        # size budget: a warning and a normal finding both print, warning first
-        $dir = New-CaseRepo @{}
+        # size budget: a draft warning and a normal finding both print, warning first
+        $dir = New-CaseRepo @{
+            'docs/agent-changes/old.md' = "# Draft`n`n- Status: open.`n"
+        }
         Write-ExactFile $dir 'CLAUDE.md' 12289
-        Write-ExactFile $dir '.claude/rules/odbc-behavior.md' 100
-        Write-ExactFile $dir '.claude/rules/big.md' 15361
+        Add-CaseCommit $dir 30
         $result = Invoke-Check $dir
-        Assert-Case 'warning-plus-finding' ($result.Code -eq 1 -and $result.Output -match 'warning: 15361 bytes exceeds the 15 KB rule-file budget' -and $result.Output -match 'CLAUDE\.md:1: 12289 bytes exceeds the 12 KB budget' -and $result.Output.IndexOf('warning:') -lt $result.Output.IndexOf('CLAUDE.md:1:')) $result.Output
+        Assert-Case 'warning-plus-finding' ($result.Code -eq 1 -and $result.Output -match 'docs/agent-changes/old\.md:1: warning: open draft is \d+ days old \(threshold 14 days\)' -and $result.Output -match 'CLAUDE\.md:1: 12289 bytes exceeds the 12 KB budget \(12288 bytes\)' -and $result.Output.IndexOf('warning:') -lt $result.Output.IndexOf('CLAUDE.md:1:')) $result.Output
     } finally {
         Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
