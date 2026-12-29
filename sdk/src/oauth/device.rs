@@ -217,7 +217,10 @@ pub(crate) fn poll(
         expires_in: authorization.expires_in,
     };
     runner.presenter.present(&prompt)?;
-    if let Some(complete) = &prompt.verification_uri_complete {
+    if let Some(complete) = &prompt.verification_uri_complete
+        && valid_verification_uri(prompt.verification_uri.expose())
+        && valid_verification_uri(complete.expose())
+    {
         // The message box already shows the base URI and code, so a failed
         // launch is not fatal (ADR 0009 decision 7).
         drop(runner.browser.launch(complete.expose()));
@@ -388,6 +391,17 @@ fn device_error(code: &str) -> AuthError {
 /// A DBC cancel abandons the interactive device wait as `HY008`.
 fn cancelled_wait() -> AuthError {
     AuthError::timeout("the interactive device authorization was cancelled")
+}
+
+/// A device-flow URI may be opened only when it is `https://` and carries no
+/// whitespace or control character (S6).
+fn valid_verification_uri(uri: &str) -> bool {
+    let bytes = uri.as_bytes();
+    bytes.len() >= 8
+        && bytes[..8].eq_ignore_ascii_case(b"https://")
+        && !uri
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
 }
 
 fn parse_authorization_response(response: &HttpResponse) -> Result<DeviceAuthorization, AuthError> {
@@ -1463,5 +1477,304 @@ mod tests {
             refresh_token.as_ref().expect("refresh token").expose(),
             "refresh-sentinel"
         );
+    }
+
+    fn authorization_with(
+        verification_uri: &str,
+        verification_uri_complete: Option<&str>,
+    ) -> DeviceAuthorization {
+        DeviceAuthorization {
+            device_code: Secret::new("device-code-value".to_owned()),
+            user_code: Secret::new("ABCD-1234".to_owned()),
+            verification_uri: Secret::new(verification_uri.to_owned()),
+            verification_uri_complete: verification_uri_complete
+                .map(|uri| Secret::new(uri.to_owned())),
+            expires_in: Duration::from_secs(3600),
+            interval: Duration::from_secs(5),
+        }
+    }
+
+    #[test]
+    fn non_https_verification_uri_complete_skips_the_browser_launch() {
+        let config = device_config(300_000);
+        for complete in [
+            "file:///tmp/device",
+            "javascript:alert(1)",
+            "http://verify.example/device?user_code=ABCD-1234",
+        ] {
+            let transport = ScriptedTransport::new();
+            let authorization = authorization_with("https://verify.example/device", Some(complete));
+            let (presenter, clock, browser) = (
+                ScriptedDeviceCodePresenter::new(),
+                ScriptedDeviceCodeClock::new(),
+                ScriptedBrowser::new(),
+            );
+            poll(
+                &config,
+                &transport,
+                "https://token.example/token",
+                &authorization,
+                &runner(&presenter, &clock, &browser),
+            )
+            .expect("token");
+            assert!(browser.launched().is_empty(), "{complete}");
+            let prompts = presenter.presented();
+            assert_eq!(prompts.len(), 1, "{complete}");
+            assert_eq!(
+                prompts[0].verification_uri.expose(),
+                "https://verify.example/device"
+            );
+            assert_eq!(prompts[0].user_code.expose(), "ABCD-1234");
+            assert_eq!(polls(&transport).len(), 1, "{complete}");
+        }
+    }
+
+    #[test]
+    fn non_https_verification_uri_skips_the_browser_launch() {
+        let config = device_config(300_000);
+        for base in ["http://verify.example/device", "file:///tmp/device"] {
+            let transport = ScriptedTransport::new();
+            let complete = "https://verify.example/device?user_code=ABCD-1234";
+            let authorization = authorization_with(base, Some(complete));
+            let (presenter, clock, browser) = (
+                ScriptedDeviceCodePresenter::new(),
+                ScriptedDeviceCodeClock::new(),
+                ScriptedBrowser::new(),
+            );
+            poll(
+                &config,
+                &transport,
+                "https://token.example/token",
+                &authorization,
+                &runner(&presenter, &clock, &browser),
+            )
+            .expect("token");
+            assert!(browser.launched().is_empty(), "{base}");
+            let prompts = presenter.presented();
+            assert_eq!(prompts.len(), 1, "{base}");
+            assert_eq!(prompts[0].verification_uri.expose(), base);
+            assert_eq!(prompts[0].user_code.expose(), "ABCD-1234");
+            assert_eq!(polls(&transport).len(), 1, "{base}");
+        }
+    }
+
+    #[test]
+    fn verification_uri_with_whitespace_or_control_skips_the_browser_launch() {
+        let config = device_config(300_000);
+        let valid_complete = "https://verify.example/device?user_code=ABCD-1234";
+        let cases: Vec<(String, Option<String>)> = [" ", "\t", "\n", "\r", "\0", "\x1f"]
+            .into_iter()
+            .flat_map(|character| {
+                [
+                    (
+                        "https://verify.example/device".to_owned(),
+                        Some(format!(
+                            "https://verify.example/device?user_code=AB{character}CD"
+                        )),
+                    ),
+                    (
+                        format!("https://verify.example/device{character}"),
+                        Some(valid_complete.to_owned()),
+                    ),
+                ]
+            })
+            .collect();
+        assert_eq!(cases.len(), 12);
+        for (base, complete) in cases {
+            let transport = ScriptedTransport::new();
+            let authorization = authorization_with(&base, complete.as_deref());
+            let (presenter, clock, browser) = (
+                ScriptedDeviceCodePresenter::new(),
+                ScriptedDeviceCodeClock::new(),
+                ScriptedBrowser::new(),
+            );
+            poll(
+                &config,
+                &transport,
+                "https://token.example/token",
+                &authorization,
+                &runner(&presenter, &clock, &browser),
+            )
+            .expect("token");
+            assert!(browser.launched().is_empty(), "{base:?} {complete:?}");
+            let prompts = presenter.presented();
+            assert_eq!(prompts.len(), 1, "{base:?} {complete:?}");
+            assert_eq!(prompts[0].verification_uri.expose(), &base);
+            assert_eq!(polls(&transport).len(), 1, "{base:?} {complete:?}");
+        }
+    }
+
+    #[test]
+    fn uppercase_https_verification_uri_is_accepted() {
+        let config = device_config(300_000);
+        for scheme in ["HTTPS://", "HtTpS://"] {
+            let complete = format!("{scheme}verify.example/device?user_code=ABCD-1234");
+            let transport = ScriptedTransport::new();
+            let authorization =
+                authorization_with("https://verify.example/device", Some(&complete));
+            let (presenter, clock, browser) = (
+                ScriptedDeviceCodePresenter::new(),
+                ScriptedDeviceCodeClock::new(),
+                ScriptedBrowser::new(),
+            );
+            poll(
+                &config,
+                &transport,
+                "https://token.example/token",
+                &authorization,
+                &runner(&presenter, &clock, &browser),
+            )
+            .expect("token");
+            let launched = browser.launched();
+            assert_eq!(launched.len(), 1, "{scheme}");
+            assert_eq!(launched[0].url, complete);
+            assert_eq!(presenter.presented().len(), 1);
+            assert_eq!(polls(&transport).len(), 1);
+        }
+    }
+
+    #[test]
+    fn minimal_response_without_complete_uri_does_not_launch() {
+        let config = device_config(300_000);
+        let transport =
+            ScriptedTransport::new().device_authorization(DeviceAuthorizationMode::Minimal);
+        let presenter = ScriptedDeviceCodePresenter::new();
+        let clock = ScriptedDeviceCodeClock::new();
+        let browser = ScriptedBrowser::new();
+        acquire(&config, &transport, &presenter, &clock, &browser).expect("token");
+        assert!(browser.launched().is_empty());
+        assert_eq!(presenter.presented().len(), 1);
+        assert_eq!(polls(&transport).len(), 1);
+    }
+
+    struct DeviceJsonTransport {
+        device_body: String,
+        token_body: String,
+    }
+
+    impl HttpTransport for DeviceJsonTransport {
+        fn get_json(&self, _: &str, _: Duration) -> Result<HttpResponse, HttpError> {
+            panic!("the device flow must not GET")
+        }
+
+        fn post_form(
+            &self,
+            request: &mut FormRequest,
+            _: Duration,
+        ) -> Result<HttpResponse, HttpError> {
+            let body = if request.url == "https://device.example/device" {
+                self.device_body.clone()
+            } else {
+                self.token_body.clone()
+            };
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: Zeroizing::new(body.into_bytes()),
+            })
+        }
+    }
+
+    #[test]
+    fn invalid_verification_uri_is_not_echoed_in_errors_or_diagnostics() {
+        let config = device_config(300_000);
+        let invalid = "javascript:invalid-uri-sentinel";
+        let device_body = format!(
+            r#"{{"device_code":"device-sentinel","user_code":"ABCD-1234","verification_uri":"{invalid}","verification_uri_complete":"{invalid}","expires_in":3600,"interval":5}}"#
+        );
+
+        // A skipped launch adds no error path: the token poll still succeeds.
+        let transport = DeviceJsonTransport {
+            device_body: device_body.clone(),
+            token_body: r#"{"access_token":"access","token_type":"Bearer","expires_in":3600}"#
+                .to_owned(),
+        };
+        let presenter = ScriptedDeviceCodePresenter::new();
+        let clock = ScriptedDeviceCodeClock::new();
+        let browser = ScriptedBrowser::new();
+        let seams = DeviceFlowSeams {
+            presenter: &presenter,
+            clock: Some(&clock),
+            browser: &browser,
+        };
+        let acquisition = acquire_oauth2(
+            &config,
+            &transport,
+            &TokenCache::new(),
+            0,
+            None,
+            true,
+            &crate::odbc::auth::AcquisitionSeams {
+                interactive: None,
+                device: Some(seams),
+                cancel: None,
+                discovery_clock: &|| Duration::ZERO,
+            },
+        );
+        assert!(acquisition.is_ok());
+        assert!(browser.launched().is_empty());
+        assert_eq!(presenter.presented().len(), 1);
+
+        // With a malformed token error, no error or debug output echoes the URI.
+        let transport = DeviceJsonTransport {
+            device_body,
+            token_body: "not a JSON object".to_owned(),
+        };
+        let presenter = ScriptedDeviceCodePresenter::new();
+        let clock = ScriptedDeviceCodeClock::new();
+        let browser = ScriptedBrowser::new();
+        let seams = DeviceFlowSeams {
+            presenter: &presenter,
+            clock: Some(&clock),
+            browser: &browser,
+        };
+        let error = acquire_oauth2(
+            &config,
+            &transport,
+            &TokenCache::new(),
+            0,
+            None,
+            true,
+            &crate::odbc::auth::AcquisitionSeams {
+                interactive: None,
+                device: Some(seams),
+                cancel: None,
+                discovery_clock: &|| Duration::ZERO,
+            },
+        )
+        .err()
+        .expect("malformed token");
+        assert_eq!(error.sql_state, "HY000");
+        assert!(!error.message.contains(invalid), "{}", error.message);
+        assert!(!format!("{error:?}").contains(invalid));
+        assert!(!format!("{error:?}").contains("device-sentinel"));
+        assert!(browser.launched().is_empty());
+    }
+
+    #[test]
+    fn parse_authorization_response_accepts_non_https_verification_uris() {
+        for (base, complete) in [
+            ("http://verify.example/device", "file:///tmp/device"),
+            ("file:///tmp/base", "javascript:alert(1)"),
+        ] {
+            let body = format!(
+                r#"{{"device_code":"device-code","user_code":"ABCD-1234","verification_uri":"{base}","verification_uri_complete":"{complete}","expires_in":3600}}"#
+            );
+            let response = HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: Zeroizing::new(body.into_bytes()),
+            };
+            let authorization = parse_authorization_response(&response).expect("authorization");
+            assert_eq!(authorization.verification_uri.expose(), base);
+            assert_eq!(
+                authorization
+                    .verification_uri_complete
+                    .as_ref()
+                    .expect("complete URI")
+                    .expose(),
+                complete
+            );
+        }
     }
 }

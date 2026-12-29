@@ -13,8 +13,8 @@ the reconciliation section at the end.
 - Counts: **2 carried open (S1, S5), 1 closed this run (S2), 4 new (S6–S9),
   2 disputed (S7 and S9 scope questions), 0 withdrawn, 0 rejected; 5
   Grok-reconciliation findings (S10–S14: 5 open).**
-  Cumulative: 14 S-series findings — 11 open (S1, S5, S6, S7, S8, S9, S10,
-  S11, S12, S13, S14), 3 fixed (S2, S3, S4). Header form: **14 accepted, 0
+  Cumulative: 14 S-series findings — 10 open (S1, S5, S7, S8, S9, S10,
+  S11, S12, S13, S14), 4 fixed (S2, S3, S4, S6). Header form: **14 accepted, 0
   rejected, 2 disputed, 0 withdrawn.**
 - Owner decisions (2026-12-27): S7 — immediate-parent directory DACL check
   plus holding the check handle through `CreateProcessW`; ancestors stay a
@@ -122,7 +122,7 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 | S3 | fixed | `sdk/src/ipc/grpc.rs:386-403`; tests `grpc.rs:1566,1582` |
 | S4 | fixed | `crates/flex-odbc-server/src/config.rs:156-178`; tests `config.rs:364-389` |
 | S5 | open — decided 2026-12-27: bare `cargo deny check` in CI; task pending | `docs/security-review.md:37,46-48`; `.github/workflows/ci.yml:211`; `deny.toml` no `[bans]`; `scripts/gate.ps1:83` |
-| S6 | open (new) | `sdk/src/oauth/device.rs:220-224,417-429`; `sdk/src/platform/windows.rs:663-699` |
+| S6 | fixed (2026-12-29, task S6) | `sdk/src/oauth/device.rs:220-227,396-405` `valid_verification_uri` gates the launch on both URIs being `https://` with no whitespace or control character; tests `:1498-1776` |
 | S7 | open — decided 2026-12-27: immediate-parent DACL check + hold handle through `CreateProcessW`; task pending | `sdk/src/config.rs:750-775,779-793`; `sdk/src/platform/security.rs:108-118,146-237`; `sdk/src/launcher.rs:1225,1234` |
 | S8 | open (new) | `docs/security-review.md:50-53`; `.github/workflows/fuzz.yml:38-45` |
 | S9 | open — decided 2026-12-27: fuzz `cargo deny` in CI; NuGet/Maven gap documented; task pending | `Cargo.toml:15-17`; `.github/workflows/ci.yml:211`; `.github/dependabot.yml:6-7,32-49,51-121` |
@@ -321,7 +321,15 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   `verification_uri`) is `https://` with no whitespace or control characters
   before `browser.launch`; skip the launch on invalid.
 - Scope: one PR in `sdk/src/oauth/device.rs` (plus a unit test with a
-  non-https `verification_uri_complete`). Status: **open**.
+  non-https `verification_uri_complete`). Status: **fixed** (2026-12-29, task
+  S6) — `poll` validates both `verification_uri` and
+  `verification_uri_complete` (`https://` ASCII case-insensitive, no whitespace
+  or control character) before `browser.launch`; an invalid URI skips the
+  launch silently with no error or SQLSTATE change, and
+  `parse_authorization_response` acceptance is unchanged. Unit tests cover
+  non-https complete and base URIs, whitespace/control characters, uppercase
+  scheme, absent complete URI, no URI echo in errors, and parse acceptance in
+  `sdk/src/oauth/device.rs`.
 - Policy: violates the resilience lens ("OAuth device-code and loopback URLs
   are validated before opening a browser or sending a request");
   `docs/security-review.md` has no OAuth URL rule (judgment call).
@@ -683,25 +691,24 @@ Ranked by security impact (open findings first; fixed findings listed last).
 Grok-reconciliation findings S10–S14 are ranked in the reconciliation section
 below.
 
-1. **S6** — medium; a malicious or compromised authorization server can hand
-   `ShellExecuteW("open", ...)` a `file://`, `javascript:`, UNC, or executable
-   URL. The fix is small and local in `sdk/src/oauth/device.rs`.
-2. **S7** — low, decided 2026-12-27; a writable parent folder can replace the
+1. **S7** — low, decided 2026-12-27; a writable parent folder can replace the
    launch exe with a file whose DACL passes. Follow-up task pending:
    immediate-parent directory DACL check plus holding the check handle through
    `CreateProcessW`; ancestors stay a documented deployment requirement.
-3. **S9** — low, decided 2026-12-27; the detached fuzz lock and NuGet/Maven
+2. **S9** — low, decided 2026-12-27; the detached fuzz lock and NuGet/Maven
    dependencies have no vulnerability/license scan. Follow-up task pending:
    add `cargo deny` for `fuzz/Cargo.toml` in CI; no NuGet/Maven CI scans;
    confirm the Dependabot security-updates setting and record the residual gap.
-4. **S1** — no live leak, but two dismissed alerts outside the standing policy
+3. **S1** — no live leak, but two dismissed alerts outside the standing policy
    weaken the audit trail the alert process depends on; decided 2026-12-27:
    record #6 and #26 as documented deviations; operator reads the dismissal
    metadata; do not widen the policy.
-5. **S5** — documentation/CI accuracy; lowest impact, no behavior change.
+4. **S5** — documentation/CI accuracy; lowest impact, no behavior change.
    Decided 2026-12-27: run bare `cargo deny check` in CI.
-6. **S8** — policy fuzz-target list drift; docs-only correction.
-7. **S2, S3, S4** — fixed; no action.
+5. **S8** — policy fuzz-target list drift; docs-only correction.
+6. **S2, S3, S4, S6** — fixed; no action. S6: device-code URIs are validated
+   as `https://` with no whitespace or control characters before launch
+   (`sdk/src/oauth/device.rs`).
 
 ## Deferred (operator)
 
@@ -1310,7 +1317,7 @@ S9, G6-18; plus ledger entries Grok did not address, listed below).
 
 | Grok | Grok severity | Deliverable entry | Disposition / note |
 |---|---|---|---|
-| H2 | High | S6 (open) | Device-code `verification_uri_complete` opened with no `https` check. |
+| H2 | High | S6 (fixed) | Device-code `verification_uri_complete` opened with no `https` check; now gated on `https://` plus no whitespace/control characters before launch. |
 | M1 | Medium | G6-9 (open, partly fixed) | Auth after decode, no accepted-connection cap; Grok adds no TLS handshake timeout. |
 | M2 | Medium | S7 (open, scope disputed) | Launch DACL check ignores parent folders. |
 | m1 | Low | G6-19 (open, documented seam) | Env overrides move the trust root. |
