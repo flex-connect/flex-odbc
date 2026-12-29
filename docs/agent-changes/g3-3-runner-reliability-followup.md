@@ -502,6 +502,18 @@ mapping or re-record SHAs on replay, not keep agents warm.
 - **Expected savings.** Prevention. G3-3 spent two history rewrites on
   commands the deny list did not catch.
 
+### Interactive sessions can still `git pull origin main`
+
+- **Approach.** The role launch denylists cover runner-launched children, but
+  `.claude/settings.json` still allows `git pull` and `git branch` for
+  interactive operator sessions. Close that with the same allow-list change
+  as replacing `PowerShell(git *)`, or deny `git pull origin main` there.
+- **Risk.** Low. Operator sessions are not queue agents; the residual is an
+  interactive `claude` that pulls `main` into a task branch outside the
+  runner.
+- **Expected savings.** Prevention. Same bucket as replacing
+  `PowerShell(git *)`.
+
 ### Keep operator memories away from queue agents
 
 - **Approach.** Launch queue `claude -p` processes with a clean memory
