@@ -31,7 +31,6 @@ pub mod sql_normalize;
 pub mod statement_text;
 pub mod type_info;
 
-pub(crate) use crate::odbc_types::MAX_ROW_ARRAY_SIZE;
 pub use crate::odbc_types::*;
 pub use functions::*;
 

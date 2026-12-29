@@ -17,9 +17,9 @@ use crate::sync::MutexExt;
 /// Upper bound on retained records, matching the ODBC minimum guaranteed depth.
 pub const MAX_RECORDS: usize = 16;
 
-/// Hard ceiling on retained records for a fetch rowset
-/// (`MAX_ROW_ARRAY_SIZE * 4`).
-pub const MAX_FETCH_RECORDS: usize = crate::odbc::MAX_ROW_ARRAY_SIZE * 4;
+/// Fixed hard ceiling on retained records for a fetch rowset, independent of
+/// the rowset size.
+pub const MAX_FETCH_RECORDS: usize = 1_024;
 
 /// The fetch record cap: `rowset_size * (2 * bound_columns + 2)`, clamped to
 /// `MAX_RECORDS..=MAX_FETCH_RECORDS`.
@@ -1275,13 +1275,63 @@ mod tests {
     }
 
     #[test]
-    fn fetch_record_cap_clamps_to_16_and_262140() {
-        assert_eq!(MAX_FETCH_RECORDS, 262_140);
+    fn fetch_record_cap_clamps_to_16_and_1024() {
+        assert_eq!(MAX_FETCH_RECORDS, 1_024);
         assert_eq!(fetch_record_cap(20, 1), 80);
         assert_eq!(fetch_record_cap(1, 0), 16);
         assert_eq!(fetch_record_cap(10, 3), 80);
-        assert_eq!(fetch_record_cap(65_535, 1), 262_140);
-        assert_eq!(fetch_record_cap(65_535, 3), 262_140);
+        assert_eq!(fetch_record_cap(65_535, 1), 1_024);
+        assert_eq!(fetch_record_cap(65_535, 3), 1_024);
+        assert_eq!(fetch_record_cap(100, 5), 1_024);
+    }
+
+    #[test]
+    fn fetch_cap_sink_retains_1024_and_evicts_by_rule() {
+        let sink = DiagSink::new();
+        sink.clear();
+        sink.set_record_cap(MAX_FETCH_RECORDS);
+        for i in 1..=1_028 {
+            sink.push(Severity::Error, "HY000", 0, format!("error {i}"));
+        }
+        assert_eq!(sink.len(), 1_024);
+        let records = sink.records();
+        assert_eq!(records[0].message, "error 5");
+        assert_eq!(records[1_023].message, "error 1028");
+
+        sink.clear();
+        sink.set_record_cap(MAX_FETCH_RECORDS);
+        for i in 1..=1_023 {
+            sink.push(Severity::Warning, "01004", 0, format!("warning {i}"));
+        }
+        sink.push(Severity::Error, "HY000", 0, "error");
+        sink.push(Severity::Error, "HY000", 0, "second error");
+        assert_eq!(sink.len(), 1_024);
+        let records = sink.records();
+        assert_eq!(records[0].message, "error");
+        assert_eq!(records[1].message, "second error");
+        assert_eq!(records[2].message, "warning 1");
+        assert_eq!(records[1_023].message, "warning 1022");
+        assert!(
+            records
+                .iter()
+                .all(|record| record.message != "warning 1023"),
+            "the newest warning was evicted"
+        );
+
+        for i in 1..=1_022 {
+            sink.push(Severity::Error, "HY000", 0, format!("extra {i}"));
+        }
+        let records = sink.records();
+        assert_eq!(records.len(), 1_024);
+        assert!(records.iter().all(|record| record.state_str() == "HY000"));
+        assert_eq!(records[0].message, "error");
+        assert_eq!(records[1_023].message, "extra 1022");
+
+        sink.push(Severity::Error, "HY000", 0, "fifo error");
+        let records = sink.records();
+        assert_eq!(records.len(), 1_024);
+        assert_eq!(records[0].message, "second error");
+        assert_eq!(records[1_023].message, "fifo error");
     }
 
     #[test]
