@@ -126,7 +126,7 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 | S7 | open — decided 2026-12-27: immediate-parent DACL check + hold handle through `CreateProcessW`; task pending | `sdk/src/config.rs:750-775,779-793`; `sdk/src/platform/security.rs:108-118,146-237`; `sdk/src/launcher.rs:1225,1234` |
 | S8 | open (new) | `docs/security-review.md:50-53`; `.github/workflows/fuzz.yml:38-45` |
 | S9 | open — decided 2026-12-27: fuzz `cargo deny` in CI; NuGet/Maven gap documented; task pending | `Cargo.toml:15-17`; `.github/workflows/ci.yml:211`; `.github/dependabot.yml:6-7,32-49,51-121` |
-| S10 | fixed (2026-12-28, task C5) | `sdk/src/ipc/grpc.rs:838` `map_status` maps `DeadlineExceeded` and tonic's timeout cancellation to `IpcError::Timeout`; tests `deadline_exceeded_maps_to_a_per_request_timeout` (`:2172`) and `a_server_expired_grpc_timeout_is_a_per_request_timeout` (`:1972`) |
+| S10 | fixed (2026-12-28, task C5) | `sdk/src/ipc/grpc.rs:839` `map_status` maps `DeadlineExceeded` and tonic's timeout cancellation to `IpcError::Timeout`; tests `deadline_exceeded_maps_to_a_per_request_timeout` (`:2169`) and `a_server_expired_grpc_timeout_is_a_per_request_timeout` (`:1973`) |
 | S11 | open (new) | `sdk/src/setup_engine/provider.rs:239-244,272-278`; `sdk/src/platform.rs:87-116`; `sdk/src/config.rs:73,1013` |
 | S12 | fixed (2026-12-28) | `sdk/src/oauth/config.rs:122-163,1842`; fixtures `test-harness/tests/oauth_flows.rs`, `test-harness/tests/auth_wire.rs` |
 | S13 | fixed (2026-12-28) | `sdk/src/transport.rs:623-651,736`; tests `:1316-1472`; fixture `test-harness/tests/read_material_cap.rs` |
