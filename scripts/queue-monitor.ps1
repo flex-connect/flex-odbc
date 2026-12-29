@@ -10,7 +10,14 @@ One pass over the managed lanes (both by default):
    lane runner's triage has already settled it (`Test-TaskNeedsTriage` is
    false): an operator block, a triage `escalate`/`skip`/`defer`, an exhausted
    retry budget, or a settled `triage-invalid`. A task the runner is still
-   triaging is never touched. For the first eligible candidate in each lane,
+   triaging is never touched. Before the repair decision, a mechanical
+   pre-repair path settles two guard-block classes without an agent: a
+   replay-induced `fixture-freeze-blocked` block whose recorded SHAs all map
+   onto the branch tip (and whose mapped fixture passes
+   `scripts/check-fixture-freeze.ps1`), and a `reviewer-tree-violation` block
+   whose branch tip is clean and descends from the recorded reviewer-start tip.
+   Both call `scripts/queue-control.ps1 -MarkReady <id>`; a refusal falls
+   through to queue-repair. For the first eligible candidate in each lane,
    the monitor creates a scratch worktree under `.worktrees/queue-repair-<id>`
    from the task branch, runs `claude -p --agent queue-repair` there, and
    parses its strict JSON verdict. On `fixed` it verifies the commit is a new
@@ -447,6 +454,185 @@ function Write-MonitorRepairLog([string]$Path, [string]$Text) {
     Add-Content -LiteralPath (Join-Path $directory 'queue-repair.log') -Value $Text -Encoding utf8
 }
 
+# The last guard-block event on the task's progress timeline, searched
+# backward. Only fixture-freeze and reviewer-tree guard blocks are eligible
+# for the mechanical pre-repair path.
+function Get-MonitorLastGuardBlock($Task) {
+    if (-not $Task -or -not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return $null }
+    $entries = @($Task.progress)
+    for ($i = $entries.Count - 1; $i -ge 0; $i--) {
+        $entry = $entries[$i]
+        if ($null -eq $entry) { continue }
+        $eventName = ''
+        if ($entry.PSObject.Properties['event'] -and $null -ne $entry.event) { $eventName = ([string]$entry.event).Trim() }
+        if ($eventName -eq 'fixture-freeze-blocked' -or $eventName -eq 'reviewer-tree-violation') { return $entry }
+    }
+    $null
+}
+
+# Every commit/tip SHA a replay can rewrite: fixture commits, triage and
+# review fix commits, and every reviewer-start snapshot.
+function Get-MonitorReplayRecordedShas($Task) {
+    $shas = [System.Collections.Generic.List[string]]::new()
+    if (-not $Task -or -not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return @() }
+    foreach ($entry in @($Task.progress)) {
+        if ($null -eq $entry) { continue }
+        $eventName = ''
+        if ($entry.PSObject.Properties['event'] -and $null -ne $entry.event) { $eventName = ([string]$entry.event).Trim() }
+        if ($eventName -in @('fixture-committed', 'fixture_committed', 'triage-fix', 'review-fix-done')) {
+            if ($entry.PSObject.Properties['commit']) {
+                $sha = ([string]$entry.commit).Trim()
+                if ($sha) { $shas.Add($sha) }
+            }
+        } elseif ($eventName -eq 'reviewer-start') {
+            if ($entry.PSObject.Properties['tip']) {
+                $sha = ([string]$entry.tip).Trim()
+                if ($sha) { $shas.Add($sha) }
+            }
+        }
+    }
+    @($shas | Select-Object -Unique)
+}
+
+# The last recorded fixture commit, matching Test-FixtureFreezeForTask.
+function Get-MonitorRecordedFixtureCommit($Task) {
+    if (-not $Task -or -not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return '' }
+    $entries = @($Task.progress)
+    for ($i = $entries.Count - 1; $i -ge 0; $i--) {
+        $entry = $entries[$i]
+        if ($null -eq $entry) { continue }
+        $eventName = ''
+        if ($entry.PSObject.Properties['event'] -and $null -ne $entry.event) { $eventName = ([string]$entry.event).Trim() }
+        if ($eventName -eq 'fixture-committed' -or $eventName -eq 'fixture_committed') {
+            if ($entry.PSObject.Properties['commit']) { return ([string]$entry.commit).Trim() }
+            return ''
+        }
+    }
+    ''
+}
+
+function Test-MonitorCommitAncestor([string]$RepoRoot, [string]$Ancestor, [string]$Tip) {
+    if ([string]::IsNullOrWhiteSpace($Ancestor) -or [string]::IsNullOrWhiteSpace($Tip)) { return $false }
+    & git -C $RepoRoot merge-base --is-ancestor $Ancestor $Tip 2>$null
+    $LASTEXITCODE -eq 0
+}
+
+# The worktree where a branch is checked out, or $null when it is not checked
+# out anywhere.
+function Get-MonitorBranchWorktreePath([string]$PrimaryRoot, [string]$Branch) {
+    $list = @(& git -C $PrimaryRoot worktree list --porcelain 2>$null)
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $currentPath = $null
+    foreach ($line in $list) {
+        $text = [string]$line
+        if ($text -match '^worktree (.+)$') { $currentPath = $Matches[1]; continue }
+        if ($text -match '^branch refs/heads/(.+)$' -and $Matches[1] -eq $Branch) { return $currentPath }
+    }
+    $null
+}
+
+function Invoke-MonitorMarkReady([string]$Path, [string]$TaskId, [string]$Detail) {
+    $control = Join-Path $script:MonitorScriptRoot 'queue-control.ps1'
+    $output = @(& $control -QueuePath $Path -MarkReady $TaskId -Detail $Detail *>&1)
+    $code = $LASTEXITCODE
+    $lines = @($output | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+    if ($code -ne 0) {
+        $message = if ($lines.Count -gt 0) { $lines[0] } else { "queue-control exited $code" }
+        return [pscustomobject]@{ Ok = $false; Text = ('mechanical: {0}' -f $message) }
+    }
+    $line = if ($lines.Count -gt 0) { $lines[-1] } else { 'marked ready {0}' -f $TaskId }
+    [pscustomobject]@{ Ok = $true; Text = ('mechanical: {0}' -f $line) }
+}
+
+# Mechanical pre-repair for two guard-block classes that need no agent work: a
+# fixture-freeze block caused by a replay onto origin/main whose recorded SHAs
+# all map onto the branch tip, and a reviewer-tree violation whose branch tip
+# is clean and descends from the recorded reviewer-start tip. Any refusal
+# leaves the queue untouched so the caller falls through to queue-repair.
+function Invoke-MonitorMechanicalRepair {
+    param(
+        $Task,
+        [string]$Path,
+        [string]$PrimaryRoot,
+        [bool]$DryRun
+    )
+    try {
+        if ($DryRun) { return [pscustomobject]@{ Ok = $false; Text = '' } }
+        $id = [string]$Task.id
+        $guard = Get-MonitorLastGuardBlock $Task
+        if ($null -eq $guard) { return [pscustomobject]@{ Ok = $false; Text = '' } }
+        $eventName = ''
+        if ($guard.PSObject.Properties['event'] -and $null -ne $guard.event) { $eventName = ([string]$guard.event).Trim() }
+        $branch = if ($Task.PSObject.Properties['branch']) { ([string]$Task.branch).Trim() } else { '' }
+        if (-not $branch) { return [pscustomobject]@{ Ok = $false; Text = '' } }
+        $lastError = if ($Task.PSObject.Properties['last_error']) { [string]$Task.last_error } else { '' }
+        $previousRepoRoot = $script:RepoRoot
+        try {
+            $script:RepoRoot = $PrimaryRoot
+            $tip = Get-TaskBranchTip $branch $PrimaryRoot
+            if ([string]::IsNullOrWhiteSpace($tip)) { return [pscustomobject]@{ Ok = $false; Text = '' } }
+            if ($eventName -eq 'fixture-freeze-blocked') {
+                if ($lastError -notmatch '^fixture freeze: fixture commit \S+ is not an ancestor of') {
+                    return [pscustomobject]@{ Ok = $false; Text = '' }
+                }
+                $fixtureCommit = Get-MonitorRecordedFixtureCommit $Task
+                $recorded = @(Get-MonitorReplayRecordedShas $Task)
+                if (-not $fixtureCommit -or $recorded.Count -eq 0) { return [pscustomobject]@{ Ok = $false; Text = '' } }
+                $map = Get-TaskReplayCommitMap $Task $tip
+                $resolved = @{}
+                foreach ($sha in $recorded) {
+                    $mapped = ''
+                    if ($map.ContainsKey($sha)) { $mapped = [string]$map[$sha] }
+                    elseif (Test-MonitorCommitAncestor $PrimaryRoot $sha $tip) { $mapped = $sha }
+                    if ([string]::IsNullOrWhiteSpace($mapped)) { return [pscustomobject]@{ Ok = $false; Text = '' } }
+                    $resolved[$sha] = $mapped
+                }
+                $mappedFixture = if ($resolved.ContainsKey($fixtureCommit)) { [string]$resolved[$fixtureCommit] } else { '' }
+                if ([string]::IsNullOrWhiteSpace($mappedFixture)) { return [pscustomobject]@{ Ok = $false; Text = '' } }
+                $check = Join-Path $script:ScriptRoot 'check-fixture-freeze.ps1'
+                if (-not (Test-Path -LiteralPath $check)) { return [pscustomobject]@{ Ok = $false; Text = '' } }
+                $null = @(& $check -FixtureCommit $mappedFixture -Head $tip -RepoRoot $PrimaryRoot 2>&1)
+                if ($LASTEXITCODE -ne 0) { return [pscustomobject]@{ Ok = $false; Text = '' } }
+                return Invoke-MonitorMarkReady -Path $Path -TaskId $id `
+                    -Detail 'monitor: re-recorded replayed SHAs after replay onto origin/main'
+            }
+            if ($eventName -eq 'reviewer-tree-violation') {
+                if (-not $lastError.StartsWith('reviewer tree changed during review:', [System.StringComparison]::Ordinal)) {
+                    return [pscustomobject]@{ Ok = $false; Text = '' }
+                }
+                $recordedTip = ''
+                $entries = if ($Task.PSObject.Properties['progress'] -and $Task.progress) { @($Task.progress) } else { @() }
+                for ($i = $entries.Count - 1; $i -ge 0; $i--) {
+                    $entry = $entries[$i]
+                    if ($null -eq $entry) { continue }
+                    $name = ''
+                    if ($entry.PSObject.Properties['event'] -and $null -ne $entry.event) { $name = ([string]$entry.event).Trim() }
+                    if ($name -eq 'reviewer-start') {
+                        if ($entry.PSObject.Properties['tip']) { $recordedTip = ([string]$entry.tip).Trim() }
+                        break
+                    }
+                }
+                if (-not $recordedTip) { return [pscustomobject]@{ Ok = $false; Text = '' } }
+                if (-not (Test-MonitorCommitAncestor $PrimaryRoot $recordedTip $tip)) {
+                    return [pscustomobject]@{ Ok = $false; Text = '' }
+                }
+                $checkoutPath = Get-MonitorBranchWorktreePath $PrimaryRoot $branch
+                if ($checkoutPath) {
+                    $dirty = Get-MonitorGitText $checkoutPath @('status', '--porcelain')
+                    if ($dirty) { return [pscustomobject]@{ Ok = $false; Text = '' } }
+                }
+                return Invoke-MonitorMarkReady -Path $Path -TaskId $id `
+                    -Detail 'monitor: accepted clean branch after reviewer-tree violation'
+            }
+            return [pscustomobject]@{ Ok = $false; Text = '' }
+        } finally {
+            $script:RepoRoot = $previousRepoRoot
+        }
+    } catch {
+        return [pscustomobject]@{ Ok = $false; Text = '' }
+    }
+}
+
 function Invoke-MonitorRepair {
     param(
         $Task,
@@ -772,7 +958,15 @@ function Invoke-MonitorPass {
             $candidates = @(Get-MonitorRepairCandidates $queue $managedLane)
             $chosen = $null
             $skippedText = ''
+            $mechanicalText = ''
             foreach ($candidate in $candidates) {
+                $mechanical = Invoke-MonitorMechanicalRepair -Task $candidate -Path $Path `
+                    -PrimaryRoot $PrimaryRoot -DryRun $DryRun
+                if ($mechanical.Ok) {
+                    $mechanicalText = $mechanical.Text
+                    $repairText = $mechanicalText
+                    break
+                }
                 $decision = Get-MonitorRepairDecision -Task $candidate -State $script:MonitorRepairState `
                     -CooldownMinutes $RepairCooldownMinutes -MaxAttempts $RepairMaxAttempts -DryRun $DryRun
                 if ($decision.Attempt -or $decision.Action -eq 'dry-run') {
@@ -790,7 +984,7 @@ function Invoke-MonitorPass {
                         -TimeoutMinutes $RepairTimeoutMinutes -PrimaryRoot $PrimaryRoot
                     $repairText = $outcome.Text
                 }
-            } elseif ($skippedText) {
+            } elseif (-not $mechanicalText -and $skippedText) {
                 $repairText = $skippedText
             }
         }
