@@ -153,7 +153,9 @@ Guardrails:
 - The architect approves once the gate is green, review findings are resolved
   or explicitly deferred, and the branch is clean. Do not ask for a merge
   go-ahead. Outside the queue, the agent that opened the PR opens it and
-  watches its checks; it does not merge. A human merges PRs that touch
+  watches its checks; it does not merge. When the user explicitly asks an
+  agent to merge an out-of-band PR, use `gh pr merge --squash --delete-branch`;
+  never `--merge` or `--rebase`. A human merges PRs that touch
   CODEOWNERS paths. Under the task queue, the runner performs the mechanical
   push, PR, checks, and merge after the architect records `stage: reviewed`;
   the runner still auto-merges everything else (queued tasks not touching
