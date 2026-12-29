@@ -654,8 +654,10 @@ cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dl
 
 ### Performance benchmark
 
-`tools/perf` (package `flex-odbc-perf`, ADR 0016) is a workspace member kept
-out of `scripts/gate.ps1` and `scripts/test.ps1`. Build and run it explicitly:
+`tools/perf` (package `flex-odbc-perf`, ADR 0016) is a workspace member.
+`scripts/gate.ps1` lints it with the workspace, `scripts/test.ps1` still
+excludes it from its `cargo test --workspace` runs, and CI's `Unit tests` job
+runs its tests. Build and run it explicitly:
 
 ```powershell
 cargo run -q -p flex-odbc-perf -- --local

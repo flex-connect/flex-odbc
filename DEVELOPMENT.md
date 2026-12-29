@@ -35,8 +35,8 @@ test-harness/              shared harness (lib + CLI) and SDK conformance tests
 tools/sqlserver-baseline/  captures query and function baselines from SQL Server
 tools/client-simulator/ extracts a compact fixture from an ODBC DM trace and
                            replays it against flex-odbc (direct or DM mode)
-tools/perf/                flex-odbc-perf benchmark (workspace member excluded
-                           from the default gate; see ADR 0016)
+tools/perf/                flex-odbc-perf benchmark (workspace member; the
+                           gate lints it and CI runs its tests; see ADR 0016)
 tools/dm-proxy/            dev-only Driver Manager call tracer (standalone
                            workspace; not built by the gate or the MSI; the
                            developer bundle ships its release build)
@@ -619,7 +619,9 @@ pre-registered DSN; the `E2E tests` job provisions one with
 `cargo test -p client-simulator -- --test-threads=1`.
 
 The performance benchmark (`tools/perf`, package `flex-odbc-perf`, ADR 0016)
-is a workspace member excluded from the default gate. `--local` times the
+is a workspace member: the gate lints it with the workspace, `scripts/test.ps1`
+still excludes it from its `cargo test --workspace` runs, and CI's `Unit tests`
+job runs its tests. `--local` times the
 host-local hot paths over an in-process mock setup: it installs one all-types
 buffered page through the SDK's public handle surface and drives the real ANSI
 entrypoints (`SQLFetch`, `SQLGetData`, `SQLBindCol`, descriptors, metadata,

@@ -13,6 +13,13 @@ recorded. The amendment was directed by the task brief
 `perf-ci-stage2-enforce`; the matching rule still requires every non-provenance
 key.
 
+Amendment record (2026-12-29): the owner accepted testing finding Q6 in
+`docs/testing/agreed-findings.md`, which amended §1 and §6 in place:
+`scripts/gate.ps1` and the CI `Build (debug)` job's clippy pass include
+`flex-odbc-perf`, and the CI `Unit tests` job runs
+`cargo test -p flex-odbc-perf -- --test-threads=1`. No new grill was run; the
+amendment was directed by the owner-accepted Q6 finding.
+
 ## Method
 
 Three independent read-only reviewers, one per lens:
