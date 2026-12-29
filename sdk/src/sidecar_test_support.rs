@@ -93,7 +93,15 @@ mod inner {
         /// Simulate the deferred flush failing for the oldest captured notice.
         pub(crate) fn fire_deferred_reporter(&self, error: &IpcError) {
             if let Some((frame, report)) = lock(&self.deferred_reporters).pop_front() {
-                report(frame, error);
+                report(frame, Some(error));
+            }
+        }
+
+        /// Simulate the deferred flush succeeding for the oldest captured
+        /// notice.
+        pub(crate) fn fire_deferred_success(&self) {
+            if let Some((frame, report)) = lock(&self.deferred_reporters).pop_front() {
+                report(frame, None);
             }
         }
 

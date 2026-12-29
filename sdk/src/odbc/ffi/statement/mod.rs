@@ -209,8 +209,10 @@ pub(super) fn notify_free_stmt(stmt: &handles::Statement) {
             })
         },
         Some(TEARDOWN_TIMEOUT),
-        Box::new(move |_frame, _error| {
-            recorder_connection.record_pending_statement_free(statement_id);
+        Box::new(move |_frame, error| {
+            if error.is_some() {
+                recorder_connection.record_pending_statement_free(statement_id);
+            }
         }),
     );
     if matches!(outcome, NotifyOutcome::Failed(_)) {

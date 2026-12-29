@@ -247,11 +247,14 @@ pub struct Sidecar {
     refresh_clones: std::sync::atomic::AtomicUsize,
 }
 
-/// Reports a deferred teardown notice whose write failed when the slot freed.
+/// Reports the disposition of a deferred teardown notice when the slot freed.
 ///
 /// The flush can run on another thread, so the reporter is `Send + Sync +
-/// 'static`. It receives the frame name and the write error.
-pub(crate) type TeardownFailureReporter = Box<dyn Fn(&str, &IpcError) + Send + Sync + 'static>;
+/// 'static`. It receives the frame name and `Some(error)` when the write
+/// failed, or `None` when the write succeeded, so the owner can clear a
+/// pending orphan that a successful deferred resend resolved.
+pub(crate) type TeardownFailureReporter =
+    Box<dyn Fn(&str, Option<&IpcError>) + Send + Sync + 'static>;
 
 /// One teardown notice queued while another request held the round-trip slot.
 struct DeferredNotice {
@@ -592,8 +595,9 @@ impl Sidecar {
     /// The frame uses a non-blocking slot acquisition. When another request
     /// holds the round-trip slot the frame is queued and the caller returns
     /// immediately; the queued frame is written when the slot is next free.
-    /// `frame` names the notice and `report` records a failed deferred write on
-    /// the environment that queued it.
+    /// `frame` names the notice and `report` observes the deferred write's
+    /// outcome on the environment that queued it (`Some(error)` on failure,
+    /// `None` on success).
     pub(crate) fn notify(
         &self,
         request_id: u64,
@@ -627,8 +631,9 @@ impl Sidecar {
     ///
     /// Called while the caller holds the round-trip slot, so the notices keep
     /// their place ahead of the caller's own frame. A failed write drops the
-    /// notice and invokes its reporter, which records the failure on the
-    /// environment that queued it; a successful write invokes nothing.
+    /// notice and invokes its reporter with the error, which records the
+    /// failure on the environment that queued it; a successful write invokes
+    /// its reporter with `None`, so an owner can clear its pending orphan.
     fn flush_deferred(&self) {
         loop {
             let Some(notice) = lock(&self.deferred).pop_front() else {
@@ -644,9 +649,10 @@ impl Sidecar {
                 crate::trace::warn(format_args!(
                     "flex-odbc: the {frame} teardown notice failed: {error}"
                 ));
-                report(frame, &error);
+                report(frame, Some(&error));
                 return;
             }
+            report(frame, None);
         }
     }
 
@@ -2312,6 +2318,53 @@ mod tests {
                 .request(2, exec_body(), Some(Duration::from_secs(2)))
                 .expect("the next request completes");
         });
+    }
+
+    /// A successful deferred write reports success to its owner, so a pending
+    /// resend orphan can be cleared without waiting for another resend.
+    #[test]
+    fn a_successful_deferred_write_reports_success_to_its_reporter() {
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        let held = sidecar.session.request_slot();
+        let succeeded = Arc::new(AtomicUsize::new(0));
+        let failed = Arc::new(AtomicUsize::new(0));
+        let on_success = Arc::clone(&succeeded);
+        let on_failure = Arc::clone(&failed);
+
+        let outcome = sidecar.notify(
+            1,
+            free_stmt_body(),
+            Some(Instant::now() + Duration::from_secs(1)),
+            "free_stmt",
+            Box::new(move |_frame, error| match error {
+                None => {
+                    on_success.fetch_add(1, Ordering::SeqCst);
+                }
+                Some(_) => {
+                    on_failure.fetch_add(1, Ordering::SeqCst);
+                }
+            }),
+        );
+        assert_eq!(outcome, NotifyOutcome::Deferred);
+        assert_eq!(succeeded.load(Ordering::SeqCst), 0);
+        assert!(
+            requests.try_recv().is_err(),
+            "a deferred notice writes nothing while the slot is busy"
+        );
+        drop(held);
+
+        sidecar.flush_deferred();
+        assert_eq!(
+            succeeded.load(Ordering::SeqCst),
+            1,
+            "a successful deferred write reports success to its owner once"
+        );
+        assert_eq!(failed.load(Ordering::SeqCst), 0);
+        let deferred = requests.try_recv().expect("the deferred notice was written");
+        assert!(
+            matches!(&deferred.body, Some(request::Body::FreeStmt(_))),
+            "the deferred notice was written"
+        );
     }
 
     /// A failed teardown send is a value, not a silently discarded result: the
