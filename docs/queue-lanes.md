@@ -715,7 +715,7 @@ does two things per pass:
   attempting a repair or changing the owner's lock file. A lock whose owner pid
   is dead, or whose `started_at` is older than the repair timeout plus five
   minutes (a reused pid), is stale: reclaiming takes the lock exclusively,
-  verifies the stale pid/token under that handle, deletes only the verified
+  verifies the stale pid/started_at under that handle, deletes only the verified
   lock, and retries acquisition, so two monitors cannot reclaim each other's
   fresh lock. An unreadable or empty lock is treated as held until it ages past
   that threshold. The repair cooldown and budget and the mechanical pre-repair

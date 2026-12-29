@@ -173,8 +173,8 @@ finds a live owner skips the candidate and logs
 line and `logs/queue-monitor.log`; a lock whose owner pid is dead, or whose
 `started_at` is older than the repair timeout plus five minutes (a reused pid),
 is stale and is reclaimed under an exclusive open that verifies the stale
-owner before deleting it, so it never blocks repair forever. An unreadable or
-empty lock is treated as held until it ages past that threshold.
+pid/started_at before deleting it, so it never blocks repair forever. An
+unreadable or empty lock is treated as held until it ages past that threshold.
 
 ## Coder sub-stage events
 
