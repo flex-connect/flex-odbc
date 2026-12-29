@@ -13,20 +13,24 @@
 #![allow(clippy::too_many_lines)]
 //!
 //! A SQL Server capture cannot express a hung sidecar, so the cases live here
-//! with the mock's `hang-<operation>` fault modes. The mock's bounded hold is
-//! 2 s, so a call that completes under 1.5 s proves the fixed deadline fired.
+//! with the mock's `hang-<operation>` fault modes. The fixed-deadline cases
+//! assert the environment's `08S01` diagnostic from the timed-out teardown
+//! notice; the `SQLDisconnect` case asserts its `HYT01` diagnostic. Both prove
+//! the 1 s deadline fired without a tight elapsed bound.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use flex_odbc_test_harness::*;
 
-/// Bound that separates the fixed 1 s teardown deadline from the mock's 2 s
-/// bounded hold.
-const UNDER_THE_FIXED_DEADLINE: Duration = Duration::from_millis(1500);
+/// Generous failure ceiling for the fixed 1 s teardown deadline: the `08S01`
+/// environment diagnostic proves the deadline fired, so this only catches a
+/// call that blocked for the mock's 2 s hold or much longer.
+const UNDER_THE_FIXED_DEADLINE: Duration = Duration::from_secs(5);
 
-/// Bound for `SQLDisconnect`'s 1 s attribute deadline, with scheduling slack.
-const UNDER_THE_ATTRIBUTE_DEADLINE: Duration = Duration::from_millis(1800);
+/// Generous failure ceiling for `SQLDisconnect`'s 1 s attribute deadline: its
+/// `HYT01` SQLSTATE proves the deadline fired.
+const UNDER_THE_ATTRIBUTE_DEADLINE: Duration = Duration::from_secs(5);
 
 /// The mock's bounded hold for a `hang-<operation>` mode.
 const MOCK_HOLD: Duration = Duration::from_secs(2);
@@ -97,6 +101,7 @@ fn free_stmt_drop_notification_is_bounded_by_the_fixed_teardown_deadline() {
     let started = Instant::now();
     let return_code = free_stmt(stmt, SQL_DROP);
     let elapsed = started.elapsed();
+    let env_diag = get_diag_rec(SQL_HANDLE_ENV, env, 1);
 
     // Clean up before asserting so a failing bound cannot leak the mock.
     if return_code != SQL_SUCCESS {
@@ -107,6 +112,11 @@ fn free_stmt_drop_notification_is_bounded_by_the_fixed_teardown_deadline() {
     config.clear_mode();
 
     assert_eq!(return_code, SQL_SUCCESS, "SQLFreeStmt(SQL_DROP)");
+    assert_eq!(
+        (env_diag.0, env_diag.1.as_deref()),
+        (SQL_SUCCESS, Some("08S01")),
+        "the timed-out free_stmt notice records 08S01 on the environment"
+    );
     assert!(
         elapsed < UNDER_THE_FIXED_DEADLINE,
         "SQLFreeStmt(SQL_DROP) took {elapsed:?}; a hung free_stmt must be \
@@ -137,6 +147,7 @@ fn free_handle_stmt_notification_is_bounded_by_the_fixed_teardown_deadline() {
     let started = Instant::now();
     let return_code = free_handle(SQL_HANDLE_STMT, stmt);
     let elapsed = started.elapsed();
+    let env_diag = get_diag_rec(SQL_HANDLE_ENV, env, 1);
 
     // Clean up before asserting so a failing bound cannot leak the mock.
     if return_code != SQL_SUCCESS {
@@ -147,6 +158,11 @@ fn free_handle_stmt_notification_is_bounded_by_the_fixed_teardown_deadline() {
     config.clear_mode();
 
     assert_eq!(return_code, SQL_SUCCESS, "SQLFreeHandle(STMT)");
+    assert_eq!(
+        (env_diag.0, env_diag.1.as_deref()),
+        (SQL_SUCCESS, Some("08S01")),
+        "the timed-out free_stmt notice records 08S01 on the environment"
+    );
     assert!(
         elapsed < UNDER_THE_FIXED_DEADLINE,
         "SQLFreeHandle(STMT) took {elapsed:?}; a hung free_stmt must be \
@@ -177,12 +193,18 @@ fn free_connect_notification_is_bounded_by_the_fixed_teardown_deadline() {
     let started = Instant::now();
     let return_code = free_handle(SQL_HANDLE_DBC, dbc);
     let elapsed = started.elapsed();
+    let env_diag = get_diag_rec(SQL_HANDLE_ENV, env, 1);
 
     // Clean up before asserting so a failing bound cannot leak the mock.
     let env_freed = free_handle(SQL_HANDLE_ENV, env);
     config.clear_mode();
 
     assert_eq!(return_code, SQL_SUCCESS, "SQLFreeHandle(DBC)");
+    assert_eq!(
+        (env_diag.0, env_diag.1.as_deref()),
+        (SQL_SUCCESS, Some("08S01")),
+        "the timed-out free_connect notice records 08S01 on the environment"
+    );
     assert!(
         elapsed < UNDER_THE_FIXED_DEADLINE,
         "SQLFreeHandle(DBC) took {elapsed:?}; a hung free_connect must be \
@@ -268,7 +290,7 @@ fn disconnect_keeps_the_connection_timeout_attribute() {
     assert!(
         elapsed < UNDER_THE_ATTRIBUTE_DEADLINE,
         "SQLDisconnect took {elapsed:?}; the 1 s SQL_ATTR_CONNECTION_TIMEOUT \
-         deadline must fire before the mock's 2 s bounded hold"
+         deadline must fire well before this ceiling"
     );
     assert_eq!(
         sql_state.as_deref(),

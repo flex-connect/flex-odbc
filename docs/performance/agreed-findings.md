@@ -1307,6 +1307,7 @@ scope, and the governing ADR/contract constraint.
   `sdk/src/odbc/result_set.rs`.
 - **Constraint:** ADR 0010 decision 3 (snapshot rules) and decision 9 (one
   retained page); no wire change.
+- **Status.** fixed (2026-12-28, task `P20`).
 
 ### P21 — Static cursor rows are cloned twice per row (medium)
 

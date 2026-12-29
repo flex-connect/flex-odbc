@@ -1424,7 +1424,8 @@ fn async_fetch_page_async_and_buffered_row_sync() {
     assert_eq!(report_count(&config, "request fetch"), 0);
     assert_eq!(driver.free_stmt(stmt, SQL_CLOSE), SQL_SUCCESS);
 
-    // Static cursor: the page request is needed even for the first rowset.
+    // Static cursor: the execute reply buffers the first 500-row rowset, so
+    // that fetch is served synchronously; later pages request asynchronously.
     assert_eq!(
         set_stmt_value(&driver, stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
         SQL_SUCCESS
@@ -1444,27 +1445,25 @@ fn async_fetch_page_async_and_buffered_row_sync() {
     );
     let fetch_before = report_count(&config, "request fetch");
 
-    // SQLFetch requests the first and second 500-row pages.
+    // The first rowset (rows 1..=500) is buffered: no request, no async hold.
+    assert_eq!(
+        driver.fetch(stmt),
+        SQL_SUCCESS,
+        "buffered first page: {}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(report_count(&config, "request fetch"), fetch_before);
+    assert_eq!(report_count(&config, "async-hold entered fetch"), 0);
+    let (get_data_rc, value, _) = driver.get_data(stmt, 1, SQL_C_CHAR, 16);
+    assert_eq!(get_data_rc, SQL_SUCCESS);
+    assert_eq!(value.as_deref(), Some("1"));
+
+    // The second rowset starts at row 501 and requests one page asynchronously.
     assert_eq!(driver.fetch(stmt), SQL_STILL_EXECUTING);
     wait_for_report_count(&config, "async-hold entered fetch", 1);
     assert_eq!(report_count(&config, "request fetch"), fetch_before + 1);
     assert_eq!(driver.fetch(stmt), SQL_STILL_EXECUTING);
     assert_eq!(report_count(&config, "request fetch"), fetch_before + 1);
-    release(&release_file);
-    assert_eq!(
-        poll_original(|| driver.fetch(stmt)),
-        SQL_SUCCESS,
-        "first page: {}",
-        driver.diagnostics(SQL_HANDLE_STMT, stmt)
-    );
-    let (get_data_rc, value, _) = driver.get_data(stmt, 1, SQL_C_CHAR, 16);
-    assert_eq!(get_data_rc, SQL_SUCCESS);
-    assert_eq!(value.as_deref(), Some("1"));
-    remove_release(&release_file);
-
-    assert_eq!(driver.fetch(stmt), SQL_STILL_EXECUTING);
-    wait_for_report_count(&config, "async-hold entered fetch", 2);
-    assert_eq!(report_count(&config, "request fetch"), fetch_before + 2);
     release(&release_file);
     assert_eq!(
         poll_complete_async(&driver, SQL_HANDLE_STMT, stmt),
@@ -1476,10 +1475,33 @@ fn async_fetch_page_async_and_buffered_row_sync() {
     assert_eq!(get_data_rc, SQL_SUCCESS);
     assert_eq!(value.as_deref(), Some("501"));
     remove_release(&release_file);
+    assert_eq!(report_count(&config, "request fetch"), fetch_before + 1);
+
+    // The third rowset starts at row 1001 and requests the last page.
+    assert_eq!(driver.fetch(stmt), SQL_STILL_EXECUTING);
+    wait_for_report_count(&config, "async-hold entered fetch", 2);
     assert_eq!(report_count(&config, "request fetch"), fetch_before + 2);
+    release(&release_file);
+    assert_eq!(
+        poll_complete_async(&driver, SQL_HANDLE_STMT, stmt),
+        SQL_SUCCESS,
+        "third page: {}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let (get_data_rc, value, _) = driver.get_data(stmt, 1, SQL_C_CHAR, 16);
+    assert_eq!(get_data_rc, SQL_SUCCESS);
+    assert_eq!(value.as_deref(), Some("1001"));
+    remove_release(&release_file);
+    assert_eq!(report_count(&config, "request fetch"), fetch_before + 2);
+
+    // The fourth rowset starts past row 1250: synchronous SQL_NO_DATA.
+    assert_eq!(driver.fetch(stmt), SQL_NO_DATA);
+    assert_eq!(report_count(&config, "request fetch"), fetch_before + 2);
+    assert_eq!(report_count(&config, "async-hold entered fetch"), 2);
     assert_eq!(driver.free_stmt(stmt, SQL_CLOSE), SQL_SUCCESS);
 
-    // SQLFetchScroll over the same static pages reports one request per page.
+    // SQLFetchScroll NEXT over the same static pages: the buffered first rowset
+    // is synchronous, later pages are async, and SQL_NO_DATA adds no request.
     assert_eq!(
         set_stmt_value(&driver, stmt, SQL_ATTR_ASYNC_ENABLE, 0),
         SQL_SUCCESS
@@ -1490,26 +1512,23 @@ fn async_fetch_page_async_and_buffered_row_sync() {
         SQL_SUCCESS
     );
     let scroll_before = report_count(&config, "request fetch");
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_NEXT, 0),
+        SQL_SUCCESS,
+        "static buffered first rowset: {}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(report_count(&config, "request fetch"), scroll_before);
+    assert_eq!(report_count(&config, "async-hold entered fetch"), 2);
+    let (get_data_rc, value, _) = driver.get_data(stmt, 1, SQL_C_CHAR, 16);
+    assert_eq!(get_data_rc, SQL_SUCCESS);
+    assert_eq!(value.as_deref(), Some("1"));
+
     assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_STILL_EXECUTING);
     wait_for_report_count(&config, "async-hold entered fetch", 3);
     assert_eq!(report_count(&config, "request fetch"), scroll_before + 1);
     assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_STILL_EXECUTING);
     assert_eq!(report_count(&config, "request fetch"), scroll_before + 1);
-    release(&release_file);
-    assert_eq!(
-        poll_original(|| fetch_scroll(stmt, SQL_FETCH_NEXT, 0)),
-        SQL_SUCCESS,
-        "static first rowset: {}",
-        driver.diagnostics(SQL_HANDLE_STMT, stmt)
-    );
-    let (get_data_rc, value, _) = driver.get_data(stmt, 1, SQL_C_CHAR, 16);
-    assert_eq!(get_data_rc, SQL_SUCCESS);
-    assert_eq!(value.as_deref(), Some("1"));
-    remove_release(&release_file);
-
-    assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_STILL_EXECUTING);
-    wait_for_report_count(&config, "async-hold entered fetch", 4);
-    assert_eq!(report_count(&config, "request fetch"), scroll_before + 2);
     release(&release_file);
     assert_eq!(
         poll_original(|| fetch_scroll(stmt, SQL_FETCH_NEXT, 0)),
@@ -1521,7 +1540,26 @@ fn async_fetch_page_async_and_buffered_row_sync() {
     assert_eq!(get_data_rc, SQL_SUCCESS);
     assert_eq!(value.as_deref(), Some("501"));
     remove_release(&release_file);
+
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_STILL_EXECUTING);
+    wait_for_report_count(&config, "async-hold entered fetch", 4);
     assert_eq!(report_count(&config, "request fetch"), scroll_before + 2);
+    release(&release_file);
+    assert_eq!(
+        poll_original(|| fetch_scroll(stmt, SQL_FETCH_NEXT, 0)),
+        SQL_SUCCESS,
+        "static third rowset: {}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let (get_data_rc, value, _) = driver.get_data(stmt, 1, SQL_C_CHAR, 16);
+    assert_eq!(get_data_rc, SQL_SUCCESS);
+    assert_eq!(value.as_deref(), Some("1001"));
+    remove_release(&release_file);
+    assert_eq!(report_count(&config, "request fetch"), scroll_before + 2);
+
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_NO_DATA);
+    assert_eq!(report_count(&config, "request fetch"), scroll_before + 2);
+    assert_eq!(report_count(&config, "async-hold entered fetch"), 4);
     assert_eq!(driver.free_stmt(stmt, SQL_CLOSE), SQL_SUCCESS);
 
     free_all(&driver, env, dbc, stmt);

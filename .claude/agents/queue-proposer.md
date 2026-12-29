@@ -64,7 +64,7 @@ not write the live queue, implement, commit, build, or run tests.
    "branch":"feat/<slug>","queue":1,
    "touches":["<repo-relative file or directory prefix>"],
    "closes":[],
-   "depends_on":[],"status":"pending","stage":"fixture","pr":null,
+   "depends_on":[],"status":"pending","stage":"new","pr":null,
    "attempts":0,"claimed_at":null,"claimed_by_pid":null,"last_error":null,
    "notes":"","progress":[]}
 

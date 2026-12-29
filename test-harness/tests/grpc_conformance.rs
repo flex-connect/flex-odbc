@@ -573,7 +573,7 @@ fn oversize_reply_is_a_per_request_hy000_and_keeps_the_session() {
 #[test]
 fn per_request_timeout_keeps_the_session_alive() {
     let pki = Pki::generate();
-    let (stub, delay) = StubFactory::delay_first(StubCall::ExecDirect, Duration::from_millis(1600));
+    let (stub, mut block) = StubFactory::block_until_released(StubCall::ExecDirect);
     let server = flex_odbc_test_harness::grpc_conformance::GrpcServer::start(
         flex_odbc_test_harness::grpc_conformance::server_config(&pki, Some(TOKEN), None),
         stub,
@@ -591,13 +591,57 @@ fn per_request_timeout_keeps_the_session_alive() {
     let (env, dbc) = allocate_and_connect(&driver);
     let stmt = allocate_stmt(&driver, dbc);
     set_query_timeout(stmt, 1);
-    assert_eq!(exec_query(&driver, stmt, "select 1"), SQL_ERROR);
+
+    let stmt_token = stmt as usize;
+    let worker = std::thread::spawn(move || {
+        let driver = LibraryDriver::default();
+        exec_query(
+            &driver,
+            stmt_token as flex_odbc_test_harness::SQLHANDLE,
+            "select 1",
+        )
+    });
+    block.wait_started();
+    // The host's 1 s query deadline fires while the stub still holds the call.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !worker.is_finished() {
+        if Instant::now() >= deadline {
+            block.release();
+            drop(worker.join());
+            panic!("the host's 1 s query deadline did not fire while the stub was blocked");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let return_code = worker.join().expect("the timed-out exec_direct worker");
+    assert_eq!(return_code, SQL_ERROR);
     flex_odbc_test_harness::expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYT00", "delayed exec_direct");
     assert_eq!(server.live_connections(), 1, "the channel stays open");
 
-    delay.wait();
+    block.release();
+    // The released handler drops the server's data-slot guard a moment later;
+    // retry a HY010 refusal instead of racing the guard drop.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let follow_up = loop {
+        let return_code = exec_query(&driver, stmt, "select 1");
+        if return_code == SQL_SUCCESS {
+            break return_code;
+        }
+        assert_eq!(return_code, SQL_ERROR, "the follow-up execute");
+        flex_odbc_test_harness::expect_sqlstate(
+            SQL_HANDLE_STMT,
+            stmt,
+            "HY010",
+            "the released handler still holds the data slot",
+        );
+        assert!(
+            Instant::now() < deadline,
+            "the released handler never freed the data slot: {}",
+            driver.diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
     assert_eq!(
-        exec_query(&driver, stmt, "select 1"),
+        follow_up,
         SQL_SUCCESS,
         "{}",
         driver.diagnostics(SQL_HANDLE_STMT, stmt)

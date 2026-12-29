@@ -412,7 +412,7 @@ function Add-QueueTaskRecord($queue, $record, [switch]$AllowSensitiveDeliverable
         throw "-AddTask adds a pending task (got '$status')."
     }
     foreach ($default in @(
-            @('status', 'pending'), @('stage', 'fixture'), @('pr', $null),
+            @('status', 'pending'), @('stage', 'new'), @('pr', $null),
             @('attempts', 0), @('claimed_at', $null),
             @('claimed_by_pid', $null), @('last_error', $null))) {
         $name = [string]$default[0]

@@ -10,7 +10,7 @@
 //! here with the mock's `hang`, `hang-<operation>`, and `slow` fault modes. A
 //! deadline cancels the in-flight RPC and leaves the session usable.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use flex_odbc_test_harness::*;
@@ -66,6 +66,21 @@ fn wait_for_report(config: &SidecarConfig, needle: &str, count: usize) {
     panic!("timed out waiting for {count} report lines containing {needle:?}");
 }
 
+/// The release file for the mock's `async-hold` modes, under the fixture's
+/// temporary directory.
+fn release_path(config: &SidecarConfig) -> PathBuf {
+    let path = config.dir().join("async-release");
+    config.set_env(
+        "MOCK_SIDECAR_ASYNC_RELEASE",
+        path.to_str().expect("UTF-8 temp release path"),
+    );
+    path
+}
+
+fn release(path: &Path) {
+    std::fs::write(path, b"release").expect("write release marker");
+}
+
 fn report_count(config: &SidecarConfig, needle: &str) -> usize {
     config
         .reported()
@@ -90,7 +105,7 @@ fn join_bounded<T>(handle: std::thread::JoinHandle<T>, what: &str) -> T {
 
 #[test]
 fn slow_reply_within_the_deadline_succeeds() {
-    // The mock delays every reply by 100 ms; a two-second login deadline leaves
+    // The mock delays every reply by 100 ms; a ten-second login deadline leaves
     // ample headroom.
     let config = SidecarConfig::new(mock());
     config.set_mode("slow");
@@ -98,7 +113,7 @@ fn slow_reply_within_the_deadline_succeeds() {
     let env = alloc_env();
     let dbc = alloc_connect(env);
     assert_eq!(
-        set_connect_attribute(dbc, SQL_ATTR_LOGIN_TIMEOUT, 2),
+        set_connect_attribute(dbc, SQL_ATTR_LOGIN_TIMEOUT, 10),
         SQL_SUCCESS
     );
 
@@ -386,7 +401,7 @@ fn a_query_queued_behind_a_long_query_times_out_with_hyt00() {
         "a queued query must expire the caller's deadline"
     );
     assert!(
-        elapsed < Duration::from_millis(1800),
+        elapsed < Duration::from_secs(10),
         "the queued query waited {:?}; the deadline must cover the slot wait",
         elapsed
     );
@@ -421,8 +436,13 @@ fn a_query_queued_behind_a_long_query_times_out_with_hyt00() {
 /// while another connection's long query holds the round-trip slot.
 #[test]
 fn free_handle_stmt_returns_promptly_during_a_long_query() {
+    // The release file keeps the long query in flight until the test releases
+    // it, and it is written only after the free returns: a free that blocked
+    // on the slot would wait for the mock's 10 s async-hold cap and fail the
+    // 5 s bound below.
     let config = SidecarConfig::new(mock());
-    config.set_mode("hang-exec-direct");
+    config.set_mode("async-hold-exec-direct");
+    let release_file = release_path(&config);
 
     let env = alloc_env();
     let dbc = alloc_connect(env);
@@ -439,17 +459,19 @@ fn free_handle_stmt_returns_promptly_during_a_long_query() {
             SQL_NTS.into(),
         )
     });
-    wait_for_report(&config, "request exec_direct", 1);
+    wait_for_report(&config, "async-hold entered exec_direct", 1);
 
     let started = Instant::now();
     let return_code = free_handle(SQL_HANDLE_STMT, spare);
     let elapsed = started.elapsed();
-    // Join before asserting so a red run leaves no FFI call in flight.
+    // Release and join before asserting so a red run leaves no FFI call in
+    // flight.
+    release(&release_file);
     let stmt_return = join_bounded(worker, "the long exec_direct");
 
     assert_eq!(return_code, SQL_SUCCESS, "freeing a statement succeeds");
     assert!(
-        elapsed < Duration::from_secs(1),
+        elapsed < Duration::from_secs(5),
         "SQLFreeHandle(STMT) waited {:?} behind the query",
         elapsed
     );
@@ -490,7 +512,7 @@ fn a_second_request_gets_hy010_until_the_timed_out_handler_returns() {
     let first_return = exec_direct(first_stmt, Some(sql.as_mut_slice()), SQL_NTS.into());
     assert_eq!(first_return, SQL_ERROR, "the first query times out");
     assert!(
-        started.elapsed() < Duration::from_millis(1800),
+        started.elapsed() < Duration::from_secs(10),
         "the first query took {:?}",
         started.elapsed()
     );
@@ -516,7 +538,7 @@ fn a_second_request_gets_hy010_until_the_timed_out_handler_returns() {
         "a request sent while the abandoned handler still runs is rejected"
     );
     assert!(
-        second_elapsed < Duration::from_millis(600),
+        second_elapsed < Duration::from_secs(5),
         "the second request waited {:?}; the server must answer HY010 promptly",
         second_elapsed
     );

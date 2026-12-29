@@ -37,7 +37,7 @@ never print progress to stdout.
 
 Stage machine:
 
-- `fixture` — first create or resume the task record's branch from the remote
+- `new` — nothing is done yet; first create or resume the task record's branch from the remote
   tip, so the tester edits the task branch: `git fetch origin`, then
   `git checkout -b <branch> origin/main` (or `git checkout <branch>` if it
   already exists). The lane worktree is `.worktrees\lane<N>`; never check out
