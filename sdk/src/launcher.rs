@@ -1628,6 +1628,10 @@ mod tests {
 
     use super::*;
 
+    /// Generous bound for spawned-child startup and exit waits so slow CI
+    /// hosts do not flake; not a production deadline.
+    const SPAWNED_CHILD_TIMEOUT: Duration = Duration::from_secs(60);
+
     fn entry() -> Arc<Entry> {
         Arc::new(Entry::new(LaunchSpec {
             executable: PathBuf::from(r"C:\sidecar\mock.exe"),
@@ -2376,7 +2380,7 @@ mod tests {
         };
         assert!(matches!(error, SidecarError::Launch(_)), "{error}");
 
-        let lines = wait_for_lines(&log, 3, Duration::from_secs(5));
+        let lines = wait_for_lines(&log, 3, SPAWNED_CHILD_TIMEOUT);
         assert_eq!(lines.len(), 3, "exactly three spawn attempts");
         let ports: Vec<u16> = lines.iter().map(|line| logged_port(line)).collect();
         assert!(
@@ -2418,7 +2422,7 @@ mod tests {
         assert!(elapsed >= Duration::from_millis(300), "{elapsed:?}");
         assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 
-        let lines = wait_for_lines(&log, 1, Duration::from_secs(5));
+        let lines = wait_for_lines(&log, 1, SPAWNED_CHILD_TIMEOUT);
         assert_eq!(lines.len(), 1, "one attempt, no respawn");
         // The live child that never bound is terminated and reaped.
         let entry = lookup(&LaunchKey {
@@ -2448,12 +2452,12 @@ mod tests {
 
         let (ensured, first, material) = entry.ensure_running(&[]).expect("the first spawn");
         assert!(matches!(ensured, Ensured::Spawned));
-        wait_for_lines(&log, 1, Duration::from_secs(5));
+        wait_for_lines(&log, 1, SPAWNED_CHILD_TIMEOUT);
 
         drop(entry.fail_launch(&material));
         let (ensured, second, material) = entry.ensure_running(&[]).expect("the relaunch");
         assert!(matches!(ensured, Ensured::Spawned));
-        let lines = wait_for_lines(&log, 2, Duration::from_secs(5));
+        let lines = wait_for_lines(&log, 2, SPAWNED_CHILD_TIMEOUT);
         assert_eq!(lines.len(), 2);
         assert_eq!(logged_port(&lines[0]), first, "the child was told its port");
         assert_eq!(
@@ -2713,7 +2717,7 @@ mod tests {
             .expect("write the launch material");
         drop(stdin);
         assert!(
-            wait_for_child_exit(guard.child_mut(), Duration::from_secs(10)),
+            wait_for_child_exit(guard.child_mut(), SPAWNED_CHILD_TIMEOUT),
             "the echoing child exits"
         );
         let tail = capture.finish();
@@ -2768,7 +2772,7 @@ mod tests {
         let _release = GateRelease(Arc::clone(&gate));
 
         assert!(
-            wait_for_child_exit(guard.child_mut(), Duration::from_secs(10)),
+            wait_for_child_exit(guard.child_mut(), SPAWNED_CHILD_TIMEOUT),
             "the child finishes writing while the mirror is blocked"
         );
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -2840,13 +2844,13 @@ mod tests {
             "finish detaches at the shared drain bound: {elapsed:?}"
         );
 
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + SPAWNED_CHILD_TIMEOUT;
         while !done.exists() {
             assert!(Instant::now() < deadline, "the lingering holder exits");
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(
-            wait_for_child_exit(guard.child_mut(), Duration::from_secs(5)),
+            wait_for_child_exit(guard.child_mut(), SPAWNED_CHILD_TIMEOUT),
             "the parent cmd exits"
         );
     }
@@ -3020,7 +3024,7 @@ mod tests {
         drop(stderr);
         let mut guard = ChildGuard::new(child);
         assert!(
-            wait_for_child_exit(guard.child_mut(), Duration::from_secs(5)),
+            wait_for_child_exit(guard.child_mut(), SPAWNED_CHILD_TIMEOUT),
             "the child exits"
         );
         assert_eq!(
