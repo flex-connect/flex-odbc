@@ -54,7 +54,12 @@ pub struct FixedTarget {
 
 impl FixedTarget {
     /// Copy a fixed image no larger than [`FIXED_TARGET_BYTES`] inline.
-    pub fn from_slice(bytes: &[u8]) -> Self {
+    pub(crate) fn from_slice(bytes: &[u8]) -> Self {
+        assert!(
+            bytes.len() <= FIXED_TARGET_BYTES,
+            "a fixed C target image is at most {FIXED_TARGET_BYTES} bytes, got {}",
+            bytes.len()
+        );
         let mut target = Self {
             bytes: [0; FIXED_TARGET_BYTES],
             len: bytes.len(),
@@ -602,6 +607,20 @@ mod tests {
             TargetData::Char(text) | TargetData::Wchar(text) => text.into_owned(),
             other => panic!("expected a character target, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn fixed_target_accepts_the_largest_image() {
+        let bytes = [0xA5u8; FIXED_TARGET_BYTES];
+        let target = FixedTarget::from_slice(&bytes);
+        assert_eq!(target.as_slice(), bytes);
+        assert_eq!(target.len(), FIXED_TARGET_BYTES);
+    }
+
+    #[test]
+    #[should_panic(expected = "at most 28 bytes, got 29")]
+    fn fixed_target_rejects_an_oversized_image() {
+        let _ = FixedTarget::from_slice(&[0u8; FIXED_TARGET_BYTES + 1]);
     }
 
     #[test]

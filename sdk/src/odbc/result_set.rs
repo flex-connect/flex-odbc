@@ -2938,11 +2938,12 @@ mod tests {
 
     use super::{
         BoundRow, BoundRowLayout, CursorStep, CursorType, FetchOrientation, OrientationOutcome,
-        ReadState, ResultSet, RowOutcome, RowsetPosition, RowsetStep, bind_offset,
-        binding_element_size, bound_address, resolve_orientation, rowset_return_code,
+        ParameterReadTarget, ReadState, ResultSet, RowOutcome, RowsetPosition, RowsetStep,
+        bind_offset, binding_element_size, bound_address, resolve_orientation, rowset_return_code,
         rowset_statuses,
     };
     use crate::odbc::convert::alloc_counter::count_allocations;
+    use crate::odbc::convert::interval::IntervalPrecision;
     use crate::odbc::convert::types::{
         SQL_BIT, SQL_C_BINARY, SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP,
         SQL_C_WCHAR, SQL_GUID, SQL_INTEGER, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP,
@@ -3573,6 +3574,218 @@ mod tests {
         assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
         assert_eq!(indicator, 5);
         assert_eq!(&data, b"Al\0");
+        assert_eq!(diags.records()[0].state_str(), "01004");
+    }
+
+    #[test]
+    fn bound_wchar_truncation_reports_the_full_length_and_01004() {
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(-9),
+            one_cell(value::Kind::Text("Alice".to_owned())),
+        );
+        // Two UTF-16 units: one character plus the terminator.
+        let mut data = [0xFFu8; 4];
+        let mut indicator: SQLLEN = 0;
+        let mut column_binding = binding(
+            data.as_mut_ptr() as usize,
+            4,
+            &mut indicator as *mut SQLLEN as usize,
+        );
+        column_binding.target_type = SQL_C_WCHAR;
+        let bindings = [(1, column_binding)];
+
+        // SAFETY: the buffers are sized for the binding above.
+        let return_code = write_current(&result_set, &diags, &bindings, 0, 0);
+
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(indicator, 10);
+        assert_eq!(data, [0x41, 0x00, 0x00, 0x00]);
+        assert_eq!(diags.records()[0].state_str(), "01004");
+    }
+
+    #[test]
+    fn bound_wchar_max_length_reports_the_source_cap() {
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(-9),
+            one_cell(value::Kind::Text("Alice".to_owned())),
+        );
+        let mut data = [0xFFu8; 64];
+        let mut indicator: SQLLEN = 0;
+        let mut column_binding = binding(
+            data.as_mut_ptr() as usize,
+            64,
+            &mut indicator as *mut SQLLEN as usize,
+        );
+        column_binding.target_type = SQL_C_WCHAR;
+        let bindings = [(1, column_binding)];
+        let row = result_set
+            .cursor
+            .current_row()
+            .expect("a positioned row")
+            .clone();
+
+        // SAFETY: the buffers are sized for the binding above.
+        let outcome = unsafe {
+            result_set.write_bound_row(
+                &diags,
+                &row,
+                &bindings,
+                BoundRowLayout {
+                    bind_type: 0,
+                    offset: 0,
+                    row_index: 0,
+                    bookmark: None,
+                    ard: None,
+                },
+                3,
+            )
+        };
+
+        assert_eq!(outcome, BoundRow::Row(RowOutcome::Success));
+        // The indicator carries the source-byte cap, while the bound data is
+        // the truncated value in UTF-16LE.
+        assert_eq!(indicator, 3);
+        assert_eq!(
+            &data[..8],
+            &[0x41, 0x00, 0x6c, 0x00, 0x69, 0x00, 0x00, 0x00]
+        );
+        assert!(diags.records().is_empty());
+    }
+
+    #[test]
+    fn max_length_truncates_binary_bound_fetch_and_get_data() {
+        let source = value::Kind::Binary(vec![0x00, 0x01, 0xff]);
+        let result = text_result(i32::from(SQL_VARBINARY));
+
+        // Bound fetch: the source-byte cap slices the borrowed bytes and the
+        // indicator reports the cap without a truncation warning.
+        let diags = DiagSink::new();
+        let result_set = positioned(result.clone(), one_cell(source.clone()));
+        let mut data = [0xFFu8; 16];
+        let mut indicator: SQLLEN = 0;
+        let mut column_binding = binding(
+            data.as_mut_ptr() as usize,
+            16,
+            &mut indicator as *mut SQLLEN as usize,
+        );
+        column_binding.target_type = SQL_C_BINARY;
+        let bindings = [(1, column_binding)];
+        let row = result_set
+            .cursor
+            .current_row()
+            .expect("a positioned row")
+            .clone();
+        // SAFETY: the buffers are sized for the binding above.
+        let outcome = unsafe {
+            result_set.write_bound_row(
+                &diags,
+                &row,
+                &bindings,
+                BoundRowLayout {
+                    bind_type: 0,
+                    offset: 0,
+                    row_index: 0,
+                    bookmark: None,
+                    ard: None,
+                },
+                2,
+            )
+        };
+        assert_eq!(outcome, BoundRow::Row(RowOutcome::Success));
+        assert_eq!(indicator, 2);
+        assert_eq!(&data[..2], &[0x00, 0x01]);
+        assert!(diags.records().is_empty());
+
+        // A bound buffer smaller than the capped value warns 01004 and keeps
+        // the attribute indicator.
+        let diags = DiagSink::new();
+        let result_set = positioned(result.clone(), one_cell(source.clone()));
+        let mut small = [0xFFu8; 1];
+        let mut small_indicator: SQLLEN = 0;
+        let mut small_binding = binding(
+            small.as_mut_ptr() as usize,
+            1,
+            &mut small_indicator as *mut SQLLEN as usize,
+        );
+        small_binding.target_type = SQL_C_BINARY;
+        let bindings = [(1, small_binding)];
+        let row = result_set
+            .cursor
+            .current_row()
+            .expect("a positioned row")
+            .clone();
+        // SAFETY: the buffers are sized for the binding above.
+        let outcome = unsafe {
+            result_set.write_bound_row(
+                &diags,
+                &row,
+                &bindings,
+                BoundRowLayout {
+                    bind_type: 0,
+                    offset: 0,
+                    row_index: 0,
+                    bookmark: None,
+                    ard: None,
+                },
+                2,
+            )
+        };
+        assert_eq!(outcome, BoundRow::Row(RowOutcome::SuccessWithInfo));
+        assert_eq!(small_indicator, 2);
+        assert_eq!(&small, &[0x00]);
+        assert_eq!(diags.records()[0].state_str(), "01004");
+
+        // SQLGetData: the capped bytes and the attribute indicator.
+        let diags = DiagSink::new();
+        let mut result_set = positioned(result.clone(), one_cell(source.clone()));
+        let mut data = [0xFFu8; 16];
+        let mut indicator: SQLLEN = 0;
+        // SAFETY: the target buffer and indicator are sized for the target.
+        let return_code = unsafe {
+            result_set.get_data(
+                &diags,
+                1,
+                ParameterReadTarget {
+                    target_type: SQL_C_BINARY,
+                    target_value: data.as_mut_ptr() as SQLPOINTER,
+                    buffer_length: 16,
+                    length_or_indicator: &mut indicator as *mut SQLLEN,
+                },
+                IntervalPrecision::default(),
+                2,
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(indicator, 2);
+        assert_eq!(&data[..2], &[0x00, 0x01]);
+        assert!(diags.records().is_empty());
+
+        // A too-small SQLGetData buffer also warns 01004 with the cap
+        // indicator.
+        let diags = DiagSink::new();
+        let mut result_set = positioned(result, one_cell(source));
+        let mut small = [0xFFu8; 1];
+        let mut small_indicator: SQLLEN = 0;
+        // SAFETY: the target buffer and indicator are sized for the target.
+        let return_code = unsafe {
+            result_set.get_data(
+                &diags,
+                1,
+                ParameterReadTarget {
+                    target_type: SQL_C_BINARY,
+                    target_value: small.as_mut_ptr() as SQLPOINTER,
+                    buffer_length: 1,
+                    length_or_indicator: &mut small_indicator as *mut SQLLEN,
+                },
+                IntervalPrecision::default(),
+                2,
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(small_indicator, 2);
+        assert_eq!(&small, &[0x00]);
         assert_eq!(diags.records()[0].state_str(), "01004");
     }
 
