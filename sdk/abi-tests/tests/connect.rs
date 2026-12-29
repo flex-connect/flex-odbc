@@ -6227,6 +6227,50 @@ fn browse_connect_get_functions_supported() {
 }
 
 #[test]
+fn browse_connect_get_functions_false_when_sidecar_withholds_capability() {
+    with_mock_env("ok", &[("MOCK_SIDECAR_BROWSE_CONNECT", "0")], |library| {
+        let handles = alloc_pair(library);
+        assert_eq!(
+            driver_connect(library, handles.dbc, "DSN=mock;"),
+            SQL_SUCCESS
+        );
+        let get_functions: Symbol<GetFunctionsFn> =
+            unsafe { library.get(b"SQLGetFunctions\0") }.expect("SQLGetFunctions");
+        let mut supported: u16 = 0;
+        assert_eq!(
+            unsafe { get_functions(handles.dbc, SQL_API_SQLBROWSECONNECT_ABI, &mut supported,) },
+            SQL_SUCCESS
+        );
+        assert_eq!(supported, SQL_FALSE);
+
+        let mut bitmap = vec![0u16; SQL_API_ODBC3_ALL_FUNCTIONS_SIZE];
+        assert_eq!(
+            unsafe {
+                get_functions(
+                    handles.dbc,
+                    SQL_API_ODBC3_ALL_FUNCTIONS,
+                    bitmap.as_mut_ptr(),
+                )
+            },
+            SQL_SUCCESS
+        );
+        assert!(!sql_func_exists(&bitmap, SQL_API_SQLBROWSECONNECT_ABI));
+        let set_bits: usize = bitmap.iter().map(|word| word.count_ones() as usize).sum();
+        assert_eq!(set_bits, 66);
+
+        let mut array = vec![0u16; SQL_API_ALL_FUNCTIONS_SIZE];
+        assert_eq!(
+            unsafe { get_functions(handles.dbc, SQL_API_ALL_FUNCTIONS, array.as_mut_ptr(),) },
+            SQL_SUCCESS
+        );
+        assert_eq!(array[usize::from(SQL_API_SQLBROWSECONNECT_ABI)], SQL_FALSE);
+        let represented = array.iter().filter(|value| **value == SQL_TRUE).count();
+        assert_eq!(represented, 46);
+        free_pair(library, &handles);
+    });
+}
+
+#[test]
 fn browse_connect_through_the_dll() {
     with_mock(|library| {
         let handles = alloc_pair(library);
