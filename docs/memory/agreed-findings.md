@@ -481,7 +481,17 @@ the duration of a page fetch.
 request, or drop the old page before decoding the new one where scroll-back
 does not need it. One file.
 
-**Scope.** One reviewable PR. **Status:** open.
+**Scope.** One reviewable PR. **Status:** fixed (2026-12-28) —
+`Cursor::release_consumed_page` clears `page.rows` and shrinks its capacity to
+0 while keeping `page.has_more`, the page's position metadata, the current
+row, the delivered count, and partial `SQLGetData` read state
+(`sdk/src/odbc/result_set.rs:705-713`); `fetch_forward_only` calls it after
+`needs_page` returns `Some(start)` and before `request_forward_page`
+(`sdk/src/odbc/ffi/statement/fetch.rs:1525-1546`); unit tests
+`sdk/src/odbc/result_set.rs:2987-3032`,
+`sdk/src/odbc/ffi/statement/mod.rs:1745-1984`,
+`sdk/src/odbc/ffi/statement/mod.rs:1989-2055`; fixture
+`test-harness/tests/forward_page_release.rs` (4 tests).
 
 ### M12 — low — M-RESULT — `code-path`
 
@@ -1355,7 +1365,7 @@ is below. No source, test, spec, baseline, or other doc changed.
 | New ID | Grok item | Severity | Status |
 |---|---|---|---|
 | M10 | M4 — fetch diagnostic cap up to 262,140 records | medium | open |
-| M11 | Minor 1 — old/new page overlap during fetch | low | open |
+| M11 | Minor 1 — old/new page overlap during fetch | low | fixed |
 | M12 | Minor 2 — static cursor row cloned twice | low | open |
 | M13 | Minor 4 — server `JoinSet` keeps finished tasks | low | fixed |
 | M14 | Minor 5 — pre-auth connections not capped | low | fixed |
