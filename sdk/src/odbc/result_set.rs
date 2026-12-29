@@ -861,8 +861,8 @@ impl Cursor {
     /// buffered page without a `FetchRequest`.
     ///
     /// A rowset is buffered when its rows to the snapshot end lie within the
-    /// current page, or when the page ends the snapshot (`!has_more`). A start
-    /// past the snapshot ends needs no page, and an empty rowset needs nothing.
+    /// current page. A start past the snapshot ends needs no page, and an empty
+    /// rowset needs nothing.
     pub fn static_rowset_buffered(&self, start: usize, rowset_size: usize) -> bool {
         if rowset_size == 0 || !self.contains_row(start) {
             return true;
@@ -875,7 +875,7 @@ impl Cursor {
             .saturating_add(rowset_size - 1)
             .min(self.last_result_row);
         let page_end = self.first_row + page.rows.len() - 1;
-        last_needed <= page_end || !page.has_more
+        last_needed <= page_end
     }
 
     /// Whether a 1-based absolute row is in the currently buffered page (not
@@ -4619,13 +4619,30 @@ mod tests {
         assert!(
             result_set
                 .cursor
-                .load_page_at(static_page(2, 3, 10, false), 3)
+                .load_page_at(static_page(2, 3, 4, false), 3)
                 .expect("a snapshot-ending page")
         );
         assert!(result_set.cursor.static_rowset_buffered(3, 5));
         assert_eq!(
             result_set.cursor.needs_page(CursorType::Static, 3, 0, 5),
             None
+        );
+
+        // A short has_more = false page that does not reach the snapshot end
+        // does not cover a rowset extending past it.
+        let mut short_page =
+            ResultSet::from_page(result(), static_page(2, 1, 10, true), 0, CursorType::Static)
+                .expect("a valid initial page");
+        assert!(
+            short_page
+                .cursor
+                .load_page_at(static_page(2, 3, 10, false), 3)
+                .expect("a short page ending before the snapshot")
+        );
+        assert!(!short_page.cursor.static_rowset_buffered(3, 5));
+        assert_eq!(
+            short_page.cursor.needs_page(CursorType::Static, 3, 0, 5),
+            Some(3)
         );
 
         // A rowset clamped to the snapshot end is covered by its last page.

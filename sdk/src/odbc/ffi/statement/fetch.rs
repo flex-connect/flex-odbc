@@ -2439,7 +2439,6 @@ unsafe fn fetch_static_remote(
     // buffered row was consumed; later pages of the rowset use the absolute
     // start row.
     let mut first_request = true;
-    let mut requested: Option<u64> = None;
     loop {
         // SAFETY: forwarded from the caller; the application guarantees every
         // bound target is writable for the size its C type selects.
@@ -2455,10 +2454,6 @@ unsafe fn fetch_static_remote(
         ) else {
             break;
         };
-        if requested == Some(next) {
-            break;
-        }
-        requested = Some(next);
         // Bookmark only when no buffered row was consumed: a bookmark fetch
         // whose row is already buffered must request the next page by
         // absolute start_row, not by bookmark.
