@@ -64,7 +64,9 @@ below 1,024; bounded retention for larger rowsets):
    rule, and row-number ordering text stay unchanged. No captured expectation,
    baseline JSON, `test-data`, or `PENDING_REPLAY` entry changes.
 8. **Implementation surface.** `sdk/src/odbc/diag.rs` for the constant and its
-   unit tests, plus the M10 status lines in `docs/memory/agreed-findings.md`
+   unit tests, `sdk/src/odbc/mod.rs` to drop the now-unused
+   `MAX_ROW_ARRAY_SIZE` re-export, plus the M10 status lines in
+   `docs/memory/agreed-findings.md`
    (`### M10` `**Status:** open.` at line 455 and the
    `| M10 | M4 — fetch diagnostic cap up to 262,140 records | medium | open |`
    row at line 1391). No public C ABI, wire, proto, or dependency change.
@@ -88,7 +90,7 @@ Out of scope:
 - No new dependency; no change to `Cargo.toml`/`Cargo.lock`; no `.claude/`
   write.
 
-## Base state (re-verified at branch base `186f2dbd`)
+## Base state (re-verified at branch base `e1c84703`)
 
 - `sdk/src/odbc/diag.rs:17-18` — `pub const MAX_RECORDS: usize = 16`.
 - `sdk/src/odbc/diag.rs:20-22` — `pub const MAX_FETCH_RECORDS: usize =

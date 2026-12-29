@@ -803,7 +803,8 @@ of the order.
    module-pinned; one `PinSite` variant.
 7. **M9** — a metadata size check before `read_material`; lowest impact because
    the files are operator-configured TLS/token material.
-8. **M10** (medium, open) — lower the fetch diagnostic record cap; one file.
+8. **M10** (medium, fixed 2026-12-29, task M10) — lower the fetch diagnostic
+   record cap; one file.
 9. **M11** — clear consumed rows before a forward-only page request; one file.
 10. **M12** — remove the double clone in `take_positioned_row`; one file.
 11. **M13** — reap finished connection tasks in the server accept loop; one

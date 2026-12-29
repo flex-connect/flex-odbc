@@ -264,6 +264,11 @@ fn fetch_scroll_rowset_retains_row_error_records_with_status_array() {
 
 /// 2.x `SQLExtendedFetch` rowset 20 retains the grouped `[07006, 01S01]`
 /// records per failed row with the same row numbers and status array.
+///
+/// The reference requires `01S01` first in each row group; the host emits the
+/// failed column's `07006` before `01S01` (documented deviation C4-10 in
+/// `docs/compliance/agreed-findings.md`, same assertion as
+/// `test-harness/tests/statement_extended_fetch.rs`).
 #[test]
 fn extended_fetch_rowset_groups_retain_status_array() {
     let _serial = serial();
