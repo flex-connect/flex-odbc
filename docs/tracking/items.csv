@@ -5,7 +5,6 @@ G7-3,grooming,open,workflow,high,L,2026-12-27,the frozen-fixture rule is not enf
 G7-6,grooming,open,workflow,high,L,2026-12-27,"""one ODBC function per PR"" is the rule, but recent PRs are large bundles",,,PT-21,2026-12-27
 G7-7,grooming,open,workflow,high,M,2026-12-27,"lint guardrails are narrow, and 6 of 11 crates do not opt in",,,PT-20,2026-12-27
 G8-7,grooming,open,architecture,high,L,2026-12-27,"the statement lifecycle is flag soup, not a state machine",,,PT-22,2026-12-27
-A4,issue,open,ffi,medium,M,2026-12-27,setup provider pipe threads detach without a module pin when the job object is unavailable,,,PT-13,2026-12-27
 C8,issue,open,compliance,medium,M,2026-12-27,SQLGetFunctions reports SQLBrowseConnect as supported even when the sidecar cannot do it.,,,PT-10,2026-12-27
 DP4,issue,open,design-patterns,medium,L,2026-12-27,Production module cycles remain in the `odbc` SCC and `config <-> odbc`,,,PT-16,2026-12-28
 DP8,issue,open,design-patterns,medium,L,2026-12-27,"FFI statement modules still hold the statement domain; `fetch.rs` and `exec.rs` exceed 3,000 lines",,,PT-22,2026-12-27
@@ -18,7 +17,6 @@ G7-17,grooming,open,workflow,medium,L,2026-12-27,no fast in-loop feedback and no
 G7-22,grooming,open,workflow,medium,L,2026-12-27,"""read-only"" roles have write-capable shells",,,"PT-06, PT-21",2026-12-27
 G7-23,grooming,open,workflow,medium,L,2026-12-27,no server-side protection for the agent rulebook and CI,,,"PT-06, PT-21",2026-12-27
 G8-30,grooming,open,architecture,medium,L,2026-12-27,core flows need the ABI plus gRPC to test,,,PT-22,2026-12-27
-M10,issue,open,memory,medium,M,2026-12-27,"A fetch raises the statement diagnostic cap to `fetch_record_cap`, up to 262,140 records; they stay until the next statement call.",,,"PT-15, PT-25",2026-12-27
 P16,issue,open,performance,medium,M,2026-12-27,A bound fetch allocates a `DiagSink` per row.,,,PT-15,2026-12-27
 P21,issue,open,performance,medium,M,2026-12-27,Static cursor rows are cloned twice per row.,,,PT-14,2026-12-27
 Q2,issue,open,testing,medium,M,2026-12-27,2 s `WAIT` upper bounds on local fails-fast/cancel assertions,,,PT-30,2026-12-27
@@ -123,6 +121,7 @@ S10,issue,resolved,security,high,S,2026-12-27,"A gRPC `DeadlineExceeded` maps to
 W23,issue,resolved,workflow,high,L,2026-12-27,workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift,,,"PT-06, PT-21",2026-12-29
 W32,issue,resolved,workflow,medium,M,2026-12-29,early PR submission does not detect merge conflicts until review finishes,,,,2026-12-29
 A3,issue,resolved,ffi,medium,M,2026-12-27,overlapping dialogs can leave the window class registered with a stale `WNDPROC`,,,PT-13,2026-12-29
+A4,issue,resolved,ffi,medium,M,2026-12-27,setup provider pipe threads detach without a module pin when the job object is unavailable,,,PT-13,2026-12-29
 C6,issue,resolved,compliance,medium,M,2026-12-27,many defined SQLGetInfo types still return the format default.,,,PT-10,2026-12-29
 C7,issue,resolved,compliance,medium,M,2026-12-27,ODBC escape sequences are only partly translated (default tsql profile lacks Appendix E renames; postgres pass-through).,,,PT-09,2026-12-27
 DP1,issue,resolved,design-patterns,medium,M,2026-12-27,"Cursor checkout/restore has no generation, so `restore_cursor` can resurrect a closed cursor or overwrite a concurrent state change",,,PT-08,2026-12-28
@@ -135,6 +134,7 @@ F31,issue,resolved,architecture,medium,M,2026-12-27,`CursorGuard` takes the curs
 F32,issue,resolved,architecture,medium,M,2026-12-27,"The default `tsql` profile unwraps `{fn ...}` without Appendix E renames, so ODBC scalar function names reach the sidecar",,,PT-09,2026-12-29
 G3-2,grooming,resolved,memory,medium,M,2026-12-27,`release_cursor` keeps the dead cursor's page after a fatal transport failure,G3-2,,PT-08,2026-12-29
 G5-17,grooming,resolved,ffi,medium,M,2026-12-27,parent teardown child-check/remove window is not locally atomic,,,PT-19,2026-12-29
+M10,issue,resolved,memory,medium,M,2026-12-27,"A fetch raises the statement diagnostic cap to `fetch_record_cap`, up to 262,140 records; they stay until the next statement call.",,,"PT-15, PT-25",2026-12-29
 P17,issue,resolved,performance,medium,M,2026-12-27,GUID→character rendering allocates per byte.,,,"PT-15, PT-24",2026-12-28
 S11,issue,resolved,security,medium,M,2026-12-27,`SetupProvider` exe is spawned with no DACL or SHA-256 check,,,PT-12,2026-12-29
 S6,issue,resolved,security,medium,S,2026-12-27,"Device-code `verification_uri_complete` is opened via `ShellExecuteW(""open"", url)` without scheme validation",,,PT-02,2026-12-29

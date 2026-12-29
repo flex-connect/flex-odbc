@@ -393,8 +393,9 @@ Rules, in order:
   deferred), and the fetch path raises its sink cap after the last diagnostics
   clear to `min(rowset_size * (2 * bound_columns + 2), MAX_FETCH_RECORDS)`
   clamped to at least 16, with `bound_columns = bindings.len() +
-  bookmark_binding.is_some()` and `MAX_FETCH_RECORDS = 65_535 * 4 = 262_140`;
-  `clear()` resets the cap to 16. The extended-fetch per-row scratch sink holds
+  bookmark_binding.is_some()` and `MAX_FETCH_RECORDS = 1_024` (fixed; per-row
+  status stays in the row status array); `clear()` resets the cap to 16. The
+  extended-fetch per-row scratch sink holds
   at least `2 * bound_columns + 1` records. The within-row rank rule, the
   status array, and the eviction rule are unchanged.
   `extended_fetch_all_rows_error` stays a documented `PENDING_REPLAY` capture
@@ -603,7 +604,7 @@ test scenario, classified for replay.
 | `diag_orders_records_by_row_number_first` | Cross-row ordering: `SQL_ROW_NUMBER_UNKNOWN` (-2) first, then no-row (`SQL_NO_ROW_NUMBER` -1/unset 0), then specific rows ascending; within a row rank and insertion order are stable. | none / portable | Unit `sdk/src/odbc/diag.rs` (`insert_orders_by_row_number_then_rank`) |
 | `diag_sink_cap_configurable_and_clear_resets` | Default cap is 16; a raised cap retains up to that cap; `clear()` resets the cap to 16. | none / portable | Unit `sdk/src/odbc/diag.rs` (`record_cap_is_configurable_and_clear_resets_it`) |
 | `diag_sink_raised_cap_eviction_unchanged` | At a raised cap, a new error evicts the newest warning first and all-error sinks evict the oldest (FIFO). | none / portable | Unit `sdk/src/odbc/diag.rs` (`raised_cap_evicts_newest_warning_before_errors`) |
-| `fetch_record_cap_formula_and_ceiling` | Fetch cap is `min(rowset_size * (2 * bound_columns + 2), MAX_FETCH_RECORDS)` clamped to at least 16; `MAX_FETCH_RECORDS = 65_535 * 4 = 262_140`. | none / portable | Unit `fetch_record_cap_clamps_to_16_and_262140` |
+| `fetch_record_cap_formula_and_ceiling` | Fetch cap is `min(rowset_size * (2 * bound_columns + 2), MAX_FETCH_RECORDS)` clamped to at least 16; `MAX_FETCH_RECORDS = 1_024`. | none / portable | Unit `fetch_record_cap_clamps_to_16_and_1024` |
 | `extended_fetch_large_rowset_groups_retained` | `SQLExtendedFetch` rowset 20 over `many_rows` with `SQL_C_TYPE_DATE` (`07006` per row) retains all 40 records: per row `[07006, 01S01]`, row numbers 1..20, all statuses `SQL_ROW_ERROR`. | none / portable | SDK conformance `test-harness/tests/statement_extended_fetch.rs` |
 | `extended_fetch_second_rowset_restarts_row_numbers` | A second `SQLExtendedFetch` rowset reports row numbers 1..20 again (rowset element, not absolute row). | none / portable | SDK conformance `test-harness/tests/statement_extended_fetch.rs` |
 | `fetch_scroll_large_rowset_retains_row_error_records` | `SQLFetchScroll` rowset 20 over `many_rows` with `SQL_C_TYPE_DATE` returns `SQL_ERROR`, all statuses `SQL_ROW_ERROR`, 20 `07006` records with row numbers 1..20 and no `01S01`. | none / portable | SDK conformance `test-harness/tests/statement_extended_fetch.rs` |
@@ -659,7 +660,7 @@ bytes); `SIDE(n) = HOST + "[" + n + "]"`.
 | `set_reply(&[], "01004", SQL_SUCCESS_WITH_INFO)` | warning fallback with error-class raw | n/a | `01000` | raw suffix; return code SWI |
 | `push(Error, "22003")` then `push(Warning, "01004")` | ordering (same/unset row) | n/a | — | records `[22003, 01004]` |
 | `push` records with rows `2` (`22003`), unset (`01004`), `1` (`22002`), `-2` (`01004`), `2` (`01004`), `1` (`02000`) | row-number-first ordering | n/a | — | records `[01004@-2, 01004@no-row, 22002@1, 02000@1, 22003@2, 01004@2]` |
-| Fetch cap, rowset 20 with 1 bound column | cap formula | n/a | — | cap 80; `clear()` resets to 16; `MAX_FETCH_RECORDS` 262_140 |
+| Fetch cap, rowset 20 with 1 bound column | cap formula | n/a | — | cap 80; `clear()` resets to 16; `MAX_FETCH_RECORDS` 1_024 |
 | `SQLFetchScroll` rowset 20, `many_rows`, column `SQL_C_TYPE_DATE` | per-row errors beyond 16 | `SQL_ERROR` | `07006` first | statuses 20 × `SQL_ROW_ERROR`; `SQL_DIAG_NUMBER` 20; records `07006@1`..`07006@20`, column -1 |
 | `SQLExtendedFetch` rowset 20, `many_rows`, column `SQL_C_TYPE_DATE` | per-row groups beyond 16 | `SQL_SUCCESS_WITH_INFO` | `07006` first | statuses 20 × `SQL_ROW_ERROR`; `SQL_DIAG_NUMBER` 40; `[07006@i, 01S01@i]` for i = 1..20 |
 | `SQLExtendedFetch` second rowset (rows 21-40) | rowset-element numbering | `SQL_SUCCESS_WITH_INFO` | `07006` first | row numbers 1..20 again |
