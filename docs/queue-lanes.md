@@ -805,14 +805,18 @@ GitHub will not start, and even then only after a refreshed local
 paths is not a conflict and keeps waiting, so it never consumes
 `conflict_repair_attempts`. A conflict seen between that check and the repair
 records a `pr-conflict-unverified` event, waits one poll interval, and
-re-samples without spending an attempt. A verified conflict records a
-`pr-conflict` event naming the paths and repairs the branch. When `origin/main`
+re-samples without spending an attempt; the repair cycle reports an
+unverified conflict as its own sentinel so the wait keeps polling rather than
+failing. A verified conflict records a `pr-conflict` event naming the paths and
+repairs the branch. When `origin/main`
 advanced since the last successful repair's verified base tip, the conflict is
 a race: the runner re-runs the replay without consuming a `conflict_repair_attempts`
 attempt, up to the fixed race-retry bound of two, and records a distinct
 race-retry progress and log detail (not `repair i/limit`). A mergeability
 sample that stays UNKNOWN can add up to the fixed poll window of latency; the
-configured `check_wait_minutes` budgets are unchanged.
+configured `check_wait_minutes` budgets are unchanged. This check wait is the
+backstop for a conflict that appears after the early PR probe or after review;
+the early conflict probe below uses the same repair cycle and progress events.
 
 Conflicting paths are computed locally with
 `git merge-tree --write-tree --name-only --no-messages origin/main
@@ -1532,12 +1536,27 @@ The runner polls the task record every 10 seconds during the architect's run.
 When the record reaches `stage: implemented`, the runner pushes the branch and
 opens (or finds) the PR itself, records `pr` and a `pr-submitted` event, and
 leaves the stage at `implemented`. Review then runs while CI works, instead of
-after it. The runner does not merge early: `reviewed` is still the only stage
-that enters delivery, which re-pushes any review fix, waits for the checks of
-that tip, repairs a conflict, updates a stale branch, and waits again before
-the squash merge. A failed early submission is logged and retried on the next
-poll; delivery repeats the push and PR lookup, so a missed or late submission
-costs only the overlap.
+after it. Right after recording the PR, the runner probes for a merge conflict
+immediately with the local `git merge-tree` against the refreshed `origin/main`
+(no GitHub mergeability poll in the architect poll loop). A probe error after
+the PR is recorded is logged and reported as a clean early PR; the check-wait
+backstop still catches the conflict later. If conflicting paths are found, the
+runner stops the architect child (the kill-on-close job object and pipes are
+cleaned up like a timeout abort), runs the same bounded conflict repair cycle
+as the check wait (which re-probes with the local merge-tree rather than waiting
+on GitHub mergeability), and, when the repair succeeds, the re-probe confirms
+no conflict, or the repair cycle reports the `conflict-unverified` sentinel,
+restarts the architect with the same brief and arguments so it resumes at
+`stage: implemented` with the PR already set and spawns the reviewer on the
+repaired branch. Only a confirmed conflict whose repair fails with any other
+reason returns a failed result with that reason instead of restarting the child. The runner does
+not merge early: `reviewed` is still the only stage that enters delivery, which
+re-pushes any review fix, waits for the checks of that tip, repairs a conflict,
+updates a stale branch, and waits again before the squash merge; the check-wait
+conflict detection remains the backstop for conflicts that appear later. A
+failed early submission is logged and retried on the next poll; delivery
+repeats the push and PR lookup, so a missed or late submission costs only the
+overlap.
 
 The early event keeps the stage unchanged on purpose: a task that dies during
 review stays at `implemented` and can never be merged without reaching
