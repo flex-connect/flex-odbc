@@ -585,7 +585,34 @@ does two things per pass:
   runner's triage has already settled it (`Test-TaskNeedsTriage` is false): an
   operator block, a triage `escalate`/`skip`/`defer`, an exhausted retry
   budget, or a settled `triage-invalid`. A task the runner is still triaging is
-  never touched. For the first eligible candidate in each lane, the monitor
+  never touched.
+- **Mechanical pre-repair.** Before the queue-repair decision, the monitor
+  looks backward for the candidate's last guard-block event.
+  - A `fixture-freeze-blocked` block is replay-induced when the guard event's
+    `detail` matches `fixture freeze: fixture commit <sha> is not an ancestor of
+    <tip>`. A settled block's `last_error` is the triage escalate message, so
+    the monitor reads the raw guard message from the progress event detail, not
+    `last_error`. The
+    monitor maps every recorded fixture commit, reviewer-start tip, triage-fix,
+    and review-fix-done SHA through `Get-TaskReplayCommitMap` /
+    `Get-ReplayedCommit`: each must be an ancestor of the branch tip or have a
+    unique same-subject commit in `origin/main..<tip>`. When the map is
+    complete it runs `scripts/check-fixture-freeze.ps1 -FixtureCommit <mapped
+    fixture> -Head <tip> -RepoRoot <repo>`; only when that exits 0 does it call
+    `scripts/queue-control.ps1 -MarkReady <id> -Detail 'monitor: re-recorded
+    replayed SHAs after replay onto origin/main'`, which re-records the SHAs on
+    the task record and appends `operator-fixed` at the tip.
+  - A `reviewer-tree-violation` block whose guard event `detail` starts
+    `reviewer tree changed during review:` takes the mechanical path when the
+    branch tip is clean (no uncommitted changes in the worktree that checks it
+    out) and the recorded reviewer-start tip is an ancestor of the branch tip.
+    It then calls `scripts/queue-control.ps1 -MarkReady <id> -Detail 'monitor:
+    accepted clean branch after reviewer-tree violation'` with the current tip.
+  - An incomplete or ambiguous SHA map, a failed freeze check, a dirty branch
+    tip, or a non-ancestor recorded reviewer-start tip makes no queue mutation
+    and falls through to the queue-repair path below. A mechanical success does
+    not spend the repair cooldown or budget.
+- **Queue-repair.** For the first eligible candidate in each lane, the monitor
   creates a scratch worktree `.worktrees/queue-repair-<id>` from the task
   branch, runs `claude -p --agent queue-repair` there, and parses its strict
   JSON verdict. On `fixed` it verifies the commit is a new commit on top of the
@@ -655,8 +682,11 @@ does two things per pass:
   queue and prints it. The line names every managed lane's repair decision and
   refill depth and action; a top-up that adds no runnable work is logged as
   `no runnable gain` with the depth after the apply and the resulting backoff,
-  and a pass with nothing to do still logs its depths. Repair child output goes
-  to `logs/queue-repair.log`.
+  and a pass with nothing to do still logs its depths. A mechanical pre-repair
+  success appears in the lane's repair slot as `mechanical: marked ready <id>`
+  (the output of `queue-control.ps1 -MarkReady`), and the printed line is the
+  one appended to the log. Repair child output goes to
+  `logs/queue-repair.log`.
 - The stop sentinel lives beside the queue. `monitor.stop` stops every monitor
   instance, and `monitor<N>.stop` stops only the one watching lane `<N>`. The
   monitor checks the sentinel before each pass, logs `stop sentinel detected;
