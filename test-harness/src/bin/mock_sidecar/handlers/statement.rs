@@ -739,15 +739,15 @@ pub(crate) fn count_operation(
     )
 }
 
-/// Byte offsets of `?` markers outside SQL literals, quoted or bracketed
-/// identifiers, and `--`/`/* */` comments, matching the host's scan.
+/// Byte offsets of `?` markers outside SQL literals, quoted identifiers, and
+/// `--`/`/* */` comments, matching the host's scan. Brackets are ordinary text
+/// under the dialect-neutral profile, so `[?]` contains one marker.
 pub(crate) fn marker_positions(query: &str) -> Vec<usize> {
     #[derive(Clone, Copy, PartialEq)]
     enum State {
         Plain,
         Single,
         Double,
-        Bracket,
         LineComment,
         BlockComment,
     }
@@ -762,7 +762,6 @@ pub(crate) fn marker_positions(query: &str) -> Vec<usize> {
             State::Plain => match byte {
                 b'\'' => state = State::Single,
                 b'"' => state = State::Double,
-                b'[' => state = State::Bracket,
                 b'-' if bytes.get(index + 1) == Some(&b'-') => {
                     state = State::LineComment;
                     index += 1;
@@ -790,11 +789,6 @@ pub(crate) fn marker_positions(query: &str) -> Vec<usize> {
                     } else {
                         state = State::Plain;
                     }
-                }
-            }
-            State::Bracket => {
-                if byte == b']' {
-                    state = State::Plain;
                 }
             }
             State::LineComment => {

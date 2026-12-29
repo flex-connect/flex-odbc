@@ -29,9 +29,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
  * {@code unicode_wchar}, {@code wide_text}, and {@code longvarchar_20kb} are
  * the checked-in {@code test-data/expected/query-baselines.json} cases. The
  * catalog owns their descriptor; H2 executes the host-normalized text verbatim.
- * These are the exact keys the wire carries after the host normalizer rewrites
- * the ODBC {@code {ts '...'}} escape to {@code timestamp '...'} and the sample
- * normalizer lowercases and collapses whitespace.
+ * These are the exact keys the wire carries after the host normalizer
+ * unescapes the ODBC {@code {ts '...'}} escape to {@code TIMESTAMP '...'} and
+ * the sample normalizer lowercases and collapses whitespace.
  */
 class H2QueryFixtureCoverageTest {
     private static final String CONNECTION_STRING = "DSN=mock";

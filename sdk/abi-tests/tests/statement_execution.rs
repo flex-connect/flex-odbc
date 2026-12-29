@@ -2884,7 +2884,7 @@ fn reported_query(report: &Path, prefix: &str, leading_fields: usize) -> Option<
         .map(str::to_owned)
 }
 
-/// `SQLExecDirect` normalizes `TOP` to ANSI before the wire.
+/// `SQLExecDirect` normalizes an ODBC escape before the wire.
 #[test]
 fn exec_direct_normalizes_before_the_wire() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -2909,21 +2909,22 @@ fn exec_direct_normalizes_before_the_wire() {
             // SAFETY: the connection is live and the buffers outlive the calls.
             unsafe {
                 assert_eq!(alloc(SQL_HANDLE_STMT, handles.dbc, &mut stmt), SQL_SUCCESS);
-                let mut sql = b"SELECT TOP 3 a FROM t\0".to_vec();
+                let mut sql =
+                    b"select name from customers where 1 = 0 and {fn UCASE('a')} = 'A'\0".to_vec();
                 assert_eq!(exec_direct(stmt, sql.as_mut_ptr(), -3), SQL_SUCCESS);
                 assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
             }
 
             assert_eq!(
                 reported_query(&report, "exec_direct ", 5).as_deref(),
-                Some("SELECT a FROM t FETCH FIRST 3 ROWS ONLY")
+                Some("select name from customers where 1 = 0 and UCASE('a') = 'A'")
             );
             free_pair(library, &handles);
         },
     );
 }
 
-/// `SQLExecDirectW` normalizes bracketed identifiers before the wire.
+/// `SQLExecDirectW` normalizes an ODBC escape before the wire.
 #[test]
 fn exec_direct_w_normalizes_before_the_wire() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -2948,14 +2949,15 @@ fn exec_direct_w_normalizes_before_the_wire() {
             // SAFETY: the connection is live and the buffers outlive the calls.
             unsafe {
                 assert_eq!(alloc(SQL_HANDLE_STMT, handles.dbc, &mut stmt), SQL_SUCCESS);
-                let mut sql = wide("SELECT [col] FROM [t]");
+                let mut sql =
+                    wide("select name from customers where 1 = 0 and {fn UCASE('a')} = 'A'");
                 assert_eq!(exec_direct_w(stmt, sql.as_mut_ptr(), -3), SQL_SUCCESS);
                 assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
             }
 
             assert_eq!(
                 reported_query(&report, "exec_direct ", 5).as_deref(),
-                Some("SELECT \"col\" FROM \"t\"")
+                Some("select name from customers where 1 = 0 and UCASE('a') = 'A'")
             );
             free_pair(library, &handles);
         },
@@ -3015,7 +3017,7 @@ fn exec_direct_data_at_execution_retains_normalized_text() {
 
                 // The data-at-execution split is host-local: no wire line before
                 // the final SQLParamData.
-                let mut sql = b"SELECT [name] FROM [customers] WHERE customer_id = ?\0".to_vec();
+                let mut sql = b"SELECT [name] FROM [customers] WHERE customer_id = ? AND {fn UCASE('a')} = 'A'\0".to_vec();
                 assert_eq!(reported_lines(&report, "exec_direct "), 0);
                 assert_eq!(exec_direct(stmt, sql.as_mut_ptr(), -3), SQL_NEED_DATA);
                 assert_eq!(reported_lines(&report, "exec_direct "), 0);
@@ -3037,7 +3039,7 @@ fn exec_direct_data_at_execution_retains_normalized_text() {
 
             assert_eq!(
                 reported_query(&report, "exec_direct ", 5).as_deref(),
-                Some("SELECT \"name\" FROM \"customers\" WHERE customer_id = '1'")
+                Some("SELECT [name] FROM [customers] WHERE customer_id = '1' AND UCASE('a') = 'A'")
             );
             free_pair(library, &handles);
         },
@@ -3112,7 +3114,7 @@ fn prepare_marker_count_unchanged_after_normalization() {
             // SAFETY: the connection is live and the buffers outlive the calls.
             unsafe {
                 assert_eq!(alloc(SQL_HANDLE_STMT, handles.dbc, &mut stmt), SQL_SUCCESS);
-                let mut sql = b"UPDATE [t] SET [a] = ? WHERE [b] = ?\0".to_vec();
+                let mut sql = b"UPDATE [t] SET [a] = {fn UCASE(?)} WHERE [b] = ?\0".to_vec();
                 assert_eq!(prepare(stmt, sql.as_mut_ptr(), -3), SQL_SUCCESS);
                 assert_eq!(num_params(stmt, &mut count), SQL_SUCCESS);
                 assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
@@ -3121,7 +3123,7 @@ fn prepare_marker_count_unchanged_after_normalization() {
             assert_eq!(count, 2);
             assert_eq!(
                 reported_query(&report, "prepare ", 3).as_deref(),
-                Some("UPDATE \"t\" SET \"a\" = ? WHERE \"b\" = ?")
+                Some("UPDATE [t] SET [a] = UCASE(?) WHERE [b] = ?")
             );
             free_pair(library, &handles);
         },
@@ -3160,7 +3162,7 @@ fn prepare_w_normalizes_before_the_wire() {
 
             assert_eq!(
                 reported_query(&report, "prepare ", 3).as_deref(),
-                Some("SELECT CAST(c AS INTEGER) FROM t")
+                Some("SELECT CONVERT(c, SQL_INTEGER) FROM t")
             );
             free_pair(library, &handles);
         },
@@ -3168,10 +3170,9 @@ fn prepare_w_normalizes_before_the_wire() {
 }
 
 /// Every formerly rejected T-SQL class passes through the six SQL-bearing
-/// entrypoints: `SQLNativeSql`/`W` returns the input unchanged (or the mapped
-/// form for an unwrapped escape and a plain `TOP`), and `SQLExecDirect`/`W`
-/// and `SQLPrepare`/`W` forward without `HYC00` and post no rejection
-/// diagnostic (ADR 0017 §2).
+/// entrypoints: `SQLNativeSql`/`W` returns T-SQL unchanged and unwraps ODBC
+/// escapes, and `SQLExecDirect`/`W` and `SQLPrepare`/`W` forward without
+/// `HYC00` and post no rejection diagnostic (ADR 0017 §2, ADR 0043).
 #[test]
 fn recognized_t_sql_passes_through_the_dll() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -3242,10 +3243,7 @@ fn recognized_t_sql_passes_through_the_dll() {
                 ("SELECT ISNULL(a, 0) FROM t", "SELECT ISNULL(a, 0) FROM t"),
                 ("SELECT GETDATE()", "SELECT GETDATE()"),
                 ("SELECT {fn GETDATE()}", "SELECT GETDATE()"),
-                (
-                    "SELECT TOP 5 a FROM t",
-                    "SELECT a FROM t FETCH FIRST 5 ROWS ONLY",
-                ),
+                ("SELECT TOP 5 a FROM t", "SELECT TOP 5 a FROM t"),
             ] {
                 let mut text = encode_ansi(input);
                 let mut out = vec![0xAAu8; expected.len() + 1];

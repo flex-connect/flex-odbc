@@ -3,26 +3,26 @@
 //! `SQLNumParams` reports the number of parameter markers (`?`) in the prepared
 //! statement. The host has the prepared text, so it can answer without a
 //! sidecar round trip. The scan skips literals, quoted identifiers, comments,
-//! and — only under a profile whose [`ScanRules`] preserve bracketed
-//! identifiers — a `[` that starts an identifier; an unterminated construct
-//! swallows the rest of the text, so a malformed statement never reports a
-//! spurious count.
+//! and — only under a [`ScanRules`] that preserves bracketed identifiers — a
+//! `[` that starts an identifier; an unterminated construct swallows the rest
+//! of the text, so a malformed statement never reports a spurious count.
+//! Production profiles all use `bracket_identifiers: false` (ADR 0043).
 
 use crate::odbc::sql_normalize::ScanRules;
 use crate::odbc::sql_normalize::engine::bracket_starts_identifier;
 use crate::odbc::*;
 
-/// Count the `?` parameter markers in a statement's text under the default
-/// `tsql` profile (bracketed identifiers are preserved constructs).
+/// Count the `?` parameter markers in a statement's text.
 ///
-/// A marker inside a single-quoted string, a double-quoted or bracketed
-/// identifier, a `--` line comment, or a (possibly nested) `/* */` block comment
-/// is not counted.
+/// Brackets are ordinary text (`bracket_identifiers: false`), matching every
+/// production [`ScanRules`] (ADR 0043). A marker inside a single-quoted string,
+/// a double-quoted identifier, a `--` line comment, or a (possibly nested)
+/// `/* */` block comment is not counted; a marker after `[` is counted.
 pub fn parameter_marker_count(sql: &str) -> usize {
     parameter_marker_count_with_rules(
         sql,
         &ScanRules {
-            bracket_identifiers: true,
+            bracket_identifiers: false,
         },
     )
 }
@@ -177,7 +177,7 @@ pub(crate) fn prepared_parameter_count(
 mod tests {
     use super::*;
 
-    fn tsql() -> ScanRules {
+    fn with_brackets() -> ScanRules {
         ScanRules {
             bracket_identifiers: true,
         }
@@ -193,7 +193,7 @@ mod tests {
     fn a_statement_without_markers_has_none() {
         assert_eq!(parameter_marker_count("select 1"), 0);
         assert_eq!(parameter_marker_count("select * from customers"), 0);
-        assert_eq!(prepared_parameter_count(None, &tsql()), 0);
+        assert_eq!(prepared_parameter_count(None, &with_brackets()), 0);
     }
 
     #[test]
@@ -209,12 +209,14 @@ mod tests {
     #[test]
     fn markers_inside_strings_and_identifiers_do_not_count() {
         assert_eq!(
-            parameter_marker_count("select '?' as marker, \"?\" as quoted, [?] as bracketed"),
+            parameter_marker_count("select '?' as marker, \"?\" as quoted"),
             0
         );
+        // Brackets are ordinary text, so a marker inside them counts.
+        assert_eq!(parameter_marker_count("select [?] as bracketed"), 1);
         // Doubled delimiters escape, so the marker after the literal counts.
         assert_eq!(
-            parameter_marker_count("select 'it''s ?' , \"a\"\"?\" , [a]]?] , ?"),
+            parameter_marker_count("select 'it''s ?' , \"a\"\"?\" , ?"),
             1
         );
     }
@@ -230,33 +232,58 @@ mod tests {
     #[test]
     fn unterminated_constructs_are_consumed_to_the_end() {
         assert_eq!(parameter_marker_count("select 'unterminated ?"), 0);
-        assert_eq!(parameter_marker_count("select [unterminated ?"), 0);
+        assert_eq!(parameter_marker_count("select [unterminated ?"), 1);
         assert_eq!(parameter_marker_count("select /* unterminated ?"), 0);
         assert_eq!(parameter_marker_count("select \"unterminated ?"), 0);
     }
 
     #[test]
     fn fewer_bindings_than_markers_compares_the_marker_count() {
-        assert!(fewer_bindings_than_markers("select ?", 0, &tsql()));
-        assert!(fewer_bindings_than_markers("select ?, ?", 1, &tsql()));
-        assert!(!fewer_bindings_than_markers("select ?, ?", 2, &tsql()));
-        assert!(!fewer_bindings_than_markers("select ?, ?", 3, &tsql()));
-        assert!(!fewer_bindings_than_markers("select 1", 1, &tsql()));
-        assert!(!fewer_bindings_than_markers("select '?' -- ?", 0, &tsql()));
+        assert!(fewer_bindings_than_markers("select ?", 0, &with_brackets()));
+        assert!(fewer_bindings_than_markers(
+            "select ?, ?",
+            1,
+            &with_brackets()
+        ));
+        assert!(!fewer_bindings_than_markers(
+            "select ?, ?",
+            2,
+            &with_brackets()
+        ));
+        assert!(!fewer_bindings_than_markers(
+            "select ?, ?",
+            3,
+            &with_brackets()
+        ));
+        assert!(!fewer_bindings_than_markers(
+            "select 1",
+            1,
+            &with_brackets()
+        ));
+        assert!(!fewer_bindings_than_markers(
+            "select '?' -- ?",
+            0,
+            &with_brackets()
+        ));
     }
 
     #[test]
     fn the_prepared_count_reports_the_text_markers() {
-        assert_eq!(prepared_parameter_count(Some("select ?"), &tsql()), 1);
-        assert_eq!(prepared_parameter_count(Some("select 1"), &tsql()), 0);
+        assert_eq!(
+            prepared_parameter_count(Some("select ?"), &with_brackets()),
+            1
+        );
+        assert_eq!(
+            prepared_parameter_count(Some("select 1"), &with_brackets()),
+            0
+        );
     }
 
     #[test]
-    fn bracket_identifiers_follow_the_profile_rules() {
-        // `[?]` is a bracketed identifier under tsql and ordinary text
-        // (a marker) under postgres/ansi.
+    fn bracket_identifiers_follow_the_scan_rules() {
+        // `[?]` is a bracketed identifier only when the rules preserve them.
         assert_eq!(
-            parameter_marker_count_with_rules("select [?] from t", &tsql()),
+            parameter_marker_count_with_rules("select [?] from t", &with_brackets()),
             0
         );
         assert_eq!(
@@ -265,31 +292,47 @@ mod tests {
         );
         // `[a]]?]` is a bracketed identifier with an escaped `]`.
         assert_eq!(
-            parameter_marker_count_with_rules("select [a]]?] from t", &tsql()),
+            parameter_marker_count_with_rules("select [a]]?] from t", &with_brackets()),
             0
         );
-        // Unterminated `[` swallows the rest under tsql; under postgres it is
-        // ordinary text and the `?` counts.
+        // Unterminated `[` swallows the rest when brackets are preserved; as
+        // ordinary text the `?` counts.
         assert_eq!(
-            parameter_marker_count_with_rules("select [unterminated ?", &tsql()),
+            parameter_marker_count_with_rules("select [unterminated ?", &with_brackets()),
             0
         );
         assert_eq!(
             parameter_marker_count_with_rules("select [unterminated ?", &no_brackets()),
             1
         );
+        // The public helper matches every production profile.
+        for dialect in [
+            crate::odbc::sql_normalize::SqlDialect::Tsql,
+            crate::odbc::sql_normalize::SqlDialect::Postgres,
+            crate::odbc::sql_normalize::SqlDialect::Ansi,
+        ] {
+            let rules = crate::odbc::sql_normalize::Normalizer::for_dialect(dialect).scan_rules();
+            assert_eq!(
+                parameter_marker_count("select [?] from t"),
+                parameter_marker_count_with_rules("select [?] from t", &rules),
+                "{dialect:?}"
+            );
+        }
     }
 
     #[test]
     fn subscript_markers_are_not_bracket_identifiers() {
         // A `[` after an identifier character is a subscript, so its `?` counts
-        // even under tsql.
+        // even when the scan preserves bracket identifiers.
         assert_eq!(
-            parameter_marker_count_with_rules("select ARRAY[?] from t", &tsql()),
+            parameter_marker_count_with_rules("select ARRAY[?] from t", &with_brackets()),
             1
         );
         // A non-ASCII preceding character is not a bracket start.
-        assert_eq!(parameter_marker_count_with_rules("select é[?]", &tsql()), 1);
+        assert_eq!(
+            parameter_marker_count_with_rules("select é[?]", &with_brackets()),
+            1
+        );
     }
 
     #[test]

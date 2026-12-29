@@ -665,9 +665,11 @@ class H2WireBackendTest {
     @Test
     void execDirectRunsUnnormalizedTextOnH2() {
         Connected fixture = connected();
-        // The host normalizer rewrites a bracketed identifier to a double-quoted
-        // one; the catalog stores only that ANSI output (ADR 0017 §3). Built from
-        // char constants so the source stays ASCII: `café😀` and `😀ab`.
+        // The dialect-neutral host leaves a bracketed identifier unchanged; the
+        // catalog stores that normalized key, and the sample translates the
+        // bracketed identifier to an ANSI double-quoted one for H2 (ADR 0043).
+        // Built from char constants so the source stays ASCII: `café😀` and
+        // `😀ab`.
         String cafeEmoji = "caf" + (char) 0x00E9 + (char) 0xD83D + (char) 0xDE00;
         String emojiAb = "" + (char) 0xD83D + (char) 0xDE00 + "ab";
 
@@ -675,7 +677,7 @@ class H2WireBackendTest {
             OperationResponse normalized = fixture.backend().execDirect(
                 fixture.connectionId(),
                 1,
-                "select name as \"" + alias + "\" from customers where 1 = 0",
+                "select name as [" + alias + "] from customers where 1 = 0",
                 0);
 
             assertTrue(normalized.getSuccess(), normalized.getErrorMessage());
@@ -684,17 +686,9 @@ class H2WireBackendTest {
             assertEquals(-9, normalized.getResult().getColumns(0).getTypeCode());
             assertEquals(64L, normalized.getResult().getColumns(0).getColumnSize());
             assertTrue(normalized.getPage().getRowsList().isEmpty());
-
-            // The raw bracketed spelling is not a catalog key, so it executes on
-            // H2 as received; H2 rejects `[...]` with its own SQLSTATE.
-            assertReachesH2Failure(fixture.backend().execDirect(
-                fixture.connectionId(),
-                1,
-                "select name as [" + alias + "] from customers where 1 = 0",
-                0));
         }
 
-        // `TOP` is not a catalog key, but H2 accepts it, so the fallback serves
+        // `TOP` is not a catalog key, and H2 accepts it, so the fallback serves
         // JDBC-derived metadata: VARCHAR 12, not the catalog's WVARCHAR -9.
         OperationResponse top = fixture.backend().execDirect(
             fixture.connectionId(),
@@ -708,12 +702,13 @@ class H2WireBackendTest {
         assertEquals(1, top.getPage().getRowsCount());
         assertEquals("Alice", top.getPage().getRows(0).getCells(0).getValue().getText());
 
-        // A `{ fn convert(...) }` escape that reaches the backend unnormalized
-        // is not a catalog key; H2 rejects the raw spelling with its SQLSTATE.
+        // The host normalizer unwraps `{ fn convert(...) }` to the ODBC scalar
+        // name without translating it; it is not a catalog key, and H2 rejects
+        // the ODBC spelling with its own SQLSTATE.
         assertReachesH2Failure(fixture.backend().execDirect(
             fixture.connectionId(),
             1,
-            "select { fn convert(customer_id, SQL_INTEGER) } from customers",
+            "select convert(customer_id, SQL_INTEGER) from customers",
             0));
     }
 
@@ -2073,8 +2068,10 @@ class H2WireBackendTest {
 
     /**
      * Every decimal cell on the wire carries its column descriptor's
-     * decimal_digits. The host normalizer turns the captured
-     * {@code sum({ fn convert("quantity", SQL_FLOAT) })} into
+     * decimal_digits. The captured DirectQuery fragment
+     * {@code sum({ fn convert("quantity", SQL_FLOAT) })} is unescaped by the
+     * dialect-neutral host to {@code sum(convert("quantity", SQL_FLOAT))}; this
+     * test drives the equivalent H2 aggregate
      * {@code sum(cast("quantity" as double precision))}, which H2 reports as a
      * DECIMAL aggregate whose value has a negative scale (10 as {@code 1E+1})
      * while the descriptor's decimal_digits is 0. The sample must rescale the

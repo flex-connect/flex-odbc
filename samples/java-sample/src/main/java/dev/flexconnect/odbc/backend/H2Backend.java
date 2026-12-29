@@ -74,12 +74,13 @@ import java.util.function.Supplier;
  * surfaces read the one H2 database. The connection is held for the instance's
  * life; {@link #close()} drops the database. JDBC lives only in this class.
  *
- * <p>The backend executes the host-normalized ANSI text exactly as received.
- * A recognised catalog query keeps its checked-in catalog descriptor, and
- * every catalog function reads the catalog model. Ordinary SQL with no catalog
- * entry executes on H2 and describes its result set from
- * {@code ResultSetMetaData}; it never uses {@code DatabaseMetaData} or
- * {@code INFORMATION_SCHEMA}.
+ * <p>The backend executes the dialect-neutral host-normalized text. A
+ * recognised catalog query keeps its checked-in catalog descriptor, and every
+ * catalog function reads the catalog model. Ordinary SQL with no catalog entry
+ * executes on H2 and describes its result set from {@code ResultSetMetaData};
+ * it never uses {@code DatabaseMetaData} or {@code INFORMATION_SCHEMA}. H2
+ * has no bracketed identifier syntax, so bracketed identifiers the host passes
+ * through are translated to ANSI double-quoted identifiers before execution.
  */
 public final class H2Backend extends WireBackend implements ConnectionFactory {
     private static final String NAME_PREFIX = "flex_odbc_";
@@ -664,7 +665,7 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
                 return new QueryResult(ResultSchema.empty(), DataPage.EMPTY);
             }
             try {
-                jdbcStatement.execute(sql);
+                jdbcStatement.execute(toH2Sql(sql));
                 resultSet = jdbcStatement.getResultSet();
             } catch (SQLException error) {
                 throw backendException(error);
@@ -692,9 +693,10 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             if (cancel.isCancelled()) {
                 return null;
             }
+            String h2Sql = toH2Sql(sql);
             boolean hasResultSet;
             try {
-                hasResultSet = jdbcStatement.execute(sql);
+                hasResultSet = jdbcStatement.execute(h2Sql);
             } catch (SQLException error) {
                 throw backendException(error);
             }
@@ -733,7 +735,7 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
                 throw error;
             }
             if (hasDecimalColumn(derived)) {
-                return streamWidenedDecimals(sql, rows, derived, maxRows, cancel);
+                return streamWidenedDecimals(h2Sql, rows, derived, maxRows, cancel);
             }
             resultSet = rows;
             cursorSchema = derived;
@@ -923,7 +925,7 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
         /** Execute text whose catalog schema has no columns; discard any rows. */
         private void executeWithoutRows(String sql) throws BackendException {
             try {
-                jdbcStatement.execute(sql);
+                jdbcStatement.execute(toH2Sql(sql));
                 ResultSet rows = jdbcStatement.getResultSet();
                 if (rows != null) {
                     try {
@@ -1181,6 +1183,114 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             } catch (SQLException ignored) {
                 // Best-effort close.
             }
+        }
+
+        /**
+         * Translate bracketed identifiers to ANSI double-quoted identifiers
+         * for H2. Literals, quoted identifiers, comments, unterminated brackets,
+         * and subscripts (a {@code [} after an identifier character) are
+         * preserved.
+         */
+        private static String toH2Sql(String sql) {
+            StringBuilder out = new StringBuilder(sql.length());
+            int index = 0;
+            while (index < sql.length()) {
+                char character = sql.charAt(index);
+                if (character == '\'' || character == '"') {
+                    int end = skipQuoted(sql, index, character);
+                    out.append(sql, index, end);
+                    index = end;
+                } else if (character == '-'
+                        && index + 1 < sql.length()
+                        && sql.charAt(index + 1) == '-') {
+                    int end = sql.indexOf('\n', index);
+                    if (end < 0) {
+                        end = sql.length();
+                    }
+                    out.append(sql, index, end);
+                    index = end;
+                } else if (character == '/'
+                        && index + 1 < sql.length()
+                        && sql.charAt(index + 1) == '*') {
+                    int close = sql.indexOf("*/", index + 2);
+                    int end = close < 0 ? sql.length() : close + 2;
+                    out.append(sql, index, end);
+                    index = end;
+                } else if (character == '[' && startsBracketIdentifier(sql, index)) {
+                    int end = bracketIdentifierEnd(sql, index);
+                    if (end < 0) {
+                        out.append('[');
+                        index++;
+                    } else {
+                        appendQuotedIdentifier(sql, index + 1, end - 1, out);
+                        index = end;
+                    }
+                } else {
+                    out.append(character);
+                    index++;
+                }
+            }
+            return out.toString();
+        }
+
+        private static boolean startsBracketIdentifier(String sql, int index) {
+            if (index == 0) {
+                return true;
+            }
+            char previous = sql.charAt(index - 1);
+            return Character.isWhitespace(previous)
+                || "(),.;+-*/%=<>!&|^~{}:".indexOf(previous) >= 0;
+        }
+
+        /** The index past a bracket identifier's closing {@code ]}, or -1. */
+        private static int bracketIdentifierEnd(String sql, int start) {
+            int index = start + 1;
+            while (index < sql.length()) {
+                if (sql.charAt(index) == ']') {
+                    if (index + 1 < sql.length() && sql.charAt(index + 1) == ']') {
+                        index += 2;
+                        continue;
+                    }
+                    return index + 1;
+                }
+                index++;
+            }
+            return -1;
+        }
+
+        private static void appendQuotedIdentifier(
+                String sql, int start, int end, StringBuilder out) {
+            out.append('"');
+            int index = start;
+            while (index < end) {
+                char character = sql.charAt(index);
+                if (character == ']') {
+                    out.append(']');
+                    index += 2;
+                } else if (character == '"') {
+                    out.append("\"\"");
+                    index++;
+                } else {
+                    out.append(character);
+                    index++;
+                }
+            }
+            out.append('"');
+        }
+
+        private static int skipQuoted(String sql, int start, char delimiter) {
+            int index = start + 1;
+            while (index < sql.length()) {
+                if (sql.charAt(index) == delimiter) {
+                    if (index + 1 < sql.length() && sql.charAt(index + 1) == delimiter) {
+                        index += 2;
+                        continue;
+                    }
+                    return index + 1;
+                }
+                index++;
+            }
+            return sql.length();
         }
     }
 }

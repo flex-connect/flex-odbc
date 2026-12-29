@@ -521,13 +521,13 @@ public class CsvBackendTests
         Assert.Equal(2, normalized.Page!.Rows.Count);
         Assert.True(normalized.Page.HasMore);
 
-        // T-SQL-only spellings reach the backend unnormalized here and match no
+        // T-SQL-only spellings reach the backend normalized here and match no
         // catalog key: there are two normalized keys and no raw fallback.
         string[] rawVariants =
         {
             "select top 6 customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id",
             "select [customer_id], name, country, created_at, credit_limit, active, rating from customers order by customer_id",
-            "select { fn convert(name, SQL_VARCHAR) } from customers order by customer_id",
+            "select convert(name, SQL_VARCHAR) from customers order by customer_id",
         };
         for (int index = 0; index < rawVariants.Length; index++)
         {

@@ -257,10 +257,12 @@ class H2QueryPathTest {
 
     @Test
     void normalizedTextRunsAsReceived() throws BackendException {
-        // The host normalizer rewrites the bracketed alias to a double-quoted
-        // ANSI identifier. Built from char constants so the source stays ASCII.
+        // The dialect-neutral host leaves the bracketed alias unchanged; the
+        // catalog stores that normalized key, and the sample translates the
+        // bracketed identifier to an ANSI double-quoted one for H2. Built from
+        // char constants so the source stays ASCII.
         String alias = "caf" + (char) 0x00E9 + (char) 0xD83D + (char) 0xDE00;
-        String sql = "select name as \"" + alias + "\" from customers where 1 = 0";
+        String sql = "select name as [" + alias + "] from customers where 1 = 0";
         H2Backend backend = H2Backend.load(TestData.dataDir());
         try (Connection connection = factory(backend).connect(CONNECTION_STRING);
                 Statement statement = connection.createStatement()) {
@@ -270,12 +272,6 @@ class H2QueryPathTest {
                 new ColumnSpec(alias, -9, 64, 0, false))), result.schema());
             assertEquals(QueryCatalog.lookup(sql).schema(), result.schema());
             assertTrue(result.page().rows().isEmpty());
-
-            // The raw bracketed spelling is not a catalog key, so it executes on
-            // H2 as received; H2 parses `[...]` as array indexing and reports
-            // its own SQLSTATE.
-            assertRejectedByH2(statement,
-                "select name as [" + alias + "] from customers where 1 = 0");
         } finally {
             backend.close();
         }

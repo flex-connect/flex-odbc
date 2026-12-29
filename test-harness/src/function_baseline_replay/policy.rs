@@ -471,6 +471,10 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "bind_parameter_execute_output_guid",
         "awaited replay data: the mock and Java sample need the usp_parameter_guid_echo procedure and a SQL_GUID output record before this can replay green",
     ),
+    (
+        "prepare_marker_in_quoted_identifiers",
+        "capture deviation: SQLSRV32 treats the `?` inside a bracketed identifier as identifier text and counts 0 markers; per ADR 0043 decision 3 `[` is ordinary text for every profile, so the host counts 1 (docs/deferred.md)",
+    ),
 ];
 
 /// Java-only deviations from the strict acceptance run, with the

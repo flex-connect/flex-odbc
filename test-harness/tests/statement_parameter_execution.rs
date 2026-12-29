@@ -829,7 +829,6 @@ fn a_question_mark_in_a_literal_or_comment_is_not_a_marker_for_07002() {
         ("block comment", b"select 1 /* ? */\0".as_slice()),
         ("line comment", b"select 1 -- ?\n\0".as_slice()),
         ("quoted identifier", b"select 1 as \"?\"\0".as_slice()),
-        ("bracketed identifier", b"select 1 as [?]\0".as_slice()),
     ] {
         let mut text = query.to_vec();
         let before = config.reported();
@@ -850,6 +849,28 @@ fn a_question_mark_in_a_literal_or_comment_is_not_a_marker_for_07002() {
             "{label}: close cursor after execute"
         );
     }
+
+    // Brackets are ordinary text under the dialect-neutral profile, so `[?]`
+    // contains one marker and no bindings is 07002 before any request.
+    let before = config.reported();
+    let mut bracketed = b"select 1 as [?]\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(bracketed.as_mut_slice()), NTS),
+        SQL_ERROR,
+        "bracketed marker: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "07002",
+        "bracketed marker is an unbound parameter",
+    );
+    assert_eq!(
+        config.reported(),
+        before,
+        "the 07002 bracket check must send no request"
+    );
 
     // A prepared statement follows the same scan on SQLExecute.
     let stmt2 = statement();

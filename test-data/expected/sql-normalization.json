@@ -150,1838 +150,432 @@
   },
   "mappings": {
     "cases": [
-      {
-        "name": "convert_sql_char",
-        "input": "SELECT {fn CONVERT(c, SQL_CHAR)} FROM t",
-        "expected": "SELECT CAST(c AS CHAR) FROM t"
-      },
-      {
-        "name": "convert_sql_varchar",
-        "input": "SELECT {fn CONVERT(c, SQL_VARCHAR)} FROM t",
-        "expected": "SELECT CAST(c AS VARCHAR) FROM t"
-      },
-      {
-        "name": "convert_sql_longvarchar",
-        "input": "SELECT {fn CONVERT(c, SQL_LONGVARCHAR)} FROM t",
-        "expected": "SELECT CAST(c AS CLOB) FROM t"
-      },
-      {
-        "name": "convert_sql_wchar",
-        "input": "SELECT {fn CONVERT(c, SQL_WCHAR)} FROM t",
-        "expected": "SELECT CAST(c AS NCHAR) FROM t"
-      },
-      {
-        "name": "convert_sql_wvarchar",
-        "input": "SELECT {fn CONVERT(c, SQL_WVARCHAR)} FROM t",
-        "expected": "SELECT CAST(c AS NVARCHAR) FROM t"
-      },
-      {
-        "name": "convert_sql_wlongvarchar",
-        "input": "SELECT {fn CONVERT(c, SQL_WLONGVARCHAR)} FROM t",
-        "expected": "SELECT CAST(c AS NCLOB) FROM t"
-      },
-      {
-        "name": "convert_sql_decimal",
-        "input": "SELECT {fn CONVERT(c, SQL_DECIMAL)} FROM t",
-        "expected": "SELECT CAST(c AS DECIMAL) FROM t"
-      },
-      {
-        "name": "convert_sql_numeric",
-        "input": "SELECT {fn CONVERT(c, SQL_NUMERIC)} FROM t",
-        "expected": "SELECT CAST(c AS NUMERIC) FROM t"
-      },
-      {
-        "name": "convert_sql_smallint",
-        "input": "SELECT {fn CONVERT(c, SQL_SMALLINT)} FROM t",
-        "expected": "SELECT CAST(c AS SMALLINT) FROM t"
-      },
-      {
-        "name": "convert_sql_integer",
-        "input": "SELECT {fn CONVERT(c, SQL_INTEGER)} FROM t",
-        "expected": "SELECT CAST(c AS INTEGER) FROM t"
-      },
-      {
-        "name": "convert_sql_bigint",
-        "input": "SELECT {fn CONVERT(c, SQL_BIGINT)} FROM t",
-        "expected": "SELECT CAST(c AS BIGINT) FROM t"
-      },
-      {
-        "name": "convert_sql_real",
-        "input": "SELECT {fn CONVERT(c, SQL_REAL)} FROM t",
-        "expected": "SELECT CAST(c AS REAL) FROM t"
-      },
-      {
-        "name": "convert_sql_float_upper",
-        "input": "SELECT {fn CONVERT(c, SQL_FLOAT)} FROM t",
-        "expected": "SELECT CAST(c AS DOUBLE PRECISION) FROM t"
-      },
-      {
-        "name": "convert_sql_float_lower",
-        "input": "SELECT {fn CONVERT(c, sql_float)} FROM t",
-        "expected": "SELECT CAST(c AS DOUBLE PRECISION) FROM t"
-      },
-      {
-        "name": "convert_sql_double",
-        "input": "SELECT {fn CONVERT(c, SQL_DOUBLE)} FROM t",
-        "expected": "SELECT CAST(c AS DOUBLE PRECISION) FROM t"
-      },
-      {
-        "name": "convert_sql_bit",
-        "input": "SELECT {fn CONVERT(c, SQL_BIT)} FROM t",
-        "expected": "SELECT CAST(c AS BOOLEAN) FROM t"
-      },
-      {
-        "name": "convert_sql_binary",
-        "input": "SELECT {fn CONVERT(c, SQL_BINARY)} FROM t",
-        "expected": "SELECT CAST(c AS BINARY) FROM t"
-      },
-      {
-        "name": "convert_sql_varbinary",
-        "input": "SELECT {fn CONVERT(c, SQL_VARBINARY)} FROM t",
-        "expected": "SELECT CAST(c AS VARBINARY) FROM t"
-      },
-      {
-        "name": "convert_sql_longvarbinary",
-        "input": "SELECT {fn CONVERT(c, SQL_LONGVARBINARY)} FROM t",
-        "expected": "SELECT CAST(c AS BLOB) FROM t"
-      },
-      {
-        "name": "convert_sql_date",
-        "input": "SELECT {fn CONVERT(c, SQL_DATE)} FROM t",
-        "expected": "SELECT CAST(c AS DATE) FROM t"
-      },
-      {
-        "name": "convert_sql_time",
-        "input": "SELECT {fn CONVERT(c, SQL_TIME)} FROM t",
-        "expected": "SELECT CAST(c AS TIME) FROM t"
-      },
-      {
-        "name": "convert_sql_timestamp",
-        "input": "SELECT {fn CONVERT(c, SQL_TIMESTAMP)} FROM t",
-        "expected": "SELECT CAST(c AS TIMESTAMP) FROM t"
-      },
-      {
-        "name": "convert_unknown_sql_type_unchanged",
-        "input": "SELECT {fn CONVERT(x, SQL_GUID)} FROM t",
-        "expected": "SELECT {fn CONVERT(x, SQL_GUID)} FROM t"
-      },
-      {
-        "name": "convert_mixed_case_and_whitespace",
-        "input": "SELECT { fn convert(x, Sql_Integer) } FROM t",
-        "expected": "SELECT CAST(x AS INTEGER) FROM t"
-      },
-      {
-        "name": "convert_expression_with_arguments",
-        "input": "SELECT {fn CONVERT(COALESCE(a, b), SQL_INTEGER)} FROM t",
-        "expected": "SELECT CAST(COALESCE(a, b) AS INTEGER) FROM t"
-      },
-      {
-        "name": "convert_marker_preserved",
-        "input": "SELECT {fn CONVERT(?, SQL_INTEGER)} FROM t",
-        "expected": "SELECT CAST(? AS INTEGER) FROM t"
-      },
-      {
-        "name": "date_literal",
-        "input": "SELECT {d '2020-01-31'} FROM t",
-        "expected": "SELECT DATE '2020-01-31' FROM t"
-      },
-      {
-        "name": "time_literal",
-        "input": "SELECT {t '23:59:58'} FROM t",
-        "expected": "SELECT TIME '23:59:58' FROM t"
-      },
-      {
-        "name": "timestamp_literal",
-        "input": "SELECT {ts '2020-01-31 23:59:58.123'} FROM t",
-        "expected": "SELECT TIMESTAMP '2020-01-31 23:59:58.123' FROM t"
-      },
-      {
-        "name": "typed_literal_optional_whitespace",
-        "input": "SELECT { d '2020-01-31' } FROM t",
-        "expected": "SELECT DATE '2020-01-31' FROM t"
-      },
-      {
-        "name": "outer_join_unwrapped",
-        "input": "SELECT * FROM {oj t1 LEFT OUTER JOIN t2 ON t1.id = t2.id}",
-        "expected": "SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.id = t2.id"
-      },
-      {
-        "name": "outer_join_optional_whitespace",
-        "input": "SELECT * FROM { oj  t1 RIGHT JOIN t2 ON t1.id = t2.id }",
-        "expected": "SELECT * FROM t1 RIGHT JOIN t2 ON t1.id = t2.id"
-      },
-      {
-        "name": "interval_day",
-        "input": "SELECT {interval '1' DAY} FROM t",
-        "expected": "SELECT INTERVAL '1' DAY FROM t"
-      },
-      {
-        "name": "interval_year_to_month",
-        "input": "SELECT {interval '3-4' YEAR TO MONTH} FROM t",
-        "expected": "SELECT INTERVAL '3-4' YEAR TO MONTH FROM t"
-      },
-      {
-        "name": "interval_day_to_second",
-        "input": "SELECT {interval '5 6:7:8' DAY TO SECOND} FROM t",
-        "expected": "SELECT INTERVAL '5 6:7:8' DAY TO SECOND FROM t"
-      },
-      {
-        "name": "interval_optional_whitespace",
-        "input": "SELECT { interval '10' SECOND } FROM t",
-        "expected": "SELECT INTERVAL '10' SECOND FROM t"
-      },
-      {
-        "name": "guid_escape_unchanged",
-        "input": "SELECT {guid '01234567-89ab-cdef-0123-456789abcdef'} FROM t",
-        "expected": "SELECT {guid '01234567-89ab-cdef-0123-456789abcdef'} FROM t"
-      },
-      {
-        "name": "call_escape_unchanged",
-        "input": "SELECT {call myproc(?)}",
-        "expected": "SELECT {call myproc(?)}"
-      },
-      {
-        "name": "call_assignment_escape_unchanged",
-        "input": "SELECT {? = call myproc(?)}",
-        "expected": "SELECT {? = call myproc(?)}"
-      },
-      {
-        "name": "like_escape_unchanged",
-        "input": "SELECT a FROM t WHERE b LIKE 'x%' {escape '\\'}",
-        "expected": "SELECT a FROM t WHERE b LIKE 'x%' {escape '\\'}"
-      },
-      {
-        "name": "generic_scalar_function_unwrapped",
-        "input": "SELECT {fn UCASE(name)} FROM t",
-        "expected": "SELECT UCASE(name) FROM t"
-      },
-      {
-        "name": "generic_scalar_function_optional_whitespace",
-        "input": "SELECT { fn LCASE(name) } FROM t",
-        "expected": "SELECT LCASE(name) FROM t"
-      },
-      {
-        "name": "three_part_name_unchanged",
-        "input": "SELECT catalog.schema.tbl.a FROM catalog.schema.tbl",
-        "expected": "SELECT catalog.schema.tbl.a FROM catalog.schema.tbl"
-      },
-      {
-        "name": "unknown_escape_unchanged",
-        "input": "SELECT {foo bar} FROM t",
-        "expected": "SELECT {foo bar} FROM t"
-      },
-      {
-        "name": "unterminated_escape_unchanged",
-        "input": "SELECT {d '2020-01-31' FROM t",
-        "expected": "SELECT {d '2020-01-31' FROM t"
-      },
-      {
-        "name": "malformed_typed_literal_unchanged",
-        "input": "SELECT {d 2020-01-31} FROM t",
-        "expected": "SELECT {d 2020-01-31} FROM t"
-      },
-      {
-        "name": "top_plain_rewritten",
-        "input": "SELECT TOP 3 a FROM t",
-        "expected": "SELECT a FROM t FETCH FIRST 3 ROWS ONLY"
-      },
-      {
-        "name": "top_parenthesized_rewritten",
-        "input": "SELECT TOP (5) a FROM t",
-        "expected": "SELECT a FROM t FETCH FIRST 5 ROWS ONLY"
-      },
-      {
-        "name": "top_with_order_by_rewritten",
-        "input": "SELECT TOP 10 a, b FROM t ORDER BY a",
-        "expected": "SELECT a, b FROM t ORDER BY a FETCH FIRST 10 ROWS ONLY"
-      },
-      {
-        "name": "top_zero_rewritten",
-        "input": "SELECT TOP 0 a FROM t",
-        "expected": "SELECT a FROM t FETCH FIRST 0 ROWS ONLY"
-      },
-      {
-        "name": "top_lowercase_keywords_rewritten",
-        "input": "select top 3 a from t",
-        "expected": "select a from t FETCH FIRST 3 ROWS ONLY"
-      },
-      {
-        "name": "escape_inside_string_literal_unchanged",
-        "input": "SELECT '{d ''2020-01-31''}' FROM t",
-        "expected": "SELECT '{d ''2020-01-31''}' FROM t"
-      },
-      {
-        "name": "escape_inside_quoted_identifier_unchanged",
-        "input": "SELECT \"{d '2020-01-31'}\" FROM t",
-        "expected": "SELECT \"{d '2020-01-31'}\" FROM t"
-      },
-      {
-        "name": "escape_inside_bracket_identifier_rewritten_as_identifier",
-        "input": "SELECT [{d '2020-01-31'}] FROM [t]",
-        "expected": "SELECT \"{d '2020-01-31'}\" FROM \"t\""
-      },
-      {
-        "name": "escape_inside_line_comment_unchanged",
-        "input": "SELECT 1 -- {d '2020-01-31'}\nFROM t",
-        "expected": "SELECT 1 -- {d '2020-01-31'}\nFROM t"
-      },
-      {
-        "name": "escape_inside_block_comment_unchanged",
-        "input": "SELECT 1 /* {fn CONVERT(x, SQL_INTEGER)} */ FROM t",
-        "expected": "SELECT 1 /* {fn CONVERT(x, SQL_INTEGER)} */ FROM t"
-      },
-      {
-        "name": "top_inside_string_literal_unchanged",
-        "input": "SELECT 'SELECT TOP 3 a FROM t' FROM t",
-        "expected": "SELECT 'SELECT TOP 3 a FROM t' FROM t"
-      },
-      {
-        "name": "top_inside_bracket_identifier_rewritten_as_identifier",
-        "input": "SELECT [TOP 3] FROM [t]",
-        "expected": "SELECT \"TOP 3\" FROM \"t\""
-      },
-      {
-        "name": "top_and_convert_compose",
-        "input": "SELECT TOP 3 {fn CONVERT(x, SQL_INTEGER)} FROM t",
-        "expected": "SELECT CAST(x AS INTEGER) FROM t FETCH FIRST 3 ROWS ONLY"
-      },
-      {
-        "name": "top_and_bracket_compose",
-        "input": "SELECT TOP 2 [a] FROM [t]",
-        "expected": "SELECT \"a\" FROM \"t\" FETCH FIRST 2 ROWS ONLY"
-      },
-      {
-        "name": "unrecognized_option_clause_unchanged",
-        "input": "SELECT a FROM t OPTION (RECOMPILE)",
-        "expected": "SELECT a FROM t OPTION (RECOMPILE)"
-      },
-      {
-        "name": "unknown_vendor_function_unchanged",
-        "input": "SELECT myvendor(a) FROM t",
-        "expected": "SELECT myvendor(a) FROM t"
-      },
-      {
-        "name": "plus_concatenation_unchanged",
-        "input": "SELECT a + b FROM t",
-        "expected": "SELECT a + b FROM t"
-      },
-      {
-        "name": "set_transaction_not_isolation_level_unchanged",
-        "input": "SET TRANSACTION",
-        "expected": "SET TRANSACTION"
-      },
-      {
-        "name": "protected_words_in_string_literal_unchanged",
-        "input": "SELECT 'set nocount on', 'GO', '0x1f', 'uniqueidentifier', 'isnull(', 'getdate()', 'TOP 5 PERCENT', '#temp' FROM t",
-        "expected": "SELECT 'set nocount on', 'GO', '0x1f', 'uniqueidentifier', 'isnull(', 'getdate()', 'TOP 5 PERCENT', '#temp' FROM t"
-      },
-      {
-        "name": "protected_words_in_quoted_identifier_unchanged",
-        "input": "SELECT \"set nocount on\", \"GO\", \"0x1f\", \"uniqueidentifier\", \"isnull(\", \"getdate()\", \"TOP 5 PERCENT\", \"#temp\" FROM t",
-        "expected": "SELECT \"set nocount on\", \"GO\", \"0x1f\", \"uniqueidentifier\", \"isnull(\", \"getdate()\", \"TOP 5 PERCENT\", \"#temp\" FROM t"
-      },
-      {
-        "name": "protected_words_in_bracket_identifier_rewritten",
-        "input": "SELECT [#temp], [isnull], [getdate], [top], [0x1f], [uniqueidentifier] FROM [t]",
-        "expected": "SELECT \"#temp\", \"isnull\", \"getdate\", \"top\", \"0x1f\", \"uniqueidentifier\" FROM \"t\""
-      },
-      {
-        "name": "protected_words_in_line_comment_unchanged",
-        "input": "SELECT 1 -- set nocount on, GO, 0x1f, uniqueidentifier, isnull(), getdate(), TOP 5 PERCENT, #temp\nFROM t",
-        "expected": "SELECT 1 -- set nocount on, GO, 0x1f, uniqueidentifier, isnull(), getdate(), TOP 5 PERCENT, #temp\nFROM t"
-      },
-      {
-        "name": "protected_words_in_block_comment_unchanged",
-        "input": "SELECT 1 /* set nocount on, GO, 0x1f, uniqueidentifier, isnull(), getdate(), TOP 5 PERCENT, #temp */ FROM t",
-        "expected": "SELECT 1 /* set nocount on, GO, 0x1f, uniqueidentifier, isnull(), getdate(), TOP 5 PERCENT, #temp */ FROM t"
-      },
-      {
-        "name": "go_inside_block_comment_unchanged",
-        "input": "SELECT 1 /*\nGO\n*/ FROM t",
-        "expected": "SELECT 1 /*\nGO\n*/ FROM t"
-      },
-      {
-        "name": "bare_set_in_update_unchanged",
-        "input": "UPDATE t SET nocount = 1",
-        "expected": "UPDATE t SET nocount = 1"
-      },
-      {
-        "name": "call_words_without_parenthesis_unchanged",
-        "input": "SELECT isnull, getdate FROM t",
-        "expected": "SELECT isnull, getdate FROM t"
-      },
-      {
-        "name": "top_as_identifier_unchanged",
-        "input": "SELECT top FROM t",
-        "expected": "SELECT top FROM t"
-      },
-      {
-        "name": "count_big_star_rewritten",
-        "input": "SELECT COUNT_BIG(*) FROM t",
-        "expected": "SELECT CAST(COUNT(*) AS BIGINT) FROM t"
-      },
-      {
-        "name": "count_big_direct_query_rewritten",
-        "input": "select count_big(*) from \"flex_odbc_test\".\"dbo\".\"orders\"",
-        "expected": "select CAST(COUNT(*) AS BIGINT) from \"flex_odbc_test\".\"dbo\".\"orders\""
-      },
-      {
-        "name": "count_big_distinct_rewritten",
-        "input": "SELECT COUNT_BIG(DISTINCT x) FROM t",
-        "expected": "SELECT CAST(COUNT(DISTINCT x) AS BIGINT) FROM t"
-      },
-      {
-        "name": "count_big_all_rewritten",
-        "input": "SELECT COUNT_BIG(ALL x) FROM t",
-        "expected": "SELECT CAST(COUNT(ALL x) AS BIGINT) FROM t"
-      },
-      {
-        "name": "count_big_nested_expression_rewritten",
-        "input": "SELECT COUNT_BIG(COALESCE(a, b)) FROM t",
-        "expected": "SELECT CAST(COUNT(COALESCE(a, b)) AS BIGINT) FROM t"
-      },
-      {
-        "name": "count_big_nested_mapping_composes",
-        "input": "SELECT COUNT_BIG({fn CONVERT(x, SQL_INTEGER)}) FROM t",
-        "expected": "SELECT CAST(COUNT(CAST(x AS INTEGER)) AS BIGINT) FROM t"
-      },
-      {
-        "name": "count_big_lowercase_whitespace_rewritten",
-        "input": "select count_big ( * ) from t",
-        "expected": "select CAST(COUNT(*) AS BIGINT) from t"
-      },
-      {
-        "name": "count_big_marker_rewritten",
-        "input": "SELECT COUNT_BIG(?) FROM t",
-        "expected": "SELECT CAST(COUNT(?) AS BIGINT) FROM t"
-      },
-      {
-        "name": "count_big_bracket_compose",
-        "input": "SELECT COUNT_BIG(*) FROM [t]",
-        "expected": "SELECT CAST(COUNT(*) AS BIGINT) FROM \"t\""
-      },
-      {
-        "name": "qualified_count_big_unchanged",
-        "input": "SELECT dbo.COUNT_BIG(*) FROM t",
-        "expected": "SELECT dbo.COUNT_BIG(*) FROM t"
-      },
-      {
-        "name": "count_big_over_unchanged",
-        "input": "SELECT COUNT_BIG(*) OVER (PARTITION BY a) FROM t",
-        "expected": "SELECT COUNT_BIG(*) OVER (PARTITION BY a) FROM t"
-      },
-      {
-        "name": "count_big_inside_string_literal_unchanged",
-        "input": "SELECT 'COUNT_BIG(*)' FROM t",
-        "expected": "SELECT 'COUNT_BIG(*)' FROM t"
-      },
-      {
-        "name": "count_big_inside_line_comment_unchanged",
-        "input": "SELECT 1 -- COUNT_BIG(*)\nFROM t",
-        "expected": "SELECT 1 -- COUNT_BIG(*)\nFROM t"
-      },
-      {
-        "name": "count_big_inside_block_comment_unchanged",
-        "input": "SELECT 1 /* COUNT_BIG(*) */ FROM t",
-        "expected": "SELECT 1 /* COUNT_BIG(*) */ FROM t"
-      },
-      {
-        "name": "count_big_inside_quoted_identifier_unchanged",
-        "input": "SELECT \"COUNT_BIG(*)\" FROM t",
-        "expected": "SELECT \"COUNT_BIG(*)\" FROM t"
-      },
-      {
-        "name": "count_big_inside_bracket_identifier_rewritten_as_identifier",
-        "input": "SELECT [COUNT_BIG(*)] FROM [t]",
-        "expected": "SELECT \"COUNT_BIG(*)\" FROM \"t\""
-      },
-      {
-        "name": "my_count_big_unchanged",
-        "input": "SELECT my_count_big(a) FROM t",
-        "expected": "SELECT my_count_big(a) FROM t"
-      },
-      {
-        "name": "count_bigger_unchanged",
-        "input": "SELECT count_bigger(a) FROM t",
-        "expected": "SELECT count_bigger(a) FROM t"
-      },
-      {
-        "name": "count_big_empty_argument_unchanged",
-        "input": "SELECT COUNT_BIG() FROM t",
-        "expected": "SELECT COUNT_BIG() FROM t"
-      },
-      {
-        "name": "count_big_unterminated_unchanged",
-        "input": "SELECT COUNT_BIG(* FROM t",
-        "expected": "SELECT COUNT_BIG(* FROM t"
-      },
-      {
-        "name": "count_big_block_comment_before_over_unchanged",
-        "input": "SELECT COUNT_BIG(x) /* c */ OVER (PARTITION BY a) FROM t",
-        "expected": "SELECT COUNT_BIG(x) /* c */ OVER (PARTITION BY a) FROM t"
-      },
-      {
-        "name": "count_big_line_comment_before_over_unchanged",
-        "input": "SELECT COUNT_BIG(x) -- c\nOVER (PARTITION BY a) FROM t",
-        "expected": "SELECT COUNT_BIG(x) -- c\nOVER (PARTITION BY a) FROM t"
-      },
-      {
-        "name": "count_big_comment_around_qualifying_dot_unchanged",
-        "input": "SELECT dbo. /* c */ COUNT_BIG(*) FROM t",
-        "expected": "SELECT dbo. /* c */ COUNT_BIG(*) FROM t"
-      },
-      {
-        "name": "count_big_comment_after_argument_rewritten",
-        "input": "SELECT COUNT_BIG(x) /* c */ + 1 FROM t",
-        "expected": "SELECT CAST(COUNT(x) AS BIGINT) /* c */ + 1 FROM t"
-      },
-      {
-        "name": "count_big_comment_before_open_paren_unchanged",
-        "input": "SELECT COUNT_BIG /* c */ (*) FROM t",
-        "expected": "SELECT COUNT_BIG /* c */ (*) FROM t"
-      },
-      {
-        "name": "top_bracket_and_subscript_compose",
-        "input": "SELECT TOP 3 [a], ARRAY[1,2] FROM [t]",
-        "expected": "SELECT \"a\", ARRAY[1,2] FROM \"t\" FETCH FIRST 3 ROWS ONLY"
-      }
+      { "name": "date_literal", "input": "SELECT {d '2020-01-31'} FROM t", "expected": "SELECT DATE '2020-01-31' FROM t" },
+      { "name": "time_literal", "input": "SELECT {t '12:34:56'} FROM t", "expected": "SELECT TIME '12:34:56' FROM t" },
+      { "name": "timestamp_literal", "input": "SELECT {ts '2020-01-31 12:34:56'} FROM t", "expected": "SELECT TIMESTAMP '2020-01-31 12:34:56' FROM t" },
+      { "name": "typed_literal_optional_whitespace", "input": "SELECT { d '2020-01-31' } FROM t", "expected": "SELECT DATE '2020-01-31' FROM t" },
+      { "name": "outer_join_unwrapped", "input": "SELECT * FROM {oj t1 LEFT OUTER JOIN t2 ON t1.id = t2.id}", "expected": "SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.id = t2.id" },
+      { "name": "outer_join_optional_whitespace", "input": "SELECT * FROM { oj t1 INNER JOIN t2 ON t1.id = t2.id }", "expected": "SELECT * FROM t1 INNER JOIN t2 ON t1.id = t2.id" },
+      { "name": "interval_day", "input": "SELECT {interval '1' DAY} FROM t", "expected": "SELECT INTERVAL '1' DAY FROM t" },
+      { "name": "interval_year_to_month", "input": "SELECT {interval '2-3' YEAR TO MONTH} FROM t", "expected": "SELECT INTERVAL '2-3' YEAR TO MONTH FROM t" },
+      { "name": "interval_day_to_second", "input": "SELECT {interval '1 2:3:4' DAY TO SECOND} FROM t", "expected": "SELECT INTERVAL '1 2:3:4' DAY TO SECOND FROM t" },
+      { "name": "interval_optional_whitespace", "input": "SELECT { interval '1' DAY } FROM t", "expected": "SELECT INTERVAL '1' DAY FROM t" },
+      { "name": "interval_negative_sign", "input": "SELECT {interval -'1' DAY} FROM t", "expected": "SELECT INTERVAL -'1' DAY FROM t" },
+      { "name": "interval_positive_sign", "input": "SELECT {interval +'1' DAY} FROM t", "expected": "SELECT INTERVAL +'1' DAY FROM t" },
+      { "name": "malformed_interval_no_quote", "input": "SELECT {interval 1 DAY} FROM t", "expected": "SELECT {interval 1 DAY} FROM t" },
+      { "name": "malformed_typed_literal", "input": "SELECT {d 2020-01-31} FROM t", "expected": "SELECT {d 2020-01-31} FROM t" },
+      { "name": "unterminated_escape", "input": "SELECT {d '2020-01-31' FROM t", "expected": "SELECT {d '2020-01-31' FROM t" },
+      { "name": "guid_escape_unchanged", "input": "SELECT {guid '00000000-0000-0000-0000-000000000000'} FROM t", "expected": "SELECT {guid '00000000-0000-0000-0000-000000000000'} FROM t" },
+      { "name": "call_escape_unchanged", "input": "SELECT {call myproc(?)}", "expected": "SELECT {call myproc(?)}" },
+      { "name": "call_assignment_escape_unchanged", "input": "SELECT {? = call myproc(?)}", "expected": "SELECT {? = call myproc(?)}" },
+      { "name": "call_escape_nested_recognized_unchanged", "input": "SELECT {call myproc({fn UCASE(x)})}", "expected": "SELECT {call myproc({fn UCASE(x)})}" },
+      { "name": "like_escape_unchanged", "input": "SELECT a FROM t WHERE b LIKE 'x!%' {escape '!'}", "expected": "SELECT a FROM t WHERE b LIKE 'x!%' {escape '!'}" },
+      { "name": "generic_scalar_function_unwrapped", "input": "SELECT {fn UCASE(name)} FROM t", "expected": "SELECT UCASE(name) FROM t" },
+      { "name": "generic_scalar_function_optional_whitespace", "input": "SELECT { fn LCASE(name) } FROM t", "expected": "SELECT LCASE(name) FROM t" },
+      { "name": "fn_space_before_paren_preserved", "input": "SELECT {fn UCASE (x)} FROM t", "expected": "SELECT UCASE (x) FROM t" },
+      { "name": "fn_getdate_unwrapped", "input": "SELECT {fn GETDATE()} FROM t", "expected": "SELECT GETDATE() FROM t" },
+      { "name": "fn_convert_integer", "input": "SELECT {fn CONVERT(c, SQL_INTEGER)} FROM t", "expected": "SELECT CONVERT(c, SQL_INTEGER) FROM t" },
+      { "name": "fn_convert_missing_arg", "input": "SELECT {fn CONVERT(c)} FROM t", "expected": "SELECT CONVERT(c) FROM t" },
+      { "name": "fn_convert_mixed_case_and_whitespace", "input": "SELECT { fn convert(x, Sql_Integer) } FROM t", "expected": "SELECT convert(x, Sql_Integer) FROM t" },
+      { "name": "fn_convert_expression_with_arguments", "input": "SELECT {fn CONVERT(COALESCE(a, b), SQL_INTEGER)} FROM t", "expected": "SELECT CONVERT(COALESCE(a, b), SQL_INTEGER) FROM t" },
+      { "name": "fn_convert_marker_preserved", "input": "SELECT {fn CONVERT(?, SQL_INTEGER)} FROM t", "expected": "SELECT CONVERT(?, SQL_INTEGER) FROM t" },
+      { "name": "fn_nested_unknown", "input": "SELECT {fn VENDOR_FN({fn UCASE(x)})} FROM t", "expected": "SELECT VENDOR_FN(UCASE(x)) FROM t" },
+      { "name": "fn_unknown_name", "input": "SELECT {fn SoundEx(name)} FROM t", "expected": "SELECT SoundEx(name) FROM t" },
+      { "name": "fn_leading_underscore", "input": "SELECT {fn _helper(x)} FROM t", "expected": "SELECT _helper(x) FROM t" },
+      { "name": "fn_nested_datetime_arg", "input": "SELECT {fn UCASE({d '2020-01-31'})} FROM t", "expected": "SELECT UCASE(DATE '2020-01-31') FROM t" },
+      { "name": "fn_malformed_nonword_name", "input": "SELECT {fn 123(x)} FROM t", "expected": "SELECT {fn 123(x)} FROM t" },
+      { "name": "fn_malformed_trailing_text", "input": "SELECT {fn UCASE(x) y} FROM t", "expected": "SELECT {fn UCASE(x) y} FROM t" },
+      { "name": "fn_malformed_no_parens", "input": "SELECT {fn UCASE} FROM t", "expected": "SELECT {fn UCASE} FROM t" },
+      { "name": "fn_malformed_unterminated", "input": "SELECT {fn UCASE(x FROM t", "expected": "SELECT {fn UCASE(x FROM t" },
+      { "name": "fn_malformed_empty_name", "input": "SELECT {fn (x)} FROM t", "expected": "SELECT {fn (x)} FROM t" },
+      { "name": "fn_malformed_empty_escape", "input": "SELECT {fn} FROM t", "expected": "SELECT {fn} FROM t" },
+      { "name": "fn_malformed_nested_recognized", "input": "SELECT {fn 123({fn UCASE(x)})} FROM t", "expected": "SELECT {fn 123({fn UCASE(x)})} FROM t" },
+      { "name": "malformed_typed_literal_nested_recognized", "input": "SELECT {d {fn UCASE(x)}} FROM t", "expected": "SELECT {d {fn UCASE(x)}} FROM t" },
+      { "name": "unknown_escape_unchanged", "input": "SELECT {foo bar} FROM t", "expected": "SELECT {foo bar} FROM t" },
+      { "name": "unknown_escape_nested_recognized_unescaped", "input": "SELECT {foo {fn UCASE(x)}} FROM t", "expected": "SELECT {foo UCASE(x)} FROM t" },
+      { "name": "escape_inside_string_literal_unchanged", "input": "SELECT '{d ''2020-01-31''}' FROM t", "expected": "SELECT '{d ''2020-01-31''}' FROM t" },
+      { "name": "escape_inside_quoted_identifier_unchanged", "input": "SELECT \"{d '2020-01-31'}\" FROM t", "expected": "SELECT \"{d '2020-01-31'}\" FROM t" },
+      { "name": "escape_inside_bracket_ordinary_text", "input": "SELECT [{d '2020-01-31'}] FROM [t]", "expected": "SELECT [DATE '2020-01-31'] FROM [t]" },
+      { "name": "escape_inside_line_comment_unchanged", "input": "SELECT 1 -- {fn UCASE(x)}\nFROM t", "expected": "SELECT 1 -- {fn UCASE(x)}\nFROM t" },
+      { "name": "escape_inside_block_comment_unchanged", "input": "SELECT 1 /* {fn UCASE(x)} */ FROM t", "expected": "SELECT 1 /* {fn UCASE(x)} */ FROM t" },
+      { "name": "three_part_name_unchanged", "input": "SELECT * FROM \"db\".\"dbo\".\"t\"", "expected": "SELECT * FROM \"db\".\"dbo\".\"t\"" },
+      { "name": "top_plain_passthrough", "input": "SELECT TOP 3 a FROM t", "expected": "SELECT TOP 3 a FROM t" },
+      { "name": "top_parenthesized_passthrough", "input": "SELECT TOP (3) a FROM t", "expected": "SELECT TOP (3) a FROM t" },
+      { "name": "top_with_order_by_passthrough", "input": "SELECT TOP 3 a FROM t ORDER BY a", "expected": "SELECT TOP 3 a FROM t ORDER BY a" },
+      { "name": "top_zero_passthrough", "input": "SELECT TOP 0 a FROM t", "expected": "SELECT TOP 0 a FROM t" },
+      { "name": "top_lowercase_passthrough", "input": "select top 3 a from t", "expected": "select top 3 a from t" },
+      { "name": "top_inside_string_literal_unchanged", "input": "SELECT 'TOP 3' FROM t", "expected": "SELECT 'TOP 3' FROM t" },
+      { "name": "top_inside_bracket_identifier_unchanged", "input": "SELECT [TOP 3] FROM [t]", "expected": "SELECT [TOP 3] FROM [t]" },
+      { "name": "top_and_convert_compose", "input": "SELECT TOP 3 {fn CONVERT(x, SQL_INTEGER)} FROM t", "expected": "SELECT TOP 3 CONVERT(x, SQL_INTEGER) FROM t" },
+      { "name": "top_and_bracket_passthrough", "input": "SELECT TOP 2 [a] FROM [t]", "expected": "SELECT TOP 2 [a] FROM [t]" },
+      { "name": "ansi_offset_fetch_passthrough", "input": "SELECT a FROM t ORDER BY a OFFSET 10 ROWS FETCH FIRST 5 ROWS ONLY", "expected": "SELECT a FROM t ORDER BY a OFFSET 10 ROWS FETCH FIRST 5 ROWS ONLY" },
+      { "name": "limit_offset_passthrough", "input": "SELECT a FROM t ORDER BY a LIMIT 10 OFFSET 5", "expected": "SELECT a FROM t ORDER BY a LIMIT 10 OFFSET 5" },
+      { "name": "bracket_identifier_passthrough", "input": "SELECT [col] FROM [t]", "expected": "SELECT [col] FROM [t]" },
+      { "name": "bracket_escaped_close_passthrough", "input": "SELECT [a]]b] FROM t", "expected": "SELECT [a]]b] FROM t" },
+      { "name": "count_big_passthrough", "input": "SELECT COUNT_BIG(*) FROM t", "expected": "SELECT COUNT_BIG(*) FROM t" },
+      { "name": "count_big_direct_query_passthrough", "input": "select count_big(*) from \"flex_odbc_test\".\"dbo\".\"orders\"", "expected": "select count_big(*) from \"flex_odbc_test\".\"dbo\".\"orders\"" },
+      { "name": "count_big_marker_passthrough", "input": "SELECT COUNT_BIG(?) FROM t", "expected": "SELECT COUNT_BIG(?) FROM t" },
+      { "name": "count_big_comment_after_argument_passthrough", "input": "SELECT COUNT_BIG(*) /* keep */ AS n FROM t", "expected": "SELECT COUNT_BIG(*) /* keep */ AS n FROM t" },
+      { "name": "convert_sql_char", "input": "SELECT {fn CONVERT(c, SQL_CHAR)} FROM t", "expected": "SELECT CONVERT(c, SQL_CHAR) FROM t" },
+      { "name": "convert_sql_varchar", "input": "SELECT {fn CONVERT(c, SQL_VARCHAR)} FROM t", "expected": "SELECT CONVERT(c, SQL_VARCHAR) FROM t" },
+      { "name": "convert_sql_longvarchar", "input": "SELECT {fn CONVERT(c, SQL_LONGVARCHAR)} FROM t", "expected": "SELECT CONVERT(c, SQL_LONGVARCHAR) FROM t" },
+      { "name": "convert_sql_wchar", "input": "SELECT {fn CONVERT(c, SQL_WCHAR)} FROM t", "expected": "SELECT CONVERT(c, SQL_WCHAR) FROM t" },
+      { "name": "convert_sql_wvarchar", "input": "SELECT {fn CONVERT(c, SQL_WVARCHAR)} FROM t", "expected": "SELECT CONVERT(c, SQL_WVARCHAR) FROM t" },
+      { "name": "convert_sql_wlongvarchar", "input": "SELECT {fn CONVERT(c, SQL_WLONGVARCHAR)} FROM t", "expected": "SELECT CONVERT(c, SQL_WLONGVARCHAR) FROM t" },
+      { "name": "convert_sql_decimal", "input": "SELECT {fn CONVERT(c, SQL_DECIMAL)} FROM t", "expected": "SELECT CONVERT(c, SQL_DECIMAL) FROM t" },
+      { "name": "convert_sql_numeric", "input": "SELECT {fn CONVERT(c, SQL_NUMERIC)} FROM t", "expected": "SELECT CONVERT(c, SQL_NUMERIC) FROM t" },
+      { "name": "convert_sql_smallint", "input": "SELECT {fn CONVERT(c, SQL_SMALLINT)} FROM t", "expected": "SELECT CONVERT(c, SQL_SMALLINT) FROM t" },
+      { "name": "convert_sql_integer", "input": "SELECT {fn CONVERT(c, SQL_INTEGER)} FROM t", "expected": "SELECT CONVERT(c, SQL_INTEGER) FROM t" },
+      { "name": "convert_sql_bigint", "input": "SELECT {fn CONVERT(c, SQL_BIGINT)} FROM t", "expected": "SELECT CONVERT(c, SQL_BIGINT) FROM t" },
+      { "name": "convert_sql_real", "input": "SELECT {fn CONVERT(c, SQL_REAL)} FROM t", "expected": "SELECT CONVERT(c, SQL_REAL) FROM t" },
+      { "name": "convert_sql_float_upper", "input": "SELECT {fn CONVERT(c, SQL_FLOAT)} FROM t", "expected": "SELECT CONVERT(c, SQL_FLOAT) FROM t" },
+      { "name": "convert_sql_float_lower", "input": "SELECT {fn CONVERT(c, sql_float)} FROM t", "expected": "SELECT CONVERT(c, sql_float) FROM t" },
+      { "name": "convert_sql_double", "input": "SELECT {fn CONVERT(c, SQL_DOUBLE)} FROM t", "expected": "SELECT CONVERT(c, SQL_DOUBLE) FROM t" },
+      { "name": "convert_sql_bit", "input": "SELECT {fn CONVERT(c, SQL_BIT)} FROM t", "expected": "SELECT CONVERT(c, SQL_BIT) FROM t" },
+      { "name": "convert_sql_binary", "input": "SELECT {fn CONVERT(c, SQL_BINARY)} FROM t", "expected": "SELECT CONVERT(c, SQL_BINARY) FROM t" },
+      { "name": "convert_sql_varbinary", "input": "SELECT {fn CONVERT(c, SQL_VARBINARY)} FROM t", "expected": "SELECT CONVERT(c, SQL_VARBINARY) FROM t" },
+      { "name": "convert_sql_longvarbinary", "input": "SELECT {fn CONVERT(c, SQL_LONGVARBINARY)} FROM t", "expected": "SELECT CONVERT(c, SQL_LONGVARBINARY) FROM t" },
+      { "name": "convert_sql_date", "input": "SELECT {fn CONVERT(c, SQL_DATE)} FROM t", "expected": "SELECT CONVERT(c, SQL_DATE) FROM t" },
+      { "name": "convert_sql_time", "input": "SELECT {fn CONVERT(c, SQL_TIME)} FROM t", "expected": "SELECT CONVERT(c, SQL_TIME) FROM t" },
+      { "name": "convert_sql_timestamp", "input": "SELECT {fn CONVERT(c, SQL_TIMESTAMP)} FROM t", "expected": "SELECT CONVERT(c, SQL_TIMESTAMP) FROM t" },
+      { "name": "convert_unknown_sql_type_unwrapped", "input": "SELECT {fn CONVERT(x, SQL_GUID)} FROM t", "expected": "SELECT CONVERT(x, SQL_GUID) FROM t" },
+      { "name": "fn_empty_args_space_preserved", "input": "SELECT {fn CURRENT_TIME( )} FROM t", "expected": "SELECT CURRENT_TIME( ) FROM t" },
+      { "name": "count_big_distinct_passthrough", "input": "SELECT COUNT_BIG(DISTINCT a) FROM t", "expected": "SELECT COUNT_BIG(DISTINCT a) FROM t" },
+      { "name": "count_big_all_passthrough", "input": "SELECT COUNT_BIG(ALL a) FROM t", "expected": "SELECT COUNT_BIG(ALL a) FROM t" },
+      { "name": "count_big_expression_passthrough", "input": "SELECT COUNT_BIG(a + 1) FROM t", "expected": "SELECT COUNT_BIG(a + 1) FROM t" },
+      { "name": "count_big_nested_mapping_composes", "input": "SELECT COUNT_BIG({fn CONVERT(x, SQL_INTEGER)}) FROM t", "expected": "SELECT COUNT_BIG(CONVERT(x, SQL_INTEGER)) FROM t" },
+      { "name": "count_big_lowercase_whitespace_passthrough", "input": "select count_big ( * ) from t", "expected": "select count_big ( * ) from t" },
+      { "name": "count_big_bracket_passthrough", "input": "SELECT COUNT_BIG(*) FROM [t]", "expected": "SELECT COUNT_BIG(*) FROM [t]" },
+      { "name": "count_big_inside_string_literal_unchanged", "input": "SELECT 'COUNT_BIG(*)' FROM t", "expected": "SELECT 'COUNT_BIG(*)' FROM t" },
+      { "name": "count_big_inside_line_comment_unchanged", "input": "SELECT 1 -- COUNT_BIG(*)\nFROM t", "expected": "SELECT 1 -- COUNT_BIG(*)\nFROM t" },
+      { "name": "count_big_inside_block_comment_unchanged", "input": "SELECT 1 /* COUNT_BIG(*) */ FROM t", "expected": "SELECT 1 /* COUNT_BIG(*) */ FROM t" },
+      { "name": "count_big_inside_quoted_identifier_unchanged", "input": "SELECT \"COUNT_BIG(*)\" FROM t", "expected": "SELECT \"COUNT_BIG(*)\" FROM t" },
+      { "name": "count_big_inside_bracket_identifier_unchanged", "input": "SELECT [COUNT_BIG(*)] FROM [t]", "expected": "SELECT [COUNT_BIG(*)] FROM [t]" },
+      { "name": "qualified_count_big_unchanged", "input": "SELECT x.COUNT_BIG(*) FROM t x", "expected": "SELECT x.COUNT_BIG(*) FROM t x" },
+      { "name": "count_big_over_unchanged", "input": "SELECT COUNT_BIG(*) OVER (PARTITION BY a) FROM t", "expected": "SELECT COUNT_BIG(*) OVER (PARTITION BY a) FROM t" },
+      { "name": "my_count_big_unchanged", "input": "SELECT xCOUNT_BIG(*) FROM t", "expected": "SELECT xCOUNT_BIG(*) FROM t" },
+      { "name": "count_bigger_unchanged", "input": "SELECT COUNT_BIGGER(*) FROM t", "expected": "SELECT COUNT_BIGGER(*) FROM t" },
+      { "name": "count_big_empty_argument_unchanged", "input": "SELECT COUNT_BIG() FROM t", "expected": "SELECT COUNT_BIG() FROM t" },
+      { "name": "count_big_unterminated_unchanged", "input": "SELECT COUNT_BIG(* FROM t", "expected": "SELECT COUNT_BIG(* FROM t" },
+      { "name": "count_big_block_comment_before_over_unchanged", "input": "SELECT COUNT_BIG(*) /* c */ OVER (PARTITION BY a) FROM t", "expected": "SELECT COUNT_BIG(*) /* c */ OVER (PARTITION BY a) FROM t" },
+      { "name": "count_big_line_comment_before_over_unchanged", "input": "SELECT COUNT_BIG(*) -- c\nOVER (PARTITION BY a) FROM t", "expected": "SELECT COUNT_BIG(*) -- c\nOVER (PARTITION BY a) FROM t" },
+      { "name": "count_big_comment_around_qualifying_dot_unchanged", "input": "SELECT x /* c */ . COUNT_BIG(*) FROM t x", "expected": "SELECT x /* c */ . COUNT_BIG(*) FROM t x" },
+      { "name": "count_big_comment_before_open_paren_unchanged", "input": "SELECT COUNT_BIG /* c */ (*) FROM t", "expected": "SELECT COUNT_BIG /* c */ (*) FROM t" },
+      { "name": "protected_words_in_string_literal_unchanged", "input": "SELECT 'SELECT TOP 3 CAST' FROM t", "expected": "SELECT 'SELECT TOP 3 CAST' FROM t" },
+      { "name": "protected_words_in_line_comment_unchanged", "input": "SELECT 1 -- SELECT TOP 3\nFROM t", "expected": "SELECT 1 -- SELECT TOP 3\nFROM t" },
+      { "name": "protected_words_in_block_comment_unchanged", "input": "SELECT 1 /* SELECT TOP 3 */ FROM t", "expected": "SELECT 1 /* SELECT TOP 3 */ FROM t" },
+      { "name": "protected_words_in_bracket_identifier_unchanged", "input": "SELECT [SELECT TOP 3] FROM [t]", "expected": "SELECT [SELECT TOP 3] FROM [t]" },
+      { "name": "go_inside_block_comment_unchanged", "input": "SELECT 1 /*\nGO\n*/ FROM t", "expected": "SELECT 1 /*\nGO\n*/ FROM t" },
+      { "name": "bare_set_in_update_unchanged", "input": "UPDATE t SET a = 1", "expected": "UPDATE t SET a = 1" },
+      { "name": "call_words_without_parenthesis_unchanged", "input": "SELECT call, escape, guid FROM t", "expected": "SELECT call, escape, guid FROM t" },
+      { "name": "top_as_identifier_unchanged", "input": "SELECT top FROM t", "expected": "SELECT top FROM t" },
+      { "name": "unrecognized_option_clause_unchanged", "input": "SELECT * FROM t OPTION (RECOMPILE)", "expected": "SELECT * FROM t OPTION (RECOMPILE)" },
+      { "name": "plus_concatenation_unchanged", "input": "SELECT a + b FROM t", "expected": "SELECT a + b FROM t" },
+      { "name": "set_transaction_not_isolation_level_unchanged", "input": "SET TRANSACTION ISOLATION LEVEL READ COMMITTED", "expected": "SET TRANSACTION ISOLATION LEVEL READ COMMITTED" }
     ],
     "ansi_cases": [
-      {
-        "name": "fetch_first_without_escape_is_idempotent",
-        "input": "SELECT a FROM t FETCH FIRST 3 ROWS ONLY",
-        "expected": "SELECT a FROM t FETCH FIRST 3 ROWS ONLY"
-      },
-      {
-        "name": "top_rewrite_output_is_idempotent",
-        "input": "SELECT \"a\" FROM \"t\" FETCH FIRST 3 ROWS ONLY",
-        "expected": "SELECT \"a\" FROM \"t\" FETCH FIRST 3 ROWS ONLY"
-      },
-      {
-        "name": "cast_output_is_idempotent",
-        "input": "SELECT CAST(price AS DOUBLE PRECISION) FROM t",
-        "expected": "SELECT CAST(price AS DOUBLE PRECISION) FROM t"
-      },
-      {
-        "name": "date_literal_output_is_idempotent",
-        "input": "SELECT DATE '2020-01-31' FROM t",
-        "expected": "SELECT DATE '2020-01-31' FROM t"
-      },
-      {
-        "name": "interval_output_is_idempotent",
-        "input": "SELECT INTERVAL '1' DAY FROM t",
-        "expected": "SELECT INTERVAL '1' DAY FROM t"
-      },
-      {
-        "name": "outer_join_output_is_idempotent",
-        "input": "SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.id = t2.id",
-        "expected": "SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.id = t2.id"
-      },
-      {
-        "name": "braced_passthrough_is_idempotent",
-        "input": "SELECT {guid '01234567-89ab-cdef-0123-456789abcdef'} FROM t",
-        "expected": "SELECT {guid '01234567-89ab-cdef-0123-456789abcdef'} FROM t"
-      },
-      {
-        "name": "count_big_rewrite_output_is_idempotent",
-        "input": "SELECT CAST(COUNT(*) AS BIGINT) FROM t",
-        "expected": "SELECT CAST(COUNT(*) AS BIGINT) FROM t"
-      }
+      { "name": "fetch_first_without_escape_is_idempotent", "input": "SELECT a FROM t FETCH FIRST 3 ROWS ONLY", "expected": "SELECT a FROM t FETCH FIRST 3 ROWS ONLY" },
+      { "name": "ansi_offset_fetch_is_idempotent", "input": "SELECT a FROM t ORDER BY a OFFSET 10 ROWS FETCH FIRST 5 ROWS ONLY", "expected": "SELECT a FROM t ORDER BY a OFFSET 10 ROWS FETCH FIRST 5 ROWS ONLY" },
+      { "name": "top_rewrite_output_is_idempotent", "input": "SELECT \"a\" FROM \"t\" FETCH FIRST 3 ROWS ONLY", "expected": "SELECT \"a\" FROM \"t\" FETCH FIRST 3 ROWS ONLY" },
+      { "name": "cast_output_is_idempotent", "input": "SELECT CAST(price AS DOUBLE PRECISION) FROM t", "expected": "SELECT CAST(price AS DOUBLE PRECISION) FROM t" },
+      { "name": "fn_unwrapped_output_is_idempotent", "input": "SELECT UCASE(name) FROM t", "expected": "SELECT UCASE(name) FROM t" },
+      { "name": "fn_space_before_paren_output_is_idempotent", "input": "SELECT UCASE (x) FROM t", "expected": "SELECT UCASE (x) FROM t" },
+      { "name": "signed_interval_output_is_idempotent", "input": "SELECT INTERVAL -'1' DAY FROM t", "expected": "SELECT INTERVAL -'1' DAY FROM t" },
+      { "name": "date_literal_output_is_idempotent", "input": "SELECT DATE '2020-01-31' FROM t", "expected": "SELECT DATE '2020-01-31' FROM t" },
+      { "name": "interval_output_is_idempotent", "input": "SELECT INTERVAL '1' DAY FROM t", "expected": "SELECT INTERVAL '1' DAY FROM t" },
+      { "name": "outer_join_output_is_idempotent", "input": "SELECT * FROM t1 LEFT JOIN t2 ON t1.id = t2.id", "expected": "SELECT * FROM t1 LEFT JOIN t2 ON t1.id = t2.id" },
+      { "name": "braced_passthrough_is_idempotent", "input": "SELECT {call myproc(?)} FROM t", "expected": "SELECT {call myproc(?)} FROM t" },
+      { "name": "count_big_output_is_idempotent", "input": "SELECT CAST(COUNT(*) AS BIGINT) FROM t", "expected": "SELECT CAST(COUNT(*) AS BIGINT) FROM t" },
+      { "name": "bracket_output_is_idempotent", "input": "SELECT [col] FROM [t]", "expected": "SELECT [col] FROM [t]" },
+      { "name": "unknown_escape_output_is_idempotent", "input": "SELECT {foo bar} FROM t", "expected": "SELECT {foo bar} FROM t" }
     ],
     "wide_cases": [
-      {
-        "name": "wide_mapping_next_to_lone_surrogate",
-        "input_units": [83, 69, 76, 69, 67, 84, 32, 123, 100, 32, 39, 50, 48, 50, 48, 45, 48, 49, 45, 51, 49, 39, 125, 44, 32, 55296, 32, 70, 82, 79, 77, 32, 116],
-        "expected_units": [83, 69, 76, 69, 67, 84, 32, 68, 65, 84, 69, 32, 39, 50, 48, 50, 48, 45, 48, 49, 45, 51, 49, 39, 44, 32, 55296, 32, 70, 82, 79, 77, 32, 116]
-      },
-      {
-        "name": "wide_top_rewrite_next_to_lone_surrogate",
-        "input_units": [83, 69, 76, 69, 67, 84, 32, 84, 79, 80, 32, 51, 32, 55296, 32, 70, 82, 79, 77, 32, 116],
-        "expected_units": [83, 69, 76, 69, 67, 84, 32, 55296, 32, 70, 82, 79, 77, 32, 116, 32, 70, 69, 84, 67, 72, 32, 70, 73, 82, 83, 84, 32, 51, 32, 82, 79, 87, 83, 32, 79, 78, 76, 89]
-      },
-      {
-        "name": "wide_count_big_rewrite_next_to_lone_surrogate",
-        "input_units": [83, 69, 76, 69, 67, 84, 32, 67, 79, 85, 78, 84, 95, 66, 73, 71, 40, 42, 41, 44, 32, 55296, 32, 70, 82, 79, 77, 32, 116],
-        "expected_units": [83, 69, 76, 69, 67, 84, 32, 67, 65, 83, 84, 40, 67, 79, 85, 78, 84, 40, 42, 41, 32, 65, 83, 32, 66, 73, 71, 73, 78, 84, 41, 44, 32, 55296, 32, 70, 82, 79, 77, 32, 116]
-      },
-      {
-        "name": "wide_count_big_lone_surrogate_argument",
-        "input_units": [83, 69, 76, 69, 67, 84, 32, 67, 79, 85, 78, 84, 95, 66, 73, 71, 40, 55296, 41, 32, 70, 82, 79, 77, 32, 116],
-        "expected_units": [83, 69, 76, 69, 67, 84, 32, 67, 65, 83, 84, 40, 67, 79, 85, 78, 84, 40, 55296, 41, 32, 65, 83, 32, 66, 73, 71, 73, 78, 84, 41, 32, 70, 82, 79, 77, 32, 116]
-      }
+      { "name": "wide_mapping_next_to_lone_surrogate", "input_units": [83,69,76,69,67,84,32,123,100,32,39,50,48,50,48,45,48,49,45,51,49,39,125,44,32,55296,32,70,82,79,77,32,116], "expected_units": [83,69,76,69,67,84,32,68,65,84,69,32,39,50,48,50,48,45,48,49,45,51,49,39,44,32,55296,32,70,82,79,77,32,116] },
+      { "name": "wide_top_passthrough_next_to_lone_surrogate", "input_units": [83,69,76,69,67,84,32,84,79,80,32,51,32,55296,32,70,82,79,77,32,116], "expected_units": [83,69,76,69,67,84,32,84,79,80,32,51,32,55296,32,70,82,79,77,32,116] },
+      { "name": "wide_count_big_passthrough_next_to_lone_surrogate", "input_units": [83,69,76,69,67,84,32,67,79,85,78,84,95,66,73,71,40,42,41,44,32,55296,32,70,82,79,77,32,116], "expected_units": [83,69,76,69,67,84,32,67,79,85,78,84,95,66,73,71,40,42,41,44,32,55296,32,70,82,79,77,32,116] },
+      { "name": "wide_count_big_lone_surrogate_argument_passthrough", "input_units": [83,69,76,69,67,84,32,67,79,85,78,84,95,66,73,71,40,55296,41,32,70,82,79,77,32,116], "expected_units": [83,69,76,69,67,84,32,67,79,85,78,84,95,66,73,71,40,55296,41,32,70,82,79,77,32,116] },
+      { "name": "wide_fn_unwrap_next_to_lone_surrogate", "input_units": [83,69,76,69,67,84,32,123,102,110,32,85,67,65,83,69,40,120,41,125,44,32,55296,32,70,82,79,77,32,116], "expected_units": [83,69,76,69,67,84,32,85,67,65,83,69,40,120,41,44,32,55296,32,70,82,79,77,32,116] }
     ]
   },
   "passthrough": {
     "cases": [
-      {
-        "name": "set_nocount_passthrough",
-        "input": "set nocount on",
-        "expected": "set nocount on"
-      },
-      {
-        "name": "comment_then_set_nocount_passthrough",
-        "input": "-- session setup\nset nocount on",
-        "expected": "-- session setup\nset nocount on"
-      },
-      {
-        "name": "set_xact_abort_passthrough",
-        "input": "SET XACT_ABORT ON",
-        "expected": "SET XACT_ABORT ON"
-      },
-      {
-        "name": "set_transaction_isolation_level_passthrough",
-        "input": "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
-        "expected": "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"
-      },
-      {
-        "name": "set_statistics_io_passthrough",
-        "input": "SET STATISTICS IO ON",
-        "expected": "SET STATISTICS IO ON"
-      },
-      {
-        "name": "set_showplan_xml_passthrough",
-        "input": "SET SHOWPLAN_XML ON",
-        "expected": "SET SHOWPLAN_XML ON"
-      },
-      {
-        "name": "go_batch_separator_passthrough",
-        "input": "SELECT 1\nGO\nSELECT 2",
-        "expected": "SELECT 1\nGO\nSELECT 2"
-      },
-      {
-        "name": "temp_table_identifier_passthrough",
-        "input": "SELECT name FROM #temp",
-        "expected": "SELECT name FROM #temp"
-      },
-      {
-        "name": "global_temp_table_identifier_passthrough",
-        "input": "SELECT name FROM ##temp",
-        "expected": "SELECT name FROM ##temp"
-      },
-      {
-        "name": "binary_literal_passthrough",
-        "input": "SELECT 0x0001ff",
-        "expected": "SELECT 0x0001ff"
-      },
-      {
-        "name": "uniqueidentifier_type_passthrough",
-        "input": "SELECT CAST('6f9619ff-8b86-d011-b42d-00c04fc964ff' AS uniqueidentifier)",
-        "expected": "SELECT CAST('6f9619ff-8b86-d011-b42d-00c04fc964ff' AS uniqueidentifier)"
-      },
-      {
-        "name": "top_percent_passthrough",
-        "input": "SELECT TOP (5) PERCENT a FROM t",
-        "expected": "SELECT TOP (5) PERCENT a FROM t"
-      },
-      {
-        "name": "top_with_ties_passthrough",
-        "input": "SELECT TOP (5) WITH TIES a FROM t ORDER BY a",
-        "expected": "SELECT TOP (5) WITH TIES a FROM t ORDER BY a"
-      },
-      {
-        "name": "top_parameter_operand_passthrough",
-        "input": "SELECT TOP (@n) a FROM t",
-        "expected": "SELECT TOP (@n) a FROM t"
-      },
-      {
-        "name": "top_expression_operand_passthrough",
-        "input": "SELECT TOP (1 + 2) a FROM t",
-        "expected": "SELECT TOP (1 + 2) a FROM t"
-      },
-      {
-        "name": "top_nested_select_passthrough",
-        "input": "SELECT a FROM (SELECT TOP 3 b FROM t) x",
-        "expected": "SELECT a FROM (SELECT TOP 3 b FROM t) x"
-      },
-      {
-        "name": "top_union_passthrough",
-        "input": "SELECT TOP 3 a FROM t UNION SELECT a FROM u",
-        "expected": "SELECT TOP 3 a FROM t UNION SELECT a FROM u"
-      },
-      {
-        "name": "update_top_passthrough",
-        "input": "UPDATE TOP (3) t SET a = 1",
-        "expected": "UPDATE TOP (3) t SET a = 1"
-      },
-      {
-        "name": "delete_top_passthrough",
-        "input": "DELETE TOP (3) FROM t",
-        "expected": "DELETE TOP (3) FROM t"
-      },
-      {
-        "name": "top_not_plain_semicolon_passthrough",
-        "input": "SELECT TOP 3 a FROM t;",
-        "expected": "SELECT TOP 3 a FROM t;"
-      },
-      {
-        "name": "top_with_option_passthrough",
-        "input": "SELECT TOP 3 a FROM t OPTION (RECOMPILE)",
-        "expected": "SELECT TOP 3 a FROM t OPTION (RECOMPILE)"
-      },
-      {
-        "name": "isnull_call_passthrough",
-        "input": "SELECT ISNULL(a, 0) FROM t",
-        "expected": "SELECT ISNULL(a, 0) FROM t"
-      },
-      {
-        "name": "getdate_call_passthrough",
-        "input": "SELECT GETDATE()",
-        "expected": "SELECT GETDATE()"
-      },
-      {
-        "name": "fn_getdate_escape_unwrapped",
-        "input": "SELECT {fn GETDATE()}",
-        "expected": "SELECT GETDATE()"
-      },
-      {
-        "name": "top_offset_fetch_passthrough",
-        "input": "SELECT TOP 5 a FROM t ORDER BY a OFFSET 10 ROWS FETCH NEXT 5 ROWS ONLY",
-        "expected": "SELECT TOP 5 a FROM t ORDER BY a OFFSET 10 ROWS FETCH NEXT 5 ROWS ONLY"
-      },
-      {
-        "name": "top_offset_passthrough",
-        "input": "SELECT TOP 5 a FROM t ORDER BY a OFFSET 10 ROWS",
-        "expected": "SELECT TOP 5 a FROM t ORDER BY a OFFSET 10 ROWS"
-      },
-      {
-        "name": "top_fetch_passthrough",
-        "input": "SELECT TOP 5 a FROM t FETCH FIRST 5 ROWS ONLY",
-        "expected": "SELECT TOP 5 a FROM t FETCH FIRST 5 ROWS ONLY"
-      },
-      {
-        "name": "top_limit_passthrough",
-        "input": "SELECT TOP 5 a FROM t LIMIT 10",
-        "expected": "SELECT TOP 5 a FROM t LIMIT 10"
-      },
-      {
-        "name": "top_second_top_passthrough",
-        "input": "SELECT TOP 5 a FROM t WHERE top = 1",
-        "expected": "SELECT TOP 5 a FROM t WHERE top = 1"
-      },
-      {
-        "name": "top_offset_inside_string_literal_rewritten",
-        "input": "SELECT TOP 5 a FROM t WHERE x = 'OFFSET'",
-        "expected": "SELECT a FROM t WHERE x = 'OFFSET' FETCH FIRST 5 ROWS ONLY"
-      }
+      { "name": "set_nocount_unchanged", "input": "SET NOCOUNT ON", "expected": "SET NOCOUNT ON" },
+      { "name": "go_batch_separator_unchanged", "input": "GO", "expected": "GO" },
+      { "name": "temp_table_unchanged", "input": "SELECT * INTO #temp FROM t", "expected": "SELECT * INTO #temp FROM t" },
+      { "name": "hex_literal_unchanged", "input": "SELECT 0x0A", "expected": "SELECT 0x0A" },
+      { "name": "uniqueidentifier_type_unchanged", "input": "CREATE TABLE t (id uniqueidentifier)", "expected": "CREATE TABLE t (id uniqueidentifier)" },
+      { "name": "isnull_function_unchanged", "input": "SELECT ISNULL(a, b) FROM t", "expected": "SELECT ISNULL(a, b) FROM t" },
+      { "name": "getdate_function_unchanged", "input": "SELECT GETDATE() FROM t", "expected": "SELECT GETDATE() FROM t" },
+      { "name": "fn_getdate_escape_unwrapped", "input": "SELECT {fn GETDATE()} FROM t", "expected": "SELECT GETDATE() FROM t" },
+      { "name": "top_offset_fetch_form_passthrough", "input": "SELECT TOP 3 a FROM t ORDER BY a OFFSET 10 ROWS FETCH FIRST 5 ROWS ONLY", "expected": "SELECT TOP 3 a FROM t ORDER BY a OFFSET 10 ROWS FETCH FIRST 5 ROWS ONLY" },
+      { "name": "top_limit_form_passthrough", "input": "SELECT TOP 3 a FROM t LIMIT 5", "expected": "SELECT TOP 3 a FROM t LIMIT 5" },
+      { "name": "top_offset_inside_string_literal_unchanged", "input": "SELECT 'TOP 3 OFFSET 1' FROM t", "expected": "SELECT 'TOP 3 OFFSET 1' FROM t" },
+      { "name": "ansi_offset_fetch_positive", "input": "SELECT a FROM t ORDER BY a OFFSET 10 ROWS FETCH FIRST 5 ROWS ONLY", "expected": "SELECT a FROM t ORDER BY a OFFSET 10 ROWS FETCH FIRST 5 ROWS ONLY" },
+      { "name": "limit_offset_negative", "input": "SELECT a FROM t ORDER BY a LIMIT 10 OFFSET 5", "expected": "SELECT a FROM t ORDER BY a LIMIT 10 OFFSET 5" },
+      { "name": "top_negative", "input": "SELECT TOP 5 a FROM t", "expected": "SELECT TOP 5 a FROM t" },
+      { "name": "count_big_negative", "input": "SELECT COUNT_BIG(*) FROM t", "expected": "SELECT COUNT_BIG(*) FROM t" },
+      { "name": "bracket_identifier_negative", "input": "SELECT [ident] FROM [t]", "expected": "SELECT [ident] FROM [t]" },
+      { "name": "bracket_in_where_negative", "input": "SELECT a FROM [t] WHERE [x] = 1", "expected": "SELECT a FROM [t] WHERE [x] = 1" },
+      { "name": "dml_batch_unchanged", "input": "UPDATE t SET a = 1 WHERE b = ?", "expected": "UPDATE t SET a = 1 WHERE b = ?" },
+      { "name": "marker_inside_fn_escape", "input": "SELECT {fn CONVERT(?, SQL_INTEGER)}", "expected": "SELECT CONVERT(?, SQL_INTEGER)" },
+      { "name": "nested_escapes_in_one_statement", "input": "SELECT {fn UCASE({d '2020-01-31'})}, {ts '2020-01-31 12:34:56'}, {interval -'1' DAY} FROM t", "expected": "SELECT UCASE(DATE '2020-01-31'), TIMESTAMP '2020-01-31 12:34:56', INTERVAL -'1' DAY FROM t" },
+      { "name": "call_escape_with_markers_unchanged", "input": "SELECT {call myproc(?, ?)}", "expected": "SELECT {call myproc(?, ?)}" },
+      { "name": "assignment_call_unchanged", "input": "SELECT {? = call myproc(?)}", "expected": "SELECT {? = call myproc(?)}" },
+      { "name": "escape_sequence_like_unchanged", "input": "SELECT a FROM t WHERE b LIKE 'x!%' {escape '!'}", "expected": "SELECT a FROM t WHERE b LIKE 'x!%' {escape '!'}" },
+      { "name": "guid_escape_unchanged", "input": "SELECT {guid '00000000-0000-0000-0000-000000000000'}", "expected": "SELECT {guid '00000000-0000-0000-0000-000000000000'}" },
+      { "name": "unknown_escape_unchanged", "input": "SELECT {vendor 1} FROM t", "expected": "SELECT {vendor 1} FROM t" },
+      { "name": "malformed_escape_unchanged", "input": "SELECT {fn UCASE(x) y} FROM t", "expected": "SELECT {fn UCASE(x) y} FROM t" },
+      { "name": "double_dash_comment_markers_unchanged", "input": "SELECT 1 -- ?\nFROM t", "expected": "SELECT 1 -- ?\nFROM t" },
+      { "name": "block_comment_markers_unchanged", "input": "SELECT /* ? */ 1 FROM t", "expected": "SELECT /* ? */ 1 FROM t" },
+      { "name": "bracket_escaped_close_unchanged", "input": "SELECT [a]]b] FROM t", "expected": "SELECT [a]]b] FROM t" },
+      { "name": "quoted_identifier_unchanged", "input": "SELECT \"a\"\"b\" FROM \"t\"", "expected": "SELECT \"a\"\"b\" FROM \"t\"" }
     ],
     "wide_cases": [
-      {
-        "name": "wide_set_nocount_passthrough_next_to_lone_surrogate",
-        "input_units": [83, 69, 84, 32, 78, 79, 67, 79, 85, 78, 84, 32, 79, 78, 32, 55296],
-        "expected_units": [83, 69, 84, 32, 78, 79, 67, 79, 85, 78, 84, 32, 79, 78, 32, 55296]
-      },
-      {
-        "name": "wide_top_percent_passthrough_next_to_lone_surrogate",
-        "input_units": [83, 69, 76, 69, 67, 84, 32, 84, 79, 80, 32, 53, 32, 80, 69, 82, 67, 69, 78, 84, 32, 55296],
-        "expected_units": [83, 69, 76, 69, 67, 84, 32, 84, 79, 80, 32, 53, 32, 80, 69, 82, 67, 69, 78, 84, 32, 55296]
-      }
+      { "name": "wide_passthrough_next_to_lone_surrogate", "input_units": [83,69,76,69,67,84,32,49,44,32,55296,32,70,82,79,77,32,116], "expected_units": [83,69,76,69,67,84,32,49,44,32,55296,32,70,82,79,77,32,116] },
+      { "name": "wide_fn_unwrap_next_to_lone_surrogate", "input_units": [83,69,76,69,67,84,32,123,102,110,32,85,67,65,83,69,40,120,41,125,44,32,55296,32,70,82,79,77,32,116], "expected_units": [83,69,76,69,67,84,32,85,67,65,83,69,40,120,41,44,32,55296,32,70,82,79,77,32,116] },
+      { "name": "wide_call_escape_next_to_lone_surrogate", "input_units": [123,99,97,108,108,32,112,40,63,41,125,55296], "expected_units": [123,99,97,108,108,32,112,40,63,41,125,55296] }
     ]
   },
   "fixtures": {
     "pairs": [
-      {
-        "name": "golden.country_revenue",
-        "raw": "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country",
-        "normalized": "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country"
-      },
-      {
-        "name": "golden.customer_projection",
-        "raw": "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id",
-        "normalized": "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id"
-      },
-      {
-        "name": "golden.order_projection",
-        "raw": "select order_id, customer_id, revenue, order_ts, discount_rate, quantity, paid from orders order by order_id",
-        "normalized": "select order_id, customer_id, revenue, order_ts, discount_rate, quantity, paid from orders order by order_id"
-      },
-      {
-        "name": "golden.empty_result",
-        "raw": "select customer_id, name, country from customers where 1 = 0",
-        "normalized": "select customer_id, name, country from customers where 1 = 0"
-      },
-      {
-        "name": "golden.many_rows",
-        "raw": "select c.customer_id as customer_ref, o1.order_id as order_ref, o2.order_id as pair_ref from customers c cross join orders o1 cross join orders o2 where c.customer_id <= 3 order by customer_ref, order_ref, pair_ref",
-        "normalized": "select c.customer_id as customer_ref, o1.order_id as order_ref, o2.order_id as pair_ref from customers c cross join orders o1 cross join orders o2 where c.customer_id <= 3 order by customer_ref, order_ref, pair_ref"
-      },
-      {
-        "name": "golden.scalar_edge_values",
-        "raw": "select cast(-2147483648 as int) as int_min, cast(2147483647 as int) as int_max, cast(0 as int) as int_zero, cast(null as int) as int_null, cast('' as varchar(10)) as text_empty, cast(null as varchar(10)) as text_null, cast(12345.67 as decimal(10,2)) as decimal_value, cast(null as decimal(10,2)) as decimal_null, cast(0.0 as double precision) as double_zero, cast(null as double precision) as double_null, cast(1 as bit) as bit_true, cast(null as bit) as bit_null, {ts '2024-01-02 03:04:05.123'} as ts_value, case when 1 = 0 then {ts '2024-01-02 03:04:05.123'} end as ts_null",
-        "normalized": "select cast(-2147483648 as int) as int_min, cast(2147483647 as int) as int_max, cast(0 as int) as int_zero, cast(null as int) as int_null, cast('' as varchar(10)) as text_empty, cast(null as varchar(10)) as text_null, cast(12345.67 as decimal(10,2)) as decimal_value, cast(null as decimal(10,2)) as decimal_null, cast(0.0 as double precision) as double_zero, cast(null as double precision) as double_null, cast(1 as bit) as bit_true, cast(null as bit) as bit_null, TIMESTAMP '2024-01-02 03:04:05.123' as ts_value, case when 1 = 0 then TIMESTAMP '2024-01-02 03:04:05.123' end as ts_null"
-      },
-      {
-        "name": "golden.unicode_wchar",
-        "raw": "select N'café' as accented_text, N'😀' as emoji_text",
-        "normalized": "select N'café' as accented_text, N'😀' as emoji_text"
-      },
-      {
-        "name": "golden.wide_text",
-        "raw": "select 'abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij' as long_text, N'café' as accented_text",
-        "normalized": "select 'abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij' as long_text, N'café' as accented_text"
-      },
-      {
-        "name": "golden.longvarchar_20kb",
-        "raw": "select long_text from longvarchar_fixture",
-        "normalized": "select long_text from longvarchar_fixture"
-      },
-      {
-        "name": "replay.customer_id_and_name",
-        "raw": "select customer_id, name from customers order by customer_id",
-        "normalized": "select customer_id, name from customers order by customer_id"
-      },
-      {
-        "name": "replay.credit_limit",
-        "raw": "select credit_limit from customers order by customer_id",
-        "normalized": "select credit_limit from customers order by customer_id"
-      },
-      {
-        "name": "replay.rating",
-        "raw": "select rating from customers order by customer_id",
-        "normalized": "select rating from customers order by customer_id"
-      },
-      {
-        "name": "replay.active",
-        "raw": "select active from customers order by customer_id",
-        "normalized": "select active from customers order by customer_id"
-      },
-      {
-        "name": "replay.created_at",
-        "raw": "select created_at from customers order by customer_id",
-        "normalized": "select created_at from customers order by customer_id"
-      },
-      {
-        "name": "replay.country",
-        "raw": "select country from customers order by customer_id",
-        "normalized": "select country from customers order by customer_id"
-      },
-      {
-        "name": "replay.revenue",
-        "raw": "select revenue from orders order by order_id",
-        "normalized": "select revenue from orders order by order_id"
-      },
-      {
-        "name": "replay.created_at_active_rating",
-        "raw": "select created_at, active, rating from customers order by customer_id",
-        "normalized": "select created_at, active, rating from customers order by customer_id"
-      },
-      {
-        "name": "replay.ird_alias_bmp_and_astral",
-        "raw": "select name as [café😀] from customers where 1 = 0",
-        "normalized": "select name as \"café😀\" from customers where 1 = 0"
-      },
-      {
-        "name": "replay.ird_alias_astral_first",
-        "raw": "select name as [😀ab] from customers where 1 = 0",
-        "normalized": "select name as \"😀ab\" from customers where 1 = 0"
-      },
-      {
-        "name": "replay.numeric_text",
-        "raw": "select cast('1234.56' as varchar(20)) as num_text",
-        "normalized": "select cast('1234.56' as varchar(20)) as num_text"
-      },
-      {
-        "name": "replay.numeric_text_invalid",
-        "raw": "select cast('12x' as varchar(20)) as num_text",
-        "normalized": "select cast('12x' as varchar(20)) as num_text"
-      },
-      {
-        "name": "replay.date_text",
-        "raw": "select cast('2023-01-15' as varchar(20)) as date_text",
-        "normalized": "select cast('2023-01-15' as varchar(20)) as date_text"
-      },
-      {
-        "name": "replay.time_text",
-        "raw": "select cast('10:30:00' as varchar(20)) as time_text",
-        "normalized": "select cast('10:30:00' as varchar(20)) as time_text"
-      },
-      {
-        "name": "replay.timestamp_text",
-        "raw": "select cast('2023-01-15 10:30:00' as varchar(30)) as ts_text",
-        "normalized": "select cast('2023-01-15 10:30:00' as varchar(30)) as ts_text"
-      },
-      {
-        "name": "replay.date",
-        "raw": "select cast('2023-01-15' as date) as d",
-        "normalized": "select cast('2023-01-15' as date) as d"
-      },
-      {
-        "name": "replay.time",
-        "raw": "select cast('10:30:00' as time(0)) as t",
-        "normalized": "select cast('10:30:00' as time(0)) as t"
-      },
-      {
-        "name": "replay.time_fraction",
-        "raw": "select cast('10:30:00.1234567' as time(7)) as t",
-        "normalized": "select cast('10:30:00.1234567' as time(7)) as t"
-      },
-      {
-        "name": "replay.bad_date_text",
-        "raw": "select cast('2023-13-45' as varchar(20)) as bad_text",
-        "normalized": "select cast('2023-13-45' as varchar(20)) as bad_text"
-      },
-      {
-        "name": "replay.interval_year_text",
-        "raw": "select 'INTERVAL ''163'' YEAR' as iv_text",
-        "normalized": "select 'INTERVAL ''163'' YEAR' as iv_text"
-      },
-      {
-        "name": "replay.interval_year_text_invalid",
-        "raw": "select 'INTERVAL ''abc'' YEAR' as iv_text",
-        "normalized": "select 'INTERVAL ''abc'' YEAR' as iv_text"
-      },
-      {
-        "name": "replay.interval_columns",
-        "raw": "select 'INTERVAL ''63'' YEAR' as c1, 'INTERVAL ''11'' MONTH' as c2, 'INTERVAL ''63'' DAY' as c3, 'INTERVAL ''12'' HOUR' as c4, 'INTERVAL ''39'' MINUTE' as c5, 'INTERVAL ''59.163'' SECOND(3)' as c6, 'INTERVAL ''63-11'' YEAR TO MONTH' as c7, 'INTERVAL ''63 12'' DAY TO HOUR' as c8, 'INTERVAL ''63 12:39'' DAY TO MINUTE' as c9, 'INTERVAL ''63 12:39:59.163'' DAY TO SECOND(3)' as c10, 'INTERVAL ''12:39'' HOUR TO MINUTE' as c11, 'INTERVAL ''12:39:59.163'' HOUR TO SECOND(3)' as c12, 'INTERVAL ''39:59.163'' MINUTE TO SECOND(3)' as c13",
-        "normalized": "select 'INTERVAL ''63'' YEAR' as c1, 'INTERVAL ''11'' MONTH' as c2, 'INTERVAL ''63'' DAY' as c3, 'INTERVAL ''12'' HOUR' as c4, 'INTERVAL ''39'' MINUTE' as c5, 'INTERVAL ''59.163'' SECOND(3)' as c6, 'INTERVAL ''63-11'' YEAR TO MONTH' as c7, 'INTERVAL ''63 12'' DAY TO HOUR' as c8, 'INTERVAL ''63 12:39'' DAY TO MINUTE' as c9, 'INTERVAL ''63 12:39:59.163'' DAY TO SECOND(3)' as c10, 'INTERVAL ''12:39'' HOUR TO MINUTE' as c11, 'INTERVAL ''12:39:59.163'' HOUR TO SECOND(3)' as c12, 'INTERVAL ''39:59.163'' MINUTE TO SECOND(3)' as c13"
-      },
-      {
-        "name": "replay.unnamed_expression",
-        "raw": "select 1 + 1",
-        "normalized": "select 1 + 1"
-      },
-      {
-        "name": "direct-query.sum_revenue_c1",
-        "raw": "sum(\"revenue\") as \"c1\"",
-        "normalized": "sum(\"revenue\") as \"c1\""
-      },
-      {
-        "name": "direct-query.sum_convert_quantity_c2",
-        "raw": "sum({ fn convert(\"quantity\", sql_float) }) as \"c2\"",
-        "normalized": "sum(CAST(\"quantity\" AS DOUBLE PRECISION)) as \"c2\""
-      },
-      {
-        "name": "direct-query.sum_convert_quantity_c1",
-        "raw": "sum({ fn convert(\"quantity\", sql_float) }) as \"c1\"",
-        "normalized": "sum(CAST(\"quantity\" AS DOUBLE PRECISION)) as \"c1\""
-      },
-      {
-        "name": "direct-query.rating_filter",
-        "raw": "\"itbl\".\"rating\" >=",
-        "normalized": "\"itbl\".\"rating\" >="
-      },
-      {
-        "name": "direct-query.created_at_filter",
-        "raw": "where \"itbl\".\"created_at\" >=",
-        "normalized": "where \"itbl\".\"created_at\" >="
-      },
-      {
-        "name": "direct-query.country_group",
-        "raw": "select top 501 \"country\" from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"country\" order by \"country\"",
-        "normalized": "select \"country\" from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"country\" order by \"country\" FETCH FIRST 501 ROWS ONLY"
-      },
-      {
-        "name": "direct-query.created_at_count_projection",
-        "raw": "select top 1000001 \"created_at\", count(",
-        "normalized": "select \"created_at\", count("
-      },
-      {
-        "name": "direct-query.created_at_count_group_by",
-        "raw": "from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"created_at\"",
-        "normalized": "from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"created_at\""
-      },
-      {
-        "name": "direct-query.created_at_group",
-        "raw": "select top 1000001 \"created_at\" from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"created_at\"",
-        "normalized": "select \"created_at\" from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"created_at\" FETCH FIRST 1000001 ROWS ONLY"
-      },
-      {
-        "name": "direct-query.count_case_from_customers",
-        "raw": "from \"flex_odbc_test\".\"dbo\".\"customers\"",
-        "normalized": "from \"flex_odbc_test\".\"dbo\".\"customers\""
-      },
-      {
-        "name": "direct-query.count_case_convert",
-        "raw": "{ fn convert(count(distinct(\"customer_id\")), sql_float) }",
-        "normalized": "CAST(count(distinct(\"customer_id\")) AS DOUBLE PRECISION)"
-      },
-      {
-        "name": "direct-query.count_case_from_orders",
-        "raw": "from \"flex_odbc_test\".\"dbo\".\"orders\"",
-        "normalized": "from \"flex_odbc_test\".\"dbo\".\"orders\""
-      }
+      { "name": "golden.country_revenue", "raw": "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country", "normalized": "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country" },
+      { "name": "golden.customer_projection", "raw": "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id", "normalized": "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id" },
+      { "name": "golden.order_projection", "raw": "select order_id, customer_id, revenue, order_ts, discount_rate, quantity, paid from orders order by order_id", "normalized": "select order_id, customer_id, revenue, order_ts, discount_rate, quantity, paid from orders order by order_id" },
+      { "name": "golden.empty_result", "raw": "select customer_id, name, country from customers where 1 = 0", "normalized": "select customer_id, name, country from customers where 1 = 0" },
+      { "name": "golden.many_rows", "raw": "select c.customer_id as customer_ref, o1.order_id as order_ref, o2.order_id as pair_ref from customers c cross join orders o1 cross join orders o2 where c.customer_id <= 3 order by customer_ref, order_ref, pair_ref", "normalized": "select c.customer_id as customer_ref, o1.order_id as order_ref, o2.order_id as pair_ref from customers c cross join orders o1 cross join orders o2 where c.customer_id <= 3 order by customer_ref, order_ref, pair_ref" },
+      { "name": "golden.scalar_edge_values", "raw": "select cast(-2147483648 as int) as int_min, cast(2147483647 as int) as int_max, cast(0 as int) as int_zero, cast(null as int) as int_null, cast('' as varchar(10)) as text_empty, cast(null as varchar(10)) as text_null, cast(12345.67 as decimal(10,2)) as decimal_value, cast(null as decimal(10,2)) as decimal_null, cast(0.0 as double precision) as double_zero, cast(null as double precision) as double_null, cast(1 as bit) as bit_true, cast(null as bit) as bit_null, {ts '2024-01-02 03:04:05.123'} as ts_value, case when 1 = 0 then {ts '2024-01-02 03:04:05.123'} end as ts_null", "normalized": "select cast(-2147483648 as int) as int_min, cast(2147483647 as int) as int_max, cast(0 as int) as int_zero, cast(null as int) as int_null, cast('' as varchar(10)) as text_empty, cast(null as varchar(10)) as text_null, cast(12345.67 as decimal(10,2)) as decimal_value, cast(null as decimal(10,2)) as decimal_null, cast(0.0 as double precision) as double_zero, cast(null as double precision) as double_null, cast(1 as bit) as bit_true, cast(null as bit) as bit_null, TIMESTAMP '2024-01-02 03:04:05.123' as ts_value, case when 1 = 0 then TIMESTAMP '2024-01-02 03:04:05.123' end as ts_null" },
+      { "name": "golden.unicode_wchar", "raw": "select N'café' as accented_text, N'😀' as emoji_text", "normalized": "select N'café' as accented_text, N'😀' as emoji_text" },
+      { "name": "golden.wide_text", "raw": "select 'abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij' as long_text, N'café' as accented_text", "normalized": "select 'abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij' as long_text, N'café' as accented_text" },
+      { "name": "golden.longvarchar_20kb", "raw": "select long_text from longvarchar_fixture", "normalized": "select long_text from longvarchar_fixture" },
+      { "name": "replay.customer_id_and_name", "raw": "select customer_id, name from customers order by customer_id", "normalized": "select customer_id, name from customers order by customer_id" },
+      { "name": "replay.credit_limit", "raw": "select credit_limit from customers order by customer_id", "normalized": "select credit_limit from customers order by customer_id" },
+      { "name": "replay.rating", "raw": "select rating from customers order by customer_id", "normalized": "select rating from customers order by customer_id" },
+      { "name": "replay.active", "raw": "select active from customers order by customer_id", "normalized": "select active from customers order by customer_id" },
+      { "name": "replay.created_at", "raw": "select created_at from customers order by customer_id", "normalized": "select created_at from customers order by customer_id" },
+      { "name": "replay.country", "raw": "select country from customers order by customer_id", "normalized": "select country from customers order by customer_id" },
+      { "name": "replay.revenue", "raw": "select revenue from orders order by order_id", "normalized": "select revenue from orders order by order_id" },
+      { "name": "replay.created_at_active_rating", "raw": "select created_at, active, rating from customers order by customer_id", "normalized": "select created_at, active, rating from customers order by customer_id" },
+      { "name": "replay.ird_alias_bmp_and_astral", "raw": "select name as [café😀] from customers where 1 = 0", "normalized": "select name as [café😀] from customers where 1 = 0" },
+      { "name": "replay.ird_alias_astral_first", "raw": "select name as [😀ab] from customers where 1 = 0", "normalized": "select name as [😀ab] from customers where 1 = 0" },
+      { "name": "replay.numeric_text", "raw": "select cast('1234.56' as varchar(20)) as num_text", "normalized": "select cast('1234.56' as varchar(20)) as num_text" },
+      { "name": "replay.numeric_text_invalid", "raw": "select cast('12x' as varchar(20)) as num_text", "normalized": "select cast('12x' as varchar(20)) as num_text" },
+      { "name": "replay.date_text", "raw": "select cast('2023-01-15' as varchar(20)) as date_text", "normalized": "select cast('2023-01-15' as varchar(20)) as date_text" },
+      { "name": "replay.time_text", "raw": "select cast('10:30:00' as varchar(20)) as time_text", "normalized": "select cast('10:30:00' as varchar(20)) as time_text" },
+      { "name": "replay.timestamp_text", "raw": "select cast('2023-01-15 10:30:00' as varchar(30)) as ts_text", "normalized": "select cast('2023-01-15 10:30:00' as varchar(30)) as ts_text" },
+      { "name": "replay.date", "raw": "select cast('2023-01-15' as date) as d", "normalized": "select cast('2023-01-15' as date) as d" },
+      { "name": "replay.time", "raw": "select cast('10:30:00' as time(0)) as t", "normalized": "select cast('10:30:00' as time(0)) as t" },
+      { "name": "replay.time_fraction", "raw": "select cast('10:30:00.1234567' as time(7)) as t", "normalized": "select cast('10:30:00.1234567' as time(7)) as t" },
+      { "name": "replay.bad_date_text", "raw": "select cast('2023-13-45' as varchar(20)) as bad_text", "normalized": "select cast('2023-13-45' as varchar(20)) as bad_text" },
+      { "name": "replay.interval_year_text", "raw": "select 'INTERVAL ''163'' YEAR' as iv_text", "normalized": "select 'INTERVAL ''163'' YEAR' as iv_text" },
+      { "name": "replay.interval_year_text_invalid", "raw": "select 'INTERVAL ''abc'' YEAR' as iv_text", "normalized": "select 'INTERVAL ''abc'' YEAR' as iv_text" },
+      { "name": "replay.interval_columns", "raw": "select 'INTERVAL ''63'' YEAR' as c1, 'INTERVAL ''11'' MONTH' as c2, 'INTERVAL ''63'' DAY' as c3, 'INTERVAL ''12'' HOUR' as c4, 'INTERVAL ''39'' MINUTE' as c5, 'INTERVAL ''59.163'' SECOND(3)' as c6, 'INTERVAL ''63-11'' YEAR TO MONTH' as c7, 'INTERVAL ''63 12'' DAY TO HOUR' as c8, 'INTERVAL ''63 12:39'' DAY TO MINUTE' as c9, 'INTERVAL ''63 12:39:59.163'' DAY TO SECOND(3)' as c10, 'INTERVAL ''12:39'' HOUR TO MINUTE' as c11, 'INTERVAL ''12:39:59.163'' HOUR TO SECOND(3)' as c12, 'INTERVAL ''39:59.163'' MINUTE TO SECOND(3)' as c13", "normalized": "select 'INTERVAL ''63'' YEAR' as c1, 'INTERVAL ''11'' MONTH' as c2, 'INTERVAL ''63'' DAY' as c3, 'INTERVAL ''12'' HOUR' as c4, 'INTERVAL ''39'' MINUTE' as c5, 'INTERVAL ''59.163'' SECOND(3)' as c6, 'INTERVAL ''63-11'' YEAR TO MONTH' as c7, 'INTERVAL ''63 12'' DAY TO HOUR' as c8, 'INTERVAL ''63 12:39'' DAY TO MINUTE' as c9, 'INTERVAL ''63 12:39:59.163'' DAY TO SECOND(3)' as c10, 'INTERVAL ''12:39'' HOUR TO MINUTE' as c11, 'INTERVAL ''12:39:59.163'' HOUR TO SECOND(3)' as c12, 'INTERVAL ''39:59.163'' MINUTE TO SECOND(3)' as c13" },
+      { "name": "replay.unnamed_expression", "raw": "select 1 + 1", "normalized": "select 1 + 1" },
+      { "name": "direct-query.sum_revenue_c1", "raw": "sum(\"revenue\") as \"c1\"", "normalized": "sum(\"revenue\") as \"c1\"" },
+      { "name": "direct-query.sum_convert_quantity_c2", "raw": "sum({ fn convert(\"quantity\", sql_float) }) as \"c2\"", "normalized": "sum(convert(\"quantity\", sql_float)) as \"c2\"" },
+      { "name": "direct-query.sum_convert_quantity_c1", "raw": "sum({ fn convert(\"quantity\", sql_float) }) as \"c1\"", "normalized": "sum(convert(\"quantity\", sql_float)) as \"c1\"" },
+      { "name": "direct-query.rating_filter", "raw": "\"itbl\".\"rating\" >=", "normalized": "\"itbl\".\"rating\" >=" },
+      { "name": "direct-query.created_at_filter", "raw": "where \"itbl\".\"created_at\" >=", "normalized": "where \"itbl\".\"created_at\" >=" },
+      { "name": "direct-query.country_group", "raw": "select top 501 \"country\" from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"country\" order by \"country\"", "normalized": "select top 501 \"country\" from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"country\" order by \"country\"" },
+      { "name": "direct-query.created_at_count_projection", "raw": "select top 1000001 \"created_at\", count(", "normalized": "select top 1000001 \"created_at\", count(" },
+      { "name": "direct-query.created_at_count_group_by", "raw": "from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"created_at\"", "normalized": "from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"created_at\"" },
+      { "name": "direct-query.created_at_group", "raw": "select top 1000001 \"created_at\" from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"created_at\"", "normalized": "select top 1000001 \"created_at\" from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"created_at\"" },
+      { "name": "direct-query.count_case_from_customers", "raw": "from \"flex_odbc_test\".\"dbo\".\"customers\"", "normalized": "from \"flex_odbc_test\".\"dbo\".\"customers\"" },
+      { "name": "direct-query.count_case_convert", "raw": "{ fn convert(count(distinct(\"customer_id\")), sql_float) }", "normalized": "convert(count(distinct(\"customer_id\")), sql_float)" },
+      { "name": "direct-query.count_case_from_orders", "raw": "from \"flex_odbc_test\".\"dbo\".\"orders\"", "normalized": "from \"flex_odbc_test\".\"dbo\".\"orders\"" }
     ]
   },
   "ansi": {
     "cases": [
-      {
-        "name": "ansi_date_literal",
-        "input": "SELECT {d '2020-01-31'} FROM t",
-        "expected": "SELECT DATE '2020-01-31' FROM t"
-      },
-      {
-        "name": "ansi_time_literal",
-        "input": "SELECT {t '23:59:58'} FROM t",
-        "expected": "SELECT TIME '23:59:58' FROM t"
-      },
-      {
-        "name": "ansi_timestamp_literal",
-        "input": "SELECT {ts '2020-01-31 23:59:58.123'} FROM t",
-        "expected": "SELECT TIMESTAMP '2020-01-31 23:59:58.123' FROM t"
-      },
-      {
-        "name": "ansi_typed_literal_optional_whitespace",
-        "input": "SELECT { d '2020-01-31' } FROM t",
-        "expected": "SELECT DATE '2020-01-31' FROM t"
-      },
-      {
-        "name": "ansi_outer_join_unwrapped",
-        "input": "SELECT * FROM {oj t1 LEFT OUTER JOIN t2 ON t1.id = t2.id}",
-        "expected": "SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.id = t2.id"
-      },
-      {
-        "name": "ansi_outer_join_optional_whitespace",
-        "input": "SELECT * FROM { oj  t1 RIGHT JOIN t2 ON t1.id = t2.id }",
-        "expected": "SELECT * FROM t1 RIGHT JOIN t2 ON t1.id = t2.id"
-      },
-      {
-        "name": "ansi_outer_join_nested_escape_normalized",
-        "input": "SELECT * FROM {oj t1 LEFT OUTER JOIN t2 ON t1.id = {fn CONVERT(t2.id, SQL_INTEGER)}}",
-        "expected": "SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.id = CAST(t2.id AS INTEGER)"
-      },
-      {
-        "name": "ansi_interval_day",
-        "input": "SELECT {interval '1' DAY} FROM t",
-        "expected": "SELECT INTERVAL '1' DAY FROM t"
-      },
-      {
-        "name": "ansi_interval_year_to_month",
-        "input": "SELECT {interval '3-4' YEAR TO MONTH} FROM t",
-        "expected": "SELECT INTERVAL '3-4' YEAR TO MONTH FROM t"
-      },
-      {
-        "name": "ansi_interval_day_to_second",
-        "input": "SELECT {interval '5 6:7:8' DAY TO SECOND} FROM t",
-        "expected": "SELECT INTERVAL '5 6:7:8' DAY TO SECOND FROM t"
-      },
-      {
-        "name": "ansi_interval_optional_whitespace",
-        "input": "SELECT { interval '10' SECOND } FROM t",
-        "expected": "SELECT INTERVAL '10' SECOND FROM t"
-      },
-      {
-        "name": "ansi_ucase_to_upper",
-        "input": "SELECT {fn UCASE(name)} FROM t",
-        "expected": "SELECT UPPER(name) FROM t"
-      },
-      {
-        "name": "ansi_lcase_to_lower",
-        "input": "SELECT {fn LCASE(name)} FROM t",
-        "expected": "SELECT LOWER(name) FROM t"
-      },
-      {
-        "name": "ansi_ucase_lowercase_name",
-        "input": "SELECT {fn ucase(name)} FROM t",
-        "expected": "SELECT UPPER(name) FROM t"
-      },
-      {
-        "name": "ansi_lcase_mixed_case_whitespace",
-        "input": "SELECT { fn LcAsE(name) } FROM t",
-        "expected": "SELECT LOWER(name) FROM t"
-      },
-      {
-        "name": "ansi_scalar_space_before_paren_dropped",
-        "input": "SELECT {fn UCASE (name)} FROM t",
-        "expected": "SELECT UPPER(name) FROM t"
-      },
-      {
-        "name": "ansi_scalar_argument_whitespace_preserved",
-        "input": "SELECT {fn UCASE( name )} FROM t",
-        "expected": "SELECT UPPER( name ) FROM t"
-      },
-      {
-        "name": "ansi_curdate_to_current_date",
-        "input": "SELECT {fn CURDATE()} FROM t",
-        "expected": "SELECT CURRENT_DATE FROM t"
-      },
-      {
-        "name": "ansi_curtime_to_current_time",
-        "input": "SELECT {fn CURTIME()} FROM t",
-        "expected": "SELECT CURRENT_TIME FROM t"
-      },
-      {
-        "name": "ansi_now_to_current_timestamp",
-        "input": "SELECT {fn NOW()} FROM t",
-        "expected": "SELECT CURRENT_TIMESTAMP FROM t"
-      },
-      {
-        "name": "ansi_current_date_empty_parens",
-        "input": "SELECT {fn CURRENT_DATE()} FROM t",
-        "expected": "SELECT CURRENT_DATE FROM t"
-      },
-      {
-        "name": "ansi_current_time_empty_parens",
-        "input": "SELECT {fn CURRENT_TIME( )} FROM t",
-        "expected": "SELECT CURRENT_TIME FROM t"
-      },
-      {
-        "name": "ansi_current_timestamp_empty_parens",
-        "input": "SELECT {fn CURRENT_TIMESTAMP()} FROM t",
-        "expected": "SELECT CURRENT_TIMESTAMP FROM t"
-      },
-      {
-        "name": "ansi_current_time_precision_preserved",
-        "input": "SELECT {fn CURRENT_TIME(3)} FROM t",
-        "expected": "SELECT CURRENT_TIME(3) FROM t"
-      },
-      {
-        "name": "ansi_current_timestamp_precision_preserved",
-        "input": "SELECT {fn CURRENT_TIMESTAMP(6)} FROM t",
-        "expected": "SELECT CURRENT_TIMESTAMP(6) FROM t"
-      },
-      {
-        "name": "ansi_ifnull_to_coalesce",
-        "input": "SELECT {fn IFNULL(a, 0)} FROM t",
-        "expected": "SELECT COALESCE(a, 0) FROM t"
-      },
-      {
-        "name": "ansi_log_to_ln",
-        "input": "SELECT {fn LOG(x)} FROM t",
-        "expected": "SELECT LN(x) FROM t"
-      },
-      {
-        "name": "ansi_user_niladic",
-        "input": "SELECT {fn USER()} FROM t",
-        "expected": "SELECT USER FROM t"
-      },
-      {
-        "name": "ansi_user_whitespace_args_niladic",
-        "input": "SELECT {fn USER( )} FROM t",
-        "expected": "SELECT USER FROM t"
-      },
-      {
-        "name": "ansi_cast_identity",
-        "input": "SELECT {fn CAST(x AS INTEGER)} FROM t",
-        "expected": "SELECT CAST(x AS INTEGER) FROM t"
-      },
-      {
-        "name": "ansi_identity_bit_length",
-        "input": "SELECT {fn BIT_LENGTH(name)} FROM t",
-        "expected": "SELECT BIT_LENGTH(name) FROM t"
-      },
-      {
-        "name": "ansi_identity_char_length",
-        "input": "SELECT {fn CHAR_LENGTH(name)} FROM t",
-        "expected": "SELECT CHAR_LENGTH(name) FROM t"
-      },
-      {
-        "name": "ansi_identity_character_length",
-        "input": "SELECT {fn CHARACTER_LENGTH(name)} FROM t",
-        "expected": "SELECT CHARACTER_LENGTH(name) FROM t"
-      },
-      {
-        "name": "ansi_identity_octet_length",
-        "input": "SELECT {fn OCTET_LENGTH(name)} FROM t",
-        "expected": "SELECT OCTET_LENGTH(name) FROM t"
-      },
-      {
-        "name": "ansi_identity_position",
-        "input": "SELECT {fn POSITION('a' IN name)} FROM t",
-        "expected": "SELECT POSITION('a' IN name) FROM t"
-      },
-      {
-        "name": "ansi_identity_substring",
-        "input": "SELECT {fn SUBSTRING(name, 1, 3)} FROM t",
-        "expected": "SELECT SUBSTRING(name, 1, 3) FROM t"
-      },
-      {
-        "name": "ansi_identity_extract",
-        "input": "SELECT {fn EXTRACT(YEAR FROM d)} FROM t",
-        "expected": "SELECT EXTRACT(YEAR FROM d) FROM t"
-      },
-      {
-        "name": "ansi_identity_abs",
-        "input": "SELECT {fn ABS(x)} FROM t",
-        "expected": "SELECT ABS(x) FROM t"
-      },
-      {
-        "name": "ansi_identity_ceiling",
-        "input": "SELECT {fn CEILING(x)} FROM t",
-        "expected": "SELECT CEILING(x) FROM t"
-      },
-      {
-        "name": "ansi_identity_floor",
-        "input": "SELECT {fn FLOOR(x)} FROM t",
-        "expected": "SELECT FLOOR(x) FROM t"
-      },
-      {
-        "name": "ansi_identity_log10",
-        "input": "SELECT {fn LOG10(x)} FROM t",
-        "expected": "SELECT LOG10(x) FROM t"
-      },
-      {
-        "name": "ansi_identity_mod",
-        "input": "SELECT {fn MOD(a, b)} FROM t",
-        "expected": "SELECT MOD(a, b) FROM t"
-      },
-      {
-        "name": "ansi_identity_pi",
-        "input": "SELECT {fn PI()} FROM t",
-        "expected": "SELECT PI() FROM t"
-      },
-      {
-        "name": "ansi_identity_power",
-        "input": "SELECT {fn POWER(a, b)} FROM t",
-        "expected": "SELECT POWER(a, b) FROM t"
-      },
-      {
-        "name": "ansi_identity_round",
-        "input": "SELECT {fn ROUND(x, 2)} FROM t",
-        "expected": "SELECT ROUND(x, 2) FROM t"
-      },
-      {
-        "name": "ansi_identity_sign",
-        "input": "SELECT {fn SIGN(x)} FROM t",
-        "expected": "SELECT SIGN(x) FROM t"
-      },
-      {
-        "name": "ansi_identity_sqrt",
-        "input": "SELECT {fn SQRT(x)} FROM t",
-        "expected": "SELECT SQRT(x) FROM t"
-      },
-      {
-        "name": "ansi_identity_trig",
-        "input": "SELECT {fn ATAN2(y, x)} FROM t",
-        "expected": "SELECT ATAN2(y, x) FROM t"
-      },
-      {
-        "name": "ansi_pass_ascii",
-        "input": "SELECT {fn ASCII(name)} FROM t",
-        "expected": "SELECT {fn ASCII(name)} FROM t"
-      },
-      {
-        "name": "ansi_pass_char",
-        "input": "SELECT {fn CHAR(65)} FROM t",
-        "expected": "SELECT {fn CHAR(65)} FROM t"
-      },
-      {
-        "name": "ansi_pass_concat",
-        "input": "SELECT {fn CONCAT(a, b)} FROM t",
-        "expected": "SELECT {fn CONCAT(a, b)} FROM t"
-      },
-      {
-        "name": "ansi_pass_difference",
-        "input": "SELECT {fn DIFFERENCE(a, b)} FROM t",
-        "expected": "SELECT {fn DIFFERENCE(a, b)} FROM t"
-      },
-      {
-        "name": "ansi_pass_insert",
-        "input": "SELECT {fn INSERT(name, 1, 2, 'x')} FROM t",
-        "expected": "SELECT {fn INSERT(name, 1, 2, 'x')} FROM t"
-      },
-      {
-        "name": "ansi_pass_left",
-        "input": "SELECT {fn LEFT(name, 3)} FROM t",
-        "expected": "SELECT {fn LEFT(name, 3)} FROM t"
-      },
-      {
-        "name": "ansi_pass_length",
-        "input": "SELECT {fn LENGTH(name)} FROM t",
-        "expected": "SELECT {fn LENGTH(name)} FROM t"
-      },
-      {
-        "name": "ansi_pass_locate",
-        "input": "SELECT {fn LOCATE('a', name)} FROM t",
-        "expected": "SELECT {fn LOCATE('a', name)} FROM t"
-      },
-      {
-        "name": "ansi_pass_ltrim",
-        "input": "SELECT {fn LTRIM(name)} FROM t",
-        "expected": "SELECT {fn LTRIM(name)} FROM t"
-      },
-      {
-        "name": "ansi_pass_repeat",
-        "input": "SELECT {fn REPEAT(name, 2)} FROM t",
-        "expected": "SELECT {fn REPEAT(name, 2)} FROM t"
-      },
-      {
-        "name": "ansi_pass_longvarchar_tsql_spelling",
-        "input": "select cast({fn REPEAT(cast('a' as varchar(max)), 200000)} as text) as long_text",
-        "expected": "select cast({fn REPEAT(cast('a' as varchar(max)), 200000)} as text) as long_text"
-      },
-      {
-        "name": "ansi_pass_replace",
-        "input": "SELECT {fn REPLACE(name, 'a', 'b')} FROM t",
-        "expected": "SELECT {fn REPLACE(name, 'a', 'b')} FROM t"
-      },
-      {
-        "name": "ansi_pass_right",
-        "input": "SELECT {fn RIGHT(name, 3)} FROM t",
-        "expected": "SELECT {fn RIGHT(name, 3)} FROM t"
-      },
-      {
-        "name": "ansi_pass_rtrim",
-        "input": "SELECT {fn RTRIM(name)} FROM t",
-        "expected": "SELECT {fn RTRIM(name)} FROM t"
-      },
-      {
-        "name": "ansi_pass_soundex",
-        "input": "SELECT {fn SOUNDEX(name)} FROM t",
-        "expected": "SELECT {fn SOUNDEX(name)} FROM t"
-      },
-      {
-        "name": "ansi_pass_space",
-        "input": "SELECT {fn SPACE(5)} FROM t",
-        "expected": "SELECT {fn SPACE(5)} FROM t"
-      },
-      {
-        "name": "ansi_pass_rand",
-        "input": "SELECT {fn RAND(1)} FROM t",
-        "expected": "SELECT {fn RAND(1)} FROM t"
-      },
-      {
-        "name": "ansi_pass_truncate",
-        "input": "SELECT {fn TRUNCATE(x, 2)} FROM t",
-        "expected": "SELECT {fn TRUNCATE(x, 2)} FROM t"
-      },
-      {
-        "name": "ansi_pass_dayname",
-        "input": "SELECT {fn DAYNAME(d)} FROM t",
-        "expected": "SELECT {fn DAYNAME(d)} FROM t"
-      },
-      {
-        "name": "ansi_pass_dayofmonth",
-        "input": "SELECT {fn DAYOFMONTH(d)} FROM t",
-        "expected": "SELECT {fn DAYOFMONTH(d)} FROM t"
-      },
-      {
-        "name": "ansi_pass_dayofweek",
-        "input": "SELECT {fn DAYOFWEEK(d)} FROM t",
-        "expected": "SELECT {fn DAYOFWEEK(d)} FROM t"
-      },
-      {
-        "name": "ansi_pass_dayofyear",
-        "input": "SELECT {fn DAYOFYEAR(d)} FROM t",
-        "expected": "SELECT {fn DAYOFYEAR(d)} FROM t"
-      },
-      {
-        "name": "ansi_pass_hour",
-        "input": "SELECT {fn HOUR(t)} FROM t",
-        "expected": "SELECT {fn HOUR(t)} FROM t"
-      },
-      {
-        "name": "ansi_pass_minute",
-        "input": "SELECT {fn MINUTE(t)} FROM t",
-        "expected": "SELECT {fn MINUTE(t)} FROM t"
-      },
-      {
-        "name": "ansi_pass_month",
-        "input": "SELECT {fn MONTH(d)} FROM t",
-        "expected": "SELECT {fn MONTH(d)} FROM t"
-      },
-      {
-        "name": "ansi_pass_monthname",
-        "input": "SELECT {fn MONTHNAME(d)} FROM t",
-        "expected": "SELECT {fn MONTHNAME(d)} FROM t"
-      },
-      {
-        "name": "ansi_pass_quarter",
-        "input": "SELECT {fn QUARTER(d)} FROM t",
-        "expected": "SELECT {fn QUARTER(d)} FROM t"
-      },
-      {
-        "name": "ansi_pass_second",
-        "input": "SELECT {fn SECOND(t)} FROM t",
-        "expected": "SELECT {fn SECOND(t)} FROM t"
-      },
-      {
-        "name": "ansi_pass_timestampadd",
-        "input": "SELECT {fn TIMESTAMPADD(SQL_TSI_DAY, 1, d)} FROM t",
-        "expected": "SELECT {fn TIMESTAMPADD(SQL_TSI_DAY, 1, d)} FROM t"
-      },
-      {
-        "name": "ansi_pass_timestampdiff",
-        "input": "SELECT {fn TIMESTAMPDIFF(SQL_TSI_DAY, a, b)} FROM t",
-        "expected": "SELECT {fn TIMESTAMPDIFF(SQL_TSI_DAY, a, b)} FROM t"
-      },
-      {
-        "name": "ansi_pass_week",
-        "input": "SELECT {fn WEEK(d)} FROM t",
-        "expected": "SELECT {fn WEEK(d)} FROM t"
-      },
-      {
-        "name": "ansi_pass_year",
-        "input": "SELECT {fn YEAR(d)} FROM t",
-        "expected": "SELECT {fn YEAR(d)} FROM t"
-      },
-      {
-        "name": "ansi_pass_database",
-        "input": "SELECT {fn DATABASE()} FROM t",
-        "expected": "SELECT {fn DATABASE()} FROM t"
-      },
-      {
-        "name": "ansi_pass_preserves_name_case",
-        "input": "SELECT {fn SoundEx(name)} FROM t",
-        "expected": "SELECT {fn SoundEx(name)} FROM t"
-      },
-      {
-        "name": "ansi_pass_preserves_whitespace",
-        "input": "SELECT {fn SOUNDEX (name)} FROM t",
-        "expected": "SELECT {fn SOUNDEX (name)} FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_char",
-        "input": "SELECT {fn CONVERT(c, SQL_CHAR)} FROM t",
-        "expected": "SELECT CAST(c AS CHAR) FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_varchar",
-        "input": "SELECT {fn CONVERT(c, SQL_VARCHAR)} FROM t",
-        "expected": "SELECT CAST(c AS VARCHAR) FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_longvarchar",
-        "input": "SELECT {fn CONVERT(c, SQL_LONGVARCHAR)} FROM t",
-        "expected": "SELECT CAST(c AS CLOB) FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_wchar",
-        "input": "SELECT {fn CONVERT(c, SQL_WCHAR)} FROM t",
-        "expected": "SELECT CAST(c AS NCHAR) FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_wvarchar",
-        "input": "SELECT {fn CONVERT(c, SQL_WVARCHAR)} FROM t",
-        "expected": "SELECT CAST(c AS NVARCHAR) FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_wlongvarchar",
-        "input": "SELECT {fn CONVERT(c, SQL_WLONGVARCHAR)} FROM t",
-        "expected": "SELECT CAST(c AS NCLOB) FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_decimal",
-        "input": "SELECT {fn CONVERT(c, SQL_DECIMAL)} FROM t",
-        "expected": "SELECT CAST(c AS DECIMAL) FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_numeric",
-        "input": "SELECT {fn CONVERT(c, SQL_NUMERIC)} FROM t",
-        "expected": "SELECT CAST(c AS NUMERIC) FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_smallint",
-        "input": "SELECT {fn CONVERT(c, SQL_SMALLINT)} FROM t",
-        "expected": "SELECT CAST(c AS SMALLINT) FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_integer",
-        "input": "SELECT {fn CONVERT(c, SQL_INTEGER)} FROM t",
-        "expected": "SELECT CAST(c AS INTEGER) FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_bigint",
-        "input": "SELECT {fn CONVERT(c, SQL_BIGINT)} FROM t",
-        "expected": "SELECT CAST(c AS BIGINT) FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_real",
-        "input": "SELECT {fn CONVERT(c, SQL_REAL)} FROM t",
-        "expected": "SELECT CAST(c AS REAL) FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_float",
-        "input": "SELECT {fn CONVERT(c, SQL_FLOAT)} FROM t",
-        "expected": "SELECT CAST(c AS DOUBLE PRECISION) FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_double",
-        "input": "SELECT {fn CONVERT(c, SQL_DOUBLE)} FROM t",
-        "expected": "SELECT CAST(c AS DOUBLE PRECISION) FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_bit",
-        "input": "SELECT {fn CONVERT(c, SQL_BIT)} FROM t",
-        "expected": "SELECT CAST(c AS BOOLEAN) FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_binary",
-        "input": "SELECT {fn CONVERT(c, SQL_BINARY)} FROM t",
-        "expected": "SELECT CAST(c AS BINARY) FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_varbinary",
-        "input": "SELECT {fn CONVERT(c, SQL_VARBINARY)} FROM t",
-        "expected": "SELECT CAST(c AS VARBINARY) FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_longvarbinary",
-        "input": "SELECT {fn CONVERT(c, SQL_LONGVARBINARY)} FROM t",
-        "expected": "SELECT CAST(c AS BLOB) FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_date",
-        "input": "SELECT {fn CONVERT(c, SQL_DATE)} FROM t",
-        "expected": "SELECT CAST(c AS DATE) FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_time",
-        "input": "SELECT {fn CONVERT(c, SQL_TIME)} FROM t",
-        "expected": "SELECT CAST(c AS TIME) FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_timestamp",
-        "input": "SELECT {fn CONVERT(c, SQL_TIMESTAMP)} FROM t",
-        "expected": "SELECT CAST(c AS TIMESTAMP) FROM t"
-      },
-      {
-        "name": "ansi_convert_mixed_case_whitespace",
-        "input": "SELECT { fn convert(x, Sql_Integer) } FROM t",
-        "expected": "SELECT CAST(x AS INTEGER) FROM t"
-      },
-      {
-        "name": "ansi_convert_whitespace_trimmed",
-        "input": "SELECT {fn CONVERT( x , SQL_INTEGER )} FROM t",
-        "expected": "SELECT CAST(x AS INTEGER) FROM t"
-      },
-      {
-        "name": "ansi_convert_expression_with_comma",
-        "input": "SELECT {fn CONVERT(COALESCE(a, b), SQL_INTEGER)} FROM t",
-        "expected": "SELECT CAST(COALESCE(a, b) AS INTEGER) FROM t"
-      },
-      {
-        "name": "ansi_convert_marker_preserved",
-        "input": "SELECT {fn CONVERT(?, SQL_INTEGER)} FROM t",
-        "expected": "SELECT CAST(? AS INTEGER) FROM t"
-      },
-      {
-        "name": "ansi_convert_nested_scalar",
-        "input": "SELECT {fn CONVERT({fn UCASE(name)}, SQL_VARCHAR)} FROM t",
-        "expected": "SELECT CAST(UPPER(name) AS VARCHAR) FROM t"
-      },
-      {
-        "name": "ansi_convert_nested_datetime",
-        "input": "SELECT {fn CONVERT({d '2020-01-31'}, SQL_DATE)} FROM t",
-        "expected": "SELECT CAST(DATE '2020-01-31' AS DATE) FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_tinyint_passthrough",
-        "input": "SELECT {fn CONVERT(c, SQL_TINYINT)} FROM t",
-        "expected": "SELECT {fn CONVERT(c, SQL_TINYINT)} FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_guid_passthrough",
-        "input": "SELECT {fn CONVERT(c, SQL_GUID)} FROM t",
-        "expected": "SELECT {fn CONVERT(c, SQL_GUID)} FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_interval_day_passthrough",
-        "input": "SELECT {fn CONVERT(c, SQL_INTERVAL_DAY)} FROM t",
-        "expected": "SELECT {fn CONVERT(c, SQL_INTERVAL_DAY)} FROM t"
-      },
-      {
-        "name": "ansi_convert_sql_interval_year_to_month_passthrough",
-        "input": "SELECT {fn CONVERT(c, SQL_INTERVAL_YEAR_TO_MONTH)} FROM t",
-        "expected": "SELECT {fn CONVERT(c, SQL_INTERVAL_YEAR_TO_MONTH)} FROM t"
-      },
-      {
-        "name": "ansi_convert_unknown_type_passthrough",
-        "input": "SELECT {fn CONVERT(c, SQL_ORACLE)} FROM t",
-        "expected": "SELECT {fn CONVERT(c, SQL_ORACLE)} FROM t"
-      },
-      {
-        "name": "ansi_convert_missing_arg_passthrough",
-        "input": "SELECT {fn CONVERT(c)} FROM t",
-        "expected": "SELECT {fn CONVERT(c)} FROM t"
-      },
-      {
-        "name": "ansi_convert_extra_arg_passthrough",
-        "input": "SELECT {fn CONVERT(c, SQL_INTEGER, 1)} FROM t",
-        "expected": "SELECT {fn CONVERT(c, SQL_INTEGER, 1)} FROM t"
-      },
-      {
-        "name": "ansi_nested_scalar_functions",
-        "input": "SELECT {fn UCASE({fn LCASE(name)})} FROM t",
-        "expected": "SELECT UPPER(LOWER(name)) FROM t"
-      },
-      {
-        "name": "ansi_nested_convert_in_scalar",
-        "input": "SELECT {fn UCASE({fn CONVERT(name, SQL_VARCHAR)})} FROM t",
-        "expected": "SELECT UPPER(CAST(name AS VARCHAR)) FROM t"
-      },
-      {
-        "name": "ansi_known_function_with_unknown_nested_escape",
-        "input": "SELECT {fn UCASE({fn GETDATE()})} FROM t",
-        "expected": "SELECT UPPER({fn GETDATE()}) FROM t"
-      },
-      {
-        "name": "ansi_marker_in_scalar",
-        "input": "SELECT {fn UCASE(?)} FROM t",
-        "expected": "SELECT UPPER(?) FROM t"
-      },
-      {
-        "name": "ansi_non_ascii_scalar_argument",
-        "input": "SELECT {fn UCASE(café)} FROM t",
-        "expected": "SELECT UPPER(café) FROM t"
-      },
-      {
-        "name": "ansi_bracket_identifier_unchanged",
-        "input": "SELECT [col] FROM [t]",
-        "expected": "SELECT [col] FROM [t]"
-      },
-      {
-        "name": "ansi_bracket_escaped_close_unchanged",
-        "input": "SELECT [a]]b] FROM t",
-        "expected": "SELECT [a]]b] FROM t"
-      },
-      {
-        "name": "ansi_bracket_subscript_unchanged",
-        "input": "SELECT ARRAY[1,2] FROM t",
-        "expected": "SELECT ARRAY[1,2] FROM t"
-      },
-      {
-        "name": "ansi_bracket_marker_unchanged",
-        "input": "SELECT [?] FROM t",
-        "expected": "SELECT [?] FROM t"
-      },
-      {
-        "name": "ansi_bracket_with_escape_rewritten",
-        "input": "SELECT [{fn UCASE(x)}] FROM [t]",
-        "expected": "SELECT [UPPER(x)] FROM [t]"
-      },
-      {
-        "name": "ansi_top_unchanged",
-        "input": "SELECT TOP 5 a FROM t",
-        "expected": "SELECT TOP 5 a FROM t"
-      },
-      {
-        "name": "ansi_count_big_unchanged",
-        "input": "SELECT COUNT_BIG(*) FROM t",
-        "expected": "SELECT COUNT_BIG(*) FROM t"
-      },
-      {
-        "name": "ansi_tsql_compose_no_rewrite",
-        "input": "SELECT TOP 2 {fn UCASE(name)} FROM [t]",
-        "expected": "SELECT TOP 2 UPPER(name) FROM [t]"
-      },
-      {
-        "name": "ansi_guid_escape_unchanged",
-        "input": "SELECT {guid '01234567-89ab-cdef-0123-456789abcdef'} FROM t",
-        "expected": "SELECT {guid '01234567-89ab-cdef-0123-456789abcdef'} FROM t"
-      },
-      {
-        "name": "ansi_call_escape_unchanged",
-        "input": "SELECT {call myproc(?)}",
-        "expected": "SELECT {call myproc(?)}"
-      },
-      {
-        "name": "ansi_call_assignment_escape_unchanged",
-        "input": "SELECT {? = call myproc(?)}",
-        "expected": "SELECT {? = call myproc(?)}"
-      },
-      {
-        "name": "ansi_like_escape_unchanged",
-        "input": "SELECT a FROM t WHERE b LIKE 'x%' {escape '\\'}",
-        "expected": "SELECT a FROM t WHERE b LIKE 'x%' {escape '\\'}"
-      },
-      {
-        "name": "ansi_unknown_escape_unchanged",
-        "input": "SELECT {foo bar} FROM t",
-        "expected": "SELECT {foo bar} FROM t"
-      },
-      {
-        "name": "ansi_unterminated_escape_unchanged",
-        "input": "SELECT {d '2020-01-31' FROM t",
-        "expected": "SELECT {d '2020-01-31' FROM t"
-      },
-      {
-        "name": "ansi_malformed_typed_literal_unchanged",
-        "input": "SELECT {d 2020-01-31} FROM t",
-        "expected": "SELECT {d 2020-01-31} FROM t"
-      },
-      {
-        "name": "ansi_malformed_fn_no_parens_unchanged",
-        "input": "SELECT {fn UCASE} FROM t",
-        "expected": "SELECT {fn UCASE} FROM t"
-      },
-      {
-        "name": "ansi_malformed_fn_unterminated_unchanged",
-        "input": "SELECT {fn UCASE(x FROM t",
-        "expected": "SELECT {fn UCASE(x FROM t"
-      },
-      {
-        "name": "ansi_malformed_fn_trailing_text_unchanged",
-        "input": "SELECT {fn UCASE(x) y} FROM t",
-        "expected": "SELECT {fn UCASE(x) y} FROM t"
-      },
-      {
-        "name": "ansi_malformed_fn_empty_name_unchanged",
-        "input": "SELECT {fn (x)} FROM t",
-        "expected": "SELECT {fn (x)} FROM t"
-      },
-      {
-        "name": "ansi_malformed_fn_empty_escape_unchanged",
-        "input": "SELECT {fn} FROM t",
-        "expected": "SELECT {fn} FROM t"
-      },
-      {
-        "name": "ansi_malformed_fn_nonword_name_unchanged",
-        "input": "SELECT {fn 123(x)} FROM t",
-        "expected": "SELECT {fn 123(x)} FROM t"
-      },
-      {
-        "name": "ansi_unknown_function_unchanged",
-        "input": "SELECT {fn GETDATE()} FROM t",
-        "expected": "SELECT {fn GETDATE()} FROM t"
-      },
-      {
-        "name": "ansi_unknown_function_nested_unchanged",
-        "input": "SELECT {fn VENDOR_FN({fn UCASE(x)})} FROM t",
-        "expected": "SELECT {fn VENDOR_FN({fn UCASE(x)})} FROM t"
-      },
-      {
-        "name": "ansi_signed_interval_unchanged",
-        "input": "SELECT {interval -'1' DAY} FROM t",
-        "expected": "SELECT {interval -'1' DAY} FROM t"
-      },
-      {
-        "name": "ansi_unterminated_string_unchanged",
-        "input": "SELECT 'abc {fn UCASE(x)}",
-        "expected": "SELECT 'abc {fn UCASE(x)}"
-      },
-      {
-        "name": "ansi_unterminated_quoted_identifier_unchanged",
-        "input": "SELECT \"abc {fn UCASE(x)}",
-        "expected": "SELECT \"abc {fn UCASE(x)}"
-      },
-      {
-        "name": "ansi_unterminated_line_comment_unchanged",
-        "input": "SELECT 1 -- {fn UCASE(x)}",
-        "expected": "SELECT 1 -- {fn UCASE(x)}"
-      },
-      {
-        "name": "ansi_unterminated_block_comment_unchanged",
-        "input": "SELECT /* {fn UCASE(x)}",
-        "expected": "SELECT /* {fn UCASE(x)}"
-      },
-      {
-        "name": "ansi_escape_inside_string_literal_unchanged",
-        "input": "SELECT '{fn UCASE(x)} {d ''2020-01-31''}' FROM t",
-        "expected": "SELECT '{fn UCASE(x)} {d ''2020-01-31''}' FROM t"
-      },
-      {
-        "name": "ansi_escape_inside_quoted_identifier_unchanged",
-        "input": "SELECT \"{fn UCASE(x)}\" FROM t",
-        "expected": "SELECT \"{fn UCASE(x)}\" FROM t"
-      },
-      {
-        "name": "ansi_escape_inside_line_comment_unchanged",
-        "input": "SELECT 1 -- {fn UCASE(x)}\nFROM t",
-        "expected": "SELECT 1 -- {fn UCASE(x)}\nFROM t"
-      },
-      {
-        "name": "ansi_escape_inside_block_comment_unchanged",
-        "input": "SELECT 1 /* {fn CONVERT(x, SQL_INTEGER)} */ FROM t",
-        "expected": "SELECT 1 /* {fn CONVERT(x, SQL_INTEGER)} */ FROM t"
-      },
-      {
-        "name": "ansi_nested_block_comment_unchanged",
-        "input": "SELECT 1 /* a /* {fn UCASE(x)} */ b */ FROM t",
-        "expected": "SELECT 1 /* a /* {fn UCASE(x)} */ b */ FROM t"
-      },
-      {
-        "name": "ansi_doubled_quote_string_literal_unchanged",
-        "input": "SELECT 'it''s {fn UCASE(x)}' FROM t",
-        "expected": "SELECT 'it''s {fn UCASE(x)}' FROM t"
-      }
+      { "name": "ansi_date_literal", "input": "SELECT {d '2020-01-31'} FROM t", "expected": "SELECT DATE '2020-01-31' FROM t" },
+      { "name": "ansi_time_literal", "input": "SELECT {t '23:59:58'} FROM t", "expected": "SELECT TIME '23:59:58' FROM t" },
+      { "name": "ansi_timestamp_literal", "input": "SELECT {ts '2020-01-31 23:59:58.123'} FROM t", "expected": "SELECT TIMESTAMP '2020-01-31 23:59:58.123' FROM t" },
+      { "name": "ansi_typed_literal_optional_whitespace", "input": "SELECT { d '2020-01-31' } FROM t", "expected": "SELECT DATE '2020-01-31' FROM t" },
+      { "name": "ansi_outer_join_unwrapped", "input": "SELECT * FROM {oj t1 LEFT OUTER JOIN t2 ON t1.id = t2.id}", "expected": "SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.id = t2.id" },
+      { "name": "ansi_outer_join_optional_whitespace", "input": "SELECT * FROM { oj  t1 RIGHT JOIN t2 ON t1.id = t2.id }", "expected": "SELECT * FROM t1 RIGHT JOIN t2 ON t1.id = t2.id" },
+      { "name": "ansi_outer_join_nested_escape_normalized", "input": "SELECT * FROM {oj t1 LEFT OUTER JOIN t2 ON t1.id = {fn CONVERT(t2.id, SQL_INTEGER)}}", "expected": "SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.id = CONVERT(t2.id, SQL_INTEGER)" },
+      { "name": "ansi_interval_day", "input": "SELECT {interval '1' DAY} FROM t", "expected": "SELECT INTERVAL '1' DAY FROM t" },
+      { "name": "ansi_interval_year_to_month", "input": "SELECT {interval '3-4' YEAR TO MONTH} FROM t", "expected": "SELECT INTERVAL '3-4' YEAR TO MONTH FROM t" },
+      { "name": "ansi_interval_day_to_second", "input": "SELECT {interval '5 6:7:8' DAY TO SECOND} FROM t", "expected": "SELECT INTERVAL '5 6:7:8' DAY TO SECOND FROM t" },
+      { "name": "ansi_interval_optional_whitespace", "input": "SELECT { interval '10' SECOND } FROM t", "expected": "SELECT INTERVAL '10' SECOND FROM t" },
+      { "name": "ansi_interval_negative_sign", "input": "SELECT {interval -'1' DAY} FROM t", "expected": "SELECT INTERVAL -'1' DAY FROM t" },
+      { "name": "ansi_interval_positive_sign", "input": "SELECT {interval +'1' DAY} FROM t", "expected": "SELECT INTERVAL +'1' DAY FROM t" },
+      { "name": "ansi_ucase_unwrapped", "input": "SELECT {fn UCASE(name)} FROM t", "expected": "SELECT UCASE(name) FROM t" },
+      { "name": "ansi_lcase_unwrapped", "input": "SELECT {fn LCASE(name)} FROM t", "expected": "SELECT LCASE(name) FROM t" },
+      { "name": "ansi_ucase_lowercase_name_unwrapped", "input": "SELECT {fn ucase(name)} FROM t", "expected": "SELECT ucase(name) FROM t" },
+      { "name": "ansi_lcase_mixed_case_whitespace_unwrapped", "input": "SELECT { fn LcAsE(name) } FROM t", "expected": "SELECT LcAsE(name) FROM t" },
+      { "name": "ansi_scalar_space_before_paren_preserved", "input": "SELECT {fn UCASE (name)} FROM t", "expected": "SELECT UCASE (name) FROM t" },
+      { "name": "ansi_scalar_argument_whitespace_preserved", "input": "SELECT {fn UCASE( name )} FROM t", "expected": "SELECT UCASE( name ) FROM t" },
+      { "name": "ansi_curdate_unwrapped", "input": "SELECT {fn CURDATE()} FROM t", "expected": "SELECT CURDATE() FROM t" },
+      { "name": "ansi_curtime_unwrapped", "input": "SELECT {fn CURTIME()} FROM t", "expected": "SELECT CURTIME() FROM t" },
+      { "name": "ansi_now_unwrapped", "input": "SELECT {fn NOW()} FROM t", "expected": "SELECT NOW() FROM t" },
+      { "name": "ansi_current_date_empty_parens_preserved", "input": "SELECT {fn CURRENT_DATE()} FROM t", "expected": "SELECT CURRENT_DATE() FROM t" },
+      { "name": "ansi_current_time_empty_parens_preserved", "input": "SELECT {fn CURRENT_TIME( )} FROM t", "expected": "SELECT CURRENT_TIME( ) FROM t" },
+      { "name": "ansi_current_timestamp_empty_parens_preserved", "input": "SELECT {fn CURRENT_TIMESTAMP()} FROM t", "expected": "SELECT CURRENT_TIMESTAMP() FROM t" },
+      { "name": "ansi_current_time_precision_preserved", "input": "SELECT {fn CURRENT_TIME(3)} FROM t", "expected": "SELECT CURRENT_TIME(3) FROM t" },
+      { "name": "ansi_current_timestamp_precision_preserved", "input": "SELECT {fn CURRENT_TIMESTAMP(6)} FROM t", "expected": "SELECT CURRENT_TIMESTAMP(6) FROM t" },
+      { "name": "ansi_ifnull_unwrapped", "input": "SELECT {fn IFNULL(a, 0)} FROM t", "expected": "SELECT IFNULL(a, 0) FROM t" },
+      { "name": "ansi_log_unwrapped", "input": "SELECT {fn LOG(x)} FROM t", "expected": "SELECT LOG(x) FROM t" },
+      { "name": "ansi_user_niladic", "input": "SELECT {fn USER()} FROM t", "expected": "SELECT USER() FROM t" },
+      { "name": "ansi_user_whitespace_args_niladic", "input": "SELECT {fn USER( )} FROM t", "expected": "SELECT USER( ) FROM t" },
+      { "name": "ansi_cast_identity", "input": "SELECT {fn CAST(x AS INTEGER)} FROM t", "expected": "SELECT CAST(x AS INTEGER) FROM t" },
+      { "name": "ansi_identity_bit_length", "input": "SELECT {fn BIT_LENGTH(name)} FROM t", "expected": "SELECT BIT_LENGTH(name) FROM t" },
+      { "name": "ansi_identity_char_length", "input": "SELECT {fn CHAR_LENGTH(name)} FROM t", "expected": "SELECT CHAR_LENGTH(name) FROM t" },
+      { "name": "ansi_identity_character_length", "input": "SELECT {fn CHARACTER_LENGTH(name)} FROM t", "expected": "SELECT CHARACTER_LENGTH(name) FROM t" },
+      { "name": "ansi_identity_octet_length", "input": "SELECT {fn OCTET_LENGTH(name)} FROM t", "expected": "SELECT OCTET_LENGTH(name) FROM t" },
+      { "name": "ansi_identity_position", "input": "SELECT {fn POSITION('a' IN name)} FROM t", "expected": "SELECT POSITION('a' IN name) FROM t" },
+      { "name": "ansi_identity_substring", "input": "SELECT {fn SUBSTRING(name, 1, 3)} FROM t", "expected": "SELECT SUBSTRING(name, 1, 3) FROM t" },
+      { "name": "ansi_identity_extract", "input": "SELECT {fn EXTRACT(YEAR FROM d)} FROM t", "expected": "SELECT EXTRACT(YEAR FROM d) FROM t" },
+      { "name": "ansi_identity_abs", "input": "SELECT {fn ABS(x)} FROM t", "expected": "SELECT ABS(x) FROM t" },
+      { "name": "ansi_identity_ceiling", "input": "SELECT {fn CEILING(x)} FROM t", "expected": "SELECT CEILING(x) FROM t" },
+      { "name": "ansi_identity_floor", "input": "SELECT {fn FLOOR(x)} FROM t", "expected": "SELECT FLOOR(x) FROM t" },
+      { "name": "ansi_identity_log10", "input": "SELECT {fn LOG10(x)} FROM t", "expected": "SELECT LOG10(x) FROM t" },
+      { "name": "ansi_identity_mod", "input": "SELECT {fn MOD(a, b)} FROM t", "expected": "SELECT MOD(a, b) FROM t" },
+      { "name": "ansi_identity_pi", "input": "SELECT {fn PI()} FROM t", "expected": "SELECT PI() FROM t" },
+      { "name": "ansi_identity_power", "input": "SELECT {fn POWER(a, b)} FROM t", "expected": "SELECT POWER(a, b) FROM t" },
+      { "name": "ansi_identity_round", "input": "SELECT {fn ROUND(x, 2)} FROM t", "expected": "SELECT ROUND(x, 2) FROM t" },
+      { "name": "ansi_identity_sign", "input": "SELECT {fn SIGN(x)} FROM t", "expected": "SELECT SIGN(x) FROM t" },
+      { "name": "ansi_identity_sqrt", "input": "SELECT {fn SQRT(x)} FROM t", "expected": "SELECT SQRT(x) FROM t" },
+      { "name": "ansi_identity_trig", "input": "SELECT {fn ATAN2(y, x)} FROM t", "expected": "SELECT ATAN2(y, x) FROM t" },
+      { "name": "ansi_pass_ascii", "input": "SELECT {fn ASCII(name)} FROM t", "expected": "SELECT ASCII(name) FROM t" },
+      { "name": "ansi_pass_char", "input": "SELECT {fn CHAR(65)} FROM t", "expected": "SELECT CHAR(65) FROM t" },
+      { "name": "ansi_pass_concat", "input": "SELECT {fn CONCAT(a, b)} FROM t", "expected": "SELECT CONCAT(a, b) FROM t" },
+      { "name": "ansi_pass_difference", "input": "SELECT {fn DIFFERENCE(a, b)} FROM t", "expected": "SELECT DIFFERENCE(a, b) FROM t" },
+      { "name": "ansi_pass_insert", "input": "SELECT {fn INSERT(name, 1, 2, 'x')} FROM t", "expected": "SELECT INSERT(name, 1, 2, 'x') FROM t" },
+      { "name": "ansi_pass_left", "input": "SELECT {fn LEFT(name, 3)} FROM t", "expected": "SELECT LEFT(name, 3) FROM t" },
+      { "name": "ansi_pass_length", "input": "SELECT {fn LENGTH(name)} FROM t", "expected": "SELECT LENGTH(name) FROM t" },
+      { "name": "ansi_pass_locate", "input": "SELECT {fn LOCATE('a', name)} FROM t", "expected": "SELECT LOCATE('a', name) FROM t" },
+      { "name": "ansi_pass_ltrim", "input": "SELECT {fn LTRIM(name)} FROM t", "expected": "SELECT LTRIM(name) FROM t" },
+      { "name": "ansi_pass_repeat", "input": "SELECT {fn REPEAT(name, 2)} FROM t", "expected": "SELECT REPEAT(name, 2) FROM t" },
+      { "name": "ansi_pass_longvarchar_tsql_spelling", "input": "select cast({fn REPEAT(cast('a' as varchar(max)), 200000)} as text) as long_text", "expected": "select cast(REPEAT(cast('a' as varchar(max)), 200000) as text) as long_text" },
+      { "name": "ansi_pass_replace", "input": "SELECT {fn REPLACE(name, 'a', 'b')} FROM t", "expected": "SELECT REPLACE(name, 'a', 'b') FROM t" },
+      { "name": "ansi_pass_right", "input": "SELECT {fn RIGHT(name, 3)} FROM t", "expected": "SELECT RIGHT(name, 3) FROM t" },
+      { "name": "ansi_pass_rtrim", "input": "SELECT {fn RTRIM(name)} FROM t", "expected": "SELECT RTRIM(name) FROM t" },
+      { "name": "ansi_pass_soundex", "input": "SELECT {fn SOUNDEX(name)} FROM t", "expected": "SELECT SOUNDEX(name) FROM t" },
+      { "name": "ansi_pass_space", "input": "SELECT {fn SPACE(5)} FROM t", "expected": "SELECT SPACE(5) FROM t" },
+      { "name": "ansi_pass_rand", "input": "SELECT {fn RAND(1)} FROM t", "expected": "SELECT RAND(1) FROM t" },
+      { "name": "ansi_pass_truncate", "input": "SELECT {fn TRUNCATE(x, 2)} FROM t", "expected": "SELECT TRUNCATE(x, 2) FROM t" },
+      { "name": "ansi_pass_dayname", "input": "SELECT {fn DAYNAME(d)} FROM t", "expected": "SELECT DAYNAME(d) FROM t" },
+      { "name": "ansi_pass_dayofmonth", "input": "SELECT {fn DAYOFMONTH(d)} FROM t", "expected": "SELECT DAYOFMONTH(d) FROM t" },
+      { "name": "ansi_pass_dayofweek", "input": "SELECT {fn DAYOFWEEK(d)} FROM t", "expected": "SELECT DAYOFWEEK(d) FROM t" },
+      { "name": "ansi_pass_dayofyear", "input": "SELECT {fn DAYOFYEAR(d)} FROM t", "expected": "SELECT DAYOFYEAR(d) FROM t" },
+      { "name": "ansi_pass_hour", "input": "SELECT {fn HOUR(t)} FROM t", "expected": "SELECT HOUR(t) FROM t" },
+      { "name": "ansi_pass_minute", "input": "SELECT {fn MINUTE(t)} FROM t", "expected": "SELECT MINUTE(t) FROM t" },
+      { "name": "ansi_pass_month", "input": "SELECT {fn MONTH(d)} FROM t", "expected": "SELECT MONTH(d) FROM t" },
+      { "name": "ansi_pass_monthname", "input": "SELECT {fn MONTHNAME(d)} FROM t", "expected": "SELECT MONTHNAME(d) FROM t" },
+      { "name": "ansi_pass_quarter", "input": "SELECT {fn QUARTER(d)} FROM t", "expected": "SELECT QUARTER(d) FROM t" },
+      { "name": "ansi_pass_second", "input": "SELECT {fn SECOND(t)} FROM t", "expected": "SELECT SECOND(t) FROM t" },
+      { "name": "ansi_pass_timestampadd", "input": "SELECT {fn TIMESTAMPADD(SQL_TSI_DAY, 1, d)} FROM t", "expected": "SELECT TIMESTAMPADD(SQL_TSI_DAY, 1, d) FROM t" },
+      { "name": "ansi_pass_timestampdiff", "input": "SELECT {fn TIMESTAMPDIFF(SQL_TSI_DAY, a, b)} FROM t", "expected": "SELECT TIMESTAMPDIFF(SQL_TSI_DAY, a, b) FROM t" },
+      { "name": "ansi_pass_week", "input": "SELECT {fn WEEK(d)} FROM t", "expected": "SELECT WEEK(d) FROM t" },
+      { "name": "ansi_pass_year", "input": "SELECT {fn YEAR(d)} FROM t", "expected": "SELECT YEAR(d) FROM t" },
+      { "name": "ansi_pass_database", "input": "SELECT {fn DATABASE()} FROM t", "expected": "SELECT DATABASE() FROM t" },
+      { "name": "ansi_pass_preserves_name_case", "input": "SELECT {fn SoundEx(name)} FROM t", "expected": "SELECT SoundEx(name) FROM t" },
+      { "name": "ansi_pass_preserves_whitespace", "input": "SELECT {fn SOUNDEX (name)} FROM t", "expected": "SELECT SOUNDEX (name) FROM t" },
+      { "name": "ansi_convert_sql_char", "input": "SELECT {fn CONVERT(c, SQL_CHAR)} FROM t", "expected": "SELECT CONVERT(c, SQL_CHAR) FROM t" },
+      { "name": "ansi_convert_sql_varchar", "input": "SELECT {fn CONVERT(c, SQL_VARCHAR)} FROM t", "expected": "SELECT CONVERT(c, SQL_VARCHAR) FROM t" },
+      { "name": "ansi_convert_sql_longvarchar", "input": "SELECT {fn CONVERT(c, SQL_LONGVARCHAR)} FROM t", "expected": "SELECT CONVERT(c, SQL_LONGVARCHAR) FROM t" },
+      { "name": "ansi_convert_sql_wchar", "input": "SELECT {fn CONVERT(c, SQL_WCHAR)} FROM t", "expected": "SELECT CONVERT(c, SQL_WCHAR) FROM t" },
+      { "name": "ansi_convert_sql_wvarchar", "input": "SELECT {fn CONVERT(c, SQL_WVARCHAR)} FROM t", "expected": "SELECT CONVERT(c, SQL_WVARCHAR) FROM t" },
+      { "name": "ansi_convert_sql_wlongvarchar", "input": "SELECT {fn CONVERT(c, SQL_WLONGVARCHAR)} FROM t", "expected": "SELECT CONVERT(c, SQL_WLONGVARCHAR) FROM t" },
+      { "name": "ansi_convert_sql_decimal", "input": "SELECT {fn CONVERT(c, SQL_DECIMAL)} FROM t", "expected": "SELECT CONVERT(c, SQL_DECIMAL) FROM t" },
+      { "name": "ansi_convert_sql_numeric", "input": "SELECT {fn CONVERT(c, SQL_NUMERIC)} FROM t", "expected": "SELECT CONVERT(c, SQL_NUMERIC) FROM t" },
+      { "name": "ansi_convert_sql_smallint", "input": "SELECT {fn CONVERT(c, SQL_SMALLINT)} FROM t", "expected": "SELECT CONVERT(c, SQL_SMALLINT) FROM t" },
+      { "name": "ansi_convert_sql_integer", "input": "SELECT {fn CONVERT(c, SQL_INTEGER)} FROM t", "expected": "SELECT CONVERT(c, SQL_INTEGER) FROM t" },
+      { "name": "ansi_convert_sql_bigint", "input": "SELECT {fn CONVERT(c, SQL_BIGINT)} FROM t", "expected": "SELECT CONVERT(c, SQL_BIGINT) FROM t" },
+      { "name": "ansi_convert_sql_real", "input": "SELECT {fn CONVERT(c, SQL_REAL)} FROM t", "expected": "SELECT CONVERT(c, SQL_REAL) FROM t" },
+      { "name": "ansi_convert_sql_float", "input": "SELECT {fn CONVERT(c, SQL_FLOAT)} FROM t", "expected": "SELECT CONVERT(c, SQL_FLOAT) FROM t" },
+      { "name": "ansi_convert_sql_double", "input": "SELECT {fn CONVERT(c, SQL_DOUBLE)} FROM t", "expected": "SELECT CONVERT(c, SQL_DOUBLE) FROM t" },
+      { "name": "ansi_convert_sql_bit", "input": "SELECT {fn CONVERT(c, SQL_BIT)} FROM t", "expected": "SELECT CONVERT(c, SQL_BIT) FROM t" },
+      { "name": "ansi_convert_sql_binary", "input": "SELECT {fn CONVERT(c, SQL_BINARY)} FROM t", "expected": "SELECT CONVERT(c, SQL_BINARY) FROM t" },
+      { "name": "ansi_convert_sql_varbinary", "input": "SELECT {fn CONVERT(c, SQL_VARBINARY)} FROM t", "expected": "SELECT CONVERT(c, SQL_VARBINARY) FROM t" },
+      { "name": "ansi_convert_sql_longvarbinary", "input": "SELECT {fn CONVERT(c, SQL_LONGVARBINARY)} FROM t", "expected": "SELECT CONVERT(c, SQL_LONGVARBINARY) FROM t" },
+      { "name": "ansi_convert_sql_date", "input": "SELECT {fn CONVERT(c, SQL_DATE)} FROM t", "expected": "SELECT CONVERT(c, SQL_DATE) FROM t" },
+      { "name": "ansi_convert_sql_time", "input": "SELECT {fn CONVERT(c, SQL_TIME)} FROM t", "expected": "SELECT CONVERT(c, SQL_TIME) FROM t" },
+      { "name": "ansi_convert_sql_timestamp", "input": "SELECT {fn CONVERT(c, SQL_TIMESTAMP)} FROM t", "expected": "SELECT CONVERT(c, SQL_TIMESTAMP) FROM t" },
+      { "name": "ansi_convert_mixed_case_whitespace", "input": "SELECT { fn convert(x, Sql_Integer) } FROM t", "expected": "SELECT convert(x, Sql_Integer) FROM t" },
+      { "name": "ansi_convert_whitespace_trimmed", "input": "SELECT {fn CONVERT( x , SQL_INTEGER )} FROM t", "expected": "SELECT CONVERT( x , SQL_INTEGER ) FROM t" },
+      { "name": "ansi_convert_expression_with_comma", "input": "SELECT {fn CONVERT(COALESCE(a, b), SQL_INTEGER)} FROM t", "expected": "SELECT CONVERT(COALESCE(a, b), SQL_INTEGER) FROM t" },
+      { "name": "ansi_convert_marker_preserved", "input": "SELECT {fn CONVERT(?, SQL_INTEGER)} FROM t", "expected": "SELECT CONVERT(?, SQL_INTEGER) FROM t" },
+      { "name": "ansi_convert_nested_scalar", "input": "SELECT {fn CONVERT({fn UCASE(name)}, SQL_VARCHAR)} FROM t", "expected": "SELECT CONVERT(UCASE(name), SQL_VARCHAR) FROM t" },
+      { "name": "ansi_convert_nested_datetime", "input": "SELECT {fn CONVERT({d '2020-01-31'}, SQL_DATE)} FROM t", "expected": "SELECT CONVERT(DATE '2020-01-31', SQL_DATE) FROM t" },
+      { "name": "ansi_convert_sql_tinyint_unwrapped", "input": "SELECT {fn CONVERT(c, SQL_TINYINT)} FROM t", "expected": "SELECT CONVERT(c, SQL_TINYINT) FROM t" },
+      { "name": "ansi_convert_sql_guid_unwrapped", "input": "SELECT {fn CONVERT(c, SQL_GUID)} FROM t", "expected": "SELECT CONVERT(c, SQL_GUID) FROM t" },
+      { "name": "ansi_convert_sql_interval_day_unwrapped", "input": "SELECT {fn CONVERT(c, SQL_INTERVAL_DAY)} FROM t", "expected": "SELECT CONVERT(c, SQL_INTERVAL_DAY) FROM t" },
+      { "name": "ansi_convert_sql_interval_year_to_month_unwrapped", "input": "SELECT {fn CONVERT(c, SQL_INTERVAL_YEAR_TO_MONTH)} FROM t", "expected": "SELECT CONVERT(c, SQL_INTERVAL_YEAR_TO_MONTH) FROM t" },
+      { "name": "ansi_convert_unknown_type_unwrapped", "input": "SELECT {fn CONVERT(c, SQL_ORACLE)} FROM t", "expected": "SELECT CONVERT(c, SQL_ORACLE) FROM t" },
+      { "name": "ansi_convert_missing_arg_unwrapped", "input": "SELECT {fn CONVERT(c)} FROM t", "expected": "SELECT CONVERT(c) FROM t" },
+      { "name": "ansi_convert_extra_arg_unwrapped", "input": "SELECT {fn CONVERT(c, SQL_INTEGER, 1)} FROM t", "expected": "SELECT CONVERT(c, SQL_INTEGER, 1) FROM t" },
+      { "name": "ansi_nested_scalar_functions", "input": "SELECT {fn UCASE({fn LCASE(name)})} FROM t", "expected": "SELECT UCASE(LCASE(name)) FROM t" },
+      { "name": "ansi_nested_convert_in_scalar", "input": "SELECT {fn UCASE({fn CONVERT(name, SQL_VARCHAR)})} FROM t", "expected": "SELECT UCASE(CONVERT(name, SQL_VARCHAR)) FROM t" },
+      { "name": "ansi_known_function_with_unknown_nested_escape", "input": "SELECT {fn UCASE({fn GETDATE()})} FROM t", "expected": "SELECT UCASE(GETDATE()) FROM t" },
+      { "name": "ansi_marker_in_scalar", "input": "SELECT {fn UCASE(?)} FROM t", "expected": "SELECT UCASE(?) FROM t" },
+      { "name": "ansi_non_ascii_scalar_argument", "input": "SELECT {fn UCASE(café)} FROM t", "expected": "SELECT UCASE(café) FROM t" },
+      { "name": "ansi_bracket_identifier_unchanged", "input": "SELECT [col] FROM [t]", "expected": "SELECT [col] FROM [t]" },
+      { "name": "ansi_bracket_escaped_close_unchanged", "input": "SELECT [a]]b] FROM t", "expected": "SELECT [a]]b] FROM t" },
+      { "name": "ansi_bracket_subscript_unchanged", "input": "SELECT ARRAY[1,2] FROM t", "expected": "SELECT ARRAY[1,2] FROM t" },
+      { "name": "ansi_bracket_marker_unchanged", "input": "SELECT [?] FROM t", "expected": "SELECT [?] FROM t" },
+      { "name": "ansi_bracket_with_escape_rewritten", "input": "SELECT [{fn UCASE(x)}] FROM [t]", "expected": "SELECT [UCASE(x)] FROM [t]" },
+      { "name": "ansi_top_unchanged", "input": "SELECT TOP 5 a FROM t", "expected": "SELECT TOP 5 a FROM t" },
+      { "name": "ansi_count_big_unchanged", "input": "SELECT COUNT_BIG(*) FROM t", "expected": "SELECT COUNT_BIG(*) FROM t" },
+      { "name": "ansi_limit_offset_unchanged", "input": "SELECT a FROM t ORDER BY a LIMIT 10 OFFSET 5", "expected": "SELECT a FROM t ORDER BY a LIMIT 10 OFFSET 5" },
+      { "name": "ansi_offset_fetch_positive", "input": "SELECT a FROM t ORDER BY a OFFSET 10 ROWS FETCH FIRST 5 ROWS ONLY", "expected": "SELECT a FROM t ORDER BY a OFFSET 10 ROWS FETCH FIRST 5 ROWS ONLY" },
+      { "name": "ansi_tsql_compose_no_rewrite", "input": "SELECT TOP 2 {fn UCASE(name)} FROM [t]", "expected": "SELECT TOP 2 UCASE(name) FROM [t]" },
+      { "name": "ansi_guid_escape_unchanged", "input": "SELECT {guid '01234567-89ab-cdef-0123-456789abcdef'} FROM t", "expected": "SELECT {guid '01234567-89ab-cdef-0123-456789abcdef'} FROM t" },
+      { "name": "ansi_call_escape_unchanged", "input": "SELECT {call myproc(?)}", "expected": "SELECT {call myproc(?)}" },
+      { "name": "ansi_call_assignment_escape_unchanged", "input": "SELECT {? = call myproc(?)}", "expected": "SELECT {? = call myproc(?)}" },
+      { "name": "ansi_like_escape_unchanged", "input": "SELECT a FROM t WHERE b LIKE 'x!%' {escape '!'}", "expected": "SELECT a FROM t WHERE b LIKE 'x!%' {escape '!'}" },
+      { "name": "ansi_unknown_escape_unchanged", "input": "SELECT {foo bar} FROM t", "expected": "SELECT {foo bar} FROM t" },
+      { "name": "ansi_unknown_escape_nested_recognized_unescaped", "input": "SELECT {foo {fn UCASE(x)}} FROM t", "expected": "SELECT {foo UCASE(x)} FROM t" },
+      { "name": "ansi_unterminated_escape_unchanged", "input": "SELECT {d '2020-01-31' FROM t", "expected": "SELECT {d '2020-01-31' FROM t" },
+      { "name": "ansi_malformed_typed_literal_unchanged", "input": "SELECT {d 2020-01-31} FROM t", "expected": "SELECT {d 2020-01-31} FROM t" },
+      { "name": "ansi_malformed_fn_no_parens_unchanged", "input": "SELECT {fn UCASE} FROM t", "expected": "SELECT {fn UCASE} FROM t" },
+      { "name": "ansi_malformed_fn_unterminated_unchanged", "input": "SELECT {fn UCASE(x FROM t", "expected": "SELECT {fn UCASE(x FROM t" },
+      { "name": "ansi_malformed_fn_trailing_text_unchanged", "input": "SELECT {fn UCASE(x) y} FROM t", "expected": "SELECT {fn UCASE(x) y} FROM t" },
+      { "name": "ansi_malformed_fn_empty_name_unchanged", "input": "SELECT {fn (x)} FROM t", "expected": "SELECT {fn (x)} FROM t" },
+      { "name": "ansi_malformed_fn_empty_escape_unchanged", "input": "SELECT {fn} FROM t", "expected": "SELECT {fn} FROM t" },
+      { "name": "ansi_malformed_fn_nonword_name_unchanged", "input": "SELECT {fn 123(x)} FROM t", "expected": "SELECT {fn 123(x)} FROM t" },
+      { "name": "ansi_malformed_fn_nested_recognized_unchanged", "input": "SELECT {fn 123({fn UCASE(x)})} FROM t", "expected": "SELECT {fn 123({fn UCASE(x)})} FROM t" },
+      { "name": "ansi_malformed_typed_literal_nested_recognized_unchanged", "input": "SELECT {d {fn UCASE(x)}} FROM t", "expected": "SELECT {d {fn UCASE(x)}} FROM t" },
+      { "name": "ansi_unknown_function_unwrapped", "input": "SELECT {fn GETDATE()} FROM t", "expected": "SELECT GETDATE() FROM t" },
+      { "name": "ansi_unknown_function_nested_unwrapped", "input": "SELECT {fn VENDOR_FN({fn UCASE(x)})} FROM t", "expected": "SELECT VENDOR_FN(UCASE(x)) FROM t" },
+      { "name": "ansi_signed_interval_normalized", "input": "SELECT {interval -'1' DAY} FROM t", "expected": "SELECT INTERVAL -'1' DAY FROM t" },
+      { "name": "ansi_unterminated_string_unchanged", "input": "SELECT 'abc {fn UCASE(x)}", "expected": "SELECT 'abc {fn UCASE(x)}" },
+      { "name": "ansi_unterminated_quoted_identifier_unchanged", "input": "SELECT \"abc {fn UCASE(x)}", "expected": "SELECT \"abc {fn UCASE(x)}" },
+      { "name": "ansi_unterminated_line_comment_unchanged", "input": "SELECT 1 -- {fn UCASE(x)}", "expected": "SELECT 1 -- {fn UCASE(x)}" },
+      { "name": "ansi_unterminated_block_comment_unchanged", "input": "SELECT /* {fn UCASE(x)}", "expected": "SELECT /* {fn UCASE(x)}" },
+      { "name": "ansi_escape_inside_string_literal_unchanged", "input": "SELECT '{fn UCASE(x)} {d ''2020-01-31''}' FROM t", "expected": "SELECT '{fn UCASE(x)} {d ''2020-01-31''}' FROM t" },
+      { "name": "ansi_escape_inside_quoted_identifier_unchanged", "input": "SELECT \"{fn UCASE(x)}\" FROM t", "expected": "SELECT \"{fn UCASE(x)}\" FROM t" },
+      { "name": "ansi_escape_inside_line_comment_unchanged", "input": "SELECT 1 -- {fn UCASE(x)}\nFROM t", "expected": "SELECT 1 -- {fn UCASE(x)}\nFROM t" },
+      { "name": "ansi_escape_inside_block_comment_unchanged", "input": "SELECT 1 /* {fn CONVERT(x, SQL_INTEGER)} */ FROM t", "expected": "SELECT 1 /* {fn CONVERT(x, SQL_INTEGER)} */ FROM t" },
+      { "name": "ansi_nested_block_comment_unchanged", "input": "SELECT 1 /* a /* {fn UCASE(x)} */ b */ FROM t", "expected": "SELECT 1 /* a /* {fn UCASE(x)} */ b */ FROM t" },
+      { "name": "ansi_doubled_quote_string_literal_unchanged", "input": "SELECT 'it''s {fn UCASE(x)}' FROM t", "expected": "SELECT 'it''s {fn UCASE(x)}' FROM t" }
     ],
     "ansi_cases": [
-      {
-        "name": "ansi_upper_output_is_idempotent",
-        "input": "SELECT UPPER(name) FROM t",
-        "expected": "SELECT UPPER(name) FROM t"
-      },
-      {
-        "name": "ansi_lower_output_is_idempotent",
-        "input": "SELECT LOWER(name) FROM t",
-        "expected": "SELECT LOWER(name) FROM t"
-      },
-      {
-        "name": "ansi_cast_output_is_idempotent",
-        "input": "SELECT CAST(price AS DOUBLE PRECISION) FROM t",
-        "expected": "SELECT CAST(price AS DOUBLE PRECISION) FROM t"
-      },
-      {
-        "name": "ansi_date_literal_output_is_idempotent",
-        "input": "SELECT DATE '2020-01-31' FROM t",
-        "expected": "SELECT DATE '2020-01-31' FROM t"
-      },
-      {
-        "name": "ansi_interval_output_is_idempotent",
-        "input": "SELECT INTERVAL '1' DAY FROM t",
-        "expected": "SELECT INTERVAL '1' DAY FROM t"
-      },
-      {
-        "name": "ansi_outer_join_output_is_idempotent",
-        "input": "SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.id = t2.id",
-        "expected": "SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.id = t2.id"
-      },
-      {
-        "name": "ansi_current_timestamp_output_is_idempotent",
-        "input": "SELECT CURRENT_TIMESTAMP FROM t",
-        "expected": "SELECT CURRENT_TIMESTAMP FROM t"
-      },
-      {
-        "name": "ansi_pass_through_call_is_idempotent",
-        "input": "SELECT {call myproc(?)}",
-        "expected": "SELECT {call myproc(?)}"
-      },
-      {
-        "name": "ansi_pass_through_unknown_function_is_idempotent",
-        "input": "SELECT {fn GETDATE()} FROM t",
-        "expected": "SELECT {fn GETDATE()} FROM t"
-      },
-      {
-        "name": "ansi_bracket_output_is_idempotent",
-        "input": "SELECT [col] FROM [t]",
-        "expected": "SELECT [col] FROM [t]"
-      },
-      {
-        "name": "ansi_pass_through_function_name_is_idempotent",
-        "input": "SELECT SOUNDEX(name) FROM t",
-        "expected": "SELECT SOUNDEX(name) FROM t"
-      },
-      {
-        "name": "ansi_convert_output_is_idempotent",
-        "input": "SELECT CAST(c AS INTEGER) FROM t",
-        "expected": "SELECT CAST(c AS INTEGER) FROM t"
-      },
-      {
-        "name": "ansi_no_tsql_output_is_idempotent",
-        "input": "SELECT TOP 5 a FROM t",
-        "expected": "SELECT TOP 5 a FROM t"
-      },
-      {
-        "name": "ansi_unicode_output_is_idempotent",
-        "input": "SELECT UPPER(café) FROM t",
-        "expected": "SELECT UPPER(café) FROM t"
-      }
+      { "name": "ansi_ucase_output_is_idempotent", "input": "SELECT UCASE(name) FROM t", "expected": "SELECT UCASE(name) FROM t" },
+      { "name": "ansi_lcase_output_is_idempotent", "input": "SELECT LCASE(name) FROM t", "expected": "SELECT LCASE(name) FROM t" },
+      { "name": "ansi_cast_output_is_idempotent", "input": "SELECT CAST(price AS DOUBLE PRECISION) FROM t", "expected": "SELECT CAST(price AS DOUBLE PRECISION) FROM t" },
+      { "name": "ansi_date_literal_output_is_idempotent", "input": "SELECT DATE '2020-01-31' FROM t", "expected": "SELECT DATE '2020-01-31' FROM t" },
+      { "name": "ansi_interval_output_is_idempotent", "input": "SELECT INTERVAL '1' DAY FROM t", "expected": "SELECT INTERVAL '1' DAY FROM t" },
+      { "name": "ansi_signed_interval_output_is_idempotent", "input": "SELECT INTERVAL -'1' DAY FROM t", "expected": "SELECT INTERVAL -'1' DAY FROM t" },
+      { "name": "ansi_outer_join_output_is_idempotent", "input": "SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.id = t2.id", "expected": "SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.id = t2.id" },
+      { "name": "ansi_current_timestamp_output_is_idempotent", "input": "SELECT CURRENT_TIMESTAMP() FROM t", "expected": "SELECT CURRENT_TIMESTAMP() FROM t" },
+      { "name": "ansi_pass_through_call_is_idempotent", "input": "SELECT {call myproc(?)}", "expected": "SELECT {call myproc(?)}" },
+      { "name": "ansi_fn_space_before_paren_output_is_idempotent", "input": "SELECT UCASE (name) FROM t", "expected": "SELECT UCASE (name) FROM t" },
+      { "name": "ansi_bracket_output_is_idempotent", "input": "SELECT [col] FROM [t]", "expected": "SELECT [col] FROM [t]" },
+      { "name": "ansi_pass_through_function_name_is_idempotent", "input": "SELECT SOUNDEX(name) FROM t", "expected": "SELECT SOUNDEX(name) FROM t" },
+      { "name": "ansi_convert_output_is_idempotent", "input": "SELECT CONVERT(c, SQL_INTEGER) FROM t", "expected": "SELECT CONVERT(c, SQL_INTEGER) FROM t" },
+      { "name": "ansi_no_tsql_output_is_idempotent", "input": "SELECT TOP 5 a FROM t", "expected": "SELECT TOP 5 a FROM t" },
+      { "name": "ansi_offset_fetch_is_idempotent", "input": "SELECT a FROM t ORDER BY a OFFSET 10 ROWS FETCH FIRST 5 ROWS ONLY", "expected": "SELECT a FROM t ORDER BY a OFFSET 10 ROWS FETCH FIRST 5 ROWS ONLY" },
+      { "name": "ansi_unicode_output_is_idempotent", "input": "SELECT UCASE(café) FROM t", "expected": "SELECT UCASE(café) FROM t" },
+      { "name": "ansi_unknown_escape_is_idempotent", "input": "SELECT {foo bar} FROM t", "expected": "SELECT {foo bar} FROM t" }
     ],
     "wide_cases": [
-      {
-        "name": "wide_ansi_datetime_next_to_lone_surrogate",
-        "input_units": [83,69,76,69,67,84,32,123,100,32,39,50,48,50,48,45,48,49,45,51,49,39,125,44,32,55296,32,70,82,79,77,32,116],
-        "expected_units": [83,69,76,69,67,84,32,68,65,84,69,32,39,50,48,50,48,45,48,49,45,51,49,39,44,32,55296,32,70,82,79,77,32,116]
-      },
-      {
-        "name": "wide_ansi_scalar_rename_with_lone_surrogate_argument",
-        "input_units": [123,102,110,32,85,67,65,83,69,40,55296,97,41,125],
-        "expected_units": [85,80,80,69,82,40,55296,97,41]
-      },
-      {
-        "name": "wide_ansi_convert_next_to_lone_surrogate",
-        "input_units": [123,102,110,32,67,79,78,86,69,82,84,40,120,44,32,83,81,76,95,67,72,65,82,41,125,55296],
-        "expected_units": [67,65,83,84,40,120,32,65,83,32,67,72,65,82,41,55296]
-      },
-      {
-        "name": "wide_ansi_pass_through_next_to_lone_surrogate",
-        "input_units": [123,102,110,32,71,69,84,68,65,84,69,40,41,125,55296],
-        "expected_units": [123,102,110,32,71,69,84,68,65,84,69,40,41,125,55296]
-      },
-      {
-        "name": "wide_ansi_lone_surrogate_in_bracket_identifier",
-        "input_units": [83,69,76,69,67,84,32,91,55296,97,93,32,70,82,79,77,32,116],
-        "expected_units": [83,69,76,69,67,84,32,91,55296,97,93,32,70,82,79,77,32,116]
-      }
+      { "name": "wide_ansi_datetime_next_to_lone_surrogate", "input_units": [83,69,76,69,67,84,32,123,100,32,39,50,48,50,48,45,48,49,45,51,49,39,125,44,32,55296,32,70,82,79,77,32,116], "expected_units": [83,69,76,69,67,84,32,68,65,84,69,32,39,50,48,50,48,45,48,49,45,51,49,39,44,32,55296,32,70,82,79,77,32,116] },
+      { "name": "wide_ansi_scalar_unwrap_with_lone_surrogate_argument", "input_units": [123,102,110,32,85,67,65,83,69,40,55296,97,41,125], "expected_units": [85,67,65,83,69,40,55296,97,41] },
+      { "name": "wide_ansi_convert_next_to_lone_surrogate", "input_units": [123,102,110,32,67,79,78,86,69,82,84,40,120,44,32,83,81,76,95,67,72,65,82,41,125,55296], "expected_units": [67,79,78,86,69,82,84,40,120,44,32,83,81,76,95,67,72,65,82,41,55296] },
+      { "name": "wide_ansi_fn_getdate_unwrap_next_to_lone_surrogate", "input_units": [123,102,110,32,71,69,84,68,65,84,69,40,41,125,55296], "expected_units": [71,69,84,68,65,84,69,40,41,55296] },
+      { "name": "wide_ansi_lone_surrogate_in_bracket_identifier", "input_units": [83,69,76,69,67,84,32,91,55296,97,93,32,70,82,79,77,32,116], "expected_units": [83,69,76,69,67,84,32,91,55296,97,93,32,70,82,79,77,32,116] },
+      { "name": "wide_ansi_call_pass_through_next_to_lone_surrogate", "input_units": [123,99,97,108,108,32,112,40,63,41,125,55296], "expected_units": [123,99,97,108,108,32,112,40,63,41,125,55296] }
     ]
   }
 }

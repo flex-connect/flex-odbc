@@ -447,12 +447,14 @@ fn two_connections_under_one_environment_use_their_own_keys() {
     assert_eq!(return_code, SQL_SUCCESS);
     assert_eq!(alt_term, "alt-catalog");
 
-    let (return_code, default_sql, _) = native_sql(&library, handles.dbc, "SELECT [col] FROM [t]");
+    let input = "SELECT {fn UCASE(name)} FROM t";
+    let expected = "SELECT UCASE(name) FROM t";
+    let (return_code, default_sql, _) = native_sql(&library, handles.dbc, input);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(default_sql, "SELECT \"col\" FROM \"t\"");
-    let (return_code, alt_sql, _) = native_sql(&library, alt_dbc, "SELECT [col] FROM [t]");
+    assert_eq!(default_sql, expected);
+    let (return_code, alt_sql, _) = native_sql(&library, alt_dbc, input);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(alt_sql, "SELECT [col] FROM [t]");
+    assert_eq!(alt_sql, expected);
 
     assert_eq!(free_handle(&library, SQL_HANDLE_DBC, alt_dbc), SQL_SUCCESS);
     free_pair(&library, &handles);
@@ -818,12 +820,14 @@ fn sql_dialect_default_is_per_key_and_connection_override_wins() {
         driver_connect(&library, alt_dbc, &format!("DRIVER={SECOND_KEY};")),
         SQL_SUCCESS
     );
-    let (return_code, default_sql, _) = native_sql(&library, handles.dbc, "SELECT [col] FROM [t]");
+    let input = "SELECT {fn UCASE(name)} FROM t";
+    let expected = "SELECT UCASE(name) FROM t";
+    let (return_code, default_sql, _) = native_sql(&library, handles.dbc, input);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(default_sql, "SELECT \"col\" FROM \"t\"");
-    let (return_code, alt_sql, _) = native_sql(&library, alt_dbc, "SELECT [col] FROM [t]");
+    assert_eq!(default_sql, expected);
+    let (return_code, alt_sql, _) = native_sql(&library, alt_dbc, input);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(alt_sql, "SELECT [col] FROM [t]");
+    assert_eq!(alt_sql, expected);
 
     let alt_override_dbc = alloc_dbc(&library, handles.env);
     assert_eq!(
@@ -834,9 +838,9 @@ fn sql_dialect_default_is_per_key_and_connection_override_wins() {
         ),
         SQL_SUCCESS
     );
-    let (return_code, sql, _) = native_sql(&library, alt_override_dbc, "SELECT [col] FROM [t]");
+    let (return_code, sql, _) = native_sql(&library, alt_override_dbc, input);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(sql, "SELECT \"col\" FROM \"t\"");
+    assert_eq!(sql, expected);
 
     let default_override_dbc = alloc_dbc(&library, handles.env);
     assert_eq!(
@@ -847,9 +851,9 @@ fn sql_dialect_default_is_per_key_and_connection_override_wins() {
         ),
         SQL_SUCCESS
     );
-    let (return_code, sql, _) = native_sql(&library, default_override_dbc, "SELECT [col] FROM [t]");
+    let (return_code, sql, _) = native_sql(&library, default_override_dbc, input);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(sql, "SELECT [col] FROM [t]");
+    assert_eq!(sql, expected);
 
     assert_eq!(
         free_handle(&library, SQL_HANDLE_DBC, default_override_dbc),
@@ -931,9 +935,10 @@ fn two_sidecar_capabilities_differ_per_connection() {
     let (return_code, supported) = get_function_supported(&library, handles.dbc, SQL_API_SQLTABLES);
     assert_eq!(return_code, SQL_SUCCESS);
     assert_eq!(supported, SQL_TRUE);
-    let (return_code, default_sql, _) = native_sql(&library, handles.dbc, "SELECT [col] FROM [t]");
+    let input = "SELECT {fn UCASE(name)} FROM t";
+    let (return_code, default_sql, _) = native_sql(&library, handles.dbc, input);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(default_sql, "SELECT [col] FROM [t]");
+    assert_eq!(default_sql, input, "raw mode keeps the input unchanged");
 
     env_guard.set("MOCK_SIDECAR_MODE", "no-static-cursor");
     env_guard.set("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS", "SQLTABLES");
@@ -949,9 +954,9 @@ fn two_sidecar_capabilities_differ_per_connection() {
     let (return_code, supported) = get_function_supported(&library, alt_dbc, SQL_API_SQLTABLES);
     assert_eq!(return_code, SQL_SUCCESS);
     assert_eq!(supported, SQL_FALSE);
-    let (return_code, alt_sql, _) = native_sql(&library, alt_dbc, "SELECT [col] FROM [t]");
+    let (return_code, alt_sql, _) = native_sql(&library, alt_dbc, input);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(alt_sql, "SELECT \"col\" FROM \"t\"");
+    assert_eq!(alt_sql, "SELECT UCASE(name) FROM t");
 
     assert_eq!(free_handle(&library, SQL_HANDLE_DBC, alt_dbc), SQL_SUCCESS);
     free_pair(&library, &handles);

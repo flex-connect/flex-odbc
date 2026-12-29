@@ -651,32 +651,34 @@ The policy is synchronous and in-process, and must be cheap and non-blocking;
 an external decision service is out of scope. The SDKs ship no policy language,
 role model, or configuration file.
 
-# 5b. SQL text on the wire: normalized ANSI or raw opt-out
+# 5b. SQL text on the wire: dialect-neutral ODBC-escape normalization or raw opt-out
 
-By default the host normalizes SQL text before the wire (ADR 0022). Every
-SQL-bearing host entrypoint applies the connection's dialect profile before it
-builds the request, so `ExecDirectRequest.query` and `PrepareRequest.query`
+By default the host normalizes SQL text before the wire (ADR 0022, ADR 0043).
+Every SQL-bearing host entrypoint applies one dialect-neutral normalizer before
+it builds the request, so `ExecDirectRequest.query` and `PrepareRequest.query`
 carry the host-normalized text, and `SQLNativeSql`/`SQLNativeSqlW` return the
-same text host-locally with no round trip. The target is strict
-ANSI/non-ODBC; text the normalizer does not recognize passes through unchanged.
+same text host-locally with no round trip. The host tokenizes the query and
+unescapes recognized ODBC escape sequences only; it does not translate
+dialects or validate SQL, and text it does not recognize passes through
+unchanged. Sidecars own dialect-specific translation, including ODBC scalar
+function names and `SQL_*` type keywords.
 
 A sidecar that owns dialect handling can opt out with
 `HelloResponse.supports_raw_sql = 17` (proto3 default false = normalized; no
 `HelloRequest` mirror and no `PROTOCOL_VERSION` bump). When the bit is true the
-host forwards the application's raw SQL text and the profile's rewrites and
-translator are skipped, but the strict encoding validation still runs: invalid
-`CP_ACP` bytes in an ANSI entrypoint and a lone surrogate in a wide wire
-entrypoint are still `SQL_ERROR`/`22018` with no request. `SQLNativeSql`/
-`SQLNativeSqlW` return the raw text in that mode; `SQLNativeSqlW` still
-preserves lone surrogates.
+host forwards the application's raw SQL text with no unescaping or translator,
+but the strict encoding validation still runs: invalid `CP_ACP` bytes in an
+ANSI entrypoint and a lone surrogate in a wide wire entrypoint are still
+`SQL_ERROR`/`22018` with no request. `SQLNativeSql`/`SQLNativeSqlW` return the
+raw text in that mode; `SQLNativeSqlW` still preserves lone surrogates.
 
 The protocol version stays 1. `HelloResponse` field 12 formerly carried
 `supports_normalized_sql`; it is removed and reserved, so a sidecar must neither
 read nor advertise it.
 
-## Dialect profiles and `SqlDialect`
+## Dialect-neutral profile and `SqlDialect`
 
-The `SqlDialect` key selects the connection's input profile. The driver key
+The `SqlDialect` key stays accepted for compatibility. The driver key
 `SqlDialect` (absent, empty, or whitespace-only = `tsql`) is validated at
 configuration load; a connection-string or DSN `SqlDialect` value (ASCII
 case-insensitive key, explicit wins over the DSN) overrides it per connection.
@@ -684,58 +686,63 @@ Values are `tsql`, `postgres`, and `ansi` (trimmed, ASCII case-insensitive).
 An unknown non-empty value at either place is `SQL_ERROR`/`IM001` with no
 `connect` request.
 
-| Profile | Rewrites | Translator | Bracketed identifiers |
-|---|---|---|---|
-| `tsql` (default) | T-SQL rewrites plus the shared ODBC escape rewrite below | none | preserved (`[...]`) |
-| `ansi` | shared ODBC escape rewrite plus ANSI scalar mappings below; no T-SQL rewrites | none | not preserved (ordinary text) |
-| `postgres` | none (stage 1 pass-through) | none | not preserved |
+| Key | Profile | Bracketed identifiers |
+|---|---|---|
+| `tsql` (default) | shared ODBC escape rewrite | not preserved (`[` is ordinary text) |
+| `postgres` | same shared ODBC escape rewrite | not preserved (`[` is ordinary text) |
+| `ansi` | same shared ODBC escape rewrite | not preserved (`[` is ordinary text) |
 
-`tsql` applies the T-SQL rewrites (`TOP`, bracket identifiers, `COUNT_BIG`)
-plus the ODBC escape rewrite. `ansi` applies only the shared ODBC escape
-rewrite: ODBC escapes and Appendix E scalar functions map to their ANSI forms,
-`{call}`, `{? = call}`, `{escape}`, `{guid}`, unknown functions, and malformed
-escapes pass through unchanged, and there are no T-SQL rewrites (`[col]`,
-`TOP`, and `COUNT_BIG` stay literal). `postgres` stays stage-1 pass-through in
-this task (empty rewrite list, brackets not preserved); the PostgreSQL rewrites
-are a later stage. Under a profile that does not preserve bracketed
-identifiers, `[` is ordinary text, so `SQLNumParams` counts a `?` after it as a
-marker.
+Every `SqlDialect` value resolves to the same dialect-neutral profile: one ODBC
+escape rewrite and `ScanRules { bracket_identifiers: false }`.
+`Normalizer::name()` returns the configured key label (`tsql`, `postgres`, or
+`ansi`) as a configuration label only; it does not select different behavior.
+No configuration migration is required, but the switch is silent for existing
+users of non-default keys: `SqlDialect=ansi` users lose Appendix E function
+renames and `{fn CONVERT}` to `CAST` translation, `SqlDialect=postgres` users
+gain ODBC escape unescaping where the previous profile passed text through, and
+`SqlDialect=tsql` users lose the T-SQL `TOP`, `COUNT_BIG`, bracket-identifier,
+and `{fn CONVERT}` rewrites. No diagnostic or warning is emitted; sidecars key
+on the dialect-neutral text or advertise `supports_raw_sql`.
 
-`SQLNumParams` uses the same preserved-construct rules as the connection's
-profile: literals, double-quoted identifiers, comments, and — only when the
-profile preserves bracketed identifiers and the `bracket_starts_identifier`
-predicate holds — bracketed identifiers are skipped. Under `tsql`,
-`select [?] from t` reports 0; under `ansi`/`postgres`, brackets are ordinary
-text, so `select [?] from t`, `select ARRAY[?] from t`, `select [a]]?]`, and
-`select [abc ?` each report one marker. Markers inside string literals, quoted
-identifiers, and comments are not counted, while markers inside ODBC escapes
-are counted (the counter is escape-unaware): `select {fn UCASE(?)} from t`,
+`SQLNumParams` and the host `07002` marker check use the connection's
+`ScanRules`, with `bracket_identifiers: false` for every profile: string
+literals, double-quoted identifiers, and `--`/`/* */` comments are skipped, and
+`[` is ordinary text. `select [?] from t`, `select ARRAY[?] from t`,
+`select [a]]?]`, and `select [abc ?` each report one marker for every profile.
+Markers inside string literals, quoted identifiers, and comments are not
+counted, while markers inside ODBC escapes are counted (the counter is
+escape-unaware): `select {fn UCASE(?)} from t`,
 `select {fn CONVERT(?, SQL_INTEGER)} from t`, and `select {call myproc(?)}`
 each report 1, and `select {? = call myproc(?)}` reports 2. The count matches
 `SQLPrepare`'s prepared parameter count.
 
 ## What the host normalizes
 
-Every SQL-bearing host entrypoint applies the connection's profile before
+Every SQL-bearing host entrypoint applies the dialect-neutral normalizer before
 building a request: `SQLExecDirect`/`SQLExecDirectW`,
 `SQLPrepare`/`SQLPrepareW`, `SQLNativeSql`/`SQLNativeSqlW`, and any future path
 that forwards SQL text.
 
-The `tsql` normalizer is conservative, not a translator or validator:
+The normalizer tokenizes the query and unescapes recognized ODBC escape
+sequences only. It is conservative, not a dialect translator or validator:
 
-- It rewrites only the constructs in the tables below. Anything it does not
-  recognize passes through unchanged, byte for byte; it never rejects or
-  short-circuits a statement because the text does not parse.
-- It is idempotent: normalized ANSI in produces identical text out.
-- String literals, double-quoted and bracketed identifiers, and `--` / `/* */`
-  comments are preserved lexically, and `?` parameter markers stay in place and
-  in order.
-- It does no type analysis and no semantic rewriting. Where a rewrite would
-  need type information, the text is left alone.
-- Bracket-identifier escaping is decoded and re-encoded, not copied: `]]`
-  inside `[...]` denotes a literal `]`, written as `""` inside the ANSI
-  double-quoted identifier, and an embedded `"` in an already double-quoted
-  identifier is doubled.
+- It rewrites only the escapes in the table below. Anything it does not
+  recognize passes through unchanged, code unit for code unit; it never rejects
+  or short-circuits a statement because the text does not parse.
+- It is idempotent: normalized text in produces identical text out.
+- String literals, double-quoted identifiers, `--`/`/* */` comments, and `?`
+  parameter markers are preserved lexically, and markers stay in place and in
+  order. `[...]` brackets are ordinary text in every context and every profile:
+  `SELECT [col] FROM [t]`, `ARRAY[1,2]`, `[?]`, and
+  `SELECT [{fn UCASE(x)}] FROM [t]` keep their brackets, and a nested escape
+  inside brackets still unescapes.
+- It does no type analysis and no semantic rewriting. It removes no T-SQL
+  construct: `TOP`, `COUNT_BIG`, bracketed identifiers, and `LIMIT` pass
+  through unchanged. It renames no ODBC scalar function:
+  `{fn name(args)}` unwraps to `name(args)` with the name unchanged;
+  `{fn UCASE(x)}` becomes `UCASE(x)` and `{fn CONVERT(c, SQL_INTEGER)}`
+  becomes `CONVERT(c, SQL_INTEGER)`. `SQL_*` type keywords are ODBC-specific
+  and sidecar-owned.
 - The ANSI entrypoints decode `CP_ACP` once with `MB_ERR_INVALID_CHARS`. An
   invalid byte sequence is `SQL_ERROR`/`22018` with no request (a host
   decision; the reference is silent on statement-text encoding).
@@ -746,193 +753,90 @@ The `tsql` normalizer is conservative, not a translator or validator:
   surrogate is `SQL_ERROR`/`22018` with no request. `SQLNativeSqlW` stays
   host-local and preserves lone surrogates; it never round-trips through a
   Rust `String`.
-- Recursive rewrites are capped at `MAX_ESCAPE_DEPTH` (64). The outermost 64
-  nested rewrites apply; the 65th and deeper pass through verbatim (the whole
-  original span, no inner normalization). One O(n) brace/paren match table
-  makes `escape_span` and `find_matching_paren` O(1); `map_escape` does not
-  rescan the escape content; an unterminated `COUNT_BIG(` passes through
-  unchanged without scanning past the `(`.
+- Recursive escapes are capped at `MAX_ESCAPE_DEPTH` (64): the outermost 64
+  apply and the 65th and deeper pass through verbatim as their whole original
+  span with no inner normalization. One O(n) brace/paren match table makes
+  `escape_span` and `find_matching_paren` O(1); `map_escape` does not rescan
+  the escape content.
+- `SQL_ATTR_NOSCAN` is forwarded to the sidecar, and the host still unescapes
+  ODBC escapes when `SQL_NOSCAN_ON` is set (a pre-existing deviation tracked as
+  a follow-up).
 
-Rewrites:
+ODBC escape rewrites:
 
 | Input | Output | Notes |
 |---|---|---|
-| `SELECT TOP n ...`, `SELECT TOP (n) ...` | `... FETCH FIRST n ROWS ONLY` | Only a plain `TOP` whose operand is an integer literal in the outermost `SELECT`. Appended to that query; the host never invents an `ORDER BY`. Disqualified by a top-level `OFFSET`, `FETCH`, `LIMIT`, or a second top-level `TOP` (conservative case-insensitive word match), in addition to `;`, set operators, `OPTION`, `FOR`, and a trailing line comment. |
-| `[identifier]` | `"identifier"` | ANSI delimited identifier; see the escaping rules above. A `[` starts a bracketed identifier only when the immediately preceding code unit is start-of-input, whitespace, or one of `( , . ; + - * / % = < > ! & | ^ ~ { } :`; otherwise it is a subscript and passes through unchanged. |
-| `COUNT_BIG(<arg>)` | `CAST(COUNT(<arg>) AS BIGINT)` | T-SQL-only aggregate; `COUNT_BIG` returns `bigint`, so the cast preserves the value and type. Name matched case-insensitively with optional whitespace before `(`; `<arg>` is trimmed and normalized recursively. A schema-qualified name, an `OVER (...)` window, an empty argument list, or an unterminated argument passes through unchanged; comments count as whitespace in the qualification and `OVER` checks, but not before `(`. An unterminated `COUNT_BIG(` passes through unchanged without scanning past the `(`. |
-| `{ fn CONVERT(expr, sql_type) }` | `CAST(expr AS <ANSI type>)` | Explicit type map below. |
-| `{ fn name(args) }` (any other function) | `name(args)` | Braces and the `fn` keyword dropped; name and arguments unchanged. |
-| `{ d 'yyyy-mm-dd' }` | `DATE 'yyyy-mm-dd'` | |
-| `{ t 'hh:mm:ss[.f...]' }` | `TIME 'hh:mm:ss[.f...]'` | |
-| `{ ts 'yyyy-mm-dd hh:mm:ss[.f...]' }` | `TIMESTAMP 'yyyy-mm-dd hh:mm:ss[.f...]'` | |
-| `{ oj <joined-table> }` | `<joined-table>` | Braces unwrapped; the join syntax is already ANSI. |
-| `{ interval '...' <qualifier> }` | `INTERVAL '...' <qualifier>` | The braced form is the ODBC interval escape; the unbraced interval literal is ANSI. |
-| `catalog.schema.table` | Unchanged | Already ANSI. |
+| `{d 'yyyy-mm-dd'}` | `DATE 'yyyy-mm-dd'` | |
+| `{t 'hh:mm:ss[.f...]'}` | `TIME 'hh:mm:ss[.f...]'` | |
+| `{ts 'yyyy-mm-dd hh:mm:ss[.f...]'}` | `TIMESTAMP 'yyyy-mm-dd hh:mm:ss[.f...]'` | |
+| `{interval [+|-] '...' <qualifier>}` | `INTERVAL [+|-] '...' <qualifier>` | The optional sign is valid ODBC and is preserved: `{interval -'1' DAY}` becomes `INTERVAL -'1' DAY`. The body is normalized recursively. |
+| `{oj <joined-table>}` | `<joined-table>` | Braces unwrapped; the join syntax is already ANSI. Nested escapes are normalized. |
+| `{fn name(args)}` | `name(args)` | Braces and the `fn` keyword dropped; function name unchanged (no Appendix E renames, no `{fn CONVERT(...)}` to `CAST(...)`). Arguments are normalized recursively. The name starts with an ASCII letter or `_`; optional whitespace after `fn` is allowed and dropped; whitespace between the name and `(` is preserved. Parentheses must balance and no text may follow the closing `)`; arity is not validated (`{fn CONVERT(c)}` becomes `CONVERT(c)`). |
+| `{fn CONVERT(c, SQL_INTEGER)}` | `CONVERT(c, SQL_INTEGER)` | Just the generic `{fn}` unwrap; there is no type map, and `SQL_*` keywords stay for the sidecar. |
 
-Recursive rewrites (`COUNT_BIG`, `{interval}`, `{oj}`, generic `{fn}`, and
-`{fn CONVERT}`) are capped at `MAX_ESCAPE_DEPTH` (64). The outermost 64 nested
-rewrites apply; the 65th and deeper pass through verbatim (the whole original
-span, no inner normalization). The normalizer builds one O(n) brace/paren match
-table per statement, so `escape_span` and `find_matching_paren` are O(1) and
-`map_escape` does not rescan the escape content.
+Passed through unchanged and owned by the sidecar:
 
-`{fn CONVERT}` uses this type map, matched case-insensitively:
-
-| ODBC `sql_type` | ANSI target type |
-|---|---|
-| `SQL_CHAR` / `SQL_VARCHAR` / `SQL_LONGVARCHAR` | `CHAR` / `VARCHAR` / `CLOB` |
-| `SQL_WCHAR` / `SQL_WVARCHAR` / `SQL_WLONGVARCHAR` | `NCHAR` / `NVARCHAR` / `NCLOB` |
-| `SQL_DECIMAL` / `SQL_NUMERIC` | `DECIMAL` / `NUMERIC` |
-| `SQL_SMALLINT` / `SQL_INTEGER` / `SQL_BIGINT` | `SMALLINT` / `INTEGER` / `BIGINT` |
-| `SQL_REAL` / `SQL_FLOAT` / `SQL_DOUBLE` | `REAL` / `DOUBLE PRECISION` / `DOUBLE PRECISION` |
-| `SQL_BIT` | `BOOLEAN` |
-| `SQL_BINARY` / `SQL_VARBINARY` / `SQL_LONGVARBINARY` | `BINARY` / `VARBINARY` / `BLOB` |
-| `SQL_DATE` / `SQL_TIME` / `SQL_TIMESTAMP` | `DATE` / `TIME` / `TIMESTAMP` |
-
-A `sql_type` outside this map leaves the whole `{fn CONVERT(...)}` text
-unchanged.
-
-Passed through unchanged and owned by the sidecar: `{call ...}`,
-`{escape 'c'}`, and `{guid '...'}`. Translating `{call}` needs the database's
-procedure-call syntax, and translating `{escape}` means rewriting the
-associated `LIKE` predicate into an `ESCAPE` clause; the conservative
-normalizer does neither. `{guid '...'}` is supported only when the data source
-supports the GUID type.
-
-Forwarded unchanged: `+` for string concatenation (it is also numeric addition
-and needs types); vendor functions other than the mapped `COUNT_BIG`,
-`NVARCHAR` literals, and `OPTION (...)` clauses; and any construct the
-normalizer does not recognize. This includes the
-T-SQL-only constructs a former interim rule rejected: a statement-initial `SET`
-with a T-SQL session directive, a standalone `GO` line, an unquoted `#`/`##`
-temp-table identifier, a `0x` binary literal, the bare `uniqueidentifier` type,
-a `TOP` clause other than the mapped plain outermost `SELECT TOP n` /
-`TOP (n)`, and `ISNULL(...)` / `GETDATE()` calls. The sidecar owns executing or
-rejecting them.
+- `{call ...}`, `{? = call ...}`, `{escape 'c'}`, and `{guid '...'}` pass
+  through unchanged. Translating `{call}` needs the database's procedure-call
+  syntax; translating `{escape}` means rewriting the associated `LIKE`
+  predicate into an `ESCAPE` clause (its ANSI form is sidecar-owned here);
+  `{guid '...'}` is supported only when the data source supports the GUID
+  type.
+- Unknown escapes (`{foo ...}`) and malformed or unterminated recognized
+  escapes pass through unchanged. Only a recognized escape keyword (`d`, `t`,
+  `ts`, `fn`, `oj`, `interval`, `guid`, `call`, `escape`, or `{? = call}`)
+  starts an escape span; an unknown brace span is ordinary text, so a
+  recognized escape nested inside it still unescapes
+  (`{foo {fn UCASE(x)}}` becomes `{foo UCASE(x)}`). A recognized keyword with a
+  malformed body emits the whole span verbatim with no inner unescaping.
+  Malformed examples include an unterminated `{...}`, a missing or malformed
+  argument, trailing text before `}`, an empty or non-word function name,
+  `{fn 123(x)}`, `{fn UCASE(x) y}`, and an unterminated string literal. A
+  well-formed recognized escape nests recursively:
+  `{fn UCASE({fn GETDATE()})}` becomes `UCASE(GETDATE())`, and
+  `{fn VENDOR_FN({fn UCASE(x)})}` becomes `VENDOR_FN(UCASE(x))`.
+- T-SQL and other non-ANSI constructs pass through unchanged and are owned by
+  the sidecar: `SELECT TOP n ...`, `COUNT_BIG(...)`, `[identifier]` bracket
+  identifiers, `LIMIT N OFFSET M`, `+` string concatenation, `NVARCHAR`
+  literals, ODBC/vendor scalar function names such as `UCASE(...)` or
+  `CONVERT(...)`, `OPTION (...)` clauses, a statement-initial `SET` with a
+  T-SQL session directive, a standalone `GO` line, an unquoted `#`/`##`
+  temp-table identifier, a `0x` binary literal, and the bare
+  `uniqueidentifier` type. The sidecar owns executing, translating, or
+  rejecting them.
 
 A sidecar that cannot execute a construct that passed through answers `HYC00`
 (unsupported) or `HY000` with a diagnostic. Normalized mode is not a promise
 that the text is valid ANSI; the host is not a validator.
 
-### ANSI/ODBC profile (`SqlDialect=ansi`)
+### Sidecar-owned dialect translation
 
-The `ansi` profile uses the shared ODBC escape rewrite with brackets as
-ordinary text and no T-SQL rewrites. `[col]`, `[a]]b]`, `ARRAY[1,2]`, `TOP n`,
-and `COUNT_BIG(...)` stay literal, while an escape inside brackets rewrites
-(`SELECT [{fn UCASE(x)}] FROM [t]` becomes `SELECT [UPPER(x)] FROM [t]`).
+The host no longer translates ODBC scalar function names, `SQL_*` type
+keywords, or T-SQL constructs. A sidecar for a non-ODBC backend translates the
+host-normalized text (or advertises `supports_raw_sql`) and its marker parser
+matches the host `SQLNumParams` rules (`[` is ordinary text). For example, the
+Java H2 sample translates bracketed identifiers in identifier position to ANSI
+double-quoted identifiers before H2 execution: H2 has no bracketed identifier
+syntax, while the host leaves `[alias]` unchanged on the wire.
 
-Escape rewrites:
-
-| Escape | ANSI form |
-|---|---|
-| `{d 'yyyy-mm-dd'}` | `DATE 'yyyy-mm-dd'` |
-| `{t 'hh:mm:ss'}` | `TIME 'hh:mm:ss'` |
-| `{ts 'yyyy-mm-dd hh:mm:ss[.f...]'}` | `TIMESTAMP 'yyyy-mm-dd hh:mm:ss[.f...]'` |
-| `{oj outer-join}` | `outer-join` with nested escapes normalized |
-| `{interval 'value' qualifier}` | `INTERVAL 'value' qualifier` with the body normalized |
-| `{fn scalar-function}` | ANSI scalar form per the tables below |
-
-A signed interval (`{interval -'1' DAY}`) is malformed and passes through.
-
-ANSI scalar function renames (ASCII case-insensitive; emitted in canonical
-uppercase, whitespace between the name and `(` dropped, argument text preserved
-except nested escapes normalized):
-
-| ODBC name | ANSI form |
-|---|---|
-| `LCASE(expr)` | `LOWER(expr)` |
-| `UCASE(expr)` | `UPPER(expr)` |
-| `LOG(expr)` | `LN(expr)` |
-| `CURDATE()` | `CURRENT_DATE` |
-| `CURTIME()` | `CURRENT_TIME` |
-| `NOW()` | `CURRENT_TIMESTAMP` |
-| `IFNULL(a, b)` | `COALESCE(a, b)` |
-
-Niladic rule: for `CURRENT_DATE`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`, and
-`USER`, an empty or whitespace-only argument list emits the bare keyword
-(`{fn CURDATE()}` -> `CURRENT_DATE`, `{fn USER( )}` -> `USER`); a non-empty
-argument list is preserved (`{fn CURRENT_TIME(3)}` -> `CURRENT_TIME(3)`,
-`{fn CURRENT_TIMESTAMP(6)}` -> `CURRENT_TIMESTAMP(6)`).
-
-Identity ANSI names (braces and `fn` removed, canonical uppercase, arguments
-preserved with nested escapes normalized): `BIT_LENGTH`, `CHAR_LENGTH`,
-`CHARACTER_LENGTH`, `OCTET_LENGTH`, `POSITION`, `SUBSTRING`, `ABS`, `ACOS`,
-`ASIN`, `ATAN`, `ATAN2`, `CEILING`, `COS`, `COT`, `DEGREES`, `EXP`, `FLOOR`,
-`LOG10`, `MOD`, `PI`, `POWER`, `RADIANS`, `ROUND`, `SIGN`, `SIN`, `SQRT`,
-`TAN`, `CURRENT_DATE`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`, `EXTRACT`, `USER`,
-and `CAST`.
-
-`{fn CONVERT(value, sql_type)}` maps to `CAST(value AS <ANSI type>)` using the
-same 21-entry map as the T-SQL profile above (type matched case-insensitively;
-both arguments trimmed; `value` normalized recursively). `SQL_TINYINT`,
-`SQL_GUID`, `SQL_INTERVAL_*`, unknown types, wrong arity, and empty arguments
-leave the whole escape unchanged.
-
-Recognized Appendix E functions with no same-shape ANSI equivalent pass through
-unchanged (whole span, original name case and whitespace, nested escapes not
-normalized): `ASCII`, `CHAR`, `CONCAT`, `DIFFERENCE`, `INSERT`, `LEFT`,
-`LENGTH`, `LOCATE`, `LTRIM`, `REPEAT`, `REPLACE`, `RIGHT`, `RTRIM`, `SOUNDEX`,
-`SPACE`, `RAND`, `TRUNCATE`, `DAYNAME`, `DAYOFMONTH`, `DAYOFWEEK`, `DAYOFYEAR`,
-`HOUR`, `MINUTE`, `MONTH`, `MONTHNAME`, `QUARTER`, `SECOND`, `TIMESTAMPADD`,
-`TIMESTAMPDIFF`, `WEEK`, `YEAR`, and `DATABASE`. Per-function rationale:
-
-| Function | Pass-through rationale |
-| --- | --- |
-| `ASCII(expr)` | No ANSI/ODBC scalar name of the same shape; driver-defined Appendix E string function. |
-| `CHAR(code)` | No ANSI/ODBC scalar name of the same shape. |
-| `CONCAT(a, b)` | ANSI SQL uses the `||` operator, not a same-shape function. |
-| `DIFFERENCE(a, b)` | Soundex-specific; no ANSI SQL equivalent. |
-| `INSERT(s, start, len, t)` | ANSI has `OVERLAY`, different name and argument semantics. |
-| `LEFT(s, n)` | No ANSI/ODBC same-shape scalar name; driver-defined. |
-| `LENGTH(s)` | ANSI uses `CHAR_LENGTH`/`OCTET_LENGTH`; no ANSI `LENGTH` scalar. |
-| `LOCATE(a, b, start)` | ANSI uses `POSITION`, with different argument order and optional start. |
-| `LTRIM(s)` | ANSI SQL `TRIM(LEADING FROM s)` has a different shape. |
-| `REPEAT(s, n)` | No ANSI SQL same-shape function; driver-defined. |
-| `REPLACE(a, b, c)` | No ANSI/ODBC same-shape scalar name; driver-defined. |
-| `RIGHT(s, n)` | No ANSI/ODBC same-shape scalar name; driver-defined. |
-| `RTRIM(s)` | ANSI SQL `TRIM(TRAILING FROM s)` has a different shape. |
-| `SOUNDEX(s)` | Soundex-specific; no ANSI SQL equivalent. |
-| `SPACE(n)` | No ANSI SQL same-shape function; driver-defined. |
-| `RAND([n])` | Random-value semantics are driver-defined; no ANSI SQL equivalent. |
-| `TRUNCATE(x, n)` | No ANSI SQL same-shape scalar name; driver-defined. |
-| `DAYNAME(d)` | Locale-specific name; no ANSI SQL equivalent. |
-| `DAYOFMONTH(d)` | ANSI uses `EXTRACT(DAY FROM d)`; different shape. |
-| `DAYOFWEEK(d)` | No ANSI SQL equivalent; driver-defined week start. |
-| `DAYOFYEAR(d)` | No ANSI SQL equivalent. |
-| `HOUR(t)` | ANSI uses `EXTRACT(HOUR FROM t)`; different shape. |
-| `MINUTE(t)` | ANSI uses `EXTRACT(MINUTE FROM t)`; different shape. |
-| `MONTH(d)` | ANSI uses `EXTRACT(MONTH FROM d)`; different shape. |
-| `MONTHNAME(d)` | Locale-specific name; no ANSI SQL equivalent. |
-| `QUARTER(d)` | No ANSI SQL equivalent. |
-| `SECOND(t)` | ANSI uses `EXTRACT(SECOND FROM t)`; different shape. |
-| `TIMESTAMPADD(i, n, ts)` | ODBC interval extension; no ANSI SQL same-shape function. |
-| `TIMESTAMPDIFF(i, a, b)` | ODBC interval extension; no ANSI SQL same-shape function. |
-| `WEEK(d)` | Driver-defined week rules; no ANSI SQL equivalent. |
-| `YEAR(d)` | ANSI uses `EXTRACT(YEAR FROM d)`; different shape. |
-| `DATABASE()` | Driver-defined system function; no ANSI SQL equivalent. |
-
-`{call ...}`,
-`{? = call ...}`, `{escape 'c'}`, `{guid '...'}`, unknown escapes
-(`{foo ...}`), and malformed escapes (unterminated `{...}`, missing or
-malformed arguments, trailing text before `}`, empty or non-word function
-names, unterminated string literals) also pass through unchanged, including
-nested escapes in the span. An unknown function inside a known outer function
-leaves the inner span verbatim: `{fn UCASE({fn GETDATE()})}` ->
-`UPPER({fn GETDATE()})`.
-
-Nested escapes and scalar functions recurse under the same
-`MAX_ESCAPE_DEPTH` (64) cap; the 65th and deeper nested escape is emitted
-verbatim. Raw mode (`supports_raw_sql`) skips the profile entirely and returns
-the input unchanged (with strict encoding validation still enforced).
+Raw mode (`supports_raw_sql`) skips the normalizer entirely and returns the
+input unchanged (with strict encoding validation still enforced).
 
 ## Exact-text consumers must be rekeyed
 
 A sidecar that matches query text exactly—a query catalog, a dispatched case, a
-golden fixture—must key on the normalized text the host puts on the wire, not
-on the application's original T-SQL, and no lookup falls back to the raw text.
-The consumers rekeyed together are the mock's `REPLAY_CASES` and `GOLDEN_CASES`,
-the DirectQuery case fragments (the mock's embedded `direct-query-cases.json`),
-all three sample catalogs, and this guide. The capture itself is unchanged.
+golden fixture—must key on the dialect-neutral normalized text the host puts on
+the wire, not on the application's original SQL, and no lookup falls back to
+the raw text. Under ADR 0043 the normalized text leaves brackets bracketed,
+`{fn name(args)}` unwraps to `name(args)` with the name unchanged, and
+`{fn CONVERT(c, SQL_INTEGER)}` becomes `CONVERT(c, SQL_INTEGER)`; T-SQL `TOP`
+and `COUNT_BIG` stay literal. The consumers rekeyed together are the mock's
+`REPLAY_CASES` and `GOLDEN_CASES`, the DirectQuery case fragments (the mock's
+embedded `direct-query-cases.json`), all three sample catalogs, and this guide.
+Sidecars still keyed on the old T-SQL or Appendix E output must rekey to the
+dialect-neutral text or advertise `supports_raw_sql`; the Java H2 sample
+translates brackets to ANSI double-quoted identifiers before executing them on
+H2. The capture itself is unchanged.
 
 # 6. The request and response contract for every operation
 
