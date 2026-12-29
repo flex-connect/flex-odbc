@@ -35,7 +35,9 @@ use crate::odbc::result_set::{
 };
 use crate::odbc::*;
 use crate::platform::encode_ansi;
+use crate::sidecar::NotifyOutcome;
 use prost::Message as _;
+use std::sync::Arc;
 
 use super::catalog::{
     Ansi, ColumnPrivilegesCall, ColumnsCall, ForeignKeysCall, OdbcText, PrimaryKeysCall,
@@ -189,14 +191,17 @@ pub(super) fn install_catalog_reply(
 ///
 /// The reply and any IPC error are ignored; the local handle free decides the
 /// return code. The send runs under the fixed teardown deadline, not the DBC
-/// connection timeout, because the reply is discarded.
+/// connection timeout, because the reply is discarded. A failed send (directly
+/// or from a failed deferred write) records the statement on the connection so
+/// it is resent before the connection's next request.
 pub(super) fn notify_free_stmt(stmt: &handles::Statement) {
-    let dbc = stmt.connection();
-    let env = dbc.env();
+    let connection = Arc::clone(stmt.connection());
+    let env = connection.env();
     let statement_id = WireStmtId::from(stmt.handle()).get();
-    let outcome = env.notify(
+    let recorder_connection = Arc::clone(&connection);
+    let outcome = env.notify_with_orphan(
         "free_stmt",
-        dbc,
+        &connection,
         |connection_id| {
             request::Body::FreeStmt(FreeStmtRequest {
                 connection_id,
@@ -204,7 +209,13 @@ pub(super) fn notify_free_stmt(stmt: &handles::Statement) {
             })
         },
         Some(TEARDOWN_TIMEOUT),
+        Box::new(move |_frame, _error| {
+            recorder_connection.record_pending_statement_free(statement_id);
+        }),
     );
+    if matches!(outcome, NotifyOutcome::Failed(_)) {
+        connection.record_pending_statement_free(statement_id);
+    }
     env.record_teardown_failure("free_stmt", &outcome);
 }
 
@@ -496,6 +507,8 @@ mod tests {
     use crate::ipc::grpc::test_support::{TestServer, WAIT};
     use crate::odbc::ffi::SQLGetDiagRec;
     use crate::sidecar::Sidecar;
+    use crate::sidecar::SidecarConnector;
+    use crate::sidecar::test_support::{FakeSidecarClient, FakeSidecarConnector};
     use crate::transport::GrpcClientPlan;
 
     #[test]
@@ -3346,5 +3359,347 @@ mod tests {
         assert_eq!(release_cursor(&stmt, &dbc, &env, stmt_id), SQL_ERROR);
         assert_eq!(first_sql_state(stmt_id), "08S01");
         free_connected_statement(env_id, dbc_id, stmt_id);
+    }
+
+    fn teardown_fake_plan() -> GrpcClientPlan {
+        GrpcClientPlan {
+            uri_host: "127.0.0.1".to_owned(),
+            port: 443,
+            server_name: "localhost".to_owned(),
+            loopback: true,
+            cert_pem: None,
+            key_pem: None,
+            token: None,
+            token_property: None,
+            idle_timeout: None,
+            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
+            pin: None,
+            launch: None,
+        }
+    }
+
+    fn connected_fake_environment() -> (
+        Arc<handles::Environment>,
+        handles::EnvId,
+        Arc<handles::Connection>,
+        handles::DbcId,
+        Arc<FakeSidecarClient>,
+    ) {
+        let client = Arc::new(FakeSidecarClient::new());
+        client.push_reply(response::Body::Hello(HelloResponse {
+            version: PROTOCOL_VERSION,
+            ..Default::default()
+        }));
+        client.push_reply(response::Body::Operation(OperationResponse {
+            success: true,
+            ..Default::default()
+        }));
+        let connector: Arc<dyn SidecarConnector> =
+            Arc::new(FakeSidecarConnector::new(client.clone()));
+        let env_id = handles::alloc_env_with_connector(connector);
+        let env = handles::env_object(env_id).expect("env");
+        assert_eq!(
+            env.establish_with_plan(teardown_fake_plan())
+                .expect("establish"),
+            handles::EnvReady::Connected
+        );
+        let dbc_id = handles::alloc_dbc(env_id, handles::WireConnId::new(1)).expect("dbc");
+        let dbc = handles::get_dbc(dbc_id).expect("dbc");
+        dbc.mark_connected();
+        (env, env_id, dbc, dbc_id, client)
+    }
+
+    fn prepare_request(
+        env: &handles::Environment,
+        dbc: &handles::Connection,
+        client: &FakeSidecarClient,
+        statement_id: u64,
+    ) {
+        client.push_reply(response::Body::Operation(OperationResponse {
+            success: true,
+            ..Default::default()
+        }));
+        let reply = env.request_with_refresh(
+            dbc,
+            |connection_id| {
+                request::Body::Prepare(PrepareRequest {
+                    connection_id,
+                    statement_id,
+                    query: "select 1".to_owned(),
+                })
+            },
+            None,
+        );
+        assert!(reply.is_ok(), "prepare request: {reply:?}");
+    }
+
+    fn request_frames(client: &FakeSidecarClient) -> Vec<&'static str> {
+        client
+            .requests()
+            .into_iter()
+            .map(|(_, body)| match body {
+                request::Body::Hello(_) => "hello",
+                request::Body::AllocEnv(_) => "alloc_env",
+                request::Body::FreeStmt(_) => "free_stmt",
+                request::Body::Prepare(_) => "prepare",
+                _ => "other",
+            })
+            .collect()
+    }
+
+    fn free_stmt_requests(client: &FakeSidecarClient) -> Vec<(u64, u64)> {
+        client
+            .requests()
+            .into_iter()
+            .filter_map(|(_, body)| match body {
+                request::Body::FreeStmt(free) => Some((free.connection_id, free.statement_id)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn free_test_handles(
+        env_id: handles::EnvId,
+        dbc_id: handles::DbcId,
+        stmt_ids: &[handles::StmtId],
+    ) {
+        for stmt_id in stmt_ids {
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt_id.get()));
+        }
+        handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id.get()));
+        handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get()));
+    }
+
+    #[test]
+    fn failed_free_stmt_send_is_recorded_and_resent_before_the_next_request() {
+        let (env, env_id, dbc, dbc_id, client) = connected_fake_environment();
+        let stmt_id = handles::alloc_stmt(dbc_id).expect("stmt");
+        let stmt = handles::get_stmt(stmt_id).expect("stmt");
+        let statement_id = WireStmtId::from(stmt.handle()).get();
+
+        client.push_notify_outcome(NotifyOutcome::Failed(IpcError::Server {
+            request_id: 0,
+            code: "HY000".to_owned(),
+            message: "free_stmt failed".to_owned(),
+        }));
+        client.push_notify_outcome(NotifyOutcome::Sent);
+
+        notify_free_stmt(&stmt);
+
+        assert_eq!(dbc.pending_statement_frees(), vec![statement_id]);
+        assert!(
+            env.diags()
+                .records()
+                .iter()
+                .any(|record| record.state_str() == "08S01"),
+            "a failed free_stmt posts 08S01 on the environment"
+        );
+
+        prepare_request(&env, &dbc, &client, statement_id);
+        assert_eq!(
+            request_frames(&client),
+            vec!["hello", "alloc_env", "free_stmt", "free_stmt", "prepare"],
+            "the resend precedes the request frame"
+        );
+        assert_eq!(
+            free_stmt_requests(&client),
+            vec![(1, statement_id), (1, statement_id)],
+            "the resend reuses the connection and statement ids"
+        );
+        assert!(
+            dbc.pending_statement_frees().is_empty(),
+            "a successful resend clears the orphan"
+        );
+
+        prepare_request(&env, &dbc, &client, statement_id);
+        assert_eq!(
+            request_frames(&client),
+            vec![
+                "hello",
+                "alloc_env",
+                "free_stmt",
+                "free_stmt",
+                "prepare",
+                "prepare"
+            ],
+            "a cleared orphan is not resent again"
+        );
+        free_test_handles(env_id, dbc_id, &[stmt_id]);
+    }
+
+    #[test]
+    fn failed_free_stmt_resend_keeps_the_orphan_for_the_next_request() {
+        let (env, env_id, dbc, dbc_id, client) = connected_fake_environment();
+        let stmt_id = handles::alloc_stmt(dbc_id).expect("stmt");
+        let stmt = handles::get_stmt(stmt_id).expect("stmt");
+        let statement_id = WireStmtId::from(stmt.handle()).get();
+
+        client.push_notify_outcome(NotifyOutcome::Failed(IpcError::Closed));
+        client.push_notify_outcome(NotifyOutcome::Failed(IpcError::Closed));
+        client.push_notify_outcome(NotifyOutcome::Sent);
+
+        notify_free_stmt(&stmt);
+        assert_eq!(dbc.pending_statement_frees(), vec![statement_id]);
+
+        prepare_request(&env, &dbc, &client, statement_id);
+        assert_eq!(
+            request_frames(&client),
+            vec!["hello", "alloc_env", "free_stmt", "free_stmt", "prepare"],
+            "a failed resend keeps the orphan"
+        );
+        assert_eq!(dbc.pending_statement_frees(), vec![statement_id]);
+        let records = env.diags().records();
+        assert_eq!(
+            records.len(),
+            1,
+            "the failed resend replaces the 08S01 record"
+        );
+        assert_eq!(
+            records[0].state_str(),
+            "08S01",
+            "the failed resend posts 08S01"
+        );
+        assert!(
+            records[0]
+                .message
+                .contains("free_stmt teardown notice failed"),
+            "the diagnostic names the failed free_stmt notice"
+        );
+
+        prepare_request(&env, &dbc, &client, statement_id);
+        assert_eq!(
+            request_frames(&client),
+            vec![
+                "hello",
+                "alloc_env",
+                "free_stmt",
+                "free_stmt",
+                "prepare",
+                "free_stmt",
+                "prepare"
+            ],
+            "the following request retries the resend before its own frame"
+        );
+        assert!(dbc.pending_statement_frees().is_empty());
+
+        prepare_request(&env, &dbc, &client, statement_id);
+        assert_eq!(
+            request_frames(&client),
+            vec![
+                "hello",
+                "alloc_env",
+                "free_stmt",
+                "free_stmt",
+                "prepare",
+                "free_stmt",
+                "prepare",
+                "prepare"
+            ],
+            "a successful resend clears the orphan"
+        );
+        free_test_handles(env_id, dbc_id, &[stmt_id]);
+    }
+
+    #[test]
+    fn failed_deferred_free_stmt_write_is_recorded_and_resent() {
+        let (env, env_id, dbc, dbc_id, client) = connected_fake_environment();
+        let stmt_id = handles::alloc_stmt(dbc_id).expect("stmt");
+        let stmt = handles::get_stmt(stmt_id).expect("stmt");
+        let statement_id = WireStmtId::from(stmt.handle()).get();
+
+        client.push_notify_outcome(NotifyOutcome::Deferred);
+        notify_free_stmt(&stmt);
+        assert!(
+            dbc.pending_statement_frees().is_empty(),
+            "a deferred send records no orphan at call time"
+        );
+        assert!(
+            env.diags()
+                .records()
+                .iter()
+                .all(|record| record.state_str() != "08S01")
+        );
+        assert!(client.has_deferred_reporter());
+
+        client.fire_deferred_reporter(&IpcError::Closed);
+        assert_eq!(dbc.pending_statement_frees(), vec![statement_id]);
+        assert!(
+            env.diags()
+                .records()
+                .iter()
+                .any(|record| record.state_str() == "08S01"),
+            "the failed deferred write posts 08S01"
+        );
+
+        client.push_notify_outcome(NotifyOutcome::Sent);
+        prepare_request(&env, &dbc, &client, statement_id);
+        assert_eq!(
+            request_frames(&client),
+            vec!["hello", "alloc_env", "free_stmt", "free_stmt", "prepare"],
+            "the deferred failure orphan is resent before the next request"
+        );
+        assert!(dbc.pending_statement_frees().is_empty());
+
+        // A deferred write that does not report a failure records no orphan.
+        let second_id = handles::alloc_stmt(dbc_id).expect("stmt");
+        let second = handles::get_stmt(second_id).expect("stmt");
+        let second_statement_id = WireStmtId::from(second.handle()).get();
+        client.push_notify_outcome(NotifyOutcome::Deferred);
+        notify_free_stmt(&second);
+        assert!(dbc.pending_statement_frees().is_empty());
+        assert!(client.has_deferred_reporter());
+        prepare_request(&env, &dbc, &client, second_statement_id);
+        assert_eq!(
+            request_frames(&client),
+            vec![
+                "hello",
+                "alloc_env",
+                "free_stmt",
+                "free_stmt",
+                "prepare",
+                "free_stmt",
+                "prepare"
+            ],
+            "a deferred write that does not fail records no orphan"
+        );
+        assert!(dbc.pending_statement_frees().is_empty());
+        free_test_handles(env_id, dbc_id, &[stmt_id, second_id]);
+    }
+
+    #[test]
+    fn free_stmt_resend_also_drives_the_connection_request_path() {
+        let (env, env_id, dbc, dbc_id, client) = connected_fake_environment();
+        let stmt_id = handles::alloc_stmt(dbc_id).expect("stmt");
+        let stmt = handles::get_stmt(stmt_id).expect("stmt");
+        let statement_id = WireStmtId::from(stmt.handle()).get();
+
+        client.push_notify_outcome(NotifyOutcome::Failed(IpcError::Closed));
+        notify_free_stmt(&stmt);
+        assert_eq!(dbc.pending_statement_frees(), vec![statement_id]);
+
+        client.push_notify_outcome(NotifyOutcome::Sent);
+        client.push_reply(response::Body::Operation(OperationResponse {
+            success: true,
+            ..Default::default()
+        }));
+        let reply = env.request_with_connection(
+            &dbc,
+            |connection_id| {
+                request::Body::Prepare(PrepareRequest {
+                    connection_id,
+                    statement_id,
+                    query: "select 1".to_owned(),
+                })
+            },
+            None,
+        );
+        assert!(reply.is_ok());
+        assert_eq!(
+            request_frames(&client),
+            vec!["hello", "alloc_env", "free_stmt", "free_stmt", "prepare"],
+            "request_with_connection_then_on also flushes pending statement frees"
+        );
+        assert!(dbc.pending_statement_frees().is_empty());
+        free_test_handles(env_id, dbc_id, &[stmt_id]);
     }
 }

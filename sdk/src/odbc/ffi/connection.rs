@@ -1282,6 +1282,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                         }
                         dbc.clear_refresh_context();
                         dbc.clear_dbms_cache();
+                        dbc.clear_pending_statement_frees();
                         dbc.attributes().reset_autocommit();
                         handles::free_statements(handles::DbcId::from(dbc_id));
                         handles::free_descriptors(handles::DbcId::from(dbc_id));

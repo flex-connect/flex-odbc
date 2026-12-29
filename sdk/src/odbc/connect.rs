@@ -419,6 +419,7 @@ pub(in crate::odbc) fn terminate_browse_binding(dbc: &Connection) {
     dbc.bind_session(None);
     dbc.clear_refresh_context();
     dbc.clear_dbms_cache();
+    dbc.clear_pending_statement_frees();
     if connection_id != 0 && session.has_sidecar() {
         let _ = env.notify_on(
             &session,
@@ -1052,6 +1053,7 @@ fn bind_connection(
             dbc.bind_session(Some(Arc::clone(session)));
             dbc.set_connection_id(WireConnId::from(operation.connection_id));
             dbc.clear_dbms_cache();
+            dbc.clear_pending_statement_frees();
             if old_id != 0 && old_session.has_sidecar() {
                 let _ = env.notify_on(
                     &old_session,
