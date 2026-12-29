@@ -1334,8 +1334,9 @@ process on every machine:
   `-QueueNumber 1|2`, `-Status`, `-Progress`, and the lane stop sentinels.
   `scripts/queue-control.ps1` owns every operator mutation and the locked
   `-Checkpoint`; `scripts/queue-proposer.ps1` is the proposal-only planning
-  pass and never writes `tasks.json`; `scripts/queue-feeder.ps1` tops up a
-  drained lane through that proposal path and the add-only apply.
+  pass and never writes `tasks.json`; `scripts/queue-monitor.ps1` repairs
+  settled blocked tasks and tops up a drained lane through that proposal path
+  and the add-only apply.
 - `docs/queue-progress.md` — the progress-event contract between the task
   architect and `scripts/queue-runner.ps1`.
 - `docs/queue-lanes.md` — the lane model, the shared absolute `-QueuePath` and

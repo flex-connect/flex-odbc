@@ -20,12 +20,11 @@ One pass over the managed lanes (both by default):
    verdict, a timeout, or a failed verification the task stays blocked and the
    monitor backs off.
 
-2. Refill. Unless `-NoRefill` is passed, the pass runs the queue feeder's
-   `Invoke-FeederPass` for the managed lanes, so a lane whose runnable pending
-   depth is at or below `-Threshold` is topped up through
+2. Refill. Unless `-NoRefill` is passed, the pass tops up a lane whose runnable
+   pending depth is at or below `-Threshold` through
    `scripts/queue-proposer.ps1` and `scripts/queue-control.ps1 -AddsOnly`.
-   The feeder's cooldown and zero-gain backoff state lives in this process, so
-   a watch-mode monitor does not rerun the proposer every pass.
+   The cooldown and zero-gain backoff state lives in this process, so a
+   watch-mode monitor does not rerun the proposer every pass.
 
 The monitor never writes `tasks.json` itself: every mutation goes through
 `scripts/queue-control.ps1` under its lock. It reads the queue without the
@@ -51,14 +50,14 @@ Delay between passes in watch mode. Default: 60.
 Run one pass and exit.
 
 .PARAMETER DryRun
-Log each lane's repair decision and the feeder decision without creating a
+Log each lane's repair decision and the refill decision without creating a
 worktree, spawning `claude -p`, or writing the queue.
 
 .PARAMETER NoRepair
 Skip the repair half of the pass.
 
 .PARAMETER NoRefill
-Skip the feeder half of the pass.
+Skip the refill half of the pass.
 
 .PARAMETER RepairCooldownMinutes
 Minimum wait between repair attempts for the same task and block fingerprint.
@@ -72,17 +71,17 @@ process. A changed fingerprint resets the count. Default: 2.
 Timeout for one `claude -p --agent queue-repair` child. Default: 60.
 
 .PARAMETER Threshold
-Feeder threshold: top up a lane whose runnable pending depth is at or below
+Refill threshold: top up a lane whose runnable pending depth is at or below
 this value. Default: 2.
 
 .PARAMETER Count
-Feeder count: maximum add operations requested per top-up. Default: 2.
+Refill count: maximum add operations requested per top-up. Default: 2.
 
 .PARAMETER CooldownMinutes
-Feeder base cooldown between top-ups. Default: 15.
+Refill base cooldown between top-ups. Default: 15.
 
 .PARAMETER MaxCooldownMinutes
-Feeder cap for the doubled zero-gain cooldown. Default: 240.
+Refill cap for the doubled zero-gain cooldown. Default: 240.
 
 .PARAMETER SelfTest
 Run the deterministic self-tests and exit.
@@ -122,9 +121,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# Dot-sourcing the runner and the feeder rebinds same-named variables from
-# their param blocks ($QueuePath, $Lane, $Count, $Threshold, $Once, ...), so
-# keep our own bound values first and restore them afterwards.
+# Dot-sourcing the runner rebinds same-named variables from its param block
+# ($QueuePath, $Once, ...), so keep our own bound values first and restore
+# them afterwards.
 $monitorQueuePath = $QueuePath
 $monitorLane = $Lane
 $monitorIntervalSeconds = $IntervalSeconds
@@ -142,10 +141,9 @@ $monitorMaxCooldownMinutes = $MaxCooldownMinutes
 $monitorSelfTest = [bool]$SelfTest
 $monitorScriptRoot = $PSScriptRoot
 
-# Load the queue helpers from the runner and the feeder. Neither main
-# entrypoint runs when the file is dot-sourced.
+# Load the queue helpers from the runner. Its main entrypoint does not run when
+# the file is dot-sourced.
 . (Join-Path $PSScriptRoot 'queue-runner.ps1')
-. (Join-Path $PSScriptRoot 'queue-feeder.ps1')
 
 $QueuePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($monitorQueuePath)
 $Lane = $monitorLane
@@ -164,6 +162,8 @@ $MaxCooldownMinutes = $monitorMaxCooldownMinutes
 $SelfTest = $monitorSelfTest
 $script:MonitorScriptRoot = $monitorScriptRoot
 $script:MonitorRepairState = @{}
+$script:FeederLastAttempt = @{}
+$script:FeederBackoff = @{}
 
 if ($IntervalSeconds -lt 1) { throw "-IntervalSeconds must be at least 1 (got '$IntervalSeconds')." }
 if ($RepairCooldownMinutes -lt 0) { throw "-RepairCooldownMinutes must be zero or more (got '$RepairCooldownMinutes')." }
@@ -557,8 +557,196 @@ function Write-MonitorPassLine([string]$Path, [string]$Text) {
     Write-Host $Text
 }
 
+# --- Refill ------------------------------------------------------------------
+
+# Read the live queue without holding the lock and without writing anything. A
+# missing queue file is an empty task list, as for the proposer.
+function Read-FeederQueue([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return [pscustomobject]@{ version = 1; tasks = @() }
+    }
+    $queue = Get-Content -Raw -LiteralPath $Path | ConvertFrom-Json
+    if ($null -eq $queue) {
+        return [pscustomobject]@{ version = 1; tasks = @() }
+    }
+    if ($null -eq $queue.PSObject.Properties['tasks'] -or $null -eq $queue.tasks) {
+        $queue | Add-Member -NotePropertyName tasks -NotePropertyValue @() -Force
+    } elseif ($queue.tasks -isnot [System.Array]) {
+        $queue.tasks = @($queue.tasks)
+    }
+    $queue
+}
+
+# A lane's depth is its runnable pending tasks: the runner's shared
+# Test-TaskRunnable decides, so a claimed, blocked, done, or
+# dependency-blocked record does not count.
+function Get-FeederLaneDepth($Queue, [int]$Lane) {
+    $depth = 0
+    foreach ($task in @($Queue.tasks)) {
+        if ((Get-TaskLane $task) -ne $Lane) { continue }
+        if (Test-TaskRunnable $Queue $task) { $depth++ }
+    }
+    $depth
+}
+
+function Get-FeederCooldownRemaining([hashtable]$Attempts, [int]$Lane, [double]$CooldownMinutes) {
+    if (-not $Attempts.ContainsKey($Lane)) { return $null }
+    $elapsed = ([DateTime]::UtcNow - [DateTime]$Attempts[$Lane]).TotalMinutes
+    $remaining = $CooldownMinutes - $elapsed
+    if ($remaining -gt 0) { return $remaining }
+    $null
+}
+
+# The lane's zero-gain streak state, or a fresh default. Does not store it: the
+# caller decides whether a reset or an update belongs in the table.
+function Get-FeederBackoffState([hashtable]$Backoff, [int]$Lane) {
+    if ($Backoff.ContainsKey($Lane)) { return $Backoff[$Lane] }
+    [pscustomobject]@{ Count = 0; Depth = $null }
+}
+
+# A top-up that grows the runnable depth resets the streak; one that adds only
+# dependency-blocked work grows it.
+function Get-FeederNextZeroGain([int]$ZeroGainCount, [int]$BeforeDepth, [int]$AfterDepth) {
+    if ($AfterDepth -gt $BeforeDepth) { return 0 }
+    $ZeroGainCount + 1
+}
+
+# The cooldown for a lane with the given zero-gain streak: the base doubled per
+# consecutive zero-gain top-up, capped. The cap never shrinks below the base.
+function Get-FeederEffectiveCooldown([double]$CooldownMinutes, [int]$ZeroGainCount, [int]$MaxCooldownMinutes) {
+    if ($ZeroGainCount -le 0) { return $CooldownMinutes }
+    $cap = [Math]::Max($CooldownMinutes, [double]$MaxCooldownMinutes)
+    [Math]::Min($CooldownMinutes * [Math]::Pow(2, $ZeroGainCount), $cap)
+}
+
+# Decide what one lane needs without touching the queue or spawning anything.
+# Attempt is $true only when the caller should run the proposer and apply.
+function Get-FeederLaneDecision {
+    param(
+        $Queue,
+        [int]$Lane,
+        [int]$Threshold,
+        [int]$Count,
+        [double]$CooldownMinutes,
+        [bool]$DryRun,
+        [hashtable]$Attempts,
+        [hashtable]$Backoff,
+        [int]$MaxCooldownMinutes = 240
+    )
+    if ($null -eq $Backoff) { $Backoff = @{} }
+    $depth = Get-FeederLaneDepth $Queue $Lane
+    # A depth change since the last attempt resets the zero-gain streak.
+    $state = Get-FeederBackoffState $Backoff $Lane
+    if ($null -ne $state.Depth -and [int]$state.Depth -ne $depth) {
+        $state = [pscustomobject]@{ Count = 0; Depth = $depth }
+        $Backoff[$Lane] = $state
+    }
+    if ($depth -gt $Threshold) {
+        return [pscustomobject]@{
+            Lane = $Lane; Depth = $depth; Action = 'none'; Attempt = $false
+            Text = "none (above threshold $Threshold)"
+        }
+    }
+    $effectiveCooldown = Get-FeederEffectiveCooldown $CooldownMinutes $state.Count $MaxCooldownMinutes
+    $remaining = Get-FeederCooldownRemaining $Attempts $Lane $effectiveCooldown
+    if ($null -ne $remaining) {
+        $minutes = [int][Math]::Ceiling($remaining)
+        return [pscustomobject]@{
+            Lane = $Lane; Depth = $depth; Action = 'cooldown'; Attempt = $false
+            Text = "cooldown ($minutes min remaining)"
+        }
+    }
+    if ($DryRun) {
+        return [pscustomobject]@{
+            Lane = $Lane; Depth = $depth; Action = 'dry-run'; Attempt = $false
+            Text = "dry-run: would run queue-proposer -Lane $Lane -Count $Count"
+        }
+    }
+    [pscustomobject]@{
+        Lane = $Lane; Depth = $depth; Action = 'top-up'; Attempt = $true
+        Text = 'topping up'
+    }
+}
+
+function Invoke-FeederProposer([string]$Path, [int]$Lane, [int]$Count) {
+    $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss-fff', [System.Globalization.CultureInfo]::InvariantCulture)
+    $proposalPath = Join-Path (Join-Path (Split-Path -Parent $Path) 'proposals') ('feeder-lane{0}-{1}.json' -f $Lane, $stamp)
+    $proposer = Join-Path $script:MonitorScriptRoot 'queue-proposer.ps1'
+    # Out-Host keeps the child's success-stream output out of this pass line
+    # while still showing it to the operator.
+    & $proposer -QueuePath $Path -Lane $Lane -Count $Count -ProposalPath $proposalPath | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "queue-proposer exited with code $LASTEXITCODE" }
+    if (-not (Test-Path -LiteralPath $proposalPath)) {
+        throw "queue-proposer wrote no proposal at $proposalPath"
+    }
+    $proposalPath
+}
+
+function Invoke-FeederApply([string]$Path, [string]$ProposalPath) {
+    $control = Join-Path $script:MonitorScriptRoot 'queue-control.ps1'
+    # queue-control takes the queue lock itself; a failure is a terminating
+    # error under $ErrorActionPreference = 'Stop' and propagates to the caller.
+    & $control -QueuePath $Path -ApplyProposal $ProposalPath -AddsOnly | Out-Host
+}
+
+# One refill pass: read the queue once, decide every managed lane, then run at
+# most one top-up per lane whose decision says to attempt. Returns the pass
+# text; the monitor writes the combined pass line.
+function Invoke-FeederPass {
+    param(
+        [string]$Path,
+        [int[]]$Lanes,
+        [int]$Threshold,
+        [int]$Count,
+        [double]$CooldownMinutes,
+        [bool]$DryRun,
+        [int]$MaxCooldownMinutes = 240
+    )
+    $queue = Read-FeederQueue $Path
+    $decisions = foreach ($managedLane in $Lanes) {
+        Get-FeederLaneDecision -Queue $queue -Lane $managedLane -Threshold $Threshold `
+            -Count $Count -CooldownMinutes $CooldownMinutes -DryRun $DryRun `
+            -Attempts $script:FeederLastAttempt `
+            -Backoff $script:FeederBackoff -MaxCooldownMinutes $MaxCooldownMinutes
+    }
+    $parts = [System.Collections.Generic.List[string]]::new()
+    foreach ($decision in @($decisions)) {
+        $text = $decision.Text
+        if ($decision.Attempt) {
+            # The cooldown starts when the top-up is attempted, including a
+            # failed one, so a persistent failure is not retried every pass.
+            $script:FeederLastAttempt[[int]$decision.Lane] = [DateTime]::UtcNow
+            try {
+                $proposalPath = Invoke-FeederProposer -Path $Path -Lane ([int]$decision.Lane) -Count $Count
+                Invoke-FeederApply -Path $Path -ProposalPath $proposalPath
+                # Re-read and measure the runnable gain so a top-up that adds
+                # only dependency-blocked work backs off instead of rerunning
+                # the proposer every base cooldown.
+                $afterQueue = Read-FeederQueue $Path
+                $afterDepth = Get-FeederLaneDepth $afterQueue ([int]$decision.Lane)
+                $state = Get-FeederBackoffState $script:FeederBackoff ([int]$decision.Lane)
+                $next = Get-FeederNextZeroGain $state.Count ([int]$decision.Depth) $afterDepth
+                $script:FeederBackoff[[int]$decision.Lane] = [pscustomobject]@{ Count = $next; Depth = $afterDepth }
+                if ($next -eq 0) {
+                    $text = 'topped up (proposal {0}; depth {1}->{2})' -f `
+                        (Split-Path -Leaf $proposalPath), $decision.Depth, $afterDepth
+                } else {
+                    $effective = [int](Get-FeederEffectiveCooldown $CooldownMinutes $next $MaxCooldownMinutes)
+                    $text = 'topped up (proposal {0}; no runnable gain, depth {1}; backoff {2} min)' -f `
+                        (Split-Path -Leaf $proposalPath), $afterDepth, $effective
+                }
+            } catch {
+                $message = ($_.Exception.Message -replace '\s+', ' ').Trim()
+                $text = "top-up failed: $message"
+            }
+        }
+        $parts.Add(('lane {0} depth {1}: {2}' -f $decision.Lane, $decision.Depth, $text))
+    }
+    $parts -join '; '
+}
+
 # One pass: read the queue once, repair at most one settled blocked task per
-# lane, then run the feeder pass for the managed lanes. Always writes one log
+# lane, then run the refill pass for the managed lanes. Always writes one log
 # line.
 function Invoke-MonitorPass {
     param(
@@ -609,10 +797,9 @@ function Invoke-MonitorPass {
         $parts.Add(('lane {0}: repair {1}' -f $managedLane, $repairText))
     }
     if (-not $NoRefill) {
-        $feederLine = Invoke-FeederPass -Path $Path -Lanes $Lanes -Threshold $Threshold `
+        $feederText = Invoke-FeederPass -Path $Path -Lanes $Lanes -Threshold $Threshold `
             -Count $Count -CooldownMinutes $CooldownMinutes -DryRun $DryRun `
             -MaxCooldownMinutes $MaxCooldownMinutes
-        $feederText = ([string]$feederLine) -replace '^\S+\s+', ''
         $parts.Add(('refill: {0}' -f $feederText))
     }
     $line = '{0} {1}' -f (Get-MonitorTimestamp), ($parts -join '; ')
@@ -707,10 +894,28 @@ function New-MonitorFixtureQueue([string]$Path) {
         })
 }
 
+function New-MonitorFeederFixtureQueue([string]$Path) {
+    Write-MonitorJson $Path ([pscustomobject]@{
+            version = 1
+            tasks   = @(
+                [pscustomobject]@{ id = 'l1-ready'; status = 'pending'; queue = 1 },
+                [pscustomobject]@{ id = 'l1-dep-pending'; status = 'pending'; queue = 1; depends_on = @('l1-ready') },
+                [pscustomobject]@{ id = 'l1-dep-done'; status = 'pending'; queue = 1; depends_on = @('l1-done') },
+                [pscustomobject]@{ id = 'l1-done'; status = 'done'; queue = 1 },
+                [pscustomobject]@{ id = 'l1-claimed'; status = 'claimed'; queue = 1 },
+                [pscustomobject]@{ id = 'l1-blocked'; status = 'blocked'; queue = 1 },
+                [pscustomobject]@{ id = 'l1-absent-lane'; status = 'pending' },
+                [pscustomobject]@{ id = 'l2-ready'; status = 'pending'; queue = 2 }
+            )
+        })
+}
+
 function Invoke-MonitorSelfTests {
     $testDir = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-monitor-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $testDir -Force | Out-Null
     $script:MonitorRepairState = @{}
+    $script:FeederLastAttempt = @{}
+    $script:FeederBackoff = @{}
     try {
         # --- managed-lanes ---------------------------------------------------
         $both = @(Get-MonitorManagedLanes 0)
@@ -789,6 +994,84 @@ function Invoke-MonitorSelfTests {
         Assert-MonitorTrue (-not (Test-MonitorRepairPaths @('proto/sidecar.proto'))) 'repair-paths' 'proto is forbidden'
         Assert-MonitorTrue (-not (Test-MonitorRepairPaths @('.github/workflows/ci.yml'))) 'repair-paths' 'workflows are forbidden'
         Write-Host 'PASS repair-paths'
+
+        # --- feeder-depth ----------------------------------------------------
+        $feederDir = Join-Path $testDir 'feeder'
+        New-Item -ItemType Directory -Force -Path $feederDir | Out-Null
+        $feederQueuePath = Join-Path $feederDir 'tasks.json'
+        New-MonitorFeederFixtureQueue $feederQueuePath
+        $feederQueue = Read-FeederQueue $feederQueuePath
+        Assert-MonitorEqual (Get-FeederLaneDepth $feederQueue 1) 3 'feeder-depth' 'only runnable pending lane-1 tasks count'
+        Assert-MonitorEqual (Get-FeederLaneDepth $feederQueue 2) 1 'feeder-depth' 'lane 2 counts its runnable pending task'
+        $missing = Read-FeederQueue (Join-Path $feederDir 'missing\tasks.json')
+        Assert-MonitorEqual (Get-FeederLaneDepth $missing 1) 0 'feeder-depth' 'a missing queue is empty'
+        Assert-MonitorTrue (-not (Test-Path -LiteralPath (Join-Path $feederDir 'missing\tasks.json'))) 'feeder-depth' 'a missing queue is not created'
+        Write-Host 'PASS feeder-depth'
+
+        # --- feeder-threshold ------------------------------------------------
+        $upper = Get-FeederLaneDecision -Queue $feederQueue -Lane 1 -Threshold 2 -Count 2 `
+            -CooldownMinutes 15 -DryRun $true -Attempts @{} -Backoff @{} -MaxCooldownMinutes 240
+        Assert-MonitorEqual $upper.Action 'none' 'feeder-threshold' 'a lane above the threshold is left alone'
+        Assert-MonitorEqual $upper.Depth 3 'feeder-threshold' 'the decision carries the depth'
+        Assert-MonitorTrue (-not $upper.Attempt) 'feeder-threshold' 'a lane above the threshold attempts nothing'
+        $lower = Get-FeederLaneDecision -Queue $feederQueue -Lane 2 -Threshold 2 -Count 2 `
+            -CooldownMinutes 15 -DryRun $true -Attempts @{} -Backoff @{} -MaxCooldownMinutes 240
+        Assert-MonitorEqual $lower.Action 'dry-run' 'feeder-threshold' 'a lane at or below the threshold would top up'
+        Assert-MonitorTrue (-not $lower.Attempt) 'feeder-threshold' 'a dry run attempts nothing'
+        Write-Host 'PASS feeder-threshold'
+
+        # --- feeder-dry-run --------------------------------------------------
+        $feederBefore = Read-MonitorBytes $feederQueuePath
+        $feederLine = Invoke-FeederPass -Path $feederQueuePath -Lanes @(1, 2) -Threshold 2 -Count 2 `
+            -CooldownMinutes 15 -DryRun $true
+        $feederAfter = Read-MonitorBytes $feederQueuePath
+        Assert-MonitorTrue (Test-MonitorBytesEqual $feederBefore $feederAfter) 'feeder-dry-run' 'a dry run leaves tasks.json unchanged'
+        Assert-MonitorTrue (-not (Test-Path -LiteralPath (Join-Path $feederDir 'proposals'))) 'feeder-dry-run' 'a dry run writes no proposal'
+        Assert-MonitorTrue ($feederLine -match '^lane 1 depth 3: ') 'feeder-dry-run' 'the pass text is untimestamped and names the depth'
+        Assert-MonitorTrue ($feederLine -match 'lane 2 depth 1: dry-run: would run queue-proposer -Lane 2 -Count 2') 'feeder-dry-run' 'the pass text names the decision'
+        Write-Host 'PASS feeder-dry-run'
+
+        # --- feeder-cooldown -------------------------------------------------
+        $attempts = @{}
+        $attempts[1] = [DateTime]::UtcNow
+        $cooled = Get-FeederLaneDecision -Queue $feederQueue -Lane 1 -Threshold 10 -Count 2 `
+            -CooldownMinutes 15 -DryRun $false -Attempts $attempts -Backoff @{} -MaxCooldownMinutes 240
+        Assert-MonitorEqual $cooled.Action 'cooldown' 'feeder-cooldown' 'an attempted lane waits for the cooldown'
+        Assert-MonitorTrue (-not $cooled.Attempt) 'feeder-cooldown' 'a cooled lane attempts nothing'
+        $other = Get-FeederLaneDecision -Queue $feederQueue -Lane 2 -Threshold 10 -Count 2 `
+            -CooldownMinutes 15 -DryRun $false -Attempts $attempts -Backoff @{} -MaxCooldownMinutes 240
+        Assert-MonitorEqual $other.Action 'top-up' 'feeder-cooldown' 'the other lane is unaffected'
+        Assert-MonitorTrue $other.Attempt 'feeder-cooldown' 'the other lane may attempt'
+        $attempts[1] = [DateTime]::UtcNow.AddMinutes(-16)
+        $elapsed = Get-FeederLaneDecision -Queue $feederQueue -Lane 1 -Threshold 10 -Count 2 `
+            -CooldownMinutes 15 -DryRun $false -Attempts $attempts -Backoff @{} -MaxCooldownMinutes 240
+        Assert-MonitorEqual $elapsed.Action 'top-up' 'feeder-cooldown' 'an elapsed cooldown may attempt again'
+        Write-Host 'PASS feeder-cooldown'
+
+        # --- feeder-backoff --------------------------------------------------
+        Assert-MonitorEqual (Get-FeederEffectiveCooldown 15 0 240) 15 'feeder-backoff' 'the base cooldown applies with no zero-gain streak'
+        Assert-MonitorEqual (Get-FeederEffectiveCooldown 15 1 240) 30 'feeder-backoff' 'one zero-gain top-up doubles the cooldown'
+        Assert-MonitorEqual (Get-FeederEffectiveCooldown 15 2 240) 60 'feeder-backoff' 'two zero-gain top-ups quadruple the cooldown'
+        Assert-MonitorEqual (Get-FeederEffectiveCooldown 15 5 240) 240 'feeder-backoff' 'the zero-gain cooldown is capped'
+        Assert-MonitorEqual (Get-FeederEffectiveCooldown 15 1 10) 15 'feeder-backoff' 'a cap below the base never shrinks the cooldown'
+        Assert-MonitorEqual (Get-FeederNextZeroGain 0 1 1) 1 'feeder-backoff' 'a zero-gain top-up starts a streak'
+        Assert-MonitorEqual (Get-FeederNextZeroGain 2 1 1) 3 'feeder-backoff' 'consecutive zero-gain top-ups grow the streak'
+        Assert-MonitorEqual (Get-FeederNextZeroGain 1 1 2) 0 'feeder-backoff' 'a runnable gain resets the streak'
+        $backoffAttempts = @{}
+        $backoffAttempts[1] = [DateTime]::UtcNow
+        $backoff = @{ 1 = [pscustomobject]@{ Count = 2; Depth = 3 } }
+        $backedOff = Get-FeederLaneDecision -Queue $feederQueue -Lane 1 -Threshold 10 -Count 2 `
+            -CooldownMinutes 15 -DryRun $false -Attempts $backoffAttempts -Backoff $backoff -MaxCooldownMinutes 240
+        Assert-MonitorEqual $backedOff.Action 'cooldown' 'feeder-backoff' 'a zero-gain streak keeps the lane in cooldown'
+        Assert-MonitorTrue ($backedOff.Text -match '60 min remaining') 'feeder-backoff' 'the doubled cooldown sets the wait'
+        $resetBackoff = @{ 1 = [pscustomobject]@{ Count = 2; Depth = 9 } }
+        $reset = Get-FeederLaneDecision -Queue $feederQueue -Lane 1 -Threshold 10 -Count 2 `
+            -CooldownMinutes 15 -DryRun $false -Attempts $backoffAttempts -Backoff $resetBackoff -MaxCooldownMinutes 240
+        Assert-MonitorEqual $reset.Action 'cooldown' 'feeder-backoff' 'a changed depth resets the streak but keeps the cooldown'
+        Assert-MonitorTrue ($reset.Text -match '15 min remaining') 'feeder-backoff' 'a reset streak uses the base cooldown'
+        Assert-MonitorEqual $resetBackoff[1].Count 0 'feeder-backoff' 'a changed depth resets the stored streak'
+        Assert-MonitorEqual $resetBackoff[1].Depth 3 'feeder-backoff' 'the reset stores the current depth'
+        Write-Host 'PASS feeder-backoff'
 
         # --- dry-run-read-only ----------------------------------------------
         $before = Read-MonitorBytes $queuePath
@@ -870,6 +1153,8 @@ function Invoke-MonitorSelfTests {
         Write-Host 'PASS branch-update'
     } finally {
         $script:MonitorRepairState = @{}
+        $script:FeederLastAttempt = @{}
+        $script:FeederBackoff = @{}
         if (Test-Path -LiteralPath $testDir) { Remove-Item -Recurse -Force $testDir }
     }
     Write-Host 'all queue-monitor self-tests passed'

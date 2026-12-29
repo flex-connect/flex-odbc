@@ -5566,7 +5566,7 @@ function Invoke-SplitSelfTests {
     Write-Host 'PASS split-entrypoint-contract'
 
     # --- split-dot-source-contract -----------------------------------------
-    foreach ($scriptName in @('queue-control.ps1', 'queue-proposer.ps1', 'queue-feeder.ps1', 'audit.ps1')) {
+    foreach ($scriptName in @('queue-control.ps1', 'queue-proposer.ps1', 'queue-monitor.ps1', 'audit.ps1')) {
         $path = Join-Path $scriptRoot $scriptName
         $text = [System.IO.File]::ReadAllText($path)
         Assert-SpTrue ($text -match "(?m)^\s*\.\s*\(Join-Path\s+\`$PSScriptRoot\s+'queue-runner\.ps1'\)\s*$") 'split-dot-source-contract' ("$scriptName does not dot-source queue-runner.ps1")

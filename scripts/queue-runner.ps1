@@ -291,7 +291,7 @@ dot-sourced function submodules under `scripts/queue-runner/`:
 `queue-store.ps1`, `task-state.ps1`, `claude-invoke.ps1`, `lane-loop.ps1`,
 `delivery.ps1`, `triage.ps1`, `briefs.ps1`, `progress.ps1`, and
 `selftest.ps1`. `scripts/queue-control.ps1`, `scripts/queue-proposer.ps1`,
-`scripts/queue-feeder.ps1`, and `scripts/audit.ps1` dot-source this entry
+`scripts/queue-monitor.ps1`, and `scripts/audit.ps1` dot-source this entry
 point and still receive every function. `-SelfTestSplit` verifies the split
 structure, dot-source contract, and reload coverage.
 

@@ -35,7 +35,7 @@ and `remove` carries an id. In adds-only mode (`-AddsOnly`) the agent emits
 Feeder mode (`-Lane 1|2` with `-Count <n>`, default `2`) implies `-AddsOnly`,
 briefs the agent to top up only that lane with at most `-Count` add
 operations, and refuses a proposal that names another lane, carries an update
-or a remove, or exceeds the add bound. `scripts/queue-feeder.ps1` runs it this
+or a remove, or exceeds the add bound. `scripts/queue-monitor.ps1` runs it this
 way.
 
 .EXAMPLE

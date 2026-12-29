@@ -317,9 +317,9 @@ on another branch logs that a restart is due instead.
 Each script has one job: `scripts/queue-runner.ps1` runs lanes and reports,
 `scripts/queue-control.ps1` performs every operator queue mutation,
 `scripts/queue-proposer.ps1` proposes work without writing the live queue,
-`scripts/queue-feeder.ps1` tops up a drained lane through that proposal path,
 and `scripts/queue-monitor.ps1` watches the lanes, repairs settled blocked
-tasks through `queue-repair`, and runs the feeder pass.
+tasks through `queue-repair`, and tops up a drained lane through that proposal
+path.
 
 ### Runner
 
@@ -345,9 +345,8 @@ The submodules hold only top-level function definitions and comments:
 `progress.ps1` (progress reports, summaries, status diagram), and
 `selftest.ps1` (the `-SelfTest*` cases, including `-SelfTestSplit`).
 `scripts/queue-control.ps1`, `scripts/queue-proposer.ps1`,
-`scripts/queue-feeder.ps1`, `scripts/queue-monitor.ps1`, and
-`scripts/audit.ps1` dot-source `scripts/queue-runner.ps1` and still receive
-every function. Reload coverage
+`scripts/queue-monitor.ps1`, and `scripts/audit.ps1` dot-source
+`scripts/queue-runner.ps1` and still receive every function. Reload coverage
 matches `scripts/queue-runner.ps1`, `scripts/harness-invocation.ps1`, and any
 `scripts/queue-runner/*.ps1` submodule (`Test-RunnerScriptChanged`), and
 `$script:RunnerScriptHash` hashes the entry point, the shared harness helper,
@@ -526,7 +525,7 @@ agent prints no fenced JSON, the run fails with an error naming the log.
 `-Lane 1|2` with `-Count <n>` is feeder mode: it implies `-AddsOnly`, tells the
 agent to top up only that lane with at most `-Count` add operations (default
 `2`), and refuses a proposal that names another lane or carries an update or a
-remove. The feeder below runs it this way.
+remove. The queue monitor's refill pass runs it this way.
 
 ### Backlog audit (grooming)
 
@@ -577,80 +576,6 @@ docs checks (CI has no local queue); `-RequireAllOpen` is wrapper-only.
 .\scripts\check-backlog.ps1 -SelfTest
 ```
 
-### Queue feeder
-
-`scripts/queue-feeder.ps1` tops up a lane whose runnable pending depth has
-drained. A lane's depth is the number of its `pending` tasks that
-`Test-TaskRunnable` accepts, so claimed, blocked, done, and dependency-blocked
-records do not count. When a lane's depth is at or below `-Threshold` (default
-`2`), the feeder runs `scripts/queue-proposer.ps1 -Lane <n> -Count <count>` and
-applies the result with `scripts/queue-control.ps1 -ApplyProposal <proposal>
--AddsOnly` under the queue lock. It detects and applies; it never plans.
-
-```powershell
-# One pass over both lanes.
-.\scripts\queue-feeder.ps1 -Once
-
-# Watch one lane and log the decision, writing nothing.
-.\scripts\queue-feeder.ps1 -Lane 2 -Once -DryRun
-
-# Defaults: threshold 2, count 2, 15-minute cooldown (240-minute cap), 60-second pass.
-.\scripts\queue-feeder.ps1
-
-# Deterministic self-tests against fixture queues in a temp directory.
-.\scripts\queue-feeder.ps1 -SelfTest
-```
-
-- `-Lane 1|2` restricts a pass to one lane; the default checks both.
-- `-Count <n>` bounds the adds requested per top-up (default `2`), so a drained
-  lane is topped up rather than re-planned.
-- `-CooldownMinutes <n>` (default `15`) is the base cooldown. After a top-up the
-  feeder re-reads the lane's depth: a runnable gain resets the wait to the base,
-  while a top-up that adds no runnable work (its adds are all
-  dependency-blocked) doubles it for each consecutive zero-gain top-up
-  (`15 -> 30 -> 60 -> 120 -> 240`), so a lane that cannot climb out of the
-  threshold stops rerunning the proposer every base cooldown. The cooldown
-  starts when a top-up is attempted, including a failed one, so a persistent
-  failure is not retried every pass; a depth change since the last attempt also
-  resets the wait to the base, and the other lane is unaffected.
-- `-MaxCooldownMinutes <n>` (default `240`) caps the doubled zero-gain cooldown.
-  It must be at least `-CooldownMinutes`; a cap below the base never shrinks the
-  wait.
-- `-IntervalSeconds <n>` (default `60`) is the delay between passes in watch
-  mode; `-Once` runs exactly one pass and exits.
-- `-DryRun` logs each lane's depth and the decision it would make and runs
-  neither the proposer nor the apply.
-- Each pass appends one timestamped line to `logs/feeder.log` beside the queue
-  and prints it. The line names every managed lane's depth and the action
-  taken; a top-up that adds no runnable work is logged as `no runnable gain`
-  with the depth after the apply and the resulting backoff, and a pass with
-  nothing to do still logs its depths.
-
-The stop sentinel lives beside the queue. `feeder.stop` stops every feeder
-instance, and `feeder<N>.stop` stops only the one watching lane `<N>`. The
-feeder checks the sentinel before each pass, logs `stop sentinel detected;
-exiting`, removes it, and exits; a pass already in progress finishes first, so
-a stop request never interrupts an in-flight proposer or apply.
-
-Safety rules:
-
-- The feeder reads `tasks.json` without the lock and never writes it. Its only
-  write is `scripts/queue-control.ps1 -ApplyProposal -AddsOnly`, under that
-  script's lock.
-- It never updates, removes, or re-lanes an existing record. `-AddsOnly`
-  refuses every operation that is not an add; a proposal carrying any other
-  operation is refused whole and the queue is unchanged.
-- It never plans and never edits a spec, baseline, shadow file, or `.claude/`.
-  The proposer wrapper writes the proposal from the JSON the agent prints; the
-  feeder only decides when to ask and then applies it.
-- One pass runs at a time. A failed proposer or apply is logged in that pass's
-  line, recorded against that lane's cooldown, and retried on a later pass only
-  after the cooldown.
-- The feeder's proposer path uses the proposer brief
-  `.claude/agents/queue-proposer.md` (the rename in
-  `docs/agent-changes/queue-proposer-agent.md` is applied). It fails before
-  starting `claude -p` when the brief is missing.
-
 ### Queue monitor
 
 `scripts/queue-monitor.ps1` watches the managed lanes (both by default) and
@@ -671,12 +596,16 @@ does two things per pass:
   `scripts/queue-control.ps1 -Unblock <id>`. On `escalate`, `skip`, an invalid
   verdict, a timeout, or a failed verification the task stays blocked and the
   monitor backs off.
-- **Refill.** Unless `-NoRefill` is passed, the pass runs the feeder's
-  `Invoke-FeederPass` for the managed lanes, so a lane whose runnable pending
-  depth is at or below `-Threshold` is topped up through
-  `scripts/queue-proposer.ps1` and `scripts/queue-control.ps1 -AddsOnly`. The
-  feeder's cooldown and zero-gain backoff state lives in the monitor process,
-  so a watch-mode monitor does not rerun the proposer every pass.
+- **Refill.** Unless `-NoRefill` is passed, the pass tops up a lane whose
+  runnable pending depth has drained. A lane's depth is the number of its
+  `pending` tasks that `Test-TaskRunnable` accepts, so claimed, blocked, done,
+  and dependency-blocked records do not count. When a lane's depth is at or
+  below `-Threshold` (default `2`), the monitor runs
+  `scripts/queue-proposer.ps1 -Lane <n> -Count <count>` and applies the result
+  with `scripts/queue-control.ps1 -ApplyProposal <proposal> -AddsOnly` under
+  the queue lock. It detects and applies; it never plans. The cooldown and
+  zero-gain backoff state lives in the monitor process, so a watch-mode monitor
+  does not rerun the proposer every pass.
 
 ```powershell
 # One pass over both lanes.
@@ -686,7 +615,7 @@ does two things per pass:
 .\scripts\queue-monitor.ps1 -Lane 2 -Once -DryRun
 
 # Defaults: 60-second pass, repair cooldown 30 minutes, 2 repair attempts per
-# block fingerprint, 60-minute repair timeout, feeder threshold 2, count 2.
+# block fingerprint, 60-minute repair timeout, refill threshold 2, count 2.
 .\scripts\queue-monitor.ps1
 
 # Repair only, or refill only.
@@ -703,13 +632,36 @@ does two things per pass:
   (default `2`) bounds attempts per fingerprint in one monitor process; a
   changed fingerprint (status, `last_error`, or progress count) resets the
   count. `-RepairTimeoutMinutes <n>` (default `60`) bounds one repair child.
-- `-NoRepair` skips the repair half; `-NoRefill` skips the feeder half.
-- `-DryRun` logs each lane's repair decision and the feeder decision without
+- `-NoRepair` skips the repair half; `-NoRefill` skips the refill half.
+- `-Threshold <n>` (default `2`) is the refill depth at or below which a lane
+  is topped up. `-Count <n>` (default `2`) bounds the adds requested per
+  top-up, so a drained lane is topped up rather than re-planned.
+- `-CooldownMinutes <n>` (default `15`) is the base refill cooldown. After a
+  top-up the monitor re-reads the lane's depth: a runnable gain resets the wait
+  to the base, while a top-up that adds no runnable work (its adds are all
+  dependency-blocked) doubles it for each consecutive zero-gain top-up
+  (`15 -> 30 -> 60 -> 120 -> 240`), so a lane that cannot climb out of the
+  threshold stops rerunning the proposer every base cooldown. The cooldown
+  starts when a top-up is attempted, including a failed one, so a persistent
+  failure is not retried every pass; a depth change since the last attempt also
+  resets the wait to the base, and the other lane is unaffected.
+  `-MaxCooldownMinutes <n>` (default `240`) caps the doubled zero-gain
+  cooldown; a cap below the base never shrinks the wait.
+- `-IntervalSeconds <n>` (default `60`) is the delay between passes in watch
+  mode; `-Once` runs exactly one pass and exits.
+- `-DryRun` logs each lane's repair decision and the refill decision without
   creating a worktree, spawning `claude -p`, or writing the queue.
 - Each pass appends one timestamped line to `logs/queue-monitor.log` beside the
-  queue and prints it. Repair child output goes to `logs/queue-repair.log`.
+  queue and prints it. The line names every managed lane's repair decision and
+  refill depth and action; a top-up that adds no runnable work is logged as
+  `no runnable gain` with the depth after the apply and the resulting backoff,
+  and a pass with nothing to do still logs its depths. Repair child output goes
+  to `logs/queue-repair.log`.
 - The stop sentinel lives beside the queue. `monitor.stop` stops every monitor
-  instance, and `monitor<N>.stop` stops only the one watching lane `<N>`.
+  instance, and `monitor<N>.stop` stops only the one watching lane `<N>`. The
+  monitor checks the sentinel before each pass, logs `stop sentinel detected;
+  exiting`, removes it, and exits; a pass already in progress finishes first,
+  so a stop request never interrupts an in-flight repair, proposer, or apply.
 - The monitor never writes `tasks.json` itself: every mutation goes through
   `scripts/queue-control.ps1` under its lock. It reads the queue without the
   lock and re-reads it before unblocking to confirm the task is still blocked
@@ -719,6 +671,17 @@ does two things per pass:
   call `queue-control`/`queue-runner`. The monitor copies
   `.claude/agents/queue-repair.md` into the scratch worktree for the child and
   removes it afterwards.
+- Refill never updates, removes, or re-lanes an existing record. `-AddsOnly`
+  refuses every operation that is not an add; a proposal carrying any other
+  operation is refused whole and the queue is unchanged. It never plans and
+  never edits a spec, baseline, shadow file, or `.claude/`. The proposer
+  wrapper writes the proposal from the JSON the agent prints; the monitor only
+  decides when to ask and then applies it. A failed proposer or apply is logged
+  in that pass's line, recorded against that lane's cooldown, and retried on a
+  later pass only after the cooldown. The proposer path uses the proposer brief
+  `.claude/agents/queue-proposer.md` (the rename in
+  `docs/agent-changes/queue-proposer-agent.md` is applied) and fails before
+  starting `claude -p` when the brief is missing.
 
 ### Proposals
 
@@ -739,7 +702,7 @@ block) and the wrapper writes it to one JSON file under
 `update` carries an id and planning fields, and `remove` carries an id. Full
 reconciliation and a lane top-up share
 the same shape: `mode` is `full` for add, update, and remove, or `adds` for the
-feeder's add-only pass. `-AddsOnly` on `-ApplyProposal` refuses every
+monitor's add-only refill. `-AddsOnly` on `-ApplyProposal` refuses every
 non-`add` operation.
 
 `-ApplyProposal` validates the whole proposal before writing anything. `add`
