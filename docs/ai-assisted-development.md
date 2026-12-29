@@ -367,7 +367,7 @@ Stage ladder for one task:
 
 | Stage | Meaning |
 |---|---|
-| `fixture` | Spec work in progress; no implementation yet. |
+| `new` | Nothing done yet; spec work in progress. |
 | `fixture_committed` | Spec and baselines are frozen. Implementation may start. |
 | `implemented` | Code and tests committed; review starting. The runner may open the PR early so CI runs during review. |
 | `reviewed` | Review findings resolved or explicitly deferred; gate is green; delivery may start. |

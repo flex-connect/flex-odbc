@@ -452,7 +452,7 @@ function Invoke-QueueControlSelfTests {
         Write-QcJson $addFile ([pscustomobject]@{
                 id = 'add-one'; title = 'Add one'; phase = 7; goal = 'g'
                 branch = 'feat/add-one'; queue = 1; touches = @('scripts/')
-                depends_on = @(); status = 'pending'; stage = 'fixture'
+                depends_on = @(); status = 'pending'; stage = 'new'
             })
         & $scriptPath -AddTask $addFile -QueuePath $testQueue | Out-Null
         Assert-QcTrue (Test-Path -LiteralPath $testQueue) 'add' '-AddTask creates the queue skeleton'
@@ -466,7 +466,7 @@ function Invoke-QueueControlSelfTests {
         Assert-QcEqual $queue.max_attempts 3 'add' 'the skeleton carries max_attempts'
         $task = Get-QcTask $queue 'add-one'
         Assert-QcEqual $task.status 'pending' 'add' 'the added task is pending'
-        Assert-QcEqual $task.stage 'fixture' 'add' 'the added task starts at the fixture stage'
+        Assert-QcEqual $task.stage 'new' 'add' 'the added task starts at the new stage'
         Assert-QcEqual $task.attempts 0 'add' 'the added task starts with zero attempts'
         Assert-QcEqual $task.queue 1 'add' 'the added task keeps its lane'
         Write-Host 'PASS add'
@@ -672,7 +672,7 @@ function Invoke-QueueControlSelfTests {
                         progress = @([pscustomobject]@{ at = '2026-12-01T00:00:00Z'; event = 'claimed'; detail = 'x' })
                         notes = ''
                     },
-                    [pscustomobject]@{ id = 'free'; title = 'free'; status = 'pending'; stage = 'fixture'; attempts = 0; queue = 1; branch = 'feat/free' }
+                    [pscustomobject]@{ id = 'free'; title = 'free'; status = 'pending'; stage = 'new'; attempts = 0; queue = 1; branch = 'feat/free' }
                 )
             })
         $preservePath = Join-Path $testDir 'preserve-proposal.json'
@@ -709,7 +709,7 @@ function Invoke-QueueControlSelfTests {
         $opQueue = Join-Path $testDir 'op.json'
         Write-QcJson $opQueue ([pscustomobject]@{
                 version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @(
-                    [pscustomobject]@{ id = 'op'; title = 'op'; status = 'pending'; stage = 'fixture'; attempts = 0; queue = 1; notes = '' },
+                    [pscustomobject]@{ id = 'op'; title = 'op'; status = 'pending'; stage = 'new'; attempts = 0; queue = 1; notes = '' },
                     [pscustomobject]@{ id = 'fin'; title = 'fin'; status = 'done'; stage = 'merged'; attempts = 1; queue = 1 }
                 )
             })
@@ -742,7 +742,7 @@ function Invoke-QueueControlSelfTests {
         Write-QcJson $closesQueue ([pscustomobject]@{
                 version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @(
                     [pscustomobject]@{
-                        id = 'group'; title = 'Group'; status = 'pending'; stage = 'fixture'; attempts = 0; queue = 1
+                        id = 'group'; title = 'Group'; status = 'pending'; stage = 'new'; attempts = 0; queue = 1
                         closes = @('DEF-2026-12-01-alpha-issue', 'F34', 'DEF-2026-12-01-beta-issue')
                     }
                 )
@@ -773,7 +773,7 @@ function Invoke-QueueControlSelfTests {
         $cpQueue = Join-Path $testDir 'checkpoint-git.json'
         Write-QcJson $cpQueue ([pscustomobject]@{
                 version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @(
-                    [pscustomobject]@{ id = 'cp'; title = 'cp'; status = 'claimed'; stage = 'fixture'; attempts = 1; queue = 1; notes = '' }
+                    [pscustomobject]@{ id = 'cp'; title = 'cp'; status = 'claimed'; stage = 'new'; attempts = 1; queue = 1; notes = '' }
                 )
             })
         & $scriptPath -Checkpoint 'cp' -Event 'fixture-committed' -Detail 'fixture' -QueuePath $cpQueue -RepoRoot $gitRepo | Out-Null
@@ -808,7 +808,7 @@ function Invoke-QueueControlSelfTests {
         $nonGitQueue = Join-Path $testDir 'checkpoint-nongit.json'
         Write-QcJson $nonGitQueue ([pscustomobject]@{
                 version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @(
-                    [pscustomobject]@{ id = 'cp'; title = 'cp'; status = 'claimed'; stage = 'fixture'; attempts = 1; queue = 1; notes = '' }
+                    [pscustomobject]@{ id = 'cp'; title = 'cp'; status = 'claimed'; stage = 'new'; attempts = 1; queue = 1; notes = '' }
                 )
             })
         $bytes = Get-QcBytes $nonGitQueue

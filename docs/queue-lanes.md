@@ -415,7 +415,7 @@ for `-SetLane`.
 
 # Drop a task record under the queue lock. A claimed task is refused.
 .\scripts\queue-control.ps1 -Remove 5-sqlgetcursornamew
-# removed 5-sqlgetcursornamew (was pending/fixture)
+# removed 5-sqlgetcursornamew (was pending/new)
 
 # Move one task to the other lane; prints the old and new value.
 .\scripts\queue-control.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
