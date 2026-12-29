@@ -521,7 +521,7 @@ function Test-MonitorCommitAncestor([string]$RepoRoot, [string]$Ancestor, [strin
 # out anywhere.
 function Get-MonitorBranchWorktreePath([string]$PrimaryRoot, [string]$Branch) {
     $list = @(& git -C $PrimaryRoot worktree list --porcelain 2>$null)
-    if ($LASTEXITCODE -ne 0) { return $null }
+    if ($LASTEXITCODE -ne 0) { throw 'cannot read the worktree list' }
     $currentPath = $null
     foreach ($line in $list) {
         $text = [string]$line
@@ -531,15 +531,13 @@ function Get-MonitorBranchWorktreePath([string]$PrimaryRoot, [string]$Branch) {
     $null
 }
 
+# queue-control.ps1 never calls exit on success, so $LASTEXITCODE after the
+# call is whatever last native command it ran. A non-throwing invocation is
+# success; a failure throws and is caught by the caller.
 function Invoke-MonitorMarkReady([string]$Path, [string]$TaskId, [string]$Detail) {
     $control = Join-Path $script:MonitorScriptRoot 'queue-control.ps1'
     $output = @(& $control -QueuePath $Path -MarkReady $TaskId -Detail $Detail *>&1)
-    $code = $LASTEXITCODE
     $lines = @($output | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
-    if ($code -ne 0) {
-        $message = if ($lines.Count -gt 0) { $lines[0] } else { "queue-control exited $code" }
-        return [pscustomobject]@{ Ok = $false; Text = ('mechanical: {0}' -f $message) }
-    }
     $line = if ($lines.Count -gt 0) { $lines[-1] } else { 'marked ready {0}' -f $TaskId }
     [pscustomobject]@{ Ok = $true; Text = ('mechanical: {0}' -f $line) }
 }
@@ -619,7 +617,7 @@ function Invoke-MonitorMechanicalRepair {
                 $checkoutPath = Get-MonitorBranchWorktreePath $PrimaryRoot $branch
                 if ($checkoutPath) {
                     $dirty = Get-MonitorGitText $checkoutPath @('status', '--porcelain')
-                    if ($dirty) { return [pscustomobject]@{ Ok = $false; Text = '' } }
+                    if ($null -eq $dirty -or $dirty) { return [pscustomobject]@{ Ok = $false; Text = '' } }
                 }
                 return Invoke-MonitorMarkReady -Path $Path -TaskId $id `
                     -Detail 'monitor: accepted clean branch after reviewer-tree violation'
@@ -708,6 +706,9 @@ function Invoke-MonitorRepair {
             return [pscustomobject]@{ Ok = $false; Text = 'repair commit is not on top of the task branch tip' }
         }
         $dirty = Get-MonitorGitText $worktree.Path @('status', '--porcelain')
+        if ($null -eq $dirty) {
+            return [pscustomobject]@{ Ok = $false; Text = 'repair status could not be read' }
+        }
         if ($dirty) {
             return [pscustomobject]@{ Ok = $false; Text = 'repair left uncommitted changes' }
         }
