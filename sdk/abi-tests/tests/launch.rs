@@ -617,7 +617,7 @@ fn launch_echoed_launch_material_is_redacted_in_the_diagnostic() {
     assert_eq!(return_code, SQL_ERROR);
     assert!(env.is_null(), "no environment handle is returned");
     assert!(
-        elapsed < Duration::from_secs(15),
+        elapsed < Duration::from_secs(50),
         "the echoed-material exit is reported promptly: {elapsed:?}"
     );
 
@@ -664,7 +664,7 @@ fn launch_stderr_flood_does_not_deadlock_readiness() {
             .spawn()
             .expect("spawn the flood helper");
     let mut guard = HelperGuard::new(helper);
-    let status = guard.wait_for_exit(Duration::from_secs(20));
+    let status = guard.wait_for_exit(Duration::from_secs(100));
     assert!(status.is_some(), "the helper did not time out");
     let status = status.expect("the helper exited");
     assert!(

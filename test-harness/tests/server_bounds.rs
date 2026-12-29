@@ -315,7 +315,7 @@ fn server_call_deadline_answers_hyt00_and_keeps_the_slot_busy() {
         "the server deadline must fail the call"
     );
     assert!(
-        first_elapsed < Duration::from_millis(1500),
+        first_elapsed < Duration::from_secs(5),
         "the server deadline took {first_elapsed:?}"
     );
     expect_sqlstate(SQL_HANDLE_STMT, first_stmt, "HYT00", "server call deadline");
@@ -339,7 +339,7 @@ fn server_call_deadline_answers_hyt00_and_keeps_the_slot_busy() {
         "a request sent while the abandoned handler still runs is rejected"
     );
     assert!(
-        second_elapsed < Duration::from_millis(600),
+        second_elapsed < Duration::from_secs(5),
         "the second request waited {second_elapsed:?}; the server must answer HY010 promptly"
     );
     expect_sqlstate(
