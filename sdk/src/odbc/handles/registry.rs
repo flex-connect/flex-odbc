@@ -454,7 +454,9 @@ pub fn free_statements(dbc_id: DbcId) {
     lock(dbc.statements()).clear();
     let removed = {
         let mut registry = registry_write();
-        registry.closed_dbcs.insert(dbc_id.get());
+        if registry.is_dbc_live(dbc_id.get()) {
+            registry.closed_dbcs.insert(dbc_id.get());
+        }
         // Removing the registry children directly (with their implicit
         // descriptor descendants) closes the window against a concurrent
         // allocation that inserted into the registry before the object set.
@@ -479,7 +481,9 @@ pub fn free_descriptors(dbc_id: DbcId) {
     lock(dbc.descriptors()).clear();
     let removed = {
         let mut registry = registry_write();
-        registry.closed_dbcs.insert(dbc_id.get());
+        if registry.is_dbc_live(dbc_id.get()) {
+            registry.closed_dbcs.insert(dbc_id.get());
+        }
         registry.remove_matching_children(dbc_id.get(), |object| {
             matches!(object, HandleObject::Desc(_))
         })
