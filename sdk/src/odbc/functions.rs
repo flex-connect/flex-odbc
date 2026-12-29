@@ -308,6 +308,16 @@ mod tests {
         }
     }
 
+    fn capabilities_with_browse_connect(
+        names: &[&str],
+        supports_browse_connect: bool,
+    ) -> SidecarCapabilities {
+        SidecarCapabilities {
+            supports_browse_connect,
+            ..capabilities_with(names, true)
+        }
+    }
+
     fn bitmap(capabilities: &SidecarCapabilities) -> Vec<SQLUSMALLINT> {
         (0..SQL_API_ODBC3_ALL_FUNCTIONS_SIZE)
             .map(|word| odbc3_all_functions_word(word, capabilities))
@@ -405,14 +415,35 @@ mod tests {
 
     #[test]
     fn sql_browse_connect_is_supported_in_all_selectors() {
-        let capabilities = SidecarCapabilities::default();
         let browse = id("SQL_API_SQLBROWSECONNECT").unwrap();
         assert_eq!(browse, 55);
         assert!(is_defined(browse));
         assert!(is_supported(browse));
-        assert_eq!(individual(browse, &capabilities), SQL_TRUE);
-        assert_eq!(all_functions_entry(browse, &capabilities), SQL_TRUE);
-        assert!(sql_func_exists(&bitmap(&capabilities), browse));
+
+        let advertised = capabilities_with_browse_connect(&[], true);
+        assert_eq!(individual(browse, &advertised), SQL_TRUE);
+        assert_eq!(all_functions_entry(browse, &advertised), SQL_TRUE);
+        assert!(sql_func_exists(&bitmap(&advertised), browse));
+
+        let withheld = capabilities_with_browse_connect(&[], false);
+        assert_eq!(individual(browse, &withheld), SQL_FALSE);
+        assert_eq!(all_functions_entry(browse, &withheld), SQL_FALSE);
+        assert!(!sql_func_exists(&bitmap(&withheld), browse));
+    }
+
+    #[test]
+    fn sql_browse_connect_unimplemented_override_is_gated_on_supports_browse_connect() {
+        let browse = id("SQL_API_SQLBROWSECONNECT").unwrap();
+
+        let overridden = capabilities_with_browse_connect(&["SQLBrowseConnect"], true);
+        assert_eq!(individual(browse, &overridden), SQL_FALSE);
+        assert_eq!(all_functions_entry(browse, &overridden), SQL_FALSE);
+        assert!(!sql_func_exists(&bitmap(&overridden), browse));
+
+        let withheld = capabilities_with_browse_connect(&["SQLBrowseConnect"], false);
+        assert_eq!(individual(browse, &withheld), SQL_FALSE);
+        assert_eq!(all_functions_entry(browse, &withheld), SQL_FALSE);
+        assert!(!sql_func_exists(&bitmap(&withheld), browse));
     }
 
     #[test]
