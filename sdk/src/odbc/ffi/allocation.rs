@@ -7,7 +7,7 @@ use crate::odbc::*;
 use crate::sidecar::env_handshake_deadline;
 
 use super::common::{DbcCtx, EnvCtx, StmtCtx, finish, guard_with_handle};
-use super::statement::notify_free_stmt;
+use super::statement::{executing_gate, notify_free_stmt};
 
 #[cfg(test)]
 use std::cell::Cell;
@@ -244,6 +244,9 @@ pub(super) fn free_handle_impl(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> S
                         "Function sequence error: the statement is in SQL_NEED_DATA",
                     );
                     return SQL_ERROR;
+                }
+                if let Some(return_code) = executing_gate(&stmt) {
+                    return return_code;
                 }
                 notify_free_stmt(&stmt);
             }
