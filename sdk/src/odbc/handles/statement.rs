@@ -675,6 +675,18 @@ mod lifecycle {
                 other => other,
             }
         }
+
+        /// The state beneath any active in-flight wrapper (`NeedData`,
+        /// `Executing`, or `Preparing`), so the prior cursor stays visible
+        /// while a request is in flight.
+        pub(super) fn underlying(&self) -> &StmtState {
+            match self {
+                StmtState::NeedData { prior, .. }
+                | StmtState::Executing { prior }
+                | StmtState::Preparing { prior } => prior.underlying(),
+                other => other,
+            }
+        }
     }
 }
 
@@ -928,6 +940,51 @@ pub struct Statement {
     diags: DiagSink,
 }
 
+/// Which in-flight state an [`InFlightGuard`] wraps.
+#[derive(Clone, Copy)]
+enum InFlightKind {
+    Executing,
+    Preparing,
+}
+
+/// Restores the statement state wrapped by
+/// [`Statement::begin_executing_guard`] or
+/// [`Statement::begin_preparing_guard`]. Dropping an active guard restores the
+/// prior state; [`Self::finish`] restores it explicitly and disarms the drop.
+pub(crate) struct InFlightGuard<'a> {
+    statement: &'a Statement,
+    kind: InFlightKind,
+    active: bool,
+}
+
+impl InFlightGuard<'_> {
+    /// Restore the prior state and disarm the guard.
+    pub(crate) fn finish(mut self) {
+        self.restore();
+    }
+
+    fn restore(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        match self.kind {
+            InFlightKind::Executing => {
+                self.statement.finish_executing();
+            }
+            InFlightKind::Preparing => {
+                self.statement.finish_preparing();
+            }
+        }
+    }
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.restore();
+    }
+}
+
 impl Statement {
     pub(crate) fn new(handle: StmtId, connection: Arc<Connection>) -> Self {
         Self {
@@ -1074,10 +1131,11 @@ impl Statement {
         }
     }
 
-    /// Whether a cursor is open on the statement.
+    /// Whether a cursor is open on the statement. The cursor stays open while
+    /// a request is in flight or a data-at-execution session is active.
     pub fn has_open_cursor(&self) -> bool {
         matches!(
-            lock(&self.state).effective(),
+            lock(&self.state).state.underlying(),
             StmtStateKind::Executed {
                 cursor: Some(_),
                 ..
@@ -1159,13 +1217,8 @@ impl Statement {
             return;
         }
         let restored = match state.state.effective_mut() {
-            StmtStateKind::Executed {
-                cursor: slot,
-                cursor_checked_out,
-                ..
-            } if *cursor_checked_out => {
+            StmtStateKind::Executed { cursor: slot, .. } => {
                 *slot = Some(cursor);
-                *cursor_checked_out = false;
                 true
             }
             _ => false,
@@ -1458,6 +1511,30 @@ impl Statement {
             lock(&self.state).effective(),
             StmtStateKind::Preparing { .. }
         )
+    }
+
+    /// Wrap the state in `Executing` for the duration of an execute request;
+    /// dropping the returned guard restores the prior state. The guard is
+    /// inactive when an execute is already in flight.
+    pub(crate) fn begin_executing_guard(&self) -> InFlightGuard<'_> {
+        let active = self.begin_executing();
+        InFlightGuard {
+            statement: self,
+            kind: InFlightKind::Executing,
+            active,
+        }
+    }
+
+    /// Wrap the state in `Preparing` for the duration of a prepare request;
+    /// dropping the returned guard restores the prior state. The guard is
+    /// inactive when a prepare is already in flight.
+    pub(crate) fn begin_preparing_guard(&self) -> InFlightGuard<'_> {
+        let active = self.begin_preparing();
+        InFlightGuard {
+            statement: self,
+            kind: InFlightKind::Preparing,
+            active,
+        }
     }
 
     /// Whether an executed statement's cursor was closed and no new execution

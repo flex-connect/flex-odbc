@@ -1012,6 +1012,9 @@ unsafe fn get_stmt_attr(
     if let Some(return_code) = need_data_gate(&stmt) {
         return return_code;
     }
+    if let Some(return_code) = executing_gate(&stmt) {
+        return return_code;
+    }
 
     let value = if attribute == SQL_ATTR_ROW_BIND_TYPE {
         // The statement getter writes SQLUINTEGER (4 bytes), so a stored value

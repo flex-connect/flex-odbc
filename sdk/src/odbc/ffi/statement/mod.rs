@@ -265,7 +265,7 @@ fn streamed_phase_gate(stmt: &handles::Statement) -> Option<SQLRETURN> {
 
 /// The gate for an entrypoint that cannot run while a query is executing or
 /// a prepare is in flight. `SQLCancel`/`SQLCancelHandle` stay allowed.
-pub(super) fn executing_gate(stmt: &handles::Statement) -> Option<SQLRETURN> {
+pub(in crate::odbc::ffi) fn executing_gate(stmt: &handles::Statement) -> Option<SQLRETURN> {
     if stmt.is_executing() || stmt.is_preparing() {
         stmt.diags().set(
             SqlState::FunctionSequenceError,
