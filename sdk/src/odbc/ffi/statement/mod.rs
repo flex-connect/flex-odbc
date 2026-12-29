@@ -263,10 +263,27 @@ fn streamed_phase_gate(stmt: &handles::Statement) -> Option<SQLRETURN> {
     }
 }
 
-/// The combined data-at-execution and streamed-output gate for entrypoints
-/// that cannot run in either active phase.
+/// The gate for an entrypoint that cannot run while a query is executing or
+/// a prepare is in flight. `SQLCancel`/`SQLCancelHandle` stay allowed.
+pub(super) fn executing_gate(stmt: &handles::Statement) -> Option<SQLRETURN> {
+    if stmt.is_executing() || stmt.is_preparing() {
+        stmt.diags().set(
+            SqlState::FunctionSequenceError,
+            0,
+            "Function sequence error: an operation is in progress on the statement",
+        );
+        Some(SQL_ERROR)
+    } else {
+        None
+    }
+}
+
+/// The combined data-at-execution, streamed-output, and in-flight gate for
+/// entrypoints that cannot run in an active phase.
 fn active_phase_gate(stmt: &handles::Statement) -> Option<SQLRETURN> {
-    need_data_gate(stmt).or_else(|| streamed_phase_gate(stmt))
+    need_data_gate(stmt)
+        .or_else(|| streamed_phase_gate(stmt))
+        .or_else(|| executing_gate(stmt))
 }
 
 /// Release the sidecar cursor state for a statement whose buffered cursor is

@@ -447,7 +447,12 @@ wire bullets. One drift class remains.
 - Classification: concurrency / latent race (judgment call).
 - Counter-round: accepted (medium, latent) from the Grok review reconciliation
   (Grok M4); re-verified at `b91f730c`.
-- Status: open (medium, latent).
+- Status: **fixed** (2026-12-29, task F31). `Executed` keeps a
+  `cursor_checked_out` flag so `has_open_cursor` stays true during a fetch and
+  `restore_cursor` only restores into the same generation and state;
+  `Executing`/`Preparing` states gate calls to `HY010` while allowing cancel;
+  `clear_data_at_execution`/`advance_data_at_execution` leave a checked-out
+  cursor and generation untouched.
 
 ### F32 — medium — the default T-SQL profile passes ODBC scalar function names through
 
@@ -1707,7 +1712,7 @@ ours-only** (F26–F28), plus prior F1–F25 ours-only/related as listed below.
 |---|---|---|---|---|
 | H1 | F29 | high | gRPC `DeadlineExceeded` maps to fatal `Protocol`; a query timeout can shut down the session instead of `HYT00` | fixed (2026-12-28, task C5) |
 | M2 | F30 | medium | Host module dependency cycles (`oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `config`↔`odbc`/`setup_engine`, `trace`↔`odbc`) | open |
-| M4 | F31 | medium | `CursorGuard` takes the cursor out of `StmtState`; `restore_cursor` can overwrite a state change during a fetch | open (latent) |
+| M4 | F31 | medium | `CursorGuard` takes the cursor out of `StmtState`; `restore_cursor` can overwrite a state change during a fetch | fixed (2026-12-29, F31) |
 | M5 | F32 | medium | Default `tsql` profile unwraps `{fn ...}` without Appendix E renames; ODBC scalar function names reach the sidecar | fixed (2026-12-29, F32) |
 | Minor 2 | F33 | low | Deferred teardown notices flush only on the next request/notice; an idle session keeps them queued | fixed |
 | Minor 4 | F34 | low | `Cursor.page`, `ResultSet.result`, and `TypeInfo` fields expose proto types as `pub` | fixed — task `refactor-f34-proto-boundary` |
