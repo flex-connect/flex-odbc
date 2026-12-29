@@ -36,7 +36,9 @@ One pass over the managed lanes (both by default):
 The monitor never writes `tasks.json` itself: every mutation goes through
 `scripts/queue-control.ps1` under its lock. It reads the queue without the
 lock, and re-reads it before unblocking to confirm the task is still blocked
-with the same fingerprint.
+with the same fingerprint. A per-task cross-process repair lock beside the
+queue (`.repair-<id>.lock`) serializes repair: a candidate whose lock another
+live process holds is skipped and logged, and a dead owner's lock is reclaimed.
 
 Each pass appends one timestamped line to `logs/queue-monitor.log` beside the
 queue and prints it. The stop sentinel lives beside the queue: `monitor.stop`
@@ -634,6 +636,90 @@ function Invoke-MonitorMechanicalRepair {
     }
 }
 
+# Per-task cross-process repair lock beside the queue. The lock file holds JSON
+# { pid, token, started_at }. It is created atomically; a live owner's lock is
+# reported and left untouched, and a dead owner's lock is reclaimed.
+function Get-MonitorRepairLockPath([string]$Path, [string]$TaskId) {
+    $Path + '.repair-' + (Get-SafeTaskLogId $TaskId) + '.lock'
+}
+
+function Enter-MonitorRepairLock {
+    param(
+        [string]$Path,
+        [string]$TaskId,
+        [string]$Token
+    )
+    $lockPath = Get-MonitorRepairLockPath $Path $TaskId
+    $directory = Split-Path -Parent $lockPath
+    if ($directory -and -not (Test-Path -LiteralPath $directory)) {
+        New-Item -ItemType Directory -Force -Path $directory | Out-Null
+    }
+    $content = ([pscustomobject]@{
+            pid        = $PID
+            token      = $Token
+            started_at = (Get-MonitorTimestamp)
+        } | ConvertTo-Json -Compress)
+    $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes($content)
+    for ($attempt = 0; $attempt -lt 5; $attempt++) {
+        try {
+            $stream = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::CreateNew,
+                [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
+            try {
+                $stream.Write($bytes, 0, $bytes.Length)
+            } finally {
+                $stream.Dispose()
+            }
+            return [pscustomobject]@{ Acquired = $true; Path = $lockPath; Token = $Token; OwnerPid = $PID }
+        } catch [System.IO.IOException] {
+            if (-not (Test-Path -LiteralPath $lockPath)) { continue }
+            $ownerPid = $null
+            # A lock just created by another process may still be mid-write.
+            for ($read = 0; $read -lt 5; $read++) {
+                if (-not (Test-Path -LiteralPath $lockPath)) { break }
+                try {
+                    $info = Get-Content -Raw -LiteralPath $lockPath | ConvertFrom-Json
+                    if ($null -ne $info -and $info.PSObject.Properties['pid'] -and $null -ne $info.pid) {
+                        $ownerPid = [int]$info.pid
+                        break
+                    }
+                } catch { }
+                Start-Sleep -Milliseconds 25
+            }
+            if (-not (Test-Path -LiteralPath $lockPath)) { continue }
+            $ownerAlive = $false
+            if ($null -ne $ownerPid -and $ownerPid -gt 0) {
+                $ownerAlive = $null -ne (Get-Process -Id $ownerPid -ErrorAction SilentlyContinue)
+            }
+            if ($ownerAlive) {
+                return [pscustomobject]@{ Acquired = $false; Path = $lockPath; Token = ''; OwnerPid = $ownerPid }
+            }
+            # Stale (dead pid or unreadable lock): reclaim it and retry.
+            try { Remove-Item -LiteralPath $lockPath -Force -ErrorAction Stop } catch { }
+        }
+    }
+    $ownerPid = $null
+    if (Test-Path -LiteralPath $lockPath) {
+        try {
+            $info = Get-Content -Raw -LiteralPath $lockPath | ConvertFrom-Json
+            if ($null -ne $info -and $info.PSObject.Properties['pid'] -and $null -ne $info.pid) {
+                $ownerPid = [int]$info.pid
+            }
+        } catch { }
+    }
+    [pscustomobject]@{ Acquired = $false; Path = $lockPath; Token = ''; OwnerPid = $ownerPid }
+}
+
+function Exit-MonitorRepairLock($Lock) {
+    if (-not $Lock -or -not $Lock.Acquired) { return }
+    try {
+        if (-not (Test-Path -LiteralPath $Lock.Path)) { return }
+        $info = Get-Content -Raw -LiteralPath $Lock.Path | ConvertFrom-Json
+        if ($null -ne $info -and $info.PSObject.Properties['token'] -and ([string]$info.token) -eq $Lock.Token) {
+            Remove-Item -LiteralPath $Lock.Path -Force
+        }
+    } catch { }
+}
+
 function Invoke-MonitorRepair {
     param(
         $Task,
@@ -964,31 +1050,53 @@ function Invoke-MonitorPass {
             $skippedText = ''
             $mechanicalText = ''
             foreach ($candidate in $candidates) {
-                $mechanical = Invoke-MonitorMechanicalRepair -Task $candidate -Path $Path `
-                    -PrimaryRoot $PrimaryRoot -DryRun $DryRun
-                if ($mechanical.Ok) {
-                    $mechanicalText = $mechanical.Text
-                    $repairText = $mechanicalText
-                    break
+                $repairLock = $null
+                try {
+                    $repairLock = Enter-MonitorRepairLock -Path $Path -TaskId ([string]$candidate.id) `
+                        -Token ([guid]::NewGuid().ToString('N'))
+                    if (-not $repairLock.Acquired) {
+                        $lockSkip = 'skipped {0} (repair lock held by pid {1})' -f $candidate.id, $repairLock.OwnerPid
+                        if (-not $skippedText) { $skippedText = $lockSkip }
+                        continue
+                    }
+                    # Re-read the queue under the lock: a stale snapshot must not
+                    # repair a task another process just changed or unblocked.
+                    $freshQueue = Read-FeederQueue $Path
+                    $fresh = Find-Task $freshQueue ([string]$candidate.id)
+                    if (-not $fresh -or [string]$fresh.status -ne 'blocked' -or
+                        (Get-TaskLane $fresh) -ne $managedLane -or
+                        (Test-TaskNeedsTriage $fresh) -or
+                        (Get-MonitorTaskFingerprint $fresh) -ne (Get-MonitorTaskFingerprint $candidate)) {
+                        continue
+                    }
+                    $task = $fresh
+                    $mechanical = Invoke-MonitorMechanicalRepair -Task $task -Path $Path `
+                        -PrimaryRoot $PrimaryRoot -DryRun $DryRun
+                    if ($mechanical.Ok) {
+                        $mechanicalText = $mechanical.Text
+                        $repairText = $mechanicalText
+                        break
+                    }
+                    $decision = Get-MonitorRepairDecision -Task $task -State $script:MonitorRepairState `
+                        -CooldownMinutes $RepairCooldownMinutes -MaxAttempts $RepairMaxAttempts -DryRun $DryRun
+                    if ($decision.Attempt -or $decision.Action -eq 'dry-run') {
+                        $chosen = $true
+                        $repairText = $decision.Text
+                        if ($decision.Attempt) {
+                            $fingerprint = Get-MonitorTaskFingerprint $task
+                            Set-MonitorRepairAttempt ([string]$task.id) $fingerprint
+                            $outcome = Invoke-MonitorRepair -Task $task -Path $Path `
+                                -TimeoutMinutes $RepairTimeoutMinutes -PrimaryRoot $PrimaryRoot
+                            $repairText = $outcome.Text
+                        }
+                        break
+                    }
+                    if (-not $skippedText) { $skippedText = ('{0} {1}' -f $task.id, $decision.Text) }
+                } finally {
+                    Exit-MonitorRepairLock $repairLock
                 }
-                $decision = Get-MonitorRepairDecision -Task $candidate -State $script:MonitorRepairState `
-                    -CooldownMinutes $RepairCooldownMinutes -MaxAttempts $RepairMaxAttempts -DryRun $DryRun
-                if ($decision.Attempt -or $decision.Action -eq 'dry-run') {
-                    $chosen = [pscustomobject]@{ Task = $candidate; Decision = $decision }
-                    break
-                }
-                if (-not $skippedText) { $skippedText = ('{0} {1}' -f $candidate.id, $decision.Text) }
             }
-            if ($chosen) {
-                $repairText = $chosen.Decision.Text
-                if ($chosen.Decision.Attempt) {
-                    $fingerprint = Get-MonitorTaskFingerprint $chosen.Task
-                    Set-MonitorRepairAttempt ([string]$chosen.Task.id) $fingerprint
-                    $outcome = Invoke-MonitorRepair -Task $chosen.Task -Path $Path `
-                        -TimeoutMinutes $RepairTimeoutMinutes -PrimaryRoot $PrimaryRoot
-                    $repairText = $outcome.Text
-                }
-            } elseif (-not $mechanicalText -and $skippedText) {
+            if (-not $chosen -and -not $mechanicalText -and $skippedText) {
                 $repairText = $skippedText
             }
         }

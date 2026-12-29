@@ -688,9 +688,10 @@ does two things per pass:
   `no runnable gain` with the depth after the apply and the resulting backoff,
   and a pass with nothing to do still logs its depths. A mechanical pre-repair
   success appears in the lane's repair slot as `mechanical: marked ready <id>`
-  (the output of `queue-control.ps1 -MarkReady`), and the printed line is the
-  one appended to the log. Repair child output goes to
-  `logs/queue-repair.log`.
+  (the output of `queue-control.ps1 -MarkReady`), a candidate skipped because
+  another live monitor holds its repair lock appears as `skipped <id> (repair
+  lock held by pid <pid>)`, and the printed line is the one appended to the
+  log. Repair child output goes to `logs/queue-repair.log`.
 - The stop sentinel lives beside the queue. `monitor.stop` stops every monitor
   instance, and `monitor<N>.stop` stops only the one watching lane `<N>`. The
   monitor checks the sentinel before each pass, logs `stop sentinel detected;
@@ -700,6 +701,20 @@ does two things per pass:
   `scripts/queue-control.ps1` under its lock. It reads the queue without the
   lock and re-reads it before unblocking to confirm the task is still blocked
   with the same fingerprint.
+- Repair is serialized per task across processes by a lock file beside the
+  queue: `<QueuePath>.repair-<safe-id>.lock`, holding JSON
+  `{ pid, token, started_at }`. The monitor acquires it before the mechanical
+  pre-repair path and before the queue-repair decision/attempt, re-reads the
+  queue to confirm the candidate is still blocked, settled, and has the same
+  fingerprint, and holds it across worktree creation, the `queue-repair` agent
+  run, the task branch update, and the `queue-control.ps1 -MarkReady` or
+  `-Unblock` call. It is released in `finally` on success, failure, skip, and
+  dry-run paths, so no lock file remains. A second monitor that cannot acquire
+  a lock whose owner pid is alive skips the candidate and logs
+  `lane <n>: repair skipped <id> (repair lock held by pid <pid>)` without
+  attempting a repair or changing the owner's lock file. A lock whose owner pid
+  is dead is stale: it is reclaimed and the repair proceeds. The repair
+  cooldown and budget and the mechanical pre-repair path are unchanged.
 - The repair child runs with the same disallowed tools as the runner's triage
   child: it cannot push, mutate a PR, rewrite a branch, change worktrees, or
   call `queue-control`/`queue-runner`. The monitor copies
