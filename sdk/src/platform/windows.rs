@@ -114,6 +114,7 @@ pub(crate) enum PinSite {
     Launcher = 2,
     Transport = 3,
     AsyncWorker = 4,
+    Provider = 5,
 }
 
 /// The sites that have pinned this module, as a bit per [`PinSite`].

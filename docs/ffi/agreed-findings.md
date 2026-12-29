@@ -10,7 +10,7 @@ or configuration changed. The 2026-12-27 Grok review reconciliation
 reconciliation section at the end.
 
 - Counts: **7 carried open, 12 closed this run, 2 new, 0 disputed; 5
-  Grok-reconciliation findings (A3–A7: A3/A5/A6/A7 fixed, 1 open).**
+  Grok-reconciliation findings (A3–A7: A3/A4/A5/A6/A7 fixed, 0 open).**
 - New this run: **A1** (low, `A-PANIC`, dm-proxy exports lack a panic
   firewall), **A2** (low, `A-ABI`, dm-proxy variadic `forward_n` transmute).
 - Prior ledger: the 2026-12-16 Grok intake (`G5-1`..`G5-29`) is re-verified
@@ -590,7 +590,7 @@ test), or G5-27 (refuted Miri).
 | Grok | New ID | Severity | One line | Status |
 |---|---|---|---|---|
 | M1 | A3 | Medium | Two dialogs of the same DLL open at once can leave the window class registered with a stale `WNDPROC` | fixed |
-| M2 | A4 | Medium | Setup provider pipe threads detach without a module pin when the job object is unavailable | open |
+| M2 | A4 | Medium | Setup provider pipe threads detach without a module pin when the job object is unavailable | fixed |
 | Minor 7 | A5 | Low | Failed `UnregisterClassW` result is ignored (part of M1) | fixed |
 | Minor 8 | A6 | Low | `dialog_module_handle` ignores `GetModuleHandleExW` failure | fixed |
 | Minor 9 | A7 | Low | Parameter array offsets use plain `+` (debug panic vs release wrap) | fixed |
@@ -652,8 +652,8 @@ test), or G5-27 (refuted Miri).
   pipe threads (add a `PinSite::Provider`), or wait a short bound for the
   threads after killing the child and pin only if they are still running.
 - **Scope.** One reviewable PR.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 M2);
-  re-verified at HEAD `c5795686`.
+- **Status.** fixed (2026-12-29, task `A4`). From the Grok review
+  reconciliation (Grok 2026-12-24 M2); re-verified at HEAD `c5795686`.
 
 #### A5 — Minor 7 — Low — failed `UnregisterClassW` result is ignored
 
