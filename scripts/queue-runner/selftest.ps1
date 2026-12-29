@@ -2917,6 +2917,20 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual (Get-EarlyPrSubmitAction ([pscustomobject]@{ Submitted = $false; PrNumber = ''; Conflict = $false; Paths = @() })) 'none' 'early-pr-conflict' 'an unsubmitted PR takes no action'
     Assert-TlEqual (Get-EarlyPrSubmitAction ([pscustomobject]@{ Submitted = $true; PrNumber = '77'; Conflict = $false; Paths = @() })) 'none' 'early-pr-conflict' 'a clean early PR takes no action'
     Assert-TlEqual (Get-EarlyPrSubmitAction ([pscustomobject]@{ Submitted = $true; PrNumber = '77'; Conflict = $true; Paths = @('docs/a.md') })) 'abort' 'early-pr-conflict' 'a conflicting early PR aborts the architect'
+    Assert-TlEqual (Get-EarlyPrSubmitAction ([pscustomobject]@{ Submitted = $true; PrNumber = '77'; Conflict = $true; Paths = @() })) 'none' 'early-pr-conflict' 'a conflicting early PR with no paths takes no action'
+
+    $probeResult = Get-EarlyPrConflictProbe $twoPathProbe
+    Assert-TlTrue $probeResult.Conflict 'early-pr-conflict' 'Get-EarlyPrConflictProbe sets Conflict for returned paths'
+    Assert-TlEqual (@($probeResult.Paths).Count) 2 'early-pr-conflict' 'Get-EarlyPrConflictProbe returns both paths'
+    Assert-TlEqual $probeResult.Error '' 'early-pr-conflict' 'Get-EarlyPrConflictProbe has no error for a clean probe'
+    $probeResult = Get-EarlyPrConflictProbe $noPathProbe
+    Assert-TlTrue (-not $probeResult.Conflict) 'early-pr-conflict' 'Get-EarlyPrConflictProbe sets Conflict false for no paths'
+    Assert-TlEqual (@($probeResult.Paths).Count) 0 'early-pr-conflict' 'Get-EarlyPrConflictProbe returns no paths'
+    Assert-TlEqual $probeResult.Error '' 'early-pr-conflict' 'Get-EarlyPrConflictProbe has no error when no paths are returned'
+    $probeResult = Get-EarlyPrConflictProbe { throw 'boom' }
+    Assert-TlTrue (-not $probeResult.Conflict) 'early-pr-conflict' 'Get-EarlyPrConflictProbe sets Conflict false when the probe throws'
+    Assert-TlEqual (@($probeResult.Paths).Count) 0 'early-pr-conflict' 'Get-EarlyPrConflictProbe returns no paths when the probe throws'
+    Assert-TlEqual $probeResult.Error 'boom' 'early-pr-conflict' 'Get-EarlyPrConflictProbe returns the probe error message'
 
     $repair = @{ Calls = 0 }
     $repairOk = { $repair.Calls = $repair.Calls + 1; $null }.GetNewClosure()
@@ -2928,6 +2942,24 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue $result.Repaired 'early-pr-conflict' 'a clean repair returns Repaired true'
     Assert-TlEqual $result.Reason '' 'early-pr-conflict' 'a clean repair has an empty reason'
     Assert-TlEqual $repair.Calls 1 'early-pr-conflict' 'the repair action runs once'
+
+    $script:ConflictRepairsUsed = 2
+    $script:ConflictRepairRaceRetriesUsed = 1
+    $script:ConflictRepairMainTip = 'abc'
+    $result = Invoke-EarlyPrConflictRepair -TaskId 'early-task' -PrNumber '77' -Branch 'feat/early' `
+        -ConflictProbe $twoPathProbe -RepairAction $repairOk
+    Assert-TlEqual $script:ConflictRepairsUsed 0 'early-pr-conflict' 'Invoke-EarlyPrConflictRepair resets ConflictRepairsUsed'
+    Assert-TlEqual $script:ConflictRepairRaceRetriesUsed 0 'early-pr-conflict' 'Invoke-EarlyPrConflictRepair resets ConflictRepairRaceRetriesUsed'
+    Assert-TlEqual $script:ConflictRepairMainTip '' 'early-pr-conflict' 'Invoke-EarlyPrConflictRepair clears ConflictRepairMainTip'
+
+    $script:ConflictRepairsUsed = 2
+    $script:ConflictRepairRaceRetriesUsed = 1
+    $script:ConflictRepairMainTip = 'abc'
+    $result = Invoke-EarlyPrConflictRepair -TaskId 'early-task' -PrNumber '77' -Branch 'feat/early' `
+        -ConflictProbe $noPathProbe -RepairAction $repairOk
+    Assert-TlEqual $script:ConflictRepairsUsed 0 'early-pr-conflict' 'Invoke-EarlyPrConflictRepair resets ConflictRepairsUsed when no conflict is found'
+    Assert-TlEqual $script:ConflictRepairRaceRetriesUsed 0 'early-pr-conflict' 'Invoke-EarlyPrConflictRepair resets ConflictRepairRaceRetriesUsed when no conflict is found'
+    Assert-TlEqual $script:ConflictRepairMainTip '' 'early-pr-conflict' 'Invoke-EarlyPrConflictRepair clears ConflictRepairMainTip when no conflict is found'
 
     $repair = @{ Calls = 0 }
     $repairShouldNotRun = { $repair.Calls = $repair.Calls + 1; $null }.GetNewClosure()
@@ -5664,7 +5696,7 @@ function Invoke-SplitSelfTests {
             'Invoke-PlainDeliveryPush', 'Push-BranchWithLease', 'Invoke-AmendedTipReplay',
             'Sync-DeliveryBranch', 'Test-BranchBehindBase', 'Get-StaleBaseRefreshDecision',
             'Invoke-StaleBaseRefresh', 'Invoke-ArchitectPrFollowUp', 'Wait-ForChecks',
-            'Test-EarlyPrSubmit', 'Invoke-EarlyPrSubmit', 'Get-EarlyPrSubmitAction',
+            'Test-EarlyPrSubmit', 'Invoke-EarlyPrSubmit', 'Get-EarlyPrSubmitAction', 'Get-EarlyPrConflictProbe',
             'Invoke-EarlyPrConflictRepair', 'Get-EarlyPrRepairDecision', 'Test-ConflictRepairFailure',
             'Get-FixtureFrozenPrefixes',
             'Test-TaskTouchesFrozenPath', 'Test-FixtureFreezeForTask',
@@ -5744,7 +5776,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 253'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 254'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })
