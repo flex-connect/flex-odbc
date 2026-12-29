@@ -8,14 +8,14 @@
 )]
 #![allow(clippy::too_many_lines)]
 
-//! SDK conformance: the ADR 0022 SQL normalization seam and the
-//! `SqlDialect` key.
+//! SDK conformance: the ADR 0022 SQL normalization seam, the `SqlDialect` key,
+//! and the dialect-neutral normalizer (ADR 0043).
 //!
 //! The default mock advertises no `supports_raw_sql` bit (field 17 absent), so
-//! the host normalizes under the `tsql` profile. The `raw-sql` mock mode
-//! advertises the bit, so the host forwards raw text while keeping the strict
-//! encoding validation. A connection-string or DSN `SqlDialect` override
-//! selects the connection's profile.
+//! the host unescapes ODBC escapes. The `raw-sql` mock mode advertises the bit,
+//! so the host forwards raw text while keeping the strict encoding validation.
+//! A connection-string or DSN `SqlDialect` override is accepted; every value
+//! selects the same dialect-neutral profile.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -27,7 +27,8 @@ const MOCK: &str = env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar");
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 
 const BRACKET_QUERY: &str = "SELECT [col] FROM [t]";
-const BRACKET_NORMALIZED: &str = "SELECT \"col\" FROM \"t\"";
+const ESCAPE_QUERY: &str = "SELECT {fn UCASE(name)} FROM t";
+const ESCAPE_NORMALIZED: &str = "SELECT UCASE(name) FROM t";
 
 fn config() -> SidecarConfig {
     SidecarConfig::new(Path::new(MOCK))
@@ -186,45 +187,45 @@ fn dual_path_normalized_default() {
     let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
     assert_eq!(stmt_return, SQL_SUCCESS);
 
-    exec_ansi(stmt, BRACKET_QUERY);
+    exec_ansi(stmt, ESCAPE_QUERY);
     assert_eq!(
         last_exec_direct_query(&sidecar.reported()).as_deref(),
-        Some(BRACKET_NORMALIZED)
+        Some(ESCAPE_NORMALIZED)
     );
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
-    exec_wide(stmt, BRACKET_QUERY);
+    exec_wide(stmt, ESCAPE_QUERY);
     assert_eq!(
         last_exec_direct_query(&sidecar.reported()).as_deref(),
-        Some(BRACKET_NORMALIZED)
+        Some(ESCAPE_NORMALIZED)
     );
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
-    prepare_ansi(stmt, BRACKET_QUERY);
+    prepare_ansi(stmt, ESCAPE_QUERY);
     assert_eq!(
         last_prepare_query(&sidecar.reported()).as_deref(),
-        Some(BRACKET_NORMALIZED)
+        Some(ESCAPE_NORMALIZED)
     );
-    prepare_wide(stmt, BRACKET_QUERY);
+    prepare_wide(stmt, ESCAPE_QUERY);
     assert_eq!(
         last_prepare_query(&sidecar.reported()).as_deref(),
-        Some(BRACKET_NORMALIZED)
+        Some(ESCAPE_NORMALIZED)
     );
 
     let before = sidecar.reported();
-    let (return_code, text, length) = native_sql_ansi(dbc, BRACKET_QUERY, 64);
+    let (return_code, text, length) = native_sql_ansi(dbc, ESCAPE_QUERY, 64);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(text.as_deref(), Some(BRACKET_NORMALIZED));
-    assert_eq!(length, BRACKET_NORMALIZED.len() as SQLINTEGER);
-    let mut units = wide(BRACKET_QUERY);
+    assert_eq!(text.as_deref(), Some(ESCAPE_NORMALIZED));
+    assert_eq!(length, ESCAPE_NORMALIZED.len() as SQLINTEGER);
+    let mut units = wide(ESCAPE_QUERY);
     let units_length = units.len() as SQLINTEGER;
     let (return_code, text, length) =
         native_sql_w(dbc, Some(units.as_mut_slice()), units_length, 64, false);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(text.as_deref(), Some(BRACKET_NORMALIZED));
+    assert_eq!(text.as_deref(), Some(ESCAPE_NORMALIZED));
     assert_eq!(
         length,
-        BRACKET_NORMALIZED.encode_utf16().count() as SQLINTEGER
+        ESCAPE_NORMALIZED.encode_utf16().count() as SQLINTEGER
     );
     assert_eq!(sidecar.reported(), before, "SQLNativeSql sends nothing");
 
@@ -247,32 +248,32 @@ fn dual_path_raw_opt_out() {
     let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
     assert_eq!(stmt_return, SQL_SUCCESS);
 
-    exec_ansi(stmt, BRACKET_QUERY);
+    exec_ansi(stmt, ESCAPE_QUERY);
     assert_eq!(
         last_exec_direct_query(&sidecar.reported()).as_deref(),
-        Some(BRACKET_QUERY)
+        Some(ESCAPE_QUERY)
     );
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
-    exec_wide(stmt, BRACKET_QUERY);
+    exec_wide(stmt, ESCAPE_QUERY);
     assert_eq!(
         last_exec_direct_query(&sidecar.reported()).as_deref(),
-        Some(BRACKET_QUERY)
+        Some(ESCAPE_QUERY)
     );
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
-    prepare_ansi(stmt, BRACKET_QUERY);
+    prepare_ansi(stmt, ESCAPE_QUERY);
     assert_eq!(
         last_prepare_query(&sidecar.reported()).as_deref(),
-        Some(BRACKET_QUERY)
+        Some(ESCAPE_QUERY)
     );
-    prepare_wide(stmt, BRACKET_QUERY);
+    prepare_wide(stmt, ESCAPE_QUERY);
     assert_eq!(
         last_prepare_query(&sidecar.reported()).as_deref(),
-        Some(BRACKET_QUERY)
+        Some(ESCAPE_QUERY)
     );
 
-    // TOP, COUNT_BIG, and ODBC escapes are not rewritten in raw mode.
+    // ODBC escapes are not rewritten in raw mode.
     for query in [
         "SELECT TOP 5 a FROM t",
         "select count_big(*) from t",
@@ -288,17 +289,17 @@ fn dual_path_raw_opt_out() {
     }
 
     let before = sidecar.reported();
-    let (return_code, text, length) = native_sql_ansi(dbc, BRACKET_QUERY, 64);
+    let (return_code, text, length) = native_sql_ansi(dbc, ESCAPE_QUERY, 64);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(text.as_deref(), Some(BRACKET_QUERY));
-    assert_eq!(length, BRACKET_QUERY.len() as SQLINTEGER);
-    let mut units = wide(BRACKET_QUERY);
+    assert_eq!(text.as_deref(), Some(ESCAPE_QUERY));
+    assert_eq!(length, ESCAPE_QUERY.len() as SQLINTEGER);
+    let mut units = wide(ESCAPE_QUERY);
     let units_length = units.len() as SQLINTEGER;
     let (return_code, text, length) =
         native_sql_w(dbc, Some(units.as_mut_slice()), units_length, 64, false);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(text.as_deref(), Some(BRACKET_QUERY));
-    assert_eq!(length, BRACKET_QUERY.encode_utf16().count() as SQLINTEGER);
+    assert_eq!(text.as_deref(), Some(ESCAPE_QUERY));
+    assert_eq!(length, ESCAPE_QUERY.encode_utf16().count() as SQLINTEGER);
     assert_eq!(sidecar.reported(), before, "SQLNativeSql sends nothing");
 
     assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
@@ -315,7 +316,7 @@ fn handshake_negative_absent_selects_normalized() {
         assert_eq!(connect_noprompt(dbc, "DSN=mock;"), SQL_SUCCESS);
         let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
         assert_eq!(stmt_return, SQL_SUCCESS);
-        exec_ansi(stmt, BRACKET_QUERY);
+        exec_ansi(stmt, ESCAPE_QUERY);
         let query = last_exec_direct_query(&sidecar.reported());
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
         assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
@@ -331,15 +332,15 @@ fn handshake_negative_absent_selects_normalized() {
         assert_eq!(connect_noprompt(dbc, "DSN=mock;"), SQL_SUCCESS);
         let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
         assert_eq!(stmt_return, SQL_SUCCESS);
-        exec_ansi(stmt, BRACKET_QUERY);
+        exec_ansi(stmt, ESCAPE_QUERY);
         let query = last_exec_direct_query(&sidecar.reported());
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
         assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
         free_pair(env, dbc);
         query
     };
-    assert_eq!(normalized.as_deref(), Some(BRACKET_NORMALIZED));
-    assert_eq!(raw.as_deref(), Some(BRACKET_QUERY));
+    assert_eq!(normalized.as_deref(), Some(ESCAPE_NORMALIZED));
+    assert_eq!(raw.as_deref(), Some(ESCAPE_QUERY));
 }
 
 #[test]
@@ -443,7 +444,7 @@ fn native_sql_both_modes() {
         let dbc = alloc_connect(env);
         assert_eq!(connect_noprompt(dbc, "DSN=mock;"), SQL_SUCCESS);
         let before = sidecar.reported();
-        let result = native_sql_ansi(dbc, BRACKET_QUERY, 64);
+        let result = native_sql_ansi(dbc, ESCAPE_QUERY, 64);
         assert_eq!(sidecar.reported(), before, "SQLNativeSql sends nothing");
         free_pair(env, dbc);
         result
@@ -451,13 +452,13 @@ fn native_sql_both_modes() {
 
     let (return_code, text, length) = run(false);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(text.as_deref(), Some(BRACKET_NORMALIZED));
-    assert_eq!(length, BRACKET_NORMALIZED.len() as SQLINTEGER);
+    assert_eq!(text.as_deref(), Some(ESCAPE_NORMALIZED));
+    assert_eq!(length, ESCAPE_NORMALIZED.len() as SQLINTEGER);
 
     let (return_code, text, length) = run(true);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(text.as_deref(), Some(BRACKET_QUERY));
-    assert_eq!(length, BRACKET_QUERY.len() as SQLINTEGER);
+    assert_eq!(text.as_deref(), Some(ESCAPE_QUERY));
+    assert_eq!(length, ESCAPE_QUERY.len() as SQLINTEGER);
 
     // Truncation, null output, TextLength2Ptr, SQL_NTS, and an explicit prefix
     // behave the same in both modes.
@@ -466,16 +467,12 @@ fn native_sql_both_modes() {
         if raw {
             sidecar.set_mode("raw-sql");
         }
-        let expected = if raw {
-            BRACKET_QUERY
-        } else {
-            BRACKET_NORMALIZED
-        };
+        let expected = if raw { ESCAPE_QUERY } else { ESCAPE_NORMALIZED };
         let env = alloc_env();
         let dbc = alloc_connect(env);
         assert_eq!(connect_noprompt(dbc, "DSN=mock;"), SQL_SUCCESS);
 
-        let (return_code, text, length) = native_sql_ansi(dbc, BRACKET_QUERY, 10);
+        let (return_code, text, length) = native_sql_ansi(dbc, ESCAPE_QUERY, 10);
         assert_eq!(return_code, SQL_SUCCESS_WITH_INFO, "truncation raw={raw}");
         assert_eq!(
             text.as_deref(),
@@ -484,14 +481,14 @@ fn native_sql_both_modes() {
         );
         assert_eq!(length, expected.len() as SQLINTEGER, "truncation raw={raw}");
 
-        let mut input = ansi(BRACKET_QUERY);
+        let mut input = ansi(ESCAPE_QUERY);
         let (return_code, text, length) = native_sql(dbc, Some(input.as_mut_slice()), NTS, 0, true);
         assert_eq!(return_code, SQL_SUCCESS, "null output raw={raw}");
         assert_eq!(text, None);
         assert_eq!(length, expected.len() as SQLINTEGER);
 
-        let mut prefix = ansi("SELECT [col] FROM [t] trailing");
-        let prefix_length = BRACKET_QUERY.len() as SQLINTEGER;
+        let mut prefix = ansi("SELECT {fn UCASE(name)} FROM t trailing");
+        let prefix_length = ESCAPE_QUERY.len() as SQLINTEGER;
         let (return_code, text, length) =
             native_sql(dbc, Some(prefix.as_mut_slice()), prefix_length, 64, false);
         assert_eq!(return_code, SQL_SUCCESS, "explicit prefix raw={raw}");
@@ -499,7 +496,7 @@ fn native_sql_both_modes() {
         assert_eq!(length, expected.len() as SQLINTEGER);
 
         let (return_code, text, length) =
-            native_sql_ansi(dbc, BRACKET_QUERY, expected.len() as SQLINTEGER + 1);
+            native_sql_ansi(dbc, ESCAPE_QUERY, expected.len() as SQLINTEGER + 1);
         assert_eq!(return_code, SQL_SUCCESS, "exact buffer raw={raw}");
         assert_eq!(text.as_deref(), Some(expected));
         assert_eq!(length, expected.len() as SQLINTEGER);
@@ -515,18 +512,14 @@ fn native_sql_w_both_modes() {
         if raw {
             sidecar.set_mode("raw-sql");
         }
-        let expected = if raw {
-            BRACKET_QUERY
-        } else {
-            BRACKET_NORMALIZED
-        };
+        let expected = if raw { ESCAPE_QUERY } else { ESCAPE_NORMALIZED };
         let expected_units = wide(expected);
         let env = alloc_env();
         let dbc = alloc_connect(env);
         assert_eq!(connect_noprompt(dbc, "DSN=mock;"), SQL_SUCCESS);
         let before = sidecar.reported();
 
-        let mut units = wide(BRACKET_QUERY);
+        let mut units = wide(ESCAPE_QUERY);
         let units_length = units.len() as SQLINTEGER;
         let (return_code, text, length) =
             native_sql_w(dbc, Some(units.as_mut_slice()), units_length, 64, false);
@@ -535,7 +528,7 @@ fn native_sql_w_both_modes() {
         assert_eq!(length, expected_units.len() as SQLINTEGER, "raw={raw}");
 
         // Truncation is unit-boundary with 01004 and the full unit length.
-        let mut units = wide(BRACKET_QUERY);
+        let mut units = wide(ESCAPE_QUERY);
         let units_length = units.len() as SQLINTEGER;
         let (return_code, text, length) =
             native_sql_w(dbc, Some(units.as_mut_slice()), units_length, 10, false);
@@ -597,10 +590,20 @@ fn sql_dialect_connection_override_postgres() {
     );
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
+    exec_ansi(stmt, ESCAPE_QUERY);
+    assert_eq!(
+        last_exec_direct_query(&sidecar.reported()).as_deref(),
+        Some(ESCAPE_NORMALIZED)
+    );
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
     let before = sidecar.reported();
     let (return_code, text, _) = native_sql_ansi(dbc, BRACKET_QUERY, 64);
     assert_eq!(return_code, SQL_SUCCESS);
     assert_eq!(text.as_deref(), Some(BRACKET_QUERY));
+    let (return_code, text, _) = native_sql_ansi(dbc, ESCAPE_QUERY, 64);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some(ESCAPE_NORMALIZED));
     assert_eq!(sidecar.reported(), before);
 
     prepare_ansi(stmt, "select [?] from t");
@@ -636,7 +639,7 @@ fn sql_dialect_connection_override_ansi() {
     exec_ansi(stmt, "SELECT {fn UCASE(x)} FROM t");
     assert_eq!(
         last_exec_direct_query(&sidecar.reported()).as_deref(),
-        Some("SELECT UPPER(x) FROM t")
+        Some("SELECT UCASE(x) FROM t")
     );
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
@@ -646,7 +649,7 @@ fn sql_dialect_connection_override_ansi() {
     assert_eq!(text.as_deref(), Some(BRACKET_QUERY));
     let (return_code, text, _) = native_sql_ansi(dbc, "SELECT {fn UCASE(x)} FROM t", 64);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(text.as_deref(), Some("SELECT UPPER(x) FROM t"));
+    assert_eq!(text.as_deref(), Some("SELECT UCASE(x) FROM t"));
     assert_eq!(sidecar.reported(), before);
 
     prepare_ansi(stmt, "select [?] from t");
@@ -675,14 +678,21 @@ fn sql_dialect_connection_override_tsql() {
     exec_ansi(stmt, BRACKET_QUERY);
     assert_eq!(
         last_exec_direct_query(&sidecar.reported()).as_deref(),
-        Some(BRACKET_NORMALIZED)
+        Some(BRACKET_QUERY)
+    );
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    exec_ansi(stmt, ESCAPE_QUERY);
+    assert_eq!(
+        last_exec_direct_query(&sidecar.reported()).as_deref(),
+        Some(ESCAPE_NORMALIZED)
     );
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
     prepare_ansi(stmt, "select [?] from t");
     let (return_code, count) = num_params(stmt);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(count, 0);
+    assert_eq!(count, 1);
 
     assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
     free_pair(env, dbc);
@@ -725,7 +735,8 @@ fn sql_dialect_driver_key_validation() {
         free_pair(env, dbc);
     }
 
-    // `postgres` driver key: the default connection uses the postgres profile.
+    // `postgres` driver key: accepted, and the dialect-neutral profile produces
+    // the same output as the default key.
     {
         let sidecar = config();
         sidecar.set_driver_value("SqlDialect", "postgres");
@@ -745,11 +756,17 @@ fn sql_dialect_driver_key_validation() {
             Some(BRACKET_QUERY)
         );
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        exec_ansi(stmt, ESCAPE_QUERY);
+        assert_eq!(
+            last_exec_direct_query(&sidecar.reported()).as_deref(),
+            Some(ESCAPE_NORMALIZED)
+        );
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
         assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
         free_pair(env, dbc);
     }
 
-    // Absent driver key: the default `tsql` profile normalizes.
+    // Absent driver key: the default profile produces the same output.
     {
         let sidecar = config();
         let env = alloc_env();
@@ -757,10 +774,10 @@ fn sql_dialect_driver_key_validation() {
         assert_eq!(connect_noprompt(dbc, "DSN=mock;"), SQL_SUCCESS);
         let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
         assert_eq!(stmt_return, SQL_SUCCESS);
-        exec_ansi(stmt, BRACKET_QUERY);
+        exec_ansi(stmt, ESCAPE_QUERY);
         assert_eq!(
             last_exec_direct_query(&sidecar.reported()).as_deref(),
-            Some(BRACKET_NORMALIZED)
+            Some(ESCAPE_NORMALIZED)
         );
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
         assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
@@ -787,11 +804,11 @@ fn sql_dialect_dsn_override() {
     );
     let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
     assert_eq!(stmt_return, SQL_SUCCESS);
-    exec_ansi(stmt, BRACKET_QUERY);
+    exec_ansi(stmt, ESCAPE_QUERY);
     assert_eq!(
         last_exec_direct_query(&sidecar.reported()).as_deref(),
-        Some(BRACKET_QUERY),
-        "the DSN postgres override applies"
+        Some(ESCAPE_NORMALIZED),
+        "the DSN postgres override is accepted"
     );
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
     assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
@@ -806,11 +823,11 @@ fn sql_dialect_dsn_override() {
     );
     let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc2);
     assert_eq!(stmt_return, SQL_SUCCESS);
-    exec_ansi(stmt, BRACKET_QUERY);
+    exec_ansi(stmt, ESCAPE_QUERY);
     assert_eq!(
         last_exec_direct_query(&sidecar.reported()).as_deref(),
-        Some(BRACKET_NORMALIZED),
-        "the explicit tsql override wins over the DSN"
+        Some(ESCAPE_NORMALIZED),
+        "the explicit tsql override produces the same output"
     );
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
     assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
@@ -821,20 +838,18 @@ fn sql_dialect_dsn_override() {
 
 #[test]
 fn sql_num_params_matches_profile() {
-    // Default `tsql`: `[?]` is a bracketed identifier and `ARRAY[?]` is a
-    // subscript marker.
-    {
-        let sidecar = config();
+    for dsn in ["DSN=mock;", "DSN=mock;SqlDialect=postgres"] {
+        let _sidecar = config();
         let env = alloc_env();
         let dbc = alloc_connect(env);
-        assert_eq!(connect_noprompt(dbc, "DSN=mock;"), SQL_SUCCESS);
+        assert_eq!(connect_noprompt(dbc, dsn), SQL_SUCCESS, "{dsn}");
         let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
         assert_eq!(stmt_return, SQL_SUCCESS);
 
         prepare_ansi(stmt, "select [?] from t");
-        assert_eq!(num_params(stmt), (SQL_SUCCESS, 0));
+        assert_eq!(num_params(stmt), (SQL_SUCCESS, 1), "{dsn}");
         prepare_ansi(stmt, "select ARRAY[?] from t");
-        assert_eq!(num_params(stmt), (SQL_SUCCESS, 1));
+        assert_eq!(num_params(stmt), (SQL_SUCCESS, 1), "{dsn}");
         for query in [
             "select '?'",
             "select \"?\"",
@@ -842,39 +857,10 @@ fn sql_num_params_matches_profile() {
             "-- ?\nselect 1",
         ] {
             prepare_ansi(stmt, query);
-            assert_eq!(num_params(stmt), (SQL_SUCCESS, 0), "{query:?}");
+            assert_eq!(num_params(stmt), (SQL_SUCCESS, 0), "{dsn}: {query:?}");
         }
         assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
         free_pair(env, dbc);
-        let _ = sidecar;
-    }
-
-    // `postgres` override: `[?]` is ordinary text, so its `?` counts.
-    {
-        let sidecar = config();
-        let env = alloc_env();
-        let dbc = alloc_connect(env);
-        assert_eq!(
-            connect_noprompt(dbc, "DSN=mock;SqlDialect=postgres"),
-            SQL_SUCCESS
-        );
-        let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
-        assert_eq!(stmt_return, SQL_SUCCESS);
-
-        prepare_ansi(stmt, "select [?] from t");
-        assert_eq!(num_params(stmt), (SQL_SUCCESS, 1));
-        for query in [
-            "select '?'",
-            "select \"?\"",
-            "select 1 /* ? */",
-            "-- ?\nselect 1",
-        ] {
-            prepare_ansi(stmt, query);
-            assert_eq!(num_params(stmt), (SQL_SUCCESS, 0), "{query:?}");
-        }
-        assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
-        free_pair(env, dbc);
-        let _ = sidecar;
     }
 }
 
@@ -894,7 +880,7 @@ fn ansi_profile_exec_direct_prepare_wire_text() {
     let cases = [
         (
             "SELECT {fn UCASE(name)} FROM t",
-            "SELECT UPPER(name) FROM t",
+            "SELECT UCASE(name) FROM t",
         ),
         (
             "SELECT {d '2020-01-31'} FROM t",
@@ -904,12 +890,13 @@ fn ansi_profile_exec_direct_prepare_wire_text() {
         ("SELECT TOP 5 a FROM t", "SELECT TOP 5 a FROM t"),
         ("SELECT COUNT_BIG(*) FROM t", "SELECT COUNT_BIG(*) FROM t"),
         // The old longvarchar_200kb capture's SQL Server spellings are not
-        // ANSI; the ansi profile must forward them unchanged so the sidecar
-        // owns the rejection (the portable longvarchar_20kb case uses a
-        // fixture table instead).
+        // ANSI; the dialect-neutral profile only unwraps the ODBC escape and
+        // leaves the SQL Server types unchanged so the sidecar owns the
+        // rejection (the portable longvarchar_20kb case uses a fixture table
+        // instead).
         (
             "select cast({fn REPEAT(cast('a' as varchar(max)), 200000)} as text) as long_text",
-            "select cast({fn REPEAT(cast('a' as varchar(max)), 200000)} as text) as long_text",
+            "select cast(REPEAT(cast('a' as varchar(max)), 200000) as text) as long_text",
         ),
     ];
     for (input, expected) in cases {
@@ -1007,7 +994,7 @@ fn sql_native_sql_ansi_profile() {
         diagnostics(SQL_HANDLE_DBC, dbc)
     );
     let before = sidecar.reported();
-    let mapped = "SELECT UPPER(name) FROM t";
+    let mapped = "SELECT UCASE(name) FROM t";
     let (return_code, text, length) = native_sql_ansi(dbc, "SELECT {fn UCASE(name)} FROM t", 64);
     assert_eq!(return_code, SQL_SUCCESS);
     assert_eq!(text.as_deref(), Some(mapped));
@@ -1016,12 +1003,19 @@ fn sql_native_sql_ansi_profile() {
         "SELECT [col] FROM [t]",
         "SELECT TOP 5 a FROM t",
         "SELECT COUNT_BIG(*) FROM t",
-        "select cast({fn REPEAT(cast('a' as varchar(max)), 200000)} as text) as long_text",
     ] {
         let (return_code, text, _) = native_sql_ansi(dbc, input, 256);
         assert_eq!(return_code, SQL_SUCCESS, "{input:?}");
         assert_eq!(text.as_deref(), Some(input), "{input:?}");
     }
+    let unwrapped = "select cast(REPEAT(cast('a' as varchar(max)), 200000) as text) as long_text";
+    let (return_code, text, _) = native_sql_ansi(
+        dbc,
+        "select cast({fn REPEAT(cast('a' as varchar(max)), 200000)} as text) as long_text",
+        256,
+    );
+    assert_eq!(return_code, SQL_SUCCESS, "REPEAT escape");
+    assert_eq!(text.as_deref(), Some(unwrapped), "REPEAT escape");
     assert_eq!(sidecar.reported(), before, "SQLNativeSql sends nothing");
 
     let (return_code, text, length) = native_sql_ansi(dbc, "SELECT {fn UCASE(name)} FROM t", 10);
@@ -1092,7 +1086,7 @@ fn sql_native_sql_w_ansi_profile() {
     );
     let before = sidecar.reported();
     let input = "SELECT {fn UCASE(name)} FROM t";
-    let mapped = "SELECT UPPER(name) FROM t";
+    let mapped = "SELECT UCASE(name) FROM t";
     let mut units = wide(input);
     let length = units.len() as SQLINTEGER;
     let (return_code, text, reported) =
@@ -1112,7 +1106,7 @@ fn sql_native_sql_w_ansi_profile() {
     let mut input_units = wide("SELECT {fn UCASE(");
     input_units.push(0xD800);
     input_units.extend(wide("a)} FROM t"));
-    let mut expected = wide("SELECT UPPER(");
+    let mut expected = wide("SELECT UCASE(");
     expected.push(0xD800);
     expected.extend(wide("a) FROM t"));
     let mut output = [0xAAAAu16; 64];
@@ -1246,12 +1240,12 @@ fn sql_dialect_driver_key_ansi() {
     exec_ansi(stmt, "SELECT {fn UCASE(name)} FROM t");
     assert_eq!(
         last_exec_direct_query(&sidecar.reported()).as_deref(),
-        Some("SELECT UPPER(name) FROM t")
+        Some("SELECT UCASE(name) FROM t")
     );
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
     let (return_code, text, _) = native_sql_ansi(dbc, "SELECT {fn LCASE(name)} FROM t", 64);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(text.as_deref(), Some("SELECT LOWER(name) FROM t"));
+    assert_eq!(text.as_deref(), Some("SELECT LCASE(name) FROM t"));
     assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
     free_pair(env, dbc);
 }
@@ -1277,7 +1271,7 @@ fn sql_dialect_dsn_override_ansi() {
     exec_ansi(stmt, "SELECT {fn UCASE(name)} FROM t");
     assert_eq!(
         last_exec_direct_query(&sidecar.reported()).as_deref(),
-        Some("SELECT UPPER(name) FROM t")
+        Some("SELECT UCASE(name) FROM t")
     );
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
     assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);

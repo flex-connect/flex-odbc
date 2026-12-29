@@ -292,6 +292,7 @@ pub(crate) fn build_match_table(units: &[u16], tokens: &[Token]) -> Vec<usize> {
     table
 }
 
+#[cfg(test)]
 /// Write the ANSI form of a decoded bracket-identifier content.
 ///
 /// Escaping is decoded and re-encoded, not copied: a `]]` escape and an

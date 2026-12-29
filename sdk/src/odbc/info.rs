@@ -3300,15 +3300,29 @@ mod tests {
         let fixture = InfoFixture::new(&default_spec(), Some(alt));
         let (default_id, _) = fixture.connect_dbc("DRIVER=flex-odbc;");
         let (alt_id, _) = fixture.connect_dbc("DRIVER=flex-odbc-alt;");
-        let input = "SELECT [col] FROM [t]";
+        let bracket_input = "SELECT [col] FROM [t]";
+        let escape_input = "SELECT {fn UCASE(name)} FROM t";
 
-        let (return_code, default_text) = fixture.sql_native_sql(fixture.handle(default_id), input);
+        let (return_code, default_text) =
+            fixture.sql_native_sql(fixture.handle(default_id), bracket_input);
         assert_eq!(return_code, SQL_SUCCESS);
-        assert_ne!(default_text, input, "the default key normalizes");
-        assert!(default_text.contains("\"col\""), "{default_text}");
-        let (return_code, alt_text) = fixture.sql_native_sql(fixture.handle(alt_id), input);
+        assert_eq!(
+            default_text, bracket_input,
+            "the dialect-neutral default key leaves brackets unchanged"
+        );
+        let (return_code, default_text) =
+            fixture.sql_native_sql(fixture.handle(default_id), escape_input);
         assert_eq!(return_code, SQL_SUCCESS);
-        assert_eq!(alt_text, input, "the raw key returns the input unchanged");
+        assert_eq!(
+            default_text, "SELECT UCASE(name) FROM t",
+            "the default key unescapes an ODBC escape"
+        );
+        let (return_code, alt_text) = fixture.sql_native_sql(fixture.handle(alt_id), escape_input);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(
+            alt_text, escape_input,
+            "the raw key returns the input unchanged"
+        );
     }
 
     #[test]

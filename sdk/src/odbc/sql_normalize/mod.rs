@@ -1,13 +1,14 @@
-//! Host SQL normalization to ANSI (ADR 0017, ADR 0022).
+//! Host SQL normalization: dialect-neutral ODBC escape unescaping (ADR 0043).
 //!
 //! The host normalizes SQL text before it is placed on the wire unless the
-//! sidecar opts out with `HelloResponse.supports_raw_sql` (ADR 0022 §4).
-//! [`Normalizer`] is the single entry point: it owns a [`DialectProfile`]
-//! (ordered [`Rewrite`] passes, an optional [`SqlTranslator`], and the
-//! scanner's [`ScanRules`]) and runs the pipeline in [`Mode::Normalized`] or
-//! returns the input unchanged in [`Mode::Raw`]. [`mappings::normalize_units`]
-//! and [`mappings::normalize_ansi`] are thin wrappers over the `tsql` profile
-//! in normalized mode.
+//! sidecar opts out with `HelloResponse.supports_raw_sql` (ADR 0022 §4,
+//! ADR 0043 §4). [`Normalizer`] is the single entry point: it owns a
+//! [`DialectProfile`] (ordered [`Rewrite`] passes, an optional
+//! [`SqlTranslator`], and the scanner's [`ScanRules`]) and runs the pipeline in
+//! [`Mode::Normalized`] or returns the input unchanged in [`Mode::Raw`]. Every
+//! `SqlDialect` value resolves to the same dialect-neutral profile;
+//! [`mappings::normalize_units`] and [`mappings::normalize_ansi`] are thin
+//! wrappers over it in normalized mode.
 
 pub mod engine;
 pub mod mappings;
@@ -72,35 +73,16 @@ pub(crate) struct Normalizer {
 }
 
 impl Normalizer {
-    /// Build the profile registered for `dialect`.
+    /// Build the dialect-neutral profile labeled with `dialect`'s key name.
     pub(crate) fn for_dialect(dialect: SqlDialect) -> Self {
-        let profile = match dialect {
-            SqlDialect::Tsql => DialectProfile {
-                name: "tsql",
-                rewrites: vec![Box::new(mappings::TsqlOdbcRewrite)],
-                translator: None,
-                scan_rules: ScanRules {
-                    bracket_identifiers: true,
-                },
+        Self::from_profile(DialectProfile {
+            name: dialect.as_str(),
+            rewrites: vec![Box::new(mappings::OdbcEscapeRewrite)],
+            translator: None,
+            scan_rules: ScanRules {
+                bracket_identifiers: false,
             },
-            SqlDialect::Postgres => DialectProfile {
-                name: "postgres",
-                rewrites: Vec::new(),
-                translator: None,
-                scan_rules: ScanRules {
-                    bracket_identifiers: false,
-                },
-            },
-            SqlDialect::Ansi => DialectProfile {
-                name: "ansi",
-                rewrites: vec![Box::new(mappings::AnsiOdbcRewrite)],
-                translator: None,
-                scan_rules: ScanRules {
-                    bracket_identifiers: false,
-                },
-            },
-        };
-        Self::from_profile(profile)
+        })
     }
 
     /// Build a normalizer from an explicit profile.
@@ -238,9 +220,6 @@ mod tests {
         expected: Vec<u16>,
         section: &'static str,
         is_wide: bool,
-        /// False for the one DirectQuery fragment whose `normalized` is the
-        /// TOP-removal relation rather than the standalone normalizer output.
-        normalizer_matches: bool,
     }
 
     fn golden_cases(golden: &Value) -> Vec<GoldenCase> {
@@ -258,7 +237,6 @@ mod tests {
                         expected: units_of(case_str(case, "expected")),
                         section,
                         is_wide: false,
-                        normalizer_matches: true,
                     });
                 }
             }
@@ -273,7 +251,6 @@ mod tests {
                     expected: case_units(case, "expected_units"),
                     section,
                     is_wide: true,
-                    normalizer_matches: true,
                 });
             }
         }
@@ -288,7 +265,6 @@ mod tests {
                 expected: units_of(case_str(case, "expected")),
                 section: "passthrough",
                 is_wide: false,
-                normalizer_matches: true,
             });
         }
         for case in golden["passthrough"]["wide_cases"]
@@ -302,7 +278,6 @@ mod tests {
                 expected: case_units(case, "expected_units"),
                 section: "passthrough",
                 is_wide: true,
-                normalizer_matches: true,
             });
         }
         for pair in golden["fixtures"]["pairs"]
@@ -312,19 +287,12 @@ mod tests {
             let name = case_str(pair, "name");
             let raw = case_str(pair, "raw");
             let normalized = case_str(pair, "normalized");
-            let normalizer_matches = name != "direct-query.created_at_count_projection";
-            let expected = if normalizer_matches {
-                normalized.to_owned()
-            } else {
-                raw.replacen("select top 1000001 ", "select ", 1)
-            };
             cases.push(GoldenCase {
                 label: format!("fixtures.pairs/{name}"),
                 input: units_of(raw),
-                expected: units_of(&expected),
+                expected: units_of(normalized),
                 section: "fixtures",
                 is_wide: false,
-                normalizer_matches,
             });
         }
         cases
@@ -346,7 +314,6 @@ mod tests {
                     expected: units_of(case_str(case, "expected")),
                     section: "ansi",
                     is_wide: false,
-                    normalizer_matches: true,
                 });
             }
         }
@@ -361,7 +328,6 @@ mod tests {
                 expected: case_units(case, "expected_units"),
                 section: "ansi",
                 is_wide: true,
-                normalizer_matches: true,
             });
         }
         cases
@@ -402,7 +368,7 @@ mod tests {
                     "{}",
                     case.label
                 );
-            } else if case.normalizer_matches {
+            } else {
                 assert_eq!(
                     normalizer.normalize_units(&case.input, Mode::Normalized),
                     case.expected,
@@ -417,10 +383,7 @@ mod tests {
             .iter()
             .find(|pair| case_str(pair, "name") == "direct-query.created_at_count_projection")
             .expect("created_at_count_projection pair");
-        assert_eq!(
-            case_str(pair, "raw").replacen("select top 1000001 ", "select ", 1),
-            case_str(pair, "normalized")
-        );
+        assert_eq!(case_str(pair, "raw"), case_str(pair, "normalized"));
     }
 
     #[test]
@@ -447,38 +410,60 @@ mod tests {
     }
 
     #[test]
-    fn postgres_profile_stays_pass_through() {
+    fn postgres_profile_accepts_key_and_matches_dialect_neutral_output() {
         let golden = golden();
-        let normalizer = Normalizer::for_dialect(SqlDialect::Postgres);
-        assert_eq!(normalizer.name(), "postgres");
-        assert!(!normalizer.scan_rules().bracket_identifiers);
+        let postgres = Normalizer::for_dialect(SqlDialect::Postgres);
+        let tsql = Normalizer::for_dialect(SqlDialect::Tsql);
+        assert_eq!(postgres.name(), "postgres");
+        assert!(!postgres.scan_rules().bracket_identifiers);
         for case in golden_cases(&golden) {
+            let actual = postgres.normalize_units(&case.input, Mode::Normalized);
             assert_eq!(
-                normalizer.normalize_units(&case.input, Mode::Normalized),
-                case.input,
-                "{}",
+                actual,
+                tsql.normalize_units(&case.input, Mode::Normalized),
+                "{} matches the tsql profile",
                 case.label
             );
+            if case.section != "engine" {
+                assert_eq!(actual, case.expected, "{}", case.label);
+            }
         }
         for case in ansi_golden_cases(&golden) {
             assert_eq!(
-                normalizer.normalize_units(&case.input, Mode::Normalized),
-                case.input,
+                postgres.normalize_units(&case.input, Mode::Normalized),
+                case.expected,
                 "{}",
                 case.label
             );
         }
-        for input in [
-            "SELECT [col] FROM [t]",
-            "SELECT TOP 5 a FROM t",
-            "SELECT COUNT_BIG(*) FROM t",
-            "SELECT {fn CONVERT(a, SQL_INTEGER)} FROM t",
-            "SELECT {fn UCASE(name)} FROM t",
-            "SELECT {d '2020-01-31'} FROM t",
-            "SELECT * FROM {oj t1 JOIN t2 ON t1.id = t2.id}",
-            "SELECT {interval '1' DAY} FROM t",
+        for (input, expected) in [
+            (
+                "SELECT {fn CONVERT(a, SQL_INTEGER)} FROM t",
+                "SELECT CONVERT(a, SQL_INTEGER) FROM t",
+            ),
+            (
+                "SELECT {fn UCASE(name)} FROM t",
+                "SELECT UCASE(name) FROM t",
+            ),
+            (
+                "SELECT {d '2020-01-31'} FROM t",
+                "SELECT DATE '2020-01-31' FROM t",
+            ),
+            (
+                "SELECT * FROM {oj t1 JOIN t2 ON t1.id = t2.id}",
+                "SELECT * FROM t1 JOIN t2 ON t1.id = t2.id",
+            ),
+            (
+                "SELECT {interval '1' DAY} FROM t",
+                "SELECT INTERVAL '1' DAY FROM t",
+            ),
+            ("SELECT [col] FROM [t]", "SELECT [col] FROM [t]"),
         ] {
-            assert_eq!(normalize_str(&normalizer, input, Mode::Normalized), input);
+            assert_eq!(
+                normalize_str(&postgres, input, Mode::Normalized),
+                expected,
+                "{input}"
+            );
         }
     }
 
@@ -579,9 +564,6 @@ mod tests {
             "SELECT {fn (x)} FROM t",
             "SELECT {fn} FROM t",
             "SELECT {fn 123(x)} FROM t",
-            "SELECT {fn GETDATE()} FROM t",
-            "SELECT {fn VENDOR_FN({fn UCASE(x)})} FROM t",
-            "SELECT {interval -'1' DAY} FROM t",
             "SELECT 'abc {fn UCASE(x)}",
             "SELECT \"abc {fn UCASE(x)}",
             "SELECT 1 -- {fn UCASE(x)}",
@@ -592,15 +574,6 @@ mod tests {
             "SELECT 1 /* {fn CONVERT(x, SQL_INTEGER)} */ FROM t",
             "SELECT 1 /* a /* {fn UCASE(x)} */ b */ FROM t",
             "SELECT 'it''s {fn UCASE(x)}' FROM t",
-            "SELECT {fn CONVERT(c, SQL_TINYINT)} FROM t",
-            "SELECT {fn CONVERT(c, SQL_GUID)} FROM t",
-            "SELECT {fn CONVERT(c, SQL_INTERVAL_DAY)} FROM t",
-            "SELECT {fn CONVERT(c, SQL_INTERVAL_YEAR_TO_MONTH)} FROM t",
-            "SELECT {fn CONVERT(c, SQL_ORACLE)} FROM t",
-            "SELECT {fn CONVERT(c)} FROM t",
-            "SELECT {fn CONVERT(, SQL_INTEGER)} FROM t",
-            "SELECT {fn CONVERT(c, )} FROM t",
-            "SELECT {fn CONVERT(c, SQL_INTEGER, 1)} FROM t",
         ] {
             assert_eq!(
                 normalize_str(&normalizer, input, Mode::Normalized),
@@ -613,6 +586,64 @@ mod tests {
                     .normalize_ansi(&bytes, Mode::Normalized)
                     .as_deref(),
                 Some(input),
+                "{input} ansi"
+            );
+        }
+        for (input, expected) in [
+            ("SELECT {fn GETDATE()} FROM t", "SELECT GETDATE() FROM t"),
+            (
+                "SELECT {fn VENDOR_FN({fn UCASE(x)})} FROM t",
+                "SELECT VENDOR_FN(UCASE(x)) FROM t",
+            ),
+            (
+                "SELECT {interval -'1' DAY} FROM t",
+                "SELECT INTERVAL -'1' DAY FROM t",
+            ),
+            (
+                "SELECT {fn CONVERT(c, SQL_TINYINT)} FROM t",
+                "SELECT CONVERT(c, SQL_TINYINT) FROM t",
+            ),
+            (
+                "SELECT {fn CONVERT(c, SQL_GUID)} FROM t",
+                "SELECT CONVERT(c, SQL_GUID) FROM t",
+            ),
+            (
+                "SELECT {fn CONVERT(c, SQL_INTERVAL_DAY)} FROM t",
+                "SELECT CONVERT(c, SQL_INTERVAL_DAY) FROM t",
+            ),
+            (
+                "SELECT {fn CONVERT(c, SQL_INTERVAL_YEAR_TO_MONTH)} FROM t",
+                "SELECT CONVERT(c, SQL_INTERVAL_YEAR_TO_MONTH) FROM t",
+            ),
+            (
+                "SELECT {fn CONVERT(c, SQL_ORACLE)} FROM t",
+                "SELECT CONVERT(c, SQL_ORACLE) FROM t",
+            ),
+            ("SELECT {fn CONVERT(c)} FROM t", "SELECT CONVERT(c) FROM t"),
+            (
+                "SELECT {fn CONVERT(, SQL_INTEGER)} FROM t",
+                "SELECT CONVERT(, SQL_INTEGER) FROM t",
+            ),
+            (
+                "SELECT {fn CONVERT(c, )} FROM t",
+                "SELECT CONVERT(c, ) FROM t",
+            ),
+            (
+                "SELECT {fn CONVERT(c, SQL_INTEGER, 1)} FROM t",
+                "SELECT CONVERT(c, SQL_INTEGER, 1) FROM t",
+            ),
+        ] {
+            assert_eq!(
+                normalize_str(&normalizer, input, Mode::Normalized),
+                expected,
+                "{input}"
+            );
+            let bytes = crate::platform::encode_ansi(input);
+            assert_eq!(
+                normalizer
+                    .normalize_ansi(&bytes, Mode::Normalized)
+                    .as_deref(),
+                Some(expected),
                 "{input} ansi"
             );
         }
@@ -656,27 +687,46 @@ mod tests {
             "DATABASE",
         ] {
             let input = format!("SELECT {{fn {name}(a, 1)}} FROM t");
+            let expected = format!("SELECT {name}(a, 1) FROM t");
             assert_eq!(
                 normalize_str(&normalizer, &input, Mode::Normalized),
-                input,
+                expected,
                 "{name}"
             );
         }
-        for input in [
-            "SELECT {call myproc(?)}",
-            "SELECT {? = call myproc(?)}",
-            "SELECT a FROM t WHERE b LIKE 'x%' {escape '\\'}",
-            "SELECT {guid '01234567-89ab-cdef-0123-456789abcdef'} FROM t",
-            "SELECT {foo bar} FROM t",
-            "SELECT {foo {fn UCASE(x)}} FROM t",
-            "SELECT {fn GETDATE()} FROM t",
-            "SELECT {fn VENDOR_FN({fn UCASE(x)})} FROM t",
-            "SELECT {fn SoundEx(name)} FROM t",
-            "SELECT {fn SOUNDEX (name)} FROM t",
+        for (input, expected) in [
+            ("SELECT {call myproc(?)}", "SELECT {call myproc(?)}"),
+            ("SELECT {? = call myproc(?)}", "SELECT {? = call myproc(?)}"),
+            (
+                "SELECT a FROM t WHERE b LIKE 'x%' {escape '\\'}",
+                "SELECT a FROM t WHERE b LIKE 'x%' {escape '\\'}",
+            ),
+            (
+                "SELECT {guid '01234567-89ab-cdef-0123-456789abcdef'} FROM t",
+                "SELECT {guid '01234567-89ab-cdef-0123-456789abcdef'} FROM t",
+            ),
+            ("SELECT {foo bar} FROM t", "SELECT {foo bar} FROM t"),
+            (
+                "SELECT {foo {fn UCASE(x)}} FROM t",
+                "SELECT {foo UCASE(x)} FROM t",
+            ),
+            ("SELECT {fn GETDATE()} FROM t", "SELECT GETDATE() FROM t"),
+            (
+                "SELECT {fn VENDOR_FN({fn UCASE(x)})} FROM t",
+                "SELECT VENDOR_FN(UCASE(x)) FROM t",
+            ),
+            (
+                "SELECT {fn SoundEx(name)} FROM t",
+                "SELECT SoundEx(name) FROM t",
+            ),
+            (
+                "SELECT {fn SOUNDEX (name)} FROM t",
+                "SELECT SOUNDEX (name) FROM t",
+            ),
         ] {
             assert_eq!(
                 normalize_str(&normalizer, input, Mode::Normalized),
-                input,
+                expected,
                 "{input}"
             );
         }
@@ -702,7 +752,7 @@ mod tests {
                 "SELECT TOP 2 {fn UCASE(name)} FROM [t]",
                 Mode::Normalized
             ),
-            "SELECT TOP 2 UPPER(name) FROM [t]"
+            "SELECT TOP 2 UCASE(name) FROM [t]"
         );
     }
 
@@ -727,7 +777,7 @@ mod tests {
                 "SELECT [{fn UCASE(x)}] FROM [t]",
                 Mode::Normalized
             ),
-            "SELECT [UPPER(x)] FROM [t]"
+            "SELECT [UCASE(x)] FROM [t]"
         );
         assert_eq!(
             normalize_str(
@@ -735,7 +785,7 @@ mod tests {
                 "SELECT {fn UCASE([a])} FROM t",
                 Mode::Normalized
             ),
-            "SELECT UPPER([a]) FROM t"
+            "SELECT UCASE([a]) FROM t"
         );
     }
 
@@ -752,7 +802,7 @@ mod tests {
         }
         let mut expected = String::new();
         for _ in 0..64 {
-            expected.push_str("UPPER(");
+            expected.push_str("UCASE(");
         }
         expected.push_str("{fn UCASE(x)}");
         for _ in 0..64 {
@@ -803,7 +853,7 @@ mod tests {
             normalizer
                 .normalize_ansi(&bytes, Mode::Normalized)
                 .as_deref(),
-            Some("SELECT UPPER(café) FROM t")
+            Some("SELECT UCASE(café) FROM t")
         );
     }
 
@@ -840,14 +890,20 @@ mod tests {
     #[test]
     fn ansi_profile_unknown_function_passthrough() {
         let normalizer = Normalizer::for_dialect(SqlDialect::Ansi);
-        for input in [
-            "SELECT {fn GETDATE()} FROM t",
-            "SELECT {fn VENDOR_FN({fn UCASE(x)})} FROM t",
-            "SELECT {fn SoundEx(name)} FROM t",
+        for (input, expected) in [
+            ("SELECT {fn GETDATE()} FROM t", "SELECT GETDATE() FROM t"),
+            (
+                "SELECT {fn VENDOR_FN({fn UCASE(x)})} FROM t",
+                "SELECT VENDOR_FN(UCASE(x)) FROM t",
+            ),
+            (
+                "SELECT {fn SoundEx(name)} FROM t",
+                "SELECT SoundEx(name) FROM t",
+            ),
         ] {
             assert_eq!(
                 normalize_str(&normalizer, input, Mode::Normalized),
-                input,
+                expected,
                 "{input}"
             );
         }
@@ -857,32 +913,40 @@ mod tests {
                 "SELECT {fn UCASE({fn GETDATE()})} FROM t",
                 Mode::Normalized
             ),
-            "SELECT UPPER({fn GETDATE()}) FROM t"
+            "SELECT UCASE(GETDATE()) FROM t"
         );
     }
 
     #[test]
-    fn sidecar_guide_5b_ansi_profile_updated() {
+    fn sidecar_guide_5b_dialect_neutral_normalizer_documented() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../docs/developer/sidecar-guide.md");
         let guide = std::fs::read_to_string(&path)
             .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
         for needle in [
-            "| `ansi` |",
-            "LCASE",
-            "LOWER",
-            "CURRENT_DATE",
-            "CURRENT_TIMESTAMP",
-            "COALESCE",
-            "SOUNDEX",
-            "GETDATE",
+            "dialect-neutral",
+            "| `tsql`",
+            "| `postgres`",
+            "| `ansi`",
+            "`{d",
+            "`{t",
+            "`{ts",
+            "`{interval",
+            "`{oj",
+            "`{fn",
+            "UCASE",
+            "CONVERT",
+            "SQL_INTEGER",
             "`{call",
             "`{escape",
             "`{guid",
+            "`TOP`",
+            "`COUNT_BIG`",
+            "`[identifier]`",
             "SQLNumParams",
             "select [?] from t",
             "MAX_ESCAPE_DEPTH",
-            "CONVERT",
+            "supports_raw_sql",
             "raw",
         ] {
             assert!(
@@ -1195,40 +1259,45 @@ mod tests {
     }
 
     #[test]
-    fn bracket_context_g1_9() {
-        let tsql = Normalizer::for_dialect(SqlDialect::Tsql);
+    fn bracket_identifiers_are_plain_text_for_every_profile() {
         let allowed = [
             "", " ", "\t", "\r", "\n", "(", ",", ".", ";", "+", "-", "*", "/", "%", "=", "<", ">",
             "!", "&", "|", "^", "~", "{", "}", ":",
         ];
-        for prefix in allowed {
-            let input = format!("{prefix}[col]");
-            let expected = format!("{prefix}\"col\"");
-            assert_eq!(
-                normalize_str(&tsql, &input, Mode::Normalized),
-                expected,
-                "prefix {prefix:?}"
-            );
-        }
-        for input in ["ARRAY[1,2]", "arr[1]", "m['k']", "ARRAY[arr[1]]", "é[col]"] {
-            assert_eq!(
-                normalize_str(&tsql, input, Mode::Normalized),
-                input,
-                "subscript {input:?}"
-            );
-        }
-        for dialect in [SqlDialect::Postgres, SqlDialect::Ansi] {
+        for dialect in [SqlDialect::Tsql, SqlDialect::Postgres, SqlDialect::Ansi] {
             let normalizer = Normalizer::for_dialect(dialect);
+            for prefix in allowed {
+                let input = format!("{prefix}[col]");
+                assert_eq!(
+                    normalize_str(&normalizer, &input, Mode::Normalized),
+                    input,
+                    "prefix {prefix:?} under {}",
+                    normalizer.name()
+                );
+            }
+            for input in ["ARRAY[1,2]", "arr[1]", "m['k']", "ARRAY[arr[1]]", "é[col]"] {
+                assert_eq!(
+                    normalize_str(&normalizer, input, Mode::Normalized),
+                    input,
+                    "subscript {input:?} under {}",
+                    normalizer.name()
+                );
+            }
             assert_eq!(
-                normalize_str(&normalizer, "SELECT [col] FROM [t]", Mode::Normalized),
-                "SELECT [col] FROM [t]"
+                normalize_str(
+                    &normalizer,
+                    "SELECT [{fn UCASE(x)}] FROM [t]",
+                    Mode::Normalized
+                ),
+                "SELECT [UCASE(x)] FROM [t]",
+                "{}",
+                normalizer.name()
             );
         }
     }
 
     #[test]
     fn negative_cases() {
-        let tsql = Normalizer::for_dialect(SqlDialect::Tsql);
         let unchanged = [
             "SELECT 'abc",
             "SELECT \"abc",
@@ -1264,67 +1333,88 @@ mod tests {
             "SELECT 'TOP 5 COUNT_BIG(*) {fn CONVERT(a, SQL_INTEGER)}' FROM t",
             "SELECT a /* TOP 5 COUNT_BIG(*) */ FROM t",
             "SELECT \"TOP 5\" FROM t",
+            "SELECT [TOP 5] FROM t",
+            "SELECT [?] FROM t",
         ];
-        for input in unchanged {
-            assert_eq!(
-                normalize_str(&tsql, input, Mode::Normalized),
-                input,
-                "{input}"
-            );
-        }
-        assert_eq!(
-            normalize_str(&tsql, "SELECT [TOP 5] FROM t", Mode::Normalized),
-            "SELECT \"TOP 5\" FROM t"
-        );
-        assert_eq!(
-            normalize_str(&tsql, "SELECT [?] FROM t", Mode::Normalized),
-            "SELECT \"?\" FROM t"
-        );
-        for dialect in [SqlDialect::Postgres, SqlDialect::Ansi] {
+        for dialect in [SqlDialect::Tsql, SqlDialect::Postgres, SqlDialect::Ansi] {
             let normalizer = Normalizer::for_dialect(dialect);
-            assert_eq!(
-                normalize_str(&normalizer, "SELECT [?] FROM t", Mode::Normalized),
-                "SELECT [?] FROM t"
-            );
+            for input in unchanged {
+                assert_eq!(
+                    normalize_str(&normalizer, input, Mode::Normalized),
+                    input,
+                    "{input} under {}",
+                    normalizer.name()
+                );
+            }
         }
     }
 
     #[test]
     fn pass_through_cases() {
-        let tsql = Normalizer::for_dialect(SqlDialect::Tsql);
-        for input in [
-            "SELECT {call myproc(?)}",
-            "SELECT {? = call myproc(?)}",
-            "SELECT a FROM t WHERE b LIKE 'x%' {escape '\\'}",
-            "SELECT {guid '01234567-89ab-cdef-0123-456789abcdef'} FROM t",
-            "SELECT {foo bar} FROM t",
-            "SELECT {fn CONVERT(a, SQL_TINYINT)} FROM t",
-            "SELECT {fn CONVERT(a, SQL_GUID)} FROM t",
-            "SELECT {fn CONVERT(a, SQL_INTERVAL_DAY)} FROM t",
-            "SELECT {interval -'1' DAY} FROM t",
-        ] {
-            assert_eq!(
-                normalize_str(&tsql, input, Mode::Normalized),
-                input,
-                "{input}"
-            );
+        for dialect in [SqlDialect::Tsql, SqlDialect::Postgres, SqlDialect::Ansi] {
+            let normalizer = Normalizer::for_dialect(dialect);
+            for input in [
+                "SELECT {call myproc(?)}",
+                "SELECT {? = call myproc(?)}",
+                "SELECT a FROM t WHERE b LIKE 'x%' {escape '\\'}",
+                "SELECT {guid '01234567-89ab-cdef-0123-456789abcdef'} FROM t",
+                "SELECT {foo bar} FROM t",
+            ] {
+                assert_eq!(
+                    normalize_str(&normalizer, input, Mode::Normalized),
+                    input,
+                    "{input} under {}",
+                    normalizer.name()
+                );
+            }
+            for (input, expected) in [
+                (
+                    "SELECT {fn CONVERT(a, SQL_TINYINT)} FROM t",
+                    "SELECT CONVERT(a, SQL_TINYINT) FROM t",
+                ),
+                (
+                    "SELECT {fn CONVERT(a, SQL_GUID)} FROM t",
+                    "SELECT CONVERT(a, SQL_GUID) FROM t",
+                ),
+                (
+                    "SELECT {fn CONVERT(a, SQL_INTERVAL_DAY)} FROM t",
+                    "SELECT CONVERT(a, SQL_INTERVAL_DAY) FROM t",
+                ),
+                (
+                    "SELECT {interval -'1' DAY} FROM t",
+                    "SELECT INTERVAL -'1' DAY FROM t",
+                ),
+            ] {
+                assert_eq!(
+                    normalize_str(&normalizer, input, Mode::Normalized),
+                    expected,
+                    "{input} under {}",
+                    normalizer.name()
+                );
+            }
         }
     }
 
     #[test]
     fn wide_lone_surrogate_preserved() {
-        let tsql = Normalizer::for_dialect(SqlDialect::Tsql);
-        let ordinary = vec![b'a' as u16, 0xD800, b'b' as u16];
-        assert_eq!(tsql.normalize_units(&ordinary, Mode::Normalized), ordinary);
-        assert_eq!(tsql.normalize_units(&ordinary, Mode::Raw), ordinary);
+        for dialect in [SqlDialect::Tsql, SqlDialect::Postgres, SqlDialect::Ansi] {
+            let normalizer = Normalizer::for_dialect(dialect);
+            let ordinary = vec![b'a' as u16, 0xD800, b'b' as u16];
+            assert_eq!(
+                normalizer.normalize_units(&ordinary, Mode::Normalized),
+                ordinary
+            );
+            assert_eq!(normalizer.normalize_units(&ordinary, Mode::Raw), ordinary);
 
-        let bracketed = vec![b'[' as u16, 0xD800, b'a' as u16, b']' as u16];
-        let rewritten = vec![b'"' as u16, 0xD800, b'a' as u16, b'"' as u16];
-        assert_eq!(
-            tsql.normalize_units(&bracketed, Mode::Normalized),
-            rewritten
-        );
-        assert_eq!(tsql.normalize_units(&bracketed, Mode::Raw), bracketed);
+            let bracketed = vec![b'[' as u16, 0xD800, b'a' as u16, b']' as u16];
+            assert_eq!(
+                normalizer.normalize_units(&bracketed, Mode::Normalized),
+                bracketed,
+                "{}",
+                normalizer.name()
+            );
+            assert_eq!(normalizer.normalize_units(&bracketed, Mode::Raw), bracketed);
+        }
     }
 
     fn collect_sql_strings(value: &Value, out: &mut Vec<String>) {
@@ -1356,14 +1446,12 @@ mod tests {
             if case.section != "fixtures" {
                 continue;
             }
-            if case.normalizer_matches {
-                assert_eq!(
-                    tsql.normalize_units(&case.input, Mode::Normalized),
-                    case.expected,
-                    "{}",
-                    case.label
-                );
-            }
+            assert_eq!(
+                tsql.normalize_units(&case.input, Mode::Normalized),
+                case.expected,
+                "{}",
+                case.label
+            );
             assert_eq!(
                 tsql.normalize_units(&case.expected, Mode::Normalized),
                 case.expected,

@@ -1426,9 +1426,10 @@ const REPLAY_CASES: &[GoldenCase] = &[
     },
     // The two aliased IRD-name reads in the descriptor replay. The projection is
     // the fixture `name` column (SQL_WVARCHAR, 64, not null); the capture records
-    // no rows for the `where 1 = 0` execute.
+    // no rows for the `where 1 = 0` execute. The dialect-neutral host leaves
+    // the bracketed identifier unchanged (ADR 0043).
     GoldenCase {
-        sql: "select name as \"café😀\" from customers where 1 = 0",
+        sql: "select name as [café😀] from customers where 1 = 0",
         columns: &[GoldenColumn {
             name: "café😀",
             type_code: SQL_WVARCHAR,
@@ -1439,7 +1440,7 @@ const REPLAY_CASES: &[GoldenCase] = &[
         rows: &[],
     },
     GoldenCase {
-        sql: "select name as \"😀ab\" from customers where 1 = 0",
+        sql: "select name as [😀ab] from customers where 1 = 0",
         columns: &[GoldenColumn {
             name: "😀ab",
             type_code: SQL_WVARCHAR,
@@ -5046,17 +5047,6 @@ mod tests {
     #[test]
     fn fixture_pairs_are_host_normalizer_output() {
         for pair in fixture_pairs() {
-            if pair.name == "direct-query.created_at_count_projection" {
-                // The host moves this region's `TOP` operand to the whole
-                // statement's trailing fetch clause, outside the fragment.
-                assert_eq!(
-                    pair.raw.replacen("select top 1000001 ", "select ", 1),
-                    pair.normalized,
-                    "{} TOP-removal relation",
-                    pair.name
-                );
-                continue;
-            }
             assert_eq!(
                 normalize_units(&units(&pair.raw)),
                 units(&pair.normalized),
@@ -5156,7 +5146,7 @@ mod tests {
     #[test]
     fn direct_query_cases_route_normalized_text() {
         let sums = "select sum(\"revenue\") as \"c1\", \
-                    sum(CAST(\"quantity\" AS DOUBLE PRECISION)) as \"c2\"";
+                    sum(convert(\"quantity\", sql_float)) as \"c2\"";
         assert_eq!(
             direct_query_case(&format!(
                 "{sums} where \"itbl\".\"created_at\" >= '2023-01-01 00:00:00' \
@@ -5178,19 +5168,20 @@ mod tests {
             Some("join-revenue-quantity")
         );
 
-        // There is no raw fallback: a `TOP` or `{ fn convert ... }` shape is
-        // not in the normalized catalog.
-        let raw_top = "select top 501 \"country\" from \"flex_odbc_test\".\"dbo\".\"customers\" \
-                       group by \"country\" order by \"country\"";
+        // `TOP` stays in the normalized text, so the fragment routes.
+        let top = "select top 501 \"country\" from \"flex_odbc_test\".\"dbo\".\"customers\" \
+                   group by \"country\" order by \"country\"";
         assert_eq!(
-            direct_query_case(raw_top).map(|case| case.name.as_str()),
-            None
+            direct_query_case(top).map(|case| case.name.as_str()),
+            Some("country-group")
         );
-        let raw_convert = "select sum({ fn convert(\"quantity\", sql_float) }) as \"c1\" \
-                           from \"flex_odbc_test\".\"dbo\".\"orders\"";
+
+        // The ODBC escape unwraps but its function name and type stay as is.
+        let convert = "select sum(convert(\"quantity\", sql_float)) as \"c1\" \
+                       from \"flex_odbc_test\".\"dbo\".\"orders\"";
         assert_eq!(
-            direct_query_case(raw_convert).map(|case| case.name.as_str()),
-            None
+            direct_query_case(convert).map(|case| case.name.as_str()),
+            Some("join-quantity")
         );
     }
 

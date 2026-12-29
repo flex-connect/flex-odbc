@@ -220,10 +220,21 @@ class ParameterSubstitutionTest {
     @Test
     void quotedAndCommentedMarkersAreLiterals() {
         assertEquals(
-            "select 3, '?', \"?\", [?], 1 -- ?\n, /* ? */ 2",
+            "select 3, '?', \"?\", [x], 1 -- ?\n, /* ? */ 2",
             ParameterSubstitution.substitute(
-                "select ?, '?', \"?\", [?], 1 -- ?\n, /* ? */ 2",
+                "select ?, '?', \"?\", [x], 1 -- ?\n, /* ? */ 2",
                 List.of(integerParameter(1, 3))));
+    }
+
+    @Test
+    void bracketedQuestionMarkIsAMarker() {
+        assertEquals(
+            List.of(8),
+            ParameterSubstitution.markerPositions("select [?]"));
+        assertEquals(
+            "select [3]",
+            ParameterSubstitution.substitute(
+                "select [?]", List.of(integerParameter(1, 3))));
     }
 
     private static Parameter arrayIntegerParameter(int number, long... values) {
