@@ -418,6 +418,9 @@ pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLR
                 if let Some(return_code) = need_data_gate(&stmt) {
                     return return_code;
                 }
+                if let Some(return_code) = executing_gate(&stmt) {
+                    return return_code;
+                }
 
                 if !stmt.has_open_cursor() {
                     // Closing during the streamed phase still discards the
@@ -469,6 +472,9 @@ pub unsafe extern "system" fn SQLFreeStmt(
                 };
                 clear_statement_diags(&stmt);
                 if let Some(return_code) = need_data_gate(&stmt) {
+                    return return_code;
+                }
+                if let Some(return_code) = executing_gate(&stmt) {
                     return return_code;
                 }
 
@@ -1004,6 +1010,9 @@ unsafe fn get_stmt_attr(
     };
     clear_statement_diags(&stmt);
     if let Some(return_code) = need_data_gate(&stmt) {
+        return return_code;
+    }
+    if let Some(return_code) = executing_gate(&stmt) {
         return return_code;
     }
 

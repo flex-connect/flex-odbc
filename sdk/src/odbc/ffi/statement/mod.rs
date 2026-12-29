@@ -263,10 +263,27 @@ fn streamed_phase_gate(stmt: &handles::Statement) -> Option<SQLRETURN> {
     }
 }
 
-/// The combined data-at-execution and streamed-output gate for entrypoints
-/// that cannot run in either active phase.
+/// The gate for an entrypoint that cannot run while a query is executing or
+/// a prepare is in flight. `SQLCancel`/`SQLCancelHandle` stay allowed.
+pub(in crate::odbc::ffi) fn executing_gate(stmt: &handles::Statement) -> Option<SQLRETURN> {
+    if stmt.is_executing() || stmt.is_preparing() {
+        stmt.diags().set(
+            SqlState::FunctionSequenceError,
+            0,
+            "Function sequence error: an operation is in progress on the statement",
+        );
+        Some(SQL_ERROR)
+    } else {
+        None
+    }
+}
+
+/// The combined data-at-execution, streamed-output, and in-flight gate for
+/// entrypoints that cannot run in an active phase.
 fn active_phase_gate(stmt: &handles::Statement) -> Option<SQLRETURN> {
-    need_data_gate(stmt).or_else(|| streamed_phase_gate(stmt))
+    need_data_gate(stmt)
+        .or_else(|| streamed_phase_gate(stmt))
+        .or_else(|| executing_gate(stmt))
 }
 
 /// Release the sidecar cursor state for a statement whose buffered cursor is
@@ -517,7 +534,7 @@ mod tests {
     use crate::error::{IpcError, ProtocolError, ReestablishError};
     use crate::ipc::PROTOCOL_VERSION;
     use crate::ipc::grpc::test_support::{TestServer, WAIT};
-    use crate::odbc::ffi::SQLGetDiagRec;
+    use crate::odbc::ffi::{SQLCancel, SQLFreeHandle, SQLGetDiagRec};
     use crate::sidecar::Sidecar;
     use crate::sidecar::SidecarConnector;
     use crate::sidecar::test_support::{FakeSidecarClient, FakeSidecarConnector};
@@ -3726,5 +3743,258 @@ mod tests {
         );
         assert!(dbc.pending_statement_frees().is_empty());
         free_test_handles(env_id, dbc_id, &[stmt_id]);
+    }
+
+    #[test]
+    fn an_open_cursor_stays_open_while_checked_out_during_a_fetch() {
+        let (env, dbc, stmt, _server) = detail_environment(|request| match &request.body {
+            Some(request::Body::Prepare(_)) | Some(request::Body::Execute(_)) => {
+                operation_result(vec![detail_column(None)])
+            }
+            _ => OperationResponse {
+                success: true,
+                ..Default::default()
+            },
+        });
+        assert_eq!(prepare_text(stmt, "SELECT 1"), SQL_SUCCESS);
+        assert_eq!(
+            unsafe { SQLExecute(handles::to_handle(stmt.get())) },
+            SQL_SUCCESS
+        );
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        assert!(statement.has_open_cursor());
+
+        // Simulate a fetch holding the cursor outside the statement.
+        let (cursor, generation) = statement.take_cursor();
+        assert!(cursor.is_some());
+        assert!(statement.has_open_cursor());
+
+        assert_eq!(prepare_text(stmt, "SELECT 2"), SQL_ERROR);
+        assert_eq!(first_statement_sqlstate(stmt), "24000");
+        assert_eq!(
+            unsafe { SQLExecute(handles::to_handle(stmt.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_statement_sqlstate(stmt), "24000");
+
+        let handle = handles::to_handle(stmt.get()) as usize;
+        let cancel = std::thread::spawn(move || unsafe { SQLCancel(handle as SQLHSTMT) });
+        assert_eq!(cancel.join().expect("cancel thread"), SQL_SUCCESS);
+        assert!(statement.has_open_cursor());
+
+        statement.restore_cursor(cursor, generation);
+        assert!(statement.has_open_cursor());
+        assert!(statement.cursor_summary().is_some());
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn an_executing_statement_gates_calls_but_allows_cancel() {
+        let (env, dbc, stmt, _server) = detail_environment(|request| match &request.body {
+            Some(request::Body::Prepare(_)) | Some(request::Body::Execute(_)) => {
+                operation_result(vec![detail_column(None)])
+            }
+            _ => OperationResponse {
+                success: true,
+                ..Default::default()
+            },
+        });
+        assert_eq!(prepare_text(stmt, "SELECT 1"), SQL_SUCCESS);
+        assert_eq!(
+            unsafe { SQLExecute(handles::to_handle(stmt.get())) },
+            SQL_SUCCESS
+        );
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        assert!(statement.has_open_cursor());
+        assert!(statement.begin_executing());
+        // The cursor that was open before the execute stays open while the
+        // request is in flight.
+        assert!(statement.has_open_cursor());
+
+        assert_eq!(prepare_text(stmt, "SELECT 2"), SQL_ERROR);
+        assert_eq!(first_statement_sqlstate(stmt), "HY010");
+        assert_eq!(
+            unsafe { SQLExecute(handles::to_handle(stmt.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_statement_sqlstate(stmt), "HY010");
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_statement_sqlstate(stmt), "HY010");
+        assert_eq!(
+            unsafe { SQLCloseCursor(handles::to_handle(stmt.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_statement_sqlstate(stmt), "HY010");
+        assert_eq!(
+            unsafe { SQLFreeStmt(handles::to_handle(stmt.get()), SQL_CLOSE) },
+            SQL_ERROR
+        );
+        assert_eq!(first_statement_sqlstate(stmt), "HY010");
+        assert_eq!(
+            unsafe { SQLMoreResults(handles::to_handle(stmt.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_statement_sqlstate(stmt), "HY010");
+        let (row_number, _) = statement_row_number(stmt);
+        assert_eq!(row_number, SQL_ERROR);
+        assert_eq!(first_statement_sqlstate(stmt), "HY010");
+        statement.diags().clear();
+        assert_eq!(
+            unsafe { SQLFreeHandle(SQL_HANDLE_STMT, handles::to_handle(stmt.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_statement_sqlstate(stmt), "HY010");
+        assert!(handles::get_stmt(stmt).is_some());
+
+        // Cancellation stays available while a query is executing.
+        assert_eq!(
+            unsafe { SQLCancel(handles::to_handle(stmt.get())) },
+            SQL_SUCCESS
+        );
+
+        assert!(statement.finish_executing());
+        assert!(statement.has_open_cursor());
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn a_preparing_statement_gates_calls_but_allows_cancel() {
+        let (env, dbc, stmt, _server) = detail_environment(|request| match &request.body {
+            Some(request::Body::Prepare(_)) | Some(request::Body::Execute(_)) => {
+                operation_result(vec![detail_column(None)])
+            }
+            _ => OperationResponse {
+                success: true,
+                ..Default::default()
+            },
+        });
+        assert_eq!(prepare_text(stmt, "SELECT 1"), SQL_SUCCESS);
+        assert_eq!(
+            unsafe { SQLExecute(handles::to_handle(stmt.get())) },
+            SQL_SUCCESS
+        );
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        assert!(statement.has_open_cursor());
+        assert!(statement.begin_preparing());
+        // The executed cursor stays open while the prepare is in flight.
+        assert!(statement.has_open_cursor());
+
+        assert_eq!(prepare_text(stmt, "SELECT 2"), SQL_ERROR);
+        assert_eq!(first_statement_sqlstate(stmt), "HY010");
+        assert_eq!(
+            unsafe { SQLExecute(handles::to_handle(stmt.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_statement_sqlstate(stmt), "HY010");
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_statement_sqlstate(stmt), "HY010");
+        assert_eq!(
+            unsafe { SQLCloseCursor(handles::to_handle(stmt.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_statement_sqlstate(stmt), "HY010");
+        assert_eq!(
+            unsafe { SQLFreeStmt(handles::to_handle(stmt.get()), SQL_CLOSE) },
+            SQL_ERROR
+        );
+        assert_eq!(first_statement_sqlstate(stmt), "HY010");
+        assert_eq!(
+            unsafe { SQLMoreResults(handles::to_handle(stmt.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_statement_sqlstate(stmt), "HY010");
+        let (row_number, _) = statement_row_number(stmt);
+        assert_eq!(row_number, SQL_ERROR);
+        assert_eq!(first_statement_sqlstate(stmt), "HY010");
+        statement.diags().clear();
+        assert_eq!(
+            unsafe { SQLFreeHandle(SQL_HANDLE_STMT, handles::to_handle(stmt.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_statement_sqlstate(stmt), "HY010");
+        assert!(handles::get_stmt(stmt).is_some());
+
+        // Cancellation stays available while a prepare is in flight.
+        assert_eq!(
+            unsafe { SQLCancel(handles::to_handle(stmt.get())) },
+            SQL_SUCCESS
+        );
+
+        assert!(statement.finish_preparing());
+        assert!(statement.has_open_cursor());
+        assert!(statement.cursor_summary().is_some());
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn close_cursor_of_a_checked_out_cursor_drops_it() {
+        let (env, dbc, stmt, _server) = detail_environment(|request| match &request.body {
+            Some(request::Body::Prepare(_)) | Some(request::Body::Execute(_)) => {
+                operation_result(vec![detail_column(None)])
+            }
+            _ => OperationResponse {
+                success: true,
+                ..Default::default()
+            },
+        });
+        assert_eq!(prepare_text(stmt, "SELECT 1"), SQL_SUCCESS);
+        assert_eq!(
+            unsafe { SQLExecute(handles::to_handle(stmt.get())) },
+            SQL_SUCCESS
+        );
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        let (cursor, generation) = statement.take_cursor();
+        assert!(cursor.is_some());
+        assert!(statement.has_open_cursor());
+
+        assert_eq!(
+            unsafe { SQLCloseCursor(handles::to_handle(stmt.get())) },
+            SQL_SUCCESS
+        );
+        assert!(!statement.has_open_cursor());
+        // The generation moved, so restoring the checked-out cursor drops it.
+        statement.restore_cursor(cursor, generation);
+        assert!(!statement.has_open_cursor());
+        assert!(statement.cursor_summary().is_none());
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn free_stmt_close_of_a_checked_out_cursor_drops_it() {
+        let (env, dbc, stmt, _server) = detail_environment(|request| match &request.body {
+            Some(request::Body::Prepare(_)) | Some(request::Body::Execute(_)) => {
+                operation_result(vec![detail_column(None)])
+            }
+            _ => OperationResponse {
+                success: true,
+                ..Default::default()
+            },
+        });
+        assert_eq!(prepare_text(stmt, "SELECT 1"), SQL_SUCCESS);
+        assert_eq!(
+            unsafe { SQLExecute(handles::to_handle(stmt.get())) },
+            SQL_SUCCESS
+        );
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        let (cursor, generation) = statement.take_cursor();
+        assert!(cursor.is_some());
+        assert!(statement.has_open_cursor());
+
+        assert_eq!(
+            unsafe { SQLFreeStmt(handles::to_handle(stmt.get()), SQL_CLOSE) },
+            SQL_SUCCESS
+        );
+        assert!(!statement.has_open_cursor());
+        // The generation moved, so restoring the checked-out cursor drops it.
+        statement.restore_cursor(cursor, generation);
+        assert!(!statement.has_open_cursor());
+        assert!(statement.cursor_summary().is_none());
+        free_connected_statement(env, dbc, stmt);
     }
 }

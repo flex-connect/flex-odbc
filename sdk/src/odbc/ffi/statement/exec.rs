@@ -489,6 +489,7 @@ fn run_exec_direct(call: ExecuteCall<'_>, query: String) -> SQLRETURN {
     // from the application's request. A request failure leaves the statement
     // idle; a validation failure leaves the previous state unchanged.
     stmt.begin_exec_direct(dbc.capabilities().supports_static_cursor);
+    let executing = stmt.begin_executing_guard();
 
     let static_cursor = static_cursor_requested(&env, stmt);
     let row_limit = stmt.attributes().max_rows();
@@ -514,6 +515,7 @@ fn run_exec_direct(call: ExecuteCall<'_>, query: String) -> SQLRETURN {
         query_deadline,
     ) {
         Ok(response::Body::Operation(mut operation)) => {
+            executing.finish();
             if let Some(execution) = &array {
                 return array::handle_array_reply(
                     array::ArrayReply {
@@ -578,21 +580,25 @@ fn run_exec_direct(call: ExecuteCall<'_>, query: String) -> SQLRETURN {
             handle_statement_operation(stmt, &operation)
         }
         Ok(_) => {
+            executing.finish();
             stmt.diags()
                 .unexpected_reply(SqlState::GeneralError, "exec_direct");
             SQL_ERROR
         }
-        Err(error) => finish_dbc(
-            stmt.diags(),
-            &env,
-            dbc,
-            Err(request_failure(
-                error,
-                SqlState::TimeoutExpired,
-                SqlState::CommunicationLinkFailure,
-                "",
-            )),
-        ),
+        Err(error) => {
+            executing.finish();
+            finish_dbc(
+                stmt.diags(),
+                &env,
+                dbc,
+                Err(request_failure(
+                    error,
+                    SqlState::TimeoutExpired,
+                    SqlState::CommunicationLinkFailure,
+                    "",
+                )),
+            )
+        }
     }
 }
 
@@ -916,6 +922,7 @@ fn prepare(
     stmt.reset_execution();
     stmt.clear_prepared();
     stmt.ird().clear_records();
+    let preparing = stmt.begin_preparing_guard();
 
     let query_deadline = stmt.attributes().query_timeout();
     match env.request_with_refresh(
@@ -930,6 +937,7 @@ fn prepare(
         query_deadline,
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            preparing.finish();
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
             let return_code = handle_operation(stmt.diags(), &operation);
@@ -949,23 +957,30 @@ fn prepare(
             stmt.mark_prepared(query, columns);
             return_code
         }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
+        Ok(response::Body::Operation(operation)) => {
+            preparing.finish();
+            handle_statement_operation(stmt, &operation)
+        }
         Ok(_) => {
+            preparing.finish();
             stmt.diags()
                 .unexpected_reply(SqlState::GeneralError, "prepare");
             SQL_ERROR
         }
-        Err(error) => finish_dbc(
-            stmt.diags(),
-            &env,
-            dbc,
-            Err(request_failure(
-                error,
-                SqlState::TimeoutExpired,
-                SqlState::CommunicationLinkFailure,
-                "",
-            )),
-        ),
+        Err(error) => {
+            preparing.finish();
+            finish_dbc(
+                stmt.diags(),
+                &env,
+                dbc,
+                Err(request_failure(
+                    error,
+                    SqlState::TimeoutExpired,
+                    SqlState::CommunicationLinkFailure,
+                    "",
+                )),
+            )
+        }
     }
 }
 
@@ -1407,6 +1422,7 @@ fn run_execute(call: ExecuteCall<'_>) -> SQLRETURN {
     // A new execution clears the previous execution state but keeps the
     // prepared query and its IRD, so the statement stays re-executable.
     stmt.reset_execution();
+    let executing = stmt.begin_executing_guard();
 
     let static_cursor = static_cursor_requested(&env, stmt);
     let row_limit = stmt.attributes().max_rows();
@@ -1428,6 +1444,7 @@ fn run_execute(call: ExecuteCall<'_>) -> SQLRETURN {
         query_deadline,
     ) {
         Ok(response::Body::Operation(mut operation)) => {
+            executing.finish();
             if let Some(execution) = &array {
                 return array::handle_array_reply(
                     array::ArrayReply {
@@ -1491,21 +1508,25 @@ fn run_execute(call: ExecuteCall<'_>) -> SQLRETURN {
             handle_statement_operation(stmt, &operation)
         }
         Ok(_) => {
+            executing.finish();
             stmt.diags()
                 .unexpected_reply(SqlState::GeneralError, "execute");
             SQL_ERROR
         }
-        Err(error) => finish_dbc(
-            stmt.diags(),
-            &env,
-            dbc,
-            Err(request_failure(
-                error,
-                SqlState::TimeoutExpired,
-                SqlState::CommunicationLinkFailure,
-                "",
-            )),
-        ),
+        Err(error) => {
+            executing.finish();
+            finish_dbc(
+                stmt.diags(),
+                &env,
+                dbc,
+                Err(request_failure(
+                    error,
+                    SqlState::TimeoutExpired,
+                    SqlState::CommunicationLinkFailure,
+                    "",
+                )),
+            )
+        }
     }
 }
 
@@ -2288,6 +2309,7 @@ fn run_more_results(command: MoreResultsCommand) -> SQLRETURN {
 
     let row_limit = stmt.attributes().max_rows();
     let query_deadline = stmt.attributes().query_timeout();
+    let executing = stmt.begin_executing_guard();
     match env.request_with_refresh(
         dbc,
         |connection_id| {
@@ -2301,6 +2323,7 @@ fn run_more_results(command: MoreResultsCommand) -> SQLRETURN {
         query_deadline,
     ) {
         Ok(response::Body::Operation(mut operation)) if operation_succeeded(&operation) => {
+            executing.finish();
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
             let return_code = handle_operation(stmt.diags(), &operation);
@@ -2355,6 +2378,7 @@ fn run_more_results(command: MoreResultsCommand) -> SQLRETURN {
         Ok(response::Body::Operation(operation))
             if operation_status(&operation) == OperationStatus::NoData =>
         {
+            executing.finish();
             // The batch is exhausted. Closing the cursor returns a prepared
             // statement to S2 and a directly executed one to S1. A pending
             // streamed-output phase activates now; otherwise a repeated call
@@ -2368,6 +2392,7 @@ fn run_more_results(command: MoreResultsCommand) -> SQLRETURN {
             finish_dbc(stmt.diags(), &env, dbc, Ok(SqlOk::NoData))
         }
         Ok(response::Body::Operation(operation)) => {
+            executing.finish();
             let return_code = handle_statement_operation(stmt, &operation);
             // An error batch item belongs to the next parameter-array set
             // (ADR 0029).
@@ -2377,21 +2402,25 @@ fn run_more_results(command: MoreResultsCommand) -> SQLRETURN {
             return_code
         }
         Ok(_) => {
+            executing.finish();
             stmt.diags()
                 .unexpected_reply(SqlState::GeneralError, "more_results");
             SQL_ERROR
         }
-        Err(error) => finish_dbc(
-            stmt.diags(),
-            &env,
-            dbc,
-            Err(request_failure(
-                error,
-                SqlState::TimeoutExpired,
-                SqlState::CommunicationLinkFailure,
-                "",
-            )),
-        ),
+        Err(error) => {
+            executing.finish();
+            finish_dbc(
+                stmt.diags(),
+                &env,
+                dbc,
+                Err(request_failure(
+                    error,
+                    SqlState::TimeoutExpired,
+                    SqlState::CommunicationLinkFailure,
+                    "",
+                )),
+            )
+        }
     }
 }
 
@@ -2410,6 +2439,9 @@ pub unsafe extern "system" fn SQLMoreResults(statement_handle: SQLHSTMT) -> SQLR
                 };
                 clear_statement_diags(&stmt);
                 if let Some(return_code) = need_data_gate(&stmt) {
+                    return return_code;
+                }
+                if let Some(return_code) = executing_gate(&stmt) {
                     return return_code;
                 }
                 more_results(&dbc, &stmt, stmt_id)
