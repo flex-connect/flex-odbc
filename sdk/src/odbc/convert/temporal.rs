@@ -12,11 +12,12 @@
 
 use crate::odbc::domain::{DateValue, TimeValue, TimestampValue};
 
+use super::to_c::FixedTarget;
 use super::types::{SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP};
 use super::value::valid_timestamp;
 use super::{Conversion, ConvertError, SQL_STATE_FRACTIONAL_TRUNCATION, TargetData};
 
-fn fixed(bytes: Vec<u8>, warning: Option<&'static str>) -> Conversion {
+fn fixed(bytes: FixedTarget, warning: Option<&'static str>) -> Conversion<'static> {
     Conversion {
         data: TargetData::Fixed(bytes),
         warning,
@@ -24,41 +25,63 @@ fn fixed(bytes: Vec<u8>, warning: Option<&'static str>) -> Conversion {
     }
 }
 
-fn date_bytes(year: i32, month: u32, day: u32) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(6);
-    bytes.extend_from_slice(&(year as i16).to_le_bytes());
-    bytes.extend_from_slice(&(month as u16).to_le_bytes());
-    bytes.extend_from_slice(&(day as u16).to_le_bytes());
-    bytes
+fn fixed_slice(bytes: &[u8], warning: Option<&'static str>) -> Conversion<'static> {
+    fixed(FixedTarget::from_slice(bytes), warning)
 }
 
-fn timestamp_bytes(
+fn date_fixed(
     year: i32,
     month: u32,
     day: u32,
+    warning: Option<&'static str>,
+) -> Conversion<'static> {
+    let mut bytes = [0_u8; 6];
+    bytes[0..2].copy_from_slice(&(year as i16).to_le_bytes());
+    bytes[2..4].copy_from_slice(&(month as u16).to_le_bytes());
+    bytes[4..6].copy_from_slice(&(day as u16).to_le_bytes());
+    fixed_slice(&bytes, warning)
+}
+
+fn time_fixed(
     hour: u32,
     minute: u32,
     second: u32,
-    nanosecond: u32,
-) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(16);
-    bytes.extend_from_slice(&(year as i16).to_le_bytes());
-    bytes.extend_from_slice(&(month as u16).to_le_bytes());
-    bytes.extend_from_slice(&(day as u16).to_le_bytes());
-    bytes.extend_from_slice(&(hour as u16).to_le_bytes());
-    bytes.extend_from_slice(&(minute as u16).to_le_bytes());
-    bytes.extend_from_slice(&(second as u16).to_le_bytes());
-    bytes.extend_from_slice(&nanosecond.to_le_bytes());
-    bytes
+    warning: Option<&'static str>,
+) -> Conversion<'static> {
+    let mut bytes = [0_u8; 6];
+    bytes[0..2].copy_from_slice(&(hour as u16).to_le_bytes());
+    bytes[2..4].copy_from_slice(&(minute as u16).to_le_bytes());
+    bytes[4..6].copy_from_slice(&(second as u16).to_le_bytes());
+    fixed_slice(&bytes, warning)
+}
+
+fn timestamp_fixed(
+    timestamp: TimestampValue,
+    warning: Option<&'static str>,
+) -> Conversion<'static> {
+    let mut bytes = [0_u8; 16];
+    bytes[0..2].copy_from_slice(&(timestamp.year as i16).to_le_bytes());
+    bytes[2..4].copy_from_slice(&(timestamp.month as u16).to_le_bytes());
+    bytes[4..6].copy_from_slice(&(timestamp.day as u16).to_le_bytes());
+    bytes[6..8].copy_from_slice(&(timestamp.hour as u16).to_le_bytes());
+    bytes[8..10].copy_from_slice(&(timestamp.minute as u16).to_le_bytes());
+    bytes[10..12].copy_from_slice(&(timestamp.second as u16).to_le_bytes());
+    bytes[12..16].copy_from_slice(&timestamp.nanosecond.to_le_bytes());
+    fixed_slice(&bytes, warning)
 }
 
 /// Convert a date to `SQL_C_TYPE_DATE` or `SQL_C_TYPE_TIMESTAMP` (with zero
 /// time fields). Every other target has no defined conversion (`07006`).
-pub fn date_to_fixed(date: &DateValue, target: i16) -> Result<Conversion, ConvertError> {
+pub fn date_to_fixed(date: &DateValue, target: i16) -> Result<Conversion<'static>, ConvertError> {
     match target {
-        SQL_C_TYPE_DATE => Ok(fixed(date_bytes(date.year, date.month, date.day), None)),
-        SQL_C_TYPE_TIMESTAMP => Ok(fixed(
-            timestamp_bytes(date.year, date.month, date.day, 0, 0, 0, 0),
+        SQL_C_TYPE_DATE => Ok(date_fixed(date.year, date.month, date.day, None)),
+        SQL_C_TYPE_TIMESTAMP => Ok(timestamp_fixed(
+            TimestampValue {
+                year: date.year,
+                month: date.month,
+                day: date.day,
+                ..TimestampValue::default()
+            },
             None,
         )),
         _ => Err(ConvertError::restricted(format!(
@@ -70,22 +93,26 @@ pub fn date_to_fixed(date: &DateValue, target: i16) -> Result<Conversion, Conver
 /// Convert a time to `SQL_C_TYPE_TIME` (dropping a nonzero fraction with
 /// `01S07`) or `SQL_C_TYPE_TIMESTAMP` (with the current date and a zero
 /// fraction). Every other target has no defined conversion (`07006`).
-pub fn time_to_fixed(time: &TimeValue, target: i16) -> Result<Conversion, ConvertError> {
+pub fn time_to_fixed(time: &TimeValue, target: i16) -> Result<Conversion<'static>, ConvertError> {
     match target {
-        SQL_C_TYPE_TIME => {
-            let mut bytes = Vec::with_capacity(6);
-            bytes.extend_from_slice(&(time.hour as u16).to_le_bytes());
-            bytes.extend_from_slice(&(time.minute as u16).to_le_bytes());
-            bytes.extend_from_slice(&(time.second as u16).to_le_bytes());
-            Ok(fixed(
-                bytes,
-                (time.nanosecond != 0).then_some(SQL_STATE_FRACTIONAL_TRUNCATION),
-            ))
-        }
+        SQL_C_TYPE_TIME => Ok(time_fixed(
+            time.hour,
+            time.minute,
+            time.second,
+            (time.nanosecond != 0).then_some(SQL_STATE_FRACTIONAL_TRUNCATION),
+        )),
         SQL_C_TYPE_TIMESTAMP => {
             let (year, month, day) = super::parameter::current_date();
-            Ok(fixed(
-                timestamp_bytes(year, month, day, time.hour, time.minute, time.second, 0),
+            Ok(timestamp_fixed(
+                TimestampValue {
+                    year,
+                    month,
+                    day,
+                    hour: time.hour,
+                    minute: time.minute,
+                    second: time.second,
+                    nanosecond: 0,
+                },
                 None,
             ))
         }
@@ -100,40 +127,27 @@ pub fn time_to_fixed(time: &TimeValue, target: i16) -> Result<Conversion, Conver
 pub fn timestamp_to_fixed(
     timestamp: &TimestampValue,
     target: i16,
-) -> Result<Conversion, ConvertError> {
+) -> Result<Conversion<'static>, ConvertError> {
     match target {
-        SQL_C_TYPE_TIMESTAMP => Ok(fixed(
-            timestamp_bytes(
-                timestamp.year,
-                timestamp.month,
-                timestamp.day,
-                timestamp.hour,
-                timestamp.minute,
-                timestamp.second,
-                timestamp.nanosecond,
-            ),
-            None,
-        )),
+        SQL_C_TYPE_TIMESTAMP => Ok(timestamp_fixed(*timestamp, None)),
         SQL_C_TYPE_DATE => {
             let time_present = timestamp.hour != 0
                 || timestamp.minute != 0
                 || timestamp.second != 0
                 || timestamp.nanosecond != 0;
-            Ok(fixed(
-                date_bytes(timestamp.year, timestamp.month, timestamp.day),
+            Ok(date_fixed(
+                timestamp.year,
+                timestamp.month,
+                timestamp.day,
                 time_present.then_some(SQL_STATE_FRACTIONAL_TRUNCATION),
             ))
         }
-        SQL_C_TYPE_TIME => {
-            let mut bytes = Vec::with_capacity(6);
-            bytes.extend_from_slice(&(timestamp.hour as u16).to_le_bytes());
-            bytes.extend_from_slice(&(timestamp.minute as u16).to_le_bytes());
-            bytes.extend_from_slice(&(timestamp.second as u16).to_le_bytes());
-            Ok(fixed(
-                bytes,
-                (timestamp.nanosecond != 0).then_some(SQL_STATE_FRACTIONAL_TRUNCATION),
-            ))
-        }
+        SQL_C_TYPE_TIME => Ok(time_fixed(
+            timestamp.hour,
+            timestamp.minute,
+            timestamp.second,
+            (timestamp.nanosecond != 0).then_some(SQL_STATE_FRACTIONAL_TRUNCATION),
+        )),
         _ => Err(ConvertError::restricted(format!(
             "SQL timestamp to C type {target} has no defined conversion"
         ))),
@@ -154,7 +168,7 @@ enum TextKind {
 /// Convert character date/time/timestamp text to a date, time, or timestamp
 /// structure. Unparsable or out-of-range text is `22007`; a valid literal of a
 /// different temporal kind is `22018`.
-pub fn text_to_fixed(text: &str, target: i16) -> Result<Conversion, ConvertError> {
+pub fn text_to_fixed(text: &str, target: i16) -> Result<Conversion<'static>, ConvertError> {
     let (kind, mut timestamp) = parse_timestamp_text(text.trim()).ok_or_else(|| {
         ConvertError::invalid_datetime(
             "Invalid datetime value: not a valid date/time/timestamp literal",
@@ -274,9 +288,9 @@ mod tests {
         }
     }
 
-    fn bytes(conversion: Conversion) -> Vec<u8> {
+    fn bytes(conversion: Conversion<'_>) -> Vec<u8> {
         match conversion.data {
-            TargetData::Fixed(bytes) => bytes,
+            TargetData::Fixed(bytes) => bytes.as_slice().to_vec(),
             other => panic!("expected a fixed target, got {other:?}"),
         }
     }

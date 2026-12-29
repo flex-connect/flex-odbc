@@ -6,11 +6,12 @@
 //! loss is `22003`, a discarded fractional part is `01S07`, and a target with
 //! no numeric conversion is `07006`.
 
+use super::to_c::FixedTarget;
 use super::types::{
     SQL_C_BIT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_NUMERIC, SQL_C_SBIGINT, SQL_C_SLONG, SQL_C_SSHORT,
     SQL_C_STINYINT, SQL_C_UBIGINT, SQL_C_ULONG, SQL_C_USHORT, SQL_C_UTINYINT,
 };
-use super::value::SqlValue;
+use super::value::{SqlValueRef, ValueSource};
 use super::{Conversion, ConvertError, SQL_STATE_FRACTIONAL_TRUNCATION, TargetData};
 
 /// The inclusive integer range of a fixed integer C target.
@@ -29,21 +30,21 @@ fn integer_range(target: i16) -> Option<(i128, i128)> {
 }
 
 /// Write an in-range integer in native little-endian byte order.
-fn write_integer(target: i16, value: i128) -> Vec<u8> {
+fn write_integer(target: i16, value: i128) -> FixedTarget {
     match target {
-        SQL_C_STINYINT => (value as i8).to_le_bytes().to_vec(),
-        SQL_C_UTINYINT => (value as u8).to_le_bytes().to_vec(),
-        SQL_C_SSHORT => (value as i16).to_le_bytes().to_vec(),
-        SQL_C_USHORT => (value as u16).to_le_bytes().to_vec(),
-        SQL_C_SLONG => (value as i32).to_le_bytes().to_vec(),
-        SQL_C_ULONG => (value as u32).to_le_bytes().to_vec(),
-        SQL_C_SBIGINT => (value as i64).to_le_bytes().to_vec(),
-        SQL_C_UBIGINT => (value as u64).to_le_bytes().to_vec(),
+        SQL_C_STINYINT => FixedTarget::from_slice(&(value as i8).to_le_bytes()),
+        SQL_C_UTINYINT => FixedTarget::from_slice(&(value as u8).to_le_bytes()),
+        SQL_C_SSHORT => FixedTarget::from_slice(&(value as i16).to_le_bytes()),
+        SQL_C_USHORT => FixedTarget::from_slice(&(value as u16).to_le_bytes()),
+        SQL_C_SLONG => FixedTarget::from_slice(&(value as i32).to_le_bytes()),
+        SQL_C_ULONG => FixedTarget::from_slice(&(value as u32).to_le_bytes()),
+        SQL_C_SBIGINT => FixedTarget::from_slice(&(value as i64).to_le_bytes()),
+        SQL_C_UBIGINT => FixedTarget::from_slice(&(value as u64).to_le_bytes()),
         _ => unreachable!("write_integer called for a non-integer target"),
     }
 }
 
-fn fixed(bytes: Vec<u8>, warning: Option<&'static str>) -> Conversion {
+fn fixed(bytes: FixedTarget, warning: Option<&'static str>) -> Conversion<'static> {
     Conversion {
         data: TargetData::Fixed(bytes),
         warning,
@@ -51,8 +52,12 @@ fn fixed(bytes: Vec<u8>, warning: Option<&'static str>) -> Conversion {
     }
 }
 
+fn fixed_slice(bytes: &[u8], warning: Option<&'static str>) -> Conversion<'static> {
+    fixed(FixedTarget::from_slice(bytes), warning)
+}
+
 /// Check an integer-sized value against a fixed integer target.
-fn integer_target(target: i16, value: i128, warning: Option<&'static str>) -> Conversion {
+fn integer_target(target: i16, value: i128, warning: Option<&'static str>) -> Conversion<'static> {
     match integer_range(target) {
         Some((min, max)) if value >= min && value <= max => {
             fixed(write_integer(target, value), warning)
@@ -67,7 +72,7 @@ fn range_error() -> ConvertError {
 }
 
 /// Convert an integer SQL value.
-pub fn integer_to_fixed(value: i64, target: i16) -> Result<Conversion, ConvertError> {
+pub fn integer_to_fixed(value: i64, target: i16) -> Result<Conversion<'static>, ConvertError> {
     if let Some((min, max)) = integer_range(target) {
         let value = i128::from(value);
         if value < min || value > max {
@@ -76,11 +81,11 @@ pub fn integer_to_fixed(value: i64, target: i16) -> Result<Conversion, ConvertEr
         return Ok(integer_target(target, value, None));
     }
     match target {
-        SQL_C_FLOAT => Ok(fixed((value as f32).to_le_bytes().to_vec(), None)),
-        SQL_C_DOUBLE => Ok(fixed((value as f64).to_le_bytes().to_vec(), None)),
+        SQL_C_FLOAT => Ok(fixed_slice(&(value as f32).to_le_bytes(), None)),
+        SQL_C_DOUBLE => Ok(fixed_slice(&(value as f64).to_le_bytes(), None)),
         SQL_C_BIT => match value {
-            0 => Ok(fixed(vec![0], None)),
-            1 => Ok(fixed(vec![1], None)),
+            0 => Ok(fixed_slice(&[0], None)),
+            1 => Ok(fixed_slice(&[1], None)),
             _ => Err(range_error()),
         },
         _ => Err(ConvertError::restricted(format!(
@@ -94,7 +99,7 @@ pub fn decimal_to_fixed(
     unscaled: i128,
     scale: i32,
     target: i16,
-) -> Result<Conversion, ConvertError> {
+) -> Result<Conversion<'static>, ConvertError> {
     let divisor = 10_i128.pow(scale as u32);
     let value = unscaled;
     // Rust's integer division truncates toward zero, which is the ODBC rule.
@@ -116,9 +121,9 @@ pub fn decimal_to_fixed(
             if !as_f32.is_finite() {
                 return Err(range_error());
             }
-            Ok(fixed(as_f32.to_le_bytes().to_vec(), None))
+            Ok(fixed_slice(&as_f32.to_le_bytes(), None))
         }
-        SQL_C_DOUBLE => Ok(fixed(as_f64.to_le_bytes().to_vec(), None)),
+        SQL_C_DOUBLE => Ok(fixed_slice(&as_f64.to_le_bytes(), None)),
         SQL_C_BIT => decimal_to_bit(unscaled, scale),
         _ => Err(ConvertError::restricted(format!(
             "SQL decimal to C type {target} is not defined"
@@ -131,7 +136,7 @@ fn decimals_as_f64(unscaled: i128, scale: i32) -> f64 {
 }
 
 /// Convert an approximate-numeric SQL value.
-pub fn double_to_fixed(value: f64, target: i16) -> Result<Conversion, ConvertError> {
+pub fn double_to_fixed(value: f64, target: i16) -> Result<Conversion<'static>, ConvertError> {
     if let Some((min, max)) = integer_range(target) {
         let truncated = value.trunc();
         // `as i128` saturates, so an out-of-i128 value still fails the range
@@ -149,9 +154,9 @@ pub fn double_to_fixed(value: f64, target: i16) -> Result<Conversion, ConvertErr
             if !as_f32.is_finite() {
                 return Err(range_error());
             }
-            Ok(fixed(as_f32.to_le_bytes().to_vec(), None))
+            Ok(fixed_slice(&as_f32.to_le_bytes(), None))
         }
-        SQL_C_DOUBLE => Ok(fixed(value.to_le_bytes().to_vec(), None)),
+        SQL_C_DOUBLE => Ok(fixed_slice(&value.to_le_bytes(), None)),
         SQL_C_BIT => bit_from_number(value),
         _ => Err(ConvertError::restricted(format!(
             "SQL approximate number to C type {target} is not defined"
@@ -160,21 +165,21 @@ pub fn double_to_fixed(value: f64, target: i16) -> Result<Conversion, ConvertErr
 }
 
 /// Convert a SQL bit value (`0`/`1`).
-pub fn bit_to_fixed(bit: bool, target: i16) -> Result<Conversion, ConvertError> {
+pub fn bit_to_fixed(bit: bool, target: i16) -> Result<Conversion<'static>, ConvertError> {
     let value: i128 = if bit { 1 } else { 0 };
     if integer_range(target).is_some() {
         return Ok(integer_target(target, value, None));
     }
     match target {
-        SQL_C_FLOAT => Ok(fixed(
-            (if bit { 1.0_f32 } else { 0.0 }).to_le_bytes().to_vec(),
+        SQL_C_FLOAT => Ok(fixed_slice(
+            &(if bit { 1.0_f32 } else { 0.0 }).to_le_bytes(),
             None,
         )),
-        SQL_C_DOUBLE => Ok(fixed(
-            (if bit { 1.0_f64 } else { 0.0 }).to_le_bytes().to_vec(),
+        SQL_C_DOUBLE => Ok(fixed_slice(
+            &(if bit { 1.0_f64 } else { 0.0 }).to_le_bytes(),
             None,
         )),
-        SQL_C_BIT => Ok(fixed(vec![u8::from(bit)], None)),
+        SQL_C_BIT => Ok(fixed_slice(&[u8::from(bit)], None)),
         _ => Err(ConvertError::restricted(format!(
             "SQL bit to C type {target} is not defined"
         ))),
@@ -183,23 +188,23 @@ pub fn bit_to_fixed(bit: bool, target: i16) -> Result<Conversion, ConvertError> 
 
 /// SQL exact numeric to `SQL_C_BIT`, compared exactly rather than through
 /// `f64` so a value just below 2 does not round to 2.
-fn decimal_to_bit(unscaled: i128, scale: i32) -> Result<Conversion, ConvertError> {
+fn decimal_to_bit(unscaled: i128, scale: i32) -> Result<Conversion<'static>, ConvertError> {
     let divisor = 10_i128.pow(scale as u32);
     let value = unscaled;
     if value < 0 {
         return Err(range_error());
     }
     if value == 0 {
-        return Ok(fixed(vec![0], None));
+        return Ok(fixed_slice(&[0], None));
     }
     if value == divisor {
-        return Ok(fixed(vec![1], None));
+        return Ok(fixed_slice(&[1], None));
     }
     if value < divisor.saturating_mul(2) {
         // 0 < value < 2 and value != 1: truncate toward zero with 01S07.
         let truncated = u8::from(value >= divisor);
-        return Ok(fixed(
-            vec![truncated],
+        return Ok(fixed_slice(
+            &[truncated],
             Some(SQL_STATE_FRACTIONAL_TRUNCATION),
         ));
     }
@@ -209,19 +214,19 @@ fn decimal_to_bit(unscaled: i128, scale: i32) -> Result<Conversion, ConvertError
 /// SQL numeric to `SQL_C_BIT`: `0`/`1` are exact, a value strictly between
 /// them truncates with `01S07`, and a negative value or one at least 2 is out
 /// of range.
-fn bit_from_number(value: f64) -> Result<Conversion, ConvertError> {
+fn bit_from_number(value: f64) -> Result<Conversion<'static>, ConvertError> {
     if !(0.0..2.0).contains(&value) {
         return Err(range_error());
     }
     if value == 1.0 {
-        return Ok(fixed(vec![1], None));
+        return Ok(fixed_slice(&[1], None));
     }
     if value == 0.0 {
-        return Ok(fixed(vec![0], None));
+        return Ok(fixed_slice(&[0], None));
     }
     let truncated = value.trunc() as u8;
-    Ok(fixed(
-        vec![truncated],
+    Ok(fixed_slice(
+        &[truncated],
         Some(SQL_STATE_FRACTIONAL_TRUNCATION),
     ))
 }
@@ -229,36 +234,44 @@ fn bit_from_number(value: f64) -> Result<Conversion, ConvertError> {
 /// Convert a SQL value to `SQL_NUMERIC_STRUCT`: precision, signed scale, sign,
 /// and a 16-byte little-endian scaled integer. `SQLGetData` supplies no target
 /// scale, so the scale is 0 and a source fraction truncates with `01S07`.
-pub fn to_numeric_struct(value: &SqlValue) -> Result<Conversion, ConvertError> {
+pub fn to_numeric_struct<V: ValueSource + ?Sized>(
+    value: &V,
+) -> Result<Conversion<'static>, ConvertError> {
+    to_numeric_struct_view(value.view())
+}
+
+pub(crate) fn to_numeric_struct_view(
+    value: SqlValueRef<'_>,
+) -> Result<Conversion<'static>, ConvertError> {
     match value {
-        SqlValue::Null => Err(ConvertError::protocol(
+        SqlValueRef::Null => Err(ConvertError::protocol(
             "a NULL value has no numeric structure".to_owned(),
         )),
-        SqlValue::Integer(integer) => {
-            numeric_struct(i128::from(*integer).unsigned_abs(), *integer < 0, None)
+        SqlValueRef::Integer(integer) => {
+            numeric_struct(i128::from(integer).unsigned_abs(), integer < 0, None)
         }
-        SqlValue::Decimal { unscaled, scale } => {
-            let divisor = 10_i128.pow(*scale as u32);
-            let value = *unscaled;
-            let whole = value / divisor;
-            let warning = (value % divisor != 0).then_some(SQL_STATE_FRACTIONAL_TRUNCATION);
-            numeric_struct(whole.unsigned_abs(), value < 0, warning)
+        SqlValueRef::Decimal { unscaled, scale } => {
+            let divisor = 10_i128.pow(scale as u32);
+            let whole = unscaled / divisor;
+            let warning = (unscaled % divisor != 0).then_some(SQL_STATE_FRACTIONAL_TRUNCATION);
+            numeric_struct(whole.unsigned_abs(), unscaled < 0, warning)
         }
-        SqlValue::Double(double) => {
+        SqlValueRef::Double(double) => {
             let truncated = double.trunc();
             if !truncated.is_finite() || truncated.abs() > u128::MAX as f64 {
                 return Err(range_error());
             }
-            let warning = (truncated != *double).then_some(SQL_STATE_FRACTIONAL_TRUNCATION);
+            let warning = (truncated != double).then_some(SQL_STATE_FRACTIONAL_TRUNCATION);
             numeric_struct(truncated.abs() as u128, truncated < 0.0, warning)
         }
-        SqlValue::Bit(bit) => numeric_struct(u128::from(*bit), false, None),
-        SqlValue::Text(text) => text_to_fixed(text, SQL_C_NUMERIC),
-        SqlValue::Timestamp(_) | SqlValue::Date(_) | SqlValue::Time(_) | SqlValue::Binary(_) => {
-            Err(ConvertError::restricted(
-                "SQL data to SQL_C_NUMERIC is not defined",
-            ))
-        }
+        SqlValueRef::Bit(bit) => numeric_struct(u128::from(bit), false, None),
+        SqlValueRef::Text(text) => text_to_fixed(text.as_ref(), SQL_C_NUMERIC),
+        SqlValueRef::Timestamp(_)
+        | SqlValueRef::Date(_)
+        | SqlValueRef::Time(_)
+        | SqlValueRef::Binary(_) => Err(ConvertError::restricted(
+            "SQL data to SQL_C_NUMERIC is not defined",
+        )),
     }
 }
 
@@ -266,21 +279,21 @@ fn numeric_struct(
     magnitude: u128,
     negative: bool,
     warning: Option<&'static str>,
-) -> Result<Conversion, ConvertError> {
+) -> Result<Conversion<'static>, ConvertError> {
     // The struct's precision field holds 1..=38; a wider magnitude (reachable
     // from a wide wire decimal or a large double) is out of range, not a
     // 39-digit precision.
     if magnitude > MAX_NUMERIC_MAGNITUDE {
         return Err(range_error());
     }
-    let mut bytes = vec![0_u8; 19];
+    let mut bytes = [0_u8; 19];
     // The precision byte is driver-defined; the driver writes the default 38
     // for every output, matching SQLSRV32 and `NUMERIC_SOURCE_PRECISION_DEFAULT`.
     bytes[0] = OUTPUT_PRECISION_DEFAULT;
     // The target scale is 0; byte 1 is the signed scale.
     bytes[2] = u8::from(!negative);
     bytes[3..19].copy_from_slice(&magnitude.to_le_bytes());
-    Ok(fixed(bytes, warning))
+    Ok(fixed_slice(&bytes, warning))
 }
 
 /// The driver-defined default precision byte written into every output
@@ -292,7 +305,7 @@ const OUTPUT_PRECISION_DEFAULT: u8 = 38;
 /// the full 38 digits; the integer and approximate targets stay bounded by
 /// `i64`. Invalid text is `22018`; whole-part loss is `22003`; a discarded
 /// fraction is `01S07`.
-pub fn text_to_fixed(text: &str, target: i16) -> Result<Conversion, ConvertError> {
+pub fn text_to_fixed(text: &str, target: i16) -> Result<Conversion<'static>, ConvertError> {
     let trimmed = text.trim();
     if !plausible_number(trimmed) {
         return Err(invalid_number());
@@ -572,11 +585,11 @@ fn parse_numeric_text_magnitude(text: &str) -> Result<(u128, bool, bool), Decima
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::odbc::convert::TargetData;
+    use crate::odbc::convert::{SqlValue, TargetData};
 
-    fn bytes(conversion: Conversion) -> Vec<u8> {
+    fn bytes(conversion: Conversion<'_>) -> Vec<u8> {
         match conversion.data {
-            TargetData::Fixed(bytes) => bytes,
+            TargetData::Fixed(bytes) => bytes.as_slice().to_vec(),
             other => panic!("expected a fixed target, got {other:?}"),
         }
     }
