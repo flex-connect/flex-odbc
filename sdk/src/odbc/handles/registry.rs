@@ -440,13 +440,19 @@ pub(crate) fn free_environment_object(env: &Arc<Environment>) -> SQLRETURN {
 /// `SQLDisconnect` invalidates live statement handles, so the tokens are
 /// removed from the registry rather than merely marked closed. The connection
 /// is marked closed under the same registry write lock so a concurrent
-/// `alloc_stmt`/`alloc_desc` cannot slip a child in during teardown; the
-/// object child set is drained after the registry lock is released.
+/// `alloc_stmt`/`alloc_desc` cannot slip a child in during teardown.
+///
+/// The object child set is cleared *before* the registry lock and then only
+/// the ids the registry actually removed are removed from it: a concurrent
+/// allocation that inserted into the registry after the clear is caught by
+/// `remove_matching_children` and cleaned up here, while one that stays live
+/// in the registry keeps its object entry.
 pub fn free_statements(dbc_id: DbcId) {
     let Some(dbc) = get_dbc(dbc_id) else {
         return;
     };
-    {
+    lock(dbc.statements()).clear();
+    let removed = {
         let mut registry = registry_write();
         registry.closed_dbcs.insert(dbc_id.get());
         // Removing the registry children directly (with their implicit
@@ -454,27 +460,34 @@ pub fn free_statements(dbc_id: DbcId) {
         // allocation that inserted into the registry before the object set.
         registry.remove_matching_children(dbc_id.get(), |object| {
             matches!(object, HandleObject::Stmt(_))
-        });
+        })
+    };
+    let mut statements = lock(dbc.statements());
+    for id in removed {
+        statements.remove(&id);
     }
-    lock(dbc.statements()).clear();
 }
 
 /// Drop every explicit descriptor allocated under a connection, invalidating
 /// their tokens. `SQLDisconnect` drops descriptors together with statements;
 /// the connection is marked closed under the registry write lock like
-/// [`free_statements`].
+/// [`free_statements`], and the object child set is synchronized the same way.
 pub fn free_descriptors(dbc_id: DbcId) {
     let Some(dbc) = get_dbc(dbc_id) else {
         return;
     };
-    {
+    lock(dbc.descriptors()).clear();
+    let removed = {
         let mut registry = registry_write();
         registry.closed_dbcs.insert(dbc_id.get());
         registry.remove_matching_children(dbc_id.get(), |object| {
             matches!(object, HandleObject::Desc(_))
-        });
+        })
+    };
+    let mut descriptors = lock(dbc.descriptors());
+    for id in removed {
+        descriptors.remove(&id);
     }
-    lock(dbc.descriptors()).clear();
 }
 
 /// Clear the closed mark on a DBC when the connection opens again, so new
@@ -1086,6 +1099,42 @@ mod tests {
                     }
                 });
             });
+
+            // Every child still live in the registry is present in the object
+            // child sets, and vice versa.
+            let (registry_stmts, registry_descs) = {
+                let registry = registry_read();
+                let mut stmts = Vec::new();
+                let mut descs = Vec::new();
+                if let Some(children) = registry.children.get(&dbc.get()) {
+                    for child in children {
+                        match registry.handles.get(child) {
+                            Some(HandleObject::Stmt(_)) => stmts.push(*child),
+                            Some(HandleObject::Desc(_)) => descs.push(*child),
+                            _ => {}
+                        }
+                    }
+                }
+                (stmts, descs)
+            };
+            let object_stmts: Vec<usize> = lock(dbc_obj.statements()).keys().copied().collect();
+            let object_descs: Vec<usize> = lock(dbc_obj.descriptors()).iter().copied().collect();
+            let mut registry_stmts = registry_stmts;
+            let mut registry_descs = registry_descs;
+            let mut object_stmts = object_stmts;
+            let mut object_descs = object_descs;
+            registry_stmts.sort_unstable();
+            registry_descs.sort_unstable();
+            object_stmts.sort_unstable();
+            object_descs.sort_unstable();
+            assert_eq!(
+                registry_stmts, object_stmts,
+                "live registry statements must match the connection's statement set"
+            );
+            assert_eq!(
+                registry_descs, object_descs,
+                "live registry descriptors must match the connection's descriptor set"
+            );
 
             // Final teardown closes the connection's child sets.
             free_statements(dbc);
