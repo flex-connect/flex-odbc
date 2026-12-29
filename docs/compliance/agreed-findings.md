@@ -113,7 +113,7 @@ C9–C13 were fixed between Grok's reviewed commit and the audit base.
 | C4-19 | Medium | C-FETCH | reference-conflict | fixed (ADR 0029 accepted 2026-12-27) | parameter arrays forwarded, never executed. | `sdk/src/odbc/convert/parameter/array.rs`, `sdk/src/odbc/info.rs`, `sdk/src/odbc/ffi/statement/exec.rs` |
 | C4-22 | Medium | C-INFO | reference-conflict | fixed | ODBC 2.x applications get 3.x datetime SQL types. | `sdk/src/odbc/handles/env.rs`, `sdk/src/odbc/type_info.rs`, `sdk/src/odbc/ffi/statement` |
 | C4-23 | Medium | C-INFO | reference-conflict | fixed | capability metadata and type names. | `sdk/src/odbc/info.rs`, `sdk/src/odbc/type_info.rs` |
-| C5 | High | C-DIAG | reference-conflict | open | gRPC DeadlineExceeded is treated as a fatal protocol error (08S01) instead of a timeout (HYT00). | `sdk/src/ipc/grpc.rs`, `sdk/src/error.rs`, `sdk/src/odbc/response.rs` |
+| C5 | High | C-DIAG | reference-conflict | fixed (2026-12-28, task C5) | gRPC DeadlineExceeded is treated as a fatal protocol error (08S01) instead of a timeout (HYT00). | `sdk/src/ipc/grpc.rs`, `sdk/src/error.rs`, `sdk/src/odbc/response.rs` |
 | C6 | Medium | C-INFO | reference-conflict | open | many defined SQLGetInfo types still return the format default. | `sdk/src/odbc/info.rs` |
 | C7 | Medium | C-SQL | reference-conflict | open | ODBC escape sequences are only partly translated (default tsql profile lacks Appendix E renames; postgres pass-through). | `sdk/src/odbc/sql_normalize`, `sdk/src/odbc/info.rs` |
 | C8 | Medium | C-INFO | reference-conflict | open | SQLGetFunctions reports SQLBrowseConnect as supported even when the sidecar cannot do it. | `sdk/src/odbc/functions.rs`, `sdk/src/odbc/connect.rs` |
@@ -1149,7 +1149,7 @@ design; H4, B2 tracked; B3, F3 refuted; F2 fixed in code (C4-19 decided
 
 | Grok | New ID | Severity | One line | Status |
 |---|---|---|---|---|
-| H2 | C5 | High | gRPC `DeadlineExceeded` maps to fatal `Protocol`; a query timeout can shut down the session instead of `HYT00` | open |
+| H2 | C5 | High | gRPC `DeadlineExceeded` maps to fatal `Protocol`; a query timeout can shut down the session instead of `HYT00` | fixed (2026-12-28, task C5) |
 | M1 | C6 | Medium | Many defined `SQLGetInfo` types still return the format default (residual of C4-23/F6) | open |
 | M2 | C7 | Medium | ODBC escape sequences are only partly translated (default `tsql` profile lacks Appendix E renames; `postgres` pass-through) | open |
 | M3 | C8 | Medium | `SQLGetFunctions` reports `SQLBrowseConnect` as supported even when the sidecar cannot do it | open |
@@ -1202,8 +1202,13 @@ ours-only sub-claims are not in Grok's review:
   as the deadline source and map `Code::DeadlineExceeded` to `IpcError::Timeout`
   so the call returns `HYT00`/`HYT01` and the session stays usable. Option 2
   (`SQL_STILL_EXECUTING`) is not chosen.
-- **Status (2026-12-27).** Open (High). From the Grok review reconciliation
-  (Grok 2026-12-24 H2); re-verified at HEAD `b1dc7d0c`.
+- **Status (2026-12-28).** Fixed (task C5). `map_status` maps
+  `Code::DeadlineExceeded` and tonic's server timeout cancellation to
+  `IpcError::Timeout { deadline_ms }` with the call's whole-millisecond budget
+  (`sdk/src/ipc/grpc.rs`); `request_failure` posts `HYT00`/`HYT01` and the
+  session stays usable. Tests: `deadline_exceeded_maps_to_a_per_request_timeout`
+  and `a_server_expired_grpc_timeout_is_a_per_request_timeout`. From the Grok
+  review reconciliation (Grok 2026-12-24 H2); re-verified at HEAD `b1dc7d0c`.
 
 #### C6 — M1 — Medium — many defined SQLGetInfo types still return the format default
 

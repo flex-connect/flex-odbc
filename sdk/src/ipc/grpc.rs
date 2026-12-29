@@ -680,28 +680,42 @@ async fn dispatch_loop(mut task: DispatchTask) {
     }
 }
 
-/// Attach the operation's absolute deadline to an outgoing call as the gRPC
-/// request timeout, so the server observes the same bound the host enforces.
+/// The whole-millisecond budget a bounded call reports to the server and in a
+/// timeout diagnostic; `None` for an unbounded call.
 ///
-/// `None` sends no timeout. A deadline already in the past is clamped to zero
-/// rather than underflowing.
-pub(crate) fn with_deadline(
+/// The gRPC `grpc-timeout` value is up to eight ASCII digits and a unit. A
+/// whole-millisecond value keeps sub-second deadlines precise; an
+/// already-expired deadline still expires promptly instead of reading as "no
+/// timeout".
+fn timeout_budget_millis(deadline: Option<Instant>) -> Option<u64> {
+    let remaining = deadline?.saturating_duration_since(Instant::now());
+    Some(u64::try_from(remaining.as_millis().clamp(1, 99_999_999)).unwrap_or(99_999_999))
+}
+
+/// Attach a precomputed `grpc-timeout` budget to an outgoing call.
+fn apply_grpc_timeout(
     mut request: flex_odbc_proto::tonic::Request<Request>,
-    deadline: Option<Instant>,
+    budget_millis: Option<u64>,
 ) -> flex_odbc_proto::tonic::Request<Request> {
-    if let Some(deadline) = deadline {
-        // The gRPC `grpc-timeout` value is up to eight ASCII digits and a unit.
-        // A whole-millisecond value keeps sub-second deadlines precise; an
-        // already-expired deadline still expires promptly instead of reading as
-        // "no timeout".
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let millis = remaining.as_millis().clamp(1, 99_999_999);
+    if let Some(millis) = budget_millis {
         let value = format!("{millis}m");
         if let Ok(value) = value.parse() {
             request.metadata_mut().insert("grpc-timeout", value);
         }
     }
     request
+}
+
+/// Attach the operation's absolute deadline to an outgoing call as the gRPC
+/// request timeout, so the server observes the same bound the host enforces.
+///
+/// `None` sends no timeout. A deadline already in the past is clamped to one
+/// millisecond rather than underflowing.
+pub(crate) fn with_deadline(
+    request: flex_odbc_proto::tonic::Request<Request>,
+    deadline: Option<Instant>,
+) -> flex_odbc_proto::tonic::Request<Request> {
+    apply_grpc_timeout(request, timeout_budget_millis(deadline))
 }
 
 /// Run one unary call, register its cancellation token, and queue the result.
@@ -757,7 +771,8 @@ async fn run_call(
     if let Some(value) = shared.token.clone() {
         tonic_request.metadata_mut().insert("authorization", value);
     }
-    let tonic_request = with_deadline(tonic_request, deadline);
+    let timeout_budget = timeout_budget_millis(deadline);
+    let tonic_request = apply_grpc_timeout(tonic_request, timeout_budget);
 
     let outcome = tokio::select! {
         biased;
@@ -788,12 +803,20 @@ async fn run_call(
                 shared.record(Ok(response));
             }
         }
-        Some(Err(status)) => shared.record(Err(map_status(&status, request_id))),
+        Some(Err(status)) => shared.record(Err(map_status(
+            &status,
+            request_id,
+            timeout_budget.unwrap_or(0),
+        ))),
     }
 }
 
 /// The cross-SDK containment message a server answers when a handler panics.
 const HANDLER_PANIC_MESSAGE: &str = "sidecar handler panicked";
+
+/// The status message tonic's server `GrpcTimeout` layer reports when the
+/// incoming `grpc-timeout` metadata elapses; tonic 0.14 answers `Cancelled`.
+const GRPC_TIMEOUT_MESSAGE: &str = "Timeout expired";
 
 /// The prost/tonic error reported when a reply exceeds the configured message
 /// bound on either side of the wire. One oversized reply is a per-request
@@ -804,15 +827,22 @@ const MESSAGE_LIMIT_MESSAGE: &str = "message length too large";
 /// Map a gRPC status onto the host's transport errors.
 ///
 /// `Cancelled` is a per-request abort and `Unavailable` means the channel is
-/// gone. `FailedPrecondition`, an `Internal` carrying the cross-SDK containment
-/// message, and a decode failure for a reply over the message bound are
-/// per-request failures that leave the channel usable; they name the request
-/// they failed so the session can route them by id. Every other status is a
-/// protocol error carrying the code and message.
-fn map_status(status: &Status, request_id: u64) -> IpcError {
+/// gone. `DeadlineExceeded` and tonic's server-side timeout cancellation are
+/// per-request timeouts carrying the call's whole-millisecond budget (`0` for
+/// an unbounded call) so the session stays usable. `FailedPrecondition`, an
+/// `Internal` carrying the cross-SDK containment message, and a decode failure
+/// for a reply over the message bound are per-request failures that leave the
+/// channel usable; they name the request they failed so the session can route
+/// them by id. Every other status is a protocol error carrying the code and
+/// message.
+fn map_status(status: &Status, request_id: u64, deadline_ms: u64) -> IpcError {
     match status.code() {
+        Code::Cancelled if status.message() == GRPC_TIMEOUT_MESSAGE => {
+            IpcError::Timeout { deadline_ms }
+        }
         Code::Cancelled => IpcError::Aborted,
         Code::Unavailable => IpcError::Closed,
+        Code::DeadlineExceeded => IpcError::Timeout { deadline_ms },
         Code::Unauthenticated | Code::PermissionDenied => IpcError::Unauthenticated,
         Code::FailedPrecondition => server_failure(status, request_id),
         // A peer that refuses one reply for exceeding a size bound has not
@@ -1880,6 +1910,34 @@ mod tests {
         assert!(started.elapsed() < WAIT);
     }
 
+    /// Block the first call past its incoming `grpc-timeout`, then echo.
+    struct DeadlineOnce {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl Sidecar for DeadlineOnce {
+        async fn call(
+            &self,
+            request: TonicRequest<Request>,
+        ) -> Result<TonicResponse<Response>, Status> {
+            let request = request.into_inner();
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                std::future::pending::<()>().await;
+                unreachable!("the pending future never resolves")
+            }
+            Ok(TonicResponse::new(Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id: request.request_id,
+                body: Some(response::Body::Operation(OperationResponse {
+                    success: true,
+                    connection_id: 7,
+                    ..OperationResponse::default()
+                })),
+            }))
+        }
+    }
+
     /// Answer the first data call with the pinned panic status, then echo.
     struct PanicOnce {
         calls: AtomicUsize,
@@ -1908,6 +1966,40 @@ mod tests {
                 })),
             }))
         }
+    }
+
+    #[test]
+    fn a_server_expired_grpc_timeout_is_a_per_request_timeout() {
+        let server = TestServer::start(DeadlineOnce {
+            calls: AtomicUsize::new(0),
+        });
+        let (mut sender, mut receiver, _abort) = connect(server.endpoint());
+
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let first = request(1);
+        let first_len = first.encoded_len();
+        sender.send(first, first_len, Some(deadline)).expect("send");
+        let started = Instant::now();
+        let error = recv_bounded(receiver.as_mut(), WAIT).expect_err("the expired call fails");
+        assert!(
+            started.elapsed() < WAIT,
+            "the server answers the expired grpc-timeout within the test bound"
+        );
+        match error {
+            IpcError::Timeout { deadline_ms } => assert!(
+                (1..=100).contains(&deadline_ms),
+                "the timeout reports the call's budget, got {deadline_ms}"
+            ),
+            other => panic!("expected a timeout, got {other:?}"),
+        }
+
+        let second = request(2);
+        let second_len = second.encoded_len();
+        sender
+            .send(second, second_len, Some(Instant::now() + WAIT))
+            .expect("send second");
+        let response = recv_bounded(receiver.as_mut(), WAIT).expect("the next request succeeds");
+        assert_eq!(response.request_id, 2);
     }
 
     #[test]
@@ -1984,29 +2076,30 @@ mod tests {
     fn status_mapping_is_explicit() {
         const REQUEST_ID: u64 = 41;
         assert!(matches!(
-            map_status(&Status::cancelled("cancelled"), REQUEST_ID),
+            map_status(&Status::cancelled("cancelled"), REQUEST_ID, 0),
             IpcError::Aborted
         ));
         assert!(matches!(
-            map_status(&Status::unavailable("unavailable"), REQUEST_ID),
+            map_status(&Status::unavailable("unavailable"), REQUEST_ID, 0),
             IpcError::Closed
         ));
         assert!(matches!(
-            map_status(&Status::unauthenticated("no token"), REQUEST_ID),
+            map_status(&Status::unauthenticated("no token"), REQUEST_ID, 0),
             IpcError::Unauthenticated
         ));
         assert!(matches!(
-            map_status(&Status::permission_denied("forbidden"), REQUEST_ID),
+            map_status(&Status::permission_denied("forbidden"), REQUEST_ID, 0),
             IpcError::Unauthenticated
         ));
         assert_eq!(
-            map_status(&Status::unauthenticated("no token"), REQUEST_ID).to_string(),
+            map_status(&Status::unauthenticated("no token"), REQUEST_ID, 0).to_string(),
             "the sidecar rejected the client credentials"
         );
 
         match map_status(
             &Status::failed_precondition("the session is closed"),
             REQUEST_ID,
+            0,
         ) {
             IpcError::Server {
                 request_id,
@@ -2020,15 +2113,15 @@ mod tests {
             other => panic!("expected a server failure, got {other:?}"),
         }
         assert!(
-            map_status(&Status::failed_precondition("closed"), REQUEST_ID).is_server_failure(),
+            map_status(&Status::failed_precondition("closed"), REQUEST_ID, 0).is_server_failure(),
             "a failed precondition is per-request"
         );
         assert!(
-            map_status(&Status::internal(HANDLER_PANIC_MESSAGE), REQUEST_ID).is_server_failure(),
+            map_status(&Status::internal(HANDLER_PANIC_MESSAGE), REQUEST_ID, 0).is_server_failure(),
             "the pinned panic containment status is per-request"
         );
         assert!(
-            map_status(&Status::internal(HANDLER_PANIC_MESSAGE), REQUEST_ID)
+            map_status(&Status::internal(HANDLER_PANIC_MESSAGE), REQUEST_ID, 0)
                 .transport_applied_fate(),
             "a server failure must not tear the session down"
         );
@@ -2037,14 +2130,15 @@ mod tests {
                 &Status::internal(
                     "Error, decoded message length too large: found 67108865 bytes, the limit is: 67108864 bytes"
                 ),
-                REQUEST_ID
+                REQUEST_ID,
+                0
             )
             .transport_applied_fate(),
             "one oversized reply is per-request and leaves the session usable"
         );
 
         // Any other `Internal` stays a fatal protocol error.
-        match map_status(&Status::internal("some other message"), REQUEST_ID) {
+        match map_status(&Status::internal("some other message"), REQUEST_ID, 0) {
             IpcError::Protocol(message) => {
                 assert!(message.message().contains("Internal"), "message: {message}");
                 assert!(
@@ -2055,7 +2149,7 @@ mod tests {
             other => panic!("expected a protocol error, got {other:?}"),
         }
 
-        match map_status(&Status::invalid_argument("bad argument"), REQUEST_ID) {
+        match map_status(&Status::invalid_argument("bad argument"), REQUEST_ID, 0) {
             IpcError::Protocol(message) => {
                 assert!(
                     message.message().contains("InvalidArgument"),
@@ -2068,6 +2162,47 @@ mod tests {
             }
             other => panic!("expected a protocol error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn deadline_exceeded_maps_to_a_per_request_timeout() {
+        const REQUEST_ID: u64 = 42;
+        const BUDGET_MS: u64 = 75;
+        let error = map_status(
+            &Status::deadline_exceeded("deadline exceeded"),
+            REQUEST_ID,
+            BUDGET_MS,
+        );
+        match &error {
+            IpcError::Timeout { deadline_ms } => assert_eq!(*deadline_ms, BUDGET_MS),
+            other => panic!("expected a timeout, got {other:?}"),
+        }
+        assert!(
+            error.transport_applied_fate(),
+            "a missed deadline keeps the session usable"
+        );
+        assert!(
+            !is_fatal(&error),
+            "a timeout must not mark the transport dead"
+        );
+
+        // tonic's server `GrpcTimeout` layer answers `Cancelled` with this
+        // message when the incoming `grpc-timeout` elapses.
+        match map_status(
+            &Status::cancelled(GRPC_TIMEOUT_MESSAGE),
+            REQUEST_ID,
+            BUDGET_MS,
+        ) {
+            IpcError::Timeout { deadline_ms } => assert_eq!(deadline_ms, BUDGET_MS),
+            other => panic!("expected a timeout, got {other:?}"),
+        }
+        assert!(
+            matches!(
+                map_status(&Status::cancelled("cancelled"), REQUEST_ID, BUDGET_MS),
+                IpcError::Aborted
+            ),
+            "a plain cancellation stays a per-request abort"
+        );
     }
 
     /// A launch dial builds a pinned TLS client config with no root store.
