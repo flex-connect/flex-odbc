@@ -1362,6 +1362,27 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_request_for_another_connections_statement_is_not_tripped() {
+        let session = Session::new();
+        let queued = session.enqueue(CancelTarget::Statement {
+            connection_id: 8,
+            statement_id: 9,
+        });
+
+        assert!(
+            !session.cancel_queued(CancelTarget::Statement {
+                connection_id: 7,
+                statement_id: 9,
+            }),
+            "a cancel for the same statement id on another connection must not match"
+        );
+        assert!(
+            !queued.is_cancelled(),
+            "another connection's statement cancel leaves the queued request waiting"
+        );
+    }
+
+    #[test]
     fn a_connection_cancel_does_not_trip_another_connections_statement() {
         let session = Session::new();
         let queued = session.enqueue(CancelTarget::Statement {
