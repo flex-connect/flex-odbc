@@ -1747,7 +1747,7 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
             -Probe $probe -Sleep $sleep -UtcNow $utcNow -MergeableProbe $mergeableProbe
         if ($registration -and $registration.PSObject.Properties['Conflict'] -and $registration.Conflict) {
             $reason = Invoke-ConflictRepairCycle $TaskId $PrNumber
-            if ($null -ne $reason -and $reason -ne 'conflict-unverified') { throw "merge conflict repair failed for PR #${PrNumber}: $reason" }
+            if (Test-ConflictRepairFailure $reason) { throw "merge conflict repair failed for PR #${PrNumber}: $reason" }
             continue
         }
         if ($null -eq $registration) {
@@ -1776,7 +1776,7 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
 
         if ($conflict) {
             $reason = Invoke-ConflictRepairCycle $TaskId $PrNumber
-            if ($null -ne $reason -and $reason -ne 'conflict-unverified') { throw "merge conflict repair failed for PR #${PrNumber}: $reason" }
+            if (Test-ConflictRepairFailure $reason) { throw "merge conflict repair failed for PR #${PrNumber}: $reason" }
             continue
         }
 
@@ -1848,7 +1848,7 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
         }
         if ($conflict) {
             $reason = Invoke-ConflictRepairCycle $TaskId $PrNumber
-            if ($null -ne $reason -and $reason -ne 'conflict-unverified') { throw "merge conflict repair failed for PR #${PrNumber}: $reason" }
+            if (Test-ConflictRepairFailure $reason) { throw "merge conflict repair failed for PR #${PrNumber}: $reason" }
             continue
         }
     }
@@ -1887,6 +1887,9 @@ function Invoke-EarlyPrConflictRepair {
         [scriptblock]$ConflictProbe = $null,
         [scriptblock]$RepairAction = $null
     )
+    $script:ConflictRepairsUsed = 0
+    $script:ConflictRepairRaceRetriesUsed = 0
+    $script:ConflictRepairMainTip = ''
     if (-not $ConflictProbe) {
         $ConflictProbe = { Get-ConflictingPaths $Branch }
     }
@@ -1897,9 +1900,6 @@ function Invoke-EarlyPrConflictRepair {
     if ($paths.Count -eq 0) {
         return [pscustomobject]@{ Conflict = $false; Paths = @(); Repaired = $false; Reason = '' }
     }
-    if ($null -eq $script:ConflictRepairsUsed) { $script:ConflictRepairsUsed = 0 }
-    if ($null -eq $script:ConflictRepairRaceRetriesUsed) { $script:ConflictRepairRaceRetriesUsed = 0 }
-    if ($null -eq $script:ConflictRepairMainTip) { $script:ConflictRepairMainTip = '' }
     $reason = & $RepairAction
     $reasonText = if ($null -eq $reason) { '' } else { [string]$reason }
     [pscustomobject]@{
@@ -1908,6 +1908,23 @@ function Invoke-EarlyPrConflictRepair {
         Repaired = ($reasonText -eq '')
         Reason   = $reasonText
     }
+}
+
+function Get-EarlyPrRepairDecision($Repair) {
+    if ($null -eq $Repair) { return 'fail' }
+    $repaired = ($Repair.PSObject.Properties['Repaired'] -and [bool]$Repair.Repaired)
+    $conflict = ($Repair.PSObject.Properties['Conflict'] -and [bool]$Repair.Conflict)
+    $reason = if ($Repair.PSObject.Properties['Reason'] -and $null -ne $Repair.Reason) { [string]$Repair.Reason } else { '' }
+    if ($repaired -or -not $conflict -or $reason -eq 'conflict-unverified') { return 'restart' }
+    'fail'
+}
+
+function Test-ConflictRepairFailure($Reason) {
+    if ($null -eq $Reason) { return $false }
+    $text = [string]$Reason
+    if (-not $text) { return $false }
+    if ($text -eq 'conflict-unverified') { return $false }
+    return $true
 }
 
 # Push the task branch and open (or find) its PR without advancing the stage.

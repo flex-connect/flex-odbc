@@ -242,8 +242,9 @@ sets `finished_at`, and appends a `done` progress event.
   soon as the PR is recorded: a conflict stops the architect child, runs the
   same bounded repair cycle (recording `pr-conflict`/`pr-repair`), and restarts
   the architect at stage implemented on the repaired branch when the repair
-  succeeds or the local re-probe confirms no conflict, or returns a failed
-  result with the reason only for a confirmed conflict whose repair failed; the
+  succeeds, the local re-probe confirms no conflict, or the repair cycle reports
+  the `conflict-unverified` sentinel; it returns a failed result with the reason
+  only for a confirmed conflict whose repair failed with any other reason. The
   check-wait conflict path remains the backstop. A repair replays
   from the recorded remote branch tip, never the local tip, so a commit that
   exists only on the remote branch survives the leased force-push; the replay

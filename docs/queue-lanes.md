@@ -1544,11 +1544,12 @@ backstop still catches the conflict later. If conflicting paths are found, the
 runner stops the architect child (the kill-on-close job object and pipes are
 cleaned up like a timeout abort), runs the same bounded conflict repair cycle
 as the check wait (which re-probes with the local merge-tree rather than waiting
-on GitHub mergeability), and, when the repair succeeds or the re-probe confirms
-no conflict, restarts the architect with the same brief and arguments so it
-resumes at `stage: implemented` with the PR already set and spawns the reviewer
-on the repaired branch. Only a confirmed conflict whose repair fails returns a
-failed result with that reason instead of restarting the child. The runner does
+on GitHub mergeability), and, when the repair succeeds, the re-probe confirms
+no conflict, or the repair cycle reports the `conflict-unverified` sentinel,
+restarts the architect with the same brief and arguments so it resumes at
+`stage: implemented` with the PR already set and spawns the reviewer on the
+repaired branch. Only a confirmed conflict whose repair fails with any other
+reason returns a failed result with that reason instead of restarting the child. The runner does
 not merge early: `reviewed` is still the only stage that enters delivery, which
 re-pushes any review fix, waits for the checks of that tip, repairs a conflict,
 updates a stale branch, and waits again before the squash merge; the check-wait

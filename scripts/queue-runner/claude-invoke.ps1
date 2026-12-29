@@ -424,7 +424,7 @@ function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '
             $repairReason = ''
             try {
                 $repair = Invoke-EarlyPrConflictRepair -TaskId $TaskId -PrNumber ([string]$conflictResult.PrNumber) -Branch $conflictBranch
-                if ($repair.Repaired -or -not $repair.Conflict) {
+                if ((Get-EarlyPrRepairDecision $repair) -eq 'restart') {
                     $repaired = $true
                 } else {
                     $repairReason = if ($repair.Reason) { [string]$repair.Reason } else { 'early PR conflict repair did not confirm a repair' }
