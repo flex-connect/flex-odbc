@@ -18,6 +18,7 @@ use flex_odbc_test_harness::*;
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 
 const STATIC_QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
+const MANY_QUERY: &[u8] = b"select n from many_rows\0";
 const SQL_ALL_TYPES: SQLSMALLINT = 0;
 
 fn connect(dbc: SQLHDBC) {
@@ -57,6 +58,42 @@ fn open(dbc: SQLHDBC) -> SQLHSTMT {
 
 fn fixed_bookmark_cell(value: u32) -> Box<[u8; 4]> {
     Box::new(value.to_le_bytes())
+}
+
+fn exec_many(stmt: SQLHSTMT) -> SQLRETURN {
+    let mut text = MANY_QUERY.to_vec();
+    exec_direct(stmt, Some(text.as_mut_slice()), NTS)
+}
+
+/// Count the sidecar `FetchRequest`s recorded in the report.
+fn request_fetch_count(config: &SidecarConfig) -> usize {
+    config
+        .reported()
+        .lines()
+        .filter(|line| *line == "request fetch")
+        .count()
+}
+
+/// The `start_row` values of the sidecar `FetchRequest`s in report order.
+fn fetch_start_rows(config: &SidecarConfig) -> Vec<u64> {
+    config
+        .reported()
+        .lines()
+        .filter_map(|line| {
+            let (_, start) = line.strip_prefix("fetch ")?.split_once("start_row=")?;
+            start.trim().parse::<u64>().ok()
+        })
+        .collect()
+}
+
+fn set_pos(
+    stmt: SQLHSTMT,
+    row_number: SQLSETPOSIROW,
+    operation: SQLUSMALLINT,
+    lock_type: SQLUSMALLINT,
+) -> SQLRETURN {
+    // SAFETY: the statement handle is live; the call has no out pointers.
+    unsafe { SQLSetPos(stmt, row_number, operation, lock_type) }
 }
 
 #[test]
@@ -509,7 +546,8 @@ fn sidecar_catalog_pages_carry_bookmarks() {
     assert_eq!(return_code, SQL_SUCCESS);
     assert_eq!(text.as_deref(), Some("wvarchar"));
 
-    // SQL_FETCH_BOOKMARK positions at row 3 through a sidecar bookmark fetch.
+    // SQL_FETCH_BOOKMARK positions at row 3 from the buffered 15-row catalog
+    // page.
     let mut bookmark_cell = fixed_bookmark_cell(3);
     assert_eq!(
         set_pointer(
@@ -536,8 +574,8 @@ fn sidecar_catalog_pages_carry_bookmarks() {
         "the sidecar catalog must be requested: {reported}"
     );
     assert!(
-        reported.lines().any(|line| line.starts_with("fetch ")),
-        "the bookmark fetch must reach the sidecar: {reported}"
+        !reported.lines().any(|line| line.starts_with("fetch ")),
+        "the bookmark fetch is served from the buffered catalog page: {reported}"
     );
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
@@ -1008,6 +1046,233 @@ fn bookmark_null_target_releases_the_binding() {
         get_desc_field_numeric(ard, 0, SQL_DESC_COUNT as SQLSMALLINT),
         (SQL_SUCCESS, 0)
     );
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+/// A bookmark outside the buffered execute page requests one page by
+/// bookmark; the reply buffers that page for the following `SQLFetch`.
+#[test]
+fn bookmark_outside_the_buffered_page_fetches_by_bookmark_once() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = open(dbc);
+
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON),
+        SQL_SUCCESS
+    );
+    assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 1), SQL_SUCCESS);
+    assert_eq!(
+        exec_many(stmt),
+        SQL_SUCCESS,
+        "exec: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut bookmark_cell = fixed_bookmark_cell(750);
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_FETCH_BOOKMARK_PTR,
+            bookmark_cell.as_mut_ptr().cast::<c_void>(),
+        ),
+        SQL_SUCCESS
+    );
+
+    // Rows 1..=500 are buffered from the execute reply; bookmark 750 is
+    // outside that page, so the host sends one bookmark request, which the
+    // mock reports as start_row=0.
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_BOOKMARK, 0),
+        SQL_SUCCESS,
+        "bookmark fetch: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(request_fetch_count(&config), 1);
+    assert_eq!(fetch_start_rows(&config), vec![0]);
+    let (return_code, text, _) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("750"));
+
+    // The bookmark reply buffers page 750..=1249, so row 751 is local.
+    assert_eq!(
+        fetch(stmt),
+        SQL_SUCCESS,
+        "row 751: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(request_fetch_count(&config), 1);
+    assert_eq!(fetch_start_rows(&config), vec![0]);
+    let (return_code, text, _) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("751"));
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+/// A bookmark rowset spanning the buffered page serves its buffered head and
+/// requests the missing tail by absolute `start_row`, not by bookmark.
+#[test]
+fn bookmark_rowset_spanning_the_buffered_page_requests_the_missing_tail() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = open(dbc);
+
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 600),
+        SQL_SUCCESS
+    );
+    let mut fetched: SQLULEN = 0;
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROWS_FETCHED_PTR,
+            std::ptr::addr_of_mut!(fetched).cast(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        exec_many(stmt),
+        SQL_SUCCESS,
+        "exec: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut bookmark_cell = fixed_bookmark_cell(3);
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_FETCH_BOOKMARK_PTR,
+            bookmark_cell.as_mut_ptr().cast::<c_void>(),
+        ),
+        SQL_SUCCESS
+    );
+
+    // Bookmark 3 is in the buffered page 1..=500: rows 3..=500 come from the
+    // page and the missing tail requests absolute start_row=501.
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_BOOKMARK, 0),
+        SQL_SUCCESS,
+        "bookmark rowset fetch: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(fetched, 600);
+    assert_eq!(request_fetch_count(&config), 1);
+    assert_eq!(fetch_start_rows(&config), vec![501]);
+    let (return_code, text, _) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("3"));
+
+    // Row 499 of the rowset is snapshot row 501 from the requested tail page.
+    assert_eq!(
+        set_pos(
+            stmt,
+            499,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT,
+        ),
+        SQL_SUCCESS,
+        "position: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let (return_code, text, _) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("501"));
+    assert_eq!(request_fetch_count(&config), 1);
+    assert_eq!(fetch_start_rows(&config), vec![501]);
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+/// A bookmark rowset wholly inside the buffered execute page sends no request.
+#[test]
+fn bookmark_rowset_inside_the_buffered_page_sends_no_request() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = open(dbc);
+
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 10),
+        SQL_SUCCESS
+    );
+    let mut fetched: SQLULEN = 0;
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROWS_FETCHED_PTR,
+            std::ptr::addr_of_mut!(fetched).cast(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        exec_many(stmt),
+        SQL_SUCCESS,
+        "exec: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut bookmark_cell = fixed_bookmark_cell(3);
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_FETCH_BOOKMARK_PTR,
+            bookmark_cell.as_mut_ptr().cast::<c_void>(),
+        ),
+        SQL_SUCCESS
+    );
+
+    // Bookmark 3 with rowset 10 covers rows 3..=12, all in page 1..=500.
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_BOOKMARK, 0),
+        SQL_SUCCESS,
+        "bookmark rowset fetch: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(fetched, 10);
+    assert_eq!(request_fetch_count(&config), 0);
+    assert!(fetch_start_rows(&config).is_empty());
+    let (return_code, text, _) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("3"));
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
