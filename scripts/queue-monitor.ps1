@@ -663,9 +663,11 @@ function Read-MonitorRepairLockInfo([System.IO.FileStream]$Stream) {
         $token = ''
         if ($info.PSObject.Properties['token'] -and $null -ne $info.token) { $token = [string]$info.token }
         $startedAt = $null
-        if ($info.PSObject.Properties['started_at'] -and -not [string]::IsNullOrWhiteSpace([string]$info.started_at)) {
+        # ConvertFrom-Json turns the ISO-8601 string into a DateTime; read the
+        # raw text so the parse stays culture-independent.
+        if ($raw -match '"started_at"\s*:\s*"([^"]*)"') {
             try {
-                $startedAt = [System.DateTimeOffset]::Parse([string]$info.started_at,
+                $startedAt = [System.DateTimeOffset]::Parse($Matches[1],
                     [System.Globalization.CultureInfo]::InvariantCulture,
                     [System.Globalization.DateTimeStyles]::RoundtripKind).UtcDateTime
             } catch { $startedAt = $null }
@@ -730,8 +732,12 @@ function Enter-MonitorRepairLock {
             # UnauthorizedAccessException (delete-pending name from another
             # monitor between Delete and Dispose). Never let a transient race
             # escape the monitor loop.
-            if ($_.Exception -isnot [System.IO.IOException] -and
-                $_.Exception -isnot [System.UnauthorizedAccessException]) { throw }
+            # PowerShell wraps the .NET exception in a MethodInvocationException,
+            # so inspect the base exception for the IOException/UnauthorizedAccess
+            # cases CreateNew raises.
+            $base = $_.Exception.GetBaseException()
+            if ($base -isnot [System.IO.IOException] -and
+                $base -isnot [System.UnauthorizedAccessException]) { throw }
             if (-not (Test-Path -LiteralPath $lockPath)) {
                 if ($attempt -lt 4) { Start-Sleep -Milliseconds 50 }
                 continue
@@ -2097,11 +2103,14 @@ $lockStartedAt = ''
 if ($id -and (Test-Path -LiteralPath $lockPath)) {
     $lockExists = '1'
     try {
-        $lockInfo = Get-Content -Raw -LiteralPath $lockPath | ConvertFrom-Json
+        $lockRaw = Get-Content -Raw -LiteralPath $lockPath
+        $lockInfo = $lockRaw | ConvertFrom-Json
         if ($null -ne $lockInfo) {
             if ($lockInfo.PSObject.Properties['pid']) { $lockPid = [string]$lockInfo.pid }
             if ($lockInfo.PSObject.Properties['token']) { $lockToken = [string]$lockInfo.token }
-            if ($lockInfo.PSObject.Properties['started_at']) { $lockStartedAt = [string]$lockInfo.started_at }
+            # ConvertFrom-Json turns the ISO-8601 string into a DateTime; read
+            # the raw text so the stub records the value as written.
+            if ($lockRaw -match '"started_at"\s*:\s*"([^"]*)"') { $lockStartedAt = $Matches[1] }
         }
     } catch { }
 }
@@ -2401,7 +2410,12 @@ exit 0
                 Assert-MonitorTrue (-not $script:MonitorRepairState.ContainsKey('mq-lockexcl')) 'repair-lock-held-exclusive-skipped' 'a hand-held exclusive lock records no repair attempt'
                 Assert-MonitorEqual (@(Get-LockControlCalls)).Count 0 'repair-lock-held-exclusive-skipped' 'a hand-held exclusive lock makes no queue-control call'
                 Assert-MonitorTrue (Test-Path -LiteralPath $exclLockPath) 'repair-lock-held-exclusive-skipped' 'the hand-held lock file is left in place'
-                Assert-MonitorTrue (Test-MonitorBytesEqual $exclBefore (Read-MonitorBytes $exclLockPath)) 'repair-lock-held-exclusive-skipped' 'the hand-held lock file is unchanged'
+                # Read through the held handle: ReadAllBytes opens with
+                # FileShare.Read, which the held writer denies.
+                $exclStream.Position = 0
+                $exclAfter = [byte[]]::new([int]$exclStream.Length)
+                [void]$exclStream.Read($exclAfter, 0, $exclAfter.Length)
+                Assert-MonitorTrue (Test-MonitorBytesEqual $exclBefore $exclAfter) 'repair-lock-held-exclusive-skipped' 'the hand-held lock file is unchanged'
             } finally {
                 if ($null -ne $exclStream) { $exclStream.Dispose() }
             }
