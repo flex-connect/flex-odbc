@@ -9,9 +9,9 @@ use flex_odbc_proto::tonic::codegen::{Body, BoxFuture, Context, Poll, Service, S
 use flex_odbc_proto::tonic::metadata::MetadataMap;
 use flex_odbc_proto::tonic::{Code, Request as TonicRequest, Response as TonicResponse, Status};
 use flex_odbc_proto::{
-    AttributeResponse, AuthConfigResponse, CancelResponse, DescribeParamResponse,
-    EnumerateResponse, GetInfoResponse, OperationResponse, OperationStatus, RefreshAuthResponse,
-    Request, Response, request, response,
+    AttributeResponse, AuthConfigResponse, BrowseConnectResponse, CancelResponse,
+    DescribeParamResponse, EnumerateResponse, GetInfoResponse, OperationResponse, OperationStatus,
+    RefreshAuthResponse, Request, Response, request, response,
 };
 
 use crate::authorization::{
@@ -346,6 +346,7 @@ enum ReplyShape {
     DescribeParam,
     Attribute,
     AuthConfig,
+    BrowseConnect,
     RefreshAuth,
     Enumerate,
 }
@@ -358,6 +359,7 @@ fn reply_shape(request: &Request) -> ReplyShape {
             ReplyShape::Attribute
         }
         Some(request::Body::AuthConfig(_)) => ReplyShape::AuthConfig,
+        Some(request::Body::BrowseConnect(_)) => ReplyShape::BrowseConnect,
         Some(request::Body::RefreshAuth(_)) => ReplyShape::RefreshAuth,
         Some(request::Body::Enumerate(_)) => ReplyShape::Enumerate,
         _ => ReplyShape::Operation,
@@ -403,6 +405,14 @@ fn error_response(
             sql_state,
             error_message,
             ..AuthConfigResponse::default()
+        }),
+        ReplyShape::BrowseConnect => response::Body::BrowseConnect(BrowseConnectResponse {
+            success: false,
+            sql_state,
+            error_message,
+            complete: false,
+            out_connection_string: String::new(),
+            diagnostics: Vec::new(),
         }),
         ReplyShape::RefreshAuth => response::Body::RefreshAuth(RefreshAuthResponse {
             success: false,
