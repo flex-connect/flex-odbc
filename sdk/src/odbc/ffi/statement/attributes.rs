@@ -644,6 +644,17 @@ fn set_app_descriptor(
         );
         return SQL_ERROR;
     }
+    apply_app_descriptor(stmt, attribute, handle, descriptor)
+}
+
+/// Associate an explicit descriptor with one application descriptor
+/// attribute, mapping a rejected association to `SQL_ERROR`/`HY024`.
+fn apply_app_descriptor(
+    stmt: &handles::Statement,
+    attribute: SQLINTEGER,
+    handle: usize,
+    descriptor: std::sync::Arc<handles::Descriptor>,
+) -> SQLRETURN {
     if !stmt.associate_app_descriptor(attribute, handles::DescId::from(handle), descriptor) {
         stmt.diags().set(
             SqlState::InvalidAttributeValue,
@@ -1126,7 +1137,7 @@ unsafe fn get_stmt_attr(
 
 #[cfg(test)]
 mod tests {
-    use super::set_app_descriptor;
+    use super::{apply_app_descriptor, set_app_descriptor};
     use crate::odbc::handles;
     use crate::odbc::{
         SQL_ATTR_APP_ROW_DESC, SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV,
@@ -1183,5 +1194,46 @@ mod tests {
             handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
             SQL_SUCCESS
         );
+    }
+
+    #[test]
+    fn apply_app_descriptor_rejects_a_freed_descriptor_arc() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        handles::get_dbc(dbc).expect("dbc").mark_connected();
+        let stmt_id = handles::alloc_stmt(dbc).expect("stmt");
+        let statement = handles::get_stmt(stmt_id).expect("statement");
+        let desc_id = handles::alloc_desc(dbc).expect("desc");
+        let desc_handle = handles::to_handle(desc_id.get());
+
+        // Resolve the descriptor Arc before the free, as `set_app_descriptor`
+        // does. The free leaves the token non-live, so the association step
+        // itself rejects it even though the Arc is still held.
+        let descriptor = handles::get_desc(desc_id).expect("descriptor");
+        assert_eq!(handles::free(SQL_HANDLE_DESC, desc_handle), SQL_SUCCESS);
+
+        let result =
+            apply_app_descriptor(&statement, SQL_ATTR_APP_ROW_DESC, desc_id.get(), descriptor);
+        let records = statement.diags().records();
+        let has_hy024 = records.iter().any(|record| record.state_str() == "HY024");
+        let implicit = statement.implicit_descriptor_handle(SQL_ATTR_APP_ROW_DESC);
+        let associated = statement.descriptor_handle(SQL_ATTR_APP_ROW_DESC);
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt_id.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+
+        assert_eq!(result, SQL_ERROR);
+        assert!(has_hy024, "expected HY024, got {records:?}");
+        assert_eq!(associated, implicit);
     }
 }
