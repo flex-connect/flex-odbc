@@ -133,7 +133,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   the `async-hold entered exec_direct` report before freeing the spare
   statement, with only a poll interval left in the wait helpers.
 
-### Q4 — medium — `Q-TAUT` — `code-path` — open
+### Q4 — medium — `Q-TAUT` — `code-path` — resolved
 
 - **Evidence.** `test-harness/tests/grpc_idle_reuse.rs:112-122` (`stays_live`
   only checks `live_connections()` during a fixed window), `:178,206,242`
@@ -150,7 +150,14 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   for `live_connections() == 0`), and in the race test assert at least one
   cycle observed a close (or use a deterministic clock/seam).
 - **Scope.** One reviewable PR (`test-harness/tests/grpc_idle_reuse.rs`).
-- **Status.** open.
+- **Status.** resolved (2026-12-30, task Q4). The positive test waits for
+  `live_connections() == 0` after disconnect; each negative test waits for the
+  close after removing its preventing condition (disconnect for the connected
+  handle and in-flight request, a 50 ms control env for the zero timeout); the
+  race test waits for a close in cycle 0 and asserts at least one cycle
+  observed a close.
+- **Resolved.** task Q4, fixture commit `53985fa3`
+  (`test-harness/tests/grpc_idle_reuse.rs`).
 
 ### Q5 — medium — `Q-TAUT` — `code-path` — open
 

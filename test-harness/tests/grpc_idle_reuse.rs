@@ -188,6 +188,7 @@ fn connected_handle_prevents_the_idle_close() {
 
     free_quietly(&driver, SQL_HANDLE_STMT, stmt);
     assert_eq!(driver.disconnect(dbc), SQL_SUCCESS);
+    wait_for_live(&server, 0);
     free_quietly(&driver, SQL_HANDLE_DBC, dbc);
     assert_eq!(driver.free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     drop(config);
@@ -207,6 +208,15 @@ fn zero_idle_timeout_disables_the_close() {
 
     free_quietly(&driver, SQL_HANDLE_DBC, dbc);
     assert_eq!(driver.free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    wait_for_live(&server, 0);
+
+    // Control: the same setup with a non-zero timeout does idle-close.
+    config.set(IDLE_TIMEOUT, "50");
+    let (control_env, control_dbc) = allocate_connected(&driver);
+    assert_eq!(driver.disconnect(control_dbc), SQL_SUCCESS);
+    wait_for_live(&server, 0);
+    free_quietly(&driver, SQL_HANDLE_DBC, control_dbc);
+    assert_eq!(driver.free_handle(SQL_HANDLE_ENV, control_env), SQL_SUCCESS);
     drop(config);
 }
 
@@ -259,6 +269,7 @@ fn in_flight_request_prevents_the_idle_close() {
 
     free_quietly(&driver, SQL_HANDLE_STMT, stmt);
     assert_eq!(driver.disconnect(dbc), SQL_SUCCESS);
+    wait_for_live(&server, 0);
     free_quietly(&driver, SQL_HANDLE_DBC, dbc);
     assert_eq!(driver.free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     drop(config);
@@ -283,6 +294,7 @@ fn reconnect_racing_an_idle_close_loses_nothing() {
     );
     let dbc = allocate_dbc(&driver, env);
 
+    let mut observed_close = false;
     for cycle in 0..20 {
         assert_eq!(
             connect(&driver, dbc),
@@ -307,7 +319,19 @@ fn reconnect_racing_an_idle_close_loses_nothing() {
             SQL_SUCCESS,
             "cycle {cycle} disconnect"
         );
+        if cycle == 0 {
+            // Deterministic close: prove the idle close is reachable so the
+            // immediate-reconnect cycles race a real close.
+            wait_for_live(&server, 0);
+            observed_close = true;
+        } else if server.live_connections() == 0 {
+            observed_close = true;
+        }
     }
+    assert!(
+        observed_close,
+        "at least one cycle must observe the idle close"
+    );
 
     free_quietly(&driver, SQL_HANDLE_DBC, dbc);
     assert_eq!(driver.free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
