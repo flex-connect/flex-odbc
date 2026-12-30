@@ -162,16 +162,14 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
     private static Response Cancel(SessionSlot slot, Request request)
     {
         ulong target = request.Cancel.TargetRequestId;
-        bool cancelled = slot.Cancel(target);
+        _ = slot.Cancel(target);
         var body = new CancelResponse
         {
             TargetRequestId = target,
             Accepted = true,
-            Success = cancelled,
-            SqlState = cancelled ? string.Empty : "HY008",
-            ErrorMessage = cancelled
-                ? string.Empty
-                : "the operation completed before the cancel arrived",
+            Success = true,
+            SqlState = string.Empty,
+            ErrorMessage = string.Empty,
         };
         return new Response
         {

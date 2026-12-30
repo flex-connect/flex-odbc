@@ -31,7 +31,8 @@
 //! advertises `supports_cancel`, serves the pre-connect requests normally, and
 //! holds a `connect` request without replying while it keeps reading: a
 //! matching `cancel` is acknowledged with `success` and the held connect then
-//! fails with `HY008`, while a non-matching cancel is rejected with `HY010`.
+//! fails with `HY008`, while a non-matching cancel is also acknowledged with
+//! `success` and no SQLSTATE.
 //! A second connect while one is held is `HY010` rather than queued.
 //! `async-hold` holds every async-capable operation (`exec_direct`, `prepare`,
 //! `execute`, `more_results`, `fetch`, `describe_param`, and the ten catalog
@@ -49,7 +50,7 @@
 //! of a prepared statement, or a `fetch` after a `has_more` first page). The
 //! gRPC server SDK intercepts a matching cancel and answers the held call with
 //! `HY008`, so the mock only has to keep the operation in flight; a
-//! non-matching cancel is rejected in the mock's own handler.
+//! non-matching cancel is acknowledged with `success` in the mock's own handler.
 //! `cancel-scan` advertises `supports_cancel` and, through the per-call
 //! `CancelToken`, holds the fixture customer-id scan while observing the
 //! token once per 1 ms step. It appends `cancel-scan started` and
