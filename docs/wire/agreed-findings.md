@@ -127,7 +127,7 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
 - **Scope.** One reviewable PR (two samples).
 - **Status.** resolved (2026-12-29, task V4). C#/Java server SDKs now enforce one in-flight data request (`HY010` for a second, exempting `hello`, `free_stmt`, `disconnect`, `free_connect`, `free_env`) and keep the entry and data slot busy until the handler returns, including after a cancel or dropped client RPC.
 
-### V5 — low — `V-PARITY` — `code-path` — open
+### V5 — low — `V-PARITY` — `code-path` — resolved
 
 - **Evidence.** `samples/csharp-sample/src/Controller/RequestRouter.cs:400-405`;
   `samples/java-sample/src/main/java/dev/flexconnect/odbc/controller/RequestRouter.java:435-441`;
@@ -145,7 +145,7 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
   `HYC00` (or make the default return `HYC00` for any set body and keep `08001`
   only for `BodyCase.None`).
 - **Scope.** One reviewable PR (two samples).
-- **Status.** open.
+- **Status.** resolved (2026-12-30, task V5). C# and Java `RequestRouter` now answer `GetTypeInfo` and `Bulk` with an `OperationResponse` `success=false`, `sql_state="HYC00"`, `Close=false` (matching the Rust router's unsupported operation), while the default/`BodyCase.None` path still returns `08001` "request had no body" with `Close=true`.
 
 ### V6 — low — `V-DOC` — `code-path` — open
 
