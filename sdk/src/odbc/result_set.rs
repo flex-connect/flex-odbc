@@ -908,8 +908,12 @@ impl Cursor {
     }
 
     /// The buffered page row at 0-based page offset `index`.
-    pub(crate) fn buffered_row(&self, index: usize) -> Option<&Row> {
-        self.page.rows.get(index)
+    ///
+    /// The index comes from a [`RowSource::Buffered`] produced by
+    /// [`Cursor::next_rowset`], which validates it against the page that cannot
+    /// change before the row is resolved.
+    pub(crate) fn buffered_row(&self, index: usize) -> &Row {
+        &self.page.rows[index]
     }
 
     /// Whether a 1-based absolute row lies within the static snapshot's clamped
