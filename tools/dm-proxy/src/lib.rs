@@ -867,6 +867,11 @@ mod tests {
     fn diag_field_shim_synthesizes_empty_string_and_never_reaches_target() {
         let _lock = lock_env();
         let _guard = EnvGuard::set("FLEX_ODBC_DM_PROXY_SHIM_DIAG_FIELDS", Some("1"));
+        // A shim regression must not load the installed driver.
+        let _target_guard = EnvGuard::set(
+            "FLEX_ODBC_DM_PROXY_TARGET_DLL",
+            Some(r"C:\nonexistent\flex_odbc_dm_proxy_test_target.dll"),
+        );
         let log_file = temp_log("diag_shim");
         let _removed = std::fs::remove_file(&log_file);
         let log_arg = log_file.to_string_lossy().into_owned();
