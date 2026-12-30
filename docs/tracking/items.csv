@@ -68,6 +68,7 @@ S10,issue,resolved,security,high,S,2026-12-27,"A gRPC `DeadlineExceeded` maps to
 W23,issue,resolved,workflow,high,L,2026-12-27,workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift,,,"PT-06, PT-21",2026-12-29
 W40,issue,resolved,workflow,medium,S,2026-12-30,queue-monitor wakes every 60 seconds and re-reads refill-strategy.md on every refill pass; backlog-dashboard wrapper cannot choose its bind host,,,,2026-12-30
 W41,issue,resolved,workflow,medium,M,2026-12-30,delivery crash on an unpushed branch and triage workflow traps block a reviewed task,,,,2026-12-30
+W42,issue,resolved,workflow,medium,S,2026-12-30,reviewed checkpoint accepted without the implemented checkpoint,,,,2026-12-30
 W32,issue,resolved,workflow,medium,M,2026-12-29,early PR submission does not detect merge conflicts until review finishes,,,,2026-12-29
 W33,issue,resolved,workflow,medium,M,2026-12-29,queue-monitor cannot repair replay-induced fixture-freeze and reviewer-tree blocks,,,,2026-12-29
 W35,issue,resolved,workflow,medium,M,2026-12-29,queue-monitor has no cross-process repair lock,,,,2026-12-29
