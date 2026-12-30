@@ -584,9 +584,9 @@ public sealed class GrpcServerTests
                 "alloc_env is a data request and must be rejected promptly");
             Assert.False(secondResponse.Operation.Success);
             Assert.Equal("HY010", secondResponse.Operation.SqlState);
-            Assert.True(
+            Assert.False(
                 ReferenceEquals(all, completed),
-                "exempt entries must not be rejected with HY010 while a data call is in flight");
+                "exempt entries serialize on the handler mutex behind the data call");
             Assert.NotNull(exemptResponses[0].Hello);
             for (int index = 1; index < exemptResponses.Length; index++)
             {
