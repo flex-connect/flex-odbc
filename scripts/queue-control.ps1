@@ -792,8 +792,13 @@ function Invoke-QueueControlSelfTests {
         Set-Content -LiteralPath (Join-Path $gitRepo 'dirty.txt') -Value 'dirty' -Encoding utf8
         & $scriptPath -Checkpoint 'cp' -Event 'reviewer-start' -Detail 'review' -QueuePath $cpQueue -RepoRoot $gitRepo | Out-Null
         $task = Get-QcTask (Read-QcQueue $cpQueue) 'cp'
-        Assert-QcTrue ([string]$task.progress[-1].status -match '\?\? dirty\.txt') 'checkpoint-reviewer-start' 'reviewer-start records a dirty status'
+        Assert-QcEqual $task.progress[-1].status '' 'checkpoint-reviewer-start' 'reviewer-start ignores untracked files'
         Remove-Item -LiteralPath (Join-Path $gitRepo 'dirty.txt') -Force
+        Set-Content -LiteralPath (Join-Path $gitRepo 'base.txt') -Value 'changed' -Encoding utf8
+        & $scriptPath -Checkpoint 'cp' -Event 'reviewer-start' -Detail 'review' -QueuePath $cpQueue -RepoRoot $gitRepo | Out-Null
+        $task = Get-QcTask (Read-QcQueue $cpQueue) 'cp'
+        Assert-QcTrue ([string]$task.progress[-1].status -match 'M base\.txt') 'checkpoint-reviewer-start' 'reviewer-start records a tracked change'
+        & git -C $gitRepo checkout -- base.txt
         Write-Host 'PASS checkpoint-reviewer-start'
 
         # --- checkpoint-review-fix-done -------------------------------------
@@ -961,7 +966,7 @@ function Get-CheckpointExtra([string]$EventName) {
     $tip = @($headOutput | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) | Select-Object -First 1
     if ([string]::IsNullOrWhiteSpace($tip)) { throw "checkpoint: git rev-parse HEAD returned no commit in $script:RepoRoot" }
     if ($isFixture -or $isReviewFixDone) { return @{ commit = $tip } }
-    $statusOutput = @(& git -C $script:RepoRoot status --porcelain 2>$null)
+    $statusOutput = @(& git -C $script:RepoRoot status --porcelain --untracked-files=no 2>$null)
     if ($LASTEXITCODE -ne 0) { throw "checkpoint: git status --porcelain failed in $script:RepoRoot" }
     $statusText = (@($statusOutput | ForEach-Object { [string]$_ }) -join "`n")
     $statusText = ($statusText -replace "`r`n", "`n").TrimEnd("`n")
