@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use flex_odbc_proto::{FetchRequest, Page, Row, request, response};
 
-use crate::odbc::descriptor::{ColumnBinding, Descriptor};
+use crate::odbc::binding::ColumnBinding;
+use crate::odbc::convert::interval::IntervalPrecision;
 use crate::odbc::diag::{DiagSink, Severity, SqlState, unexpected_reply_message};
 use crate::odbc::error::{OdbcError, SqlOk};
 use crate::odbc::handles::{self, WireStmtId};
@@ -106,7 +107,7 @@ struct FetchPlan<'a> {
     rowset_size: usize,
     status_pointer: usize,
     rows_fetched_pointer: usize,
-    ard: Arc<Descriptor>,
+    interval_precisions: Vec<IntervalPrecision>,
     bindings: Vec<(usize, ColumnBinding)>,
     bookmark_binding: Option<ColumnBinding>,
     bind_type: SQLLEN,
@@ -119,6 +120,7 @@ impl<'a> FetchPlan<'a> {
     /// Snapshot the rowset attributes and bound-buffer layout for one fetch.
     fn new(stmt: &'a handles::Statement, contract: FetchContract) -> Self {
         let ard = stmt.effective_ard();
+        let interval_precisions = handles::ard_interval_precisions(&ard);
         let header = ard.header_snapshot();
         let rowset_size = usize::try_from(header.array_size).unwrap_or(1).max(1);
         let status_pointer = contract.row_status_pointer(stmt);
@@ -149,7 +151,7 @@ impl<'a> FetchPlan<'a> {
             rowset_size,
             status_pointer,
             rows_fetched_pointer,
-            ard,
+            interval_precisions,
             bindings,
             bookmark_binding,
             bind_type,
@@ -166,7 +168,7 @@ impl<'a> FetchPlan<'a> {
             offset: self.bind_offset,
             row_index,
             bookmark: self.bookmark_binding,
-            ard: Some(&self.ard),
+            interval_precisions: Some(&self.interval_precisions),
         }
     }
 }

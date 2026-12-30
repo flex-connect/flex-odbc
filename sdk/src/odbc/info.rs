@@ -13,14 +13,15 @@
 //! an ODBC-reserved value ODBC 3.5 does not define is `HY096`, and an
 //! unsupported driver-specific value is `HYC00`.
 
-use flex_odbc_proto::{Diagnostic, GetInfoRequest, get_info_response, request, response};
+use flex_odbc_proto::{GetInfoRequest, get_info_response, request, response};
 
-use crate::error::IpcError;
-use crate::odbc::diag::SqlState;
 use crate::odbc::functions;
 use crate::odbc::handles::Connection;
 use crate::odbc::*;
 use crate::sidecar::SidecarCapabilities;
+
+pub(crate) use crate::odbc::handles::{post_info_error, txn_capable_value};
+pub use crate::odbc::info_error::InfoError;
 
 pub use crate::odbc_info::InfoValue;
 #[cfg(test)]
@@ -29,30 +30,6 @@ pub(crate) use crate::odbc_info::{
     override_info_type, parse_override, parse_override_value,
 };
 pub(crate) use crate::odbc_info::{capability_value, defined_format, host_default_value};
-
-/// A failure resolving an information type.
-#[derive(Debug)]
-pub enum InfoError {
-    /// The driver does not implement this InfoType (`HYC00`).
-    Unsupported,
-    /// The InfoType is in an ODBC-reserved range that ODBC 3.5 does not define
-    /// (`HY096`).
-    Reserved,
-    /// The connection's environment is unavailable (`08S01`).
-    NoEnvironment,
-    /// The sidecar answered with a failure record.
-    Sidecar {
-        state: String,
-        message: String,
-        diagnostics: Vec<Diagnostic>,
-    },
-    /// The sidecar's reply did not carry the value shape the InfoType needs
-    /// (`HY000`).
-    Malformed,
-    /// The transport failed (`08S01`); whether the environment shuts down
-    /// depends on the transport's own session fate.
-    Transport(IpcError),
-}
 
 /// Resolve one information type for a connection.
 pub fn get_info(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, InfoError> {
@@ -396,130 +373,6 @@ fn describe_parameter_value(dbc: &Connection) -> InfoValue {
     let supported = functions::individual(functions::SQL_API_SQLDESCRIBEPARAM, &dbc.capabilities())
         == functions::SQL_TRUE;
     InfoValue::Text(if supported { "Y" } else { "N" }.to_owned())
-}
-
-/// Resolve the numeric `SQL_TXN_CAPABLE` value shared by `SQLGetInfo`, the
-/// autocommit attribute path, `SQLEndTran`, and connect-time autocommit
-/// replay. The override, advertisement, cache, and validation rules are the
-/// same as `SQLGetInfo`'s.
-pub(crate) fn txn_capable_value(dbc: &Connection) -> Result<SQLUSMALLINT, InfoError> {
-    if let Some(value) = dbc.info_override(SQL_TXN_CAPABLE) {
-        return match value {
-            InfoValue::SmallInt(value) => Ok(value),
-            _ => Err(InfoError::Malformed),
-        };
-    }
-    if !dbc.capabilities().supports_txn_capable {
-        return Ok(SQL_TC_NONE);
-    }
-    if let Some(value) = dbc.cached_txn_capable() {
-        return Ok(value);
-    }
-    let env = dbc.env();
-    match env.request_with_refresh(
-        dbc,
-        |connection_id| {
-            request::Body::GetInfo(GetInfoRequest {
-                connection_id,
-                info_type: u32::from(SQL_TXN_CAPABLE),
-            })
-        },
-        dbc.attributes().connection_timeout(),
-    ) {
-        Ok(response::Body::GetInfo(reply)) if reply.success => match reply.value {
-            Some(get_info_response::Value::Number(number)) => {
-                let value = SQLUSMALLINT::try_from(number)
-                    .ok()
-                    .filter(|value| *value <= SQL_TC_DDL_IGNORE)
-                    .ok_or(InfoError::Malformed)?;
-                dbc.cache_txn_capable(value);
-                Ok(value)
-            }
-            Some(get_info_response::Value::Text(_)) | None => Err(InfoError::Malformed),
-        },
-        Ok(response::Body::GetInfo(reply)) => Err(InfoError::Sidecar {
-            state: reply.sql_state,
-            message: reply.error_message,
-            diagnostics: reply.diagnostics,
-        }),
-        Ok(_) => Err(InfoError::Malformed),
-        Err(error) => Err(InfoError::Transport(error)),
-    }
-}
-
-/// Post an [`InfoError`] on a connection's diagnostics and return the
-/// SQLGetInfo-style return code (`SQL_ERROR`). Shared by `SQLGetInfo`, the
-/// transaction-capable gate on autocommit and `SQLEndTran`, and connect-time
-/// autocommit replay.
-pub(crate) fn post_info_error(dbc: &Connection, error: InfoError) -> SQLRETURN {
-    match error {
-        InfoError::Unsupported => {
-            dbc.diags().set(
-                SqlState::OptionalFeatureNotImplemented,
-                0,
-                "Optional feature not implemented",
-            );
-            SQL_ERROR
-        }
-        InfoError::Reserved => {
-            dbc.diags().set(
-                SqlState::InvalidInformationType,
-                0,
-                "Information type out of range for the supported ODBC version",
-            );
-            SQL_ERROR
-        }
-        InfoError::NoEnvironment => {
-            dbc.diags().set(
-                SqlState::CommunicationLinkFailure,
-                0,
-                "The environment is not available",
-            );
-            SQL_ERROR
-        }
-        InfoError::Sidecar {
-            state,
-            message,
-            diagnostics,
-        } => {
-            let state = if state.is_empty() { "HY000" } else { &state };
-            let message = if message.is_empty() {
-                "The sidecar rejected the information request"
-            } else {
-                &message
-            };
-            dbc.diags().set_reply(
-                &diagnostics,
-                crate::odbc::diag::DiagRecord::new(state, 0, message),
-                SQL_ERROR,
-            );
-            SQL_ERROR
-        }
-        InfoError::Malformed => {
-            dbc.diags().set(
-                SqlState::GeneralError,
-                0,
-                "The sidecar returned a malformed information response",
-            );
-            SQL_ERROR
-        }
-        InfoError::Transport(error) => {
-            let state = if error.is_server_failure() {
-                SqlState::GeneralError
-            } else if matches!(error, crate::error::IpcError::Timeout { .. }) {
-                SqlState::ConnectionTimeoutExpired
-            } else {
-                SqlState::CommunicationLinkFailure
-            };
-            dbc.diags().transport(state, "", &error);
-            if !error.transport_applied_fate() {
-                let env = dbc.env();
-                let session = env.session_for_dbc(dbc);
-                env.shutdown_on(&session);
-            }
-            SQL_ERROR
-        }
-    }
 }
 
 /// Resolve `SQL_USER_NAME` (ADR 0037).

@@ -13,8 +13,7 @@ use crate::oauth::cache::{CacheKey, TokenCache};
 use crate::odbc::attributes::AutocommitMirror;
 use crate::odbc::auth::RefreshContext;
 use crate::odbc::diag::{DiagSink, SqlState};
-use crate::odbc::error::finish_dbc;
-use crate::odbc::info::{self, InfoError};
+use crate::odbc::info_error::InfoError;
 use crate::odbc::response::{map_end_tran_reply, request_failure};
 use crate::odbc::sql_normalize::Normalizer;
 use crate::odbc::{
@@ -25,8 +24,10 @@ use crate::odbc_info::InfoValue;
 use crate::sync::MutexExt;
 
 use super::env::Environment;
+use super::finish_dbc;
 use super::ids::{DbcId, WireConnId};
 use super::statement::Statement;
+use super::{post_info_error, txn_capable_value};
 
 pub struct Connection {
     env: Arc<Environment>,
@@ -717,7 +718,7 @@ impl Connection {
             self.diags.clear();
             return SQL_SUCCESS;
         }
-        match info::txn_capable_value(self) {
+        match txn_capable_value(self) {
             Ok(SQL_TC_NONE) => {
                 self.diags.clear();
                 SQL_SUCCESS
@@ -734,7 +735,7 @@ impl Connection {
                     " during end_tran",
                 )),
             ),
-            Err(error) => info::post_info_error(self, error),
+            Err(error) => post_info_error(self, error),
         }
     }
 

@@ -20,8 +20,7 @@ use crate::launcher;
 use crate::odbc::attributes::AutocommitMirror;
 use crate::odbc::auth::{AuthCapabilities, Seams};
 use crate::odbc::diag::{DiagRecord, DiagSink, SqlState, sidecar_communication_message};
-use crate::odbc::error::finish_dbc;
-use crate::odbc::info::{self, InfoError};
+use crate::odbc::info_error::InfoError;
 use crate::odbc::response::{map_end_tran_reply, operation_succeeded, request_failure};
 use crate::odbc::sql_normalize::{Normalizer, SqlDialect};
 use crate::odbc::{
@@ -38,7 +37,9 @@ use crate::transport::GrpcClientPlan;
 
 use super::channel::{Active, Channel, Reopen, ReopenClaim, Reservation};
 use super::connection::Connection;
+use super::finish_dbc;
 use super::ids::WireConnId;
+use super::info::{post_info_error, txn_capable_value};
 use super::lock;
 
 /// A driver-configuration failure discovered while allocating an environment.
@@ -1664,7 +1665,7 @@ impl Environment {
         dbc: &Arc<Connection>,
         session: &Arc<Session>,
     ) -> Result<bool, (Option<Arc<Session>>, DiagRecord)> {
-        match info::txn_capable_value(dbc) {
+        match txn_capable_value(dbc) {
             Ok(SQL_TC_NONE) => Ok(false),
             Ok(_) => Ok(true),
             Err(InfoError::Transport(error)) => {
@@ -1687,7 +1688,7 @@ impl Environment {
                 Err((failed, record))
             }
             Err(error) => {
-                info::post_info_error(dbc, error);
+                post_info_error(dbc, error);
                 Err((None, first_end_tran_record(dbc)))
             }
         }

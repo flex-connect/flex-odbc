@@ -4,7 +4,7 @@ use super::*;
 /// statement for an implicit descriptor, or a statement on the descriptor's
 /// connection that currently associates it as its ARD or APD.
 fn associated_statement(
-    desc: &crate::odbc::descriptor::Descriptor,
+    desc: &crate::odbc::handles::Descriptor,
 ) -> Option<std::sync::Arc<handles::Statement>> {
     if let Some(stmt_id) = desc.parent().statement() {
         let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(handles::to_handle(stmt_id.get())) else {
@@ -37,7 +37,7 @@ fn associated_statement(
 /// The implicit descriptor's parent statement, resolved from its explicit
 /// parent token through the FFI statement context.
 fn parent_statement(
-    desc: &crate::odbc::descriptor::Descriptor,
+    desc: &crate::odbc::handles::Descriptor,
 ) -> Option<std::sync::Arc<handles::Statement>> {
     let stmt_id = desc.parent().statement()?;
     StmtCtx::resolve(handles::to_handle(stmt_id.get()))
@@ -49,7 +49,7 @@ fn parent_statement(
 /// need-data. An implicit descriptor posts on its parent statement's
 /// diagnostics; an explicit descriptor has no statement handle and posts on its
 /// own sink.
-fn descriptor_need_data_gate(desc: &crate::odbc::descriptor::Descriptor) -> Option<SQLRETURN> {
+fn descriptor_need_data_gate(desc: &crate::odbc::handles::Descriptor) -> Option<SQLRETURN> {
     let stmt = associated_statement(desc)?;
     if !stmt.has_data_at_execution() {
         return None;
@@ -68,7 +68,7 @@ fn descriptor_need_data_gate(desc: &crate::odbc::descriptor::Descriptor) -> Opti
 
 /// The combined phase gate for descriptor operations not in the streamed
 /// whitelist (`SQLCopyDesc`).
-fn descriptor_active_phase_gate(desc: &crate::odbc::descriptor::Descriptor) -> Option<SQLRETURN> {
+fn descriptor_active_phase_gate(desc: &crate::odbc::handles::Descriptor) -> Option<SQLRETURN> {
     let stmt = associated_statement(desc)?;
     if !stmt.has_data_at_execution() && !stmt.has_streamed_phase() {
         return None;
@@ -89,7 +89,7 @@ fn descriptor_active_phase_gate(desc: &crate::odbc::descriptor::Descriptor) -> O
 /// implicit descriptor. A descriptor call is a nondiagnostic call on the
 /// statement, so the reference resets the field; an explicit descriptor has no
 /// statement handle of its own.
-fn reset_implicit_statement_row_count(desc: &crate::odbc::descriptor::Descriptor) {
+fn reset_implicit_statement_row_count(desc: &crate::odbc::handles::Descriptor) {
     if desc.kind().is_some()
         && let Some(stmt_id) = desc.parent().statement()
         && let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(handles::to_handle(stmt_id.get()))
@@ -327,7 +327,7 @@ unsafe fn get_desc_field(request: DescFieldRequest) -> SQLRETURN {
 /// `request.value_pointer` must be null or writable for the field's documented
 /// width.
 unsafe fn get_desc_header_field(
-    desc: &crate::odbc::descriptor::Descriptor,
+    desc: &crate::odbc::handles::Descriptor,
     diags: &crate::odbc::diag::DiagSink,
     field: SQLUSMALLINT,
     record_number: i32,
@@ -363,7 +363,7 @@ unsafe fn get_desc_header_field(
 /// Validate record 0 (the bookmark record) and return the effective bookmark
 /// mode.
 fn get_desc_bookmark_mode(
-    desc: &crate::odbc::descriptor::Descriptor,
+    desc: &crate::odbc::handles::Descriptor,
     diags: &crate::odbc::diag::DiagSink,
 ) -> Result<BookmarkMode, SQLRETURN> {
     match desc.kind() {
@@ -420,7 +420,7 @@ fn get_desc_bookmark_mode(
 /// width (or `request.buffer_length` bytes for a character field), and
 /// `request.string_length_pointer` must be null or writable.
 unsafe fn write_desc_record_field(
-    desc: &crate::odbc::descriptor::Descriptor,
+    desc: &crate::odbc::handles::Descriptor,
     diags: &crate::odbc::diag::DiagSink,
     record: &crate::odbc::descriptor::DescriptorRecord,
     bookmark: bool,

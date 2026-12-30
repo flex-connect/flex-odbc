@@ -975,6 +975,7 @@ unsafe fn set_pos_refresh_row(
     row: Row,
 ) -> SQLRETURN {
     let ard = stmt.effective_ard();
+    let interval_precisions = handles::ard_interval_precisions(&ard);
     let bindings = ard.bound_columns();
     // A record-0 pointer stored while bookmarks were off is not an active
     // fetch binding (ADR 0010 decision 14).
@@ -1012,7 +1013,7 @@ unsafe fn set_pos_refresh_row(
                     offset: bind_offset,
                     row_index: index,
                     bookmark: bookmark_binding,
-                    ard: Some(&ard),
+                    interval_precisions: Some(&interval_precisions),
                 },
                 false,
                 &row_diags,
@@ -1501,7 +1502,7 @@ fn resolve_get_data_target(
             || (requested_target_type == SQL_C_DEFAULT && default_is_interval))
     {
         let ard = stmt.effective_ard();
-        crate::odbc::result_set::ard_interval_precision(&ard, usize::from(column_number))
+        handles::ard_interval_precision(&ard, usize::from(column_number))
     } else {
         IntervalPrecision::default()
     };

@@ -64,8 +64,8 @@ fn set_stmt_attr_and_desc_field_share_the_bind_header() {
     // explicit assignment, so this is an internal cross-check only.
     let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
 
-    crate::odbc::attributes::set_row_bind_type(&ard, 8).expect("row bind type");
-    crate::odbc::attributes::set_row_bind_offset_ptr(&ard, 0x2000);
+    crate::odbc::handles::set_row_bind_type(&ard, 8).expect("row bind type");
+    crate::odbc::handles::set_row_bind_offset_ptr(&ard, 0x2000);
     assert_eq!(ard.header_numeric(SQL_DESC_BIND_TYPE), Some(8));
     assert_eq!(ard.header_pointer(SQL_DESC_BIND_OFFSET_PTR), Some(0x2000));
 
@@ -141,9 +141,9 @@ fn set_stmt_attr_and_desc_field_share_the_block_headers() {
     let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
     let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(1));
 
-    crate::odbc::attributes::set_row_array_size(&ard, 4).expect("row array size");
-    crate::odbc::attributes::set_row_status_ptr(&ird, 0x1000);
-    crate::odbc::attributes::set_rows_fetched_ptr(&ird, 0x2000);
+    crate::odbc::handles::set_row_array_size(&ard, 4).expect("row array size");
+    crate::odbc::handles::set_row_status_ptr(&ird, 0x1000);
+    crate::odbc::handles::set_rows_fetched_ptr(&ird, 0x2000);
     assert_eq!(ard.header_numeric(SQL_DESC_ARRAY_SIZE), Some(4));
     assert_eq!(ird.header_pointer(SQL_DESC_ARRAY_STATUS_PTR), Some(0x1000));
     assert_eq!(

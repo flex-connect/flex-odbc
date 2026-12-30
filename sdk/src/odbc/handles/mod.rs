@@ -16,16 +16,29 @@
 
 mod channel;
 mod connection;
+mod descriptor;
 mod env;
+mod finish;
 mod ids;
+mod info;
 mod registry;
 mod statement;
 
 pub use connection::Connection;
+pub use descriptor::Descriptor;
+pub(crate) use descriptor::{
+    ard_interval_precision, ard_interval_precisions, set_param_bind_offset_ptr,
+    set_param_bind_type, set_param_operation_ptr, set_param_processed_ptr, set_param_set_size,
+    set_param_status_ptr, set_row_array_size, set_row_bind_offset_ptr, set_row_bind_type,
+    set_row_operation_ptr, set_row_status_ptr, set_rows_fetched_ptr,
+};
 pub use env::{ConfigFailure, EnvReady, Environment};
 pub(crate) use env::{Session, SessionEstablishError};
+pub(crate) use finish::finish_dbc;
+pub(crate) use finish::{finish, finish_session};
 pub(crate) use ids::DescriptorParent;
 pub use ids::{DbcId, DescId, EnvId, StmtId, WireConnId, WireStmtId};
+pub(crate) use info::{post_info_error, txn_capable_value};
 #[cfg(test)]
 pub(crate) use registry::alloc_env_with_connector;
 #[cfg(test)]

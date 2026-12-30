@@ -10,24 +10,31 @@
 #![cfg_attr(not(feature = "sdk-internals"), allow(clippy::upper_case_acronyms))]
 
 pub mod async_exec;
+pub mod attribute_failure;
 pub mod attributes;
 pub mod auth;
+pub mod binding;
 pub mod connect;
 pub mod convert;
+pub mod cursor_mode;
 pub mod descriptor;
+pub mod descriptor_error;
 pub mod diag;
 pub mod domain;
+pub mod entry_function;
 pub mod enumerate;
 pub mod error;
 pub mod ffi;
 pub mod functions;
 pub mod handles;
 pub mod info;
+pub mod info_error;
 pub mod parameters;
 pub mod response;
 pub mod result_set;
 mod setup_glue;
 pub mod sql_normalize;
+pub mod sql_types;
 pub mod statement_text;
 mod stmt;
 pub mod type_info;
