@@ -6,7 +6,7 @@ use crate::odbc::convert::types::{SQL_C_BINARY, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C
 use crate::odbc::descriptor::Descriptor;
 use crate::odbc::diag::DiagSink;
 use crate::odbc::domain::{Column, ValueKind};
-use crate::odbc::result_set::ParameterReadTarget;
+use crate::odbc::result_set::{ParameterReadTarget, RowSource};
 
 /// The output destinations and 2.x quirks of one fetch call.
 ///
@@ -1638,6 +1638,15 @@ unsafe fn write_forward_rows(
             .next_rowset(CursorType::ForwardOnly, 0, scratch.outcomes.len())
         {
             RowsetStep::Row { row, number, index } => {
+                let row = match row {
+                    RowSource::Owned(row) => row,
+                    RowSource::Buffered(page_index) => {
+                        let Some(buffered) = result_set.cursor.buffered_row(page_index) else {
+                            return Err(SQL_ERROR);
+                        };
+                        Arc::new(buffered.clone())
+                    }
+                };
                 if index == 0 {
                     *first_number = number;
                 }
@@ -2386,12 +2395,21 @@ unsafe fn serve_static_buffered_rows(
                 let outcome = if deleted || !state.plan.retrieve_data {
                     BoundRow::Row(RowOutcome::Success)
                 } else {
+                    let row_ref = match &row {
+                        RowSource::Owned(row) => row.as_ref(),
+                        RowSource::Buffered(page_index) => {
+                            let Some(buffered) = result_set.cursor.buffered_row(*page_index) else {
+                                return Err(SQL_ERROR);
+                            };
+                            buffered
+                        }
+                    };
                     // SAFETY: forwarded from the caller.
                     unsafe {
                         write_row(
                             stmt,
                             result_set,
-                            &row,
+                            row_ref,
                             &state.plan.bindings,
                             state.plan.bound_layout(index),
                             state.plan.extended,
@@ -2402,7 +2420,16 @@ unsafe fn serve_static_buffered_rows(
                 match outcome {
                     BoundRow::Row(outcome) => {
                         if state.first_row.is_none() {
-                            state.first_row = Some(row);
+                            state.first_row = Some(match row {
+                                RowSource::Owned(row) => row,
+                                RowSource::Buffered(page_index) => {
+                                    let Some(buffered) = result_set.cursor.buffered_row(page_index)
+                                    else {
+                                        return Err(SQL_ERROR);
+                                    };
+                                    Arc::new(buffered.clone())
+                                }
+                            });
                         }
                         let mark = if deleted {
                             Some(SQL_ROW_DELETED)
@@ -2419,6 +2446,16 @@ unsafe fn serve_static_buffered_rows(
                         state.scratch.outcomes.push(outcome);
                     }
                     BoundRow::FunctionError => {
+                        let row = match row {
+                            RowSource::Owned(row) => row,
+                            RowSource::Buffered(page_index) => {
+                                let Some(buffered) = result_set.cursor.buffered_row(page_index)
+                                else {
+                                    return Err(SQL_ERROR);
+                                };
+                                Arc::new(buffered.clone())
+                            }
+                        };
                         result_set.cursor.install_rowset_current_shared(row, number);
                         result_set.cursor.mark_current_invalid();
                         return Err(SQL_ERROR);
