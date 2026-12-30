@@ -185,6 +185,25 @@ and `Result<SqlOk, OdbcError>`. It does not pin the typed-input struct name,
 internal helper names, the exact seam test name, the `SqlOk` shape of
 multi-record errors, or tracking-item closure.
 
+**Fixture revision (DP8 fetch family).** Moving the fetch domain to
+`sdk/src/odbc/stmt/fetch.rs` moved calls out of the old
+`sdk/src/odbc/ffi/statement/` scan root of two existing structural tests.
+Both now scan `sdk/src/odbc/ffi/statement/` and `sdk/src/odbc/stmt/` together,
+keeping the same assertions and failure messages naming both directories:
+
+- `test-harness/tests/ffi_hot_path.rs::cursor_owns_rowset_rules` — requires
+  `Cursor::{next_rowset, needs_page, absorb}` calls, `RowsetStep` usage, and
+  the negative `cursor.last_result_row` direct-access check over the combined
+  statement layer (the moved calls now live in `sdk/src/odbc/stmt/fetch.rs`).
+- `test-harness/tests/stmt_state.rs::state_lock_is_not_held_across_io` — scans
+  the combined statement layer for a `Statement` take accessor returning
+  `ResultSet`/`StmtState`, a restore accessor, the negative
+  `lock_result`/`with_cursor` checks, and `check_no_guard_across_ipc` per file
+  (`take_cursor` now lives in `sdk/src/odbc/stmt/fetch.rs`).
+
+The revision changes no behavior assertion and no `sdk/` source; the
+structural fixture tests above are unchanged.
+
 | Test | Assertion | Base |
 | --- | --- | --- |
 | `stmt_fetch_domain_module_exists` | `sdk/src/odbc/stmt/mod.rs` and `sdk/src/odbc/stmt/fetch.rs` exist and are non-empty; `sdk/src/odbc/mod.rs` declares `mod stmt;`; `sdk/src/odbc/stmt/mod.rs` declares `mod fetch;` | red: no `stmt/` module, no `mod stmt;` |
@@ -229,3 +248,12 @@ Per-test outcome:
 - Tracking-item closure (`docs/tracking/items/2026-12/DP8.md` and
   `docs/tracking/items.csv`) is the architect's commit after the coder's
   implementation and status update; it is not asserted by the structural test.
+- Fixture revision (DP8 fetch family, coder round 1): the move to
+  `sdk/src/odbc/stmt/fetch.rs` placed the `Cursor::next_rowset`/`needs_page`/
+  `absorb`, `RowsetStep`, and `take_cursor` call sites outside the old
+  `sdk/src/odbc/ffi/statement/` scan roots of
+  `test-harness/tests/ffi_hot_path.rs::cursor_owns_rowset_rules` and
+  `test-harness/tests/stmt_state.rs::state_lock_is_not_held_across_io`. Both
+  tests now scan `sdk/src/odbc/stmt/` alongside `sdk/src/odbc/ffi/statement/`
+  over the combined statement layer with unchanged assertions and negative
+  checks. The fixture commit carries a `Fixture-Revision:` trailer.

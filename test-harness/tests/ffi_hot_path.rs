@@ -1226,10 +1226,13 @@ fn cursor_owns_rowset_rules() {
         failures.push("sdk/src must define `RowsetStep` (struct or enum)".to_string());
     }
 
-    let statement_dir = root.join("sdk/src/odbc/ffi/statement");
+    let statement_dirs = [
+        root.join("sdk/src/odbc/ffi/statement"),
+        root.join("sdk/src/odbc/stmt"),
+    ];
     let mut statement_tokens: Vec<(String, usize)> = Vec::new();
     for (path, tokens) in &cleaned_files {
-        if path.starts_with(&statement_dir) {
+        if statement_dirs.iter().any(|dir| path.starts_with(dir)) {
             statement_tokens.extend(tokens.iter().cloned());
         }
     }
@@ -1237,7 +1240,7 @@ fn cursor_owns_rowset_rules() {
         for method in ["next_rowset", "needs_page", "absorb"] {
             if !has_method_call(&statement_tokens, method) {
                 failures.push(format!(
-                    "sdk/src/odbc/ffi/statement/ must call Cursor::{method}"
+                    "sdk/src/odbc/ffi/statement/ or sdk/src/odbc/stmt/ must call Cursor::{method}"
                 ));
             }
         }
@@ -1245,11 +1248,13 @@ fn cursor_owns_rowset_rules() {
             .iter()
             .any(|(token, _)| token == "RowsetStep")
         {
-            failures.push("sdk/src/odbc/ffi/statement/ must use RowsetStep".to_string());
+            failures.push(
+                "sdk/src/odbc/ffi/statement/ or sdk/src/odbc/stmt/ must use RowsetStep".to_string(),
+            );
         }
         if has_field_access(&statement_tokens, "cursor", "last_result_row") {
             failures.push(
-                "sdk/src/odbc/ffi/statement/ must not access cursor.last_result_row directly"
+                "sdk/src/odbc/ffi/statement/ or sdk/src/odbc/stmt/ must not access cursor.last_result_row directly"
                     .to_string(),
             );
         }
