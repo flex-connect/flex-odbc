@@ -453,6 +453,7 @@ function Get-ScriptSelfTestPlan {
     $requiredSwitches = @($parsed.Required)
     $commands = @(
         [pscustomobject]@{ Script = 'scripts/test.ps1'; Switch = '-SelfTestJobTimeout' },
+        [pscustomobject]@{ Script = 'scripts/replay-scenarios.ps1'; Switch = '-SelfTest' },
         [pscustomobject]@{ Script = 'scripts/queue-proposer.ps1'; Switch = '-SelfTest' },
         [pscustomobject]@{ Script = 'scripts/queue-control.ps1'; Switch = '-SelfTest' },
         [pscustomobject]@{ Script = 'scripts/check-fixture-freeze.ps1'; Switch = '-SelfTest' },
@@ -986,6 +987,7 @@ function Invoke-GateSelfTests {
         Assert-Gate 'script-plan-queue-switches' ($missingSwitches.Count -eq 0) ("missing runner switches: " + ($missingSwitches -join ', '))
         $expectedCommands = @(
             @{ Script = 'scripts/test.ps1'; Switch = '-SelfTestJobTimeout' },
+            @{ Script = 'scripts/replay-scenarios.ps1'; Switch = '-SelfTest' },
             @{ Script = 'scripts/queue-proposer.ps1'; Switch = '-SelfTest' },
             @{ Script = 'scripts/queue-control.ps1'; Switch = '-SelfTest' },
             @{ Script = 'scripts/check-fixture-freeze.ps1'; Switch = '-SelfTest' },
@@ -1010,7 +1012,7 @@ function Invoke-GateSelfTests {
                     }))
             })
         Assert-Gate 'script-plan-commands' ($missingCommands.Count -eq 0) ("missing commands: " + (($missingCommands | ForEach-Object { "$($_.Script) $($_.Switch)" }) -join ', '))
-        Assert-Gate 'script-plan-command-count' ($planCommands.Count -eq 16) ("expected 16 script self-test commands; got $($planCommands.Count)")
+        Assert-Gate 'script-plan-command-count' ($planCommands.Count -eq 17) ("expected 17 script self-test commands; got $($planCommands.Count)")
         Assert-Gate 'script-plan-psscriptanalyzer' ([bool]$scriptPlan.RunPSScriptAnalyzer) 'the script self-test plan must run PSScriptAnalyzer'
     }
     $badRunner = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-bad-runner-' + [guid]::NewGuid().ToString('N') + '.ps1')

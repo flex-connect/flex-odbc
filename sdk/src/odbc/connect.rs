@@ -4945,7 +4945,8 @@ mod tests {
         let cmd = std::env::var_os("ComSpec")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(r"C:\Windows\System32\cmd.exe"));
-        let failing = temp.path().join("failing-sidecar.exe");
+        let failing =
+            crate::platform::security::long_temp_path(temp.path()).join("failing-sidecar.exe");
         std::fs::copy(&cmd, &failing).expect("copy the shell");
         fixture.add_launch_key("flex-odbc-alt", &failing, "/c exit 1");
         let rc = fixture.connect("DRIVER=flex-odbc-alt;");
