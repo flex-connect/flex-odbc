@@ -302,6 +302,40 @@ public sealed class GrpcServerTests
     }
 
     [Fact]
+    public async Task CancelForTargetNotInFlightReportsAcceptedSuccess()
+    {
+        using TestPki pki = TestPki.Generate();
+        var factory = new TestSessionFactory();
+        using GrpcBoundServer bound = GrpcBoundServer.Bind(
+            GrpcTestSupport.Config(pki, GrpcTestSupport.Token),
+            factory);
+        using TestConnection connection = GrpcTestSupport.Connect(bound, pki);
+        var client = connection.Client;
+
+        Response hello = await GrpcTestSupport.Call(
+            client, GrpcTestSupport.Hello(1), GrpcTestSupport.Token);
+        Assert.True(hello.Hello.SupportsCancel);
+
+        Response neverSeen = await GrpcTestSupport.Call(
+            client, GrpcTestSupport.Cancel(2, 99), GrpcTestSupport.Token);
+        Assert.True(neverSeen.Cancel.Accepted);
+        Assert.True(neverSeen.Cancel.Success);
+        Assert.Equal(string.Empty, neverSeen.Cancel.SqlState);
+        Assert.Equal(string.Empty, neverSeen.Cancel.ErrorMessage);
+
+        Response finished = await GrpcTestSupport.Call(
+            client, GrpcTestSupport.Cancel(3, 1), GrpcTestSupport.Token);
+        Assert.True(finished.Cancel.Accepted);
+        Assert.True(finished.Cancel.Success);
+        Assert.Equal(string.Empty, finished.Cancel.SqlState);
+        Assert.Equal(string.Empty, finished.Cancel.ErrorMessage);
+
+        Response later = await GrpcTestSupport.Call(
+            client, GrpcTestSupport.AllocEnv(4), GrpcTestSupport.Token);
+        Assert.True(later.Operation.Success);
+    }
+
+    [Fact]
     public void GrpcFlagsRequireTlsAndCredential()
     {
         Assert.Throws<GrpcUsageException>(

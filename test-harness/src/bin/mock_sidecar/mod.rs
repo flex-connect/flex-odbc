@@ -3295,9 +3295,10 @@ mod tests {
         let Some(response::Body::Cancel(cancel)) = non_matching.reply.body else {
             panic!("expected a cancel reply");
         };
-        assert!(!cancel.accepted);
-        assert!(!cancel.success);
-        assert_eq!(cancel.sql_state, "HY010");
+        assert!(cancel.accepted);
+        assert!(cancel.success);
+        assert_eq!(cancel.sql_state, "");
+        assert_eq!(cancel.error_message, "");
 
         let text = std::fs::read_to_string(&report).expect("read report");
         drop(std::fs::remove_file(&report));
@@ -3321,6 +3322,79 @@ mod tests {
         };
         assert_eq!(cancel.sql_state, "HYC00");
         guard.remove("MOCK_SIDECAR_ASYNC_DELAY_MS");
+    }
+
+    #[test]
+    fn cancel_hang_accepts_not_in_flight_cancel_and_matching_cancel_releases_hold() {
+        let guard = flex_odbc_test_support::EnvGuard::new();
+        guard.remove("MOCK_SIDECAR_REPORT");
+        guard.remove("MOCK_SIDECAR_WITHHOLD_CANCEL");
+
+        let mut state = MockState::new(Mode::CancelHang, HangMode::Bounded, Vec::new());
+        let hello = transaction_hello(&mut state, false);
+        assert!(hello.supports_cancel);
+        let alloc_env = state.dispatch(transaction_request(
+            1,
+            request::Body::AllocEnv(Default::default()),
+        ));
+        assert!(operation_of(&alloc_env.reply).success);
+        let connection_id = transaction_alloc_connect(&mut state, 2);
+
+        let held = state.dispatch(transaction_request(
+            3,
+            request::Body::Connect(ConnectRequest {
+                connection_id,
+                connection_string: "DSN=mock;".to_owned(),
+                auth: None,
+            }),
+        ));
+        assert!(held.skip_reply);
+        assert_eq!(state.held_connect, Some((3, connection_id)));
+
+        let non_matching = state.dispatch(transaction_request(
+            4,
+            request::Body::Cancel(flex_odbc_proto::CancelRequest {
+                target_request_id: 99,
+            }),
+        ));
+        let Some(response::Body::Cancel(cancel)) = non_matching.reply.body else {
+            panic!("expected a cancel reply");
+        };
+        assert!(cancel.accepted);
+        assert!(cancel.success);
+        assert_eq!(cancel.sql_state, "");
+        assert_eq!(cancel.error_message, "");
+        assert_eq!(state.held_connect, Some((3, connection_id)));
+
+        let matching = state.dispatch(transaction_request(
+            5,
+            request::Body::Cancel(flex_odbc_proto::CancelRequest {
+                target_request_id: 3,
+            }),
+        ));
+        let Some(response::Body::Cancel(cancel)) = matching.reply.body else {
+            panic!("expected a cancel reply");
+        };
+        assert!(cancel.accepted);
+        assert!(cancel.success);
+        assert_eq!(cancel.sql_state, "");
+        assert_eq!(cancel.error_message, "");
+        assert_eq!(state.held_connect, None);
+        // The held connect's late reply is skipped; the gRPC server SDK
+        // answers the held connect call with HY008 when the cancel trips it.
+        assert!(held.skip_reply);
+
+        // The session stays usable: a later connect is held again.
+        let later = state.dispatch(transaction_request(
+            6,
+            request::Body::Connect(ConnectRequest {
+                connection_id,
+                connection_string: "DSN=mock;".to_owned(),
+                auth: None,
+            }),
+        ));
+        assert!(later.skip_reply);
+        assert_eq!(state.held_connect, Some((6, connection_id)));
     }
 
     #[test]
