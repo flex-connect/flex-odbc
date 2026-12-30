@@ -8,6 +8,6 @@ fuzz_target!(|data: &[u8]| {
     // Both directions of the version-1 envelope accept arbitrary bytes from
     // the peer. Decoding must never panic or over-allocate, and an unknown or
     // truncated field is a normal error, not a crash.
-    let _ = Request::decode(data);
-    let _ = Response::decode(data);
+    drop(Request::decode(data));
+    drop(Response::decode(data));
 });

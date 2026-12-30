@@ -119,6 +119,7 @@ fn module() -> *mut c_void {
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
+        // SAFETY: `wide` is a live NUL-terminated UTF-16 buffer for the call.
         unsafe { LoadLibraryW(wide.as_ptr()) as usize }
     }) as *mut c_void
 }
@@ -126,6 +127,9 @@ fn module() -> *mut c_void {
 fn proc(name: &str) -> *mut c_void {
     let mut bytes: Vec<u8> = name.bytes().collect();
     bytes.push(0);
+    // SAFETY: `module()` is the loaded target DLL handle (possibly null, which
+    // the API reports as failure); `bytes` is a live NUL-terminated ASCII
+    // export name for the call.
     unsafe { GetProcAddress(module(), bytes.as_ptr()) }
 }
 
@@ -136,7 +140,7 @@ fn log_line(text: &str) {
         .append(true)
         .open(log_path())
     {
-        let _ = writeln!(f, "{text}");
+        drop(writeln!(f, "{text}"));
     }
 }
 
@@ -176,9 +180,10 @@ macro_rules! fwd {
                     log_line(&format!("{}: MISSING EXPORT", stringify!($name)));
                     SQL_ERROR
                 } else {
-                    // SAFETY: `p` is an export address obtained from the target
-                    // DLL; the pointer type is this export's ODBC signature.
                     let f: unsafe extern "system" fn($($ty),*) -> SQLRETURN =
+                        // SAFETY: `p` is an export address obtained from the
+                        // target DLL; the pointer type is this export's ODBC
+                        // signature.
                         unsafe { std::mem::transmute(p) };
                     // SAFETY: the Driver Manager passed arguments matching this
                     // export's ODBC signature; they are forwarded verbatim.
@@ -203,16 +208,22 @@ unsafe fn synth_empty(ansi: bool, buf: usize, buflen: usize, lenptr: usize) -> S
     }
     if blen > 0 && buf != 0 {
         if ansi {
+            // SAFETY: `buf` is the caller's ANSI output buffer with at least
+            // one byte (`blen > 0`).
             unsafe {
                 *(buf as *mut u8) = 0;
             }
         } else if blen >= 2 {
+            // SAFETY: `buf` is the caller's wide output buffer with at least
+            // two bytes (`blen >= 2`).
             unsafe {
                 *(buf as *mut u16) = 0;
             }
         }
     }
     if lenptr != 0 {
+        // SAFETY: `lenptr` is the caller's non-null SQLSMALLINT length pointer
+        // as passed by the Driver Manager.
         unsafe {
             *(lenptr as *mut i16) = 0;
         }
@@ -234,6 +245,9 @@ unsafe fn diag_field(
 ) -> SQLRETURN {
     let id = diag_identifier;
     if shim_diag_fields() && (id == 10 || id == 11) {
+        // SAFETY: the pointers and lengths are the arguments the Driver
+        // Manager passed to the ODBC export and are forwarded verbatim to
+        // `synth_empty`, which checks them before writing.
         let r = unsafe {
             synth_empty(
                 ansi,
@@ -267,9 +281,12 @@ unsafe fn diag_field(
         log_line(&format!("{name}: MISSING EXPORT"));
         SQL_ERROR
     } else {
-        // SAFETY: `p` is the SQLGetDiagField export address from the target
-        // DLL; `fid` is the forwarded diagnostic identifier.
-        let f: DiagFieldFn = unsafe { std::mem::transmute(p) };
+        let f: DiagFieldFn =
+            // SAFETY: `p` is the SQLGetDiagField export address from the
+            // target DLL; `fid` is the forwarded diagnostic identifier.
+            unsafe { std::mem::transmute(p) };
+        // SAFETY: the Driver Manager passed arguments matching the
+        // SQLGetDiagField ODBC signature; they are forwarded verbatim.
         unsafe {
             f(
                 handle_type,
@@ -300,6 +317,8 @@ pub unsafe extern "system" fn SQLGetDiagField(
     buffer_length: SQLSMALLINT,
     string_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
+    // SAFETY: the arguments are the Driver Manager's verbatim ODBC call
+    // arguments, forwarded to `diag_field`.
     guard_export(|| unsafe {
         diag_field(
             "SQLGetDiagField",
@@ -325,6 +344,8 @@ pub unsafe extern "system" fn SQLGetDiagFieldW(
     buffer_length: SQLSMALLINT,
     string_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
+    // SAFETY: the arguments are the Driver Manager's verbatim ODBC call
+    // arguments, forwarded to `diag_field`.
     guard_export(|| unsafe {
         diag_field(
             "SQLGetDiagFieldW",

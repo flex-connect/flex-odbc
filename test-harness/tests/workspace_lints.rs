@@ -44,6 +44,14 @@ const INHERITING_MANIFESTS: [&str; 6] = [
     "tools/client-simulator/Cargo.toml",
 ];
 
+/// Standalone crates each declare their own `[workspace]`, so they cannot use
+/// `[lints] workspace = true` and must mirror the root tables directly.
+const STANDALONE_MANIFESTS: [&str; 3] = [
+    "fuzz/Cargo.toml",
+    "installer/custom-action/Cargo.toml",
+    "tools/dm-proxy/Cargo.toml",
+];
+
 fn repo_root() -> PathBuf {
     match PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent() {
         Some(parent) => parent.to_path_buf(),
@@ -413,6 +421,68 @@ fn server_manifest_declares_workspace_and_server_lints() {
     assert!(
         failures.is_empty(),
         "server crate lint contract:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn standalone_manifests_mirror_workspace_lints() {
+    let root = repo_root();
+    let root_text = read_normalized(&root.join("Cargo.toml")).expect("read root Cargo.toml");
+    let root_sections = parse_sections(&root_text);
+    let mut failures = Vec::new();
+
+    let mut expected: Vec<(&str, &str, BTreeMap<String, String>)> = Vec::new();
+    for (target, source) in [
+        ("lints.rust", "workspace.lints.rust"),
+        ("lints.clippy", "workspace.lints.clippy"),
+    ] {
+        match root_sections.get(source) {
+            Some(table) if !table.is_empty() => expected.push((target, source, table.clone())),
+            Some(_) => failures.push(format!("root Cargo.toml [{source}] must not be empty")),
+            None => failures.push(format!("root Cargo.toml is missing [{source}]")),
+        }
+    }
+
+    for manifest in STANDALONE_MANIFESTS {
+        let path = root.join(manifest);
+        let text = match read_normalized(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                failures.push(error);
+                continue;
+            }
+        };
+        let sections = parse_sections(&text);
+        for (target, source, table) in &expected {
+            let Some(actual) = sections.get(*target) else {
+                failures.push(format!("{manifest}: missing [{target}] table"));
+                continue;
+            };
+            for (key, expected_value) in table {
+                match actual.get(key) {
+                    None => failures.push(format!(
+                        "{manifest}: [{target}] is missing {key} = {expected_value}"
+                    )),
+                    Some(actual_value) if unquote(actual_value) == unquote(expected_value) => {}
+                    Some(actual_value) => failures.push(format!(
+                        "{manifest}: [{target}] {key} = {actual_value}, expected {expected_value}"
+                    )),
+                }
+            }
+            for key in actual.keys() {
+                if !table.contains_key(key) {
+                    failures.push(format!(
+                        "{manifest}: [{target}] has extra {key} not present in root [{source}]"
+                    ));
+                }
+            }
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "standalone manifest lint mirror:\n{}",
         failures.join("\n")
     );
 }
