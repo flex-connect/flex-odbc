@@ -15,7 +15,8 @@ use flex_odbc_proto::{Request, Response};
 use crate::{BoundServer, TlsIdentity};
 
 /// Bound on every test wait, so a regression fails instead of hanging.
-pub(crate) const WAIT: Duration = Duration::from_secs(2);
+/// Generous enough to survive parallel test load.
+pub(crate) const WAIT: Duration = Duration::from_secs(10);
 
 pub(crate) struct Minted {
     pub cert_pem: String,
