@@ -149,7 +149,8 @@ public final class RequestRouter {
                         tables.hasSchema() ? tables.getSchema() : null,
                         tables.hasTable() ? tables.getTable() : null,
                         tables.hasTableType() ? tables.getTableType() : null,
-                        tables.getMaxRows()));
+                        tables.getMaxRows(),
+                        tables.getMaxBytes()));
                 break;
             }
             case GET_COLUMNS: {
@@ -164,7 +165,8 @@ public final class RequestRouter {
                         columns.hasSchema() ? columns.getSchema() : null,
                         columns.hasTable() ? columns.getTable() : null,
                         columns.hasColumn() ? columns.getColumn() : null,
-                        columns.getMaxRows()));
+                        columns.getMaxRows(),
+                        columns.getMaxBytes()));
                 break;
             }
             case GET_PRIMARY_KEYS: {
@@ -178,7 +180,8 @@ public final class RequestRouter {
                         keys.hasCatalog() ? keys.getCatalog() : null,
                         keys.hasSchema() ? keys.getSchema() : null,
                         keys.getTable(),
-                        keys.getMaxRows()));
+                        keys.getMaxRows(),
+                        keys.getMaxBytes()));
                 break;
             }
             case GET_STATISTICS: {
@@ -194,7 +197,8 @@ public final class RequestRouter {
                         statistics.getTable(),
                         statistics.getUnique(),
                         statistics.getReservedOption(),
-                        statistics.getMaxRows()));
+                        statistics.getMaxRows(),
+                        statistics.getMaxBytes()));
                 break;
             }
             case GET_SPECIAL_COLUMNS: {
@@ -211,7 +215,8 @@ public final class RequestRouter {
                         columns.getIdentifierType(),
                         columns.getScope(),
                         columns.getNullable(),
-                        columns.getMaxRows()));
+                        columns.getMaxRows(),
+                        columns.getMaxBytes()));
                 break;
             }
             case GET_PROCEDURES: {
@@ -225,7 +230,8 @@ public final class RequestRouter {
                         procedures.hasCatalog() ? procedures.getCatalog() : null,
                         procedures.hasSchema() ? procedures.getSchema() : null,
                         procedures.hasProc() ? procedures.getProc() : null,
-                        procedures.getMaxRows()));
+                        procedures.getMaxRows(),
+                        procedures.getMaxBytes()));
                 break;
             }
             case GET_TABLE_PRIVILEGES: {
@@ -239,7 +245,8 @@ public final class RequestRouter {
                         privileges.hasCatalog() ? privileges.getCatalog() : null,
                         privileges.hasSchema() ? privileges.getSchema() : null,
                         privileges.hasTable() ? privileges.getTable() : null,
-                        privileges.getMaxRows()));
+                        privileges.getMaxRows(),
+                        privileges.getMaxBytes()));
                 break;
             }
             case GET_COLUMN_PRIVILEGES: {
@@ -255,7 +262,8 @@ public final class RequestRouter {
                         privileges.hasSchema() ? privileges.getSchema() : null,
                         privileges.getTable(),
                         privileges.hasColumn() ? privileges.getColumn() : null,
-                        privileges.getMaxRows()));
+                        privileges.getMaxRows(),
+                        privileges.getMaxBytes()));
                 break;
             }
             case GET_PROCEDURE_COLUMNS: {
@@ -270,7 +278,8 @@ public final class RequestRouter {
                         columns.hasSchema() ? columns.getSchema() : null,
                         columns.hasProc() ? columns.getProc() : null,
                         columns.hasColumn() ? columns.getColumn() : null,
-                        columns.getMaxRows()));
+                        columns.getMaxRows(),
+                        columns.getMaxBytes()));
                 break;
             }
             case GET_FOREIGN_KEYS: {
@@ -287,7 +296,8 @@ public final class RequestRouter {
                         keys.hasFkCatalog() ? keys.getFkCatalog() : null,
                         keys.hasFkSchema() ? keys.getFkSchema() : null,
                         keys.hasFkTable() ? keys.getFkTable() : null,
-                        keys.getMaxRows()));
+                        keys.getMaxRows(),
+                        keys.getMaxBytes()));
                 break;
             }
             case FREE_STMT:
@@ -317,7 +327,8 @@ public final class RequestRouter {
                         request.getExecDirect().getParametersList(),
                         request.getExecDirect().getMaxRows(),
                         request.getExecDirect().getStaticCursor(),
-                        request.getExecDirect().getRowLimit()));
+                        request.getExecDirect().getRowLimit(),
+                        request.getExecDirect().getMaxBytes()));
                 break;
             case FETCH:
                 response = ResponseFactory.response(
@@ -329,7 +340,8 @@ public final class RequestRouter {
                         request.getFetch().getMaxRows(),
                         request.getFetch().getStartRow(),
                         request.getFetch().getBookmark(),
-                        request.getFetch().getBookmarkOffset()));
+                        request.getFetch().getBookmarkOffset(),
+                        request.getFetch().getMaxBytes()));
                 break;
             case SET_POS:
                 response = ResponseFactory.response(
@@ -347,7 +359,8 @@ public final class RequestRouter {
                         backend,
                         request.getMoreResults().getConnectionId(),
                         request.getMoreResults().getStatementId(),
-                        request.getMoreResults().getMaxRows()));
+                        request.getMoreResults().getMaxRows(),
+                        request.getMoreResults().getMaxBytes()));
                 break;
             case PREPARE:
                 response = ResponseFactory.response(
@@ -368,7 +381,8 @@ public final class RequestRouter {
                         request.getExecute().getParametersList(),
                         request.getExecute().getMaxRows(),
                         request.getExecute().getStaticCursor(),
-                        request.getExecute().getRowLimit()));
+                        request.getExecute().getRowLimit(),
+                        request.getExecute().getMaxBytes()));
                 break;
             case DESCRIBE_PARAM:
                 response = ResponseFactory.describeParam(

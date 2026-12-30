@@ -172,6 +172,11 @@ public final class ResultProjection {
         return projected.build();
     }
 
+    /** The encoded protobuf length of one row for its bookmark. */
+    public static int rowLength(DataRow row, long bookmark) {
+        return toRow(row, bookmark).getSerializedSize();
+    }
+
     public static Page toPage(DataPage page) {
         Page.Builder projected = Page.newBuilder()
             .setHasMore(page.hasMore())

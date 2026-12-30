@@ -47,6 +47,7 @@ import dev.flexconnect.odbc.model.TablePrivilegesCatalog;
 import dev.flexconnect.odbc.model.TimeValue;
 import dev.flexconnect.odbc.model.TimestampValue;
 import dev.flexconnect.odbc.proto.OperationResponse;
+import dev.flexconnect.odbc.view.ResultProjection;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.math.RoundingMode;
@@ -608,11 +609,18 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
 
         @Override
         public QueryResult execute(String sql, int maxRows) throws BackendException {
-            return execute(sql, maxRows, CancelToken.never());
+            return execute(sql, maxRows, CancelToken.never(), 0);
         }
 
         @Override
         public QueryResult execute(String sql, int maxRows, CancelToken cancel)
+                throws BackendException {
+            return execute(sql, maxRows, cancel, 0);
+        }
+
+        @Override
+        public QueryResult execute(
+                String sql, int maxRows, CancelToken cancel, int maxBytes)
                 throws BackendException {
             if (cancel.isCancelled()) {
                 return null;
@@ -623,7 +631,8 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
                 closeCursors();
                 schema = escape.schema();
                 RowCursor cursor = new RowCursor(new CatalogPageProvider(escape::rows));
-                DataPage page = cursor.tryTakePage(maxRows, cancel);
+                DataPage page = cursor.tryTakePage(
+                    maxRows, cancel, maxBytes, ResultProjection::rowLength);
                 if (page == null) {
                     cursor.close();
                     return null;
@@ -637,7 +646,7 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             }
             QueryCatalog.Spec spec = QueryCatalog.lookup(normalized);
             if (spec != null) {
-                return executeCatalog(sql, spec, maxRows, cancel);
+                return executeCatalog(sql, spec, maxRows, cancel, maxBytes);
             }
             // The escape layer owns escape-shaped text: an unrecognised
             // `{call}`/`{escape}`/`{guid}` spelling never reaches H2. Only
@@ -645,17 +654,21 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             if (isEscapeShaped(normalized)) {
                 throw new BackendException("HYC00", "unknown query");
             }
-            return executeArbitrary(sql, normalized, maxRows, cancel);
+            return executeArbitrary(sql, normalized, maxRows, cancel, maxBytes);
         }
 
         /** Execute a recognised catalog query and keep its catalog descriptor. */
         private QueryResult executeCatalog(
-                String sql, QueryCatalog.Spec spec, int maxRows, CancelToken cancel)
+                String sql,
+                QueryCatalog.Spec spec,
+                int maxRows,
+                CancelToken cancel,
+                int maxBytes)
                 throws BackendException {
             closeCursors();
             schema = spec.schema();
             if (spec.kind() == QueryCatalog.Kind.CUSTOMER_NAME_BY_DATE) {
-                return executeCustomerNameByDate(sql, maxRows, cancel);
+                return executeCustomerNameByDate(sql, maxRows, cancel, maxBytes);
             }
             if (schema.columns().isEmpty()) {
                 executeWithoutRows(sql);
@@ -674,7 +687,7 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
                 return new QueryResult(schema, DataPage.EMPTY);
             }
             cursorSchema = schema;
-            DataPage page = takeQueryPage(maxRows, cancel);
+            DataPage page = takeQueryPage(maxRows, cancel, maxBytes);
             if (page == null) {
                 return null;
             }
@@ -687,7 +700,11 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
          * count; any other non-result statement is a plain non-query.
          */
         private QueryResult executeArbitrary(
-                String sql, String normalized, int maxRows, CancelToken cancel)
+                String sql,
+                String normalized,
+                int maxRows,
+                CancelToken cancel,
+                int maxBytes)
                 throws BackendException {
             closeCursors();
             if (cancel.isCancelled()) {
@@ -735,12 +752,13 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
                 throw error;
             }
             if (hasDecimalColumn(derived)) {
-                return streamWidenedDecimals(h2Sql, rows, derived, maxRows, cancel);
+                return streamWidenedDecimals(
+                    h2Sql, rows, derived, maxRows, cancel, maxBytes);
             }
             resultSet = rows;
             cursorSchema = derived;
             schema = derived;
-            DataPage page = takeQueryPage(maxRows, cancel);
+            DataPage page = takeQueryPage(maxRows, cancel, maxBytes);
             if (page == null) {
                 return null;
             }
@@ -768,7 +786,7 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
          */
         private QueryResult streamWidenedDecimals(
                 String sql, ResultSet rows, ResultSchema derived, int maxRows,
-                CancelToken cancel) throws BackendException {
+                CancelToken cancel, int maxBytes) throws BackendException {
             ResultSchema widened = widenDecimalSchema(rows, derived, cancel);
             if (widened == null) {
                 return null;
@@ -793,7 +811,7 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             resultSet = streamed;
             cursorSchema = widened;
             schema = widened;
-            DataPage page = takeQueryPage(maxRows, cancel);
+            DataPage page = takeQueryPage(maxRows, cancel, maxBytes);
             if (page == null) {
                 return null;
             }
@@ -866,13 +884,14 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
          * {@code created_at} date part.
          */
         private QueryResult executeCustomerNameByDate(
-                String sql, int maxRows, CancelToken cancel) {
+                String sql, int maxRows, CancelToken cancel, int maxBytes) {
             if (cancel.isCancelled()) {
                 return null;
             }
             RowCursor cursor = new RowCursor(
                 new CatalogPageProvider(() -> customerNameByDateRows(sql)));
-            DataPage page = cursor.tryTakePage(maxRows, cancel);
+            DataPage page = cursor.tryTakePage(
+                maxRows, cancel, maxBytes, ResultProjection::rowLength);
             if (page == null) {
                 cursor.close();
                 return null;
@@ -941,17 +960,28 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
 
         @Override
         public DataPage fetch(int maxRows) throws BackendException {
-            return fetch(maxRows, CancelToken.never());
+            return fetch(maxRows, CancelToken.never(), 0);
         }
 
         @Override
         public DataPage fetch(int maxRows, CancelToken cancel) throws BackendException {
+            return fetch(maxRows, cancel, 0);
+        }
+
+        @Override
+        public DataPage fetch(int maxRows, CancelToken cancel, int maxBytes)
+                throws BackendException {
             if (cancel.isCancelled()) {
                 return null;
             }
             RowCursor cursor = catalogCursor;
             if (cursor != null) {
-                DataPage page = cursor.tryTakePage(maxRows, cancel);
+                DataPage page = cursor.isStatic()
+                    ? cursor.tryTakeStaticPage(
+                        maxRows, 0, cursor.rowCount(), cancel, maxBytes,
+                        ResultProjection::rowLength)
+                    : cursor.tryTakePage(
+                        maxRows, cancel, maxBytes, ResultProjection::rowLength);
                 if (page == null) {
                     return null;
                 }
@@ -962,7 +992,7 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
                 return page;
             }
             if (resultSet != null) {
-                return takeQueryPage(maxRows, cancel);
+                return takeQueryPage(maxRows, cancel, maxBytes);
             }
             return DataPage.EMPTY;
         }
@@ -996,10 +1026,11 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
         /**
          * Read the next forward-only page from the live JDBC result set,
          * observing {@code cancel} before every row and before committing the
-         * page. A cancelled call restores the rows it read so the cursor is
-         * unchanged.
+         * page. The page stops at the row bound or at {@code maxBytes} encoded
+         * Page bytes, whichever comes first; a cancelled call restores the
+         * rows it read so the cursor is unchanged.
          */
-        private DataPage takeQueryPage(int maxRows, CancelToken cancel)
+        private DataPage takeQueryPage(int maxRows, CancelToken cancel, int maxBytes)
                 throws BackendException {
             ResultSet rows = resultSet;
             if (rows == null) {
@@ -1007,38 +1038,50 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             }
             int size = PagePolicy.pageSize(maxRows);
             List<DataRow> page = new ArrayList<>();
+            int rowBytes = 0;
+            DataRow candidate = null;
+            DataRow ahead = null;
+            boolean stoppedByBytes = false;
             try {
-                while (page.size() < size && !pendingRows.isEmpty()) {
-                    if (cancel.isCancelled()) {
-                        restorePending(page);
-                        return null;
-                    }
-                    page.add(pendingRows.remove(0));
-                }
                 while (page.size() < size) {
                     if (cancel.isCancelled()) {
-                        restorePending(page);
+                        restoreQueryRows(page, candidate, ahead);
                         return null;
                     }
-                    if (!rows.next()) {
+                    candidate = ahead;
+                    ahead = null;
+                    if (candidate == null) {
+                        candidate = readNextRow(rows);
+                        if (candidate == null) {
+                            break;
+                        }
+                    }
+                    ahead = readNextRow(rows);
+                    if (cancel.isCancelled()) {
+                        restoreQueryRows(page, candidate, ahead);
+                        return null;
+                    }
+                    boolean moreAfterCandidate = ahead != null;
+                    int field = PagePolicy.rowFieldLength(
+                        ResultProjection.rowLength(candidate, 0));
+                    int length = rowBytes + field + (moreAfterCandidate ? 2 : 0);
+                    if (maxBytes > 0 && length > maxBytes && !page.isEmpty()) {
+                        stoppedByBytes = true;
                         break;
                     }
-                    page.add(readRow(rows, cursorSchema));
+                    page.add(candidate);
+                    candidate = null;
+                    rowBytes += field;
                 }
-                if (cancel.isCancelled()) {
-                    restorePending(page);
-                    return null;
-                }
-                boolean hasMore = false;
-                if (page.size() == size && rows.next()) {
-                    DataRow lookahead = readRow(rows, cursorSchema);
-                    if (cancel.isCancelled()) {
-                        pendingRows.add(0, lookahead);
-                        restorePending(page);
-                        return null;
-                    }
-                    pendingRows.add(lookahead);
+                boolean hasMore;
+                if (stoppedByBytes) {
+                    restoreQueryRows(List.of(), candidate, ahead);
                     hasMore = true;
+                } else if (ahead != null) {
+                    restoreQueryRows(List.of(), null, ahead);
+                    hasMore = true;
+                } else {
+                    hasMore = false;
                 }
                 if (!hasMore) {
                     closeQueryCursor();
@@ -1049,10 +1092,30 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             }
         }
 
-        /** Put rows read for a cancelled page back at the front of the buffer. */
-        private void restorePending(List<DataRow> page) {
-            if (!page.isEmpty()) {
-                pendingRows.addAll(0, page);
+        /** Read the next row from the lookahead buffer or the live result set. */
+        private DataRow readNextRow(ResultSet rows)
+                throws SQLException, BackendException {
+            if (!pendingRows.isEmpty()) {
+                return pendingRows.remove(0);
+            }
+            if (!rows.next()) {
+                return null;
+            }
+            return readRow(rows, cursorSchema);
+        }
+
+        /** Put uncommitted rows back at the front of the lookahead buffer. */
+        private void restoreQueryRows(
+                List<DataRow> page, DataRow candidate, DataRow ahead) {
+            List<DataRow> restore = new ArrayList<>(page);
+            if (candidate != null) {
+                restore.add(candidate);
+            }
+            if (ahead != null) {
+                restore.add(ahead);
+            }
+            if (!restore.isEmpty()) {
+                pendingRows.addAll(0, restore);
             }
         }
 
@@ -1090,79 +1153,149 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
 
         @Override
         public QueryResult tables(TableFilters filters, int maxRows) {
+            return tables(filters, maxRows, 0);
+        }
+
+        @Override
+        public QueryResult tables(TableFilters filters, int maxRows, int maxBytes) {
             return catalog(
-                TableCatalog.schema(), () -> TableCatalog.rows(filters), maxRows);
+                TableCatalog.schema(), () -> TableCatalog.rows(filters), maxRows, maxBytes);
         }
 
         @Override
         public QueryResult columns(ColumnFilters filters, int maxRows) {
+            return columns(filters, maxRows, 0);
+        }
+
+        @Override
+        public QueryResult columns(ColumnFilters filters, int maxRows, int maxBytes) {
             return catalog(
-                ColumnCatalog.schema(), () -> ColumnCatalog.rows(filters), maxRows);
+                ColumnCatalog.schema(), () -> ColumnCatalog.rows(filters), maxRows, maxBytes);
         }
 
         @Override
         public QueryResult primaryKeys(PrimaryKeyFilters filters, int maxRows) {
+            return primaryKeys(filters, maxRows, 0);
+        }
+
+        @Override
+        public QueryResult primaryKeys(
+                PrimaryKeyFilters filters, int maxRows, int maxBytes) {
             return catalog(
-                PrimaryKeyCatalog.schema(), () -> PrimaryKeyCatalog.rows(filters), maxRows);
+                PrimaryKeyCatalog.schema(), () -> PrimaryKeyCatalog.rows(filters),
+                maxRows, maxBytes);
         }
 
         @Override
         public QueryResult foreignKeys(ForeignKeyFilters filters, int maxRows) {
+            return foreignKeys(filters, maxRows, 0);
+        }
+
+        @Override
+        public QueryResult foreignKeys(
+                ForeignKeyFilters filters, int maxRows, int maxBytes) {
             return catalog(
-                ForeignKeyCatalog.schema(), () -> ForeignKeyCatalog.rows(filters), maxRows);
+                ForeignKeyCatalog.schema(), () -> ForeignKeyCatalog.rows(filters),
+                maxRows, maxBytes);
         }
 
         @Override
         public QueryResult statistics(StatisticsFilters filters, int maxRows) {
+            return statistics(filters, maxRows, 0);
+        }
+
+        @Override
+        public QueryResult statistics(
+                StatisticsFilters filters, int maxRows, int maxBytes) {
             return catalog(
-                StatisticsCatalog.schema(), () -> StatisticsCatalog.rows(filters), maxRows);
+                StatisticsCatalog.schema(), () -> StatisticsCatalog.rows(filters),
+                maxRows, maxBytes);
         }
 
         @Override
         public QueryResult specialColumns(SpecialColumnFilters filters, int maxRows) {
+            return specialColumns(filters, maxRows, 0);
+        }
+
+        @Override
+        public QueryResult specialColumns(
+                SpecialColumnFilters filters, int maxRows, int maxBytes) {
             return catalog(
                 SpecialColumnsCatalog.schema(),
                 () -> SpecialColumnsCatalog.rows(filters),
-                maxRows);
+                maxRows,
+                maxBytes);
         }
 
         @Override
         public QueryResult procedures(ProceduresFilters filters, int maxRows) {
+            return procedures(filters, maxRows, 0);
+        }
+
+        @Override
+        public QueryResult procedures(
+                ProceduresFilters filters, int maxRows, int maxBytes) {
             return catalog(
-                ProceduresCatalog.schema(), () -> ProceduresCatalog.rows(filters), maxRows);
+                ProceduresCatalog.schema(), () -> ProceduresCatalog.rows(filters),
+                maxRows, maxBytes);
         }
 
         @Override
         public QueryResult procedureColumns(ProcedureColumnsFilters filters, int maxRows) {
+            return procedureColumns(filters, maxRows, 0);
+        }
+
+        @Override
+        public QueryResult procedureColumns(
+                ProcedureColumnsFilters filters, int maxRows, int maxBytes) {
             return catalog(
                 ProcedureColumnsCatalog.schema(),
                 () -> ProcedureColumnsCatalog.rows(filters),
-                maxRows);
+                maxRows,
+                maxBytes);
         }
 
         @Override
         public QueryResult tablePrivileges(TablePrivilegeFilters filters, int maxRows) {
+            return tablePrivileges(filters, maxRows, 0);
+        }
+
+        @Override
+        public QueryResult tablePrivileges(
+                TablePrivilegeFilters filters, int maxRows, int maxBytes) {
             return catalog(
                 TablePrivilegesCatalog.schema(),
                 () -> TablePrivilegesCatalog.rows(filters),
-                maxRows);
+                maxRows,
+                maxBytes);
         }
 
         @Override
         public QueryResult columnPrivileges(ColumnPrivilegeFilters filters, int maxRows) {
+            return columnPrivileges(filters, maxRows, 0);
+        }
+
+        @Override
+        public QueryResult columnPrivileges(
+                ColumnPrivilegeFilters filters, int maxRows, int maxBytes) {
             return catalog(
                 ColumnPrivilegesCatalog.schema(),
                 () -> ColumnPrivilegesCatalog.rows(filters),
-                maxRows);
+                maxRows,
+                maxBytes);
         }
 
         /** Serve one catalog call from the checked-in model catalog. */
         private QueryResult catalog(
-                ResultSchema resultSchema, Supplier<List<DataRow>> rows, int maxRows) {
+                ResultSchema resultSchema,
+                Supplier<List<DataRow>> rows,
+                int maxRows,
+                int maxBytes) {
             closeCursors();
             schema = resultSchema;
             RowCursor cursor = new RowCursor(new CatalogPageProvider(rows));
-            DataPage page = cursor.tryTakeCatalogPage(maxRows, CancelToken.never());
+            DataPage page = cursor.tryTakeCatalogPage(
+                maxRows, CancelToken.never(), maxBytes, ResultProjection::rowLength);
             if (page.hasMore()) {
                 catalogCursor = cursor;
             } else {

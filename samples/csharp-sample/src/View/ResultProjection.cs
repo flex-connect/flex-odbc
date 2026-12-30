@@ -173,6 +173,12 @@ public static class ResultProjection
         return projected;
     }
 
+    /// <summary>The encoded protobuf length of one row for its bookmark.</summary>
+    public static int RowLength(DataRow row, ulong bookmark)
+    {
+        return ToRow(row, bookmark).CalculateSize();
+    }
+
     public static Page ToPage(DataPage page)
     {
         var projected = new Page

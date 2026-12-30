@@ -6,9 +6,16 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.IntPredicate;
 
 /** One statement's provider-backed result cursor. */
 public final class RowCursor implements AutoCloseable {
+    /** Returns one row's encoded protobuf length for its bookmark. */
+    @FunctionalInterface
+    public interface RowSizer {
+        int rowLength(DataRow row, long bookmark);
+    }
+
     private final PageProvider provider;
     /** Rows a positioned update replaced; the snapshot keeps the override. */
     private final Map<Long, DataRow> overrides = new HashMap<>();
@@ -34,7 +41,12 @@ public final class RowCursor implements AutoCloseable {
     }
 
     public DataPage takePage(int maxRows) {
-        return tryTakePage(maxRows, CancelToken.never());
+        return takePage(maxRows, 0, null);
+    }
+
+    /** {@link #takePage} bounded by encoded Page bytes. */
+    public DataPage takePage(int maxRows, int maxBytes, RowSizer rowSizer) {
+        return tryTakePage(maxRows, CancelToken.never(), maxBytes, rowSizer);
     }
 
     /**
@@ -43,6 +55,15 @@ public final class RowCursor implements AutoCloseable {
      * null so the caller can report HY008.
      */
     public DataPage tryTakePage(int maxRows, CancelToken cancel) {
+        return tryTakePage(maxRows, cancel, 0, null);
+    }
+
+    /**
+     * {@link #tryTakePage(int, CancelToken)} that also stops at the encoded
+     * Page byte bound; {@code maxBytes = 0} disables the byte stop.
+     */
+    public DataPage tryTakePage(
+            int maxRows, CancelToken cancel, int maxBytes, RowSizer rowSizer) {
         if (released || exhausted) {
             return DataPage.EMPTY;
         }
@@ -57,13 +78,27 @@ public final class RowCursor implements AutoCloseable {
             }
             size = (int) Math.min(size, rowLimit - next);
         }
-        DataPage page = provider.fetchPage(next, size, cancel);
+        long start = next;
+        DataPage page = provider.fetchPage(start, size, cancel, maxBytes, rowSizer);
         if (page == null) {
             return null;
         }
-        next += page.rows().size();
-        boolean hasMore = page.hasMore() && (rowLimit == 0 || next < rowLimit);
-        DataPage result = new DataPage(page.rows(), hasMore);
+        int totalRows = page.rows().size();
+        int kept = trimRows(
+            page.rows(),
+            maxBytes,
+            page.firstRow(),
+            page.rowCount(),
+            rowSizer,
+            count -> (count < totalRows || page.hasMore())
+                && (rowLimit == 0 || start + count < rowLimit));
+        List<DataRow> rows = kept == totalRows
+            ? page.rows()
+            : new ArrayList<>(page.rows().subList(0, kept));
+        next = start + kept;
+        boolean hasMore = (kept < totalRows || page.hasMore())
+            && (rowLimit == 0 || next < rowLimit);
+        DataPage result = new DataPage(rows, hasMore);
         buffered = result;
         if (!hasMore) {
             exhausted = true;
@@ -82,12 +117,30 @@ public final class RowCursor implements AutoCloseable {
      * token trips.
      */
     public DataPage takeStaticPage(int maxRows, long startRow, long rowCount) {
-        return tryTakeStaticPage(maxRows, startRow, rowCount, CancelToken.never());
+        return takeStaticPage(maxRows, startRow, rowCount, 0, null);
+    }
+
+    /** {@link #takeStaticPage} bounded by encoded Page bytes. */
+    public DataPage takeStaticPage(
+            int maxRows, long startRow, long rowCount, int maxBytes, RowSizer rowSizer) {
+        return tryTakeStaticPage(
+            maxRows, startRow, rowCount, CancelToken.never(), maxBytes, rowSizer);
     }
 
     /** {@link #takeStaticPage} that stops and returns null when cancelled. */
     public DataPage tryTakeStaticPage(
             int maxRows, long startRow, long rowCount, CancelToken cancel) {
+        return tryTakeStaticPage(maxRows, startRow, rowCount, cancel, 0, null);
+    }
+
+    /** {@link #tryTakeStaticPage(int, long, long, CancelToken)} with a byte bound. */
+    public DataPage tryTakeStaticPage(
+            int maxRows,
+            long startRow,
+            long rowCount,
+            CancelToken cancel,
+            int maxBytes,
+            RowSizer rowSizer) {
         staticMode = true;
         if (released) {
             return new DataPage(
@@ -102,19 +155,66 @@ public final class RowCursor implements AutoCloseable {
             }
             size = (int) Math.min(size, rowLimit - start);
         }
-        DataPage page = provider.fetchPage(start, size, cancel);
+        DataPage page = provider.fetchPage(start, size, cancel, maxBytes, rowSizer);
         if (page == null) {
             return null;
         }
-        next = start + page.rows().size();
         long firstRow = startRow > 0
             ? startRow
             : page.rows().isEmpty() ? 0 : start + 1;
-        boolean hasMore = !page.rows().isEmpty()
-            && firstRow + page.rows().size() - 1 < rowCount;
-        DataPage result = new DataPage(page.rows(), hasMore, firstRow, rowCount);
+        int kept = trimRows(
+            page.rows(),
+            maxBytes,
+            firstRow,
+            rowCount,
+            rowSizer,
+            count -> count > 0 && firstRow + count - 1 < rowCount);
+        List<DataRow> rows = kept == page.rows().size()
+            ? page.rows()
+            : new ArrayList<>(page.rows().subList(0, kept));
+        next = start + kept;
+        boolean hasMore = kept > 0
+            && firstRow + kept - 1 < rowCount;
+        DataPage result = new DataPage(rows, hasMore, firstRow, rowCount);
         buffered = result;
         return result;
+    }
+
+    private static int trimRows(
+            List<DataRow> rows,
+            int maxBytes,
+            long firstRow,
+            long rowCount,
+            RowSizer rowSizer,
+            IntPredicate hasMoreForCount) {
+        if (maxBytes <= 0) {
+            return rows.size();
+        }
+        if (rowSizer == null) {
+            throw new IllegalArgumentException(
+                "rowSizer is required when maxBytes is set");
+        }
+        if (rows.isEmpty()) {
+            return rows.size();
+        }
+        int kept = 0;
+        int rowBytes = 0;
+        int framing = (firstRow != 0 ? 1 + PagePolicy.varintLength(firstRow) : 0)
+            + (rowCount != 0 ? 1 + PagePolicy.varintLength(rowCount) : 0);
+        for (int index = 0; index < rows.size(); index++) {
+            long bookmark = firstRow > 0 ? firstRow + index : 0;
+            int field = PagePolicy.rowFieldLength(
+                rowSizer.rowLength(rows.get(index), bookmark));
+            int candidate = kept + 1;
+            int length = rowBytes + field + framing
+                + (hasMoreForCount.test(candidate) ? 2 : 0);
+            if (length > maxBytes && kept > 0) {
+                break;
+            }
+            rowBytes += field;
+            kept = candidate;
+        }
+        return kept;
     }
 
     /**
@@ -122,7 +222,12 @@ public final class RowCursor implements AutoCloseable {
      * row so a static catalog cursor can page by absolute row.
      */
     public DataPage takeCatalogPage(int maxRows) {
-        return tryTakeCatalogPage(maxRows, CancelToken.never());
+        return takeCatalogPage(maxRows, 0, null);
+    }
+
+    /** {@link #takeCatalogPage} bounded by encoded Page bytes. */
+    public DataPage takeCatalogPage(int maxRows, int maxBytes, RowSizer rowSizer) {
+        return tryTakeCatalogPage(maxRows, CancelToken.never(), maxBytes, rowSizer);
     }
 
     /**
@@ -130,7 +235,18 @@ public final class RowCursor implements AutoCloseable {
      * means the page was not built and the cursor did not advance.
      */
     public DataPage tryTakeCatalogPage(int maxRows, CancelToken cancel) {
-        return tryTakeStaticPage(maxRows, 0, rowCount(), cancel);
+        return tryTakeCatalogPage(maxRows, cancel, 0, null);
+    }
+
+    /** {@link #tryTakeCatalogPage(int, CancelToken)} with a byte bound. */
+    public DataPage tryTakeCatalogPage(
+            int maxRows, CancelToken cancel, int maxBytes, RowSizer rowSizer) {
+        return tryTakeStaticPage(maxRows, 0, rowCount(), cancel, maxBytes, rowSizer);
+    }
+
+    /** Whether the cursor serves a static snapshot. */
+    public boolean isStatic() {
+        return staticMode;
     }
 
     /** Truncate the retained snapshot to a SQL_ATTR_MAX_ROWS limit. */

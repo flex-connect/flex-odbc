@@ -121,6 +121,22 @@ public interface SidecarBackend {
         return execDirect(connectionId, statementId, query, parameters, maxRows, false, 0);
     }
 
+    default OperationResponse execDirect(
+            long connectionId,
+            long statementId,
+            String query,
+            List<Parameter> parameters,
+            int maxRows,
+            boolean staticCursor,
+            long rowLimit) {
+        return execDirect(
+            connectionId, statementId, query, parameters, maxRows, staticCursor, rowLimit, 0);
+    }
+
+    /**
+     * Execute a statement directly, also stopping the first page at the
+     * encoded Page byte bound; {@code maxBytes = 0} disables the byte stop.
+     */
     OperationResponse execDirect(
             long connectionId,
             long statementId,
@@ -128,7 +144,8 @@ public interface SidecarBackend {
             List<Parameter> parameters,
             int maxRows,
             boolean staticCursor,
-            long rowLimit);
+            long rowLimit,
+            int maxBytes);
 
     default OperationResponse execute(long connectionId, long statementId, int maxRows) {
         return execute(connectionId, statementId, List.of(), maxRows);
@@ -139,13 +156,29 @@ public interface SidecarBackend {
         return execute(connectionId, statementId, parameters, maxRows, false, 0);
     }
 
+    default OperationResponse execute(
+            long connectionId,
+            long statementId,
+            List<Parameter> parameters,
+            int maxRows,
+            boolean staticCursor,
+            long rowLimit) {
+        return execute(
+            connectionId, statementId, parameters, maxRows, staticCursor, rowLimit, 0);
+    }
+
+    /**
+     * Execute a prepared statement, also stopping the first page at the
+     * encoded Page byte bound; {@code maxBytes = 0} disables the byte stop.
+     */
     OperationResponse execute(
             long connectionId,
             long statementId,
             List<Parameter> parameters,
             int maxRows,
             boolean staticCursor,
-            long rowLimit);
+            long rowLimit,
+            int maxBytes);
 
     default OperationResponse fetch(long connectionId, long statementId, int maxRows) {
         return fetch(connectionId, statementId, maxRows, 0, 0, 0);
@@ -161,13 +194,29 @@ public interface SidecarBackend {
      * and the page starts at {@code bookmark + bookmarkOffset}; {@code
      * startRow} addresses a later static page when there is no bookmark.
      */
+    default OperationResponse fetch(
+            long connectionId,
+            long statementId,
+            int maxRows,
+            long startRow,
+            long bookmark,
+            long bookmarkOffset) {
+        return fetch(
+            connectionId, statementId, maxRows, startRow, bookmark, bookmarkOffset, 0);
+    }
+
+    /**
+     * Fetch a page, also stopping at the encoded Page byte bound;
+     * {@code maxBytes = 0} disables the byte stop.
+     */
     OperationResponse fetch(
             long connectionId,
             long statementId,
             int maxRows,
             long startRow,
             long bookmark,
-            long bookmarkOffset);
+            long bookmarkOffset,
+            int maxBytes);
 
     /**
      * Whether this backend can position, refresh, update, or delete one row of
@@ -192,8 +241,28 @@ public interface SidecarBackend {
      * discarding the current one. A statement with no batch remaining answers
      * {@code NO_DATA}.
      */
-    OperationResponse moreResults(long connectionId, long statementId, int maxRows);
+    default OperationResponse moreResults(
+            long connectionId, long statementId, int maxRows) {
+        return moreResults(connectionId, statementId, maxRows, 0);
+    }
 
+    /** Advance the batch, also bounding the next page by encoded Page bytes. */
+    OperationResponse moreResults(
+            long connectionId, long statementId, int maxRows, int maxBytes);
+
+    default OperationResponse getTables(
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String table,
+            String tableType,
+            int maxRows) {
+        return getTables(
+            connectionId, statementId, catalog, schema, table, tableType, maxRows, 0);
+    }
+
+    /** {@link #getTables} bounded by encoded Page bytes. */
     OperationResponse getTables(
             long connectionId,
             long statementId,
@@ -201,8 +270,22 @@ public interface SidecarBackend {
             String schema,
             String table,
             String tableType,
-            int maxRows);
+            int maxRows,
+            int maxBytes);
 
+    default OperationResponse getColumns(
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String table,
+            String column,
+            int maxRows) {
+        return getColumns(
+            connectionId, statementId, catalog, schema, table, column, maxRows, 0);
+    }
+
+    /** {@link #getColumns} bounded by encoded Page bytes. */
     OperationResponse getColumns(
             long connectionId,
             long statementId,
@@ -210,16 +293,44 @@ public interface SidecarBackend {
             String schema,
             String table,
             String column,
-            int maxRows);
+            int maxRows,
+            int maxBytes);
 
+    default OperationResponse getPrimaryKeys(
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String table,
+            int maxRows) {
+        return getPrimaryKeys(
+            connectionId, statementId, catalog, schema, table, maxRows, 0);
+    }
+
+    /** {@link #getPrimaryKeys} bounded by encoded Page bytes. */
     OperationResponse getPrimaryKeys(
             long connectionId,
             long statementId,
             String catalog,
             String schema,
             String table,
-            int maxRows);
+            int maxRows,
+            int maxBytes);
 
+    default OperationResponse getStatistics(
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String table,
+            int unique,
+            int reserved,
+            int maxRows) {
+        return getStatistics(
+            connectionId, statementId, catalog, schema, table, unique, reserved, maxRows, 0);
+    }
+
+    /** {@link #getStatistics} bounded by encoded Page bytes. */
     OperationResponse getStatistics(
             long connectionId,
             long statementId,
@@ -228,8 +339,25 @@ public interface SidecarBackend {
             String table,
             int unique,
             int reserved,
-            int maxRows);
+            int maxRows,
+            int maxBytes);
 
+    default OperationResponse getSpecialColumns(
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String table,
+            int identifierType,
+            int scope,
+            int nullable,
+            int maxRows) {
+        return getSpecialColumns(
+            connectionId, statementId, catalog, schema, table,
+            identifierType, scope, nullable, maxRows, 0);
+    }
+
+    /** {@link #getSpecialColumns} bounded by encoded Page bytes. */
     OperationResponse getSpecialColumns(
             long connectionId,
             long statementId,
@@ -239,16 +367,42 @@ public interface SidecarBackend {
             int identifierType,
             int scope,
             int nullable,
-            int maxRows);
+            int maxRows,
+            int maxBytes);
 
+    default OperationResponse getProcedures(
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String proc,
+            int maxRows) {
+        return getProcedures(connectionId, statementId, catalog, schema, proc, maxRows, 0);
+    }
+
+    /** {@link #getProcedures} bounded by encoded Page bytes. */
     OperationResponse getProcedures(
             long connectionId,
             long statementId,
             String catalog,
             String schema,
             String proc,
-            int maxRows);
+            int maxRows,
+            int maxBytes);
 
+    default OperationResponse getProcedureColumns(
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String proc,
+            String column,
+            int maxRows) {
+        return getProcedureColumns(
+            connectionId, statementId, catalog, schema, proc, column, maxRows, 0);
+    }
+
+    /** {@link #getProcedureColumns} bounded by encoded Page bytes. */
     OperationResponse getProcedureColumns(
             long connectionId,
             long statementId,
@@ -256,16 +410,43 @@ public interface SidecarBackend {
             String schema,
             String proc,
             String column,
-            int maxRows);
+            int maxRows,
+            int maxBytes);
 
+    default OperationResponse getTablePrivileges(
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String table,
+            int maxRows) {
+        return getTablePrivileges(
+            connectionId, statementId, catalog, schema, table, maxRows, 0);
+    }
+
+    /** {@link #getTablePrivileges} bounded by encoded Page bytes. */
     OperationResponse getTablePrivileges(
             long connectionId,
             long statementId,
             String catalog,
             String schema,
             String table,
-            int maxRows);
+            int maxRows,
+            int maxBytes);
 
+    default OperationResponse getColumnPrivileges(
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String table,
+            String column,
+            int maxRows) {
+        return getColumnPrivileges(
+            connectionId, statementId, catalog, schema, table, column, maxRows, 0);
+    }
+
+    /** {@link #getColumnPrivileges} bounded by encoded Page bytes. */
     OperationResponse getColumnPrivileges(
             long connectionId,
             long statementId,
@@ -273,8 +454,25 @@ public interface SidecarBackend {
             String schema,
             String table,
             String column,
-            int maxRows);
+            int maxRows,
+            int maxBytes);
 
+    default OperationResponse getForeignKeys(
+            long connectionId,
+            long statementId,
+            String pkCatalog,
+            String pkSchema,
+            String pkTable,
+            String fkCatalog,
+            String fkSchema,
+            String fkTable,
+            int maxRows) {
+        return getForeignKeys(
+            connectionId, statementId, pkCatalog, pkSchema, pkTable,
+            fkCatalog, fkSchema, fkTable, maxRows, 0);
+    }
+
+    /** {@link #getForeignKeys} bounded by encoded Page bytes. */
     OperationResponse getForeignKeys(
             long connectionId,
             long statementId,
@@ -284,7 +482,8 @@ public interface SidecarBackend {
             String fkCatalog,
             String fkSchema,
             String fkTable,
-            int maxRows);
+            int maxRows,
+            int maxBytes);
 
     GetInfoResponse getInfo(long connectionId, int infoType);
 

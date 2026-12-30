@@ -95,7 +95,8 @@ public interface ISidecarBackend
         uint maxRows,
         IReadOnlyList<Parameter>? parameters = null,
         bool staticCursor = false,
-        ulong rowLimit = 0);
+        ulong rowLimit = 0,
+        uint maxBytes = 0);
     OperationResponse Execute(
         ulong connectionId,
         ulong statementId,
@@ -109,7 +110,8 @@ public interface ISidecarBackend
         uint maxRows,
         ulong startRow = 0,
         ulong bookmark = 0,
-        long bookmarkOffset = 0);
+        long bookmarkOffset = 0,
+        uint maxBytes = 0);
     /// <summary>
     /// Position, refresh, update, or delete one row of a static snapshot
     /// (ADR 0010 decision 13).

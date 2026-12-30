@@ -464,7 +464,8 @@ public sealed class CsvBackend : ISidecarBackend
         uint maxRows,
         IReadOnlyList<Parameter>? parameters = null,
         bool staticCursor = false,
-        ulong rowLimit = 0)
+        ulong rowLimit = 0,
+        uint maxBytes = 0)
     {
         if (!IsConnected(connectionId))
         {
@@ -498,8 +499,18 @@ public sealed class CsvBackend : ISidecarBackend
         }
         ulong total = (ulong)cursor.RowCount;
         DataPage? page = staticCursor
-            ? cursor.TryTakeStaticPage(maxRows, 0, total, cancel)
-            : cursor.TryTakePage(maxRows, cancel);
+            ? cursor.TryTakeStaticPage(
+                maxRows,
+                0,
+                total,
+                cancel,
+                maxBytes,
+                ResultProjection.RowLength)
+            : cursor.TryTakePage(
+                maxRows,
+                cancel,
+                maxBytes,
+                ResultProjection.RowLength);
         if (page is null)
         {
             cursor.Release();
@@ -535,7 +546,8 @@ public sealed class CsvBackend : ISidecarBackend
         uint maxRows,
         ulong startRow = 0,
         ulong bookmark = 0,
-        long bookmarkOffset = 0)
+        long bookmarkOffset = 0,
+        uint maxBytes = 0)
     {
         if (!IsConnected(connectionId))
         {
@@ -567,14 +579,30 @@ public sealed class CsvBackend : ISidecarBackend
             }
             else
             {
-                page = cursor.TryTakeStaticPage(maxRows, (ulong)target, total, cancel);
+                page = cursor.TryTakeStaticPage(
+                    maxRows,
+                    (ulong)target,
+                    total,
+                    cancel,
+                    maxBytes,
+                    ResultProjection.RowLength);
             }
         }
         else
         {
-            page = startRow > 0
-                ? cursor.TryTakeStaticPage(maxRows, startRow, total, cancel)
-                : cursor.TryTakePage(maxRows, cancel);
+            page = startRow > 0 || cursor.IsStatic
+                ? cursor.TryTakeStaticPage(
+                    maxRows,
+                    startRow,
+                    total,
+                    cancel,
+                    maxBytes,
+                    ResultProjection.RowLength)
+                : cursor.TryTakePage(
+                    maxRows,
+                    cancel,
+                    maxBytes,
+                    ResultProjection.RowLength);
         }
         if (page is null)
         {
