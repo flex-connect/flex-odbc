@@ -1754,6 +1754,7 @@ pub unsafe extern "system" fn SQLBulkOperations(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flex_odbc_proto::value;
     use flex_odbc_proto::{Request, Value};
 
     #[test]
