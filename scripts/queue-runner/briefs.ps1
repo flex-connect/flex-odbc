@@ -405,10 +405,14 @@ they differ. You are a leaf: never spawn further agents. The queue runner
 applies the queue transition from your verdict; do not mutate the queue, push,
 open a PR, or merge.
 
-Role boundary: direct triage repair is limited to scripts/, docs/, and
-configuration (including .github/workflows/). A fix under sdk/, proto/, test-harness/src/bin/ (the mock),
-or samples/ is implemented by task-coder; return repair for the runner to route
-to the architect.
+Role boundary: a `fix` verdict may change only paths within the task's declared
+touches and docs/ (except docs/test-specs/ and docs/security-review.md). A
+scripts/ path outside the task's touches is refused: when the defect is in the
+queue runner's own tooling (scripts/queue-runner.ps1 or its helpers), return
+`tooling` instead. A .github/workflows/ change belongs to the architect/coder
+repair route: return `repair`. A fix under sdk/, proto/, test-harness/src/bin/
+(the mock), or samples/ is implemented by task-coder; return repair for the
+runner to route to the architect.
 
 $contract
 

@@ -563,7 +563,7 @@ function Get-RepoHeadAndStatus([string]$RepoRoot) {
     if ($LASTEXITCODE -ne 0) { return $null }
     $tip = @($headOutput | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) | Select-Object -First 1
     if ([string]::IsNullOrWhiteSpace($tip)) { return $null }
-    $statusOutput = @(& git -C $RepoRoot status --porcelain 2>$null)
+    $statusOutput = @(& git -C $RepoRoot status --porcelain --untracked-files=no 2>$null)
     if ($LASTEXITCODE -ne 0) { return $null }
     $statusText = (@($statusOutput | ForEach-Object { [string]$_ }) -join "`n")
     $statusText = ($statusText -replace "`r`n", "`n").TrimEnd("`n")

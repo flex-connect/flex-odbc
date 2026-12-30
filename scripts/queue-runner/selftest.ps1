@@ -1292,6 +1292,16 @@ function Invoke-RepairSelfTests {
         Assert-RpEqual $divAfter $divRemote 'delivery-diverge' 'the remote tip is unchanged'
         Write-Host 'PASS delivery-diverge'
 
+        # A local branch that was never pushed has no remote-tracking ref; the
+        # push state must report 'new' instead of throwing on a null tip.
+        & git -C $repo checkout -q -B fix/unpushed origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-unpushed' 'git checkout -B fix/unpushed failed'
+        New-RpCommit $repo 'unpushed.txt' 'unpushed' 'unpushed work'
+        $unpushedState = Get-DeliveryPushState 'fix/unpushed'
+        Assert-RpEqual $unpushedState.Kind 'new' 'delivery-unpushed' 'a never-pushed branch reports new'
+        Assert-RpEqual $unpushedState.RemoteTip '' 'delivery-unpushed' 'a never-pushed branch has no remote tip'
+        Write-Host 'PASS delivery-unpushed'
+
         # A stale lease is a failed push, never an overwrite.
         $staleLease = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
         $leaseResult = Push-BranchWithLease 'fix/div' $staleLease
@@ -4916,6 +4926,25 @@ function Invoke-TriageSelfTests {
     Assert-TrTrue ([string]$case.Task.last_error -like '*substantive item*') 'triage-tooling' 'a cross-field negated marker is still refused'
     Assert-TrEqual (@($case.Queue.tasks | Where-Object { $_.id -like 'tooling-fix-tool8-*' }).Count) 0 'triage-tooling' 'a cross-field negated marker queues no fix task'
 
+    # A task whose own title names the CodeQL dismissal policy can be blocked
+    # by an unrelated runner crash; a verdict that echoes the title is not
+    # substantive evidence.
+    $case = Invoke-ToolingTriageCase @{
+        id = 'tool9'; status = 'blocked'; stage = 'reviewed'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; queue = 1
+        title = '`Get-TriageFixRefusal` does not forbid the CodeQL dismissal policy'
+        last_error = 'You cannot call a method on a null-valued expression.'
+    } @{ Action = 'tooling'; Reason = 'delivery crash'; Evidence = 'scripts/queue-runner/delivery.ps1 Get-DeliveryPushState line 1783; task `Get-TriageFixRefusal` does not forbid the CodeQL dismissal policy' }
+    Assert-TrTrue ([string]$case.Task.last_error -like 'triage tooling: fix queued as tooling-fix-tool9-1') 'triage-tooling' 'a title echo does not refuse the tooling fix'
+    Assert-TrEqual (@($case.Queue.tasks | Where-Object { $_.id -eq 'tooling-fix-tool9-1' }).Count) 1 'triage-tooling' 'the title-echo fix task is queued'
+
+    $case = Invoke-ToolingTriageCase @{
+        id = 'tool10'; status = 'blocked'; stage = 'reviewed'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; queue = 1
+        title = 'unrelated task'; last_error = 'runner crash'
+    } @{ Action = 'tooling'; Reason = 'update the policy'; Evidence = 'change the CodeQL dismissal policy in docs/security-review.md' }
+    Assert-TrTrue ([string]$case.Task.last_error -like '*substantive item*') 'triage-tooling' 'a policy change is still refused'
+
     $case = Invoke-ToolingTriageCase @{
         id = 'tool6'; status = 'blocked'; stage = 'new'; attempts = 1
         claimed_at = $null; claimed_by_pid = $null; queue = 1; last_error = 'runner crash'
@@ -5949,12 +5978,21 @@ function Invoke-FixtureFreezeSelfTests {
         Write-Host 'PASS reviewer-tree-tip-changed'
 
         Set-Content -LiteralPath (Join-Path $repo 'dirty.txt') -Value 'dirty' -Encoding utf8
+        $untrackedTask = New-FfTask 'untracked' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $info.Head; status = '' }
+        )
+        $r = Test-ReviewerTreeUnchanged $untrackedTask $repo
+        Assert-FfTrue ($r.Ok -and -not $r.Skipped) 'reviewer-tree-untracked-ignored' ("expected ok; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Remove-Item -LiteralPath (Join-Path $repo 'dirty.txt') -Force
+        Write-Host 'PASS reviewer-tree-untracked-ignored'
+
+        Set-Content -LiteralPath (Join-Path $repo 'impl.txt') -Value 'changed' -Encoding utf8
         $statusChanged = New-FfTask 'status-changed' 'reviewed' @(
             [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $info.Head; status = '' }
         )
         $r = Test-ReviewerTreeUnchanged $statusChanged $repo
         Assert-FfTrue ((-not $r.Ok) -and $r.Reason -eq 'working tree changed during review') 'reviewer-tree-status-changed' ("expected status diff; got Ok=$($r.Ok) Reason=$($r.Reason)")
-        Remove-Item -LiteralPath (Join-Path $repo 'dirty.txt') -Force
+        & git -C $repo checkout -- impl.txt
         Write-Host 'PASS reviewer-tree-status-changed'
 
         $missingTip = New-FfTask 'missing-tip' 'reviewed' @(
@@ -6096,7 +6134,7 @@ function Invoke-FixtureFreezeSelfTests {
             [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $info.Head; status = '' }
         )
         Write-FfQueue @($reviewedDirty)
-        Set-Content -LiteralPath (Join-Path $repo 'dirty.txt') -Value 'dirty' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $repo 'base.txt') -Value 'changed' -Encoding utf8
         $delivery = Invoke-Delivery 'reviewed-dirty'
         $task = Find-Task (Read-Queue) 'reviewed-dirty'
         Assert-FfTrue ((-not $delivery.Ok) -and ([string]$delivery.Message).StartsWith('reviewer tree changed during review:')) 'runner-reviewed-dirty' ("expected reviewer-tree block; got Ok=$($delivery.Ok) Message=$($delivery.Message)")
@@ -6105,7 +6143,7 @@ function Invoke-FixtureFreezeSelfTests {
         Assert-FfEqual ([string]$task.progress[-1].event) 'reviewer-tree-violation' 'runner-reviewed-dirty' 'the progress event is reviewer-tree-violation'
         Assert-FfTrue ($null -eq $task.claimed_at -and $null -eq $task.claimed_by_pid) 'runner-reviewed-dirty' 'the claim is cleared'
         Assert-FfTrue (-not ($task.PSObject.Properties['pr'] -and $task.pr)) 'runner-reviewed-dirty' 'no PR was opened'
-        Remove-Item -LiteralPath (Join-Path $repo 'dirty.txt') -Force
+        & git -C $repo checkout -- base.txt
         Write-Host 'PASS runner-reviewed-dirty'
 
         # --- runner behavior: reviewed with an unchanged tree ---------------
@@ -6140,13 +6178,13 @@ function Invoke-FixtureFreezeSelfTests {
             [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $info.Head; status = '' }
         )
         Write-FfQueue @($prOpenDirty)
-        Set-Content -LiteralPath (Join-Path $repo 'dirty.txt') -Value 'dirty' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $repo 'base.txt') -Value 'changed' -Encoding utf8
         $delivery = Invoke-Delivery 'pr-open-dirty'
         $task = Find-Task (Read-Queue) 'pr-open-dirty'
         Assert-FfTrue ((-not $delivery.Ok) -and ([string]$delivery.Message).StartsWith('reviewer tree changed during review:')) 'runner-pr-open-dirty' ("expected reviewer-tree block; got Ok=$($delivery.Ok) Message=$($delivery.Message)")
         Assert-FfEqual $task.status 'blocked' 'runner-pr-open-dirty' 'the task is blocked'
         Assert-FfEqual ([string]$task.progress[-1].event) 'reviewer-tree-violation' 'runner-pr-open-dirty' 'the progress event is reviewer-tree-violation'
-        Remove-Item -LiteralPath (Join-Path $repo 'dirty.txt') -Force
+        & git -C $repo checkout -- base.txt
         Write-Host 'PASS runner-pr-open-dirty'
 
         # --- runner behavior: no reviewer-start proceeds --------------------
@@ -6202,7 +6240,7 @@ function Invoke-FixtureFreezeSelfTests {
             [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $otherInfo.Head; status = '' }
         )
         Write-FfQueue @($dirtyOtherTask)
-        Set-Content -LiteralPath (Join-Path $otherRepo 'dirty.txt') -Value 'dirty' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $otherRepo 'base.txt') -Value 'changed' -Encoding utf8
         $guard = Test-DeliveryGuard 'other-branch-dirty'
         $task = Find-Task (Read-Queue) 'other-branch-dirty'
         Assert-FfTrue $guard.Ok 'runner-other-branch-dirty' ("expected the pre-delivery guard to pass; got Ok=$($guard.Ok) Message=$($guard.Message)")
@@ -6212,7 +6250,7 @@ function Invoke-FixtureFreezeSelfTests {
         Assert-FfTrue ((-not $delivery.Ok) -and ([string]$delivery.Message).StartsWith('reviewer tree changed during review:')) 'runner-other-branch-dirty' ("expected reviewer-tree block after checkout; got Ok=$($delivery.Ok) Message=$($delivery.Message)")
         Assert-FfEqual $task.status 'blocked' 'runner-other-branch-dirty' 'the task is blocked after checkout'
         Assert-FfEqual ([string]$task.progress[-1].event) 'reviewer-tree-violation' 'runner-other-branch-dirty' 'the progress event is reviewer-tree-violation'
-        Remove-Item -LiteralPath (Join-Path $otherRepo 'dirty.txt') -Force
+        & git -C $otherRepo checkout -- base.txt
         Write-Host 'PASS runner-other-branch-dirty'
 
         # --- runner behavior: violation on the task branch while another branch is checked out
@@ -6380,10 +6418,10 @@ function Invoke-FixtureFreezeSelfTests {
             [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $legacyDirtyInfo.Head; status = '' },
             [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'review-fix-done'; detail = 'task-coder: fixed; gate pass' }
         )
-        Set-Content -LiteralPath (Join-Path $legacyDirtyRepo 'dirty.txt') -Value 'dirty' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $legacyDirtyRepo 'base.txt') -Value 'dirty' -Encoding utf8
         $r = Test-ReviewerTreeUnchanged $legacyDirtyTask $legacyDirtyRepo
         Assert-FfTrue ((-not $r.Ok) -and $r.Reason -eq 'working tree changed during review') 'reviewer-tree-review-fix-legacy-dirty' ("expected a status mismatch; got Ok=$($r.Ok) Reason=$($r.Reason)")
-        Remove-Item -LiteralPath (Join-Path $legacyDirtyRepo 'dirty.txt') -Force
+        & git -C $legacyDirtyRepo checkout -- base.txt
         $legacyCleanTask = New-FfTask 'review-fix-legacy-clean' 'reviewed' @(
             [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $legacyDirtyInfo.Head; status = '' },
             [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'review-fix-done'; detail = 'task-coder: fixed; gate pass' }
@@ -6400,10 +6438,10 @@ function Invoke-FixtureFreezeSelfTests {
             [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $equalTipReviewInfo.Head; status = '' },
             [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'review-fix-done'; detail = 'task-coder: fixed; gate pass'; commit = $equalTipReviewInfo.Head }
         )
-        Set-Content -LiteralPath (Join-Path $equalTipReviewRepo 'dirty.txt') -Value 'dirty' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $equalTipReviewRepo 'base.txt') -Value 'dirty' -Encoding utf8
         $r = Test-ReviewerTreeUnchanged $equalTipReviewTask $equalTipReviewRepo
         Assert-FfTrue ((-not $r.Ok) -and $r.Reason -eq 'working tree changed during review') 'reviewer-tree-review-fix-equal-tip-dirty' ("expected a status mismatch; got Ok=$($r.Ok) Reason=$($r.Reason)")
-        Remove-Item -LiteralPath (Join-Path $equalTipReviewRepo 'dirty.txt') -Force
+        & git -C $equalTipReviewRepo checkout -- base.txt
         Write-Host 'PASS reviewer-tree-review-fix-equal-tip-dirty'
 
         # A triage-fix whose recorded commit equals the recorded tip does not
@@ -6414,10 +6452,10 @@ function Invoke-FixtureFreezeSelfTests {
             [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $equalTipTriageInfo.Head; status = '' },
             [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'triage-fix'; detail = 'triage fix'; commit = $equalTipTriageInfo.Head }
         )
-        Set-Content -LiteralPath (Join-Path $equalTipTriageRepo 'dirty.txt') -Value 'dirty' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $equalTipTriageRepo 'base.txt') -Value 'dirty' -Encoding utf8
         $r = Test-ReviewerTreeUnchanged $equalTipTriageTask $equalTipTriageRepo
         Assert-FfTrue ((-not $r.Ok) -and $r.Reason -eq 'working tree changed during review') 'reviewer-tree-triage-fix-equal-tip-dirty' ("expected a status mismatch; got Ok=$($r.Ok) Reason=$($r.Reason)")
-        Remove-Item -LiteralPath (Join-Path $equalTipTriageRepo 'dirty.txt') -Force
+        & git -C $equalTipTriageRepo checkout -- base.txt
         Write-Host 'PASS reviewer-tree-triage-fix-equal-tip-dirty'
 
         # A legacy review-fix-done followed by more than one commit is refused.
