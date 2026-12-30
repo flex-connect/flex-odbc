@@ -25,6 +25,8 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   **T4**–**T10** (low).
 - Prior ledger: the committed deliverable recorded no prior `T` IDs; nothing
   to re-verify.
+- Rejected after review (2026-12-30): **T6** — not a valid ODBC client case;
+  PR #1149 closed.
 
 ## Accepted
 
@@ -35,7 +37,6 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
 | T3 | medium | T-RACE | code-path | `cancel_queued` sets the flag without waking the slot waiter | `sdk/src/session.rs`, `sdk/src/sidecar.rs` |
 | T4 | low | T-LOCK | code-path | `trace::WRITER_MUTEX` held across file I/O | `sdk/src/trace.rs` |
 | T5 | low | T-RACE | code-path | `restore_connections_on` vs concurrent DBC free leaks a sidecar connection | `sdk/src/odbc/handles/env.rs` |
-| T6 | low | T-RACE | code-path | Descriptor free vs `SQLSetStmtAttr(APP_ROW_DESC/APP_PARAM_DESC)` associate race | `sdk/src/odbc/handles/registry.rs`, `sdk/src/odbc/ffi/statement/attributes.rs` |
 | T7 | low | T-RACE | needs-measurement | Java `scheduleIdleClose` `future[0]` publication race | `samples/java-sample` |
 | T8 | low | T-RACE | code-path | Mock `report_line`/`record_connection_string` append race | `test-harness/src/bin/mock_sidecar` |
 | T9 | low | T-RACE | code-path | `Channel::reserve_notice` bypasses `stop_claim` | `sdk/src/odbc/handles/channel.rs` |
@@ -246,34 +247,6 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   `free_orphaned_restored_connections_frees_a_dbc_freed_after_restore`
   (`:3474`).
 
-### T6 — low — `T-RACE` — `code-path` — open
-
-- **Evidence.** `sdk/src/odbc/handles/registry.rs:369-379`;
-  `sdk/src/odbc/ffi/statement/attributes.rs:601-634`;
-  `sdk/src/odbc/handles/statement.rs:1237`.
-- **Interleaving.** `SQLFreeHandle(DESC)` snapshots `dbc.statements()`, calls
-  `stmt.dissociate_descriptor` for each (`registry.rs:370-376`), removes the
-  descriptor from `dbc.descriptors()`, then removes the token from the
-  registry (`:377-379`). A concurrent
-  `SQLSetStmtAttr(STMT, SQL_ATTR_APP_ROW_DESC/APP_PARAM_DESC, desc)` resolves
-  the descriptor (`DescCtx::resolve`, `attributes.rs:601-603`), checks
-  kind/parent, and calls `associate_app_descriptor` at `:634` (stores without
-  a live check, `statement.rs:1237`) after the dissociate loop but before the
-  registry removal. The statement ends up associated with a descriptor whose
-  handle is freed.
-- **Consequence.** The statement keeps using the freed descriptor's settings;
-  the application's descriptor handle is invalid. The descriptor Arc stays
-  alive, so no use-after-free.
-- **Problem.** Descriptor free and statement association are not serialized;
-  the dissociate loop is a snapshot.
-- **Smallest proposed fix.** Serialize descriptor free and association under a
-  per-connection descriptor lock (or re-check `is_live` under the association
-  lock and have free take it).
-- **Scope.** One reviewable PR (`sdk/src/odbc/handles/registry.rs`,
-  `sdk/src/odbc/handles/statement.rs`,
-  `sdk/src/odbc/ffi/statement/attributes.rs`).
-- **Status.** open.
-
 ### T7 — low — `T-RACE` — `needs-measurement` — open
 
 - **Evidence.** `samples/java-sample/src/main/java/dev/flexconnect/odbc/server/GrpcServer.java:249-265`.
@@ -382,6 +355,19 @@ finding was rejected or disputed.
 None.
 
 ## Rejected (non-actionable)
+
+- **T6** — low — `T-RACE` — Descriptor free vs
+  `SQLSetStmtAttr(APP_ROW_DESC/APP_PARAM_DESC)` associate race
+  (`sdk/src/odbc/handles/registry.rs`, `sdk/src/odbc/ffi/statement/attributes.rs`).
+  Rejected 2026-12-30 (task T6; PR #1149 closed). The only trigger is two
+  threads calling `SQLSetStmtAttr(hstmt, SQL_ATTR_APP_ROW_DESC/APP_PARAM_DESC,
+  hdesc)` and `SQLFreeHandle(SQL_HANDLE_DESC, hdesc)` concurrently on the same
+  connection: `associate_app_descriptor` is called only from `set_app_descriptor`
+  (`attributes.rs:646`), `free_desc` only from `SQLFreeHandle(SQL_HANDLE_DESC)`
+  (`registry.rs:538`), both handles must be on the same connection
+  (`attributes.rs:626-633`), and no internal host thread calls either path.
+  ODBC clients serialize calls per connection except out-of-band
+  `SQLCancel`/`SQLCancelHandle`; no single-threaded path reaches the race.
 
 Refuted candidates from the evaluator's cold-read pass (the check that killed
 each):
