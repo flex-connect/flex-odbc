@@ -38,7 +38,8 @@ updated: 2026-12-30
   layout to name every top-level folder (including `docs/`, `test-data/`,
   `installer/`, `fuzz/`, `.github/`, `.claude/` with `rules/`, `agents/`,
   `skills/`, `hooks/`, `commands/`, `.config/`, `.vscode/`, and untracked
-  `.local/` and `target/`) and every `docs/` subfolder with a one-line purpose;
+  `.local/`, `.worktrees/`, and `target/`) and every `docs/` subfolder with a
+  one-line purpose;
   added a "Documentation folders" section to `docs/README.md` naming every
   `docs/` subfolder and the remaining top-level docs files, linked to the
   `DEVELOPMENT.md` layout.

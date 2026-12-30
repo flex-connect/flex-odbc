@@ -27,7 +27,7 @@ sdk/                       the driver crate -> flex_odbc.dll
   src/setup_engine/        setup engine: property schema, DSN registry, provider contract and process supervision, mode matrix, completion, host validation, provider retry, headless scripted dialog, and the shared dialog model with a thin Win32 adapter (`dialog.rs`)
   src/platform.rs          Windows helpers (module path, command line, registry access)
 crates/flex-odbc-proto/    prost-generated protocol types
-crates/flex-odbc-server/   Rust gRPC server SDK for sidecars (router, config, SQL normalization)
+crates/flex-odbc-server/   Rust gRPC server SDK for sidecars (router, config, authorization, capabilities, sessions)
 crates/flex-odbc-test-support/  test-only environment guard shared by the ABI and harness tests
 test-harness/              shared harness (lib + CLI) and SDK conformance tests
   tests/                   SDK conformance against the mock sidecar
@@ -60,7 +60,7 @@ docs/                      documentation tree; audience index in docs/README.md
   concurrency/             concurrency and thread-safety audit ledger (agreed-findings.md)
   deferred/                generated deferred-work views (open.md, archive/YYYY-MM.md)
   design-patterns/         module design-patterns audit ledger (agreed-findings.md)
-  developer/               sidecar implementer guides (sidecar-guide, matrices, deployment, demos)
+  developer/               sidecar implementer guides (sidecar-guide, matrices, deployment, demos, static analysis)
   ffi/                     FFI/ABI and panic-safety audit ledger (agreed-findings.md)
   memory/                  memory and lifetime audit ledger (agreed-findings.md)
   performance/             performance audit ledger (agreed-findings.md)
@@ -73,7 +73,7 @@ docs/                      documentation tree; audience index in docs/README.md
 test-data/                 shared test fixtures: customers.csv, orders.csv, and expected/ captured baselines
   expected/                captured function/query/parameter baselines (JSON) and query result CSVs
 installer/                 WiX MSI definition (flex-odbc.wxs), assets, and custom-action crate
-fuzz/                      cargo-fuzz targets and corpus for config and protobuf parsers
+fuzz/                      cargo-fuzz targets and corpus for config, protobuf, and SQL-normalization parsers
 .github/                   CI workflows, CodeQL config, issue/PR templates, CODEOWNERS, dependabot
 .claude/                   agent rulebook and harness configuration
   rules/                   path-scoped rules (ODBC behavior, wire protocol, config, replay fixtures)
@@ -84,7 +84,8 @@ fuzz/                      cargo-fuzz targets and corpus for config and protobuf
   settings.json            shared harness settings
 .config/dotnet-tools.json  pinned .NET tool manifest
 .vscode/extensions.json    recommended editor extensions
-.local/                    untracked local state: queue, gate cache, lane worktrees
+.local/                    untracked local state: queue, gate cache, logs
+.worktrees/                untracked git worktrees for queue lanes and ad-hoc agent runs
 target/                    untracked Cargo build output
 ```
 
