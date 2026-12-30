@@ -13,6 +13,11 @@
 # which hands one CRT-escaped command line to ProcessStartInfo, so a quoted
 # `--sidecar` value survives any workspace path under every host native
 # argument-passing mode.
+#
+# -BuildOnly runs the build and build-phase checks, then exits 0 before the
+# suite. -SkipBuild skips the build and its build-phase checks and uses the
+# existing artifacts. The two switches conflict. gate.ps1 runs -BuildOnly
+# concurrently with its docs checks so the suite runs without that contention.
 param(
     [switch]$Parallel,
     [int]$Throttle = 4,
@@ -25,7 +30,12 @@ param(
     # Query bisection names: forwarded as repeated --case to --queries waves.
     [string[]]$Case = @(),
     # Acceptance self-test for the per-job timeout (no build, no network).
-    [switch]$SelfTestJobTimeout
+    [switch]$SelfTestJobTimeout,
+    # Run the build and build-phase checks, then exit 0 before the test suite.
+    [switch]$BuildOnly,
+    # Use artifacts from an earlier build: skip the build and its build-phase
+    # checks. Conflicts with -BuildOnly.
+    [switch]$SkipBuild
 )
 
 $ErrorActionPreference = "Stop"
@@ -503,12 +513,47 @@ function Invoke-HarnessMatrix {
     $null = Invoke-ParallelJobs -Jobs $jobs -Throttle $Throttle -RepoRoot $RepoRoot
 }
 
+function Resolve-BuildRunMode {
+    param([bool]$BuildOnly, [bool]$SkipBuild)
+
+    if ($BuildOnly -and $SkipBuild) {
+        throw '-BuildOnly and -SkipBuild cannot be used together.'
+    }
+    if ($BuildOnly) { return 'build-only' }
+    if ($SkipBuild) { return 'skip-build' }
+    return 'full'
+}
+
+function Invoke-BuildSwitchSelfTest {
+    # Acceptance self-test for the build switches (hermetic, no build).
+    if ((Resolve-BuildRunMode -BuildOnly $false -SkipBuild $false) -ne 'full') {
+        throw 'build-switch self-test: expected the full mode'
+    }
+    if ((Resolve-BuildRunMode -BuildOnly $true -SkipBuild $false) -ne 'build-only') {
+        throw 'build-switch self-test: expected the build-only mode'
+    }
+    if ((Resolve-BuildRunMode -BuildOnly $false -SkipBuild $true) -ne 'skip-build') {
+        throw 'build-switch self-test: expected the skip-build mode'
+    }
+    $conflict = $false
+    try {
+        $null = Resolve-BuildRunMode -BuildOnly $true -SkipBuild $true
+    } catch {
+        $conflict = $true
+    }
+    if (-not $conflict) {
+        throw 'build-switch self-test: -BuildOnly with -SkipBuild must fail'
+    }
+    Write-Host 'PASS build-switch'
+}
+
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 
 if ($SelfTestJobTimeout) {
     try {
         Invoke-JobTimeoutSelfTest
         Invoke-ParallelEnvSelfTest
+        Invoke-BuildSwitchSelfTest
         Write-Host 'job-timeout self-test passed'
         exit 0
     } catch {
@@ -516,6 +561,8 @@ if ($SelfTestJobTimeout) {
         exit 1
     }
 }
+
+$null = Resolve-BuildRunMode -BuildOnly ([bool]$BuildOnly) -SkipBuild ([bool]$SkipBuild)
 
 $savedEnv = @{
     CARGO_TERM_COLOR = [Environment]::GetEnvironmentVariable("CARGO_TERM_COLOR")
@@ -538,83 +585,93 @@ try {
     $samplesTimer = $null
     $replayTimer = $null
     try {
-        Write-Host "Building the driver..." -ForegroundColor Cyan
-        cargo build -q --release -p flex-odbc
-        if ($LASTEXITCODE -ne 0) {
-            throw "cargo build --release -p flex-odbc failed with exit code $LASTEXITCODE"
-        }
-
-        # The ADR 0008 decision 11 test DLL carries the trust-root seam. It is a
-        # distinct artifact: the release DLL and its ODBC export table stay
-        # system-store-only.
-        Write-Host "Building the test DLL..." -ForegroundColor Cyan
-        cargo build -q -p flex-odbc --features test-trust-roots --target-dir target\test-dll
-        if ($LASTEXITCODE -ne 0) {
-            throw "cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll failed with exit code $LASTEXITCODE"
-        }
-        $TestDll = Join-Path $RepoRoot "target\test-dll\debug\flex_odbc.dll"
-        if (-not (Test-Path $TestDll)) {
-            throw "flex_odbc.dll was not produced in target\test-dll."
-        }
-
-        Write-Host "Building the setup DLL..." -ForegroundColor Cyan
-        cargo build -q --release -p flex-odbc-setup
-        if ($LASTEXITCODE -ne 0) {
-            throw "cargo build --release -p flex-odbc-setup failed with exit code $LASTEXITCODE"
-        }
-
-        # Build the harness CLI and the mock-sidecar binary. The ABI tests locate
-        # the mock in the target directory rather than through Cargo.
-        Write-Host "Building the harness and mock sidecar..." -ForegroundColor Cyan
-        cargo build -q -p flex-odbc-test-harness
-        if ($LASTEXITCODE -ne 0) {
-            throw "cargo build -p flex-odbc-test-harness failed with exit code $LASTEXITCODE"
-        }
         # The sample tiers below drive this binary directly, not through
         # `cargo run`, so the `--sidecar` value reaches it CRT-escaped.
+        $TestDll = Join-Path $RepoRoot "target\test-dll\debug\flex_odbc.dll"
         $Harness = Join-Path $RepoRoot "target\debug\flex-odbc-test-harness.exe"
-        if (-not (Test-Path $Harness)) {
-            throw "flex-odbc-test-harness.exe was not produced by the build."
-        }
+        if ($SkipBuild) {
+            Write-Host "Skipping the build (-SkipBuild); using existing build artifacts..." -ForegroundColor Cyan
+            if (-not (Test-Path $TestDll)) {
+                throw "flex_odbc.dll was not produced in target\test-dll."
+            }
+            if (-not (Test-Path $Harness)) {
+                throw "flex-odbc-test-harness.exe was not produced by the build."
+            }
+        } else {
+            Write-Host "Building the driver..." -ForegroundColor Cyan
+            cargo build -q --release -p flex-odbc
+            if ($LASTEXITCODE -ne 0) {
+                throw "cargo build --release -p flex-odbc failed with exit code $LASTEXITCODE"
+            }
 
-        # Lock the sample-conformance `--sidecar` quoting against a workspace
-        # path that contains spaces, independent of the host's native argument
-        # passing mode. Uses the harness and mock just built.
-        Write-Host "Checking the sample-conformance quoting self-test..." -ForegroundColor Cyan
-        & (Join-Path $PSScriptRoot 'sample-conformance.ps1') -SelfTest
-        if ($LASTEXITCODE -ne 0) {
-            throw "sample-conformance quoting self-test failed with exit code $LASTEXITCODE"
-        }
+            # The ADR 0008 decision 11 test DLL carries the trust-root seam. It is
+            # a distinct artifact: the release DLL and its ODBC export table stay
+            # system-store-only.
+            Write-Host "Building the test DLL..." -ForegroundColor Cyan
+            cargo build -q -p flex-odbc --features test-trust-roots --target-dir target\test-dll
+            if ($LASTEXITCODE -ne 0) {
+                throw "cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll failed with exit code $LASTEXITCODE"
+            }
+            if (-not (Test-Path $TestDll)) {
+                throw "flex_odbc.dll was not produced in target\test-dll."
+            }
 
-        # Lock the per-job timeout: a child that outlives a 2 s bound must be
-        # killed, logged, and reported as 124.
-        Write-Host "Checking the job-timeout self-test..." -ForegroundColor Cyan
-        & (Join-Path $PSScriptRoot 'test.ps1') -SelfTestJobTimeout
-        if ($LASTEXITCODE -ne 0) {
-            throw "job-timeout self-test failed with exit code $LASTEXITCODE"
-        }
+            Write-Host "Building the setup DLL..." -ForegroundColor Cyan
+            cargo build -q --release -p flex-odbc-setup
+            if ($LASTEXITCODE -ne 0) {
+                throw "cargo build --release -p flex-odbc-setup failed with exit code $LASTEXITCODE"
+            }
 
-        Write-Host "Checking the default transport..." -ForegroundColor Cyan
-        $dependencyTree = cargo tree -p flex-odbc --edges normal
-        if ($LASTEXITCODE -ne 0) {
-            throw "cargo tree -p flex-odbc failed with exit code $LASTEXITCODE"
-        }
-        if (-not ($dependencyTree -match 'tonic v')) {
-            throw "the default flex-odbc build must include tonic"
-        }
-        $featureManifests = @(
-            "sdk\Cargo.toml",
-            "crates\flex-odbc-proto\Cargo.toml",
-            "crates\flex-odbc-server\Cargo.toml",
-            "crates\flex-odbc-test-support\Cargo.toml",
-            "test-harness\Cargo.toml",
-            "sdk\abi-tests\Cargo.toml",
-            "samples\rust-sample\Cargo.toml"
-        )
-        foreach ($Manifest in $featureManifests) {
-            $path = Join-Path $RepoRoot $Manifest
-            if (Select-String -Path $path -Pattern '^\s*grpc\s*=' -Quiet) {
-                throw "$Manifest must not define a grpc feature"
+            # Build the harness CLI and the mock-sidecar binary. The ABI tests locate
+            # the mock in the target directory rather than through Cargo.
+            Write-Host "Building the harness and mock sidecar..." -ForegroundColor Cyan
+            cargo build -q -p flex-odbc-test-harness
+            if ($LASTEXITCODE -ne 0) {
+                throw "cargo build -p flex-odbc-test-harness failed with exit code $LASTEXITCODE"
+            }
+            if (-not (Test-Path $Harness)) {
+                throw "flex-odbc-test-harness.exe was not produced by the build."
+            }
+
+            # Lock the sample-conformance `--sidecar` quoting against a workspace
+            # path that contains spaces, independent of the host's native argument
+            # passing mode. Uses the harness and mock just built.
+            Write-Host "Checking the sample-conformance quoting self-test..." -ForegroundColor Cyan
+            & (Join-Path $PSScriptRoot 'sample-conformance.ps1') -SelfTest
+            if ($LASTEXITCODE -ne 0) {
+                throw "sample-conformance quoting self-test failed with exit code $LASTEXITCODE"
+            }
+
+            # Lock the per-job timeout: a child that outlives a 2 s bound must be
+            # killed, logged, and reported as 124.
+            Write-Host "Checking the job-timeout self-test..." -ForegroundColor Cyan
+            & (Join-Path $PSScriptRoot 'test.ps1') -SelfTestJobTimeout
+            if ($LASTEXITCODE -ne 0) {
+                throw "job-timeout self-test failed with exit code $LASTEXITCODE"
+            }
+
+            Write-Host "Checking the default transport..." -ForegroundColor Cyan
+            $dependencyTree = cargo tree -p flex-odbc --edges normal
+            if ($LASTEXITCODE -ne 0) {
+                throw "cargo tree -p flex-odbc failed with exit code $LASTEXITCODE"
+            }
+            if (-not ($dependencyTree -match 'tonic v')) {
+                throw "the default flex-odbc build must include tonic"
+            }
+            $featureManifests = @(
+                "sdk\Cargo.toml",
+                "crates\flex-odbc-proto\Cargo.toml",
+                "crates\flex-odbc-server\Cargo.toml",
+                "crates\flex-odbc-test-support\Cargo.toml",
+                "test-harness\Cargo.toml",
+                "sdk\abi-tests\Cargo.toml",
+                "samples\rust-sample\Cargo.toml"
+            )
+            foreach ($Manifest in $featureManifests) {
+                $path = Join-Path $RepoRoot $Manifest
+                if (Select-String -Path $path -Pattern '^\s*grpc\s*=' -Quiet) {
+                    throw "$Manifest must not define a grpc feature"
+                }
             }
         }
 
@@ -628,6 +685,10 @@ try {
             throw "flex_odbc.dll was not produced by the build."
         }
         $buildTimer.Stop()
+        if ($BuildOnly) {
+            Write-Host "Build-only phase complete." -ForegroundColor Green
+            return
+        }
 
         $suiteTimer = [System.Diagnostics.Stopwatch]::StartNew()
         Write-Host "Running tests..." -ForegroundColor Cyan

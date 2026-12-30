@@ -621,6 +621,28 @@ function Get-TriageGatePlan([string[]]$Paths) {
     if ($docsOnly) {
         return [pscustomobject]@{ Kind = 'docs'; TimeoutMinutes = 5; Command = $gateCommand }
     }
+    # Mirror scripts/gate.ps1 Test-ScriptsOnly: only scripts/ and non-Rust-read
+    # docs/, with at least one scripts/ path.
+    $scriptsOnly = $true
+    $hasScripts = $false
+    foreach ($path in $paths) {
+        if ($path -like 'scripts/*') {
+            $hasScripts = $true
+            continue
+        }
+        if ($path -like 'docs/*') {
+            if ($rustDocs -contains $path -or $path -like 'docs/deferred/archive/*') {
+                $scriptsOnly = $false
+                break
+            }
+            continue
+        }
+        $scriptsOnly = $false
+        break
+    }
+    if ($scriptsOnly -and $hasScripts) {
+        return [pscustomobject]@{ Kind = 'scripts'; TimeoutMinutes = 10; Command = $gateCommand }
+    }
     $javaOnly = $true
     foreach ($path in $paths) {
         if ($path -notlike 'samples/java-sample/*') { $javaOnly = $false; break }
