@@ -10,6 +10,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import dev.flexconnect.odbc.proto.AllocConnectRequest;
 import dev.flexconnect.odbc.proto.AttributeResponse;
 import dev.flexconnect.odbc.proto.AuthConfigRequest;
+import dev.flexconnect.odbc.proto.AuthConfigResponse;
+import dev.flexconnect.odbc.proto.BrowseConnectRequest;
+import dev.flexconnect.odbc.proto.BrowseConnectResponse;
 import dev.flexconnect.odbc.proto.ConnectRequest;
 import dev.flexconnect.odbc.proto.DescribeParamRequest;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
@@ -473,6 +476,222 @@ final class GrpcServerTest {
                     Response later = awaitDataSlot(client, 6);
                     assertTrue(later.getOperation().getSuccess());
                     assertEquals(3, factory.metrics.calls.get());
+                } finally {
+                    gate.release();
+                }
+            }
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    @Test
+    void cancelOfInFlightBrowseConnectReportsHy008BrowseConnectReply()
+            throws Exception {
+        GrpcTestSupport.TestGate gate = new GrpcTestSupport.TestGate();
+        ExecutorService workers = Executors.newSingleThreadExecutor();
+        try (GrpcTestSupport.TestPki pki = new GrpcTestSupport.TestPki()) {
+            GrpcTestSupport.TestSessionFactory factory =
+                new GrpcTestSupport.TestSessionFactory(
+                    GrpcTestSupport.TestMode.BLOCK_OPERATIONS, gate);
+            try (GrpcServer.BoundServer bound = GrpcServer.bind(
+                    GrpcTestSupport.config(pki, TOKEN), factory);
+                    GrpcTestSupport.TestChannel channel =
+                        GrpcTestSupport.channel(bound, pki)) {
+                SidecarGrpc.SidecarBlockingStub client = channel.stub(TOKEN);
+                Response hello = client.call(GrpcTestSupport.hello(1));
+                assertTrue(hello.getHello().getSupportsCancel());
+
+                Future<Response> original = workers.submit(
+                    () -> client.call(browseConnectRequest(2, 5)));
+                gate.awaitStarted(2, TimeUnit.SECONDS);
+                try {
+                    Response cancelled = client.call(
+                        GrpcTestSupport.cancel(3, 2));
+                    assertTrue(cancelled.getCancel().getAccepted());
+                    assertTrue(cancelled.getCancel().getSuccess());
+                    Response originalResponse = original.get(2, TimeUnit.SECONDS);
+                    gate.release();
+                    assertEquals(
+                        Response.BodyCase.BROWSE_CONNECT,
+                        originalResponse.getBodyCase());
+                    BrowseConnectResponse browse =
+                        originalResponse.getBrowseConnect();
+                    assertFalse(browse.getSuccess());
+                    assertEquals("HY008", browse.getSqlState());
+                    assertFalse(browse.getComplete());
+                    assertTrue(browse.getOutConnectionString().isEmpty());
+                    assertTrue(browse.getDiagnosticsList().isEmpty());
+                } finally {
+                    gate.release();
+                }
+            }
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    @Test
+    void secondDataRequestWhileBrowseConnectIsInFlightIsHy010BrowseConnectReply()
+            throws Exception {
+        GrpcTestSupport.TestGate gate = new GrpcTestSupport.TestGate();
+        ExecutorService workers = Executors.newCachedThreadPool();
+        try (GrpcTestSupport.TestPki pki = new GrpcTestSupport.TestPki()) {
+            GrpcTestSupport.TestSessionFactory factory =
+                new GrpcTestSupport.TestSessionFactory(
+                    GrpcTestSupport.TestMode.BLOCK_OPERATIONS, gate);
+            try (GrpcServer.BoundServer bound = GrpcServer.bind(
+                    GrpcTestSupport.config(pki, TOKEN), factory);
+                    GrpcTestSupport.TestChannel channel =
+                        GrpcTestSupport.channel(bound, pki)) {
+                SidecarGrpc.SidecarBlockingStub client = channel.stub(TOKEN);
+                Response hello = client.call(GrpcTestSupport.hello(1));
+                assertTrue(hello.getHello().getSupportsCancel());
+
+                Future<Response> first = workers.submit(
+                    () -> client.call(GrpcTestSupport.allocEnv(2)));
+                gate.awaitStarted(2, TimeUnit.SECONDS);
+                try {
+                    Future<Response> second = workers.submit(
+                        () -> client.call(browseConnectRequest(3, 5)));
+                    boolean answeredPromptly = false;
+                    Response secondResponse = null;
+                    try {
+                        secondResponse = second.get(2, TimeUnit.SECONDS);
+                        answeredPromptly = true;
+                    } catch (TimeoutException timeout) {
+                        // Pre-fix the second request queues on the handler mutex.
+                    }
+                    int callsWhileGated = factory.metrics.calls.get();
+
+                    gate.release();
+                    Response firstResponse = first.get(5, TimeUnit.SECONDS);
+                    if (secondResponse == null) {
+                        secondResponse = second.get(5, TimeUnit.SECONDS);
+                    }
+                    assertTrue(firstResponse.getOperation().getSuccess(),
+                        "the first call completes normally after the gate releases");
+                    assertTrue(answeredPromptly,
+                        "the second data request must answer promptly instead of queueing");
+                    assertEquals(
+                        Response.BodyCase.BROWSE_CONNECT,
+                        secondResponse.getBodyCase());
+                    BrowseConnectResponse browse =
+                        secondResponse.getBrowseConnect();
+                    assertFalse(browse.getSuccess(),
+                        "a second in-flight data request is rejected");
+                    assertEquals("HY010", browse.getSqlState());
+                    assertFalse(browse.getComplete());
+                    assertTrue(browse.getOutConnectionString().isEmpty());
+                    assertTrue(browse.getDiagnosticsList().isEmpty());
+                    assertEquals(2, callsWhileGated);
+                    assertEquals(2, factory.metrics.calls.get());
+                } finally {
+                    gate.release();
+                }
+            }
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    @Test
+    void cancelOfInFlightAuthConfigReportsHy008AuthConfigReply()
+            throws Exception {
+        GrpcTestSupport.TestGate gate = new GrpcTestSupport.TestGate();
+        ExecutorService workers = Executors.newSingleThreadExecutor();
+        try (GrpcTestSupport.TestPki pki = new GrpcTestSupport.TestPki()) {
+            GrpcTestSupport.TestSessionFactory factory =
+                new GrpcTestSupport.TestSessionFactory(
+                    GrpcTestSupport.TestMode.BLOCK_OPERATIONS, gate);
+            try (GrpcServer.BoundServer bound = GrpcServer.bind(
+                    GrpcTestSupport.config(pki, TOKEN), factory);
+                    GrpcTestSupport.TestChannel channel =
+                        GrpcTestSupport.channel(bound, pki)) {
+                SidecarGrpc.SidecarBlockingStub client = channel.stub(TOKEN);
+                Response hello = client.call(GrpcTestSupport.hello(1));
+                assertTrue(hello.getHello().getSupportsCancel());
+
+                Future<Response> original = workers.submit(
+                    () -> client.call(authConfigRequest(2, 5)));
+                gate.awaitStarted(2, TimeUnit.SECONDS);
+                try {
+                    Response cancelled = client.call(
+                        GrpcTestSupport.cancel(3, 2));
+                    assertTrue(cancelled.getCancel().getAccepted());
+                    assertTrue(cancelled.getCancel().getSuccess());
+                    Response originalResponse = original.get(2, TimeUnit.SECONDS);
+                    gate.release();
+                    assertEquals(
+                        Response.BodyCase.AUTH_CONFIG,
+                        originalResponse.getBodyCase());
+                    AuthConfigResponse auth = originalResponse.getAuthConfig();
+                    assertFalse(auth.getSuccess());
+                    assertEquals("HY008", auth.getSqlState());
+                    assertTrue(auth.getMethodsList().isEmpty());
+                    assertTrue(auth.getDiagnosticsList().isEmpty());
+                } finally {
+                    gate.release();
+                }
+            }
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    @Test
+    void secondDataRequestWhileAuthConfigIsInFlightIsHy010AuthConfigReply()
+            throws Exception {
+        GrpcTestSupport.TestGate gate = new GrpcTestSupport.TestGate();
+        ExecutorService workers = Executors.newCachedThreadPool();
+        try (GrpcTestSupport.TestPki pki = new GrpcTestSupport.TestPki()) {
+            GrpcTestSupport.TestSessionFactory factory =
+                new GrpcTestSupport.TestSessionFactory(
+                    GrpcTestSupport.TestMode.BLOCK_OPERATIONS, gate);
+            try (GrpcServer.BoundServer bound = GrpcServer.bind(
+                    GrpcTestSupport.config(pki, TOKEN), factory);
+                    GrpcTestSupport.TestChannel channel =
+                        GrpcTestSupport.channel(bound, pki)) {
+                SidecarGrpc.SidecarBlockingStub client = channel.stub(TOKEN);
+                Response hello = client.call(GrpcTestSupport.hello(1));
+                assertTrue(hello.getHello().getSupportsCancel());
+
+                Future<Response> first = workers.submit(
+                    () -> client.call(GrpcTestSupport.allocEnv(2)));
+                gate.awaitStarted(2, TimeUnit.SECONDS);
+                try {
+                    Future<Response> second = workers.submit(
+                        () -> client.call(authConfigRequest(3, 5)));
+                    boolean answeredPromptly = false;
+                    Response secondResponse = null;
+                    try {
+                        secondResponse = second.get(2, TimeUnit.SECONDS);
+                        answeredPromptly = true;
+                    } catch (TimeoutException timeout) {
+                        // Pre-fix the second request queues on the handler mutex.
+                    }
+                    int callsWhileGated = factory.metrics.calls.get();
+
+                    gate.release();
+                    Response firstResponse = first.get(5, TimeUnit.SECONDS);
+                    if (secondResponse == null) {
+                        secondResponse = second.get(5, TimeUnit.SECONDS);
+                    }
+                    assertTrue(firstResponse.getOperation().getSuccess(),
+                        "the first call completes normally after the gate releases");
+                    assertTrue(answeredPromptly,
+                        "the second data request must answer promptly instead of queueing");
+                    assertEquals(
+                        Response.BodyCase.AUTH_CONFIG,
+                        secondResponse.getBodyCase());
+                    AuthConfigResponse auth = secondResponse.getAuthConfig();
+                    assertFalse(auth.getSuccess(),
+                        "a second in-flight data request is rejected");
+                    assertEquals("HY010", auth.getSqlState());
+                    assertTrue(auth.getMethodsList().isEmpty());
+                    assertTrue(auth.getDiagnosticsList().isEmpty());
+                    assertEquals(2, callsWhileGated);
+                    assertEquals(2, factory.metrics.calls.get());
                 } finally {
                     gate.release();
                 }
@@ -987,6 +1206,20 @@ final class GrpcServerTest {
     }
 
     @Test
+    void policyDenyBrowseConnectReturns42000BrowseConnectReply() throws Exception {
+        Response response = runDenied(browseConnectRequest(12, 5));
+        assertEquals(12L, response.getRequestId());
+        assertEquals(Response.BodyCase.BROWSE_CONNECT, response.getBodyCase());
+        BrowseConnectResponse browse = response.getBrowseConnect();
+        assertFalse(browse.getSuccess());
+        assertEquals("42000", browse.getSqlState());
+        assertEquals(DENIED, browse.getErrorMessage());
+        assertFalse(browse.getComplete());
+        assertTrue(browse.getOutConnectionString().isEmpty());
+        assertTrue(browse.getDiagnosticsList().isEmpty());
+    }
+
+    @Test
     void policyDeniesSetPosWith42000() throws Exception {
         RecordingPolicy policy = RecordingPolicy.denyAll();
         PrintStream original = System.err;
@@ -1409,6 +1642,28 @@ final class GrpcServerTest {
             .setRequestId(requestId)
             .setRefreshAuth(RefreshAuthRequest.newBuilder()
                 .setConnectionId(connectionId))
+            .build();
+    }
+
+    private static Request browseConnectRequest(
+            long requestId, long connectionId) {
+        return Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(requestId)
+            .setBrowseConnect(BrowseConnectRequest.newBuilder()
+                .setConnectionId(connectionId)
+                .setInConnectionString("DSN=x"))
+            .build();
+    }
+
+    private static Request authConfigRequest(
+            long requestId, long connectionId) {
+        return Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(requestId)
+            .setAuthConfig(AuthConfigRequest.newBuilder()
+                .setConnectionId(connectionId)
+                .setConnectionString("DSN=x"))
             .build();
     }
 

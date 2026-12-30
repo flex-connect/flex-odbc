@@ -459,6 +459,220 @@ public sealed class GrpcServerTests
     }
 
     [Fact]
+    public async Task CancelOfInFlightBrowseConnectReportsHy008BrowseConnectReply()
+    {
+        using TestPki pki = TestPki.Generate();
+        var gate = new TestGate();
+        var factory = new TestSessionFactory(TestMode.BlockOperations, gate);
+        using GrpcBoundServer bound = GrpcBoundServer.Bind(
+            GrpcTestSupport.Config(pki, GrpcTestSupport.Token),
+            factory);
+        using TestConnection connection = GrpcTestSupport.Connect(bound, pki);
+        var client = connection.Client;
+
+        Response hello = await GrpcTestSupport.Call(
+            client, GrpcTestSupport.Hello(1), GrpcTestSupport.Token);
+        Assert.True(hello.Hello.SupportsCancel);
+
+        Task<Response> original = GrpcTestSupport.Call(
+            client,
+            RequestBrowseConnect(2, 5),
+            GrpcTestSupport.Token,
+            TimeSpan.FromSeconds(5));
+        gate.WaitStarted(TimeSpan.FromSeconds(2));
+        try
+        {
+            Response cancelled = await GrpcTestSupport.Call(
+                client, GrpcTestSupport.Cancel(3, 2), GrpcTestSupport.Token);
+            Assert.True(cancelled.Cancel.Accepted);
+            Assert.True(cancelled.Cancel.Success);
+
+            Response originalResponse = await original;
+            gate.Release();
+            Assert.Equal(
+                Response.BodyOneofCase.BrowseConnect,
+                originalResponse.BodyCase);
+            BrowseConnectResponse browse = originalResponse.BrowseConnect;
+            Assert.False(browse.Success);
+            Assert.Equal("HY008", browse.SqlState);
+            Assert.False(browse.Complete);
+            Assert.Equal(string.Empty, browse.OutConnectionString);
+            Assert.Empty(browse.Diagnostics);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    [Fact]
+    public async Task SecondDataRequestWhileBrowseConnectIsInFlightIsHy010BrowseConnectReply()
+    {
+        using TestPki pki = TestPki.Generate();
+        var gate = new TestGate();
+        var factory = new TestSessionFactory(TestMode.BlockOperations, gate);
+        using GrpcBoundServer bound = GrpcBoundServer.Bind(
+            GrpcTestSupport.Config(pki, GrpcTestSupport.Token),
+            factory);
+        using TestConnection connection = GrpcTestSupport.Connect(bound, pki);
+        var client = connection.Client;
+
+        Response hello = await GrpcTestSupport.Call(
+            client, GrpcTestSupport.Hello(1), GrpcTestSupport.Token);
+        Assert.True(hello.Hello.SupportsCancel);
+
+        Task<Response> first = GrpcTestSupport.Call(
+            client,
+            GrpcTestSupport.AllocEnv(2),
+            GrpcTestSupport.Token,
+            TimeSpan.FromSeconds(5));
+        gate.WaitStarted(TimeSpan.FromSeconds(2));
+        try
+        {
+            Task<Response> second = GrpcTestSupport.Call(
+                client,
+                RequestBrowseConnect(3, 5),
+                GrpcTestSupport.Token,
+                TimeSpan.FromSeconds(5));
+            Task completed = await Task.WhenAny(
+                second, Task.Delay(TimeSpan.FromSeconds(2)));
+            int callsWhileGated = factory.Metrics.Calls;
+
+            gate.Release();
+            Response firstResponse = await first;
+            Response secondResponse = await second;
+            Assert.True(
+                firstResponse.Operation.Success,
+                "the first call completes normally after the gate releases");
+            Assert.True(
+                ReferenceEquals(second, completed),
+                "the second data request must answer promptly instead of queueing behind the first");
+            Assert.Equal(
+                Response.BodyOneofCase.BrowseConnect,
+                secondResponse.BodyCase);
+            BrowseConnectResponse browse = secondResponse.BrowseConnect;
+            Assert.False(
+                browse.Success,
+                "a second in-flight data request is rejected");
+            Assert.Equal("HY010", browse.SqlState);
+            Assert.False(browse.Complete);
+            Assert.Equal(string.Empty, browse.OutConnectionString);
+            Assert.Empty(browse.Diagnostics);
+            Assert.Equal(2, callsWhileGated);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    [Fact]
+    public async Task CancelOfInFlightAuthConfigReportsHy008AuthConfigReply()
+    {
+        using TestPki pki = TestPki.Generate();
+        var gate = new TestGate();
+        var factory = new TestSessionFactory(TestMode.BlockOperations, gate);
+        using GrpcBoundServer bound = GrpcBoundServer.Bind(
+            GrpcTestSupport.Config(pki, GrpcTestSupport.Token),
+            factory);
+        using TestConnection connection = GrpcTestSupport.Connect(bound, pki);
+        var client = connection.Client;
+
+        Response hello = await GrpcTestSupport.Call(
+            client, GrpcTestSupport.Hello(1), GrpcTestSupport.Token);
+        Assert.True(hello.Hello.SupportsCancel);
+
+        Task<Response> original = GrpcTestSupport.Call(
+            client,
+            RequestAuthConfig(2, 5),
+            GrpcTestSupport.Token,
+            TimeSpan.FromSeconds(5));
+        gate.WaitStarted(TimeSpan.FromSeconds(2));
+        try
+        {
+            Response cancelled = await GrpcTestSupport.Call(
+                client, GrpcTestSupport.Cancel(3, 2), GrpcTestSupport.Token);
+            Assert.True(cancelled.Cancel.Accepted);
+            Assert.True(cancelled.Cancel.Success);
+
+            Response originalResponse = await original;
+            gate.Release();
+            Assert.Equal(
+                Response.BodyOneofCase.AuthConfig,
+                originalResponse.BodyCase);
+            AuthConfigResponse auth = originalResponse.AuthConfig;
+            Assert.False(auth.Success);
+            Assert.Equal("HY008", auth.SqlState);
+            Assert.Empty(auth.Methods);
+            Assert.Empty(auth.Diagnostics);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    [Fact]
+    public async Task SecondDataRequestWhileAuthConfigIsInFlightIsHy010AuthConfigReply()
+    {
+        using TestPki pki = TestPki.Generate();
+        var gate = new TestGate();
+        var factory = new TestSessionFactory(TestMode.BlockOperations, gate);
+        using GrpcBoundServer bound = GrpcBoundServer.Bind(
+            GrpcTestSupport.Config(pki, GrpcTestSupport.Token),
+            factory);
+        using TestConnection connection = GrpcTestSupport.Connect(bound, pki);
+        var client = connection.Client;
+
+        Response hello = await GrpcTestSupport.Call(
+            client, GrpcTestSupport.Hello(1), GrpcTestSupport.Token);
+        Assert.True(hello.Hello.SupportsCancel);
+
+        Task<Response> first = GrpcTestSupport.Call(
+            client,
+            GrpcTestSupport.AllocEnv(2),
+            GrpcTestSupport.Token,
+            TimeSpan.FromSeconds(5));
+        gate.WaitStarted(TimeSpan.FromSeconds(2));
+        try
+        {
+            Task<Response> second = GrpcTestSupport.Call(
+                client,
+                RequestAuthConfig(3, 5),
+                GrpcTestSupport.Token,
+                TimeSpan.FromSeconds(5));
+            Task completed = await Task.WhenAny(
+                second, Task.Delay(TimeSpan.FromSeconds(2)));
+            int callsWhileGated = factory.Metrics.Calls;
+
+            gate.Release();
+            Response firstResponse = await first;
+            Response secondResponse = await second;
+            Assert.True(
+                firstResponse.Operation.Success,
+                "the first call completes normally after the gate releases");
+            Assert.True(
+                ReferenceEquals(second, completed),
+                "the second data request must answer promptly instead of queueing behind the first");
+            Assert.Equal(
+                Response.BodyOneofCase.AuthConfig,
+                secondResponse.BodyCase);
+            AuthConfigResponse auth = secondResponse.AuthConfig;
+            Assert.False(
+                auth.Success,
+                "a second in-flight data request is rejected");
+            Assert.Equal("HY010", auth.SqlState);
+            Assert.Empty(auth.Methods);
+            Assert.Empty(auth.Diagnostics);
+            Assert.Equal(2, callsWhileGated);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    [Fact]
     public async Task ClientRpcCancellationKeepsTheDataSlotBusyUntilTheHandlerReturns()
     {
         using TestPki pki = TestPki.Generate();
@@ -999,6 +1213,22 @@ public sealed class GrpcServerTests
     }
 
     [Fact]
+    public async Task PolicyDenyBrowseConnectReturns42000BrowseConnectReply()
+    {
+        using TestPki pki = TestPki.Generate();
+        Response response = await RunDenied(pki, RequestBrowseConnect(12, 5));
+        Assert.Equal(12UL, response.RequestId);
+        Assert.Equal(Response.BodyOneofCase.BrowseConnect, response.BodyCase);
+        BrowseConnectResponse browse = response.BrowseConnect;
+        Assert.False(browse.Success);
+        Assert.Equal("42000", browse.SqlState);
+        Assert.Equal(Denied, browse.ErrorMessage);
+        Assert.False(browse.Complete);
+        Assert.Equal(string.Empty, browse.OutConnectionString);
+        Assert.Empty(browse.Diagnostics);
+    }
+
+    [Fact]
     public async Task PolicyDeniesSetPosWith42000()
     {
         using TestPki pki = TestPki.Generate();
@@ -1506,6 +1736,34 @@ public sealed class GrpcServerTests
             RefreshAuth = new RefreshAuthRequest
             {
                 ConnectionId = connectionId,
+            },
+        };
+    }
+
+    private static Request RequestBrowseConnect(ulong requestId, ulong connectionId)
+    {
+        return new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = requestId,
+            BrowseConnect = new BrowseConnectRequest
+            {
+                ConnectionId = connectionId,
+                InConnectionString = "DSN=x",
+            },
+        };
+    }
+
+    private static Request RequestAuthConfig(ulong requestId, ulong connectionId)
+    {
+        return new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = requestId,
+            AuthConfig = new AuthConfigRequest
+            {
+                ConnectionId = connectionId,
+                ConnectionString = "DSN=x",
             },
         };
     }

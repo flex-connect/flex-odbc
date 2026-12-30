@@ -10,11 +10,12 @@ use flex_odbc_proto::tonic::Code;
 use flex_odbc_proto::tonic::Request as TonicRequest;
 use flex_odbc_proto::tonic::transport::Channel;
 use flex_odbc_proto::{
-    AttributeResponse, CancelRequest, ConnectRequest, DescribeParamRequest, DescribeParamResponse,
-    DisconnectRequest, EnumerateRequest, EnumerateResponse, FreeConnectRequest, GetInfoRequest,
-    GetInfoResponse, HelloRequest, HelloResponse, MoreResultsRequest, OperationResponse,
-    OperationStatus, PrepareRequest, RefreshAuthRequest, RefreshAuthResponse, Request, Response,
-    SetAttributeRequest, SetPosRequest, request, response,
+    AttributeResponse, AuthConfigRequest, AuthConfigResponse, BrowseConnectRequest,
+    BrowseConnectResponse, CancelRequest, ConnectRequest, DescribeParamRequest,
+    DescribeParamResponse, DisconnectRequest, EnumerateRequest, EnumerateResponse,
+    FreeConnectRequest, GetInfoRequest, GetInfoResponse, HelloRequest, HelloResponse,
+    MoreResultsRequest, OperationResponse, OperationStatus, PrepareRequest, RefreshAuthRequest,
+    RefreshAuthResponse, Request, Response, SetAttributeRequest, SetPosRequest, request, response,
 };
 use prost::Message;
 
@@ -1973,6 +1974,26 @@ fn refresh_auth_request(request_id: u64, connection_id: u64) -> Request {
     )
 }
 
+fn browse_connect_request(request_id: u64, connection_id: u64) -> Request {
+    request(
+        request_id,
+        request::Body::BrowseConnect(BrowseConnectRequest {
+            connection_id,
+            in_connection_string: "DSN=x".to_owned(),
+        }),
+    )
+}
+
+fn auth_config_request(request_id: u64, connection_id: u64) -> Request {
+    request(
+        request_id,
+        request::Body::AuthConfig(AuthConfigRequest {
+            connection_id,
+            connection_string: "DSN=x".to_owned(),
+        }),
+    )
+}
+
 fn set_pos_request(request_id: u64, connection_id: u64, statement_id: u64) -> Request {
     request(
         request_id,
@@ -2047,6 +2068,20 @@ fn refresh_auth_reply(response: &Response) -> &RefreshAuthResponse {
     match &response.body {
         Some(response::Body::RefreshAuth(refresh)) => refresh,
         _ => panic!("expected a refresh_auth reply, got another body"),
+    }
+}
+
+fn browse_connect_reply(response: &Response) -> &BrowseConnectResponse {
+    match &response.body {
+        Some(response::Body::BrowseConnect(browse)) => browse,
+        _ => panic!("expected a browse_connect reply, got another body"),
+    }
+}
+
+fn auth_config_reply(response: &Response) -> &AuthConfigResponse {
+    match &response.body {
+        Some(response::Body::AuthConfig(auth)) => auth,
+        _ => panic!("expected an auth_config reply, got another body"),
     }
 }
 
@@ -2250,6 +2285,20 @@ fn policy_denies_enumerate_with_42000() {
     assert_eq!(enumerate.error_message, DENIED);
     assert!(enumerate.names.is_empty());
     assert!(!enumerate.truncated);
+}
+
+#[test]
+fn policy_denies_browse_connect_with_42000_browse_connect_reply() {
+    let pki = TestPki::generate();
+    let response = run_denied(&pki, browse_connect_request(14, 5));
+    assert_eq!(response.request_id, 14);
+    let browse = browse_connect_reply(&response);
+    assert!(!browse.success);
+    assert_eq!(browse.sql_state, "42000");
+    assert_eq!(browse.error_message, DENIED);
+    assert!(!browse.complete);
+    assert!(browse.out_connection_string.is_empty());
+    assert!(browse.diagnostics.is_empty());
 }
 
 #[test]
@@ -3506,6 +3555,317 @@ fn zero_call_timeout_disables_the_server_deadline() {
                 "a zero call timeout disables the server deadline"
             );
             assert!(operation(&first).success);
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn cancel_of_browse_connect_reports_hy008_browse_connect_reply() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let gate = Gate::new();
+    let bound = bind(
+        config(&pki, Some(TOKEN), Duration::ZERO),
+        Factory::with_gate(&metrics, Mode::BlockOperations, &gate),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            call(&mut client, hello(1), Some(TOKEN))
+                .await
+                .expect("hello");
+
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            gate.watch(started_tx);
+            let mut worker = client.clone();
+            let original = tokio::spawn(async move {
+                call(&mut worker, browse_connect_request(2, 5), Some(TOKEN)).await
+            });
+            started_rx
+                .recv_timeout(WAIT)
+                .expect("the handler did not start");
+
+            let cancelled = call(&mut client, cancel(3, 2), Some(TOKEN))
+                .await
+                .expect("cancel reply");
+            let cancel = cancel_response(&cancelled);
+            assert!(cancel.accepted);
+            assert!(cancel.success);
+
+            let original = original
+                .await
+                .expect("the original call task")
+                .expect("the cancelled browse_connect answers");
+            gate.release();
+            let browse = browse_connect_reply(&original);
+            assert!(!browse.success);
+            assert_eq!(browse.sql_state, "HY008");
+            assert!(!browse.complete);
+            assert!(browse.out_connection_string.is_empty());
+            assert!(browse.diagnostics.is_empty());
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn busy_browse_connect_reports_hy010_browse_connect_reply() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let gate = Gate::new();
+    let bound = bind(
+        config(&pki, Some(TOKEN), Duration::ZERO),
+        Factory::with_gate(&metrics, Mode::BlockOperations, &gate),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            call(&mut client, hello(1), Some(TOKEN))
+                .await
+                .expect("hello");
+
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            gate.watch(started_tx);
+            let mut worker = client.clone();
+            let first = tokio::spawn(async move {
+                call(&mut worker, prepare_request(2, 1, 1), Some(TOKEN)).await
+            });
+            started_rx
+                .recv_timeout(WAIT)
+                .expect("the handler did not start");
+
+            let second = tokio::time::timeout(
+                WAIT,
+                call(&mut client, browse_connect_request(3, 5), Some(TOKEN)),
+            )
+            .await;
+            gate.release();
+            let first = first
+                .await
+                .expect("the first call task")
+                .expect("the first call answers");
+            assert!(operation(&first).success);
+            let second = second
+                .expect("a second data request must not block behind the first")
+                .expect("the second data request answers");
+            let browse = browse_connect_reply(&second);
+            assert!(!browse.success);
+            assert_eq!(browse.sql_state, "HY010");
+            assert!(!browse.complete);
+            assert!(browse.out_connection_string.is_empty());
+            assert!(browse.diagnostics.is_empty());
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn browse_connect_deadline_reports_hyt00_browse_connect_reply() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let gate = Gate::new();
+    let mut cfg = config(&pki, Some(TOKEN), Duration::ZERO);
+    cfg.call_timeout = Duration::from_millis(100);
+    let bound = bind(
+        cfg,
+        Factory::with_gate(&metrics, Mode::BlockOperations, &gate),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            call_bounded(&mut client, hello(1), Some(TOKEN))
+                .await
+                .expect("hello");
+
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            gate.watch(started_tx);
+            let mut worker = client.clone();
+            let first = tokio::spawn(async move {
+                call_bounded(&mut worker, browse_connect_request(2, 5), Some(TOKEN)).await
+            });
+            started_rx
+                .recv_timeout(WAIT)
+                .expect("the handler did not start");
+
+            let first = tokio::time::timeout(Duration::from_millis(800), first).await;
+            gate.release();
+            let first = first
+                .expect("the server deadline did not answer within 800 ms")
+                .expect("the first call task")
+                .expect("the first call answers");
+            let browse = browse_connect_reply(&first);
+            assert!(!browse.success);
+            assert_eq!(browse.sql_state, "HYT00");
+            assert!(!browse.complete);
+            assert!(browse.out_connection_string.is_empty());
+            assert!(browse.diagnostics.is_empty());
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn busy_auth_config_reports_hy010_auth_config_reply() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let gate = Gate::new();
+    let bound = bind(
+        config(&pki, Some(TOKEN), Duration::ZERO),
+        Factory::with_gate(&metrics, Mode::BlockOperations, &gate),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            call(&mut client, hello(1), Some(TOKEN))
+                .await
+                .expect("hello");
+
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            gate.watch(started_tx);
+            let mut worker = client.clone();
+            let first = tokio::spawn(async move {
+                call(&mut worker, prepare_request(2, 1, 1), Some(TOKEN)).await
+            });
+            started_rx
+                .recv_timeout(WAIT)
+                .expect("the handler did not start");
+
+            let second = tokio::time::timeout(
+                WAIT,
+                call(&mut client, auth_config_request(3, 5), Some(TOKEN)),
+            )
+            .await;
+            gate.release();
+            let first = first
+                .await
+                .expect("the first call task")
+                .expect("the first call answers");
+            assert!(operation(&first).success);
+            let second = second
+                .expect("a second data request must not block behind the first")
+                .expect("the second data request answers");
+            let auth = auth_config_reply(&second);
+            assert!(!auth.success);
+            assert_eq!(auth.sql_state, "HY010");
+            assert!(auth.methods.is_empty());
+            assert!(auth.diagnostics.is_empty());
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn cancel_of_auth_config_reports_hy008_auth_config_reply() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let gate = Gate::new();
+    let bound = bind(
+        config(&pki, Some(TOKEN), Duration::ZERO),
+        Factory::with_gate(&metrics, Mode::BlockOperations, &gate),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            call(&mut client, hello(1), Some(TOKEN))
+                .await
+                .expect("hello");
+
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            gate.watch(started_tx);
+            let mut worker = client.clone();
+            let original = tokio::spawn(async move {
+                call(&mut worker, auth_config_request(2, 5), Some(TOKEN)).await
+            });
+            started_rx
+                .recv_timeout(WAIT)
+                .expect("the handler did not start");
+
+            let cancelled = call(&mut client, cancel(3, 2), Some(TOKEN))
+                .await
+                .expect("cancel reply");
+            let cancel = cancel_response(&cancelled);
+            assert!(cancel.accepted);
+            assert!(cancel.success);
+
+            let original = original
+                .await
+                .expect("the original call task")
+                .expect("the cancelled auth_config answers");
+            gate.release();
+            let auth = auth_config_reply(&original);
+            assert!(!auth.success);
+            assert_eq!(auth.sql_state, "HY008");
+            assert!(auth.methods.is_empty());
+            assert!(auth.diagnostics.is_empty());
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn auth_config_deadline_reports_hyt00_auth_config_reply() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let gate = Gate::new();
+    let mut cfg = config(&pki, Some(TOKEN), Duration::ZERO);
+    cfg.call_timeout = Duration::from_millis(100);
+    let bound = bind(
+        cfg,
+        Factory::with_gate(&metrics, Mode::BlockOperations, &gate),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            call_bounded(&mut client, hello(1), Some(TOKEN))
+                .await
+                .expect("hello");
+
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            gate.watch(started_tx);
+            let mut worker = client.clone();
+            let first = tokio::spawn(async move {
+                call_bounded(&mut worker, auth_config_request(2, 5), Some(TOKEN)).await
+            });
+            started_rx
+                .recv_timeout(WAIT)
+                .expect("the handler did not start");
+
+            let first = tokio::time::timeout(Duration::from_millis(800), first).await;
+            gate.release();
+            let first = first
+                .expect("the server deadline did not answer within 800 ms")
+                .expect("the first call task")
+                .expect("the first call answers");
+            let auth = auth_config_reply(&first);
+            assert!(!auth.success);
+            assert_eq!(auth.sql_state, "HYT00");
+            assert!(auth.methods.is_empty());
+            assert!(auth.diagnostics.is_empty());
 
             drop(client);
             wait_live(&bound, 0).await;
