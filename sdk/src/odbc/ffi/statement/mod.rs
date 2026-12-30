@@ -1711,7 +1711,13 @@ mod tests {
         for value in [SQL_RD_ON, SQL_RD_OFF] {
             set_retrieve_data(value);
             assert_eq!(
-                install_result(&statement, result(), fetch_test_page(1..=32, false), 0, CursorType::ForwardOnly),
+                install_result(
+                    &statement,
+                    result(),
+                    fetch_test_page(1..=32, false),
+                    0,
+                    CursorType::ForwardOnly
+                ),
                 SQL_SUCCESS
             );
             // SAFETY: the statement token is live and connected.
@@ -1868,9 +1874,7 @@ mod tests {
             .iter()
             .map(|record| (record.state_str().to_owned(), record.row_number))
             .collect();
-        let expected: Vec<(String, i64)> = (1..=20)
-            .map(|row| ("01004".to_owned(), row))
-            .collect();
+        let expected: Vec<(String, i64)> = (1..=20).map(|row| ("01004".to_owned(), row)).collect();
         assert_eq!(summary, expected, "each row's warning keeps row order");
 
         free_connected_statement(env, dbc, stmt);
