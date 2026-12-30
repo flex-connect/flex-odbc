@@ -1,5 +1,7 @@
 package dev.flexconnect.odbc.server;
 
+import dev.flexconnect.odbc.proto.AuthConfigResponse;
+import dev.flexconnect.odbc.proto.BrowseConnectResponse;
 import dev.flexconnect.odbc.proto.CancelResponse;
 import dev.flexconnect.odbc.proto.Request;
 import dev.flexconnect.odbc.proto.Response;
@@ -219,6 +221,25 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
                 return ResponseFactory.attribute(
                     requestId,
                     ResponseFactory.attributeFailure(sqlState, message));
+            case AUTH_CONFIG:
+                return Response.newBuilder()
+                    .setProtocolVersion(ResponseFactory.PROTOCOL_VERSION)
+                    .setRequestId(requestId)
+                    .setAuthConfig(AuthConfigResponse.newBuilder()
+                        .setSuccess(false)
+                        .setSqlState(sqlState)
+                        .setErrorMessage(message)
+                        .build())
+                    .build();
+            case BROWSE_CONNECT:
+                return ResponseFactory.browseConnect(
+                    requestId,
+                    BrowseConnectResponse.newBuilder()
+                        .setSuccess(false)
+                        .setSqlState(sqlState)
+                        .setErrorMessage(message)
+                        .setComplete(false)
+                        .build());
             case REFRESH_AUTH:
                 return ResponseFactory.refreshAuth(
                     requestId,
@@ -410,6 +431,10 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
                 return ReplyShape.ATTRIBUTE;
             case REFRESH_AUTH:
                 return ReplyShape.REFRESH_AUTH;
+            case AUTH_CONFIG:
+                return ReplyShape.AUTH_CONFIG;
+            case BROWSE_CONNECT:
+                return ReplyShape.BROWSE_CONNECT;
             case ENUMERATE:
                 return ReplyShape.ENUMERATE;
             default:
@@ -437,6 +462,8 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
         GET_INFO,
         DESCRIBE_PARAM,
         ATTRIBUTE,
+        AUTH_CONFIG,
+        BROWSE_CONNECT,
         REFRESH_AUTH,
         ENUMERATE,
     }
