@@ -11,6 +11,7 @@ import dev.flexconnect.odbc.proto.ConnectRequest;
 import dev.flexconnect.odbc.proto.DisconnectRequest;
 import dev.flexconnect.odbc.proto.FreeConnectRequest;
 import dev.flexconnect.odbc.proto.FreeEnvRequest;
+import dev.flexconnect.odbc.proto.FreeStmtRequest;
 import dev.flexconnect.odbc.proto.HelloRequest;
 import dev.flexconnect.odbc.proto.Request;
 import dev.flexconnect.odbc.proto.Response;
@@ -191,6 +192,14 @@ final class GrpcTestSupport {
             .build();
     }
 
+    static Request freeStmt(long requestId) {
+        return Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(requestId)
+            .setFreeStmt(FreeStmtRequest.newBuilder())
+            .build();
+    }
+
     static Request allocConnect(long requestId) {
         return Request.newBuilder()
             .setProtocolVersion(1)
@@ -265,6 +274,19 @@ final class GrpcTestSupport {
             // deadline bounds a stuck call, not the connection handshake.
             SidecarGrpc.SidecarBlockingStub stub =
                 SidecarGrpc.newBlockingStub(channel)
+                    .withDeadlineAfter(10, TimeUnit.SECONDS);
+            if (token == null) {
+                return stub;
+            }
+            Metadata headers = new Metadata();
+            headers.put(AUTHORIZATION, "Bearer " + token);
+            return stub.withInterceptors(
+                MetadataUtils.newAttachHeadersInterceptor(headers));
+        }
+
+        SidecarGrpc.SidecarFutureStub futureStub(String token) {
+            SidecarGrpc.SidecarFutureStub stub =
+                SidecarGrpc.newFutureStub(channel)
                     .withDeadlineAfter(10, TimeUnit.SECONDS);
             if (token == null) {
                 return stub;

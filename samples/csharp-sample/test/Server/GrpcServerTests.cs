@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using FlexConnect.Odbc.Proto;
 using FlexOdbc.Sidecar.CSharp.Model;
@@ -333,6 +334,334 @@ public sealed class GrpcServerTests
         Response later = await GrpcTestSupport.Call(
             client, GrpcTestSupport.AllocEnv(4), GrpcTestSupport.Token);
         Assert.True(later.Operation.Success);
+    }
+
+    [Fact]
+    public async Task SecondDataRequestWhileOneIsInFlightIsHy010()
+    {
+        using TestPki pki = TestPki.Generate();
+        var gate = new TestGate();
+        var factory = new TestSessionFactory(TestMode.BlockOperations, gate);
+        using GrpcBoundServer bound = GrpcBoundServer.Bind(
+            GrpcTestSupport.Config(pki, GrpcTestSupport.Token),
+            factory);
+        using TestConnection connection = GrpcTestSupport.Connect(bound, pki);
+        var client = connection.Client;
+
+        Response hello = await GrpcTestSupport.Call(
+            client, GrpcTestSupport.Hello(1), GrpcTestSupport.Token);
+        Assert.True(hello.Hello.SupportsCancel);
+
+        Task<Response> first = GrpcTestSupport.Call(
+            client, GrpcTestSupport.AllocEnv(2), GrpcTestSupport.Token);
+        gate.WaitStarted(TimeSpan.FromSeconds(2));
+        try
+        {
+            Task<Response> second = GrpcTestSupport.Call(
+                client,
+                GrpcTestSupport.AllocEnv(3),
+                GrpcTestSupport.Token,
+                TimeSpan.FromSeconds(5));
+            Task completed = await Task.WhenAny(
+                second, Task.Delay(TimeSpan.FromSeconds(2)));
+            int callsWhileGated = factory.Metrics.Calls;
+
+            gate.Release();
+            Response firstResponse = await first;
+            Response secondResponse = await second;
+            Assert.True(
+                firstResponse.Operation.Success,
+                "the first call completes normally after the gate releases");
+            Assert.True(
+                ReferenceEquals(second, completed),
+                "the second data request must answer promptly instead of queueing behind the first");
+            Assert.False(
+                secondResponse.Operation.Success,
+                "a second in-flight data request is rejected");
+            Assert.Equal("HY010", secondResponse.Operation.SqlState);
+            Assert.Equal(2, callsWhileGated);
+            Assert.Equal(2, factory.Metrics.Calls);
+
+            Response third = await LaterDataRequest(client, 4);
+            Assert.True(third.Operation.Success);
+            Assert.Equal(3, factory.Metrics.Calls);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    [Fact]
+    public async Task CancelKeepsTheDataSlotBusyUntilTheHandlerReturns()
+    {
+        using TestPki pki = TestPki.Generate();
+        var gate = new TestGate();
+        var factory = new TestSessionFactory(TestMode.BlockOperations, gate);
+        using GrpcBoundServer bound = GrpcBoundServer.Bind(
+            GrpcTestSupport.Config(pki, GrpcTestSupport.Token),
+            factory);
+        using TestConnection connection = GrpcTestSupport.Connect(bound, pki);
+        var client = connection.Client;
+
+        Response hello = await GrpcTestSupport.Call(
+            client, GrpcTestSupport.Hello(1), GrpcTestSupport.Token);
+        Assert.True(hello.Hello.SupportsCancel);
+
+        Task<Response> original = GrpcTestSupport.Call(
+            client,
+            GrpcTestSupport.AllocEnv(2),
+            GrpcTestSupport.Token,
+            TimeSpan.FromSeconds(5));
+        gate.WaitStarted(TimeSpan.FromSeconds(2));
+        try
+        {
+            Response cancelled = await GrpcTestSupport.Call(
+                client, GrpcTestSupport.Cancel(3, 2), GrpcTestSupport.Token);
+            Assert.True(cancelled.Cancel.Accepted);
+            Assert.True(cancelled.Cancel.Success);
+            Response originalResponse = await original;
+            Assert.False(originalResponse.Operation.Success);
+            Assert.Equal("HY008", originalResponse.Operation.SqlState);
+
+            Task<Response> second = GrpcTestSupport.Call(
+                client,
+                GrpcTestSupport.AllocEnv(4),
+                GrpcTestSupport.Token,
+                TimeSpan.FromSeconds(5));
+            Task completed = await Task.WhenAny(
+                second, Task.Delay(TimeSpan.FromSeconds(2)));
+            int callsWhileGated = factory.Metrics.Calls;
+
+            Response secondCancel = await GrpcTestSupport.Call(
+                client, GrpcTestSupport.Cancel(5, 2), GrpcTestSupport.Token);
+            Assert.True(secondCancel.Cancel.Accepted);
+            Assert.True(secondCancel.Cancel.Success);
+
+            gate.Release();
+            Response secondResponse = await second;
+            Assert.True(
+                ReferenceEquals(second, completed),
+                "a second data request must answer HY010 while the cancelled handler still runs");
+            Assert.False(secondResponse.Operation.Success);
+            Assert.Equal("HY010", secondResponse.Operation.SqlState);
+            Assert.Equal(2, callsWhileGated);
+            Assert.Equal(2, factory.Metrics.Calls);
+
+            Response later = await LaterDataRequest(client, 6);
+            Assert.True(later.Operation.Success);
+            Assert.Equal(3, factory.Metrics.Calls);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    [Fact]
+    public async Task ClientRpcCancellationKeepsTheDataSlotBusyUntilTheHandlerReturns()
+    {
+        using TestPki pki = TestPki.Generate();
+        var gate = new TestGate();
+        var factory = new TestSessionFactory(TestMode.BlockOperations, gate);
+        using GrpcBoundServer bound = GrpcBoundServer.Bind(
+            GrpcTestSupport.Config(pki, GrpcTestSupport.Token),
+            factory);
+        using TestConnection connection = GrpcTestSupport.Connect(bound, pki);
+        var client = connection.Client;
+
+        Response hello = await GrpcTestSupport.Call(
+            client, GrpcTestSupport.Hello(1), GrpcTestSupport.Token);
+        Assert.True(hello.Hello.SupportsCancel);
+
+        using CancellationTokenSource rpcCancel = new();
+        Task<Response> abandoned = GrpcTestSupport.Call(
+            client,
+            GrpcTestSupport.AllocEnv(2),
+            GrpcTestSupport.Token,
+            TimeSpan.FromSeconds(30),
+            rpcCancel.Token);
+        gate.WaitStarted(TimeSpan.FromSeconds(2));
+        try
+        {
+            rpcCancel.Cancel();
+            Exception? failure = await Record.ExceptionAsync(() => abandoned);
+            Assert.NotNull(failure);
+            Assert.True(
+                failure is OperationCanceledException
+                    || (failure is RpcException rpc
+                        && rpc.StatusCode == StatusCode.Cancelled),
+                $"unexpected client cancellation failure: {failure}");
+
+            Task<Response> second = GrpcTestSupport.Call(
+                client,
+                GrpcTestSupport.AllocEnv(3),
+                GrpcTestSupport.Token,
+                TimeSpan.FromSeconds(5));
+            Task completed = await Task.WhenAny(
+                second, Task.Delay(TimeSpan.FromSeconds(2)));
+            int callsWhileGated = factory.Metrics.Calls;
+
+            gate.Release();
+            Response secondResponse = await second;
+            Assert.True(
+                ReferenceEquals(second, completed),
+                "a second data request must answer HY010 while the dropped handler still runs");
+            Assert.False(secondResponse.Operation.Success);
+            Assert.Equal("HY010", secondResponse.Operation.SqlState);
+            Assert.Equal(2, callsWhileGated);
+            Assert.Equal(2, factory.Metrics.Calls);
+
+            Response later = await LaterDataRequest(client, 4);
+            Assert.True(later.Operation.Success);
+            Assert.Equal(3, factory.Metrics.Calls);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    [Fact]
+    public async Task ExemptEntriesAreAdmittedWhileADataCallIsInFlight()
+    {
+        using TestPki pki = TestPki.Generate();
+        var gate = new TestGate();
+        var factory = new TestSessionFactory(TestMode.BlockOperations, gate);
+        using GrpcBoundServer bound = GrpcBoundServer.Bind(
+            GrpcTestSupport.Config(pki, GrpcTestSupport.Token),
+            factory);
+        using TestConnection connection = GrpcTestSupport.Connect(bound, pki);
+        var client = connection.Client;
+
+        Response hello = await GrpcTestSupport.Call(
+            client, GrpcTestSupport.Hello(1), GrpcTestSupport.Token);
+        Assert.True(hello.Hello.SupportsCancel);
+
+        Task<Response> first = GrpcTestSupport.Call(
+            client,
+            GrpcTestSupport.AllocEnv(2),
+            GrpcTestSupport.Token,
+            TimeSpan.FromSeconds(10));
+        gate.WaitStarted(TimeSpan.FromSeconds(2));
+        try
+        {
+            Task<Response> second = GrpcTestSupport.Call(
+                client,
+                GrpcTestSupport.AllocEnv(3),
+                GrpcTestSupport.Token,
+                TimeSpan.FromSeconds(5));
+            Task secondCompleted = await Task.WhenAny(
+                second, Task.Delay(TimeSpan.FromSeconds(2)));
+
+            Request[] exemptRequests =
+            {
+                GrpcTestSupport.Hello(4),
+                GrpcTestSupport.FreeStmt(5),
+                GrpcTestSupport.Disconnect(6, 1),
+                GrpcTestSupport.FreeConnect(7, 1),
+                GrpcTestSupport.FreeEnv(8),
+            };
+            Task<Response>[] exempt = exemptRequests
+                .Select(request => GrpcTestSupport.Call(
+                    client,
+                    request,
+                    GrpcTestSupport.Token,
+                    TimeSpan.FromSeconds(10)))
+                .ToArray();
+            Task<Response[]> all = Task.WhenAll(exempt);
+            Task completed = await Task.WhenAny(
+                all, Task.Delay(TimeSpan.FromMilliseconds(500)));
+            int callsWhileGated = factory.Metrics.Calls;
+
+            gate.Release();
+            Response firstResponse = await first;
+            Response secondResponse = await second;
+            Response[] exemptResponses = await all;
+            Assert.True(firstResponse.Operation.Success);
+            Assert.True(
+                ReferenceEquals(second, secondCompleted),
+                "alloc_env is a data request and must be rejected promptly");
+            Assert.False(secondResponse.Operation.Success);
+            Assert.Equal("HY010", secondResponse.Operation.SqlState);
+            Assert.True(
+                ReferenceEquals(all, completed),
+                "exempt entries must not be rejected with HY010 while a data call is in flight");
+            Assert.NotNull(exemptResponses[0].Hello);
+            for (int index = 1; index < exemptResponses.Length; index++)
+            {
+                Assert.True(exemptResponses[index].Operation.Success);
+            }
+            Assert.Equal(2, callsWhileGated);
+            Assert.Equal(7, factory.Metrics.Calls);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    [Fact]
+    public async Task DuplicateInFlightRequestIdIsStillFailedPrecondition()
+    {
+        using TestPki pki = TestPki.Generate();
+        var gate = new TestGate();
+        var factory = new TestSessionFactory(TestMode.BlockOperations, gate);
+        using GrpcBoundServer bound = GrpcBoundServer.Bind(
+            GrpcTestSupport.Config(pki, GrpcTestSupport.Token),
+            factory);
+        using TestConnection connection = GrpcTestSupport.Connect(bound, pki);
+        var client = connection.Client;
+
+        await GrpcTestSupport.Call(
+            client, GrpcTestSupport.Hello(1), GrpcTestSupport.Token);
+        Task<Response> first = GrpcTestSupport.Call(
+            client,
+            GrpcTestSupport.AllocEnv(2),
+            GrpcTestSupport.Token,
+            TimeSpan.FromSeconds(10));
+        gate.WaitStarted(TimeSpan.FromSeconds(2));
+        try
+        {
+            RpcException error = await Assert.ThrowsAsync<RpcException>(
+                () => GrpcTestSupport.Call(
+                    client,
+                    GrpcTestSupport.AllocEnv(2),
+                    GrpcTestSupport.Token,
+                    TimeSpan.FromSeconds(2)));
+            Assert.Equal(StatusCode.FailedPrecondition, error.StatusCode);
+            Assert.Equal(2, factory.Metrics.Calls);
+        }
+        finally
+        {
+            gate.Release();
+        }
+        Assert.True((await first).Operation.Success);
+    }
+
+    private static async Task<Response> LaterDataRequest(
+        ProtoSidecar.SidecarClient client,
+        ulong firstRequestId)
+    {
+        DateTime deadline = DateTime.UtcNow.AddSeconds(2);
+        ulong requestId = firstRequestId;
+        while (true)
+        {
+            Response response = await GrpcTestSupport.Call(
+                client,
+                GrpcTestSupport.AllocEnv(requestId),
+                GrpcTestSupport.Token);
+            if (response.Operation.Success)
+            {
+                return response;
+            }
+            Assert.Equal("HY010", response.Operation.SqlState);
+            Assert.True(
+                DateTime.UtcNow < deadline,
+                "the data slot was not released after the handler returned");
+            await Task.Delay(10);
+            requestId++;
+        }
     }
 
     [Fact]
