@@ -3,13 +3,16 @@
 use flex_odbc_proto::{
     AttributeScope, AuthConfigRequest, AuthMaterial, AuthMethod, CertificateAuth, CertificateStore,
     ConnectRequest, EndTranOperation, EndTranRequest, EnumerateRequest, EnumerateResponse,
-    EnumerateScope, GetAttributeRequest, GetInfoRequest, GetTablesRequest, GetTypeInfoRequest,
-    HelloRequest, IntegratedAuth, OAuth2Auth, RefreshAuthRequest, Request, SetAttributeRequest,
+    EnumerateScope, ExecDirectRequest, FetchRequest, GetAttributeRequest, GetInfoRequest,
+    GetTablesRequest, GetTypeInfoRequest, HelloRequest, IntegratedAuth, OAuth2Auth,
+    OperationResponse, Page, RefreshAuthRequest, Request, Row, SetAttributeRequest,
     StoreCertificate, auth_material, certificate_auth, request, response,
 };
 use flex_odbc_server::{CancelToken, ConnectionBackend, Router, SessionHandler, SessionReply};
+use prost::Message;
 
 use crate::test_support::{backend, router};
+use crate::{CUSTOMER_TYPES_SQL, LONGVARCHAR_20KB_SQL};
 
 fn invoke(router: &mut Router, request_id: u64, body: request::Body) -> SessionReply {
     SessionHandler::call(
@@ -486,5 +489,352 @@ fn router_advertises_type_info_and_dispatches_it() {
             assert!(reply.page.is_some());
         }
         _ => panic!("expected an operation reply, got another body"),
+    }
+}
+
+fn operation_response(
+    router: &mut Router,
+    request_id: u64,
+    body: request::Body,
+) -> OperationResponse {
+    match invoke(router, request_id, body).response.body {
+        Some(response::Body::Operation(reply)) => reply,
+        _ => panic!("expected an operation reply, got another body"),
+    }
+}
+
+fn exec_direct_page(
+    router: &mut Router,
+    request_id: u64,
+    connection_id: u64,
+    query: &str,
+    max_rows: u32,
+    max_bytes: u32,
+) -> Page {
+    let reply = operation_response(
+        router,
+        request_id,
+        request::Body::ExecDirect(ExecDirectRequest {
+            connection_id,
+            statement_id: 1,
+            query: query.to_owned(),
+            max_rows,
+            max_bytes,
+            ..Default::default()
+        }),
+    );
+    assert!(reply.success, "{}", reply.error_message);
+    reply.page.expect("exec_direct carries a page")
+}
+
+fn fetch_page(
+    router: &mut Router,
+    request_id: u64,
+    connection_id: u64,
+    max_rows: u32,
+    max_bytes: u32,
+) -> Page {
+    let reply = operation_response(
+        router,
+        request_id,
+        request::Body::Fetch(FetchRequest {
+            connection_id,
+            statement_id: 1,
+            max_rows,
+            max_bytes,
+            ..Default::default()
+        }),
+    );
+    assert!(reply.success, "{}", reply.error_message);
+    reply.page.expect("fetch carries a page")
+}
+
+fn type_info_page(
+    router: &mut Router,
+    request_id: u64,
+    connection_id: u64,
+    max_rows: u32,
+    max_bytes: u32,
+) -> Page {
+    let reply = operation_response(
+        router,
+        request_id,
+        request::Body::GetTypeInfo(GetTypeInfoRequest {
+            connection_id,
+            statement_id: 1,
+            data_type: 0,
+            max_rows,
+            max_bytes,
+        }),
+    );
+    assert!(reply.success, "{}", reply.error_message);
+    reply.page.expect("get_type_info carries a page")
+}
+
+fn page_len_with_rows(framing: &Page, rows: Vec<Row>) -> usize {
+    Page {
+        rows,
+        has_more: framing.has_more,
+        first_row: framing.first_row,
+        row_count: framing.row_count,
+    }
+    .encoded_len()
+}
+
+fn collect_remaining_rows(
+    router: &mut Router,
+    first_request_id: u64,
+    connection_id: u64,
+    first: Page,
+) -> Vec<Row> {
+    let mut rows = first.rows;
+    let mut has_more = first.has_more;
+    let mut request_id = first_request_id;
+    let mut pages = 0;
+    while has_more {
+        let next = fetch_page(router, request_id, connection_id, 0, 0);
+        request_id += 1;
+        rows.extend(next.rows);
+        has_more = next.has_more;
+        pages += 1;
+        assert!(pages < 100, "fetch loop did not terminate");
+    }
+    rows
+}
+
+#[test]
+fn exec_direct_respects_max_bytes_and_page_rows() {
+    let mut session = router();
+    let connection_id = connected(&mut session);
+
+    let baseline = exec_direct_page(&mut session, 1, connection_id, CUSTOMER_TYPES_SQL, 0, 0);
+    assert_eq!(baseline.rows.len(), 2);
+    assert!(baseline.has_more);
+
+    let one_row_len = page_len_with_rows(&baseline, vec![baseline.rows[0].clone()]);
+    let full_page_len = page_len_with_rows(&baseline, baseline.rows.clone());
+    assert!(one_row_len > 1);
+    assert_eq!(full_page_len, baseline.encoded_len());
+    assert!(full_page_len > one_row_len);
+
+    let max_bytes = u32::try_from(one_row_len).expect("page length fits u32");
+    let bounded = exec_direct_page(
+        &mut session,
+        2,
+        connection_id,
+        CUSTOMER_TYPES_SQL,
+        0,
+        max_bytes,
+    );
+    assert_eq!(bounded.rows.len(), 1);
+    assert!(bounded.has_more);
+    assert!(bounded.encoded_len() <= one_row_len);
+
+    let under = u32::try_from(one_row_len - 1).expect("page length fits u32");
+    let at_least_one =
+        exec_direct_page(&mut session, 3, connection_id, CUSTOMER_TYPES_SQL, 0, under);
+    assert_eq!(at_least_one.rows.len(), 1);
+    assert!(at_least_one.has_more);
+
+    let exact = u32::try_from(full_page_len).expect("page length fits u32");
+    let both = exec_direct_page(&mut session, 4, connection_id, CUSTOMER_TYPES_SQL, 0, exact);
+    assert_eq!(both.rows.len(), 2);
+    assert!(both.has_more);
+}
+
+#[test]
+fn exec_direct_byte_limit_splits_pages_without_loss() {
+    let mut baseline_router = router();
+    let baseline_connection = connected(&mut baseline_router);
+    let baseline_first = exec_direct_page(
+        &mut baseline_router,
+        1,
+        baseline_connection,
+        CUSTOMER_TYPES_SQL,
+        0,
+        0,
+    );
+    assert_eq!(baseline_first.rows.len(), 2);
+    let full_rows = collect_remaining_rows(
+        &mut baseline_router,
+        2,
+        baseline_connection,
+        baseline_first.clone(),
+    );
+    assert_eq!(full_rows.len(), 6);
+
+    let one_row_len = page_len_with_rows(&baseline_first, vec![baseline_first.rows[0].clone()]);
+    let full_page_len = page_len_with_rows(&baseline_first, baseline_first.rows.clone());
+    assert!(full_page_len > one_row_len);
+    let max_bytes = u32::try_from(one_row_len).expect("page length fits u32");
+
+    let mut split_router = router();
+    let split_connection = connected(&mut split_router);
+    let split = exec_direct_page(
+        &mut split_router,
+        1,
+        split_connection,
+        CUSTOMER_TYPES_SQL,
+        0,
+        max_bytes,
+    );
+    assert_eq!(split.rows.len(), 1);
+    assert!(split.has_more);
+    assert!(split.encoded_len() <= one_row_len);
+
+    let collected = collect_remaining_rows(&mut split_router, 2, split_connection, split);
+    assert_eq!(collected, full_rows);
+}
+
+#[test]
+fn fetch_respects_max_bytes_and_continuation() {
+    let mut baseline_router = router();
+    let baseline_connection = connected(&mut baseline_router);
+    let baseline_first = exec_direct_page(
+        &mut baseline_router,
+        1,
+        baseline_connection,
+        CUSTOMER_TYPES_SQL,
+        0,
+        0,
+    );
+    let full_rows =
+        collect_remaining_rows(&mut baseline_router, 2, baseline_connection, baseline_first);
+    assert_eq!(full_rows.len(), 6);
+
+    let mut probe_router = router();
+    let probe_connection = connected(&mut probe_router);
+    let first_row = exec_direct_page(
+        &mut probe_router,
+        1,
+        probe_connection,
+        CUSTOMER_TYPES_SQL,
+        1,
+        0,
+    );
+    assert_eq!(first_row.rows.len(), 1);
+    let fetch_baseline = fetch_page(&mut probe_router, 2, probe_connection, 0, 0);
+    assert_eq!(fetch_baseline.rows.len(), 2);
+    assert!(fetch_baseline.has_more);
+    let one_row_len = page_len_with_rows(&fetch_baseline, vec![fetch_baseline.rows[0].clone()]);
+    let full_fetch_len = page_len_with_rows(&fetch_baseline, fetch_baseline.rows.clone());
+    assert!(full_fetch_len > one_row_len);
+    let max_bytes = u32::try_from(one_row_len).expect("page length fits u32");
+
+    let mut bounded_router = router();
+    let bounded_connection = connected(&mut bounded_router);
+    let _ = exec_direct_page(
+        &mut bounded_router,
+        1,
+        bounded_connection,
+        CUSTOMER_TYPES_SQL,
+        1,
+        0,
+    );
+    let bounded_fetch = fetch_page(&mut bounded_router, 2, bounded_connection, 0, max_bytes);
+    assert_eq!(bounded_fetch.rows.len(), 1);
+    assert!(bounded_fetch.has_more);
+    assert!(bounded_fetch.encoded_len() <= one_row_len);
+
+    let mut under_router = router();
+    let under_connection = connected(&mut under_router);
+    let _ = exec_direct_page(
+        &mut under_router,
+        1,
+        under_connection,
+        CUSTOMER_TYPES_SQL,
+        1,
+        0,
+    );
+    let under = u32::try_from(one_row_len - 1).expect("page length fits u32");
+    let at_least_one = fetch_page(&mut under_router, 2, under_connection, 0, under);
+    assert_eq!(at_least_one.rows.len(), 1);
+    assert!(at_least_one.has_more);
+
+    let mut continuation_router = router();
+    let continuation_connection = connected(&mut continuation_router);
+    let exec = exec_direct_page(
+        &mut continuation_router,
+        1,
+        continuation_connection,
+        CUSTOMER_TYPES_SQL,
+        1,
+        0,
+    );
+    assert_eq!(exec.rows.len(), 1);
+    let split = fetch_page(
+        &mut continuation_router,
+        2,
+        continuation_connection,
+        0,
+        max_bytes,
+    );
+    assert_eq!(split.rows.len(), 1);
+    let mut collected = exec.rows;
+    collected.extend(collect_remaining_rows(
+        &mut continuation_router,
+        3,
+        continuation_connection,
+        split,
+    ));
+    assert_eq!(collected, full_rows);
+}
+
+#[test]
+fn get_type_info_respects_max_bytes() {
+    let mut baseline_router = router();
+    let baseline_connection = connected(&mut baseline_router);
+    let baseline = type_info_page(&mut baseline_router, 1, baseline_connection, 0, 0);
+    assert_eq!(baseline.rows.len(), 2);
+    assert!(baseline.has_more);
+    assert!(baseline.row_count > 2);
+    let full_rows = collect_remaining_rows(
+        &mut baseline_router,
+        2,
+        baseline_connection,
+        baseline.clone(),
+    );
+    assert!(full_rows.len() > 2);
+
+    let one_row_len = page_len_with_rows(&baseline, vec![baseline.rows[0].clone()]);
+    let full_page_len = page_len_with_rows(&baseline, baseline.rows.clone());
+    assert!(full_page_len > one_row_len);
+    let max_bytes = u32::try_from(one_row_len).expect("page length fits u32");
+
+    let mut session = router();
+    let connection_id = connected(&mut session);
+    let bounded = type_info_page(&mut session, 1, connection_id, 0, max_bytes);
+    assert_eq!(bounded.rows.len(), 1);
+    assert!(bounded.has_more);
+    assert!(bounded.encoded_len() <= one_row_len);
+    assert_eq!(bounded.first_row, baseline.first_row);
+    assert_eq!(bounded.row_count, baseline.row_count);
+
+    let under = u32::try_from(one_row_len - 1).expect("page length fits u32");
+    let at_least_one = type_info_page(&mut session, 2, connection_id, 0, under);
+    assert_eq!(at_least_one.rows.len(), 1);
+    assert!(at_least_one.has_more);
+
+    let mut split_router = router();
+    let split_connection = connected(&mut split_router);
+    let split = type_info_page(&mut split_router, 1, split_connection, 0, max_bytes);
+    assert_eq!(split.rows.len(), 1);
+    let collected = collect_remaining_rows(&mut split_router, 2, split_connection, split);
+    assert_eq!(collected, full_rows);
+}
+
+#[test]
+fn longvarchar_row_larger_than_max_bytes_is_a_one_row_page() {
+    let mut session = router();
+    let connection_id = connected(&mut session);
+    let page = exec_direct_page(&mut session, 1, connection_id, LONGVARCHAR_20KB_SQL, 0, 16);
+    assert_eq!(page.rows.len(), 1);
+    assert!(!page.has_more);
+    assert!(page.encoded_len() > 16);
+    let cell = page.rows[0].cells[0].clone();
+    let value = cell.value.expect("text value");
+    match value.kind {
+        Some(flex_odbc_proto::value::Kind::Text(text)) => assert_eq!(text.len(), 20_000),
+        other => panic!("expected text value, got {other:?}"),
     }
 }
