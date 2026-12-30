@@ -1331,6 +1331,70 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_the_head_slot_waiter_releases_the_next_ticket_waiter() {
+        let session = Session::new();
+        let held = session.request_slot();
+        let deadline = || Instant::now() + Duration::from_secs(10);
+        let budget = Duration::from_secs(10);
+        let head_queued = session.enqueue(CancelTarget::Connection(7));
+        let next_queued = session.enqueue(CancelTarget::Connection(8));
+
+        let wait_for_waiters = |count: usize| {
+            let started = Instant::now();
+            while lock(&session.slot.state).waiters.len() != count {
+                assert!(
+                    started.elapsed() < Duration::from_secs(5),
+                    "slot waiter queue never reached {count} tickets"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        std::thread::scope(|scope| {
+            let head = scope.spawn(|| {
+                let result = session.acquire_until(deadline(), budget, Some(head_queued.flag()));
+                result.map(|_guard| ())
+            });
+            wait_for_waiters(1);
+
+            let next = scope.spawn(|| {
+                let result = session.acquire_until(deadline(), budget, Some(next_queued.flag()));
+                result.map(|_guard| ())
+            });
+            wait_for_waiters(2);
+
+            let cancel_started = Instant::now();
+            assert!(
+                session.cancel_queued(CancelTarget::Connection(7)),
+                "the cancel must find the queued head waiter"
+            );
+            let head_result = head.join().expect("head waiter thread");
+            assert!(
+                matches!(&head_result, Err(IpcError::Cancelled)),
+                "the head waiter reports cancellation, got {head_result:?}"
+            );
+            assert!(
+                cancel_started.elapsed() < Duration::from_secs(2),
+                "the cancelled head waiter returned after {:?}",
+                cancel_started.elapsed()
+            );
+
+            let release_started = Instant::now();
+            drop(held);
+            let next_result = next.join().expect("next waiter thread");
+            assert!(
+                next_result.is_ok(),
+                "the next ticket waiter takes the freed slot, got {next_result:?}"
+            );
+            assert!(
+                release_started.elapsed() < Duration::from_secs(2),
+                "the next ticket waiter acquired after {:?}",
+                release_started.elapsed()
+            );
+        });
+    }
+
+    #[test]
     fn try_acquire_returns_none_while_another_request_holds_the_slot() {
         let session = Session::new();
         assert!(
