@@ -24,9 +24,11 @@ Do not open a public issue for a security vulnerability; follow
 
 ## Making Changes
 1. Create a new branch for your changes. Work in a dedicated worktree under
-   `.worktrees/lane<N>` rather than on local `main`:
+   `.worktrees/<slug>` rather than on local `main` (`.worktrees/lane1` and
+   `.worktrees/lane2` belong to the repository's task runner; pick your own
+   slug):
    ```powershell
-   git worktree add .worktrees/lane1 -b my-new-feature origin/main
+   git worktree add .worktrees/my-new-feature -b my-new-feature origin/main
    ```
 2. Make your changes and commit them with descriptive messages:
    ```powershell

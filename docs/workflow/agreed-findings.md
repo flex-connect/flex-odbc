@@ -670,8 +670,10 @@ through the normal roles; this task does not queue follow-ups (the dependent
   name (for example `.worktrees/<slug>`) and note that `lane1`/`lane2` belong
   to the runner.
 - Scope: one docs-only PR.
-- Status: open (from the Grok review reconciliation, Grok 2026-12-24 m4;
-  re-verified at HEAD `6561b2ee`).
+- Status: fixed (2026-12-30, task W27): `CONTRIBUTING.md` now points
+  contributors at `.worktrees/<slug>` and notes that `.worktrees/lane1` and
+  `.worktrees/lane2` belong to the runner. From the Grok review reconciliation,
+  Grok 2026-12-24 m4; re-verified at HEAD `6561b2ee`.
 
 ### W28 — low — `CLAUDE.md` clippy command omits `--exclude flex-odbc-perf`
 
@@ -1327,7 +1329,7 @@ other than W5 and W11.
 | M4 | W24 | medium | Loaded ODBC rule was stale for `SQL_ATTR_MAX_LENGTH` and async | fixed |
 | M9 | W25 | medium | Risky-path list for the second-family trigger misses security paths | fixed |
 | m1 | W26 | low | CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1` | fixed |
-| m4 | W27 | low | `CONTRIBUTING.md` tells contributors to use `.worktrees/lane<N>` | open |
+| m4 | W27 | low | `CONTRIBUTING.md` tells contributors to use `.worktrees/lane<N>` | fixed |
 | m5 | W28 | low | `CLAUDE.md` clippy command omits `--exclude flex-odbc-perf` | open |
 | m6 | W29 | low | PR template and `task-reviewer.md` still say record deferrals in `docs/deferred.md` | open |
 | m7 | W30 | low | `Test-ReviewerTreeUnchanged` returns OK without checking working-tree status after a recorded fix | open |
@@ -1474,8 +1476,10 @@ findings.
   contributor-owned worktree name (for example `.worktrees/<slug>`) and note
   that `lane1`/`lane2` belong to the runner.
 - **Scope.** One docs-only PR.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 m4);
-  re-verified at HEAD `6561b2ee`.
+- **Status.** fixed (2026-12-30, task W27): `CONTRIBUTING.md` now points
+  contributors at `.worktrees/<slug>` and notes that `.worktrees/lane1` and
+  `.worktrees/lane2` belong to the runner. From the Grok review reconciliation
+  (Grok 2026-12-24 m4); re-verified at HEAD `6561b2ee`.
 
 #### W28 — m5 — Low — `CLAUDE.md` clippy command omits `--exclude flex-odbc-perf`
 
