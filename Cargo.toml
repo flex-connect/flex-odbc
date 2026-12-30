@@ -22,6 +22,9 @@ edition = "2024"
 rust-version = "1.100.1"
 license = "Apache-2.0"
 
+# Standalone crates (`fuzz`, `installer/custom-action`, `tools/dm-proxy`) are
+# separate workspaces and mirror these tables directly; the
+# `workspace_lints` test enforces the mirror.
 [workspace.lints.rust]
 # Every operation inside an `unsafe fn` needs its own `unsafe` block, so each
 # one carries an auditable SAFETY comment.
