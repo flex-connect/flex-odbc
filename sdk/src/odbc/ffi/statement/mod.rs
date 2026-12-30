@@ -1794,6 +1794,230 @@ mod tests {
         free_connected_statement(env, dbc, stmt);
     }
 
+    /// A sidecar that advertises a static cursor, bookmarks, `set_pos`, and
+    /// bulk operations, and answers a bulk request with one successful row per
+    /// sent row.
+    struct BulkFetchStub;
+
+    #[async_trait]
+    impl SidecarService for BulkFetchStub {
+        async fn call(
+            &self,
+            request: TonicRequest<Request>,
+        ) -> Result<TonicResponse<Response>, Status> {
+            let request = request.into_inner();
+            let request_id = request.request_id;
+            let body = match &request.body {
+                Some(request::Body::Hello(_)) => response::Body::Hello(HelloResponse {
+                    version: PROTOCOL_VERSION,
+                    implementation: "bulk-allocation-test".to_owned(),
+                    supports_static_cursor: true,
+                    supports_bookmarks: true,
+                    supports_set_pos: true,
+                    supports_bulk_operations: true,
+                    ..Default::default()
+                }),
+                Some(request::Body::AllocEnv(_)) => response::Body::Operation(OperationResponse {
+                    success: true,
+                    ..Default::default()
+                }),
+                Some(request::Body::Bulk(bulk)) => {
+                    let bulk_rows = bulk
+                        .rows
+                        .iter()
+                        .map(|row| BulkRowResult {
+                            success: true,
+                            row: Some(fetch_test_row(row.row_number as i64)),
+                            ..Default::default()
+                        })
+                        .collect();
+                    response::Body::Operation(OperationResponse {
+                        success: true,
+                        bulk_rows,
+                        ..Default::default()
+                    })
+                }
+                _ => response::Body::Operation(OperationResponse {
+                    success: true,
+                    ..Default::default()
+                }),
+            };
+            Ok(TonicResponse::new(Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id,
+                body: Some(body),
+            }))
+        }
+    }
+
+    /// A connected statement with a plaintext bulk-capable test sidecar.
+    fn bulk_stub_environment() -> (handles::EnvId, handles::DbcId, handles::StmtId, TestServer) {
+        let server = TestServer::start(BulkFetchStub);
+        let sidecar =
+            Arc::new(Sidecar::connect_grpc_plaintext(server.endpoint()).expect("sidecar"));
+        let next_request_id = crate::sidecar::run_handshake(&*sidecar, 0, WAIT).expect("handshake");
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("environment");
+        let plan = GrpcClientPlan {
+            uri_host: "127.0.0.1".to_owned(),
+            port: 1,
+            server_name: "localhost".to_owned(),
+            loopback: true,
+            cert_pem: None,
+            key_pem: None,
+            token: None,
+            token_property: None,
+            idle_timeout: None,
+            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
+            pin: None,
+            launch: None,
+        };
+        env.install_sidecar(sidecar, plan, next_request_id);
+        let dbc = handles::alloc_dbc(env_id, handles::WireConnId::new(1)).expect("dbc");
+        handles::get_dbc(dbc).expect("dbc").mark_connected();
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        (env_id, dbc, stmt, server)
+    }
+
+    /// A multi-row bulk refresh must not allocate a `DiagSink` per row.
+    #[test]
+    fn a_bulk_refresh_does_not_allocate_a_diag_sink_per_row() {
+        use crate::odbc::convert::alloc_counter::count_allocations;
+
+        let (env, dbc, stmt, _server) = bulk_stub_environment();
+        let statement = handles::get_stmt(stmt).expect("stmt");
+
+        let mut values = [0i32; 32];
+        let mut indicators: [SQLLEN; 32] = [0; 32];
+        // SAFETY: the statement token is live and connected; the bound arrays
+        // outlive every refresh below and are sized for the rowset.
+        assert_eq!(
+            unsafe {
+                SQLBindCol(
+                    handles::to_handle(stmt.get()),
+                    1,
+                    SQL_C_SLONG,
+                    values.as_mut_ptr().cast(),
+                    std::mem::size_of::<i32>() as SQLLEN,
+                    indicators.as_mut_ptr(),
+                )
+            },
+            SQL_SUCCESS
+        );
+
+        let set_retrieve_data = |value: isize| {
+            // SAFETY: integer statement attributes are passed by value in
+            // ValuePtr.
+            assert_eq!(
+                unsafe {
+                    SQLSetStmtAttr(
+                        handles::to_handle(stmt.get()),
+                        SQL_ATTR_RETRIEVE_DATA,
+                        value as SQLPOINTER,
+                        0,
+                    )
+                },
+                SQL_SUCCESS
+            );
+        };
+
+        // Install a static page of `rowset` rows, position the first rowset
+        // element, and run a multi-row `SQLSetPos(SQL_REFRESH)`.
+        let refresh = |rowset: usize| -> (SQLRETURN, usize) {
+            let result = flex_odbc_proto::Result {
+                columns: vec![fetch_test_column()],
+            };
+            let page = Page {
+                first_row: 1,
+                row_count: rowset as u64,
+                ..fetch_test_page(1..=rowset as i64, false)
+            };
+            assert_eq!(
+                install_result(&statement, result, page, 0, CursorType::Static),
+                SQL_SUCCESS
+            );
+            {
+                let (mut cursor, generation) = statement.take_cursor();
+                let result_set = cursor.as_mut().expect("result set");
+                result_set.cursor.set_position(RowsetPosition::At(1));
+                statement.restore_cursor(cursor, generation);
+            }
+            // SAFETY: integer statement attributes are passed by value in
+            // ValuePtr.
+            assert_eq!(
+                unsafe {
+                    SQLSetStmtAttr(
+                        handles::to_handle(stmt.get()),
+                        SQL_ATTR_ROW_ARRAY_SIZE,
+                        rowset as SQLPOINTER,
+                        0,
+                    )
+                },
+                SQL_SUCCESS
+            );
+            // SAFETY: the statement token is live and connected.
+            count_allocations(|| unsafe {
+                SQLSetPos(
+                    handles::to_handle(stmt.get()),
+                    0,
+                    SQL_REFRESH,
+                    SQL_LOCK_NO_CHANGE,
+                )
+            })
+        };
+
+        // Warm the per-call buffers for both retrieval modes and both rowset
+        // sizes before counting.
+        for value in [SQL_RD_ON, SQL_RD_OFF] {
+            set_retrieve_data(value);
+            for rowset in [32, 8] {
+                let (return_code, _) = refresh(rowset);
+                assert_eq!(return_code, SQL_SUCCESS);
+            }
+        }
+
+        // `SQL_RD_OFF` sends the same request and applies the same per-row
+        // results, but `write_fetched_row` returns before writing the bound
+        // row, so the difference is the per-row diagnostic work.
+        let measure = |rowset: usize| -> (usize, usize) {
+            set_retrieve_data(SQL_RD_ON);
+            let (return_code, retrieving) = refresh(rowset);
+            assert_eq!(return_code, SQL_SUCCESS);
+            set_retrieve_data(SQL_RD_OFF);
+            let (return_code, skipping) = refresh(rowset);
+            assert_eq!(return_code, SQL_SUCCESS);
+            (retrieving, skipping)
+        };
+
+        let (large_retrieving, large_skipping) = measure(32);
+        assert_eq!(
+            values,
+            std::array::from_fn(|index| (index + 1) as i32),
+            "the refreshed rowset's bound values are written"
+        );
+        let (small_retrieving, small_skipping) = measure(8);
+        assert_eq!(
+            values[..8],
+            [1, 2, 3, 4, 5, 6, 7, 8],
+            "the shorter refreshed rowset's bound values are written"
+        );
+
+        let large_diagnostic = large_retrieving.saturating_sub(large_skipping);
+        let small_diagnostic = small_retrieving.saturating_sub(small_skipping);
+        assert!(
+            large_diagnostic <= 2,
+            "a 32-row bulk refresh spent {large_diagnostic} extra allocations on diagnostics \
+             ({large_retrieving} with retrieval vs {large_skipping} without)"
+        );
+        assert!(
+            large_diagnostic <= small_diagnostic + 1,
+            "bulk diagnostic allocations scale with the row count: {large_diagnostic} for 32 \
+             rows vs {small_diagnostic} for 8"
+        );
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
     /// A multi-row fetch keeps each row's warning records in row order.
     #[test]
     fn a_multi_row_fetch_posts_row_warnings_in_order() {

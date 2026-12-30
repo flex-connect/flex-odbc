@@ -1548,6 +1548,38 @@ mod tests {
     }
 
     #[test]
+    fn reset_for_row_clears_the_sink_and_applies_its_cap() {
+        let sink = DiagSink::new();
+        sink.set("HY000", 7, "old");
+        assert_eq!(sink.last_return_code(), SQL_ERROR);
+        sink.reset_for_row(MAX_RECORDS + 4);
+        assert!(sink.is_empty(), "reset_for_row clears the records");
+        assert_eq!(sink.last_return_code(), SQL_SUCCESS);
+
+        for index in 1..=(MAX_RECORDS + 6) {
+            sink.push(
+                Severity::Error,
+                "HY000",
+                index as i32,
+                format!("record {index}"),
+            );
+        }
+        let records = sink.take_records();
+        assert_eq!(records.len(), MAX_RECORDS + 4, "the row cap is applied");
+        assert_eq!(records[0].message, "record 3");
+        assert_eq!(records[MAX_RECORDS + 3].message, "record 22");
+        assert!(sink.is_empty(), "take_records drains the sink");
+        assert!(sink.take_records().is_empty(), "a drained sink stays empty");
+
+        // The cap never drops below MAX_RECORDS.
+        sink.reset_for_row(1);
+        for index in 1..=(MAX_RECORDS + 2) {
+            sink.push(Severity::Error, "HY000", 0, format!("small {index}"));
+        }
+        assert_eq!(sink.len(), MAX_RECORDS);
+    }
+
+    #[test]
     fn record_returns_one_record_by_index() {
         let sink = DiagSink::new();
         sink.set("HY000", 1, "first");

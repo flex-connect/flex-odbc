@@ -1220,9 +1220,6 @@ fn row_mark(status: SQLUSMALLINT, warning: bool) -> RowMark {
     }
 }
 
-/// Apply one successful `BulkRowResult` to the host state and return its row
-/// status mark. Returns `None` after recording `HY000` when a refresh result
-/// omits its row.
 /// Shared inputs for mapping one successful bulk row result.
 struct RowResultContext<'a> {
     stmt: &'a handles::Statement,
@@ -1231,6 +1228,9 @@ struct RowResultContext<'a> {
     row_diags: &'a DiagSink,
 }
 
+/// Apply one successful `BulkRowResult` to the host state and return its row
+/// status mark. Returns `None` after recording `HY000` when a refresh result
+/// omits its row.
 fn row_result_mark(
     context: &RowResultContext<'_>,
     sent_row: &SentRow,
