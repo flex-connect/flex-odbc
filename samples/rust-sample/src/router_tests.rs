@@ -527,6 +527,31 @@ fn exec_direct_page(
     reply.page.expect("exec_direct carries a page")
 }
 
+fn exec_direct_static_page(
+    router: &mut Router,
+    request_id: u64,
+    connection_id: u64,
+    query: &str,
+    max_rows: u32,
+    max_bytes: u32,
+) -> Page {
+    let reply = operation_response(
+        router,
+        request_id,
+        request::Body::ExecDirect(ExecDirectRequest {
+            connection_id,
+            statement_id: 1,
+            query: query.to_owned(),
+            max_rows,
+            max_bytes,
+            static_cursor: true,
+            ..Default::default()
+        }),
+    );
+    assert!(reply.success, "{}", reply.error_message);
+    reply.page.expect("exec_direct carries a page")
+}
+
 fn fetch_page(
     router: &mut Router,
     request_id: u64,
@@ -542,6 +567,32 @@ fn fetch_page(
             statement_id: 1,
             max_rows,
             max_bytes,
+            ..Default::default()
+        }),
+    );
+    assert!(reply.success, "{}", reply.error_message);
+    reply.page.expect("fetch carries a page")
+}
+
+fn fetch_bookmark_page(
+    router: &mut Router,
+    request_id: u64,
+    connection_id: u64,
+    max_rows: u32,
+    max_bytes: u32,
+    bookmark: u64,
+    bookmark_offset: i64,
+) -> Page {
+    let reply = operation_response(
+        router,
+        request_id,
+        request::Body::Fetch(FetchRequest {
+            connection_id,
+            statement_id: 1,
+            max_rows,
+            max_bytes,
+            bookmark,
+            bookmark_offset,
             ..Default::default()
         }),
     );
@@ -821,6 +872,267 @@ fn get_type_info_respects_max_bytes() {
     assert_eq!(split.rows.len(), 1);
     let collected = collect_remaining_rows(&mut split_router, 2, split_connection, split);
     assert_eq!(collected, full_rows);
+}
+
+#[test]
+fn static_cursor_and_bookmark_fetch_respect_max_bytes() {
+    let mut session = router();
+    let connection_id = connected(&mut session);
+    let baseline =
+        exec_direct_static_page(&mut session, 1, connection_id, CUSTOMER_TYPES_SQL, 0, 0);
+    assert_eq!(baseline.rows.len(), 2);
+    assert!(baseline.has_more);
+    assert_eq!(baseline.first_row, 1);
+    assert_eq!(baseline.row_count, 6);
+    assert_eq!(
+        baseline
+            .rows
+            .iter()
+            .map(|row| row.bookmark)
+            .collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+
+    // A forward fetch on a static cursor keeps the snapshot framing and
+    // bookmarks, starting at the next absolute row.
+    let mut probe_router = router();
+    let probe_connection = connected(&mut probe_router);
+    let exec_one = exec_direct_static_page(
+        &mut probe_router,
+        1,
+        probe_connection,
+        CUSTOMER_TYPES_SQL,
+        1,
+        0,
+    );
+    assert_eq!(exec_one.rows.len(), 1);
+    assert_eq!(exec_one.first_row, 1);
+    assert_eq!(exec_one.row_count, 6);
+    assert_eq!(exec_one.rows[0].bookmark, 1);
+    let fetch_baseline = fetch_page(&mut probe_router, 2, probe_connection, 0, 0);
+    assert_eq!(fetch_baseline.rows.len(), 2);
+    assert!(fetch_baseline.has_more);
+    assert_eq!(fetch_baseline.first_row, 2);
+    assert_eq!(fetch_baseline.row_count, 6);
+    assert_eq!(
+        fetch_baseline
+            .rows
+            .iter()
+            .map(|row| row.bookmark)
+            .collect::<Vec<_>>(),
+        vec![2, 3]
+    );
+    let one_row_len = page_len_with_rows(&fetch_baseline, vec![fetch_baseline.rows[0].clone()]);
+    let full_page_len = page_len_with_rows(&fetch_baseline, fetch_baseline.rows.clone());
+    assert!(full_page_len > one_row_len);
+    let max_bytes = u32::try_from(one_row_len).expect("page length fits u32");
+
+    let mut bounded_router = router();
+    let bounded_connection = connected(&mut bounded_router);
+    let _ = exec_direct_static_page(
+        &mut bounded_router,
+        1,
+        bounded_connection,
+        CUSTOMER_TYPES_SQL,
+        1,
+        0,
+    );
+    let bounded = fetch_page(&mut bounded_router, 2, bounded_connection, 0, max_bytes);
+    assert_eq!(bounded.rows.len(), 1);
+    assert!(bounded.has_more);
+    assert_eq!(bounded.first_row, 2);
+    assert_eq!(bounded.row_count, 6);
+    assert_eq!(bounded.rows[0].bookmark, 2);
+    assert!(bounded.encoded_len() <= one_row_len);
+    let collected = collect_remaining_rows(&mut bounded_router, 3, bounded_connection, bounded);
+    assert_eq!(
+        collected.iter().map(|row| row.bookmark).collect::<Vec<_>>(),
+        vec![2, 3, 4, 5, 6]
+    );
+
+    let mut under_router = router();
+    let under_connection = connected(&mut under_router);
+    let _ = exec_direct_static_page(
+        &mut under_router,
+        1,
+        under_connection,
+        CUSTOMER_TYPES_SQL,
+        1,
+        0,
+    );
+    let under = u32::try_from(one_row_len - 1).expect("page length fits u32");
+    let at_least_one = fetch_page(&mut under_router, 2, under_connection, 0, under);
+    assert_eq!(at_least_one.rows.len(), 1);
+    assert!(at_least_one.has_more);
+    assert_eq!(at_least_one.first_row, 2);
+    assert_eq!(at_least_one.row_count, 6);
+    assert_eq!(at_least_one.rows[0].bookmark, 2);
+
+    let mut multi_router = router();
+    let multi_connection = connected(&mut multi_router);
+    let _ = exec_direct_static_page(
+        &mut multi_router,
+        1,
+        multi_connection,
+        CUSTOMER_TYPES_SQL,
+        1,
+        0,
+    );
+    let full = u32::try_from(full_page_len).expect("page length fits u32");
+    let multi = fetch_page(&mut multi_router, 2, multi_connection, 0, full);
+    assert_eq!(multi.rows.len(), 2);
+    assert!(multi.has_more);
+    assert_eq!(multi.first_row, 2);
+    assert_eq!(multi.row_count, 6);
+    assert_eq!(
+        multi
+            .rows
+            .iter()
+            .map(|row| row.bookmark)
+            .collect::<Vec<_>>(),
+        vec![2, 3]
+    );
+    assert!(multi.encoded_len() <= full_page_len);
+
+    // A bookmark fetch honours the same framing, bookmarks, and byte bound.
+    let mut bookmark_router = router();
+    let bookmark_connection = connected(&mut bookmark_router);
+    let _ = exec_direct_static_page(
+        &mut bookmark_router,
+        1,
+        bookmark_connection,
+        CUSTOMER_TYPES_SQL,
+        0,
+        0,
+    );
+    let bookmark_baseline =
+        fetch_bookmark_page(&mut bookmark_router, 2, bookmark_connection, 0, 0, 2, 0);
+    assert_eq!(bookmark_baseline.rows.len(), 2);
+    assert!(bookmark_baseline.has_more);
+    assert_eq!(bookmark_baseline.first_row, 2);
+    assert_eq!(bookmark_baseline.row_count, 6);
+    assert_eq!(
+        bookmark_baseline
+            .rows
+            .iter()
+            .map(|row| row.bookmark)
+            .collect::<Vec<_>>(),
+        vec![2, 3]
+    );
+    let bookmark_one_row_len =
+        page_len_with_rows(&bookmark_baseline, vec![bookmark_baseline.rows[0].clone()]);
+    let bookmark_full_len = page_len_with_rows(&bookmark_baseline, bookmark_baseline.rows.clone());
+    assert!(bookmark_full_len > bookmark_one_row_len);
+    let bookmark_max = u32::try_from(bookmark_one_row_len).expect("page length fits u32");
+
+    let mut bookmark_bounded_router = router();
+    let bookmark_bounded_connection = connected(&mut bookmark_bounded_router);
+    let _ = exec_direct_static_page(
+        &mut bookmark_bounded_router,
+        1,
+        bookmark_bounded_connection,
+        CUSTOMER_TYPES_SQL,
+        0,
+        0,
+    );
+    let bookmark_bounded = fetch_bookmark_page(
+        &mut bookmark_bounded_router,
+        2,
+        bookmark_bounded_connection,
+        0,
+        bookmark_max,
+        2,
+        0,
+    );
+    assert_eq!(bookmark_bounded.rows.len(), 1);
+    assert!(bookmark_bounded.has_more);
+    assert_eq!(bookmark_bounded.first_row, 2);
+    assert_eq!(bookmark_bounded.row_count, 6);
+    assert_eq!(bookmark_bounded.rows[0].bookmark, 2);
+    assert!(bookmark_bounded.encoded_len() <= bookmark_one_row_len);
+
+    let mut bookmark_under_router = router();
+    let bookmark_under_connection = connected(&mut bookmark_under_router);
+    let _ = exec_direct_static_page(
+        &mut bookmark_under_router,
+        1,
+        bookmark_under_connection,
+        CUSTOMER_TYPES_SQL,
+        0,
+        0,
+    );
+    let bookmark_under = u32::try_from(bookmark_one_row_len - 1).expect("page length fits u32");
+    let bookmark_at_least_one = fetch_bookmark_page(
+        &mut bookmark_under_router,
+        2,
+        bookmark_under_connection,
+        0,
+        bookmark_under,
+        2,
+        0,
+    );
+    assert_eq!(bookmark_at_least_one.rows.len(), 1);
+    assert!(bookmark_at_least_one.has_more);
+    assert_eq!(bookmark_at_least_one.first_row, 2);
+    assert_eq!(bookmark_at_least_one.row_count, 6);
+    assert_eq!(bookmark_at_least_one.rows[0].bookmark, 2);
+
+    let mut bookmark_multi_router = router();
+    let bookmark_multi_connection = connected(&mut bookmark_multi_router);
+    let _ = exec_direct_static_page(
+        &mut bookmark_multi_router,
+        1,
+        bookmark_multi_connection,
+        CUSTOMER_TYPES_SQL,
+        0,
+        0,
+    );
+    let bookmark_full = u32::try_from(bookmark_full_len).expect("page length fits u32");
+    let bookmark_multi = fetch_bookmark_page(
+        &mut bookmark_multi_router,
+        2,
+        bookmark_multi_connection,
+        0,
+        bookmark_full,
+        2,
+        0,
+    );
+    assert_eq!(bookmark_multi.rows.len(), 2);
+    assert!(bookmark_multi.has_more);
+    assert_eq!(bookmark_multi.first_row, 2);
+    assert_eq!(bookmark_multi.row_count, 6);
+    assert_eq!(
+        bookmark_multi
+            .rows
+            .iter()
+            .map(|row| row.bookmark)
+            .collect::<Vec<_>>(),
+        vec![2, 3]
+    );
+    assert!(bookmark_multi.encoded_len() <= bookmark_full_len);
+
+    // A bookmark offset resolves the same absolute row.
+    let mut offset_router = router();
+    let offset_connection = connected(&mut offset_router);
+    let _ = exec_direct_static_page(
+        &mut offset_router,
+        1,
+        offset_connection,
+        CUSTOMER_TYPES_SQL,
+        0,
+        0,
+    );
+    let offset = fetch_bookmark_page(&mut offset_router, 2, offset_connection, 0, 0, 1, 1);
+    assert_eq!(offset.first_row, 2);
+    assert_eq!(offset.row_count, 6);
+    assert_eq!(
+        offset
+            .rows
+            .iter()
+            .map(|row| row.bookmark)
+            .collect::<Vec<_>>(),
+        vec![2, 3]
+    );
 }
 
 #[test]

@@ -882,6 +882,49 @@ class RequestRouterTest {
         return routeOperation(request, backend);
     }
 
+    private static OperationResponse execDirectStatic(
+            H2Backend backend,
+            long connectionId,
+            long statementId,
+            String query,
+            int maxRows,
+            int maxBytes) {
+        Request request = Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(1)
+            .setExecDirect(ExecDirectRequest.newBuilder()
+                .setConnectionId(connectionId)
+                .setStatementId(statementId)
+                .setQuery(query)
+                .setMaxRows(maxRows)
+                .setStaticCursor(true)
+                .setMaxBytes(maxBytes))
+            .build();
+        return routeOperation(request, backend);
+    }
+
+    private static OperationResponse fetchBookmark(
+            H2Backend backend,
+            long connectionId,
+            long statementId,
+            int maxRows,
+            int maxBytes,
+            long bookmark,
+            long bookmarkOffset) {
+        Request request = Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(2)
+            .setFetch(FetchRequest.newBuilder()
+                .setConnectionId(connectionId)
+                .setStatementId(statementId)
+                .setMaxRows(maxRows)
+                .setMaxBytes(maxBytes)
+                .setBookmark(bookmark)
+                .setBookmarkOffset(bookmarkOffset))
+            .build();
+        return routeOperation(request, backend);
+    }
+
     private static OperationResponse execute(
             H2Backend backend,
             long connectionId,
@@ -1189,6 +1232,155 @@ class RequestRouterTest {
         assertTrue(atLeastOne.getSuccess(), atLeastOne.getSqlState());
         assertEquals(1, atLeastOne.getPage().getRowsCount());
         assertTrue(atLeastOne.getPage().getHasMore());
+    }
+
+    @Test
+    void staticCursorForwardFetchRespectsMaxBytes() {
+        H2Backend baselineBackend = TestData.backend();
+        long baselineConnection = connect(baselineBackend);
+        OperationResponse exec = execDirectStatic(
+            baselineBackend, baselineConnection, 1, CUSTOMER_IDS_SQL, 1, 0);
+        assertTrue(exec.getSuccess(), exec.getSqlState());
+        assertEquals(1, exec.getPage().getRowsCount());
+        assertTrue(exec.getPage().getHasMore());
+        OperationResponse fetchBaseline = fetch(
+            baselineBackend, baselineConnection, 1, 0, 0);
+        assertTrue(fetchBaseline.getSuccess(), fetchBaseline.getSqlState());
+        Page fetchPage = fetchBaseline.getPage();
+        assertEquals(2, fetchPage.getRowsCount());
+        assertTrue(fetchPage.getHasMore());
+        assertEquals(2L, fetchPage.getFirstRow());
+        assertEquals(6L, fetchPage.getRowCount());
+        assertEquals(2L, fetchPage.getRows(0).getBookmark());
+        assertEquals(3L, fetchPage.getRows(1).getBookmark());
+        int oneRowLength = pageLength(fetchPage, List.of(fetchPage.getRows(0)));
+        int fullPageLength = pageLength(fetchPage, fetchPage.getRowsList());
+        assertTrue(fullPageLength > oneRowLength);
+
+        H2Backend boundedBackend = TestData.backend();
+        long boundedConnection = connect(boundedBackend);
+        assertTrue(execDirectStatic(
+            boundedBackend, boundedConnection, 1, CUSTOMER_IDS_SQL, 1, 0).getSuccess());
+        OperationResponse bounded = fetch(
+            boundedBackend, boundedConnection, 1, 0, oneRowLength);
+        assertTrue(bounded.getSuccess(), bounded.getSqlState());
+        assertEquals(1, bounded.getPage().getRowsCount());
+        assertTrue(bounded.getPage().getHasMore());
+        assertEquals(2L, bounded.getPage().getFirstRow());
+        assertEquals(6L, bounded.getPage().getRowCount());
+        assertEquals(2L, bounded.getPage().getRows(0).getBookmark());
+        assertTrue(bounded.getPage().getSerializedSize() <= oneRowLength);
+
+        H2Backend underBackend = TestData.backend();
+        long underConnection = connect(underBackend);
+        assertTrue(execDirectStatic(
+            underBackend, underConnection, 1, CUSTOMER_IDS_SQL, 1, 0).getSuccess());
+        OperationResponse atLeastOne = fetch(
+            underBackend, underConnection, 1, 0, oneRowLength - 1);
+        assertTrue(atLeastOne.getSuccess(), atLeastOne.getSqlState());
+        assertEquals(1, atLeastOne.getPage().getRowsCount());
+        assertTrue(atLeastOne.getPage().getHasMore());
+        assertEquals(2L, atLeastOne.getPage().getFirstRow());
+        assertEquals(6L, atLeastOne.getPage().getRowCount());
+        assertEquals(2L, atLeastOne.getPage().getRows(0).getBookmark());
+
+        H2Backend multiBackend = TestData.backend();
+        long multiConnection = connect(multiBackend);
+        assertTrue(execDirectStatic(
+            multiBackend, multiConnection, 1, CUSTOMER_IDS_SQL, 1, 0).getSuccess());
+        OperationResponse multi = fetch(
+            multiBackend, multiConnection, 1, 0, fullPageLength);
+        assertTrue(multi.getSuccess(), multi.getSqlState());
+        assertEquals(2, multi.getPage().getRowsCount());
+        assertTrue(multi.getPage().getHasMore());
+        assertEquals(2L, multi.getPage().getFirstRow());
+        assertEquals(6L, multi.getPage().getRowCount());
+        assertEquals(2L, multi.getPage().getRows(0).getBookmark());
+        assertEquals(3L, multi.getPage().getRows(1).getBookmark());
+        assertTrue(multi.getPage().getSerializedSize() <= fullPageLength);
+    }
+
+    @Test
+    void staticCursorBookmarkFetchRespectsMaxBytes() {
+        H2Backend baselineBackend = TestData.backend();
+        long baselineConnection = connect(baselineBackend);
+        OperationResponse exec = execDirectStatic(
+            baselineBackend, baselineConnection, 1, CUSTOMER_IDS_SQL, 0, 0);
+        assertTrue(exec.getSuccess(), exec.getSqlState());
+        assertEquals(2, exec.getPage().getRowsCount());
+        assertTrue(exec.getPage().getHasMore());
+        assertEquals(1L, exec.getPage().getFirstRow());
+        assertEquals(6L, exec.getPage().getRowCount());
+        assertEquals(1L, exec.getPage().getRows(0).getBookmark());
+        assertEquals(2L, exec.getPage().getRows(1).getBookmark());
+
+        OperationResponse bookmarkBaseline = fetchBookmark(
+            baselineBackend, baselineConnection, 1, 0, 0, 2, 0);
+        assertTrue(bookmarkBaseline.getSuccess(), bookmarkBaseline.getSqlState());
+        Page bookmarkPage = bookmarkBaseline.getPage();
+        assertEquals(2, bookmarkPage.getRowsCount());
+        assertTrue(bookmarkPage.getHasMore());
+        assertEquals(2L, bookmarkPage.getFirstRow());
+        assertEquals(6L, bookmarkPage.getRowCount());
+        assertEquals(2L, bookmarkPage.getRows(0).getBookmark());
+        assertEquals(3L, bookmarkPage.getRows(1).getBookmark());
+        int oneRowLength = pageLength(bookmarkPage, List.of(bookmarkPage.getRows(0)));
+        int fullPageLength = pageLength(bookmarkPage, bookmarkPage.getRowsList());
+        assertTrue(fullPageLength > oneRowLength);
+
+        H2Backend boundedBackend = TestData.backend();
+        long boundedConnection = connect(boundedBackend);
+        assertTrue(execDirectStatic(
+            boundedBackend, boundedConnection, 1, CUSTOMER_IDS_SQL, 0, 0).getSuccess());
+        OperationResponse bounded = fetchBookmark(
+            boundedBackend, boundedConnection, 1, 0, oneRowLength, 2, 0);
+        assertTrue(bounded.getSuccess(), bounded.getSqlState());
+        assertEquals(1, bounded.getPage().getRowsCount());
+        assertTrue(bounded.getPage().getHasMore());
+        assertEquals(2L, bounded.getPage().getFirstRow());
+        assertEquals(6L, bounded.getPage().getRowCount());
+        assertEquals(2L, bounded.getPage().getRows(0).getBookmark());
+        assertTrue(bounded.getPage().getSerializedSize() <= oneRowLength);
+
+        H2Backend underBackend = TestData.backend();
+        long underConnection = connect(underBackend);
+        assertTrue(execDirectStatic(
+            underBackend, underConnection, 1, CUSTOMER_IDS_SQL, 0, 0).getSuccess());
+        OperationResponse atLeastOne = fetchBookmark(
+            underBackend, underConnection, 1, 0, oneRowLength - 1, 2, 0);
+        assertTrue(atLeastOne.getSuccess(), atLeastOne.getSqlState());
+        assertEquals(1, atLeastOne.getPage().getRowsCount());
+        assertTrue(atLeastOne.getPage().getHasMore());
+        assertEquals(2L, atLeastOne.getPage().getFirstRow());
+        assertEquals(6L, atLeastOne.getPage().getRowCount());
+        assertEquals(2L, atLeastOne.getPage().getRows(0).getBookmark());
+
+        H2Backend multiBackend = TestData.backend();
+        long multiConnection = connect(multiBackend);
+        assertTrue(execDirectStatic(
+            multiBackend, multiConnection, 1, CUSTOMER_IDS_SQL, 0, 0).getSuccess());
+        OperationResponse multi = fetchBookmark(
+            multiBackend, multiConnection, 1, 0, fullPageLength, 2, 0);
+        assertTrue(multi.getSuccess(), multi.getSqlState());
+        assertEquals(2, multi.getPage().getRowsCount());
+        assertTrue(multi.getPage().getHasMore());
+        assertEquals(2L, multi.getPage().getFirstRow());
+        assertEquals(6L, multi.getPage().getRowCount());
+        assertEquals(2L, multi.getPage().getRows(0).getBookmark());
+        assertEquals(3L, multi.getPage().getRows(1).getBookmark());
+        assertTrue(multi.getPage().getSerializedSize() <= fullPageLength);
+
+        H2Backend offsetBackend = TestData.backend();
+        long offsetConnection = connect(offsetBackend);
+        assertTrue(execDirectStatic(
+            offsetBackend, offsetConnection, 1, CUSTOMER_IDS_SQL, 0, 0).getSuccess());
+        OperationResponse offset = fetchBookmark(
+            offsetBackend, offsetConnection, 1, 0, 0, 1, 1);
+        assertTrue(offset.getSuccess(), offset.getSqlState());
+        assertEquals(2L, offset.getPage().getFirstRow());
+        assertEquals(6L, offset.getPage().getRowCount());
+        assertEquals(2L, offset.getPage().getRows(0).getBookmark());
+        assertEquals(3L, offset.getPage().getRows(1).getBookmark());
     }
 
     @Test
