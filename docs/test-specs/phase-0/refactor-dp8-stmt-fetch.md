@@ -257,3 +257,9 @@ Per-test outcome:
   tests now scan `sdk/src/odbc/stmt/` alongside `sdk/src/odbc/ffi/statement/`
   over the combined statement layer with unchanged assertions and negative
   checks. The fixture commit carries a `Fixture-Revision:` trailer.
+- Fixture revision (DP8 fetch family, review round 1): the
+  `proto_boundary.rs::callers_use_intent_methods` requirement that
+  `result_set.column_names(` be called in `sdk/src/odbc/ffi/statement/fetch.rs`
+  moved to `sdk/src/odbc/stmt/fetch.rs`, where the fetch domain now calls it;
+  the redundant `SQLGetData` `column_names` guard was removed. The fix commit
+  carries a `Fixture-Revision:` trailer.

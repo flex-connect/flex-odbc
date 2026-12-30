@@ -1591,10 +1591,8 @@ pub unsafe extern "system" fn SQLGetData(
                 // Resolve the descriptor-driven pseudo C targets and interval
                 // precision overrides.
                 let column_index = usize::from(column_number).checked_sub(1);
-                let column_count = result_set.column_names().count();
-                let column_type_code = column_index
-                    .filter(|index| *index < column_count)
-                    .and_then(|index| result_set.column_type_code(index));
+                let column_type_code =
+                    column_index.and_then(|index| result_set.column_type_code(index));
                 let (target_type, interval_precision) = match resolve_get_data_target(
                     &stmt,
                     column_number,
