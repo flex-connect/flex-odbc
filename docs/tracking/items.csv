@@ -102,6 +102,7 @@ G3,grooming,accepted,tooling,low,S,2026-12-27,stale-DEF warning for `DEF-2026-12
 G4,grooming,accepted,tooling,low,S,2026-12-27,stale-DEF warning for `DEF-2026-12-24-browse-connect-pwd-residual`,,,,2026-12-27
 P23,issue,accepted,performance,low,M,2026-12-27,The reference samples cap pages at 2 rows.,,,PT-28,2026-12-27
 DEF-2026-12-24-browse-connect-pwd-residual,def,accepted,odbc,low,S,2026-12-24,"`browse_connect` still sends `PWD`, `ApiKey`, and `AccessToken` in `in_connection_string`",,,,2026-12-27
+FL2,issue,resolved,flaky-tests,high,S,2026-12-29,Flaky ABI tests DM tier registers a truncated TransportEndpoint from a partial sidecar listening line,,#1101,,2026-12-29
 W34,issue,resolved,workflow,high,M,2026-12-29,"runner delivery guard and conflict repair fail on catch-up merges, behind branches, and denied git merge",,#1072,,2026-12-29
 FL1,issue,resolved,flaky-tests,high,S,2026-12-28,Flaky launch_echoed_launch_material_is_redacted_in_the_diagnostic ABI test reports Timeout instead of NotReady,FL1,,,2026-12-28
 C4-2,issue,resolved,compliance,high,M,2026-12-27,"autocommit, SQLEndTran, and SQL_TXN_CAPABLE disagree.",,,PT-04,2026-12-29
