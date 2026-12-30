@@ -758,9 +758,27 @@ fn resolve_trace_file(raw: Option<PathBuf>, base: &Path) -> Option<PathBuf> {
     Some(base.join(path))
 }
 
+/// The launch-path guard held from the spawn-time recheck through the spawn.
+#[cfg(windows)]
+pub(crate) use crate::platform::security::LaunchPathGuard;
+
+/// A non-Windows placeholder so the crate still compiles off Windows.
+#[cfg(not(windows))]
+pub(crate) struct LaunchPathGuard {
+    path: PathBuf,
+}
+
+#[cfg(not(windows))]
+impl LaunchPathGuard {
+    pub(crate) fn sha256(&self) -> std::io::Result<[u8; 32]> {
+        crate::platform::file_sha256(&self.path)
+    }
+}
+
 /// Validate a `SidecarLaunchExecutable` path: absolute, existing, a file, and
-/// writable only by accepted principals. Then parse the optional SHA-256 pin
-/// and, when present, hash the file and compare.
+/// (on Windows) the executable, immediate-parent, and ancestor directory DACLs
+/// accept only accepted principals. Then parse the optional SHA-256 pin and,
+/// when present, hash the held executable handle and compare.
 fn validate_launch_path(
     raw: &str,
     sha256_raw: Option<&str>,
@@ -780,42 +798,51 @@ fn validate_launch_path(
         return Err(invalid("the path is not a file"));
     }
     #[cfg(windows)]
-    crate::platform::security::check_launch_path_dacl(&path).map_err(invalid)?;
+    let guard = crate::platform::security::check_launch_path_dacl_guard(&path).map_err(invalid)?;
+    #[cfg(not(windows))]
+    let guard = LaunchPathGuard { path: path.clone() };
     let sha256 = parse_launch_sha256(sha256_raw, REGISTRY_SIDECAR_LAUNCH_SHA256)?;
     if let Some(expected) = sha256 {
-        check_launch_sha256(&path, expected).map_err(invalid)?;
+        check_launch_sha256(&guard, expected).map_err(invalid)?;
     }
+    drop(guard);
     Ok((path, sha256))
 }
 
 /// Re-run the launch-path access-control check and, when a pin is present, the
-/// SHA-256 check immediately before a spawn.
+/// SHA-256 check from the held handle immediately before a spawn. The returned
+/// guard keeps the executable and immediate-parent handles open until dropped.
 pub(crate) fn recheck_launch_path(
     path: &Path,
     sha256: Option<[u8; 32]>,
-) -> Result<(), ConfigError> {
+) -> Result<LaunchPathGuard, ConfigError> {
     let invalid = |reason: &'static str| ConfigError::InvalidLaunchPath {
         value: path.display().to_string(),
         reason,
     };
     #[cfg(windows)]
-    crate::platform::security::check_launch_path_dacl(path).map_err(invalid)?;
+    let guard = crate::platform::security::check_launch_path_dacl_guard(path).map_err(invalid)?;
+    #[cfg(not(windows))]
+    let guard = LaunchPathGuard {
+        path: path.to_path_buf(),
+    };
     if let Some(expected) = sha256 {
-        check_launch_sha256(path, expected).map_err(invalid)?;
+        check_launch_sha256(&guard, expected).map_err(invalid)?;
     }
-    Ok(())
+    Ok(guard)
 }
 
-/// Compare the file's SHA-256 with `expected`, returning the fixed diagnostic
-/// fragment on a mismatch or an unreadable file.
-fn check_launch_sha256(path: &Path, expected: [u8; 32]) -> Result<(), &'static str> {
+/// Compare the held executable handle's SHA-256 with `expected`, returning the
+/// fixed diagnostic fragment on a mismatch or an unreadable file.
+fn check_launch_sha256(guard: &LaunchPathGuard, expected: [u8; 32]) -> Result<(), &'static str> {
     #[cfg(windows)]
     {
-        crate::platform::security::check_launch_path_sha256(path, expected)
+        crate::platform::security::check_launch_path_sha256(guard, expected)
     }
     #[cfg(not(windows))]
     {
-        let digest = crate::platform::file_sha256(path)
+        let digest = guard
+            .sha256()
             .map_err(|_| "the file could not be read for the SHA-256 check")?;
         if digest == expected {
             Ok(())
@@ -3258,10 +3285,7 @@ mod tests {
             let key = launch_key();
             key.set(REGISTRY_SIDECAR_LAUNCH_EXECUTABLE, &raw);
             let loaded = load(&key).expect("user-owned tree accepted");
-            assert_eq!(
-                loaded.config.sidecar_launch_executable,
-                Some(path.clone())
-            );
+            assert_eq!(loaded.config.sidecar_launch_executable, Some(path.clone()));
             std::fs::OpenOptions::new()
                 .write(true)
                 .open(&path)

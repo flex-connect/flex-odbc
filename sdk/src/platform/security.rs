@@ -1,15 +1,18 @@
 //! Launch-path DACL verification.
 //!
-//! The host launches a sidecar only when the executable cannot be rewritten by
-//! another principal between configuration discovery and the spawn. The check
-//! opens the file with read-only sharing, reads its DACL and owner, and accepts
-//! a write-granting access-allowed ACE only for the current user, Administrators,
-//! or SYSTEM, or for OWNER RIGHTS when the object's owner is the current user,
-//! Administrators, or SYSTEM.
+//! The host launches a sidecar only when the executable and its containing
+//! directories cannot be rewritten or renamed by another principal between
+//! configuration discovery and the spawn. The executable is opened with
+//! read-only sharing and `FILE_FLAG_OPEN_REPARSE_POINT`; the check refuses a
+//! reparse point, a final path that differs from the configured path, and any
+//! write-granting access-allowed ACE for an unaccepted principal on the file,
+//! its immediate parent, or an ancestor up to the volume root (ADR 0042). The
+//! accepted principals are the current user, Administrators, Local System, and
+//! TrustedInstaller, plus OWNER RIGHTS when the owner is one of those.
 
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Component, Path, Prefix};
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, HANDLE, LocalFree};
@@ -19,8 +22,10 @@ use windows_sys::Win32::Security::{
     MapGenericMask, OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
-    FILE_GENERIC_WRITE, FILE_SHARE_READ, OPEN_EXISTING,
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE,
+    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ, GetDriveTypeW,
+    GetFileInformationByHandle, GetFinalPathNameByHandleW, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -30,6 +35,12 @@ const DELETE: u32 = 0x0001_0000;
 const WRITE_DAC: u32 = 0x0004_0000;
 /// `WRITE_OWNER` standard access right.
 const WRITE_OWNER: u32 = 0x0008_0000;
+/// `READ_CONTROL` standard access right.
+const READ_CONTROL: u32 = 0x0002_0000;
+/// `FILE_READ_ATTRIBUTES` access right.
+const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
+/// `FILE_READ_DATA`/`FILE_LIST_DIRECTORY` access right.
+const FILE_READ_DATA: u32 = 0x0000_0001;
 /// `FILE_WRITE_DATA` file access right.
 const FILE_WRITE_DATA: u32 = 0x0000_0002;
 /// `FILE_APPEND_DATA` file access right.
@@ -38,6 +49,17 @@ const FILE_APPEND_DATA: u32 = 0x0000_0004;
 const FILE_WRITE_EA: u32 = 0x0000_0010;
 /// `FILE_WRITE_ATTRIBUTES` file access right.
 const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
+/// `FILE_ADD_FILE` directory access right (same bit as `FILE_WRITE_DATA`).
+const FILE_ADD_FILE: u32 = 0x0000_0002;
+/// `FILE_ADD_SUBDIRECTORY` directory access right (same bit as
+/// `FILE_APPEND_DATA`).
+const FILE_ADD_SUBDIRECTORY: u32 = 0x0000_0004;
+/// `FILE_DELETE_CHILD` directory access right.
+const FILE_DELETE_CHILD: u32 = 0x0000_0040;
+/// `DRIVE_FIXED` from `GetDriveTypeW`.
+const DRIVE_FIXED: u32 = 3;
+/// `INHERIT_ONLY_ACE`: the ACE applies only to children, not the object.
+const INHERIT_ONLY_ACE: u8 = 0x08;
 
 /// The write-specific rights; `READ_CONTROL` and `SYNCHRONIZE`, which
 /// `FILE_GENERIC_WRITE` also carries, are not write rights.
@@ -48,6 +70,14 @@ const WRITE_MASK: u32 = FILE_WRITE_DATA
     | DELETE
     | WRITE_DAC
     | WRITE_OWNER;
+
+/// The immediate parent's directory write mask (ADR 0042 decision 3).
+pub(crate) const PARENT_WRITE_MASK: u32 =
+    FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER;
+
+/// The ancestor directories' write mask: only deleting or renaming a child
+/// directory, or rewriting its DACL or owner, affects the executable.
+pub(crate) const ANCESTOR_WRITE_MASK: u32 = DELETE | FILE_DELETE_CHILD | WRITE_DAC | WRITE_OWNER;
 
 /// `ACCESS_ALLOWED_ACE_TYPE`.
 const ACCESS_ALLOWED_ACE_TYPE: u8 = 0x0;
@@ -86,8 +116,16 @@ const ACE_OBJECT_TYPE_PRESENT: u32 = 0x1;
 /// `ACE_INHERITED_OBJECT_TYPE_PRESENT` object-ACE flag.
 const ACE_INHERITED_OBJECT_TYPE_PRESENT: u32 = 0x2;
 
-/// The fixed diagnostic for an ACL that cannot be fully interpreted.
+/// The fixed diagnostic for a file ACL that cannot be fully interpreted.
 const UNVERIFIABLE: &str = "the file's access control could not be verified";
+/// The fixed diagnostic for a directory ACL that cannot be fully interpreted.
+const DIRECTORY_UNVERIFIABLE: &str = "the directory's access control could not be verified";
+/// The fixed diagnostic for a directory that cannot be opened with read sharing.
+const DIRECTORY_OPEN: &str = "the directory could not be opened for a write-sharing check";
+/// The fixed diagnostic for a directory that grants write to another principal.
+const DIRECTORY_GRANTS: &str = "the directory grants write access to another principal";
+/// The fixed diagnostic for a file that grants write to another principal.
+const FILE_GRANTS: &str = "the file grants write access to another principal";
 
 /// The longest DACL walk accepted before the DACL is treated as unreadable.
 const MAX_ACES: u32 = 4096;
@@ -101,51 +139,278 @@ const ACE_HEADER_SIZE: usize = std::mem::size_of::<ACE_HEADER>();
 /// The largest token-information buffer accepted for the current user SID.
 const MAX_TOKEN_INFO: u32 = 4096;
 
+/// Which object kind a DACL walk is checking; selects the fixed fragments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DaclSubject {
+    /// The launch executable.
+    File,
+    /// The executable's immediate parent or an ancestor directory.
+    Directory,
+}
+
+impl DaclSubject {
+    /// The fragment for an ACL that cannot be fully interpreted.
+    fn unverifiable(self) -> &'static str {
+        match self {
+            Self::File => UNVERIFIABLE,
+            Self::Directory => DIRECTORY_UNVERIFIABLE,
+        }
+    }
+
+    /// The fragment for a write grant to an unaccepted principal.
+    fn grants(self) -> &'static str {
+        match self {
+            Self::File => FILE_GRANTS,
+            Self::Directory => DIRECTORY_GRANTS,
+        }
+    }
+}
+
 /// Check that `path` grants write access only to accepted principals.
 ///
 /// The returned reason is a fixed diagnostic fragment; it never contains a
 /// SID, ACE, or path text.
+#[allow(dead_code)] // kept for callers that only need the check; used by tests.
 pub(crate) fn check_launch_path_dacl(path: &Path) -> Result<(), &'static str> {
     drop(check_launch_path_dacl_guard(path)?);
     Ok(())
 }
 
-/// A checked executable file held open with read-only sharing, denying write,
-/// delete, and rename while the guard is alive.
+/// A checked executable file and its immediate-parent directory held open with
+/// read-only sharing, denying write, delete, and rename while the guard is
+/// alive (ADR 0042 decision 4).
 pub(crate) struct LaunchPathGuard {
-    _file: FileHandle,
+    file: FileHandle,
+    _parent: FileHandle,
 }
 
-/// Check that `path` grants write access only to accepted principals, returning
-/// a guard that keeps the checked file open until dropped.
+impl LaunchPathGuard {
+    /// The SHA-256 of the held executable handle.
+    pub(crate) fn sha256(&self) -> std::io::Result<[u8; 32]> {
+        crate::platform::handle_sha256(self.file.raw())
+    }
+}
+
+/// The volume root plus each directory down to the immediate parent.
+struct NormalizedLaunchPath {
+    /// The normalized configured path (`C:\...\sidecar.exe`, no `\\?\`).
+    full: Vec<u16>,
+    /// Directory prefixes top-down, from the volume root to the immediate
+    /// parent inclusive.
+    directories: Vec<Vec<u16>>,
+}
+
+/// Check that `path` and its containing directories grant write access only to
+/// accepted principals, returning a guard that keeps the checked executable and
+/// immediate-parent directory open until dropped.
 pub(crate) fn check_launch_path_dacl_guard(path: &Path) -> Result<LaunchPathGuard, &'static str> {
+    let normalized = normalize_launch_path(path).ok_or(UNVERIFIABLE)?;
     let file =
         open_for_check(path).ok_or("the file could not be opened for a write-sharing check")?;
-    let descriptor = SecurityDescriptor::read(file.raw()).ok_or(UNVERIFIABLE)?;
-    let dacl = descriptor.dacl;
-    if dacl.is_null() {
-        return Err(UNVERIFIABLE);
-    }
     let current_user = current_user_sid().ok_or(UNVERIFIABLE)?;
-    walk_dacl(dacl, &current_user, descriptor.owner)?;
-    Ok(LaunchPathGuard { _file: file })
+    check_launch_file_handle(file.raw(), &current_user, &normalized)?;
+    let parent = walk_launch_directories(&normalized.directories, &current_user)?;
+    Ok(LaunchPathGuard {
+        file,
+        _parent: parent,
+    })
 }
 
-/// Check that `path` hashes to `expected`.
+/// Check the executable handle's reparse state, final path, and DACL.
+fn check_launch_file_handle(
+    handle: HANDLE,
+    current_user: &[u8],
+    normalized: &NormalizedLaunchPath,
+) -> Result<(), &'static str> {
+    let info = file_information(handle).ok_or(UNVERIFIABLE)?;
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(UNVERIFIABLE);
+    }
+    let final_path = final_path(handle).ok_or(UNVERIFIABLE)?;
+    if !wide_eq_ignore_ascii_case(strip_verbatim_prefix(&final_path), &normalized.full) {
+        return Err(UNVERIFIABLE);
+    }
+    let descriptor = SecurityDescriptor::read(handle).ok_or(UNVERIFIABLE)?;
+    if descriptor.dacl.is_null() {
+        return Err(UNVERIFIABLE);
+    }
+    walk_dacl(
+        descriptor.dacl,
+        current_user,
+        descriptor.owner,
+        WRITE_MASK,
+        DaclSubject::File,
+    )
+}
+
+/// Walk the volume root down to the immediate parent, holding every directory
+/// handle until the walk completes, then drop the ancestors and keep the
+/// immediate-parent handle.
+fn walk_launch_directories(
+    directories: &[Vec<u16>],
+    current_user: &[u8],
+) -> Result<FileHandle, &'static str> {
+    let mut held = Vec::with_capacity(directories.len());
+    let last = directories.len().saturating_sub(1);
+    for (index, directory) in directories.iter().enumerate() {
+        let handle = open_directory_wide(directory).ok_or(DIRECTORY_OPEN)?;
+        let mask = if index == last {
+            PARENT_WRITE_MASK
+        } else {
+            ANCESTOR_WRITE_MASK
+        };
+        check_directory_handle(handle.raw(), current_user, mask)?;
+        held.push(handle);
+    }
+    // The immediate parent is the last handle; the ancestors drop here.
+    held.pop().ok_or(UNVERIFIABLE)
+}
+
+/// Check one directory handle's reparse state and DACL.
+fn check_directory_handle(
+    handle: HANDLE,
+    current_user: &[u8],
+    mask: u32,
+) -> Result<(), &'static str> {
+    let info = file_information(handle).ok_or(DIRECTORY_UNVERIFIABLE)?;
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(DIRECTORY_UNVERIFIABLE);
+    }
+    let descriptor = SecurityDescriptor::read(handle).ok_or(DIRECTORY_UNVERIFIABLE)?;
+    if descriptor.dacl.is_null() {
+        return Err(DIRECTORY_UNVERIFIABLE);
+    }
+    walk_dacl(
+        descriptor.dacl,
+        current_user,
+        descriptor.owner,
+        mask,
+        DaclSubject::Directory,
+    )
+}
+
+/// Open one directory with `FILE_FLAG_BACKUP_SEMANTICS |
+/// FILE_FLAG_OPEN_REPARSE_POINT`, refuse a reparse point, and walk its DACL
+/// with `mask` (ADR 0042 decision 2).
+#[allow(dead_code)] // directory check entrypoint; used by tests.
+pub(crate) fn check_launch_directory_dacl(path: &Path, mask: u32) -> Result<(), &'static str> {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let handle = open_directory_wide(&wide).ok_or(DIRECTORY_OPEN)?;
+    let current_user = current_user_sid().ok_or(DIRECTORY_UNVERIFIABLE)?;
+    check_directory_handle(handle.raw(), &current_user, mask)
+}
+
+/// Check that the held executable handle hashes to `expected`.
 ///
 /// Returns a fixed diagnostic fragment on a mismatch or an unreadable file;
 /// the fragment never contains a path or digest.
 pub(crate) fn check_launch_path_sha256(
-    path: &Path,
+    guard: &LaunchPathGuard,
     expected: [u8; 32],
 ) -> Result<(), &'static str> {
-    let digest = crate::platform::file_sha256(path)
+    let digest = guard
+        .sha256()
         .map_err(|_| "the file could not be read for the SHA-256 check")?;
     if digest == expected {
         Ok(())
     } else {
         Err("the file's SHA-256 does not match SidecarLaunchSha256")
     }
+}
+
+/// Validate and normalize a configured launch path (ADR 0042 decision 2).
+///
+/// Refuses `..`, `\\?\`/`\\.\` prefixes, UNC and device paths, a component
+/// ending in a dot or space, non-fixed drives, trailing separators, and paths
+/// without a plain drive letter.
+fn normalize_launch_path(path: &Path) -> Option<NormalizedLaunchPath> {
+    let raw: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let verbatim: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
+    let device: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'.' as u16, b'\\' as u16];
+    if raw.get(..4) == Some(&verbatim) || raw.get(..4) == Some(&device) {
+        return None;
+    }
+    let mut drive: Option<u16> = None;
+    let mut has_root = false;
+    let mut components: Vec<Vec<u16>> = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => match prefix.kind() {
+                Prefix::Disk(letter) if drive.is_none() => drive = Some(letter as u16),
+                _ => return None,
+            },
+            Component::RootDir => {
+                if drive.is_none() || has_root {
+                    return None;
+                }
+                has_root = true;
+            }
+            Component::CurDir | Component::ParentDir => return None,
+            Component::Normal(name) => {
+                if !has_root {
+                    return None;
+                }
+                let wide: Vec<u16> = name.encode_wide().collect();
+                let last = *wide.last()?;
+                if last == u16::from(b'.') || last == u16::from(b' ') {
+                    return None;
+                }
+                components.push(wide);
+            }
+        }
+    }
+    let drive = drive?;
+    if !has_root || components.is_empty() {
+        return None;
+    }
+    let root: [u16; 4] = [drive, u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: `root` is a NUL-terminated wide string.
+    if unsafe { GetDriveTypeW(root.as_ptr()) } != DRIVE_FIXED {
+        return None;
+    }
+    let separator = u16::from(b'\\');
+    let mut full = vec![drive, u16::from(b':'), separator];
+    for (index, component) in components.iter().enumerate() {
+        if index > 0 {
+            full.push(separator);
+        }
+        full.extend_from_slice(component);
+    }
+    let mut directories = Vec::with_capacity(components.len());
+    let mut current = vec![drive, u16::from(b':'), separator];
+    directories.push(current.clone());
+    for component in &components[..components.len() - 1] {
+        current.push(separator);
+        current.extend_from_slice(component);
+        directories.push(current.clone());
+    }
+    Some(NormalizedLaunchPath { full, directories })
+}
+
+/// Strip the `\\?\` prefix `GetFinalPathNameByHandleW` adds.
+fn strip_verbatim_prefix(path: &[u16]) -> &[u16] {
+    const VERBATIM: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
+    if path.get(..4) == Some(&VERBATIM) {
+        &path[4..]
+    } else {
+        path
+    }
+}
+
+/// ASCII case-insensitive comparison of two wide paths.
+fn wide_eq_ignore_ascii_case(left: &[u16], right: &[u16]) -> bool {
+    fn upper(value: u16) -> u16 {
+        if (u16::from(b'a')..=u16::from(b'z')).contains(&value) {
+            value - 32
+        } else {
+            value
+        }
+    }
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right.iter())
+            .all(|(a, b)| upper(*a) == upper(*b))
 }
 
 /// The SID location within an access-allowed ACE.
@@ -157,16 +422,24 @@ enum AllowedAce {
     Object,
 }
 
-/// Walk every ACE of `dacl`, refusing write grants to unaccepted principals
-/// and failing closed on any ACL that cannot be fully interpreted.
-fn walk_dacl(dacl: *const ACL, current_user: &[u8], owner: PSID) -> Result<(), &'static str> {
+/// Walk every ACE of `dacl`, refusing grants of any right in `write_mask` to
+/// unaccepted principals and failing closed on any ACL that cannot be fully
+/// interpreted. Inherit-only ACEs and non-access system ACE types are skipped;
+/// unknown ACE types fail closed.
+fn walk_dacl(
+    dacl: *const ACL,
+    current_user: &[u8],
+    owner: PSID,
+    write_mask: u32,
+    subject: DaclSubject,
+) -> Result<(), &'static str> {
     // SAFETY: `dacl` is null or points at a live ACL header.
     let Some(dacl) = (unsafe { dacl.as_ref() }) else {
-        return Err(UNVERIFIABLE);
+        return Err(subject.unverifiable());
     };
     let (ace_count, acl_size) = (dacl.AceCount as u32, dacl.AclSize as usize);
     if ace_count > MAX_ACES || acl_size < ACL_HEADER_SIZE {
-        return Err(UNVERIFIABLE);
+        return Err(subject.unverifiable());
     }
     // SAFETY: `dacl` is a live reference to an ACL header followed by
     // `acl_size` bytes within the descriptor.
@@ -174,13 +447,14 @@ fn walk_dacl(dacl: *const ACL, current_user: &[u8], owner: PSID) -> Result<(), &
     let mut offset = ACL_HEADER_SIZE;
     for _ in 0..ace_count {
         if offset + ACE_HEADER_SIZE > bytes.len() {
-            return Err(UNVERIFIABLE);
+            return Err(subject.unverifiable());
         }
         let header = &bytes[offset..offset + ACE_HEADER_SIZE];
         let kind_byte = header[0];
+        let ace_flags = header[1];
         let size = u16::from_le_bytes([header[2], header[3]]) as usize;
         if size < ACE_HEADER_SIZE || offset + size > bytes.len() {
-            return Err(UNVERIFIABLE);
+            return Err(subject.unverifiable());
         }
         let ace = &bytes[offset..offset + size];
         offset += size;
@@ -202,25 +476,32 @@ fn walk_dacl(dacl: *const ACL, current_user: &[u8], owner: PSID) -> Result<(), &
             | SYSTEM_ALARM_CALLBACK_ACE_TYPE
             | SYSTEM_AUDIT_CALLBACK_OBJECT_ACE_TYPE
             | SYSTEM_ALARM_CALLBACK_OBJECT_ACE_TYPE => continue,
+            // Non-access system ACE types: mandatory label, resource attribute,
+            // scoped policy, process trust label, access filter.
+            0x11..=0x15 => continue,
             // An unknown type might grant access; fail closed.
-            _ => return Err(UNVERIFIABLE),
+            _ => return Err(subject.unverifiable()),
         };
+        // An inherit-only ACE applies only to children, not to this object.
+        if ace_flags & INHERIT_ONLY_ACE != 0 {
+            continue;
+        }
         // Every access-allowed ACE type carries its mask at offset 4.
         if ace.len() < 8 {
-            return Err(UNVERIFIABLE);
+            return Err(subject.unverifiable());
         }
         let mut mask = u32::from_le_bytes([ace[4], ace[5], ace[6], ace[7]]);
         let mapping = file_generic_mapping();
         // SAFETY: `mask` and `mapping` are valid for the call.
         unsafe { MapGenericMask(&mut mask, &mapping) };
-        if mask & WRITE_MASK == 0 {
+        if mask & write_mask == 0 {
             continue;
         }
         let sid_offset = match kind {
             AllowedAce::Plain => 8,
             AllowedAce::Object => {
                 if ace.len() < 12 {
-                    return Err(UNVERIFIABLE);
+                    return Err(subject.unverifiable());
                 }
                 let flags = u32::from_le_bytes([ace[8], ace[9], ace[10], ace[11]]);
                 let mut offset = 12;
@@ -235,16 +516,16 @@ fn walk_dacl(dacl: *const ACL, current_user: &[u8], owner: PSID) -> Result<(), &
         };
         // A SID is at least its 8-byte header.
         if ace.len() < sid_offset + 8 {
-            return Err(UNVERIFIABLE);
+            return Err(subject.unverifiable());
         }
         let sid = ace[sid_offset..].as_ptr() as PSID;
         // SAFETY: `sid` points at the SID header within the ACE.
         let sid_length = unsafe { GetLengthSid(sid) } as usize;
         if sid_length < 8 || sid_offset + sid_length > ace.len() {
-            return Err(UNVERIFIABLE);
+            return Err(subject.unverifiable());
         }
         if !is_accepted_principal(sid, current_user, owner) {
-            return Err("the file grants write access to another principal");
+            return Err(subject.grants());
         }
     }
     Ok(())
@@ -281,7 +562,7 @@ fn open_for_check(path: &Path) -> Option<FileHandle> {
             FILE_SHARE_READ,
             ptr::null(),
             OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL,
+            FILE_FLAG_OPEN_REPARSE_POINT,
             ptr::null_mut(),
         )
     };
@@ -289,6 +570,61 @@ fn open_for_check(path: &Path) -> Option<FileHandle> {
         return None;
     }
     Some(FileHandle(raw))
+}
+
+/// Open a directory with backup semantics and `FILE_FLAG_OPEN_REPARSE_POINT`,
+/// sharing only for reading so the handle denies delete and rename.
+fn open_directory_wide(wide: &[u16]) -> Option<FileHandle> {
+    let mut wide = wide.to_vec();
+    wide.push(0);
+    // SAFETY: `wide` is NUL-terminated and the remaining arguments are
+    // documented constants or null defaults.
+    let raw = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_READ_DATA,
+            FILE_SHARE_READ,
+            ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            ptr::null_mut(),
+        )
+    };
+    if raw.is_null() || raw == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+        return None;
+    }
+    Some(FileHandle(raw))
+}
+
+/// Read a handle's file attributes and identity information.
+fn file_information(handle: HANDLE) -> Option<BY_HANDLE_FILE_INFORMATION> {
+    // SAFETY: a zeroed information structure is valid before the call.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `handle` is live and `info` is writable.
+    let ok = unsafe { GetFileInformationByHandle(handle, &mut info) };
+    (ok != 0).then_some(info)
+}
+
+/// Read the final path of `handle`, without the trailing NUL.
+fn final_path(handle: HANDLE) -> Option<Vec<u16>> {
+    let mut capacity: u32 = 260;
+    loop {
+        let mut buffer = vec![0_u16; capacity as usize];
+        // SAFETY: `handle` is live and `buffer` is writable for `capacity`
+        // UTF-16 units; flags 0 requests the normalized DOS path.
+        let length = unsafe { GetFinalPathNameByHandleW(handle, buffer.as_mut_ptr(), capacity, 0) };
+        if length == 0 {
+            return None;
+        }
+        if length < capacity {
+            buffer.truncate(length as usize);
+            return Some(buffer);
+        }
+        capacity = length.saturating_add(1);
+        if capacity > 65_536 {
+            return None;
+        }
+    }
 }
 
 /// The security descriptor returned by GetSecurityInfo, freed on drop.
@@ -395,12 +731,14 @@ fn current_user_sid() -> Option<Vec<u8>> {
     Some(unsafe { std::slice::from_raw_parts(sid as *const u8, length) }.to_vec())
 }
 
-/// A small SID buffer aligned for the 32-bit sub-authority fields.
+/// A SID buffer aligned for the 32-bit sub-authority fields.
+///
+/// Holds up to six sub-authorities: the TrustedInstaller SID is 32 bytes.
 #[repr(C, align(4))]
-struct SidBuffer([u8; 16]);
+struct SidBuffer([u8; 32]);
 
 fn build_sid(authority: u8, subauthorities: &[u32]) -> SidBuffer {
-    let mut bytes = [0_u8; 16];
+    let mut bytes = [0_u8; 32];
     bytes[0] = 1;
     bytes[1] = subauthorities.len() as u8;
     // The six-byte identifier authority is big-endian at offsets 2..8.
@@ -428,7 +766,21 @@ fn is_accepted_sid(sid: PSID, current_user: &[u8]) -> bool {
         return true;
     }
     let system = build_sid(5, &[18]);
-    sid_equals(sid, &system)
+    if sid_equals(sid, &system) {
+        return true;
+    }
+    let trusted_installer = build_sid(
+        5,
+        &[
+            80,
+            956_008_885,
+            3_418_522_649,
+            1_831_038_044,
+            1_853_292_631,
+            2_271_478_464,
+        ],
+    );
+    sid_equals(sid, &trusted_installer)
 }
 
 fn is_accepted_principal(sid: PSID, current_user: &[u8], owner: PSID) -> bool {
@@ -574,7 +926,12 @@ mod tests {
     /// `TrustedInstaller` SID: `S-1-5-80-956008885-3418522649-1831038044-
     /// 1853292631-2271478464` (32 bytes).
     const TRUSTED_INSTALLER: [u32; 6] = [
-        80, 956_008_885, 3_418_522_649, 1_831_038_044, 1_853_292_631, 2_271_478_464,
+        80,
+        956_008_885,
+        3_418_522_649,
+        1_831_038_044,
+        1_853_292_631,
+        2_271_478_464,
     ];
 
     fn walk(ace: &[u8], current: &[u8]) -> Result<(), &'static str> {
@@ -899,10 +1256,7 @@ mod tests {
             .share_mode(0)
             .open(&path)
             .expect("hold the file without sharing");
-        assert_eq!(
-            check_launch_path_dacl_guard(&path).err(),
-            Some(FILE_OPEN)
-        );
+        assert_eq!(check_launch_path_dacl_guard(&path).err(), Some(FILE_OPEN));
     }
 
     #[test]
@@ -1287,10 +1641,7 @@ mod tests {
         std::fs::write(&path, b"").expect("write");
         assert!(set_test_dacl(&path, "D:P(A;;FA;;;OW)"));
         assert!(set_test_dacl(&parent, "D:P(A;;FA;;;OW)(A;;FA;;;WD)"));
-        assert_eq!(
-            check_launch_path_dacl_guard(&path).err(),
-            Some(DIR_GRANTS)
-        );
+        assert_eq!(check_launch_path_dacl_guard(&path).err(), Some(DIR_GRANTS));
         assert_eq!(check_launch_path_dacl(&path), Err(DIR_GRANTS));
     }
 
@@ -1303,14 +1654,8 @@ mod tests {
         let path = parent.join("sidecar.exe");
         std::fs::write(&path, b"").expect("write");
         assert!(set_test_dacl(&path, "D:P(A;;FA;;;OW)"));
-        assert!(set_test_dacl(
-            &ancestor,
-            "D:P(A;;FA;;;OW)(A;;FA;;;WD)"
-        ));
-        assert_eq!(
-            check_launch_path_dacl_guard(&path).err(),
-            Some(DIR_GRANTS)
-        );
+        assert!(set_test_dacl(&ancestor, "D:P(A;;FA;;;OW)(A;;FA;;;WD)"));
+        assert_eq!(check_launch_path_dacl_guard(&path).err(), Some(DIR_GRANTS));
     }
 
     #[test]
@@ -1396,11 +1741,8 @@ mod tests {
             Some(FILE_UNVERIFIABLE),
             "a launch path through a junction resolves elsewhere"
         );
-        assert_eq!(
-            check_launch_path_dacl(&through),
-            Err(FILE_UNVERIFIABLE)
-        );
-        let _ = std::fs::remove_dir(&link);
+        assert_eq!(check_launch_path_dacl(&through), Err(FILE_UNVERIFIABLE));
+        drop(std::fs::remove_dir(&link));
     }
 
     #[test]

@@ -696,7 +696,13 @@ pub fn mock_sidecar_path() -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let target_dir = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| manifest.join("../../target"));
+        .unwrap_or_else(|| {
+            manifest
+                .parent()
+                .and_then(Path::parent)
+                .expect("the repository root above sdk/abi-tests")
+                .join("target")
+        });
 
     for profile in ["debug", "release"] {
         let candidate = target_dir.join(profile).join(&name);

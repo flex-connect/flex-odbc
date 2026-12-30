@@ -45,7 +45,7 @@ pub use imp::{
     host_stderr_mirror, is_ansi_lead_byte, keep_child_on_host_exit, open_browser, spawn_child,
 };
 #[cfg(windows)]
-pub(crate) use imp::{PinSite, device_prompt, pin_module};
+pub(crate) use imp::{PinSite, device_prompt, handle_sha256, pin_module};
 #[cfg(all(windows, test))]
 pub(crate) use imp::{decode_code_page_strict, pinned_sites};
 
@@ -162,6 +162,7 @@ pub(crate) fn file_sha256(path: &Path) -> std::io::Result<[u8; 32]> {
     out.copy_from_slice(&digest);
     Ok(out)
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -931,7 +932,8 @@ mod tests {
         let mut file = std::fs::File::open(&path).expect("open");
         let handle = file.as_raw_handle() as HANDLE;
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).expect("read the handle to EOF");
+        file.read_to_end(&mut bytes)
+            .expect("read the handle to EOF");
         assert_eq!(bytes, b"abc");
         assert_eq!(
             handle_sha256(handle).expect("hash the handle after reading it to EOF"),

@@ -1320,16 +1320,19 @@ fn spawn(
     spec: &LaunchSpec,
     port: u16,
 ) -> Result<(Child, StderrCapture, Arc<LaunchMaterial>), SidecarError> {
-    crate::config::recheck_launch_path(&spec.executable, spec.sha256)?;
+    let guard = crate::config::recheck_launch_path(&spec.executable, spec.sha256)?;
     let args = launch_args(spec.args.as_deref(), port);
 
     let mut material = LaunchMaterial::mint()?;
     let framed = material.frame();
+    let spawned = platform::spawn_child(&spec.executable, Some(&args));
+    // The executable and immediate-parent handles stay held through the spawn.
+    drop(guard);
     let platform::SpawnedChild {
         mut child,
         mut stdin,
         stderr,
-    } = platform::spawn_child(&spec.executable, Some(&args)).map_err(|error| {
+    } = spawned.map_err(|error| {
         crate::trace::warn(format_args!(
             "flex-odbc: could not start the launched sidecar {}: {error}",
             spec.executable.display()
@@ -2219,9 +2222,9 @@ mod tests {
             .join("cmd.exe")
     }
 
-    /// Copy `cmd.exe` into `dir` so its DACL grants write only to the current
-    /// user, Administrators, and SYSTEM (System32's copy is writable by
-    /// TrustedInstaller, which the launch check does not accept).
+    /// Copy `cmd.exe` into `dir` so the test executable inherits the user-owned
+    /// directory's DACL instead of System32's (writable by TrustedInstaller,
+    /// which the launch check now accepts, and under system ancestors).
     fn launchable_cmd(dir: &std::path::Path) -> PathBuf {
         let target = dir.join("cmd.exe");
         std::fs::copy(cmd(), &target).expect("copy cmd.exe");
