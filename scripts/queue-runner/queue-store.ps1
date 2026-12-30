@@ -44,8 +44,8 @@ function Get-TextShortHash([string]$Text) {
     }
 }
 
-# Log4j-style line: "<local time> <actor (padded)>: <stage (padded)> - <message>".
-# The actor and stage are padded so the messages line up; long values are not
+# Log4j-style line: "<local time> <actor (padded)>: <stage> - <message>".
+# Only the actor is padded so the messages line up; long values are not
 # truncated, they simply push the message out.
 function Format-LogLine([string]$Actor, [string]$Stage, [string]$Message, [string]$Timestamp = '') {
     if (-not $Timestamp) { $Timestamp = Get-LogTimestamp }
