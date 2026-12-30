@@ -159,6 +159,7 @@ jobs:
           }
           foreach ($command in @(
               @('.\scripts\test.ps1', 'SelfTestJobTimeout'),
+              @('.\scripts\replay-scenarios.ps1', 'SelfTest'),
               @('.\scripts\queue-proposer.ps1', 'SelfTest'),
               @('.\scripts\queue-control.ps1', 'SelfTest'),
               @('.\scripts\check-fixture-freeze.ps1', 'SelfTest'),

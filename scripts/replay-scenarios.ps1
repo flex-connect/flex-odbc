@@ -15,7 +15,10 @@
 param(
     [switch]$Parallel,
     [string]$Scenario = '',
-    [string]$Manifest = ''
+    [string]$Manifest = '',
+    # Acceptance self-test for the per-scenario timeout (no build, no sidecar,
+    # no manifest). Hermetic: a throwaway directory under the temp path.
+    [switch]$SelfTest
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,6 +31,292 @@ $LogDirectory = Join-Path $RepoRoot '.local\client-simulator'
 function Fail([string]$Message) {
     Write-Host "FAIL: $Message" -ForegroundColor Red
     exit 1
+}
+
+function Complete-Scenario {
+    param($Run)
+
+    $Run.Process.WaitForExit()
+    $exitCode = $Run.Process.ExitCode
+    $header = "# client-simulator scenario '$($Run.Name)' exit $exitCode"
+    Set-Content -LiteralPath $Run.Log -Value $header
+    $stdout = $Run.StandardOutput.Result
+    if ($stdout) {
+        Add-Content -LiteralPath $Run.Log -Value $stdout
+    }
+    $stderr = $Run.StandardError.Result
+    if ($stderr) {
+        Add-Content -LiteralPath $Run.Log -Value $stderr
+    }
+    $Run.Process.Dispose()
+    return [pscustomobject]@{ Name = $Run.Name; ExitCode = $exitCode; Log = $Run.Log }
+}
+
+function Start-SelfTestRun {
+    param(
+        [string]$Name,
+        [string]$FilePath,
+        [string[]]$Arguments,
+        [string]$Log,
+        [string]$WorkingDirectory
+    )
+
+    $info = [System.Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $FilePath
+    $info.WorkingDirectory = $WorkingDirectory
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    foreach ($argument in $Arguments) {
+        $info.ArgumentList.Add($argument)
+    }
+    $process = [System.Diagnostics.Process]::new()
+    $process.StartInfo = $info
+    if (-not $process.Start()) {
+        throw "could not start $FilePath"
+    }
+    [pscustomobject]@{
+        Name = $Name
+        Log = $Log
+        Process = $process
+        StandardOutput = $process.StandardOutput.ReadToEndAsync()
+        StandardError = $process.StandardError.ReadToEndAsync()
+    }
+}
+
+function Invoke-ReplayScenarioSelfTest {
+    # Acceptance self-test for the per-scenario timeout. Each case prints PASS or
+    # FAIL with a case name; any failure exits non-zero. Hermetic: a throwaway
+    # directory under the temp path, removed in finally.
+    function Test-ProcessAlive([int]$ProcessId) {
+        try { $null = Get-Process -Id $ProcessId -ErrorAction Stop; return $true } catch { return $false }
+    }
+    function Stop-PidFile([string]$Path) {
+        if (-not (Test-Path -LiteralPath $Path)) { return }
+        $stray = 0
+        if ([int]::TryParse((Get-Content -LiteralPath $Path -Raw).Trim(), [ref]$stray) -and $stray -gt 0) {
+            if (Test-ProcessAlive $stray) { Stop-Process -Id $stray -Force -ErrorAction SilentlyContinue }
+        }
+    }
+
+    $failures = [System.Collections.Generic.List[string]]::new()
+    function Invoke-Case {
+        param([string]$Case, [scriptblock]$Body)
+        try {
+            & $Body
+            Write-Host "PASS $Case"
+        } catch {
+            if (-not $failures.Contains($Case)) { $failures.Add($Case) }
+            Write-Host "FAIL ${Case}: $($_.Exception.Message)" -ForegroundColor Red
+        }
+    }
+
+    $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-replay-selftest-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $pwshPath = (Get-Process -Id $PID).Path
+    $pwshLiteral = $pwshPath.Replace("'", "''")
+    try {
+        # 1. Timeout: a real child sleeps past the bound; it is killed, the
+        #    result is exit 124, alive check fails if not dead, and the log
+        #    header names the scenario and the timeout.
+        Invoke-Case 'timeout-exit-124' {
+            $caseDir = Join-Path $dir 'timeout'
+            New-Item -ItemType Directory -Force -Path $caseDir | Out-Null
+            $pidFile = Join-Path $caseDir 'child.pid'
+            $script = Join-Path $caseDir 'child.ps1'
+            $log = Join-Path $caseDir 'scenario.log'
+            $pidLiteral = $pidFile.Replace("'", "''")
+            Set-Content -LiteralPath $script -Encoding utf8 -Value @(
+                "Set-Content -LiteralPath '$pidLiteral' -Value `$PID",
+                'Start-Sleep -Seconds 8'
+            )
+            $run = $null
+            try {
+                $run = Start-SelfTestRun -Name 'selftest-timeout' -FilePath $pwshPath `
+                    -Arguments @('-NoProfile', '-NonInteractive', '-File', $script) `
+                    -Log $log -WorkingDirectory $caseDir
+                $deadline = [DateTime]::UtcNow.AddSeconds(5)
+                while (-not (Test-Path -LiteralPath $pidFile) -and [DateTime]::UtcNow -lt $deadline) {
+                    Start-Sleep -Milliseconds 50
+                }
+                if (-not (Test-Path -LiteralPath $pidFile)) {
+                    throw 'the child never wrote its PID'
+                }
+                $childPid = [int]((Get-Content -LiteralPath $pidFile -Raw).Trim())
+                $timer = [System.Diagnostics.Stopwatch]::StartNew()
+                $result = Complete-Scenario -Run $run -TimeoutSeconds 2
+                $timer.Stop()
+                if ($result.ExitCode -ne 124) {
+                    throw "expected exit 124, got $($result.ExitCode)"
+                }
+                if (Test-ProcessAlive $childPid) {
+                    throw "child $childPid is still alive after the timeout"
+                }
+                $expected = "# client-simulator scenario 'selftest-timeout' exit 124 (timeout after 2s)"
+                $text = if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw } else { '' }
+                if (-not $text.Contains($expected)) {
+                    throw "the log does not name the scenario and the timeout: '$text'"
+                }
+                if ($timer.Elapsed.TotalSeconds -gt 10) {
+                    throw "the call took $([math]::Round($timer.Elapsed.TotalSeconds, 1))s; expected a prompt return"
+                }
+            } finally {
+                Stop-PidFile $pidFile
+                if ($null -ne $run -and $null -ne $run.Process) {
+                    try { if (-not $run.Process.HasExited) { $run.Process.Kill($true) } } catch {}
+                    try { $run.Process.Dispose() } catch {}
+                }
+            }
+        }
+
+        # 2. Timeout kills the whole process tree: the child spawns a grandchild
+        #    that writes its PID and sleeps; both are dead after the timeout.
+        Invoke-Case 'timeout-tree-kill' {
+            $caseDir = Join-Path $dir 'tree'
+            New-Item -ItemType Directory -Force -Path $caseDir | Out-Null
+            $childPidFile = Join-Path $caseDir 'child.pid'
+            $grandPidFile = Join-Path $caseDir 'grandchild.pid'
+            $grandScript = Join-Path $caseDir 'grandchild.ps1'
+            $childScript = Join-Path $caseDir 'child.ps1'
+            $log = Join-Path $caseDir 'scenario.log'
+            $childPidLiteral = $childPidFile.Replace("'", "''")
+            $grandPidLiteral = $grandPidFile.Replace("'", "''")
+            $grandScriptLiteral = $grandScript.Replace("'", "''")
+            Set-Content -LiteralPath $grandScript -Encoding utf8 -Value @(
+                "Set-Content -LiteralPath '$grandPidLiteral' -Value `$PID",
+                'Start-Sleep -Seconds 10'
+            )
+            # Start the grandchild through Process.Start with UseShellExecute
+            # false so it is a real descendant in the child's process tree.
+            Set-Content -LiteralPath $childScript -Encoding utf8 -Value @(
+                "Set-Content -LiteralPath '$childPidLiteral' -Value `$PID",
+                '$psi = [System.Diagnostics.ProcessStartInfo]::new()',
+                "`$psi.FileName = '$pwshLiteral'",
+                '$psi.UseShellExecute = $false',
+                '$psi.CreateNoWindow = $true',
+                "`$psi.ArgumentList.Add('-NoProfile')",
+                "`$psi.ArgumentList.Add('-NonInteractive')",
+                "`$psi.ArgumentList.Add('-File')",
+                "`$psi.ArgumentList.Add('$grandScriptLiteral')",
+                '$null = [System.Diagnostics.Process]::Start($psi)',
+                'Start-Sleep -Seconds 8'
+            )
+            $run = $null
+            try {
+                $run = Start-SelfTestRun -Name 'selftest-tree' -FilePath $pwshPath `
+                    -Arguments @('-NoProfile', '-NonInteractive', '-File', $childScript) `
+                    -Log $log -WorkingDirectory $caseDir
+                $deadline = [DateTime]::UtcNow.AddSeconds(6)
+                while ((-not (Test-Path -LiteralPath $childPidFile) -or -not (Test-Path -LiteralPath $grandPidFile)) -and
+                    [DateTime]::UtcNow -lt $deadline) {
+                    Start-Sleep -Milliseconds 50
+                }
+                if (-not (Test-Path -LiteralPath $childPidFile)) {
+                    throw 'the child never wrote its PID'
+                }
+                if (-not (Test-Path -LiteralPath $grandPidFile)) {
+                    throw 'the grandchild never wrote its PID'
+                }
+                $childPid = [int]((Get-Content -LiteralPath $childPidFile -Raw).Trim())
+                $grandPid = [int]((Get-Content -LiteralPath $grandPidFile -Raw).Trim())
+                $timer = [System.Diagnostics.Stopwatch]::StartNew()
+                $result = Complete-Scenario -Run $run -TimeoutSeconds 2
+                $timer.Stop()
+                if ($result.ExitCode -ne 124) {
+                    throw "expected exit 124, got $($result.ExitCode)"
+                }
+                if (Test-ProcessAlive $childPid) {
+                    throw "child $childPid is still alive after the timeout"
+                }
+                if (Test-ProcessAlive $grandPid) {
+                    throw "grandchild $grandPid is still alive after the timeout"
+                }
+                if ($timer.Elapsed.TotalSeconds -gt 10) {
+                    throw "the call took $([math]::Round($timer.Elapsed.TotalSeconds, 1))s; expected a prompt return"
+                }
+            } finally {
+                Stop-PidFile $childPidFile
+                Stop-PidFile $grandPidFile
+                if ($null -ne $run -and $null -ne $run.Process) {
+                    try { if (-not $run.Process.HasExited) { $run.Process.Kill($true) } } catch {}
+                    try { $run.Process.Dispose() } catch {}
+                }
+            }
+        }
+
+        # 3. Normal exit: exit 0 and the log contains the child's stdout.
+        Invoke-Case 'normal-exit' {
+            $caseDir = Join-Path $dir 'normal'
+            New-Item -ItemType Directory -Force -Path $caseDir | Out-Null
+            $script = Join-Path $caseDir 'child.ps1'
+            $log = Join-Path $caseDir 'scenario.log'
+            Set-Content -LiteralPath $script -Encoding utf8 -Value @(
+                "Write-Output 'selftest-stdout-ok'",
+                'exit 0'
+            )
+            $run = $null
+            try {
+                $run = Start-SelfTestRun -Name 'selftest-normal' -FilePath $pwshPath `
+                    -Arguments @('-NoProfile', '-NonInteractive', '-File', $script) `
+                    -Log $log -WorkingDirectory $caseDir
+                $result = Complete-Scenario -Run $run -TimeoutSeconds 10
+                if ($result.ExitCode -ne 0) {
+                    throw "expected exit 0, got $($result.ExitCode)"
+                }
+                $text = if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw } else { '' }
+                if (-not $text.Contains('selftest-stdout-ok')) {
+                    throw "the log does not contain the child's stdout: '$text'"
+                }
+            } finally {
+                if ($null -ne $run -and $null -ne $run.Process) {
+                    try { if (-not $run.Process.HasExited) { $run.Process.Kill($true) } } catch {}
+                    try { $run.Process.Dispose() } catch {}
+                }
+            }
+        }
+
+        # 4. Non-zero exit: the child's exit code 7 is returned unchanged.
+        Invoke-Case 'nonzero-exit' {
+            $caseDir = Join-Path $dir 'nonzero'
+            New-Item -ItemType Directory -Force -Path $caseDir | Out-Null
+            $script = Join-Path $caseDir 'child.ps1'
+            $log = Join-Path $caseDir 'scenario.log'
+            Set-Content -LiteralPath $script -Encoding utf8 -Value @('exit 7')
+            $run = $null
+            try {
+                $run = Start-SelfTestRun -Name 'selftest-nonzero' -FilePath $pwshPath `
+                    -Arguments @('-NoProfile', '-NonInteractive', '-File', $script) `
+                    -Log $log -WorkingDirectory $caseDir
+                $result = Complete-Scenario -Run $run -TimeoutSeconds 10
+                if ($result.ExitCode -ne 7) {
+                    throw "expected exit 7, got $($result.ExitCode)"
+                }
+            } finally {
+                if ($null -ne $run -and $null -ne $run.Process) {
+                    try { if (-not $run.Process.HasExited) { $run.Process.Kill($true) } } catch {}
+                    try { $run.Process.Dispose() } catch {}
+                }
+            }
+        }
+    } finally {
+        Stop-PidFile (Join-Path $dir 'timeout\child.pid')
+        Stop-PidFile (Join-Path $dir 'tree\child.pid')
+        Stop-PidFile (Join-Path $dir 'tree\grandchild.pid')
+        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    if ($failures.Count -gt 0) {
+        Write-Host "FAIL: replay-scenario self-test: $($failures.Count) case(s) failed: $($failures -join ', ')" -ForegroundColor Red
+        return 1
+    }
+    Write-Host 'replay-scenario self-test passed'
+    return 0
+}
+
+if ($SelfTest) {
+    $selfTestCode = Invoke-ReplayScenarioSelfTest
+    exit $selfTestCode
 }
 
 if (-not $Manifest) {
@@ -112,25 +401,6 @@ function Start-Scenario {
         StandardOutput = $process.StandardOutput.ReadToEndAsync()
         StandardError = $process.StandardError.ReadToEndAsync()
     }
-}
-
-function Complete-Scenario {
-    param($Run)
-
-    $Run.Process.WaitForExit()
-    $exitCode = $Run.Process.ExitCode
-    $header = "# client-simulator scenario '$($Run.Name)' exit $exitCode"
-    Set-Content -LiteralPath $Run.Log -Value $header
-    $stdout = $Run.StandardOutput.Result
-    if ($stdout) {
-        Add-Content -LiteralPath $Run.Log -Value $stdout
-    }
-    $stderr = $Run.StandardError.Result
-    if ($stderr) {
-        Add-Content -LiteralPath $Run.Log -Value $stderr
-    }
-    $Run.Process.Dispose()
-    return [pscustomobject]@{ Name = $Run.Name; ExitCode = $exitCode; Log = $Run.Log }
 }
 
 $runs = @()
