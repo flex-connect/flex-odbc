@@ -1647,6 +1647,44 @@ mod tests {
     }
 
     #[test]
+    fn a_path_swap_after_open_fails_reverification() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let parent = temp.path().join("a");
+        std::fs::create_dir(&parent).expect("create the parent");
+        let exe = parent.join("sidecar.exe");
+        std::fs::write(&exe, b"").expect("write");
+        assert!(set_test_dacl(&exe, "D:P(A;;FA;;;OW)"));
+        assert!(set_test_dacl(&parent, "D:P(A;;FA;;;OW)"));
+        let normalized = normalize_launch_path(&exe).expect("normalize the launch path");
+        let user = current_user();
+        // Windows refuses a parent-directory rename while any child handle is
+        // open, even with delete sharing, so move the executable itself to
+        // change the held handle's final path; the same final-path comparison
+        // refuses a parent swapped after the first check.
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_WRITE};
+        let handle = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&exe)
+            .expect("open the executable for the check");
+        let raw = handle.as_raw_handle();
+        assert_eq!(
+            check_launch_file_handle(raw, &user, &normalized),
+            Ok(()),
+            "the control check passes before the swap"
+        );
+        let moved = parent.join("moved.exe");
+        std::fs::rename(&exe, &moved).expect("rename the executable");
+        assert_eq!(
+            check_launch_file_handle(raw, &user, &normalized),
+            Err(UNVERIFIABLE),
+            "re-verification refuses the handle after its path is swapped"
+        );
+    }
+
+    #[test]
     fn launch_path_shape_refusals_are_unverifiable() {
         let temp = tempfile::tempdir().expect("tempdir");
         let real = temp.path().join("sidecar.exe");
@@ -1736,7 +1774,9 @@ mod tests {
     /// Create a file symbolic link, returning `GetLastError` on failure.
     fn create_file_symlink(link: &Path, target: &Path) -> Result<(), u32> {
         use windows_sys::Win32::Foundation::GetLastError;
-        use windows_sys::Win32::Storage::FileSystem::CreateSymbolicLinkW;
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateSymbolicLinkW, SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE,
+        };
         let wide = |path: &Path| -> Vec<u16> {
             path.as_os_str()
                 .encode_wide()
@@ -1744,8 +1784,10 @@ mod tests {
                 .collect()
         };
         let (link_wide, target_wide) = (wide(link), wide(target));
-        // SYMBOLIC_LINK_FLAG_FILE | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE.
-        const FLAGS: u32 = 0x2;
+        // SYMBOLIC_LINK_FLAG_FILE is 0x0 (not exported by windows-sys);
+        // SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE is 0x2, so the flags
+        // are file | allow-unprivileged-create.
+        const FLAGS: u32 = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
         // SAFETY: both paths are NUL-terminated wide strings.
         if unsafe { CreateSymbolicLinkW(link_wide.as_ptr(), target_wide.as_ptr(), FLAGS) } {
             Ok(())
