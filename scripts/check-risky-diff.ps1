@@ -27,10 +27,25 @@ foreach ($gitEnvName in @('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COM
     Remove-Item -Path "Env:$gitEnvName" -ErrorAction SilentlyContinue
 }
 
-# STUB: the coder fills this list with the risky-path prefixes (the single
-# source of truth). Empty here so -SelfTest is red until the implementation
-# lands.
-$script:RiskyPrefixes = @()
+# Single source of truth for the risky-path prefixes (46 entries). The two
+# docs keep the human-readable table; docs-prefix-parity enforces parity.
+$script:RiskyPrefixes = @(
+    'sdk/src/odbc/ffi/', 'sdk/src/odbc/handles/', 'sdk/src/odbc/auth.rs',
+    'sdk/src/odbc/connect.rs', 'sdk/src/odbc/diag.rs', 'sdk/src/odbc/convert/',
+    'sdk/src/odbc/result_set.rs', 'sdk/src/ipc/', 'sdk/src/sidecar.rs',
+    'sdk/src/transport.rs', 'sdk/src/config.rs', 'sdk/src/launcher.rs',
+    'sdk/src/setup_engine/', 'sdk/src/platform.rs', 'sdk/src/platform/',
+    'proto/', 'crates/', 'scripts/queue-', 'scripts/gate.ps1', 'scripts/test',
+    '.claude/', 'CLAUDE.md', 'docs/agent-changes/', 'docs/security-review.md',
+    '.github/workflows/', '.github/CODEOWNERS', 'test-data/expected/',
+    'tools/sqlserver-baseline/', 'deny.toml', 'Cargo.toml', 'Cargo.lock',
+    'sdk/Cargo.toml', 'setup/Cargo.toml', 'test-harness/Cargo.toml',
+    'sdk/src/oauth/', 'sdk/src/secret.rs', 'sdk/src/session.rs',
+    'sdk/src/connstr.rs', 'sdk/src/odbc/descriptor/',
+    'sdk/src/odbc/sql_normalize/', 'sdk/src/odbc/parameters.rs', 'setup/',
+    'sdk/abi-tests/', 'scripts/check-fixture-freeze.ps1',
+    'scripts/check-secrets.ps1', 'scripts/check-risky-diff.ps1'
+)
 
 function Test-RiskyPath {
     param([string]$Path)
