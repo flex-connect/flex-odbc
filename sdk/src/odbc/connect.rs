@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use flex_odbc_proto::{
     AllocConnectRequest, AttributeScope, AuthMaterial, BrowseConnectRequest, BrowseConnectResponse,
-    ConnectRequest, FreeConnectRequest, OAuth2Provider, OperationResponse, SetAttributeRequest,
-    request, response, set_attribute_request,
+    ConnectRequest, Diagnostic, FreeConnectRequest, OAuth2Provider, OperationResponse,
+    OperationStatus, SetAttributeRequest, request, response, set_attribute_request,
 };
 
 use crate::config::{RegistryLocation, select_driver_identifier};
@@ -26,9 +26,10 @@ use crate::oauth::cache::CacheKey;
 use crate::odbc::attributes::AutocommitMirror;
 use crate::odbc::auth;
 use crate::odbc::diag::{
-    DiagRecord, SqlState, StateCode, sidecar_communication_message, unexpected_reply_message,
+    DiagOrigin, DiagRecord, SqlState, StateCode, reply_warning_fallback,
+    sidecar_communication_message, unexpected_reply_message,
 };
-use crate::odbc::error::{Fate, OdbcError, SqlOk};
+use crate::odbc::error::{ErrorRecords, Fate, OdbcError, SqlOk};
 use crate::odbc::handles::{
     self, Connection, DbcId, EnvId, Session, SessionEstablishError, WireConnId, finish, finish_dbc,
     finish_session,
@@ -38,7 +39,7 @@ use crate::odbc::sql_normalize::{Normalizer, SqlDialect};
 use crate::odbc::*;
 use crate::sidecar::{EstablishFailure, env_handshake_deadline};
 
-use super::response::{handle_operation, map_reply, operation_succeeded, request_failure};
+use super::response::{StatusReply, handle_operation, operation_succeeded, request_failure};
 
 pub(in crate::odbc) use super::setup_glue::plan_connect;
 #[cfg(windows)]
@@ -230,11 +231,15 @@ pub(in crate::odbc) fn browse_connect(
     }
     let login_deadline = dbc.attributes().login_timeout();
     let target_location = resolve_connection_location(forwarded);
-    let target_session = match session_for_connect(dbc, &env, &target_location) {
+    let target_session = match session_for_connect(&env, &target_location) {
         Ok(session) => session,
-        Err(_) => return BrowseConnectOutcome::Failed,
+        Err(error) => {
+            finish_dbc(dbc.diags(), &env, dbc, Err(error));
+            return BrowseConnectOutcome::Failed;
+        }
     };
-    if ensure_connect_sidecar(dbc, &env, &target_session, login_deadline).is_err() {
+    if let Err(error) = ensure_connect_sidecar(&env, &target_session, login_deadline) {
+        finish_session(dbc.diags(), &target_session, Err(error));
         return BrowseConnectOutcome::Failed;
     }
     if dbc.connect_cancel().is_cancelled() {
@@ -256,9 +261,24 @@ pub(in crate::odbc) fn browse_connect(
         Arc::ptr_eq(&current_session, &target_session) && dbc.connection_id().get() != 0;
     if !reusing_binding {
         dbc.attributes().reset_autocommit();
-        if bind_connection(dbc, &env, &target_session, login_deadline).is_err() {
-            terminate_browse_binding(dbc);
-            return BrowseConnectOutcome::Failed;
+        match bind_connection(dbc, &env, &target_session, login_deadline) {
+            Ok(BindOutcome::Bound(warnings)) => {
+                if !warnings.is_empty() {
+                    let mut records = dbc.diags().records();
+                    records.extend(warnings);
+                    finish_session(dbc.diags(), &target_session, Ok(SqlOk::WithInfo(records)));
+                }
+            }
+            Ok(BindOutcome::FailedSilent(_, warnings)) => {
+                post_replay_warnings(dbc, warnings);
+                terminate_browse_binding(dbc);
+                return BrowseConnectOutcome::Failed;
+            }
+            Err(error) => {
+                finish_session(dbc.diags(), &target_session, Err(error));
+                terminate_browse_binding(dbc);
+                return BrowseConnectOutcome::Failed;
+            }
         }
     }
     dbc.set_browse_active();
@@ -319,14 +339,22 @@ fn send_browse_connect_request(dbc: &Connection, input: &str) -> BrowseConnectOu
                         value,
                         login_deadline,
                     ) {
-                        Ok(true) => {
+                        Ok(ReplayOutcome::Warning(records)) => {
+                            let mut merged = dbc.diags().records();
+                            merged.extend(records);
+                            finish_session(dbc.diags(), &session, Ok(SqlOk::WithInfo(merged)));
                             return BrowseConnectOutcome::Complete {
                                 output,
                                 return_code: SQL_SUCCESS_WITH_INFO,
                             };
                         }
-                        Ok(false) => {}
-                        Err(_) => {
+                        Ok(ReplayOutcome::Success) => {}
+                        Ok(ReplayOutcome::FailedSilent(_)) => {
+                            terminate_browse_binding(dbc);
+                            return BrowseConnectOutcome::Failed;
+                        }
+                        Err(error) => {
+                            finish_session(dbc.diags(), &session, Err(error));
                             terminate_browse_binding(dbc);
                             return BrowseConnectOutcome::Failed;
                         }
@@ -791,6 +819,7 @@ pub(crate) fn alloc_connect_with_deadline(
                 message: Cow::Owned(message),
                 source: Some(Box::new(error)),
                 fate,
+                records: None,
             }))
         }
     }
@@ -882,6 +911,17 @@ fn connect_forwarded_attempt(
     result
 }
 
+fn connect_target_session(dbc: &Connection, forwarded: &str) -> Arc<Session> {
+    let env = dbc.env();
+    let location = resolve_connection_location(forwarded);
+    if location.is_default() {
+        env.default_session()
+    } else {
+        env.session_by_location(location.key())
+            .unwrap_or_else(|| env.session_for_dbc(dbc))
+    }
+}
+
 fn connect_forwarded_inner(
     dbc: &Connection,
     forwarded: &str,
@@ -897,7 +937,11 @@ fn connect_forwarded_inner(
         force_rebind,
     ) {
         Ok(result) => result,
-        Err(return_code) => ConnectAttemptState::failed(return_code),
+        Err(error) => {
+            let target_session = connect_target_session(dbc, forwarded);
+            let return_code = finish_session(dbc.diags(), &target_session, Err(error));
+            ConnectAttemptState::failed(return_code)
+        }
     }
 }
 
@@ -907,25 +951,34 @@ fn connect_forwarded_inner_result(
     allow_interactive: bool,
     login_deadline: Option<Duration>,
     force_rebind: bool,
-) -> Result<ConnectAttemptState, SQLRETURN> {
+) -> Result<ConnectAttemptState, OdbcError> {
     let env = dbc.env().clone();
     let location = resolve_connection_location(forwarded);
-    let target_session = session_for_connect(dbc, &env, &location)?;
+    let target_session = session_for_connect(&env, &location)?;
     // An idle-closed channel is reopened before its capability bits are read
     // and before the connect frames are sent. A failed reopen is the
     // establish-time classification on this entrypoint.
-    ensure_connect_sidecar(dbc, &env, &target_session, login_deadline)?;
+    ensure_connect_sidecar(&env, &target_session, login_deadline)?;
     if dbc.connect_cancel().is_cancelled() {
-        dbc.diags()
-            .set(SqlState::OperationCanceled, 0, "Operation canceled");
-        return Err(SQL_ERROR);
+        return Err(OdbcError::new(
+            SqlState::OperationCanceled,
+            0,
+            "Operation canceled",
+        ));
     }
     let current_session = env.session_for_dbc(dbc);
     let reusing_binding = !force_rebind
         && Arc::ptr_eq(&current_session, &target_session)
         && dbc.connection_id().get() != 0;
+    let mut pre_connect_warnings = Vec::new();
     if !reusing_binding {
-        bind_connection(dbc, &env, &target_session, login_deadline)?;
+        match bind_connection(dbc, &env, &target_session, login_deadline)? {
+            BindOutcome::Bound(warnings) => pre_connect_warnings = warnings,
+            BindOutcome::FailedSilent(return_code, warnings) => {
+                post_replay_warnings(dbc, warnings);
+                return Ok(ConnectAttemptState::failed(return_code));
+            }
+        }
     }
     let capabilities = target_session.auth_capabilities();
     dbc.clear_oauth2_cache_key();
@@ -942,19 +995,15 @@ fn connect_forwarded_inner_result(
     let dialect_override = match sql_dialect_override(parsed.as_ref()) {
         Ok(dialect) => dialect,
         Err(error) => {
-            dbc.diags()
-                .set(SqlState::DriverDoesNotSupportFunction, 0, error.to_string());
-            return Err(SQL_ERROR);
+            return Err(OdbcError::new(
+                SqlState::DriverDoesNotSupportFunction,
+                0,
+                error.to_string(),
+            ));
         }
     };
     let inferred = match parsed.as_ref() {
-        Some(connection_string) => match auth::infer_family(connection_string) {
-            Ok(family) => family,
-            Err(error) => {
-                dbc.diags().set(error.sql_state, 0, error.message);
-                return Err(SQL_ERROR);
-            }
-        },
+        Some(connection_string) => auth::infer_family(connection_string)?,
         None => auth::Family::Anonymous,
     };
 
@@ -971,7 +1020,6 @@ fn connect_forwarded_inner_result(
         );
     let connect_auth = build_connect_auth(
         dbc,
-        &env,
         capabilities,
         selection,
         parsed.as_ref(),
@@ -981,9 +1029,11 @@ fn connect_forwarded_inner_result(
     // A cancel during the host-side consent or token wait abandons the connect
     // here: no `connect` request is sent (ADR 0009 decision 11).
     if cancel.is_cancelled() {
-        dbc.diags()
-            .set(SqlState::OperationCanceled, 0, "Operation canceled");
-        return Err(SQL_ERROR);
+        return Err(OdbcError::new(
+            SqlState::OperationCanceled,
+            0,
+            "Operation canceled",
+        ));
     }
 
     let sent = send_connect(
@@ -993,6 +1043,7 @@ fn connect_forwarded_inner_result(
         connect_auth,
         login_deadline,
         dialect_override,
+        pre_connect_warnings,
     );
     Ok(ConnectAttemptState {
         return_code: sent.return_code,
@@ -1030,25 +1081,197 @@ fn sql_dialect_override(
         })
 }
 
+/// A host-side `diags().set` failure carried as a typed error until the
+/// caller's `finish*` posts it.
+fn host_error(state: &str, message: impl Into<String>) -> OdbcError {
+    let message = message.into();
+    let record = DiagRecord::new(state, 0, message.clone());
+    OdbcError::new(
+        SqlState::from_code(state).unwrap_or(SqlState::GeneralError),
+        0,
+        message,
+    )
+    .with_records(ErrorRecords::ErrorReply(vec![record]))
+}
+
+/// Build an `OdbcError` that posts a sidecar reply's diagnostics and fallback
+/// record exactly like `DiagSink::set_reply(..., SQL_ERROR)`.
+fn sidecar_reply_error(state: &str, message: &str, diagnostics: &[Diagnostic]) -> OdbcError {
+    let state = if state.is_empty() { "HY000" } else { state };
+    let records = if diagnostics.is_empty() {
+        let mut fallback = DiagRecord::new(state, 0, message);
+        fallback.origin = DiagOrigin::Sidecar;
+        ErrorRecords::ErrorReply(vec![fallback])
+    } else {
+        ErrorRecords::Reply(diagnostics.iter().map(DiagRecord::from_reply).collect())
+    };
+    OdbcError::new(
+        SqlState::from_code(state).unwrap_or(SqlState::GeneralError),
+        0,
+        message.to_owned(),
+    )
+    .with_records(records)
+}
+
+/// Convert a rejected `StatusReply` into its typed error without posting.
+fn reply_failure<R: StatusReply>(reply: &R) -> OdbcError {
+    let message = if reply.message().is_empty() {
+        R::REJECTED
+    } else {
+        reply.message()
+    };
+    sidecar_reply_error(reply.sql_state(), message, reply.diagnostics())
+}
+
+/// The diagnostic records a `SUCCESS_WITH_INFO` reply posts without posting.
+fn reply_warning_records<R: StatusReply>(reply: &R) -> Vec<DiagRecord> {
+    if reply.diagnostics().is_empty() {
+        let state: StateCode = if reply.sql_state().is_empty() {
+            SqlState::GeneralWarning.into()
+        } else {
+            reply.sql_state().into()
+        };
+        vec![reply_warning_fallback(state, reply.message())]
+    } else {
+        reply
+            .diagnostics()
+            .iter()
+            .map(DiagRecord::from_reply)
+            .collect()
+    }
+}
+
+/// Append the pre-connect replay warnings collected before a silent binding
+/// failure, preserving earlier records and the base `handle_operation` outcome
+/// (`SQL_SUCCESS_WITH_INFO` with the returned code still `SQL_ERROR`).
+fn post_replay_warnings(dbc: &Connection, warnings: Vec<DiagRecord>) {
+    if warnings.is_empty() {
+        return;
+    }
+    let mut records = dbc.diags().records();
+    records.extend(warnings);
+    dbc.diags().set_records(records, SQL_SUCCESS_WITH_INFO);
+}
+
+enum ReplyOutcome {
+    Success,
+    Warning(Vec<DiagRecord>),
+    NoData,
+    Failure(OdbcError),
+}
+
+/// The return-code and diagnostic classification of `map_reply`, without
+/// touching a diagnostic sink.
+fn classify_reply<R: StatusReply>(reply: &R) -> ReplyOutcome {
+    match reply.status() {
+        OperationStatus::Success => ReplyOutcome::Success,
+        OperationStatus::SuccessWithInfo => ReplyOutcome::Warning(reply_warning_records(reply)),
+        OperationStatus::NoData => ReplyOutcome::NoData,
+        OperationStatus::Error => ReplyOutcome::Failure(reply_failure(reply)),
+        OperationStatus::Unspecified => {
+            if reply.success() {
+                ReplyOutcome::Success
+            } else {
+                ReplyOutcome::Failure(reply_failure(reply))
+            }
+        }
+    }
+}
+
+/// A `bind_connection` success with the pre-connect replay warnings, or a
+/// silent failure that returns `return_code` with the warnings collected so
+/// far (posted by the caller without clearing earlier records).
+enum BindOutcome {
+    Bound(Vec<DiagRecord>),
+    FailedSilent(SQLRETURN, Vec<DiagRecord>),
+}
+
+enum PreConnectOutcome {
+    Done(Vec<DiagRecord>),
+    FailedSilent(SQLRETURN, Vec<DiagRecord>),
+}
+
+enum ReplayOutcome {
+    Success,
+    Warning(Vec<DiagRecord>),
+    FailedSilent(SQLRETURN),
+}
+
+/// The `post_info_error` mapping as a typed error, without posting or
+/// shutting the session down.
+fn info_error_to_odbc(error: info::InfoError) -> OdbcError {
+    match error {
+        info::InfoError::Unsupported => OdbcError::new(
+            SqlState::OptionalFeatureNotImplemented,
+            0,
+            "Optional feature not implemented",
+        ),
+        info::InfoError::Reserved => OdbcError::new(
+            SqlState::InvalidInformationType,
+            0,
+            "Information type out of range for the supported ODBC version",
+        ),
+        info::InfoError::NoEnvironment => OdbcError::new(
+            SqlState::CommunicationLinkFailure,
+            0,
+            "The environment is not available",
+        ),
+        info::InfoError::Sidecar {
+            state,
+            message,
+            diagnostics,
+        } => {
+            let state = if state.is_empty() { "HY000" } else { &state };
+            let message = if message.is_empty() {
+                "The sidecar rejected the information request"
+            } else {
+                &message
+            };
+            sidecar_reply_error(state, message, &diagnostics)
+        }
+        info::InfoError::Malformed => OdbcError::new(
+            SqlState::GeneralError,
+            0,
+            "The sidecar returned a malformed information response",
+        ),
+        info::InfoError::Transport(error) => {
+            let state = if error.is_server_failure() {
+                SqlState::GeneralError
+            } else if matches!(error, IpcError::Timeout { .. }) {
+                SqlState::ConnectionTimeoutExpired
+            } else {
+                SqlState::CommunicationLinkFailure
+            };
+            let fate = if error.transport_applied_fate() {
+                Fate::None
+            } else {
+                Fate::ShutdownTransport
+            };
+            let message = sidecar_communication_message("", &error);
+            let mut odbc = OdbcError::new(state, 0, message);
+            odbc.source = Some(Box::new(error));
+            odbc.fate = fate;
+            odbc
+        }
+    }
+}
+
 /// Get or establish the session a resolved driver-key location names.
 fn session_for_connect(
-    dbc: &Connection,
     env: &handles::Environment,
     location: &RegistryLocation,
-) -> Result<Arc<Session>, SQLRETURN> {
+) -> Result<Arc<Session>, OdbcError> {
     if location.is_default() {
         let session = env.default_session();
         if let Some(failure) = session.config_failure() {
-            dbc.diags().set(failure.sql_state, 0, failure.message);
-            return Err(SQL_ERROR);
+            return Err(host_error(failure.sql_state, failure.message));
         }
         return Ok(session);
     }
     match env.session_for_location(location) {
         Ok(session) => Ok(session),
         Err(SessionEstablishError::Config(failure)) => {
-            dbc.diags().set(failure.sql_state, 0, failure.message);
-            Err(SQL_ERROR)
+            Err(host_error(failure.sql_state, failure.message))
         }
         Err(SessionEstablishError::Establish(error)) => {
             let (state, message) = match error {
@@ -1062,8 +1285,7 @@ fn session_for_connect(
                     ("08001", format!("Cannot launch the sidecar: {error}"))
                 }
             };
-            dbc.diags().set(state, 0, message);
-            Err(SQL_ERROR)
+            Err(host_error(state, message))
         }
     }
 }
@@ -1077,7 +1299,7 @@ fn bind_connection(
     env: &handles::Environment,
     session: &Arc<Session>,
     login_deadline: Option<Duration>,
-) -> Result<(), SQLRETURN> {
+) -> Result<BindOutcome, OdbcError> {
     match env.request_on(
         session,
         request::Body::AllocConnect(AllocConnectRequest {}),
@@ -1085,12 +1307,11 @@ fn bind_connection(
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             if operation.connection_id == 0 {
-                dbc.diags().set(
+                return Err(OdbcError::new(
                     SqlState::UnableToConnect,
                     0,
                     "The sidecar returned an invalid connection id (0)",
-                );
-                return Err(SQL_ERROR);
+                ));
             }
             let old_session = env.session_for_dbc(dbc);
             let old_id = dbc.connection_id().get();
@@ -1109,22 +1330,25 @@ fn bind_connection(
                     Some(handles::TEARDOWN_TIMEOUT),
                 );
             }
-            replay_pre_connect_attributes(dbc, env, session, login_deadline)?;
-            Ok(())
+            match replay_pre_connect_attributes(dbc, env, session, login_deadline)? {
+                PreConnectOutcome::Done(warnings) => Ok(BindOutcome::Bound(warnings)),
+                PreConnectOutcome::FailedSilent(return_code, warnings) => {
+                    Ok(BindOutcome::FailedSilent(return_code, warnings))
+                }
+            }
         }
-        Ok(response::Body::Operation(operation)) => {
-            let return_code = handle_operation(dbc.diags(), &operation);
-            Err(if return_code == SQL_SUCCESS {
-                SQL_ERROR
-            } else {
-                return_code
-            })
-        }
-        Ok(_) => {
-            dbc.diags()
-                .unexpected_reply(SqlState::UnableToConnect, "alloc_connect");
-            Err(SQL_ERROR)
-        }
+        Ok(response::Body::Operation(operation)) => match classify_reply(&operation) {
+            ReplyOutcome::Failure(error) => Err(error),
+            ReplyOutcome::NoData => Ok(BindOutcome::FailedSilent(SQL_NO_DATA, Vec::new())),
+            ReplyOutcome::Success | ReplyOutcome::Warning(_) => {
+                Ok(BindOutcome::FailedSilent(SQL_ERROR, Vec::new()))
+            }
+        },
+        Ok(_) => Err(OdbcError::new(
+            SqlState::UnableToConnect,
+            0,
+            unexpected_reply_message("alloc_connect"),
+        )),
         Err(error) => {
             // An auth rejection during connect is `08001`, not `08S01`.
             let sql_state = if error.is_server_failure() {
@@ -1138,17 +1362,10 @@ fn bind_connection(
                 Fate::ShutdownTransport
             };
             let message = sidecar_communication_message("", &error);
-            Err(finish_session(
-                dbc.diags(),
-                session,
-                Err(OdbcError {
-                    state: sql_state,
-                    native: 0,
-                    message: Cow::Owned(message),
-                    source: Some(Box::new(error)),
-                    fate,
-                }),
-            ))
+            let mut odbc = OdbcError::new(sql_state, 0, message);
+            odbc.source = Some(Box::new(error));
+            odbc.fate = fate;
+            Err(odbc)
         }
     }
 }
@@ -1160,7 +1377,8 @@ fn replay_pre_connect_attributes(
     env: &handles::Environment,
     session: &Arc<Session>,
     login_deadline: Option<Duration>,
-) -> Result<(), SQLRETURN> {
+) -> Result<PreConnectOutcome, OdbcError> {
+    let mut warnings = Vec::new();
     for (attribute, value) in dbc.pre_connect_attributes() {
         // `SQL_ATTR_AUTOCOMMIT` is replayed after a successful connect, once
         // the sidecar's `SQL_TXN_CAPABLE` decides whether manual commit exists
@@ -1185,44 +1403,45 @@ fn replay_pre_connect_attributes(
         );
         match reply {
             Ok(response::Body::Attribute(attribute_reply)) => {
-                let return_code = map_reply(dbc.diags(), &attribute_reply);
-                if !matches!(return_code, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO) {
-                    if return_code != SQL_ERROR {
-                        dbc.diags().set(
+                match classify_reply(&attribute_reply) {
+                    ReplyOutcome::Success => {}
+                    ReplyOutcome::Warning(records) => warnings.extend(records),
+                    ReplyOutcome::NoData => {
+                        return Err(OdbcError::new(
                             SqlState::GeneralError,
                             0,
                             "The sidecar rejected a replayed attribute",
-                        );
+                        ));
                     }
-                    return Err(SQL_ERROR);
+                    ReplyOutcome::Failure(error) => return Err(error),
                 }
             }
-            Ok(response::Body::Operation(operation)) => {
-                let return_code = handle_operation(dbc.diags(), &operation);
-                if !matches!(return_code, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO) {
-                    return Err(SQL_ERROR);
+            Ok(response::Body::Operation(operation)) => match classify_reply(&operation) {
+                ReplyOutcome::Success => {}
+                ReplyOutcome::Warning(records) => warnings.extend(records),
+                ReplyOutcome::NoData => {
+                    return Ok(PreConnectOutcome::FailedSilent(SQL_ERROR, warnings));
                 }
-            }
+                ReplyOutcome::Failure(error) => return Err(error),
+            },
             Ok(_) => {
-                dbc.diags()
-                    .unexpected_reply(SqlState::GeneralError, "set_attribute");
-                return Err(SQL_ERROR);
+                return Err(OdbcError::new(
+                    SqlState::GeneralError,
+                    0,
+                    unexpected_reply_message("set_attribute"),
+                ));
             }
             Err(error) => {
-                return Err(finish_session(
-                    dbc.diags(),
-                    session,
-                    Err(request_failure(
-                        error,
-                        SqlState::ConnectionTimeoutExpired,
-                        SqlState::CommunicationLinkFailure,
-                        "",
-                    )),
+                return Err(request_failure(
+                    error,
+                    SqlState::ConnectionTimeoutExpired,
+                    SqlState::CommunicationLinkFailure,
+                    "",
                 ));
             }
         }
     }
-    Ok(())
+    Ok(PreConnectOutcome::Done(warnings))
 }
 
 /// The recorded pre-connect `SQL_ATTR_AUTOCOMMIT` value, if any.
@@ -1243,19 +1462,20 @@ fn recorded_pre_connect_autocommit(dbc: &Connection) -> Option<isize> {
 /// Replay the recorded pre-connect `SQL_ATTR_AUTOCOMMIT` after a successful
 /// connect, under the sidecar's `SQL_TXN_CAPABLE` gate (ADR 0036).
 ///
-/// `Ok(true)` means a warning was posted, `Ok(false)` a clean success. On
-/// `Err` the diagnostics are posted and the caller tears the connection down.
+/// `Ok(ReplayOutcome::Warning)` means a warning should be posted,
+/// `Ok(ReplayOutcome::Success)` a clean success. On `Err` the caller posts the
+/// error and tears the connection down.
 fn replay_autocommit_after_connect(
     dbc: &Connection,
     env: &handles::Environment,
     session: &Arc<Session>,
     value: isize,
     login_deadline: Option<Duration>,
-) -> Result<bool, SQLRETURN> {
+) -> Result<ReplayOutcome, OdbcError> {
     match info::txn_capable_value(dbc) {
         Ok(SQL_TC_NONE) => {
             dbc.attributes().record_autocommit(SQL_AUTOCOMMIT_ON);
-            Ok(false)
+            Ok(ReplayOutcome::Success)
         }
         Ok(_) => {
             let reply = env.request_with_connection_then_on(
@@ -1275,65 +1495,64 @@ fn replay_autocommit_after_connect(
             );
             match reply {
                 Ok(response::Body::Attribute(attribute_reply)) => {
-                    let return_code = map_reply(dbc.diags(), &attribute_reply);
-                    if !matches!(return_code, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO) {
-                        if return_code != SQL_ERROR {
-                            dbc.diags().set(
-                                SqlState::GeneralError,
-                                0,
-                                "The sidecar rejected a replayed attribute",
-                            );
+                    match classify_reply(&attribute_reply) {
+                        ReplyOutcome::Success => {
+                            dbc.attributes().record_autocommit(value);
+                            Ok(ReplayOutcome::Success)
                         }
-                        Err(SQL_ERROR)
-                    } else {
-                        dbc.attributes().record_autocommit(value);
-                        Ok(return_code == SQL_SUCCESS_WITH_INFO)
+                        ReplyOutcome::Warning(records) => {
+                            dbc.attributes().record_autocommit(value);
+                            Ok(ReplayOutcome::Warning(records))
+                        }
+                        ReplyOutcome::NoData => Err(OdbcError::new(
+                            SqlState::GeneralError,
+                            0,
+                            "The sidecar rejected a replayed attribute",
+                        )),
+                        ReplyOutcome::Failure(error) => Err(error),
                     }
                 }
-                Ok(response::Body::Operation(operation)) => {
-                    let return_code = handle_operation(dbc.diags(), &operation);
-                    if !matches!(return_code, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO) {
-                        Err(SQL_ERROR)
-                    } else {
+                Ok(response::Body::Operation(operation)) => match classify_reply(&operation) {
+                    ReplyOutcome::Success => {
                         dbc.attributes().record_autocommit(value);
-                        Ok(return_code == SQL_SUCCESS_WITH_INFO)
+                        Ok(ReplayOutcome::Success)
                     }
-                }
+                    ReplyOutcome::Warning(records) => {
+                        dbc.attributes().record_autocommit(value);
+                        Ok(ReplayOutcome::Warning(records))
+                    }
+                    ReplyOutcome::NoData => Ok(ReplayOutcome::FailedSilent(SQL_ERROR)),
+                    ReplyOutcome::Failure(error) => Err(error),
+                },
                 Ok(_) => {
                     dbc.attributes().record_autocommit_unknown();
-                    dbc.diags()
-                        .unexpected_reply(SqlState::GeneralError, "set_attribute");
-                    Err(SQL_ERROR)
+                    Err(OdbcError::new(
+                        SqlState::GeneralError,
+                        0,
+                        unexpected_reply_message("set_attribute"),
+                    ))
                 }
                 Err(error) => {
                     dbc.attributes().record_autocommit_unknown();
-                    Err(finish_session(
-                        dbc.diags(),
-                        session,
-                        Err(request_failure(
-                            error,
-                            SqlState::ConnectionTimeoutExpired,
-                            SqlState::CommunicationLinkFailure,
-                            "",
-                        )),
+                    Err(request_failure(
+                        error,
+                        SqlState::ConnectionTimeoutExpired,
+                        SqlState::CommunicationLinkFailure,
+                        "",
                     ))
                 }
             }
         }
-        Err(error) => {
-            info::post_info_error(dbc, error);
-            Err(SQL_ERROR)
-        }
+        Err(error) => Err(info_error_to_odbc(error)),
     }
 }
 
 /// Reopen an idle-closed sidecar channel before the connect frames.
 fn ensure_connect_sidecar(
-    dbc: &Connection,
     env: &handles::Environment,
     session: &Arc<Session>,
     login_deadline: Option<Duration>,
-) -> Result<(), SQLRETURN> {
+) -> Result<(), OdbcError> {
     if let Err(error) = env.ensure_sidecar_on(session, login_deadline) {
         // A relaunch that failed because its launch configuration is unusable
         // (the executable vanished or is no longer startable) is the stored
@@ -1342,18 +1561,13 @@ fn ensure_connect_sidecar(
         if matches!(error, IpcError::Reestablish(_))
             && let Some(failure) = session.config_failure()
         {
-            dbc.diags().set(failure.sql_state, 0, failure.message);
-            return Err(SQL_ERROR);
+            return Err(host_error(failure.sql_state, failure.message));
         }
-        return Err(finish_session(
-            dbc.diags(),
-            session,
-            Err(request_failure(
-                error,
-                SqlState::UnableToConnect,
-                SqlState::UnableToConnect,
-                "",
-            )),
+        return Err(request_failure(
+            error,
+            SqlState::UnableToConnect,
+            SqlState::UnableToConnect,
+            "",
         ));
     }
     Ok(())
@@ -1374,15 +1588,17 @@ fn resolve_auth_selection(
     input: &ConnectAuthInput<'_>,
     login_deadline: Option<Duration>,
     cancel: &ConnectCancel,
-) -> Result<auth::Selection, SQLRETURN> {
+) -> Result<auth::Selection, OdbcError> {
     let mut selection = auth::Selection::Family(input.inferred);
     if !capabilities.sends_auth_config() {
         return Ok(selection);
     }
     if cancel.is_cancelled() {
-        dbc.diags()
-            .set(SqlState::OperationCanceled, 0, "Operation canceled");
-        return Err(SQL_ERROR);
+        return Err(OdbcError::new(
+            SqlState::OperationCanceled,
+            0,
+            "Operation canceled",
+        ));
     }
     let wire_string = auth::wire_connection_string(input.forwarded);
     match env.request_with_connection(
@@ -1395,49 +1611,33 @@ fn resolve_auth_selection(
         Ok(response::Body::AuthConfig(reply)) => {
             if !reply.success {
                 let (state, message) = auth::auth_config_failure(&reply);
-                dbc.diags().set_reply(
-                    &reply.diagnostics,
-                    crate::odbc::diag::DiagRecord::new(state, 0, message),
-                    SQL_ERROR,
-                );
-                return Err(SQL_ERROR);
+                return Err(sidecar_reply_error(state, message, &reply.diagnostics));
             }
-            match auth::merge_selection(input.inferred, &reply) {
-                Ok(merged) => selection = merged,
-                Err(error) => {
-                    dbc.diags().set(error.sql_state, 0, error.message);
-                    return Err(SQL_ERROR);
-                }
-            }
+            selection = auth::merge_selection(input.inferred, &reply)?;
         }
         Ok(response::Body::Operation(operation)) if operation.sql_state == "HY008" => {
             // A sidecar cancel can answer an in-flight auth_config with the
             // generic operation shape; the connect's own HY008 stands.
             let message = if operation.error_message.is_empty() {
-                "Operation canceled"
+                "Operation canceled".to_owned()
             } else {
-                operation.error_message.as_str()
+                operation.error_message
             };
-            dbc.diags().set(SqlState::OperationCanceled, 0, message);
-            return Err(SQL_ERROR);
+            return Err(OdbcError::new(SqlState::OperationCanceled, 0, message));
         }
         Ok(_) => {
-            dbc.diags()
-                .unexpected_reply(SqlState::GeneralError, "auth_config");
-            return Err(SQL_ERROR);
+            return Err(OdbcError::new(
+                SqlState::GeneralError,
+                0,
+                unexpected_reply_message("auth_config"),
+            ));
         }
         Err(error) => {
-            // An auth rejection during connect is `08001`, not `08S01`.
-            return Err(finish_dbc(
-                dbc.diags(),
-                env,
-                dbc,
-                Err(request_failure(
-                    error,
-                    SqlState::TimeoutExpired,
-                    SqlState::UnableToConnect,
-                    " during auth_config",
-                )),
+            return Err(request_failure(
+                error,
+                SqlState::TimeoutExpired,
+                SqlState::UnableToConnect,
+                " during auth_config",
             ));
         }
     }
@@ -1454,12 +1654,11 @@ type ConnectAuth = (
 /// Build the connect auth material and its cache/refresh state.
 fn build_connect_auth(
     dbc: &Connection,
-    env: &handles::Environment,
     capabilities: auth::AuthCapabilities,
     selection: auth::Selection,
     parsed: Option<&ConnectionString>,
     allow_interactive: bool,
-) -> Result<ConnectAuth, SQLRETURN> {
+) -> Result<ConnectAuth, OdbcError> {
     let mut cache_key = None;
     let mut refresh_context = None;
     let auth = match selection {
@@ -1480,15 +1679,14 @@ fn build_connect_auth(
                 || oauth2_unavailable
             {
                 if family.requires_auth_material() {
-                    dbc.diags().set(
+                    return Err(OdbcError::new(
                         SqlState::DriverDoesNotSupportFunction,
                         0,
                         format!(
                             "The sidecar does not support {} authentication",
                             family.name()
                         ),
-                    );
-                    return Err(SQL_ERROR);
+                    ));
                 }
                 None
             } else if family == auth::Family::Integrated {
@@ -1498,13 +1696,7 @@ fn build_connect_auth(
             } else {
                 match parsed {
                     Some(connection_string) => {
-                        match auth::build_validated_material(family, connection_string) {
-                            Ok(material) => Some(material),
-                            Err(error) => {
-                                dbc.diags().set(error.sql_state, 0, error.message);
-                                return Err(SQL_ERROR);
-                            }
-                        }
+                        Some(auth::build_validated_material(family, connection_string)?)
                     }
                     None => None,
                 }
@@ -1512,19 +1704,15 @@ fn build_connect_auth(
         }
         auth::Selection::OAuth2Acquire(provider) => {
             if !capabilities.sends_connect_auth() || !capabilities.sends_auth_config() {
-                dbc.diags().set(
+                return Err(OdbcError::new(
                     SqlState::DriverDoesNotSupportFunction,
                     0,
                     "The sidecar does not support OAuth2 authentication",
-                );
-                return Err(SQL_ERROR);
+                ));
             }
             let cancel = dbc.connect_cancel();
             let (material, key, context) =
-                match acquire_oauth2(dbc, parsed, &provider, allow_interactive, cancel) {
-                    Ok(acquisition) => acquisition,
-                    Err(error) => return Err(finish_dbc(dbc.diags(), env, dbc, Err(error))),
-                };
+                acquire_oauth2(dbc, parsed, &provider, allow_interactive, cancel)?;
             cache_key = key;
             refresh_context = Some(context);
             Some(material)
@@ -1546,10 +1734,16 @@ fn send_connect(
     connect_auth: ConnectAuth,
     login_deadline: Option<Duration>,
     dialect_override: Option<SqlDialect>,
+    pre_connect_warnings: Vec<DiagRecord>,
 ) -> SendConnectResult {
     let (auth, cache_key, refresh_context) = connect_auth;
     let wire_string = auth::wire_connection_string(forwarded);
     let session = env.session_for_dbc(dbc);
+    if !pre_connect_warnings.is_empty() {
+        let mut records = dbc.diags().records();
+        records.extend(pre_connect_warnings);
+        finish_dbc(dbc.diags(), env, dbc, Ok(SqlOk::WithInfo(records)));
+    }
     let normalizer = dialect_override.map(|dialect| Arc::new(Normalizer::for_dialect(dialect)));
     let refresh_context = refresh_context.map(Arc::new);
     match env.request_with_connection_then(
@@ -1580,9 +1774,22 @@ fn send_connect(
             let mut return_code = handle_operation(dbc.diags(), &operation);
             if let Some(value) = recorded_pre_connect_autocommit(dbc) {
                 match replay_autocommit_after_connect(dbc, env, &session, value, login_deadline) {
-                    Ok(true) => return_code = SQL_SUCCESS_WITH_INFO,
-                    Ok(false) => {}
-                    Err(code) => {
+                    Ok(ReplayOutcome::Success) => {}
+                    Ok(ReplayOutcome::Warning(records)) => {
+                        return_code = SQL_SUCCESS_WITH_INFO;
+                        let mut merged = dbc.diags().records();
+                        merged.extend(records);
+                        finish_session(dbc.diags(), &session, Ok(SqlOk::WithInfo(merged)));
+                    }
+                    Ok(ReplayOutcome::FailedSilent(code)) => {
+                        terminate_browse_binding(dbc);
+                        return SendConnectResult {
+                            return_code: code,
+                            reply_state: None,
+                        };
+                    }
+                    Err(error) => {
+                        let code = finish_session(dbc.diags(), &session, Err(error));
                         terminate_browse_binding(dbc);
                         return SendConnectResult {
                             return_code: code,

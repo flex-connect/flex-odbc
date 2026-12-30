@@ -23,6 +23,15 @@ pub enum Fate {
     ShutdownTransport,
 }
 
+/// How [`finish`] posts a sidecar reply's diagnostic records for an error.
+#[derive(Debug)]
+pub(crate) enum ErrorRecords {
+    /// One record per reply diagnostic, severity derived from raw SQLSTATE.
+    Reply(Vec<DiagRecord>),
+    /// Records from a reply without diagnostics, posted at error severity.
+    ErrorReply(Vec<DiagRecord>),
+}
+
 /// A typed ODBC failure: SQLSTATE, native error, message, source, and fate.
 #[derive(Debug)]
 pub struct OdbcError {
@@ -31,6 +40,7 @@ pub struct OdbcError {
     pub message: Cow<'static, str>,
     pub source: Option<Box<dyn Error + Send + Sync>>,
     pub fate: Fate,
+    pub(crate) records: Option<ErrorRecords>,
 }
 
 impl OdbcError {
@@ -42,7 +52,14 @@ impl OdbcError {
             message: message.into(),
             source: None,
             fate: Fate::None,
+            records: None,
         }
+    }
+
+    /// Attach the exact sidecar reply records to post instead of one record.
+    pub(crate) fn with_records(mut self, records: ErrorRecords) -> Self {
+        self.records = Some(records);
+        self
     }
 }
 
