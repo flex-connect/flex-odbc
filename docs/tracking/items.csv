@@ -6,7 +6,6 @@ G7-17,grooming,open,workflow,medium,L,2026-12-27,no fast in-loop feedback and no
 G7-22,grooming,open,workflow,medium,L,2026-12-27,"""read-only"" roles have write-capable shells",,,"PT-06, PT-21",2026-12-27
 G8-30,grooming,open,architecture,medium,L,2026-12-27,core flows need the ABI plus gRPC to test,,,PT-22,2026-12-27
 DEF-2026-12-24-perf-ci-stage2-compare-enforce,def,open,ci,medium,M,2026-12-24,CI perf job Stage 2 compare/enforce landed; Stage 3 required-check promotion remains,,,,2026-12-27
-DOC1,issue,open,docs,low,S,2026-12-28,"Repository folder layout is undocumented for several top-level and docs folders, slowing agent navigation",,,,2026-12-28
 C4-15,issue,open,compliance,low,L,2026-12-27,bound ANSI character columns can split a DBCS character.,,,PT-18,2026-12-27
 C4-4,issue,open,compliance,low,M,2026-12-27,SQLFreeHandle(DBC) does not check `connected`.,,,PT-19,2026-12-27
 F27,issue,open,architecture,low,M,2026-12-27,"The export-surface guard cannot fail on the ""N exported symbols"" phrasing and does not scan `.claude/rules/`; counts already drift",,,PT-20,2026-12-27
@@ -21,7 +20,6 @@ G5-5,grooming,open,ffi,low,M,2026-12-27,`AssertUnwindSafe` and poison-recovering
 G5-6,grooming,open,ffi,low,M,2026-12-27,recovery after `catch_unwind` (informational),,,PT-26,2026-12-27
 G6-19,grooming,open,security,low,M,2026-12-27,env-var seams compiled into release,,,PT-25,2026-12-27
 G7-24,grooming,open,workflow,low,L,2026-12-27,documentation and hygiene items,,,PT-21,2026-12-27
-G8,grooming,open,docs,low,S,2026-12-27,id-only Detail anchors,,,,2026-12-27
 G9,grooming,open,wire,low,S,2026-12-27,wire-capabilities rule drift,,,,2026-12-27
 M7,issue,open,memory,low,M,2026-12-27,`Sidecar.deferred` is an unbounded `VecDeque<DeferredNotice>`; teardowns racing one long query queue without a cap.,,,"PT-08, PT-25",2026-12-27
 P25,issue,open,performance,low,M,2026-12-27,The server runs every call on the blocking pool.,,,"PT-15, PT-24",2026-12-27
@@ -44,12 +42,8 @@ V6,issue,open,wire,low,M,2026-12-27,`wire-protocol.md` lists omit `get_type_info
 V7,issue,open,wire,low,M,2026-12-27,`wire-results.md` scroll-field and diagnostics lists drift from the proto,,,PT-20,2026-12-27
 V8,issue,open,wire,low,M,2026-12-27,`wire-capabilities.md` auth_config gate and redaction rule drift from code,,,PT-20,2026-12-27
 V9,issue,open,wire,low,M,2026-12-27,"`SQL_POSITION` ""never crosses the wire"" contradicted by lock-changing `SetPosOperation::Position`",,,PT-20,2026-12-27
-W16,issue,open,workflow,low,M,2026-12-27,`Get-TaskDisplayState` shows `blocked (triaging)` for settled retry-exhausted/refused,,,PT-20,2026-12-27
-W17,issue,open,workflow,low,M,2026-12-27,`Get-EventLogFields` missing mappings for four events,,,PT-20,2026-12-27
 W18,issue,open,workflow,low,M,2026-12-27,`queue-progress.md` log example pads the stage; `Format-LogLine` pads only the actor,,,PT-20,2026-12-27
-W19,issue,open,workflow,low,M,2026-12-27,`Test-ReviewerTreeUnchanged` accepts `operator-fixed`; `queue-lanes.md` documents only `triage-fix`/`review-fix-done`,,,PT-20,2026-12-27
 W20,issue,open,workflow,low,L,2026-12-27,`task-architect.md` follow-up says recovery; code routes to the architect repair brief,,,"PT-06, PT-20",2026-12-27
-W21,issue,open,workflow,low,M,2026-12-27,`queue-lanes.md:1518-1527` stale staging text,,,PT-20,2026-12-27
 W22,issue,open,workflow,low,M,2026-12-27,`Get-TriageFixRefusal` does not forbid the CodeQL dismissal policy,,,PT-20,2026-12-27
 W27,issue,open,workflow,low,M,2026-12-27,`CONTRIBUTING.md` tells contributors to use `.worktrees/lane<N>`,,,PT-20,2026-12-27
 W28,issue,open,workflow,low,M,2026-12-27,`CLAUDE.md` clippy command omits `--exclude flex-odbc-perf`,,,PT-20,2026-12-27
@@ -144,6 +138,7 @@ W13,issue,resolved,workflow,medium,M,2026-12-27,`Get-TriageGatePlan` docs-only m
 W14,issue,resolved,workflow,medium,M,2026-12-27,`Get-PrFollowUpDeniedTools` misses `MultiEdit`/`NotebookEdit` and `git worktree`,,,PT-20,2026-12-30
 W15,issue,resolved,workflow,medium,M,2026-12-27,`Wait-ForChecks` has no general failed-run rerun,,,PT-20,2026-12-30
 W25,issue,resolved,workflow,medium,L,2026-12-27,risky-path list for the second-family trigger misses security paths,,,"PT-06, PT-21",2026-12-30
+DOC1,issue,resolved,docs,low,S,2026-12-28,"Repository folder layout is undocumented for several top-level and docs folders, slowing agent navigation",,,,2026-12-30
 A1,issue,resolved,ffi,low,M,2026-12-27,dm-proxy's 57 exports have no `catch_unwind` firewall,,,PT-26,2026-12-28
 A2,issue,resolved,ffi,low,M,2026-12-27,"dm-proxy forwards every export through a variadic `fn(usize, ...) -> isize` transmute",,,PT-26,2026-12-28
 A5,issue,resolved,ffi,low,M,2026-12-27,failed `UnregisterClassW` result is ignored,,,"PT-13, PT-26",2026-12-28
@@ -165,6 +160,7 @@ G1-1,grooming,resolved,architecture,low,S,2026-12-27,transport runs OAuth and cr
 G5-12,grooming,resolved,ffi,low,L,2026-12-27,parameter NUL scan runs to `MAX_PARAMETER_BYTES` regardless of `buffer_length`,,,PT-18,2026-12-29
 G6-16,grooming,resolved,security,low,M,2026-12-27,ANSI double decode and lone-surrogate loss,,,PT-25,2026-12-28
 G6-5,grooming,resolved,security,low,M,2026-12-27,secrets in non-zeroized buffers,,,PT-25,2026-12-28
+G8,grooming,resolved,docs,low,S,2026-12-27,id-only Detail anchors,,,,2026-12-30
 M11,issue,resolved,memory,low,M,2026-12-27,"A page request is sent while the old page is still installed; the old page, wire buffer, and new page coexist until install.",,,"PT-14, PT-25",2026-12-29
 M12,issue,resolved,memory,low,M,2026-12-27,`take_positioned_row` clones the page row and then clones it again into `current`.,,,"PT-14, PT-25",2026-12-29
 M13,issue,resolved,memory,low,M,2026-12-27,The server accept loop's `JoinSet` keeps finished connection tasks until shutdown because `join_next` runs only after the accept loop ends.,,,"PT-11, PT-25",2026-12-28
@@ -186,6 +182,10 @@ T10,issue,resolved,concurrency,low,M,2026-12-27,`enumerate::establish` lacks the
 T4,issue,resolved,concurrency,low,M,2026-12-27,`trace::WRITER_MUTEX` held across file I/O,T4,,PT-29,2026-12-28
 T8,issue,resolved,concurrency,low,M,2026-12-27,Mock `report_line`/`record_connection_string` append race,,,PT-29,2026-12-28
 T9,issue,resolved,concurrency,low,M,2026-12-27,`Channel::reserve_notice` bypasses `stop_claim`,refactor-t9-reserve-notice-stop-claim,,PT-29,2026-12-28
+W16,issue,resolved,workflow,low,M,2026-12-27,`Get-TaskDisplayState` shows `blocked (triaging)` for settled retry-exhausted/refused,,,PT-20,2026-12-30
+W17,issue,resolved,workflow,low,M,2026-12-27,`Get-EventLogFields` missing mappings for four events,,,PT-20,2026-12-30
+W19,issue,resolved,workflow,low,M,2026-12-27,`Test-ReviewerTreeUnchanged` accepts `operator-fixed`; `queue-lanes.md` documents only `triage-fix`/`review-fix-done`,,,PT-20,2026-12-30
+W21,issue,resolved,workflow,low,M,2026-12-27,`queue-lanes.md:1518-1527` stale staging text,,,PT-20,2026-12-30
 W26,issue,resolved,workflow,low,M,2026-12-27,CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1`,,,PT-20,2026-12-30
 W31,issue,resolved,workflow,low,M,2026-12-27,"`fuzz`, `installer/custom-action`, and `tools/dm-proxy` are outside the workspace lints",,,PT-20,2026-12-30
 G1,grooming,resolved,tooling,,,2026-12-27,stale-DEF warning for `DEF-2026-12-24-perf-mock-dm-baseline-stale`,,,,2026-12-27

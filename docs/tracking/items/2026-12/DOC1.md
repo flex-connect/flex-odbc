@@ -1,8 +1,8 @@
 ---
 id: DOC1
 kind: issue
-state: open
-status_text: open
+state: resolved
+status_text: resolved (2026-12-30, task DOC1)
 title: Repository folder layout is undocumented for several top-level and docs folders, slowing agent navigation
 date: 2026-12-28
 track: docs
@@ -12,7 +12,7 @@ rationale: Agents and contributors have no single map of what each folder contai
 evidence: `DEVELOPMENT.md:8-52`, `docs/README.md:11-52`, `.gitignore:106-109`, `docs/architecture/code-map.md`
 action: Extend the `DEVELOPMENT.md` repository layout and the `docs/README.md` index to name every top-level folder and every `docs/` subfolder (including `architecture/`, `compliance/`, `concurrency/`, `design-patterns/`, `ffi/`, `memory/`, `performance/`, `security/`, `testing/`, `wire/`, `workflow/`, `agent-changes/`, `tracking/`), and add short folder-level pointers for `test-data/`, `installer/`, `fuzz/`, `.github/`, and `.claude/` (`rules/`, `agents/`, `skills/`, `hooks/`).
 source: operator note (2026-12-28)
-updated: 2026-12-28
+updated: 2026-12-30
 ---
 
 - Function: docs
@@ -34,3 +34,12 @@ updated: 2026-12-28
   folder without scanning the tree.
 - Needed: extend the `DEVELOPMENT.md` layout and the `docs/README.md` index as
   described in `action`; no code change.
+- Resolved (2026-12-30, task DOC1): extended the `DEVELOPMENT.md` repository
+  layout to name every top-level folder (including `docs/`, `test-data/`,
+  `installer/`, `fuzz/`, `.github/`, `.claude/` with `rules/`, `agents/`,
+  `skills/`, `hooks/`, `commands/`, `.config/`, `.vscode/`, and untracked
+  `.local/`, `.worktrees/`, and `target/`) and every `docs/` subfolder with a
+  one-line purpose;
+  added a "Documentation folders" section to `docs/README.md` naming every
+  `docs/` subfolder and the remaining top-level docs files, linked to the
+  `DEVELOPMENT.md` layout.

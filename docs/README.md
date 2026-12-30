@@ -50,6 +50,50 @@ Working on the flex-odbc repository itself:
 - [test-specs/README.md](./test-specs/README.md) — frozen per-function test
   specs.
 
+## Documentation folders
+
+Every `docs/` subfolder and its purpose; the full repository folder map is in
+[DEVELOPMENT.md](../DEVELOPMENT.md#repository-layout).
+
+- [adr/](./adr/) — architecture decision records (historical).
+- [agent-changes/](./agent-changes/) — applyable agent-rulebook and workflow
+  change proposals and records.
+- [architecture/](./architecture/) — architecture audit ledger
+  (`agreed-findings.md`), doc-code audit, and gRPC runtime spike.
+- [assets/](./assets/) — diagram assets used by docs.
+- [compliance/](./compliance/) — ODBC 3.5 compliance audit ledger
+  (`agreed-findings.md`).
+- [concurrency/](./concurrency/) — concurrency and thread-safety audit ledger
+  (`agreed-findings.md`).
+- [deferred/](./deferred/) — generated deferred-work views (`open.md`,
+  `archive/YYYY-MM.md`); edit the canonical items in `tracking/`.
+- [design-patterns/](./design-patterns/) — module design-patterns audit ledger
+  (`agreed-findings.md`).
+- [developer/](./developer/) — sidecar implementer guides: sidecar guide,
+  conformance and conversion matrices, ODBC support, gRPC deployment, demos,
+  and static analysis.
+- [ffi/](./ffi/) — FFI/ABI and panic-safety audit ledger (`agreed-findings.md`).
+- [memory/](./memory/) — memory and lifetime audit ledger (`agreed-findings.md`).
+- [performance/](./performance/) — performance audit ledger
+  (`agreed-findings.md`).
+- [security/](./security/) — security audit ledger (`agreed-findings.md`).
+- [test-specs/](./test-specs/) — frozen per-function test specs, grouped by
+  phase.
+- [testing/](./testing/) — test-quality audit ledger (`agreed-findings.md`).
+- [tracking/](./tracking/) — canonical tracking items
+  (`items/<YYYY-MM>/<id>.md`) and generated `items.csv`; see
+  [tracking/README.md](./tracking/README.md).
+- [wire/](./wire/) — wire-protocol audit ledger (`agreed-findings.md`).
+- [workflow/](./workflow/) — queue-workflow audit ledger (`agreed-findings.md`).
+
+Other top-level docs files: [complete_review_playbook.md](./complete_review_playbook.md)
+(review prompt playbook), [queue-progress.md](./queue-progress.md) (queue
+progress event contract), [security-review.md](./security-review.md) (reviewer
+security checklist), [spec-precedence-audit.md](./spec-precedence-audit.md)
+(capture-over-reference decisions), and historical plans
+(`ipc-spine-fixes-plan.md`, `odbcinst-config-plan.md`,
+`setup-dialog-plan.md`).
+
 The old top-level paths (`docs/odbc-support.md`, `docs/grpc-deployment.md`,
 `docs/java-power-bi-demo.md`, `docs/power-bi-connector-oauth-discovery.md`,
 `docs/sidecar-guide.md`, `docs/conformance-matrix.md`, and

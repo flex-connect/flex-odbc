@@ -3381,6 +3381,18 @@ function Invoke-ToolingSelfTests {
     $fields = Get-EventLogFields 'review-fix-done' $null 'architect: fixed the finding; gate pass'
     Assert-TlEqual $fields.Actor 'architect' 'log-format' 'an architect review fix is an architect event'
     Assert-TlEqual $fields.Stage 'done' 'log-format' 'a review fix done is the done status'
+    $fields = Get-EventLogFields 'pr-conflict-unverified' $null
+    Assert-TlEqual $fields.Actor 'runner' 'log-format' 'pr-conflict-unverified is a runner event'
+    Assert-TlEqual $fields.Stage 'pr' 'log-format' 'pr-conflict-unverified is the pr status'
+    $fields = Get-EventLogFields 'triage-invalid' $null
+    Assert-TlEqual $fields.Actor 'triage' 'log-format' 'triage-invalid is a triage event'
+    Assert-TlEqual $fields.Stage 'triage' 'log-format' 'triage-invalid is the triage status'
+    $fields = Get-EventLogFields 'repair-no-fix' $null
+    Assert-TlEqual $fields.Actor 'runner' 'log-format' 'repair-no-fix is a runner event'
+    Assert-TlEqual $fields.Stage 'blocked' 'log-format' 'repair-no-fix is the blocked status'
+    $fields = Get-EventLogFields 'sub-item-excluded' $null
+    Assert-TlEqual $fields.Actor 'operator' 'log-format' 'sub-item-excluded is an operator event'
+    Assert-TlEqual $fields.Stage 'ready' 'log-format' 'sub-item-excluded is the ready status'
     Write-Host 'PASS log-format'
 
     # --- architect-block ----------------------------------------------------
@@ -3409,6 +3421,17 @@ function Invoke-ToolingSelfTests {
     $claimed = [pscustomobject]@{ status = 'claimed'; last_error = $null; progress = @() }
     Assert-TlEqual (Get-TaskDisplayState $claimed) 'claimed' 'display-state' 'a claimed task keeps its status'
     Assert-TlEqual (Get-TaskStatusColor $claimed) 'Green' 'display-state' 'a claimed task is green'
+    $btRetryRefused = [pscustomobject]@{ status = 'blocked'; last_error = 'triage retry refused: identical deterministic failure on unchanged tip abc123'; progress = @() }
+    Assert-TlEqual (Get-TaskDisplayState $btRetryRefused) 'blocked (operator)' 'display-state' 'a settled triage retry refusal is operator-blocked'
+    Assert-TlEqual (Get-TaskStatusColor $btRetryRefused) 'Red' 'display-state' 'a settled triage retry refusal is red'
+    $btRetryExhausted = [pscustomobject]@{ status = 'blocked'; last_error = 'triage retry budget exhausted: flake'; progress = @() }
+    Assert-TlEqual (Get-TaskDisplayState $btRetryExhausted) 'blocked (operator)' 'display-state' 'a settled triage retry budget exhaustion is operator-blocked'
+    $btEventRefused = [pscustomobject]@{ status = 'blocked'; last_error = 'checks failed'; progress = @([pscustomobject]@{ event = 'triage'; detail = 'triage retry refused: identical deterministic failure on unchanged tip abc123' }) }
+    Assert-TlEqual (Get-TaskDisplayState $btEventRefused) 'blocked (operator)' 'display-state' 'a trailing refused retry triage event is operator-blocked'
+    $btEventExhausted = [pscustomobject]@{ status = 'blocked'; last_error = 'checks failed'; progress = @([pscustomobject]@{ event = 'triage'; detail = 'triage retry budget exhausted: flake' }) }
+    Assert-TlEqual (Get-TaskDisplayState $btEventExhausted) 'blocked (operator)' 'display-state' 'a trailing exhausted retry triage event is operator-blocked'
+    $btEventInProgress = [pscustomobject]@{ status = 'blocked'; last_error = 'checks failed'; progress = @([pscustomobject]@{ event = 'triage'; detail = 'triage retry 1/2: flake' }) }
+    Assert-TlEqual (Get-TaskDisplayState $btEventInProgress) 'blocked (triaging)' 'display-state' 'an in-progress retry triage event is still triaging'
     Write-Host 'PASS display-state'
 
     # --- checkpoint-notes --------------------------------------------------

@@ -27,6 +27,7 @@ sdk/                       the driver crate -> flex_odbc.dll
   src/setup_engine/        setup engine: property schema, DSN registry, provider contract and process supervision, mode matrix, completion, host validation, provider retry, headless scripted dialog, and the shared dialog model with a thin Win32 adapter (`dialog.rs`)
   src/platform.rs          Windows helpers (module path, command line, registry access)
 crates/flex-odbc-proto/    prost-generated protocol types
+crates/flex-odbc-server/   Rust gRPC server SDK for sidecars (router, config, authorization, capabilities, sessions)
 crates/flex-odbc-test-support/  test-only environment guard shared by the ABI and harness tests
 test-harness/              shared harness (lib + CLI) and SDK conformance tests
   tests/                   SDK conformance against the mock sidecar
@@ -40,14 +41,52 @@ tools/perf/                flex-odbc-perf benchmark (workspace member; the
 tools/dm-proxy/            dev-only Driver Manager call tracer (standalone
                            workspace; not built by the gate or the MSI; the
                            developer bundle ships its release build)
+tools/backlog-dashboard/   local Python scanner and dashboard for the tracking store
 sdk/abi-tests/             loads the built DLL and checks the C ABI (SDK)
 setup/                     flex_odbc_setup.dll: ConfigDSN/ConfigDSNW over the SDK setup engine, with the Win32 confirmation adapter
 samples/                   sidecar samples, each with its own source and tests
   rust-sample/src/         Rust sidecar: library + thin binary (MVC layers)
   csharp-sample/           C# sidecar (src/ and test/)
   java-sample/             Java sidecar (src/main and src/test)
-scripts/                   build, test, tool setup
+scripts/                   build, test, tool setup, gate, and queue control
 config/setup-schema.json   setup dialog schema staged beside the driver
+docs/                      documentation tree; audience index in docs/README.md
+  README.md                documentation index by audience
+  adr/                     architecture decision records (historical)
+  agent-changes/           applyable agent-rulebook and workflow change proposals and records
+  architecture/            architecture audit ledger (agreed-findings.md), doc-code audit, gRPC spike
+  assets/                  diagram assets used by docs
+  compliance/              ODBC 3.5 compliance audit ledger (agreed-findings.md)
+  concurrency/             concurrency and thread-safety audit ledger (agreed-findings.md)
+  deferred/                generated deferred-work views (open.md, archive/YYYY-MM.md)
+  design-patterns/         module design-patterns audit ledger (agreed-findings.md)
+  developer/               sidecar implementer guides (sidecar-guide, matrices, deployment, demos, static analysis)
+  ffi/                     FFI/ABI and panic-safety audit ledger (agreed-findings.md)
+  memory/                  memory and lifetime audit ledger (agreed-findings.md)
+  performance/             performance audit ledger (agreed-findings.md)
+  security/                security audit ledger (agreed-findings.md)
+  test-specs/              frozen per-function test specs, grouped by phase
+  testing/                 test-quality audit ledger (agreed-findings.md)
+  tracking/                canonical tracking items (items/<YYYY-MM>/<id>.md) and generated items.csv
+  wire/                    wire-protocol audit ledger (agreed-findings.md)
+  workflow/                queue-workflow audit ledger (agreed-findings.md)
+test-data/                 shared test fixtures: customers.csv, orders.csv, and expected/ captured baselines
+  expected/                captured function/query/parameter baselines (JSON) and query result CSVs
+installer/                 WiX MSI definition (flex-odbc.wxs), assets, and custom-action crate
+fuzz/                      cargo-fuzz targets and corpus for config, protobuf, and SQL-normalization parsers
+.github/                   CI workflows, CodeQL config, issue/PR templates, CODEOWNERS, dependabot
+.claude/                   agent rulebook and harness configuration
+  rules/                   path-scoped rules (ODBC behavior, wire protocol, config, replay fixtures)
+  agents/                  subagent prompts (architect, tester, coder, reviewer, triage, audits)
+  skills/                  skills (odbc-test-author, audit skills, adr-grill, codeql-triage)
+  hooks/                   guard hooks (read guard, worktree isolation, primary-checkout edits)
+  commands/                slash commands (queue and audit commands)
+  settings.json            shared harness settings
+.config/dotnet-tools.json  pinned .NET tool manifest
+.vscode/extensions.json    recommended editor extensions
+.local/                    untracked local state: queue, gate cache, logs
+.worktrees/                untracked git worktrees for queue lanes and ad-hoc agent runs
+target/                    untracked Cargo build output
 ```
 
 Three crate boundaries are deliberate. `crates/flex-odbc-proto` is standalone
