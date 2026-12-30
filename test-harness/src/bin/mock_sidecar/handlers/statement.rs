@@ -178,6 +178,10 @@ pub(crate) fn dml_reply(normalized: &str) -> Option<DmlReply> {
             Some(DmlReply::NoCount)
         }
         "drop procedure dbo.usp_parameter_echo" => Some(DmlReply::NoCount),
+        "create procedure dbo.usp_parameter_guid_echo @in int, @out uniqueidentifier output as begin set nocount on; set @out = '6f9619ff-8b86-d011-b42d-00c04fc964ff'; end" => {
+            Some(DmlReply::NoCount)
+        }
+        "drop procedure dbo.usp_parameter_guid_echo" => Some(DmlReply::NoCount),
         _ => None,
     }
 }
@@ -305,9 +309,11 @@ pub(crate) fn known_result(query: &str) -> Option<ResultMeta> {
     if modeled_batch_select(query) {
         return Some(demo_result(query));
     }
-    // A prepare of the descriptor-field IRD probe still reports its column even
+    // A prepare of the descriptor-field IRD probe still reports its columns even
     // though the empty `where 1 = 0` page is not a golden query case.
-    if normalize_sql(query).contains("select name from customers where 1 = 0") {
+    if normalize_sql(query) == DESCRIPTOR_COLUMNS_QUERY
+        || normalize_sql(query).contains("select name from customers where 1 = 0")
+    {
         return Some(demo_result(query));
     }
     None
@@ -901,12 +907,14 @@ pub(crate) fn is_echo_procedure(query: &str) -> bool {
     normalize_sql(query).starts_with("{call usp_parameter_echo(")
 }
 
-/// Whether the statement is the modeled echo-procedure setup DDL.
+/// Whether the statement is a modeled parameter-procedure setup DDL.
 pub(crate) fn is_echo_procedure_ddl(query: &str) -> bool {
     matches!(
         normalize_sql(query).as_str(),
         "create procedure dbo.usp_parameter_echo @in int, @out int output as begin set nocount on; set @out = @in + 1; end"
             | "drop procedure dbo.usp_parameter_echo"
+            | "create procedure dbo.usp_parameter_guid_echo @in int, @out uniqueidentifier output as begin set nocount on; set @out = '6f9619ff-8b86-d011-b42d-00c04fc964ff'; end"
+            | "drop procedure dbo.usp_parameter_guid_echo"
     )
 }
 

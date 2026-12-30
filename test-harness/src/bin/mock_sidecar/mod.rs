@@ -430,6 +430,8 @@ const UNKNOWN_NULLABILITY_QUERY: &str = "select unknown_nullability from unknown
 /// Interval SQL columns carried as canonical literal text (D2); these exercise
 /// `SQL_C_DEFAULT`'s interval C target and ARD precision overrides.
 const INTERVAL_SQL_YEAR_QUERY: &str = "select 'interval ''123'' year(3)' as iv_col";
+/// The seven-column descriptor-field IRD metadata probe, with no rows.
+const DESCRIPTOR_COLUMNS_QUERY: &str = "select customer_id, name, country, credit_limit, active, created_at, rating from customers where 1 = 0";
 const INTERVAL_SQL_SECOND_QUERY: &str = "select 'interval ''59.163'' second(3)' as iv_sec";
 
 /// The DECIMAL(38,0) fixture: one column at the maximum advertised precision
