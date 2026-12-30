@@ -719,10 +719,18 @@ impl CsvBackend {
             cursor.truncate(usize::try_from(request.row_limit).unwrap_or(usize::MAX));
         }
         let total = cursor.row_count() as u64;
+        let row_len = ResultProjection::row_encoded_len;
         let page = if request.static_cursor {
-            cursor.try_take_static_page(request.max_rows, 0, total, cancel)
+            cursor.try_take_static_page(
+                request.max_rows,
+                request.max_bytes,
+                0,
+                total,
+                &row_len,
+                cancel,
+            )
         } else {
-            cursor.try_take_page(request.max_rows, cancel)
+            cursor.try_take_page(request.max_rows, request.max_bytes, &row_len, cancel)
         };
         let Some(page) = page else {
             return ResponseFactory::cancelled();
@@ -764,6 +772,7 @@ impl CsvBackend {
             );
         }
         let total = cursor.row_count() as u64;
+        let row_len = ResultProjection::row_encoded_len;
         let page = if request.bookmark != 0 {
             let target = i64::try_from(request.bookmark)
                 .unwrap_or(i64::MAX)
@@ -781,12 +790,26 @@ impl CsvBackend {
                     ..Default::default()
                 })
             } else {
-                cursor.try_take_static_page(request.max_rows, target as u64, total, cancel)
+                cursor.try_take_static_page(
+                    request.max_rows,
+                    request.max_bytes,
+                    target as u64,
+                    total,
+                    &row_len,
+                    cancel,
+                )
             }
-        } else if request.start_row > 0 {
-            cursor.try_take_static_page(request.max_rows, request.start_row, total, cancel)
+        } else if request.start_row > 0 || cursor.is_static() {
+            cursor.try_take_static_page(
+                request.max_rows,
+                request.max_bytes,
+                request.start_row,
+                total,
+                &row_len,
+                cancel,
+            )
         } else {
-            cursor.try_take_page(request.max_rows, cancel)
+            cursor.try_take_page(request.max_rows, request.max_bytes, &row_len, cancel)
         };
         let Some(page) = page else {
             return ResponseFactory::cancelled();
@@ -810,7 +833,15 @@ impl CsvBackend {
         };
         let total = rows.len() as u64;
         let mut cursor = RowCursor::new(Box::new(TypeInfoPageProvider::new(rows)));
-        let page = cursor.try_take_static_page(request.max_rows, 0, total, cancel);
+        let row_len = ResultProjection::row_encoded_len;
+        let page = cursor.try_take_static_page(
+            request.max_rows,
+            request.max_bytes,
+            0,
+            total,
+            &row_len,
+            cancel,
+        );
         let Some(page) = page else {
             return ResponseFactory::cancelled();
         };

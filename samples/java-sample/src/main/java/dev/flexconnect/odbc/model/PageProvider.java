@@ -17,6 +17,23 @@ public interface PageProvider {
      */
     DataPage fetchPage(long start, int size, CancelToken cancel);
 
+    /**
+     * Build the page starting at 0-based {@code start} with at most
+     * {@code size} rows and at most {@code maxBytes} encoded Page bytes
+     * ({@code 0} disables the byte stop). The default delegates to
+     * {@link #fetchPage(long, int, CancelToken)}; a streaming provider
+     * overrides it so its source position stays aligned with the returned
+     * rows.
+     */
+    default DataPage fetchPage(
+            long start,
+            int size,
+            CancelToken cancel,
+            int maxBytes,
+            RowCursor.RowSizer rowSizer) {
+        return fetchPage(start, size, cancel);
+    }
+
     /** The row at a 1-based absolute row number, or null. */
     default DataRow row(long rowNumber) {
         if (rowNumber < 1) {

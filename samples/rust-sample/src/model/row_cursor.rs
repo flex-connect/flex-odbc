@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::model::{CancelFlag, DataPage, PagePolicy};
+use crate::model::{CancelFlag, DataPage, DataRow, PagePolicy};
 
 /// A backend page provider: builds one bounded page per request from a data
 /// source without retaining the whole result.
@@ -61,27 +61,59 @@ impl RowCursor {
     }
 
     /// Take the next page, observing `cancel` before every row and before
-    /// committing the page. `None` means the call was cancelled: the page was
+    /// committing the page. The page stops at the row bound or at `max_bytes`
+    /// encoded `Page` bytes, whichever comes first; `max_bytes = 0` disables
+    /// the byte stop. `row_len` returns one row's encoded length for a 1-based
+    /// bookmark (0 = none). `None` means the call was cancelled: the page was
     /// not built and the cursor did not advance.
-    pub fn try_take_page(&mut self, max_rows: u32, cancel: &CancelFlag) -> Option<DataPage> {
+    pub fn try_take_page<F>(
+        &mut self,
+        max_rows: u32,
+        max_bytes: u32,
+        row_len: &F,
+        cancel: &CancelFlag,
+    ) -> Option<DataPage>
+    where
+        F: Fn(&DataRow, u64) -> usize,
+    {
         if self.released || self.exhausted {
             return Some(DataPage::default());
         }
         let mut size = PagePolicy::page_size(max_rows);
-        if self.row_limit > 0 {
-            if self.next >= self.row_limit {
+        let row_limit = self.row_limit;
+        if row_limit > 0 {
+            if self.next >= row_limit {
                 self.exhausted = true;
                 if !self.static_mode {
                     self.release();
                 }
                 return Some(DataPage::default());
             }
-            size = size.min(self.row_limit - self.next);
+            size = size.min(row_limit - self.next);
         }
-        let page = self.provider.fetch_page(self.next, size, cancel)?;
-        self.next = self.next.saturating_add(page.rows.len());
-        let has_more = page.has_more && (self.row_limit == 0 || self.next < self.row_limit);
-        let page = DataPage { has_more, ..page };
+        let start = self.next;
+        let fetched = self.provider.fetch_page(start, size, cancel)?;
+        let provider_has_more = fetched.has_more;
+        let total_rows = fetched.rows.len();
+        let kept = if max_bytes == 0 {
+            total_rows
+        } else {
+            trim_rows(&fetched.rows, max_bytes, 0, 0, row_len, |kept_count| {
+                let more_in_source = kept_count < total_rows || provider_has_more;
+                more_in_source && (row_limit == 0 || start + kept_count < row_limit)
+            })
+        };
+        let mut rows = fetched.rows;
+        rows.truncate(kept);
+        self.next = start.saturating_add(rows.len());
+        let has_more =
+            (kept < total_rows || provider_has_more) && (row_limit == 0 || self.next < row_limit);
+        let page = DataPage {
+            rows,
+            has_more,
+            first_row: fetched.first_row,
+            row_count: fetched.row_count,
+        };
         self.buffered_rows = page.rows.len();
         if !has_more {
             self.exhausted = true;
@@ -93,15 +125,23 @@ impl RowCursor {
     }
 
     /// Take the page starting at a 1-based absolute row, observing `cancel`
-    /// before every row and before committing the page. `None` means the call
+    /// before every row and before committing the page. The page stops at the
+    /// row bound or at `max_bytes` encoded `Page` bytes, whichever comes first;
+    /// `max_bytes = 0` disables the byte stop. `row_len` returns one row's
+    /// encoded length for a 1-based bookmark (0 = none). `None` means the call
     /// was cancelled: the page was not built and the cursor did not advance.
-    pub fn try_take_static_page(
+    pub fn try_take_static_page<F>(
         &mut self,
         max_rows: u32,
+        max_bytes: u32,
         start_row: u64,
         row_count: u64,
+        row_len: &F,
         cancel: &CancelFlag,
-    ) -> Option<DataPage> {
+    ) -> Option<DataPage>
+    where
+        F: Fn(&DataRow, u64) -> usize,
+    {
         self.static_mode = true;
         if self.released {
             return Some(DataPage {
@@ -116,34 +156,56 @@ impl RowCursor {
         } else {
             usize::try_from(start_row - 1).unwrap_or(usize::MAX)
         };
-        if self.row_limit > 0 {
-            if start >= self.row_limit {
+        let row_limit = self.row_limit;
+        if row_limit > 0 {
+            if start >= row_limit {
                 return Some(DataPage {
                     first_row: if start_row > 0 { start_row } else { 0 },
                     row_count,
                     ..Default::default()
                 });
             }
-            size = size.min(self.row_limit - start);
+            size = size.min(row_limit - start);
         }
-        let page = self.provider.fetch_page(start, size, cancel)?;
-        self.next = start.saturating_add(page.rows.len());
+        let fetched = self.provider.fetch_page(start, size, cancel)?;
         let first_row = if start_row > 0 {
             start_row
-        } else if page.rows.is_empty() {
+        } else if fetched.rows.is_empty() {
             0
         } else {
             (start + 1) as u64
         };
-        let has_more = !page.rows.is_empty() && first_row + page.rows.len() as u64 - 1 < row_count;
+        let total_rows = fetched.rows.len();
+        let kept = if max_bytes == 0 {
+            total_rows
+        } else {
+            trim_rows(
+                &fetched.rows,
+                max_bytes,
+                first_row,
+                row_count,
+                row_len,
+                |kept_count| first_row + kept_count as u64 - 1 < row_count,
+            )
+        };
+        let mut rows = fetched.rows;
+        rows.truncate(kept);
+        self.next = start.saturating_add(rows.len());
+        let has_more = !rows.is_empty() && first_row + rows.len() as u64 - 1 < row_count;
         let result = DataPage {
-            rows: page.rows,
+            rows,
             has_more,
             first_row,
             row_count,
         };
         self.buffered_rows = result.rows.len();
         Some(result)
+    }
+
+    /// Whether the cursor serves a static snapshot (so forward fetches keep
+    /// static page framing and bookmarks).
+    pub fn is_static(&self) -> bool {
+        self.static_mode
     }
 
     /// The snapshot's total row count.
@@ -167,6 +229,71 @@ impl RowCursor {
         self.buffered_rows = 0;
         self.provider.release();
     }
+}
+
+/// The number of bytes a varint needs.
+fn varint_len(mut value: u64) -> usize {
+    let mut len = 1;
+    while value >= 0x80 {
+        value >>= 7;
+        len += 1;
+    }
+    len
+}
+
+/// The encoded length of a `Page` carrying rows of the given encoded lengths.
+fn page_len(row_lens: &[usize], has_more: bool, first_row: u64, row_count: u64) -> usize {
+    let mut len = 0;
+    for &row in row_lens {
+        len += 1 + varint_len(row as u64) + row;
+    }
+    if has_more {
+        len += 2;
+    }
+    if first_row != 0 {
+        len += 1 + varint_len(first_row);
+    }
+    if row_count != 0 {
+        len += 1 + varint_len(row_count);
+    }
+    len
+}
+
+/// The number of leading rows that fit one page: the whole row window when
+/// `max_bytes` is zero, otherwise at least one row and every row that keeps
+/// the encoded `Page` within `max_bytes`. `has_more_for` answers whether rows
+/// remain after that many kept rows.
+fn trim_rows<F>(
+    rows: &[DataRow],
+    max_bytes: u32,
+    first_row: u64,
+    row_count: u64,
+    row_len: &F,
+    mut has_more_for: impl FnMut(usize) -> bool,
+) -> usize
+where
+    F: Fn(&DataRow, u64) -> usize,
+{
+    if max_bytes == 0 || rows.is_empty() {
+        return rows.len();
+    }
+    let budget = max_bytes as usize;
+    let mut row_lens = Vec::with_capacity(rows.len());
+    let mut kept = 0;
+    for (index, row) in rows.iter().enumerate() {
+        let bookmark = if first_row > 0 {
+            first_row + index as u64
+        } else {
+            0
+        };
+        row_lens.push(row_len(row, bookmark));
+        let has_more = has_more_for(index + 1);
+        if page_len(&row_lens, has_more, first_row, row_count) > budget && kept > 0 {
+            break;
+        }
+        kept = index + 1;
+    }
+    kept
 }
 
 impl Drop for RowCursor {
@@ -270,6 +397,10 @@ mod tests {
             .collect()
     }
 
+    fn unused_row_len(_: &DataRow, _: u64) -> usize {
+        0
+    }
+
     #[test]
     fn cursor_pages_with_at_most_one_page_buffered() {
         let (provider, page_requests, _) = CountingProvider::new(six_rows());
@@ -277,7 +408,9 @@ mod tests {
         let cancel = CancelFlag::default();
         let mut pages = Vec::new();
         loop {
-            let page = cursor.try_take_page(0, &cancel).expect("not cancelled");
+            let page = cursor
+                .try_take_page(0, 0, &unused_row_len, &cancel)
+                .expect("not cancelled");
             assert!(cursor.buffered_rows() <= PagePolicy::page_size(0));
             let has_more = page.has_more;
             pages.push(page.rows);
@@ -303,7 +436,9 @@ mod tests {
         let mut cursor = RowCursor::new(Box::new(provider));
         let cancel = CancelFlag::default();
         loop {
-            let page = cursor.try_take_page(0, &cancel).expect("not cancelled");
+            let page = cursor
+                .try_take_page(0, 0, &unused_row_len, &cancel)
+                .expect("not cancelled");
             if !page.has_more {
                 break;
             }
@@ -316,7 +451,9 @@ mod tests {
 
         let (provider, _, releases) = CountingProvider::new(six_rows());
         let mut cursor = RowCursor::new(Box::new(provider));
-        let _ = cursor.try_take_page(0, &cancel).expect("not cancelled");
+        let _ = cursor
+            .try_take_page(0, 0, &unused_row_len, &cancel)
+            .expect("not cancelled");
         cursor.release();
         assert_eq!(releases.load(Ordering::SeqCst), 1);
         cursor.release();
@@ -330,18 +467,24 @@ mod tests {
         let (provider, page_requests, releases) = CountingProvider::new(six_rows());
         let mut cursor = RowCursor::new(Box::new(provider));
         let cancel = CancelFlag::default();
-        let first = cursor.try_take_page(0, &cancel).expect("not cancelled");
+        let first = cursor
+            .try_take_page(0, 0, &unused_row_len, &cancel)
+            .expect("not cancelled");
         assert_eq!(first.rows.len(), 2);
         assert_eq!(releases.load(Ordering::SeqCst), 0);
 
         cursor.truncate(1);
-        let page = cursor.try_take_page(0, &cancel).expect("not cancelled");
+        let page = cursor
+            .try_take_page(0, 0, &unused_row_len, &cancel)
+            .expect("not cancelled");
         assert!(page.rows.is_empty());
         assert!(!page.has_more);
         assert_eq!(releases.load(Ordering::SeqCst), 1);
         assert_eq!(page_requests.load(Ordering::SeqCst), 1);
 
-        let again = cursor.try_take_page(0, &cancel).expect("not cancelled");
+        let again = cursor
+            .try_take_page(0, 0, &unused_row_len, &cancel)
+            .expect("not cancelled");
         assert!(again.rows.is_empty());
         assert_eq!(releases.load(Ordering::SeqCst), 1);
     }
@@ -353,22 +496,26 @@ mod tests {
             let (provider, _, _) = CountingProvider::new(expected.clone());
             let mut cursor = RowCursor::new(Box::new(provider));
             let first = cursor
-                .try_take_page(0, &CancelFlag::default())
+                .try_take_page(0, 0, &unused_row_len, &CancelFlag::default())
                 .expect("not cancelled");
             assert_eq!(first.rows, expected[0..2].to_vec());
             assert_eq!(cursor.buffered_rows(), 2);
 
             let cancel = CancelFlag::new(Arc::new(CountingCancel::new(trip_at)));
-            assert!(cursor.try_take_page(0, &cancel).is_none());
+            assert!(
+                cursor
+                    .try_take_page(0, 0, &unused_row_len, &cancel)
+                    .is_none()
+            );
             assert_eq!(cursor.buffered_rows(), 2);
 
             let retried = cursor
-                .try_take_page(0, &CancelFlag::default())
+                .try_take_page(0, 0, &unused_row_len, &CancelFlag::default())
                 .expect("not cancelled");
             assert_eq!(retried.rows, expected[2..4].to_vec());
             assert!(retried.has_more);
             let last = cursor
-                .try_take_page(0, &CancelFlag::default())
+                .try_take_page(0, 0, &unused_row_len, &CancelFlag::default())
                 .expect("not cancelled");
             assert_eq!(last.rows, expected[4..6].to_vec());
             assert!(!last.has_more);

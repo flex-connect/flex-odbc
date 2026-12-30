@@ -2,6 +2,7 @@ use flex_odbc_proto::{
     Cell, Column, DecimalValue, Page, Result as ResultMeta, Row, TimestampValue, Value, value,
 };
 use flex_odbc_proto::{DateValue as ProtoDateValue, TimeValue as ProtoTimeValue};
+use prost::Message;
 
 use crate::model::{ColumnSpec, DataCell, DataPage, DataRow, ResultSchema};
 
@@ -82,6 +83,11 @@ impl ResultProjection {
             cells: row.cells.iter().map(Self::cell).collect(),
             bookmark,
         }
+    }
+
+    /// The encoded wire length of one row carrying `bookmark` (0 = none).
+    pub fn row_encoded_len(row: &DataRow, bookmark: u64) -> usize {
+        Self::row(row, bookmark).encoded_len()
     }
 
     pub fn page(page: &DataPage) -> Page {

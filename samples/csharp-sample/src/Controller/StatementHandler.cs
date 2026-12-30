@@ -33,7 +33,8 @@ internal static class StatementHandler
         uint maxRows,
         IReadOnlyList<Parameter>? parameters = null,
         bool staticCursor = false,
-        ulong rowLimit = 0)
+        ulong rowLimit = 0,
+        uint maxBytes = 0)
     {
         return backend.ExecDirect(
             connectionId,
@@ -42,7 +43,8 @@ internal static class StatementHandler
             maxRows,
             parameters,
             staticCursor,
-            rowLimit);
+            rowLimit,
+            maxBytes);
     }
 
     public static OperationResponse Execute(
@@ -70,7 +72,8 @@ internal static class StatementHandler
         uint maxRows,
         ulong startRow = 0,
         ulong bookmark = 0,
-        long bookmarkOffset = 0)
+        long bookmarkOffset = 0,
+        uint maxBytes = 0)
     {
         return backend.Fetch(
             connectionId,
@@ -78,7 +81,8 @@ internal static class StatementHandler
             maxRows,
             startRow,
             bookmark,
-            bookmarkOffset);
+            bookmarkOffset,
+            maxBytes);
     }
 
     public static OperationResponse SetPos(

@@ -243,13 +243,18 @@ abstract class WireBackend implements SessionBackend {
      * A null return means the execution was cancelled.
      */
     private QueryStream openQuery(
-            String sql, int maxRows, boolean staticCursor, long rowLimit, CancelToken cancel)
+            String sql,
+            int maxRows,
+            boolean staticCursor,
+            long rowLimit,
+            CancelToken cancel,
+            int maxBytes)
             throws BackendException {
         Connection connection = connect("");
         Statement statement = null;
         try {
             statement = connection.createStatement();
-            QueryResult result = statement.execute(sql, maxRows, cancel);
+            QueryResult result = statement.execute(sql, maxRows, cancel, maxBytes);
             if (result == null) {
                 closeQuietly(statement, connection);
                 return null;
@@ -265,7 +270,8 @@ abstract class WireBackend implements SessionBackend {
                 result.schema(),
                 result.page(),
                 staticCursor,
-                rowLimit);
+                rowLimit,
+                maxBytes);
             if (staticCursor && !provider.prepareStatic(cancel)) {
                 provider.close();
                 return null;
@@ -687,14 +693,15 @@ abstract class WireBackend implements SessionBackend {
             List<Parameter> parameters,
             int maxRows,
             boolean staticCursor,
-            long rowLimit) {
+            long rowLimit,
+            int maxBytes) {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
         if (ParameterSubstitution.isParameterArray(parameters)) {
             return parameterArrayResponse(
                 connectionId, statementId, query, parameters, maxRows, staticCursor, rowLimit,
-                true);
+                maxBytes, true);
         }
         Key key = new Key(connectionId, statementId);
         String substituted;
@@ -711,7 +718,7 @@ abstract class WireBackend implements SessionBackend {
         List<String> statements = splitStatements(substituted);
         if (statements.size() > 1) {
             OperationResponse reply =
-                executeBatch(connectionId, statementId, statements, maxRows);
+                executeBatch(connectionId, statementId, statements, maxRows, maxBytes);
             if (reply.getSuccess()) {
                 prepared.remove(key);
                 directExecuted.put(key, query);
@@ -727,7 +734,8 @@ abstract class WireBackend implements SessionBackend {
             }
             QueryStream stream;
             try {
-                stream = openQuery(substituted, maxRows, staticCursor, rowLimit, cancel);
+                stream = openQuery(
+                    substituted, maxRows, staticCursor, rowLimit, cancel, maxBytes);
             } catch (BackendException error) {
                 return ResponseFactory.failure(error.sqlState(), error.getMessage());
             }
@@ -737,7 +745,7 @@ abstract class WireBackend implements SessionBackend {
             OperationResponse reply;
             try {
                 reply = arbitraryReply(
-                    connectionId, key, stream, maxRows, staticCursor, rowLimit);
+                    connectionId, key, stream, maxRows, staticCursor, rowLimit, maxBytes);
             } catch (PageProviderException error) {
                 return ResponseFactory.failure(error.sqlState(), error.getMessage());
             }
@@ -800,7 +808,8 @@ abstract class WireBackend implements SessionBackend {
         // leaves the prior cursor and text untouched.
         QueryStream stream;
         try {
-            stream = openQuery(substituted, maxRows, staticCursor, rowLimit, cancel);
+            stream = openQuery(
+                substituted, maxRows, staticCursor, rowLimit, cancel, maxBytes);
         } catch (BackendException error) {
             return ResponseFactory.failure(error.sqlState(), error.getMessage());
         }
@@ -814,8 +823,11 @@ abstract class WireBackend implements SessionBackend {
         DataPage page;
         try {
             page = staticCursor
-                ? cursor.tryTakeStaticPage(maxRows, 0, cursor.rowCount(), cancel)
-                : cursor.tryTakePage(maxRows, cancel);
+                ? cursor.tryTakeStaticPage(
+                    maxRows, 0, cursor.rowCount(), cancel, maxBytes,
+                    ResultProjection::rowLength)
+                : cursor.tryTakePage(
+                    maxRows, cancel, maxBytes, ResultProjection::rowLength);
         } catch (PageProviderException error) {
             cursor.close();
             return ResponseFactory.failure(error.sqlState(), error.getMessage());
@@ -846,7 +858,8 @@ abstract class WireBackend implements SessionBackend {
             List<Parameter> parameters,
             int maxRows,
             boolean staticCursor,
-            long rowLimit) {
+            long rowLimit,
+            int maxBytes) {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
@@ -857,7 +870,7 @@ abstract class WireBackend implements SessionBackend {
         if (ParameterSubstitution.isParameterArray(parameters)) {
             return parameterArrayResponse(
                 connectionId, statementId, query, parameters, maxRows, staticCursor, rowLimit,
-                false);
+                maxBytes, false);
         }
         String substituted;
         try {
@@ -872,7 +885,7 @@ abstract class WireBackend implements SessionBackend {
         List<String> statements = splitStatements(substituted);
         if (statements.size() > 1) {
             return ParameterSubstitution.attachOutputParameters(
-                executeBatch(connectionId, statementId, statements, maxRows),
+                executeBatch(connectionId, statementId, statements, maxRows, maxBytes),
                 query,
                 parameters);
         }
@@ -884,7 +897,8 @@ abstract class WireBackend implements SessionBackend {
             }
             QueryStream stream;
             try {
-                stream = openQuery(substituted, maxRows, staticCursor, rowLimit, cancel);
+                stream = openQuery(
+                    substituted, maxRows, staticCursor, rowLimit, cancel, maxBytes);
             } catch (BackendException error) {
                 return ResponseFactory.failure(error.sqlState(), error.getMessage());
             }
@@ -894,7 +908,7 @@ abstract class WireBackend implements SessionBackend {
             OperationResponse reply;
             try {
                 reply = arbitraryReply(
-                    connectionId, key, stream, maxRows, staticCursor, rowLimit);
+                    connectionId, key, stream, maxRows, staticCursor, rowLimit, maxBytes);
             } catch (PageProviderException error) {
                 return ResponseFactory.failure(error.sqlState(), error.getMessage());
             }
@@ -949,7 +963,8 @@ abstract class WireBackend implements SessionBackend {
         // prior cursor and prepared text untouched.
         QueryStream stream;
         try {
-            stream = openQuery(substituted, maxRows, staticCursor, rowLimit, cancel);
+            stream = openQuery(
+                substituted, maxRows, staticCursor, rowLimit, cancel, maxBytes);
         } catch (BackendException error) {
             return ResponseFactory.failure(error.sqlState(), error.getMessage());
         }
@@ -963,8 +978,11 @@ abstract class WireBackend implements SessionBackend {
         DataPage page;
         try {
             page = staticCursor
-                ? cursor.tryTakeStaticPage(maxRows, 0, cursor.rowCount(), cancel)
-                : cursor.tryTakePage(maxRows, cancel);
+                ? cursor.tryTakeStaticPage(
+                    maxRows, 0, cursor.rowCount(), cancel, maxBytes,
+                    ResultProjection::rowLength)
+                : cursor.tryTakePage(
+                    maxRows, cancel, maxBytes, ResultProjection::rowLength);
         } catch (PageProviderException error) {
             cursor.close();
             return ResponseFactory.failure(error.sqlState(), error.getMessage());
@@ -1055,6 +1073,7 @@ abstract class WireBackend implements SessionBackend {
             int maxRows,
             boolean staticCursor,
             long rowLimit,
+            int maxBytes,
             boolean direct) {
         int setCount;
         try {
@@ -1114,7 +1133,7 @@ abstract class WireBackend implements SessionBackend {
             } else {
                 outcome = executeArraySet(
                     connectionId, query, setParameters, maxRows, staticCursor, rowLimit,
-                    index == 0);
+                    maxBytes, index == 0);
             }
             List<OutputParameter> outputParameters =
                 outcome.kind() == SetOutcome.Kind.NON_QUERY
@@ -1204,6 +1223,7 @@ abstract class WireBackend implements SessionBackend {
             int maxRows,
             boolean staticCursor,
             long rowLimit,
+            int maxBytes,
             boolean keepCursor) {
         String substituted;
         try {
@@ -1233,7 +1253,8 @@ abstract class WireBackend implements SessionBackend {
         }
         QueryStream stream;
         try {
-            stream = openQuery(substituted, maxRows, staticCursor, rowLimit, cancel);
+            stream = openQuery(
+                substituted, maxRows, staticCursor, rowLimit, cancel, maxBytes);
         } catch (BackendException error) {
             return SetOutcome.error(
                 error.sqlState(),
@@ -1268,8 +1289,11 @@ abstract class WireBackend implements SessionBackend {
         DataPage page;
         try {
             page = staticCursor
-                ? cursor.tryTakeStaticPage(maxRows, 0, cursor.rowCount(), cancel)
-                : cursor.tryTakePage(maxRows, cancel);
+                ? cursor.tryTakeStaticPage(
+                    maxRows, 0, cursor.rowCount(), cancel, maxBytes,
+                    ResultProjection::rowLength)
+                : cursor.tryTakePage(
+                    maxRows, cancel, maxBytes, ResultProjection::rowLength);
         } catch (PageProviderException error) {
             cursor.close();
             return SetOutcome.error(
@@ -1527,7 +1551,8 @@ abstract class WireBackend implements SessionBackend {
             int maxRows,
             long startRow,
             long bookmark,
-            long bookmarkOffset) {
+            long bookmarkOffset,
+            int maxBytes) {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
@@ -1556,12 +1581,17 @@ abstract class WireBackend implements SessionBackend {
                     } else if (target > total) {
                         page = new DataPage(List.of(), false, target, total);
                     } else {
-                        page = cursor.tryTakeStaticPage(maxRows, target, total, cancel);
+                        page = cursor.tryTakeStaticPage(
+                            maxRows, target, total, cancel, maxBytes,
+                            ResultProjection::rowLength);
                     }
                 } else if (startRow > 0) {
-                    page = cursor.tryTakeStaticPage(maxRows, startRow, total, cancel);
+                    page = cursor.tryTakeStaticPage(
+                        maxRows, startRow, total, cancel, maxBytes,
+                        ResultProjection::rowLength);
                 } else {
-                    page = cursor.tryTakePage(maxRows, cancel);
+                    page = cursor.tryTakePage(
+                        maxRows, cancel, maxBytes, ResultProjection::rowLength);
                 }
             }
         } catch (PageProviderException error) {
@@ -1627,7 +1657,8 @@ abstract class WireBackend implements SessionBackend {
     }
 
     @Override
-    public OperationResponse moreResults(long connectionId, long statementId, int maxRows) {
+    public OperationResponse moreResults(
+            long connectionId, long statementId, int maxRows, int maxBytes) {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
@@ -1665,7 +1696,7 @@ abstract class WireBackend implements SessionBackend {
             // cancel leaves the prior result and the batch untouched.
             QueryStream stream;
             try {
-                stream = openQuery(item.query(), maxRows, false, 0, cancel);
+                stream = openQuery(item.query(), maxRows, false, 0, cancel, maxBytes);
             } catch (BackendException error) {
                 return ResponseFactory.failure(error.sqlState(), error.getMessage());
             }
@@ -1674,7 +1705,8 @@ abstract class WireBackend implements SessionBackend {
             }
             if (spec == null) {
                 try {
-                    reply = arbitraryReply(connectionId, key, stream, maxRows, false, 0);
+                    reply = arbitraryReply(
+                        connectionId, key, stream, maxRows, false, 0, maxBytes);
                 } catch (PageProviderException error) {
                     return ResponseFactory.failure(error.sqlState(), error.getMessage());
                 }
@@ -1689,7 +1721,8 @@ abstract class WireBackend implements SessionBackend {
                 RowCursor cursor = new RowCursor(stream.provider());
                 DataPage page;
                 try {
-                    page = cursor.tryTakePage(maxRows, cancel);
+                    page = cursor.tryTakePage(
+                        maxRows, cancel, maxBytes, ResultProjection::rowLength);
                 } catch (PageProviderException error) {
                     cursor.close();
                     return ResponseFactory.failure(error.sqlState(), error.getMessage());
@@ -1722,7 +1755,8 @@ abstract class WireBackend implements SessionBackend {
             String schema,
             String table,
             String tableType,
-            int maxRows) {
+            int maxRows,
+            int maxBytes) {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
@@ -1736,7 +1770,8 @@ abstract class WireBackend implements SessionBackend {
         RowCursor cursor = new RowCursor(new CatalogPageProvider(
             () -> TableCatalog.rows(
                 new TableFilters(catalog, schema, table, tableType), metadataId)));
-        DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
+        DataPage page = cursor.tryTakeCatalogPage(
+            maxRows, cancel, maxBytes, ResultProjection::rowLength);
         if (page == null) {
             cursor.close();
             return ResponseFactory.cancelled();
@@ -1759,7 +1794,8 @@ abstract class WireBackend implements SessionBackend {
             String schema,
             String table,
             String column,
-            int maxRows) {
+            int maxRows,
+            int maxBytes) {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
@@ -1774,7 +1810,8 @@ abstract class WireBackend implements SessionBackend {
         RowCursor cursor = new RowCursor(new CatalogPageProvider(
             () -> ColumnCatalog.rows(
                 new ColumnFilters(catalog, schema, table, column), metadataId)));
-        DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
+        DataPage page = cursor.tryTakeCatalogPage(
+            maxRows, cancel, maxBytes, ResultProjection::rowLength);
         if (page == null) {
             cursor.close();
             return ResponseFactory.cancelled();
@@ -1796,7 +1833,8 @@ abstract class WireBackend implements SessionBackend {
             String catalog,
             String schema,
             String table,
-            int maxRows) {
+            int maxRows,
+            int maxBytes) {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
@@ -1810,7 +1848,8 @@ abstract class WireBackend implements SessionBackend {
         RowCursor cursor = new RowCursor(new CatalogPageProvider(
             () -> PrimaryKeyCatalog.rows(
                 new PrimaryKeyFilters(catalog, schema, table), metadataId)));
-        DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
+        DataPage page = cursor.tryTakeCatalogPage(
+            maxRows, cancel, maxBytes, ResultProjection::rowLength);
         if (page == null) {
             cursor.close();
             return ResponseFactory.cancelled();
@@ -1834,7 +1873,8 @@ abstract class WireBackend implements SessionBackend {
             String table,
             int unique,
             int reserved,
-            int maxRows) {
+            int maxRows,
+            int maxBytes) {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
@@ -1848,7 +1888,8 @@ abstract class WireBackend implements SessionBackend {
         RowCursor cursor = new RowCursor(new CatalogPageProvider(
             () -> StatisticsCatalog.rows(
                 new StatisticsFilters(catalog, schema, table, unique, reserved), metadataId)));
-        DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
+        DataPage page = cursor.tryTakeCatalogPage(
+            maxRows, cancel, maxBytes, ResultProjection::rowLength);
         if (page == null) {
             cursor.close();
             return ResponseFactory.cancelled();
@@ -1873,7 +1914,8 @@ abstract class WireBackend implements SessionBackend {
             int identifierType,
             int scope,
             int nullable,
-            int maxRows) {
+            int maxRows,
+            int maxBytes) {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
@@ -1887,7 +1929,8 @@ abstract class WireBackend implements SessionBackend {
         RowCursor cursor = new RowCursor(new CatalogPageProvider(
             () -> SpecialColumnsCatalog.rows(new SpecialColumnFilters(
                 catalog, schema, table, identifierType, scope, nullable), metadataId)));
-        DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
+        DataPage page = cursor.tryTakeCatalogPage(
+            maxRows, cancel, maxBytes, ResultProjection::rowLength);
         if (page == null) {
             cursor.close();
             return ResponseFactory.cancelled();
@@ -1909,7 +1952,8 @@ abstract class WireBackend implements SessionBackend {
             String catalog,
             String schema,
             String proc,
-            int maxRows) {
+            int maxRows,
+            int maxBytes) {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
@@ -1923,7 +1967,8 @@ abstract class WireBackend implements SessionBackend {
         RowCursor cursor = new RowCursor(new CatalogPageProvider(
             () -> ProceduresCatalog.rows(
                 new ProceduresFilters(catalog, schema, proc), metadataId)));
-        DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
+        DataPage page = cursor.tryTakeCatalogPage(
+            maxRows, cancel, maxBytes, ResultProjection::rowLength);
         if (page == null) {
             cursor.close();
             return ResponseFactory.cancelled();
@@ -1945,7 +1990,8 @@ abstract class WireBackend implements SessionBackend {
             String catalog,
             String schema,
             String table,
-            int maxRows) {
+            int maxRows,
+            int maxBytes) {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
@@ -1959,7 +2005,8 @@ abstract class WireBackend implements SessionBackend {
         RowCursor cursor = new RowCursor(new CatalogPageProvider(
             () -> TablePrivilegesCatalog.rows(
                 new TablePrivilegeFilters(catalog, schema, table), metadataId)));
-        DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
+        DataPage page = cursor.tryTakeCatalogPage(
+            maxRows, cancel, maxBytes, ResultProjection::rowLength);
         if (page == null) {
             cursor.close();
             return ResponseFactory.cancelled();
@@ -1982,7 +2029,8 @@ abstract class WireBackend implements SessionBackend {
             String schema,
             String table,
             String column,
-            int maxRows) {
+            int maxRows,
+            int maxBytes) {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
@@ -1997,7 +2045,8 @@ abstract class WireBackend implements SessionBackend {
         RowCursor cursor = new RowCursor(new CatalogPageProvider(
             () -> ColumnPrivilegesCatalog.rows(
                 new ColumnPrivilegeFilters(catalog, schema, table, column), metadataId)));
-        DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
+        DataPage page = cursor.tryTakeCatalogPage(
+            maxRows, cancel, maxBytes, ResultProjection::rowLength);
         if (page == null) {
             cursor.close();
             return ResponseFactory.cancelled();
@@ -2020,7 +2069,8 @@ abstract class WireBackend implements SessionBackend {
             String schema,
             String proc,
             String column,
-            int maxRows) {
+            int maxRows,
+            int maxBytes) {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
@@ -2035,7 +2085,8 @@ abstract class WireBackend implements SessionBackend {
         RowCursor cursor = new RowCursor(new CatalogPageProvider(
             () -> ProcedureColumnsCatalog.rows(
                 new ProcedureColumnsFilters(catalog, schema, proc, column), metadataId)));
-        DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
+        DataPage page = cursor.tryTakeCatalogPage(
+            maxRows, cancel, maxBytes, ResultProjection::rowLength);
         if (page == null) {
             cursor.close();
             return ResponseFactory.cancelled();
@@ -2060,7 +2111,8 @@ abstract class WireBackend implements SessionBackend {
             String fkCatalog,
             String fkSchema,
             String fkTable,
-            int maxRows) {
+            int maxRows,
+            int maxBytes) {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
@@ -2080,7 +2132,8 @@ abstract class WireBackend implements SessionBackend {
         RowCursor cursor = new RowCursor(new CatalogPageProvider(
             () -> ForeignKeyCatalog.rows(new ForeignKeyFilters(
                 pkCatalog, pkSchema, pkTable, fkCatalog, fkSchema, fkTable), metadataId)));
-        DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
+        DataPage page = cursor.tryTakeCatalogPage(
+            maxRows, cancel, maxBytes, ResultProjection::rowLength);
         if (page == null) {
             cursor.close();
             return ResponseFactory.cancelled();
@@ -2292,7 +2345,11 @@ abstract class WireBackend implements SessionBackend {
      * rest for {@link #moreResults}.
      */
     private OperationResponse executeBatch(
-            long connectionId, long statementId, List<String> statements, int maxRows) {
+            long connectionId,
+            long statementId,
+            List<String> statements,
+            int maxRows,
+            int maxBytes) {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
@@ -2304,7 +2361,8 @@ abstract class WireBackend implements SessionBackend {
             // then serve the retained statements on advance.
             QueryStream stream;
             try {
-                stream = openQuery(statements.get(0), maxRows, false, 0, cancel);
+                stream = openQuery(
+                    statements.get(0), maxRows, false, 0, cancel, maxBytes);
             } catch (BackendException error) {
                 return ResponseFactory.failure(error.sqlState(), error.getMessage());
             }
@@ -2313,7 +2371,8 @@ abstract class WireBackend implements SessionBackend {
             }
             OperationResponse reply;
             try {
-                reply = arbitraryReply(connectionId, key, stream, maxRows, false, 0);
+                reply = arbitraryReply(
+                    connectionId, key, stream, maxRows, false, 0, maxBytes);
             } catch (PageProviderException error) {
                 return ResponseFactory.failure(error.sqlState(), error.getMessage());
             }
@@ -2353,7 +2412,8 @@ abstract class WireBackend implements SessionBackend {
         // prior cursor and batch state untouched.
         QueryStream stream;
         try {
-            stream = openQuery(statements.get(0), maxRows, false, 0, cancel);
+            stream = openQuery(
+                statements.get(0), maxRows, false, 0, cancel, maxBytes);
         } catch (BackendException error) {
             return ResponseFactory.failure(error.sqlState(), error.getMessage());
         }
@@ -2363,7 +2423,8 @@ abstract class WireBackend implements SessionBackend {
         RowCursor cursor = new RowCursor(stream.provider());
         DataPage page;
         try {
-            page = cursor.tryTakePage(maxRows, cancel);
+            page = cursor.tryTakePage(
+                maxRows, cancel, maxBytes, ResultProjection::rowLength);
         } catch (PageProviderException error) {
             cursor.close();
             return ResponseFactory.failure(error.sqlState(), error.getMessage());
@@ -2395,7 +2456,8 @@ abstract class WireBackend implements SessionBackend {
             QueryStream stream,
             int maxRows,
             boolean staticCursor,
-            long rowLimit) {
+            long rowLimit,
+            int maxBytes) {
         if (!stream.schema().columns().isEmpty()) {
             RowCursor cursor = new RowCursor(stream.provider());
             if (staticCursor) {
@@ -2404,8 +2466,11 @@ abstract class WireBackend implements SessionBackend {
             DataPage page;
             try {
                 page = staticCursor
-                    ? cursor.tryTakeStaticPage(maxRows, 0, cursor.rowCount(), cancel)
-                    : cursor.tryTakePage(maxRows, cancel);
+                    ? cursor.tryTakeStaticPage(
+                        maxRows, 0, cursor.rowCount(), cancel, maxBytes,
+                        ResultProjection::rowLength)
+                    : cursor.tryTakePage(
+                        maxRows, cancel, maxBytes, ResultProjection::rowLength);
             } catch (PageProviderException error) {
                 cursor.close();
                 throw error;
