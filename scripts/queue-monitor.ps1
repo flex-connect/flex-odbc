@@ -2592,7 +2592,7 @@ exit 0
                 CommitContent = 'repair stub fix'
                 Message = 'repair stub fix'
                 Gate = 'pass'
-                DirtyTrackedPath = if ($Dirty) { 'scripts/queue-monitor.ps1' } else { '' }
+                DirtyTrackedPath = if ($Dirty) { '.claude/agents/queue-repair.md' } else { '' }
                 DirtyTrackedContent = 'uncommitted tracked edit'
                 DirtyUntrackedPath = if ($Dirty) { 'scratch/untracked.txt' } else { '' }
                 DirtyUntrackedContent = 'untracked artifact'
@@ -2658,8 +2658,10 @@ exit 0
             # A stub commit followed by a tracked modification and an untracked
             # non-ignored file must refuse with the dirty paths, the repair
             # commit, and the worktree in the pass line and logs/queue-repair.log.
-            # The worktree and temp branch stay for inspection; the task branch
-            # and queue are untouched.
+            # The tracked path sorts first, so its porcelain line starts with a
+            # leading space; the parser must preserve its full path. The
+            # worktree and temp branch stay for inspection; the task branch and
+            # queue are untouched.
             $dirtyRepo = Join-Path $verifyRoot 'repo-dirty'
             New-VerifyRepo $dirtyRepo 'feat/repair-dirty' $true
             $dirtyTask = New-MechTask 'mq-repair-dirty' 'feat/repair-dirty' 'triage escalate: needs operator' @(
@@ -2678,7 +2680,7 @@ exit 0
             Assert-MonitorTrue ($lineDirtyRepair -match [regex]::Escape('repair left uncommitted changes')) 'repair-dirty-refusal' ("the refusal pass line names the refusal: {0}" -f $lineDirtyRepair)
             Assert-MonitorTrue ($lineDirtyRepair -match [regex]::Escape($dirtyWorktree)) 'repair-dirty-refusal' ("the refusal pass line names the repair worktree: {0}" -f $lineDirtyRepair)
             Assert-MonitorTrue ($lineDirtyRepair -match [regex]::Escape($dirtyShort)) 'repair-dirty-refusal' ("the refusal pass line names the repair commit: {0}" -f $lineDirtyRepair)
-            Assert-MonitorTrue ($lineDirtyRepair -match [regex]::Escape('scripts/queue-monitor.ps1')) 'repair-dirty-refusal' ("the refusal pass line names the tracked dirty path: {0}" -f $lineDirtyRepair)
+            Assert-MonitorTrue ($lineDirtyRepair -match [regex]::Escape('.claude/agents/queue-repair.md')) 'repair-dirty-refusal' ("the refusal pass line names the tracked dirty path: {0}" -f $lineDirtyRepair)
             Assert-MonitorTrue ($lineDirtyRepair -match [regex]::Escape('scratch/untracked.txt')) 'repair-dirty-refusal' ("the refusal pass line names the untracked dirty path: {0}" -f $lineDirtyRepair)
             $dirtyRefusalHead = 'repair left uncommitted changes at ' + $dirtyWorktree + ' (commit ' + $dirtyShort + '; kept worktree and branch repair/mq-repair-dirty-'
             Assert-MonitorTrue ($lineDirtyRepair -match ([regex]::Escape($dirtyRefusalHead) + '\d{8}-\d{6}\): ')) 'repair-dirty-refusal' ("the refusal text matches the documented format: {0}" -f $lineDirtyRepair)
@@ -2688,7 +2690,7 @@ exit 0
             Assert-MonitorTrue ($dirtyRepairLog -match [regex]::Escape('repair left uncommitted changes')) 'repair-dirty-refusal' 'logs/queue-repair.log records the dirty refusal'
             Assert-MonitorTrue ($dirtyRepairLog -match [regex]::Escape($dirtyWorktree)) 'repair-dirty-refusal' 'logs/queue-repair.log records the repair worktree path'
             Assert-MonitorTrue ($dirtyRepairLog -match [regex]::Escape($dirtyShort)) 'repair-dirty-refusal' 'logs/queue-repair.log records the repair commit'
-            Assert-MonitorTrue ($dirtyRepairLog -match [regex]::Escape('scripts/queue-monitor.ps1')) 'repair-dirty-refusal' 'logs/queue-repair.log records the tracked dirty path'
+            Assert-MonitorTrue ($dirtyRepairLog -match [regex]::Escape('.claude/agents/queue-repair.md')) 'repair-dirty-refusal' 'logs/queue-repair.log records the tracked dirty path'
             Assert-MonitorTrue ($dirtyRepairLog -match [regex]::Escape('scratch/untracked.txt')) 'repair-dirty-refusal' 'logs/queue-repair.log records the untracked dirty path'
             Assert-MonitorTrue (Test-Path -LiteralPath $dirtyWorktree) 'repair-dirty-refusal' 'a dirty refusal keeps the repair worktree'
             $dirtyTempText = Get-MonitorGitText $dirtyRepo @('for-each-ref', '--format=%(refname:short)', 'refs/heads/repair/')
@@ -2706,6 +2708,44 @@ exit 0
             Assert-MonitorTrue $script:MonitorRepairState.ContainsKey('mq-repair-dirty') 'repair-dirty-refusal' 'the dirty refusal records the repair attempt'
             Assert-MonitorEqual $script:MonitorRepairState['mq-repair-dirty'].Count 1 'repair-dirty-refusal' 'the dirty refusal spends one repair attempt'
             Write-Host 'PASS repair-dirty-refusal'
+
+            # --- repair-dirty-refusal-ontask ----------------------------------
+            # A task branch that does not exist yet: the repair worktree is
+            # created directly on the task branch from origin/main
+            # (OnTaskBranch, no temp branch). A dirty refusal names the task
+            # branch as the kept branch, keeps the worktree, leaves the repair
+            # commit on the task branch, and does not unblock.
+            $ontaskRepo = Join-Path $verifyRoot 'repo-ontask'
+            [void](New-MechRepo $ontaskRepo)
+            Add-VerifyPrimaryBrief $ontaskRepo 'queue-repair agent brief'
+            $ontaskTask = New-MechTask 'mq-repair-ontask' 'feat/repair-ontask' 'triage escalate: needs operator' @(
+                [pscustomobject]@{ at = '2026-12-29T00:00:00Z'; event = 'triage'; detail = 'triage escalate: needs operator' }
+            )
+            $qOntaskRepair = Write-VerifyQueue 'q-repair-ontask' $ontaskTask
+            $ontaskConfig = New-VerifyStubConfig $true
+            $ontaskConfig.DirtyTrackedPath = 'base.txt'
+            $script:RepairTestStub = $ontaskConfig
+            Reset-VerifyStub
+            $lineOntaskRepair = Invoke-VerifyPass $qOntaskRepair $ontaskRepo
+            $ontaskCommit = [string]$ontaskConfig.Commit
+            Assert-MonitorTrue ($ontaskCommit -match '^[0-9a-f]{7,}$') 'repair-dirty-refusal-ontask' 'the repair stub created a commit'
+            $ontaskShort = $ontaskCommit.Substring(0, [Math]::Min(8, $ontaskCommit.Length))
+            $ontaskWorktree = Join-Path $ontaskRepo '.worktrees\queue-repair-mq-repair-ontask'
+            Assert-MonitorTrue ($lineOntaskRepair -match [regex]::Escape('repair left uncommitted changes')) 'repair-dirty-refusal-ontask' ("the refusal pass line names the refusal: {0}" -f $lineOntaskRepair)
+            Assert-MonitorTrue ($lineOntaskRepair -match [regex]::Escape($ontaskWorktree)) 'repair-dirty-refusal-ontask' ("the refusal pass line names the repair worktree: {0}" -f $lineOntaskRepair)
+            Assert-MonitorTrue ($lineOntaskRepair -match [regex]::Escape($ontaskShort)) 'repair-dirty-refusal-ontask' ("the refusal pass line names the repair commit: {0}" -f $lineOntaskRepair)
+            Assert-MonitorTrue ($lineOntaskRepair -match [regex]::Escape('kept worktree and branch feat/repair-ontask')) 'repair-dirty-refusal-ontask' ("the refusal pass line names the kept task branch: {0}" -f $lineOntaskRepair)
+            Assert-MonitorTrue ($lineOntaskRepair -match [regex]::Escape('base.txt')) 'repair-dirty-refusal-ontask' ("the refusal pass line names the tracked dirty path: {0}" -f $lineOntaskRepair)
+            Assert-MonitorTrue ($lineOntaskRepair -match [regex]::Escape('scratch/untracked.txt')) 'repair-dirty-refusal-ontask' ("the refusal pass line names the untracked dirty path: {0}" -f $lineOntaskRepair)
+            $ontaskRefusalHead = 'repair left uncommitted changes at ' + $ontaskWorktree + ' (commit ' + $ontaskShort + '; kept worktree and branch feat/repair-ontask): '
+            Assert-MonitorTrue ($lineOntaskRepair -match [regex]::Escape($ontaskRefusalHead)) 'repair-dirty-refusal-ontask' ("the refusal text matches the documented format: {0}" -f $lineOntaskRepair)
+            Assert-MonitorTrue (Test-Path -LiteralPath $ontaskWorktree) 'repair-dirty-refusal-ontask' 'a dirty refusal keeps the on-task-branch repair worktree'
+            Assert-MonitorEqual (Get-MonitorGitText $ontaskRepo @('rev-parse', 'refs/heads/feat/repair-ontask')) $ontaskCommit 'repair-dirty-refusal-ontask' 'the task branch tip is the repair commit on the OnTaskBranch path'
+            $ontaskCalls = @(Get-VerifyControlCalls)
+            Assert-MonitorEqual (@($ontaskCalls | Where-Object { $_.Unblock })).Count 0 'repair-dirty-refusal-ontask' 'a dirty refusal on the task branch does not call -Unblock'
+            Assert-MonitorTrue $script:MonitorRepairState.ContainsKey('mq-repair-ontask') 'repair-dirty-refusal-ontask' 'the dirty refusal records the repair attempt'
+            Assert-MonitorEqual $script:MonitorRepairState['mq-repair-ontask'].Count 1 'repair-dirty-refusal-ontask' 'the dirty refusal spends one repair attempt'
+            Write-Host 'PASS repair-dirty-refusal-ontask'
 
             # --- repair-clean-unblocks ----------------------------------------
             # A clean repair commit touching an allowed path fast-forwards the
