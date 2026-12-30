@@ -1074,6 +1074,26 @@ impl Environment {
                 Ok(response::Body::Operation(operation))
                     if operation.connection_id != 0 && operation_succeeded(&operation) =>
                 {
+                    // Close the alloc/free race: a concurrent
+                    // `SQLFreeHandle(DBC)` can remove the token and run
+                    // `release` while `AllocConnect` is in flight. The channel
+                    // is not yet installed with the new sidecar, so that
+                    // release sends no `free_connect`; free the orphaned
+                    // server connection on the new sidecar instead and leave
+                    // the new id off the freed DBC. Cleanup is best-effort and
+                    // never fails the restore.
+                    if !super::registry::is_live(id) {
+                        let request_id = next_request_id;
+                        next_request_id += 1;
+                        drop(sidecar.request(
+                            request_id,
+                            request::Body::FreeConnect(FreeConnectRequest {
+                                connection_id: operation.connection_id,
+                            }),
+                            Some(deadline),
+                        ));
+                        continue;
+                    }
                     dbc.set_connection_id(WireConnId::from(operation.connection_id));
                     dbc.clear_pending_statement_frees();
                     // A transparent reopen re-allocates the connection
@@ -3297,10 +3317,10 @@ mod tests {
             // sidecar as a request.
             let freer = std::thread::spawn(move || {
                 let rc = free_handle(SQL_HANDLE_DBC, handles::to_handle(dbc_token));
-                let _ = freed_tx.send(rc);
+                freed_tx.send(rc).unwrap_or(());
             });
             let free_rc = freed_rx.recv_timeout(Duration::from_secs(5)).ok();
-            let _ = freer.join();
+            freer.join().expect("freer");
             sidecar.dispatch_for_test(response(
                 alloc_connect.request_id,
                 response::Body::Operation(OperationResponse {
@@ -3329,7 +3349,7 @@ mod tests {
 
         let restored =
             env.restore_connections_on(&alt, restore_sidecar.as_ref(), 0, Duration::from_secs(2));
-        let _ = done_tx.send(());
+        done_tx.send(()).unwrap_or(());
         let (free_rc, seen) = responder.join().expect("responder");
         assert_eq!(
             free_rc,
@@ -3391,7 +3411,7 @@ mod tests {
                 Err(_) => return seen,
             }
             // Once restore has returned, nothing else is sent on the sidecar.
-            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+            done_rx.recv_timeout(Duration::from_secs(5)).unwrap_or(());
             if let Ok(request) = requests.try_recv() {
                 seen.push(request);
             }
@@ -3400,13 +3420,9 @@ mod tests {
 
         env.restore_connections_on(&alt, restore_sidecar.as_ref(), 0, Duration::from_secs(2))
             .expect("restore");
-        let _ = done_tx.send(());
+        done_tx.send(()).unwrap_or(());
         let seen = responder.join().expect("responder");
-        assert_eq!(
-            seen.len(),
-            1,
-            "a live DBC restore sends only alloc_connect"
-        );
+        assert_eq!(seen.len(), 1, "a live DBC restore sends only alloc_connect");
         assert!(
             seen.iter()
                 .all(|request| !matches!(request.body, Some(request::Body::FreeConnect(_)))),

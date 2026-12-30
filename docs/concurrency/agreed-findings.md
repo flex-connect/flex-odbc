@@ -210,7 +210,7 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   (`:1254`), `writer_failures_are_ignored_and_callers_do_not_panic` (`:1222`),
   `disabled_or_empty_config_writes_nothing` (`:1006`).
 
-### T5 — low — `T-RACE` — `code-path` — open
+### T5 — low — `T-RACE` — `code-path`
 
 - **Evidence.** `sdk/src/odbc/handles/env.rs:902,914,922`;
   `sdk/src/odbc/ffi/allocation.rs:217`; `sdk/src/odbc/handles/channel.rs:163-177`;
@@ -231,7 +231,14 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   `free_connect` for the new id if the DBC was freed, or hold a
   per-connection free/restore gate.
 - **Scope.** One reviewable PR (`sdk/src/odbc/handles/env.rs`).
-- **Status.** open.
+- **Status.** fixed (2026-12-30, task `refactor-t5-restore-connections-free-race`) —
+  `restore_connections_on` re-checks `registry::is_live` after a successful
+  `AllocConnect` reply and sends `free_connect` for the new connection id on the
+  new sidecar when the DBC was freed concurrently, without failing the restore
+  (`sdk/src/odbc/handles/env.rs:1074-1105`); tests
+  `restore_connections_on_frees_the_new_connection_when_the_dbc_is_freed_concurrently`
+  (`:3293`) and `restore_connections_on_restores_a_live_dbc_without_free_connect`
+  (`:3382`).
 
 ### T6 — low — `T-RACE` — `code-path` — open
 
