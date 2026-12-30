@@ -4272,6 +4272,151 @@ function Invoke-ToolingSelfTests {
     }
     Write-Host 'PASS delivery-guard-freeze-prefix'
 
+    # --- codeowners-merge-guard-parse --------------------------------------
+    # .github/CODEOWNERS parses to patterns (comments and blank lines ignored;
+    # first token only). Directory prefixes, globs, exact files, **, and nested
+    # bare filenames match; unrelated paths do not.
+    Assert-TlTrue ($null -ne (Get-Command Get-CodeOwnersPatterns -CommandType Function -ErrorAction SilentlyContinue)) 'codeowners-merge-guard-parse' 'delivery.ps1 must define Get-CodeOwnersPatterns'
+    Assert-TlTrue ($null -ne (Get-Command Test-CodeOwnersPathMatch -CommandType Function -ErrorAction SilentlyContinue)) 'codeowners-merge-guard-parse' 'delivery.ps1 must define Test-CodeOwnersPathMatch'
+    $parsedPatterns = @(Get-CodeOwnersPatterns -Lines @(
+            '# a comment',
+            '',
+            '   ',
+            '  .claude/ @xsgao-github  ',
+            'scripts/queue-*.ps1 @xsgao-github',
+            'CLAUDE.md @xsgao-github',
+            '# .github/workflows/ @xsgao-github'
+        ))
+    Assert-TlEqual ($parsedPatterns -join ',') '.claude/,scripts/queue-*.ps1,CLAUDE.md' 'codeowners-merge-guard-parse' 'comments and blank lines are ignored and only the pattern token is kept'
+    Assert-TlEqual (@(Get-CodeOwnersPatterns -Lines @()).Count) 0 'codeowners-merge-guard-parse' 'an empty line list parses to no patterns'
+    Assert-TlEqual (@(Get-CodeOwnersPatterns -Lines @('# only a comment', '   ')).Count) 0 'codeowners-merge-guard-parse' 'a comment-only list parses to no patterns'
+
+    $ownerPatterns = @(Get-CodeOwnersPatterns -Lines @(
+            '.github/CODEOWNERS @xsgao-github',
+            '.claude/ @xsgao-github',
+            'CLAUDE.md @xsgao-github',
+            '.github/workflows/ @xsgao-github',
+            'scripts/queue-*.ps1 @xsgao-github',
+            'proto/ @xsgao-github',
+            'sdk/src/odbc/ffi/ @xsgao-github',
+            'deny.toml @xsgao-github',
+            'Cargo.toml @xsgao-github'
+        ))
+    foreach ($candidate in @(
+            '.github/CODEOWNERS',
+            '.claude/agents/task-coder.md',
+            '.claude/settings.local.json',
+            'CLAUDE.md',
+            '.github/workflows/ci.yml',
+            'scripts/queue-runner.ps1',
+            'scripts/queue-control.ps1',
+            'proto/driver.proto',
+            'proto/sub/x.proto',
+            'sdk/src/odbc/ffi/statement.rs',
+            'deny.toml',
+            'Cargo.toml',
+            'sdk/Cargo.toml',
+            'scripts\queue-runner.ps1'
+        )) {
+        Assert-TlTrue (Test-CodeOwnersPathMatch -Path $candidate -Patterns $ownerPatterns) 'codeowners-merge-guard-parse' "expected '$candidate' to match a CODEOWNERS pattern"
+    }
+    foreach ($candidate in @(
+            'docs/ai-assisted-development.md',
+            'README.md',
+            'scripts/other.ps1',
+            'scripts/queue-runner/delivery.ps1',
+            'scripts/queue-runner/delivery.txt',
+            'proto.txt',
+            'not-proto/driver.proto'
+        )) {
+        Assert-TlTrue (-not (Test-CodeOwnersPathMatch -Path $candidate -Patterns $ownerPatterns)) 'codeowners-merge-guard-parse' "expected '$candidate' not to match a CODEOWNERS pattern"
+    }
+    Assert-TlTrue (Test-CodeOwnersPathMatch -Path '.claude/agents/task-coder.md' -Patterns @('.claude/**')) 'codeowners-merge-guard-parse' 'a ** glob matches across directories'
+    Write-Host 'PASS codeowners-merge-guard-parse'
+
+    # --- codeowners-merge-guard-decision -----------------------------------
+    # A CODEOWNERS path refuses auto-merge; a non-matching diff is allowed; an
+    # unreadable pattern list or unknown changed-file list fails closed; the
+    # refusal becomes an operator block that triage does not retry.
+    Assert-TlTrue ($null -ne (Get-Command Get-CodeOwnersMergeDecision -CommandType Function -ErrorAction SilentlyContinue)) 'codeowners-merge-guard-decision' 'delivery.ps1 must define Get-CodeOwnersMergeDecision'
+    $guardPatterns = @(Get-CodeOwnersPatterns -Lines @(
+            '.claude/ @xsgao-github',
+            'scripts/queue-*.ps1 @xsgao-github',
+            'scripts/queue-runner/ @xsgao-github',
+            'CLAUDE.md @xsgao-github',
+            'Cargo.toml @xsgao-github',
+            'deny.toml @xsgao-github',
+            '.github/CODEOWNERS @xsgao-github'
+        ))
+    $refused = Get-CodeOwnersMergeDecision -ChangedPaths @('docs/queue-lanes.md', 'scripts/queue-runner/delivery.ps1') -Patterns $guardPatterns
+    Assert-TlTrue (-not [bool]$refused.AllowAutoMerge) 'codeowners-merge-guard-decision' 'a PR touching a CODEOWNERS path must not auto-merge'
+    Assert-TlEqual (@($refused.MatchedPaths) -join ',') 'scripts/queue-runner/delivery.ps1' 'codeowners-merge-guard-decision' 'the matched path is reported'
+    Assert-TlEqual ([string]$refused.Reason) 'CODEOWNERS path touched: scripts/queue-runner/delivery.ps1' 'codeowners-merge-guard-decision' 'the refusal reason names the matched path'
+
+    $allowed = Get-CodeOwnersMergeDecision -ChangedPaths @('docs/queue-lanes.md', 'docs/ai-assisted-development.md') -Patterns $guardPatterns
+    Assert-TlTrue ([bool]$allowed.AllowAutoMerge) 'codeowners-merge-guard-decision' 'a PR touching no CODEOWNERS path is allowed to auto-merge'
+    Assert-TlEqual (@($allowed.MatchedPaths).Count) 0 'codeowners-merge-guard-decision' 'no matched paths when allowed'
+    Assert-TlEqual ([string]$allowed.Reason) '' 'codeowners-merge-guard-decision' 'the allowed decision has an empty reason'
+
+    $noPatterns = Get-CodeOwnersMergeDecision -ChangedPaths @('docs/queue-lanes.md') -Patterns @()
+    Assert-TlTrue (-not [bool]$noPatterns.AllowAutoMerge) 'codeowners-merge-guard-decision' 'an empty pattern list refuses auto-merge'
+    Assert-TlEqual ([string]$noPatterns.Reason) 'CODEOWNERS could not be read or has no patterns; refusing to auto-merge' 'codeowners-merge-guard-decision' 'the empty-pattern refusal names CODEOWNERS'
+    $noPaths = Get-CodeOwnersMergeDecision -ChangedPaths @() -Patterns $guardPatterns
+    Assert-TlTrue (-not [bool]$noPaths.AllowAutoMerge) 'codeowners-merge-guard-decision' 'an empty changed-file list refuses auto-merge'
+    Assert-TlEqual ([string]$noPaths.Reason) 'the changed-file list is empty or could not be read; refusing to auto-merge' 'codeowners-merge-guard-decision' 'the empty-path refusal names the changed-file list'
+
+    $operatorBlock = [pscustomobject]@{ status = 'blocked'; last_error = ('operator block: ' + [string]$refused.Reason); progress = @() }
+    Assert-TlTrue (-not (Test-TaskNeedsTriage $operatorBlock)) 'codeowners-merge-guard-decision' 'a CODEOWNERS merge refusal is an operator block that triage does not retry'
+    Write-Host 'PASS codeowners-merge-guard-decision'
+
+    # --- w26-codeowners-runner-paths ---------------------------------------
+    # W26: the live CODEOWNERS covers scripts/queue-runner/ and every runner
+    # script, while the existing queue-*.ps1 glob still covers the entry point.
+    $repoCodeOwnersPath = Join-Path $script:RepoRoot '.github\CODEOWNERS'
+    Assert-TlTrue (Test-Path -LiteralPath $repoCodeOwnersPath -PathType Leaf) 'w26-codeowners-runner-paths' ('.github/CODEOWNERS is missing at ' + $repoCodeOwnersPath)
+    $repoPatterns = @(Get-CodeOwnersPatterns -Lines @(Get-Content -LiteralPath $repoCodeOwnersPath))
+    Assert-TlTrue ($repoPatterns -contains 'scripts/queue-runner/') 'w26-codeowners-runner-paths' 'CODEOWNERS must list scripts/queue-runner/'
+    Assert-TlTrue (Test-CodeOwnersPathMatch -Path 'scripts/queue-runner/delivery.ps1' -Patterns $repoPatterns) 'w26-codeowners-runner-paths' 'the new CODEOWNERS entry must match scripts/queue-runner/delivery.ps1'
+    $runnerDir = Join-Path $script:RepoRoot 'scripts\queue-runner'
+    $runnerFiles = @(Get-ChildItem -LiteralPath $runnerDir -Filter '*.ps1' -File | Sort-Object Name)
+    Assert-TlTrue ($runnerFiles.Count -ge 1) 'w26-codeowners-runner-paths' 'scripts/queue-runner/ must contain runner scripts'
+    foreach ($runnerFile in $runnerFiles) {
+        $runnerPath = 'scripts/queue-runner/' + $runnerFile.Name
+        Assert-TlTrue (Test-CodeOwnersPathMatch -Path $runnerPath -Patterns $repoPatterns) 'w26-codeowners-runner-paths' ("expected '$runnerPath' to match CODEOWNERS")
+    }
+    Assert-TlTrue (Test-CodeOwnersPathMatch -Path 'scripts/queue-runner.ps1' -Patterns $repoPatterns) 'w26-codeowners-runner-paths' 'the existing scripts/queue-*.ps1 glob still matches scripts/queue-runner.ps1'
+    Assert-TlTrue (-not (Test-CodeOwnersPathMatch -Path 'docs/queue-lanes.md' -Patterns $repoPatterns)) 'w26-codeowners-runner-paths' 'a docs path is not CODEOWNERS-protected'
+    Write-Host 'PASS w26-codeowners-runner-paths'
+
+    # --- codeowners-branch-protection-operator-applied ---------------------
+    # The external branch-protection requirement is recorded as operator-applied
+    # in the guide and the tracking items; W26 is closed by this task.
+    $guidePath = Join-Path $script:RepoRoot 'docs\ai-assisted-development.md'
+    $guideText = if (Test-Path -LiteralPath $guidePath -PathType Leaf) { [string](Get-Content -LiteralPath $guidePath -Raw) } else { '' }
+    $safetyMatch = [regex]::Match($guideText, '(?s)## 8\. Safety rails.*?(?=## 9\.)')
+    Assert-TlTrue $safetyMatch.Success 'codeowners-branch-protection-operator-applied' 'docs/ai-assisted-development.md must have a §8 Safety rails section'
+    $safety = $safetyMatch.Value
+    Assert-TlTrue ($safety.Contains('scripts/queue-runner/')) 'codeowners-branch-protection-operator-applied' '§8 CODEOWNERS surfaces must list scripts/queue-runner/'
+    Assert-TlTrue ($safety.Contains('Require review from Code Owners')) 'codeowners-branch-protection-operator-applied' '§8 must name the Require review from Code Owners branch-protection rule'
+    Assert-TlTrue ($safety -match 'operator-applied') 'codeowners-branch-protection-operator-applied' '§8 must record the branch-protection requirement as operator-applied'
+
+    $w26Path = Join-Path $script:RepoRoot 'docs\tracking\items\2026-12\W26.md'
+    $w26Text = if (Test-Path -LiteralPath $w26Path -PathType Leaf) { [string](Get-Content -LiteralPath $w26Path -Raw) } else { '' }
+    Assert-TlTrue ($w26Text -match '(?m)^state:\s*resolved\s*$') 'codeowners-branch-protection-operator-applied' 'W26 tracking item must be closed (state: resolved)'
+    Assert-TlTrue ($w26Text -match '(?m)^status_text:\s*resolved\b') 'codeowners-branch-protection-operator-applied' 'W26 status_text must start with resolved'
+    Assert-TlTrue ($w26Text -match 'scripts/queue-runner/') 'codeowners-branch-protection-operator-applied' 'W26 must record the scripts/queue-runner/ CODEOWNERS entry'
+
+    $g723Path = Join-Path $script:RepoRoot 'docs\tracking\items\2026-12\G7-23.md'
+    $g723Text = if (Test-Path -LiteralPath $g723Path -PathType Leaf) { [string](Get-Content -LiteralPath $g723Path -Raw) } else { '' }
+    Assert-TlTrue ($g723Text -match '(?m)^state:\s*resolved\s*$') 'codeowners-branch-protection-operator-applied' 'G7-23 tracking item must be closed (state: resolved)'
+    $g723Status = [regex]::Match($g723Text, '(?m)^status_text:\s*(.*?)\s*$')
+    Assert-TlTrue $g723Status.Success 'codeowners-branch-protection-operator-applied' 'G7-23 must carry a status_text'
+    $g723StatusText = $g723Status.Groups[1].Value
+    Assert-TlTrue ($g723StatusText -match '^resolved\b') 'codeowners-branch-protection-operator-applied' ("G7-23 status_text must start with resolved; got '$g723StatusText'")
+    Assert-TlTrue ($g723StatusText -match 'operator-applied') 'codeowners-branch-protection-operator-applied' ("G7-23 status_text must record operator-applied; got '$g723StatusText'")
+    Assert-TlTrue ($g723StatusText -match '(?i)require review from code owners|branch protection') 'codeowners-branch-protection-operator-applied' ("G7-23 status_text must name the branch-protection requirement; got '$g723StatusText'")
+    Write-Host 'PASS codeowners-branch-protection-operator-applied'
+
 }
 
 # Deterministic drain cases: the pure decision and the lane-scoped sentinel
@@ -6338,7 +6483,8 @@ function Invoke-SplitSelfTests {
             'Get-FixtureFrozenPrefixes',
             'Test-TaskTouchesFrozenPath', 'Test-FixtureFreezeForTask',
             'Test-ReviewerTreeUnchanged', 'Set-TaskGuardBlock', 'Test-DeliveryGuard',
-            'Invoke-Delivery'
+            'Invoke-Delivery', 'Get-CodeOwnersPatterns', 'Test-CodeOwnersPathMatch',
+            'Get-CodeOwnersMergeDecision'
         )
         'triage.ps1' = @(
             'Get-GitUtf8Text', 'Get-TriageFixOwnPaths', 'Test-TipCommitAmend', 'Update-TaskAmendRecords',
@@ -6414,7 +6560,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 260'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 269'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })
