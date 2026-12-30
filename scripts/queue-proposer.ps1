@@ -622,15 +622,17 @@ function Invoke-ProposerMain {
     $resolved = Resolve-ProposerStrategy $StrategyText $StrategyPath
     $strategy = $resolved.Strategy
     $strategyLine = Get-ProposerStrategySection $strategy $resolved.Source
+    $timeout = 20
+    $timeLine = "Time limit: $timeout minutes. Do not search for the best possible proposal; emit the best valid proposal you can within the limit. If no item qualifies, emit an empty operations list."
     $brief = @"
 Read $briefRelative and follow it exactly.
 Read the live queue at $QueuePath read-only. It currently holds $liveCount task(s).
 $modeLine
 $laneLine
 $strategyLine
+$timeLine
 "@
     Write-RunnerLog '==> proposing'
-    $timeout = 90
     $result = Invoke-Claude $brief $timeout
     Write-ProcessOutput $result
     Write-Tail $result.Stdout
