@@ -176,6 +176,21 @@ is stale and is reclaimed under an exclusive open that verifies the stale
 pid/started_at before deleting it, so it never blocks repair forever. An
 unreadable or empty lock is treated as held until it ages past that threshold.
 
+A queue-repair run whose worktree is still dirty after the repair commit (a
+tracked modification or an untracked non-ignored file from
+`git status --porcelain`) is refused with
+`repair left uncommitted changes at <worktree path> (commit <short>; kept
+worktree and branch <temp branch>): <dirty paths>`, naming the worktree path,
+the first eight characters of the repair commit SHA, the kept branch (the task
+branch when the repair ran on it), and every dirty path joined with `, `. The
+refusal is the pass line's repair text (`<timestamp> lane <n>: repair <text>`)
+and is written to `logs/queue-repair.log`. The monitor keeps the repair
+worktree and temp branch for inspection, leaves the task branch tip and queue
+untouched, does not call `-Unblock`, and still spends the repair attempt. The
+monitor copies `.claude/agents/queue-repair.md` into the scratch worktree only
+when the worktree lacks it and removes only its own untracked copy, so a brief
+tracked by the task branch is never deleted.
+
 ## Coder sub-stage events
 
 task-coder writes the seven sub-stage events through the same locked command as

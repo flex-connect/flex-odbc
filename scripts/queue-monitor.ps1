@@ -823,19 +823,28 @@ function Invoke-MonitorRepair {
     $fingerprint = Get-MonitorTaskFingerprint $Task
     $worktree = $null
     $agentCopy = $null
+    $agentCopied = $false
+    $keepWorktree = $false
     try {
         $worktree = New-MonitorRepairWorktree $Task $PrimaryRoot
         Sync-LocalSettings $PrimaryRoot $worktree.Path
-        $agentSource = Join-Path $PrimaryRoot '.claude\agents\queue-repair.md'
-        if (-not (Test-Path -LiteralPath $agentSource)) {
-            throw "agent brief not found at $agentSource"
-        }
+        # Copy the agent brief only when the worktree lacks it. A branch that
+        # tracks .claude/agents/queue-repair.md already has the brief; copying
+        # over and then deleting it would delete a tracked file.
         $agentDir = Join-Path $worktree.Path '.claude\agents'
-        if (-not (Test-Path -LiteralPath $agentDir)) {
-            New-Item -ItemType Directory -Force -Path $agentDir | Out-Null
+        $agentTarget = Join-Path $agentDir 'queue-repair.md'
+        if (-not (Test-Path -LiteralPath $agentTarget)) {
+            $agentSource = Join-Path $PrimaryRoot '.claude\agents\queue-repair.md'
+            if (-not (Test-Path -LiteralPath $agentSource)) {
+                throw "agent brief not found at $agentSource"
+            }
+            if (-not (Test-Path -LiteralPath $agentDir)) {
+                New-Item -ItemType Directory -Force -Path $agentDir | Out-Null
+            }
+            $agentCopy = $agentTarget
+            Copy-Item -LiteralPath $agentSource -Destination $agentCopy -Force
+            $agentCopied = $true
         }
-        $agentCopy = Join-Path $agentDir 'queue-repair.md'
-        Copy-Item -LiteralPath $agentSource -Destination $agentCopy -Force
         $brief = Build-MonitorRepairBrief $Task $worktree.Path
         $denied = @(
             'Bash(git push:*)', 'PowerShell(git push:*)',
@@ -856,7 +865,7 @@ function Invoke-MonitorRepair {
             $result = Invoke-Claude $brief $TimeoutMinutes '' 0 'acceptEdits' $denied 'queue-repair' 'repair'
         } finally {
             $script:RepoRoot = $previousRepoRoot
-            if ($agentCopy -and (Test-Path -LiteralPath $agentCopy)) {
+            if ($agentCopied -and $agentCopy -and (Test-Path -LiteralPath $agentCopy)) {
                 Remove-Item -LiteralPath $agentCopy -Force
             }
         }
@@ -886,12 +895,23 @@ function Invoke-MonitorRepair {
         if ($LASTEXITCODE -ne 0) {
             return [pscustomobject]@{ Ok = $false; Text = 'repair commit is not on top of the task branch tip' }
         }
-        $dirty = Get-MonitorGitText $worktree.Path @('status', '--porcelain')
+        $short = $commit.Substring(0, [Math]::Min(8, $commit.Length))
+        $dirty = Get-MonitorGitText $worktree.Path @('status', '--porcelain', '--untracked-files=all')
         if ($null -eq $dirty) {
             return [pscustomobject]@{ Ok = $false; Text = 'repair status could not be read' }
         }
         if ($dirty) {
-            return [pscustomobject]@{ Ok = $false; Text = 'repair left uncommitted changes' }
+            $dirtyPaths = @(($dirty -split "`n") | ForEach-Object {
+                    $line = [string]$_
+                    if ($line.Length -ge 3) { $line.Substring(3).Trim() }
+                } | Where-Object { $_ })
+            $dirtyList = ($dirtyPaths -join ', ')
+            $keepBranch = if ($worktree.TempBranch) { $worktree.TempBranch } else { [string]$Task.branch }
+            $text = 'repair left uncommitted changes at {0} (commit {1}; kept worktree and branch {2}): {3}' -f `
+                $worktree.Path, $short, $keepBranch, $dirtyList
+            Write-MonitorRepairLog $Path ('{0} repair {1} refused: {2}' -f (Get-MonitorTimestamp), $id, $text)
+            $keepWorktree = $true
+            return [pscustomobject]@{ Ok = $false; Text = $text }
         }
         $changed = @((Get-MonitorGitText $worktree.Path @('diff', '--name-only', ("{0}..{1}" -f $worktree.BaseTip, $commit))) -split "`n" |
             ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
@@ -906,13 +926,14 @@ function Invoke-MonitorRepair {
         }
         $control = Join-Path $script:MonitorScriptRoot 'queue-control.ps1'
         & $control -QueuePath $Path -Unblock $id | Out-Host
-        $short = $commit.Substring(0, [Math]::Min(8, $commit.Length))
         [pscustomobject]@{ Ok = $true; Text = ('repair fixed {0} (commit {1}; gate {2}); unblocked' -f $id, $short, $verdict.Gate) }
     } catch {
         $message = ($_.Exception.Message -replace '\s+', ' ').Trim()
         [pscustomobject]@{ Ok = $false; Text = ('repair failed: {0}' -f $message) }
     } finally {
-        Remove-MonitorRepairWorktree $PrimaryRoot $worktree
+        if (-not $keepWorktree) {
+            Remove-MonitorRepairWorktree $PrimaryRoot $worktree
+        }
     }
 }
 

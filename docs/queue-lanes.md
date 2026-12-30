@@ -633,9 +633,19 @@ does two things per pass:
   `test-data/expected/`, `docs/test-specs/`, `proto/`, `.github/workflows/`),
   and leaves the worktree clean, then fast-forwards the task branch (or moves
   the ref when the branch is not checked out) and calls
-  `scripts/queue-control.ps1 -Unblock <id>`. On `escalate`, `skip`, an invalid
-  verdict, a timeout, or a failed verification the task stays blocked and the
-  monitor backs off.
+  `scripts/queue-control.ps1 -Unblock <id>`. When the worktree is dirty after
+  the commit (any tracked modification or untracked non-ignored file from
+  `git status --porcelain`), the monitor refuses with
+  `repair left uncommitted changes at <worktree path> (commit <short>;
+  kept worktree and branch <temp branch>): <dirty paths>`, names every dirty
+  path joined with `, ` and the first eight characters of the repair commit
+  SHA, writes the refusal to `logs/queue-repair.log` and the pass line, and
+  keeps the repair worktree and its temp branch for inspection (the task
+  branch name when the repair ran directly on it). The task branch tip and the
+  queue are untouched, `-Unblock` is not called, and the repair attempt still
+  counts against the budget. On `escalate`, `skip`, an invalid verdict, a
+  timeout, or a failed verification the task stays blocked, the worktree and
+  temp branch are removed, and the monitor backs off.
 - **Refill.** Unless `-NoRefill` is passed, the pass tops up a lane whose
   runnable pending depth has drained. A lane's depth is the number of its
   `pending` tasks that `Test-TaskRunnable` accepts, so claimed, blocked, done,
@@ -711,8 +721,10 @@ does two things per pass:
   success appears in the lane's repair slot as `mechanical: marked ready <id>`
   (the output of `queue-control.ps1 -MarkReady`), a candidate skipped because
   another live monitor holds its repair lock appears as `skipped <id> (repair
-  lock held by pid <pid>)`, and the printed line is the one appended to the
-  log. Repair child output goes to `logs/queue-repair.log`.
+  lock held by pid <pid>)`, and a dirty refusal appears as the full refusal
+  text above (worktree path, short commit, kept branch, and dirty paths).
+  The printed line is the one appended to the log. Repair child output and
+  dirty refusals go to `logs/queue-repair.log`.
 - The stop sentinel lives beside the queue. `monitor.stop` stops every monitor
   instance, and `monitor<N>.stop` stops only the one watching lane `<N>`. The
   monitor checks the sentinel before each pass, logs `stop sentinel detected;
@@ -744,8 +756,10 @@ does two things per pass:
 - The repair child runs with the same disallowed tools as the runner's triage
   child: it cannot push, mutate a PR, rewrite a branch, change worktrees, or
   call `queue-control`/`queue-runner`. The monitor copies
-  `.claude/agents/queue-repair.md` into the scratch worktree for the child and
-  removes it afterwards.
+  `.claude/agents/queue-repair.md` into the scratch worktree for the child only
+  when the worktree does not already have it, and removes only its own copy
+  afterwards; a brief tracked by the task branch is never overwritten or
+  deleted.
 - Refill never updates, removes, or re-lanes an existing record. `-AddsOnly`
   refuses every operation that is not an add; a proposal carrying any other
   operation is refused whole and the queue is unchanged. It never plans and
