@@ -1115,3 +1115,65 @@ unsafe fn get_stmt_attr(
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::set_app_descriptor;
+    use crate::odbc::handles;
+    use crate::odbc::{
+        SQL_ATTR_APP_ROW_DESC, SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV,
+        SQL_HANDLE_STMT, SQL_SUCCESS, SQLPOINTER,
+    };
+
+    #[test]
+    fn set_app_descriptor_with_a_freed_handle_is_hy024_and_keeps_the_implicit_descriptor() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        handles::get_dbc(dbc).expect("dbc").mark_connected();
+        let stmt_id = handles::alloc_stmt(dbc).expect("stmt");
+        let statement = handles::get_stmt(stmt_id).expect("statement");
+        let desc_id = handles::alloc_desc(dbc).expect("desc");
+        let desc_handle = handles::to_handle(desc_id.get());
+
+        // A live descriptor associates and reports its token.
+        assert_eq!(
+            set_app_descriptor(&statement, SQL_ATTR_APP_ROW_DESC, desc_handle as SQLPOINTER),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            statement.descriptor_handle(SQL_ATTR_APP_ROW_DESC),
+            Some(desc_id.get())
+        );
+
+        // Freeing the descriptor reverts the statement to the implicit ARD.
+        assert_eq!(handles::free(SQL_HANDLE_DESC, desc_handle), SQL_SUCCESS);
+        let implicit = statement.implicit_descriptor_handle(SQL_ATTR_APP_ROW_DESC);
+        assert_eq!(statement.descriptor_handle(SQL_ATTR_APP_ROW_DESC), implicit);
+
+        // A freed (unresolvable) descriptor handle is HY024 and leaves the
+        // implicit descriptor associated.
+        assert_eq!(
+            set_app_descriptor(&statement, SQL_ATTR_APP_ROW_DESC, desc_handle as SQLPOINTER),
+            SQL_ERROR
+        );
+        let records = statement.diags().records();
+        assert!(
+            records.iter().any(|record| record.state_str() == "HY024"),
+            "expected HY024, got {records:?}"
+        );
+        assert_eq!(statement.descriptor_handle(SQL_ATTR_APP_ROW_DESC), implicit);
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt_id.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+}

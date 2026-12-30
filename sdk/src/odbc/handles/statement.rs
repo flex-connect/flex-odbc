@@ -3614,4 +3614,125 @@ mod tests {
         reader.join().expect("reader thread");
         assert_eq!(statement.cached_describe_param(1), None);
     }
+
+    #[test]
+    fn associating_a_freed_descriptor_is_rejected() {
+        use crate::odbc::handles;
+        use crate::odbc::{
+            SQL_ATTR_APP_PARAM_DESC, SQL_ATTR_APP_ROW_DESC, SQL_HANDLE_DBC, SQL_HANDLE_DESC,
+            SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_SUCCESS,
+        };
+
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let stmt_id = handles::alloc_stmt(dbc).expect("stmt");
+        let desc_id = handles::alloc_desc(dbc).expect("desc");
+        let descriptor = handles::get_desc(desc_id).expect("descriptor");
+        let statement = handles::get_stmt(stmt_id).expect("statement");
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_DESC, handles::to_handle(desc_id.get())),
+            SQL_SUCCESS
+        );
+        assert!(!handles::is_live(desc_id.get()));
+
+        for attribute in [SQL_ATTR_APP_ROW_DESC, SQL_ATTR_APP_PARAM_DESC] {
+            // A fixed `associate_app_descriptor` may report rejection with a
+            // return value; the association slot is the observable contract.
+            let _ = statement.associate_app_descriptor(attribute, desc_id, Arc::clone(&descriptor));
+        }
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt_id.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+
+        for attribute in [SQL_ATTR_APP_ROW_DESC, SQL_ATTR_APP_PARAM_DESC] {
+            assert_ne!(
+                statement.descriptor_handle(attribute),
+                Some(desc_id.get()),
+                "a freed descriptor handle must not be associated with the statement"
+            );
+            assert_eq!(
+                statement.descriptor_handle(attribute),
+                statement.implicit_descriptor_handle(attribute),
+                "the statement keeps its implicit descriptor after the rejected association"
+            );
+        }
+    }
+
+    #[test]
+    fn descriptor_free_removes_the_token_before_dissociating_statements() {
+        use crate::odbc::handles;
+        use crate::odbc::{
+            SQL_ATTR_APP_ROW_DESC, SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV,
+            SQL_HANDLE_STMT, SQL_SUCCESS,
+        };
+        use std::time::{Duration, Instant};
+
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let stmt_id = handles::alloc_stmt(dbc).expect("stmt");
+        let desc_id = handles::alloc_desc(dbc).expect("desc");
+        let descriptor = handles::get_desc(desc_id).expect("descriptor");
+        let statement = handles::get_stmt(stmt_id).expect("statement");
+
+        statement.associate_app_descriptor(SQL_ATTR_APP_ROW_DESC, desc_id, descriptor);
+        assert_eq!(
+            statement.descriptor_handle(SQL_ATTR_APP_ROW_DESC),
+            Some(desc_id.get())
+        );
+
+        // Hold the statement's association lock so the free's dissociate step
+        // must wait on it. The token must leave the registry before that wait.
+        let guard = crate::odbc::handles::lock(&statement.app_row_desc);
+        let free_thread = std::thread::spawn(move || {
+            handles::free(SQL_HANDLE_DESC, handles::to_handle(desc_id.get()))
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut removed_while_locked = false;
+        while Instant::now() < deadline {
+            if !handles::is_live(desc_id.get()) {
+                removed_while_locked = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(guard);
+        let free_result = free_thread.join().expect("free thread");
+
+        // Clean up before asserting so a red run leaves no live handles.
+        assert_eq!(
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt_id.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+
+        assert!(
+            removed_while_locked,
+            "the descriptor token must leave the registry before the free waits on the statement association lock"
+        );
+        assert_eq!(free_result, SQL_SUCCESS);
+        assert_eq!(
+            statement.descriptor_handle(SQL_ATTR_APP_ROW_DESC),
+            statement.implicit_descriptor_handle(SQL_ATTR_APP_ROW_DESC),
+            "free clears the statement's association to the descriptor"
+        );
+    }
 }
