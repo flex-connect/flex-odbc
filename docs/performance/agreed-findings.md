@@ -1124,6 +1124,7 @@ scope, and the governing ADR/contract constraint.
   `.claude/rules/odbc-fetch.md`): per-row `01S01` ordering, `MAX_RECORDS` cap,
   `SQL_ROW_SUCCESS_WITH_INFO`; ADR 0010 decision 9 (only the rowset's first
   row is retained for `SQLGetData`). No wire change.
+- **Status.** fixed (2026-12-29, task `P16`).
 
 ### P17 — GUID→character rendering allocates per byte (medium)
 
