@@ -232,8 +232,7 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Status: fixed in `.claude/` (run 2 re-verified: `.claude/` has no
   `queue-runner.ps1 -Checkpoint`/`-Unblock`/`-AddTask` or `queue-planner.ps1`;
   `.claude/agents/queue-proposer.md` exists; `docs/ai-assisted-development.md:539`
-  shows `/queue next <lane>`). Residual stale staging text is tracked as W9 and
-  W21.
+  shows `/queue next <lane>`). Residual stale staging text is tracked as W9.
 - Not queued - operator-applied: the fix touches `.claude/`, which a lane
   cannot write, and the finding cannot be split. Exact edits:
   - Apply the pending record `docs/agent-changes/queue-checkpoint-command.md`

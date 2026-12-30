@@ -1712,12 +1712,13 @@ commit that touches a frozen path must carry a `Fixture-Revision:` trailer or
 the architect resumes the tester and re-checkpoints `fixture-committed`.
 
 `.claude/agents/queue-proposer.md` (the rename in
-`docs/agent-changes/queue-proposer-agent.md`), `.claude/agents/task-architect.md`,
-and `.claude/commands/queue.md` are harness-guarded. The proposer file carries
-the lane and `touches` rules; the progress, lane/worktree, and
-`/queue next <lane>` edits in `docs/agent-changes/agent-progress-contract.md`
-and the checkpoint, `-AddTask`, and `-Unblock` retargeting in
-`docs/agent-changes/queue-checkpoint-command.md` are applied under `.claude/`
-(2026-12-24). Only the remaining drafts are pending; a main session applies
-them under `.claude/`. The runner briefs and this file carry the contract until
+`docs/agent-changes/queue-proposer-agent.md`, applied 2026-12-24),
+`.claude/agents/task-architect.md`, and `.claude/commands/queue.md` are
+harness-guarded. The proposer file carries the lane and `touches` rules; the
+progress, lane/worktree, and `/queue next <lane>` edits in
+`docs/agent-changes/agent-progress-contract.md` (applied 2026-12-11) and the
+checkpoint, `-AddTask`, and `-Unblock` retargeting in
+`docs/agent-changes/queue-checkpoint-command.md` (applied 2026-12-24) are in
+`.claude/`. Only the remaining drafts are pending; a main session applies them
+under `.claude/`. The runner briefs and this file carry the contract until
 then.
