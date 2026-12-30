@@ -1,7 +1,7 @@
 //! Post an FFI outcome on a handle and apply its transport fate.
 
 use crate::odbc::diag::DiagSink;
-use crate::odbc::error::{Fate, OdbcError, SqlOk};
+use crate::odbc::error::{ErrorRecords, Fate, OdbcError, SqlOk};
 use crate::odbc::handles::{Connection, Environment, Session};
 use crate::odbc::{
     SQL_ERROR, SQL_NEED_DATA, SQL_NO_DATA, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLRETURN,
@@ -75,7 +75,15 @@ fn finish_with_fate(
         }
         Ok(SqlOk::Recorded(return_code)) => return_code,
         Err(error) => {
-            diags.set(error.state, error.native, error.message.as_ref());
+            match &error.records {
+                Some(ErrorRecords::Reply(records)) => {
+                    diags.set_records(records.clone(), SQL_ERROR);
+                }
+                Some(ErrorRecords::ErrorReply(records)) => {
+                    diags.set_error_records(records.clone(), SQL_ERROR);
+                }
+                None => diags.set(error.state, error.native, error.message.as_ref()),
+            }
             on_error(&error);
             SQL_ERROR
         }

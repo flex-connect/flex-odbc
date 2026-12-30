@@ -72,6 +72,7 @@ pub(in crate::odbc) fn request_failure(
         message: Cow::Owned(message),
         source: Some(Box::new(error)),
         fate,
+        records: None,
     }
 }
 
