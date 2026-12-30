@@ -753,6 +753,13 @@ jobs:
           .\scripts\check-tracking.ps1 -SkipQueue -BaselineRef origin/main
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Fixture freeze
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          .\scripts\check-fixture-freeze.ps1 -PrBase ${{ github.event.pull_request.base.sha }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Secret scan
         shell: pwsh
         run: |
