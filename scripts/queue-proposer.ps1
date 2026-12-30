@@ -41,8 +41,10 @@ way.
 `-StrategyPath <path>` reads an operator refill strategy file (trimmed, capped
 at 4000 characters) and inserts it into the prompt as an advisory section; the
 lane, count, schema, and safety rules still bind. A missing or blank file adds
-no section. The `proposal written` line names `strategy <hash>` (first 8 hex
-characters of the SHA-256 of the full trimmed text) or `strategy none`.
+no section. `-StrategyText <text>` supplies the same strategy directly as a
+prompt string and takes precedence over `-StrategyPath`. The `proposal written`
+line names `strategy <hash>` (first 8 hex characters of the SHA-256 of the full
+trimmed text) or `strategy none`.
 
 .EXAMPLE
 .\scripts\queue-proposer.ps1
@@ -60,6 +62,7 @@ param(
     [int]$Count = 2,
     [string]$ProposalPath = '',
     [string]$StrategyPath = '',
+    [string]$StrategyText = '',
     [switch]$SelfTest
 )
 
@@ -77,6 +80,7 @@ $proposerCount = $Count
 $proposerCountSet = $PSBoundParameters.ContainsKey('Count')
 $proposerProposalPath = $ProposalPath
 $proposerStrategyPath = $StrategyPath
+$proposerStrategyText = $StrategyText
 $proposerSelfTest = [bool]$SelfTest
 
 # Load the queue and IPC helpers from the runner. Its main entrypoint does not
@@ -91,6 +95,7 @@ $Lane = $proposerLane
 $Count = $proposerCount
 $ProposalPath = $proposerProposalPath
 $StrategyPath = $proposerStrategyPath
+$StrategyText = $proposerStrategyText
 $SelfTest = $proposerSelfTest
 
 if ($Lane -notin 0, 1, 2) {
@@ -350,6 +355,28 @@ function Invoke-ProposerSelfTests {
         Assert-ProposalEqual $long.Text.Length $script:ProposerStrategyMaxChars 'strategy' 'the truncated strategy stops at the cap'
         Assert-ProposalEqual $long.Hash (Get-TextShortHash $longText) 'strategy' 'the hash covers the full strategy text'
         Assert-ProposalTrue ((Get-ProposerStrategySection $long $longFile) -match '\(truncated\)') 'strategy' 'the prompt section marks a truncated strategy'
+        Assert-ProposalTrue ($null -eq (Read-ProposerStrategyText '')) 'strategy' 'an empty strategy text reads as none'
+        Assert-ProposalTrue ($null -eq (Read-ProposerStrategyText "  `n`t")) 'strategy' 'a blank strategy text reads as none'
+        $textStrategy = Read-ProposerStrategyText "  Prefer docs tasks.`nAvoid sdk/.  "
+        Assert-ProposalTrue ($null -ne $textStrategy) 'strategy' 'a strategy text reads'
+        Assert-ProposalEqual $textStrategy.Text "Prefer docs tasks.`nAvoid sdk/." 'strategy' 'the strategy text is trimmed'
+        Assert-ProposalEqual $textStrategy.Hash (Get-TextShortHash $textStrategy.Text) 'strategy' 'the text hash covers the strategy text'
+        $textSection = Get-ProposerStrategySection $textStrategy 'the operator strategy text'
+        Assert-ProposalTrue ($textSection -match 'from the operator strategy text') 'strategy' 'the prompt section names the text source'
+        Assert-ProposalTrue ($textSection -match 'Prefer docs tasks') 'strategy' 'the text prompt section carries the strategy text'
+        $both = Resolve-ProposerStrategy 'Prefer docs tasks.' $strategyFile
+        Assert-ProposalEqual $both.Strategy.Text 'Prefer docs tasks.' 'strategy' '-StrategyText wins over -StrategyPath'
+        Assert-ProposalEqual $both.Source 'the operator strategy text' 'strategy' 'the text source wins over the path'
+        $pathOnly = Resolve-ProposerStrategy '' $strategyFile
+        Assert-ProposalEqual $pathOnly.Strategy.Text "Prefer docs tasks.`nAvoid touching sdk/." 'strategy' 'a path alone reads the file'
+        Assert-ProposalEqual $pathOnly.Source $strategyFile 'strategy' 'a path alone names the file'
+        $neither = Resolve-ProposerStrategy '' ''
+        Assert-ProposalTrue ($null -eq $neither.Strategy) 'strategy' 'no text and no path reads as none'
+        Assert-ProposalEqual $neither.Source '' 'strategy' 'no text and no path has no source'
+        $longTextStrategy = Read-ProposerStrategyText $longText
+        Assert-ProposalTrue $longTextStrategy.Truncated 'strategy' 'a strategy text over the cap is truncated'
+        Assert-ProposalEqual $longTextStrategy.Text.Length $script:ProposerStrategyMaxChars 'strategy' 'the truncated strategy text stops at the cap'
+        Assert-ProposalEqual $longTextStrategy.Hash (Get-TextShortHash $longText) 'strategy' 'the text hash covers the full strategy text'
         Write-Host 'PASS strategy'
 
         # --- shape-validation ----------------------------------------------
@@ -505,7 +532,13 @@ function Read-ProposerStrategy([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
     $full = ([System.IO.File]::ReadAllText($Path)).Trim()
     if (-not $full) { return $null }
-    $text = $full
+    New-ProposerStrategy $full
+}
+
+# Build the strategy object from the full trimmed text: the prompt text capped
+# at the limit, a short hash of the full text, and whether it was truncated.
+function New-ProposerStrategy([string]$Full) {
+    $text = $Full
     $truncated = $false
     if ($text.Length -gt $script:ProposerStrategyMaxChars) {
         $text = $text.Substring(0, $script:ProposerStrategyMaxChars).TrimEnd()
@@ -513,19 +546,48 @@ function Read-ProposerStrategy([string]$Path) {
     }
     [pscustomobject]@{
         Text = $text
-        Hash = (Get-TextShortHash $full)
+        Hash = (Get-TextShortHash $Full)
         Truncated = $truncated
     }
+}
+
+# Read the operator refill strategy supplied directly as a prompt string.
+# Returns $null when the text is blank.
+function Read-ProposerStrategyText([string]$Text) {
+    if (-not $Text) { return $null }
+    $full = $Text.Trim()
+    if (-not $full) { return $null }
+    New-ProposerStrategy $full
+}
+
+# Resolve the strategy from -StrategyText or -StrategyPath. A non-empty
+# -StrategyText takes precedence over -StrategyPath. Returns the strategy
+# object (or $null) and the source label for the prompt section.
+function Resolve-ProposerStrategy([string]$Text, [string]$Path) {
+    if ($Text) {
+        return [pscustomobject]@{
+            Strategy = (Read-ProposerStrategyText $Text)
+            Source = 'the operator strategy text'
+        }
+    }
+    if ($Path) {
+        $resolvedPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+        return [pscustomobject]@{
+            Strategy = (Read-ProposerStrategy $resolvedPath)
+            Source = $resolvedPath
+        }
+    }
+    [pscustomobject]@{ Strategy = $null; Source = '' }
 }
 
 # The prompt section that carries the operator refill strategy, or '' when no
 # strategy applies. The strategy is advisory: the lane, count, schema, and
 # safety rules in the rest of the brief still bind.
-function Get-ProposerStrategySection($Strategy, [string]$Path) {
+function Get-ProposerStrategySection($Strategy, [string]$Source) {
     if (-not $Strategy) { return '' }
     $note = if ($Strategy.Truncated) { ' (truncated)' } else { '' }
     @"
-Operator refill strategy (from $Path$note; follow it when choosing which tasks to add, within the lane, count, schema, and safety rules above):
+Operator refill strategy (from $Source$note; follow it when choosing which tasks to add, within the lane, count, schema, and safety rules above):
 $($Strategy.Text)
 "@
 }
@@ -557,13 +619,9 @@ function Invoke-ProposerMain {
     } else {
         ''
     }
-    $strategy = $null
-    $strategyPath = ''
-    if ($StrategyPath) {
-        $strategyPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StrategyPath)
-        $strategy = Read-ProposerStrategy $strategyPath
-    }
-    $strategyLine = Get-ProposerStrategySection $strategy $strategyPath
+    $resolved = Resolve-ProposerStrategy $StrategyText $StrategyPath
+    $strategy = $resolved.Strategy
+    $strategyLine = Get-ProposerStrategySection $strategy $resolved.Source
     $brief = @"
 Read $briefRelative and follow it exactly.
 Read the live queue at $QueuePath read-only. It currently holds $liveCount task(s).
@@ -604,7 +662,7 @@ $strategyLine
     }
     $updateCount = @($operations | Where-Object { $_.op -eq 'update' }).Count
     $removeCount = @($operations | Where-Object { $_.op -eq 'remove' }).Count
-    $strategyNote = if ($strategy) { 'strategy {0}' -f $strategy.Hash } elseif ($StrategyPath) { 'strategy none' } else { '' }
+    $strategyNote = if ($strategy) { 'strategy {0}' -f $strategy.Hash } elseif ($StrategyPath -or $StrategyText) { 'strategy none' } else { '' }
     $strategySuffix = if ($strategyNote) { "; $strategyNote" } else { '' }
     Write-Stamped ("proposal written: {0} ({1} add, {2} update, {3} remove; log: {4}{5})" -f `
             $proposalPath, $adds.Count, $updateCount, $removeCount, $script:LogPath, $strategySuffix)

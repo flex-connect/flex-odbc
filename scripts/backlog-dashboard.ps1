@@ -7,8 +7,9 @@ Start, stop, or restart the local flex-odbc backlog dashboard.
 Runs tools/backlog-dashboard/server.py as a detached background process and
 tracks it with a PID file under the primary checkout's .local/queue/. The
 dashboard serves a live view of the queue and the tracking item store at
-http://127.0.0.1:<Port>/, with one Groom button that runs the deterministic
-scan and the on-demand backlog audit.
+http://<BindHost>:<Port>/ (http://127.0.0.1:<Port>/ when bound to 0.0.0.0),
+with one Groom button that runs the deterministic scan and the on-demand
+backlog audit.
 
 The server resolves the primary checkout itself, so the script may be run from
 the primary checkout or from a linked worktree.
@@ -24,6 +25,10 @@ Stop the dashboard if it is running, then start it again.
 
 .PARAMETER Status
 Report whether the dashboard is running.
+
+.PARAMETER BindHost
+Address to bind. Default 0.0.0.0 (all interfaces). Use 127.0.0.1 for loopback
+only.
 
 .PARAMETER Port
 Port to bind. Default 8765.
@@ -46,6 +51,7 @@ param(
     [switch]$Stop,
     [switch]$Restart,
     [switch]$Status,
+    [string]$BindHost = "0.0.0.0",
     [ValidateRange(1, 65535)]
     [int]$Port = 8765,
     [switch]$NoOpen
@@ -69,7 +75,10 @@ $stateDir = Join-Path $primary '.local\queue'
 $pidFile = Join-Path $stateDir 'backlog-dashboard.pid'
 $outLog = Join-Path $stateDir 'backlog-dashboard.out.log'
 $errLog = Join-Path $stateDir 'backlog-dashboard.err.log'
-$url = "http://127.0.0.1:$Port/"
+# Probe and open the dashboard on a reachable address: a wildcard bind is
+# reached through loopback, a specific bind through that address.
+$probeHost = if ($BindHost -in @('0.0.0.0', '::', '*')) { '127.0.0.1' } else { $BindHost }
+$url = "http://${probeHost}:$Port/"
 
 function Get-DashboardProcess {
     if (-not (Test-Path -LiteralPath $pidFile)) { return $null }
@@ -87,7 +96,7 @@ function Get-DashboardProcess {
 function Test-DashboardHealth {
     param([int]$TimeoutSeconds = 1)
     try {
-        $resp = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/health" -TimeoutSec $TimeoutSeconds -ErrorAction Stop
+        $resp = Invoke-RestMethod -Uri "http://${probeHost}:$Port/api/health" -TimeoutSec $TimeoutSeconds -ErrorAction Stop
         return [bool]$resp.ok
     } catch {
         return $false
@@ -117,7 +126,7 @@ function Start-Dashboard {
     $python = (Get-Command python -ErrorAction SilentlyContinue).Source
     if (-not $python) { throw 'python was not found on PATH' }
     New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
-    $proc = Start-Process -FilePath $python -ArgumentList @($server, '--port', "$Port") `
+    $proc = Start-Process -FilePath $python -ArgumentList @($server, '--host', $BindHost, '--port', "$Port") `
         -WindowStyle Hidden -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
     Set-Content -LiteralPath $pidFile -Value $proc.Id -Encoding ascii
     $deadline = (Get-Date).AddSeconds(10)
