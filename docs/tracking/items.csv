@@ -11,7 +11,6 @@ G7-17,grooming,open,workflow,medium,L,2026-12-27,no fast in-loop feedback and no
 G7-22,grooming,open,workflow,medium,L,2026-12-27,"""read-only"" roles have write-capable shells",,,"PT-06, PT-21",2026-12-27
 G7-23,grooming,open,workflow,medium,L,2026-12-27,no server-side protection for the agent rulebook and CI,,,"PT-06, PT-21",2026-12-27
 G8-30,grooming,open,architecture,medium,L,2026-12-27,core flows need the ABI plus gRPC to test,,,PT-22,2026-12-27
-V1,issue,open,wire,medium,M,2026-12-27,`ApiKeyAuth.location = 3` removed without `reserved 3;`,,,PT-31,2026-12-27
 V10,issue,open,wire,medium,M,2026-12-27,ADR 0041 proposed `supports_live_cursors = 19/26` collides with `supports_browse_connect = 19/26`,,,PT-31,2026-12-27
 V2,issue,open,wire,medium,M,2026-12-27,server SDK reply shape omits `BrowseConnect` (Rust/C#/Java) and `AuthConfig` (C#/Java),,,PT-31,2026-12-27
 W11,issue,open,workflow,medium,L,2026-12-27,§4.1 names `block-reviewer-writes.mjs` and `second-family-reviewer` as applied; neither exists,,,PT-06,2026-12-27
@@ -145,6 +144,7 @@ S6,issue,resolved,security,medium,S,2026-12-27,"Device-code `verification_uri_co
 T1,issue,resolved,concurrency,medium,M,2026-12-27,OAuth shared-flight wait holds a per-key mutex across network/consent I/O and ignores cancel,feat-t1-oauth-flight-cancel,,PT-29,2026-12-29
 T2,issue,resolved,concurrency,medium,M,2026-12-27,"Cancel during the pre-publish window (reopen, marker drop) is lost",feat-t2-cancel-pre-publish-window,,PT-29,2026-12-29
 T3,issue,resolved,concurrency,medium,M,2026-12-27,`cancel_queued` sets the flag without waking the slot waiter,feat-t3-cancel-queued-wakeup,,PT-29,2026-12-29
+V1,issue,resolved,wire,medium,M,2026-12-27,`ApiKeyAuth.location = 3` removed without `reserved 3;`,,,PT-31,2026-12-30
 V3,issue,resolved,wire,medium,M,2026-12-27,"cancel for a target not in flight returns `success=false` + SQLSTATE, contradicting ADR 0002",,,PT-31,2026-12-29
 V4,issue,resolved,wire,medium,M,2026-12-27,C#/Java server SDKs lack the one-data-request busy rule and release the in-flight entry on cancel,,,PT-31,2026-12-29
 A1,issue,resolved,ffi,low,M,2026-12-27,dm-proxy's 57 exports have no `catch_unwind` firewall,,,PT-26,2026-12-28
