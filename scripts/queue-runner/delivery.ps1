@@ -601,7 +601,7 @@ function Get-ReplayMergeCheck([string]$Branch) {
             $result.Message = 'could not refresh origin/main (git fetch failed)'
             return $result
         }
-        $mainTip = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet origin/main 2>$null) | Select-Object -First 1)).Trim()
+        $mainTip = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet origin/main 2>$null) | Select-Object -First 1) ?? '').Trim()
         if (-not $mainTip) { $result.Message = 'could not resolve origin/main'; return $result }
         $result.MainTip = $mainTip
         $exitCode = 0
@@ -663,9 +663,9 @@ function Get-BranchCommitSubjects([string]$Branch) {
 function Test-CommitIsMerge([string]$Commit) {
     if (-not $Commit) { return $false }
     try {
-        $resolved = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet ("{0}^{{commit}}" -f $Commit) 2>$null) | Select-Object -First 1)).Trim()
+        $resolved = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet ("{0}^{{commit}}" -f $Commit) 2>$null) | Select-Object -First 1) ?? '').Trim()
         if (-not $resolved) { return $false }
-        $parentsRaw = ([string](@(& git -C $script:RepoRoot rev-list --parents -n 1 $resolved 2>$null) | Select-Object -First 1)).Trim()
+        $parentsRaw = ([string](@(& git -C $script:RepoRoot rev-list --parents -n 1 $resolved 2>$null) | Select-Object -First 1) ?? '').Trim()
         if (-not $parentsRaw) { return $false }
         $parentFields = @($parentsRaw -split '\s+' | Where-Object { $_ })
         return ($parentFields.Count -gt 2)
@@ -818,16 +818,16 @@ function Test-IsRunnerRemoteTipFastForward($Task, [string]$RecordedTip, [string]
 function Test-CommitUpstreamSubsumed([string]$Commit) {
     if (-not $Commit) { return $false }
     try {
-        $resolved = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet ("{0}^{{commit}}" -f $Commit) 2>$null) | Select-Object -First 1)).Trim()
+        $resolved = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet ("{0}^{{commit}}" -f $Commit) 2>$null) | Select-Object -First 1) ?? '').Trim()
         if (-not $resolved) { return $false }
         # A merge commit's first-parent diff can look subsumed by main and would
         # flip a diverged push state to replayed. Only single-parent commits
         # are considered; a root commit has no parent and is never subsumed.
-        $parentsRaw = ([string](@(& git -C $script:RepoRoot rev-list --parents -n 1 $resolved 2>$null) | Select-Object -First 1)).Trim()
+        $parentsRaw = ([string](@(& git -C $script:RepoRoot rev-list --parents -n 1 $resolved 2>$null) | Select-Object -First 1) ?? '').Trim()
         if (-not $parentsRaw) { return $false }
         $parentFields = @($parentsRaw -split '\s+' | Where-Object { $_ })
         if ($parentFields.Count -gt 2) { return $false }
-        $parent = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet ("{0}^" -f $resolved) 2>$null) | Select-Object -First 1)).Trim()
+        $parent = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet ("{0}^" -f $resolved) 2>$null) | Select-Object -First 1) ?? '').Trim()
         if (-not $parent) { return $false }
         $pathsRaw = Get-GitUtf8Text $script:RepoRoot @('-c', 'core.quotepath=false', 'diff', '--name-only', '-z', '--no-renames', $parent, $resolved)
         if ($null -eq $pathsRaw) { return $false }
@@ -1336,7 +1336,7 @@ function Invoke-ConflictRepairCycle([string]$TaskId, [string]$PrNumber) {
     $detail = 'PR #{0} conflicts with origin/main in: {1}' -f $PrNumber, $pathText
     Add-DeliveryProgress $TaskId 'pr-conflict' $detail
     & git -C $script:RepoRoot fetch --quiet origin 2>$null | Out-Null
-    $currentMain = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet origin/main 2>$null) | Select-Object -First 1)).Trim()
+    $currentMain = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet origin/main 2>$null) | Select-Object -First 1) ?? '').Trim()
     $isRace = Test-ConflictRepairRace ([string]$script:ConflictRepairMainTip) $currentMain
     $raceBound = [int]$script:ConflictRepairRaceRetries
     $decision = Get-ConflictRepairBudgetDecision -Used ([int]$script:ConflictRepairsUsed) -Limit $limit -IsRace $isRace -RaceRetriesUsed ([int]$script:ConflictRepairRaceRetriesUsed) -RaceBound $raceBound
@@ -1776,11 +1776,11 @@ function Get-UpstreamEquivalentCommits([string]$Tip) {
 # early PR push). `diverged` means at least one remote-only commit has no such
 # counterpart and must never be forced over.
 function Get-DeliveryPushState([string]$Branch) {
-    $localTip = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet "refs/heads/$Branch" 2>$null) | Select-Object -First 1)).Trim()
+    $localTip = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet "refs/heads/$Branch" 2>$null) | Select-Object -First 1) ?? '').Trim()
     if (-not $localTip) {
         return [pscustomobject]@{ Kind = 'missing-local'; LocalTip = ''; RemoteTip = ''; LocalOnly = @(); RemoteOnly = @(); Unmatched = @() }
     }
-    $remoteTip = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet "refs/remotes/origin/$Branch" 2>$null) | Select-Object -First 1)).Trim()
+    $remoteTip = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet "refs/remotes/origin/$Branch" 2>$null) | Select-Object -First 1) ?? '').Trim()
 
     $state = {
         param([string]$Kind)
@@ -2966,6 +2966,10 @@ Generated by the task queue.
         return [pscustomobject]@{ Ok = $true; Message = $detail }
     } catch {
         $message = Remove-CredentialText $_.Exception.Message
+        # Keep the throw site in the attempt log so triage starts at the failing
+        # function instead of reproducing the delivery path from the message.
+        $stack = Remove-CredentialText (([string]$_.ScriptStackTrace) -replace "`r?`n", ' | ')
+        if ($stack) { Write-RunnerLog ('    delivery error: {0} ({1})' -f $message, $stack) }
         $lock = Enter-QueueLock
         try {
             $queue = Read-Queue

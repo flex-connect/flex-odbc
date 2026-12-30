@@ -32,9 +32,9 @@ One pass over the managed lanes (both by default):
    `scripts/queue-proposer.ps1` and `scripts/queue-control.ps1 -AddsOnly`.
    The cooldown and zero-gain backoff state lives in this process, so a
    watch-mode monitor does not rerun the proposer every pass. An operator
-   refill strategy in `refill-strategy.md` beside the queue is re-read on every
-   refill pass and passed to the proposer as `-StrategyPath`; the pass line
-   names its hash when a top-up is attempted.
+   refill strategy is the `-RefillStrategy` prompt text, resolved once at
+   startup and passed to the proposer as `-StrategyText` on every top-up; the
+   pass line names its hash when a top-up is attempted.
 
 The monitor never writes `tasks.json` itself: every mutation goes through
 `scripts/queue-control.ps1` under its lock. It reads the queue without the
@@ -56,7 +56,7 @@ repository root.
 1 or 2 to manage one lane, or omitted (0) for both.
 
 .PARAMETER IntervalSeconds
-Delay between passes in watch mode. Default: 60.
+Delay between passes in watch mode. Default: 600.
 
 .PARAMETER Once
 Run one pass and exit.
@@ -70,6 +70,10 @@ Skip the repair half of the pass.
 
 .PARAMETER NoRefill
 Skip the refill half of the pass.
+
+.PARAMETER RefillStrategy
+Operator refill strategy prompt text passed to the proposer as `-StrategyText`.
+Read once at startup; blank means no strategy.
 
 .PARAMETER RepairCooldownMinutes
 Minimum wait between repair attempts for the same task and block fingerprint.
@@ -114,11 +118,12 @@ Run the deterministic self-tests and exit.
 param(
     [string]$QueuePath = (Join-Path (Split-Path -Parent $PSScriptRoot) '.local\queue\tasks.json'),
     [ValidateSet(0, 1, 2)][int]$Lane = 0,
-    [int]$IntervalSeconds = 60,
+    [int]$IntervalSeconds = 600,
     [switch]$Once,
     [switch]$DryRun,
     [switch]$NoRepair,
     [switch]$NoRefill,
+    [string]$RefillStrategy = '',
     [int]$RepairCooldownMinutes = 30,
     [int]$RepairMaxAttempts = 2,
     [int]$RepairTimeoutMinutes = 60,
@@ -143,6 +148,7 @@ $monitorOnce = [bool]$Once
 $monitorDryRun = [bool]$DryRun
 $monitorNoRepair = [bool]$NoRepair
 $monitorNoRefill = [bool]$NoRefill
+$monitorRefillStrategy = $RefillStrategy
 $monitorRepairCooldownMinutes = $RepairCooldownMinutes
 $monitorRepairMaxAttempts = $RepairMaxAttempts
 $monitorRepairTimeoutMinutes = $RepairTimeoutMinutes
@@ -164,6 +170,7 @@ $Once = $monitorOnce
 $DryRun = $monitorDryRun
 $NoRepair = $monitorNoRepair
 $NoRefill = $monitorNoRefill
+$RefillStrategy = $monitorRefillStrategy
 $RepairCooldownMinutes = $monitorRepairCooldownMinutes
 $RepairMaxAttempts = $monitorRepairMaxAttempts
 $RepairTimeoutMinutes = $monitorRepairTimeoutMinutes
@@ -1058,28 +1065,20 @@ function Get-FeederLaneDecision {
     }
 }
 
-# The operator refill strategy file sits beside the queue, like the stop
-# sentinel. It is re-read on every refill pass so an edit takes effect on the
-# next top-up without restarting the monitor.
-function Get-MonitorRefillStrategyPath([string]$Path) {
-    Join-Path (Split-Path -Parent $Path) 'refill-strategy.md'
-}
-
-# Read the operator refill strategy. Returns $null when the file is missing or
-# blank; otherwise the trimmed text and a short hash of the full text.
-function Read-MonitorRefillStrategy([string]$Path) {
-    $strategyPath = Get-MonitorRefillStrategyPath $Path
-    if (-not (Test-Path -LiteralPath $strategyPath -PathType Leaf)) { return $null }
-    $full = ([System.IO.File]::ReadAllText($strategyPath)).Trim()
+# Read the operator refill strategy from the -RefillStrategy prompt text once
+# at startup. Returns $null when the text is blank; otherwise the trimmed text
+# and a short hash of the full text.
+function Read-MonitorRefillStrategy([string]$Text = '') {
+    if (-not $Text) { return $null }
+    $full = $Text.Trim()
     if (-not $full) { return $null }
     [pscustomobject]@{
-        Path = $strategyPath
         Text = $full
         Hash = (Get-TextShortHash $full)
     }
 }
 
-function Invoke-FeederProposer([string]$Path, [int]$Lane, [int]$Count, [string]$StrategyPath = '') {
+function Invoke-FeederProposer([string]$Path, [int]$Lane, [int]$Count, [string]$StrategyText = '') {
     $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss-fff', [System.Globalization.CultureInfo]::InvariantCulture)
     $proposalPath = Join-Path (Join-Path (Split-Path -Parent $Path) 'proposals') ('feeder-lane{0}-{1}.json' -f $Lane, $stamp)
     $proposer = Join-Path $script:MonitorScriptRoot 'queue-proposer.ps1'
@@ -1091,7 +1090,7 @@ function Invoke-FeederProposer([string]$Path, [int]$Lane, [int]$Count, [string]$
         Count        = $Count
         ProposalPath = $proposalPath
     }
-    if ($StrategyPath) { $arguments.StrategyPath = $StrategyPath }
+    if ($StrategyText) { $arguments.StrategyText = $StrategyText }
     # Out-Host keeps the child's success-stream output out of this pass line
     # while still showing it to the operator.
     & $proposer @arguments | Out-Host
@@ -1120,11 +1119,12 @@ function Invoke-FeederPass {
         [int]$Count,
         [double]$CooldownMinutes,
         [bool]$DryRun,
-        [int]$MaxCooldownMinutes = 240
+        [int]$MaxCooldownMinutes = 240,
+        $Strategy = $null
     )
     $queue = Read-FeederQueue $Path
-    $strategy = Read-MonitorRefillStrategy $Path
-    $strategyPath = if ($strategy) { $strategy.Path } else { '' }
+    $strategy = $Strategy
+    $strategyText = if ($strategy) { $strategy.Text } else { '' }
     $strategyNote = if ($strategy) { '; strategy {0}' -f $strategy.Hash } else { '' }
     $strategyParen = if ($strategy) { ' (strategy {0})' -f $strategy.Hash } else { '' }
     $decisions = foreach ($managedLane in $Lanes) {
@@ -1144,7 +1144,8 @@ function Invoke-FeederPass {
             # failed one, so a persistent failure is not retried every pass.
             $script:FeederLastAttempt[[int]$decision.Lane] = [DateTime]::UtcNow
             try {
-                $proposalPath = Invoke-FeederProposer -Path $Path -Lane ([int]$decision.Lane) -Count $Count -StrategyPath $strategyPath
+                $proposalPath = Invoke-FeederProposer -Path $Path -Lane ([int]$decision.Lane) -Count $Count `
+                    -StrategyText $strategyText
                 Invoke-FeederApply -Path $Path -ProposalPath $proposalPath
                 # Re-read and measure the runnable gain so a top-up that adds
                 # only dependency-blocked work backs off instead of rerunning
@@ -1189,7 +1190,8 @@ function Invoke-MonitorPass {
         [int]$Count,
         [int]$CooldownMinutes,
         [int]$MaxCooldownMinutes,
-        [string]$PrimaryRoot = $script:PrimaryRoot
+        [string]$PrimaryRoot = $script:PrimaryRoot,
+        $Strategy = $null
     )
     $queue = Read-FeederQueue $Path
     $parts = [System.Collections.Generic.List[string]]::new()
@@ -1257,7 +1259,7 @@ function Invoke-MonitorPass {
     if (-not $NoRefill) {
         $feederText = Invoke-FeederPass -Path $Path -Lanes $Lanes -Threshold $Threshold `
             -Count $Count -CooldownMinutes $CooldownMinutes -DryRun $DryRun `
-            -MaxCooldownMinutes $MaxCooldownMinutes
+            -MaxCooldownMinutes $MaxCooldownMinutes -Strategy $Strategy
         $parts.Add(('refill: {0}' -f $feederText))
     }
     $line = '{0} {1}' -f (Get-MonitorTimestamp), ($parts -join '; ')
@@ -1292,6 +1294,9 @@ function Remove-MonitorStopSentinel([string[]]$Paths) {
 
 function Invoke-MonitorMain {
     $lanes = @(Get-MonitorManagedLanes $Lane)
+    # Resolve the refill strategy once at startup so a watch-mode monitor uses
+    # the same strategy for its whole lifetime.
+    $strategy = Read-MonitorRefillStrategy $RefillStrategy
     while ($true) {
         $sentinels = @(Find-MonitorStopSentinel $QueuePath $Lane)
         if ($sentinels.Count -gt 0) {
@@ -1304,7 +1309,8 @@ function Invoke-MonitorMain {
                 -NoRepair ([bool]$NoRepair) -NoRefill ([bool]$NoRefill) `
                 -RepairCooldownMinutes $RepairCooldownMinutes -RepairMaxAttempts $RepairMaxAttempts `
                 -RepairTimeoutMinutes $RepairTimeoutMinutes -Threshold $Threshold -Count $Count `
-                -CooldownMinutes $CooldownMinutes -MaxCooldownMinutes $MaxCooldownMinutes)
+                -CooldownMinutes $CooldownMinutes -MaxCooldownMinutes $MaxCooldownMinutes `
+                -Strategy $strategy)
         if ($Once) { return }
         Start-Sleep -Seconds $IntervalSeconds
     }
@@ -1490,24 +1496,19 @@ function Invoke-MonitorSelfTests {
         Write-Host 'PASS feeder-dry-run'
 
         # --- refill-strategy -------------------------------------------------
-        $strategyPath = Get-MonitorRefillStrategyPath $feederQueuePath
-        Assert-MonitorEqual $strategyPath (Join-Path $feederDir 'refill-strategy.md') 'refill-strategy' 'the strategy file sits beside the queue'
-        Assert-MonitorTrue ($null -eq (Read-MonitorRefillStrategy $feederQueuePath)) 'refill-strategy' 'a missing strategy file reads as none'
-        Set-Content -LiteralPath $strategyPath -Value "  `n`t" -Encoding utf8NoBOM -NoNewline
-        Assert-MonitorTrue ($null -eq (Read-MonitorRefillStrategy $feederQueuePath)) 'refill-strategy' 'a blank strategy file reads as none'
-        Set-Content -LiteralPath $strategyPath -Value "Prefer docs tasks.`nAvoid sdk/." -Encoding utf8NoBOM
-        $strategy = Read-MonitorRefillStrategy $feederQueuePath
-        Assert-MonitorTrue ($null -ne $strategy) 'refill-strategy' 'a strategy file reads'
+        Assert-MonitorTrue ($null -eq (Read-MonitorRefillStrategy)) 'refill-strategy' 'no strategy text reads as none'
+        Assert-MonitorTrue ($null -eq (Read-MonitorRefillStrategy "  `n`t")) 'refill-strategy' 'a blank strategy text reads as none'
+        $strategy = Read-MonitorRefillStrategy "  Prefer docs tasks.`nAvoid sdk/.  "
+        Assert-MonitorTrue ($null -ne $strategy) 'refill-strategy' 'a strategy text reads'
         Assert-MonitorEqual $strategy.Text "Prefer docs tasks.`nAvoid sdk/." 'refill-strategy' 'the strategy text is trimmed'
         Assert-MonitorEqual $strategy.Hash (Get-TextShortHash $strategy.Text) 'refill-strategy' 'the hash covers the strategy text'
         $strategyLine = Invoke-FeederPass -Path $feederQueuePath -Lanes @(1, 2) -Threshold 2 -Count 2 `
-            -CooldownMinutes 15 -DryRun $true
+            -CooldownMinutes 15 -DryRun $true -Strategy $strategy
         Assert-MonitorTrue ($strategyLine -match ('lane 2 depth 1: dry-run: would run queue-proposer -Lane 2 -Count 2 with strategy ' + $strategy.Hash)) 'refill-strategy' 'a dry run names the strategy hash'
         Assert-MonitorTrue ($strategyLine -match 'lane 1 depth 3: none \(above threshold 2\); lane 2') 'refill-strategy' 'a lane above the threshold does not name the strategy'
-        Remove-Item -LiteralPath $strategyPath -Force
         $noStrategyLine = Invoke-FeederPass -Path $feederQueuePath -Lanes @(1, 2) -Threshold 2 -Count 2 `
             -CooldownMinutes 15 -DryRun $true
-        Assert-MonitorTrue ($noStrategyLine -notmatch 'strategy') 'refill-strategy' 'no strategy file leaves the pass text unchanged'
+        Assert-MonitorTrue ($noStrategyLine -notmatch 'strategy') 'refill-strategy' 'no strategy leaves the pass text unchanged'
         Write-Host 'PASS refill-strategy'
 
         # --- feeder-proposer -------------------------------------------------
@@ -1522,30 +1523,30 @@ param(
     [int]$Lane = 0,
     [int]$Count = 2,
     [string]$ProposalPath = '',
-    [string]$StrategyPath = ''
+    [string]$StrategyText = ''
 )
 $global:LASTEXITCODE = 0
 $dir = Split-Path -Parent $ProposalPath
 if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
 [System.IO.File]::WriteAllText($ProposalPath, (@{
-    QueuePath = $QueuePath; Lane = $Lane; Count = $Count; StrategyPath = $StrategyPath
+    QueuePath = $QueuePath; Lane = $Lane; Count = $Count; StrategyText = $StrategyText
 } | ConvertTo-Json))
 '@
         Set-Content -LiteralPath (Join-Path $proposerScripts 'queue-proposer.ps1') -Value $stubProposer -Encoding utf8
         $savedProposerRoot = $script:MonitorScriptRoot
         try {
             $script:MonitorScriptRoot = $proposerScripts
-            $proposal = Invoke-FeederProposer -Path $feederQueuePath -Lane 2 -Count 2 -StrategyPath $strategyPath
+            $proposal = Invoke-FeederProposer -Path $feederQueuePath -Lane 2 -Count 2 -StrategyText 'Prefer docs tasks.'
             $seen = Get-Content -LiteralPath $proposal -Raw | ConvertFrom-Json
             Assert-MonitorEqual $seen.QueuePath $feederQueuePath 'feeder-proposer' 'the queue path is passed by name'
             Assert-MonitorEqual $seen.Lane 2 'feeder-proposer' 'the lane is passed by name'
             Assert-MonitorEqual $seen.Count 2 'feeder-proposer' 'the count is passed by name'
-            Assert-MonitorEqual $seen.StrategyPath $strategyPath 'feeder-proposer' 'the strategy path is passed by name'
+            Assert-MonitorEqual $seen.StrategyText 'Prefer docs tasks.' 'feeder-proposer' 'the strategy text is passed by name'
             $plain = Invoke-FeederProposer -Path $feederQueuePath -Lane 1 -Count 3
             $seenPlain = Get-Content -LiteralPath $plain -Raw | ConvertFrom-Json
             Assert-MonitorEqual $seenPlain.Lane 1 'feeder-proposer' 'a call without a strategy still binds the lane'
             Assert-MonitorEqual $seenPlain.Count 3 'feeder-proposer' 'a call without a strategy still binds the count'
-            Assert-MonitorEqual $seenPlain.StrategyPath '' 'feeder-proposer' 'no strategy leaves the strategy path empty'
+            Assert-MonitorEqual $seenPlain.StrategyText '' 'feeder-proposer' 'no strategy leaves the strategy text empty'
         } finally {
             $script:MonitorScriptRoot = $savedProposerRoot
         }

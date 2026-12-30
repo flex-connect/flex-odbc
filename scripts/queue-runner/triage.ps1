@@ -351,6 +351,14 @@ function Get-ToolingRepairRefusal($Task, $Verdict) {
         if ($Verdict.PSObject.Properties['Reason'] -and $Verdict.Reason) { $texts += [string]$Verdict.Reason }
         if ($Verdict.PSObject.Properties['Evidence'] -and $Verdict.Evidence) { $texts += [string]$Verdict.Evidence }
     }
+    # A verdict that echoes the task's own title is not evidence that the
+    # defect is substantive: a task about the CodeQL dismissal policy can be
+    # blocked by an unrelated runner crash. Strip the title before scanning so
+    # the task subject does not trip a marker.
+    $title = if ($Task.PSObject.Properties['title'] -and $Task.title) { ([string]$Task.title).Trim() } else { '' }
+    if ($title) {
+        $texts = @($texts | ForEach-Object { ([string]$_) -replace [regex]::Escape($title), '' })
+    }
     # Marker matching ignores a marker inside a negated clause, mirroring
     # Get-ArchitectRepairRefusal: "not a test-data/expected/ change" is neutral.
     # Each evidence field is evaluated on its own: a negation in one field

@@ -499,7 +499,9 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Smallest fix: change the example lines to `task -` and the comment to "actor
   padded".
 - Scope: one docs-only PR (plus the comment in `queue-store.ps1`).
-- Status: open (new, W18).
+- Status: fixed (2026-12-30, task W18): `docs/queue-progress.md` example lines
+  now show `task -` and the `Format-LogLine` comment says only the actor is
+  padded; no behavior change.
 
 ### W19 — low — `Test-ReviewerTreeUnchanged` accepts `operator-fixed`; `queue-lanes.md` documents only `triage-fix`/`review-fix-done`
 
@@ -670,8 +672,10 @@ through the normal roles; this task does not queue follow-ups (the dependent
   name (for example `.worktrees/<slug>`) and note that `lane1`/`lane2` belong
   to the runner.
 - Scope: one docs-only PR.
-- Status: open (from the Grok review reconciliation, Grok 2026-12-24 m4;
-  re-verified at HEAD `6561b2ee`).
+- Status: fixed (2026-12-30, task W27): `CONTRIBUTING.md` now points
+  contributors at `.worktrees/<slug>` and notes that `.worktrees/lane1` and
+  `.worktrees/lane2` belong to the runner. From the Grok review reconciliation,
+  Grok 2026-12-24 m4; re-verified at HEAD `6561b2ee`.
 
 ### W28 — low — `CLAUDE.md` clippy command omits `--exclude flex-odbc-perf`
 
@@ -770,14 +774,13 @@ candidates); they were not findings.
 ## Suggested order
 
 Ranked by risk to the workflow (a broken invariant or trust boundary first).
-Closed findings (W1–W6, W8, W10–W15, W19, W21, W22, W25) are omitted; W5's residual is W9.
+Closed findings (W1–W6, W8, W10–W15, W18, W19, W21, W22, W25) are omitted; W5's residual is W9.
 
 1. W7 — event table drift (still open; partial).
 2. W9 — stale apply-record anchors (still open).
 3. W16 — display state says triaging after triage is settled.
 4. W17 — event-log mappings missing for four events.
 5. W20 — agent file describes the wrong follow-up mode.
-6. W18 — log example and comment contradict `Format-LogLine`.
 
 ## Grok review intake (2026-12-18)
 
@@ -1324,7 +1327,7 @@ other than W5 and W11.
 | M4 | W24 | medium | Loaded ODBC rule was stale for `SQL_ATTR_MAX_LENGTH` and async | fixed |
 | M9 | W25 | medium | Risky-path list for the second-family trigger misses security paths | fixed |
 | m1 | W26 | low | CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1` | fixed |
-| m4 | W27 | low | `CONTRIBUTING.md` tells contributors to use `.worktrees/lane<N>` | open |
+| m4 | W27 | low | `CONTRIBUTING.md` tells contributors to use `.worktrees/lane<N>` | fixed |
 | m5 | W28 | low | `CLAUDE.md` clippy command omits `--exclude flex-odbc-perf` | open |
 | m6 | W29 | low | PR template and `task-reviewer.md` still say record deferrals in `docs/deferred.md` | open |
 | m7 | W30 | low | `Test-ReviewerTreeUnchanged` returns OK without checking working-tree status after a recorded fix | open |
@@ -1349,7 +1352,7 @@ other than W5 and W11.
 | W15 | medium | `Wait-ForChecks` has no general failed-run rerun (fixed) | none — ours-only |
 | W16 | low | `Get-TaskDisplayState` shows `blocked (triaging)` for settled retry-exhausted/refused (open) | none — ours-only |
 | W17 | low | `Get-EventLogFields` missing mappings for four events (open) | none — ours-only |
-| W18 | low | `queue-progress.md` log example pads the stage; `Format-LogLine` pads only the actor (open) | none — ours-only |
+| W18 | low | `queue-progress.md` log example pads the stage; `Format-LogLine` pads only the actor (fixed) | none — ours-only |
 | W19 | low | `Test-ReviewerTreeUnchanged` accepts `operator-fixed`; `queue-lanes.md` documents only `triage-fix`/`review-fix-done` (fixed) | none — ours-only |
 | W20 | low | `task-architect.md` follow-up says recovery; code routes to the architect repair brief (open) | none — ours-only |
 | W21 | low | `queue-lanes.md:1518-1527` stale staging text (fixed) | none — ours-only |
@@ -1471,8 +1474,10 @@ findings.
   contributor-owned worktree name (for example `.worktrees/<slug>`) and note
   that `lane1`/`lane2` belong to the runner.
 - **Scope.** One docs-only PR.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 m4);
-  re-verified at HEAD `6561b2ee`.
+- **Status.** fixed (2026-12-30, task W27): `CONTRIBUTING.md` now points
+  contributors at `.worktrees/<slug>` and notes that `.worktrees/lane1` and
+  `.worktrees/lane2` belong to the runner. From the Grok review reconciliation
+  (Grok 2026-12-24 m4); re-verified at HEAD `6561b2ee`.
 
 #### W28 — m5 — Low — `CLAUDE.md` clippy command omits `--exclude flex-odbc-perf`
 

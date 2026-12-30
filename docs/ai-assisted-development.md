@@ -367,7 +367,8 @@ still reviewing the local commit range. CI and review run in parallel. The PR
 is not the review surface and is not merged early: the reviewer reads the local
 range (for example `fixture..implementation`), reports to the architect, and
 the runner updates the same PR after any review fix. Merge still waits for
-`reviewed` plus a green check rollup.
+`reviewed` plus a green check rollup. A `reviewed` checkpoint is refused until
+the task has reached `implemented`, so the early PR cannot be skipped.
 
 Stage ladder for one task:
 

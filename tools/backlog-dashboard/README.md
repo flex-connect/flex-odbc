@@ -20,7 +20,9 @@ From the repo root in PowerShell 7:
 ```
 
 With no action switch the script starts the dashboard. `-Start` and `-Restart`
-accept `-Port <n>` (default `8765`) and `-NoOpen` (do not open the browser).
+accept `-BindHost <addr>` (default `0.0.0.0`, all interfaces; pass `127.0.0.1`
+for loopback only), `-Port <n>` (default `8765`), and `-NoOpen` (do not open
+the browser).
 The script runs `tools/backlog-dashboard/server.py` detached and tracks it with
 `.local/queue/backlog-dashboard.pid`; server output goes to
 `.local/queue/backlog-dashboard.out.log` and `.err.log`.
@@ -39,7 +41,7 @@ Server options:
 | Flag | Default | Meaning |
 |---|---|---|
 | `--port` | `8765` | Port to bind |
-| `--host` | `127.0.0.1` | Bind address (loopback only by default) |
+| `--host` | `127.0.0.1` | Bind address (loopback only by default; the wrapper passes `-BindHost`, default `0.0.0.0`) |
 | `--root` | primary checkout | Checkout root to read |
 | `--open` | off | Open the dashboard in the default browser |
 | `--verbose` | off | Log every HTTP request |

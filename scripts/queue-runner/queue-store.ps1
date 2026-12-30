@@ -44,8 +44,8 @@ function Get-TextShortHash([string]$Text) {
     }
 }
 
-# Log4j-style line: "<local time> <actor (padded)>: <stage (padded)> - <message>".
-# The actor and stage are padded so the messages line up; long values are not
+# Log4j-style line: "<local time> <actor (padded)>: <stage> - <message>".
+# Only the actor is padded so the messages line up; long values are not
 # truncated, they simply push the message out.
 function Format-LogLine([string]$Actor, [string]$Stage, [string]$Message, [string]$Timestamp = '') {
     if (-not $Timestamp) { $Timestamp = Get-LogTimestamp }
@@ -563,7 +563,7 @@ function Get-RepoHeadAndStatus([string]$RepoRoot) {
     if ($LASTEXITCODE -ne 0) { return $null }
     $tip = @($headOutput | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) | Select-Object -First 1
     if ([string]::IsNullOrWhiteSpace($tip)) { return $null }
-    $statusOutput = @(& git -C $RepoRoot status --porcelain 2>$null)
+    $statusOutput = @(& git -C $RepoRoot status --porcelain --untracked-files=no 2>$null)
     if ($LASTEXITCODE -ne 0) { return $null }
     $statusText = (@($statusOutput | ForEach-Object { [string]$_ }) -join "`n")
     $statusText = ($statusText -replace "`r`n", "`n").TrimEnd("`n")

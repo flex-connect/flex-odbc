@@ -527,14 +527,15 @@ agent to top up only that lane with at most `-Count` add operations (default
 `2`), and refuses a proposal that names another lane or carries an update or a
 remove. The queue monitor's refill pass runs it this way.
 
-`-StrategyPath <path>` adds an operator refill strategy to the prompt: the
-wrapper reads the file, trims it, caps it at 4000 characters (marking a
-truncated strategy), and inserts an `Operator refill strategy` section after
-the feeder line. The strategy is advisory — the lane, count, schema, and safety
-rules still bind, and a missing or blank file adds no section. The wrapper logs
-`strategy <hash>` (the first 8 hex characters of the SHA-256 of the full
-trimmed text) in its `proposal written` line, or `strategy none` when the path
-was given but the file was missing or blank.
+`-StrategyPath <path>` or `-StrategyText <text>` adds an operator refill
+strategy to the prompt: the wrapper trims it, caps it at 4000 characters
+(marking a truncated strategy), and inserts an `Operator refill strategy`
+section after the feeder line. `-StrategyText` takes precedence over
+`-StrategyPath`. The strategy is advisory — the lane, count, schema, and safety
+rules still bind, and a missing or blank strategy adds no section. The wrapper
+logs `strategy <hash>` (the first 8 hex characters of the SHA-256 of the full
+trimmed text) in its `proposal written` line, or `strategy none` when a
+strategy argument was given but was blank or the file was missing.
 
 ### Backlog audit (grooming)
 
@@ -659,18 +660,16 @@ does two things per pass:
   the queue lock. It detects and applies; it never plans. The cooldown and
   zero-gain backoff state lives in the monitor process, so a watch-mode monitor
   does not rerun the proposer every pass.
-- **Refill strategy.** An operator can steer what the refill adds by writing
-  `.local/queue/refill-strategy.md` beside the queue. The monitor re-reads the
-  file on every refill pass and passes it to `queue-proposer.ps1` as
-  `-StrategyPath`, so an edit takes effect on the next top-up without
-  restarting the monitor. The strategy is advisory text in the proposer prompt;
-  the lane, count, adds-only, schema, and safety rules still bind, and a
-  missing or blank file changes nothing. When a top-up is attempted (or a dry
-  run would attempt one), the pass line names the strategy hash
+- **Refill strategy.** An operator can steer what the refill adds with
+  `-RefillStrategy <text>`, a prompt string passed to the proposer. The monitor
+  resolves it once at startup and passes it to `queue-proposer.ps1` as
+  `-StrategyText` on every top-up. The strategy is advisory text in the
+  proposer prompt; the lane, count, adds-only, schema, and safety rules still
+  bind, and a blank strategy changes nothing. When a top-up is attempted (or a
+  dry run would attempt one), the pass line names the strategy hash
   (`strategy <hash>`, the first 8 hex characters of the SHA-256 of the full
   trimmed text) so the log shows which strategy was applied; a lane above the
-  threshold does not name it. The file is local state like `tasks.json` and is
-  never committed.
+  threshold does not name it.
 
 ```powershell
 # One pass over both lanes.
@@ -679,7 +678,7 @@ does two things per pass:
 # Watch one lane and log the decisions, writing nothing.
 .\scripts\queue-monitor.ps1 -Lane 2 -Once -DryRun
 
-# Defaults: 60-second pass, repair cooldown 30 minutes, 2 repair attempts per
+# Defaults: 600-second pass, repair cooldown 30 minutes, 2 repair attempts per
 # block fingerprint, 60-minute repair timeout, refill threshold 2, count 2.
 .\scripts\queue-monitor.ps1
 
@@ -712,7 +711,7 @@ does two things per pass:
   resets the wait to the base, and the other lane is unaffected.
   `-MaxCooldownMinutes <n>` (default `240`) caps the doubled zero-gain
   cooldown; a cap below the base never shrinks the wait.
-- `-IntervalSeconds <n>` (default `60`) is the delay between passes in watch
+- `-IntervalSeconds <n>` (default `600`) is the delay between passes in watch
   mode; `-Once` runs exactly one pass and exits.
 - `-DryRun` logs each lane's repair decision and the refill decision without
   creating a worktree, spawning `claude -p`, or writing the queue.
@@ -1696,7 +1695,9 @@ overlap.
 
 The early event keeps the stage unchanged on purpose: a task that dies during
 review stays at `implemented` and can never be merged without reaching
-`reviewed`.
+`reviewed`. `queue-control.ps1 -Checkpoint -Stage reviewed` refuses a task that
+has not reached `implemented` (or `reviewed`/`pr_open`), so the architect cannot
+skip the early PR submit by jumping from `fixture_committed` to `reviewed`.
 
 ## Proposer and architect instructions
 
