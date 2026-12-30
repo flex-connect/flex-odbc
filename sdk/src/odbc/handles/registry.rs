@@ -645,9 +645,15 @@ fn free_desc(id: usize, desc: Arc<Descriptor>) -> SQLRETURN {
         );
         return SQL_ERROR;
     }
-    // Every statement that associated this descriptor reverts to its implicit
-    // ARD/APD before the token disappears. The registry lock is released before
-    // each statement's association lock is taken.
+    // The token leaves the registry before the statements are dissociated, so
+    // an association that re-checks liveness under its slot lock either sees
+    // the token removed and rejects or stores before the later dissociate
+    // clears it. The registry lock is released before each statement's
+    // association lock is taken.
+    let removed = registry_write().remove_handle(id);
+    if !removed {
+        return SQL_INVALID_HANDLE;
+    }
     let parent = match desc.parent() {
         DescriptorParent::Connection(dbc) => Some(dbc),
         DescriptorParent::Statement(_) => None,
@@ -661,10 +667,6 @@ fn free_desc(id: usize, desc: Arc<Descriptor>) -> SQLRETURN {
             }
         }
         lock(dbc.descriptors()).remove(&id);
-    }
-    let removed = registry_write().remove_handle(id);
-    if !removed {
-        return SQL_INVALID_HANDLE;
     }
     drop(desc);
     SQL_SUCCESS

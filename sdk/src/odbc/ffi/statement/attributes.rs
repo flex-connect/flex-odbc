@@ -594,9 +594,10 @@ pub unsafe extern "system" fn SQLSetStmtAttrW(
 /// `ValuePtr` is an `SQLHDESC`. `SQL_NULL_DESC` (the null handle) or the
 /// statement's own implicit descriptor for that attribute reverts to the
 /// implicit descriptor. Any other implicitly allocated descriptor is `HY017`,
-/// and an explicitly allocated descriptor not on the statement's connection is
-/// `HY024`. An explicit descriptor on the connection is associated with the
-/// statement and reported by `SQLGetStmtAttr`.
+/// and an explicitly allocated descriptor not on the statement's connection,
+/// or one freed concurrently before the association, is `HY024`. An explicit
+/// descriptor on the connection is associated with the statement and reported
+/// by `SQLGetStmtAttr`.
 fn set_app_descriptor(
     stmt: &handles::Statement,
     attribute: SQLINTEGER,
@@ -643,7 +644,14 @@ fn set_app_descriptor(
         );
         return SQL_ERROR;
     }
-    stmt.associate_app_descriptor(attribute, handles::DescId::from(handle), descriptor);
+    if !stmt.associate_app_descriptor(attribute, handles::DescId::from(handle), descriptor) {
+        stmt.diags().set(
+            SqlState::InvalidAttributeValue,
+            0,
+            "Invalid attribute value: the descriptor handle is no longer valid",
+        );
+        return SQL_ERROR;
+    }
     SQL_SUCCESS
 }
 

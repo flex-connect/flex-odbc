@@ -246,7 +246,7 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   `free_orphaned_restored_connections_frees_a_dbc_freed_after_restore`
   (`:3474`).
 
-### T6 — low — `T-RACE` — `code-path` — open
+### T6 — low — `T-RACE` — `code-path`
 
 - **Evidence.** `sdk/src/odbc/handles/registry.rs:369-379`;
   `sdk/src/odbc/ffi/statement/attributes.rs:601-634`;
@@ -272,7 +272,19 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
 - **Scope.** One reviewable PR (`sdk/src/odbc/handles/registry.rs`,
   `sdk/src/odbc/handles/statement.rs`,
   `sdk/src/odbc/ffi/statement/attributes.rs`).
-- **Status.** open.
+- **Status.** fixed (2026-12-30, task `T6`) —
+  `Statement::associate_app_descriptor` re-checks `is_live` under the
+  association slot lock and stores only a live descriptor
+  (`sdk/src/odbc/handles/statement.rs:1387-1404`); `free_desc` removes the
+  registry token before dissociating statements
+  (`sdk/src/odbc/handles/registry.rs:648-672`); `set_app_descriptor` maps a
+  rejected association to `SQL_ERROR`/`HY024`
+  (`sdk/src/odbc/ffi/statement/attributes.rs:647-654`); tests
+  `associating_a_freed_descriptor_is_rejected` (`statement.rs:3629`),
+  `descriptor_free_removes_the_token_before_dissociating_statements`
+  (`statement.rs:3683`), and
+  `set_app_descriptor_with_a_freed_handle_is_hy024_and_keeps_the_implicit_descriptor`
+  (`attributes.rs:1137`).
 
 ### T7 — low — `T-RACE` — `needs-measurement` — open
 

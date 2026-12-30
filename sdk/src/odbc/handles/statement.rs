@@ -1379,18 +1379,28 @@ impl Statement {
 
     /// Associate an explicitly allocated descriptor with one application
     /// descriptor attribute.
+    ///
+    /// The descriptor token's liveness is re-checked under the association
+    /// slot lock, so a concurrent `free_desc` either removes the token first
+    /// (this returns `false` and stores nothing) or dissociates the statement
+    /// after this store. Returns `false` when the descriptor is not live.
     pub fn associate_app_descriptor(
         &self,
         attribute: SQLINTEGER,
         handle: DescId,
         descriptor: Arc<Descriptor>,
-    ) {
+    ) -> bool {
         let slot = match attribute {
             SQL_ATTR_APP_ROW_DESC => &self.app_row_desc,
             SQL_ATTR_APP_PARAM_DESC => &self.app_param_desc,
-            _ => return,
+            _ => return false,
         };
-        *lock(slot) = Some(AssociatedDescriptor { handle, descriptor });
+        let mut association = lock(slot);
+        if !super::registry::is_live(handle.get()) {
+            return false;
+        }
+        *association = Some(AssociatedDescriptor { handle, descriptor });
+        true
     }
 
     /// Revert one application descriptor attribute to its implicit descriptor.
