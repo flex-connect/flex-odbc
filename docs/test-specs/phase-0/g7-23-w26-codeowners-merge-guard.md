@@ -164,8 +164,12 @@ Delivery behavior (`Invoke-Delivery` in `scripts/queue-runner/delivery.ps1`):
 
 - After `$changed` is read from `gh pr diff --name-only` and before
   `gh pr merge`:
-  - Read `Join-Path $script:RepoRoot '.github\CODEOWNERS'`. If the file is
-    missing or cannot be read, pass an empty pattern list (fail closed).
+  - Read `.github/CODEOWNERS` from the protected base `origin/main` (for
+    example `git show origin/main:.github/CODEOWNERS`), not from the
+    checked-out task branch, so a PR that edits, weakens, or removes
+    CODEOWNERS cannot weaken its own guard. If `origin/main` cannot be
+    resolved or the file is missing, unreadable, or has no patterns, pass an
+    empty pattern list (fail closed).
   - Call `Get-CodeOwnersMergeDecision -ChangedPaths $changed -Patterns $patterns`.
   - When `AllowAutoMerge` is `$false`: do not call `gh pr merge`; leave the PR
     open for a human merge; block the task as an operator block
@@ -208,11 +212,17 @@ Delivery behavior (`Invoke-Delivery` in `scripts/queue-runner/delivery.ps1`):
 
 ## Tests
 
-All tests are in `scripts/queue-runner/selftest.ps1`, `Invoke-ToolingSelfTests`
-(hermetic: no `gh`, network, or throwaway repo). The split-function-coverage
-mapping in `Invoke-SplitSelfTests` adds the three new `delivery.ps1` functions
-(the mapping has 265 module functions plus `Invoke-QueueRunnerMain`, 266
-total; the three new functions make it 269).
+All tests are in `scripts/queue-runner/selftest.ps1`. The pure-function tests
+are in `Invoke-ToolingSelfTests` (hermetic: no `gh`, network, or throwaway
+repo). The `Invoke-Delivery` cases live in `Invoke-FixtureFreezeSelfTests`
+(hermetic: temp repo with a bare `origin` and temp queue, fake `gh` on `PATH`,
+fake Claude path, no network). The split-function-coverage mapping in
+`Invoke-SplitSelfTests` adds the three new `delivery.ps1` functions (the
+mapping has 265 module functions plus `Invoke-QueueRunnerMain`, 266 total; the
+three new functions make it 269). If the coder adds another top-level
+`delivery.ps1` function, the tester adds it to the mapping and updates the
+total count; testing through `Invoke-Delivery` without adding functions is
+preferred.
 
 - `codeowners-merge-guard-parse`: comments and blank lines are ignored, only
   the pattern token is kept; directory prefixes, globs (`scripts/queue-*.ps1`),
@@ -233,6 +243,26 @@ total; the three new functions make it 269).
   `scripts/queue-runner/`, **Require review from Code Owners**, and
   `operator-applied`; W26 is resolved; G7-23 is resolved with a `status_text`
   naming `operator-applied` and the branch-protection requirement.
+- `codeowners-merge-guard-delivery-refusal`: `Invoke-Delivery` on a diff
+  touching a CODEOWNERS path (`scripts/queue-runner/delivery.ps1`) refuses,
+  blocks the task with `last_error = 'operator block: CODEOWNERS path touched:
+  scripts/queue-runner/delivery.ps1'`, clears `claimed_at`/`claimed_by_pid`,
+  records the `codeowners-merge-refused` progress event with the reason, and
+  the fake `gh` records no `pr merge` call.
+- `codeowners-merge-guard-delivery-allowed`: `Invoke-Delivery` on a
+  non-matching diff (`docs/queue-lanes.md`) reaches `gh pr merge` (recorded by
+  the fake `gh`), marks the task `done` at stage `merged`.
+- `codeowners-merge-guard-delivery-origin-failclosed`: with `origin/main`
+  missing `.github/CODEOWNERS`, or an empty file, `Invoke-Delivery` fails
+  closed (`operator block: CODEOWNERS could not be read or has no patterns;
+  refusing to auto-merge`, `codeowners-merge-refused`, claim cleared, no
+  `gh pr merge`) even when the branch carries a permissive CODEOWNERS that does
+  not match the diff.
+- `codeowners-merge-guard-delivery-branch-weakened`: `origin/main` protects
+  `scripts/queue-runner/` while the task branch replaces CODEOWNERS with a
+  non-matching pattern; `Invoke-Delivery` still refuses the protected path from
+  the `origin/main` patterns, blocks the task, records
+  `codeowners-merge-refused`, and calls no `gh pr merge`.
 
 ## Replay plan
 
@@ -242,21 +272,32 @@ one selftest test ID:
 
 | Requirement / sub-item | Test ID | Command |
 |---|---|---|
-| G7-23 item 1 — delivery refuses CODEOWNERS paths; non-match allowed; fail closed; no triage retry | `codeowners-merge-guard-decision` | `.\scripts\queue-runner.ps1 -SelfTestTooling` |
+| G7-23 item 1 — decision: delivery refusal decision; non-match allowed; fail closed; no triage retry | `codeowners-merge-guard-decision` | `.\scripts\queue-runner.ps1 -SelfTestTooling` |
 | G7-23 item 1 — CODEOWNERS parsing (comments/blank lines, dirs, globs, exact files) | `codeowners-merge-guard-parse` | `.\scripts\queue-runner.ps1 -SelfTestTooling` |
 | W26 — `scripts/queue-runner/` in `.github/CODEOWNERS` matches delivery.ps1 and every runner script | `w26-codeowners-runner-paths` | `.\scripts\queue-runner.ps1 -SelfTestTooling` |
 | G7-23 item 3 — operator-applied branch-protection requirement in tracking items and guide | `codeowners-branch-protection-operator-applied` | `.\scripts\queue-runner.ps1 -SelfTestTooling` |
+| G7-23 item 1 — `Invoke-Delivery` refuses, blocks, clears claims, records `codeowners-merge-refused`, and skips `gh pr merge` | `codeowners-merge-guard-delivery-refusal` | `.\scripts\queue-runner.ps1 -SelfTestFixtureFreeze` |
+| G7-23 item 1 — `Invoke-Delivery` allowed non-matching diff reaches `gh pr merge` | `codeowners-merge-guard-delivery-allowed` | `.\scripts\queue-runner.ps1 -SelfTestFixtureFreeze` |
+| G7-23 item 1 — `Invoke-Delivery` fails closed when `origin/main` CODEOWNERS is missing or empty | `codeowners-merge-guard-delivery-origin-failclosed` | `.\scripts\queue-runner.ps1 -SelfTestFixtureFreeze` |
+| G7-23 item 1 — `Invoke-Delivery` still refuses a branch-weakened CODEOWNERS using `origin/main` patterns | `codeowners-merge-guard-delivery-branch-weakened` | `.\scripts\queue-runner.ps1 -SelfTestFixtureFreeze` |
 | Function contract (three new delivery.ps1 functions) | `split-function-coverage` | `.\scripts\queue-runner.ps1 -SelfTestSplit` |
 
 Red before implementation: the three new functions do not exist, the
-CODEOWNERS entry is absent, the guide lacks `operator-applied`, and W26/G7-23
-are still open. Green after the coder implements delivery.ps1, the CODEOWNERS
-entry, and the guide edit, and the architect closes the tracking items.
+CODEOWNERS entry is absent, the guide lacks `operator-applied`, W26/G7-23 are
+still open, and `Invoke-Delivery` reads CODEOWNERS from the checked-out branch
+rather than `origin/main` (so the origin-failclosed and branch-weakened cases
+fail red). Green after the coder implements delivery.ps1 (including the
+`origin/main` CODEOWNERS read), the CODEOWNERS entry, and the guide edit, and
+the architect closes the tracking items.
 
 ## Verification commands
 
-- `.\scripts\queue-runner.ps1 -SelfTestTooling` — the four new test IDs pass
-  (red before implementation).
+- `.\scripts\queue-runner.ps1 -SelfTestTooling` — the four pure/docs test IDs
+  pass (red before implementation).
+- `.\scripts\queue-runner.ps1 -SelfTestFixtureFreeze` — the four
+  `Invoke-Delivery` CODEOWNERS test IDs pass; the two `origin/main` cases
+  (`-origin-failclosed`, `-branch-weakened`) are red against the current
+  branch-reading implementation.
 - `.\scripts\queue-runner.ps1 -SelfTestSplit` — `split-function-coverage`
   passes with the three new functions and total count 269.
 - `.\scripts\gate.ps1` — docs checks (`check-tracking.ps1`,

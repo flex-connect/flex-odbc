@@ -5813,10 +5813,88 @@ function Invoke-FixtureFreezeSelfTests {
         Set-Content -LiteralPath $QueuePath -Value ($queue | ConvertTo-Json -Depth 12) -Encoding utf8
     }
 
+    # A temp repo with a bare origin and a .github/CODEOWNERS that can differ
+    # between origin/main (the protected base) and the checked-out task branch.
+    function New-CodeOwnersDeliveryRepo {
+        param(
+            [string]$Path,
+            [bool]$MainHasCodeOwners = $true,
+            [string]$MainCodeOwners = '',
+            [string]$BranchAction = 'keep',
+            [string]$BranchCodeOwners = ''
+        )
+        $origin = $Path + '-origin.git'
+        & git init --bare -q $origin 2>$null
+        New-Item -ItemType Directory -Path $Path -Force | Out-Null
+        & git -C $Path init -q -b main 2>$null
+        & git -C $Path config user.name 'selftest'
+        & git -C $Path config user.email 'selftest@example.invalid'
+        & git -C $Path config core.autocrlf false
+        Set-Content -LiteralPath (Join-Path $Path 'base.txt') -Value 'base' -Encoding utf8
+        if ($MainHasCodeOwners) {
+            New-Item -ItemType Directory -Path (Join-Path $Path '.github') -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $Path '.github\CODEOWNERS') -Value $MainCodeOwners -Encoding utf8
+        }
+        & git -C $Path add -A
+        & git -C $Path commit -q -m 'base'
+        Set-Content -LiteralPath (Join-Path $Path 'fixture.txt') -Value 'fixture' -Encoding utf8
+        & git -C $Path add -- fixture.txt
+        & git -C $Path commit -q -m 'fixture commit'
+        $fixture = ((& git -C $Path rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $Path remote add origin $origin
+        & git -C $Path push -q -u origin main 2>$null
+        & git -C $Path checkout -q -b feat/ff
+        Set-Content -LiteralPath (Join-Path $Path 'impl.txt') -Value 'impl' -Encoding utf8
+        & git -C $Path add -- impl.txt
+        & git -C $Path commit -q -m 'implementation'
+        if ($BranchAction -eq 'replace') {
+            New-Item -ItemType Directory -Path (Join-Path $Path '.github') -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $Path '.github\CODEOWNERS') -Value $BranchCodeOwners -Encoding utf8
+            & git -C $Path add -- .github/CODEOWNERS
+            & git -C $Path commit -q -m 'branch codeowners'
+        }
+        # The PR exists before delivery, so its branch is already pushed.
+        & git -C $Path push -q -u origin feat/ff 2>$null
+        $head = ((& git -C $Path rev-parse HEAD) | Select-Object -First 1).Trim()
+        [pscustomobject]@{ Origin = $origin; Fixture = $fixture; Head = $head }
+    }
+
+    function Invoke-CodeOwnersDeliveryCase {
+        param(
+            [string]$Name,
+            [string]$RepoPath,
+            [object]$RepoInfo,
+            [string[]]$ChangedPaths,
+            [int]$PrNumber = 30
+        )
+        $script:RepoRoot = $RepoPath
+        Set-Content -LiteralPath $env:FAKE_GH_DIFF_FILE -Value ($ChangedPaths -join "`r`n") -Encoding utf8
+        Set-Content -LiteralPath $env:FAKE_GH_LOG -Value '' -Encoding ascii
+        $task = New-FfTask $Name 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $RepoInfo.Fixture },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $RepoInfo.Head; status = '' }
+        )
+        $task | Add-Member -NotePropertyName pr -NotePropertyValue ('https://github.com/flex-connect/flex-odbc/pull/' + $PrNumber) -Force
+        Write-FfQueue @($task)
+        $delivery = Invoke-Delivery $Name
+        $current = Find-Task (Read-Queue) $Name
+        $calls = @()
+        if (Test-Path -LiteralPath $env:FAKE_GH_LOG) {
+            $calls = @(Get-Content -LiteralPath $env:FAKE_GH_LOG | Where-Object { $_ })
+        }
+        [pscustomobject]@{ Delivery = $delivery; Task = $current; Calls = $calls }
+    }
+
     $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-ff-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $temp -Force | Out-Null
     $savedRepoRoot = $script:RepoRoot
     $savedQueuePath = $QueuePath
+    $savedPathEnv = $env:PATH
+    $savedClaudePath = $script:ClaudePath
+    $savedLogPath = $script:LogPath
+    $savedReloadCheckPending = $script:ReloadCheckPending
+    $savedFakeGhLog = $env:FAKE_GH_LOG
+    $savedFakeGhDiff = $env:FAKE_GH_DIFF_FILE
     try {
         $repo = Join-Path $temp 'repo'
         $info = New-FfRepo $repo
@@ -6358,9 +6436,126 @@ function Invoke-FixtureFreezeSelfTests {
         $r = Test-ReviewerTreeUnchanged $nonGitTask $nonGitDir
         Assert-FfTrue ((-not $r.Ok) -and (-not $r.Skipped) -and $r.Reason -eq "cannot resolve task branch 'feat/ff'") 'reviewer-tree-review-fix-nongit' ("expected an unresolvable branch; got Ok=$($r.Ok) Skipped=$($r.Skipped) Reason=$($r.Reason)")
         Write-Host 'PASS reviewer-tree-review-fix-nongit'
+
+        # --- runner behavior: Invoke-Delivery CODEOWNERS merge guard ---------
+        # Hermetic fake gh on PATH records every call; the repo's origin/main
+        # carries the protected CODEOWNERS base.
+        $ghBin = Join-Path $temp 'fake-gh'
+        New-Item -ItemType Directory -Path $ghBin -Force | Out-Null
+        $ghLog = Join-Path $temp 'gh-calls.log'
+        $ghDiff = Join-Path $temp 'gh-diff.txt'
+        $ghLines = @(
+            '@echo off',
+            'echo %*>>"%FAKE_GH_LOG%"',
+            'if "%1"=="api" exit /b 1',
+            'if "%1"=="run" exit /b 1',
+            'if not "%1"=="pr" exit /b 0',
+            'if "%2"=="merge" exit /b 0',
+            'if "%2"=="diff" goto diff',
+            'if "%2"=="checks" goto checks',
+            'if "%2"=="view" goto view',
+            'exit /b 0',
+            ':diff',
+            'type "%FAKE_GH_DIFF_FILE%"',
+            'exit /b 0',
+            ':checks',
+            'echo [{"name":"ci","state":"SUCCESS","bucket":"pass","link":""}]',
+            'exit /b 0',
+            ':view',
+            'echo %* | findstr /C:"statusCheckRollup" >nul',
+            'if not errorlevel 1 goto rollup',
+            'echo %* | findstr /C:"mergeable" >nul',
+            'if not errorlevel 1 goto mergeable',
+            'echo %* | findstr /C:"baseRefName" >nul',
+            'if not errorlevel 1 goto base',
+            'echo %* | findstr /C:"state" >nul',
+            'if not errorlevel 1 goto open',
+            'echo {}',
+            'exit /b 0',
+            ':rollup',
+            'echo {"statusCheckRollup":[{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]}',
+            'exit /b 0',
+            ':mergeable',
+            'echo {"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}',
+            'exit /b 0',
+            ':base',
+            'echo main',
+            'exit /b 0',
+            ':open',
+            'echo OPEN',
+            'exit /b 0'
+        )
+        Set-Content -LiteralPath (Join-Path $ghBin 'gh.cmd') -Value $ghLines -Encoding ascii
+        $env:FAKE_GH_LOG = $ghLog
+        $env:FAKE_GH_DIFF_FILE = $ghDiff
+        $env:PATH = $ghBin + ';' + $savedPathEnv
+        $script:ClaudePath = Join-Path $env:SystemRoot 'System32\where.exe'
+        $script:LogPath = ''
+        $script:ReloadCheckPending = $false
+
+        $ownersMain = "scripts/queue-runner/ @xsgao-github`n"
+        $weakenedBranch = "assets/ @xsgao-github`n"
+
+        $refusalRepo = Join-Path $temp 'codeowners-refusal'
+        $refusalInfo = New-CodeOwnersDeliveryRepo $refusalRepo -MainCodeOwners $ownersMain -BranchAction 'keep'
+        $r = Invoke-CodeOwnersDeliveryCase 'codeowners-refusal' $refusalRepo $refusalInfo @('docs/queue-lanes.md', 'scripts/queue-runner/delivery.ps1')
+        Assert-FfTrue (-not [bool]$r.Delivery.Ok) 'codeowners-merge-guard-delivery-refusal' ("expected a CODEOWNERS refusal; got Ok=$($r.Delivery.Ok) Message=$($r.Delivery.Message)")
+        Assert-FfEqual ([string]$r.Delivery.Message) 'operator block: CODEOWNERS path touched: scripts/queue-runner/delivery.ps1' 'codeowners-merge-guard-delivery-refusal' 'the delivery message is the operator block'
+        Assert-FfEqual ([string]$r.Task.status) 'blocked' 'codeowners-merge-guard-delivery-refusal' 'the task is blocked'
+        Assert-FfEqual ([string]$r.Task.last_error) 'operator block: CODEOWNERS path touched: scripts/queue-runner/delivery.ps1' 'codeowners-merge-guard-delivery-refusal' 'last_error starts with the operator block prefix'
+        Assert-FfTrue ($null -eq $r.Task.claimed_at -and $null -eq $r.Task.claimed_by_pid) 'codeowners-merge-guard-delivery-refusal' 'the claim is cleared'
+        Assert-FfEqual ([string]$r.Task.progress[-1].event) 'codeowners-merge-refused' 'codeowners-merge-guard-delivery-refusal' 'the progress event is codeowners-merge-refused'
+        Assert-FfEqual ([string]$r.Task.progress[-1].detail) 'CODEOWNERS path touched: scripts/queue-runner/delivery.ps1' 'codeowners-merge-guard-delivery-refusal' 'the progress detail is the refusal reason'
+        Assert-FfEqual (@($r.Calls | Where-Object { $_ -match '^pr merge\b' }).Count) 0 'codeowners-merge-guard-delivery-refusal' 'gh pr merge must not be called'
+        Write-Host 'PASS codeowners-merge-guard-delivery-refusal'
+
+        $allowedRepo = Join-Path $temp 'codeowners-allowed'
+        $allowedInfo = New-CodeOwnersDeliveryRepo $allowedRepo -MainCodeOwners $ownersMain -BranchAction 'keep'
+        $r = Invoke-CodeOwnersDeliveryCase 'codeowners-allowed' $allowedRepo $allowedInfo @('docs/queue-lanes.md')
+        Assert-FfTrue ([bool]$r.Delivery.Ok) 'codeowners-merge-guard-delivery-allowed' ("expected an allowed delivery; got Ok=$($r.Delivery.Ok) Message=$($r.Delivery.Message)")
+        Assert-FfEqual ([string]$r.Task.status) 'done' 'codeowners-merge-guard-delivery-allowed' 'the task is done'
+        Assert-FfEqual ([string]$r.Task.stage) 'merged' 'codeowners-merge-guard-delivery-allowed' 'the task stage is merged'
+        Assert-FfTrue (@($r.Calls | Where-Object { $_ -match '^pr merge\b' }).Count -ge 1) 'codeowners-merge-guard-delivery-allowed' 'gh pr merge is called for a non-matching diff'
+        Write-Host 'PASS codeowners-merge-guard-delivery-allowed'
+
+        $missingRepo = Join-Path $temp 'codeowners-origin-missing'
+        $missingInfo = New-CodeOwnersDeliveryRepo $missingRepo -MainHasCodeOwners $false -BranchAction 'replace' -BranchCodeOwners $weakenedBranch
+        $r = Invoke-CodeOwnersDeliveryCase 'codeowners-origin-missing' $missingRepo $missingInfo @('docs/queue-lanes.md')
+        Assert-FfTrue (-not [bool]$r.Delivery.Ok) 'codeowners-merge-guard-delivery-origin-failclosed' ("missing origin/main CODEOWNERS must fail closed; got Ok=$($r.Delivery.Ok) Message=$($r.Delivery.Message)")
+        Assert-FfEqual ([string]$r.Task.last_error) 'operator block: CODEOWNERS could not be read or has no patterns; refusing to auto-merge' 'codeowners-merge-guard-delivery-origin-failclosed' 'missing origin/main CODEOWNERS records the fail-closed operator block'
+        Assert-FfEqual ([string]$r.Task.progress[-1].event) 'codeowners-merge-refused' 'codeowners-merge-guard-delivery-origin-failclosed' 'missing origin/main CODEOWNERS records codeowners-merge-refused'
+        Assert-FfTrue ($null -eq $r.Task.claimed_at -and $null -eq $r.Task.claimed_by_pid) 'codeowners-merge-guard-delivery-origin-failclosed' 'missing origin/main CODEOWNERS clears the claim'
+        Assert-FfEqual (@($r.Calls | Where-Object { $_ -match '^pr merge\b' }).Count) 0 'codeowners-merge-guard-delivery-origin-failclosed' 'gh pr merge must not be called when origin/main CODEOWNERS is missing'
+
+        $emptyRepo = Join-Path $temp 'codeowners-origin-empty'
+        $emptyInfo = New-CodeOwnersDeliveryRepo $emptyRepo -MainHasCodeOwners $true -MainCodeOwners '' -BranchAction 'replace' -BranchCodeOwners $weakenedBranch
+        $r = Invoke-CodeOwnersDeliveryCase 'codeowners-origin-empty' $emptyRepo $emptyInfo @('docs/queue-lanes.md')
+        Assert-FfTrue (-not [bool]$r.Delivery.Ok) 'codeowners-merge-guard-delivery-origin-failclosed' ("empty origin/main CODEOWNERS must fail closed; got Ok=$($r.Delivery.Ok) Message=$($r.Delivery.Message)")
+        Assert-FfEqual ([string]$r.Task.last_error) 'operator block: CODEOWNERS could not be read or has no patterns; refusing to auto-merge' 'codeowners-merge-guard-delivery-origin-failclosed' 'empty origin/main CODEOWNERS records the fail-closed operator block'
+        Assert-FfEqual ([string]$r.Task.progress[-1].event) 'codeowners-merge-refused' 'codeowners-merge-guard-delivery-origin-failclosed' 'empty origin/main CODEOWNERS records codeowners-merge-refused'
+        Assert-FfTrue ($null -eq $r.Task.claimed_at -and $null -eq $r.Task.claimed_by_pid) 'codeowners-merge-guard-delivery-origin-failclosed' 'empty origin/main CODEOWNERS clears the claim'
+        Assert-FfEqual (@($r.Calls | Where-Object { $_ -match '^pr merge\b' }).Count) 0 'codeowners-merge-guard-delivery-origin-failclosed' 'gh pr merge must not be called when origin/main CODEOWNERS is empty'
+        Write-Host 'PASS codeowners-merge-guard-delivery-origin-failclosed'
+
+        $weakenedRepo = Join-Path $temp 'codeowners-branch-weakened'
+        $weakenedInfo = New-CodeOwnersDeliveryRepo $weakenedRepo -MainCodeOwners $ownersMain -BranchAction 'replace' -BranchCodeOwners $weakenedBranch
+        $r = Invoke-CodeOwnersDeliveryCase 'codeowners-branch-weakened' $weakenedRepo $weakenedInfo @('scripts/queue-runner/delivery.ps1')
+        Assert-FfTrue (-not [bool]$r.Delivery.Ok) 'codeowners-merge-guard-delivery-branch-weakened' ("a branch weakening CODEOWNERS must still refuse; got Ok=$($r.Delivery.Ok) Message=$($r.Delivery.Message)")
+        Assert-FfEqual ([string]$r.Delivery.Message) 'operator block: CODEOWNERS path touched: scripts/queue-runner/delivery.ps1' 'codeowners-merge-guard-delivery-branch-weakened' 'origin/main patterns refuse the protected path'
+        Assert-FfEqual ([string]$r.Task.status) 'blocked' 'codeowners-merge-guard-delivery-branch-weakened' 'the task is blocked'
+        Assert-FfTrue ($null -eq $r.Task.claimed_at -and $null -eq $r.Task.claimed_by_pid) 'codeowners-merge-guard-delivery-branch-weakened' 'the claim is cleared'
+        Assert-FfEqual ([string]$r.Task.progress[-1].event) 'codeowners-merge-refused' 'codeowners-merge-guard-delivery-branch-weakened' 'the progress event is codeowners-merge-refused'
+        Assert-FfEqual (@($r.Calls | Where-Object { $_ -match '^pr merge\b' }).Count) 0 'codeowners-merge-guard-delivery-branch-weakened' 'gh pr merge must not be called'
+        Write-Host 'PASS codeowners-merge-guard-delivery-branch-weakened'
     } finally {
         $script:RepoRoot = $savedRepoRoot
         $QueuePath = $savedQueuePath
+        $env:PATH = $savedPathEnv
+        $script:ClaudePath = $savedClaudePath
+        $script:LogPath = $savedLogPath
+        $script:ReloadCheckPending = $savedReloadCheckPending
+        if ($null -eq $savedFakeGhLog) { Remove-Item -Path 'Env:FAKE_GH_LOG' -ErrorAction SilentlyContinue } else { $env:FAKE_GH_LOG = $savedFakeGhLog }
+        if ($null -eq $savedFakeGhDiff) { Remove-Item -Path 'Env:FAKE_GH_DIFF_FILE' -ErrorAction SilentlyContinue } else { $env:FAKE_GH_DIFF_FILE = $savedFakeGhDiff }
         if (Test-Path -LiteralPath $temp) {
             Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
         }
