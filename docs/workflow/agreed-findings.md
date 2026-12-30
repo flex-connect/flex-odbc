@@ -643,8 +643,10 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Smallest fix: add `scripts/queue-runner/ @xsgao-github` to
   `.github/CODEOWNERS`.
 - Scope: one docs-only PR.
-- Status: open (from the Grok review reconciliation, Grok 2026-12-24 m1;
-  re-verified at HEAD `6561b2ee`).
+- Status: fixed (2026-12-30, task G7-23): `.github/CODEOWNERS` lists
+  `scripts/queue-runner/ @xsgao-github` and `delivery.ps1` refuses to
+  auto-merge a PR touching a CODEOWNERS path. From the Grok review
+  reconciliation, Grok 2026-12-24 m1; re-verified at HEAD `6561b2ee`.
 
 ### W27 — low — `CONTRIBUTING.md` tells contributors to use `.worktrees/lane<N>`
 
@@ -1159,6 +1161,13 @@ or configuration changed in this intake.
 - Disposition: accepted (medium) → `11-merge-policy-codeowners`.
 - Grok 2026-12-24: H1 (matched; CODEOWNERS exists, merge check absent) and m1
   (related; `scripts/queue-runner/` gap added as W26).
+- Status: fixed (2026-12-30, task G7-23): `.github/CODEOWNERS` covers the
+  listed surfaces plus `scripts/queue-runner/` (W26); `delivery.ps1` refuses
+  to auto-merge a PR touching a CODEOWNERS path and blocks it as an operator
+  block for a human merge; `CLAUDE.md` is tooling in `ci.yml` and
+  `gate.ps1`; the external **Require review from Code Owners** branch
+  protection on `main` is recorded as operator-applied in
+  `docs/ai-assisted-development.md` §8.
 
 ### G7-24 — low — documentation and hygiene items
 
@@ -1306,7 +1315,7 @@ other than W5 and W11.
 | H2 | W23 | high | Workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift | fixed |
 | M4 | W24 | medium | Loaded ODBC rule was stale for `SQL_ATTR_MAX_LENGTH` and async | fixed |
 | M9 | W25 | medium | Risky-path list for the second-family trigger misses security paths | fixed |
-| m1 | W26 | low | CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1` | open |
+| m1 | W26 | low | CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1` | fixed |
 | m4 | W27 | low | `CONTRIBUTING.md` tells contributors to use `.worktrees/lane<N>` | open |
 | m5 | W28 | low | `CLAUDE.md` clippy command omits `--exclude flex-odbc-perf` | open |
 | m6 | W29 | low | PR template and `task-reviewer.md` still say record deferrals in `docs/deferred.md` | open |
@@ -1437,8 +1446,10 @@ findings.
 - **Smallest proposed fix.** Add `scripts/queue-runner/ @xsgao-github` to
   `.github/CODEOWNERS`.
 - **Scope.** One docs-only PR.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 m1);
-  re-verified at HEAD `6561b2ee`.
+- **Status.** fixed (2026-12-30, task G7-23): `.github/CODEOWNERS` lists
+  `scripts/queue-runner/ @xsgao-github` and `delivery.ps1` refuses to
+  auto-merge a PR touching a CODEOWNERS path. From the Grok review
+  reconciliation (Grok 2026-12-24 m1); re-verified at HEAD `6561b2ee`.
 
 #### W27 — m4 — Low — `CONTRIBUTING.md` tells contributors to use `.worktrees/lane<N>`
 
