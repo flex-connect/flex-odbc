@@ -247,6 +247,26 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
             ReplyShape.Attribute => ResponseFactory.Attribute(
                 requestId,
                 ResponseFactory.AttributeFailure(sqlState, message)),
+            ReplyShape.AuthConfig => new Response
+            {
+                ProtocolVersion = ResponseFactory.ProtocolVersion,
+                RequestId = requestId,
+                AuthConfig = new AuthConfigResponse
+                {
+                    Success = false,
+                    SqlState = sqlState,
+                    ErrorMessage = message,
+                },
+            },
+            ReplyShape.BrowseConnect => ResponseFactory.BrowseConnect(
+                requestId,
+                new BrowseConnectResponse
+                {
+                    Success = false,
+                    SqlState = sqlState,
+                    ErrorMessage = message,
+                    Complete = false,
+                }),
             ReplyShape.RefreshAuth => ResponseFactory.RefreshAuth(
                 requestId,
                 ResponseFactory.RefreshAuthFailure(sqlState, message)),
@@ -487,6 +507,8 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
             Request.BodyOneofCase.DescribeParam => ReplyShape.DescribeParam,
             Request.BodyOneofCase.SetAttribute => ReplyShape.Attribute,
             Request.BodyOneofCase.GetAttribute => ReplyShape.Attribute,
+            Request.BodyOneofCase.AuthConfig => ReplyShape.AuthConfig,
+            Request.BodyOneofCase.BrowseConnect => ReplyShape.BrowseConnect,
             Request.BodyOneofCase.RefreshAuth => ReplyShape.RefreshAuth,
             Request.BodyOneofCase.Enumerate => ReplyShape.Enumerate,
             _ => ReplyShape.Operation,
@@ -499,6 +521,8 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
         GetInfo,
         DescribeParam,
         Attribute,
+        AuthConfig,
+        BrowseConnect,
         RefreshAuth,
         Enumerate,
     }

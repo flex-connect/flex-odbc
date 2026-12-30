@@ -56,7 +56,7 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
 - **Scope.** One reviewable PR (proto only).
 - **Status.** resolved (2026-12-30, task V1). `ApiKeyAuth` in `proto/auth.proto` now reserves field 3 and name `"location"`, so a future field 3 cannot be read by an old decoder as the removed `ApiKeyLocation`.
 
-### V2 — medium — `V-PARITY` — `code-path` — open
+### V2 — medium — `V-PARITY` — `code-path` — resolved
 
 - **Evidence.** `crates/flex-odbc-server/src/service.rs:289-301` (`reply_shape`
   omits `BrowseConnect`); `samples/csharp-sample/src/Server/GrpcService.cs:480-492`
@@ -78,7 +78,7 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
   `BrowseConnectResponse` arm to Rust `service.rs`; add `AuthConfig` and
   `BrowseConnect` to C#/Java `Shape`, `CancelledResponse`, and `DeniedResponse`.
 - **Scope.** One reviewable PR (server SDK + two samples).
-- **Status.** open.
+- **Status.** resolved (2026-12-30, task V2). Rust `service.rs` now has `ReplyShape::BrowseConnect` with a `BrowseConnectResponse` error arm, and C#/Java `GrpcService` add `AuthConfig` and `BrowseConnect` reply shapes with matching failure arms.
 
 ### V3 — medium — `V-PARITY` — `code-path` — resolved
 
