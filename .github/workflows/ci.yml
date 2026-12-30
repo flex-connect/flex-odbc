@@ -162,6 +162,7 @@ jobs:
               @('.\scripts\queue-proposer.ps1', 'SelfTest'),
               @('.\scripts\queue-control.ps1', 'SelfTest'),
               @('.\scripts\check-fixture-freeze.ps1', 'SelfTest'),
+              @('.\scripts\check-risky-diff.ps1', 'SelfTest'),
               @('.\scripts\pr-state.ps1', 'SelfTest'),
               @('.\scripts\queue-usage.ps1', 'SelfTest'),
               @('.\scripts\queue-monitor.ps1', 'SelfTest'),
