@@ -1695,7 +1695,9 @@ overlap.
 
 The early event keeps the stage unchanged on purpose: a task that dies during
 review stays at `implemented` and can never be merged without reaching
-`reviewed`.
+`reviewed`. `queue-control.ps1 -Checkpoint -Stage reviewed` refuses a task that
+has not reached `implemented` (or `reviewed`/`pr_open`), so the architect cannot
+skip the early PR submit by jumping from `fixture_committed` to `reviewed`.
 
 ## Proposer and architect instructions
 

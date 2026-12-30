@@ -42,6 +42,11 @@ one id from that array during implementation and records a `sub-item-excluded`
 progress event; the item stays open in docs/tracking/items/ and is no longer
 required for the task to close.
 
+`-Checkpoint <task-id> -Stage reviewed` is refused until the task has reached
+stage `implemented`; the runner opens the PR early at `implemented`, so a task
+that jumps from `fixture_committed` to `reviewed` would never push its branch
+during review.
+
 .EXAMPLE
 .\scripts\queue-control.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned task-coder'
 .\scripts\queue-control.ps1 -AddTask .\.local\queue\new-task.json
@@ -792,8 +797,13 @@ function Invoke-QueueControlSelfTests {
         Set-Content -LiteralPath (Join-Path $gitRepo 'dirty.txt') -Value 'dirty' -Encoding utf8
         & $scriptPath -Checkpoint 'cp' -Event 'reviewer-start' -Detail 'review' -QueuePath $cpQueue -RepoRoot $gitRepo | Out-Null
         $task = Get-QcTask (Read-QcQueue $cpQueue) 'cp'
-        Assert-QcTrue ([string]$task.progress[-1].status -match '\?\? dirty\.txt') 'checkpoint-reviewer-start' 'reviewer-start records a dirty status'
+        Assert-QcEqual $task.progress[-1].status '' 'checkpoint-reviewer-start' 'reviewer-start ignores untracked files'
         Remove-Item -LiteralPath (Join-Path $gitRepo 'dirty.txt') -Force
+        Set-Content -LiteralPath (Join-Path $gitRepo 'base.txt') -Value 'changed' -Encoding utf8
+        & $scriptPath -Checkpoint 'cp' -Event 'reviewer-start' -Detail 'review' -QueuePath $cpQueue -RepoRoot $gitRepo | Out-Null
+        $task = Get-QcTask (Read-QcQueue $cpQueue) 'cp'
+        Assert-QcTrue ([string]$task.progress[-1].status -match 'M base\.txt') 'checkpoint-reviewer-start' 'reviewer-start records a tracked change'
+        & git -C $gitRepo checkout -- base.txt
         Write-Host 'PASS checkpoint-reviewer-start'
 
         # --- checkpoint-review-fix-done -------------------------------------
@@ -801,6 +811,25 @@ function Invoke-QueueControlSelfTests {
         $task = Get-QcTask (Read-QcQueue $cpQueue) 'cp'
         Assert-QcEqual $task.progress[-1].commit $head 'checkpoint-review-fix-done' 'review-fix-done records commit = HEAD'
         Write-Host 'PASS checkpoint-review-fix-done'
+
+        # --- checkpoint-reviewed-needs-implemented --------------------------
+        $bytes = Get-QcBytes $cpQueue
+        $threw = $false
+        try {
+            & $scriptPath -Checkpoint 'cp' -Event 'reviewed' -Detail 'reviewed' -Stage 'reviewed' -QueuePath $cpQueue -RepoRoot $gitRepo | Out-Null
+        } catch { $threw = $true }
+        Assert-QcTrue $threw 'checkpoint-reviewed-needs-implemented' 'reviewed is refused before implemented'
+        Assert-QcTrue (Test-QcBytesEqual (Get-QcBytes $cpQueue) $bytes) 'checkpoint-reviewed-needs-implemented' 'a refused reviewed checkpoint writes nothing'
+        & $scriptPath -Checkpoint 'cp' -Event 'implemented' -Detail 'implementation committed' -Stage 'implemented' -QueuePath $cpQueue -RepoRoot $gitRepo | Out-Null
+        $task = Get-QcTask (Read-QcQueue $cpQueue) 'cp'
+        Assert-QcEqual $task.stage 'implemented' 'checkpoint-reviewed-needs-implemented' 'implemented is accepted'
+        & $scriptPath -Checkpoint 'cp' -Event 'reviewed' -Detail 'reviewed' -Stage 'reviewed' -QueuePath $cpQueue -RepoRoot $gitRepo | Out-Null
+        $task = Get-QcTask (Read-QcQueue $cpQueue) 'cp'
+        Assert-QcEqual $task.stage 'reviewed' 'checkpoint-reviewed-needs-implemented' 'reviewed is accepted after implemented'
+        & $scriptPath -Checkpoint 'cp' -Event 'reviewed' -Detail 'reviewed again' -Stage 'reviewed' -QueuePath $cpQueue -RepoRoot $gitRepo | Out-Null
+        $task = Get-QcTask (Read-QcQueue $cpQueue) 'cp'
+        Assert-QcEqual $task.stage 'reviewed' 'checkpoint-reviewed-needs-implemented' 'a repeated reviewed checkpoint is accepted'
+        Write-Host 'PASS checkpoint-reviewed-needs-implemented'
 
         # --- checkpoint-non-git ---------------------------------------------
         $nonGit = Join-Path $testDir 'nongit'
@@ -961,7 +990,7 @@ function Get-CheckpointExtra([string]$EventName) {
     $tip = @($headOutput | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) | Select-Object -First 1
     if ([string]::IsNullOrWhiteSpace($tip)) { throw "checkpoint: git rev-parse HEAD returned no commit in $script:RepoRoot" }
     if ($isFixture -or $isReviewFixDone) { return @{ commit = $tip } }
-    $statusOutput = @(& git -C $script:RepoRoot status --porcelain 2>$null)
+    $statusOutput = @(& git -C $script:RepoRoot status --porcelain --untracked-files=no 2>$null)
     if ($LASTEXITCODE -ne 0) { throw "checkpoint: git status --porcelain failed in $script:RepoRoot" }
     $statusText = (@($statusOutput | ForEach-Object { [string]$_ }) -join "`n")
     $statusText = ($statusText -replace "`r`n", "`n").TrimEnd("`n")
@@ -1193,6 +1222,12 @@ function Invoke-QueueControl {
             $queue = Read-Queue
             $task = Find-Task $queue $Checkpoint
             if (-not $task) { throw "No task with id '$Checkpoint'." }
+            # The runner opens the PR early only at stage 'implemented'. A task
+            # that jumps from fixture_committed to reviewed never pushes its
+            # branch during review; require the implemented checkpoint first.
+            if ($Stage -eq 'reviewed' -and [string]$task.stage -notin @('implemented', 'reviewed', 'pr_open')) {
+                throw "Task '$Checkpoint' is at stage '$($task.stage)'; checkpoint stage 'implemented' before 'reviewed' so the runner opens the PR early."
+            }
             Set-TaskCheckpoint -Task $task -Now $now -Event $Event -Detail $Detail -Stage $Stage `
                 -Notes $Notes -SetNotes ($null -ne $Notes) -Extra $extra
             Save-Queue $queue
