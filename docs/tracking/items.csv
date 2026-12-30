@@ -8,7 +8,6 @@ DP4,issue,open,design-patterns,medium,L,2026-12-27,Production module cycles rema
 DP8,issue,open,design-patterns,medium,L,2026-12-27,"FFI statement modules still hold the statement domain; `fetch.rs` and `exec.rs` exceed 3,000 lines",,,PT-22,2026-12-27
 DP9,issue,open,design-patterns,medium,L,2026-12-27,Domain code still posts diagnostics and returns `SQLRETURN` as a side effect,,,PT-22,2026-12-27
 F30,issue,open,architecture,medium,L,2026-12-27,"Host modules form production dependency cycles (`oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `config`↔`odbc`/`setup_engine`, `trace`↔`odbc`)",,,PT-16,2026-12-27
-G6-9,grooming,open,security,medium,M,2026-12-27,"auth after a 64 MiB decode, no connection cap, session before TLS",,,PT-11,2026-12-27
 G7-12,grooming,open,workflow,medium,L,2026-12-27,the primary-checkout guard covers only Edit/Write and fails open,,,"PT-06, PT-21",2026-12-27
 G7-13,grooming,open,workflow,medium,L,2026-12-27,permission deny rules are prefix-based and the committed allow list is broad,,,"PT-06, PT-21",2026-12-27
 G7-17,grooming,open,workflow,medium,L,2026-12-27,no fast in-loop feedback and no turn budgets,,,"PT-06, PT-21",2026-12-27
@@ -134,6 +133,7 @@ F31,issue,resolved,architecture,medium,M,2026-12-27,`CursorGuard` takes the curs
 F32,issue,resolved,architecture,medium,M,2026-12-27,"The default `tsql` profile unwraps `{fn ...}` without Appendix E renames, so ODBC scalar function names reach the sidecar",,,PT-09,2026-12-29
 G3-2,grooming,resolved,memory,medium,M,2026-12-27,`release_cursor` keeps the dead cursor's page after a fatal transport failure,G3-2,,PT-08,2026-12-29
 G5-17,grooming,resolved,ffi,medium,M,2026-12-27,parent teardown child-check/remove window is not locally atomic,,,PT-19,2026-12-29
+G6-9,grooming,resolved,security,medium,M,2026-12-27,"auth after a 64 MiB decode, no connection cap, session before TLS",,,PT-11,2026-12-29
 M10,issue,resolved,memory,medium,M,2026-12-27,"A fetch raises the statement diagnostic cap to `fetch_record_cap`, up to 262,140 records; they stay until the next statement call.",,,"PT-15, PT-25",2026-12-29
 P16,issue,resolved,performance,medium,M,2026-12-27,A bound fetch allocates a `DiagSink` per row.,,,PT-15,2026-12-29
 P17,issue,resolved,performance,medium,M,2026-12-27,GUID→character rendering allocates per byte.,,,"PT-15, PT-24",2026-12-28

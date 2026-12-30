@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use flex_odbc_proto::grpc::sidecar_server::Sidecar;
 use flex_odbc_proto::tonic::codegen::async_trait;
+use flex_odbc_proto::tonic::codegen::{Body, BoxFuture, Context, Poll, Service, StdError, http};
 use flex_odbc_proto::tonic::metadata::MetadataMap;
 use flex_odbc_proto::tonic::{Code, Request as TonicRequest, Response as TonicResponse, Status};
 use flex_odbc_proto::{
@@ -24,6 +25,69 @@ pub(crate) const PROTOCOL_VERSION: u32 = 1;
 
 /// The fixed message a policy denial returns on the wire.
 const DENIED_MESSAGE: &str = "Request denied by the server authorization policy";
+
+/// Pre-decode bearer-token authorization around the generated service.
+///
+/// The check runs on the raw HTTP request headers, before tonic decodes the
+/// protobuf body, so a large unauthenticated request is rejected without
+/// allocating or parsing its body. `None` allows every request (mutual-TLS
+/// listeners authenticate the channel at the TLS layer).
+#[derive(Clone)]
+pub(crate) struct AuthService<S> {
+    inner: S,
+    config: Arc<ServerConfig>,
+}
+
+impl<S> AuthService<S> {
+    pub(crate) fn new(inner: S, config: Arc<ServerConfig>) -> Self {
+        Self { inner, config }
+    }
+}
+
+impl<S, B> Service<http::Request<B>> for AuthService<S>
+where
+    S: Service<
+            http::Request<B>,
+            Response = http::Response<flex_odbc_proto::tonic::body::Body>,
+            Error = std::convert::Infallible,
+        >,
+    S::Future: Send + 'static,
+    B: Body + Send + 'static,
+    B::Error: Into<StdError> + Send + 'static,
+{
+    type Response = http::Response<flex_odbc_proto::tonic::body::Body>;
+    type Error = std::convert::Infallible;
+    type Future = BoxFuture<Self::Response, Self::Error>;
+
+    fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(context)
+    }
+
+    fn call(&mut self, request: http::Request<B>) -> Self::Future {
+        let authorized = match &self.config.token {
+            None => true,
+            Some(expected) => request
+                .headers()
+                .get(http::header::AUTHORIZATION)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|presented| expected.authorizes(presented)),
+        };
+        if authorized {
+            let future = self.inner.call(request);
+            Box::pin(future)
+        } else {
+            Box::pin(async move {
+                Ok(Status::unauthenticated("missing or invalid authorization token").into_http())
+            })
+        }
+    }
+}
+
+impl<S: flex_odbc_proto::tonic::server::NamedService> flex_odbc_proto::tonic::server::NamedService
+    for AuthService<S>
+{
+    const NAME: &'static str = S::NAME;
+}
 
 /// One channel's generated service. The slot holds exactly one session.
 pub(crate) struct SidecarService {
