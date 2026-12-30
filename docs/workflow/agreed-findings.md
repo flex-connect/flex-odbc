@@ -379,7 +379,11 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Smallest fix: reword §4.1 to say the hook and `second-family-reviewer` are
   pending the operator-applied drafts, or apply the drafts.
 - Scope: one docs-only PR (or operator-applied `.claude/` drafts).
-- Status: open (new, W11). Related prior: G7-22, G7-1.
+- Status: fixed (2026-12-30, task W11): `docs/ai-assisted-development.md`
+  §3/§3.1/§4.1 describe the `block-reviewer-writes.mjs` hook and
+  `second-family-reviewer` as pending the operator-applied drafts; the
+  risky-diff trigger is `scripts/check-risky-diff.ps1` with `-SelfTest`.
+  Related prior: G7-22, G7-1.
 - Grok cross-reference (2026-12-27): Grok 2026-12-24 H1 and M7 (matched; no
   `second-family-reviewer` or `block-reviewer-writes.mjs` in the tree; the
   reviewer and PR-watcher still have write-capable shells).
@@ -621,8 +625,10 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Scope: one PR in `docs/ai-assisted-development.md` and
   `docs/agent-changes/second-family-reviewer.md` (operator-applied for
   `.claude/`), plus a script if chosen.
-- Status: open (from the Grok review reconciliation, Grok 2026-12-24 M9;
-  re-verified at HEAD `6561b2ee`).
+- Status: fixed (2026-12-30, task W11): the missing security prefixes are in
+  both risky-path lists and `scripts/check-risky-diff.ps1` owns the trigger,
+  with `-SelfTest` registered in `scripts/gate.ps1` and CI. From the Grok
+  review reconciliation, Grok 2026-12-24 M9; re-verified at HEAD `6561b2ee`.
 
 ### W26 — low — CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1`
 
@@ -749,21 +755,19 @@ candidates); they were not findings.
 ## Suggested order
 
 Ranked by risk to the workflow (a broken invariant or trust boundary first).
-Closed findings (W1–W6, W8, W10, W12, W13, W14) are omitted; W5's residual is W9/W21.
+Closed findings (W1–W6, W8, W10–W14, W25) are omitted; W5's residual is W9/W21.
 
-1. W11 — trust boundary; §4.1 claims a read-only hook and a second-family
-   reviewer that are not in the tree.
-2. W15 — documented mechanism absent; `Wait-ForChecks` has no general
+1. W15 — documented mechanism absent; `Wait-ForChecks` has no general
    failed-run rerun.
-3. W7 — event table drift (still open; partial).
-4. W9 — stale apply-record anchors (still open).
-5. W22 — refusal gap; a triage fix can touch the CodeQL dismissal policy.
-6. W16 — display state says triaging after triage is settled.
-7. W17 — event-log mappings missing for four events.
-8. W20 — agent file describes the wrong follow-up mode.
-9. W19 — guard documentation omits the `operator-fixed` exception.
-10. W18 — log example and comment contradict `Format-LogLine`.
-11. W21 — stale staging text in `queue-lanes.md`.
+2. W7 — event table drift (still open; partial).
+3. W9 — stale apply-record anchors (still open).
+4. W22 — refusal gap; a triage fix can touch the CodeQL dismissal policy.
+5. W16 — display state says triaging after triage is settled.
+6. W17 — event-log mappings missing for four events.
+7. W20 — agent file describes the wrong follow-up mode.
+8. W19 — guard documentation omits the `operator-fixed` exception.
+9. W18 — log example and comment contradict `Format-LogLine`.
+10. W21 — stale staging text in `queue-lanes.md`.
 
 ## Grok review intake (2026-12-18)
 
@@ -1269,13 +1273,13 @@ are prior Grok intakes, not ours-only).
 
 | Grok | Grok severity | Deliverable entry | Disposition / note |
 |---|---|---|---|
-| H1 | High | G7-1, G7-23, W11 (open) | No second-family reviewer live; CODEOWNERS PRs merge without approval; docs describe the draft as wired. |
+| H1 | High | G7-1, G7-23, W11 (fixed) | No second-family reviewer live; CODEOWNERS PRs merge without approval; docs describe the draft as wired. |
 | M1 | Medium | W5, G7-9 (fixed at HEAD) | `queue.md` and `task-coder.md` now name `queue-proposer.ps1`/`queue-control.ps1`; Grok reviewed `e8b723e2` before the fix. |
 | M2 | Medium | G7-4 (fixed at HEAD) | Rules split applied 2026-12-25; largest rule 12,032 B; `CLAUDE.md` 11,334 B; deferred-read applied; `SKILL.md:158` fixed. |
 | M3 | Medium | G7-19 (fixed at HEAD) | `wire-protocol.md` includes `crates/flex-odbc-server/**`; ODBC rules include `sdk/abi-tests/**`. |
 | M5 | Medium | G7-12 (open) | Primary-checkout guard still Edit/Write only and fails open; `settings-guardrails.md` open. |
 | M6 | Medium | G7-13 (open) | Deny list unchanged; no `git push` deny; broad `cargo run`/`mvn`/`dotnet run` allows. |
-| M7 | Medium | G7-22, W11 (open) | `task-reviewer.md:4` and `task-pr-watcher.md:4` still have Bash/PowerShell; watcher now uses `pr-state.ps1`. |
+| M7 | Medium | G7-22, W11 (fixed) | `task-reviewer.md:4` and `task-pr-watcher.md:4` still have Bash/PowerShell; watcher now uses `pr-state.ps1`. |
 | M8 | Medium | G7-3 (partial) | Runner path fixed (`check-fixture-freeze.ps1 -FixtureCommit`); `-PrBase` mode not run by CI or gate. |
 | M10 | Medium | G7-6 (partial) | Intake-batch rule landed; no CI size check. |
 | M11 | Medium | G7-8 (partial) | `ffi/statement.rs`, ABI tests, `queue-runner.ps1` split; `mock_sidecar/mod.rs` 10,372 lines and others remain large. |
@@ -1301,7 +1305,7 @@ other than W5 and W11.
 |---|---|---|---|---|
 | H2 | W23 | high | Workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift | fixed |
 | M4 | W24 | medium | Loaded ODBC rule was stale for `SQL_ATTR_MAX_LENGTH` and async | fixed |
-| M9 | W25 | medium | Risky-path list for the second-family trigger misses security paths | open |
+| M9 | W25 | medium | Risky-path list for the second-family trigger misses security paths | fixed |
 | m1 | W26 | low | CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1` | open |
 | m4 | W27 | low | `CONTRIBUTING.md` tells contributors to use `.worktrees/lane<N>` | open |
 | m5 | W28 | low | `CLAUDE.md` clippy command omits `--exclude flex-odbc-perf` | open |
@@ -1521,11 +1525,10 @@ findings.
 ### Suggested order (Grok reconciliation)
 
 1. **W23** — high; apply the open drafts and stop the doc lint hiding drift.
-2. **W25** — medium; widen the risky-path list and give the check an owner.
-3. **W26** — low; add `scripts/queue-runner/` to CODEOWNERS.
-4. **W30** — low; check the working tree before the early `Ok = $true` returns.
-5. **W27–W29, W31** — low; docs and lint-coverage cleanup.
-6. **W24** — fixed at HEAD; mark the two drafts applied.
+2. **W26** — low; add `scripts/queue-runner/` to CODEOWNERS.
+3. **W30** — low; check the working tree before the early `Ok = $true` returns.
+4. **W27–W29, W31** — low; docs and lint-coverage cleanup.
+5. **W24** — fixed at HEAD; mark the two drafts applied.
 
 ### Disputes / uncertainties
 
