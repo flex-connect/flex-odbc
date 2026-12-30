@@ -161,6 +161,21 @@ event with the monitor detail and returns the task to `pending` at stage
 `reviewed`; a refused mechanical attempt makes no queue change and falls
 through to queue-repair with the cooldown and budget unchanged.
 
+A per-task repair lock beside the queue
+(`<QueuePath>.repair-<safe-id>.lock`, JSON `{ pid, token, started_at }`) keeps
+two monitor processes from repairing the same task: the monitor acquires it
+before the mechanical pre-repair path and before the queue-repair decision or
+attempt, holds it across worktree creation, the `queue-repair` agent run, the
+branch update, and the `-MarkReady`/`-Unblock` call, and releases it in
+`finally` on success, failure, skip, and dry-run paths. A second monitor that
+finds a live owner skips the candidate and logs
+`lane <n>: repair skipped <id> (repair lock held by pid <pid>)` in the pass
+line and `logs/queue-monitor.log`; a lock whose owner pid is dead, or whose
+`started_at` is older than the repair timeout plus five minutes (a reused pid),
+is stale and is reclaimed under an exclusive open that verifies the stale
+pid/started_at before deleting it, so it never blocks repair forever. An
+unreadable or empty lock is treated as held until it ages past that threshold.
+
 ## Coder sub-stage events
 
 task-coder writes the seven sub-stage events through the same locked command as

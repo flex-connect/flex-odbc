@@ -119,6 +119,7 @@ S10,issue,resolved,security,high,S,2026-12-27,"A gRPC `DeadlineExceeded` maps to
 W23,issue,resolved,workflow,high,L,2026-12-27,workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift,,,"PT-06, PT-21",2026-12-29
 W32,issue,resolved,workflow,medium,M,2026-12-29,early PR submission does not detect merge conflicts until review finishes,,,,2026-12-29
 W33,issue,resolved,workflow,medium,M,2026-12-29,queue-monitor cannot repair replay-induced fixture-freeze and reviewer-tree blocks,,,,2026-12-29
+W35,issue,resolved,workflow,medium,M,2026-12-29,queue-monitor has no cross-process repair lock,,,,2026-12-29
 W37,issue,resolved,workflow,medium,S,2026-12-29,queue-monitor refill has no operator strategy channel,,,,2026-12-29
 A3,issue,resolved,ffi,medium,M,2026-12-27,overlapping dialogs can leave the window class registered with a stale `WNDPROC`,,,PT-13,2026-12-29
 A4,issue,resolved,ffi,medium,M,2026-12-27,setup provider pipe threads detach without a module pin when the job object is unavailable,,,PT-13,2026-12-29
