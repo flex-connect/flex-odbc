@@ -1,8 +1,10 @@
 /// Rows per page unless the caller asks for a smaller non-zero page.
 ///
-/// The 2-row cap is a conformance fixture choice, not a performance default:
-/// it keeps result sets small so paging (`has_more` / `fetch`) is exercised
-/// on every query. See `docs/performance/agreed-findings.md:38`.
+/// The 2-row cap is intentional: it is a conformance fixture choice so small
+/// result sets exercise paging (multiple `has_more` pages) in the sample
+/// sidecar. It is not a wire default; the host and protocol page size is 500
+/// (`PAGE_SIZE` in `sdk/src/odbc_types.rs`, re-exported by `sdk/src/odbc/mod.rs`).
+/// Raise it only if the sample stops being used as a paging fixture.
 pub const PAGE_ROWS: usize = 2;
 
 #[derive(Debug, Clone, Copy, Default)]
