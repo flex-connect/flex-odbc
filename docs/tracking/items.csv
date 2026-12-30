@@ -20,7 +20,6 @@ S14,issue,open,security,low,L,2026-12-27,Dependabot minor/patch updates auto-mer
 S5,issue,open,security,low,L,2026-12-27,"The policy says CI runs ""the same scan"", but CI's `cargo deny check` omits `bans`",,,PT-21,2026-12-27
 S8,issue,open,security,low,M,2026-12-27,Policy fuzz-target list omits `sql_normalize`,,,PT-26,2026-12-27
 S9,issue,open,security,low,L,2026-12-27,Detached `fuzz/Cargo.lock` and NuGet/Maven dependencies have no vulnerability/license scan,,,PT-21,2026-12-27
-T6,issue,open,concurrency,low,M,2026-12-27,Descriptor free vs `SQLSetStmtAttr(APP_ROW_DESC/APP_PARAM_DESC)` associate race,,,PT-19,2026-12-27
 T7,issue,open,concurrency,low,M,2026-12-27,Java `scheduleIdleClose` `future[0]` publication race,,,PT-29,2026-12-27
 V5,issue,open,wire,low,M,2026-12-27,C#/Java `RequestRouter` default returns `08001` + close for unhandled `GetTypeInfo`/`Bulk`,,,PT-31,2026-12-27
 V6,issue,open,wire,low,M,2026-12-27,`wire-protocol.md` lists omit `get_type_info`/`end_tran`/`bulk`/`GetTypeInfoRequest`/`auth.proto`/`diagnostic.proto`; `service.proto` says pipe transport,,,PT-20,2026-12-27
@@ -589,6 +588,7 @@ G5-15,grooming,wontfix,ffi,low,M,2026-12-27,`SQLSetDescRec` stores app pointers 
 G5-2,grooming,wontfix,ffi,low,M,2026-12-27,remaining ~30 panic sites unchanged (informational count),,,PT-26,2026-12-30
 G5-6,grooming,wontfix,ffi,low,M,2026-12-27,recovery after `catch_unwind` (informational),,,PT-26,2026-12-30
 G6-19,grooming,wontfix,security,low,M,2026-12-27,env-var seams compiled into release,,,PT-25,2026-12-30
+T6,issue,wontfix,concurrency,low,M,2026-12-27,Descriptor free vs `SQLSetStmtAttr(APP_ROW_DESC/APP_PARAM_DESC)` associate race,,,PT-19,2026-12-30
 DEF-2026-12-11-csv-samples-route-integratedauth-but-do,def,wontfix,docs,,,2026-12-11,CSV samples route `IntegratedAuth` but do not run SSPI,,,,2026-12-27
 DEF-2026-12-08-the-dm-posts-no-01004-for-a-truncated-sq,def,wontfix,cross-cutting,,,2026-12-08,The DM posts no 01004 for a truncated SQLDriverConnectW echo,,,,2026-12-27
 DEF-2026-12-07-oauth2-grants-beyond-code-pkce-client-cr,def,wontfix,security,,,2026-12-07,"OAuth2 grants beyond code+PKCE, client credentials, and device code are out of v1",,,,2026-12-27
