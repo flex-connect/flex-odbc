@@ -354,7 +354,13 @@ holds a request body and a boxed closure.
 **Smallest fix (one PR).** Cap the deque (for example drop the oldest or
 coalesce per connection/statement) and report the dropped notice. One file.
 
-**Scope.** One reviewable PR. **Status:** open.
+**Scope.** One reviewable PR. **Status:** fixed (2026-12-30) —
+`MAX_DEFERRED_NOTICES = 64` (`sdk/src/sidecar.rs:263`); a busy-slot notice at
+cap pops the oldest, pushes the new one, releases the `deferred` mutex, and
+reports the dropped notice as `IpcError::Protocol` naming the cap
+(`sdk/src/sidecar.rs:661-692`); unit tests `deferred_queue_cap_drops_oldest_and_reports_it`
+(`:2810-2909`) and `dropped_deferred_notice_records_08s01_on_the_environment`
+(`:2914-2964`); fixture `test-harness/tests/deferred_queue_cap.rs` (2 tests).
 
 ### M8 — low — M-HANDLE — `code-path`
 
@@ -1408,7 +1414,7 @@ is below. No source, test, spec, baseline, or other doc changed.
 | ID | Finding | Status |
 |---|---|---|
 | M6 | `Connection.pre_connect_attributes` grows per set and survives connect | fixed |
-| M7 | `Sidecar.deferred` is an unbounded `VecDeque` | open |
+| M7 | `Sidecar.deferred` is an unbounded `VecDeque` | fixed |
 | M8 | Detached async worker holds `Arc<Statement>` and is not module-pinned | fixed |
 | M9 | `read_material` reads token/PEM files whole with no size cap | fixed |
 

@@ -258,6 +258,10 @@ pub struct Sidecar {
 pub(crate) type TeardownFailureReporter =
     Box<dyn Fn(&str, Option<&IpcError>) + Send + Sync + 'static>;
 
+/// The most teardown notices that may queue behind one busy round-trip slot.
+/// A notice queued when the deque is full drops the oldest and reports it.
+const MAX_DEFERRED_NOTICES: usize = 64;
+
 /// One teardown notice queued while another request held the round-trip slot.
 struct DeferredNotice {
     request: Request,
@@ -655,7 +659,7 @@ impl Sidecar {
         report: TeardownFailureReporter,
     ) -> NotifyOutcome {
         let Some(slot) = self.session.try_acquire() else {
-            lock(&self.deferred).push_back(DeferredNotice {
+            let notice = DeferredNotice {
                 request: Request {
                     protocol_version: PROTOCOL_VERSION,
                     request_id,
@@ -663,7 +667,28 @@ impl Sidecar {
                 },
                 frame,
                 report,
-            });
+            };
+            let dropped = {
+                let mut deferred = lock(&self.deferred);
+                let dropped = if deferred.len() >= MAX_DEFERRED_NOTICES {
+                    deferred.pop_front()
+                } else {
+                    None
+                };
+                deferred.push_back(notice);
+                dropped
+            };
+            if let Some(dropped) = dropped {
+                let DeferredNotice {
+                    frame: dropped_frame,
+                    report: dropped_report,
+                    ..
+                } = dropped;
+                let error = IpcError::Protocol(ProtocolError::new(format!(
+                    "the deferred teardown queue is full (cap {MAX_DEFERRED_NOTICES}); the notice was dropped"
+                )));
+                dropped_report(dropped_frame, Some(&error));
+            }
             return NotifyOutcome::Deferred;
         };
         let _slot = SlotFlushGuard {
@@ -2777,6 +2802,165 @@ mod tests {
             env.diags().is_empty(),
             "a successful deferred write records nothing"
         );
+    }
+
+    /// A deferred queue at its cap drops the oldest notice, reports it with a
+    /// protocol error naming the cap, and keeps the newest notices in FIFO order.
+    #[test]
+    fn deferred_queue_cap_drops_oldest_and_reports_it() {
+        type Report = (usize, String, Option<(String, bool)>);
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        let held = sidecar.session.request_slot();
+        let log: Arc<Mutex<Vec<Report>>> = Arc::new(Mutex::new(Vec::new()));
+        for statement_id in 0..=MAX_DEFERRED_NOTICES {
+            let log = Arc::clone(&log);
+            let outcome = sidecar.notify(
+                statement_id as u64 + 1,
+                request::Body::FreeStmt(flex_odbc_proto::FreeStmtRequest {
+                    connection_id: 7,
+                    statement_id: statement_id as u64,
+                }),
+                Some(Instant::now() + Duration::from_secs(1)),
+                "free_stmt",
+                Box::new(move |frame, error| {
+                    lock(&log).push((
+                        statement_id,
+                        frame.to_owned(),
+                        error.map(|error| {
+                            (error.to_string(), matches!(error, IpcError::Protocol(_)))
+                        }),
+                    ));
+                }),
+            );
+            assert_eq!(
+                outcome,
+                NotifyOutcome::Deferred,
+                "a busy slot defers every notice, including the dropped one"
+            );
+        }
+        assert_eq!(
+            lock(&sidecar.deferred).len(),
+            MAX_DEFERRED_NOTICES,
+            "the deferred queue is capped"
+        );
+
+        let entries = lock(&log).clone();
+        assert_eq!(
+            entries.len(),
+            1,
+            "only the dropped notice is reported before the flush"
+        );
+        let (index, frame, error) = &entries[0];
+        assert_eq!(*index, 0, "the oldest notice is the dropped one");
+        assert_eq!(frame, "free_stmt");
+        let (message, is_protocol) = error.as_ref().expect("the dropped notice reports an error");
+        assert!(*is_protocol, "the dropped notice reports a protocol error");
+        assert!(
+            message.contains("cap 64"),
+            "the error names the cap: {message}"
+        );
+        assert!(
+            message.contains("dropped"),
+            "the error says the notice was dropped: {message}"
+        );
+
+        drop(held);
+        sidecar.flush_deferred();
+        for expected in 1..=MAX_DEFERRED_NOTICES {
+            let written = requests
+                .recv_timeout(Duration::from_secs(2))
+                .expect("the deferred notice is written");
+            match &written.body {
+                Some(request::Body::FreeStmt(free)) => assert_eq!(
+                    free.statement_id, expected as u64,
+                    "the remaining notices stay FIFO"
+                ),
+                other => panic!("expected free_stmt, got {other:?}"),
+            }
+        }
+        assert!(
+            requests.try_recv().is_err(),
+            "only the capped notices are written"
+        );
+
+        let entries = lock(&log).clone();
+        assert_eq!(
+            entries.len(),
+            MAX_DEFERRED_NOTICES + 1,
+            "every notice is reported exactly once"
+        );
+        for expected in 1..=MAX_DEFERRED_NOTICES {
+            let matching: Vec<_> = entries
+                .iter()
+                .filter(|(index, _, _)| *index == expected)
+                .collect();
+            assert_eq!(matching.len(), 1, "notice {expected} is reported once");
+            assert_eq!(matching[0].1, "free_stmt");
+            assert!(
+                matching[0].2.is_none(),
+                "a successful deferred write reports success for notice {expected}"
+            );
+        }
+        assert_eq!(
+            entries.iter().filter(|(index, _, _)| *index == 0).count(),
+            1,
+            "the dropped reporter is not called again"
+        );
+    }
+
+    /// A notice dropped at the queue cap records one `08S01` diagnostic on the
+    /// environment through the existing reporter path.
+    #[test]
+    fn dropped_deferred_notice_records_08s01_on_the_environment() {
+        let (sidecar, _requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        let session = Arc::clone(&sidecar.session);
+        let (env, dbc, sidecar) = environment_with_test_sidecar(sidecar);
+        let held = session.request_slot();
+        for statement_id in 0..=MAX_DEFERRED_NOTICES {
+            let outcome = env.notify(
+                "free_stmt",
+                &dbc,
+                |connection_id| {
+                    request::Body::FreeStmt(flex_odbc_proto::FreeStmtRequest {
+                        connection_id,
+                        statement_id: statement_id as u64,
+                    })
+                },
+                Some(Duration::from_secs(1)),
+            );
+            assert_eq!(
+                outcome,
+                NotifyOutcome::Deferred,
+                "a busy slot defers every notice, including the dropped one"
+            );
+        }
+        assert_eq!(
+            lock(&sidecar.deferred).len(),
+            MAX_DEFERRED_NOTICES,
+            "the deferred queue is capped"
+        );
+        let records = env.diags().records();
+        assert_eq!(
+            records.len(),
+            1,
+            "the dropped notice records one diagnostic"
+        );
+        assert_eq!(records[0].state_str(), "08S01");
+        assert_eq!(records[0].native_error, 0);
+        let message = &records[0].message;
+        assert!(
+            message.contains("free_stmt"),
+            "the record names the dropped frame: {message}"
+        );
+        assert!(
+            message.contains("cap 64"),
+            "the record names the cap: {message}"
+        );
+        assert!(
+            message.contains("dropped"),
+            "the record says the notice was dropped: {message}"
+        );
+        drop(held);
     }
 
     #[test]
