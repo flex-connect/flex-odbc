@@ -423,7 +423,7 @@ $context
 function Build-ArchitectConflictRepairBrief($Task, [string]$PrNumber, [string[]]$Paths, [string]$ReplaySource, [string]$KnownExcerpt, [bool]$Combine) {
     $branch = [string]$Task.branch
     $pathText = if (@($Paths).Count -gt 0) { @($Paths) -join ', ' } else { '(none reported)' }
-    $taskJson = $Task | ConvertTo-Json -Depth 10
+    $taskJson = Get-TaskCompact $Task
     $combinedSection = ''
     if ($Combine) {
         $combinedSection = @"
@@ -635,7 +635,7 @@ $excerpt
 
 function Get-PrFollowUpDeniedTools {
     @(
-        'Write', 'Edit',
+        'Write', 'Edit', 'MultiEdit', 'NotebookEdit',
         'Bash(git push:*)', 'PowerShell(git push:*)',
         'Bash(gh pr create:*)', 'PowerShell(gh pr create:*)',
         'Bash(gh pr merge:*)', 'PowerShell(gh pr merge:*)',
@@ -662,6 +662,7 @@ function Get-PrFollowUpDeniedTools {
         'Bash(git pull origin main)', 'PowerShell(git pull origin main)',
         'Bash(git -C:*)', 'PowerShell(git -C:*)',
         'Bash(git -c:*)', 'PowerShell(git -c:*)',
+        'Bash(git worktree:*)', 'PowerShell(git worktree:*)',
         'Bash(*queue-control.ps1*)', 'PowerShell(*queue-control.ps1*)',
         'Bash(*queue-runner.ps1*)', 'PowerShell(*queue-runner.ps1*)'
     )
