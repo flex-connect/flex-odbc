@@ -122,8 +122,10 @@ function Test-DocsOnly {
     if ($Paths.Count -eq 0) { return $false }
     foreach ($path in $Paths) {
         $normalized = $path -replace '\\', '/'
+        # Any Rust-surface path, including markdown under a Rust directory or a
+        # Rust-read doc, forces the full gate.
+        if (Test-RustSurfacePath -Path $normalized) { return $false }
         if ($normalized -like 'docs/*') {
-            if (Test-RustSurfaceDoc $normalized) { return $false }
             continue
         }
         # Tooling and configuration are code even when they hold markdown.
@@ -135,7 +137,6 @@ function Test-DocsOnly {
             return $false
         }
         if ($normalized -like '*.md') {
-            if (Test-RustSurfaceDoc $normalized) { return $false }
             continue
         }
         return $false
@@ -153,12 +154,12 @@ function Test-ScriptsOnly {
     $hasScripts = $false
     foreach ($path in $Paths) {
         $normalized = $path -replace '\\', '/'
+        if (Test-RustSurfacePath -Path $normalized) { return $false }
         if ($normalized -like 'scripts/*') {
             $hasScripts = $true
             continue
         }
         if ($normalized -like 'docs/*') {
-            if (Test-RustSurfaceDoc $normalized) { return $false }
             continue
         }
         return $false
@@ -388,17 +389,15 @@ function Resolve-GateTaskId {
     return ''
 }
 
-# When any scripts/ path changed, mirror the CI Script self-tests job: every
-# queue-runner -SelfTest* switch parsed from its param block, the script
-# self-test commands, and PSScriptAnalyzer when the module is installed.
-function Get-ScriptSelfTestPlan {
-    param([string[]]$Paths)
+# Parse the queue-runner -SelfTest* switches from a script's param block and
+# throw when a required switch is missing. Takes the script path so the
+# missing-switch guard can be self-tested against a temporary file.
+function Get-QueueRunnerSelfTestSwitches {
+    param([string]$QueueRunnerPath)
 
-    if (-not (Test-ScriptsChanged -Paths $Paths)) { return $null }
-    $queueRunner = Join-Path $PSScriptRoot 'queue-runner.ps1'
     $tokens = $null
     $errors = $null
-    $ast = [System.Management.Automation.Language.Parser]::ParseFile($queueRunner, [ref]$tokens, [ref]$errors)
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($QueueRunnerPath, [ref]$tokens, [ref]$errors)
     $switches = @()
     if ($null -ne $ast -and $null -ne $ast.ParamBlock) {
         $switches = @($ast.ParamBlock.Parameters |
@@ -412,9 +411,26 @@ function Get-ScriptSelfTestPlan {
     )
     foreach ($required in $requiredSwitches) {
         if ($switches -notcontains $required) {
-            throw "scripts/queue-runner.ps1 is missing the $required switch"
+            throw "$QueueRunnerPath is missing the $required switch"
         }
     }
+    return [pscustomobject]@{
+        Switches = $switches
+        Required = $requiredSwitches
+    }
+}
+
+# When any scripts/ path changed, mirror the CI Script self-tests job: every
+# queue-runner -SelfTest* switch parsed from its param block, the script
+# self-test commands, and PSScriptAnalyzer when the module is installed.
+function Get-ScriptSelfTestPlan {
+    param([string[]]$Paths)
+
+    if (-not (Test-ScriptsChanged -Paths $Paths)) { return $null }
+    $queueRunner = Join-Path $PSScriptRoot 'queue-runner.ps1'
+    $parsed = Get-QueueRunnerSelfTestSwitches -QueueRunnerPath $queueRunner
+    $switches = @($parsed.Switches)
+    $requiredSwitches = @($parsed.Required)
     $commands = @(
         [pscustomobject]@{ Script = 'scripts/test.ps1'; Switch = '-SelfTestJobTimeout' },
         [pscustomobject]@{ Script = 'scripts/queue-proposer.ps1'; Switch = '-SelfTest' },
@@ -614,7 +630,7 @@ function Start-DocsChecks {
 }
 
 # Print each check's output and timing as it finishes, then return the first
-# failure message in plan order (empty when every check passed).
+# failure message seen by completion order (empty when every check passed).
 function Wait-DocsChecks {
     param([object[]]$States)
 
@@ -782,8 +798,28 @@ function Invoke-GateSelfTests {
             'rust-toolchain.toml',
             'docs/deferred/open.md',
             'docs/deferred/archive/2026-12.md',
-            'docs/developer/sidecar-guide.md')) {
+            'docs/developer/sidecar-guide.md',
+            'sdk/README.md',
+            'crates/flex-odbc-proto/README.md',
+            'proto/README.md',
+            'test-harness/README.md',
+            'samples/rust-sample/README.md',
+            'test-data/README.md',
+            'config/README.md')) {
         Assert-Gate ("rust-surface-yes-" + $surface) (Test-RustSurfacePath -Path $surface) "$surface must be a Rust-surface path"
+    }
+    foreach ($surfaceMarkdown in @(
+            'sdk/README.md',
+            'crates/flex-odbc-proto/README.md',
+            'proto/README.md',
+            'test-harness/README.md',
+            'samples/rust-sample/README.md',
+            'test-data/README.md',
+            'config/README.md')) {
+        Assert-Gate ("docs-only-rust-surface-markdown-" + $surfaceMarkdown) (-not (Test-DocsOnly -Paths @($surfaceMarkdown))) "$surfaceMarkdown under a Rust-surface directory must not be docs-only"
+        Assert-Gate ("scripts-only-rust-surface-markdown-" + $surfaceMarkdown) (-not (Test-ScriptsOnly -Paths @('scripts/gate.ps1', $surfaceMarkdown))) "$surfaceMarkdown with a script must not be scripts-only"
+        $surfaceMarkdownDecision = Get-GateReuseDecision -Cache $cache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @($surfaceMarkdown) -Sequential $false -BranchDocsOnly $false
+        Assert-Gate ("reuse-rust-surface-markdown-" + $surfaceMarkdown) ((-not $surfaceMarkdownDecision.Reuse) -and (-not $surfaceMarkdownDecision.SkipRust)) "$surfaceMarkdown changed since the green gate must force the full gate"
     }
     foreach ($nonSurface in @(
             'docs/queue-lanes.md',
@@ -939,6 +975,19 @@ function Invoke-GateSelfTests {
         Assert-Gate 'script-plan-commands' ($missingCommands.Count -eq 0) ("missing commands: " + (($missingCommands | ForEach-Object { "$($_.Script) $($_.Switch)" }) -join ', '))
         Assert-Gate 'script-plan-command-count' ($planCommands.Count -eq 15) ("expected 15 script self-test commands; got $($planCommands.Count)")
         Assert-Gate 'script-plan-psscriptanalyzer' ([bool]$scriptPlan.RunPSScriptAnalyzer) 'the script self-test plan must run PSScriptAnalyzer'
+    }
+    $badRunner = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-bad-runner-' + [guid]::NewGuid().ToString('N') + '.ps1')
+    try {
+        Set-Content -LiteralPath $badRunner -Value 'param([switch]$SelfTest)' -Encoding utf8
+        $missingSwitchThrew = $false
+        try {
+            $null = Get-QueueRunnerSelfTestSwitches -QueueRunnerPath $badRunner
+        } catch {
+            $missingSwitchThrew = $true
+        }
+        Assert-Gate 'script-plan-missing-switch-throws' $missingSwitchThrew 'a queue-runner missing a required -SelfTest switch must throw'
+    } finally {
+        Remove-Item -LiteralPath $badRunner -Force -ErrorAction SilentlyContinue
     }
 
     # --- docs pre-check plan ---
@@ -1102,9 +1151,11 @@ try {
         if ($null -ne $scriptPlan) {
             Invoke-ScriptSelfTests -Plan $scriptPlan -RepoRoot $RepoRoot -ScriptDir $PSScriptRoot
         }
-        if (Test-WriteDocsOnlyGateCache -Reuse $reuse -Cache $cache) {
+        if ((Test-WriteDocsOnlyGateCache -Reuse $reuse -Cache $cache) -and $workTree) {
             $rustRan = [bool]($reuse.Reuse -and (Get-GateCacheRustGreen $cache))
             Write-GateCache -RepoRoot $RepoRoot -Commit $headCommit -Tree $workTree -RustRan $rustRan -Sequential ([bool]$Sequential)
+        } elseif (-not $workTree) {
+            Write-Host "Working tree id unavailable; not updating the gate cache." -ForegroundColor Yellow
         }
         return
     }
@@ -1156,9 +1207,10 @@ try {
     if ($docsFailure) { throw $docsFailure }
     if ($null -ne $buildError) { throw $buildError }
 
-    $testArgs = @{}
+    # Reuse the artifacts built by the -BuildOnly phase above.
+    $testArgs = @{ SkipBuild = $true }
     if (-not $Sequential) {
-        $testArgs = @{ Parallel = $true; Throttle = $Throttle }
+        $testArgs = @{ Parallel = $true; Throttle = $Throttle; SkipBuild = $true }
     }
     $testsTimer = [System.Diagnostics.Stopwatch]::StartNew()
     try {
