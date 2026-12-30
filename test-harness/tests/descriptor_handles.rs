@@ -68,11 +68,12 @@ fn descriptor_handles_are_host_local_and_follow_the_captured_states() {
     );
     let before_disconnect = config.reported();
     expect_success(disconnect(dbc), "disconnect");
-    // Disconnect itself is the only sidecar frame; the descriptor operations
-    // around it are host-local.
+    // Disconnect itself is the only sidecar frame (plus the mock's test-only
+    // statement-count line); the descriptor operations around it are
+    // host-local.
     assert_eq!(
         config.reported(),
-        format!("{before_disconnect}request disconnect\n"),
+        format!("{before_disconnect}request disconnect\nstatements 1 opened=0 open=0\n"),
         "SQLDisconnect must send exactly one frame"
     );
     let after_disconnect = config.reported();

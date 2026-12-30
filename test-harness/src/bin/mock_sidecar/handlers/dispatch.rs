@@ -160,6 +160,11 @@ impl MockState {
         let mut die_after = false;
         let mut die_now = false;
         let mut skip_reply = false;
+        let recorded_statement = statement_to_record(&body);
+        let connect_connection_id = match &body {
+            request::Body::Connect(connect) => Some(connect.connection_id),
+            _ => None,
+        };
         let mut reply = match body {
             request::Body::Hello(hello_request) => {
                 session.host_supports_parameter_arrays = hello_request.supports_parameter_arrays;
@@ -314,6 +319,7 @@ impl MockState {
                 let connection_id = session.next_connection_id;
                 session.next_connection_id += 1;
                 session.connections.insert(connection_id, false);
+                session.init_statement_tracker(connection_id);
                 session
                     .connection_attributes
                     .insert(connection_id, ConnectionAttributeStore::default());
@@ -677,6 +683,15 @@ impl MockState {
                                 {
                                     store.reset_transaction();
                                 }
+                                // Test-only counter (G3-4): the host sends no
+                                // per-statement free_stmt on disconnect, so
+                                // every statement is released here.
+                                let (opened, open) = session
+                                    .release_statements_on_disconnect(disconnect.connection_id);
+                                report_line(&format!(
+                                    "statements {} opened={} open={}",
+                                    disconnect.connection_id, opened, open
+                                ));
                                 operation(request_id, true, "", "", disconnect.connection_id, None)
                             }
                         }
@@ -705,6 +720,9 @@ impl MockState {
                 session.clear_active_connection(free.connection_id);
                 session.clear_statement_attributes_connection(free.connection_id);
                 session.clear_connection_attributes(free.connection_id);
+                // Test-only counter (G3-4): drop the connection's tracker with
+                // the connection record.
+                let (opened, open) = session.release_statements_on_free_connect(free.connection_id);
                 if matches!(
                     mode,
                     Mode::FreeConnectFail | Mode::DisconnectAndFreeConnectFail
@@ -720,6 +738,10 @@ impl MockState {
                         None,
                     )
                 } else {
+                    report_line(&format!(
+                        "statements {} opened={} open={}",
+                        free.connection_id, opened, open
+                    ));
                     operation(request_id, true, "", "", free.connection_id, None)
                 }
             }
@@ -2158,6 +2180,7 @@ impl MockState {
                     .statement_attributes
                     .remove(&(free.connection_id, free.statement_id));
                 session.deactivate(free.connection_id, free.statement_id);
+                session.close_statement(free.connection_id, free.statement_id);
                 if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
                     drop(
                         std::fs::OpenOptions::new()
@@ -2402,6 +2425,18 @@ impl MockState {
             }
         };
 
+        // Test-only statement counter (G3-4): a successful connect resets the
+        // connection's counts; a successful statement-scoped request records
+        // its statement id while the connection is open.
+        if reply_succeeded(&reply) {
+            if let Some(connection_id) = connect_connection_id {
+                session.reset_statement_tracker(connection_id);
+            }
+            if let Some((connection_id, statement_id)) = recorded_statement {
+                session.record_statement(connection_id, statement_id);
+            }
+        }
+
         self.session = session;
         self.env_live = env_live;
         self.held_connect = held_connect;
@@ -2421,5 +2456,47 @@ impl MockState {
             die_now,
             skip_reply,
         }
+    }
+}
+
+/// The `(connection_id, statement_id)` a successful statement-scoped request
+/// records in the test-only statement counter (G3-4). `free_stmt` and
+/// `free_cursor` are handled separately.
+fn statement_to_record(body: &request::Body) -> Option<(u64, u64)> {
+    match body {
+        request::Body::Prepare(r) => Some((r.connection_id, r.statement_id)),
+        request::Body::Execute(r) => Some((r.connection_id, r.statement_id)),
+        request::Body::ExecDirect(r) => Some((r.connection_id, r.statement_id)),
+        request::Body::Fetch(r) => Some((r.connection_id, r.statement_id)),
+        request::Body::DescribeParam(r) => Some((r.connection_id, r.statement_id)),
+        request::Body::GetTables(r) => Some((r.connection_id, r.statement_id)),
+        request::Body::GetColumns(r) => Some((r.connection_id, r.statement_id)),
+        request::Body::GetPrimaryKeys(r) => Some((r.connection_id, r.statement_id)),
+        request::Body::GetForeignKeys(r) => Some((r.connection_id, r.statement_id)),
+        request::Body::GetStatistics(r) => Some((r.connection_id, r.statement_id)),
+        request::Body::GetSpecialColumns(r) => Some((r.connection_id, r.statement_id)),
+        request::Body::GetProcedures(r) => Some((r.connection_id, r.statement_id)),
+        request::Body::GetProcedureColumns(r) => Some((r.connection_id, r.statement_id)),
+        request::Body::GetTablePrivileges(r) => Some((r.connection_id, r.statement_id)),
+        request::Body::GetColumnPrivileges(r) => Some((r.connection_id, r.statement_id)),
+        request::Body::MoreResults(r) => Some((r.connection_id, r.statement_id)),
+        request::Body::SetPos(r) => Some((r.connection_id, r.statement_id)),
+        request::Body::SetAttribute(r) if r.scope == AttributeScope::Statement as i32 => {
+            Some((r.connection_id, r.statement_id))
+        }
+        request::Body::GetAttribute(r) if r.scope == AttributeScope::Statement as i32 => {
+            Some((r.connection_id, r.statement_id))
+        }
+        _ => None,
+    }
+}
+
+/// Whether a reply reports success for the test-only statement counter.
+fn reply_succeeded(reply: &Response) -> bool {
+    match reply.body.as_ref() {
+        Some(response::Body::Operation(reply)) => reply.success,
+        Some(response::Body::DescribeParam(reply)) => reply.success,
+        Some(response::Body::Attribute(reply)) => reply.success,
+        _ => false,
     }
 }
