@@ -1,6 +1,6 @@
 id,kind,state,track,priority,effort,date,title,task,pr,plan,updated
 G8-7,grooming,open,architecture,high,L,2026-12-27,"the statement lifecycle is flag soup, not a state machine",,,PT-22,2026-12-27
-DP4,issue,open,design-patterns,medium,L,2026-12-27,Production module cycles remain in the `odbc` SCC and `config <-> odbc`,,,PT-16,2026-12-28
+DP4,issue,resolved,design-patterns,medium,L,2026-12-27,Production module cycles remain in the `odbc` SCC and `config <-> odbc`,,,PT-16,2026-12-30
 DP9,issue,open,design-patterns,medium,L,2026-12-27,Domain code still posts diagnostics and returns `SQLRETURN` as a side effect,,,PT-22,2026-12-27
 G7-12,grooming,open,workflow,medium,L,2026-12-27,the primary-checkout guard covers only Edit/Write and fails open,,,"PT-06, PT-21",2026-12-27
 G7-13,grooming,open,workflow,medium,L,2026-12-27,permission deny rules are prefix-based and the committed allow list is broad,,,"PT-06, PT-21",2026-12-27
