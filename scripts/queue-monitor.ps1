@@ -2658,7 +2658,7 @@ exit 0
             }
             [pscustomobject]@{
                 TimedOut = $false
-                Stdout   = ('{"action":"fixed","reason":"test","commit":"{0}","gate":"{1}"}' -f $sha, $cfg.Gate)
+                Stdout   = ('{{"action":"fixed","reason":"test","commit":"{0}","gate":"{1}"}}' -f $sha, $cfg.Gate)
                 Stderr   = ''
             }
         }
