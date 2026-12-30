@@ -91,11 +91,12 @@ P20,issue,resolved,performance,high,S,2026-12-27,A static cursor requests a page
 Q1,issue,resolved,testing,high,M,2026-12-27,Deadline tests assert elapsed bounds only 1–1.8x the deadline,,,PT-30,2026-12-29
 S10,issue,resolved,security,high,S,2026-12-27,"A gRPC `DeadlineExceeded` maps to fatal `IpcError::Protocol`, so a timed-out call shuts the session down",,,PT-01,2026-12-28
 W23,issue,resolved,workflow,high,L,2026-12-27,workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift,,,"PT-06, PT-21",2026-12-29
+W40,issue,resolved,workflow,medium,S,2026-12-30,queue-monitor wakes every 60 seconds and re-reads refill-strategy.md on every refill pass; backlog-dashboard wrapper cannot choose its bind host,,,,2026-12-30
 W32,issue,resolved,workflow,medium,M,2026-12-29,early PR submission does not detect merge conflicts until review finishes,,,,2026-12-29
 W33,issue,resolved,workflow,medium,M,2026-12-29,queue-monitor cannot repair replay-induced fixture-freeze and reviewer-tree blocks,,,,2026-12-29
 W35,issue,resolved,workflow,medium,M,2026-12-29,queue-monitor has no cross-process repair lock,,,,2026-12-29
 W36,issue,resolved,workflow,medium,M,2026-12-29,queue-monitor dirty repair refusal hides the dirty paths and deletes the repair worktree,,,,2026-12-29
-W37,issue,resolved,workflow,medium,S,2026-12-29,queue-monitor refill has no operator strategy channel,,,,2026-12-29
+W37,issue,resolved,workflow,medium,S,2026-12-29,queue-monitor refill has no operator strategy channel,,,,2026-12-30
 W38,issue,resolved,workflow,medium,L,2026-12-29,local handoff gate speed lacks path tiers concurrent docs checks and script self-tests,,,,2026-12-29
 W39,issue,resolved,workflow,medium,S,2026-12-29,launch and server tests flake under parallel gate load on tight timing bounds,,,,2026-12-29
 A3,issue,resolved,ffi,medium,M,2026-12-27,overlapping dialogs can leave the window class registered with a stale `WNDPROC`,,,PT-13,2026-12-29
