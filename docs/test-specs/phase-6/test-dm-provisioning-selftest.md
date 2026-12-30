@@ -8,7 +8,7 @@ Scope: F24 — the shared provisioning helper in `scripts/dm-provisioning.ps1`
 (`New`/`Remove-DmRegistryProvisioning`, `Test-DmRegistryProvisioningClean`)
 lacks an unprivileged self-test of its mutating branches. This supersedes the
 earlier four-case contract: the current nine `test-dm.ps1` cases plus a new
-five-case shared helper.
+six-case shared helper.
 
 This spec is test-infrastructure: no ODBC entrypoint, no Microsoft reference
 call, no SQL Server capture; the Reference-digest and capture-oracle sections are
@@ -66,7 +66,7 @@ create fails, the dependent cases record `fail` with a detail such as
 | `provisioning-refuse` | Capture `Get-RegistryStateText (Get-RegistrySnapshot -Path $runKey)` before; call the same provisioning again with `-RefusePreExisting` in try/catch; assert it threw; assert the canonical snapshot is byte-identical afterwards (the refused call mutates nothing). |
 | `provisioning-clean` | `Remove-DmRegistryProvisioning -State $state -DriverName $DriverName -DsnName $DsnName`; the runKey, root, sources key, and DSN key are absent and every tracked parent that was absent before the case is absent; `Test-DmRegistryProvisioningClean -State $state -DriverName $DriverName -DsnName $DsnName` does not throw. |
 | `provisioning-survivor` | Re-create the DSN key (with a `DSN` value) after the clean case; `Test-DmRegistryProvisioningClean` throws; then remove it recursively. |
-| `listening-line` | `Get-GrpcListeningEndpoint` rejects a partial line (`mock-sidecar: grpc listening on 127.0.`), a line without a trailing newline, and a newline-terminated line whose address does not parse as an IP endpoint; it returns `https://127.0.0.1:54321` for a complete IPv4 line and `https://[::1]:54321` for a complete IPv6 line; while the log is held open for writing with `FileShare.ReadWrite`, a partial write is rejected and the completed line is accepted. |
+| `listening-line` | `Get-GrpcListeningEndpoint` rejects a partial line (`mock-sidecar: grpc listening on 127.0.`), a line without a trailing newline, a newline-terminated line whose address does not parse as an IP endpoint, and an address without a port (`127.0.0.1`); it returns `https://127.0.0.1:54321` for a complete IPv4 line and `https://[::1]:54321` for a complete IPv6 line; while the log is held open for writing with `FileShare.ReadWrite`, a partial write is rejected and the completed line is accepted. |
 | `provisioning-residue` | Emitted from the helper's `finally` after cleanup: `pass` when `$BasePath` is absent whenever it was absent before the helper ran (or still present when it pre-existed); `fail` otherwise. A failed case cannot leak the throwaway tree. |
 
 The helper's `finally` removes the per-run `$runKey` tree recursively, then
@@ -128,8 +128,8 @@ Full output order on an all-pass run: `persistent-material`,
 Run from the repository root in PowerShell 7:
 
 ```powershell
-# Both scripts parse with no errors.
-foreach ($p in @(".\scripts\dm-provisioning.ps1", ".\scripts\test-dm.ps1")) {
+# All three scripts parse with no errors.
+foreach ($p in @(".\scripts\dm-provisioning.ps1", ".\scripts\test-dm.ps1", ".\scripts\test-installer.ps1")) {
     $errors = $null
     [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $p), [ref]$null, [ref]$errors) | Out-Null
     if ($errors) { $errors; exit 1 }

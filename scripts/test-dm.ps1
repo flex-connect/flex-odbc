@@ -1928,7 +1928,7 @@ function Invoke-DmSelfTest {
             $results.Add([pscustomobject]@{ Name = "idempotent"; Status = "fail"; Detail = $_.Exception.Message })
         }
 
-        # The shared provisioning helper's five unprivileged cases, appended in
+        # The shared provisioning helper's six unprivileged cases, appended in
         # order. The helper owns its own cleanup, so an unexpected throw is the
         # only thing to catch here.
         try {

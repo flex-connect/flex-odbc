@@ -32,7 +32,8 @@ function Test-RegistryValue {
 # Read the mock sidecar's listening line from its stderr log. The sidecar writes
 # the line in several chunks, so a poll can observe a partial address such as
 # "127.0."; only a newline-terminated line whose address parses as an IP
-# endpoint is accepted, and the caller keeps waiting otherwise.
+# endpoint with a non-zero port is accepted, and the caller keeps waiting
+# otherwise.
 function Get-GrpcListeningEndpoint {
     param([string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) {
@@ -62,7 +63,7 @@ function Get-GrpcListeningEndpoint {
     }
     $address = $match.Groups["address"].Value
     $endpoint = $null
-    if (-not [System.Net.IPEndPoint]::TryParse($address, [ref]$endpoint)) {
+    if (-not [System.Net.IPEndPoint]::TryParse($address, [ref]$endpoint) -or $endpoint.Port -le 0) {
         return $null
     }
     return "https://" + $address
@@ -518,6 +519,10 @@ function Invoke-DmRegistryProvisioningSelfTest {
             [IO.File]::WriteAllText($logPath, "mock-sidecar: grpc listening on 127.0.`n")
             if ($null -ne (Get-GrpcListeningEndpoint -Path $logPath)) {
                 throw "an unparseable address was accepted"
+            }
+            [IO.File]::WriteAllText($logPath, "mock-sidecar: grpc listening on 127.0.0.1`n")
+            if ($null -ne (Get-GrpcListeningEndpoint -Path $logPath)) {
+                throw "an address without a port was accepted"
             }
             [IO.File]::WriteAllText($logPath, "mock-sidecar: grpc listening on [::1]:54321`n")
             if ((Get-GrpcListeningEndpoint -Path $logPath) -ne "https://[::1]:54321") {
