@@ -3299,13 +3299,14 @@ mod tests {
         );
     }
 
-    /// A slot wait that expires after the queued marker was tripped reports
-    /// cancellation, not a timeout.
+    /// A cancel that trips a queued marker wakes the slot waiter promptly: the
+    /// queued request returns Cancelled well before its deadline and writes no
+    /// frame.
     #[test]
-    fn slot_wait_expiry_after_cancel_returns_cancelled_not_timeout() {
-        let (sidecar, _requests) = Sidecar::test_stub();
+    fn queued_cancel_wakes_the_slot_waiter_and_returns_cancelled_promptly() {
+        let (sidecar, requests) = Sidecar::test_stub();
         let _held = sidecar.session.request_slot();
-        let outcome = std::thread::scope(|scope| {
+        let (cancelled_at, outcome) = std::thread::scope(|scope| {
             let handle = scope.spawn(|| {
                 sidecar.request(
                     1,
@@ -3314,26 +3315,92 @@ mod tests {
                         connection_string: String::new(),
                         auth: None,
                     }),
-                    Some(Duration::from_millis(200)),
+                    Some(Duration::from_secs(10)),
                 )
             });
             let wait_until = Instant::now() + Duration::from_secs(5);
-            loop {
-                if sidecar.session.cancel_queued(CancelTarget::Connection(7)) {
-                    break;
-                }
+            while sidecar.session.queued_is_empty() {
                 assert!(
                     Instant::now() < wait_until,
                     "the request never registered its queued marker"
                 );
                 std::thread::sleep(Duration::from_millis(1));
             }
-            handle.join().expect("request thread")
+            assert!(
+                sidecar.session.cancel_queued(CancelTarget::Connection(7)),
+                "the cancel must find the queued request"
+            );
+            let cancelled_at = Instant::now();
+            let outcome = handle.join().expect("request thread");
+            (cancelled_at, outcome)
         });
         assert!(
             matches!(&outcome, Err(IpcError::Cancelled)),
-            "a tripped queued marker must report Cancelled after the slot wait expires; ok={}",
+            "a tripped queued marker must return Cancelled promptly; ok={}",
             outcome.is_ok()
+        );
+        assert!(
+            cancelled_at.elapsed() < Duration::from_secs(5),
+            "the cancelled request waited {:?} instead of waking promptly",
+            cancelled_at.elapsed()
+        );
+        assert!(
+            requests.try_recv().is_err(),
+            "a cancelled queued request must write no frame"
+        );
+    }
+
+    /// `Sidecar::cancel` with no matching in-flight record reports success
+    /// without writing a frame, trips the queued marker, and wakes the queued
+    /// request promptly.
+    #[test]
+    fn sidecar_cancel_wakes_a_queued_request_and_reports_success() {
+        let (sidecar, requests) = Sidecar::test_stub();
+        install_capabilities(&sidecar, |caps| caps.supports_cancel = true);
+        let _held = sidecar.session.request_slot();
+        let (cancel_outcome, cancelled_at, outcome) = std::thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                sidecar.request(
+                    1,
+                    request::Body::Connect(ConnectRequest {
+                        connection_id: 7,
+                        connection_string: String::new(),
+                        auth: None,
+                    }),
+                    Some(Duration::from_secs(10)),
+                )
+            });
+            let wait_until = Instant::now() + Duration::from_secs(5);
+            while sidecar.session.queued_is_empty() {
+                assert!(
+                    Instant::now() < wait_until,
+                    "the request never registered its queued marker"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let cancel_outcome = sidecar.cancel(2, CancelTarget::Connection(7));
+            let cancelled_at = Instant::now();
+            let outcome = handle.join().expect("request thread");
+            (cancel_outcome, cancelled_at, outcome)
+        });
+        assert_eq!(
+            cancel_outcome,
+            CancelOutcome::NoOperation,
+            "a cancel with no matching in-flight record reports success without a frame"
+        );
+        assert!(
+            matches!(&outcome, Err(IpcError::Cancelled)),
+            "the cancelled queued request must return Cancelled promptly; ok={}",
+            outcome.is_ok()
+        );
+        assert!(
+            cancelled_at.elapsed() < Duration::from_secs(5),
+            "the cancelled request waited {:?} instead of waking promptly",
+            cancelled_at.elapsed()
+        );
+        assert!(
+            requests.try_recv().is_err(),
+            "a cancelled queued request and its cancel must write no frame"
         );
     }
 

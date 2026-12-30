@@ -799,6 +799,11 @@ impl Session {
     pub(crate) fn in_flight_is_none(&self) -> bool {
         lock(&self.in_flight).is_none()
     }
+
+    #[cfg(test)]
+    pub(crate) fn queued_is_empty(&self) -> bool {
+        lock(&self.queued.entries).is_empty()
+    }
 }
 
 /// The absolute instant a bounded wait uses and the period an expiry reports.
