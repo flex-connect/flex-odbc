@@ -590,7 +590,7 @@ public sealed class CsvBackend : ISidecarBackend
         }
         else
         {
-            page = startRow > 0
+            page = startRow > 0 || cursor.IsStatic
                 ? cursor.TryTakeStaticPage(
                     maxRows,
                     startRow,

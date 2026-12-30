@@ -976,8 +976,12 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             }
             RowCursor cursor = catalogCursor;
             if (cursor != null) {
-                DataPage page = cursor.tryTakePage(
-                    maxRows, cancel, maxBytes, ResultProjection::rowLength);
+                DataPage page = cursor.isStatic()
+                    ? cursor.tryTakeStaticPage(
+                        maxRows, 0, cursor.rowCount(), cancel, maxBytes,
+                        ResultProjection::rowLength)
+                    : cursor.tryTakePage(
+                        maxRows, cancel, maxBytes, ResultProjection::rowLength);
                 if (page == null) {
                     return null;
                 }

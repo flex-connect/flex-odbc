@@ -187,7 +187,14 @@ public final class RowCursor implements AutoCloseable {
             long rowCount,
             RowSizer rowSizer,
             IntPredicate hasMoreForCount) {
-        if (maxBytes == 0 || rowSizer == null || rows.isEmpty()) {
+        if (maxBytes <= 0) {
+            return rows.size();
+        }
+        if (rowSizer == null) {
+            throw new IllegalArgumentException(
+                "rowSizer is required when maxBytes is set");
+        }
+        if (rows.isEmpty()) {
             return rows.size();
         }
         int kept = 0;

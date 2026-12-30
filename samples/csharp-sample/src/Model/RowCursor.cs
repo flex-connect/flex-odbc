@@ -219,7 +219,17 @@ public sealed class RowCursor : IDisposable
         RowLength? rowLength,
         Func<int, bool> hasMoreForCount)
     {
-        if (maxBytes == 0 || rowLength is null || rows.Count == 0)
+        if (maxBytes == 0)
+        {
+            return rows.Count;
+        }
+        if (rowLength is null)
+        {
+            throw new ArgumentNullException(
+                nameof(rowLength),
+                "rowLength is required when maxBytes is set");
+        }
+        if (rows.Count == 0)
         {
             return rows.Count;
         }
@@ -269,6 +279,9 @@ public sealed class RowCursor : IDisposable
     {
         return TryTakeStaticPage(maxRows, 0, (ulong)RowCount, token, maxBytes, rowLength);
     }
+
+    /// <summary>Whether the cursor serves a static snapshot.</summary>
+    public bool IsStatic => staticMode;
 
     /// <summary>Truncate the retained snapshot to a SQL_ATTR_MAX_ROWS limit.</summary>
     public void Truncate(ulong rowLimit)

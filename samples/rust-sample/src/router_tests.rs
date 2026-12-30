@@ -875,6 +875,7 @@ fn get_type_info_respects_max_bytes() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn static_cursor_and_bookmark_fetch_respect_max_bytes() {
     let mut session = router();
     let connection_id = connected(&mut session);

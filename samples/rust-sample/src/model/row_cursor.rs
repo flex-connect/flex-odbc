@@ -98,10 +98,17 @@ impl RowCursor {
         let kept = if max_bytes == 0 {
             total_rows
         } else {
-            trim_rows(&fetched.rows, max_bytes, 0, 0, row_len, |kept_count| {
-                let more_in_source = kept_count < total_rows || provider_has_more;
-                more_in_source && (row_limit == 0 || start + kept_count < row_limit)
-            })
+            trim_rows(
+                &fetched.rows,
+                max_bytes,
+                fetched.first_row,
+                fetched.row_count,
+                row_len,
+                |kept_count| {
+                    let more_in_source = kept_count < total_rows || provider_has_more;
+                    more_in_source && (row_limit == 0 || start + kept_count < row_limit)
+                },
+            )
         };
         let mut rows = fetched.rows;
         rows.truncate(kept);

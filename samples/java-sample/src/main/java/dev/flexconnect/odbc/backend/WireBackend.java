@@ -1585,7 +1585,7 @@ abstract class WireBackend implements SessionBackend {
                             maxRows, target, total, cancel, maxBytes,
                             ResultProjection::rowLength);
                     }
-                } else if (startRow > 0) {
+                } else if (startRow > 0 || cursor.isStatic()) {
                     page = cursor.tryTakeStaticPage(
                         maxRows, startRow, total, cancel, maxBytes,
                         ResultProjection::rowLength);
