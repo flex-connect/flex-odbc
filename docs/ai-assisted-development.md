@@ -607,10 +607,12 @@ The repository is public and the workflow has to be safe by construction.
   pull request. One function per branch and PR; an intake batch may bundle at
   most 5 functions in one PR, with one commit pair and one reviewer pass per
   function. `.github/CODEOWNERS` names the protected surfaces (`.claude/`,
-  `CLAUDE.md`, `.github/workflows/`, `scripts/queue-*.ps1`, `proto/`,
-  `sdk/src/odbc/ffi/`, `deny.toml`, `Cargo.toml`); the operator enables
-  **Require review from Code Owners** on `main`. Direct pushes to `main` are
-  forbidden even when an agent asks.
+  `CLAUDE.md`, `.github/workflows/`, `scripts/queue-*.ps1`,
+  `scripts/queue-runner/`, `proto/`, `sdk/src/odbc/ffi/`, `deny.toml`,
+  `Cargo.toml`); the **Require review from Code Owners** branch-protection
+  rule on `main` is operator-applied (enabled by the operator in the GitHub
+  repository settings, not by a file in the repo). Direct pushes to `main`
+  are forbidden even when an agent asks.
 - **The merge condition is explicit.** The runner merges only after the task
   reaches `stage: reviewed`, the gate is green, and the review findings are
   resolved or explicitly deferred. Outside the queue, the agent that opened the
