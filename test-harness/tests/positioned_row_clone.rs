@@ -74,17 +74,13 @@ fn static_result(rows: Vec<Row>, first_row: u64, row_count: u64, has_more: bool)
     .expect("valid static page")
 }
 
-fn expect_rowstep_row(step: RowsetStep, number: usize, index: usize, expected: &Row) {
+/// Match a row step without naming or binding the row payload field (the
+/// pinned `RowSource` enum after P21); page rows are verified through
+/// `row_at`.
+fn expect_rowstep(step: &RowsetStep) -> (usize, usize) {
     match step {
-        RowsetStep::Row {
-            row,
-            number: actual_number,
-            index: actual_index,
-        } => {
-            assert_eq!((actual_number, actual_index), (number, index));
-            assert_row(&row, expected);
-        }
-        other => panic!("expected a row step, got {other:?}"),
+        RowsetStep::Row { number, index, .. } => (*number, *index),
+        _ => panic!("expected a RowsetStep::Row"),
     }
 }
 
@@ -274,25 +270,22 @@ fn static_rowset_steps_return_the_positioned_rows() {
     let row4 = text_row(4, "four");
     let mut result_set = static_result(vec![row1.clone(), row2.clone(), row3.clone()], 1, 4, true);
 
-    expect_rowstep_row(
-        result_set.cursor.next_rowset(CursorType::Static, 1, 0),
-        1,
-        0,
-        &row1,
+    assert_eq!(
+        expect_rowstep(&result_set.cursor.next_rowset(CursorType::Static, 1, 0)),
+        (1, 0)
     );
+    assert_eq!(result_set.cursor.row_at(1), Some(row1.clone()));
     assert_eq!(result_set.cursor.current_row(), Some(&row1));
-    expect_rowstep_row(
-        result_set.cursor.next_rowset(CursorType::Static, 1, 1),
-        2,
-        1,
-        &row2,
+    assert_eq!(
+        expect_rowstep(&result_set.cursor.next_rowset(CursorType::Static, 1, 1)),
+        (2, 1)
     );
-    expect_rowstep_row(
-        result_set.cursor.next_rowset(CursorType::Static, 1, 2),
-        3,
-        2,
-        &row3,
+    assert_eq!(result_set.cursor.row_at(2), Some(row2));
+    assert_eq!(
+        expect_rowstep(&result_set.cursor.next_rowset(CursorType::Static, 1, 2)),
+        (3, 2)
     );
+    assert_eq!(result_set.cursor.row_at(3), Some(row3));
     assert_eq!(
         result_set.cursor.next_rowset(CursorType::Static, 1, 3),
         RowsetStep::Done
@@ -303,11 +296,10 @@ fn static_rowset_steps_return_the_positioned_rows() {
     );
 
     result_set.cursor.install_rowset_current(row4.clone(), 4);
-    expect_rowstep_row(
-        result_set.cursor.next_rowset(CursorType::Static, 1, 3),
-        4,
-        3,
-        &row4,
+    assert_eq!(
+        expect_rowstep(&result_set.cursor.next_rowset(CursorType::Static, 1, 3)),
+        (4, 3)
     );
+    assert_eq!(result_set.cursor.row_at(4), Some(row4.clone()));
     assert_eq!(result_set.cursor.current_row(), Some(&row4));
 }
