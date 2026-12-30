@@ -757,9 +757,11 @@ def run_self_tests() -> int:
                     "",
                     "### DEF-2026-12-01-alpha-issue — Alpha — open",
                     "- Function: SQLAlpha",
+                    "- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-01-alpha-issue`",
                     "",
                     "### DEF-2026-12-01-beta-issue — Beta — open",
                     "- Function: SQLBeta",
+                    "- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-01-beta-issue--beta--open`",
                     "",
                     "### DEF-2026-12-01-gamma-issue — Gamma — open",
                     "- Function: SQLGamma",
@@ -768,9 +770,11 @@ def run_self_tests() -> int:
                     "### DEF-2026-12-01-delta-issue — Delta — open",
                     "- Function: SQLDelta",
                     "- Task: ghost-task",
+                    "- Detail: `docs/deferred/archive/2025-01.md#def-2026-12-01-delta-issue`",
                     "",
                     "### DEF-2026-12-01-epsilon-issue — Epsilon — open",
                     "- Function: SQLEpsilon",
+                    "- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-01-epsilon-issue`",
                     "",
                     "### DEF-2026-12-01-zeta-issue — Zeta — open",
                     "- Function: SQLZeta",
@@ -822,8 +826,41 @@ def run_self_tests() -> int:
                 "missing-task",
                 "resolved-in-open",
                 "stale-def",
+                "stale-detail-anchor",
+                "stale-detail-anchor",
+                "stale-detail-anchor",
             ],
             str(kinds),
+        )
+        stale_detail_ids = sorted(
+            f["id"] for f in report["findings"] if f["kind"] == "stale-detail-anchor"
+        )
+        check(
+            "stale detail anchor ids",
+            stale_detail_ids == [
+                "DEF-2026-12-01-beta-issue",
+                "DEF-2026-12-01-delta-issue",
+                "DEF-2026-12-01-epsilon-issue",
+            ],
+            str(stale_detail_ids),
+        )
+        deferred = load_deferred(root)
+        alpha = next(
+            (item for item in deferred["items"] if item["id"] == "DEF-2026-12-01-alpha-issue"),
+            None,
+        )
+        check(
+            "alpha detail resolves in memory",
+            alpha is not None
+            and alpha["fields"].get("detail")
+            == "docs/deferred/archive/2026-12.md#def-2026-12-01-alpha-issue--alpha--open",
+            str(alpha),
+        )
+        written_open = (root / "docs" / "deferred" / "open.md").read_text(encoding="utf-8")
+        check(
+            "alpha written anchor stays id-only",
+            "- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-01-alpha-issue`"
+            in written_open,
         )
         check("scan report written", (queue_dir / "backlog-scan.json").exists())
         check("base commit key present", "base_commit" in report)
