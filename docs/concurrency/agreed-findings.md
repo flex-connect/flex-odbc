@@ -234,11 +234,17 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
 - **Status.** fixed (2026-12-30, task `refactor-t5-restore-connections-free-race`) —
   `restore_connections_on` re-checks `registry::is_live` after a successful
   `AllocConnect` reply and sends `free_connect` for the new connection id on the
-  new sidecar when the DBC was freed concurrently, without failing the restore
-  (`sdk/src/odbc/handles/env.rs:1074-1105`); tests
+  new sidecar when the DBC was freed concurrently, without failing the restore,
+  and returns the restored `(dbc_id, new_connection_id)` pairs
+  (`sdk/src/odbc/handles/env.rs:1037-1124`); after `finish_reopen`,
+  `install_reopened_sidecar_on` sweeps those pairs and sends `free_connect` on
+  the reopened channel for any DBC freed meanwhile
+  (`sdk/src/odbc/handles/env.rs:1135-1152`); tests
   `restore_connections_on_frees_the_new_connection_when_the_dbc_is_freed_concurrently`
-  (`:3293`) and `restore_connections_on_restores_a_live_dbc_without_free_connect`
-  (`:3382`).
+  (`:3324`), `restore_connections_on_restores_a_live_dbc_without_free_connect`
+  (`:3413`), and
+  `free_orphaned_restored_connections_frees_a_dbc_freed_after_restore`
+  (`:3474`).
 
 ### T6 — low — `T-RACE` — `code-path` — open
 
