@@ -267,7 +267,8 @@ internal static class RequestRouter
                         request.ExecDirect.MaxRows,
                         request.ExecDirect.Parameters,
                         request.ExecDirect.StaticCursor,
-                        request.ExecDirect.RowLimit));
+                        request.ExecDirect.RowLimit,
+                        request.ExecDirect.MaxBytes));
             case Request.BodyOneofCase.Fetch:
                 return Operation(
                     request.RequestId,
@@ -278,7 +279,8 @@ internal static class RequestRouter
                         request.Fetch.MaxRows,
                         request.Fetch.StartRow,
                         request.Fetch.Bookmark,
-                        request.Fetch.BookmarkOffset));
+                        request.Fetch.BookmarkOffset,
+                        request.Fetch.MaxBytes));
             case Request.BodyOneofCase.SetPos:
                 return Operation(
                     request.RequestId,

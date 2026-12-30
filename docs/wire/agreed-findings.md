@@ -247,7 +247,7 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
 - **Scope.** One reviewable PR (docs only).
 - **Status.** resolved (2026-12-30, task V10). ADR 0041 now proposes `HelloRequest.supports_live_cursors = 20` and `HelloResponse.supports_live_cursors = 27` and notes the implemented `supports_browse_connect = 19/26` occupancy.
 
-### V11 — low — `V-PARITY` — `code-path` — open
+### V11 — low — `V-PARITY` — `code-path` — resolved
 
 - **Evidence.** `samples/rust-sample/src/backend/csv_backend.rs:723-725,784-789,813`;
   `samples/csharp-sample/src/Controller/RequestRouter.cs:130-313`;
@@ -265,7 +265,7 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
 - **Smallest proposed fix.** Thread `max_bytes` into the sample page builders
   and stop at the encoded page length (or document the samples as row-only).
 - **Scope.** One reviewable PR (three samples).
-- **Status.** open.
+- **Status.** resolved (2026-12-30, task V11). The Rust, C#, and Java samples now bound each page by the encoded `Page` length as well as `max_rows`, matching the mock (`max_bytes = 0` disables the byte stop; one row is always returned).
 
 ## Disputed — human decision required
 

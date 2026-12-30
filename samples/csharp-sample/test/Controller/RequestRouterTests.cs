@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using FlexConnect.Odbc.Proto;
 using FlexOdbc.Sidecar.CSharp.Backend;
 using FlexOdbc.Sidecar.CSharp.Controller;
@@ -890,5 +891,307 @@ public class RequestRouterTests
         Assert.Equal(Response.BodyOneofCase.Operation, wrongVersion.Response.BodyCase);
         Assert.False(wrongVersion.Response.Operation.Success);
         Assert.Equal("08001", wrongVersion.Response.Operation.SqlState);
+    }
+
+    private static (CsvBackend Backend, ulong ConnectionId) ConnectedRouter()
+    {
+        CsvBackend backend = FixtureData.Backend();
+        ulong connectionId = backend.AllocConnect().ConnectionId;
+        Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+        return (backend, connectionId);
+    }
+
+    private static OperationResponse RouteOperation(Request request, CsvBackend backend)
+    {
+        RoutingResult result = RequestRouter.Route(request, backend);
+        Assert.False(result.Close);
+        Assert.Equal(Response.BodyOneofCase.Operation, result.Response.BodyCase);
+        return result.Response.Operation;
+    }
+
+    private static OperationResponse ExecDirect(
+        CsvBackend backend,
+        ulong connectionId,
+        string query,
+        uint maxRows,
+        uint maxBytes,
+        bool staticCursor = false)
+    {
+        return RouteOperation(
+            new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = 1,
+                ExecDirect = new ExecDirectRequest
+                {
+                    ConnectionId = connectionId,
+                    StatementId = 1,
+                    Query = query,
+                    MaxRows = maxRows,
+                    MaxBytes = maxBytes,
+                    StaticCursor = staticCursor,
+                },
+            },
+            backend);
+    }
+
+    private static OperationResponse Fetch(
+        CsvBackend backend,
+        ulong connectionId,
+        uint maxRows,
+        uint maxBytes,
+        ulong startRow = 0,
+        ulong bookmark = 0,
+        long bookmarkOffset = 0)
+    {
+        return RouteOperation(
+            new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = 2,
+                Fetch = new FetchRequest
+                {
+                    ConnectionId = connectionId,
+                    StatementId = 1,
+                    MaxRows = maxRows,
+                    MaxBytes = maxBytes,
+                    StartRow = startRow,
+                    Bookmark = bookmark,
+                    BookmarkOffset = bookmarkOffset,
+                },
+            },
+            backend);
+    }
+
+    private static Page PageWithRows(Page framing, params Row[] rows)
+    {
+        var page = new Page
+        {
+            HasMore = framing.HasMore,
+            FirstRow = framing.FirstRow,
+            RowCount = framing.RowCount,
+        };
+        foreach (Row row in rows)
+        {
+            page.Rows.Add(row);
+        }
+        return page;
+    }
+
+    private static List<Row> CollectRemainingRows(
+        CsvBackend backend,
+        ulong connectionId,
+        OperationResponse first)
+    {
+        var rows = new List<Row>(first.Page.Rows);
+        bool hasMore = first.Page.HasMore;
+        int pages = 0;
+        while (hasMore)
+        {
+            OperationResponse next = Fetch(backend, connectionId, 0, 0);
+            Assert.True(next.Success, next.ErrorMessage);
+            rows.AddRange(next.Page.Rows);
+            hasMore = next.Page.HasMore;
+            pages++;
+            Assert.True(pages < 100, "fetch loop did not terminate");
+        }
+        return rows;
+    }
+
+    [Fact]
+    public void ExecDirectRespectsMaxBytesAndPageRows()
+    {
+        (CsvBackend backend, ulong connectionId) = ConnectedRouter();
+
+        OperationResponse baseline = ExecDirect(
+            backend, connectionId, CsvBackend.CustomerTypesSql, 0, 0);
+        Assert.True(baseline.Success, baseline.ErrorMessage);
+        Assert.Equal(2, baseline.Page.Rows.Count);
+        Assert.True(baseline.Page.HasMore);
+
+        int oneRowLength = PageWithRows(baseline.Page, baseline.Page.Rows[0]).CalculateSize();
+        int fullPageLength = PageWithRows(
+            baseline.Page, baseline.Page.Rows[0], baseline.Page.Rows[1]).CalculateSize();
+        Assert.True(oneRowLength > 1);
+        Assert.True(fullPageLength > oneRowLength);
+        Assert.Equal(baseline.Page.CalculateSize(), fullPageLength);
+
+        OperationResponse bounded = ExecDirect(
+            backend, connectionId, CsvBackend.CustomerTypesSql, 0, (uint)oneRowLength);
+        Assert.True(bounded.Success, bounded.ErrorMessage);
+        Assert.Single(bounded.Page.Rows);
+        Assert.True(bounded.Page.HasMore);
+        Assert.True(bounded.Page.CalculateSize() <= oneRowLength);
+
+        OperationResponse atLeastOne = ExecDirect(
+            backend, connectionId, CsvBackend.CustomerTypesSql, 0, (uint)(oneRowLength - 1));
+        Assert.True(atLeastOne.Success, atLeastOne.ErrorMessage);
+        Assert.Single(atLeastOne.Page.Rows);
+        Assert.True(atLeastOne.Page.HasMore);
+
+        OperationResponse exact = ExecDirect(
+            backend, connectionId, CsvBackend.CustomerTypesSql, 0, (uint)fullPageLength);
+        Assert.True(exact.Success, exact.ErrorMessage);
+        Assert.Equal(2, exact.Page.Rows.Count);
+        Assert.True(exact.Page.HasMore);
+    }
+
+    [Fact]
+    public void ExecDirectMaxBytesSplitsPagesWithoutLoss()
+    {
+        (CsvBackend baselineBackend, ulong baselineConnection) = ConnectedRouter();
+        OperationResponse baselineFirst = ExecDirect(
+            baselineBackend, baselineConnection, CsvBackend.CustomerTypesSql, 0, 0);
+        Assert.True(baselineFirst.Success, baselineFirst.ErrorMessage);
+        List<Row> fullRows = CollectRemainingRows(
+            baselineBackend, baselineConnection, baselineFirst);
+        Assert.Equal(6, fullRows.Count);
+
+        int oneRowLength = PageWithRows(
+            baselineFirst.Page, baselineFirst.Page.Rows[0]).CalculateSize();
+        Assert.True(baselineFirst.Page.CalculateSize() > oneRowLength);
+
+        (CsvBackend splitBackend, ulong splitConnection) = ConnectedRouter();
+        OperationResponse split = ExecDirect(
+            splitBackend, splitConnection, CsvBackend.CustomerTypesSql, 0, (uint)oneRowLength);
+        Assert.True(split.Success, split.ErrorMessage);
+        Assert.Single(split.Page.Rows);
+        Assert.True(split.Page.HasMore);
+        Assert.True(split.Page.CalculateSize() <= oneRowLength);
+
+        List<Row> collected = CollectRemainingRows(splitBackend, splitConnection, split);
+        Assert.Equal(fullRows.Count, collected.Count);
+        for (int index = 0; index < fullRows.Count; index++)
+        {
+            Assert.Equal(fullRows[index], collected[index]);
+        }
+    }
+
+    [Fact]
+    public void FetchRespectsMaxBytesAndContinuation()
+    {
+        (CsvBackend baselineBackend, ulong baselineConnection) = ConnectedRouter();
+        OperationResponse baselineFirst = ExecDirect(
+            baselineBackend, baselineConnection, CsvBackend.CustomerTypesSql, 0, 0);
+        Assert.True(baselineFirst.Success, baselineFirst.ErrorMessage);
+        List<Row> fullRows = CollectRemainingRows(
+            baselineBackend, baselineConnection, baselineFirst);
+        Assert.Equal(6, fullRows.Count);
+
+        (CsvBackend probeBackend, ulong probeConnection) = ConnectedRouter();
+        OperationResponse execOne = ExecDirect(
+            probeBackend, probeConnection, CsvBackend.CustomerTypesSql, 1, 0);
+        Assert.True(execOne.Success, execOne.ErrorMessage);
+        Assert.Single(execOne.Page.Rows);
+        OperationResponse fetchBaseline = Fetch(probeBackend, probeConnection, 0, 0);
+        Assert.True(fetchBaseline.Success, fetchBaseline.ErrorMessage);
+        Assert.Equal(2, fetchBaseline.Page.Rows.Count);
+        Assert.True(fetchBaseline.Page.HasMore);
+
+        int oneRowLength = PageWithRows(
+            fetchBaseline.Page, fetchBaseline.Page.Rows[0]).CalculateSize();
+        int twoRowLength = PageWithRows(
+            fetchBaseline.Page,
+            fetchBaseline.Page.Rows[0],
+            fetchBaseline.Page.Rows[1]).CalculateSize();
+        Assert.True(twoRowLength > oneRowLength);
+
+        (CsvBackend boundedBackend, ulong boundedConnection) = ConnectedRouter();
+        Assert.True(ExecDirect(
+            boundedBackend, boundedConnection, CsvBackend.CustomerTypesSql, 1, 0).Success);
+        OperationResponse bounded = Fetch(
+            boundedBackend, boundedConnection, 0, (uint)oneRowLength);
+        Assert.True(bounded.Success, bounded.ErrorMessage);
+        Assert.Single(bounded.Page.Rows);
+        Assert.True(bounded.Page.HasMore);
+        Assert.True(bounded.Page.CalculateSize() <= oneRowLength);
+
+        (CsvBackend underBackend, ulong underConnection) = ConnectedRouter();
+        Assert.True(ExecDirect(
+            underBackend, underConnection, CsvBackend.CustomerTypesSql, 1, 0).Success);
+        OperationResponse atLeastOne = Fetch(
+            underBackend, underConnection, 0, (uint)(oneRowLength - 1));
+        Assert.True(atLeastOne.Success, atLeastOne.ErrorMessage);
+        Assert.Single(atLeastOne.Page.Rows);
+        Assert.True(atLeastOne.Page.HasMore);
+
+        (CsvBackend continuationBackend, ulong continuationConnection) = ConnectedRouter();
+        OperationResponse exec = ExecDirect(
+            continuationBackend, continuationConnection, CsvBackend.CustomerTypesSql, 1, 0);
+        Assert.True(exec.Success, exec.ErrorMessage);
+        OperationResponse split = Fetch(
+            continuationBackend, continuationConnection, 0, (uint)oneRowLength);
+        Assert.True(split.Success, split.ErrorMessage);
+        Assert.Single(split.Page.Rows);
+        var collected = new List<Row>(exec.Page.Rows);
+        collected.AddRange(CollectRemainingRows(
+            continuationBackend, continuationConnection, split));
+        Assert.Equal(fullRows.Count, collected.Count);
+        for (int index = 0; index < fullRows.Count; index++)
+        {
+            Assert.Equal(fullRows[index], collected[index]);
+        }
+    }
+
+    [Fact]
+    public void StaticCursorAndBookmarkFetchRespectMaxBytes()
+    {
+        (CsvBackend backend, ulong connectionId) = ConnectedRouter();
+
+        OperationResponse baseline = ExecDirect(
+            backend, connectionId, CsvBackend.CustomerTypesSql, 0, 0, staticCursor: true);
+        Assert.True(baseline.Success, baseline.ErrorMessage);
+        Assert.Equal(2, baseline.Page.Rows.Count);
+        Assert.True(baseline.Page.HasMore);
+        Assert.Equal(1UL, baseline.Page.FirstRow);
+        Assert.Equal(6UL, baseline.Page.RowCount);
+
+        int oneRowLength = PageWithRows(baseline.Page, baseline.Page.Rows[0]).CalculateSize();
+        OperationResponse bounded = ExecDirect(
+            backend,
+            connectionId,
+            CsvBackend.CustomerTypesSql,
+            0,
+            (uint)oneRowLength,
+            staticCursor: true);
+        Assert.True(bounded.Success, bounded.ErrorMessage);
+        Assert.Single(bounded.Page.Rows);
+        Assert.True(bounded.Page.HasMore);
+        Assert.Equal(1UL, bounded.Page.FirstRow);
+        Assert.Equal(6UL, bounded.Page.RowCount);
+        Assert.True(bounded.Page.CalculateSize() <= oneRowLength);
+
+        OperationResponse probe = ExecDirect(
+            backend, connectionId, CsvBackend.CustomerTypesSql, 0, 0, staticCursor: true);
+        Assert.True(probe.Success, probe.ErrorMessage);
+        OperationResponse bookmarkBaseline = Fetch(
+            backend, connectionId, 0, 0, bookmark: 1);
+        Assert.True(bookmarkBaseline.Success, bookmarkBaseline.ErrorMessage);
+        Assert.Equal(2, bookmarkBaseline.Page.Rows.Count);
+        Assert.True(bookmarkBaseline.Page.HasMore);
+        int bookmarkOneRowLength = PageWithRows(
+            bookmarkBaseline.Page, bookmarkBaseline.Page.Rows[0]).CalculateSize();
+
+        Assert.True(ExecDirect(
+            backend, connectionId, CsvBackend.CustomerTypesSql, 0, 0, staticCursor: true).Success);
+        OperationResponse bookmarkBounded = Fetch(
+            backend, connectionId, 0, (uint)bookmarkOneRowLength, bookmark: 1);
+        Assert.True(bookmarkBounded.Success, bookmarkBounded.ErrorMessage);
+        Assert.Single(bookmarkBounded.Page.Rows);
+        Assert.True(bookmarkBounded.Page.HasMore);
+        Assert.True(bookmarkBounded.Page.CalculateSize() <= bookmarkOneRowLength);
+    }
+
+    [Fact]
+    public void ExecDirectLongVarcharLargerThanMaxBytesReturnsOneRow()
+    {
+        (CsvBackend backend, ulong connectionId) = ConnectedRouter();
+        OperationResponse reply = ExecDirect(
+            backend, connectionId, CsvBackend.LongVarchar20KbSql, 0, 16);
+        Assert.True(reply.Success, reply.ErrorMessage);
+        Assert.Single(reply.Page.Rows);
+        Assert.False(reply.Page.HasMore);
+        Assert.True(reply.Page.CalculateSize() > 16);
+        Assert.Equal(20000, reply.Page.Rows[0].Cells[0].Value.Text.Length);
     }
 }

@@ -11,6 +11,7 @@ import dev.flexconnect.odbc.model.PagePolicy;
 import dev.flexconnect.odbc.model.PageProvider;
 import dev.flexconnect.odbc.model.PageProviderException;
 import dev.flexconnect.odbc.model.ResultSchema;
+import dev.flexconnect.odbc.model.RowCursor;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -24,6 +25,7 @@ final class SeamStatementProvider implements PageProvider {
     private final String sql;
     private final boolean staticCursor;
     private final long rowLimit;
+    private final int maxBytes;
     private Statement statement;
     private DataPage firstPage;
     private long nextStart;
@@ -40,12 +42,25 @@ final class SeamStatementProvider implements PageProvider {
             DataPage firstPage,
             boolean staticCursor,
             long rowLimit) {
+        this(connection, statement, sql, schema, firstPage, staticCursor, rowLimit, 0);
+    }
+
+    SeamStatementProvider(
+            Connection connection,
+            Statement statement,
+            String sql,
+            ResultSchema schema,
+            DataPage firstPage,
+            boolean staticCursor,
+            long rowLimit,
+            int maxBytes) {
         this.connection = connection;
         this.statement = statement;
         this.sql = sql;
         this.firstPage = firstPage;
         this.staticCursor = staticCursor;
         this.rowLimit = rowLimit;
+        this.maxBytes = maxBytes;
         this.nextStart = 0;
     }
 
@@ -81,7 +96,7 @@ final class SeamStatementProvider implements PageProvider {
             }
             DataPage next;
             try {
-                next = ensureStatement().fetch(size, cancel);
+                next = ensureStatement().fetch(size, cancel, maxBytes);
             } catch (BackendException error) {
                 throw new PageProviderException(error.sqlState(), error.getMessage());
             }
@@ -113,16 +128,27 @@ final class SeamStatementProvider implements PageProvider {
 
     @Override
     public DataPage fetchPage(long start, int size, CancelToken cancel) {
+        return fetchPage(start, size, cancel, maxBytes, null);
+    }
+
+    @Override
+    public DataPage fetchPage(
+            long start,
+            int size,
+            CancelToken cancel,
+            int maxBytes,
+            RowCursor.RowSizer rowSizer) {
         if (closed) {
             return DataPage.EMPTY;
         }
         if (staticCursor) {
-            return fetchStaticPage(start, size, cancel);
+            return fetchStaticPage(start, size, cancel, maxBytes);
         }
-        return fetchForwardPage(start, size, cancel);
+        return fetchForwardPage(start, size, cancel, maxBytes);
     }
 
-    private DataPage fetchForwardPage(long start, int size, CancelToken cancel) {
+    private DataPage fetchForwardPage(
+            long start, int size, CancelToken cancel, int maxBytes) {
         if (cancel.isCancelled()) {
             return null;
         }
@@ -155,7 +181,7 @@ final class SeamStatementProvider implements PageProvider {
         }
         DataPage page;
         try {
-            page = ensureStatement().fetch(Math.max(size, 0), cancel);
+            page = ensureStatement().fetch(Math.max(size, 0), cancel, maxBytes);
         } catch (BackendException error) {
             throw new PageProviderException(error.sqlState(), error.getMessage());
         }
@@ -170,7 +196,8 @@ final class SeamStatementProvider implements PageProvider {
         return page;
     }
 
-    private DataPage fetchStaticPage(long start, int size, CancelToken cancel) {
+    private DataPage fetchStaticPage(
+            long start, int size, CancelToken cancel, int maxBytes) {
         if (cancel.isCancelled()) {
             return null;
         }
@@ -185,7 +212,7 @@ final class SeamStatementProvider implements PageProvider {
             closeStatement();
             return new DataPage(List.of(), false);
         }
-        DataPage page = readPageAt(start, size, cancel);
+        DataPage page = readPageAt(start, size, cancel, maxBytes);
         if (page == null) {
             return null;
         }
@@ -195,7 +222,8 @@ final class SeamStatementProvider implements PageProvider {
         return page;
     }
 
-    private DataPage readPageAt(long start, int size, CancelToken cancel) {
+    private DataPage readPageAt(
+            long start, int size, CancelToken cancel, int maxBytes) {
         if (cancel.isCancelled()) {
             return null;
         }
@@ -203,7 +231,7 @@ final class SeamStatementProvider implements PageProvider {
         Statement current = ensureStatement();
         QueryResult result;
         try {
-            result = current.execute(sql, size, cancel);
+            result = current.execute(sql, size, cancel, maxBytes);
         } catch (BackendException error) {
             throw new PageProviderException(error.sqlState(), error.getMessage());
         }
@@ -243,7 +271,7 @@ final class SeamStatementProvider implements PageProvider {
                 break;
             }
             try {
-                page = current.fetch(size, cancel);
+                page = current.fetch(size, cancel, maxBytes);
             } catch (BackendException error) {
                 throw new PageProviderException(error.sqlState(), error.getMessage());
             }

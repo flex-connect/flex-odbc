@@ -53,6 +53,18 @@ public interface Statement extends AutoCloseable {
     }
 
     /**
+     * Execute a statement directly, also stopping the first page at the
+     * encoded Page byte bound; {@code maxBytes = 0} disables the byte stop.
+     * The default ignores the byte bound and delegates to
+     * {@link #execute(String, int, CancelToken)}.
+     */
+    default QueryResult execute(
+            String sql, int maxRows, CancelToken cancel, int maxBytes)
+            throws BackendException {
+        return execute(sql, maxRows, cancel);
+    }
+
+    /**
      * Run the {@code SQLTables} catalog call and return its descriptor and
      * first bounded page.
      *
@@ -65,6 +77,12 @@ public interface Statement extends AutoCloseable {
      * @throws BackendException when the backend rejects or fails the call
      */
     QueryResult tables(TableFilters filters, int maxRows) throws BackendException;
+
+    /** {@link #tables(TableFilters, int)} bounded by encoded Page bytes. */
+    default QueryResult tables(TableFilters filters, int maxRows, int maxBytes)
+            throws BackendException {
+        return tables(filters, maxRows);
+    }
 
     /**
      * Run the {@code SQLColumns} catalog call and return its descriptor and
@@ -80,6 +98,12 @@ public interface Statement extends AutoCloseable {
      */
     QueryResult columns(ColumnFilters filters, int maxRows) throws BackendException;
 
+    /** {@link #columns(ColumnFilters, int)} bounded by encoded Page bytes. */
+    default QueryResult columns(ColumnFilters filters, int maxRows, int maxBytes)
+            throws BackendException {
+        return columns(filters, maxRows);
+    }
+
     /**
      * Run the {@code SQLPrimaryKeys} catalog call and return its descriptor and
      * first bounded page.
@@ -93,6 +117,12 @@ public interface Statement extends AutoCloseable {
      * @throws BackendException when the backend rejects or fails the call
      */
     QueryResult primaryKeys(PrimaryKeyFilters filters, int maxRows) throws BackendException;
+
+    /** {@link #primaryKeys(PrimaryKeyFilters, int)} bounded by encoded Page bytes. */
+    default QueryResult primaryKeys(PrimaryKeyFilters filters, int maxRows, int maxBytes)
+            throws BackendException {
+        return primaryKeys(filters, maxRows);
+    }
 
     /**
      * Run the {@code SQLForeignKeys} catalog call and return its descriptor and
@@ -108,6 +138,12 @@ public interface Statement extends AutoCloseable {
      */
     QueryResult foreignKeys(ForeignKeyFilters filters, int maxRows) throws BackendException;
 
+    /** {@link #foreignKeys(ForeignKeyFilters, int)} bounded by encoded Page bytes. */
+    default QueryResult foreignKeys(ForeignKeyFilters filters, int maxRows, int maxBytes)
+            throws BackendException {
+        return foreignKeys(filters, maxRows);
+    }
+
     /**
      * Run the {@code SQLStatistics} catalog call and return its descriptor and
      * first bounded page.
@@ -121,6 +157,12 @@ public interface Statement extends AutoCloseable {
      * @throws BackendException when the backend rejects or fails the call
      */
     QueryResult statistics(StatisticsFilters filters, int maxRows) throws BackendException;
+
+    /** {@link #statistics(StatisticsFilters, int)} bounded by encoded Page bytes. */
+    default QueryResult statistics(StatisticsFilters filters, int maxRows, int maxBytes)
+            throws BackendException {
+        return statistics(filters, maxRows);
+    }
 
     /**
      * Run the {@code SQLSpecialColumns} catalog call and return its descriptor
@@ -136,6 +178,13 @@ public interface Statement extends AutoCloseable {
      */
     QueryResult specialColumns(SpecialColumnFilters filters, int maxRows) throws BackendException;
 
+    /** {@link #specialColumns(SpecialColumnFilters, int)} bounded by encoded Page bytes. */
+    default QueryResult specialColumns(
+            SpecialColumnFilters filters, int maxRows, int maxBytes)
+            throws BackendException {
+        return specialColumns(filters, maxRows);
+    }
+
     /**
      * Run the {@code SQLProcedures} catalog call and return its descriptor and
      * first bounded page.
@@ -149,6 +198,12 @@ public interface Statement extends AutoCloseable {
      * @throws BackendException when the backend rejects or fails the call
      */
     QueryResult procedures(ProceduresFilters filters, int maxRows) throws BackendException;
+
+    /** {@link #procedures(ProceduresFilters, int)} bounded by encoded Page bytes. */
+    default QueryResult procedures(ProceduresFilters filters, int maxRows, int maxBytes)
+            throws BackendException {
+        return procedures(filters, maxRows);
+    }
 
     /**
      * Run the {@code SQLProcedureColumns} catalog call and return its
@@ -165,6 +220,13 @@ public interface Statement extends AutoCloseable {
     QueryResult procedureColumns(ProcedureColumnsFilters filters, int maxRows)
             throws BackendException;
 
+    /** {@link #procedureColumns(ProcedureColumnsFilters, int)} bounded by encoded Page bytes. */
+    default QueryResult procedureColumns(
+            ProcedureColumnsFilters filters, int maxRows, int maxBytes)
+            throws BackendException {
+        return procedureColumns(filters, maxRows);
+    }
+
     /**
      * Run the {@code SQLTablePrivileges} catalog call and return its descriptor
      * and first bounded page.
@@ -180,6 +242,13 @@ public interface Statement extends AutoCloseable {
     QueryResult tablePrivileges(TablePrivilegeFilters filters, int maxRows)
             throws BackendException;
 
+    /** {@link #tablePrivileges(TablePrivilegeFilters, int)} bounded by encoded Page bytes. */
+    default QueryResult tablePrivileges(
+            TablePrivilegeFilters filters, int maxRows, int maxBytes)
+            throws BackendException {
+        return tablePrivileges(filters, maxRows);
+    }
+
     /**
      * Run the {@code SQLColumnPrivileges} catalog call and return its
      * descriptor and first bounded page.
@@ -194,6 +263,13 @@ public interface Statement extends AutoCloseable {
      */
     QueryResult columnPrivileges(ColumnPrivilegeFilters filters, int maxRows)
             throws BackendException;
+
+    /** {@link #columnPrivileges(ColumnPrivilegeFilters, int)} bounded by encoded Page bytes. */
+    default QueryResult columnPrivileges(
+            ColumnPrivilegeFilters filters, int maxRows, int maxBytes)
+            throws BackendException {
+        return columnPrivileges(filters, maxRows);
+    }
 
     /**
      * Advance the current cursor and return the next bounded page.
@@ -222,6 +298,16 @@ public interface Statement extends AutoCloseable {
             return null;
         }
         return fetch(maxRows);
+    }
+
+    /**
+     * Advance the current cursor, also stopping at the encoded Page byte
+     * bound; {@code maxBytes = 0} disables the byte stop. The default ignores
+     * the byte bound and delegates to {@link #fetch(int, CancelToken)}.
+     */
+    default DataPage fetch(int maxRows, CancelToken cancel, int maxBytes)
+            throws BackendException {
+        return fetch(maxRows, cancel);
     }
 
     /**

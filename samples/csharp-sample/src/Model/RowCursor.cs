@@ -50,18 +50,27 @@ public sealed class RowCursor : IDisposable
     /// <summary>The number of rows currently buffered (at most one page).</summary>
     public int BufferedRowCount => buffered.Rows.Count;
 
-    public DataPage TakePage(uint maxRows)
+    public DataPage TakePage(
+        uint maxRows,
+        uint maxBytes = 0,
+        RowLength? rowLength = null)
     {
-        return TryTakePage(maxRows, NeverCancelToken.Instance)
+        return TryTakePage(maxRows, NeverCancelToken.Instance, maxBytes, rowLength)
             ?? throw new InvalidOperationException("a never-cancelled cursor finishes");
     }
 
     /// <summary>
     /// Take the next page, observing <paramref name="token"/> before every row
-    /// and before committing the page. <c>null</c> means the call was
+    /// and before committing the page. The page stops at the row bound or at
+    /// <paramref name="maxBytes"/> encoded Page bytes, whichever comes first;
+    /// <c>0</c> disables the byte stop. <c>null</c> means the call was
     /// cancelled: the page was not built and the cursor did not advance.
     /// </summary>
-    public DataPage? TryTakePage(uint maxRows, ICancelToken token)
+    public DataPage? TryTakePage(
+        uint maxRows,
+        ICancelToken token,
+        uint maxBytes = 0,
+        RowLength? rowLength = null)
     {
         if (released || exhausted)
         {
@@ -81,14 +90,28 @@ public sealed class RowCursor : IDisposable
             }
             size = Math.Min(size, (int)Math.Min(rowLimit - (ulong)next, (ulong)int.MaxValue));
         }
-        DataPage? page = provider.FetchPage(next, size, token);
+        int start = next;
+        DataPage? page = provider.FetchPage(start, size, token);
         if (page is null)
         {
             return null;
         }
-        next += page.Rows.Count;
-        bool hasMore = page.HasMore && (rowLimit == 0 || (ulong)next < rowLimit);
-        var result = page with { HasMore = hasMore };
+        int totalRows = page.Rows.Count;
+        int kept = TrimRows(
+            page.Rows,
+            maxBytes,
+            page.FirstRow,
+            page.RowCount,
+            rowLength,
+            count => (count < totalRows || page.HasMore)
+                && (rowLimit == 0 || (ulong)(start + count) < rowLimit));
+        IReadOnlyList<DataRow> rows = kept == totalRows
+            ? page.Rows
+            : new List<DataRow>(page.Rows).GetRange(0, kept);
+        next = start + kept;
+        bool hasMore = (kept < totalRows || page.HasMore)
+            && (rowLimit == 0 || (ulong)next < rowLimit);
+        var result = page with { Rows = rows, HasMore = hasMore };
         buffered = result;
         if (!hasMore)
         {
@@ -107,23 +130,37 @@ public sealed class RowCursor : IDisposable
     /// page echoes the requested start, and <c>HasMore</c> is set only when
     /// rows remain after this page.
     /// </summary>
-    public DataPage TakeStaticPage(uint maxRows, ulong startRow, ulong rowCount)
+    public DataPage TakeStaticPage(
+        uint maxRows,
+        ulong startRow,
+        ulong rowCount,
+        uint maxBytes = 0,
+        RowLength? rowLength = null)
     {
-        return TryTakeStaticPage(maxRows, startRow, rowCount, NeverCancelToken.Instance)
+        return TryTakeStaticPage(
+                maxRows,
+                startRow,
+                rowCount,
+                NeverCancelToken.Instance,
+                maxBytes,
+                rowLength)
             ?? throw new InvalidOperationException("a never-cancelled cursor finishes");
     }
 
     /// <summary>
     /// Take the page starting at a 1-based absolute row, observing
     /// <paramref name="token"/> before every row and before committing the
-    /// page. <c>null</c> means the call was cancelled: the page was not built
-    /// and the cursor did not advance.
+    /// page. The page stops at the row bound or at <paramref name="maxBytes"/>
+    /// encoded Page bytes, whichever comes first. <c>null</c> means the call
+    /// was cancelled: the page was not built and the cursor did not advance.
     /// </summary>
     public DataPage? TryTakeStaticPage(
         uint maxRows,
         ulong startRow,
         ulong rowCount,
-        ICancelToken token)
+        ICancelToken token,
+        uint maxBytes = 0,
+        RowLength? rowLength = null)
     {
         staticMode = true;
         if (released)
@@ -153,24 +190,80 @@ public sealed class RowCursor : IDisposable
         {
             return null;
         }
-        next = start + page.Rows.Count;
         ulong firstRow = startRow > 0
             ? startRow
             : page.Rows.Count == 0 ? 0UL : (ulong)(start + 1);
-        bool hasMore = page.Rows.Count > 0
-            && firstRow + (ulong)page.Rows.Count - 1 < rowCount;
-        var result = new DataPage(page.Rows, hasMore, firstRow, rowCount);
+        int kept = TrimRows(
+            page.Rows,
+            maxBytes,
+            firstRow,
+            rowCount,
+            rowLength,
+            count => count > 0 && firstRow + (ulong)count - 1 < rowCount);
+        IReadOnlyList<DataRow> rows = kept == page.Rows.Count
+            ? page.Rows
+            : new List<DataRow>(page.Rows).GetRange(0, kept);
+        next = start + kept;
+        bool hasMore = kept > 0
+            && firstRow + (ulong)kept - 1 < rowCount;
+        var result = new DataPage(rows, hasMore, firstRow, rowCount);
         buffered = result;
         return result;
+    }
+
+    private static int TrimRows(
+        IReadOnlyList<DataRow> rows,
+        uint maxBytes,
+        ulong firstRow,
+        ulong rowCount,
+        RowLength? rowLength,
+        Func<int, bool> hasMoreForCount)
+    {
+        if (maxBytes == 0)
+        {
+            return rows.Count;
+        }
+        if (rowLength is null)
+        {
+            throw new ArgumentNullException(
+                nameof(rowLength),
+                "rowLength is required when maxBytes is set");
+        }
+        if (rows.Count == 0)
+        {
+            return rows.Count;
+        }
+        int kept = 0;
+        int rowBytes = 0;
+        int framing = (firstRow != 0 ? 1 + PagePolicy.VarintLength(firstRow) : 0)
+            + (rowCount != 0 ? 1 + PagePolicy.VarintLength(rowCount) : 0);
+        for (int index = 0; index < rows.Count; index++)
+        {
+            ulong bookmark = firstRow > 0 ? firstRow + (ulong)index : 0UL;
+            int field = PagePolicy.RowFieldLength(rowLength(rows[index], bookmark));
+            int candidate = kept + 1;
+            int length = rowBytes + field + framing
+                + (hasMoreForCount(candidate) ? 2 : 0);
+            if (length > maxBytes && kept > 0)
+            {
+                break;
+            }
+            rowBytes += field;
+            kept = candidate;
+        }
+        return kept;
     }
 
     /// <summary>
     /// Take a catalog snapshot's initial page, reporting its total and
     /// first row so a static catalog cursor can page by absolute row.
     /// </summary>
-    public DataPage TakeCatalogPage(uint maxRows)
+    public DataPage TakeCatalogPage(
+        uint maxRows,
+        uint maxBytes = 0,
+        RowLength? rowLength = null)
     {
-        return TakeStaticPage(maxRows, 0, (ulong)RowCount);
+        return TakeStaticPage(maxRows, 0, (ulong)RowCount, maxBytes, rowLength);
     }
 
     /// <summary>
@@ -178,10 +271,17 @@ public sealed class RowCursor : IDisposable
     /// <paramref name="token"/>. <c>null</c> means the page was not built and
     /// the cursor did not advance.
     /// </summary>
-    public DataPage? TryTakeCatalogPage(uint maxRows, ICancelToken token)
+    public DataPage? TryTakeCatalogPage(
+        uint maxRows,
+        ICancelToken token,
+        uint maxBytes = 0,
+        RowLength? rowLength = null)
     {
-        return TryTakeStaticPage(maxRows, 0, (ulong)RowCount, token);
+        return TryTakeStaticPage(maxRows, 0, (ulong)RowCount, token, maxBytes, rowLength);
     }
+
+    /// <summary>Whether the cursor serves a static snapshot.</summary>
+    public bool IsStatic => staticMode;
 
     /// <summary>Truncate the retained snapshot to a SQL_ATTR_MAX_ROWS limit.</summary>
     public void Truncate(ulong rowLimit)
