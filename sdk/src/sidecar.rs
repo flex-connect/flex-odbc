@@ -484,7 +484,17 @@ impl Sidecar {
         // The in-flight record carries the same instant, so a cancel of a
         // request with no ODBC deadline still waits under the backstop.
         in_flight.deadline = Some(bound.at);
-        let slot = match self.session.acquire_until(bound.at, bound.report) {
+        // A cancel can trip either the session's marker or the shared marker
+        // registered before a channel reopen; both name the same flag when
+        // both exist, so the slot wait observes the cancel promptly.
+        let cancelled = queued
+            .as_ref()
+            .or(pre_queued.as_ref())
+            .map(QueuedRequest::flag);
+        let slot = match self
+            .session
+            .acquire_until(bound.at, bound.report, cancelled)
+        {
             Ok(slot) => slot,
             Err(error) => {
                 zeroize_body(&mut body);

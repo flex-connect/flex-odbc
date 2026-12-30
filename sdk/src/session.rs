@@ -238,15 +238,26 @@ impl QueuedRequests {
     /// connection-scope attribute request whose statement id is `0`, as
     /// [`InFlight::matches`] does; a statement target needs both ids.
     pub(crate) fn cancel(&self, target: CancelTarget) -> bool {
-        let entries = lock(&self.entries);
-        let mut matched = false;
-        for entry in entries.iter() {
-            if target_matches(target, entry.target) {
-                entry.cancelled.store(true, Ordering::Release);
-                matched = true;
-            }
+        let flags = self.matched_flags(target);
+        let matched = !flags.is_empty();
+        for flag in flags {
+            flag.store(true, Ordering::Release);
         }
         matched
+    }
+
+    /// The cancellation flags of every queued request `target` names.
+    ///
+    /// The entries lock is released before the caller stores the flags, so a
+    /// caller can take another lock (the slot state) without a lock-order
+    /// cycle.
+    fn matched_flags(&self, target: CancelTarget) -> Vec<Arc<AtomicBool>> {
+        let entries = lock(&self.entries);
+        entries
+            .iter()
+            .filter(|entry| target_matches(target, entry.target))
+            .map(|entry| Arc::clone(&entry.cancelled))
+            .collect()
     }
 
     /// Remove a queued request's marker once it holds the slot or gave up.
@@ -276,6 +287,11 @@ impl QueuedRequest {
     /// The cancellation flag this marker shares with other registrations.
     pub(crate) fn shared_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.cancelled)
+    }
+
+    /// Borrow the cancellation flag for a slot wait.
+    pub(crate) fn flag(&self) -> &AtomicBool {
+        &self.cancelled
     }
 }
 
@@ -436,10 +452,18 @@ impl Slot {
         &self,
         deadline: Instant,
         budget: Duration,
+        cancelled: Option<&AtomicBool>,
     ) -> Result<SlotGuard<'_>, IpcError> {
         let mut state = lock(&self.state);
         let ticket = self.push_ticket(&mut state);
         loop {
+            // Check cancellation while holding the slot state lock, before
+            // claiming, so a tripped waiter never takes the slot. A cancel
+            // stores the flag and notifies under this same lock, so the check
+            // and the wait cannot miss the wakeup.
+            if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return Err(self.cancel_wait(&mut state, ticket));
+            }
             if self.claim(&mut state, ticket) {
                 return Ok(SlotGuard { slot: self });
             }
@@ -447,14 +471,8 @@ impl Slot {
             if remaining.is_zero() {
                 return Err(self.abandon(&mut state, ticket, budget));
             }
-            let (next, timed_out) = self.available.wait_timeout_recover(state, remaining);
+            let (next, _timed_out) = self.available.wait_timeout_recover(state, remaining);
             state = next;
-            if timed_out.timed_out() {
-                if self.claim(&mut state, ticket) {
-                    return Ok(SlotGuard { slot: self });
-                }
-                return Err(self.abandon(&mut state, ticket, budget));
-            }
         }
     }
 
@@ -496,6 +514,16 @@ impl Slot {
         IpcError::Timeout {
             deadline_ms: u64::try_from(budget.as_millis()).unwrap_or(u64::MAX),
         }
+    }
+
+    /// Drop `ticket` from the queue and report cancellation.
+    ///
+    /// Mirrors [`Slot::abandon`], waking later ticket holders so a cancelled
+    /// waiter does not starve them.
+    fn cancel_wait(&self, state: &mut SlotState, ticket: u64) -> IpcError {
+        state.waiters.retain(|waiting| *waiting != ticket);
+        self.available.notify_all();
+        IpcError::Cancelled
     }
 }
 
@@ -582,13 +610,15 @@ impl Session {
     /// operation entered this wait, reported by an expiry so the diagnostic
     /// names the configured period rather than zero. Expiry reports
     /// `IpcError::Timeout` so the entrypoint maps it to the operation's timeout
-    /// SQLSTATE.
+    /// SQLSTATE. A set `cancelled` flag wakes the waiter and reports
+    /// `IpcError::Cancelled` promptly, without taking the slot.
     pub(crate) fn acquire_until(
         &self,
         deadline: Instant,
         budget: Duration,
+        cancelled: Option<&AtomicBool>,
     ) -> Result<SlotGuard<'_>, IpcError> {
-        self.slot.acquire_until(deadline, budget)
+        self.slot.acquire_until(deadline, budget, cancelled)
     }
 
     /// Take the data round-trip slot without waiting.
@@ -624,7 +654,20 @@ impl Session {
     /// Returns whether a queued request matched. A request that already holds
     /// the slot is targeted through the in-flight record instead.
     pub(crate) fn cancel_queued(&self, target: CancelTarget) -> bool {
-        self.queued.cancel(target)
+        let flags = self.queued.matched_flags(target);
+        if flags.is_empty() {
+            return false;
+        }
+        // Set the flags and wake the slot waiters under the slot state lock,
+        // so a waiter cannot check the flag and then sleep past the wakeup.
+        // The queued-entries lock is already released, so there is no lock
+        // order cycle.
+        let _state = lock(&self.slot.state);
+        for flag in &flags {
+            flag.store(true, Ordering::Release);
+        }
+        self.slot.available.notify_all();
+        true
     }
 
     pub(crate) fn is_dead(&self) -> bool {
@@ -1269,6 +1312,7 @@ mod tests {
             .acquire_until(
                 Instant::now() + Duration::from_millis(50),
                 Duration::from_millis(50),
+                None,
             )
             .expect_err("a held slot must expire the caller's deadline");
 
