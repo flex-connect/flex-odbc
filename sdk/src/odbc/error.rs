@@ -100,6 +100,9 @@ pub enum SqlOk {
     NoData,
     /// `SQL_NEED_DATA` with no diagnostic record.
     NeedData,
+    /// The domain already recorded the return code and any diagnostic records
+    /// on the handle's sink; the FFI edge returns `code` unchanged.
+    Recorded(SQLRETURN),
 }
 
 /// Post the outcome's diagnostics, apply its fate, and return the SQL code.
@@ -164,6 +167,7 @@ fn finish_with_fate(
             diags.record_return(SQL_NEED_DATA);
             SQL_NEED_DATA
         }
+        Ok(SqlOk::Recorded(return_code)) => return_code,
         Err(error) => {
             diags.set(error.state, error.native, error.message.as_ref());
             on_error(&error);

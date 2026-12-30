@@ -706,7 +706,7 @@ fn callers_use_intent_methods() {
             &["catalog", ".", "into_result_set", "("],
         ),
         (
-            "sdk/src/odbc/ffi/statement/fetch.rs",
+            "sdk/src/odbc/stmt/fetch.rs",
             &["result_set", ".", "column_names", "("],
         ),
         (

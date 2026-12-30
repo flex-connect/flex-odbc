@@ -29,6 +29,7 @@ pub mod result_set;
 mod setup_glue;
 pub mod sql_normalize;
 pub mod statement_text;
+mod stmt;
 pub mod type_info;
 
 pub use crate::odbc_types::*;
