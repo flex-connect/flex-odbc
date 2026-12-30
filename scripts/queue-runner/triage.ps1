@@ -587,8 +587,8 @@ function Get-TriageGatePlan([string[]]$Paths) {
         return [pscustomobject]@{ Kind = 'full'; TimeoutMinutes = 20; Command = $gateCommand }
     }
     # Mirror scripts/gate.ps1 Test-DocsOnly: docs/ and *.md outside the tooling
-    # and configuration directories, minus docs files that Rust tests read and
-    # any path under a Rust-surface directory.
+    # and configuration directories (including CLAUDE.md), minus docs files that
+    # Rust tests read and any path under a Rust-surface directory.
     $docsOnly = $true
     $rustSurfacePrefixes = @(
         'sdk/', 'crates/', 'proto/', 'test-harness/',
@@ -620,8 +620,9 @@ function Get-TriageGatePlan([string[]]$Paths) {
             break
         }
         if ($path -like 'docs/*') { continue }
-        if ($path -like '.claude/*' -or $path -like 'config/*' -or
-            $path -like 'scripts/*' -or $path -like '.github/*') {
+        if ($path -like '.claude/*' -or $path -eq 'CLAUDE.md' -or
+            $path -like 'config/*' -or $path -like 'scripts/*' -or
+            $path -like '.github/*') {
             $docsOnly = $false
             break
         }

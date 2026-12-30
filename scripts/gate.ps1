@@ -456,6 +456,7 @@ function Get-ScriptSelfTestPlan {
         [pscustomobject]@{ Script = 'scripts/queue-proposer.ps1'; Switch = '-SelfTest' },
         [pscustomobject]@{ Script = 'scripts/queue-control.ps1'; Switch = '-SelfTest' },
         [pscustomobject]@{ Script = 'scripts/check-fixture-freeze.ps1'; Switch = '-SelfTest' },
+        [pscustomobject]@{ Script = 'scripts/check-risky-diff.ps1'; Switch = '-SelfTest' },
         [pscustomobject]@{ Script = 'scripts/pr-state.ps1'; Switch = '-SelfTest' },
         [pscustomobject]@{ Script = 'scripts/queue-usage.ps1'; Switch = '-SelfTest' },
         [pscustomobject]@{ Script = 'scripts/queue-monitor.ps1'; Switch = '-SelfTest' },
@@ -988,6 +989,7 @@ function Invoke-GateSelfTests {
             @{ Script = 'scripts/queue-proposer.ps1'; Switch = '-SelfTest' },
             @{ Script = 'scripts/queue-control.ps1'; Switch = '-SelfTest' },
             @{ Script = 'scripts/check-fixture-freeze.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/check-risky-diff.ps1'; Switch = '-SelfTest' },
             @{ Script = 'scripts/pr-state.ps1'; Switch = '-SelfTest' },
             @{ Script = 'scripts/queue-usage.ps1'; Switch = '-SelfTest' },
             @{ Script = 'scripts/queue-monitor.ps1'; Switch = '-SelfTest' },
@@ -1008,7 +1010,7 @@ function Invoke-GateSelfTests {
                     }))
             })
         Assert-Gate 'script-plan-commands' ($missingCommands.Count -eq 0) ("missing commands: " + (($missingCommands | ForEach-Object { "$($_.Script) $($_.Switch)" }) -join ', '))
-        Assert-Gate 'script-plan-command-count' ($planCommands.Count -eq 15) ("expected 15 script self-test commands; got $($planCommands.Count)")
+        Assert-Gate 'script-plan-command-count' ($planCommands.Count -eq 16) ("expected 16 script self-test commands; got $($planCommands.Count)")
         Assert-Gate 'script-plan-psscriptanalyzer' ([bool]$scriptPlan.RunPSScriptAnalyzer) 'the script self-test plan must run PSScriptAnalyzer'
     }
     $badRunner = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-bad-runner-' + [guid]::NewGuid().ToString('N') + '.ps1')
