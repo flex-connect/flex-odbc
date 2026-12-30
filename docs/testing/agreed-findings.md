@@ -159,7 +159,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
 - **Resolved.** task Q4, fixture commit `53985fa3`
   (`test-harness/tests/grpc_idle_reuse.rs`).
 
-### Q5 — medium — `Q-TAUT` — `code-path` — open
+### Q5 — medium — `Q-TAUT` — `code-path` — resolved
 
 - **Evidence.** `test-harness/tests/function_baseline_replay.rs:105-128`
   (`explicit_pending_entries_still_fail_replay` asserts only
@@ -177,7 +177,15 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   `PENDING_REPLAY`.
 - **Scope.** One reviewable PR (`test-harness/tests/function_baseline_replay.rs`,
   `test-harness/src/function_baseline_replay.rs`).
-- **Status.** open.
+- **Status.** resolved.
+- **Resolved.** Fixture commits `ab4e5476`, `1386cb66`, and `a11754ba`;
+  `explicit_pending_entries_still_fail_replay` asserts the step-mismatch prefix
+  and failing step, and compares call/return/SQLSTATE against the structured
+  expected failure on every `PENDING_REPLAY` entry. The mock sidecar now models
+  the seven-column IRD query so the five IRD entries reach their documented
+  LengthPtr deviation; `bind_parameter_execute_output_guid` stays pending with
+  its documented expected failure (SQLExecute, SQL_ERROR, HY000) until the mock
+  procedure output and Java sample land.
 
 ### Q6 — medium — `Q-TIER` — `code-path` — resolved
 
