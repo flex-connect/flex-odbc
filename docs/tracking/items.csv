@@ -4,7 +4,6 @@ G7-12,grooming,open,workflow,medium,L,2026-12-27,the primary-checkout guard cove
 G7-13,grooming,open,workflow,medium,L,2026-12-27,permission deny rules are prefix-based and the committed allow list is broad,,,"PT-06, PT-21",2026-12-27
 G7-17,grooming,open,workflow,medium,L,2026-12-27,no fast in-loop feedback and no turn budgets,,,"PT-06, PT-21",2026-12-27
 G7-22,grooming,open,workflow,medium,L,2026-12-27,"""read-only"" roles have write-capable shells",,,"PT-06, PT-21",2026-12-27
-G7-23,grooming,open,workflow,medium,L,2026-12-27,no server-side protection for the agent rulebook and CI,,,"PT-06, PT-21",2026-12-27
 G8-30,grooming,open,architecture,medium,L,2026-12-27,core flows need the ABI plus gRPC to test,,,PT-22,2026-12-27
 DEF-2026-12-24-perf-ci-stage2-compare-enforce,def,open,ci,medium,M,2026-12-24,CI perf job Stage 2 compare/enforce landed; Stage 3 required-check promotion remains,,,,2026-12-27
 DOC1,issue,open,docs,low,S,2026-12-28,"Repository folder layout is undocumented for several top-level and docs folders, slowing agent navigation",,,,2026-12-28
@@ -53,7 +52,6 @@ W19,issue,open,workflow,low,M,2026-12-27,`Test-ReviewerTreeUnchanged` accepts `o
 W20,issue,open,workflow,low,L,2026-12-27,`task-architect.md` follow-up says recovery; code routes to the architect repair brief,,,"PT-06, PT-20",2026-12-27
 W21,issue,open,workflow,low,M,2026-12-27,`queue-lanes.md:1518-1527` stale staging text,,,PT-20,2026-12-27
 W22,issue,open,workflow,low,M,2026-12-27,`Get-TriageFixRefusal` does not forbid the CodeQL dismissal policy,,,PT-20,2026-12-27
-W26,issue,open,workflow,low,M,2026-12-27,CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1`,,,PT-20,2026-12-27
 W27,issue,open,workflow,low,M,2026-12-27,`CONTRIBUTING.md` tells contributors to use `.worktrees/lane<N>`,,,PT-20,2026-12-27
 W28,issue,open,workflow,low,M,2026-12-27,`CLAUDE.md` clippy command omits `--exclude flex-odbc-perf`,,,PT-20,2026-12-27
 W29,issue,open,workflow,low,L,2026-12-27,PR template and `task-reviewer.md` still say record deferrals in `docs/deferred.md`,,,"PT-06, PT-20",2026-12-27
@@ -121,6 +119,7 @@ F32,issue,resolved,architecture,medium,M,2026-12-27,"The default `tsql` profile 
 G3-2,grooming,resolved,memory,medium,M,2026-12-27,`release_cursor` keeps the dead cursor's page after a fatal transport failure,G3-2,,PT-08,2026-12-29
 G5-17,grooming,resolved,ffi,medium,M,2026-12-27,parent teardown child-check/remove window is not locally atomic,,,PT-19,2026-12-29
 G6-9,grooming,resolved,security,medium,M,2026-12-27,"auth after a 64 MiB decode, no connection cap, session before TLS",,,PT-11,2026-12-29
+G7-23,grooming,resolved,workflow,medium,L,2026-12-27,no server-side protection for the agent rulebook and CI,,,"PT-06, PT-21",2026-12-30
 M10,issue,resolved,memory,medium,M,2026-12-27,"A fetch raises the statement diagnostic cap to `fetch_record_cap`, up to 262,140 records; they stay until the next statement call.",,,"PT-15, PT-25",2026-12-29
 P16,issue,resolved,performance,medium,M,2026-12-27,A bound fetch allocates a `DiagSink` per row.,,,PT-15,2026-12-29
 P17,issue,resolved,performance,medium,M,2026-12-27,GUID→character rendering allocates per byte.,,,"PT-15, PT-24",2026-12-28
@@ -187,6 +186,7 @@ T10,issue,resolved,concurrency,low,M,2026-12-27,`enumerate::establish` lacks the
 T4,issue,resolved,concurrency,low,M,2026-12-27,`trace::WRITER_MUTEX` held across file I/O,T4,,PT-29,2026-12-28
 T8,issue,resolved,concurrency,low,M,2026-12-27,Mock `report_line`/`record_connection_string` append race,,,PT-29,2026-12-28
 T9,issue,resolved,concurrency,low,M,2026-12-27,`Channel::reserve_notice` bypasses `stop_claim`,refactor-t9-reserve-notice-stop-claim,,PT-29,2026-12-28
+W26,issue,resolved,workflow,low,M,2026-12-27,CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1`,,,PT-20,2026-12-30
 W31,issue,resolved,workflow,low,M,2026-12-27,"`fuzz`, `installer/custom-action`, and `tools/dm-proxy` are outside the workspace lints",,,PT-20,2026-12-30
 G1,grooming,resolved,tooling,,,2026-12-27,stale-DEF warning for `DEF-2026-12-24-perf-mock-dm-baseline-stale`,,,,2026-12-27
 G5,grooming,resolved,docs,,,2026-12-27,roadmap Phase 12 drift,,,,2026-12-27

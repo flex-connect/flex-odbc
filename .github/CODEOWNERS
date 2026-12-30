@@ -5,6 +5,7 @@
 CLAUDE.md @xsgao-github
 .github/workflows/ @xsgao-github
 scripts/queue-*.ps1 @xsgao-github
+scripts/queue-runner/ @xsgao-github
 proto/ @xsgao-github
 sdk/src/odbc/ffi/ @xsgao-github
 deny.toml @xsgao-github
