@@ -187,6 +187,9 @@ function Get-TrackingViews {
             ("### {0} — {1} — {2}" -f $item.Id, $item.Title, (Get-TrackingStatusText -Item $item)),
             ("- Function: {0}" -f (Get-TrackingFunction -Item $item)),
             ("- Needed: {0}" -f (Get-TrackingSummary -Item $item)),
+            # The id-only Detail anchor is dashboard-only: backlog_scan.py
+            # resolves it to the GitHub heading slug in memory and validates
+            # the written id-only anchor, target path, and heading.
             ("- Detail: ``docs/deferred/archive/{0}.md#{1}``" -f $month, $item.Id.ToLowerInvariant())
         ) -join "`n"
         $openEntries.Add($entry)

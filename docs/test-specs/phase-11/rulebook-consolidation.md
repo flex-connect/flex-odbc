@@ -749,7 +749,13 @@ out-of-queue PR on a rejected prefix has no owner.
   characters, letters/digits/hyphens, no leading or trailing hyphen. On a
   same-date collision, append `-2`, `-3`, ... in original file order. The ID is
   assigned once and never changes; resolving an item keeps its ID. The archive
-  anchor is the lowercase ID (`#def-2026-12-18-oauth-token-buffers`).
+  anchor is the lowercase ID (`#def-2026-12-18-oauth-token-buffers`) and is
+  dashboard-only: GitHub's heading slug includes the full heading text (title
+  and status), so the written anchor does not match GitHub. The dashboard
+  resolves the id-only anchor to the GitHub heading slug in memory when
+  linking, and `tools/backlog-dashboard/backlog_scan.py` validates the written
+  anchor (id-only form, target path exists, target file has a
+  `### <ID> — ...` heading).
 - `function:` tag: `- Function: <tag>`. Use the ODBC function name when the
   item's `##` section names one (`## SQLGetData (Phase 2)` → `SQLGetData`;
   `## SQLParamData / SQLPutData (Phase 3)` → `SQLParamData, SQLPutData`;
@@ -833,13 +839,19 @@ Each open item is exactly four lines:
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-18-oauth-token-buffers`
 ```
 
+The `- Detail:` anchor in the example is the lowercase ID, not GitHub's
+heading slug (the slug includes the title and status); it is dashboard-only
+per §7.2.
+
 - Heading: ID, original title (truncated to 60 characters with `…` if longer),
   and the original status (`open` or the original non-resolved status).
 - `- Function:` per §7.2.
 - `- Needed:` the original `Needed` text condensed to one line, truncated to
   100 characters with `…` if longer. If the item has no `Needed` line, use its
   last `Status:`/`Decision:`/`Residual:` line condensed the same way.
-- `- Detail:` the archive path and anchor.
+- `- Detail:` the archive path and lowercase-ID anchor (dashboard-only per
+  §7.2; the written anchor is validated in id-only form, and the dashboard
+  resolves it to the GitHub heading slug in memory when linking).
 - Hard cap: `(Get-Item docs/deferred/open.md).Length` < 30,720. If the file is
   over, shorten titles to 40 characters and `Needed` to 80 characters; if still
   over, drop the `Needed` line and keep the heading, `Function`, and `Detail`.
