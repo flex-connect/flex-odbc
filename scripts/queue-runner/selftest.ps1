@@ -3993,6 +3993,13 @@ function Invoke-ToolingSelfTests {
     $contributingPlan = Get-TriageGatePlan @('CONTRIBUTING.md')
     Assert-TlEqual ([string]$contributingPlan.Kind) 'full' 'triage-gate-scope' 'CONTRIBUTING.md is a full change'
 
+    $claudePlan = Get-TriageGatePlan @('CLAUDE.md')
+    Assert-TlEqual ([string]$claudePlan.Kind) 'full' 'triage-gate-scope' 'CLAUDE.md is a full change'
+    Assert-TlEqual ([int]$claudePlan.TimeoutMinutes) 20 'triage-gate-scope' 'the CLAUDE.md cap is twenty minutes'
+
+    $docsClaudePlan = Get-TriageGatePlan @('docs/a.md', 'CLAUDE.md')
+    Assert-TlEqual ([string]$docsClaudePlan.Kind) 'full' 'triage-gate-scope' 'docs with CLAUDE.md is a full change'
+
     foreach ($rustSurfaceDoc in @(
             'sdk/README.md',
             'test-harness/README.md',
