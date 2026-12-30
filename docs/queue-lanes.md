@@ -1169,9 +1169,17 @@ Queue agents do not rebase, replay, cherry-pick onto `origin/main`,
 `git update-ref`, or recreate the branch. If the gate fails only because of
 drift on `main`, they stop and report it. Low review findings are fixed in one
 batch and do not start another reviewer pass; medium or higher findings, and
-`security:` findings, still re-review. `scripts/gate.ps1` reuses a prior green
-Rust result when only documentation changed since that green tree, and logs
-the reuse.
+`security:` findings, still re-review. `scripts/gate.ps1` runs its docs
+pre-checks concurrently with the Rust build (the test suite runs after the docs
+checks finish), skips the Rust gate for
+a docs-only or scripts-only diff (scripts-only runs the CI script self-tests;
+`-Full` forces the full gate), and reuses a prior green Rust tier when only
+documentation or scripts changed since that green tree, and logs the reuse.
+The cache `.local/gate-last-green.json` records per-tier results under
+`tiers.rust` (with the top-level fields as a fallback); any Rust-surface path
+(`sdk/`, `crates/`, `proto/`, `test-harness/`, `samples/rust-sample/`,
+`test-data/`, `config/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`,
+and Rust-read docs) forces the full gate.
 
 
 The G3-3 investigation, the five reliability changes landed from it, and the
@@ -1369,7 +1377,11 @@ event instead of spawning another child.
   the gate authority and runs the gate on the committed tip in a child process.
   The gate is scoped to the fix's changed paths: a docs change gets 5 minutes
   and `gate.ps1 -Base origin/main` (its docs-only self-detection skips Rust), a
-  Java sample change gets 12 minutes and the CI test step
+  scripts-only change (only `scripts/` and non-Rust-read `docs/`, with at least
+  one `scripts/` path) gets 10 minutes and the same
+  `gate.ps1 -Base origin/main` command (its scripts-only self-detection skips
+  Rust and runs the CI script self-tests), a Java sample change gets 12 minutes
+  and the CI test step
   `mvn -B -f samples/java-sample/pom.xml verify`, and anything else, including
   an empty or mixed list, gets the full D3 gate with 20 minutes. The runner
   also verifies that the commit exists, descends from the
