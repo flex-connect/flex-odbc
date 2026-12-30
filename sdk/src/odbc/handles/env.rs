@@ -2504,7 +2504,8 @@ mod tests {
             .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows\System32\cmd.exe"));
         // Copy the shell into the temp directory so the launch-path DACL check
         // accepts it (the system copy grants write to package principals).
-        let failing = temp.path().join("failing-sidecar.exe");
+        let failing =
+            crate::platform::security::long_temp_path(temp.path()).join("failing-sidecar.exe");
         std::fs::copy(&cmd, &failing).expect("copy the shell");
         key.set(
             crate::config::REGISTRY_SIDECAR_LAUNCH_EXECUTABLE,
@@ -3011,7 +3012,8 @@ mod tests {
         let cmd = std::env::var_os("ComSpec")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows\System32\cmd.exe"));
-        let failing = temp.path().join("failing-sidecar.exe");
+        let failing =
+            crate::platform::security::long_temp_path(temp.path()).join("failing-sidecar.exe");
         std::fs::copy(&cmd, &failing).expect("copy the shell");
         key.set(
             crate::config::REGISTRY_SIDECAR_LAUNCH_EXECUTABLE,

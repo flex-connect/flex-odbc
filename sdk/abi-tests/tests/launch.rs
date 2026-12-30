@@ -256,7 +256,7 @@ fn launch_success_allocates_and_connects() {
 fn launch_missing_executable_is_host_only_im001() {
     let missing = {
         let dir = tempfile::tempdir().expect("tempdir");
-        dir.path().join("missing.exe")
+        long_temp_path(dir.path()).join("missing.exe")
     };
     let fixture = DriverConfigFixture::launch_mode(&missing, LAUNCH_ARGS_TEMPLATE);
     let library = open_library();

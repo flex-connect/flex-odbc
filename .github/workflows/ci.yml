@@ -590,6 +590,62 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-debug-
 
+      # The launch-path check walks the executable's immediate parent and every
+      # ancestor up to the volume root (ADR 0042). The runner workspace and
+      # temp tree inherit a broader DACL from the data volume, so pin the
+      # directories the launch-path tests walk to the accepted principals. The
+      # ACEs are inheritable so files and directories created after this step
+      # (cargo outputs, tempdirs) inherit the accepted principals instead of an
+      # empty DACL.
+      - name: Restrict the launch directory DACLs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $full = [System.Security.AccessControl.FileSystemRights]::FullControl
+          $allow = [System.Security.AccessControl.AccessControlType]::Allow
+          $inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+          $propagate = [System.Security.AccessControl.PropagationFlags]::None
+          $current = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+          $system = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+          $admins = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+          $workspace = (Get-Location).Path
+          $directories = [System.Collections.Generic.List[string]]::new()
+          function Add-DirectoryChain([string]$start) {
+            $cursor = $start
+            while ($cursor) {
+              if (-not $directories.Contains($cursor)) { [void]$directories.Add($cursor) }
+              $parent = Split-Path -Parent $cursor
+              if (-not $parent -or $parent -eq $cursor) { break }
+              $cursor = $parent
+            }
+          }
+          Add-DirectoryChain $workspace
+          Add-DirectoryChain (Join-Path $workspace "target\debug")
+          $volumeRoot = [System.IO.Path]::GetPathRoot($workspace)
+          if ($env:TEMP -and $env:TEMP.StartsWith($volumeRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+            if (-not $directories.Contains($env:TEMP)) { [void]$directories.Add($env:TEMP) }
+          }
+          foreach ($path in $directories) {
+            if (-not (Test-Path -LiteralPath $path -PathType Container)) { continue }
+            $acl = Get-Acl -LiteralPath $path
+            $acl.SetAccessRuleProtection($true, $false)
+            foreach ($rule in @($acl.Access)) {
+              [void]$acl.RemoveAccessRule($rule)
+            }
+            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($current, $full, $inherit, $propagate, $allow))
+            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($system, $full, $inherit, $propagate, $allow))
+            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($admins, $full, $inherit, $propagate, $allow))
+            try {
+              Set-Acl -LiteralPath $path -AclObject $acl
+            } catch {
+              if ($path -eq $volumeRoot) {
+                Write-Host "skipping volume root $path`: $($_.Exception.Message)"
+              } else {
+                throw
+              }
+            }
+          }
+
       - name: Workspace member coverage guard
         shell: pwsh
         run: |
@@ -1004,18 +1060,34 @@ jobs:
           # The launch-path check also walks the executable's immediate parent
           # and every ancestor up to the volume root (ADR 0042). The runner
           # workspace inherits a broader DACL from the data volume, so pin the
-          # launch tree's directories to the same accepted principals.
+          # launch tree's directories to the same accepted principals. The ACEs
+          # are inheritable so files and directories created after this step
+          # (cargo outputs, tempdirs) inherit the accepted principals instead
+          # of an empty DACL.
+          $full = [System.Security.AccessControl.FileSystemRights]::FullControl
+          $allow = [System.Security.AccessControl.AccessControlType]::Allow
+          $inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+          $propagate = [System.Security.AccessControl.PropagationFlags]::None
+          $current = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
           $system = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18')
           $admins = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
-          $directories = @()
-          $cursor = (Get-Location).Path
-          while ($cursor) {
-            $directories += $cursor
-            $parent = Split-Path -Parent $cursor
-            if (-not $parent -or $parent -eq $cursor) { break }
-            $cursor = $parent
+          $workspace = (Get-Location).Path
+          $directories = [System.Collections.Generic.List[string]]::new()
+          function Add-DirectoryChain([string]$start) {
+            $cursor = $start
+            while ($cursor) {
+              if (-not $directories.Contains($cursor)) { [void]$directories.Add($cursor) }
+              $parent = Split-Path -Parent $cursor
+              if (-not $parent -or $parent -eq $cursor) { break }
+              $cursor = $parent
+            }
           }
-          $directories += (Join-Path (Get-Location).Path "target\debug")
+          Add-DirectoryChain $workspace
+          Add-DirectoryChain (Join-Path $workspace "target\debug")
+          $volumeRoot = [System.IO.Path]::GetPathRoot($workspace)
+          if ($env:TEMP -and $env:TEMP.StartsWith($volumeRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+            if (-not $directories.Contains($env:TEMP)) { [void]$directories.Add($env:TEMP) }
+          }
           foreach ($path in $directories) {
             if (-not (Test-Path -LiteralPath $path -PathType Container)) { continue }
             $acl = Get-Acl -LiteralPath $path
@@ -1023,10 +1095,18 @@ jobs:
             foreach ($rule in @($acl.Access)) {
               [void]$acl.RemoveAccessRule($rule)
             }
-            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($current, $full, $allow))
-            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($system, $full, $allow))
-            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($admins, $full, $allow))
-            Set-Acl -LiteralPath $path -AclObject $acl
+            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($current, $full, $inherit, $propagate, $allow))
+            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($system, $full, $inherit, $propagate, $allow))
+            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($admins, $full, $inherit, $propagate, $allow))
+            try {
+              Set-Acl -LiteralPath $path -AclObject $acl
+            } catch {
+              if ($path -eq $volumeRoot) {
+                Write-Host "skipping volume root $path`: $($_.Exception.Message)"
+              } else {
+                throw
+              }
+            }
           }
 
       - name: Harness and SDK conformance tests (mock sidecar)
