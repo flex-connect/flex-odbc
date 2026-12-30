@@ -2475,6 +2475,322 @@ Start-Sleep -Milliseconds 100
             $script:ScriptRoot = $savedLockScriptRoot
             $script:MonitorRepairState = @{}
         }
+
+        # --- repair-verify-* -------------------------------------------------
+        # W36: the dirty refusal after a repair must name the dirty paths, the
+        # repair commit, and the repair worktree, keep the worktree and temp
+        # branch for inspection, and leave the task branch and queue untouched.
+        # Hermetic: temp repos, a stub queue-control.ps1, and a stub
+        # Invoke-Claude that commits in the repair worktree and returns the
+        # strict JSON verdict. The tracked agent brief is never deleted by the
+        # monitor.
+        $savedVerifyRepoRoot = $script:RepoRoot
+        $savedVerifyMonitorScriptRoot = $script:MonitorScriptRoot
+        $savedVerifyScriptRoot = $script:ScriptRoot
+        $savedVerifyClaudePath = $script:ClaudePath
+        $savedVerifyInvokeClaude = $null
+        $existingVerifyInvokeClaude = Get-Command -Name Invoke-Claude -CommandType Function -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($existingVerifyInvokeClaude) { $savedVerifyInvokeClaude = $existingVerifyInvokeClaude.ScriptBlock }
+        $verifyRoot = Join-Path $testDir 'repair-verify'
+        New-Item -ItemType Directory -Force -Path $verifyRoot | Out-Null
+        $verifyScripts = Join-Path $verifyRoot 'scripts'
+        New-Item -ItemType Directory -Force -Path $verifyScripts | Out-Null
+        $verifyControlLog = Join-Path $verifyScripts 'queue-control-calls.log'
+        $verifyControlStub = @'
+param(
+    [string]$QueuePath = '',
+    [string]$MarkReady = '',
+    [string]$Unblock = '',
+    [string]$Detail = '',
+    [string]$RepoRoot = '',
+    [Parameter(ValueFromRemainingArguments = $true)]$Rest = @()
+)
+$line = @($MarkReady, $Unblock, $Detail, $QueuePath, ($Rest -join ' ')) -join "`t"
+Add-Content -LiteralPath (Join-Path $PSScriptRoot 'queue-control-calls.log') -Value $line -Encoding utf8
+if ($Unblock) { Write-Output ("unblocked {0}" -f $Unblock) }
+else { Write-Output ("marked ready {0}" -f $MarkReady) }
+exit 0
+'@
+        Set-Content -LiteralPath (Join-Path $verifyScripts 'queue-control.ps1') -Value $verifyControlStub -Encoding utf8
+
+        function Get-VerifyControlCalls {
+            if (-not (Test-Path -LiteralPath $verifyControlLog)) { return @() }
+            @(Get-Content -LiteralPath $verifyControlLog | Where-Object { $_ } | ForEach-Object {
+                    $p = ([string]$_) -split "`t"
+                    [pscustomobject]@{
+                        MarkReady = if ($p.Count -gt 0) { $p[0] } else { '' }
+                        Unblock = if ($p.Count -gt 1) { $p[1] } else { '' }
+                        Detail = if ($p.Count -gt 2) { $p[2] } else { '' }
+                        QueuePath = if ($p.Count -gt 3) { $p[3] } else { '' }
+                    }
+                })
+        }
+
+        function Reset-VerifyStub {
+            if (Test-Path -LiteralPath $verifyControlLog) { Remove-Item -LiteralPath $verifyControlLog -Force }
+            $script:MonitorRepairState = @{}
+        }
+
+        function New-VerifyRepo([string]$Repo, [string]$Branch, [bool]$TrackedBrief) {
+            [void](New-MechRepo $Repo)
+            if ($TrackedBrief) {
+                [void](Add-MechCommit $Repo 'add repair agent brief' '.claude/agents/queue-repair.md' 'queue-repair agent brief')
+            }
+            & git -C $Repo checkout -q -b $Branch 2>$null | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "could not create branch $Branch in $Repo" }
+            [void](Add-MechCommit $Repo 'task work' 'sdk/work.txt' 'work')
+            & git -C $Repo checkout -q main 2>$null | Out-Null
+        }
+
+        function Add-VerifyPrimaryBrief([string]$Repo, [string]$Content) {
+            $path = Join-Path $Repo '.claude\agents\queue-repair.md'
+            $dir = Split-Path -Parent $path
+            if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+            Set-Content -LiteralPath $path -Value $Content -Encoding utf8
+        }
+
+        function Write-VerifyQueue([string]$Case, $Task) {
+            $dir = Join-Path $verifyRoot $Case
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            $q = Join-Path $dir 'tasks.json'
+            Write-MonitorJson $q ([pscustomobject]@{ version = 1; tasks = @($Task) })
+            $q
+        }
+
+        function Invoke-VerifyPass([string]$QueueFile, [string]$RepoDir) {
+            $script:RepoRoot = $RepoDir
+            $out = @(Invoke-MonitorPass -Path $QueueFile -Lanes @(1) -DryRun $false -NoRepair $false -NoRefill $true `
+                    -RepairCooldownMinutes 30 -RepairMaxAttempts 2 -RepairTimeoutMinutes 60 `
+                    -Threshold 2 -Count 2 -CooldownMinutes 15 -MaxCooldownMinutes 240 -PrimaryRoot $RepoDir)
+            [string]$out[-1]
+        }
+
+        function New-VerifyStubConfig([bool]$Dirty) {
+            [pscustomobject]@{
+                CommitPath = 'scripts/queue-monitor.ps1'
+                CommitContent = 'repair stub fix'
+                Message = 'repair stub fix'
+                Gate = 'pass'
+                DirtyTrackedPath = if ($Dirty) { 'scripts/queue-monitor.ps1' } else { '' }
+                DirtyTrackedContent = 'uncommitted tracked edit'
+                DirtyUntrackedPath = if ($Dirty) { 'scratch/untracked.txt' } else { '' }
+                DirtyUntrackedContent = 'untracked artifact'
+                Commit = ''
+                Worktree = ''
+                AgentCopyPresent = $false
+            }
+        }
+
+        $verifyStub = {
+            param(
+                [string]$Brief,
+                [int]$TimeoutMinutes,
+                [string]$TaskId = '',
+                [int]$StageTimeoutMinutes = 0,
+                [string]$PermissionMode = 'acceptEdits',
+                [string[]]$DisallowedTools = @(),
+                [string]$Agent = '',
+                [string]$Label = 'architect',
+                [switch]$AbortWhenNotBlocked
+            )
+            $cfg = $script:RepairTestStub
+            if ($null -eq $cfg) { throw 'repair test stub is not configured' }
+            $repo = [string]$script:RepoRoot
+            $cfg.Worktree = $repo
+            $cfg.AgentCopyPresent = Test-Path -LiteralPath (Join-Path $repo '.claude\agents\queue-repair.md')
+            $full = Join-Path $repo $cfg.CommitPath
+            $dir = Split-Path -Parent $full
+            if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+            Set-Content -LiteralPath $full -Value $cfg.CommitContent -Encoding utf8
+            & git -C $repo add -- $cfg.CommitPath 2>$null | Out-Null
+            & git -C $repo commit -q -m $cfg.Message 2>$null | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "repair stub commit failed in $repo" }
+            $sha = ([string](& git -C $repo rev-parse HEAD 2>$null | Select-Object -First 1)).Trim()
+            $cfg.Commit = $sha
+            if ($cfg.DirtyTrackedPath) {
+                $tracked = Join-Path $repo $cfg.DirtyTrackedPath
+                $trackedDir = Split-Path -Parent $tracked
+                if (-not (Test-Path -LiteralPath $trackedDir)) { New-Item -ItemType Directory -Force -Path $trackedDir | Out-Null }
+                Add-Content -LiteralPath $tracked -Value $cfg.DirtyTrackedContent -Encoding utf8
+            }
+            if ($cfg.DirtyUntrackedPath) {
+                $untracked = Join-Path $repo $cfg.DirtyUntrackedPath
+                $untrackedDir = Split-Path -Parent $untracked
+                if (-not (Test-Path -LiteralPath $untrackedDir)) { New-Item -ItemType Directory -Force -Path $untrackedDir | Out-Null }
+                Set-Content -LiteralPath $untracked -Value $cfg.DirtyUntrackedContent -Encoding utf8
+            }
+            [pscustomobject]@{
+                TimedOut = $false
+                Stdout   = ('{"action":"fixed","reason":"test","commit":"{0}","gate":"{1}"}' -f $sha, $cfg.Gate)
+                Stderr   = ''
+            }
+        }
+
+        try {
+            $script:MonitorScriptRoot = $verifyScripts
+            $script:ScriptRoot = $verifyScripts
+            $script:ClaudePath = Join-Path $verifyRoot 'no-real-claude.exe'
+            $script:RepairTestStub = $null
+            Set-Item -Path function:script:Invoke-Claude -Value $verifyStub -Force
+
+            # --- repair-dirty-refusal -----------------------------------------
+            # A stub commit followed by a tracked modification and an untracked
+            # non-ignored file must refuse with the dirty paths, the repair
+            # commit, and the worktree in the pass line and logs/queue-repair.log.
+            # The worktree and temp branch stay for inspection; the task branch
+            # and queue are untouched.
+            $dirtyRepo = Join-Path $verifyRoot 'repo-dirty'
+            New-VerifyRepo $dirtyRepo 'feat/repair-dirty' $true
+            $dirtyTask = New-MechTask 'mq-repair-dirty' 'feat/repair-dirty' 'triage escalate: needs operator' @(
+                [pscustomobject]@{ at = '2026-12-29T00:00:00Z'; event = 'triage'; detail = 'triage escalate: needs operator' }
+            )
+            $qDirtyRepair = Write-VerifyQueue 'q-repair-dirty' $dirtyTask
+            $dirtyBaseTip = Get-MonitorGitText $dirtyRepo @('rev-parse', 'refs/heads/feat/repair-dirty')
+            $dirtyConfig = New-VerifyStubConfig $true
+            $script:RepairTestStub = $dirtyConfig
+            Reset-VerifyStub
+            $lineDirtyRepair = Invoke-VerifyPass $qDirtyRepair $dirtyRepo
+            $dirtyCommit = [string]$dirtyConfig.Commit
+            Assert-MonitorTrue ($dirtyCommit -match '^[0-9a-f]{7,}$') 'repair-dirty-refusal' 'the repair stub created a commit'
+            $dirtyShort = $dirtyCommit.Substring(0, [Math]::Min(8, $dirtyCommit.Length))
+            $dirtyWorktree = Join-Path $dirtyRepo '.worktrees\queue-repair-mq-repair-dirty'
+            Assert-MonitorTrue ($lineDirtyRepair -match [regex]::Escape('repair left uncommitted changes')) 'repair-dirty-refusal' ("the refusal pass line names the refusal: {0}" -f $lineDirtyRepair)
+            Assert-MonitorTrue ($lineDirtyRepair -match [regex]::Escape($dirtyWorktree)) 'repair-dirty-refusal' ("the refusal pass line names the repair worktree: {0}" -f $lineDirtyRepair)
+            Assert-MonitorTrue ($lineDirtyRepair -match [regex]::Escape($dirtyShort)) 'repair-dirty-refusal' ("the refusal pass line names the repair commit: {0}" -f $lineDirtyRepair)
+            Assert-MonitorTrue ($lineDirtyRepair -match [regex]::Escape('scripts/queue-monitor.ps1')) 'repair-dirty-refusal' ("the refusal pass line names the tracked dirty path: {0}" -f $lineDirtyRepair)
+            Assert-MonitorTrue ($lineDirtyRepair -match [regex]::Escape('scratch/untracked.txt')) 'repair-dirty-refusal' ("the refusal pass line names the untracked dirty path: {0}" -f $lineDirtyRepair)
+            $dirtyRefusalHead = 'repair left uncommitted changes at ' + $dirtyWorktree + ' (commit ' + $dirtyShort + '; kept worktree and branch repair/mq-repair-dirty-'
+            Assert-MonitorTrue ($lineDirtyRepair -match ([regex]::Escape($dirtyRefusalHead) + '\d{8}-\d{6}\): ')) 'repair-dirty-refusal' ("the refusal text matches the documented format: {0}" -f $lineDirtyRepair)
+            $dirtyRepairLogPath = Join-Path (Join-Path (Split-Path -Parent $qDirtyRepair) 'logs') 'queue-repair.log'
+            Assert-MonitorTrue (Test-Path -LiteralPath $dirtyRepairLogPath) 'repair-dirty-refusal' 'the dirty refusal is written to logs/queue-repair.log'
+            $dirtyRepairLog = if (Test-Path -LiteralPath $dirtyRepairLogPath) { [string](Get-Content -Raw -LiteralPath $dirtyRepairLogPath) } else { '' }
+            Assert-MonitorTrue ($dirtyRepairLog -match [regex]::Escape('repair left uncommitted changes')) 'repair-dirty-refusal' 'logs/queue-repair.log records the dirty refusal'
+            Assert-MonitorTrue ($dirtyRepairLog -match [regex]::Escape($dirtyWorktree)) 'repair-dirty-refusal' 'logs/queue-repair.log records the repair worktree path'
+            Assert-MonitorTrue ($dirtyRepairLog -match [regex]::Escape($dirtyShort)) 'repair-dirty-refusal' 'logs/queue-repair.log records the repair commit'
+            Assert-MonitorTrue ($dirtyRepairLog -match [regex]::Escape('scripts/queue-monitor.ps1')) 'repair-dirty-refusal' 'logs/queue-repair.log records the tracked dirty path'
+            Assert-MonitorTrue ($dirtyRepairLog -match [regex]::Escape('scratch/untracked.txt')) 'repair-dirty-refusal' 'logs/queue-repair.log records the untracked dirty path'
+            Assert-MonitorTrue (Test-Path -LiteralPath $dirtyWorktree) 'repair-dirty-refusal' 'a dirty refusal keeps the repair worktree'
+            $dirtyTempText = Get-MonitorGitText $dirtyRepo @('for-each-ref', '--format=%(refname:short)', 'refs/heads/repair/')
+            $dirtyTempBranches = @(($dirtyTempText -split "`n") | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -like 'repair/mq-repair-dirty-*' })
+            Assert-MonitorEqual $dirtyTempBranches.Count 1 'repair-dirty-refusal' 'a dirty refusal keeps the repair temp branch'
+            if ($dirtyTempBranches.Count -eq 1) {
+                Assert-MonitorEqual (Get-MonitorGitText $dirtyRepo @('rev-parse', ('refs/heads/' + $dirtyTempBranches[0]))) $dirtyCommit 'repair-dirty-refusal' 'the kept temp branch points at the repair commit'
+            }
+            $dirtyTipAfter = Get-MonitorGitText $dirtyRepo @('rev-parse', 'refs/heads/feat/repair-dirty')
+            Assert-MonitorEqual $dirtyTipAfter $dirtyBaseTip 'repair-dirty-refusal' 'a dirty refusal leaves the task branch tip unchanged'
+            Assert-MonitorTrue ($dirtyTipAfter -ne $dirtyCommit) 'repair-dirty-refusal' 'a dirty refusal does not move the task branch to the repair commit'
+            $dirtyCalls = @(Get-VerifyControlCalls)
+            Assert-MonitorEqual (@($dirtyCalls | Where-Object { $_.Unblock })).Count 0 'repair-dirty-refusal' 'a dirty refusal does not call -Unblock'
+            Assert-MonitorEqual $dirtyCalls.Count 0 'repair-dirty-refusal' 'a dirty refusal makes no queue-control call'
+            Assert-MonitorTrue $script:MonitorRepairState.ContainsKey('mq-repair-dirty') 'repair-dirty-refusal' 'the dirty refusal records the repair attempt'
+            Assert-MonitorEqual $script:MonitorRepairState['mq-repair-dirty'].Count 1 'repair-dirty-refusal' 'the dirty refusal spends one repair attempt'
+            Write-Host 'PASS repair-dirty-refusal'
+
+            # --- repair-clean-unblocks ----------------------------------------
+            # A clean repair commit touching an allowed path fast-forwards the
+            # task branch, calls -Unblock once with the queue path, and removes
+            # the repair worktree and temp branch.
+            $cleanRepo = Join-Path $verifyRoot 'repo-clean'
+            New-VerifyRepo $cleanRepo 'feat/repair-clean' $false
+            Add-VerifyPrimaryBrief $cleanRepo 'queue-repair agent brief'
+            $cleanTask = New-MechTask 'mq-repair-clean' 'feat/repair-clean' 'triage escalate: needs operator' @(
+                [pscustomobject]@{ at = '2026-12-29T00:00:00Z'; event = 'triage'; detail = 'triage escalate: needs operator' }
+            )
+            $qCleanRepair = Write-VerifyQueue 'q-repair-clean' $cleanTask
+            $cleanBaseTip = Get-MonitorGitText $cleanRepo @('rev-parse', 'refs/heads/feat/repair-clean')
+            $cleanConfig = New-VerifyStubConfig $false
+            $script:RepairTestStub = $cleanConfig
+            Reset-VerifyStub
+            $lineCleanRepair = Invoke-VerifyPass $qCleanRepair $cleanRepo
+            $cleanCommit = [string]$cleanConfig.Commit
+            Assert-MonitorTrue ($cleanCommit -match '^[0-9a-f]{7,}$') 'repair-clean-unblocks' 'the repair stub created a commit'
+            $cleanShort = $cleanCommit.Substring(0, [Math]::Min(8, $cleanCommit.Length))
+            $expectedCleanSuccess = 'repair fixed mq-repair-clean (commit {0}; gate pass); unblocked' -f $cleanShort
+            Assert-MonitorTrue ($lineCleanRepair -match [regex]::Escape($expectedCleanSuccess)) 'repair-clean-unblocks' ("the pass line records the clean success: {0}" -f $lineCleanRepair)
+            $cleanTipAfter = Get-MonitorGitText $cleanRepo @('rev-parse', 'refs/heads/feat/repair-clean')
+            Assert-MonitorEqual $cleanTipAfter $cleanCommit 'repair-clean-unblocks' 'a clean repair moves the task branch to the repair commit'
+            Assert-MonitorTrue ($cleanCommit -ne $cleanBaseTip) 'repair-clean-unblocks' 'the repair commit is new on the task branch'
+            $cleanCalls = @(Get-VerifyControlCalls)
+            Assert-MonitorEqual $cleanCalls.Count 1 'repair-clean-unblocks' 'a clean repair calls queue-control once'
+            Assert-MonitorEqual $cleanCalls[0].Unblock 'mq-repair-clean' 'repair-clean-unblocks' '-Unblock receives the task id'
+            Assert-MonitorEqual $cleanCalls[0].QueuePath $qCleanRepair 'repair-clean-unblocks' '-QueuePath receives the queue path'
+            Assert-MonitorEqual $cleanCalls[0].MarkReady '' 'repair-clean-unblocks' 'a clean repair does not call -MarkReady'
+            Assert-MonitorTrue (-not (Test-Path -LiteralPath (Join-Path $cleanRepo '.worktrees\queue-repair-mq-repair-clean'))) 'repair-clean-unblocks' 'a clean repair removes the repair worktree'
+            $cleanTempText = Get-MonitorGitText $cleanRepo @('for-each-ref', '--format=%(refname:short)', 'refs/heads/repair/')
+            Assert-MonitorTrue ([string]::IsNullOrWhiteSpace($cleanTempText)) 'repair-clean-unblocks' 'a clean repair removes the repair temp branch'
+            Write-Host 'PASS repair-clean-unblocks'
+
+            # --- repair-agent-brief-tracked -----------------------------------
+            # Regression for the tracked .claude/agents/queue-repair.md: the
+            # worktree already has the tracked brief, so the monitor must not
+            # copy it over and must not delete it. The worktree stays clean and
+            # the repair unblocks.
+            $trackedRepo = Join-Path $verifyRoot 'repo-agent-tracked'
+            New-VerifyRepo $trackedRepo 'feat/repair-agent-tracked' $true
+            $trackedTask = New-MechTask 'mq-repair-agent-tracked' 'feat/repair-agent-tracked' 'triage escalate: needs operator' @(
+                [pscustomobject]@{ at = '2026-12-29T00:00:00Z'; event = 'triage'; detail = 'triage escalate: needs operator' }
+            )
+            $qTrackedRepair = Write-VerifyQueue 'q-repair-agent-tracked' $trackedTask
+            $trackedBaseTip = Get-MonitorGitText $trackedRepo @('rev-parse', 'refs/heads/feat/repair-agent-tracked')
+            $trackedConfig = New-VerifyStubConfig $false
+            $script:RepairTestStub = $trackedConfig
+            Reset-VerifyStub
+            $lineTrackedRepair = Invoke-VerifyPass $qTrackedRepair $trackedRepo
+            $trackedCommit = [string]$trackedConfig.Commit
+            Assert-MonitorTrue ($trackedCommit -match '^[0-9a-f]{7,}$') 'repair-agent-brief-tracked' 'the repair stub created a commit'
+            $trackedShort = $trackedCommit.Substring(0, [Math]::Min(8, $trackedCommit.Length))
+            $expectedTrackedSuccess = 'repair fixed mq-repair-agent-tracked (commit {0}; gate pass); unblocked' -f $trackedShort
+            Assert-MonitorTrue ($lineTrackedRepair -match [regex]::Escape($expectedTrackedSuccess)) 'repair-agent-brief-tracked' ("a branch tracking the agent brief still unblocks: {0}" -f $lineTrackedRepair)
+            Assert-MonitorTrue ($lineTrackedRepair -notmatch [regex]::Escape('repair left uncommitted changes')) 'repair-agent-brief-tracked' ("the monitor did not delete the tracked agent brief: {0}" -f $lineTrackedRepair)
+            Assert-MonitorEqual (Get-MonitorGitText $trackedRepo @('rev-parse', 'refs/heads/feat/repair-agent-tracked')) $trackedCommit 'repair-agent-brief-tracked' 'the task branch moves to the repair commit'
+            $trackedCalls = @(Get-VerifyControlCalls)
+            Assert-MonitorEqual $trackedCalls.Count 1 'repair-agent-brief-tracked' 'the tracked-brief repair calls queue-control once'
+            Assert-MonitorEqual $trackedCalls[0].Unblock 'mq-repair-agent-tracked' 'repair-agent-brief-tracked' '-Unblock receives the task id'
+            Assert-MonitorEqual $trackedCalls[0].QueuePath $qTrackedRepair 'repair-agent-brief-tracked' '-QueuePath receives the queue path'
+            Assert-MonitorTrue (-not (Test-Path -LiteralPath (Join-Path $trackedRepo '.worktrees\queue-repair-mq-repair-agent-tracked'))) 'repair-agent-brief-tracked' 'the clean repair removes the worktree'
+            Write-Host 'PASS repair-agent-brief-tracked'
+
+            # --- repair-agent-brief-untracked ---------------------------------
+            # An older branch that does not track the agent brief: the monitor
+            # copies the primary root brief in for the agent and removes its own
+            # copy after, leaving the worktree clean and the repair unblocking.
+            $untrackedRepo = Join-Path $verifyRoot 'repo-agent-untracked'
+            New-VerifyRepo $untrackedRepo 'feat/repair-agent-untracked' $false
+            Add-VerifyPrimaryBrief $untrackedRepo 'queue-repair agent brief'
+            $untrackedTask = New-MechTask 'mq-repair-agent-untracked' 'feat/repair-agent-untracked' 'triage escalate: needs operator' @(
+                [pscustomobject]@{ at = '2026-12-29T00:00:00Z'; event = 'triage'; detail = 'triage escalate: needs operator' }
+            )
+            $qUntrackedRepair = Write-VerifyQueue 'q-repair-agent-untracked' $untrackedTask
+            $untrackedConfig = New-VerifyStubConfig $false
+            $script:RepairTestStub = $untrackedConfig
+            Reset-VerifyStub
+            $lineUntrackedRepair = Invoke-VerifyPass $qUntrackedRepair $untrackedRepo
+            $untrackedCommit = [string]$untrackedConfig.Commit
+            Assert-MonitorTrue ($untrackedCommit -match '^[0-9a-f]{7,}$') 'repair-agent-brief-untracked' 'the repair stub created a commit'
+            Assert-MonitorTrue $untrackedConfig.AgentCopyPresent 'repair-agent-brief-untracked' 'the monitor copies the agent brief into a worktree that lacks it'
+            $untrackedShort = $untrackedCommit.Substring(0, [Math]::Min(8, $untrackedCommit.Length))
+            $expectedUntrackedSuccess = 'repair fixed mq-repair-agent-untracked (commit {0}; gate pass); unblocked' -f $untrackedShort
+            Assert-MonitorTrue ($lineUntrackedRepair -match [regex]::Escape($expectedUntrackedSuccess)) 'repair-agent-brief-untracked' ("the older-branch repair succeeds without a dirty refusal: {0}" -f $lineUntrackedRepair)
+            Assert-MonitorTrue ($lineUntrackedRepair -notmatch [regex]::Escape('repair left uncommitted changes')) 'repair-agent-brief-untracked' 'the monitor removes its own untracked agent-brief copy'
+            Assert-MonitorEqual (Get-MonitorGitText $untrackedRepo @('rev-parse', 'refs/heads/feat/repair-agent-untracked')) $untrackedCommit 'repair-agent-brief-untracked' 'the task branch moves to the repair commit'
+            $untrackedCalls = @(Get-VerifyControlCalls)
+            Assert-MonitorEqual $untrackedCalls.Count 1 'repair-agent-brief-untracked' 'the older-branch repair calls queue-control once'
+            Assert-MonitorEqual $untrackedCalls[0].Unblock 'mq-repair-agent-untracked' 'repair-agent-brief-untracked' '-Unblock receives the task id'
+            Assert-MonitorEqual $untrackedCalls[0].QueuePath $qUntrackedRepair 'repair-agent-brief-untracked' '-QueuePath receives the queue path'
+            Assert-MonitorTrue (Test-Path -LiteralPath (Join-Path $untrackedRepo '.claude\agents\queue-repair.md')) 'repair-agent-brief-untracked' 'the primary root agent brief is left in place'
+            Assert-MonitorTrue (-not (Test-Path -LiteralPath (Join-Path $untrackedRepo '.worktrees\queue-repair-mq-repair-agent-untracked'))) 'repair-agent-brief-untracked' 'the clean repair removes the worktree'
+            Write-Host 'PASS repair-agent-brief-untracked'
+        } finally {
+            if ($savedVerifyInvokeClaude) {
+                Set-Item -Path function:script:Invoke-Claude -Value $savedVerifyInvokeClaude -Force
+            }
+            Remove-Variable -Scope Script -Name RepairTestStub -ErrorAction SilentlyContinue
+            $script:ClaudePath = $savedVerifyClaudePath
+            $script:RepoRoot = $savedVerifyRepoRoot
+            $script:MonitorScriptRoot = $savedVerifyMonitorScriptRoot
+            $script:ScriptRoot = $savedVerifyScriptRoot
+            $script:MonitorRepairState = @{}
+        }
     } finally {
         $script:MonitorRepairState = @{}
         $script:FeederLastAttempt = @{}
