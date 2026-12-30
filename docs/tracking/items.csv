@@ -1,5 +1,4 @@
 id,kind,state,track,priority,effort,date,title,task,pr,plan,updated
-G7-3,grooming,open,workflow,high,L,2026-12-27,the frozen-fixture rule is not enforced on the main delivery path,,,PT-21,2026-12-27
 G7-6,grooming,open,workflow,high,L,2026-12-27,"""one ODBC function per PR"" is the rule, but recent PRs are large bundles",,,PT-21,2026-12-27
 G7-7,grooming,open,workflow,high,M,2026-12-27,"lint guardrails are narrow, and 6 of 11 crates do not opt in",,,PT-20,2026-12-27
 G8-7,grooming,open,architecture,high,L,2026-12-27,"the statement lifecycle is flag soup, not a state machine",,,PT-22,2026-12-27
@@ -43,7 +42,6 @@ G9,grooming,open,wire,low,S,2026-12-27,wire-capabilities rule drift,,,,2026-12-2
 M7,issue,open,memory,low,M,2026-12-27,`Sidecar.deferred` is an unbounded `VecDeque<DeferredNotice>`; teardowns racing one long query queue without a cap.,,,"PT-08, PT-25",2026-12-27
 P25,issue,open,performance,low,M,2026-12-27,The server runs every call on the blocking pool.,,,"PT-15, PT-24",2026-12-27
 Q11,issue,open,testing,low,M,2026-12-27,`replay-scenarios.ps1` waits for a scenario with no timeout,,,PT-30,2026-12-27
-Q12,issue,open,testing,low,L,2026-12-27,`check-fixture-freeze.ps1 -PrBase` is not run in CI,,,"PT-21, PT-30",2026-12-27
 Q13,issue,open,testing,low,L,2026-12-27,Hermetic script self-tests are not in the CI self-test list,,,"PT-21, PT-30",2026-12-27
 Q15,issue,open,testing,low,M,2026-12-27,`tools/dm-proxy` is built in CI but has no tests,,,PT-30,2026-12-27
 Q7,issue,open,testing,low,M,2026-12-27,Two `tools/perf` tests are `#[ignore]` and never run,,,PT-30,2026-12-27
@@ -103,6 +101,7 @@ F29,issue,resolved,architecture,high,S,2026-12-27,"gRPC `DeadlineExceeded` maps 
 G3-3,grooming,resolved,memory,high,M,2026-12-27,"`SQLFreeHandle(STMT)` teardown is fire-and-forget, so server cursors leak",G3-3,,PT-08,2026-12-28
 G3-X1,grooming,resolved,memory,high,M,2026-12-27,`Connection::release` is a second fire-and-forget teardown that leaks a whole server connection,G3-3,,PT-08,2026-12-28
 G7-1,grooming,resolved,workflow,high,L,2026-12-27,"one model reviews its own work, and merges are automatic",,,PT-06,2026-12-30
+G7-3,grooming,resolved,workflow,high,L,2026-12-27,the frozen-fixture rule is not enforced on the main delivery path,,,PT-21,2026-12-30
 G7-8,grooming,resolved,workflow,high,L,2026-12-27,very large source files fight the agent's read and edit tools,G7-8,,PT-23,2026-12-28
 P19,issue,resolved,performance,high,L,2026-12-27,Each cell is copied 2–3 times between the page and the application buffer.,,,PT-07,2026-12-29
 P20,issue,resolved,performance,high,S,2026-12-27,A static cursor requests a page on every fetch even when the rows are already buffered.,,,PT-03,2026-12-28
@@ -180,6 +179,7 @@ P18,issue,resolved,performance,low,M,2026-12-27,`Sidecar::capabilities()` clones
 P22,issue,resolved,performance,low,M,2026-12-27,The request size is measured twice per request.,,,"PT-15, PT-24",2026-12-28
 P24,issue,resolved,performance,low,M,2026-12-27,The Rust sample clones each page into `buffered`.,,,PT-24,2026-12-28
 Q10,issue,resolved,testing,low,M,2026-12-27,OAuth tests remove `FLEX_ODBC_OAUTH_CACHE_ROOT` without restoring,,,PT-30,2026-12-28
+Q12,issue,resolved,testing,low,L,2026-12-27,`check-fixture-freeze.ps1 -PrBase` is not run in CI,,,"PT-21, PT-30",2026-12-30
 Q14,issue,resolved,testing,low,M,2026-12-27,Comment claims a registry lock-count proof that does not exist,,,PT-30,2026-12-28
 Q8,issue,resolved,testing,low,M,2026-12-27,`TestRoot::drop` discards registry delete error,,,PT-30,2026-12-28
 Q9,issue,resolved,testing,low,M,2026-12-27,Harness doc comment falsely says each test binary runs one test,,,PT-30,2026-12-28

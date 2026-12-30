@@ -770,6 +770,37 @@ function Invoke-FixtureFreezeSelfTests {
         # --- neither-mode ---------------------------------------------------
         $r = Invoke-Freeze @('-RepoRoot', $repo)
         Assert-Case 'neither-mode' ($r.Code -eq 2 -and ($r.Output -join "`n") -match 'pass exactly one of -FixtureCommit or -PrBase') ("exit $($r.Code): $($r.Output -join ' | ')")
+
+        # --- ci-workflow-pr-base --------------------------------------------
+        # The repository's CI workflow runs -PrBase on pull_request events.
+        # Read the workflow from the repository that owns this script.
+        $repoRoot = Split-Path -Parent $PSScriptRoot
+        $workflowPath = Join-Path $repoRoot '.github/workflows/ci.yml'
+        $workflowText = if (Test-Path -LiteralPath $workflowPath) {
+            Get-Content -Raw -LiteralPath $workflowPath
+        } else {
+            ''
+        }
+        $workflowLines = @($workflowText -split "\r?\n")
+        $stepBlocks = @()
+        for ($i = 0; $i -lt $workflowLines.Count; $i++) {
+            if ($workflowLines[$i] -notmatch 'check-fixture-freeze\.ps1') { continue }
+            $start = $i
+            while ($start -gt 0 -and $workflowLines[$start] -notmatch '^\s*-\s+name:') { $start-- }
+            $end = $start + 1
+            while ($end -lt $workflowLines.Count -and
+                $workflowLines[$end] -notmatch '^\s*-\s+[A-Za-z]' -and
+                $workflowLines[$end] -notmatch '^\S') {
+                $end++
+            }
+            $stepBlocks += (@($workflowLines[$start..($end - 1)] -join "`n"))
+        }
+        $prBaseStep = @($stepBlocks | Where-Object {
+            $_ -match '-PrBase' -and
+            $_ -match 'github\.event\.pull_request\.base\.sha' -and
+            $_ -match "github\.event_name\s*==\s*'pull_request'"
+        })
+        Assert-Case 'ci-workflow-pr-base' ($prBaseStep.Count -gt 0) ("workflow steps checked: $($stepBlocks.Count)")
     } finally {
         if (Test-Path -LiteralPath $temp) {
             Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
