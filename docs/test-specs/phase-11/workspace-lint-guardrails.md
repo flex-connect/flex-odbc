@@ -8,8 +8,9 @@ reference URL, no SQL Server scenario, no `ScenarioDefinition`, no
 `REQUIRED_SCENARIOS` change, no baseline JSON, and no `PENDING_REPLAY` work.
 Nothing under `tools/sqlserver-baseline/`, `test-data/expected/`, or
 `docs/deferred.md` changes. The tester changes only this spec and
-`test-harness/tests/workspace_lints.rs`; the coder changes the manifests,
-`clippy.toml`, and the source fallout.
+`test-harness/tests/workspace_lints.rs`; the coder changes the manifests
+(including the three standalone crates in W31), `clippy.toml`, and the source
+fallout.
 
 ## Scope
 
@@ -30,6 +31,24 @@ In scope:
   `unsafe_op_in_unsafe_fn` fallout in `sdk/abi-tests` and `test-harness`; fix
   or ratchet the server crate's `missing_docs`, `fn_params_excessive_bools`,
   and `wildcard_enum_match_arm` fallout.
+
+### Standalone crates (W31)
+
+`fuzz`, `installer/custom-action`, and `tools/dm-proxy` are outside the
+workspace: root `Cargo.toml` excludes `fuzz`, and the other two declare their
+own `[workspace]`. Because `[lints] workspace = true` cannot reach the root
+`[workspace.lints]` tables from a separate workspace, these three manifests
+mirror the root tables directly as `[lints.rust]` and `[lints.clippy]`, with
+the same keys and levels as root `[workspace.lints.rust]` and
+`[workspace.lints.clippy]` at the time of implementation, and a comment
+explaining why the tables are mirrored. Adding the lints to those crates
+requires fixing the resulting source fallout (the coder's scope):
+
+- Add `SAFETY:` comments for the undocumented unsafe blocks in
+  `installer/custom-action` and `tools/dm-proxy`.
+- Replace `let _ =` on must-use results in the fuzz targets and `dm-proxy`
+  with `drop(...)` (or equivalent handling) to satisfy
+  `let_underscore_must_use` / `let_underscore_future`.
 
 Out of scope:
 
@@ -235,6 +254,7 @@ attributes.
 | `root_manifest_declares_workspace_lints` | root `Cargo.toml` has the eleven clippy lints at `"warn"`, keeps `undocumented_unsafe_blocks = "deny"` and `unsafe_op_in_unsafe_fn = "deny"`, and does not place `let_underscore_must_use` or `let_underscore_future` in `[workspace.lints.rust]` |
 | `clippy_toml_allows_test_panics` | root `clippy.toml` exists and sets `allow-unwrap-in-tests = true`, `allow-expect-in-tests = true`, and `allow-panic-in-tests = true` |
 | `server_manifest_declares_workspace_and_server_lints` | `crates/flex-odbc-server/Cargo.toml` has `[lints] workspace = true` and no explicit `[lints.rust]`/`[lints.clippy]` tables; `crates/flex-odbc-server/src/lib.rs` declares `missing_docs`, `clippy::fn_params_excessive_bools`, and `clippy::wildcard_enum_match_arm` at `warn` level as crate-level attributes (one per line or combined in one `#![warn(...)]`; comments ignored) |
+| `standalone_manifests_mirror_workspace_lints` | root `Cargo.toml` `[workspace.lints.rust]` and `[workspace.lints.clippy]` are non-empty; `fuzz/Cargo.toml`, `installer/custom-action/Cargo.toml`, and `tools/dm-proxy/Cargo.toml` each declare `[lints.rust]` and `[lints.clippy]` equal to the root tables by key and level (missing, extra, and mismatched entries are reported) |
 
 The test does not assert the absence of `unreachable_pub` or `too_many_lines`;
 later tasks add them.
@@ -260,6 +280,11 @@ Per-scenario outcome:
 | `root_manifest_declares_workspace_lints` | host-only tooling | red: root `Cargo.toml` lacks the new clippy lints | **green** |
 | `clippy_toml_allows_test_panics` | host-only tooling | red: `clippy.toml` is absent | **green** |
 | `server_manifest_declares_workspace_and_server_lints` | host-only tooling | red: server manifest has an empty `[lints]` table and `src/lib.rs` lacks the three crate-level attributes | **green** |
+| `standalone_manifests_mirror_workspace_lints` | host-only tooling | red: `fuzz`, `installer/custom-action`, and `tools/dm-proxy` have no `[lints.rust]`/`[lints.clippy]` tables | **green** |
+
+W31's test is `standalone_manifests_mirror_workspace_lints`. It is host-only
+tooling (`replay: none`, `portability: host`): red before the coder mirrors the
+root lint tables into the three standalone manifests, green after.
 
 ## Conflicts / pending
 
