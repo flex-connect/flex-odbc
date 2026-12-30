@@ -93,6 +93,9 @@ message BearerAuth {
 }
 
 message ApiKeyAuth {
+    // Field 3 was the removed `ApiKeyLocation`.
+    reserved 3;
+    reserved "location";
     // Optional parameter/header name; empty means the sidecar default. The
     // sidecar owns header/query placement.
     string name = 1;
