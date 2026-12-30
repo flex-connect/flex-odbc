@@ -1953,7 +1953,7 @@ fn explicit_parent_fields_and_descriptor_parent() {
         Err(error) => failures.push(error),
     }
 
-    let descriptor_path = root.join("sdk/src/odbc/descriptor/mod.rs");
+    let descriptor_path = root.join("sdk/src/odbc/handles/descriptor.rs");
     let descriptor_tokens = match read_non_test_cleaned(&descriptor_path) {
         Ok(cleaned) => tokenize(&cleaned),
         Err(error) => {
@@ -1967,28 +1967,30 @@ fn explicit_parent_fields_and_descriptor_parent() {
             let param = sig.params.first().map(String::as_str).unwrap_or("");
             if sig.params.len() != 1 || param != "Arc<Connection>" {
                 failures.push(format!(
-                    "descriptor/mod.rs: Descriptor::explicit must take Arc<Connection>, found {:?}",
+                    "handles/descriptor.rs: Descriptor::explicit must take Arc<Connection>, found {:?}",
                     sig.params
                 ));
             }
         }
-        None => failures.push("descriptor/mod.rs: Descriptor must define `explicit`".to_string()),
+        None => {
+            failures.push("handles/descriptor.rs: Descriptor must define `explicit`".to_string())
+        }
     }
     match descriptor_sigs.get("parent") {
         Some(sig) => {
             let ret = sig.ret.as_deref().unwrap_or("");
             if !ret.contains("DescriptorParent") {
                 failures.push(format!(
-                    "descriptor/mod.rs: Descriptor::parent must return DescriptorParent, found {ret:?}"
+                    "handles/descriptor.rs: Descriptor::parent must return DescriptorParent, found {ret:?}"
                 ));
             }
         }
-        None => failures.push("descriptor/mod.rs: Descriptor must define `parent`".to_string()),
+        None => failures.push("handles/descriptor.rs: Descriptor must define `parent`".to_string()),
     }
     assert_pub_crate_fn(
         &descriptor_tokens,
         "parent",
-        "descriptor/mod.rs",
+        "handles/descriptor.rs",
         &mut failures,
     );
 
@@ -2283,7 +2285,7 @@ fn narrowed_visibility_and_module_docs() {
         ),
         ("sdk/src/odbc/handles/connection.rs", &["env", "statements"]),
         ("sdk/src/odbc/handles/statement.rs", &["connection"]),
-        ("sdk/src/odbc/descriptor/mod.rs", &["parent"]),
+        ("sdk/src/odbc/handles/descriptor.rs", &["parent"]),
         ("sdk/src/odbc/handles/ids.rs", &[]),
     ];
     for (relative, names) in checks {

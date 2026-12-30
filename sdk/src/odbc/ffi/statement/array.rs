@@ -11,9 +11,10 @@ use super::*;
 use crate::odbc::convert::parameter::{
     ArrayConvertError, ArrayParameterValues, AssembledArrayValues, ParameterArray,
 };
-use crate::odbc::descriptor::Descriptor;
 use crate::odbc::diag::{DiagOrigin, DiagRecord, Severity};
-use crate::odbc::handles::{DataAtExecutionParameter, DataAtExecutionState, DataAtExecutionTarget};
+use crate::odbc::handles::{
+    DataAtExecutionParameter, DataAtExecutionState, DataAtExecutionTarget, Descriptor,
+};
 
 /// The parameter-array context of one execute.
 #[derive(Debug, Clone)]

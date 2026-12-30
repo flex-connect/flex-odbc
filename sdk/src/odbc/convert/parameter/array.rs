@@ -16,9 +16,8 @@ use super::{
     record_conversion,
 };
 use crate::ipc::grpc::MAX_MESSAGE_SIZE;
-use crate::odbc::descriptor::{Descriptor, ParameterBinding, RowsProcessedWidth};
+use crate::odbc::binding::{ParameterBinding, RowsProcessedWidth, binding_element_size};
 use crate::odbc::domain::Cell;
-use crate::odbc::result_set::binding_element_size;
 use crate::odbc::{
     SQL_PARAM_IGNORE, SQL_ROW_ERROR, SQL_ROW_UPDATED, SQLLEN, SQLUINTEGER, SQLULEN, SQLUSMALLINT,
 };
@@ -46,25 +45,6 @@ pub struct ParameterArray {
 }
 
 impl ParameterArray {
-    /// The array state when the APD `SQL_DESC_ARRAY_SIZE` is above one; a size
-    /// of 0 or 1 is the single-row path.
-    pub fn from_descriptors(apd: &Descriptor, ipd: &Descriptor) -> Option<Self> {
-        let size = apd.array_size();
-        if size <= 1 {
-            return None;
-        }
-        let set_count = usize::try_from(size).ok()?;
-        Some(Self {
-            set_count,
-            bind_type: apd.bind_type(),
-            bind_offset_ptr: apd.bind_offset_ptr(),
-            operation_ptr: apd.array_status_ptr(),
-            status_ptr: ipd.array_status_ptr(),
-            processed_ptr: ipd.rows_processed_ptr(),
-            processed_width: ipd.rows_processed_width(),
-        })
-    }
-
     /// The application's bind offset, or 0 when the pointer is null.
     ///
     /// # Safety

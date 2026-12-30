@@ -5,13 +5,14 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use crate::odbc::descriptor::Descriptor;
 use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::{
     SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT,
     SQL_INVALID_HANDLE, SQL_SUCCESS, SQLHANDLE, SQLRETURN,
 };
 use crate::sync::RwLockExt;
+
+use super::Descriptor;
 
 use crate::sidecar::{GrpcSidecarConnector, SidecarConnector};
 

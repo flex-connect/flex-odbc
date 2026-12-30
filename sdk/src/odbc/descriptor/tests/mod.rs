@@ -2,7 +2,7 @@ use crate::odbc::domain::{Column, ColumnDetail};
 
 use super::column_nullability;
 use super::{
-    ColumnBinding, Descriptor, DescriptorFieldValue, DescriptorFieldValueKind, DescriptorKind,
+    ColumnBinding, DescriptorFieldValue, DescriptorFieldValueKind, DescriptorKind,
     DescriptorSetError, HeaderSnapshot, MAX_IDENTIFIER_LEN, MaterializeError,
     NUMERIC_SOURCE_PRECISION_DEFAULT, ParameterBinding, RecordBinding, SQL_INTERVAL_TYPE_CODE,
     SQL_INTERVAL_YEAR, SQL_TYPE_TIMESTAMP, set_field_value_kind,
@@ -17,7 +17,7 @@ use crate::odbc::convert::types::{
     SQL_TIME, SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_VARBINARY, SQL_VARCHAR,
     SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR,
 };
-use crate::odbc::handles::{Connection, DescriptorParent, StmtId};
+use crate::odbc::handles::{Connection, Descriptor, DescriptorParent, StmtId};
 use crate::odbc::result_set::BookmarkMode;
 use crate::odbc::*;
 fn explicit_desc(token: usize) -> Descriptor {

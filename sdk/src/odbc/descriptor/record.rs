@@ -46,7 +46,7 @@ impl RecordOverrides {
     /// the rest) stay. A `SQLBindCol` binding or a null-target unbind replaces
     /// the whole binding, so a stale descriptor write cannot keep the record
     /// effectively bound or override the new type and buffer.
-    pub(super) fn clear_binding(&mut self) {
+    pub(crate) fn clear_binding(&mut self) {
         self.concise_type = None;
         self.verbose_type = None;
         self.octet_length = None;
@@ -253,7 +253,7 @@ impl DescriptorRecord {
     /// binding; per-record type and pointer overrides win over the `SQLBindCol`
     /// binding. An indicator-only binding (a null data pointer with a non-zero
     /// indicator or octet-length pointer) is a binding, not an unbound record.
-    pub(super) fn effective_column_binding(&self) -> Option<ColumnBinding> {
+    pub(crate) fn effective_column_binding(&self) -> Option<ColumnBinding> {
         let binding = match self.binding {
             RecordBinding::Column(binding) => Some(binding),
             _ => None,
@@ -301,7 +301,7 @@ impl DescriptorRecord {
     /// Whether the application wrote any state on this record: an ARD/APD
     /// binding or a field override. A record with none carries only metadata,
     /// so releasing an application record can trim the trailing empty ones.
-    pub(super) fn has_application_state(&self) -> bool {
+    pub(crate) fn has_application_state(&self) -> bool {
         !matches!(self.binding, RecordBinding::None)
             || self.overrides.concise_type.is_some()
             || self.overrides.verbose_type.is_some()
@@ -484,8 +484,9 @@ impl DescriptorRecord {
                         Some(size)
                     }
                     SQL_DESC_DATETIME_INTERVAL_PRECISION
-                        if crate::odbc::convert::interval::interval_type(binding.target_type)
-                            .is_some() =>
+                        if (crate::odbc::sql_types::SQL_C_INTERVAL_YEAR
+                            ..=crate::odbc::sql_types::SQL_C_INTERVAL_MINUTE_TO_SECOND)
+                            .contains(&binding.target_type) =>
                     {
                         Some(2)
                     }
@@ -668,7 +669,7 @@ impl DescriptorRecord {
 
     /// `SQL_DESC_PRECISION`: the column size for character and numeric types,
     /// the fractional seconds for datetime types.
-    pub(super) fn precision(&self, _type_code: SQLSMALLINT, family: ColumnFamily) -> SQLLEN {
+    pub(crate) fn precision(&self, _type_code: SQLSMALLINT, family: ColumnFamily) -> SQLLEN {
         match family {
             ColumnFamily::NarrowCharacter
             | ColumnFamily::WideCharacter
@@ -683,7 +684,7 @@ impl DescriptorRecord {
     /// `SQL_COLUMN_PRECISION` (ODBC 2.x): the column size for character and
     /// exact numeric types, the decimal precision for approximate numerics, and
     /// the display length for datetime types.
-    pub(super) fn column_precision(&self, type_code: SQLSMALLINT, family: ColumnFamily) -> SQLLEN {
+    pub(crate) fn column_precision(&self, type_code: SQLSMALLINT, family: ColumnFamily) -> SQLLEN {
         match family {
             ColumnFamily::NarrowCharacter
             | ColumnFamily::WideCharacter
@@ -700,7 +701,7 @@ impl DescriptorRecord {
 
     /// `SQL_DESC_SCALE`: the decimal digits for exact and datetime types, 0
     /// otherwise.
-    pub(super) fn scale(&self, type_code: SQLSMALLINT) -> SQLLEN {
+    pub(crate) fn scale(&self, type_code: SQLSMALLINT) -> SQLLEN {
         match type_code {
             SQL_NUMERIC | SQL_DECIMAL | SQL_TYPE_DATE | SQL_TYPE_TIME | SQL_TYPE_TIMESTAMP
             | SQL_DATE | SQL_TIME | SQL_TIMESTAMP => decimal_digits(&self.column),
@@ -710,7 +711,7 @@ impl DescriptorRecord {
 
     /// `SQL_DESC_LENGTH`: the column size for character and numeric types and
     /// the display length for datetime types.
-    pub(super) fn length(&self, type_code: SQLSMALLINT, family: ColumnFamily) -> SQLLEN {
+    pub(crate) fn length(&self, type_code: SQLSMALLINT, family: ColumnFamily) -> SQLLEN {
         match family {
             ColumnFamily::DateTime => datetime_length(type_code, decimal_digits(&self.column)),
             _ => column_size(&self.column),
@@ -719,7 +720,7 @@ impl DescriptorRecord {
 
     /// `SQL_DESC_OCTET_LENGTH` and the ODBC 2.x `SQL_COLUMN_LENGTH`: the byte
     /// length of the column's data.
-    pub(super) fn octet_length(&self, type_code: SQLSMALLINT, family: ColumnFamily) -> SQLLEN {
+    pub(crate) fn octet_length(&self, type_code: SQLSMALLINT, family: ColumnFamily) -> SQLLEN {
         let size = column_size(&self.column);
         match family {
             ColumnFamily::NarrowCharacter => size,
@@ -747,7 +748,7 @@ impl DescriptorRecord {
 
     /// `SQL_DESC_DISPLAY_SIZE`: the maximum characters needed to display the
     /// value in character form.
-    pub(super) fn display_size(&self, type_code: SQLSMALLINT, family: ColumnFamily) -> SQLLEN {
+    pub(crate) fn display_size(&self, type_code: SQLSMALLINT, family: ColumnFamily) -> SQLLEN {
         let size = column_size(&self.column);
         match family {
             ColumnFamily::NarrowCharacter | ColumnFamily::WideCharacter => size,
@@ -773,7 +774,7 @@ impl DescriptorRecord {
 }
 /// Grow the record list so `index` exists, filling new records with default
 /// metadata. An application write to record N extends `SQL_DESC_COUNT` to N.
-pub(super) fn grow_records(records: &mut Vec<DescriptorRecord>, index: usize) {
+pub(crate) fn grow_records(records: &mut Vec<DescriptorRecord>, index: usize) {
     while records.len() <= index {
         records.push(DescriptorRecord::metadata(Column::default()));
     }

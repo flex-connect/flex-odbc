@@ -1,6 +1,7 @@
 use super::*;
 use crate::error::DriverError;
 use crate::odbc::attributes;
+use crate::odbc::handles;
 
 /// Set the name of the cursor associated with the statement.
 ///
@@ -721,30 +722,30 @@ fn set_param_array_attr(
     let apd = stmt.effective_apd();
     Some(match attribute {
         SQL_ATTR_PARAM_BIND_TYPE => {
-            match attributes::set_param_bind_type(&apd, value_pointer as isize) {
+            match handles::set_param_bind_type(&apd, value_pointer as isize) {
                 Ok(_) => SQL_SUCCESS,
                 Err(error) => set_attribute_error(stmt.diags(), &error),
             }
         }
         SQL_ATTR_PARAM_BIND_OFFSET_PTR => {
-            attributes::set_param_bind_offset_ptr(&apd, value_pointer as usize);
+            handles::set_param_bind_offset_ptr(&apd, value_pointer as usize);
             SQL_SUCCESS
         }
         SQL_ATTR_PARAM_OPERATION_PTR => {
-            attributes::set_param_operation_ptr(&apd, value_pointer as usize);
+            handles::set_param_operation_ptr(&apd, value_pointer as usize);
             SQL_SUCCESS
         }
         SQL_ATTR_PARAM_STATUS_PTR => {
-            attributes::set_param_status_ptr(stmt.ipd(), value_pointer as usize);
+            handles::set_param_status_ptr(stmt.ipd(), value_pointer as usize);
             SQL_SUCCESS
         }
         SQL_ATTR_PARAMS_PROCESSED_PTR => {
-            attributes::set_param_processed_ptr(stmt.ipd(), value_pointer as usize);
+            handles::set_param_processed_ptr(stmt.ipd(), value_pointer as usize);
             SQL_SUCCESS
         }
         SQL_ATTR_PARAMSET_SIZE => {
             let supported = dbc.capabilities().supports_parameter_arrays;
-            match attributes::set_param_set_size(&apd, value_pointer as isize, supported) {
+            match handles::set_param_set_size(&apd, value_pointer as isize, supported) {
                 Ok(_) => SQL_SUCCESS,
                 Err(error) => set_attribute_error(stmt.diags(), &error),
             }
@@ -826,7 +827,7 @@ unsafe fn set_stmt_attr(
     let ard = stmt.effective_ard();
     match attribute {
         SQL_ATTR_ROW_BIND_TYPE => {
-            return match attributes::set_row_bind_type(&ard, value_pointer as isize) {
+            return match handles::set_row_bind_type(&ard, value_pointer as isize) {
                 Ok(AttributeSet::Applied) => SQL_SUCCESS,
                 Ok(AttributeSet::Substituted(message)) => {
                     stmt.diags()
@@ -837,25 +838,25 @@ unsafe fn set_stmt_attr(
             };
         }
         SQL_ATTR_ROW_BIND_OFFSET_PTR => {
-            attributes::set_row_bind_offset_ptr(&ard, value_pointer as usize);
+            handles::set_row_bind_offset_ptr(&ard, value_pointer as usize);
             return SQL_SUCCESS;
         }
         SQL_ATTR_ROW_ARRAY_SIZE | SQL_ROWSET_SIZE => {
-            return match attributes::set_row_array_size(&ard, value_pointer as isize) {
+            return match handles::set_row_array_size(&ard, value_pointer as isize) {
                 Ok(_) => SQL_SUCCESS,
                 Err(error) => set_attribute_error(stmt.diags(), &error),
             };
         }
         SQL_ATTR_ROW_STATUS_PTR => {
-            attributes::set_row_status_ptr(stmt.ird(), value_pointer as usize);
+            handles::set_row_status_ptr(stmt.ird(), value_pointer as usize);
             return SQL_SUCCESS;
         }
         SQL_ATTR_ROW_OPERATION_PTR => {
-            attributes::set_row_operation_ptr(&ard, value_pointer as usize);
+            handles::set_row_operation_ptr(&ard, value_pointer as usize);
             return SQL_SUCCESS;
         }
         SQL_ATTR_ROWS_FETCHED_PTR => {
-            attributes::set_rows_fetched_ptr(stmt.ird(), value_pointer as usize);
+            handles::set_rows_fetched_ptr(stmt.ird(), value_pointer as usize);
             return SQL_SUCCESS;
         }
         _ => {}

@@ -28,9 +28,10 @@ use crate::odbc::auth;
 use crate::odbc::diag::{
     DiagRecord, SqlState, StateCode, sidecar_communication_message, unexpected_reply_message,
 };
-use crate::odbc::error::{Fate, OdbcError, SqlOk, finish, finish_dbc, finish_session};
+use crate::odbc::error::{Fate, OdbcError, SqlOk};
 use crate::odbc::handles::{
-    self, Connection, DbcId, EnvId, Session, SessionEstablishError, WireConnId,
+    self, Connection, DbcId, EnvId, Session, SessionEstablishError, WireConnId, finish, finish_dbc,
+    finish_session,
 };
 use crate::odbc::info;
 use crate::odbc::sql_normalize::{Normalizer, SqlDialect};

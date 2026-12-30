@@ -42,7 +42,7 @@ use super::types::{
 };
 use super::value::{integer_in_range, valid_date, valid_time, valid_timestamp};
 use crate::ipc::grpc::MAX_MESSAGE_SIZE;
-use crate::odbc::descriptor::{ColumnBinding, ParameterBinding};
+use crate::odbc::binding::{ColumnBinding, ParameterBinding};
 use crate::odbc::domain::{
     Cell, Column, DateValue, DecimalValue, TimeValue, TimestampValue, Value, ValueKind,
 };

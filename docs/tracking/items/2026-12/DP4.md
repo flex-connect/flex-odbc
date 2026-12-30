@@ -1,8 +1,8 @@
 ---
 id: DP4
 kind: issue
-state: open
-status_text: open
+state: resolved
+status_text: resolved (2026-12-30, task DP4, PR #1130; internal odbc SCC; odbc<->sidecar follow-up)
 title: Production module cycles remain in the `odbc` SCC and `config <-> odbc`
 date: 2026-12-27
 track: design-patterns
@@ -13,7 +13,7 @@ evidence: `sdk/src/config.rs`, `sdk/src/odbc/`
 action: Break one cycle per PR. First: move `MAX_ROW_ARRAY_SIZE` from `attributes.rs:174` to `odbc/mod.rs` (or a neutral `limits` module) so `descriptor/mod.rs:26` no longer imports `attributes`; then move `SqlDialect`/`InfoValue`/`SQLUSMALLINT` to a neutral module so `config.rs:24-26` no longer imports `odbc`.
 source: docs/design-patterns/agreed-findings.md
 plan: PT-16
-updated: 2026-12-28
+updated: 2026-12-30
 ---
 
 - **Evidence.** Production SCC `{odbc, config, oauth, platform, sidecar,
@@ -50,3 +50,16 @@ updated: 2026-12-28
   finding, Medium). Grok lists the same cycles plus `oauth`↔`odbc`,
   `platform`↔`oauth`, `launcher`↔`odbc`, `trace`→`odbc`, and `ffi` cycles;
   this ledger's DP4 evidence covers the `odbc` SCC and `config <-> odbc`.
+- Resolved (2026-12-30, task DP4, PR #1130): broke the internal `odbc` SCC
+  (`async_exec`/`attributes`/`convert`/`descriptor`/`error`/`handles`/`info`/
+  `result_set`) by moving `AttributeError`, `DescriptorSetError`,
+  `BookmarkMode`/`CursorType`, `ColumnBinding`/`ParameterBinding`, binding
+  address arithmetic, SQL/C type identifiers, `EntryFunction`, and `InfoError`
+  into neutral modules, moving `Descriptor`, `finish`/`finish_session`/
+  `finish_dbc`, and `txn_capable_value`/`post_info_error` into `handles`, and
+  moving the descriptor-header helpers, `ParameterArray::from_descriptors`, and
+  `ard_interval_precision`/`BoundRowLayout` descriptor use out of `attributes`,
+  `convert`, and `result_set`; the eight-module production graph is acyclic and
+  the 13 cycle edges are absent. The `config`/`oauth`/`trace`/`launcher` edges
+  were already broken in PR #1025; `odbc`↔`sidecar` (`functions`/`auth`
+  refresh) and the separate `connect`↔`setup_glue` cycle remain follow-ups.

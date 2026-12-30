@@ -1625,10 +1625,15 @@ fn state_lock_is_not_held_across_io() {
         .map(|sig| sig.name.clone())
         .collect();
 
-    let statement_dir = root.join("sdk/src/odbc/ffi/statement");
+    let statement_dirs = [
+        root.join("sdk/src/odbc/ffi/statement"),
+        root.join("sdk/src/odbc/stmt"),
+    ];
     let mut statement_files = Vec::new();
-    if let Err(error) = collect_rs_files_recursive(&statement_dir, &mut statement_files) {
-        failures.push(error);
+    for statement_dir in &statement_dirs {
+        if let Err(error) = collect_rs_files_recursive(statement_dir, &mut statement_files) {
+            failures.push(error);
+        }
     }
     let mut statement_tokens = Vec::new();
     for path in &statement_files {
@@ -1647,7 +1652,7 @@ fn state_lock_is_not_held_across_io() {
     for method in ["lock_result", "with_cursor"] {
         if has_method_call(&statement_tokens, method) {
             failures.push(format!(
-                "sdk/src/odbc/ffi/statement/ must not call `{method}`"
+                "sdk/src/odbc/ffi/statement/ or sdk/src/odbc/stmt/ must not call `{method}`"
             ));
         }
     }
@@ -1656,7 +1661,7 @@ fn state_lock_is_not_held_across_io() {
         .any(|method| has_method_call(&statement_tokens, method))
     {
         failures.push(
-            "sdk/src/odbc/ffi/statement/ must call a Statement take accessor returning ResultSet or StmtState"
+            "sdk/src/odbc/ffi/statement/ or sdk/src/odbc/stmt/ must call a Statement take accessor returning ResultSet or StmtState"
                 .to_string(),
         );
     }
@@ -1665,7 +1670,7 @@ fn state_lock_is_not_held_across_io() {
         .any(|method| has_method_call(&statement_tokens, method))
     {
         failures.push(
-            "sdk/src/odbc/ffi/statement/ must call a Statement restore accessor taking ResultSet or StmtState"
+            "sdk/src/odbc/ffi/statement/ or sdk/src/odbc/stmt/ must call a Statement restore accessor taking ResultSet or StmtState"
                 .to_string(),
         );
     }

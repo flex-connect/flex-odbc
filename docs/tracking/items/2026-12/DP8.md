@@ -1,8 +1,8 @@
 ---
 id: DP8
 kind: issue
-state: open
-status_text: open
+state: resolved
+status_text: resolved (2026-12-30, task DP8, PR #1127; fetch family; exec/set_pos/bulk follow-ups)
 title: FFI statement modules still hold the statement domain; `fetch.rs` and `exec.rs` exceed 3,000 lines
 date: 2026-12-27
 track: design-patterns
@@ -13,7 +13,7 @@ evidence: `sdk/src/odbc/ffi/statement/`
 action: Move the non-export logic into `odbc::stmt::{exec, fetch, set_pos, bulk}` that takes typed inputs and returns `Result<SqlOk, OdbcError>`; drive it with the existing `FakeSidecar` seam.
 source: docs/design-patterns/agreed-findings.md
 plan: PT-22
-updated: 2026-12-27
+updated: 2026-12-30
 ---
 
 - **Evidence.** `sdk/src/odbc/ffi/statement/`: `fetch.rs` 3,493 lines,
@@ -44,3 +44,11 @@ updated: 2026-12-27
 - **Decision (2026-12-27):** real issue, needs a fix; kept open as a finding
   (not folded into the accepted file-split entry). **Status:** open —
   confirmed.
+- Resolved (2026-12-30, task DP8, PR #1127): moved the fetch family
+  (`fetch_rowset`, `fetch_forward_only`, `fetch_static`, `fetch_static_remote`,
+  `serve_static_buffered_rows`, page requests, bound-row writes, and
+  `FetchPlan`/`FetchContract`/`StaticFetch`) into `sdk/src/odbc/stmt/fetch.rs`
+  with typed inputs and `Result<SqlOk, OdbcError>` outcomes, kept `SQLFetch`,
+  `SQLFetchScroll`, and `SQLExtendedFetch` as thin FFI adapters, and added a
+  `FakeSidecar` seam test; `exec`, `set_pos`, and `bulk` remain follow-up
+  tasks per the one-PR-per-family scope.

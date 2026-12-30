@@ -8,14 +8,13 @@ use flex_odbc_proto::{OutputParameter, Page, Result as ResultMeta, Row, SetPosOp
 
 use super::connection::Connection;
 use super::ids::{DescId, StmtId};
-use super::lock;
-use crate::odbc::async_exec::EntryFunction;
+use super::{Descriptor, lock};
+use crate::odbc::binding::{ColumnBinding, ParameterBinding};
 use crate::odbc::convert::parameter::ParameterArray;
-use crate::odbc::descriptor::{
-    ColumnBinding, Descriptor, DescriptorKind, ParameterBinding, ParameterMetadata,
-};
+use crate::odbc::descriptor::{DescriptorKind, ParameterMetadata};
 use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::domain::{Cell, Column};
+use crate::odbc::entry_function::EntryFunction;
 use crate::odbc::result_set::{
     BookmarkMode, CursorType, FetchMode, FetchOrientation, FetchScratch, ReadState, ResultSet,
     RowsetPosition,

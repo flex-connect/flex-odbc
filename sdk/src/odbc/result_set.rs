@@ -12,6 +12,8 @@ use std::sync::Arc;
 use flex_odbc_proto::{Page, Result as ResultMeta, Row};
 
 use crate::odbc::SQLSMALLINT;
+use crate::odbc::binding::ColumnBinding;
+pub(crate) use crate::odbc::binding::{binding_element_size, bound_address};
 use crate::odbc::convert::TargetData;
 use crate::odbc::convert::interval::IntervalPrecision;
 use crate::odbc::convert::text::ansi_part_boundary;
@@ -23,7 +25,7 @@ use crate::odbc::convert::types::{
 use crate::odbc::convert::{
     Conversion, SQL_STATE_FRACTIONAL_TRUNCATION, SqlValueRef, convert, value_from_cell,
 };
-use crate::odbc::descriptor::{ColumnBinding, Descriptor};
+pub use crate::odbc::cursor_mode::{BookmarkMode, CursorType};
 use crate::odbc::diag::{DiagSink, Severity, SqlState};
 use crate::odbc::domain;
 use crate::odbc::*;
@@ -152,28 +154,6 @@ fn apply_max_length<'a>(
         }
         (_, value) => (value, None),
     }
-}
-
-/// The cursor type snapshotted when the cursor opens (ADR 0010 decision 2).
-///
-/// A static cursor's sidecar snapshot reports `row_count`/`first_row`, so the
-/// host tracks the snapshot's last row and requests position-addressed pages.
-/// A forward-only cursor keeps the sequential page model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CursorType {
-    ForwardOnly,
-    Static,
-}
-
-/// The effective `SQL_ATTR_USE_BOOKMARKS` mode, snapshotted when the cursor
-/// opens (ADR 0010 decision 12). A static snapshot's bookmark is the row's
-/// 1-based position; the variable form is 8 bytes little-endian and the fixed
-/// form its low 4 bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BookmarkMode {
-    Off,
-    Fixed,
-    Variable,
 }
 
 /// The cursor's current rowset position (ADR 0010 decision 4).
@@ -1136,26 +1116,6 @@ pub struct ResultSet {
     pub catalog_map: bool,
 }
 
-/// The ARD interval precision overrides for one column: the
-/// `SQL_DESC_DATETIME_INTERVAL_PRECISION` leading precision and the
-/// `SQL_DESC_PRECISION` seconds precision, or the conversion defaults when
-/// unset.
-pub(crate) fn ard_interval_precision(ard: &Descriptor, column_number: usize) -> IntervalPrecision {
-    u16::try_from(column_number)
-        .ok()
-        .and_then(|column| ard.record(column))
-        .map(|record| IntervalPrecision {
-            leading: record
-                .interval_leading_precision()
-                .and_then(|value| usize::try_from(value).ok())
-                .filter(|&precision| precision > 0),
-            seconds: record
-                .interval_seconds_precision()
-                .and_then(|value| usize::try_from(value).ok()),
-        })
-        .unwrap_or_default()
-}
-
 /// Target buffer and C type for one streamed parameter `SQLGetData` read.
 #[derive(Clone, Copy)]
 pub(crate) struct ParameterReadTarget {
@@ -2111,9 +2071,15 @@ impl ResultSet {
         }
 
         let (value, truncated_cap) = apply_max_length(value, column.type_code, max_length);
-        let interval_precision = layout.ard.map_or_else(IntervalPrecision::default, |ard| {
-            ard_interval_precision(ard, column_number)
-        });
+        let interval_precision = layout
+            .interval_precisions
+            .and_then(|precisions| {
+                column_number
+                    .checked_sub(1)
+                    .and_then(|index| precisions.get(index))
+                    .copied()
+            })
+            .unwrap_or_default();
         let mut conversion = match convert_with_interval_precision(
             &value,
             column,
@@ -2151,14 +2117,15 @@ impl ResultSet {
     }
 }
 
-/// The bound-buffer placement and ARD snapshot for one row write.
+/// The bound-buffer placement and ARD interval-precision snapshot for one row
+/// write.
 #[derive(Clone, Copy)]
 pub(crate) struct BoundRowLayout<'a> {
     pub(crate) bind_type: SQLLEN,
     pub(crate) offset: isize,
     pub(crate) row_index: usize,
     pub(crate) bookmark: Option<ColumnBinding>,
-    pub(crate) ard: Option<&'a Descriptor>,
+    pub(crate) interval_precisions: Option<&'a [IntervalPrecision]>,
 }
 
 /// Write one converted bound column into the application's target buffers.
@@ -2428,67 +2395,6 @@ pub(crate) fn rowset_return_code(outcomes: &[RowOutcome], extended: bool) -> SQL
         return SQL_SUCCESS_WITH_INFO;
     }
     SQL_SUCCESS
-}
-
-/// The address a bound buffer is written at on the current row, from the
-/// reference formula `Bound Address + Binding Offset + ((Row Number - 1) x
-/// Element Size)`.
-///
-/// The host passes the 0-based row index, so the element-size term is
-/// `row_index x element_size`. A bound address of 0 (no indicator pointer)
-/// stays 0 so the missing-indicator rule still fires.
-pub(crate) fn bound_address(
-    base: usize,
-    offset: isize,
-    element_size: SQLLEN,
-    row_index: usize,
-) -> usize {
-    if base == 0 {
-        return 0;
-    }
-    let row_term = (row_index as isize).wrapping_mul(element_size);
-    (base as isize).wrapping_add(offset).wrapping_add(row_term) as usize
-}
-
-/// The row-wise stride of one bound buffer.
-///
-/// Row-wise binding (`bind_type > 0`) uses the bind type for both the data and
-/// indicator buffers. Column-wise binding (`SQL_BIND_BY_COLUMN`) uses
-/// `BufferLength` for a variable-length data target and the C type's size for a
-/// fixed one; the indicator stride is the host's `sizeof(SQLLEN)` (8). The
-/// reference words the column-wise indicator size as `sizeof(SQLINTEGER)`; this
-/// host stores and reads an `SQLLEN`, matching `SQLBindCol`'s pointer type.
-pub(crate) fn binding_element_size(
-    bind_type: SQLLEN,
-    target_type: SQLSMALLINT,
-    buffer_length: SQLLEN,
-    indicator: bool,
-) -> SQLLEN {
-    if bind_type > 0 {
-        return bind_type;
-    }
-    if indicator {
-        return std::mem::size_of::<SQLLEN>() as SQLLEN;
-    }
-    if is_variable_c_type(target_type) {
-        buffer_length
-    } else {
-        CType::try_from(target_type)
-            .ok()
-            .and_then(CType::size)
-            .unwrap_or(0) as SQLLEN
-    }
-}
-
-/// Whether a C target is variable length, so column-wise binding uses
-/// `BufferLength` as its element stride.
-fn is_variable_c_type(target_type: SQLSMALLINT) -> bool {
-    matches!(
-        target_type,
-        crate::odbc::convert::types::SQL_C_CHAR
-            | crate::odbc::convert::types::SQL_C_WCHAR
-            | crate::odbc::convert::types::SQL_C_BINARY
-    )
 }
 
 /// The row-wise binding offset `SQLFetch` applies: the value stored at
@@ -3395,7 +3301,7 @@ mod tests {
                     offset,
                     row_index: 0,
                     bookmark: None,
-                    ard: None,
+                    interval_precisions: None,
                 },
                 0,
             )
@@ -3436,7 +3342,7 @@ mod tests {
                         offset: 0,
                         row_index: 0,
                         bookmark: None,
-                        ard: None,
+                        interval_precisions: None,
                     },
                     0,
                 )
@@ -3682,7 +3588,7 @@ mod tests {
                     offset: 0,
                     row_index: 0,
                     bookmark: None,
-                    ard: None,
+                    interval_precisions: None,
                 },
                 3,
             )
@@ -3733,7 +3639,7 @@ mod tests {
                     offset: 0,
                     row_index: 0,
                     bookmark: None,
-                    ard: None,
+                    interval_precisions: None,
                 },
                 2,
             )
@@ -3772,7 +3678,7 @@ mod tests {
                     offset: 0,
                     row_index: 0,
                     bookmark: None,
-                    ard: None,
+                    interval_precisions: None,
                 },
                 2,
             )

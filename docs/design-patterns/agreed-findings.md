@@ -187,13 +187,16 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
   then move `SqlDialect`/`InfoValue`/`SQLUSMALLINT` to a neutral module so
   `config.rs:24-26` no longer imports `odbc`.
 - **Scope.** One reviewable PR per cycle.
-- **Status.** partly fixed (2026-12-28, task `refactor-dp4-module-cycles`).
+- **Status.** partly fixed (2026-12-30, task `refactor-dp4-odbc-internal-scc`).
   Broken: `config`, `oauth`, `trace`, and `launcher` no longer have production
   edges to `odbc`; neutral `auth_error`, `sql_dialect`, `odbc_types`,
-  `odbc_info`, `redact`, and the `LauncherChannel` trait replace them.
-  Remaining: the internal `odbc` SCC (`attributes`/`convert`/`descriptor`/
-  `error`/`handles`/`info`/`result_set`) and `odbc`↔`sidecar` (`functions`/
-  `auth` refresh).
+  `odbc_info`, `redact`, and the `LauncherChannel` trait replace them. The
+  internal `odbc` SCC (`async_exec`/`attributes`/`convert`/`descriptor`/
+  `error`/`handles`/`info`/`result_set`) is acyclic with neutral
+  `attribute_failure`, `binding`, `cursor_mode`, `descriptor_error`,
+  `entry_function`, `info_error`, and `sql_types` modules.
+  Remaining: `odbc`↔`sidecar` (`functions`/`auth` refresh) and the separate
+  internal `odbc` cycle `connect`↔`setup_glue`.
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M5 (matched; same
   finding, Medium). Grok lists the same cycles plus `oauth`↔`odbc`,
   `platform`↔`oauth`, `launcher`↔`odbc`, `trace`→`odbc`, and `ffi` cycles;
@@ -314,12 +317,14 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
   returns `Result<SqlOk, OdbcError>`; drive it with the existing
   `FakeSidecar` seam.
 - **Scope.** One reviewable PR per family.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 M1);
-  re-verified at HEAD `45489c17`. Overlaps the Accepted by design entry; see
-  Disputes.
+- **Status.** partly fixed. The fetch family moved to
+  `sdk/src/odbc/stmt/fetch.rs`; `exec`, `set_pos`, and `bulk` remain in
+  `sdk/src/odbc/ffi/statement/`. From the Grok review reconciliation (Grok
+  2026-12-24 M1); re-verified at HEAD `45489c17`. Overlaps the Accepted by
+  design entry; see Disputes.
 - **Decision (2026-12-27):** real issue, needs a fix; kept open as a finding
-  (not folded into the accepted file-split entry). **Status:** open —
-  confirmed.
+  (not folded into the accepted file-split entry). **Status:** partly fixed —
+  fetch family moved, remaining families tracked.
 
 ### DP9 — medium — DP-COUPLING — `code-path`
 
@@ -628,7 +633,7 @@ were not minted as DP IDs; L10 is covered by an Accepted by design entry.
 | Grok | New ID | Severity | One line | Status |
 |---|---|---|---|---|
 | H1 | DP7 | High | Async execution uses panic unwinding as control flow and runs the entry body twice | fixed |
-| M1 | DP8 | Medium | FFI statement modules still hold the statement domain; `fetch.rs` and `exec.rs` exceed 3,000 lines | open |
+| M1 | DP8 | Medium | FFI statement modules still hold the statement domain; `fetch.rs` and `exec.rs` exceed 3,000 lines | partly fixed |
 | M3 | DP9 | Medium | Domain code still posts diagnostics and returns `SQLRETURN` as a side effect | open |
 | M9 | DP10 | Medium | Long functions remain: 44 over 120 lines, 4 over 200; 30 `too_many_lines` allows in `sdk/src` | fixed |
 | M10 | DP11 | Medium | Mock sidecar `mod.rs` is 10,741 lines with string-based mode dispatch | fixed |
