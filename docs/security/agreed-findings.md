@@ -11,14 +11,15 @@ S1–S5 were re-verified: S2, S3, S4 are fixed; S1 and S5 remain open. The
 the reconciliation section at the end.
 
 - Counts: **2 carried open (S1, S5), 1 closed this run (S2), 4 new (S6–S9),
-  2 disputed (S7 and S9 scope questions), 0 withdrawn, 0 rejected; 5
-  Grok-reconciliation findings (S10–S14: 5 open).**
-  Cumulative: 14 S-series findings — 9 open (S1, S5, S7, S8, S9, S10,
-  S12, S13, S14), 5 fixed (S2, S3, S4, S6, S11). Header form: **14 accepted, 0
-  rejected, 2 disputed, 0 withdrawn.**
-- Owner decisions (2026-12-27): S7 — immediate-parent directory DACL check
-  plus holding the check handle through `CreateProcessW`; ancestors stay a
-  documented deployment requirement. S9 — add `cargo deny` for
+  2 disputed at intake (S7 resolved 2026-12-30, S9 open), 0 withdrawn, 0
+  rejected; 5 Grok-reconciliation findings (S10–S14: 5 open).**
+  Cumulative: 14 S-series findings — 8 open (S1, S5, S8, S9, S10, S12, S13,
+  S14), 6 fixed (S2, S3, S4, S6, S7, S11). Header form: **14 accepted, 0
+  rejected, 1 disputed (S9), 0 withdrawn.**
+- Owner decisions (2026-12-27): S7 — ADR 0042 replaces the admin-only-tree
+  requirement: check the immediate-parent and ancestor directory DACLs with the
+  accepted-principal rule (including `TrustedInstaller`), and hold the
+  executable and immediate-parent handles through `CreateProcessW`. S9 — add `cargo deny` for
   `fuzz/Cargo.toml` in CI; no NuGet/Maven CI scans; confirm the Dependabot
   security-updates setting and record the residual gap. S1 — record #6 and #26
   as documented deviations; operator reads the dismissal metadata; do not widen
@@ -123,7 +124,7 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 | S4 | fixed | `crates/flex-odbc-server/src/config.rs:156-178`; tests `config.rs:364-389` |
 | S5 | open — decided 2026-12-27: bare `cargo deny check` in CI; task pending | `docs/security-review.md:37,46-48`; `.github/workflows/ci.yml:211`; `deny.toml` no `[bans]`; `scripts/gate.ps1:83` |
 | S6 | fixed (2026-12-29, task S6) | `sdk/src/oauth/device.rs:220-227,396-405` `valid_verification_uri` gates the launch on both URIs being `https://` with no whitespace or control character; tests `:1498-1788` |
-| S7 | open — decided 2026-12-27: immediate-parent DACL check + hold handle through `CreateProcessW`; task pending | `sdk/src/config.rs:750-775,779-793`; `sdk/src/platform/security.rs:108-118,146-237`; `sdk/src/launcher.rs:1225,1234` |
+| S7 | fixed (2026-12-30, task S7) | `sdk/src/platform/security.rs:206-217` `check_launch_path_dacl_guard` checks path shape, executable reparse/final-path, file DACL, immediate parent (`PARENT_WRITE_MASK`, `:75`) and ancestors (`ANCESTOR_WRITE_MASK`, `:80`) and returns a `LaunchPathGuard` (`:182-192`) holding the executable and immediate-parent handles; `walk_dacl` (`:429`) skips inherit-only and non-access system ACEs; `SidBuffer` (`:738`) accepts `TrustedInstaller` (`is_accepted_sid`, `:758`); `check_launch_directory_dacl` (`:296`); `sdk/src/config.rs:782-838` `validate_launch_path`/`recheck_launch_path` return and drop the guard; `sdk/src/launcher.rs:1319-1331` `spawn` holds it across `spawn_child`; `sdk/src/platform/windows.rs:489` `handle_sha256` (re-exported at `sdk/src/platform.rs:48`); tests `security.rs:1126,1201,1263-1558,1636-1767`, `config.rs:3227-3340`, `launcher.rs:1759-1851`, `platform.rs:908-964` |
 | S8 | open (new) | `docs/security-review.md:50-53`; `.github/workflows/fuzz.yml:38-45` |
 | S9 | open — decided 2026-12-27: fuzz `cargo deny` in CI; NuGet/Maven gap documented; task pending | `Cargo.toml:15-17`; `.github/workflows/ci.yml:211`; `.github/dependabot.yml:6-7,32-49,51-121` |
 | S10 | fixed (2026-12-28, task C5) | `sdk/src/ipc/grpc.rs:839` `map_status` maps `DeadlineExceeded` and tonic's timeout cancellation to `IpcError::Timeout`; tests `deadline_exceeded_maps_to_a_per_request_timeout` (`:2169`) and `a_server_expired_grpc_timeout_is_a_per_request_timeout` (`:1973`) |
@@ -354,7 +355,31 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   user-writable ancestor) with the same `walk_dacl`, or require the exe under
   an admin-only directory.
 - Scope: one PR in `sdk/src/config.rs` and `sdk/src/platform/security.rs` plus
-  tests. Status: **open**; scope disputed (see below).
+  tests. Status: **fixed** (2026-12-30, task S7, ADR 0042) —
+  `check_launch_path_dacl_guard` (`sdk/src/platform/security.rs:206-217`)
+  validates the path shape (`normalize_launch_path`, `:326`), refuses a
+  reparse point and a final path that resolves elsewhere
+  (`check_launch_file_handle`, `:220`), checks the executable file DACL, walks
+  the immediate parent (`PARENT_WRITE_MASK`, `:75`) and every ancestor to the
+  volume root (`ANCESTOR_WRITE_MASK`, `:80`) holding each directory handle
+  until the walk completes, and returns a `LaunchPathGuard` (`:182-192`)
+  holding the executable and immediate-parent handles. `walk_dacl` (`:429`)
+  skips inherit-only ACEs and non-access system ACE types; `SidBuffer` (`:738`)
+  is 32 bytes and `is_accepted_sid` (`:758`) accepts `TrustedInstaller`.
+  `check_launch_directory_dacl` (`:296`) is the single-directory check.
+  `recheck_launch_path` (`sdk/src/config.rs:815-838`) returns the guard and
+  hashes the held executable handle for `SidecarLaunchSha256`
+  (`check_launch_path_sha256`, `security.rs:307`);
+  `validate_launch_path` (`sdk/src/config.rs:782-809`) drops the guard after
+  the check; `spawn` (`sdk/src/launcher.rs:1319-1331`) holds the guard across
+  `spawn_child`; `handle_sha256` (`sdk/src/platform/windows.rs:489`,
+  re-exported at `sdk/src/platform.rs:48`) hashes a borrowed handle. Tests:
+  `sdk/src/platform/security.rs:1126,1201,1263-1558,1636-1767`;
+  `sdk/src/config.rs:3227-3340`; `sdk/src/launcher.rs:1759-1851`;
+  `sdk/src/platform.rs:908-964`.
+- Residual: the DACL check is point-in-time, not an integrity proof; a
+  previously writable parent needs `SidecarLaunchSha256`. A mounted-volume
+  backing file is not checked.
 - Policy: judgment call (lens gap; `docs/security-review.md` does not mention
   folders).
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M2 (matched; same
@@ -484,10 +509,12 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   `sdk/src/config.rs:1647-1775`, `sdk/src/platform/security.rs:757-788`,
   `sdk/src/setup_engine/provider.rs:781-887`.
 - Residual: S7's parent-folder/ancestor directory DACL check and the sidecar
-  launcher's held-handle contract remain open. The provider guard holds the
-  file handle across spawn (closing the file TOCTOU) but does not check the
-  parent folder, so a writable parent folder can still replace the provider
-  before the guard opens it; the SHA-256 pin is the integrity control.
+  launcher's held-handle contract landed (2026-12-30, task S7, ADR 0042).
+  `check_launch_path_dacl_guard` now also checks the immediate parent and every
+  ancestor directory and holds the immediate-parent handle, so the provider
+  guard inherits the directory DACL check and holds both handles across spawn.
+  A previously writable parent folder remains a point-in-time DACL residual;
+  the SHA-256 pin is the integrity control.
 - Policy: violates the resilience lens ("launch DACL/hash/argv checks"); the
   same risk G6-20 fixed for `SidecarLaunch`.
 - From the Grok review reconciliation (Grok 2026-12-24 M3); re-verified at HEAD
@@ -710,26 +737,27 @@ Ranked by security impact (open findings first; fixed findings listed last).
 Grok-reconciliation findings S10–S14 are ranked in the reconciliation section
 below.
 
-1. **S7** — low, decided 2026-12-27; a writable parent folder can replace the
-   launch exe with a file whose DACL passes. Follow-up task pending:
-   immediate-parent directory DACL check plus holding the check handle through
-   `CreateProcessW`; ancestors stay a documented deployment requirement.
-2. **S9** — low, decided 2026-12-27; the detached fuzz lock and NuGet/Maven
+1. **S9** — low, decided 2026-12-27; the detached fuzz lock and NuGet/Maven
    dependencies have no vulnerability/license scan. Follow-up task pending:
    add `cargo deny` for `fuzz/Cargo.toml` in CI; no NuGet/Maven CI scans;
    confirm the Dependabot security-updates setting and record the residual gap.
-3. **S1** — no live leak, but two dismissed alerts outside the standing policy
+2. **S1** — no live leak, but two dismissed alerts outside the standing policy
    weaken the audit trail the alert process depends on; decided 2026-12-27:
    record #6 and #26 as documented deviations; operator reads the dismissal
    metadata; do not widen the policy.
-4. **S5** — documentation/CI accuracy; lowest impact, no behavior change.
+3. **S5** — documentation/CI accuracy; lowest impact, no behavior change.
    Decided 2026-12-27: run bare `cargo deny check` in CI.
-5. **S8** — policy fuzz-target list drift; docs-only correction.
-6. **S2, S3, S4, S6, S11** — fixed; no action. S6: device-code URIs are
+4. **S8** — policy fuzz-target list drift; docs-only correction.
+5. **S2, S3, S4, S6, S7, S11** — fixed; no action. S6: device-code URIs are
    validated as `https://` with no whitespace or control characters before
-   launch (`sdk/src/oauth/device.rs`). S11: the setup provider program is
-   checked with a held file DACL guard across spawn and an optional
-   `SetupProviderSha256` pin; the parent-folder check remains with S7.
+   launch (`sdk/src/oauth/device.rs`). S7: the launch path checks the file,
+   immediate-parent, and ancestor directory DACLs (accepted principals include
+   `TrustedInstaller`), refuses reparse points and non-fixed/UNC/device paths,
+   and holds the executable and immediate-parent handles from recheck through
+   `CreateProcessW` (ADR 0042; `sdk/src/platform/security.rs`,
+   `sdk/src/config.rs`, `sdk/src/launcher.rs`). S11: the setup provider program
+   is checked with the same guard (now including the parent and ancestor check)
+   across spawn and an optional `SetupProviderSha256` pin.
 
 ## Deferred (operator)
 
@@ -1213,7 +1241,8 @@ and never dismisses or un-dismisses a CodeQL alert.
   rechecked on relaunch; reject a non-loopback `--bind`. The OAuth pipe
   DACL/flags and deterministic-name items are superseded by
   `8-remove-oauth-custom-scheme`.
-- **Status update (2026-12-26): fixed** (residual parent-folder gap is S7).
+- **Status update (2026-12-26): fixed** (residual parent-folder gap is S7,
+  fixed 2026-12-30 by task S7, ADR 0042).
   `sdk/src/config.rs:750-775,779-793,855-882`; `sdk/src/launcher.rs:1225`;
   `sdk/src/platform/security.rs:108-118`; tests `launcher.rs:1561`,
   `security.rs:551-762`.
@@ -1346,7 +1375,7 @@ S9, G6-18; plus ledger entries Grok did not address, listed below).
 |---|---|---|---|
 | H2 | High | S6 (fixed) | Device-code `verification_uri_complete` opened with no `https` check; now gated on `https://` plus no whitespace/control characters before launch. |
 | M1 | Medium | G6-9 (open, partly fixed) | Auth after decode, no accepted-connection cap; Grok adds no TLS handshake timeout. |
-| M2 | Medium | S7 (open, scope disputed) | Launch DACL check ignores parent folders. |
+| M2 | Medium | S7 (fixed (2026-12-30, task S7)) | Launch DACL check now covers parent and ancestor folders; executable and parent handles held through spawn (ADR 0042). |
 | m1 | Low | G6-19 (open, documented seam) | Env overrides move the trust root. |
 | m2 | Low/Info | G6-8 / accepted by design | `constant_time_eq` length early-return. |
 | m3 | Low | G6-8 / accepted by design | `PWD` echoed in `OutConnectionString`. |
@@ -1434,9 +1463,10 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
 - **Status.** fixed (2026-12-29, task S11) — `SetupProvider::invoke` checks the
   provider program with `check_launch_path_dacl_guard`, holds the file handle
   across `Command::spawn()`, and checks the optional `SetupProviderSha256` pin
-  before spawn; residual: S7's parent-folder/ancestor directory DACL check
-  remains open. From the Grok review reconciliation (Grok 2026-12-24 M3);
-  re-verified at HEAD `ea76897d`.
+  before spawn; S7's parent-folder/ancestor directory DACL check and held
+  immediate-parent handle landed 2026-12-30 (task S7, ADR 0042), so the same
+  guard now checks the containing directories too. From the Grok review
+  reconciliation (Grok 2026-12-24 M3); re-verified at HEAD `ea76897d`.
 
 #### S12 — m4 — Low — token-response reserved-name check omits `id_token`
 

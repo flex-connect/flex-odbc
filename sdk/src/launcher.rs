@@ -1320,16 +1320,19 @@ fn spawn(
     spec: &LaunchSpec,
     port: u16,
 ) -> Result<(Child, StderrCapture, Arc<LaunchMaterial>), SidecarError> {
-    crate::config::recheck_launch_path(&spec.executable, spec.sha256)?;
+    let guard = crate::config::recheck_launch_path(&spec.executable, spec.sha256)?;
     let args = launch_args(spec.args.as_deref(), port);
 
     let mut material = LaunchMaterial::mint()?;
     let framed = material.frame();
+    let spawned = platform::spawn_child(&spec.executable, Some(&args));
+    // The executable and immediate-parent handles stay held through the spawn.
+    drop(guard);
     let platform::SpawnedChild {
         mut child,
         mut stdin,
         stderr,
-    } = platform::spawn_child(&spec.executable, Some(&args)).map_err(|error| {
+    } = spawned.map_err(|error| {
         crate::trace::warn(format_args!(
             "flex-odbc: could not start the launched sidecar {}: {error}",
             spec.executable.display()
@@ -1628,6 +1631,8 @@ mod tests {
 
     use super::*;
 
+    use crate::platform::security::long_temp_path;
+
     /// Generous bound for spawned-child startup and exit waits so slow CI
     /// hosts do not flake; not a production deadline.
     const SPAWNED_CHILD_TIMEOUT: Duration = Duration::from_secs(60);
@@ -1665,7 +1670,7 @@ mod tests {
     #[test]
     fn launch_rechecks_the_path_dacl_at_spawn() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let path = temp.path().join("sidecar.exe");
+        let path = long_temp_path(temp.path()).join("sidecar.exe");
         std::fs::write(&path, b"").expect("write");
         assert!(crate::platform::security::set_test_dacl(
             &path,
@@ -1750,6 +1755,101 @@ mod tests {
         );
         platform::terminate_child(&mut child);
         drop(capture.finish());
+    }
+
+    #[test]
+    fn spawn_holds_both_handles_and_runs_in_the_executable_directory() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = launchable_cmd(temp.path());
+        let marker = temp.path().join("cwd.txt");
+        let spec = LaunchSpec {
+            executable: path,
+            args: Some(format!("/c cd > \"{}\" & rem", marker.display())),
+            launch_timeout: None,
+            idle_timeout: None,
+            sha256: None,
+        };
+        let (child, capture, _material) =
+            spawn(&spec, 0).expect("spawn succeeds while both handles are held");
+        let mut guard = ChildGuard::new(child);
+        assert!(
+            wait_for_child_exit(guard.child_mut(), SPAWNED_CHILD_TIMEOUT),
+            "the spawned child exits within the bound"
+        );
+        drop(capture.finish());
+        let reported = std::fs::read_to_string(&marker).expect("the child recorded its cwd");
+        let reported = PathBuf::from(reported.trim());
+        assert_eq!(
+            std::fs::canonicalize(&reported).expect("canonical cwd"),
+            std::fs::canonicalize(temp.path()).expect("canonical executable directory"),
+            "the child's current directory is the executable's directory"
+        );
+    }
+
+    #[test]
+    fn spawn_refuses_a_changed_parent_dacl() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let parent = long_temp_path(temp.path()).join("app");
+        std::fs::create_dir(&parent).expect("create the parent");
+        let path = parent.join("cmd.exe");
+        std::fs::copy(cmd(), &path).expect("copy cmd.exe");
+        assert!(crate::platform::security::set_test_dacl(
+            &path,
+            "D:P(A;;FA;;;OW)"
+        ));
+        crate::config::recheck_launch_path(&path, None).expect("initial check accepts the tree");
+        assert!(crate::platform::security::set_test_dacl(
+            &parent,
+            "D:P(A;;FA;;;OW)(A;;FA;;;WD)"
+        ));
+        let spec = LaunchSpec {
+            executable: path,
+            args: Some("/c rem".to_owned()),
+            launch_timeout: None,
+            idle_timeout: None,
+            sha256: None,
+        };
+        let error = spawn(&spec, 0)
+            .err()
+            .expect("spawn refuses the changed parent DACL");
+        assert!(
+            matches!(
+                error,
+                SidecarError::Config(ConfigError::InvalidLaunchPath { reason, .. })
+                    if reason == "the directory grants write access to another principal"
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_guard_denies_renaming_or_deleting_the_executable_and_renaming_its_parent() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let parent = long_temp_path(temp.path()).join("app");
+        std::fs::create_dir(&parent).expect("create the parent");
+        let path = parent.join("sidecar.exe");
+        std::fs::write(&path, b"").expect("write");
+        assert!(crate::platform::security::set_test_dacl(
+            &path,
+            "D:P(A;;FA;;;OW)"
+        ));
+        let guard = crate::config::recheck_launch_path(&path, None).expect("accepted path");
+        let moved = parent.join("moved.exe");
+        assert!(
+            std::fs::rename(&path, &moved).is_err(),
+            "the held executable handle denies rename"
+        );
+        assert!(
+            std::fs::remove_file(&path).is_err(),
+            "the held executable handle denies delete"
+        );
+        let moved_parent = temp.path().join("app-moved");
+        assert!(
+            std::fs::rename(&parent, &moved_parent).is_err(),
+            "the held immediate-parent handle denies rename"
+        );
+        drop(guard);
+        std::fs::rename(&path, &moved).expect("rename succeeds once the guard is dropped");
     }
 
     #[test]
@@ -2124,10 +2224,11 @@ mod tests {
             .join("cmd.exe")
     }
 
-    /// Copy `cmd.exe` into `dir` so its DACL grants write only to the current
-    /// user, Administrators, and SYSTEM (System32's copy is writable by
-    /// TrustedInstaller, which the launch check does not accept).
+    /// Copy `cmd.exe` into `dir` so the test executable inherits the user-owned
+    /// directory's DACL instead of System32's (writable by TrustedInstaller,
+    /// which the launch check now accepts, and under system ancestors).
     fn launchable_cmd(dir: &std::path::Path) -> PathBuf {
+        let dir = long_temp_path(dir);
         let target = dir.join("cmd.exe");
         std::fs::copy(cmd(), &target).expect("copy cmd.exe");
         target

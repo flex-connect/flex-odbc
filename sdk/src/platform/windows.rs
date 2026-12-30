@@ -481,6 +481,58 @@ impl Drop for Job {
         unsafe { CloseHandle(self.0 as HANDLE) };
     }
 }
+/// Stream the open file behind `handle` through SHA-256 and return the
+/// 32-byte digest, seeking it back to the start first.
+///
+/// The handle is borrowed, not taken over: it stays open for the caller.
+#[cfg(windows)]
+pub(crate) fn handle_sha256(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+) -> std::io::Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{ReadFile, SetFilePointerEx};
+
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the handle is invalid",
+        ));
+    }
+    // SAFETY: `handle` is live (checked above); FILE_BEGIN (0) with a zero
+    // offset seeks to the start, and a null new-position pointer is allowed.
+    if unsafe { SetFilePointerEx(handle, 0, std::ptr::null_mut(), 0) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let mut read: u32 = 0;
+        // SAFETY: `handle` is live, `buffer` is writable for its full length,
+        // and a synchronous read takes a null OVERLAPPED pointer.
+        let ok = unsafe {
+            ReadFile(
+                handle,
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                &mut read,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read as usize]);
+    }
+    let digest = hasher.finalize();
+    let mut out = [0_u8; 32];
+    out.copy_from_slice(&digest);
+    Ok(out)
+}
+
 /// Spawn a sidecar process for host-launched mode (ADR 0021 decision 3,
 /// ADR 0032 decision 1).
 ///
