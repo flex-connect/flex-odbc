@@ -80,7 +80,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
 - **Status.** resolved (2026-12-29, task Q1). Elapsed bounds raised to 5-10x or
   replaced with deterministic seams; SQLSTATE and return-code assertions kept.
 
-### Q2 — medium — `Q-FLAKE` — `code-path` — open
+### Q2 — medium — `Q-FLAKE` — `code-path` — resolved
 
 - **Evidence.** `test-harness/src/grpc_conformance.rs:55` (`WAIT` = 2 s);
   `test-harness/tests/transport_runtime.rs:123,160,216,261`;
@@ -98,7 +98,10 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   `test-harness/tests/grpc_conformance.rs`,
   `test-harness/tests/oauth_flows.rs`,
   `test-harness/tests/grpc_idle_reuse.rs`).
-- **Status.** open.
+- **Status.** resolved (2026-12-29, task Q2). `WAIT` raised from 2 s to 10 s
+  in `test-harness/src/grpc_conformance.rs` and `test-harness/tests/oauth_flows.rs`;
+  `join_bounded` in `transport_runtime.rs` now uses `WAIT`; SQLSTATE and
+  return-code assertions kept.
 
 ### Q3 — medium — `Q-FLAKE` — `code-path` — resolved
 

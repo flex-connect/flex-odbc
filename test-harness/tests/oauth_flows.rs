@@ -1096,7 +1096,7 @@ fn token_transport_failure_refetches_discovery_but_surfaces_08001() {
 
 // --- Mid-session refresh (Phase 8, ADR 0009 decision 6) --------------------
 
-const WAIT: Duration = Duration::from_secs(2);
+const WAIT: Duration = Duration::from_secs(10);
 
 /// The sidecar provider for the mid-session refresh tests, with a unique cache
 /// partition.

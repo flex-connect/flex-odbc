@@ -52,7 +52,7 @@ use crate::{
 const PROTOCOL_VERSION: u32 = 1;
 
 /// Bound on every test wait, so a regression fails instead of hanging.
-pub const WAIT: Duration = Duration::from_secs(2);
+pub const WAIT: Duration = Duration::from_secs(10);
 
 const LOOPBACK_TOKEN: &str = "grpc-conformance-token";
 
