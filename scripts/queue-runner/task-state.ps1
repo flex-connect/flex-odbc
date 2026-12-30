@@ -25,6 +25,7 @@ function Get-TaskDisplayState($Task) {
     $lastError = [string]$Task.last_error
     if ($lastError -match '^operator block:' -or
         $lastError -match '^triage (escalate|skip|defer)' -or
+        $lastError -match '^triage retry (budget exhausted|refused)' -or
         $lastError -match 'architect needs human input') {
         return 'blocked (operator)'
     }
@@ -33,7 +34,8 @@ function Get-TaskDisplayState($Task) {
         for ($i = $entries.Count - 1; $i -ge 0; $i--) {
             $entry = $entries[$i]
             if ([string]$entry.event -eq 'triage') {
-                if ([string]$entry.detail -match '^triage (escalate|skip|defer)') { return 'blocked (operator)' }
+                if ([string]$entry.detail -match '^triage (escalate|skip|defer)' -or
+                    [string]$entry.detail -match '^triage retry (budget exhausted|refused)') { return 'blocked (operator)' }
                 break
             }
             if ([string]$entry.event -eq 'triage-invalid') { break }
@@ -84,6 +86,9 @@ function Get-EventLogFields([string]$Event, $Task = $null, [string]$Detail = '')
         'done' { return [pscustomobject]@{ Actor = 'runner'; Stage = 'done' } }
         { $_ -in @('blocked', 'delivery-blocked-identical') } { return [pscustomobject]@{ Actor = 'runner'; Stage = 'blocked' } }
         'triage' { return [pscustomobject]@{ Actor = 'triage'; Stage = 'triage' } }
+        'triage-invalid' { return [pscustomobject]@{ Actor = 'triage'; Stage = 'triage' } }
+        'repair-no-fix' { return [pscustomobject]@{ Actor = 'runner'; Stage = 'blocked' } }
+        'sub-item-excluded' { return [pscustomobject]@{ Actor = 'operator'; Stage = 'ready' } }
         'triage-fix' { return [pscustomobject]@{ Actor = 'triage'; Stage = 'fix' } }
         'triage-fix-abandoned' { return [pscustomobject]@{ Actor = 'triage'; Stage = 'abandon' } }
         'triage-abandoned' { return [pscustomobject]@{ Actor = 'triage'; Stage = 'abandon' } }
@@ -91,7 +96,7 @@ function Get-EventLogFields([string]$Event, $Task = $null, [string]$Detail = '')
         'operator-fixed' { return [pscustomobject]@{ Actor = 'operator'; Stage = 'ready' } }
         'architect-blocked' { return [pscustomobject]@{ Actor = 'architect'; Stage = 'blocked' } }
         { $_ -in @('tooling-fix-queued', 'tooling-fix-merged') } { return [pscustomobject]@{ Actor = 'runner'; Stage = 'tooling' } }
-        { $_ -in @('pr-conflict', 'pr-repair', 'pr-followup', 'branch-updated', 'tip-replayed') } { return [pscustomobject]@{ Actor = 'runner'; Stage = 'pr' } }
+        { $_ -in @('pr-conflict', 'pr-conflict-unverified', 'pr-repair', 'pr-followup', 'branch-updated', 'tip-replayed') } { return [pscustomobject]@{ Actor = 'runner'; Stage = 'pr' } }
         'rebalanced' { return [pscustomobject]@{ Actor = 'runner'; Stage = 'lane' } }
         default { return [pscustomobject]@{ Actor = 'runner'; Stage = $Event } }
     }

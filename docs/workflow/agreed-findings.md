@@ -464,7 +464,10 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Smallest fix: add `^triage retry (budget exhausted|refused)` to the operator
   match in `Get-TaskDisplayState:26-28` and `:36`, or document the display.
 - Scope: one PR in `scripts/queue-runner/task-state.ps1` plus a self-test.
-- Status: open (new, W16).
+- Status: fixed (2026-12-30, task W16): `Get-TaskDisplayState` matches
+  `^triage retry (budget exhausted|refused)` in both `last_error` and the
+  trailing `triage` progress event; self-test assertions in `display-state` in
+  `scripts/queue-runner/selftest.ps1`.
 
 ### W17 — low — `Get-EventLogFields` missing mappings for four events
 
@@ -481,7 +484,10 @@ through the normal roles; this task does not queue follow-ups (the dependent
   `triage-invalid` → triage/triage, `repair-no-fix` → runner/blocked,
   `sub-item-excluded` → operator/ready).
 - Scope: one PR in `scripts/queue-runner/task-state.ps1` plus a self-test.
-- Status: open (new, W17).
+- Status: fixed (2026-12-30, task W16): `Get-EventLogFields` maps
+  `pr-conflict-unverified` (runner/pr), `triage-invalid` (triage/triage),
+  `repair-no-fix` (runner/blocked), and `sub-item-excluded` (operator/ready);
+  self-test assertions in `log-format` in `scripts/queue-runner/selftest.ps1`.
 
 ### W18 — low — `queue-progress.md` log example pads the stage; `Format-LogLine` pads only the actor
 
