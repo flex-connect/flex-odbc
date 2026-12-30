@@ -1001,6 +1001,33 @@ jobs:
             $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new([System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'), $full, $allow))
             Set-Acl -Path $path -AclObject $acl
           }
+          # The launch-path check also walks the executable's immediate parent
+          # and every ancestor up to the volume root (ADR 0042). The runner
+          # workspace inherits a broader DACL from the data volume, so pin the
+          # launch tree's directories to the same accepted principals.
+          $system = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+          $admins = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+          $directories = @()
+          $cursor = (Get-Location).Path
+          while ($cursor) {
+            $directories += $cursor
+            $parent = Split-Path -Parent $cursor
+            if (-not $parent -or $parent -eq $cursor) { break }
+            $cursor = $parent
+          }
+          $directories += (Join-Path (Get-Location).Path "target\debug")
+          foreach ($path in $directories) {
+            if (-not (Test-Path -LiteralPath $path -PathType Container)) { continue }
+            $acl = Get-Acl -LiteralPath $path
+            $acl.SetAccessRuleProtection($true, $false)
+            foreach ($rule in @($acl.Access)) {
+              [void]$acl.RemoveAccessRule($rule)
+            }
+            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($current, $full, $allow))
+            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($system, $full, $allow))
+            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($admins, $full, $allow))
+            Set-Acl -LiteralPath $path -AclObject $acl
+          }
 
       - name: Harness and SDK conformance tests (mock sidecar)
         run: cargo test -p flex-odbc-test-harness -- --test-threads=1

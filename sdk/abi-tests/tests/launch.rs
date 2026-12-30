@@ -43,7 +43,7 @@ fn copy_cmd() -> (tempfile::TempDir, PathBuf) {
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
         .join("System32")
         .join("cmd.exe");
-    let target = temp.path().join("cmd.exe");
+    let target = long_temp_path(temp.path()).join("cmd.exe");
     std::fs::copy(source, &target).expect("copy cmd.exe");
     (temp, target)
 }
@@ -282,7 +282,7 @@ fn launch_missing_executable_is_host_only_im001() {
 #[test]
 fn launch_spawn_failure_is_host_only_im001() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let bogus = dir.path().join("not-a-program.txt");
+    let bogus = long_temp_path(dir.path()).join("not-a-program.txt");
     std::fs::write(&bogus, b"this is not a Windows executable").expect("write the bogus file");
     let fixture = DriverConfigFixture::launch_mode(&bogus, LAUNCH_ARGS_TEMPLATE);
     let library = open_library();
@@ -856,7 +856,8 @@ fn launch_relaunch_after_idle_stop_reopens_the_channel() {
 #[test]
 fn launch_relaunch_missing_executable_is_im001() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let executable = dir.path().join("mock-sidecar.exe");
+    let root = long_temp_path(dir.path());
+    let executable = root.join("mock-sidecar.exe");
     std::fs::copy(mock(), &executable).expect("copy the mock sidecar");
     let fixture = DriverConfigFixture::launch_mode(&executable, LAUNCH_ARGS_TEMPLATE);
     fixture.set_timeouts(10_000, 500);
@@ -876,7 +877,7 @@ fn launch_relaunch_missing_executable_is_im001() {
 
     // The executable is no longer startable: the failed relaunch is a local
     // configuration defect, never the establish-time transport 08001.
-    std::fs::rename(&executable, dir.path().join("moved.exe")).expect("rename the executable");
+    std::fs::rename(&executable, root.join("moved.exe")).expect("rename the executable");
     assert_eq!(
         sql_connect(&library, handles.dbc, "user", "password"),
         SQL_ERROR

@@ -853,6 +853,16 @@ pub(crate) fn set_test_dacl(path: &Path, sddl: &str) -> bool {
     applied
 }
 
+/// Canonicalize a test temp path so it matches the long path that
+/// `GetFinalPathNameByHandleW` returns (GitHub Actions `TEMP` is an 8.3 path).
+#[cfg(test)]
+pub(crate) fn long_temp_path(path: &Path) -> std::path::PathBuf {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = canonical.to_string_lossy().into_owned();
+    let stripped = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    std::path::PathBuf::from(stripped)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1183,7 +1193,7 @@ mod tests {
     #[test]
     fn check_launch_path_sha256_accepts_the_matching_file() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let path = temp.path().join("sidecar.exe");
+        let path = long_temp_path(temp.path()).join("sidecar.exe");
         std::fs::write(&path, b"abc").expect("write");
         let guard = check_launch_path_dacl_guard(&path).expect("accepted path");
         assert_eq!(check_launch_path_sha256(&guard, abc_digest()), Ok(()));
@@ -1192,7 +1202,7 @@ mod tests {
     #[test]
     fn check_launch_path_sha256_rejects_another_digest() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let path = temp.path().join("sidecar.exe");
+        let path = long_temp_path(temp.path()).join("sidecar.exe");
         std::fs::write(&path, b"abc").expect("write");
         let guard = check_launch_path_dacl_guard(&path).expect("accepted path");
         assert_eq!(
@@ -1204,7 +1214,7 @@ mod tests {
     #[test]
     fn guard_sha256_hashes_the_held_executable_handle_repeatedly() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let path = temp.path().join("sidecar.exe");
+        let path = long_temp_path(temp.path()).join("sidecar.exe");
         std::fs::write(&path, b"abc").expect("write");
         let guard = check_launch_path_dacl_guard(&path).expect("accepted path");
         assert_eq!(guard.sha256().expect("hash the held handle"), abc_digest());
@@ -1218,7 +1228,7 @@ mod tests {
     #[test]
     fn guard_holds_the_file_open_against_writes_until_dropped() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let path = temp.path().join("provider.exe");
+        let path = long_temp_path(temp.path()).join("provider.exe");
         std::fs::write(&path, b"").expect("write");
         assert!(set_test_dacl(&path, "D:P(A;;FA;;;OW)"));
 
@@ -1237,7 +1247,7 @@ mod tests {
     #[test]
     fn guard_refuses_a_foreign_write_ace() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let path = temp.path().join("provider.exe");
+        let path = long_temp_path(temp.path()).join("provider.exe");
         std::fs::write(&path, b"").expect("write");
         assert!(set_test_dacl(&path, "D:P(A;;FA;;;OW)(A;;FA;;;WD)"));
         assert_eq!(check_launch_path_dacl_guard(&path).err(), Some(FILE_GRANTS));
@@ -1570,7 +1580,8 @@ mod tests {
     #[test]
     fn directory_open_failure_fragment_is_exact() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let missing = temp.path().join("missing-dir");
+        let root = long_temp_path(temp.path());
+        let missing = root.join("missing-dir");
         assert_eq!(
             check_launch_directory_dacl(&missing, PARENT_WRITE_MASK),
             Err(DIR_OPEN)
@@ -1581,7 +1592,7 @@ mod tests {
         // This does not depend on FILE_READ_DATA being requested or on a
         // share-0 handle. The OWNER RIGHTS full-control ACE keeps the
         // directory usable for cleanup.
-        let dir = temp.path().join("denied");
+        let dir = root.join("denied");
         std::fs::create_dir(&dir).expect("create the directory");
         let exe = dir.join("sidecar.exe");
         std::fs::write(&exe, b"").expect("write the executable");
@@ -1623,7 +1634,7 @@ mod tests {
     #[test]
     fn launch_path_refuses_a_foreign_write_ace_on_the_parent_directory() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let parent = temp.path().join("parent");
+        let parent = long_temp_path(temp.path()).join("parent");
         std::fs::create_dir(&parent).expect("create the parent");
         let path = parent.join("sidecar.exe");
         std::fs::write(&path, b"").expect("write");
@@ -1636,7 +1647,7 @@ mod tests {
     #[test]
     fn launch_path_refuses_a_foreign_write_ace_on_an_ancestor_directory() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let ancestor = temp.path().join("ancestor");
+        let ancestor = long_temp_path(temp.path()).join("ancestor");
         let parent = ancestor.join("parent");
         std::fs::create_dir_all(&parent).expect("create the tree");
         let path = parent.join("sidecar.exe");
@@ -1649,7 +1660,7 @@ mod tests {
     #[test]
     fn a_path_swap_after_open_fails_reverification() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let parent = temp.path().join("a");
+        let parent = long_temp_path(temp.path()).join("a");
         std::fs::create_dir(&parent).expect("create the parent");
         let exe = parent.join("sidecar.exe");
         std::fs::write(&exe, b"").expect("write");
@@ -1749,12 +1760,13 @@ mod tests {
     #[test]
     fn a_directory_junction_is_refused() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let target = temp.path().join("real");
+        let root = long_temp_path(temp.path());
+        let target = root.join("real");
         std::fs::create_dir(&target).expect("create the real directory");
         let exe = target.join("sidecar.exe");
         std::fs::write(&exe, b"").expect("write");
         assert!(set_test_dacl(&exe, "D:P(A;;FA;;;OW)"));
-        let link = temp.path().join("junction");
+        let link = root.join("junction");
         assert!(create_junction(&link, &target), "create the junction");
         assert_eq!(
             check_launch_directory_dacl(&link, PARENT_WRITE_MASK),
@@ -1842,10 +1854,11 @@ mod tests {
         use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
 
         let temp = tempfile::tempdir().expect("tempdir");
-        let target = temp.path().join("real.exe");
+        let root = long_temp_path(temp.path());
+        let target = root.join("real.exe");
         std::fs::write(&target, b"").expect("write");
         assert!(set_test_dacl(&target, "D:P(A;;FA;;;OW)"));
-        let link = temp.path().join("link.exe");
+        let link = root.join("link.exe");
         if let Err(error) = create_file_symlink(&link, &target) {
             assert_eq!(
                 error, ERROR_PRIVILEGE_NOT_HELD,
@@ -1869,13 +1882,14 @@ mod tests {
     #[test]
     fn final_path_comparison_accepts_a_non_ascii_case_difference() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let created = temp.path().join("caf\u{e9}");
+        let root = long_temp_path(temp.path());
+        let created = root.join("caf\u{e9}");
         std::fs::create_dir(&created).expect("create the non-ASCII directory");
         let same_case = created.join("sidecar.exe");
         std::fs::write(&same_case, b"").expect("write");
         assert!(set_test_dacl(&same_case, "D:P(A;;FA;;;OW)"));
 
-        let differently_cased = temp.path().join("CAF\u{c9}").join("sidecar.exe");
+        let differently_cased = root.join("CAF\u{c9}").join("sidecar.exe");
         assert_eq!(
             check_launch_path_dacl(&same_case),
             Ok(()),

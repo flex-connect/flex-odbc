@@ -639,6 +639,15 @@ pub const SQL_API_SQLDRIVERS: u16 = 71;
 pub const SQL_TRUE: u16 = 1;
 pub const SQL_FALSE: u16 = 0;
 
+/// Canonicalize a test temp path so it matches the long path that
+/// `GetFinalPathNameByHandleW` returns (GitHub Actions `TEMP` is an 8.3 path).
+pub fn long_temp_path(path: &Path) -> PathBuf {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = canonical.to_string_lossy().into_owned();
+    let stripped = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    PathBuf::from(stripped)
+}
+
 /// The built `flex_odbc.dll` to load.
 ///
 /// `FLEX_ODBC_DLL` overrides everything. Otherwise both profiles are searched

@@ -829,6 +829,7 @@ mod tests {
 
     #[cfg(windows)]
     fn executable_with_dacl(dir: &std::path::Path, sddl: &str) -> std::path::PathBuf {
+        let dir = crate::platform::security::long_temp_path(dir);
         let path = dir.join("provider.exe");
         std::fs::write(&path, b"not a portable executable").expect("write");
         assert!(crate::platform::security::set_test_dacl(&path, sddl));
@@ -907,6 +908,7 @@ mod tests {
 
     #[cfg(windows)]
     fn launchable_cmd(dir: &std::path::Path) -> std::path::PathBuf {
+        let dir = crate::platform::security::long_temp_path(dir);
         let source = std::env::var_os("SystemRoot")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))

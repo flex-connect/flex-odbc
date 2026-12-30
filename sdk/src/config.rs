@@ -2912,6 +2912,7 @@ mod tests {
     #[cfg(windows)]
     mod launch {
         use super::*;
+        use crate::platform::security::long_temp_path;
 
         /// An absolute path that exists and is a file, with a protected DACL
         /// granting full access to the object owner (OWNER RIGHTS), which the
@@ -2923,7 +2924,7 @@ mod tests {
             EXECUTABLE
                 .get_or_init(|| {
                     let temp = tempfile::tempdir().expect("tempdir");
-                    let path = temp.path().join("sidecar.exe");
+                    let path = long_temp_path(temp.path()).join("sidecar.exe");
                     std::fs::write(&path, b"").expect("write");
                     assert!(crate::platform::security::set_test_dacl(
                         &path,
@@ -3097,7 +3098,7 @@ mod tests {
         #[test]
         fn launch_path_accepts_an_own_user_write_ace() {
             let temp = tempfile::tempdir().expect("tempdir");
-            let path = temp.path().join("sidecar.exe");
+            let path = long_temp_path(temp.path()).join("sidecar.exe");
             std::fs::write(&path, b"").expect("write");
             assert!(crate::platform::security::set_test_dacl(
                 &path,
@@ -3115,7 +3116,7 @@ mod tests {
         #[test]
         fn launch_path_accepts_a_foreign_read_execute_ace() {
             let temp = tempfile::tempdir().expect("tempdir");
-            let path = temp.path().join("sidecar.exe");
+            let path = long_temp_path(temp.path()).join("sidecar.exe");
             std::fs::write(&path, b"").expect("write");
             assert!(crate::platform::security::set_test_dacl(
                 &path,
@@ -3133,7 +3134,7 @@ mod tests {
         #[test]
         fn launch_path_refuses_another_principals_write_ace() {
             let temp = tempfile::tempdir().expect("tempdir");
-            let path = temp.path().join("sidecar.exe");
+            let path = long_temp_path(temp.path()).join("sidecar.exe");
             std::fs::write(&path, b"").expect("write");
             assert!(crate::platform::security::set_test_dacl(
                 &path,
@@ -3159,7 +3160,7 @@ mod tests {
         #[test]
         fn launch_path_refuses_a_foreign_object_ace() {
             let temp = tempfile::tempdir().expect("tempdir");
-            let path = temp.path().join("sidecar.exe");
+            let path = long_temp_path(temp.path()).join("sidecar.exe");
             std::fs::write(&path, b"").expect("write");
             assert!(crate::platform::security::set_test_dacl(
                 &path,
@@ -3185,7 +3186,7 @@ mod tests {
         #[test]
         fn launch_path_refuses_a_null_dacl() {
             let temp = tempfile::tempdir().expect("tempdir");
-            let path = temp.path().join("sidecar.exe");
+            let path = long_temp_path(temp.path()).join("sidecar.exe");
             std::fs::write(&path, b"").expect("write");
             assert!(crate::platform::security::set_test_dacl(
                 &path,
@@ -3212,7 +3213,7 @@ mod tests {
         /// accepted OWNER RIGHTS file DACL. The tempdir must outlive the paths.
         fn temp_launch_tree() -> (tempfile::TempDir, PathBuf, PathBuf) {
             let temp = tempfile::tempdir().expect("tempdir");
-            let parent = temp.path().join("app");
+            let parent = long_temp_path(temp.path()).join("app");
             std::fs::create_dir(&parent).expect("create the parent");
             let path = parent.join("sidecar.exe");
             std::fs::write(&path, b"").expect("write");
@@ -3249,7 +3250,7 @@ mod tests {
         #[test]
         fn launch_path_refuses_a_writable_ancestor() {
             let temp = tempfile::tempdir().expect("tempdir");
-            let ancestor = temp.path().join("ancestor");
+            let ancestor = long_temp_path(temp.path()).join("ancestor");
             let parent = ancestor.join("app");
             std::fs::create_dir_all(&parent).expect("create the tree");
             let path = parent.join("sidecar.exe");
@@ -3310,7 +3311,7 @@ mod tests {
         #[test]
         fn recheck_checks_the_sha256_pin_from_the_held_handle() {
             let temp = tempfile::tempdir().expect("tempdir");
-            let parent = temp.path().join("app");
+            let parent = long_temp_path(temp.path()).join("app");
             std::fs::create_dir(&parent).expect("create the parent");
             let path = parent.join("sidecar.exe");
             std::fs::write(&path, b"abc").expect("write");

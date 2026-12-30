@@ -1631,6 +1631,8 @@ mod tests {
 
     use super::*;
 
+    use crate::platform::security::long_temp_path;
+
     /// Generous bound for spawned-child startup and exit waits so slow CI
     /// hosts do not flake; not a production deadline.
     const SPAWNED_CHILD_TIMEOUT: Duration = Duration::from_secs(60);
@@ -1668,7 +1670,7 @@ mod tests {
     #[test]
     fn launch_rechecks_the_path_dacl_at_spawn() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let path = temp.path().join("sidecar.exe");
+        let path = long_temp_path(temp.path()).join("sidecar.exe");
         std::fs::write(&path, b"").expect("write");
         assert!(crate::platform::security::set_test_dacl(
             &path,
@@ -1787,7 +1789,7 @@ mod tests {
     #[test]
     fn spawn_refuses_a_changed_parent_dacl() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let parent = temp.path().join("app");
+        let parent = long_temp_path(temp.path()).join("app");
         std::fs::create_dir(&parent).expect("create the parent");
         let path = parent.join("cmd.exe");
         std::fs::copy(cmd(), &path).expect("copy cmd.exe");
@@ -1823,7 +1825,7 @@ mod tests {
     #[test]
     fn the_guard_denies_renaming_or_deleting_the_executable_and_renaming_its_parent() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let parent = temp.path().join("app");
+        let parent = long_temp_path(temp.path()).join("app");
         std::fs::create_dir(&parent).expect("create the parent");
         let path = parent.join("sidecar.exe");
         std::fs::write(&path, b"").expect("write");
@@ -2226,6 +2228,7 @@ mod tests {
     /// directory's DACL instead of System32's (writable by TrustedInstaller,
     /// which the launch check now accepts, and under system ancestors).
     fn launchable_cmd(dir: &std::path::Path) -> PathBuf {
+        let dir = long_temp_path(dir);
         let target = dir.join("cmd.exe");
         std::fs::copy(cmd(), &target).expect("copy cmd.exe");
         target
