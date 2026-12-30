@@ -35,6 +35,15 @@ use crate::{
 
 const TOKEN: &str = "test-token";
 
+/// The server's request decode bound: 16 MiB, strictly below
+/// [`MAX_MESSAGE_SIZE`] (64 MiB). A request body at or below this size is
+/// decoded; one larger is rejected before decode.
+const DECODE_BOUND: usize = 16 * 1024 * 1024;
+
+/// Bound for calls that carry a megabyte-scale body, so a hung transfer fails
+/// instead of wedging the test binary.
+const LARGE_CALL_WAIT: Duration = Duration::from_secs(10);
+
 // --- test application -----------------------------------------------------
 
 #[derive(Default)]
@@ -430,6 +439,52 @@ async fn call_bounded(
     tokio::time::timeout(WAIT, call(client, request, token))
         .await
         .expect("the call did not answer within WAIT")
+}
+
+/// Like [`call_bounded`], with a bound sized for megabyte-scale bodies.
+async fn call_bounded_large(
+    client: &mut SidecarClient<Channel>,
+    request: Request,
+    token: Option<&str>,
+) -> Result<Response, flex_odbc_proto::tonic::Status> {
+    tokio::time::timeout(LARGE_CALL_WAIT, call(client, request, token))
+        .await
+        .expect("the call did not answer within LARGE_CALL_WAIT")
+}
+
+/// A `connect` request whose connection string is `length` copies of `x`.
+fn connect_request_with_string_len(request_id: u64, length: usize) -> Request {
+    request(
+        request_id,
+        request::Body::Connect(flex_odbc_proto::ConnectRequest {
+            connection_string: "x".repeat(length),
+            connection_id: 0,
+            auth: None,
+        }),
+    )
+}
+
+/// Two requests around `target`: one whose encoded length is exactly `target`
+/// and the next, which is strictly above it.
+fn requests_around_encoded_size(request_id: u64, target: usize) -> (Request, Request) {
+    let base = connect_request_with_string_len(request_id, 0).encoded_len();
+    let mut length = target.saturating_sub(base);
+    for _ in 0..16 {
+        let encoded = connect_request_with_string_len(request_id, length).encoded_len();
+        if encoded == target {
+            break;
+        }
+        if encoded > target {
+            length -= encoded - target;
+        } else {
+            length += target - encoded;
+        }
+    }
+    let at_or_below = connect_request_with_string_len(request_id, length);
+    let above = connect_request_with_string_len(request_id, length + 1);
+    assert_eq!(at_or_below.encoded_len(), target);
+    assert!(above.encoded_len() > target);
+    (at_or_below, above)
 }
 
 /// Retry a TLS connection until the pre-auth slot is freed, bounded by `WAIT`.
@@ -1470,6 +1525,188 @@ fn oversize_request_is_rejected_before_dispatch() {
                 "unexpected status: {error:?}"
             );
             assert_eq!(metrics.calls.load(Ordering::SeqCst), 0);
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn authorization_runs_before_the_request_body_is_decoded() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let bound = bind(
+        config(&pki, Some(TOKEN), Duration::ZERO),
+        Factory::new(&metrics, Mode::Echo),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+
+            // A body just above the server's decode bound with a missing or
+            // wrong token is still an authentication failure: the auth check
+            // must not depend on the body being decodable.
+            let above_bound = || connect_request_with_string_len(1, DECODE_BOUND + 1);
+            assert!(above_bound().encoded_len() > DECODE_BOUND);
+            let missing_above = call_bounded_large(&mut client, above_bound(), None)
+                .await
+                .expect_err("a missing token is unauthenticated");
+            assert_eq!(
+                missing_above.code(),
+                Code::Unauthenticated,
+                "an oversize unauthenticated body must not surface a decode error: {missing_above:?}"
+            );
+            let wrong_above =
+                call_bounded_large(&mut client, above_bound(), Some("wrong-token"))
+                    .await
+                    .expect_err("a wrong token is unauthenticated");
+            assert_eq!(
+                wrong_above.code(),
+                Code::Unauthenticated,
+                "an oversize authenticated-wrong body must not surface a decode error: {wrong_above:?}"
+            );
+
+            // A body above the 64 MiB wire bound proves ordering on a tree
+            // whose decode bound is still 64 MiB: decode runs first there, so
+            // only pre-decode auth answers Unauthenticated.
+            let oversize = || connect_request_with_string_len(2, MAX_MESSAGE_SIZE + 1);
+            assert!(oversize().encoded_len() > MAX_MESSAGE_SIZE);
+            let missing = call_bounded_large(&mut client, oversize(), None)
+                .await
+                .expect_err("a missing token is unauthenticated");
+            assert_eq!(
+                missing.code(),
+                Code::Unauthenticated,
+                "authorization must reject before the body is decoded: {missing:?}"
+            );
+            let wrong = call_bounded_large(&mut client, oversize(), Some("wrong-token"))
+                .await
+                .expect_err("a wrong token is unauthenticated");
+            assert_eq!(
+                wrong.code(),
+                Code::Unauthenticated,
+                "authorization must reject before the body is decoded: {wrong:?}"
+            );
+            assert_eq!(
+                metrics.calls.load(Ordering::SeqCst),
+                0,
+                "the handler must not run for an unauthenticated oversize request"
+            );
+            assert_eq!(
+                metrics.creates.load(Ordering::SeqCst),
+                0,
+                "an unauthenticated oversize request creates no session"
+            );
+
+            let valid = call_bounded_large(&mut client, oversize(), Some(TOKEN))
+                .await
+                .expect_err("a valid token still rejects an oversize body at decode");
+            assert!(
+                matches!(valid.code(), Code::ResourceExhausted | Code::OutOfRange),
+                "unexpected status for a valid-token oversize request: {valid:?}"
+            );
+            assert_eq!(
+                metrics.calls.load(Ordering::SeqCst),
+                0,
+                "the handler must not run for an oversize request"
+            );
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn decode_bound_rejects_messages_above_the_limit_and_accepts_the_limit() {
+    const { assert!(DECODE_BOUND < MAX_MESSAGE_SIZE) };
+
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let bound = bind(
+        config(&pki, Some(TOKEN), Duration::ZERO),
+        Factory::new(&metrics, Mode::Echo),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            let (at_limit, over_limit) = requests_around_encoded_size(1, DECODE_BOUND);
+            assert_eq!(
+                at_limit.encoded_len(),
+                DECODE_BOUND,
+                "the accepted body must sit exactly at the decode bound"
+            );
+            assert_eq!(over_limit.encoded_len(), DECODE_BOUND + 1);
+            assert!(
+                over_limit.encoded_len() <= MAX_MESSAGE_SIZE,
+                "the rejected body must be below the 64 MiB wire bound so only the lowered bound can reject it"
+            );
+
+            let rejected = call_bounded_large(&mut client, over_limit, Some(TOKEN))
+                .await
+                .expect_err("a body above the decode bound is rejected at decode");
+            assert!(
+                matches!(rejected.code(), Code::ResourceExhausted | Code::OutOfRange),
+                "unexpected status for a body above the decode bound: {rejected:?}"
+            );
+            assert_eq!(
+                metrics.calls.load(Ordering::SeqCst),
+                0,
+                "the handler must not run for a body above the decode bound"
+            );
+
+            let accepted = call_bounded_large(&mut client, at_limit, Some(TOKEN))
+                .await
+                .expect("a body at the decode bound is decoded and dispatched");
+            assert!(operation(&accepted).success);
+            assert_eq!(
+                metrics.calls.load(Ordering::SeqCst),
+                1,
+                "the handler runs for a body at the decode bound"
+            );
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn mutual_tls_calls_reach_the_decode_bound_without_a_bearer_token() {
+    let pki = TestPki::generate().with_mutual_tls();
+    let metrics = Arc::new(Metrics::default());
+    let bound = bind(
+        config(&pki, None, Duration::ZERO),
+        Factory::new(&metrics, Mode::Echo),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, true).await;
+
+            let oversize = connect_request_with_string_len(1, MAX_MESSAGE_SIZE + 1);
+            assert!(oversize.encoded_len() > MAX_MESSAGE_SIZE);
+            let rejected = call_bounded_large(&mut client, oversize, None)
+                .await
+                .expect_err("a client-CA-authenticated oversize body reaches decode");
+            assert!(
+                matches!(rejected.code(), Code::ResourceExhausted | Code::OutOfRange),
+                "unexpected status for an oversize client-CA request: {rejected:?}"
+            );
+            assert_eq!(metrics.calls.load(Ordering::SeqCst), 0);
+            assert_eq!(metrics.creates.load(Ordering::SeqCst), 0);
+
+            let hello_reply = call_bounded(&mut client, hello(2), None)
+                .await
+                .expect("a client-CA-authenticated call dispatches");
+            assert!(matches!(hello_reply.body, Some(response::Body::Hello(_))));
+            assert_eq!(metrics.calls.load(Ordering::SeqCst), 1);
 
             drop(client);
             wait_live(&bound, 0).await;
