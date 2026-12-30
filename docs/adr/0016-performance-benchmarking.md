@@ -7,7 +7,8 @@
   `docs/performance/agreed-findings.md` P4,
   `docs/test-specs/phase-0/perf-ci-per-push.md`
 - **Amends:** §4, §5, and §8 amended in place by owner decision 2026-12-24
-  ([grill notes](0016-performance-benchmarking-grill-notes.md))
+  ([grill notes](0016-performance-benchmarking-grill-notes.md)); §1 and §6
+  amended in place by owner decision 2026-12-29 (Q6)
 - **Wire impact:** none. The benchmark is a test tool. The mock's bench mode
   is a test-only process mode (an environment variable), not a protocol
   change.
@@ -40,10 +41,12 @@ Add a Rust benchmark crate (`flex-odbc-perf`, at `tools/perf`) that links the
 SDK crate for the in-process mode and loads the built DLL with
 `libloading` for the export path, and drives the Driver Manager with
 `odbc32` when asked. The crate is a workspace member so
-`cargo run -p flex-odbc-perf` works from the repository root, but it stays out
-of the default gates: `scripts/gate.ps1`, both `cargo test --workspace`
-invocations in `scripts/test.ps1`, and the CI `rust` job's clippy pass pass
-`--exclude flex-odbc-perf`, and CI builds the crate and runs a bounded mock
+`cargo run -p flex-odbc-perf` works from the repository root.
+`scripts/gate.ps1` and the CI `Build (debug)` job's clippy pass include
+`flex-odbc-perf`, and the CI `Unit tests` job runs
+`cargo test -p flex-odbc-perf -- --test-threads=1`. Both
+`cargo test --workspace` invocations in `scripts/test.ps1` still pass
+`--exclude flex-odbc-perf`; CI still builds the crate and runs a bounded mock
 smoke run explicitly.
 
 Targets and transports are orthogonal:
@@ -241,11 +244,12 @@ change remains an owner decision recorded in `docs/deferred.md`.
 
 The benchmark adds no native dependency to the workspace. It uses the existing
 SDK, `libloading`, and `odbc32`. The mock bench mode is test-only.
-`tools/perf` is a workspace member, but the default clippy and test gates do
-not build it: `scripts/gate.ps1`, both `cargo test --workspace` invocations in
-`scripts/test.ps1`, and the CI `rust` job's clippy pass exclude it. CI builds
-it and runs a bounded mock smoke run explicitly; the crate's tests run
-locally.
+`tools/perf` is a workspace member: `scripts/gate.ps1` and the CI
+`Build (debug)` job's clippy pass include `flex-odbc-perf`; both
+`cargo test --workspace` invocations in `scripts/test.ps1` still pass
+`--exclude flex-odbc-perf`; and the CI `Unit tests` job runs
+`cargo test -p flex-odbc-perf -- --test-threads=1`. CI still builds the crate
+and runs a bounded mock smoke run.
 
 ### 7. Driver Manager provisioning
 
@@ -352,8 +356,9 @@ nightly job in §5 and the "DM numbers are not gated" rule in §4.
 
 ## Consequences
 
-- The workspace gains a small benchmark crate excluded from the root
-  workspace; the default gate neither builds nor runs it.
+- The workspace gains a small benchmark crate; the default gate lints it with
+  the workspace but still excludes it from `scripts/test.ps1`'s
+  `cargo test --workspace`, and CI runs its tests.
 - CI gains a non-required performance job with published artifacts, staged to
   required after the promotion criteria in §5.
 - Regressions are attributed by phase, and the Driver Manager difference to

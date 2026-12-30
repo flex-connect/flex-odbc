@@ -42,23 +42,32 @@ push, or merge.
   strings; zeroize on token paths; TLS verification never disabled; validate
   lengths before allocating or reading; registry and configuration values
   untrusted. Report a security finding as its own line,
-  `security: <severity> <file:line> — <one-line fix>`; it blocks approval
+  `security: <severity> <symbol or test name> — <one-line fix>`; it blocks approval
   until the architect fixes it or records an explicit deferral in
   `docs/deferred.md`. For a dependency addition, confirm
   `cargo deny check`/`.\scripts\gate.ps1 -Security` passes against
   `deny.toml`.
 - Verify placement and object ownership against ADR 0003 and `CLAUDE.md`.
 - Run `.\scripts\gate.ps1` once, not once per finding. It skips the Rust gate
-  for a documentation-only diff and otherwise runs fmt, clippy, and
+  for a documentation-only diff, reuses a prior green Rust result when only
+  docs changed since that green tree, and otherwise runs fmt, clippy, and
   `test.ps1 -Parallel`; pass `-Sequential` to confirm a parallel failure. Use
   PowerShell on Windows (see `CLAUDE.md`). Review the task worktree and branch
   the architect provides (roadmap D5). Skip the full gate only when the
   architect states the coder's green `gate-done` covered the exact tree at the
   reviewed commit and no later commit changed it; after any review fix commit,
-  the full gate runs again before `reviewed`. A documentation-only diff has no
+  run `gate.ps1` again before `reviewed` (it reuses the prior green Rust
+  result when the fix is docs-only). A documentation-only diff has no
   coder gate to inherit, so run `gate.ps1` once yourself.
+- If the gate fails only because `main` or another task's tracking rows moved,
+  stop and report that drift. Do not rebase, replay, cherry-pick onto
+  `origin/main`, `update-ref`, or recreate the branch.
 - If the coder disputes a finding, respond with the reference evidence through
-  the architect. You may review up to 3 rounds of fixes; after that the
-  architect decides. Report a remaining disagreement explicitly.
-- Report in 40 lines or fewer. List findings only as severity, `file:line`,
-  and a one-line fix. If every check passes, one line: `pass`.
+  the architect. You may review up to 3 rounds of medium-or-higher fixes; after
+  that the architect decides. Report a remaining disagreement explicitly.
+- Severity: `low` findings are batched into one fix and do not start another
+  review pass. Re-review only when a `medium` or higher finding, or a
+  `security:` finding, remains. Cite the symbol, function, or test name; do
+  not cite a bare line number.
+- Report in 40 lines or fewer. List findings only as severity, the symbol or
+  test name, and a one-line fix. If every check passes, one line: `pass`.

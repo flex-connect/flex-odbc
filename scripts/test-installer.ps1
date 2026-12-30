@@ -812,9 +812,8 @@ function Test-DmSmoke {
                 throw "the mock sidecar exited before listening: $details"
             }
             if (Test-Path -LiteralPath $stderr) {
-                $match = Select-String -LiteralPath $stderr -Pattern 'mock-sidecar: grpc listening on (?<address>\S+)' | Select-Object -First 1
-                if ($match) {
-                    $endpoint = 'https://' + $match.Matches[0].Groups['address'].Value
+                $endpoint = Get-GrpcListeningEndpoint -Path $stderr
+                if ($endpoint) {
                     break
                 }
             }

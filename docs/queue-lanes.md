@@ -527,6 +527,15 @@ agent to top up only that lane with at most `-Count` add operations (default
 `2`), and refuses a proposal that names another lane or carries an update or a
 remove. The queue monitor's refill pass runs it this way.
 
+`-StrategyPath <path>` adds an operator refill strategy to the prompt: the
+wrapper reads the file, trims it, caps it at 4000 characters (marking a
+truncated strategy), and inserts an `Operator refill strategy` section after
+the feeder line. The strategy is advisory — the lane, count, schema, and safety
+rules still bind, and a missing or blank file adds no section. The wrapper logs
+`strategy <hash>` (the first 8 hex characters of the SHA-256 of the full
+trimmed text) in its `proposal written` line, or `strategy none` when the path
+was given but the file was missing or blank.
+
 ### Backlog audit (grooming)
 
 `scripts/backlog-audit.ps1` is the on-demand backlog audit. It runs the
@@ -561,6 +570,10 @@ queue links (`- Task:` names a live task, a task id equal to the item id is
 linked implicitly, `- PR:` is not merged, a done task's `closes` array does not
 list a non-terminal item of any kind). `-SkipQueue` runs only the
 docs checks (CI has no local queue); `-RequireAllOpen` is wrapper-only.
+The handoff gate passes `-TaskId` for the current queue task, so live-queue
+and merged-PR checks cover only the items that task owns or changed. Unrelated
+rows closed by another lane or PR do not fail that task's gate. CI on `main`
+keeps the full docs check.
 `scripts/check-backlog.ps1` keeps the deferred-view consistency checks.
 
 ```powershell
@@ -633,6 +646,18 @@ does two things per pass:
   the queue lock. It detects and applies; it never plans. The cooldown and
   zero-gain backoff state lives in the monitor process, so a watch-mode monitor
   does not rerun the proposer every pass.
+- **Refill strategy.** An operator can steer what the refill adds by writing
+  `.local/queue/refill-strategy.md` beside the queue. The monitor re-reads the
+  file on every refill pass and passes it to `queue-proposer.ps1` as
+  `-StrategyPath`, so an edit takes effect on the next top-up without
+  restarting the monitor. The strategy is advisory text in the proposer prompt;
+  the lane, count, adds-only, schema, and safety rules still bind, and a
+  missing or blank file changes nothing. When a top-up is attempted (or a dry
+  run would attempt one), the pass line names the strategy hash
+  (`strategy <hash>`, the first 8 hex characters of the SHA-256 of the full
+  trimmed text) so the log shows which strategy was applied; a lane above the
+  threshold does not name it. The file is local state like `tasks.json` and is
+  never committed.
 
 ```powershell
 # One pass over both lanes.
@@ -684,9 +709,10 @@ does two things per pass:
   `no runnable gain` with the depth after the apply and the resulting backoff,
   and a pass with nothing to do still logs its depths. A mechanical pre-repair
   success appears in the lane's repair slot as `mechanical: marked ready <id>`
-  (the output of `queue-control.ps1 -MarkReady`), and the printed line is the
-  one appended to the log. Repair child output goes to
-  `logs/queue-repair.log`.
+  (the output of `queue-control.ps1 -MarkReady`), a candidate skipped because
+  another live monitor holds its repair lock appears as `skipped <id> (repair
+  lock held by pid <pid>)`, and the printed line is the one appended to the
+  log. Repair child output goes to `logs/queue-repair.log`.
 - The stop sentinel lives beside the queue. `monitor.stop` stops every monitor
   instance, and `monitor<N>.stop` stops only the one watching lane `<N>`. The
   monitor checks the sentinel before each pass, logs `stop sentinel detected;
@@ -696,6 +722,25 @@ does two things per pass:
   `scripts/queue-control.ps1` under its lock. It reads the queue without the
   lock and re-reads it before unblocking to confirm the task is still blocked
   with the same fingerprint.
+- Repair is serialized per task across processes by a lock file beside the
+  queue: `<QueuePath>.repair-<safe-id>.lock`, holding JSON
+  `{ pid, token, started_at }`. The monitor acquires it before the mechanical
+  pre-repair path and before the queue-repair decision/attempt, re-reads the
+  queue to confirm the candidate is still blocked, settled, and has the same
+  fingerprint, and holds it across worktree creation, the `queue-repair` agent
+  run, the task branch update, and the `queue-control.ps1 -MarkReady` or
+  `-Unblock` call. It is released in `finally` on success, failure, skip, and
+  dry-run paths, so no lock file remains. A second monitor that cannot acquire
+  a lock whose owner pid is alive skips the candidate and logs
+  `lane <n>: repair skipped <id> (repair lock held by pid <pid>)` without
+  attempting a repair or changing the owner's lock file. A lock whose owner pid
+  is dead, or whose `started_at` is older than the repair timeout plus five
+  minutes (a reused pid), is stale: reclaiming takes the lock exclusively,
+  verifies the stale pid/started_at under that handle, deletes only the verified
+  lock, and retries acquisition, so two monitors cannot reclaim each other's
+  fresh lock. An unreadable or empty lock is treated as held until it ages past
+  that threshold. The repair cooldown and budget and the mechanical pre-repair
+  path are unchanged.
 - The repair child runs with the same disallowed tools as the runner's triage
   child: it cannot push, mutate a PR, rewrite a branch, change worktrees, or
   call `queue-control`/`queue-runner`. The monitor copies
@@ -868,17 +913,23 @@ what to do. Each repair attempt works like this:
 - before spawning the architect, the runner records the reviewed commit subjects
   and the current remote tip of the branch (`git rev-parse origin/<branch>`,
   after a fetch);
-- the runner starts `task-architect` in delivery-conflict-repair mode with the
-  task record, the conflicting paths, and the rule that `git rebase`,
-  `git merge`, `git reset`, and `git push` are denied;
+- the runner first tries `git merge origin/main` on the lane branch. A clean
+  merge keeps every existing SHA, including the recorded fixture commit, as an
+  ancestor. The runner pushes that merge when the reviewed subjects survive;
+- when the merge conflicts, the runner leaves the merge in progress
+  (`MERGE_HEAD` present) and starts `task-architect` in
+  delivery-conflict-repair mode with the task record, the conflicting paths,
+  and the rule that `git rebase`, `git merge`, `git cherry-pick`, `git reset`,
+  `git update-ref`, `git checkout -B`, `git branch -f`, `git switch -c`,
+  `git checkout -b`, and `git push` are denied;
 - the architect spawns `task-coder` in its delivery-conflict-repair mode and
-  passes the same steps. The coder runs `git fetch origin`, runs
-  `git checkout -B <branch> origin/main`,
-  cherry-picks the reviewed commits oldest first, resolves each conflict keeping
-  the reviewed slice content plus main's changes, verifies with
-  `cargo fmt --all -- --check` and a targeted `cargo check` for the touched
-  crates, and reports the new branch tip. Neither agent pushes: the push is the
-  runner's job;
+  passes the same steps. The coder runs `git fetch origin`, checks out the
+  task branch, resolves each conflict in the in-progress merge keeping the
+  reviewed slice content plus main's changes, runs `git add` on the resolved
+  files, commits the merge, verifies with `cargo fmt --all -- --check` and a
+  targeted `cargo check` for the touched crates, and reports the new branch
+  tip. Neither agent runs `git merge` or pushes: the runner started the merge
+  and owns the push;
 - the architect (or the coder it spawned) never edits `test-data` baselines or
   changes specs or expectations
   so a check can pass, and never resolves a conflict by dropping reviewed
@@ -946,9 +997,9 @@ fetches and classifies the divergence:
   `git pull --ff-only origin <branch>` and retries the push;
 - rewritten tip: every commit that exists only on the remote branch must have
   a local counterpart with the same parents and subject, the signature of an
-  amended commit. The runner replays the local commits onto `origin/main`,
-  verifies every reviewed subject survives, and force-pushes with the fetched
-  remote tip as an explicit lease;
+  amended commit. The runner merges `origin/main` into the amended tip so
+  existing SHAs stay ancestors, and force-pushes with the fetched remote tip
+  as an explicit lease;
 - replayed tip: a conflict-repair replay changes every parent, so the amend
   signature cannot match. Every remote-only commit must instead have a
   local-only counterpart with the same subject (the identity the replay
@@ -966,7 +1017,7 @@ The signatures recognize a tip amend and a cherry-pick replay. A
 same-subject local counterpart and is classified as a divergence, which fails
 safe rather than forcing.
 
-A replay that conflicts with `origin/main` is aborted and the amended tip is
+A merge of `origin/main` that conflicts is aborted and the amended tip is
 force-pushed unchanged, so the task-coder delivery-repair path above integrates main.
 Each replacement records a `tip-replayed` delivery event.
 
@@ -1095,6 +1146,21 @@ returns that JSON. If a later operator change removes the watcher's shell
 (`docs/agent-changes/reviewer-readonly-hooks.md`), the architect runs the
 helper and passes the JSON instead.
 
+## G3-3 runner reliability
+
+Queue agents do not rebase, replay, cherry-pick onto `origin/main`,
+`git update-ref`, or recreate the branch. If the gate fails only because of
+drift on `main`, they stop and report it. Low review findings are fixed in one
+batch and do not start another reviewer pass; medium or higher findings, and
+`security:` findings, still re-review. `scripts/gate.ps1` reuses a prior green
+Rust result when only documentation changed since that green tree, and logs
+the reuse.
+
+
+The G3-3 investigation, the five reliability changes landed from it, and the
+remaining open items are in
+`docs/agent-changes/g3-3-runner-reliability-followup.md`.
+
 ## Fixture freeze and reviewer tree check
 
 `scripts/check-fixture-freeze.ps1` guards the frozen fixture surface
@@ -1102,8 +1168,12 @@ helper and passes the JSON instead.
 `tools/sqlserver-baseline/Scenarios/`). It has two modes and `-SelfTest`:
 
 - `-FixtureCommit <sha>` checks the commits after the fixture commit up to
-  `-Head <ref>` (default `HEAD`). There is no merge-base fallback: an empty,
-  missing, unresolvable, or non-ancestor SHA fails closed. A changed frozen path
+  `-Head <ref>` (default `HEAD`). An empty, missing, or unresolvable SHA fails
+  closed. When the recorded SHA is not an ancestor of the head, the check
+  remaps it by `git patch-id --stable` or by the frozen fixture files'
+  contents on an ancestor commit, logs `fixture freeze: remapped fixture
+  commit <old> to <new>`, and continues. A missing equivalent still fails
+  closed. A changed frozen path
   is a violation unless every offending commit carries a `Fixture-Revision:`
   trailer line matching `^Fixture-Revision:[ \t]*\S`; a trailer on a different
   commit does not exempt the path. Commits reachable from `origin/main` are
@@ -1195,8 +1265,9 @@ after review has no marker and is not re-recorded. `Sync-DeliveryBranch` records
 (amended-tip replay, `replayed` push state, behind fast-forward). Each
 `fixture-committed` / `fixture_committed` `commit`, `triage-fix` `commit`, and
 `review-fix-done` `commit` that is no longer an ancestor of the branch tip is
-matched by subject against the commits in `origin/main..<branch-tip>` and
-updated to its replayed counterpart when exactly one commit matches. The last
+matched by subject, then by `git patch-id --stable`, against the commits in
+`origin/main..<branch-tip>` and updated to its rewritten counterpart when
+exactly one commit matches. The last
 `reviewer-start` `tip` moves to the new branch tip only when its recorded SHA
 was rewritten and uniquely mapped; earlier `reviewer-start` snapshots are left
 untouched. A missing or ambiguous subject match is left stale, so the guards
@@ -1558,7 +1629,9 @@ sync keeps the primary checkout's local `main` current as well (see
 The runner auto-merges everything else (queued tasks not touching
 CODEOWNERS paths); a PR that touches a CODEOWNERS path waits for a human merge.
 Outside the queue, the agent that opened the PR opens it and watches its checks
-and does not merge; a human merges PRs that touch CODEOWNERS paths.
+and does not merge; a human merges PRs that touch CODEOWNERS paths. An
+out-of-band PR merged by an agent at the user's request uses the same
+`gh pr merge --squash --delete-branch` method.
 
 ## Delivery overlap
 

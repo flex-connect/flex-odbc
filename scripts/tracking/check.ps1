@@ -81,7 +81,7 @@ function Get-TrackingBaselineIds {
                 [void]$ids.Add([System.IO.Path]::GetFileNameWithoutExtension([string]$path))
             }
         }
-        return $ids
+        return ,$ids
     }
     $archiveFiles = & git -C $RepoRoot ls-tree -r --name-only $Ref docs/deferred/archive 2>$null
     if ($LASTEXITCODE -eq 0) {
@@ -103,7 +103,48 @@ function Get-TrackingBaselineIds {
             [void]$ids.Add($match.Groups[1].Value)
         }
     }
-    return $ids
+    return ,$ids
+}
+
+function Get-TrackingChangedItemIds {
+    param([string]$RepoRoot, [string]$BaselineRef)
+
+    $ids = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    if (-not $BaselineRef) { return ,$ids }
+    $paths = @()
+    $paths += & git -C $RepoRoot diff --name-only --no-renames $BaselineRef HEAD -- docs/tracking/items 2>$null
+    $paths += & git -C $RepoRoot diff --name-only --no-renames -- docs/tracking/items 2>$null
+    $paths += & git -C $RepoRoot diff --name-only --no-renames --cached -- docs/tracking/items 2>$null
+    $paths += & git -C $RepoRoot ls-files --others --exclude-standard -- docs/tracking/items 2>$null
+    foreach ($path in @($paths)) {
+        $normalized = ([string]$path).Trim() -replace '\\', '/'
+        if ($normalized -match '^docs/tracking/items/.+/([^/]+)\.md$') {
+            [void]$ids.Add($Matches[1])
+        }
+    }
+    return ,$ids
+}
+
+function Test-TrackingItemInTaskScope {
+    param(
+        $Item,
+        [string]$TaskId,
+        $Task,
+        $ChangedIds
+    )
+
+    if (-not $TaskId) { return $true }
+    if ([string]$Item.Id -eq $TaskId) { return $true }
+    if ($ChangedIds -and $ChangedIds.Contains([string]$Item.Id)) { return $true }
+    if ($Task) {
+        foreach ($closeId in @(Get-TrackingTaskCloses -Task $Task)) {
+            if ($closeId -eq [string]$Item.Id) { return $true }
+        }
+    }
+    foreach ($linked in @(Get-TrackingTaskIds -Item $Item)) {
+        if ($linked -eq $TaskId) { return $true }
+    }
+    return $false
 }
 
 function Invoke-TrackingCheck {
@@ -112,7 +153,8 @@ function Invoke-TrackingCheck {
         [string]$QueuePath,
         [bool]$SkipQueue,
         [bool]$RequireAllOpen,
-        [string]$BaselineRef
+        [string]$BaselineRef,
+        [string]$TaskId = ''
     )
 
     $errors = [System.Collections.Generic.List[string]]::new()
@@ -209,15 +251,16 @@ function Invoke-TrackingCheck {
         if ($script:TrackingTerminalStates -contains $item.State) { $terminalIds[$item.Id] = $true }
     }
 
+    $scopeTask = $null
+    $changedIds = $null
+    if ($TaskId) {
+        $changedIds = Get-TrackingChangedItemIds -RepoRoot $RepoRoot -BaselineRef $BaselineRef
+    }
+
     foreach ($item in $openItems) {
-        foreach ($taskId in @(Get-TrackingTaskIds -Item $item)) {
-            if ($taskId -notmatch $script:TaskIdPattern) {
-                $errors.Add("$($item.Id): - Task field '$taskId' is not a task id")
-            }
-        }
-        foreach ($number in @(Get-TrackingPrNumbers -Item $item)) {
-            if (Test-TrackingPrMerged -RepoRoot $RepoRoot -Number $number) {
-                $errors.Add("$($item.Id): - PR field names merged PR #$number; close the item")
+        foreach ($linkedId in @(Get-TrackingTaskIds -Item $item)) {
+            if ($linkedId -notmatch $script:TaskIdPattern) {
+                $errors.Add("$($item.Id): - Task field '$linkedId' is not a task id")
             }
         }
     }
@@ -238,53 +281,65 @@ function Invoke-TrackingCheck {
                     $taskById[[string]$task.id] = $task
                 }
             }
+            if ($TaskId -and $taskById.ContainsKey($TaskId)) {
+                $scopeTask = $taskById[$TaskId]
+            }
             $openLinkedDefs = @{}
             $doneClosedOpen = @{}
             foreach ($task in $tasks) {
                 if ($null -eq $task -or -not $task.PSObject.Properties['id'] -or -not $task.id) { continue }
-                $taskId = [string]$task.id
+                $queueTaskId = [string]$task.id
+                $inScope = -not $TaskId -or $queueTaskId -eq $TaskId
                 $closes = @(Get-TrackingTaskCloses -Task $task)
                 if ($closes.Count -eq 0) { continue }
                 $status = [string]$task.status
                 foreach ($closeId in $closes) {
                     if (-not $seen.ContainsKey($closeId)) {
-                        $errors.Add("$taskId`: closes entry '$closeId' is not a tracking item id")
+                        if ($inScope) {
+                            $errors.Add("$queueTaskId`: closes entry '$closeId' is not a tracking item id")
+                        }
                         continue
                     }
                     if ($status -eq 'done' -and $openIds.ContainsKey($closeId)) {
-                        $doneClosedOpen["$closeId|$taskId"] = $true
-                        $errors.Add("$closeId`: done task '$taskId' lists it in closes but the item is still non-terminal; close the item or remove it from closes before closing the task")
+                        if ($inScope) {
+                            $doneClosedOpen["$closeId|$queueTaskId"] = $true
+                            $errors.Add("$closeId`: done task '$queueTaskId' lists it in closes but the item is still non-terminal; close the item or remove it from closes before closing the task")
+                        }
                     } elseif ($status -ne 'done' -and $openIds.ContainsKey($closeId)) {
                         $openLinkedDefs[$closeId] = $true
                     }
                 }
             }
             foreach ($item in $openItems) {
+                $inScope = -not $TaskId -or (Test-TrackingItemInTaskScope -Item $item -TaskId $TaskId -Task $scopeTask -ChangedIds $changedIds)
                 $openLinks = @()
                 $doneLinks = @()
-                $taskIds = @(Get-TrackingTaskIds -Item $item)
-                if ($taskById.ContainsKey($item.Id) -and $taskIds -notcontains $item.Id) { $taskIds += $item.Id }
-                foreach ($taskId in $taskIds) {
-                    if (-not $taskById.ContainsKey($taskId)) {
-                        $errors.Add("$($item.Id): - Task '$taskId' is not in the queue")
+                $linkedIds = @(Get-TrackingTaskIds -Item $item)
+                if ($taskById.ContainsKey($item.Id) -and $linkedIds -notcontains $item.Id) { $linkedIds += $item.Id }
+                foreach ($linkedId in $linkedIds) {
+                    if (-not $taskById.ContainsKey($linkedId)) {
+                        if ($inScope) {
+                            $errors.Add("$($item.Id): - Task '$linkedId' is not in the queue")
+                        }
                         continue
                     }
-                    $status = [string]$taskById[$taskId].status
-                    if ($status -eq 'done') { $doneLinks += $taskId }
-                    else { $openLinks += $taskId }
+                    $status = [string]$taskById[$linkedId].status
+                    if ($status -eq 'done') { $doneLinks += $linkedId }
+                    else { $openLinks += $linkedId }
                 }
                 if ($openLinks.Count -gt 0) {
                     $openLinkedDefs[$item.Id] = $true
-                    if ($doneLinks.Count -gt 0) {
+                    if ($inScope -and $doneLinks.Count -gt 0) {
                         $warnings.Add("$($item.Id): - Task also names done task(s) $($doneLinks -join ', ')")
                     }
-                } elseif ($doneLinks.Count -gt 0) {
+                } elseif ($inScope -and $doneLinks.Count -gt 0) {
                     $errors.Add("$($item.Id): - Task '$($doneLinks -join ', ')' is done; close the item")
                 }
             }
             $seenWarnings = @{}
             foreach ($task in $tasks) {
                 if ($null -eq $task -or -not $task.PSObject.Properties['id'] -or -not $task.id) { continue }
+                if ($TaskId -and [string]$task.id -ne $TaskId) { continue }
                 $text = Get-TrackingTaskText -Task $task
                 $status = [string]$task.status
                 foreach ($match in [regex]::Matches($text, $script:DefIdPattern)) {
@@ -299,6 +354,17 @@ function Invoke-TrackingCheck {
                         $warnings.Add("$defId`: open task '$($task.id)' references a terminal DEF")
                     }
                 }
+            }
+        }
+    }
+
+    foreach ($item in $openItems) {
+        if ($TaskId -and -not (Test-TrackingItemInTaskScope -Item $item -TaskId $TaskId -Task $scopeTask -ChangedIds $changedIds)) {
+            continue
+        }
+        foreach ($number in @(Get-TrackingPrNumbers -Item $item)) {
+            if (Test-TrackingPrMerged -RepoRoot $RepoRoot -Number $number) {
+                $errors.Add("$($item.Id): - PR field names merged PR #$number; close the item")
             }
         }
     }
@@ -521,6 +587,95 @@ action: implicit action
         $result = Invoke-TrackingCheck -RepoRoot $repo -QueuePath $queuePath -SkipQueue $false -RequireAllOpen $false -BaselineRef ''
         Assert-TrackingTrue (@($result.Errors | Where-Object { $_ -match "T-2: - Task 'T-2' is done; close the item" }).Count -eq 1) 'implicit-task-link' 'a done task whose id is the item id requires closing the item'
         Write-Host 'PASS implicit-task-link'
+        Set-Queue '{"version":1,"tasks":[{"id":"open-task","title":"Open","status":"pending","goal":"work"}]}'
+
+        # --- task-scope-ignores-other-done -----------------------------------
+        $otherItem = @"
+---
+id: DP7
+kind: issue
+state: open
+status_text: open
+title: Other lane item
+date: 2026-12-01
+track: odbc
+priority: medium
+effort: S
+rationale: other rationale
+evidence: other evidence
+action: other action
+---
+
+- Task: DP7
+"@
+        $ownItem = @"
+---
+id: G3-3
+kind: issue
+state: open
+status_text: open
+title: Current task item
+date: 2026-12-01
+track: odbc
+priority: medium
+effort: S
+rationale: own rationale
+evidence: own evidence
+action: own action
+---
+
+- Task: G3-3
+"@
+        Set-ItemFile 'DP7.md' $otherItem
+        Set-ItemFile 'G3-3.md' $ownItem
+        Update-Views
+        Set-Queue '{"version":1,"tasks":[{"id":"open-task","title":"Open","status":"pending","goal":"work"},{"id":"DP7","title":"Other","status":"done","goal":"work"},{"id":"G3-3","title":"Current","status":"pending","goal":"work"}]}'
+        $result = Invoke-TrackingCheck -RepoRoot $repo -QueuePath $queuePath -SkipQueue $false -RequireAllOpen $false -BaselineRef '' -TaskId ''
+        Assert-TrackingTrue (@($result.Errors | Where-Object { $_ -match "DP7: - Task 'DP7' is done; close the item" }).Count -eq 1) 'task-scope-ignores-other-done' 'an unscoped check still fails another done task'
+        $result = Invoke-TrackingCheck -RepoRoot $repo -QueuePath $queuePath -SkipQueue $false -RequireAllOpen $false -BaselineRef '' -TaskId 'G3-3'
+        Assert-TrackingTrue (@($result.Errors | Where-Object { $_ -match "DP7:" }).Count -eq 0) 'task-scope-ignores-other-done' ("scoped check must ignore another task's done row; got: " + ($result.Errors -join '; '))
+        Assert-TrackingTrue ($result.Errors.Count -eq 0) 'task-scope-ignores-other-done' ("expected no scoped errors, got: " + ($result.Errors -join '; '))
+        Write-Host 'PASS task-scope-ignores-other-done'
+
+        # --- task-scope-catches-own-done -------------------------------------
+        Set-Queue '{"version":1,"tasks":[{"id":"open-task","title":"Open","status":"pending","goal":"work"},{"id":"DP7","title":"Other","status":"done","goal":"work"},{"id":"G3-3","title":"Current","status":"done","goal":"work"}]}'
+        $result = Invoke-TrackingCheck -RepoRoot $repo -QueuePath $queuePath -SkipQueue $false -RequireAllOpen $false -BaselineRef '' -TaskId 'G3-3'
+        Assert-TrackingTrue (@($result.Errors | Where-Object { $_ -match "G3-3: - Task 'G3-3' is done; close the item" }).Count -eq 1) 'task-scope-catches-own-done' 'the current task still fails when its own item stays open'
+        Assert-TrackingTrue (@($result.Errors | Where-Object { $_ -match "DP7:" }).Count -eq 0) 'task-scope-catches-own-done' 'another task remains out of scope'
+        Write-Host 'PASS task-scope-catches-own-done'
+
+        # --- task-scope-changed-item -----------------------------------------
+        & git -C $repo init --quiet 2>$null | Out-Null
+        & git -C $repo config user.email 'selftest@example.invalid' 2>$null | Out-Null
+        & git -C $repo config user.name 'selftest' 2>$null | Out-Null
+        Set-Queue '{"version":1,"tasks":[{"id":"open-task","title":"Open","status":"pending","goal":"work"},{"id":"DP7","title":"Other","status":"pending","goal":"work"},{"id":"G3-3","title":"Current","status":"pending","goal":"work"}]}'
+        Update-Views
+        & git -C $repo add -A 2>$null | Out-Null
+        & git -C $repo commit --quiet -m 'scope-base' 2>$null | Out-Null
+        $unchanged = Get-TrackingChangedItemIds -RepoRoot $repo -BaselineRef 'HEAD'
+        Assert-TrackingTrue ($unchanged.Count -eq 0) 'task-scope-changed-item' 'no tracking item files changed since HEAD'
+        $dp7Touched = $otherItem -replace 'Other lane item', 'Other lane item edited'
+        Set-ItemFile 'DP7.md' $dp7Touched
+        Update-Views
+        $changedIds = Get-TrackingChangedItemIds -RepoRoot $repo -BaselineRef 'HEAD'
+        Assert-TrackingTrue ($changedIds.Contains('DP7')) 'task-scope-changed-item' ("expected DP7 in changed ids; got: " + (@($changedIds) -join ', '))
+        Assert-TrackingTrue ($changedIds -is [System.Collections.Generic.HashSet[string]]) 'task-scope-changed-item' 'changed ids must stay a set, not unroll to a string'
+        Assert-TrackingTrue (-not $changedIds.Contains('DP')) 'task-scope-changed-item' 'a single changed id must not match by substring'
+        Set-Queue '{"version":1,"tasks":[{"id":"open-task","title":"Open","status":"pending","goal":"work"},{"id":"DP7","title":"Other","status":"done","goal":"work"},{"id":"G3-3","title":"Current","status":"pending","goal":"work"}]}'
+        $result = Invoke-TrackingCheck -RepoRoot $repo -QueuePath $queuePath -SkipQueue $false -RequireAllOpen $false -BaselineRef 'HEAD' -TaskId 'G3-3'
+        Assert-TrackingTrue (@($result.Errors | Where-Object { $_ -match "DP7: - Task 'DP7' is done; close the item" }).Count -eq 1) 'task-scope-changed-item' 'a changed item stays in the current task scope'
+        Write-Host 'PASS task-scope-changed-item'
+
+        # --- task-scope-open-link-warning ------------------------------------
+        Remove-Item -LiteralPath (Get-ItemPath -Name 'G3-3.md') -Force
+        Set-ItemFile 'DP7.md' $otherItem
+        Update-Views
+        Set-Queue '{"version":1,"tasks":[{"id":"open-task","title":"Open","status":"pending","goal":"work"},{"id":"DP7","title":"Other","status":"pending","goal":"work"},{"id":"G3-3","title":"Current","status":"done","goal":"mentions DEF-2026-12-01-alpha-issue"}]}'
+        $result = Invoke-TrackingCheck -RepoRoot $repo -QueuePath $queuePath -SkipQueue $false -RequireAllOpen $false -BaselineRef '' -TaskId 'G3-3'
+        Assert-TrackingTrue (@($result.Warnings | Where-Object { $_ -match "DEF-2026-12-01-alpha-issue: done task 'G3-3' mentions a non-terminal item" }).Count -eq 0) 'task-scope-open-link-warning' ("scoped done task must not warn about an item linked to another open task; got: " + ($result.Warnings -join '; '))
+        Write-Host 'PASS task-scope-open-link-warning'
+        Remove-Item -LiteralPath (Get-ItemPath -Name 'DP7.md') -Force
+        Update-Views
         Set-Queue '{"version":1,"tasks":[{"id":"open-task","title":"Open","status":"pending","goal":"work"}]}'
 
         # --- baseline-missing ------------------------------------------------

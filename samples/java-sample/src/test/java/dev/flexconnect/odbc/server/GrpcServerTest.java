@@ -40,6 +40,7 @@ import dev.flexconnect.odbc.server.GrpcConfig.GrpcConfigException;
 import dev.flexconnect.odbc.server.GrpcConfig.GrpcServerConfig;
 import dev.flexconnect.odbc.server.GrpcConfig.TlsIdentity;
 import dev.flexconnect.odbc.server.GrpcOptions.GrpcUsageException;
+import com.google.common.util.concurrent.ListenableFuture;
 import io.grpc.ManagedChannel;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
@@ -51,10 +52,12 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
@@ -314,6 +317,379 @@ final class GrpcServerTest {
             }
         } finally {
             workers.shutdownNow();
+        }
+    }
+
+    @Test
+    void cancelForTargetNotInFlightReportsAcceptedSuccess() throws Exception {
+        try (GrpcTestSupport.TestPki pki = new GrpcTestSupport.TestPki()) {
+            GrpcTestSupport.TestSessionFactory factory =
+                new GrpcTestSupport.TestSessionFactory();
+            try (GrpcServer.BoundServer bound = GrpcServer.bind(
+                    GrpcTestSupport.config(pki, TOKEN), factory);
+                    GrpcTestSupport.TestChannel channel =
+                        GrpcTestSupport.channel(bound, pki)) {
+                SidecarGrpc.SidecarBlockingStub client = channel.stub(TOKEN);
+                Response hello = client.call(GrpcTestSupport.hello(1));
+                assertTrue(hello.getHello().getSupportsCancel());
+
+                Response neverSeen = client.call(
+                    GrpcTestSupport.cancel(2, 99));
+                assertTrue(neverSeen.getCancel().getAccepted());
+                assertTrue(neverSeen.getCancel().getSuccess());
+                assertTrue(neverSeen.getCancel().getSqlState().isEmpty());
+                assertTrue(neverSeen.getCancel().getErrorMessage().isEmpty());
+
+                Response finished = client.call(GrpcTestSupport.cancel(3, 1));
+                assertTrue(finished.getCancel().getAccepted());
+                assertTrue(finished.getCancel().getSuccess());
+                assertTrue(finished.getCancel().getSqlState().isEmpty());
+                assertTrue(finished.getCancel().getErrorMessage().isEmpty());
+
+                assertTrue(client.call(GrpcTestSupport.allocEnv(4))
+                    .getOperation().getSuccess());
+            }
+        }
+    }
+
+    @Test
+    void secondDataRequestWhileOneIsInFlightIsHy010() throws Exception {
+        GrpcTestSupport.TestGate gate = new GrpcTestSupport.TestGate();
+        ExecutorService workers = Executors.newCachedThreadPool();
+        try (GrpcTestSupport.TestPki pki = new GrpcTestSupport.TestPki()) {
+            GrpcTestSupport.TestSessionFactory factory =
+                new GrpcTestSupport.TestSessionFactory(
+                    GrpcTestSupport.TestMode.BLOCK_OPERATIONS, gate);
+            try (GrpcServer.BoundServer bound = GrpcServer.bind(
+                    GrpcTestSupport.config(pki, TOKEN), factory);
+                    GrpcTestSupport.TestChannel channel =
+                        GrpcTestSupport.channel(bound, pki)) {
+                SidecarGrpc.SidecarBlockingStub client = channel.stub(TOKEN);
+                Response hello = client.call(GrpcTestSupport.hello(1));
+                assertTrue(hello.getHello().getSupportsCancel());
+
+                Future<Response> first = workers.submit(
+                    () -> client.call(GrpcTestSupport.allocEnv(2)));
+                gate.awaitStarted(2, TimeUnit.SECONDS);
+                try {
+                    Future<Response> second = workers.submit(
+                        () -> client.call(GrpcTestSupport.allocEnv(3)));
+                    boolean answeredPromptly = false;
+                    Response secondResponse = null;
+                    try {
+                        secondResponse = second.get(2, TimeUnit.SECONDS);
+                        answeredPromptly = true;
+                    } catch (TimeoutException timeout) {
+                        // Pre-fix the second request queues on the handler mutex.
+                    }
+                    int callsWhileGated = factory.metrics.calls.get();
+
+                    gate.release();
+                    Response firstResponse = first.get(5, TimeUnit.SECONDS);
+                    if (secondResponse == null) {
+                        secondResponse = second.get(5, TimeUnit.SECONDS);
+                    }
+                    assertTrue(firstResponse.getOperation().getSuccess(),
+                        "the first call completes normally after the gate releases");
+                    assertTrue(answeredPromptly,
+                        "the second data request must answer promptly instead of queueing");
+                    assertFalse(secondResponse.getOperation().getSuccess(),
+                        "a second in-flight data request is rejected");
+                    assertEquals("HY010",
+                        secondResponse.getOperation().getSqlState());
+                    assertEquals(2, callsWhileGated);
+                    assertEquals(2, factory.metrics.calls.get());
+
+                    Response third = awaitDataSlot(client, 4);
+                    assertTrue(third.getOperation().getSuccess());
+                    assertEquals(3, factory.metrics.calls.get());
+                } finally {
+                    gate.release();
+                }
+            }
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    @Test
+    void cancelKeepsTheDataSlotBusyUntilTheHandlerReturns() throws Exception {
+        GrpcTestSupport.TestGate gate = new GrpcTestSupport.TestGate();
+        ExecutorService workers = Executors.newCachedThreadPool();
+        try (GrpcTestSupport.TestPki pki = new GrpcTestSupport.TestPki()) {
+            GrpcTestSupport.TestSessionFactory factory =
+                new GrpcTestSupport.TestSessionFactory(
+                    GrpcTestSupport.TestMode.BLOCK_OPERATIONS, gate);
+            try (GrpcServer.BoundServer bound = GrpcServer.bind(
+                    GrpcTestSupport.config(pki, TOKEN), factory);
+                    GrpcTestSupport.TestChannel channel =
+                        GrpcTestSupport.channel(bound, pki)) {
+                SidecarGrpc.SidecarBlockingStub client = channel.stub(TOKEN);
+                Response hello = client.call(GrpcTestSupport.hello(1));
+                assertTrue(hello.getHello().getSupportsCancel());
+
+                Future<Response> original = workers.submit(
+                    () -> client.call(GrpcTestSupport.allocEnv(2)));
+                gate.awaitStarted(2, TimeUnit.SECONDS);
+                try {
+                    Response cancelled = client.call(
+                        GrpcTestSupport.cancel(3, 2));
+                    assertTrue(cancelled.getCancel().getAccepted());
+                    assertTrue(cancelled.getCancel().getSuccess());
+                    Response originalResponse = original.get(2, TimeUnit.SECONDS);
+                    assertFalse(originalResponse.getOperation().getSuccess());
+                    assertEquals("HY008",
+                        originalResponse.getOperation().getSqlState());
+
+                    Future<Response> second = workers.submit(
+                        () -> client.call(GrpcTestSupport.allocEnv(4)));
+                    boolean answeredPromptly = false;
+                    Response secondResponse = null;
+                    try {
+                        secondResponse = second.get(2, TimeUnit.SECONDS);
+                        answeredPromptly = true;
+                    } catch (TimeoutException timeout) {
+                        // Pre-fix the second request queues on the handler mutex.
+                    }
+                    int callsWhileGated = factory.metrics.calls.get();
+
+                    Response secondCancel = client.call(
+                        GrpcTestSupport.cancel(5, 2));
+                    assertTrue(secondCancel.getCancel().getAccepted());
+                    assertTrue(secondCancel.getCancel().getSuccess());
+
+                    gate.release();
+                    if (secondResponse == null) {
+                        secondResponse = second.get(5, TimeUnit.SECONDS);
+                    }
+                    assertTrue(answeredPromptly,
+                        "a second data request must answer HY010 while the cancelled handler runs");
+                    assertFalse(secondResponse.getOperation().getSuccess());
+                    assertEquals("HY010",
+                        secondResponse.getOperation().getSqlState());
+                    assertEquals(2, callsWhileGated);
+                    assertEquals(2, factory.metrics.calls.get());
+
+                    Response later = awaitDataSlot(client, 6);
+                    assertTrue(later.getOperation().getSuccess());
+                    assertEquals(3, factory.metrics.calls.get());
+                } finally {
+                    gate.release();
+                }
+            }
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    @Test
+    void clientRpcCancellationKeepsTheDataSlotBusyUntilTheHandlerReturns()
+            throws Exception {
+        GrpcTestSupport.TestGate gate = new GrpcTestSupport.TestGate();
+        ExecutorService workers = Executors.newCachedThreadPool();
+        try (GrpcTestSupport.TestPki pki = new GrpcTestSupport.TestPki()) {
+            GrpcTestSupport.TestSessionFactory factory =
+                new GrpcTestSupport.TestSessionFactory(
+                    GrpcTestSupport.TestMode.BLOCK_OPERATIONS, gate);
+            try (GrpcServer.BoundServer bound = GrpcServer.bind(
+                    GrpcTestSupport.config(pki, TOKEN), factory);
+                    GrpcTestSupport.TestChannel channel =
+                        GrpcTestSupport.channel(bound, pki)) {
+                SidecarGrpc.SidecarBlockingStub client = channel.stub(TOKEN);
+                Response hello = client.call(GrpcTestSupport.hello(1));
+                assertTrue(hello.getHello().getSupportsCancel());
+
+                ListenableFuture<Response> pending = channel
+                    .futureStub(TOKEN)
+                    .call(GrpcTestSupport.allocEnv(2));
+                gate.awaitStarted(2, TimeUnit.SECONDS);
+                try {
+                    pending.cancel(true);
+                    assertTrue(pending.isCancelled());
+                    assertThrows(CancellationException.class,
+                        () -> pending.get(2, TimeUnit.SECONDS));
+
+                    Future<Response> second = workers.submit(
+                        () -> client.call(GrpcTestSupport.allocEnv(3)));
+                    boolean answeredPromptly = false;
+                    Response secondResponse = null;
+                    try {
+                        secondResponse = second.get(2, TimeUnit.SECONDS);
+                        answeredPromptly = true;
+                    } catch (TimeoutException timeout) {
+                        // Pre-fix the second request queues on the handler mutex.
+                    }
+                    int callsWhileGated = factory.metrics.calls.get();
+
+                    gate.release();
+                    if (secondResponse == null) {
+                        secondResponse = second.get(5, TimeUnit.SECONDS);
+                    }
+                    assertTrue(answeredPromptly,
+                        "a second data request must answer HY010 while the dropped handler runs");
+                    assertFalse(secondResponse.getOperation().getSuccess());
+                    assertEquals("HY010",
+                        secondResponse.getOperation().getSqlState());
+                    assertEquals(2, callsWhileGated);
+                    assertEquals(2, factory.metrics.calls.get());
+
+                    Response later = awaitDataSlot(client, 4);
+                    assertTrue(later.getOperation().getSuccess());
+                    assertEquals(3, factory.metrics.calls.get());
+                } finally {
+                    gate.release();
+                }
+            }
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    @Test
+    void exemptEntriesAreAdmittedWhileADataCallIsInFlight() throws Exception {
+        GrpcTestSupport.TestGate gate = new GrpcTestSupport.TestGate();
+        ExecutorService workers = Executors.newCachedThreadPool();
+        try (GrpcTestSupport.TestPki pki = new GrpcTestSupport.TestPki()) {
+            GrpcTestSupport.TestSessionFactory factory =
+                new GrpcTestSupport.TestSessionFactory(
+                    GrpcTestSupport.TestMode.BLOCK_OPERATIONS, gate);
+            try (GrpcServer.BoundServer bound = GrpcServer.bind(
+                    GrpcTestSupport.config(pki, TOKEN), factory);
+                    GrpcTestSupport.TestChannel channel =
+                        GrpcTestSupport.channel(bound, pki)) {
+                SidecarGrpc.SidecarBlockingStub client = channel.stub(TOKEN);
+                Response hello = client.call(GrpcTestSupport.hello(1));
+                assertTrue(hello.getHello().getSupportsCancel());
+
+                Future<Response> first = workers.submit(
+                    () -> client.call(GrpcTestSupport.allocEnv(2)));
+                gate.awaitStarted(2, TimeUnit.SECONDS);
+                try {
+                    Future<Response> second = workers.submit(
+                        () -> client.call(GrpcTestSupport.allocEnv(3)));
+                    boolean secondAnsweredPromptly = false;
+                    Response secondResponse = null;
+                    try {
+                        secondResponse = second.get(2, TimeUnit.SECONDS);
+                        secondAnsweredPromptly = true;
+                    } catch (TimeoutException timeout) {
+                        // Pre-fix the second request queues on the handler mutex.
+                    }
+
+                    Request[] exemptRequests = {
+                        GrpcTestSupport.hello(4),
+                        GrpcTestSupport.freeStmt(5),
+                        GrpcTestSupport.disconnect(6, 1),
+                        GrpcTestSupport.freeConnect(7, 1),
+                        GrpcTestSupport.freeEnv(8),
+                    };
+                    List<Future<Response>> exempt = new ArrayList<>();
+                    for (Request request : exemptRequests) {
+                        exempt.add(workers.submit(
+                            () -> client.call(request)));
+                    }
+                    boolean anyCompleted = false;
+                    long deadline = System.nanoTime()
+                        + TimeUnit.MILLISECONDS.toNanos(500);
+                    while (System.nanoTime() < deadline && !anyCompleted) {
+                        for (Future<Response> future : exempt) {
+                            if (future.isDone()) {
+                                anyCompleted = true;
+                                break;
+                            }
+                        }
+                        if (!anyCompleted) {
+                            Thread.sleep(10);
+                        }
+                    }
+                    int callsWhileGated = factory.metrics.calls.get();
+
+                    gate.release();
+                    Response firstResponse = first.get(5, TimeUnit.SECONDS);
+                    if (secondResponse == null) {
+                        secondResponse = second.get(5, TimeUnit.SECONDS);
+                    }
+                    assertTrue(firstResponse.getOperation().getSuccess());
+                    assertTrue(secondAnsweredPromptly,
+                        "alloc_env is a data request and must be rejected promptly");
+                    assertFalse(secondResponse.getOperation().getSuccess());
+                    assertEquals("HY010",
+                        secondResponse.getOperation().getSqlState());
+                    assertFalse(anyCompleted,
+                        "exempt entries must not be rejected with HY010 while a data call runs");
+                    assertEquals(2, callsWhileGated);
+                    for (int index = 0; index < exempt.size(); index++) {
+                        Response response = exempt.get(index)
+                            .get(5, TimeUnit.SECONDS);
+                        if (index == 0) {
+                            assertTrue(response.hasHello());
+                        } else {
+                            assertTrue(response.getOperation().getSuccess());
+                        }
+                    }
+                    assertEquals(7, factory.metrics.calls.get());
+                } finally {
+                    gate.release();
+                }
+            }
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    @Test
+    void duplicateInFlightRequestIdIsStillFailedPrecondition() throws Exception {
+        GrpcTestSupport.TestGate gate = new GrpcTestSupport.TestGate();
+        ExecutorService workers = Executors.newCachedThreadPool();
+        try (GrpcTestSupport.TestPki pki = new GrpcTestSupport.TestPki()) {
+            GrpcTestSupport.TestSessionFactory factory =
+                new GrpcTestSupport.TestSessionFactory(
+                    GrpcTestSupport.TestMode.BLOCK_OPERATIONS, gate);
+            try (GrpcServer.BoundServer bound = GrpcServer.bind(
+                    GrpcTestSupport.config(pki, TOKEN), factory);
+                    GrpcTestSupport.TestChannel channel =
+                        GrpcTestSupport.channel(bound, pki)) {
+                SidecarGrpc.SidecarBlockingStub client = channel.stub(TOKEN);
+                client.call(GrpcTestSupport.hello(1));
+
+                Future<Response> first = workers.submit(
+                    () -> client.call(GrpcTestSupport.allocEnv(2)));
+                gate.awaitStarted(2, TimeUnit.SECONDS);
+                try {
+                    SidecarGrpc.SidecarBlockingStub bounded = channel
+                        .stub(TOKEN)
+                        .withDeadlineAfter(2, TimeUnit.SECONDS);
+                    StatusRuntimeException error = assertThrows(
+                        StatusRuntimeException.class,
+                        () -> bounded.call(GrpcTestSupport.allocEnv(2)));
+                    assertEquals(Status.Code.FAILED_PRECONDITION,
+                        error.getStatus().getCode());
+                    assertEquals(2, factory.metrics.calls.get());
+                } finally {
+                    gate.release();
+                }
+                assertTrue(first.get(5, TimeUnit.SECONDS)
+                    .getOperation().getSuccess());
+            }
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    private static Response awaitDataSlot(
+            SidecarGrpc.SidecarBlockingStub client, long firstRequestId)
+            throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        long requestId = firstRequestId;
+        while (true) {
+            Response response = client.call(GrpcTestSupport.allocEnv(requestId++));
+            if (response.getOperation().getSuccess()) {
+                return response;
+            }
+            assertEquals("HY010", response.getOperation().getSqlState());
+            assertTrue(System.nanoTime() < deadline,
+                "the data slot was not released after the handler returned");
+            Thread.sleep(10);
         }
     }
 

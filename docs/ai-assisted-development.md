@@ -73,7 +73,9 @@ children in parallel, one per lens.
 Conflict repair is a delivery mode of `task-coder`, not a separate role. Under
 the task queue, the runner performs every push, PR, and merge, so no model ever
 delivers its own work. Outside the queue, the agent that opened the PR opens it
-and watches its checks; it does not merge. A human merges PRs that touch
+and watches its checks; it does not merge. When the user explicitly asks an
+agent to merge an out-of-band PR, use `gh pr merge --squash --delete-branch`;
+never `--merge` or `--rebase`. A human merges PRs that touch
 CODEOWNERS paths; the runner still auto-merges everything else (queued tasks
 not touching CODEOWNERS paths).
 
@@ -297,7 +299,9 @@ returns a verdict. The runner re-verifies every check and performs the merge.
 Under the task queue, a model never pushes, merges, or approves its own work.
 
 Outside the queue, the agent that opened the PR opens it and watches its checks;
-it does not merge. A human merges PRs that touch CODEOWNERS paths; the runner
+it does not merge. When the user explicitly asks an agent to merge an
+out-of-band PR, use `gh pr merge --squash --delete-branch`; never `--merge` or
+`--rebase`. A human merges PRs that touch CODEOWNERS paths; the runner
 still auto-merges everything else (queued tasks not touching CODEOWNERS paths).
 
 ![Agent pipeline: human → queue → runner → model agents → CI](assets/agent-pipeline.svg)
@@ -312,14 +316,18 @@ loops. The runner submits the PR and then starts the architect again with the
 PR number; the architect watches through `task-pr-watcher` and returns a
 verdict, and the runner executes the merge. Under the task queue, no model
 pushes or merges. Outside the queue, the agent that opened the PR opens it and
-watches its checks; it does not merge. A human merges PRs that touch CODEOWNERS
+watches its checks; it does not merge. When the user explicitly asks an agent to
+merge an out-of-band PR, use `gh pr merge --squash --delete-branch`; never
+`--merge` or `--rebase`. A human merges PRs that touch CODEOWNERS
 paths; the runner still auto-merges everything else (queued tasks not touching
 CODEOWNERS paths).
 
 The runner is the only **automated** actor that pushes, opens or merges a PR,
 or mutates `tasks.json`; the human operator is the other authority and may do
 any of these deliberately. Outside the queue, the agent that opened the PR
-opens it and watches its checks; it does not merge. A human merges PRs that
+opens it and watches its checks; it does not merge. When the user explicitly
+asks an agent to merge an out-of-band PR, use `gh pr merge --squash
+--delete-branch`; never `--merge` or `--rebase`. A human merges PRs that
 touch CODEOWNERS paths; the runner still auto-merges everything else (queued
 tasks not touching CODEOWNERS paths). Agents act only inside the lane worktree
 and only within the brief the runner gives them. The runner brief is the
@@ -341,7 +349,7 @@ the function PR.
 | `task-architect` | Task branch code, tests, and docs | Tests, `gate.ps1`, `task-tester`/`task-coder`/`task-reviewer`/`second-family-reviewer`/`task-triage`/`task-pr-watcher`, and (for an ADR task) `adr-griller` | No | `queue-control -Checkpoint` only, per the brief | Push, PR, merge, specs/baselines, `.claude/**`; direct repair outside `scripts/`, `docs/`, and configuration (`sdk/`, `proto/`, the mock, and `samples/` go to `task-coder`) |
 | `task-triage` | Task branch code and tests, then commit | Narrow tests; no full gate (the runner gates) | No | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol, `scripts/` outside the task's declared `touches`, and driver, mock, or sample code (mechanical/tooling diagnosis only) |
 | `queue-repair` | Task branch code and tests in the monitor's scratch worktree, then commit | Tests and `gate.ps1` | No (the monitor updates the branch and unblocks) | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol, `.github/workflows/`, and killing processes |
-| `task-coder` (delivery repair) | Replay commits; at most one fix commit on top | Cherry-pick, `cargo fmt`, targeted `cargo check` | No (the runner pushes) | No | Amending a reviewed commit, substantive fixes, specs/baselines, `.claude/**` |
+| `task-coder` (delivery repair) | Merge resolution; at most one fix commit on top | Resolve merge, `cargo fmt`, targeted `cargo check` | No (the runner pushes) | No | Amending a reviewed commit, substantive fixes, specs/baselines, `.claude/**` |
 | `task-pr-watcher` | Nothing (read-only) | `scripts/pr-state.ps1` (read-only) or no shell; `gh pr view`/`checks`/`diff` only if the operator keeps the shell | No | No | Any write, push, PR, or merge |
 | `adr-griller` | Nothing (read-only) | Reference fetch, read-only checks | No | No | Any write, commit, push, PR, or merge |
 | `task-tester` | Spec, fixture, scenarios, capture | Capture and baseline tools | No | No | Implementation code, hand-edited expectations |
@@ -608,7 +616,9 @@ The repository is public and the workflow has to be safe by construction.
 - **The merge condition is explicit.** The runner merges only after the task
   reaches `stage: reviewed`, the gate is green, and the review findings are
   resolved or explicitly deferred. Outside the queue, the agent that opened the
-  PR opens it and watches its checks; it does not merge. A human merges PRs that
+  PR opens it and watches its checks; it does not merge. When the user explicitly
+  asks an agent to merge an out-of-band PR, use `gh pr merge --squash
+  --delete-branch`; never `--merge` or `--rebase`. A human merges PRs that
   touch CODEOWNERS paths; the runner still auto-merges everything else (queued
   tasks not touching CODEOWNERS paths).
 - **Permissions are an allowlist.** A `claude -p` process may use only the
@@ -620,7 +630,9 @@ The repository is public and the workflow has to be safe by construction.
   `task-triage` or the coder's delivery repair, is denied. The runner, in the
   user shell, is the only process that pushes, opens or merges a PR, or mutates
   the queue. Outside the queue, the agent that opened the PR opens it and
-  watches its checks; it does not merge. A human merges PRs that touch
+  watches its checks; it does not merge. When the user explicitly asks an agent
+  to merge an out-of-band PR, use `gh pr merge --squash --delete-branch`; never
+  `--merge` or `--rebase`. A human merges PRs that touch
   CODEOWNERS paths; the runner still auto-merges everything else (queued tasks
   not touching CODEOWNERS paths).
 - **The runner is the gate authority.** A triage `fix` or a combined
@@ -753,7 +765,9 @@ in the cumulative ledger [docs/workflow/agreed-findings.md](./workflow/agreed-fi
 
 1. Under the task queue, the runner is the only actor that pushes, opens or
    merges a PR, or mutates `tasks.json`. Outside the queue, the agent that
-   opened the PR opens it and watches its checks; it does not merge. A human
+   opened the PR opens it and watches its checks; it does not merge. When the
+   user explicitly asks an agent to merge an out-of-band PR, use `gh pr merge
+   --squash --delete-branch`; never `--merge` or `--rebase`. A human
    merges PRs that touch CODEOWNERS paths; the runner still auto-merges
    everything else (queued tasks not touching CODEOWNERS paths).
 2. Models stop at `reviewed`; delivery is mechanical and happens in the user

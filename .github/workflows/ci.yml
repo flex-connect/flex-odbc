@@ -169,6 +169,7 @@ jobs:
               @('.\scripts\test-dev-bundle.ps1', 'SelfTest'),
               @('.\scripts\check-backlog.ps1', 'SelfTest'),
               @('.\scripts\check-tracking.ps1', 'SelfTest'),
+              @('.\scripts\gate.ps1', 'SelfTest'),
               @('.\scripts\cleanup-local.ps1', 'SelfTest'))) {
             $params = @{ $command[1] = $true }
             & $command[0] @params
@@ -262,7 +263,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Lint
-        run: cargo clippy --workspace --all-targets --exclude flex-odbc-perf -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       # The ADR 0008 decision 11 test DLL carries the test-only trust-root seam.
       # It is a separate artifact; the release DLL stays system-store-only.
@@ -274,9 +275,9 @@ jobs:
         run: cargo build -p flex-odbc-setup
 
       # The crate's bins are the harness, the mock sidecar, and the stub setup
-      # provider. The benchmark crate is outside the default gate; build it in
-      # the same invocation (ADR 0016 decision 6) so both share one feature
-      # union and the tonic/tokio stack compiles once.
+      # provider. The benchmark crate is a workspace member; build it in the
+      # same invocation (ADR 0016 decision 6) so both share one feature union
+      # and the tonic/tokio stack compiles once.
       - name: Build test-harness and perf benchmark tool
         run: cargo build -p flex-odbc-test-harness -p flex-odbc-perf
 
@@ -295,7 +296,7 @@ jobs:
       # cross the paged-scan boundary without the tool's 1,000,000-row default,
       # and --skip-lob omits the two 120 MB LOB phases. Run the built binary
       # directly so cargo does not re-resolve features and rebuild. The
-      # crate's tests run locally.
+      # crate's tests run in the `Unit tests` job.
       - name: Smoke-test perf benchmark tool
         run: .\target\debug\flex-odbc-perf.exe --target mock --library --iterations 1 --warmup 0 --scan-rows 200 --environments 1 --skip-lob --out target\perf\smoke.json
 
@@ -609,8 +610,8 @@ jobs:
               if (-not $nameMatch.Success) { throw "workspace member has no [package] name: $memberPath" }
               $members += $nameMatch.Groups[1].Value
           }
-          $tested = @('flex-odbc', 'flex-odbc-proto', 'flex-odbc-server', 'flex-odbc-setup', 'flex-odbc-test-support')
-          $excluded = @('flex-odbc-perf', 'flex-odbc-abi-tests', 'flex-odbc-test-harness', 'client-simulator', 'flex-odbc-rust-sample')
+          $tested = @('flex-odbc', 'flex-odbc-proto', 'flex-odbc-server', 'flex-odbc-setup', 'flex-odbc-test-support', 'flex-odbc-perf')
+          $excluded = @('flex-odbc-abi-tests', 'flex-odbc-test-harness', 'client-simulator', 'flex-odbc-rust-sample')
           $errors = @()
           foreach ($name in $members) {
               if (($tested -notcontains $name) -and ($excluded -notcontains $name)) {
@@ -647,6 +648,9 @@ jobs:
 
       - name: Test-support tests
         run: cargo test -p flex-odbc-test-support -- --test-threads=1
+
+      - name: Perf benchmark tests
+        run: cargo test -p flex-odbc-perf -- --test-threads=1
 
       - name: Proto schema compatibility guard
         env:

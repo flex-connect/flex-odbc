@@ -19,7 +19,12 @@ Runs in the gate and in CI. The docs checks need only the repository:
     archive, open.md, and backlog-audit.md).
 
 When the local queue is available (`.local/queue/tasks.json` in the checkout
-or in the primary checkout of a linked worktree), the queue checks also run:
+or in the primary checkout of a linked worktree), the queue checks also run.
+`-TaskId` scopes those live-queue and merged-PR checks to the items that task
+owns (`id`, `closes`, or `- Task:`) or changed since `-BaselineRef`. Store,
+frontmatter, view, and baseline-id checks still cover the whole checkout.
+Unrelated queue or main drift must not fail a task gate. CI on main keeps the
+full docs check with `-SkipQueue`.
 
   * a non-terminal item whose `- Task:` names a missing task is an error;
   * a non-terminal item whose `- Task:` names only done task(s) is an error
@@ -41,6 +46,7 @@ non-terminal item to carry a verdict (the default check already does).
 .\scripts\check-tracking.ps1 -SkipQueue
 .\scripts\check-tracking.ps1 -BaselineRef origin/main
 .\scripts\check-tracking.ps1 -SelfTest
+.\scripts\check-tracking.ps1 -TaskId G3-3 -BaselineRef origin/main
 #>
 [CmdletBinding()]
 param(
@@ -49,6 +55,7 @@ param(
     [switch]$SkipQueue,
     [switch]$RequireAllOpen,
     [string]$BaselineRef = '',
+    [string]$TaskId = '',
     [switch]$SelfTest
 )
 
@@ -64,7 +71,7 @@ if ($SelfTest) {
     exit 0
 }
 
-$result = Invoke-TrackingCheck -RepoRoot $Root -QueuePath $QueuePath -SkipQueue ([bool]$SkipQueue) -RequireAllOpen ([bool]$RequireAllOpen) -BaselineRef $BaselineRef
+$result = Invoke-TrackingCheck -RepoRoot $Root -QueuePath $QueuePath -SkipQueue ([bool]$SkipQueue) -RequireAllOpen ([bool]$RequireAllOpen) -BaselineRef $BaselineRef -TaskId $TaskId
 foreach ($warning in $result.Warnings) {
     Write-Host ("check-tracking: warning: {0}" -f $warning) -ForegroundColor Yellow
 }

@@ -100,7 +100,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   `test-harness/tests/grpc_idle_reuse.rs`).
 - **Status.** open.
 
-### Q3 — medium — `Q-FLAKE` — `code-path` — open
+### Q3 — medium — `Q-FLAKE` — `code-path` — resolved
 
 - **Evidence.** `test-harness/tests/ipc_deadline.rs:579` (`sleep(200 ms)`
   before cancelling a queued statement); `test-harness/tests/teardown_deadline.rs:249`
@@ -124,7 +124,11 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   `test-harness/tests/statement_get_type_info.rs`,
   `test-harness/tests/stmt_state_conformance.rs`,
   `sdk/abi-tests/tests/timeouts.rs`).
-- **Status.** open.
+- **Status.** resolved (2026-12-29, task Q3). Fixed sleeps replaced with
+  `wait_for_report`/state polling and the mock's release-file protocol across
+  the listed harness tests; `sdk/abi-tests/tests/timeouts.rs` already waits for
+  the `async-hold entered exec_direct` report before freeing the spare
+  statement, with only a poll interval left in the wait helpers.
 
 ### Q4 — medium — `Q-TAUT` — `code-path` — open
 
@@ -165,7 +169,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   `test-harness/src/function_baseline_replay.rs`).
 - **Status.** open.
 
-### Q6 — medium — `Q-TIER` — `code-path` — open
+### Q6 — medium — `Q-TIER` — `code-path` — resolved
 
 - **Evidence.** `.github/workflows/ci.yml:252` (clippy excludes
   `flex-odbc-perf`), `:561-578` (test jobs omit perf), `:968` (`perf` job runs
@@ -179,7 +183,9 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   --test-threads=1` step (or a dedicated job) and include perf in clippy.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`,
   `scripts/gate.ps1`).
-- **Status.** open.
+- **Status.** resolved (2026-12-29, task Q6). CI's `Unit tests` job runs
+  `cargo test -p flex-odbc-perf -- --test-threads=1`, and `scripts/gate.ps1`
+  and the CI `Build (debug)` job's clippy pass include `flex-odbc-perf`.
 
 ### Q7 — low — `Q-TAUT` — `code-path` — open
 

@@ -4,7 +4,6 @@ G7-3,grooming,open,workflow,high,L,2026-12-27,the frozen-fixture rule is not enf
 G7-6,grooming,open,workflow,high,L,2026-12-27,"""one ODBC function per PR"" is the rule, but recent PRs are large bundles",,,PT-21,2026-12-27
 G7-7,grooming,open,workflow,high,M,2026-12-27,"lint guardrails are narrow, and 6 of 11 crates do not opt in",,,PT-20,2026-12-27
 G8-7,grooming,open,architecture,high,L,2026-12-27,"the statement lifecycle is flag soup, not a state machine",,,PT-22,2026-12-27
-C8,issue,open,compliance,medium,M,2026-12-27,SQLGetFunctions reports SQLBrowseConnect as supported even when the sidecar cannot do it.,,,PT-10,2026-12-27
 DP4,issue,open,design-patterns,medium,L,2026-12-27,Production module cycles remain in the `odbc` SCC and `config <-> odbc`,,,PT-16,2026-12-28
 DP8,issue,open,design-patterns,medium,L,2026-12-27,"FFI statement modules still hold the statement domain; `fetch.rs` and `exec.rs` exceed 3,000 lines",,,PT-22,2026-12-27
 DP9,issue,open,design-patterns,medium,L,2026-12-27,Domain code still posts diagnostics and returns `SQLRETURN` as a side effect,,,PT-22,2026-12-27
@@ -15,19 +14,14 @@ G7-17,grooming,open,workflow,medium,L,2026-12-27,no fast in-loop feedback and no
 G7-22,grooming,open,workflow,medium,L,2026-12-27,"""read-only"" roles have write-capable shells",,,"PT-06, PT-21",2026-12-27
 G7-23,grooming,open,workflow,medium,L,2026-12-27,no server-side protection for the agent rulebook and CI,,,"PT-06, PT-21",2026-12-27
 G8-30,grooming,open,architecture,medium,L,2026-12-27,core flows need the ABI plus gRPC to test,,,PT-22,2026-12-27
-P16,issue,open,performance,medium,M,2026-12-27,A bound fetch allocates a `DiagSink` per row.,,,PT-15,2026-12-27
 P21,issue,open,performance,medium,M,2026-12-27,Static cursor rows are cloned twice per row.,,,PT-14,2026-12-27
 Q2,issue,open,testing,medium,M,2026-12-27,2 s `WAIT` upper bounds on local fails-fast/cancel assertions,,,PT-30,2026-12-27
-Q3,issue,open,testing,medium,M,2026-12-27,Fixed sleeps used as synchronization with mock or worker,,,PT-30,2026-12-27
 Q4,issue,open,testing,medium,M,2026-12-27,Idle-close negative windows and reconnect race never prove a close,,,PT-30,2026-12-27
 Q5,issue,open,testing,medium,M,2026-12-27,"`PENDING_REPLAY` test asserts only `is_err()`, not the deviation",,,PT-30,2026-12-27
-Q6,issue,open,testing,medium,L,2026-12-27,`tools/perf` tests have no CI runner; clippy excludes the crate,,,"PT-21, PT-30",2026-12-27
 T3,issue,open,concurrency,medium,M,2026-12-27,`cancel_queued` sets the flag without waking the slot waiter,,,PT-29,2026-12-27
 V1,issue,open,wire,medium,M,2026-12-27,`ApiKeyAuth.location = 3` removed without `reserved 3;`,,,PT-31,2026-12-27
 V10,issue,open,wire,medium,M,2026-12-27,ADR 0041 proposed `supports_live_cursors = 19/26` collides with `supports_browse_connect = 19/26`,,,PT-31,2026-12-27
 V2,issue,open,wire,medium,M,2026-12-27,server SDK reply shape omits `BrowseConnect` (Rust/C#/Java) and `AuthConfig` (C#/Java),,,PT-31,2026-12-27
-V3,issue,open,wire,medium,M,2026-12-27,"cancel for a target not in flight returns `success=false` + SQLSTATE, contradicting ADR 0002",,,PT-31,2026-12-27
-V4,issue,open,wire,medium,M,2026-12-27,C#/Java server SDKs lack the one-data-request busy rule and release the in-flight entry on cancel,,,PT-31,2026-12-27
 W11,issue,open,workflow,medium,L,2026-12-27,§4.1 names `block-reviewer-writes.mjs` and `second-family-reviewer` as applied; neither exists,,,PT-06,2026-12-27
 W12,issue,open,workflow,medium,M,2026-12-27,"conflict-repair brief carries raw task JSON, bypassing `Remove-CredentialText`",,,PT-20,2026-12-27
 W13,issue,open,workflow,medium,M,2026-12-27,`Get-TriageGatePlan` docs-only mirror omits `CLAUDE.md`,,,PT-20,2026-12-27
@@ -93,6 +87,7 @@ W9,issue,open,workflow,low,M,2026-12-27,"the pending `.claude/` apply-record's "
 DEF-2026-12-29-sqlnumparams-bracketed-identifier-capture-deviation,def,deferred,odbc,medium,S,2026-12-29,SQLNumParams replay scenario prepare_marker_in_quoted_identifiers is a SQLSRV32 bracketed-identifier capture deviation,,,,2026-12-29
 G7-16,grooming,deferred,workflow,medium,M,2026-12-27,"process-global test state forces single-threaded, flaky tests",,,PT-30,2026-12-27
 G7-20,grooming,deferred,workflow,medium,L,2026-12-27,each ODBC function forces edits across five layers and three languages,,,PT-22,2026-12-27
+DEF-2026-12-29-q3-queued-cancel-observable-race,def,deferred,cross-cutting,low,S,2026-12-29,Q3 queued-cancel tests poll state set before the queued marker is registered,,,,2026-12-29
 DEF-2026-12-26-token-opt-compaction-window,def,deferred,tooling,low,S,2026-12-26,compaction window 256000 -> 192000/160000 decision waits for a week of per-model usage data,,,,2026-12-27
 DEF-2026-12-26-token-opt-per-invocation-reasoning,def,deferred,tooling,low,S,2026-12-26,`CLAUDE_CODE_DISABLE_THINKING=1` trial on the `triage`/`pr-followup` labels waits for per-model usage data and preset verification,,,,2026-12-27
 DEF-2026-12-26-token-opt-soft-maxturns,def,deferred,tooling,low,S,2026-12-26,soft `maxTurns` cap on `task-coder`/`task-tester` waits for CLI frontmatter support verification,,,,2026-12-27
@@ -104,6 +99,8 @@ G3,grooming,accepted,tooling,low,S,2026-12-27,stale-DEF warning for `DEF-2026-12
 G4,grooming,accepted,tooling,low,S,2026-12-27,stale-DEF warning for `DEF-2026-12-24-browse-connect-pwd-residual`,,,,2026-12-27
 P23,issue,accepted,performance,low,M,2026-12-27,The reference samples cap pages at 2 rows.,,,PT-28,2026-12-27
 DEF-2026-12-24-browse-connect-pwd-residual,def,accepted,odbc,low,S,2026-12-24,"`browse_connect` still sends `PWD`, `ApiKey`, and `AccessToken` in `in_connection_string`",,,,2026-12-27
+FL2,issue,resolved,flaky-tests,high,S,2026-12-29,Flaky ABI tests DM tier registers a truncated TransportEndpoint from a partial sidecar listening line,,#1101,,2026-12-29
+W34,issue,resolved,workflow,high,M,2026-12-29,"runner delivery guard and conflict repair fail on catch-up merges, behind branches, and denied git merge",,#1072,,2026-12-29
 FL1,issue,resolved,flaky-tests,high,S,2026-12-28,Flaky launch_echoed_launch_material_is_redacted_in_the_diagnostic ABI test reports Timeout instead of NotReady,FL1,,,2026-12-28
 C4-2,issue,resolved,compliance,high,M,2026-12-27,"autocommit, SQLEndTran, and SQL_TXN_CAPABLE disagree.",,,PT-04,2026-12-29
 C5,issue,resolved,compliance,high,S,2026-12-27,gRPC DeadlineExceeded is treated as a fatal protocol error (08S01) instead of a timeout (HYT00).,,,PT-01,2026-12-28
@@ -119,10 +116,13 @@ S10,issue,resolved,security,high,S,2026-12-27,"A gRPC `DeadlineExceeded` maps to
 W23,issue,resolved,workflow,high,L,2026-12-27,workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift,,,"PT-06, PT-21",2026-12-29
 W32,issue,resolved,workflow,medium,M,2026-12-29,early PR submission does not detect merge conflicts until review finishes,,,,2026-12-29
 W33,issue,resolved,workflow,medium,M,2026-12-29,queue-monitor cannot repair replay-induced fixture-freeze and reviewer-tree blocks,,,,2026-12-29
+W35,issue,resolved,workflow,medium,M,2026-12-29,queue-monitor has no cross-process repair lock,,,,2026-12-29
+W37,issue,resolved,workflow,medium,S,2026-12-29,queue-monitor refill has no operator strategy channel,,,,2026-12-29
 A3,issue,resolved,ffi,medium,M,2026-12-27,overlapping dialogs can leave the window class registered with a stale `WNDPROC`,,,PT-13,2026-12-29
 A4,issue,resolved,ffi,medium,M,2026-12-27,setup provider pipe threads detach without a module pin when the job object is unavailable,,,PT-13,2026-12-29
 C6,issue,resolved,compliance,medium,M,2026-12-27,many defined SQLGetInfo types still return the format default.,,,PT-10,2026-12-29
 C7,issue,resolved,compliance,medium,M,2026-12-27,ODBC escape sequences are only partly translated (default tsql profile lacks Appendix E renames; postgres pass-through).,,,PT-09,2026-12-27
+C8,issue,resolved,compliance,medium,M,2026-12-27,SQLGetFunctions reports SQLBrowseConnect as supported even when the sidecar cannot do it.,,,PT-10,2026-12-29
 DP1,issue,resolved,design-patterns,medium,M,2026-12-27,"Cursor checkout/restore has no generation, so `restore_cursor` can resurrect a closed cursor or overwrite a concurrent state change",,,PT-08,2026-12-28
 DP10,issue,resolved,design-patterns,medium,L,2026-12-27,"Long functions remain: 44 over 120 lines, 4 over 200; 30 `too_many_lines` allows in `sdk/src`",,,PT-22,2026-12-28
 DP11,issue,resolved,design-patterns,medium,L,2026-12-27,"Mock sidecar `mod.rs` is 10,741 lines with string-based mode dispatch",,,PT-23,2026-12-29
@@ -135,11 +135,16 @@ G3-2,grooming,resolved,memory,medium,M,2026-12-27,`release_cursor` keeps the dea
 G5-17,grooming,resolved,ffi,medium,M,2026-12-27,parent teardown child-check/remove window is not locally atomic,,,PT-19,2026-12-29
 G6-9,grooming,resolved,security,medium,M,2026-12-27,"auth after a 64 MiB decode, no connection cap, session before TLS",,,PT-11,2026-12-29
 M10,issue,resolved,memory,medium,M,2026-12-27,"A fetch raises the statement diagnostic cap to `fetch_record_cap`, up to 262,140 records; they stay until the next statement call.",,,"PT-15, PT-25",2026-12-29
+P16,issue,resolved,performance,medium,M,2026-12-27,A bound fetch allocates a `DiagSink` per row.,,,PT-15,2026-12-29
 P17,issue,resolved,performance,medium,M,2026-12-27,GUID→character rendering allocates per byte.,,,"PT-15, PT-24",2026-12-28
+Q3,issue,resolved,testing,medium,M,2026-12-27,Fixed sleeps used as synchronization with mock or worker,,,PT-30,2026-12-29
+Q6,issue,resolved,testing,medium,L,2026-12-27,`tools/perf` tests have no CI runner; clippy excludes the crate,,,"PT-21, PT-30",2026-12-29
 S11,issue,resolved,security,medium,M,2026-12-27,`SetupProvider` exe is spawned with no DACL or SHA-256 check,,,PT-12,2026-12-29
 S6,issue,resolved,security,medium,S,2026-12-27,"Device-code `verification_uri_complete` is opened via `ShellExecuteW(""open"", url)` without scheme validation",,,PT-02,2026-12-29
 T1,issue,resolved,concurrency,medium,M,2026-12-27,OAuth shared-flight wait holds a per-key mutex across network/consent I/O and ignores cancel,feat-t1-oauth-flight-cancel,,PT-29,2026-12-29
 T2,issue,resolved,concurrency,medium,M,2026-12-27,"Cancel during the pre-publish window (reopen, marker drop) is lost",feat-t2-cancel-pre-publish-window,,PT-29,2026-12-29
+V3,issue,resolved,wire,medium,M,2026-12-27,"cancel for a target not in flight returns `success=false` + SQLSTATE, contradicting ADR 0002",,,PT-31,2026-12-29
+V4,issue,resolved,wire,medium,M,2026-12-27,C#/Java server SDKs lack the one-data-request busy rule and release the in-flight entry on cancel,,,PT-31,2026-12-29
 A1,issue,resolved,ffi,low,M,2026-12-27,dm-proxy's 57 exports have no `catch_unwind` firewall,,,PT-26,2026-12-28
 A2,issue,resolved,ffi,low,M,2026-12-27,"dm-proxy forwards every export through a variadic `fn(usize, ...) -> isize` transmute",,,PT-26,2026-12-28
 A5,issue,resolved,ffi,low,M,2026-12-27,failed `UnregisterClassW` result is ignored,,,"PT-13, PT-26",2026-12-28

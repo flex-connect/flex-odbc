@@ -8,7 +8,7 @@ Scope: F24 — the shared provisioning helper in `scripts/dm-provisioning.ps1`
 (`New`/`Remove-DmRegistryProvisioning`, `Test-DmRegistryProvisioningClean`)
 lacks an unprivileged self-test of its mutating branches. This supersedes the
 earlier four-case contract: the current nine `test-dm.ps1` cases plus a new
-five-case shared helper.
+six-case shared helper.
 
 This spec is test-infrastructure: no ODBC entrypoint, no Microsoft reference
 call, no SQL Server capture; the Reference-digest and capture-oracle sections are
@@ -54,7 +54,7 @@ Not applicable: no SQL Server capture, no `test-data/expected/` input, and no qu
   never created. The HKLM registration and the exception-cleanup branches remain
   covered only by the elevated DM tier, not here.
 
-### 3. Helper cases (five, in this order)
+### 3. Helper cases (six, in this order)
 
 Each case catches its own exception and records `fail` with the message; when
 create fails, the dependent cases record `fail` with a detail such as
@@ -66,6 +66,7 @@ create fails, the dependent cases record `fail` with a detail such as
 | `provisioning-refuse` | Capture `Get-RegistryStateText (Get-RegistrySnapshot -Path $runKey)` before; call the same provisioning again with `-RefusePreExisting` in try/catch; assert it threw; assert the canonical snapshot is byte-identical afterwards (the refused call mutates nothing). |
 | `provisioning-clean` | `Remove-DmRegistryProvisioning -State $state -DriverName $DriverName -DsnName $DsnName`; the runKey, root, sources key, and DSN key are absent and every tracked parent that was absent before the case is absent; `Test-DmRegistryProvisioningClean -State $state -DriverName $DriverName -DsnName $DsnName` does not throw. |
 | `provisioning-survivor` | Re-create the DSN key (with a `DSN` value) after the clean case; `Test-DmRegistryProvisioningClean` throws; then remove it recursively. |
+| `listening-line` | `Get-GrpcListeningEndpoint` rejects a partial line (`mock-sidecar: grpc listening on 127.0.`), a line without a trailing newline, a newline-terminated line whose address does not parse as an IP endpoint, and an address without a port (`127.0.0.1`); it returns `https://127.0.0.1:54321` for a complete IPv4 line and `https://[::1]:54321` for a complete IPv6 line; while the log is held open for writing with `FileShare.ReadWrite`, a partial write is rejected and the completed line is accepted. |
 | `provisioning-residue` | Emitted from the helper's `finally` after cleanup: `pass` when `$BasePath` is absent whenever it was absent before the helper ran (or still present when it pre-existed); `fail` otherwise. A failed case cannot leak the throwaway tree. |
 
 The helper's `finally` removes the per-run `$runKey` tree recursively, then
@@ -98,10 +99,10 @@ meanwhile survives), then emits `provisioning-residue`.
   and append every returned result to `$results`; on an unexpected throw record
   one `provisioning-helper` `fail` result. The helper owns its own cleanup.
 - The standalone `test-dm.ps1 -SelfTest` therefore emits the 9 existing case
-  lines plus the 5 new ones = 14 case lines on an all-pass run. The mock sidecar
+  lines plus the 6 new ones = 15 case lines on an all-pass run. The mock sidecar
   must be built for `sidecar-rebind` to pass; without it that one line is
   `skip`, and the existing final line still counts it (it prints
-  `self-test: <total> passed`, so 14 either way).
+  `self-test: <total> passed`, so 15 either way).
 
 ### 6. Current nine `test-dm.ps1` cases (one line each, output order)
 
@@ -119,29 +120,30 @@ Full output order on an all-pass run: `persistent-material`,
 `state-roundtrip`, `endpoint-parse`, `persistent-run-context`,
 `sidecar-rebind`, `fresh`, `pre-existing`, `idempotent`,
 `provisioning-create`, `provisioning-refuse`, `provisioning-clean`,
-`provisioning-survivor`, `provisioning-residue`, `no-collateral`.
+`provisioning-survivor`, `listening-line`, `provisioning-residue`,
+`no-collateral`.
 
 ## Acceptance commands
 
 Run from the repository root in PowerShell 7:
 
 ```powershell
-# Both scripts parse with no errors.
-foreach ($p in @(".\scripts\dm-provisioning.ps1", ".\scripts\test-dm.ps1")) {
+# All three scripts parse with no errors.
+foreach ($p in @(".\scripts\dm-provisioning.ps1", ".\scripts\test-dm.ps1", ".\scripts\test-installer.ps1")) {
     $errors = $null
     [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $p), [ref]$null, [ref]$errors) | Out-Null
     if ($errors) { $errors; exit 1 }
 }
 
-# Helper standalone: 5 cases.
+# Helper standalone: 6 cases.
 pwsh -NoProfile -File .\scripts\dm-provisioning.ps1 -SelfTest
-$LASTEXITCODE            # 0; output ends "self-test: 5 passed"
+$LASTEXITCODE            # 0; output ends "self-test: 6 passed"
 
-# Extended self-test: 14 case lines, twice, no residue.
+# Extended self-test: 15 case lines, twice, no residue.
 pwsh -NoProfile -File .\scripts\test-dm.ps1 -SelfTest
-$LASTEXITCODE            # 0; output ends "self-test: 14 passed"
+$LASTEXITCODE            # 0; output ends "self-test: 15 passed"
 pwsh -NoProfile -File .\scripts\test-dm.ps1 -SelfTest
-$LASTEXITCODE            # 0; output ends "self-test: 14 passed"
+$LASTEXITCODE            # 0; output ends "self-test: 15 passed"
 
 # Default invocation still takes the same SKIP path.
 pwsh -NoProfile -File .\scripts\test-dm.ps1
@@ -173,9 +175,9 @@ the commands above before merge and records which assertions could not execute.
 - No `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no capture, no
   `PENDING_REPLAY` change, no `step_matches`. This is not a function-replay
   slice.
-- Assertions: the 14 cases are ordinary script assertions run by
-  `.\scripts\dm-provisioning.ps1 -SelfTest` (5) and
-  `.\scripts\test-dm.ps1 -SelfTest` (14), not the harness. Each is replayed
+- Assertions: the 15 cases are ordinary script assertions run by
+  `.\scripts\dm-provisioning.ps1 -SelfTest` (6) and
+  `.\scripts\test-dm.ps1 -SelfTest` (15), not the harness. Each is replayed
   green or, for `sidecar-rebind` without a built mock, `skip` with the detail
   "the mock sidecar ... is absent".
 

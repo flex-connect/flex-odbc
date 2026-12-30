@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::odbc::convert::types::{SQL_C_BINARY, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_WCHAR};
 use crate::odbc::descriptor::Descriptor;
+use crate::odbc::diag::DiagSink;
 use crate::odbc::domain::{Column, ValueKind};
 use crate::odbc::result_set::ParameterReadTarget;
 
@@ -139,21 +140,21 @@ pub(super) unsafe fn write_row(
     bindings: &[(usize, ColumnBinding)],
     layout: BoundRowLayout<'_>,
     extended: bool,
+    row_diags: &DiagSink,
 ) -> BoundRow {
-    let row_diags = crate::odbc::diag::DiagSink::new();
     let bound_columns = bindings.len() + usize::from(layout.bookmark.is_some());
-    row_diags.set_record_cap(bound_columns.saturating_mul(2).saturating_add(1));
+    row_diags.reset_for_row(bound_columns.saturating_mul(2).saturating_add(1));
     // SAFETY: forwarded from the caller.
     let outcome = unsafe {
         result_set.write_bound_row(
-            &row_diags,
+            row_diags,
             row,
             bindings,
             layout,
             stmt.attributes().max_length(),
         )
     };
-    let records = row_diags.records();
+    let records = row_diags.take_records();
     let is_row = matches!(outcome, BoundRow::Row(_));
     let row_number = if is_row {
         (layout.row_index + 1) as i64
@@ -1191,6 +1192,7 @@ unsafe fn set_pos_refresh_row(
             );
             return SQL_ERROR;
         };
+        let row_diags = DiagSink::new();
         // SAFETY: forwarded from the caller.
         let outcome = unsafe {
             write_row(
@@ -1206,6 +1208,7 @@ unsafe fn set_pos_refresh_row(
                     ard: Some(&ard),
                 },
                 false,
+                &row_diags,
             )
         };
         match outcome {
@@ -1488,6 +1491,7 @@ unsafe fn fetch_forward_only(
     // only while the rowset still needs rows and the buffered page reports
     // more; the result lock is released before each sidecar round trip.
     let mut scratch = FetchScratchGuard::new(stmt);
+    let row_diags = DiagSink::new();
     let mut cursor = CursorGuard::take(stmt);
     let mut first_row: Option<Arc<Row>> = None;
     let mut first_number = 0usize;
@@ -1516,6 +1520,7 @@ unsafe fn fetch_forward_only(
                     &mut scratch,
                     &mut first_row,
                     &mut first_number,
+                    &row_diags,
                 )
             } {
                 return return_code;
@@ -1625,6 +1630,7 @@ unsafe fn write_forward_rows(
     scratch: &mut FetchScratchGuard<'_>,
     first_row: &mut Option<Arc<Row>>,
     first_number: &mut usize,
+    row_diags: &DiagSink,
 ) -> Result<(), SQLRETURN> {
     while scratch.outcomes.len() < plan.rowset_size {
         match result_set
@@ -1647,6 +1653,7 @@ unsafe fn write_forward_rows(
                             &plan.bindings,
                             plan.bound_layout(index),
                             plan.extended,
+                            row_diags,
                         )
                     }
                 } else {
@@ -2252,6 +2259,7 @@ unsafe fn fetch_static(
         start,
         bookmark_request,
         scratch: FetchScratchGuard::new(stmt),
+        row_diags: DiagSink::new(),
         first_row: None,
     };
     if host_local {
@@ -2340,6 +2348,8 @@ struct StaticFetch<'a, 'p> {
     start: usize,
     bookmark_request: Option<(u64, i64)>,
     scratch: FetchScratchGuard<'a>,
+    /// Scratch diagnostic sink reused for every row of the fetch.
+    row_diags: DiagSink,
     first_row: Option<Arc<Row>>,
 }
 
@@ -2385,6 +2395,7 @@ unsafe fn serve_static_buffered_rows(
                             &state.plan.bindings,
                             state.plan.bound_layout(index),
                             state.plan.extended,
+                            &state.row_diags,
                         )
                     }
                 };

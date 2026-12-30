@@ -26,8 +26,6 @@ const SQL_INDEX_ALL: SQLUSMALLINT = 1;
 const SQL_QUICK: SQLUSMALLINT = 0;
 const SQL_SCOPE_SESSION: SQLSMALLINT = 2;
 const SENTINEL: SQLLEN = -424242;
-/// The mock's bounded hold for a `hang-<operation>` mode.
-const MOCK_HOLD: std::time::Duration = std::time::Duration::from_secs(2);
 
 const NULLABLE: &[u8] = b"select cast(null as int) as nullable_value where 1 = ?\0";
 const SELECT: &[u8] = b"select customer_id from customers order by customer_id\0";
@@ -129,6 +127,27 @@ fn report_count(config: &SidecarConfig, needle: &str) -> usize {
         .lines()
         .filter(|line| line.contains(needle))
         .count()
+}
+
+/// Wait until the mock has reported `line` exactly `count` times.
+fn wait_for_report_count(config: &SidecarConfig, line: &str, count: usize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let seen = config
+            .reported()
+            .lines()
+            .filter(|entry| *entry == line)
+            .count();
+        if seen >= count {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {count} report lines {line:?}: {}",
+            config.reported()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 fn enter_need_data(stmt: SQLHSTMT, indicator: &mut SQLLEN) {
@@ -1722,8 +1741,9 @@ fn catalog_uses_query_timeout_and_describe_param_uses_connection_timeout() {
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYT00", "SQLTables query deadline");
 
     // The mock's handler keeps the data slot for its 2 s bounded hold after
-    // the 1 s deadline; wait it out so teardown is not queued behind it.
-    std::thread::sleep(MOCK_HOLD);
+    // the 1 s deadline; wait for the hold to release so teardown is not queued
+    // behind it. The earlier in-time catalog call already logged one release.
+    wait_for_report_count(&config, "hold released get_tables", 2);
     let pid = config.read_pid();
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
@@ -1802,8 +1822,9 @@ fn catalog_uses_query_timeout_and_describe_param_uses_connection_timeout() {
         "SQLDescribeParam connection deadline",
     );
 
-    // Wait out the mock's bounded hold before teardown.
-    std::thread::sleep(MOCK_HOLD);
+    // Wait out the mock's bounded hold before teardown. The earlier in-time
+    // describe-param call already logged one release.
+    wait_for_report_count(&config, "hold released describe_param", 2);
     config.clear_mode();
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");

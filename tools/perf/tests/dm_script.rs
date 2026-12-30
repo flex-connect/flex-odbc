@@ -256,8 +256,13 @@ fn perf_script_dll_mode() {
     let directory = tempfile::tempdir().expect("a temporary directory");
 
     // A missing DLL is a runtime failure naming the resolved path, with no
-    // report.
-    let missing = directory.path().join("missing.dll");
+    // report. Resolve the temporary directory so a short (8.3) TEMP path on CI
+    // matches the long path `scripts/perf.ps1` prints; strip the `\\?\` prefix
+    // like `script()`.
+    let resolved = fs::canonicalize(directory.path()).expect("the temporary directory resolves");
+    let text = resolved.to_string_lossy();
+    let resolved = PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text));
+    let missing = resolved.join("missing.dll");
     let out = directory.path().join("missing.json");
     let output = run(&[
         "-Target",

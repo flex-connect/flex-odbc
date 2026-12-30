@@ -49,10 +49,10 @@ Run the repository gate from PowerShell 7 (`pwsh`) on Windows:
 ```
 
 It runs `cargo fmt --all -- --check`,
-`cargo clippy --workspace --all-targets --exclude flex-odbc-perf -- -D warnings`,
-and `.\scripts\test.ps1 -Parallel` (pass `-Sequential` to confirm a parallel
-failure). The benchmark crate is built and tested explicitly:
-`cargo test -p flex-odbc-perf -- --test-threads=1`.
+`cargo clippy --workspace --all-targets -- -D warnings`, and
+`.\scripts\test.ps1 -Parallel` (pass `-Sequential` to confirm a parallel
+failure). The benchmark crate's tests run in CI's `Unit tests` job; run them
+locally with `cargo test -p flex-odbc-perf -- --test-threads=1`.
 
 - Add tests for new behaviour; [DEVELOPMENT.md](./DEVELOPMENT.md#test-strategy) explains which tier a test belongs to.
 - For a new ODBC entrypoint, follow the test-first workflow in

@@ -3,10 +3,13 @@
 # -FixtureCommit <sha> checks that no commit after the fixture commit changed a
 # frozen path (test-data/expected/, docs/test-specs/,
 # tools/sqlserver-baseline/Scenarios/) unless every commit that touched the path
-# carries a `Fixture-Revision:` trailer. There is no merge-base fallback: an
-# empty or unresolvable SHA fails closed. -Head <ref> (default HEAD) is the tip
-# compared against the fixture commit; the runner passes the task branch tip so
-# the guard does not depend on which branch the lane worktree has checked out.
+# carries a `Fixture-Revision:` trailer. An empty or unresolvable SHA fails
+# closed. When the recorded SHA is not an ancestor of -Head, the check remaps
+# it by `git patch-id --stable` or by the frozen fixture files' contents on an
+# ancestor commit, logs the remapped SHA, and continues. The Fixture-Revision
+# trailer rule is unchanged. -Head <ref> (default HEAD) is the tip compared
+# against the fixture commit; the runner passes the task branch tip so the
+# guard does not depend on which branch the lane worktree has checked out.
 #
 # -PrBase <ref> is the CI/PR mode: a PR that changes test-data/expected/*.json
 # must also change a scenario under tools/sqlserver-baseline/Scenarios/ or add
@@ -68,25 +71,153 @@ function Get-PathTreeEntry([string]$Commit, [string]$Path) {
     return ((@($output | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join "`n")
 }
 
+# Tree OID of a clean merge of two commits, or '' when the merge conflicts or
+# git cannot compute it. Used to recognize a merge commit whose frozen-path
+# entry is exactly the clean merge of its parents, not a task revision.
+function Get-CleanMergeTree([string]$Branch1, [string]$Branch2, [string]$MergeBase = '') {
+    if (-not $Branch1 -or -not $Branch2) { return '' }
+    $gitArgs = @('merge-tree', '--write-tree', '--no-messages')
+    if ($MergeBase) { $gitArgs += ("--merge-base={0}" -f $MergeBase) }
+    $gitArgs += @($Branch1, $Branch2)
+    $output = @(& git -C $RepoRoot @gitArgs 2>$null)
+    if ($LASTEXITCODE -ne 0) { return '' }
+    $first = @($output | Select-Object -First 1)
+    if ($first.Count -eq 0) { return '' }
+    return ([string]$first[0]).Trim()
+}
+
+# True when the candidate commit carries the same frozen content as the
+# fixture commit, apart from frozen changes inherited from main. The expected
+# tree is the fixture commit's change applied on top of the main commit the
+# candidate branch is based on; task commits before the fixture commit are not
+# allowed to change frozen content.
+function Test-EquivalentFrozenContent([string]$FixtureCommit, [string]$Candidate) {
+    if (-not $FixtureCommit -or -not $Candidate) { return $false }
+    $fixtureParent = ([string](@(& git -C $RepoRoot rev-parse --verify --quiet ("{0}^" -f $FixtureCommit) 2>$null) | Select-Object -First 1) ?? '').Trim()
+    $candidateParent = ([string](@(& git -C $RepoRoot rev-parse --verify --quiet ("{0}^" -f $Candidate) 2>$null) | Select-Object -First 1) ?? '').Trim()
+    if (-not $fixtureParent -or -not $candidateParent) { return $false }
+    $upstream = ([string](@(& git -C $RepoRoot rev-parse --verify --quiet 'origin/main^{commit}' 2>$null) | Select-Object -First 1) ?? '').Trim()
+    if (-not $upstream) { return $false }
+    $mainBase = ([string](@(& git -C $RepoRoot merge-base $candidateParent $upstream 2>$null) | Select-Object -First 1) ?? '').Trim()
+    if (-not $mainBase) { return $false }
+    & git -C $RepoRoot merge-base --is-ancestor $fixtureParent $mainBase 2>$null
+    if ($LASTEXITCODE -ne 0) { return $false }
+    $expectedTree = Get-CleanMergeTree $FixtureCommit $mainBase $fixtureParent
+    if (-not $expectedTree) { return $false }
+    $want = Get-FrozenTreeSignature $FixtureCommit
+    $got = Get-FrozenTreeSignature $Candidate
+    $expected = Get-FrozenTreeSignature $expectedTree
+    if (-not $want -or -not $got -or -not $expected) { return $false }
+    return ($got -eq $expected)
+}
+
+function Get-CommitPatchId([string]$Commit) {
+    if (-not $Commit) { return '' }
+    $idLine = @(& git -C $RepoRoot show --no-color $Commit 2>$null | & git -C $RepoRoot patch-id --stable 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $idLine.Count -eq 0) { return '' }
+    $parts = (([string]$idLine[0]).Trim() -split '\s+')
+    if ($parts.Count -lt 1) { return '' }
+    return $parts[0]
+}
+
+function Get-RangePatchIdHits([string]$WantPatch, [string]$Range, [string]$SkipCommit) {
+    if (-not $WantPatch -or -not $Range) { return @() }
+    $lines = @(& git -C $RepoRoot log --no-color -p $Range 2>$null | & git -C $RepoRoot patch-id --stable 2>$null)
+    $hits = @()
+    foreach ($line in $lines) {
+        $parts = (([string]$line).Trim() -split '\s+')
+        if ($parts.Count -lt 2) { continue }
+        if ($parts[0] -eq $WantPatch -and $parts[1] -ne $SkipCommit) { $hits += $parts[1] }
+    }
+    return @($hits)
+}
+
+function Get-FrozenTreeSignature([string]$Commit) {
+    $entries = @()
+    foreach ($prefix in $script:FrozenPrefixes) {
+        $listed = @(& git -C $RepoRoot ls-tree -r $Commit -- $prefix.TrimEnd('/') 2>$null)
+        if ($LASTEXITCODE -ne 0) { return '' }
+        foreach ($line in $listed) {
+            $text = ([string]$line).Trim()
+            if ($text) { $entries += $text }
+        }
+    }
+    if ($entries.Count -eq 0) { return '<empty>' }
+    return (($entries | Sort-Object) -join "`n")
+}
+
+function Get-HeadCandidateCommits([string]$HeadSha, [switch]$FrozenOnly) {
+    $range = $HeadSha
+    $upstream = Invoke-FixtureGit @('rev-parse', '--verify', '--quiet', 'origin/main^{commit}')
+    if ($upstream.ExitCode -eq 0 -and $upstream.Output.Count -gt 0) {
+        $range = "origin/main..$HeadSha"
+    }
+    $pathArgs = @('rev-list', $range)
+    if ($FrozenOnly) {
+        $pathArgs += '--'
+        foreach ($prefix in $script:FrozenPrefixes) {
+            $pathArgs += $prefix.TrimEnd('/')
+        }
+    }
+    $listed = Invoke-FixtureGit $pathArgs
+    if ($listed.ExitCode -ne 0) { return @() }
+    return @($listed.Output | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+}
+
+function Find-EquivalentFixtureCommit([string]$FixtureCommit, [string]$Head) {
+    $resolvedHead = Invoke-FixtureGit @('rev-parse', '--verify', '--quiet', "$Head^{commit}")
+    $headSha = if ($resolvedHead.Output.Count -gt 0) { ([string]$resolvedHead.Output[0]).Trim() } else { '' }
+    if ($resolvedHead.ExitCode -ne 0 -or -not $headSha) { return '' }
+
+    $range = $headSha
+    $upstream = Invoke-FixtureGit @('rev-parse', '--verify', '--quiet', 'origin/main^{commit}')
+    if ($upstream.ExitCode -eq 0 -and $upstream.Output.Count -gt 0) {
+        $range = "origin/main..$headSha"
+    }
+
+    $wantPatch = Get-CommitPatchId $FixtureCommit
+    $patchHits = @(Get-RangePatchIdHits $wantPatch $range $FixtureCommit)
+    $validPatchHits = @($patchHits | Where-Object { Test-EquivalentFrozenContent $FixtureCommit $_ })
+    if ($validPatchHits.Count -eq 1) { return $validPatchHits[0] }
+    if ($validPatchHits.Count -gt 1) { return '' }
+
+    $wantFrozen = Get-FrozenTreeSignature $FixtureCommit
+    if (-not $wantFrozen) { return '' }
+    $fixtureParent = ([string](& git -C $RepoRoot rev-parse --verify --quiet "${FixtureCommit}^" 2>$null)).Trim()
+    $wantParentFrozen = if ($fixtureParent) { Get-FrozenTreeSignature $fixtureParent } else { '' }
+    $contentHits = @()
+    foreach ($sha in @(Get-HeadCandidateCommits $headSha -FrozenOnly)) {
+        if ($sha -eq $FixtureCommit) { continue }
+        if ((Get-FrozenTreeSignature $sha) -ne $wantFrozen) { continue }
+        $parent = ([string](& git -C $RepoRoot rev-parse --verify --quiet "${sha}^" 2>$null)).Trim()
+        if (-not $parent) { continue }
+        if ((Get-FrozenTreeSignature $parent) -ne $wantParentFrozen) { continue }
+        if ((Get-FrozenTreeSignature $parent) -eq $wantFrozen) { continue }
+        $contentHits += $sha
+    }
+    if ($contentHits.Count -eq 1) { return $contentHits[0] }
+    return ''
+}
+
 function Test-UpstreamMergeCommit([string]$Commit, [string]$Path, [string]$UpstreamRef) {
-    # A merge commit that only brings the upstream version of the path is not
-    # the task's fixture revision. A conflict resolution (the merge's entry
-    # differs from every upstream parent) is the task's own change.
+    # A merge commit is exempt only when its entry for the path is exactly the
+    # clean merge of its two parents. A conflict resolution that takes one
+    # side's whole file (for example main's) is the task's own change and is
+    # not exempt. Fail closed when the clean merge cannot be computed.
     if (-not $UpstreamRef) { return $false }
     $parentsLine = @(& git -C $RepoRoot rev-list --parents -n 1 $Commit 2>$null |
         ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) | Select-Object -First 1
     if (-not $parentsLine) { return $false }
     $tokens = @($parentsLine -split '\s+' | Where-Object { $_ })
-    if ($tokens.Count -lt 3) { return $false }
+    if ($tokens.Count -ne 3) { return $false }
     $mergeEntry = Get-PathTreeEntry $Commit $Path
     if ($null -eq $mergeEntry) { return $false }
-    foreach ($parent in @($tokens | Select-Object -Skip 1)) {
-        & git -C $RepoRoot merge-base --is-ancestor $parent $UpstreamRef 2>$null
-        if ($LASTEXITCODE -ne 0) { continue }
-        $parentEntry = Get-PathTreeEntry $parent $Path
-        if ($null -ne $parentEntry -and $mergeEntry -eq $parentEntry) { return $true }
-    }
-    return $false
+    $parentList = @($tokens | Select-Object -Skip 1)
+    $cleanTree = Get-CleanMergeTree $parentList[0] $parentList[1]
+    if (-not $cleanTree) { return $false }
+    $cleanEntry = Get-PathTreeEntry $cleanTree $Path
+    if ([string]::IsNullOrEmpty($cleanEntry)) { return $false }
+    return ($mergeEntry -eq $cleanEntry)
 }
 
 function Invoke-FixtureCommitMode {
@@ -102,8 +233,13 @@ function Invoke-FixtureCommitMode {
     }
     $ancestor = Invoke-FixtureGit @('merge-base', '--is-ancestor', $resolved, $Head)
     if ($ancestor.ExitCode -ne 0) {
-        Write-Output ("fixture freeze: fixture commit {0} is not an ancestor of {1}" -f $resolved, $Head)
-        $script:FixtureFreezeExitCode = 1; return
+        $equivalent = Find-EquivalentFixtureCommit $resolved $Head
+        if (-not $equivalent) {
+            Write-Output ("fixture freeze: fixture commit {0} is not an ancestor of {1}" -f $resolved, $Head)
+            $script:FixtureFreezeExitCode = 1; return
+        }
+        Write-Output ("fixture freeze: remapped fixture commit {0} to {1}" -f $resolved, $equivalent)
+        $resolved = $equivalent
     }
     $diff = Invoke-FixtureGit @('diff', '--name-only', '--no-renames', "$resolved..$Head")
     if ($diff.ExitCode -ne 0) {
@@ -124,7 +260,7 @@ function Invoke-FixtureCommitMode {
     $violations = [System.Collections.Generic.List[string]]::new()
     foreach ($path in $paths) {
         if (-not (Test-FrozenPath $path)) { continue }
-        $logArgs = @('log', '--format=%H', "$resolved..$Head")
+        $logArgs = @('log', '--full-history', '--format=%H', "$resolved..$Head")
         if ($upstreamRef) { $logArgs += @('--not', $upstreamRef) }
         $logArgs += @('--', $path)
         $log = Invoke-FixtureGit $logArgs
@@ -302,6 +438,148 @@ function Invoke-FixtureFreezeSelfTests {
         $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
         Assert-Case 'not-ancestor' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'is not an ancestor of HEAD') ("exit $($r.Code): $($r.Output -join ' | ')")
 
+        # --- rebased-equivalent --------------------------------------------
+        $repo = New-TestRepo 'rebased-equivalent'
+        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' | Out-Null
+        & git -C $repo checkout -q -b feat/ff
+        $fixture = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# fixture spec' 'fixture commit'
+        Add-TestCommit $repo 'sdk/impl.rs' 'impl' 'implementation' | Out-Null
+        $oldTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $repo checkout -q main
+        $mainTip = Add-TestCommit $repo 'sdk/main.rs' 'main' 'main change'
+        & git -C $repo update-ref refs/remotes/origin/main $mainTip
+        & git -C $repo checkout -q -B feat/ff main
+        & git -C $repo cherry-pick $fixture 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'rebased-equivalent: fixture cherry-pick failed' }
+        $newFixture = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $repo cherry-pick $oldTip 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'rebased-equivalent: implementation cherry-pick failed' }
+        Assert-Case 'rebased-equivalent-rewritten' ($newFixture -ne $fixture) 'the rewrite must change the fixture SHA'
+        $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
+        Assert-Case 'rebased-equivalent' ($r.Code -eq 0 -and ($r.Output -join "`n") -match 'remapped fixture commit') ("exit $($r.Code): $($r.Output -join ' | ')")
+
+        # --- rebased-changed-without-trailer --------------------------------
+        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# changed spec' 'spec change' | Out-Null
+        $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
+        Assert-Case 'rebased-changed-without-trailer' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'docs/test-specs/phase-1/x\.md changed after fixture commit') ("exit $($r.Code): $($r.Output -join ' | ')")
+
+        # --- patch-id-frozen-content ----------------------------------------
+        # A patch-id match is not enough when the rewritten fixture commit
+        # carries different frozen content (a frozen edit moved before the
+        # fixture commit).
+        $repo = New-TestRepo 'patch-id-frozen-content'
+        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' 'base' 'base spec' | Out-Null
+        Add-TestCommit $repo 'docs/test-specs/phase-1/y.md' 'base' 'base other spec' | Out-Null
+        & git -C $repo checkout -q -b feat/ff
+        Add-TestCommit $repo 'docs/test-specs/phase-1/y.md' 'pre' 'pre-fixture frozen edit' | Out-Null
+        $fixture = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' 'fixture' 'fixture commit'
+        & git -C $repo checkout -q main
+        $mainTip = Add-TestCommit $repo 'sdk/main.rs' 'main' 'main change'
+        & git -C $repo update-ref refs/remotes/origin/main $mainTip
+        & git -C $repo checkout -q -B feat/ff main
+        Add-TestCommit $repo 'docs/test-specs/phase-1/y.md' 'other' 'rewritten pre-fixture frozen edit' | Out-Null
+        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' 'fixture' 'fixture commit' | Out-Null
+        $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
+        Assert-Case 'patch-id-frozen-content' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'is not an ancestor of HEAD') ("exit $($r.Code): $($r.Output -join ' | ')")
+
+        # --- patch-id-main-frozen-change ------------------------------------
+        # A legitimate rewrite onto main that changed a different frozen file
+        # keeps the fixture frozen content plus main's change; it remaps.
+        $repo = New-TestRepo 'patch-id-main-frozen-change'
+        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' 'base' 'base spec' | Out-Null
+        Add-TestCommit $repo 'docs/test-specs/phase-1/y.md' 'base' 'base other spec' | Out-Null
+        & git -C $repo checkout -q -b feat/ff
+        $fixture = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' 'fixture' 'fixture commit'
+        & git -C $repo checkout -q main
+        $mainTip = Add-TestCommit $repo 'docs/test-specs/phase-1/y.md' 'main' 'main spec change'
+        & git -C $repo update-ref refs/remotes/origin/main $mainTip
+        & git -C $repo checkout -q -B feat/ff main
+        & git -C $repo cherry-pick $fixture 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'patch-id-main-frozen-change: cherry-pick failed' }
+        $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
+        Assert-Case 'patch-id-main-frozen-change' ($r.Code -eq 0 -and ($r.Output -join "`n") -match 'remapped fixture commit') ("exit $($r.Code): $($r.Output -join ' | ')")
+
+        # --- patch-id-frozen-conflict ---------------------------------------
+        # A rewrite that resolves a frozen-file conflict by keeping the fixture
+        # side is not equivalent to the clean merge; the remap fails closed.
+        $repo = New-TestRepo 'patch-id-frozen-conflict'
+        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' 'base' 'base spec' | Out-Null
+        & git -C $repo checkout -q -b feat/ff
+        $fixture = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' 'fixture' 'fixture commit'
+        & git -C $repo checkout -q main
+        $mainTip = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' 'main' 'main spec change'
+        & git -C $repo update-ref refs/remotes/origin/main $mainTip
+        & git -C $repo checkout -q -B feat/ff main
+        Set-Content -LiteralPath (Join-Path $repo 'docs/test-specs/phase-1/x.md') -Value 'fixture' -Encoding utf8
+        & git -C $repo add -- 'docs/test-specs/phase-1/x.md'
+        & git -C $repo commit -q -m 'fixture commit'
+        if ($LASTEXITCODE -ne 0) { throw 'patch-id-frozen-conflict: commit failed' }
+        $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
+        Assert-Case 'patch-id-frozen-conflict' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'is not an ancestor of HEAD') ("exit $($r.Code): $($r.Output -join ' | ')")
+
+        # --- content-equivalent ---------------------------------------------
+        # Same frozen delta, extra non-frozen files so patch-id does not match.
+        $repo = New-TestRepo 'content-equivalent'
+        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' | Out-Null
+        & git -C $repo checkout -q -b feat/ff
+        $fixture = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# fixture spec' 'fixture commit'
+        & git -C $repo checkout -q main
+        $mainTip = Add-TestCommit $repo 'sdk/main.rs' 'main' 'main change'
+        & git -C $repo update-ref refs/remotes/origin/main $mainTip
+        & git -C $repo checkout -q -B feat/ff main
+        $specPath = Join-Path $repo 'docs/test-specs/phase-1/x.md'
+        $implPath = Join-Path $repo 'sdk/impl.rs'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $specPath) -Force | Out-Null
+        Set-Content -LiteralPath $specPath -Value '# fixture spec' -Encoding utf8
+        Set-Content -LiteralPath $implPath -Value 'impl' -Encoding utf8
+        & git -C $repo add -- 'docs/test-specs/phase-1/x.md' 'sdk/impl.rs'
+        & git -C $repo commit -q -m 'fixture and impl'
+        if ($LASTEXITCODE -ne 0) { throw 'content-equivalent: commit failed' }
+        $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
+        Assert-Case 'content-equivalent' ($r.Code -eq 0 -and ($r.Output -join "`n") -match 'remapped fixture commit') ("exit $($r.Code): $($r.Output -join ' | ')")
+
+        # --- content-revert -------------------------------------------------
+        # A later commit restores the fixture frozen tree after an extra frozen
+        # edit. Parent frozen signatures differ, so the remap must fail closed.
+        $repo = New-TestRepo 'content-revert'
+        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' | Out-Null
+        & git -C $repo checkout -q -b feat/ff
+        $fixture = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# fixture spec' 'fixture commit'
+        & git -C $repo checkout -q main
+        $mainTip = Add-TestCommit $repo 'sdk/main.rs' 'main' 'main change'
+        & git -C $repo update-ref refs/remotes/origin/main $mainTip
+        & git -C $repo checkout -q -B feat/ff main
+        $xPath = Join-Path $repo 'docs/test-specs/phase-1/x.md'
+        $yPath = Join-Path $repo 'docs/test-specs/phase-1/y.md'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $xPath) -Force | Out-Null
+        Set-Content -LiteralPath $xPath -Value '# fixture spec' -Encoding utf8
+        Set-Content -LiteralPath $yPath -Value 'other' -Encoding utf8
+        & git -C $repo add -- 'docs/test-specs/phase-1/x.md' 'docs/test-specs/phase-1/y.md'
+        & git -C $repo commit -q -m 'amended fixture'
+        Remove-Item -LiteralPath $yPath -Force
+        & git -C $repo add -- 'docs/test-specs/phase-1/y.md'
+        & git -C $repo commit -q -m 'restore extra spec'
+        $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
+        Assert-Case 'content-revert' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'is not an ancestor of HEAD') ("exit $($r.Code): $($r.Output -join ' | ')")
+
+        # --- patch-id-ambiguous ---------------------------------------------
+        $repo = New-TestRepo 'patch-id-ambiguous'
+        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' | Out-Null
+        & git -C $repo checkout -q -b feat/ff
+        $fixture = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# fixture spec' 'fixture commit'
+        & git -C $repo checkout -q main
+        $mainTip = Add-TestCommit $repo 'sdk/main.rs' 'main' 'main change'
+        & git -C $repo update-ref refs/remotes/origin/main $mainTip
+        & git -C $repo checkout -q -B feat/ff main
+        & git -C $repo cherry-pick $fixture 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'patch-id-ambiguous: first cherry-pick failed' }
+        & git -C $repo revert --no-edit HEAD 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'patch-id-ambiguous: revert failed' }
+        & git -C $repo cherry-pick $fixture 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'patch-id-ambiguous: second cherry-pick failed' }
+        $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
+        Assert-Case 'patch-id-ambiguous' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'is not an ancestor of HEAD') ("exit $($r.Code): $($r.Output -join ' | ')")
+
         # --- head-ref -------------------------------------------------------
         # The runner passes the task branch tip so the guard does not depend on
         # which branch the lane worktree has checked out.
@@ -339,6 +617,23 @@ function Invoke-FixtureFreezeSelfTests {
         if ($LASTEXITCODE -ne 0) { throw 'upstream-merge: git merge failed' }
         $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
         Assert-Case 'upstream-merge' ($r.Code -eq 0) ("exit $($r.Code): $($r.Output -join ' | ')")
+
+        # --- upstream-merge-clean-shared ------------------------------------
+        # Both sides edit different parts of the same frozen file; git merges
+        # cleanly. The merge entry differs from both parents but equals the
+        # clean merge result, so it is not a task fixture revision.
+        $repo = New-TestRepo 'upstream-merge-clean-shared'
+        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' "a`nb`nc" 'base spec' | Out-Null
+        & git -C $repo checkout -q -b feat/ff
+        $fixture = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' "a`nb`nc`nfeat" 'fixture commit'
+        & git -C $repo checkout -q main
+        $mainTip = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' "main`na`nb`nc" 'main spec change'
+        & git -C $repo update-ref refs/remotes/origin/main $mainTip
+        & git -C $repo checkout -q feat/ff
+        & git -C $repo merge -q --no-edit main 2>$null
+        if ($LASTEXITCODE -ne 0) { throw 'upstream-merge-clean-shared: git merge failed' }
+        $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
+        Assert-Case 'upstream-merge-clean-shared' ($r.Code -eq 0) ("exit $($r.Code): $($r.Output -join ' | ')")
 
         # --- upstream-merge-own-violation -----------------------------------
         Add-TestCommit $repo 'docs/test-specs/phase-4/spec.md' '# own spec' 'own spec change' | Out-Null
@@ -380,6 +675,26 @@ function Invoke-FixtureFreezeSelfTests {
         if ($LASTEXITCODE -ne 0) { throw 'upstream-merge-conflict: resolution commit failed' }
         $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
         Assert-Case 'upstream-merge-conflict' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'docs/test-specs/phase-1/x\.md changed after fixture commit') ("exit $($r.Code): $($r.Output -join ' | ')")
+
+        # --- upstream-merge-take-main ---------------------------------------
+        # Resolving a conflict by taking main's whole file drops the task's
+        # fixture change; it is not a clean merge and still needs a trailer.
+        $repo = New-TestRepo 'upstream-merge-take-main'
+        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# base' 'base' | Out-Null
+        & git -C $repo checkout -q -b feat/ff
+        $fixture = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# feat' 'fixture commit'
+        & git -C $repo checkout -q main
+        $mainTip = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# main' 'main spec change'
+        & git -C $repo update-ref refs/remotes/origin/main $mainTip
+        & git -C $repo checkout -q feat/ff
+        & git -C $repo merge -q --no-edit main *> $null
+        if ($LASTEXITCODE -eq 0) { throw 'upstream-merge-take-main: expected a merge conflict' }
+        Set-Content -LiteralPath (Join-Path $repo 'docs/test-specs/phase-1/x.md') -Value '# main' -Encoding utf8
+        & git -C $repo add -- 'docs/test-specs/phase-1/x.md' 2>$null
+        & git -C $repo commit -q -m 'merge main' 2>$null
+        if ($LASTEXITCODE -ne 0) { throw 'upstream-merge-take-main: resolution commit failed' }
+        $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
+        Assert-Case 'upstream-merge-take-main' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'docs/test-specs/phase-1/x\.md changed after fixture commit') ("exit $($r.Code): $($r.Output -join ' | ')")
 
         # --- upstream-merge-no-origin ---------------------------------------
         # Without origin/main nothing is excluded (fail closed).
