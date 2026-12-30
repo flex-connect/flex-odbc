@@ -399,7 +399,14 @@ wire bullets. One drift class remains.
 - Classification: module boundaries / dependency cycles (judgment call).
 - Counter-round: accepted (medium) from the Grok review reconciliation (Grok
   M2); re-verified at `b91f730c`.
-- Status: open (medium).
+- Status: **fixed** (2026-12-30, task `refactor-f30-host-module-cycles`).
+  The shared token-cache types and HTTP policy types now live in neutral
+  `sdk/src/token_cache.rs` and `sdk/src/http_policy.rs` (re-exported at their
+  old `oauth` paths); `platform` imports them from those modules, removing
+  `platform -> oauth`. `oauth/config.rs` imports `ConnectionString` from
+  `connstr`, removing `oauth -> setup_engine`. The production graph among the
+  seven host modules is acyclic, pinned by
+  `test-harness/tests/host_module_cycles.rs`.
 
 ### F31 — medium — a fetch holds the cursor outside the statement state
 
@@ -1711,7 +1718,7 @@ ours-only** (F26–F28), plus prior F1–F25 ours-only/related as listed below.
 | Grok | New ID | Severity | One line | Status |
 |---|---|---|---|---|
 | H1 | F29 | high | gRPC `DeadlineExceeded` maps to fatal `Protocol`; a query timeout can shut down the session instead of `HYT00` | fixed (2026-12-28, task C5) |
-| M2 | F30 | medium | Host module dependency cycles (`oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `config`↔`odbc`/`setup_engine`, `trace`↔`odbc`) | open |
+| M2 | F30 | medium | Host module dependency cycles (`oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `config`↔`odbc`/`setup_engine`, `trace`↔`odbc`) | fixed — task `refactor-f30-host-module-cycles` |
 | M4 | F31 | medium | `CursorGuard` takes the cursor out of `StmtState`; `restore_cursor` can overwrite a state change during a fetch | fixed (2026-12-29, F31) |
 | M5 | F32 | medium | Default `tsql` profile unwraps `{fn ...}` without Appendix E renames; ODBC scalar function names reach the sidecar | fixed (2026-12-29, F32) |
 | Minor 2 | F33 | low | Deferred teardown notices flush only on the next request/notice; an idle session keeps them queued | fixed |

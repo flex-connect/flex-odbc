@@ -51,6 +51,11 @@ pub mod error;
     allow(unreachable_pub, unused_imports, dead_code)
 )]
 pub(crate) mod error;
+#[cfg_attr(
+    not(feature = "sdk-internals"),
+    allow(unreachable_pub, unused_imports, dead_code)
+)]
+pub(crate) mod http_policy;
 #[cfg(feature = "sdk-internals")]
 pub mod ipc;
 #[cfg(not(feature = "sdk-internals"))]
@@ -138,6 +143,11 @@ pub(crate) mod sync;
     allow(unreachable_pub, unused_imports, dead_code)
 )]
 pub(crate) mod test_certs;
+#[cfg_attr(
+    not(feature = "sdk-internals"),
+    allow(unreachable_pub, unused_imports, dead_code)
+)]
+pub(crate) mod token_cache;
 pub(crate) mod trace;
 #[cfg(feature = "sdk-internals")]
 pub mod transport;

@@ -19,14 +19,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 use std::time::Duration;
 
-use sha2::{Digest, Sha256};
-
 use crate::auth_error::AuthError;
-use crate::oauth::config::{ExpiryMode, Flow};
+use crate::oauth::config::ExpiryMode;
+#[cfg(test)]
+use crate::oauth::config::Flow;
 use crate::oauth::protected_store::{self, ProtectedTokenStore};
 use crate::oauth::token::AccessToken;
 use crate::secret::Secret;
 use crate::sync::MutexExt;
+pub(crate) use crate::token_cache::{CacheEntry, CacheKey};
 
 /// The 60-second reuse margin.
 const REUSE_MARGIN_SECONDS: u64 = 60;
@@ -54,88 +55,6 @@ fn lock_flight<'a>(
             Err(TryLockError::WouldBlock) => std::thread::sleep(FLIGHT_WAIT_INTERVAL),
         }
     }
-}
-
-/// A partition key: a SHA-256 digest over the client identity and grant, with
-/// the non-secret flow kept beside it for payload validation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct CacheKey {
-    digest: [u8; 32],
-    flow: Flow,
-}
-
-impl CacheKey {
-    pub(crate) fn new(
-        issuer_or_endpoint: &str,
-        client_id: &str,
-        scope: &str,
-        flow: Flow,
-        client_secret: Option<&Secret<String>>,
-        uid: Option<&str>,
-    ) -> Self {
-        let mut hasher = Sha256::new();
-        hasher.update(b"flex-odbc-oauth2-cache-v1");
-        feed(&mut hasher, issuer_or_endpoint.as_bytes());
-        feed(&mut hasher, client_id.as_bytes());
-        feed(&mut hasher, scope.as_bytes());
-        feed(
-            &mut hasher,
-            match flow {
-                Flow::AuthorizationCode => b"authorization_code",
-                Flow::ClientCredentials => b"client_credentials",
-                Flow::DeviceCode => b"device_code",
-            },
-        );
-        match client_secret {
-            Some(secret) => {
-                hasher.update([1_u8]);
-                hasher.update(Sha256::digest(secret.expose().as_bytes()));
-            }
-            None => hasher.update([0_u8]),
-        }
-        match uid {
-            Some(uid) => {
-                hasher.update([1_u8]);
-                feed(&mut hasher, uid.as_bytes());
-            }
-            None => hasher.update([0_u8]),
-        }
-
-        let digest = hasher.finalize();
-        let mut key = [0_u8; 32];
-        key.copy_from_slice(&digest);
-        Self { digest: key, flow }
-    }
-
-    /// The grant this partition belongs to. The flow is not secret and is part
-    /// of the digest input; the store validates a payload's flow against it.
-    pub(crate) fn flow(&self) -> Flow {
-        self.flow
-    }
-
-    /// The 32-byte partition digest, used for the file name and the embedded
-    /// payload key.
-    pub(crate) fn digest(&self) -> &[u8; 32] {
-        &self.digest
-    }
-}
-
-fn feed(hasher: &mut Sha256, bytes: &[u8]) {
-    hasher.update((bytes.len() as u64).to_le_bytes());
-    hasher.update(bytes);
-}
-
-/// One cached token. The secret fields are zeroized on drop.
-#[derive(Debug, Clone)]
-pub(crate) struct CacheEntry {
-    pub access_token: Secret<String>,
-    pub token_type: String,
-    /// Absolute Unix seconds; `0` means unknown.
-    pub expires_at: u64,
-    pub refresh_token: Option<Secret<String>>,
-    pub scope: String,
-    #[cfg(test)]
-    pub(crate) zeroize_probe: Option<Arc<AtomicBool>>,
 }
 
 impl CacheEntry {
@@ -167,19 +86,6 @@ impl CacheEntry {
             refresh_token: refresh_token.map(|token| Secret::new(token.to_owned())),
             scope: String::new(),
             zeroize_probe: None,
-        }
-    }
-}
-
-impl Drop for CacheEntry {
-    fn drop(&mut self) {
-        self.access_token.zeroize();
-        if let Some(refresh_token) = &mut self.refresh_token {
-            refresh_token.zeroize();
-        }
-        #[cfg(test)]
-        if let Some(probe) = self.zeroize_probe.take() {
-            probe.store(true, Ordering::SeqCst);
         }
     }
 }

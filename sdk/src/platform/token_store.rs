@@ -15,9 +15,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
 
-use crate::oauth::cache::{CacheEntry, CacheKey};
-use crate::oauth::protected_store::{
-    self, MAX_AGE_SECONDS, MAX_ENTRIES, MAX_ENTRY_BYTES, Plaintext, ProtectedTokenStore,
+use crate::token_cache::{
+    self, CacheEntry, CacheKey, MAX_AGE_SECONDS, MAX_ENTRIES, MAX_ENTRY_BYTES, Plaintext,
+    ProtectedTokenStore,
 };
 
 /// The test/deployment override for the cache directory. A non-empty value
@@ -70,7 +70,7 @@ impl ProtectedTokenStore for DpapiTokenStore {
                 return None;
             }
         };
-        match protected_store::parse(key, plaintext.bytes(), now) {
+        match token_cache::parse(key, plaintext.bytes(), now) {
             Some(entry) => Some(entry),
             None => {
                 drop(std::fs::remove_file(&path));
@@ -86,7 +86,7 @@ impl ProtectedTokenStore for DpapiTokenStore {
         if std::fs::create_dir_all(&root).is_err() {
             return;
         }
-        let Some(payload) = protected_store::serialize(key, entry, now) else {
+        let Some(payload) = token_cache::serialize(key, entry, now) else {
             return;
         };
         let Some(protected) = protect(payload.bytes()) else {

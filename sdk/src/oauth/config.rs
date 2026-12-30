@@ -15,9 +15,10 @@ use flex_odbc_proto::{
 };
 
 use crate::auth_error::AuthError;
+use crate::connstr::ConnectionString;
 use crate::oauth::http::{HttpPolicy, ProxyPolicy, TlsPolicy};
 use crate::secret::{Secret, resolve_token_source};
-use crate::setup_engine::dsn::ConnectionString;
+pub(crate) use crate::token_cache::Flow;
 
 /// The default HTTP deadline.
 pub(crate) const DEFAULT_HTTP_TIMEOUT_MS: u64 = 30_000;
@@ -25,14 +26,6 @@ pub(crate) const DEFAULT_HTTP_TIMEOUT_MS: u64 = 30_000;
 pub(crate) const DEFAULT_INTERACTIVE_TIMEOUT_MS: u64 = 300_000;
 /// The default loopback redirect; port `0` means an ephemeral port.
 pub(crate) const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:0/callback";
-
-/// The grant the engine runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum Flow {
-    AuthorizationCode,
-    ClientCredentials,
-    DeviceCode,
-}
 
 /// How a configured client secret is presented at the token endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

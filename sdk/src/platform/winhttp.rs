@@ -34,7 +34,7 @@ use windows_sys::Win32::Networking::WinHttp::{
 
 use zeroize::Zeroizing;
 
-use crate::oauth::http::{ExchangeCancel, HttpPolicy, ProxyPolicy};
+use crate::http_policy::{ExchangeCancel, HttpPolicy, ProxyPolicy};
 
 /// The largest response body the helper buffers.
 const MAX_BODY: usize = 1024 * 1024;
