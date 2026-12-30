@@ -85,10 +85,18 @@ def _github_heading_slug(heading: str) -> str:
 
 
 def _resolve_detail_anchors(root: Path, items: list[dict]) -> None:
-    """Point each Detail anchor at the archive heading's GitHub slug."""
+    """Point each Detail anchor at the archive heading's GitHub slug.
+
+    The written Detail string is preserved on each item as ``detail_written``
+    and whether the target file has a ``### <ID> — ...`` heading for the item
+    is recorded as ``detail_heading_present`` so the scan validates the
+    written anchor rather than the in-memory resolution.
+    """
     headings_by_path: dict[str, dict[str, str]] = {}
     for item in items:
         detail = (item["fields"].get("detail") or "").strip().strip("`").strip()
+        item["detail_written"] = detail
+        item["detail_heading_present"] = False
         if not detail:
             continue
         path_part, _, anchor = detail.partition("#")
@@ -107,6 +115,7 @@ def _resolve_detail_anchors(root: Path, items: list[dict]) -> None:
             except OSError:
                 pass
             headings_by_path[path_part] = headings
+        item["detail_heading_present"] = item["id"] in headings
         resolved = headings.get(item["id"])
         if resolved:
             item["fields"]["detail"] = f"{path_part}#{resolved}"
@@ -563,16 +572,20 @@ def scan_backlog(
                 item["title"],
                 "The open item has no entry in docs/deferred/archive/*.md.",
             )
-        detail = (item["fields"].get("detail") or "").strip().strip("`").strip()
+        detail = item.get("detail_written")
+        if detail is None:
+            detail = (item["fields"].get("detail") or "").strip().strip("`").strip()
         if detail:
             path_part, _, anchor = detail.partition("#")
-            if not anchor or not anchor.lower().startswith(item["id"].lower()):
+            def_id = item["id"]
+            id_only = def_id.lower()
+            if anchor != id_only:
                 add(
                     "stale-detail-anchor",
                     "warning",
                     item["id"],
                     item["title"],
-                    f"The Detail anchor '{anchor}' does not start with the DEF id.",
+                    f"The Detail anchor '{anchor}' is not the id-only anchor '{id_only}'.",
                 )
             elif not (root / path_part).exists():
                 add(
@@ -581,6 +594,14 @@ def scan_backlog(
                     item["id"],
                     item["title"],
                     f"The Detail path '{path_part}' does not exist.",
+                )
+            elif not item.get("detail_heading_present"):
+                add(
+                    "stale-detail-anchor",
+                    "warning",
+                    item["id"],
+                    item["title"],
+                    f"The Detail path '{path_part}' has no heading for '{def_id}'.",
                 )
 
     # Archive integrity: duplicate ids, and non-resolved archive entries that
