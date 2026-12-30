@@ -302,7 +302,7 @@ fn copy_cmd() -> (tempfile::TempDir, PathBuf) {
     let source = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"))
         .join("System32")
         .join("cmd.exe");
-    let target = dir.path().join("cmd.exe");
+    let target = long_temp_path(dir.path()).join("cmd.exe");
     std::fs::copy(&source, &target).expect("copy cmd.exe");
     (dir, target)
 }

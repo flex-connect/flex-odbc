@@ -250,14 +250,41 @@ SidecarLaunchSha256       = <64 hex characters>   # optional
   launch-only key is *present* configuration, so its missing `ProtocolType` is
   `IM001`, never `IM002`. Launch mode reads no credential value, so it does not
   fail for a missing or malformed one.
+- **Launch path trust.** At load and again at every spawn the host checks the
+  executable, its immediate parent, and every ancestor up to and including the
+  volume root (ADR 0042). A write-granting ACE is accepted only for the current
+  user, Administrators (`S-1-5-32-544`), Local System (`S-1-5-18`), or
+  `NT SERVICE\TrustedInstaller`, or for `OWNER RIGHTS` when the object's owner
+  is one of those principals (an owner that is itself `OWNER RIGHTS` or null is
+  refused). Inherit-only ACEs (such as `CREATOR OWNER`) and non-access system
+  ACEs do not count. The immediate parent must not grant another principal
+  `FILE_ADD_FILE`, `FILE_ADD_SUBDIRECTORY`, `FILE_DELETE_CHILD`, `DELETE`,
+  `WRITE_DAC`, or `WRITE_OWNER`; ancestors use the narrower `DELETE`,
+  `FILE_DELETE_CHILD`, `WRITE_DAC`, `WRITE_OWNER` mask, so create-child rights
+  on an ancestor (for example `C:\`'s `Authenticated Users` create-subdirectory
+  ACE) are not a refusal. There is no admin-only-tree requirement:
+  `C:\Program Files\flex-odbc` and a user-owned development tree both pass. A
+  path with a `..` component, a `\\?\` or `\\.\` prefix, a UNC or device path,
+  a component ending in a dot or space, a non-fixed drive, a reparse point
+  (symbolic link or junction) on the executable or any directory on the path,
+  or a final path that resolves elsewhere (subst drive, 8.3 alias) is refused.
+  Use a real directory, not a junctioned install directory. A configured path
+  in a directory writable by another principal is refused.
 - **Optional executable hash pin.** `SidecarLaunchSha256` pins the launch
   executable's SHA-256. Absent, empty, or whitespace-only means no pin and the
   default behavior is unchanged. Otherwise the value is ASCII-trimmed and must
   be exactly 64 hexadecimal characters (case-insensitive); a malformed value is
-  `IM001`. The host checks the path (absolute, existing file, DACL) first, then
-  hashes the file and compares; a mismatch or an unreadable file is `IM001`
-  before any process is created. The check runs again at every spawn, so a file
-  changed after configuration discovery is refused. This is an executable-file
+  `IM001`. The host checks the launch path (file, immediate-parent, and
+  ancestor DACLs) first, then hashes the held executable handle and compares; a
+  mismatch or an unreadable file is `IM001` before any process is created. The
+  check runs again at every spawn, and the executable and immediate-parent
+  handles stay open with read sharing from that recheck through
+  `CreateProcessW`, so the executable cannot be modified, renamed, or deleted
+  and the parent cannot be renamed while the child is created. The DACL check
+  is point-in-time, not an integrity proof: a principal that once had write
+  access to the parent could plant the executable and rewrite the parent DACL
+  to accepted principals. Deployments that need integrity against a previously
+  writable parent must set `SidecarLaunchSha256`. This is an executable-file
   pin, separate from the per-child server-certificate SPKI pin; Authenticode is
   not verified.
 - **The host owns the material.** At each spawn the host mints a random
@@ -653,7 +680,7 @@ it). `--idle-timeout-ms 0` disables the idle close.
 | Condition | SQLSTATE |
 |---|---|
 | Missing or invalid key, unreadable or malformed PEM, cert/key pair mismatch, unreadable or empty token source, invalid token value, invalid endpoint syntax, an endpoint with neither a client certificate nor a token | `IM001` |
-| `SidecarLaunchExecutable` relative, missing, or a directory; `SidecarLaunchArgs` setting `--bind`/`-bind` or containing `{port}`; a launch-material mint, frame, or stdin-write failure (child alive); a failure to start the launch stderr capture; a loopback port that cannot be chosen | `IM001` |
+| `SidecarLaunchExecutable` relative, missing, or a directory; a launch path with `..`, a `\\?\`/`\\.\` prefix, UNC, device, non-fixed drive, a component ending in a dot or space, a reparse point, a final path that resolves elsewhere, or a file, immediate-parent, or ancestor DACL granting write access to an unaccepted principal; `SidecarLaunchArgs` setting `--bind`/`-bind` or containing `{port}`; a launch-material mint, frame, or stdin-write failure (child alive); a failure to start the launch stderr capture; a loopback port that cannot be chosen | `IM001` |
 | TLS handshake failure, untrusted/expired/hostname-mismatched server certificate, a launched child that exits before readiness or whose pinned-certificate mismatch exhausts the attempt cap, rejected client certificate, required token rejected on the first call, unreachable endpoint | `08001` |
 | A later call rejected as `UNAUTHENTICATED`/`PERMISSION_DENIED`, expired or revoked token, closed channel, transport failure mid-operation | `08S01` |
 | A chosen port taken before the launched child binds, or a launched child that presents a certificate the pin rejects | No SQLSTATE: the host chooses another port, mints fresh material, and retries (up to 3 spawn attempts within `SidecarLaunchTimeoutMs`); exhausting them fails the allocation as `08001` |
