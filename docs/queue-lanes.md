@@ -641,11 +641,14 @@ does two things per pass:
   path joined with `, ` and the first eight characters of the repair commit
   SHA, writes the refusal to `logs/queue-repair.log` and the pass line, and
   keeps the repair worktree and its temp branch for inspection (the task
-  branch name when the repair ran directly on it). The task branch tip and the
-  queue are untouched, `-Unblock` is not called, and the repair attempt still
-  counts against the budget. On `escalate`, `skip`, an invalid verdict, a
-  timeout, or a failed verification the task stays blocked, the worktree and
-  temp branch are removed, and the monitor backs off.
+  branch name when the repair ran directly on it). The monitor does not move
+  the task branch: on the temp-branch path the task branch tip is unchanged,
+  while on the `OnTaskBranch` path (no temp branch; the worktree was created
+  directly on the task branch) the kept worktree holds the repair commit on
+  the task branch. The queue is untouched, `-Unblock` is not called, and the
+  repair attempt still counts against the budget. On `escalate`, `skip`, an
+  invalid verdict, a timeout, or a failed verification the task stays blocked,
+  the worktree and temp branch are removed, and the monitor backs off.
 - **Refill.** Unless `-NoRefill` is passed, the pass tops up a lane whose
   runnable pending depth has drained. A lane's depth is the number of its
   `pending` tasks that `Test-TaskRunnable` accepts, so claimed, blocked, done,

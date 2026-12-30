@@ -361,8 +361,9 @@ $gitLog
   task branch and calls `queue-control.ps1 -Unblock` after your verdict.
 - Never edit `.claude/`, `test-data/expected/`, `docs/test-specs/`, `proto/`,
   or `.github/workflows/`. Never hand-edit baselines or expectations. Never
-  kill processes. The untracked `.claude/agents/queue-repair.md` and
-  `.claude/settings.local.json` are harness files; leave them untracked.
+  kill processes. The `.claude/agents/queue-repair.md` brief may be tracked or
+  untracked; do not modify or remove it. `.claude/settings.local.json` is a
+  harness file; leave it untracked.
 - If the block is a genuine human decision (needs human input, a spec or
   baseline ambiguity, an operator decision, or a sensitive deliverable that
   needs the operator), return `escalate` and leave the task blocked.
@@ -896,15 +897,15 @@ function Invoke-MonitorRepair {
             return [pscustomobject]@{ Ok = $false; Text = 'repair commit is not on top of the task branch tip' }
         }
         $short = $commit.Substring(0, [Math]::Min(8, $commit.Length))
-        $dirty = Get-MonitorGitText $worktree.Path @('status', '--porcelain', '--untracked-files=all')
-        if ($null -eq $dirty) {
+        # Read raw porcelain lines: a leading status space on the first line
+        # must not be trimmed before stripping the two status columns.
+        $dirtyOutput = @(& git -C $worktree.Path status --porcelain --untracked-files=all 2>$null)
+        if ($LASTEXITCODE -ne 0) {
             return [pscustomobject]@{ Ok = $false; Text = 'repair status could not be read' }
         }
-        if ($dirty) {
-            $dirtyPaths = @(($dirty -split "`n") | ForEach-Object {
-                    $line = [string]$_
-                    if ($line.Length -ge 3) { $line.Substring(3).Trim() }
-                } | Where-Object { $_ })
+        $dirtyPaths = @($dirtyOutput | Where-Object { $null -ne $_ -and ([string]$_).Length -ge 3 } |
+            ForEach-Object { ([string]$_).Substring(3).Trim() } | Where-Object { $_ })
+        if ($dirtyPaths.Count -gt 0) {
             $dirtyList = ($dirtyPaths -join ', ')
             $keepBranch = if ($worktree.TempBranch) { $worktree.TempBranch } else { [string]$Task.branch }
             $text = 'repair left uncommitted changes at {0} (commit {1}; kept worktree and branch {2}): {3}' -f `
