@@ -3120,6 +3120,8 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('sdk/a.rs') $true $true $true $false) -like '*not on the task branch*') 'triage-fix-gate' 'a commit on another branch is refused'
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('.github/workflows/ci.yml') $true $true) -like 'fix touches a forbidden path*return repair*') 'triage-fix-gate' 'a ci.yml fix is refused and points to repair'
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('.github/workflows/codeql.yml') $true $true) -like 'fix touches a forbidden path*return repair*') 'triage-fix-gate' 'another workflow fix is refused and points to repair'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('docs/security-review.md') $true $true) -like 'fix touches a forbidden path: docs/security-review.md*') 'triage-fix-gate' 'a fix touching docs/security-review.md is refused'
+    Assert-TlEqual (Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('docs/queue-lanes.md') $true $true) '' 'triage-fix-gate' 'a fix touching a normal docs path is allowed'
     # A triage fix may merge origin/main; upstream paths the merge brings in
     # unchanged are excluded from the forbidden-path and scripts/ checks.
     $mergePaths = @('scripts/check-adr-grill.ps1', 'docs/test-specs/x.md')
@@ -3130,6 +3132,7 @@ function Invoke-ToolingSelfTests {
     # A merge-resolution delete has an empty net diff but a non-empty FixPaths;
     # it must reach the forbidden-path check, not be refused as "changed no files".
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @() $true $true $true $true @('docs/test-specs/x.md')) -like 'fix touches a forbidden path: docs/test-specs/x.md*') 'triage-fix-gate' 'a merge-resolution delete of a forbidden path is refused by the forbidden-path check'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' $mergePaths $true $true $true $true @('docs/security-review.md')) -like 'fix touches a forbidden path: docs/security-review.md*') 'triage-fix-gate' 'a fix whose FixPaths touches docs/security-review.md is refused'
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @() $true $true $true $true @()) -like '*changed no files*') 'triage-fix-gate' 'an empty net diff and empty FixPaths is refused as changed no files'
     # A pure commit-message amend of the tip does not descend from the
     # pre-triage tip and changes no files, but its tree is identical, so the
