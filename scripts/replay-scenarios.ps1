@@ -7,15 +7,22 @@
 #   .\scripts\replay-scenarios.ps1 -Parallel             # all scenarios at once
 #   .\scripts\replay-scenarios.ps1 -Scenario power-bi-import
 #   .\scripts\replay-scenarios.ps1 -Manifest .\tools\client-simulator\power-bi\scenarios.json
+#   .\scripts\replay-scenarios.ps1 -ScenarioTimeoutSeconds 600
 #
 # Builds the simulator and the mock once, writes one log per scenario under
 # .local\client-simulator\, and exits non-zero if any replay fails. Each replay
 # runs with --summary --strict, so a DIFF fails the scenario as well.
+#
+# `-ScenarioTimeoutSeconds` bounds each scenario (positive, default 300 s). On
+# expiry the whole process tree is killed, the log header records exit 124 and
+# the timeout, and the scenario fails instead of hanging the run.
 [CmdletBinding()]
 param(
     [switch]$Parallel,
     [string]$Scenario = '',
     [string]$Manifest = '',
+    [ValidateRange(1, 2147483)]
+    [int]$ScenarioTimeoutSeconds = 300,
     # Acceptance self-test for the per-scenario timeout (no build, no sidecar,
     # no manifest). Hermetic: a throwaway directory under the temp path.
     [switch]$SelfTest
@@ -33,22 +40,58 @@ function Fail([string]$Message) {
     exit 1
 }
 
-function Complete-Scenario {
-    param($Run)
+# Read an async pipe drain within a budget. A descendant that inherited a
+# redirected pipe can hold its write end open after the child exits (or after
+# a kill), so the wait is bounded: on expiry the reader is closed and the read
+# faults, returning whatever text is available (empty on fault) instead of
+# hanging.
+function Get-BoundedReadResult {
+    param(
+        $Task,
+        [System.IO.TextReader]$Reader,
+        [int]$BudgetSeconds
+    )
+    if ($null -eq $Task) { return '' }
+    if ([System.Threading.Tasks.Task]::WaitAny(@($Task), $BudgetSeconds * 1000) -lt 0) {
+        try { $Reader.Dispose() } catch { }
+        if ([System.Threading.Tasks.Task]::WaitAny(@($Task), 1000) -lt 0) { return '' }
+    }
+    try { return [string]($Task.GetAwaiter().GetResult()) } catch { return '' }
+}
 
-    $Run.Process.WaitForExit()
-    $exitCode = $Run.Process.ExitCode
-    $header = "# client-simulator scenario '$($Run.Name)' exit $exitCode"
+function Complete-Scenario {
+    param(
+        $Run,
+        [ValidateRange(1, 2147483)]
+        [int]$TimeoutSeconds = 300
+    )
+
+    $process = $Run.Process
+    $timeoutMs = [int][Math]::Min([int64]$TimeoutSeconds * 1000, [int]::MaxValue)
+    $timedOut = -not $process.WaitForExit($timeoutMs)
+    if ($timedOut) {
+        try { $process.Kill($true) } catch { }
+        # Wait for the killed process so the exit and pipes settle; bounded so a
+        # stuck handle cannot hang the run.
+        try { $null = $process.WaitForExit(15000) } catch { }
+    }
+    $exitCode = if ($timedOut) { 124 } else { $process.ExitCode }
+    $header = if ($timedOut) {
+        "# client-simulator scenario '$($Run.Name)' exit 124 (timeout after ${TimeoutSeconds}s)"
+    } else {
+        "# client-simulator scenario '$($Run.Name)' exit $exitCode"
+    }
     Set-Content -LiteralPath $Run.Log -Value $header
-    $stdout = $Run.StandardOutput.Result
+    $readBudget = if ($timedOut) { 10 } else { 60 }
+    $stdout = Get-BoundedReadResult $Run.StandardOutput $process.StandardOutput $readBudget
     if ($stdout) {
         Add-Content -LiteralPath $Run.Log -Value $stdout
     }
-    $stderr = $Run.StandardError.Result
+    $stderr = Get-BoundedReadResult $Run.StandardError $process.StandardError $readBudget
     if ($stderr) {
         Add-Content -LiteralPath $Run.Log -Value $stderr
     }
-    $Run.Process.Dispose()
+    $process.Dispose()
     return [pscustomobject]@{ Name = $Run.Name; ExitCode = $exitCode; Log = $Run.Log }
 }
 
@@ -409,11 +452,11 @@ foreach ($name in $names) {
     if ($Parallel) {
         $runs += Start-Scenario -Name $name
     } else {
-        $runs += Complete-Scenario -Run (Start-Scenario -Name $name)
+        $runs += Complete-Scenario -Run (Start-Scenario -Name $name) -TimeoutSeconds $ScenarioTimeoutSeconds
     }
 }
 if ($Parallel) {
-    $runs = @($runs | ForEach-Object { Complete-Scenario -Run $_ })
+    $runs = @($runs | ForEach-Object { Complete-Scenario -Run $_ -TimeoutSeconds $ScenarioTimeoutSeconds })
 }
 
 $failed = @($runs | Where-Object { $_.ExitCode -ne 0 })

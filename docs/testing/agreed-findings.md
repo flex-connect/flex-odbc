@@ -269,7 +269,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
 - **Status.** resolved. `Seams` and `CacheRoot` now save the prior
   `FLEX_ODBC_OAUTH_CACHE_ROOT` via `EnvGuard` and restore it on drop.
 
-### Q11 — low — `Q-FLAKE` — `code-path` — open
+### Q11 — low — `Q-FLAKE` — `code-path` — resolved
 
 - **Evidence.** `scripts/replay-scenarios.ps1:120`
   (`$Run.Process.WaitForExit()` with no timeout); `Complete-Scenario`
@@ -282,7 +282,10 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
 - **Smallest proposed fix.** Add a bounded wait (e.g., `WaitForExit($timeoutMs)`
   and kill the process on timeout).
 - **Scope.** One reviewable PR (`scripts/replay-scenarios.ps1`).
-- **Status.** open.
+- **Status.** resolved. Each scenario is bounded by
+  `-ScenarioTimeoutSeconds` (default 300 s); on expiry the process tree is
+  killed, the log header records exit 124 and the timeout, and the async pipe
+  drains are bounded after the kill.
 
 ### Q12 — low — `Q-TIER` — `code-path` — open
 
