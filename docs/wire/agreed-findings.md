@@ -228,7 +228,7 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
 - **Scope.** One reviewable PR (docs + proto comment).
 - **Status.** open.
 
-### V10 — medium — `V-DOC` — `code-path` — open
+### V10 — medium — `V-DOC` — `code-path` — resolved
 
 - **Evidence.** `docs/adr/0041-scrollable-cursor-concurrency.md:60-61,265-267`;
   `proto/driver.proto:129,161`.
@@ -245,7 +245,7 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
 - **Smallest proposed fix.** Update ADR 0041's proposed field numbers to the
   next free (20/27) and note the `supports_browse_connect` occupancy.
 - **Scope.** One reviewable PR (docs only).
-- **Status.** open.
+- **Status.** resolved (2026-12-30, task V10). ADR 0041 now proposes `HelloRequest.supports_live_cursors = 20` and `HelloResponse.supports_live_cursors = 27` and notes the implemented `supports_browse_connect = 19/26` occupancy.
 
 ### V11 — low — `V-PARITY` — `code-path` — open
 

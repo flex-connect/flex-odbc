@@ -57,9 +57,10 @@
   (`SQLFetchScroll`/`SQLExtendedFetch`), 9 (memory bounds), 11 (roadmap
   amendment), 12 (bookmarks), 14 (bookmark descriptor), and 15 (block
   `SQLGetData`) are unchanged; bookmarks stay static-only.
-- **Wire impact:** additive. `HelloRequest.supports_live_cursors = 19` and
-  `HelloResponse.supports_live_cursors = 26` (next free after ADR 0040's
-  in-flight 18 and 25). No new `Request`/`Response` envelope entry: the
+- **Wire impact:** additive. `HelloRequest.supports_live_cursors = 20` and
+  `HelloResponse.supports_live_cursors = 27` (next free after ADR 0040's
+  in-flight 18 and 25 and the implemented `supports_browse_connect = 19/26`).
+  No new `Request`/`Response` envelope entry: the
   existing `execute = 19`, `exec_direct = 20`, `fetch = 21`, and `set_pos = 42`
   messages gain optional fields (section 3). `Row` gains `key = 3`,
   `version = 4`, and `change = 5`; `ExecuteRequest` gains `cursor = 8` and
@@ -77,8 +78,8 @@
   to the next free numbers when implementation lands. No governed-request count
   change (no new request body), no `PROTOCOL_VERSION` bump, no new
   `ServerConfig` flag, no new attribute id. The host sends every new field only
-  to a sidecar that advertised `supports_live_cursors = 26` (and
-  `supports_set_pos = 11` where the field is conditional); a sidecar without 26
+  to a sidecar that advertised `supports_live_cursors = 27` (and
+  `supports_set_pos = 11` where the field is conditional); a sidecar without 27
   never receives one and keeps today's behavior except the corrections listed
   in section 11.
 
@@ -248,8 +249,10 @@ Two deferred items record the gap:
 - ADR 0040 (bulk operations) is in flight and claims ADR number 0040 and
   `Request.bulk = 46`, `HelloRequest.supports_bulk_operations = 18`,
   `HelloResponse.supports_bulk_operations = 25`, and
-  `OperationResponse.bulk_rows = 14`. This ADR takes 0041 and does not reuse
-  those numbers.
+  `OperationResponse.bulk_rows = 14`. `HelloRequest.supports_browse_connect = 19`
+  and `HelloResponse.supports_browse_connect = 26` are implemented (Phase 6),
+  so this ADR takes 0041 and the next free capability numbers 20/27; it does
+  not reuse those numbers.
 - This is a docs-only task: the decisions, the phase-9 spec update, and the
   DEF resolution land here; implementation is a follow-up.
 
@@ -262,9 +265,9 @@ updatable `SQL_CONCUR_LOCK`, `SQL_CONCUR_ROWVER`, and `SQL_CONCUR_VALUES`; and
 host-owned `SQL_ATTR_SIMULATE_CURSOR`. One new hello capability pair gates the
 whole live-cursor surface:
 
-- `HelloRequest.supports_live_cursors = 19` (host can send the new execute,
+- `HelloRequest.supports_live_cursors = 20` (host can send the new execute,
   fetch, and set-pos fields) and
-- `HelloResponse.supports_live_cursors = 26` (sidecar serves them).
+- `HelloResponse.supports_live_cursors = 27` (sidecar serves them).
 
 Define `positioned_operations = supports_static_cursor && supports_set_pos`
 (bits 6 and 11), the existing LOCK gate. A sidecar advertising
@@ -272,9 +275,9 @@ Define `positioned_operations = supports_static_cursor && supports_set_pos`
 operations (SQLSetPos on a forward-only cursor is `HY109`) and stays read-only,
 unchanged.
 
-**Sidecar contract when 26 is set.** The sidecar:
+**Sidecar contract when 27 is set.** The sidecar:
 
-1. advertises `supports_static_cursor = 6` (a sidecar that sets 26 without 6 is
+1. advertises `supports_static_cursor = 6` (a sidecar that sets 27 without 6 is
    treated as not live-capable);
 2. serves keyset-driven (including mixed via `keyset_size > 0`) and dynamic
    cursors for **every** result set it materializes, honoring the `cursor` and
@@ -290,12 +293,12 @@ unchanged.
    a one-row `Page` on `SQL_UPDATE`, and reports an optimistic conflict as
    `OperationStatus::SUCCESS_WITH_INFO`, `success = true`,
    `sql_state = "01001"`, and `affected_rows = 0`;
-5. when it advertises 26 without `positioned_operations`, serves live cursors
+5. when it advertises 27 without `positioned_operations`, serves live cursors
    read-only: `SQLSetPos` `REFRESH`/`UPDATE`/`DELETE` stays `HYC00` and the
    host substitutes updatable concurrencies with `SQL_CONCUR_READ_ONLY`
    (`01S02`).
 
-**Without 26.** Keyset/dynamic substitute static or forward-only with `01S02`;
+**Without 27.** Keyset/dynamic substitute static or forward-only with `01S02`;
 `SQL_SENSITIVITY_SENSITIVE` is `HYC00`; positive keyset sizes substitute 0 with
 `01S02`; concurrency substitution follows ADR 0010 decision 13; the host never
 sends a new field. The behavior corrections of section 11 apply to no-live
@@ -315,7 +318,7 @@ has no `SQL_CURSOR_MIXED` value; mixed is requested as
 
 **`SQL_ATTR_CURSOR_TYPE`:**
 
-| Requested | Live-capable sidecar (26) | No live capability |
+| Requested | Live-capable sidecar (27) | No live capability |
 |---|---|---|
 | `SQL_CURSOR_FORWARD_ONLY` | forward-only, non-scrollable; sensitivity `INSENSITIVE` if read-only else `UNSPECIFIED` | same |
 | `SQL_CURSOR_STATIC` | static (requires 6), scrollable; sensitivity `INSENSITIVE` if read-only else `UNSPECIFIED` | same (requires 6) |
@@ -342,7 +345,7 @@ Implied-change rules (last set wins; no warning):
 | Set | Implied changes |
 |---|---|
 | `CURSOR_SENSITIVITY = INSENSITIVE` (requires 6; else `HYC00`) | type `STATIC`; concurrency `READ_ONLY`; sensitivity `INSENSITIVE` |
-| `CURSOR_SENSITIVITY = SENSITIVE` (requires 26 + 6 + 11; else `HYC00`) | type `DYNAMIC`; concurrency `LOCK` if it was `READ_ONLY`; sensitivity `SENSITIVE` |
+| `CURSOR_SENSITIVITY = SENSITIVE` (requires 27 + 6 + 11; else `HYC00`) | type `DYNAMIC`; concurrency `LOCK` if it was `READ_ONLY`; sensitivity `SENSITIVE` |
 | `CURSOR_SENSITIVITY = UNSPECIFIED` | sensitivity `UNSPECIFIED` only |
 | `CURSOR_TYPE = FORWARD_ONLY` | scrollable `NONSCROLLABLE`; sensitivity `INSENSITIVE` if read-only else `UNSPECIFIED` |
 | `CURSOR_TYPE = STATIC` | scrollable `SCROLLABLE`; sensitivity `INSENSITIVE` if read-only else `UNSPECIFIED` |
@@ -366,11 +369,11 @@ setting `STATIC`/`FORWARD_ONLY` afterwards moves sensitivity to
   `01S02` (restored on close). Sensitivity `SENSITIVE` for dynamic, else
   `UNSPECIFIED`; never `INSENSITIVE` (corrects ADR 0010 decision 13).
 - `SQL_CONCUR_ROWVER` / `SQL_CONCUR_VALUES`: accepted natively when
-  26 + `positioned_operations`; otherwise the driver-defined fallback chain of
+  27 + `positioned_operations`; otherwise the driver-defined fallback chain of
   ADR 0010 decision 13 applies (the reference's own order is partner-first
   `VALUES` ↔ `ROWVER`, then `LOCK` → `ROWVER`/`VALUES`; this driver has no
-  versions without 26): without 26, substitute `LOCK` with `01S02` when
-  `positioned_operations`, else substitute `READ_ONLY` with `01S02`; with 26
+  versions without 27): without 27, substitute `LOCK` with `01S02` when
+  `positioned_operations`, else substitute `READ_ONLY` with `01S02`; with 27
   but without `positioned_operations`, substitute `READ_ONLY` with `01S02`.
   The requested value is restored on close. Sensitivity `SENSITIVE` for
   dynamic, else `UNSPECIFIED`.
@@ -389,19 +392,19 @@ values `HY024`.
 
 **`SQL_ATTR_CURSOR_SENSITIVITY`:** `UNSPECIFIED`, `INSENSITIVE`, `SENSITIVE`
 as in the implied-change table; `INSENSITIVE` without 6 and `SENSITIVE`
-without 26 + 6 + 11 are `HYC00`; invalid values `HY024`.
+without 27 + 6 + 11 are `HYC00`; invalid values `HY024`.
 
 **`SQL_ATTR_KEYSET_SIZE`:**
 
-- Without 26: unchanged (0 accepted; a positive value stores the request,
+- Without 27: unchanged (0 accepted; a positive value stores the request,
   substitutes the effective 0 with `01S02`; a negative value is `HY024`).
-- With 26: 0 is accepted (fully keyset-driven); a value in
+- With 27: 0 is accepted (fully keyset-driven); a value in
   `1..=MAX_KEYSET_SIZE` is accepted and read back; any value above
   `MAX_KEYSET_SIZE`, including the all-ones `SQLULEN` bit pattern, substitutes
-  `MAX_KEYSET_SIZE` with `01S02` (restored on close). Under 26 the host reads
+  `MAX_KEYSET_SIZE` with `01S02` (restored on close). Under 27 the host reads
   the `SQLULEN` value unsigned, so the all-ones pattern is above the maximum
   (a substitution, not a negative `HY024`); the existing signed negative check
-  stays for sidecars without 26.
+  stays for sidecars without 27.
   `MAX_KEYSET_SIZE = 65_535`, the maximum `SQL_ATTR_ROW_ARRAY_SIZE`, so any
   legal rowset can be paired with a keyset size at least as large; the
   sidecar's own cap still bounds memory (`HY001`).
@@ -516,10 +519,10 @@ message SetPosRequest {
 ```
 
 **Execute fields.** `static_cursor` stays and keeps its meaning for a sidecar
-without 26. With 26, the host sets `cursor` to the effective type and
+without 27. With 27, the host sets `cursor` to the effective type and
 `static_cursor = true` for `STATIC` and `KEYSET` and `false` for `DYNAMIC`;
 `keyset_size` is the effective `SQL_ATTR_KEYSET_SIZE` for `KEYSET` and 0
-otherwise. `cursor` and `keyset_size` are never sent to a sidecar without 26.
+otherwise. `cursor` and `keyset_size` are never sent to a sidecar without 27.
 
 **Row identity and version.**
 
@@ -708,7 +711,7 @@ its 1-based rowset position (`RowNumber`):
   expected fields; the sidecar locks the row for the operation and applies it
   unconditionally. A row that is gone or a keyset hole is `HY109`; a lock
   failure is `42000`; the row status becomes `SQL_ROW_ERROR`.
-- `SQL_CONCUR_ROWVER` (requires 26 + 6 + 11): `concurrency = ROWVER` and
+- `SQL_CONCUR_ROWVER` (requires 27 + 6 + 11): `concurrency = ROWVER` and
   `expected_version` = the `Row.version` last delivered for the target row.
   The sidecar compares it with the current row's version in the same
   operation; a mismatch or a missing row performs no change and replies
@@ -716,7 +719,7 @@ its 1-based rowset position (`RowNumber`):
   expected version is the snapshot row's version and the sidecar compares it
   with the underlying row's current version (the snapshot's cached version and
   cells are updated by `SQL_REFRESH`).
-- `SQL_CONCUR_VALUES` (requires 26 + 6 + 11): `concurrency = VALUES` and
+- `SQL_CONCUR_VALUES` (requires 27 + 6 + 11): `concurrency = VALUES` and
   `expected_values` = every result column's cell from the last delivered row
   (the values last delivered to the application, not the application's
   modified bound buffers). The sidecar compares each expected cell with the
@@ -808,28 +811,28 @@ that simulation.
 ### 7. `SQLGetInfo` values (amends ADR 0010 decision 8)
 
 The values stay host-local and connection-scoped, derived from the hello
-capabilities. Without `supports_live_cursors = 26`, the values are ADR 0010
+capabilities. Without `supports_live_cursors = 27`, the values are ADR 0010
 section 8 except for one correction: `SQL_STATIC_CURSOR_ATTRIBUTES1` includes
 `SQL_CA1_POS_POSITION` whenever static is supported (the host-local
 `SQL_POSITION` works without `supports_set_pos`); the `POS_UPDATE`,
 `POS_DELETE`, `POS_REFRESH`, and `LOCK_NO_CHANGE` bits still require
-`supports_set_pos` (and static). With 26 (which implies 6):
+`supports_set_pos` (and static). With 27 (which implies 6):
 
 | InfoType | Value |
 |---|---|
 | `SQL_SCROLL_OPTIONS` | `SQL_SO_FORWARD_ONLY \| SQL_SO_STATIC \| SQL_SO_KEYSET_DRIVEN \| SQL_SO_DYNAMIC \| SQL_SO_MIXED` (`0x1F`) |
-| `SQL_SCROLL_CONCURRENCY` | `SQL_SCCO_READ_ONLY`, plus `SQL_SCCO_LOCK` when 6 + 11, plus `SQL_SCCO_OPT_ROWVER \| SQL_SCCO_OPT_VALUES` when 26 + 6 + 11 (`0xF` with positioned operations, `0x1` without) |
+| `SQL_SCROLL_CONCURRENCY` | `SQL_SCCO_READ_ONLY`, plus `SQL_SCCO_LOCK` when 6 + 11, plus `SQL_SCCO_OPT_ROWVER \| SQL_SCCO_OPT_VALUES` when 27 + 6 + 11 (`0xF` with positioned operations, `0x1` without) |
 | `SQL_FETCH_DIRECTION` | unchanged (static's `0x3F` plus `SQL_FD_FETCH_BOOKMARK` when bookmarks; live adds no new orientation bit) |
-| `SQL_STATIC_SENSITIVITY` | `SQL_SS_UPDATES \| SQL_SS_DELETIONS` (`0x6`) when 26 + 6 + 11, else `0` (own updates visible: keyset re-read by key, static snapshot mutated in place; own deletes detected: the keyset keeps the key and reports a `SQL_ROW_DELETED` hole; `SQL_SS_ADDITIONS` clear until own inserts land; the static status-array flags remain deferred) |
+| `SQL_STATIC_SENSITIVITY` | `SQL_SS_UPDATES \| SQL_SS_DELETIONS` (`0x6`) when 27 + 6 + 11, else `0` (own updates visible: keyset re-read by key, static snapshot mutated in place; own deletes detected: the keyset keeps the key and reports a `SQL_ROW_DELETED` hole; `SQL_SS_ADDITIONS` clear until own inserts land; the static status-array flags remain deferred) |
 | `SQL_ROW_UPDATES` | `"Y"` (keyset/mixed detect any user's updates since last fetch) |
 | `SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1` | `SQL_CA1_NEXT` (unchanged) |
 | `SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2` | unchanged (`READ_ONLY_CONCURRENCY \| MAX_ROWS_SELECT \| MAX_ROWS_CATALOG`) |
 | `SQL_STATIC_CURSOR_ATTRIBUTES1` | `NEXT \| ABSOLUTE \| RELATIVE \| POS_POSITION`, plus `BOOKMARK` with bookmarks, plus `POS_UPDATE \| POS_DELETE \| POS_REFRESH \| LOCK_NO_CHANGE` when 6 + 11 |
-| `SQL_STATIC_CURSOR_ATTRIBUTES2` | `READ_ONLY_CONCURRENCY \| MAX_ROWS_SELECT \| MAX_ROWS_CATALOG \| CRC_EXACT`, plus `LOCK_CONCURRENCY` when 6 + 11, plus `OPT_ROWVER_CONCURRENCY \| OPT_VALUES_CONCURRENCY` when 26 + 6 + 11; no `SIMULATE_*` |
-| `SQL_KEYSET_CURSOR_ATTRIBUTES1` | `0` without 26; otherwise `NEXT \| ABSOLUTE \| RELATIVE \| POS_POSITION`, plus `POS_UPDATE \| POS_DELETE \| POS_REFRESH \| LOCK_NO_CHANGE` when 6 + 11; never `BOOKMARK` or `SELECT_FOR_UPDATE` |
-| `SQL_KEYSET_CURSOR_ATTRIBUTES2` | `0` without 26; otherwise `READ_ONLY_CONCURRENCY \| MAX_ROWS_SELECT \| MAX_ROWS_CATALOG \| SENSITIVITY_UPDATES`, plus `LOCK_CONCURRENCY` when 6 + 11, plus `OPT_ROWVER_CONCURRENCY \| OPT_VALUES_CONCURRENCY` when 26 + 6 + 11; no `SENSITIVITY_DELETIONS` (holes are kept), no `SENSITIVITY_ADDITIONS`, no CRC, no `SIMULATE_*` |
-| `SQL_DYNAMIC_CURSOR_ATTRIBUTES1` | `0` without 26; otherwise `NEXT \| ABSOLUTE \| RELATIVE \| POS_POSITION`, plus the `POS_*`/`LOCK_NO_CHANGE` bits when 6 + 11; never `BOOKMARK` or `SELECT_FOR_UPDATE` |
-| `SQL_DYNAMIC_CURSOR_ATTRIBUTES2` | `0` without 26; otherwise `READ_ONLY_CONCURRENCY \| MAX_ROWS_SELECT \| MAX_ROWS_CATALOG \| SENSITIVITY_UPDATES \| SENSITIVITY_DELETIONS \| SENSITIVITY_ADDITIONS`, plus `LOCK_CONCURRENCY` when 6 + 11, plus `OPT_ROWVER_CONCURRENCY \| OPT_VALUES_CONCURRENCY` when 26 + 6 + 11; no CRC, no `SIMULATE_*` |
+| `SQL_STATIC_CURSOR_ATTRIBUTES2` | `READ_ONLY_CONCURRENCY \| MAX_ROWS_SELECT \| MAX_ROWS_CATALOG \| CRC_EXACT`, plus `LOCK_CONCURRENCY` when 6 + 11, plus `OPT_ROWVER_CONCURRENCY \| OPT_VALUES_CONCURRENCY` when 27 + 6 + 11; no `SIMULATE_*` |
+| `SQL_KEYSET_CURSOR_ATTRIBUTES1` | `0` without 27; otherwise `NEXT \| ABSOLUTE \| RELATIVE \| POS_POSITION`, plus `POS_UPDATE \| POS_DELETE \| POS_REFRESH \| LOCK_NO_CHANGE` when 6 + 11; never `BOOKMARK` or `SELECT_FOR_UPDATE` |
+| `SQL_KEYSET_CURSOR_ATTRIBUTES2` | `0` without 27; otherwise `READ_ONLY_CONCURRENCY \| MAX_ROWS_SELECT \| MAX_ROWS_CATALOG \| SENSITIVITY_UPDATES`, plus `LOCK_CONCURRENCY` when 6 + 11, plus `OPT_ROWVER_CONCURRENCY \| OPT_VALUES_CONCURRENCY` when 27 + 6 + 11; no `SENSITIVITY_DELETIONS` (holes are kept), no `SENSITIVITY_ADDITIONS`, no CRC, no `SIMULATE_*` |
+| `SQL_DYNAMIC_CURSOR_ATTRIBUTES1` | `0` without 27; otherwise `NEXT \| ABSOLUTE \| RELATIVE \| POS_POSITION`, plus the `POS_*`/`LOCK_NO_CHANGE` bits when 6 + 11; never `BOOKMARK` or `SELECT_FOR_UPDATE` |
+| `SQL_DYNAMIC_CURSOR_ATTRIBUTES2` | `0` without 27; otherwise `READ_ONLY_CONCURRENCY \| MAX_ROWS_SELECT \| MAX_ROWS_CATALOG \| SENSITIVITY_UPDATES \| SENSITIVITY_DELETIONS \| SENSITIVITY_ADDITIONS`, plus `LOCK_CONCURRENCY` when 6 + 11, plus `OPT_ROWVER_CONCURRENCY \| OPT_VALUES_CONCURRENCY` when 27 + 6 + 11; no CRC, no `SIMULATE_*` |
 | `SQL_BOOKMARK_PERSISTENCE` | `0` (bookmarks remain static-only) |
 | `SQL_CURSOR_COMMIT_BEHAVIOR` / `SQL_CURSOR_ROLLBACK_BEHAVIOR` | `SQL_CB_PRESERVE` (unchanged) |
 
@@ -838,7 +841,7 @@ cursor: additions visible and scrollable to; deletions no longer available and
 leaving no hole; updates visible on return. Keyset-driven sets only
 `SENSITIVITY_UPDATES` (additions by others are invisible; deletions leave
 holes and are detected as `SQL_ROW_DELETED`); dynamic sets all three. A sidecar
-that advertises 26 without `positioned_operations` reports the live cursor
+that advertises 27 without `positioned_operations` reports the live cursor
 types read-only (no `LOCK_CONCURRENCY`, no `OPT_*_CONCURRENCY`, no
 `SQL_SCCO_LOCK`/`OPT_*`, `SQL_STATIC_SENSITIVITY` 0).
 
@@ -863,7 +866,7 @@ types read-only (no `LOCK_CONCURRENCY`, no `OPT_*_CONCURRENCY`, no
   set for every cursor type; dynamic and mixed re-evaluation considers only the
   first `row_limit` rows of the underlying order, so membership never exceeds
   the limit.
-- **Failure.** A 26 sidecar serves keyset/dynamic for every result set it
+- **Failure.** A 27 sidecar serves keyset/dynamic for every result set it
   materializes; a resource failure (keyset memory, no deterministic order) is
   `HY001` at execute and the host surfaces it. A per-result-set failure is not
   a cursor-type substitution with `01S02`: substituting at execute would
@@ -969,7 +972,7 @@ without `supports_live_cursors` beyond the corrections listed in section 11.
 
 ### 11. Behavior changes for sidecars without `supports_live_cursors` and recorded deviations
 
-The host-side corrections apply regardless of 26:
+The host-side corrections apply regardless of 27:
 
 - A static cursor with `SQL_CONCUR_LOCK` reads back `SQL_SENSITIVITY_UNSPECIFIED`,
   not `INSENSITIVE` (only where the sidecar keeps LOCK: static + 6 + 11).
@@ -1037,7 +1040,7 @@ are driver-defined choices.
   being updatable. Corrected to `UNSPECIFIED`.
 - **Substituting an unsupported live cursor type at execute with `01S02`.**
   Rejected: it requires re-executing a possibly side-effecting statement after
-  a failed execute; the 26 contract makes the sidecar serve every result set
+  a failed execute; the 27 contract makes the sidecar serve every result set
   it materializes, with `HY001` on resource failure.
 - **Gating `SQL_ATTR_SIMULATE_CURSOR` on `supports_live_cursors`.** Rejected:
   positioned update/delete exists with static + `supports_set_pos` today; the
@@ -1069,8 +1072,9 @@ are driver-defined choices.
   are defined here but produced by ADR 0040's `SQLSetPos SQL_ADD` /
   `SQLBulkOperations`; `BulkRowResult.row = 5` reuses `Row`. Field numbers do
   not collide today (0040: Request 46, HelloRequest 18, HelloResponse 25,
-  OperationResponse 14; 0041: HelloRequest 19, HelloResponse 26, existing
-  message extensions); if 0040 adds `SetPosRequest`/`Row` fields, 0041 shifts.
+  OperationResponse 14; implemented `supports_browse_connect = 19/26`; 0041:
+  HelloRequest 20, HelloResponse 27, existing message extensions); if 0040
+  adds `SetPosRequest`/`Row` fields, 0041 shifts.
 - **The DEF entries resolve by design, not by shipped behavior.** The archive
   records the ADR resolution and the implementation follow-up; the capability
   remains absent until Slices 1-2 land.

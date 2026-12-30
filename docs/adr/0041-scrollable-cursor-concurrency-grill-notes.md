@@ -81,3 +81,11 @@ G23-G43, and the one `new` reference challenge G44 from the counter-round).
 | G42 | adversarial | ADR 0040 is in flight and also touches `HelloRequest`/`HelloResponse`/`Row`; field numbers could collide. | resolved — verified against `refs/pull/931/head`: 0040 adds Request 46, HelloRequest 18, HelloResponse 25, OperationResponse 14 and no `SetPosRequest`/`Row` fields; 0041 uses HelloRequest 19, HelloResponse 26 and existing-message extensions; if 0040 later adds `SetPosRequest`/`Row` fields, 0041 shifts to the next free numbers at implementation. | header Wire impact, Consequences |
 | G43 | adversarial | What is the lifetime of the keyset, retained rowset state, and cursor state, and what happens on re-execute, prepare, or close? | resolved — per-statement state like the static snapshot: replaced by the next execute or prepare; released by `free_cursor`, `free_stmt`, `free_connect`, and `free_env` (ADR 0010 decision 9). | section 8 |
 | G44 | reference | (new) `SQL_POSITION` is host-local and works without `supports_set_pos`, so `SQL_STATIC_CURSOR_ATTRIBUTES1` should advertise `SQL_CA1_POS_POSITION` whenever static is supported, not only with 11. | resolved — static `ATTRIBUTES1` includes `SQL_CA1_POS_POSITION` with 6; `POS_UPDATE`/`POS_DELETE`/`POS_REFRESH`/`LOCK_NO_CHANGE` still require 6 + 11; declared as a no-live correction in Slice 1/3. | section 7, section 10, section 11 |
+
+## Amendments
+
+- 2026-12-30 (task V10): corrected the proposed capability field numbers from
+  `HelloRequest.supports_live_cursors = 19` / `HelloResponse.supports_live_cursors = 26`
+  to `20` / `27` because `supports_browse_connect = 19/26` is implemented
+  (Phase 6). The ADR now uses 27 for the capability bit throughout; the
+  challenge table above records the grilled draft's 26.
