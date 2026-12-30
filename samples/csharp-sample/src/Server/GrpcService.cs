@@ -91,6 +91,12 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
 
         ulong requestId = request.RequestId;
         bool isHello = request.BodyCase == Request.BodyOneofCase.Hello;
+        bool isData = request.BodyCase is not (
+            Request.BodyOneofCase.Hello
+            or Request.BodyOneofCase.FreeStmt
+            or Request.BodyOneofCase.Disconnect
+            or Request.BodyOneofCase.FreeConnect
+            or Request.BodyOneofCase.FreeEnv);
         ReplyShape shape = Shape(request);
 
         string? operation = GovernedOperation(request);
@@ -113,10 +119,22 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
             }
         }
 
-        using CallRegistration call = slot.BeginCall(requestId)
-            ?? throw new RpcException(new Status(
+        BeginCallResult begin = slot.BeginCall(requestId, isData);
+        if (begin.Status == BeginCallStatus.DuplicateId)
+        {
+            throw new RpcException(new Status(
                 StatusCode.FailedPrecondition,
                 "the request id is already in flight"));
+        }
+        if (begin.Status == BeginCallStatus.Busy)
+        {
+            return ErrorResponse(
+                requestId,
+                shape,
+                "HY010",
+                "another data request is already in flight");
+        }
+        CallRegistration call = begin.Registration!;
         slot.Touch();
 
         var rpcCancelled = new TaskCompletionSource<bool>(
@@ -124,7 +142,26 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
         using CancellationTokenRegistration _ = rpcCancellation.Register(
             () => rpcCancelled.TrySetResult(true));
 
-        Task<CallOutcome> handlerTask = Task.Run(() => slot.RunCall(request, call.Token));
+        Task<CallOutcome> handlerTask;
+        try
+        {
+            handlerTask = Task.Run(() =>
+            {
+                try
+                {
+                    return slot.RunCall(request, call.Token);
+                }
+                finally
+                {
+                    call.Release();
+                }
+            });
+        }
+        catch
+        {
+            call.Release();
+            throw;
+        }
         await Task.WhenAny(handlerTask, call.Cancelled, rpcCancelled.Task)
             .ConfigureAwait(false);
         slot.Touch();
@@ -181,77 +218,44 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
 
     private static Response CancelledResponse(ulong requestId, ReplyShape shape)
     {
-        Response response;
-        switch (shape)
-        {
-            case ReplyShape.GetInfo:
-                response = ResponseFactory.GetInfo(
-                    requestId,
-                    ResponseFactory.InfoFailure(
-                        "HY008",
-                        "the operation was cancelled"));
-                break;
-            case ReplyShape.DescribeParam:
-                response = ResponseFactory.DescribeParam(
-                    requestId,
-                    ResponseFactory.DescribeParamFailure(
-                        "HY008",
-                        "the operation was cancelled"));
-                break;
-            case ReplyShape.Attribute:
-                response = ResponseFactory.Attribute(
-                    requestId,
-                    ResponseFactory.AttributeFailure(
-                        "HY008",
-                        "the operation was cancelled"));
-                break;
-            case ReplyShape.RefreshAuth:
-                response = ResponseFactory.RefreshAuth(
-                    requestId,
-                    ResponseFactory.RefreshAuthFailure(
-                        "HY008",
-                        "the operation was cancelled"));
-                break;
-            case ReplyShape.Enumerate:
-                response = ResponseFactory.Enumerate(
-                    requestId,
-                    ResponseFactory.EnumerateFailure(
-                        "HY008",
-                        "the operation was cancelled"));
-                break;
-            default:
-                response = ResponseFactory.Operation(
-                    requestId,
-                    ResponseFactory.Failure(
-                        "HY008",
-                        "the operation was cancelled"));
-                break;
-        }
-        return response;
+        return ErrorResponse(
+            requestId,
+            shape,
+            "HY008",
+            "the operation was cancelled");
     }
 
     private static Response DeniedResponse(ulong requestId, ReplyShape shape)
+    {
+        return ErrorResponse(requestId, shape, "42000", DeniedMessage);
+    }
+
+    private static Response ErrorResponse(
+        ulong requestId,
+        ReplyShape shape,
+        string sqlState,
+        string message)
     {
         return shape switch
         {
             ReplyShape.GetInfo => ResponseFactory.GetInfo(
                 requestId,
-                ResponseFactory.InfoFailure("42000", DeniedMessage)),
+                ResponseFactory.InfoFailure(sqlState, message)),
             ReplyShape.DescribeParam => ResponseFactory.DescribeParam(
                 requestId,
-                ResponseFactory.DescribeParamFailure("42000", DeniedMessage)),
+                ResponseFactory.DescribeParamFailure(sqlState, message)),
             ReplyShape.Attribute => ResponseFactory.Attribute(
                 requestId,
-                ResponseFactory.AttributeFailure("42000", DeniedMessage)),
+                ResponseFactory.AttributeFailure(sqlState, message)),
             ReplyShape.RefreshAuth => ResponseFactory.RefreshAuth(
                 requestId,
-                ResponseFactory.RefreshAuthFailure("42000", DeniedMessage)),
+                ResponseFactory.RefreshAuthFailure(sqlState, message)),
             ReplyShape.Enumerate => ResponseFactory.Enumerate(
                 requestId,
-                ResponseFactory.EnumerateFailure("42000", DeniedMessage)),
+                ResponseFactory.EnumerateFailure(sqlState, message)),
             _ => ResponseFactory.Operation(
                 requestId,
-                ResponseFactory.Failure("42000", DeniedMessage)),
+                ResponseFactory.Failure(sqlState, message)),
         };
     }
 

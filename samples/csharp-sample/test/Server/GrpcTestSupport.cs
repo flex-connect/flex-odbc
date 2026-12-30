@@ -137,6 +137,23 @@ internal static class GrpcTestSupport
             request, headers, DateTime.UtcNow.Add(deadline)).ResponseAsync;
     }
 
+    public static Task<Response> Call(
+        ProtoSidecar.SidecarClient client,
+        Request request,
+        string? token,
+        TimeSpan deadline,
+        CancellationToken cancellationToken)
+    {
+        Metadata? headers = token is null
+            ? null
+            : new Metadata { { "authorization", $"Bearer {token}" } };
+        return client.CallAsync(
+            request,
+            headers,
+            DateTime.UtcNow.Add(deadline),
+            cancellationToken).ResponseAsync;
+    }
+
     public static Request Hello(ulong requestId)
     {
         return new Request
@@ -169,6 +186,16 @@ internal static class GrpcTestSupport
             ProtocolVersion = 1,
             RequestId = requestId,
             FreeEnv = new FreeEnvRequest(),
+        };
+    }
+
+    public static Request FreeStmt(ulong requestId)
+    {
+        return new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = requestId,
+            FreeStmt = new FreeStmtRequest(),
         };
     }
 
