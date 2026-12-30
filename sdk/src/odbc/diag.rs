@@ -556,6 +556,24 @@ impl DiagSink {
         self.lock().cap = cap.max(MAX_RECORDS);
     }
 
+    /// Clear the sink for one row of a multi-row operation and set its
+    /// retained-record cap in one lock.
+    pub fn reset_for_row(&self, cap: usize) {
+        let mut state = self.lock();
+        state.records.clear();
+        state.last_return_code = SQL_SUCCESS;
+        state.cap = cap.max(MAX_RECORDS);
+    }
+
+    /// Drain the sink's records in order, oldest first, in one lock.
+    pub fn take_records(&self) -> Vec<DiagRecord> {
+        let mut state = self.lock();
+        if state.records.is_empty() {
+            return Vec::new();
+        }
+        state.records.drain(..).collect()
+    }
+
     /// Replace all records with a single one.
     pub fn set(
         &self,
@@ -1527,6 +1545,38 @@ mod tests {
         let stored = sink.records()[0].message.clone();
         assert!(stored.len() <= MESSAGE_LIMIT);
         assert!(stored.chars().all(|character| character == 'y'));
+    }
+
+    #[test]
+    fn reset_for_row_clears_the_sink_and_applies_its_cap() {
+        let sink = DiagSink::new();
+        sink.set("HY000", 7, "old");
+        assert_eq!(sink.last_return_code(), SQL_ERROR);
+        sink.reset_for_row(MAX_RECORDS + 4);
+        assert!(sink.is_empty(), "reset_for_row clears the records");
+        assert_eq!(sink.last_return_code(), SQL_SUCCESS);
+
+        for index in 1..=(MAX_RECORDS + 6) {
+            sink.push(
+                Severity::Error,
+                "HY000",
+                index as i32,
+                format!("record {index}"),
+            );
+        }
+        let records = sink.take_records();
+        assert_eq!(records.len(), MAX_RECORDS + 4, "the row cap is applied");
+        assert_eq!(records[0].message, "record 3");
+        assert_eq!(records[MAX_RECORDS + 3].message, "record 22");
+        assert!(sink.is_empty(), "take_records drains the sink");
+        assert!(sink.take_records().is_empty(), "a drained sink stays empty");
+
+        // The cap never drops below MAX_RECORDS.
+        sink.reset_for_row(1);
+        for index in 1..=(MAX_RECORDS + 2) {
+            sink.push(Severity::Error, "HY000", 0, format!("small {index}"));
+        }
+        assert_eq!(sink.len(), MAX_RECORDS);
     }
 
     #[test]
