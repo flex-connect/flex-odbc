@@ -1649,6 +1649,338 @@ mod tests {
         free_connected_statement(env, dbc, stmt);
     }
 
+    /// A bound multi-row fetch must not allocate a `DiagSink` per row.
+    #[test]
+    fn a_bound_fetch_does_not_allocate_a_diag_sink_per_row() {
+        use crate::odbc::convert::alloc_counter::count_allocations;
+
+        let (env, dbc, stmt) = connected_statement();
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        let result = || flex_odbc_proto::Result {
+            columns: vec![fetch_test_column()],
+        };
+
+        let mut values = [0i32; 32];
+        let mut indicators: [SQLLEN; 32] = [0; 32];
+        // SAFETY: the statement token is live and connected; the bound arrays
+        // outlive every fetch below and are sized for the rowset.
+        assert_eq!(
+            unsafe {
+                SQLBindCol(
+                    handles::to_handle(stmt.get()),
+                    1,
+                    SQL_C_SLONG,
+                    values.as_mut_ptr().cast(),
+                    std::mem::size_of::<i32>() as SQLLEN,
+                    indicators.as_mut_ptr(),
+                )
+            },
+            SQL_SUCCESS
+        );
+        // SAFETY: integer statement attributes are passed by value in ValuePtr.
+        assert_eq!(
+            unsafe {
+                SQLSetStmtAttr(
+                    handles::to_handle(stmt.get()),
+                    SQL_ATTR_ROW_ARRAY_SIZE,
+                    32 as SQLPOINTER,
+                    0,
+                )
+            },
+            SQL_SUCCESS
+        );
+
+        let set_retrieve_data = |value: isize| {
+            // SAFETY: integer statement attributes are passed by value in
+            // ValuePtr.
+            assert_eq!(
+                unsafe {
+                    SQLSetStmtAttr(
+                        handles::to_handle(stmt.get()),
+                        SQL_ATTR_RETRIEVE_DATA,
+                        value as SQLPOINTER,
+                        0,
+                    )
+                },
+                SQL_SUCCESS
+            );
+        };
+
+        // Warm the per-fetch scratch and binding buffers so the counted
+        // fetches measure per-row work only.
+        for value in [SQL_RD_ON, SQL_RD_OFF] {
+            set_retrieve_data(value);
+            assert_eq!(
+                install_result(&statement, result(), fetch_test_page(1..=32, false), 0, CursorType::ForwardOnly),
+                SQL_SUCCESS
+            );
+            // SAFETY: the statement token is live and connected.
+            assert_eq!(
+                unsafe { SQLFetch(handles::to_handle(stmt.get())) },
+                SQL_SUCCESS
+            );
+        }
+
+        // `SQL_RD_OFF` walks the same rows without calling `write_row`, so the
+        // difference between the two counts is the per-row diagnostic work.
+        let measure = |rowset: i64| -> (usize, usize) {
+            set_retrieve_data(SQL_RD_ON);
+            assert_eq!(
+                install_result(
+                    &statement,
+                    result(),
+                    fetch_test_page(1..=rowset, false),
+                    0,
+                    CursorType::ForwardOnly,
+                ),
+                SQL_SUCCESS
+            );
+            // SAFETY: the statement token is live and connected.
+            let (return_code, retrieving) =
+                count_allocations(|| unsafe { SQLFetch(handles::to_handle(stmt.get())) });
+            assert_eq!(return_code, SQL_SUCCESS);
+
+            set_retrieve_data(SQL_RD_OFF);
+            assert_eq!(
+                install_result(
+                    &statement,
+                    result(),
+                    fetch_test_page(1..=rowset, false),
+                    0,
+                    CursorType::ForwardOnly,
+                ),
+                SQL_SUCCESS
+            );
+            // SAFETY: the statement token is live and connected.
+            let (return_code, skipping) =
+                count_allocations(|| unsafe { SQLFetch(handles::to_handle(stmt.get())) });
+            assert_eq!(return_code, SQL_SUCCESS);
+            (retrieving, skipping)
+        };
+
+        let (large_retrieving, large_skipping) = measure(32);
+        assert_eq!(
+            values,
+            std::array::from_fn(|index| (index + 1) as i32),
+            "the rowset's bound values are written"
+        );
+        assert!(indicators.iter().all(|&indicator| indicator == 4));
+        let (small_retrieving, small_skipping) = measure(8);
+        assert_eq!(
+            values[..8],
+            [1, 2, 3, 4, 5, 6, 7, 8],
+            "the shorter rowset's bound values are written"
+        );
+
+        let large_diagnostic = large_retrieving.saturating_sub(large_skipping);
+        let small_diagnostic = small_retrieving.saturating_sub(small_skipping);
+        assert!(
+            large_diagnostic <= 2,
+            "a 32-row bound fetch spent {large_diagnostic} extra allocations on diagnostics \
+             ({large_retrieving} with retrieval vs {large_skipping} without)"
+        );
+        assert!(
+            large_diagnostic <= small_diagnostic + 1,
+            "diagnostic allocations scale with the row count: {large_diagnostic} for 32 rows \
+             vs {small_diagnostic} for 8"
+        );
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    /// A multi-row fetch keeps each row's warning records in row order.
+    #[test]
+    fn a_multi_row_fetch_posts_row_warnings_in_order() {
+        use crate::odbc::convert::types::SQL_C_CHAR;
+
+        let (env, dbc, stmt) = connected_statement();
+        let statement = handles::get_stmt(stmt).expect("stmt");
+
+        // A four-byte character target truncates every five-character row, so
+        // each row warns `01004` with its rowset element.
+        let mut text = [0u8; 4 * 20];
+        let mut indicators: [SQLLEN; 20] = [0; 20];
+        // SAFETY: the bound arrays outlive the fetch and are sized for the
+        // rowset.
+        assert_eq!(
+            unsafe {
+                SQLBindCol(
+                    handles::to_handle(stmt.get()),
+                    1,
+                    SQL_C_CHAR,
+                    text.as_mut_ptr().cast(),
+                    4,
+                    indicators.as_mut_ptr(),
+                )
+            },
+            SQL_SUCCESS
+        );
+        // SAFETY: integer statement attributes are passed by value in ValuePtr.
+        assert_eq!(
+            unsafe {
+                SQLSetStmtAttr(
+                    handles::to_handle(stmt.get()),
+                    SQL_ATTR_ROW_ARRAY_SIZE,
+                    20 as SQLPOINTER,
+                    0,
+                )
+            },
+            SQL_SUCCESS
+        );
+        let result = flex_odbc_proto::Result {
+            columns: vec![Column {
+                name: "name".to_owned(),
+                type_code: 12,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: true,
+                nullability: None,
+                detail: None,
+            }],
+        };
+        let page = Page {
+            rows: (1..=20)
+                .map(|row| Row {
+                    bookmark: 0,
+                    cells: vec![Cell {
+                        null: false,
+                        value: Some(flex_odbc_proto::Value {
+                            kind: Some(value::Kind::Text(format!("row{row:02}"))),
+                        }),
+                    }],
+                })
+                .collect(),
+            has_more: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            install_result(&statement, result, page, 0, CursorType::ForwardOnly),
+            SQL_SUCCESS
+        );
+        // SAFETY: the statement token is live and connected.
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt.get())) },
+            SQL_SUCCESS_WITH_INFO
+        );
+        let summary: Vec<(String, i64)> = statement
+            .diags()
+            .records()
+            .iter()
+            .map(|record| (record.state_str().to_owned(), record.row_number))
+            .collect();
+        let expected: Vec<(String, i64)> = (1..=20)
+            .map(|row| ("01004".to_owned(), row))
+            .collect();
+        assert_eq!(summary, expected, "each row's warning keeps row order");
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    /// The fetch record cap bounds a large extended-fetch rowset while every
+    /// row's conversion error and group order survive.
+    #[test]
+    fn an_extended_fetch_caps_row_diagnostic_records() {
+        use crate::odbc::convert::types::SQL_C_TYPE_DATE;
+        use crate::odbc::diag::MAX_FETCH_RECORDS;
+
+        let (env, dbc, stmt) = connected_statement();
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        let result = flex_odbc_proto::Result {
+            columns: vec![fetch_test_column()],
+        };
+
+        // A date target fails every integer row; each failed row posts its
+        // `07006` error, then the `01S01` group marker.
+        let mut dates = [0u8; 600 * 6];
+        let mut indicators: [SQLLEN; 600] = [0; 600];
+        // SAFETY: the bound arrays outlive the fetch and are sized for the
+        // rowset.
+        assert_eq!(
+            unsafe {
+                SQLBindCol(
+                    handles::to_handle(stmt.get()),
+                    1,
+                    SQL_C_TYPE_DATE,
+                    dates.as_mut_ptr().cast(),
+                    0,
+                    indicators.as_mut_ptr(),
+                )
+            },
+            SQL_SUCCESS
+        );
+        // SAFETY: integer statement attributes are passed by value in ValuePtr.
+        assert_eq!(
+            unsafe {
+                SQLSetStmtAttr(
+                    handles::to_handle(stmt.get()),
+                    SQL_ATTR_ROW_ARRAY_SIZE,
+                    600 as SQLPOINTER,
+                    0,
+                )
+            },
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            install_result(
+                &statement,
+                result,
+                fetch_test_page(1..=600, false),
+                0,
+                CursorType::ForwardOnly,
+            ),
+            SQL_SUCCESS
+        );
+        // SAFETY: the statement token is live and connected; null output
+        // pointers are allowed.
+        assert_eq!(
+            unsafe {
+                SQLExtendedFetch(
+                    handles::to_handle(stmt.get()),
+                    SQL_FETCH_NEXT as SQLUSMALLINT,
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            },
+            SQL_SUCCESS_WITH_INFO
+        );
+        let records = statement.diags().records();
+        assert_eq!(
+            records.len(),
+            MAX_FETCH_RECORDS,
+            "the fetch record cap bounds the retained records"
+        );
+        assert!(
+            records
+                .windows(2)
+                .all(|pair| pair[0].row_number <= pair[1].row_number),
+            "the retained records stay ordered by row number"
+        );
+        assert!(
+            records
+                .iter()
+                .all(|record| (1..=600).contains(&record.row_number)),
+            "every retained record carries a rowset element"
+        );
+        assert_eq!(
+            records
+                .iter()
+                .filter(|record| record.state_str() == "07006")
+                .count(),
+            600,
+            "every row's conversion error is retained"
+        );
+        assert_eq!(
+            records
+                .iter()
+                .filter(|record| record.state_str() == "01S01")
+                .count(),
+            MAX_FETCH_RECORDS - 600
+        );
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
     /// A failed fetch still records its family, so the other family is HY010
     /// until the cursor is closed.
     #[test]
