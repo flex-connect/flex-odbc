@@ -97,10 +97,13 @@ fn ansi_multibyte_cursor_name_scenario_replays_green() {
     assert_eq!(count(&counts, "pending"), 0, "{stdout}");
 }
 
-/// Every explicit `PENDING_REPLAY` entry must still be red. When its scenario
-/// goes green against the mock — because the deviation was resolved or the
-/// awaited entrypoint landed — the entry is stale and this test names it, so
-/// a forgotten removal cannot silently skip a scenario forever.
+/// Every explicit `PENDING_REPLAY` entry must still be red for its documented
+/// deviation: the first failure is a step mismatch (not a runner error), and
+/// its call, return code, and SQLSTATE match the documented expected failure.
+/// When its scenario goes green against the mock — because the deviation was
+/// resolved or the awaited entrypoint landed — the entry is stale and this
+/// test names it, so a forgotten removal cannot silently skip a scenario
+/// forever.
 #[test]
 fn explicit_pending_entries_still_fail_replay() {
     let _config = SidecarConfig::new(std::path::Path::new(env!(
@@ -110,19 +113,57 @@ fn explicit_pending_entries_still_fail_replay() {
     let document = function_baselines::load(&function_baselines::baselines_path())
         .expect("the checked-in baselines load");
 
-    for (name, reason) in function_baseline_replay::PENDING_REPLAY {
+    let mut mismatches = Vec::new();
+    for entry in function_baseline_replay::PENDING_REPLAY {
+        let name = entry.name;
         let scenario = document
             .scenarios
             .iter()
-            .find(|scenario| scenario.name == *name)
+            .find(|scenario| scenario.name == name)
             .unwrap_or_else(|| panic!("PENDING_REPLAY entry '{name}' is not in the catalog"));
-        let replayed =
-            function_baseline_replay::replay_scenario(&LibraryDriver::default(), scenario);
+        let Some(failure) =
+            function_baseline_replay::replay_scenario_failure(&LibraryDriver::default(), scenario)
+        else {
+            panic!(
+                "'{name}' now replays green against the mock; its PENDING_REPLAY entry \
+                 ({}) is stale — remove the entry so the scenario joins the \
+                 replayed set",
+                entry.reason
+            );
+        };
+        let prefix = format!("scenario '{name}':");
         assert!(
-            replayed.is_err(),
-            "'{name}' now replays green against the mock; its PENDING_REPLAY entry \
-             ({reason}) is stale — remove the entry so the scenario joins the \
-             replayed set"
+            failure.error.starts_with(&prefix),
+            "'{name}' failed without the step-mismatch prefix '{prefix}': {}",
+            failure.error
         );
+        let Some(step) = failure.step else {
+            panic!(
+                "'{name}' failed with a runner error, not a step mismatch: {}",
+                failure.error
+            );
+        };
+        let Some(expected) = entry.expected else {
+            continue;
+        };
+        if step.call != expected.call
+            || step.return_code != expected.return_code
+            || step.sql_state.as_deref() != expected.sql_state
+        {
+            mismatches.push(format!(
+                "'{name}': failing step {} return {} SQLSTATE {:?}; documented {} return {} SQLSTATE {:?}",
+                step.call,
+                step.return_code,
+                step.sql_state,
+                expected.call,
+                expected.return_code,
+                expected.sql_state
+            ));
+        }
     }
+    assert!(
+        mismatches.is_empty(),
+        "PENDING_REPLAY entries failed for an undocumented reason:\n{}",
+        mismatches.join("\n")
+    );
 }

@@ -51,9 +51,9 @@ use crate::{
     SQL_DESC_SCHEMA_NAME, SQL_DESC_SEARCHABLE, SQL_DESC_TABLE_NAME, SQL_DESC_TYPE,
     SQL_DESC_TYPE_NAME, SQL_DESC_UNNAMED, SQL_DESC_UNSIGNED, SQL_DESC_UPDATABLE, SQL_DROP,
     SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NEED_DATA,
-    SQL_NULL_DATA, SQL_PARAM_INPUT, SQL_RESET_PARAMS, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO,
-    SQL_UNBIND, SQLHANDLE, SQLHDBC, SQLHDESC, SQLHENV, SQLHSTMT, SQLINTEGER, SQLLEN, SQLPOINTER,
-    SQLRETURN, SQLSMALLINT, SQLULEN, SQLUSMALLINT,
+    SQL_NO_DATA, SQL_NULL_DATA, SQL_PARAM_INPUT, SQL_RESET_PARAMS, SQL_SUCCESS,
+    SQL_SUCCESS_WITH_INFO, SQL_UNBIND, SQLHANDLE, SQLHDBC, SQLHDESC, SQLHENV, SQLHSTMT, SQLINTEGER,
+    SQLLEN, SQLPOINTER, SQLRETURN, SQLSMALLINT, SQLULEN, SQLUSMALLINT,
 };
 
 mod codes;
@@ -64,10 +64,12 @@ mod step;
 mod tests;
 
 pub use policy::{
-    CallAttribution, JAVA_PENDING, PENDING_REPLAY, ReplayCoverage, ReplayStatus, Skipped,
-    baseline_expects_success, call_attribution, call_attribution_with_type_info, classify_scenario,
-    replay_coverage, replay_policy_allows, skip_for_unsupported,
+    CallAttribution, ExpectedFailure, JAVA_PENDING, PENDING_REPLAY, PendingReplay, ReplayCoverage,
+    ReplayStatus, Skipped, baseline_expects_success, call_attribution,
+    call_attribution_with_type_info, classify_scenario, replay_coverage, replay_policy_allows,
+    skip_for_unsupported,
 };
 pub use replay::{
-    ReplayOptions, ReplaySummary, replay_document, replay_document_with, replay_scenario,
+    FailingStep, ReplayOptions, ReplaySummary, ScenarioFailure, replay_document,
+    replay_document_with, replay_scenario, replay_scenario_failure,
 };

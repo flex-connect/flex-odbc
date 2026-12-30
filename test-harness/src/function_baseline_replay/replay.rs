@@ -327,19 +327,30 @@ pub(super) struct ScenarioReplay {
     exercised: Vec<String>,
 }
 
+/// Replay one scenario and report its first failure, if any, including the
+/// failing step. A scenario that replays green returns `None`.
+pub fn replay_scenario_failure(
+    driver: &dyn DriverApi,
+    scenario: &Scenario,
+) -> Option<ScenarioFailure> {
+    replay_scenario_detailed(driver, scenario, DEFAULT_REPLAY_CONNECTION_STRING).failure
+}
+
 /// The first failing step of a scenario, when it has one.
-pub(super) struct ScenarioFailure {
-    error: String,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScenarioFailure {
+    pub error: String,
     /// Set when the failure came from a matched step, not a runner error.
-    step: Option<FailingStep>,
+    pub step: Option<FailingStep>,
 }
 
 /// The call and live outcome of the first failing step.
-pub(super) struct FailingStep {
-    call: String,
-    expects_success: bool,
-    return_code: i16,
-    sql_state: Option<String>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailingStep {
+    pub call: String,
+    pub expects_success: bool,
+    pub return_code: i16,
+    pub sql_state: Option<String>,
 }
 
 /// Replay one scenario, reporting the first failing step and every call the

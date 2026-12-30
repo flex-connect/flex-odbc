@@ -49,20 +49,28 @@ fn get_data_target_types_are_known() {
 #[test]
 fn pending_entries_name_real_flex_portable_scenarios() {
     let document = document();
-    for (name, reason) in PENDING_REPLAY {
+    for entry in PENDING_REPLAY {
+        let name = entry.name;
         let scenario = document
             .scenarios
             .iter()
-            .find(|scenario| scenario.name == *name)
+            .find(|scenario| scenario.name == name)
             .unwrap_or_else(|| panic!("PENDING_REPLAY entry '{name}' is not in the catalog"));
         assert!(
             replay_policy_allows(scenario),
             "PENDING_REPLAY entry '{name}' is not flex/portable"
         );
         assert!(
-            !reason.is_empty(),
+            !entry.reason.is_empty(),
             "PENDING_REPLAY entry '{name}' has no reason"
         );
+        if let Some(expected) = entry.expected {
+            assert!(
+                KNOWN_CALLS.contains(&expected.call),
+                "PENDING_REPLAY entry '{name}' expects unknown call '{}'",
+                expected.call
+            );
+        }
     }
 }
 
