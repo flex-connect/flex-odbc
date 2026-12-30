@@ -1,8 +1,8 @@
 ---
 id: DEF-2026-12-26-token-opt-soft-maxturns
 kind: def
-state: deferred
-status_text: open
+state: resolved
+status_text: resolved (2026-12-30, merged into G7-17)
 title: soft `maxTurns` cap on `task-coder`/`task-tester` waits for CLI frontmatter support verification
 date: 2026-12-26
 track: tooling
@@ -14,7 +14,7 @@ evidence: `docs/deferred/open.md:16-19`, `docs/deferred/archive/2026-12.md:19-24
 action: verify the installed CLI supports `maxTurns` in agent frontmatter; trial or drop
 summary: the token-optimization drafts propose an optional soft `maxTurns` cap on `task-coder` and `task-tester` only; verify the installed CLI supports a `maxTurns` frontmatter key first, then trial and measure turns/task and rework, or drop the item.
 source: docs/deferred/archive/2026-12.md
-updated: 2026-12-27
+updated: 2026-12-30
 ---
 
 - Function: tooling
@@ -22,3 +22,6 @@ updated: 2026-12-27
 - Observed: the token-optimization drafts propose an optional soft `maxTurns` cap on `task-coder` and `task-tester` only; the installed CLI's support for a `maxTurns` frontmatter key has not been verified.
 - Expected: the analysis's optional soft cap; verify the frontmatter key in the installed CLI first.
 - Needed: verify the installed CLI supports `maxTurns` in agent frontmatter; if it does, trial a soft cap on `task-coder` and `task-tester` only and measure turns/task and rework; if not, drop the item.
+- Resolved (2026-12-30, merged into `G7-17`): the soft `maxTurns` cap is the
+  same work as G7-17's "maxTurns on every agent"; `docs/agent-changes/settings-guardrails.md`
+  §8 already drafts `maxTurns` for every agent. Tracked in G7-17.
