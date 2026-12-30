@@ -2600,6 +2600,7 @@ exit 0
                 Commit = ''
                 Worktree = ''
                 AgentCopyPresent = $false
+                BreakStatus = $false
             }
         }
 
@@ -2640,6 +2641,20 @@ exit 0
                 $untrackedDir = Split-Path -Parent $untracked
                 if (-not (Test-Path -LiteralPath $untrackedDir)) { New-Item -ItemType Directory -Force -Path $untrackedDir | Out-Null }
                 Set-Content -LiteralPath $untracked -Value $cfg.DirtyUntrackedContent -Encoding utf8
+            }
+            if ($cfg.BreakStatus) {
+                # Corrupt only the worktree index so git status exits non-zero
+                # while rev-parse and merge-base still succeed.
+                $gitPointer = Join-Path $repo '.git'
+                $gitDir = $gitPointer
+                if (Test-Path -LiteralPath $gitPointer -PathType Leaf) {
+                    $pointerLine = ([string](Get-Content -LiteralPath $gitPointer -TotalCount 1)).Trim()
+                    if ($pointerLine -match '^gitdir:\s*(.+)$') {
+                        $gitDir = $Matches[1].Trim()
+                        if (-not [System.IO.Path]::IsPathRooted($gitDir)) { $gitDir = Join-Path $repo $gitDir }
+                    }
+                }
+                Set-Content -LiteralPath (Join-Path $gitDir 'index') -Value 'not a valid git index' -Encoding ascii -NoNewline
             }
             [pscustomobject]@{
                 TimedOut = $false
@@ -2747,6 +2762,33 @@ exit 0
             Assert-MonitorTrue $script:MonitorRepairState.ContainsKey('mq-repair-ontask') 'repair-dirty-refusal-ontask' 'the dirty refusal records the repair attempt'
             Assert-MonitorEqual $script:MonitorRepairState['mq-repair-ontask'].Count 1 'repair-dirty-refusal-ontask' 'the dirty refusal spends one repair attempt'
             Write-Host 'PASS repair-dirty-refusal-ontask'
+
+            # --- repair-status-unreadable -------------------------------------
+            # A repair worktree whose index is unreadable makes git status exit
+            # non-zero. The monitor refuses with the status-read guard, makes no
+            # queue-control call, and spends one repair attempt.
+            $statusRepo = Join-Path $verifyRoot 'repo-status'
+            New-VerifyRepo $statusRepo 'feat/repair-status' $true
+            $statusTask = New-MechTask 'mq-repair-status' 'feat/repair-status' 'triage escalate: needs operator' @(
+                [pscustomobject]@{ at = '2026-12-29T00:00:00Z'; event = 'triage'; detail = 'triage escalate: needs operator' }
+            )
+            $qStatusRepair = Write-VerifyQueue 'q-repair-status' $statusTask
+            $statusConfig = New-VerifyStubConfig $false
+            $statusConfig.BreakStatus = $true
+            $script:RepairTestStub = $statusConfig
+            Reset-VerifyStub
+            $lineStatusRepair = Invoke-VerifyPass $qStatusRepair $statusRepo
+            $statusCommit = [string]$statusConfig.Commit
+            Assert-MonitorTrue ($statusCommit -match '^[0-9a-f]{7,}$') 'repair-status-unreadable' 'the repair stub created a commit'
+            Assert-MonitorTrue ($lineStatusRepair -match [regex]::Escape('repair status could not be read')) 'repair-status-unreadable' ("the pass line records the status-read refusal: {0}" -f $lineStatusRepair)
+            $statusQueueAfter = Read-FeederQueue $qStatusRepair
+            Assert-MonitorEqual ([string](Find-Task $statusQueueAfter 'mq-repair-status').status) 'blocked' 'repair-status-unreadable' 'the status-read refusal leaves the task blocked'
+            $statusCalls = @(Get-VerifyControlCalls)
+            Assert-MonitorEqual (@($statusCalls | Where-Object { $_.Unblock })).Count 0 'repair-status-unreadable' 'a status-read refusal does not call -Unblock'
+            Assert-MonitorEqual $statusCalls.Count 0 'repair-status-unreadable' 'a status-read refusal makes no queue-control call'
+            Assert-MonitorTrue $script:MonitorRepairState.ContainsKey('mq-repair-status') 'repair-status-unreadable' 'the status-read refusal records the repair attempt'
+            Assert-MonitorEqual $script:MonitorRepairState['mq-repair-status'].Count 1 'repair-status-unreadable' 'the status-read refusal spends one repair attempt'
+            Write-Host 'PASS repair-status-unreadable'
 
             # --- repair-clean-unblocks ----------------------------------------
             # A clean repair commit touching an allowed path fast-forwards the
