@@ -23,7 +23,6 @@ S9,issue,open,security,low,L,2026-12-27,Detached `fuzz/Cargo.lock` and NuGet/Mav
 T5,issue,open,concurrency,low,M,2026-12-27,`restore_connections_on` vs concurrent DBC free leaks a sidecar connection,,,PT-19,2026-12-27
 T6,issue,open,concurrency,low,M,2026-12-27,Descriptor free vs `SQLSetStmtAttr(APP_ROW_DESC/APP_PARAM_DESC)` associate race,,,PT-19,2026-12-27
 T7,issue,open,concurrency,low,M,2026-12-27,Java `scheduleIdleClose` `future[0]` publication race,,,PT-29,2026-12-27
-V11,issue,open,wire,low,M,2026-12-27,Rust/C#/Java samples ignore `max_bytes` on page-carrying requests,,,PT-31,2026-12-27
 V5,issue,open,wire,low,M,2026-12-27,C#/Java `RequestRouter` default returns `08001` + close for unhandled `GetTypeInfo`/`Bulk`,,,PT-31,2026-12-27
 V6,issue,open,wire,low,M,2026-12-27,`wire-protocol.md` lists omit `get_type_info`/`end_tran`/`bulk`/`GetTypeInfoRequest`/`auth.proto`/`diagnostic.proto`; `service.proto` says pipe transport,,,PT-20,2026-12-27
 V7,issue,open,wire,low,M,2026-12-27,`wire-results.md` scroll-field and diagnostics lists drift from the proto,,,PT-20,2026-12-27
@@ -171,6 +170,7 @@ T10,issue,resolved,concurrency,low,M,2026-12-27,`enumerate::establish` lacks the
 T4,issue,resolved,concurrency,low,M,2026-12-27,`trace::WRITER_MUTEX` held across file I/O,T4,,PT-29,2026-12-28
 T8,issue,resolved,concurrency,low,M,2026-12-27,Mock `report_line`/`record_connection_string` append race,,,PT-29,2026-12-28
 T9,issue,resolved,concurrency,low,M,2026-12-27,`Channel::reserve_notice` bypasses `stop_claim`,refactor-t9-reserve-notice-stop-claim,,PT-29,2026-12-28
+V11,issue,resolved,wire,low,M,2026-12-27,Rust/C#/Java samples ignore `max_bytes` on page-carrying requests,,,PT-31,2026-12-30
 W16,issue,resolved,workflow,low,M,2026-12-27,`Get-TaskDisplayState` shows `blocked (triaging)` for settled retry-exhausted/refused,,,PT-20,2026-12-30
 W17,issue,resolved,workflow,low,M,2026-12-27,`Get-EventLogFields` missing mappings for four events,,,PT-20,2026-12-30
 W18,issue,resolved,workflow,low,M,2026-12-27,`queue-progress.md` log example pads the stage; `Format-LogLine` pads only the actor,,,PT-20,2026-12-30
