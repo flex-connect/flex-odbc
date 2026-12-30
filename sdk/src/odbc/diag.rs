@@ -402,6 +402,19 @@ impl DiagRecord {
     }
 }
 
+/// The warning fallback record a reply without diagnostics posts: sidecar
+/// origin, sanitized at warning severity. A non-warning raw state becomes
+/// `01000` with the raw excerpt appended to the message.
+pub(crate) fn reply_warning_fallback(
+    sql_state: impl Into<StateCode>,
+    message: impl Into<String>,
+) -> DiagRecord {
+    let mut record = DiagRecord::new(sql_state, 0, message);
+    record.origin = DiagOrigin::Sidecar;
+    sanitize_record(&mut record, Severity::Warning);
+    record
+}
+
 /// Whether `raw` is five ASCII bytes in `0-9A-Z`.
 fn is_well_formed_state(raw: &str) -> bool {
     raw.len() == SQL_STATE_LEN
@@ -599,6 +612,17 @@ impl DiagSink {
         for record in records {
             let severity = severity_for_raw_state(&record.raw_sql_state);
             insert_record(&mut state, record, severity);
+        }
+        state.last_return_code = return_code;
+    }
+
+    /// Replace all records with `records` as error-severity records and
+    /// record `return_code` as the operation's outcome.
+    pub(crate) fn set_error_records(&self, records: Vec<DiagRecord>, return_code: SQLRETURN) {
+        let mut state = self.lock();
+        state.records.clear();
+        for record in records {
+            insert_record(&mut state, record, Severity::Error);
         }
         state.last_return_code = return_code;
     }
