@@ -29,6 +29,45 @@ function Test-RegistryValue {
     return ($null -ne $item)
 }
 
+# Read the mock sidecar's listening line from its stderr log. The sidecar writes
+# the line in several chunks, so a poll can observe a partial address such as
+# "127.0."; only a newline-terminated line whose address parses as an IP
+# endpoint is accepted, and the caller keeps waiting otherwise.
+function Get-GrpcListeningEndpoint {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return $null
+    }
+    $stream = $null
+    $reader = $null
+    try {
+        $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        $reader = [IO.StreamReader]::new($stream)
+        $text = $reader.ReadToEnd()
+    }
+    catch {
+        return $null
+    }
+    finally {
+        if ($reader) {
+            $reader.Dispose()
+        }
+        elseif ($stream) {
+            $stream.Dispose()
+        }
+    }
+    $match = [regex]::Match($text, '(?m)^mock-sidecar: grpc listening on (?<address>\S+)\r?\n')
+    if (-not $match.Success) {
+        return $null
+    }
+    $address = $match.Groups["address"].Value
+    $endpoint = $null
+    if (-not [System.Net.IPEndPoint]::TryParse($address, [ref]$endpoint)) {
+        return $null
+    }
+    return "https://" + $address
+}
+
 # True when a registry key exists, has no child keys, and has no values, so a key
 # this run created is only removed when a foreign process left nothing in it.
 function Test-KeyEmpty {
@@ -455,6 +494,66 @@ function Invoke-DmRegistryProvisioningSelfTest {
         }
         catch {
             $results.Add([pscustomobject]@{ Name = "provisioning-survivor"; Status = "fail"; Detail = $_.Exception.Message })
+        }
+
+        # listening-line: the sidecar writes its listening line in several
+        # chunks, so a partial line such as "127.0." must not be accepted; only
+        # a newline-terminated line with a parseable IP endpoint yields the
+        # https endpoint, including while the log is held open for writing.
+        $logPath = $null
+        try {
+            $logPath = Join-Path ([IO.Path]::GetTempPath()) ("flex-odbc-dm-selftest-" + [guid]::NewGuid().ToString("N") + ".log")
+            [IO.File]::WriteAllText($logPath, "mock-sidecar: grpc listening on 127.0.")
+            if ($null -ne (Get-GrpcListeningEndpoint -Path $logPath)) {
+                throw "a partial listening line was accepted"
+            }
+            [IO.File]::WriteAllText($logPath, "mock-sidecar: grpc listening on 127.0.0.1:54321")
+            if ($null -ne (Get-GrpcListeningEndpoint -Path $logPath)) {
+                throw "a listening line without a newline was accepted"
+            }
+            [IO.File]::WriteAllText($logPath, "mock-sidecar: grpc listening on 127.0.0.1:54321`n")
+            if ((Get-GrpcListeningEndpoint -Path $logPath) -ne "https://127.0.0.1:54321") {
+                throw "a complete listening line did not yield the endpoint"
+            }
+            [IO.File]::WriteAllText($logPath, "mock-sidecar: grpc listening on 127.0.`n")
+            if ($null -ne (Get-GrpcListeningEndpoint -Path $logPath)) {
+                throw "an unparseable address was accepted"
+            }
+            [IO.File]::WriteAllText($logPath, "mock-sidecar: grpc listening on [::1]:54321`n")
+            if ((Get-GrpcListeningEndpoint -Path $logPath) -ne "https://[::1]:54321") {
+                throw "an IPv6 listening line did not yield the endpoint"
+            }
+            $stream = [IO.File]::Open($logPath, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+            try {
+                $writer = [IO.StreamWriter]::new($stream)
+                try {
+                    $writer.Write("mock-sidecar: grpc listening on 127.0.")
+                    $writer.Flush()
+                    if ($null -ne (Get-GrpcListeningEndpoint -Path $logPath)) {
+                        throw "a partial line held open for writing was accepted"
+                    }
+                    $writer.Write("0.1:54321`n")
+                    $writer.Flush()
+                    if ((Get-GrpcListeningEndpoint -Path $logPath) -ne "https://127.0.0.1:54321") {
+                        throw "a completed line held open for writing did not yield the endpoint"
+                    }
+                }
+                finally {
+                    $writer.Dispose()
+                }
+            }
+            finally {
+                $stream.Dispose()
+            }
+            $results.Add([pscustomobject]@{ Name = "listening-line"; Status = "pass"; Detail = $null })
+        }
+        catch {
+            $results.Add([pscustomobject]@{ Name = "listening-line"; Status = "fail"; Detail = $_.Exception.Message })
+        }
+        finally {
+            if ($logPath) {
+                Remove-Item -LiteralPath $logPath -Force -ErrorAction SilentlyContinue
+            }
         }
     }
     finally {

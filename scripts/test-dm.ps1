@@ -387,10 +387,9 @@ function Start-GrpcSidecarProcess {
             throw "the gRPC sidecar exited before listening (exit $($process.ExitCode)): $details"
         }
         if (Test-Path $stderr) {
-            $match = Select-String -Path $stderr -Pattern 'mock-sidecar: grpc listening on (?<address>\S+)' |
-                Select-Object -First 1
-            if ($match) {
-                return "https://" + $match.Matches[0].Groups["address"].Value
+            $endpoint = Get-GrpcListeningEndpoint -Path $stderr
+            if ($endpoint) {
+                return $endpoint
             }
         }
         if ([DateTime]::UtcNow -gt $deadline) {
