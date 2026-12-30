@@ -15,6 +15,10 @@ use crate::authorization::AuthorizationPolicy;
 /// the same bound the pipe codec and the gRPC client enforce.
 pub const MAX_MESSAGE_SIZE: usize = 64 * 1024 * 1024;
 
+/// The maximum request message the server decodes: 16 MiB, below the 64 MiB
+/// wire bound. A request body above it is rejected before protobuf decoding.
+pub const MAX_DECODING_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
+
 /// How long a channel may stay quiet before the server closes it.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 

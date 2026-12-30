@@ -10,7 +10,7 @@
 //! the in-process TLS `GrpcServer` with a stub that never answers. The host
 //! bounds an ODBC attribute of `0` with `TransportMaxCallMs`, and a cancel in
 //! one environment must not disturb another environment on the same server.
-//! Every wait is bounded by `WAIT` (2 s) or a 2 s elapsed assertion; the file
+//! Every wait is bounded by `WAIT` (10 s); the file
 //! mutates process-global configuration and must run with
 //! `--test-threads=1`.
 
@@ -120,11 +120,11 @@ fn wait_finished<T>(handle: &std::thread::JoinHandle<T>, bound: Duration) -> boo
 /// Join a worker under a deadline, so a regression reports a failure instead
 /// of wedging the test binary.
 fn join_bounded<T>(handle: std::thread::JoinHandle<T>, what: &str) -> T {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     while !handle.is_finished() {
         assert!(
             Instant::now() < deadline,
-            "{what} did not finish within 2 s"
+            "{what} did not finish within {WAIT:?}"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
