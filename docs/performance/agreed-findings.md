@@ -1342,6 +1342,7 @@ scope, and the governing ADR/contract constraint.
   `sdk/src/odbc/ffi/statement/fetch.rs`.
 - **Constraint:** ADR 0010 decision 9 (only the rowset's first row is retained
   for `SQLGetData`); no wire change.
+- **Status.** fixed (2026-12-30, task `P21`).
 
 ### P22 — The request size is measured twice per request (low)
 

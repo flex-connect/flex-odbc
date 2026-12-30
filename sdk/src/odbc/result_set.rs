@@ -468,6 +468,17 @@ pub enum CursorStep {
     NoData,
 }
 
+/// Where a rowset step's row data comes from.
+#[derive(Debug, PartialEq)]
+pub enum RowSource {
+    /// A shared row: the rowset's first row, or the current row outside the
+    /// buffered page.
+    Owned(Arc<Row>),
+    /// A 0-based index into the cursor's buffered page, resolved in place by
+    /// the FFI without cloning.
+    Buffered(usize),
+}
+
 /// One step of a rowset fetch: the next row to write, a page request, or the
 /// end of the result set.
 #[derive(Debug, PartialEq)]
@@ -475,7 +486,7 @@ pub enum RowsetStep {
     /// The cursor positioned `row` at 1-based row `number`; the FFI writes it
     /// into the bound buffers at 0-based rowset element `index`.
     Row {
-        row: Arc<Row>,
+        row: RowSource,
         number: usize,
         index: usize,
     },
@@ -896,6 +907,15 @@ impl Cursor {
             .is_some_and(|index| index < self.page.rows.len())
     }
 
+    /// The buffered page row at 0-based page offset `index`.
+    ///
+    /// The index comes from a [`RowSource::Buffered`] produced by
+    /// [`Cursor::next_rowset`], which validates it against the page that cannot
+    /// change before the row is resolved.
+    pub(crate) fn buffered_row(&self, index: usize) -> &Row {
+        &self.page.rows[index]
+    }
+
     /// Whether a 1-based absolute row lies within the static snapshot's clamped
     /// row count.
     pub fn contains_row(&self, absolute: usize) -> bool {
@@ -914,7 +934,8 @@ impl Cursor {
     /// reported more rows. A static cursor addresses the absolute row
     /// `start + filled`, clamped to the snapshot's last row, and reports
     /// [`RowsetStep::Done`] when that row is past the snapshot or not in the
-    /// buffered page.
+    /// buffered page. Only the rowset's first static row is cloned into
+    /// `current`; later buffered rows are read in place by page index.
     pub fn next_rowset(
         &mut self,
         cursor_type: CursorType,
@@ -927,7 +948,7 @@ impl Cursor {
                     let number = self.row_number();
                     match self.current.take() {
                         Some(row) => RowsetStep::Row {
-                            row,
+                            row: RowSource::Owned(row),
                             number,
                             index: filled,
                         },
@@ -938,13 +959,37 @@ impl Cursor {
                 CursorStep::NoData => RowsetStep::Done,
             },
             CursorType::Static => {
+                if self.exhausted {
+                    return RowsetStep::Done;
+                }
                 let absolute = start.saturating_add(filled);
                 if !self.contains_row(absolute) {
                     return RowsetStep::Done;
                 }
+                if filled == 0 {
+                    return match self.take_positioned_row(absolute) {
+                        Some(row) => RowsetStep::Row {
+                            row: RowSource::Owned(row),
+                            number: absolute,
+                            index: filled,
+                        },
+                        None => RowsetStep::Done,
+                    };
+                }
+                if let Some(page_index) = absolute.checked_sub(self.first_row)
+                    && page_index < self.page.rows.len()
+                {
+                    self.next_row = page_index + 1;
+                    self.reset_read_position();
+                    return RowsetStep::Row {
+                        row: RowSource::Buffered(page_index),
+                        number: absolute,
+                        index: filled,
+                    };
+                }
                 match self.take_positioned_row(absolute) {
                     Some(row) => RowsetStep::Row {
-                        row,
+                        row: RowSource::Owned(row),
                         number: absolute,
                         index: filled,
                     },
@@ -5305,6 +5350,268 @@ mod tests {
         );
         assert!(!result_set.cursor.current_is_valid());
         assert!(result_set.cursor.row_at(1).is_none());
+    }
+
+    #[test]
+    fn static_rowset_clones_only_the_first_row() {
+        let row1 = text_row(1, "one");
+        let row2 = text_row(2, "two");
+        let row3 = text_row(3, "three");
+        let row4 = text_row(4, "four");
+        let mut result_set = static_text_result(
+            vec![row1.clone(), row2.clone(), row3.clone(), row4.clone()],
+            1,
+            4,
+            false,
+        );
+
+        let (steps, allocations) = count_allocations(|| {
+            (
+                result_set.cursor.next_rowset(CursorType::Static, 1, 0),
+                result_set.cursor.next_rowset(CursorType::Static, 1, 1),
+                result_set.cursor.next_rowset(CursorType::Static, 1, 2),
+                result_set.cursor.next_rowset(CursorType::Static, 1, 3),
+            )
+        });
+
+        assert!(
+            allocations <= 3,
+            "a four-row static rowset allocated {allocations} times"
+        );
+        for (filled, step) in [steps.0, steps.1, steps.2, steps.3].into_iter().enumerate() {
+            assert!(
+                matches!(
+                    step,
+                    RowsetStep::Row { number, index, .. }
+                        if number == filled + 1 && index == filled
+                ),
+                "rowset step {filled} was {step:?}"
+            );
+        }
+        assert_eq!(result_set.cursor.current_row(), Some(&row1));
+        assert_eq!(result_set.cursor.row_number(), 1);
+        assert!(result_set.cursor.current_is_valid());
+
+        let page_rows = [&row1, &row2, &row3, &row4];
+        for (offset, expected) in page_rows.into_iter().enumerate() {
+            let absolute = offset + 1;
+            assert_eq!(
+                result_set.cursor.row_at(absolute),
+                Some((*expected).clone())
+            );
+        }
+        for (offset, expected) in page_rows.into_iter().enumerate() {
+            let absolute = offset + 1;
+            let returned = result_set
+                .cursor
+                .take_positioned_row(absolute)
+                .expect("page row");
+            assert_eq!(returned.as_ref(), expected);
+        }
+    }
+
+    #[test]
+    fn static_rowset_rows_after_the_first_allocate_nothing() {
+        let row1 = text_row(1, "one");
+        let row2 = text_row(2, "two");
+        let row3 = text_row(3, "three");
+        let row4 = text_row(4, "four");
+        let mut result_set = static_text_result(vec![row1, row2, row3, row4], 1, 4, false);
+
+        let _ = result_set.cursor.next_rowset(CursorType::Static, 1, 0);
+        for filled in 1..=3 {
+            let (step, allocations) =
+                count_allocations(|| result_set.cursor.next_rowset(CursorType::Static, 1, filled));
+            assert_eq!(
+                allocations, 0,
+                "rowset row {filled} allocated {allocations} times"
+            );
+            assert!(
+                matches!(
+                    step,
+                    RowsetStep::Row { number, index, .. }
+                        if number == filled + 1 && index == filled
+                ),
+                "rowset step {filled} was {step:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn static_rowset_leaves_the_first_row_current() {
+        let row1 = text_row(1, "one");
+        let row2 = text_row(2, "two");
+        let row3 = text_row(3, "three");
+        let row4 = text_row(4, "four");
+        let mut result_set = static_text_result(
+            vec![row1.clone(), row2.clone(), row3.clone(), row4.clone()],
+            1,
+            4,
+            false,
+        );
+
+        assert!(result_set.cursor.take_positioned_row(3).is_some());
+        for filled in 0..=2 {
+            assert!(matches!(
+                result_set.cursor.next_rowset(CursorType::Static, 1, filled),
+                RowsetStep::Row { .. }
+            ));
+        }
+        assert_eq!(result_set.cursor.current_row(), Some(&row1));
+        assert_eq!(result_set.cursor.row_number(), 1);
+        assert!(result_set.cursor.current_is_valid());
+        for (offset, expected) in [&row1, &row2, &row3, &row4].into_iter().enumerate() {
+            assert_eq!(
+                result_set.cursor.row_at(offset + 1),
+                Some((*expected).clone())
+            );
+        }
+
+        for filled in 0..=1 {
+            assert!(matches!(
+                result_set.cursor.next_rowset(CursorType::Static, 2, filled),
+                RowsetStep::Row { number, index, .. }
+                    if number == 2 + filled && index == filled
+            ));
+        }
+        assert_eq!(result_set.cursor.current_row(), Some(&row2));
+        assert_eq!(result_set.cursor.row_number(), 2);
+        for (offset, expected) in [&row1, &row2, &row3, &row4].into_iter().enumerate() {
+            assert_eq!(
+                result_set.cursor.row_at(offset + 1),
+                Some((*expected).clone())
+            );
+        }
+    }
+
+    #[test]
+    fn static_rowset_keeps_deleted_and_updated_marks() {
+        let row1 = text_row(1, "one");
+        let row2 = text_row(2, "two");
+        let row3 = text_row(3, "three");
+        let row4 = text_row(4, "four");
+        let mut result_set = static_text_result(
+            vec![row1.clone(), row2.clone(), row3.clone(), row4.clone()],
+            1,
+            4,
+            false,
+        );
+
+        result_set.cursor.mark_row_deleted(2);
+        result_set.cursor.mark_row_updated(3);
+        result_set.cursor.mark_row_updated(2);
+
+        for filled in 0..=3 {
+            assert!(matches!(
+                result_set.cursor.next_rowset(CursorType::Static, 1, filled),
+                RowsetStep::Row { number, index, .. }
+                    if number == filled + 1 && index == filled
+            ));
+        }
+        assert!(result_set.cursor.row_is_deleted(2));
+        assert!(!result_set.cursor.row_is_deleted(3));
+        assert!(result_set.cursor.row_is_updated(3));
+        assert!(!result_set.cursor.row_is_updated(2));
+        for (offset, expected) in [&row1, &row2, &row3, &row4].into_iter().enumerate() {
+            assert_eq!(
+                result_set.cursor.row_at(offset + 1),
+                Some((*expected).clone())
+            );
+        }
+
+        let deleted = result_set
+            .cursor
+            .take_positioned_row(2)
+            .expect("deleted row 2");
+        assert_eq!(deleted.as_ref(), &row2);
+        assert!(!result_set.cursor.current_is_valid());
+
+        let updated = result_set
+            .cursor
+            .take_positioned_row(3)
+            .expect("updated row 3");
+        assert_eq!(updated.as_ref(), &row3);
+        assert!(result_set.cursor.current_is_valid());
+        assert!(result_set.cursor.row_is_updated(3));
+        result_set.cursor.clear_row_updated(3);
+        assert!(!result_set.cursor.row_is_updated(3));
+    }
+
+    #[test]
+    fn static_rowset_still_answers_the_current_row_outside_the_page() {
+        let row1 = text_row(1, "one");
+        let row2 = text_row(2, "two");
+        let row3 = text_row(3, "three");
+        let row4 = text_row(4, "four");
+        let mut result_set = static_text_result(vec![row1, row2.clone()], 1, 4, true);
+        assert!(
+            result_set
+                .cursor
+                .load_page_at(
+                    Page {
+                        rows: vec![row3.clone(), row4.clone()],
+                        has_more: false,
+                        first_row: 3,
+                        row_count: 4,
+                    },
+                    3,
+                )
+                .expect("a valid addressed page")
+        );
+        result_set.cursor.install_rowset_current(row2.clone(), 2);
+
+        assert!(matches!(
+            result_set.cursor.next_rowset(CursorType::Static, 2, 0),
+            RowsetStep::Row {
+                number: 2,
+                index: 0,
+                ..
+            }
+        ));
+        assert_eq!(result_set.cursor.current_row(), Some(&row2));
+        assert_eq!(result_set.cursor.row_number(), 2);
+        assert!(result_set.cursor.current_is_valid());
+        assert_eq!(result_set.cursor.row_at(2), Some(row2));
+        assert_eq!(result_set.cursor.row_at(3), Some(row3.clone()));
+        assert_eq!(result_set.cursor.row_at(4), Some(row4.clone()));
+
+        assert_eq!(
+            result_set.cursor.next_rowset(CursorType::Static, 1, 0),
+            RowsetStep::Done
+        );
+        assert!(matches!(
+            result_set.cursor.next_rowset(CursorType::Static, 3, 0),
+            RowsetStep::Row {
+                number: 3,
+                index: 0,
+                ..
+            }
+        ));
+        assert_eq!(result_set.cursor.row_at(3), Some(row3));
+        assert_eq!(result_set.cursor.row_at(4), Some(row4));
+    }
+
+    #[test]
+    fn an_exhausted_static_cursor_returns_done_from_next_rowset() {
+        let row1 = text_row(1, "one");
+        let row2 = text_row(2, "two");
+        let mut result_set = static_text_result(vec![row1, row2], 1, 2, false);
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+
+        assert_eq!(
+            result_set.cursor.next_rowset(CursorType::Static, 1, 0),
+            RowsetStep::Done
+        );
+        assert_eq!(
+            result_set.cursor.next_rowset(CursorType::Static, 2, 0),
+            RowsetStep::Done
+        );
+        assert!(result_set.cursor.take_positioned_row(1).is_none());
+        assert!(result_set.cursor.current_row().is_none());
+        assert!(!result_set.cursor.current_is_valid());
+        assert_eq!(result_set.cursor.row_number(), 2);
     }
 
     #[test]
