@@ -488,9 +488,9 @@ pub(crate) fn exec_direct_response(
             .remove(&(exec.connection_id, exec.statement_id));
         session.deactivate(exec.connection_id, exec.statement_id);
         dml_operation(request_id, exec.connection_id, &reply)
-    } else if is_echo_procedure(query) || is_guid_procedure(query) {
-        // The modeled procedures return no result set; the output record is
-        // attached by `attach_output_parameters`.
+    } else if is_echo_procedure(query) {
+        // The modeled echo procedure returns no result set; the output record
+        // is attached by `attach_output_parameters`.
         session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
         session
             .pending_fetch
@@ -907,16 +907,6 @@ pub(crate) fn is_echo_procedure(query: &str) -> bool {
     normalize_sql(query).starts_with("{call usp_parameter_echo(")
 }
 
-/// Whether the statement is the modeled `usp_parameter_guid_echo` procedure
-/// call, whose output parameter 2 is a fixed GUID.
-pub(crate) fn is_guid_procedure(query: &str) -> bool {
-    normalize_sql(query).starts_with("{call usp_parameter_guid_echo(")
-}
-
-/// The canonical 16-byte GUID the modeled `usp_parameter_guid_echo` procedure
-/// returns through output parameter 2 (SQLSRV32 capture).
-const GUID_ECHO_CANONICAL_HEX: &str = "6f9619ff8b86d011b42d00c04fc964ff";
-
 /// Whether the statement is a modeled parameter-procedure setup DDL.
 pub(crate) fn is_echo_procedure_ddl(query: &str) -> bool {
     matches!(
@@ -1038,7 +1028,6 @@ pub(crate) fn output_parameters(query: &str, parameters: &[Parameter]) -> Vec<Ou
         .collect();
     capable.sort_by_key(|parameter| parameter.number);
 
-    let guid_procedure = is_guid_procedure(query);
     let mut outputs = Vec::with_capacity(capable.len());
     for parameter in capable {
         let cell = if null {
@@ -1047,15 +1036,6 @@ pub(crate) fn output_parameters(query: &str, parameters: &[Parameter]) -> Vec<Ou
             && parameter.number == 2
         {
             integer_cell(input + 1)
-        } else if guid_procedure && parameter.number == 2 {
-            Cell {
-                null: false,
-                value: Some(Value {
-                    kind: Some(value::Kind::Binary(parse_hex_bytes(
-                        GUID_ECHO_CANONICAL_HEX,
-                    ))),
-                }),
-            }
         } else {
             let Some(cell) = output_cell(parameter.sql_type, parameter.number) else {
                 continue;
@@ -1205,9 +1185,9 @@ pub(crate) fn execute_prepared(
         session.deactivate(connection_id, statement_id);
         return dml_operation(request_id, connection_id, &reply);
     }
-    if is_echo_procedure(query) || is_guid_procedure(query) {
-        // The modeled procedures return no result set; the output record is
-        // attached by `attach_output_parameters`.
+    if is_echo_procedure(query) {
+        // The modeled echo procedure returns no result set; the output record
+        // is attached by `attach_output_parameters`.
         session.deactivate(connection_id, statement_id);
         return operation(request_id, true, "", "", connection_id, None);
     }
@@ -1596,7 +1576,7 @@ fn execute_array_set(query: &str, set_parameters: &[Parameter]) -> SetOutcome {
             },
         };
     }
-    if is_echo_procedure(&substituted) || is_guid_procedure(&substituted) {
+    if is_echo_procedure(&substituted) {
         return SetOutcome::NonQuery;
     }
     if modeled_query(&substituted) {

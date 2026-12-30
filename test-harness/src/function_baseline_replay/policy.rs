@@ -727,6 +727,13 @@ pub const PENDING_REPLAY: &[PendingReplay] = &[
         None,
     ),
     PendingReplay::new(
+        "bind_parameter_execute_output_guid",
+        "awaited replay data: the mock returns HY000 for the unmodeled usp_parameter_guid_echo call, and the mock procedure output and Java sample are awaited before this can replay green",
+        "SQLExecute",
+        SQL_ERROR,
+        Some("HY000"),
+    ),
+    PendingReplay::new(
         "prepare_marker_in_quoted_identifiers",
         "capture deviation: SQLSRV32 treats the `?` inside a bracketed identifier as identifier text and counts 0 markers; per ADR 0043 decision 3 `[` is ordinary text for every profile, so the host counts 1 (docs/deferred.md)",
         "SQLNumParams",

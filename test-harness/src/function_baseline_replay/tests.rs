@@ -160,7 +160,6 @@ fn replayable_scenarios_are_the_expected_set() {
         "bind_parameter_execute_integer",
         "bind_parameter_execute_null",
         "bind_parameter_execute_output_binary",
-        "bind_parameter_execute_output_guid",
         "bind_parameter_execute_output_numeric",
         "bind_parameter_execute_output_value",
         "bind_parameter_execute_timestamp",
