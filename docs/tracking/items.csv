@@ -20,7 +20,6 @@ S14,issue,open,security,low,L,2026-12-27,Dependabot minor/patch updates auto-mer
 S5,issue,open,security,low,L,2026-12-27,"The policy says CI runs ""the same scan"", but CI's `cargo deny check` omits `bans`",,,PT-21,2026-12-27
 S8,issue,open,security,low,M,2026-12-27,Policy fuzz-target list omits `sql_normalize`,,,PT-26,2026-12-27
 S9,issue,open,security,low,L,2026-12-27,Detached `fuzz/Cargo.lock` and NuGet/Maven dependencies have no vulnerability/license scan,,,PT-21,2026-12-27
-T5,issue,open,concurrency,low,M,2026-12-27,`restore_connections_on` vs concurrent DBC free leaks a sidecar connection,,,PT-19,2026-12-27
 T6,issue,open,concurrency,low,M,2026-12-27,Descriptor free vs `SQLSetStmtAttr(APP_ROW_DESC/APP_PARAM_DESC)` associate race,,,PT-19,2026-12-27
 T7,issue,open,concurrency,low,M,2026-12-27,Java `scheduleIdleClose` `future[0]` publication race,,,PT-29,2026-12-27
 V11,issue,open,wire,low,M,2026-12-27,Rust/C#/Java samples ignore `max_bytes` on page-carrying requests,,,PT-31,2026-12-27
@@ -169,6 +168,7 @@ S13,issue,resolved,security,low,M,2026-12-27,"`read_material` reads the whole to
 S7,issue,resolved,security,low,M,2026-12-27,"Launch path trust checks the exe file DACL/SHA-256 only, not its parent folders",,,PT-12,2026-12-30
 T10,issue,resolved,concurrency,low,M,2026-12-27,`enumerate::establish` lacks the launcher `establishing` guard,refactor-t10-enumerate-establishing,,PT-29,2026-12-28
 T4,issue,resolved,concurrency,low,M,2026-12-27,`trace::WRITER_MUTEX` held across file I/O,T4,,PT-29,2026-12-28
+T5,issue,resolved,concurrency,low,M,2026-12-27,`restore_connections_on` vs concurrent DBC free leaks a sidecar connection,refactor-t5-restore-connections-free-race,,PT-19,2026-12-30
 T8,issue,resolved,concurrency,low,M,2026-12-27,Mock `report_line`/`record_connection_string` append race,,,PT-29,2026-12-28
 T9,issue,resolved,concurrency,low,M,2026-12-27,`Channel::reserve_notice` bypasses `stop_claim`,refactor-t9-reserve-notice-stop-claim,,PT-29,2026-12-28
 W16,issue,resolved,workflow,low,M,2026-12-27,`Get-TaskDisplayState` shows `blocked (triaging)` for settled retry-exhausted/refused,,,PT-20,2026-12-30
