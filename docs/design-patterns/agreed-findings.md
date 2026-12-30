@@ -195,7 +195,8 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
   `error`/`handles`/`info`/`result_set`) is acyclic with neutral
   `attribute_failure`, `binding`, `cursor_mode`, `descriptor_error`,
   `entry_function`, `info_error`, and `sql_types` modules.
-  Remaining: `odbc`↔`sidecar` (`functions`/`auth` refresh).
+  Remaining: `odbc`↔`sidecar` (`functions`/`auth` refresh) and the separate
+  internal `odbc` cycle `connect`↔`setup_glue`.
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M5 (matched; same
   finding, Medium). Grok lists the same cycles plus `oauth`↔`odbc`,
   `platform`↔`oauth`, `launcher`↔`odbc`, `trace`→`odbc`, and `ffi` cycles;
