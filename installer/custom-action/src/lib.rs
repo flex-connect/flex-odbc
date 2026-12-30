@@ -65,6 +65,9 @@ fn get_property(h_install: MsiHandle, name: &str) -> String {
     loop {
         let mut buffer = vec![0u16; capacity as usize];
         let mut size = capacity;
+        // SAFETY: `h_install` is the MSI install handle supplied by the
+        // running installer; `name_wide` is NUL-terminated and lives for the
+        // call; `buffer` and `size` are valid for the declared `capacity`.
         let result = unsafe {
             MsiGetPropertyW(
                 h_install,
@@ -91,17 +94,25 @@ fn get_property(h_install: MsiHandle, name: &str) -> String {
 fn set_property(h_install: MsiHandle, name: &str, value: &str) {
     let name_wide = to_wide(name);
     let value_wide = to_wide(value);
+    // SAFETY: `h_install` is the MSI install handle supplied by the running
+    // installer; both wide strings are NUL-terminated and live for the call.
     unsafe {
         MsiSetPropertyW(h_install, name_wide.as_ptr(), value_wide.as_ptr());
     }
 }
 
 fn report_error(h_install: MsiHandle, message: &str) {
+    // SAFETY: `MsiCreateRecord` takes no pointers and returns a new MSI record
+    // handle (0 on failure), which is checked below.
     let record = unsafe { MsiCreateRecord(0) };
     if record == 0 {
         return;
     }
     let message_wide = to_wide(message);
+    // SAFETY: `h_install` is the MSI install handle supplied by the running
+    // installer; `record` is a live handle from `MsiCreateRecord`;
+    // `message_wide` is NUL-terminated and lives for the calls; the record is
+    // closed once before returning.
     unsafe {
         MsiRecordSetStringW(record, 0, message_wide.as_ptr());
         MsiProcessMessage(h_install, INSTALLMESSAGE_ERROR, record);
@@ -441,6 +452,9 @@ fn read_persisted_driver_name() -> Option<String> {
     let key_path = to_wide(INSTALLER_STATE_KEY);
     let value_name = to_wide(INSTALLER_STATE_VALUE);
     let mut key: *mut c_void = std::ptr::null_mut();
+    // SAFETY: `key_path` is NUL-terminated and lives for the call;
+    // `HKEY_LOCAL_MACHINE` is a valid predefined registry key; `&mut key` is a
+    // valid out-pointer that receives the opened key handle.
     let opened = unsafe {
         RegOpenKeyExW(
             HKEY_LOCAL_MACHINE as *mut c_void,
@@ -459,6 +473,10 @@ fn read_persisted_driver_name() -> Option<String> {
         let mut buffer = vec![0u16; capacity as usize];
         let mut size = capacity * 2;
         let mut value_type: u32 = 0;
+        // SAFETY: `key` is an open registry key checked non-null above;
+        // `value_name` is NUL-terminated; `buffer` and `size` describe a valid
+        // byte buffer of `capacity * 2` bytes; `value_type` is a valid
+        // out-pointer.
         let status = unsafe {
             RegQueryValueExW(
                 key,
@@ -487,6 +505,8 @@ fn read_persisted_driver_name() -> Option<String> {
             .unwrap_or(slice.len());
         break Some(String::from_utf16_lossy(&slice[..end]));
     };
+    // SAFETY: `key` is the non-null registry key handle opened above and is
+    // closed exactly once here.
     unsafe {
         RegCloseKey(key);
     }

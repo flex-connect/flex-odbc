@@ -7,8 +7,10 @@ fuzz_target!(|data: &[u8]| {
     // Decode arbitrary bytes as little-endian u16 pairs; an odd trailing byte
     // is ignored. The normalizer must not panic or overflow the stack.
     let units: Vec<u16> = data
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
         .collect();
     let _ = normalize_units(&units);
 });

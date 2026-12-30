@@ -11,12 +11,12 @@ fuzz_target!(|data: &[u8]| {
     // text. The registry-backed ODBCINST.INI parser is not reachable without
     // the registry, so the fuzz surface is these three.
     let length = i16::try_from(data.len()).unwrap_or(i16::MAX);
-    let _ = ConnectionString::parse_bytes(data, length);
-    let _ = ConnectionString::parse_bytes(data, SQL_NTS);
+    drop(ConnectionString::parse_bytes(data, length));
+    drop(ConnectionString::parse_bytes(data, SQL_NTS));
 
     if let Ok(text) = std::str::from_utf8(data) {
-        let _ = TransportEndpoint::parse(text);
+        drop(TransportEndpoint::parse(text));
     }
 
-    let _ = Schema::parse_bytes(data);
+    drop(Schema::parse_bytes(data));
 });
