@@ -4,7 +4,6 @@ G8-7,grooming,open,architecture,high,L,2026-12-27,"the statement lifecycle is fl
 DP4,issue,open,design-patterns,medium,L,2026-12-27,Production module cycles remain in the `odbc` SCC and `config <-> odbc`,,,PT-16,2026-12-28
 DP8,issue,open,design-patterns,medium,L,2026-12-27,"FFI statement modules still hold the statement domain; `fetch.rs` and `exec.rs` exceed 3,000 lines",,,PT-22,2026-12-27
 DP9,issue,open,design-patterns,medium,L,2026-12-27,Domain code still posts diagnostics and returns `SQLRETURN` as a side effect,,,PT-22,2026-12-27
-F30,issue,open,architecture,medium,L,2026-12-27,"Host modules form production dependency cycles (`oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `config`↔`odbc`/`setup_engine`, `trace`↔`odbc`)",,,PT-16,2026-12-27
 G7-12,grooming,open,workflow,medium,L,2026-12-27,the primary-checkout guard covers only Edit/Write and fails open,,,"PT-06, PT-21",2026-12-27
 G7-13,grooming,open,workflow,medium,L,2026-12-27,permission deny rules are prefix-based and the committed allow list is broad,,,"PT-06, PT-21",2026-12-27
 G7-17,grooming,open,workflow,medium,L,2026-12-27,no fast in-loop feedback and no turn budgets,,,"PT-06, PT-21",2026-12-27
@@ -125,6 +124,7 @@ DP11,issue,resolved,design-patterns,medium,L,2026-12-27,"Mock sidecar `mod.rs` i
 DP2,issue,resolved,design-patterns,medium,L,2026-12-27,"`Connection` lifecycle is split across four atomics, two mutexes, and `ConnectCancel`; no connection state enum",,,PT-22,2026-12-28
 DP3,issue,resolved,design-patterns,medium,L,2026-12-27,"`setup_engine/dialog.rs` is a 7,409-line god module mixing dialog model, Win32 adapter, and test hooks",,,PT-23,2026-12-29
 F26,issue,resolved,architecture,medium,L,2026-12-27,ANSI whole-character truncation re-encodes the growing prefix per character (O(n²)) on sidecar-controlled descriptor text,,,PT-18,2026-12-29
+F30,issue,resolved,architecture,medium,L,2026-12-27,"Host modules form production dependency cycles (`oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `config`↔`odbc`/`setup_engine`, `trace`↔`odbc`)",,,PT-16,2026-12-30
 F31,issue,resolved,architecture,medium,M,2026-12-27,`CursorGuard` takes the cursor out of `StmtState` and `restore_cursor` can overwrite a state change made during a fetch,,,PT-08,2026-12-29
 F32,issue,resolved,architecture,medium,M,2026-12-27,"The default `tsql` profile unwraps `{fn ...}` without Appendix E renames, so ODBC scalar function names reach the sidecar",,,PT-09,2026-12-29
 G3-2,grooming,resolved,memory,medium,M,2026-12-27,`release_cursor` keeps the dead cursor's page after a fatal transport failure,G3-2,,PT-08,2026-12-29
