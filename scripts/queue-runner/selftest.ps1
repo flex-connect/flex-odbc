@@ -3975,6 +3975,16 @@ function Invoke-ToolingSelfTests {
 
     $contributingPlan = Get-TriageGatePlan @('CONTRIBUTING.md')
     Assert-TlEqual ([string]$contributingPlan.Kind) 'full' 'triage-gate-scope' 'CONTRIBUTING.md is a full change'
+
+    foreach ($rustSurfaceDoc in @(
+            'sdk/README.md',
+            'test-harness/README.md',
+            'samples/rust-sample/README.md')) {
+        $surfaceDocPlan = Get-TriageGatePlan @($rustSurfaceDoc)
+        Assert-TlEqual ([string]$surfaceDocPlan.Kind) 'full' 'triage-gate-scope' "$rustSurfaceDoc under a Rust-surface directory is a full change"
+        $surfaceDocScriptsPlan = Get-TriageGatePlan @('scripts/gate.ps1', $rustSurfaceDoc)
+        Assert-TlEqual ([string]$surfaceDocScriptsPlan.Kind) 'full' 'triage-gate-scope' "$rustSurfaceDoc with a script is a full change"
+    }
     Write-Host 'PASS triage-gate-scope'
 
     # --- triage-gate-refusal-detail ----------------------------------------

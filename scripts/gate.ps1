@@ -262,6 +262,26 @@ function Write-GateCache {
     [System.IO.File]::WriteAllText((Get-GateCachePath $RepoRoot), $json, [System.Text.UTF8Encoding]::new($false))
 }
 
+# Skip-path cache update. Returns 'written', 'skipped' (the cache-write
+# decision says preserve), or 'no-tree' (a write was intended but the working
+# tree id is empty; callers warn and fail closed).
+function Update-DocsOnlyGateCache {
+    param(
+        $Reuse,
+        $Cache,
+        [string]$RepoRoot,
+        [string]$Commit,
+        [string]$Tree,
+        [bool]$Sequential
+    )
+
+    if (-not (Test-WriteDocsOnlyGateCache -Reuse $Reuse -Cache $Cache)) { return 'skipped' }
+    if (-not $Tree) { return 'no-tree' }
+    $rustRan = [bool]($Reuse.Reuse -and (Get-GateCacheRustGreen $Cache))
+    Write-GateCache -RepoRoot $RepoRoot -Commit $Commit -Tree $Tree -RustRan $rustRan -Sequential $Sequential
+    return 'written'
+}
+
 # The tree id of the working tree (HEAD plus tracked and untracked non-ignored
 # changes), computed through a temporary index so the real index is untouched.
 # Empty string means the tree could not be computed; callers fail closed.
@@ -909,6 +929,21 @@ function Invoke-GateSelfTests {
     $writeTierFresh = Test-WriteDocsOnlyGateCache -Reuse ([pscustomobject]@{ Reuse = $false; SkipRust = $true }) -Cache $null
     Assert-Gate 'scripts-only-cache-when-no-green' $writeTierFresh 'a scripts-only skip with no green cache may write rust=false'
 
+    Assert-Gate 'working-tree-id-empty-root' ((Get-WorkingTreeId '') -eq '') 'an empty repo root must yield an empty working tree id'
+    $skipCacheTemp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-skip-cache-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $skipCacheTemp -Force | Out-Null
+    try {
+        $skipCachePath = Get-GateCachePath $skipCacheTemp
+        $skipNoTree = Update-DocsOnlyGateCache -Reuse ([pscustomobject]@{ Reuse = $false }) -Cache $null -RepoRoot $skipCacheTemp -Commit 'eee' -Tree '' -Sequential $false
+        Assert-Gate 'skip-cache-empty-tree-suppresses-write' ($skipNoTree -eq 'no-tree' -and -not (Test-Path -LiteralPath $skipCachePath)) 'an empty tree id must suppress the skip-path cache write'
+        $skipPreserve = Update-DocsOnlyGateCache -Reuse ([pscustomobject]@{ Reuse = $false }) -Cache $cache -RepoRoot $skipCacheTemp -Commit 'eee' -Tree '' -Sequential $false
+        Assert-Gate 'skip-cache-preserve-ignores-empty-tree' ($skipPreserve -eq 'skipped' -and -not (Test-Path -LiteralPath $skipCachePath)) 'a preserved green cache must not warn or write on an empty tree id'
+        $skipWritten = Update-DocsOnlyGateCache -Reuse ([pscustomobject]@{ Reuse = $false }) -Cache $null -RepoRoot $skipCacheTemp -Commit 'eee' -Tree 'ttt' -Sequential $false
+        Assert-Gate 'skip-cache-writes-with-tree' ($skipWritten -eq 'written' -and (Test-Path -LiteralPath $skipCachePath)) 'a skip with no green cache and a tree id writes the cache'
+    } finally {
+        Remove-Item -LiteralPath $skipCacheTemp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
     # --- cache round-trip with tiers.rust ---
     $cacheTemp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-gate-cache-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $cacheTemp -Force | Out-Null
@@ -1151,10 +1186,8 @@ try {
         if ($null -ne $scriptPlan) {
             Invoke-ScriptSelfTests -Plan $scriptPlan -RepoRoot $RepoRoot -ScriptDir $PSScriptRoot
         }
-        if ((Test-WriteDocsOnlyGateCache -Reuse $reuse -Cache $cache) -and $workTree) {
-            $rustRan = [bool]($reuse.Reuse -and (Get-GateCacheRustGreen $cache))
-            Write-GateCache -RepoRoot $RepoRoot -Commit $headCommit -Tree $workTree -RustRan $rustRan -Sequential ([bool]$Sequential)
-        } elseif (-not $workTree) {
+        $cacheOutcome = Update-DocsOnlyGateCache -Reuse $reuse -Cache $cache -RepoRoot $RepoRoot -Commit $headCommit -Tree $workTree -Sequential ([bool]$Sequential)
+        if ($cacheOutcome -eq 'no-tree') {
             Write-Host "Working tree id unavailable; not updating the gate cache." -ForegroundColor Yellow
         }
         return

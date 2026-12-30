@@ -587,8 +587,13 @@ function Get-TriageGatePlan([string[]]$Paths) {
         return [pscustomobject]@{ Kind = 'full'; TimeoutMinutes = 20; Command = $gateCommand }
     }
     # Mirror scripts/gate.ps1 Test-DocsOnly: docs/ and *.md outside the tooling
-    # and configuration directories, minus docs files that Rust tests read.
+    # and configuration directories, minus docs files that Rust tests read and
+    # any path under a Rust-surface directory.
     $docsOnly = $true
+    $rustSurfacePrefixes = @(
+        'sdk/', 'crates/', 'proto/', 'test-harness/',
+        'samples/rust-sample/', 'test-data/', 'config/'
+    )
     $rustDocs = @(
         'docs/developer/sidecar-guide.md',
         'docs/developer/grpc-deployment.md',
@@ -605,6 +610,12 @@ function Get-TriageGatePlan([string[]]$Paths) {
     )
     foreach ($path in $paths) {
         if ($rustDocs -contains $path -or $path -like 'docs/deferred/archive/*') {
+            $docsOnly = $false
+            break
+        }
+        if (@($rustSurfacePrefixes | Where-Object {
+                    $path.StartsWith($_, [System.StringComparison]::Ordinal)
+                }).Count -gt 0) {
             $docsOnly = $false
             break
         }
@@ -626,6 +637,12 @@ function Get-TriageGatePlan([string[]]$Paths) {
     $scriptsOnly = $true
     $hasScripts = $false
     foreach ($path in $paths) {
+        if (@($rustSurfacePrefixes | Where-Object {
+                    $path.StartsWith($_, [System.StringComparison]::Ordinal)
+                }).Count -gt 0) {
+            $scriptsOnly = $false
+            break
+        }
         if ($path -like 'scripts/*') {
             $hasScripts = $true
             continue
