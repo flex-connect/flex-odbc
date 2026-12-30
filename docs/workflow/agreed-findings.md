@@ -448,7 +448,9 @@ through the normal roles; this task does not queue follow-ups (the dependent
   that run once; otherwise waits within bounded budgets", or add a bounded
   rerun.
 - Scope: one docs-only PR (or one PR in `delivery.ps1` plus a self-test).
-- Status: open (new, W15).
+- Status: fixed (2026-12-30, task W15): `docs/ai-assisted-development.md` §9
+  CI-flake row now says the runner dismisses a CodeQL-only failure and reruns
+  that run once, otherwise waits within bounded budgets; no code change.
 
 ### W16 — low — `Get-TaskDisplayState` shows `blocked (triaging)` for settled retry-exhausted/refused
 
@@ -755,19 +757,17 @@ candidates); they were not findings.
 ## Suggested order
 
 Ranked by risk to the workflow (a broken invariant or trust boundary first).
-Closed findings (W1–W6, W8, W10–W14, W25) are omitted; W5's residual is W9/W21.
+Closed findings (W1–W6, W8, W10–W15, W25) are omitted; W5's residual is W9/W21.
 
-1. W15 — documented mechanism absent; `Wait-ForChecks` has no general
-   failed-run rerun.
-2. W7 — event table drift (still open; partial).
-3. W9 — stale apply-record anchors (still open).
-4. W22 — refusal gap; a triage fix can touch the CodeQL dismissal policy.
-5. W16 — display state says triaging after triage is settled.
-6. W17 — event-log mappings missing for four events.
-7. W20 — agent file describes the wrong follow-up mode.
-8. W19 — guard documentation omits the `operator-fixed` exception.
-9. W18 — log example and comment contradict `Format-LogLine`.
-10. W21 — stale staging text in `queue-lanes.md`.
+1. W7 — event table drift (still open; partial).
+2. W9 — stale apply-record anchors (still open).
+3. W22 — refusal gap; a triage fix can touch the CodeQL dismissal policy.
+4. W16 — display state says triaging after triage is settled.
+5. W17 — event-log mappings missing for four events.
+6. W20 — agent file describes the wrong follow-up mode.
+7. W19 — guard documentation omits the `operator-fixed` exception.
+8. W18 — log example and comment contradict `Format-LogLine`.
+9. W21 — stale staging text in `queue-lanes.md`.
 
 ## Grok review intake (2026-12-18)
 
@@ -1329,7 +1329,7 @@ other than W5 and W11.
 | W12 | medium | Conflict-repair brief carries raw task JSON, bypassing `Remove-CredentialText` (fixed) | none — ours-only |
 | W13 | medium | `Get-TriageGatePlan` docs-only mirror omits `CLAUDE.md` (fixed) | none — ours-only |
 | W14 | medium | `Get-PrFollowUpDeniedTools` misses `MultiEdit`/`NotebookEdit` and `git worktree` (fixed) | none — ours-only |
-| W15 | medium | `Wait-ForChecks` has no general failed-run rerun (open) | none — ours-only |
+| W15 | medium | `Wait-ForChecks` has no general failed-run rerun (fixed) | none — ours-only |
 | W16 | low | `Get-TaskDisplayState` shows `blocked (triaging)` for settled retry-exhausted/refused (open) | none — ours-only |
 | W17 | low | `Get-EventLogFields` missing mappings for four events (open) | none — ours-only |
 | W18 | low | `queue-progress.md` log example pads the stage; `Format-LogLine` pads only the actor (open) | none — ours-only |
