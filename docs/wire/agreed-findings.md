@@ -38,7 +38,7 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
 
 ## Accepted findings
 
-### V1 — medium — `V-PROTO` — `code-path` — open
+### V1 — medium — `V-PROTO` — `code-path` — resolved
 
 - **Evidence.** `proto/auth.proto:95-101` (`ApiKeyAuth` has only `name = 1`,
   `value = 2`; no `reserved 3;`); `crates/flex-odbc-proto/tests/schema_compat.rs:214-228,271-287`
@@ -54,7 +54,7 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
 - **Smallest proposed fix.** Add `reserved 3;` (and optionally
   `reserved "location";`) to `ApiKeyAuth` in `proto/auth.proto`.
 - **Scope.** One reviewable PR (proto only).
-- **Status.** open.
+- **Status.** resolved (2026-12-30, task V1). `ApiKeyAuth` in `proto/auth.proto` now reserves field 3 and name `"location"`, so a future field 3 cannot be read by an old decoder as the removed `ApiKeyLocation`.
 
 ### V2 — medium — `V-PARITY` — `code-path` — open
 
