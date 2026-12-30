@@ -66,7 +66,8 @@ internal sealed class CancelToken : ICancelToken
 /// <summary>One in-flight call's signal and its cancellation token.</summary>
 internal sealed record InFlightCall(
     TaskCompletionSource<bool> Signal,
-    CancelToken Token);
+    CancelToken Token,
+    bool Data);
 
 /// <summary>Creates one application session per accepted channel.</summary>
 internal interface ISessionFactory
@@ -83,6 +84,37 @@ internal enum CallOutcomeKind
     Reply,
     Closed,
     Panicked,
+}
+
+internal enum BeginCallStatus
+{
+    Started,
+    DuplicateId,
+    Busy,
+}
+
+internal readonly struct BeginCallResult
+{
+    private BeginCallResult(BeginCallStatus status, CallRegistration? registration)
+    {
+        Status = status;
+        Registration = registration;
+    }
+
+    public BeginCallStatus Status { get; }
+
+    public CallRegistration? Registration { get; }
+
+    public static BeginCallResult Started(CallRegistration registration)
+    {
+        return new BeginCallResult(BeginCallStatus.Started, registration);
+    }
+
+    public static BeginCallResult DuplicateId { get; } =
+        new BeginCallResult(BeginCallStatus.DuplicateId, null);
+
+    public static BeginCallResult Busy { get; } =
+        new BeginCallResult(BeginCallStatus.Busy, null);
 }
 
 internal readonly struct CallOutcome
@@ -121,6 +153,7 @@ internal sealed class SessionSlot
     private ISessionHandler? handler;
     private int closed;
     private int connected;
+    private bool dataBusy;
     private long lastActivityTicks = Environment.TickCount64;
 
     public SessionSlot(ISessionHandler handler)
@@ -147,33 +180,51 @@ internal sealed class SessionSlot
 
     /// <summary>
     /// Register an in-flight request id with its cancellation signal and token.
-    /// A duplicate in-flight id is rejected instead of overwriting.
+    /// A duplicate in-flight id is rejected instead of overwriting, and a
+    /// second data request is rejected while another data request is in flight.
     /// </summary>
-    public CallRegistration? BeginCall(ulong requestId)
+    public BeginCallResult BeginCall(ulong requestId, bool data)
     {
         var signal = new TaskCompletionSource<bool>(
             TaskCreationOptions.RunContinuationsAsynchronously);
-        var call = new InFlightCall(signal, new CancelToken());
-        if (!inFlight.TryAdd(requestId, call))
+        var call = new InFlightCall(signal, new CancelToken(), data);
+        lock (stateLock)
         {
-            return null;
+            if (inFlight.ContainsKey(requestId))
+            {
+                return BeginCallResult.DuplicateId;
+            }
+            if (data && dataBusy)
+            {
+                return BeginCallResult.Busy;
+            }
+            inFlight[requestId] = call;
+            if (data)
+            {
+                dataBusy = true;
+            }
         }
-        return new CallRegistration(this, requestId, call);
+        return BeginCallResult.Started(new CallRegistration(this, requestId, call));
     }
 
     /// <summary>
     /// Trip an in-flight target's cancellation token and signal it; true when
-    /// it was still in flight.
+    /// it was still in flight. The entry stays registered until the handler
+    /// really returns, so the data slot stays busy after a cancel.
     /// </summary>
     public bool Cancel(ulong targetRequestId)
     {
-        if (inFlight.TryRemove(targetRequestId, out InFlightCall? call))
+        InFlightCall? call;
+        lock (stateLock)
         {
-            call.Token.Cancel();
-            call.Signal.TrySetResult(true);
-            return true;
+            if (!inFlight.TryGetValue(targetRequestId, out call))
+            {
+                return false;
+            }
         }
-        return false;
+        call.Token.Cancel();
+        call.Signal.TrySetResult(true);
+        return true;
     }
 
     /// <summary>
@@ -248,7 +299,13 @@ internal sealed class SessionSlot
 
     internal void RemoveInFlight(ulong requestId)
     {
-        inFlight.TryRemove(requestId, out _);
+        lock (stateLock)
+        {
+            if (inFlight.TryRemove(requestId, out InFlightCall? call) && call.Data)
+            {
+                dataBusy = false;
+            }
+        }
     }
 
     private void CloseLocked()
@@ -267,8 +324,8 @@ internal sealed class SessionSlot
     }
 }
 
-/// <summary>Removes a call's in-flight entry when disposed.</summary>
-internal sealed class CallRegistration : IDisposable
+/// <summary>Removes a call's in-flight entry when released.</summary>
+internal sealed class CallRegistration
 {
     private readonly SessionSlot slot;
     private readonly ulong requestId;
@@ -287,7 +344,8 @@ internal sealed class CallRegistration : IDisposable
     /// <summary>The token a handler observes while this call runs.</summary>
     public CancelToken Token { get; }
 
-    public void Dispose()
+    /// <summary>Removes the in-flight entry once the handler has returned.</summary>
+    public void Release()
     {
         slot.RemoveInFlight(requestId);
     }
