@@ -299,10 +299,14 @@ impl SetupProvider {
         let guard = crate::platform::security::check_launch_path_dacl_guard(&self.command.program)
             .map_err(|reason| ProviderError::LaunchPath { reason })?;
         if let Some(expected) = self.sha256 {
-            let digest = crate::platform::file_sha256(&self.command.program).map_err(|_| {
-                ProviderError::LaunchPath {
-                    reason: "the file could not be read for the SHA-256 check",
-                }
+            // Hash the held executable handle on Windows (ADR 0042 decision
+            // 4); the path is only reopened on non-Windows builds.
+            #[cfg(windows)]
+            let digest_result = guard.sha256();
+            #[cfg(not(windows))]
+            let digest_result = crate::platform::file_sha256(&self.command.program);
+            let digest = digest_result.map_err(|_| ProviderError::LaunchPath {
+                reason: "the file could not be read for the SHA-256 check",
             })?;
             if digest != expected {
                 return Err(ProviderError::LaunchPath {

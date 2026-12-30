@@ -16,6 +16,7 @@ use std::path::{Component, Path, Prefix};
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, HANDLE, LocalFree};
+use windows_sys::Win32::Globalization::CompareStringOrdinal;
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
     ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetLengthSid, GetTokenInformation,
@@ -39,8 +40,6 @@ const WRITE_OWNER: u32 = 0x0008_0000;
 const READ_CONTROL: u32 = 0x0002_0000;
 /// `FILE_READ_ATTRIBUTES` access right.
 const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
-/// `FILE_READ_DATA`/`FILE_LIST_DIRECTORY` access right.
-const FILE_READ_DATA: u32 = 0x0000_0001;
 /// `FILE_WRITE_DATA` file access right.
 const FILE_WRITE_DATA: u32 = 0x0000_0002;
 /// `FILE_APPEND_DATA` file access right.
@@ -210,6 +209,10 @@ pub(crate) fn check_launch_path_dacl_guard(path: &Path) -> Result<LaunchPathGuar
     let current_user = current_user_sid().ok_or(UNVERIFIABLE)?;
     check_launch_file_handle(file.raw(), &current_user, &normalized)?;
     let parent = walk_launch_directories(&normalized.directories, &current_user)?;
+    // Re-verify the held executable after the immediate-parent handle is
+    // held, so a parent swapped between the first check and the directory
+    // walk is refused (ADR 0042 decision 2).
+    check_launch_file_handle(file.raw(), &current_user, &normalized)?;
     Ok(LaunchPathGuard {
         file,
         _parent: parent,
@@ -227,7 +230,7 @@ fn check_launch_file_handle(
         return Err(UNVERIFIABLE);
     }
     let final_path = final_path(handle).ok_or(UNVERIFIABLE)?;
-    if !wide_eq_ignore_ascii_case(strip_verbatim_prefix(&final_path), &normalized.full) {
+    if !wide_eq_ignore_case(strip_verbatim_prefix(&final_path), &normalized.full) {
         return Err(UNVERIFIABLE);
     }
     let descriptor = SecurityDescriptor::read(handle).ok_or(UNVERIFIABLE)?;
@@ -397,20 +400,21 @@ fn strip_verbatim_prefix(path: &[u16]) -> &[u16] {
     }
 }
 
-/// ASCII case-insensitive comparison of two wide paths.
-fn wide_eq_ignore_ascii_case(left: &[u16], right: &[u16]) -> bool {
-    fn upper(value: u16) -> u16 {
-        if (u16::from(b'a')..=u16::from(b'z')).contains(&value) {
-            value - 32
-        } else {
-            value
-        }
+/// Full case-insensitive comparison of two wide paths (`CompareStringOrdinal`
+/// with `bIgnoreCase`).
+fn wide_eq_ignore_case(left: &[u16], right: &[u16]) -> bool {
+    const CSTR_EQUAL: i32 = 2;
+    let Ok(left_len) = i32::try_from(left.len()) else {
+        return false;
+    };
+    let Ok(right_len) = i32::try_from(right.len()) else {
+        return false;
+    };
+    // SAFETY: both slices are valid for their stated lengths; `1` sets
+    // `bIgnoreCase`.
+    unsafe {
+        CompareStringOrdinal(left.as_ptr(), left_len, right.as_ptr(), right_len, 1) == CSTR_EQUAL
     }
-    left.len() == right.len()
-        && left
-            .iter()
-            .zip(right.iter())
-            .all(|(a, b)| upper(*a) == upper(*b))
 }
 
 /// The SID location within an access-allowed ACE.
@@ -582,7 +586,7 @@ fn open_directory_wide(wide: &[u16]) -> Option<FileHandle> {
     let raw = unsafe {
         CreateFileW(
             wide.as_ptr(),
-            READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_READ_DATA,
+            READ_CONTROL | FILE_READ_ATTRIBUTES,
             FILE_SHARE_READ,
             ptr::null(),
             OPEN_EXISTING,

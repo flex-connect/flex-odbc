@@ -143,6 +143,11 @@ pub fn child_exited(child: &mut std::process::Child) -> bool {
 }
 
 /// Stream the file at `path` through SHA-256 and return the 32-byte digest.
+///
+/// On Windows the launch-path checks hash the held handle (`handle_sha256`)
+/// instead of reopening the path (ADR 0042 decision 4); this helper remains
+/// for non-Windows builds and tests.
+#[cfg(any(not(windows), test))]
 pub(crate) fn file_sha256(path: &Path) -> std::io::Result<[u8; 32]> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
