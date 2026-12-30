@@ -8,7 +8,7 @@ use crate::odbc::descriptor::Descriptor;
 use crate::odbc::domain::Column;
 
 use crate::ipc::grpc::MAX_MESSAGE_SIZE;
-use crate::odbc::diag::{DiagRecord, DiagSink, INVALID_LENGTH_MESSAGE};
+use crate::odbc::diag::{DiagRecord, DiagSink, INVALID_LENGTH_MESSAGE, MAX_RECORDS};
 
 /// Which bulk operation a request carries.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -836,6 +836,7 @@ fn write_fetched_row(
     row: &Row,
     element_index: usize,
     row_number: usize,
+    row_diags: &DiagSink,
 ) -> RowOutcome {
     if !layout.retrieve_data {
         return RowOutcome::Success;
@@ -845,7 +846,6 @@ fn write_fetched_row(
     } else {
         layout.bind_offset
     };
-    let row_diags = DiagSink::new();
     let outcome = {
         let cursor = CursorGuard::take(stmt);
         let Some(result_set) = cursor.as_ref() else {
@@ -856,10 +856,11 @@ fn write_fetched_row(
             );
             return RowOutcome::Error;
         };
+        row_diags.reset_for_row(MAX_RECORDS);
         // SAFETY: the bound buffers are the application's SQLBindCol contract.
         unsafe {
             result_set.write_bound_row(
-                &row_diags,
+                row_diags,
                 row,
                 &layout.bindings,
                 BoundRowLayout {
@@ -873,7 +874,7 @@ fn write_fetched_row(
             )
         }
     };
-    for mut record in row_diags.records() {
+    for mut record in row_diags.take_records() {
         record.row_number = row_number as i64;
         let severity = if record.state_str().starts_with("01") {
             Severity::Warning
@@ -1148,6 +1149,8 @@ fn apply_bulk_operation(
     if top_warning {
         let _ = handle_operation(stmt.diags(), operation);
     }
+    // One scratch sink serves every fetched row of this operation.
+    let row_diags = DiagSink::new();
     if operation.bulk_rows.len() != sent.len() {
         stmt.diags().set(
             SqlState::GeneralError,
@@ -1171,15 +1174,15 @@ fn apply_bulk_operation(
             continue;
         }
         let result_warning = post_success_diagnostics(stmt, result, row_number);
-        let Some(mark) = row_result_mark(
+        let row_context = RowResultContext {
             stmt,
             layout,
             kind,
-            sent_row,
-            result,
-            row_number,
-            result_warning,
-        ) else {
+            row_diags: &row_diags,
+        };
+        let Some(mark) =
+            row_result_mark(&row_context, sent_row, result, row_number, result_warning)
+        else {
             outcomes[sent_row.element_index] = Some(RowMark {
                 status: SQL_ROW_ERROR,
                 class: RowClass::Error,
@@ -1220,15 +1223,27 @@ fn row_mark(status: SQLUSMALLINT, warning: bool) -> RowMark {
 /// Apply one successful `BulkRowResult` to the host state and return its row
 /// status mark. Returns `None` after recording `HY000` when a refresh result
 /// omits its row.
-fn row_result_mark(
-    stmt: &handles::Statement,
-    layout: &BulkLayout,
+/// Shared inputs for mapping one successful bulk row result.
+struct RowResultContext<'a> {
+    stmt: &'a handles::Statement,
+    layout: &'a BulkLayout,
     kind: BulkKind,
+    row_diags: &'a DiagSink,
+}
+
+fn row_result_mark(
+    context: &RowResultContext<'_>,
     sent_row: &SentRow,
     result: &BulkRowResult,
     row_number: usize,
     result_warning: bool,
 ) -> Option<RowMark> {
+    let RowResultContext {
+        stmt,
+        layout,
+        kind,
+        row_diags,
+    } = *context;
     match kind {
         BulkKind::Add => {
             write_bookmark_back(layout, sent_row.element_index, result.bookmark);
@@ -1253,7 +1268,14 @@ fn row_result_mark(
                 );
                 return None;
             };
-            match write_fetched_row(stmt, layout, row, sent_row.element_index, row_number) {
+            match write_fetched_row(
+                stmt,
+                layout,
+                row,
+                sent_row.element_index,
+                row_number,
+                row_diags,
+            ) {
                 RowOutcome::Error => {
                     let absolute = if kind == BulkKind::FetchByBookmark {
                         sent_row.bookmark as usize

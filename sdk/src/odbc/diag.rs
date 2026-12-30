@@ -556,6 +556,24 @@ impl DiagSink {
         self.lock().cap = cap.max(MAX_RECORDS);
     }
 
+    /// Clear the sink for one row of a multi-row operation and set its
+    /// retained-record cap in one lock.
+    pub fn reset_for_row(&self, cap: usize) {
+        let mut state = self.lock();
+        state.records.clear();
+        state.last_return_code = SQL_SUCCESS;
+        state.cap = cap.max(MAX_RECORDS);
+    }
+
+    /// Drain the sink's records in order, oldest first, in one lock.
+    pub fn take_records(&self) -> Vec<DiagRecord> {
+        let mut state = self.lock();
+        if state.records.is_empty() {
+            return Vec::new();
+        }
+        state.records.drain(..).collect()
+    }
+
     /// Replace all records with a single one.
     pub fn set(
         &self,
