@@ -4,8 +4,8 @@ use super::*;
 use std::sync::Arc;
 
 use crate::odbc::convert::types::{SQL_C_BINARY, SQL_C_CHAR, SQL_C_WCHAR};
-use crate::odbc::descriptor::Descriptor;
 use crate::odbc::domain::Column;
+use crate::odbc::handles::Descriptor;
 
 use crate::ipc::grpc::MAX_MESSAGE_SIZE;
 use crate::odbc::diag::{DiagRecord, DiagSink, INVALID_LENGTH_MESSAGE, MAX_RECORDS};
@@ -118,6 +118,7 @@ impl RowFailure {
 /// The ARD bindings and bookmark layout snapshotted for one bulk call.
 struct BulkLayout {
     ard: Arc<Descriptor>,
+    interval_precisions: Vec<crate::odbc::convert::interval::IntervalPrecision>,
     bindings: Vec<(usize, ColumnBinding)>,
     columns: Vec<Column>,
     bind_type: SQLLEN,
@@ -130,6 +131,7 @@ struct BulkLayout {
 impl BulkLayout {
     fn capture(stmt: &handles::Statement) -> Self {
         let ard = stmt.effective_ard();
+        let interval_precisions = handles::ard_interval_precisions(&ard);
         let bindings = ard.bound_columns();
         let bind_type = ard.bind_type();
         let bind_offset = if bind_type > 0 && !bindings.is_empty() {
@@ -144,6 +146,7 @@ impl BulkLayout {
         let bookmark_binding = ard.bookmark_binding(bookmark_mode);
         Self {
             ard,
+            interval_precisions,
             bindings,
             columns: stmt.result_columns(),
             bind_type,
@@ -868,7 +871,7 @@ fn write_fetched_row(
                     offset: bind_offset,
                     row_index: element_index,
                     bookmark: layout.bookmark_binding,
-                    ard: Some(layout.ard.as_ref()),
+                    interval_precisions: Some(&layout.interval_precisions),
                 },
                 stmt.attributes().max_length(),
             )

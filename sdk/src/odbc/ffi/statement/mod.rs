@@ -9,6 +9,7 @@ use flex_odbc_proto::{
 };
 
 use crate::odbc::attributes::{AttributeSet, AttributeValue, CursorCapabilities};
+use crate::odbc::binding::{ColumnBinding, NUMERIC_SOURCE_PRECISION_DEFAULT, ParameterBinding};
 use crate::odbc::convert::parameter;
 use crate::odbc::convert::types::{
     CType, SQL_APD_TYPE, SQL_ARD_TYPE, SQL_BINARY, SQL_C_WCHAR, SQL_CHAR, SQL_DATE, SQL_DECIMAL,
@@ -21,9 +22,8 @@ use crate::odbc::convert::types::{
     SQL_WLONGVARCHAR, SQL_WVARCHAR, is_known_sql_type,
 };
 use crate::odbc::descriptor::{
-    ColumnBinding, DescriptorFieldValue, DescriptorFieldValueKind, DescriptorKind,
-    DescriptorSetError, NUMERIC_SOURCE_PRECISION_DEFAULT, ParameterBinding, ParameterMetadata,
-    is_header_field, set_field_value_kind,
+    DescriptorFieldValue, DescriptorFieldValueKind, DescriptorKind, DescriptorSetError,
+    ParameterMetadata, is_header_field, set_field_value_kind,
 };
 use crate::odbc::diag::{STRING_TRUNCATED_MESSAGE, Severity, SqlState};
 use crate::odbc::error::{OdbcError, SqlOk};
@@ -379,7 +379,6 @@ mod tests {
     };
     use super::fetch::set_pos;
     use super::*;
-    use crate::odbc::attributes;
     use crate::odbc::convert::types::{
         SQL_C_DATE, SQL_C_LONG, SQL_C_SHORT, SQL_C_SLONG, SQL_C_TIME, SQL_C_TIMESTAMP,
         SQL_C_TINYINT, SQL_CODE_DATE, SQL_CODE_TIME, SQL_CODE_TIMESTAMP, SQL_DATETIME, SQL_INTEGER,
@@ -763,7 +762,7 @@ mod tests {
             stmt.restore_cursor(result, generation);
         }
         let mut status = [SQL_ROW_SUCCESS; 1];
-        attributes::set_row_status_ptr(stmt.ird(), status.as_mut_ptr() as usize);
+        handles::set_row_status_ptr(stmt.ird(), status.as_mut_ptr() as usize);
 
         // 0x1_0001 would truncate to row 1 with a 16-bit parameter; the full
         // width reaches the rowset bounds check and is HY107.

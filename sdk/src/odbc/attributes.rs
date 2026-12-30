@@ -26,39 +26,10 @@
 use std::sync::atomic::{AtomicIsize, AtomicU8, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use crate::odbc::descriptor::Descriptor;
-use crate::odbc::result_set::{BookmarkMode, CursorType};
+use crate::odbc::cursor_mode::{BookmarkMode, CursorType};
 use crate::odbc::*;
-use crate::odbc_types::MAX_ROW_ARRAY_SIZE;
 
-impl AttributeError {
-    /// The SQLSTATE the reference assigns to this failure.
-    pub fn sql_state(&self) -> &'static str {
-        match self {
-            Self::Unknown(_) | Self::ReadOnly(_) => "HY092",
-            Self::Unsupported(_) => "HYC00",
-            Self::InvalidValue(_) => "HY024",
-        }
-    }
-
-    /// The diagnostic message for this failure.
-    pub fn message(&self) -> String {
-        match self {
-            Self::Unknown(attribute) => {
-                format!("Invalid attribute/option identifier: {attribute}")
-            }
-            Self::Unsupported(what) => {
-                format!("Optional feature not implemented: {what}")
-            }
-            Self::InvalidValue(detail) => {
-                format!("Invalid attribute value: {detail}")
-            }
-            Self::ReadOnly(detail) => {
-                format!("Invalid attribute/option identifier: {detail}")
-            }
-        }
-    }
-}
+pub use crate::odbc::attribute_failure::AttributeError;
 
 /// A value an attribute read returns.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,20 +48,6 @@ pub enum AttributeSet {
     /// The driver cannot honor the requested value, so it substitutes a similar
     /// one; the call returns `SQL_SUCCESS_WITH_INFO`/`01S02`.
     Substituted(&'static str),
-}
-
-/// Why an attribute set or get failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AttributeError {
-    /// The identifier is not an attribute this driver defines (`HY092`).
-    Unknown(SQLINTEGER),
-    /// The attribute is defined and the value is legal, but the driver does not
-    /// implement its behavior (`HYC00`).
-    Unsupported(&'static str),
-    /// The attribute is defined but the value is not legal (`HY024`).
-    InvalidValue(String),
-    /// The attribute is defined but read-only (`HY092`).
-    ReadOnly(&'static str),
 }
 
 /// The cursor capabilities the connected sidecar advertised, as the
@@ -138,148 +95,6 @@ pub fn value_width(attribute: SQLINTEGER) -> usize {
         | SQL_ATTR_PARAMS_PROCESSED_PTR => std::mem::size_of::<SQLPOINTER>(),
         _ => std::mem::size_of::<SQLUINTEGER>(),
     }
-}
-
-/// Validate and store `SQL_ATTR_ROW_BIND_TYPE` in the statement's ARD header
-/// `SQL_DESC_BIND_TYPE`.
-///
-/// `SQL_BIND_BY_COLUMN` (0) selects column-wise binding and any positive value
-/// is a row-wise element size; a negative value is `HY024` and leaves the
-/// stored header unchanged.
-pub(crate) fn set_row_bind_type(
-    ard: &Descriptor,
-    value: isize,
-) -> Result<AttributeSet, AttributeError> {
-    if value < 0 {
-        return Err(AttributeError::InvalidValue(
-            "SQL_ATTR_ROW_BIND_TYPE must be SQL_BIND_BY_COLUMN or a row size".to_owned(),
-        ));
-    }
-    ard.set_bind_type(value as SQLLEN);
-    Ok(AttributeSet::Applied)
-}
-
-/// Store `SQL_ATTR_ROW_BIND_OFFSET_PTR` in the statement's ARD header
-/// `SQL_DESC_BIND_OFFSET_PTR`; a null pointer clears it.
-pub(crate) fn set_row_bind_offset_ptr(ard: &Descriptor, pointer: usize) {
-    ard.set_bind_offset_ptr(pointer);
-}
-
-/// Validate and store `SQL_ATTR_ROW_ARRAY_SIZE` in the statement's ARD header
-/// `SQL_DESC_ARRAY_SIZE`.
-///
-/// A native value in `1..=MAX_ROW_ARRAY_SIZE` is honored; 0 (including a null
-/// `ValuePtr`), a negative value, and a value above the host cap are `HY024`
-/// and leave the stored header unchanged.
-pub(crate) fn set_row_array_size(
-    ard: &Descriptor,
-    value: isize,
-) -> Result<AttributeSet, AttributeError> {
-    if value < 1 {
-        return Err(AttributeError::InvalidValue(
-            "SQL_ATTR_ROW_ARRAY_SIZE must be at least 1".to_owned(),
-        ));
-    }
-    if value > MAX_ROW_ARRAY_SIZE as isize {
-        return Err(AttributeError::InvalidValue(format!(
-            "SQL_ATTR_ROW_ARRAY_SIZE must not exceed {MAX_ROW_ARRAY_SIZE}"
-        )));
-    }
-    ard.set_array_size(value as SQLLEN);
-    Ok(AttributeSet::Applied)
-}
-
-/// Store `SQL_ATTR_ROW_STATUS_PTR` in the statement's IRD header
-/// `SQL_DESC_ARRAY_STATUS_PTR`; any address, including null, is accepted.
-pub(crate) fn set_row_status_ptr(ird: &Descriptor, pointer: usize) {
-    ird.set_array_status_ptr(pointer);
-}
-
-/// Store `SQL_ATTR_ROW_OPERATION_PTR` in the statement's effective ARD header
-/// `SQL_DESC_ARRAY_STATUS_PTR` (ADR 0040); any address, including null, is
-/// accepted.
-pub(crate) fn set_row_operation_ptr(ard: &Descriptor, pointer: usize) {
-    ard.set_array_status_ptr(pointer);
-}
-
-/// Store `SQL_ATTR_ROWS_FETCHED_PTR` in the statement's IRD header
-/// `SQL_DESC_ROWS_PROCESSED_PTR`; any address, including null, is accepted.
-pub(crate) fn set_rows_fetched_ptr(ird: &Descriptor, pointer: usize) {
-    ird.set_rows_processed_ptr(pointer);
-}
-
-/// Validate and store `SQL_ATTR_PARAM_BIND_TYPE` in the statement's APD header
-/// `SQL_DESC_BIND_TYPE` (ADR 0029).
-///
-/// `SQL_PARAM_BIND_BY_COLUMN` (0) selects column-wise binding and any positive
-/// value is a row-wise element size; a negative value is `HY024` and leaves the
-/// stored header unchanged.
-pub(crate) fn set_param_bind_type(
-    apd: &Descriptor,
-    value: isize,
-) -> Result<AttributeSet, AttributeError> {
-    if value < 0 {
-        return Err(AttributeError::InvalidValue(
-            "SQL_ATTR_PARAM_BIND_TYPE must be SQL_PARAM_BIND_BY_COLUMN or a row size".to_owned(),
-        ));
-    }
-    apd.set_bind_type(value as SQLLEN);
-    Ok(AttributeSet::Applied)
-}
-
-/// Store `SQL_ATTR_PARAM_BIND_OFFSET_PTR` in the statement's APD header
-/// `SQL_DESC_BIND_OFFSET_PTR`; a null pointer clears it.
-pub(crate) fn set_param_bind_offset_ptr(apd: &Descriptor, pointer: usize) {
-    apd.set_bind_offset_ptr(pointer);
-}
-
-/// Store `SQL_ATTR_PARAM_OPERATION_PTR` in the statement's APD header
-/// `SQL_DESC_ARRAY_STATUS_PTR`; a null pointer means every set proceeds.
-pub(crate) fn set_param_operation_ptr(apd: &Descriptor, pointer: usize) {
-    apd.set_array_status_ptr(pointer);
-}
-
-/// Store `SQL_ATTR_PARAM_STATUS_PTR` in the statement's IPD header
-/// `SQL_DESC_ARRAY_STATUS_PTR`; a null pointer means no status values.
-pub(crate) fn set_param_status_ptr(ipd: &Descriptor, pointer: usize) {
-    ipd.set_array_status_ptr(pointer);
-}
-
-/// Store `SQL_ATTR_PARAMS_PROCESSED_PTR` in the statement's IPD header
-/// `SQL_DESC_ROWS_PROCESSED_PTR` at `SQLULEN *` width (ADR 0029).
-pub(crate) fn set_param_processed_ptr(ipd: &Descriptor, pointer: usize) {
-    ipd.set_rows_processed_ptr(pointer);
-}
-
-/// Validate and store `SQL_ATTR_PARAMSET_SIZE` in the statement's APD header
-/// `SQL_DESC_ARRAY_SIZE` (ADR 0029).
-///
-/// A value in `1..=MAX_ROW_ARRAY_SIZE` is honored; 0, a negative value, and a
-/// value above the host cap are `HY024` and leave the stored size unchanged. A
-/// value above one against a sidecar without `supports_parameter_arrays` is
-/// `HYC00` and also leaves the stored size unchanged.
-pub(crate) fn set_param_set_size(
-    apd: &Descriptor,
-    value: isize,
-    supported: bool,
-) -> Result<AttributeSet, AttributeError> {
-    if value < 1 {
-        return Err(AttributeError::InvalidValue(
-            "SQL_ATTR_PARAMSET_SIZE must be at least 1".to_owned(),
-        ));
-    }
-    if value > MAX_ROW_ARRAY_SIZE as isize {
-        return Err(AttributeError::InvalidValue(format!(
-            "SQL_ATTR_PARAMSET_SIZE must not exceed {MAX_ROW_ARRAY_SIZE}"
-        )));
-    }
-    if value > 1 && !supported {
-        return Err(AttributeError::Unsupported(
-            "parameter arrays are not supported by this sidecar",
-        ));
-    }
-    apd.set_array_size(value as SQLLEN);
-    Ok(AttributeSet::Applied)
 }
 
 /// The statement attributes the host can honor or report.
@@ -1064,7 +879,10 @@ impl Default for ConnectionAttributes {
 mod tests {
     use super::*;
     use crate::odbc::descriptor::DescriptorKind;
-    use crate::odbc::handles::StmtId;
+    use crate::odbc::handles::{
+        Descriptor, StmtId, set_row_array_size, set_row_bind_offset_ptr, set_row_bind_type,
+        set_row_status_ptr, set_rows_fetched_ptr,
+    };
 
     fn set(
         attributes: &StatementAttributes,

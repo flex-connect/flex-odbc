@@ -158,7 +158,7 @@ impl EnvCtx {
 /// A resolved explicit descriptor handle.
 pub(super) struct DescCtx {
     pub(super) desc_id: usize,
-    pub(super) desc: Arc<crate::odbc::descriptor::Descriptor>,
+    pub(super) desc: Arc<crate::odbc::handles::Descriptor>,
 }
 
 impl DescCtx {
@@ -298,7 +298,7 @@ pub(super) fn set_attribute_error(
     SQL_ERROR
 }
 
-pub(super) use crate::odbc::error::{finish, finish_dbc};
+pub(super) use crate::odbc::handles::{finish, finish_dbc};
 pub(super) use crate::odbc::response::{
     handle_operation, map_reply, operation_status, operation_succeeded, request_failure,
 };

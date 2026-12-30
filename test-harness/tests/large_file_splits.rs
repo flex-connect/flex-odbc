@@ -693,7 +693,7 @@ const PARAMETER_PUBLIC_ITEMS: [&str; 14] = [
 
 const PARAMETER_SUBMODULES: [&str; 4] = ["character", "numeric", "binary", "interval"];
 
-const DESCRIPTOR_PUBLIC_ITEMS: [&str; 16] = [
+const DESCRIPTOR_PUBLIC_ITEMS: [&str; 15] = [
     "MAX_IDENTIFIER_LEN",
     "NUMERIC_SOURCE_PRECISION_DEFAULT",
     "DescriptorKind",
@@ -702,7 +702,6 @@ const DESCRIPTOR_PUBLIC_ITEMS: [&str; 16] = [
     "column_nullability",
     "ColumnBinding",
     "ParameterBinding",
-    "Descriptor",
     "HeaderSnapshot",
     "DescriptorFieldValueKind",
     "DescriptorFieldValue",

@@ -187,13 +187,16 @@ roles. The two stage snapshots (`docs/design-patterns/design-patterns-map.md` an
   then move `SqlDialect`/`InfoValue`/`SQLUSMALLINT` to a neutral module so
   `config.rs:24-26` no longer imports `odbc`.
 - **Scope.** One reviewable PR per cycle.
-- **Status.** partly fixed (2026-12-28, task `refactor-dp4-module-cycles`).
+- **Status.** partly fixed (2026-12-30, task `refactor-dp4-odbc-internal-scc`).
   Broken: `config`, `oauth`, `trace`, and `launcher` no longer have production
   edges to `odbc`; neutral `auth_error`, `sql_dialect`, `odbc_types`,
-  `odbc_info`, `redact`, and the `LauncherChannel` trait replace them.
-  Remaining: the internal `odbc` SCC (`attributes`/`convert`/`descriptor`/
-  `error`/`handles`/`info`/`result_set`) and `odbc`↔`sidecar` (`functions`/
-  `auth` refresh).
+  `odbc_info`, `redact`, and the `LauncherChannel` trait replace them. The
+  internal `odbc` SCC (`async_exec`/`attributes`/`convert`/`descriptor`/
+  `error`/`handles`/`info`/`result_set`) is acyclic with neutral
+  `attribute_failure`, `binding`, `cursor_mode`, `descriptor_error`,
+  `entry_function`, `info_error`, and `sql_types` modules.
+  Remaining: `odbc`↔`sidecar` (`functions`/`auth` refresh) and the separate
+  internal `odbc` cycle `connect`↔`setup_glue`.
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M5 (matched; same
   finding, Medium). Grok lists the same cycles plus `oauth`↔`odbc`,
   `platform`↔`oauth`, `launcher`↔`odbc`, `trace`→`odbc`, and `ffi` cycles;
