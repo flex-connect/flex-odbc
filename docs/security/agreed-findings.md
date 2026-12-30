@@ -1003,6 +1003,12 @@ and never dismisses or un-dismisses a CodeQL alert.
   sessions only `session.rs:141-159`.
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 M1 (matched; partly
   fixed; Grok adds no TLS handshake timeout).
+- **Status update (2026-12-29): fixed.** Authorization now runs before the
+  tonic decode (`AuthService` in `crates/flex-odbc-server/src/service.rs`,
+  applied in `server.rs`); the decode bound is lowered to 16 MiB
+  (`MAX_DECODING_MESSAGE_SIZE` in `config.rs`, encoding stays 64 MiB); the
+  accepted/pre-auth connection cap is fixed by M14 (#1016) (`server.rs`,
+  `session.rs`); no TLS handshake timeout was added.
 
 ### G6-10 — accepted — Medium — no h2/TCP keepalive; `None` deadlines wait forever (host)
 - **Evidence.** `tls_endpoint` sets only `.connect_timeout(CONNECT_TIMEOUT)`

@@ -18,8 +18,8 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_stream::StreamExt;
 
-use crate::config::{MAX_MESSAGE_SIZE, ServerConfig, ServerError};
-use crate::service::SidecarService;
+use crate::config::{MAX_DECODING_MESSAGE_SIZE, MAX_MESSAGE_SIZE, ServerConfig, ServerError};
+use crate::service::{AuthService, SidecarService};
 use crate::session::{DynSessionFactory, SessionFactory, SessionLauncher, SessionSlot};
 
 /// A validated configuration bound to a listener.
@@ -221,7 +221,8 @@ async fn serve_connection(
     let service = SidecarService::new(Arc::clone(&slot), Arc::clone(&config));
     let generated = SidecarServer::new(service)
         .max_encoding_message_size(MAX_MESSAGE_SIZE)
-        .max_decoding_message_size(MAX_MESSAGE_SIZE);
+        .max_decoding_message_size(MAX_DECODING_MESSAGE_SIZE);
+    let authed = AuthService::new(generated, Arc::clone(&config));
 
     let mut global = shutdown;
     let signal = async move {
@@ -238,7 +239,7 @@ async fn serve_connection(
     let incoming = tokio_stream::once(Ok::<_, io::Error>(tracked))
         .chain(tokio_stream::pending::<Result<TrackedStream, io::Error>>());
     let mut server = server;
-    let router = server.add_service(generated);
+    let router = server.add_service(authed);
     let result = router
         .serve_with_incoming_shutdown(incoming, signal)
         .await
