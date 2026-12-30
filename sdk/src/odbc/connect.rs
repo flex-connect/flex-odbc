@@ -269,7 +269,8 @@ pub(in crate::odbc) fn browse_connect(
                     finish_session(dbc.diags(), &target_session, Ok(SqlOk::WithInfo(records)));
                 }
             }
-            Ok(BindOutcome::FailedSilent(_)) => {
+            Ok(BindOutcome::FailedSilent(_, warnings)) => {
+                post_replay_warnings(dbc, warnings);
                 terminate_browse_binding(dbc);
                 return BrowseConnectOutcome::Failed;
             }
@@ -973,7 +974,8 @@ fn connect_forwarded_inner_result(
     if !reusing_binding {
         match bind_connection(dbc, &env, &target_session, login_deadline)? {
             BindOutcome::Bound(warnings) => pre_connect_warnings = warnings,
-            BindOutcome::FailedSilent(return_code) => {
+            BindOutcome::FailedSilent(return_code, warnings) => {
+                post_replay_warnings(dbc, warnings);
                 return Ok(ConnectAttemptState::failed(return_code));
             }
         }
@@ -1139,6 +1141,18 @@ fn reply_warning_records<R: StatusReply>(reply: &R) -> Vec<DiagRecord> {
     }
 }
 
+/// Append the pre-connect replay warnings collected before a silent binding
+/// failure, preserving earlier records and the base `handle_operation` outcome
+/// (`SQL_SUCCESS_WITH_INFO` with the returned code still `SQL_ERROR`).
+fn post_replay_warnings(dbc: &Connection, warnings: Vec<DiagRecord>) {
+    if warnings.is_empty() {
+        return;
+    }
+    let mut records = dbc.diags().records();
+    records.extend(warnings);
+    dbc.diags().set_records(records, SQL_SUCCESS_WITH_INFO);
+}
+
 enum ReplyOutcome {
     Success,
     Warning(Vec<DiagRecord>),
@@ -1165,15 +1179,16 @@ fn classify_reply<R: StatusReply>(reply: &R) -> ReplyOutcome {
 }
 
 /// A `bind_connection` success with the pre-connect replay warnings, or a
-/// silent failure that returns `return_code` without posting a record.
+/// silent failure that returns `return_code` with the warnings collected so
+/// far (posted by the caller without clearing earlier records).
 enum BindOutcome {
     Bound(Vec<DiagRecord>),
-    FailedSilent(SQLRETURN),
+    FailedSilent(SQLRETURN, Vec<DiagRecord>),
 }
 
 enum PreConnectOutcome {
     Done(Vec<DiagRecord>),
-    FailedSilent(SQLRETURN),
+    FailedSilent(SQLRETURN, Vec<DiagRecord>),
 }
 
 enum ReplayOutcome {
@@ -1317,16 +1332,16 @@ fn bind_connection(
             }
             match replay_pre_connect_attributes(dbc, env, session, login_deadline)? {
                 PreConnectOutcome::Done(warnings) => Ok(BindOutcome::Bound(warnings)),
-                PreConnectOutcome::FailedSilent(return_code) => {
-                    Ok(BindOutcome::FailedSilent(return_code))
+                PreConnectOutcome::FailedSilent(return_code, warnings) => {
+                    Ok(BindOutcome::FailedSilent(return_code, warnings))
                 }
             }
         }
         Ok(response::Body::Operation(operation)) => match classify_reply(&operation) {
             ReplyOutcome::Failure(error) => Err(error),
-            ReplyOutcome::NoData => Ok(BindOutcome::FailedSilent(SQL_NO_DATA)),
+            ReplyOutcome::NoData => Ok(BindOutcome::FailedSilent(SQL_NO_DATA, Vec::new())),
             ReplyOutcome::Success | ReplyOutcome::Warning(_) => {
-                Ok(BindOutcome::FailedSilent(SQL_ERROR))
+                Ok(BindOutcome::FailedSilent(SQL_ERROR, Vec::new()))
             }
         },
         Ok(_) => Err(OdbcError::new(
@@ -1405,7 +1420,7 @@ fn replay_pre_connect_attributes(
                 ReplyOutcome::Success => {}
                 ReplyOutcome::Warning(records) => warnings.extend(records),
                 ReplyOutcome::NoData => {
-                    return Ok(PreConnectOutcome::FailedSilent(SQL_ERROR));
+                    return Ok(PreConnectOutcome::FailedSilent(SQL_ERROR, warnings));
                 }
                 ReplyOutcome::Failure(error) => return Err(error),
             },
