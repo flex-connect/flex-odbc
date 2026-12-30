@@ -770,7 +770,7 @@ candidates); they were not findings.
 ## Suggested order
 
 Ranked by risk to the workflow (a broken invariant or trust boundary first).
-Closed findings (W1–W6, W8, W10–W15, W19, W21, W25) are omitted; W5's residual is W9.
+Closed findings (W1–W6, W8, W10–W15, W18, W19, W21, W25) are omitted; W5's residual is W9.
 
 1. W7 — event table drift (still open; partial).
 2. W9 — stale apply-record anchors (still open).
@@ -780,7 +780,7 @@ Closed findings (W1–W6, W8, W10–W15, W19, W21, W25) are omitted; W5's residu
 6. W20 — agent file describes the wrong follow-up mode.
 7. W19 — guard documentation omits the `operator-fixed` exception.
 8. W21 — stale staging text in `queue-lanes.md`.
-7. W18 — log example and comment contradict `Format-LogLine`.
+9. W18 — log example and comment contradict `Format-LogLine`.
 
 ## Grok review intake (2026-12-18)
 
