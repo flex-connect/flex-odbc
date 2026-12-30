@@ -5,6 +5,8 @@ import dev.flexconnect.odbc.proto.Request;
 import dev.flexconnect.odbc.proto.Response;
 import dev.flexconnect.odbc.proto.SidecarGrpc;
 import dev.flexconnect.odbc.server.GrpcServer.SessionRegistry;
+import dev.flexconnect.odbc.server.GrpcSession.BeginCallError;
+import dev.flexconnect.odbc.server.GrpcSession.BeginCallResult;
 import dev.flexconnect.odbc.server.GrpcSession.CallOutcome;
 import dev.flexconnect.odbc.server.GrpcSession.CallRegistration;
 import dev.flexconnect.odbc.server.GrpcSession.SessionSlot;
@@ -81,6 +83,10 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
 
         long requestId = request.getRequestId();
         boolean isHello = request.getBodyCase() == Request.BodyCase.HELLO;
+        boolean isData = switch (request.getBodyCase()) {
+            case HELLO, FREE_STMT, DISCONNECT, FREE_CONNECT, FREE_ENV -> false;
+            default -> true;
+        };
         ReplyShape shape = shape(request);
 
         String operation = governedOperation(request);
@@ -98,58 +104,77 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
             }
         }
 
-        CallRegistration call = slot.beginCall(requestId);
-        if (call == null) {
+        BeginCallResult begin = slot.beginCall(requestId, isData);
+        if (begin.error() == BeginCallError.DUPLICATE_ID) {
             throw failedPrecondition("the request id is already in flight");
         }
-        try (call) {
-            slot.touch();
-            CompletableFuture<Void> rpcCancelled = new CompletableFuture<>();
-            Context context = Context.current();
-            Context.CancellationListener listener = cancelled -> {
-                if (cancelled.isCancelled()) {
-                    rpcCancelled.complete(null);
+        if (begin.error() == BeginCallError.BUSY) {
+            return errorResponse(
+                requestId,
+                shape,
+                "HY010",
+                "another data request is already in flight");
+        }
+        CallRegistration call = begin.registration();
+        slot.touch();
+        CompletableFuture<Void> rpcCancelled = new CompletableFuture<>();
+        Context context = Context.current();
+        Context.CancellationListener listener = cancelled -> {
+            if (cancelled.isCancelled()) {
+                rpcCancelled.complete(null);
+            }
+        };
+        context.addListener(listener, Runnable::run);
+        CompletableFuture<CallOutcome> handler;
+        try {
+            handler = CompletableFuture.supplyAsync(
+                () -> {
+                    try {
+                        return slot.runCall(request, call.token());
+                    } finally {
+                        call.close();
+                    }
+                },
+                handlerExecutor);
+        } catch (RuntimeException | Error ex) {
+            context.removeListener(listener);
+            call.close();
+            throw ex;
+        }
+        try {
+            CompletableFuture.anyOf(handler, call.cancelled(), rpcCancelled).join();
+        } catch (CompletionException ex) {
+            throw new StatusRuntimeException(
+                Status.INTERNAL.withDescription("sidecar handler panicked"));
+        } finally {
+            context.removeListener(listener);
+        }
+        slot.touch();
+
+        if (call.cancelled().isDone()) {
+            return cancelledResponse(requestId, shape);
+        }
+        if (!handler.isDone()) {
+            throw new StatusRuntimeException(
+                Status.CANCELLED.withDescription("the call was cancelled"));
+        }
+
+        CallOutcome outcome = handler.join();
+        switch (outcome.kind()) {
+            case REPLY:
+                Response response = outcome.reply().response();
+                if (isHello && response.hasHello()) {
+                    response = response.toBuilder()
+                        .setHello(response.getHello().toBuilder()
+                            .setSupportsCancel(true))
+                        .build();
                 }
-            };
-            context.addListener(listener, Runnable::run);
-            CompletableFuture<CallOutcome> handler =
-                CompletableFuture.supplyAsync(
-                    () -> slot.runCall(request, call.token()), handlerExecutor);
-            try {
-                CompletableFuture.anyOf(handler, call.cancelled(), rpcCancelled).join();
-            } catch (CompletionException ex) {
+                return response;
+            case CLOSED:
+                throw closed();
+            default:
                 throw new StatusRuntimeException(
                     Status.INTERNAL.withDescription("sidecar handler panicked"));
-            } finally {
-                context.removeListener(listener);
-            }
-            slot.touch();
-
-            if (call.cancelled().isDone()) {
-                return cancelledResponse(requestId, shape);
-            }
-            if (!handler.isDone()) {
-                throw new StatusRuntimeException(
-                    Status.CANCELLED.withDescription("the call was cancelled"));
-            }
-
-            CallOutcome outcome = handler.join();
-            switch (outcome.kind()) {
-                case REPLY:
-                    Response response = outcome.reply().response();
-                    if (isHello && response.hasHello()) {
-                        response = response.toBuilder()
-                            .setHello(response.getHello().toBuilder()
-                                .setSupportsCancel(true))
-                            .build();
-                    }
-                    return response;
-                case CLOSED:
-                    throw closed();
-                default:
-                    throw new StatusRuntimeException(
-                        Status.INTERNAL.withDescription("sidecar handler panicked"));
-            }
         }
     }
 
@@ -171,64 +196,41 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
     }
 
     private static Response cancelledResponse(long requestId, ReplyShape shape) {
-        switch (shape) {
-            case GET_INFO:
-                return ResponseFactory.getInfo(
-                    requestId,
-                    ResponseFactory.infoFailure("HY008", "the operation was cancelled"));
-            case DESCRIBE_PARAM:
-                return ResponseFactory.describeParam(
-                    requestId,
-                    ResponseFactory.describeParamFailure(
-                        "HY008", "the operation was cancelled"));
-            case ATTRIBUTE:
-                return ResponseFactory.attribute(
-                    requestId,
-                    ResponseFactory.attributeFailure(
-                        "HY008", "the operation was cancelled"));
-            case REFRESH_AUTH:
-                return ResponseFactory.refreshAuth(
-                    requestId,
-                    ResponseFactory.refreshAuthFailure(
-                        "HY008", "the operation was cancelled"));
-            case ENUMERATE:
-                return ResponseFactory.enumerate(
-                    requestId,
-                    ResponseFactory.enumerateFailure(
-                        "HY008", "the operation was cancelled"));
-            default:
-                return ResponseFactory.response(
-                    requestId,
-                    ResponseFactory.failure("HY008", "the operation was cancelled"));
-        }
+        return errorResponse(
+            requestId, shape, "HY008", "the operation was cancelled");
     }
 
     private static Response deniedResponse(long requestId, ReplyShape shape) {
+        return errorResponse(requestId, shape, "42000", DENIED_MESSAGE);
+    }
+
+    private static Response errorResponse(
+            long requestId, ReplyShape shape, String sqlState, String message) {
         switch (shape) {
             case GET_INFO:
                 return ResponseFactory.getInfo(
                     requestId,
-                    ResponseFactory.infoFailure("42000", DENIED_MESSAGE));
+                    ResponseFactory.infoFailure(sqlState, message));
             case DESCRIBE_PARAM:
                 return ResponseFactory.describeParam(
                     requestId,
-                    ResponseFactory.describeParamFailure("42000", DENIED_MESSAGE));
+                    ResponseFactory.describeParamFailure(sqlState, message));
             case ATTRIBUTE:
                 return ResponseFactory.attribute(
                     requestId,
-                    ResponseFactory.attributeFailure("42000", DENIED_MESSAGE));
+                    ResponseFactory.attributeFailure(sqlState, message));
             case REFRESH_AUTH:
                 return ResponseFactory.refreshAuth(
                     requestId,
-                    ResponseFactory.refreshAuthFailure("42000", DENIED_MESSAGE));
+                    ResponseFactory.refreshAuthFailure(sqlState, message));
             case ENUMERATE:
                 return ResponseFactory.enumerate(
                     requestId,
-                    ResponseFactory.enumerateFailure("42000", DENIED_MESSAGE));
+                    ResponseFactory.enumerateFailure(sqlState, message));
             default:
                 return ResponseFactory.response(
                     requestId,
-                    ResponseFactory.failure("42000", DENIED_MESSAGE));
+                    ResponseFactory.failure(sqlState, message));
         }
     }
 

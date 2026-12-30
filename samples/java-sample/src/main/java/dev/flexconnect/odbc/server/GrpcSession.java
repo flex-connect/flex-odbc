@@ -81,8 +81,44 @@ public final class GrpcSession {
         }
     }
 
+    /** Why a call could not be registered. */
+    public enum BeginCallError {
+        DUPLICATE_ID,
+        BUSY,
+    }
+
+    /** The outcome of one registration attempt. */
+    public static final class BeginCallResult {
+        private final CallRegistration registration;
+        private final BeginCallError error;
+
+        private BeginCallResult(CallRegistration registration, BeginCallError error) {
+            this.registration = registration;
+            this.error = error;
+        }
+
+        static BeginCallResult started(CallRegistration registration) {
+            return new BeginCallResult(registration, null);
+        }
+
+        static BeginCallResult failed(BeginCallError error) {
+            return new BeginCallResult(null, error);
+        }
+
+        /** The registration on success, null on failure. */
+        public CallRegistration registration() {
+            return registration;
+        }
+
+        /** The failure reason, null on success. */
+        public BeginCallError error() {
+            return error;
+        }
+    }
+
     /** One in-flight call's side-channel state. */
-    private record InFlightCall(CompletableFuture<Void> signal, AtomicBoolean cancelled) {
+    private record InFlightCall(
+            CompletableFuture<Void> signal, AtomicBoolean cancelled, boolean data) {
     }
 
     /**
@@ -98,6 +134,7 @@ public final class GrpcSession {
         private SessionHandler handler;
         private volatile long lastActivityNanos = System.nanoTime();
         private volatile int connected;
+        private boolean dataBusy;
 
         public SessionSlot(SessionHandler handler) {
             this.handler = handler;
@@ -130,20 +167,36 @@ public final class GrpcSession {
         /**
          * Register an in-flight request id, its cancellation signal, and the
          * token the handler observes. A duplicate in-flight id is rejected
-         * instead of overwriting.
+         * instead of overwriting, and a second data request is rejected while
+         * another data request is in flight.
          */
-        public CallRegistration beginCall(long requestId) {
+        public BeginCallResult beginCall(long requestId, boolean data) {
             AtomicBoolean cancelled = new AtomicBoolean();
-            InFlightCall call = new InFlightCall(new CompletableFuture<>(), cancelled);
-            if (inFlight.putIfAbsent(requestId, call) != null) {
-                return null;
+            InFlightCall call =
+                new InFlightCall(new CompletableFuture<>(), cancelled, data);
+            synchronized (stateLock) {
+                if (inFlight.containsKey(requestId)) {
+                    return BeginCallResult.failed(BeginCallError.DUPLICATE_ID);
+                }
+                if (data && dataBusy) {
+                    return BeginCallResult.failed(BeginCallError.BUSY);
+                }
+                inFlight.put(requestId, call);
+                if (data) {
+                    dataBusy = true;
+                }
             }
-            return new CallRegistration(this, requestId, call);
+            return BeginCallResult.started(
+                new CallRegistration(this, requestId, call));
         }
 
-        /** Signal an in-flight target; true when it was still in flight. */
+        /**
+         * Signal an in-flight target; true when it was still in flight. The
+         * entry stays registered until the handler really returns, so the data
+         * slot stays busy after a cancel.
+         */
         public boolean cancel(long targetRequestId) {
-            InFlightCall call = inFlight.remove(targetRequestId);
+            InFlightCall call = inFlight.get(targetRequestId);
             if (call == null) {
                 return false;
             }
@@ -206,7 +259,12 @@ public final class GrpcSession {
         }
 
         void removeInFlight(long requestId) {
-            inFlight.remove(requestId);
+            synchronized (stateLock) {
+                InFlightCall call = inFlight.remove(requestId);
+                if (call != null && call.data()) {
+                    dataBusy = false;
+                }
+            }
         }
 
         private void closeLocked() {
@@ -224,7 +282,7 @@ public final class GrpcSession {
         }
     }
 
-    /** Removes a call's in-flight entry when closed. */
+    /** Removes a call's in-flight entry once the handler has returned. */
     public static final class CallRegistration implements AutoCloseable {
         private final SessionSlot slot;
         private final long requestId;
