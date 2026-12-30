@@ -1565,10 +1565,6 @@ mod tests {
 
     #[test]
     fn directory_open_failure_fragment_is_exact() {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, INVALID_HANDLE_VALUE};
-        use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_BACKUP_SEMANTICS};
-
         let temp = tempfile::tempdir().expect("tempdir");
         let missing = temp.path().join("missing-dir");
         assert_eq!(
@@ -1576,36 +1572,24 @@ mod tests {
             Err(DIR_OPEN)
         );
 
-        let dir = temp.path().join("held");
+        // Deny READ_CONTROL to Everyone so the ADR 0042 decision 4 desired
+        // access (`READ_CONTROL | FILE_READ_ATTRIBUTES`) is refused at open.
+        // This does not depend on FILE_READ_DATA being requested or on a
+        // share-0 handle. The OWNER RIGHTS full-control ACE keeps the
+        // directory usable for cleanup.
+        let dir = temp.path().join("denied");
         std::fs::create_dir(&dir).expect("create the directory");
-        let wide: Vec<u16> = dir
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        // SAFETY: `wide` is NUL-terminated and the remaining arguments are
-        // documented constants or null defaults.
-        let held = unsafe {
-            CreateFileW(
-                wide.as_ptr(),
-                GENERIC_READ,
-                0,
-                ptr::null(),
-                OPEN_EXISTING,
-                FILE_FLAG_BACKUP_SEMANTICS,
-                ptr::null_mut(),
-            )
-        };
-        assert!(
-            !held.is_null() && held != INVALID_HANDLE_VALUE,
-            "hold the directory without sharing"
-        );
+        let exe = dir.join("sidecar.exe");
+        std::fs::write(&exe, b"").expect("write the executable");
+        assert!(set_test_dacl(&exe, "D:P(A;;FA;;;OW)"));
+        assert!(set_test_dacl(&dir, "D:P(D;;RC;;;WD)(A;;FA;;;OW)"));
         assert_eq!(
             check_launch_directory_dacl(&dir, PARENT_WRITE_MASK),
             Err(DIR_OPEN)
         );
-        // SAFETY: `held` came from CreateFileW and is closed once.
-        unsafe { CloseHandle(held) };
+        // The full launch-path check reports the same exact fragment when
+        // the executable is acceptable but its parent cannot be opened.
+        assert_eq!(check_launch_path_dacl_guard(&exe).err(), Some(DIR_OPEN));
     }
 
     #[test]
@@ -1745,19 +1729,116 @@ mod tests {
         drop(std::fs::remove_dir(&link));
     }
 
+    /// Create a file symbolic link, returning `GetLastError` on failure.
+    fn create_file_symlink(link: &Path, target: &Path) -> Result<(), u32> {
+        use windows_sys::Win32::Foundation::GetLastError;
+        use windows_sys::Win32::Storage::FileSystem::CreateSymbolicLinkW;
+        let wide = |path: &Path| -> Vec<u16> {
+            path.as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        };
+        let (link_wide, target_wide) = (wide(link), wide(target));
+        // SYMBOLIC_LINK_FLAG_FILE | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE.
+        const FLAGS: u32 = 0x2;
+        // SAFETY: both paths are NUL-terminated wide strings.
+        if unsafe { CreateSymbolicLinkW(link_wide.as_ptr(), target_wide.as_ptr(), FLAGS) } {
+            Ok(())
+        } else {
+            // SAFETY: no arguments; reads the calling thread's last error.
+            Err(unsafe { GetLastError() })
+        }
+    }
+
+    /// Mark `path` as a non-name-surrogate file reparse point. Unlike a
+    /// symlink, `FSCTL_SET_REPARSE_POINT` with a non-name-surrogate tag needs
+    /// only write access and works without `SeCreateSymbolicLinkPrivilege`.
+    fn set_file_reparse_point(path: &Path) -> std::io::Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+        const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        // `IO_REPARSE_TAG_WCI`: a documented non-name-surrogate tag.
+        const IO_REPARSE_TAG_WCI: u32 = 0x8000_0018;
+        let handle = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        // A `REPARSE_DATA_BUFFER` header with zero payload bytes.
+        let mut input = [0_u8; 8];
+        input[0..4].copy_from_slice(&IO_REPARSE_TAG_WCI.to_le_bytes());
+        let mut returned = 0_u32;
+        // SAFETY: `input` is an 8-byte header and `handle` is live.
+        let ok = unsafe {
+            DeviceIoControl(
+                handle.as_raw_handle(),
+                FSCTL_SET_REPARSE_POINT,
+                input.as_ptr() as *const c_void,
+                input.len() as u32,
+                ptr::null_mut(),
+                0,
+                &mut returned,
+                ptr::null_mut(),
+            )
+        };
+        if ok != 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+
     #[test]
     fn a_file_reparse_point_is_refused() {
+        use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
+
         let temp = tempfile::tempdir().expect("tempdir");
         let target = temp.path().join("real.exe");
         std::fs::write(&target, b"").expect("write");
         assert!(set_test_dacl(&target, "D:P(A;;FA;;;OW)"));
         let link = temp.path().join("link.exe");
-        if std::os::windows::fs::symlink_file(&target, &link).is_err() {
-            return;
+        if let Err(error) = create_file_symlink(&link, &target) {
+            assert_eq!(
+                error, ERROR_PRIVILEGE_NOT_HELD,
+                "symlink creation failed for a reason other than a missing privilege"
+            );
+            // No SeCreateSymbolicLinkPrivilege or Developer Mode here: still
+            // exercise the file reparse-point refusal with a non-surrogate
+            // reparse point, which needs only write access.
+            std::fs::write(&link, b"").expect("write the reparse-point file");
+            assert!(set_test_dacl(&link, "D:P(A;;FA;;;OW)"));
+            set_file_reparse_point(&link).expect("set a non-surrogate file reparse point");
         }
         assert_eq!(
             check_launch_path_dacl_guard(&link).err(),
-            Some(FILE_UNVERIFIABLE)
+            Some(FILE_UNVERIFIABLE),
+            "the guard refuses a file reparse point"
+        );
+        assert_eq!(check_launch_path_dacl(&link), Err(FILE_UNVERIFIABLE));
+    }
+
+    #[test]
+    fn final_path_comparison_accepts_a_non_ascii_case_difference() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let created = temp.path().join("caf\u{e9}");
+        std::fs::create_dir(&created).expect("create the non-ASCII directory");
+        let same_case = created.join("sidecar.exe");
+        std::fs::write(&same_case, b"").expect("write");
+        assert!(set_test_dacl(&same_case, "D:P(A;;FA;;;OW)"));
+
+        let differently_cased = temp.path().join("CAF\u{c9}").join("sidecar.exe");
+        assert_eq!(
+            check_launch_path_dacl(&same_case),
+            Ok(()),
+            "control: the same casing passes"
+        );
+        assert_eq!(
+            check_launch_path_dacl(&differently_cased),
+            Ok(()),
+            "the final path comparison accepts a non-ASCII case difference"
         );
     }
 }
