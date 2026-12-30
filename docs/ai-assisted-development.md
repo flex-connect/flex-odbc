@@ -679,7 +679,7 @@ The workflow assumes things will go wrong and makes each failure recoverable.
 | Model guesses at behavior | The tester records the reference digest; the reviewer fetches the reference independently; the gate is anchored to captured baselines. |
 | Spec defect after implementation starts | The coder raises it; the architect resumes the tester, who revises the spec/test code and capture, and the architect commits a new fixture before work continues. |
 | Coder, tester, or reviewer disagree | Up to 3 rounds through the architect; then the architect decides, and checkpoints `architect-blocked` if human input is needed. |
-| CI flake | The runner waits within bounded budgets, reruns a failed run a limited number of times, and treats only a green rollup as success. |
+| CI flake | The runner dismisses a CodeQL-only failure and reruns that run once; otherwise it waits within bounded budgets, and treats only a green rollup as success. |
 | Merge conflict during delivery | A bounded repair pass replays the reviewed commits and refetches before retrying; a failed lease never drops reviewed code. When a known deterministic failure also exists, the same pass adds one fix commit, and the runner gates and pushes once. |
 | Identical failure on an unchanged tip | The runner records a fingerprint; two trailing deterministic failures with the same fingerprint on the same tip block the task before claiming it (`delivery-blocked-identical`) and spend no further attempt. |
 | PR merged outside the runner | Delivery detects the merged state and records it instead of pushing again. |
