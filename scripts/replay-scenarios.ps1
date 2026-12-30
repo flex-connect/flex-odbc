@@ -342,6 +342,115 @@ function Invoke-ReplayScenarioSelfTest {
                 }
             }
         }
+
+        # 5. Drain-budget expiry: a task that never completes and a reader whose
+        #    read never returns; Get-BoundedReadResult closes the reader and
+        #    returns empty within its budget instead of hanging.
+        Invoke-Case 'bounded-drain-expiry' {
+            $tcs = [System.Threading.Tasks.TaskCompletionSource[string]]::new()
+            $reader = [System.IO.StringReader]::new('')
+            $timer = [System.Diagnostics.Stopwatch]::StartNew()
+            $result = Get-BoundedReadResult -Task $tcs.Task -Reader $reader -BudgetSeconds 1
+            $timer.Stop()
+            if ($result -ne '') {
+                throw "expected an empty result on drain expiry, got '$result'"
+            }
+            if ($timer.Elapsed.TotalSeconds -gt 5) {
+                throw "the call took $([math]::Round($timer.Elapsed.TotalSeconds, 1))s; expected a prompt return"
+            }
+        }
+
+        # 6. Invalid timeout: Complete-Scenario rejects 0, and the script rejects
+        #    -ScenarioTimeoutSeconds 0 at parameter binding before touching the
+        #    manifest or the build.
+        Invoke-Case 'invalid-timeout' {
+            $threw = $false
+            try {
+                $null = Complete-Scenario -Run $null -TimeoutSeconds 0
+            } catch {
+                $threw = $true
+                if ($_.Exception.Message -notlike '*TimeoutSeconds*') {
+                    throw "expected TimeoutSeconds in the validation message, got '$($_.Exception.Message)'"
+                }
+            }
+            if (-not $threw) {
+                throw 'Complete-Scenario -TimeoutSeconds 0 did not throw'
+            }
+
+            $caseDir = Join-Path $dir 'invalid-timeout'
+            New-Item -ItemType Directory -Force -Path $caseDir | Out-Null
+            $log = Join-Path $caseDir 'scenario.log'
+            $run = $null
+            try {
+                $run = Start-SelfTestRun -Name 'selftest-invalid-timeout' -FilePath $pwshPath `
+                    -Arguments @('-NoProfile', '-NonInteractive', '-File', $PSCommandPath, '-ScenarioTimeoutSeconds', '0', '-SelfTest') `
+                    -Log $log -WorkingDirectory $caseDir
+                $result = Complete-Scenario -Run $run -TimeoutSeconds 30
+                if ($result.ExitCode -eq 0) {
+                    throw 'the script accepted -ScenarioTimeoutSeconds 0'
+                }
+                $text = if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw } else { '' }
+                if ($text -notlike '*ScenarioTimeoutSeconds*') {
+                    throw "the error does not name ScenarioTimeoutSeconds: '$text'"
+                }
+            } finally {
+                if ($null -ne $run -and $null -ne $run.Process) {
+                    try { if (-not $run.Process.HasExited) { $run.Process.Kill($true) } } catch {}
+                    try { $run.Process.Dispose() } catch {}
+                }
+            }
+        }
+
+        # 7. Kill race: the process exits between the wait timeout and the kill,
+        #    so Kill throws; Complete-Scenario still reports exit 124 and the
+        #    timeout header. A fake process drives the path deterministically.
+        Invoke-Case 'kill-race' {
+            $caseDir = Join-Path $dir 'kill-race'
+            New-Item -ItemType Directory -Force -Path $caseDir | Out-Null
+            $log = Join-Path $caseDir 'scenario.log'
+            $readerOut = [System.IO.StringReader]::new('')
+            $readerErr = [System.IO.StringReader]::new('')
+            $fake = [pscustomobject]@{
+                ExitCode = 0
+                StandardOutput = $readerOut
+                StandardError = $readerErr
+            }
+            Add-Member -InputObject $fake -MemberType ScriptMethod -Name WaitForExit -Value {
+                param([int]$milliseconds)
+                if ($milliseconds -eq 15000) { return $true }
+                return $false
+            }
+            Add-Member -InputObject $fake -MemberType ScriptMethod -Name Kill -Value {
+                param([bool]$entireProcessTree)
+                throw 'process has already exited'
+            }
+            Add-Member -InputObject $fake -MemberType ScriptMethod -Name Dispose -Value { }
+            $outTcs = [System.Threading.Tasks.TaskCompletionSource[string]]::new()
+            $outTcs.SetResult('')
+            $errTcs = [System.Threading.Tasks.TaskCompletionSource[string]]::new()
+            $errTcs.SetResult('')
+            $run = [pscustomobject]@{
+                Name = 'selftest-kill-race'
+                Log = $log
+                Process = $fake
+                StandardOutput = $outTcs.Task
+                StandardError = $errTcs.Task
+            }
+            try {
+                $result = Complete-Scenario -Run $run -TimeoutSeconds 1
+                if ($result.ExitCode -ne 124) {
+                    throw "expected exit 124, got $($result.ExitCode)"
+                }
+                $expected = "# client-simulator scenario 'selftest-kill-race' exit 124 (timeout after 1s)"
+                $text = if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw } else { '' }
+                if (-not $text.Contains($expected)) {
+                    throw "the log header is wrong: '$text'"
+                }
+            } finally {
+                $readerOut.Dispose()
+                $readerErr.Dispose()
+            }
+        }
     } finally {
         Stop-PidFile (Join-Path $dir 'timeout\child.pid')
         Stop-PidFile (Join-Path $dir 'tree\child.pid')
