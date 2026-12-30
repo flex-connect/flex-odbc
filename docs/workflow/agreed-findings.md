@@ -232,8 +232,7 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Status: fixed in `.claude/` (run 2 re-verified: `.claude/` has no
   `queue-runner.ps1 -Checkpoint`/`-Unblock`/`-AddTask` or `queue-planner.ps1`;
   `.claude/agents/queue-proposer.md` exists; `docs/ai-assisted-development.md:539`
-  shows `/queue next <lane>`). Residual stale staging text is tracked as W9 and
-  W21.
+  shows `/queue next <lane>`). Residual stale staging text is tracked as W9.
 - Not queued - operator-applied: the fix touches `.claude/`, which a lane
   cannot write, and the finding cannot be split. Exact edits:
   - Apply the pending record `docs/agent-changes/queue-checkpoint-command.md`
@@ -514,7 +513,9 @@ through the normal roles; this task does not queue follow-ups (the dependent
   exception.
 - Smallest fix: add the `operator-fixed` case to `queue-lanes.md:1082-1104`.
 - Scope: one docs-only PR.
-- Status: open (new, W19).
+- Status: fixed (2026-12-30, task W19): `docs/queue-lanes.md` documents the
+  `operator-fixed` exception in `Test-ReviewerTreeUnchanged`; no behavior
+  change.
 
 ### W20 — low — `task-architect.md` follow-up says recovery; code routes to the architect repair brief
 
@@ -544,7 +545,9 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Smallest fix: update `queue-lanes.md:1518-1527` to say the proposer file is
   applied and only the remaining drafts are pending.
 - Scope: one docs-only PR.
-- Status: open (new, W21).
+- Status: fixed (2026-12-30, task W19): `docs/queue-lanes.md` says the
+  `queue-proposer.md` rename and the lane-next/checkpoint edits are applied and
+  only the remaining drafts are pending; no behavior change.
 
 ### W22 — low — `Get-TriageFixRefusal` does not forbid the CodeQL dismissal policy
 
@@ -767,7 +770,7 @@ candidates); they were not findings.
 ## Suggested order
 
 Ranked by risk to the workflow (a broken invariant or trust boundary first).
-Closed findings (W1–W6, W8, W10–W15, W18, W25) are omitted; W5's residual is W9/W21.
+Closed findings (W1–W6, W8, W10–W15, W19, W21, W25) are omitted; W5's residual is W9.
 
 1. W7 — event table drift (still open; partial).
 2. W9 — stale apply-record anchors (still open).
@@ -777,6 +780,7 @@ Closed findings (W1–W6, W8, W10–W15, W18, W25) are omitted; W5's residual is
 6. W20 — agent file describes the wrong follow-up mode.
 7. W19 — guard documentation omits the `operator-fixed` exception.
 8. W21 — stale staging text in `queue-lanes.md`.
+7. W18 — log example and comment contradict `Format-LogLine`.
 
 ## Grok review intake (2026-12-18)
 
@@ -1349,9 +1353,9 @@ other than W5 and W11.
 | W16 | low | `Get-TaskDisplayState` shows `blocked (triaging)` for settled retry-exhausted/refused (open) | none — ours-only |
 | W17 | low | `Get-EventLogFields` missing mappings for four events (open) | none — ours-only |
 | W18 | low | `queue-progress.md` log example pads the stage; `Format-LogLine` pads only the actor (fixed) | none — ours-only |
-| W19 | low | `Test-ReviewerTreeUnchanged` accepts `operator-fixed`; `queue-lanes.md` documents only `triage-fix`/`review-fix-done` (open) | none — ours-only |
+| W19 | low | `Test-ReviewerTreeUnchanged` accepts `operator-fixed`; `queue-lanes.md` documents only `triage-fix`/`review-fix-done` (fixed) | none — ours-only |
 | W20 | low | `task-architect.md` follow-up says recovery; code routes to the architect repair brief (open) | none — ours-only |
-| W21 | low | `queue-lanes.md:1518-1527` stale staging text (open) | none — ours-only |
+| W21 | low | `queue-lanes.md:1518-1527` stale staging text (fixed) | none — ours-only |
 | W22 | low | `Get-TriageFixRefusal` does not forbid the CodeQL dismissal policy (open) | none — ours-only |
 
 G7 entries are prior Grok intakes, not ours-only. The new review's progress

@@ -527,14 +527,15 @@ agent to top up only that lane with at most `-Count` add operations (default
 `2`), and refuses a proposal that names another lane or carries an update or a
 remove. The queue monitor's refill pass runs it this way.
 
-`-StrategyPath <path>` adds an operator refill strategy to the prompt: the
-wrapper reads the file, trims it, caps it at 4000 characters (marking a
-truncated strategy), and inserts an `Operator refill strategy` section after
-the feeder line. The strategy is advisory — the lane, count, schema, and safety
-rules still bind, and a missing or blank file adds no section. The wrapper logs
-`strategy <hash>` (the first 8 hex characters of the SHA-256 of the full
-trimmed text) in its `proposal written` line, or `strategy none` when the path
-was given but the file was missing or blank.
+`-StrategyPath <path>` or `-StrategyText <text>` adds an operator refill
+strategy to the prompt: the wrapper trims it, caps it at 4000 characters
+(marking a truncated strategy), and inserts an `Operator refill strategy`
+section after the feeder line. `-StrategyText` takes precedence over
+`-StrategyPath`. The strategy is advisory — the lane, count, schema, and safety
+rules still bind, and a missing or blank strategy adds no section. The wrapper
+logs `strategy <hash>` (the first 8 hex characters of the SHA-256 of the full
+trimmed text) in its `proposal written` line, or `strategy none` when a
+strategy argument was given but was blank or the file was missing.
 
 ### Backlog audit (grooming)
 
@@ -659,18 +660,16 @@ does two things per pass:
   the queue lock. It detects and applies; it never plans. The cooldown and
   zero-gain backoff state lives in the monitor process, so a watch-mode monitor
   does not rerun the proposer every pass.
-- **Refill strategy.** An operator can steer what the refill adds by writing
-  `.local/queue/refill-strategy.md` beside the queue. The monitor re-reads the
-  file on every refill pass and passes it to `queue-proposer.ps1` as
-  `-StrategyPath`, so an edit takes effect on the next top-up without
-  restarting the monitor. The strategy is advisory text in the proposer prompt;
-  the lane, count, adds-only, schema, and safety rules still bind, and a
-  missing or blank file changes nothing. When a top-up is attempted (or a dry
-  run would attempt one), the pass line names the strategy hash
+- **Refill strategy.** An operator can steer what the refill adds with
+  `-RefillStrategy <text>`, a prompt string passed to the proposer. The monitor
+  resolves it once at startup and passes it to `queue-proposer.ps1` as
+  `-StrategyText` on every top-up. The strategy is advisory text in the
+  proposer prompt; the lane, count, adds-only, schema, and safety rules still
+  bind, and a blank strategy changes nothing. When a top-up is attempted (or a
+  dry run would attempt one), the pass line names the strategy hash
   (`strategy <hash>`, the first 8 hex characters of the SHA-256 of the full
   trimmed text) so the log shows which strategy was applied; a lane above the
-  threshold does not name it. The file is local state like `tasks.json` and is
-  never committed.
+  threshold does not name it.
 
 ```powershell
 # One pass over both lanes.
@@ -679,7 +678,7 @@ does two things per pass:
 # Watch one lane and log the decisions, writing nothing.
 .\scripts\queue-monitor.ps1 -Lane 2 -Once -DryRun
 
-# Defaults: 60-second pass, repair cooldown 30 minutes, 2 repair attempts per
+# Defaults: 600-second pass, repair cooldown 30 minutes, 2 repair attempts per
 # block fingerprint, 60-minute repair timeout, refill threshold 2, count 2.
 .\scripts\queue-monitor.ps1
 
@@ -712,7 +711,7 @@ does two things per pass:
   resets the wait to the base, and the other lane is unaffected.
   `-MaxCooldownMinutes <n>` (default `240`) caps the doubled zero-gain
   cooldown; a cap below the base never shrinks the wait.
-- `-IntervalSeconds <n>` (default `60`) is the delay between passes in watch
+- `-IntervalSeconds <n>` (default `600`) is the delay between passes in watch
   mode; `-Once` runs exactly one pass and exits.
 - `-DryRun` logs each lane's repair decision and the refill decision without
   creating a worktree, spawning `claude -p`, or writing the queue.
@@ -1248,15 +1247,19 @@ two guards:
   and it advances the tip past the reviewed snapshot. When the recorded commit
   equals the recorded `tip`, the event does not bypass the working-tree status
   check.
-  A `review-fix-done` event recorded after the last `reviewer-start` is also
-  accepted: when it records a `commit`, the branch tip must equal that commit,
-  the commit must differ from the recorded `tip`, and the recorded `tip` must
-  be an ancestor of it (an amend or rebase is refused); a legacy
-  `review-fix-done` without a `commit` accepts only an immediate child of the
-  recorded `tip` (one commit, not a later unrelated commit). An unchanged tip,
-  including a recorded commit equal to the recorded `tip`, still runs the
-  working-tree status check.
-  A `review-fix-done` before the last `reviewer-start` is ignored.
+  A `review-fix-done` or `operator-fixed` event recorded after the last
+  `reviewer-start` is also accepted: when it records a `commit`, the branch tip
+  must equal that commit, the commit must differ from the recorded `tip`, and
+  the recorded `tip` must be an ancestor of it (an amend or rebase is refused);
+  a legacy `review-fix-done` without a `commit` accepts only an immediate child
+  of the recorded `tip` (one commit, not a later unrelated commit). An
+  `operator-fixed` event (recorded by `-MarkReady` when an operator or the
+  monitor's mechanical pre-repair path fixed the branch outside the queue)
+  carries the branch tip as `commit` and is accepted like a `review-fix-done`
+  with a `commit`. An unchanged tip, including a recorded commit equal to the
+  recorded `tip`, still runs the working-tree status check.
+  A `review-fix-done` or `operator-fixed` before the last `reviewer-start` is
+  ignored.
   The reviewer must use `$env:TEMP` for scratch files or clean them up, because
   untracked files count.
 
@@ -1707,13 +1710,14 @@ queue path, and the fixture-freeze rule: a commit after the recorded fixture
 commit that touches a frozen path must carry a `Fixture-Revision:` trailer or
 the architect resumes the tester and re-checkpoints `fixture-committed`.
 
-`.claude/agents/queue-proposer.md` (proposed in
-`docs/agent-changes/queue-proposer-agent.md`), `.claude/agents/task-architect.md`,
-and `.claude/commands/queue.md` are harness-guarded. The proposer file carries
-the lane and `touches` rules once the main session applies the rename; the
-remaining progress, lane/worktree, and `/queue next <lane>` edits are in
-`docs/agent-changes/agent-progress-contract.md`, and the checkpoint,
-`-AddTask`, and `-Unblock` retargeting is in
-`docs/agent-changes/queue-checkpoint-command.md`. A main session applies them
+`.claude/agents/queue-proposer.md` (the rename in
+`docs/agent-changes/queue-proposer-agent.md`, applied 2026-12-24),
+`.claude/agents/task-architect.md`, and `.claude/commands/queue.md` are
+harness-guarded. The proposer file carries the lane and `touches` rules; the
+progress, lane/worktree, and `/queue next <lane>` edits in
+`docs/agent-changes/agent-progress-contract.md` (applied 2026-12-11) and the
+checkpoint, `-AddTask`, and `-Unblock` retargeting in
+`docs/agent-changes/queue-checkpoint-command.md` (applied 2026-12-24) are in
+`.claude/`. Only the remaining drafts are pending; a main session applies them
 under `.claude/`. The runner briefs and this file carry the contract until
-then, and `docs/deferred/open.md` keeps the entries open.
+then.
