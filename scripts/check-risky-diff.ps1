@@ -376,6 +376,18 @@ function Invoke-SelfTest {
     }
     Assert-Case 'risky-prefix-matrix-cli-diff' ($diffIssues.Count -eq 0) ($diffIssues -join '; ')
 
+    # CLI error paths: missing -Base with no -Paths, and an unresolvable ref.
+    $errorIssues = @()
+    $noBase = Invoke-RiskyDiffScript @()
+    if (-not ($noBase.Code -eq 1 -and $noBase.Output -match '-Base is required')) {
+        $errorIssues += ("no -Base exit {0} output {1}" -f $noBase.Code, ($noBase.Output.Trim() -replace '\s+', ' '))
+    }
+    $badRef = Invoke-RiskyDiffScript @('-Base', 'no-such-ref-xyz', '-Head', 'HEAD', '-RepoRoot', $RepoRoot)
+    if (-not ($badRef.Code -eq 1 -and $badRef.Output -match 'cannot diff')) {
+        $errorIssues += ("bad ref exit {0} output {1}" -f $badRef.Code, ($badRef.Output.Trim() -replace '\s+', ' '))
+    }
+    Assert-Case 'risky-prefix-matrix-cli-errors' ($errorIssues.Count -eq 0) ($errorIssues -join '; ')
+
     # --- docs-prefix-parity ------------------------------------------------
     $guidePath = Join-Path $RepoRoot 'docs/ai-assisted-development.md'
     $draftPath = Join-Path $RepoRoot 'docs/agent-changes/second-family-reviewer.md'
