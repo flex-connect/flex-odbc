@@ -2479,8 +2479,10 @@ fn statement_to_record(body: &request::Body) -> Option<(u64, u64)> {
         request::Body::GetProcedureColumns(r) => Some((r.connection_id, r.statement_id)),
         request::Body::GetTablePrivileges(r) => Some((r.connection_id, r.statement_id)),
         request::Body::GetColumnPrivileges(r) => Some((r.connection_id, r.statement_id)),
+        request::Body::GetTypeInfo(r) => Some((r.connection_id, r.statement_id)),
         request::Body::MoreResults(r) => Some((r.connection_id, r.statement_id)),
         request::Body::SetPos(r) => Some((r.connection_id, r.statement_id)),
+        request::Body::Bulk(r) => Some((r.connection_id, r.statement_id)),
         request::Body::SetAttribute(r) if r.scope == AttributeScope::Statement as i32 => {
             Some((r.connection_id, r.statement_id))
         }
