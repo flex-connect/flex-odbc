@@ -1011,7 +1011,7 @@ impl Environment {
             Ok(next)
         });
         match result {
-            Ok(next) => {
+            Ok((next, restored)) => {
                 session.next_request_id.store(next, Ordering::Relaxed);
                 let supports = sidecar.capabilities().supports_get_info_advertisement;
                 let values = sidecar.get_info_values();
@@ -1019,6 +1019,7 @@ impl Environment {
                     Some(active) => {
                         session.install_advertised_info_values(supports, &values);
                         session.clear_connection_teardowns();
+                        self.free_orphaned_restored_connections(session, &restored);
                         Ok(active)
                     }
                     None => Err(IpcError::Closed),
@@ -1039,7 +1040,8 @@ impl Environment {
         sidecar: &dyn SidecarClient,
         mut next_request_id: u64,
         deadline: Duration,
-    ) -> Result<u64, EstablishFailure> {
+    ) -> Result<(u64, Vec<(usize, u64)>), EstablishFailure> {
+        let mut restored = Vec::new();
         let children: Vec<(usize, Weak<Connection>)> = lock(&self.connections)
             .iter()
             .map(|(id, weak)| (*id, weak.clone()))
@@ -1074,6 +1076,26 @@ impl Environment {
                 Ok(response::Body::Operation(operation))
                     if operation.connection_id != 0 && operation_succeeded(&operation) =>
                 {
+                    // Close the alloc/free race: a concurrent
+                    // `SQLFreeHandle(DBC)` can remove the token and run
+                    // `release` while `AllocConnect` is in flight. The channel
+                    // is not yet installed with the new sidecar, so that
+                    // release sends no `free_connect`; free the orphaned
+                    // server connection on the new sidecar instead and leave
+                    // the new id off the freed DBC. Cleanup is best-effort and
+                    // never fails the restore.
+                    if !super::registry::is_live(id) {
+                        let request_id = next_request_id;
+                        next_request_id += 1;
+                        drop(sidecar.request(
+                            request_id,
+                            request::Body::FreeConnect(FreeConnectRequest {
+                                connection_id: operation.connection_id,
+                            }),
+                            Some(deadline),
+                        ));
+                        continue;
+                    }
                     dbc.set_connection_id(WireConnId::from(operation.connection_id));
                     dbc.clear_pending_statement_frees();
                     // A transparent reopen re-allocates the connection
@@ -1083,6 +1105,7 @@ impl Environment {
                     // per-connection cached values (DBMS name/version,
                     // SQL_TXN_CAPABLE, SQL_USER_NAME) must be re-read.
                     dbc.clear_dbms_cache();
+                    restored.push((id, operation.connection_id));
                 }
                 Ok(_) => {
                     return Err(EstablishFailure::Transport(TransportError::new(
@@ -1097,7 +1120,35 @@ impl Environment {
                 }
             }
         }
-        Ok(next_request_id)
+        Ok((next_request_id, restored))
+    }
+
+    /// Free server connections restored for DBCs that were freed before the
+    /// reopened sidecar was installed.
+    ///
+    /// A `SQLFreeHandle(DBC)` racing the reopen runs `Connection::release`
+    /// while the channel is still closed or reopening, so its `free_connect`
+    /// notice sees no session and sends nothing. Once `finish_reopen` makes
+    /// the channel open again, the restored id can be freed on it. A free
+    /// after the reopen already sent its own `free_connect`; a duplicate is
+    /// idempotent. Cleanup is best-effort and never fails the reopen.
+    fn free_orphaned_restored_connections(
+        &self,
+        session: &Arc<Session>,
+        restored: &[(usize, u64)],
+    ) {
+        for &(id, connection_id) in restored {
+            if super::registry::is_live(id) {
+                continue;
+            }
+            let _ = self.notify_on(
+                session,
+                "free_connect",
+                connection_id,
+                |connection_id| request::Body::FreeConnect(FreeConnectRequest { connection_id }),
+                Some(super::TEARDOWN_TIMEOUT),
+            );
+        }
     }
 
     /// Send one request to a session's sidecar under `deadline`.
@@ -3261,6 +3312,220 @@ mod tests {
         assert_eq!(
             handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_alt_id.get())),
             SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn restore_connections_on_frees_the_new_connection_when_the_dbc_is_freed_concurrently() {
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("env");
+        let dbc_id = handles::alloc_dbc(env_id, WireConnId::new(7)).expect("dbc");
+        let dbc_token = dbc_id.get();
+        let dbc = handles::get_dbc(dbc_id).expect("dbc");
+        let (alt, requests) = stub_session(false);
+        dbc.bind_session(Some(Arc::clone(&alt)));
+        let sidecar = alt.sidecar_handle().expect("alt sidecar");
+        let restore_sidecar = Arc::clone(&sidecar);
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let (freed_tx, freed_rx) = std::sync::mpsc::channel::<SQLRETURN>();
+
+        let responder = std::thread::spawn(move || {
+            let alloc_connect = match requests.recv_timeout(Duration::from_secs(5)) {
+                Ok(request) if matches!(request.body, Some(request::Body::AllocConnect(_))) => {
+                    request
+                }
+                Ok(request) => return (None, vec![request]),
+                Err(_) => return (None, Vec::new()),
+            };
+            // Free the DBC after the AllocConnect frame is on the wire and
+            // before its reply: the restore is holding the round-trip slot, so
+            // the free's teardown notice is deferred and cannot reach the
+            // sidecar as a request.
+            let freer = std::thread::spawn(move || {
+                let rc = free_handle(SQL_HANDLE_DBC, handles::to_handle(dbc_token));
+                freed_tx.send(rc).unwrap_or(());
+            });
+            let free_rc = freed_rx.recv_timeout(Duration::from_secs(5)).ok();
+            freer.join().expect("freer");
+            sidecar.dispatch_for_test(response(
+                alloc_connect.request_id,
+                response::Body::Operation(OperationResponse {
+                    success: true,
+                    connection_id: 42,
+                    ..Default::default()
+                }),
+            ));
+            let mut seen = vec![alloc_connect];
+            let limit = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if done_rx.try_recv().is_ok() || std::time::Instant::now() >= limit {
+                    break;
+                }
+                match requests.recv_timeout(Duration::from_millis(100)) {
+                    Ok(request) => {
+                        sidecar.dispatch_for_test(response(request.request_id, operation(true)));
+                        seen.push(request);
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            (free_rc, seen)
+        });
+
+        let restored =
+            env.restore_connections_on(&alt, restore_sidecar.as_ref(), 0, Duration::from_secs(2));
+        done_tx.send(()).unwrap_or(());
+        let (free_rc, seen) = responder.join().expect("responder");
+        assert_eq!(
+            free_rc,
+            Some(SQL_SUCCESS),
+            "the concurrent DBC free succeeds while restore is in flight"
+        );
+        restored.expect("restore completes");
+        let freed_new_id = seen.iter().any(|request| {
+            matches!(
+                &request.body,
+                Some(request::Body::FreeConnect(free)) if free.connection_id == 42
+            )
+        });
+        assert!(
+            freed_new_id,
+            "the new sidecar receives free_connect for the restored connection id 42"
+        );
+        assert_eq!(
+            dbc.connection_id().get(),
+            7,
+            "the freed DBC does not keep the new connection id"
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn restore_connections_on_restores_a_live_dbc_without_free_connect() {
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("env");
+        let dbc_id = handles::alloc_dbc(env_id, WireConnId::new(7)).expect("dbc");
+        let dbc = handles::get_dbc(dbc_id).expect("dbc");
+        let (alt, requests) = stub_session(false);
+        dbc.bind_session(Some(Arc::clone(&alt)));
+        let sidecar = alt.sidecar_handle().expect("alt sidecar");
+        let restore_sidecar = Arc::clone(&sidecar);
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+
+        let responder = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            match requests.recv_timeout(Duration::from_secs(5)) {
+                Ok(request) if matches!(request.body, Some(request::Body::AllocConnect(_))) => {
+                    sidecar.dispatch_for_test(response(
+                        request.request_id,
+                        response::Body::Operation(OperationResponse {
+                            success: true,
+                            connection_id: 42,
+                            ..Default::default()
+                        }),
+                    ));
+                    seen.push(request);
+                }
+                Ok(request) => {
+                    seen.push(request);
+                    return seen;
+                }
+                Err(_) => return seen,
+            }
+            // Once restore has returned, nothing else is sent on the sidecar.
+            done_rx.recv_timeout(Duration::from_secs(5)).unwrap_or(());
+            if let Ok(request) = requests.try_recv() {
+                seen.push(request);
+            }
+            seen
+        });
+
+        env.restore_connections_on(&alt, restore_sidecar.as_ref(), 0, Duration::from_secs(2))
+            .expect("restore");
+        done_tx.send(()).unwrap_or(());
+        let seen = responder.join().expect("responder");
+        assert_eq!(seen.len(), 1, "a live DBC restore sends only alloc_connect");
+        assert!(
+            seen.iter()
+                .all(|request| !matches!(request.body, Some(request::Body::FreeConnect(_)))),
+            "a live DBC is never sent free_connect"
+        );
+        assert_eq!(dbc.connection_id().get(), 42);
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn free_orphaned_restored_connections_frees_a_dbc_freed_after_restore() {
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("env");
+        let dbc_id = handles::alloc_dbc(env_id, WireConnId::new(7)).expect("dbc");
+        let dbc = handles::get_dbc(dbc_id).expect("dbc");
+        let (alt, requests) = stub_session(false);
+        dbc.bind_session(Some(Arc::clone(&alt)));
+        let sidecar = alt.sidecar_handle().expect("alt sidecar");
+        let responder_sidecar = Arc::clone(&sidecar);
+        let responder = std::thread::spawn(move || {
+            let alloc_connect = requests
+                .recv_timeout(Duration::from_secs(5))
+                .expect("alloc_connect");
+            assert!(matches!(
+                alloc_connect.body,
+                Some(request::Body::AllocConnect(_))
+            ));
+            responder_sidecar.dispatch_for_test(response(
+                alloc_connect.request_id,
+                response::Body::Operation(OperationResponse {
+                    success: true,
+                    connection_id: 42,
+                    ..Default::default()
+                }),
+            ));
+            requests
+                .recv_timeout(Duration::from_secs(5))
+                .expect("free_connect for the orphaned restored connection")
+        });
+
+        let (_, restored) = env
+            .restore_connections_on(&alt, sidecar.as_ref(), 0, Duration::from_secs(2))
+            .expect("restore");
+        assert_eq!(restored, vec![(dbc_id.get(), 42)]);
+        assert_eq!(dbc.connection_id().get(), 42);
+
+        // Model the reopen window: the channel is closed while the DBC is
+        // freed, so the free itself sends no `free_connect`. Re-installing the
+        // sidecar is `finish_reopen` making the channel open again before the
+        // orphan sweep runs.
+        alt.channel.mark_idle_closed();
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id.get())),
+            SQL_SUCCESS
+        );
+        alt.install_sidecar(sidecar, plan(), 0);
+        env.free_orphaned_restored_connections(&alt, &restored);
+
+        let free = responder.join().expect("responder");
+        assert!(
+            matches!(
+                &free.body,
+                Some(request::Body::FreeConnect(free)) if free.connection_id == 42
+            ),
+            "the sweep frees the orphaned restored connection id 42"
         );
         assert_eq!(
             handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
