@@ -955,6 +955,9 @@ pub(crate) fn demo_result(query: &str) -> ResultMeta {
     }
 
     let normalized = normalize_sql(query);
+    if normalized == DESCRIPTOR_COLUMNS_QUERY {
+        return descriptor_columns_result();
+    }
     if normalized == INTERVAL_SQL_YEAR_QUERY || normalized == INTERVAL_SQL_SECOND_QUERY {
         let (name, type_code, column_size) = if normalized == INTERVAL_SQL_YEAR_QUERY {
             ("iv_col", SQL_INTERVAL_YEAR, 18)
@@ -1004,6 +1007,30 @@ pub(crate) fn demo_result(query: &str) -> ResultMeta {
             nullability: known_nullability(nullable),
             detail: None,
         }],
+    }
+}
+
+/// The captured metadata of the seven-column descriptor-field probe.
+fn descriptor_columns_result() -> ResultMeta {
+    let column = |name: &str, type_code: i32, column_size: u64, decimal_digits: i32| Column {
+        name: name.to_owned(),
+        type_code,
+        column_size,
+        decimal_digits,
+        nullable: false,
+        nullability: known_nullability(false),
+        detail: None,
+    };
+    ResultMeta {
+        columns: vec![
+            column("customer_id", SQL_INTEGER, 10, 0),
+            column("name", SQL_WVARCHAR, 64, 0),
+            column("country", SQL_VARCHAR, 2, 0),
+            column("credit_limit", SQL_DECIMAL, 10, 2),
+            column("active", SQL_BIT, 1, 0),
+            column("created_at", SQL_TYPE_TIMESTAMP, 23, 3),
+            column("rating", SQL_FLOAT, 53, 0),
+        ],
     }
 }
 
