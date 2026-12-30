@@ -3181,6 +3181,140 @@ mod tests {
             assert_im001(&error);
         }
 
+        /// Build `root/app/sidecar.exe` inside a user-owned tempdir, with an
+        /// accepted OWNER RIGHTS file DACL. The tempdir must outlive the paths.
+        fn temp_launch_tree() -> (tempfile::TempDir, PathBuf, PathBuf) {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let parent = temp.path().join("app");
+            std::fs::create_dir(&parent).expect("create the parent");
+            let path = parent.join("sidecar.exe");
+            std::fs::write(&path, b"").expect("write");
+            assert!(crate::platform::security::set_test_dacl(
+                &path,
+                "D:P(A;;FA;;;OW)"
+            ));
+            (temp, parent, path)
+        }
+
+        #[test]
+        fn launch_path_refuses_a_writable_immediate_parent() {
+            let (_temp, parent, path) = temp_launch_tree();
+            assert!(crate::platform::security::set_test_dacl(
+                &parent,
+                "D:P(A;;FA;;;OW)(A;;FA;;;WD)"
+            ));
+            let raw = path.display().to_string();
+            let key = launch_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH_EXECUTABLE, &raw);
+            let error = load(&key).expect_err("writable immediate parent");
+            assert!(
+                matches!(
+                    &error,
+                    ConfigError::InvalidLaunchPath { value, reason }
+                        if value == &raw
+                            && *reason == "the directory grants write access to another principal"
+                ),
+                "{error}"
+            );
+            assert_im001(&error);
+        }
+
+        #[test]
+        fn launch_path_refuses_a_writable_ancestor() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let ancestor = temp.path().join("ancestor");
+            let parent = ancestor.join("app");
+            std::fs::create_dir_all(&parent).expect("create the tree");
+            let path = parent.join("sidecar.exe");
+            std::fs::write(&path, b"").expect("write");
+            assert!(crate::platform::security::set_test_dacl(
+                &path,
+                "D:P(A;;FA;;;OW)"
+            ));
+            assert!(crate::platform::security::set_test_dacl(
+                &ancestor,
+                "D:P(A;;FA;;;OW)(A;;FA;;;WD)"
+            ));
+            let raw = path.display().to_string();
+            let key = launch_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH_EXECUTABLE, &raw);
+            let error = load(&key).expect_err("writable ancestor");
+            assert!(
+                matches!(
+                    &error,
+                    ConfigError::InvalidLaunchPath { value, reason }
+                        if value == &raw
+                            && *reason == "the directory grants write access to another principal"
+                ),
+                "{error}"
+            );
+            assert_im001(&error);
+        }
+
+        #[test]
+        fn launch_path_accepts_a_user_owned_tempdir_tree_and_drops_the_guard() {
+            let (_temp, _parent, path) = temp_launch_tree();
+            let raw = path.display().to_string();
+            let key = launch_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH_EXECUTABLE, &raw);
+            let loaded = load(&key).expect("user-owned tree accepted");
+            assert_eq!(
+                loaded.config.sidecar_launch_executable,
+                Some(path.clone())
+            );
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .expect("the validation guard is dropped after the check");
+        }
+
+        #[test]
+        fn recheck_returns_a_guard_that_holds_the_file_open_against_writes() {
+            let (_temp, _parent, path) = temp_launch_tree();
+            let guard = recheck_launch_path(&path, None).expect("accepted path");
+            assert!(
+                std::fs::OpenOptions::new().write(true).open(&path).is_err(),
+                "the returned guard holds the executable open against writes"
+            );
+            drop(guard);
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .expect("writing is allowed once the guard is dropped");
+        }
+
+        #[test]
+        fn recheck_checks_the_sha256_pin_from_the_held_handle() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let parent = temp.path().join("app");
+            std::fs::create_dir(&parent).expect("create the parent");
+            let path = parent.join("sidecar.exe");
+            std::fs::write(&path, b"abc").expect("write");
+            assert!(crate::platform::security::set_test_dacl(
+                &path,
+                "D:P(A;;FA;;;OW)"
+            ));
+            let digest = crate::platform::file_sha256(&path).expect("hash the file");
+            let guard = recheck_launch_path(&path, Some(digest)).expect("matching pin");
+            assert_eq!(guard.sha256().expect("held handle digest"), digest);
+            drop(guard);
+            let error = match recheck_launch_path(&path, Some([0_u8; 32])) {
+                Ok(_) => panic!("a mismatched pin must be refused"),
+                Err(error) => error,
+            };
+            let raw = path.display().to_string();
+            assert!(
+                matches!(
+                    &error,
+                    ConfigError::InvalidLaunchPath { value, reason }
+                        if value == &raw
+                            && *reason == "the file's SHA-256 does not match SidecarLaunchSha256"
+                ),
+                "{error}"
+            );
+            assert_im001(&error);
+        }
+
         #[test]
         fn launch_args_non_string_is_im001() {
             let key = launch_key();

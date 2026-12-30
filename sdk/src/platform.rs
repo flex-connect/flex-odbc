@@ -901,4 +901,63 @@ mod tests {
         let missing = temp.path().join("missing.bin");
         assert!(file_sha256(&missing).is_err());
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn handle_sha256_matches_file_sha256() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::HANDLE;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("sidecar.exe");
+        std::fs::write(&path, b"abc").expect("write");
+        let expected = file_sha256(&path).expect("file_sha256");
+        let file = std::fs::File::open(&path).expect("open");
+        let handle = file.as_raw_handle() as HANDLE;
+        assert_eq!(handle_sha256(handle).expect("hash the handle"), expected);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn handle_sha256_seeks_the_handle_to_the_start() {
+        use std::io::Read;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::HANDLE;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("sidecar.exe");
+        std::fs::write(&path, b"abc").expect("write");
+        let expected = file_sha256(&path).expect("file_sha256");
+        let mut file = std::fs::File::open(&path).expect("open");
+        let handle = file.as_raw_handle() as HANDLE;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).expect("read the handle to EOF");
+        assert_eq!(bytes, b"abc");
+        assert_eq!(
+            handle_sha256(handle).expect("hash the handle after reading it to EOF"),
+            expected
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn handle_sha256_reports_an_invalid_or_unreadable_handle() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+
+        assert!(handle_sha256(std::ptr::null_mut()).is_err());
+        assert!(handle_sha256(INVALID_HANDLE_VALUE).is_err());
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("unreadable.bin");
+        std::fs::write(&path, b"abc").expect("write");
+        let write_only = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("open write-only");
+        assert!(
+            handle_sha256(write_only.as_raw_handle() as HANDLE).is_err(),
+            "a handle without read access cannot be hashed"
+        );
+    }
 }

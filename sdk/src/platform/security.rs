@@ -556,10 +556,52 @@ mod tests {
         ace_with_sid(kind, &extra, mask, sid)
     }
 
+    /// The directory diagnostic fragments, fixed and never containing a path,
+    /// SID, or ACE text.
+    const DIR_OPEN: &str = "the directory could not be opened for a write-sharing check";
+    const DIR_UNVERIFIABLE: &str = "the directory's access control could not be verified";
+    const DIR_GRANTS: &str = "the directory grants write access to another principal";
+    /// The unchanged file diagnostic fragments.
+    const FILE_UNVERIFIABLE: &str = "the file's access control could not be verified";
+    const FILE_GRANTS: &str = "the file grants write access to another principal";
+    const FILE_OPEN: &str = "the file could not be opened for a write-sharing check";
+
+    /// `INHERIT_ONLY_ACE`: the ACE applies only to children, not the object.
+    const INHERIT_ONLY_ACE: u8 = 0x08;
+    /// `GENERIC_WRITE` and `GENERIC_ALL` access masks.
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const GENERIC_ALL: u32 = 0x1000_0000;
+    /// `TrustedInstaller` SID: `S-1-5-80-956008885-3418522649-1831038044-
+    /// 1853292631-2271478464` (32 bytes).
+    const TRUSTED_INSTALLER: [u32; 6] = [
+        80, 956_008_885, 3_418_522_649, 1_831_038_044, 1_853_292_631, 2_271_478_464,
+    ];
+
     fn walk(ace: &[u8], current: &[u8]) -> Result<(), &'static str> {
+        walk_with(ace, current, ptr::null_mut(), WRITE_MASK, DaclSubject::File)
+    }
+
+    fn walk_with(
+        ace: &[u8],
+        current: &[u8],
+        owner: PSID,
+        mask: u32,
+        subject: DaclSubject,
+    ) -> Result<(), &'static str> {
         let acl = raw_acl(1, ace);
         // SAFETY: `acl` holds a complete ACL header and `ace` bytes.
-        walk_dacl(acl.as_ptr() as *const ACL, current, ptr::null_mut())
+        walk_dacl(acl.as_ptr() as *const ACL, current, owner, mask, subject)
+    }
+
+    fn sid_bytes(authority: u8, subauthorities: &[u32]) -> Vec<u8> {
+        let buffer = build_sid(authority, subauthorities);
+        buffer.0[..8 + subauthorities.len() * 4].to_vec()
+    }
+
+    fn allowed_ace_with_flags(flags: u8, mask: u32, sid: &[u8]) -> Vec<u8> {
+        let mut ace = allowed_ace(mask, sid);
+        ace[1] = flags;
+        ace
     }
 
     #[test]
@@ -568,7 +610,13 @@ mod tests {
         let over_cap = raw_acl(MAX_ACES as u16 + 1, &[]);
         // SAFETY: the buffer holds a complete ACL header.
         assert_eq!(
-            walk_dacl(over_cap.as_ptr() as *const ACL, &current, ptr::null_mut()),
+            walk_dacl(
+                over_cap.as_ptr() as *const ACL,
+                &current,
+                ptr::null_mut(),
+                WRITE_MASK,
+                DaclSubject::File
+            ),
             Err(UNVERIFIABLE)
         );
 
@@ -578,7 +626,13 @@ mod tests {
         let truncated = raw_acl(2, &ace);
         // SAFETY: the buffer holds a complete ACL header and one ACE.
         assert_eq!(
-            walk_dacl(truncated.as_ptr() as *const ACL, &current, ptr::null_mut()),
+            walk_dacl(
+                truncated.as_ptr() as *const ACL,
+                &current,
+                ptr::null_mut(),
+                WRITE_MASK,
+                DaclSubject::File
+            ),
             Err(UNVERIFIABLE)
         );
 
@@ -591,7 +645,13 @@ mod tests {
         let acl = raw_acl(2, &overrun);
         // SAFETY: `acl` holds a complete ACL header and the two ACE headers.
         assert_eq!(
-            walk_dacl(acl.as_ptr() as *const ACL, &current, ptr::null_mut()),
+            walk_dacl(
+                acl.as_ptr() as *const ACL,
+                &current,
+                ptr::null_mut(),
+                WRITE_MASK,
+                DaclSubject::File
+            ),
             Err(UNVERIFIABLE)
         );
 
@@ -614,7 +674,13 @@ mod tests {
         }
         // SAFETY: the buffer holds a complete ACL header.
         assert_eq!(
-            walk_dacl(short.as_ptr() as *const ACL, &current, ptr::null_mut()),
+            walk_dacl(
+                short.as_ptr() as *const ACL,
+                &current,
+                ptr::null_mut(),
+                WRITE_MASK,
+                DaclSubject::File
+            ),
             Err(UNVERIFIABLE)
         );
     }
@@ -675,7 +741,11 @@ mod tests {
             &current,
             current.as_ptr() as PSID
         ));
-        for owner in [build_sid(5, &[32, 544]), build_sid(5, &[18])] {
+        for owner in [
+            build_sid(5, &[32, 544]),
+            build_sid(5, &[18]),
+            build_sid(5, &TRUSTED_INSTALLER),
+        ] {
             // SAFETY: `owner` holds a valid SID.
             assert!(is_accepted_principal(
                 sid,
@@ -696,9 +766,19 @@ mod tests {
     }
 
     #[test]
-    fn administrators_and_system_are_accepted_principals() {
+    fn administrators_system_and_trusted_installer_are_accepted_principals() {
         let current = current_user();
-        for sid in [build_sid(5, &[32, 544]), build_sid(5, &[18])] {
+        let trusted_installer = build_sid(5, &TRUSTED_INSTALLER);
+        assert_eq!(
+            trusted_installer.0.len(),
+            32,
+            "the TrustedInstaller SID has six sub-authorities and needs a 32-byte buffer"
+        );
+        for sid in [
+            build_sid(5, &[32, 544]),
+            build_sid(5, &[18]),
+            trusted_installer,
+        ] {
             // SAFETY: the SID buffer holds a valid SID.
             assert!(is_accepted_principal(
                 sid.0.as_ptr() as PSID,
@@ -706,6 +786,12 @@ mod tests {
                 ptr::null_mut()
             ));
         }
+        // SAFETY: `current` holds a valid SID.
+        assert!(is_accepted_principal(
+            current.as_ptr() as PSID,
+            &current,
+            ptr::null_mut()
+        ));
     }
 
     #[test]
@@ -738,7 +824,8 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let path = temp.path().join("sidecar.exe");
         std::fs::write(&path, b"abc").expect("write");
-        assert_eq!(check_launch_path_sha256(&path, abc_digest()), Ok(()));
+        let guard = check_launch_path_dacl_guard(&path).expect("accepted path");
+        assert_eq!(check_launch_path_sha256(&guard, abc_digest()), Ok(()));
     }
 
     #[test]
@@ -746,9 +833,24 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let path = temp.path().join("sidecar.exe");
         std::fs::write(&path, b"abc").expect("write");
+        let guard = check_launch_path_dacl_guard(&path).expect("accepted path");
         assert_eq!(
-            check_launch_path_sha256(&path, [0_u8; 32]),
+            check_launch_path_sha256(&guard, [0_u8; 32]),
             Err("the file's SHA-256 does not match SidecarLaunchSha256")
+        );
+    }
+
+    #[test]
+    fn guard_sha256_hashes_the_held_executable_handle_repeatedly() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("sidecar.exe");
+        std::fs::write(&path, b"abc").expect("write");
+        let guard = check_launch_path_dacl_guard(&path).expect("accepted path");
+        assert_eq!(guard.sha256().expect("hash the held handle"), abc_digest());
+        assert_eq!(
+            guard.sha256().expect("hash the held handle again"),
+            abc_digest(),
+            "each call seeks the held handle back to the start"
         );
     }
 
@@ -777,19 +879,16 @@ mod tests {
         let path = temp.path().join("provider.exe");
         std::fs::write(&path, b"").expect("write");
         assert!(set_test_dacl(&path, "D:P(A;;FA;;;OW)(A;;FA;;;WD)"));
-        assert_eq!(
-            check_launch_path_dacl_guard(&path).err(),
-            Some("the file grants write access to another principal")
-        );
+        assert_eq!(check_launch_path_dacl_guard(&path).err(), Some(FILE_GRANTS));
     }
 
     #[test]
-    fn check_launch_path_sha256_reports_a_missing_or_unreadable_file() {
+    fn check_launch_path_dacl_guard_reports_a_missing_or_unreadable_file() {
         let temp = tempfile::tempdir().expect("tempdir");
         let missing = temp.path().join("missing.exe");
         assert_eq!(
-            check_launch_path_sha256(&missing, abc_digest()),
-            Err("the file could not be read for the SHA-256 check")
+            check_launch_path_dacl_guard(&missing).err(),
+            Some(FILE_OPEN)
         );
 
         let path = temp.path().join("sidecar.exe");
@@ -801,8 +900,522 @@ mod tests {
             .open(&path)
             .expect("hold the file without sharing");
         assert_eq!(
-            check_launch_path_sha256(&path, abc_digest()),
-            Err("the file could not be read for the SHA-256 check")
+            check_launch_path_dacl_guard(&path).err(),
+            Some(FILE_OPEN)
+        );
+    }
+
+    #[test]
+    fn directory_write_masks_match_the_adr() {
+        assert_eq!(
+            PARENT_WRITE_MASK,
+            0x0000_0002 | 0x0000_0004 | 0x0000_0040 | 0x0001_0000 | 0x0004_0000 | 0x0008_0000
+        );
+        assert_eq!(
+            ANCESTOR_WRITE_MASK,
+            0x0000_0040 | 0x0001_0000 | 0x0004_0000 | 0x0008_0000
+        );
+    }
+
+    #[test]
+    fn immediate_parent_mask_refuses_each_write_right_for_a_foreign_principal() {
+        let current = current_user();
+        let foreign = sid_bytes(1, &[0]);
+        for right in [0x2_u32, 0x4, 0x40, 0x1_0000, 0x4_0000, 0x8_0000] {
+            let refused = allowed_ace(right, &foreign);
+            assert_eq!(
+                walk_with(
+                    &refused,
+                    &current,
+                    ptr::null_mut(),
+                    PARENT_WRITE_MASK,
+                    DaclSubject::Directory
+                ),
+                Err(DIR_GRANTS),
+                "right {right:#x}"
+            );
+            let accepted = allowed_ace(right, &current);
+            assert_eq!(
+                walk_with(
+                    &accepted,
+                    &current,
+                    ptr::null_mut(),
+                    PARENT_WRITE_MASK,
+                    DaclSubject::Directory
+                ),
+                Ok(()),
+                "right {right:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn ancestor_mask_ignores_create_child_rights() {
+        let current = current_user();
+        let foreign = sid_bytes(1, &[0]);
+        for right in [0x2_u32, 0x4] {
+            let ace = allowed_ace(right, &foreign);
+            assert_eq!(
+                walk_with(
+                    &ace,
+                    &current,
+                    ptr::null_mut(),
+                    ANCESTOR_WRITE_MASK,
+                    DaclSubject::Directory
+                ),
+                Ok(()),
+                "right {right:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn ancestor_mask_refuses_delete_child_and_acl_rights() {
+        let current = current_user();
+        let foreign = sid_bytes(1, &[0]);
+        for right in [0x40_u32, 0x1_0000, 0x4_0000, 0x8_0000] {
+            let ace = allowed_ace(right, &foreign);
+            assert_eq!(
+                walk_with(
+                    &ace,
+                    &current,
+                    ptr::null_mut(),
+                    ANCESTOR_WRITE_MASK,
+                    DaclSubject::Directory
+                ),
+                Err(DIR_GRANTS),
+                "right {right:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn generic_rights_map_onto_the_directory_masks() {
+        let current = current_user();
+        let foreign = sid_bytes(1, &[0]);
+        let generic_write = allowed_ace(GENERIC_WRITE, &foreign);
+        assert_eq!(
+            walk_with(
+                &generic_write,
+                &current,
+                ptr::null_mut(),
+                ANCESTOR_WRITE_MASK,
+                DaclSubject::Directory
+            ),
+            Ok(()),
+            "GENERIC_WRITE on an ancestor grants create-child rights only"
+        );
+        assert_eq!(
+            walk_with(
+                &generic_write,
+                &current,
+                ptr::null_mut(),
+                PARENT_WRITE_MASK,
+                DaclSubject::Directory
+            ),
+            Err(DIR_GRANTS)
+        );
+        for mask in [PARENT_WRITE_MASK, ANCESTOR_WRITE_MASK] {
+            let generic_all = allowed_ace(GENERIC_ALL, &foreign);
+            assert_eq!(
+                walk_with(
+                    &generic_all,
+                    &current,
+                    ptr::null_mut(),
+                    mask,
+                    DaclSubject::Directory
+                ),
+                Err(DIR_GRANTS),
+                "GENERIC_ALL with mask {mask:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn directory_ace_accepts_every_accepted_principal() {
+        let current = current_user();
+        let trusted_installer = sid_bytes(5, &TRUSTED_INSTALLER);
+        assert_eq!(trusted_installer.len(), 32);
+        let principals = [
+            sid_bytes(5, &[32, 544]),
+            sid_bytes(5, &[18]),
+            trusted_installer,
+        ];
+        for sid in principals.iter().chain(std::iter::once(&current)) {
+            let ace = allowed_ace(PARENT_WRITE_MASK, sid);
+            assert_eq!(
+                walk_with(
+                    &ace,
+                    &current,
+                    ptr::null_mut(),
+                    PARENT_WRITE_MASK,
+                    DaclSubject::Directory
+                ),
+                Ok(())
+            );
+        }
+    }
+
+    #[test]
+    fn owner_rights_directory_ace_uses_the_accepted_owner() {
+        let current = current_user();
+        let owner_rights = sid_bytes(3, &[4]);
+        let ace = allowed_ace(PARENT_WRITE_MASK, &owner_rights);
+        for owner in [
+            current.clone(),
+            sid_bytes(5, &[32, 544]),
+            sid_bytes(5, &[18]),
+            sid_bytes(5, &TRUSTED_INSTALLER),
+        ] {
+            assert_eq!(
+                walk_with(
+                    &ace,
+                    &current,
+                    owner.as_ptr() as PSID,
+                    PARENT_WRITE_MASK,
+                    DaclSubject::Directory
+                ),
+                Ok(())
+            );
+        }
+        let foreign = sid_bytes(1, &[0]);
+        assert_eq!(
+            walk_with(
+                &ace,
+                &current,
+                foreign.as_ptr() as PSID,
+                PARENT_WRITE_MASK,
+                DaclSubject::Directory
+            ),
+            Err(DIR_GRANTS)
+        );
+        assert_eq!(
+            walk_with(
+                &ace,
+                &current,
+                owner_rights.as_ptr() as PSID,
+                PARENT_WRITE_MASK,
+                DaclSubject::Directory
+            ),
+            Err(DIR_GRANTS),
+            "an owner that is itself OWNER RIGHTS is refused"
+        );
+        assert_eq!(
+            walk_with(
+                &ace,
+                &current,
+                ptr::null_mut(),
+                PARENT_WRITE_MASK,
+                DaclSubject::Directory
+            ),
+            Err(DIR_GRANTS),
+            "a null owner is refused"
+        );
+    }
+
+    #[test]
+    fn inherit_only_aces_are_skipped_for_directories() {
+        let current = current_user();
+        let foreign = sid_bytes(1, &[0]);
+        for mask in [PARENT_WRITE_MASK, ANCESTOR_WRITE_MASK] {
+            let ace = allowed_ace_with_flags(INHERIT_ONLY_ACE, mask, &foreign);
+            assert_eq!(
+                walk_with(
+                    &ace,
+                    &current,
+                    ptr::null_mut(),
+                    mask,
+                    DaclSubject::Directory
+                ),
+                Ok(()),
+                "mask {mask:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_access_system_ace_types_are_skipped() {
+        let current = current_user();
+        let foreign = sid_bytes(1, &[0]);
+        for kind in 0x11_u8..=0x15 {
+            let ace = ace_with_sid(kind, &[], WRITE_MASK, &foreign);
+            assert_eq!(
+                walk_with(
+                    &ace,
+                    &current,
+                    ptr::null_mut(),
+                    PARENT_WRITE_MASK,
+                    DaclSubject::Directory
+                ),
+                Ok(()),
+                "kind {kind:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_ace_types_fail_closed() {
+        let current = current_user();
+        let foreign = sid_bytes(1, &[0]);
+        for kind in [0x16_u8, 0x99] {
+            let ace = ace_with_sid(kind, &[], WRITE_MASK, &foreign);
+            assert_eq!(
+                walk_with(
+                    &ace,
+                    &current,
+                    ptr::null_mut(),
+                    PARENT_WRITE_MASK,
+                    DaclSubject::Directory
+                ),
+                Err(DIR_UNVERIFIABLE),
+                "kind {kind:#x}"
+            );
+            assert_eq!(
+                walk_with(
+                    &ace,
+                    &current,
+                    ptr::null_mut(),
+                    WRITE_MASK,
+                    DaclSubject::File
+                ),
+                Err(FILE_UNVERIFIABLE),
+                "kind {kind:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn system_directories_pass_the_directory_masks() {
+        assert_eq!(
+            check_launch_directory_dacl(Path::new(r"C:\"), ANCESTOR_WRITE_MASK),
+            Ok(())
+        );
+        assert_eq!(
+            check_launch_directory_dacl(Path::new(r"C:\Program Files"), ANCESTOR_WRITE_MASK),
+            Ok(())
+        );
+        assert_eq!(
+            check_launch_directory_dacl(Path::new(r"C:\Program Files"), PARENT_WRITE_MASK),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_user_tempdir_passes_the_parent_mask() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            check_launch_directory_dacl(temp.path(), PARENT_WRITE_MASK),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn directory_open_failure_fragment_is_exact() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_BACKUP_SEMANTICS};
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let missing = temp.path().join("missing-dir");
+        assert_eq!(
+            check_launch_directory_dacl(&missing, PARENT_WRITE_MASK),
+            Err(DIR_OPEN)
+        );
+
+        let dir = temp.path().join("held");
+        std::fs::create_dir(&dir).expect("create the directory");
+        let wide: Vec<u16> = dir
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: `wide` is NUL-terminated and the remaining arguments are
+        // documented constants or null defaults.
+        let held = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                GENERIC_READ,
+                0,
+                ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                ptr::null_mut(),
+            )
+        };
+        assert!(
+            !held.is_null() && held != INVALID_HANDLE_VALUE,
+            "hold the directory without sharing"
+        );
+        assert_eq!(
+            check_launch_directory_dacl(&dir, PARENT_WRITE_MASK),
+            Err(DIR_OPEN)
+        );
+        // SAFETY: `held` came from CreateFileW and is closed once.
+        unsafe { CloseHandle(held) };
+    }
+
+    #[test]
+    fn directory_unverifiable_fragment_is_exact() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("no-access");
+        std::fs::create_dir(&dir).expect("create the directory");
+        assert!(set_test_dacl(&dir, "D:NO_ACCESS_CONTROL"));
+        assert_eq!(
+            check_launch_directory_dacl(&dir, PARENT_WRITE_MASK),
+            Err(DIR_UNVERIFIABLE)
+        );
+    }
+
+    #[test]
+    fn directory_foreign_write_fragment_is_exact() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("writable");
+        std::fs::create_dir(&dir).expect("create the directory");
+        assert!(set_test_dacl(&dir, "D:P(A;;FA;;;OW)(A;;FA;;;WD)"));
+        assert_eq!(
+            check_launch_directory_dacl(&dir, PARENT_WRITE_MASK),
+            Err(DIR_GRANTS)
+        );
+    }
+
+    #[test]
+    fn launch_path_refuses_a_foreign_write_ace_on_the_parent_directory() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let parent = temp.path().join("parent");
+        std::fs::create_dir(&parent).expect("create the parent");
+        let path = parent.join("sidecar.exe");
+        std::fs::write(&path, b"").expect("write");
+        assert!(set_test_dacl(&path, "D:P(A;;FA;;;OW)"));
+        assert!(set_test_dacl(&parent, "D:P(A;;FA;;;OW)(A;;FA;;;WD)"));
+        assert_eq!(
+            check_launch_path_dacl_guard(&path).err(),
+            Some(DIR_GRANTS)
+        );
+        assert_eq!(check_launch_path_dacl(&path), Err(DIR_GRANTS));
+    }
+
+    #[test]
+    fn launch_path_refuses_a_foreign_write_ace_on_an_ancestor_directory() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let ancestor = temp.path().join("ancestor");
+        let parent = ancestor.join("parent");
+        std::fs::create_dir_all(&parent).expect("create the tree");
+        let path = parent.join("sidecar.exe");
+        std::fs::write(&path, b"").expect("write");
+        assert!(set_test_dacl(&path, "D:P(A;;FA;;;OW)"));
+        assert!(set_test_dacl(
+            &ancestor,
+            "D:P(A;;FA;;;OW)(A;;FA;;;WD)"
+        ));
+        assert_eq!(
+            check_launch_path_dacl_guard(&path).err(),
+            Some(DIR_GRANTS)
+        );
+    }
+
+    #[test]
+    fn launch_path_shape_refusals_are_unverifiable() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let real = temp.path().join("sidecar.exe");
+        std::fs::write(&real, b"").expect("write");
+        let display = real.display().to_string();
+        let cases = [
+            format!("{}\\..\\sidecar.exe", temp.path().display()),
+            format!(r"\\?\{}", display),
+            format!(r"\\.\{}", display),
+            format!("{display}."),
+            format!("{display} "),
+            format!("{}\\trailing \\sidecar.exe", temp.path().display()),
+            r"\\server\share\sidecar.exe".to_owned(),
+            r"\\.\PhysicalDrive0".to_owned(),
+            r"\\?\GLOBALROOT\Device\HarddiskVolume1\sidecar.exe".to_owned(),
+        ];
+        for raw in cases {
+            let path = Path::new(&raw);
+            assert_eq!(
+                check_launch_path_dacl_guard(path).err(),
+                Some(FILE_UNVERIFIABLE),
+                "guard: {raw}"
+            );
+            assert_eq!(
+                check_launch_path_dacl(path),
+                Err(FILE_UNVERIFIABLE),
+                "dacl: {raw}"
+            );
+        }
+
+        use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+        const DRIVE_FIXED: u32 = 3;
+        let root: Vec<u16> = r"A:\".encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: `root` is NUL-terminated.
+        if unsafe { GetDriveTypeW(root.as_ptr()) } != DRIVE_FIXED {
+            let path = Path::new(r"A:\sidecar.exe");
+            assert_eq!(
+                check_launch_path_dacl_guard(path).err(),
+                Some(FILE_UNVERIFIABLE),
+                "non-fixed drive"
+            );
+            assert_eq!(
+                check_launch_path_dacl(path),
+                Err(FILE_UNVERIFIABLE),
+                "non-fixed drive"
+            );
+        }
+    }
+
+    fn create_junction(link: &Path, target: &Path) -> bool {
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("run mklink");
+        status.success() && link.exists()
+    }
+
+    #[test]
+    fn a_directory_junction_is_refused() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let target = temp.path().join("real");
+        std::fs::create_dir(&target).expect("create the real directory");
+        let exe = target.join("sidecar.exe");
+        std::fs::write(&exe, b"").expect("write");
+        assert!(set_test_dacl(&exe, "D:P(A;;FA;;;OW)"));
+        let link = temp.path().join("junction");
+        assert!(create_junction(&link, &target), "create the junction");
+        assert_eq!(
+            check_launch_directory_dacl(&link, PARENT_WRITE_MASK),
+            Err(DIR_UNVERIFIABLE),
+            "the directory check refuses a directory reparse point"
+        );
+        let through = link.join("sidecar.exe");
+        assert_eq!(
+            check_launch_path_dacl_guard(&through).err(),
+            Some(FILE_UNVERIFIABLE),
+            "a launch path through a junction resolves elsewhere"
+        );
+        assert_eq!(
+            check_launch_path_dacl(&through),
+            Err(FILE_UNVERIFIABLE)
+        );
+        let _ = std::fs::remove_dir(&link);
+    }
+
+    #[test]
+    fn a_file_reparse_point_is_refused() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let target = temp.path().join("real.exe");
+        std::fs::write(&target, b"").expect("write");
+        assert!(set_test_dacl(&target, "D:P(A;;FA;;;OW)"));
+        let link = temp.path().join("link.exe");
+        if std::os::windows::fs::symlink_file(&target, &link).is_err() {
+            return;
+        }
+        assert_eq!(
+            check_launch_path_dacl_guard(&link).err(),
+            Some(FILE_UNVERIFIABLE)
         );
     }
 }
