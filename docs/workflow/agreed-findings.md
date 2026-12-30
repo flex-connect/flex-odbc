@@ -562,7 +562,9 @@ through the normal roles; this task does not queue follow-ups (the dependent
   `triage.ps1:216` and to the §4.1 task-triage row.
 - Scope: one PR in `scripts/queue-runner/triage.ps1` plus a self-test and the
   §4.1 row.
-- Status: open (new, W22).
+- Status: fixed (2026-12-30, task W22): `docs/security-review.md` is in the
+  `Get-TriageFixRefusal` forbidden list and the §4.1 `task-triage` denied row;
+  the `triage-fix-gate` self-test covers it.
 
 ### W23 — high — workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift
 
@@ -768,15 +770,14 @@ candidates); they were not findings.
 ## Suggested order
 
 Ranked by risk to the workflow (a broken invariant or trust boundary first).
-Closed findings (W1–W6, W8, W10–W15, W19, W21, W25) are omitted; W5's residual is W9.
+Closed findings (W1–W6, W8, W10–W15, W19, W21, W22, W25) are omitted; W5's residual is W9.
 
 1. W7 — event table drift (still open; partial).
 2. W9 — stale apply-record anchors (still open).
-3. W22 — refusal gap; a triage fix can touch the CodeQL dismissal policy.
-4. W16 — display state says triaging after triage is settled.
-5. W17 — event-log mappings missing for four events.
-6. W20 — agent file describes the wrong follow-up mode.
-7. W18 — log example and comment contradict `Format-LogLine`.
+3. W16 — display state says triaging after triage is settled.
+4. W17 — event-log mappings missing for four events.
+5. W20 — agent file describes the wrong follow-up mode.
+6. W18 — log example and comment contradict `Format-LogLine`.
 
 ## Grok review intake (2026-12-18)
 
@@ -1352,7 +1353,7 @@ other than W5 and W11.
 | W19 | low | `Test-ReviewerTreeUnchanged` accepts `operator-fixed`; `queue-lanes.md` documents only `triage-fix`/`review-fix-done` (fixed) | none — ours-only |
 | W20 | low | `task-architect.md` follow-up says recovery; code routes to the architect repair brief (open) | none — ours-only |
 | W21 | low | `queue-lanes.md:1518-1527` stale staging text (fixed) | none — ours-only |
-| W22 | low | `Get-TriageFixRefusal` does not forbid the CodeQL dismissal policy (open) | none — ours-only |
+| W22 | low | `Get-TriageFixRefusal` does not forbid the CodeQL dismissal policy (fixed) | none — ours-only |
 
 G7 entries are prior Grok intakes, not ours-only. The new review's progress
 table confirms the G7 statuses listed above; it does not re-list the G7
