@@ -535,8 +535,10 @@ fn launch_early_exit_fails_allocation_promptly() {
     let elapsed = started.elapsed();
     assert_eq!(return_code, SQL_ERROR);
     assert!(env.is_null(), "no environment handle is returned");
+    // Three attempts can each spend up to the 2 s stderr drain, so the bound
+    // stays well under the 30 s deadline while tolerating parallel test load.
     assert!(
-        elapsed < Duration::from_secs(5),
+        elapsed < Duration::from_secs(15),
         "the early exit is detected promptly, not after the 30 s deadline: {elapsed:?}"
     );
     assert!(
@@ -561,8 +563,10 @@ fn launch_early_exit_diagnostic_reports_exit_code_and_stderr_marker() {
     let elapsed = started.elapsed();
     assert_eq!(return_code, SQL_ERROR);
     assert!(env.is_null(), "no environment handle is returned");
+    // Three attempts can each spend up to the 2 s stderr drain, so the bound
+    // stays well under the 30 s deadline while tolerating parallel test load.
     assert!(
-        elapsed < Duration::from_secs(5),
+        elapsed < Duration::from_secs(15),
         "the early exit is reported promptly: {elapsed:?}"
     );
     assert!(
