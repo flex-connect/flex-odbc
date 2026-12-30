@@ -1,5 +1,4 @@
 id,kind,state,track,priority,effort,date,title,task,pr,plan,updated
-G7-7,grooming,open,workflow,high,M,2026-12-27,"lint guardrails are narrow, and 6 of 11 crates do not opt in",,,PT-20,2026-12-27
 G8-7,grooming,open,architecture,high,L,2026-12-27,"the statement lifecycle is flag soup, not a state machine",,,PT-22,2026-12-27
 DP4,issue,open,design-patterns,medium,L,2026-12-27,Production module cycles remain in the `odbc` SCC and `config <-> odbc`,,,PT-16,2026-12-28
 DP8,issue,open,design-patterns,medium,L,2026-12-27,"FFI statement modules still hold the statement domain; `fetch.rs` and `exec.rs` exceed 3,000 lines",,,PT-22,2026-12-27
@@ -73,7 +72,6 @@ W27,issue,open,workflow,low,M,2026-12-27,`CONTRIBUTING.md` tells contributors to
 W28,issue,open,workflow,low,M,2026-12-27,`CLAUDE.md` clippy command omits `--exclude flex-odbc-perf`,,,PT-20,2026-12-27
 W29,issue,open,workflow,low,L,2026-12-27,PR template and `task-reviewer.md` still say record deferrals in `docs/deferred.md`,,,"PT-06, PT-20",2026-12-27
 W30,issue,open,workflow,low,L,2026-12-27,`Test-ReviewerTreeUnchanged` returns OK without checking working-tree status after a recorded fix,,,PT-21,2026-12-27
-W31,issue,open,workflow,low,M,2026-12-27,"`fuzz`, `installer/custom-action`, and `tools/dm-proxy` are outside the workspace lints",,,PT-20,2026-12-27
 W7,issue,open,workflow,low,M,2026-12-27,"one emitted event is undocumented, one documented event has no producer, and `blocked` producers are misattributed",,,PT-20,2026-12-27
 W9,issue,open,workflow,low,M,2026-12-27,"the pending `.claude/` apply-record's ""before"" anchors are stale",,,PT-20,2026-12-27
 DEF-2026-12-29-sqlnumparams-bracketed-identifier-capture-deviation,def,deferred,odbc,medium,S,2026-12-29,SQLNumParams replay scenario prepare_marker_in_quoted_identifiers is a SQLSRV32 bracketed-identifier capture deviation,,,,2026-12-29
@@ -103,6 +101,7 @@ G3-X1,grooming,resolved,memory,high,M,2026-12-27,`Connection::release` is a seco
 G7-1,grooming,resolved,workflow,high,L,2026-12-27,"one model reviews its own work, and merges are automatic",,,PT-06,2026-12-30
 G7-3,grooming,resolved,workflow,high,L,2026-12-27,the frozen-fixture rule is not enforced on the main delivery path,,,PT-21,2026-12-30
 G7-6,grooming,resolved,workflow,high,L,2026-12-27,"""one ODBC function per PR"" is the rule, but recent PRs are large bundles",,,PT-21,2026-12-30
+G7-7,grooming,resolved,workflow,high,M,2026-12-27,"lint guardrails are narrow, and 6 of 11 crates do not opt in",,,PT-20,2026-12-30
 G7-8,grooming,resolved,workflow,high,L,2026-12-27,very large source files fight the agent's read and edit tools,G7-8,,PT-23,2026-12-28
 P19,issue,resolved,performance,high,L,2026-12-27,Each cell is copied 2–3 times between the page and the application buffer.,,,PT-07,2026-12-29
 P20,issue,resolved,performance,high,S,2026-12-27,A static cursor requests a page on every fetch even when the rows are already buffered.,,,PT-03,2026-12-28
@@ -188,6 +187,7 @@ T10,issue,resolved,concurrency,low,M,2026-12-27,`enumerate::establish` lacks the
 T4,issue,resolved,concurrency,low,M,2026-12-27,`trace::WRITER_MUTEX` held across file I/O,T4,,PT-29,2026-12-28
 T8,issue,resolved,concurrency,low,M,2026-12-27,Mock `report_line`/`record_connection_string` append race,,,PT-29,2026-12-28
 T9,issue,resolved,concurrency,low,M,2026-12-27,`Channel::reserve_notice` bypasses `stop_claim`,refactor-t9-reserve-notice-stop-claim,,PT-29,2026-12-28
+W31,issue,resolved,workflow,low,M,2026-12-27,"`fuzz`, `installer/custom-action`, and `tools/dm-proxy` are outside the workspace lints",,,PT-20,2026-12-30
 G1,grooming,resolved,tooling,,,2026-12-27,stale-DEF warning for `DEF-2026-12-24-perf-mock-dm-baseline-stale`,,,,2026-12-27
 G5,grooming,resolved,docs,,,2026-12-27,roadmap Phase 12 drift,,,,2026-12-27
 G6,grooming,resolved,docs,,,2026-12-27,stale line-range citations in `docs/deferred/backlog-audit.md`,,,,2026-12-27
