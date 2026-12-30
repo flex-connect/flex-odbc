@@ -145,14 +145,14 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   body when `acquire_on` fails, and `Sidecar::cancel`'s writer-lock wait is
   covered directly; tests
   `cancel_before_the_in_flight_record_is_published_returns_cancelled_without_a_frame`,
-  `slot_wait_expiry_after_cancel_returns_cancelled_not_timeout`,
+  `queued_cancel_wakes_the_slot_waiter_and_returns_cancelled_promptly`,
   `cancel_during_a_reopen_trips_the_queued_request_and_cancels_it_without_a_frame`,
   `connection_scope_set_attribute_cancel_during_a_reopen_returns_cancelled_without_a_frame`,
   `connect_cancelled_during_the_reopen_sends_no_alloc_connect_or_connect_frame`,
   `browse_connect_cancelled_during_the_reopen_sends_no_alloc_connect_or_browse_frame`,
   `cancel_waits_for_the_writer_lock_and_then_trips_the_queued_marker`.
 
-### T3 — medium — `T-RACE` — `code-path` — open
+### T3 — medium — `T-RACE` — `code-path` — fixed
 
 - **Evidence.** `sdk/src/session.rs:337-361,531-541`; `sdk/src/sidecar.rs:429-436`.
 - **Interleaving.** Thread A holds the data slot (a long query/connect). Thread
@@ -175,7 +175,16 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   loop (or wait on a combined condvar), returning `Cancelled` promptly.
 - **Scope.** One reviewable PR (`sdk/src/session.rs`, `sdk/src/sidecar.rs`).
   Related to architecture G1-5 (fixed); this is a residual gap in that fix.
-- **Status.** open.
+- **Status.** fixed (2026-12-29, task `feat/t3-cancel-queued-wakeup`) —
+  `Session::cancel_queued` collects the matched queued flags, releases the
+  entries lock, and stores them and notifies `Slot.available` under the slot
+  state lock; `Slot::acquire_until` checks the queued flag under that same lock
+  before claiming, drops its ticket with `notify_all`, and returns `Cancelled`
+  (HY008) promptly; `Sidecar::request_as` passes the marker's shared flag (or
+  the pre-reopen marker) into the wait; the cancel still reports
+  `SQL_SUCCESS` and writes no frame; tests
+  `queued_cancel_wakes_the_slot_waiter_and_returns_cancelled_promptly`,
+  `sidecar_cancel_wakes_a_queued_request_and_reports_success`.
 
 ### T4 — low — `T-LOCK` — `code-path`
 

@@ -17,7 +17,6 @@ G8-30,grooming,open,architecture,medium,L,2026-12-27,core flows need the ABI plu
 P21,issue,open,performance,medium,M,2026-12-27,Static cursor rows are cloned twice per row.,,,PT-14,2026-12-27
 Q4,issue,open,testing,medium,M,2026-12-27,Idle-close negative windows and reconnect race never prove a close,,,PT-30,2026-12-27
 Q5,issue,open,testing,medium,M,2026-12-27,"`PENDING_REPLAY` test asserts only `is_err()`, not the deviation",,,PT-30,2026-12-27
-T3,issue,open,concurrency,medium,M,2026-12-27,`cancel_queued` sets the flag without waking the slot waiter,,,PT-29,2026-12-27
 V1,issue,open,wire,medium,M,2026-12-27,`ApiKeyAuth.location = 3` removed without `reserved 3;`,,,PT-31,2026-12-27
 V10,issue,open,wire,medium,M,2026-12-27,ADR 0041 proposed `supports_live_cursors = 19/26` collides with `supports_browse_connect = 19/26`,,,PT-31,2026-12-27
 V2,issue,open,wire,medium,M,2026-12-27,server SDK reply shape omits `BrowseConnect` (Rust/C#/Java) and `AuthConfig` (C#/Java),,,PT-31,2026-12-27
@@ -119,6 +118,7 @@ W35,issue,resolved,workflow,medium,M,2026-12-29,queue-monitor has no cross-proce
 W36,issue,resolved,workflow,medium,M,2026-12-29,queue-monitor dirty repair refusal hides the dirty paths and deletes the repair worktree,,,,2026-12-29
 W37,issue,resolved,workflow,medium,S,2026-12-29,queue-monitor refill has no operator strategy channel,,,,2026-12-29
 W38,issue,resolved,workflow,medium,L,2026-12-29,local handoff gate speed lacks path tiers concurrent docs checks and script self-tests,,,,2026-12-29
+W39,issue,resolved,workflow,medium,S,2026-12-29,launch and server tests flake under parallel gate load on tight timing bounds,,,,2026-12-29
 A3,issue,resolved,ffi,medium,M,2026-12-27,overlapping dialogs can leave the window class registered with a stale `WNDPROC`,,,PT-13,2026-12-29
 A4,issue,resolved,ffi,medium,M,2026-12-27,setup provider pipe threads detach without a module pin when the job object is unavailable,,,PT-13,2026-12-29
 C6,issue,resolved,compliance,medium,M,2026-12-27,many defined SQLGetInfo types still return the format default.,,,PT-10,2026-12-29
@@ -145,6 +145,7 @@ S11,issue,resolved,security,medium,M,2026-12-27,`SetupProvider` exe is spawned w
 S6,issue,resolved,security,medium,S,2026-12-27,"Device-code `verification_uri_complete` is opened via `ShellExecuteW(""open"", url)` without scheme validation",,,PT-02,2026-12-29
 T1,issue,resolved,concurrency,medium,M,2026-12-27,OAuth shared-flight wait holds a per-key mutex across network/consent I/O and ignores cancel,feat-t1-oauth-flight-cancel,,PT-29,2026-12-29
 T2,issue,resolved,concurrency,medium,M,2026-12-27,"Cancel during the pre-publish window (reopen, marker drop) is lost",feat-t2-cancel-pre-publish-window,,PT-29,2026-12-29
+T3,issue,resolved,concurrency,medium,M,2026-12-27,`cancel_queued` sets the flag without waking the slot waiter,feat-t3-cancel-queued-wakeup,,PT-29,2026-12-29
 V3,issue,resolved,wire,medium,M,2026-12-27,"cancel for a target not in flight returns `success=false` + SQLSTATE, contradicting ADR 0002",,,PT-31,2026-12-29
 V4,issue,resolved,wire,medium,M,2026-12-27,C#/Java server SDKs lack the one-data-request busy rule and release the in-flight entry on cancel,,,PT-31,2026-12-29
 A1,issue,resolved,ffi,low,M,2026-12-27,dm-proxy's 57 exports have no `catch_unwind` firewall,,,PT-26,2026-12-28
