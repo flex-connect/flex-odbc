@@ -395,7 +395,9 @@ through the normal roles; this task does not queue follow-ups (the dependent
   brief unscrubbed.
 - Smallest fix: use `Get-TaskCompact $Task` at `briefs.ps1:383`.
 - Scope: one PR in `scripts/queue-runner/briefs.ps1` plus a self-test.
-- Status: open (new, W12).
+- Status: fixed (2026-12-30, task W12): `Build-ArchitectConflictRepairBrief`
+  uses `Get-TaskCompact $Task`; self-test `repair-brief-credentials` in
+  `scripts/queue-runner/selftest.ps1`.
 
 ### W13 — medium — `Get-TriageGatePlan` docs-only mirror omits `CLAUDE.md`
 
@@ -424,7 +426,9 @@ through the normal roles; this task does not queue follow-ups (the dependent
   `'Bash(git worktree:*)', 'PowerShell(git worktree:*)'` to
   `Get-PrFollowUpDeniedTools`.
 - Scope: one PR in `scripts/queue-runner/briefs.ps1` plus a self-test.
-- Status: open (new, W14).
+- Status: fixed (2026-12-30, task W12): `Get-PrFollowUpDeniedTools` denies
+  `MultiEdit`, `NotebookEdit`, and `git worktree`; self-test assertions in
+  `pr-followup-parsing` in `scripts/queue-runner/selftest.ps1`.
 
 ### W15 — medium — `Wait-ForChecks` has no general failed-run rerun
 
@@ -743,27 +747,23 @@ candidates); they were not findings.
 ## Suggested order
 
 Ranked by risk to the workflow (a broken invariant or trust boundary first).
-Closed findings (W1–W6, W8, W10) are omitted; W5's residual is W9/W21.
+Closed findings (W1–W6, W8, W10, W12, W14) are omitted; W5's residual is W9/W21.
 
-1. W12 — trust boundary; a credential in `notes`/`last_error` reaches the
-   conflict-repair brief unscrubbed.
-2. W11 — trust boundary; §4.1 claims a read-only hook and a second-family
+1. W11 — trust boundary; §4.1 claims a read-only hook and a second-family
    reviewer that are not in the tree.
-3. W14 — role boundary; the follow-up denylist still allows `MultiEdit`,
-   `NotebookEdit`, and `git worktree`.
-4. W13 — budget mapping; a triage fix touching `CLAUDE.md` gets a 5-minute
+2. W13 — budget mapping; a triage fix touching `CLAUDE.md` gets a 5-minute
    timeout while the gate runs the full Rust gate.
-5. W15 — documented mechanism absent; `Wait-ForChecks` has no general
+3. W15 — documented mechanism absent; `Wait-ForChecks` has no general
    failed-run rerun.
-6. W7 — event table drift (still open; partial).
-7. W9 — stale apply-record anchors (still open).
-8. W22 — refusal gap; a triage fix can touch the CodeQL dismissal policy.
-9. W16 — display state says triaging after triage is settled.
-10. W17 — event-log mappings missing for four events.
-11. W20 — agent file describes the wrong follow-up mode.
-12. W19 — guard documentation omits the `operator-fixed` exception.
-13. W18 — log example and comment contradict `Format-LogLine`.
-14. W21 — stale staging text in `queue-lanes.md`.
+4. W7 — event table drift (still open; partial).
+5. W9 — stale apply-record anchors (still open).
+6. W22 — refusal gap; a triage fix can touch the CodeQL dismissal policy.
+7. W16 — display state says triaging after triage is settled.
+8. W17 — event-log mappings missing for four events.
+9. W20 — agent file describes the wrong follow-up mode.
+10. W19 — guard documentation omits the `operator-fixed` exception.
+11. W18 — log example and comment contradict `Format-LogLine`.
+12. W21 — stale staging text in `queue-lanes.md`.
 
 ## Grok review intake (2026-12-18)
 
@@ -1322,9 +1322,9 @@ other than W5 and W11.
 | W8 | low | §10.2 validating-command list omits `-SelfTestRebalance` (fixed) | none — ours-only |
 | W9 | low | Pending `.claude/` apply-record anchors are stale (open) | H2 notes the draft is open; not the stale anchors |
 | W10 | low | `tooling` refusal is not negation-aware (fixed) | none — ours-only |
-| W12 | medium | Conflict-repair brief carries raw task JSON, bypassing `Remove-CredentialText` (open) | none — ours-only |
+| W12 | medium | Conflict-repair brief carries raw task JSON, bypassing `Remove-CredentialText` (fixed) | none — ours-only |
 | W13 | medium | `Get-TriageGatePlan` docs-only mirror omits `CLAUDE.md` (open) | none — ours-only |
-| W14 | medium | `Get-PrFollowUpDeniedTools` misses `MultiEdit`/`NotebookEdit` and `git worktree` (open) | none — ours-only |
+| W14 | medium | `Get-PrFollowUpDeniedTools` misses `MultiEdit`/`NotebookEdit` and `git worktree` (fixed) | none — ours-only |
 | W15 | medium | `Wait-ForChecks` has no general failed-run rerun (open) | none — ours-only |
 | W16 | low | `Get-TaskDisplayState` shows `blocked (triaging)` for settled retry-exhausted/refused (open) | none — ours-only |
 | W17 | low | `Get-EventLogFields` missing mappings for four events (open) | none — ours-only |

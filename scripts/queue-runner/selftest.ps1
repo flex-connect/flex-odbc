@@ -682,6 +682,23 @@ function Invoke-RepairSelfTests {
         Assert-RpTrue ($denied -contains 'Bash(git cherry-pick:*)') 'repair-brief-agent' 'the coder cannot cherry-pick onto main'
         Write-Host 'PASS repair-brief-agent'
 
+        # A credential in the task notes or last_error must not reach the
+        # conflict-repair brief; the brief carries the scrubbed compact task.
+        $secretTask = [pscustomobject]@{
+            id = 'rbcred'; branch = 'feat/rbcred'; pr = 78
+            notes = 'provider failed at https://x/?key=sk-or-v1-abcdef1234567890'
+            last_error = 'login failed Password=hunter2'
+        }
+        $secretBrief = Build-ArchitectConflictRepairBrief $secretTask '78' @('sdk/src/lib.rs') 'def5678' '' $false
+        Assert-RpTrue (-not ($secretBrief -match 'sk-or-v1-abcdef1234567890')) 'repair-brief-credentials' 'the notes credential is scrubbed from the conflict-repair brief'
+        Assert-RpTrue (-not ($secretBrief -match 'hunter2')) 'repair-brief-credentials' 'the last_error password is scrubbed from the conflict-repair brief'
+        Assert-RpTrue ($secretBrief -match '<redacted') 'repair-brief-credentials' 'the brief carries a redaction placeholder'
+        Assert-RpTrue ($secretBrief -match 'rbcred') 'repair-brief-credentials' 'the brief still carries the task id'
+        Assert-RpTrue ($secretBrief -match 'feat/rbcred') 'repair-brief-credentials' 'the brief still carries the branch'
+        Assert-RpTrue ($secretBrief -match 'PR #78') 'repair-brief-credentials' 'the brief still carries the PR number'
+        Assert-RpTrue ($secretBrief -match 'sdk/src/lib\.rs') 'repair-brief-credentials' 'the brief still carries the conflict paths'
+        Write-Host 'PASS repair-brief-credentials'
+
         # A reviewed tip amended after the early PR push: the pushed commit is
         # replaced by a replay that keeps every reviewed subject.
         & git -C $repo checkout -q -B fix/amend origin/main
@@ -4785,6 +4802,10 @@ Done.
     Assert-TrTrue ($followDenied -contains 'Bash(gh pr merge:*)') 'pr-followup-parsing' 'the follow-up cannot merge'
     Assert-TrTrue ($followDenied -contains 'Bash(git checkout -B:*)') 'pr-followup-parsing' 'the follow-up cannot recreate the branch'
     Assert-TrTrue ($followDenied -contains 'Bash(git branch -f:*)') 'pr-followup-parsing' 'the follow-up cannot force the branch'
+    Assert-TrTrue ($followDenied -contains 'MultiEdit') 'pr-followup-parsing' 'the follow-up cannot multi-edit files'
+    Assert-TrTrue ($followDenied -contains 'NotebookEdit') 'pr-followup-parsing' 'the follow-up cannot edit notebooks'
+    Assert-TrTrue ($followDenied -contains 'Bash(git worktree:*)') 'pr-followup-parsing' 'the follow-up cannot manage worktrees (Bash)'
+    Assert-TrTrue ($followDenied -contains 'PowerShell(git worktree:*)') 'pr-followup-parsing' 'the follow-up cannot manage worktrees (PowerShell)'
     Write-Host 'PASS pr-followup-parsing'
 
     # --- triage-log-path ---------------------------------------------------
