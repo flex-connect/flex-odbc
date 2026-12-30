@@ -23,11 +23,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: reasoning is 57% of completion tokens (the `triage` label 86.8% thinking, `architect` 63.8%); the `triage` label runs `--agent task-architect` on sonnet, so disabling thinking there hits the architect's recovery reasoning, and it is unverified whether `CLAUDE_CODE_DISABLE_THINKING=1` affects the configured DeepSeek presets. After a week of `usage-model` data, confirm which models the labels run and whether the variable stops thinking on the preset, then trial on one label with a quality gate (rework rate, turns/task, blocked rate) and revert if quality drops.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-26-token-opt-per-invocation-reasoning`
 
-### DEF-2026-12-26-token-opt-soft-maxturns — soft `maxTurns` cap on `task-coder`/`task-tester` waits for CLI frontmatter support verification — open
-- Function: tooling
-- Needed: the token-optimization drafts propose an optional soft `maxTurns` cap on `task-coder` and `task-tester` only; verify the installed CLI supports a `maxTurns` frontmatter key first, then trial and measure turns/task and rework, or drop the item.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-26-token-opt-soft-maxturns`
-
 ### DEF-2026-12-26-token-opt-usage-open-questions — token-optimization open questions 1-3, 9, and 10 wait for a week of per-model usage data — open
 - Function: tooling
 - Needed: `docs/agent-changes/token-opt-followup.md` open questions 1-3 (cost model, large-prompt misses, provider burst), 9 (per-subagent usage), and 10 (priorities) need per-model usage data; PR #993 added `usage-model`/`usage-meta` logging and `scripts/queue-usage.ps1` reads it, but there is less than a week of post-change data. After a week of normal lane traffic, run `.\scripts\queue-usage.ps1 -Days 7` (and `-Json`), answer the questions, and record the answers in `docs/agent-changes/token-opt-followup.md`.
