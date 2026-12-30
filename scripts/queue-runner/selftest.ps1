@@ -3979,7 +3979,10 @@ function Invoke-ToolingSelfTests {
     foreach ($rustSurfaceDoc in @(
             'sdk/README.md',
             'test-harness/README.md',
-            'samples/rust-sample/README.md')) {
+            'samples/rust-sample/README.md',
+            'crates/flex-odbc-proto/README.md',
+            'proto/README.md',
+            'test-data/README.md')) {
         $surfaceDocPlan = Get-TriageGatePlan @($rustSurfaceDoc)
         Assert-TlEqual ([string]$surfaceDocPlan.Kind) 'full' 'triage-gate-scope' "$rustSurfaceDoc under a Rust-surface directory is a full change"
         $surfaceDocScriptsPlan = Get-TriageGatePlan @('scripts/gate.ps1', $rustSurfaceDoc)
