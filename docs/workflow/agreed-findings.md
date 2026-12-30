@@ -410,7 +410,9 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Smallest fix: add `$path -eq 'CLAUDE.md'` to the non-docs condition at
   `triage.ps1:560-561`.
 - Scope: one PR in `scripts/queue-runner/triage.ps1` plus a self-test.
-- Status: open (new, W13).
+- Status: fixed (2026-12-30, task W13): `Get-TriageGatePlan` treats
+  `CLAUDE.md` as non-docs; self-test assertions in `triage-gate-scope` in
+  `scripts/queue-runner/selftest.ps1`.
 
 ### W14 — medium — `Get-PrFollowUpDeniedTools` misses `MultiEdit`/`NotebookEdit` and `git worktree`
 
@@ -747,23 +749,21 @@ candidates); they were not findings.
 ## Suggested order
 
 Ranked by risk to the workflow (a broken invariant or trust boundary first).
-Closed findings (W1–W6, W8, W10, W12, W14) are omitted; W5's residual is W9/W21.
+Closed findings (W1–W6, W8, W10, W12, W13, W14) are omitted; W5's residual is W9/W21.
 
 1. W11 — trust boundary; §4.1 claims a read-only hook and a second-family
    reviewer that are not in the tree.
-2. W13 — budget mapping; a triage fix touching `CLAUDE.md` gets a 5-minute
-   timeout while the gate runs the full Rust gate.
-3. W15 — documented mechanism absent; `Wait-ForChecks` has no general
+2. W15 — documented mechanism absent; `Wait-ForChecks` has no general
    failed-run rerun.
-4. W7 — event table drift (still open; partial).
-5. W9 — stale apply-record anchors (still open).
-6. W22 — refusal gap; a triage fix can touch the CodeQL dismissal policy.
-7. W16 — display state says triaging after triage is settled.
-8. W17 — event-log mappings missing for four events.
-9. W20 — agent file describes the wrong follow-up mode.
-10. W19 — guard documentation omits the `operator-fixed` exception.
-11. W18 — log example and comment contradict `Format-LogLine`.
-12. W21 — stale staging text in `queue-lanes.md`.
+3. W7 — event table drift (still open; partial).
+4. W9 — stale apply-record anchors (still open).
+5. W22 — refusal gap; a triage fix can touch the CodeQL dismissal policy.
+6. W16 — display state says triaging after triage is settled.
+7. W17 — event-log mappings missing for four events.
+8. W20 — agent file describes the wrong follow-up mode.
+9. W19 — guard documentation omits the `operator-fixed` exception.
+10. W18 — log example and comment contradict `Format-LogLine`.
+11. W21 — stale staging text in `queue-lanes.md`.
 
 ## Grok review intake (2026-12-18)
 
@@ -1323,7 +1323,7 @@ other than W5 and W11.
 | W9 | low | Pending `.claude/` apply-record anchors are stale (open) | H2 notes the draft is open; not the stale anchors |
 | W10 | low | `tooling` refusal is not negation-aware (fixed) | none — ours-only |
 | W12 | medium | Conflict-repair brief carries raw task JSON, bypassing `Remove-CredentialText` (fixed) | none — ours-only |
-| W13 | medium | `Get-TriageGatePlan` docs-only mirror omits `CLAUDE.md` (open) | none — ours-only |
+| W13 | medium | `Get-TriageGatePlan` docs-only mirror omits `CLAUDE.md` (fixed) | none — ours-only |
 | W14 | medium | `Get-PrFollowUpDeniedTools` misses `MultiEdit`/`NotebookEdit` and `git worktree` (fixed) | none — ours-only |
 | W15 | medium | `Wait-ForChecks` has no general failed-run rerun (open) | none — ours-only |
 | W16 | low | `Get-TaskDisplayState` shows `blocked (triaging)` for settled retry-exhausted/refused (open) | none — ours-only |
