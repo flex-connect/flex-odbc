@@ -64,13 +64,11 @@ fn pending_entries_name_real_flex_portable_scenarios() {
             !entry.reason.is_empty(),
             "PENDING_REPLAY entry '{name}' has no reason"
         );
-        if let Some(expected) = entry.expected {
-            assert!(
-                KNOWN_CALLS.contains(&expected.call),
-                "PENDING_REPLAY entry '{name}' expects unknown call '{}'",
-                expected.call
-            );
-        }
+        assert!(
+            KNOWN_CALLS.contains(&entry.expected.call),
+            "PENDING_REPLAY entry '{name}' expects unknown call '{}'",
+            entry.expected.call
+        );
     }
 }
 
@@ -162,6 +160,7 @@ fn replayable_scenarios_are_the_expected_set() {
         "bind_parameter_execute_integer",
         "bind_parameter_execute_null",
         "bind_parameter_execute_output_binary",
+        "bind_parameter_execute_output_guid",
         "bind_parameter_execute_output_numeric",
         "bind_parameter_execute_output_value",
         "bind_parameter_execute_timestamp",

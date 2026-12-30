@@ -143,9 +143,7 @@ fn explicit_pending_entries_still_fail_replay() {
                 failure.error
             );
         };
-        let Some(expected) = entry.expected else {
-            continue;
-        };
+        let expected = entry.expected;
         if step.call != expected.call
             || step.return_code != expected.return_code
             || step.sql_state.as_deref() != expected.sql_state

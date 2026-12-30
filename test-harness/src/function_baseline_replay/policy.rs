@@ -187,11 +187,8 @@ pub struct ExpectedFailure {
 pub struct PendingReplay {
     pub name: &'static str,
     pub reason: &'static str,
-    /// The documented failing step. `None` when the reason names no verified
-    /// failing step: the entry awaits replay data, or the replay's first
-    /// failure contradicts the documented deviation and is reported to the
-    /// architect instead of recorded as an expectation.
-    pub expected: Option<ExpectedFailure>,
+    /// The documented failing step the replay must produce.
+    pub expected: ExpectedFailure,
 }
 
 impl PendingReplay {
@@ -205,19 +202,11 @@ impl PendingReplay {
         Self {
             name,
             reason,
-            expected: Some(ExpectedFailure {
+            expected: ExpectedFailure {
                 call,
                 return_code,
                 sql_state,
-            }),
-        }
-    }
-
-    pub const fn without_verified_step(name: &'static str, reason: &'static str) -> Self {
-        Self {
-            name,
-            reason,
-            expected: None,
+            },
         }
     }
 }
@@ -366,14 +355,12 @@ pub const PENDING_REPLAY: &[PendingReplay] = &[
         SQL_SUCCESS,
         None,
     ),
-    // Documented host deviation is SQL_SUCCESS with SQL_DESC_OCTET_LENGTH 4,
-    // but the replay fails earlier at SQL_NO_DATA because the mock sidecar
-    // does not model this seven-column prepare/execute query's metadata
-    // (only the one-column IRD probe). The contradiction is reported to the
-    // architect rather than recording the undocumented outcome.
-    PendingReplay::without_verified_step(
+    PendingReplay::new(
         "get_desc_rec_ird_after_prepare",
         "known capture/host deviation: SQLSRV32 returns SQL_DESC_LENGTH (10) for LengthPtr on the IRD; the host returns SQL_DESC_OCTET_LENGTH (4) per the reference, matching SQLGetDescField (docs/deferred.md)",
+        "SQLGetDescRec",
+        SQL_SUCCESS,
+        None,
     ),
     PendingReplay::new(
         "get_desc_rec_ird_after_execute",
@@ -382,22 +369,19 @@ pub const PENDING_REPLAY: &[PendingReplay] = &[
         SQL_SUCCESS,
         None,
     ),
-    // Documented host deviation is SQL_SUCCESS with SQL_DESC_OCTET_LENGTH 16,
-    // but the replay fails earlier at SQL_NO_DATA because the mock sidecar
-    // does not model this seven-column query's metadata (only the one-column
-    // IRD probe). Reported to the architect rather than recorded.
-    PendingReplay::without_verified_step(
+    PendingReplay::new(
         "get_desc_rec_ird_datetime_subtype",
         "known capture/host deviation: SQLSRV32 returns SQL_DESC_LENGTH (23) for LengthPtr on the IRD; the host returns SQL_DESC_OCTET_LENGTH (16) per the reference, matching SQLGetDescField (docs/deferred.md)",
+        "SQLGetDescRec",
+        SQL_SUCCESS,
+        None,
     ),
-    // Documented host deviation is SQL_SUCCESS with SQL_DESC_OCTET_LENGTH 4,
-    // but the replay fails earlier at SQL_NO_DATA because the mock sidecar
-    // does not model this seven-column prepare/execute query's metadata (only
-    // the one-column IRD probe). Reported to the architect rather than
-    // recorded.
-    PendingReplay::without_verified_step(
+    PendingReplay::new(
         "get_desc_rec_ird_after_prepared_close_cursor",
         "known capture/host deviation: SQLSRV32 returns SQL_DESC_LENGTH (10) for LengthPtr on the IRD; the host returns SQL_DESC_OCTET_LENGTH (4) per the reference, matching SQLGetDescField (docs/deferred.md)",
+        "SQLGetDescRec",
+        SQL_SUCCESS,
+        None,
     ),
     PendingReplay::new(
         "get_desc_rec_ird_before_prepare",
@@ -427,22 +411,19 @@ pub const PENDING_REPLAY: &[PendingReplay] = &[
         SQL_SUCCESS,
         None,
     ),
-    // Documented host deviation is SQL_SUCCESS with SQL_DESC_OCTET_LENGTH 16,
-    // but the replay fails earlier at SQL_NO_DATA because the mock sidecar
-    // does not model this seven-column query's metadata (only the one-column
-    // IRD probe). Reported to the architect rather than recorded.
-    PendingReplay::without_verified_step(
+    PendingReplay::new(
         "get_desc_rec_w_ird_datetime_subtype",
         "known capture/host deviation: SQLSRV32 returns SQL_DESC_LENGTH (23) for LengthPtr on the IRD; the host returns SQL_DESC_OCTET_LENGTH (16) per the reference, matching SQLGetDescField (docs/deferred.md)",
+        "SQLGetDescRecW",
+        SQL_SUCCESS,
+        None,
     ),
-    // Documented host deviation is SQL_SUCCESS with SQL_DESC_OCTET_LENGTH 4,
-    // but the replay fails earlier at SQL_NO_DATA because the mock sidecar
-    // does not model this seven-column prepare/execute query's metadata (only
-    // the one-column IRD probe). Reported to the architect rather than
-    // recorded.
-    PendingReplay::without_verified_step(
+    PendingReplay::new(
         "get_desc_rec_w_ird_after_prepared_close_cursor",
         "known capture/host deviation: SQLSRV32 returns SQL_DESC_LENGTH (10) for LengthPtr on the IRD; the host returns SQL_DESC_OCTET_LENGTH (4) per the reference, matching SQLGetDescField (docs/deferred.md)",
+        "SQLGetDescRecW",
+        SQL_SUCCESS,
+        None,
     ),
     PendingReplay::new(
         "get_desc_rec_w_ird_before_prepare",
@@ -744,13 +725,6 @@ pub const PENDING_REPLAY: &[PendingReplay] = &[
         "SQLBindParameter",
         SQL_SUCCESS,
         None,
-    ),
-    // The reason documents awaited replay data, not a failing step; the
-    // replay's first mismatch is the unmodeled create-procedure setup leaving
-    // a cursor open before SQLPrepare. Reported rather than recorded.
-    PendingReplay::without_verified_step(
-        "bind_parameter_execute_output_guid",
-        "awaited replay data: the mock and Java sample need the usp_parameter_guid_echo procedure and a SQL_GUID output record before this can replay green",
     ),
     PendingReplay::new(
         "prepare_marker_in_quoted_identifiers",
