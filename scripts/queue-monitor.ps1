@@ -1083,8 +1083,15 @@ function Invoke-FeederProposer([string]$Path, [int]$Lane, [int]$Count, [string]$
     $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss-fff', [System.Globalization.CultureInfo]::InvariantCulture)
     $proposalPath = Join-Path (Join-Path (Split-Path -Parent $Path) 'proposals') ('feeder-lane{0}-{1}.json' -f $Lane, $stamp)
     $proposer = Join-Path $script:MonitorScriptRoot 'queue-proposer.ps1'
-    $arguments = @('-QueuePath', $Path, '-Lane', $Lane, '-Count', $Count, '-ProposalPath', $proposalPath)
-    if ($StrategyPath) { $arguments += @('-StrategyPath', $StrategyPath) }
+    # Hashtable splatting binds named parameters; an array splat passes each
+    # element positionally, so '-Lane' would be bound as a value.
+    $arguments = @{
+        QueuePath    = $Path
+        Lane         = $Lane
+        Count        = $Count
+        ProposalPath = $proposalPath
+    }
+    if ($StrategyPath) { $arguments.StrategyPath = $StrategyPath }
     # Out-Host keeps the child's success-stream output out of this pass line
     # while still showing it to the operator.
     & $proposer @arguments | Out-Host
@@ -1502,6 +1509,47 @@ function Invoke-MonitorSelfTests {
             -CooldownMinutes 15 -DryRun $true
         Assert-MonitorTrue ($noStrategyLine -notmatch 'strategy') 'refill-strategy' 'no strategy file leaves the pass text unchanged'
         Write-Host 'PASS refill-strategy'
+
+        # --- feeder-proposer -------------------------------------------------
+        $proposerScripts = Join-Path $testDir 'feeder-proposer-scripts'
+        New-Item -ItemType Directory -Force -Path $proposerScripts | Out-Null
+        $stubProposer = @'
+[CmdletBinding()]
+param(
+    [string]$QueuePath = '',
+    [string]$ClaudePath = '',
+    [switch]$AddsOnly,
+    [int]$Lane = 0,
+    [int]$Count = 2,
+    [string]$ProposalPath = '',
+    [string]$StrategyPath = ''
+)
+$global:LASTEXITCODE = 0
+$dir = Split-Path -Parent $ProposalPath
+if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+[System.IO.File]::WriteAllText($ProposalPath, (@{
+    QueuePath = $QueuePath; Lane = $Lane; Count = $Count; StrategyPath = $StrategyPath
+} | ConvertTo-Json))
+'@
+        Set-Content -LiteralPath (Join-Path $proposerScripts 'queue-proposer.ps1') -Value $stubProposer -Encoding utf8
+        $savedProposerRoot = $script:MonitorScriptRoot
+        try {
+            $script:MonitorScriptRoot = $proposerScripts
+            $proposal = Invoke-FeederProposer -Path $feederQueuePath -Lane 2 -Count 2 -StrategyPath $strategyPath
+            $seen = Get-Content -LiteralPath $proposal -Raw | ConvertFrom-Json
+            Assert-MonitorEqual $seen.QueuePath $feederQueuePath 'feeder-proposer' 'the queue path is passed by name'
+            Assert-MonitorEqual $seen.Lane 2 'feeder-proposer' 'the lane is passed by name'
+            Assert-MonitorEqual $seen.Count 2 'feeder-proposer' 'the count is passed by name'
+            Assert-MonitorEqual $seen.StrategyPath $strategyPath 'feeder-proposer' 'the strategy path is passed by name'
+            $plain = Invoke-FeederProposer -Path $feederQueuePath -Lane 1 -Count 3
+            $seenPlain = Get-Content -LiteralPath $plain -Raw | ConvertFrom-Json
+            Assert-MonitorEqual $seenPlain.Lane 1 'feeder-proposer' 'a call without a strategy still binds the lane'
+            Assert-MonitorEqual $seenPlain.Count 3 'feeder-proposer' 'a call without a strategy still binds the count'
+            Assert-MonitorEqual $seenPlain.StrategyPath '' 'feeder-proposer' 'no strategy leaves the strategy path empty'
+        } finally {
+            $script:MonitorScriptRoot = $savedProposerRoot
+        }
+        Write-Host 'PASS feeder-proposer'
 
         # --- feeder-cooldown -------------------------------------------------
         $attempts = @{}
