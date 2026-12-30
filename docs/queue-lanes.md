@@ -1629,7 +1629,9 @@ sync keeps the primary checkout's local `main` current as well (see
 The runner auto-merges everything else (queued tasks not touching
 CODEOWNERS paths); a PR that touches a CODEOWNERS path waits for a human merge.
 Outside the queue, the agent that opened the PR opens it and watches its checks
-and does not merge; a human merges PRs that touch CODEOWNERS paths.
+and does not merge; a human merges PRs that touch CODEOWNERS paths. An
+out-of-band PR merged by an agent at the user's request uses the same
+`gh pr merge --squash --delete-branch` method.
 
 ## Delivery overlap
 

@@ -20,12 +20,10 @@ P21,issue,open,performance,medium,M,2026-12-27,Static cursor rows are cloned twi
 Q2,issue,open,testing,medium,M,2026-12-27,2 s `WAIT` upper bounds on local fails-fast/cancel assertions,,,PT-30,2026-12-27
 Q4,issue,open,testing,medium,M,2026-12-27,Idle-close negative windows and reconnect race never prove a close,,,PT-30,2026-12-27
 Q5,issue,open,testing,medium,M,2026-12-27,"`PENDING_REPLAY` test asserts only `is_err()`, not the deviation",,,PT-30,2026-12-27
-Q6,issue,open,testing,medium,L,2026-12-27,`tools/perf` tests have no CI runner; clippy excludes the crate,,,"PT-21, PT-30",2026-12-27
 T3,issue,open,concurrency,medium,M,2026-12-27,`cancel_queued` sets the flag without waking the slot waiter,,,PT-29,2026-12-27
 V1,issue,open,wire,medium,M,2026-12-27,`ApiKeyAuth.location = 3` removed without `reserved 3;`,,,PT-31,2026-12-27
 V10,issue,open,wire,medium,M,2026-12-27,ADR 0041 proposed `supports_live_cursors = 19/26` collides with `supports_browse_connect = 19/26`,,,PT-31,2026-12-27
 V2,issue,open,wire,medium,M,2026-12-27,server SDK reply shape omits `BrowseConnect` (Rust/C#/Java) and `AuthConfig` (C#/Java),,,PT-31,2026-12-27
-V3,issue,open,wire,medium,M,2026-12-27,"cancel for a target not in flight returns `success=false` + SQLSTATE, contradicting ADR 0002",,,PT-31,2026-12-27
 V4,issue,open,wire,medium,M,2026-12-27,C#/Java server SDKs lack the one-data-request busy rule and release the in-flight entry on cancel,,,PT-31,2026-12-27
 W11,issue,open,workflow,medium,L,2026-12-27,§4.1 names `block-reviewer-writes.mjs` and `second-family-reviewer` as applied; neither exists,,,PT-06,2026-12-27
 W12,issue,open,workflow,medium,M,2026-12-27,"conflict-repair brief carries raw task JSON, bypassing `Remove-CredentialText`",,,PT-20,2026-12-27
@@ -104,6 +102,7 @@ G3,grooming,accepted,tooling,low,S,2026-12-27,stale-DEF warning for `DEF-2026-12
 G4,grooming,accepted,tooling,low,S,2026-12-27,stale-DEF warning for `DEF-2026-12-24-browse-connect-pwd-residual`,,,,2026-12-27
 P23,issue,accepted,performance,low,M,2026-12-27,The reference samples cap pages at 2 rows.,,,PT-28,2026-12-27
 DEF-2026-12-24-browse-connect-pwd-residual,def,accepted,odbc,low,S,2026-12-24,"`browse_connect` still sends `PWD`, `ApiKey`, and `AccessToken` in `in_connection_string`",,,,2026-12-27
+FL2,issue,resolved,flaky-tests,high,S,2026-12-29,Flaky ABI tests DM tier registers a truncated TransportEndpoint from a partial sidecar listening line,,#1101,,2026-12-29
 W34,issue,resolved,workflow,high,M,2026-12-29,"runner delivery guard and conflict repair fail on catch-up merges, behind branches, and denied git merge",,#1072,,2026-12-29
 FL1,issue,resolved,flaky-tests,high,S,2026-12-28,Flaky launch_echoed_launch_material_is_redacted_in_the_diagnostic ABI test reports Timeout instead of NotReady,FL1,,,2026-12-28
 C4-2,issue,resolved,compliance,high,M,2026-12-27,"autocommit, SQLEndTran, and SQL_TXN_CAPABLE disagree.",,,PT-04,2026-12-29
@@ -140,10 +139,12 @@ G5-17,grooming,resolved,ffi,medium,M,2026-12-27,parent teardown child-check/remo
 M10,issue,resolved,memory,medium,M,2026-12-27,"A fetch raises the statement diagnostic cap to `fetch_record_cap`, up to 262,140 records; they stay until the next statement call.",,,"PT-15, PT-25",2026-12-29
 P17,issue,resolved,performance,medium,M,2026-12-27,GUID→character rendering allocates per byte.,,,"PT-15, PT-24",2026-12-28
 Q3,issue,resolved,testing,medium,M,2026-12-27,Fixed sleeps used as synchronization with mock or worker,,,PT-30,2026-12-29
+Q6,issue,resolved,testing,medium,L,2026-12-27,`tools/perf` tests have no CI runner; clippy excludes the crate,,,"PT-21, PT-30",2026-12-29
 S11,issue,resolved,security,medium,M,2026-12-27,`SetupProvider` exe is spawned with no DACL or SHA-256 check,,,PT-12,2026-12-29
 S6,issue,resolved,security,medium,S,2026-12-27,"Device-code `verification_uri_complete` is opened via `ShellExecuteW(""open"", url)` without scheme validation",,,PT-02,2026-12-29
 T1,issue,resolved,concurrency,medium,M,2026-12-27,OAuth shared-flight wait holds a per-key mutex across network/consent I/O and ignores cancel,feat-t1-oauth-flight-cancel,,PT-29,2026-12-29
 T2,issue,resolved,concurrency,medium,M,2026-12-27,"Cancel during the pre-publish window (reopen, marker drop) is lost",feat-t2-cancel-pre-publish-window,,PT-29,2026-12-29
+V3,issue,resolved,wire,medium,M,2026-12-27,"cancel for a target not in flight returns `success=false` + SQLSTATE, contradicting ADR 0002",,,PT-31,2026-12-29
 A1,issue,resolved,ffi,low,M,2026-12-27,dm-proxy's 57 exports have no `catch_unwind` firewall,,,PT-26,2026-12-28
 A2,issue,resolved,ffi,low,M,2026-12-27,"dm-proxy forwards every export through a variadic `fn(usize, ...) -> isize` transmute",,,PT-26,2026-12-28
 A5,issue,resolved,ffi,low,M,2026-12-27,failed `UnregisterClassW` result is ignored,,,"PT-13, PT-26",2026-12-28

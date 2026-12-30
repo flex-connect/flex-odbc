@@ -387,10 +387,9 @@ function Start-GrpcSidecarProcess {
             throw "the gRPC sidecar exited before listening (exit $($process.ExitCode)): $details"
         }
         if (Test-Path $stderr) {
-            $match = Select-String -Path $stderr -Pattern 'mock-sidecar: grpc listening on (?<address>\S+)' |
-                Select-Object -First 1
-            if ($match) {
-                return "https://" + $match.Matches[0].Groups["address"].Value
+            $endpoint = Get-GrpcListeningEndpoint -Path $stderr
+            if ($endpoint) {
+                return $endpoint
             }
         }
         if ([DateTime]::UtcNow -gt $deadline) {
@@ -1929,7 +1928,7 @@ function Invoke-DmSelfTest {
             $results.Add([pscustomobject]@{ Name = "idempotent"; Status = "fail"; Detail = $_.Exception.Message })
         }
 
-        # The shared provisioning helper's five unprivileged cases, appended in
+        # The shared provisioning helper's six unprivileged cases, appended in
         # order. The helper owns its own cleanup, so an unexpected throw is the
         # only thing to catch here.
         try {

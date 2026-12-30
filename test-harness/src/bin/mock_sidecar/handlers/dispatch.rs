@@ -2341,8 +2341,8 @@ impl MockState {
             }
             // The server SDK intercepts a matching cancel before this handler
             // and answers the held call with HY008. These branches cover a
-            // direct-frame client: a matching cancel is acknowledged, and one
-            // with no held operation is rejected.
+            // direct-frame client: a non-matching cancel is acknowledged with
+            // `success = true` and no SQLSTATE (ADR 0002 decision 5).
             request::Body::Cancel(cancel) => {
                 if mode.is_cancel_hang() {
                     match held_connect {
@@ -2366,40 +2366,26 @@ impl MockState {
                             request_id,
                             response::Body::Cancel(CancelResponse {
                                 target_request_id: cancel.target_request_id,
-                                accepted: false,
-                                success: false,
-                                sql_state: "HY010".to_owned(),
-                                error_message: "no matching operation in flight".to_owned(),
-                                diagnostics: Vec::new(),
-                            }),
-                        ),
-                    }
-                } else if mode.is_cancel_mode() || mode.is_async_hold() {
-                    if held_operation == Some(cancel.target_request_id) {
-                        response(
-                            request_id,
-                            response::Body::Cancel(CancelResponse {
-                                target_request_id: cancel.target_request_id,
                                 accepted: true,
                                 success: true,
                                 sql_state: String::new(),
                                 error_message: String::new(),
                                 diagnostics: Vec::new(),
                             }),
-                        )
-                    } else {
-                        response(
-                            request_id,
-                            response::Body::Cancel(CancelResponse {
-                                target_request_id: cancel.target_request_id,
-                                accepted: false,
-                                success: false,
-                                sql_state: "HY010".to_owned(),
-                                error_message: "no matching operation in flight".to_owned(),
-                                diagnostics: Vec::new(),
-                            }),
-                        )
+                        ),
                     }
+                } else if mode.is_cancel_mode() || mode.is_async_hold() {
+                    response(
+                        request_id,
+                        response::Body::Cancel(CancelResponse {
+                            target_request_id: cancel.target_request_id,
+                            accepted: true,
+                            success: true,
+                            sql_state: String::new(),
+                            error_message: String::new(),
+                            diagnostics: Vec::new(),
+                        }),
+                    )
                 } else {
                     response(
                         request_id,
