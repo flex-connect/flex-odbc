@@ -967,6 +967,33 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-debug-
 
+      - name: Build conformance test binaries
+        run: cargo test -p flex-odbc-test-harness --no-run
+
+      # The launch-path check accepts write access only for the current user,
+      # Administrators, and SYSTEM. A cache-restored or workspace-built file
+      # can inherit a broader DACL from the runner workspace, so pin the
+      # built stub provider and mock sidecar to exactly the accepted
+      # principals before the tests launch them.
+      - name: Restrict the built launch executables' DACLs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($path in @("target\debug\flex-odbc-stub-provider.exe", "target\debug\flex-odbc-mock-sidecar.exe")) {
+            $acl = Get-Acl -Path $path
+            $acl.SetAccessRuleProtection($true, $false)
+            foreach ($rule in @($acl.Access)) {
+              [void]$acl.RemoveAccessRule($rule)
+            }
+            $full = [System.Security.AccessControl.FileSystemRights]::FullControl
+            $allow = [System.Security.AccessControl.AccessControlType]::Allow
+            $current = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($current, $full, $allow))
+            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new([System.Security.Principal.SecurityIdentifier]::new('S-1-5-18'), $full, $allow))
+            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new([System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'), $full, $allow))
+            Set-Acl -Path $path -AclObject $acl
+          }
+
       - name: Harness and SDK conformance tests (mock sidecar)
         run: cargo test -p flex-odbc-test-harness -- --test-threads=1
 

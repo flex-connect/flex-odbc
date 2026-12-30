@@ -3947,7 +3947,22 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual ([string]$emptyPlan.Kind) 'full' 'triage-gate-scope' 'an empty path list is full'
 
     $scriptPlan = Get-TriageGatePlan @('scripts/queue-runner.ps1')
-    Assert-TlEqual ([string]$scriptPlan.Kind) 'full' 'triage-gate-scope' 'a scripts path is not docs'
+    Assert-TlEqual ([string]$scriptPlan.Kind) 'scripts' 'triage-gate-scope' 'a scripts path is a scripts change'
+    Assert-TlEqual ([int]$scriptPlan.TimeoutMinutes) 10 'triage-gate-scope' 'the scripts cap is ten minutes'
+    $scriptCommand = (@($scriptPlan.Command) -join ' ')
+    Assert-TlTrue ($scriptCommand -match 'gate\.ps1' -and $scriptCommand -match '-Base origin/main') 'triage-gate-scope' 'the scripts command runs the gate against origin/main'
+
+    $scriptsDocsPlan = Get-TriageGatePlan @('docs/a.md', 'scripts/gate.ps1')
+    Assert-TlEqual ([string]$scriptsDocsPlan.Kind) 'scripts' 'triage-gate-scope' 'docs and scripts is a scripts change'
+
+    $scriptsReadmePlan = Get-TriageGatePlan @('scripts/gate.ps1', 'README.md')
+    Assert-TlEqual ([string]$scriptsReadmePlan.Kind) 'full' 'triage-gate-scope' 'scripts with root markdown is full'
+
+    $scriptsRustDocPlan = Get-TriageGatePlan @('scripts/gate.ps1', 'docs/deferred/open.md')
+    Assert-TlEqual ([string]$scriptsRustDocPlan.Kind) 'full' 'triage-gate-scope' 'scripts with a Rust-read doc is full'
+
+    $scriptsSdkPlan = Get-TriageGatePlan @('scripts/gate.ps1', 'sdk/src/lib.rs')
+    Assert-TlEqual ([string]$scriptsSdkPlan.Kind) 'full' 'triage-gate-scope' 'scripts with a driver path is full'
 
     $rustDocPlan = Get-TriageGatePlan @('docs/deferred/open.md')
     Assert-TlEqual ([string]$rustDocPlan.Kind) 'full' 'triage-gate-scope' 'a Rust-read doc is a full change'
@@ -3960,6 +3975,19 @@ function Invoke-ToolingSelfTests {
 
     $contributingPlan = Get-TriageGatePlan @('CONTRIBUTING.md')
     Assert-TlEqual ([string]$contributingPlan.Kind) 'full' 'triage-gate-scope' 'CONTRIBUTING.md is a full change'
+
+    foreach ($rustSurfaceDoc in @(
+            'sdk/README.md',
+            'test-harness/README.md',
+            'samples/rust-sample/README.md',
+            'crates/flex-odbc-proto/README.md',
+            'proto/README.md',
+            'test-data/README.md')) {
+        $surfaceDocPlan = Get-TriageGatePlan @($rustSurfaceDoc)
+        Assert-TlEqual ([string]$surfaceDocPlan.Kind) 'full' 'triage-gate-scope' "$rustSurfaceDoc under a Rust-surface directory is a full change"
+        $surfaceDocScriptsPlan = Get-TriageGatePlan @('scripts/gate.ps1', $rustSurfaceDoc)
+        Assert-TlEqual ([string]$surfaceDocScriptsPlan.Kind) 'full' 'triage-gate-scope' "$rustSurfaceDoc with a script is a full change"
+    }
     Write-Host 'PASS triage-gate-scope'
 
     # --- triage-gate-refusal-detail ----------------------------------------

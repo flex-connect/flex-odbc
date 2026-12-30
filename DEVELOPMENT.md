@@ -1064,8 +1064,9 @@ mvn -B -f samples\java-sample\pom.xml verify                   # Java sample, in
 .\scripts\start-sidecar.ps1 -Implementation rust -Build        # build and start the reduced Rust CSV starter
 .\scripts\start-sidecar.ps1 -DryRun                            # resolve the registration and print the command only
 .\scripts\test.ps1                                             # Rust, all samples, replay, queries, exports
-.\scripts\gate.ps1                                             # fmt + clippy + test.ps1 -Parallel; docs-only skips the Rust gate, a later docs-only fix reuses the last green Rust result, and the audit-ledger guard still runs
-.\scripts\gate.ps1 -SelfTest                                   # docs-only, reuse, and task-id self-tests
+.\scripts\gate.ps1                                             # fmt + clippy + test.ps1 -Parallel with docs checks concurrent with the build only; docs-only and scripts-only skip Rust, scripts-only runs the CI script self-tests, a later docs or scripts fix reuses the last green Rust tier, and the audit-ledger guard still runs
+.\scripts\gate.ps1 -Full                                       # force the complete gate even for a docs-only or scripts-only diff or a matching green cache
+.\scripts\gate.ps1 -SelfTest                                   # docs-only, scripts-only, tiered reuse, script self-test plan, and task-id self-tests
 .\scripts\gate.ps1 -Security                                   # the gate plus cargo deny check (needs cargo-deny)
 .\scripts\test.ps1 -Parallel                                   # same gate, throttled parallel test and harness processes
 .\scripts\test.ps1 -SelfTestJobTimeout                         # per-job timeout self-test (no build, no network)
