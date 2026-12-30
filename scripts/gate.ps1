@@ -319,7 +319,9 @@ function Invoke-GateSelfTests {
     $code = Get-GateReuseDecision -Cache $cache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('sdk/src/lib.rs') -Sequential $false -BranchDocsOnly $false
     Assert-Gate 'reuse-code-forces-full' ((-not $code.Reuse) -and (-not $code.SkipRust)) ("a code change must run the full gate; got Reuse=$($code.Reuse) Reason=$($code.Reason)")
     $mixed = Get-GateReuseDecision -Cache $cache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('docs/foo.md', 'scripts/gate.ps1') -Sequential $false -BranchDocsOnly $false
-    Assert-Gate 'reuse-mixed-forces-full' ((-not $mixed.SkipRust)) 'a scripts change since the green gate must run the full gate'
+    Assert-Gate 'reuse-docs-scripts-since-green' ($mixed.Reuse -and $mixed.SkipRust) 'docs and scripts since the green gate reuse the Rust result'
+    $mixedCode = Get-GateReuseDecision -Cache $cache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('docs/foo.md', 'sdk/src/lib.rs') -Sequential $false -BranchDocsOnly $false
+    Assert-Gate 'reuse-mixed-code-forces-full' ((-not $mixedCode.SkipRust)) 'a mixed docs and code change since the green gate must run the full gate'
     $noRust = [pscustomobject]@{ commit = 'aaa'; tree = 'ttt'; rust = $false; sequential = $false }
     $skipped = Get-GateReuseDecision -Cache $noRust -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('docs/foo.md') -Sequential $false -BranchDocsOnly $false
     Assert-Gate 'reuse-requires-prior-rust' (-not $skipped.Reuse) 'a docs-only skip cannot stand in for a later code gate'
@@ -329,6 +331,198 @@ function Invoke-GateSelfTests {
     Assert-Gate 'reuse-tree-match-null-since' ($treeMatch.Reuse -and $treeMatch.SkipRust) ("same tree must reuse even with null since paths; got Reuse=$($treeMatch.Reuse) Reason=$($treeMatch.Reason)")
     $nullSince = Get-GateReuseDecision -Cache $cache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths $null -Sequential $false -BranchDocsOnly $false
     Assert-Gate 'reuse-null-since-is-empty' (-not $nullSince.Reuse) ("null since paths must not count as one path; got Reuse=$($nullSince.Reuse) Reason=$($nullSince.Reason)")
+
+    # --- path classification: scripts-only, Rust surface, scripts changed ---
+    Assert-Gate 'scripts-only-single' (Test-ScriptsOnly -Paths @('scripts/foo.ps1')) 'a scripts path alone is scripts-only'
+    Assert-Gate 'scripts-only-with-docs' (Test-ScriptsOnly -Paths @('scripts/foo.ps1', 'docs/queue-lanes.md')) 'scripts plus a non-Rust doc is scripts-only'
+    Assert-Gate 'scripts-only-root-markdown' (-not (Test-ScriptsOnly -Paths @('README.md'))) 'root markdown is not scripts-only'
+    Assert-Gate 'scripts-only-claude' (-not (Test-ScriptsOnly -Paths @('CLAUDE.md'))) 'CLAUDE.md is not scripts-only'
+    Assert-Gate 'scripts-only-sdk' (-not (Test-ScriptsOnly -Paths @('sdk/src/lib.rs'))) 'a Rust path is not scripts-only'
+    Assert-Gate 'scripts-only-scripts-root-markdown' (-not (Test-ScriptsOnly -Paths @('scripts/foo.ps1', 'README.md'))) 'scripts with root markdown is not scripts-only'
+    Assert-Gate 'scripts-only-rust-read-doc' (-not (Test-ScriptsOnly -Paths @('scripts/foo.ps1', 'docs/deferred/open.md'))) 'scripts with a Rust-read doc is not scripts-only'
+    Assert-Gate 'scripts-only-docs-only' (-not (Test-ScriptsOnly -Paths @('docs/queue-lanes.md'))) 'docs alone is not scripts-only'
+    Assert-Gate 'scripts-only-empty' (-not (Test-ScriptsOnly -Paths @())) 'an empty path list is not scripts-only'
+
+    foreach ($surface in @(
+            'sdk/src/lib.rs',
+            'crates/flex-odbc-proto/src/lib.rs',
+            'proto/driver.proto',
+            'test-harness/src/lib.rs',
+            'samples/rust-sample/src/main.rs',
+            'test-data/expected/query-baselines.json',
+            'config/default.toml',
+            'Cargo.toml',
+            'Cargo.lock',
+            'rust-toolchain.toml',
+            'docs/deferred/open.md',
+            'docs/deferred/archive/2026-12.md',
+            'docs/developer/sidecar-guide.md')) {
+        Assert-Gate ("rust-surface-yes-" + $surface) (Test-RustSurfacePath -Path $surface) "$surface must be a Rust-surface path"
+    }
+    foreach ($nonSurface in @(
+            'docs/queue-lanes.md',
+            'scripts/gate.ps1',
+            'README.md',
+            'CLAUDE.md',
+            'samples/csharp-sample/Program.cs',
+            'samples/java-sample/pom.xml',
+            '.github/workflows/ci.yml',
+            'tools/sqlserver-baseline/Program.cs',
+            'fuzz/fuzz_targets/parse.rs')) {
+        Assert-Gate ("rust-surface-no-" + $nonSurface) (-not (Test-RustSurfacePath -Path $nonSurface)) "$nonSurface must not be a Rust-surface path"
+    }
+
+    Assert-Gate 'scripts-changed-single' (Test-ScriptsChanged -Paths @('scripts/gate.ps1')) 'a scripts path means scripts changed'
+    Assert-Gate 'scripts-changed-mixed' (Test-ScriptsChanged -Paths @('docs/a.md', 'scripts/queue-runner/delivery.ps1')) 'a scripts path in a mixed list means scripts changed'
+    Assert-Gate 'scripts-changed-docs' (-not (Test-ScriptsChanged -Paths @('docs/queue-lanes.md'))) 'docs alone is not a scripts change'
+    Assert-Gate 'scripts-changed-sdk' (-not (Test-ScriptsChanged -Paths @('sdk/src/lib.rs'))) 'a Rust path is not a scripts change'
+    Assert-Gate 'scripts-changed-empty' (-not (Test-ScriptsChanged -Paths @())) 'an empty path list is not a scripts change'
+
+    # --- extended reuse decision: scripts-only and -Full ---
+    $scriptsPlanReuse = Get-GateReuseDecision -Cache $cache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('scripts/gate.ps1') -Sequential $false -BranchDocsOnly $false -BranchScriptsOnly $true -Full $false
+    Assert-Gate 'reuse-branch-scripts-only-reuses' ($scriptsPlanReuse.Reuse -and $scriptsPlanReuse.SkipRust) ("scripts-only branch with a green cache must reuse; got Reuse=$($scriptsPlanReuse.Reuse) SkipRust=$($scriptsPlanReuse.SkipRust) Reason=$($scriptsPlanReuse.Reason)")
+    $scriptsDocsReuse = Get-GateReuseDecision -Cache $cache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('docs/foo.md') -Sequential $false -BranchDocsOnly $false -BranchScriptsOnly $true -Full $false
+    Assert-Gate 'reuse-branch-scripts-only-docs-since' ($scriptsDocsReuse.Reuse -and $scriptsDocsReuse.SkipRust) 'scripts-only branch with docs since the green gate reuses'
+    $scriptsNoCache = Get-GateReuseDecision -Cache $null -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @() -Sequential $false -BranchDocsOnly $false -BranchScriptsOnly $true -Full $false
+    Assert-Gate 'scripts-only-no-cache-skips-without-reuse' ($scriptsNoCache.SkipRust -and (-not $scriptsNoCache.Reuse)) 'scripts-only without a cache skips Rust without reuse'
+    $scriptsRustSince = Get-GateReuseDecision -Cache $cache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('sdk/src/lib.rs') -Sequential $false -BranchDocsOnly $false -BranchScriptsOnly $true -Full $false
+    Assert-Gate 'scripts-only-rust-since-no-reuse' ($scriptsRustSince.SkipRust -and (-not $scriptsRustSince.Reuse)) 'scripts-only branch with a Rust change since the green gate skips Rust but does not reuse'
+    $scriptsSequential = Get-GateReuseDecision -Cache $cache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('scripts/gate.ps1') -Sequential $true -BranchDocsOnly $false -BranchScriptsOnly $true -Full $false
+    Assert-Gate 'scripts-only-sequential-changed' ($scriptsSequential.SkipRust -and (-not $scriptsSequential.Reuse)) 'scripts-only branch with a changed sequential mode does not reuse'
+    $scriptsNotGreen = Get-GateReuseDecision -Cache $noRust -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('scripts/gate.ps1') -Sequential $false -BranchDocsOnly $false -BranchScriptsOnly $true -Full $false
+    Assert-Gate 'scripts-only-not-green-cache' ($scriptsNotGreen.SkipRust -and (-not $scriptsNotGreen.Reuse)) 'scripts-only branch with a non-green cache does not reuse'
+
+    $fullCacheMatch = Get-GateReuseDecision -Cache $cache -CurrentCommit 'bbb' -CurrentTree 'ttt' -SincePaths $null -Sequential $false -BranchDocsOnly $false -BranchScriptsOnly $false -Full $true
+    Assert-Gate 'full-forces-rust-on-cache-match' ((-not $fullCacheMatch.Reuse) -and (-not $fullCacheMatch.SkipRust)) '-Full must run Rust even when the tree matches'
+    $fullDocsBranch = Get-GateReuseDecision -Cache $cache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @() -Sequential $false -BranchDocsOnly $true -BranchScriptsOnly $false -Full $true
+    Assert-Gate 'full-forces-rust-on-docs-only' ((-not $fullDocsBranch.Reuse) -and (-not $fullDocsBranch.SkipRust)) '-Full must run Rust even for a docs-only branch'
+    $fullScriptsBranch = Get-GateReuseDecision -Cache $cache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('scripts/gate.ps1') -Sequential $false -BranchDocsOnly $false -BranchScriptsOnly $true -Full $true
+    Assert-Gate 'full-forces-rust-on-scripts-only' ((-not $fullScriptsBranch.Reuse) -and (-not $fullScriptsBranch.SkipRust)) '-Full must run Rust even for a scripts-only branch'
+
+    # --- per-tier cache ---
+    $tierCache = [pscustomobject]@{ tiers = [pscustomobject]@{ rust = [pscustomobject]@{ commit = 'aaa'; tree = 'ttt'; sequential = $false } } }
+    $tierTree = Get-GateReuseDecision -Cache $tierCache -CurrentCommit 'bbb' -CurrentTree 'ttt' -SincePaths $null -Sequential $false -BranchDocsOnly $false
+    Assert-Gate 'reuse-tier-tree-match' ($tierTree.Reuse -and $tierTree.SkipRust) ("a matching rust tier tree must reuse; got Reuse=$($tierTree.Reuse) Reason=$($tierTree.Reason)")
+    $tierDocs = Get-GateReuseDecision -Cache $tierCache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('docs/foo.md') -Sequential $false -BranchDocsOnly $false
+    Assert-Gate 'reuse-tier-docs-since' ($tierDocs.Reuse -and $tierDocs.SkipRust) 'a rust tier reuses when only docs changed since it'
+    $tierScripts = Get-GateReuseDecision -Cache $tierCache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('scripts/gate.ps1') -Sequential $false -BranchDocsOnly $false
+    Assert-Gate 'reuse-tier-scripts-since' ($tierScripts.Reuse -and $tierScripts.SkipRust) 'a rust tier reuses when only scripts changed since it'
+    $tierRust = Get-GateReuseDecision -Cache $tierCache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('sdk/src/lib.rs') -Sequential $false -BranchDocsOnly $false
+    Assert-Gate 'reuse-tier-rust-surface-invalidates' ((-not $tierRust.Reuse) -and (-not $tierRust.SkipRust)) 'a Rust-surface path since the tier invalidates it'
+    $tierRustDoc = Get-GateReuseDecision -Cache $tierCache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('docs/deferred/open.md') -Sequential $false -BranchDocsOnly $false
+    Assert-Gate 'reuse-tier-rust-read-doc-invalidates' ((-not $tierRustDoc.Reuse) -and (-not $tierRustDoc.SkipRust)) 'a Rust-read doc since the tier invalidates it'
+    foreach ($nonReusable in @(
+            'CLAUDE.md',
+            '.github/workflows/ci.yml',
+            'samples/csharp-sample/Program.cs',
+            'samples/java-sample/pom.xml',
+            'tools/sqlserver-baseline/Program.cs',
+            'fuzz/fuzz_targets/parse.rs')) {
+        $nonReusableDecision = Get-GateReuseDecision -Cache $tierCache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @($nonReusable) -Sequential $false -BranchDocsOnly $false
+        Assert-Gate ("reuse-tier-invalidates-" + $nonReusable) ((-not $nonReusableDecision.Reuse) -and (-not $nonReusableDecision.SkipRust)) "$nonReusable changed since the tier must force the full gate"
+    }
+    $tierSequential = Get-GateReuseDecision -Cache $tierCache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('docs/foo.md') -Sequential $true -BranchDocsOnly $false
+    Assert-Gate 'reuse-tier-sequential-changed' ((-not $tierSequential.Reuse) -and (-not $tierSequential.SkipRust)) 'a changed sequential mode invalidates the tier'
+    $tierFallbackCache = [pscustomobject]@{
+        tiers      = [pscustomobject]@{ rust = $null }
+        commit     = 'aaa'
+        tree       = 'ttt'
+        rust       = $true
+        sequential = $false
+    }
+    $tierFallback = Get-GateReuseDecision -Cache $tierFallbackCache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('docs/foo.md') -Sequential $false -BranchDocsOnly $false
+    Assert-Gate 'reuse-falls-back-to-top-level' ($tierFallback.Reuse -and $tierFallback.SkipRust) 'a cache without a rust tier falls back to the top-level fields'
+    $tierFlatNoRust = [pscustomobject]@{
+        tiers      = [pscustomobject]@{ rust = $null }
+        commit     = 'aaa'
+        tree       = 'ttt'
+        rust       = $false
+        sequential = $false
+    }
+    $tierFlatNoRustDecision = Get-GateReuseDecision -Cache $tierFlatNoRust -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('docs/foo.md') -Sequential $false -BranchDocsOnly $false
+    Assert-Gate 'reuse-tier-not-green-falls-back-full' ((-not $tierFlatNoRustDecision.Reuse) -and (-not $tierFlatNoRustDecision.SkipRust)) 'a non-green cache without a rust tier forces the full gate'
+
+    $writeTierPreserve = Test-WriteDocsOnlyGateCache -Reuse ([pscustomobject]@{ Reuse = $false; SkipRust = $true }) -Cache $tierCache
+    Assert-Gate 'scripts-only-cache-preserves-green' (-not $writeTierPreserve) 'a scripts-only skip with a green cache preserves it'
+    $writeTierFresh = Test-WriteDocsOnlyGateCache -Reuse ([pscustomobject]@{ Reuse = $false; SkipRust = $true }) -Cache $null
+    Assert-Gate 'scripts-only-cache-when-no-green' $writeTierFresh 'a scripts-only skip with no green cache may write rust=false'
+
+    # --- cache round-trip with tiers.rust ---
+    $cacheTemp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-gate-cache-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $cacheTemp -Force | Out-Null
+    try {
+        Write-GateCache -RepoRoot $cacheTemp -Commit 'ccc' -Tree 'ggg' -RustRan $true -Sequential $false
+        $loaded = Read-GateCache $cacheTemp
+        $loadedTier = $null
+        if ($loaded -and $loaded.PSObject.Properties['tiers'] -and $loaded.tiers -and $loaded.tiers.PSObject.Properties['rust']) {
+            $loadedTier = $loaded.tiers.rust
+        }
+        Assert-Gate 'cache-round-trip-rust-tier' ($null -ne $loadedTier -and [string]$loadedTier.commit -eq 'ccc' -and [string]$loadedTier.tree -eq 'ggg' -and $loadedTier.sequential -eq $false -and [string]$loadedTier.at) 'Write-GateCache must round-trip tiers.rust through Read-GateCache'
+        Write-GateCache -RepoRoot $cacheTemp -Commit 'ddd' -Tree 'hhh' -RustRan $false -Sequential $false
+        $loadedNoRust = Read-GateCache $cacheTemp
+        $loadedNoRustTier = $null
+        if ($loadedNoRust -and $loadedNoRust.PSObject.Properties['tiers'] -and $loadedNoRust.tiers -and $loadedNoRust.tiers.PSObject.Properties['rust']) {
+            $loadedNoRustTier = $loadedNoRust.tiers.rust
+        }
+        Assert-Gate 'cache-rust-not-ran-tier-absent' ($null -eq $loadedNoRustTier) 'a gate that did not run Rust must not record a green rust tier'
+    } finally {
+        Remove-Item -LiteralPath $cacheTemp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    # --- script self-test plan ---
+    Assert-Gate 'script-plan-docs-null' ($null -eq (Get-ScriptSelfTestPlan -Paths @('docs/queue-lanes.md'))) 'docs-only changes need no script self-tests'
+    Assert-Gate 'script-plan-sdk-null' ($null -eq (Get-ScriptSelfTestPlan -Paths @('sdk/src/lib.rs'))) 'Rust-only changes need no script self-tests'
+    Assert-Gate 'script-plan-empty-null' ($null -eq (Get-ScriptSelfTestPlan -Paths @())) 'an empty path list needs no script self-tests'
+    $scriptPlan = Get-ScriptSelfTestPlan -Paths @('scripts/gate.ps1')
+    Assert-Gate 'script-plan-scripts' ($null -ne $scriptPlan -and [bool]$scriptPlan.Run) 'a scripts change must run the script self-tests'
+    $scriptPlanMixed = Get-ScriptSelfTestPlan -Paths @('scripts/gate.ps1', 'sdk/src/lib.rs')
+    Assert-Gate 'script-plan-scripts-mixed' ($null -ne $scriptPlanMixed -and [bool]$scriptPlanMixed.Run) 'a mixed scripts and Rust change must run the script self-tests'
+    $requiredSwitches = @(
+        '-SelfTestCheckWait', '-SelfTestRebalance', '-SelfTestLaneWorktree',
+        '-SelfTestRepair', '-SelfTestTooling', '-SelfTestTriage',
+        '-SelfTestGracefulStop', '-SelfTestProcessReap', '-SelfTestFixtureFreeze'
+    )
+    if ($null -ne $scriptPlan) {
+        $planSwitches = @($scriptPlan.RequiredQueueRunnerSwitches)
+        $missingSwitches = @($requiredSwitches | Where-Object { $planSwitches -notcontains $_ })
+        Assert-Gate 'script-plan-queue-switches' ($missingSwitches.Count -eq 0) ("missing runner switches: " + ($missingSwitches -join ', '))
+        $expectedCommands = @(
+            @{ Script = 'scripts/test.ps1'; Switch = '-SelfTestJobTimeout' },
+            @{ Script = 'scripts/queue-proposer.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/queue-control.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/check-fixture-freeze.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/pr-state.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/queue-usage.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/queue-monitor.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/build-dev-bundle.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/test-dev-bundle.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/check-backlog.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/check-tracking.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/gate.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/cleanup-local.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'tools/backlog-dashboard/backlog_scan.py'; Switch = '--self-test' },
+            @{ Script = 'tools/backlog-dashboard/server.py'; Switch = '--self-test' }
+        )
+        $planCommands = @($scriptPlan.Commands)
+        $missingCommands = @($expectedCommands | Where-Object {
+                $want = $_
+                -not ([bool]($planCommands | Where-Object {
+                        ([string]$_.Script -replace '\\', '/') -eq $want.Script -and [string]$_.Switch -eq $want.Switch
+                    }))
+            })
+        Assert-Gate 'script-plan-commands' ($missingCommands.Count -eq 0) ("missing commands: " + (($missingCommands | ForEach-Object { "$($_.Script) $($_.Switch)" }) -join ', '))
+        Assert-Gate 'script-plan-command-count' ($planCommands.Count -eq 15) ("expected 15 script self-test commands; got $($planCommands.Count)")
+        Assert-Gate 'script-plan-psscriptanalyzer' ([bool]$scriptPlan.RunPSScriptAnalyzer) 'the script self-test plan must run PSScriptAnalyzer'
+    }
+
+    # --- docs pre-check plan ---
+    $docsCheckNames = @(Get-DocsCheckPlan | ForEach-Object { [string]$_.Name })
+    foreach ($checkName in @(
+            'audit-ledger', 'adr-grill', 'agent-docs', 'backlog',
+            'tracking', 'docs-export-surface', 'secrets', 'rs-line-budget')) {
+        Assert-Gate ("docs-check-plan-" + $checkName) ($docsCheckNames -contains $checkName) "missing docs check $checkName"
+    }
+    Assert-Gate 'docs-check-plan-count' ($docsCheckNames.Count -eq 8) ("expected 8 docs checks; got $($docsCheckNames.Count)")
 
     $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-gate-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $temp -Force | Out-Null
