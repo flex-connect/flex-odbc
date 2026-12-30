@@ -44,9 +44,7 @@ V7,issue,open,wire,low,M,2026-12-27,`wire-results.md` scroll-field and diagnosti
 V8,issue,open,wire,low,M,2026-12-27,`wire-capabilities.md` auth_config gate and redaction rule drift from code,,,PT-20,2026-12-27
 V9,issue,open,wire,low,M,2026-12-27,"`SQL_POSITION` ""never crosses the wire"" contradicted by lock-changing `SetPosOperation::Position`",,,PT-20,2026-12-27
 W18,issue,open,workflow,low,M,2026-12-27,`queue-progress.md` log example pads the stage; `Format-LogLine` pads only the actor,,,PT-20,2026-12-27
-W19,issue,open,workflow,low,M,2026-12-27,`Test-ReviewerTreeUnchanged` accepts `operator-fixed`; `queue-lanes.md` documents only `triage-fix`/`review-fix-done`,,,PT-20,2026-12-27
 W20,issue,open,workflow,low,L,2026-12-27,`task-architect.md` follow-up says recovery; code routes to the architect repair brief,,,"PT-06, PT-20",2026-12-27
-W21,issue,open,workflow,low,M,2026-12-27,`queue-lanes.md:1518-1527` stale staging text,,,PT-20,2026-12-27
 W22,issue,open,workflow,low,M,2026-12-27,`Get-TriageFixRefusal` does not forbid the CodeQL dismissal policy,,,PT-20,2026-12-27
 W27,issue,open,workflow,low,M,2026-12-27,`CONTRIBUTING.md` tells contributors to use `.worktrees/lane<N>`,,,PT-20,2026-12-27
 W28,issue,open,workflow,low,M,2026-12-27,`CLAUDE.md` clippy command omits `--exclude flex-odbc-perf`,,,PT-20,2026-12-27
@@ -186,6 +184,8 @@ T8,issue,resolved,concurrency,low,M,2026-12-27,Mock `report_line`/`record_connec
 T9,issue,resolved,concurrency,low,M,2026-12-27,`Channel::reserve_notice` bypasses `stop_claim`,refactor-t9-reserve-notice-stop-claim,,PT-29,2026-12-28
 W16,issue,resolved,workflow,low,M,2026-12-27,`Get-TaskDisplayState` shows `blocked (triaging)` for settled retry-exhausted/refused,,,PT-20,2026-12-30
 W17,issue,resolved,workflow,low,M,2026-12-27,`Get-EventLogFields` missing mappings for four events,,,PT-20,2026-12-30
+W19,issue,resolved,workflow,low,M,2026-12-27,`Test-ReviewerTreeUnchanged` accepts `operator-fixed`; `queue-lanes.md` documents only `triage-fix`/`review-fix-done`,,,PT-20,2026-12-30
+W21,issue,resolved,workflow,low,M,2026-12-27,`queue-lanes.md:1518-1527` stale staging text,,,PT-20,2026-12-30
 W26,issue,resolved,workflow,low,M,2026-12-27,CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1`,,,PT-20,2026-12-30
 W31,issue,resolved,workflow,low,M,2026-12-27,"`fuzz`, `installer/custom-action`, and `tools/dm-proxy` are outside the workspace lints",,,PT-20,2026-12-30
 G1,grooming,resolved,tooling,,,2026-12-27,stale-DEF warning for `DEF-2026-12-24-perf-mock-dm-baseline-stale`,,,,2026-12-27

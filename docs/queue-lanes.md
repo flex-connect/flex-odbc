@@ -1248,15 +1248,19 @@ two guards:
   and it advances the tip past the reviewed snapshot. When the recorded commit
   equals the recorded `tip`, the event does not bypass the working-tree status
   check.
-  A `review-fix-done` event recorded after the last `reviewer-start` is also
-  accepted: when it records a `commit`, the branch tip must equal that commit,
-  the commit must differ from the recorded `tip`, and the recorded `tip` must
-  be an ancestor of it (an amend or rebase is refused); a legacy
-  `review-fix-done` without a `commit` accepts only an immediate child of the
-  recorded `tip` (one commit, not a later unrelated commit). An unchanged tip,
-  including a recorded commit equal to the recorded `tip`, still runs the
-  working-tree status check.
-  A `review-fix-done` before the last `reviewer-start` is ignored.
+  A `review-fix-done` or `operator-fixed` event recorded after the last
+  `reviewer-start` is also accepted: when it records a `commit`, the branch tip
+  must equal that commit, the commit must differ from the recorded `tip`, and
+  the recorded `tip` must be an ancestor of it (an amend or rebase is refused);
+  a legacy `review-fix-done` without a `commit` accepts only an immediate child
+  of the recorded `tip` (one commit, not a later unrelated commit). An
+  `operator-fixed` event (recorded by `-MarkReady` when an operator or the
+  monitor's mechanical pre-repair path fixed the branch outside the queue)
+  carries the branch tip as `commit` and is accepted like a `review-fix-done`
+  with a `commit`. An unchanged tip, including a recorded commit equal to the
+  recorded `tip`, still runs the working-tree status check.
+  A `review-fix-done` or `operator-fixed` before the last `reviewer-start` is
+  ignored.
   The reviewer must use `$env:TEMP` for scratch files or clean them up, because
   untracked files count.
 
@@ -1707,13 +1711,14 @@ queue path, and the fixture-freeze rule: a commit after the recorded fixture
 commit that touches a frozen path must carry a `Fixture-Revision:` trailer or
 the architect resumes the tester and re-checkpoints `fixture-committed`.
 
-`.claude/agents/queue-proposer.md` (proposed in
-`docs/agent-changes/queue-proposer-agent.md`), `.claude/agents/task-architect.md`,
-and `.claude/commands/queue.md` are harness-guarded. The proposer file carries
-the lane and `touches` rules once the main session applies the rename; the
-remaining progress, lane/worktree, and `/queue next <lane>` edits are in
-`docs/agent-changes/agent-progress-contract.md`, and the checkpoint,
-`-AddTask`, and `-Unblock` retargeting is in
-`docs/agent-changes/queue-checkpoint-command.md`. A main session applies them
+`.claude/agents/queue-proposer.md` (the rename in
+`docs/agent-changes/queue-proposer-agent.md`, applied 2026-12-24),
+`.claude/agents/task-architect.md`, and `.claude/commands/queue.md` are
+harness-guarded. The proposer file carries the lane and `touches` rules; the
+progress, lane/worktree, and `/queue next <lane>` edits in
+`docs/agent-changes/agent-progress-contract.md` (applied 2026-12-11) and the
+checkpoint, `-AddTask`, and `-Unblock` retargeting in
+`docs/agent-changes/queue-checkpoint-command.md` (applied 2026-12-24) are in
+`.claude/`. Only the remaining drafts are pending; a main session applies them
 under `.claude/`. The runner briefs and this file carry the contract until
-then, and `docs/deferred/open.md` keeps the entries open.
+then.
