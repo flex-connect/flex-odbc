@@ -34,7 +34,7 @@ time-only; the actor column is padded, and the status follows immediately, so
 there is no gap before the message:
 
 ```text
-14:02:32 runner   : task      - ====== begin task 0-perf-core attempt 1 (full, stage fixture) ======
+14:02:32 runner   : task - ====== begin task 0-perf-core attempt 1 (full, stage fixture) ======
 14:02:32 architect: start - task 0-perf-core in .worktrees/lane1, branch feat/perf-core
 14:02:50 tester   : start - start writing test fixtures
 14:05:00 tester   : done - test fixtures committed
@@ -48,7 +48,7 @@ there is no gap before the message:
 14:40:00 architect: merged - PR #559 merged
 14:40:01 runner   : summary - setup 00:02 | fixture 00:03 | coder 00:08 | review 00:09 | delivery 00:15 | coder-events 7/7
 14:40:01 runner   : total - total elapsed 00:37:29
-14:40:01 runner   : task      - ====== end task 0-perf-core attempt 1 (done, PR #559, 00:37:29) ======
+14:40:01 runner   : task - ====== end task 0-perf-core attempt 1 (done, PR #559, 00:37:29) ======
 ```
 
 The status is an action or state (`start`, `done`, `step`, `gate`, `fix`,

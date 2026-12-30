@@ -500,7 +500,9 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Smallest fix: change the example lines to `task -` and the comment to "actor
   padded".
 - Scope: one docs-only PR (plus the comment in `queue-store.ps1`).
-- Status: open (new, W18).
+- Status: fixed (2026-12-30, task W18): `docs/queue-progress.md` example lines
+  now show `task -` and the `Format-LogLine` comment says only the actor is
+  padded; no behavior change.
 
 ### W19 — low — `Test-ReviewerTreeUnchanged` accepts `operator-fixed`; `queue-lanes.md` documents only `triage-fix`/`review-fix-done`
 
@@ -765,7 +767,7 @@ candidates); they were not findings.
 ## Suggested order
 
 Ranked by risk to the workflow (a broken invariant or trust boundary first).
-Closed findings (W1–W6, W8, W10–W15, W25) are omitted; W5's residual is W9/W21.
+Closed findings (W1–W6, W8, W10–W15, W18, W25) are omitted; W5's residual is W9/W21.
 
 1. W7 — event table drift (still open; partial).
 2. W9 — stale apply-record anchors (still open).
@@ -774,8 +776,7 @@ Closed findings (W1–W6, W8, W10–W15, W25) are omitted; W5's residual is W9/W
 5. W17 — event-log mappings missing for four events.
 6. W20 — agent file describes the wrong follow-up mode.
 7. W19 — guard documentation omits the `operator-fixed` exception.
-8. W18 — log example and comment contradict `Format-LogLine`.
-9. W21 — stale staging text in `queue-lanes.md`.
+8. W21 — stale staging text in `queue-lanes.md`.
 
 ## Grok review intake (2026-12-18)
 
@@ -1347,7 +1348,7 @@ other than W5 and W11.
 | W15 | medium | `Wait-ForChecks` has no general failed-run rerun (fixed) | none — ours-only |
 | W16 | low | `Get-TaskDisplayState` shows `blocked (triaging)` for settled retry-exhausted/refused (open) | none — ours-only |
 | W17 | low | `Get-EventLogFields` missing mappings for four events (open) | none — ours-only |
-| W18 | low | `queue-progress.md` log example pads the stage; `Format-LogLine` pads only the actor (open) | none — ours-only |
+| W18 | low | `queue-progress.md` log example pads the stage; `Format-LogLine` pads only the actor (fixed) | none — ours-only |
 | W19 | low | `Test-ReviewerTreeUnchanged` accepts `operator-fixed`; `queue-lanes.md` documents only `triage-fix`/`review-fix-done` (open) | none — ours-only |
 | W20 | low | `task-architect.md` follow-up says recovery; code routes to the architect repair brief (open) | none — ours-only |
 | W21 | low | `queue-lanes.md:1518-1527` stale staging text (open) | none — ours-only |
