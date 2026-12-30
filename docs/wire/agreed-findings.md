@@ -80,7 +80,7 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
 - **Scope.** One reviewable PR (server SDK + two samples).
 - **Status.** open.
 
-### V3 — medium — `V-PARITY` — `code-path` — open
+### V3 — medium — `V-PARITY` — `code-path` — resolved
 
 - **Evidence.** `samples/csharp-sample/src/Server/GrpcService.cs:162-182`;
   `samples/java-sample/src/main/java/dev/flexconnect/odbc/server/GrpcService.java:156-173`;
@@ -101,7 +101,7 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
   `Cancel` and the mock's non-matching branches; keep the `HY008`/`HY010`
   detail only if the ADR is amended.
 - **Scope.** One reviewable PR (two samples + mock).
-- **Status.** open.
+- **Status.** resolved (2026-12-29, task V3). C#/Java `Cancel` and the mock's non-matching cancel branches now return `accepted=true, success=true` with empty `sql_state`/`error_message` per ADR 0002 decision 5.
 
 ### V4 — medium — `V-PARITY` — `code-path` — open
 

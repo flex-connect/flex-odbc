@@ -155,15 +155,13 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
 
     private static Response cancel(SessionSlot slot, Request request) {
         long target = request.getCancel().getTargetRequestId();
-        boolean cancelled = slot.cancel(target);
+        slot.cancel(target);
         CancelResponse body = CancelResponse.newBuilder()
             .setTargetRequestId(target)
             .setAccepted(true)
-            .setSuccess(cancelled)
-            .setSqlState(cancelled ? "" : "HY008")
-            .setErrorMessage(cancelled
-                ? ""
-                : "the operation completed before the cancel arrived")
+            .setSuccess(true)
+            .setSqlState("")
+            .setErrorMessage("")
             .build();
         return Response.newBuilder()
             .setProtocolVersion(ResponseFactory.PROTOCOL_VERSION)

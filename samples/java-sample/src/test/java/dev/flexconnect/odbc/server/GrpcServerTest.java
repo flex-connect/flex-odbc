@@ -318,6 +318,38 @@ final class GrpcServerTest {
     }
 
     @Test
+    void cancelForTargetNotInFlightReportsAcceptedSuccess() throws Exception {
+        try (GrpcTestSupport.TestPki pki = new GrpcTestSupport.TestPki()) {
+            GrpcTestSupport.TestSessionFactory factory =
+                new GrpcTestSupport.TestSessionFactory();
+            try (GrpcServer.BoundServer bound = GrpcServer.bind(
+                    GrpcTestSupport.config(pki, TOKEN), factory);
+                    GrpcTestSupport.TestChannel channel =
+                        GrpcTestSupport.channel(bound, pki)) {
+                SidecarGrpc.SidecarBlockingStub client = channel.stub(TOKEN);
+                Response hello = client.call(GrpcTestSupport.hello(1));
+                assertTrue(hello.getHello().getSupportsCancel());
+
+                Response neverSeen = client.call(
+                    GrpcTestSupport.cancel(2, 99));
+                assertTrue(neverSeen.getCancel().getAccepted());
+                assertTrue(neverSeen.getCancel().getSuccess());
+                assertTrue(neverSeen.getCancel().getSqlState().isEmpty());
+                assertTrue(neverSeen.getCancel().getErrorMessage().isEmpty());
+
+                Response finished = client.call(GrpcTestSupport.cancel(3, 1));
+                assertTrue(finished.getCancel().getAccepted());
+                assertTrue(finished.getCancel().getSuccess());
+                assertTrue(finished.getCancel().getSqlState().isEmpty());
+                assertTrue(finished.getCancel().getErrorMessage().isEmpty());
+
+                assertTrue(client.call(GrpcTestSupport.allocEnv(4))
+                    .getOperation().getSuccess());
+            }
+        }
+    }
+
+    @Test
     void grpcFlagsRequireTlsAndCredential() {
         assertThrows(GrpcUsageException.class,
             () -> GrpcOptions.parse(new String[] {}));
