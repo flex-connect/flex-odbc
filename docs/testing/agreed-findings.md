@@ -336,7 +336,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   that the registry lock is released before any round trip by construction; no
   unit test counts registry locks.
 
-### Q15 — low — `Q-COVER` — `code-path` — open
+### Q15 — low — `Q-COVER` — `code-path` — resolved
 
 - **Evidence.** `tools/dm-proxy/src/lib.rs:1-60` (no `#[test]`/`#[cfg(test)]`);
   `.github/workflows/ci.yml:285` (built in CI).
@@ -346,7 +346,10 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
 - **Smallest proposed fix.** Add unit tests for `env_or`/`log_path`/
   `shim_diag_fields` and a smoke test that the DLL forwards a call.
 - **Scope.** One reviewable PR (`tools/dm-proxy`).
-- **Status.** open.
+- **Status.** resolved. `tools/dm-proxy/src/lib.rs` now covers `env_or`,
+  `log_path`, and `shim_diag_fields` with unit tests, a `SQLGetDiagField` shim
+  test, and a hermetic forwarding smoke test that compiles a fixture target
+  cdylib and checks the forwarded call and log.
 
 ## Disputed — human decision required
 
