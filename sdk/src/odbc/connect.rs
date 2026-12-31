@@ -2034,7 +2034,7 @@ mod tests {
     use crate::odbc::ffi::{SQLConnect, SQLDisconnect, SQLFreeHandle, SQLSetConnectAttr};
     use crate::odbc::handles;
     use crate::platform::registry;
-    use crate::session::lock;
+    use crate::session::{CallDeadline, lock};
     use crate::setup_engine::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
     use crate::sidecar::{Sidecar, SidecarClient, SidecarConnector};
     use crate::sync::MutexExt;
@@ -2153,7 +2153,8 @@ mod tests {
 
     fn install_sidecar(env: &handles::Environment, endpoint: &str) {
         let sidecar = Sidecar::connect_grpc_plaintext(endpoint).expect("sidecar");
-        let next_request_id = crate::sidecar::run_handshake(&sidecar, 0, WAIT).expect("handshake");
+        let next_request_id = crate::sidecar::run_handshake(&sidecar, 0, CallDeadline::after(WAIT))
+            .expect("handshake");
         let plan = GrpcClientPlan {
             uri_host: "127.0.0.1".to_owned(),
             port: 1,
@@ -2164,7 +2165,6 @@ mod tests {
             token: None,
             token_property: None,
             idle_timeout: None,
-            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
             pin: None,
             launch: None,
         };
@@ -5738,7 +5738,6 @@ mod tests {
             token: None,
             token_property: None,
             idle_timeout: Some(Duration::from_millis(25)),
-            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
             pin: None,
             launch: None,
         }

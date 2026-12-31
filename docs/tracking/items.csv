@@ -183,6 +183,7 @@ W7,issue,resolved,workflow,low,M,2026-12-27,"one emitted event is undocumented, 
 W9,issue,resolved,workflow,low,M,2026-12-27,"the pending `.claude/` apply-record's ""before"" anchors are stale",,,PT-20,2026-12-30
 DEF-2026-12-26-token-opt-soft-maxturns,def,resolved,tooling,low,S,2026-12-26,soft `maxTurns` cap on `task-coder`/`task-tester` waits for CLI frontmatter support verification,,,,2026-12-30
 DEF-2026-12-24-browse-connect-pwd-residual,def,resolved,odbc,low,S,2026-12-24,"`browse_connect` still sends `PWD`, `ApiKey`, and `AccessToken` in `in_connection_string`",,,,2026-12-30
+C14-1,issue,resolved,compliance,,,2026-12-30,Remove the TransportMaxCallMs backstop; the ODBC attribute is the only deadline,,,,2026-12-30
 G1,grooming,resolved,tooling,,,2026-12-27,stale-DEF warning for `DEF-2026-12-24-perf-mock-dm-baseline-stale`,,,,2026-12-27
 G5,grooming,resolved,docs,,,2026-12-27,roadmap Phase 12 drift,,,,2026-12-27
 G6,grooming,resolved,docs,,,2026-12-27,stale line-range citations in `docs/deferred/backlog-audit.md`,,,,2026-12-27

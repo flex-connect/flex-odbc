@@ -398,11 +398,6 @@ fn validate(h_install: MsiHandle) -> Result<(), String> {
                     .to_string(),
             );
         }
-
-        validate_timeout(
-            "TRANSPORTMAXCALLMS",
-            &get_property(h_install, "TRANSPORTMAXCALLMS"),
-        )?;
     } else {
         let launch_args = get_property(h_install, "SIDECARLAUNCHARGS");
         validate_launch_args(&launch_args)?;
@@ -543,7 +538,6 @@ pub extern "system" fn ValidateConfigUI(h_install: MsiHandle) -> u32 {
                 "TRANSPORTTOKENFILE",
                 "TRANSPORTTLSCERT",
                 "TRANSPORTTLSKEY",
-                "TRANSPORTMAXCALLMS",
             ] {
                 set_property(h_install, name, "");
             }
@@ -569,7 +563,6 @@ pub extern "system" fn ValidateConfigUI(h_install: MsiHandle) -> u32 {
             "TRANSPORTTOKENFILE",
             "TRANSPORTTLSCERT",
             "TRANSPORTTLSKEY",
-            "TRANSPORTMAXCALLMS",
         ] {
             let value = get_property(h_install, name);
             let trimmed = value.trim();

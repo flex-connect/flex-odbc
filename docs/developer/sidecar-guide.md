@@ -94,8 +94,9 @@ SQLFreeHandle(ENV)
   host closes the channel
 ```
 
-The `hello` and `alloc_env` handshake uses a fixed 30-second host deadline.
-Requests sent after the handshake are numbered monotonically from 2. In launch
+The initial `hello` and `alloc_env` handshake at `SQLAllocHandle(ENV)` uses a
+fixed 30-second host deadline; a reopen handshake runs under the caller's ODBC
+deadline. Requests sent after the handshake are numbered monotonically from 2. In launch
 mode the host first spawns the child on the chosen port and dials it; the
 process is already running in the operator-started mode.
 
@@ -1237,34 +1238,37 @@ timeout is not a transport failure.
 |---|---|---|---|
 | `SQL_ATTR_LOGIN_TIMEOUT` | `connect`, `auth_config` | `HYT00` | DBC |
 | `SQL_ATTR_QUERY_TIMEOUT` | `prepare`, `execute`, `exec_direct`, `fetch` | `HYT00` | Statement |
-| `SQL_ATTR_CONNECTION_TIMEOUT` | catalog calls, `get_info`, `describe_param` | `HYT01` | Calling handle |
-| Fixed 30-second constant | `hello`, `alloc_env`; environment lifecycle requests | `08001` | Environment |
+| `SQL_ATTR_CONNECTION_TIMEOUT` | catalog calls, `get_info`, `describe_param`, `disconnect` notice | `HYT01` | Calling handle |
+| Fixed 30-second constant | initial `hello`, `alloc_env`; `set_env_attr` at `SQLSetEnvAttr`; `alloc_connect` at `SQLAllocHandle(DBC)`; `free_env` | `08001` | Environment |
 
-The fixed constant applies because no DBC attribute exists before a connection
-is allocated. A missed `hello` or `alloc_env` deadline leaves a host-only
-environment whose connect entrypoints report the stored `08001`; a transport
-failure on `set_env_attr` or `alloc_connect` also reports `08001`.
+The fixed constant applies to the initial handshake, `set_env_attr` at
+`SQLSetEnvAttr`, `alloc_connect` at `SQLAllocHandle(DBC)`, and `free_env`
+because no DBC attribute exists there. A missed `hello` or `alloc_env` deadline leaves a
+host-only environment whose connect entrypoints report the stored `08001`; a
+transport failure on `set_env_attr` or `alloc_connect` also reports `08001`. A
+reopen handshake and connection restore run under the caller's ODBC deadline;
+a `0` attribute waits without a deadline.
 
-A zero attribute means "no ODBC deadline", not "wait forever": the host also
-applies a transport-liveness backstop, `TransportMaxCallMs` (absent, empty, or
-`0` is 300000 ms; a positive value overrides it). The operation computes one
-absolute instant at entry — its ODBC deadline, or now plus the backstop — and
-uses it for the slot wait, the reopen wait, the response wait, the refresh and
-retry stages, and the cancel acknowledgement. Expiry maps to the operation's
-existing timeout SQLSTATE (`HYT00`, `HYT01`, or `08001` on the establish path)
-and the diagnostic names the configured backstop period. The backstop is a
-transport setting, not an ODBC attribute, so it does not change what `0` means
-to the application. Keepalive detects a dead peer; the backstop bounds a peer
-that stays connected but never answers.
+A zero attribute means "no deadline": the host applies no transport backstop
+(ADR 0044). The operation uses its ODBC deadline, when present, for the slot
+wait, the reopen wait, the response wait, the refresh and retry stages, and the
+cancel acknowledgement; with no ODBC deadline it waits until the reply or a
+transport failure. Keepalive detects a dead peer (HTTP/2 ping 30 s, timeout
+10 s, while idle; TCP keepalive 60 s). With a `0` timeout the cancel
+acknowledgement and the `SQLDisconnect` notice are also unbounded;
+`SQLCancelHandle(SQL_HANDLE_DBC)` does not cancel the disconnect notice, and
+`SQLFreeHandle(DBC)` uses the fixed 1 s teardown deadline. A stale
+`TransportMaxCallMs` value is ignored.
 
-The Rust server SDK also bounds each call with `call_timeout` (default 300
-seconds, `0` disables it), the only source of the server's per-call deadline.
-The server does not parse the incoming `grpc-timeout` metadata value; tonic's
-`GrpcTimeout` layer keeps enforcing that header unchanged. On expiry of
-`call_timeout` the server trips the call's `CancelToken` and answers with the
-normal envelope error reply carrying `HYT00` (not a gRPC `DeadlineExceeded`
-status); the data slot stays busy until the handler returns, so a second data
-call gets `HY010` until then. A zero `call_timeout` leaves the call unbounded.
+The Rust server SDK also bounds each call with `call_timeout` (default `0`,
+disabled; an operator may set a positive value), the only source of the
+server's per-call deadline. The server does not parse the incoming
+`grpc-timeout` metadata value; tonic's `GrpcTimeout` layer keeps enforcing that
+header unchanged. On expiry of `call_timeout` the server trips the call's
+`CancelToken` and answers with the normal envelope error reply carrying `HYT00`
+(not a gRPC `DeadlineExceeded` status); the data slot stays busy until the
+handler returns, so a second data call gets `HY010` until then. A zero
+`call_timeout` leaves the call unbounded.
 
 `SQLDisconnect` tears the connection down locally and treats the `disconnect`
 notice as notification-only: a transport or sidecar failure posts `01002` with
@@ -1396,7 +1400,6 @@ exit. Rebuild the sidecar to fix it.
 
 ```text
 TransportIdleTimeoutMs  = 300000
-TransportMaxCallMs      = 300000
 SidecarLaunchTimeoutMs  = 10000
 SidecarIdleTimeoutMs    = 300000
 TransportTlsCert        = client.pem          # not read in launch mode
@@ -1411,11 +1414,7 @@ where `SidecarIdleTimeoutMs` bounds the child instead. A negative, non-numeric,
 or overflowing value is present-but-unusable configuration (`IM001` at a
 connect entrypoint).
 
-`TransportMaxCallMs` is the transport-liveness backstop for one call, in
-decimal milliseconds; absent, empty, or `0` is 300000 (five minutes) and a
-positive value overrides it. It is read in launch mode and operator-started
-mode alike, and `0` does not disable it. A non-numeric or overflowing value is
-present-but-unusable configuration.
+There is no `TransportMaxCallMs` value; a stale one is ignored (ADR 0044).
 
 `SidecarLaunchTimeoutMs` is the readiness deadline for a spawned child, in
 decimal milliseconds; absent or empty is 10000 and `0` disables the deadline.

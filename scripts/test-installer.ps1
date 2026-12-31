@@ -248,7 +248,7 @@ function Assert-CommonDriverValues {
 function Assert-StaleValuesAbsent {
     param([string]$DriverName)
     $keyPath = Join-Path $OdbcInstRoot $DriverName
-    foreach ($name in @('SidecarCommand', 'TransportType', 'IpcTimeoutMs', 'TransportTlsCa')) {
+    foreach ($name in @('SidecarCommand', 'TransportType', 'IpcTimeoutMs', 'TransportTlsCa', 'TransportMaxCallMs')) {
         Assert-RegistryValueAbsent -Path $keyPath -Name $name
     }
 }
@@ -294,7 +294,7 @@ function Test-ValueMapParity {
 
     $common = $components['DriverKey'].Values
     $remote = @{}
-    foreach ($id in @('RemoteValues', 'RemoteTokenFile', 'RemoteTlsCert', 'RemoteTlsKey', 'RemoteMaxCall')) {
+    foreach ($id in @('RemoteValues', 'RemoteTokenFile', 'RemoteTlsCert', 'RemoteTlsKey')) {
         foreach ($entry in $components[$id].Values.GetEnumerator()) {
             $remote[$entry.Key] = $entry.Value
         }
@@ -318,7 +318,6 @@ function Test-ValueMapParity {
         '[TRANSPORTTOKENFILE]' = 'C:\token.txt'
         '[TRANSPORTTLSCERT]'   = 'C:\cert.pem'
         '[TRANSPORTTLSKEY]'    = 'C:\key.pem'
-        '[TRANSPORTMAXCALLMS]' = '23456'
     }
     $launchSamples = @{
         '[SIDECARLAUNCEXECUTABLE]' = 'C:\sidecar.exe'
@@ -344,8 +343,7 @@ function Test-ValueMapParity {
         -SetupSchema '[INSTALLDIR]config\setup-schema.json' `
         -TokenFile 'C:\token.txt' `
         -TransportEndpoint 'https://127.0.0.1:8443' `
-        -TransportTlsCert 'C:\cert.pem' -TransportTlsKey 'C:\key.pem' `
-        -TransportMaxCallMs '23456'
+        -TransportTlsCert 'C:\cert.pem' -TransportTlsKey 'C:\key.pem'
     $expectedLaunch = New-DriverValueMap -DriverDll '[INSTALLDIR]flex_odbc.dll' `
         -SetupDll '[INSTALLDIR]flex_odbc_setup.dll' `
         -SetupSchema '[INSTALLDIR]config\setup-schema.json' `
@@ -354,7 +352,7 @@ function Test-ValueMapParity {
 
     $launchKeys = @('SidecarLaunchExecutable', 'SidecarLaunchArgs', 'SidecarLaunchTimeoutMs', 'SidecarIdleTimeoutMs')
     $remoteKeys = @('TransportEndpoint', 'TransportTokenFile',
-        'TransportTlsCert', 'TransportTlsKey', 'TransportMaxCallMs')
+        'TransportTlsCert', 'TransportTlsKey')
     foreach ($name in $launchKeys) {
         Assert-True -Condition (-not $normalizedRemote.ContainsKey($name)) -Message "installer remote map contains launch key $name."
     }
@@ -375,7 +373,7 @@ function Test-ValueMapParity {
     }
 
     $commonRemovals = @($components['DriverKey'].Removals)
-    $remoteRemovals = Sort-OrdinalIgnoreCase -Values @($commonRemovals + @($components['RemoveLaunchValues'].Removals))
+    $remoteRemovals = Sort-OrdinalIgnoreCase -Values @($commonRemovals + @($components['RemoveLaunchValues'].Removals) + @($components['RemoveRemoteMaxCall'].Removals))
     $launchRemovals = Sort-OrdinalIgnoreCase -Values @($commonRemovals + @($components['RemoveRemoteValues'].Removals))
     $expectedRemoteRemovals = Sort-OrdinalIgnoreCase -Values @(Get-DriverValueRemovals)
     $expectedLaunchRemovals = Sort-OrdinalIgnoreCase -Values @(Get-DriverValueRemovals -LaunchMode)
@@ -405,7 +403,7 @@ function Test-RemoteInstall {
         New-Item -Path $keyPathReg -Force | Out-Null
         foreach ($name in @('SidecarCommand', 'TransportType', 'IpcTimeoutMs', 'TransportTlsCa',
                 'SidecarLaunch', 'SidecarLaunchExecutable', 'SidecarLaunchArgs', 'SidecarLaunchTimeoutMs',
-                'SidecarIdleTimeoutMs', 'TransportTlsServerName', 'TransportIdleTimeoutMs')) {
+                'SidecarIdleTimeoutMs', 'TransportTlsServerName', 'TransportIdleTimeoutMs', 'TransportMaxCallMs')) {
             New-ItemProperty -Path $keyPathReg -Name $name -Value 'stale' -PropertyType String -Force | Out-Null
         }
         $properties = @{
@@ -414,7 +412,6 @@ function Test-RemoteInstall {
             TRANSPORTTOKENFILE      = $tokenPath
             TRANSPORTTLSCERT        = $certPath
             TRANSPORTTLSKEY         = $keyPath
-            TRANSPORTMAXCALLMS      = '23456'
         }
         $code = Install-Msi -MsiPath $Msi -Properties $properties -LogPath $logPath
         Assert-Equal -Actual ([string]$code) -Expected '0' -Label 'remote install exit code'
@@ -426,7 +423,6 @@ function Test-RemoteInstall {
         Assert-RegistryValue -Path $keyPathReg -Name 'TransportTokenFile' -Expected $tokenPath
         Assert-RegistryValue -Path $keyPathReg -Name 'TransportTlsCert' -Expected $certPath
         Assert-RegistryValue -Path $keyPathReg -Name 'TransportTlsKey' -Expected $keyPath
-        Assert-RegistryValue -Path $keyPathReg -Name 'TransportMaxCallMs' -Expected '23456'
         Assert-RegistryValue -Path 'HKLM:\SOFTWARE\flex-odbc\Installer' -Name 'DriverName' -Expected $driverName
         foreach ($name in @('SidecarLaunch', 'SidecarLaunchExecutable', 'SidecarLaunchArgs',
                 'SidecarLaunchTimeoutMs', 'SidecarIdleTimeoutMs', 'TransportTlsServerName', 'TransportIdleTimeoutMs')) {
@@ -640,7 +636,6 @@ function Test-ValidationFailures {
         @{ Name = 'whitespace-padded install dir'; Expected = 'INSTALLDIR'; Properties = @{ INSTALLDIR = ' C:\flex-odbc'; TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTOKENFILE = $tokenPath } },
         @{ Name = 'bad driver name'; Expected = 'DRIVERNAME'; Properties = @{ DRIVERNAME = "$badRootName\child"; TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTOKENFILE = $tokenPath } },
         @{ Name = 'empty driver name'; Expected = 'DRIVERNAME'; Properties = @{ DRIVERNAME = ''; TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTOKENFILE = $tokenPath } },
-        @{ Name = 'bad max-call timeout'; Expected = 'TRANSPORTMAXCALLMS'; Properties = @{ TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTOKENFILE = $tokenPath; TRANSPORTMAXCALLMS = 'abc' } },
         @{ Name = 'bad launch timeout'; Expected = 'SIDECARLAUNCHTIMEOUTMS'; Properties = @{ SIDECARLAUNCEXECUTABLE = $sidecarPath; SIDECARLAUNCHTIMEOUTMS = 'abc' } },
         @{ Name = 'bad launch idle timeout'; Expected = 'SIDECARIDLETIMEOUTMS'; Properties = @{ SIDECARLAUNCEXECUTABLE = $sidecarPath; SIDECARIDLETIMEOUTMS = 'abc' } }
     )
