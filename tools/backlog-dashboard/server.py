@@ -37,6 +37,16 @@ import backlog_scan  # noqa: E402 - sibling module
 GITHUB_BLOB = "https://github.com/flex-connect/flex-odbc/blob/main/"
 GITHUB_PR = "https://github.com/flex-connect/flex-odbc/pull/"
 
+
+def _pr_url(pr: object) -> str:
+    """Return a PR URL from a stored pr value (full URL or bare number)."""
+    text = str(pr or "").strip()
+    if not text:
+        return ""
+    if text.startswith(("http://", "https://")):
+        return text
+    return f"{GITHUB_PR}{text.lstrip('#')}"
+
 PRIORITIES = ("P0", "P1", "P2", "P3")
 SOURCE_ORDER = ("queue", "tracking")
 
@@ -634,7 +644,7 @@ def build_backlog() -> dict:
                     "phase": task.get("phase"),
                     "task_priority": priority_label,
                     "tracking_priority": priority_label,
-                    "url": f"{GITHUB_PR}{pr}" if pr else GITHUB_BLOB + detail_path,
+                    "url": _pr_url(pr) or GITHUB_BLOB + detail_path,
                     "covered_by": covered_by.get(item_id),
                     "detail": {
                         "tracking": tracking_detail,
@@ -753,7 +763,7 @@ def build_backlog() -> dict:
         phase = task.get("phase")
         category = f"Phase {phase}" if phase is not None else "Unphased"
         pr = task.get("pr")
-        url = f"{GITHUB_PR}{pr}" if pr else task.get("reference_url")
+        url = _pr_url(pr) or task.get("reference_url")
         qdetail = queue_detail(task)
         items.append(
             {
@@ -1157,6 +1167,7 @@ def run_self_tests() -> int:
                     "status": "pending",
                     "goal": "Fix DEF-2026-12-01-alpha-issue",
                     "closes": ["T-7"],
+                    "pr": "https://github.com/flex-connect/flex-odbc/pull/1187",
                 },
                 {
                     "id": "done-task",
@@ -1184,6 +1195,7 @@ def run_self_tests() -> int:
                     "title": "Refactor example",
                     "status": "pending",
                     "goal": "Unrelated goal",
+                    "pr": "https://github.com/flex-connect/flex-odbc/pull/1188",
                 },
                 {
                     "id": "issue-task",
@@ -1438,6 +1450,21 @@ def run_self_tests() -> int:
             "tracking url",
             by_key["tracking:T-6"]["url"].endswith("docs/tracking/items/2026-12/T-6.md"),
         )
+        check(
+            "tracking pr url not doubled",
+            by_key["tracking:T-1"]["url"]
+            == "https://github.com/flex-connect/flex-odbc/pull/1187",
+            by_key["tracking:T-1"]["url"],
+        )
+        check(
+            "queue pr url not doubled",
+            by_key["queue:refactor-t-4-example"]["url"]
+            == "https://github.com/flex-connect/flex-odbc/pull/1188",
+            by_key["queue:refactor-t-4-example"]["url"],
+        )
+        check("pr url from bare number", _pr_url("1187") == GITHUB_PR + "1187")
+        check("pr url from hash number", _pr_url("#1187") == GITHUB_PR + "1187")
+        check("pr url empty", _pr_url("") == "")
         check("queue priority from linked tracking item", by_key["queue:field-task"]["priority"] == "P2")
         check(
             "queue priority from tracking id match",
