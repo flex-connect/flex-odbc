@@ -44,6 +44,7 @@ jobs:
   changes:
     name: Change detection
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
       scripts: ${{ steps.classify.outputs.scripts }}
@@ -63,6 +64,24 @@ jobs:
         run: |
           set -euo pipefail
 
+          # Rust tests read these files at runtime. Keep in sync with
+          # Get-RustSurfaceDocs in scripts/gate.ps1 and $rustDocs in
+          # scripts/queue-runner/triage.ps1.
+          rust_read_docs=(
+            'docs/developer/sidecar-guide.md'
+            'docs/developer/grpc-deployment.md'
+            'docs/adr/0003-odbc-object-model.md'
+            'docs/adr/0005-dsn-setup-dialog.md'
+            'docs/adr/0007-grpc-transport.md'
+            'docs/adr/0007-grpc-transport-grill-notes.md'
+            'docs/adr/0023-server-sdk-router.md'
+            'docs/agent-changes/gitattributes-agent-dir-normalize.md'
+            'docs/deferred.md'
+            'docs/deferred/open.md'
+            'AGENTS.md'
+            'CONTRIBUTING.md'
+          )
+
           docs_only=false
           if [ "$EVENT_NAME" = "pull_request" ]; then
             base="$PR_BASE"
@@ -75,7 +94,22 @@ jobs:
              && git diff --name-only -z --no-renames "$base" "$HEAD_SHA" > "$RUNNER_TEMP/changed-paths"; then
             docs_only=true
             while IFS= read -r -d '' path; do
+              rust_read=false
+              for doc in "${rust_read_docs[@]}"; do
+                if [ "$path" = "$doc" ]; then
+                  rust_read=true
+                  break
+                fi
+              done
+              if [ "$rust_read" = true ]; then
+                docs_only=false
+                break
+              fi
               case "$path" in
+                docs/deferred/archive/*)
+                  docs_only=false
+                  break
+                  ;;
                 docs/*) ;;
                 # Tooling and configuration are code even when they hold markdown.
                 .claude/* | CLAUDE.md | config/* | scripts/* | .github/*)
@@ -120,8 +154,8 @@ jobs:
           fi
           echo "scripts=$scripts" >> "$GITHUB_OUTPUT"
 
-  scripts_selftest:
-    name: Script self-tests
+  queue_runner_selftest:
+    name: Queue runner self-tests
     needs: changes
     # A failed change detection must not silently skip the self-tests: a
     # skipped required check counts as a pass for branch protection.
@@ -130,13 +164,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Install PSScriptAnalyzer
-        shell: pwsh
-        run: |
-          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
-            Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -AllowClobber
-          }
-      - name: Run script self-tests
+      - name: Run queue-runner self-tests
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -157,6 +185,27 @@ jobs:
             & .\scripts\queue-runner.ps1 @params
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+
+  scripts_selftest:
+    name: Script self-tests
+    needs: changes
+    # A failed change detection must not silently skip the self-tests: a
+    # skipped required check counts as a pass for branch protection.
+    if: ${{ !cancelled() && (needs.changes.outputs.scripts == 'true' || needs.changes.result != 'success') }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
+            Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -AllowClobber
+          }
+      - name: Run script self-tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
           # scripts/sample-conformance.ps1 -SelfTest is local-only: it needs
           # target\debug\flex-odbc-test-harness.exe and flex-odbc-mock-sidecar.exe
           # from `cargo build -p flex-odbc-test-harness`, which this job does not
@@ -577,19 +626,14 @@ jobs:
 
   unit_test:
     name: Unit tests
-    needs: build_debug
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-
-      - name: Download debug binaries
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: flex-odbc-debug-binaries
-          path: artifacts
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
@@ -731,18 +775,6 @@ jobs:
       - name: Test-support tests
         run: cargo test -p flex-odbc-test-support -- --test-threads=1
 
-      - name: Perf benchmark tests
-        run: cargo test -p flex-odbc-perf -- --test-threads=1
-
-      # Report::java_h2_baseline_is_valid runs in Perf benchmark tests.
-      # The remaining ignored perf test is the DLL-trust-roots parity check;
-      # it needs the ADR 0008 decision 11 test DLL, staged as flex_odbc_test.dll
-      # by Build (debug), and FLEX_ODBC_DLL pointed at it.
-      - name: Perf DLL transport parity
-        env:
-          FLEX_ODBC_DLL: ${{ github.workspace }}\artifacts\flex_odbc_test.dll
-        run: cargo test -p flex-odbc-perf --test mock_acceptance dll_transport_parity -- --ignored --test-threads=1
-
       - name: Proto schema compatibility guard
         env:
           PROTO_COMPAT_BASE: origin/main
@@ -782,6 +814,43 @@ jobs:
               Get-ChildItem "Cert:\LocalMachine\Root\$thumbprint" | Remove-Item -Force
               Write-Host "removed leftover test CA $thumbprint"
           }
+
+  perf_tests:
+    name: Perf tests
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.100.1
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-deps-
+
+      - name: Cache Cargo debug target
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            target/debug
+          key: ${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-debug-
+
+      # Report::java_h2_baseline_is_valid runs in Perf benchmark tests.
+      - name: Perf benchmark tests
+        run: cargo test -p flex-odbc-perf -- --test-threads=1
 
   docs_checks:
     name: Docs checks
@@ -984,6 +1053,14 @@ jobs:
           FLEX_ODBC_SETUP_DLL: ${{ github.workspace }}\artifacts\flex_odbc_setup.dll
         run: cargo test -p flex-odbc-abi-tests -- --test-threads=1
 
+      # The ignored perf test is the DLL-trust-roots parity check; it needs
+      # the ADR 0008 decision 11 test DLL, staged as flex_odbc_test.dll by
+      # Build (debug), and FLEX_ODBC_DLL pointed at it.
+      - name: Perf DLL transport parity
+        env:
+          FLEX_ODBC_DLL: ${{ github.workspace }}\artifacts\flex_odbc_test.dll
+        run: cargo test -p flex-odbc-perf --test mock_acceptance dll_transport_parity -- --ignored --test-threads=1
+
       - name: DLL query tier over gRPC
         shell: pwsh
         run: |
@@ -1154,6 +1231,7 @@ jobs:
     name: Rust sample
     needs: build_debug
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -1206,6 +1284,7 @@ jobs:
     name: C# sample
     needs: build_debug
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -1244,6 +1323,7 @@ jobs:
     name: Java sample
     needs: build_debug
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 

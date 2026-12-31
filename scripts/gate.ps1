@@ -95,10 +95,11 @@ function Get-ChangedPathsSinceTree {
     return @($paths | Where-Object { $_ } | Sort-Object -Unique)
 }
 
-function Test-RustSurfaceDoc([string]$Normalized) {
-    # Rust tests read these files at runtime. A change is a test-surface
-    # change, not a docs-only skip. Keep in sync with Get-TriageGatePlan.
-    $exact = @(
+# Rust tests read these files at runtime. A change is a test-surface change,
+# not a docs-only skip. Keep in sync with the ci.yml changes job
+# rust_read_docs array and Get-TriageGatePlan in scripts/queue-runner/triage.ps1.
+function Get-RustSurfaceDocs {
+    return @(
         'docs/developer/sidecar-guide.md',
         'docs/developer/grpc-deployment.md',
         'docs/adr/0003-odbc-object-model.md',
@@ -112,7 +113,10 @@ function Test-RustSurfaceDoc([string]$Normalized) {
         'AGENTS.md',
         'CONTRIBUTING.md'
     )
-    if ($exact -contains $Normalized) { return $true }
+}
+
+function Test-RustSurfaceDoc([string]$Normalized) {
+    if (@(Get-RustSurfaceDocs) -contains $Normalized) { return $true }
     return [bool]($Normalized -like 'docs/deferred/archive/*')
 }
 
@@ -440,9 +444,10 @@ function Get-QueueRunnerSelfTestSwitches {
     }
 }
 
-# When any scripts/ path changed, mirror the CI Script self-tests job: every
-# queue-runner -SelfTest* switch parsed from its param block, the script
-# self-test commands, and PSScriptAnalyzer when the module is installed.
+# When any scripts/ path changed, mirror the CI Queue runner self-tests and
+# Script self-tests jobs: every queue-runner -SelfTest* switch parsed from its
+# param block, the script self-test commands, and PSScriptAnalyzer when the
+# module is installed.
 function Get-ScriptSelfTestPlan {
     param([string[]]$Paths)
 
@@ -603,6 +608,16 @@ function Get-DocsCheckPlan {
                     Script         = 'scripts/check-rs-line-budget.ps1'
                     Args           = @('-BaselineRef', $MergeBase)
                     FailureMessage = 'Rust line budget check failed with exit code {0}'
+                })
+        }
+        [pscustomobject]@{
+            Name        = 'fixture-freeze'
+            Label       = 'Checking fixture freeze...'
+            Extra       = ''
+            Invocations = @([pscustomobject]@{
+                    Script         = 'scripts/check-fixture-freeze.ps1'
+                    Args           = @('-PrBase', $MergeBase)
+                    FailureMessage = 'a frozen fixture path was edited without a Fixture-Revision trailer'
                 })
         }
     )

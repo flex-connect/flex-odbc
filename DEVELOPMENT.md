@@ -659,7 +659,7 @@ pre-registered DSN; the `E2E tests` job provisions one with
 
 The performance benchmark (`tools/perf`, package `flex-odbc-perf`, ADR 0016)
 is a workspace member: the gate lints it with the workspace, `scripts/test.ps1`
-still excludes it from its `cargo test --workspace` runs, and CI's `Unit tests`
+still excludes it from its `cargo test --workspace` runs, and CI's `Perf tests`
 job runs its tests. `--local` times the
 host-local hot paths over an in-process mock setup: it installs one all-types
 buffered page through the SDK's public handle surface and drives the real ANSI
@@ -836,14 +836,17 @@ sidecar from stage 2.
   smoke-tests the perf tool, and uploads the binaries as
   `flex-odbc-debug-binaries`; `build_release` (`Build (release)`) runs
   `build-sdk.ps1` for the release DLLs and schema, builds the release perf
-  tool, and uploads the DLLs and schema as `flex-odbc-release-binaries`. `test`
-  (Unit tests) checks out the full
-  history, then runs the host unit and proto contract tiers and the proto
-  schema-compatibility guard after `build_debug`; `client-simulator` (E2E
+  tool, and uploads the DLLs and schema as `flex-odbc-release-binaries`.
+  `unit_test` (`Unit tests`) checks out the full
+  history and runs the host unit and proto contract tiers, the server, setup,
+  and test-support tests, and the proto schema-compatibility guard after
+  `changes` (not `build_debug`); `perf_tests` (`Perf tests`) runs the perf
+  benchmark tests; `client-simulator` (E2E
   tests) runs the client simulator crate tests and then
   `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup -ClientSimulator`
-  to replay the Power BI fixture through the ODBC Driver Manager; `abi-test`
-  runs the ABI tests, the DLL query tier, and the Driver Manager harness tier;
+  to replay the Power BI fixture through the ODBC Driver Manager; `abi_test`
+  runs the ABI tests, the Perf DLL transport parity check, the DLL query tier,
+  and the Driver Manager harness tier;
   and the `samples_rust`, `samples_csharp`, and `samples_java` jobs (`Rust
   sample`, `C# sample`, `Java sample`) each build only their own sidecar and
   run the harness in DLL mode against one `--sidecar` command. `conformance`
@@ -880,23 +883,28 @@ and passes.
 Documentation-only pull requests skip the heavy jobs. The always-running
 `changes` job diffs the base against `HEAD` on `pull_request` and `before`
 against `sha` on `push` to `main`, and sets `docs_only` only when every changed
-path is under `docs/` or ends in `.md`. Paths under `.claude/`, `config/`,
-`scripts/`, and `.github/` always count as code even when they hold markdown;
+path is under `docs/` or ends in `.md`. Rust-read docs (the
+`Get-RustSurfaceDocs` list and `docs/deferred/archive/*`), and paths under
+`.claude/`, `config/`, `scripts/`, and `.github/` always count as code even
+when they hold markdown;
 an all-zero `before`, a diff that cannot be computed, and any other path also
 count as code. The build jobs and `conformance` skip through a job-level `if:`
 on that output, and the artifact consumers skip because their build jobs are
 skipped.
 
 `build_debug` and `build_release` need only `changes` and skip on a
-documentation-only diff or a scheduled run. `test`, `installer_build`,
+documentation-only diff or a scheduled run. `unit_test` and `perf_tests` need
+only `changes`; `installer_build`,
 `dev_bundle`, and the three sample jobs need only `build_debug` or
 `build_release`; `client-simulator`, `abi_test`, and `perf` need both;
 `installer_test` needs `installer_build` and `build_debug`; `dev_bundle`
 (`Build developer bundle`) needs `build_debug` and compiles nothing itself.
 Those jobs keep the implicit `success()` check, so a failed or skipped
 prerequisite skips them without a hand-written condition. `docs_checks`,
-`scripts_selftest`, `dependency_scan`, and `conformance` are independent
-parallel checks that gate nothing: `docs_checks` and `scripts_selftest` each
+`queue_runner_selftest`, `scripts_selftest`, `dependency_scan`, and
+`conformance` are independent
+parallel checks that gate nothing: `docs_checks`, `queue_runner_selftest`, and
+`scripts_selftest` each
 take minutes on their own runners, so the build does not wait for them;
 `conformance` compiles from the shared Cargo cache, consumes no build artifact,
 and overlaps its compile with the build jobs, so gating it on other jobs would
@@ -906,7 +914,8 @@ pass for branch protection, so `Docs checks`, `Script self-tests`, `Build
 (debug)`, `Build (release)`, `Build developer bundle`, `Conformance tests`,
 and `Dependency scan` are themselves required checks: a failure in one of them
 blocks the merge even though the jobs it skipped report skipped.
-`dependency_scan` and `scripts_selftest` also run when `changes` fails, so a
+`dependency_scan`, `queue_runner_selftest`, and `scripts_selftest` also run
+when `changes` fails, so a
 failed change detection cannot silently skip a required check.
 
 The
@@ -1103,7 +1112,7 @@ mvn -B -f samples\java-sample\pom.xml verify                   # Java sample, in
 .\scripts\start-sidecar.ps1 -Implementation rust -Build        # build and start the reduced Rust CSV starter
 .\scripts\start-sidecar.ps1 -DryRun                            # resolve the registration and print the command only
 .\scripts\test.ps1                                             # Rust, all samples, replay, queries, exports
-.\scripts\gate.ps1                                             # fmt + clippy + test.ps1 -Parallel with docs checks concurrent with the build only; docs-only and scripts-only skip Rust, scripts-only runs the CI script self-tests, a later docs or scripts fix reuses the last green Rust tier, and the audit-ledger guard still runs
+.\scripts\gate.ps1                                             # fmt + clippy + test.ps1 -Parallel with docs checks concurrent with the build only; docs-only and scripts-only skip Rust, scripts-only runs the CI script self-tests, a later docs or scripts fix reuses the last green Rust tier, and the audit-ledger and fixture-freeze guards still run
 .\scripts\gate.ps1 -Full                                       # force the complete gate even for a docs-only or scripts-only diff or a matching green cache
 .\scripts\gate.ps1 -SelfTest                                   # docs-only, scripts-only, tiered reuse, script self-test plan, and task-id self-tests
 .\scripts\gate.ps1 -Security                                   # the gate plus cargo deny check (needs cargo-deny)
