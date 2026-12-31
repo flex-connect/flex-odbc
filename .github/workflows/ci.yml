@@ -217,7 +217,7 @@ jobs:
         run: cargo install cargo-deny --locked --version 0.22.3
 
       - name: Dependency and supply-chain scan
-        run: cargo deny check advisories licenses sources
+        run: cargo deny check
 
       # The fuzz crate is a detached workspace with its own Cargo.lock; scan it
       # with the same pinned cargo-deny and the root deny.toml.
