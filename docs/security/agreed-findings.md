@@ -12,9 +12,9 @@ the reconciliation section at the end.
 
 - Counts: **2 carried open (S1, S5), 1 closed this run (S2), 4 new (S6–S9),
   2 disputed at intake (S7 resolved 2026-12-30, S9 open), 0 withdrawn, 0
-  rejected; 5 Grok-reconciliation findings (S10–S14: 5 open).**
-  Cumulative: 14 S-series findings — 7 open (S1, S8, S9, S10, S12, S13,
-  S14), 7 fixed (S2, S3, S4, S5, S6, S7, S11). Header form: **14 accepted, 0
+  rejected; 5 Grok-reconciliation findings (S10–S14: 1 open (S14)).**
+  Cumulative: 14 S-series findings — 4 open (S1, S8, S9, S14), 10 fixed
+  (S2, S3, S4, S5, S6, S7, S10, S11, S12, S13). Header form: **14 accepted, 0
   rejected, 1 disputed (S9), 0 withdrawn.**
 - Owner decisions (2026-12-27): S7 — ADR 0042 replaces the admin-only-tree
   requirement: check the immediate-parent and ancestor directory DACLs with the
