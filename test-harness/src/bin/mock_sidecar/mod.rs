@@ -6593,4 +6593,151 @@ mod tests {
         );
         assert_eq!(metadata_attribute_integer(&reply), SQL_METADATA_ID_OFF);
     }
+
+    /// A dispatch's `request <name>` report append must wait on the
+    /// process-global report lock, so no report writer can interleave chunks
+    /// with it or drop the line it is matching on.
+    #[test]
+    fn dispatch_request_report_is_serialized_by_report_lock() {
+        let guard = flex_odbc_test_support::EnvGuard::new();
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |value| value.as_nanos());
+        let report = std::env::temp_dir().join(format!(
+            "flex-odbc-dispatch-report-{}-{unique}.txt",
+            std::process::id()
+        ));
+        drop(std::fs::remove_file(&report));
+        guard.set("MOCK_SIDECAR_REPORT", &report);
+
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _held = REPORT_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            locked_tx.send(()).expect("signal the report lock is held");
+            let _ = release_rx.recv();
+        });
+        locked_rx.recv().expect("the report lock is held");
+
+        let worker = std::thread::spawn(move || {
+            let mut state = MockState::new(Mode::Ok, HangMode::Bounded, Vec::new());
+            transaction_hello(&mut state, false);
+        });
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        let mut appeared_while_locked = false;
+        while std::time::Instant::now() < deadline {
+            let text = std::fs::read_to_string(&report).unwrap_or_default();
+            if text
+                .split_inclusive('\n')
+                .any(|entry| entry.strip_suffix('\n') == Some("request hello"))
+            {
+                appeared_while_locked = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        release_tx.send(()).expect("release the report lock");
+        holder.join().expect("the report lock holder finishes");
+        worker.join().expect("the dispatch worker finishes");
+        let text = std::fs::read_to_string(&report).expect("read the report");
+        drop(std::fs::remove_file(&report));
+        assert!(
+            !appeared_while_locked,
+            "`request hello` was appended without holding REPORT_LOCK: {text:?}"
+        );
+        assert!(
+            text.lines().any(|entry| entry == "request hello"),
+            "the dispatch did not report `request hello`: {text:?}"
+        );
+    }
+
+    /// `cancel-exec-direct` reports `request exec_direct` before it enters the
+    /// cancel hold, so a test that reads the report can cancel the in-flight
+    /// call; the matching `hold released` line comes after.
+    #[test]
+    fn cancel_exec_direct_reports_request_before_cancel_hold() {
+        let guard = flex_odbc_test_support::EnvGuard::new();
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |value| value.as_nanos());
+        let report = std::env::temp_dir().join(format!(
+            "flex-odbc-cancel-report-{}-{unique}.txt",
+            std::process::id()
+        ));
+        drop(std::fs::remove_file(&report));
+        guard.set("MOCK_SIDECAR_REPORT", &report);
+        guard.remove("MOCK_SIDECAR_WITHHOLD_CANCEL");
+
+        let worker = std::thread::spawn(move || {
+            let mut state = MockState::new(
+                Mode::parse("cancel-exec-direct"),
+                HangMode::Bounded,
+                Vec::new(),
+            );
+            transaction_hello(&mut state, false);
+            let alloc_env = state.dispatch(transaction_request(
+                2,
+                request::Body::AllocEnv(Default::default()),
+            ));
+            assert!(operation_of(&alloc_env.reply).success);
+            let connection_id = transaction_alloc_connect(&mut state, 3);
+            transaction_connect(&mut state, 4, connection_id);
+            let exec = state.dispatch(transaction_request(
+                5,
+                request::Body::ExecDirect(ExecDirectRequest {
+                    connection_id,
+                    statement_id: 2,
+                    query: "select 1".to_owned(),
+                    parameters: Vec::new(),
+                    static_cursor: false,
+                    row_limit: 0,
+                    max_rows: 0,
+                    max_bytes: 0,
+                }),
+            ));
+            assert!(operation_of(&exec.reply).success);
+        });
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut seen_during_hold = false;
+        while std::time::Instant::now() < deadline {
+            let text = std::fs::read_to_string(&report).unwrap_or_default();
+            let requested = text
+                .split_inclusive('\n')
+                .any(|entry| entry.strip_suffix('\n') == Some("request exec_direct"));
+            let released = text
+                .lines()
+                .any(|entry| entry == "hold released exec_direct");
+            if requested && !released {
+                seen_during_hold = true;
+                break;
+            }
+            if released {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        worker.join().expect("the cancel hold completes");
+        let text = std::fs::read_to_string(&report).expect("read the report");
+        drop(std::fs::remove_file(&report));
+        assert!(
+            seen_during_hold,
+            "`request exec_direct` was not reported before the cancel hold released: {text:?}"
+        );
+        let request_at = text
+            .lines()
+            .position(|entry| entry == "request exec_direct")
+            .expect("request exec_direct line");
+        let released_at = text
+            .lines()
+            .position(|entry| entry == "hold released exec_direct")
+            .expect("hold released line");
+        assert!(
+            request_at < released_at,
+            "request exec_direct must precede hold released: {text:?}"
+        );
+    }
 }
