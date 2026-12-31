@@ -1432,7 +1432,7 @@ impl ResultSet {
         }
         // SAFETY: the caller supplies a writable SQLLEN when the pointer
         // is non-null.
-        unsafe { *length_or_indicator = SQL_NULL_DATA };
+        unsafe { length_or_indicator.write_unaligned(SQL_NULL_DATA) };
         self.cursor.read_state = Some(ReadState {
             consumed: true,
             ..ReadState::new(column - 1, target_type)
@@ -1603,7 +1603,7 @@ impl ResultSet {
                 return SQL_ERROR;
             }
             // SAFETY: the caller supplies a writable SQLLEN when non-null.
-            unsafe { *length_or_indicator = SQL_NULL_DATA };
+            unsafe { length_or_indicator.write_unaligned(SQL_NULL_DATA) };
             *read_state = Some(ReadState {
                 consumed: true,
                 ..ReadState::new(0, target_type)
@@ -1718,7 +1718,7 @@ impl ResultSet {
                 return SQL_ERROR;
             }
             // SAFETY: the caller supplies a writable SQLLEN when non-null.
-            unsafe { *length_or_indicator = SQL_NULL_DATA };
+            unsafe { length_or_indicator.write_unaligned(SQL_NULL_DATA) };
             self.cursor.read_state = Some(ReadState {
                 consumed: true,
                 ..ReadState::new(BOOKMARK_COLUMN, target_type)
@@ -1759,7 +1759,7 @@ impl ResultSet {
                 }
                 if !length_or_indicator.is_null() {
                     // SAFETY: as above.
-                    unsafe { *length_or_indicator = bytes.len() as SQLLEN };
+                    unsafe { length_or_indicator.write_unaligned(bytes.len() as SQLLEN) };
                 }
                 self.cursor.read_state = Some(ReadState {
                     offset: bytes.len(),
@@ -2413,8 +2413,8 @@ pub(crate) unsafe fn bind_offset(bind_type: SQLLEN, offset_pointer: usize) -> is
     if bind_type <= 0 || offset_pointer == 0 {
         return 0;
     }
-    // SAFETY: forwarded from the caller.
-    unsafe { *(offset_pointer as *const isize) }
+    // SAFETY: forwarded from the caller; an application bind-offset cell may be unaligned.
+    unsafe { (offset_pointer as *const isize).read_unaligned() }
 }
 
 /// Write the indicator and octet-length cells for one bound value.
@@ -2575,7 +2575,7 @@ unsafe fn write_bound_utf16(
 unsafe fn write_indicator_override(length_or_indicator: *mut SQLLEN, value: SQLLEN) {
     if !length_or_indicator.is_null() {
         // SAFETY: the caller supplies a writable SQLLEN when non-null.
-        unsafe { *length_or_indicator = value };
+        unsafe { length_or_indicator.write_unaligned(value) };
     }
 }
 
@@ -2604,7 +2604,7 @@ unsafe fn write_get_data_conversion_inner(
             }
             if !length_or_indicator.is_null() {
                 // SAFETY: as above.
-                unsafe { *length_or_indicator = bytes.len() as SQLLEN };
+                unsafe { length_or_indicator.write_unaligned(bytes.len() as SQLLEN) };
             }
             if let Some(state) = read_state.as_mut() {
                 state.consumed = true;
@@ -2792,7 +2792,7 @@ unsafe fn write_character(
 
     if !length_or_indicator.is_null() {
         // SAFETY: as above.
-        unsafe { *length_or_indicator = remaining as SQLLEN };
+        unsafe { length_or_indicator.write_unaligned(remaining as SQLLEN) };
     }
 
     // Warning precedence: fractional truncation (a conversion warning) is more
@@ -2864,7 +2864,7 @@ unsafe fn write_binary(
 
     if !length_or_indicator.is_null() {
         // SAFETY: as above.
-        unsafe { *length_or_indicator = remaining as SQLLEN };
+        unsafe { length_or_indicator.write_unaligned(remaining as SQLLEN) };
     }
 
     if let Some(warning) = warning {
@@ -2879,7 +2879,7 @@ unsafe fn write_binary(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Arc;
 
     use flex_odbc_proto::{
@@ -3235,7 +3235,7 @@ mod tests {
         assert_eq!(result_set.cursor.read_state, None);
     }
 
-    fn text_result(type_code: i32) -> ResultMeta {
+    pub(crate) fn text_result(type_code: i32) -> ResultMeta {
         ResultMeta {
             columns: vec![Column {
                 name: "value".to_owned(),
@@ -3260,7 +3260,7 @@ mod tests {
         }
     }
 
-    fn positioned(result: ResultMeta, page: Page) -> ResultSet {
+    pub(crate) fn positioned(result: ResultMeta, page: Page) -> ResultSet {
         let mut result_set = ResultSet::new(result, page);
         assert_eq!(result_set.cursor.advance(), CursorStep::Row);
         result_set

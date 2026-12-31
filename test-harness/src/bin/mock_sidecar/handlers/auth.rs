@@ -336,9 +336,6 @@ pub(crate) const DEFAULT_API_KEY_NAME: &str = "X-Api-Key";
 
 /// Record the non-secret material fields the report exposes.
 pub(crate) fn record_auth(material: &AuthMaterial) {
-    let Some(report) = env_var("MOCK_SIDECAR_REPORT") else {
-        return;
-    };
     let mut lines: Vec<String> = Vec::new();
     match material.kind.as_ref() {
         Some(auth_material::Kind::Anonymous(_)) => lines.push("auth anonymous".to_owned()),
@@ -413,18 +410,7 @@ pub(crate) fn record_auth(material: &AuthMaterial) {
         }
         None => return,
     }
-    drop(
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(report)
-            .and_then(|mut file| {
-                for line in &lines {
-                    writeln!(file, "{line}")?;
-                }
-                Ok::<(), std::io::Error>(())
-            }),
-    );
+    report_lines(&lines);
 }
 
 /// Validate a received `RefreshAuthRequest` exactly as the spec's wire-shape

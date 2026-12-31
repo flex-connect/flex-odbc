@@ -30,8 +30,8 @@ use super::common::{
     write_attribute_output,
 };
 use super::strings::{
-    quote_value, read_bytes, read_string, read_wide_string, read_wide_units, write_output_string,
-    write_wide_output_string,
+    quote_value, read_bytes, read_string, read_wide_string, read_wide_units, write_app_wide,
+    write_output_string, write_wide_output_string,
 };
 
 fn with_dbc(handle: SQLHDBC, body: impl FnOnce(DbcCtx) -> SQLRETURN) -> SQLRETURN {
@@ -978,7 +978,7 @@ unsafe fn write_number(
     let width = value.numeric_width().unwrap_or(0) as SQLSMALLINT;
     if !length_pointer.is_null() {
         // SAFETY: checked non-null; the caller guarantees a writable cell.
-        unsafe { *length_pointer = width };
+        unsafe { length_pointer.write_unaligned(width) };
     }
     if !destination.is_null() {
         match value {
@@ -2211,15 +2211,12 @@ pub unsafe extern "system" fn SQLNativeSqlW(
 
                 let capacity = (buffer_length as usize).saturating_sub(1);
                 let copied = units.len().min(capacity);
-                // SAFETY: the caller guarantees `BufferLength` writable units; the
-                // copied prefix plus the terminator fit within that buffer.
-                unsafe {
-                    if copied > 0 {
-                        std::ptr::copy_nonoverlapping(units.as_ptr(), out_statement_text, copied);
-                    }
-                    if buffer_length > 0 {
-                        out_statement_text.add(copied).write_unaligned(0);
-                    }
+                if buffer_length > 0 {
+                    // SAFETY: the caller guarantees `BufferLength` writable
+                    // units; the copied prefix plus the terminator fit. Byte
+                    // copy plus `write_unaligned` tolerate an unaligned
+                    // `SQLWCHAR` destination.
+                    unsafe { write_app_wide(out_statement_text, &units, copied) };
                 }
 
                 if full_length >= buffer_length {

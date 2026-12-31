@@ -92,7 +92,7 @@ Re-verified against the current tree. No ID renumbered, reused, or dropped.
 | G5-8 | sound | still sound | Null→empty, `SQL_NTS` only negative, 1 MiB cap (`ffi/strings.rs:9-116`; `setup/src/ffi.rs:144-230`). |
 | G5-9 | sound | still sound | Negative `BufferLength` rejected, NUL room, even wide buffers, surrogate back-off (`ffi/strings.rs:128-511`; `common.rs:195-257`). |
 | G5-10 | sound | still sound | Wrapping math, `write_unaligned` indicators, `HY107` before status array (`result_set.rs`, `statement.rs`, `connection.rs`). |
-| G5-11 | accepted (low) | still open | Unaligned app-pointer UB: `diagnostics.rs` `.as_mut()` writes (`:305,312,323,333,357,405,460,472,561,568,578,588,612,670,716,727`), direct derefs in `statement/descriptor.rs:775,779,784,791,795,799`, `statement/fetch.rs:2894,3139,3144,3149,3153,3321,3402,3474,3481`, `statement/exec.rs:1629,1712,2807,3034,3039,3045,3051`, `strings.rs`. |
+| G5-11 | accepted (low) | fixed | App-pointer reads/writes use `write_unaligned`/`read_unaligned` (or byte copies into an aligned `Vec`) in diagnostics, descriptor, fetch, exec, strings, complete_async, result_set (`bind_offset` included), `convert/parameter`, bulk indicators, `SQLAllocHandle`/`traced_alloc_env` output handles, attribute string-length, SQLGetInfo numeric length, SQLNativeSqlW, SQLGetCursorName(W), SQLNumParams, and fetch rows-fetched/row-status; unit tests pass offset-1 pointers; fixed 2026-12-31, task `G5-11`, #1174. |
 | G5-12 | accepted-partial (low, optional) | fixed | `SQL_NTS` scan in `character_bytes`/`binary_bytes` capped at `min(buffer_length, MAX_PARAMETER_BYTES)` when `buffer_length > 0`, `HY090` within a bound with no terminator; fixed 2026-12-28, task `refactor-g5-12-nts-scan-cap`. |
 | G5-13 | accepted+tasked | fixed | `window_proc` takes `&*state_ptr` (`dialog.rs:3220`); `dispatch_message` takes `&DialogState` (`:3246-3252`); no second `&mut`; #772. |
 | G5-14 | accepted+tasked | fixed | `decode_driver_ansi`/`decode_driver_wide` are `unsafe fn` with `# Safety` (`setup/src/ffi.rs:198-230`); #772. |
@@ -390,22 +390,31 @@ Both are dev-only and low; neither blocks the host driver.
   `catch_unwind`.
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 4 (matched;
   still open).
-- **G5-11 — 2.4 — accepted (low).** **Status (2026-12-26): still open.** Rust-model
-  UB only for an unaligned app pointer: `result_set.rs:1538`;
-  `convert/parameter.rs:554,1090,3161,3295,3346`; `ffi/diagnostics.rs:136-293`
-  (`as_mut`); `statement.rs:3157-3161,3744-3748`; `strings.rs:502-503`. Verifier
-  B adds `statement.rs:2377,2423,3129,3166,3496,3509,3717,3753` and
-  `strings.rs:37,99` (a zero-length wide `from_raw_parts` still needs
-  alignment). Aligned app buffers make this Low with no live defect; a single
-  `read_unaligned`/`write_unaligned` pass is a separate hardening PR, not
-  tasked because it overlaps both lanes' `strings.rs`/`statement.rs`/
-  `parameter.rs` work. Refreshed sites: `diagnostics.rs:305,312,323,333,357,405,
-  460,472,561,568,578,588,612,670,716,727`; `statement/descriptor.rs:775,779,
-  784,791,795,799`; `statement/fetch.rs:2894,3139,3144,3149,3153,3321,3402,
-  3474,3481`; `statement/exec.rs:1629,1712,2807,3034,3039,3045,3051`.
+- **G5-11 — 2.4 — accepted (low).** **Status (2026-12-31): fixed (task
+  `G5-11`, #1174).** App-pointer integer writes and reads go through
+  `write_unaligned`/`read_unaligned`; slice copies from application buffers
+  use byte `copy_nonoverlapping` into an aligned `Vec` so a zero-length
+  `from_raw_parts` is never formed on a possibly unaligned pointer.
+  Zero-length copies are skipped because `copy_nonoverlapping` still
+  requires alignment. Files:
+  `sdk/src/odbc/ffi/diagnostics.rs`, `statement/descriptor.rs`,
+  `statement/fetch.rs`, `statement/exec.rs`, `strings.rs`,
+  `complete_async.rs`, `sdk/src/odbc/result_set.rs` (including `bind_offset`),
+  `sdk/src/odbc/convert/parameter/{mod,character,binary,array}.rs`,
+  `sdk/src/odbc/stmt/fetch.rs` rows-fetched and row-status,
+  `statement/bulk.rs` indicators, `allocation.rs`/`trace.rs` output handles,
+  `common.rs` attribute string-length, `connection.rs` SQLGetInfo length and
+  SQLNativeSqlW, and `statement/attributes.rs` SQLGetCursorName(W). Null checks,
+  SQLSTATEs, and ODBC behavior are unchanged. Unit tests pass offset-1
+  app pointers through SQLGetDiagField header fields, SQLColAttribute/
+  SQLDescribeCol/SQLGetDescRec/SQLRowCount numeric outputs, SQLGetData
+  length-or-indicator, SQLParamData, SQLCompleteAsync, string length/wide
+  NTS reads, parameter conversion, SQLAllocHandle, SQLGetCursorName,
+  SQLNumParams, fetch rows-fetched/row-status, a zero-length wide write, and
+  `bind_offset`.
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 1 (matched;
-  still open; Grok adds sites including `ffi/complete_async.rs:82,87` and
-  `result_set.rs:2335`).
+  fixed; Grok added `ffi/complete_async.rs` and `result_set.rs`, both
+  covered).
 - **G5-12 — 2.5 — accepted-partial (low, optional).** **Status (2026-12-28):
   fixed (task `refactor-g5-12-nts-scan-cap`).** `convert/parameter/character.rs`
   and `binary.rs` now cap the `SQL_NTS` scan at
@@ -498,7 +507,8 @@ Both are dev-only and low; neither blocks the host driver.
 | G5-3, G5-4, G5-13, G5-14, G5-19, G5-20, G5-22, G5-24, G5-28 | `10-ffi-abi-safety` — covered, fixed |
 | G5-2 (dialog path), G5-25, G5-26 (headless class test) | `10-ffi-abi-safety` — covered, fixed |
 | G5-23, G5-29 | `10-transport-runtime` (extend, lane 1) — fixed; G5-23 residual owned by memory M8 |
-| G5-5, G5-6, G5-11, G5-15 | no task — hardening/informational |
+| G5-5, G5-6, G5-15 | no task — hardening/informational |
+| G5-11 | fixed (2026-12-31, task `G5-11`, #1174) — unaligned app-pointer reads/writes use `write_unaligned`/`read_unaligned` |
 | G5-12 | fixed (2026-12-28, task `refactor-g5-12-nts-scan-cap`) — `SQL_NTS` scan capped at `buffer_length` |
 | G5-17 | fixed (2026-12-29, task `G5-17`) — parent teardown and child allocation serialized under the registry lock; FFI window closed and `SQLDisconnect` teardown atomic |
 | G5-21 | by design — Windows-only |
@@ -527,8 +537,9 @@ Both are dev-only and low; neither blocks the host driver.
 4. **G5-23 + G5-29** in `10-transport-runtime` (pin, join, task firewall).
    **Fixed (#753, #785); G5-23 residual owned by memory M8.**
 5. The hardening items (G5-5, G5-6, G5-11) last, as a separate
-   pointer-safety PR when the statement/binding work is quiet. **Still open;
-   G5-12 fixed (2026-12-28, task `refactor-g5-12-nts-scan-cap`).**
+   pointer-safety PR when the statement/binding work is quiet. **G5-11
+   fixed (2026-12-31, task `G5-11`, #1174); G5-5/G5-6 still open; G5-12 fixed
+   (2026-12-28, task `refactor-g5-12-nts-scan-cap`).**
 
 ## Recurring FFI audit
 
@@ -564,7 +575,7 @@ did not address, listed below).
 
 | Grok | Grok severity | Deliverable entry | Disposition / note |
 |---|---|---|---|
-| Minor 1 | Low | G5-11 (open) | Uneven alignment; Grok adds sites including `ffi/complete_async.rs:82,87` and `result_set.rs:2335`. |
+| Minor 1 | Low | G5-11 (fixed, `G5-11`) | Uneven alignment; Grok adds sites including `ffi/complete_async.rs` and `result_set.rs`; both covered. |
 | Minor 2 | Low | G5-12 (fixed, `refactor-g5-12-nts-scan-cap`) | `SQL_NTS` parameter scan capped at `BufferLength`. |
 | Minor 3 | Low | G5-5 (open, hardening) | Poison recovery reuses state after a caught panic. |
 | Minor 4 | Low | G5-6 (open, informational) | Panic recovery runs outside the firewall. |
@@ -577,7 +588,7 @@ G5-3, G5-4, G5-13, G5-14, G5-19, G5-20, G5-24, G5-28, G5-29 fixed; G5-22
 fixed with gap M1 (A3); G5-23 mostly fixed with gap M2 (A4); G5-12 fixed
 (2026-12-28, task `refactor-g5-12-nts-scan-cap`); G5-17 fixed
 (2026-12-29, task `G5-17`; FFI window closed and `SQLDisconnect` teardown
-atomic); G5-5, G5-6, G5-11, G5-21 still open;
+atomic); G5-11 fixed (2026-12-31, task `G5-11`, #1174); G5-5, G5-6, G5-21 still open;
 G5-1, G5-8, G5-9, G5-16, G5-18 sound;
 G5-10 sound by contract (Grok Minor 9 references the fetch path's `wrapping_*`
 math); G5-25 confirmed (both export tests run in CI). Grok does not address

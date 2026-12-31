@@ -772,31 +772,33 @@ unsafe fn get_desc_rec<E: OdbcText>(
     };
     if !type_pointer.is_null() {
         // SAFETY: checked non-null above; the output is a SQLSMALLINT.
-        unsafe { *type_pointer = numeric(SQL_DESC_TYPE) };
+        // Unaligned writes tolerate a buffer that is not naturally aligned.
+        unsafe { type_pointer.write_unaligned(numeric(SQL_DESC_TYPE)) };
     }
     if !sub_type_pointer.is_null() {
         // SAFETY: checked non-null above; the output is a SQLSMALLINT.
-        unsafe { *sub_type_pointer = numeric(SQL_DESC_DATETIME_INTERVAL_CODE) };
+        unsafe { sub_type_pointer.write_unaligned(numeric(SQL_DESC_DATETIME_INTERVAL_CODE)) };
     }
     if !length_pointer.is_null() {
         // SAFETY: checked non-null above; the output is a SQLLEN.
         unsafe {
-            *length_pointer = desc
-                .desc_rec_numeric(&record, SQL_DESC_OCTET_LENGTH)
-                .unwrap_or_default();
+            length_pointer.write_unaligned(
+                desc.desc_rec_numeric(&record, SQL_DESC_OCTET_LENGTH)
+                    .unwrap_or_default(),
+            );
         }
     }
     if !precision_pointer.is_null() {
         // SAFETY: checked non-null above; the output is a SQLSMALLINT.
-        unsafe { *precision_pointer = numeric(SQL_DESC_PRECISION) };
+        unsafe { precision_pointer.write_unaligned(numeric(SQL_DESC_PRECISION)) };
     }
     if !scale_pointer.is_null() {
         // SAFETY: checked non-null above; the output is a SQLSMALLINT.
-        unsafe { *scale_pointer = numeric(SQL_DESC_SCALE) };
+        unsafe { scale_pointer.write_unaligned(numeric(SQL_DESC_SCALE)) };
     }
     if !nullable_pointer.is_null() {
         // SAFETY: checked non-null above; the output is a SQLSMALLINT.
-        unsafe { *nullable_pointer = numeric(SQL_DESC_NULLABLE) };
+        unsafe { nullable_pointer.write_unaligned(numeric(SQL_DESC_NULLABLE)) };
     }
     return_code
 }
