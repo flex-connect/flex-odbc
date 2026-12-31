@@ -420,9 +420,9 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 ### S9 — low — detached `fuzz/Cargo.lock` and NuGet/Maven dependencies are not scanned
 
 - Evidence: `Cargo.toml:15-17` (`exclude = ["fuzz"]`);
-  `.github/workflows/ci.yml:220` (`cargo deny check advisories licenses sources`
-  in the root workspace); `fuzz/Cargo.toml` (detached `[workspace]`, no
-  `license` field); `deny.toml` (no NCSA exception);
+  `.github/workflows/ci.yml:220` (`cargo deny check` in the root workspace);
+  `fuzz/Cargo.toml` (detached `[workspace]`, no `license` field); `deny.toml`
+  (no NCSA exception);
   `.github/dependabot.yml:6-7,32-49,51-121` (version updates; the file says
   security advisories open their own PR, which is a GitHub security-update
   setting not represented in the file); `samples/csharp-sample/src/Sidecar.csproj`;

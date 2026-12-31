@@ -35,6 +35,7 @@ application, the registry, or the sidecar. It is the reviewer companion to
 ```powershell
 cargo install cargo-deny --locked --version 0.22.3   # once per machine
 cargo deny check                                      # advisories, licenses, sources, bans
+cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml check advisories licenses sources  # detached fuzz workspace
 .\scripts\gate.ps1 -Security                           # the handoff gate plus cargo deny
 ```
 
@@ -43,9 +44,11 @@ accepted, so GPL/AGPL and any new copyleft license fail the check. A yanked or
 vulnerable crate is updated, never ignored; an unavoidable advisory is recorded
 in `docs/deferred.md` and ignored explicitly.
 
-CI runs the same scan in the `Dependency scan` job on every pull request and push
-that changes more than documentation, and weekly on a schedule. The fuzz
-targets run on a weekly/manual schedule, not on a pull request:
+CI runs the same scans in the `Dependency scan` job on every pull request and
+push that changes more than documentation, and weekly on a schedule: the root
+workspace and the detached `fuzz/Cargo.toml` workspace. `gate.ps1 -Security`
+runs the root scan only; run the fuzz command above to match CI locally. The
+fuzz targets run on a weekly/manual schedule, not on a pull request:
 
 ```powershell
 cargo +nightly fuzz run protobuf   # version-1 envelope decode, both directions
