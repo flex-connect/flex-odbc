@@ -157,6 +157,10 @@ jobs:
             & .\scripts\queue-runner.ps1 @params
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          # scripts/sample-conformance.ps1 -SelfTest is local-only: it needs
+          # target\debug\flex-odbc-test-harness.exe and flex-odbc-mock-sidecar.exe
+          # from `cargo build -p flex-odbc-test-harness`, which this job does not
+          # build; the sample-conformance jobs exercise the script against samples.
           foreach ($command in @(
               @('.\scripts\test.ps1', 'SelfTestJobTimeout'),
               @('.\scripts\replay-scenarios.ps1', 'SelfTest'),
@@ -172,7 +176,17 @@ jobs:
               @('.\scripts\check-backlog.ps1', 'SelfTest'),
               @('.\scripts\check-tracking.ps1', 'SelfTest'),
               @('.\scripts\gate.ps1', 'SelfTest'),
-              @('.\scripts\cleanup-local.ps1', 'SelfTest'))) {
+              @('.\scripts\cleanup-local.ps1', 'SelfTest'),
+              @('.\scripts\build-sdk.ps1', 'SelfTest'),
+              @('.\scripts\dm-provisioning.ps1', 'SelfTest'),
+              @('.\scripts\test-dm.ps1', 'SelfTest'),
+              @('.\scripts\start-sidecar.ps1', 'SelfTest'),
+              @('.\scripts\check-adr-grill.ps1', 'SelfTest'),
+              @('.\scripts\check-agent-docs.ps1', 'SelfTest'),
+              @('.\scripts\check-audit-deliverable.ps1', 'SelfTest'),
+              @('.\scripts\check-docs-export-surface.ps1', 'SelfTest'),
+              @('.\scripts\check-rs-line-budget.ps1', 'SelfTest'),
+              @('.\scripts\check-secrets.ps1', 'SelfTest'))) {
             $params = @{ $command[1] = $true }
             & $command[0] @params
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
