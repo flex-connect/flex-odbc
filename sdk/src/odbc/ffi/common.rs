@@ -42,6 +42,33 @@ fn poison_handle(handle_type: SQLSMALLINT, handle: SQLHANDLE, message: &str) -> 
     SQL_ERROR
 }
 
+/// Whether `handle` still resolves to a live object of `handle_type`.
+fn handle_is_live(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> bool {
+    handles::from_handle(handle)
+        .and_then(handles::get)
+        .is_some_and(|object| object.matches_type(handle_type))
+}
+
+/// The surviving parent of a handle the teardown body already freed.
+fn parent_of(object: &HandleObject) -> Option<(SQLSMALLINT, HandleObject)> {
+    match object {
+        HandleObject::Env(_) => None,
+        HandleObject::Dbc(dbc) => Some((SQL_HANDLE_ENV, HandleObject::Env(Arc::clone(dbc.env())))),
+        HandleObject::Stmt(stmt) => Some((
+            SQL_HANDLE_DBC,
+            HandleObject::Dbc(Arc::clone(stmt.connection())),
+        )),
+        HandleObject::Desc(desc) => match desc.parent() {
+            handles::DescriptorParent::Statement(stmt_id) => {
+                handles::get_stmt(stmt_id).map(|stmt| (SQL_HANDLE_STMT, HandleObject::Stmt(stmt)))
+            }
+            handles::DescriptorParent::Connection(dbc) => {
+                Some((SQL_HANDLE_DBC, HandleObject::Dbc(dbc)))
+            }
+        },
+    }
+}
+
 /// Panic firewall for the FFI boundary.
 pub(super) fn guard(body: impl FnOnce() -> SQLRETURN + UnwindSafe) -> SQLRETURN {
     let _ = take_poison_recovered();
@@ -169,11 +196,18 @@ pub(super) fn guard_with_handle_allow_poisoned(
     let object = handles::from_handle(handle).and_then(handles::get);
     // Poison the object resolved before the body: a teardown body may have
     // freed the handle, and the captured object still carries its parent.
+    // When the handle is already gone, poison that surviving parent so a
+    // panic or recovered lock poison during teardown cannot leave it usable.
     let poison_object = || {
         if let Some(object) = object.as_ref()
             && object.matches_type(handle_type)
         {
             object.poison();
+            if !handle_is_live(handle_type, handle)
+                && let Some((_, parent)) = parent_of(object)
+            {
+                parent.poison();
+            }
         }
     };
     if let Some(return_code) = crate::odbc::async_exec::gate_and_poll(handle_type, object.as_ref())
@@ -195,11 +229,23 @@ pub(super) fn guard_with_handle_allow_poisoned(
         }
         Err(_) => {
             let _ = take_poison_recovered();
-            poison_handle(
-                handle_type,
-                handle,
-                "Internal error: a panic was caught at the ODBC boundary",
-            )
+            if handle_is_live(handle_type, handle) {
+                poison_handle(
+                    handle_type,
+                    handle,
+                    "Internal error: a panic was caught at the ODBC boundary",
+                )
+            } else {
+                poison_object();
+                if let Some((parent_type, parent)) = object.as_ref().and_then(parent_of) {
+                    set_handle_diag(
+                        parent_type,
+                        &parent,
+                        "Internal error: a panic was caught at the ODBC boundary",
+                    );
+                }
+                SQL_ERROR
+            }
         }
     }
 }
@@ -1261,5 +1307,73 @@ mod tests {
             handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
             SQL_SUCCESS
         );
+    }
+
+    #[test]
+    fn poisoned_connected_dbc_can_disconnect_and_free() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let dbc_object = handles::get_dbc(dbc).expect("dbc");
+        dbc_object.mark_connected();
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        dbc_object.poison();
+
+        let dbc_handle = handles::to_handle(dbc.get());
+        // SAFETY: the connection handle is live and poisoned.
+        let disconnect = unsafe { crate::odbc::ffi::SQLDisconnect(dbc_handle) };
+        assert!(
+            disconnect == SQL_SUCCESS || disconnect == SQL_SUCCESS_WITH_INFO,
+            "poisoned disconnect returned {disconnect}"
+        );
+        assert!(!dbc_object.is_connected());
+        assert!(handles::get_stmt(stmt).is_none());
+
+        // SAFETY: the connection and environment handles are live.
+        assert_eq!(
+            unsafe { crate::odbc::ffi::SQLFreeConnect(dbc_handle) },
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                crate::odbc::ffi::SQLFreeHandle(SQL_HANDLE_ENV, handles::to_handle(env.get()))
+            },
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn panic_after_free_poisons_the_surviving_parent() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let dbc_handle = handles::to_handle(dbc.get());
+        let env_handle = handles::to_handle(env.get());
+
+        let return_code = guard_with_handle_allow_poisoned(SQL_HANDLE_DBC, dbc_handle, || {
+            assert_eq!(
+                handles::free(SQL_HANDLE_DBC, dbc_handle),
+                SQL_SUCCESS,
+                "the body frees the connection before panicking"
+            );
+            panic!("boom after free");
+        });
+        assert_eq!(return_code, SQL_ERROR);
+        assert!(handles::get_dbc(dbc).is_none());
+        let env_object = handles::get_env(env).expect("env");
+        assert!(env_object.is_poisoned());
+        let records = env_object.diags().records();
+        assert_eq!(records[0].state_str(), "HY000");
+        assert_eq!(
+            records[0].message,
+            "Internal error: a panic was caught at the ODBC boundary"
+        );
+
+        let mut child: SQLHANDLE = std::ptr::null_mut();
+        // SAFETY: `child` is writable and the environment handle is live.
+        assert_eq!(
+            unsafe { crate::odbc::ffi::SQLAllocHandle(SQL_HANDLE_DBC, env_handle, &mut child) },
+            SQL_ERROR
+        );
+        assert!(child.is_null());
+        assert_eq!(handles::free(SQL_HANDLE_ENV, env_handle), SQL_SUCCESS);
     }
 }

@@ -26,8 +26,8 @@ use crate::sidecar::NotifyOutcome;
 use super::catalog::{Ansi, OdbcText, Wide};
 use super::common::{
     DbcCtx, DescCtx, EnvCtx, ResolveFailure, StmtCtx, finish_connection_error, finish_dbc,
-    guard_with_handle, map_reply, operation_succeeded, request_attribute, request_failure,
-    write_attribute_output,
+    guard_with_handle, guard_with_handle_allow_poisoned, map_reply, operation_succeeded,
+    request_attribute, request_failure, write_attribute_output,
 };
 use super::strings::{
     quote_value, read_bytes, read_string, read_wide_string, read_wide_units, write_app_wide,
@@ -1171,7 +1171,6 @@ fn disconnect_observing(
         }
     }
 }
-
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRETURN {
     super::trace::traced_handle(
@@ -1179,7 +1178,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
         SQL_HANDLE_DBC,
         connection_handle,
         || {
-            guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+            guard_with_handle_allow_poisoned(SQL_HANDLE_DBC, connection_handle, || {
                 with_dbc(connection_handle, |cx| {
                     let DbcCtx { dbc_id, dbc } = cx;
                     dbc.diags().clear();
@@ -1225,7 +1224,8 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                     // an incomplete transaction's `25000` keeps the connection
                     // open (ADR 0036). Only a transaction-capable sidecar
                     // accepts `SQL_AUTOCOMMIT_OFF`, so the mirror is enough.
-                    let observing = dbc.attributes().autocommit() != AutocommitMirror::On;
+                    let observing =
+                        dbc.attributes().autocommit() != AutocommitMirror::On && !dbc.is_poisoned();
                     if observing {
                         return disconnect_observing(&dbc, &env, &session, teardown);
                     }
