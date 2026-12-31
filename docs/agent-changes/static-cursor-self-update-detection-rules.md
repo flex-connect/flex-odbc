@@ -85,8 +85,13 @@ locks.
 ## Apply step 5 — `set_pos` envelope entry (`wire-protocol.md`)
 
 In the `set_pos` entry of the envelope list (`.claude/rules/wire-protocol.md:44-46`),
-replace "`SQL_POSITION` never crosses the wire" with: `set_pos` is sent only
-when the sidecar advertised `supports_set_pos`; a plain `SQL_POSITION` with
+replace the parenthetical `(only when the sidecar advertised
+`supports_set_pos`; `SQL_POSITION` never crosses the wire)` with `(only when
+the sidecar advertised `supports_set_pos`; a plain `SQL_POSITION` with
 `SQL_LOCK_NO_CHANGE` stays host-local, while a lock-changing `SQL_POSITION`
 with `SQL_LOCK_EXCLUSIVE` or `SQL_LOCK_UNLOCK` crosses as
-`SET_POS_OPERATION_POSITION`.
+`SET_POS_OPERATION_POSITION`)`.
+
+ADR 0010 §13's **Wire** bullet (`docs/adr/0010-scroll-fetch.md:663`) carries
+the same stale "`SQL_POSITION` never crosses the wire" sentence; the
+architect-owned ADR amendment should state the same lock-changing distinction.
