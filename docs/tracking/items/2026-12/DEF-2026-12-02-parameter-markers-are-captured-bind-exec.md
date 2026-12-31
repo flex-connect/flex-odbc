@@ -2,13 +2,13 @@
 id: DEF-2026-12-02-parameter-markers-are-captured-bind-exec
 kind: def
 state: resolved
-status_text: resolved (2026-12-24, host-local `07002`)
+status_text: resolved (2026-12-24, host-local `07002`, PR #960)
 title: Parameter markers are captured; bind/execute capture landed (2026-12-15)
 date: 2026-12-02
 track: odbc
 order: 351
 source: docs/deferred/archive/2026-12.md
-updated: 2026-12-27
+updated: 2026-12-31
 ---
 
 - Function: SQLPrepare
@@ -37,6 +37,8 @@ updated: 2026-12-27
   reads data-source-defined IPD values and lists `07009` past the markers; the
   [SQLExecDirect reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlexecdirect-function?view=sql-server-ver17)
   lists `07002` for fewer bound parameters than markers.
+- Task: sqlprepare-deferred-closeout
+- PR: #960
 - Resolved (2026-12-15, task `3-sql-bind-parameter-execute-capture`):
   `docs/test-specs/phase-3/sql-bind-parameter.md` now carries thirteen
   `SQLBindParameter`+`SQLExecute` scenarios captured through `odbc32.dll`

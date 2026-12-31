@@ -13,7 +13,7 @@ evidence: `sdk/src/odbc/ffi/statement/`
 action: Move the non-export logic into `odbc::stmt::{exec, fetch, set_pos, bulk}` that takes typed inputs and returns `Result<SqlOk, OdbcError>`; drive it with the existing `FakeSidecar` seam.
 source: docs/design-patterns/agreed-findings.md
 plan: PT-22
-updated: 2026-12-30
+updated: 2026-12-31
 ---
 
 - **Evidence.** `sdk/src/odbc/ffi/statement/`: `fetch.rs` 3,493 lines,
@@ -44,6 +44,7 @@ updated: 2026-12-30
 - **Decision (2026-12-27):** real issue, needs a fix; kept open as a finding
   (not folded into the accepted file-split entry). **Status:** open —
   confirmed.
+- PR: #1127
 - Resolved (2026-12-30, task DP8, PR #1127): moved the fetch family
   (`fetch_rowset`, `fetch_forward_only`, `fetch_static`, `fetch_static_remote`,
   `serve_static_buffered_rows`, page requests, bound-row writes, and
