@@ -1,9 +1,8 @@
 # Second-family cold-read reviewer — applyable proposal
 
 - Targets: new `.claude/agents/second-family-reviewer.md`,
-  `.claude/agents/task-architect.md`, and (if
-  `docs/agent-changes/reviewer-readonly-hooks.md` is applied) the new
-  `.claude/hooks/block-reviewer-writes.mjs`.
+  `.claude/agents/task-architect.md`, and `.claude/hooks/block-reviewer-writes.mjs`
+  (present since PR #1191, `ca2a4bb1`, applied `docs/agent-changes/reviewer-readonly-hooks.md`).
 - Status: open (operator-applied). A lane cannot write `.claude/**`.
 - Contract: `docs/ai-assisted-development.md` §3, §3.1, §4.1;
   `docs/workflow/agreed-findings.md` G7-1 (C1 step 1);
@@ -159,9 +158,9 @@ After:
 
 ## 3. Conditional hook edit: `.claude/hooks/block-reviewer-writes.mjs`
 
-`docs/agent-changes/reviewer-readonly-hooks.md` is open; the hook file
-`.claude/hooks/block-reviewer-writes.mjs` does not exist in the tree yet. Apply
-this edit after (or together with) `reviewer-readonly-hooks.md`.
+`docs/agent-changes/reviewer-readonly-hooks.md` was applied 2026-12-31 (PR
+#1191, `ca2a4bb1`); `.claude/hooks/block-reviewer-writes.mjs` is in the tree
+and keys only on `task-reviewer`. Apply this edit with the rest of the draft.
 
 Before:
 
