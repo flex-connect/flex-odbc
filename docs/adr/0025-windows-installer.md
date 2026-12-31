@@ -14,6 +14,8 @@
   `docs/odbc-support.md`, `docs/test-specs/phase-12/windows-installer.md`
 - **Amends:** none. The installer writes the same driver-key values
   `scripts/build-sdk.ps1 -Register` writes; it adds no configuration source.
+- **Amended by:** 0044 (removes `TransportMaxCallMs` from the installer and
+  registration; a stale value is removed on install).
 - **Wire impact:** none. No proto field, capability bit, or
   `PROTOCOL_VERSION` change. The host, setup DLL, and sidecar are unchanged.
 - **Grill:** not required — packaging and distribution only; the installer
@@ -101,8 +103,8 @@ The installer writes the same values as `scripts/build-sdk.ps1 -Register`:
     `FileUsage` = `0`, `SQLLevel` = `0`
   - `ProtocolType` = `protobuf`
   - Remote mode: `TransportEndpoint` (required), `TransportTokenFile`
-    (optional), `TransportTlsCert` and `TransportTlsKey` (optional pair),
-    `TransportMaxCallMs` (optional). The host verifies the server certificate
+    (optional), `TransportTlsCert` and `TransportTlsKey` (optional pair). The
+    host verifies the server certificate
     against the endpoint host, so the installer writes no
     `TransportTlsServerName` and no `TransportIdleTimeoutMs` (the driver
     defaults apply).
@@ -113,7 +115,7 @@ The installer writes the same values as `scripts/build-sdk.ps1 -Register`:
 
 The installer removes the stale pre-gRPC values (`SidecarCommand`,
 `TransportType`, `IpcTimeoutMs`, `TransportTlsCa`), the retired
-`SidecarLaunch`, and the other mode's values,
+`SidecarLaunch` and `TransportMaxCallMs`, and the other mode's values,
 matching `Get-DriverValueRemovals` in `scripts/build-sdk.ps1`. Uninstall
 removes the values and the `ODBC Drivers` entry the installer created; a
 pre-existing driver key with the same name is overwritten by the install and
@@ -130,7 +132,6 @@ The MSI exposes public properties for silent install:
 | `TRANSPORTENDPOINT` | Remote mode: `https://host[:port]` |
 | `TRANSPORTTOKENFILE` | Remote mode: bearer token file |
 | `TRANSPORTTLSCERT`, `TRANSPORTTLSKEY` | Remote mode: client certificate and key pair |
-| `TRANSPORTMAXCALLMS` | Remote mode: optional decimal milliseconds |
 | `SIDECARLAUNCEXECUTABLE` | Launch mode: absolute sidecar executable path |
 | `SIDECARLAUNCHARGS` | Launch mode: optional verbatim arguments; no `--bind`/`-bind`, no `{port}` |
 | `SIDECARLAUNCHTIMEOUTMS`, `SIDECARIDLETIMEOUTMS` | Launch mode: optional decimal milliseconds |

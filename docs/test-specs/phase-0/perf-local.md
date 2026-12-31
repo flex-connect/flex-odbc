@@ -1067,7 +1067,7 @@ that spawns `env!("CARGO_BIN_EXE_flex-odbc-perf")`), all run with
 | `retry_keeps_the_calibrator_scale` | with calibrator `cal` (baseline 100k, current 200k → `scale = 2.0`) and regressed `a` (800k), the retry re-runs only `a` (never `cal`); fresh `a` 200k normalizes to 100k and passes, and `comparison.scale` stays `2.0` with `calibrator = "cal"` |
 | `cli_parsing_errors` | no args; `--enforce` without `--compare`; `--iterations 0`; `--warmup -1`; `--target mock`; `--dm`; `--library`; `--dll`; an unknown flag — each exits 2, names the offending flag, writes nothing to stdout, and writes the reason to stderr; `--help` exits 0 |
 | `generated_at_is_rfc3339_utc` | the string matches `YYYY-MM-DDTHH:MM:SSZ` and parses as a UTC instant (no date crate; assert the shape and the trailing `Z`) |
-| `java_h2_baseline_is_valid` (ignored) | `tools/perf/baselines/java-h2.json` has `tolerance_percent == 200.0` and `parse_baseline` returns 200.0; `mock-dm.json` and `java-h2-dm.json` carry 200.0 (`dm_baselines_are_valid`) |
+| `java_h2_baseline_is_valid` | `tools/perf/baselines/java-h2.json` has `tolerance_percent == 200.0` and `parse_baseline` returns 200.0; `mock-dm.json` and `java-h2-dm.json` carry 200.0 (`dm_baselines_are_valid`) |
 
 `normalized_ignores_identity_keys` assertions, one per line (unit test in
 `tools/perf/src/report.rs`, using a non-empty calibrator list such as `["cal"]`
@@ -1272,7 +1272,7 @@ Per-scenario outcome:
 | `comparison_normalizes_by_the_calibrator` | host-only tooling | red: package missing | **green** (legacy fallback revised) |
 | `cli_parsing_errors` | host-only tooling | red: package missing | **green** |
 | `generated_at_is_rfc3339_utc` | host-only tooling | red: package missing | **green** |
-| `java_h2_baseline_is_valid` (ignored) | host-only tooling | red: package missing | **green** with 200.0 in `java-h2.json` |
+| `java_h2_baseline_is_valid` | host-only tooling | red: package missing | **green** with 200.0 in `java-h2.json` |
 | `local_report_covers_phases` | host-only tooling | red: `cargo run -p flex-odbc-perf` reports no such package | **green** (updated) |
 | `local_fixture_sanity` | host-only tooling | red: `cargo run -p flex-odbc-perf` reports no such package | **green** |
 | `report_carries_workload_and_identity_keys` | host-only tooling | red: fields absent | **green** |

@@ -1566,7 +1566,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the checked-in Java/H2 baseline committed after implementation"]
     fn java_h2_baseline_is_valid() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("baselines/java-h2.json");
         let text = std::fs::read_to_string(&path)

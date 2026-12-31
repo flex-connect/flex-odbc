@@ -11,6 +11,8 @@ import dev.flexconnect.odbc.proto.AllocConnectRequest;
 import dev.flexconnect.odbc.proto.AttributeResponse;
 import dev.flexconnect.odbc.proto.AuthConfigRequest;
 import dev.flexconnect.odbc.proto.AuthConfigResponse;
+import dev.flexconnect.odbc.proto.AuthMaterial;
+import dev.flexconnect.odbc.proto.BasicAuth;
 import dev.flexconnect.odbc.proto.BrowseConnectRequest;
 import dev.flexconnect.odbc.proto.BrowseConnectResponse;
 import dev.flexconnect.odbc.proto.ConnectRequest;
@@ -1290,6 +1292,43 @@ final class GrpcServerTest {
     }
 
     @Test
+    void policyDenyBrowseConnectNeverExposesBasicMaterial() throws Exception {
+        String sentinel = "browse-material-sentinel";
+        RecordingPolicy policy = RecordingPolicy.denyAll();
+        Request request = browseConnectRequest(
+            15, 5,
+            AuthMaterial.newBuilder()
+                .setBasic(BasicAuth.newBuilder()
+                    .setUser("alice")
+                    .setPassword(sentinel))
+                .build());
+        PrintStream original = System.err;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        System.setErr(new PrintStream(captured, true, StandardCharsets.UTF_8));
+        Response response;
+        try {
+            response = runWithPolicy(
+                TOKEN, policy, false, "sidecar", request).get(0);
+        } finally {
+            System.setErr(original);
+        }
+        BrowseConnectResponse browse = response.getBrowseConnect();
+        assertFalse(browse.getSuccess());
+        assertEquals("42000", browse.getSqlState());
+        assertEquals(DENIED, browse.getErrorMessage());
+        assertFalse(browse.getComplete());
+        assertTrue(browse.getOutConnectionString().isEmpty());
+        assertTrue(browse.getDiagnosticsList().isEmpty());
+        RequestContext context = policy.contexts().get(0);
+        assertEquals("browse_connect", context.operation());
+        assertEquals("DSN=x", context.connectionString());
+        assertFalse(context.toString().contains(sentinel));
+        String audit = captured.toString(StandardCharsets.UTF_8);
+        assertTrue(audit.contains("operation=browse_connect"));
+        assertFalse(audit.contains(sentinel));
+    }
+
+    @Test
     void policyDeniesSetPosWith42000() throws Exception {
         RecordingPolicy policy = RecordingPolicy.denyAll();
         PrintStream original = System.err;
@@ -1717,12 +1756,21 @@ final class GrpcServerTest {
 
     private static Request browseConnectRequest(
             long requestId, long connectionId) {
+        return browseConnectRequest(requestId, connectionId, null);
+    }
+
+    private static Request browseConnectRequest(
+            long requestId, long connectionId, AuthMaterial auth) {
+        BrowseConnectRequest.Builder browse = BrowseConnectRequest.newBuilder()
+            .setConnectionId(connectionId)
+            .setInConnectionString("DSN=x");
+        if (auth != null) {
+            browse.setAuth(auth);
+        }
         return Request.newBuilder()
             .setProtocolVersion(1)
             .setRequestId(requestId)
-            .setBrowseConnect(BrowseConnectRequest.newBuilder()
-                .setConnectionId(connectionId)
-                .setInConnectionString("DSN=x"))
+            .setBrowseConnect(browse)
             .build();
     }
 

@@ -314,9 +314,7 @@ impl PartialEq for NotifyOutcome {
 impl Sidecar {
     /// Connect to the gRPC sidecar the plan names for an environment.
     pub fn connect_grpc(plan: &crate::transport::GrpcClientPlan) -> Result<Self, SidecarError> {
-        // The session bounds every wait that has no ODBC deadline by the
-        // configured transport backstop.
-        let session = Arc::new(Session::with_backstop(plan.max_call));
+        let session = Arc::new(Session::new());
         let transport = TransportRuntime::connect(plan, &session)?;
         Ok(Self::from_parts(session, transport))
     }
@@ -420,9 +418,9 @@ impl Sidecar {
     /// Send one versioned request and decode the enveloped response.
     ///
     /// `deadline` is the ODBC attribute's deadline for this operation; `None`
-    /// is bounded by the transport backstop. It is converted to one absolute
-    /// instant at this entry so the slot wait, the response wait, and any
-    /// refresh stage consume the same bound.
+    /// waits without a deadline. It is converted to one absolute instant at
+    /// this entry so the slot wait, the response wait, and any refresh stage
+    /// consume the same bound.
     pub fn request(
         &self,
         request_id: u64,
@@ -453,7 +451,7 @@ impl Sidecar {
         deadline: CallDeadline,
         queued: Option<QueuedRequest>,
     ) -> Result<response::Body, IpcError> {
-        let in_flight = InFlight::from_body(request_id, &body, Some(deadline.at));
+        let in_flight = InFlight::from_body(request_id, &body, deadline.at);
         self.request_as(request_id, body, deadline, in_flight, queued)
     }
 
@@ -483,11 +481,11 @@ impl Sidecar {
         // operation computed one absolute instant at entry, so this wait and
         // the response wait share it and a call queued behind another request's
         // round trip cannot outlive the operation's own timeout. An absent ODBC
-        // deadline was bounded by the transport backstop at entry.
+        // deadline waits without a deadline.
         let bound = deadline;
         // The in-flight record carries the same instant, so a cancel of a
-        // request with no ODBC deadline still waits under the backstop.
-        in_flight.deadline = Some(bound.at);
+        // request with no ODBC deadline also waits without a deadline.
+        in_flight.deadline = bound.at;
         // A cancel can trip either the session's marker or the shared marker
         // registered before a channel reopen; both name the same flag when
         // both exist, so the slot wait observes the cancel promptly.
@@ -562,7 +560,7 @@ impl Sidecar {
         // tripped it first or sees the published in-flight record.
         let sent = self
             .transport
-            .write_after(request, encoded_len, Some(bound.at), move || {
+            .write_after(request, encoded_len, bound.at, move || {
                 let cancelled = queued_cancelled(&queued, &pre_queued);
                 drop(queued);
                 drop(pre_queued);
@@ -636,7 +634,7 @@ impl Sidecar {
             request_id,
             body,
             deadline,
-            internal_in_flight(request_id, connection_id, Some(deadline.at)),
+            internal_in_flight(request_id, connection_id, deadline.at),
             None,
         )
     }
@@ -750,12 +748,12 @@ impl Sidecar {
             return NotifyOutcome::Failed(IpcError::Closed);
         }
         // The operation computed one absolute instant at entry; a notice with
-        // no ODBC deadline is bounded by the transport backstop.
+        // no ODBC deadline waits without a deadline.
         let bound = self.session.call_deadline(deadline);
         let encoded_len = request.encoded_len();
         if self
             .transport
-            .write(request, encoded_len, Some(bound.at))
+            .write(request, encoded_len, bound.at)
             .is_err()
         {
             self.session.remove_waiter(request_id);
@@ -829,8 +827,8 @@ impl Sidecar {
     /// deadline of the operation it targets.
     ///
     /// `deadline` is the target operation's absolute instant, or `None` when
-    /// the operation has no ODBC deadline; the transport backstop then bounds
-    /// the acknowledgement. The remaining duration is computed here, when the
+    /// the operation has no ODBC deadline; the acknowledgement then waits
+    /// without a deadline. The remaining duration is computed here, when the
     /// cancel runs, so a cancel issued late in the target's life cannot outlive
     /// it.
     fn send_cancel(
@@ -858,7 +856,7 @@ impl Sidecar {
         let encoded_len = request.encoded_len();
         if self
             .transport
-            .write(request, encoded_len, Some(bound.at))
+            .write(request, encoded_len, bound.at)
             .is_err()
         {
             self.session.remove_waiter(request_id);
@@ -1204,10 +1202,9 @@ impl EstablishFailure {
 pub(crate) fn run_handshake(
     sidecar: &dyn SidecarClient,
     first_request_id: u64,
-    deadline: Duration,
+    deadline: CallDeadline,
 ) -> Result<u64, EstablishFailure> {
-    let deadline = Some(deadline);
-    let hello = sidecar.request(
+    let hello = sidecar.request_until(
         first_request_id,
         request::Body::Hello(HelloRequest {
             min_version: PROTOCOL_VERSION,
@@ -1256,7 +1253,7 @@ pub(crate) fn run_handshake(
         }
     }
 
-    let opened = sidecar.request(
+    let opened = sidecar.request_until(
         first_request_id + 1,
         request::Body::AllocEnv(AllocEnvRequest {}),
         deadline,
@@ -1636,7 +1633,6 @@ mod tests {
             token: None,
             token_property: None,
             idle_timeout: None,
-            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
             pin: None,
             launch: None,
         }
@@ -1705,7 +1701,8 @@ mod tests {
                 session.dispatch(ok_operation(alloc.request_id));
                 host_advertised
             });
-            run_handshake(&sidecar, 0, Duration::from_millis(100)).expect("handshake");
+            run_handshake(&sidecar, 0, CallDeadline::after(Duration::from_millis(100)))
+                .expect("handshake");
             responder.join().expect("responder")
         });
         (sidecar, host_advertised)
@@ -1866,7 +1863,8 @@ mod tests {
                 session.dispatch(ok_operation(alloc.request_id));
                 host_hello
             });
-            run_handshake(&sidecar, 0, Duration::from_millis(100)).expect("handshake");
+            run_handshake(&sidecar, 0, CallDeadline::after(Duration::from_millis(100)))
+                .expect("handshake");
             responder.join().expect("responder")
         });
         (sidecar, host_hello)

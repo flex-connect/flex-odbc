@@ -85,12 +85,13 @@ else {
 
 $removals = @(
     'SidecarCommand', 'TransportType', 'IpcTimeoutMs', 'TransportTlsCa',
-    'SidecarLaunch', 'TransportTlsServerName', 'TransportIdleTimeoutMs'
+    'SidecarLaunch', 'TransportTlsServerName', 'TransportIdleTimeoutMs',
+    'TransportMaxCallMs'
 )
 if ($launchMode) {
     $removals += @(
         'TransportEndpoint', 'TransportTokenFile', 'TransportTlsCert',
-        'TransportTlsKey', 'TransportMaxCallMs'
+        'TransportTlsKey'
     )
 }
 else {

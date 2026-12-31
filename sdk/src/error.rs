@@ -47,9 +47,6 @@ pub enum ConfigError {
     #[error("invalid TransportIdleTimeoutMs '{value}': expected decimal milliseconds")]
     InvalidIdleTimeout { value: String },
 
-    #[error("invalid TransportMaxCallMs '{value}': expected decimal milliseconds")]
-    InvalidMaxCall { value: String },
-
     #[error("invalid SqlDialect '{value}': expected tsql, postgres, or ansi")]
     InvalidSqlDialect { value: String },
 
@@ -168,7 +165,6 @@ impl fmt::Debug for ConfigError {
                 .field("reason", reason)
                 .finish(),
             Self::InvalidIdleTimeout { value } => debug_value(f, "InvalidIdleTimeout", value),
-            Self::InvalidMaxCall { value } => debug_value(f, "InvalidMaxCall", value),
             Self::InvalidSqlDialect { value } => {
                 f.debug_tuple("InvalidSqlDialect").field(value).finish()
             }
@@ -261,7 +257,6 @@ impl ConfigError {
             | ConfigError::RegistryType { .. }
             | ConfigError::InvalidEndpoint { .. }
             | ConfigError::InvalidIdleTimeout { .. }
-            | ConfigError::InvalidMaxCall { .. }
             | ConfigError::InvalidSqlDialect { .. }
             | ConfigError::InvalidLaunchPath { .. }
             | ConfigError::InvalidLaunchTimeout { .. }

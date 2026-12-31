@@ -16,8 +16,8 @@ use std::time::Duration;
 use flex_odbc_proto::grpc::sidecar_client::SidecarClient;
 use flex_odbc_proto::tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
 use flex_odbc_proto::{
-    AllocConnectRequest, AllocEnvRequest, AuthMaterial, BasicAuth, ConnectRequest, HelloRequest,
-    Request, Response, auth_material, request, response,
+    AllocConnectRequest, AllocEnvRequest, AuthMaterial, BasicAuth, BrowseConnectRequest,
+    ConnectRequest, HelloRequest, Request, Response, auth_material, request, response,
 };
 use flex_odbc_test_harness::*;
 use flex_odbc_test_support::{EnvGuard, GrpcCommandServer};
@@ -271,6 +271,305 @@ fn default_mode_rejects_malformed_basic_material_with_hy000() {
     );
     assert!(
         !report_text.contains("auth basic"),
+        "malformed material must not be recorded: {report_text}"
+    );
+    assert!(
+        !report_text.contains("secret"),
+        "the malformed password must never reach the report: {report_text}"
+    );
+}
+
+fn browse_reply(response: Response) -> flex_odbc_proto::BrowseConnectResponse {
+    match response.body {
+        Some(response::Body::BrowseConnect(reply)) => reply,
+        other => panic!("expected a browse_connect reply, got {other:?}"),
+    }
+}
+
+#[test]
+fn default_mode_browse_connect_with_basic_material_records_basic_and_completes_with_pwd() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.txt");
+    let env = EnvGuard::new();
+    env.remove("MOCK_SIDECAR_MODE");
+    env.remove("MOCK_SIDECAR_BROWSE_SURROGATE");
+    env.remove("MOCK_SIDECAR_BROWSE_WARN");
+    env.set("MOCK_SIDECAR_REPORT", &report);
+
+    let server = GrpcCommandServer::start(&mock_sidecar()).expect("start the gRPC mock");
+    let pem = std::fs::read(server.ca_path()).expect("read the fixture certificate");
+    let token = std::fs::read_to_string(server.token_path()).expect("read the fixture token");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+
+    runtime.block_on(async {
+        let endpoint = Endpoint::from_shared(server.endpoint())
+            .expect("gRPC endpoint")
+            .tls_config(
+                ClientTlsConfig::new()
+                    .ca_certificate(Certificate::from_pem(pem))
+                    .domain_name("localhost"),
+            )
+            .expect("client TLS");
+        let mut client =
+            SidecarClient::new(endpoint.connect().await.expect("connect the test channel"));
+
+        let hello = call_sidecar(
+            &mut client,
+            token.trim(),
+            envelope(1, request::Body::Hello(HelloRequest::default())),
+        )
+        .await;
+        let Some(response::Body::Hello(hello)) = hello.body else {
+            panic!("expected a hello reply");
+        };
+        assert!(hello.supports_auth_material);
+        assert!(hello.supports_browse_connect);
+
+        let allocated = operation(
+            call_sidecar(
+                &mut client,
+                token.trim(),
+                envelope(2, request::Body::AllocEnv(AllocEnvRequest {})),
+            )
+            .await,
+        );
+        assert!(allocated.success, "alloc_env failed");
+        let allocated = operation(
+            call_sidecar(
+                &mut client,
+                token.trim(),
+                envelope(3, request::Body::AllocConnect(AllocConnectRequest {})),
+            )
+            .await,
+        );
+        assert!(allocated.success, "alloc_connect failed");
+        let connection_id = allocated.connection_id;
+
+        let first = browse_reply(
+            call_sidecar(
+                &mut client,
+                token.trim(),
+                envelope(
+                    4,
+                    request::Body::BrowseConnect(BrowseConnectRequest {
+                        connection_id,
+                        in_connection_string: "DSN=mock;".to_owned(),
+                        auth: None,
+                    }),
+                ),
+            )
+            .await,
+        );
+        assert!(first.success, "{first:?}");
+        assert!(!first.complete);
+        assert_eq!(
+            first.out_connection_string,
+            "SERVER:Server={db1,db2};UID:User=?;PWD:Password=?"
+        );
+
+        let second = browse_reply(
+            call_sidecar(
+                &mut client,
+                token.trim(),
+                envelope(
+                    5,
+                    request::Body::BrowseConnect(BrowseConnectRequest {
+                        connection_id,
+                        in_connection_string: "SERVER=db1;".to_owned(),
+                        auth: None,
+                    }),
+                ),
+            )
+            .await,
+        );
+        assert!(second.success, "{second:?}");
+        assert!(!second.complete);
+        assert_eq!(
+            second.out_connection_string,
+            "*DATABASE:Database={app,test}"
+        );
+
+        // The host drops PWD from the wire string and sends Basic material.
+        let third = browse_reply(
+            call_sidecar(
+                &mut client,
+                token.trim(),
+                envelope(
+                    6,
+                    request::Body::BrowseConnect(BrowseConnectRequest {
+                        connection_id,
+                        in_connection_string: "SERVER=db1;UID=alice;DATABASE=app;".to_owned(),
+                        auth: Some(AuthMaterial {
+                            kind: Some(auth_material::Kind::Basic(BasicAuth {
+                                user: "alice".to_owned(),
+                                password: "secret".to_owned(),
+                            })),
+                        }),
+                    }),
+                ),
+            )
+            .await,
+        );
+        assert!(third.success, "{third:?}");
+        assert!(third.complete);
+        assert_eq!(
+            third.out_connection_string, "SERVER=db1;UID=alice;PWD=secret;DATABASE=app;",
+            "completed string restores PWD from Basic material"
+        );
+        assert!(third.diagnostics.is_empty());
+    });
+
+    let report_text = std::fs::read_to_string(&report).unwrap_or_default();
+    assert_eq!(
+        report_text
+            .lines()
+            .filter(|line| *line == "request browse_connect")
+            .count(),
+        3,
+        "{report_text}"
+    );
+    assert!(
+        report_text.lines().any(|line| line == "auth basic"),
+        "the mock must record the Basic material: {report_text}"
+    );
+    assert!(
+        report_text
+            .lines()
+            .any(|line| line == "SERVER=db1;UID=alice;DATABASE=app;"),
+        "the wire request omits PWD: {report_text}"
+    );
+    assert!(
+        !report_text.contains("PWD="),
+        "PWD must not cross the browse wire string: {report_text}"
+    );
+    assert!(
+        !report_text.contains("secret"),
+        "the password must never reach the report: {report_text}"
+    );
+}
+
+#[test]
+fn default_mode_rejects_malformed_basic_browse_material_with_hy000() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.txt");
+    let env = EnvGuard::new();
+    env.remove("MOCK_SIDECAR_MODE");
+    env.remove("MOCK_SIDECAR_SQLSTATE");
+    env.remove("MOCK_SIDECAR_MESSAGE");
+    env.remove("MOCK_SIDECAR_BROWSE_SURROGATE");
+    env.set("MOCK_SIDECAR_REPORT", &report);
+
+    let server = GrpcCommandServer::start(&mock_sidecar()).expect("start the gRPC mock");
+    let pem = std::fs::read(server.ca_path()).expect("read the fixture certificate");
+    let token = std::fs::read_to_string(server.token_path()).expect("read the fixture token");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+
+    runtime.block_on(async {
+        let endpoint = Endpoint::from_shared(server.endpoint())
+            .expect("gRPC endpoint")
+            .tls_config(
+                ClientTlsConfig::new()
+                    .ca_certificate(Certificate::from_pem(pem))
+                    .domain_name("localhost"),
+            )
+            .expect("client TLS");
+        let mut client =
+            SidecarClient::new(endpoint.connect().await.expect("connect the test channel"));
+
+        call_sidecar(
+            &mut client,
+            token.trim(),
+            envelope(1, request::Body::Hello(HelloRequest::default())),
+        )
+        .await;
+        let allocated = operation(
+            call_sidecar(
+                &mut client,
+                token.trim(),
+                envelope(2, request::Body::AllocEnv(AllocEnvRequest {})),
+            )
+            .await,
+        );
+        assert!(allocated.success, "alloc_env failed");
+        let allocated = operation(
+            call_sidecar(
+                &mut client,
+                token.trim(),
+                envelope(3, request::Body::AllocConnect(AllocConnectRequest {})),
+            )
+            .await,
+        );
+        assert!(allocated.success, "alloc_connect failed");
+        let connection_id = allocated.connection_id;
+
+        // The host validates material before sending, so a raw BrowseConnectRequest
+        // is the only way to exercise the mock's own malformed-material reply.
+        let rejected = browse_reply(
+            call_sidecar(
+                &mut client,
+                token.trim(),
+                envelope(
+                    4,
+                    request::Body::BrowseConnect(BrowseConnectRequest {
+                        connection_id,
+                        in_connection_string: "DSN=mock;".to_owned(),
+                        auth: Some(AuthMaterial {
+                            kind: Some(auth_material::Kind::Basic(BasicAuth {
+                                user: String::new(),
+                                password: "secret".to_owned(),
+                            })),
+                        }),
+                    }),
+                ),
+            )
+            .await,
+        );
+        assert!(!rejected.success, "malformed Basic must fail: {rejected:?}");
+        assert_eq!(rejected.sql_state, "HY000");
+        assert_eq!(rejected.error_message, "Basic.user is empty");
+        assert!(!rejected.complete);
+        assert!(rejected.out_connection_string.is_empty());
+        assert!(rejected.diagnostics.is_empty());
+
+        // The failed request did not advance the browse step.
+        let first = browse_reply(
+            call_sidecar(
+                &mut client,
+                token.trim(),
+                envelope(
+                    5,
+                    request::Body::BrowseConnect(BrowseConnectRequest {
+                        connection_id,
+                        in_connection_string: "DSN=mock;".to_owned(),
+                        auth: None,
+                    }),
+                ),
+            )
+            .await,
+        );
+        assert!(first.success, "{first:?}");
+        assert!(!first.complete);
+        assert_eq!(
+            first.out_connection_string, "SERVER:Server={db1,db2};UID:User=?;PWD:Password=?",
+            "step 0 remains after the rejected request"
+        );
+    });
+
+    let report_text = std::fs::read_to_string(&report).unwrap_or_default();
+    assert!(
+        report_text
+            .lines()
+            .any(|line| line == "request browse_connect"),
+        "{report_text}"
+    );
+    assert!(
+        !report_text.lines().any(|line| line.starts_with("auth ")),
         "malformed material must not be recorded: {report_text}"
     );
     assert!(

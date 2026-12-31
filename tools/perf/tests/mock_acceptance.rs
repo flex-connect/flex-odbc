@@ -327,11 +327,11 @@ fn fetch_scan_rows(transport: &dyn Transport) -> Vec<FetchedRow> {
         })
         .collect();
 
-    check(transport.disconnect(dbc), "SQLDisconnect");
     check(
         transport.free_handle(SQL_HANDLE_STMT, stmt),
         "SQLFreeHandle(STMT)",
     );
+    check(transport.disconnect(dbc), "SQLDisconnect");
     check(
         transport.free_handle(SQL_HANDLE_DBC, dbc),
         "SQLFreeHandle(DBC)",
@@ -1499,11 +1499,9 @@ fn dll_without_trust_seam_is_rejected() {
 #[test]
 #[ignore = "requires FLEX_ODBC_DLL naming a test-trust-roots DLL"]
 fn dll_transport_parity() {
-    let Some(dll) = std::env::var_os("FLEX_ODBC_DLL") else {
-        eprintln!("dll_transport_parity skipped: FLEX_ODBC_DLL is unset");
-        return;
-    };
-    let dll = PathBuf::from(dll);
+    let dll = PathBuf::from(
+        std::env::var_os("FLEX_ODBC_DLL").expect("FLEX_ODBC_DLL names the test-trust-roots DLL"),
+    );
     let directory = tempfile::tempdir().expect("a temp directory");
 
     let library_out = directory.path().join("library.json");

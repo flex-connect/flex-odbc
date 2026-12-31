@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use flex_odbc::config::{DEFAULT_TRANSPORT_MAX_CALL, DriverConfig, GrpcAuthKeys};
+use flex_odbc::config::{DriverConfig, GrpcAuthKeys};
 use flex_odbc::error::ConfigError;
 use flex_odbc::odbc::sql_normalize::SqlDialect;
 use flex_odbc::transport::TransportEndpoint;
@@ -34,7 +34,6 @@ fn grpc_config(auth: GrpcAuthKeys) -> DriverConfig {
         setup_provider: None,
         setup_provider_sha256: None,
         transport_idle_timeout: None,
-        transport_max_call: DEFAULT_TRANSPORT_MAX_CALL,
         info_overrides: Vec::new(),
         sidecar_launch_executable: None,
         sidecar_launch_args: None,
