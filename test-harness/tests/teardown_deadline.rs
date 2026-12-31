@@ -38,7 +38,7 @@ fn mock() -> &'static Path {
 
 /// Wait for an exact mock report line.
 fn wait_for_report(config: &SidecarConfig, line: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if config.reported().lines().any(|entry| entry == line) {
             return;

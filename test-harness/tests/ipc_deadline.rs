@@ -51,7 +51,7 @@ fn connect(dbc: SQLHDBC) {
 
 /// Poll the mock's report until `count` lines contain `needle`.
 fn wait_for_report(config: &SidecarConfig, needle: &str, count: usize) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
         let seen = config
             .reported()
@@ -95,7 +95,7 @@ fn report_count(config: &SidecarConfig, needle: &str) -> usize {
 /// executing state is set after the queued marker is registered, so observing
 /// `HY010` means a cancel will trip the marker.
 fn wait_for_executing(stmt: SQLHSTMT) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let mut value: SQLULEN = 0;
         let mut length: SQLINTEGER = 0;

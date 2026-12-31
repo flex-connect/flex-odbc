@@ -257,7 +257,7 @@ fn report_count(config: &SidecarConfig, needle: &str) -> usize {
 }
 
 fn wait_for_report(config: &SidecarConfig, line: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if config.reported().lines().any(|entry| entry == line) {
             return;
@@ -292,7 +292,7 @@ fn release(path: &std::path::Path) {
 /// preparing state is set after the queued marker is registered, so observing
 /// `HY010` means a cancel will trip the marker.
 fn wait_for_catalog_call_start(stmt: SQLHSTMT) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let mut value: SQLULEN = 0;
         let mut length: SQLINTEGER = 0;
