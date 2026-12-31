@@ -467,6 +467,16 @@ function Get-ScriptSelfTestPlan {
         [pscustomobject]@{ Script = 'scripts/check-tracking.ps1'; Switch = '-SelfTest' },
         [pscustomobject]@{ Script = 'scripts/gate.ps1'; Switch = '-SelfTest' },
         [pscustomobject]@{ Script = 'scripts/cleanup-local.ps1'; Switch = '-SelfTest' },
+        [pscustomobject]@{ Script = 'scripts/build-sdk.ps1'; Switch = '-SelfTest' },
+        [pscustomobject]@{ Script = 'scripts/dm-provisioning.ps1'; Switch = '-SelfTest' },
+        [pscustomobject]@{ Script = 'scripts/test-dm.ps1'; Switch = '-SelfTest' },
+        [pscustomobject]@{ Script = 'scripts/start-sidecar.ps1'; Switch = '-SelfTest' },
+        [pscustomobject]@{ Script = 'scripts/check-adr-grill.ps1'; Switch = '-SelfTest' },
+        [pscustomobject]@{ Script = 'scripts/check-agent-docs.ps1'; Switch = '-SelfTest' },
+        [pscustomobject]@{ Script = 'scripts/check-audit-deliverable.ps1'; Switch = '-SelfTest' },
+        [pscustomobject]@{ Script = 'scripts/check-docs-export-surface.ps1'; Switch = '-SelfTest' },
+        [pscustomobject]@{ Script = 'scripts/check-rs-line-budget.ps1'; Switch = '-SelfTest' },
+        [pscustomobject]@{ Script = 'scripts/check-secrets.ps1'; Switch = '-SelfTest' },
         [pscustomobject]@{ Script = 'tools/backlog-dashboard/backlog_scan.py'; Switch = '--self-test' },
         [pscustomobject]@{ Script = 'tools/backlog-dashboard/server.py'; Switch = '--self-test' }
     )
@@ -1001,6 +1011,16 @@ function Invoke-GateSelfTests {
             @{ Script = 'scripts/check-tracking.ps1'; Switch = '-SelfTest' },
             @{ Script = 'scripts/gate.ps1'; Switch = '-SelfTest' },
             @{ Script = 'scripts/cleanup-local.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/build-sdk.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/dm-provisioning.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/test-dm.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/start-sidecar.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/check-adr-grill.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/check-agent-docs.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/check-audit-deliverable.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/check-docs-export-surface.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/check-rs-line-budget.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/check-secrets.ps1'; Switch = '-SelfTest' },
             @{ Script = 'tools/backlog-dashboard/backlog_scan.py'; Switch = '--self-test' },
             @{ Script = 'tools/backlog-dashboard/server.py'; Switch = '--self-test' }
         )
@@ -1012,7 +1032,7 @@ function Invoke-GateSelfTests {
                     }))
             })
         Assert-Gate 'script-plan-commands' ($missingCommands.Count -eq 0) ("missing commands: " + (($missingCommands | ForEach-Object { "$($_.Script) $($_.Switch)" }) -join ', '))
-        Assert-Gate 'script-plan-command-count' ($planCommands.Count -eq 17) ("expected 17 script self-test commands; got $($planCommands.Count)")
+        Assert-Gate 'script-plan-command-count' ($planCommands.Count -eq 27) ("expected 27 script self-test commands; got $($planCommands.Count)")
         Assert-Gate 'script-plan-psscriptanalyzer' ([bool]$scriptPlan.RunPSScriptAnalyzer) 'the script self-test plan must run PSScriptAnalyzer'
     }
     $badRunner = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-bad-runner-' + [guid]::NewGuid().ToString('N') + '.ps1')
