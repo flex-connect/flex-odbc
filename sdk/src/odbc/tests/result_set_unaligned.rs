@@ -50,3 +50,11 @@ fn get_data_length_or_indicator_tolerates_an_unaligned_pointer() {
     unsafe { assert_eq!(indicator.read_unaligned(), SQL_NULL_DATA) };
     assert_eq!(data, [0xAA; 4], "a NULL cell leaves the data buffer alone");
 }
+
+#[test]
+fn bind_offset_reads_an_unaligned_cell() {
+    let mut storage = [0u8; std::mem::size_of::<isize>() + 1];
+    let ptr = unaligned_ptr::<isize>(&mut storage, 8);
+    assert_eq!(unsafe { super::bind_offset(32, ptr as usize) }, 8);
+    assert_eq!(unsafe { super::bind_offset(0, ptr as usize) }, 0);
+}

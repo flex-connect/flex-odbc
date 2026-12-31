@@ -478,7 +478,7 @@ fn collect_dae_columns(
                 // SAFETY: SQLBindCol validated a non-zero indicator as a
                 // writable SQLLEN, and the application keeps it valid while the
                 // binding is live.
-                Some(unsafe { *(element.indicator as *const SQLLEN) })
+                Some(unsafe { (element.indicator as *const SQLLEN).read_unaligned() })
             };
             let Some(length) = indicator else { continue };
             if !is_dae_indicator(length) {
@@ -539,7 +539,7 @@ fn collect_bulk_values(
             // SAFETY: SQLBindCol validated a non-zero indicator as a writable
             // SQLLEN, and the application keeps it valid while the binding is
             // live.
-            Some(unsafe { *(element.indicator as *const SQLLEN) })
+            Some(unsafe { (element.indicator as *const SQLLEN).read_unaligned() })
         };
         let column_size = SQLLEN::try_from(column.column_size).unwrap_or(SQLLEN::MAX);
         let target_decimal_digits = SQLLEN::try_from(column.decimal_digits).unwrap_or(0);
@@ -645,7 +645,7 @@ fn read_bookmark(layout: &BulkLayout, row_index: usize) -> Result<u64, RowFailur
         // SAFETY: SQLBindCol validated a non-zero indicator as a readable
         // SQLLEN, and the application keeps it valid while the binding is
         // live.
-        let indicator = unsafe { *(element.indicator as *const SQLLEN) };
+        let indicator = unsafe { (element.indicator as *const SQLLEN).read_unaligned() };
         if indicator == SQL_NULL_DATA {
             return Err(RowFailure::new(
                 "HY111",

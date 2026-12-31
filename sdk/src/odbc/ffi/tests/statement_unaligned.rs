@@ -145,7 +145,7 @@ fn param_data_writes_an_unaligned_value_token() {
     ));
 
     let mut token_buf = [0u8; std::mem::size_of::<SQLPOINTER>() + 1];
-    let value_ptr = unaligned_ptr::<SQLPOINTER>(&mut token_buf, std::ptr::null_mut());
+    let value_ptr = unaligned_ptr::<SQLPOINTER>(&mut token_buf, 1 as SQLPOINTER);
     // SAFETY: the statement is live and `value_ptr` is a writable offset-1
     // SQLPOINTER cell.
     let return_code = unsafe { SQLParamData(handles::to_handle(stmt.get()), value_ptr) };
@@ -153,5 +153,25 @@ fn param_data_writes_an_unaligned_value_token() {
     unsafe { assert_eq!(value_ptr.read_unaligned(), token as SQLPOINTER) };
 
     // The registry free does not gate SQL_NEED_DATA.
+    free_connected_statement(env, dbc, stmt);
+}
+
+#[test]
+fn get_cursor_name_writes_an_unaligned_length() {
+    let (env, dbc, stmt) = connected_statement();
+    let mut length_buf = [0u8; std::mem::size_of::<SQLSMALLINT>() + 1];
+    let name_length = unaligned_ptr::<SQLSMALLINT>(&mut length_buf, -1);
+    // SAFETY: a null CursorName is allowed; NameLengthPtr is a writable
+    // offset-1 SQLSMALLINT.
+    let return_code = unsafe {
+        SQLGetCursorName(
+            handles::to_handle(stmt.get()),
+            std::ptr::null_mut(),
+            0,
+            name_length,
+        )
+    };
+    assert_eq!(return_code, SQL_SUCCESS);
+    unsafe { assert!(name_length.read_unaligned() > 0) };
     free_connected_statement(env, dbc, stmt);
 }

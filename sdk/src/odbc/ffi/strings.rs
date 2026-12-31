@@ -65,7 +65,7 @@ unsafe fn copy_app_wide(pointer: *const SQLWCHAR, len: usize) -> Vec<SQLWCHAR> {
 ///
 /// The caller guarantees `destination` is writable for `copied` units plus a
 /// NUL unit.
-unsafe fn write_app_wide(destination: *mut SQLWCHAR, units: &[SQLWCHAR], copied: usize) {
+pub(super) unsafe fn write_app_wide(destination: *mut SQLWCHAR, units: &[SQLWCHAR], copied: usize) {
     // SAFETY: the caller guarantees `copied` writable units plus a NUL unit.
     // Copying as bytes and `write_unaligned` tolerate a destination that is
     // not aligned for `SQLWCHAR`.

@@ -92,7 +92,7 @@ Re-verified against the current tree. No ID renumbered, reused, or dropped.
 | G5-8 | sound | still sound | Null→empty, `SQL_NTS` only negative, 1 MiB cap (`ffi/strings.rs:9-116`; `setup/src/ffi.rs:144-230`). |
 | G5-9 | sound | still sound | Negative `BufferLength` rejected, NUL room, even wide buffers, surrogate back-off (`ffi/strings.rs:128-511`; `common.rs:195-257`). |
 | G5-10 | sound | still sound | Wrapping math, `write_unaligned` indicators, `HY107` before status array (`result_set.rs`, `statement.rs`, `connection.rs`). |
-| G5-11 | accepted (low) | fixed | App-pointer reads/writes use `write_unaligned`/`read_unaligned` (or byte copies into an aligned `Vec`) in diagnostics, descriptor, fetch, exec, strings, complete_async, result_set, and `convert/parameter` (including array indicators); unit tests pass offset-1 pointers; fixed 2026-12-31, task `G5-11`, #1160. |
+| G5-11 | accepted (low) | fixed | App-pointer reads/writes use `write_unaligned`/`read_unaligned` (or byte copies into an aligned `Vec`) in diagnostics, descriptor, fetch, exec, strings, complete_async, result_set (`bind_offset` included), `convert/parameter`, bulk indicators, `SQLAllocHandle`/`traced_alloc_env` output handles, attribute string-length, SQLGetInfo numeric length, SQLNativeSqlW, and SQLGetCursorName(W); unit tests pass offset-1 pointers; fixed 2026-12-31, task `G5-11`, #1160. |
 | G5-12 | accepted-partial (low, optional) | fixed | `SQL_NTS` scan in `character_bytes`/`binary_bytes` capped at `min(buffer_length, MAX_PARAMETER_BYTES)` when `buffer_length > 0`, `HY090` within a bound with no terminator; fixed 2026-12-28, task `refactor-g5-12-nts-scan-cap`. |
 | G5-13 | accepted+tasked | fixed | `window_proc` takes `&*state_ptr` (`dialog.rs:3220`); `dispatch_message` takes `&DialogState` (`:3246-3252`); no second `&mut`; #772. |
 | G5-14 | accepted+tasked | fixed | `decode_driver_ansi`/`decode_driver_wide` are `unsafe fn` with `# Safety` (`setup/src/ffi.rs:198-230`); #772. |
@@ -397,13 +397,17 @@ Both are dev-only and low; neither blocks the host driver.
   `from_raw_parts` is never formed on a possibly unaligned pointer. Files:
   `sdk/src/odbc/ffi/diagnostics.rs`, `statement/descriptor.rs`,
   `statement/fetch.rs`, `statement/exec.rs`, `strings.rs`,
-  `complete_async.rs`, `sdk/src/odbc/result_set.rs`, and
-  `sdk/src/odbc/convert/parameter/{mod,character,binary,array}.rs`. Null checks,
+  `complete_async.rs`, `sdk/src/odbc/result_set.rs` (including `bind_offset`),
+  `sdk/src/odbc/convert/parameter/{mod,character,binary,array}.rs`,
+  `statement/bulk.rs` indicators, `allocation.rs`/`trace.rs` output handles,
+  `common.rs` attribute string-length, `connection.rs` SQLGetInfo length and
+  SQLNativeSqlW, and `statement/attributes.rs` SQLGetCursorName(W). Null checks,
   SQLSTATEs, and ODBC behavior are unchanged. Unit tests pass offset-1
   app pointers through SQLGetDiagField header fields, SQLColAttribute/
   SQLDescribeCol/SQLGetDescRec/SQLRowCount numeric outputs, SQLGetData
   length-or-indicator, SQLParamData, SQLCompleteAsync, string length/wide
-  NTS reads, and parameter conversion.
+  NTS reads, parameter conversion, SQLAllocHandle, SQLGetCursorName, and
+  `bind_offset`.
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 1 (matched;
   fixed; Grok added `ffi/complete_async.rs` and `result_set.rs`, both
   covered).

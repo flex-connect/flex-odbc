@@ -2413,8 +2413,9 @@ pub(crate) unsafe fn bind_offset(bind_type: SQLLEN, offset_pointer: usize) -> is
     if bind_type <= 0 || offset_pointer == 0 {
         return 0;
     }
-    // SAFETY: forwarded from the caller.
-    unsafe { *(offset_pointer as *const isize) }
+    // SAFETY: forwarded from the caller; an application bind-offset cell may
+    // be unaligned.
+    unsafe { (offset_pointer as *const isize).read_unaligned() }
 }
 
 /// Write the indicator and octet-length cells for one bound value.

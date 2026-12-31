@@ -248,7 +248,7 @@ pub(super) unsafe fn write_attribute_output<E: OdbcText>(
             }
             if !string_length_pointer.is_null() {
                 // SAFETY: checked non-null above.
-                unsafe { *string_length_pointer = SQLINTEGER::from(length) };
+                unsafe { string_length_pointer.write_unaligned(SQLINTEGER::from(length)) };
             }
             if return_code == SQL_SUCCESS_WITH_INFO {
                 diags.truncated();
