@@ -164,7 +164,8 @@ If a driver supports **SQLBrowseConnect**, the driver keyword section in the sys
 ### Wire protocol and capability
 
 - Additive, capability-gated, without bumping `PROTOCOL_VERSION`:
-  `BrowseConnectRequest { connection_id = 1, in_connection_string = 2 }`;
+  `BrowseConnectRequest { connection_id = 1, in_connection_string = 2,
+  AuthMaterial auth = 3 }` (authoritative when present, ADR 0009 decision 3);
   `Request.browse_connect = 47`;
   `BrowseConnectResponse { success = 1, sql_state = 2, error_message = 3,
   complete = 4, out_connection_string = 5, diagnostics = 6 }`;
@@ -173,6 +174,14 @@ If a driver supports **SQLBrowseConnect**, the driver keyword section in the sys
   `HelloResponse.supports_browse_connect = 26`.
   Existing enum field numbers are not renumbered; the schema compatibility
   guard stays green.
+- `in_connection_string` is `wire_connection_string(input)`, so all seven
+  secret keys (`OAuth2ClientSecret`, `OAuth2RefreshToken`,
+  `OAuth2AccessToken`, `CertificatePassword`, `PWD`, `ApiKey`, `AccessToken`)
+  are dropped from every browse request; credentials travel only in
+  `auth` (ADR 0009 decision 9). `BrowseConnectRequest.auth` is built like
+  `ConnectRequest.auth` for the inferred family. The hand-written `Debug`
+  includes `auth` and redacts every secret field; the Debug test proves a
+  sentinel is absent.
 - The mock sidecar advertises `supports_browse_connect = true` by default. A
   sidecar that does not advertise it (`MOCK_SIDECAR_BROWSE_CONNECT=0` for the
   mock) makes `SQLBrowseConnect`/`SQLBrowseConnectW` return `SQL_ERROR`/`HYC00`
@@ -234,15 +243,53 @@ First call, in order:
    `DSN` or `DRIVER` keyword, is `SQL_ERROR`/`08001` with no request.
 7. Capability: a sidecar without `supports_browse_connect` is
    `SQL_ERROR`/`HYC00` with no request.
-8. Bind (`alloc_connect` plus pre-connect attribute replay) and send the first
-   `browse_connect` request with the merged request string.
+8. Auth resolution and capability gate, before `alloc_connect`, any replay,
+   or any `browse_connect` request:
+   - Strict-parse the browse request string; when strict parsing fails, infer
+     `Anonymous` and send no auth material (`auth = None`); the wire string is
+     still `wire_connection_string(input)`, so all seven secret keys are
+     dropped.
+   - Otherwise call `infer_family`. An inference error (`PWD` without `UID`,
+     a removed credential key, a sidecar-owned OAuth2 provider key, invalid
+     or disagreeing integrated selectors, invalid certificate selectors) is
+     `SQL_ERROR`/`IM001` with the existing inference diagnostic before any
+     request; the diagnostic never echoes a value.
+   - Material families (`Basic`, `Integrated`, `Certificate`, `OAuth2`,
+     `ApiKey`, `Bearer`) against a sidecar without `supports_auth_material`
+     are `SQL_ERROR`/`IM001` with
+     `"The sidecar does not support <family> authentication"` (`<family>` is
+     the `Family::name()`: `basic`, `api_key`, `bearer`, `oauth2`,
+     `integrated`, or `certificate`). `UidOnly` and `Anonymous` do not require
+     the material bit and send no material when it is absent (the redacted
+     string still carries `UID` for `UidOnly`).
+   - With `supports_auth_material` advertised, send `auth = Some(material)`
+     for every inferred family, including `Anonymous` and `UidOnly`.
+     `Integrated` also requires `supports_integrated_auth` and sends
+     `allow_ui = true` (the browse completion mode); `Certificate` also
+     requires `supports_certificate_auth`; `OAuth2` requires both
+     `supports_auth_material` and `supports_auth_config`, builds its material
+     only from a literal `OAuth2AccessToken` via `build_validated_material`,
+     and performs no `auth_config` exchange or token acquisition. A
+     provider-only OAuth2 request (no literal access token) is
+     `SQL_ERROR`/`IM001` with
+     `"the OAuth2 family requires OAuth2AccessToken"`.
+9. Bind (`alloc_connect` plus pre-connect attribute replay) and send the first
+   `browse_connect` request with
+   `BrowseConnectRequest { connection_id, in_connection_string:
+   wire_connection_string(input), auth }`.
 
 Continuation calls (a sequence is active): handle, busy window (`HY010`),
 clear diagnostics, then the same `StringLength1`/`BufferLength` argument
 checks; no DSN resolution, configuration precheck, or `08002` check is
-repeated, and the existing sidecar binding is reused. A continuation with a
-null input string reads as an empty request string and is sent to the sidecar
-(the sidecar decides whether that is a recoverable `01S00` or a failure).
+repeated, and the existing sidecar binding is reused. The continuation applies
+the same auth resolution and capability gate (step 8 above) before sending:
+on resolution/gate failure it posts `IM001`, returns `SQL_ERROR`, writes no
+output or length, sends no `browse_connect` frame, terminates the sequence,
+releases the binding (best-effort `free_connect`), and returns the connection
+to the unconnected state. A later `SQLBrowseConnect` starts a new first call.
+A continuation with a null input string reads as an empty request string and
+is sent to the sidecar (the sidecar decides whether that is a recoverable
+`01S00` or a failure).
 
 - While a browse sequence is active, the other connect entrypoints
   (`SQLConnect`, `SQLConnectW`, `SQLDriverConnect`, `SQLDriverConnectW`)
@@ -308,6 +355,21 @@ null input string reads as an empty request string and is sent to the sidecar
 - Advertisement: default `HelloResponse.supports_browse_connect = true`.
   `MOCK_SIDECAR_BROWSE_CONNECT=0` sets it false (and the mock answers no
   browse request because the host must not send one).
+- Request order is frozen: `browse-fail` mode -> connection-open check ->
+  auth validation/recording -> step logic.
+- Structured auth on a browse request:
+  - When `browse.auth` is present, validate it with `validate_auth`. A
+    malformed material replies `success = false`, `sql_state = "HY000"`,
+    `error_message` equal to the validation message (for example
+    `"Basic.user is empty"`), `complete = false`, an empty out string, and no
+    diagnostics. It records no `auth` line and does not advance the step.
+  - Valid material is recorded with `record_auth` (the report's existing
+    `auth <kind>` lines and non-secret detail lines). No credential value is
+    ever written.
+  - Basic material supplies the completed string's `PWD` from
+    `Basic.password` and its `UID` from `Basic.user` when the wire string did
+    not already record them (first occurrence wins). `ApiKey` and
+    `AccessToken` never enter the completed string.
 - Deterministic three-level sequence per connection id, state keyed by the
   connection id and kept across calls:
   - Step 0: record the submitted keywords (`SERVER`, `UID`, `PWD`,
@@ -320,10 +382,11 @@ null input string reads as an empty request string and is sent to the sidecar
     `success = true, complete = false` with
     `*DATABASE:Database={app,test}`.
   - Step 2 and later: reply `success = true, complete = true` with the
-    completed string built from the recorded keywords in fixed order
-    `SERVER`, `UID`, `PWD`, `DATABASE` as `key=value;` (existing quoting;
-    ignore `DSN`, `DRIVER`, and unknown keys), for example
-    `SERVER=db1;UID=alice;PWD=secret;DATABASE=app;`.
+    completed string built from the recorded keywords and Basic material in
+    fixed order `SERVER`, `UID`, `PWD`, `DATABASE` as `key=value;` (existing
+    quoting; ignore `DSN`, `DRIVER`, and unknown keys), for example
+    `SERVER=db1;UID=alice;PWD=secret;DATABASE=app;` from the wire string
+    `SERVER=db1;UID=alice;DATABASE=app;` plus Basic `alice`/`secret`.
   - `MOCK_SIDECAR_BROWSE_WARN=1` adds warning `01000` (`"mock browse
     warning"`) to the completion reply.
 - Failure: `MOCK_SIDECAR_MODE=browse-fail` makes every `browse_connect` reply
@@ -334,7 +397,10 @@ null input string reads as an empty request string and is sent to the sidecar
 - Report: log `request browse_connect`; pass the request text through
   `record_connection_string("browse_connect", ...)` (the
   `MOCK_SIDECAR_RECORD_CONNECTION_STRING` file) and the redacted report like
-  `connect`; never print credentials or the raw connection string.
+  `connect`; never print credentials or the raw connection string. The redactor
+  still replaces any of the seven secret keys in a direct raw frame with
+  `***`; after the host change, a host-originated browse wire string contains
+  none of them.
 
 ## Captured scenario
 
@@ -397,14 +463,30 @@ In `test-harness/tests/connection_browse_connect.rs`, using the mock sidecar:
 - `browse_connect_failure_maps_sqlstate_and_diagnostic` - `MOCK_SIDECAR_MODE=browse-fail` with `MOCK_SIDECAR_SQLSTATE=28000` maps the failure to `SQL_ERROR`/`28000` with the message, leaves the connection unconnected, and leaves output/length untouched.
 - `browse_connect_other_connect_entrypoints_hy010_during_sequence` - while a browse sequence is active, `SQLConnect`, `SQLDriverConnect`, and `SQLDriverConnectW` return `SQL_ERROR`/`HY010` before prompting or sending a request; the browse continuation still works.
 - `browse_connect_disconnect_terminates_sequence` - `SQLDisconnect` during an active sequence returns `SQL_SUCCESS`, leaves the connection unconnected (`SQLDisconnect` again is `08003`), sends no completion request, and a later browse starts a new first call.
-- `browse_connect_first_call_resolves_registered_dsn` - a registered DSN is merged with explicit keywords (explicit wins) before the first `browse_connect` request; the recorded request contains the merged values.
+- `browse_connect_first_call_resolves_registered_dsn` - a registered DSN is merged with explicit keywords (explicit wins) before the first `browse_connect` request; the recorded request keeps the merged non-secret values (`Server`, `Database`, `UID`, `DRIVER`) and drops `PWD` (no `PWD`, no `***`), while the report records `auth basic` for the DSN's `UID`/`PWD`.
 - `browse_connect_explicit_driver_suppresses_dsn_resolution` - an explicit `DRIVER` suppresses the ODBC.INI lookup and no DSN-entry value is merged into the first request.
 - `browse_connect_config_failed_dbc_reports_stored_error` - a configuration discovery failure returns the stored `IM002`/`IM001` before any browse request.
+- `browse_connect_redacts_secret_wire_keys` (updated) - `auth-both` + record knob; per family (`basic`, `api_key`, `bearer`, `oauth2`, `certificate`, `integrated`) one browse call yields one wire line keeping non-secret keys and dropping all seven secret keys and sentinels; the report records the family's `auth` line (`auth basic`, `auth api_key X-Api-Key`, `auth bearer`, `auth oauth2`, certificate source/key_file/`password=present`, `auth integrated allow_ui=true`).
+- `browse_connect_sends_structured_auth_material` - default mode + record knob; the three-level `UID`/`PWD` sequence completes with `PWD=secret` in the completed string, the report records `auth basic`, and every wire line drops `PWD` and the secret.
+- `browse_connect_material_family_without_material_bit_is_im001` - `auth-none`; first calls for Basic, ApiKey, and Bearer return `SQL_ERROR`/`IM001` with `"The sidecar does not support <family> authentication"`, no sentinel in diagnostics, no additional `alloc_connect`, and no `browse_connect`; a continuation carrying Basic material returns `IM001`, sends no second `browse_connect`, releases the binding (`free_connect` +1, `SQLDisconnect` is `08003`), and a later `DSN=mock;` starts a new first call (`alloc_connect` +1, `browse_connect` count 2, level one).
+- `browse_connect_unparseable_string_is_redacted_and_sends_no_material` - default mode + record knob; a string with a bare segment plus `UID` and all secret keys returns `SQL_NEED_DATA`, records no `auth` line, and the wire line keeps `DSN`/bare/`UID` while dropping all seven secret keys and sentinels.
+- `browse_connect_uid_only_and_anonymous_send_no_secret` - default mode + record knob; anonymous and `UID`-only three-level sequences complete (`SERVER=db1;DATABASE=app;` and `COMPLETED_NO_PWD`), the report records `auth anonymous` and `auth uid_only` with no secret/PWD/ApiKey/AccessToken, and all six wire lines drop those keys.
+- `browse_connect_auth_inference_error_is_im001` - `PWD` without `UID`, removed `BearerToken`, and disagreeing integrated selectors return `SQL_ERROR`/`IM001` with the existing inference message before any `alloc_connect` or `browse_connect`; diagnostics never echo the value.
+- `browse_connect_oauth2_material_rules` - `auth-material-only` with a literal token is `IM001` (needs both auth bits); `auth-both` with provider secrets but no literal `OAuth2AccessToken` is `IM001` naming `OAuth2AccessToken`, sends no `auth_config` and no `browse_connect`, and diagnostics never echo the secret.
+- `browse_connect_integrated_and_certificate_bits_are_required` - default mode (`supports_auth_material`, no integrated/certificate bit) maps integrated and certificate inputs to `IM001` with the family message before any request.
+
+`test-harness/tests/mock_default_auth.rs`:
+
+- `default_mode_browse_connect_with_basic_material_records_basic_and_completes_with_pwd` - raw three-level browse with Basic material on the final request; the completed string includes `PWD=secret`, the report records `auth basic`, the wire request omits `PWD`, and no secret reaches the report.
+- `default_mode_rejects_malformed_basic_browse_material_with_hy000` - raw browse with empty `Basic.user` replies `success = false`, `HY000`, `Basic.user is empty`, `complete = false`, empty out string, no diagnostics, and no `auth` line or step advance; a follow-up request returns level one.
 
 ### Unit tests
 
 - `sql_browse_connect_is_supported_in_all_selectors` in `sdk/src/odbc/functions.rs` - id 55 is defined and supported in the individual, ODBC 3.x bitmap, and ODBC 2.x array answers.
 - `browse_connect_string_lengths_use_shared_helpers` in `sdk/src/odbc/ffi/strings.rs` - the browse call sites use the shared ANSI/wide readers and writers (explicit prefix, `SQL_NTS`, truncation, pair-safe wide handling).
+- `sdk/src/odbc/auth/echo.rs` - remove the two `browse_wire_connection_string_*` tests; `wire_connection_string_*` keeps the seven-key coverage.
+- `crates/flex-odbc-proto` - the Debug test covers `BrowseConnectRequest.auth` and proves a secret sentinel in the material is absent from the rendering.
+- `sdk/src/odbc/connect.rs` - update the browse send-site coverage to assert `BrowseConnectRequest.in_connection_string == wire_connection_string(input)` and the inferred structured `auth` (including `auth = None` on strict-parse failure and the family capability gates).
 
 ### Headless ABI tests
 
@@ -414,23 +496,25 @@ In `sdk/abi-tests/tests/connect.rs` (the ABI DLL has no test seams; never prompt
 - `browse_connect_invalid_handle` - a null or wrong-type handle returns `SQL_INVALID_HANDLE`.
 - `browse_connect_get_functions_supported` - `SQLGetFunctions` reports id 55 `SQL_TRUE` in the individual, ODBC 3.x bitmap, and ODBC 2.x array selectors, matching the updated 66/47 counts.
 - `browse_connect_through_the_dll` - the default mock's three-level flow completes through the exported `SQLBrowseConnect` and returns `SQL_SUCCESS` with the completed string.
+- `browse_connect_with_uid_and_pwd_completes_through_the_dll` - the default mock completes a `UID`/`PWD` browse sequence through the DLL with the completed string containing `PWD`, proving the structured Basic material completed the flow.
+- `browse_connect_pwd_sentinel_never_reaches_the_sidecar` (in `sdk/abi-tests/tests/wire_redaction.rs`, `auth-both` + record knob) - per-family browse calls (Basic `UID`/`PWD`, ApiKey, Bearer, OAuth2, Certificate, Integrated) keep no secret sentinel and none of the seven secret keys in the recorded `browse_connect` wire text; a Basic and an API-key call prove structured auth reached the sidecar.
 
 ## Replay plan
 
-- Captured scenario added: `browse_connect_dsn_not_found`, classified
-  `flex`/`dm`: the Driver Manager produces `IM002` before the driver sees the
-  call; reference-only, never replayed. It is added to `REQUIRED_SCENARIOS`
-  and `KNOWN_CALLS`, not `SUPPORTED_CALLS`; `replayable_scenarios_are_the_expected_set`
-  does not change.
-- Existing captured scenarios are untouched except the new record's insertion
-  in `test-data/expected/function-baselines.json`; no `test-data` file is
-  hand-edited.
-- `PENDING_REPLAY` entries this spec adds or removes: none. The flex host,
-  unit, and ABI tests above are host/ABI conformance tests, never golden
-  scenarios and never replayed.
+- This structured-auth wire change adds no SQL Server capture: no new
+  scenario, no `test-data/expected/*` baseline edit, no `REQUIRED_SCENARIOS`
+  change, and no `PENDING_REPLAY` change.
+- The existing captured scenario remains `browse_connect_dsn_not_found`,
+  classified `flex`/`dm`: the Driver Manager produces `IM002` before the
+  driver sees the call; reference-only, never replayed. It stays in
+  `REQUIRED_SCENARIOS` and `KNOWN_CALLS`, not `SUPPORTED_CALLS`;
+  `replayable_scenarios_are_the_expected_set` does not change.
+- `PENDING_REPLAY` entries this change adds or removes: none. The flex host,
+  mock, unit, and ABI tests above are host/ABI conformance tests, never
+  golden scenarios and never replayed.
 - Per-scenario outcome:
   - `browse_connect_dsn_not_found` - `flex`/`dm`, DM-produced `IM002`,
-    reference-only, never replayed.
+    reference-only, never replayed; unchanged by this wire change.
 - Assertions: `step_matches` with the captured `return` and `sql_state` for
   the one scenario; no message text is asserted.
 
@@ -457,6 +541,17 @@ In `sdk/abi-tests/tests/connect.rs` (the ABI DLL has no test seams; never prompt
   says the function returns `SQL_NEED_DATA`; the completed-string truncation
   rule is not explicit in that row, so this spec freezes
   `SQL_SUCCESS_WITH_INFO`/`01004` on completion.
+- **Mixed-family browse input resolved:** the host inference precedence is
+  `Certificate` > `Integrated` > `OAuth2` > `ApiKey` > `Bearer` > `Basic` >
+  `UidOnly` > `Anonymous`, so one mixed input sends only the highest-precedence
+  family's material and drops the lower families' credentials with the wire
+  redaction. The redaction tests therefore use one family-compatible input per
+  family instead of one combined string.
+- **Browse PWD residual closed:** `DEF-2026-12-24-browse-connect-pwd-residual`
+  is resolved by `BrowseConnectRequest.auth = 3` and
+  `wire_connection_string` for `in_connection_string`. The architect updates
+  `docs/deferred/open.md` and the tracking item; no host expectation keeps
+  `PWD`, `ApiKey`, or `AccessToken` in the wire string.
 - Part 2's missing-UID prompt resolution is recorded in
   `docs/test-specs/phase-6/sql-driver-connect-prompt-modes.md`; the deferred
   open item `DEF-2026-12-22-sql-driver-connect-pwd-without-uid-non-prompt` is

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flex_odbc_proto::{
     AllocConnectRequest, DisconnectRequest, EndTranOperation, EndTranRequest, FreeConnectRequest,
@@ -28,7 +28,7 @@ use crate::odbc::{
     SQLINTEGER, SQLRETURN, SQLSMALLINT, SQLUSMALLINT,
 };
 use crate::odbc_info::{InfoValue, advertised_info_values};
-use crate::session::{CallDeadline, InFlight, QueuedRequest, QueuedRequests, bounded_instant};
+use crate::session::{CallDeadline, InFlight, QueuedRequest, QueuedRequests};
 use crate::sidecar::{
     self, CancelOutcome, CancelTarget, EstablishFailure, GrpcSidecarConnector, NotifyOutcome,
     SidecarCapabilities, SidecarClient, SidecarConnector, TeardownFailureReporter,
@@ -784,7 +784,11 @@ impl Environment {
         plan: GrpcClientPlan,
         sql_dialect: SqlDialect,
     ) -> Result<EnvReady, EstablishFailure> {
-        match sidecar::run_handshake(sidecar.as_ref(), 0, sidecar::env_handshake_deadline()) {
+        match sidecar::run_handshake(
+            sidecar.as_ref(),
+            0,
+            CallDeadline::after(sidecar::env_handshake_deadline()),
+        ) {
             Ok(mut next_request_id) => {
                 if !session.is_default() && self.odbc_version_set() {
                     let request_id = next_request_id;
@@ -937,27 +941,25 @@ impl Environment {
     }
 
     /// The one absolute instant and report period an operation uses.
-    fn call_deadline_on(&self, session: &Arc<Session>, deadline: Option<Duration>) -> CallDeadline {
+    ///
+    /// `None` is an ODBC timeout of `0`: the operation waits without a
+    /// deadline, as the reference defines.
+    fn call_deadline_on(&self, deadline: Option<Duration>) -> CallDeadline {
         match deadline {
-            Some(duration) => CallDeadline {
-                at: bounded_instant(duration),
-                report: duration,
-            },
-            None => {
-                let backstop = session.channel.backstop();
-                CallDeadline {
-                    at: bounded_instant(backstop),
-                    report: backstop,
-                }
-            }
+            Some(duration) => CallDeadline::after(duration),
+            None => CallDeadline::unbounded(),
         }
     }
 
-    fn acquire_on(&self, session: &Arc<Session>, deadline: Instant) -> Result<Active, IpcError> {
-        match session.channel.begin_reopen_until(Some(deadline))? {
+    fn acquire_on(
+        &self,
+        session: &Arc<Session>,
+        deadline: CallDeadline,
+    ) -> Result<Active, IpcError> {
+        match session.channel.begin_reopen_until(deadline.at)? {
             Reopen::Acquired(sidecar) => Ok(session.channel.finish_acquired(sidecar)),
             Reopen::Closed => Err(IpcError::Closed),
-            Reopen::Plan(plan) => self.reopen(session, &plan),
+            Reopen::Plan(plan) => self.reopen(session, &plan, deadline),
         }
     }
 
@@ -966,8 +968,8 @@ impl Environment {
         session: &Arc<Session>,
         deadline: Option<Duration>,
     ) -> Result<(), IpcError> {
-        let deadline = self.call_deadline_on(session, deadline);
-        let _active = self.acquire_on(session, deadline.at)?;
+        let deadline = self.call_deadline_on(deadline);
+        let _active = self.acquire_on(session, deadline)?;
         Ok(())
     }
 
@@ -977,9 +979,15 @@ impl Environment {
         self.ensure_sidecar_on(&self.default_session, deadline)
     }
 
-    fn reopen(&self, session: &Arc<Session>, plan: &GrpcClientPlan) -> Result<Active, IpcError> {
+    fn reopen(
+        &self,
+        session: &Arc<Session>,
+        plan: &GrpcClientPlan,
+        deadline: CallDeadline,
+    ) -> Result<Active, IpcError> {
         let _establishing = plan.launch.as_ref().map(launcher::establishing);
-        let deadline = sidecar::env_handshake_deadline();
+        // The reopen handshake and connection restore run under the caller's
+        // ODBC deadline: `None` (a `0` attribute) waits without a deadline.
         let start = session.next_request_id.load(Ordering::Relaxed);
         let claim = ReopenClaim::claimed(&session.channel);
         let sidecar = match self.connect_sidecar(plan) {
@@ -1019,7 +1027,7 @@ impl Environment {
         session: &Arc<Session>,
         sidecar: Arc<dyn SidecarClient>,
         start: u64,
-        deadline: Duration,
+        deadline: CallDeadline,
     ) -> Result<Active, IpcError> {
         let result = sidecar::run_handshake(sidecar.as_ref(), start, deadline).and_then(|next| {
             let next = self.restore_connections_on(session, sidecar.as_ref(), next, deadline)?;
@@ -1054,7 +1062,7 @@ impl Environment {
         session: &Arc<Session>,
         sidecar: &dyn SidecarClient,
         mut next_request_id: u64,
-        deadline: Duration,
+        deadline: CallDeadline,
     ) -> Result<(u64, Vec<(usize, u64)>), EstablishFailure> {
         let mut restored = Vec::new();
         let children: Vec<(usize, Weak<Connection>)> = lock(&self.connections)
@@ -1083,10 +1091,10 @@ impl Environment {
             }
             let request_id = next_request_id;
             next_request_id += 1;
-            match sidecar.request(
+            match sidecar.request_until(
                 request_id,
                 request::Body::AllocConnect(AllocConnectRequest {}),
-                Some(deadline),
+                deadline,
             ) {
                 Ok(response::Body::Operation(operation))
                     if operation.connection_id != 0 && operation_succeeded(&operation) =>
@@ -1102,12 +1110,12 @@ impl Environment {
                     if !super::registry::is_live(id) {
                         let request_id = next_request_id;
                         next_request_id += 1;
-                        drop(sidecar.request(
+                        drop(sidecar.request_until(
                             request_id,
                             request::Body::FreeConnect(FreeConnectRequest {
                                 connection_id: operation.connection_id,
                             }),
-                            Some(deadline),
+                            deadline,
                         ));
                         continue;
                     }
@@ -1173,9 +1181,9 @@ impl Environment {
         mut body: request::Body,
         deadline: Option<Duration>,
     ) -> Result<response::Body, IpcError> {
-        let deadline = self.call_deadline_on(session, deadline);
+        let deadline = self.call_deadline_on(deadline);
         let queued = request_target(&body).map(|target| session.enqueue_queued(target));
-        let active = match self.acquire_on(session, deadline.at) {
+        let active = match self.acquire_on(session, deadline) {
             Ok(active) => active,
             Err(error) => {
                 zeroize_body(&mut body);
@@ -1229,10 +1237,10 @@ impl Environment {
         deadline: Option<Duration>,
         then: impl FnOnce(&response::Body),
     ) -> Result<response::Body, IpcError> {
-        let deadline = self.call_deadline_on(session, deadline);
+        let deadline = self.call_deadline_on(deadline);
         let mut body = build(dbc.connection_id().get());
         let queued = request_target(&body).map(|target| session.enqueue_queued(target));
-        let active = match self.acquire_on(session, deadline.at) {
+        let active = match self.acquire_on(session, deadline) {
             Ok(active) => active,
             Err(error) => {
                 zeroize_body(&mut body);
@@ -1294,7 +1302,7 @@ impl Environment {
         deadline: Option<Duration>,
         orphan: Option<DeferredOrphanRecorder>,
     ) -> NotifyOutcome {
-        let deadline = self.call_deadline_on(session, deadline);
+        let deadline = self.call_deadline_on(deadline);
         let sidecar = match session.channel.reserve_notice() {
             Reservation::Acquired(sidecar) => sidecar,
             Reservation::NoSession => return NotifyOutcome::Sent,
@@ -1326,7 +1334,7 @@ impl Environment {
             });
         let outcome = active
             .sidecar
-            .notify(request_id, body, Some(deadline.at), frame, report);
+            .notify(request_id, body, deadline.at, frame, report);
         if tracks_deferred_disconnect && outcome != NotifyOutcome::Deferred {
             session.finish_deferred_disconnect(connection_id);
         }
@@ -1477,11 +1485,11 @@ impl Environment {
         build: impl FnOnce(u64) -> request::Body,
         deadline: Option<Duration>,
     ) -> Result<response::Body, IpcError> {
-        let deadline = self.call_deadline_on(session, deadline);
+        let deadline = self.call_deadline_on(deadline);
         let connection_id = dbc.connection_id().get();
         let mut body = build(connection_id);
         let mut queued = request_target(&body).map(|target| session.enqueue_queued(target));
-        let active = match self.acquire_on(session, deadline.at) {
+        let active = match self.acquire_on(session, deadline) {
             Ok(active) => active,
             Err(error) => {
                 zeroize_body(&mut body);
@@ -1875,7 +1883,6 @@ mod tests {
             token: None,
             token_property: None,
             idle_timeout: None,
-            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
             pin: None,
             launch: None,
         }
@@ -2140,7 +2147,7 @@ mod tests {
             &env.default_session,
             sidecar,
             0,
-            Duration::from_millis(100),
+            CallDeadline::after(Duration::from_millis(100)),
         );
         assert!(result.is_ok(), "the reopen installs the new channel");
         drop(result);
@@ -2151,6 +2158,81 @@ mod tests {
             Some(InfoValue::SmallInt(2))
         );
         env.default_session.channel.mark_idle_closed();
+    }
+
+    #[test]
+    fn reopen_handshake_reports_the_callers_budget() {
+        let env = Environment::new();
+        env.default_session.channel.mark_idle_closed();
+
+        let (sidecar, requests) = test_sidecar();
+        let responder_sidecar = Arc::clone(&sidecar);
+        let responder = std::thread::spawn(move || {
+            let hello = requests.recv().expect("hello reaches the writer");
+            std::thread::sleep(Duration::from_millis(200));
+            responder_sidecar.dispatch_for_test(response(hello.request_id, operation(true)));
+        });
+        let result = env.install_reopened_sidecar_on(
+            &env.default_session,
+            sidecar,
+            0,
+            CallDeadline::after(Duration::from_millis(100)),
+        );
+        match result {
+            Ok(_) => panic!("the handshake must miss the caller's 100 ms deadline"),
+            Err(IpcError::Reestablish(error)) => assert!(
+                error.to_string().contains("within 100 ms"),
+                "the reopen reports the caller's budget, not the time left: {error}"
+            ),
+            Err(other) => panic!("expected a reestablish timeout, got {other:?}"),
+        }
+        responder.join().expect("responder");
+    }
+
+    #[test]
+    fn reopen_with_no_deadline_waits_past_the_handshake_constant() {
+        let (first, first_requests) = Sidecar::test_stub();
+        let first = Arc::new(first);
+        let (second, second_requests) = Sidecar::test_stub();
+        let second = Arc::new(second);
+        let connector = Arc::new(BlockingReopenConnector {
+            first: Mutex::new(Some(Arc::clone(&first))),
+            second: Mutex::new(Some(Arc::clone(&second))),
+            started: Mutex::new(None),
+            release: Mutex::new(None),
+        });
+        let env = Arc::new(Environment::with_connector(connector));
+        let first_responder = spawn_handshake_responder(
+            Arc::clone(&first),
+            first_requests,
+            Vec::new(),
+            HandshakeOutcome::Success,
+        );
+        assert_eq!(
+            env.establish_with_plan(plan()).expect("establish"),
+            EnvReady::Connected
+        );
+        first_responder.join().expect("first handshake responder");
+
+        let session = env.default_session();
+        session.channel.mark_idle_closed();
+
+        let second_sidecar = Arc::clone(&second);
+        let second_responder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            answer_handshake_and_return_requests(&second_sidecar, second_requests)
+        });
+
+        crate::sidecar::ENV_HANDSHAKE_TIMEOUT_OVERRIDE
+            .with(|cell| cell.set(Some(Duration::from_millis(50))));
+        let result = env.ensure_sidecar_on(&session, None);
+        crate::sidecar::ENV_HANDSHAKE_TIMEOUT_OVERRIDE.with(|cell| cell.set(None));
+
+        assert!(
+            result.is_ok(),
+            "a None deadline waits past the handshake constant: {result:?}"
+        );
+        second_responder.join().expect("second handshake responder");
     }
 
     #[test]
@@ -2170,7 +2252,7 @@ mod tests {
             &env.default_session,
             sidecar,
             0,
-            Duration::from_millis(100),
+            CallDeadline::after(Duration::from_millis(100)),
         );
         assert!(result.is_err(), "the failed handshake abandons the reopen");
         drop(result);
@@ -2201,7 +2283,7 @@ mod tests {
             &env.default_session,
             sidecar,
             0,
-            Duration::from_millis(100),
+            CallDeadline::after(Duration::from_millis(100)),
         );
         assert!(
             result.is_err(),
@@ -3309,8 +3391,13 @@ mod tests {
             }
             seen
         });
-        env.restore_connections_on(&alt, restore_sidecar.as_ref(), 0, Duration::from_secs(2))
-            .expect("restore");
+        env.restore_connections_on(
+            &alt,
+            restore_sidecar.as_ref(),
+            0,
+            CallDeadline::after(Duration::from_secs(2)),
+        )
+        .expect("restore");
         let seen = responder.join().expect("responder");
         assert_eq!(seen.len(), 1, "only the bound DBC is re-allocated");
         assert_eq!(dbc_alt.connection_id().get(), 42);
@@ -3393,8 +3480,12 @@ mod tests {
             (free_rc, seen)
         });
 
-        let restored =
-            env.restore_connections_on(&alt, restore_sidecar.as_ref(), 0, Duration::from_secs(2));
+        let restored = env.restore_connections_on(
+            &alt,
+            restore_sidecar.as_ref(),
+            0,
+            CallDeadline::after(Duration::from_secs(2)),
+        );
         done_tx.send(()).unwrap_or(());
         let (free_rc, seen) = responder.join().expect("responder");
         assert_eq!(
@@ -3464,8 +3555,13 @@ mod tests {
             seen
         });
 
-        env.restore_connections_on(&alt, restore_sidecar.as_ref(), 0, Duration::from_secs(2))
-            .expect("restore");
+        env.restore_connections_on(
+            &alt,
+            restore_sidecar.as_ref(),
+            0,
+            CallDeadline::after(Duration::from_secs(2)),
+        )
+        .expect("restore");
         done_tx.send(()).unwrap_or(());
         let seen = responder.join().expect("responder");
         assert_eq!(seen.len(), 1, "a live DBC restore sends only alloc_connect");
@@ -3517,7 +3613,12 @@ mod tests {
         });
 
         let (_, restored) = env
-            .restore_connections_on(&alt, sidecar.as_ref(), 0, Duration::from_secs(2))
+            .restore_connections_on(
+                &alt,
+                sidecar.as_ref(),
+                0,
+                CallDeadline::after(Duration::from_secs(2)),
+            )
             .expect("restore");
         assert_eq!(restored, vec![(dbc_id.get(), 42)]);
         assert_eq!(dbc.connection_id().get(), 42);
@@ -3727,8 +3828,12 @@ mod tests {
             assert_eq!(alloc_env.request_id, 6);
             responder_sidecar_c.dispatch_for_test(response(alloc_env.request_id, operation(true)));
         });
-        let result =
-            env.install_reopened_sidecar_on(&session_c, sidecar_c, 5, Duration::from_millis(200));
+        let result = env.install_reopened_sidecar_on(
+            &session_c,
+            sidecar_c,
+            5,
+            CallDeadline::after(Duration::from_millis(200)),
+        );
         assert!(result.is_ok(), "reopen installs the sidecar");
         drop(result);
         responder_c.join().expect("C responder");
@@ -3987,8 +4092,8 @@ mod tests {
         let mut transport_plan = plan();
         transport_plan.idle_timeout = Some(Duration::from_millis(25));
         session.install_sidecar(sidecar, transport_plan, 0);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while session.has_sidecar() && Instant::now() < deadline {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while session.has_sidecar() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(

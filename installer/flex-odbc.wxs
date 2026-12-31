@@ -15,7 +15,6 @@
     <Property Id="TRANSPORTTOKENFILE" Secure="yes" />
     <Property Id="TRANSPORTTLSCERT" Secure="yes" />
     <Property Id="TRANSPORTTLSKEY" Secure="yes" />
-    <Property Id="TRANSPORTMAXCALLMS" Secure="yes" />
     <Property Id="SIDECARLAUNCEXECUTABLE" Secure="yes" />
     <Property Id="SIDECARLAUNCHARGS" Secure="yes" />
     <Property Id="SIDECARLAUNCHTIMEOUTMS" Secure="yes" />
@@ -125,8 +124,6 @@
         <Control Id="CertEdit" Type="Edit" X="255" Y="174" Width="225" Height="16" Property="TRANSPORTTLSCERT" DisableCondition="LAUNCHMODE" EnableCondition="NOT LAUNCHMODE" />
         <Control Id="KeyLabel" Type="Text" X="255" Y="194" Width="225" Height="12" Text="Client key file (optional with token):" DisableCondition="LAUNCHMODE" EnableCondition="NOT LAUNCHMODE" />
         <Control Id="KeyEdit" Type="Edit" X="255" Y="206" Width="225" Height="16" Property="TRANSPORTTLSKEY" DisableCondition="LAUNCHMODE" EnableCondition="NOT LAUNCHMODE" />
-        <Control Id="MaxCallLabel" Type="Text" X="255" Y="226" Width="225" Height="12" Text="Max call time (ms, optional, default 300000):" DisableCondition="LAUNCHMODE" EnableCondition="NOT LAUNCHMODE" />
-        <Control Id="MaxCallEdit" Type="Edit" X="255" Y="238" Width="225" Height="16" Property="TRANSPORTMAXCALLMS" DisableCondition="LAUNCHMODE" EnableCondition="NOT LAUNCHMODE" />
 
         <Control Id="Back" Type="PushButton" X="310" Y="363" Width="56" Height="17" Text="Back">
           <Publish Event="NewDialog" Value="InstallDirDlg" />
@@ -138,14 +135,13 @@
           <Publish Property="TRANSPORTTOKENFILE" Value="{}" Order="2" Condition="LAUNCHMODE" />
           <Publish Property="TRANSPORTTLSCERT" Value="{}" Order="3" Condition="LAUNCHMODE" />
           <Publish Property="TRANSPORTTLSKEY" Value="{}" Order="4" Condition="LAUNCHMODE" />
-          <Publish Property="TRANSPORTMAXCALLMS" Value="{}" Order="5" Condition="LAUNCHMODE" />
-          <Publish Property="SIDECARLAUNCEXECUTABLE" Value="{}" Order="6" Condition="NOT LAUNCHMODE" />
-          <Publish Property="SIDECARLAUNCHARGS" Value="{}" Order="7" Condition="NOT LAUNCHMODE" />
-          <Publish Property="SIDECARLAUNCHTIMEOUTMS" Value="{}" Order="8" Condition="NOT LAUNCHMODE" />
-          <Publish Property="SIDECARIDLETIMEOUTMS" Value="{}" Order="9" Condition="NOT LAUNCHMODE" />
-          <Publish Event="DoAction" Value="ValidateConfigUI" Order="10" />
-          <Publish Event="SpawnDialog" Value="ValidationErrorDlg" Order="11" Condition="UIERROR" />
-          <Publish Event="NewDialog" Value="VerifyReadyDlg" Order="12" Condition="CONFIGVALID = 1" />
+          <Publish Property="SIDECARLAUNCEXECUTABLE" Value="{}" Order="5" Condition="NOT LAUNCHMODE" />
+          <Publish Property="SIDECARLAUNCHARGS" Value="{}" Order="6" Condition="NOT LAUNCHMODE" />
+          <Publish Property="SIDECARLAUNCHTIMEOUTMS" Value="{}" Order="7" Condition="NOT LAUNCHMODE" />
+          <Publish Property="SIDECARIDLETIMEOUTMS" Value="{}" Order="8" Condition="NOT LAUNCHMODE" />
+          <Publish Event="DoAction" Value="ValidateConfigUI" Order="9" />
+          <Publish Event="SpawnDialog" Value="ValidationErrorDlg" Order="10" Condition="UIERROR" />
+          <Publish Event="NewDialog" Value="VerifyReadyDlg" Order="11" Condition="CONFIGVALID = 1" />
         </Control>
         <Control Id="Cancel" Type="PushButton" X="434" Y="363" Width="56" Height="17" Cancel="yes" Text="Cancel">
           <Publish Event="EndDialog" Value="Exit" />
@@ -331,10 +327,7 @@
       <Component Id="RemoteTlsKey" Guid="*" Bitness="always64" Condition="TRANSPORTENDPOINT AND TRANSPORTTLSKEY">
         <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportTlsKey" Type="string" Value="[TRANSPORTTLSKEY]" KeyPath="yes" />
       </Component>
-      <Component Id="RemoteMaxCall" Guid="*" Bitness="always64" Condition="TRANSPORTENDPOINT AND TRANSPORTMAXCALLMS">
-        <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportMaxCallMs" Type="string" Value="[TRANSPORTMAXCALLMS]" KeyPath="yes" />
-      </Component>
-      <Component Id="RemoveRemoteMaxCall" Guid="D4E5F6A7-4444-4555-8666-777788889999" Bitness="always64" Condition="TRANSPORTENDPOINT AND NOT TRANSPORTMAXCALLMS">
+      <Component Id="RemoveRemoteMaxCall" Guid="D4E5F6A7-4444-4555-8666-777788889999" Bitness="always64" Condition="TRANSPORTENDPOINT">
         <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportMaxCallMs" />
       </Component>
 

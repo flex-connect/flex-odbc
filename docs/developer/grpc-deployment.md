@@ -148,16 +148,18 @@ behaves exactly as before.
 The Windows installer (`.\scripts\build-installer.ps1`, see
 [BUILD.md](../../BUILD.md#windows-installer)) writes the same driver key and
 `ODBC Drivers` entry as `.\scripts\build-sdk.ps1 -Register`. Remote mode takes
-`TRANSPORTENDPOINT`, `TRANSPORTTOKENFILE`, `TRANSPORTTLSCERT`,
-`TRANSPORTTLSKEY`, and `TRANSPORTMAXCALLMS`; the host verifies the server
+`TRANSPORTENDPOINT`, `TRANSPORTTOKENFILE`, `TRANSPORTTLSCERT`, and
+`TRANSPORTTLSKEY`; the host verifies the server
 certificate against the endpoint host, so the installer writes no
 `TransportTlsServerName` and no `TransportIdleTimeoutMs` (the driver defaults
-apply). Launch mode takes `SIDECARLAUNCEXECUTABLE`, optional
+apply). `TRANSPORTMAXCALLMS` is retired (ADR 0044): the installer removes a
+stale `TransportMaxCallMs` value. Launch mode takes `SIDECARLAUNCEXECUTABLE`, optional
 `SIDECARLAUNCHARGS`, `SIDECARLAUNCHTIMEOUTMS`, and `SIDECARIDLETIMEOUTMS`. The
 installer validates the mode, endpoint, credential pair, launch arguments (no
 `--bind`/`-bind`, no `{port}`), file paths, and driver name before writing the
-registry, and removes the stale pre-gRPC values, the retired `SidecarLaunch`,
-and the other mode's values. It installs no sidecar, DSN, or 32-bit binary.
+registry, and removes the stale pre-gRPC values, the retired `SidecarLaunch`
+and `TransportMaxCallMs`, and the other mode's values. It installs no sidecar,
+DSN, or 32-bit binary.
 
 ### Trust roots and private CAs
 

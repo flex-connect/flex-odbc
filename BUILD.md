@@ -239,14 +239,15 @@ password on the `signtool` command line would be visible to other processes, so
 The installer writes the same driver key as `.\scripts\build-sdk.ps1 -Register`
 under `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<DRIVERNAME>` (default `flex-odbc`) and
 the `ODBC Drivers` entry. Remote mode uses `TRANSPORTENDPOINT`,
-`TRANSPORTTOKENFILE`, `TRANSPORTTLSCERT`, `TRANSPORTTLSKEY`, and
-`TRANSPORTMAXCALLMS`; the host verifies the server certificate against the
+`TRANSPORTTOKENFILE`, `TRANSPORTTLSCERT`, and `TRANSPORTTLSKEY`; the host
+verifies the server certificate against the
 endpoint host, so the installer writes no `TransportTlsServerName` and no
 `TransportIdleTimeoutMs` (the driver defaults apply). Launch mode uses
 `SIDECARLAUNCEXECUTABLE`, optional `SIDECARLAUNCHARGS`,
 `SIDECARLAUNCHTIMEOUTMS`, and `SIDECARIDLETIMEOUTMS`. The installer removes the
 stale pre-gRPC values (`SidecarCommand`, `TransportType`, `IpcTimeoutMs`,
-`TransportTlsCa`), the retired `SidecarLaunch`, and the other mode's values,
+`TransportTlsCa`), the retired `SidecarLaunch` and `TransportMaxCallMs`, and
+the other mode's values,
 matching `Get-DriverValueRemovals` in `scripts/build-sdk.ps1`. Validation runs
 before any registry write and aborts with a message naming the offending
 property when the mode is missing or ambiguous, the endpoint is invalid, a

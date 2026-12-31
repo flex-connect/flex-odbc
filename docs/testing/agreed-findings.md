@@ -205,7 +205,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   `cargo test -p flex-odbc-perf -- --test-threads=1`, and `scripts/gate.ps1`
   and the CI `Build (debug)` job's clippy pass include `flex-odbc-perf`.
 
-### Q7 — low — `Q-TAUT` — `code-path` — open
+### Q7 — low — `Q-TAUT` — `code-path` — resolved
 
 - **Evidence.** `tools/perf/src/report.rs:1569` (`#[ignore = "requires the
   checked-in Java/H2 baseline committed after implementation"]`);
@@ -221,7 +221,14 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   DLL) or document them as manual.
 - **Scope.** One reviewable PR (`tools/perf/src/report.rs`,
   `tools/perf/tests/mock_acceptance.rs`, `.github/workflows/ci.yml`).
-- **Status.** open.
+- **Status.** resolved (2026-12-30, task Q7). Fixture commit `fef05ac5`
+  removed the `#[ignore]` from `report.rs::java_h2_baseline_is_valid`, so CI's
+  `Perf benchmark tests` step runs it, and made
+  `mock_acceptance.rs::fetch_scan_rows` free the statement before
+  `SQLDisconnect`. `dll_transport_parity` stays `#[ignore]` and now fails when
+  `FLEX_ODBC_DLL` is unset; CI's `Unit tests` job downloads the
+  `flex-odbc-debug-binaries` artifact from `Build (debug)` and runs the parity
+  test with `FLEX_ODBC_DLL` pointed at `flex_odbc_test.dll`.
 
 ### Q8 — low — `Q-ISOLATION` — `code-path` — resolved
 
