@@ -27,7 +27,8 @@ roles, opened by the operator.
 - Counts: **12 accepted, 0 rejected, 0 disputed, 0 withdrawn** (12 new this
   run)
 - Cumulative: **1 carried open (W9), 8 closed this run (W1–W6, W8, W10;
-  W5 closed with residual tracked as W9/W21), 12 new (W11–W22), 0 disputed**
+  W5 closed with residual tracked as W9/W21), 12 new (W11–W22), 0 disputed;
+  W7 closed 2026-12-30 by task W7**
 - Prior G7 intake re-verified: G7-22, G7-1, G7-23 still open (see Grok review
   intake)
 - Grok review reconciliation (2026-12-27): `.local/grok-reviews/07-agentic-ai-workflow-review.md`
@@ -294,13 +295,15 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Scope: one PR (event-table docs, plus an emit-or-remove decision in
   `scripts/queue-runner.ps1` if chosen).
 - Status: fixed (2026-12-30, task W7): `docs/queue-progress.md` adds the
-  `sub-item-excluded` row (queue-control `-ExcludeSubItem`, operator/ready)
-  and the `implemented`/`reviewed` rows (architect `-Checkpoint` stage
-  transitions), documents the reader-only legacy `runner-reloaded` boundary,
-  and confirms the `blocked` row covers the attempts-exhausted status-only
-  block (`Block-Exhausted` and stale-claim reclaim); `docs/queue-lanes.md`
-  notes the legacy `runner-reloaded` boundary in the identical-delivery guard.
-  No code change.
+  `sub-item-excluded` row (queue-control `-ExcludeSubItem`, operator/ready),
+  the `implemented`/`reviewed` rows (architect `-Checkpoint` stage
+  transitions), and the `codeowners-merge-refused`, `fixture-freeze-blocked`,
+  and `reviewer-tree-violation` rows; documents the reader-only legacy
+  `runner-reloaded` boundary; and confirms the `blocked` row covers the
+  attempts-exhausted status-only block (`Block-Exhausted`, stale-claim
+  reclaim, `Set-TaskFailure`, and the delivery failure path).
+  `docs/queue-lanes.md` notes the legacy `runner-reloaded` boundary in the
+  identical-delivery guard. No code change.
 - Queued as: task W7 (branch `feat/w7-event-table-residual`, lane 2); the task
   chooses the docs-only reconcile (remove the writerless event) rather than
   adding a code writer.
