@@ -1414,6 +1414,7 @@ function Invoke-GateSelfTests {
     $cargoCacheUses = ([regex]::Matches($ciText, '\./\.github/actions/cargo-cache\b')).Count
     $cargoCacheJobInputsOk = $true
     $cargoCacheInputDetail = ''
+    $cargoCacheInlineOk = $true
     foreach ($spec in @(
             @{ Job = 'build_debug'; Save = 'true'; Target = 'debug'; TestDll = 'true' },
             @{ Job = 'build_release'; Save = 'true'; Target = 'release'; TestDll = $null },
@@ -1424,6 +1425,7 @@ function Invoke-GateSelfTests {
             @{ Job = 'samples_rust'; Save = $null; Target = 'debug'; TestDll = 'true' },
             @{ Job = 'perf'; Save = $null; Target = 'release'; TestDll = $null })) {
         $block = [string](Get-CiYamlJobBlock $ciText $spec.Job)
+        if ($block -match 'actions/cache') { $cargoCacheInlineOk = $false }
         $use = Get-CiActionUseBlock $block './.github/actions/cargo-cache'
         if (-not $use) { $cargoCacheJobInputsOk = $false; $cargoCacheInputDetail = "missing use in $($spec.Job)"; break }
         $actualSave = Get-CiActionWithValue $use 'save'
@@ -1438,7 +1440,6 @@ function Invoke-GateSelfTests {
             break
         }
     }
-    $cargoCacheInlineOk = $ciText -notmatch 'actions/cache'
     Assert-Gate 'ci-cargo-cache-action' ($cargoCacheActionOk -and ($cargoCacheUses -eq 8) -and $cargoCacheJobInputsOk -and $cargoCacheInlineOk) ("action=$cargoCacheActionOk uses=$cargoCacheUses per_job=$cargoCacheJobInputsOk ($cargoCacheInputDetail) no_inline=$cargoCacheInlineOk")
 
     # CI8: samples_rust uses the staged rust-sidecar.exe instead of rebuilding.

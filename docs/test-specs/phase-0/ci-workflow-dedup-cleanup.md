@@ -151,7 +151,10 @@ Out of scope:
   - `client-simulator`, `abi_test`, `conformance`, `samples_rust`:
     `target: debug`, `test-dll: 'true'`.
   - `perf`: `target: release`.
-- No inline `dtolnay/rust-toolchain` or `actions/cache` remains in `ci.yml`.
+- No inline `dtolnay/rust-toolchain` remains in `ci.yml`. No cargo-cache
+  consumer job (`build_debug`, `build_release`, `unit_test`, `client-simulator`,
+  `abi_test`, `conformance`, `samples_rust`, `perf`) uses `actions/cache`
+  inline; `dependency_scan` keeps its CI9 `actions/cache` step.
 
 ### CI8 — samples_rust uses the debug artifact
 
@@ -207,8 +210,9 @@ by the tester. Hermetic: reads repository files only.
   cache blocks (path, key, restore-keys, `target == 'debug'`/`'release'`,
   `test-dll == 'true'` adding `target/test-dll`), and `save == 'true'` choosing
   `actions/cache` vs `actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9`;
-  `ci.yml` has 8 uses with the per-job inputs above and no inline
-  `actions/cache`.
+  `ci.yml` has 8 uses with the per-job inputs above; none of those 8 consumer
+  jobs uses `actions/cache` inline (`dependency_scan`'s CI9 cache step is
+  allowed).
 - `ci-samples-rust-uses-artifact`: `samples_rust` has no `Build Rust sample`
   step and no `cargo build -p flex-odbc-rust-sample`; it copies
   `artifacts\rust-sidecar.exe` to `target\debug\rust-sidecar.exe` and keeps
@@ -227,8 +231,8 @@ by the tester. Hermetic: reads repository files only.
 Red before implementation: `scripts/restrict-launch-dacl.ps1`,
 `.github/actions/install-rust/action.yml`, and
 `.github/actions/cargo-cache/action.yml` are absent; `ci.yml` still has inline
-`dtolnay/rust-toolchain`, inline `actions/cache`, inline
-`SetAccessRuleProtection` in `unit_test`/`conformance` and in
+`dtolnay/rust-toolchain`, inline `actions/cache` in the eight cargo-cache
+consumer jobs, inline `SetAccessRuleProtection` in `unit_test`/`conformance` and in
 `stage-binaries/action.yml`; `dependency_scan` has no `cargo-deny-cache`;
 `samples_rust` still runs `Build Rust sample`; `samples_csharp` still builds
 `SqlServerBaseline.csproj`. Green after the coder implements the changes.
@@ -243,7 +247,7 @@ maps to one gate self-test ID:
 |---|---|---|
 | CI6 — shared DACL script extracted; unit_test/conformance/stage-binaries call it; no inline block | `ci-dacl-script-extracted` | `.\scripts\gate.ps1 -SelfTest` |
 | CI7 — `install-rust` composite action; 10 uses in ci.yml; no inline dtolnay | `ci-install-rust-action` | `.\scripts\gate.ps1 -SelfTest` |
-| CI7 — `cargo-cache` composite action; 8 uses with per-job inputs; no inline actions/cache | `ci-cargo-cache-action` | `.\scripts\gate.ps1 -SelfTest` |
+| CI7 — `cargo-cache` composite action; 8 uses with per-job inputs; no inline `actions/cache` in those 8 jobs | `ci-cargo-cache-action` | `.\scripts\gate.ps1 -SelfTest` |
 | CI8 — samples_rust copies the staged `rust-sidecar.exe` instead of rebuilding | `ci-samples-rust-uses-artifact` | `.\scripts\gate.ps1 -SelfTest` |
 | CI9 — dependency_scan caches `cargo-deny` binary keyed by version | `ci-cargo-deny-cache` | `.\scripts\gate.ps1 -SelfTest` |
 | CI10 — samples_csharp no longer builds `SqlServerBaseline.csproj` | `ci-samples-csharp-no-baseline-build` | `.\scripts\gate.ps1 -SelfTest` |
