@@ -40,7 +40,7 @@ use super::connection::Connection;
 use super::finish_dbc;
 use super::ids::WireConnId;
 use super::info::{post_info_error, txn_capable_value};
-use super::lock;
+use super::{PoisonFlag, lock};
 
 /// A driver-configuration failure discovered while allocating an environment.
 ///
@@ -432,6 +432,9 @@ pub struct Environment {
     /// Establishes a sidecar client from a connection plan.
     connector: Arc<dyn SidecarConnector>,
     diags: DiagSink,
+    /// Whether a caught panic or recovered lock poison made this handle
+    /// unusable (G5-5).
+    poisoned: PoisonFlag,
     /// The OAuth2 seams captured when the environment was allocated.
     seams: Seams,
 }
@@ -464,8 +467,20 @@ impl Environment {
             sessions: Mutex::new(BTreeMap::new()),
             connector,
             diags: DiagSink::new(),
+            poisoned: PoisonFlag::default(),
             seams,
         }
+    }
+
+    /// Mark this environment unusable after a caught panic or recovered lock
+    /// poison.
+    pub(crate) fn poison(&self) {
+        self.poisoned.poison();
+    }
+
+    /// Whether this environment was poisoned.
+    pub(crate) fn is_poisoned(&self) -> bool {
+        self.poisoned.is_poisoned()
     }
 
     pub(crate) fn default_session(&self) -> Arc<Session> {

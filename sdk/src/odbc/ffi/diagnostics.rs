@@ -5,7 +5,7 @@ use crate::odbc::handles::{self, HandleObject};
 use crate::odbc::*;
 use crate::platform::encode_ansi;
 
-use super::common::{DbcCtx, DescCtx, EnvCtx, StmtCtx, guard_with_handle};
+use super::common::{DbcCtx, DescCtx, EnvCtx, StmtCtx, guard_with_handle_allow_poisoned};
 use super::strings::{
     write_bytes, write_output_string_whole_chars_short, write_wide_output_string,
     write_wide_output_string_bytes,
@@ -159,7 +159,7 @@ pub unsafe extern "system" fn SQLGetDiagRec(
         handle_type,
         handle,
         || {
-            guard_with_handle(handle_type, handle, || {
+            guard_with_handle_allow_poisoned(handle_type, handle, || {
                 let Some(return_code) = with_diags(handle_type, handle, |object| {
                     let diags = object.diags();
                     if rec_number < 1 {
@@ -229,7 +229,7 @@ pub unsafe extern "system" fn SQLGetDiagRecW(
         handle_type,
         handle,
         || {
-            guard_with_handle(handle_type, handle, || {
+            guard_with_handle_allow_poisoned(handle_type, handle, || {
                 let Some(return_code) = with_diags(handle_type, handle, |object| {
                     let diags = object.diags();
                     if rec_number < 1 {
@@ -291,7 +291,7 @@ pub unsafe extern "system" fn SQLGetDiagField(
         handle_type,
         handle,
         || {
-            guard_with_handle(handle_type, handle, || {
+            guard_with_handle_allow_poisoned(handle_type, handle, || {
                 let Some(return_code) = with_diags(handle_type, handle, |object| {
                     get_diag_field(
                         object,
@@ -570,7 +570,7 @@ pub unsafe extern "system" fn SQLGetDiagFieldW(
         handle_type,
         handle,
         || {
-            guard_with_handle(handle_type, handle, || {
+            guard_with_handle_allow_poisoned(handle_type, handle, || {
                 let Some(return_code) = with_diags(handle_type, handle, |object| {
                     get_diag_field_w(
                         object,

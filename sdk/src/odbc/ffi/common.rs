@@ -1,7 +1,7 @@
 //! Panic firewalls, attribute reply mapping, and request helpers shared by the
 //! entrypoints.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{UnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,71 +12,146 @@ use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::error::OdbcError;
 use crate::odbc::handles::{self, HandleObject};
 use crate::odbc::*;
+use crate::sync::take_poison_recovered;
 
 use super::catalog::OdbcText;
 
+/// Write `message` as a `HY000` diagnostic on the handle type's sink.
+fn set_handle_diag(handle_type: SQLSMALLINT, object: &HandleObject, message: &str) {
+    let diags = match (handle_type, object) {
+        (SQL_HANDLE_ENV, HandleObject::Env(env)) => Some(env.diags()),
+        (SQL_HANDLE_DBC, HandleObject::Dbc(dbc)) => Some(dbc.diags()),
+        (SQL_HANDLE_STMT, HandleObject::Stmt(stmt)) => Some(stmt.diags()),
+        (SQL_HANDLE_DESC, HandleObject::Desc(desc)) => Some(desc.diags()),
+        _ => None,
+    };
+    if let Some(diags) = diags {
+        diags.set(SqlState::GeneralError, 0, message);
+    }
+}
+
+/// Poison the handle the caller used and record a `HY000` diagnostic on it.
+fn poison_handle(handle_type: SQLSMALLINT, handle: SQLHANDLE, message: &str) -> SQLRETURN {
+    if let Some(id) = handles::from_handle(handle)
+        && let Some(object) = handles::get(id)
+    {
+        object.poison();
+        set_handle_diag(handle_type, &object, message);
+    }
+    SQL_ERROR
+}
+
 /// Panic firewall for the FFI boundary.
-pub(super) fn guard(body: impl FnOnce() -> SQLRETURN) -> SQLRETURN {
-    match catch_unwind(AssertUnwindSafe(body)) {
-        Ok(return_code) => return_code,
+pub(super) fn guard(body: impl FnOnce() -> SQLRETURN + UnwindSafe) -> SQLRETURN {
+    let _ = take_poison_recovered();
+    match catch_unwind(body) {
+        Ok(return_code) => {
+            if take_poison_recovered() {
+                SQL_ERROR
+            } else {
+                return_code
+            }
+        }
         Err(_) => SQL_ERROR,
     }
 }
 
 /// Panic firewall for a non-ODBC export that returns its own value.
 #[cfg(feature = "test-trust-roots")]
-pub(super) fn guard_value<T>(fallback: T, body: impl FnOnce() -> T) -> T {
-    match catch_unwind(AssertUnwindSafe(body)) {
-        Ok(value) => value,
+pub(super) fn guard_value<T>(fallback: T, body: impl FnOnce() -> T + UnwindSafe) -> T {
+    let _ = take_poison_recovered();
+    match catch_unwind(body) {
+        Ok(value) => {
+            if take_poison_recovered() {
+                fallback
+            } else {
+                value
+            }
+        }
         Err(_) => fallback,
     }
 }
 
 /// Panic firewall for a non-ODBC export that returns nothing.
 #[cfg(feature = "test-trust-roots")]
-pub(super) fn guard_unit(body: impl FnOnce()) {
-    drop(catch_unwind(AssertUnwindSafe(body)));
+pub(super) fn guard_unit(body: impl FnOnce() + UnwindSafe) {
+    let _ = take_poison_recovered();
+    drop(catch_unwind(body));
+    let _ = take_poison_recovered();
 }
 
 /// Panic firewall that also records a diagnostic on the handle the caller used.
 ///
 /// Without this, a panic would return `SQL_ERROR` while a following
-/// `SQLGetDiagRec` reported `SQL_NO_DATA`.
+/// `SQLGetDiagRec` reported `SQL_NO_DATA`. A caught panic or a recovered lock
+/// poison poisons the handle so a later call cannot reuse broken state.
 pub(super) fn guard_with_handle(
     handle_type: SQLSMALLINT,
     handle: SQLHANDLE,
-    body: impl FnOnce() -> SQLRETURN,
+    body: impl FnOnce() -> SQLRETURN + UnwindSafe,
 ) -> SQLRETURN {
-    let gate = {
-        let object = handles::from_handle(handle).and_then(handles::get);
-        crate::odbc::async_exec::gate_and_poll(handle_type, object.as_ref())
-    };
-    if let Some(return_code) = gate {
+    let _ = take_poison_recovered();
+    let object = handles::from_handle(handle).and_then(handles::get);
+    if let Some(object) = object.as_ref()
+        && object.is_poisoned()
+    {
+        set_handle_diag(
+            handle_type,
+            object,
+            "Internal error: the handle is unusable after a caught panic",
+        );
+        return SQL_ERROR;
+    }
+    if let Some(return_code) = crate::odbc::async_exec::gate_and_poll(handle_type, object.as_ref())
+    {
         return return_code;
     }
-    match catch_unwind(AssertUnwindSafe(body)) {
-        Ok(return_code) => return_code,
-        Err(_) => {
-            if let Some(id) = handles::from_handle(handle)
-                && let Some(object) = handles::get(id)
-            {
-                let diags = match (handle_type, &object) {
-                    (SQL_HANDLE_ENV, HandleObject::Env(env)) => Some(env.diags()),
-                    (SQL_HANDLE_DBC, HandleObject::Dbc(dbc)) => Some(dbc.diags()),
-                    (SQL_HANDLE_STMT, HandleObject::Stmt(stmt)) => Some(stmt.diags()),
-                    (SQL_HANDLE_DESC, HandleObject::Desc(desc)) => Some(desc.diags()),
-                    _ => None,
-                };
-                if let Some(diags) = diags {
-                    diags.set(
-                        SqlState::GeneralError,
-                        0,
-                        "Internal error: a panic was caught at the ODBC boundary",
-                    );
-                }
+    match catch_unwind(body) {
+        Ok(return_code) => {
+            if take_poison_recovered() {
+                poison_handle(
+                    handle_type,
+                    handle,
+                    "Internal error: a handle lock was poisoned by a caught panic",
+                )
+            } else {
+                return_code
             }
-            SQL_ERROR
         }
+        Err(_) => poison_handle(
+            handle_type,
+            handle,
+            "Internal error: a panic was caught at the ODBC boundary",
+        ),
+    }
+}
+
+/// Panic firewall for teardown and diagnostic reads that must still run on a
+/// poisoned handle.
+///
+/// The entry poison gate is skipped and a recovered lock poison in the body
+/// does not change the return code. A caught panic still poisons the handle.
+pub(super) fn guard_with_handle_allow_poisoned(
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE,
+    body: impl FnOnce() -> SQLRETURN + UnwindSafe,
+) -> SQLRETURN {
+    let _ = take_poison_recovered();
+    let object = handles::from_handle(handle).and_then(handles::get);
+    if let Some(return_code) = crate::odbc::async_exec::gate_and_poll(handle_type, object.as_ref())
+    {
+        return return_code;
+    }
+    match catch_unwind(body) {
+        Ok(return_code) => {
+            let _ = take_poison_recovered();
+            return_code
+        }
+        Err(_) => poison_handle(
+            handle_type,
+            handle,
+            "Internal error: a panic was caught at the ODBC boundary",
+        ),
     }
 }
 
@@ -305,7 +380,23 @@ pub(super) use crate::odbc::response::{
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use crate::sync::MutexExt;
+
     use super::*;
+
+    /// Poison `mutex` by panicking while holding its lock.
+    fn poison_mutex(mutex: &Mutex<i32>) {
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _guard = mutex.lock_recover();
+                panic!("poison the lock");
+            }))
+            .is_err()
+        );
+    }
 
     #[test]
     fn guard_converts_panics_to_sql_error() {
@@ -327,6 +418,115 @@ mod tests {
         assert_eq!(records[0].state_str(), "HY000");
 
         assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn poisoned_handle_rejects_guard_with_handle_without_running_the_body() {
+        let env = handles::alloc_env();
+        let handle = handles::to_handle(env.get());
+
+        assert_eq!(
+            guard_with_handle(SQL_HANDLE_ENV, handle, || panic!("boom")),
+            SQL_ERROR
+        );
+        assert!(handles::get_env(env).expect("env").is_poisoned());
+
+        let ran = AtomicBool::new(false);
+        let return_code = guard_with_handle(SQL_HANDLE_ENV, handle, || {
+            ran.store(true, Ordering::Relaxed);
+            SQL_SUCCESS
+        });
+        assert_eq!(return_code, SQL_ERROR);
+        assert!(!ran.load(Ordering::Relaxed), "the body must not run");
+
+        let records = handles::get_env(env).expect("env").diags().records();
+        assert_eq!(records[0].state_str(), "HY000");
+        assert_eq!(
+            records[0].message,
+            "Internal error: the handle is unusable after a caught panic"
+        );
+
+        assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn guard_with_handle_allow_poisoned_still_runs_on_a_poisoned_handle() {
+        let env = handles::alloc_env();
+        let handle = handles::to_handle(env.get());
+        handles::get_env(env).expect("env").poison();
+
+        let ran = AtomicBool::new(false);
+        let return_code = guard_with_handle_allow_poisoned(SQL_HANDLE_ENV, handle, || {
+            ran.store(true, Ordering::Relaxed);
+            SQL_SUCCESS_WITH_INFO
+        });
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+        assert!(ran.load(Ordering::Relaxed));
+
+        assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn sql_free_handle_frees_a_poisoned_environment() {
+        let (_temp, handle) = {
+            use crate::config::test_support::TestDriverKey;
+            let key = TestDriverKey::empty();
+            let mut handle: SQLHANDLE = std::ptr::null_mut();
+            // SAFETY: `handle` is writable and the input handle is null.
+            assert_eq!(
+                unsafe {
+                    crate::odbc::ffi::SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &mut handle)
+                },
+                SQL_SUCCESS
+            );
+            (key, handle)
+        };
+        let id = handles::from_handle(handle).expect("handle");
+        handles::get(id).expect("object").poison();
+
+        // SAFETY: the environment handle is live and poisoned.
+        assert_eq!(
+            unsafe { crate::odbc::ffi::SQLFreeHandle(SQL_HANDLE_ENV, handle) },
+            SQL_SUCCESS
+        );
+        assert!(handles::get(id).is_none());
+    }
+
+    #[test]
+    fn recovered_lock_poison_in_guard_with_handle_poisons_the_handle() {
+        let env = handles::alloc_env();
+        let handle = handles::to_handle(env.get());
+        let mutex = Mutex::new(0);
+        poison_mutex(&mutex);
+
+        let return_code = guard_with_handle(SQL_HANDLE_ENV, handle, || {
+            assert_eq!(*mutex.lock_recover(), 0);
+            SQL_SUCCESS
+        });
+        assert_eq!(return_code, SQL_ERROR);
+        assert!(handles::get_env(env).expect("env").is_poisoned());
+        let records = handles::get_env(env).expect("env").diags().records();
+        assert_eq!(records[0].state_str(), "HY000");
+        assert_eq!(
+            records[0].message,
+            "Internal error: a handle lock was poisoned by a caught panic"
+        );
+
+        assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn recovered_lock_poison_in_guard_returns_sql_error() {
+        let mutex = Mutex::new(0);
+        poison_mutex(&mutex);
+
+        let return_code = guard(|| {
+            assert_eq!(*mutex.lock_recover(), 0);
+            SQL_SUCCESS
+        });
+        assert_eq!(return_code, SQL_ERROR);
+        // The recovery is consumed by the firewall.
+        assert!(!take_poison_recovered());
     }
 
     #[test]

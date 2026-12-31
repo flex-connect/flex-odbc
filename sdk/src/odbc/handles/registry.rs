@@ -40,6 +40,27 @@ impl HandleObject {
             HandleObject::Desc(desc) => desc.diags(),
         }
     }
+
+    /// Mark the object this token resolves to unusable after a caught panic or
+    /// recovered lock poison.
+    pub fn poison(&self) {
+        match self {
+            HandleObject::Env(env) => env.poison(),
+            HandleObject::Dbc(dbc) => dbc.poison(),
+            HandleObject::Stmt(stmt) => stmt.poison(),
+            HandleObject::Desc(desc) => desc.poison(),
+        }
+    }
+
+    /// Whether the object this token resolves to was poisoned.
+    pub fn is_poisoned(&self) -> bool {
+        match self {
+            HandleObject::Env(env) => env.is_poisoned(),
+            HandleObject::Dbc(dbc) => dbc.is_poisoned(),
+            HandleObject::Stmt(stmt) => stmt.is_poisoned(),
+            HandleObject::Desc(desc) => desc.is_poisoned(),
+        }
+    }
 }
 
 /// A hasher for the monotonic `usize` handle tokens. Every lookup keys on the

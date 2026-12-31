@@ -58,10 +58,28 @@ pub use statement::{
     TablePrivilegeFilters, UNKNOWN_ROW_COUNT,
 };
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::sync::MutexExt;
+
+/// Whether a handle is unusable after a caught panic or a recovered lock
+/// poison (G5-5).
+#[derive(Default)]
+pub(crate) struct PoisonFlag(AtomicBool);
+
+impl PoisonFlag {
+    /// Mark the handle poisoned.
+    pub(crate) fn poison(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    /// Whether the handle has been poisoned.
+    pub(crate) fn is_poisoned(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
 
 /// The fixed host deadline for notification-only teardown frees (`free_stmt`,
 /// and the `disconnect`/`free_connect` pair sent while freeing a DBC).
@@ -72,7 +90,8 @@ use crate::sync::MutexExt;
 pub(crate) const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Lock a mutex, recovering from poisoning instead of panicking across the FFI
-/// boundary.
+/// boundary. Recovery is reported to the FFI firewall so the handle is
+/// poisoned instead of reused.
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock_recover()
 }

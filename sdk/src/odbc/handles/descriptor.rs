@@ -113,6 +113,9 @@ pub struct Descriptor {
     /// an ARD or an explicitly allocated application descriptor uses it.
     bookmark: Mutex<BookmarkRecordFields>,
     diags: DiagSink,
+    /// Whether a caught panic or recovered lock poison made this handle
+    /// unusable (G5-5).
+    poisoned: super::PoisonFlag,
 }
 /// Whether a successful record-field write is a type or type-attribute change
 /// that clears the record's effective `SQL_DESC_DATA_PTR` (the reference's
@@ -142,6 +145,7 @@ impl Descriptor {
             header: Mutex::new(HeaderFields::defaults(DescriptorRole::Implicit(kind))),
             bookmark: Mutex::new(BookmarkRecordFields::default()),
             diags: DiagSink::new(),
+            poisoned: super::PoisonFlag::default(),
         }
     }
 
@@ -155,7 +159,19 @@ impl Descriptor {
             header: Mutex::new(HeaderFields::defaults(DescriptorRole::Explicit)),
             bookmark: Mutex::new(BookmarkRecordFields::default()),
             diags: DiagSink::new(),
+            poisoned: super::PoisonFlag::default(),
         }
+    }
+
+    /// Mark this descriptor unusable after a caught panic or recovered lock
+    /// poison.
+    pub(crate) fn poison(&self) {
+        self.poisoned.poison();
+    }
+
+    /// Whether this descriptor was poisoned.
+    pub(crate) fn is_poisoned(&self) -> bool {
+        self.poisoned.is_poisoned()
     }
 
     pub fn kind(&self) -> Option<DescriptorKind> {

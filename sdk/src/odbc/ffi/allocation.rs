@@ -6,7 +6,9 @@ use crate::odbc::handles;
 use crate::odbc::*;
 use crate::sidecar::env_handshake_deadline;
 
-use super::common::{DbcCtx, EnvCtx, StmtCtx, finish, guard_with_handle};
+use super::common::{
+    DbcCtx, EnvCtx, StmtCtx, finish, guard_with_handle, guard_with_handle_allow_poisoned,
+};
 use super::statement::{executing_gate, notify_free_stmt};
 
 #[cfg(test)]
@@ -257,7 +259,7 @@ pub unsafe extern "system" fn SQLFreeHandle(
         handle_type,
         handle,
         || {
-            guard_with_handle(handle_type, handle, || {
+            guard_with_handle_allow_poisoned(handle_type, handle, || {
                 free_handle_impl(handle_type, handle)
             })
         },

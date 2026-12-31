@@ -86,7 +86,7 @@ Re-verified against the current tree. No ID renumbered, reused, or dropped.
 | G5-2 | accepted-partial | still open (informational count) | Dialog path fixed (G5-3/G5-4/G5-13); remaining ~30 panic sites unchanged (`connect.rs`, `result_set.rs`, `launcher.rs`, `setup_engine/engine.rs`, `provider.rs`). |
 | G5-3 | accepted+tasked | fixed | `window_proc` wraps `dispatch_message` in `catch_unwind` (`dialog.rs:3222-3224`); #772 (`5c663bb2`). |
 | G5-4 | accepted+tasked | fixed | Panic path clears `GWLP_USERDATA` and destroys (`dialog.rs:3234-3237`); `DialogWindowGuard::cleanup` clears before destroy (`:1755-1756`); `clear_user_data_and_destroy` (`:1778-1802`); #772. |
-| G5-5 | accepted-partial (low) | still open (hardening) | `AssertUnwindSafe` (`common.rs:20,29,38,57`) and poison-recovering locks (`handles/mod.rs:63-65`) unchanged; no concrete broken-handle state. |
+| G5-5 | accepted-partial (low) | fixed | Per-handle poison flag on ENV/DBC/STMT/DESC (statement poisons its implicit descriptors); poisoned-lock recovery is reported to the panic firewall, which poisons the handle and rejects later calls with `HY000`; `SQLFreeHandle`, `SQLFreeStmt(SQL_DROP)`, and the diagnostic reads stay available; `AssertUnwindSafe` removed from `common.rs`; fixed 2026-12-31, task `G5-5`. |
 | G5-6 | accepted (informational) | still open (informational) | Recovery after `catch_unwind` at `common.rs:60-77` and `setup/src/ffi.rs:64-76`; `post_installer_error` (`installer.rs:120-131`) has no panic path beyond allocation abort. |
 | G5-7 | sound | still sound | `post_close` only `PostMessageW` (`platform/windows.rs:863-870`). |
 | G5-8 | sound | still sound | Null→empty, `SQL_NTS` only negative, 1 MiB cap (`ffi/strings.rs:9-116`; `setup/src/ffi.rs:144-230`). |
@@ -375,14 +375,18 @@ Both are dev-only and low; neither blocks the host driver.
 
 ### Hardening and informational (no task)
 
-- **G5-5 — 1.5 — accepted-partial (low).** **Status (2026-12-26): still open
-  (hardening).** `AssertUnwindSafe` (`common.rs:48`) and poison-recovering locks
-  (`handles/mod.rs:45`) are real, but every protected mutation is a plain field
-  write and the `unreachable!` arms key on a constructor-set enum
-  (`result_set.rs:1009-1193`), so no concrete broken-handle state is reachable;
-  an optional `poisoned` flag is hardening.
+- **G5-5 — 1.5 — accepted-partial (low).** **Status (2026-12-31): fixed (task
+  `G5-5`).** Each ENV/DBC/STMT/DESC handle carries a poison flag (a statement
+  also poisons its four implicit descriptors). `sync.rs` reports a recovered
+  lock poison on the current thread, and the FFI panic firewall poisons the
+  handle and rejects later calls with `HY000` instead of reusing possibly
+  inconsistent state; teardown (`SQLFreeHandle`, `SQLFreeStmt(SQL_DROP)`) and
+  the diagnostic reads still run on a poisoned handle. `AssertUnwindSafe` is
+  removed from `common.rs` (`guard*` require `UnwindSafe`); the async worker
+  poisons the statement on panic and keeps `AssertUnwindSafe` because its
+  generic body is not `UnwindSafe`.
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 3 (matched;
-  still open).
+  fixed 2026-12-31, task `G5-5`).
 - **G5-6 — 1.6 — accepted (informational).** **Status (2026-12-26): still open
   (informational).** `common.rs:50-70` and `setup/src/ffi.rs:69-79` run recovery
   after `catch_unwind`; `DiagSink::set` (`diag.rs:52-56`) can only fail by
@@ -498,7 +502,8 @@ Both are dev-only and low; neither blocks the host driver.
 | G5-3, G5-4, G5-13, G5-14, G5-19, G5-20, G5-22, G5-24, G5-28 | `10-ffi-abi-safety` — covered, fixed |
 | G5-2 (dialog path), G5-25, G5-26 (headless class test) | `10-ffi-abi-safety` — covered, fixed |
 | G5-23, G5-29 | `10-transport-runtime` (extend, lane 1) — fixed; G5-23 residual owned by memory M8 |
-| G5-5, G5-6, G5-11, G5-15 | no task — hardening/informational |
+| G5-5 | fixed (2026-12-31, task `G5-5`) — per-handle poison flag; lock-poison recovery reported to the panic firewall |
+| G5-6, G5-11, G5-15 | no task — hardening/informational |
 | G5-12 | fixed (2026-12-28, task `refactor-g5-12-nts-scan-cap`) — `SQL_NTS` scan capped at `buffer_length` |
 | G5-17 | fixed (2026-12-29, task `G5-17`) — parent teardown and child allocation serialized under the registry lock; FFI window closed and `SQLDisconnect` teardown atomic |
 | G5-21 | by design — Windows-only |
@@ -527,8 +532,9 @@ Both are dev-only and low; neither blocks the host driver.
 4. **G5-23 + G5-29** in `10-transport-runtime` (pin, join, task firewall).
    **Fixed (#753, #785); G5-23 residual owned by memory M8.**
 5. The hardening items (G5-5, G5-6, G5-11) last, as a separate
-   pointer-safety PR when the statement/binding work is quiet. **Still open;
-   G5-12 fixed (2026-12-28, task `refactor-g5-12-nts-scan-cap`).**
+   pointer-safety PR when the statement/binding work is quiet. **G5-5 fixed
+   (2026-12-31, task `G5-5`); G5-6, G5-11 still open; G5-12 fixed
+   (2026-12-28, task `refactor-g5-12-nts-scan-cap`).**
 
 ## Recurring FFI audit
 
@@ -566,7 +572,7 @@ did not address, listed below).
 |---|---|---|---|
 | Minor 1 | Low | G5-11 (open) | Uneven alignment; Grok adds sites including `ffi/complete_async.rs:82,87` and `result_set.rs:2335`. |
 | Minor 2 | Low | G5-12 (fixed, `refactor-g5-12-nts-scan-cap`) | `SQL_NTS` parameter scan capped at `BufferLength`. |
-| Minor 3 | Low | G5-5 (open, hardening) | Poison recovery reuses state after a caught panic. |
+| Minor 3 | Low | G5-5 (fixed, `G5-5`) | Poison recovery reuses state after a caught panic; per-handle poison flag, recovered lock poison poisons the handle. |
 | Minor 4 | Low | G5-6 (open, informational) | Panic recovery runs outside the firewall. |
 | Minor 5 | Low | G5-17 (fixed, `G5-17`) | Check-then-remove race in `free`; parent teardown and child allocation serialized under the registry lock; FFI window closed and `SQLDisconnect` teardown atomic. |
 | Minor 6 | Low | G5-21 (by design) | `SQLWCHAR` is `u16`. |
@@ -577,7 +583,8 @@ G5-3, G5-4, G5-13, G5-14, G5-19, G5-20, G5-24, G5-28, G5-29 fixed; G5-22
 fixed with gap M1 (A3); G5-23 mostly fixed with gap M2 (A4); G5-12 fixed
 (2026-12-28, task `refactor-g5-12-nts-scan-cap`); G5-17 fixed
 (2026-12-29, task `G5-17`; FFI window closed and `SQLDisconnect` teardown
-atomic); G5-5, G5-6, G5-11, G5-21 still open;
+atomic); G5-5 fixed (2026-12-31, task `G5-5`; per-handle poison flag and
+lock-poison reporting to the panic firewall); G5-6, G5-11, G5-21 still open;
 G5-1, G5-8, G5-9, G5-16, G5-18 sound;
 G5-10 sound by contract (Grok Minor 9 references the fetch path's `wrapping_*`
 math); G5-25 confirmed (both export tests run in CI). Grok does not address

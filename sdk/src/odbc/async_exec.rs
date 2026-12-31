@@ -109,9 +109,25 @@ where
         .name("flex-odbc-async".to_owned())
         .spawn(move || {
             let _worker = WorkerGuard::enter();
+            let _ = crate::sync::take_poison_recovered();
+            // `F` is not bounded `UnwindSafe`; the statement is poisoned when a
+            // panic escapes the body, so no broken state is reused.
             let return_code = match catch_unwind(AssertUnwindSafe(body)) {
-                Ok(return_code) => return_code,
+                Ok(return_code) => {
+                    if crate::sync::take_poison_recovered() {
+                        worker_stmt.poison();
+                        worker_stmt.diags().set(
+                            SqlState::GeneralError,
+                            0,
+                            "Internal error: a handle lock was poisoned by a caught panic",
+                        );
+                        SQL_ERROR
+                    } else {
+                        return_code
+                    }
+                }
                 Err(_) => {
+                    worker_stmt.poison();
                     worker_stmt.diags().set(
                         SqlState::GeneralError,
                         0,

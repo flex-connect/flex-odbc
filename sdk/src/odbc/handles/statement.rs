@@ -937,6 +937,9 @@ pub struct Statement {
     /// The statement-level asynchronous operation in flight, if any.
     async_op: Mutex<Option<AsyncOperation>>,
     diags: DiagSink,
+    /// Whether a caught panic or recovered lock poison made this handle
+    /// unusable (G5-5).
+    poisoned: super::PoisonFlag,
 }
 
 /// Which in-flight state an [`InFlightGuard`] wraps.
@@ -1010,7 +1013,27 @@ impl Statement {
             closed_after_execute: AtomicBool::new(false),
             async_op: Mutex::new(None),
             diags: DiagSink::new(),
+            poisoned: super::PoisonFlag::default(),
         }
+    }
+
+    /// Mark this statement and its four implicit descriptors unusable after a
+    /// caught panic or recovered lock poison.
+    pub(crate) fn poison(&self) {
+        self.poisoned.poison();
+        self.ard.poison();
+        self.apd.poison();
+        self.ird.poison();
+        self.ipd.poison();
+    }
+
+    /// Whether this statement or any of its implicit descriptors was poisoned.
+    pub(crate) fn is_poisoned(&self) -> bool {
+        self.poisoned.is_poisoned()
+            || self.ard.is_poisoned()
+            || self.apd.is_poisoned()
+            || self.ird.is_poisoned()
+            || self.ipd.is_poisoned()
     }
 
     /// Whether this statement has an asynchronous operation in flight.

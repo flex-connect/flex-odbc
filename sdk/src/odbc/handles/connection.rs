@@ -27,7 +27,7 @@ use super::env::Environment;
 use super::finish_dbc;
 use super::ids::{DbcId, WireConnId};
 use super::statement::Statement;
-use super::{post_info_error, txn_capable_value};
+use super::{PoisonFlag, post_info_error, txn_capable_value};
 
 pub struct Connection {
     env: Arc<Environment>,
@@ -72,6 +72,9 @@ pub struct Connection {
     /// later connect attempt replaces it.
     identity: Mutex<ConnectionIdentity>,
     diags: DiagSink,
+    /// Whether a caught panic or recovered lock poison made this handle
+    /// unusable (G5-5).
+    poisoned: PoisonFlag,
 }
 
 /// The lifecycle state of a connection handle.
@@ -239,7 +242,19 @@ impl Connection {
             pre_connect_attributes: Mutex::new(Vec::new()),
             identity: Mutex::new(ConnectionIdentity::default()),
             diags: DiagSink::new(),
+            poisoned: PoisonFlag::default(),
         }
+    }
+
+    /// Mark this connection unusable after a caught panic or recovered lock
+    /// poison.
+    pub(crate) fn poison(&self) {
+        self.poisoned.poison();
+    }
+
+    /// Whether this connection was poisoned.
+    pub(crate) fn is_poisoned(&self) -> bool {
+        self.poisoned.is_poisoned()
     }
 
     /// The session this connection is bound to, if explicitly bound.
