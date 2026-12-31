@@ -839,12 +839,14 @@ as rows.
 
 ### Script self-tests
 
-The CI job `scripts_selftest` (name `Script self-tests`, `windows-latest`,
-PowerShell 7) runs when the `changes` job reports `scripts=true`: a pull
-request or push that touches `scripts/*`, and the weekly schedule. It discovers
+The CI jobs `queue_runner_selftest` (name `Queue runner self-tests`) and
+`scripts_selftest` (name `Script self-tests`, kept as a required check) run
+in parallel on `windows-latest` with PowerShell 7 when the `changes` job
+reports `scripts=true`: a pull request or push that touches `scripts/*`, and
+the weekly schedule. `queue_runner_selftest` discovers
 every `-SelfTest*` switch declared in `scripts/queue-runner.ps1`'s param block
 (including `-SelfTestSplit`) and requires `-SelfTestFixtureFreeze` among them,
-then runs
+then runs every switch. `scripts_selftest` runs
 `scripts/test.ps1 -SelfTestJobTimeout`, `scripts/queue-proposer.ps1 -SelfTest`,
 `scripts/queue-control.ps1 -SelfTest`, `scripts/check-fixture-freeze.ps1
 -SelfTest`, `scripts/pr-state.ps1 -SelfTest`,
@@ -856,7 +858,8 @@ file sets `Severity = @('Error','Warning')` and lists each excluded rule with
 a reason comment. The job must return no analyzer findings.
 
 `scripts_selftest` is a required check on `main`, added to branch protection
-after its first green run. The local gate does not run these self-tests; run
+after its first green run. The local gate runs the same queue-runner and
+script self-tests; run
 the commands in `docs/ai-assisted-development.md` §10.2 or the job's list
 directly.
 
@@ -1170,7 +1173,8 @@ batch and do not start another reviewer pass; medium or higher findings, and
 pre-checks concurrently with the Rust build (the test suite runs after the docs
 checks finish), skips the Rust gate for
 a docs-only or scripts-only diff (scripts-only runs the CI script self-tests;
-`-Full` forces the full gate), and reuses a prior green Rust tier when only
+`-Full` forces the full gate), runs the fixture-freeze check among its docs
+checks, and reuses a prior green Rust tier when only
 documentation or scripts changed since that green tree, and logs the reuse.
 The cache `.local/gate-last-green.json` records per-tier results under
 `tiers.rust` (with the top-level fields as a fallback); any Rust-surface path

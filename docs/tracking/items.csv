@@ -1,13 +1,8 @@
 id,kind,state,track,priority,effort,date,title,task,pr,plan,updated
-CI1,issue,open,ci,high,M,2026-12-31,ci.yml docs-only classification ignores Rust-read docs,,,,2026-12-31
-CI2,issue,open,ci,high,S,2026-12-31,Unit tests waits on Build (debug) only for a 9 s parity step,,,,2026-12-31
-CI3,issue,open,ci,high,S,2026-12-31,Perf benchmark tests (204-236 s) run inside the critical Unit tests job,,,,2026-12-31
-CI4,issue,open,ci,medium,S,2026-12-31,gate.ps1 never runs check-fixture-freeze.ps1,,,,2026-12-31
-CI5,issue,open,ci,medium,S,2026-12-31,Four CI jobs lack timeout-minutes,,,,2026-12-31
+W43,issue,open,workflow,medium,M,2026-12-31,doc-consistency assertions live in the Rust test tier and read agent/developer markdown as test data,,,,2026-12-31
 G8-30,grooming,open,architecture,medium,L,2026-12-27,core flows need the ABI plus gRPC to test,,,PT-22,2026-12-27
 DEF-2026-12-24-perf-ci-stage2-compare-enforce,def,open,ci,medium,M,2026-12-24,CI perf job Stage 2 compare/enforce landed; Stage 3 required-check promotion remains,,,,2026-12-27
 CI10,issue,open,ci,low,S,2026-12-31,"samples_csharp builds tools/sqlserver-baseline, unreferenced by sample tests",,,,2026-12-31
-CI11,issue,open,ci,low,S,2026-12-31,Script self-tests (369 s) become near-critical after CI2/CI3,,,,2026-12-31
 CI6,issue,open,ci,low,S,2026-12-31,Launch-directory DACL block duplicated in two jobs,,,,2026-12-31
 CI7,issue,open,ci,low,M,2026-12-31,Cargo cache restore duplicated 7x; Install Rust 10x,,,,2026-12-31
 CI8,issue,open,ci,low,S,2026-12-31,samples_rust rebuilds rust-sidecar.exe already in the debug artifact,,,,2026-12-31
@@ -25,6 +20,7 @@ DEF-2026-12-29-q3-queued-cancel-observable-race,def,deferred,cross-cutting,low,S
 DEF-2026-12-26-token-opt-compaction-window,def,deferred,tooling,low,S,2026-12-26,compaction window 256000 -> 192000/160000 decision waits for a week of per-model usage data,,,,2026-12-27
 DEF-2026-12-26-token-opt-per-invocation-reasoning,def,deferred,tooling,low,S,2026-12-26,`CLAUDE_CODE_DISABLE_THINKING=1` trial on the `triage`/`pr-followup` labels waits for per-model usage data and preset verification,,,,2026-12-27
 DEF-2026-12-26-token-opt-usage-open-questions,def,deferred,tooling,low,S,2026-12-26,"token-optimization open questions 1-3, 9, and 10 wait for a week of per-model usage data",,,,2026-12-27
+CI1,issue,resolved,ci,high,M,2026-12-31,ci.yml docs-only classification ignores Rust-read docs,,,,2026-12-31
 FL2,issue,resolved,flaky-tests,high,S,2026-12-29,Flaky ABI tests DM tier registers a truncated TransportEndpoint from a partial sidecar listening line,,#1101,,2026-12-29
 W34,issue,resolved,workflow,high,M,2026-12-29,"runner delivery guard and conflict repair fail on catch-up merges, behind branches, and denied git merge",,#1072,,2026-12-29
 FL1,issue,resolved,flaky-tests,high,S,2026-12-28,Flaky launch_echoed_launch_material_is_redacted_in_the_diagnostic ABI test reports Timeout instead of NotReady,FL1,,,2026-12-28
@@ -45,6 +41,8 @@ P20,issue,resolved,performance,high,S,2026-12-27,A static cursor requests a page
 Q1,issue,resolved,testing,high,M,2026-12-27,Deadline tests assert elapsed bounds only 1–1.8x the deadline,,,PT-30,2026-12-29
 S10,issue,resolved,security,high,S,2026-12-27,"A gRPC `DeadlineExceeded` maps to fatal `IpcError::Protocol`, so a timed-out call shuts the session down",,,PT-01,2026-12-28
 W23,issue,resolved,workflow,high,L,2026-12-27,workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift,,,"PT-06, PT-21",2026-12-29
+CI4,issue,resolved,ci,medium,S,2026-12-31,gate.ps1 never runs check-fixture-freeze.ps1,,,,2026-12-31
+CI5,issue,resolved,ci,medium,S,2026-12-31,Four CI jobs lack timeout-minutes,,,,2026-12-31
 W40,issue,resolved,workflow,medium,S,2026-12-30,queue-monitor wakes every 60 seconds and re-reads refill-strategy.md on every refill pass; backlog-dashboard wrapper cannot choose its bind host,,,,2026-12-30
 W41,issue,resolved,workflow,medium,M,2026-12-30,delivery crash on an unpushed branch and triage workflow traps block a reviewed task,,,,2026-12-30
 W42,issue,resolved,workflow,medium,S,2026-12-30,reviewed checkpoint accepted without the implemented checkpoint,,,,2026-12-30
@@ -106,6 +104,7 @@ W13,issue,resolved,workflow,medium,M,2026-12-27,`Get-TriageGatePlan` docs-only m
 W14,issue,resolved,workflow,medium,M,2026-12-27,`Get-PrFollowUpDeniedTools` misses `MultiEdit`/`NotebookEdit` and `git worktree`,,,PT-20,2026-12-30
 W15,issue,resolved,workflow,medium,M,2026-12-27,`Wait-ForChecks` has no general failed-run rerun,,,PT-20,2026-12-30
 W25,issue,resolved,workflow,medium,L,2026-12-27,risky-path list for the second-family trigger misses security paths,,,"PT-06, PT-21",2026-12-30
+CI11,issue,resolved,ci,low,S,2026-12-31,Script self-tests (369 s) become near-critical after CI2/CI3,,,,2026-12-31
 DOC1,issue,resolved,docs,low,S,2026-12-28,"Repository folder layout is undocumented for several top-level and docs folders, slowing agent navigation",,,,2026-12-30
 A1,issue,resolved,ffi,low,M,2026-12-27,dm-proxy's 57 exports have no `catch_unwind` firewall,,,PT-26,2026-12-28
 A2,issue,resolved,ffi,low,M,2026-12-27,"dm-proxy forwards every export through a variadic `fn(usize, ...) -> isize` transmute",,,PT-26,2026-12-28
@@ -592,6 +591,8 @@ DEF-2026-12-01-sql-server-reports-source-byte-indicator,def,resolved,odbc,,,2026
 DEF-2026-12-01-sqlfetch-advances-the-cursor-but-cannot,def,resolved,cross-cutting,,,2026-12-01,SQLFetch advances the cursor but cannot return column data,,,,2026-12-27
 DEF-2026-12-01-sqlfetch-sqlgetdata-conflate-never-execu,def,resolved,cross-cutting,,,2026-12-01,SQLFetch/SQLGetData conflate never-executed and executed-without-result,,,,2026-12-27
 DEF-2026-12-01-sqlgetdata-partial-reads-use-cp-acp-byte,def,resolved,odbc,,,2026-12-01,SQLGetData partial reads use CP_ACP byte offsets,,,,2026-12-27
+CI2,issue,wontfix,ci,high,S,2026-12-31,Unit tests waits on Build (debug) only for a 9 s parity step,,,,2026-12-31
+CI3,issue,wontfix,ci,high,S,2026-12-31,Perf benchmark tests (204-236 s) run inside the critical Unit tests job,,,,2026-12-31
 G10,grooming,wontfix,docs,low,S,2026-12-27,open.md condensed format omits `- Task:`/`- PR:`,,,,2026-12-30
 G2,grooming,wontfix,tooling,low,S,2026-12-27,stale-DEF warning for `DEF-2026-12-21-longvarchar-200kb-capture-uses-text-type`,,,,2026-12-30
 G3,grooming,wontfix,tooling,low,S,2026-12-27,stale-DEF warning for `DEF-2026-12-24-perf-ci-stage2-compare-enforce`,,,,2026-12-30

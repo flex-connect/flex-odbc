@@ -43,7 +43,7 @@ SDK crate for the in-process mode and loads the built DLL with
 `odbc32` when asked. The crate is a workspace member so
 `cargo run -p flex-odbc-perf` works from the repository root.
 `scripts/gate.ps1` and the CI `Build (debug)` job's clippy pass include
-`flex-odbc-perf`, and the CI `Unit tests` job runs
+`flex-odbc-perf`, and the CI `Perf tests` job runs
 `cargo test -p flex-odbc-perf -- --test-threads=1`. Both
 `cargo test --workspace` invocations in `scripts/test.ps1` still pass
 `--exclude flex-odbc-perf`; CI still builds the crate and runs a bounded mock
@@ -247,7 +247,7 @@ SDK, `libloading`, and `odbc32`. The mock bench mode is test-only.
 `tools/perf` is a workspace member: `scripts/gate.ps1` and the CI
 `Build (debug)` job's clippy pass include `flex-odbc-perf`; both
 `cargo test --workspace` invocations in `scripts/test.ps1` still pass
-`--exclude flex-odbc-perf`; and the CI `Unit tests` job runs
+`--exclude flex-odbc-perf`; and the CI `Perf tests` job runs
 `cargo test -p flex-odbc-perf -- --test-threads=1`. CI still builds the crate
 and runs a bounded mock smoke run.
 
