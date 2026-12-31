@@ -77,7 +77,8 @@ Out of scope:
   `timeout-minutes`; the other 13 jobs set one.
 - Observed: A hung sample job holds the run for up to the 360-minute default.
 - Expected: Every job sets `timeout-minutes`.
-- Needed: Add `timeout-minutes` (10 for `changes`, 20-30 for the samples).
+- Needed: Add `timeout-minutes` sized from CI run history (1 for `changes`,
+  5 for the samples).
 
 ### CI11 — Script self-tests (369 s) become near-critical after CI2/CI3
 
@@ -126,7 +127,7 @@ Out of scope:
 ### CI3 — Perf benchmark tests run in their own job
 
 - Add a new job `perf_tests` (name `Perf tests`) with `needs: changes`, the same
-  docs-only/schedule `if`, `runs-on: windows-latest`, `timeout-minutes: 20`,
+  docs-only/schedule `if`, `runs-on: windows-latest`, `timeout-minutes: 10`,
   checkout, Install Rust, Cargo deps cache, Cargo debug target cache, and step
   `Perf benchmark tests` running
   `cargo test -p flex-odbc-perf -- --test-threads=1`.
@@ -143,10 +144,10 @@ Out of scope:
 
 ### CI5 — Every job sets timeout-minutes
 
-- Add `timeout-minutes: 10` to `changes`.
-- Add `timeout-minutes: 30` to `samples_rust`, `samples_csharp`, `samples_java`.
+- Add `timeout-minutes: 1` to `changes`.
+- Add `timeout-minutes: 5` to `samples_rust`, `samples_csharp`, `samples_java`.
 - Every job in ci.yml must set `timeout-minutes` (including the new `perf_tests`
-  and `queue_runner_selftest` jobs).
+  and `queue_runner_selftest` jobs, both `timeout-minutes: 10`).
 
 ### CI11 — Script self-tests split into two parallel jobs
 
@@ -159,7 +160,7 @@ Out of scope:
     PSScriptAnalyzer.
 - Both `needs: changes`, both use
   `if: ${{ !cancelled() && (needs.changes.outputs.scripts == 'true' || needs.changes.result != 'success') }}`,
-  `runs-on: windows-latest`, `timeout-minutes: 20`, checkout.
+  `runs-on: windows-latest`, `timeout-minutes: 10`, checkout.
 - Update the `gate.ps1` `Get-ScriptSelfTestPlan` comment to name both jobs (the
   plan still runs both sets; the 27-command count is unchanged).
 
@@ -190,8 +191,8 @@ is edited by the tester. Hermetic: reads repository files only.
   `cargo test -p flex-odbc-perf -- --test-threads=1`; `unit_test` has no
   `Perf benchmark tests`.
 - `ci-jobs-timeout-minutes`: every job block under `jobs:` has
-  `timeout-minutes: <int>`; `changes` is 10; `samples_rust`/`samples_csharp`/
-  `samples_java` are 20-30.
+  `timeout-minutes: <int>`; `changes` is 1; `samples_rust`/`samples_csharp`/
+  `samples_java` are 5; `perf_tests` and `queue_runner_selftest` are 10.
 - `ci-selftest-jobs-split`: `scripts_selftest` has no
   `queue-runner.ps1`/`-SelfTestCheckWait`, keeps `Run script self-tests`/
   `PSScriptAnalyzer`/`check-secrets.ps1`/python self-tests;
@@ -227,7 +228,7 @@ maps to one gate self-test ID:
 | CI2 — `Perf DLL transport parity` moved to `abi_test` against `artifacts\flex_odbc_test.dll` | `ci-perf-dll-parity-in-abi-tests` | `.\scripts\gate.ps1 -SelfTest` |
 | CI3 — `perf_tests` job runs the perf benchmarks; `unit_test` no longer does | `ci-perf-tests-own-job` | `.\scripts\gate.ps1 -SelfTest` |
 | CI4 — `Get-DocsCheckPlan` includes `fixture-freeze` with `-PrBase $MergeBase`; count 9 and name present | `gate-docs-check-fixture-freeze` | `.\scripts\gate.ps1 -SelfTest` |
-| CI5 — every job sets `timeout-minutes`; `changes` 10; sample jobs 20-30 | `ci-jobs-timeout-minutes` | `.\scripts\gate.ps1 -SelfTest` |
+| CI5 — every job sets `timeout-minutes`; `changes` 1; sample jobs 5; `perf_tests` and `queue_runner_selftest` 10 | `ci-jobs-timeout-minutes` | `.\scripts\gate.ps1 -SelfTest` |
 | CI11 — queue-runner self-tests split into `queue_runner_selftest`; `scripts_selftest` keeps script/python/PSScriptAnalyzer | `ci-selftest-jobs-split` | `.\scripts\gate.ps1 -SelfTest` |
 
 ## Verification commands

@@ -1250,15 +1250,17 @@ function Invoke-GateSelfTests {
             $missingTimeout += $ciJobName
         }
     }
-    $changesTimeoutOk = $ciTimeouts.ContainsKey('changes') -and $ciTimeouts['changes'] -eq 10
+    $changesTimeoutOk = $ciTimeouts.ContainsKey('changes') -and $ciTimeouts['changes'] -eq 1
     $samplesTimeoutOk = $true
     foreach ($sampleJob in @('samples_rust', 'samples_csharp', 'samples_java')) {
-        if (-not $ciTimeouts.ContainsKey($sampleJob) -or $ciTimeouts[$sampleJob] -lt 20 -or $ciTimeouts[$sampleJob] -gt 30) {
+        if (-not $ciTimeouts.ContainsKey($sampleJob) -or $ciTimeouts[$sampleJob] -ne 5) {
             $samplesTimeoutOk = $false
         }
     }
+    $perfTimeoutOk = $ciTimeouts.ContainsKey('perf_tests') -and $ciTimeouts['perf_tests'] -eq 10
+    $queueSelfTimeoutOk = $ciTimeouts.ContainsKey('queue_runner_selftest') -and $ciTimeouts['queue_runner_selftest'] -eq 10
     $sampleTimeouts = (@('samples_rust', 'samples_csharp', 'samples_java') | ForEach-Object { "$_=$($ciTimeouts[$_])" }) -join ','
-    Assert-Gate 'ci-jobs-timeout-minutes' (($ciJobNames.Count -gt 0) -and ($missingTimeout.Count -eq 0) -and $changesTimeoutOk -and $samplesTimeoutOk) ("missing timeout-minutes: " + ($missingTimeout -join ', ') + "; changes=$($ciTimeouts['changes']); $sampleTimeouts")
+    Assert-Gate 'ci-jobs-timeout-minutes' (($ciJobNames.Count -gt 0) -and ($missingTimeout.Count -eq 0) -and $changesTimeoutOk -and $samplesTimeoutOk -and $perfTimeoutOk -and $queueSelfTimeoutOk) ("missing timeout-minutes: " + ($missingTimeout -join ', ') + "; changes=$($ciTimeouts['changes']); $sampleTimeouts; perf_tests=$($ciTimeouts['perf_tests']); queue_runner_selftest=$($ciTimeouts['queue_runner_selftest'])")
 
     $scriptsSelfSplitOk = ($ciScriptsSelfBlock -notmatch 'queue-runner\.ps1') -and
         ($ciScriptsSelfBlock -notmatch '-SelfTestCheckWait') -and
