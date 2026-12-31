@@ -1,4 +1,3 @@
-use super::tests::{connected_statement, free_connected_statement};
 use super::*;
 use crate::odbc::binding::{NUMERIC_SOURCE_PRECISION_DEFAULT, ParameterBinding};
 use crate::odbc::convert::types::{SQL_C_SLONG, SQL_INTEGER};
@@ -10,6 +9,35 @@ fn unaligned_ptr<T: Copy>(storage: &mut [u8], init: T) -> *mut T {
     let ptr = storage.as_mut_ptr().wrapping_add(1).cast::<T>();
     unsafe { ptr.write_unaligned(init) };
     ptr
+}
+
+/// A connected connection with one statement, so `SQLBindParameter` passes
+/// its connection gate.
+pub(super) fn connected_statement() -> (handles::EnvId, handles::DbcId, handles::StmtId) {
+    let env = handles::alloc_env();
+    let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+    handles::get_dbc(dbc).expect("dbc").mark_connected();
+    let stmt = handles::alloc_stmt(dbc).expect("stmt");
+    (env, dbc, stmt)
+}
+
+pub(super) fn free_connected_statement(
+    env: handles::EnvId,
+    dbc: handles::DbcId,
+    stmt: handles::StmtId,
+) {
+    assert_eq!(
+        handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt.get())),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+        SQL_SUCCESS
+    );
 }
 
 #[test]

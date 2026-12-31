@@ -1666,7 +1666,6 @@ pub unsafe extern "system" fn SQLParamData(
                     }
                     Some(handles::ParamDataOutcome::NeedData(token)) => {
                         // SAFETY: the output pointer was checked non-null above.
-                        // Unaligned writes tolerate a buffer that is not naturally aligned.
                         unsafe { value_ptr_ptr.write_unaligned(token as SQLPOINTER) };
                         // For an array execute, the processed pointer is the set
                         // needing data (ADR 0029).
@@ -1748,9 +1747,7 @@ unsafe fn streamed_param_data(
 ) -> SQLRETURN {
     match stmt.streamed_param_data_step() {
         handles::StreamedParamDataStep::Token { token, .. } => {
-            // SAFETY: the caller guarantees `value_ptr_ptr` is non-null and
-            // writable. Unaligned writes tolerate a buffer that is not
-            // naturally aligned.
+            // SAFETY: the caller guarantees `value_ptr_ptr` is non-null and writable.
             unsafe { value_ptr_ptr.write_unaligned(token as SQLPOINTER) };
             SQL_PARAM_DATA_AVAILABLE
         }
@@ -2134,8 +2131,7 @@ unsafe fn read_chunk_exact(
             "parameter text is longer than 1 MiB",
         ));
     }
-    // SAFETY: forwarded from the caller. Copying as bytes tolerates an
-    // unaligned pointer and does not form a zero-length `from_raw_parts`.
+    // SAFETY: forwarded from the caller; byte copy tolerates an unaligned pointer.
     Ok(unsafe { super::super::strings::copy_app_bytes(pointer, length) })
 }
 
@@ -2152,9 +2148,8 @@ unsafe fn read_nul_terminated(
     let mut length = 0usize;
     while length < parameter::MAX_PARAMETER_BYTES {
         // SAFETY: a NUL-terminated buffer is readable through its terminator.
-        let terminated =
-            (0..unit).all(|offset| unsafe { pointer.add(length + offset).read_unaligned() } == 0);
-        if terminated {
+        let done = (0..unit).all(|o| unsafe { pointer.add(length + o).read_unaligned() } == 0);
+        if done {
             // SAFETY: `length` readable bytes precede the terminator.
             return Ok(unsafe { super::super::strings::copy_app_bytes(pointer, length) });
         }
@@ -2886,7 +2881,6 @@ pub unsafe extern "system" fn SQLNumParams(
                 if !parameter_count_ptr.is_null() {
                     let rules = dbc.normalizer().scan_rules();
                     // SAFETY: the caller supplies a writable SQLSMALLINT output buffer.
-                    // Unaligned writes tolerate a buffer that is not naturally aligned.
                     unsafe {
                         parameter_count_ptr.write_unaligned(parameters::prepared_parameter_count(
                             stmt.prepared_query().as_deref(),
@@ -2996,20 +2990,15 @@ fn write_describe_param_outputs(
     }
     let parameter_size_ptr = outputs.parameter_size as *mut SQLULEN;
     if !parameter_size_ptr.is_null() {
+        let size = SQLULEN::try_from(metadata.column_size).unwrap_or(SQLULEN::MAX);
         // SAFETY: checked non-null above.
-        unsafe {
-            parameter_size_ptr
-                .write_unaligned(SQLULEN::try_from(metadata.column_size).unwrap_or(SQLULEN::MAX));
-        }
+        unsafe { parameter_size_ptr.write_unaligned(size) };
     }
     let decimal_digits_ptr = outputs.decimal_digits as *mut SQLSMALLINT;
     if !decimal_digits_ptr.is_null() {
+        let digits = SQLSMALLINT::try_from(metadata.decimal_digits).unwrap_or(SQLSMALLINT::MAX);
         // SAFETY: checked non-null above.
-        unsafe {
-            decimal_digits_ptr.write_unaligned(
-                SQLSMALLINT::try_from(metadata.decimal_digits).unwrap_or(SQLSMALLINT::MAX),
-            );
-        }
+        unsafe { decimal_digits_ptr.write_unaligned(digits) };
     }
     let nullable_ptr = outputs.nullable as *mut SQLSMALLINT;
     if !nullable_ptr.is_null() {

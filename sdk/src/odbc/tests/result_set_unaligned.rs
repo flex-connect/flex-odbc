@@ -1,6 +1,6 @@
-use super::tests::{positioned, text_result};
 use crate::odbc::convert::types::SQL_C_SLONG;
 use crate::odbc::diag::DiagSink;
+use crate::odbc::result_set::tests::{positioned, text_result};
 use crate::odbc::{SQL_NULL_DATA, SQL_SUCCESS, SQLLEN, SQLPOINTER};
 use flex_odbc_proto::{Cell, Page, Row};
 
@@ -55,6 +55,12 @@ fn get_data_length_or_indicator_tolerates_an_unaligned_pointer() {
 fn bind_offset_reads_an_unaligned_cell() {
     let mut storage = [0u8; std::mem::size_of::<isize>() + 1];
     let ptr = unaligned_ptr::<isize>(&mut storage, 8);
-    assert_eq!(unsafe { super::bind_offset(32, ptr as usize) }, 8);
-    assert_eq!(unsafe { super::bind_offset(0, ptr as usize) }, 0);
+    assert_eq!(
+        unsafe { crate::odbc::result_set::bind_offset(32, ptr as usize) },
+        8
+    );
+    assert_eq!(
+        unsafe { crate::odbc::result_set::bind_offset(0, ptr as usize) },
+        0
+    );
 }

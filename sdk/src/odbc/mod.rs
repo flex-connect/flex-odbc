@@ -32,6 +32,9 @@ pub mod info_error;
 pub mod parameters;
 pub mod response;
 pub mod result_set;
+#[cfg(test)]
+#[path = "tests/result_set_unaligned.rs"]
+mod result_set_unaligned;
 mod setup_glue;
 pub mod sql_normalize;
 pub mod sql_types;

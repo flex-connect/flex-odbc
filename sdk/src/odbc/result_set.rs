@@ -2413,8 +2413,7 @@ pub(crate) unsafe fn bind_offset(bind_type: SQLLEN, offset_pointer: usize) -> is
     if bind_type <= 0 || offset_pointer == 0 {
         return 0;
     }
-    // SAFETY: forwarded from the caller; an application bind-offset cell may
-    // be unaligned.
+    // SAFETY: forwarded from the caller; an application bind-offset cell may be unaligned.
     unsafe { (offset_pointer as *const isize).read_unaligned() }
 }
 
@@ -2880,11 +2879,7 @@ unsafe fn write_binary(
 }
 
 #[cfg(test)]
-#[path = "tests/result_set_unaligned.rs"]
-mod unaligned;
-
-#[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Arc;
 
     use flex_odbc_proto::{
@@ -3240,7 +3235,7 @@ mod tests {
         assert_eq!(result_set.cursor.read_state, None);
     }
 
-    pub(super) fn text_result(type_code: i32) -> ResultMeta {
+    pub(crate) fn text_result(type_code: i32) -> ResultMeta {
         ResultMeta {
             columns: vec![Column {
                 name: "value".to_owned(),
@@ -3265,7 +3260,7 @@ mod tests {
         }
     }
 
-    pub(super) fn positioned(result: ResultMeta, page: Page) -> ResultSet {
+    pub(crate) fn positioned(result: ResultMeta, page: Page) -> ResultSet {
         let mut result_set = ResultSet::new(result, page);
         assert_eq!(result_set.cursor.advance(), CursorStep::Row);
         result_set
