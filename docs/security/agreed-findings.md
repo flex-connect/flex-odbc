@@ -406,9 +406,10 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 
 ### S8 — low — policy fuzz-target list omits `sql_normalize`
 
-- Evidence: `docs/security-review.md:50-53` lists `protobuf` and `config`;
-  `.github/workflows/fuzz.yml:38-45` runs `protobuf`, `config`, and
-  `sql_normalize`; `fuzz/Cargo.toml` defines the three targets.
+- Evidence: `docs/security-review.md:53-56` listed `protobuf` and `config`;
+  `.github/workflows/fuzz.yml:48-49` runs `protobuf` only (the `config` and
+  `sql_normalize` targets need the Windows-only host crate); `fuzz/Cargo.toml`
+  defines the three targets.
 - Problem: the `sql_normalize` fuzz target added for G6-14 is not documented in
   the policy.
 - Smallest proposed fix: add `cargo +nightly fuzz run sql_normalize` to the
