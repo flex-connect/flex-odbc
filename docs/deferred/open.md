@@ -8,11 +8,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: NuGet and Maven sample dependencies have no CI vulnerability or license scan; Dependabot version updates cover them, and the GitHub security-updates setting needs operator confirmation.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-30-nuget-maven-dependency-scan-gap`
 
-### DEF-2026-12-29-sqlnumparams-bracketed-identifier-capture-deviation — SQLNumParams replay scenario prepare_marker_in_quoted_identifiers is a SQLSRV32 bracketed-identifier capture deviation — open
-- Function: SQLNumParams
-- Needed: Documented limitation: the host parser uses the SQLGetInfo default `"` identifier quote char, so `[name?column]` counts 1 marker; the frozen SQLSRV32 capture counts 0. The scenario source now uses `"name?column"`; re-capture is pending and the scenario stays in PENDING_REPLAY.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-29-sqlnumparams-bracketed-identifier-capture-deviation`
-
 ### DEF-2026-12-29-q3-queued-cancel-observable-race — Q3 queued-cancel tests poll state set before the queued marker is registered — open
 - Function: test-harness
 - Needed: The Q3 queued-cancel tests poll the executing flag or a cleared diagnostic, both set before `session.enqueue`; a preempted worker lets `SQLCancel` return `NoOperation` and the queued call proceeds. Closing the window needs a host-side post-enqueue observable or setting the state after enqueue.
