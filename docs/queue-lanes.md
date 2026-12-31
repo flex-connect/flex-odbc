@@ -1107,10 +1107,10 @@ restart writes a `triage` event with the reason and keeps the existing behavior:
 
 After the PR is submitted, the runner starts `task-architect` in follow-up mode
 with the PR number, the task record, the last CI conclusion, and a bounded
-failed-CI excerpt. The follow-up is capped at 10 minutes. The architect spawns
-`task-pr-watcher`, a read-only leaf that runs `scripts/pr-state.ps1` once
-(and `gh pr diff --name-only` only when asked for changed paths),
-and returns strict JSON:
+failed-CI excerpt. The follow-up is capped at 10 minutes. The architect runs
+`scripts/pr-state.ps1` once (and `gh pr diff --name-only` only when asked for
+changed paths), spawns `task-pr-watcher`, a read-only leaf with no shell, and
+passes it that output; the watcher returns strict JSON:
 
 ```json
 {"action":"merge|pending|repair|blocked|escalate",
@@ -1156,10 +1156,9 @@ State precedence is `merged > closed > conflict > failed > pending > green`.
 terminal state (`green`, `failed`, `conflict`, `closed`, `merged`), `3` when
 the budget expires while checks are still pending, `1` when `gh` fails or its
 output cannot be parsed, and `2` for invalid arguments. Exit code `3` still
-prints the pending JSON line. `task-pr-watcher` runs the helper once and
-returns that JSON. If a later operator change removes the watcher's shell
-(`docs/agent-changes/reviewer-readonly-hooks.md`), the architect runs the
-helper and passes the JSON instead.
+prints the pending JSON line. `task-pr-watcher` has no shell
+(`docs/agent-changes/reviewer-readonly-hooks.md`, applied in PR #1191); the
+architect runs the helper once and passes its JSON to the watcher.
 
 ## G3-3 runner reliability
 

@@ -2,7 +2,13 @@
 
 - Targets: `.claude/settings.json`, new `.claude/hooks/*.mjs`,
   `.claude/agents/*.md` frontmatter.
-- Status: open (operator-applied). A lane cannot write `.claude/**`.
+- Status: applied 2026-12-31 (PR #1191, `ca2a4bb1`): all five hooks, the
+  settings entries, and `maxTurns` on every agent are in the tree. Applied
+  against the then-current files where the draft was stale: section 6 deltas
+  applied instead of replacing `settings.json`; `maxTurns` 20 for
+  `queue-proposer`, 40 for `queue-repair`, 20 for `*-cartographer`, 30 for
+  `*-evaluator` for agents absent from the section 8 table. The sections below
+  are the proposal as written, not the current tree.
 - Contract: `docs/workflow/agreed-findings.md` G7-12, G7-13, G7-17.
 - Scope: add fast in-loop feedback (rustfmt after edits, `cargo check` on stop),
   turn budgets on every agent, a fail-closed primary-checkout shell-write guard

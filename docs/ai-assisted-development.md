@@ -353,7 +353,7 @@ the function PR.
 | `task-tester` | Spec, fixture, scenarios, capture | Capture and baseline tools | No | No | Implementation code, hand-edited expectations |
 | `task-coder` | Implementation and its tests | Tests and the gate | No | No | Expectations, baselines, specs, push/PR/merge |
 | `task-reviewer` | Nothing (read-only) | Reference fetch, read-only checks; the `block-reviewer-writes.mjs` hook denies shell writes | No | No | Any write |
-| `second-family-reviewer` | Nothing (read-only once applied) | Read-only checks; the `block-reviewer-writes.mjs` hook is pending the operator-applied drafts `docs/agent-changes/second-family-reviewer.md` and `docs/agent-changes/reviewer-readonly-hooks.md` | No | No | Any write |
+| `second-family-reviewer` | Nothing (read-only once applied) | Read-only checks; the `block-reviewer-writes.mjs` hook entry for this agent is pending the operator-applied draft `docs/agent-changes/second-family-reviewer.md` | No | No | Any write |
 | `queue-proposer` | One proposal file under `.local/queue/proposals/` | Roadmap/spec reads | No | No live queue writes | Implementation, applying its own proposal |
 
 The queue is mutated only through `scripts/queue-control.ps1` or the runner's
