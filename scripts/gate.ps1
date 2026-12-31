@@ -855,6 +855,45 @@ function Invoke-GateSelfTests {
         return @(Get-QuotedArrayEntries $m.Groups[1].Value)
     }
 
+    function Test-DocsCheckInvocation([string]$CheckName, [string]$Script) {
+        $plan = @(Get-DocsCheckPlan -MergeBase 'abc' | Where-Object { [string]$_.Name -eq $CheckName })
+        if ($plan.Count -ne 1) { return $false }
+        foreach ($invocation in @($plan[0].Invocations)) {
+            $scriptOk = ([string]$invocation.Script -replace '\\', '/') -eq $Script
+            $failureOk = [bool][string]$invocation.FailureMessage
+            if ($scriptOk -and $failureOk) { return $true }
+        }
+        return $false
+    }
+
+    function Get-RustDocReadHits {
+        $patterns = @(
+            'join\("docs/',
+            'join\("\.\./docs/',
+            'join\("docs"\)',
+            'join\("AGENTS\.md"',
+            'join\("CONTRIBUTING\.md"',
+            'join\("CLAUDE\.md"'
+        )
+        $hits = @()
+        foreach ($dir in @('sdk', 'crates', 'test-harness', 'tools', 'samples')) {
+            $base = Join-Path $RepoRoot $dir
+            if (-not (Test-Path -LiteralPath $base)) { continue }
+            foreach ($file in @(Get-ChildItem -LiteralPath $base -Recurse -File -Filter '*.rs' -ErrorAction SilentlyContinue)) {
+                $text = Get-Content -Raw -LiteralPath $file.FullName -ErrorAction SilentlyContinue
+                if ($null -eq $text) { continue }
+                foreach ($pattern in $patterns) {
+                    if ($text -match $pattern) {
+                        $relative = ($file.FullName.Substring($RepoRoot.Length).TrimStart('\', '/') -replace '\\', '/')
+                        $hits += $relative
+                        break
+                    }
+                }
+            }
+        }
+        return @($hits)
+    }
+
     function Test-StringArrayEqual([string[]]$Left, [string[]]$Right) {
         if ($null -eq $Left -or $null -eq $Right) { return $false }
         if ($Left.Count -ne $Right.Count) { return $false }
@@ -936,17 +975,17 @@ function Invoke-GateSelfTests {
     Assert-Gate 'docs-only-scripts' (-not (Test-DocsOnly -Paths @('scripts/gate.ps1'))) 'scripts are code even when they are not Rust'
     Assert-Gate 'docs-only-claude' (-not (Test-DocsOnly -Paths @('CLAUDE.md'))) 'CLAUDE.md is tooling, not a docs-only skip'
     Assert-Gate 'docs-only-empty' (-not (Test-DocsOnly -Paths @())) 'an empty path list is not docs-only'
-    Assert-Gate 'docs-only-rust-read' (-not (Test-DocsOnly -Paths @('docs/deferred/open.md'))) 'a doc that Rust tests read is not docs-only'
-    Assert-Gate 'docs-only-rust-read-archive' (-not (Test-DocsOnly -Paths @('docs/deferred/archive/2026-12.md'))) 'a deferred archive that Rust tests read is not docs-only'
-    Assert-Gate 'docs-only-gitattributes-draft' (-not (Test-DocsOnly -Paths @('docs/agent-changes/gitattributes-agent-dir-normalize.md'))) 'a doc that Rust tests read is not docs-only'
-    Assert-Gate 'docs-only-agents' (-not (Test-DocsOnly -Paths @('AGENTS.md'))) 'AGENTS.md is read by Rust tests, not docs-only'
-    Assert-Gate 'docs-only-contributing' (-not (Test-DocsOnly -Paths @('CONTRIBUTING.md'))) 'CONTRIBUTING.md is read by Rust tests, not docs-only'
+    Assert-Gate 'docs-only-rust-read' (Test-DocsOnly -Paths @('docs/deferred/open.md')) 'the deferred ledger is no longer Rust-read and is docs-only'
+    Assert-Gate 'docs-only-rust-read-archive' (Test-DocsOnly -Paths @('docs/deferred/archive/2026-12.md')) 'the deferred archive is no longer Rust-read and is docs-only'
+    Assert-Gate 'docs-only-gitattributes-draft' (Test-DocsOnly -Paths @('docs/agent-changes/gitattributes-agent-dir-normalize.md')) 'the gitattributes draft is no longer Rust-read and is docs-only'
+    Assert-Gate 'docs-only-agents' (Test-DocsOnly -Paths @('AGENTS.md')) 'AGENTS.md is no longer read by Rust tests and is docs-only'
+    Assert-Gate 'docs-only-contributing' (Test-DocsOnly -Paths @('CONTRIBUTING.md')) 'CONTRIBUTING.md is no longer read by Rust tests and is docs-only'
 
     $cache = [pscustomobject]@{ commit = 'aaa'; tree = 'ttt'; rust = $true; sequential = $false }
     $reuse = Get-GateReuseDecision -Cache $cache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('docs/foo.md') -Sequential $false -BranchDocsOnly $false
     Assert-Gate 'reuse-docs-since-green' ($reuse.Reuse -and $reuse.SkipRust) ("expected reuse; got Reuse=$($reuse.Reuse) SkipRust=$($reuse.SkipRust) Reason=$($reuse.Reason)")
     $rustDoc = Get-GateReuseDecision -Cache $cache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('docs/deferred/open.md') -Sequential $false -BranchDocsOnly $false
-    Assert-Gate 'reuse-rust-read-docs-forces-full' ((-not $rustDoc.Reuse) -and (-not $rustDoc.SkipRust)) 'a Rust-read doc since the green gate must run the full gate'
+    Assert-Gate 'reuse-rust-read-docs-forces-full' ($rustDoc.Reuse -and $rustDoc.SkipRust) 'a formerly Rust-read doc is docs-only and reuses the green Rust tier'
     $writeReuse = Test-WriteDocsOnlyGateCache -Reuse ([pscustomobject]@{ Reuse = $true }) -Cache $cache
     Assert-Gate 'docs-only-cache-updates-on-reuse' $writeReuse 'a reused green gate still records the new tree'
     $writePreserve = Test-WriteDocsOnlyGateCache -Reuse ([pscustomobject]@{ Reuse = $false }) -Cache $cache
@@ -976,7 +1015,7 @@ function Invoke-GateSelfTests {
     Assert-Gate 'scripts-only-claude' (-not (Test-ScriptsOnly -Paths @('CLAUDE.md'))) 'CLAUDE.md is not scripts-only'
     Assert-Gate 'scripts-only-sdk' (-not (Test-ScriptsOnly -Paths @('sdk/src/lib.rs'))) 'a Rust path is not scripts-only'
     Assert-Gate 'scripts-only-scripts-root-markdown' (-not (Test-ScriptsOnly -Paths @('scripts/foo.ps1', 'README.md'))) 'scripts with root markdown is not scripts-only'
-    Assert-Gate 'scripts-only-rust-read-doc' (-not (Test-ScriptsOnly -Paths @('scripts/foo.ps1', 'docs/deferred/open.md'))) 'scripts with a Rust-read doc is not scripts-only'
+    Assert-Gate 'scripts-only-rust-read-doc' (Test-ScriptsOnly -Paths @('scripts/foo.ps1', 'docs/deferred/open.md')) 'scripts with a formerly Rust-read doc is scripts-only'
     Assert-Gate 'scripts-only-docs-only' (-not (Test-ScriptsOnly -Paths @('docs/queue-lanes.md'))) 'docs alone is not scripts-only'
     Assert-Gate 'scripts-only-empty' (-not (Test-ScriptsOnly -Paths @())) 'an empty path list is not scripts-only'
 
@@ -991,9 +1030,6 @@ function Invoke-GateSelfTests {
             'Cargo.toml',
             'Cargo.lock',
             'rust-toolchain.toml',
-            'docs/deferred/open.md',
-            'docs/deferred/archive/2026-12.md',
-            'docs/developer/sidecar-guide.md',
             'sdk/README.md',
             'crates/flex-odbc-proto/README.md',
             'proto/README.md',
@@ -1018,6 +1054,11 @@ function Invoke-GateSelfTests {
     }
     foreach ($nonSurface in @(
             'docs/queue-lanes.md',
+            'docs/deferred/open.md',
+            'docs/deferred/archive/2026-12.md',
+            'docs/developer/sidecar-guide.md',
+            'docs/design-patterns/agreed-findings.md',
+            'docs/adr/0016-performance-benchmarking.md',
             'scripts/gate.ps1',
             'README.md',
             'CLAUDE.md',
@@ -1067,7 +1108,7 @@ function Invoke-GateSelfTests {
     $tierRust = Get-GateReuseDecision -Cache $tierCache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('sdk/src/lib.rs') -Sequential $false -BranchDocsOnly $false
     Assert-Gate 'reuse-tier-rust-surface-invalidates' ((-not $tierRust.Reuse) -and (-not $tierRust.SkipRust)) 'a Rust-surface path since the tier invalidates it'
     $tierRustDoc = Get-GateReuseDecision -Cache $tierCache -CurrentCommit 'bbb' -CurrentTree 'uuu' -SincePaths @('docs/deferred/open.md') -Sequential $false -BranchDocsOnly $false
-    Assert-Gate 'reuse-tier-rust-read-doc-invalidates' ((-not $tierRustDoc.Reuse) -and (-not $tierRustDoc.SkipRust)) 'a Rust-read doc since the tier invalidates it'
+    Assert-Gate 'reuse-tier-rust-read-doc-invalidates' ($tierRustDoc.Reuse -and $tierRustDoc.SkipRust) 'a formerly Rust-read doc since the tier reuses it'
     foreach ($nonReusable in @(
             'CLAUDE.md',
             '.github/workflows/ci.yml',
@@ -1185,6 +1226,8 @@ function Invoke-GateSelfTests {
             @{ Script = 'scripts/check-docs-export-surface.ps1'; Switch = '-SelfTest' },
             @{ Script = 'scripts/check-rs-line-budget.ps1'; Switch = '-SelfTest' },
             @{ Script = 'scripts/check-secrets.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/check-doc-consistency.ps1'; Switch = '-SelfTest' },
+            @{ Script = 'scripts/check-adr-status.ps1'; Switch = '-SelfTest' },
             @{ Script = 'tools/backlog-dashboard/backlog_scan.py'; Switch = '--self-test' },
             @{ Script = 'tools/backlog-dashboard/server.py'; Switch = '--self-test' }
         )
@@ -1196,7 +1239,7 @@ function Invoke-GateSelfTests {
                     }))
             })
         Assert-Gate 'script-plan-commands' ($missingCommands.Count -eq 0) ("missing commands: " + (($missingCommands | ForEach-Object { "$($_.Script) $($_.Switch)" }) -join ', '))
-        Assert-Gate 'script-plan-command-count' ($planCommands.Count -eq 28) ("expected 28 script self-test commands; got $($planCommands.Count)")
+        Assert-Gate 'script-plan-command-count' ($planCommands.Count -eq 30) ("expected 30 script self-test commands; got $($planCommands.Count)")
         Assert-Gate 'script-plan-psscriptanalyzer' ([bool]$scriptPlan.RunPSScriptAnalyzer) 'the script self-test plan must run PSScriptAnalyzer'
     }
     $badRunner = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-bad-runner-' + [guid]::NewGuid().ToString('N') + '.ps1')
@@ -1218,10 +1261,10 @@ function Invoke-GateSelfTests {
     foreach ($checkName in @(
             'audit-ledger', 'adr-grill', 'agent-docs', 'backlog',
             'tracking', 'docs-export-surface', 'secrets', 'rs-line-budget',
-            'fixture-freeze')) {
+            'fixture-freeze', 'doc-consistency', 'adr-status')) {
         Assert-Gate ("docs-check-plan-" + $checkName) ($docsCheckNames -contains $checkName) "missing docs check $checkName"
     }
-    Assert-Gate 'docs-check-plan-count' ($docsCheckNames.Count -eq 9) ("expected 9 docs checks; got $($docsCheckNames.Count)")
+    Assert-Gate 'docs-check-plan-count' ($docsCheckNames.Count -eq 11) ("expected 11 docs checks; got $($docsCheckNames.Count)")
 
     $fixtureCheckPlan = @(Get-DocsCheckPlan -MergeBase 'abc' | Where-Object { [string]$_.Name -eq 'fixture-freeze' })
     $fixtureCheckOk = $false
@@ -1241,6 +1284,8 @@ function Invoke-GateSelfTests {
         }
     }
     Assert-Gate 'gate-docs-check-fixture-freeze' $fixtureCheckOk 'Get-DocsCheckPlan -MergeBase abc must include fixture-freeze invoking scripts/check-fixture-freeze.ps1 -PrBase abc with a failure message'
+    Assert-Gate 'gate-docs-check-doc-consistency' (Test-DocsCheckInvocation 'doc-consistency' 'scripts/check-doc-consistency.ps1') 'Get-DocsCheckPlan must include doc-consistency invoking scripts/check-doc-consistency.ps1 with a failure message'
+    Assert-Gate 'gate-docs-check-adr-status' (Test-DocsCheckInvocation 'adr-status' 'scripts/check-adr-status.ps1') 'Get-DocsCheckPlan must include adr-status invoking scripts/check-adr-status.ps1 with a failure message'
 
     # --- CI critical-path workflow and docs-only classification ---
     $ciPath = Join-Path (Split-Path -Parent $PSScriptRoot) '.github/workflows/ci.yml'
@@ -1260,25 +1305,31 @@ function Invoke-GateSelfTests {
     $ciRustDocs = Get-CiRustReadDocs $ciChangesBlock
     $triageRustDocs = Get-TriageRustDocs $triageText
     $ciArchiveHandled = $ciChangesBlock -match 'docs/deferred/archive/\*'
-    $rustDocsParityOk = ($null -ne $hostRustDocs) -and ($hostRustDocs.Count -eq 12) -and
-        ($null -ne $ciRustDocs) -and (Test-StringArrayEqual $hostRustDocs $ciRustDocs) -and
-        ($null -ne $triageRustDocs) -and (Test-StringArrayEqual $hostRustDocs $triageRustDocs) -and
-        $ciArchiveHandled
+    $rustDocsParityOk = ($null -ne $hostRustDocs) -and ($hostRustDocs.Count -eq 0) -and
+        ($null -ne $ciRustDocs) -and ($ciRustDocs.Count -eq 0) -and
+        (Test-StringArrayEqual $hostRustDocs $ciRustDocs) -and
+        ($null -ne $triageRustDocs) -and ($triageRustDocs.Count -eq 0) -and
+        (Test-StringArrayEqual $hostRustDocs $triageRustDocs) -and
+        (-not $ciArchiveHandled)
     $hostRustDocsCount = 0
     if ($null -ne $hostRustDocs) { $hostRustDocsCount = $hostRustDocs.Count }
-    Assert-Gate 'ci-docs-only-rust-read-docs-parity' $rustDocsParityOk ("Get-RustSurfaceDocs present=$($null -ne $hostRustDocs) count=$hostRustDocsCount; ci=$($ciRustDocs -join ','); triage=$($triageRustDocs -join ','); archive=$ciArchiveHandled")
+    $ciRustDocsCount = -1
+    if ($null -ne $ciRustDocs) { $ciRustDocsCount = $ciRustDocs.Count }
+    $triageRustDocsCount = -1
+    if ($null -ne $triageRustDocs) { $triageRustDocsCount = $triageRustDocs.Count }
+    Assert-Gate 'ci-docs-only-rust-read-docs-parity' $rustDocsParityOk ("Get-RustSurfaceDocs present=$($null -ne $hostRustDocs) count=$hostRustDocsCount; ci=$ciRustDocsCount; triage=$triageRustDocsCount; archive=$ciArchiveHandled")
 
-    $rustReadClassificationOk = ($null -ne $hostRustDocs) -and ($hostRustDocs.Count -gt 0)
-    $classificationPaths = @()
-    if ($null -ne $hostRustDocs) { $classificationPaths += $hostRustDocs }
-    $classificationPaths += 'docs/deferred/archive/2026-12.md'
-    foreach ($docPath in $classificationPaths) {
-        if (-not (Test-RustSurfaceDoc $docPath) -or (Test-DocsOnly -Paths @($docPath))) {
+    $rustReadClassificationOk = $true
+    foreach ($docPath in @(
+            'docs/queue-lanes.md',
+            'docs/deferred/archive/2026-12.md',
+            'docs/design-patterns/agreed-findings.md',
+            'docs/adr/0016-performance-benchmarking.md')) {
+        if ((Test-RustSurfaceDoc $docPath) -or (-not (Test-DocsOnly -Paths @($docPath)))) {
             $rustReadClassificationOk = $false
         }
     }
-    if (-not (Test-DocsOnly -Paths @('docs/queue-lanes.md'))) { $rustReadClassificationOk = $false }
-    Assert-Gate 'ci-docs-only-rust-read-doc-classification' $rustReadClassificationOk 'every Rust-read doc and the deferred archive must be Rust-surface and not docs-only; docs/queue-lanes.md must be docs-only'
+    Assert-Gate 'ci-docs-only-rust-read-doc-classification' $rustReadClassificationOk 'the doc-consistency inputs must not be Rust-surface and must be docs-only'
 
     $unitNameOk = $ciUnitBlock -match '(?m)^    name:\s*Rust tests\s*$'
     $unitNeedsOk = $ciUnitBlock -match '(?m)^    needs:\s*build_debug\s*$'
@@ -1333,6 +1384,23 @@ function Invoke-GateSelfTests {
         ($ciQueueSelfBlock -match "needs\.changes\.result != 'success'") -and
         ($ciQueueSelfBlock -match '(?m)^    timeout-minutes:\s*\d+\s*$')
     Assert-Gate 'ci-selftest-jobs-split' ($scriptsSelfSplitOk -and $queueSelfOk) ("scripts_selftest split=$scriptsSelfSplitOk, queue_runner_selftest=$queueSelfOk")
+
+    # --- doc-consistency and ADR status checks (W43) ---
+    $ciDocsBlock = [string](Get-CiYamlJobBlock $ciText 'docs_checks')
+    Assert-Gate 'ci-docs-checks-run-doc-consistency' ($ciDocsBlock.Contains('.\scripts\check-doc-consistency.ps1')) 'docs_checks must run .\scripts\check-doc-consistency.ps1'
+    Assert-Gate 'ci-docs-checks-run-adr-status' ($ciDocsBlock.Contains('.\scripts\check-adr-status.ps1')) 'docs_checks must run .\scripts\check-adr-status.ps1'
+    $ciSelfDocConsistencyOk = $ciScriptsSelfBlock.Contains('.\scripts\check-doc-consistency.ps1') -and
+        ($ciScriptsSelfBlock -match "check-doc-consistency\.ps1'\s*,\s*'SelfTest'")
+    $ciSelfAdrStatusOk = $ciScriptsSelfBlock.Contains('.\scripts\check-adr-status.ps1') -and
+        ($ciScriptsSelfBlock -match "check-adr-status\.ps1'\s*,\s*'SelfTest'")
+    Assert-Gate 'ci-selftest-runs-doc-consistency' $ciSelfDocConsistencyOk 'scripts_selftest must run .\scripts\check-doc-consistency.ps1 with SelfTest'
+    Assert-Gate 'ci-selftest-runs-adr-status' $ciSelfAdrStatusOk 'scripts_selftest must run .\scripts\check-adr-status.ps1 with SelfTest'
+
+    $docsConsistencyScript = Join-Path $RepoRoot 'scripts\check-doc-consistency.ps1'
+    $adrStatusScript = Join-Path $RepoRoot 'scripts\check-adr-status.ps1'
+    Assert-Gate 'doc-consistency-scripts-exist' ((Test-Path -LiteralPath $docsConsistencyScript) -and (Test-Path -LiteralPath $adrStatusScript)) 'scripts/check-doc-consistency.ps1 and scripts/check-adr-status.ps1 must exist'
+    $rustDocReadHits = @(Get-RustDocReadHits)
+    Assert-Gate 'doc-consistency-no-rust-doc-reads' ($rustDocReadHits.Count -eq 0) ("Rust files still read docs directly: " + ($rustDocReadHits -join ', '))
 
     # --- CI workflow dedup and cache cleanup (CI6-CI10) ---
     $ciText = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot '.github\workflows\ci.yml')

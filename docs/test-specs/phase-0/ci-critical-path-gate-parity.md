@@ -1,39 +1,48 @@
-# CI1 — CI critical-path and gate parity (Phase 0, closes CI4, CI5, CI11; CI2 and CI3 wontfix)
+# CI1 — CI critical-path and gate parity (Phase 0, closes CI4, CI5, CI11, W43; CI2 and CI3 wontfix)
 
-Plan task: `CI1` (grouped CI-audit task closing `CI4`, `CI5`, `CI11`; `CI2`
+Plan tasks: `CI1` (grouped CI-audit task closing `CI4`, `CI5`, `CI11`; `CI2`
 and `CI3` are wontfix because `unit_test` depends on `build_debug` for the
-warm debug target cache and the debug artifact). Workflow/scripts-only task.
-This is not an ODBC function: there is no
-ODBC reference URL or Reference digest, no SQL Server capture, no
-`ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no
-`test-data/expected` baseline, and no `PENDING_REPLAY`. No ODBC scenario replay
-or baseline capture applies. The `odbc-test-author` skill's capture/replay steps
-do not apply.
+warm debug target cache and the debug artifact) and `W43` (doc-consistency
+assertions moved out of the Rust tier, ADR status/implementation trace).
+Workflow/scripts-only task. This is not an ODBC function: there is no ODBC
+reference URL or Reference digest, no SQL Server capture, no
+`ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no `test-data/expected`
+baseline, and no `PENDING_REPLAY`. No ODBC scenario replay or baseline
+capture applies. The `odbc-test-author` skill's capture/replay steps do not
+apply.
 
 Tester owns this spec and the red self-test cases in `scripts/gate.ps1`
 (`Invoke-GateSelfTests`, with self-test-local ci.yml inspection helpers). The
-coder implements `.github/workflows/ci.yml` and the `scripts/gate.ps1`
-implementation changes (`Get-RustSurfaceDocs`, `Get-DocsCheckPlan`
-`fixture-freeze`, `Get-ScriptSelfTestPlan` comment). The tester does not edit
-implementation functions, `Get-DocsCheckPlan`, `Test-RustSurfaceDoc`, ci.yml,
-`docs/ci/agreed-findings.md`, `docs/tracking/items/`, or `.claude/`.
+coder implements `.github/workflows/ci.yml`, the `scripts/gate.ps1`
+implementation changes (`Get-RustSurfaceDocs`, `Test-RustSurfaceDoc`,
+`Get-DocsCheckPlan`, `Get-ScriptSelfTestPlan`), `scripts/check-doc-consistency.ps1`,
+`scripts/check-adr-status.ps1`, `scripts/queue-runner/triage.ps1`, the ADR
+`Implementation:` lines, and the W43 tracking closure. The tester does not
+edit implementation functions, ci.yml, `docs/tracking/items/`, ADRs, or
+`.claude/`.
 
 ## Scope
 
 In scope:
 
-- `.github/workflows/ci.yml`: `changes` rust-read docs array and
-  classification; `queue_runner_selftest`, `scripts_selftest`; job
-  `timeout-minutes`; `unit_test` keeps `needs: build_debug`, the debug
+- `.github/workflows/ci.yml`: `changes` `rust_read_docs` array (now empty)
+  and classification; `queue_runner_selftest`, `scripts_selftest`; `docs_checks`;
+  job `timeout-minutes`; `unit_test` keeps `needs: build_debug`, the debug
   artifact download, the perf benchmark tests, and the parity step.
-- `scripts/gate.ps1`: `Get-RustSurfaceDocs`, `fixture-freeze` docs check,
-  self-test cases, `Get-ScriptSelfTestPlan` comment.
+- `scripts/gate.ps1`: `Get-RustSurfaceDocs`, `Test-RustSurfaceDoc`,
+  `Get-DocsCheckPlan`, `Get-ScriptSelfTestPlan`, self-test cases.
+- `scripts/check-doc-consistency.ps1` and `scripts/check-adr-status.ps1`.
+- `scripts/queue-runner/triage.ps1` `$rustDocs` and `Get-TriageGatePlan`.
+- `docs/adr/*.md` header `- **Implementation:**` lines.
+- `docs/queue-lanes.md` Rust-surface description.
+- `docs/tracking/items/2026-12/W43.md` closure.
 - This spec.
 
 Out of scope:
 
 - `sdk/`, `proto/`, `samples/`, `test-data/`, baselines, `.claude/**`,
-  `docs/ci/agreed-findings.md`, and `docs/tracking/items/` (architect-owned).
+  `docs/ci/agreed-findings.md`, and `docs/tracking/items/` edits outside W43's
+  closure (architect-owned).
 - No other workflow file.
 
 ## Sub-item texts
@@ -92,29 +101,46 @@ Out of scope:
 - Expected: Script self-tests split into two parallel jobs.
 - Needed: Split queue-runner self-tests and script self-tests into two jobs.
 
+### W43 — Doc-consistency assertions live in the Rust tier; ADR status untraced
+
+- Evidence: Rust unit/integration tests read `docs/developer/sidecar-guide.md`,
+  `docs/developer/grpc-deployment.md`, `docs/adr/*`, `AGENTS.md`,
+  `CONTRIBUTING.md`, `docs/deferred.md`, `docs/deferred/open.md`,
+  `docs/deferred/archive/2026-12.md`, `docs/agent-changes/gitattributes-agent-dir-normalize.md`,
+  `docs/design-patterns/agreed-findings.md`, and
+  `docs/adr/0016-performance-benchmarking.md` as test data.
+- Observed: CI must classify those docs as Rust-surface (`rust_read_docs`), so
+  a doc-only edit runs the full Rust tier; ADR implementation status is not
+  traced to code.
+- Expected: doc-consistency checks run in the docs checks, not the Rust tier;
+  the real docs stay the single source of truth; `rust_read_docs`,
+  `Get-RustSurfaceDocs`, and `$rustDocs` are empty; ADR implementation status
+  is traceable and validated.
+
 ## Expected behavior (settled contract)
 
-### CI1 — docs-only classification parity
+### CI1 — docs-only classification parity (empty Rust-read list)
 
 - In `.github/workflows/ci.yml` `changes` job `Classify changed paths` step,
-  define a bash array `rust_read_docs=( ... )` with the 12 exact paths from
-  `scripts/gate.ps1` `Test-RustSurfaceDoc`, one per line:
-  `docs/developer/sidecar-guide.md`, `docs/developer/grpc-deployment.md`,
-  `docs/adr/0003-odbc-object-model.md`,
-  `docs/adr/0005-dsn-setup-dialog.md`, `docs/adr/0007-grpc-transport.md`,
-  `docs/adr/0007-grpc-transport-grill-notes.md`,
-  `docs/adr/0023-server-sdk-router.md`,
-  `docs/agent-changes/gitattributes-agent-dir-normalize.md`,
-  `docs/deferred.md`, `docs/deferred/open.md`, `AGENTS.md`, `CONTRIBUTING.md`.
-- In the `docs_only` while loop, before the `docs/*` and `*.md` cases, treat a
-  path matching any `rust_read_docs` entry or `docs/deferred/archive/*` as code
-  (`docs_only=false`, break).
-- In `scripts/gate.ps1`, add `Get-RustSurfaceDocs` returning the exact list;
-  `Test-RustSurfaceDoc` uses it plus the `docs/deferred/archive/*` prefix.
-- The gate self-test asserts parity between `Get-RustSurfaceDocs`, the ci.yml
-  `rust_read_docs` array, and `scripts/queue-runner/triage.ps1` `$rustDocs`
-  (all three identical), and asserts `docs/deferred/archive/*` is handled in
-  ci.yml.
+  `rust_read_docs=()` is an empty bash array (kept, empty).
+- The `docs_only` while loop no longer special-cases `docs/deferred/archive/*`
+  or any `rust_read_docs` entries: the `rust_read_docs` loop remains (over the
+  empty array) and the `docs/deferred/archive/*` case is removed.
+- In `scripts/gate.ps1`, `Get-RustSurfaceDocs` returns `@()`.
+  `Test-RustSurfaceDoc` checks only `@(Get-RustSurfaceDocs) -contains
+  $Normalized` (no `docs/deferred/archive/*` wildcard).
+- In `scripts/queue-runner/triage.ps1`, `Get-TriageGatePlan` sets `$rustDocs =
+  @()` and drops the `docs/deferred/archive/*` condition in both the docs-only
+  and scripts-only loops.
+- `docs/queue-lanes.md` line ~1184 drops "and Rust-read docs" from the
+  Rust-surface path list.
+- The gate self-test asserts `Get-RustSurfaceDocs` is present and has count 0,
+  ci.yml `rust_read_docs` is empty, triage.ps1 `$rustDocs` is empty, and the
+  ci.yml `changes` block has no `docs/deferred/archive/*`; and that
+  `docs/queue-lanes.md`, `docs/deferred/archive/2026-12.md`,
+  `docs/design-patterns/agreed-findings.md`, and
+  `docs/adr/0016-performance-benchmarking.md` are `Test-DocsOnly` true and
+  `Test-RustSurfaceDoc` false.
 
 ### CI2 — Unit tests keeps Build (debug) (wontfix)
 
@@ -143,9 +169,9 @@ Out of scope:
 - Add a `fixture-freeze` entry to `Get-DocsCheckPlan` in `scripts/gate.ps1`
   invoking `scripts/check-fixture-freeze.ps1` with args `@('-PrBase', $MergeBase)`
   and a failure message.
-- The gate self-test `docs-check-plan-count` is 9, the expected names include
-  `fixture-freeze`, and `Get-DocsCheckPlan -MergeBase 'abc'` includes
-  `fixture-freeze` with `-PrBase abc`.
+- The gate self-test `docs-check-plan-count` is 11 (see W43), the expected
+  names include `fixture-freeze`, and `Get-DocsCheckPlan -MergeBase 'abc'`
+  includes `fixture-freeze` with `-PrBase abc`.
 
 ### CI5 — Every job sets timeout-minutes
 
@@ -165,24 +191,105 @@ Out of scope:
     PSScriptAnalyzer.
 - Both `needs: changes`, both use
   `if: ${{ !cancelled() && (needs.changes.outputs.scripts == 'true' || needs.changes.result != 'success') }}`,
-  `runs-on: windows-latest`, `timeout-minutes: 10`, checkout.
-- Update the `gate.ps1` `Get-ScriptSelfTestPlan` comment to name both jobs (the
-  plan still runs both sets; the 27-command count is unchanged).
+  `runs-on: windows-latest`, `timeout-minutes: 10` (or 20 for `scripts_selftest`,
+  existing), checkout.
+- Update the `gate.ps1` `Get-ScriptSelfTestPlan` comment to name both jobs
+  (the plan still runs both sets; the command count is now 30, see W43).
+
+### W43 — Doc-consistency and ADR status scripts
+
+#### `scripts/check-doc-consistency.ps1`
+
+Conventions: `param([string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
+[switch]$SelfTest)`. Findings print `path:line: message`; exit 1 on any
+finding; exit 0 with a one-line summary when clean. `-SelfTest` runs hermetic
+temp-directory cases.
+
+Moved assertions (Rust location -> new check script assertion):
+
+| Rust location | `check-doc-consistency.ps1` assertion |
+|---|---|
+| `sdk/src/odbc/sql_normalize/mod.rs` `sidecar_guide_5b_dialect_neutral_normalizer_documented` | `docs/developer/sidecar-guide.md` contains all 24 needles: `dialect-neutral`, `` | `tsql` ``, `` | `postgres` ``, `` | `ansi` ``, `` `{d ``, `` `{t ``, `` `{ts ``, `` `{interval ``, `` `{oj ``, `` `{fn ``, `UCASE`, `CONVERT`, `SQL_INTEGER`, `` `{call ``, `` `{escape ``, `` `{guid ``, `` `TOP` ``, `` `COUNT_BIG` ``, `` `[identifier]` ``, `SQLNumParams`, `select [?] from t`, `MAX_ESCAPE_DEPTH`, `supports_raw_sql`, `raw`. |
+| `crates/flex-odbc-server/tests/server_sdk_router.rs` `check_docs` / `check_deferred` | sidecar-guide §12 (`# 12.`/`## 12.` to `# 13.`/`## 13.`) contains `Router`, `RouterBuilder`, `Capabilities`, `Shared`, `RouterSessionFactory`, `RouterError`, `EnvironmentBackend`, `ConnectionBackend`, `StatementBackend`, `CatalogBackend`, `AttributeBackend`, `InfoBackend`, `SetPosBackend`, `AuthRefreshBackend`, `EnumerationBackend`, `AuthConfigBackend`, `TypeInfoBackend`, `EndTranBackend`, `SessionHandler`, `SessionFactory`; `docs/developer/grpc-deployment.md` `## Server side` section contains `Router`, `RouterBuilder`, `Capabilities`, `Shared`, `RouterSessionFactory`, `EnvironmentBackend`, `ConnectionBackend`, `StatementBackend`, `SessionHandler`, `SessionFactory`; `docs/adr/0023-server-sdk-router.md` first 12 lines contain `- **Status:** Proposed`; `docs/deferred/open.md` has no `DEF-2026-12-18-server-sdk-router-adr`; `docs/deferred/archive/2026-12.md` entry heading contains `resolved (` and does not end with `open`, and the entry has `Resolved:`; `docs/deferred.md` has a line containing `2026-12` and `docs/deferred/archive/2026-12.md`. |
+| `test-harness/tests/crate_surface.rs` `repo_hygiene_docs_and_gitattributes` | `AGENTS.md` contains `CLAUDE.md` and has at most 20 lines; `CONTRIBUTING.md` lower-case contains `pwsh`, `gate.ps1`, `worktree`, and `.worktrees`, and does not contain `cargo test --workspace`. The `.gitattributes` assertions stay in Rust. |
+| `test-harness/tests/ffi_statement_split.rs` `adr_0003_allows_sub_domain_ffi_modules` | ADR 0003 §4 normalized words contain `sub domain` or `subdomain`, `module`, an allows word (`allowed`/`permitted`/`may be`/`can be`), and negate `module per function`/`per function module` (same 80-character before/after negation logic). |
+| `test-harness/tests/gitattributes_normalize.rs` | `docs/agent-changes/gitattributes-agent-dir-normalize.md` contains `git add --renormalize .claude`, `git checkout -- .claude`, `.claude/`, and `18`; `docs/deferred/open.md` has no `DEF-2026-12-18-gitattributes-normalize`; `docs/deferred/archive/2026-12.md` entry heading contains `resolved` and the entry contains `docs/agent-changes/gitattributes-agent-dir-normalize.md`. |
+| `test-harness/tests/module_boundaries.rs` | `CLAUDE.md` and `docs/adr/0005-dsn-setup-dialog.md` contain `sdk/src/platform.rs`. |
+| `test-harness/tests/server_operation_enum.rs` `adr_0007_section_4a_records_the_operation_enum` | ADR 0007 `### 4a.` section contains identifier `Operation`, lower-case contains `generated` and `exhaustive`, does not contain `operation name (the frozen`, contains `C#` and `Java`, and contains `Amendment`; `docs/adr/0007-grpc-transport-grill-notes.md` must not exist. |
+| `test-harness/tests/dp9_connect_odbc_error.rs` `dp9_status_updated` and `test-harness/tests/stmt_fetch_domain.rs` `dp8_status_updated` | `docs/design-patterns/agreed-findings.md` `### DP8` / `### DP9` section has `- **Status.**` lines, none starts with `open`, each contains `fixed`; the `### Grok-only findings` table has a row with cell `DP8` / `DP9` whose last cell does not start with `open`. |
+| `tools/perf/tests/release_baselines.rs` `adr_0016_names_dll_and_local_separately` | ADR 0016 collapsed whitespace with backticks removed contains `The gate runs --local and --target mock --dll <path> separately.`; the text has no `--dll --local` and no `--local --dll`. |
+
+Structural guard in `check-doc-consistency.ps1`: scan `.rs` files under
+`sdk/`, `crates/`, `test-harness/`, `tools/`, `samples/` for doc-read patterns
+`join("docs/`, `join("../docs/`, `join("docs")`, `join("AGENTS.md"`,
+`join("CONTRIBUTING.md"`, `join("CLAUDE.md"` and report a finding for each
+remaining match. The moved assertions above are deleted from the Rust tests
+in the same change.
+
+#### `scripts/check-adr-status.ps1`
+
+Same conventions (`-RepoRoot`, `-SelfTest`, `path:line: message`, exit 1 on
+findings, one-line summary exit 0).
+
+`- **Implementation:**` header format and rules:
+
+- Scope: every `docs/adr/NNNN-*.md` excluding `*-grill-notes.md` has header
+  (before the first `##`) lines `- **Status:**` and `- **Implementation:**`.
+- Status starts with `Proposed`, `Accepted`, or `Superseded` (case-insensitive).
+- Implementation starts with `implemented`, `partial`, `not implemented`,
+  `no code`, or `superseded`.
+- `implemented` / `partial` must name at least one backticked repo-relative
+  path that exists.
+- `not implemented` / `no code` must have a non-empty reason.
+- `superseded` must name an existing `ADR NNNN`.
+- `Superseded` status requires `superseded` or `partial` implementation.
+- `superseded` implementation requires `Superseded` status.
+- `Proposed` + `implemented` prints a warning (not a failure).
+- The coder adds the `Implementation:` line to all ADRs; ADR 0013 gets a code
+  reference, e.g. `` `sdk/src/secret.rs` ``, `` `sdk/src/redact.rs` ``,
+  `` `sdk/src/oauth/protected_store.rs` ``.
+
+#### Wiring and lists
+
+- `.github/workflows/ci.yml`: `changes` `rust_read_docs=()`, no
+  `docs/deferred/archive/*` case; `docs_checks` has two new steps invoking
+  `.\scripts\check-doc-consistency.ps1` and `.\scripts\check-adr-status.ps1`;
+  `scripts_selftest` adds `@('.\scripts\check-doc-consistency.ps1', 'SelfTest')`
+  and `@('.\scripts\check-adr-status.ps1', 'SelfTest')`.
+- `scripts/gate.ps1`: `Get-RustSurfaceDocs` returns `@()`;
+  `Test-RustSurfaceDoc` drops the archive wildcard; `Get-DocsCheckPlan` gains
+  entries `doc-consistency` (`scripts/check-doc-consistency.ps1`, no args,
+  failure message) and `adr-status` (`scripts/check-adr-status.ps1`, no args,
+  failure message), count 11; `Get-ScriptSelfTestPlan` gains both `-SelfTest`
+  commands, count 30.
+- `scripts/queue-runner/triage.ps1`: `$rustDocs = @()` and no archive wildcard
+  in `Get-TriageGatePlan`.
+- `docs/queue-lanes.md` line ~1184 drops "and Rust-read docs".
+- W43 closure in the same PR: `docs/tracking/items/2026-12/W43.md` state
+  `resolved`, status_text `resolved (2026-12-31, task W43)`, a
+  `- Resolved (2026-12-31, task W43): ...` bullet, then run
+  `.\scripts\update-tracking.ps1` with no `- PR:` line.
 
 ## Tests
 
 All tests are red self-test cases in `scripts/gate.ps1` `Invoke-GateSelfTests`.
-The self-test defines local helpers to extract ci.yml job blocks and arrays and
-parses `scripts/queue-runner/triage.ps1` `$rustDocs`; no implementation function
-is edited by the tester. Hermetic: reads repository files only.
+The self-test defines local helpers to extract ci.yml job blocks and arrays,
+parses `scripts/queue-runner/triage.ps1` `$rustDocs`, inspects
+`Get-DocsCheckPlan` invocations, and scans `.rs` files for doc-read patterns;
+no implementation function is edited by the tester. Hermetic: reads repository
+files only.
+
+CI1-CI11 cases (existing, updated where needed):
 
 - `ci-docs-only-rust-read-docs-parity`: `Get-RustSurfaceDocs` (guarded with
-  `Get-Command` so the red run fails cleanly) has 12 paths; ci.yml `changes`
-  job `rust_read_docs` array equals it; triage.ps1 `$rustDocs` equals it;
-  ci.yml `changes` job handles `docs/deferred/archive/*`.
-- `ci-docs-only-rust-read-doc-classification`: every `Get-RustSurfaceDocs`
-  path and `docs/deferred/archive/2026-12.md` is `Test-RustSurfaceDoc` true and
-  `Test-DocsOnly` false; `docs/queue-lanes.md` is docs-only.
+  `Get-Command` so the red run fails cleanly) is present with count 0; ci.yml
+  `changes` job `rust_read_docs` array is empty; triage.ps1 `$rustDocs` is
+  empty; ci.yml `changes` job has no `docs/deferred/archive/*`.
+- `ci-docs-only-rust-read-doc-classification`: `docs/queue-lanes.md`,
+  `docs/deferred/archive/2026-12.md`,
+  `docs/design-patterns/agreed-findings.md`, and
+  `docs/adr/0016-performance-benchmarking.md` are `Test-DocsOnly` true and
+  `Test-RustSurfaceDoc` false.
 - `ci-unit-tests-keep-build-debug`: `unit_test` block has `name: Rust tests`,
   `needs: build_debug`,
   `Download debug binaries`/`flex-odbc-debug-binaries`, `Perf benchmark
@@ -201,53 +308,99 @@ is edited by the tester. Hermetic: reads repository files only.
   `name: Script self-tests` still exists.
 - `gate-docs-check-fixture-freeze`: `Get-DocsCheckPlan -MergeBase 'abc'`
   includes `fixture-freeze` invoking `scripts/check-fixture-freeze.ps1` with
-  `-PrBase abc` and a failure message; `docs-check-plan-count` is 9 and the
+  `-PrBase abc` and a failure message; `docs-check-plan-count` is 11 and the
   names list includes `fixture-freeze`.
+- Updated docs-only/reuse/scripts-only/rust-surface cases now expect the
+  formerly Rust-read docs (`docs/deferred/open.md`,
+  `docs/deferred/archive/2026-12.md`,
+  `docs/agent-changes/gitattributes-agent-dir-normalize.md`, `AGENTS.md`,
+  `CONTRIBUTING.md`, `docs/developer/sidecar-guide.md`) to be docs-only and
+  not Rust-surface.
 
-Red before implementation: `Get-RustSurfaceDocs` is absent; the ci.yml
-`rust_read_docs` array and archive handling are absent; four jobs lack
-`timeout-minutes`; `scripts_selftest` still runs queue-runner self-tests and
-`queue_runner_selftest` does not exist; `Get-DocsCheckPlan` has 8 entries and
-no `fixture-freeze`. Green after the coder implements the ci.yml and
-`scripts/gate.ps1` changes. `ci-unit-tests-keep-build-debug` is green before
-and after: it guards the reverted CI2/CI3 state.
+W43 cases (new/updated):
+
+- `gate-docs-check-doc-consistency`: `Get-DocsCheckPlan -MergeBase 'abc'`
+  includes `doc-consistency` invoking `scripts/check-doc-consistency.ps1` with
+  a failure message.
+- `gate-docs-check-adr-status`: `Get-DocsCheckPlan -MergeBase 'abc'` includes
+  `adr-status` invoking `scripts/check-adr-status.ps1` with a failure message.
+- `docs-check-plan-count`: 11; `docs-check-plan-doc-consistency` and
+  `docs-check-plan-adr-status` names present.
+- `script-plan-command-count`: 30; `script-plan-commands` expects
+  `scripts/check-doc-consistency.ps1 -SelfTest` and
+  `scripts/check-adr-status.ps1 -SelfTest`.
+- `ci-docs-checks-run-doc-consistency`: ci.yml `docs_checks` block contains
+  `.\scripts\check-doc-consistency.ps1`.
+- `ci-docs-checks-run-adr-status`: ci.yml `docs_checks` block contains
+  `.\scripts\check-adr-status.ps1`.
+- `ci-selftest-runs-doc-consistency`: ci.yml `scripts_selftest` block contains
+  `.\scripts\check-doc-consistency.ps1` paired with `SelfTest`.
+- `ci-selftest-runs-adr-status`: ci.yml `scripts_selftest` block contains
+  `.\scripts\check-adr-status.ps1` paired with `SelfTest`.
+- `doc-consistency-scripts-exist`: `scripts/check-doc-consistency.ps1` and
+  `scripts/check-adr-status.ps1` exist.
+- `doc-consistency-no-rust-doc-reads`: no `.rs` file under `sdk/`, `crates/`,
+  `test-harness/`, `tools/`, `samples/` matches the doc-read patterns.
+
+Red before implementation: `Get-RustSurfaceDocs`, ci.yml `rust_read_docs`, and
+triage.ps1 `$rustDocs` have 12 entries; ci.yml handles
+`docs/deferred/archive/*`; `Test-RustSurfaceDoc` treats the archive wildcard as
+Rust-surface; both new scripts are absent; `Get-DocsCheckPlan` has 9 entries
+and no `doc-consistency`/`adr-status`; `Get-ScriptSelfTestPlan` has 28 commands;
+ci.yml lacks both docs-check steps and both self-test commands; the Rust tests
+still contain the doc-read patterns. `ci-unit-tests-keep-build-debug` is green
+before and after: it guards the reverted CI2/CI3 state.
 
 ## Replay plan
 
 This is a workflow/scripts task; no ODBC scenario replay, no SQL Server
-capture, no baseline fixture, and no `PENDING_REPLAY` entries. Each sub-item
-maps to one gate self-test ID:
+capture, no baseline fixture, and no `PENDING_REPLAY` entries. Each
+requirement maps to gate self-tests:
 
-| Requirement / sub-item | Test ID | Command |
+| Requirement / task | Test ID | Command |
 |---|---|---|
-| CI1 — `Get-RustSurfaceDocs`, ci.yml `rust_read_docs`, and triage.ps1 `$rustDocs` parity; archive wildcard handled | `ci-docs-only-rust-read-docs-parity` | `.\scripts\gate.ps1 -SelfTest` |
-| CI1 — Rust-read paths not docs-only; ordinary docs still docs-only | `ci-docs-only-rust-read-doc-classification` | `.\scripts\gate.ps1 -SelfTest` |
+| CI1 — empty `Get-RustSurfaceDocs`/`rust_read_docs`/`$rustDocs` parity; no archive wildcard | `ci-docs-only-rust-read-docs-parity` | `.\scripts\gate.ps1 -SelfTest` |
+| CI1 — doc-consistency inputs not Rust-surface and docs-only | `ci-docs-only-rust-read-doc-classification` | `.\scripts\gate.ps1 -SelfTest` |
 | CI2/CI3 — `unit_test` keeps `needs: build_debug`, the debug artifact download, the perf benchmark tests, and the parity step; no `perf_tests` job | `ci-unit-tests-keep-build-debug` | `.\scripts\gate.ps1 -SelfTest` |
-| CI4 — `Get-DocsCheckPlan` includes `fixture-freeze` with `-PrBase $MergeBase`; count 9 and name present | `gate-docs-check-fixture-freeze` | `.\scripts\gate.ps1 -SelfTest` |
+| CI4 — `Get-DocsCheckPlan` includes `fixture-freeze` with `-PrBase $MergeBase` | `gate-docs-check-fixture-freeze` | `.\scripts\gate.ps1 -SelfTest` |
 | CI5 — every job sets `timeout-minutes`; `changes` 1; sample jobs 5; `queue_runner_selftest` 10 | `ci-jobs-timeout-minutes` | `.\scripts\gate.ps1 -SelfTest` |
 | CI11 — queue-runner self-tests split into `queue_runner_selftest`; `scripts_selftest` keeps script/python/PSScriptAnalyzer | `ci-selftest-jobs-split` | `.\scripts\gate.ps1 -SelfTest` |
+| CI4/W43 — docs check plan has 11 entries including `doc-consistency` and `adr-status` with failure messages | `docs-check-plan-count`, `docs-check-plan-doc-consistency`, `docs-check-plan-adr-status`, `gate-docs-check-doc-consistency`, `gate-docs-check-adr-status` | `.\scripts\gate.ps1 -SelfTest` |
+| W43 — script self-test plan has 30 commands including both new `-SelfTest` scripts | `script-plan-command-count`, `script-plan-commands` | `.\scripts\gate.ps1 -SelfTest` |
+| W43 — ci.yml `docs_checks` runs both new scripts | `ci-docs-checks-run-doc-consistency`, `ci-docs-checks-run-adr-status` | `.\scripts\gate.ps1 -SelfTest` |
+| W43 — ci.yml `scripts_selftest` runs both new `-SelfTest` commands | `ci-selftest-runs-doc-consistency`, `ci-selftest-runs-adr-status` | `.\scripts\gate.ps1 -SelfTest` |
+| W43 — both new scripts exist | `doc-consistency-scripts-exist` | `.\scripts\gate.ps1 -SelfTest` |
+| W43 — no Rust test reads docs directly | `doc-consistency-no-rust-doc-reads` | `.\scripts\gate.ps1 -SelfTest` |
+| W43 — moved assertions pass under the new scripts | `.\scripts\check-doc-consistency.ps1`, `.\scripts\check-adr-status.ps1` | each script exits 0 clean |
+| W43 — W43 tracking item closed | `check-tracking.ps1` | `.\scripts\check-tracking.ps1 -SkipQueue -BaselineRef main` |
 
 ## Verification commands
 
-- `.\scripts\gate.ps1 -SelfTest` — the six new/updated test IDs pass after
+- `.\scripts\gate.ps1 -SelfTest` — the new/updated test IDs pass after
   implementation; red before (except `ci-unit-tests-keep-build-debug`, which
-  guards the reverted CI2/CI3 state). The existing
-  `docs-check-plan-fixture-freeze` and `docs-check-plan-count` assertions are
-  also red until CI4 lands.
-- `.\scripts\gate.ps1` — full local gate, including the new `fixture-freeze`
-  docs check (`scripts/check-fixture-freeze.ps1 -PrBase $MergeBase`) and script
-  self-tests; a docs/scripts diff skips the Rust tiers.
+  guards the reverted CI2/CI3 state). All unrelated self-test IDs stay green.
+- `.\scripts\check-doc-consistency.ps1` and
+  `.\scripts\check-doc-consistency.ps1 -SelfTest` — clean check and hermetic
+  self-test; exit 0.
+- `.\scripts\check-adr-status.ps1` and `.\scripts\check-adr-status.ps1 -SelfTest`
+  — every ADR has valid Status/Implementation; clean check and hermetic
+  self-test; exit 0.
+- `.\scripts\gate.ps1` — full local gate, including the two new docs checks
+  and script self-tests; a docs/scripts diff skips the Rust tiers.
 - `.\scripts\check-fixture-freeze.ps1 -PrBase main` — the check itself exits 0
-  on the task branch when no frozen path is edited.
-- `.\scripts\gate.ps1 -SelfTest` for all other self-test IDs — unchanged and
-  green.
+  on the task branch when no frozen path is edited (this spec is the fixture
+  commit and carries `Fixture-Revision:` in a later implementation commit).
 
 ## Conflicts / pending
 
-- CI11's `Get-ScriptSelfTestPlan` comment update is in an implementation
-  function and is left to the coder; the 27-command count in
-  `script-plan-command-count` is unchanged and stays green.
-- `docs/ci/agreed-findings.md`, `docs/tracking/items/`, and `.claude/` are
-  architect-owned; the tester does not edit them.
+- CI11's `Get-ScriptSelfTestPlan` comment update and W43's `Get-DocsCheckPlan`
+  / `Get-RustSurfaceDocs` / `Test-RustSurfaceDoc` / `Get-ScriptSelfTestPlan`
+  changes are in implementation functions and are left to the coder; the
+  self-test command count is 30 and the docs check count is 11.
+- W43's `docs/tracking/items/2026-12/W43.md` closure is coder-owned in the
+  same PR (the tester does not edit tracking items), with
+  `.\scripts\update-tracking.ps1` run and no `- PR:` line.
+- `docs/ci/agreed-findings.md`, `docs/tracking/items/`, ADRs, and `.claude/`
+  are architect/coder-owned; the tester does not edit them.
 - No capture contradicts the ODBC reference because no ODBC reference,
   capture, or baseline applies to this task.
