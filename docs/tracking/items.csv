@@ -1,11 +1,11 @@
 id,kind,state,track,priority,effort,date,title,task,pr,plan,updated
+FL3,issue,open,flaky-tests,medium,S,2026-12-31,Flaky cancel_during_exec_direct times out waiting for the mock to report request exec_direct,,,,2026-12-31
 W43,issue,open,workflow,medium,M,2026-12-31,doc-consistency assertions live in the Rust test tier and read agent/developer markdown as test data,,,,2026-12-31
 G8-30,grooming,open,architecture,medium,L,2026-12-27,core flows need the ABI plus gRPC to test,,,PT-22,2026-12-27
 DEF-2026-12-24-perf-ci-stage2-compare-enforce,def,open,ci,medium,M,2026-12-24,CI perf job Stage 2 compare/enforce landed; Stage 3 required-check promotion remains,,,,2026-12-27
 G5-11,grooming,open,ffi,low,L,2026-12-27,"unaligned app-pointer UB in diagnostics, descriptor, fetch, exec, and strings writes",,,PT-18,2026-12-27
 G5-5,grooming,open,ffi,low,M,2026-12-27,`AssertUnwindSafe` and poison-recovering locks unchanged (hardening),,,PT-26,2026-12-27
 S1,issue,open,security,low,L,2026-12-27,Dismissed alerts #6 and #26 fall outside every approved-false-positive class; the current classifier would refuse both,,,PT-21,2026-12-27
-V9,issue,open,wire,low,M,2026-12-27,"`SQL_POSITION` ""never crosses the wire"" contradicted by lock-changing `SetPosOperation::Position`",,,PT-20,2026-12-27
 G7-16,grooming,deferred,workflow,medium,M,2026-12-27,"process-global test state forces single-threaded, flaky tests",,,PT-30,2026-12-27
 G7-20,grooming,deferred,workflow,medium,L,2026-12-27,each ODBC function forces edits across five layers and three languages,,,PT-22,2026-12-27
 DEF-2026-12-29-q3-queued-cancel-observable-race,def,deferred,cross-cutting,low,S,2026-12-29,Q3 queued-cancel tests poll state set before the queued marker is registered,,,,2026-12-29
@@ -173,6 +173,7 @@ V5,issue,resolved,wire,low,M,2026-12-27,C#/Java `RequestRouter` default returns 
 V6,issue,resolved,wire,low,M,2026-12-27,`wire-protocol.md` lists omit `get_type_info`/`end_tran`/`bulk`/`GetTypeInfoRequest`/`auth.proto`/`diagnostic.proto`; `service.proto` says pipe transport,,,PT-20,2026-12-31
 V7,issue,resolved,wire,low,M,2026-12-27,`wire-results.md` scroll-field and diagnostics lists drift from the proto,,,PT-20,2026-12-31
 V8,issue,resolved,wire,low,M,2026-12-27,`wire-capabilities.md` auth_config gate and redaction rule drift from code,,,PT-20,2026-12-31
+V9,issue,resolved,wire,low,M,2026-12-27,"`SQL_POSITION` ""never crosses the wire"" contradicted by lock-changing `SetPosOperation::Position`",,,PT-20,2026-12-31
 W16,issue,resolved,workflow,low,M,2026-12-27,`Get-TaskDisplayState` shows `blocked (triaging)` for settled retry-exhausted/refused,,,PT-20,2026-12-30
 W17,issue,resolved,workflow,low,M,2026-12-27,`Get-EventLogFields` missing mappings for four events,,,PT-20,2026-12-30
 W18,issue,resolved,workflow,low,M,2026-12-27,`queue-progress.md` log example pads the stage; `Format-LogLine` pads only the actor,,,PT-20,2026-12-30
