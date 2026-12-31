@@ -294,12 +294,13 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Scope: one PR (event-table docs, plus an emit-or-remove decision in
   `scripts/queue-runner.ps1` if chosen).
 - Status: fixed (2026-12-30, task W7): `docs/queue-progress.md` adds the
-  `sub-item-excluded` row (queue-control `-ExcludeSubItem`, operator/ready),
-  documents the reader-only legacy `implemented`/`reviewed` mappings and
-  `runner-reloaded` boundary, and confirms the `blocked` row covers the
-  attempts-exhausted status-only block (`Block-Exhausted` and stale-claim
-  reclaim); `docs/queue-lanes.md` notes the legacy `runner-reloaded` boundary
-  in the identical-delivery guard. No code change.
+  `sub-item-excluded` row (queue-control `-ExcludeSubItem`, operator/ready)
+  and the `implemented`/`reviewed` rows (architect `-Checkpoint` stage
+  transitions), documents the reader-only legacy `runner-reloaded` boundary,
+  and confirms the `blocked` row covers the attempts-exhausted status-only
+  block (`Block-Exhausted` and stale-claim reclaim); `docs/queue-lanes.md`
+  notes the legacy `runner-reloaded` boundary in the identical-delivery guard.
+  No code change.
 - Queued as: task W7 (branch `feat/w7-event-table-residual`, lane 2); the task
   chooses the docs-only reconcile (remove the writerless event) rather than
   adding a code writer.

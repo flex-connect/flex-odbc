@@ -116,10 +116,12 @@ the capture contributes no row.
 | `sample-java` | task-coder | the Java sample dispatcher is updated |
 | `gate-start` | task-coder | right before the D3 gate (`.\scripts\gate.ps1`) |
 | `gate-done` | task-coder | the D3 gate is green |
+| `implemented` | architect | the implementation commit is ready for review; `-Checkpoint -Stage implemented` records it and the runner may open the PR early |
 | `reviewer-start` | architect | right after spawning `task-reviewer` |
 | `reviewer-done` | architect | when `task-reviewer` returns; `detail` is `review provided: clean` or `review provided: <n> finding(s)` |
 | `review-fix-start` | architect | right after respawning a coder or reviewer to resolve findings; `detail` names the fixer (`task-coder` or `architect`) |
 | `review-fix-done` | architect | after the fix commit and gate; `detail` names the fixer and the gate result; the event carries `commit` (HEAD) |
+| `reviewed` | architect | review findings are resolved or deferred and the gate is green; `-Checkpoint -Stage reviewed` records it and delivery may start |
 | `pr-submitted` | runner | the PR number is known (created or already open) |
 | `pr-followup` | runner | the architect's PR follow-up verdict after submission; `detail` is `PR #<n> architect follow-up: <action>[ - <reason>]`. A missing verdict records the fallback to the mechanical wait |
 | `pr-conflict` | runner | the PR conflicts with `origin/main`; `detail` names the paths |
@@ -147,11 +149,10 @@ the capture contributes no row.
 | `done` | queue-control | `-Done` marks a task merged; `detail` is `marked done by operator` |
 | `merged` | runner | the squash merge succeeded |
 
-The runner still recognizes legacy slugs that no current writer emits:
-`Get-EventLogFields` maps `implemented` to coder/done and `reviewed` to
-architect/done, and `Get-IdenticalDeliveryBlock` treats `runner-reloaded` as a
-boundary before which `checks-failed` entries are ignored. They remain for
-older task records; the table lists only slugs with a current writer.
+The runner still recognizes one legacy slug that no current writer emits:
+`Get-IdenticalDeliveryBlock` treats `runner-reloaded` as a boundary before
+which `checks-failed` entries are ignored. It remains for older task records;
+the table lists only slugs with a current writer.
 
 The architect appends an entry after every stage transition and subagent
 spawn through `scripts/queue-control.ps1 -Checkpoint`. It updates only this
