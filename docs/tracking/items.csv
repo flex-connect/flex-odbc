@@ -20,7 +20,7 @@ S14,issue,open,security,low,L,2026-12-27,Dependabot minor/patch updates auto-mer
 S5,issue,open,security,low,L,2026-12-27,"The policy says CI runs ""the same scan"", but CI's `cargo deny check` omits `bans`",,,PT-21,2026-12-27
 S8,issue,open,security,low,M,2026-12-27,Policy fuzz-target list omits `sql_normalize`,,,PT-26,2026-12-27
 S9,issue,open,security,low,L,2026-12-27,Detached `fuzz/Cargo.lock` and NuGet/Maven dependencies have no vulnerability/license scan,,,PT-21,2026-12-27
-T7,issue,open,concurrency,low,M,2026-12-27,Java `scheduleIdleClose` `future[0]` publication race,,,PT-29,2026-12-27
+T7,issue,open,concurrency,low,M,2026-12-27,Java `scheduleIdleClose` `future[0]` publication race,,,PT-29,2026-12-30
 V6,issue,open,wire,low,M,2026-12-27,`wire-protocol.md` lists omit `get_type_info`/`end_tran`/`bulk`/`GetTypeInfoRequest`/`auth.proto`/`diagnostic.proto`; `service.proto` says pipe transport,,,PT-20,2026-12-27
 V7,issue,open,wire,low,M,2026-12-27,`wire-results.md` scroll-field and diagnostics lists drift from the proto,,,PT-20,2026-12-27
 V8,issue,open,wire,low,M,2026-12-27,`wire-capabilities.md` auth_config gate and redaction rule drift from code,,,PT-20,2026-12-27
