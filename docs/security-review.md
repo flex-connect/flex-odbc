@@ -85,10 +85,12 @@ GitHub dismissal comment naming the standing approval; this table is the policy.
 
 Dependabot minor and patch updates auto-merge after required checks with no
 human review. This is the owner decision of 2026-12-31, keeping the policy
-adopted 2026-12-10 (PR #392): `.github/dependabot.yml` ignores major bumps, so
-every Dependabot pull request is a minor or patch update, and
-`.github/workflows/dependabot-auto-merge.yml` enables auto-merge for every
-Dependabot pull request; the squash merge still waits for the required checks.
+adopted 2026-12-10 (PR #392): `.github/dependabot.yml` ignores major bumps for
+Cargo, NuGet, and Maven, so those Dependabot pull requests are minor or patch
+updates; GitHub Actions majors stay enabled (`.github/dependabot.yml:7-8,123-137`)
+and auto-merge too. `.github/workflows/dependabot-auto-merge.yml` enables
+auto-merge for every Dependabot pull request; the squash merge still waits for
+the required checks.
 Actions are pinned by SHA and `cargo deny` runs on every pull request that
 changes more than documentation, which lowers the risk. The owner accepted the
 residual risk that a compromised or malicious minor/patch release can land

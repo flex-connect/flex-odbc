@@ -603,8 +603,9 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 - Evidence: `.github/workflows/dependabot-auto-merge.yml:20-33` (the
   `auto-merge` job runs `gh pr merge --auto --squash` for every Dependabot PR);
   `.github/dependabot.yml:10-11` (a green Dependabot PR enables auto-merge and
-  merges once required checks pass); `.github/dependabot.yml:27-30,46-49`
-  (major bumps ignored, so every Dependabot PR is minor or patch).
+  merges once required checks pass); `.github/dependabot.yml:27-30,46-49,64-67,82-85,100-103,118-121`
+  (major bumps ignored for Cargo, NuGet, and Maven; GitHub Actions majors stay
+  enabled at `:7-8,123-137`).
 - Problem: minor and patch dependency updates from Dependabot are auto-merged
   after required checks with no human review. Actions are pinned by SHA and
   `cargo deny` runs, which lowers the risk, but a compromised or malicious
@@ -1556,8 +1557,9 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
 - **Evidence.** `.github/workflows/dependabot-auto-merge.yml:20-33` (the
   `auto-merge` job runs `gh pr merge --auto --squash` for every Dependabot PR);
   `.github/dependabot.yml:10-11` (a green Dependabot PR enables auto-merge and
-  merges once required checks pass); `.github/dependabot.yml:27-30,46-49`
-  (major bumps ignored, so every Dependabot PR is minor or patch).
+  merges once required checks pass); `.github/dependabot.yml:27-30,46-49,64-67,82-85,100-103,118-121`
+  (major bumps ignored for Cargo, NuGet, and Maven; GitHub Actions majors stay
+  enabled at `:7-8,123-137`).
 - **Trigger.** A Dependabot minor or patch update PR passes the required
   checks.
 - **Consequence.** The update merges with no human review. Actions are pinned
