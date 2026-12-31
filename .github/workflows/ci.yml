@@ -219,6 +219,11 @@ jobs:
       - name: Dependency and supply-chain scan
         run: cargo deny check advisories licenses sources
 
+      # The fuzz crate is a detached workspace with its own Cargo.lock; scan it
+      # with the same pinned cargo-deny and the root deny.toml.
+      - name: Fuzz dependency and supply-chain scan
+        run: cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml check advisories licenses sources
+
   build_debug:
     name: Build (debug)
     # Build (debug) waits only for change detection. Docs checks and Script

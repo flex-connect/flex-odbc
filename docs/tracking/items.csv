@@ -16,7 +16,6 @@ S1,issue,open,security,low,L,2026-12-27,Dismissed alerts #6 and #26 fall outside
 S14,issue,open,security,low,L,2026-12-27,Dependabot minor/patch updates auto-merge after required checks with no human review,,,"PT-21, PT-26",2026-12-27
 S5,issue,open,security,low,L,2026-12-27,"The policy says CI runs ""the same scan"", but CI's `cargo deny check` omits `bans`",,,PT-21,2026-12-27
 S8,issue,open,security,low,M,2026-12-27,Policy fuzz-target list omits `sql_normalize`,,,PT-26,2026-12-27
-S9,issue,open,security,low,L,2026-12-27,Detached `fuzz/Cargo.lock` and NuGet/Maven dependencies have no vulnerability/license scan,,,PT-21,2026-12-27
 V6,issue,open,wire,low,M,2026-12-27,`wire-protocol.md` lists omit `get_type_info`/`end_tran`/`bulk`/`GetTypeInfoRequest`/`auth.proto`/`diagnostic.proto`; `service.proto` says pipe transport,,,PT-20,2026-12-27
 V7,issue,open,wire,low,M,2026-12-27,`wire-results.md` scroll-field and diagnostics lists drift from the proto,,,PT-20,2026-12-27
 V8,issue,open,wire,low,M,2026-12-27,`wire-capabilities.md` auth_config gate and redaction rule drift from code,,,PT-20,2026-12-27
@@ -26,6 +25,7 @@ W29,issue,open,workflow,low,L,2026-12-27,PR template and `task-reviewer.md` stil
 DEF-2026-12-29-sqlnumparams-bracketed-identifier-capture-deviation,def,deferred,odbc,medium,S,2026-12-29,SQLNumParams replay scenario prepare_marker_in_quoted_identifiers is a SQLSRV32 bracketed-identifier capture deviation,,,,2026-12-29
 G7-16,grooming,deferred,workflow,medium,M,2026-12-27,"process-global test state forces single-threaded, flaky tests",,,PT-30,2026-12-27
 G7-20,grooming,deferred,workflow,medium,L,2026-12-27,each ODBC function forces edits across five layers and three languages,,,PT-22,2026-12-27
+DEF-2026-12-30-nuget-maven-dependency-scan-gap,def,deferred,security,low,M,2026-12-30,NuGet and Maven sample dependencies have no CI vulnerability or license scan,,,,2026-12-30
 DEF-2026-12-29-q3-queued-cancel-observable-race,def,deferred,cross-cutting,low,S,2026-12-29,Q3 queued-cancel tests poll state set before the queued marker is registered,,,,2026-12-29
 DEF-2026-12-26-token-opt-compaction-window,def,deferred,tooling,low,S,2026-12-26,compaction window 256000 -> 192000/160000 decision waits for a week of per-model usage data,,,,2026-12-27
 DEF-2026-12-26-token-opt-per-invocation-reasoning,def,deferred,tooling,low,S,2026-12-26,`CLAUDE_CODE_DISABLE_THINKING=1` trial on the `triage`/`pr-followup` labels waits for per-model usage data and preset verification,,,,2026-12-27
@@ -160,6 +160,7 @@ Q9,issue,resolved,testing,low,M,2026-12-27,Harness doc comment falsely says each
 S12,issue,resolved,security,low,M,2026-12-27,"Reserved-name check omits `id_token`, so a sidecar can map `access_token` to `id_token`",,,PT-26,2026-12-28
 S13,issue,resolved,security,low,M,2026-12-27,"`read_material` reads the whole token, cert, or key file with no size cap",,,"PT-25, PT-26",2026-12-30
 S7,issue,resolved,security,low,M,2026-12-27,"Launch path trust checks the exe file DACL/SHA-256 only, not its parent folders",,,PT-12,2026-12-30
+S9,issue,resolved,security,low,L,2026-12-27,Detached `fuzz/Cargo.lock` and NuGet/Maven dependencies have no vulnerability/license scan,,,PT-21,2026-12-30
 T10,issue,resolved,concurrency,low,M,2026-12-27,`enumerate::establish` lacks the launcher `establishing` guard,refactor-t10-enumerate-establishing,,PT-29,2026-12-28
 T4,issue,resolved,concurrency,low,M,2026-12-27,`trace::WRITER_MUTEX` held across file I/O,T4,,PT-29,2026-12-28
 T5,issue,resolved,concurrency,low,M,2026-12-27,`restore_connections_on` vs concurrent DBC free leaks a sidecar connection,refactor-t5-restore-connections-free-race,,PT-19,2026-12-30

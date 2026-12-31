@@ -11,11 +11,12 @@ S1–S5 were re-verified: S2, S3, S4 are fixed; S1 and S5 remain open. The
 the reconciliation section at the end.
 
 - Counts: **2 carried open (S1, S5), 1 closed this run (S2), 4 new (S6–S9),
-  2 disputed at intake (S7 resolved 2026-12-30, S9 open), 0 withdrawn, 0
-  rejected; 5 Grok-reconciliation findings (S10–S14: 5 open).**
-  Cumulative: 14 S-series findings — 8 open (S1, S5, S8, S9, S10, S12, S13,
-  S14), 6 fixed (S2, S3, S4, S6, S7, S11). Header form: **14 accepted, 0
-  rejected, 1 disputed (S9), 0 withdrawn.**
+  2 disputed at intake (S7 resolved 2026-12-30, S9 resolved 2026-12-30), 0
+  withdrawn, 0 rejected; 5 Grok-reconciliation findings (S10–S14: 1 open
+  (S14)).**
+  Cumulative: 14 S-series findings — 4 open (S1, S5, S8, S14), 10 fixed
+  (S2, S3, S4, S6, S7, S9, S10, S11, S12, S13). Header form: **14 accepted, 0
+  rejected, 0 disputed, 0 withdrawn.**
 - Owner decisions (2026-12-27): S7 — ADR 0042 replaces the admin-only-tree
   requirement: check the immediate-parent and ancestor directory DACLs with the
   accepted-principal rule (including `TrustedInstaller`), and hold the
@@ -126,7 +127,7 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 | S6 | fixed (2026-12-29, task S6) | `sdk/src/oauth/device.rs:220-227,396-405` `valid_verification_uri` gates the launch on both URIs being `https://` with no whitespace or control character; tests `:1498-1788` |
 | S7 | fixed (2026-12-30, task S7) | `sdk/src/platform/security.rs:206-217` `check_launch_path_dacl_guard` checks path shape, executable reparse/final-path, file DACL, immediate parent (`PARENT_WRITE_MASK`, `:75`) and ancestors (`ANCESTOR_WRITE_MASK`, `:80`) and returns a `LaunchPathGuard` (`:182-192`) holding the executable and immediate-parent handles; `walk_dacl` (`:429`) skips inherit-only and non-access system ACEs; `SidBuffer` (`:738`) accepts `TrustedInstaller` (`is_accepted_sid`, `:758`); `check_launch_directory_dacl` (`:296`); `sdk/src/config.rs:782-838` `validate_launch_path`/`recheck_launch_path` return and drop the guard; `sdk/src/launcher.rs:1319-1331` `spawn` holds it across `spawn_child`; `sdk/src/platform/windows.rs:489` `handle_sha256` (re-exported at `sdk/src/platform.rs:48`); tests `security.rs:1126,1201,1263-1558,1636-1767`, `config.rs:3227-3340`, `launcher.rs:1759-1851`, `platform.rs:908-964` |
 | S8 | open (new) | `docs/security-review.md:50-53`; `.github/workflows/fuzz.yml:38-45` |
-| S9 | open — decided 2026-12-27: fuzz `cargo deny` in CI; NuGet/Maven gap documented; task pending | `Cargo.toml:15-17`; `.github/workflows/ci.yml:211`; `.github/dependabot.yml:6-7,32-49,51-121` |
+| S9 | fixed (2026-12-30, task S9) | `.github/workflows/ci.yml:222-225` runs `cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml check advisories licenses sources`; `fuzz/Cargo.toml:5` `license = "Apache-2.0"`; `deny.toml:27-32` scopes an NCSA exception to `libfuzzer-sys`; residual NuGet/Maven gap `DEF-2026-12-30-nuget-maven-dependency-scan-gap` |
 | S10 | fixed (2026-12-28, task C5) | `sdk/src/ipc/grpc.rs:839` `map_status` maps `DeadlineExceeded` and tonic's timeout cancellation to `IpcError::Timeout`; tests `deadline_exceeded_maps_to_a_per_request_timeout` (`:2169`) and `a_server_expired_grpc_timeout_is_a_per_request_timeout` (`:1973`) |
 | S11 | fixed (2026-12-29, task S11) | `sdk/src/setup_engine/provider.rs:277-309` `invoke` holds `check_launch_path_dacl_guard` across `Command::spawn()` and checks `SetupProviderSha256`; `sdk/src/platform/security.rs:108-134` guard; `sdk/src/config.rs:74,94,145,709-712,830-862,1010-1017` pin; tests `config.rs:1647-1775`, `security.rs:757-788`, `provider.rs:781-887` |
 | S12 | fixed (2026-12-28) | `sdk/src/oauth/config.rs:122-163,1842`; fixtures `test-harness/tests/oauth_flows.rs`, `test-harness/tests/auth_wire.rs` |
@@ -412,8 +413,9 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 ### S9 — low — detached `fuzz/Cargo.lock` and NuGet/Maven dependencies are not scanned
 
 - Evidence: `Cargo.toml:15-17` (`exclude = ["fuzz"]`);
-  `.github/workflows/ci.yml:211` (`cargo deny check advisories licenses sources`
-  in the root workspace); `fuzz/Cargo.toml` (detached `[workspace]`);
+  `.github/workflows/ci.yml:220` (`cargo deny check advisories licenses sources`
+  in the root workspace); `fuzz/Cargo.toml` (detached `[workspace]`, no
+  `license` field); `deny.toml` (no NCSA exception);
   `.github/dependabot.yml:6-7,32-49,51-121` (version updates; the file says
   security advisories open their own PR, which is a GitHub security-update
   setting not represented in the file); `samples/csharp-sample/src/Sidecar.csproj`;
@@ -424,7 +426,14 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 - Smallest proposed fix: run `cargo deny check` against `fuzz/Cargo.toml` in
   CI; add `dotnet list package --vulnerable` / `mvn dependency-check`, or record
   the gap in `docs/deferred.md`.
-- Scope: one CI/docs PR. Status: **open**; scope disputed (see below).
+- Scope: one CI/docs PR. Status: **fixed** (2026-12-30, task S9) —
+  `.github/workflows/ci.yml:222-225` runs `cargo deny --manifest-path
+  fuzz/Cargo.toml --config deny.toml check advisories licenses sources` in the
+  `dependency_scan` job; `fuzz/Cargo.toml:5` declares `license = "Apache-2.0"`
+  and `deny.toml:27-32` scopes an NCSA exception to `libfuzzer-sys` (the
+  fuzz-only cargo-fuzz runtime); the NuGet/Maven residual gap is recorded as
+  `DEF-2026-12-30-nuget-maven-dependency-scan-gap` and the operator is asked to
+  confirm the Dependabot security-updates setting.
 - Policy: judgment call (lens gap; map 7.4 records it as a gap).
 - **Decision (2026-12-27, owner).** Add `cargo deny --manifest-path
   fuzz/Cargo.toml --config deny.toml check advisories licenses sources` to the
@@ -434,6 +443,11 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   residual gap (no license scan, no CI-enforced vulnerability scan for the
   samples) in `docs/deferred.md`.
 - **Status (2026-12-27).** Decided — follow-up task pending.
+- **Resolved (2026-12-30, task S9).** The `dependency_scan` job scans
+  `fuzz/Cargo.toml` with the same pinned `cargo-deny 0.22.3` and root
+  `deny.toml`; the fuzz crate declares its Apache-2.0 license and the
+  `libfuzzer-sys` NCSA license is a crate-scoped exception; the NuGet/Maven
+  residual gap is recorded as `DEF-2026-12-30-nuget-maven-dependency-scan-gap`.
 
 ### S10 — high — gRPC `DeadlineExceeded` is mapped to fatal `IpcError::Protocol`
 
@@ -603,9 +617,9 @@ section below; each carries a 2026-12-26 status update.
 ## Disputed — human decision required
 
 Both findings below are accepted as factual by the evaluator and the
-cartographer; only the scope/coverage decision is disputed. Neither is queued.
-Both scope questions were decided by the owner on 2026-12-27; the decisions are
-recorded under each item.
+cartographer; only the scope/coverage decision is disputed. Both scope
+questions were decided by the owner on 2026-12-27 and resolved (S7 task S7, S9
+task S9); the decisions are recorded under each item.
 
 - **S7 scope.** Is a parent-folder DACL check required, or is the exe-file DACL
   plus SHA-256 pin plus spawn-time recheck sufficient? Both sides:
@@ -629,6 +643,10 @@ recorded under each item.
   - **Decision (2026-12-27, owner).** Add `cargo deny` for `fuzz/Cargo.toml`
     in CI; no NuGet/Maven CI scans; confirm the Dependabot security-updates
     setting and record the residual gap in `docs/deferred.md`.
+  - **Resolved (2026-12-30, task S9).** `cargo deny` scans `fuzz/Cargo.toml` in
+    CI; the NuGet/Maven residual gap is recorded as
+    `DEF-2026-12-30-nuget-maven-dependency-scan-gap`; the operator is asked to
+    confirm the Dependabot security-updates setting.
 
 ## Withdrawn (low, with evidence)
 
@@ -737,27 +755,25 @@ Ranked by security impact (open findings first; fixed findings listed last).
 Grok-reconciliation findings S10–S14 are ranked in the reconciliation section
 below.
 
-1. **S9** — low, decided 2026-12-27; the detached fuzz lock and NuGet/Maven
-   dependencies have no vulnerability/license scan. Follow-up task pending:
-   add `cargo deny` for `fuzz/Cargo.toml` in CI; no NuGet/Maven CI scans;
-   confirm the Dependabot security-updates setting and record the residual gap.
-2. **S1** — no live leak, but two dismissed alerts outside the standing policy
+1. **S1** — no live leak, but two dismissed alerts outside the standing policy
    weaken the audit trail the alert process depends on; decided 2026-12-27:
    record #6 and #26 as documented deviations; operator reads the dismissal
    metadata; do not widen the policy.
-3. **S5** — documentation/CI accuracy; lowest impact, no behavior change.
+2. **S5** — documentation/CI accuracy; lowest impact, no behavior change.
    Decided 2026-12-27: run bare `cargo deny check` in CI.
-4. **S8** — policy fuzz-target list drift; docs-only correction.
-5. **S2, S3, S4, S6, S7, S11** — fixed; no action. S6: device-code URIs are
-   validated as `https://` with no whitespace or control characters before
+3. **S8** — policy fuzz-target list drift; docs-only correction.
+4. **S2, S3, S4, S6, S7, S9, S11** — fixed; no action. S6: device-code URIs
+   are validated as `https://` with no whitespace or control characters before
    launch (`sdk/src/oauth/device.rs`). S7: the launch path checks the file,
    immediate-parent, and ancestor directory DACLs (accepted principals include
    `TrustedInstaller`), refuses reparse points and non-fixed/UNC/device paths,
    and holds the executable and immediate-parent handles from recheck through
    `CreateProcessW` (ADR 0042; `sdk/src/platform/security.rs`,
-   `sdk/src/config.rs`, `sdk/src/launcher.rs`). S11: the setup provider program
-   is checked with the same guard (now including the parent and ancestor check)
-   across spawn and an optional `SetupProviderSha256` pin.
+   `sdk/src/config.rs`, `sdk/src/launcher.rs`). S9: CI scans `fuzz/Cargo.toml`
+   with `cargo deny`; the NuGet/Maven residual gap is recorded as
+   `DEF-2026-12-30-nuget-maven-dependency-scan-gap`. S11: the setup provider
+   program is checked with the same guard (now including the parent and
+   ancestor check) across spawn and an optional `SetupProviderSha256` pin.
 
 ## Deferred (operator)
 
@@ -781,14 +797,14 @@ briefs cannot write under `.claude/` and the architecture audit owns
   cannot be verified from a lane. Extend the projection, or provide an
   allow-listed read for dismissal metadata.
 - S7 and S9 scope decisions (see **Disputed — human decision required**): both
-  were decided by the owner on 2026-12-27 (S7: immediate-parent DACL check plus
-  holding the check handle through `CreateProcessW`; S9: fuzz `cargo deny` in
-  CI, no NuGet/Maven CI scans, confirm the Dependabot security-updates setting
-  and record the residual gap); neither is queued.
+  were decided by the owner on 2026-12-27 and resolved (S7 task S7; S9 task
+  S9: fuzz `cargo deny` in CI, no NuGet/Maven CI scans, residual gap recorded
+  as `DEF-2026-12-30-nuget-maven-dependency-scan-gap`).
 - S9 nuance: `.github/dependabot.yml:6-7` says security advisories open their
   own PR; that is a GitHub security-update setting not represented in the file
-  and not verifiable from this checkout. Confirm the repository setting before
-  treating Dependabot as vulnerability coverage.
+  and not verifiable from this checkout. Operator: confirm the repository
+  setting before treating Dependabot as vulnerability coverage for the
+  NuGet/Maven samples.
 
 ## Cumulative rule
 
@@ -1410,7 +1426,7 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
 | S4 | Rust shared server bearer compare was not constant-time (fixed); Grok's §1.6/m2 only notes the length early-return. |
 | S5 | Policy prose versus CI `cargo deny` scope (`bans` omitted); Grok does not review the policy/CI drift. |
 | S8 | Policy fuzz-target list omits `sql_normalize`; Grok notes the fuzz target exists but not the policy drift. |
-| S9 | Detached `fuzz/Cargo.lock` and NuGet/Maven dependencies have no vulnerability/license scan; Grok does not address this coverage gap. |
+| S9 | Detached `fuzz/Cargo.lock` and NuGet/Maven dependencies have no vulnerability/license scan; Grok does not address this coverage gap. Fixed 2026-12-30 (task S9): CI scans `fuzz/Cargo.toml` with `cargo deny`; the NuGet/Maven residual gap is recorded as `DEF-2026-12-30-nuget-maven-dependency-scan-gap`. |
 | G6-18 | TOP rewrite duplicates OFFSET/FETCH/LIMIT (fixed); Grok does not mention the TOP rewrite. |
 
 ### New findings (S10–S14)
