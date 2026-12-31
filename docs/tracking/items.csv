@@ -25,7 +25,6 @@ V9,issue,open,wire,low,M,2026-12-27,"`SQL_POSITION` ""never crosses the wire"" c
 G7-16,grooming,deferred,workflow,medium,M,2026-12-27,"process-global test state forces single-threaded, flaky tests",,,PT-30,2026-12-27
 G7-20,grooming,deferred,workflow,medium,L,2026-12-27,each ODBC function forces edits across five layers and three languages,,,PT-22,2026-12-27
 DEF-2026-12-30-nuget-maven-dependency-scan-gap,def,deferred,security,low,M,2026-12-30,NuGet and Maven sample dependencies have no CI vulnerability or license scan,,,,2026-12-30
-DEF-2026-12-29-q3-queued-cancel-observable-race,def,resolved,cross-cutting,low,S,2026-12-29,Q3 queued-cancel tests poll state set before the queued marker is registered,,,,2026-12-31
 DEF-2026-12-26-token-opt-compaction-window,def,deferred,tooling,low,S,2026-12-26,compaction window 256000 -> 192000/160000 decision waits for a week of per-model usage data,,,,2026-12-27
 DEF-2026-12-26-token-opt-per-invocation-reasoning,def,deferred,tooling,low,S,2026-12-26,`CLAUDE_CODE_DISABLE_THINKING=1` trial on the `triage`/`pr-followup` labels waits for per-model usage data and preset verification,,,,2026-12-27
 DEF-2026-12-26-token-opt-usage-open-questions,def,deferred,tooling,low,S,2026-12-26,"token-optimization open questions 1-3, 9, and 10 wait for a week of per-model usage data",,,,2026-12-27
@@ -106,6 +105,7 @@ W13,issue,resolved,workflow,medium,M,2026-12-27,`Get-TriageGatePlan` docs-only m
 W14,issue,resolved,workflow,medium,M,2026-12-27,`Get-PrFollowUpDeniedTools` misses `MultiEdit`/`NotebookEdit` and `git worktree`,,,PT-20,2026-12-30
 W15,issue,resolved,workflow,medium,M,2026-12-27,`Wait-ForChecks` has no general failed-run rerun,,,PT-20,2026-12-30
 W25,issue,resolved,workflow,medium,L,2026-12-27,risky-path list for the second-family trigger misses security paths,,,"PT-06, PT-21",2026-12-30
+DEF-2026-12-29-q3-queued-cancel-observable-race,def,resolved,cross-cutting,low,S,2026-12-29,Q3 queued-cancel tests poll state set before the queued marker is registered,,,,2026-12-31
 DOC1,issue,resolved,docs,low,S,2026-12-28,"Repository folder layout is undocumented for several top-level and docs folders, slowing agent navigation",,,,2026-12-30
 A1,issue,resolved,ffi,low,M,2026-12-27,dm-proxy's 57 exports have no `catch_unwind` firewall,,,PT-26,2026-12-28
 A2,issue,resolved,ffi,low,M,2026-12-27,"dm-proxy forwards every export through a variadic `fn(usize, ...) -> isize` transmute",,,PT-26,2026-12-28
