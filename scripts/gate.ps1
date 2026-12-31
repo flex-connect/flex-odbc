@@ -769,6 +769,85 @@ function Invoke-GateSelfTests {
     }
     $script:GateSelfTestFailures = 0
 
+    # --- CI workflow inspection helpers (self-test local) ---
+    function Get-CiYamlJobNames([string]$Text) {
+        $names = @()
+        $inJobs = $false
+        foreach ($line in ($Text -split "`r?`n")) {
+            if ($line -match '^jobs:\s*$') { $inJobs = $true; continue }
+            if (-not $inJobs) { continue }
+            if ($line -match '^\S') { break }
+            if ($line -match '^  ([A-Za-z0-9_-]+):\s*$') { $names += $Matches[1] }
+        }
+        return $names
+    }
+
+    function Get-CiYamlJobBlock([string]$Text, [string]$Job) {
+        $lines = @($Text -split "`r?`n")
+        $start = -1
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match '^  ([A-Za-z0-9_-]+):\s*$' -and $Matches[1] -eq $Job) {
+                $start = $i
+                break
+            }
+        }
+        if ($start -lt 0) { return $null }
+        $end = $lines.Count
+        for ($j = $start + 1; $j -lt $lines.Count; $j++) {
+            if ($lines[$j] -match '^  [A-Za-z0-9_-]+:\s*$' -or $lines[$j] -match '^\S') {
+                $end = $j
+                break
+            }
+        }
+        return (($lines[$start..($end - 1)]) -join "`n")
+    }
+
+    function Get-QuotedArrayEntries([string]$Body) {
+        $entries = @()
+        foreach ($line in ($Body -split "`r?`n")) {
+            $trim = $line.Trim()
+            if (-not $trim -or $trim.StartsWith('#')) { continue }
+            $trim = $trim.TrimEnd(',')
+            if (($trim.StartsWith("'") -and $trim.EndsWith("'")) -or
+                ($trim.StartsWith('"') -and $trim.EndsWith('"'))) {
+                $trim = $trim.Substring(1, $trim.Length - 2)
+            }
+            if ($trim) { $entries += $trim }
+        }
+        return $entries
+    }
+
+    function Get-CiRustReadDocs([string]$ChangesBlock) {
+        if (-not $ChangesBlock) { return $null }
+        $lines = @($ChangesBlock -split "`r?`n")
+        $start = -1
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match '^\s*rust_read_docs=\(') { $start = $i; break }
+        }
+        if ($start -lt 0) { return $null }
+        $body = @()
+        for ($j = $start + 1; $j -lt $lines.Count; $j++) {
+            if ($lines[$j] -match '^\s*\)\s*$') { break }
+            $body += $lines[$j]
+        }
+        return @(Get-QuotedArrayEntries ($body -join "`n"))
+    }
+
+    function Get-TriageRustDocs([string]$TriageText) {
+        $m = [regex]::Match($TriageText, '(?ms)\$rustDocs\s*=\s*@\((.*?)\)')
+        if (-not $m.Success) { return $null }
+        return @(Get-QuotedArrayEntries $m.Groups[1].Value)
+    }
+
+    function Test-StringArrayEqual([string[]]$Left, [string[]]$Right) {
+        if ($null -eq $Left -or $null -eq $Right) { return $false }
+        if ($Left.Count -ne $Right.Count) { return $false }
+        for ($i = 0; $i -lt $Left.Count; $i++) {
+            if ([string]$Left[$i] -ne [string]$Right[$i]) { return $false }
+        }
+        return $true
+    }
+
     Assert-Gate 'docs-only-docs' (Test-DocsOnly -Paths @('docs/queue-lanes.md', 'README.md')) 'docs and markdown must be docs-only'
     Assert-Gate 'docs-only-code' (-not (Test-DocsOnly -Paths @('sdk/src/lib.rs'))) 'a Rust path is not docs-only'
     Assert-Gate 'docs-only-scripts' (-not (Test-DocsOnly -Paths @('scripts/gate.ps1'))) 'scripts are code even when they are not Rust'
@@ -1054,10 +1133,135 @@ function Invoke-GateSelfTests {
     $docsCheckNames = @(Get-DocsCheckPlan | ForEach-Object { [string]$_.Name })
     foreach ($checkName in @(
             'audit-ledger', 'adr-grill', 'agent-docs', 'backlog',
-            'tracking', 'docs-export-surface', 'secrets', 'rs-line-budget')) {
+            'tracking', 'docs-export-surface', 'secrets', 'rs-line-budget',
+            'fixture-freeze')) {
         Assert-Gate ("docs-check-plan-" + $checkName) ($docsCheckNames -contains $checkName) "missing docs check $checkName"
     }
-    Assert-Gate 'docs-check-plan-count' ($docsCheckNames.Count -eq 8) ("expected 8 docs checks; got $($docsCheckNames.Count)")
+    Assert-Gate 'docs-check-plan-count' ($docsCheckNames.Count -eq 9) ("expected 9 docs checks; got $($docsCheckNames.Count)")
+
+    $fixtureCheckPlan = @(Get-DocsCheckPlan -MergeBase 'abc' | Where-Object { [string]$_.Name -eq 'fixture-freeze' })
+    $fixtureCheckOk = $false
+    if ($fixtureCheckPlan.Count -eq 1) {
+        foreach ($invocation in @($fixtureCheckPlan[0].Invocations)) {
+            $invocationArgs = @($invocation.Args | Where-Object { $null -ne $_ })
+            $hasPrBase = $false
+            for ($argIndex = 0; $argIndex -lt ($invocationArgs.Count - 1); $argIndex++) {
+                if ([string]$invocationArgs[$argIndex] -eq '-PrBase' -and [string]$invocationArgs[$argIndex + 1] -eq 'abc') {
+                    $hasPrBase = $true
+                }
+            }
+            if (([string]$invocation.Script -replace '\\', '/') -eq 'scripts/check-fixture-freeze.ps1' -and
+                $hasPrBase -and [string]$invocation.FailureMessage) {
+                $fixtureCheckOk = $true
+            }
+        }
+    }
+    Assert-Gate 'gate-docs-check-fixture-freeze' $fixtureCheckOk 'Get-DocsCheckPlan -MergeBase abc must include fixture-freeze invoking scripts/check-fixture-freeze.ps1 -PrBase abc with a failure message'
+
+    # --- CI critical-path workflow and docs-only classification ---
+    $ciPath = Join-Path (Split-Path -Parent $PSScriptRoot) '.github/workflows/ci.yml'
+    $ciText = Get-Content -Raw -LiteralPath $ciPath
+    $triagePath = Join-Path $PSScriptRoot 'queue-runner/triage.ps1'
+    $triageText = Get-Content -Raw -LiteralPath $triagePath
+    $ciChangesBlock = [string](Get-CiYamlJobBlock $ciText 'changes')
+    $ciUnitBlock = [string](Get-CiYamlJobBlock $ciText 'unit_test')
+    $ciAbiBlock = [string](Get-CiYamlJobBlock $ciText 'abi_test')
+    $ciPerfBlock = [string](Get-CiYamlJobBlock $ciText 'perf_tests')
+    $ciScriptsSelfBlock = [string](Get-CiYamlJobBlock $ciText 'scripts_selftest')
+    $ciQueueSelfBlock = [string](Get-CiYamlJobBlock $ciText 'queue_runner_selftest')
+
+    $hostRustDocs = $null
+    if (Get-Command Get-RustSurfaceDocs -ErrorAction SilentlyContinue) {
+        $hostRustDocs = @(Get-RustSurfaceDocs)
+    }
+    $ciRustDocs = Get-CiRustReadDocs $ciChangesBlock
+    $triageRustDocs = Get-TriageRustDocs $triageText
+    $ciArchiveHandled = $ciChangesBlock -match 'docs/deferred/archive/\*'
+    $rustDocsParityOk = ($null -ne $hostRustDocs) -and ($hostRustDocs.Count -eq 12) -and
+        ($null -ne $ciRustDocs) -and (Test-StringArrayEqual $hostRustDocs $ciRustDocs) -and
+        ($null -ne $triageRustDocs) -and (Test-StringArrayEqual $hostRustDocs $triageRustDocs) -and
+        $ciArchiveHandled
+    $hostRustDocsCount = 0
+    if ($null -ne $hostRustDocs) { $hostRustDocsCount = $hostRustDocs.Count }
+    Assert-Gate 'ci-docs-only-rust-read-docs-parity' $rustDocsParityOk ("Get-RustSurfaceDocs present=$($null -ne $hostRustDocs) count=$hostRustDocsCount; ci=$($ciRustDocs -join ','); triage=$($triageRustDocs -join ','); archive=$ciArchiveHandled")
+
+    $rustReadClassificationOk = ($null -ne $hostRustDocs) -and ($hostRustDocs.Count -gt 0)
+    $classificationPaths = @()
+    if ($null -ne $hostRustDocs) { $classificationPaths += $hostRustDocs }
+    $classificationPaths += 'docs/deferred/archive/2026-12.md'
+    foreach ($docPath in $classificationPaths) {
+        if (-not (Test-RustSurfaceDoc $docPath) -or (Test-DocsOnly -Paths @($docPath))) {
+            $rustReadClassificationOk = $false
+        }
+    }
+    if (-not (Test-DocsOnly -Paths @('docs/queue-lanes.md'))) { $rustReadClassificationOk = $false }
+    Assert-Gate 'ci-docs-only-rust-read-doc-classification' $rustReadClassificationOk 'every Rust-read doc and the deferred archive must be Rust-surface and not docs-only; docs/queue-lanes.md must be docs-only'
+
+    $unitNeedsOk = $ciUnitBlock -match '(?m)^    needs:\s*changes\s*$'
+    $unitIfOk = ($ciUnitBlock -match "github\.event_name != 'schedule'") -and
+        ($ciUnitBlock -match "needs\.changes\.outputs\.docs_only != 'true'")
+    $unitClean = ($ciUnitBlock -notmatch 'Download debug binaries') -and
+        ($ciUnitBlock -notmatch 'flex-odbc-debug-binaries') -and
+        ($ciUnitBlock -notmatch 'Perf DLL transport parity') -and
+        ($ciUnitBlock -notmatch 'dll_transport_parity') -and
+        ($ciUnitBlock -notmatch 'Perf benchmark tests') -and
+        ($ciUnitBlock -notmatch 'cargo test -p flex-odbc-perf -- --test-threads=1')
+    Assert-Gate 'ci-unit-tests-no-build-debug' ($unitNeedsOk -and $unitIfOk -and $unitClean) ("unit_test needs changes=$unitNeedsOk, docs-only/schedule if=$unitIfOk, no debug artifact or perf steps=$unitClean")
+
+    $abiParityOk = $ciAbiBlock.Contains('Perf DLL transport parity') -and
+        $ciAbiBlock.Contains('FLEX_ODBC_DLL') -and
+        $ciAbiBlock.Contains('artifacts\flex_odbc_test.dll') -and
+        $ciAbiBlock.Contains('cargo test -p flex-odbc-perf --test mock_acceptance dll_transport_parity -- --ignored --test-threads=1')
+    Assert-Gate 'ci-perf-dll-parity-in-abi-tests' $abiParityOk 'abi_test must run Perf DLL transport parity against artifacts\flex_odbc_test.dll'
+
+    $perfJobOk = (-not [string]::IsNullOrEmpty($ciPerfBlock)) -and
+        ($ciPerfBlock -match '(?m)^    needs:\s*changes\s*$') -and
+        ($ciPerfBlock -match "github\.event_name != 'schedule'") -and
+        ($ciPerfBlock -match "needs\.changes\.outputs\.docs_only != 'true'") -and
+        ($ciPerfBlock -match '(?m)^    timeout-minutes:\s*\d+\s*$') -and
+        $ciPerfBlock.Contains('cargo test -p flex-odbc-perf -- --test-threads=1')
+    $unitNoPerfBench = $ciUnitBlock -notmatch 'Perf benchmark tests'
+    Assert-Gate 'ci-perf-tests-own-job' ($perfJobOk -and $unitNoPerfBench) ("perf_tests job present=$(-not [string]::IsNullOrEmpty($ciPerfBlock)), configured=$perfJobOk, unit_test has no Perf benchmark tests=$unitNoPerfBench")
+
+    $ciJobNames = @(Get-CiYamlJobNames $ciText)
+    $missingTimeout = @()
+    $ciTimeouts = @{}
+    foreach ($ciJobName in $ciJobNames) {
+        $jobBlock = [string](Get-CiYamlJobBlock $ciText $ciJobName)
+        $timeoutMatch = [regex]::Match($jobBlock, '(?m)^\s+timeout-minutes:\s*(\d+)\s*$')
+        if ($timeoutMatch.Success) {
+            $ciTimeouts[$ciJobName] = [int]$timeoutMatch.Groups[1].Value
+        } else {
+            $missingTimeout += $ciJobName
+        }
+    }
+    $changesTimeoutOk = $ciTimeouts.ContainsKey('changes') -and $ciTimeouts['changes'] -eq 10
+    $samplesTimeoutOk = $true
+    foreach ($sampleJob in @('samples_rust', 'samples_csharp', 'samples_java')) {
+        if (-not $ciTimeouts.ContainsKey($sampleJob) -or $ciTimeouts[$sampleJob] -lt 20 -or $ciTimeouts[$sampleJob] -gt 30) {
+            $samplesTimeoutOk = $false
+        }
+    }
+    $sampleTimeouts = (@('samples_rust', 'samples_csharp', 'samples_java') | ForEach-Object { "$_=$($ciTimeouts[$_])" }) -join ','
+    Assert-Gate 'ci-jobs-timeout-minutes' (($ciJobNames.Count -gt 0) -and ($missingTimeout.Count -eq 0) -and $changesTimeoutOk -and $samplesTimeoutOk) ("missing timeout-minutes: " + ($missingTimeout -join ', ') + "; changes=$($ciTimeouts['changes']); $sampleTimeouts")
+
+    $scriptsSelfSplitOk = ($ciScriptsSelfBlock -notmatch 'queue-runner\.ps1') -and
+        ($ciScriptsSelfBlock -notmatch '-SelfTestCheckWait') -and
+        $ciScriptsSelfBlock.Contains('Run script self-tests') -and
+        $ciScriptsSelfBlock.Contains('PSScriptAnalyzer') -and
+        $ciScriptsSelfBlock.Contains('check-secrets.ps1') -and
+        $ciScriptsSelfBlock.Contains('backlog-dashboard/backlog_scan.py --self-test') -and
+        $ciScriptsSelfBlock.Contains('backlog-dashboard/server.py --self-test') -and
+        ($ciScriptsSelfBlock -match '(?m)^    name:\s*Script self-tests\s*$')
+    $queueSelfOk = (-not [string]::IsNullOrEmpty($ciQueueSelfBlock)) -and
+        $ciQueueSelfBlock.Contains('queue-runner.ps1') -and
+        $ciQueueSelfBlock.Contains('-SelfTestCheckWait') -and
+        $ciQueueSelfBlock.Contains('-SelfTestFixtureFreeze') -and
+        ($ciQueueSelfBlock -match '(?m)^    needs:\s*changes\s*$') -and
+        ($ciQueueSelfBlock -match "needs\.changes\.outputs\.scripts == 'true'") -and
+        ($ciQueueSelfBlock -match "needs\.changes\.result != 'success'") -and
+        ($ciQueueSelfBlock -match '(?m)^    timeout-minutes:\s*\d+\s*$')
+    Assert-Gate 'ci-selftest-jobs-split' ($scriptsSelfSplitOk -and $queueSelfOk) ("scripts_selftest split=$scriptsSelfSplitOk, queue_runner_selftest=$queueSelfOk")
 
     $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-gate-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $temp -Force | Out-Null
