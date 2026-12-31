@@ -913,7 +913,7 @@ mod tests {
     /// it as `&T`; they write and read with `write_unaligned`/`read_unaligned`.
     fn unaligned_ptr<T: Copy>(storage: &mut [u8], init: T) -> *mut T {
         assert!(
-            storage.len() >= std::mem::size_of::<T>() + 1,
+            storage.len() > std::mem::size_of::<T>(),
             "storage must hold T plus a 1-byte offset"
         );
         let ptr = storage.as_mut_ptr().wrapping_add(1).cast::<T>();

@@ -6516,7 +6516,7 @@ mod tests {
     /// A typed pointer into `storage` at byte offset 1, so it is unaligned
     /// for any `T` with alignment greater than 1.
     fn unaligned_ptr<T: Copy>(storage: &mut [u8], init: T) -> *mut T {
-        assert!(storage.len() >= std::mem::size_of::<T>() + 1);
+        assert!(storage.len() > std::mem::size_of::<T>());
         let ptr = storage.as_mut_ptr().wrapping_add(1).cast::<T>();
         unsafe { ptr.write_unaligned(init) };
         ptr

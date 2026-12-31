@@ -1677,7 +1677,7 @@ mod tests {
     }
 
     fn unaligned_ptr<T: Copy>(storage: &mut [u8], init: T) -> *mut T {
-        assert!(storage.len() >= std::mem::size_of::<T>() + 1);
+        assert!(storage.len() > std::mem::size_of::<T>());
         let ptr = storage.as_mut_ptr().wrapping_add(1).cast::<T>();
         unsafe { ptr.write_unaligned(init) };
         ptr
