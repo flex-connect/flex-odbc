@@ -116,10 +116,12 @@ the capture contributes no row.
 | `sample-java` | task-coder | the Java sample dispatcher is updated |
 | `gate-start` | task-coder | right before the D3 gate (`.\scripts\gate.ps1`) |
 | `gate-done` | task-coder | the D3 gate is green |
+| `implemented` | architect | the implementation commit is ready for review; `-Checkpoint -Stage implemented` records it and the runner may open the PR early |
 | `reviewer-start` | architect | right after spawning `task-reviewer` |
 | `reviewer-done` | architect | when `task-reviewer` returns; `detail` is `review provided: clean` or `review provided: <n> finding(s)` |
 | `review-fix-start` | architect | right after respawning a coder or reviewer to resolve findings; `detail` names the fixer (`task-coder` or `architect`) |
 | `review-fix-done` | architect | after the fix commit and gate; `detail` names the fixer and the gate result; the event carries `commit` (HEAD) |
+| `reviewed` | architect | review findings are resolved or deferred and the gate is green; `-Checkpoint -Stage reviewed` records it and delivery may start |
 | `pr-submitted` | runner | the PR number is known (created or already open) |
 | `pr-followup` | runner | the architect's PR follow-up verdict after submission; `detail` is `PR #<n> architect follow-up: <action>[ - <reason>]`. A missing verdict records the fallback to the mechanical wait |
 | `pr-conflict` | runner | the PR conflicts with `origin/main`; `detail` names the paths |
@@ -130,21 +132,30 @@ the capture contributes no row.
 | `codeql-dismissed` | runner | delivery dismissed a test-only `rust/cleartext-logging` or `rust/hard-coded-cryptographic-value` code-scanning alert under the standing 2026-12-12 approval; `detail` is `alert #<number> <rule> <path>:<line>` |
 | `branch-updated` | runner | a required check context never reported (a branch cut before a CI job rename); `detail` names it and the runner updates the PR branch |
 | `tip-replayed` | runner | the delivery push was rejected because the reviewed tip was behind or rewritten after the early PR push; `detail` says whether it was fast-forwarded, replayed onto `origin/main`, or left to conflict repair |
+| `codeowners-merge-refused` | runner | delivery refused to auto-merge a PR that touches a CODEOWNERS path, or could not read CODEOWNERS or the changed-file list; `detail` is the refusal reason (`CODEOWNERS path touched: <paths>`, `CODEOWNERS could not be read or has no patterns; refusing to auto-merge`, or `the changed-file list is empty or could not be read; refusing to auto-merge`); the task is blocked with `operator block: <reason>` and the claim is cleared |
 | `triage` | runner | a triage verdict or retry-budget outcome; `detail` starts with `triage <action>` (or `triage retry budget exhausted`). Also records the operator-settlement refusal `triage escalate: operator-fixed commit <sha> is an ancestor of tip <sha>; re-run -MarkReady <id> with the current tip` instead of spawning a child |
 | `triage-fix` | runner | triage returned a verified `fix` verdict; `detail` is `triage fix <sha>: <reason> (gate: <result>)`; the event also carries `commit`, `gate`, `paths`, and `diagnosis` |
 | `triage-fix-abandoned` | runner | a `fix` verdict was dropped because the task stopped needing triage: the task state changed while the runner gate ran (`detail` names the commit left on the branch), or the child finished after the task left `blocked` (`detail` is `task is <status>; fix dropped (commit <sha>)`) |
 | `triage-abandoned` | runner | a non-`fix` verdict was dropped because the child finished after the task left `blocked`; `detail` is `task is <status>; <action> verdict dropped` |
 | `triage-invalid` | runner | a triage child timed out or returned no parseable verdict; `detail` starts with `triage invalid:`, the status is unchanged, and the task stays eligible for triage; credential-shaped text is scrubbed |
 | `delivery-blocked-identical` | runner | before claiming, two trailing `checks-failed` events had the same deterministic fingerprint on the unchanged branch tip; the task is blocked and no attempt is spent |
+| `fixture-freeze-blocked` | runner | the delivery guard found a frozen-path change after the recorded fixture commit without a `Fixture-Revision:` trailer; `detail` is the guard message (`fixture freeze: ...`); the task is blocked and the claim is cleared |
+| `reviewer-tree-violation` | runner | the delivery guard found the branch tip or working tree changed after the recorded `reviewer-start` snapshot; `detail` is the guard message (`reviewer tree changed during review: ...`); the task is blocked and the claim is cleared |
 | `architect-repair` | runner | a triage `repair` verdict routed a delivery-stage block back to the architect; `detail` is `architect repair <n>/3: <reason>`; the event may carry `fingerprint`, `tip`, `kind`, `diagnosis`, and `substantive` |
 | `repair-no-fix` | runner | a repair run exited without reaching `reviewed`/`done` (no change committed); the runner blocks the task once with an operator marker instead of retrying the same brief |
 | `operator-fixed` | queue-control | `-MarkReady` recorded that an operator (or the queue monitor's mechanical pre-repair path) fixed the branch outside the queue; `detail` is the operator note (`monitor: re-recorded replayed SHAs after replay onto origin/main` for a replay-induced fixture-freeze block, `monitor: accepted clean branch after reviewer-tree violation` for a clean reviewer-tree block) and the event carries `commit` (the branch tip). The task returns to `pending` at stage `reviewed` so the runner delivers |
+| `sub-item-excluded` | queue-control | `-ExcludeSubItem` removed a sub-item from a grouped task's `closes`; `detail` is `excluded <item-id>: <reason>` or `excluded <item-id>`. The task stays at its stage and the item stays open for a later task |
 | `architect-blocked` | architect | the architect needs a human decision; `detail` is the one-line question. The runner turns a trailing event into an operator block (`operator block: architect needs human input: ...`) |
 | `tooling-fix-queued` | runner | a triage `tooling` verdict queued a `fix/` hotfix task; `detail` names the fix task id and the original task stays blocked |
 | `tooling-fix-merged` | runner | a tooling hotfix merged and its original task was reset to `pending`; `detail` names the fix PR and original task id |
-| `blocked` | queue-control and runner | `-Block` records an operator block; `detail` is `operator: <reason>`. The runner writes it with the same `operator: <reason>` detail when it blocks a task before claiming it (a sensitive `.claude/` deliverable) and when it converts a trailing `architect-blocked` (`operator: architect needs human input: <question>`). An attempts-exhausted block sets `status` only |
+| `blocked` | queue-control and runner | `-Block` records an operator block; `detail` is `operator: <reason>`. The runner writes it with the same `operator: <reason>` detail when it blocks a task before claiming it (a sensitive `.claude/` deliverable) and when it converts a trailing `architect-blocked` (`operator: architect needs human input: <question>`). An attempts-exhausted block (`Block-Exhausted`, a stale-claim reclaim, `Set-TaskFailure`, or the delivery failure path) sets `status` and `last_error` and writes no progress event |
 | `done` | queue-control | `-Done` marks a task merged; `detail` is `marked done by operator` |
 | `merged` | runner | the squash merge succeeded |
+
+The runner still recognizes one legacy slug that no current writer emits:
+`Get-IdenticalDeliveryBlock` treats `runner-reloaded` as a boundary before
+which `checks-failed` entries are ignored. It remains for older task records;
+the table lists only slugs with a current writer.
 
 The architect appends an entry after every stage transition and subagent
 spawn through `scripts/queue-control.ps1 -Checkpoint`. It updates only this
