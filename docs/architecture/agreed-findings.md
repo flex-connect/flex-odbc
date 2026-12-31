@@ -300,7 +300,10 @@ wire bullets. One drift class remains.
 - Classification: documented-rule violation. Operator-applied (a lane cannot
   write `.claude/`), same constraint as F15/G1-X2.
 - Counter-round: accepted (low).
-- Status: open (low). Residual of G1-X2.
+- Status: **fixed** (2026-12-31, task V7).
+  `docs/agent-changes/wire-protocol-date-time-kinds.md` carries the exact
+  operator-applied wording for `.claude/rules/wire-protocol.md:100-101` (adds
+  `date` and `time` to the `Value` kinds). Residual of G1-X2.
 
 ### F29 — high — gRPC `DeadlineExceeded` is treated as a fatal protocol error
 
