@@ -4,7 +4,8 @@ Current state (2026-12-26): the second security audit run is complete. It
 audited base `64fbc701` (HEAD `b04edd78`, branch `chore/audit-2026-12-26`) and
 accepted **four new findings — S6–S9** (1 medium, 3 low), with **0 rejected,
 2 disputed scope questions (S7, S9), 0 withdrawn** this round. Prior findings
-S1–S5 were re-verified: S2, S3, S4 are fixed; S1 and S5 remain open. The
+S1–S5 were re-verified: S2, S3, S4 are fixed; S1 and S5 were open at that run
+(S5 fixed 2026-12-30; S1 closed 2026-12-31). The
 2026-12-27 Grok review reconciliation
 (`.local/grok-reviews/06-security-resilience-review.md`, Pass 6 re-run at
 `8bda09a2`) added **five findings — S10–S14** (1 high, 1 medium, 3 low); see
@@ -14,9 +15,9 @@ the reconciliation section at the end.
   2 disputed at intake (S7 resolved 2026-12-30, S9 resolved 2026-12-30), 0
   withdrawn, 0 rejected; 5 Grok-reconciliation findings (S10–S14: 0 open;
   S14 accepted by owner decision 2026-12-31).**
-  Cumulative: 14 S-series findings — 1 open (S1), 12 fixed
-  (S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13), 1 accepted by owner
-  decision (S14). Header form: **14 accepted, 0 rejected, 0 disputed, 0
+  Cumulative: 14 S-series findings — 0 open, 13 fixed
+  (S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13), 1 accepted by
+  owner decision (S14). Header form: **14 accepted, 0 rejected, 0 disputed, 0
   withdrawn.**
 - Owner decisions (2026-12-27): S7 — ADR 0042 replaces the admin-only-tree
   requirement: check the immediate-parent and ancestor directory DACLs with the
@@ -123,7 +124,7 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 
 | ID | Status | Evidence |
 |---|---|---|
-| S1 | open — decided 2026-12-27: documented deviations; docs task pending | `scripts/queue-runner/delivery.ps1:157-181,213-272`; `docs/security-review.md:70-78`; old paths stale |
+| S1 | fixed (2026-12-31, task S1) — documented deviations recorded | `docs/security-review.md` "Documented deviations"; `docs/security/agreed-findings.md` S1 record; classifier `scripts/queue-runner/delivery.ps1:157-181,213-272` |
 | S2 | fixed | `scripts/queue-runner/selftest.ps1:2932-2933`; loop `:2926-2937` |
 | S3 | fixed | `sdk/src/ipc/grpc.rs:386-403`; tests `grpc.rs:1566,1582` |
 | S4 | fixed | `crates/flex-odbc-server/src/config.rs:156-178`; tests `config.rs:364-389` |
@@ -190,7 +191,41 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   #6 classifies `ambiguous` (not `shipped`): `sdk/src/odbc/auth.rs` is 228
   lines, so line 1620 is past EOF (`delivery.ps1:176`); #26 is also `ambiguous`
   (`delivery.ps1:169`).
-- **Status (2026-12-27).** Decided — documented-deviation record pending.
+- **Documented deviations (2026-12-31, task S1).** Both alerts are recorded as
+  documented deviations under the 2026-12-27 owner decision; the policy table
+  is unchanged and no class is widened. Operator-supplied dismissal metadata
+  from `gh api repos/flex-connect/flex-odbc/code-scanning/alerts/{6,26}`
+  (2026-12-31):
+  - Alert #6: rule `rust/cleartext-logging`, path `sdk/src/odbc/auth.rs`,
+    line 1620, state `dismissed`, ref `refs/heads/main`, dismissed_by
+    `xsgao-github`, dismissed_at `2026-12-11T05:48:20Z`, dismissed_reason
+    `used in tests`, dismissed_comment "Test-only assertion, `#[cfg(test)]`
+    module, or mock fixture; no production log sink. Test assertions that a
+    secret is absent are retained."
+  - Alert #26: rule `rust/cleartext-logging`, path
+    `test-harness/src/bin/mock_sidecar.rs`, line 8273 (the earlier S1 record's
+    7727 was wrong), state `dismissed`, ref `refs/heads/main`, dismissed_by
+    `xsgao-github`, dismissed_at `2026-12-11T05:48:36Z`, dismissed_reason
+    `used in tests`, dismissed_comment "Test-only assertion, `#[cfg(test)]`
+    module, or mock fixture; no production log sink. Test assertions that a
+    secret is absent are retained."
+  - Both dismissals predate the 2026-12-12 approval of the test-only class by
+    one day.
+  - Current-tree evidence: #6's flagged test-only `panic!` moved to
+    `sdk/src/odbc/auth/infer.rs:491` inside `#[cfg(test)] mod tests` (starts
+    line 359) in the auth split (#785, `f5c75ce4`, 2026-12-18); the recorded
+    `sdk/src/odbc/auth.rs:1620` no longer exists (`auth.rs` is 153 lines at
+    this base, so line 1620 is past EOF and classifies `ambiguous`,
+    `delivery.ps1:176`). #26's `test-harness/src/bin/mock_sidecar.rs` no
+    longer exists (split into `mock_sidecar/mod.rs` and `handlers/` in #782,
+    `f1bef384`, 2026-12-18); the flagged line was a test-only assertion inside
+    `#[cfg(test)]`, and the path classifies `ambiguous` (`delivery.ps1:169`).
+  - Re-triage through the runner remains unachievable: it lists only
+    `state=open` alerts (`delivery.ps1:297`) and has no reopen path; if
+    reopened, both refuse and any refusal empties the whole dismissal set
+    (`delivery.ps1:268-271`).
+- **Status (2026-12-31, task S1).** Closed — documented deviations recorded in
+  this ledger and in `docs/security-review.md`; no policy widening.
 
 ### S2 — low — two refusal paths have no self-test
 
@@ -636,7 +671,7 @@ Re-verified at 2026-12-26 against base `64fbc701` / HEAD `b04edd78`:
 
 | ID | Prior status | Current status | Evidence |
 |---|---|---|---|
-| S1 | low, open | **still open** | `scripts/queue-runner/delivery.ps1:157-181,213-272`; `docs/security-review.md:70-78`; old paths stale |
+| S1 | low, open | **fixed** (2026-12-31, task S1) — documented deviations recorded | `docs/security-review.md` "Documented deviations"; `docs/security/agreed-findings.md` S1 record; classifier `scripts/queue-runner/delivery.ps1:157-181,213-272` |
 | S2 | low, open | **fixed** | `scripts/queue-runner/selftest.ps1:2932-2933`; loop `:2926-2937` |
 | S3 | low, closed by #595 | **fixed** | `sdk/src/ipc/grpc.rs:386-403`; tests `grpc.rs:1566,1582` |
 | S4 | low, closed by #604 | **fixed** | `crates/flex-odbc-server/src/config.rs:156-178`; tests `config.rs:364-389` |
@@ -786,10 +821,9 @@ Ranked by security impact (open findings first; fixed findings listed last).
 Grok-reconciliation findings S10–S14 are ranked in the reconciliation section
 below.
 
-1. **S1** — no live leak, but two dismissed alerts outside the standing policy
-   weaken the audit trail the alert process depends on; decided 2026-12-27:
-   record #6 and #26 as documented deviations; operator reads the dismissal
-   metadata; do not widen the policy.
+1. **S1** — closed 2026-12-31 (task S1): #6 and #26 are recorded as documented
+   deviations with the operator-supplied dismissal metadata; no policy
+   widening. No open findings remain.
 2. **S2, S3, S4, S5, S6, S7, S8, S9, S11** — fixed; no action. S5: CI runs bare
    `cargo deny check` (`.github/workflows/ci.yml:220`), matching the policy
    and the local gate. S6: device-code URIs are
@@ -1451,7 +1485,7 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
 
 | Deliverable entry | Ours-only finding |
 |---|---|
-| S1 | Two dismissed alerts (#6, #26) fall outside every approved class; Grok does not review the dismissed-alert ledger. |
+| S1 | Two dismissed alerts (#6, #26) fall outside every approved class; Grok does not review the dismissed-alert ledger. Closed 2026-12-31 (task S1): recorded as documented deviations with the operator-supplied dismissal metadata; no policy widening. |
 | S2 | Two CodeQL refusal paths have no self-test; Grok does not review the runner self-tests. |
 | S3 | Bearer token copied into a non-zeroized `String` and session metadata (fixed); Grok's §1.4 marks the area fixed without naming this finding. |
 | S4 | Rust shared server bearer compare was not constant-time (fixed); Grok's §1.6/m2 only notes the length early-return. |
