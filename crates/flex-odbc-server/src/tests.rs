@@ -22,7 +22,7 @@ use prost::Message;
 
 use crate::authorization::{AUDIT_FORMAT_CALLS, format_audit_line};
 use crate::service::SidecarService;
-use crate::session::{BeginCallError, EnsureSessionError, SessionSlot};
+use crate::session::{BeginCallError, CallOutcome, EnsureSessionError, SessionSlot};
 use crate::test_support::{
     TestPki, WAIT, call, call_with_grpc_timeout, client_runtime, connect, try_connect, with_server,
 };
@@ -3932,4 +3932,172 @@ fn auth_config_deadline_reports_hyt00_auth_config_reply() {
             wait_live(&bound, 0).await;
         });
     });
+}
+
+// --- P25: per-call blocking-pool dispatch measurement ----------------------
+
+/// A minimal server config for tests that drive `SidecarService` directly:
+/// no token, no policy, no call timeout, and no TLS identity.
+fn bare_config() -> Arc<ServerConfig> {
+    Arc::new(ServerConfig {
+        bind: "127.0.0.1:0".parse().expect("loopback address"),
+        tls: TlsIdentity {
+            cert_pem: Vec::new(),
+            key_pem: Vec::new(),
+            client_ca_pem: None,
+        },
+        token: None,
+        idle_timeout: Duration::ZERO,
+        principal: "test".to_owned(),
+        policy: None,
+        advertise_cancel: false,
+        max_connections: 0,
+        max_concurrent_streams: 0,
+        concurrency_limit_per_connection: 0,
+        tcp_keepalive: Duration::ZERO,
+        http2_keepalive_interval: Duration::ZERO,
+        http2_keepalive_timeout: Duration::ZERO,
+        connected_idle_timeout: Duration::ZERO,
+        call_timeout: Duration::ZERO,
+    })
+}
+
+/// Nearest-rank p50 and p95 of `samples` in nanoseconds.
+fn percentiles(samples: &[u128]) -> (u128, u128) {
+    let mut sorted = samples.to_vec();
+    sorted.sort_unstable();
+    let rank = |percent: usize| sorted[(sorted.len() * percent).div_ceil(100) - 1];
+    (rank(50), rank(95))
+}
+
+/// P25 measurement: per-call cost of the full server dispatch (begin_call +
+/// spawn_blocking + oneshot + select), of the handler call alone, and of a
+/// bare blocking-pool round-trip. No timing bounds are asserted: the printed
+/// p50/p95 numbers are the measurement, and only structural facts are checked.
+#[test]
+fn p25_measures_blocking_pool_dispatch_cost() {
+    const ITERATIONS: usize = 2000;
+    let metrics = Arc::new(Metrics::default());
+    let slot = Arc::new(SessionSlot::new(Box::new(TestSession {
+        id: 1,
+        metrics: Arc::clone(&metrics),
+        mode: Mode::Echo,
+        gate: Gate::new(),
+        panicked: false,
+        pending_token: None,
+        connected: 0,
+    })));
+    let service = SidecarService::new(Arc::clone(&slot), bare_config());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("the test runtime");
+
+    let (dispatch_samples, handler_samples, blocking_samples) = runtime.block_on(async {
+        let mut next_id = 1u64;
+
+        let mut dispatch_samples = Vec::with_capacity(ITERATIONS);
+        for _ in 0..ITERATIONS {
+            let id = next_id;
+            next_id += 1;
+            let request = TonicRequest::new(alloc_env(id));
+            let started = Instant::now();
+            service.call(request).await.expect("dispatch answers");
+            dispatch_samples.push(started.elapsed().as_nanos());
+        }
+
+        let mut handler_samples = Vec::with_capacity(ITERATIONS);
+        for _ in 0..ITERATIONS {
+            let id = next_id;
+            next_id += 1;
+            let request = alloc_env(id);
+            let started = Instant::now();
+            let outcome = slot.run_call(request, CancelToken::default());
+            assert!(matches!(outcome, CallOutcome::Reply(_)));
+            handler_samples.push(started.elapsed().as_nanos());
+        }
+
+        let mut blocking_samples = Vec::with_capacity(ITERATIONS);
+        for _ in 0..ITERATIONS {
+            let started = Instant::now();
+            tokio::task::spawn_blocking(|| ()).await.expect("join");
+            blocking_samples.push(started.elapsed().as_nanos());
+        }
+
+        (dispatch_samples, handler_samples, blocking_samples)
+    });
+
+    assert_eq!(dispatch_samples.len(), ITERATIONS);
+    assert_eq!(handler_samples.len(), ITERATIONS);
+    assert_eq!(blocking_samples.len(), ITERATIONS);
+    assert_eq!(
+        metrics.calls.load(Ordering::SeqCst),
+        2 * ITERATIONS,
+        "the handler ran once per dispatched call and per direct call"
+    );
+
+    for (label, samples) in [
+        ("dispatch", dispatch_samples.as_slice()),
+        ("handler_only", handler_samples.as_slice()),
+        ("spawn_blocking", blocking_samples.as_slice()),
+    ] {
+        let (p50, p95) = percentiles(samples);
+        eprintln!("P25 bench {label}: p50={p50} ns p95={p95} ns");
+    }
+}
+
+/// A handler that records the thread it ran on. Used to pin the invariant
+/// that justifies keeping `spawn_blocking`: the synchronous
+/// `SessionHandler::call` runs off the async worker thread.
+struct ThreadProbeSession {
+    handler_thread: Arc<std::sync::Mutex<Option<std::thread::ThreadId>>>,
+    calls: Arc<AtomicUsize>,
+}
+
+impl SessionHandler for ThreadProbeSession {
+    fn call(&mut self, request: Request, _token: CancelToken) -> SessionReply {
+        *lock(&self.handler_thread) = Some(std::thread::current().id());
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        SessionReply {
+            response: operation_success(request.request_id),
+            close: false,
+        }
+    }
+}
+
+/// P25 invariant: the synchronous handler runs on a blocking-pool thread, not
+/// on the async worker thread that dispatched the call.
+#[test]
+fn handler_runs_on_a_blocking_pool_thread_not_the_async_worker() {
+    let handler_thread = Arc::new(std::sync::Mutex::new(None));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let slot = Arc::new(SessionSlot::new(Box::new(ThreadProbeSession {
+        handler_thread: Arc::clone(&handler_thread),
+        calls: Arc::clone(&calls),
+    })));
+    let service = SidecarService::new(slot, bare_config());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("the test runtime");
+
+    let async_thread = runtime.block_on(async {
+        tokio::spawn(async move {
+            let async_thread = std::thread::current().id();
+            service
+                .call(TonicRequest::new(alloc_env(1)))
+                .await
+                .expect("dispatch answers");
+            async_thread
+        })
+        .await
+        .expect("the dispatch task")
+    });
+
+    let handler_thread = lock(&handler_thread).expect("the handler ran");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the handler ran once");
+    assert_ne!(
+        handler_thread, async_thread,
+        "the synchronous handler must run on a blocking-pool thread, not the async worker"
+    );
 }

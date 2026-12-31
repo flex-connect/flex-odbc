@@ -610,6 +610,8 @@ fn launch_echoed_launch_material_is_redacted_in_the_diagnostic() {
     // the configured exit code while swallowing the host-appended arguments.
     let args = r#"/c powershell -NoProfile -NonInteractive -Command "$s=[Console]::OpenStandardInput();$e=[Console]::OpenStandardError();$s.CopyTo($e);exit 7" & exit /b 7"#;
     let fixture = DriverConfigFixture::launch_mode(&cmd, args);
+    // 30 s covers three slow powershell spawns under parallel load.
+    fixture.set_timeouts(30_000, 0);
     let env_guard = EnvGuard::new();
     let trace = fixture.dir().join("trace.txt");
     env_guard.set("FLEX_ODBC_TRACE_FILE", trace.display().to_string());
