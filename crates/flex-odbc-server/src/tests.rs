@@ -3966,9 +3966,8 @@ fn bare_config() -> Arc<ServerConfig> {
 fn percentiles(samples: &[u128]) -> (u128, u128) {
     let mut sorted = samples.to_vec();
     sorted.sort_unstable();
-    let p50 = sorted[sorted.len() / 2];
-    let p95 = sorted[sorted.len() * 95 / 100];
-    (p50, p95)
+    let rank = |percent: usize| sorted[(sorted.len() * percent).div_ceil(100) - 1];
+    (rank(50), rank(95))
 }
 
 /// P25 measurement: per-call cost of the full server dispatch (begin_call +
