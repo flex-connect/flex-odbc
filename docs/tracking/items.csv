@@ -1,7 +1,6 @@
 id,kind,state,track,priority,effort,date,title,task,pr,plan,updated
 FL3,issue,open,flaky-tests,medium,S,2026-12-31,Flaky cancel_during_exec_direct times out waiting for the mock to report request exec_direct,,,,2026-12-31
 W43,issue,open,workflow,medium,M,2026-12-31,doc-consistency assertions live in the Rust test tier and read agent/developer markdown as test data,,,,2026-12-31
-DEF-2026-12-24-perf-ci-stage2-compare-enforce,def,open,ci,medium,M,2026-12-24,CI perf job Stage 2 compare/enforce landed; Stage 3 required-check promotion remains,,,,2026-12-27
 G5-11,grooming,open,ffi,low,L,2026-12-27,"unaligned app-pointer UB in diagnostics, descriptor, fetch, exec, and strings writes",,,PT-18,2026-12-27
 G5-5,grooming,open,ffi,low,M,2026-12-27,`AssertUnwindSafe` and poison-recovering locks unchanged (hardening),,,PT-26,2026-12-27
 S1,issue,open,security,low,L,2026-12-27,Dismissed alerts #6 and #26 fall outside every approved-false-positive class; the current classifier would refuse both,,,PT-21,2026-12-27
@@ -96,6 +95,7 @@ W13,issue,resolved,workflow,medium,M,2026-12-27,`Get-TriageGatePlan` docs-only m
 W14,issue,resolved,workflow,medium,M,2026-12-27,`Get-PrFollowUpDeniedTools` misses `MultiEdit`/`NotebookEdit` and `git worktree`,,,PT-20,2026-12-30
 W15,issue,resolved,workflow,medium,M,2026-12-27,`Wait-ForChecks` has no general failed-run rerun,,,PT-20,2026-12-30
 W25,issue,resolved,workflow,medium,L,2026-12-27,risky-path list for the second-family trigger misses security paths,,,"PT-06, PT-21",2026-12-30
+DEF-2026-12-24-perf-ci-stage2-compare-enforce,def,resolved,ci,medium,M,2026-12-24,CI perf job Stage 2 compare/enforce landed; Stage 3 required-check promotion remains,,,,2026-12-31
 CI10,issue,resolved,ci,low,S,2026-12-31,"samples_csharp builds tools/sqlserver-baseline, unreferenced by sample tests",,,,2026-12-31
 CI11,issue,resolved,ci,low,S,2026-12-31,Script self-tests (369 s) become near-critical after CI2/CI3,,,,2026-12-31
 CI6,issue,resolved,ci,low,S,2026-12-31,Launch-directory DACL block duplicated in two jobs,,,,2026-12-31

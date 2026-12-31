@@ -20,6 +20,10 @@ Amendment record (2026-12-29): the owner accepted testing finding Q6 in
 `cargo test -p flex-odbc-perf -- --test-threads=1`. No new grill was run; the
 amendment was directed by the owner-accepted Q6 finding.
 
+Amendment record (2026-12-31): the owner promoted the CI `perf` job to a
+required check (Stage 3, `DEF-2026-12-24-perf-ci-stage2-compare-enforce`),
+resolving G15; §5 and §8 were amended in place. No new grill was run.
+
 ## Method
 
 Three independent read-only reviewers, one per lens:
@@ -37,7 +41,7 @@ One counter-round; the architect resolved every challenge.
 
 ## Outcome
 
-18 challenges: 15 resolved, 2 partial, 1 open.
+18 challenges: 16 resolved, 2 partial, 0 open.
 
 ## Challenges
 
@@ -57,12 +61,13 @@ One counter-round; the architect resolved every challenge.
 | G12 | code-impact/adversarial | The identity-keys amendment is a no-op for the per-push CI runs it cites: `--local` carries no digests and `--target mock --dll` is normalized and already ignores them. | resolved — §4/§8 reworded as a general consistency rule for absolute comparisons (a manual `--dll`/`--dm` run or a future absolute target); the unsupported "artifact build ... mismatch" rationale is removed. | §4 identity-keys amendment; §8 Stage 2 |
 | G13 | code-impact | `release_baselines.rs` pins `mock-release.json`'s `dll_sha256` as a required 64-hex field without noting it is provenance-only. | resolved — the coder adds a provenance-only comment in the test. | `tools/perf/tests/release_baselines.rs` |
 | G14 | adversarial | Ignoring `dll_sha256`/`jar_sha256` in absolute comparisons removes the only artifact-build pin; `cargo_profile` is the perf tool's profile, not the DLL build. | partial — the owner decision 2026-12-24 is explicit that the identity keys are provenance-only for both absolute and normalized comparisons. The ADR records the `cargo_profile` caveat and that artifact-build pinning would need a separate matched key (for example `dll_build`) as a future decision. | §4 identity-keys amendment |
-| G15 | adversarial | The Stage 3 evidence rule is unverifiable: the tag records no runner image (`os_build`/`cpu` only, and `cpu` is ignored), and with only `local.info` gated at 200% tolerance green runs do not show the gate catches regressions. | open — Should the machine tag record the runner image before the 20-run evidence is counted, and should Stage 3 require a demonstrated regression catch? | §8 Stage 3; owner decision |
+| G15 | adversarial | The Stage 3 evidence rule is unverifiable: the tag records no runner image (`os_build`/`cpu` only, and `cpu` is ignored), and with only `local.info` gated at 200% tolerance green runs do not show the gate catches regressions. | resolved — owner decision 2026-12-31: the job is promoted to a required check; the machine tag keeps `os_build`/`cpu` (no runner-image key added) and no demonstrated regression catch is required. | §5, §8 Stage 3; `DEF-2026-12-24-perf-ci-stage2-compare-enforce` |
 | G16 | adversarial | §4's tolerance-tightening rule ("once at least a dozen matched machine-tag runs exist") conflicts with ignoring `cpu`: matched runs now span CPU models whose p95s differ up to 1.7x. | resolved — §4 says tightening uses runs that share the recorded `cpu` model (or the cross-model spread, whichever is larger). | §4 tolerance paragraph |
 | G17 | adversarial | On a push to a non-main branch, `git merge-base HEAD origin/main` is the fork point, so a stale branch compares against an old baseline and the exit-4 message ("refresh the baseline") misdirects. | resolved — the merge-base baseline is intentional (never the PR's own update); the exit-4 message is reworded to update the branch to the current `origin/main` baseline or refresh the baseline. | `ci.yml` exit-4 messages; §8 Baseline updates |
 | G18 | adversarial | The DEF entry and specs still say only `commit` and `cpu` are ignored; none records the identity-keys decision. | resolved — the DEF entry and specs are updated in the fixture commit. | `docs/deferred/open.md`, `docs/deferred/archive/2026-12.md`, `docs/deferred/backlog-audit.md`, `docs/performance/agreed-findings.md` |
 
 ## Owner questions
 
-- G15: Should the machine tag record the runner image before the 20-run evidence
-  is counted, and should Stage 3 require a demonstrated regression catch?
+- G15: resolved 2026-12-31 — the owner promoted the job to a required check
+  without adding a runner-image tag key or requiring a demonstrated regression
+  catch.
