@@ -20,6 +20,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** The TLS listener, per-channel session, and shutdown. */
 public final class GrpcServer {
@@ -181,6 +182,57 @@ public final class GrpcServer {
         return hasToken ? AuthMethod.BEARER_TOKEN : AuthMethod.MUTUAL_TLS;
     }
 
+    /**
+     * Per-session idle closer. Package-visible so tests can force a zero
+     * initial delay and observe that the task cancels itself after close.
+     */
+    static final class IdleCloser {
+        private IdleCloser() {
+        }
+
+        static ScheduledFuture<?> schedule(
+                ScheduledExecutorService idleWatcher,
+                ConcurrentHashMap<String, ScheduledFuture<?>> idleTasks,
+                SessionRegistry registry,
+                String id,
+                SessionSlot slot,
+                long idleTimeoutMs,
+                long initialDelayMs,
+                long periodMs) {
+            AtomicReference<ScheduledFuture<?>> futureRef = new AtomicReference<>();
+            ScheduledFuture<?> scheduled = idleWatcher.scheduleWithFixedDelay(
+                () -> {
+                    if (slot.inFlightCount() > 0 || slot.connectedCount() > 0) {
+                        return;
+                    }
+                    if (slot.timeSinceActivityMillis() < idleTimeoutMs) {
+                        return;
+                    }
+                    registry.remove(id);
+                    slot.closeOnce();
+                    idleTasks.remove(id);
+                    ScheduledFuture<?> self = futureRef.get();
+                    if (self != null) {
+                        self.cancel(false);
+                    }
+                },
+                initialDelayMs,
+                periodMs,
+                TimeUnit.MILLISECONDS);
+            futureRef.set(scheduled);
+            if (registry.get(id) == null) {
+                scheduled.cancel(false);
+                return scheduled;
+            }
+            idleTasks.put(id, scheduled);
+            if (registry.get(id) == null) {
+                idleTasks.remove(id, scheduled);
+                scheduled.cancel(false);
+            }
+            return scheduled;
+        }
+    }
+
     /** Creates one session per accepted channel and cleans it up on close. */
     private static final class SessionTransportFilter extends ServerTransportFilter {
         /** How often an idle watcher re-checks a session that is not idle. */
@@ -247,22 +299,15 @@ public final class GrpcServer {
          * later call on the dead session with {@code UNAVAILABLE}.
          */
         private void scheduleIdleClose(String id, SessionSlot slot) {
-            ScheduledFuture<?>[] future = new ScheduledFuture<?>[1];
-            future[0] = idleWatcher.scheduleWithFixedDelay(() -> {
-                if (slot.inFlightCount() > 0 || slot.connectedCount() > 0) {
-                    return;
-                }
-                if (slot.timeSinceActivityMillis() < idleTimeoutMs) {
-                    return;
-                }
-                registry.remove(id);
-                slot.closeOnce();
-                idleTasks.remove(id);
-                if (future[0] != null) {
-                    future[0].cancel(false);
-                }
-            }, IDLE_RECHECK_MILLIS, IDLE_RECHECK_MILLIS, TimeUnit.MILLISECONDS);
-            idleTasks.put(id, future[0]);
+            IdleCloser.schedule(
+                idleWatcher,
+                idleTasks,
+                registry,
+                id,
+                slot,
+                idleTimeoutMs,
+                IDLE_RECHECK_MILLIS,
+                IDLE_RECHECK_MILLIS);
         }
 
         private void stopIdleWatch(String id) {
