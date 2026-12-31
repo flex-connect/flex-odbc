@@ -3,8 +3,8 @@
 //! The host normalizes SQL text before it is placed on the wire unless the
 //! sidecar opts out with `HelloResponse.supports_raw_sql` (ADR 0022 §4,
 //! ADR 0043 §4). [`Normalizer`] is the single entry point: it owns a
-//! [`DialectProfile`] (ordered [`Rewrite`] passes, an optional
-//! [`SqlTranslator`], and the scanner's [`ScanRules`]) and runs the pipeline in
+//! [`DialectProfile`] (ordered [`Rewrite`] passes and an optional
+//! [`SqlTranslator`]) and runs the pipeline in
 //! [`Mode::Normalized`] or returns the input unchanged in [`Mode::Raw`]. Every
 //! `SqlDialect` value resolves to the same dialect-neutral profile;
 //! [`mappings::normalize_units`] and [`mappings::normalize_ansi`] are thin
@@ -51,20 +51,12 @@ pub(crate) trait SqlTranslator: Send + Sync {
     fn translate(&self, text: &str) -> Option<String>;
 }
 
-/// The scanner's dialect-specific preserved constructs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ScanRules {
-    pub bracket_identifiers: bool,
-}
-
-/// A dialect profile: ordered rewrites, an optional translator, and the
-/// scanner rules.
+/// A dialect profile: ordered rewrites and an optional translator.
 pub(crate) struct DialectProfile {
     #[allow(dead_code)] // exposed through `Normalizer::name`.
     pub(crate) name: &'static str,
     pub(crate) rewrites: Vec<Box<dyn Rewrite>>,
     pub(crate) translator: Option<Box<dyn SqlTranslator>>,
-    pub(crate) scan_rules: ScanRules,
 }
 
 /// The host's single normalization entry point.
@@ -79,9 +71,6 @@ impl Normalizer {
             name: dialect.as_str(),
             rewrites: vec![Box::new(mappings::OdbcEscapeRewrite)],
             translator: None,
-            scan_rules: ScanRules {
-                bracket_identifiers: false,
-            },
         })
     }
 
@@ -100,9 +89,8 @@ impl Normalizer {
         if mode == Mode::Raw {
             return units.to_vec();
         }
-        let rules = self.profile.scan_rules;
         let mut current = units.to_vec();
-        let mut tokens = scan_units(&current, &rules);
+        let mut tokens = scan_units(&current);
         let mut table = build_match_table(&current, &tokens);
         for rewrite in &self.profile.rewrites {
             let text = SqlText {
@@ -113,7 +101,7 @@ impl Normalizer {
             let next = rewrite.rewrite(&text);
             if next != current {
                 current = next;
-                tokens = scan_units(&current, &rules);
+                tokens = scan_units(&current);
                 table = build_match_table(&current, &tokens);
             }
         }
@@ -150,11 +138,6 @@ impl Normalizer {
         let units: Vec<u16> = text.encode_utf16().collect();
         let normalized = self.normalize_units(&units, mode);
         String::from_utf16(&normalized).ok()
-    }
-
-    /// The scanner rules of the active profile.
-    pub(crate) fn scan_rules(&self) -> ScanRules {
-        self.profile.scan_rules
     }
 
     /// The profile name (`"tsql"`, `"postgres"`, or `"ansi"`).
@@ -333,22 +316,12 @@ mod tests {
         cases
     }
 
-    /// The scanner-only normalizer the `engine` golden group pins: rewrite
-    /// bracketed identifiers only, leaving mapping constructs untouched.
+    /// The scanner-only normalizer the `engine` golden group pins: the scanner
+    /// preserves every construct and rewrites nothing.
     fn scanner_only_normalize(units: &[u16]) -> Vec<u16> {
-        let rules = ScanRules {
-            bracket_identifiers: true,
-        };
         let mut output = Vec::with_capacity(units.len());
-        for token in engine::scan_units(units, &rules) {
-            if token.kind == engine::TokenKind::BracketIdentifier && token.terminated {
-                engine::push_bracket_identifier(
-                    &mut output,
-                    &units[token.start + 1..token.end - 1],
-                );
-            } else {
-                output.extend_from_slice(&units[token.start..token.end]);
-            }
+        for token in engine::scan_units(units) {
+            output.extend_from_slice(&units[token.start..token.end]);
         }
         output
     }
@@ -415,7 +388,6 @@ mod tests {
         let postgres = Normalizer::for_dialect(SqlDialect::Postgres);
         let tsql = Normalizer::for_dialect(SqlDialect::Tsql);
         assert_eq!(postgres.name(), "postgres");
-        assert!(!postgres.scan_rules().bracket_identifiers);
         for case in golden_cases(&golden) {
             let actual = postgres.normalize_units(&case.input, Mode::Normalized);
             assert_eq!(
@@ -472,7 +444,6 @@ mod tests {
         let golden = golden();
         let normalizer = Normalizer::for_dialect(SqlDialect::Ansi);
         assert_eq!(normalizer.name(), "ansi");
-        assert!(!normalizer.scan_rules().bracket_identifiers);
         for case in ansi_golden_cases(&golden) {
             assert_eq!(
                 normalizer.normalize_units(&case.input, Mode::Normalized),
@@ -1011,15 +982,11 @@ mod tests {
         name: &'static str,
         rewrites: Vec<Box<dyn Rewrite>>,
         translator: Option<Box<dyn SqlTranslator>>,
-        bracket_identifiers: bool,
     ) -> DialectProfile {
         DialectProfile {
             name,
             rewrites,
             translator,
-            scan_rules: ScanRules {
-                bracket_identifiers,
-            },
         }
     }
 
@@ -1039,7 +1006,6 @@ mod tests {
                     to: b'b' as u16,
                 })],
                 Some(Box::new(translator)),
-                true,
             )),
         ];
         for normalizer in &profiles {
@@ -1072,21 +1038,17 @@ mod tests {
                 to: b'c' as u16,
             })
         };
-        let ab = Normalizer::from_profile(profile("ab", vec![a(), b()], None, true));
+        let ab = Normalizer::from_profile(profile("ab", vec![a(), b()], None));
         assert_eq!(normalize_str(&ab, "a", Mode::Normalized), "c");
-        let ba = Normalizer::from_profile(profile("ba", vec![b(), a()], None, true));
+        let ba = Normalizer::from_profile(profile("ba", vec![b(), a()], None));
         assert_eq!(normalize_str(&ba, "a", Mode::Normalized), "b");
     }
 
     #[test]
     fn translator_replaces_on_some() {
         let (translator, calls) = FakeTranslator::new('x', "TRANSLATED");
-        let normalizer = Normalizer::from_profile(profile(
-            "fake",
-            Vec::new(),
-            Some(Box::new(translator)),
-            true,
-        ));
+        let normalizer =
+            Normalizer::from_profile(profile("fake", Vec::new(), Some(Box::new(translator))));
         assert_eq!(
             normalize_str(&normalizer, "select x", Mode::Normalized),
             "TRANSLATED"
@@ -1104,7 +1066,6 @@ mod tests {
                 to: b'b' as u16,
             })],
             Some(Box::new(translator)),
-            true,
         ));
         assert_eq!(
             normalize_str(&normalizer, "a", Mode::Normalized),
@@ -1115,12 +1076,8 @@ mod tests {
     #[test]
     fn translator_passes_through_on_none() {
         let (translator, calls) = FakeTranslator::new('x', "TRANSLATED");
-        let normalizer = Normalizer::from_profile(profile(
-            "fake",
-            Vec::new(),
-            Some(Box::new(translator)),
-            true,
-        ));
+        let normalizer =
+            Normalizer::from_profile(profile("fake", Vec::new(), Some(Box::new(translator))));
         assert_eq!(
             normalize_str(&normalizer, "select y", Mode::Normalized),
             "select y"
@@ -1131,12 +1088,8 @@ mod tests {
     #[test]
     fn translator_skipped_on_lone_surrogate() {
         let (translator, calls) = FakeTranslator::new('x', "TRANSLATED");
-        let normalizer = Normalizer::from_profile(profile(
-            "fake",
-            Vec::new(),
-            Some(Box::new(translator)),
-            true,
-        ));
+        let normalizer =
+            Normalizer::from_profile(profile("fake", Vec::new(), Some(Box::new(translator))));
         let mut input = units_of("select x ");
         input.push(0xD800);
         assert_eq!(normalizer.normalize_units(&input, Mode::Normalized), input);
@@ -1146,12 +1099,8 @@ mod tests {
     #[test]
     fn translator_skipped_in_raw_mode() {
         let (translator, calls) = FakeTranslator::new('x', "TRANSLATED");
-        let normalizer = Normalizer::from_profile(profile(
-            "fake",
-            Vec::new(),
-            Some(Box::new(translator)),
-            true,
-        ));
+        let normalizer =
+            Normalizer::from_profile(profile("fake", Vec::new(), Some(Box::new(translator))));
         assert_eq!(
             normalize_str(&normalizer, "select x", Mode::Raw),
             "select x"
@@ -1259,7 +1208,7 @@ mod tests {
     }
 
     #[test]
-    fn bracket_identifiers_are_plain_text_for_every_profile() {
+    fn brackets_are_plain_text_for_every_profile() {
         let allowed = [
             "", " ", "\t", "\r", "\n", "(", ",", ".", ";", "+", "-", "*", "/", "%", "=", "<", ">",
             "!", "&", "|", "^", "~", "{", "}", ":",

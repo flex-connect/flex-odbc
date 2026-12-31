@@ -1,5 +1,10 @@
 # SQL normalization seam and sidecar opt-out (Phase 11)
 
+> **Superseded for bracket handling by ADR 0043:** `ScanRules` and the
+> bracket-identifier scanner are removed; `[` is ordinary text for every
+> profile. The `ScanRules`/`bracket_identifiers` design below records the
+> original ADR 0022 stage-1 seam.
+
 This spec covers task `sql-normalization-seam`, the ADR 0022 stage 1
 implementation task. It is not an ODBC entrypoint: it adds the crate-internal
 normalization seam, the `SqlDialect` input-dialect key, the `tsql` profile as

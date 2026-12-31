@@ -30,11 +30,11 @@ pub(crate) enum BatchResult {
     },
 }
 
-/// Split an executed batch at semicolons outside literals, quoted or bracketed
+/// Split an executed batch at semicolons outside literals, double-quoted
 /// identifiers, comments, and `begin ... end` blocks. The fixture batches
 /// contain no semicolon inside a literal, quoted identifier, or comment; the
 /// `begin ... end` tracking keeps the modeled `create procedure` setup DDL in
-/// one statement.
+/// one statement. Brackets are ordinary text.
 pub(crate) fn split_batch(query: &str) -> Vec<&str> {
     let bytes = query.as_bytes();
     let mut statements = Vec::new();
@@ -45,7 +45,6 @@ pub(crate) fn split_batch(query: &str) -> Vec<&str> {
         match bytes[index] {
             b'\'' => index = skip_quoted(bytes, index, b'\''),
             b'"' => index = skip_quoted(bytes, index, b'"'),
-            b'[' => index = skip_bracketed(bytes, index),
             b'-' if bytes.get(index + 1) == Some(&b'-') => {
                 index += 2;
                 while index < bytes.len() && bytes[index] != b'\n' {
@@ -100,23 +99,6 @@ fn skip_quoted(bytes: &[u8], start: usize, delimiter: u8) -> usize {
     while index < bytes.len() {
         if bytes[index] == delimiter {
             if bytes.get(index + 1) == Some(&delimiter) {
-                index += 2;
-                continue;
-            }
-            return index + 1;
-        }
-        index += 1;
-    }
-    bytes.len()
-}
-
-/// The index just past a bracketed identifier starting at `start`, with `]]`
-/// escapes skipped.
-fn skip_bracketed(bytes: &[u8], start: usize) -> usize {
-    let mut index = start + 1;
-    while index < bytes.len() {
-        if bytes[index] == b']' {
-            if bytes.get(index + 1) == Some(&b']') {
                 index += 2;
                 continue;
             }

@@ -3485,6 +3485,10 @@ mod tests {
                 "select 1"
             ]
         );
+        assert_eq!(
+            split_batch("select [a;b]; select 1"),
+            vec!["select [a", "b]", "select 1"]
+        );
     }
 
     #[test]

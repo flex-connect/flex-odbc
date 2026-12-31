@@ -641,6 +641,16 @@ class WireBackendParityTest {
         }
     }
 
+    @Test
+    void splitStatementsTreatsBracketsAsOrdinaryText() {
+        assertEquals(
+            List.of("select [a", "b]", "select 1"),
+            WireBackend.splitStatements("select [a;b]; select 1"));
+        assertEquals(
+            List.of("select \"a;b\"", "select 1"),
+            WireBackend.splitStatements("select \"a;b\"; select 1"));
+    }
+
     private static Parameter integerParameter(long value) {
         return Parameter.newBuilder()
             .setNumber(1)

@@ -35,27 +35,27 @@
       {
         "name": "bracket_identifier_simple",
         "input": "SELECT [col] FROM [t]",
-        "expected": "SELECT \"col\" FROM \"t\""
+        "expected": "SELECT [col] FROM [t]"
       },
       {
         "name": "bracket_identifier_doubled_close",
         "input": "SELECT [a]]b] FROM t",
-        "expected": "SELECT \"a\"\"b\" FROM t"
+        "expected": "SELECT [a]]b] FROM t"
       },
       {
         "name": "bracket_identifier_embedded_quote",
         "input": "SELECT [a\"b] FROM [t]",
-        "expected": "SELECT \"a\"\"b\" FROM \"t\""
+        "expected": "SELECT [a\"b] FROM [t]"
       },
       {
         "name": "bracket_identifier_and_markers_preserved_in_place",
         "input": "UPDATE [t] SET [a] = ? WHERE [b] = ?",
-        "expected": "UPDATE \"t\" SET \"a\" = ? WHERE \"b\" = ?"
+        "expected": "UPDATE [t] SET [a] = ? WHERE [b] = ?"
       },
       {
         "name": "marker_inside_bracket_identifier_preserved",
         "input": "SELECT [a?b] FROM [t]",
-        "expected": "SELECT \"a?b\" FROM \"t\""
+        "expected": "SELECT [a?b] FROM [t]"
       },
       {
         "name": "unterminated_string_preserved",
@@ -80,12 +80,12 @@
       {
         "name": "mapping_constructs_pass_through",
         "input": "SELECT TOP 3 [a], GETDATE() FROM [t]",
-        "expected": "SELECT TOP 3 \"a\", GETDATE() FROM \"t\""
+        "expected": "SELECT TOP 3 [a], GETDATE() FROM [t]"
       },
       {
         "name": "ansi_cp_acp_roundtrip_non_ascii",
         "input": "SELECT [café], 'naïve €' FROM t",
-        "expected": "SELECT \"café\", 'naïve €' FROM t"
+        "expected": "SELECT [café], 'naïve €' FROM t"
       },
       {
         "name": "bracket_subscript_array_literal",
@@ -110,7 +110,7 @@
       {
         "name": "bracket_identifier_and_subscript",
         "input": "SELECT [a], ARRAY[1,2] FROM [t]",
-        "expected": "SELECT \"a\", ARRAY[1,2] FROM \"t\""
+        "expected": "SELECT [a], ARRAY[1,2] FROM [t]"
       }
     ],
     "ansi_cases": [
@@ -120,7 +120,7 @@
         "expected": "SELECT \"a\", \"b\"\"c\", 'it''s' FROM \"t\" -- [note]\n/* block */ WHERE x = ?"
       },
       {
-        "name": "bracket_rewrite_output_is_idempotent",
+        "name": "bracket_quoted_output_is_idempotent",
         "input": "SELECT \"a\"\"b\", \"c\" FROM \"t\"",
         "expected": "SELECT \"a\"\"b\", \"c\" FROM \"t\""
       },
@@ -134,7 +134,7 @@
       {
         "name": "wide_bracket_identifier_and_marker",
         "input_units": [83, 69, 76, 69, 67, 84, 32, 91, 99, 111, 108, 93, 44, 32, 63, 32, 70, 82, 79, 77, 32, 91, 116, 93],
-        "expected_units": [83, 69, 76, 69, 67, 84, 32, 34, 99, 111, 108, 34, 44, 32, 63, 32, 70, 82, 79, 77, 32, 34, 116, 34]
+        "expected_units": [83, 69, 76, 69, 67, 84, 32, 91, 99, 111, 108, 93, 44, 32, 63, 32, 70, 82, 79, 77, 32, 91, 116, 93]
       },
       {
         "name": "wide_lone_surrogate_in_text_preserved",
@@ -144,7 +144,7 @@
       {
         "name": "wide_lone_surrogate_in_bracket_identifier",
         "input_units": [83, 69, 76, 69, 67, 84, 32, 91, 55296, 97, 93, 32, 70, 82, 79, 77, 32, 116],
-        "expected_units": [83, 69, 76, 69, 67, 84, 32, 34, 55296, 97, 34, 32, 70, 82, 79, 77, 32, 116]
+        "expected_units": [83, 69, 76, 69, 67, 84, 32, 91, 55296, 97, 93, 32, 70, 82, 79, 77, 32, 116]
       }
     ]
   },

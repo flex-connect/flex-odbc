@@ -2,21 +2,16 @@
 //!
 //! The engine works on a `[u16]` code-unit sequence so a wide call can preserve
 //! lone surrogates; it never round-trips through a Rust `String`. It recognizes
-//! string literals, double-quoted and bracketed identifiers, `--` and nested
-//! `/* */` comments, and `?` markers, leaves all of them in place, and rewrites
-//! a bracketed identifier to an ANSI delimited identifier. Everything it does
-//! not recognize passes through code unit for code unit. The scan is infallible:
+//! string literals, double-quoted identifiers, `--` and nested `/* */` comments,
+//! and `?` markers, and leaves all of them in place. Everything it does not
+//! recognize passes through code unit for code unit. The scan is infallible:
 //! there is no rejection path.
 //!
 //! The wire entry points that compose this scan with the section 3 mappings are
 //! [`super::mappings::normalize_units`] and [`super::mappings::normalize_ansi`].
 
-use super::ScanRules;
-
 const SINGLE_QUOTE: u16 = b'\'' as u16;
 const DOUBLE_QUOTE: u16 = b'"' as u16;
-const BRACKET_OPEN: u16 = b'[' as u16;
-const BRACKET_CLOSE: u16 = b']' as u16;
 const HYPHEN: u16 = b'-' as u16;
 const SLASH: u16 = b'/' as u16;
 const STAR: u16 = b'*' as u16;
@@ -44,8 +39,6 @@ pub(crate) enum TokenKind {
     StringLiteral,
     /// A double-quoted delimited identifier (`"..."` with `""`).
     QuotedIdentifier,
-    /// A bracketed identifier (`[...]` with `]]`).
-    BracketIdentifier,
     /// A `--` line comment; the terminating newline is separate text.
     LineComment,
     /// A (possibly nested) `/* */` block comment.
@@ -68,9 +61,9 @@ pub(crate) struct Token {
 /// Scan a `[u16]` SQL text into preserved-construct spans.
 ///
 /// Adjacent ordinary text is merged into one `Text` span. An unterminated
-/// literal, quoted/bracketed identifier, or block comment is reported as one
-/// span through the end of the text with `terminated` false.
-pub(crate) fn scan_units(units: &[u16], rules: &ScanRules) -> Vec<Token> {
+/// literal, quoted identifier, or block comment is reported as one span
+/// through the end of the text with `terminated` false.
+pub(crate) fn scan_units(units: &[u16]) -> Vec<Token> {
     let mut tokens = Vec::new();
     let mut index = 0;
     while index < units.len() {
@@ -84,12 +77,6 @@ pub(crate) fn scan_units(units: &[u16], rules: &ScanRules) -> Vec<Token> {
                 let (end, terminated) = skip_quoted(units, start, DOUBLE_QUOTE);
                 (TokenKind::QuotedIdentifier, end, terminated)
             }
-            BRACKET_OPEN
-                if rules.bracket_identifiers && bracket_starts_identifier(units, index) =>
-            {
-                let (end, terminated) = skip_bracketed(units, start);
-                (TokenKind::BracketIdentifier, end, terminated)
-            }
             HYPHEN if starts_with(units, index, &[HYPHEN, HYPHEN]) => (
                 TokenKind::LineComment,
                 skip_line_comment(units, start),
@@ -102,7 +89,7 @@ pub(crate) fn scan_units(units: &[u16], rules: &ScanRules) -> Vec<Token> {
             PARAMETER_MARKER => (TokenKind::ParameterMarker, index + 1, true),
             _ => {
                 let mut end = start + 1;
-                while end < units.len() && !starts_construct(units, end, rules) {
+                while end < units.len() && !starts_construct(units, end) {
                     end += 1;
                 }
                 (TokenKind::Text, end, true)
@@ -127,57 +114,13 @@ fn starts_with(units: &[u16], index: usize, needle: &[u16]) -> bool {
 }
 
 /// Whether a preserved construct opens at `index`.
-fn starts_construct(units: &[u16], index: usize, rules: &ScanRules) -> bool {
+fn starts_construct(units: &[u16], index: usize) -> bool {
     match units[index] {
         SINGLE_QUOTE | DOUBLE_QUOTE | PARAMETER_MARKER => true,
-        BRACKET_OPEN => rules.bracket_identifiers && bracket_starts_identifier(units, index),
         HYPHEN => starts_with(units, index, &[HYPHEN, HYPHEN]),
         SLASH => starts_with(units, index, &[SLASH, STAR]),
         _ => false,
     }
-}
-
-/// Whether a `[` at `index` starts a bracketed identifier rather than a
-/// subscript.
-///
-/// A delimited identifier can appear at start-of-input, after whitespace, or
-/// after one of the punctuation units that can precede an expression. After an
-/// identifier character, digit, `_`, `]`, `)`, quote, marker, `#`, or a
-/// non-ASCII unit, the `[` is a subscript and stays ordinary text.
-pub(crate) fn bracket_starts_identifier(units: &[u16], index: usize) -> bool {
-    if index == 0 {
-        return true;
-    }
-    let previous = units[index - 1];
-    if previous > u16::from(u8::MAX) {
-        return false;
-    }
-    matches!(
-        previous as u8,
-        b' ' | b'\t'
-            | b'\r'
-            | b'\n'
-            | b'('
-            | b','
-            | b'.'
-            | b';'
-            | b'+'
-            | b'-'
-            | b'*'
-            | b'/'
-            | b'%'
-            | b'='
-            | b'<'
-            | b'>'
-            | b'!'
-            | b'&'
-            | b'|'
-            | b'^'
-            | b'~'
-            | b'{'
-            | b'}'
-            | b':'
-    )
 }
 
 /// The index after a quoted construct opening at `start`, plus whether it
@@ -187,24 +130,6 @@ fn skip_quoted(units: &[u16], start: usize, delimiter: u16) -> (usize, bool) {
     while index < units.len() {
         if units[index] == delimiter {
             if units.get(index + 1) == Some(&delimiter) {
-                index += 2;
-            } else {
-                return (index + 1, true);
-            }
-        } else {
-            index += 1;
-        }
-    }
-    (units.len(), false)
-}
-
-/// The index after a bracketed identifier opening at `start`, plus whether it
-/// terminated.
-fn skip_bracketed(units: &[u16], start: usize) -> (usize, bool) {
-    let mut index = start + 1;
-    while index < units.len() {
-        if units[index] == BRACKET_CLOSE {
-            if units.get(index + 1) == Some(&BRACKET_CLOSE) {
                 index += 2;
             } else {
                 return (index + 1, true);
@@ -293,49 +218,20 @@ pub(crate) fn build_match_table(units: &[u16], tokens: &[Token]) -> Vec<usize> {
 }
 
 #[cfg(test)]
-/// Write the ANSI form of a decoded bracket-identifier content.
-///
-/// Escaping is decoded and re-encoded, not copied: a `]]` escape and an
-/// embedded `"` both become the ANSI doubled quote `""` (ADR 0017 section 2).
-pub(crate) fn push_bracket_identifier(output: &mut Vec<u16>, content: &[u16]) {
-    output.push(DOUBLE_QUOTE);
-    let mut index = 0;
-    while index < content.len() {
-        if starts_with(content, index, &[BRACKET_CLOSE, BRACKET_CLOSE]) {
-            output.extend_from_slice(&[DOUBLE_QUOTE, DOUBLE_QUOTE]);
-            index += 2;
-        } else if content[index] == DOUBLE_QUOTE {
-            output.extend_from_slice(&[DOUBLE_QUOTE, DOUBLE_QUOTE]);
-            index += 1;
-        } else {
-            output.push(content[index]);
-            index += 1;
-        }
-    }
-    output.push(DOUBLE_QUOTE);
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::Value;
 
-    /// The scanner-level normalizer: rewrite bracketed identifiers only.
+    /// The scanner-level normalizer: the scanner preserves every construct and
+    /// rewrites nothing.
     ///
     /// The wire normalizer composes this scan with the section 3 mappings in
     /// [`super::super::mappings`]; these tests pin the scanner boundary, so a
     /// mapping construct such as a plain `SELECT TOP n` stays untouched here.
     fn normalize_units(units: &[u16]) -> Vec<u16> {
-        let rules = ScanRules {
-            bracket_identifiers: true,
-        };
         let mut output = Vec::with_capacity(units.len());
-        for token in scan_units(units, &rules) {
-            if token.kind == TokenKind::BracketIdentifier && token.terminated {
-                push_bracket_identifier(&mut output, &units[token.start + 1..token.end - 1]);
-            } else {
-                output.extend_from_slice(&units[token.start..token.end]);
-            }
+        for token in scan_units(units) {
+            output.extend_from_slice(&units[token.start..token.end]);
         }
         output
     }
@@ -430,58 +326,24 @@ mod tests {
     }
 
     #[test]
-    fn bracket_identifiers_off_treats_bracket_as_text() {
-        let rules = ScanRules {
-            bracket_identifiers: false,
-        };
+    fn brackets_are_ordinary_text() {
         let units: Vec<u16> = "SELECT [col] FROM [t]".encode_utf16().collect();
-        let tokens = scan_units(&units, &rules);
+        let tokens = scan_units(&units);
         assert_eq!(tokens.len(), 1, "the whole input is one ordinary text span");
         assert_eq!(tokens[0].kind, TokenKind::Text);
         assert_eq!((tokens[0].start, tokens[0].end), (0, units.len()));
         assert!(tokens[0].terminated);
 
-        // `starts_construct` agrees: `[` opens no construct when the rule is
-        // off, and still opens one when it is on.
-        assert!(!starts_construct(&units, 7, &rules));
-        assert!(starts_construct(
-            &units,
-            7,
-            &ScanRules {
-                bracket_identifiers: true,
-            }
-        ));
+        // `starts_construct` agrees: `[` opens no construct.
+        assert!(!starts_construct(&units, 7));
 
-        // Other preserved constructs are still recognized with brackets off.
+        // Other preserved constructs are still recognized.
         let mixed: Vec<u16> = "SELECT 'a' FROM [t]".encode_utf16().collect();
-        let tokens = scan_units(&mixed, &rules);
+        let tokens = scan_units(&mixed);
         let kinds: Vec<TokenKind> = tokens.iter().map(|token| token.kind).collect();
         assert_eq!(
             kinds,
             vec![TokenKind::Text, TokenKind::StringLiteral, TokenKind::Text]
         );
-    }
-
-    #[test]
-    fn bracket_identifier_context_boundaries() {
-        let allowed = [
-            "", " ", "\t", "\r", "\n", "(", ",", ".", ";", "+", "-", "*", "/", "%", "=", "<", ">",
-            "!", "&", "|", "^", "~", "{", "}", ":",
-        ];
-        for prefix in allowed {
-            let input: Vec<u16> = format!("{prefix}[x]").encode_utf16().collect();
-            let expected: Vec<u16> = format!("{prefix}\"x\"").encode_utf16().collect();
-            assert_eq!(normalize_units(&input), expected, "prefix {prefix:?}");
-        }
-
-        let subscripts = ["a", "0", "_", "]", ")", "'", "\"", "?", "#", "é"];
-        for prefix in subscripts {
-            let input: Vec<u16> = format!("{prefix}[x]").encode_utf16().collect();
-            assert_eq!(
-                normalize_units(&input),
-                input,
-                "subscript prefix {prefix:?}"
-            );
-        }
     }
 }

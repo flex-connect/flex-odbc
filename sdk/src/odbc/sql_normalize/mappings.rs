@@ -15,7 +15,7 @@
 //! and the output is idempotent. There is no rejection path.
 
 use super::engine::{NO_MATCH, Token, TokenKind, build_match_table, scan_units};
-use super::{Mode, Normalizer, Rewrite, ScanRules, SqlDialect, SqlText};
+use super::{Mode, Normalizer, Rewrite, SqlDialect, SqlText};
 
 const OPEN_BRACE: u16 = b'{' as u16;
 const OPEN_PAREN: u16 = b'(' as u16;
@@ -39,10 +39,7 @@ impl Rewrite for OdbcEscapeRewrite {
     }
 
     fn rewrite(&self, text: &SqlText<'_>) -> Vec<u16> {
-        let rules = ScanRules {
-            bracket_identifiers: false,
-        };
-        normalize_core(text.units, 0, &rules)
+        normalize_core(text.units, 0)
     }
 }
 
@@ -73,7 +70,6 @@ struct EscapeScan<'a> {
     units: &'a [u16],
     tokens: &'a [Token],
     table: &'a [usize],
-    rules: &'a ScanRules,
 }
 
 /// Unescape the recognized ODBC escape sequences without dialect rewrites.
@@ -81,14 +77,13 @@ struct EscapeScan<'a> {
 /// `depth` counts the enclosing recursive rewrites. At
 /// [`MAX_ESCAPE_DEPTH`] and deeper, a construct is emitted verbatim as its
 /// whole original span with no inner normalization.
-fn normalize_core(units: &[u16], depth: usize, rules: &ScanRules) -> Vec<u16> {
-    let tokens = scan_units(units, rules);
+fn normalize_core(units: &[u16], depth: usize) -> Vec<u16> {
+    let tokens = scan_units(units);
     let table = build_match_table(units, &tokens);
     let scan = EscapeScan {
         units,
         tokens: &tokens,
         table: &table,
-        rules,
     };
     let mut output = Vec::with_capacity(units.len());
     let mut token_index = 0usize;
@@ -159,7 +154,6 @@ fn map_escape(
     let units = scan.units;
     let tokens = scan.tokens;
     let table = scan.table;
-    let rules = scan.rules;
     let start = open + 1;
     let end = table
         .get(open)
@@ -194,11 +188,7 @@ fn map_escape(
         let mut output = Vec::new();
         push_ascii(&mut output, "INTERVAL");
         output.push(SPACE);
-        output.extend_from_slice(&normalize_core(
-            &units[body_start..body_end],
-            depth + 1,
-            rules,
-        ));
+        output.extend_from_slice(&normalize_core(&units[body_start..body_end], depth + 1));
         return Some(output);
     }
 
@@ -207,11 +197,7 @@ fn map_escape(
         if body_start >= body_end {
             return None;
         }
-        return Some(normalize_core(
-            &units[body_start..body_end],
-            depth + 1,
-            rules,
-        ));
+        return Some(normalize_core(&units[body_start..body_end], depth + 1));
     }
 
     if word_eq(keyword, "fn") {
@@ -236,11 +222,7 @@ fn map_escape(
         }
         // Unwrap `{fn name(args)}` to `name(args)` with the function name
         // unchanged and the arguments (and whitespace before `(`) normalized.
-        return Some(normalize_core(
-            &units[function_start..close],
-            depth + 1,
-            rules,
-        ));
+        return Some(normalize_core(&units[function_start..close], depth + 1));
     }
 
     // `guid`, `call`, `escape`, and `{? = call ...}` pass through unchanged.

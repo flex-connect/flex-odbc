@@ -1,5 +1,11 @@
 # Java H2 normalized ANSI query path (Phase 0, task `java-h2-query-path`)
 
+> **Superseded for bracket handling by ADR 0043:** the host leaves a bracketed
+> identifier unchanged; `H2Backend` translates it to an ANSI double-quoted
+> identifier for H2, so the raw bracketed spelling executes instead of
+> returning `HYC00`. The bracketed-spelling statements below record the
+> original design.
+
 `H2Backend` implements `dev.flexconnect.odbc.backend.seam.ConnectionFactory`
 and executes the host-normalized ANSI text exactly as the sidecar receives it.
 There is no `H2_EXECUTABLE`/`MODEL` per-query dispatch and no T-SQL dialect

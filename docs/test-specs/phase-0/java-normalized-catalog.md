@@ -1,5 +1,10 @@
 # Java sample normalized-only query catalog (Phase 0, task `0-java-normalized-catalog`)
 
+> **Superseded for bracket handling by ADR 0043:** the host no longer rewrites
+> `[ident]` to `"ident"`, so the Java catalog keys stay bracketed
+> (`[café😀]`, `[😀ab]`); the change list below records the ADR 0017-era
+> change.
+
 Task `0-java-normalized-catalog` replaces the Java sample's raw T-SQL catalog
 keys with the normalized ANSI text the host puts on the wire under ADR 0017.
 One ANSI catalog, no mode selection, no raw lookup, no dual dialect. Task
@@ -105,16 +110,14 @@ No other key changes. Explicitly unaffected:
 - **`{ fn ... }`**: no catalog key contains an escape. The only `{ fn ... }`
   text on `main` is the host-local `SQLNativeSql` scenario, which never reaches
   a sidecar. Unaffected.
-- **`[name?column]` (prepare-only)**: the text
-  `select customer_id as "id?column", name as [name?column] from customers where customer_id = 1`
+- **`"name?column"` (prepare-only)**: the text
+  `select customer_id as "id?column", name as "name?column" from customers where customer_id = 1`
   in scenario `prepare_marker_in_quoted_identifiers` is *not* a catalog key.
   The scenario only calls `SQLPrepare`, `SQLNumParams`, and `SQLDescribeParam`
-  and never executes the text. The host normalizes it to
-  `select customer_id as "id?column", name as "name?column" from customers where customer_id = 1`;
-  both spellings contain zero `?` markers because the marker is inside a quoted
-  or bracketed identifier, and the Java prepare of unknown text succeeds with
-  no metadata (deferred validation). The reply is unchanged, so no key is
-  added and none changes.
+  and never executes the text. The text contains zero `?` markers because the
+  marker is inside a double-quoted identifier, and the Java prepare of unknown
+  text succeeds with no metadata (deferred validation). The reply is unchanged,
+  so no key is added and none changes.
 - **The two prefix matchers** `BY_ID_PREFIX` and `CAST_PROBE_PREFIX` (the
   parameterized `select name from customers where customer_id = ?` and the
   `cast(customer_id as varchar(10))` probe) contain no rewritable construct.
@@ -164,7 +167,7 @@ removed with the raw catalog. The coder adds the negative cases above.
   - `get_desc_field_w_truncation_across_surrogate` (key 2) — green.
   - `get_desc_rec_w_ird_names_after_execute` (key 1) — green.
   - `get_desc_rec_w_truncation_across_surrogate` (key 2) — green.
-  - `prepare_marker_in_quoted_identifiers` (prepare-only `[name?column]`) —
+  - `prepare_marker_in_quoted_identifiers` (prepare-only `"name?column"`) —
     green; zero markers before and after.
   Every other replayed scenario sends a normalizer fixed point and is
   unchanged.

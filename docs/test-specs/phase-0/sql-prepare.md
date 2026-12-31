@@ -290,8 +290,9 @@ Parameter-marker capture (this fixture commit). SQL Server, through
   `name = '?'` is literal text: the count is 0 and `SQLDescribeParam(1)` is
   `07009`.
 - `prepare_marker_in_quoted_identifiers` (flex / portable) — `?` inside a
-  double-quoted identifier (`"id?column"`) and a bracketed identifier
-  (`[name?column]`) is identifier text: the count is 0, `07009`.
+  double-quoted identifier (`"id?column"` and `"name?column"`) is identifier
+  text: the count is 0, `07009`. Captured SQL is ANSI/ODBC, so the scenario
+  uses `"name?column"`, not SQL Server's `[name?column]`.
 - `prepare_marker_in_line_comment` (flex / portable) — `?` inside `-- ?` is
   comment text: the count is 0, `07009`.
 - `prepare_marker_in_block_comment` (flex / portable) — `?` inside `/* ? */` is
@@ -361,7 +362,7 @@ Parameter-marker scenarios (this fixture commit):
 | `prepare_marker_in_string_literal` | `prepare` | `SQLPrepare(stmt, name = '?')` | `SQL_SUCCESS` | — | return |
 | `prepare_marker_in_string_literal` | `num_params` | `SQLNumParams(stmt)` | `SQL_SUCCESS` | — | return, result (`parameterCount` 0) |
 | `prepare_marker_in_string_literal` | `describe_param` | `SQLDescribeParam(stmt, 1)` | `SQL_ERROR` | `07009` | return, sql_state |
-| `prepare_marker_in_quoted_identifiers` | `prepare` | `SQLPrepare(stmt, "id?column" / [name?column])` | `SQL_SUCCESS` | — | return |
+| `prepare_marker_in_quoted_identifiers` | `prepare` | `SQLPrepare(stmt, "id?column" / "name?column")` | `SQL_SUCCESS` | — | return |
 | `prepare_marker_in_quoted_identifiers` | `num_params` | `SQLNumParams(stmt)` | `SQL_SUCCESS` | — | return, result (`parameterCount` 0) |
 | `prepare_marker_in_quoted_identifiers` | `describe_param` | `SQLDescribeParam(stmt, 1)` | `SQL_ERROR` | `07009` | return, sql_state |
 | `prepare_marker_in_line_comment` | `prepare` | `SQLPrepare(stmt, select ... -- ?)` | `SQL_SUCCESS` | — | return |
@@ -459,10 +460,9 @@ in the SQL statement. The host enforces that direction locally, before any
 round trip, on `SQLExecDirect`/`SQLExecDirectW` and `SQLExecute`, including the
 parameter-array path:
 
-- **Marker count.** Count `?` markers in the normalized query with the
-  connection's `ScanRules` — the same scan `SQLNumParams` uses; string
-  literals, double-quoted and bracketed identifiers, and `--` / `/* */`
-  comments are skipped.
+- **Marker count.** Count `?` markers in the normalized query with the same
+  scan `SQLNumParams` uses; string literals, double-quoted identifiers, and
+  `--` / `/* */` comments are skipped (`[` is ordinary text).
 - **Bound count.** The number of distinct APD parameter numbers, counting every
   kind — input, input/output, output-only, and data-at-execution bindings. An
   output-only binding occupies a marker position, as in the captured
@@ -610,8 +610,11 @@ nullable convention need not equal SQL Server's `SQL_INTEGER`/`SQL_BIT` records.
   (`DEF-2026-12-02-parameter-markers-are-captured-bind-exec`). The seven marker
   scenarios record what SQL Server's driver does with `?`: `SQLNumParams`
   counts real markers and ignores markers inside string literals,
-  double-quoted and bracketed identifiers, and `--`/`/* */` comments (counts
-  1, 3, and 0), matching the host parser in `sdk/src/odbc/parameters.rs`;
+  double-quoted identifiers, and `--`/`/* */` comments (counts 1, 3, and 0),
+  matching the host parser in `sdk/src/odbc/parameters.rs`; the frozen
+  `prepare_marker_in_quoted_identifiers` capture still uses `[name?column]`
+  and counts 0 while the host counts 1 (documented limitation, `PENDING_REPLAY`
+  until re-capture; the scenario source now uses `"name?column"`);
   `SQLDescribeParam` reports data-source-defined records (`SQL_INTEGER` 10,
   `SQL_BIT` 1, `SQL_NO_NULLS`) and `07009` past the markers; a directly
   executed marker with nothing bound is `07002`, and a following `SQLNumParams`
