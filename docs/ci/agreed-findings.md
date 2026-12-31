@@ -64,7 +64,7 @@ registered yet.
   `scripts/gate.ps1`).
 - **Status.** fixed (2026-12-31, task CI1).
 
-### CI2 — high — `CI-CRITICAL` — `code-path` — fixed
+### CI2 — high — `CI-CRITICAL` — `code-path` — wontfix
 
 - **Evidence.** `.github/workflows/ci.yml:580` (`needs: build_debug`),
   `:591-595` (downloads debug binaries), `:741-744` (`Perf DLL transport
@@ -79,9 +79,14 @@ registered yet.
   the debug-binary download, and move `Perf DLL transport parity` to ABI tests
   (already stages `flex_odbc_test.dll`) or the perf job.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`).
-- **Status.** fixed (2026-12-31, task CI1).
+- **Status.** wontfix (2026-12-31, task CI1). `build_debug` is the only saver
+  of the debug target cache (`cargo-debug-<Cargo.lock hash>`); a `needs:
+  changes` job can start before that cache is saved and rebuild from scratch.
+  The wait buys the warm cache and the debug artifact, not only the 9 s parity
+  step. `unit_test` keeps `needs: build_debug`, the download, and the parity
+  step.
 
-### CI3 — high — `CI-CRITICAL` — `code-path` — fixed
+### CI3 — high — `CI-CRITICAL` — `code-path` — wontfix
 
 - **Evidence.** `.github/workflows/ci.yml:734-735` (`cargo test -p
   flex-odbc-perf -- --test-threads=1`). Step duration 204–236 s across four
@@ -94,7 +99,10 @@ registered yet.
   (needs `changes`, not `build_debug`), or split it into a parallel job with
   the host tests.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`).
-- **Status.** fixed (2026-12-31, task CI1).
+- **Status.** wontfix (2026-12-31, task CI1). The existing `perf` job
+  (`Performance benchmark`) is the measurement job; a separate `perf_tests`
+  job with `needs: changes` would miss the debug target cache saved by
+  `build_debug`. `Perf benchmark tests` stays in `unit_test`.
 
 ### CI4 — medium — `CI-PARITY` — `code-path` — fixed
 

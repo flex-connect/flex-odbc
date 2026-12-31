@@ -1180,7 +1180,6 @@ function Invoke-GateSelfTests {
     $triageText = Get-Content -Raw -LiteralPath $triagePath
     $ciChangesBlock = [string](Get-CiYamlJobBlock $ciText 'changes')
     $ciUnitBlock = [string](Get-CiYamlJobBlock $ciText 'unit_test')
-    $ciAbiBlock = [string](Get-CiYamlJobBlock $ciText 'abi_test')
     $ciPerfBlock = [string](Get-CiYamlJobBlock $ciText 'perf_tests')
     $ciScriptsSelfBlock = [string](Get-CiYamlJobBlock $ciText 'scripts_selftest')
     $ciQueueSelfBlock = [string](Get-CiYamlJobBlock $ciText 'queue_runner_selftest')
@@ -1212,31 +1211,17 @@ function Invoke-GateSelfTests {
     if (-not (Test-DocsOnly -Paths @('docs/queue-lanes.md'))) { $rustReadClassificationOk = $false }
     Assert-Gate 'ci-docs-only-rust-read-doc-classification' $rustReadClassificationOk 'every Rust-read doc and the deferred archive must be Rust-surface and not docs-only; docs/queue-lanes.md must be docs-only'
 
-    $unitNeedsOk = $ciUnitBlock -match '(?m)^    needs:\s*changes\s*$'
-    $unitIfOk = ($ciUnitBlock -match "github\.event_name != 'schedule'") -and
-        ($ciUnitBlock -match "needs\.changes\.outputs\.docs_only != 'true'")
-    $unitClean = ($ciUnitBlock -notmatch 'Download debug binaries') -and
-        ($ciUnitBlock -notmatch 'flex-odbc-debug-binaries') -and
-        ($ciUnitBlock -notmatch 'Perf DLL transport parity') -and
-        ($ciUnitBlock -notmatch 'dll_transport_parity') -and
-        ($ciUnitBlock -notmatch 'Perf benchmark tests') -and
-        ($ciUnitBlock -notmatch 'cargo test -p flex-odbc-perf -- --test-threads=1')
-    Assert-Gate 'ci-unit-tests-no-build-debug' ($unitNeedsOk -and $unitIfOk -and $unitClean) ("unit_test needs changes=$unitNeedsOk, docs-only/schedule if=$unitIfOk, no debug artifact or perf steps=$unitClean")
-
-    $abiParityOk = $ciAbiBlock.Contains('Perf DLL transport parity') -and
-        $ciAbiBlock.Contains('FLEX_ODBC_DLL') -and
-        $ciAbiBlock.Contains('artifacts\flex_odbc_test.dll') -and
-        $ciAbiBlock.Contains('cargo test -p flex-odbc-perf --test mock_acceptance dll_transport_parity -- --ignored --test-threads=1')
-    Assert-Gate 'ci-perf-dll-parity-in-abi-tests' $abiParityOk 'abi_test must run Perf DLL transport parity against artifacts\flex_odbc_test.dll'
-
-    $perfJobOk = (-not [string]::IsNullOrEmpty($ciPerfBlock)) -and
-        ($ciPerfBlock -match '(?m)^    needs:\s*changes\s*$') -and
-        ($ciPerfBlock -match "github\.event_name != 'schedule'") -and
-        ($ciPerfBlock -match "needs\.changes\.outputs\.docs_only != 'true'") -and
-        ($ciPerfBlock -match '(?m)^    timeout-minutes:\s*\d+\s*$') -and
-        $ciPerfBlock.Contains('cargo test -p flex-odbc-perf -- --test-threads=1')
-    $unitNoPerfBench = $ciUnitBlock -notmatch 'Perf benchmark tests'
-    Assert-Gate 'ci-perf-tests-own-job' ($perfJobOk -and $unitNoPerfBench) ("perf_tests job present=$(-not [string]::IsNullOrEmpty($ciPerfBlock)), configured=$perfJobOk, unit_test has no Perf benchmark tests=$unitNoPerfBench")
+    $unitNeedsOk = $ciUnitBlock -match '(?m)^    needs:\s*build_debug\s*$'
+    $unitDownloadOk = $ciUnitBlock.Contains('Download debug binaries') -and
+        $ciUnitBlock.Contains('flex-odbc-debug-binaries')
+    $unitPerfOk = $ciUnitBlock.Contains('Perf benchmark tests') -and
+        $ciUnitBlock.Contains('cargo test -p flex-odbc-perf -- --test-threads=1') -and
+        $ciUnitBlock.Contains('Perf DLL transport parity') -and
+        $ciUnitBlock.Contains('FLEX_ODBC_DLL') -and
+        $ciUnitBlock.Contains('artifacts\flex_odbc_test.dll') -and
+        $ciUnitBlock.Contains('cargo test -p flex-odbc-perf --test mock_acceptance dll_transport_parity -- --ignored --test-threads=1')
+    $noPerfTestsJob = [string]::IsNullOrEmpty($ciPerfBlock)
+    Assert-Gate 'ci-unit-tests-keep-build-debug' ($unitNeedsOk -and $unitDownloadOk -and $unitPerfOk -and $noPerfTestsJob) ("unit_test needs build_debug=$unitNeedsOk, downloads debug binaries=$unitDownloadOk, runs perf and parity=$unitPerfOk, no perf_tests job=$noPerfTestsJob")
 
     $ciJobNames = @(Get-CiYamlJobNames $ciText)
     $missingTimeout = @()
@@ -1257,10 +1242,9 @@ function Invoke-GateSelfTests {
             $samplesTimeoutOk = $false
         }
     }
-    $perfTimeoutOk = $ciTimeouts.ContainsKey('perf_tests') -and $ciTimeouts['perf_tests'] -eq 10
     $queueSelfTimeoutOk = $ciTimeouts.ContainsKey('queue_runner_selftest') -and $ciTimeouts['queue_runner_selftest'] -eq 10
     $sampleTimeouts = (@('samples_rust', 'samples_csharp', 'samples_java') | ForEach-Object { "$_=$($ciTimeouts[$_])" }) -join ','
-    Assert-Gate 'ci-jobs-timeout-minutes' (($ciJobNames.Count -gt 0) -and ($missingTimeout.Count -eq 0) -and $changesTimeoutOk -and $samplesTimeoutOk -and $perfTimeoutOk -and $queueSelfTimeoutOk) ("missing timeout-minutes: " + ($missingTimeout -join ', ') + "; changes=$($ciTimeouts['changes']); $sampleTimeouts; perf_tests=$($ciTimeouts['perf_tests']); queue_runner_selftest=$($ciTimeouts['queue_runner_selftest'])")
+    Assert-Gate 'ci-jobs-timeout-minutes' (($ciJobNames.Count -gt 0) -and ($missingTimeout.Count -eq 0) -and $changesTimeoutOk -and $samplesTimeoutOk -and $queueSelfTimeoutOk) ("missing timeout-minutes: " + ($missingTimeout -join ', ') + "; changes=$($ciTimeouts['changes']); $sampleTimeouts; queue_runner_selftest=$($ciTimeouts['queue_runner_selftest'])")
 
     $scriptsSelfSplitOk = ($ciScriptsSelfBlock -notmatch 'queue-runner\.ps1') -and
         ($ciScriptsSelfBlock -notmatch '-SelfTestCheckWait') -and

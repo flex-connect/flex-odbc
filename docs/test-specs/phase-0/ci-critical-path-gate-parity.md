@@ -1,7 +1,9 @@
-# CI1 — CI critical-path and gate parity (Phase 0, closes CI2, CI3, CI4, CI5, CI11)
+# CI1 — CI critical-path and gate parity (Phase 0, closes CI4, CI5, CI11; CI2 and CI3 wontfix)
 
-Plan task: `CI1` (grouped CI-audit task closing `CI2`, `CI3`, `CI4`, `CI5`,
-`CI11`). Workflow/scripts-only task. This is not an ODBC function: there is no
+Plan task: `CI1` (grouped CI-audit task closing `CI4`, `CI5`, `CI11`; `CI2`
+and `CI3` are wontfix because `unit_test` depends on `build_debug` for the
+warm debug target cache and the debug artifact). Workflow/scripts-only task.
+This is not an ODBC function: there is no
 ODBC reference URL or Reference digest, no SQL Server capture, no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no
 `test-data/expected` baseline, and no `PENDING_REPLAY`. No ODBC scenario replay
@@ -21,8 +23,9 @@ implementation functions, `Get-DocsCheckPlan`, `Test-RustSurfaceDoc`, ci.yml,
 In scope:
 
 - `.github/workflows/ci.yml`: `changes` rust-read docs array and
-  classification; `unit_test`, `abi_test`, `perf_tests`,
-  `queue_runner_selftest`, `scripts_selftest`; job `timeout-minutes`.
+  classification; `queue_runner_selftest`, `scripts_selftest`; job
+  `timeout-minutes`; `unit_test` keeps `needs: build_debug`, the debug
+  artifact download, the perf benchmark tests, and the parity step.
 - `scripts/gate.ps1`: `Get-RustSurfaceDocs`, `fixture-freeze` docs check,
   self-test cases, `Get-ScriptSelfTestPlan` comment.
 - This spec.
@@ -113,25 +116,24 @@ Out of scope:
   (all three identical), and asserts `docs/deferred/archive/*` is handled in
   ci.yml.
 
-### CI2 — Unit tests no longer waits on Build (debug)
+### CI2 — Unit tests keeps Build (debug) (wontfix)
 
-- `unit_test` job: `needs: changes` (not `build_debug`), add
-  `if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'`,
-  remove the `Download debug binaries` step, remove the `Perf DLL transport
-  parity` step.
-- Move `Perf DLL transport parity` to the `abi_test` job (it already
-  downloads/stages `flex_odbc_test.dll`): step name `Perf DLL transport
-  parity`, env `FLEX_ODBC_DLL: ${{ github.workspace }}\artifacts\flex_odbc_test.dll`,
-  run `cargo test -p flex-odbc-perf --test mock_acceptance dll_transport_parity -- --ignored --test-threads=1`.
+- `unit_test` keeps `needs: build_debug`, the `Download debug binaries` step
+  (`flex-odbc-debug-binaries`), and the `Perf DLL transport parity` step
+  (`FLEX_ODBC_DLL: ${{ github.workspace }}\artifacts\flex_odbc_test.dll`,
+  `cargo test -p flex-odbc-perf --test mock_acceptance dll_transport_parity -- --ignored --test-threads=1`).
+- Rationale: `build_debug` is the only saver of the debug target cache
+  (`cargo-debug-<Cargo.lock hash>`); a `needs: changes` job can start before
+  that cache is saved and rebuild from scratch. The wait buys the warm cache
+  and the debug artifact, not only the 9 s parity step.
 
-### CI3 — Perf benchmark tests run in their own job
+### CI3 — Perf benchmark tests stay in Unit tests (wontfix)
 
-- Add a new job `perf_tests` (name `Perf tests`) with `needs: changes`, the same
-  docs-only/schedule `if`, `runs-on: windows-latest`, `timeout-minutes: 10`,
-  checkout, Install Rust, Cargo deps cache, Cargo debug target cache, and step
-  `Perf benchmark tests` running
-  `cargo test -p flex-odbc-perf -- --test-threads=1`.
-- Remove the `Perf benchmark tests` step from `unit_test`.
+- No `perf_tests` job. `unit_test` keeps the `Perf benchmark tests` step
+  (`cargo test -p flex-odbc-perf -- --test-threads=1`).
+- Rationale: the existing `perf` job (`Performance benchmark`) is the
+  measurement job; a separate `perf_tests` job with `needs: changes` would miss
+  the debug target cache saved by `build_debug`.
 
 ### CI4 — Local gate runs the fixture-freeze check
 
@@ -146,8 +148,8 @@ Out of scope:
 
 - Add `timeout-minutes: 1` to `changes`.
 - Add `timeout-minutes: 5` to `samples_rust`, `samples_csharp`, `samples_java`.
-- Every job in ci.yml must set `timeout-minutes` (including the new `perf_tests`
-  and `queue_runner_selftest` jobs, both `timeout-minutes: 10`).
+- Every job in ci.yml must set `timeout-minutes` (including the new
+  `queue_runner_selftest` job, `timeout-minutes: 10`).
 
 ### CI11 — Script self-tests split into two parallel jobs
 
@@ -178,21 +180,14 @@ is edited by the tester. Hermetic: reads repository files only.
 - `ci-docs-only-rust-read-doc-classification`: every `Get-RustSurfaceDocs`
   path and `docs/deferred/archive/2026-12.md` is `Test-RustSurfaceDoc` true and
   `Test-DocsOnly` false; `docs/queue-lanes.md` is docs-only.
-- `ci-unit-tests-no-build-debug`: `unit_test` block has `needs: changes`, the
-  docs-only/schedule `if`, no `build_debug` need, no `Download debug
-  binaries`/`flex-odbc-debug-binaries`, no `Perf DLL transport
-  parity`/`dll_transport_parity`, no `Perf benchmark tests`/`cargo test -p
-  flex-odbc-perf -- --test-threads=1`.
-- `ci-perf-dll-parity-in-abi-tests`: `abi_test` block has `Perf DLL transport
-  parity`, `FLEX_ODBC_DLL` `artifacts\flex_odbc_test.dll`, and the
-  `dll_transport_parity` command.
-- `ci-perf-tests-own-job`: `perf_tests` block exists with `needs: changes`,
-  docs-only/schedule `if`, `timeout-minutes`, and
-  `cargo test -p flex-odbc-perf -- --test-threads=1`; `unit_test` has no
-  `Perf benchmark tests`.
+- `ci-unit-tests-keep-build-debug`: `unit_test` block has `needs: build_debug`,
+  `Download debug binaries`/`flex-odbc-debug-binaries`, `Perf benchmark
+  tests`/`cargo test -p flex-odbc-perf -- --test-threads=1`, and `Perf DLL
+  transport parity`/`FLEX_ODBC_DLL`/`artifacts\flex_odbc_test.dll`/the
+  `dll_transport_parity` command; no `perf_tests` job exists.
 - `ci-jobs-timeout-minutes`: every job block under `jobs:` has
   `timeout-minutes: <int>`; `changes` is 1; `samples_rust`/`samples_csharp`/
-  `samples_java` are 5; `perf_tests` and `queue_runner_selftest` are 10.
+  `samples_java` are 5; `queue_runner_selftest` is 10.
 - `ci-selftest-jobs-split`: `scripts_selftest` has no
   `queue-runner.ps1`/`-SelfTestCheckWait`, keeps `Run script self-tests`/
   `PSScriptAnalyzer`/`check-secrets.ps1`/python self-tests;
@@ -206,13 +201,12 @@ is edited by the tester. Hermetic: reads repository files only.
   names list includes `fixture-freeze`.
 
 Red before implementation: `Get-RustSurfaceDocs` is absent; the ci.yml
-`rust_read_docs` array and archive handling are absent; `unit_test` still needs
-`build_debug`, downloads the artifact, and runs the perf and parity steps;
-`abi_test` has no parity step; `perf_tests` does not exist; four jobs lack
+`rust_read_docs` array and archive handling are absent; four jobs lack
 `timeout-minutes`; `scripts_selftest` still runs queue-runner self-tests and
 `queue_runner_selftest` does not exist; `Get-DocsCheckPlan` has 8 entries and
 no `fixture-freeze`. Green after the coder implements the ci.yml and
-`scripts/gate.ps1` changes.
+`scripts/gate.ps1` changes. `ci-unit-tests-keep-build-debug` is green before
+and after: it guards the reverted CI2/CI3 state.
 
 ## Replay plan
 
@@ -224,18 +218,18 @@ maps to one gate self-test ID:
 |---|---|---|
 | CI1 — `Get-RustSurfaceDocs`, ci.yml `rust_read_docs`, and triage.ps1 `$rustDocs` parity; archive wildcard handled | `ci-docs-only-rust-read-docs-parity` | `.\scripts\gate.ps1 -SelfTest` |
 | CI1 — Rust-read paths not docs-only; ordinary docs still docs-only | `ci-docs-only-rust-read-doc-classification` | `.\scripts\gate.ps1 -SelfTest` |
-| CI2 — `unit_test` needs only `changes`, docs-only/schedule `if`, no debug artifact or perf steps | `ci-unit-tests-no-build-debug` | `.\scripts\gate.ps1 -SelfTest` |
-| CI2 — `Perf DLL transport parity` moved to `abi_test` against `artifacts\flex_odbc_test.dll` | `ci-perf-dll-parity-in-abi-tests` | `.\scripts\gate.ps1 -SelfTest` |
-| CI3 — `perf_tests` job runs the perf benchmarks; `unit_test` no longer does | `ci-perf-tests-own-job` | `.\scripts\gate.ps1 -SelfTest` |
+| CI2/CI3 — `unit_test` keeps `needs: build_debug`, the debug artifact download, the perf benchmark tests, and the parity step; no `perf_tests` job | `ci-unit-tests-keep-build-debug` | `.\scripts\gate.ps1 -SelfTest` |
 | CI4 — `Get-DocsCheckPlan` includes `fixture-freeze` with `-PrBase $MergeBase`; count 9 and name present | `gate-docs-check-fixture-freeze` | `.\scripts\gate.ps1 -SelfTest` |
-| CI5 — every job sets `timeout-minutes`; `changes` 1; sample jobs 5; `perf_tests` and `queue_runner_selftest` 10 | `ci-jobs-timeout-minutes` | `.\scripts\gate.ps1 -SelfTest` |
+| CI5 — every job sets `timeout-minutes`; `changes` 1; sample jobs 5; `queue_runner_selftest` 10 | `ci-jobs-timeout-minutes` | `.\scripts\gate.ps1 -SelfTest` |
 | CI11 — queue-runner self-tests split into `queue_runner_selftest`; `scripts_selftest` keeps script/python/PSScriptAnalyzer | `ci-selftest-jobs-split` | `.\scripts\gate.ps1 -SelfTest` |
 
 ## Verification commands
 
-- `.\scripts\gate.ps1 -SelfTest` — the eight new/updated test IDs pass after
-  implementation; red before. The existing `docs-check-plan-fixture-freeze` and
-  `docs-check-plan-count` assertions are also red until CI4 lands.
+- `.\scripts\gate.ps1 -SelfTest` — the six new/updated test IDs pass after
+  implementation; red before (except `ci-unit-tests-keep-build-debug`, which
+  guards the reverted CI2/CI3 state). The existing
+  `docs-check-plan-fixture-freeze` and `docs-check-plan-count` assertions are
+  also red until CI4 lands.
 - `.\scripts\gate.ps1` — full local gate, including the new `fixture-freeze`
   docs check (`scripts/check-fixture-freeze.ps1 -PrBase $MergeBase`) and script
   self-tests; a docs/scripts diff skips the Rust tiers.

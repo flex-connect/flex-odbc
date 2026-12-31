@@ -20,4 +20,4 @@ updated: 2026-12-31
 - Observed: A hung sample job holds the run for up to the 360-minute default.
 - Expected: Every job sets `timeout-minutes`.
 - Needed: Add `timeout-minutes` (10 for `changes`, 20-30 for the samples).
-- Resolved (2026-12-31, task CI1): `changes` sets 1, `samples_rust`/`samples_csharp`/`samples_java` set 5, `perf_tests` and `queue_runner_selftest` set 10, and every job sets `timeout-minutes`; values sized from CI run history (Change detection 7-11 s, samples 61-110 s, perf 145-227 s, queue-runner self-tests 259-260 s).
+- Resolved (2026-12-31, task CI1): `changes` sets 1, `samples_rust`/`samples_csharp`/`samples_java` set 5, `queue_runner_selftest` sets 10, and every job sets `timeout-minutes`; values sized from CI run history (Change detection 7-11 s, samples 61-110 s, queue-runner self-tests 259-260 s).
