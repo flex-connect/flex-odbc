@@ -1432,7 +1432,7 @@ impl ResultSet {
         }
         // SAFETY: the caller supplies a writable SQLLEN when the pointer
         // is non-null.
-        unsafe { *length_or_indicator = SQL_NULL_DATA };
+        unsafe { length_or_indicator.write_unaligned(SQL_NULL_DATA) };
         self.cursor.read_state = Some(ReadState {
             consumed: true,
             ..ReadState::new(column - 1, target_type)
@@ -1603,7 +1603,7 @@ impl ResultSet {
                 return SQL_ERROR;
             }
             // SAFETY: the caller supplies a writable SQLLEN when non-null.
-            unsafe { *length_or_indicator = SQL_NULL_DATA };
+            unsafe { length_or_indicator.write_unaligned(SQL_NULL_DATA) };
             *read_state = Some(ReadState {
                 consumed: true,
                 ..ReadState::new(0, target_type)
@@ -1718,7 +1718,7 @@ impl ResultSet {
                 return SQL_ERROR;
             }
             // SAFETY: the caller supplies a writable SQLLEN when non-null.
-            unsafe { *length_or_indicator = SQL_NULL_DATA };
+            unsafe { length_or_indicator.write_unaligned(SQL_NULL_DATA) };
             self.cursor.read_state = Some(ReadState {
                 consumed: true,
                 ..ReadState::new(BOOKMARK_COLUMN, target_type)
@@ -1759,7 +1759,7 @@ impl ResultSet {
                 }
                 if !length_or_indicator.is_null() {
                     // SAFETY: as above.
-                    unsafe { *length_or_indicator = bytes.len() as SQLLEN };
+                    unsafe { length_or_indicator.write_unaligned(bytes.len() as SQLLEN) };
                 }
                 self.cursor.read_state = Some(ReadState {
                     offset: bytes.len(),
@@ -2575,7 +2575,7 @@ unsafe fn write_bound_utf16(
 unsafe fn write_indicator_override(length_or_indicator: *mut SQLLEN, value: SQLLEN) {
     if !length_or_indicator.is_null() {
         // SAFETY: the caller supplies a writable SQLLEN when non-null.
-        unsafe { *length_or_indicator = value };
+        unsafe { length_or_indicator.write_unaligned(value) };
     }
 }
 
@@ -2604,7 +2604,7 @@ unsafe fn write_get_data_conversion_inner(
             }
             if !length_or_indicator.is_null() {
                 // SAFETY: as above.
-                unsafe { *length_or_indicator = bytes.len() as SQLLEN };
+                unsafe { length_or_indicator.write_unaligned(bytes.len() as SQLLEN) };
             }
             if let Some(state) = read_state.as_mut() {
                 state.consumed = true;
@@ -2792,7 +2792,7 @@ unsafe fn write_character(
 
     if !length_or_indicator.is_null() {
         // SAFETY: as above.
-        unsafe { *length_or_indicator = remaining as SQLLEN };
+        unsafe { length_or_indicator.write_unaligned(remaining as SQLLEN) };
     }
 
     // Warning precedence: fractional truncation (a conversion warning) is more
@@ -2864,7 +2864,7 @@ unsafe fn write_binary(
 
     if !length_or_indicator.is_null() {
         // SAFETY: as above.
-        unsafe { *length_or_indicator = remaining as SQLLEN };
+        unsafe { length_or_indicator.write_unaligned(remaining as SQLLEN) };
     }
 
     if let Some(warning) = warning {
@@ -6511,5 +6511,52 @@ mod tests {
                 .expect("read state")
                 .consumed
         );
+    }
+
+    /// A typed pointer into `storage` at byte offset 1, so it is unaligned
+    /// for any `T` with alignment greater than 1.
+    fn unaligned_ptr<T: Copy>(storage: &mut [u8], init: T) -> *mut T {
+        assert!(storage.len() >= std::mem::size_of::<T>() + 1);
+        let ptr = storage.as_mut_ptr().wrapping_add(1).cast::<T>();
+        unsafe { ptr.write_unaligned(init) };
+        ptr
+    }
+
+    #[test]
+    fn get_data_length_or_indicator_tolerates_an_unaligned_pointer() {
+        let diags = DiagSink::new();
+        let mut result_set = positioned(
+            text_result(4),
+            Page {
+                rows: vec![Row {
+                    bookmark: 0,
+                    cells: vec![Cell {
+                        null: true,
+                        ..Default::default()
+                    }],
+                }],
+                has_more: false,
+                ..Default::default()
+            },
+        );
+        let mut data = [0xAAu8; 4];
+        let mut indicator_buf = [0u8; std::mem::size_of::<SQLLEN>() + 1];
+        let indicator = unaligned_ptr::<SQLLEN>(&mut indicator_buf, 0);
+
+        // SAFETY: the fixed target is writable for its C type's size and the
+        // indicator is a live SQLLEN at byte offset 1.
+        let return_code = unsafe {
+            result_set.get_data_defaults(
+                &diags,
+                1,
+                SQL_C_SLONG,
+                data.as_mut_ptr() as SQLPOINTER,
+                0,
+                indicator,
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS);
+        unsafe { assert_eq!(indicator.read_unaligned(), SQL_NULL_DATA) };
+        assert_eq!(data, [0xAA; 4], "a NULL cell leaves the data buffer alone");
     }
 }

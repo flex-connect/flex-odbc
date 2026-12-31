@@ -32,10 +32,11 @@ pub(super) unsafe fn character_bytes(
             // SAFETY: forwarded from the caller; a NUL-terminated buffer is
             // readable through its terminator, and the bound above keeps the
             // scan within the caller's `buffer_length`.
-            let terminated = (0..unit).all(|offset| unsafe { *pointer.add(length + offset) } == 0);
+            let terminated = (0..unit)
+                .all(|offset| unsafe { pointer.add(length + offset).read_unaligned() } == 0);
             if terminated {
                 // SAFETY: `length` readable bytes precede the terminator.
-                return Ok(unsafe { std::slice::from_raw_parts(pointer, length) }.to_vec());
+                return Ok(unsafe { copy_app_bytes(pointer, length) });
             }
             length += unit;
         }
@@ -67,7 +68,7 @@ pub(super) unsafe fn character_bytes(
     }
     // SAFETY: the caller guarantees `length` readable bytes, and the bound
     // buffer length covers them when the application supplied one.
-    Ok(unsafe { std::slice::from_raw_parts(pointer, length) }.to_vec())
+    Ok(unsafe { copy_app_bytes(pointer, length) })
 }
 pub(super) fn timestamp_value(timestamp: TimestampStruct) -> TimestampValue {
     TimestampValue {

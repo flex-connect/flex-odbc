@@ -1666,7 +1666,8 @@ pub unsafe extern "system" fn SQLParamData(
                     }
                     Some(handles::ParamDataOutcome::NeedData(token)) => {
                         // SAFETY: the output pointer was checked non-null above.
-                        unsafe { *value_ptr_ptr = token as SQLPOINTER };
+                        // Unaligned writes tolerate a buffer that is not naturally aligned.
+                        unsafe { value_ptr_ptr.write_unaligned(token as SQLPOINTER) };
                         // For an array execute, the processed pointer is the set
                         // needing data (ADR 0029).
                         if let Some(Some((array, Some(set)))) = stmt.with_data_at_execution(|dae| {
@@ -1748,8 +1749,9 @@ unsafe fn streamed_param_data(
     match stmt.streamed_param_data_step() {
         handles::StreamedParamDataStep::Token { token, .. } => {
             // SAFETY: the caller guarantees `value_ptr_ptr` is non-null and
-            // writable.
-            unsafe { *value_ptr_ptr = token as SQLPOINTER };
+            // writable. Unaligned writes tolerate a buffer that is not
+            // naturally aligned.
+            unsafe { value_ptr_ptr.write_unaligned(token as SQLPOINTER) };
             SQL_PARAM_DATA_AVAILABLE
         }
         handles::StreamedParamDataStep::Complete {
@@ -2132,8 +2134,9 @@ unsafe fn read_chunk_exact(
             "parameter text is longer than 1 MiB",
         ));
     }
-    // SAFETY: forwarded from the caller.
-    Ok(unsafe { std::slice::from_raw_parts(pointer, length) }.to_vec())
+    // SAFETY: forwarded from the caller. Copying as bytes tolerates an
+    // unaligned pointer and does not form a zero-length `from_raw_parts`.
+    Ok(unsafe { super::super::strings::copy_app_bytes(pointer, length) })
 }
 
 /// Read a `SQL_NTS` chunk through its NUL terminator, in whole `unit`s.
@@ -2149,10 +2152,11 @@ unsafe fn read_nul_terminated(
     let mut length = 0usize;
     while length < parameter::MAX_PARAMETER_BYTES {
         // SAFETY: a NUL-terminated buffer is readable through its terminator.
-        let terminated = (0..unit).all(|offset| unsafe { *pointer.add(length + offset) } == 0);
+        let terminated =
+            (0..unit).all(|offset| unsafe { pointer.add(length + offset).read_unaligned() } == 0);
         if terminated {
             // SAFETY: `length` readable bytes precede the terminator.
-            return Ok(unsafe { std::slice::from_raw_parts(pointer, length) }.to_vec());
+            return Ok(unsafe { super::super::strings::copy_app_bytes(pointer, length) });
         }
         length += unit;
     }
@@ -2763,7 +2767,7 @@ fn bind_parameter_null_value(
     if target.parameter_value_ptr.is_null() && !target.str_len_or_ind_ptr.is_null() {
         // SAFETY: the caller supplies a readable SQLLEN indicator; the
         // pointer was checked non-null above.
-        let indicator = unsafe { *target.str_len_or_ind_ptr };
+        let indicator = unsafe { target.str_len_or_ind_ptr.read_unaligned() };
         if indicator != SQL_NULL_DATA
             && indicator != SQL_DATA_AT_EXEC
             && indicator != SQL_DEFAULT_PARAM
@@ -2882,11 +2886,12 @@ pub unsafe extern "system" fn SQLNumParams(
                 if !parameter_count_ptr.is_null() {
                     let rules = dbc.normalizer().scan_rules();
                     // SAFETY: the caller supplies a writable SQLSMALLINT output buffer.
+                    // Unaligned writes tolerate a buffer that is not naturally aligned.
                     unsafe {
-                        *parameter_count_ptr = parameters::prepared_parameter_count(
+                        parameter_count_ptr.write_unaligned(parameters::prepared_parameter_count(
                             stmt.prepared_query().as_deref(),
                             &rules,
-                        );
+                        ));
                     }
                 }
                 SQL_SUCCESS
@@ -2987,27 +2992,29 @@ fn write_describe_param_outputs(
         // The ODBC 2.x environment reports the 2.x datetime concise codes.
         // SAFETY: the pointer value forwarded from the caller is unchanged for
         // the duration of the call and the null check guards the write.
-        unsafe { *data_type_ptr = env.sql_type_for_app(metadata.data_type) };
+        unsafe { data_type_ptr.write_unaligned(env.sql_type_for_app(metadata.data_type)) };
     }
     let parameter_size_ptr = outputs.parameter_size as *mut SQLULEN;
     if !parameter_size_ptr.is_null() {
         // SAFETY: checked non-null above.
         unsafe {
-            *parameter_size_ptr = SQLULEN::try_from(metadata.column_size).unwrap_or(SQLULEN::MAX);
+            parameter_size_ptr
+                .write_unaligned(SQLULEN::try_from(metadata.column_size).unwrap_or(SQLULEN::MAX));
         }
     }
     let decimal_digits_ptr = outputs.decimal_digits as *mut SQLSMALLINT;
     if !decimal_digits_ptr.is_null() {
         // SAFETY: checked non-null above.
         unsafe {
-            *decimal_digits_ptr =
-                SQLSMALLINT::try_from(metadata.decimal_digits).unwrap_or(SQLSMALLINT::MAX);
+            decimal_digits_ptr.write_unaligned(
+                SQLSMALLINT::try_from(metadata.decimal_digits).unwrap_or(SQLSMALLINT::MAX),
+            );
         }
     }
     let nullable_ptr = outputs.nullable as *mut SQLSMALLINT;
     if !nullable_ptr.is_null() {
         // SAFETY: checked non-null above.
-        unsafe { *nullable_ptr = metadata.nullable };
+        unsafe { nullable_ptr.write_unaligned(metadata.nullable) };
     }
 }
 

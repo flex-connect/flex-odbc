@@ -182,8 +182,9 @@ pub unsafe extern "system" fn SQLGetDiagRec(
                         }
                     }
                     if !native_error.is_null() {
-                        // SAFETY: checked non-null above.
-                        unsafe { *native_error = record.native_error };
+                        // SAFETY: checked non-null above; unaligned writes
+                        // tolerate a buffer that is not naturally aligned.
+                        unsafe { native_error.write_unaligned(record.native_error) };
                     }
                     let message = composed_message(object, &record);
                     // SAFETY: the caller owns the message buffer.
@@ -244,14 +245,15 @@ pub unsafe extern "system" fn SQLGetDiagRecW(
                         // characters plus a NUL terminator.
                         unsafe {
                             for (index, byte) in record.sql_state.iter().enumerate() {
-                                *sql_state.add(index) = SQLWCHAR::from(*byte);
+                                sql_state.add(index).write_unaligned(SQLWCHAR::from(*byte));
                             }
-                            *sql_state.add(SQL_STATE_LEN) = 0;
+                            sql_state.add(SQL_STATE_LEN).write_unaligned(0);
                         }
                     }
                     if !native_error.is_null() {
-                        // SAFETY: checked non-null above.
-                        unsafe { *native_error = record.native_error };
+                        // SAFETY: checked non-null above; unaligned writes
+                        // tolerate a buffer that is not naturally aligned.
+                        unsafe { native_error.write_unaligned(record.native_error) };
                     }
                     let message = composed_message(object, &record);
                     // SAFETY: the caller owns the message buffer.
@@ -317,6 +319,23 @@ pub unsafe extern "system" fn SQLGetDiagField(
     )
 }
 
+/// Write a diagnostic integer field through an application pointer.
+///
+/// A null pointer is `SQL_ERROR`, matching the previous `.as_mut()` path.
+unsafe fn write_diag_info<T: Copy>(diag_info: SQLPOINTER, value: T) -> SQLRETURN {
+    if diag_info.is_null() {
+        SQL_ERROR
+    } else {
+        // SAFETY: non-null; the Driver Manager supplies a buffer of `T`'s
+        // size. Unaligned writes tolerate a buffer that is not naturally
+        // aligned.
+        unsafe {
+            diag_info.cast::<T>().write_unaligned(value);
+        }
+        SQL_SUCCESS
+    }
+}
+
 fn get_diag_field(
     object: &HandleObject,
     rec_number: SQLSMALLINT,
@@ -333,41 +352,26 @@ fn get_diag_field(
     unsafe {
         match diag_identifier {
             SQL_DIAG_NUMBER => {
-                let Some(count) = diag_info.cast::<SQLINTEGER>().as_mut() else {
-                    return SQL_ERROR;
-                };
-                *count = i32::try_from(diags.len()).unwrap_or(i32::MAX);
-                SQL_SUCCESS
+                write_diag_info(diag_info, i32::try_from(diags.len()).unwrap_or(i32::MAX))
             }
-            SQL_DIAG_RETURNCODE => {
-                let Some(return_code) = diag_info.cast::<SQLRETURN>().as_mut() else {
-                    return SQL_ERROR;
-                };
-                *return_code = diags.last_return_code();
-                SQL_SUCCESS
-            }
+            SQL_DIAG_RETURNCODE => write_diag_info(diag_info, diags.last_return_code()),
             SQL_DIAG_CURSOR_ROW_COUNT => {
                 let HandleObject::Stmt(stmt) = object else {
                     return SQL_ERROR;
                 };
-                let Some(count) = diag_info.cast::<SQLLEN>().as_mut() else {
-                    return SQL_ERROR;
-                };
-                *count = stmt.cursor_row_count();
-                SQL_SUCCESS
+                write_diag_info(diag_info, stmt.cursor_row_count())
             }
             SQL_DIAG_ROW_COUNT => {
                 let HandleObject::Stmt(stmt) = object else {
                     return SQL_ERROR;
                 };
-                let Some(count) = diag_info.cast::<SQLLEN>().as_mut() else {
+                if diag_info.is_null() {
                     return SQL_ERROR;
-                };
+                }
                 let Some(value) = stmt.diag_row_count() else {
                     return SQL_ERROR;
                 };
-                *count = value;
-                SQL_SUCCESS
+                write_diag_info(diag_info, value)
             }
             SQL_DIAG_DYNAMIC_FUNCTION => {
                 let HandleObject::Stmt(_) = object else {
@@ -384,11 +388,7 @@ fn get_diag_field(
                 let HandleObject::Stmt(_) = object else {
                     return SQL_ERROR;
                 };
-                let Some(code) = diag_info.cast::<SQLINTEGER>().as_mut() else {
-                    return SQL_ERROR;
-                };
-                *code = SQL_DIAG_UNKNOWN_STATEMENT;
-                SQL_SUCCESS
+                write_diag_info(diag_info, SQL_DIAG_UNKNOWN_STATEMENT)
             }
             _ => {
                 if !is_defined_diag_identifier(diag_identifier) {
@@ -431,7 +431,7 @@ fn get_diag_field_record(
                     return SQL_ERROR;
                 }
                 if !string_length.is_null() {
-                    *string_length = SQL_STATE_LEN as SQLSMALLINT;
+                    string_length.write_unaligned(SQL_STATE_LEN as SQLSMALLINT);
                 }
                 let capacity = buffer_length as usize;
                 if capacity == 0 {
@@ -456,13 +456,7 @@ fn get_diag_field_record(
                     SQL_SUCCESS
                 }
             }
-            SQL_DIAG_NATIVE => {
-                let Some(native) = diag_info.cast::<SQLINTEGER>().as_mut() else {
-                    return SQL_ERROR;
-                };
-                *native = record.native_error;
-                SQL_SUCCESS
-            }
+            SQL_DIAG_NATIVE => write_diag_info(diag_info, record.native_error),
             SQL_DIAG_MESSAGE_TEXT => {
                 let message = composed_message(object, record);
                 write_output_string_whole_chars_short(
@@ -528,28 +522,22 @@ fn get_diag_field_record_row_column(
     // and buffer size.
     unsafe {
         match diag_identifier {
-            SQL_DIAG_ROW_NUMBER => {
-                let Some(row) = diag_info.cast::<SQLLEN>().as_mut() else {
-                    return SQL_ERROR;
-                };
-                *row = if record.row_number == 0 {
+            SQL_DIAG_ROW_NUMBER => write_diag_info(
+                diag_info,
+                if record.row_number == 0 {
                     SQL_NO_ROW_NUMBER
                 } else {
                     SQLLEN::try_from(record.row_number).unwrap_or(SQL_NO_ROW_NUMBER)
-                };
-                SQL_SUCCESS
-            }
-            SQL_DIAG_COLUMN_NUMBER => {
-                let Some(column) = diag_info.cast::<SQLINTEGER>().as_mut() else {
-                    return SQL_ERROR;
-                };
-                *column = if record.column_number == 0 {
+                },
+            ),
+            SQL_DIAG_COLUMN_NUMBER => write_diag_info(
+                diag_info,
+                if record.column_number == 0 {
                     SQL_NO_COLUMN_NUMBER
                 } else {
                     record.column_number
-                };
-                SQL_SUCCESS
-            }
+                },
+            ),
             _ => SQL_ERROR,
         }
     }
@@ -612,41 +600,26 @@ fn get_diag_field_w(
     unsafe {
         match diag_identifier {
             SQL_DIAG_NUMBER => {
-                let Some(count) = diag_info.cast::<SQLINTEGER>().as_mut() else {
-                    return SQL_ERROR;
-                };
-                *count = i32::try_from(diags.len()).unwrap_or(i32::MAX);
-                SQL_SUCCESS
+                write_diag_info(diag_info, i32::try_from(diags.len()).unwrap_or(i32::MAX))
             }
-            SQL_DIAG_RETURNCODE => {
-                let Some(return_code) = diag_info.cast::<SQLRETURN>().as_mut() else {
-                    return SQL_ERROR;
-                };
-                *return_code = diags.last_return_code();
-                SQL_SUCCESS
-            }
+            SQL_DIAG_RETURNCODE => write_diag_info(diag_info, diags.last_return_code()),
             SQL_DIAG_CURSOR_ROW_COUNT => {
                 let HandleObject::Stmt(stmt) = object else {
                     return SQL_ERROR;
                 };
-                let Some(count) = diag_info.cast::<SQLLEN>().as_mut() else {
-                    return SQL_ERROR;
-                };
-                *count = stmt.cursor_row_count();
-                SQL_SUCCESS
+                write_diag_info(diag_info, stmt.cursor_row_count())
             }
             SQL_DIAG_ROW_COUNT => {
                 let HandleObject::Stmt(stmt) = object else {
                     return SQL_ERROR;
                 };
-                let Some(count) = diag_info.cast::<SQLLEN>().as_mut() else {
+                if diag_info.is_null() {
                     return SQL_ERROR;
-                };
+                }
                 let Some(value) = stmt.diag_row_count() else {
                     return SQL_ERROR;
                 };
-                *count = value;
-                SQL_SUCCESS
+                write_diag_info(diag_info, value)
             }
             SQL_DIAG_DYNAMIC_FUNCTION => {
                 let HandleObject::Stmt(_) = object else {
@@ -663,11 +636,7 @@ fn get_diag_field_w(
                 let HandleObject::Stmt(_) = object else {
                     return SQL_ERROR;
                 };
-                let Some(code) = diag_info.cast::<SQLINTEGER>().as_mut() else {
-                    return SQL_ERROR;
-                };
-                *code = SQL_DIAG_UNKNOWN_STATEMENT;
-                SQL_SUCCESS
+                write_diag_info(diag_info, SQL_DIAG_UNKNOWN_STATEMENT)
             }
             _ => {
                 if !is_defined_diag_identifier(diag_identifier) {
@@ -720,13 +689,7 @@ fn get_diag_field_w_record(
                     string_length,
                 )
             }
-            SQL_DIAG_NATIVE => {
-                let Some(native) = diag_info.cast::<SQLINTEGER>().as_mut() else {
-                    return SQL_ERROR;
-                };
-                *native = record.native_error;
-                SQL_SUCCESS
-            }
+            SQL_DIAG_NATIVE => write_diag_info(diag_info, record.native_error),
             SQL_DIAG_MESSAGE_TEXT => {
                 let message = composed_message(object, record);
                 write_wide_output_string_bytes(
@@ -766,28 +729,22 @@ fn get_diag_field_w_record(
                     string_length,
                 )
             }
-            SQL_DIAG_ROW_NUMBER => {
-                let Some(row) = diag_info.cast::<SQLLEN>().as_mut() else {
-                    return SQL_ERROR;
-                };
-                *row = if record.row_number == 0 {
+            SQL_DIAG_ROW_NUMBER => write_diag_info(
+                diag_info,
+                if record.row_number == 0 {
                     SQL_NO_ROW_NUMBER
                 } else {
                     SQLLEN::try_from(record.row_number).unwrap_or(SQL_NO_ROW_NUMBER)
-                };
-                SQL_SUCCESS
-            }
-            SQL_DIAG_COLUMN_NUMBER => {
-                let Some(column) = diag_info.cast::<SQLINTEGER>().as_mut() else {
-                    return SQL_ERROR;
-                };
-                *column = if record.column_number == 0 {
+                },
+            ),
+            SQL_DIAG_COLUMN_NUMBER => write_diag_info(
+                diag_info,
+                if record.column_number == 0 {
                     SQL_NO_COLUMN_NUMBER
                 } else {
                     record.column_number
-                };
-                SQL_SUCCESS
-            }
+                },
+            ),
             _ => SQL_ERROR,
         }
     }
@@ -947,6 +904,118 @@ mod tests {
         );
         assert_eq!(&message[..7], b"[Flex C");
         assert_eq!(message[7], 0);
+
+        assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+
+    /// A typed pointer into `storage` at byte offset 1, so it is unaligned
+    /// for any `T` with alignment greater than 1. Tests must not dereference
+    /// it as `&T`; they write and read with `write_unaligned`/`read_unaligned`.
+    fn unaligned_ptr<T: Copy>(storage: &mut [u8], init: T) -> *mut T {
+        assert!(
+            storage.len() >= std::mem::size_of::<T>() + 1,
+            "storage must hold T plus a 1-byte offset"
+        );
+        let ptr = storage.as_mut_ptr().wrapping_add(1).cast::<T>();
+        unsafe { ptr.write_unaligned(init) };
+        ptr
+    }
+
+    #[test]
+    fn diag_field_header_fields_tolerate_unaligned_app_pointers() {
+        let env = handles::alloc_env();
+        let handle = handles::to_handle(env.get());
+        let env_object = handles::get_env(env).expect("env");
+        env_object.diags().set("28000", 7, "login failed");
+
+        let mut number_buf = [0u8; std::mem::size_of::<SQLINTEGER>() + 1];
+        let number = unaligned_ptr::<SQLINTEGER>(&mut number_buf, -1);
+        // SAFETY: `number` is a writable SQLINTEGER cell at byte offset 1.
+        unsafe {
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    handle,
+                    0,
+                    SQL_DIAG_NUMBER,
+                    number.cast(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(number.read_unaligned(), 1);
+        }
+
+        let mut aligned_return: SQLRETURN = 0;
+        let mut return_buf = [0u8; std::mem::size_of::<SQLRETURN>() + 1];
+        let return_code = unaligned_ptr::<SQLRETURN>(&mut return_buf, 0);
+        // SAFETY: as above for SQL_DIAG_RETURNCODE; the aligned cell is the
+        // oracle for the unaligned write.
+        unsafe {
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    handle,
+                    0,
+                    SQL_DIAG_RETURNCODE,
+                    (&mut aligned_return as *mut SQLRETURN).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    handle,
+                    0,
+                    SQL_DIAG_RETURNCODE,
+                    return_code.cast(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(return_code.read_unaligned(), aligned_return);
+        }
+
+        let mut native_buf = [0u8; std::mem::size_of::<SQLINTEGER>() + 1];
+        let native = unaligned_ptr::<SQLINTEGER>(&mut native_buf, -1);
+        let mut length_buf = [0u8; std::mem::size_of::<SQLSMALLINT>() + 1];
+        let length = unaligned_ptr::<SQLSMALLINT>(&mut length_buf, -1);
+        let mut state = [0u8; 6];
+        // SAFETY: `native` and `length` are writable at byte offset 1; `state`
+        // is a 6-byte SQLSTATE buffer.
+        unsafe {
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    handle,
+                    1,
+                    SQL_DIAG_NATIVE,
+                    native.cast(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(native.read_unaligned(), 7);
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    handle,
+                    1,
+                    SQL_DIAG_SQLSTATE,
+                    state.as_mut_ptr().cast(),
+                    state.len() as SQLSMALLINT,
+                    length,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(length.read_unaligned(), SQL_STATE_LEN as SQLSMALLINT);
+        }
+        assert_eq!(&state[..5], b"28000");
 
         assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
     }

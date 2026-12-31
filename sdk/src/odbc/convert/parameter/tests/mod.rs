@@ -320,6 +320,79 @@ fn double_diagnostic(
     unsafe { parameter_values(&[(1, apd)]) }.expect_err("rejected approximate value")
 }
 
+fn unaligned_ptr<T: Copy>(storage: &mut [u8], init: T) -> *mut T {
+    assert!(storage.len() >= std::mem::size_of::<T>() + 1);
+    let ptr = storage.as_mut_ptr().wrapping_add(1).cast::<T>();
+    unsafe { ptr.write_unaligned(init) };
+    ptr
+}
+
+#[test]
+fn integer_and_timestamp_reads_tolerate_unaligned_app_pointers() {
+    let mut indicator: SQLLEN = 0;
+    let mut long_buf = [0u8; std::mem::size_of::<i32>() + 1];
+    let long = unaligned_ptr::<i32>(&mut long_buf, 42);
+    let mut apd = binding(SQL_C_SLONG, SQL_INTEGER);
+    apd.value = long as usize;
+    apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+    // SAFETY: the offset-1 i32 and the indicator outlive the call.
+    let kind = materialize_one(apd).expect("unaligned SLONG");
+    assert_eq!(kind, value::Kind::Integer(42));
+
+    let timestamp = super::TimestampStruct {
+        year: 2026,
+        month: 12,
+        day: 31,
+        hour: 1,
+        minute: 2,
+        second: 3,
+        fraction: 0,
+    };
+    let mut ts_buf = [0u8; std::mem::size_of::<TimestampStruct>() + 1];
+    let ts = unaligned_ptr(&mut ts_buf, timestamp);
+    let mut ts_apd = binding(SQL_C_TYPE_TIMESTAMP, SQL_TYPE_TIMESTAMP);
+    ts_apd.value = ts as usize;
+    ts_apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+    // SAFETY: the offset-1 timestamp struct and the indicator outlive the call.
+    let kind = materialize_one(ts_apd).expect("unaligned timestamp");
+    assert_eq!(
+        kind,
+        value::Kind::Timestamp(TimestampValue {
+            year: 2026,
+            month: 12,
+            day: 31,
+            hour: 1,
+            minute: 2,
+            second: 3,
+            nanosecond: 0,
+        })
+    );
+}
+
+#[test]
+fn character_and_binary_bytes_tolerate_unaligned_app_pointers() {
+    let text = b"abc\0";
+    let mut char_buf = vec![0u8; text.len() + 1];
+    char_buf[1..].copy_from_slice(text);
+    let char_ptr = char_buf.as_ptr().wrapping_add(1);
+    // SAFETY: `char_ptr` is an offset-1 NUL-terminated buffer.
+    let bytes = unsafe { character_bytes(char_ptr, SQLLEN::from(SQL_NTS), 0, 1) }.expect("char");
+    assert_eq!(bytes, b"abc");
+
+    let binary = b"xy\0";
+    let mut bin_buf = vec![0u8; binary.len() + 1];
+    bin_buf[1..].copy_from_slice(binary);
+    let bin_ptr = bin_buf.as_ptr().wrapping_add(1);
+    // SAFETY: `bin_ptr` is an offset-1 NUL-terminated binary buffer.
+    let bytes = unsafe { binary_bytes(bin_ptr, SQLLEN::from(SQL_NTS), 0) }.expect("binary");
+    assert_eq!(bytes, b"xy");
+
+    // SAFETY: a zero-length copy must not form an aligned slice from the
+    // offset-1 pointer.
+    let empty = unsafe { character_bytes(char_ptr, 0, 0, 1) }.expect("empty");
+    assert!(empty.is_empty());
+}
+
 mod binary;
 mod character;
 mod data_at_execution;

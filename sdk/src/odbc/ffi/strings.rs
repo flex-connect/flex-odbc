@@ -12,6 +12,73 @@ pub(super) const MAX_STRING_BYTES: usize = 1 << 20;
 /// (16-bit unit) counts. A host limit, not an ODBC rule.
 pub(super) const MAX_STRING_UNITS: usize = MAX_STRING_BYTES / 2;
 
+/// Copy `len` bytes from an application pointer that may be unaligned.
+///
+/// A zero-length copy returns an empty `Vec` without forming a slice from
+/// `pointer` (`from_raw_parts` requires alignment even for length 0).
+///
+/// # Safety
+///
+/// The caller guarantees `pointer` is readable for `len` bytes.
+pub(super) unsafe fn copy_app_bytes(pointer: *const u8, len: usize) -> Vec<u8> {
+    if len == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(len);
+    // SAFETY: the caller guarantees `len` readable bytes; the destination
+    // heap buffer is aligned.
+    unsafe {
+        std::ptr::copy_nonoverlapping(pointer, out.as_mut_ptr(), len);
+        out.set_len(len);
+    }
+    out
+}
+
+/// Copy `len` `SQLWCHAR` units from an application pointer that may be
+/// unaligned. A zero-length copy does not form a slice from `pointer`.
+///
+/// # Safety
+///
+/// The caller guarantees `pointer` is readable for `len` units.
+unsafe fn copy_app_wide(pointer: *const SQLWCHAR, len: usize) -> Vec<SQLWCHAR> {
+    if len == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::<SQLWCHAR>::with_capacity(len);
+    // SAFETY: the caller guarantees `len` readable units. Copying as bytes
+    // tolerates a source that is not aligned for `SQLWCHAR`.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            pointer.cast::<u8>(),
+            out.as_mut_ptr().cast::<u8>(),
+            len * std::mem::size_of::<SQLWCHAR>(),
+        );
+        out.set_len(len);
+    }
+    out
+}
+
+/// Copy `copied` wide units into an application buffer that may be unaligned
+/// and write a terminating NUL unit.
+///
+/// # Safety
+///
+/// The caller guarantees `destination` is writable for `copied` units plus a
+/// NUL unit.
+unsafe fn write_app_wide(destination: *mut SQLWCHAR, units: &[SQLWCHAR], copied: usize) {
+    // SAFETY: the caller guarantees `copied` writable units plus a NUL unit.
+    // Copying as bytes and `write_unaligned` tolerate a destination that is
+    // not aligned for `SQLWCHAR`.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            units.as_ptr().cast::<u8>(),
+            destination.cast::<u8>(),
+            copied * std::mem::size_of::<SQLWCHAR>(),
+        );
+        destination.add(copied).write_unaligned(0);
+    }
+}
+
 /// Read a length/pointer pair from the application.
 ///
 /// `SQL_NTS` is the only accepted negative length; it means the string is
@@ -58,9 +125,11 @@ unsafe fn read_bytes_with_cap(
         let mut len = 0usize;
         while len < cap {
             // SAFETY: the caller guarantees a readable NUL-terminated buffer.
-            if unsafe { *pointer.add(len) } == 0 {
+            // `read_unaligned` tolerates a pointer that is not aligned for
+            // `SQLCHAR` (a no-op at align 1, and required at length 0).
+            if unsafe { pointer.add(len).read_unaligned() } == 0 {
                 // SAFETY: `len` bytes precede the NUL.
-                return Ok(unsafe { std::slice::from_raw_parts(pointer, len) }.to_vec());
+                return Ok(unsafe { copy_app_bytes(pointer, len) });
             }
             len += 1;
         }
@@ -72,7 +141,7 @@ unsafe fn read_bytes_with_cap(
         return Err(DriverError::StringTooLong);
     }
     // SAFETY: the caller guarantees `length` readable bytes.
-    Ok(unsafe { std::slice::from_raw_parts(pointer, len) }.to_vec())
+    Ok(unsafe { copy_app_bytes(pointer, len) })
 }
 
 pub(super) unsafe fn read_string(
@@ -134,9 +203,11 @@ unsafe fn read_wide_units_with_cap(
         let mut len = 0usize;
         while len < cap {
             // SAFETY: the caller guarantees a readable NUL-terminated buffer.
-            if unsafe { *pointer.add(len) } == 0 {
+            // `read_unaligned` tolerates a pointer that is not aligned for
+            // `SQLWCHAR`; a zero-length `from_raw_parts` would still require it.
+            if unsafe { pointer.add(len).read_unaligned() } == 0 {
                 // SAFETY: `len` units precede the NUL.
-                return Ok(unsafe { std::slice::from_raw_parts(pointer, len) }.to_vec());
+                return Ok(unsafe { copy_app_wide(pointer, len) });
             }
             len += 1;
         }
@@ -148,7 +219,7 @@ unsafe fn read_wide_units_with_cap(
         return Err(DriverError::StringTooLong);
     }
     // SAFETY: the caller guarantees `length` readable units.
-    Ok(unsafe { std::slice::from_raw_parts(pointer, len) }.to_vec())
+    Ok(unsafe { copy_app_wide(pointer, len) })
 }
 
 /// Read a wide length/pointer pair from the application.
@@ -189,8 +260,9 @@ pub(super) unsafe fn write_bytes(
 
     let full_length = source.len().min(SQLSMALLINT::MAX as usize) as SQLSMALLINT;
     if !length_pointer.is_null() {
-        // SAFETY: checked non-null above.
-        unsafe { *length_pointer = full_length };
+        // SAFETY: checked non-null above; unaligned writes tolerate a
+        // length pointer that is not naturally aligned.
+        unsafe { length_pointer.write_unaligned(full_length) };
     }
 
     if destination.is_null() || buffer_length == 0 {
@@ -242,8 +314,11 @@ pub(super) unsafe fn write_output_string_whole_chars(
     }
     let full = encode_ansi(source);
     if !length_pointer.is_null() {
-        // SAFETY: checked non-null above.
-        unsafe { *length_pointer = full.len().min(SQLINTEGER::MAX as usize) as SQLINTEGER };
+        // SAFETY: checked non-null above; unaligned writes tolerate a
+        // length pointer that is not naturally aligned.
+        unsafe {
+            length_pointer.write_unaligned(full.len().min(SQLINTEGER::MAX as usize) as SQLINTEGER)
+        };
     }
     if destination.is_null() || buffer_length == 0 {
         return SQL_SUCCESS;
@@ -301,8 +376,9 @@ pub(super) unsafe fn write_output_string_whole_chars_short(
     let full = encode_ansi(source);
     let full_length = full.len().min(SQLSMALLINT::MAX as usize) as SQLSMALLINT;
     if !length_pointer.is_null() {
-        // SAFETY: checked non-null above.
-        unsafe { *length_pointer = full_length };
+        // SAFETY: checked non-null above; unaligned writes tolerate a
+        // length pointer that is not naturally aligned.
+        unsafe { length_pointer.write_unaligned(full_length) };
     }
     if destination.is_null() || buffer_length == 0 {
         return SQL_SUCCESS;
@@ -342,8 +418,11 @@ pub(super) unsafe fn write_desc_rec_name(
     }
     let full = encode_ansi(source);
     if !length_pointer.is_null() {
-        // SAFETY: checked non-null above.
-        unsafe { *length_pointer = full.len().min(SQLSMALLINT::MAX as usize) as SQLSMALLINT };
+        // SAFETY: checked non-null above; unaligned writes tolerate a
+        // length pointer that is not naturally aligned.
+        unsafe {
+            length_pointer.write_unaligned(full.len().min(SQLSMALLINT::MAX as usize) as SQLSMALLINT)
+        };
     }
     if destination.is_null() {
         return SQL_SUCCESS;
@@ -393,8 +472,9 @@ pub(super) unsafe fn write_desc_rec_name_wide(
     let encoded: Vec<SQLWCHAR> = source.encode_utf16().collect();
     let full_length = encoded.len().min(SQLSMALLINT::MAX as usize) as SQLSMALLINT;
     if !length_pointer.is_null() {
-        // SAFETY: checked non-null above.
-        unsafe { *length_pointer = full_length };
+        // SAFETY: checked non-null above; unaligned writes tolerate a
+        // length pointer that is not naturally aligned.
+        unsafe { length_pointer.write_unaligned(full_length) };
     }
     if destination.is_null() {
         return SQL_SUCCESS;
@@ -410,10 +490,7 @@ pub(super) unsafe fn write_desc_rec_name_wide(
     let capacity = (buffer_length as usize).saturating_sub(1);
     let copied = encoded.len().min(capacity);
     // SAFETY: the caller guarantees `buffer_length` writable units.
-    unsafe {
-        std::ptr::copy_nonoverlapping(encoded.as_ptr(), destination, copied);
-        *destination.add(copied) = 0;
-    }
+    unsafe { write_app_wide(destination, &encoded, copied) };
     if copied < encoded.len() {
         SQL_SUCCESS_WITH_INFO
     } else {
@@ -441,8 +518,9 @@ pub(super) unsafe fn write_wide_output_string(
     let encoded: Vec<SQLWCHAR> = source.encode_utf16().collect();
     let full_length = encoded.len().min(SQLSMALLINT::MAX as usize) as SQLSMALLINT;
     if !length_pointer.is_null() {
-        // SAFETY: checked non-null above.
-        unsafe { *length_pointer = full_length };
+        // SAFETY: checked non-null above; unaligned writes tolerate a
+        // length pointer that is not naturally aligned.
+        unsafe { length_pointer.write_unaligned(full_length) };
     }
 
     if destination.is_null() || buffer_length == 0 {
@@ -461,10 +539,7 @@ pub(super) unsafe fn write_wide_output_string(
         copied -= 1;
     }
     // SAFETY: the caller guarantees `buffer_length` writable units.
-    unsafe {
-        std::ptr::copy_nonoverlapping(encoded.as_ptr(), destination, copied);
-        *destination.add(copied) = 0;
-    }
+    unsafe { write_app_wide(destination, &encoded, copied) };
 
     if copied < encoded.len() {
         SQL_SUCCESS_WITH_INFO
@@ -502,8 +577,9 @@ pub(super) unsafe fn write_wide_output_string_bytes_whole_units(
         .saturating_mul(unit_bytes)
         .min(SQLINTEGER::MAX as usize) as SQLINTEGER;
     if !length_pointer.is_null() {
-        // SAFETY: checked non-null above.
-        unsafe { *length_pointer = full_length };
+        // SAFETY: checked non-null above; unaligned writes tolerate a
+        // length pointer that is not naturally aligned.
+        unsafe { length_pointer.write_unaligned(full_length) };
     }
 
     if destination.is_null() || buffer_length == 0 {
@@ -520,8 +596,7 @@ pub(super) unsafe fn write_wide_output_string_bytes_whole_units(
     // one-byte buffer has no room for either and is left untouched.
     unsafe {
         if buffer_length >= unit_bytes as SQLINTEGER {
-            std::ptr::copy_nonoverlapping(encoded.as_ptr(), destination, copied);
-            *destination.add(copied) = 0;
+            write_app_wide(destination, &encoded, copied);
         }
     }
 
@@ -561,8 +636,9 @@ pub(super) unsafe fn write_wide_output_string_bytes(
         .saturating_mul(unit_bytes)
         .min(SQLSMALLINT::MAX as usize) as SQLSMALLINT;
     if !length_pointer.is_null() {
-        // SAFETY: checked non-null above.
-        unsafe { *length_pointer = full_length };
+        // SAFETY: checked non-null above; unaligned writes tolerate a
+        // length pointer that is not naturally aligned.
+        unsafe { length_pointer.write_unaligned(full_length) };
     }
 
     if destination.is_null() || buffer_length == 0 {
@@ -583,10 +659,7 @@ pub(super) unsafe fn write_wide_output_string_bytes(
     }
     // SAFETY: the caller guarantees `buffer_length` writable bytes, so
     // `copied` units plus the terminating NUL unit fit.
-    unsafe {
-        std::ptr::copy_nonoverlapping(encoded.as_ptr(), destination, copied);
-        *destination.add(copied) = 0;
-    }
+    unsafe { write_app_wide(destination, &encoded, copied) };
 
     if copied < encoded.len() {
         SQL_SUCCESS_WITH_INFO
@@ -1601,5 +1674,47 @@ mod tests {
             &[0xD83D, 0xDE00, 0],
             "the pair is kept whole"
         );
+    }
+
+    fn unaligned_ptr<T: Copy>(storage: &mut [u8], init: T) -> *mut T {
+        assert!(storage.len() >= std::mem::size_of::<T>() + 1);
+        let ptr = storage.as_mut_ptr().wrapping_add(1).cast::<T>();
+        unsafe { ptr.write_unaligned(init) };
+        ptr
+    }
+
+    #[test]
+    fn length_pointer_and_wide_nts_tolerate_unaligned_app_pointers() {
+        let mut length_buf = [0u8; std::mem::size_of::<SQLSMALLINT>() + 1];
+        let length = unaligned_ptr::<SQLSMALLINT>(&mut length_buf, -1);
+        let mut buffer = [0u8; 16];
+        // SAFETY: `length` is a writable offset-1 SQLSMALLINT; `buffer` holds
+        // 16 bytes.
+        let return_code = unsafe { write_output_string(buffer.as_mut_ptr(), 16, "abc", length) };
+        assert_eq!(return_code, SQL_SUCCESS);
+        unsafe { assert_eq!(length.read_unaligned(), 3) };
+        assert_eq!(&buffer[..4], b"abc\0");
+
+        let units: Vec<SQLWCHAR> = "DSN=mock\0".encode_utf16().collect();
+        let byte_len = units.len() * std::mem::size_of::<SQLWCHAR>();
+        let mut wide_buf = vec![0u8; byte_len + 1];
+        // SAFETY: `wide_buf[1..]` is sized for the UTF-16 units.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                units.as_ptr().cast::<u8>(),
+                wide_buf.as_mut_ptr().wrapping_add(1),
+                byte_len,
+            );
+        }
+        let wide_ptr = wide_buf.as_ptr().wrapping_add(1).cast::<SQLWCHAR>();
+        // SAFETY: `wide_ptr` is an offset-1 UTF-16LE buffer with a NUL unit.
+        let value = unsafe { read_wide_string(wide_ptr, SQL_NTS as SQLINTEGER) }.expect("read");
+        assert_eq!(value, "DSN=mock");
+
+        let empty_ptr = wide_buf.as_ptr().wrapping_add(1).cast::<SQLWCHAR>();
+        // SAFETY: a zero-length wide read must not require alignment of the
+        // (possibly unaligned) pointer.
+        let empty = unsafe { read_wide_units(empty_ptr, 0) }.expect("empty");
+        assert!(empty.is_empty());
     }
 }
