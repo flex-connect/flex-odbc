@@ -110,9 +110,13 @@ process is already running in the operator-started mode.
 
 The teardown notices are notification-only. The host does not wait for the
 data round-trip slot: a notice sent while the slot is busy is deferred and
-written when the slot frees. The sidecar must release the server-side cursor
-on `free_stmt` and the server-side connection and its statements on
-`disconnect`/`free_connect`; a notice the sidecar never receives leaves that
+written when the slot frees. The host sends no per-statement `free_stmt` when
+it disconnects, so the sidecar must release the server-side cursor on
+`free_stmt`, every statement under the connection (cursor, pending page,
+result, and attribute state) on a successful `disconnect` (the connection and
+session stay open for a later `connect` on the same `connection_id`), and the
+server-side connection object and any remaining statement state on a
+successful `free_connect`; a notice the sidecar never receives leaves that
 state until the session ends. A failed notice (transport, timeout, or a
 failure reply) is recorded as `08S01` on the environment, and the host still
 frees its local handle. `SQLDisconnect` posts `01002` with
@@ -853,8 +857,8 @@ error. Every operation below is sent by the current host.
 | `auth_config` | `AuthConfigRequest` | `AuthConfigResponse` | Connection; after alloc, before connect |
 | `refresh_auth` | `RefreshAuthRequest` | `RefreshAuthResponse` | Connection; mid-session refresh (request id 37, response id 15), sent only when both peers advertised `supports_auth_refresh` |
 | `connect` | `ConnectRequest` | `OperationResponse` | Connection; optional authoritative `auth` |
-| `disconnect` | `DisconnectRequest` | `OperationResponse` | Connection; the session stays open |
-| `free_connect` | `FreeConnectRequest` | `OperationResponse` | Connection; release the connection object |
+| `disconnect` | `DisconnectRequest` | `OperationResponse` | Connection; a successful reply releases every statement under the connection while the session stays open |
+| `free_connect` | `FreeConnectRequest` | `OperationResponse` | Connection; release the connection object and any remaining statement state |
 | `end_tran` | `EndTranRequest` | `OperationResponse` | Connection; `connection_id` and `operation` (`END_TRAN_OPERATION_COMMIT`/`ROLLBACK`); sent only when the sidecar's `SQL_TXN_CAPABLE` is 1–4 and the host autocommit mirror is not `On` (ADR 0036) |
 | `get_info` | `GetInfoRequest` | `GetInfoResponse` | Connection; text or numeric `oneof` value; InfoType 46 (`SQL_TXN_CAPABLE`) is sent only when the sidecar advertised `supports_txn_capable` (§5), and InfoType 47 (`SQL_USER_NAME`) only when it advertised `supports_user_name` (§5) |
 | `prepare` | `PrepareRequest` | `OperationResponse` | Statement; result metadata, no rows |

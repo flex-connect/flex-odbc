@@ -24,9 +24,15 @@ message ConnectRequest {
 message DisconnectRequest {
     // Set by the versioned envelope (protocol version 1).
     uint64 connection_id = 1;
+    // A successful `disconnect` releases every statement under the connection
+    // (cursor, pending page, result, and attribute state), because the host
+    // sends no per-statement `free_stmt` when it disconnects. The connection
+    // and session stay open for a later `connect` on the same `connection_id`.
 }
 
 message FreeConnectRequest {
+    // A successful `free_connect` releases the connection object and any
+    // remaining statement state under it.
     uint64 connection_id = 1;
 }
 

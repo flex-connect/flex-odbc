@@ -190,7 +190,7 @@
 
 #![allow(clippy::too_many_lines)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 #[cfg(test)]
 use std::sync::atomic::Ordering;
@@ -1963,6 +1963,18 @@ struct Session {
     /// `MOCK_SIDECAR_MODE=connect-fail-once`: whether this process lifetime has
     /// already returned its one failure reply.
     connect_fail_once_used: bool,
+    /// Test-only per-connection statement tracker (G3-4): distinct statement
+    /// ids seen since the connection's most recent successful `connect`, and
+    /// those still open. It is never on the wire; a successful
+    /// `disconnect`/`free_connect` reports its counts.
+    statement_tracker: HashMap<u64, StatementTracker>,
+}
+
+/// Test-only statement population tracker for one connection (G3-4).
+#[derive(Default)]
+struct StatementTracker {
+    opened: HashSet<u64>,
+    open: HashSet<u64>,
 }
 
 /// The per-connection forwarded attribute store: integer/pointer values plus
@@ -2127,7 +2139,59 @@ impl Session {
             host_supports_parameter_arrays: false,
             host_supports_transactions: false,
             connect_fail_once_used: false,
+            statement_tracker: HashMap::new(),
         }
+    }
+
+    /// Start an empty statement tracker for a newly allocated connection.
+    fn init_statement_tracker(&mut self, connection_id: u64) {
+        self.statement_tracker
+            .insert(connection_id, StatementTracker::default());
+    }
+
+    /// A successful `connect` resets the connection's statement counts.
+    fn reset_statement_tracker(&mut self, connection_id: u64) {
+        if self.connections.contains_key(&connection_id) {
+            self.statement_tracker
+                .insert(connection_id, StatementTracker::default());
+        }
+    }
+
+    /// Record a statement seen on an open connection (test-only counter).
+    fn record_statement(&mut self, connection_id: u64, statement_id: u64) {
+        if self.connections.get(&connection_id) != Some(&true) {
+            return;
+        }
+        let tracker = self.statement_tracker.entry(connection_id).or_default();
+        tracker.opened.insert(statement_id);
+        tracker.open.insert(statement_id);
+    }
+
+    /// A `free_stmt` closes the statement; `opened` keeps it for the count.
+    fn close_statement(&mut self, connection_id: u64, statement_id: u64) {
+        if let Some(tracker) = self.statement_tracker.get_mut(&connection_id) {
+            tracker.open.remove(&statement_id);
+        }
+    }
+
+    /// A successful `disconnect` clears the open set but keeps `opened`, and
+    /// returns `(opened, open)` counts for the report line.
+    fn release_statements_on_disconnect(&mut self, connection_id: u64) -> (usize, usize) {
+        match self.statement_tracker.get_mut(&connection_id) {
+            Some(tracker) => {
+                tracker.open.clear();
+                (tracker.opened.len(), tracker.open.len())
+            }
+            None => (0, 0),
+        }
+    }
+
+    /// A `free_connect` drops the connection's tracker and returns
+    /// `(opened, 0)` counts for the report line.
+    fn release_statements_on_free_connect(&mut self, connection_id: u64) -> (usize, usize) {
+        self.statement_tracker
+            .remove(&connection_id)
+            .map_or((0, 0), |tracker| (tracker.opened.len(), 0))
     }
 
     /// Whether transaction mode is active for this session: the fixture mode

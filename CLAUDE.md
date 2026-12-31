@@ -70,6 +70,7 @@ Layers: `sdk/src/odbc/ffi/` → `sdk/src/odbc/handles/` → `sdk/src/sidecar.rs`
   live children is `SQL_ERROR`/`HY010`. The Driver Manager gates a concurrent
   child alloc against that free; direct-FFI callers must not race it until the
   transport close marker lands.
+- Our code assumes the ODBC client serializes calls per connection except out-of-band `SQLCancel`/`SQLCancelHandle`; do not overengineer defenses against concurrent non-cancel calls on the same connection (`.claude/rules/odbc-connect.md`).
 - Never hold the registry lock while taking an object lock or doing I/O; do not
   import the ODBC Driver Manager (`odbc32`).
 - Keep `unsafe` at the FFI boundary with a `SAFETY` comment; prefer borrowing
@@ -137,15 +138,13 @@ Guardrails:
   trailer line; `scripts/check-fixture-freeze.ps1` enforces it.
 - One ODBC function per branch and PR (D18), one commit pair. Intake-batch
   exception: at most 5 functions may share one PR when they are one intake
-  batch; each function gets its own commit pair (fixture commit then
-  implementation commit) and its own reviewer pass. The fixture commit precedes
-  implementation. Shared files change once per PR (D2). A minor bug in an
-  already-landed function gets its own fix PR first; a major bug is recorded in
-  `docs/deferred/open.md`, filed, and deferred (D4).
-- Sample follow-up split: the coder lands the host, mock, and tests in the
-  function PR; the Rust sample stays in the function PR. The runner queues
-  per-sample follow-up tasks `sample-csharp-<fn>` and `sample-java-<fn>` that
-  depend on the function task.
+  batch; each function gets its own commit pair and reviewer pass. Shared files
+  change once per PR (D2). A minor bug in an already-landed function gets its
+  own fix PR first; a major bug is recorded in `docs/deferred/open.md`, filed,
+  and deferred (D4).
+- Sample follow-up split: the coder lands the host, mock, tests, and Rust
+  sample in the function PR. The runner queues per-sample follow-up tasks
+  `sample-csharp-<fn>` and `sample-java-<fn>` that depend on the function task.
 - Worktrees: every agent uses its own worktree and branch; see
   `docs/queue-lanes.md` (D5). Never edit the primary checkout directly; create
   a worktree under `.worktrees/<slug>` first. `.worktrees/lane1` and
@@ -154,18 +153,16 @@ Guardrails:
   its branch after its PR merges or closes.
 - The architect approves once the gate is green, review findings are resolved
   or explicitly deferred, and the branch is clean. Do not ask for a merge
-  go-ahead. Outside the queue, the agent that opened the PR opens it and
-  watches its checks; it does not merge. When the user explicitly asks an
-  agent to merge an out-of-band PR, use `gh pr merge --squash --delete-branch`;
-  never `--merge` or `--rebase`. A human merges PRs that touch
-  CODEOWNERS paths. Under the task queue, the runner performs the mechanical
-  push, PR, checks, and merge after the architect records `stage: reviewed`;
-  the runner still auto-merges everything else (queued tasks not touching
-  CODEOWNERS paths), while a PR that touches a CODEOWNERS path waits for a
-  human merge. Direct pushes to `main` stay forbidden. The exception is a
-  genuine user decision or question (an unresolved trade-off, a spec/reference
-  conflict, a change to a guarded invariant); pose the branch/PR and continue
-  with the next task rather than blocking.
+  go-ahead. Outside the queue, the agent that opened the PR watches its checks;
+  it does not merge. When the user explicitly asks an agent to merge an
+  out-of-band PR, use `gh pr merge --squash --delete-branch`; never `--merge`
+  or `--rebase`. A human merges PRs that touch CODEOWNERS paths. Under the task
+  queue, the runner performs the mechanical push, PR, checks, and merge after
+  the architect records `stage: reviewed`; it auto-merges everything else.
+  Direct pushes to `main` stay forbidden. The exception is a genuine user
+  decision or question (an unresolved trade-off, a spec/reference conflict, a
+  change to a guarded invariant); pose the branch/PR and continue with the next
+  task rather than blocking.
 
 ## Task queue
 
