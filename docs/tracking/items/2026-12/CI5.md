@@ -1,8 +1,8 @@
 ---
 id: CI5
 kind: issue
-state: open
-status_text: open
+state: resolved
+status_text: resolved (2026-12-31, task CI1)
 title: Four CI jobs lack timeout-minutes
 date: 2026-12-31
 track: ci
@@ -20,3 +20,4 @@ updated: 2026-12-31
 - Observed: A hung sample job holds the run for up to the 360-minute default.
 - Expected: Every job sets `timeout-minutes`.
 - Needed: Add `timeout-minutes` (10 for `changes`, 20-30 for the samples).
+- Resolved (2026-12-31, task CI1): `changes` sets 10, `samples_rust`/`samples_csharp`/`samples_java` set 30, and every job sets `timeout-minutes`.

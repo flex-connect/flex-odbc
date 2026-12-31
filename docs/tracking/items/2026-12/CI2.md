@@ -1,8 +1,8 @@
 ---
 id: CI2
 kind: issue
-state: open
-status_text: open
+state: resolved
+status_text: resolved (2026-12-31, task CI1)
 title: Unit tests waits on Build (debug) only for a 9 s parity step
 date: 2026-12-31
 track: ci
@@ -20,3 +20,4 @@ updated: 2026-12-31
 - Observed: The critical job waits ~3 min for an artifact it uses for one 9 s step.
 - Expected: Unit tests starts after change detection and the parity step runs in a job that already stages `flex_odbc_test.dll`.
 - Needed: Drop `needs: build_debug` from Unit tests, remove the debug-binary download, and move `Perf DLL transport parity` to ABI tests or the perf job.
+- Resolved (2026-12-31, task CI1): `unit_test` needs `changes`, drops the debug-binary download, and `Perf DLL transport parity` runs in `abi_test` against `artifacts\flex_odbc_test.dll`.

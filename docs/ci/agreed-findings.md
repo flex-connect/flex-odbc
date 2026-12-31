@@ -41,7 +41,7 @@ registered yet.
 | CI10 | low | CI-DUP | code-path | `samples_csharp` builds `tools/sqlserver-baseline`, unreferenced by sample tests | `.github/workflows/ci.yml` |
 | CI11 | low | CI-CRITICAL | code-path | Script self-tests (369 s) become near-critical after CI2/CI3 | `.github/workflows/ci.yml` |
 
-### CI1 — high — `CI-PARITY` — `code-path` — open
+### CI1 — high — `CI-PARITY` — `code-path` — fixed
 
 - **Evidence.** `.github/workflows/ci.yml:66-92` treats every `docs/*` and
   `*.md` path as docs-only; `scripts/gate.ps1:98-117` (`Test-RustSurfaceDoc`)
@@ -62,9 +62,9 @@ registered yet.
   job's `docs_only` loop (or extract the list to one shared file both read).
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`, optionally
   `scripts/gate.ps1`).
-- **Status.** open.
+- **Status.** fixed (2026-12-31, task CI1).
 
-### CI2 — high — `CI-CRITICAL` — `code-path` — open
+### CI2 — high — `CI-CRITICAL` — `code-path` — fixed
 
 - **Evidence.** `.github/workflows/ci.yml:580` (`needs: build_debug`),
   `:591-595` (downloads debug binaries), `:741-744` (`Perf DLL transport
@@ -79,9 +79,9 @@ registered yet.
   the debug-binary download, and move `Perf DLL transport parity` to ABI tests
   (already stages `flex_odbc_test.dll`) or the perf job.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`).
-- **Status.** open.
+- **Status.** fixed (2026-12-31, task CI1).
 
-### CI3 — high — `CI-CRITICAL` — `code-path` — open
+### CI3 — high — `CI-CRITICAL` — `code-path` — fixed
 
 - **Evidence.** `.github/workflows/ci.yml:734-735` (`cargo test -p
   flex-odbc-perf -- --test-threads=1`). Step duration 204–236 s across four
@@ -94,9 +94,9 @@ registered yet.
   (needs `changes`, not `build_debug`), or split it into a parallel job with
   the host tests.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`).
-- **Status.** open.
+- **Status.** fixed (2026-12-31, task CI1).
 
-### CI4 — medium — `CI-PARITY` — `code-path` — open
+### CI4 — medium — `CI-PARITY` — `code-path` — fixed
 
 - **Evidence.** `scripts/gate.ps1:459,1003` run only
   `check-fixture-freeze.ps1 -SelfTest`; the check itself runs only in CI
@@ -107,9 +107,9 @@ registered yet.
 - **Smallest proposed fix.** Add `check-fixture-freeze.ps1 -PrBase` (or the
   branch-point equivalent) to the gate's docs checks.
 - **Scope.** One reviewable PR (`scripts/gate.ps1`).
-- **Status.** open.
+- **Status.** fixed (2026-12-31, task CI1).
 
-### CI5 — medium — `CI-TIMEOUT` — `code-path` — open
+### CI5 — medium — `CI-TIMEOUT` — `code-path` — fixed
 
 - **Evidence.** `.github/workflows/ci.yml:44` (`changes`), `:1152`
   (`samples_rust`), `:1204` (`samples_csharp`), `:1242` (`samples_java`) have
@@ -120,7 +120,7 @@ registered yet.
 - **Smallest proposed fix.** Add `timeout-minutes` (10 for `changes`, 20–30 for
   the samples).
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`).
-- **Status.** open.
+- **Status.** fixed (2026-12-31, task CI1).
 
 ### CI6 — low — `CI-DUP` — `code-path` — open
 
@@ -186,7 +186,7 @@ registered yet.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`).
 - **Status.** open.
 
-### CI11 — low — `CI-CRITICAL` — `code-path` — open
+### CI11 — low — `CI-CRITICAL` — `code-path` — fixed
 
 - **Evidence.** `.github/workflows/ci.yml:139-183` runs all script self-tests
   in one step (369 s) plus PSScriptAnalyzer (57 s); job total 401–551 s.
@@ -196,4 +196,4 @@ registered yet.
 - **Smallest proposed fix.** Split queue-runner self-tests and script
   self-tests into two jobs.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`).
-- **Status.** open.
+- **Status.** fixed (2026-12-31, task CI1).

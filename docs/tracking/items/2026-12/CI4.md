@@ -1,8 +1,8 @@
 ---
 id: CI4
 kind: issue
-state: open
-status_text: open
+state: resolved
+status_text: resolved (2026-12-31, task CI1)
 title: gate.ps1 never runs check-fixture-freeze.ps1
 date: 2026-12-31
 track: ci
@@ -20,3 +20,4 @@ updated: 2026-12-31
 - Observed: A frozen-path edit passes the local gate and fails CI.
 - Expected: The local gate runs the fixture-freeze check.
 - Needed: Add `check-fixture-freeze.ps1 -PrBase` (or the branch-point equivalent) to the gate's docs checks.
+- Resolved (2026-12-31, task CI1): `Get-DocsCheckPlan` includes a `fixture-freeze` check invoking `scripts/check-fixture-freeze.ps1 -PrBase $MergeBase`; docs-check count is 9.

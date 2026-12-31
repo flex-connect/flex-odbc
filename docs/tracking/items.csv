@@ -1,13 +1,13 @@
 id,kind,state,track,priority,effort,date,title,task,pr,plan,updated
-CI1,issue,open,ci,high,M,2026-12-31,ci.yml docs-only classification ignores Rust-read docs,,,,2026-12-31
-CI2,issue,open,ci,high,S,2026-12-31,Unit tests waits on Build (debug) only for a 9 s parity step,,,,2026-12-31
-CI3,issue,open,ci,high,S,2026-12-31,Perf benchmark tests (204-236 s) run inside the critical Unit tests job,,,,2026-12-31
-CI4,issue,open,ci,medium,S,2026-12-31,gate.ps1 never runs check-fixture-freeze.ps1,,,,2026-12-31
-CI5,issue,open,ci,medium,S,2026-12-31,Four CI jobs lack timeout-minutes,,,,2026-12-31
+CI1,issue,resolved,ci,high,M,2026-12-31,ci.yml docs-only classification ignores Rust-read docs,,,,2026-12-31
+CI2,issue,resolved,ci,high,S,2026-12-31,Unit tests waits on Build (debug) only for a 9 s parity step,,,,2026-12-31
+CI3,issue,resolved,ci,high,S,2026-12-31,Perf benchmark tests (204-236 s) run inside the critical Unit tests job,,,,2026-12-31
+CI4,issue,resolved,ci,medium,S,2026-12-31,gate.ps1 never runs check-fixture-freeze.ps1,,,,2026-12-31
+CI5,issue,resolved,ci,medium,S,2026-12-31,Four CI jobs lack timeout-minutes,,,,2026-12-31
 G8-30,grooming,open,architecture,medium,L,2026-12-27,core flows need the ABI plus gRPC to test,,,PT-22,2026-12-27
 DEF-2026-12-24-perf-ci-stage2-compare-enforce,def,open,ci,medium,M,2026-12-24,CI perf job Stage 2 compare/enforce landed; Stage 3 required-check promotion remains,,,,2026-12-27
 CI10,issue,open,ci,low,S,2026-12-31,"samples_csharp builds tools/sqlserver-baseline, unreferenced by sample tests",,,,2026-12-31
-CI11,issue,open,ci,low,S,2026-12-31,Script self-tests (369 s) become near-critical after CI2/CI3,,,,2026-12-31
+CI11,issue,resolved,ci,low,S,2026-12-31,Script self-tests (369 s) become near-critical after CI2/CI3,,,,2026-12-31
 CI6,issue,open,ci,low,S,2026-12-31,Launch-directory DACL block duplicated in two jobs,,,,2026-12-31
 CI7,issue,open,ci,low,M,2026-12-31,Cargo cache restore duplicated 7x; Install Rust 10x,,,,2026-12-31
 CI8,issue,open,ci,low,S,2026-12-31,samples_rust rebuilds rust-sidecar.exe already in the debug artifact,,,,2026-12-31

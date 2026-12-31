@@ -1,8 +1,8 @@
 ---
 id: CI3
 kind: issue
-state: open
-status_text: open
+state: resolved
+status_text: resolved (2026-12-31, task CI1)
 title: Perf benchmark tests (204-236 s) run inside the critical Unit tests job
 date: 2026-12-31
 track: ci
@@ -20,3 +20,4 @@ updated: 2026-12-31
 - Observed: The largest step in the critical job serializes behind the host tests.
 - Expected: Perf benchmark tests run in a parallel job and Unit tests drops to ~350 s.
 - Needed: Run `cargo test -p flex-odbc-perf` in its own job (needs `changes`, not `build_debug`).
+- Resolved (2026-12-31, task CI1): new `perf_tests` job (`Perf tests`, `needs: changes`, `timeout-minutes: 20`) runs `cargo test -p flex-odbc-perf -- --test-threads=1`; `unit_test` no longer runs it.
