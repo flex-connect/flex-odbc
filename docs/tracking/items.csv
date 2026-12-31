@@ -155,7 +155,7 @@ Q15,issue,resolved,testing,low,M,2026-12-27,`tools/dm-proxy` is built in CI but 
 Q7,issue,resolved,testing,low,M,2026-12-27,Two `tools/perf` tests are `#[ignore]` and never run,,#1167,PT-30,2026-12-31
 Q8,issue,resolved,testing,low,M,2026-12-27,`TestRoot::drop` discards registry delete error,,#1043,PT-30,2026-12-31
 Q9,issue,resolved,testing,low,M,2026-12-27,Harness doc comment falsely says each test binary runs one test,,#1045,PT-30,2026-12-31
-S1,issue,resolved,security,low,L,2026-12-27,Dismissed alerts #6 and #26 fall outside every approved-false-positive class; the current classifier would refuse both,,,PT-21,2026-12-31
+S1,issue,resolved,security,low,L,2026-12-27,Dismissed alerts #6 and #26 fall outside every approved-false-positive class; the current classifier would refuse both,,#1205,PT-21,2026-12-31
 S12,issue,resolved,security,low,M,2026-12-27,"Reserved-name check omits `id_token`, so a sidecar can map `access_token` to `id_token`",,,PT-26,2026-12-28
 S13,issue,resolved,security,low,M,2026-12-27,"`read_material` reads the whole token, cert, or key file with no size cap",,,"PT-25, PT-26",2026-12-30
 S5,issue,resolved,security,low,L,2026-12-27,"The policy says CI runs ""the same scan"", but CI's `cargo deny check` omits `bans`",,#1161,PT-21,2026-12-31
