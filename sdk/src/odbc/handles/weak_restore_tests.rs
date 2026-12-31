@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod inner {
     use super::super::*;
+    use crate::session::CallDeadline;
 
     #[test]
     fn restore_connections_upgrades_weak_children() {
@@ -31,8 +32,13 @@ mod inner {
                 }),
             ));
         });
-        env.restore_connections_on(&alt, sidecar.as_ref(), 0, Duration::from_secs(2))
-            .expect("restore");
+        env.restore_connections_on(
+            &alt,
+            sidecar.as_ref(),
+            0,
+            CallDeadline::after(Duration::from_secs(2)),
+        )
+        .expect("restore");
         responder.join().expect("responder");
         assert_eq!(live.connection_id().get(), 77);
         assert!(!handles::is_live(freed_id.get()));

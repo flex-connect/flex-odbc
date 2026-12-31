@@ -400,6 +400,7 @@ mod tests {
     use crate::ipc::PROTOCOL_VERSION;
     use crate::ipc::grpc::test_support::{TestServer, WAIT};
     use crate::odbc::ffi::{SQLCancel, SQLFreeHandle, SQLGetDiagRec};
+    use crate::session::CallDeadline;
     use crate::sidecar::Sidecar;
     use crate::sidecar::SidecarConnector;
     use crate::sidecar::test_support::{FakeSidecarClient, FakeSidecarConnector};
@@ -1761,7 +1762,9 @@ mod tests {
         let server = TestServer::start(BulkFetchStub);
         let sidecar =
             Arc::new(Sidecar::connect_grpc_plaintext(server.endpoint()).expect("sidecar"));
-        let next_request_id = crate::sidecar::run_handshake(&*sidecar, 0, WAIT).expect("handshake");
+        let next_request_id =
+            crate::sidecar::run_handshake(&*sidecar, 0, CallDeadline::after(WAIT))
+                .expect("handshake");
         let env_id = handles::alloc_env();
         let env = handles::get_env(env_id).expect("environment");
         let plan = GrpcClientPlan {
@@ -1774,7 +1777,6 @@ mod tests {
             token: None,
             token_property: None,
             idle_timeout: None,
-            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
             pin: None,
             launch: None,
         };
@@ -2826,7 +2828,9 @@ mod tests {
         });
         let sidecar =
             Arc::new(Sidecar::connect_grpc_plaintext(server.endpoint()).expect("sidecar"));
-        let next_request_id = crate::sidecar::run_handshake(&*sidecar, 0, WAIT).expect("handshake");
+        let next_request_id =
+            crate::sidecar::run_handshake(&*sidecar, 0, CallDeadline::after(WAIT))
+                .expect("handshake");
         let env_id = handles::alloc_env();
         let env = handles::get_env(env_id).expect("environment");
         let plan = GrpcClientPlan {
@@ -2839,7 +2843,6 @@ mod tests {
             token: None,
             token_property: None,
             idle_timeout: None,
-            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
             pin: None,
             launch: None,
         };
@@ -3660,7 +3663,9 @@ mod tests {
         let server = TestServer::start(FailingFetch);
         let sidecar =
             Arc::new(Sidecar::connect_grpc_plaintext(server.endpoint()).expect("sidecar"));
-        let next_request_id = crate::sidecar::run_handshake(&*sidecar, 0, WAIT).expect("handshake");
+        let next_request_id =
+            crate::sidecar::run_handshake(&*sidecar, 0, CallDeadline::after(WAIT))
+                .expect("handshake");
         let env_id = handles::alloc_env();
         let env = handles::get_env(env_id).expect("environment");
         let plan = GrpcClientPlan {
@@ -3673,7 +3678,6 @@ mod tests {
             token: None,
             token_property: None,
             idle_timeout: None,
-            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
             pin: None,
             launch: None,
         };
@@ -3687,7 +3691,9 @@ mod tests {
         let server = TestServer::start(FailingFreeCursor { fatal });
         let sidecar =
             Arc::new(Sidecar::connect_grpc_plaintext(server.endpoint()).expect("sidecar"));
-        let next_request_id = crate::sidecar::run_handshake(&*sidecar, 0, WAIT).expect("handshake");
+        let next_request_id =
+            crate::sidecar::run_handshake(&*sidecar, 0, CallDeadline::after(WAIT))
+                .expect("handshake");
         let env_id = handles::alloc_env();
         let env = handles::get_env(env_id).expect("environment");
         let plan = GrpcClientPlan {
@@ -3700,7 +3706,6 @@ mod tests {
             token: None,
             token_property: None,
             idle_timeout: None,
-            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
             pin: None,
             launch: None,
         };
@@ -3880,7 +3885,6 @@ mod tests {
             token: None,
             token_property: None,
             idle_timeout: None,
-            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
             pin: None,
             launch: None,
         }

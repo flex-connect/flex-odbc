@@ -13,9 +13,10 @@
 - **Related:** #1 (timeouts and cancellation), #22 (sidecar reuse and idle shutdown), #4 (Linux/unixODBC)
 - **Amends:** 0001 (serialization rationale in section 1, dispatch ordering in section 3)
 - **Amended by:** 0007 (remote/gRPC transport: sections 2 and 7 for a
-  transport with native deadlines; the pipe behavior here is unchanged); and
-  amended in place 2026-12-24 (§8: statement-level asynchronous execution is
-  host-local; grill notes
+  transport with native deadlines; the pipe behavior here is unchanged); 0044
+  (the host deadline is the ODBC attribute only; a `0` attribute has no host
+  deadline); and amended in place 2026-12-24 (§8: statement-level asynchronous
+  execution is host-local; grill notes
   `0002-ipc-concurrency-cancellation-grill-notes.md`)
 - **Wire impact:** §4 added `CancelRequest`/`CancelResponse`, the
   `supports_cancel` hello bits, and the `Request`/`Response` body field 30; the
@@ -267,7 +268,8 @@ deadline or transport SQLSTATE.
   handler mutex still serializes them after it.
 - A backend that cannot interrupt keeps running; its late result is discarded
   and the original call still reports `HY008` once the cancel is accepted. The
-  host deadline remains the backstop.
+  host deadline, when the ODBC attribute sets one, remains the backstop (ADR
+  0044: a `0` attribute has no host deadline).
 
 Backend hooks are sidecar-specific: `OdbcCommand.Cancel()` in C#, `Statement.cancel()`
 or `Connection.abort(executor)` in Java, and the underlying ODBC cancel or a
@@ -429,7 +431,8 @@ in #22. The Windows Job Object
   map, a short writer mutex that orders the in-flight publish with the enqueue,
   a round-trip slot, an in-flight record, and two new exports.
 - Sidecars must run operations concurrently to be cancellable. A sidecar that
-  cannot cancel still works, with `HYC00` and the host deadline as the backstop.
+  cannot cancel still works, with `HYC00` and the host deadline, when the ODBC
+  attribute sets one, as the backstop (ADR 0044).
 - A slow-but-healthy sidecar can be killed by the deadline; the default is
   configurable and `0` disables it.
 - Timeout kills lose session state and mark the environment transport dead.

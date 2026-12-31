@@ -2728,7 +2728,7 @@ fn server_config_defaults_are_pinned() {
     assert_eq!(DEFAULT_HTTP2_KEEPALIVE_INTERVAL, Duration::from_secs(30));
     assert_eq!(DEFAULT_HTTP2_KEEPALIVE_TIMEOUT, Duration::from_secs(10));
     assert_eq!(DEFAULT_CONNECTED_IDLE_TIMEOUT, Duration::from_secs(3600));
-    assert_eq!(DEFAULT_CALL_TIMEOUT, Duration::from_secs(300));
+    assert_eq!(DEFAULT_CALL_TIMEOUT, Duration::ZERO);
 }
 
 #[test]
