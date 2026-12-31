@@ -415,6 +415,84 @@ fn read_non_test_cleaned(path: &Path) -> Result<String, String> {
     Ok(strip_test_code(&cleaned))
 }
 
+fn is_test_only_file(root: &Path, relative: &str) -> bool {
+    if relative.contains("/tests/") {
+        return true;
+    }
+    declared_under_cfg_test(root, relative)
+}
+
+fn declared_under_cfg_test(root: &Path, relative: &str) -> bool {
+    let path = Path::new(relative);
+    let (parent_dir, module_name) =
+        if path.file_name().and_then(|name| name.to_str()) == Some("mod.rs") {
+            let Some(dir) = path.parent() else {
+                return false;
+            };
+            let Some(name) = dir.file_name().and_then(|name| name.to_str()) else {
+                return false;
+            };
+            let Some(grandparent) = dir.parent() else {
+                return false;
+            };
+            (grandparent.to_path_buf(), name.to_string())
+        } else {
+            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                return false;
+            };
+            (
+                path.parent().unwrap_or_else(|| Path::new("")).to_path_buf(),
+                stem.to_string(),
+            )
+        };
+    let parent_mod = root.join(&parent_dir).join("mod.rs");
+    let parent_file = if parent_mod.is_file() {
+        parent_mod
+    } else {
+        let mut name = parent_dir.as_os_str().to_os_string();
+        name.push(".rs");
+        root.join(name)
+    };
+    let Ok(parent_text) = read_normalized(&parent_file) else {
+        return false;
+    };
+    let cleaned = strip_rust_comments_and_strings(&parent_text);
+    let bytes = cleaned.as_bytes();
+    let mut index = 0;
+    while index < cleaned.len() {
+        if let Some(attr_end) = match_cfg_test_attr(&cleaned, index) {
+            let mut cursor = attr_end;
+            loop {
+                cursor = skip_ws(bytes, cursor);
+                if bytes.get(cursor) == Some(&b'#')
+                    && let Some(end) = skip_attribute(&cleaned, cursor)
+                {
+                    cursor = end;
+                    continue;
+                }
+                break;
+            }
+            cursor = skip_ws(bytes, cursor);
+            if starts_with_ident(&cleaned, cursor, "mod") {
+                cursor += 3;
+                cursor = skip_ws(bytes, cursor);
+                if starts_with_ident(&cleaned, cursor, &module_name) {
+                    cursor += module_name.len();
+                    cursor = skip_ws(bytes, cursor);
+                    if bytes.get(cursor) == Some(&b';') {
+                        return true;
+                    }
+                }
+            }
+            index += 1;
+            continue;
+        }
+        let ch = cleaned[index..].chars().next().unwrap_or('\0');
+        index += ch.len_utf8();
+    }
+    false
+}
+
 fn tokenize(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
     let mut tokens = Vec::new();
@@ -2240,7 +2318,9 @@ fn ffi_extractor_and_no_domain_registry_lookups() {
             .unwrap_or(&file)
             .to_string_lossy()
             .replace('\\', "/");
-        if relative == "sdk/src/odbc/handles/registry.rs" || relative == "sdk/src/odbc/ffi/trace.rs"
+        if relative == "sdk/src/odbc/handles/registry.rs"
+            || relative == "sdk/src/odbc/ffi/trace.rs"
+            || is_test_only_file(&root, &relative)
         {
             continue;
         }
