@@ -513,7 +513,8 @@ function Get-DocsCheckPlan {
                 @{ Deliverable = 'docs/design-patterns/agreed-findings.md'; Prefix = 'DP' },
                 @{ Deliverable = 'docs/concurrency/agreed-findings.md'; Prefix = 'T' },
                 @{ Deliverable = 'docs/testing/agreed-findings.md'; Prefix = 'Q' },
-                @{ Deliverable = 'docs/wire/agreed-findings.md'; Prefix = 'V' })) {
+                @{ Deliverable = 'docs/wire/agreed-findings.md'; Prefix = 'V' },
+                @{ Deliverable = 'docs/ci/agreed-findings.md'; Prefix = 'CI' })) {
             [pscustomobject]@{
                 Script         = 'scripts/check-audit-deliverable.ps1'
                 Args           = @('-Deliverable', $check.Deliverable, '-Prefix', $check.Prefix, '-BaselineRef', $MergeBase)

@@ -166,7 +166,7 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
 - **Scope.** One reviewable PR (docs + proto comment).
 - **Status.** open.
 
-### V7 — low — `V-DOC` — `code-path` — open
+### V7 — low — `V-DOC` — `code-path` — resolved
 
 - **Evidence.** `.claude/rules/wire-results.md:44-50,57-58`;
   `proto/statement.proto:15-19,77-100,173-180`; `proto/connection.proto:80-87`;
@@ -185,7 +185,12 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
   `ExecuteRequest`/`ExecDirectRequest` and add the three diagnostics fields (or
   state the `EnumerateResponse` exception).
 - **Scope.** One reviewable PR (docs only).
-- **Status.** open.
+- **Status.** resolved (2026-12-31, task V7).
+  `docs/agent-changes/wire-results-rule-drift.md` carries the exact
+  operator-applied wording for `.claude/rules/wire-results.md:44-50,57-58`:
+  the scroll sentence names `ExecuteRequest`/`ExecDirectRequest`, the
+  diagnostics list adds `BrowseConnectResponse = 6`, `ParameterRowResult = 7`,
+  and `BulkRowResult = 4`, and it states the `EnumerateResponse` exception.
 
 ### V8 — low — `V-DOC` — `code-path` — open
 
