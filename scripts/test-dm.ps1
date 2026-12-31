@@ -202,6 +202,14 @@ function Read-ProvisioningState {
             throw "$Path is missing the required field '$field'"
         }
     }
+    # ConvertFrom-Json (PowerShell 7.5+) turns ISO-8601 timestamp strings into
+    # DateTime values; restore the recorded round-trip strings so the state
+    # contract is the same on every PowerShell 7 version.
+    foreach ($field in @("certNotAfter", "createdAt")) {
+        if ($state.$field -is [DateTime]) {
+            $state.$field = $state.$field.ToUniversalTime().ToString("o")
+        }
+    }
     $version = 0
     if (-not [int]::TryParse([string]$state.version, [ref]$version) -or $version -ne 1) {
         throw "$Path has unsupported version '$($state.version)' (expected 1)"
@@ -1514,7 +1522,7 @@ function Invoke-DmSelfTest {
                 throw "missing $path"
             }
         }
-        $certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPemFile($material.CertPath)
+        $certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPemFile($material.CertPath, $material.KeyPath)
         $san = $certificate.Extensions | Where-Object { $_.Oid.Value -eq "2.5.29.17" } | Select-Object -First 1
         if (-not $san) {
             throw "the certificate has no subject alternative name"
@@ -1734,6 +1742,9 @@ function Invoke-DmSelfTest {
         }
 
         Remove-Item -Path $key -Recurse -Force -ErrorAction SilentlyContinue
+        if (-not $baseExistedBefore -and (Test-Path $selfTestBase)) {
+            Remove-Item -Path $selfTestBase -Force -ErrorAction SilentlyContinue
+        }
         Remove-Item -Path $runDirectory -Recurse -Force -ErrorAction SilentlyContinue
         $results.Add([pscustomobject]@{ Name = "persistent-run-context"; Status = "pass"; Detail = $null })
     }
@@ -1741,6 +1752,9 @@ function Invoke-DmSelfTest {
         $results.Add([pscustomobject]@{ Name = "persistent-run-context"; Status = "fail"; Detail = $_.Exception.Message })
         if ($key) {
             Remove-Item -Path $key -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        if (-not $baseExistedBefore -and (Test-Path $selfTestBase)) {
+            Remove-Item -Path $selfTestBase -Force -ErrorAction SilentlyContinue
         }
         if ($runDirectory) {
             Remove-Item -Path $runDirectory -Recurse -Force -ErrorAction SilentlyContinue
@@ -1802,7 +1816,7 @@ function Invoke-DmSelfTest {
         $parents = @($runKey, $selfTestBase, $flexTestsKey)
         $tracked = @($root) + $parents
         try {
-            if ((Test-Path $root) -or (Test-Path $runKey) -or (Test-Path $selfTestBase)) {
+            if ((Test-Path $root) -or (Test-Path $runKey)) {
                 throw "the throwaway tree already exists before provisioning"
             }
             $snapshot = @{}
