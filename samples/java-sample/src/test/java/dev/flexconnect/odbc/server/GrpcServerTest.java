@@ -38,11 +38,15 @@ import dev.flexconnect.odbc.proto.SetEnvAttrRequest;
 import dev.flexconnect.odbc.proto.SetPosOperation;
 import dev.flexconnect.odbc.proto.SetPosRequest;
 import dev.flexconnect.odbc.proto.SidecarGrpc;
+import dev.flexconnect.odbc.model.CancelToken;
 import dev.flexconnect.odbc.server.GrpcConfig.AuthToken;
 import dev.flexconnect.odbc.server.GrpcConfig.GrpcConfigException;
 import dev.flexconnect.odbc.server.GrpcConfig.GrpcServerConfig;
 import dev.flexconnect.odbc.server.GrpcConfig.TlsIdentity;
 import dev.flexconnect.odbc.server.GrpcOptions.GrpcUsageException;
+import dev.flexconnect.odbc.server.GrpcSession.SessionHandler;
+import dev.flexconnect.odbc.server.GrpcSession.SessionReply;
+import dev.flexconnect.odbc.server.GrpcSession.SessionSlot;
 import com.google.common.util.concurrent.ListenableFuture;
 import io.grpc.ManagedChannel;
 import io.grpc.Status;
@@ -56,9 +60,12 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -1081,6 +1088,69 @@ final class GrpcServerTest {
                     "the disconnected channel is closed");
                 assertEquals(1, factory.metrics.closes.get());
             }
+        }
+    }
+
+    @Test
+    void idleTaskCancelsItselfWhenItRunsBeforeTheFutureIsPublished()
+            throws Exception {
+        ScheduledExecutorService watcher =
+            Executors.newSingleThreadScheduledExecutor(task -> {
+                Thread thread = new Thread(task, "t7-idle-watcher");
+                thread.setDaemon(true);
+                return thread;
+            });
+        try {
+            long periodMs = 10L;
+            for (int i = 0; i < 32; i++) {
+                GrpcServer.SessionRegistry registry = new GrpcServer.SessionRegistry();
+                ConcurrentHashMap<String, ScheduledFuture<?>> idleTasks =
+                    new ConcurrentHashMap<>();
+                AtomicInteger closes = new AtomicInteger();
+                SessionSlot slot = new SessionSlot(new SessionHandler() {
+                    @Override
+                    public SessionReply call(Request request, CancelToken cancel) {
+                        return new SessionReply(
+                            Response.getDefaultInstance(), false);
+                    }
+
+                    @Override
+                    public void close() {
+                        closes.incrementAndGet();
+                    }
+                });
+                String id = "idle-race-" + i;
+                registry.put(id, slot);
+                ScheduledFuture<?> task = GrpcServer.IdleCloser.schedule(
+                    watcher,
+                    idleTasks,
+                    registry,
+                    id,
+                    slot,
+                    0L,
+                    0L,
+                    periodMs);
+                GrpcTestSupport.waitFor(
+                    slot::isClosed,
+                    "the idle task closes the slot");
+                long deadline = System.nanoTime()
+                    + TimeUnit.MILLISECONDS.toNanos(periodMs);
+                while (!task.isCancelled() && System.nanoTime() < deadline) {
+                    Thread.sleep(1);
+                }
+                assertTrue(
+                    task.isCancelled(),
+                    "the idle task cancels itself within one period after close");
+                assertNull(registry.get(id));
+                assertNull(idleTasks.get(id));
+                assertEquals(1, closes.get());
+                Thread.sleep(periodMs);
+                assertTrue(task.isCancelled());
+                assertNull(idleTasks.get(id));
+                assertEquals(1, closes.get());
+            }
+        } finally {
+            watcher.shutdownNow();
         }
     }
 
