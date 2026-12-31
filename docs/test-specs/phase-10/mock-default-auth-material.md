@@ -80,11 +80,34 @@ other rows are unchanged by this task (the host enforcement and the remaining
 table alignment belong to `structured-auth-mandatory`). The tester does not
 edit the README.
 
+### 4. Browse handler (`handlers/browse.rs`)
+
+Added by the structured browse wire change (`BrowseConnectRequest.auth = 3`):
+
+- When `browse.auth` is present in any mode, validate it with `validate_auth`
+  after the `browse-fail` mode check and the connection-open check, before the
+  step logic. Malformed material replies `success = false`,
+  `sql_state = "HY000"`, `error_message` equal to the validation message,
+  `complete = false`, empty out string, and no diagnostics; it records no
+  `auth` line and does not advance the step.
+- Valid material records `record_auth` lines (including `auth basic`). Basic
+  material supplies the completed string's `PWD` from `Basic.password` and its
+  `UID` from `Basic.user` when the wire string did not already record them
+  (first occurrence wins). `ApiKey` and `AccessToken` never enter the
+  completed string.
+- The report's redacted wire line omits all seven secret keys for
+  host-originated browse requests (the host sends `wire_connection_string`);
+  a direct raw frame still has its seven secret key values replaced with
+  `***`.
+
 ## Existing-test updates (tester-owned)
 
 All changed assertions are default-mode mock report assertions. `auth-*` mode
-assertions and `connection_browse_connect.rs` browse assertions are unchanged
-(browse keeps `PWD` on the wire).
+assertions are unchanged. Browse was later moved to structured auth as well
+(see "Browse handler" below): the host drops `PWD` from
+`BrowseConnectRequest.in_connection_string`, the mock browse handler records
+Basic material and restores `PWD` in the completed string, and
+`connection_browse_connect.rs` assertions are updated accordingly.
 
 | File | Test | Old expectation | New expectation |
 |---|---|---|---|
@@ -117,6 +140,8 @@ Added in `test-harness/tests/mock_default_auth.rs`:
 | `auth_none_hello_advertises_neither_auth_bit` | `auth-none`: both bits false. | passes | passes |
 | `default_mode_connect_with_uid_and_pwd_records_basic_and_omits_pwd` | Default-mode SDK connect with `DSN=mock;UID=user;PWD=secret`: success, report has `auth basic`, wire line `DSN=mock;UID=user;`, no `PWD=`, no `secret`, no `auth_config` request. | fails | passes |
 | `default_mode_rejects_malformed_basic_material_with_hy000` | Raw gRPC `ConnectRequest.auth = Basic { user: "", password: "secret" }` in default mode: `success=false`, `sql_state=HY000`, `error_message="Basic.user is empty"`; report logs `request connect` and `DSN=mock;UID=user;`, no `auth basic`, no secret. | fails (hello assertion first) | passes |
+| `default_mode_browse_connect_with_basic_material_records_basic_and_completes_with_pwd` | Raw gRPC three-level `BrowseConnect` in default mode; final request `in_connection_string = "SERVER=db1;UID=alice;DATABASE=app;"` with `auth = Basic { alice, secret }`: `complete=true`, completed string `SERVER=db1;UID=alice;PWD=secret;DATABASE=app;`, report has `auth basic`, no `PWD=` and no secret. | fails (proto lacks `auth`) | passes |
+| `default_mode_rejects_malformed_basic_browse_material_with_hy000` | Raw gRPC `BrowseConnectRequest.auth = Basic { user: "", password: "secret" }` in default mode: `success=false`, `sql_state=HY000`, `error_message="Basic.user is empty"`, `complete=false`, empty out string, no diagnostics; a follow-up request returns level one (step not advanced); report has no `auth ` line and no secret. | fails (proto lacks `auth`) | passes |
 
 The raw test uses `GrpcCommandServer::start`, `SidecarClient`, `call_sidecar`,
 and `envelope` following `test-harness/tests/grpc_conformance.rs`, with the
@@ -157,7 +182,7 @@ amended — this spec and the shared README supersede them for default mode.
 - Harness tests run with `--test-threads=1` (the mock controls are
   process-global):
   - `cargo test -p flex-odbc-test-harness --test mock_default_auth -- --test-threads=1`
-    covers the four new tests above.
+    covers the six new tests above (including the two raw browse tests).
   - `cargo test -p flex-odbc-test-harness --test grpc_fixture --test harness_driver_options --test harness_real_driver_connection --test connection_driver_connect_prompt -- --test-threads=1`
     covers every updated assertion.
   - `cargo test -p flex-odbc-test-harness --test process_lifecycle -- --test-threads=1`

@@ -4453,6 +4453,54 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ($g723StatusText -match '(?i)require review from code owners|branch protection') 'codeowners-branch-protection-operator-applied' ("G7-23 status_text must name the branch-protection requirement; got '$g723StatusText'")
     Write-Host 'PASS codeowners-branch-protection-operator-applied'
 
+    # --- save-queue-retry --------------------------------------------------
+    # A reader that holds tasks.json open without delete sharing (Read-Queue's
+    # Get-Content, the backlog dashboard's Python read_text) makes File.Move
+    # fail with access denied. Save-Queue retries briefly so a transient reader
+    # does not kill the runner.
+    $savedRetryQueuePath = $script:QueuePath
+    $retryDir = Join-Path $env:TEMP ('flex-odbc-save-queue-retry-' + [guid]::NewGuid().ToString('N'))
+    $holder = $null
+    try {
+        New-Item -ItemType Directory -Path $retryDir -Force | Out-Null
+        $script:QueuePath = Join-Path $retryDir 'tasks.json'
+        $queue = [pscustomobject]@{
+            updated_at = ''
+            tasks      = @([pscustomobject]@{ id = 'r1'; status = 'pending'; stage = 'new'; attempts = 0; queue = 1 })
+        }
+        Save-Queue $queue
+        $holderScript = Join-Path $retryDir 'hold.ps1'
+        Set-Content -LiteralPath $holderScript -Encoding utf8 -Value @'
+param([string]$Path, [string]$Marker)
+$fs = [System.IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+try {
+    Set-Content -LiteralPath $Marker -Value 'ready'
+    Start-Sleep -Milliseconds 500
+} finally {
+    $fs.Dispose()
+}
+'@
+        $marker = Join-Path $retryDir 'ready.txt'
+        $pwshPath = Join-Path $PSHOME 'pwsh.exe'
+        $holder = Start-Process -FilePath $pwshPath -ArgumentList @('-NoProfile', '-NonInteractive', '-File', ('"{0}"' -f $holderScript), ('"{0}"' -f $script:QueuePath), ('"{0}"' -f $marker)) -PassThru -WindowStyle Hidden
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
+        while (-not (Test-Path -LiteralPath $marker)) {
+            if ([DateTime]::UtcNow -gt $deadline) { throw 'FAIL save-queue-retry: the holder process did not open tasks.json' }
+            Start-Sleep -Milliseconds 20
+        }
+        $queue.tasks[0].status = 'claimed'
+        Save-Queue $queue
+        Assert-TlEqual ([string](Find-Task (Read-Queue) 'r1').status) 'claimed' 'save-queue-retry' 'the write lands while a reader holds tasks.json open'
+    } finally {
+        if ($holder -and -not $holder.HasExited) {
+            try { [void]$holder.WaitForExit(5000) } catch { }
+            if (-not $holder.HasExited) { try { $holder.Kill() } catch { } }
+        }
+        $script:QueuePath = $savedRetryQueuePath
+        Remove-Item -LiteralPath $retryDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host 'PASS save-queue-retry'
+
 }
 
 # Deterministic drain cases: the pure decision and the lane-scoped sentinel

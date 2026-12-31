@@ -5,34 +5,27 @@ G7-17,grooming,open,workflow,medium,L,2026-12-27,no fast in-loop feedback and no
 G7-22,grooming,open,workflow,medium,L,2026-12-27,"""read-only"" roles have write-capable shells",,,"PT-06, PT-21",2026-12-27
 G8-30,grooming,open,architecture,medium,L,2026-12-27,core flows need the ABI plus gRPC to test,,,PT-22,2026-12-27
 DEF-2026-12-24-perf-ci-stage2-compare-enforce,def,open,ci,medium,M,2026-12-24,CI perf job Stage 2 compare/enforce landed; Stage 3 required-check promotion remains,,,,2026-12-27
-F27,issue,open,architecture,low,M,2026-12-27,"The export-surface guard cannot fail on the ""N exported symbols"" phrasing and does not scan `.claude/rules/`; counts already drift",,,PT-20,2026-12-27
 F28,issue,open,architecture,low,M,2026-12-27,The normative wire rule still omits the `date`/`time` `Value` kinds (G1-X2 residual),,,PT-20,2026-12-27
 G5-5,grooming,open,ffi,low,M,2026-12-27,`AssertUnwindSafe` and poison-recovering locks unchanged (hardening),,,PT-26,2026-12-27
 P25,issue,open,performance,low,M,2026-12-27,The server runs every call on the blocking pool.,,,"PT-15, PT-24",2026-12-27
 Q13,issue,open,testing,low,L,2026-12-27,Hermetic script self-tests are not in the CI self-test list,,,"PT-21, PT-30",2026-12-27
-Q7,issue,open,testing,low,M,2026-12-27,Two `tools/perf` tests are `#[ignore]` and never run,,,PT-30,2026-12-27
 S1,issue,open,security,low,L,2026-12-27,Dismissed alerts #6 and #26 fall outside every approved-false-positive class; the current classifier would refuse both,,,PT-21,2026-12-27
 S14,issue,open,security,low,L,2026-12-27,Dependabot minor/patch updates auto-merge after required checks with no human review,,,"PT-21, PT-26",2026-12-27
-S5,issue,open,security,low,L,2026-12-27,"The policy says CI runs ""the same scan"", but CI's `cargo deny check` omits `bans`",,,PT-21,2026-12-27
 S8,issue,open,security,low,M,2026-12-27,Policy fuzz-target list omits `sql_normalize`,,,PT-26,2026-12-27
-S9,issue,open,security,low,L,2026-12-27,Detached `fuzz/Cargo.lock` and NuGet/Maven dependencies have no vulnerability/license scan,,,PT-21,2026-12-27
-T7,issue,open,concurrency,low,M,2026-12-27,Java `scheduleIdleClose` `future[0]` publication race,,,PT-29,2026-12-30
 V6,issue,open,wire,low,M,2026-12-27,`wire-protocol.md` lists omit `get_type_info`/`end_tran`/`bulk`/`GetTypeInfoRequest`/`auth.proto`/`diagnostic.proto`; `service.proto` says pipe transport,,,PT-20,2026-12-27
 V7,issue,open,wire,low,M,2026-12-27,`wire-results.md` scroll-field and diagnostics lists drift from the proto,,,PT-20,2026-12-27
 V8,issue,open,wire,low,M,2026-12-27,`wire-capabilities.md` auth_config gate and redaction rule drift from code,,,PT-20,2026-12-27
 V9,issue,open,wire,low,M,2026-12-27,"`SQL_POSITION` ""never crosses the wire"" contradicted by lock-changing `SetPosOperation::Position`",,,PT-20,2026-12-27
 W20,issue,open,workflow,low,L,2026-12-27,`task-architect.md` follow-up says recovery; code routes to the architect repair brief,,,"PT-06, PT-20",2026-12-27
 W29,issue,open,workflow,low,L,2026-12-27,PR template and `task-reviewer.md` still say record deferrals in `docs/deferred.md`,,,"PT-06, PT-20",2026-12-27
-W9,issue,open,workflow,low,M,2026-12-27,"the pending `.claude/` apply-record's ""before"" anchors are stale",,,PT-20,2026-12-27
 DEF-2026-12-29-sqlnumparams-bracketed-identifier-capture-deviation,def,deferred,odbc,medium,S,2026-12-29,SQLNumParams replay scenario prepare_marker_in_quoted_identifiers is a SQLSRV32 bracketed-identifier capture deviation,,,,2026-12-29
 G7-16,grooming,deferred,workflow,medium,M,2026-12-27,"process-global test state forces single-threaded, flaky tests",,,PT-30,2026-12-27
 G7-20,grooming,deferred,workflow,medium,L,2026-12-27,each ODBC function forces edits across five layers and three languages,,,PT-22,2026-12-27
+DEF-2026-12-30-nuget-maven-dependency-scan-gap,def,deferred,security,low,M,2026-12-30,NuGet and Maven sample dependencies have no CI vulnerability or license scan,,,,2026-12-30
 DEF-2026-12-29-q3-queued-cancel-observable-race,def,deferred,cross-cutting,low,S,2026-12-29,Q3 queued-cancel tests poll state set before the queued marker is registered,,,,2026-12-29
 DEF-2026-12-26-token-opt-compaction-window,def,deferred,tooling,low,S,2026-12-26,compaction window 256000 -> 192000/160000 decision waits for a week of per-model usage data,,,,2026-12-27
 DEF-2026-12-26-token-opt-per-invocation-reasoning,def,deferred,tooling,low,S,2026-12-26,`CLAUDE_CODE_DISABLE_THINKING=1` trial on the `triage`/`pr-followup` labels waits for per-model usage data and preset verification,,,,2026-12-27
 DEF-2026-12-26-token-opt-usage-open-questions,def,deferred,tooling,low,S,2026-12-26,"token-optimization open questions 1-3, 9, and 10 wait for a week of per-model usage data",,,,2026-12-27
-DEF-2026-12-21-longvarchar-200kb-capture-uses-text-type,def,deferred,cross-cutting,low,S,2026-12-21,200 KB LONGVARCHAR query case captures SQL Server `text`/`varchar(max)` spellings,,,,2026-12-27
-DEF-2026-12-24-browse-connect-pwd-residual,def,accepted,odbc,low,S,2026-12-24,"`browse_connect` still sends `PWD`, `ApiKey`, and `AccessToken` in `in_connection_string`",,,,2026-12-27
 FL2,issue,resolved,flaky-tests,high,S,2026-12-29,Flaky ABI tests DM tier registers a truncated TransportEndpoint from a partial sidecar listening line,,#1101,,2026-12-29
 W34,issue,resolved,workflow,high,M,2026-12-29,"runner delivery guard and conflict repair fail on catch-up merges, behind branches, and denied git merge",,#1072,,2026-12-29
 FL1,issue,resolved,flaky-tests,high,S,2026-12-28,Flaky launch_echoed_launch_material_is_redacted_in_the_diagnostic ABI test reports Timeout instead of NotReady,FL1,,,2026-12-28
@@ -127,6 +120,7 @@ DP18,issue,resolved,design-patterns,low,L,2026-12-27,Wire proto types leak into 
 DP19,issue,resolved,design-patterns,low,S,2026-12-27,A few diagnostic message copies remain,,,"PT-17, PT-26",2026-12-28
 DP5,issue,resolved,design-patterns,low,L,2026-12-27,`too_many_lines` ratchet scans only `sdk/src`; server crate allows are unratcheted,,,PT-23,2026-12-28
 DP6,issue,resolved,design-patterns,low,L,2026-12-27,`live_handles` is `pub` though only tests call it,,,PT-16,2026-12-28
+F27,issue,resolved,architecture,low,M,2026-12-27,"The export-surface guard cannot fail on the ""N exported symbols"" phrasing and does not scan `.claude/rules/`; counts already drift",,,PT-20,2026-12-31
 F33,issue,resolved,architecture,low,M,2026-12-27,Deferred teardown notices flush only when a later request or notice takes the slot; an idle session keeps them queued,,,"PT-08, PT-26",2026-12-28
 F34,issue,resolved,architecture,low,L,2026-12-27,"`Cursor.page`, `ResultSet.result`, and `TypeInfo` fields expose proto types as `pub`",,,"PT-16, PT-26",2026-12-28
 G1-1,grooming,resolved,architecture,low,S,2026-12-27,transport runs OAuth and creates SQLSTATEs,,,PT-17,2026-12-28
@@ -157,14 +151,18 @@ Q11,issue,resolved,testing,low,M,2026-12-27,`replay-scenarios.ps1` waits for a s
 Q12,issue,resolved,testing,low,L,2026-12-27,`check-fixture-freeze.ps1 -PrBase` is not run in CI,,,"PT-21, PT-30",2026-12-30
 Q14,issue,resolved,testing,low,M,2026-12-27,Comment claims a registry lock-count proof that does not exist,,,PT-30,2026-12-28
 Q15,issue,resolved,testing,low,M,2026-12-27,`tools/dm-proxy` is built in CI but has no tests,,,PT-30,2026-12-30
+Q7,issue,resolved,testing,low,M,2026-12-27,Two `tools/perf` tests are `#[ignore]` and never run,,,PT-30,2026-12-30
 Q8,issue,resolved,testing,low,M,2026-12-27,`TestRoot::drop` discards registry delete error,,,PT-30,2026-12-28
 Q9,issue,resolved,testing,low,M,2026-12-27,Harness doc comment falsely says each test binary runs one test,,,PT-30,2026-12-28
 S12,issue,resolved,security,low,M,2026-12-27,"Reserved-name check omits `id_token`, so a sidecar can map `access_token` to `id_token`",,,PT-26,2026-12-28
 S13,issue,resolved,security,low,M,2026-12-27,"`read_material` reads the whole token, cert, or key file with no size cap",,,"PT-25, PT-26",2026-12-30
+S5,issue,resolved,security,low,L,2026-12-27,"The policy says CI runs ""the same scan"", but CI's `cargo deny check` omits `bans`",,,PT-21,2026-12-30
 S7,issue,resolved,security,low,M,2026-12-27,"Launch path trust checks the exe file DACL/SHA-256 only, not its parent folders",,,PT-12,2026-12-30
+S9,issue,resolved,security,low,L,2026-12-27,Detached `fuzz/Cargo.lock` and NuGet/Maven dependencies have no vulnerability/license scan,,,PT-21,2026-12-30
 T10,issue,resolved,concurrency,low,M,2026-12-27,`enumerate::establish` lacks the launcher `establishing` guard,refactor-t10-enumerate-establishing,,PT-29,2026-12-28
 T4,issue,resolved,concurrency,low,M,2026-12-27,`trace::WRITER_MUTEX` held across file I/O,T4,,PT-29,2026-12-28
 T5,issue,resolved,concurrency,low,M,2026-12-27,`restore_connections_on` vs concurrent DBC free leaks a sidecar connection,refactor-t5-restore-connections-free-race,,PT-19,2026-12-30
+T7,issue,resolved,concurrency,low,M,2026-12-27,Java `scheduleIdleClose` `future[0]` publication race,,,PT-29,2026-12-31
 T8,issue,resolved,concurrency,low,M,2026-12-27,Mock `report_line`/`record_connection_string` append race,,,PT-29,2026-12-28
 T9,issue,resolved,concurrency,low,M,2026-12-27,`Channel::reserve_notice` bypasses `stop_claim`,refactor-t9-reserve-notice-stop-claim,,PT-29,2026-12-28
 V11,issue,resolved,wire,low,M,2026-12-27,Rust/C#/Java samples ignore `max_bytes` on page-carrying requests,,,PT-31,2026-12-30
@@ -181,7 +179,10 @@ W28,issue,resolved,workflow,low,M,2026-12-27,`CLAUDE.md` clippy command omits `-
 W30,issue,resolved,workflow,low,L,2026-12-27,`Test-ReviewerTreeUnchanged` returns OK without checking working-tree status after a recorded fix,,,PT-21,2026-12-30
 W31,issue,resolved,workflow,low,M,2026-12-27,"`fuzz`, `installer/custom-action`, and `tools/dm-proxy` are outside the workspace lints",,,PT-20,2026-12-30
 W7,issue,resolved,workflow,low,M,2026-12-27,"one emitted event is undocumented, one documented event has no producer, and `blocked` producers are misattributed",,,PT-20,2026-12-30
+W9,issue,resolved,workflow,low,M,2026-12-27,"the pending `.claude/` apply-record's ""before"" anchors are stale",,,PT-20,2026-12-30
 DEF-2026-12-26-token-opt-soft-maxturns,def,resolved,tooling,low,S,2026-12-26,soft `maxTurns` cap on `task-coder`/`task-tester` waits for CLI frontmatter support verification,,,,2026-12-30
+DEF-2026-12-24-browse-connect-pwd-residual,def,resolved,odbc,low,S,2026-12-24,"`browse_connect` still sends `PWD`, `ApiKey`, and `AccessToken` in `in_connection_string`",,,,2026-12-30
+C14-1,issue,resolved,compliance,,,2026-12-30,Remove the TransportMaxCallMs backstop; the ODBC attribute is the only deadline,,,,2026-12-30
 G1,grooming,resolved,tooling,,,2026-12-27,stale-DEF warning for `DEF-2026-12-24-perf-mock-dm-baseline-stale`,,,,2026-12-27
 G5,grooming,resolved,docs,,,2026-12-27,roadmap Phase 12 drift,,,,2026-12-27
 G6,grooming,resolved,docs,,,2026-12-27,stale line-range citations in `docs/deferred/backlog-audit.md`,,,,2026-12-27
@@ -589,6 +590,7 @@ G5-2,grooming,wontfix,ffi,low,M,2026-12-27,remaining ~30 panic sites unchanged (
 G5-6,grooming,wontfix,ffi,low,M,2026-12-27,recovery after `catch_unwind` (informational),,,PT-26,2026-12-30
 G6-19,grooming,wontfix,security,low,M,2026-12-27,env-var seams compiled into release,,,PT-25,2026-12-30
 T6,issue,wontfix,concurrency,low,M,2026-12-27,Descriptor free vs `SQLSetStmtAttr(APP_ROW_DESC/APP_PARAM_DESC)` associate race,,,PT-19,2026-12-30
+DEF-2026-12-21-longvarchar-200kb-capture-uses-text-type,def,wontfix,cross-cutting,low,S,2026-12-21,200 KB LONGVARCHAR query case captures SQL Server `text`/`varchar(max)` spellings,,,,2026-12-30
 DEF-2026-12-11-csv-samples-route-integratedauth-but-do,def,wontfix,docs,,,2026-12-11,CSV samples route `IntegratedAuth` but do not run SSPI,,,,2026-12-27
 DEF-2026-12-08-the-dm-posts-no-01004-for-a-truncated-sq,def,wontfix,cross-cutting,,,2026-12-08,The DM posts no 01004 for a truncated SQLDriverConnectW echo,,,,2026-12-27
 DEF-2026-12-07-oauth2-grants-beyond-code-pkce-client-cr,def,wontfix,security,,,2026-12-07,"OAuth2 grants beyond code+PKCE, client credentials, and device code are out of v1",,,,2026-12-27

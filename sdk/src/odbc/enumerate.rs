@@ -27,6 +27,7 @@ use crate::odbc::diag::{DiagSink, sidecar_communication_message};
 use crate::odbc::handles::{self, Connection, EnvId, Environment};
 use crate::odbc::{SQL_SUCCESS, SQL_SUCCESS_WITH_INFO};
 use crate::platform;
+use crate::session::CallDeadline;
 use crate::setup_engine::enumerate::{
     DEFAULT_MAX_ITEMS, EnumerateLimits, EnumerateOutcome, EnumerateScope,
 };
@@ -167,7 +168,7 @@ fn establish(
         sidecar.shutdown();
         return Err(probe_timeout("the probe timed out before the handshake"));
     };
-    match sidecar::run_handshake(sidecar.as_ref(), 0, handshake_deadline) {
+    match sidecar::run_handshake(sidecar.as_ref(), 0, CallDeadline::after(handshake_deadline)) {
         Ok(next_request_id) => {
             env.install_probe_session(location, driver_config, sidecar, plan, next_request_id);
             Ok(())
@@ -455,7 +456,6 @@ mod tests {
             token: None,
             token_property: None,
             idle_timeout: None,
-            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
             pin: None,
             launch: Some(crate::transport::LaunchPlan {
                 key: launcher::LaunchKey {

@@ -140,14 +140,14 @@ project decisions and findings below.
    with the default (large) connected cap: `idle_timeout` still does not close
    a connected session.
 7. **Per-call server deadline.** `ServerConfig::call_timeout` (default
-   `DEFAULT_CALL_TIMEOUT = 300 s`; `Duration::ZERO` disables it) is the only
-   source of the server's per-call deadline. The server does not derive its
-   deadline from the incoming `grpc-timeout` metadata and does not arm its
+   `DEFAULT_CALL_TIMEOUT = 0`; `Duration::ZERO` disables it, ADR 0044) is the
+   only source of the server's per-call deadline. The server does not derive
+   its deadline from the incoming `grpc-timeout` metadata and does not arm its
    deadline earlier than that header: the host attaches `grpc-timeout` on every
    deadline-bearing call from the ODBC attributes (`SQL_ATTR_CONNECTION_TIMEOUT`,
-   `SQL_ATTR_QUERY_TIMEOUT`, `SQL_ATTR_LOGIN_TIMEOUT`, `TransportMaxCallMs`),
-   enforces its own local deadline slightly earlier, and maps the outcome by
-   call type. A server envelope `HYT00` firing before the host's local deadline
+   `SQL_ATTR_QUERY_TIMEOUT`, `SQL_ATTR_LOGIN_TIMEOUT`), enforces its own local
+   deadline slightly earlier, and maps the outcome by call type. A server
+   envelope `HYT00` firing before the host's local deadline
    would preempt reference-required `HYT01` outcomes (and the `08S01`/sidecar
    reap path) and break existing host tests, and the server cannot tell which
    ODBC attribute produced the header. Tonic's existing `GrpcTimeout` layer
@@ -360,7 +360,7 @@ final shape; if a name changes, the test changes with it.
   (`DEFAULT_HTTP2_KEEPALIVE_TIMEOUT = 10 s`),
   `connected_idle_timeout: Duration`
   (`DEFAULT_CONNECTED_IDLE_TIMEOUT = 3600 s`), and
-  `call_timeout: Duration` (`DEFAULT_CALL_TIMEOUT = 300 s`).
+  `call_timeout: Duration` (`DEFAULT_CALL_TIMEOUT = 0`, disabled; ADR 0044).
 - `BoundServer::live_connections()` — already exists; its meaning changes to
   live authenticated sessions (created after `authorize`, decremented on
   cleanup).
@@ -395,14 +395,13 @@ final shape; if a name changes, the test changes with it.
 - **Incoming `grpc-timeout` is not a server deadline (architect decision,
   option (a)).** The host attaches `grpc-timeout` on every deadline-bearing
   call from ODBC attributes (`SQL_ATTR_CONNECTION_TIMEOUT`,
-  `SQL_ATTR_QUERY_TIMEOUT`, `SQL_ATTR_LOGIN_TIMEOUT`, `TransportMaxCallMs`),
-  enforces its own local deadline slightly earlier, and maps the outcome by
-  call type. A server envelope `HYT00` firing before the host's local deadline
-  would preempt reference-required `HYT01` outcomes (the
-  `ipc_deadline.rs` and `teardown_deadline.rs` connection-timeout tests), the
-  `08S01` sidecar-reap path (`oauth_flows.rs`), and the transport-backstop
-  `HYT00` diagnostic (`transport_runtime.rs`), and the server cannot tell which
-  ODBC attribute produced the header. Therefore the server's per-call deadline
+  `SQL_ATTR_QUERY_TIMEOUT`, `SQL_ATTR_LOGIN_TIMEOUT`), enforces its own local
+  deadline slightly earlier, and maps the outcome by call type. A server
+  envelope `HYT00` firing before the host's local deadline would preempt
+  reference-required `HYT01` outcomes (the `ipc_deadline.rs` and
+  `teardown_deadline.rs` connection-timeout tests) and the `08S01`
+  sidecar-reap path (`oauth_flows.rs`), and the server cannot tell which ODBC
+  attribute produced the header. Therefore the server's per-call deadline
   comes only from `ServerConfig::call_timeout`; it does not parse or honor the
   incoming header and does not arm earlier than it. Tonic's existing
   `GrpcTimeout` layer continues to enforce the incoming header unchanged, and

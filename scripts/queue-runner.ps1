@@ -227,7 +227,8 @@ conflict-state, conflict-repair race budget and detection, task-branch-gate,
 replay-subject-gate, architect-repair distinct-signature budget and
 failure-signal precondition,
 triage-fix gate, identical-delivery guard, runner-script reload,
-sensitive-deliverable, credential-hygiene, and normal-mode-denylist helpers.
+save-queue retry, sensitive-deliverable, credential-hygiene, and
+normal-mode-denylist helpers.
 `-SelfTestTriage` runs the blocked-task-recovery and PR-follow-up self-tests
 (the triage budget guard, verdict parsing, repair and fix routing, the
 follow-up brief and verdict, the recovery and repair brief role boundaries,

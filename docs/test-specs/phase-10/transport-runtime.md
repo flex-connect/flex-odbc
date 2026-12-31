@@ -9,8 +9,8 @@ tool is not run.
 Methods are named after the ODBC entrypoint without the `SQL` prefix:
 `set_stmt_attr`, `cancel_handle`, `exec_direct`, `connect`; host
 infrastructure adds `request_with_refresh`, `wait_until`, `acquire_until`,
-`bound`, `with_backstop`, `shared_runtime`, `apply_keepalive`,
-`pin_module`, `present`, `dismiss`, and `run_call`.
+`shared_runtime`, `apply_keepalive`, `pin_module`, `present`, `dismiss`, and
+`run_call`.
 
 ## Reference
 
@@ -51,11 +51,9 @@ table):
 > valid in both synchronous and asynchronous modes.
 
 The attribute is "the number of seconds to wait for a SQL statement to
-execute". `0` is "no timeout" for the ODBC attribute. This slice adds a
-separate transport-liveness bound, `TransportMaxCallMs`, which is not an ODBC
-attribute: it still bounds a call whose ODBC deadline is `0`/absent, and it
-expires into the operation's existing timeout mapping (below), never a new
-failure class.
+execute". `0` is "no timeout" for the ODBC attribute. ADR 0044 removed the
+transport-liveness backstop `TransportMaxCallMs`: a call whose ODBC deadline is
+`0`/absent waits without a host deadline, and keepalive detects a dead peer.
 
 ### `cancel_handle` — SQLCancelHandle
 
@@ -127,8 +125,8 @@ slice asserts through `SQLGetDiagRec`.
   §4.3 (one process-wide runtime, which reverses ADR 0007's per-transport
   runtime wording).
 - `docs/security/agreed-findings.md` §G6-10: no h2/TCP keepalive and `None`
-  deadlines wait forever; the host half lands here as keepalive plus a
-  transport backstop deadline.
+  deadlines wait forever; the host half lands here as keepalive. ADR 0044
+  removed the transport backstop deadline this slice originally added.
 - `docs/ffi/agreed-findings.md` §G5-23 (threads outlive the DLL: pin the
   module, join `Presenter`) and §G5-29 (`run_call` panic degrades to a
   timeout: catch and always resolve).
@@ -139,11 +137,9 @@ slice asserts through `SQLGetDiagRec`.
   from the ODBC attributes; `0` waits without an ODBC deadline).
 - ADR 0009 decision 6 (reactive mid-session refresh; acquisition and retry
   SQLSTATEs).
-- The reference's `SQL_ATTR_QUERY_TIMEOUT` `0` is "no timeout"; the backstop is
-  a transport liveness bound, not an ODBC attribute. ADR 0007 decision 7 says
-  the host does not substitute a private default for a `0` *attribute*; the
-  backstop is a distinct transport setting, documented as such beside
-  `TransportIdleTimeoutMs`.
+- The reference's `SQL_ATTR_QUERY_TIMEOUT` `0` is "no timeout". ADR 0044
+  removed the transport backstop this slice originally added, so a `0`
+  attribute waits without a host deadline; keepalive detects a dead peer.
 
 ## Defect summary
 
@@ -202,20 +198,17 @@ slice asserts through `SQLGetDiagRec`.
 4. Both endpoint constructors set
    `.http2_keep_alive_interval(30 s)`, `.keep_alive_timeout(10 s)`,
    `.keep_alive_while_idle(true)`, and `.tcp_keepalive(60 s)`.
-5. `TransportMaxCallMs` is a registry value read with the other transport
-   values. Absent, empty, or `0` is `DEFAULT_TRANSPORT_MAX_CALL` (300 000 ms,
-   5 minutes); a positive decimal millisecond value overrides it. It is a
-   transport liveness backstop, not an ODBC attribute; `0` does not disable
-   it.
-6. A `None` ODBC deadline is bounded by the backstop: the operation computes
-   one absolute instant (`deadline`, or `now + TransportMaxCallMs`) at entry
-   and uses it for the slot wait, the reopen wait, the response wait, the
-   refresh/retry stages, and the cancel acknowledgement. On expiry the call
-   returns the operation's existing timeout mapping: `IpcError::Timeout` ->
-   `HYT00` for a query or login deadline, `HYT01` for a connection deadline,
-   or `08S01`/`08001` on the establish path. The timeout diagnostic carries
-   the configured backstop period in milliseconds, so an operator sees
-   `500 ms` for a 500 ms backstop; no new `IpcError` class is introduced.
+5. There is no `TransportMaxCallMs` registry value (ADR 0044): a stale value
+   is ignored, and the host applies no transport backstop.
+6. A `None` ODBC deadline waits without a host deadline: the slot wait, the
+   reopen wait, the reopen handshake and connection restore, the response wait,
+   the refresh/retry stages, and the cancel acknowledgement block until the
+   reply or a transport failure. An explicit
+   ODBC deadline still computes one absolute instant at entry and maps expiry
+   to the operation's existing timeout mapping: `IpcError::Timeout` -> `HYT00`
+   for a query or login deadline, `HYT01` for a connection deadline, or
+   `08S01`/`08001` on the establish path. No new `IpcError` class is
+   introduced.
 7. The module is pinned once, before the first background spawn, in
    `launcher::start_idle_thread`, `Presenter::present`, and
    `GrpcTransport::start`, with
@@ -246,9 +239,10 @@ Unit — `cargo test -p flex-odbc --lib`:
 - `connect`/`shared_runtime`: `two_transports_share_one_process_runtime` — two plaintext transports report the same runtime pointer and two runtime uses; bounded by the test server's `WAIT` (2 s) address handshake.
 - `free_handle`/`shared_runtime`: `a_transport_close_keeps_the_shared_runtime_alive` — after `SessionAbort::close`, the shared runtime still executes a task and the server's live connection count reaches 0 within `WAIT` (2 s).
 - `connect`/`apply_keepalive`: `both_endpoint_constructors_apply_keepalive` — the TLS endpoint builder and the plaintext constructor each apply the keepalive settings (`keepalive_endpoint_count()` reaches 2); bounded by the test server's `WAIT` (2 s).
-- `connect`/`wait_until`: `a_none_deadline_is_bounded_by_the_transport_backstop` — `Session::with_backstop(50 ms)` with an unanswered receiver returns `IpcError::Timeout { deadline_ms: 50 }` under 5 s; the call is the bounded wait.
-- `connect`/`bound`: `the_backstop_bounds_a_none_deadline_to_one_instant` — `bound(None)` is within the backstop of the call, `bound(Some(t)) == t`; no wait.
-- `set_stmt_attr`/`parse_max_call`: `transport_max_call_defaults_and_overrides` — absent/empty/whitespace/`0` -> 300 s, `250` -> 250 ms, `abc` -> `Err`; no wait.
+- `connect`/`wait_until`: `a_none_deadline_waits_without_a_timeout` — a `None` deadline with a sender that answers after 50 ms delivers the reply; the test's join is bounded by 5 s. Seam test: red before because `wait_until` was unimplemented; it does not pin the backstop removal (the conformance tests do).
+- `connect`/`call_deadline`: `call_deadline_keeps_an_explicit_instant_and_leaves_none_unbounded` — `call_deadline(Some(t))` keeps `t` and a positive report budget, `call_deadline(None)` has `at: None`, and an already-expired instant reports 1 ms; no wait.
+- `connect`/`reopen`: `reopen_with_no_deadline_waits_past_the_handshake_constant` — with `ENV_HANDSHAKE_TIMEOUT_OVERRIDE` at 50 ms and a responder that sleeps 150 ms, `ensure_sidecar_on(&session, None)` succeeds (the reopen handshake runs under the caller's ODBC deadline, not the 30 s constant); the responder's 150 ms sleep bounds the wait.
+- `connect`/`reopen`: `reopen_handshake_reports_the_callers_budget` — a responder that sleeps 200 ms misses a 100 ms `CallDeadline::after`; the error is `IpcError::Reestablish` whose message says "within 100 ms" (the caller's budget, not the time left); the responder's 200 ms sleep bounds the wait.
 - `connect`/`run_call`: `a_panicking_call_task_reports_hy000_and_keeps_the_transport_usable` — an injected task panic returns `IpcError::Server { code: "HY000" }` under 2 s (the request deadline is 5 s), then a second request succeeds; the second request uses `WAIT` (2 s).
 - `present`/`dismiss`: `present_then_dismiss_joins_the_prompt_thread` — a test body waits on a release channel; `dismiss` releases it and joins under 1 s; the start wait is `recv_timeout(2 s)`.
 - `present`/`pin_module`: `presenting_pins_the_module_before_the_thread_starts` — `present` records the `Presenter` pin site; the body release wait is `recv_timeout(2 s)`.
@@ -258,8 +252,8 @@ Unit — `cargo test -p flex-odbc --lib`:
 SDK conformance — `test-harness/tests/transport_runtime.rs` (in-process TLS
 `GrpcServer`; every wait bounded by `WAIT` (2 s) or a 2 s elapsed assertion):
 
-- `exec_direct`: `an_unbounded_query_timeout_is_bounded_by_the_transport_backstop` — a stub holds `ExecDirect`; with `TransportMaxCallMs=500` and `SQL_ATTR_QUERY_TIMEOUT=0`, `SQLExecDirect` is `SQL_ERROR`/`HYT00` under 2 s and its diagnostic names `500`; after the block is released a second `SQLExecDirect` succeeds (session usable).
-- `connect`: `an_unbounded_login_timeout_is_bounded_by_the_transport_backstop` — a stub holds `Connect`; with `TransportMaxCallMs=500` and `SQL_ATTR_LOGIN_TIMEOUT=0`, `SQLDriverConnect` is `SQL_ERROR`/`HYT00` under 2 s and its diagnostic names `500`; the worker thread is joined under 2 s after the call returns.
+- `exec_direct`: `an_unbounded_query_timeout_is_not_cut_off_by_a_transport_backstop` — a stub holds `ExecDirect`; with a stale `TransportMaxCallMs=500` and `SQL_ATTR_QUERY_TIMEOUT=0`, the call is still pending after 800 ms; after the block is released `SQLExecDirect` succeeds (session usable).
+- `connect`: `an_unbounded_login_timeout_is_not_cut_off_by_a_transport_backstop` — a stub holds `Connect`; with a stale `TransportMaxCallMs=500` and `SQL_ATTR_LOGIN_TIMEOUT=0`, the call is still pending after 800 ms; after the block is released `SQLDriverConnect` succeeds.
 - `cancel_handle`: `a_cancel_in_one_environment_does_not_affect_another` — two environments on one server; A's `ExecDirect` is held and cancelled (`SQL_SUCCESS`, A `HY008`), while B's `SQLExecDirect` succeeds while A is in flight; both workers are joined under 2 s.
 
 SDK conformance — `test-harness/tests/oauth_flows.rs` (existing `auth-refresh*`
@@ -289,18 +283,15 @@ mock modes; unchanged, GREEN regression pins):
 | two transports | same runtime pointer, 2 uses | n/a | n/a | n/a |
 | transport close | shared runtime alive, 0 live connections | n/a | n/a | n/a |
 | TLS + plaintext endpoints | keepalive applied twice | n/a | n/a | n/a |
-| `wait_until(None)` with a 50 ms backstop | `IpcError::Timeout { deadline_ms: 50 }` under 5 s | n/a | n/a | n/a |
-| `bound(None)` | within the backstop | n/a | n/a | n/a |
-| `parse_max_call` absent/empty/0 | 300 s | n/a | n/a | n/a |
-| `parse_max_call("250")` | 250 ms | n/a | n/a | n/a |
+| `wait_until(None)` with a delayed reply | reply delivered | n/a | n/a | n/a |
+| `call_deadline(None)` | `at: None` | n/a | n/a | n/a |
 | injected task panic | `IpcError::Server { code: "HY000" }` under 2 s; second request succeeds | n/a | n/a | n/a |
 | `present` then `dismiss` | joined under 1 s | n/a | n/a | n/a |
 | `present` | `Presenter` pin site recorded | n/a | n/a | n/a |
 | plaintext transport | `Transport` pin site recorded | n/a | n/a | n/a |
 | `start_idle_thread` | `Launcher` pin site recorded; idle thread left waiting | n/a | n/a | n/a |
-| `SQLExecDirect`, query timeout 0, 500 ms backstop | `SQL_ERROR` under 2 s | `HYT00` | STMT | n/a |
-| second `SQLExecDirect` after the block releases | `SQL_SUCCESS` | none | STMT | n/a |
-| `SQLDriverConnect`, login timeout 0, 500 ms backstop | `SQL_ERROR` under 2 s | `HYT00` | DBC | n/a |
+| `SQLExecDirect`, query timeout 0, stale 500 ms `TransportMaxCallMs` | still pending after 800 ms, then `SQL_SUCCESS` | none | STMT | n/a |
+| `SQLDriverConnect`, login timeout 0, stale 500 ms `TransportMaxCallMs` | still pending after 800 ms, then `SQL_SUCCESS` | none | DBC | n/a |
 | A's `SQLCancel` while A executes | `SQL_SUCCESS`; A `SQL_ERROR` | `HY008` on A | STMT | n/a |
 | B's `SQLExecDirect` while A is in flight | `SQL_SUCCESS` | none | STMT | n/a |
 | existing `auth-refresh` end-to-end | unchanged | unchanged | STMT | n/a |
@@ -333,19 +324,22 @@ mock modes; unchanged, GREEN regression pins):
     `a_db_cancel_during_an_auth_config_round_trip_maps_support`, which now
     read that mapping), the
     `retry_policy_maps_refresh_failures_to_sqlstates` test, the two
-    `shared_runtime` tests, the `apply_keepalive` test, the two
-    `with_backstop`/`bound` tests, the `parse_max_call` test, the `run_call`
-    panic test, the two `Presenter` tests, the launcher pin test, and the
-    transport pin test.
+    `shared_runtime` tests, the `apply_keepalive` test, the `wait_until` and
+    `call_deadline` tests, the `run_call` panic test, the two `Presenter`
+    tests, the launcher pin test, and the transport pin test.
   - RED before implementation, by behavior: the source scan
     (`sidecar.rs`/`session.rs` still carry SQLSTATE literals) and
     `cancel_outcome_preserves_an_empty_server_sql_state` (the empty state is
     currently defaulted to `HY000`).
   - RED before implementation, by behavior at the boundary: the
     `TransportMaxCallMs` conformance tests are red because the value is not
-    read and `None` waits forever. Each call runs on a worker polled under
-    `WAIT`, so a missing backstop reports a failure (after releasing the
-    stub) instead of wedging the test binary.
+    read and `None` waits forever. Each call runs on a worker joined under
+    `WAIT`, so a missing reply reports a failure instead of wedging the test
+    binary. ADR 0044 inverted the expectation: the tests now assert that a
+    stale `TransportMaxCallMs` does not cut off a `0` timeout. The
+    `reopen_with_no_deadline_waits_past_the_handshake_constant` unit test is
+    red before ADR 0044 because the reopen handshake used the 30 s constant
+    (shortened to 50 ms) and timed out before the 150 ms responder.
   - GREEN before implementation, regression pins (no behavior change in this
     slice): `a_cancel_in_one_environment_does_not_affect_another`, the
     `oauth_flows.rs` refresh tests, and
@@ -361,16 +355,11 @@ The tests name the smallest surface that pins each behavior. The coder owns the
 final shape; if a name changes, the test changes with it. Every seam is an
 `unimplemented!()` body (or a `#[cfg(test)]` hook) in an implementation file.
 
-- `Session::with_backstop(backstop: Duration) -> Session` and
-  `Session::bound(&self, deadline: Option<Instant>) -> Instant` in
-  `sdk/src/session.rs`; `Session::new()` uses `DEFAULT_TRANSPORT_MAX_CALL`.
-  `wait_until`, `acquire_until`, and the sidecar's `request_as`/`notify`/
-  `send_cancel` use the bound when the deadline is `None`.
-- `config::REGISTRY_TRANSPORT_MAX_CALL`, `config::DEFAULT_TRANSPORT_MAX_CALL`,
-  and `config::parse_max_call(Option<&str>) -> Result<Duration, ConfigError>`
-  in `sdk/src/config.rs`. The parsed value is carried on `DriverConfig` and
-  `GrpcClientPlan`, and `Environment` uses it to compute one operation
-  instant for `request_with_refresh`, `acquire`, and `notify`.
+- `Session::call_deadline(deadline: Option<Instant>) -> CallDeadline` in
+  `sdk/src/session.rs`; `CallDeadline { at: Option<Instant>, report: Duration }`
+  carries `None` for an unbounded wait. `wait_until`, `acquire_until`, and the
+  sidecar's `request_as`/`notify`/`send_cancel` pass the optional instant
+  through. There is no `TransportMaxCallMs` config seam (ADR 0044).
 - `Sidecar::refresh_clone_count() -> usize` (test-only) in `sdk/src/sidecar.rs`
   — counts the body clones the conditional-clone helper performs; the helper
   clones only when a refresh retry is possible.
@@ -409,16 +398,10 @@ final shape; if a name changes, the test changes with it. Every seam is an
 - No SQL Server capture applies: the behavior is host transport lifetime,
   liveness, and layering, and no server response can express a hung sidecar or
   an unloaded DLL.
-- The spec reads "the diagnostic names the backstop" as the existing timeout
-  message carrying the configured `TransportMaxCallMs` period exactly (for
-  example `within 500 ms`), so an operator can identify it. No new
-  `IpcError` class is introduced; `IpcError::Timeout` keeps the operation's
-  timeout mapping.
-- ADR 0007 decision 7's "a `0` attribute waits without a deadline" stays true
-  for the ODBC attribute. The backstop is a distinct transport setting, so
-  the ADR's "the host does not substitute a private default" is not violated;
-  the coder should record that distinction in the ADR 0007 decision-7 note
-  beside `TransportIdleTimeoutMs`.
+- ADR 0044 removed the transport backstop and the `TransportMaxCallMs` value;
+  a `0` attribute waits without a host deadline and keepalive detects a dead
+  peer. No new `IpcError` class is introduced; `IpcError::Timeout` keeps the
+  operation's timeout mapping for explicit ODBC deadlines.
 - The `auth_config` and `refresh_auth` stages share the same
   `request_with_refresh` bound and the same timeout mapping as `connect`; the
   conformance tests assert the `connect` path and the unit tests assert the

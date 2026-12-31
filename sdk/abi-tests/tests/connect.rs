@@ -6308,3 +6308,39 @@ fn browse_connect_through_the_dll() {
         free_pair(library, &handles);
     });
 }
+
+#[test]
+fn browse_connect_with_uid_and_pwd_completes_through_the_dll() {
+    with_mock(|library| {
+        let handles = alloc_pair(library);
+        let disconnect: Symbol<'_, DisconnectFn> =
+            unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+        let mut output = [0u8; 256];
+
+        let (code, _) = browse_connect_dll(library, handles.dbc, "DSN=mock;", &mut output);
+        assert_eq!(code, SQL_NEED_DATA);
+        let (code, _) = browse_connect_dll(library, handles.dbc, "SERVER=db1;", &mut output);
+        assert_eq!(code, SQL_NEED_DATA);
+        let (code, length) = browse_connect_dll(
+            library,
+            handles.dbc,
+            "SERVER=db1;UID=alice;PWD=secret;DATABASE=app;",
+            &mut output,
+        );
+        assert_eq!(
+            code,
+            SQL_SUCCESS,
+            "{}",
+            diag_message(library, SQL_HANDLE_DBC, handles.dbc)
+        );
+        let expected_done = b"SERVER=db1;UID=alice;PWD=secret;DATABASE=app;";
+        assert_eq!(length as usize, expected_done.len());
+        assert_eq!(
+            &output[..expected_done.len()],
+            expected_done,
+            "completed string restores PWD from Basic material"
+        );
+        assert_eq!(unsafe { disconnect(handles.dbc) }, SQL_SUCCESS);
+        free_pair(library, &handles);
+    });
+}

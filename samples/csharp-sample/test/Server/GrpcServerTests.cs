@@ -1229,6 +1229,59 @@ public sealed class GrpcServerTests
     }
 
     [Fact]
+    public async Task PolicyDenyBrowseConnectNeverExposesBasicMaterial()
+    {
+        const string sentinel = "browse-material-sentinel";
+        using TestPki pki = TestPki.Generate();
+        RecordingPolicy policy = RecordingPolicy.DenyAll();
+        Request request = RequestBrowseConnect(
+            15,
+            5,
+            new AuthMaterial
+            {
+                Basic = new BasicAuth
+                {
+                    User = "alice",
+                    Password = sentinel,
+                },
+            });
+        TextWriter original = Console.Error;
+        var captured = new StringWriter();
+        Console.SetError(captured);
+        Response response;
+        try
+        {
+            List<Response> responses = await RunWithPolicy(
+                pki,
+                GrpcTestSupport.Token,
+                policy,
+                mutualTls: false,
+                "sidecar",
+                request);
+            response = responses[0];
+        }
+        finally
+        {
+            Console.SetError(original);
+        }
+
+        BrowseConnectResponse browse = response.BrowseConnect;
+        Assert.False(browse.Success);
+        Assert.Equal("42000", browse.SqlState);
+        Assert.Equal(Denied, browse.ErrorMessage);
+        Assert.False(browse.Complete);
+        Assert.Equal(string.Empty, browse.OutConnectionString);
+        Assert.Empty(browse.Diagnostics);
+        RequestContext context = policy.Contexts[0];
+        Assert.Equal("browse_connect", context.Operation);
+        Assert.Equal("DSN=x", context.ConnectionString);
+        Assert.DoesNotContain(sentinel, context.ToString());
+        string audit = captured.ToString();
+        Assert.Contains("operation=browse_connect", audit);
+        Assert.DoesNotContain(sentinel, audit);
+    }
+
+    [Fact]
     public async Task PolicyDeniesSetPosWith42000()
     {
         using TestPki pki = TestPki.Generate();
@@ -1740,7 +1793,10 @@ public sealed class GrpcServerTests
         };
     }
 
-    private static Request RequestBrowseConnect(ulong requestId, ulong connectionId)
+    private static Request RequestBrowseConnect(
+        ulong requestId,
+        ulong connectionId,
+        AuthMaterial? auth = null)
     {
         return new Request
         {
@@ -1750,6 +1806,7 @@ public sealed class GrpcServerTests
             {
                 ConnectionId = connectionId,
                 InConnectionString = "DSN=x",
+                Auth = auth,
             },
         };
     }

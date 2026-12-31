@@ -27,6 +27,8 @@
   6 supersedes §7: gRPC is the only transport and the pipe is removed. Decision
   7 supersedes §2's `IpcTimeoutMs` rule: deadlines come from the ODBC timeout
   attributes.
+- **Amended by:** 0044 (removes the `TransportMaxCallMs` backstop from decision
+  7; the server `call_timeout` default is zero).
 - **Wire impact:** none. The gRPC service reuses `proto/*.proto` and
   `PROTOCOL_VERSION = 1`; the envelope does not change.
 
@@ -484,20 +486,14 @@ environment is returned host-only with `08001` stored for the connect
 entrypoints. A `0` attribute waits without an ODBC deadline; the host does not
 substitute a private default for the attribute.
 
-That does not mean a call can wait forever. A separate transport-liveness
-backstop, `TransportMaxCallMs` (absent, empty, or `0` is 300000 ms; a positive
-value overrides it), bounds an operation whose ODBC deadline is absent. The
-operation computes one absolute instant at entry — the attribute deadline, or
-now plus the backstop — and uses it for the slot wait, the reopen wait, the
-response wait, the refresh and retry stages, and the cancel acknowledgement.
-Expiry returns the operation's existing timeout mapping (`HYT00`, `HYT01`, or
-`08001` on the establish path) and names the configured period; it introduces
-no new error class. The backstop is a transport setting beside
-`TransportIdleTimeoutMs`, not an ODBC attribute, so it does not change what a
-`0` attribute means to the application. The client also applies HTTP/2
-keepalive (30 s ping interval, 10 s ping timeout, pings while idle) and a 60 s
-TCP keepalive on every endpoint, so a half-open peer is detected rather than
-held open by the backstop alone.
+**Superseded by ADR 0044.** The transport-liveness backstop
+`TransportMaxCallMs` is removed: a `0` attribute waits without a host deadline,
+and the client's HTTP/2 keepalive (30 s ping interval, 10 s ping timeout, pings
+while idle) and 60 s TCP keepalive on every endpoint detect a half-open peer.
+An explicit ODBC deadline still computes one absolute instant at entry and uses
+it for the slot wait, the reopen wait, the response wait, the refresh and retry
+stages, and the cancel acknowledgement; expiry returns the operation's existing
+timeout mapping (`HYT00`, `HYT01`, or `08001` on the establish path).
 
 ## Alternatives considered
 
@@ -631,8 +627,8 @@ held open by the backstop alone.
   channel. A transport close aborts its dispatch task and drops the channel, so
   the peer observes the close; the runtime is never shut down and a later
   transport reuses it. Every endpoint applies the HTTP/2 and TCP keepalive
-  above, and `TransportMaxCallMs` bounds an operation with no ODBC deadline
-  (decision 7). The module is pinned with
+  above; the `TransportMaxCallMs` backstop this slice added was removed by ADR
+  0044 (decision 7). The module is pinned with
   `GetModuleHandleExW(FROM_ADDRESS | PIN)` before the first runtime, launcher,
   or presenter thread, so a thread that outlives the DLL cannot execute
   unmapped code. A panic in a spawned call task removes its in-flight entry and
@@ -643,8 +639,9 @@ held open by the backstop alone.
   under `max_connections`, applies `max_concurrent_streams`,
   `concurrency_limit_per_connection`, and TCP/HTTP2 keepalive to the tonic
   builder, reaps a connected session after `connected_idle_timeout` without
-  busy-polling, and bounds each call by `call_timeout` (default 300 seconds,
-  zero disables), answering `HYT00` in the envelope reply. The server does not
+  busy-polling, and bounds each call by `call_timeout` (default zero, disabled
+  per ADR 0044; an operator may set a positive value), answering `HYT00` in the
+  envelope reply. The server does not
   parse the incoming `grpc-timeout` header; tonic's `GrpcTimeout` layer keeps
   enforcing it unchanged. The TLS configuration and `ServerConfig` are shared
   across connections. The contract is

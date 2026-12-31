@@ -81,6 +81,8 @@ message GetInfoValue {
 message BrowseConnectRequest {
     uint64 connection_id = 1;
     string in_connection_string = 2;
+    // Authoritative when present (ADR 0009 decision 3).
+    AuthMaterial auth = 3;
 }
 
 message BrowseConnectResponse {

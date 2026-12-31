@@ -14,6 +14,7 @@ mod inner {
         SQL_DBMS_NAME, SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT,
         SQL_INVALID_HANDLE, SQL_NTS, SQL_SUCCESS,
     };
+    use crate::session::CallDeadline;
     use crate::transport::GrpcClientPlan;
 
     fn plan() -> GrpcClientPlan {
@@ -27,7 +28,6 @@ mod inner {
             token: None,
             token_property: None,
             idle_timeout: None,
-            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
             pin: None,
             launch: None,
         }
@@ -146,7 +146,8 @@ mod inner {
             ..Default::default()
         }));
         client.push_reply(operation_ok());
-        let next = run_handshake(&client, 10, Duration::from_secs(1)).expect("handshake");
+        let next = run_handshake(&client, 10, CallDeadline::after(Duration::from_secs(1)))
+            .expect("handshake");
         assert_eq!(next, 12);
         let requests = client.requests();
         assert_eq!(requests.len(), 2);

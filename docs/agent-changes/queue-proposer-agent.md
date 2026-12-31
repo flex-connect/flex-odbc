@@ -2,12 +2,13 @@
 
 - Target: `.claude/agents/queue-proposer.md` (new) and
   `.claude/agents/queue-planner.md` (delete)
-- Status: open; apply after this PR merges and both lanes are quiet
-  (`docs/deferred.md`, task queue tooling, 2026-12-12). Refreshed against the
-  current tree on 2026-12-18: the wrapper contract matches
-  `scripts/queue-proposer.ps1` (the agent prints one fenced `json` proposal and
-  writes no file; the wrapper writes the proposal under
-  `.local/queue/proposals/`).
+- Status: applied 2026-12-24 by the main session (PR #966, `f0b016e1`):
+  `.claude/agents/queue-proposer.md` exists and `.claude/agents/queue-planner.md`
+  is deleted. The applied brief has since been revised (2026-12-30, #1112 and
+  #1148); the block below is the applied text as of #1068, not the current tree.
+  The wrapper contract matches `scripts/queue-proposer.ps1` (the agent prints
+  one fenced `json` proposal and writes no file; the wrapper writes the
+  proposal under `.local/queue/proposals/`).
 - Contract: `docs/queue-lanes.md` ("Queue proposer", "Proposals") and
   `scripts/queue-proposer.ps1`.
 - Why: the planner writes the live queue directly and takes the lock. The

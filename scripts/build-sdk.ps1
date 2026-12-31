@@ -600,7 +600,6 @@ function New-DriverValueMap {
         [string]$TransportTlsCert = '',
         [string]$TransportTlsKey = '',
         [string]$TransportIdleTimeoutMs = '',
-        [string]$TransportMaxCallMs = '',
         [string]$SidecarLaunchExecutable,
         [string]$SidecarLaunchArgs,
         [uint64]$SidecarLaunchTimeoutMs,
@@ -640,9 +639,6 @@ function New-DriverValueMap {
         if (-not [string]::IsNullOrWhiteSpace($TransportIdleTimeoutMs)) {
             $values['TransportIdleTimeoutMs'] = $TransportIdleTimeoutMs
         }
-        if (-not [string]::IsNullOrWhiteSpace($TransportMaxCallMs)) {
-            $values['TransportMaxCallMs'] = $TransportMaxCallMs
-        }
     }
     return $values
 }
@@ -654,12 +650,12 @@ function Get-DriverValueRemovals {
     param([switch]$LaunchMode)
     $common = @(
         'SidecarCommand', 'TransportType', 'IpcTimeoutMs', 'TransportTlsCa', 'SidecarLaunch',
-        'TransportTlsServerName', 'TransportIdleTimeoutMs'
+        'TransportTlsServerName', 'TransportIdleTimeoutMs', 'TransportMaxCallMs'
     )
     if ($LaunchMode) {
         return @($common + @(
                 'TransportEndpoint', 'TransportTokenFile',
-                'TransportTlsCert', 'TransportTlsKey', 'TransportMaxCallMs'
+                'TransportTlsCert', 'TransportTlsKey'
             ))
     }
     return @($common + @('SidecarLaunchExecutable', 'SidecarLaunchArgs', 'SidecarLaunchTimeoutMs', 'SidecarIdleTimeoutMs'))
