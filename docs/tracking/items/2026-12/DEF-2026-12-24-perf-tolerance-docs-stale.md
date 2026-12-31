@@ -2,13 +2,13 @@
 id: DEF-2026-12-24-perf-tolerance-docs-stale
 kind: def
 state: resolved
-status_text: resolved (2026-12-24, task perf-tolerance-docs-stale)
+status_text: resolved (2026-12-24, task perf-tolerance-docs-stale, PR #964)
 title: other perf specs and ADR 0016 still state the old 50%/30% p95 tolerance
 date: 2026-12-24
 track: docs
 order: 9
 source: docs/deferred/archive/2026-12.md
-updated: 2026-12-27
+updated: 2026-12-31
 ---
 
 - Function: docs
@@ -24,6 +24,7 @@ updated: 2026-12-27
   target; the other specs and the ADR should state the same default.
 - Needed: refresh the stale tolerance statements in the two specs and amend
   ADR 0016 §4/§8; out of scope for `perf-measurement-integrity`.
+- PR: #964
 - Resolved (2026-12-24, perf-tolerance-docs-stale): `java-sidecar-perf-target.md`
   and `perf-dm-nightly.md` now state the shared 200% default p95 tolerance with
   the per-phase `tolerance_percent` override (and the checked-in `java-h2.json`

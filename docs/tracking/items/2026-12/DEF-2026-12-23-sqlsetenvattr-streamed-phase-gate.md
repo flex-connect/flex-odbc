@@ -2,13 +2,13 @@
 id: DEF-2026-12-23-sqlsetenvattr-streamed-phase-gate
 kind: def
 state: resolved
-status_text: resolved (2026-12-24, data-at-execution-phase-gaps)
+status_text: resolved (2026-12-24, data-at-execution-phase-gaps, PR #959)
 title: `SQLSetEnvAttr` is not gated while a streamed output parameter is available
 date: 2026-12-23
 track: odbc
 order: 20
 source: docs/deferred/archive/2026-12.md
-updated: 2026-12-27
+updated: 2026-12-31
 ---
 
 - Function: SQLSetEnvAttr
@@ -27,6 +27,7 @@ updated: 2026-12-27
   host currently allows it — `SQL_ATTR_OUTPUT_NTS` succeeds,
   `SQL_ATTR_ODBC_VERSION` fails `HY010` only because connections exist,
   `SQL_ATTR_CP_MATCH` is `HYC00`.
+- PR: #959
 - Resolved (2026-12-24, data-at-execution-phase-gaps): `SQLSetEnvAttr` returns
   `SQL_ERROR`/`HY010` on the environment handle while any live statement under
   any connection of the environment is in the streamed-output phase

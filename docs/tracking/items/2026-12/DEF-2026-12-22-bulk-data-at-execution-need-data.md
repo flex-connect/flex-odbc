@@ -2,13 +2,13 @@
 id: DEF-2026-12-22-bulk-data-at-execution-need-data
 kind: def
 state: resolved
-status_text: resolved (2026-12-24, data-at-execution-phase-gaps)
+status_text: resolved (2026-12-24, data-at-execution-phase-gaps, PR #959)
 title: `SQLBulkOperations`/`SQLSetPos` data-at-execution columns return `HYC00` instead of `SQL_NEED_DATA`
 date: 2026-12-22
 track: odbc
 order: 22
 source: docs/deferred/archive/2026-12.md
-updated: 2026-12-27
+updated: 2026-12-31
 ---
 
 - Function: SQLBulkOperations, SQLSetPos
@@ -25,6 +25,7 @@ updated: 2026-12-27
 - Needed: a follow-up implementing the column data-at-execution flow
   (`SQLParamData`/`SQLPutData` for columns) for `SQLBulkOperations` and
   `SQLSetPos`; until then this is a documented deviation.
+- PR: #959
 - Resolved (2026-12-24, data-at-execution-phase-gaps): the host implements the
   column data-at-execution flow for `SQLBulkOperations` (`SQL_ADD`,
   `SQL_UPDATE_BY_BOOKMARK`) and `SQLSetPos` (single-row and multirow

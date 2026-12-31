@@ -2,13 +2,13 @@
 id: DEF-2026-12-23-sqlbulkoperations-numeric-ard-precision
 kind: def
 state: resolved
-status_text: resolved (2026-12-24, task bound-column-ard-precision-overrides)
+status_text: resolved (2026-12-24, task bound-column-ard-precision-overrides, PR #955)
 title: SQLBulkOperations bound-column `SQL_C_NUMERIC` input ignores the ARD precision and scale
 date: 2026-12-23
 track: odbc
 order: 19
 source: docs/deferred/archive/2026-12.md
-updated: 2026-12-27
+updated: 2026-12-31
 ---
 
 - Function: SQLBulkOperations
@@ -21,3 +21,5 @@ updated: 2026-12-27
   bound-column input, matching `SQLSetPos` UPDATE.
 - Needed: read the ARD precision and scale in the `SQLBulkOperations`
   bound-column path and add host-local tests; no capture or replay change.
+- Task: bound-column-ard-precision-overrides
+- PR: #955

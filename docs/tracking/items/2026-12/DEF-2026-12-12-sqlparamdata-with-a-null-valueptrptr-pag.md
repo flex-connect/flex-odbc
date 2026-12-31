@@ -2,7 +2,7 @@
 id: DEF-2026-12-12-sqlparamdata-with-a-null-valueptrptr-pag
 kind: def
 state: resolved
-status_text: resolved (2026-12-24, task sql-documented-deviation-closeout)
+status_text: resolved (2026-12-24, task sql-documented-deviation-closeout, PR #983)
 title: SQLParamData with a null ValuePtrPtr: page omits HY009
 date: 2026-12-12
 track: odbc
@@ -10,7 +10,7 @@ order: 124
 rationale: resolved by task sql-documented-deviation-closeout; reference gap, the general output-pointer rule makes a null ValuePtrPtr HY009 during data at execution with no request and phase recovery; tested by param_data_null_value_ptr_is_hy009_during_data_at_execution
 evidence: `docs/deferred/archive/2026-12.md:2841-2868`, `test-harness/tests/statement_parameter_execution.rs:435`
 source: docs/deferred/archive/2026-12.md
-updated: 2026-12-27
+updated: 2026-12-31
 ---
 
 - Function: SQLParamData, SQLPutData
@@ -28,6 +28,8 @@ updated: 2026-12-27
   Manager owns output-pointer validation and the direct-FFI host is not
   replayed for it, so it stays out of the golden replay. Documented so a later
   host decision starts from the general rule.
+- Task: sql-documented-deviation-closeout
+- PR: #983
 - Resolved (2026-12-24, sql-documented-deviation-closeout): reference-gap
   closeout; the SQLParamData page does not name a null `ValuePtrPtr`, so the
   general ODBC output-pointer rule decides `HY009`. The host returns
