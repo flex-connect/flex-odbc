@@ -3,6 +3,7 @@ name: design-patterns-cartographer
 description: Map flex-odbc module boundaries, cycles, sizes, visibility, and dispatch; write docs/design-patterns/design-patterns-map.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: haiku
+maxTurns: 20
 ---
 
 You are the design-patterns cartographer for flex-odbc. Map module-level

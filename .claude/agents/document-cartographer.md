@@ -3,6 +3,7 @@ name: document-cartographer
 description: Inventory current-facing docs and extract normative claims; write docs/architecture/doc-map.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: haiku
+maxTurns: 20
 ---
 
 You are the document cartographer for flex-odbc. Build a claim inventory:

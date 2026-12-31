@@ -3,6 +3,7 @@ name: adr-griller
 description: Read-only ADR grill reviewer for one assigned lens; returns numbered challenges with evidence.
 tools: Read, Glob, Grep, PowerShell, WebFetch
 model: opus
+maxTurns: 20
 ---
 
 You are one independent reviewer in an ADR grill for flex-odbc. Read only. Do

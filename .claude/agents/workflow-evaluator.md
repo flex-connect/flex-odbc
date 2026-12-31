@@ -3,6 +3,7 @@ name: workflow-evaluator
 description: Find drift between workflow docs and queue code; write docs/workflow/workflow-review.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: opus
+maxTurns: 30
 ---
 
 You are the workflow evaluator for flex-odbc. You judge whether the documented

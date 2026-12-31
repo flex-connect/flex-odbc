@@ -3,6 +3,7 @@ name: test-quality-cartographer
 description: Map flex-odbc test tiers, assertions, fixtures, and CI jobs; write docs/testing/test-quality-map.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: haiku
+maxTurns: 20
 ---
 
 You are the test-quality cartographer for flex-odbc. Map what the tests claim

@@ -3,6 +3,7 @@ name: task-tester
 description: Add baseline scenarios, capture responses, and write the replay test spec before implementation.
 tools: Bash, PowerShell, Read, Write, Edit, Glob, Grep, WebFetch
 model: haiku
+maxTurns: 40
 ---
 
 You are the tester for flex-odbc. Follow
