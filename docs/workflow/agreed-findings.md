@@ -26,8 +26,9 @@ roles, opened by the operator.
   evaluator rebuttal and no second round were needed
 - Counts: **12 accepted, 0 rejected, 0 disputed, 0 withdrawn** (12 new this
   run)
-- Cumulative: **2 carried open (W7, W9), 8 closed this run (W1–W6, W8, W10;
-  W5 closed with residual tracked as W9/W21), 12 new (W11–W22), 0 disputed**
+- Cumulative: **1 carried open (W9), 8 closed this run (W1–W6, W8, W10;
+  W5 closed with residual tracked as W9/W21), 12 new (W11–W22), 0 disputed;
+  W7 closed 2026-12-30 by task W7**
 - Prior G7 intake re-verified: G7-22, G7-1, G7-23 still open (see Grok review
   intake)
 - Grok review reconciliation (2026-12-27): `.local/grok-reviews/07-agentic-ai-workflow-review.md`
@@ -293,17 +294,19 @@ through the normal roles; this task does not queue follow-ups (the dependent
   or remove it from `docs/queue-lanes.md:867-870`.
 - Scope: one PR (event-table docs, plus an emit-or-remove decision in
   `scripts/queue-runner.ps1` if chosen).
-- Status: still open (partial; run 2 re-verified: `pr-conflict-unverified` added
-  at `docs/queue-progress.md:126` and `blocked` both at `:144`; remaining:
-  `sub-item-excluded` absent from the table (`scripts/queue-control.ps1:1154`;
-  `docs/queue-lanes.md:719`), `runner-reloaded` has no producer
-  (`scripts/queue-runner/task-state.ps1:379`), `implemented`/`reviewed`
-  mappings have no writer (`scripts/queue-runner/task-state.ps1:79-80`),
-  `Block-Exhausted` writes no `blocked` event
-  (`scripts/queue-runner/lane-loop.ps1:130-141`)).
-- Queued as: `wf-w7-event-table-sync` (branch `feat/event-table-sync`,
-  lane 2); the task chooses the docs-only reconcile (remove the writerless
-  event) rather than adding a code writer.
+- Status: fixed (2026-12-30, task W7): `docs/queue-progress.md` adds the
+  `sub-item-excluded` row (queue-control `-ExcludeSubItem`, operator/ready),
+  the `implemented`/`reviewed` rows (architect `-Checkpoint` stage
+  transitions), and the `codeowners-merge-refused`, `fixture-freeze-blocked`,
+  and `reviewer-tree-violation` rows; documents the reader-only legacy
+  `runner-reloaded` boundary; and confirms the `blocked` row covers the
+  attempts-exhausted status-only block (`Block-Exhausted`, stale-claim
+  reclaim, `Set-TaskFailure`, and the delivery failure path).
+  `docs/queue-lanes.md` notes the legacy `runner-reloaded` boundary in the
+  identical-delivery guard. No code change.
+- Queued as: task W7 (branch `feat/w7-event-table-residual`, lane 2); the task
+  chooses the docs-only reconcile (remove the writerless event) rather than
+  adding a code writer.
 
 ### W8 — low — §10.2 validating-command list omits `-SelfTestRebalance`
 
@@ -774,13 +777,12 @@ candidates); they were not findings.
 ## Suggested order
 
 Ranked by risk to the workflow (a broken invariant or trust boundary first).
-Closed findings (W1–W6, W8, W10–W15, W18, W19, W21, W22, W25) are omitted; W5's residual is W9.
+Closed findings (W1–W6, W7, W8, W10–W15, W18, W19, W21, W22, W25) are omitted; W5's residual is W9.
 
-1. W7 — event table drift (still open; partial).
-2. W9 — stale apply-record anchors (still open).
-3. W16 — display state says triaging after triage is settled.
-4. W17 — event-log mappings missing for four events.
-5. W20 — agent file describes the wrong follow-up mode.
+1. W9 — stale apply-record anchors (still open).
+2. W16 — display state says triaging after triage is settled.
+3. W17 — event-log mappings missing for four events.
+4. W20 — agent file describes the wrong follow-up mode.
 
 ## Grok review intake (2026-12-18)
 
@@ -1342,7 +1344,7 @@ other than W5 and W11.
 | W3 | medium | `repair` preconditions documented but not enforced (fixed) | none — ours-only |
 | W4 | medium | Documented denylist entries missing from `--disallowedTools` (fixed) | none — ours-only |
 | W6 | low | `-Unblock` has no status or claim guard (fixed) | none — ours-only |
-| W7 | low | Event table incomplete and a documented event has no writer (open) | none — ours-only |
+| W7 | low | Event table incomplete and a documented event has no writer (fixed) | none — ours-only |
 | W8 | low | §10.2 validating-command list omits `-SelfTestRebalance` (fixed) | none — ours-only |
 | W9 | low | Pending `.claude/` apply-record anchors are stale (open) | H2 notes the draft is open; not the stale anchors |
 | W10 | low | `tooling` refusal is not negation-aware (fixed) | none — ours-only |

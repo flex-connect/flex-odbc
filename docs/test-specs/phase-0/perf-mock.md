@@ -2229,3 +2229,144 @@ bound is missed, report and do not loosen the bound.
   tooling (`replay: none`, `portability: host`). All run green in their own
   binary before and after implementation; the acceptance benchmark is the
   three-run release measurement above. No deviation entry is added.
+
+## Fetch/get-data fixed per-call cost (G2-3)
+
+This section covers queued task G2-3 (`docs/tracking/items/2026-12/G2-3.md`).
+It is a **host-local performance verification/closure** task, not an ODBC
+function capture: there is no SQL Server scenario, no `ScenarioDefinition`, no
+`REQUIRED_SCENARIOS` change, no baseline JSON, no `PENDING_REPLAY` change, and
+no change under `tools/sqlserver-baseline/` or `test-data/expected/`. It adds
+no ODBC entrypoint, return code, or SQLSTATE, so it has no reference digest and
+the coder fetches no reference page. The governing documents are
+`docs/performance/agreed-findings.md` (G2-3),
+`docs/test-specs/phase-10/read-path-cost.md` Part 1, and this section.
+
+### Finding, verified against the current tree
+
+The G2-3 fix shape is already present on `main` from #748 and #912/ADR 0024.
+This task verifies and closes it; the only missing artifact is the one-lookup
+unit test. The four fix-shape parts, verified at branch base `3e5420a8`:
+
+- **Registry lock and identity hasher.** `sdk/src/odbc/handles/registry.rs`:
+  `TokenHasher` (identity hasher over token `usize`s), `TokenMap`/`TokenSet`
+  aliases (`HashMap<usize, V, BuildHasherDefault<TokenHasher>>`),
+  `struct Registry`, and `static REGISTRY: OnceLock<RwLock<Registry>>`; lookups
+  go through `get_dbc` and `get_stmt`.
+- **One lookup and parent traversal.** `sdk/src/odbc/ffi/common.rs`:
+  `StmtCtx::resolve` calls `handles::get_stmt(stmt_id)` once and takes the
+  connection by parent traversal via `Arc::clone(stmt.connection())`
+  (`Statement::connection` in `sdk/src/odbc/handles/statement.rs`) instead of a
+  second registry lookup. ADR 0024 removed `get_stmt_and_dbc`;
+  `StmtCtx::resolve` is the single lookup site. Do not re-add
+  `get_stmt_and_dbc`. `StmtCtx::resolve_connected` applies the connected-state
+  check on top of the resolved context.
+- **One header snapshot.** `sdk/src/odbc/handles/descriptor.rs`:
+  `Descriptor::header_snapshot` reads `array_size`, `bind_type`, and
+  `bind_offset_ptr` under one header lock and returns `HeaderSnapshot`
+  (`sdk/src/odbc/descriptor/mod.rs`). `FetchPlan::new`
+  (`sdk/src/odbc/stmt/fetch.rs`) takes it once per fetch.
+- **Scratch reuse.** `sdk/src/odbc/result_set.rs` `FetchScratch` holds the
+  reusable outcomes/statuses/marks buffers; `sdk/src/odbc/handles/statement.rs`
+  exposes `fetch_scratch_snapshot`, `take_fetch_scratch`, and
+  `restore_fetch_scratch`; `sdk/src/odbc/stmt/fetch.rs` `FetchScratchGuard`
+  takes the scratch for a fetch and restores it on every return path, including
+  errors.
+
+Existing tests already pin the snapshot and scratch parts:
+`header_snapshot_reads_the_three_fetch_fields` in
+`sdk/src/odbc/descriptor/tests/header.rs`, and
+`a_one_row_fetch_reuses_the_scratch_buffers` and
+`a_bound_fetch_reuses_the_binding_buffer` in
+`sdk/src/odbc/ffi/statement/mod.rs`. They must stay green.
+
+Missing: a unit test for the one-lookup path. The old
+`registry_one_lock_lookup` test was removed together with `get_stmt_and_dbc`
+in #912.
+
+### Decision
+
+Closure task: add the missing one-lookup regression test; make no production
+change. Do not re-add `get_stmt_and_dbc`, do not change the registry, the
+header snapshot, or the scratch buffers. If the new test exposes a defect,
+report it to the architect rather than altering the fix shape here.
+
+### Tests the coder must add or update
+
+| Test | Kind | Assertion |
+| --- | --- | --- |
+| new: `stmt_ctx_resolves_statement_and_connection_in_one_lookup` | unit (`sdk/src/odbc/ffi/statement/mod.rs` tests, next to `a_one_row_fetch_reuses_the_scratch_buffers`) | Build a live connected statement with `connected_statement()`. `StmtCtx::resolve(handles::to_handle(stmt.get()))` is `Ok(ctx)`: `ctx.stmt_id == stmt`; `Arc::ptr_eq(&ctx.stmt, &handles::get_stmt(stmt).expect("stmt"))`; `Arc::ptr_eq(&ctx.dbc, &handles::get_dbc(dbc).expect("dbc"))`; and `Arc::ptr_eq(&ctx.dbc, ctx.stmt.connection())`, so the returned connection is the registry's DBC object obtained through the statement's parent `Arc`, not a second lookup. A DBC token (`handles::to_handle(dbc.get())`) returns `Err(SQL_INVALID_HANDLE)`. After `handles::free(SQL_HANDLE_STMT, …)` the stale statement token returns `Err(SQL_INVALID_HANDLE)`. Free the connection and environment at the end. This is a regression guard on the public contract (the returned Arcs are the registered objects); the single-lookup property is pinned by `StmtCtx::resolve` taking the connection from `stmt.connection()` (`handles::get_stmt` is the only lookup in the path), so the test is green on the current tree and goes red if a second lookup site or a distinct connection Arc is introduced. |
+| existing `header_snapshot_reads_the_three_fetch_fields` (`sdk/src/odbc/descriptor/tests/header.rs`) | unit | unchanged and green; one header lock yields `array_size`/`bind_type`/`bind_offset_ptr` |
+| existing `a_one_row_fetch_reuses_the_scratch_buffers`, `a_bound_fetch_reuses_the_binding_buffer` (`sdk/src/odbc/ffi/statement/mod.rs`) | unit | unchanged and green; outcome/status/marks and binding buffers keep capacity and address across fetches |
+| existing `disconnected_connection_with_live_statement_is_invalid_handle` (`sdk/src/odbc/ffi/common.rs` tests) | unit | unchanged and green; `StmtCtx::resolve_connected` still rejects a disconnected connection |
+| affected harness binaries: `statement_fetch`, `statement_get_data`, `statement_extended_fetch`, `statement_static_cursor`, `statement_set_pos`, `statement_bookmarks`, `statement_attributes`, `fetch_call_cost` | integration | unchanged and green; no observable behavior change |
+
+Run `cargo test -q -p flex-odbc --lib -- --test-threads=1` and the harness
+binaries above before and after; all stay green. `tools/perf` is not changed.
+
+### Behavior-preservation contract
+
+No observable behavior changes. In particular:
+
+- No return code, SQLSTATE, indicator, row-status value, or wire message/
+  field changes; the host sends exactly the same requests.
+- ADR 0002 invariant stays true: the registry lock is released before the
+  caller takes any object lock or does I/O.
+- ADR 0024 stays in force: `StmtCtx::resolve` is the single lookup site and
+  takes the connection from `stmt.connection()`; do not re-add
+  `get_stmt_and_dbc`.
+- P13 scope stays out: the row clone removal (already in place and must stay)
+  and the `bound_columns` cache are not touched by G2-3.
+- `HeaderSnapshot` is still taken once per fetch, and `FetchScratch` is still
+  restored on every fetch return path.
+
+### Measurement (report-only)
+
+After the test lands, record the two phases (report-only against the 50%
+tolerance; no merge gate):
+
+```powershell
+cargo run --locked -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --out target/perf/g2-fetch-call-after.json
+cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out target/perf/g2-fetch-call-mock-after.json
+```
+
+Report `local.bindcol.fetch` p50 from the first output and
+`mock.scan.getdata.call` p50 from the second. Checked-in release baselines for
+context: `tools/perf/baselines/local-release.json` (`local.bindcol.fetch` p50
+2,500 ns, p95 2,600 ns) and `tools/perf/baselines/mock-release.json`
+(`mock.scan.getdata.call` p50 2,800 ns, p95 5,800 ns). This is report-only: do
+not loosen or add a bound, and do not gate the merge on the numbers.
+
+### Docs and one-PR scope
+
+- `docs/test-specs/phase-0/perf-mock.md`: this section (the tester's fixture
+  commit stays docs-only).
+- `sdk/src/odbc/ffi/statement/mod.rs`: the new unit test only. No production
+  code change expected.
+- `docs/performance/agreed-findings.md`: the coder updates the G2-3 status and
+  record (verified current-tree evidence, the new unit test, the two reported
+  p50 values, and the note that ADR 0024 replaced `get_stmt_and_dbc` with
+  `StmtCtx::resolve`).
+- `docs/tracking/items/2026-12/G2-3.md` is closed and
+  `docs/tracking/items.csv` regenerated by the architect, not the coder.
+- No `docs/test-specs/phase-10/read-path-cost.md` change, no `tools/perf`
+  change, no baseline hand-edit, no `test-data/expected/` change, no
+  `tools/sqlserver-baseline/` change, no `sdk/abi-tests` change, no `.claude/`
+  change, and no `docs/deferred.md` / `docs/deferred/open.md` change.
+
+### Replay plan
+
+- No `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no baseline JSON, no
+  `PENDING_REPLAY` change, no `docs/deferred.md` change: there is no captured
+  ODBC behavior in this task and scenario `replay`/`portability` classification
+  does not apply.
+- Classification: the new unit test and every affected test are host-only
+  (`replay: none`, `portability: host`). All run green in their own binary; the
+  two measurements above are report-only. No deviation entry is added.
+
+### Conflicts / pending
+
+- None. The tracking item's `action` text still names `get_stmt_and_dbc`;
+  ADR 0024 replaced it with `StmtCtx::resolve` (one lookup plus parent
+  traversal). The closure record notes this documentation-only drift; no
+  behavior change.

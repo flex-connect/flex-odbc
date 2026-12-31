@@ -198,8 +198,8 @@ cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 
 | P14 | low, resolved 2026-12-24 | **fixed** | `docs/adr/0016-performance-benchmarking.md:190` reads "The gate runs `--local` and `--target mock --dll <path>` separately." |
 | P15 | medium, queued; no Resolved line in the prior ledger | **fixed (closed this run)** | `mock.convert.query` p50 37,476,000 ns, p95 51,503,700 ns, spread 1.31×; `mock.convert.page` p50 12,731,300 ns, p95 16,077,000 ns, spread 1.55×; phases exist (`tools/perf/src/mock/convert.rs:23`, `mock/mod.rs:47-48`). |
 
-G2 intake items re-verified: G2-1, G2-2, G2-4, G2-X1..G2-X4 fixed; G2-3
-partially fixed (`get_stmt_and_dbc` one-lookup part remains open; not a P ID).
+G2 intake items re-verified: G2-1, G2-2, G2-3, G2-4, G2-X1..G2-X4 fixed;
+G2-3 closed by the one-lookup regression test and current-tree verification.
 
 ## Accepted
 
@@ -1736,6 +1736,24 @@ up.
   `local.bindcol.fetch` p50, report-only against the 50 % tolerance, plus a
   unit test for the one-lookup and one-snapshot paths. Run
   `cargo run --locked -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --out target/perf/g2-fetch-call-after.json`.
+- **Resolved.** Verified on the current tree (fix shape landed in #748 and
+  #912/ADR 0024): `TokenHasher` and `TokenMap`/`TokenSet` under an
+  `OnceLock<RwLock<Registry>>` (`sdk/src/odbc/handles/registry.rs:49,69,195`);
+  `StmtCtx::resolve` does one `handles::get_stmt` lookup and takes the
+  connection from `stmt.connection()` (`sdk/src/odbc/ffi/common.rs:105`,
+  `sdk/src/odbc/handles/statement.rs:1074`; ADR 0024 replaced
+  `get_stmt_and_dbc`); `Descriptor::header_snapshot`
+  (`sdk/src/odbc/handles/descriptor.rs:336`); `FetchScratch` reuse
+  (`sdk/src/odbc/result_set.rs:2305`,
+  `sdk/src/odbc/handles/statement.rs:1272-1298`,
+  `sdk/src/odbc/stmt/fetch.rs:267`). Added the one-lookup regression test
+  `stmt_ctx_resolves_statement_and_connection_in_one_lookup`
+  (`sdk/src/odbc/ffi/statement/mod.rs`);
+  `header_snapshot_reads_the_three_fetch_fields` and
+  `a_one_row_fetch_reuses_the_scratch_buffers` stay green. Report-only debug
+  measurement (`--iterations 30 --warmup 5`): `local.bindcol.fetch` p50
+  24,500 ns (release baseline 2,500 ns); `mock.scan.getdata.call` p50 4,000 ns
+  (release baseline 2,800 ns). No production code change.
 
 ### G2-4 — low — Keep the `SQLGetData` part-read cache when `BufferLength` changes
 
@@ -2023,7 +2041,7 @@ Consolidation note (scheduler, 2026-12-16): after the owner asked for fewer gate
 | M1 | A-2, R-1, G2 intake 2.2 | By design / needs an ADR (ADR 0002 §6). |
 | M2 | R-6, G2 intake 2.3 | Rejected as a finding (protocol change is an ADR); shape documented. |
 | M4 | P16 | Matched; P16 open. |
-| M5 | G2-3 | Partially fixed; the `get_stmt_and_dbc` one-lookup part remains open (not a P ID). Grok adds the trace-wrapper lookup, bindings `Vec`, and cursor checkout locks. |
+| M5 | G2-3 | Resolved; the one-lookup part is complete via `StmtCtx::resolve` (ADR 0024 replaced `get_stmt_and_dbc`), with the registry `RwLock`/`TokenHasher`, header snapshot, and scratch reuse verified. Grok adds the trace-wrapper lookup, bindings `Vec`, and cursor checkout locks. |
 | M6 | G2 intake 4.2 | Needs an ADR (ADR 0002 §3). |
 | Minor 1 | G2 intake 1.1 | Partly fixed; unmeasurable today. |
 | Minor 2 | G2 intake 1.3 | Mostly fixed; SQL text clones remain; unmeasurable today. |

@@ -1555,6 +1555,47 @@ mod tests {
         free_connected_statement(env, dbc, stmt);
     }
 
+    /// `StmtCtx::resolve` takes the statement and its connection from one
+    /// registry lookup: the returned connection is the statement's parent
+    /// `Arc`, not a second lookup, and a DBC or freed statement token is
+    /// rejected.
+    #[test]
+    fn stmt_ctx_resolves_statement_and_connection_in_one_lookup() {
+        let (env, dbc, stmt) = connected_statement();
+
+        let ctx = StmtCtx::resolve(handles::to_handle(stmt.get())).expect("ctx");
+        assert_eq!(ctx.stmt_id, stmt);
+        assert!(Arc::ptr_eq(
+            &ctx.stmt,
+            &handles::get_stmt(stmt).expect("stmt")
+        ));
+        assert!(Arc::ptr_eq(&ctx.dbc, &handles::get_dbc(dbc).expect("dbc")));
+        assert!(Arc::ptr_eq(&ctx.dbc, ctx.stmt.connection()));
+
+        assert_eq!(
+            StmtCtx::resolve(handles::to_handle(dbc.get())).err(),
+            Some(SQL_INVALID_HANDLE)
+        );
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            StmtCtx::resolve(handles::to_handle(stmt.get())).err(),
+            Some(SQL_INVALID_HANDLE)
+        );
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+
     /// The per-fetch bound-column list is reused across fetches, including
     /// after a failed fetch restores it.
     #[test]
