@@ -483,6 +483,58 @@ public class RequestRouterTests
     }
 
     [Fact]
+    public void DispatchesGetTypeInfoAsUnsupportedWithoutClosing()
+    {
+        CsvBackend backend = FixtureData.Backend();
+        ulong connectionId = backend.AllocConnect().ConnectionId;
+        Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+        var request = new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = 24,
+            GetTypeInfo = new GetTypeInfoRequest
+            {
+                ConnectionId = connectionId,
+                StatementId = 1,
+                DataType = 0,
+            },
+        };
+
+        RoutingResult result = RequestRouter.Route(request, backend);
+
+        Assert.False(result.Close);
+        Assert.Equal(Response.BodyOneofCase.Operation, result.Response.BodyCase);
+        Assert.False(result.Response.Operation.Success);
+        Assert.Equal("HYC00", result.Response.Operation.SqlState);
+    }
+
+    [Fact]
+    public void DispatchesBulkAsUnsupportedWithoutClosing()
+    {
+        CsvBackend backend = FixtureData.Backend();
+        ulong connectionId = backend.AllocConnect().ConnectionId;
+        Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+        var request = new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = 25,
+            Bulk = new BulkRequest
+            {
+                ConnectionId = connectionId,
+                StatementId = 1,
+                Operation = BulkOperation.Add,
+            },
+        };
+
+        RoutingResult result = RequestRouter.Route(request, backend);
+
+        Assert.False(result.Close);
+        Assert.Equal(Response.BodyOneofCase.Operation, result.Response.BodyCase);
+        Assert.False(result.Response.Operation.Success);
+        Assert.Equal("HYC00", result.Response.Operation.SqlState);
+    }
+
+    [Fact]
     public void DispatchesGetInfo()
     {
         CsvBackend backend = FixtureData.Backend();
@@ -664,6 +716,24 @@ public class RequestRouterTests
                         InfoType = 17,
                     },
                 }, Response.BodyOneofCase.GetInfo, false),
+            ("get_type_info", new Request
+                {
+                    GetTypeInfo = new GetTypeInfoRequest
+                    {
+                        ConnectionId = connectionId,
+                        StatementId = 14,
+                        DataType = 0,
+                    },
+                }, Response.BodyOneofCase.Operation, false),
+            ("bulk", new Request
+                {
+                    Bulk = new BulkRequest
+                    {
+                        ConnectionId = connectionId,
+                        StatementId = 14,
+                        Operation = BulkOperation.Add,
+                    },
+                }, Response.BodyOneofCase.Operation, false),
             ("get_tables", new Request
                 {
                     GetTables = new GetTablesRequest

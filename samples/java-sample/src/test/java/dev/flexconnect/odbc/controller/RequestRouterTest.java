@@ -6,6 +6,8 @@ import dev.flexconnect.odbc.proto.AllocEnvRequest;
 import dev.flexconnect.odbc.proto.AuthConfigRequest;
 import dev.flexconnect.odbc.proto.AuthMaterial;
 import dev.flexconnect.odbc.proto.AuthMethod;
+import dev.flexconnect.odbc.proto.BulkOperation;
+import dev.flexconnect.odbc.proto.BulkRequest;
 import dev.flexconnect.odbc.proto.CancelRequest;
 import dev.flexconnect.odbc.proto.Cell;
 import dev.flexconnect.odbc.proto.CertificateAuth;
@@ -30,6 +32,7 @@ import dev.flexconnect.odbc.proto.GetSpecialColumnsRequest;
 import dev.flexconnect.odbc.proto.GetStatisticsRequest;
 import dev.flexconnect.odbc.proto.GetTablePrivilegesRequest;
 import dev.flexconnect.odbc.proto.GetTablesRequest;
+import dev.flexconnect.odbc.proto.GetTypeInfoRequest;
 import dev.flexconnect.odbc.proto.HelloRequest;
 import dev.flexconnect.odbc.proto.IntegratedAuth;
 import dev.flexconnect.odbc.proto.MoreResultsRequest;
@@ -403,6 +406,50 @@ class RequestRouterTest {
     }
 
     @Test
+    void dispatchesGetTypeInfoAsUnsupportedWithoutClosing() {
+        H2Backend backend = TestData.backend();
+        long connectionId = backend.allocConnect().getConnectionId();
+        assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
+        Request request = Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(24)
+            .setGetTypeInfo(GetTypeInfoRequest.newBuilder()
+                .setConnectionId(connectionId)
+                .setStatementId(1)
+                .setDataType(0))
+            .build();
+
+        RoutingResult result = RequestRouter.route(request, backend);
+
+        assertFalse(result.close());
+        assertEquals(Response.BodyCase.OPERATION, result.response().getBodyCase());
+        assertFalse(result.response().getOperation().getSuccess());
+        assertEquals("HYC00", result.response().getOperation().getSqlState());
+    }
+
+    @Test
+    void dispatchesBulkAsUnsupportedWithoutClosing() {
+        H2Backend backend = TestData.backend();
+        long connectionId = backend.allocConnect().getConnectionId();
+        assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
+        Request request = Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(25)
+            .setBulk(BulkRequest.newBuilder()
+                .setConnectionId(connectionId)
+                .setStatementId(1)
+                .setOperation(BulkOperation.BULK_OPERATION_ADD))
+            .build();
+
+        RoutingResult result = RequestRouter.route(request, backend);
+
+        assertFalse(result.close());
+        assertEquals(Response.BodyCase.OPERATION, result.response().getBodyCase());
+        assertFalse(result.response().getOperation().getSuccess());
+        assertEquals("HYC00", result.response().getOperation().getSqlState());
+    }
+
+    @Test
     void dispatchesGetInfo() {
         H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
@@ -597,6 +644,22 @@ class RequestRouterTest {
                         .setInfoType(17))
                     .build(),
                 Response.BodyCase.GET_INFO, false),
+            new DispatchCase("get_type_info",
+                Request.newBuilder()
+                    .setGetTypeInfo(GetTypeInfoRequest.newBuilder()
+                        .setConnectionId(connectionId)
+                        .setStatementId(14)
+                        .setDataType(0))
+                    .build(),
+                Response.BodyCase.OPERATION, false),
+            new DispatchCase("bulk",
+                Request.newBuilder()
+                    .setBulk(BulkRequest.newBuilder()
+                        .setConnectionId(connectionId)
+                        .setStatementId(14)
+                        .setOperation(BulkOperation.BULK_OPERATION_ADD))
+                    .build(),
+                Response.BodyCase.OPERATION, false),
             new DispatchCase("get_tables",
                 Request.newBuilder()
                     .setGetTables(GetTablesRequest.newBuilder()
