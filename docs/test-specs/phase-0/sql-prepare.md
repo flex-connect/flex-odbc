@@ -541,12 +541,14 @@ fabricates a prepare-time error.
   `test-harness/src/function_baseline_replay.rs`.
 - Assertions: `step_matches` (only the fields in each step's `match` list;
   setup steps skipped).
-- `PENDING_REPLAY` entries this spec adds or removes: **none**. `SQLPrepare`
-  and `SQLExecute` are mapped, the mock sidecar prepares and returns the
-  catalog's result metadata, and the host installs the IRD from the `prepare`
-  reply, so the prepared and execute scenarios replay. The four existing entries
-  (`set_env_attr_invalid_attribute`, `connect_empty_connection_string`,
-  `diag_rec_iteration`, `get_data_null_repeated`) stay.
+- `PENDING_REPLAY` entries this spec adds or removes: removes
+  `prepare_marker_in_quoted_identifiers` (2026-12-31 re-capture; see below).
+  `SQLPrepare` and `SQLExecute` are mapped, the mock sidecar prepares and
+  returns the catalog's result metadata, and the host installs the IRD from the
+  `prepare` reply, so the prepared and execute scenarios replay. The four
+  existing entries (`set_env_attr_invalid_attribute`,
+  `connect_empty_connection_string`, `diag_rec_iteration`,
+  `get_data_null_repeated`) stay.
 
 The flex/dm scenarios never replay: the 24000 cursor-state paths
 (`prepare_after_exec_direct`, `prepare_after_open_cursor`,
@@ -554,29 +556,29 @@ The flex/dm scenarios never replay: the 24000 cursor-state paths
 and `prepare_null_handle`, and the capture-only/server
 `execute_prepared_invalid_sql`.
 
-### Parameter-marker fixture commit (this commit)
+### Parameter-marker fixture commit (historical)
 
 The two call names were added to `KNOWN_CALLS` in
 `test-harness/src/function_baseline_replay.rs` so `catalog_calls_are_known`
-passes; neither `SQLNumParams` nor `SQLDescribeParam` is in `SUPPORTED_CALLS`,
-so the seven marker scenarios are auto-pending solely on those replay mappings.
-No `PENDING_REPLAY` entry is added and the golden
-`replayable_scenarios_are_the_expected_set` list is unchanged.
+passes. Both `SQLNumParams` and `SQLDescribeParam` are now in `SUPPORTED_CALLS`,
+so all seven marker scenarios replay green against the mock and are in the
+golden `replayable_scenarios_are_the_expected_set` list; no `PENDING_REPLAY`
+entry remains for them.
 
 | Scenario | Classification | Outcome |
 |---|---|---|
-| `prepare_one_parameter_marker` | flex / portable | auto-pending: `SQLNumParams` and `SQLDescribeParam` have no replay mapping. |
-| `prepare_many_parameter_markers` | flex / portable | auto-pending: `SQLNumParams` and `SQLDescribeParam` have no replay mapping. |
-| `prepare_marker_in_string_literal` | flex / portable | auto-pending: `SQLNumParams` and `SQLDescribeParam` have no replay mapping. |
+| `prepare_one_parameter_marker` | flex / portable | replays green against the mock. |
+| `prepare_many_parameter_markers` | flex / portable | replays green against the mock. |
+| `prepare_marker_in_string_literal` | flex / portable | replays green against the mock. |
 | `prepare_marker_in_quoted_identifiers` | flex / portable | replays green against the mock with the 2026-12-31 capture; the stale `PENDING_REPLAY` entry from PR #1181 is removed and the scenario joins the golden `replayable_scenarios_are_the_expected_set` list in the same PR. |
-| `prepare_marker_in_line_comment` | flex / portable | auto-pending: `SQLNumParams` and `SQLDescribeParam` have no replay mapping. |
-| `prepare_marker_in_block_comment` | flex / portable | auto-pending: `SQLNumParams` and `SQLDescribeParam` have no replay mapping. |
-| `exec_direct_unbound_parameter_marker` | flex / portable | auto-pending: `SQLNumParams` has no replay mapping (the `SQLExecDirect` step is now the host-local `07002` with no sidecar request). |
+| `prepare_marker_in_line_comment` | flex / portable | replays green against the mock. |
+| `prepare_marker_in_block_comment` | flex / portable | replays green against the mock. |
+| `exec_direct_unbound_parameter_marker` | flex / portable | replays green against the mock (the `SQLExecDirect` step is the host-local `07002` with no sidecar request). |
 
-When the two mappings land, the count scenarios replay against the host's
-marker parser and the mock's `describe_param` records. The describe records are
-data-source-defined, so only `return` is matched; the mock's `VARCHAR(10 * n)`
-nullable convention need not equal SQL Server's `SQL_INTEGER`/`SQL_BIT` records.
+The count scenarios replay against the host's marker parser and the mock's
+`describe_param` records. The describe records are data-source-defined, so only
+`return` is matched; the mock's `VARCHAR(10 * n)` nullable convention need not
+equal SQL Server's `SQL_INTEGER`/`SQL_BIT` records.
 
 ### Quoted-identifier re-capture (2026-12-31)
 
