@@ -12,11 +12,12 @@ the reconciliation section at the end.
 
 - Counts: **2 carried open (S1, S5), 1 closed this run (S2), 4 new (S6–S9),
   2 disputed at intake (S7 resolved 2026-12-30, S9 resolved 2026-12-30), 0
-  withdrawn, 0 rejected; 5 Grok-reconciliation findings (S10–S14: 1 open
-  (S14)).**
-  Cumulative: 14 S-series findings — 2 open (S1, S14), 12 fixed
-  (S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13). Header form: **14 accepted,
-  0 rejected, 0 disputed, 0 withdrawn.**
+  withdrawn, 0 rejected; 5 Grok-reconciliation findings (S10–S14: 0 open;
+  S14 accepted by owner decision 2026-12-31).**
+  Cumulative: 14 S-series findings — 1 open (S1), 12 fixed
+  (S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13), 1 accepted by owner
+  decision (S14). Header form: **14 accepted, 0 rejected, 0 disputed, 0
+  withdrawn.**
 - Owner decisions (2026-12-27): S7 — ADR 0042 replaces the admin-only-tree
   requirement: check the immediate-parent and ancestor directory DACLs with the
   accepted-principal rule (including `TrustedInstaller`), and hold the
@@ -25,6 +26,9 @@ the reconciliation section at the end.
   security-updates setting and record the residual gap. S1 — record #6 and #26
   as documented deviations; operator reads the dismissal metadata; do not widen
   the policy. S5 — run bare `cargo deny check` in CI.
+- Owner decision (2026-12-31): S14 — keep the current Dependabot minor/patch
+  auto-merge policy (owner decision 2026-12-10, PR #392); no workflow change;
+  record the decision and rationale in `docs/security-review.md`.
 - Audit date: 2026-12-26. Base commit: `64fbc701` (HEAD `b04edd78`, branch
   `chore/audit-2026-12-26`).
 - Inputs: `docs/security/security-map.md` (cartographer refresh) and
@@ -132,7 +136,7 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 | S11 | fixed (2026-12-29, task S11) | `sdk/src/setup_engine/provider.rs:277-309` `invoke` holds `check_launch_path_dacl_guard` across `Command::spawn()` and checks `SetupProviderSha256`; `sdk/src/platform/security.rs:108-134` guard; `sdk/src/config.rs:74,94,145,709-712,830-862,1010-1017` pin; tests `config.rs:1647-1775`, `security.rs:757-788`, `provider.rs:781-887` |
 | S12 | fixed (2026-12-28) | `sdk/src/oauth/config.rs:122-163,1842`; fixtures `test-harness/tests/oauth_flows.rs`, `test-harness/tests/auth_wire.rs` |
 | S13 | fixed (2026-12-28) | `sdk/src/transport.rs:623-651,736`; tests `:1316-1472`; fixture `test-harness/tests/read_material_cap.rs` |
-| S14 | open (new) | `.github/workflows/dependabot-auto-merge.yml:20-33`; `.github/dependabot.yml:10-11` |
+| S14 | accepted by owner decision (2026-12-31, task S14) | `docs/security-review.md` "Dependency update policy"; `.github/workflows/dependabot-auto-merge.yml:20-33`; `.github/dependabot.yml:10-11,27-30,46-49` |
 
 ### S1 — low — two dismissed alerts fall outside every approved class
 
@@ -599,8 +603,9 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 - Evidence: `.github/workflows/dependabot-auto-merge.yml:20-33` (the
   `auto-merge` job runs `gh pr merge --auto --squash` for every Dependabot PR);
   `.github/dependabot.yml:10-11` (a green Dependabot PR enables auto-merge and
-  merges once required checks pass); `.github/dependabot.yml:27-30,46-49`
-  (major bumps ignored, so every Dependabot PR is minor or patch).
+  merges once required checks pass); `.github/dependabot.yml:27-30,46-49,64-67,82-85,100-103,118-121`
+  (major bumps ignored for Cargo, NuGet, and Maven; GitHub Actions majors stay
+  enabled at `:7-8,123-137`).
 - Problem: minor and patch dependency updates from Dependabot are auto-merged
   after required checks with no human review. Actions are pinned by SHA and
   `cargo deny` runs, which lowers the risk, but a compromised or malicious
@@ -608,8 +613,13 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 - Smallest proposed fix: require human review for dependency PRs, or restrict
   auto-merge to a narrower class (for example patch-only or a trusted
   allowlist); record the decision in the policy.
-- Scope: one CI/policy PR. Status: **open**.
+- Scope: one CI/policy PR. Status: **accepted by owner decision (2026-12-31,
+  task S14)** — no workflow change.
 - Policy: judgment call (supply-chain lens; review policy).
+- **Decision (2026-12-31, owner).** Keep the current Dependabot minor/patch
+  auto-merge policy (owner decision 2026-12-10, PR #392); no workflow change.
+  Record the decision and rationale in `docs/security-review.md`; close S14 as
+  accepted by decision.
 - From the Grok review reconciliation (Grok 2026-12-24 m9); re-verified at HEAD
   `ea76897d`.
 
@@ -1428,7 +1438,7 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
 | M3 | S11 | Medium | `SetupProvider` exe is spawned with no DACL or SHA-256 check | fixed (2026-12-29, task S11) |
 | m4 | S12 | Low | Token-response reserved-name check omits `id_token` | fixed |
 | m7 | S13 | Low | `read_material` reads token, cert, and key files with no size cap | fixed |
-| m9 | S14 | Low | Dependabot minor/patch updates auto-merge with no human review | open |
+| m9 | S14 | Low | Dependabot minor/patch updates auto-merge with no human review | accepted by owner decision (2026-12-31, task S14) |
 
 ### Ours-only findings (missed by Grok)
 
@@ -1547,8 +1557,9 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
 - **Evidence.** `.github/workflows/dependabot-auto-merge.yml:20-33` (the
   `auto-merge` job runs `gh pr merge --auto --squash` for every Dependabot PR);
   `.github/dependabot.yml:10-11` (a green Dependabot PR enables auto-merge and
-  merges once required checks pass); `.github/dependabot.yml:27-30,46-49`
-  (major bumps ignored, so every Dependabot PR is minor or patch).
+  merges once required checks pass); `.github/dependabot.yml:27-30,46-49,64-67,82-85,100-103,118-121`
+  (major bumps ignored for Cargo, NuGet, and Maven; GitHub Actions majors stay
+  enabled at `:7-8,123-137`).
 - **Trigger.** A Dependabot minor or patch update PR passes the required
   checks.
 - **Consequence.** The update merges with no human review. Actions are pinned
@@ -1560,8 +1571,9 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
   restrict auto-merge to a narrower class (for example patch-only or a trusted
   allowlist); record the decision in the policy.
 - **Scope.** One CI/policy PR.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 m9);
-  re-verified at HEAD `ea76897d`.
+- **Status.** accepted by owner decision (2026-12-31, task S14); rationale in
+  `docs/security-review.md` under "Dependency update policy". From the Grok
+  review reconciliation (Grok 2026-12-24 m9); re-verified at HEAD `ea76897d`.
 
 ### Suggested order (Grok reconciliation)
 
@@ -1570,7 +1582,8 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
 2. **S11** — medium; apply the launch DACL/hash check to `SetupProvider`.
 3. **S12** — low; add `id_token` to the reserved token-response names.
 4. **S13** — low; cap `read_material`.
-5. **S14** — low; decide the Dependabot auto-merge review policy.
+5. **S14** — low; decided 2026-12-31: keep the current Dependabot minor/patch
+   auto-merge policy; no workflow change.
 
 ### Disputes / uncertainties
 
