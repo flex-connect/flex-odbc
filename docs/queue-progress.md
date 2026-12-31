@@ -139,12 +139,19 @@ the capture contributes no row.
 | `architect-repair` | runner | a triage `repair` verdict routed a delivery-stage block back to the architect; `detail` is `architect repair <n>/3: <reason>`; the event may carry `fingerprint`, `tip`, `kind`, `diagnosis`, and `substantive` |
 | `repair-no-fix` | runner | a repair run exited without reaching `reviewed`/`done` (no change committed); the runner blocks the task once with an operator marker instead of retrying the same brief |
 | `operator-fixed` | queue-control | `-MarkReady` recorded that an operator (or the queue monitor's mechanical pre-repair path) fixed the branch outside the queue; `detail` is the operator note (`monitor: re-recorded replayed SHAs after replay onto origin/main` for a replay-induced fixture-freeze block, `monitor: accepted clean branch after reviewer-tree violation` for a clean reviewer-tree block) and the event carries `commit` (the branch tip). The task returns to `pending` at stage `reviewed` so the runner delivers |
+| `sub-item-excluded` | queue-control | `-ExcludeSubItem` removed a sub-item from a grouped task's `closes`; `detail` is `excluded <item-id>: <reason>` or `excluded <item-id>`. The task stays at its stage and the item stays open for a later task |
 | `architect-blocked` | architect | the architect needs a human decision; `detail` is the one-line question. The runner turns a trailing event into an operator block (`operator block: architect needs human input: ...`) |
 | `tooling-fix-queued` | runner | a triage `tooling` verdict queued a `fix/` hotfix task; `detail` names the fix task id and the original task stays blocked |
 | `tooling-fix-merged` | runner | a tooling hotfix merged and its original task was reset to `pending`; `detail` names the fix PR and original task id |
-| `blocked` | queue-control and runner | `-Block` records an operator block; `detail` is `operator: <reason>`. The runner writes it with the same `operator: <reason>` detail when it blocks a task before claiming it (a sensitive `.claude/` deliverable) and when it converts a trailing `architect-blocked` (`operator: architect needs human input: <question>`). An attempts-exhausted block sets `status` only |
+| `blocked` | queue-control and runner | `-Block` records an operator block; `detail` is `operator: <reason>`. The runner writes it with the same `operator: <reason>` detail when it blocks a task before claiming it (a sensitive `.claude/` deliverable) and when it converts a trailing `architect-blocked` (`operator: architect needs human input: <question>`). An attempts-exhausted block (`Block-Exhausted` or a stale-claim reclaim) sets `status` and `last_error` and writes no progress event |
 | `done` | queue-control | `-Done` marks a task merged; `detail` is `marked done by operator` |
 | `merged` | runner | the squash merge succeeded |
+
+The runner still recognizes legacy slugs that no current writer emits:
+`Get-EventLogFields` maps `implemented` to coder/done and `reviewed` to
+architect/done, and `Get-IdenticalDeliveryBlock` treats `runner-reloaded` as a
+boundary before which `checks-failed` entries are ignored. They remain for
+older task records; the table lists only slugs with a current writer.
 
 The architect appends an entry after every stage transition and subagent
 spawn through `scripts/queue-control.ps1 -Checkpoint`. It updates only this

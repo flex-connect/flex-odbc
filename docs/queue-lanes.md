@@ -1539,7 +1539,9 @@ task then goes to triage (or `fix`/`repair`). A different tip, a different
 fingerprint, or a `check-wait`/`unknown` outcome does not trigger the guard.
 `checks-failed` entries recorded before the last `tooling-fix-merged` event are
 ignored: a runner fix changes the checks without changing the branch tip, so the
-failures from before the fix no longer predict the next run.
+failures from before the fix no longer predict the next run. The guard also
+treats a legacy `runner-reloaded` event as the same boundary; no current writer
+emits it.
 
 ### Sensitive deliverables
 
