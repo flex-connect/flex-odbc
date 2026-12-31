@@ -41,9 +41,9 @@ through `CP_ACP` (lossy), differs by DM version, does not exist for direct-FFI
 callers (the ABI tests and the harness call the DLL directly), and never
 converts `SQL_C_CHAR`/`SQL_C_WCHAR` result buffers. `SQLWCHAR` is 16-bit on
 Windows and 32-bit on unixODBC. The ANSI `SQLGetData` and `SQLBindCol` accept
-`SQL_C_WCHAR` as a C target; thirty wide entrypoints are implemented
-(`SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`,
-`SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`, `SQLGetDiagRecW`,
+`SQL_C_WCHAR` as a C target; thirty-one wide entrypoints are implemented
+(`SQLDriverConnectW`, `SQLBrowseConnectW`, `SQLConnectW`, `SQLExecDirectW`,
+`SQLPrepareW`, `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`, `SQLGetDiagRecW`,
 `SQLGetDiagFieldW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetInfoW`,
 `SQLGetTypeInfoW`, `SQLTablesW`, `SQLColumnsW`, `SQLColumnPrivilegesW`,
 `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSpecialColumnsW`, `SQLStatisticsW`,
