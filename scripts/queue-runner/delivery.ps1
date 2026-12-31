@@ -1,4 +1,6 @@
 
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'tracking\lib.ps1')
+
 function Get-CheckVerdict($Rollup) {
     if ($null -eq $Rollup) {
         return [pscustomobject]@{ Ok = $false; Pending = @('no checks in rollup'); Failures = @() }
@@ -2711,59 +2713,7 @@ function Update-TrackingPrLink {
         if (-not $itemFiles.ContainsKey($id)) { continue }
         $path = $itemFiles[$id]
         $text = [System.IO.File]::ReadAllText($path)
-        if ($text -notmatch '(?s)^---\n(.*?)\n---\n(.*)$') { continue }
-        $fm = $Matches[1]
-        $body = $Matches[2]
-        $state = ''
-        if ($fm -match '(?m)^state:\s*(\S+)\s*$') { $state = $Matches[1].Trim() }
-        if ($state -notin @('resolved', 'wontfix')) { continue }
-        $fmLines = $fm -split "`n"
-        $fmChanged = $false
-        for ($i = 0; $i -lt $fmLines.Count; $i++) {
-            if ($fmLines[$i] -match '^status_text:\s*(.*)$') {
-                $st = $Matches[1]
-                if ($st -notmatch ('PR #' + $PrNumber + '\b')) {
-                    $idx = $st.IndexOf(')')
-                    if ($idx -ge 0) { $st = $st.Substring(0, $idx) + ', PR #' + $PrNumber + $st.Substring($idx) }
-                    else { $st = $st + ' (PR #' + $PrNumber + ')' }
-                    $fmLines[$i] = 'status_text: ' + $st
-                    $fmChanged = $true
-                }
-            } elseif ($fmLines[$i] -match '^updated:') {
-                if ($fmLines[$i] -ne ('updated: ' + $Today)) {
-                    $fmLines[$i] = 'updated: ' + $Today
-                    $fmChanged = $true
-                }
-            }
-        }
-        $newFm = if ($fmChanged) { $fmLines -join "`n" } else { $fm }
-        $bodyLines = $body -split "`n"
-        $hasPr = $false
-        $hasTask = $false
-        foreach ($line in $bodyLines) {
-            if ($line -match '^- PR:') { $hasPr = $true }
-            if ($line -match '^- Task:') { $hasTask = $true }
-        }
-        $insert = @()
-        if ($id -ne $TaskId -and -not $hasTask) { $insert += ('- Task: ' + $TaskId) }
-        if (-not $hasPr) { $insert += ('- PR: #' + $PrNumber) }
-        $newBody = $body
-        if ($insert.Count -gt 0) {
-            $resIdx = -1
-            for ($i = 0; $i -lt $bodyLines.Count; $i++) {
-                if ($bodyLines[$i] -match '^- Resolved') { $resIdx = $i; break }
-            }
-            if ($resIdx -ge 0) {
-                $newLines = @()
-                if ($resIdx -gt 0) { $newLines += $bodyLines[0..($resIdx - 1)] }
-                $newLines += $insert
-                $newLines += $bodyLines[$resIdx..($bodyLines.Count - 1)]
-                $newBody = $newLines -join "`n"
-            } else {
-                $newBody = $body.TrimEnd("`n") + "`n" + ($insert -join "`n") + "`n"
-            }
-        }
-        $newText = "---`n" + $newFm + "`n---`n" + $newBody
+        $newText = Add-TrackingPrLink -Text $text -ItemId $id -TaskId $TaskId -PrNumber $PrNumber -Today $Today
         if ($newText -ne $text) {
             $originals[$path] = $text
             [System.IO.File]::WriteAllText($path, $newText, $utf8)
@@ -2801,12 +2751,14 @@ function Update-TrackingPrLink {
         $result.Detail = 'tracking scripts not found; PR link not recorded'
         return $result
     }
+    $global:LASTEXITCODE = 0
     $updateOut = @(& $updateScript -Root $RepoRoot *>&1)
     if ($LASTEXITCODE -ne 0) {
         Restore-TrackingFiles
         $result.Detail = 'update-tracking failed; PR link not recorded: ' + ((@($updateOut | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
         return $result
     }
+    $global:LASTEXITCODE = 0
     $checkOut = @(& $checkScript -Root $RepoRoot -SkipQueue *>&1)
     if ($LASTEXITCODE -ne 0) {
         Restore-TrackingFiles

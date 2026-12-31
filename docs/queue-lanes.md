@@ -1261,6 +1261,11 @@ two guards:
   carries the branch tip as `commit` and is accepted like a `review-fix-done`
   with a `commit`. An unchanged tip, including a recorded commit equal to the
   recorded `tip`, still runs the working-tree status check.
+  A `pr-link` event recorded by the runner after the last `reviewer-start`
+  carries the docs-only commit that records the PR link in the closed tracking
+  items; the branch tip must equal that commit and the recorded `tip` must be
+  an ancestor of it. A later fix commit or catch-up merge on top of it is
+  accepted by the same rules as above.
   A `review-fix-done` or `operator-fixed` before the last `reviewer-start` is
   ignored.
   The reviewer must use `$env:TEMP` for scratch files or clean them up, because
@@ -1294,8 +1299,8 @@ or `tip-replayed`) after the last `reviewer-start`; a manual rebase or amend
 after review has no marker and is not re-recorded. `Sync-DeliveryBranch` records `tip-replayed` and
 `Invoke-Delivery` re-records whenever it reports a replay/fast-forward detail
 (amended-tip replay, `replayed` push state, behind fast-forward). Each
-`fixture-committed` / `fixture_committed` `commit`, `triage-fix` `commit`, and
-`review-fix-done` `commit` that is no longer an ancestor of the branch tip is
+`fixture-committed` / `fixture_committed` `commit`, `triage-fix` `commit`,
+`review-fix-done` `commit`, and `pr-link` `commit` that is no longer an ancestor of the branch tip is
 matched by subject, then by `git patch-id --stable`, against the commits in
 `origin/main..<branch-tip>` and updated to its rewritten counterpart when
 exactly one commit matches. The last
@@ -1703,6 +1708,20 @@ review stays at `implemented` and can never be merged without reaching
 `reviewed`. `queue-control.ps1 -Checkpoint -Stage reviewed` refuses a task that
 has not reached `implemented` (or `reviewed`/`pr_open`), so the architect cannot
 skip the early PR submit by jumping from `fixture_committed` to `reviewed`.
+
+Delivery records the PR link in the tracking items the task closes. The
+architect closes the items before the PR exists and must not add a `- PR:`
+line or a PR number to `status_text`. After the PR is open, `Update-TrackingPrLink`
+adds `- PR: #NNNN` (and `- Task: <id>` for grouped children) to each terminal
+item, appends `PR #NNNN` to `status_text`, sets `updated:`, regenerates the
+views with `update-tracking.ps1`, validates with `check-tracking.ps1 -SkipQueue`,
+and commits `Record PR #NNNN in tracking items` on the task branch before the
+check wait; the runner pushes that commit so the checks run on the final tip.
+A failed update or check restores the files and delivery continues without the
+link. The `pr-link` progress event carries the commit SHA; the reviewer-tree
+guard, catch-up merge, replay map, and amend records accept it. A PR merged
+outside the runner skips delivery; `scripts/backfill-tracking-pr-links.ps1`
+records the link for those items (`-Pr`, `-PrJson`, `-FromQueue`, `-DryRun`).
 
 ## Proposer and architect instructions
 

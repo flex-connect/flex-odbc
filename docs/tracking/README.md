@@ -118,7 +118,9 @@ body, and regenerate the views. A grouped task closes its parent item and every
 item in its `closes` array. The queue runner records the `- PR: #NNNN` link
 (and `PR #NNNN` in `status_text`) in the closed items after it opens the PR,
 because the PR number does not exist when the architect closes the items.
-Never edit a generated view directly.
+A PR merged outside the queue runner never reaches delivery; run
+`.\scripts\backfill-tracking-pr-links.ps1 -Pr <n>` (or `-FromQueue`) to record
+its link in the closed items it names. Never edit a generated view directly.
 
 ## Grooming
 

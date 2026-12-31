@@ -6981,7 +6981,7 @@ function Invoke-SplitSelfTests {
             'Get-FixtureFrozenPrefixes',
             'Test-TaskTouchesFrozenPath', 'Test-FixtureFreezeForTask',
             'Test-ReviewerTreeUnchanged', 'Set-TaskGuardBlock', 'Test-DeliveryGuard',
-            'Invoke-Delivery', 'Get-CodeOwnersPatterns', 'Test-CodeOwnersPathMatch',
+            'Update-TrackingPrLink', 'Invoke-Delivery', 'Get-CodeOwnersPatterns', 'Test-CodeOwnersPathMatch',
             'Get-CodeOwnersMergeDecision'
         )
         'triage.ps1' = @(

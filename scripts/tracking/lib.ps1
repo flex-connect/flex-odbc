@@ -120,6 +120,79 @@ function Get-TrackingPrNumbers {
     return @([regex]::Matches($raw, '#?(\d+)') | ForEach-Object { [int]$_.Groups[1].Value })
 }
 
+# Return the item text with the PR link recorded: `- PR: #NNNN` (and
+# `- Task: <taskId>` when the closing task id differs from the item id) before
+# the first `- Resolved` bullet, `PR #NNNN` appended to status_text, and
+# `updated:` set to $Today. Returns the original text when the item is not
+# terminal or already carries the link.
+function Add-TrackingPrLink {
+    param(
+        [string]$Text,
+        [string]$ItemId = '',
+        [string]$TaskId = '',
+        [string]$PrNumber,
+        [string]$Today = ''
+    )
+    if (-not $Text -or -not $PrNumber -or $PrNumber -notmatch '^\d+$') { return $Text }
+    $normalized = $Text -replace "`r`n", "`n"
+    if ($normalized -notmatch '(?s)^---\n(.*?)\n---\n(.*)$') { return $Text }
+    $fm = $Matches[1]
+    $body = $Matches[2]
+    $state = ''
+    if ($fm -match '(?m)^state:\s*(\S+)\s*$') { $state = $Matches[1].Trim() }
+    if ($script:TrackingTerminalStates -notcontains $state) { return $Text }
+    if (-not $Today) { $Today = [DateTime]::UtcNow.ToString('yyyy-MM-dd') }
+    $fmLines = $fm -split "`n"
+    $fmChanged = $false
+    for ($i = 0; $i -lt $fmLines.Count; $i++) {
+        if ($fmLines[$i] -match '^status_text:\s*(.*)$') {
+            $st = $Matches[1]
+            if ($st -notmatch ('PR #' + $PrNumber + '\b')) {
+                $idx = $st.IndexOf(')')
+                if ($idx -ge 0) { $st = $st.Substring(0, $idx) + ', PR #' + $PrNumber + $st.Substring($idx) }
+                else { $st = $st + ' (PR #' + $PrNumber + ')' }
+                $fmLines[$i] = 'status_text: ' + $st
+                $fmChanged = $true
+            }
+        } elseif ($fmLines[$i] -match '^updated:') {
+            if ($fmLines[$i] -ne ('updated: ' + $Today)) {
+                $fmLines[$i] = 'updated: ' + $Today
+                $fmChanged = $true
+            }
+        }
+    }
+    $newFm = if ($fmChanged) { $fmLines -join "`n" } else { $fm }
+    $bodyLines = $body -split "`n"
+    $hasPr = $false
+    $hasTask = $false
+    foreach ($line in $bodyLines) {
+        if ($line -match '^- PR:') { $hasPr = $true }
+        if ($line -match '^- Task:') { $hasTask = $true }
+    }
+    $insert = @()
+    if ($TaskId -and $ItemId -and $ItemId -ne $TaskId -and -not $hasTask) { $insert += ('- Task: ' + $TaskId) }
+    if (-not $hasPr) { $insert += ('- PR: #' + $PrNumber) }
+    $newBody = $body
+    if ($insert.Count -gt 0) {
+        $resIdx = -1
+        for ($i = 0; $i -lt $bodyLines.Count; $i++) {
+            if ($bodyLines[$i] -match '^- Resolved') { $resIdx = $i; break }
+        }
+        if ($resIdx -ge 0) {
+            $newLines = @()
+            if ($resIdx -gt 0) { $newLines += $bodyLines[0..($resIdx - 1)] }
+            $newLines += $insert
+            $newLines += $bodyLines[$resIdx..($bodyLines.Count - 1)]
+            $newBody = $newLines -join "`n"
+        } else {
+            $newBody = $body.TrimEnd("`n") + "`n" + ($insert -join "`n") + "`n"
+        }
+    }
+    $newText = "---`n" + $newFm + "`n---`n" + $newBody
+    if ($newText -eq $normalized) { return $Text }
+    return $newText
+}
+
 function Get-TrackingStatusText {
     param($Item)
     if ($Item.StatusText) { return $Item.StatusText }
