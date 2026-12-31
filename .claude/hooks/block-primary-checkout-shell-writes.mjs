@@ -118,13 +118,13 @@ if (inPrimary || mentionsPrimary) {
     {
       name: 'git working-tree or index mutation',
       test: (c) =>
-        /\bgit\b[^|;&\n]*\b(checkout|restore|stash|commit|add|switch)\b/i.test(
+        /\bgit\s+(?:-\S+\s+)*(checkout|restore|stash|commit|add|switch)\b/i.test(
           c,
         ),
     },
     {
       name: 'output redirection',
-      test: (c) => /(?:^|[^<\-])>{1,2}(?!&)/.test(c),
+      test: (c) => /(?:^|[^<\-=])>{1,2}(?!&)(?!\s*\$null\b)/i.test(c),
     },
   ];
   for (const pattern of patterns) {

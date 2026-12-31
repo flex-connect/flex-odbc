@@ -32,7 +32,7 @@ if (tool === 'Bash' || tool === 'PowerShell') {
     {
       name: 'git index or working-tree mutation',
       test: (c) =>
-        /\bgit\b[^|;&\n]*\b(add|commit|checkout|restore|stash)\b/i.test(c),
+        /\bgit\s+(?:-\S+\s+)*(add|commit|checkout|restore|stash)\b/i.test(c),
     },
     {
       name: 'file-writing cmdlet',
@@ -43,7 +43,7 @@ if (tool === 'Bash' || tool === 'PowerShell') {
     },
     {
       name: 'output redirection',
-      test: (c) => /(?:^|[^<\-])>{1,2}(?!&)/.test(c),
+      test: (c) => /(?:^|[^<\-=])>{1,2}(?!&)(?!\s*\$null\b)/i.test(c),
     },
     {
       name: 'git push',
