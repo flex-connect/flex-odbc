@@ -356,8 +356,26 @@ function Save-Queue($queue) {
     $queue.updated_at = Get-UtcNow
     $json = $queue | ConvertTo-Json -Depth 20
     $temp = "$QueuePath.tmp"
-    [System.IO.File]::WriteAllText($temp, $json, [System.Text.UTF8Encoding]::new($false))
-    [System.IO.File]::Move($temp, $QueuePath, $true)
+    $utf8 = [System.Text.UTF8Encoding]::new($false)
+    # Readers (Read-Queue's Get-Content, the backlog dashboard's Python
+    # read_text) open tasks.json without delete sharing, so replacing it fails
+    # with access denied while a read is in flight. Retry briefly instead of
+    # failing the write; the queue lock still serializes writers.
+    $maxAttempts = 20
+    for ($attempt = 1; ; $attempt++) {
+        try {
+            [System.IO.File]::WriteAllText($temp, $json, $utf8)
+            [System.IO.File]::Move($temp, $QueuePath, $true)
+            break
+        } catch {
+            $transient = $_.Exception -is [System.IO.IOException] -or
+                $_.Exception -is [System.UnauthorizedAccessException] -or
+                $_.Exception.InnerException -is [System.IO.IOException] -or
+                $_.Exception.InnerException -is [System.UnauthorizedAccessException]
+            if (-not $transient -or $attempt -ge $maxAttempts) { throw }
+            Start-Sleep -Milliseconds 50
+        }
+    }
 }
 
 function Get-Tasks($queue) { @($queue.tasks) }
