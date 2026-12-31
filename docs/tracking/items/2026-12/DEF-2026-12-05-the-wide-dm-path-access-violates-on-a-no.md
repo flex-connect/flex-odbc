@@ -2,7 +2,7 @@
 id: DEF-2026-12-05-the-wide-dm-path-access-violates-on-a-no
 kind: def
 state: resolved
-status_text: resolved (2026-12-24, task sql-native-sql-w-invalid-handle-direct-ffi)
+status_text: resolved (2026-12-24, task sql-native-sql-w-invalid-handle-direct-ffi, PR #981)
 title: the wide DM path access-violates on a non-null invalid DBC
 date: 2026-12-05
 track: odbc
@@ -10,7 +10,7 @@ order: 326
 rationale: resolved by task sql-native-sql-w-invalid-handle-direct-ffi; the direct-FFI host-local test pins `SQL_INVALID_HANDLE` for a freed and never-issued DBC and the wide DM crash is DM-owned
 evidence: `docs/deferred/archive/2026-12.md:7350-7371`, `test-harness/tests/sql_normalization_passthrough.rs:721`
 source: docs/deferred/archive/2026-12.md
-updated: 2026-12-27
+updated: 2026-12-31
 ---
 
 - Function: SQLNativeSql
@@ -23,6 +23,8 @@ updated: 2026-12-27
   reference-only.
 - Needed: no wide after-free scenario; `native_sql_w_null_handle` pins
   `SQL_INVALID_HANDLE`. Revisit only if a direct-FFI assertion needs it.
+- Task: sql-native-sql-w-invalid-handle-direct-ffi
+- PR: #981
 - Resolved (2026-12-24, sql-native-sql-w-invalid-handle-direct-ffi): the
   Windows Driver Manager access violation on the wide path is DM-owned (it
   dereferences the stale handle before calling the driver), so the catalog
