@@ -24,6 +24,12 @@ allow = [
     "Unlicense",
 ]
 confidence-threshold = 0.8
+# libfuzzer-sys (the cargo-fuzz runtime, fuzz-only and not shipped) is
+# `(MIT OR Apache-2.0) AND NCSA`. NCSA is permissive; scope the exception to
+# this crate so the driver tree's allow list stays unchanged.
+exceptions = [
+    { name = "libfuzzer-sys", allow = ["NCSA"] },
+]
 
 [sources]
 unknown-registry = "deny"
