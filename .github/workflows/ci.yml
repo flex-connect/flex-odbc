@@ -366,7 +366,7 @@ jobs:
       # cross the paged-scan boundary without the tool's 1,000,000-row default,
       # and --skip-lob omits the two 120 MB LOB phases. Run the built binary
       # directly so cargo does not re-resolve features and rebuild. The
-      # crate's tests run in the `Unit tests` job.
+      # crate's tests run in the `Rust tests` job.
       - name: Smoke-test perf benchmark tool
         run: .\target\debug\flex-odbc-perf.exe --target mock --library --iterations 1 --warmup 0 --scan-rows 200 --environments 1 --skip-lob --out target\perf\smoke.json
 
@@ -625,7 +625,7 @@ jobs:
           if-no-files-found: error
 
   unit_test:
-    name: Unit tests
+    name: Rust tests
     needs: build_debug
     runs-on: windows-latest
     timeout-minutes: 30

@@ -1211,6 +1211,7 @@ function Invoke-GateSelfTests {
     if (-not (Test-DocsOnly -Paths @('docs/queue-lanes.md'))) { $rustReadClassificationOk = $false }
     Assert-Gate 'ci-docs-only-rust-read-doc-classification' $rustReadClassificationOk 'every Rust-read doc and the deferred archive must be Rust-surface and not docs-only; docs/queue-lanes.md must be docs-only'
 
+    $unitNameOk = $ciUnitBlock -match '(?m)^    name:\s*Rust tests\s*$'
     $unitNeedsOk = $ciUnitBlock -match '(?m)^    needs:\s*build_debug\s*$'
     $unitDownloadOk = $ciUnitBlock.Contains('Download debug binaries') -and
         $ciUnitBlock.Contains('flex-odbc-debug-binaries')
@@ -1221,7 +1222,7 @@ function Invoke-GateSelfTests {
         $ciUnitBlock.Contains('artifacts\flex_odbc_test.dll') -and
         $ciUnitBlock.Contains('cargo test -p flex-odbc-perf --test mock_acceptance dll_transport_parity -- --ignored --test-threads=1')
     $noPerfTestsJob = [string]::IsNullOrEmpty($ciPerfBlock)
-    Assert-Gate 'ci-unit-tests-keep-build-debug' ($unitNeedsOk -and $unitDownloadOk -and $unitPerfOk -and $noPerfTestsJob) ("unit_test needs build_debug=$unitNeedsOk, downloads debug binaries=$unitDownloadOk, runs perf and parity=$unitPerfOk, no perf_tests job=$noPerfTestsJob")
+    Assert-Gate 'ci-unit-tests-keep-build-debug' ($unitNameOk -and $unitNeedsOk -and $unitDownloadOk -and $unitPerfOk -and $noPerfTestsJob) ("unit_test name Rust tests=$unitNameOk, needs build_debug=$unitNeedsOk, downloads debug binaries=$unitDownloadOk, runs perf and parity=$unitPerfOk, no perf_tests job=$noPerfTestsJob")
 
     $ciJobNames = @(Get-CiYamlJobNames $ciText)
     $missingTimeout = @()

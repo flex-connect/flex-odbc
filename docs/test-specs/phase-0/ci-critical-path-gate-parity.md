@@ -118,6 +118,9 @@ Out of scope:
 
 ### CI2 — Unit tests keeps Build (debug) (wontfix)
 
+- `unit_test` is named `Rust tests` (renamed from `Unit tests`; the job runs
+  host unit tests, proto/server/setup/test-support tests, perf acceptance
+  tests, the DLL parity test, the proto schema guard, and the TLS 307 test).
 - `unit_test` keeps `needs: build_debug`, the `Download debug binaries` step
   (`flex-odbc-debug-binaries`), and the `Perf DLL transport parity` step
   (`FLEX_ODBC_DLL: ${{ github.workspace }}\artifacts\flex_odbc_test.dll`,
@@ -180,7 +183,8 @@ is edited by the tester. Hermetic: reads repository files only.
 - `ci-docs-only-rust-read-doc-classification`: every `Get-RustSurfaceDocs`
   path and `docs/deferred/archive/2026-12.md` is `Test-RustSurfaceDoc` true and
   `Test-DocsOnly` false; `docs/queue-lanes.md` is docs-only.
-- `ci-unit-tests-keep-build-debug`: `unit_test` block has `needs: build_debug`,
+- `ci-unit-tests-keep-build-debug`: `unit_test` block has `name: Rust tests`,
+  `needs: build_debug`,
   `Download debug binaries`/`flex-odbc-debug-binaries`, `Perf benchmark
   tests`/`cargo test -p flex-odbc-perf -- --test-threads=1`, and `Perf DLL
   transport parity`/`FLEX_ODBC_DLL`/`artifacts\flex_odbc_test.dll`/the
