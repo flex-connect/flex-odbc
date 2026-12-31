@@ -56,6 +56,12 @@ cargo +nightly fuzz run config         # ODBCINST-free config parsers
 cargo +nightly fuzz run sql_normalize  # SQL normalizer: arbitrary UTF-16 units, no panic or stack overflow
 ```
 
+Dependabot security updates are enabled for the repository (operator-confirmed
+2026-12-31), so vulnerable NuGet and Maven sample dependencies open Dependabot
+pull requests. There is no CI vulnerability or license scan for the NuGet and
+Maven samples (owner decision 2026-12-27); the residual no-license-scan gap is
+accepted.
+
 The CodeQL workflow analyzes Rust (`build-mode: none`) and GitHub Actions
 workflows (buildless) on pull requests and pushes to `main` that change more
 than documentation, and weekly; see `docs/developer/static-analysis.md` for the

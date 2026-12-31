@@ -8,7 +8,6 @@ S1,issue,open,security,low,L,2026-12-27,Dismissed alerts #6 and #26 fall outside
 V9,issue,open,wire,low,M,2026-12-27,"`SQL_POSITION` ""never crosses the wire"" contradicted by lock-changing `SetPosOperation::Position`",,,PT-20,2026-12-27
 G7-16,grooming,deferred,workflow,medium,M,2026-12-27,"process-global test state forces single-threaded, flaky tests",,,PT-30,2026-12-27
 G7-20,grooming,deferred,workflow,medium,L,2026-12-27,each ODBC function forces edits across five layers and three languages,,,PT-22,2026-12-27
-DEF-2026-12-30-nuget-maven-dependency-scan-gap,def,deferred,security,low,M,2026-12-30,NuGet and Maven sample dependencies have no CI vulnerability or license scan,,,,2026-12-30
 DEF-2026-12-29-q3-queued-cancel-observable-race,def,deferred,cross-cutting,low,S,2026-12-29,Q3 queued-cancel tests poll state set before the queued marker is registered,,,,2026-12-29
 DEF-2026-12-26-token-opt-compaction-window,def,deferred,tooling,low,S,2026-12-26,compaction window 256000 -> 192000/160000 decision waits for a week of per-model usage data,,,,2026-12-27
 DEF-2026-12-26-token-opt-per-invocation-reasoning,def,deferred,tooling,low,S,2026-12-26,`CLAUDE_CODE_DISABLE_THINKING=1` trial on the `triage`/`pr-followup` labels waits for per-model usage data and preset verification,,,,2026-12-27
@@ -592,6 +591,7 @@ DEF-2026-12-01-sqlfetch-sqlgetdata-conflate-never-execu,def,resolved,cross-cutti
 DEF-2026-12-01-sqlgetdata-partial-reads-use-cp-acp-byte,def,resolved,odbc,,,2026-12-01,SQLGetData partial reads use CP_ACP byte offsets,,,,2026-12-27
 CI2,issue,wontfix,ci,high,S,2026-12-31,Unit tests waits on Build (debug) only for a 9 s parity step,,,,2026-12-31
 CI3,issue,wontfix,ci,high,S,2026-12-31,Perf benchmark tests (204-236 s) run inside the critical Unit tests job,,,,2026-12-31
+DEF-2026-12-30-nuget-maven-dependency-scan-gap,def,wontfix,security,low,M,2026-12-30,NuGet and Maven sample dependencies have no CI vulnerability or license scan,,,,2026-12-31
 G10,grooming,wontfix,docs,low,S,2026-12-27,open.md condensed format omits `- Task:`/`- PR:`,,,,2026-12-30
 G2,grooming,wontfix,tooling,low,S,2026-12-27,stale-DEF warning for `DEF-2026-12-21-longvarchar-200kb-capture-uses-text-type`,,,,2026-12-30
 G3,grooming,wontfix,tooling,low,S,2026-12-27,stale-DEF warning for `DEF-2026-12-24-perf-ci-stage2-compare-enforce`,,,,2026-12-30

@@ -131,7 +131,7 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 | S6 | fixed (2026-12-29, task S6) | `sdk/src/oauth/device.rs:220-227,396-405` `valid_verification_uri` gates the launch on both URIs being `https://` with no whitespace or control character; tests `:1498-1788` |
 | S7 | fixed (2026-12-30, task S7) | `sdk/src/platform/security.rs:206-217` `check_launch_path_dacl_guard` checks path shape, executable reparse/final-path, file DACL, immediate parent (`PARENT_WRITE_MASK`, `:75`) and ancestors (`ANCESTOR_WRITE_MASK`, `:80`) and returns a `LaunchPathGuard` (`:182-192`) holding the executable and immediate-parent handles; `walk_dacl` (`:429`) skips inherit-only and non-access system ACEs; `SidBuffer` (`:738`) accepts `TrustedInstaller` (`is_accepted_sid`, `:758`); `check_launch_directory_dacl` (`:296`); `sdk/src/config.rs:782-838` `validate_launch_path`/`recheck_launch_path` return and drop the guard; `sdk/src/launcher.rs:1319-1331` `spawn` holds it across `spawn_child`; `sdk/src/platform/windows.rs:489` `handle_sha256` (re-exported at `sdk/src/platform.rs:48`); tests `security.rs:1126,1201,1263-1558,1636-1767`, `config.rs:3227-3340`, `launcher.rs:1759-1851`, `platform.rs:908-964` |
 | S8 | fixed (2026-12-31, task S8) | `docs/security-review.md:53-57` lists `protobuf`, `config`, and `sql_normalize`; `fuzz/Cargo.toml:52-73` defines the three targets; `.github/workflows/fuzz.yml:48-49` runs `protobuf` |
-| S9 | fixed (2026-12-30, task S9) | `.github/workflows/ci.yml:222-225` runs `cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml check advisories licenses sources`; `fuzz/Cargo.toml:5` `license = "Apache-2.0"`; `deny.toml:27-32` scopes an NCSA exception to `libfuzzer-sys`; residual NuGet/Maven gap `DEF-2026-12-30-nuget-maven-dependency-scan-gap` |
+| S9 | fixed (2026-12-30, task S9) | `.github/workflows/ci.yml:222-225` runs `cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml check advisories licenses sources`; `fuzz/Cargo.toml:5` `license = "Apache-2.0"`; `deny.toml:27-32` scopes an NCSA exception to `libfuzzer-sys`; residual NuGet/Maven gap `DEF-2026-12-30-nuget-maven-dependency-scan-gap` (closed won't-do 2026-12-31: operator confirmed Dependabot security updates enabled; no license scan) |
 | S10 | fixed (2026-12-28, task C5) | `sdk/src/ipc/grpc.rs:839` `map_status` maps `DeadlineExceeded` and tonic's timeout cancellation to `IpcError::Timeout`; tests `deadline_exceeded_maps_to_a_per_request_timeout` (`:2169`) and `a_server_expired_grpc_timeout_is_a_per_request_timeout` (`:1973`) |
 | S11 | fixed (2026-12-29, task S11) | `sdk/src/setup_engine/provider.rs:277-309` `invoke` holds `check_launch_path_dacl_guard` across `Command::spawn()` and checks `SetupProviderSha256`; `sdk/src/platform/security.rs:108-134` guard; `sdk/src/config.rs:74,94,145,709-712,830-862,1010-1017` pin; tests `config.rs:1647-1775`, `security.rs:757-788`, `provider.rs:781-887` |
 | S12 | fixed (2026-12-28) | `sdk/src/oauth/config.rs:122-163,1842`; fixtures `test-harness/tests/oauth_flows.rs`, `test-harness/tests/auth_wire.rs` |
@@ -451,7 +451,8 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   and `deny.toml:27-32` scopes an NCSA exception to `libfuzzer-sys` (the
   fuzz-only cargo-fuzz runtime); the NuGet/Maven residual gap is recorded as
   `DEF-2026-12-30-nuget-maven-dependency-scan-gap` and the operator is asked to
-  confirm the Dependabot security-updates setting.
+  confirm the Dependabot security-updates setting (confirmed enabled
+  2026-12-31; the gap is closed won't-do with the no-license-scan residual).
 - Policy: judgment call (lens gap; map 7.4 records it as a gap).
 - **Decision (2026-12-27, owner).** Add `cargo deny --manifest-path
   fuzz/Cargo.toml --config deny.toml check advisories licenses sources` to the
@@ -466,6 +467,12 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   `deny.toml`; the fuzz crate declares its Apache-2.0 license and the
   `libfuzzer-sys` NCSA license is a crate-scoped exception; the NuGet/Maven
   residual gap is recorded as `DEF-2026-12-30-nuget-maven-dependency-scan-gap`.
+- **Follow-up (2026-12-31).** Operator confirmed the repository's Dependabot
+  security updates are enabled, so vulnerable NuGet and Maven sample
+  dependencies open Dependabot pull requests. No NuGet/Maven CI vulnerability or
+  license scan is added (owner decision 2026-12-27); the residual gap is the
+  absence of a license scan for the NuGet/Maven samples.
+  `DEF-2026-12-30-nuget-maven-dependency-scan-gap` is closed won't-do.
 
 ### S10 — high — gRPC `DeadlineExceeded` is mapped to fatal `IpcError::Protocol`
 
