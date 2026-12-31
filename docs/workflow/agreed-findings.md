@@ -237,19 +237,19 @@ through the normal roles; this task does not queue follow-ups (the dependent
   (closed 2026-12-30, task W9).
 - Not queued - operator-applied: the fix touches `.claude/`, which a lane
   cannot write, and the finding cannot be split. Exact edits:
-  - Apply the record `docs/agent-changes/queue-checkpoint-command.md`
-    (refreshed by task W9; applied 2026-12-24). It retargets
+  - Applied the record `docs/agent-changes/queue-checkpoint-command.md`
+    (2026-12-24; anchors refreshed by task W9, 2026-12-30). It retargets
     `task-coder.md`, `task-architect.md`, and `queue.md` at
     `queue-control.ps1`/`queue-proposer.ps1`, and fixes `queue.md`'s
     `queue-planner.ps1` and `queue-runner.ps1 -Unblock` lines.
   - `docs/ai-assisted-development.md:312`: change `/queue next` to
     `/queue next <lane>`.
-  - Apply `docs/agent-changes/queue-proposer-agent.md`: it creates
-    `.claude/agents/queue-proposer.md` and deletes `queue-planner.md`, which is
-    the direction `scripts/queue-proposer.ps1:7,358` already names. Do not
-    repoint the script at `queue-planner.md`.
-  - Order: land W9, then apply the record and the two in-repo edits in one
-    operator change.
+  - Applied `docs/agent-changes/queue-proposer-agent.md` (2026-12-24): it
+    creates `.claude/agents/queue-proposer.md` and deletes `queue-planner.md`,
+    which is the direction `scripts/queue-proposer.ps1:7,358` already names. Do
+    not repoint the script at `queue-planner.md`.
+  - Order: the record and the two in-repo edits were applied in one operator
+    change (2026-12-24); W9 refreshed the record's anchors (2026-12-30).
 - Grok cross-reference (2026-12-27): Grok 2026-12-24 M1 (matched; fixed at
   HEAD — `queue.md` and `task-coder.md` now name `queue-proposer.ps1` and
   `queue-control.ps1`; Grok reviewed `e8b723e2` before the fix).
