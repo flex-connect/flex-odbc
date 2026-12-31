@@ -445,12 +445,14 @@ impl Slot {
 
     /// Wait in ticket order until the slot is free or `deadline` passes.
     ///
-    /// `budget` is the time left when this bounded wait starts, reported in the
-    /// expiry's timeout diagnostic. It is not recomputed at expiry, so the
-    /// message names the wait the caller entered rather than the leftover.
+    /// `None` waits without a deadline until the slot is free or the waiter is
+    /// cancelled. `budget` is the time left when this bounded wait starts,
+    /// reported in the expiry's timeout diagnostic. It is not recomputed at
+    /// expiry, so the message names the wait the caller entered rather than the
+    /// leftover.
     fn acquire_until(
         &self,
-        deadline: Instant,
+        deadline: Option<Instant>,
         budget: Duration,
         cancelled: Option<&AtomicBool>,
     ) -> Result<SlotGuard<'_>, IpcError> {
@@ -467,12 +469,19 @@ impl Slot {
             if self.claim(&mut state, ticket) {
                 return Ok(SlotGuard { slot: self });
             }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(self.abandon(&mut state, ticket, budget));
+            match deadline {
+                Some(deadline) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(self.abandon(&mut state, ticket, budget));
+                    }
+                    let (next, _timed_out) = self.available.wait_timeout_recover(state, remaining);
+                    state = next;
+                }
+                None => {
+                    state = self.available.wait_recover(state);
+                }
             }
-            let (next, _timed_out) = self.available.wait_timeout_recover(state, remaining);
-            state = next;
         }
     }
 
@@ -568,21 +577,12 @@ pub(crate) struct Session {
     /// error is reported to the in-flight waiter as `Unauthenticated` instead
     /// of the generic closed-session error.
     auth_failed: AtomicBool,
-    /// The transport-liveness backstop (`TransportMaxCallMs`) that bounds a
-    /// call whose ODBC deadline is absent. It is not an ODBC attribute.
-    backstop: Duration,
 }
 
 impl Session {
     /// A session whose calls may complete out of order after a timeout, so a
     /// late response is dropped rather than misrouted.
-    #[cfg(test)]
     pub(crate) fn new() -> Self {
-        Self::with_backstop(crate::config::DEFAULT_TRANSPORT_MAX_CALL)
-    }
-
-    /// A session whose unbounded waits are bounded by `backstop`.
-    pub(crate) fn with_backstop(backstop: Duration) -> Self {
         Self {
             pending: Mutex::new(HashMap::new()),
             dead: AtomicBool::new(false),
@@ -592,7 +592,6 @@ impl Session {
             cancel_slot: Mutex::new(()),
             capabilities: Mutex::new(SidecarCapabilities::default()),
             auth_failed: AtomicBool::new(false),
-            backstop,
         }
     }
 
@@ -606,15 +605,15 @@ impl Session {
     ///
     /// `deadline` is the absolute instant computed once at the operation's
     /// entry, so a call queued behind another request's round trip cannot wait
-    /// past the operation's own timeout. `budget` is the time left when the
-    /// operation entered this wait, reported by an expiry so the diagnostic
-    /// names the configured period rather than zero. Expiry reports
-    /// `IpcError::Timeout` so the entrypoint maps it to the operation's timeout
-    /// SQLSTATE. A set `cancelled` flag wakes the waiter and reports
-    /// `IpcError::Cancelled` promptly, without taking the slot.
+    /// past the operation's own timeout; `None` waits without a deadline.
+    /// `budget` is the time left when the operation entered this wait, reported
+    /// by an expiry so the diagnostic names the configured period rather than
+    /// zero. Expiry reports `IpcError::Timeout` so the entrypoint maps it to the
+    /// operation's timeout SQLSTATE. A set `cancelled` flag wakes the waiter
+    /// and reports `IpcError::Cancelled` promptly, without taking the slot.
     pub(crate) fn acquire_until(
         &self,
-        deadline: Instant,
+        deadline: Option<Instant>,
         budget: Duration,
         cancelled: Option<&AtomicBool>,
     ) -> Result<SlotGuard<'_>, IpcError> {
@@ -701,13 +700,12 @@ impl Session {
     }
 
     /// Wait for the reader thread to route this request's response under an
-    /// absolute deadline computed once at the operation's entry; `None` is
-    /// bounded by the transport backstop.
+    /// absolute deadline computed once at the operation's entry; `None` waits
+    /// without a deadline.
     ///
     /// The timeout diagnostic reports the time left when this wait started, not
     /// the leftover at expiry (zero) and not the budget an earlier wait in the
-    /// same operation entered with. An absent ODBC deadline reports the
-    /// configured backstop.
+    /// same operation entered with.
     #[cfg(test)]
     pub(crate) fn wait_until(
         &self,
@@ -717,29 +715,13 @@ impl Session {
         self.wait_bound(receiver, self.call_deadline(deadline))
     }
 
-    /// The absolute instant a wait uses: `deadline`, or `Instant::now()` plus
-    /// the transport backstop when the operation has no ODBC deadline.
-    #[cfg(test)]
-    pub(crate) fn bound(&self, deadline: Option<Instant>) -> Instant {
-        deadline.unwrap_or_else(|| bounded_instant(self.backstop))
-    }
-
     /// The absolute instant and the period an expiry reports for `deadline`.
     ///
     /// An ODBC deadline reports the time left when the operation entered the
-    /// wait; an absent deadline reports the configured backstop exactly, so the
-    /// diagnostic names the operator's value rather than a rounded leftover.
+    /// wait; an absent deadline (`None`) waits without a deadline and reports
+    /// no period.
     pub(crate) fn call_deadline(&self, deadline: Option<Instant>) -> CallDeadline {
-        match deadline {
-            Some(at) => CallDeadline {
-                at,
-                report: at.saturating_duration_since(Instant::now()),
-            },
-            None => CallDeadline {
-                at: bounded_instant(self.backstop),
-                report: self.backstop,
-            },
-        }
+        CallDeadline::from_instant(deadline)
     }
 
     /// Wait for a response under a precomputed [`CallDeadline`].
@@ -748,7 +730,13 @@ impl Session {
         receiver: &Receiver<Result<Response, IpcError>>,
         deadline: CallDeadline,
     ) -> Result<Response, IpcError> {
-        let remaining = deadline.at.saturating_duration_since(Instant::now());
+        let Some(at) = deadline.at else {
+            return match receiver.recv() {
+                Ok(result) => result,
+                Err(_) => Err(IpcError::Closed),
+            };
+        };
+        let remaining = at.saturating_duration_since(Instant::now());
         match receiver.recv_timeout(remaining) {
             Ok(result) => result,
             Err(RecvTimeoutError::Timeout) => Err(IpcError::Timeout {
@@ -853,11 +841,47 @@ impl Session {
 ///
 /// One instance is computed at an operation's entry and reused by the slot
 /// wait, the response wait, the refresh/retry stages, and the cancel
-/// acknowledgement, so a multi-stage operation consumes one bound.
+/// acknowledgement, so a multi-stage operation consumes one bound. `at` is
+/// `None` when the operation has no ODBC deadline: the waits then block until
+/// the reply, the slot, a cancel, or a transport close, and `report` is zero.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CallDeadline {
-    pub(crate) at: Instant,
+    pub(crate) at: Option<Instant>,
     pub(crate) report: Duration,
+}
+
+impl CallDeadline {
+    /// A deadline `duration` from now, reporting `duration` on expiry.
+    pub(crate) fn after(duration: Duration) -> Self {
+        Self {
+            at: Some(bounded_instant(duration)),
+            report: duration,
+        }
+    }
+
+    /// No deadline: waits until the reply, a cancel, or a transport close.
+    pub(crate) fn unbounded() -> Self {
+        Self {
+            at: None,
+            report: Duration::ZERO,
+        }
+    }
+
+    /// The deadline for an absolute instant computed at an operation's entry.
+    ///
+    /// The report period is the time left when the wait starts, clamped to at
+    /// least 1 ms so an already-expired instant never reports "within 0 ms".
+    pub(crate) fn from_instant(at: Option<Instant>) -> Self {
+        match at {
+            Some(at) => Self {
+                at: Some(at),
+                report: at
+                    .saturating_duration_since(Instant::now())
+                    .max(Duration::from_millis(1)),
+            },
+            None => Self::unbounded(),
+        }
+    }
 }
 
 fn millis(duration: Duration) -> u64 {
@@ -881,7 +905,7 @@ pub(crate) fn bounded_instant(duration: Duration) -> Instant {
 ///
 /// It is far beyond any ODBC call yet small enough that every supported
 /// platform can represent `Instant::now() + offset`.
-const MAX_BOUND_OFFSET: Duration = crate::config::MAX_TRANSPORT_MAX_CALL;
+const MAX_BOUND_OFFSET: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
 
 /// Wait for a response on `receiver` under the per-request deadline.
 #[cfg(test)]
@@ -1310,7 +1334,7 @@ mod tests {
         let started = Instant::now();
         let error = session
             .acquire_until(
-                Instant::now() + Duration::from_millis(50),
+                Some(Instant::now() + Duration::from_millis(50)),
                 Duration::from_millis(50),
                 None,
             )
@@ -1352,13 +1376,15 @@ mod tests {
 
         std::thread::scope(|scope| {
             let head = scope.spawn(|| {
-                let result = session.acquire_until(deadline(), budget, Some(head_queued.flag()));
+                let result =
+                    session.acquire_until(Some(deadline()), budget, Some(head_queued.flag()));
                 result.map(|_guard| ())
             });
             wait_for_waiters(1);
 
             let next = scope.spawn(|| {
-                let result = session.acquire_until(deadline(), budget, Some(next_queued.flag()));
+                let result =
+                    session.acquire_until(Some(deadline()), budget, Some(next_queued.flag()));
                 result.map(|_guard| ())
             });
             wait_for_waiters(2);
@@ -1550,37 +1576,43 @@ mod tests {
     }
 
     #[test]
-    fn a_none_deadline_is_bounded_by_the_transport_backstop() {
-        let session = Session::with_backstop(Duration::from_millis(50));
-        let (_sender, receiver) = mpsc::channel();
-        let start = Instant::now();
-        let error = session
+    fn a_none_deadline_waits_without_a_timeout() {
+        let session = Session::new();
+        let (sender, receiver) = mpsc::channel();
+        let reply = Response {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: 1,
+            body: None,
+        };
+        let (done_sender, done_receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            sender.send(Ok(reply)).expect("the receiver is waiting");
+            done_sender.send(()).expect("the test is waiting");
+        });
+        let response = session
             .wait_until(&receiver, None)
-            .expect_err("an unanswered channel expires");
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "the backstop must bound a None deadline"
-        );
-        assert!(
-            matches!(error, IpcError::Timeout { deadline_ms: 50 }),
-            "the timeout names the configured backstop: {error}"
-        );
+            .expect("a late reply is delivered without a deadline");
+        assert_eq!(response.request_id, 1);
+        done_receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the sender thread finishes within 5 s");
+        handle.join().expect("sender thread");
     }
 
     #[test]
-    fn the_backstop_bounds_a_none_deadline_to_one_instant() {
-        let session = Session::with_backstop(Duration::from_millis(250));
-        let before = Instant::now();
-        let bound = session.bound(None);
-        assert!(
-            bound >= before && bound <= before + Duration::from_millis(500),
-            "a None deadline is bounded by the backstop"
-        );
-        let explicit = before + Duration::from_secs(5);
-        assert_eq!(
-            session.bound(Some(explicit)),
-            explicit,
-            "an explicit deadline is used unchanged"
-        );
+    fn call_deadline_keeps_an_explicit_instant_and_leaves_none_unbounded() {
+        let session = Session::new();
+        let explicit = Instant::now() + Duration::from_secs(5);
+        let bounded = session.call_deadline(Some(explicit));
+        assert_eq!(bounded.at, Some(explicit));
+        assert!(bounded.report <= Duration::from_secs(5));
+        let unbounded = session.call_deadline(None);
+        assert_eq!(unbounded.at, None);
+        assert_eq!(unbounded.report, Duration::ZERO);
+        let past = Instant::now() - Duration::from_secs(1);
+        let expired = session.call_deadline(Some(past));
+        assert_eq!(expired.at, Some(past));
+        assert_eq!(expired.report, Duration::from_millis(1));
     }
 }

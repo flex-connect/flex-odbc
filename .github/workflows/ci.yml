@@ -575,7 +575,7 @@ jobs:
             target/dev-bundle/flex-odbc-*-dev-x64.zip.sha256
           if-no-files-found: error
 
-  test:
+  unit_test:
     name: Unit tests
     needs: build_debug
     runs-on: windows-latest
@@ -584,6 +584,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+
+      - name: Download debug binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: flex-odbc-debug-binaries
+          path: artifacts
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
@@ -605,7 +611,6 @@ jobs:
         with:
           path: |
             target/debug
-            target/test-dll
           key: ${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-debug-
@@ -728,6 +733,15 @@ jobs:
 
       - name: Perf benchmark tests
         run: cargo test -p flex-odbc-perf -- --test-threads=1
+
+      # Report::java_h2_baseline_is_valid runs in Perf benchmark tests.
+      # The remaining ignored perf test is the DLL-trust-roots parity check;
+      # it needs the ADR 0008 decision 11 test DLL, staged as flex_odbc_test.dll
+      # by Build (debug), and FLEX_ODBC_DLL pointed at it.
+      - name: Perf DLL transport parity
+        env:
+          FLEX_ODBC_DLL: ${{ github.workspace }}\artifacts\flex_odbc_test.dll
+        run: cargo test -p flex-odbc-perf --test mock_acceptance dll_transport_parity -- --ignored --test-threads=1
 
       - name: Proto schema compatibility guard
         env:

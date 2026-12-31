@@ -61,7 +61,6 @@ setup DLL, proto, mock, and samples are unchanged.
 | `TransportTokenFile` | `TRANSPORTTOKENFILE` when supplied | absent |
 | `TransportTlsCert` | `TRANSPORTTLSCERT` when supplied | absent |
 | `TransportTlsKey` | `TRANSPORTTLSKEY` when supplied | absent |
-| `TransportMaxCallMs` | `TRANSPORTMAXCALLMS` when supplied | absent |
 | `SidecarLaunchExecutable` | absent | `SIDECARLAUNCEXECUTABLE` |
 | `SidecarLaunchArgs` | absent | `SIDECARLAUNCHARGS` when supplied |
 | `SidecarLaunchTimeoutMs` | absent | `SIDECARLAUNCHTIMEOUTMS` when supplied |

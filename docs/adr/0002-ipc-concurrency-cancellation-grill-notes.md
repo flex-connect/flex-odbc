@@ -55,3 +55,12 @@ other section changes.
 | G26 | code-impact | §8 does not name the async-capable set or the conditional/synchronous exceptions. | resolved — §8 names the set and the exceptions. | §8 |
 | G27 | code-impact | §8 says every other operation on the in-flight statement or its connection is `HY010`, but descriptor entrypoints on the connection are not gated. | resolved — §8 qualifies the gate to statement and connection handles and notes descriptor entrypoints are host-local and not gated. | §8 |
 | G28 | code-impact | §8 says the worker publishes the existing in-flight record but does not mention the statement-level async record. | resolved — §8 mentions the statement-level async record alongside the existing sidecar in-flight record. | §8 |
+
+## Amendment 2026-12-30 (ADR 0044)
+
+ADR 0044 amends ADR 0002 in place: the "host deadline as backstop" wording in
+§5 and Consequences is qualified with "when the ODBC attribute sets one", and
+the header's `Amended by` line names 0044. The amendment removes the transport
+backstop that ADR 0007 §7 added and changes no other decision of this ADR; its
+grill is `0044-odbc-deadlines-only-grill-notes.md` (17 challenges, 17
+resolved). No separate grill was run for this wording change.

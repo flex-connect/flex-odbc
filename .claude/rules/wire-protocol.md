@@ -139,12 +139,17 @@ paths:
   authentication, `SQL_ATTR_QUERY_TIMEOUT` for query operations and catalog
   functions, and `SQL_ATTR_CONNECTION_TIMEOUT` for information calls
   (`SQLGetInfo`), `SQLDescribeParam`, connection attribute pass-through, and
-  disconnect; the environment handshake is bounded by a fixed 30-second host
-  constant. The host attaches the remaining deadline to the outgoing call as
+  disconnect; the initial environment handshake, `set_env_attr` at
+  `SQLSetEnvAttr`, `alloc_connect` at `SQLAllocHandle(DBC)`, and `free_env`
+  are bounded by a fixed 30-second host constant, and a reopen handshake runs
+  under the caller's ODBC deadline. The host attaches the remaining deadline to the outgoing call as
   the gRPC `grpc-timeout` metadata (whole milliseconds, clamped to at least
   1 ms); the server does not parse `grpc-timeout` as its own deadline — tonic's
   `GrpcTimeout` layer enforces it — and the server's only per-call deadline is
-  `ServerConfig::call_timeout` (zero disables it). The server keeps its data
+  `ServerConfig::call_timeout` (default zero, disabled; an operator may set a
+  positive value). There is no host transport backstop: an ODBC attribute of
+  `0` waits without a deadline, and keepalive detects a dead peer (ADR 0044).
+  The server keeps its data
   slot busy until the handler returns, so a concurrent data call is `HY010`
   even after a cancel or a dropped client RPC answers the caller early. A
   missed deadline cancels only that RPC and keeps the session usable;

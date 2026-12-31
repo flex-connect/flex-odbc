@@ -1240,7 +1240,6 @@ mod tests {
             token: None,
             token_property: None,
             idle_timeout: None,
-            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
             pin: None,
             launch: None,
         }

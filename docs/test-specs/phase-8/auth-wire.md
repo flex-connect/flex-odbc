@@ -189,7 +189,9 @@ message OAuth2Auth {
   and the effective issuer); there is no connection-string `OAuth2Scope` or
   `OAuth2Issuer` key.
 - The connection string is forwarded redacted by `wire_connection_string` (all
-  seven secret keys dropped) and is never logged.
+  seven secret keys dropped) on `auth_config`, `connect`, and `browse_connect`
+  and is never logged; `BrowseConnectRequest.auth = 3` carries browse
+  credentials authoritatively (ADR 0009 decision 3).
 
 ### 4. Auth-config exchange and capability negotiation (ADR 0009 §4)
 
@@ -401,10 +403,13 @@ Provider authority and merge rules:
   diagnostic names the key and says the sidecar owns OAuth2 provider
   configuration; it never echoes the supplied value.
 - The connection string is forwarded redacted (`wire_connection_string` drops
-  all seven secret keys unconditionally at `auth_config` and `connect`) and is
-  never logged; no wire trace may print it. `browse_wire_connection_string`
-  keeps only the four OAuth2/certificate drop for the `browse_connect` residual
-  (`DEF-2026-12-24-browse-connect-pwd-residual`).
+  all seven secret keys unconditionally at `auth_config`, `connect`, and
+  `browse_connect`: `AuthConfigRequest.connection_string`,
+  `ConnectRequest.connection_string`, and
+  `BrowseConnectRequest.in_connection_string`) and is never logged; no wire
+  trace may print it. `browse_wire_connection_string` and the
+  `DEF-2026-12-24-browse-connect-pwd-residual` are removed; browse
+  credentials travel only in `BrowseConnectRequest.auth = 3`.
 - `OAuth2AccessToken`, `OAuth2RefreshToken`, and `OAuth2ClientSecret` never
   appear in diagnostics, trace output, `Debug`, any recorded or logged HTTP
   body, or the `SQLDriverConnect` output string.
@@ -632,6 +637,11 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 | `sidecar_discovery_url_wins_over_sidecar_issuer` | With both provider values set, the mock OIDC server sees the exact `discovery_url` fetch. |
 | `sidecar_owned_discovery_url_key_is_im001_end_to_end` | `OAuth2DiscoveryUrl` in the connection string posts `IM001` and no discovery request is made. |
 | `malformed_reply_enum_is_hy000_end_to_end` | Mock emits an out-of-enum `methods` or `required` value: `HY000`. |
+| `browse_connect_redacts_secret_wire_keys` (`connection_browse_connect.rs`) | Mock `auth-both` + record knob; per-family browse calls keep non-secret keys and drop all seven secret keys and sentinels; the report records each family's `auth` line. |
+| `browse_connect_sends_structured_auth_material` | Default mode + record knob; the three-level UID/PWD browse completes with `PWD` in the completed string, the report records `auth basic`, and every browse wire line drops `PWD` and the secret. |
+| `browse_connect_unparseable_string_is_redacted_and_sends_no_material` | Default mode + record knob; an unparseable browse string keeps bare and non-secret segments, drops all seven secret keys and sentinels, and records no `auth` line. |
+| `browse_connect_uid_only_and_anonymous_send_no_secret` | Default mode + record knob; anonymous and UID-only browse sequences record `auth anonymous`/`auth uid_only` and carry no secret key on the wire. |
+| `browse_connect_pwd_sentinel_never_reaches_the_sidecar` (ABI `wire_redaction.rs`) | `auth-both` + record knob; per-family browse calls drop all seven secret keys and sentinels from the recorded wire text. |
 
 ## SQLSTATE matrix for this slice
 

@@ -1370,7 +1370,6 @@ mod tests {
                     .expect("valid endpoint"),
             ),
             transport_idle_timeout: None,
-            transport_max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
             grpc_auth: Default::default(),
             setup_schema: schema_path,
             setup_provider: provider_command.map(str::to_owned),
