@@ -13,8 +13,8 @@ the reconciliation section at the end.
 - Counts: **2 carried open (S1, S5), 1 closed this run (S2), 4 new (S6–S9),
   2 disputed at intake (S7 resolved 2026-12-30, S9 open), 0 withdrawn, 0
   rejected; 5 Grok-reconciliation findings (S10–S14: 5 open).**
-  Cumulative: 14 S-series findings — 8 open (S1, S5, S8, S9, S10, S12, S13,
-  S14), 6 fixed (S2, S3, S4, S6, S7, S11). Header form: **14 accepted, 0
+  Cumulative: 14 S-series findings — 7 open (S1, S8, S9, S10, S12, S13,
+  S14), 7 fixed (S2, S3, S4, S5, S6, S7, S11). Header form: **14 accepted, 0
   rejected, 1 disputed (S9), 0 withdrawn.**
 - Owner decisions (2026-12-27): S7 — ADR 0042 replaces the admin-only-tree
   requirement: check the immediate-parent and ancestor directory DACLs with the
@@ -122,7 +122,7 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 | S2 | fixed | `scripts/queue-runner/selftest.ps1:2932-2933`; loop `:2926-2937` |
 | S3 | fixed | `sdk/src/ipc/grpc.rs:386-403`; tests `grpc.rs:1566,1582` |
 | S4 | fixed | `crates/flex-odbc-server/src/config.rs:156-178`; tests `config.rs:364-389` |
-| S5 | open — decided 2026-12-27: bare `cargo deny check` in CI; task pending | `docs/security-review.md:37,46-48`; `.github/workflows/ci.yml:211`; `deny.toml` no `[bans]`; `scripts/gate.ps1:83` |
+| S5 | fixed (2026-12-30, task S5) | `.github/workflows/ci.yml:220` runs bare `cargo deny check`; `docs/security-review.md:37,46-48`; `deny.toml` no `[bans]`; `scripts/gate.ps1:1117` |
 | S6 | fixed (2026-12-29, task S6) | `sdk/src/oauth/device.rs:220-227,396-405` `valid_verification_uri` gates the launch on both URIs being `https://` with no whitespace or control character; tests `:1498-1788` |
 | S7 | fixed (2026-12-30, task S7) | `sdk/src/platform/security.rs:206-217` `check_launch_path_dacl_guard` checks path shape, executable reparse/final-path, file DACL, immediate parent (`PARENT_WRITE_MASK`, `:75`) and ancestors (`ANCESTOR_WRITE_MASK`, `:80`) and returns a `LaunchPathGuard` (`:182-192`) holding the executable and immediate-parent handles; `walk_dacl` (`:429`) skips inherit-only and non-access system ACEs; `SidBuffer` (`:738`) accepts `TrustedInstaller` (`is_accepted_sid`, `:758`); `check_launch_directory_dacl` (`:296`); `sdk/src/config.rs:782-838` `validate_launch_path`/`recheck_launch_path` return and drop the guard; `sdk/src/launcher.rs:1319-1331` `spawn` holds it across `spawn_child`; `sdk/src/platform/windows.rs:489` `handle_sha256` (re-exported at `sdk/src/platform.rs:48`); tests `security.rs:1126,1201,1263-1558,1636-1767`, `config.rs:3227-3340`, `launcher.rs:1759-1851`, `platform.rs:908-964` |
 | S8 | open (new) | `docs/security-review.md:50-53`; `.github/workflows/fuzz.yml:38-45` |
@@ -287,7 +287,10 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 - Smallest proposed fix: run bare `cargo deny check` in CI, or narrow the
   prose to the explicit set; do not weaken the check.
 - Scope: one PR touching either `ci.yml` or the policy sentence. Status:
-  **open**.
+  **fixed** (2026-12-30, task S5) — `.github/workflows/ci.yml:220` runs bare
+  `cargo deny check`, matching the policy (`docs/security-review.md:37,46-48`)
+  and the local gate (`scripts/gate.ps1:1117`); the prose is unchanged and a
+  future `[bans]` table is picked up automatically.
 - Skipped (operator): the resolution is a policy/CI-scope decision (run bare
   `cargo deny check` in CI or narrow the policy prose); either changes the
   security policy or CI scope and stays with the operator.
@@ -302,6 +305,10 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   change is one line and picks up a future `[bans]` table automatically. Do
   not narrow the prose.
 - **Status (2026-12-27).** Decided — CI change pending.
+- **Resolved (2026-12-30, task S5).** CI's `dependency_scan` job runs bare
+  `cargo deny check` (`.github/workflows/ci.yml:220`), so advisories, bans,
+  licenses, and sources are all checked and a future `[bans]` table is picked
+  up automatically; the policy prose is unchanged.
 
 ### S6 — medium — OAuth device-code `verification_uri_complete` opened without scheme validation
 
@@ -595,7 +602,7 @@ Re-verified at 2026-12-26 against base `64fbc701` / HEAD `b04edd78`:
 | S2 | low, open | **fixed** | `scripts/queue-runner/selftest.ps1:2932-2933`; loop `:2926-2937` |
 | S3 | low, closed by #595 | **fixed** | `sdk/src/ipc/grpc.rs:386-403`; tests `grpc.rs:1566,1582` |
 | S4 | low, closed by #604 | **fixed** | `crates/flex-odbc-server/src/config.rs:156-178`; tests `config.rs:364-389` |
-| S5 | low, open | **still open** | `docs/security-review.md:37,46-48`; `.github/workflows/ci.yml:211`; `deny.toml` no `[bans]`; `scripts/gate.ps1:83` |
+| S5 | low, open | **fixed** (2026-12-30, task S5) | `.github/workflows/ci.yml:220` runs bare `cargo deny check`; `docs/security-review.md:37,46-48`; `deny.toml` no `[bans]`; `scripts/gate.ps1:1117` |
 
 The G6-1..G6-22 intake entries are re-verified in the Grok review intake
 section below; each carries a 2026-12-26 status update.
@@ -745,10 +752,10 @@ below.
    weaken the audit trail the alert process depends on; decided 2026-12-27:
    record #6 and #26 as documented deviations; operator reads the dismissal
    metadata; do not widen the policy.
-3. **S5** — documentation/CI accuracy; lowest impact, no behavior change.
-   Decided 2026-12-27: run bare `cargo deny check` in CI.
-4. **S8** — policy fuzz-target list drift; docs-only correction.
-5. **S2, S3, S4, S6, S7, S11** — fixed; no action. S6: device-code URIs are
+3. **S8** — policy fuzz-target list drift; docs-only correction.
+4. **S2, S3, S4, S5, S6, S7, S11** — fixed; no action. S5: CI runs bare
+   `cargo deny check` (`.github/workflows/ci.yml:220`), matching the policy
+   and the local gate. S6: device-code URIs are
    validated as `https://` with no whitespace or control characters before
    launch (`sdk/src/oauth/device.rs`). S7: the launch path checks the file,
    immediate-parent, and ancestor directory DACLs (accepted principals include
@@ -1408,7 +1415,7 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
 | S2 | Two CodeQL refusal paths have no self-test; Grok does not review the runner self-tests. |
 | S3 | Bearer token copied into a non-zeroized `String` and session metadata (fixed); Grok's §1.4 marks the area fixed without naming this finding. |
 | S4 | Rust shared server bearer compare was not constant-time (fixed); Grok's §1.6/m2 only notes the length early-return. |
-| S5 | Policy prose versus CI `cargo deny` scope (`bans` omitted); Grok does not review the policy/CI drift. |
+| S5 | Policy prose versus CI `cargo deny` scope (`bans` omitted); Grok does not review the policy/CI drift. Fixed 2026-12-30 (task S5): CI runs bare `cargo deny check`. |
 | S8 | Policy fuzz-target list omits `sql_normalize`; Grok notes the fuzz target exists but not the policy drift. |
 | S9 | Detached `fuzz/Cargo.lock` and NuGet/Maven dependencies have no vulnerability/license scan; Grok does not address this coverage gap. |
 | G6-18 | TOP rewrite duplicates OFFSET/FETCH/LIMIT (fixed); Grok does not mention the TOP rewrite. |
