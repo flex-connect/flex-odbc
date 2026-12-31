@@ -733,13 +733,6 @@ pub const PENDING_REPLAY: &[PendingReplay] = &[
         SQL_ERROR,
         Some("HY000"),
     ),
-    PendingReplay::new(
-        "prepare_marker_in_quoted_identifiers",
-        "capture deviation: the frozen SQLSRV32 capture uses `[name?column]` and counts 0 markers; the host uses the SQLGetInfo default `\"` identifier quote char, so `[` is ordinary text and the host counts 1. The scenario source now uses `\"name?column\"`; re-capture is pending (docs/deferred.md)",
-        "SQLNumParams",
-        SQL_SUCCESS,
-        None,
-    ),
 ];
 
 /// Java-only deviations from the strict acceptance run, with the
