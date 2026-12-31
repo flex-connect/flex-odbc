@@ -947,9 +947,11 @@ enum InFlightKind {
 }
 
 /// Restores the statement state wrapped by
-/// [`Statement::begin_executing_guard`] or
-/// [`Statement::begin_preparing_guard`]. Dropping an active guard restores the
-/// prior state; [`Self::finish`] restores it explicitly and disarms the drop.
+/// [`Statement::begin_executing_guard`], [`Statement::deferred_executing_guard`],
+/// [`Statement::begin_preparing_guard`], or
+/// [`Statement::deferred_preparing_guard`]. Dropping an active guard restores
+/// the prior state; [`Self::finish`] restores it explicitly and disarms the
+/// drop. A deferred guard is inactive until [`Self::activate`].
 pub(crate) struct InFlightGuard<'a> {
     statement: &'a Statement,
     kind: InFlightKind,
@@ -2907,6 +2909,53 @@ mod tests {
         drop(inner);
         assert!(statement.is_preparing());
         outer.finish();
+        assert!(!statement.is_preparing());
+        assert!(statement.is_executed());
+    }
+
+    #[test]
+    fn deferred_guards_activate_and_restore_the_prior_state() {
+        let statement = cursor_statement();
+        {
+            let mut guard = statement.deferred_executing_guard();
+            assert!(!statement.is_executing());
+            assert!(statement.has_open_cursor());
+            guard.activate();
+            assert!(statement.is_executing());
+            guard.activate();
+            assert!(statement.is_executing());
+        }
+        assert!(!statement.is_executing());
+        assert!(statement.has_open_cursor());
+        assert!(statement.is_executed());
+
+        let mut guard = statement.deferred_executing_guard();
+        assert!(!statement.is_executing());
+        guard.activate();
+        assert!(statement.is_executing());
+        guard.finish();
+        assert!(!statement.is_executing());
+        assert!(statement.has_open_cursor());
+        assert!(statement.is_executed());
+
+        let mut guard = statement.deferred_preparing_guard();
+        assert!(!statement.is_preparing());
+        assert!(statement.has_open_cursor());
+        guard.activate();
+        assert!(statement.is_preparing());
+        guard.activate();
+        assert!(statement.is_preparing());
+        guard.finish();
+        assert!(!statement.is_preparing());
+        assert!(statement.has_open_cursor());
+        assert!(statement.is_executed());
+
+        {
+            let mut guard = statement.deferred_preparing_guard();
+            assert!(!statement.is_preparing());
+            guard.activate();
+            assert!(statement.is_preparing());
+        }
         assert!(!statement.is_preparing());
         assert!(statement.is_executed());
     }
