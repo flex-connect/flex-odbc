@@ -120,7 +120,7 @@
         "expected": "SELECT \"a\", \"b\"\"c\", 'it''s' FROM \"t\" -- [note]\n/* block */ WHERE x = ?"
       },
       {
-        "name": "bracket_rewrite_output_is_idempotent",
+        "name": "bracket_quoted_output_is_idempotent",
         "input": "SELECT \"a\"\"b\", \"c\" FROM \"t\"",
         "expected": "SELECT \"a\"\"b\", \"c\" FROM \"t\""
       },

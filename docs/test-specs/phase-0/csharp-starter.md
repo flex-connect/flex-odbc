@@ -684,11 +684,12 @@ nullable). Rows ordered by `customer_id`: `(1, Alice, US, 2023-01-15 10:30:00,
   (its 7-column schema). `Model/QueryEvaluator.cs:47` evaluates it.
 - The matcher is whitespace-collapse + lowercase:
   `Model/QueryNormalizer.cs:6-12`.
-- The marker scan is `Model/ParameterSubstitution.cs:37-100`; it lacks the
-  `]]` bracket escape and nested `/* */` depth (it stops at the first `*/`),
-  unlike `sdk/src/odbc/parameters.rs:57-107` and
-  `samples/rust-sample/src/model/markers.rs`. `ParameterSubstitution.Substitute`
-  starts at `:102`; its output-parameter API is the deleted surface.
+- The marker scan is `Model/MarkerScan.cs`; it skips literals, double-quoted
+  identifiers, and comments, treats brackets as ordinary text, and stops at
+  the first `*/` (no nested `/* */` depth), unlike
+  `sdk/src/odbc/parameters.rs` and `samples/rust-sample/src/model/markers.rs`.
+  `ParameterSubstitution.Substitute` starts at `:102`; its output-parameter
+  API is the deleted surface.
 - Red-first sample tests under the reduction:
   `RejectsUnknownQueries` expects `HY000` (`test/Backend/CsvBackendTests.cs:329-342`);
   `FetchReturnsAnEmptyPage` expects a successful empty page (`:298-307`);

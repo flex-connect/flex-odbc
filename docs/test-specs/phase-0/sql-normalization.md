@@ -107,7 +107,7 @@ Negative cases:
 - `unterminated_bracket_identifier_preserved` - an unterminated bracketed identifier passes the rest through unchanged.
 - `unterminated_block_comment_preserved` - an unterminated block comment passes the rest through unchanged.
 - `already_normalized_ansi_preserved` - already-normalized ANSI (identifiers, literals, comments, a marker) normalizes to itself.
-- `bracket_rewrite_output_is_idempotent` - the rewrite's own output form (`"a""b"`) normalizes to itself.
+- `bracket_quoted_output_is_idempotent` - the double-quoted form (`"a""b"`) normalizes to itself.
 - `bracket_embedded_quote_output_is_idempotent` - the embedded-quote rewrite output (`"a""b"` from `[a"b]`) normalizes to itself.
 
 Code-page and wide paths:
@@ -141,7 +141,7 @@ Grouped by the JSON keys. `↦` separates input and expected.
 | cases | `mapping_constructs_pass_through` | `SELECT TOP 3 [a], GETDATE() FROM [t]` ↦ `SELECT TOP 3 "a", GETDATE() FROM "t"` |
 | cases | `ansi_cp_acp_roundtrip_non_ascii` | `SELECT [café], 'naïve €' FROM t` ↦ `SELECT "café", 'naïve €' FROM t` |
 | ansi_cases | `already_normalized_ansi_preserved` | `SELECT "a", "b""c", 'it''s' FROM "t" -- [note]\n/* block */ WHERE x = ?` ↦ same |
-| ansi_cases | `bracket_rewrite_output_is_idempotent` | `SELECT "a""b", "c" FROM "t"` ↦ same |
+| ansi_cases | `bracket_quoted_output_is_idempotent` | `SELECT "a""b", "c" FROM "t"` ↦ same |
 | ansi_cases | `bracket_embedded_quote_output_is_idempotent` | `SELECT "a""b" FROM "t"` ↦ same |
 | wide_cases | `wide_bracket_identifier_and_marker` | `SELECT [col], ? FROM [t]` ↦ `SELECT "col", ? FROM "t"` |
 | wide_cases | `wide_lone_surrogate_in_text_preserved` | `SELECT <D800> AS c FROM t` ↦ same |
@@ -1214,11 +1214,12 @@ The drift guard reads a sibling group, `fixtures.pairs`, in
 ```
 
 The group stays a sibling so the host tests that index `engine` and
-`mappings` ignore it. It holds 37 pairs: 3 `golden.*`, 22 `replay.*`, and 12
-`direct-query.*`. Each mock fixture has exactly one pair. Three DirectQuery
-fragments (the `{fn convert(...)}` ones) carry a `raw` that differs from
-`normalized`; the rest, including the two bracket-alias catalog pairs, store
-both explicitly with equal text.
+`mappings` ignore it. It holds 44 pairs: 9 `golden.*`, 23 `replay.*`, and 12
+`direct-query.*`. Each mock fixture has exactly one pair. Four pairs carry a
+`raw` that differs from `normalized`: three DirectQuery fragments (the
+`{fn convert(...)}` ones) and `golden.scalar_edge_values` (`{ts ...}` →
+`TIMESTAMP ...`); the rest, including the two bracket-alias catalog pairs,
+store both explicitly with equal text.
 
 One DirectQuery fragment is a region, not a standalone statement:
 `direct-query.created_at_count_projection` (`select top 1000001 "created_at",
@@ -1231,9 +1232,10 @@ pair's `normalized` is the literal `normalize_units(raw)` output.
 
 ### Audit of every exact-text SQL match
 
-`GOLDEN_CASES` (3) and `REPLAY_CASES` (22): all 23 texts are host-normalizer
-fixed points and stay byte-identical. The two aliased IRD cases leave the
-bracketed identifier unchanged (ADR 0043):
+`GOLDEN_CASES` (9) and `REPLAY_CASES` (25, of which 23 are paired and 2 are
+`PASSTHROUGH_CATALOG`): all 34 texts are host-normalizer fixed points and stay
+byte-identical. The two aliased IRD cases leave the bracketed identifier
+unchanged (ADR 0043):
 
 - `replay.ird_alias_bmp_and_astral` — `select name as [café😀] ...` is a fixed
   point.
@@ -1271,9 +1273,9 @@ All new or changed tests are `#[cfg(test)]` unit tests in
 `test-harness/src/bin/mock_sidecar.rs` unless named otherwise. Each is green
 once the coder lands the changes below.
 
-- `fixture_pairs_are_unique_and_referenced` - the pair table parses; names are unique; `raw`/`normalized` are non-empty; the counts are 3 `golden.`, 22 `replay.`, 12 `direct-query.` (37 total); the catalog and fragment tests below assert every pair is referenced, so no orphan pair survives.
+- `fixture_pairs_are_unique_and_referenced` - the pair table parses; names are unique; `raw`/`normalized` are non-empty; the counts are 9 `golden.`, 23 `replay.`, 12 `direct-query.` (44 total); the catalog and fragment tests below assert every pair is referenced, so no orphan pair survives.
 - `fixture_pairs_are_host_normalizer_output` - for every pair, `normalize_units(&pair.raw.encode_utf16().collect::<Vec<_>>())` equals `pair.normalized.encode_utf16().collect::<Vec<_>>()`, except `direct-query.created_at_count_projection`, for which `raw.replacen("select top 1000001 ", "select ", 1)` equals `normalized`. A failure names the pair. This is the proof that no `normalized` text was guessed.
-- `mock_catalog_matches_the_pair_normalized_text` - for `GOLDEN_CASES` (prefix `golden.`) and `REPLAY_CASES` (prefix `replay.`), the pair count equals the case count (3 and 22); each case has exactly one pair whose `normalized` equals `case.sql` byte for byte with the matching prefix; and `normalize_units(case.sql)` equals `case.sql` (the fixture is already host output, so a stale bracket or escape fails).
+- `mock_catalog_matches_the_pair_normalized_text` - for `GOLDEN_CASES` (prefix `golden.`) and `REPLAY_CASES` (prefix `replay.`), the pair count equals the paired case count (9 and 23; the 2 `PASSTHROUGH_CATALOG` cases have no pair); each case has exactly one pair whose `normalized` equals `case.sql` byte for byte with the matching prefix; and `normalize_units(case.sql)` equals `case.sql` (the fixture is already host output, so a stale bracket or escape fails).
 - `direct_query_fragments_match_the_pair_normalized_text` - the `direct-query.` pair count is 12; each `contains` fragment equals exactly one pair's `normalized` byte for byte; the number of distinct fragments is 12 and the number of referenced pairs is 12; and `normalize_units(fragment)` equals `fragment` for every fragment (no raw construct can hide in a fragment).
 - `direct_query_cases_route_normalized_text` - replaces the existing routing test's raw inputs with the normalized `sum(...)`/`CAST(...)` text and asserts the rating-filtered → created-at-filtered → unfiltered order; a raw `select top ...` or `{ fn convert ... }` query returns `None`, proving there is no raw fallback.
 - `sidecar_capabilities` (`test-harness/tests/sidecar_capabilities.rs`) - a fresh `SidecarConfig` reports an empty `unimplemented_functions`; `set_unimplemented_functions(&["SQLColumns", "SQLGetData"])` reports those two; `set_unimplemented_functions(&[])` reports empty. The `supports_normalized_sql` accessor and control are removed, and no dialect branch remains.
@@ -1286,7 +1288,7 @@ calls. "Same" means the normalized text is byte-identical to the raw text (the
 pair table still stores both explicitly). Pair names are keys in
 `fixtures.pairs`.
 
-**Mock catalogs (`GOLDEN_CASES` / `REPLAY_CASES`, 25 cases).**
+**Mock catalogs (`GOLDEN_CASES` / `REPLAY_CASES`, 34 cases).**
 
 | Pair | Fixture | Raw text | Normalized text |
 |---|---|---|---|
@@ -1301,8 +1303,8 @@ pair table still stores both explicitly). Pair names are keys in
 | `replay.country` | `REPLAY_CASES[5]` | `select country from customers order by customer_id` | Same |
 | `replay.revenue` | `REPLAY_CASES[6]` | `select revenue from orders order by order_id` | Same |
 | `replay.created_at_active_rating` | `REPLAY_CASES[7]` | `select created_at, active, rating from customers order by customer_id` | Same |
-| `replay.ird_alias_bmp_and_astral` | `REPLAY_CASES[8]` | `select name as [café😀] from customers where 1 = 0` | `select name as "café😀" from customers where 1 = 0` |
-| `replay.ird_alias_astral_first` | `REPLAY_CASES[9]` | `select name as [😀ab] from customers where 1 = 0` | `select name as "😀ab" from customers where 1 = 0` |
+| `replay.ird_alias_bmp_and_astral` | `REPLAY_CASES[8]` | `select name as [café😀] from customers where 1 = 0` | Same |
+| `replay.ird_alias_astral_first` | `REPLAY_CASES[9]` | `select name as [😀ab] from customers where 1 = 0` | Same |
 | `replay.binary_value` | `REPLAY_CASES[10]` | `select cast(0x0001ff as varbinary(3)) as bin_value` | Same |
 | `replay.guid_value` | `REPLAY_CASES[11]` | `select cast('6f9619ff-8b86-d011-b42d-00c04fc964ff' as uniqueidentifier) as guid_value` | Same |
 | `replay.numeric_text` | `REPLAY_CASES[12]` | `select cast('1234.56' as varchar(20)) as num_text` | Same |

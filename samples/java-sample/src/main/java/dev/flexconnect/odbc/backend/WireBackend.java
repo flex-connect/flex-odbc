@@ -2205,7 +2205,7 @@ abstract class WireBackend implements SessionBackend {
      * {@code begin ... end} tracking keeps the modeled {@code create procedure}
      * setup DDL in one statement. Brackets are ordinary text.
      */
-    private static List<String> splitStatements(String query) {
+    static List<String> splitStatements(String query) {
         List<String> statements = new ArrayList<>();
         int start = 0;
         int depth = 0;
