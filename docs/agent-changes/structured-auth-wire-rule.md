@@ -1,6 +1,6 @@
 # Wire-protocol structured-auth rule — applyable proposal
 
-- Target: `.claude/rules/wire-protocol.md` (the path-scoped wire-protocol rule)
+- Target: `.claude/rules/wire-capabilities.md` (the path-scoped wire-capabilities rule)
 - Status: proposed 2026-12-24 by the `structured-auth-mandatory` task, amended
   2026-12-30 for `BrowseConnectRequest.auth = 3`; the lane cannot write
   `.claude/`, so the operator applies it.
@@ -15,7 +15,7 @@
 
 ## Apply step
 
-In `.claude/rules/wire-protocol.md`, replace the bullet that begins
+In `.claude/rules/wire-capabilities.md`, replace the bullet that begins
 "Authentication material crosses the wire only by capability:" with the first
 replacement below, replace the bullet that begins "The connection string on
 the wire is redacted (ADR 0009 decision 9):" with the second replacement, and
