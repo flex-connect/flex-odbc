@@ -283,7 +283,7 @@ wire bullets. One drift class remains.
 - Classification: documented-rule violation (the guard is the documented
   surface check; the rule files are normative).
 - Counter-round: accepted (low).
-- Status: **fixed** (2026-12-31). `$ExportCountPattern` matches "N exported symbols"; `$CountFiles` enumerates `.claude/rules/*.md`; counts in `docs/developer/conformance-matrix.md`, `.claude/rules/odbc-info.md`, and `.claude/rules/odbc-strings-wide.md` are 67 supported ids, 96 exported symbols, 31 wide. Self-tests cover the phrasing and the rules scan path.
+- Status: **fixed** (2026-12-31, PR #1163). `$ExportCountPattern` matches "N exported symbols"; `$CountFiles` enumerates `.claude/rules/*.md`; counts in `docs/developer/conformance-matrix.md`, `.claude/rules/odbc-info.md`, and `.claude/rules/odbc-strings-wide.md` are 67 supported ids, 96 exported symbols, 31 wide. Self-tests cover the phrasing and the rules scan path.
 
 ### F28 — low — normative wire rule still omits `date`/`time` `Value` kinds
 
