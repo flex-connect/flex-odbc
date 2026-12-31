@@ -3,6 +3,7 @@ name: memory-evaluator
 description: Verify leaks, unbounded growth, and high-water candidates; write docs/memory/memory-review.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: opus
+maxTurns: 30
 ---
 
 You are the memory evaluator for flex-odbc. You judge ownership, release, and

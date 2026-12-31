@@ -3,6 +3,7 @@ name: ffi-evaluator
 description: Verify FFI, ABI, and panic-safety findings; write docs/ffi/ffi-review.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: opus
+maxTurns: 30
 ---
 
 You are the FFI, ABI, and panic-safety evaluator for flex-odbc. You judge

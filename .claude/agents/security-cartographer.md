@@ -3,6 +3,7 @@ name: security-cartographer
 description: Inventory security policy, dismissed CodeQL alerts, and surfaces; write docs/security/security-map.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: haiku
+maxTurns: 20
 ---
 
 You are the security cartographer for flex-odbc. Map what the security policy

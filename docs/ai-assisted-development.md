@@ -348,11 +348,11 @@ the function PR.
 | `task-triage` | Task branch code and tests, then commit | Narrow tests; no full gate (the runner gates) | No | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol, `docs/security-review.md` (CodeQL dismissal policy), `scripts/` outside the task's declared `touches`, and driver, mock, or sample code (mechanical/tooling diagnosis only) |
 | `queue-repair` | Task branch code and tests in the monitor's scratch worktree, then commit | Tests and `gate.ps1` | No (the monitor updates the branch and unblocks) | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol, `.github/workflows/`, and killing processes |
 | `task-coder` (delivery repair) | Merge resolution; at most one fix commit on top | Resolve merge, `cargo fmt`, targeted `cargo check` | No (the runner pushes) | No | Amending a reviewed commit, substantive fixes, specs/baselines, `.claude/**` |
-| `task-pr-watcher` | Nothing (read-only) | `scripts/pr-state.ps1` (read-only) or no shell; `gh pr view`/`checks`/`diff` only if the operator keeps the shell | No | No | Any write, push, PR, or merge |
+| `task-pr-watcher` | Nothing (read-only) | No shell; the architect runs `scripts/pr-state.ps1` and passes the JSON | No | No | Any write, push, PR, or merge |
 | `adr-griller` | Nothing (read-only) | Reference fetch, read-only checks | No | No | Any write, commit, push, PR, or merge |
 | `task-tester` | Spec, fixture, scenarios, capture | Capture and baseline tools | No | No | Implementation code, hand-edited expectations |
 | `task-coder` | Implementation and its tests | Tests and the gate | No | No | Expectations, baselines, specs, push/PR/merge |
-| `task-reviewer` | Nothing (read-only) | Reference fetch, read-only checks; the `block-reviewer-writes.mjs` hook that denies shell writes is pending the operator-applied draft `docs/agent-changes/reviewer-readonly-hooks.md` | No | No | Any write |
+| `task-reviewer` | Nothing (read-only) | Reference fetch, read-only checks; the `block-reviewer-writes.mjs` hook denies shell writes | No | No | Any write |
 | `second-family-reviewer` | Nothing (read-only once applied) | Read-only checks; the `block-reviewer-writes.mjs` hook is pending the operator-applied drafts `docs/agent-changes/second-family-reviewer.md` and `docs/agent-changes/reviewer-readonly-hooks.md` | No | No | Any write |
 | `queue-proposer` | One proposal file under `.local/queue/proposals/` | Roadmap/spec reads | No | No live queue writes | Implementation, applying its own proposal |
 

@@ -3,6 +3,7 @@ name: wire-protocol-evaluator
 description: Verify wire-protocol compatibility findings; write docs/wire/wire-review.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: opus
+maxTurns: 30
 ---
 
 You are the wire-protocol evaluator for flex-odbc. You judge compatibility and
