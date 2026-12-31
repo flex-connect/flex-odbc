@@ -1019,21 +1019,33 @@ impl Statement {
 
     /// Mark this statement and its four implicit descriptors unusable after a
     /// caught panic or recovered lock poison.
+    ///
+    /// An active `SQL_NEED_DATA` sequence is cleared so the poisoned statement
+    /// can still be freed and the connection and environment need-data gates
+    /// do not stay blocked by it.
     pub(crate) fn poison(&self) {
         self.poisoned.poison();
         self.ard.poison();
         self.apd.poison();
         self.ird.poison();
         self.ipd.poison();
+        self.clear_data_at_execution();
     }
 
     /// Whether this statement or any of its implicit descriptors was poisoned.
     pub(crate) fn is_poisoned(&self) -> bool {
-        self.poisoned.is_poisoned()
+        self.own_or_connection_poisoned()
             || self.ard.is_poisoned()
             || self.apd.is_poisoned()
             || self.ird.is_poisoned()
             || self.ipd.is_poisoned()
+    }
+
+    /// Whether the statement itself or its parent connection was poisoned,
+    /// without consulting the implicit descriptors (which check their parent
+    /// statement, so this breaks the recursion).
+    pub(crate) fn own_or_connection_poisoned(&self) -> bool {
+        self.poisoned.is_poisoned() || self.connection.is_poisoned()
     }
 
     /// Whether this statement has an asynchronous operation in flight.

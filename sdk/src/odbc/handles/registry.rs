@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::{
     SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT,
-    SQL_INVALID_HANDLE, SQL_SUCCESS, SQLHANDLE, SQLRETURN,
+    SQL_INVALID_HANDLE, SQL_SUCCESS, SQLHANDLE, SQLRETURN, SQLSMALLINT,
 };
 use crate::sync::RwLockExt;
 
@@ -31,6 +31,17 @@ pub enum HandleObject {
 }
 
 impl HandleObject {
+    /// Whether this object is the handle type the caller named.
+    pub fn matches_type(&self, handle_type: SQLSMALLINT) -> bool {
+        matches!(
+            (handle_type, self),
+            (SQL_HANDLE_ENV, HandleObject::Env(_))
+                | (SQL_HANDLE_DBC, HandleObject::Dbc(_))
+                | (SQL_HANDLE_STMT, HandleObject::Stmt(_))
+                | (SQL_HANDLE_DESC, HandleObject::Desc(_))
+        )
+    }
+
     /// The diagnostics of the object this token resolves to.
     pub fn diags(&self) -> &DiagSink {
         match self {

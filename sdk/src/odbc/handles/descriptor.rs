@@ -169,9 +169,16 @@ impl Descriptor {
         self.poisoned.poison();
     }
 
-    /// Whether this descriptor was poisoned.
+    /// Whether this descriptor was poisoned directly or, for an explicit
+    /// descriptor, through its parent connection.
     pub(crate) fn is_poisoned(&self) -> bool {
-        self.poisoned.is_poisoned()
+        if self.poisoned.is_poisoned() {
+            return true;
+        }
+        match &self.parent {
+            DescriptorParent::Connection(dbc) => dbc.is_poisoned(),
+            DescriptorParent::Statement(_) => false,
+        }
     }
 
     pub fn kind(&self) -> Option<DescriptorKind> {

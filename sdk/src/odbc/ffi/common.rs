@@ -93,6 +93,7 @@ pub(super) fn guard_with_handle(
     let _ = take_poison_recovered();
     let object = handles::from_handle(handle).and_then(handles::get);
     if let Some(object) = object.as_ref()
+        && object.matches_type(handle_type)
         && object.is_poisoned()
     {
         set_handle_diag(
@@ -527,6 +528,162 @@ mod tests {
         assert_eq!(return_code, SQL_ERROR);
         // The recovery is consumed by the firewall.
         assert!(!take_poison_recovered());
+    }
+
+    #[test]
+    fn poisoned_handle_with_mismatched_type_is_invalid_handle() {
+        let env = handles::alloc_env();
+        let handle = handles::to_handle(env.get());
+        handles::get_env(env).expect("env").poison();
+
+        let mut count: SQLSMALLINT = 0;
+        // SAFETY: the token is live; `count` is writable. `SQLNumResultCols`
+        // resolves the handle as SQL_HANDLE_STMT and rejects the mismatched
+        // type before the poison gate applies.
+        let return_code = unsafe { crate::odbc::ffi::SQLNumResultCols(handle, &mut count) };
+        assert_eq!(return_code, SQL_INVALID_HANDLE);
+
+        assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn panic_in_allow_poisoned_guard_poisons_the_handle() {
+        let env = handles::alloc_env();
+        let handle = handles::to_handle(env.get());
+
+        assert_eq!(
+            guard_with_handle_allow_poisoned(SQL_HANDLE_ENV, handle, || panic!("boom")),
+            SQL_ERROR
+        );
+        let object = handles::get_env(env).expect("env");
+        assert!(object.is_poisoned());
+        let records = object.diags().records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].state_str(), "HY000");
+        assert_eq!(
+            records[0].message,
+            "Internal error: a panic was caught at the ODBC boundary"
+        );
+
+        assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn poisoned_handle_still_answers_diagnostic_reads() {
+        let env = handles::alloc_env();
+        let handle = handles::to_handle(env.get());
+        assert_eq!(
+            guard_with_handle(SQL_HANDLE_ENV, handle, || panic!("boom")),
+            SQL_ERROR
+        );
+
+        let mut state = [0u8; 6];
+        let mut native: SQLINTEGER = 0;
+        let mut message = [0u8; 128];
+        let mut message_length: SQLSMALLINT = 0;
+        // SAFETY: all buffers are sized for the call and the handle is live.
+        let return_code = unsafe {
+            crate::odbc::ffi::SQLGetDiagRec(
+                SQL_HANDLE_ENV,
+                handle,
+                1,
+                state.as_mut_ptr(),
+                &mut native,
+                message.as_mut_ptr(),
+                message.len() as SQLSMALLINT,
+                &mut message_length,
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(&state[..5], b"HY000");
+
+        let mut count: SQLINTEGER = 0;
+        // SAFETY: `count` is writable and the handle is live.
+        let return_code = unsafe {
+            crate::odbc::ffi::SQLGetDiagField(
+                SQL_HANDLE_ENV,
+                handle,
+                0,
+                SQL_DIAG_NUMBER_FOR_TEST,
+                (&mut count as *mut SQLINTEGER).cast(),
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(count, 1);
+
+        let mut field_state = [0u8; 6];
+        let mut field_length: SQLSMALLINT = 0;
+        // SAFETY: `field_state` is writable and the handle is live.
+        let return_code = unsafe {
+            crate::odbc::ffi::SQLGetDiagField(
+                SQL_HANDLE_ENV,
+                handle,
+                1,
+                SQL_DIAG_SQLSTATE_FOR_TEST,
+                field_state.as_mut_ptr().cast(),
+                field_state.len() as SQLSMALLINT,
+                &mut field_length,
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(&field_state[..5], b"HY000");
+
+        assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+
+    const SQL_DIAG_NUMBER_FOR_TEST: SQLSMALLINT = 2;
+    const SQL_DIAG_SQLSTATE_FOR_TEST: SQLSMALLINT = 4;
+
+    #[test]
+    fn statement_on_a_poisoned_connection_is_rejected_and_still_freeable() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let dbc_object = handles::get_dbc(dbc).expect("dbc object");
+        dbc_object.mark_connected();
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        let desc = handles::alloc_desc(dbc).expect("desc");
+        dbc_object.poison();
+        drop(dbc_object);
+
+        let stmt_handle = handles::to_handle(stmt.get());
+        let mut count: SQLSMALLINT = -1;
+        // SAFETY: the statement token is live and `count` is writable.
+        let return_code = unsafe { crate::odbc::ffi::SQLNumResultCols(stmt_handle, &mut count) };
+        assert_eq!(return_code, SQL_ERROR);
+        let stmt_object = handles::get_stmt(stmt).expect("stmt");
+        let records = stmt_object.diags().records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].state_str(), "HY000");
+        assert_eq!(
+            records[0].message,
+            "Internal error: the handle is unusable after a caught panic"
+        );
+
+        // An explicit descriptor inherits its connection's poison state.
+        let desc_handle = handles::to_handle(desc.get());
+        assert!(handles::get(desc.get()).expect("desc object").is_poisoned());
+
+        // SAFETY: the descriptors and statement tokens are live.
+        assert_eq!(
+            unsafe { crate::odbc::ffi::SQLFreeHandle(SQL_HANDLE_DESC, desc_handle) },
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            unsafe { crate::odbc::ffi::SQLFreeStmt(stmt_handle, SQL_DROP) },
+            SQL_SUCCESS
+        );
+        assert!(handles::get_stmt(stmt).is_none());
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
     }
 
     #[test]

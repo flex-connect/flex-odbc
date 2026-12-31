@@ -467,6 +467,43 @@ mod tests {
         );
     }
 
+    /// A statement poisoned while in `SQL_NEED_DATA` clears the sequence, so
+    /// `SQLFreeHandle(SQL_HANDLE_STMT)` succeeds instead of returning `HY010`.
+    #[test]
+    fn free_handle_stmt_succeeds_on_a_poisoned_need_data_statement() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        statement.begin_data_at_execution(handles::DataAtExecutionState::new(
+            handles::DataAtExecutionTarget::Prepared,
+            Vec::new(),
+            vec![1],
+        ));
+        statement.poison();
+        assert!(
+            !statement.has_data_at_execution(),
+            "poison clears an active need-data sequence"
+        );
+
+        let handle = handles::to_handle(stmt.get());
+        // SAFETY: the statement handle is live.
+        assert_eq!(
+            unsafe { SQLFreeHandle(SQL_HANDLE_STMT, handle) },
+            SQL_SUCCESS
+        );
+        assert!(handles::get_stmt(stmt).is_none());
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+
     struct EstablishPanicReset;
     impl Drop for EstablishPanicReset {
         fn drop(&mut self) {

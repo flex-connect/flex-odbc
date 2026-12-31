@@ -273,10 +273,12 @@ pub(crate) fn connection_has_async_in_flight(dbc: &handles::Connection) -> bool 
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
     use super::*;
     use crate::odbc::handles::{AsyncPoll, Connection, Statement, StmtId};
+    use crate::sync::MutexExt;
 
     #[test]
     fn start_worker_pins_the_module_before_spawning() {
@@ -299,6 +301,70 @@ mod tests {
                 other => panic!("unexpected async poll result: {other:?}"),
             }
         }
+    }
+
+    fn wait_for_worker(stmt: &Statement) -> SQLRETURN {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match stmt.poll_async() {
+                AsyncPoll::Done(return_code) => return return_code,
+                AsyncPoll::Running => {
+                    assert!(Instant::now() < deadline, "the async worker did not finish");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                other => panic!("unexpected async poll result: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn async_worker_panic_poisons_the_statement_and_records_hy000() {
+        let stmt = Arc::new(Statement::new(StmtId::from(1), Connection::for_test(2)));
+        let return_code = start_worker(&stmt, EntryFunction::SqlExecDirect, || panic!("boom"));
+        assert_eq!(return_code, SQL_STILL_EXECUTING);
+
+        assert_eq!(wait_for_worker(&stmt), SQL_ERROR);
+        assert!(stmt.is_poisoned());
+        let records = stmt.diags().records();
+        let record = records.last().expect("HY000 diagnostic");
+        assert_eq!(record.state_str(), "HY000");
+        assert_eq!(
+            record.message,
+            "Internal error: a panic was caught at the ODBC boundary"
+        );
+    }
+
+    #[test]
+    fn async_worker_recovered_lock_poison_poisons_the_statement_and_records_hy000() {
+        let stmt = Arc::new(Statement::new(StmtId::from(1), Connection::for_test(2)));
+        let mutex = Arc::new(Mutex::new(0));
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe({
+                let mutex = Arc::clone(&mutex);
+                move || {
+                    let _guard = mutex.lock_recover();
+                    panic!("poison the lock");
+                }
+            }))
+            .is_err()
+        );
+        let _ = crate::sync::take_poison_recovered();
+        let worker_mutex = Arc::clone(&mutex);
+        let return_code = start_worker(&stmt, EntryFunction::SqlExecDirect, move || {
+            let _ = *worker_mutex.lock_recover();
+            SQL_SUCCESS
+        });
+        assert_eq!(return_code, SQL_STILL_EXECUTING);
+
+        assert_eq!(wait_for_worker(&stmt), SQL_ERROR);
+        assert!(stmt.is_poisoned());
+        let records = stmt.diags().records();
+        let record = records.last().expect("HY000 diagnostic");
+        assert_eq!(record.state_str(), "HY000");
+        assert_eq!(
+            record.message,
+            "Internal error: a handle lock was poisoned by a caught panic"
+        );
     }
 
     #[test]

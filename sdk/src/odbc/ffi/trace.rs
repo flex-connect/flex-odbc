@@ -637,8 +637,9 @@ mod tests {
             assert_contains(&line, "rc=SQL_ERROR sqlstate=-");
         }
 
-        // SQLAllocConnect uses `guard`; a panic after the DBC allocation is
-        // rolled back and logged with sqlstate=-.
+        // SQLAllocConnect uses `guard_with_handle` on the environment handle; a
+        // panic after the DBC allocation is rolled back, poisons the
+        // environment, and logs its HY000 diagnostic.
         {
             let traced = Traced::new();
             traced.reset_trace();
@@ -651,7 +652,7 @@ mod tests {
             assert!(dbc.is_null());
             let line = traced.last_line();
             assert_contains(&line, "SQLAllocConnect handle=env:");
-            assert_contains(&line, "rc=SQL_ERROR sqlstate=-");
+            assert_contains(&line, "rc=SQL_ERROR sqlstate=HY000");
         }
     }
 

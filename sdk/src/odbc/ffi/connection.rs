@@ -1369,7 +1369,7 @@ pub unsafe extern "system" fn SQLAllocConnect(
         // `connection_handle` pointer, and the environment handle is only used
         // as an opaque token.
         || {
-            guard(|| unsafe {
+            guard_with_handle(SQL_HANDLE_ENV, environment_handle, || unsafe {
                 // SAFETY: the application guarantees a null or writable
                 // `connection_handle` pointer, and the environment handle is
                 // only used as an opaque token.

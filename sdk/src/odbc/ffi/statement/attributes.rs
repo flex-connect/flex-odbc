@@ -1121,3 +1121,65 @@ unsafe fn get_stmt_attr(
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::odbc::ffi::SQLFreeStmt;
+    use crate::odbc::handles;
+    use crate::odbc::*;
+
+    fn poisoned_statement(
+        need_data: bool,
+    ) -> (handles::EnvId, handles::DbcId, handles::StmtId, SQLHSTMT) {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        handles::get_dbc(dbc).expect("dbc").mark_connected();
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        if need_data {
+            statement.begin_data_at_execution(handles::DataAtExecutionState::new(
+                handles::DataAtExecutionTarget::Prepared,
+                Vec::new(),
+                vec![1],
+            ));
+        }
+        statement.poison();
+        let handle = handles::to_handle(stmt.get());
+        (env, dbc, stmt, handle)
+    }
+
+    fn free_connection(env: handles::EnvId, dbc: handles::DbcId) {
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn free_stmt_drop_frees_a_poisoned_statement() {
+        let (env, dbc, stmt, handle) = poisoned_statement(false);
+        // SAFETY: the statement handle is live.
+        assert_eq!(unsafe { SQLFreeStmt(handle, SQL_DROP) }, SQL_SUCCESS);
+        assert!(handles::get_stmt(stmt).is_none());
+        free_connection(env, dbc);
+    }
+
+    #[test]
+    fn free_stmt_drop_frees_a_poisoned_need_data_statement() {
+        let (env, dbc, stmt, handle) = poisoned_statement(true);
+        assert!(
+            !handles::get_stmt(stmt)
+                .expect("stmt")
+                .has_data_at_execution(),
+            "poison clears an active need-data sequence"
+        );
+        // SAFETY: the statement handle is live.
+        assert_eq!(unsafe { SQLFreeStmt(handle, SQL_DROP) }, SQL_SUCCESS);
+        assert!(handles::get_stmt(stmt).is_none());
+        free_connection(env, dbc);
+    }
+}
