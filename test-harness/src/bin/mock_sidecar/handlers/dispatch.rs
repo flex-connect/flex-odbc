@@ -40,15 +40,7 @@ impl MockState {
         let mut held_connect = self.held_connect;
         let mut held_operation = self.held_operation;
 
-        if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
-            drop(
-                std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(report)
-                    .and_then(|mut file| writeln!(file, "request {}", request_name(&body))),
-            );
-        }
+        report_line(&format!("request {}", request_name(&body)));
 
         // A function the mock advertises as unimplemented answers its mapped
         // request with SQL_ERROR/HYC00 before the normal handling (ADR 0015).
@@ -382,17 +374,8 @@ impl MockState {
                     if matches!(mode, Mode::DieAfterConnect) {
                         die_after = true;
                     }
-                    if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
-                        // Never record a password or token, whatever the mode.
-                        let logged = redact_connection_string(&connect.connection_string);
-                        drop(
-                            std::fs::OpenOptions::new()
-                                .create(true)
-                                .append(true)
-                                .open(report)
-                                .and_then(|mut file| writeln!(file, "{logged}")),
-                        );
-                    }
+                    // Never record a password or token, whatever the mode.
+                    report_line(&redact_connection_string(&connect.connection_string));
 
                     // Every mode validates and records received material. In
                     // auth modes it is authoritative (ADR 0009 decision 3);
@@ -597,16 +580,7 @@ impl MockState {
             }
             request::Body::BrowseConnect(browse) => {
                 record_connection_string("browse_connect", &browse.in_connection_string);
-                if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
-                    let logged = redact_connection_string(&browse.in_connection_string);
-                    drop(
-                        std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(report)
-                            .and_then(|mut file| writeln!(file, "{logged}")),
-                    );
-                }
+                report_line(&redact_connection_string(&browse.in_connection_string));
                 if matches!(mode, Mode::BrowseWrongBody) {
                     unexpected_body(request_id)
                 } else if matches!(mode, Mode::BrowseDie) {
@@ -1824,23 +1798,10 @@ impl MockState {
                         )
                     }
                     Some(true) => {
-                        if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
-                            drop(
-                                std::fs::OpenOptions::new()
-                                    .create(true)
-                                    .append(true)
-                                    .open(report)
-                                    .and_then(|mut file| {
-                                        writeln!(
-                                            file,
-                                            "prepare {} {} {}",
-                                            prepare.connection_id,
-                                            prepare.statement_id,
-                                            prepare.query
-                                        )
-                                    }),
-                            );
-                        }
+                        report_line(&format!(
+                            "prepare {} {} {}",
+                            prepare.connection_id, prepare.statement_id, prepare.query
+                        ));
                         // `bench` returns the same metadata the cache holds; the
                         // null-result control carries none.
                         let result = if matches!(mode, Mode::BenchFloor) {
@@ -2182,21 +2143,10 @@ impl MockState {
                     .remove(&(free.connection_id, free.statement_id));
                 session.deactivate(free.connection_id, free.statement_id);
                 session.close_statement(free.connection_id, free.statement_id);
-                if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
-                    drop(
-                        std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(report)
-                            .and_then(|mut file| {
-                                writeln!(
-                                    file,
-                                    "free_stmt {} {}",
-                                    free.connection_id, free.statement_id
-                                )
-                            }),
-                    );
-                }
+                report_line(&format!(
+                    "free_stmt {} {}",
+                    free.connection_id, free.statement_id
+                ));
                 if matches!(mode, Mode::FreeStmtFail) {
                     operation(
                         request_id,
@@ -2211,21 +2161,10 @@ impl MockState {
                 }
             }
             request::Body::FreeCursor(free) => {
-                if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
-                    drop(
-                        std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(report)
-                            .and_then(|mut file| {
-                                writeln!(
-                                    file,
-                                    "free_cursor {} {}",
-                                    free.connection_id, free.statement_id
-                                )
-                            }),
-                    );
-                }
+                report_line(&format!(
+                    "free_cursor {} {}",
+                    free.connection_id, free.statement_id
+                ));
                 if matches!(mode, Mode::FreeCursorFail) {
                     operation(
                         request_id,
