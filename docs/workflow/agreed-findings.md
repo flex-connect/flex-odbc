@@ -709,8 +709,12 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Problem: the write target is the index, not `docs/deferred/open.md`.
 - Smallest fix: change both references to `docs/deferred/open.md`.
 - Scope: one docs-only PR (the `.claude/` edit is operator-applied).
-- Status: open (from the Grok review reconciliation, Grok 2026-12-24 m6;
-  re-verified at HEAD `6561b2ee`).
+- Status: fixed (2026-12-31, task W29): `.github/PULL_REQUEST_TEMPLATE.md:10`
+  now points at `docs/deferred/open.md`, and
+  `docs/agent-changes/task-reviewer-deferred-path.md` carries the exact
+  operator-applied wording for `.claude/agents/task-reviewer.md:46-47`. From
+  the Grok review reconciliation, Grok 2026-12-24 m6; re-verified at HEAD
+  `6561b2ee`.
 
 ### W30 — low — `Test-ReviewerTreeUnchanged` returns OK without checking working-tree status after a recorded fix
 
@@ -1335,7 +1339,7 @@ other than W5 and W11.
 | m1 | W26 | low | CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1` | fixed |
 | m4 | W27 | low | `CONTRIBUTING.md` tells contributors to use `.worktrees/lane<N>` | fixed |
 | m5 | W28 | low | `CLAUDE.md` clippy command omits `--exclude flex-odbc-perf` | open |
-| m6 | W29 | low | PR template and `task-reviewer.md` still say record deferrals in `docs/deferred.md` | open |
+| m6 | W29 | low | PR template and `task-reviewer.md` still say record deferrals in `docs/deferred.md` | fixed |
 | m7 | W30 | low | `Test-ReviewerTreeUnchanged` returns OK without checking working-tree status after a recorded fix | open |
 | m10 | W31 | low | `fuzz`, `installer/custom-action`, and `tools/dm-proxy` are outside the workspace lints | open |
 
@@ -1514,8 +1518,12 @@ findings.
 - **Problem.** The references predate the deferred-log split.
 - **Smallest proposed fix.** Change both references to `docs/deferred/open.md`.
 - **Scope.** One docs-only PR (the `.claude/` edit is operator-applied).
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 m6);
-  re-verified at HEAD `6561b2ee`.
+- **Status.** fixed (2026-12-31, task W29): `.github/PULL_REQUEST_TEMPLATE.md:10`
+  now points at `docs/deferred/open.md`, and
+  `docs/agent-changes/task-reviewer-deferred-path.md` carries the exact
+  operator-applied wording for `.claude/agents/task-reviewer.md:46-47`. From
+  the Grok review reconciliation (Grok 2026-12-24 m6); re-verified at HEAD
+  `6561b2ee`.
 
 #### W30 — m7 — Low — `Test-ReviewerTreeUnchanged` returns OK without checking working-tree status after a recorded fix
 
