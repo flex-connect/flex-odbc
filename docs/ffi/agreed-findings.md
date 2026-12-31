@@ -92,7 +92,7 @@ Re-verified against the current tree. No ID renumbered, reused, or dropped.
 | G5-8 | sound | still sound | Null→empty, `SQL_NTS` only negative, 1 MiB cap (`ffi/strings.rs:9-116`; `setup/src/ffi.rs:144-230`). |
 | G5-9 | sound | still sound | Negative `BufferLength` rejected, NUL room, even wide buffers, surrogate back-off (`ffi/strings.rs:128-511`; `common.rs:195-257`). |
 | G5-10 | sound | still sound | Wrapping math, `write_unaligned` indicators, `HY107` before status array (`result_set.rs`, `statement.rs`, `connection.rs`). |
-| G5-11 | accepted (low) | fixed | App-pointer reads/writes use `write_unaligned`/`read_unaligned` (or byte copies into an aligned `Vec`) in diagnostics, descriptor, fetch, exec, strings, complete_async, result_set, and `convert/parameter` (including array indicators); unit tests pass offset-1 pointers; fixed 2026-12-31, task `G5-11`. |
+| G5-11 | accepted (low) | fixed | App-pointer reads/writes use `write_unaligned`/`read_unaligned` (or byte copies into an aligned `Vec`) in diagnostics, descriptor, fetch, exec, strings, complete_async, result_set, and `convert/parameter` (including array indicators); unit tests pass offset-1 pointers; fixed 2026-12-31, task `G5-11`, #1160. |
 | G5-12 | accepted-partial (low, optional) | fixed | `SQL_NTS` scan in `character_bytes`/`binary_bytes` capped at `min(buffer_length, MAX_PARAMETER_BYTES)` when `buffer_length > 0`, `HY090` within a bound with no terminator; fixed 2026-12-28, task `refactor-g5-12-nts-scan-cap`. |
 | G5-13 | accepted+tasked | fixed | `window_proc` takes `&*state_ptr` (`dialog.rs:3220`); `dispatch_message` takes `&DialogState` (`:3246-3252`); no second `&mut`; #772. |
 | G5-14 | accepted+tasked | fixed | `decode_driver_ansi`/`decode_driver_wide` are `unsafe fn` with `# Safety` (`setup/src/ffi.rs:198-230`); #772. |
@@ -391,7 +391,7 @@ Both are dev-only and low; neither blocks the host driver.
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 4 (matched;
   still open).
 - **G5-11 — 2.4 — accepted (low).** **Status (2026-12-31): fixed (task
-  `G5-11`).** App-pointer integer writes and reads go through
+  `G5-11`, #1160).** App-pointer integer writes and reads go through
   `write_unaligned`/`read_unaligned`; slice copies from application buffers
   use byte `copy_nonoverlapping` into an aligned `Vec` so a zero-length
   `from_raw_parts` is never formed on a possibly unaligned pointer. Files:
@@ -500,7 +500,7 @@ Both are dev-only and low; neither blocks the host driver.
 | G5-2 (dialog path), G5-25, G5-26 (headless class test) | `10-ffi-abi-safety` — covered, fixed |
 | G5-23, G5-29 | `10-transport-runtime` (extend, lane 1) — fixed; G5-23 residual owned by memory M8 |
 | G5-5, G5-6, G5-15 | no task — hardening/informational |
-| G5-11 | fixed (2026-12-31, task `G5-11`) — unaligned app-pointer reads/writes use `write_unaligned`/`read_unaligned` |
+| G5-11 | fixed (2026-12-31, task `G5-11`, #1160) — unaligned app-pointer reads/writes use `write_unaligned`/`read_unaligned` |
 | G5-12 | fixed (2026-12-28, task `refactor-g5-12-nts-scan-cap`) — `SQL_NTS` scan capped at `buffer_length` |
 | G5-17 | fixed (2026-12-29, task `G5-17`) — parent teardown and child allocation serialized under the registry lock; FFI window closed and `SQLDisconnect` teardown atomic |
 | G5-21 | by design — Windows-only |
@@ -530,7 +530,7 @@ Both are dev-only and low; neither blocks the host driver.
    **Fixed (#753, #785); G5-23 residual owned by memory M8.**
 5. The hardening items (G5-5, G5-6, G5-11) last, as a separate
    pointer-safety PR when the statement/binding work is quiet. **G5-11
-   fixed (2026-12-31, task `G5-11`); G5-5/G5-6 still open; G5-12 fixed
+   fixed (2026-12-31, task `G5-11`, #1160); G5-5/G5-6 still open; G5-12 fixed
    (2026-12-28, task `refactor-g5-12-nts-scan-cap`).**
 
 ## Recurring FFI audit
@@ -580,7 +580,7 @@ G5-3, G5-4, G5-13, G5-14, G5-19, G5-20, G5-24, G5-28, G5-29 fixed; G5-22
 fixed with gap M1 (A3); G5-23 mostly fixed with gap M2 (A4); G5-12 fixed
 (2026-12-28, task `refactor-g5-12-nts-scan-cap`); G5-17 fixed
 (2026-12-29, task `G5-17`; FFI window closed and `SQLDisconnect` teardown
-atomic); G5-11 fixed (2026-12-31, task `G5-11`); G5-5, G5-6, G5-21 still open;
+atomic); G5-11 fixed (2026-12-31, task `G5-11`, #1160); G5-5, G5-6, G5-21 still open;
 G5-1, G5-8, G5-9, G5-16, G5-18 sound;
 G5-10 sound by contract (Grok Minor 9 references the fetch path's `wrapping_*`
 math); G5-25 confirmed (both export tests run in CI). Grok does not address
