@@ -2,8 +2,9 @@
 
 - Targets: `.claude/rules/odbc-cursor.md` (`SQLSetPos`),
   `.claude/rules/odbc-fetch.md` (`SQLFetchScroll`, `SQLExtendedFetch`),
-  `.claude/rules/odbc-info.md` (`SQLGetInfo`), and
-  `.claude/rules/wire-results.md` (the positioned-updates bullet).
+  `.claude/rules/odbc-info.md` (`SQLGetInfo`),
+  `.claude/rules/wire-results.md` (the positioned-updates bullet), and
+  `.claude/rules/wire-protocol.md` (the `set_pos` envelope entry).
 - Status: proposal for the operator (the implementation lane cannot write
   `.claude/`).
 - Scope: merged Phase 9 task `static-cursor-self-update-detection`
@@ -80,3 +81,12 @@ success `OperationResponse` whose page is ignored (the host preserves row
 statuses). The sidecar tracks per-row lock state in its static snapshot;
 delete clears the lock, and a fresh snapshot after close/re-execute resets
 locks.
+
+## Apply step 5 — `set_pos` envelope entry (`wire-protocol.md`)
+
+In the `set_pos` entry of the envelope list (`.claude/rules/wire-protocol.md:44-46`),
+replace "`SQL_POSITION` never crosses the wire" with: `set_pos` is sent only
+when the sidecar advertised `supports_set_pos`; a plain `SQL_POSITION` with
+`SQL_LOCK_NO_CHANGE` stays host-local, while a lock-changing `SQL_POSITION`
+with `SQL_LOCK_EXCLUSIVE` or `SQL_LOCK_UNLOCK` crosses as
+`SET_POS_OPERATION_POSITION`.

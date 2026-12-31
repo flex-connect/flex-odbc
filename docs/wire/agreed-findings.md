@@ -230,7 +230,7 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
   (`DEF-2026-12-24-browse-connect-pwd-residual`); the rule text states the
   current seven-key browse redaction instead of a residual.
 
-### V9 — low — `V-DOC` — `code-path` — open
+### V9 — low — `V-DOC` — `code-path` — resolved
 
 - **Evidence.** `.claude/rules/wire-protocol.md:45-46`;
   `.claude/rules/wire-results.md:69-70`; `.claude/rules/odbc-cursor.md`;
@@ -248,7 +248,15 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
   `SQL_POSITION` stays host-local while a lock-changing `SQL_POSITION` crosses
   as `SetPosOperation::Position`.
 - **Scope.** One reviewable PR (docs + proto comment).
-- **Status.** open.
+- **Status.** resolved (2026-12-31, task V9).
+  `docs/agent-changes/static-cursor-self-update-detection-rules.md` carries the
+  exact operator-applied wording for `.claude/rules/wire-protocol.md:44-46`
+  (the `set_pos` envelope entry) and `.claude/rules/wire-results.md:66-70`
+  (the positioned-updates bullet): a plain `SQL_POSITION` with
+  `SQL_LOCK_NO_CHANGE` stays host-local, while a lock-changing `SQL_POSITION`
+  with `SQL_LOCK_EXCLUSIVE` or `SQL_LOCK_UNLOCK` crosses as
+  `SET_POS_OPERATION_POSITION`. The `proto/statement.proto:115-119` comment on
+  `SetPosOperation` now states the same distinction.
 
 ### V10 — medium — `V-DOC` — `code-path` — resolved
 
