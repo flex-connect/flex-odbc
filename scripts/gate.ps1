@@ -863,6 +863,49 @@ function Invoke-GateSelfTests {
         return $true
     }
 
+    function Get-CiActionUseBlock([string]$Block, [string]$Action) {
+        if (-not $Block) { return $null }
+        $lines = @($Block -split "`r?`n")
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -notmatch ('(?:^|\s)uses:\s*' + [regex]::Escape($Action) + '\s*(?:#.*)?$')) { continue }
+            $baseIndent = ($lines[$i] -replace '^(\s*).*$', '$1').Length
+            $out = @($lines[$i])
+            for ($j = $i + 1; $j -lt $lines.Count; $j++) {
+                $line = $lines[$j]
+                if ($line.Trim()) {
+                    $indent = ($line -replace '^(\s*).*$', '$1').Length
+                    if ($indent -lt $baseIndent) { break }
+                    if ($indent -eq $baseIndent -and $line -match '^\s*-\s') { break }
+                }
+                $out += $line
+            }
+            return ($out -join "`n")
+        }
+        return $null
+    }
+
+    function Get-CiActionWithValue([string]$UseBlock, [string]$Name) {
+        if (-not $UseBlock) { return $null }
+        $match = [regex]::Match($UseBlock, '(?m)^\s+' + [regex]::Escape($Name) + ':\s*(.+?)\s*$')
+        if (-not $match.Success) { return $null }
+        return $match.Groups[1].Value.Trim().Trim("'").Trim('"')
+    }
+
+    function Get-CiActionInputBlock([string]$Text, [string]$InputName) {
+        if (-not $Text) { return $null }
+        $match = [regex]::Match($Text, '(?ms)^  ' + [regex]::Escape($InputName) + ':\s*\r?\n(.*?)(?=^[A-Za-z0-9_-]+:\s*$|^  [A-Za-z0-9_-]+:\s*$|\z)')
+        if (-not $match.Success) { return $null }
+        return $match.Groups[1].Value
+    }
+
+    function Get-CiActionInputDefault([string]$Text, [string]$InputName) {
+        $block = Get-CiActionInputBlock $Text $InputName
+        if (-not $block) { return $null }
+        $match = [regex]::Match($block, '(?m)^\s+default:\s*(.+?)\s*$')
+        if (-not $match.Success) { return $null }
+        return $match.Groups[1].Value.Trim().Trim("'").Trim('"')
+    }
+
     Assert-Gate 'docs-only-docs' (Test-DocsOnly -Paths @('docs/queue-lanes.md', 'README.md')) 'docs and markdown must be docs-only'
     Assert-Gate 'docs-only-code' (-not (Test-DocsOnly -Paths @('sdk/src/lib.rs'))) 'a Rust path is not docs-only'
     Assert-Gate 'docs-only-scripts' (-not (Test-DocsOnly -Paths @('scripts/gate.ps1'))) 'scripts are code even when they are not Rust'
@@ -1264,6 +1307,168 @@ function Invoke-GateSelfTests {
         ($ciQueueSelfBlock -match "needs\.changes\.result != 'success'") -and
         ($ciQueueSelfBlock -match '(?m)^    timeout-minutes:\s*\d+\s*$')
     Assert-Gate 'ci-selftest-jobs-split' ($scriptsSelfSplitOk -and $queueSelfOk) ("scripts_selftest split=$scriptsSelfSplitOk, queue_runner_selftest=$queueSelfOk")
+
+    # --- CI workflow dedup and cache cleanup (CI6-CI10) ---
+    $ciText = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot '.github\workflows\ci.yml')
+    $stageBinariesPath = Join-Path $RepoRoot '.github\actions\stage-binaries\action.yml'
+    $stageBinariesText = ''
+    if (Test-Path -LiteralPath $stageBinariesPath) {
+        $stageBinariesText = Get-Content -Raw -LiteralPath $stageBinariesPath
+    }
+
+    # CI6: one shared DACL script, called from ci.yml and stage-binaries.
+    $daclScriptPath = Join-Path $RepoRoot 'scripts\restrict-launch-dacl.ps1'
+    $daclScriptOk = $false
+    $daclScriptDetail = 'missing scripts/restrict-launch-dacl.ps1'
+    if (Test-Path -LiteralPath $daclScriptPath) {
+        $daclScript = Get-Content -Raw -LiteralPath $daclScriptPath
+        $daclScriptOk = (
+            $daclScript -match '(?m)^\s*param\s*\(' -and
+            $daclScript -match '\[string\[\]\]\$Executable\s*=\s*@\(\)' -and
+            $daclScript -match "ErrorActionPreference\s*=\s*['""]Stop['""]" -and
+            $daclScript -match 'S-1-5-18' -and
+            $daclScript -match 'S-1-5-32-544' -and
+            $daclScript -match 'FullControl' -and
+            $daclScript -match 'SetAccessRuleProtection' -and
+            $daclScript -match 'ContainerInherit' -and
+            $daclScript -match 'ObjectInherit' -and
+            $daclScript -match 'Set-Acl' -and
+            $daclScript -match 'volume' -and
+            $daclScript -match 'catch' -and
+            $daclScript -match 'Write-(Host|Output)' -and
+            $daclScript -match 'throw'
+        )
+        $daclScriptDetail = "missing required DACL script content"
+    }
+    $daclUnitBlock = [string](Get-CiYamlJobBlock $ciText 'unit_test')
+    $daclConfBlock = [string](Get-CiYamlJobBlock $ciText 'conformance')
+    $daclUnitOk = ($daclUnitBlock -match '\.\\scripts\\restrict-launch-dacl\.ps1') -and ($daclUnitBlock -notmatch '-Executable')
+    $daclConfOk = ($daclConfBlock -match 'restrict-launch-dacl\.ps1\s+-Executable') -and
+        $daclConfBlock.Contains('target\debug\flex-odbc-stub-provider.exe') -and
+        $daclConfBlock.Contains('target\debug\flex-odbc-mock-sidecar.exe')
+    $daclStageOk = ($stageBinariesText -match 'restrict-launch-dacl\.ps1\s+-Executable') -and
+        $stageBinariesText.Contains('target\debug\flex-odbc-mock-sidecar.exe')
+    $daclInlineOk = ($ciText -notmatch 'SetAccessRuleProtection') -and ($stageBinariesText -notmatch 'SetAccessRuleProtection')
+    Assert-Gate 'ci-dacl-script-extracted' ($daclScriptOk -and $daclUnitOk -and $daclConfOk -and $daclStageOk -and $daclInlineOk) ("script=$daclScriptOk ($daclScriptDetail); unit_test=$daclUnitOk conformance=$daclConfOk stage_binaries=$daclStageOk no_inline=$daclInlineOk")
+
+    # CI7: install-rust composite action.
+    $installRustPath = Join-Path $RepoRoot '.github\actions\install-rust\action.yml'
+    $installRustActionOk = $false
+    if (Test-Path -LiteralPath $installRustPath) {
+        $installRustText = Get-Content -Raw -LiteralPath $installRustPath
+        $componentsDefault = Get-CiActionInputDefault $installRustText 'components'
+        $installRustActionOk = ($installRustText -match 'using:\s*composite') -and
+            ($null -ne $componentsDefault) -and ($componentsDefault -eq '') -and
+            ($installRustText -match 'dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31') -and
+            ($installRustText -match 'toolchain:\s*1\.100\.1') -and
+            ($installRustText -match 'components:\s*\$\{\{\s*inputs\.components\s*\}\}')
+    }
+    $installRustUses = ([regex]::Matches($ciText, '\./\.github/actions/install-rust\b')).Count
+    $installRustJobInputsOk = $true
+    $installRustInputDetail = ''
+    foreach ($job in @(
+            'dependency_scan', 'build_debug', 'build_release', 'installer_build', 'unit_test',
+            'client-simulator', 'abi_test', 'conformance', 'samples_rust', 'perf')) {
+        $block = [string](Get-CiYamlJobBlock $ciText $job)
+        $use = Get-CiActionUseBlock $block './.github/actions/install-rust'
+        if (-not $use) { $installRustJobInputsOk = $false; $installRustInputDetail = "missing use in $job"; break }
+        $components = Get-CiActionWithValue $use 'components'
+        if ($job -in @('build_debug', 'installer_build')) {
+            if ($components -ne 'rustfmt, clippy') { $installRustJobInputsOk = $false; $installRustInputDetail = "$job components '$components'"; break }
+        } elseif ($null -ne $components) {
+            $installRustJobInputsOk = $false
+            $installRustInputDetail = "$job has unexpected components '$components'"
+            break
+        }
+    }
+    $installRustInlineOk = $ciText -notmatch 'dtolnay/rust-toolchain'
+    Assert-Gate 'ci-install-rust-action' ($installRustActionOk -and ($installRustUses -eq 10) -and $installRustJobInputsOk -and $installRustInlineOk) ("action=$installRustActionOk uses=$installRustUses per_job=$installRustJobInputsOk ($installRustInputDetail) no_inline=$installRustInlineOk")
+
+    # CI7: cargo-cache composite action.
+    $cargoCachePath = Join-Path $RepoRoot '.github\actions\cargo-cache\action.yml'
+    $cargoCacheActionOk = $false
+    if (Test-Path -LiteralPath $cargoCachePath) {
+        $cargoCacheText = Get-Content -Raw -LiteralPath $cargoCachePath
+        $cargoCacheActionOk = ($cargoCacheText -match 'using:\s*composite') -and
+            ((Get-CiActionInputDefault $cargoCacheText 'save') -eq 'false') -and
+            ((Get-CiActionInputDefault $cargoCacheText 'target') -eq 'debug') -and
+            ((Get-CiActionInputDefault $cargoCacheText 'test-dll') -eq 'false') -and
+            $cargoCacheText.Contains('~/.cargo/registry') -and
+            $cargoCacheText.Contains('~/.cargo/git') -and
+            ($cargoCacheText -match 'key:\s*["'']?\$\{\{\s*runner\.os\s*\}\}-cargo-deps-\$\{\{\s*hashFiles\(["'']\*\*/Cargo\.lock["'']\)\s*\}\}["'']?') -and
+            ($cargoCacheText -match 'restore-keys:\s*(?:\|\s*\r?\n\s*)?\$\{\{\s*runner\.os\s*\}\}-cargo-deps-') -and
+            ($cargoCacheText -match "inputs\.target\s*==\s*['""]debug['""]") -and
+            ($cargoCacheText -match "inputs\.test-dll\s*==\s*['""]true['""]") -and
+            $cargoCacheText.Contains('target/debug') -and
+            $cargoCacheText.Contains('target/test-dll') -and
+            ($cargoCacheText -match 'key:\s*["'']?\$\{\{\s*runner\.os\s*\}\}-cargo-debug-\$\{\{\s*hashFiles\(["'']\*\*/Cargo\.lock["'']\)\s*\}\}["'']?') -and
+            ($cargoCacheText -match 'restore-keys:\s*(?:\|\s*\r?\n\s*)?\$\{\{\s*runner\.os\s*\}\}-cargo-debug-') -and
+            ($cargoCacheText -match "inputs\.target\s*==\s*['""]release['""]") -and
+            $cargoCacheText.Contains('target/release') -and
+            ($cargoCacheText -match 'key:\s*["'']?\$\{\{\s*runner\.os\s*\}\}-cargo-release-\$\{\{\s*hashFiles\(["'']\*\*/Cargo\.lock["'']\)\s*\}\}["'']?') -and
+            ($cargoCacheText -match 'restore-keys:\s*(?:\|\s*\r?\n\s*)?\$\{\{\s*runner\.os\s*\}\}-cargo-release-') -and
+            ($cargoCacheText -match "inputs\.save\s*==\s*['""]true['""]") -and
+            ($cargoCacheText -match 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9') -and
+            ($cargoCacheText -match 'actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9')
+    }
+    $cargoCacheUses = ([regex]::Matches($ciText, '\./\.github/actions/cargo-cache\b')).Count
+    $cargoCacheJobInputsOk = $true
+    $cargoCacheInputDetail = ''
+    foreach ($spec in @(
+            @{ Job = 'build_debug'; Save = 'true'; Target = 'debug'; TestDll = 'true' },
+            @{ Job = 'build_release'; Save = 'true'; Target = 'release'; TestDll = $null },
+            @{ Job = 'unit_test'; Save = $null; Target = 'debug'; TestDll = $null },
+            @{ Job = 'client-simulator'; Save = $null; Target = 'debug'; TestDll = 'true' },
+            @{ Job = 'abi_test'; Save = $null; Target = 'debug'; TestDll = 'true' },
+            @{ Job = 'conformance'; Save = $null; Target = 'debug'; TestDll = 'true' },
+            @{ Job = 'samples_rust'; Save = $null; Target = 'debug'; TestDll = 'true' },
+            @{ Job = 'perf'; Save = $null; Target = 'release'; TestDll = $null })) {
+        $block = [string](Get-CiYamlJobBlock $ciText $spec.Job)
+        $use = Get-CiActionUseBlock $block './.github/actions/cargo-cache'
+        if (-not $use) { $cargoCacheJobInputsOk = $false; $cargoCacheInputDetail = "missing use in $($spec.Job)"; break }
+        $actualSave = Get-CiActionWithValue $use 'save'
+        $actualTarget = Get-CiActionWithValue $use 'target'
+        $actualTestDll = Get-CiActionWithValue $use 'test-dll'
+        $saveOk = if ($null -eq $spec.Save) { $null -eq $actualSave } else { $actualSave -eq $spec.Save }
+        $targetOk = $actualTarget -eq $spec.Target
+        $testDllOk = if ($null -eq $spec.TestDll) { $null -eq $actualTestDll } else { $actualTestDll -eq $spec.TestDll }
+        if (-not ($saveOk -and $targetOk -and $testDllOk)) {
+            $cargoCacheJobInputsOk = $false
+            $cargoCacheInputDetail = "$($spec.Job) save='$actualSave' target='$actualTarget' test-dll='$actualTestDll'"
+            break
+        }
+    }
+    $cargoCacheInlineOk = $ciText -notmatch 'actions/cache'
+    Assert-Gate 'ci-cargo-cache-action' ($cargoCacheActionOk -and ($cargoCacheUses -eq 8) -and $cargoCacheJobInputsOk -and $cargoCacheInlineOk) ("action=$cargoCacheActionOk uses=$cargoCacheUses per_job=$cargoCacheJobInputsOk ($cargoCacheInputDetail) no_inline=$cargoCacheInlineOk")
+
+    # CI8: samples_rust uses the staged rust-sidecar.exe instead of rebuilding.
+    $samplesRustBlock = [string](Get-CiYamlJobBlock $ciText 'samples_rust')
+    $samplesRustOk = ($samplesRustBlock -notmatch 'Build Rust sample') -and
+        ($samplesRustBlock -notmatch 'cargo\s+build\s+-p\s+flex-odbc-rust-sample') -and
+        ($samplesRustBlock -match '(?i)copy-item') -and
+        ($samplesRustBlock -match 'artifacts[\\/]rust-sidecar\.exe') -and
+        ($samplesRustBlock -match 'target[\\/]debug[\\/]rust-sidecar\.exe') -and
+        ($samplesRustBlock -match 'cargo test -p flex-odbc-rust-sample -- --test-threads=1') -and
+        $samplesRustBlock.Contains("sidecar-path: 'target\debug\rust-sidecar.exe'")
+    Assert-Gate 'ci-samples-rust-uses-artifact' $samplesRustOk 'samples_rust must copy artifacts\rust-sidecar.exe to target\debug\rust-sidecar.exe and not run cargo build -p flex-odbc-rust-sample'
+
+    # CI9: dependency_scan caches the cargo-deny binary keyed by version.
+    $dependencyScanBlock = [string](Get-CiYamlJobBlock $ciText 'dependency_scan')
+    $cargoDenyCacheOk = ($dependencyScanBlock -match 'id:\s*cargo-deny-cache') -and
+        ($dependencyScanBlock -match 'uses:\s*actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9') -and
+        ($dependencyScanBlock -match 'path:\s*(?:\|\s*\r?\n\s*)?[''"]?~/\.cargo/bin/cargo-deny[''"]?') -and
+        ($dependencyScanBlock -match 'key:\s*["'']?\$\{\{\s*runner\.os\s*\}\}-cargo-deny-0\.22\.3["'']?') -and
+        ($dependencyScanBlock -match 'if:\s*(?:\$\{\{\s*)?steps\.cargo-deny-cache\.outputs\.cache-hit\s*!=\s*["'']true["'']') -and
+        $dependencyScanBlock.Contains('cargo install cargo-deny --locked --version 0.22.3')
+    Assert-Gate 'ci-cargo-deny-cache' $cargoDenyCacheOk 'dependency_scan needs a cargo-deny-cache step keyed on 0.22.3 and the install step gated on cache-hit != true'
+
+    # CI10: samples_csharp no longer builds the SQL Server baseline tool.
+    $samplesCsharpBlock = [string](Get-CiYamlJobBlock $ciText 'samples_csharp')
+    $samplesCsharpOk = ($samplesCsharpBlock -notmatch 'Build the SQL Server baseline tool') -and
+        ($samplesCsharpBlock -notmatch 'SqlServerBaseline\.csproj') -and
+        $samplesCsharpBlock.Contains('samples/csharp-sample/test/Sidecar.Tests.csproj') -and
+        $samplesCsharpBlock.Contains('samples/csharp-sample/src/Sidecar.csproj')
+    Assert-Gate 'ci-samples-csharp-no-baseline-build' $samplesCsharpOk 'samples_csharp must not build tools/sqlserver-baseline/SqlServerBaseline.csproj'
 
     $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-gate-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $temp -Force | Out-Null
