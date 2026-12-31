@@ -247,7 +247,7 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   `free_orphaned_restored_connections_frees_a_dbc_freed_after_restore`
   (`:3474`).
 
-### T7 — low — `T-RACE` — `needs-measurement` — open
+### T7 — low — `T-RACE` — `needs-measurement`
 
 - **Evidence.** `samples/java-sample/src/main/java/dev/flexconnect/odbc/server/GrpcServer.java:249-265`.
 - **Interleaving.** `scheduleIdleClose` schedules the task
@@ -266,7 +266,13 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   0 ms (or a stress loop) and asserts the task cancels itself; threshold: the
   task must stop within one period after close. Not run by this audit.
 - **Scope.** One reviewable PR (`samples/java-sample`).
-- **Status.** open.
+- **Status.** fixed (2026-12-31) —
+  `IdleCloser` publishes the `ScheduledFuture` through an `AtomicReference`
+  (`samples/java-sample/src/main/java/dev/flexconnect/odbc/server/GrpcServer.java:202-232`);
+  after scheduling, if the task already closed the slot, the returned future
+  is cancelled and is not left in `idleTasks`; test
+  `idleTaskCancelsItselfWhenItRunsBeforeTheFutureIsPublished`
+  (`samples/java-sample/src/test/java/dev/flexconnect/odbc/server/GrpcServerTest.java:1095`).
 
 ### T8 — low — `T-RACE` — `code-path`
 
