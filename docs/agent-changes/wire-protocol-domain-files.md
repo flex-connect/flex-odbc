@@ -37,11 +37,15 @@ them together with this one:
 - `get_type_info = 44` and `GetTypeInfoRequest` (envelope list, host-sends
   list, page-carrying list): `docs/agent-changes/type-info-request-rule.md`.
 - `end_tran = 45` (envelope list, host-sends list):
-  `docs/agent-changes/end-tran-forwarding-wire-rule.md`.
+  `docs/agent-changes/end-tran-forwarding-wire-rule.md`. Its before/after
+  fragments predate `browse_connect = 47` (already applied to the rule), so
+  rebase its list edits onto the current rule text instead of applying the
+  fragments verbatim; do not drop `browse_connect = 47`.
 - `bulk = 46` (envelope list, host-sends list):
   `docs/agent-changes/bulk-operations-wire-rule.md`.
-- `browse_connect = 47` (already in the rule; the browse draft notes the
-  ordering): `docs/agent-changes/browse-connect-wire-rule.md`.
+- `browse_connect = 47` is already in the rule; the browse draft
+  (`docs/agent-changes/browse-connect-wire-rule.md`) step 1 would duplicate it
+  if applied after the end-tran draft, so apply only its capability bullet.
 
 The `proto/service.proto` header comment is fixed in the same task commit: it
 no longer says the channel carries the same envelope as the pipe transport;
