@@ -26,7 +26,11 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
 - Prior ledger: the committed deliverable recorded no prior `T` IDs; nothing
   to re-verify.
 - Rejected after review (2026-12-30): **T6** — not a valid ODBC client case;
-  PR #1149 closed.
+  PR #1149 closed. Four rejected candidates that cited DM serialization
+  (`gate_and_poll` `async_tag`/`poll_async`, `Connection::release`/
+  `SQLDisconnect` double teardown, `SQLSetEnvAttr` ODBC_VERSION vs `alloc_dbc`,
+  `Statement` fetch scratch/cursor take/restore) are re-rejected on the
+  same-connection client-serialization rule, not DM serialization.
 
 ## Accepted
 
@@ -262,9 +266,13 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   across threads.
 - **Smallest proposed fix.** Use an `AtomicReference<ScheduledFuture<?>>` (or
   a holder with a volatile field) and cancel via it.
-- **Measurement.** Reproduce with a Java test that sets the initial delay to
-  0 ms (or a stress loop) and asserts the task cancels itself; threshold: the
-  task must stop within one period after close. Not run by this audit.
+- **Measurement.** Reproduce with a Java test (e.g. in `GrpcServerTest`) that
+  sets the initial delay to 0 ms (or a stress loop) and asserts the task
+  cancels itself; run
+  `mvn -B -f samples/java-sample/pom.xml test -Dtest=GrpcServerTest` (full
+  Java tier: `mvn -B -f samples/java-sample/pom.xml verify`). Threshold: the
+  task must stop within one period (`IDLE_RECHECK_MILLIS`, 10 ms) after close.
+  Not run by this audit.
 - **Scope.** One reviewable PR (`samples/java-sample`).
 - **Status.** fixed (2026-12-31) —
   `IdleCloser` publishes the `ScheduledFuture` through an `AtomicReference`
@@ -370,8 +378,8 @@ None.
   hdesc)` and `SQLFreeHandle(SQL_HANDLE_DESC, hdesc)` concurrently on the same
   connection: `associate_app_descriptor` is called only from `set_app_descriptor`
   (`attributes.rs:646`), `free_desc` only from `SQLFreeHandle(SQL_HANDLE_DESC)`
-  (`registry.rs:538`), both handles must be on the same connection
-  (`attributes.rs:626-633`), and no internal host thread calls either path.
+  (`registry.rs:538,636`), both handles must be on the same connection
+  (`attributes.rs:638-645`), and no internal host thread calls either path.
   ODBC clients serialize calls per connection except out-of-band
   `SQLCancel`/`SQLCancelHandle`; no single-threaded path reaches the race.
 
@@ -410,9 +418,15 @@ each):
   `substitute_cursor_type_for_open_cursor` are idempotent; the worker reruns
   the body.
 - `gate_and_poll` `async_tag` then `poll_async` race
-  (`sdk/src/odbc/async_exec.rs:226-232`): a new async op cannot start until the
-  old slot is cleared; the only way is concurrent `SQLCompleteAsync` + original
-  function on the same statement, which the DM serializes.
+  (`sdk/src/odbc/async_exec.rs:215-225`): `poll_async` is called only from
+  `gate_and_poll` (`async_exec.rs:220`, reached from `guard_with_handle` at
+  `ffi/common.rs:52` on the caller's thread) and `SQLCompleteAsync`
+  (`ffi/complete_async.rs:77`); the async worker calls `finish_async`
+  (`async_exec.rs:123`), not `poll_async`. Both callers require the same
+  statement handle on the same connection, and neither is `SQLCancel`/
+  `SQLCancelHandle`; no internal host thread calls `poll_async`. ODBC clients
+  serialize calls per connection except out-of-band cancel, so the only trigger
+  is an invalid client interleaving.
 - `Statement::set_cursor_name` lock order
   (`sdk/src/odbc/handles/statement.rs:2049-2073`): `cursor_name_lock` →
   `dbc.statements()` (released) → registry read (released) → sibling
@@ -450,13 +464,30 @@ each):
   (`sdk/src/launcher.rs:1492-1497,1183-1187`): `defer_stop` clears `stopping`
   and notifies; the deadline stays armed.
 - `Connection::release`/`SQLDisconnect` double teardown
-  (`sdk/src/odbc/handles/connection.rs:395-422`;
-  `sdk/src/odbc/ffi/connection.rs:1151-1329`): `take_connected` swap ensures
-  one `connection_disconnected_on`; the DM serializes per-handle calls.
+  (`sdk/src/odbc/handles/connection.rs:539-553`;
+  `sdk/src/odbc/ffi/connection.rs:1176-1281`): `release` is called from
+  `free_handle_impl` (`ffi/allocation.rs:209`) and the setup-engine probe/test
+  cleanup (`connect.rs:1918` via `enumerate.rs:237`, `setup_glue.rs:657`), the
+  latter on a DBC the application never holds; `SQLDisconnect` is the
+  application entrypoint. The only application-visible race is concurrent
+  `SQLDisconnect` and `SQLFreeHandle(SQL_HANDLE_DBC)` on the same DBC handle,
+  which is not `SQLCancel`/`SQLCancelHandle`; no internal host thread calls
+  either path. `take_connected` (`connection.rs:422-424`) still ensures one
+  `connection_disconnected_on`. ODBC clients serialize calls per connection
+  except out-of-band cancel, so the only trigger is an invalid client
+  interleaving.
 - `SQLSetEnvAttr` ODBC_VERSION vs concurrent `alloc_dbc`
-  (`sdk/src/odbc/ffi/env.rs`; `sdk/src/odbc/handles/registry.rs:110-118`): the
-  DM serializes per-handle calls; the direct-FFI parent/child race is owned by
-  ffi G5-17.
+  (`sdk/src/odbc/ffi/env.rs:79-117`;
+  `sdk/src/odbc/handles/registry.rs:308-331`): `SQLSetEnvAttr` returns `HY010`
+  once any connection exists (`ffi/env.rs:91-98`), and the rule is that
+  `SQL_ATTR_ODBC_VERSION` is set before connections are allocated
+  (`.claude/rules/odbc-attributes.md:161`); `alloc_dbc` is called only from
+  `alloc_connect` (`connect.rs:751,776`) on the application's
+  `SQLAllocHandle(SQL_HANDLE_DBC)` thread. The only trigger is concurrent
+  `SQLSetEnvAttr(ENV)` and `SQLAllocHandle(DBC, ENV)` on the same environment
+  handle, which violates the required ordering and is not
+  `SQLCancel`/`SQLCancelHandle`; no internal host thread calls either path. The
+  direct-FFI parent/child race is owned by ffi G5-17.
 - `SQLCancelHandle(DBC)` `in_connect` race
   (`sdk/src/odbc/ffi/cancel.rs:95-108`): advisory; the connect flow checks
   `is_cancelled` at `sdk/src/odbc/connect.rs:936,1258`; the remaining
@@ -494,11 +525,14 @@ each):
   (`sdk/src/platform/windows.rs:120-158,731-733`): Acquire/Release/SeqCst;
   module pinning.
 - `attributes.rs` Relaxed atomics: cross-thread reads happen after thread spawn
-  or under DM serialization; `async_enable` uses Acquire/Release.
+  (the async worker); `async_enable` uses Acquire/Release.
 - `Statement::diag_row_count` Relaxed: counter with no ordering dependency.
 - `Environment::odbc_version_set` Relaxed
-  (`sdk/src/odbc/handles/env.rs:374-376`): set before connections; the DM
-  serializes per-env handle.
+  (`sdk/src/odbc/handles/env.rs:524-525,539-541`): set before connections are
+  allocated (`SQLSetEnvAttr` returns `HY010` once any connection exists,
+  `ffi/env.rs:91-98`); the only cross-thread read is `finish_establish`
+  (`env.rs:774`) for a non-default session, which requires a connection
+  allocated after the set.
 - `Session::next_request_id` Relaxed: uniqueness via `fetch_add`; the reopen
   store is published by the channel data lock in `finish_reopen`.
 - `Connection::connection_id`/`connected`/`ever_connected`/`browse_active`
@@ -531,9 +565,15 @@ each):
   no nested object locks.
 - `Statement::take_fetch_scratch`/`restore_fetch_scratch`/`take_fetch_bindings`/
   `restore_fetch_bindings`/`take_cursor`/`restore_cursor`
-  (`sdk/src/odbc/handles/statement.rs:1131-1164`): take/restore under the
-  mutex; the fetch holds the value outside the lock; the DM serializes
-  per-statement calls.
+  (`sdk/src/odbc/handles/statement.rs:1162-1182,1288-1321`): take/restore under
+  the mutex; the fetch holds the value outside the lock. The callers are the
+  fetch path (`stmt/fetch.rs:128,179,276,298,313,339`) and statement
+  entrypoints (`ffi/statement/mod.rs:759,762,1805,1808,2481,2493,2690,2693,4193,4210,4377,4387,4410,4420`),
+  all on the same statement handle; `SQLCancel`/`SQLCancelHandle(STMT)`
+  (`ffi/cancel.rs:131-149`) does not touch fetch scratch, bindings, or cursor,
+  and no internal host thread calls these paths. The only trigger is concurrent
+  non-cancel calls on the same statement/connection, which ODBC clients
+  serialize; invalid client interleaving.
 - `Statement::descriptor_handles` Acquire/Release
   (`sdk/src/odbc/handles/statement.rs:1266-1268`): correct.
 - `Statement::bulk_position_undefined`/`closed_after_execute` Release/Acquire
@@ -650,7 +690,7 @@ each):
 - `ffi/cancel.rs` `cancel_handle_impl` (`sdk/src/odbc/ffi/cancel.rs:86-179`):
   DBC/STMT paths; T2 for the pre-publish window; T3 for the queued wakeup.
 - `ffi/allocation.rs` `alloc_handle_impl`/`free_handle_impl`: parent/child
-  checks; the DM gates; ffi G5-17 for the non-atomic window.
+  checks; concurrent parent free vs child alloc is ffi G5-17.
 - `ffi/connection.rs` `SQLDisconnect`/`disconnect_observing`
   (`sdk/src/odbc/ffi/connection.rs:1151-1329`): teardown; `take_connected`; T2
   for the cancel during reopen.
