@@ -1875,8 +1875,14 @@ fn env_var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
-/// Append one line to `path` while holding the process-global report lock.
-fn append_report_line(path: &str, line: &str) {
+/// Write `lines` as newline-terminated lines to `path` in one append while
+/// holding the process-global report lock.
+fn append_report_lines(path: &str, lines: &[String]) {
+    let mut buffer = String::new();
+    for line in lines {
+        buffer.push_str(line);
+        buffer.push('\n');
+    }
     let _guard = REPORT_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1885,14 +1891,24 @@ fn append_report_line(path: &str, line: &str) {
             .create(true)
             .append(true)
             .open(path)
-            .and_then(|mut file| writeln!(file, "{line}")),
+            .and_then(|mut file| file.write_all(buffer.as_bytes())),
     );
 }
 
+/// Append one line to `path` while holding the process-global report lock.
+pub(crate) fn append_report_line(path: &str, line: &str) {
+    append_report_lines(path, &[line.to_owned()]);
+}
+
 /// Append one diagnostic line to the report file when one is configured.
-fn report_line(line: &str) {
+pub(crate) fn report_line(line: &str) {
+    report_lines(&[line.to_owned()]);
+}
+
+/// Append several diagnostic lines to the report file in one locked write.
+pub(crate) fn report_lines(lines: &[String]) {
     if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
-        append_report_line(&report, line);
+        append_report_lines(&report, lines);
     }
 }
 
