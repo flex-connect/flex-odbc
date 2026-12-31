@@ -607,7 +607,7 @@ number in the docs; after `dotnet test` is green, update
 | `StaticExecDirectReturnsAStaticPage` | same | `ExecDirect(..., staticCursor: true, rowLimit: 0)` gives `first_row = 1`, `row_count = 6` (2 rows in the page); `rowLimit = 3` gives `row_count = 3` and pages 2 + 1 then stop. Default forward `ExecDirect` is unchanged. |
 | `ExecDirectUnknownQueryIsHyc00` | same | A non-fixture query (e.g. `select * from nowhere`) is `!success`, `sql_state == "HYC00"`, non-empty message; never `IM001`, never `HY000`; a prior `customer_types` cursor is cleared. |
 | `PrepareAndDescribeParamReportMarkers` | same | `Prepare` of the two-marker lifecycle text and of arbitrary/markerless text both succeed; `DescribeParam(1)` = `(12, 10, 0, 1)`, `(2)` size 20, `(3)` is `07009`; markerless then `(1)` is `07009`. `FreeStmt` drops the prepared markers, so a later `DescribeParam(1)` is `HY010`. |
-| `MarkerScanMatchesTheHost` | `test/Model/MarkerScanTests.cs` (new) | Mirror `sdk/src/odbc/parameters.rs:119-165`: `select ? -- and a ?` + newline + `from t /* ? /* nested ? */ ? */` reports 1; `select 'it''s ?' , "a""?" , [a]]?] , ?` reports 2 (brackets are ordinary text); `select /* unterminated ?` reports 0; plain `select ? ... ?` counts both. |
+| `MarkerScanMatchesTheHost` | `test/Model/MarkerScanTests.cs` (new) | Mirror `sdk/src/odbc/parameters.rs:145-171`: `select ? -- and a ?` + newline + `from t /* ? /* nested ? */ ? */` reports 1; `select 'it''s ?' , "a""?" , [a]]?] , ?` reports 2 (brackets are ordinary text); `select /* unterminated ?` reports 0; plain `select ? ... ?` counts both. |
 | `CatalogCallsAreHyc00` | `CsvBackendTests` | Each of the ten catalog methods with default filters returns `HYC00` with a non-empty message. |
 | `ForwardedAttributesAreHyc00` | same | Statement and connection `set`/`get` attribute handlers return `HYC00` with a non-empty message. |
 | `SetPosIsHyc00` | same | `SetPos` with any operation returns `HYC00`. |
@@ -685,9 +685,9 @@ nullable). Rows ordered by `customer_id`: `(1, Alice, US, 2023-01-15 10:30:00,
 - The matcher is whitespace-collapse + lowercase:
   `Model/QueryNormalizer.cs:6-12`.
 - The marker scan is `Model/MarkerScan.cs`; it skips literals, double-quoted
-  identifiers, and comments, treats brackets as ordinary text, and stops at
-  the first `*/` (no nested `/* */` depth), unlike
-  `sdk/src/odbc/parameters.rs` and `samples/rust-sample/src/model/markers.rs`.
+  identifiers, and nested `/* */` comments, and treats brackets as ordinary
+  text, matching `sdk/src/odbc/parameters.rs` and
+  `samples/rust-sample/src/model/markers.rs`.
   `ParameterSubstitution.Substitute` starts at `:102`; its output-parameter
   API is the deleted surface.
 - Red-first sample tests under the reduction:

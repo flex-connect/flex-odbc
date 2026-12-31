@@ -149,7 +149,9 @@ the conservative normalizer passes malformed escapes through.
 - The golden table `test-data/expected/sql-normalization.json` is revised to
   the dialect-neutral output: the `mappings`, `ansi`, and `passthrough`
   sections and the `fixtures.pairs` entries that encoded T-SQL rewrites or
-  Appendix E renames. The `engine` section stays the scanner-only golden.
+  Appendix E renames. The `engine` section stays the scanner-only golden; its
+  bracket rows are identity (`[` is ordinary text, ADR 0043 owner decision
+  2026-12-30).
 - Positive tests use ANSI standard SQL (`OFFSET M ROWS FETCH FIRST N ROWS
   ONLY`); negative tests assert non-ANSI syntax (`LIMIT N OFFSET M`, `TOP N`,
   `COUNT_BIG`, `[ident]`) passes through unchanged.
