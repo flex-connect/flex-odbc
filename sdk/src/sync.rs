@@ -23,6 +23,12 @@ pub(crate) fn take_poison_recovered() -> bool {
     POISON_RECOVERED.with(|flag| flag.replace(false))
 }
 
+/// Whether a lock poison was recovered on this thread since the last check,
+/// without clearing the flag.
+pub(crate) fn poison_recovered() -> bool {
+    POISON_RECOVERED.with(Cell::get)
+}
+
 /// Record that a lock poison was recovered on this thread.
 fn mark_poison_recovered() {
     POISON_RECOVERED.with(|flag| flag.set(true));

@@ -1049,6 +1049,15 @@ fn copy_desc(source_desc_handle: SQLHDESC, target_desc_handle: SQLHDESC) -> SQLR
     else {
         return SQL_INVALID_HANDLE;
     };
+    target.diags().clear();
+    if source.is_poisoned() {
+        target.diags().set(
+            SqlState::GeneralError,
+            0,
+            "Internal error: the handle is unusable after a caught panic or recovered lock poison",
+        );
+        return SQL_ERROR;
+    }
     reset_implicit_statement_row_count(&target);
     if let Some(return_code) = descriptor_active_phase_gate(&source) {
         return return_code;
@@ -1056,7 +1065,6 @@ fn copy_desc(source_desc_handle: SQLHDESC, target_desc_handle: SQLHDESC) -> SQLR
     if let Some(return_code) = descriptor_active_phase_gate(&target) {
         return return_code;
     }
-    target.diags().clear();
 
     // An IRD cannot be a copy target; the reference spells this out as HY016.
     if target.kind() == Some(DescriptorKind::Ird) {

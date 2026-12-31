@@ -34,6 +34,7 @@ fn set_handle_diag(handle_type: SQLSMALLINT, object: &HandleObject, message: &st
 fn poison_handle(handle_type: SQLSMALLINT, handle: SQLHANDLE, message: &str) -> SQLRETURN {
     if let Some(id) = handles::from_handle(handle)
         && let Some(object) = handles::get(id)
+        && object.matches_type(handle_type)
     {
         object.poison();
         set_handle_diag(handle_type, &object, message);
@@ -52,7 +53,10 @@ pub(super) fn guard(body: impl FnOnce() -> SQLRETURN + UnwindSafe) -> SQLRETURN 
                 return_code
             }
         }
-        Err(_) => SQL_ERROR,
+        Err(_) => {
+            let _ = take_poison_recovered();
+            SQL_ERROR
+        }
     }
 }
 
@@ -68,7 +72,10 @@ pub(super) fn guard_value<T>(fallback: T, body: impl FnOnce() -> T + UnwindSafe)
                 value
             }
         }
-        Err(_) => fallback,
+        Err(_) => {
+            let _ = take_poison_recovered();
+            fallback
+        }
     }
 }
 
@@ -92,6 +99,27 @@ pub(super) fn guard_with_handle(
 ) -> SQLRETURN {
     let _ = take_poison_recovered();
     let object = handles::from_handle(handle).and_then(handles::get);
+    // The async gate/poll answers the call before the body runs, so a poisoned
+    // statement with a completed async operation can still deliver its result
+    // and clear the slot instead of staying unfreeable.
+    if let Some(return_code) = crate::odbc::async_exec::gate_and_poll(handle_type, object.as_ref())
+    {
+        if take_poison_recovered() {
+            return poison_handle(
+                handle_type,
+                handle,
+                "Internal error: a handle lock was poisoned by a caught panic",
+            );
+        }
+        return return_code;
+    }
+    if take_poison_recovered() {
+        return poison_handle(
+            handle_type,
+            handle,
+            "Internal error: a handle lock was poisoned by a caught panic",
+        );
+    }
     if let Some(object) = object.as_ref()
         && object.matches_type(handle_type)
         && object.is_poisoned()
@@ -99,13 +127,9 @@ pub(super) fn guard_with_handle(
         set_handle_diag(
             handle_type,
             object,
-            "Internal error: the handle is unusable after a caught panic",
+            "Internal error: the handle is unusable after a caught panic or recovered lock poison",
         );
         return SQL_ERROR;
-    }
-    if let Some(return_code) = crate::odbc::async_exec::gate_and_poll(handle_type, object.as_ref())
-    {
-        return return_code;
     }
     match catch_unwind(body) {
         Ok(return_code) => {
@@ -119,11 +143,14 @@ pub(super) fn guard_with_handle(
                 return_code
             }
         }
-        Err(_) => poison_handle(
-            handle_type,
-            handle,
-            "Internal error: a panic was caught at the ODBC boundary",
-        ),
+        Err(_) => {
+            let _ = take_poison_recovered();
+            poison_handle(
+                handle_type,
+                handle,
+                "Internal error: a panic was caught at the ODBC boundary",
+            )
+        }
     }
 }
 
@@ -131,7 +158,8 @@ pub(super) fn guard_with_handle(
 /// poisoned handle.
 ///
 /// The entry poison gate is skipped and a recovered lock poison in the body
-/// does not change the return code. A caught panic still poisons the handle.
+/// does not change the return code, but it still poisons the handle. A caught
+/// panic poisons the handle and records `HY000`.
 pub(super) fn guard_with_handle_allow_poisoned(
     handle_type: SQLSMALLINT,
     handle: SQLHANDLE,
@@ -139,20 +167,40 @@ pub(super) fn guard_with_handle_allow_poisoned(
 ) -> SQLRETURN {
     let _ = take_poison_recovered();
     let object = handles::from_handle(handle).and_then(handles::get);
+    // Poison the object resolved before the body: a teardown body may have
+    // freed the handle, and the captured object still carries its parent.
+    let poison_object = || {
+        if let Some(object) = object.as_ref()
+            && object.matches_type(handle_type)
+        {
+            object.poison();
+        }
+    };
     if let Some(return_code) = crate::odbc::async_exec::gate_and_poll(handle_type, object.as_ref())
     {
+        if take_poison_recovered() {
+            poison_object();
+        }
         return return_code;
+    }
+    if take_poison_recovered() {
+        poison_object();
     }
     match catch_unwind(body) {
         Ok(return_code) => {
-            let _ = take_poison_recovered();
+            if take_poison_recovered() {
+                poison_object();
+            }
             return_code
         }
-        Err(_) => poison_handle(
-            handle_type,
-            handle,
-            "Internal error: a panic was caught at the ODBC boundary",
-        ),
+        Err(_) => {
+            let _ = take_poison_recovered();
+            poison_handle(
+                handle_type,
+                handle,
+                "Internal error: a panic was caught at the ODBC boundary",
+            )
+        }
     }
 }
 
@@ -389,7 +437,7 @@ mod tests {
     use super::*;
 
     /// Poison `mutex` by panicking while holding its lock.
-    fn poison_mutex(mutex: &Mutex<i32>) {
+    fn poison_mutex<T>(mutex: &Mutex<T>) {
         assert!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let _guard = mutex.lock_recover();
@@ -444,7 +492,7 @@ mod tests {
         assert_eq!(records[0].state_str(), "HY000");
         assert_eq!(
             records[0].message,
-            "Internal error: the handle is unusable after a caught panic"
+            "Internal error: the handle is unusable after a caught panic or recovered lock poison"
         );
 
         assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
@@ -658,7 +706,7 @@ mod tests {
         assert_eq!(records[0].state_str(), "HY000");
         assert_eq!(
             records[0].message,
-            "Internal error: the handle is unusable after a caught panic"
+            "Internal error: the handle is unusable after a caught panic or recovered lock poison"
         );
 
         // An explicit descriptor inherits its connection's poison state.
@@ -728,6 +776,476 @@ mod tests {
         assert_eq!(return_code, SQL_INVALID_HANDLE);
 
         assert_eq!(handles::free(SQL_HANDLE_STMT, stmt_handle), SQL_SUCCESS);
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn poisoned_connection_clears_need_data_and_poisons_implicit_descriptors() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let dbc_object = handles::get_dbc(dbc).expect("dbc object");
+        dbc_object.mark_connected();
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        statement.begin_data_at_execution(handles::DataAtExecutionState::new(
+            handles::DataAtExecutionTarget::Prepared,
+            Vec::new(),
+            vec![1],
+        ));
+        dbc_object.poison();
+        drop(dbc_object);
+
+        assert!(statement.is_poisoned());
+        assert!(
+            !statement.has_data_at_execution(),
+            "connection poison clears an active need-data sequence"
+        );
+        assert!(statement.ard().is_poisoned());
+        assert!(statement.apd().is_poisoned());
+        assert!(statement.ird().is_poisoned());
+        assert!(statement.ipd().is_poisoned());
+
+        let stmt_handle = handles::to_handle(stmt.get());
+        // SAFETY: the statement handle is live.
+        assert_eq!(
+            unsafe { crate::odbc::ffi::SQLFreeStmt(stmt_handle, SQL_DROP) },
+            SQL_SUCCESS
+        );
+        assert!(handles::get_stmt(stmt).is_none());
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn poisoned_environment_propagates_to_connections_and_statements() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let dbc_object = handles::get_dbc(dbc).expect("dbc object");
+        dbc_object.mark_connected();
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        statement.begin_data_at_execution(handles::DataAtExecutionState::new(
+            handles::DataAtExecutionTarget::Prepared,
+            Vec::new(),
+            vec![1],
+        ));
+        handles::get_env(env).expect("env").poison();
+
+        assert!(dbc_object.is_poisoned());
+        assert!(statement.is_poisoned());
+        assert!(!statement.has_data_at_execution());
+
+        let stmt_handle = handles::to_handle(stmt.get());
+        // SAFETY: the statement handle is live.
+        assert_eq!(
+            unsafe { crate::odbc::ffi::SQLFreeStmt(stmt_handle, SQL_DROP) },
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn poisoned_statement_with_completed_async_op_polls_and_frees() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        handles::get_dbc(dbc).expect("dbc").mark_connected();
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        assert!(statement.begin_async(crate::odbc::async_exec::EntryFunction::SqlExecDirect));
+        statement.finish_async(SQL_ERROR);
+        statement.poison();
+
+        let handle = handles::to_handle(stmt.get());
+        let _scope = crate::odbc::async_exec::enter_function(
+            crate::odbc::async_exec::EntryFunction::SqlExecDirect,
+        );
+        let return_code = guard_with_handle(SQL_HANDLE_STMT, handle, || SQL_SUCCESS);
+        assert_eq!(return_code, SQL_ERROR);
+        assert!(
+            !statement.has_async_in_flight(),
+            "the poll clears the completed operation"
+        );
+
+        // SAFETY: the statement handle is live.
+        assert_eq!(
+            unsafe { crate::odbc::ffi::SQLFreeStmt(handle, SQL_DROP) },
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn poisoned_statement_with_running_async_op_still_reports_still_executing() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        handles::get_dbc(dbc).expect("dbc").mark_connected();
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        assert!(statement.begin_async(crate::odbc::async_exec::EntryFunction::SqlExecDirect));
+        statement.poison();
+
+        let handle = handles::to_handle(stmt.get());
+        let _scope = crate::odbc::async_exec::enter_function(
+            crate::odbc::async_exec::EntryFunction::SqlExecDirect,
+        );
+        let return_code = guard_with_handle(SQL_HANDLE_STMT, handle, || SQL_SUCCESS);
+        assert_eq!(return_code, SQL_STILL_EXECUTING);
+        assert!(statement.has_async_in_flight());
+
+        statement.finish_async(SQL_ERROR);
+        assert_eq!(handles::free(SQL_HANDLE_STMT, handle), SQL_SUCCESS);
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn complete_async_polls_a_poisoned_statement() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let dbc_object = handles::get_dbc(dbc).expect("dbc");
+        dbc_object.mark_connected();
+        dbc_object
+            .attributes()
+            .set_async_enable(crate::odbc::SQL_ASYNC_ENABLE_ON);
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        assert!(statement.begin_async(crate::odbc::async_exec::EntryFunction::SqlExecDirect));
+        statement.finish_async(SQL_ERROR);
+        statement.poison();
+
+        let handle = handles::to_handle(stmt.get());
+        let mut ret_code: SQLRETURN = 0;
+        // SAFETY: `ret_code` is writable and the statement handle is live.
+        let return_code =
+            unsafe { crate::odbc::ffi::SQLCompleteAsync(SQL_HANDLE_STMT, handle, &mut ret_code) };
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(ret_code, SQL_ERROR);
+        assert!(!statement.has_async_in_flight());
+
+        assert_eq!(handles::free(SQL_HANDLE_STMT, handle), SQL_SUCCESS);
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn allow_poisoned_guard_poisons_the_handle_on_recovered_lock_poison() {
+        let env = handles::alloc_env();
+        let handle = handles::to_handle(env.get());
+        let mutex = Mutex::new(0);
+        poison_mutex(&mutex);
+
+        let return_code = guard_with_handle_allow_poisoned(SQL_HANDLE_ENV, handle, || {
+            assert_eq!(*mutex.lock_recover(), 0);
+            SQL_SUCCESS_WITH_INFO
+        });
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+        assert!(handles::get_env(env).expect("env").is_poisoned());
+
+        assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn panic_with_mismatched_handle_type_does_not_poison_the_object() {
+        let env = handles::alloc_env();
+        let handle = handles::to_handle(env.get());
+
+        assert_eq!(
+            guard_with_handle(SQL_HANDLE_DBC, handle, || panic!("boom")),
+            SQL_ERROR
+        );
+        assert!(!handles::get_env(env).expect("env").is_poisoned());
+
+        assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn copy_desc_rejects_a_poisoned_source_descriptor() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        handles::get_dbc(dbc).expect("dbc").mark_connected();
+        let source = handles::alloc_desc(dbc).expect("source");
+        let target = handles::alloc_desc(dbc).expect("target");
+        handles::get_desc(source).expect("source").poison_own();
+
+        let source_handle = handles::to_handle(source.get());
+        let target_handle = handles::to_handle(target.get());
+        // SAFETY: both descriptor handles are live.
+        let return_code = unsafe { crate::odbc::ffi::SQLCopyDesc(source_handle, target_handle) };
+        assert_eq!(return_code, SQL_ERROR);
+        let records = handles::get_desc(target).expect("target").diags().records();
+        assert_eq!(records[0].state_str(), "HY000");
+
+        assert_eq!(handles::free(SQL_HANDLE_DESC, source_handle), SQL_SUCCESS);
+        assert_eq!(handles::free(SQL_HANDLE_DESC, target_handle), SQL_SUCCESS);
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn guard_err_branch_clears_the_recovered_poison_flag() {
+        let mutex = Mutex::new(0);
+        poison_mutex(&mutex);
+        let return_code = guard(|| {
+            let _ = *mutex.lock_recover();
+            panic!("boom");
+        });
+        assert_eq!(return_code, SQL_ERROR);
+        assert!(!take_poison_recovered());
+    }
+
+    #[cfg(feature = "test-trust-roots")]
+    #[test]
+    fn guard_value_err_branch_clears_the_recovered_poison_flag() {
+        let mutex = Mutex::new(0);
+        poison_mutex(&mutex);
+        let value = guard_value(7, || {
+            let _ = *mutex.lock_recover();
+            panic!("boom");
+        });
+        assert_eq!(value, 7);
+        assert!(!take_poison_recovered());
+    }
+
+    #[test]
+    fn recovered_lock_poison_in_the_async_gate_poisons_the_handle() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let dbc_object = handles::get_dbc(dbc).expect("dbc");
+        dbc_object.mark_connected();
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        poison_mutex(dbc_object.statements());
+
+        let handle = handles::to_handle(stmt.get());
+        let ran = AtomicBool::new(false);
+        let return_code = guard_with_handle(SQL_HANDLE_STMT, handle, || {
+            ran.store(true, Ordering::Relaxed);
+            SQL_SUCCESS
+        });
+        assert_eq!(return_code, SQL_ERROR);
+        assert!(!ran.load(Ordering::Relaxed), "the body must not run");
+        assert!(statement.is_poisoned());
+        let records = statement.diags().records();
+        assert_eq!(records[0].state_str(), "HY000");
+
+        assert_eq!(handles::free(SQL_HANDLE_STMT, handle), SQL_SUCCESS);
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn recovered_lock_poison_in_the_async_gate_blocks_and_poisons_the_handle() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let dbc_object = handles::get_dbc(dbc).expect("dbc");
+        dbc_object.mark_connected();
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        let other = handles::alloc_stmt(dbc).expect("other");
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        let other_statement = handles::get_stmt(other).expect("other");
+        assert!(other_statement.begin_async(crate::odbc::async_exec::EntryFunction::SqlExecDirect));
+        poison_mutex(dbc_object.statements());
+
+        let handle = handles::to_handle(stmt.get());
+        let ran = AtomicBool::new(false);
+        let return_code = guard_with_handle(SQL_HANDLE_STMT, handle, || {
+            ran.store(true, Ordering::Relaxed);
+            SQL_SUCCESS
+        });
+        assert_eq!(return_code, SQL_ERROR);
+        assert!(!ran.load(Ordering::Relaxed), "the body must not run");
+        assert!(statement.is_poisoned());
+        assert!(!other_statement.is_poisoned());
+        let records = statement.diags().records();
+        assert_eq!(records[0].state_str(), "HY000");
+
+        assert_eq!(handles::free(SQL_HANDLE_STMT, handle), SQL_SUCCESS);
+        assert_eq!(
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(other.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn poisoning_an_implicit_descriptor_poisons_its_statement_and_siblings() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        handles::get_dbc(dbc).expect("dbc").mark_connected();
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        let ard_handle = statement.descriptor_handles()[0];
+        handles::get(ard_handle).expect("ard").poison();
+
+        assert!(statement.is_poisoned());
+        assert!(statement.ard().is_poisoned());
+        assert!(statement.apd().is_poisoned());
+        assert!(statement.ird().is_poisoned());
+        assert!(statement.ipd().is_poisoned());
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn freeing_an_explicit_descriptor_poisons_its_connection_on_recovered_lock_poison() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let dbc_object = handles::get_dbc(dbc).expect("dbc");
+        dbc_object.mark_connected();
+        let desc = handles::alloc_desc(dbc).expect("desc");
+        let desc_handle = handles::to_handle(desc.get());
+        poison_mutex(dbc_object.statements());
+
+        // SAFETY: the descriptor handle is live.
+        let return_code = unsafe { crate::odbc::ffi::SQLFreeHandle(SQL_HANDLE_DESC, desc_handle) };
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert!(handles::get_desc(desc).is_none());
+        assert!(dbc_object.is_poisoned());
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn copy_desc_reports_a_poisoned_source_before_the_need_data_gate() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        handles::get_dbc(dbc).expect("dbc").mark_connected();
+        let source = handles::alloc_desc(dbc).expect("source");
+        handles::get_desc(source).expect("source").poison_own();
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        statement.begin_data_at_execution(handles::DataAtExecutionState::new(
+            handles::DataAtExecutionTarget::Prepared,
+            Vec::new(),
+            vec![1],
+        ));
+        let target_handle = handles::to_handle(statement.descriptor_handles()[0]);
+        let source_handle = handles::to_handle(source.get());
+
+        // SAFETY: both descriptor handles are live.
+        let return_code = unsafe { crate::odbc::ffi::SQLCopyDesc(source_handle, target_handle) };
+        assert_eq!(return_code, SQL_ERROR);
+        let records = statement.ard().diags().records();
+        assert_eq!(records[0].state_str(), "HY000");
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(handles::free(SQL_HANDLE_DESC, source_handle), SQL_SUCCESS);
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn poisoning_a_statement_discards_a_streamed_output_phase() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        handles::get_dbc(dbc).expect("dbc").mark_connected();
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        statement.install_streamed_outputs(
+            vec![handles::StreamedSet {
+                parameters: Vec::new(),
+                current: None,
+                completed: false,
+                bound_bindings: Vec::new(),
+                bound_outputs: Vec::new(),
+            }],
+            true,
+        );
+        assert!(statement.has_streamed_phase());
+
+        statement.poison();
+        assert!(!statement.has_streamed_phase());
+        assert!(!statement.has_streamed_pending());
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt.get())),
+            SQL_SUCCESS
+        );
         assert_eq!(
             handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
             SQL_SUCCESS

@@ -472,10 +472,17 @@ impl Environment {
         }
     }
 
-    /// Mark this environment unusable after a caught panic or recovered lock
-    /// poison.
+    /// Mark this environment and every live connection under it unusable after
+    /// a caught panic or recovered lock poison.
     pub(crate) fn poison(&self) {
         self.poisoned.poison();
+        let connections: Vec<Arc<Connection>> = lock(&self.connections)
+            .values()
+            .filter_map(|weak| weak.upgrade())
+            .collect();
+        for connection in connections {
+            connection.poison();
+        }
     }
 
     /// Whether this environment was poisoned.

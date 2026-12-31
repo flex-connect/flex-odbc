@@ -246,15 +246,27 @@ impl Connection {
         }
     }
 
-    /// Mark this connection unusable after a caught panic or recovered lock
-    /// poison.
+    /// Mark this connection and every live statement under it unusable after a
+    /// caught panic or recovered lock poison.
+    ///
+    /// Poisoning each statement clears an active `SQL_NEED_DATA` sequence so
+    /// the statement, connection, and environment can still be freed.
     pub(crate) fn poison(&self) {
         self.poisoned.poison();
+        let statements: Vec<Arc<Statement>> = self
+            .statements
+            .lock_recover()
+            .values()
+            .filter_map(|weak| weak.upgrade())
+            .collect();
+        for statement in statements {
+            statement.poison();
+        }
     }
 
-    /// Whether this connection was poisoned.
+    /// Whether this connection or its environment was poisoned.
     pub(crate) fn is_poisoned(&self) -> bool {
-        self.poisoned.is_poisoned()
+        self.poisoned.is_poisoned() || self.env.is_poisoned()
     }
 
     /// The session this connection is bound to, if explicitly bound.

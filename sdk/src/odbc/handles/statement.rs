@@ -1025,11 +1025,12 @@ impl Statement {
     /// do not stay blocked by it.
     pub(crate) fn poison(&self) {
         self.poisoned.poison();
-        self.ard.poison();
-        self.apd.poison();
-        self.ird.poison();
-        self.ipd.poison();
+        self.ard.poison_own();
+        self.apd.poison_own();
+        self.ird.poison_own();
+        self.ipd.poison_own();
         self.clear_data_at_execution();
+        self.discard_streamed();
     }
 
     /// Whether this statement or any of its implicit descriptors was poisoned.

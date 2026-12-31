@@ -163,20 +163,28 @@ impl Descriptor {
         }
     }
 
-    /// Mark this descriptor unusable after a caught panic or recovered lock
-    /// poison.
-    pub(crate) fn poison(&self) {
+    /// Mark this descriptor alone unusable after a caught panic or recovered
+    /// lock poison.
+    ///
+    /// An implicit descriptor is poisoned together with its parent statement
+    /// through `HandleObject::poison`, which also clears the statement's
+    /// need-data and streamed-output state; this method never reaches the
+    /// parent, so `Statement::poison` can call it without recursing.
+    pub(crate) fn poison_own(&self) {
         self.poisoned.poison();
     }
 
-    /// Whether this descriptor was poisoned directly or, for an explicit
-    /// descriptor, through its parent connection.
+    /// Whether this descriptor was poisoned directly or through its parent
+    /// connection (explicit) or statement (implicit).
     pub(crate) fn is_poisoned(&self) -> bool {
         if self.poisoned.is_poisoned() {
             return true;
         }
         match &self.parent {
             DescriptorParent::Connection(dbc) => dbc.is_poisoned(),
+            // An implicit descriptor is poisoned together with its parent
+            // statement (and the statement with its connection), so the
+            // descriptor's own flag is the whole answer here.
             DescriptorParent::Statement(_) => false,
         }
     }

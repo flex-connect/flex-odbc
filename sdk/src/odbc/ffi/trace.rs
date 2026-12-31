@@ -613,8 +613,8 @@ mod tests {
             assert!(!path.exists(), "a failed ENV allocation is not traced");
         }
 
-        // SQLFreeEnv and SQLFreeConnect use `guard` and have no diagnostic
-        // sink; the line is written with sqlstate=-.
+        // SQLFreeEnv and SQLFreeConnect use `guard_with_handle_allow_poisoned`;
+        // a panic poisons the handle and logs its HY000 diagnostic.
         {
             let traced = Traced::new();
             let dbc = traced.dbc();
@@ -626,7 +626,7 @@ mod tests {
             assert_eq!(rc, SQL_ERROR);
             let line = traced.last_line();
             assert_contains(&line, "SQLFreeConnect handle=dbc:");
-            assert_contains(&line, "rc=SQL_ERROR sqlstate=-");
+            assert_contains(&line, "rc=SQL_ERROR sqlstate=HY000");
 
             traced.reset_trace();
             // SAFETY: the environment handle is live.
@@ -634,7 +634,7 @@ mod tests {
             assert_eq!(rc, SQL_ERROR);
             let line = traced.last_line();
             assert_contains(&line, "SQLFreeEnv handle=env:");
-            assert_contains(&line, "rc=SQL_ERROR sqlstate=-");
+            assert_contains(&line, "rc=SQL_ERROR sqlstate=HY000");
         }
 
         // SQLAllocConnect uses `guard_with_handle` on the environment handle; a

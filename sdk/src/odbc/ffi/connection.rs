@@ -25,9 +25,9 @@ use crate::sidecar::NotifyOutcome;
 
 use super::catalog::{Ansi, OdbcText, Wide};
 use super::common::{
-    DbcCtx, DescCtx, EnvCtx, ResolveFailure, StmtCtx, finish_connection_error, finish_dbc, guard,
-    guard_with_handle, map_reply, operation_succeeded, request_attribute, request_failure,
-    write_attribute_output,
+    DbcCtx, DescCtx, EnvCtx, ResolveFailure, StmtCtx, finish_connection_error, finish_dbc,
+    guard_with_handle, guard_with_handle_allow_poisoned, map_reply, operation_succeeded,
+    request_attribute, request_failure, write_attribute_output,
 };
 use super::strings::{
     quote_value, read_bytes, read_string, read_wide_string, read_wide_units, write_output_string,
@@ -1397,7 +1397,11 @@ pub unsafe extern "system" fn SQLFreeConnect(connection_handle: SQLHDBC) -> SQLR
         connection_handle,
         // SAFETY: the handle is only used as an opaque token and never
         // dereferenced.
-        || guard(|| super::allocation::free_handle_impl(SQL_HANDLE_DBC, connection_handle)),
+        || {
+            guard_with_handle_allow_poisoned(SQL_HANDLE_DBC, connection_handle, || {
+                super::allocation::free_handle_impl(SQL_HANDLE_DBC, connection_handle)
+            })
+        },
         String::new,
     )
 }

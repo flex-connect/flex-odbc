@@ -59,7 +59,22 @@ impl HandleObject {
             HandleObject::Env(env) => env.poison(),
             HandleObject::Dbc(dbc) => dbc.poison(),
             HandleObject::Stmt(stmt) => stmt.poison(),
-            HandleObject::Desc(desc) => desc.poison(),
+            HandleObject::Desc(desc) => {
+                desc.poison_own();
+                match desc.parent() {
+                    // An implicit descriptor belongs to a statement; poisoning
+                    // it poisons the statement and its sibling implicit
+                    // descriptors.
+                    DescriptorParent::Statement(stmt_id) => {
+                        if let Some(stmt) = get_stmt(stmt_id) {
+                            stmt.poison();
+                        }
+                    }
+                    // An explicit descriptor belongs to a connection; the
+                    // connection and its descriptors share one poison state.
+                    DescriptorParent::Connection(dbc) => dbc.poison(),
+                }
+            }
         }
     }
 

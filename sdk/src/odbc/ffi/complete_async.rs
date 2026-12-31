@@ -3,7 +3,7 @@
 use crate::odbc::handles::{self, AsyncPoll};
 use crate::odbc::*;
 
-use super::common::{DbcCtx, StmtCtx, guard};
+use super::common::{DbcCtx, StmtCtx, guard_with_handle_allow_poisoned};
 
 /// `SQLCompleteAsync`: poll an asynchronous statement operation without
 /// repeating the original function's arguments.
@@ -30,7 +30,7 @@ pub unsafe extern "system" fn SQLCompleteAsync(
         handle_type,
         handle,
         || {
-            guard(|| {
+            guard_with_handle_allow_poisoned(handle_type, handle, || {
                 // SAFETY: forwarded from the caller; the pointer was checked
                 // non-null before the write.
                 unsafe { complete_async(handle_type, handle, async_ret_code_ptr) }
