@@ -2879,6 +2879,10 @@ unsafe fn write_binary(
 }
 
 #[cfg(test)]
+#[path = "tests/result_set_unaligned.rs"]
+mod unaligned;
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
@@ -3235,7 +3239,7 @@ mod tests {
         assert_eq!(result_set.cursor.read_state, None);
     }
 
-    fn text_result(type_code: i32) -> ResultMeta {
+    pub(super) fn text_result(type_code: i32) -> ResultMeta {
         ResultMeta {
             columns: vec![Column {
                 name: "value".to_owned(),
@@ -3260,7 +3264,7 @@ mod tests {
         }
     }
 
-    fn positioned(result: ResultMeta, page: Page) -> ResultSet {
+    pub(super) fn positioned(result: ResultMeta, page: Page) -> ResultSet {
         let mut result_set = ResultSet::new(result, page);
         assert_eq!(result_set.cursor.advance(), CursorStep::Row);
         result_set
@@ -6511,52 +6515,5 @@ mod tests {
                 .expect("read state")
                 .consumed
         );
-    }
-
-    /// A typed pointer into `storage` at byte offset 1, so it is unaligned
-    /// for any `T` with alignment greater than 1.
-    fn unaligned_ptr<T: Copy>(storage: &mut [u8], init: T) -> *mut T {
-        assert!(storage.len() > std::mem::size_of::<T>());
-        let ptr = storage.as_mut_ptr().wrapping_add(1).cast::<T>();
-        unsafe { ptr.write_unaligned(init) };
-        ptr
-    }
-
-    #[test]
-    fn get_data_length_or_indicator_tolerates_an_unaligned_pointer() {
-        let diags = DiagSink::new();
-        let mut result_set = positioned(
-            text_result(4),
-            Page {
-                rows: vec![Row {
-                    bookmark: 0,
-                    cells: vec![Cell {
-                        null: true,
-                        ..Default::default()
-                    }],
-                }],
-                has_more: false,
-                ..Default::default()
-            },
-        );
-        let mut data = [0xAAu8; 4];
-        let mut indicator_buf = [0u8; std::mem::size_of::<SQLLEN>() + 1];
-        let indicator = unaligned_ptr::<SQLLEN>(&mut indicator_buf, 0);
-
-        // SAFETY: the fixed target is writable for its C type's size and the
-        // indicator is a live SQLLEN at byte offset 1.
-        let return_code = unsafe {
-            result_set.get_data_defaults(
-                &diags,
-                1,
-                SQL_C_SLONG,
-                data.as_mut_ptr() as SQLPOINTER,
-                0,
-                indicator,
-            )
-        };
-        assert_eq!(return_code, SQL_SUCCESS);
-        unsafe { assert_eq!(indicator.read_unaligned(), SQL_NULL_DATA) };
-        assert_eq!(data, [0xAA; 4], "a NULL cell leaves the data buffer alone");
     }
 }
