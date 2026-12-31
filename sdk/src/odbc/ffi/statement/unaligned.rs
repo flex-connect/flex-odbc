@@ -203,3 +203,79 @@ fn get_cursor_name_writes_an_unaligned_length() {
     unsafe { assert!(name_length.read_unaligned() > 0) };
     free_connected_statement(env, dbc, stmt);
 }
+
+#[test]
+fn num_params_writes_an_unaligned_parameter_count() {
+    let (env, dbc, stmt) = connected_statement();
+    let statement = handles::get_stmt(stmt).expect("stmt");
+    statement.mark_prepared("select ?".to_owned(), Vec::new());
+
+    let mut count_buf = [0u8; std::mem::size_of::<SQLSMALLINT>() + 1];
+    let parameter_count = unaligned_ptr::<SQLSMALLINT>(&mut count_buf, -1);
+    // SAFETY: the statement is prepared and `parameter_count` is a writable
+    // offset-1 SQLSMALLINT.
+    let return_code = unsafe { SQLNumParams(handles::to_handle(stmt.get()), parameter_count) };
+    assert_eq!(return_code, SQL_SUCCESS);
+    unsafe { assert_eq!(parameter_count.read_unaligned(), 1) };
+
+    free_connected_statement(env, dbc, stmt);
+}
+
+#[test]
+fn fetch_writes_unaligned_rows_fetched_and_row_status() {
+    use flex_odbc_proto::{Cell, Column, Page, Row, Value, value};
+
+    let (env, dbc, stmt) = connected_statement();
+    let statement = handles::get_stmt(stmt).expect("stmt");
+    let result = flex_odbc_proto::Result {
+        columns: vec![Column {
+            name: "id".to_owned(),
+            type_code: 4,
+            column_size: 10,
+            decimal_digits: 0,
+            nullable: true,
+            nullability: None,
+            detail: None,
+        }],
+    };
+    let page = Page {
+        rows: vec![Row {
+            bookmark: 0,
+            cells: vec![Cell {
+                null: false,
+                value: Some(Value {
+                    kind: Some(value::Kind::Integer(1)),
+                }),
+            }],
+        }],
+        has_more: false,
+        ..Default::default()
+    };
+    assert_eq!(
+        install_result(&statement, result, page, 0, CursorType::ForwardOnly),
+        SQL_SUCCESS
+    );
+
+    let mut rows_fetched_buf = [0u8; std::mem::size_of::<SQLULEN>() + 1];
+    let mut status_buf = [0u8; std::mem::size_of::<SQLUSMALLINT>() + 1];
+    let rows_fetched = unaligned_ptr::<SQLULEN>(&mut rows_fetched_buf, 99);
+    let row_status = unaligned_ptr::<SQLUSMALLINT>(&mut status_buf, 0);
+    handles::set_rows_fetched_ptr(statement.ird(), rows_fetched as usize);
+    handles::set_row_status_ptr(statement.ird(), row_status as usize);
+
+    // SAFETY: the statement is live and both output cells are writable
+    // offset-1 buffers.
+    let return_code = unsafe { SQLFetch(handles::to_handle(stmt.get())) };
+    assert_eq!(return_code, SQL_SUCCESS);
+    unsafe {
+        assert_eq!(rows_fetched.read_unaligned(), 1);
+        assert_eq!(row_status.read_unaligned(), SQL_ROW_SUCCESS);
+    }
+
+    // SAFETY: as above; the second fetch is SQL_NO_DATA and writes 0.
+    let return_code = unsafe { SQLFetch(handles::to_handle(stmt.get())) };
+    assert_eq!(return_code, SQL_NO_DATA);
+    unsafe { assert_eq!(rows_fetched.read_unaligned(), 0) };
+
+    free_connected_statement(env, dbc, stmt);
+}

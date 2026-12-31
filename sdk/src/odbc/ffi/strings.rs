@@ -70,11 +70,15 @@ pub(super) unsafe fn write_app_wide(destination: *mut SQLWCHAR, units: &[SQLWCHA
     // Copying as bytes and `write_unaligned` tolerate a destination that is
     // not aligned for `SQLWCHAR`.
     unsafe {
-        std::ptr::copy_nonoverlapping(
-            units.as_ptr().cast::<u8>(),
-            destination.cast::<u8>(),
-            copied * std::mem::size_of::<SQLWCHAR>(),
-        );
+        // A zero-length copy is skipped because `copy_nonoverlapping` still
+        // requires alignment even when the count is 0.
+        if copied > 0 {
+            std::ptr::copy_nonoverlapping(
+                units.as_ptr().cast::<u8>(),
+                destination.cast::<u8>(),
+                copied * std::mem::size_of::<SQLWCHAR>(),
+            );
+        }
         destination.add(copied).write_unaligned(0);
     }
 }

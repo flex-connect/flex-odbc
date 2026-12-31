@@ -41,3 +41,17 @@ fn length_pointer_and_wide_nts_tolerate_unaligned_app_pointers() {
     let empty = unsafe { read_wide_units(empty_ptr, 0) }.expect("empty");
     assert!(empty.is_empty());
 }
+
+#[test]
+fn wide_output_with_no_copied_units_tolerates_an_unaligned_destination() {
+    let mut dest_buf = [0xAAu8; std::mem::size_of::<SQLWCHAR>() + 1];
+    let destination = dest_buf.as_mut_ptr().wrapping_add(1).cast::<SQLWCHAR>();
+    // SAFETY: one writable SQLWCHAR at offset 1; `copied` is 0 so only the
+    // terminator is written.
+    unsafe { write_app_wide(destination, &[], 0) };
+    unsafe { assert_eq!(destination.read_unaligned(), 0) };
+    assert_eq!(
+        dest_buf[0], 0xAA,
+        "the byte before the destination is unchanged"
+    );
+}
