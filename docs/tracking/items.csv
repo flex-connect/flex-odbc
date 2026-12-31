@@ -1,4 +1,5 @@
 id,kind,state,track,priority,effort,date,title,task,pr,plan,updated
+W43,issue,open,workflow,medium,M,2026-12-31,doc-consistency assertions live in the Rust test tier and read agent/developer markdown as test data,,,,2026-12-31
 G8-30,grooming,open,architecture,medium,L,2026-12-27,core flows need the ABI plus gRPC to test,,,PT-22,2026-12-27
 DEF-2026-12-24-perf-ci-stage2-compare-enforce,def,open,ci,medium,M,2026-12-24,CI perf job Stage 2 compare/enforce landed; Stage 3 required-check promotion remains,,,,2026-12-27
 CI10,issue,open,ci,low,S,2026-12-31,"samples_csharp builds tools/sqlserver-baseline, unreferenced by sample tests",,,,2026-12-31
