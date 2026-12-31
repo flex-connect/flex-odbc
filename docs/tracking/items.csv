@@ -25,7 +25,6 @@ V8,issue,open,wire,low,M,2026-12-27,`wire-capabilities.md` auth_config gate and 
 V9,issue,open,wire,low,M,2026-12-27,"`SQL_POSITION` ""never crosses the wire"" contradicted by lock-changing `SetPosOperation::Position`",,,PT-20,2026-12-27
 W20,issue,open,workflow,low,L,2026-12-27,`task-architect.md` follow-up says recovery; code routes to the architect repair brief,,,"PT-06, PT-20",2026-12-27
 W29,issue,open,workflow,low,L,2026-12-27,PR template and `task-reviewer.md` still say record deferrals in `docs/deferred.md`,,,"PT-06, PT-20",2026-12-27
-W9,issue,open,workflow,low,M,2026-12-27,"the pending `.claude/` apply-record's ""before"" anchors are stale",,,PT-20,2026-12-27
 DEF-2026-12-29-sqlnumparams-bracketed-identifier-capture-deviation,def,deferred,odbc,medium,S,2026-12-29,SQLNumParams replay scenario prepare_marker_in_quoted_identifiers is a SQLSRV32 bracketed-identifier capture deviation,,,,2026-12-29
 G7-16,grooming,deferred,workflow,medium,M,2026-12-27,"process-global test state forces single-threaded, flaky tests",,,PT-30,2026-12-27
 G7-20,grooming,deferred,workflow,medium,L,2026-12-27,each ODBC function forces edits across five layers and three languages,,,PT-22,2026-12-27
@@ -181,6 +180,7 @@ W28,issue,resolved,workflow,low,M,2026-12-27,`CLAUDE.md` clippy command omits `-
 W30,issue,resolved,workflow,low,L,2026-12-27,`Test-ReviewerTreeUnchanged` returns OK without checking working-tree status after a recorded fix,,,PT-21,2026-12-30
 W31,issue,resolved,workflow,low,M,2026-12-27,"`fuzz`, `installer/custom-action`, and `tools/dm-proxy` are outside the workspace lints",,,PT-20,2026-12-30
 W7,issue,resolved,workflow,low,M,2026-12-27,"one emitted event is undocumented, one documented event has no producer, and `blocked` producers are misattributed",,,PT-20,2026-12-30
+W9,issue,resolved,workflow,low,M,2026-12-27,"the pending `.claude/` apply-record's ""before"" anchors are stale",,,PT-20,2026-12-30
 DEF-2026-12-26-token-opt-soft-maxturns,def,resolved,tooling,low,S,2026-12-26,soft `maxTurns` cap on `task-coder`/`task-tester` waits for CLI frontmatter support verification,,,,2026-12-30
 G1,grooming,resolved,tooling,,,2026-12-27,stale-DEF warning for `DEF-2026-12-24-perf-mock-dm-baseline-stale`,,,,2026-12-27
 G5,grooming,resolved,docs,,,2026-12-27,roadmap Phase 12 drift,,,,2026-12-27

@@ -26,9 +26,9 @@ roles, opened by the operator.
   evaluator rebuttal and no second round were needed
 - Counts: **12 accepted, 0 rejected, 0 disputed, 0 withdrawn** (12 new this
   run)
-- Cumulative: **1 carried open (W9), 8 closed this run (W1–W6, W8, W10;
-  W5 closed with residual tracked as W9/W21), 12 new (W11–W22), 0 disputed;
-  W7 closed 2026-12-30 by task W7**
+- Cumulative: **0 carried open (W9 closed 2026-12-30 by task W9), 8 closed
+  this run (W1–W6, W8, W10; W5 closed with residual tracked as W9/W21), 12 new
+  (W11–W22), 0 disputed; W7 closed 2026-12-30 by task W7**
 - Prior G7 intake re-verified: G7-22, G7-1, G7-23 still open (see Grok review
   intake)
 - Grok review reconciliation (2026-12-27): `.local/grok-reviews/07-agentic-ai-workflow-review.md`
@@ -233,11 +233,12 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Status: fixed in `.claude/` (run 2 re-verified: `.claude/` has no
   `queue-runner.ps1 -Checkpoint`/`-Unblock`/`-AddTask` or `queue-planner.ps1`;
   `.claude/agents/queue-proposer.md` exists; `docs/ai-assisted-development.md:539`
-  shows `/queue next <lane>`). Residual stale staging text is tracked as W9.
+  shows `/queue next <lane>`). Residual stale staging text was tracked as W9
+  (closed 2026-12-30, task W9).
 - Not queued - operator-applied: the fix touches `.claude/`, which a lane
   cannot write, and the finding cannot be split. Exact edits:
-  - Apply the pending record `docs/agent-changes/queue-checkpoint-command.md`
-    (after `wf-w9-agent-changes-anchors` refreshes its anchors). It retargets
+  - Apply the record `docs/agent-changes/queue-checkpoint-command.md`
+    (refreshed by task W9; applied 2026-12-24). It retargets
     `task-coder.md`, `task-architect.md`, and `queue.md` at
     `queue-control.ps1`/`queue-proposer.ps1`, and fixes `queue.md`'s
     `queue-planner.ps1` and `queue-runner.ps1 -Unblock` lines.
@@ -336,14 +337,17 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Smallest fix: refresh the "before" blocks and line anchors in the record when
   the operator applies it.
 - Scope: one docs-only PR (`docs/agent-changes/queue-checkpoint-command.md`).
-- Status: still open (run 2 re-verified:
-  `docs/agent-changes/queue-checkpoint-command.md:6` status open; "before"
-  blocks `:40-47`, `:70-77`, `:89-101` no longer match the tree;
-  `docs/agent-changes/queue-proposer-agent.md:5` status open;
-  `docs/queue-lanes.md:1518-1527` stale).
-- Queued as: `wf-w9-agent-changes-anchors` (branch
-  `feat/agent-changes-anchors`, lane 2); this must land before the operator
-  applies W5's record.
+- Status: fixed (2026-12-30, task W9): the record is marked applied 2026-12-24
+  (PR #966, `f0b016e1`); §1, §2b, §3, and §4/§4b are marked already applied
+  with refreshed anchors and current-tree text; `queue-proposer-agent.md` is
+  marked applied.
+- Queued as: task W9 (branch `feat/w9-agent-changes-anchors-refresh`, lane 2).
+- Resolved (2026-12-30, task W9): `docs/agent-changes/queue-checkpoint-command.md`
+  marks all sections applied with current anchors (`task-coder.md:40-43`,
+  `task-architect.md:24-36` and `:91-95`, `queue.md:5-14` and `:18-33`,
+  `document-audit/SKILL.md:151-154` and `:155-156`);
+  `docs/agent-changes/queue-proposer-agent.md` is marked applied 2026-12-24.
+  No code change.
 
 ### W10 — low — `tooling` refusal is not negation-aware, unlike `repair`
 
@@ -777,12 +781,11 @@ candidates); they were not findings.
 ## Suggested order
 
 Ranked by risk to the workflow (a broken invariant or trust boundary first).
-Closed findings (W1–W6, W7, W8, W10–W15, W18, W19, W21, W22, W25) are omitted; W5's residual is W9.
+Closed findings (W1–W6, W7, W8, W10–W15, W18, W19, W21, W22, W25) are omitted; W5's residual W9 is closed.
 
-1. W9 — stale apply-record anchors (still open).
-2. W16 — display state says triaging after triage is settled.
-3. W17 — event-log mappings missing for four events.
-4. W20 — agent file describes the wrong follow-up mode.
+1. W16 — display state says triaging after triage is settled.
+2. W17 — event-log mappings missing for four events.
+3. W20 — agent file describes the wrong follow-up mode.
 
 ## Grok review intake (2026-12-18)
 
@@ -983,7 +986,8 @@ or configuration changed in this intake.
 
 - Already W5 (`docs/workflow/agreed-findings.md:146`); operator-applied via
   the two pending `docs/agent-changes/` records (`queue-checkpoint-command.md`,
-  `queue-proposer-agent.md`). W9 refreshes the stale anchors. No new task.
+  `queue-proposer-agent.md`). W9 refreshed the stale anchors (closed
+  2026-12-30). No new task.
 - Grok 2026-12-24: M1 (matched; fixed at HEAD via W5).
 
 ### G7-10 — medium — model-routing docs contradict the agent files and each other
@@ -1346,7 +1350,7 @@ other than W5 and W11.
 | W6 | low | `-Unblock` has no status or claim guard (fixed) | none — ours-only |
 | W7 | low | Event table incomplete and a documented event has no writer (fixed) | none — ours-only |
 | W8 | low | §10.2 validating-command list omits `-SelfTestRebalance` (fixed) | none — ours-only |
-| W9 | low | Pending `.claude/` apply-record anchors are stale (open) | H2 notes the draft is open; not the stale anchors |
+| W9 | low | Pending `.claude/` apply-record anchors are stale (fixed) | H2 notes the draft is open; not the stale anchors |
 | W10 | low | `tooling` refusal is not negation-aware (fixed) | none — ours-only |
 | W12 | medium | Conflict-repair brief carries raw task JSON, bypassing `Remove-CredentialText` (fixed) | none — ours-only |
 | W13 | medium | `Get-TriageGatePlan` docs-only mirror omits `CLAUDE.md` (fixed) | none — ours-only |
