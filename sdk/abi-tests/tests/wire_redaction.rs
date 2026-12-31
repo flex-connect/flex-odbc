@@ -28,6 +28,33 @@ fn recorded(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
 
+type BrowseConnectFn =
+    unsafe extern "system" fn(SqlHandle, *mut u8, i16, *mut u8, i16, *mut i16) -> SqlReturn;
+
+fn browse_connect_dll(
+    library: &Library,
+    dbc: SqlHandle,
+    input: &str,
+    output: &mut [u8],
+) -> (SqlReturn, i16) {
+    let browse: Symbol<'_, BrowseConnectFn> =
+        unsafe { library.get(b"SQLBrowseConnect\0") }.expect("SQLBrowseConnect");
+    let mut text = input.as_bytes().to_vec();
+    text.push(0);
+    let mut length: i16 = 0;
+    let return_code = unsafe {
+        browse(
+            dbc,
+            text.as_mut_ptr(),
+            SQL_NTS_LEN,
+            output.as_mut_ptr(),
+            output.len() as i16,
+            &mut length,
+        )
+    };
+    (return_code, length)
+}
+
 fn assert_line_without_sentinel(recorded: &str, kind: &str, sentinel: &str) {
     let line = recorded
         .lines()
@@ -271,6 +298,109 @@ fn auth_material_sentinel_never_appears_in_diagnostics_or_report() {
                     "mock report leaked {sentinel}: {report_lines}"
                 );
             }
+        },
+    );
+}
+
+#[test]
+fn browse_connect_pwd_sentinel_never_reaches_the_sidecar() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (path, record_text) = record_file(&dir);
+    let report = dir.path().join("report.txt");
+    let report_text = report.display().to_string();
+    with_mock_env(
+        "auth-both",
+        &[
+            (RECORD, record_text.as_str()),
+            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
+        ],
+        |library| {
+            let disconnect: Symbol<'_, DisconnectFn> =
+                unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+            let cases: [(&str, &str); 6] = [
+                ("basic", "DSN=mock;UID=alice;PWD=SENTINEL-pwd;Database=app;"),
+                ("api_key", "DSN=mock;ApiKey=SENTINEL-api-key;Database=app;"),
+                (
+                    "bearer",
+                    "DSN=mock;AccessToken=SENTINEL-access-token;Database=app;",
+                ),
+                (
+                    "oauth2",
+                    "DSN=mock;OAuth2ClientSecret=SENTINEL-client;OAuth2RefreshToken=SENTINEL-refresh;OAuth2AccessToken=SENTINEL-access;Database=app;",
+                ),
+                (
+                    "certificate",
+                    r"DSN=mock;CertificateFile=C:\temp\client.pfx;CertificatePassword=SENTINEL-cert;Database=app;",
+                ),
+                (
+                    "integrated",
+                    "DSN=mock;Trusted_Connection=yes;Database=app;",
+                ),
+            ];
+            for (name, input) in cases {
+                let before = recorded(&path)
+                    .lines()
+                    .filter(|line| line.starts_with("connection_string browse_connect "))
+                    .count();
+                let handles = alloc_pair(library);
+                let mut output = [0u8; 256];
+                let (return_code, _) = browse_connect_dll(library, handles.dbc, input, &mut output);
+                assert_eq!(
+                    return_code,
+                    SQL_NEED_DATA,
+                    "{name}: {}",
+                    diag_message(library, SQL_HANDLE_DBC, handles.dbc)
+                );
+                let text = recorded(&path);
+                let lines: Vec<&str> = text
+                    .lines()
+                    .filter(|line| line.starts_with("connection_string browse_connect "))
+                    .collect();
+                assert_eq!(lines.len(), before + 1, "{name}: {text}");
+                let line = lines[before];
+                assert!(line.contains("DSN=mock;"), "{name}: {line}");
+                assert!(line.contains("Database=app;"), "{name}: {line}");
+                if name == "basic" {
+                    assert!(line.contains("UID=alice;"), "{name}: {line}");
+                }
+                for dropped in [
+                    "OAuth2ClientSecret",
+                    "OAuth2RefreshToken",
+                    "OAuth2AccessToken",
+                    "CertificatePassword",
+                    "PWD",
+                    "ApiKey",
+                    "AccessToken",
+                    "SENTINEL-",
+                ] {
+                    assert!(
+                        !line.contains(dropped),
+                        "{name}: {dropped} crossed the browse wire: {line}"
+                    );
+                }
+                assert_eq!(unsafe { disconnect(handles.dbc) }, SQL_SUCCESS);
+                free_pair(library, &handles);
+            }
+            let text = recorded(&path);
+            assert!(
+                !text.contains("SENTINEL-"),
+                "sentinel reached the sidecar: {text}"
+            );
+            let report_lines = recorded(&report);
+            assert!(
+                report_lines.lines().any(|line| line == "auth basic"),
+                "Basic material did not reach the sidecar: {report_lines}"
+            );
+            assert!(
+                report_lines
+                    .lines()
+                    .any(|line| line == "auth api_key X-Api-Key"),
+                "ApiKey material did not reach the sidecar: {report_lines}"
+            );
+            assert!(
+                !report_lines.contains("SENTINEL-"),
+                "sentinel reached the report: {report_lines}"
+            );
         },
     );
 }

@@ -10,12 +10,13 @@ use flex_odbc_proto::tonic::Code;
 use flex_odbc_proto::tonic::Request as TonicRequest;
 use flex_odbc_proto::tonic::transport::Channel;
 use flex_odbc_proto::{
-    AttributeResponse, AuthConfigRequest, AuthConfigResponse, BrowseConnectRequest,
-    BrowseConnectResponse, CancelRequest, ConnectRequest, DescribeParamRequest,
-    DescribeParamResponse, DisconnectRequest, EnumerateRequest, EnumerateResponse,
-    FreeConnectRequest, GetInfoRequest, GetInfoResponse, HelloRequest, HelloResponse,
-    MoreResultsRequest, OperationResponse, OperationStatus, PrepareRequest, RefreshAuthRequest,
-    RefreshAuthResponse, Request, Response, SetAttributeRequest, SetPosRequest, request, response,
+    AttributeResponse, AuthConfigRequest, AuthConfigResponse, AuthMaterial, BasicAuth,
+    BrowseConnectRequest, BrowseConnectResponse, CancelRequest, ConnectRequest,
+    DescribeParamRequest, DescribeParamResponse, DisconnectRequest, EnumerateRequest,
+    EnumerateResponse, FreeConnectRequest, GetInfoRequest, GetInfoResponse, HelloRequest,
+    HelloResponse, MoreResultsRequest, OperationResponse, OperationStatus, PrepareRequest,
+    RefreshAuthRequest, RefreshAuthResponse, Request, Response, SetAttributeRequest, SetPosRequest,
+    auth_material, request, response,
 };
 use prost::Message;
 
@@ -1980,6 +1981,7 @@ fn browse_connect_request(request_id: u64, connection_id: u64) -> Request {
         request::Body::BrowseConnect(BrowseConnectRequest {
             connection_id,
             in_connection_string: "DSN=x".to_owned(),
+            auth: None,
         }),
     )
 }
@@ -2299,6 +2301,65 @@ fn policy_denies_browse_connect_with_42000_browse_connect_reply() {
     assert!(!browse.complete);
     assert!(browse.out_connection_string.is_empty());
     assert!(browse.diagnostics.is_empty());
+}
+
+#[test]
+fn policy_browse_connect_refusal_never_exposes_basic_material() {
+    const SENTINEL: &str = "browse-material-sentinel";
+    let pki = TestPki::generate();
+    let request = request(
+        15,
+        request::Body::BrowseConnect(BrowseConnectRequest {
+            connection_id: 5,
+            in_connection_string: "DSN=x".to_owned(),
+            auth: Some(AuthMaterial {
+                kind: Some(auth_material::Kind::Basic(BasicAuth {
+                    user: "alice".to_owned(),
+                    password: SENTINEL.to_owned(),
+                })),
+            }),
+        }),
+    );
+    let context = crate::authorization::request_context(
+        AuthMethod::BearerToken,
+        "sidecar",
+        Operation::BrowseConnect,
+        &request,
+    );
+    let audit = format_audit_line(&Decision::deny("policy denial"), &context);
+    assert!(
+        !audit.contains(SENTINEL),
+        "audit line leaked the material: {audit}"
+    );
+    let rendered = format!("{context:?}");
+    assert!(
+        !rendered.contains(SENTINEL),
+        "RequestContext Debug leaked the material: {rendered}"
+    );
+    assert_eq!(context.connection_string, Some("DSN=x"));
+
+    let policy = TestPolicy::deny_all();
+    let response = run_with_policy(
+        &pki,
+        Some(TOKEN),
+        "sidecar",
+        Arc::clone(&policy),
+        false,
+        vec![request],
+    )
+    .remove(0);
+    assert_eq!(response.request_id, 15);
+    let browse = browse_connect_reply(&response);
+    assert!(!browse.success);
+    assert_eq!(browse.sql_state, "42000");
+    assert_eq!(browse.error_message, DENIED);
+    assert!(!browse.complete);
+    assert!(browse.out_connection_string.is_empty());
+    assert!(browse.diagnostics.is_empty());
+    let recorded = policy.contexts();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].connection_string.as_deref(), Some("DSN=x"));
+    assert!(!format!("{recorded:?}").contains(SENTINEL));
 }
 
 #[test]

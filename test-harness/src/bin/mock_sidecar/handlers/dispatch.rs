@@ -617,6 +617,7 @@ impl MockState {
                         request_id,
                         browse.connection_id,
                         &browse.in_connection_string,
+                        browse.auth.as_ref(),
                         mode,
                         &session.connections,
                         &mut session.browse,

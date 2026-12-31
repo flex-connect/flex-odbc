@@ -49,19 +49,6 @@ pub fn wire_connection_string(completed: &str) -> String {
     drop_connection_segments(completed, &DROPPED)
 }
 
-/// The `browse_connect` request text: only the four OAuth2/certificate secrets
-/// are removed; `PWD`, `ApiKey`, and `AccessToken` stay (the browse residual,
-/// `DEF-2026-12-24-browse-connect-pwd-residual`).
-pub fn browse_wire_connection_string(completed: &str) -> String {
-    const DROPPED: [&str; 4] = [
-        "OAuth2ClientSecret",
-        "OAuth2RefreshToken",
-        "OAuth2AccessToken",
-        "CertificatePassword",
-    ];
-    drop_connection_segments(completed, &DROPPED)
-}
-
 /// Parse `completed` leniently and copy every segment whose pair key is not in
 /// `dropped_keys`, preserving order, text, and separators.
 fn drop_connection_segments(completed: &str, dropped_keys: &[&str]) -> String {
@@ -159,10 +146,6 @@ mod tests {
         wire_connection_string(text)
     }
 
-    fn browse_wire_of(text: &str) -> String {
-        browse_wire_connection_string(text)
-    }
-
     #[test]
     fn wire_connection_string_drops_always_secret_keys() {
         assert_eq!(wire_of("OAuth2ClientSecret=s"), "");
@@ -219,39 +202,6 @@ mod tests {
     #[test]
     fn wire_connection_string_duplicate_key_drops_every_occurrence() {
         assert_eq!(wire_of("PWD=s;PWD=t"), "");
-    }
-
-    #[test]
-    fn browse_wire_connection_string_drops_the_four_always_secret_keys() {
-        assert_eq!(browse_wire_of("OAuth2ClientSecret=s"), "");
-        assert_eq!(browse_wire_of("OAuth2RefreshToken=s"), "");
-        assert_eq!(browse_wire_of("OAuth2AccessToken=s"), "");
-        assert_eq!(browse_wire_of("CertificatePassword=s"), "");
-        assert_eq!(
-            browse_wire_of("DSN=d;PWD=s;OAuth2RefreshToken=r;UID=u"),
-            "DSN=d;PWD=s;UID=u"
-        );
-        assert_eq!(
-            browse_wire_of("OAuth2ClientSecret=s;OAuth2ClientSecret=t;DSN=d"),
-            "DSN=d"
-        );
-    }
-
-    #[test]
-    fn browse_wire_connection_string_keeps_pwd_api_key_and_access_token() {
-        assert_eq!(browse_wire_of("PWD=s;UID=u"), "PWD=s;UID=u");
-        assert_eq!(
-            browse_wire_of("ApiKey=s;AccessToken=t;DSN=d"),
-            "ApiKey=s;AccessToken=t;DSN=d"
-        );
-        assert_eq!(
-            browse_wire_of("DSN=d;PWD=s;OAuth2RefreshToken=r;UID=u"),
-            "DSN=d;PWD=s;UID=u"
-        );
-        assert_eq!(
-            browse_wire_of("PWD={a;b};ApiKey={c;d};DSN=d"),
-            "PWD={a;b};ApiKey={c;d};DSN=d"
-        );
     }
 
     #[test]

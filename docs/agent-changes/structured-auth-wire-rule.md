@@ -1,23 +1,25 @@
 # Wire-protocol structured-auth rule — applyable proposal
 
-- Target: `.claude/rules/wire-protocol.md` (the path-scoped wire-protocol rule)
-- Status: proposed 2026-12-24 by the `structured-auth-mandatory` task; the lane
-  cannot write `.claude/`, so the operator applies it.
+- Target: `.claude/rules/wire-capabilities.md` (the path-scoped wire-capabilities rule)
+- Status: proposed 2026-12-24 by the `structured-auth-mandatory` task, amended
+  2026-12-30 for `BrowseConnectRequest.auth = 3`; the lane cannot write
+  `.claude/`, so the operator applies it.
 - Scope: two replaced bullets ("Authentication material crosses the wire only
   by capability:" and "The connection string on the wire is redacted (ADR 0009
-  decision 9):") plus one sentence added to the browse bullet ("Browse
+  decision 9):") plus the browse sentence appended to the bullet ("Browse
   connection sequences are negotiated by capability, not a protocol version
   bump:"). No other rule text changes; do not reflow or renumber the
-  surrounding bullets. The amendment adds no proto field, request name,
-  capability bit, or RPC.
+  surrounding bullets. The amendment adds `BrowseConnectRequest.auth = 3`
+  (additive, no `PROTOCOL_VERSION` bump) and no new request name, capability
+  bit, or RPC.
 
 ## Apply step
 
-In `.claude/rules/wire-protocol.md`, replace the bullet that begins
+In `.claude/rules/wire-capabilities.md`, replace the bullet that begins
 "Authentication material crosses the wire only by capability:" with the first
 replacement below, replace the bullet that begins "The connection string on
 the wire is redacted (ADR 0009 decision 9):" with the second replacement, and
-append the browse-residual sentence to the bullet that begins "Browse
+append the browse sentence to the bullet that begins "Browse
 connection sequences are negotiated by capability, not a protocol version
 bump:". The next bullet ("Authentication material carries only bare
 per-connection values:") is unchanged.
@@ -30,7 +32,8 @@ per-connection values:") is unchanged.
   `supports_auth_refresh`, `supports_integrated_auth` (field 9 in both
   directions), and `supports_certificate_auth` (field 14 in both directions),
   alongside `supports_cancel` and `supports_static_cursor`. The host sends
-  `ConnectRequest.auth = 3` only when the sidecar advertised material support,
+  `ConnectRequest.auth = 3` and `BrowseConnectRequest.auth = 3` only when the
+  sidecar advertised material support,
   it sends `auth_config = 35` only when the sidecar advertised config support,
   and it sends `refresh_auth = 37` only when both peers advertised
   `supports_auth_refresh`. Structured authentication is mandatory (owner
@@ -70,10 +73,9 @@ per-connection values:") is unchanged.
   original text, order, and separator. An unparseable connection string is
   inferred Anonymous and sends no auth material; its lenient wire string is
   still redacted, so the secret keys are dropped and the sidecar sees no
-  credential. `browse_connect` is the one residual: `BrowseConnectRequest` has
-  no auth material field, so `browse_wire_connection_string` drops only the
-  four OAuth2/certificate secrets and keeps `PWD`, `ApiKey`, and `AccessToken`
-  (`DEF-2026-12-24-browse-connect-pwd-residual`). The `OutConnectionString`
+  credential. `auth_config`, `connect`, and `browse_connect` all use
+  `wire_connection_string`; browse credentials cross only in
+  `BrowseConnectRequest.auth = 3`. The `OutConnectionString`
   echo is independent of the wire redaction: it replaces every supplied
   `OAuth2AccessToken`, `OAuth2RefreshToken`, `OAuth2ClientSecret`, and
   `CertificatePassword` value with `***` (key names and separators unchanged),
@@ -90,10 +92,10 @@ Append to the bullet that begins "Browse connection sequences are negotiated
 by capability, not a protocol version bump:":
 
 ```markdown
-  `in_connection_string` is redacted with `browse_wire_connection_string`,
-  which drops only the four OAuth2/certificate secrets and keeps `PWD`,
-  `ApiKey`, and `AccessToken` until a wire change adds structured auth to
-  browse (`DEF-2026-12-24-browse-connect-pwd-residual`).
+  `BrowseConnectRequest` gains `AuthMaterial auth = 3` (authoritative when
+  present, additive without a protocol version bump), and `in_connection_string`
+  is redacted with `wire_connection_string`, dropping all seven secret keys;
+  browse applies the same family inference and capability gates as `connect`.
 ```
 
 ## Before (verbatim, for context)

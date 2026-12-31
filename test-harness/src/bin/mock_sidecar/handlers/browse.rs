@@ -27,6 +27,7 @@ pub(crate) fn browse_connect_reply(
     request_id: u64,
     connection_id: u64,
     input: &str,
+    auth: Option<&AuthMaterial>,
     mode: Mode,
     connections: &HashMap<u64, bool>,
     browse: &mut HashMap<u64, BrowseState>,
@@ -40,12 +41,20 @@ pub(crate) fn browse_connect_reply(
     if !connections.contains_key(&connection_id) {
         return browse_failure(request_id, "08003", "connection not open");
     }
+    // Reject malformed material without recording it or advancing the step.
+    if let Some(material) = auth {
+        match validate_auth(material) {
+            Err(message) => return browse_failure(request_id, "HY000", &message),
+            Ok(_) => record_auth(material),
+        }
+    }
 
     let submitted = parse_keywords(input);
     let state = browse.entry(connection_id).or_default();
     match state.step {
         0 => {
             record_keywords(state, &submitted);
+            record_basic_material(state, auth);
             state.step = 1;
             browse_success(request_id, false, level_one(), Vec::new())
         }
@@ -66,11 +75,13 @@ pub(crate) fn browse_connect_reply(
                 );
             }
             record_keywords(state, &submitted);
+            record_basic_material(state, auth);
             state.step = 2;
             browse_success(request_id, false, LEVEL_TWO.to_owned(), Vec::new())
         }
         _ => {
             record_keywords(state, &submitted);
+            record_basic_material(state, auth);
             let completed = completed_string(state);
             let mut diagnostics = Vec::new();
             if env_flag("MOCK_SIDECAR_BROWSE_WARN") {
@@ -80,6 +91,27 @@ pub(crate) fn browse_connect_reply(
             browse_success(request_id, true, completed, diagnostics)
         }
     }
+}
+
+/// Leftover `UID`/`PWD` from Basic material fill the completed string only
+/// when the wire strings did not already record them (first occurrence wins).
+fn record_basic_material(state: &mut BrowseState, auth: Option<&AuthMaterial>) {
+    let Some(AuthMaterial {
+        kind: Some(auth_material::Kind::Basic(basic)),
+    }) = auth
+    else {
+        return;
+    };
+    if !basic.user.is_empty() {
+        state
+            .keywords
+            .entry("UID".to_owned())
+            .or_insert_with(|| basic.user.clone());
+    }
+    state
+        .keywords
+        .entry("PWD".to_owned())
+        .or_insert_with(|| basic.password.clone());
 }
 
 /// The level-1 result string; a test-only knob injects a surrogate pair for
