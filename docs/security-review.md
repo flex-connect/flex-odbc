@@ -51,8 +51,9 @@ runs the root scan only; run the fuzz command above to match CI locally. The
 fuzz targets run on a weekly/manual schedule, not on a pull request:
 
 ```powershell
-cargo +nightly fuzz run protobuf   # version-1 envelope decode, both directions
-cargo +nightly fuzz run config     # ODBCINST-free config parsers
+cargo +nightly fuzz run protobuf       # version-1 envelope decode, both directions
+cargo +nightly fuzz run config         # ODBCINST-free config parsers
+cargo +nightly fuzz run sql_normalize  # SQL normalizer: arbitrary UTF-16 units, no panic or stack overflow
 ```
 
 The CodeQL workflow analyzes Rust (`build-mode: none`) and GitHub Actions
