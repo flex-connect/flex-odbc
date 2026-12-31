@@ -653,10 +653,11 @@ each):
   the request; idempotent on probe; T2 for the cancel during reopen.
 - `ffi/statement/fetch.rs` `fetch_rowset`: pre-mutations before `should_start`;
   thread spawn happens-before; T2 for the cancel during reopen.
-- `ffi/statement/attributes.rs` `set_app_descriptor`: T6 for the descriptor
-  free race.
-- `handles/registry.rs` `free`: T6 for the descriptor free race; ffi G5-17 for
-  the parent teardown window.
+- `ffi/statement/attributes.rs` `set_app_descriptor`: the descriptor free race
+  is T6 (rejected: concurrent same-connection calls are not a valid ODBC
+  client case).
+- `handles/registry.rs` `free`: the descriptor free race is T6 (rejected);
+  ffi G5-17 for the parent teardown window.
 - `handles/statement.rs` `set_cursor_name`: lock order verified; no opposite
   order.
 - `handles/statement.rs` `reset_execution`/`mark_executed`/
@@ -764,11 +765,10 @@ Ranked by deadlock and corruption impact:
    acquisition (up to 300 s interactive consent).
 4. **T9** — teardown notice lost during process stop; spurious `08S01`.
 5. **T5** — sidecar connection leak on reopen vs DBC free.
-6. **T6** — statement associated with a freed descriptor.
-7. **T10** — probe handshake can race the launcher idle stop.
-8. **T4** — trace mutex held across file I/O (head-of-line blocking).
-9. **T8** — mock report append race (test flakiness).
-10. **T7** — Java idle-task publication race (needs measurement).
+6. **T10** — probe handshake can race the launcher idle stop.
+7. **T4** — trace mutex held across file I/O (head-of-line blocking).
+8. **T8** — mock report append race (test flakiness).
+9. **T7** — Java idle-task publication race (needs measurement).
 
 ## Cumulative rule
 
