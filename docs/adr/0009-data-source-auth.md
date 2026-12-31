@@ -38,9 +38,12 @@
 - **Amended by:** amended in place 2026-12-24 (structured authentication is
   mandatory; decisions 3, 4, 8, and 9 and the Alternatives/Consequences
   compatibility sentences; grill notes
-  `0009-data-source-auth-grill-notes.md`)
-- **Wire impact:** additive to protocol version 1. `ConnectRequest` gains an
-  `AuthMaterial` field (`auth = 3`); the envelope gains an `auth_config`
+  `0009-data-source-auth-grill-notes.md`); amended in place 2026-12-30
+  (`browse-connect-structured-auth`: `BrowseConnectRequest.auth = 3` and
+  `wire_connection_string` on browse; no decision change)
+- **Wire impact:** additive to protocol version 1. `ConnectRequest` and
+  `BrowseConnectRequest` each gain an `AuthMaterial` field (`auth = 3`); the
+  envelope gains an `auth_config`
   request/reply (`Request.auth_config = 35`, `Response.auth_config = 14`) and a
   mid-session `refresh_auth` request/reply (`Request.refresh_auth = 37`,
   `Response.refresh_auth = 15`); the `hello` handshake gains
@@ -56,7 +59,9 @@
   changes — but it changes wire content and compatibility: `PWD`, `ApiKey`,
   and `AccessToken` no longer cross the wire in the connection string, and a
   sidecar without `supports_auth_material` receives `IM001` for Basic instead
-  of the legacy string.
+  of the legacy string. The 2026-12-30 amendment adds
+  `BrowseConnectRequest.auth = 3` (additive, no `PROTOCOL_VERSION` bump) and
+  drops all seven secret keys from `BrowseConnectRequest.in_connection_string`.
 - **Grill:** required — [notes](0009-data-source-auth-grill-notes.md)
 
 ## Context
@@ -1148,11 +1153,10 @@ decision 6 and surface `28000` on the operation, not `08001` (see
   separators. An unparseable connection string is inferred Anonymous and
   sends no auth material; its lenient wire string is still redacted, so the
   secret keys are dropped and the sidecar sees no credential (it may reject
-  the connect). `browse_connect` is the one residual: `BrowseConnectRequest`
-  has no auth material field, so `browse_wire_connection_string(completed)`
-  drops only the four OAuth2/certificate secrets and keeps `PWD`, `ApiKey`,
-  and `AccessToken` until a wire change adds structured auth to browse
-  (recorded as `DEF-2026-12-24-browse-connect-pwd-residual`). The
+  the connect). `browse_connect` uses the same `wire_connection_string` and
+  carries credentials in `BrowseConnectRequest.auth = 3` (additive, no
+  `PROTOCOL_VERSION` bump; implemented by `browse-connect-structured-auth`,
+  closing `DEF-2026-12-24-browse-connect-pwd-residual`). The
   application's `OutConnectionString` echo is unchanged. Neither the host nor
   the sidecar logs the received text, and no wire trace may print it.
 - **Launch trust.** Launch mode rejects a non-loopback `--bind` value
@@ -1437,10 +1441,15 @@ There is no SQL Server capture for this phase; the frozen host contract is
 - **`structured-auth-mandatory` — 2026-12-24 amendment.** Makes structured
   authentication mandatory: `Family::requires_auth_material()` includes
   `Basic`, `wire_connection_string(completed)` drops `PWD`, `ApiKey`, and
-  `AccessToken` unconditionally at the `auth_config` and `connect` send sites,
-  and `browse_connect` keeps its four-key `browse_wire_connection_string`
-  residual (`DEF-2026-12-24-browse-connect-pwd-residual`). No proto or
-  wire-schema change.
+  `AccessToken` unconditionally at the `auth_config` and `connect` send sites.
+  No proto or wire-schema change.
+- **`browse-connect-structured-auth` — 2026-12-30 amendment.** Adds
+  `BrowseConnectRequest.auth = 3` (additive, no `PROTOCOL_VERSION` bump) and
+  makes `browse_connect` use `wire_connection_string(completed)`, dropping all
+  seven secret keys; browse applies the same family inference and capability
+  gates as connect (`allow_ui = true` for integrated, OAuth2 from a literal
+  `OAuth2AccessToken` only with no `auth_config` exchange). Closes
+  `DEF-2026-12-24-browse-connect-pwd-residual`.
 - **`8-auth-test-spec` — frozen.**
   `docs/test-specs/phase-8/README.md`, `auth-wire.md`, and `oauth-flows.md`
   name the required unit, ABI, and SDK-conformance cases.

@@ -65,14 +65,19 @@ never echoed, and redacted in `OutConnectionString`.
 | Anonymous | no credential key | Supported | Carries no credential. |
 
 Structured authentication is mandatory (owner decision 2026-12-24): the host
-sends `ConnectRequest.auth` only when the sidecar advertises
-`supports_auth_material`, and a sidecar without it is `IM001` before
-`auth_config` or `connect` for Basic (`UID`/`PWD`), bearer, API key, OAuth2,
-integrated, and certificate. `IntegratedAuth` also requires
-`supports_integrated_auth` while `CertificateAuth` also requires
-`supports_certificate_auth`; a missing bit is `IM001` (ADR 0011 decision 4).
-`PWD`, `ApiKey`, and `AccessToken` never cross the wire in the connection
-string; `browse_connect` is the residual (`DEF-2026-12-24-browse-connect-pwd-residual`).
+sends `ConnectRequest.auth` or `BrowseConnectRequest.auth` only when the
+sidecar advertises `supports_auth_material`, and a sidecar without it is
+`IM001` before `auth_config`, `connect`, or `browse_connect` for Basic
+(`UID`/`PWD`), bearer, API key, OAuth2, integrated, and certificate.
+`IntegratedAuth` also requires `supports_integrated_auth` while
+`CertificateAuth` also requires `supports_certificate_auth`; a missing bit is
+`IM001` (ADR 0011 decision 4). `SQLBrowseConnect` uses the same inference and
+gates as connect, with `allow_ui = true` for integrated and OAuth2 built only
+from a literal `OAuth2AccessToken` with no `auth_config` exchange.
+`OAuth2ClientSecret`, `OAuth2RefreshToken`, `OAuth2AccessToken`,
+`CertificatePassword`, `PWD`, `ApiKey`, and `AccessToken` never cross the
+wire in any connection string (`auth_config`, `connect`, or `browse_connect`);
+the browse residual `DEF-2026-12-24-browse-connect-pwd-residual` is closed.
 
 ## Execute, fetch, and data retrieval
 

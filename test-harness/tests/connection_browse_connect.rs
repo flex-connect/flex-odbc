@@ -41,6 +41,19 @@ fn request_count(sidecar: &SidecarConfig, name: &str) -> usize {
     report_count(sidecar, &format!("request {name}"))
 }
 
+fn browse_wire_lines(record: &Path) -> Vec<String> {
+    std::fs::read_to_string(record)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.starts_with("connection_string browse_connect "))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn report_has_line(sidecar: &SidecarConfig, expected: &str) -> bool {
+    sidecar.reported().lines().any(|line| line == expected)
+}
+
 fn browse_ansi_raw(
     dbc: SQLHDBC,
     input: *mut SQLCHAR,
@@ -1014,6 +1027,114 @@ fn browse_connect_redacts_secret_wire_keys() {
     let temp = tempfile::tempdir().expect("tempdir");
     let record = temp.path().join("connection-strings.txt");
     let sidecar = fixture();
+    sidecar.set_mode("auth-both");
+    sidecar.set_env(
+        "MOCK_SIDECAR_RECORD_CONNECTION_STRING",
+        &record.display().to_string(),
+    );
+
+    // Each case infers its own family; a single mixed string would select the
+    // highest-precedence family (ApiKey, Certificate, or OAuth2) and drop the
+    // lower-precedence credentials without sending their material.
+    let cases: [(&str, &str, &[&str]); 6] = [
+        (
+            "basic",
+            "DSN=mock;UID=alice;PWD=SENTINEL-pwd;Database=app;",
+            &["auth basic"],
+        ),
+        (
+            "api_key",
+            "DSN=mock;ApiKey=SENTINEL-api-key;Database=app;",
+            &["auth api_key X-Api-Key"],
+        ),
+        (
+            "bearer",
+            "DSN=mock;AccessToken=SENTINEL-access-token;Database=app;",
+            &["auth bearer"],
+        ),
+        (
+            "oauth2",
+            "DSN=mock;OAuth2ClientSecret=SENTINEL-client;OAuth2RefreshToken=SENTINEL-refresh;OAuth2AccessToken=SENTINEL-access;Database=app;",
+            &["auth oauth2"],
+        ),
+        (
+            "certificate",
+            r"DSN=mock;CertificateFile=C:\temp\client.pfx;CertificatePassword=SENTINEL-cert;Database=app;",
+            &[
+                "auth certificate source=file",
+                "auth certificate key_file=absent",
+                "auth certificate password=present",
+            ],
+        ),
+        (
+            "integrated",
+            "DSN=mock;Trusted_Connection=yes;Database=app;",
+            &["auth integrated allow_ui=true"],
+        ),
+    ];
+    for (name, input, expected_auth) in cases {
+        let before = browse_wire_lines(&record).len();
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        let mut out = [0u8; 128];
+
+        let (return_code, _) = browse_ansi_nts(dbc, input, &mut out);
+
+        assert_eq!(
+            return_code,
+            SQL_NEED_DATA,
+            "{name}: {}",
+            diagnostics(SQL_HANDLE_DBC, dbc)
+        );
+        let lines = browse_wire_lines(&record);
+        assert_eq!(
+            lines.len(),
+            before + 1,
+            "{name}: expected one browse_connect wire line: {lines:?}"
+        );
+        let line = &lines[before];
+        assert!(line.contains("DSN=mock;"), "{name}: {line}");
+        assert!(line.contains("Database=app;"), "{name}: {line}");
+        if name == "basic" {
+            assert!(line.contains("UID=alice;"), "{name}: {line}");
+        }
+        for dropped in [
+            "OAuth2ClientSecret",
+            "OAuth2RefreshToken",
+            "OAuth2AccessToken",
+            "CertificatePassword",
+            "PWD",
+            "ApiKey",
+            "AccessToken",
+            "SENTINEL-",
+        ] {
+            assert!(
+                !line.contains(dropped),
+                "{name}: {dropped} crossed the wire: {line}"
+            );
+        }
+        let report = sidecar.reported();
+        for expected in expected_auth {
+            assert!(
+                report.lines().any(|entry| entry == *expected),
+                "{name}: missing {expected:?}: {report}"
+            );
+        }
+        assert_eq!(
+            request_count(&sidecar, "auth_config"),
+            0,
+            "{name}: browse must not perform an auth_config exchange"
+        );
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        free_pair(env, dbc);
+    }
+}
+
+#[test]
+fn browse_connect_sends_structured_auth_material() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let record = temp.path().join("connection-strings.txt");
+    let sidecar = fixture();
     sidecar.set_env(
         "MOCK_SIDECAR_RECORD_CONNECTION_STRING",
         &record.display().to_string(),
@@ -1021,7 +1142,143 @@ fn browse_connect_redacts_secret_wire_keys() {
     let env = alloc_env();
     let dbc = alloc_connect(env);
     let mut out = [0u8; 128];
-    let input = r"DSN=mock;UID=alice;PWD=secret;OAuth2ClientSecret=SENTINEL-client;OAuth2RefreshToken=SENTINEL-refresh;OAuth2AccessToken=SENTINEL-access;CertificatePassword=SENTINEL-cert;";
+
+    let (return_code, _) = browse_ansi_nts(dbc, "DSN=mock;", &mut out);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    let (return_code, _) = browse_ansi_nts(dbc, "SERVER=db1;", &mut out);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    let (return_code, length) = browse_ansi_nts(
+        dbc,
+        "SERVER=db1;UID=alice;PWD=secret;DATABASE=app;",
+        &mut out,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_ansi_output(&out, COMPLETED);
+    assert_eq!(length, COMPLETED.len() as SQLSMALLINT);
+    let report = sidecar.reported();
+    assert!(
+        report.lines().any(|line| line == "auth basic"),
+        "the UID/PWD request must send Basic material: {report}"
+    );
+    assert!(
+        !report.contains("PWD=") && !report.contains("secret"),
+        "no password reaches the report: {report}"
+    );
+    let lines = browse_wire_lines(&record);
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    for line in &lines {
+        assert!(
+            !line.contains("PWD") && !line.contains("secret"),
+            "the wire string must not carry PWD: {line}"
+        );
+    }
+    assert!(
+        lines.last().is_some_and(|line| line.contains("UID=alice;")),
+        "the final wire line keeps UID: {lines:?}"
+    );
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn browse_connect_uid_only_and_anonymous_send_no_secret() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let record = temp.path().join("connection-strings.txt");
+    let sidecar = fixture();
+    sidecar.set_env(
+        "MOCK_SIDECAR_RECORD_CONNECTION_STRING",
+        &record.display().to_string(),
+    );
+
+    // Anonymous sequence.
+    {
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        let mut out = [0u8; 128];
+        let (return_code, _) = browse_ansi_nts(dbc, "DSN=mock;", &mut out);
+        assert_eq!(return_code, SQL_NEED_DATA);
+        let (return_code, _) = browse_ansi_nts(dbc, "SERVER=db1;", &mut out);
+        assert_eq!(return_code, SQL_NEED_DATA);
+        let (return_code, _) = browse_ansi_nts(dbc, "SERVER=db1;DATABASE=app;", &mut out);
+        assert_eq!(
+            return_code,
+            SQL_SUCCESS,
+            "{}",
+            diagnostics(SQL_HANDLE_DBC, dbc)
+        );
+        assert_ansi_output(&out, "SERVER=db1;DATABASE=app;");
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        free_pair(env, dbc);
+    }
+
+    // UID-only sequence.
+    {
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        let mut out = [0u8; 128];
+        let (return_code, _) = browse_ansi_nts(dbc, "DSN=mock;UID=alice;", &mut out);
+        assert_eq!(return_code, SQL_NEED_DATA);
+        let (return_code, _) = browse_ansi_nts(dbc, "SERVER=db1;UID=alice;", &mut out);
+        assert_eq!(return_code, SQL_NEED_DATA);
+        let (return_code, length) =
+            browse_ansi_nts(dbc, "SERVER=db1;UID=alice;DATABASE=app;", &mut out);
+        assert_eq!(
+            return_code,
+            SQL_SUCCESS,
+            "{}",
+            diagnostics(SQL_HANDLE_DBC, dbc)
+        );
+        assert_ansi_output(&out, COMPLETED_NO_PWD);
+        assert_eq!(length, COMPLETED_NO_PWD.len() as SQLSMALLINT);
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        free_pair(env, dbc);
+    }
+
+    let report = sidecar.reported();
+    assert!(report_has_line(&sidecar, "auth anonymous"), "{report}");
+    assert!(report_has_line(&sidecar, "auth uid_only"), "{report}");
+    for secret in ["PWD=", "ApiKey=", "AccessToken=", "secret"] {
+        assert!(!report.contains(secret), "report leaked {secret}: {report}");
+    }
+    let lines = browse_wire_lines(&record);
+    assert_eq!(lines.len(), 6, "{lines:?}");
+    for line in &lines {
+        for secret in ["PWD", "ApiKey", "AccessToken", "secret"] {
+            assert!(!line.contains(secret), "wire line leaked {secret}: {line}");
+        }
+    }
+    assert!(
+        lines.iter().any(|line| line.contains("UID=alice;")),
+        "the UID-only wire line keeps UID: {lines:?}"
+    );
+}
+
+#[test]
+fn browse_connect_unparseable_string_is_redacted_and_sends_no_material() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let record = temp.path().join("connection-strings.txt");
+    let sidecar = fixture();
+    sidecar.set_env(
+        "MOCK_SIDECAR_RECORD_CONNECTION_STRING",
+        &record.display().to_string(),
+    );
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0u8; 128];
+    let input = "DSN=mock;bare segment;UID=user;\
+        PWD=SENTINEL-pwd;\
+        ApiKey=SENTINEL-api-key;\
+        AccessToken=SENTINEL-access-token;\
+        OAuth2ClientSecret=SENTINEL-client-secret;\
+        OAuth2RefreshToken=SENTINEL-refresh-token;\
+        OAuth2AccessToken=SENTINEL-oauth-access;\
+        CertificatePassword=SENTINEL-cert-password;";
 
     let (return_code, _) = browse_ansi_nts(dbc, input, &mut out);
 
@@ -1031,32 +1288,308 @@ fn browse_connect_redacts_secret_wire_keys() {
         "{}",
         diagnostics(SQL_HANDLE_DBC, dbc)
     );
-    let recorded = std::fs::read_to_string(&record).expect("record file");
-    let line = recorded
-        .lines()
-        .find(|line| line.starts_with("connection_string browse_connect "))
-        .unwrap_or_else(|| panic!("no browse_connect line: {recorded}"));
-    assert!(line.contains("DSN=mock;"), "{line}");
-    assert!(line.contains("UID=alice;"), "{line}");
-    assert!(line.contains("PWD=secret;"), "{line}");
-    for key in [
+    let report = sidecar.reported();
+    assert!(
+        !report.lines().any(|line| line.starts_with("auth ")),
+        "an unparseable string sends no auth material: {report}"
+    );
+    assert!(
+        !report.contains("SENTINEL-"),
+        "a sentinel reached the report: {report}"
+    );
+    let lines = browse_wire_lines(&record);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let line = &lines[0];
+    for kept in ["DSN=mock", "bare segment", "UID=user"] {
+        assert!(line.contains(kept), "wire line missing {kept}: {line}");
+    }
+    for dropped in [
+        "PWD",
+        "ApiKey",
+        "AccessToken",
         "OAuth2ClientSecret",
         "OAuth2RefreshToken",
         "OAuth2AccessToken",
         "CertificatePassword",
+        "SENTINEL-",
     ] {
-        assert!(!line.contains(key), "{key} crossed the wire: {line}");
-    }
-    for secret in [
-        "SENTINEL-client",
-        "SENTINEL-refresh",
-        "SENTINEL-access",
-        "SENTINEL-cert",
-    ] {
-        assert!(!line.contains(secret), "{secret} crossed the wire: {line}");
+        assert!(
+            !line.contains(dropped),
+            "wire line leaked {dropped}: {line}"
+        );
     }
     assert_eq!(disconnect(dbc), SQL_SUCCESS);
     free_pair(env, dbc);
+}
+
+#[test]
+fn browse_connect_material_family_without_material_bit_is_im001() {
+    let sidecar = fixture();
+    sidecar.set_mode("auth-none");
+
+    // First calls: no additional alloc_connect and no browse_connect frame.
+    for (input, family) in [
+        ("DSN=mock;UID=alice;PWD=secret;", "basic"),
+        ("DSN=mock;ApiKey=secret;", "api_key"),
+        ("DSN=mock;AccessToken=secret;", "bearer"),
+    ] {
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        let alloc_before = request_count(&sidecar, "alloc_connect");
+        let mut input_bytes = input.as_bytes().to_vec();
+        input_bytes.push(0);
+        let mut out = [0xAAu8; 64];
+        let mut length: SQLSMALLINT = 12345;
+
+        let return_code = browse_ansi_raw(
+            dbc,
+            input_bytes.as_mut_ptr(),
+            SQL_NTS_LEN,
+            out.as_mut_ptr(),
+            out.len() as SQLSMALLINT,
+            &mut length,
+        );
+
+        assert_eq!(return_code, SQL_ERROR, "{input}");
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "IM001", family);
+        let message = diagnostics(SQL_HANDLE_DBC, dbc);
+        assert!(
+            message.contains(&format!(
+                "The sidecar does not support {family} authentication"
+            )),
+            "{input}: {message}"
+        );
+        assert!(!message.contains("secret"), "{input}: {message}");
+        assert_eq!(length, 12345, "{input}");
+        assert!(out.iter().all(|byte| *byte == 0xAA), "{input}");
+        assert_eq!(
+            request_count(&sidecar, "alloc_connect"),
+            alloc_before,
+            "{input}: no additional alloc_connect"
+        );
+        assert_eq!(
+            request_count(&sidecar, "browse_connect"),
+            0,
+            "{input}: no browse_connect"
+        );
+        free_pair(env, dbc);
+    }
+
+    // Continuation call: the IM001 failure terminates the active sequence and
+    // releases the binding.
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0u8; 128];
+    let (return_code, _) = browse_ansi_nts(dbc, "DSN=mock;", &mut out);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(request_count(&sidecar, "browse_connect"), 1);
+    let free_before = request_count(&sidecar, "free_connect");
+    let mut continuation = b"UID=alice;PWD=secret;\0".to_vec();
+    let mut short = [0xAAu8; 64];
+    let mut length: SQLSMALLINT = 12345;
+
+    let return_code = browse_ansi_raw(
+        dbc,
+        continuation.as_mut_ptr(),
+        SQL_NTS_LEN,
+        short.as_mut_ptr(),
+        short.len() as SQLSMALLINT,
+        &mut length,
+    );
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "IM001", "continuation material gate");
+    let message = diagnostics(SQL_HANDLE_DBC, dbc);
+    assert!(
+        message.contains("The sidecar does not support basic authentication"),
+        "{message}"
+    );
+    assert!(!message.contains("secret"), "{message}");
+    assert_eq!(length, 12345);
+    assert!(short.iter().all(|byte| *byte == 0xAA));
+    assert_eq!(
+        request_count(&sidecar, "browse_connect"),
+        1,
+        "the gate must not send the continuation"
+    );
+    assert_eq!(
+        request_count(&sidecar, "free_connect"),
+        free_before + 1,
+        "the failure must release the browse binding"
+    );
+    assert_eq!(disconnect(dbc), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "08003", "terminated sequence");
+
+    // A later browse starts a new first call (new binding and a browse frame).
+    let alloc_before = request_count(&sidecar, "alloc_connect");
+    let mut restart = b"DSN=mock;\0".to_vec();
+    let return_code = browse_ansi_raw(
+        dbc,
+        restart.as_mut_ptr(),
+        SQL_NTS_LEN,
+        out.as_mut_ptr(),
+        out.len() as SQLSMALLINT,
+        &mut length,
+    );
+    assert_eq!(
+        return_code,
+        SQL_NEED_DATA,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_ansi_output(&out, LEVEL_ONE);
+    assert_eq!(request_count(&sidecar, "alloc_connect"), alloc_before + 1);
+    assert_eq!(request_count(&sidecar, "browse_connect"), 2);
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn browse_connect_auth_inference_error_is_im001() {
+    let sidecar = fixture();
+    for (input, expected_message) in [
+        (
+            "DSN=mock;PWD=secret;",
+            "PWD was supplied without UID; both are required for Basic authentication",
+        ),
+        (
+            "DSN=mock;BearerToken=secret;",
+            "the 'BearerToken' key was removed; use 'AccessToken' with a literal value",
+        ),
+        (
+            "DSN=mock;Trusted_Connection=yes;Integrated Security=no;",
+            "disagree on Windows integrated authentication",
+        ),
+    ] {
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        let alloc_before = request_count(&sidecar, "alloc_connect");
+        let mut input_bytes = input.as_bytes().to_vec();
+        input_bytes.push(0);
+        let mut out = [0xAAu8; 64];
+        let mut length: SQLSMALLINT = 12345;
+
+        let return_code = browse_ansi_raw(
+            dbc,
+            input_bytes.as_mut_ptr(),
+            SQL_NTS_LEN,
+            out.as_mut_ptr(),
+            out.len() as SQLSMALLINT,
+            &mut length,
+        );
+
+        assert_eq!(return_code, SQL_ERROR, "{input}");
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "IM001", input);
+        let message = diagnostics(SQL_HANDLE_DBC, dbc);
+        assert!(message.contains(expected_message), "{input}: {message}");
+        assert!(!message.contains("secret"), "{input}: {message}");
+        assert_eq!(length, 12345);
+        assert!(out.iter().all(|byte| *byte == 0xAA));
+        assert_eq!(request_count(&sidecar, "alloc_connect"), alloc_before);
+        assert_eq!(request_count(&sidecar, "browse_connect"), 0);
+        free_pair(env, dbc);
+    }
+}
+
+#[test]
+fn browse_connect_oauth2_material_rules() {
+    // Material-only sidecar: OAuth2 requires both auth bits, even with a
+    // literal access token.
+    {
+        let sidecar = fixture();
+        sidecar.set_mode("auth-material-only");
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        let mut input = b"DSN=mock;OAuth2AccessToken=secret;\0".to_vec();
+        let mut out = [0xAAu8; 64];
+        let mut length: SQLSMALLINT = 12345;
+        let return_code = browse_ansi_raw(
+            dbc,
+            input.as_mut_ptr(),
+            SQL_NTS_LEN,
+            out.as_mut_ptr(),
+            out.len() as SQLSMALLINT,
+            &mut length,
+        );
+        assert_eq!(return_code, SQL_ERROR);
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "IM001", "material-only OAuth2");
+        assert!(
+            diagnostics(SQL_HANDLE_DBC, dbc)
+                .contains("The sidecar does not support oauth2 authentication")
+        );
+        assert_eq!(request_count(&sidecar, "browse_connect"), 0);
+        assert_eq!(request_count(&sidecar, "auth_config"), 0);
+        free_pair(env, dbc);
+    }
+    // Both bits advertised, but no literal OAuth2AccessToken: IM001 and no
+    // auth_config exchange or token request.
+    {
+        let sidecar = fixture();
+        sidecar.set_mode("auth-both");
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        let mut input = b"DSN=mock;OAuth2ClientSecret=secret;\0".to_vec();
+        let mut out = [0xAAu8; 64];
+        let mut length: SQLSMALLINT = 12345;
+        let return_code = browse_ansi_raw(
+            dbc,
+            input.as_mut_ptr(),
+            SQL_NTS_LEN,
+            out.as_mut_ptr(),
+            out.len() as SQLSMALLINT,
+            &mut length,
+        );
+        assert_eq!(return_code, SQL_ERROR);
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "IM001", "provider-only OAuth2");
+        let message = diagnostics(SQL_HANDLE_DBC, dbc);
+        assert!(message.contains("OAuth2AccessToken"), "{message}");
+        assert!(!message.contains("secret"), "{message}");
+        assert_eq!(request_count(&sidecar, "browse_connect"), 0);
+        assert_eq!(request_count(&sidecar, "auth_config"), 0);
+        free_pair(env, dbc);
+    }
+}
+
+#[test]
+fn browse_connect_integrated_and_certificate_bits_are_required() {
+    // Default mode advertises supports_auth_material but neither the
+    // integrated nor the certificate bit.
+    let sidecar = fixture();
+    for (input, family) in [
+        ("DSN=mock;Trusted_Connection=yes;", "integrated"),
+        (
+            r"DSN=mock;CertificateFile=C:\temp\client.pfx;",
+            "certificate",
+        ),
+    ] {
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        let alloc_before = request_count(&sidecar, "alloc_connect");
+        let mut input_bytes = input.as_bytes().to_vec();
+        input_bytes.push(0);
+        let mut out = [0xAAu8; 64];
+        let mut length: SQLSMALLINT = 12345;
+        let return_code = browse_ansi_raw(
+            dbc,
+            input_bytes.as_mut_ptr(),
+            SQL_NTS_LEN,
+            out.as_mut_ptr(),
+            out.len() as SQLSMALLINT,
+            &mut length,
+        );
+        assert_eq!(return_code, SQL_ERROR, "{input}");
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "IM001", family);
+        let message = diagnostics(SQL_HANDLE_DBC, dbc);
+        assert!(
+            message.contains(&format!(
+                "The sidecar does not support {family} authentication"
+            )),
+            "{input}: {message}"
+        );
+        assert_eq!(request_count(&sidecar, "alloc_connect"), alloc_before);
+        assert_eq!(request_count(&sidecar, "browse_connect"), 0);
+        free_pair(env, dbc);
+    }
 }
 
 #[test]
