@@ -192,7 +192,7 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
   diagnostics list adds `BrowseConnectResponse = 6`, `ParameterRowResult = 7`,
   and `BulkRowResult = 4`, and it states the `EnumerateResponse` exception.
 
-### V8 — low — `V-DOC` — `code-path` — open
+### V8 — low — `V-DOC` — `code-path` — resolved
 
 - **Evidence.** `.claude/rules/wire-capabilities.md:55,73-87`;
   `sdk/src/sidecar.rs:51-53`; `sdk/src/odbc/connect.rs:1255-1257`;
@@ -211,7 +211,16 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
 - **Smallest proposed fix.** State the material+config gate and the
   unconditional connect redaction; note the browse four-key residual.
 - **Scope.** One reviewable PR (docs only).
-- **Status.** open.
+- **Status.** resolved (2026-12-31, task V8).
+  `docs/agent-changes/wire-capabilities-rule-drift.md` carries the exact
+  operator-applied wording for `.claude/rules/wire-capabilities.md:55,73-87,129,135-138`:
+  `auth_config = 35` is gated on `supports_auth_material && supports_auth_config`,
+  `wire_connection_string` drops all seven secret keys unconditionally
+  (`auth_config`, `connect`, and `browse_connect`), and the browse bullet names
+  `BrowseConnectRequest.auth = 3` with the same capability gates. The browse
+  four-key residual was resolved on 2026-12-30
+  (`DEF-2026-12-24-browse-connect-pwd-residual`); the rule text states the
+  current seven-key browse redaction instead of a residual.
 
 ### V9 — low — `V-DOC` — `code-path` — open
 
