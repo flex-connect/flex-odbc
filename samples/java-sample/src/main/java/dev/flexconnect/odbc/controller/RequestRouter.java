@@ -137,6 +137,18 @@ public final class RequestRouter {
                     request.getRequestId(),
                     ResponseFactory.failure("HYC00", "transactions are not supported"));
                 break;
+            case GET_TYPE_INFO:
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    ResponseFactory.failure(
+                        "HYC00", "the sidecar does not support get_type_info"));
+                break;
+            case BULK:
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    ResponseFactory.failure(
+                        "HYC00", "the sidecar does not support bulk"));
+                break;
             case GET_TABLES: {
                 GetTablesRequest tables = request.getGetTables();
                 response = ResponseFactory.response(

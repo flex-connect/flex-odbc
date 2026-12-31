@@ -116,6 +116,16 @@ internal static class RequestRouter
                 return Operation(
                     request.RequestId,
                     ResponseFactory.Failure("HYC00", "transactions are not supported"));
+            case Request.BodyOneofCase.GetTypeInfo:
+                return Operation(
+                    request.RequestId,
+                    ResponseFactory.Failure(
+                        "HYC00", "the sidecar does not support get_type_info"));
+            case Request.BodyOneofCase.Bulk:
+                return Operation(
+                    request.RequestId,
+                    ResponseFactory.Failure(
+                        "HYC00", "the sidecar does not support bulk"));
             case Request.BodyOneofCase.GetTables:
                 return Operation(
                     request.RequestId,
