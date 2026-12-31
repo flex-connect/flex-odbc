@@ -1014,10 +1014,15 @@ fn browse_connect_first_call_resolves_registered_dsn() {
     assert!(merged.contains("Server=explicit;"), "{merged}");
     assert!(merged.contains("Database=dsn-db;"), "{merged}");
     assert!(merged.contains("UID=dsn-user;"), "{merged}");
-    assert!(merged.contains("PWD=***;"), "{merged}");
     assert!(merged.contains("DRIVER=flex-odbc;"), "{merged}");
     assert!(!merged.contains("dsn-server"), "{merged}");
     assert!(!merged.contains("dsn-secret"), "{merged}");
+    assert!(!merged.contains("PWD"), "{merged}");
+    assert!(!merged.contains("***"), "{merged}");
+    assert!(
+        report_has_line(&fixture, "auth basic"),
+        "the DSN UID/PWD must be sent as Basic material: {report}"
+    );
     assert_eq!(disconnect(dbc), SQL_SUCCESS);
     free_pair(env, dbc);
 }
