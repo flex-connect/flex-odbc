@@ -61,6 +61,7 @@ Every `docs/` subfolder and its purpose; the full repository folder map is in
 - [architecture/](./architecture/) — architecture audit ledger
   (`agreed-findings.md`), doc-code audit, and gRPC runtime spike.
 - [assets/](./assets/) — diagram assets used by docs.
+- [ci/](./ci/) — CI audit ledger (`agreed-findings.md`).
 - [compliance/](./compliance/) — ODBC 3.5 compliance audit ledger
   (`agreed-findings.md`).
 - [concurrency/](./concurrency/) — concurrency and thread-safety audit ledger
