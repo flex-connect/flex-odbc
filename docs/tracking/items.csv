@@ -10,7 +10,6 @@ CI9,issue,open,ci,low,S,2026-12-31,"cargo-deny installed from source every run, 
 G5-11,grooming,open,ffi,low,L,2026-12-27,"unaligned app-pointer UB in diagnostics, descriptor, fetch, exec, and strings writes",,,PT-18,2026-12-27
 G5-5,grooming,open,ffi,low,M,2026-12-27,`AssertUnwindSafe` and poison-recovering locks unchanged (hardening),,,PT-26,2026-12-27
 S1,issue,open,security,low,L,2026-12-27,Dismissed alerts #6 and #26 fall outside every approved-false-positive class; the current classifier would refuse both,,,PT-21,2026-12-27
-S14,issue,open,security,low,L,2026-12-27,Dependabot minor/patch updates auto-merge after required checks with no human review,,,"PT-21, PT-26",2026-12-27
 V6,issue,open,wire,low,M,2026-12-27,`wire-protocol.md` lists omit `get_type_info`/`end_tran`/`bulk`/`GetTypeInfoRequest`/`auth.proto`/`diagnostic.proto`; `service.proto` says pipe transport,,,PT-20,2026-12-27
 V9,issue,open,wire,low,M,2026-12-27,"`SQL_POSITION` ""never crosses the wire"" contradicted by lock-changing `SetPosOperation::Position`",,,PT-20,2026-12-27
 G7-16,grooming,deferred,workflow,medium,M,2026-12-27,"process-global test state forces single-threaded, flaky tests",,,PT-30,2026-12-27
@@ -601,6 +600,7 @@ G5-15,grooming,wontfix,ffi,low,M,2026-12-27,`SQLSetDescRec` stores app pointers 
 G5-2,grooming,wontfix,ffi,low,M,2026-12-27,remaining ~30 panic sites unchanged (informational count),,,PT-26,2026-12-30
 G5-6,grooming,wontfix,ffi,low,M,2026-12-27,recovery after `catch_unwind` (informational),,,PT-26,2026-12-30
 G6-19,grooming,wontfix,security,low,M,2026-12-27,env-var seams compiled into release,,,PT-25,2026-12-30
+S14,issue,wontfix,security,low,L,2026-12-27,Dependabot minor/patch updates auto-merge after required checks with no human review,,,"PT-21, PT-26",2026-12-31
 T6,issue,wontfix,concurrency,low,M,2026-12-27,Descriptor free vs `SQLSetStmtAttr(APP_ROW_DESC/APP_PARAM_DESC)` associate race,,,PT-19,2026-12-30
 DEF-2026-12-21-longvarchar-200kb-capture-uses-text-type,def,wontfix,cross-cutting,low,S,2026-12-21,200 KB LONGVARCHAR query case captures SQL Server `text`/`varchar(max)` spellings,,,,2026-12-30
 DEF-2026-12-11-csv-samples-route-integratedauth-but-do,def,wontfix,docs,,,2026-12-11,CSV samples route `IntegratedAuth` but do not run SSPI,,,,2026-12-27

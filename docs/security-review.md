@@ -80,3 +80,17 @@ attributable to the PR. A test is never weakened to silence the scanner.
 Any other rule or location is not covered. The per-alert audit trail is the
 `codeql-dismissed` progress event (alert number, rule, `path:line`) plus the
 GitHub dismissal comment naming the standing approval; this table is the policy.
+
+## Dependency update policy
+
+Dependabot minor and patch updates auto-merge after required checks with no
+human review. This is the owner decision of 2026-12-31, keeping the policy
+adopted 2026-12-10 (PR #392): `.github/dependabot.yml` ignores major bumps, so
+every Dependabot pull request is a minor or patch update, and
+`.github/workflows/dependabot-auto-merge.yml` enables auto-merge for every
+Dependabot pull request; the squash merge still waits for the required checks.
+Actions are pinned by SHA and `cargo deny` runs on every pull request that
+changes more than documentation, which lowers the risk. The owner accepted the
+residual risk that a compromised or malicious minor/patch release can land
+without review rather than require human review or narrow auto-merge to
+patch-only or a trusted allowlist. No workflow change.
