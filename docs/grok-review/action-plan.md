@@ -1,6 +1,6 @@
 # Action plan
 
-Date: 2026-12-30
+Date: 2026-12-31
 Commit: `3e5420a80c81cf06330d6d0d114c1725a880854b`
 
 Order is by user impact. Each parent is one theme. Effort is a rough size, not a schedule.
@@ -46,7 +46,16 @@ Parent effort: L
 | Move exec, set-pos, and bulk into `odbc::stmt` | DP-M2, AR-M2 | L |
 | Return typed errors from the remaining families | DP-M3 | L |
 
-## 5. Align escape-sequence docs with the owner decision
+## 5. Check launch certificate time
+
+Parent effort: S
+
+| Item | Findings | Effort |
+|---|---|---|
+| Reject an expired or not-yet-valid pinned leaf, or document that the pin ignores time | SE-M1 | S |
+| Stop the bearer compare from returning early on length | SE-L3 | S |
+
+## 6. Align escape-sequence docs with the owner decision
 
 Parent effort: M
 
@@ -54,7 +63,7 @@ Parent effort: M
 |---|---|---|
 | Update C7 to ADR 0043, or add the escape handling the owner still wants | CO-M1 | M |
 
-## 6. Close the read-only role gaps
+## 7. Close the read-only role gaps
 
 Parent effort: L
 
@@ -64,7 +73,7 @@ Parent effort: L
 
 Re-read the agent files before changing them. This run did not re-verify the code.
 
-## 7. Fix export-count and rule drift
+## 8. Fix export-count and rule drift
 
 Parent effort: S
 
@@ -78,7 +87,7 @@ Parent effort: S
 
 `.claude/` edits stay operator-applied.
 
-## 8. Re-check the remaining low tracked items
+## 9. Re-check the remaining low tracked items
 
 Parent effort: M
 
@@ -88,10 +97,11 @@ Do these on a Windows host with `pwsh`, and re-read the code before closing anyt
 |---|---|---|
 | C4-4, C4-15 | CO-L1, CO-L2 | S |
 | T7 Java idle future | CN-L1 | S |
+| Join the async worker thread | CN-L2, ME-L1 | M |
 | G5-11 unaligned writes, G5-5 poison | FF-L1, FF-L2 | M |
 | G3-4 disconnect contract | ME-L1 | S |
 | P25 blocking pool, measure first | PE-L1 | M |
-| S1, S5, S8, S9, S14 | SE-L1, SE-L2, SE-L3 | S |
+| S5, S8, S14 | SE-L1, SE-L2, SE-L4 | S |
 | Q7, Q12, Q13 | TQ-L1, TQ-L2, TQ-L3 | M |
 | V5 sample routers | WI-L1 | M |
 | W7, W9, W16, W17, W20, W28–W31 | WF-L1, WF-L2, WF-L3 | M |

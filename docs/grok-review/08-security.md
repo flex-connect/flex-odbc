@@ -1,19 +1,30 @@
 # Security audit
 
-Date: 2026-12-30
+Date: 2026-12-31
 Commit: `3e5420a80c81cf06330d6d0d114c1725a880854b`
 Skill: `.claude/skills/security-audit/SKILL.md`
 Tracked ledger (read only): `docs/security/agreed-findings.md`
 
-## Scope and method
+## Method
 
-Stages ran in order. The skill asks for dismissed CodeQL alerts via `scripts/codeql-alerts.ps1`. PowerShell was not installed on this host, and the alert list was not fetched. Open policy items S5 and S14 were re-read. Fixed S6, S7, S10, and S11 were not re-opened in full.
+Deep re-run. The cartographer mapped TLS, bearer auth, trace redaction, server auth order, connection caps, and supply-chain files. The evaluator read `sdk/src/ipc/grpc.rs` TLS setup and the pinned verifier, `sdk/src/transport.rs` pin check, `crates/flex-odbc-server/src/config.rs` token compare, `service.rs` auth-before-dispatch, `server.rs` pre-auth cap, `sdk/src/redact.rs`, `deny.toml`, and the CI deny command.
 
-No secret value was printed.
+Ran on Linux: `cargo deny check advisories licenses sources` exited 0 (`advisories ok, licenses ok, sources ok`). `cargo audit` exited 0 after scanning 207 crates; the log printed no advisory. CodeQL alerts were not listed: `pwsh` is not installed, and the alert API was not called. No secret value was printed.
 
 ## Findings
 
-No Critical, High, or Medium finding is still open. S6, S10, and S11 are marked fixed.
+No Critical or High finding was proven. Server `Call` authorizes before dispatch (`crates/flex-odbc-server/src/service.rs:315-321`). The pre-auth cap drops extra sockets (`crates/flex-odbc-server/src/server.rs:146-149`). Trace redaction replaces `PWD` and the other reserved keys (`sdk/src/redact.rs:9-16`).
+
+### Medium
+
+#### SE-M1 — the launch pin verifier ignores certificate time
+
+- Severity: Medium
+- Tracking: NEW
+- Evidence (verified): `sdk/src/ipc/grpc.rs:304-318` `verify_server_cert` accepts a leaf when `pin.accepts_leaf` matches the SPKI hash. The `_now` argument is unused. `sdk/src/transport.rs:44-49` compares only the SPKI SHA-256. Handshake signatures are still checked (`grpc.rs:321-336`).
+- Impact: an expired or not-yet-valid child certificate is accepted if the key matches the pin. The pin still blocks a different key. A stolen child key stays usable after the certificate expires.
+- Fix: after the pin matches, check the leaf validity window against `_now`, or document that launch pins ignore expiry and keep the child key lifetime short.
+- Effort: S
 
 ### Low
 
@@ -21,9 +32,9 @@ No Critical, High, or Medium finding is still open. S6, S10, and S11 are marked 
 
 - Severity: Low
 - Tracking: ALREADY TRACKED `S5`
-- Evidence (verified): `.github/workflows/ci.yml:220` runs `cargo deny check advisories licenses sources`. The policy text still says CI runs the same scan. The owner decided on 2026-12-27 that the bare check stays and a docs task is pending.
-- Impact: a banned crate can pass CI if it is not caught by advisories, licenses, or sources.
-- Fix: either add `bans` to the CI command, or change the policy text to match CI.
+- Evidence (verified): `.github/workflows/ci.yml:220` runs `cargo deny check advisories licenses sources`. `deny.toml` has no `[bans]` table. This Linux run used the same three checks and they passed.
+- Impact: a banned crate is not rejected by CI.
+- Fix: add `bans` to the CI command, or change the policy text to match CI.
 - Effort: S
 
 #### SE-L2 — Dependabot minor and patch updates still auto-merge
@@ -35,14 +46,23 @@ No Critical, High, or Medium finding is still open. S6, S10, and S11 are marked 
 - Fix: require a human review, or record this as accepted policy.
 - Effort: S
 
-#### SE-L3 — dismissed alerts and fuzz coverage were not re-listed
+#### SE-L3 — bearer compare returns early when lengths differ
 
 - Severity: Low
-- Tracking: ALREADY TRACKED `S1`, `S8`, `S9`
-- Evidence (inferred): the ledger still marks S1, S8, and S9 open. This run did not re-read those files and did not list CodeQL alerts.
-- Impact: a dismissed alert or a missing scan may still be open. That is not re-proven here.
-- Fix: re-run the alert list and the supply-chain check on a Windows host with `pwsh`.
+- Tracking: NEW
+- Evidence (verified): `crates/flex-odbc-server/src/config.rs:173-176` returns false at once when the token lengths differ. Equal lengths are compared without an early exit (`:177-181`).
+- Impact: a caller can learn the token length from timing. The token bytes are not leaked by this branch.
+- Fix: compare against a fixed maximum length, or document the length leak as accepted.
 - Effort: S
+
+#### SE-L4 — Unix fuzz job still skips the host parsers
+
+- Severity: Low
+- Tracking: ALREADY TRACKED `S8`, update. The workflow comment now names `sql_normalize`.
+- Evidence (verified): `.github/workflows/fuzz.yml:43-47` fuzzes only the protobuf target. It says the config and `sql_normalize` targets need the Windows host crate.
+- Impact: those parsers are not in the Unix fuzz job.
+- Fix: move the pure parsers to a crate that builds on Linux, or keep the gap documented.
+- Effort: M
 
 ## Counts
 
@@ -50,7 +70,10 @@ No Critical, High, or Medium finding is still open. S6, S10, and S11 are marked 
 |---|---|---|---|
 | Critical | 0 | 0 | 0 |
 | High | 0 | 0 | 0 |
-| Medium | 0 | 0 | 0 |
-| Low | 0 | 5 | 0 |
+| Medium | 1 | 0 | 0 |
+| Low | 1 | 2 | 1 |
 
-Low findings listed: 3 groups covering 5 tracked IDs. None cut.
+First run: 0 Critical, 0 High, 0 Medium, 3 Low.
+This run: 0 Critical, 0 High, 1 Medium, 4 Low.
+
+Low findings listed: 4. None cut.
