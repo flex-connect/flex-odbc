@@ -539,7 +539,10 @@ through the normal roles; this task does not queue follow-ups (the dependent
   Operator-applied (`.claude/`).
 - Scope: one operator-applied `.claude/` edit (or a `docs/agent-changes`
   record).
-- Status: open (new, W20).
+- Status: fixed (2026-12-31, task W20):
+  `docs/agent-changes/task-architect-repair-brief.md` carries the exact
+  operator-applied wording for `.claude/agents/task-architect.md:177-181`; no
+  behavior change.
 
 ### W21 — low — `queue-lanes.md:1518-1527` stale staging text
 
@@ -785,11 +788,10 @@ candidates); they were not findings.
 ## Suggested order
 
 Ranked by risk to the workflow (a broken invariant or trust boundary first).
-Closed findings (W1–W6, W7, W8, W10–W15, W18, W19, W21, W22, W25) are omitted; W5's residual W9 is closed.
+Closed findings (W1–W6, W7, W8, W10–W15, W18, W19, W20, W21, W22, W25) are omitted; W5's residual W9 is closed.
 
 1. W16 — display state says triaging after triage is settled.
 2. W17 — event-log mappings missing for four events.
-3. W20 — agent file describes the wrong follow-up mode.
 
 ## Grok review intake (2026-12-18)
 
@@ -1364,7 +1366,7 @@ other than W5 and W11.
 | W17 | low | `Get-EventLogFields` missing mappings for four events (open) | none — ours-only |
 | W18 | low | `queue-progress.md` log example pads the stage; `Format-LogLine` pads only the actor (fixed) | none — ours-only |
 | W19 | low | `Test-ReviewerTreeUnchanged` accepts `operator-fixed`; `queue-lanes.md` documents only `triage-fix`/`review-fix-done` (fixed) | none — ours-only |
-| W20 | low | `task-architect.md` follow-up says recovery; code routes to the architect repair brief (open) | none — ours-only |
+| W20 | low | `task-architect.md` follow-up says recovery; code routes to the architect repair brief (fixed) | none — ours-only |
 | W21 | low | `queue-lanes.md:1518-1527` stale staging text (fixed) | none — ours-only |
 | W22 | low | `Get-TriageFixRefusal` does not forbid the CodeQL dismissal policy (fixed) | none — ours-only |
 
