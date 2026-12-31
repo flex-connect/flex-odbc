@@ -896,6 +896,36 @@ function Invoke-RepairSelfTests {
         Assert-RpTrue ([bool]$latestGuard.Ok) 'delivery-catchup-latest-fix' ("a catch-up merge on the latest fix commit passes; got: $($latestGuard.Reason)")
         Write-Host 'PASS delivery-catchup-latest-fix'
 
+        # --- delivery-catchup-pr-link ---------------------------------------
+        # The runner's PR-link commit after reviewer-start passes the guard,
+        # and a catch-up merge on top of it passes too.
+        & git -C $repo fetch --quiet origin
+        & git -C $repo checkout -q -B fix/pr-link origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-pr-link' 'git checkout -B fix/pr-link failed'
+        New-RpCommit $repo 'pr-link-reviewed.txt' 'reviewed' 'pr link reviewed change'
+        $prLinkReviewed = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        New-RpCommit $repo 'pr-link.txt' 'link' 'Record PR #42 in tracking items'
+        $prLinkCommit = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $prLinkTask = [pscustomobject]@{
+            id = 'pl'; branch = 'fix/pr-link'
+            progress = @(
+                [pscustomobject]@{ event = 'reviewer-start'; tip = $prLinkReviewed; status = '' },
+                [pscustomobject]@{ event = 'pr-link'; detail = 'recorded PR #42'; commit = $prLinkCommit }
+            )
+        }
+        $prLinkGuard = Test-ReviewerTreeUnchanged $prLinkTask $repo
+        Assert-RpTrue ([bool]$prLinkGuard.Ok) 'delivery-catchup-pr-link' ("the PR-link commit passes the guard; got: $($prLinkGuard.Reason)")
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q main
+        New-RpCommit $other 'pr-link-main.txt' 'main' 'pr link main advance'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-pr-link' 'git push main advance failed'
+        $prLinkMerge = Merge-OriginMainIntoBranch 'fix/pr-link'
+        Assert-RpTrue ([bool]$prLinkMerge.Ok -and [bool]$prLinkMerge.Merged) 'delivery-catchup-pr-link' ("expected a clean catch-up merge; got Ok=$($prLinkMerge.Ok) Detail=$($prLinkMerge.Detail)")
+        $prLinkMergeGuard = Test-ReviewerTreeUnchanged $prLinkTask $repo
+        Assert-RpTrue ([bool]$prLinkMergeGuard.Ok) 'delivery-catchup-pr-link' ("a catch-up merge on the PR-link commit passes; got: $($prLinkMergeGuard.Reason)")
+        Write-Host 'PASS delivery-catchup-pr-link'
+
         # --- delivery-merge-refuses-main ------------------------------------
         $mainMerge = Merge-OriginMainIntoBranch 'main'
         Assert-RpTrue (-not [bool]$mainMerge.Ok) 'delivery-merge-refuses-main' 'Merge-OriginMainIntoBranch refuses main'
@@ -6509,6 +6539,42 @@ function Invoke-FixtureFreezeSelfTests {
         & git -C $equalTipTriageRepo checkout -- base.txt
         Write-Host 'PASS reviewer-tree-triage-fix-equal-tip-dirty'
 
+        # --- runner behavior: pr-link commit after reviewer-start ------------
+        # The runner records the PR link in the closed tracking items after the
+        # PR is open; the guard accepts that docs-only commit.
+        $prLinkRepo = Join-Path $temp 'pr-link'
+        $prLinkInfo = New-FfRepo $prLinkRepo
+        Set-Content -LiteralPath (Join-Path $prLinkRepo 'pr-link.txt') -Value 'link' -Encoding utf8
+        & git -C $prLinkRepo add -- pr-link.txt
+        & git -C $prLinkRepo commit -q -m 'Record PR #42 in tracking items'
+        $prLinkTip = ((& git -C $prLinkRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $script:RepoRoot = $prLinkRepo
+        $prLinkTask = New-FfTask 'pr-link' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $prLinkInfo.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'pr-link'; detail = 'recorded PR #42'; commit = $prLinkTip }
+        )
+        $r = Test-ReviewerTreeUnchanged $prLinkTask $prLinkRepo
+        Assert-FfTrue $r.Ok 'reviewer-tree-pr-link' ("expected the PR-link commit to pass; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-pr-link'
+
+        # A pr-link commit that does not descend from the reviewed snapshot is
+        # refused even when it is the branch tip.
+        $prLinkRewriteRepo = Join-Path $temp 'pr-link-rewrite'
+        $prLinkRewriteInfo = New-FfRepo $prLinkRewriteRepo
+        & git -C $prLinkRewriteRepo checkout -q -b feat/pr-link-rewritten $prLinkRewriteInfo.Base
+        Set-Content -LiteralPath (Join-Path $prLinkRewriteRepo 'pr-link-rewritten.txt') -Value 'link' -Encoding utf8
+        & git -C $prLinkRewriteRepo add -- pr-link-rewritten.txt
+        & git -C $prLinkRewriteRepo commit -q -m 'Record PR #42 in tracking items'
+        $prLinkRewrittenTip = ((& git -C $prLinkRewriteRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $prLinkRewriteTask = New-FfTask 'pr-link-rewrite' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $prLinkRewriteInfo.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'pr-link'; detail = 'recorded PR #42'; commit = $prLinkRewrittenTip }
+        )
+        $prLinkRewriteTask.branch = 'feat/pr-link-rewritten'
+        $r = Test-ReviewerTreeUnchanged $prLinkRewriteTask $prLinkRewriteRepo
+        Assert-FfTrue ((-not $r.Ok) -and ([string]$r.Reason).StartsWith('tip ')) 'reviewer-tree-pr-link-non-descendant' ("expected a tip mismatch; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-pr-link-non-descendant'
+
         # A legacy review-fix-done followed by more than one commit is refused.
         Set-Content -LiteralPath (Join-Path $reviewFixRepo 'later.txt') -Value 'later' -Encoding utf8
         & git -C $reviewFixRepo add -- later.txt
@@ -6548,6 +6614,131 @@ function Invoke-FixtureFreezeSelfTests {
         $r = Test-ReviewerTreeUnchanged $nonGitTask $nonGitDir
         Assert-FfTrue ((-not $r.Ok) -and (-not $r.Skipped) -and $r.Reason -eq "cannot resolve task branch 'feat/ff'") 'reviewer-tree-review-fix-nongit' ("expected an unresolvable branch; got Ok=$($r.Ok) Skipped=$($r.Skipped) Reason=$($r.Reason)")
         Write-Host 'PASS reviewer-tree-review-fix-nongit'
+
+        # --- runner behavior: PR link recorded in closed tracking items ------
+        # The architect closes the items before the PR exists; the runner adds
+        # the PR link after the PR is open, regenerates the views, and commits.
+        $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+        $t1Text = @"
+---
+id: T1
+kind: task
+state: resolved
+status_text: resolved (2026-12-31, task T1)
+title: closed parent item
+date: 2026-12-31
+track: tooling
+updated: 2026-12-31
+---
+
+- Function: tooling
+- Resolved (2026-12-31): done.
+"@
+        $t2Text = @"
+---
+id: T2
+kind: task
+state: resolved
+status_text: resolved (2026-12-31, task T1)
+title: closed child item
+date: 2026-12-31
+track: tooling
+updated: 2026-12-31
+---
+
+- Function: tooling
+- Resolved (2026-12-31): done.
+"@
+        $t3Text = @"
+---
+id: T3
+kind: task
+state: open
+status_text: open
+title: open item
+date: 2026-12-31
+track: tooling
+priority: low
+effort: S
+rationale: still open
+evidence: none
+action: keep open
+updated: 2026-12-31
+---
+
+- Function: tooling
+- Needed: keep open.
+"@
+        $prLinkTrackRepo = Join-Path $temp 'tracking-pr-link'
+        New-Item -ItemType Directory -Path (Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12') -Force | Out-Null
+        & git -C $prLinkTrackRepo init -q -b main 2>$null
+        & git -C $prLinkTrackRepo config user.name 'selftest'
+        & git -C $prLinkTrackRepo config user.email 'selftest@example.invalid'
+        & git -C $prLinkTrackRepo config core.autocrlf false
+        [System.IO.File]::WriteAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12\T1.md'), $t1Text, $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12\T2.md'), $t2Text, $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12\T3.md'), $t3Text, $utf8NoBom)
+        & (Join-Path $script:ScriptRoot 'update-tracking.ps1') -Root $prLinkTrackRepo | Out-Null
+        & git -C $prLinkTrackRepo add -A
+        & git -C $prLinkTrackRepo commit -q -m 'tracking items'
+        $script:RepoRoot = $prLinkTrackRepo
+        $prLinkQueueTask = [pscustomobject]@{
+            id = 'T1'; title = 'T1'; status = 'claimed'; stage = 'reviewed'; attempts = 1; queue = 1
+            branch = 'feat/ff'; closes = @('T2'); claimed_at = '2026-12-31T00:00:00Z'; claimed_by_pid = 1234
+            last_error = $null; notes = ''; progress = @()
+        }
+        Write-FfQueue @($prLinkQueueTask)
+        $link = Update-TrackingPrLink 'T1' '42' -RepoRoot $prLinkTrackRepo -Today '2026-12-31'
+        Assert-FfTrue ([bool]$link.Committed) 'tracking-pr-link-commit' ("expected a PR-link commit; got Detail=$($link.Detail)")
+        $linkHead = ((& git -C $prLinkTrackRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        Assert-FfEqual ([string]$link.Commit) $linkHead 'tracking-pr-link-commit' 'the recorded commit is the branch tip'
+        $t1After = [System.IO.File]::ReadAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12\T1.md'))
+        $t2After = [System.IO.File]::ReadAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12\T2.md'))
+        $t3After = [System.IO.File]::ReadAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12\T3.md'))
+        Assert-FfTrue ($t1After -match '(?m)^- PR: #42$' -and $t1After -match 'status_text: resolved \(2026-12-31, task T1, PR #42\)') 'tracking-pr-link-item' ("expected the PR link in T1; got: $t1After")
+        Assert-FfTrue ($t1After.IndexOf('- PR: #42') -lt $t1After.IndexOf('- Resolved')) 'tracking-pr-link-order' 'the PR link sits before the Resolved bullet'
+        Assert-FfTrue ($t2After -match '(?m)^- Task: T1$' -and $t2After -match '(?m)^- PR: #42$') 'tracking-pr-link-child' ("expected the task and PR links in T2; got: $t2After")
+        Assert-FfTrue ($t3After -notmatch '(?m)^- PR:' -and $t3After -notmatch 'PR #42') 'tracking-pr-link-open-untouched' 'an open item is not linked'
+        $csvAfter = [System.IO.File]::ReadAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items.csv'))
+        Assert-FfTrue ($csvAfter -match 'T1,.*#42') 'tracking-pr-link-view' 'the regenerated CSV carries the PR link'
+        $again = Update-TrackingPrLink 'T1' '42' -RepoRoot $prLinkTrackRepo -Today '2026-12-31'
+        Assert-FfTrue (-not [bool]$again.Committed) 'tracking-pr-link-idempotent' 'a second call makes no commit'
+        Write-Host 'PASS tracking-pr-link'
+
+        # A tracking check failure restores the files and skips the commit.
+        $prLinkBadRepo = Join-Path $temp 'tracking-pr-link-bad'
+        New-Item -ItemType Directory -Path (Join-Path $prLinkBadRepo 'docs\tracking\items\2026-12') -Force | Out-Null
+        & git -C $prLinkBadRepo init -q -b main 2>$null
+        & git -C $prLinkBadRepo config user.name 'selftest'
+        & git -C $prLinkBadRepo config user.email 'selftest@example.invalid'
+        & git -C $prLinkBadRepo config core.autocrlf false
+        [System.IO.File]::WriteAllText((Join-Path $prLinkBadRepo 'docs\tracking\items\2026-12\T1.md'), $t1Text, $utf8NoBom)
+        $badOpen = @"
+---
+id: T4
+kind: task
+state: open
+status_text: open
+title: broken open item
+date: 2026-12-31
+track: tooling
+---
+
+- Function: tooling
+"@
+        [System.IO.File]::WriteAllText((Join-Path $prLinkBadRepo 'docs\tracking\items\2026-12\T4.md'), $badOpen, $utf8NoBom)
+        & (Join-Path $script:ScriptRoot 'update-tracking.ps1') -Root $prLinkBadRepo | Out-Null
+        & git -C $prLinkBadRepo add -A
+        & git -C $prLinkBadRepo commit -q -m 'tracking items'
+        $script:RepoRoot = $prLinkBadRepo
+        Write-FfQueue @($prLinkQueueTask)
+        $badLink = Update-TrackingPrLink 'T1' '42' -RepoRoot $prLinkBadRepo -Today '2026-12-31'
+        Assert-FfTrue ((-not [bool]$badLink.Committed) -and ([string]$badLink.Detail) -match 'check-tracking failed') 'tracking-pr-link-check-failure' ("expected a check-tracking refusal; got Committed=$($badLink.Committed) Detail=$($badLink.Detail)")
+        $t1Restored = [System.IO.File]::ReadAllText((Join-Path $prLinkBadRepo 'docs\tracking\items\2026-12\T1.md'))
+        Assert-FfEqual $t1Restored $t1Text 'tracking-pr-link-check-failure' 'the item file is restored'
+        $dirty = @(& git -C $prLinkBadRepo status --porcelain)
+        Assert-FfEqual (@($dirty | Where-Object { $_ }).Count) 0 'tracking-pr-link-check-failure' 'the working tree is clean after the restore'
+        Write-Host 'PASS tracking-pr-link-check-failure'
 
         # --- runner behavior: Invoke-Delivery CODEOWNERS merge guard ---------
         # Hermetic fake gh on PATH records every call; the repo's origin/main

@@ -824,7 +824,8 @@ against the diff, tests, and closure.
 Closing the parent closes every sub-item: the PR sets each item's `state` to
 `resolved` or `wontfix`, updates `status_text`, adds a `- Resolved` bullet, and
 regenerates the views with `.\scripts\update-tracking.ps1`. The parent item
-(the task id) is closed the same way. `scripts/check-tracking.ps1` makes a done
+(the task id) is closed the same way. The runner records the `- PR:` link in
+the closed items after it opens the PR. `scripts/check-tracking.ps1` makes a done
 task whose `closes` entry is still non-terminal an error, and a `closes` entry
 that is not a tracking item id an error. If a sub-item is explicitly excluded
 during implementation, remove it from the parent before `reviewed` with

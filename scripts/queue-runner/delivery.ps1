@@ -756,7 +756,7 @@ function Test-IsRunnerMainCatchUpMerge($Task, [string]$RecordedTip, [string]$Bra
                 $candidate = $entries[$i]
                 if ($null -eq $candidate) { continue }
                 $eventName = [string]$candidate.event
-                if ($eventName -in @('triage-fix', 'review-fix-done', 'operator-fixed')) {
+                if ($eventName -in @('triage-fix', 'review-fix-done', 'operator-fixed', 'pr-link')) {
                     $fixCommit = ''
                     if ($candidate.PSObject.Properties['commit']) { $fixCommit = ([string]$candidate.commit).Trim() }
                     if ($fixCommit) { $fixCommits += $fixCommit }
@@ -1580,8 +1580,8 @@ function Sync-LaneBranchFastForward([string]$Branch) {
 }
 
 # Re-record the progress SHAs a runner replay rewrote. Pure: no git or queue IO.
-# fixture-committed/fixture_committed, triage-fix, and review-fix-done commits
-# move to their mapped replayed commit; only the last reviewer-start tip (the
+# fixture-committed/fixture_committed, triage-fix, review-fix-done, and pr-link
+# commits move to their mapped replayed commit; only the last reviewer-start tip (the
 # snapshot the delivery guard reads) moves to the new branch tip when its SHA
 # was rewritten. Earlier reviewer-start snapshots and anything not in the map
 # stay untouched.
@@ -1603,7 +1603,7 @@ function Update-TaskReplayRecords($Task, [hashtable]$CommitMap, [string]$NewTip)
         if ($null -eq $entry) { continue }
         $eventName = ''
         if ($entry.PSObject.Properties['event'] -and $null -ne $entry.event) { $eventName = ([string]$entry.event).Trim() }
-        if ($eventName -eq 'fixture-committed' -or $eventName -eq 'fixture_committed' -or $eventName -eq 'triage-fix' -or $eventName -eq 'review-fix-done') {
+        if ($eventName -eq 'fixture-committed' -or $eventName -eq 'fixture_committed' -or $eventName -eq 'triage-fix' -or $eventName -eq 'review-fix-done' -or $eventName -eq 'pr-link') {
             if (-not $entry.PSObject.Properties['commit']) { continue }
             $old = ([string]$entry.commit).Trim()
             if (-not $old -or -not $CommitMap.ContainsKey($old)) { continue }
@@ -1637,7 +1637,7 @@ function Get-TaskReplayCommitMap($Task, [string]$Tip) {
         if ($null -eq $entry) { continue }
         $eventName = ''
         if ($entry.PSObject.Properties['event'] -and $null -ne $entry.event) { $eventName = ([string]$entry.event).Trim() }
-        if ($eventName -eq 'fixture-committed' -or $eventName -eq 'fixture_committed' -or $eventName -eq 'triage-fix' -or $eventName -eq 'review-fix-done') {
+        if ($eventName -eq 'fixture-committed' -or $eventName -eq 'fixture_committed' -or $eventName -eq 'triage-fix' -or $eventName -eq 'review-fix-done' -or $eventName -eq 'pr-link') {
             if ($entry.PSObject.Properties['commit']) {
                 $sha = ([string]$entry.commit).Trim()
                 if ($sha) { $recorded += $sha }
@@ -2526,17 +2526,32 @@ function Test-ReviewerTreeUnchanged($Task, [string]$RepoRoot = $script:RepoRoot)
     if ([string]::IsNullOrWhiteSpace($branchTip)) {
         return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = ("cannot resolve task branch '{0}'" -f $branch) }
     }
-    # A runner-recorded triage fix or review fix after the last reviewer-start
-    # advances the branch tip past the reviewed snapshot. Accept it when the
-    # branch tip is that fix commit and the reviewed snapshot is still in its
-    # history; a legacy review-fix-done without a commit accepts only an
-    # immediate child of the reviewer-start snapshot.
+    # A runner-recorded triage fix, review fix, or PR-link commit after the
+    # last reviewer-start advances the branch tip past the reviewed snapshot.
+    # Accept it when the branch tip is that commit and the reviewed snapshot is
+    # still in its history; a legacy review-fix-done without a commit accepts
+    # only an immediate child of the reviewer-start snapshot.
     if ($Task -and $Task.PSObject.Properties['progress'] -and $Task.progress) {
         $entries = @($Task.progress)
         for ($i = $entries.Count - 1; $i -gt $entryIndex; $i--) {
             $candidate = $entries[$i]
             if ($null -eq $candidate) { continue }
             $eventName = [string]$candidate.event
+            if ($eventName -eq 'pr-link') {
+                $linkCommit = ''
+                if ($candidate.PSObject.Properties['commit']) { $linkCommit = ([string]$candidate.commit).Trim() }
+                if ($linkCommit -and $branchTip -eq $linkCommit -and $linkCommit -ne $recordedTip) {
+                    & git -C $RepoRoot merge-base --is-ancestor $recordedTip $linkCommit 2>$null
+                    if ($LASTEXITCODE -eq 0) {
+                        $statusCheck = Test-ReviewerWorkingTreeUnchanged $RepoRoot $branchTip $recordedStatus
+                        if (-not $statusCheck.Ok) { return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = $statusCheck.Reason } }
+                        return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
+                    }
+                }
+                # A later fix or catch-up merge may sit on top of the link
+                # commit; keep scanning for it.
+                continue
+            }
             if ($eventName -eq 'triage-fix') {
                 $fixCommit = ''
                 if ($candidate.PSObject.Properties['commit']) { $fixCommit = ([string]$candidate.commit).Trim() }
@@ -2654,6 +2669,186 @@ function Test-DeliveryGuard([string]$TaskId, [string]$RepoRoot = $script:RepoRoo
         return [pscustomobject]@{ Ok = $false; Message = $message }
     }
     return [pscustomobject]@{ Ok = $true; Message = '' }
+}
+
+# Record the PR link in the tracking items this task closes. The architect
+# closes the items before the PR exists, so the closure commit cannot carry
+# the PR number; the runner adds `- PR: #NNNN` (and `PR #NNNN` in status_text)
+# once the PR is open, regenerates the views, and commits the docs-only change
+# on the task branch. The link is metadata: a failed update or tracking check
+# restores the files and returns Committed false so delivery continues.
+function Update-TrackingPrLink {
+    param(
+        [string]$TaskId,
+        [string]$PrNumber,
+        [string]$RepoRoot = $script:RepoRoot,
+        [string]$Today = ''
+    )
+    $result = [pscustomobject]@{ Committed = $false; Commit = ''; Detail = ''; Items = @() }
+    if (-not $TaskId -or -not $PrNumber -or $PrNumber -notmatch '^\d+$') { return $result }
+    $task = $null
+    try { $task = Find-Task (Read-Queue) $TaskId } catch { }
+    if (-not $task) { return $result }
+    $ids = [System.Collections.Generic.List[string]]::new()
+    $ids.Add($TaskId)
+    if ($task.PSObject.Properties['closes'] -and $task.closes) {
+        foreach ($closeId in @($task.closes)) {
+            $text = ([string]$closeId).Trim()
+            if ($text -and -not $ids.Contains($text)) { $ids.Add($text) }
+        }
+    }
+    $itemsRoot = Join-Path $RepoRoot 'docs\tracking\items'
+    if (-not (Test-Path -LiteralPath $itemsRoot)) { return $result }
+    $itemFiles = @{}
+    foreach ($file in @(Get-ChildItem -LiteralPath $itemsRoot -Recurse -Filter '*.md' -File)) {
+        $itemFiles[$file.BaseName] = $file.FullName
+    }
+    if (-not $Today) { $Today = [DateTime]::UtcNow.ToString('yyyy-MM-dd') }
+    $utf8 = [System.Text.UTF8Encoding]::new($false)
+    $originals = @{}
+    $changedItems = [System.Collections.Generic.List[string]]::new()
+    foreach ($id in $ids) {
+        if (-not $itemFiles.ContainsKey($id)) { continue }
+        $path = $itemFiles[$id]
+        $text = [System.IO.File]::ReadAllText($path)
+        if ($text -notmatch '(?s)^---\n(.*?)\n---\n(.*)$') { continue }
+        $fm = $Matches[1]
+        $body = $Matches[2]
+        $state = ''
+        if ($fm -match '(?m)^state:\s*(\S+)\s*$') { $state = $Matches[1].Trim() }
+        if ($state -notin @('resolved', 'wontfix')) { continue }
+        $fmLines = $fm -split "`n"
+        $fmChanged = $false
+        for ($i = 0; $i -lt $fmLines.Count; $i++) {
+            if ($fmLines[$i] -match '^status_text:\s*(.*)$') {
+                $st = $Matches[1]
+                if ($st -notmatch ('PR #' + $PrNumber + '\b')) {
+                    $idx = $st.IndexOf(')')
+                    if ($idx -ge 0) { $st = $st.Substring(0, $idx) + ', PR #' + $PrNumber + $st.Substring($idx) }
+                    else { $st = $st + ' (PR #' + $PrNumber + ')' }
+                    $fmLines[$i] = 'status_text: ' + $st
+                    $fmChanged = $true
+                }
+            } elseif ($fmLines[$i] -match '^updated:') {
+                if ($fmLines[$i] -ne ('updated: ' + $Today)) {
+                    $fmLines[$i] = 'updated: ' + $Today
+                    $fmChanged = $true
+                }
+            }
+        }
+        $newFm = if ($fmChanged) { $fmLines -join "`n" } else { $fm }
+        $bodyLines = $body -split "`n"
+        $hasPr = $false
+        $hasTask = $false
+        foreach ($line in $bodyLines) {
+            if ($line -match '^- PR:') { $hasPr = $true }
+            if ($line -match '^- Task:') { $hasTask = $true }
+        }
+        $insert = @()
+        if ($id -ne $TaskId -and -not $hasTask) { $insert += ('- Task: ' + $TaskId) }
+        if (-not $hasPr) { $insert += ('- PR: #' + $PrNumber) }
+        $newBody = $body
+        if ($insert.Count -gt 0) {
+            $resIdx = -1
+            for ($i = 0; $i -lt $bodyLines.Count; $i++) {
+                if ($bodyLines[$i] -match '^- Resolved') { $resIdx = $i; break }
+            }
+            if ($resIdx -ge 0) {
+                $newLines = @()
+                if ($resIdx -gt 0) { $newLines += $bodyLines[0..($resIdx - 1)] }
+                $newLines += $insert
+                $newLines += $bodyLines[$resIdx..($bodyLines.Count - 1)]
+                $newBody = $newLines -join "`n"
+            } else {
+                $newBody = $body.TrimEnd("`n") + "`n" + ($insert -join "`n") + "`n"
+            }
+        }
+        $newText = "---`n" + $newFm + "`n---`n" + $newBody
+        if ($newText -ne $text) {
+            $originals[$path] = $text
+            [System.IO.File]::WriteAllText($path, $newText, $utf8)
+            $changedItems.Add($id)
+        }
+    }
+    if ($changedItems.Count -eq 0) { return $result }
+
+    $csvPath = Join-Path $RepoRoot 'docs\tracking\items.csv'
+    $openPath = Join-Path $RepoRoot 'docs\deferred\open.md'
+    $archiveDir = Join-Path $RepoRoot 'docs\deferred\archive'
+    $viewOriginals = @{}
+    foreach ($p in @($csvPath, $openPath)) {
+        if (Test-Path -LiteralPath $p) { $viewOriginals[$p] = [System.IO.File]::ReadAllText($p) }
+    }
+    if (Test-Path -LiteralPath $archiveDir) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $archiveDir -Filter '*.md' -File)) {
+            $viewOriginals[$f.FullName] = [System.IO.File]::ReadAllText($f.FullName)
+        }
+    }
+    function Restore-TrackingFiles {
+        foreach ($p in $originals.Keys) { [System.IO.File]::WriteAllText($p, $originals[$p], $utf8) }
+        foreach ($p in $viewOriginals.Keys) { [System.IO.File]::WriteAllText($p, $viewOriginals[$p], $utf8) }
+        if (Test-Path -LiteralPath $archiveDir) {
+            foreach ($f in @(Get-ChildItem -LiteralPath $archiveDir -Filter '*.md' -File)) {
+                if (-not $viewOriginals.ContainsKey($f.FullName)) { Remove-Item -LiteralPath $f.FullName -Force }
+            }
+        }
+    }
+
+    $updateScript = Join-Path $script:ScriptRoot 'update-tracking.ps1'
+    $checkScript = Join-Path $script:ScriptRoot 'check-tracking.ps1'
+    if (-not (Test-Path -LiteralPath $updateScript) -or -not (Test-Path -LiteralPath $checkScript)) {
+        Restore-TrackingFiles
+        $result.Detail = 'tracking scripts not found; PR link not recorded'
+        return $result
+    }
+    $updateOut = @(& $updateScript -Root $RepoRoot *>&1)
+    if ($LASTEXITCODE -ne 0) {
+        Restore-TrackingFiles
+        $result.Detail = 'update-tracking failed; PR link not recorded: ' + ((@($updateOut | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
+        return $result
+    }
+    $checkOut = @(& $checkScript -Root $RepoRoot -SkipQueue *>&1)
+    if ($LASTEXITCODE -ne 0) {
+        Restore-TrackingFiles
+        $result.Detail = 'check-tracking failed; PR link not recorded: ' + ((@($checkOut | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
+        return $result
+    }
+
+    $changedPaths = [System.Collections.Generic.List[string]]::new()
+    foreach ($p in $originals.Keys) { $changedPaths.Add(([System.IO.Path]::GetRelativePath($RepoRoot, $p) -replace '\\', '/')) }
+    foreach ($p in $viewOriginals.Keys) {
+        if ([System.IO.File]::ReadAllText($p) -ne $viewOriginals[$p]) {
+            $changedPaths.Add(([System.IO.Path]::GetRelativePath($RepoRoot, $p) -replace '\\', '/'))
+        }
+    }
+    if (Test-Path -LiteralPath $archiveDir) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $archiveDir -Filter '*.md' -File)) {
+            if (-not $viewOriginals.ContainsKey($f.FullName)) {
+                $changedPaths.Add(([System.IO.Path]::GetRelativePath($RepoRoot, $f.FullName) -replace '\\', '/'))
+            }
+        }
+    }
+    if ($changedPaths.Count -eq 0) { return $result }
+    $pathArray = @($changedPaths | Select-Object -Unique)
+    & git -C $RepoRoot add -- @pathArray 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Restore-TrackingFiles
+        $result.Detail = 'git add failed; PR link not recorded'
+        return $result
+    }
+    & git -C $RepoRoot commit -q -m ("Record PR #{0} in tracking items" -f $PrNumber) -m ("Task: {0}" -f $TaskId) 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        & git -C $RepoRoot restore --staged -- @pathArray 2>$null | Out-Null
+        Restore-TrackingFiles
+        $result.Detail = 'git commit failed; PR link not recorded'
+        return $result
+    }
+    $sha = ([string](@(& git -C $RepoRoot rev-parse HEAD 2>$null) | Select-Object -First 1)).Trim()
+    $result.Committed = $true
+    $result.Commit = $sha
+    $result.Items = @($changedItems)
+    $result.Detail = 'recorded PR #{0} in tracking item(s): {1}' -f $PrNumber, (@($changedItems) -join ', ')
+    return $result
 }
 
 function Invoke-Delivery([string]$TaskId) {
@@ -2792,6 +2987,19 @@ Generated by the task queue.
             }
             if ($opened) { Write-RunnerLog ('    PR #{0} opened' -f $prNumber) }
             Write-RunnerLog ('PR #{0} submitted' -f $prNumber) 'architect' 'pr'
+
+            # The architect closes the tracking items before the PR exists, so
+            # the closure commit cannot carry the PR number. Record the link
+            # now that the PR is open and push the docs-only commit so the
+            # checks run on the final tip.
+            $prLink = Update-TrackingPrLink $TaskId $prNumber
+            if ($prLink.Committed) {
+                Add-DeliveryProgress $TaskId 'pr-link' $prLink.Detail @{ commit = $prLink.Commit }
+                $linkPush = Sync-DeliveryBranch $branch $TaskId
+                if (-not $linkPush.Ok) { throw $linkPush.Message }
+            } elseif ($prLink.Detail) {
+                Write-RunnerLog ('    ' + $prLink.Detail)
+            }
 
             # The runner executes delivery; the architect follows up. It reads
             # the PR through task-pr-watcher and tells the runner whether to
