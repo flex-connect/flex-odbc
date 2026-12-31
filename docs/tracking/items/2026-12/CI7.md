@@ -1,8 +1,8 @@
 ---
 id: CI7
 kind: issue
-state: open
-status_text: open
+state: resolved
+status_text: resolved (2026-12-31, task CI6)
 title: Cargo cache restore duplicated 7x; Install Rust 10x
 date: 2026-12-31
 track: ci
@@ -20,3 +20,4 @@ updated: 2026-12-31
 - Observed: A cache key or path change must be edited in seven places.
 - Expected: One composite action per repeated block.
 - Needed: Extract `.github/actions/cargo-cache` and `.github/actions/install-rust` composite actions.
+- Resolved (2026-12-31, task CI6): extracted `.github/actions/install-rust` and `.github/actions/cargo-cache` composite actions; `ci.yml` uses them in all 10/8 jobs; gate self-tests `ci-install-rust-action` and `ci-cargo-cache-action`.
