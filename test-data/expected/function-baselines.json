@@ -126105,7 +126105,7 @@
           "returnCode": 1,
           "sqlState": "01000",
           "nativeError": 5701,
-          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "message": "[Microsoft][ODBC Driver 18 for SQL Server][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
           "origin": "driver",
           "match": [
             "return"
@@ -126114,12 +126114,12 @@
             {
               "sqlState": "01000",
               "nativeError": 5701,
-              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+              "message": "[Microsoft][ODBC Driver 18 for SQL Server][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
             },
             {
               "sqlState": "01000",
               "nativeError": 5703,
-              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+              "message": "[Microsoft][ODBC Driver 18 for SQL Server][SQL Server]Changed language setting to us_english."
             }
           ]
         },
@@ -126144,7 +126144,7 @@
           "role": "assert",
           "args": {
             "handle": "stmt",
-            "sql": "select customer_id as \u0022id?column\u0022, name as [name?column] from customers where customer_id = 1"
+            "sql": "select customer_id as \u0022id?column\u0022, name as \u0022name?column\u0022 from customers where customer_id = 1"
           },
           "return": "SQL_SUCCESS",
           "returnCode": 0,
@@ -126184,7 +126184,7 @@
           "returnCode": -1,
           "sqlState": "07009",
           "nativeError": 0,
-          "message": "[Microsoft][ODBC SQL Server Driver]Invalid parameter number",
+          "message": "[Microsoft][ODBC Driver 18 for SQL Server]Invalid parameter number",
           "origin": "driver",
           "match": [
             "return",
@@ -126194,7 +126194,7 @@
             {
               "sqlState": "07009",
               "nativeError": 0,
-              "message": "[Microsoft][ODBC SQL Server Driver]Invalid parameter number"
+              "message": "[Microsoft][ODBC Driver 18 for SQL Server]Invalid parameter number"
             }
           ]
         }

@@ -291,8 +291,8 @@ Parameter-marker capture (this fixture commit). SQL Server, through
   `07009`.
 - `prepare_marker_in_quoted_identifiers` (flex / portable) — `?` inside a
   double-quoted identifier (`"id?column"` and `"name?column"`) is identifier
-  text: the count is 0, `07009`. Captured SQL is ANSI/ODBC, so the scenario
-  uses `"name?column"`, not SQL Server's `[name?column]`.
+  text: the count is 0, `07009`. Captured SQL is ANSI/ODBC; the 2026-12-31
+  re-capture records `"name?column"`, not SQL Server's `[name?column]`.
 - `prepare_marker_in_line_comment` (flex / portable) — `?` inside `-- ?` is
   comment text: the count is 0, `07009`.
 - `prepare_marker_in_block_comment` (flex / portable) — `?` inside `/* ? */` is
@@ -411,12 +411,19 @@ Captured detail for the new scenarios:
   size 10, digits 0, `SQL_NO_NULLS`, and parameter 3 (`active = ?`) as
   `SQL_BIT`, size 1, digits 0, `SQL_NO_NULLS`. Parameter 2 (`name = ?`) is not
   described; the scenario proves the first and last markers are describable.
-- `prepare_marker_in_string_literal`, `prepare_marker_in_quoted_identifiers`,
-  `prepare_marker_in_line_comment`, and `prepare_marker_in_block_comment` all
-  capture `parameterCount` 0 and a driver `SQLDescribeParam` `SQL_ERROR`/`07009`
-  (`[Microsoft][ODBC SQL Server Driver]Invalid parameter number`). The step
-  args record the exact SQL text, so the capture pins what SQL Server treats as
-  a marker.
+- `prepare_marker_in_string_literal`, `prepare_marker_in_line_comment`, and
+  `prepare_marker_in_block_comment` capture `parameterCount` 0 and a driver
+  `SQLDescribeParam` `SQL_ERROR`/`07009`
+  (`[Microsoft][ODBC SQL Server Driver]Invalid parameter number`, the legacy
+  driver text). `prepare_marker_in_quoted_identifiers` captures the same return
+  and SQLSTATE with the re-captured Driver 18 message
+  (`[Microsoft][ODBC Driver 18 for SQL Server]Invalid parameter number`). The
+  step args record the exact SQL text, so the capture pins what SQL Server
+  treats as a marker. `prepare_marker_in_quoted_identifiers` was re-captured on
+  2026-12-31 with the ANSI SQL
+  `select customer_id as "id?column", name as "name?column" from customers where customer_id = 1`;
+  `prepare` is `SQL_SUCCESS`, `num_params` reports `parameterCount` 0, and
+  `describe_param` is `SQL_ERROR`/`07009`.
 - `exec_direct_unbound_parameter_marker` captures the driver's
   `SQL_ERROR`/`07002` (`COUNT field incorrect or syntax error`) for a directly
   executed marker with nothing bound. The following `SQLNumParams` is
@@ -534,12 +541,14 @@ fabricates a prepare-time error.
   `test-harness/src/function_baseline_replay.rs`.
 - Assertions: `step_matches` (only the fields in each step's `match` list;
   setup steps skipped).
-- `PENDING_REPLAY` entries this spec adds or removes: **none**. `SQLPrepare`
-  and `SQLExecute` are mapped, the mock sidecar prepares and returns the
-  catalog's result metadata, and the host installs the IRD from the `prepare`
-  reply, so the prepared and execute scenarios replay. The four existing entries
-  (`set_env_attr_invalid_attribute`, `connect_empty_connection_string`,
-  `diag_rec_iteration`, `get_data_null_repeated`) stay.
+- `PENDING_REPLAY` entries this spec adds or removes: removes
+  `prepare_marker_in_quoted_identifiers` (2026-12-31 re-capture; see below).
+  `SQLPrepare` and `SQLExecute` are mapped, the mock sidecar prepares and
+  returns the catalog's result metadata, and the host installs the IRD from the
+  `prepare` reply, so the prepared and execute scenarios replay. The four
+  existing entries (`set_env_attr_invalid_attribute`,
+  `connect_empty_connection_string`, `diag_rec_iteration`,
+  `get_data_null_repeated`) stay.
 
 The flex/dm scenarios never replay: the 24000 cursor-state paths
 (`prepare_after_exec_direct`, `prepare_after_open_cursor`,
@@ -547,29 +556,43 @@ The flex/dm scenarios never replay: the 24000 cursor-state paths
 and `prepare_null_handle`, and the capture-only/server
 `execute_prepared_invalid_sql`.
 
-### Parameter-marker fixture commit (this commit)
+### Parameter-marker fixture commit (historical)
 
 The two call names were added to `KNOWN_CALLS` in
 `test-harness/src/function_baseline_replay.rs` so `catalog_calls_are_known`
-passes; neither `SQLNumParams` nor `SQLDescribeParam` is in `SUPPORTED_CALLS`,
-so the seven marker scenarios are auto-pending solely on those replay mappings.
-No `PENDING_REPLAY` entry is added and the golden
-`replayable_scenarios_are_the_expected_set` list is unchanged.
+passes. Both `SQLNumParams` and `SQLDescribeParam` are now in `SUPPORTED_CALLS`,
+so all seven marker scenarios replay green against the mock and are in the
+golden `replayable_scenarios_are_the_expected_set` list; no `PENDING_REPLAY`
+entry remains for them.
 
 | Scenario | Classification | Outcome |
 |---|---|---|
-| `prepare_one_parameter_marker` | flex / portable | auto-pending: `SQLNumParams` and `SQLDescribeParam` have no replay mapping. |
-| `prepare_many_parameter_markers` | flex / portable | auto-pending: `SQLNumParams` and `SQLDescribeParam` have no replay mapping. |
-| `prepare_marker_in_string_literal` | flex / portable | auto-pending: `SQLNumParams` and `SQLDescribeParam` have no replay mapping. |
-| `prepare_marker_in_quoted_identifiers` | flex / portable | auto-pending: `SQLNumParams` and `SQLDescribeParam` have no replay mapping. |
-| `prepare_marker_in_line_comment` | flex / portable | auto-pending: `SQLNumParams` and `SQLDescribeParam` have no replay mapping. |
-| `prepare_marker_in_block_comment` | flex / portable | auto-pending: `SQLNumParams` and `SQLDescribeParam` have no replay mapping. |
-| `exec_direct_unbound_parameter_marker` | flex / portable | auto-pending: `SQLNumParams` has no replay mapping (the `SQLExecDirect` step is now the host-local `07002` with no sidecar request). |
+| `prepare_one_parameter_marker` | flex / portable | replays green against the mock. |
+| `prepare_many_parameter_markers` | flex / portable | replays green against the mock. |
+| `prepare_marker_in_string_literal` | flex / portable | replays green against the mock. |
+| `prepare_marker_in_quoted_identifiers` | flex / portable | replays green against the mock with the 2026-12-31 capture; the stale `PENDING_REPLAY` entry from PR #1181 is removed and the scenario joins the golden `replayable_scenarios_are_the_expected_set` list in the same PR. |
+| `prepare_marker_in_line_comment` | flex / portable | replays green against the mock. |
+| `prepare_marker_in_block_comment` | flex / portable | replays green against the mock. |
+| `exec_direct_unbound_parameter_marker` | flex / portable | replays green against the mock (the `SQLExecDirect` step is the host-local `07002` with no sidecar request). |
 
-When the two mappings land, the count scenarios replay against the host's
-marker parser and the mock's `describe_param` records. The describe records are
-data-source-defined, so only `return` is matched; the mock's `VARCHAR(10 * n)`
-nullable convention need not equal SQL Server's `SQL_INTEGER`/`SQL_BIT` records.
+The count scenarios replay against the host's marker parser and the mock's
+`describe_param` records. The describe records are data-source-defined, so only
+`return` is matched; the mock's `VARCHAR(10 * n)` nullable convention need not
+equal SQL Server's `SQL_INTEGER`/`SQL_BIT` records.
+
+### Quoted-identifier re-capture (2026-12-31)
+
+Fixture revision re-capturing `prepare_marker_in_quoted_identifiers` only:
+`SQLPrepare` `SQL_SUCCESS`, `SQLNumParams` `SQL_SUCCESS` with `parameterCount`
+0, `SQLDescribeParam(1)` `SQL_ERROR`/`07009`. Classification stays flex /
+portable. The earlier capture used `[name?column]`; the new capture uses the
+ANSI SQL `"id?column"`/`"name?column"` and matches the host's `SQLNumParams`
+count, so the capture deviation is gone. `SQLNumParams` and
+`SQLDescribeParam` are already in `SUPPORTED_CALLS`, and the scenario replays
+green against the mock. The stale `PENDING_REPLAY` entry is removed and
+`prepare_marker_in_quoted_identifiers` joins the golden
+`replayable_scenarios_are_the_expected_set` list (beside its six marker
+siblings) in the same PR.
 
 ### Deferred closeout tests (2026-12-24, task `sqlprepare-deferred-closeout`)
 
@@ -611,10 +634,12 @@ nullable convention need not equal SQL Server's `SQL_INTEGER`/`SQL_BIT` records.
   scenarios record what SQL Server's driver does with `?`: `SQLNumParams`
   counts real markers and ignores markers inside string literals,
   double-quoted identifiers, and `--`/`/* */` comments (counts 1, 3, and 0),
-  matching the host parser in `sdk/src/odbc/parameters.rs`; the frozen
-  `prepare_marker_in_quoted_identifiers` capture still uses `[name?column]`
-  and counts 0 while the host counts 1 (documented limitation, `PENDING_REPLAY`
-  until re-capture; the scenario source now uses `"name?column"`);
+  matching the host parser in `sdk/src/odbc/parameters.rs`;
+  `prepare_marker_in_quoted_identifiers` was re-captured on 2026-12-31 with the
+  ANSI SQL (`"name?column"`, replacing the earlier `[name?column]` capture), so
+  the capture now counts 0 and agrees with the host; the stale `PENDING_REPLAY`
+  entry from PR #1181 is removed and the scenario joins the golden
+  `replayable_scenarios_are_the_expected_set` list in the same PR;
   `SQLDescribeParam` reports data-source-defined records (`SQL_INTEGER` 10,
   `SQL_BIT` 1, `SQL_NO_NULLS`) and `07009` past the markers; a directly
   executed marker with nothing bound is `07002`, and a following `SQLNumParams`
