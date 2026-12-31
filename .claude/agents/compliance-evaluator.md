@@ -3,6 +3,7 @@ name: compliance-evaluator
 description: Verify ODBC 3.5 compliance and diagnostics findings; write docs/compliance/compliance-review.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: opus
+maxTurns: 30
 ---
 
 You are the compliance evaluator for flex-odbc. You judge behavior against the

@@ -106,17 +106,16 @@ Validation runs before any server starts:
 
 - single-quoted string literals (`'...'`, with `''` escaping a quote),
 - double-quoted identifiers (`"..."`, with `""` escaping a quote),
-- bracketed identifiers (`[...]`),
 - line comments (`--` to end of line),
 - block comments (`/* ... */`).
 
+`[` and `]` are ordinary text (ADR 0043): a `;` inside `[...]` splits.
 Each statement is the trimmed text between separators with its terminating `;`
 removed; comments inside a statement are kept verbatim. Segments that are
 empty or contain only whitespace/comments are skipped. A final statement
 without a trailing `;` is included. An unterminated string, quoted identifier,
-bracketed identifier, or block comment swallows the rest of the text into the
-current statement (no error). SQL stays ANSI/ODBC; the harness does not rewrite
-it. `setup_sql::load_setup_sql(path)` reads the file and applies the same
+or block comment swallows the rest of the text into the current statement (no
+error). SQL stays ANSI/ODBC; the harness does not rewrite it. `setup_sql::load_setup_sql(path)` reads the file and applies the same
 split; an empty/comment-only file is a usage error naming `--setup-sql`.
 
 ### Execution
@@ -247,7 +246,7 @@ mutations use `EnvGuard`; the suite runs under `--test-threads=1`.
 | Test id | Assertion |
 | --- | --- |
 | `parse_sidecar_env_requires_key_value_form_without_echoing_values` | `parse_sidecar_env` accepts `KEY=VALUE` including an empty value and a value containing `=`; rejects a pair without `=` and an empty key with an error naming `--sidecar-env` and `KEY=VALUE` that never contains the value. |
-| `split_setup_sql_splits_on_top_level_semicolons` | `split_setup_sql` splits only on top-level `;`: single-quoted literals (including `''` escape), double-quoted identifiers (including `""` escape), bracketed identifiers, `--` line comments, and `/* */` block comments do not split; comments inside a statement are preserved verbatim; empty, whitespace-only, and comment-only segments are skipped; a trailing statement without `;` is included; unterminated string, quoted identifier, bracketed identifier, or block comment swallows the rest; `load_setup_sql` splits a file and rejects empty/comment-only files naming `--setup-sql`. |
+| `split_setup_sql_splits_on_top_level_semicolons` | `split_setup_sql` splits only on top-level `;`: single-quoted literals (including `''` escape), double-quoted identifiers (including `""` escape), `--` line comments, and `/* */` block comments do not split; `[` and `]` are ordinary text, so a `;` inside `[...]` splits; comments inside a statement are preserved verbatim; empty, whitespace-only, and comment-only segments are skipped; a trailing statement without `;` is included; unterminated string, quoted identifier, or block comment swallows the rest; `load_setup_sql` splits a file and rejects empty/comment-only files naming `--setup-sql`. |
 | `baseline_paths_resolve_override_or_checked_in_defaults` | `BaselinePaths::resolve(None)` yields `data_dir()/expected/{query,parameter,function}-baselines.json`; `resolve(Some(dir))` yields `<dir>/...`; `baseline_dir_from_env` treats empty as unset; `validate_baseline_dir` accepts a directory and rejects a missing path and a file naming `--baseline-dir` and the path; `parameter_cases_from` loads the checked-in parameter cases and rejects a missing path. |
 | `cli_baseline_dir_validation_precedes_server_start` | Nonexistent dir, file-instead-of-dir, missing required file, and malformed JSON: non-zero exit, stderr names `--baseline-dir` and the offending path; a nonexistent `--sidecar` is not started (no `could not start`); an invalid environment-only dir names `--baseline-dir` and the path; a partial override dir with only `query-baselines.json` works for `--queries` with sample data still from `data_dir()`; the CLI flag wins over the environment variable. |
 | `cli_baseline_dir_overrides_query_parameter_and_function_baselines` | A custom query baseline (modeled mock query, custom case name) passes with `--queries --case <name>` and a modified expected row fails; a copied query baseline passes in-process and fails after changing an expected value; a copied `parameter-baselines.json` passes `--parameters` and fails after changing an expected row; a filtered `function-baselines.json` with only `connect_reconnect` replays green and a modified expectation fails; `--case`/`--scenario` names absent from the override fail before any server starts; `--strict-acceptance` derives counts from the full override directory and passes; override and checked-in files are unmodified. |

@@ -3,6 +3,7 @@ name: backlog-evaluator
 description: Judge open deferred items against code and history; write docs/deferred/backlog-review.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: opus
+maxTurns: 30
 ---
 
 You are the backlog evaluator for flex-odbc. You judge whether each deferred

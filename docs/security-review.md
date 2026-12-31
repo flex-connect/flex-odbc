@@ -51,9 +51,16 @@ runs the root scan only; run the fuzz command above to match CI locally. The
 fuzz targets run on a weekly/manual schedule, not on a pull request:
 
 ```powershell
-cargo +nightly fuzz run protobuf   # version-1 envelope decode, both directions
-cargo +nightly fuzz run config     # ODBCINST-free config parsers
+cargo +nightly fuzz run protobuf       # version-1 envelope decode, both directions
+cargo +nightly fuzz run config         # ODBCINST-free config parsers
+cargo +nightly fuzz run sql_normalize  # SQL normalizer: arbitrary UTF-16 units, no panic or stack overflow
 ```
+
+Dependabot security updates are enabled for the repository (operator-confirmed
+2026-12-31), so vulnerable NuGet and Maven sample dependencies open Dependabot
+pull requests. There is no CI vulnerability or license scan for the NuGet and
+Maven samples (owner decision 2026-12-27); the residual no-license-scan gap is
+accepted.
 
 The CodeQL workflow analyzes Rust (`build-mode: none`) and GitHub Actions
 workflows (buildless) on pull requests and pushes to `main` that change more
@@ -79,3 +86,19 @@ attributable to the PR. A test is never weakened to silence the scanner.
 Any other rule or location is not covered. The per-alert audit trail is the
 `codeql-dismissed` progress event (alert number, rule, `path:line`) plus the
 GitHub dismissal comment naming the standing approval; this table is the policy.
+
+## Dependency update policy
+
+Dependabot minor and patch updates auto-merge after required checks with no
+human review. This is the owner decision of 2026-12-31, keeping the policy
+adopted 2026-12-10 (PR #392): `.github/dependabot.yml` ignores major bumps for
+Cargo, NuGet, and Maven, so those Dependabot pull requests are minor or patch
+updates; GitHub Actions majors stay enabled (`.github/dependabot.yml:7-8,123-137`)
+and auto-merge too. `.github/workflows/dependabot-auto-merge.yml` enables
+auto-merge for every Dependabot pull request; the squash merge still waits for
+the required checks.
+Actions are pinned by SHA and `cargo deny` runs on every pull request that
+changes more than documentation, which lowers the risk. The owner accepted the
+residual risk that a compromised or malicious minor/patch release can land
+without review rather than require human review or narrow auto-merge to
+patch-only or a trusted allowlist. No workflow change.

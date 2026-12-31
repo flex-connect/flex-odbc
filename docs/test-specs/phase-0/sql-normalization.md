@@ -1,5 +1,11 @@
 # SQL normalization engine (Phase 0)
 
+> **Superseded for bracket handling by ADR 0043 and
+> `docs/test-specs/phase-0/refactor-f32-dialect-neutral-normalizer.md`:** the
+> engine no longer rewrites bracketed identifiers; `[` is ordinary text and the
+> `engine` golden bracket rows are identity (input equals expected). The
+> bracket-rewrite sections below record the original ADR 0017 design.
+
 This spec covers task `0-host-sql-normalizer-engine`, the pure host-local SQL
 normalizer engine in `sdk/src/odbc/sql_normalize/engine.rs`. The engine backs the
 SQL-bearing entrypoints named in ADR 0017 §1/§4 — `native_sql`, `exec_direct`,
@@ -83,33 +89,33 @@ Preservation and marker discipline:
 - `marker_inside_literal_and_comment_not_rewritten` - `?` inside a literal or comment is not a marker; real markers stay in place.
 - `bracket_identifier_and_markers_preserved_in_place` - brackets rewrite while both `?` markers keep their order and position.
 
-Bracket-identifier rewrite. Escaping is systematic decode/re-encode
-(ADR 0017 §2, "decoded and re-encoded, not copied"): bracket content is decoded
-(`]]` denotes a literal `]`) and re-encoded as an ANSI delimited identifier, so
-an embedded `"` is doubled in the output exactly like `]]` becomes `""`.
+Bracket-identifier cases (ADR 0043: `[` is ordinary text, so every bracket
+case is identity; the original ADR 0017 rewrite design is recorded in the
+superseded banner above):
 
-- `bracket_identifier_simple` - `[col]` and `[t]` become `"col"` and `"t"`.
-- `bracket_identifier_doubled_close` - `]]` decodes to `]` and re-encodes as `""`; `[a]]b]` becomes `"a""b"`.
-- `bracket_identifier_embedded_quote` - a decoded `"` in bracket content is doubled in the ANSI form; `[a"b]` becomes `"a""b"`.
-- `unrecognized`/non-engine constructs still rewrite brackets: `mapping_constructs_pass_through` - `TOP`/`GETDATE()` stay untouched (mapping is the next task) while `[a]`/`[t]` still rewrite.
+- `bracket_identifier_simple` - `[col]` and `[t]` pass through unchanged.
+- `bracket_identifier_doubled_close` - `[a]]b]` passes through unchanged.
+- `bracket_identifier_embedded_quote` - `[a"b]` passes through unchanged.
+- `mapping_constructs_pass_through` - `TOP`/`GETDATE()` and `[a]`/`[t]` pass through unchanged.
+- `bracket_subscript_array_literal`, `bracket_subscript_index`, `bracket_subscript_string_key`, `bracket_subscript_nested`, `bracket_identifier_and_subscript` - subscripts and bracketed text pass through unchanged.
 
 Negative cases:
 
-- `marker_inside_bracket_identifier_preserved` - a `?` inside `[...]` is identifier content, not a marker, and survives the rewrite.
+- `marker_inside_bracket_identifier_preserved` - a `?` inside `[...]` is ordinary text and passes through unchanged.
 - `unterminated_string_preserved` - an unterminated string passes the rest of the text through unchanged.
 - `unterminated_quoted_identifier_preserved` - an unterminated double-quoted identifier passes the rest through unchanged.
-- `unterminated_bracket_identifier_preserved` - an unterminated bracketed identifier passes the rest through unchanged.
+- `unterminated_bracket_identifier_preserved` - an unterminated `[` passes the rest through unchanged.
 - `unterminated_block_comment_preserved` - an unterminated block comment passes the rest through unchanged.
 - `already_normalized_ansi_preserved` - already-normalized ANSI (identifiers, literals, comments, a marker) normalizes to itself.
-- `bracket_rewrite_output_is_idempotent` - the rewrite's own output form (`"a""b"`) normalizes to itself.
-- `bracket_embedded_quote_output_is_idempotent` - the embedded-quote rewrite output (`"a""b"` from `[a"b]`) normalizes to itself.
+- `bracket_quoted_output_is_idempotent` - the double-quoted form (`"a""b"`) normalizes to itself.
+- `bracket_embedded_quote_output_is_idempotent` - the embedded-quote form (`"a""b"`) normalizes to itself.
 
 Code-page and wide paths:
 
 - `ansi_cp_acp_roundtrip_non_ascii` - `café` (identifier) and `naïve €` (literal) decode from CP_ACP, normalize, and re-encode to the same characters.
-- `wide_bracket_identifier_and_marker` - a `[u16]` statement rewrites `[col]`/`[t]` and keeps `?`.
+- `wide_bracket_identifier_and_marker` - a `[u16]` statement passes `[col]`/`[t]` through and keeps `?`.
 - `wide_lone_surrogate_in_text_preserved` - a lone `0xD800` in ordinary text survives unchanged.
-- `wide_lone_surrogate_in_bracket_identifier` - a lone `0xD800` inside `[`...`]` survives while the brackets rewrite.
+- `wide_lone_surrogate_in_bracket_identifier` - a lone `0xD800` inside `[`...`]` survives unchanged.
 
 ## Expected outcomes
 
@@ -123,23 +129,28 @@ Grouped by the JSON keys. `↦` separates input and expected.
 | cases | `block_comment_preserved` | `SELECT 1 /* [x] */ FROM t` ↦ same |
 | cases | `nested_block_comment_preserved` | `SELECT 1 /* a /* [b] */ c */ FROM t` ↦ same |
 | cases | `marker_inside_literal_and_comment_not_rewritten` | `SELECT '?', ? /* ? */ FROM t WHERE x = ?` ↦ same |
-| cases | `bracket_identifier_simple` | `SELECT [col] FROM [t]` ↦ `SELECT "col" FROM "t"` |
-| cases | `bracket_identifier_doubled_close` | `SELECT [a]]b] FROM t` ↦ `SELECT "a""b" FROM t` |
-| cases | `bracket_identifier_embedded_quote` | `SELECT [a"b] FROM [t]` ↦ `SELECT "a""b" FROM "t"` |
-| cases | `bracket_identifier_and_markers_preserved_in_place` | `UPDATE [t] SET [a] = ? WHERE [b] = ?` ↦ `UPDATE "t" SET "a" = ? WHERE "b" = ?` |
-| cases | `marker_inside_bracket_identifier_preserved` | `SELECT [a?b] FROM [t]` ↦ `SELECT "a?b" FROM "t"` |
+| cases | `bracket_identifier_simple` | `SELECT [col] FROM [t]` ↦ same |
+| cases | `bracket_identifier_doubled_close` | `SELECT [a]]b] FROM t` ↦ same |
+| cases | `bracket_identifier_embedded_quote` | `SELECT [a"b] FROM [t]` ↦ same |
+| cases | `bracket_identifier_and_markers_preserved_in_place` | `UPDATE [t] SET [a] = ? WHERE [b] = ?` ↦ same |
+| cases | `marker_inside_bracket_identifier_preserved` | `SELECT [a?b] FROM [t]` ↦ same |
 | cases | `unterminated_string_preserved` | `SELECT 'abc [x]` ↦ same |
 | cases | `unterminated_quoted_identifier_preserved` | `SELECT "abc [x]` ↦ same |
 | cases | `unterminated_bracket_identifier_preserved` | `SELECT [abc "x" FROM t` ↦ same |
 | cases | `unterminated_block_comment_preserved` | `SELECT 1 /* abc [x]` ↦ same |
-| cases | `mapping_constructs_pass_through` | `SELECT TOP 3 [a], GETDATE() FROM [t]` ↦ `SELECT TOP 3 "a", GETDATE() FROM "t"` |
-| cases | `ansi_cp_acp_roundtrip_non_ascii` | `SELECT [café], 'naïve €' FROM t` ↦ `SELECT "café", 'naïve €' FROM t` |
+| cases | `mapping_constructs_pass_through` | `SELECT TOP 3 [a], GETDATE() FROM [t]` ↦ same |
+| cases | `ansi_cp_acp_roundtrip_non_ascii` | `SELECT [café], 'naïve €' FROM t` ↦ same |
+| cases | `bracket_subscript_array_literal` | `SELECT ARRAY[1,2] FROM t` ↦ same |
+| cases | `bracket_subscript_index` | `SELECT arr[1] FROM t` ↦ same |
+| cases | `bracket_subscript_string_key` | `SELECT m['k'] FROM t` ↦ same |
+| cases | `bracket_subscript_nested` | `SELECT ARRAY[arr[1]] FROM t` ↦ same |
+| cases | `bracket_identifier_and_subscript` | `SELECT [a], ARRAY[1,2] FROM [t]` ↦ same |
 | ansi_cases | `already_normalized_ansi_preserved` | `SELECT "a", "b""c", 'it''s' FROM "t" -- [note]\n/* block */ WHERE x = ?` ↦ same |
-| ansi_cases | `bracket_rewrite_output_is_idempotent` | `SELECT "a""b", "c" FROM "t"` ↦ same |
+| ansi_cases | `bracket_quoted_output_is_idempotent` | `SELECT "a""b", "c" FROM "t"` ↦ same |
 | ansi_cases | `bracket_embedded_quote_output_is_idempotent` | `SELECT "a""b" FROM "t"` ↦ same |
-| wide_cases | `wide_bracket_identifier_and_marker` | `SELECT [col], ? FROM [t]` ↦ `SELECT "col", ? FROM "t"` |
+| wide_cases | `wide_bracket_identifier_and_marker` | `SELECT [col], ? FROM [t]` ↦ same |
 | wide_cases | `wide_lone_surrogate_in_text_preserved` | `SELECT <D800> AS c FROM t` ↦ same |
-| wide_cases | `wide_lone_surrogate_in_bracket_identifier` | `SELECT [<D800>a] FROM t` ↦ `SELECT "<D800>a" FROM t` |
+| wide_cases | `wide_lone_surrogate_in_bracket_identifier` | `SELECT [<D800>a] FROM t` ↦ same |
 
 `<D800>` denotes the single code unit `0xD800` (decimal 55296) in a
 `wide_cases` array; it is not a character and never appears in a JSON string.
@@ -1208,10 +1219,12 @@ The drift guard reads a sibling group, `fixtures.pairs`, in
 ```
 
 The group stays a sibling so the host tests that index `engine` and
-`mappings` ignore it. It holds 37 pairs: 3 `golden.*`, 22 `replay.*`, and 12
-`direct-query.*`. Each mock fixture has exactly one pair. The two bracket-alias
-catalog pairs and the six rewritten DirectQuery fragments carry a `raw` that
-differs from `normalized`; the rest store both explicitly with equal text.
+`mappings` ignore it. It holds 44 pairs: 9 `golden.*`, 23 `replay.*`, and 12
+`direct-query.*`. Each mock fixture has exactly one pair. Four pairs carry a
+`raw` that differs from `normalized`: three DirectQuery fragments (the
+`{fn convert(...)}` ones) and `golden.scalar_edge_values` (`{ts ...}` →
+`TIMESTAMP ...`); the rest, including the two bracket-alias catalog pairs,
+store both explicitly with equal text.
 
 One DirectQuery fragment is a region, not a standalone statement:
 `direct-query.created_at_count_projection` (`select top 1000001 "created_at",
@@ -1224,21 +1237,23 @@ pair's `normalized` is the literal `normalize_units(raw)` output.
 
 ### Audit of every exact-text SQL match
 
-`GOLDEN_CASES` (3) and `REPLAY_CASES` (22): 23 texts are host-normalizer fixed
-points and stay byte-identical. The two aliased IRD cases rewrite the bracketed
-identifier only:
+`GOLDEN_CASES` (9) and `REPLAY_CASES` (25, of which 23 are paired and 2 are
+`PASSTHROUGH_CATALOG`): all 34 texts are host-normalizer fixed points and stay
+byte-identical. The two aliased IRD cases leave the bracketed identifier
+unchanged (ADR 0043):
 
-- `replay.ird_alias_bmp_and_astral` — `select name as [café😀] ...` ↦
-  `select name as "café😀" ...`.
-- `replay.ird_alias_astral_first` — `select name as [😀ab] ...` ↦
-  `select name as "😀ab" ...`.
+- `replay.ird_alias_bmp_and_astral` — `select name as [café😀] ...` is a fixed
+  point.
+- `replay.ird_alias_astral_first` — `select name as [😀ab] ...` is a fixed
+  point.
 
-DirectQuery (9 cases, 12 distinct fragments): six rewrite and six stay
+DirectQuery (9 cases, 12 distinct fragments): three rewrite and nine stay
 identical. The rewritten ones are the two `sum({ fn convert("quantity",
-sql_float) })` fragments, the two whole-`TOP` fragments, the `created-at-count`
-projection fragment, and the `{ fn convert(count(distinct(...)), sql_float) }`
-fragment. The identity ones are `sum("revenue") as "c1"`, the rating and
-created-at filters, the created-at `group by`, and the two `from` fragments.
+sql_float) })` fragments and the `{ fn convert(count(distinct(...)),
+sql_float) }` fragment. The identity ones are `sum("revenue") as "c1"`, the
+rating and created-at filters, the created-at `group by`, the two `from`
+fragments, the two whole-`TOP` fragments, and the `created-at-count` projection
+fragment.
 
 Special-cased strings in the mock are already fixed points and need no rekey:
 `set nocount on`, `select n from many_rows`, `select cast(null as int) as
@@ -1252,9 +1267,10 @@ selects, and the DirectQuery parameter substitution. None contains a plain
 The captured baselines need no text edit: the function replay's two
 `SQLNativeSql`/`W` inputs contain an escape but their scenarios match only
 `return` (the `result.text` field is not asserted), and the one prepared
-`[name?column]` statement also matches only `return`; its prepare still
+statement (the frozen capture has `[name?column]`; the scenario source now uses
+`"name?column"`) also matches only `return`; its prepare still
 succeeds because the mock models no metadata for it. The two bracketed IRD
-executes are the rekeyed `REPLAY_CASES` entries.
+executes are unchanged `REPLAY_CASES` entries.
 
 ### Tests (one line each)
 
@@ -1262,11 +1278,11 @@ All new or changed tests are `#[cfg(test)]` unit tests in
 `test-harness/src/bin/mock_sidecar.rs` unless named otherwise. Each is green
 once the coder lands the changes below.
 
-- `fixture_pairs_are_unique_and_referenced` - the pair table parses; names are unique; `raw`/`normalized` are non-empty; the counts are 3 `golden.`, 22 `replay.`, 12 `direct-query.` (37 total); the catalog and fragment tests below assert every pair is referenced, so no orphan pair survives.
+- `fixture_pairs_are_unique_and_referenced` - the pair table parses; names are unique; `raw`/`normalized` are non-empty; the counts are 9 `golden.`, 23 `replay.`, 12 `direct-query.` (44 total); the catalog and fragment tests below assert every pair is referenced, so no orphan pair survives.
 - `fixture_pairs_are_host_normalizer_output` - for every pair, `normalize_units(&pair.raw.encode_utf16().collect::<Vec<_>>())` equals `pair.normalized.encode_utf16().collect::<Vec<_>>()`, except `direct-query.created_at_count_projection`, for which `raw.replacen("select top 1000001 ", "select ", 1)` equals `normalized`. A failure names the pair. This is the proof that no `normalized` text was guessed.
-- `mock_catalog_matches_the_pair_normalized_text` - for `GOLDEN_CASES` (prefix `golden.`) and `REPLAY_CASES` (prefix `replay.`), the pair count equals the case count (3 and 22); each case has exactly one pair whose `normalized` equals `case.sql` byte for byte with the matching prefix; and `normalize_units(case.sql)` equals `case.sql` (the fixture is already host output, so a stale bracket or escape fails).
+- `mock_catalog_matches_the_pair_normalized_text` - for `GOLDEN_CASES` (prefix `golden.`) and `REPLAY_CASES` (prefix `replay.`), the pair count equals the paired case count (9 and 23; the 2 `PASSTHROUGH_CATALOG` cases have no pair); each case has exactly one pair whose `normalized` equals `case.sql` byte for byte with the matching prefix; and `normalize_units(case.sql)` equals `case.sql` (the fixture is already host output, so a stale bracket or escape fails).
 - `direct_query_fragments_match_the_pair_normalized_text` - the `direct-query.` pair count is 12; each `contains` fragment equals exactly one pair's `normalized` byte for byte; the number of distinct fragments is 12 and the number of referenced pairs is 12; and `normalize_units(fragment)` equals `fragment` for every fragment (no raw construct can hide in a fragment).
-- `direct_query_cases_route_normalized_text` - replaces the existing routing test's raw inputs with the normalized `sum(...)`/`CAST(...)` text and asserts the rating-filtered → created-at-filtered → unfiltered order; a raw `select top ...` or `{ fn convert ... }` query returns `None`, proving there is no raw fallback.
+- `direct_query_cases_route_normalized_text` - routes the normalized `sum(...)`/`convert(...)` text and asserts the rating-filtered → created-at-filtered → unfiltered order; a normalized `select top 501 ...` routes to `country-group` and `sum(convert(...))` routes to `join-quantity` (TOP and the unwrapped escape stay in the normalized text).
 - `sidecar_capabilities` (`test-harness/tests/sidecar_capabilities.rs`) - a fresh `SidecarConfig` reports an empty `unimplemented_functions`; `set_unimplemented_functions(&["SQLColumns", "SQLGetData"])` reports those two; `set_unimplemented_functions(&[])` reports empty. The `supports_normalized_sql` accessor and control are removed, and no dialect branch remains.
 - The six capability-absent ABI tests listed in "Host wiring" are deleted; no replacement expectation is added. The other mock-backed ABI statements (`SELECT 1`, `select customer_id ...`) are normalizer fixed points and stay unchanged.
 
@@ -1277,7 +1293,7 @@ calls. "Same" means the normalized text is byte-identical to the raw text (the
 pair table still stores both explicitly). Pair names are keys in
 `fixtures.pairs`.
 
-**Mock catalogs (`GOLDEN_CASES` / `REPLAY_CASES`, 25 cases).**
+**Mock catalogs (`GOLDEN_CASES` / `REPLAY_CASES`, 34 cases).**
 
 | Pair | Fixture | Raw text | Normalized text |
 |---|---|---|---|
@@ -1292,8 +1308,8 @@ pair table still stores both explicitly). Pair names are keys in
 | `replay.country` | `REPLAY_CASES[5]` | `select country from customers order by customer_id` | Same |
 | `replay.revenue` | `REPLAY_CASES[6]` | `select revenue from orders order by order_id` | Same |
 | `replay.created_at_active_rating` | `REPLAY_CASES[7]` | `select created_at, active, rating from customers order by customer_id` | Same |
-| `replay.ird_alias_bmp_and_astral` | `REPLAY_CASES[8]` | `select name as [café😀] from customers where 1 = 0` | `select name as "café😀" from customers where 1 = 0` |
-| `replay.ird_alias_astral_first` | `REPLAY_CASES[9]` | `select name as [😀ab] from customers where 1 = 0` | `select name as "😀ab" from customers where 1 = 0` |
+| `replay.ird_alias_bmp_and_astral` | `REPLAY_CASES[8]` | `select name as [café😀] from customers where 1 = 0` | Same |
+| `replay.ird_alias_astral_first` | `REPLAY_CASES[9]` | `select name as [😀ab] from customers where 1 = 0` | Same |
 | `replay.binary_value` | `REPLAY_CASES[10]` | `select cast(0x0001ff as varbinary(3)) as bin_value` | Same |
 | `replay.guid_value` | `REPLAY_CASES[11]` | `select cast('6f9619ff-8b86-d011-b42d-00c04fc964ff' as uniqueidentifier) as guid_value` | Same |
 | `replay.numeric_text` | `REPLAY_CASES[12]` | `select cast('1234.56' as varchar(20)) as num_text` | Same |
@@ -1306,6 +1322,12 @@ pair table still stores both explicitly). Pair names are keys in
 | `replay.interval_year_text_invalid` | `REPLAY_CASES[19]` | `select 'INTERVAL ''abc'' YEAR' as iv_text` | Same |
 | `replay.interval_columns` | `REPLAY_CASES[20]` | the 13-column `select 'INTERVAL ''63'' YEAR' as c1, … as c13` case in the pair table | Same |
 | `replay.unnamed_expression` | `REPLAY_CASES[21]` | `select 1 + 1` | Same |
+
+The table is partial: it lists 25 of the 34 cases. The other 9 are identity
+pairs: `golden.empty_result`, `golden.many_rows`, `golden.scalar_edge_values`
+(`{ts ...}` → `TIMESTAMP ...`), `golden.unicode_wchar`, `golden.wide_text`,
+`golden.longvarchar_20kb`, `replay.date`, `replay.time`, and
+`replay.time_fraction`.
 
 **DirectQuery fragments (`direct-query-cases.json`, 9 cases and 12 distinct
 fragments).** The `contains` list stores the normalized text below; the mock's

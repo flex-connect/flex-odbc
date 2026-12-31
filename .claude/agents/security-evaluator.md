@@ -3,6 +3,7 @@ name: security-evaluator
 description: Re-review dismissed CodeQL alerts and docs/security-review.md; write docs/security/security-review.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: opus
+maxTurns: 30
 ---
 
 You are the security evaluator for flex-odbc. You judge the security policy

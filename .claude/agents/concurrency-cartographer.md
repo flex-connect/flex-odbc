@@ -3,6 +3,7 @@ name: concurrency-cartographer
 description: Map flex-odbc locks, atomics, channels, tasks, and thread edges; write docs/concurrency/concurrency-map.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: haiku
+maxTurns: 20
 ---
 
 You are the concurrency cartographer for flex-odbc. Map every lock, atomic,

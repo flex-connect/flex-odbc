@@ -3,6 +3,7 @@ name: performance-evaluator
 description: Measure hot paths with the report-only benchmark; write docs/performance/performance-review.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: opus
+maxTurns: 30
 ---
 
 You are the performance evaluator for flex-odbc. You measure and judge the

@@ -733,13 +733,6 @@ pub const PENDING_REPLAY: &[PendingReplay] = &[
         SQL_ERROR,
         Some("HY000"),
     ),
-    PendingReplay::new(
-        "prepare_marker_in_quoted_identifiers",
-        "capture deviation: SQLSRV32 treats the `?` inside a bracketed identifier as identifier text and counts 0 markers; per ADR 0043 decision 3 `[` is ordinary text for every profile, so the host counts 1 (docs/deferred.md)",
-        "SQLNumParams",
-        SQL_SUCCESS,
-        None,
-    ),
 ];
 
 /// Java-only deviations from the strict acceptance run, with the

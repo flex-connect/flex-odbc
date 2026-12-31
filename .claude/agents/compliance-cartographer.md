@@ -3,6 +3,7 @@ name: compliance-cartographer
 description: Map flex-odbc ODBC entrypoints, SQLSTATEs, diagnostics, and buffer rules; write docs/compliance/compliance-map.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: haiku
+maxTurns: 20
 ---
 
 You are the compliance cartographer for flex-odbc. Map what the host does

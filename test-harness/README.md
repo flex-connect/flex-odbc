@@ -130,10 +130,10 @@ query tier, and the parameter tier.
   unreadable, empty, and comment-only files are usage errors naming
   `--setup-sql`. Statements split on top-level `;` outside single-quoted
   literals (`''` escapes a quote), double-quoted identifiers (`""` escapes a
-  quote), bracketed identifiers, `--` line comments, and `/* ... */` block
-  comments; comments inside a statement stay verbatim, empty or comment-only
-  segments are skipped, and an unterminated construct swallows the rest of the
-  text. Execution connects with the resolved queries connection string
+  quote), `--` line comments, and `/* ... */` block comments; `[` and `]` are
+  ordinary text, so a `;` inside `[...]` splits; comments inside a statement
+  stay verbatim, empty or comment-only segments are skipped, and an
+  unterminated construct swallows the rest of the text. Execution connects with the resolved queries connection string
   (`selection.connections.queries`, including `--queries-connection-string`,
   base, environment, and `--user-dsn`), runs each statement with ANSI
   `SQLExecDirect` and `SQL_NTS` (accepting `SQL_SUCCESS`,

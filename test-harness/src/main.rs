@@ -607,9 +607,10 @@ with one it starts each command once as a gRPC server.
                        driver/server iteration after the lifecycle and replay
                        and before the query or parameter tier, using the
                        resolved queries connection string. Split on top-level
-                       semicolons; single-quoted literals, double-quoted and
-                       bracketed identifiers, and -- and /* */ comments do not
-                       split. Requires a query- or parameter-bearing run and is
+                       semicolons; single-quoted literals, double-quoted
+                       identifiers, and -- and /* */ comments do not split;
+                       brackets are ordinary text. Requires a query- or
+                       parameter-bearing run and is
                        rejected with --dm. A missing, unreadable, empty, or
                        comment-only file is a usage error naming --setup-sql.
                        Prints SUMMARY tier=setup passed=<n> failed=<0|1>.

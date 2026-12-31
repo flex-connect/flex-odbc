@@ -434,9 +434,13 @@ function Invoke-SelfTest {
         if ($guide -notmatch 'docs/agent-changes/reviewer-readonly-hooks\.md') {
             $w11Issues += 'guide does not reference docs/agent-changes/reviewer-readonly-hooks.md'
         }
+        $hookPath = Join-Path $RepoRoot '.claude/hooks/block-reviewer-writes.mjs'
+        if (-not (Test-Path -LiteralPath $hookPath -PathType Leaf)) {
+            $w11Issues += 'block-reviewer-writes.mjs hook is missing'
+        }
         $hookPending = @($units | Where-Object { $_ -match 'block-reviewer-writes\.mjs' -and $_ -match $pendingPattern })
-        if ($hookPending.Count -eq 0) {
-            $w11Issues += 'guide does not describe the block-reviewer-writes.mjs hook as pending the operator-applied drafts'
+        if ($hookPending.Count -gt 0) {
+            $w11Issues += 'guide still describes the block-reviewer-writes.mjs hook as pending the operator-applied draft'
         }
         $rolePending = @($units | Where-Object { $_ -match 'second-family-reviewer' -and $_ -match $pendingPattern })
         if ($rolePending.Count -eq 0) {
@@ -452,9 +456,6 @@ function Invoke-SelfTest {
         }
         if ($guide -match '`\.claude/agents/second-family-reviewer\.md`') {
             $w11Issues += 'guide backticks nonexistent path .claude/agents/second-family-reviewer.md'
-        }
-        if ($guide -match '`\.claude/hooks/block-reviewer-writes\.mjs`') {
-            $w11Issues += 'guide backticks nonexistent path .claude/hooks/block-reviewer-writes.mjs'
         }
     }
     Assert-Case 'w11-pending-drafts' ($w11Issues.Count -eq 0) ($w11Issues -join '; ')

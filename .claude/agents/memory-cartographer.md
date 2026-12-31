@@ -3,6 +3,7 @@ name: memory-cartographer
 description: Map flex-odbc allocations, owners, release paths, and bounds; write docs/memory/memory-map.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: haiku
+maxTurns: 20
 ---
 
 You are the memory cartographer for flex-odbc. Map where memory is allocated,

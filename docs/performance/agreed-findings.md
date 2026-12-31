@@ -506,10 +506,13 @@ scope, and the governing ADR/contract constraint.
   artifact, and passes `-Dll artifacts\flex_odbc_test.dll` to the mock run
   instead of building the test DLL itself, so the cache `build` saves for the
   same commit is visible to the restore. Stage 2
-  landed in #980/#984; Stage 3 remains open: collect 20 consecutive green
-  enforced runs across at least two runner images, then the owner decision for
-  required-check promotion (including the grill notes' open questions on
-  recording the runner image and requiring a demonstrated regression catch).
+  landed in #980/#984; Stage 3 landed 2026-12-31 by owner decision
+  (`DEF-2026-12-24-perf-ci-stage2-compare-enforce`): `Performance benchmark` is
+  a required status check on `main` after 20+ consecutive green enforced runs
+  since Stage 2; the machine tag records `os_build`/`cpu`, not the runner
+  image, so the two-runner-image condition was not separately verifiable, and
+  the owner did not require a runner-image tag key or a demonstrated regression
+  catch (grill G15 resolved).
   Spec: `docs/test-specs/phase-0/perf-ci-per-push.md`.
 - **Re-verified (2026-12-26):** fixed. `.github/workflows/ci.yml:969`
   `Performance benchmark`; `:1031` local `-Compare -Enforce -RequireMatch`;
@@ -1414,8 +1417,17 @@ scope, and the governing ADR/contract constraint.
 - **Category:** handles, locks, and runtime. **Owning area:**
   `crates/flex-odbc-server/src/service.rs`.
 - **Source:** Grok review reconciliation (2026-12-27), Grok Minor 9.
-- **Measurement:** unmeasured / operator-run; server-side time is out of scope
-  for the host benchmark (U-5).
+- **Measurement:** measured (2026-12-31, task `P25`):
+  `cargo test -p flex-odbc-server --lib p25_measures_blocking_pool_dispatch_cost -- --nocapture --test-threads=1`,
+  debug profile, 2000 iterations, median of three consecutive runs: dispatch
+  p50 **5,500 ns** / p95 **35,000 ns** (p50 runs 33,600 / 5,500 / 5,000;
+  p95 runs 808,600 / 35,000 / 28,700); handler-only p50 **300 ns** (p95
+  400 ns); bare `spawn_blocking` p50 **2,300 ns** / p95 **13,800 ns** (p50
+  runs 14,200 / 2,300 / 2,200; p95 runs 425,600 / 13,800 / 2,600). Against
+  `mock.execute` release baseline p50 817,500 ns / p95 908,900 ns and debug
+  audit p50 808,200 ns / p95 1,429,000 ns: dispatch p50 is **~0.7%** of both
+  p50s; dispatch p95 is **~3.9%** of the release p95 and **~2.4%** of the
+  debug audit p95.
 - **Code evidence:** `tokio::task::spawn_blocking`
   (`crates/flex-odbc-server/src/service.rs:175`) plus a oneshot channel per
   call (`:168`).
@@ -1435,6 +1447,10 @@ scope, and the governing ADR/contract constraint.
   worker would block it, and a dedicated worker pool is not a low-effort
   change. Server-side effect is unmeasured (U-5). **Status:** open —
   enhancement finding.
+- **Status.** measured (2026-12-31, task `P25`): no change — the dispatch
+  cost is ~0.7% of `mock.execute` p50; `spawn_blocking` keeps the async
+  runtime free for synchronous handlers; a dedicated worker pool is not
+  justified.
 
 ## Disputed — human decision required
 

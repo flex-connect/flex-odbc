@@ -3,6 +3,7 @@ name: concurrency-evaluator
 description: Verify concurrency and thread-safety findings; write docs/concurrency/concurrency-review.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: opus
+maxTurns: 30
 ---
 
 You are the concurrency evaluator for flex-odbc. You judge deadlocks, races,

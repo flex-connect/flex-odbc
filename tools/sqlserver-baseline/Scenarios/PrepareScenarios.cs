@@ -190,12 +190,15 @@ internal static partial class Scenarios
         }),
         new("prepare_marker_in_quoted_identifiers", 0, "flex", "portable", context =>
         {
-            // Question marks inside a double-quoted identifier and a bracketed
-            // identifier are identifier text, not markers: the count is 0.
+            // Question marks inside double-quoted identifiers are identifier
+            // text, not markers: the count is 0. Captured SQL is ANSI/ODBC, so
+            // the scenario uses `"name?column"`, not SQL Server's `[name?column]`.
+            // Re-captured 2026-12-31: the baseline record now carries this ANSI
+            // SQL (ADR 0043); the earlier capture still had `[name?column]`.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.Prepare(
                 stmt,
-                "select customer_id as \"id?column\", name as [name?column] "
+                "select customer_id as \"id?column\", name as \"name?column\" "
                 + "from customers where customer_id = 1");
             context.NumParams(stmt, out _);
             context.DescribeParam(stmt, 1, out _, ["return", "sql_state"]);

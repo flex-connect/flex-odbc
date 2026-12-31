@@ -96,7 +96,7 @@ function Get-EventLogFields([string]$Event, $Task = $null, [string]$Detail = '')
         'operator-fixed' { return [pscustomobject]@{ Actor = 'operator'; Stage = 'ready' } }
         'architect-blocked' { return [pscustomobject]@{ Actor = 'architect'; Stage = 'blocked' } }
         { $_ -in @('tooling-fix-queued', 'tooling-fix-merged') } { return [pscustomobject]@{ Actor = 'runner'; Stage = 'tooling' } }
-        { $_ -in @('pr-conflict', 'pr-conflict-unverified', 'pr-repair', 'pr-followup', 'branch-updated', 'tip-replayed') } { return [pscustomobject]@{ Actor = 'runner'; Stage = 'pr' } }
+        { $_ -in @('pr-conflict', 'pr-conflict-unverified', 'pr-repair', 'pr-followup', 'pr-link', 'branch-updated', 'tip-replayed') } { return [pscustomobject]@{ Actor = 'runner'; Stage = 'pr' } }
         'rebalanced' { return [pscustomobject]@{ Actor = 'runner'; Stage = 'lane' } }
         default { return [pscustomobject]@{ Actor = 'runner'; Stage = $Event } }
     }

@@ -2,7 +2,11 @@
 
 - Targets: `.claude/settings.json`, new `.claude/hooks/block-reviewer-writes.mjs`,
   `.claude/agents/task-reviewer.md`, `.claude/agents/task-pr-watcher.md`.
-- Status: open (operator-applied). A lane cannot write `.claude/**`.
+- Status: applied 2026-12-31 (PR #1191, `ca2a4bb1`): sections 1-4 applied
+  (`block-reviewer-writes.mjs` installed, `task-reviewer.md` carries the hook
+  sentence, `task-pr-watcher` has `tools: Read, Grep` and the no-shell body).
+  Section 5 (alternative) was not taken. The sections below are the proposal as
+  written, not the current tree.
 - Contract: `docs/workflow/agreed-findings.md` G7-22;
   `.claude/agents/task-reviewer.md:4`,
   `.claude/agents/task-pr-watcher.md:4`, `docs/ai-assisted-development.md`

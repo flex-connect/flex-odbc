@@ -80,9 +80,9 @@ fn begin_data_at_execution(
 /// Enforce the reference's fewer-bound-than-markers `07002` rule locally before
 /// any round trip.
 ///
-/// The marker count comes from the normalized query under the connection's
-/// `ScanRules` — the same scan `SQLNumParams` uses, skipping literals, quoted
-/// and bracketed identifiers, and comments. The bound count is the number of
+/// The marker count comes from the normalized query — the same scan
+/// `SQLNumParams` uses, skipping literals, double-quoted identifiers, and
+/// comments. The bound count is the number of
 /// distinct APD parameter numbers, counting every kind: input, input/output,
 /// output-only, and data-at-execution. Only the fewer-bound direction is
 /// host-local; the greater-than, ordering, and contiguity checks stay
@@ -90,15 +90,13 @@ fn begin_data_at_execution(
 /// no request is sent, and a parameter array records the processed count as 0
 /// with no status entries (a pre-execution error).
 fn check_bound_parameter_count(
-    dbc: &handles::Connection,
     stmt: &handles::Statement,
     query: Option<&str>,
     bindings: &[(usize, ParameterBinding)],
     array: Option<&array::ArrayExecution>,
 ) -> Option<SQLRETURN> {
     let query = query?;
-    let rules = dbc.normalizer().scan_rules();
-    if !parameters::fewer_bindings_than_markers(query, bindings.len(), &rules) {
+    if !parameters::fewer_bindings_than_markers(query, bindings.len()) {
         return None;
     }
     if let Some(execution) = array {
@@ -185,7 +183,7 @@ fn prepare_exec_direct(
     // Fewer bound parameters than markers is 07002 before the data-at-execution
     // branch and before any value conversion or request.
     if let Some(return_code) =
-        check_bound_parameter_count(dbc, stmt, Some(&query), &bindings, array.as_ref())
+        check_bound_parameter_count(stmt, Some(&query), &bindings, array.as_ref())
     {
         return Err(return_code);
     }
@@ -1237,13 +1235,9 @@ fn prepare_execute(
     // Fewer bound parameters than markers is 07002 before the data-at-execution
     // branch and before any value conversion or request.
     let prepared_query = stmt.prepared_query();
-    if let Some(return_code) = check_bound_parameter_count(
-        dbc,
-        stmt,
-        prepared_query.as_deref(),
-        &bindings,
-        array.as_ref(),
-    ) {
+    if let Some(return_code) =
+        check_bound_parameter_count(stmt, prepared_query.as_deref(), &bindings, array.as_ref())
+    {
         return Err(return_code);
     }
     let has_output = bindings
@@ -2845,8 +2839,8 @@ fn decimal_digits_is_mapped(parameter_type: SQLSMALLINT) -> bool {
 /// Report the number of parameter markers in the statement's prepared SQL.
 ///
 /// The host counts the `?` markers in the text it prepared, skipping literals,
-/// quoted and bracketed identifiers, and comments; bindings do not change the
-/// count. A statement that has not completed a successful prepare is
+/// double-quoted identifiers, and comments (`[` is ordinary text); bindings do
+/// not change the count. A statement that has not completed a successful prepare is
 /// `SQL_ERROR`/`HY010`. A stale handle or disconnected connection is
 /// `SQL_INVALID_HANDLE`, and a null `ParameterCountPtr` is guarded.
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
@@ -2860,8 +2854,7 @@ pub unsafe extern "system" fn SQLNumParams(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(StmtCtx { stmt, dbc, .. }) = StmtCtx::resolve_connected(statement_handle)
-                else {
+                let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve_connected(statement_handle) else {
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
@@ -2879,12 +2872,10 @@ pub unsafe extern "system" fn SQLNumParams(
                 }
 
                 if !parameter_count_ptr.is_null() {
-                    let rules = dbc.normalizer().scan_rules();
                     // SAFETY: the caller supplies a writable SQLSMALLINT output buffer.
                     unsafe {
                         parameter_count_ptr.write_unaligned(parameters::prepared_parameter_count(
                             stmt.prepared_query().as_deref(),
-                            &rules,
                         ));
                     }
                 }

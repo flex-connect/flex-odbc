@@ -2,7 +2,7 @@
 id: DP3
 kind: issue
 state: resolved
-status_text: resolved (2026-12-29, task DP3)
+status_text: resolved (2026-12-29, task DP3, PR #1086)
 title: `setup_engine/dialog.rs` is a 7,409-line god module mixing dialog model, Win32 adapter, and test hooks
 date: 2026-12-27
 track: design-patterns
@@ -13,7 +13,7 @@ evidence: `sdk/src/setup_engine/dialog.rs`
 action: Split into `dialog/mod.rs` (model), `dialog/win32.rs` (Win32 adapter), and keep the test hooks behind `#[cfg(test)]` in the adapter; add a `large_file_splits.rs` guard.
 source: docs/design-patterns/agreed-findings.md
 plan: PT-23
-updated: 2026-12-29
+updated: 2026-12-31
 ---
 
 - **Evidence.** `sdk/src/setup_engine/dialog.rs` is 7,409 lines total;
@@ -40,6 +40,7 @@ updated: 2026-12-29
   finding, Medium) and L11 (same file over the 3,000-line budget). Grok cites
   `mod win32` at `:1130-5834`; at HEAD the file is 7,409 lines with the test
   module at `:5834`.
+- PR: #1086
 - Resolved (2026-12-29, task DP3): split `sdk/src/setup_engine/dialog.rs` into
   `dialog/mod.rs` (window-free model), `dialog/win32.rs` (Win32 adapter with
   the test hooks behind `#[cfg(test)]`), `dialog/tests.rs` (model tests), and

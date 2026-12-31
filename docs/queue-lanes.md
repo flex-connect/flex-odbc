@@ -527,15 +527,14 @@ agent to top up only that lane with at most `-Count` add operations (default
 `2`), and refuses a proposal that names another lane or carries an update or a
 remove. The queue monitor's refill pass runs it this way.
 
-`-StrategyPath <path>` or `-StrategyText <text>` adds an operator refill
-strategy to the prompt: the wrapper trims it, caps it at 4000 characters
-(marking a truncated strategy), and inserts an `Operator refill strategy`
-section after the feeder line. `-StrategyText` takes precedence over
-`-StrategyPath`. The strategy is advisory — the lane, count, schema, and safety
-rules still bind, and a missing or blank strategy adds no section. The wrapper
-logs `strategy <hash>` (the first 8 hex characters of the SHA-256 of the full
-trimmed text) in its `proposal written` line, or `strategy none` when a
-strategy argument was given but was blank or the file was missing.
+`-StrategyText <text>` adds an operator refill strategy to the prompt: the
+wrapper trims it, caps it at 4000 characters (marking a truncated strategy),
+and inserts an `Operator refill strategy` section after the feeder line. No
+strategy file is read. The strategy is advisory — the lane, count, schema, and
+safety rules still bind, and a blank strategy adds no section. The wrapper logs
+`strategy <hash>` (the first 8 hex characters of the SHA-256 of the full
+trimmed text) in its `proposal written` line, or `strategy none` when
+`-StrategyText` was given but was blank.
 
 ### Backlog audit (grooming)
 
@@ -825,7 +824,8 @@ against the diff, tests, and closure.
 Closing the parent closes every sub-item: the PR sets each item's `state` to
 `resolved` or `wontfix`, updates `status_text`, adds a `- Resolved` bullet, and
 regenerates the views with `.\scripts\update-tracking.ps1`. The parent item
-(the task id) is closed the same way. `scripts/check-tracking.ps1` makes a done
+(the task id) is closed the same way. The runner records the `- PR:` link in
+the closed items after it opens the PR. `scripts/check-tracking.ps1` makes a done
 task whose `closes` entry is still non-terminal an error, and a `closes` entry
 that is not a tracking item id an error. If a sub-item is explicitly excluded
 during implementation, remove it from the parent before `reviewed` with
@@ -840,12 +840,14 @@ as rows.
 
 ### Script self-tests
 
-The CI job `scripts_selftest` (name `Script self-tests`, `windows-latest`,
-PowerShell 7) runs when the `changes` job reports `scripts=true`: a pull
-request or push that touches `scripts/*`, and the weekly schedule. It discovers
+The CI jobs `queue_runner_selftest` (name `Queue runner self-tests`) and
+`scripts_selftest` (name `Script self-tests`, kept as a required check) run
+in parallel on `windows-latest` with PowerShell 7 when the `changes` job
+reports `scripts=true`: a pull request or push that touches `scripts/*`, and
+the weekly schedule. `queue_runner_selftest` discovers
 every `-SelfTest*` switch declared in `scripts/queue-runner.ps1`'s param block
 (including `-SelfTestSplit`) and requires `-SelfTestFixtureFreeze` among them,
-then runs
+then runs every switch. `scripts_selftest` runs
 `scripts/test.ps1 -SelfTestJobTimeout`, `scripts/queue-proposer.ps1 -SelfTest`,
 `scripts/queue-control.ps1 -SelfTest`, `scripts/check-fixture-freeze.ps1
 -SelfTest`, `scripts/pr-state.ps1 -SelfTest`,
@@ -857,7 +859,8 @@ file sets `Severity = @('Error','Warning')` and lists each excluded rule with
 a reason comment. The job must return no analyzer findings.
 
 `scripts_selftest` is a required check on `main`, added to branch protection
-after its first green run. The local gate does not run these self-tests; run
+after its first green run. The local gate runs the same queue-runner and
+script self-tests; run
 the commands in `docs/ai-assisted-development.md` §10.2 or the job's list
 directly.
 
@@ -1108,10 +1111,10 @@ restart writes a `triage` event with the reason and keeps the existing behavior:
 
 After the PR is submitted, the runner starts `task-architect` in follow-up mode
 with the PR number, the task record, the last CI conclusion, and a bounded
-failed-CI excerpt. The follow-up is capped at 10 minutes. The architect spawns
-`task-pr-watcher`, a read-only leaf that runs `scripts/pr-state.ps1` once
-(and `gh pr diff --name-only` only when asked for changed paths),
-and returns strict JSON:
+failed-CI excerpt. The follow-up is capped at 10 minutes. The architect runs
+`scripts/pr-state.ps1` once (and `gh pr diff --name-only` only when asked for
+changed paths), spawns `task-pr-watcher`, a read-only leaf with no shell, and
+passes it that output; the watcher returns strict JSON:
 
 ```json
 {"action":"merge|pending|repair|blocked|escalate",
@@ -1157,10 +1160,9 @@ State precedence is `merged > closed > conflict > failed > pending > green`.
 terminal state (`green`, `failed`, `conflict`, `closed`, `merged`), `3` when
 the budget expires while checks are still pending, `1` when `gh` fails or its
 output cannot be parsed, and `2` for invalid arguments. Exit code `3` still
-prints the pending JSON line. `task-pr-watcher` runs the helper once and
-returns that JSON. If a later operator change removes the watcher's shell
-(`docs/agent-changes/reviewer-readonly-hooks.md`), the architect runs the
-helper and passes the JSON instead.
+prints the pending JSON line. `task-pr-watcher` has no shell
+(`docs/agent-changes/reviewer-readonly-hooks.md`, applied in PR #1191); the
+architect runs the helper once and passes its JSON to the watcher.
 
 ## G3-3 runner reliability
 
@@ -1172,7 +1174,8 @@ batch and do not start another reviewer pass; medium or higher findings, and
 pre-checks concurrently with the Rust build (the test suite runs after the docs
 checks finish), skips the Rust gate for
 a docs-only or scripts-only diff (scripts-only runs the CI script self-tests;
-`-Full` forces the full gate), and reuses a prior green Rust tier when only
+`-Full` forces the full gate), runs the fixture-freeze check among its docs
+checks, and reuses a prior green Rust tier when only
 documentation or scripts changed since that green tree, and logs the reuse.
 The cache `.local/gate-last-green.json` records per-tier results under
 `tiers.rust` (with the top-level fields as a fallback); any Rust-surface path
@@ -1258,6 +1261,11 @@ two guards:
   carries the branch tip as `commit` and is accepted like a `review-fix-done`
   with a `commit`. An unchanged tip, including a recorded commit equal to the
   recorded `tip`, still runs the working-tree status check.
+  A `pr-link` event recorded by the runner after the last `reviewer-start`
+  carries the docs-only commit that records the PR link in the closed tracking
+  items; the branch tip must equal that commit and the recorded `tip` must be
+  an ancestor of it. A later fix commit or catch-up merge on top of it is
+  accepted by the same rules as above.
   A `review-fix-done` or `operator-fixed` before the last `reviewer-start` is
   ignored.
   The reviewer must use `$env:TEMP` for scratch files or clean them up, because
@@ -1291,8 +1299,8 @@ or `tip-replayed`) after the last `reviewer-start`; a manual rebase or amend
 after review has no marker and is not re-recorded. `Sync-DeliveryBranch` records `tip-replayed` and
 `Invoke-Delivery` re-records whenever it reports a replay/fast-forward detail
 (amended-tip replay, `replayed` push state, behind fast-forward). Each
-`fixture-committed` / `fixture_committed` `commit`, `triage-fix` `commit`, and
-`review-fix-done` `commit` that is no longer an ancestor of the branch tip is
+`fixture-committed` / `fixture_committed` `commit`, `triage-fix` `commit`,
+`review-fix-done` `commit`, and `pr-link` `commit` that is no longer an ancestor of the branch tip is
 matched by subject, then by `git patch-id --stable`, against the commits in
 `origin/main..<branch-tip>` and updated to its rewritten counterpart when
 exactly one commit matches. The last
@@ -1700,6 +1708,20 @@ review stays at `implemented` and can never be merged without reaching
 `reviewed`. `queue-control.ps1 -Checkpoint -Stage reviewed` refuses a task that
 has not reached `implemented` (or `reviewed`/`pr_open`), so the architect cannot
 skip the early PR submit by jumping from `fixture_committed` to `reviewed`.
+
+Delivery records the PR link in the tracking items the task closes. The
+architect closes the items before the PR exists and must not add a `- PR:`
+line or a PR number to `status_text`. After the PR is open, `Update-TrackingPrLink`
+adds `- PR: #NNNN` (and `- Task: <id>` for grouped children) to each terminal
+item, appends `PR #NNNN` to `status_text`, sets `updated:`, regenerates the
+views with `update-tracking.ps1`, validates with `check-tracking.ps1 -SkipQueue`,
+and commits `Record PR #NNNN in tracking items` on the task branch before the
+check wait; the runner pushes that commit so the checks run on the final tip.
+A failed update or check restores the files and delivery continues without the
+link. The `pr-link` progress event carries the commit SHA; the reviewer-tree
+guard, catch-up merge, replay map, and amend records accept it. A PR merged
+outside the runner skips delivery; `scripts/backfill-tracking-pr-links.ps1`
+records the link for those items (`-Pr`, `-PrJson`, `-FromQueue`, `-DryRun`).
 
 ## Proposer and architect instructions
 
