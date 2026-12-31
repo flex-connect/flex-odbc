@@ -226,9 +226,9 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   `Perf benchmark tests` step runs it, and made
   `mock_acceptance.rs::fetch_scan_rows` free the statement before
   `SQLDisconnect`. `dll_transport_parity` stays `#[ignore]` and now fails when
-  `FLEX_ODBC_DLL` is unset; CI's `Unit tests` job builds the
-  `test-trust-roots` DLL into `target\test-dll` and runs the parity test with
-  `FLEX_ODBC_DLL` pointed at it.
+  `FLEX_ODBC_DLL` is unset; CI's `Unit tests` job downloads the
+  `flex-odbc-debug-binaries` artifact from `Build (debug)` and runs the parity
+  test with `FLEX_ODBC_DLL` pointed at `flex_odbc_test.dll`.
 
 ### Q8 — low — `Q-ISOLATION` — `code-path` — resolved
 
