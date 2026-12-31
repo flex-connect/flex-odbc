@@ -224,6 +224,7 @@ jobs:
               @('.\scripts\test-dev-bundle.ps1', 'SelfTest'),
               @('.\scripts\check-backlog.ps1', 'SelfTest'),
               @('.\scripts\check-tracking.ps1', 'SelfTest'),
+              @('.\scripts\backfill-tracking-pr-links.ps1', 'SelfTest'),
               @('.\scripts\gate.ps1', 'SelfTest'),
               @('.\scripts\cleanup-local.ps1', 'SelfTest'),
               @('.\scripts\build-sdk.ps1', 'SelfTest'),

@@ -2,7 +2,7 @@
 id: DEF-2026-12-08-sql-driver-odbc-ver-capture-is-03-52-the
 kind: def
 state: resolved
-status_text: resolved (2026-12-24, task sql-documented-deviation-closeout)
+status_text: resolved (2026-12-24, task sql-documented-deviation-closeout, PR #983)
 title: `SQL_DRIVER_ODBC_VER` capture is "03.52"; the host reports "03.50"
 date: 2026-12-08
 track: odbc
@@ -10,7 +10,7 @@ order: 209
 rationale: resolved by task sql-documented-deviation-closeout; reference-first ODBC 3.5 host answers 03.50 (length 5) while the 03.52 capture stays a documented deviation matched by return only
 evidence: `docs/deferred/archive/2026-12.md:4846-4873`, `test-harness/tests/connection_get_info.rs:90`, `sdk/abi-tests/tests/connect.rs:3521`
 source: docs/deferred/archive/2026-12.md
-updated: 2026-12-27
+updated: 2026-12-31
 ---
 
 - Function: SQLGetInfo
@@ -29,6 +29,8 @@ updated: 2026-12-27
   host and no `PENDING_REPLAY` entry is added.
 - Needed: no baseline change; `scripts/build-sdk.ps1` registers
   `DriverODBCVer "03.50"` so the installed driver key mirrors the host value.
+- Task: sql-documented-deviation-closeout
+- PR: #983
 - Resolved (2026-12-24, sql-documented-deviation-closeout): reference-first
   closeout; the reference makes `SQL_DRIVER_ODBC_VER` driver-defined and
   requires 3.8+ only for a driver with C data type extensibility, so the ODBC

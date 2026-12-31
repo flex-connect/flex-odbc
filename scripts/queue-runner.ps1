@@ -431,6 +431,7 @@ $script:RunnerScriptPath = $PSCommandPath
 # '.\.local\queue\tasks.json' outside the repository.
 $QueuePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($QueuePath)
 $script:QueueNumberSet = $PSBoundParameters.ContainsKey('QueueNumber')
+. (Join-Path $PSScriptRoot 'tracking\lib.ps1')
 . (Join-Path $PSScriptRoot 'queue-runner\queue-store.ps1')
 . (Join-Path $PSScriptRoot 'queue-runner\task-state.ps1')
 . (Join-Path $PSScriptRoot 'queue-runner\claude-invoke.ps1')

@@ -13,7 +13,7 @@ evidence: `sdk/src/odbc/connect.rs`, `sdk/src/odbc/result_set.rs`, `sdk/src/odbc
 action: Return `Result<T, OdbcError>` (or a small `ResolveError` for invalid handles) and let `finish` post the diagnostic.
 source: docs/design-patterns/agreed-findings.md
 plan: PT-22
-updated: 2026-12-30
+updated: 2026-12-31
 ---
 
 - **Evidence.** 35 `Result<_, SQLRETURN>` signatures in `sdk/src/odbc` at HEAD
@@ -34,6 +34,7 @@ updated: 2026-12-30
 - **Scope.** One reviewable PR per module family.
 - **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 M3);
   re-verified at HEAD `45489c17`.
+- PR: #1131
 - Resolved (2026-12-30, task DP9, PR #1131): converted the eight connect-family
   functions in `sdk/src/odbc/connect.rs` to `Result<_, OdbcError>`, moved
   diagnostic posting out of their bodies, and posted the converted errors at

@@ -2,13 +2,13 @@
 id: DEF-2026-12-23-sql-attr-metadata-id-all-special-values
 kind: def
 state: resolved
-status_text: resolved (2026-12-24, task sql-attr-metadata-id-async-adr-closeout)
+status_text: resolved (2026-12-24, task sql-attr-metadata-id-async-adr-closeout, PR #962)
 title: `SQL_ATTR_METADATA_ID = SQL_TRUE` vs `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS`/`SQL_ALL_TABLE_TYPES` special values
 date: 2026-12-23
 track: odbc
 order: 16
 source: docs/deferred/archive/2026-12.md
-updated: 2026-12-27
+updated: 2026-12-31
 ---
 
 - Function: SQLTables (with SQLSetStmtAttr/SQLSetConnectAttr SQL_ATTR_METADATA_ID)
@@ -33,6 +33,7 @@ updated: 2026-12-27
   unaffected; the Power BI schema-level empty-string divergence applies only
   under `SQL_FALSE`. No capture or driver behavior blocks on it; the architect
   may confirm or overturn the resolution.
+- PR: #962
 - Resolved (2026-12-24, sql-attr-metadata-id-async-adr-closeout): the architect
   confirmed the recorded flex resolution on 2026-12-24: under `SQL_TRUE`, `%`
   in an identifier argument is literal, so `SQLTables("%", "", "")` returns

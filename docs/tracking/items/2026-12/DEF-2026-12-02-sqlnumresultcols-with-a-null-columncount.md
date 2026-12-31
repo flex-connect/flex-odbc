@@ -2,13 +2,13 @@
 id: DEF-2026-12-02-sqlnumresultcols-with-a-null-columncount
 kind: def
 state: resolved
-status_text: resolved (2026-12-24, task sql-num-result-cols-null-output-policy)
+status_text: resolved (2026-12-24, task sql-num-result-cols-null-output-policy, PR #971)
 title: SQLNumResultCols with a null ColumnCountPtr is undefined
 date: 2026-12-02
 track: odbc
 order: 381
 source: docs/deferred/archive/2026-12.md
-updated: 2026-12-27
+updated: 2026-12-31
 ---
 
 - Function: SQLNumResultCols
@@ -20,6 +20,8 @@ updated: 2026-12-27
   `ColumnCountPtr` untouched rather than inventing an error path.
 - Needed: no behavior change. If a direct-FFI policy is ever wanted, capture it
   below the Driver Manager and pin it in a new scenario.
+- Task: sql-num-result-cols-null-output-policy
+- PR: #971
 - Resolved: the reference is silent on a null `ColumnCountPtr` and lists no
   `HY009`, and both the Driver Manager and the SQL Server driver DLLs return
   `SQL_SUCCESS`, so no ODBC capture can record the policy. The direct-FFI host

@@ -492,7 +492,7 @@ function Get-MonitorReplayRecordedShas($Task) {
         if ($null -eq $entry) { continue }
         $eventName = ''
         if ($entry.PSObject.Properties['event'] -and $null -ne $entry.event) { $eventName = ([string]$entry.event).Trim() }
-        if ($eventName -in @('fixture-committed', 'fixture_committed', 'triage-fix', 'review-fix-done')) {
+        if ($eventName -in @('fixture-committed', 'fixture_committed', 'triage-fix', 'review-fix-done', 'pr-link')) {
             if ($entry.PSObject.Properties['commit']) {
                 $sha = ([string]$entry.commit).Trim()
                 if ($sha) { $shas.Add($sha) }

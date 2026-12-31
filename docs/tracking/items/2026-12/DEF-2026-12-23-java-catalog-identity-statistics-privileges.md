@@ -2,13 +2,13 @@
 id: DEF-2026-12-23-java-catalog-identity-statistics-privileges
 kind: def
 state: resolved
-status_text: resolved (2026-12-24, task sql-attr-metadata-id-async-adr-closeout)
+status_text: resolved (2026-12-24, task sql-attr-metadata-id-async-adr-closeout, PR #962)
 title: Java sample `SQLStatistics`/`SQLSpecialColumns`/`SQLTablePrivileges`/`SQLColumnPrivileges` use a catalog-less identity under `SQL_TRUE` while the mock uses `flex_odbc_test`/`dbo`
 date: 2026-12-23
 track: odbc
 order: 15
 source: docs/deferred/archive/2026-12.md
-updated: 2026-12-27
+updated: 2026-12-31
 ---
 
 - Function: SQLStatistics, SQLSpecialColumns, SQLTablePrivileges, SQLColumnPrivileges (Java sample)
@@ -33,6 +33,7 @@ updated: 2026-12-27
   (either report `flex_odbc_test`/`dbo` and match them under `SQL_TRUE`, or
   record the divergence per catalog); no ODBC entrypoint, host, or replay
   baseline changes. Deferred as a pre-existing Java-sample divergence.
+- PR: #962
 - Resolved (2026-12-24, sql-attr-metadata-id-async-adr-closeout): the Java
   sample's `StatisticsCatalog`, `SpecialColumnsCatalog`,
   `TablePrivilegesCatalog`, and `ColumnPrivilegesCatalog` now match the catalog

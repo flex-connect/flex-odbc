@@ -163,7 +163,7 @@ function Update-TaskAmendRecords($Task, [string]$OldTip, [string]$NewTip) {
     foreach ($entry in @($Task.progress)) {
         if ($null -eq $entry) { continue }
         $eventName = if ($entry.PSObject.Properties['event'] -and $null -ne $entry.event) { ([string]$entry.event).Trim() } else { '' }
-        if ($eventName -in @('fixture-committed', 'fixture_committed', 'review-fix-done', 'triage-fix')) {
+        if ($eventName -in @('fixture-committed', 'fixture_committed', 'review-fix-done', 'triage-fix', 'pr-link')) {
             if ($entry.PSObject.Properties['commit'] -and ([string]$entry.commit).Trim() -eq $OldTip) {
                 $entry.commit = $NewTip
                 $changed = $true

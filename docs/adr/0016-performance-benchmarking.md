@@ -8,7 +8,8 @@
   `docs/test-specs/phase-0/perf-ci-per-push.md`
 - **Amends:** §4, §5, and §8 amended in place by owner decision 2026-12-24
   ([grill notes](0016-performance-benchmarking-grill-notes.md)); §1 and §6
-  amended in place by owner decision 2026-12-29 (Q6)
+  amended in place by owner decision 2026-12-29 (Q6); §5 and §8 amended in
+  place by owner decision 2026-12-31 (Stage 3 promotion)
 - **Wire impact:** none. The benchmark is a test tool. The mock's bench mode
   is a test-only process mode (an environment variable), not a protocol
   change.
@@ -230,8 +231,12 @@ or a systematic CPU-model bias stays regressed and still exits 3. The report
 records `retry: { attempts, phases }` when a retry ran. The tolerance and the
 gate verdict are unchanged.
 
-The CI `perf` job starts non-required and is promoted to a required check only
-after 20 consecutive green enforced runs across at least two runner images.
+The CI `perf` job was promoted to a required check by owner decision
+2026-12-31 (`DEF-2026-12-24-perf-ci-stage2-compare-enforce`) after 20+
+consecutive green enforced runs since Stage 2 landed (2026-12-24); the machine
+tag records `os_build`/`cpu`, not the runner image, so the two-runner-image
+condition was not separately verifiable, and the owner did not require a
+runner-image tag key or a demonstrated regression catch (grill G15 resolved).
 The nightly Driver Manager job (`perf_dm_nightly`, "Performance benchmark
 (nightly)") runs on the nightly schedule, is
 non-required, publishes machine-tagged reports (`dm_version` and
@@ -284,13 +289,15 @@ stable:
   per-push HEAD and hosted CPU model do not mismatch the baseline, and any
   absolute comparison is not tied to one artifact build. Implemented by task
   `perf-ci-stage2-enforce`.
-- **Stage 3 — required.** After 20 consecutive green enforced runs across at
-  least two runner images, the job is promoted to a required check. Promotion
-  is an owner decision recorded in `docs/deferred.md`; the evidence rule and
-  the 200% default tolerance (with per-phase override) are fixed in §4 and §5.
-  The owner also decides whether the tag must record the runner image and
-  whether a demonstrated regression catch is part of the promotion evidence
-  (open question in the grill notes).
+- **Stage 3 — required.** Promoted 2026-12-31 by owner decision
+  (`DEF-2026-12-24-perf-ci-stage2-compare-enforce`): `Performance benchmark` is
+  a required status check on `main`. The job had 20+ consecutive green enforced
+  runs since Stage 2 landed (2026-12-24); the machine tag records `os_build`
+  and `cpu`, not the runner image, so the two-runner-image condition was not
+  separately verifiable. The owner did not add a runner-image tag key and did
+  not require a demonstrated regression catch (grill G15 resolved). The
+  evidence rule and the 200% default tolerance (with per-phase override) are
+  fixed in §4 and §5.
 - **Baseline updates.** A scheduled job may open a baseline-refresh PR; a
   reviewer approves the numbers and machine tag, and `main` is never committed
   to directly. The gate always compares against the merge-base baseline, not
@@ -359,8 +366,8 @@ nightly job in §5 and the "DM numbers are not gated" rule in §4.
 - The workspace gains a small benchmark crate; the default gate lints it with
   the workspace but still excludes it from `scripts/test.ps1`'s
   `cargo test --workspace`, and CI runs its tests.
-- CI gains a non-required performance job with published artifacts, staged to
-  required after the promotion criteria in §5.
+- CI gains a performance job with published artifacts, promoted to a required
+  check 2026-12-31 (§8 Stage 3).
 - Regressions are attributed by phase, and the Driver Manager difference to
   the direct path becomes visible. The direct path gates; the nightly DM path
   gates its own machine tag and fails on a mismatch.
