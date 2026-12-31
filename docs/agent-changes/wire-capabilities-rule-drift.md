@@ -104,13 +104,13 @@
 
 ```markdown
   The first valid call binds a sidecar connection with `alloc_connect` (plus
-  the recorded pre-connect attribute replay); every browse request sends the
-  merged DSN/explicit browse string redacted with `wire_connection_string`
-  (all seven secret keys dropped) and, when the sidecar advertised material
-  support, the structured `auth` material under the same family inference and
-  capability gates as `connect` (no `auth_config` exchange). Continuation
-  calls reuse the same `connection_id` and send no additional `alloc_connect`.
-  A `success = false` reply maps through its
+  the recorded pre-connect attribute replay); every browse request sends its
+  browse string (the first call the merged DSN/explicit string) redacted with
+  `wire_connection_string` (all seven secret keys dropped) and, when the
+  sidecar advertised material support, the structured `auth` material under
+  the same family inference and capability gates as `connect` (no `auth_config`
+  exchange). Continuation calls reuse the same `connection_id` and send no
+  additional `alloc_connect`. A `success = false` reply maps through its
 ```
 
 ## Verification
