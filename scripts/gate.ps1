@@ -906,6 +906,30 @@ function Invoke-GateSelfTests {
         return $match.Groups[1].Value.Trim().Trim("'").Trim('"')
     }
 
+    function Get-CiActionStepBlocks([string]$Text) {
+        if (-not $Text) { return @() }
+        $steps = @()
+        $current = $null
+        foreach ($line in ($Text -split "`r?`n")) {
+            if ($line -match '^\s{4}-\s') {
+                if ($null -ne $current) { $steps += ($current -join "`n") }
+                $current = @($line)
+                continue
+            }
+            if ($null -eq $current) { continue }
+            if (-not $line.Trim()) { $current += $line; continue }
+            $indent = ($line -replace '^(\s*).*$', '$1').Length
+            if ($indent -gt 4) {
+                $current += $line
+            } else {
+                $steps += ($current -join "`n")
+                $current = $null
+            }
+        }
+        if ($null -ne $current) { $steps += ($current -join "`n") }
+        return $steps
+    }
+
     Assert-Gate 'docs-only-docs' (Test-DocsOnly -Paths @('docs/queue-lanes.md', 'README.md')) 'docs and markdown must be docs-only'
     Assert-Gate 'docs-only-code' (-not (Test-DocsOnly -Paths @('sdk/src/lib.rs'))) 'a Rust path is not docs-only'
     Assert-Gate 'docs-only-scripts' (-not (Test-DocsOnly -Paths @('scripts/gate.ps1'))) 'scripts are code even when they are not Rust'
@@ -1389,54 +1413,86 @@ function Invoke-GateSelfTests {
     $cargoCacheActionOk = $false
     if (Test-Path -LiteralPath $cargoCachePath) {
         $cargoCacheText = Get-Content -Raw -LiteralPath $cargoCachePath
-        $cargoCacheActionOk = ($cargoCacheText -match 'using:\s*composite') -and
-            ((Get-CiActionInputDefault $cargoCacheText 'save') -eq 'false') -and
+        $cargoCacheSteps = @(Get-CiActionStepBlocks $cargoCacheText)
+        $cacheSha = '55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
+        $depsCacheStep = $cargoCacheSteps | Where-Object { $_ -match '~/.cargo/registry' -and $_ -match ('uses:\s*actions/cache@' + $cacheSha) } | Select-Object -First 1
+        $depsRestoreStep = $cargoCacheSteps | Where-Object { $_ -match '~/.cargo/registry' -and $_ -match ('uses:\s*actions/cache/restore@' + $cacheSha) } | Select-Object -First 1
+        $debugCacheStep = $cargoCacheSteps | Where-Object { $_ -match 'target/debug' -and $_ -match ('uses:\s*actions/cache@' + $cacheSha) } | Select-Object -First 1
+        $debugRestoreStep = $cargoCacheSteps | Where-Object { $_ -match 'target/debug' -and $_ -match ('uses:\s*actions/cache/restore@' + $cacheSha) } | Select-Object -First 1
+        $releaseCacheStep = $cargoCacheSteps | Where-Object { $_ -match 'target/release' -and $_ -match ('uses:\s*actions/cache@' + $cacheSha) } | Select-Object -First 1
+        $releaseRestoreStep = $cargoCacheSteps | Where-Object { $_ -match 'target/release' -and $_ -match ('uses:\s*actions/cache/restore@' + $cacheSha) } | Select-Object -First 1
+        $cargoCacheDefaultsOk = ((Get-CiActionInputDefault $cargoCacheText 'save-deps') -eq 'false') -and
+            ((Get-CiActionInputDefault $cargoCacheText 'save-target') -eq 'false') -and
             ((Get-CiActionInputDefault $cargoCacheText 'target') -eq 'debug') -and
             ((Get-CiActionInputDefault $cargoCacheText 'test-dll') -eq 'false') -and
+            ($null -eq (Get-CiActionInputDefault $cargoCacheText 'save'))
+        $cargoCacheLegacyOk = $cargoCacheText -notmatch 'inputs\.save(?![-A-Za-z0-9_])'
+        $cargoCacheActionOk = ($cargoCacheText -match 'using:\s*composite') -and
+            $cargoCacheDefaultsOk -and
+            $cargoCacheLegacyOk -and
             $cargoCacheText.Contains('~/.cargo/registry') -and
             $cargoCacheText.Contains('~/.cargo/git') -and
             ($cargoCacheText -match 'key:\s*["'']?\$\{\{\s*runner\.os\s*\}\}-cargo-deps-\$\{\{\s*hashFiles\(["'']\*\*/Cargo\.lock["'']\)\s*\}\}["'']?') -and
             ($cargoCacheText -match 'restore-keys:\s*(?:\|\s*\r?\n\s*)?\$\{\{\s*runner\.os\s*\}\}-cargo-deps-') -and
-            ($cargoCacheText -match "inputs\.target\s*==\s*['""]debug['""]") -and
-            ($cargoCacheText -match "inputs\.test-dll\s*==\s*['""]true['""]") -and
-            $cargoCacheText.Contains('target/debug') -and
-            $cargoCacheText.Contains('target/test-dll') -and
             ($cargoCacheText -match 'key:\s*["'']?\$\{\{\s*runner\.os\s*\}\}-cargo-debug-\$\{\{\s*hashFiles\(["'']\*\*/Cargo\.lock["'']\)\s*\}\}["'']?') -and
             ($cargoCacheText -match 'restore-keys:\s*(?:\|\s*\r?\n\s*)?\$\{\{\s*runner\.os\s*\}\}-cargo-debug-') -and
-            ($cargoCacheText -match "inputs\.target\s*==\s*['""]release['""]") -and
-            $cargoCacheText.Contains('target/release') -and
             ($cargoCacheText -match 'key:\s*["'']?\$\{\{\s*runner\.os\s*\}\}-cargo-release-\$\{\{\s*hashFiles\(["'']\*\*/Cargo\.lock["'']\)\s*\}\}["'']?') -and
             ($cargoCacheText -match 'restore-keys:\s*(?:\|\s*\r?\n\s*)?\$\{\{\s*runner\.os\s*\}\}-cargo-release-') -and
-            ($cargoCacheText -match "inputs\.save\s*==\s*['""]true['""]") -and
-            ($cargoCacheText -match 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9') -and
-            ($cargoCacheText -match 'actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9')
+            $cargoCacheText.Contains('target/debug') -and
+            $cargoCacheText.Contains('target/test-dll') -and
+            $cargoCacheText.Contains('target/release') -and
+            ($cargoCacheText -match "inputs\.test-dll\s*==\s*['""]true['""]") -and
+            ($null -ne $depsCacheStep) -and
+            ($depsCacheStep -match 'inputs\.save-deps\s*==\s*[''"]true[''"]') -and
+            ($null -ne $depsRestoreStep) -and
+            ($depsRestoreStep -match '(?:inputs\.save-deps\s*!=\s*[''"]true[''"]|inputs\.save-deps\s*==\s*[''"]false[''"])') -and
+            ($null -ne $debugCacheStep) -and
+            ($debugCacheStep -match 'inputs\.target\s*==\s*[''"]debug[''"]') -and
+            ($debugCacheStep -match 'inputs\.save-target\s*==\s*[''"]true[''"]') -and
+            ($debugCacheStep -match 'inputs\.test-dll\s*==\s*[''"]true[''"]') -and
+            ($debugCacheStep -match 'target/test-dll') -and
+            ($null -ne $debugRestoreStep) -and
+            ($debugRestoreStep -match 'inputs\.target\s*==\s*[''"]debug[''"]') -and
+            ($debugRestoreStep -match '(?:inputs\.save-target\s*!=\s*[''"]true[''"]|inputs\.save-target\s*==\s*[''"]false[''"])') -and
+            ($debugRestoreStep -match 'inputs\.test-dll\s*==\s*[''"]true[''"]') -and
+            ($debugRestoreStep -match 'target/test-dll') -and
+            ($null -ne $releaseCacheStep) -and
+            ($releaseCacheStep -match 'inputs\.target\s*==\s*[''"]release[''"]') -and
+            ($releaseCacheStep -match 'inputs\.save-target\s*==\s*[''"]true[''"]') -and
+            ($null -ne $releaseRestoreStep) -and
+            ($releaseRestoreStep -match 'inputs\.target\s*==\s*[''"]release[''"]') -and
+            ($releaseRestoreStep -match '(?:inputs\.save-target\s*!=\s*[''"]true[''"]|inputs\.save-target\s*==\s*[''"]false[''"])')
     }
     $cargoCacheUses = ([regex]::Matches($ciText, '\./\.github/actions/cargo-cache\b')).Count
     $cargoCacheJobInputsOk = $true
     $cargoCacheInputDetail = ''
     $cargoCacheInlineOk = $true
     foreach ($spec in @(
-            @{ Job = 'build_debug'; Save = 'true'; Target = 'debug'; TestDll = 'true' },
-            @{ Job = 'build_release'; Save = 'true'; Target = 'release'; TestDll = $null },
-            @{ Job = 'unit_test'; Save = $null; Target = 'debug'; TestDll = $null },
-            @{ Job = 'client-simulator'; Save = $null; Target = 'debug'; TestDll = 'true' },
-            @{ Job = 'abi_test'; Save = $null; Target = 'debug'; TestDll = 'true' },
-            @{ Job = 'conformance'; Save = $null; Target = 'debug'; TestDll = 'true' },
-            @{ Job = 'samples_rust'; Save = $null; Target = 'debug'; TestDll = 'true' },
-            @{ Job = 'perf'; Save = $null; Target = 'release'; TestDll = $null })) {
+            @{ Job = 'build_debug'; SaveDeps = 'true'; SaveTarget = 'true'; Target = 'debug'; TestDll = 'true' },
+            @{ Job = 'build_release'; SaveDeps = $null; SaveTarget = 'true'; Target = 'release'; TestDll = $null },
+            @{ Job = 'unit_test'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = $null },
+            @{ Job = 'client-simulator'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = 'true' },
+            @{ Job = 'abi_test'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = 'true' },
+            @{ Job = 'conformance'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = 'true' },
+            @{ Job = 'samples_rust'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = 'true' },
+            @{ Job = 'perf'; SaveDeps = $null; SaveTarget = $null; Target = 'release'; TestDll = $null })) {
         $block = [string](Get-CiYamlJobBlock $ciText $spec.Job)
         if ($block -match 'actions/cache') { $cargoCacheInlineOk = $false }
         $use = Get-CiActionUseBlock $block './.github/actions/cargo-cache'
         if (-not $use) { $cargoCacheJobInputsOk = $false; $cargoCacheInputDetail = "missing use in $($spec.Job)"; break }
-        $actualSave = Get-CiActionWithValue $use 'save'
+        $actualOldSave = Get-CiActionWithValue $use 'save'
+        $actualSaveDeps = Get-CiActionWithValue $use 'save-deps'
+        $actualSaveTarget = Get-CiActionWithValue $use 'save-target'
         $actualTarget = Get-CiActionWithValue $use 'target'
         $actualTestDll = Get-CiActionWithValue $use 'test-dll'
-        $saveOk = if ($null -eq $spec.Save) { $null -eq $actualSave } else { $actualSave -eq $spec.Save }
+        $oldSaveOk = $null -eq $actualOldSave
+        $saveDepsOk = if ($null -eq $spec.SaveDeps) { $null -eq $actualSaveDeps } else { $actualSaveDeps -eq $spec.SaveDeps }
+        $saveTargetOk = if ($null -eq $spec.SaveTarget) { $null -eq $actualSaveTarget } else { $actualSaveTarget -eq $spec.SaveTarget }
         $targetOk = $actualTarget -eq $spec.Target
         $testDllOk = if ($null -eq $spec.TestDll) { $null -eq $actualTestDll } else { $actualTestDll -eq $spec.TestDll }
-        if (-not ($saveOk -and $targetOk -and $testDllOk)) {
+        if (-not ($oldSaveOk -and $saveDepsOk -and $saveTargetOk -and $targetOk -and $testDllOk)) {
             $cargoCacheJobInputsOk = $false
-            $cargoCacheInputDetail = "$($spec.Job) save='$actualSave' target='$actualTarget' test-dll='$actualTestDll'"
+            $cargoCacheInputDetail = "$($spec.Job) save='$actualOldSave' save-deps='$actualSaveDeps' save-target='$actualSaveTarget' target='$actualTarget' test-dll='$actualTestDll'"
             break
         }
     }

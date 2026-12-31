@@ -124,33 +124,37 @@ Out of scope:
   - Step uses `dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31`
     with `toolchain: 1.100.1` and `components: ${{ inputs.components }}`.
 - New `.github/actions/cargo-cache/action.yml`:
-  - Composite action with inputs `save` default `'false'`, `target` default
-    `'debug'`, `test-dll` default `'false'`.
-  - Dependency cache: path `~/.cargo/registry` and `~/.cargo/git`, key
+  - Composite action with inputs `save-deps` default `'false'`, `save-target`
+    default `'false'`, `target` default `'debug'`, `test-dll` default `'false'`
+    (no single `save` input).
+  - Dependency cache when `save-deps == 'true'` uses
+    `actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9`; otherwise
+    `actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9`; path
+    `~/.cargo/registry` and `~/.cargo/git`, key
     `${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}`,
     restore-keys `${{ runner.os }}-cargo-deps-`.
   - Debug target cache when `target == 'debug'`: path `target/debug` plus
     `target/test-dll` when `test-dll == 'true'`, key
     `${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock') }}`,
-    restore-keys `${{ runner.os }}-cargo-debug-`.
+    restore-keys `${{ runner.os }}-cargo-debug-`; uses `actions/cache` when
+    `save-target == 'true'`, otherwise `actions/cache/restore`.
   - Release target cache when `target == 'release'`: path `target/release`, key
     `${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}`,
-    restore-keys `${{ runner.os }}-cargo-release-`.
-  - `save == 'true'` uses
-    `actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9`; otherwise
-    `actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9`.
+    restore-keys `${{ runner.os }}-cargo-release-`; uses `actions/cache` when
+    `save-target == 'true'`, otherwise `actions/cache/restore`.
 - `ci.yml` has 10 `./.github/actions/install-rust` uses:
   - `build_debug` and `installer_build` pass `components: rustfmt, clippy`.
   - The other 8 (`dependency_scan`, `build_release`, `unit_test`,
     `client-simulator`, `abi_test`, `conformance`, `samples_rust`, `perf`)
     pass no components.
 - `ci.yml` has 8 `./.github/actions/cargo-cache` uses:
-  - `build_debug`: `save: 'true'`, `target: debug`, `test-dll: 'true'`.
-  - `build_release`: `save: 'true'`, `target: release`.
-  - `unit_test`: `target: debug` (`test-dll` default false).
+  - `build_debug`: `save-deps: 'true'`, `save-target: 'true'`, `target: debug`,
+    `test-dll: 'true'`.
+  - `build_release`: `save-target: 'true'`, `target: release` (no `save-deps`).
+  - `unit_test`: `target: debug` (no save flags, no `test-dll`).
   - `client-simulator`, `abi_test`, `conformance`, `samples_rust`:
-    `target: debug`, `test-dll: 'true'`.
-  - `perf`: `target: release`.
+    `target: debug`, `test-dll: 'true'` (no save flags).
+  - `perf`: `target: release` (no save flags).
 - No inline `dtolnay/rust-toolchain` remains in `ci.yml`. No cargo-cache
   consumer job (`build_debug`, `build_release`, `unit_test`, `client-simulator`,
   `abi_test`, `conformance`, `samples_rust`, `perf`) uses `actions/cache`
@@ -205,14 +209,17 @@ by the tester. Hermetic: reads repository files only.
   `components: rustfmt, clippy`, the other 8 pass none, and no inline
   `dtolnay/rust-toolchain` remains.
 - `ci-cargo-cache-action`: `.github/actions/cargo-cache/action.yml` is a
-  composite action with defaults `save` `'false'`, `target` `'debug'`,
-  `test-dll` `'false'`; deps path/key/restore-keys, debug and release target
-  cache blocks (path, key, restore-keys, `target == 'debug'`/`'release'`,
-  `test-dll == 'true'` adding `target/test-dll`), and `save == 'true'` choosing
+  composite action with defaults `save-deps` `'false'`, `save-target`
+  `'false'`, `target` `'debug'`, `test-dll` `'false'` (and no `save` input);
+  deps path/key/restore-keys with `save-deps == 'true'` choosing
   `actions/cache` vs `actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9`;
-  `ci.yml` has 8 uses with the per-job inputs above; none of those 8 consumer
-  jobs uses `actions/cache` inline (`dependency_scan`'s CI9 cache step is
-  allowed).
+  debug and release target cache blocks (path, key, restore-keys,
+  `target == 'debug'`/`'release'`, `test-dll == 'true'` adding
+  `target/test-dll`) with `save-target == 'true'` choosing `actions/cache` vs
+  `actions/cache/restore`; `ci.yml` has 8 uses with the per-job inputs above
+  (only `build_debug` sets `save-deps: 'true'`; `build_release` has no
+  `save-deps`); none of those 8 consumer jobs uses `actions/cache` inline
+  (`dependency_scan`'s CI9 cache step is allowed).
 - `ci-samples-rust-uses-artifact`: `samples_rust` has no `Build Rust sample`
   step and no `cargo build -p flex-odbc-rust-sample`; it copies
   `artifacts\rust-sidecar.exe` to `target\debug\rust-sidecar.exe` and keeps
@@ -247,7 +254,7 @@ maps to one gate self-test ID:
 |---|---|---|
 | CI6 — shared DACL script extracted; unit_test/conformance/stage-binaries call it; no inline block | `ci-dacl-script-extracted` | `.\scripts\gate.ps1 -SelfTest` |
 | CI7 — `install-rust` composite action; 10 uses in ci.yml; no inline dtolnay | `ci-install-rust-action` | `.\scripts\gate.ps1 -SelfTest` |
-| CI7 — `cargo-cache` composite action; 8 uses with per-job inputs; no inline `actions/cache` in those 8 jobs | `ci-cargo-cache-action` | `.\scripts\gate.ps1 -SelfTest` |
+| CI7 — `cargo-cache` composite action with `save-deps`/`save-target`; 8 uses with per-job inputs; no inline `actions/cache` in those 8 jobs | `ci-cargo-cache-action` | `.\scripts\gate.ps1 -SelfTest` |
 | CI8 — samples_rust copies the staged `rust-sidecar.exe` instead of rebuilding | `ci-samples-rust-uses-artifact` | `.\scripts\gate.ps1 -SelfTest` |
 | CI9 — dependency_scan caches `cargo-deny` binary keyed by version | `ci-cargo-deny-cache` | `.\scripts\gate.ps1 -SelfTest` |
 | CI10 — samples_csharp no longer builds `SqlServerBaseline.csproj` | `ci-samples-csharp-no-baseline-build` | `.\scripts\gate.ps1 -SelfTest` |
