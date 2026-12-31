@@ -691,14 +691,16 @@ Values are `tsql`, `postgres`, and `ansi` (trimmed, ASCII case-insensitive).
 An unknown non-empty value at either place is `SQL_ERROR`/`IM001` with no
 `connect` request.
 
-| Key | Profile | Bracketed identifiers |
-|---|---|---|
-| `tsql` (default) | shared ODBC escape rewrite | not preserved (`[` is ordinary text) |
-| `postgres` | same shared ODBC escape rewrite | not preserved (`[` is ordinary text) |
-| `ansi` | same shared ODBC escape rewrite | not preserved (`[` is ordinary text) |
+| Key | Profile |
+|---|---|
+| `tsql` (default) | shared ODBC escape rewrite |
+| `postgres` | same shared ODBC escape rewrite |
+| `ansi` | same shared ODBC escape rewrite |
 
 Every `SqlDialect` value resolves to the same dialect-neutral profile: one ODBC
-escape rewrite and `ScanRules { bracket_identifiers: false }`.
+escape rewrite. The scanner's only identifier quote char is `"`, matching the
+host's default `SQLGetInfo(SQL_IDENTIFIER_QUOTE_CHAR)` answer; `[` is ordinary
+text for every profile.
 `Normalizer::name()` returns the configured key label (`tsql`, `postgres`, or
 `ansi`) as a configuration label only; it does not select different behavior.
 No configuration migration is required, but the switch is silent for existing
@@ -709,11 +711,17 @@ gain ODBC escape unescaping where the previous profile passed text through, and
 and `{fn CONVERT}` rewrites. No diagnostic or warning is emitted; sidecars key
 on the dialect-neutral text or advertise `supports_raw_sql`.
 
-`SQLNumParams` and the host `07002` marker check use the connection's
-`ScanRules`, with `bracket_identifiers: false` for every profile: string
+`SQLNumParams` and the host `07002` marker check use the same scan: string
 literals, double-quoted identifiers, and `--`/`/* */` comments are skipped, and
 `[` is ordinary text. `select [?] from t`, `select ARRAY[?] from t`,
 `select [a]]?]`, and `select [abc ?` each report one marker for every profile.
+A driver that quotes identifiers with a character other than `"` (for example
+SQL Server's `[name]` extension) is a documented limitation: the scanner does
+not call the sidecar for `SQL_IDENTIFIER_QUOTE_CHAR` and does not read a
+dynamic or sidecar-advertised quote char. `SQLGetInfo(SQL_IDENTIFIER_QUOTE_CHAR)`
+itself still resolves the per-driver `ODBCINST.INI` override, then a hello
+advertisement, then the host default `"` (ADR 0028); the scanner ignores that
+answer and always uses `"`.
 Markers inside string literals, quoted identifiers, and comments are not
 counted, while markers inside ODBC escapes are counted (the counter is
 escape-unaware): `select {fn UCASE(?)} from t`,
@@ -742,7 +750,7 @@ sequences only. It is conservative, not a dialect translator or validator:
   `SELECT [{fn UCASE(x)}] FROM [t]` keep their brackets, and a nested escape
   inside brackets still unescapes.
 - It does no type analysis and no semantic rewriting. It removes no T-SQL
-  construct: `TOP`, `COUNT_BIG`, bracketed identifiers, and `LIMIT` pass
+  construct: `TOP`, `COUNT_BIG`, `[ident]`, and `LIMIT` pass
   through unchanged. It renames no ODBC scalar function:
   `{fn name(args)}` unwraps to `name(args)` with the name unchanged;
   `{fn UCASE(x)}` becomes `UCASE(x)` and `{fn CONVERT(c, SQL_INTEGER)}`
@@ -819,10 +827,12 @@ that the text is valid ANSI; the host is not a validator.
 The host no longer translates ODBC scalar function names, `SQL_*` type
 keywords, or T-SQL constructs. A sidecar for a non-ODBC backend translates the
 host-normalized text (or advertises `supports_raw_sql`) and its marker parser
-matches the host `SQLNumParams` rules (`[` is ordinary text). For example, the
-Java H2 sample translates bracketed identifiers in identifier position to ANSI
-double-quoted identifiers before H2 execution: H2 has no bracketed identifier
-syntax, while the host leaves `[alias]` unchanged on the wire.
+matches the host `SQLNumParams` rules (`[` is ordinary text). Batch splitting
+is sidecar-owned and uses the same `"`-only scan: the mock and the Java sample
+do not treat `[` as an identifier delimiter. For example, the Java H2 sample
+translates bracketed identifiers in identifier position to ANSI double-quoted
+identifiers before H2 execution: H2 has no bracketed identifier syntax, while
+the host leaves `[alias]` unchanged on the wire.
 
 Raw mode (`supports_raw_sql`) skips the normalizer entirely and returns the
 input unchanged (with strict encoding validation still enforced).

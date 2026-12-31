@@ -27,7 +27,7 @@ V6,issue,open,wire,low,M,2026-12-27,`wire-protocol.md` lists omit `get_type_info
 V7,issue,open,wire,low,M,2026-12-27,`wire-results.md` scroll-field and diagnostics lists drift from the proto,,,PT-20,2026-12-27
 V8,issue,open,wire,low,M,2026-12-27,`wire-capabilities.md` auth_config gate and redaction rule drift from code,,,PT-20,2026-12-27
 V9,issue,open,wire,low,M,2026-12-27,"`SQL_POSITION` ""never crosses the wire"" contradicted by lock-changing `SetPosOperation::Position`",,,PT-20,2026-12-27
-DEF-2026-12-29-sqlnumparams-bracketed-identifier-capture-deviation,def,deferred,odbc,medium,S,2026-12-29,SQLNumParams replay scenario prepare_marker_in_quoted_identifiers is a SQLSRV32 bracketed-identifier capture deviation,,,,2026-12-29
+DEF-2026-12-29-sqlnumparams-bracketed-identifier-capture-deviation,def,deferred,odbc,medium,S,2026-12-29,SQLNumParams replay scenario prepare_marker_in_quoted_identifiers is a SQLSRV32 bracketed-identifier capture deviation,,,,2026-12-30
 G7-16,grooming,deferred,workflow,medium,M,2026-12-27,"process-global test state forces single-threaded, flaky tests",,,PT-30,2026-12-27
 G7-20,grooming,deferred,workflow,medium,L,2026-12-27,each ODBC function forces edits across five layers and three languages,,,PT-22,2026-12-27
 DEF-2026-12-30-nuget-maven-dependency-scan-gap,def,deferred,security,low,M,2026-12-30,NuGet and Maven sample dependencies have no CI vulnerability or license scan,,,,2026-12-30

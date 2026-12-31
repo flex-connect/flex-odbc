@@ -1,5 +1,11 @@
 # SQL normalization engine (Phase 0)
 
+> **Superseded for bracket handling by ADR 0043 and
+> `docs/test-specs/phase-0/refactor-f32-dialect-neutral-normalizer.md`:** the
+> engine no longer rewrites bracketed identifiers; `[` is ordinary text and the
+> `engine` golden bracket rows are identity (input equals expected). The
+> bracket-rewrite sections below record the original ADR 0017 design.
+
 This spec covers task `0-host-sql-normalizer-engine`, the pure host-local SQL
 normalizer engine in `sdk/src/odbc/sql_normalize/engine.rs`. The engine backs the
 SQL-bearing entrypoints named in ADR 0017 §1/§4 — `native_sql`, `exec_direct`,
@@ -1209,9 +1215,10 @@ The drift guard reads a sibling group, `fixtures.pairs`, in
 
 The group stays a sibling so the host tests that index `engine` and
 `mappings` ignore it. It holds 37 pairs: 3 `golden.*`, 22 `replay.*`, and 12
-`direct-query.*`. Each mock fixture has exactly one pair. The two bracket-alias
-catalog pairs and the six rewritten DirectQuery fragments carry a `raw` that
-differs from `normalized`; the rest store both explicitly with equal text.
+`direct-query.*`. Each mock fixture has exactly one pair. Three DirectQuery
+fragments (the `{fn convert(...)}` ones) carry a `raw` that differs from
+`normalized`; the rest, including the two bracket-alias catalog pairs, store
+both explicitly with equal text.
 
 One DirectQuery fragment is a region, not a standalone statement:
 `direct-query.created_at_count_projection` (`select top 1000001 "created_at",
@@ -1224,21 +1231,22 @@ pair's `normalized` is the literal `normalize_units(raw)` output.
 
 ### Audit of every exact-text SQL match
 
-`GOLDEN_CASES` (3) and `REPLAY_CASES` (22): 23 texts are host-normalizer fixed
-points and stay byte-identical. The two aliased IRD cases rewrite the bracketed
-identifier only:
+`GOLDEN_CASES` (3) and `REPLAY_CASES` (22): all 23 texts are host-normalizer
+fixed points and stay byte-identical. The two aliased IRD cases leave the
+bracketed identifier unchanged (ADR 0043):
 
-- `replay.ird_alias_bmp_and_astral` — `select name as [café😀] ...` ↦
-  `select name as "café😀" ...`.
-- `replay.ird_alias_astral_first` — `select name as [😀ab] ...` ↦
-  `select name as "😀ab" ...`.
+- `replay.ird_alias_bmp_and_astral` — `select name as [café😀] ...` is a fixed
+  point.
+- `replay.ird_alias_astral_first` — `select name as [😀ab] ...` is a fixed
+  point.
 
-DirectQuery (9 cases, 12 distinct fragments): six rewrite and six stay
+DirectQuery (9 cases, 12 distinct fragments): three rewrite and nine stay
 identical. The rewritten ones are the two `sum({ fn convert("quantity",
-sql_float) })` fragments, the two whole-`TOP` fragments, the `created-at-count`
-projection fragment, and the `{ fn convert(count(distinct(...)), sql_float) }`
-fragment. The identity ones are `sum("revenue") as "c1"`, the rating and
-created-at filters, the created-at `group by`, and the two `from` fragments.
+sql_float) })` fragments and the `{ fn convert(count(distinct(...)),
+sql_float) }` fragment. The identity ones are `sum("revenue") as "c1"`, the
+rating and created-at filters, the created-at `group by`, the two `from`
+fragments, the two whole-`TOP` fragments, and the `created-at-count` projection
+fragment.
 
 Special-cased strings in the mock are already fixed points and need no rekey:
 `set nocount on`, `select n from many_rows`, `select cast(null as int) as
@@ -1252,9 +1260,10 @@ selects, and the DirectQuery parameter substitution. None contains a plain
 The captured baselines need no text edit: the function replay's two
 `SQLNativeSql`/`W` inputs contain an escape but their scenarios match only
 `return` (the `result.text` field is not asserted), and the one prepared
-`[name?column]` statement also matches only `return`; its prepare still
+statement (the frozen capture has `[name?column]`; the scenario source now uses
+`"name?column"`) also matches only `return`; its prepare still
 succeeds because the mock models no metadata for it. The two bracketed IRD
-executes are the rekeyed `REPLAY_CASES` entries.
+executes are unchanged `REPLAY_CASES` entries.
 
 ### Tests (one line each)
 

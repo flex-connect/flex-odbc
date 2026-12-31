@@ -11,7 +11,8 @@ accepted amendments to the ADR. All challenges were resolved; none is open.
 
 ## Outcome
 
-All 31 challenges were resolved. The ADR now qualifies the wire-payload
+All 32 challenges were resolved (31 from the grill plus the owner row G32).
+The ADR now qualifies the wire-payload
 change, names every exact-text consumer including the three samples and the
 mock marker parser, specifies the `{fn}` grammar and malformed-escape rule,
 amends ADR 0022 decision 6's removal criterion, and records the reference
@@ -53,3 +54,4 @@ deviations (ODBC scalar function names, `SQL_ATTR_NOSCAN`, `SQLNativeSql`
 | G29 | adversarial | `docs/developer/conformance-matrix.md` rows are stale and not in the follow-ups. | resolved — conformance-matrix rows added to the doc updates and touches. | Decision 7, decision 5, follow-ups |
 | G30 | adversarial | Supersession scope is imprecise: decision 1's target and escape-mapping parts changed. | resolved — Supersedes line names decision 1's target and escape-mapping parts explicitly. | Header, decision 6 |
 | G31 | adversarial | `Normalizer::name()` still reports `"tsql"`/`"postgres"`/`"ansi"` for one neutral profile. | resolved — documented as the configured `SqlDialect` key label, not a behavior description. | Decision 1 |
+| G32 | owner | ADR 0043 decision 3 keeps the bracket-identifier scanner disabled; the SQLSRV32 capture treats `[name?column]` as an identifier and reports 0 markers. | resolved — owner decision 2026-12-30: remove `ScanRules` and the bracket-identifier scanner; the scanner uses the SQLGetInfo default `"` only; a driver with another quote char is a documented limitation; capture scenarios use `"name"`, not `[name]`. | Decision 1, decision 3, Consequences, Alternatives |

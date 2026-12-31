@@ -10,7 +10,7 @@ Record new items in this file using the format in `docs/deferred.md`.
 
 ### DEF-2026-12-29-sqlnumparams-bracketed-identifier-capture-deviation — SQLNumParams replay scenario prepare_marker_in_quoted_identifiers is a SQLSRV32 bracketed-identifier capture deviation — open
 - Function: SQLNumParams
-- Needed: SQLSRV32 treats the `?` inside `[name?column]` as identifier text and reports 0 markers; ADR 0043 decision 3 makes `[` ordinary text for every profile, so the host reports 1. The frozen baseline is unchanged; the scenario is in PENDING_REPLAY.
+- Needed: Documented limitation: the host parser uses the SQLGetInfo default `"` identifier quote char, so `[name?column]` counts 1 marker; the frozen SQLSRV32 capture counts 0. The scenario source now uses `"name?column"`; re-capture is pending and the scenario stays in PENDING_REPLAY.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-29-sqlnumparams-bracketed-identifier-capture-deviation`
 
 ### DEF-2026-12-29-q3-queued-cancel-observable-race — Q3 queued-cancel tests poll state set before the queued marker is registered — open

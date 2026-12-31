@@ -90,8 +90,9 @@ Replace the `.claude/rules/wire-results.md` SQL-text bullet with:
   surrogates. The `SqlDialect` driver key, with a connection-string/DSN
   override, is accepted for compatibility; an unknown value is a configuration
   error (`SQL_ERROR`/`IM001` on connect with no request). `SQLNumParams`
-  counts `?` markers with the connection's `ScanRules` (`bracket_identifiers:
-  false` for every profile). Normalized and raw SQL stay a UTF-8 `string`.
+  counts `?` markers with the host's fixed scan (string literals,
+  double-quoted identifiers, and comments skipped; `[` is ordinary text).
+  Normalized and raw SQL stay a UTF-8 `string`.
   The normalizer unescapes `{d}`, `{t}`, `{ts}`, `{interval}`, `{oj}`, and
   `{fn name(args)}` to `name(args)` (function name unchanged; no Appendix E
   renames, no `{fn CONVERT}` to `CAST`); `{call}`, `{escape}`, `{guid}`,
@@ -131,8 +132,12 @@ bullet with:
 2. Confirm `.claude/rules/odbc-execute.md` carries the current `SQLNumParams`
    and `SQLNativeSql` bullets above and replace them with the Applyable
    replacements verbatim.
-3. Leave the surrounding bullets unchanged.
-4. No code, proto, harness, script, or baseline change;
+3. In the `.claude/rules/odbc-execute.md` `SQLExecDirect` bullet, replace the
+   wrapped fragment `connection's \`ScanRules\`, like \`SQLNumParams\`` with
+   `same scan as \`SQLNumParams\`` (the text wraps across lines as
+   `with the\n  connection's ...`).
+4. Leave the surrounding bullets unchanged.
+5. No code, proto, harness, script, or baseline change;
    `docs/developer/sidecar-guide.md` §5b is the normative source for the
    dialect-neutral normalizer and the `SqlDialect`/`supports_raw_sql`
    contract.

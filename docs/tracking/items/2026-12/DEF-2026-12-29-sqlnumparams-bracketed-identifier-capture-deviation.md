@@ -9,16 +9,17 @@ track: odbc
 order: 1
 priority: medium
 effort: S
-rationale: SQLSRV32 treats the `?` inside `[name?column]` as identifier text and reports 0 markers; ADR 0043 decision 3 makes `[` ordinary text for every profile, so the host reports 1.
-evidence: `test-harness/src/function_baseline_replay/policy.rs`, `test-data/expected/function-baselines.json`, `docs/adr/0043-dialect-neutral-sql-normalizer.md` decision 3
-action: Keep the scenario in PENDING_REPLAY until the capture is re-recorded or the owner decides the bracketed-identifier marker rule; do not change the frozen baseline.
-summary: SQLSRV32 treats the `?` inside `[name?column]` as identifier text and reports 0 markers; ADR 0043 decision 3 makes `[` ordinary text for every profile, so the host reports 1. The frozen baseline is unchanged; the scenario is in PENDING_REPLAY.
+rationale: Documented limitation, not a host bug. The host parser uses the SQLGetInfo default `"` identifier quote char; SQL Server's `[name]` bracket extension is a SQL Server extension beyond its own `SQL_IDENTIFIER_QUOTE_CHAR` answer (`"`), so the host counts the `?` inside `[name?column]` as a marker.
+evidence: `sdk/src/odbc/parameters.rs`, `sdk/src/odbc/sql_normalize/engine.rs`, `sdk/src/odbc/info.rs`, `tools/sqlserver-baseline/Scenarios/PrepareScenarios.cs`, `test-harness/src/function_baseline_replay/policy.rs`
+action: Re-capture `prepare_marker_in_quoted_identifiers` with the ANSI/ODBC `"name?column"` scenario source, then remove the `PENDING_REPLAY` entry; do not change the frozen baseline by hand.
+summary: Documented limitation: the host parser uses the SQLGetInfo default `"` identifier quote char, so `[name?column]` counts 1 marker; the frozen SQLSRV32 capture counts 0. The scenario source now uses `"name?column"`; re-capture is pending and the scenario stays in PENDING_REPLAY.
 source: docs/architecture/agreed-findings.md
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 - Function: SQLNumParams
 - Found by: task-coder, while implementing F32 (ADR 0043).
-- Observed: the SQLSRV32 capture for `prepare_marker_in_quoted_identifiers` reports 0 markers for a `?` inside a bracketed identifier (`[name?column]`); the host now counts 1 because ADR 0043 decision 3 makes `[` ordinary text for every profile.
-- Expected: the reference says `SQLNumParams` reports the number of parameter markers in the prepared statement; a `?` inside a bracketed identifier is identifier text under SQL Server, but the dialect-neutral normalizer treats `[` as ordinary text. The capture contradicts the owner decision.
-- Needed: keep the scenario in `PENDING_REPLAY` (`test-harness/src/function_baseline_replay/policy.rs`) until the capture is re-recorded or the owner decides the bracketed-identifier marker rule; do not change the frozen baseline.
+- Observed: the SQLSRV32 capture for `prepare_marker_in_quoted_identifiers` reports 0 markers for a `?` inside a bracketed identifier (`[name?column]`); the host counts 1 because `[` is ordinary text.
+- Expected: the host parser uses the same identifier quote char SQLGetInfo returns by default (`"`), so `"name?column"` is an identifier and `[name?column]` is not. SQL Server accepts `[name]` as an extension but reports `"` for `SQL_IDENTIFIER_QUOTE_CHAR`; that is a SQL Server extension, not a host bug.
+- Owner decision (2026-12-30): do not support a dynamic or sidecar-advertised identifier quote char; the host does not call the sidecar for `SQL_IDENTIFIER_QUOTE_CHAR`; remove the `bracket_identifiers` scanner rule and all bracket-identifier scanning. Mark this as a documented limitation, not a bug. Captured SQL is ANSI/ODBC, so the capture scenario uses `"name?column"`, not `[name?column]`.
+- Needed: re-capture `prepare_marker_in_quoted_identifiers` with the updated scenario source, then remove the `PENDING_REPLAY` entry; do not change the frozen baseline by hand.

@@ -1,8 +1,9 @@
 //! Optional setup SQL for the `--setup-sql` flag.
 //!
 //! `split_setup_sql` splits a setup script on top-level semicolons, skipping
-//! semicolons inside string literals, quoted and bracketed identifiers, and
-//! comments. `load_setup_sql` reads and splits a file, rejecting an empty or
+//! semicolons inside string literals, double-quoted identifiers, and comments
+//! (brackets are ordinary text). `load_setup_sql` reads and splits a file,
+//! rejecting an empty or
 //! comment-only script. `run_setup_statements` executes the statements against
 //! one driver and prints the `tier=setup` result lines.
 
@@ -25,7 +26,6 @@ enum ScanState {
     Normal,
     SingleQuote,
     DoubleQuote,
-    Bracket,
     LineComment,
     BlockComment,
 }
@@ -33,8 +33,8 @@ enum ScanState {
 /// Split a setup script on top-level `;` characters.
 ///
 /// Single-quoted literals (`''` escapes a quote), double-quoted identifiers
-/// (`""` escapes a quote), bracketed identifiers, `--` line comments, and
-/// `/* ... */` block comments do not split. Comments inside a statement are
+/// (`""` escapes a quote), `--` line comments, and `/* ... */` block comments
+/// do not split; brackets are ordinary text. Comments inside a statement are
 /// kept verbatim; segments with no SQL text are skipped; an unterminated
 /// construct swallows the rest of the text into the current statement.
 pub fn split_setup_sql(text: &str) -> Vec<String> {
@@ -55,7 +55,6 @@ pub fn split_setup_sql(text: &str) -> Vec<String> {
                 match ch {
                     '\'' => state = ScanState::SingleQuote,
                     '"' => state = ScanState::DoubleQuote,
-                    '[' => state = ScanState::Bracket,
                     '-' if chars.peek() == Some(&'-') => {
                         if let Some(next) = chars.next() {
                             current.push(next);
@@ -93,12 +92,6 @@ pub fn split_setup_sql(text: &str) -> Vec<String> {
                     } else {
                         state = ScanState::Normal;
                     }
-                }
-            }
-            ScanState::Bracket => {
-                current.push(ch);
-                if ch == ']' {
-                    state = ScanState::Normal;
                 }
             }
             ScanState::LineComment => {
