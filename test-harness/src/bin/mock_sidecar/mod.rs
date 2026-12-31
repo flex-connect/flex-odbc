@@ -6617,7 +6617,7 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             locked_tx.send(()).expect("signal the report lock is held");
-            let _ = release_rx.recv();
+            let _released = release_rx.recv();
         });
         locked_rx.recv().expect("the report lock is held");
 
