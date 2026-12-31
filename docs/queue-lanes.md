@@ -527,15 +527,14 @@ agent to top up only that lane with at most `-Count` add operations (default
 `2`), and refuses a proposal that names another lane or carries an update or a
 remove. The queue monitor's refill pass runs it this way.
 
-`-StrategyPath <path>` or `-StrategyText <text>` adds an operator refill
-strategy to the prompt: the wrapper trims it, caps it at 4000 characters
-(marking a truncated strategy), and inserts an `Operator refill strategy`
-section after the feeder line. `-StrategyText` takes precedence over
-`-StrategyPath`. The strategy is advisory — the lane, count, schema, and safety
-rules still bind, and a missing or blank strategy adds no section. The wrapper
-logs `strategy <hash>` (the first 8 hex characters of the SHA-256 of the full
-trimmed text) in its `proposal written` line, or `strategy none` when a
-strategy argument was given but was blank or the file was missing.
+`-StrategyText <text>` adds an operator refill strategy to the prompt: the
+wrapper trims it, caps it at 4000 characters (marking a truncated strategy),
+and inserts an `Operator refill strategy` section after the feeder line. No
+strategy file is read. The strategy is advisory — the lane, count, schema, and
+safety rules still bind, and a blank strategy adds no section. The wrapper logs
+`strategy <hash>` (the first 8 hex characters of the SHA-256 of the full
+trimmed text) in its `proposal written` line, or `strategy none` when
+`-StrategyText` was given but was blank.
 
 ### Backlog audit (grooming)
 
