@@ -24,8 +24,9 @@ F30–F32 (medium), F33–F34 (low)**. Nothing is disputed.
   design-review are git-ignored snapshots; this file is the tracked deliverable.
 - Reconciliation: one cartographer counter-round re-verified F26–F28 in code
   (`file:line`), accepting all three, and confirmed the prior-finding statuses
-  (F15, F22–F25 fixed; G1-X2 still open; G8-7 and G8-30 still open design
-  debt). No finding was disputed, so no second counter-round ran. The
+  (F15, F22–F25 fixed; G1-X2 still open; G8-30 still open design debt;
+  G8-7 was already fixed by #802/#806 and is closed). No finding was disputed,
+  so no second counter-round ran. The
   2026-12-27 Grok reconciliation re-verified every Grok-only finding at
   `b91f730c` (code identical to `64fbc701`); see the reconciliation section at
   the end. Nothing requires a human decision.
@@ -739,8 +740,8 @@ Ranked by structural impact, not effort:
    `Value` kinds in `.claude/rules/wire-protocol.md:100-101`.
 
 Nothing above is roadmap-deferred; F12 stays rejected and F4/F20 stay
-withdrawn. G1-X2 remains open (low) with its residual raised as F28; G8-7 and
-G8-30 remain open design debt.
+withdrawn. G1-X2 remains open (low) with its residual raised as F28; G8-30
+remains open design debt; G8-7 is fixed (#802/#806).
 
 Grok reconciliation additions (2026-12-27), ranked by structural impact:
 
@@ -1309,6 +1310,12 @@ in this intake.
   still carries the flag/state fields (`:646` `dae`, `:811` `state`, `:858`
   `streamed`, `:861` `bulk_position_undefined`, `:866` `async_op`); S1 OOB
   discussion. Not refiled.
+- Resolution (2026-12-30): **fixed** by `11-stmt-state` (#802, `5b559693`,
+  2026-12-19) and `11-stmt-state-conformance` (#806, `7adb20a5`, 2026-12-19).
+  `Statement` holds one `Mutex<StmtState>` (`sdk/src/odbc/handles/statement.rs:883`)
+  over the `StmtState` sum type (`:632`); the nine flag fields are gone. The
+  2026-12-26 re-verification misread the post-refactor `StmtState` fields as
+  the old flag soup.
 
 ### G8-8 — high — SQL normalization has no extension seam
 
@@ -1642,7 +1649,8 @@ None. Re-evaluated 2026-12-18: M1 (`ffi/statement.rs` split) moved to accepted
   ranks it last (#24, high risk). An out-of-band multi-agent discussion
   (ODBC reference researcher, code mapper, design proposer) started
   2026-12-18 to check the implementation against the ODBC statement state
-  model before any task is queued.
+  model before any task is queued. **Fixed** by `11-stmt-state` (#802) and
+  `11-stmt-state-conformance` (#806), both merged 2026-12-19.
 
 ### Deferred
 
