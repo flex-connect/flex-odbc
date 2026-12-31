@@ -15,7 +15,7 @@ $ErrorActionPreference = 'Stop'
 $Budget = 3000
 
 function Get-LineCount {
-    param([string]$Text)
+    param($Text)
     if ($null -eq $Text) { return 0 }
     if ($Text -is [array]) { return $Text.Count }
     if ($Text -eq '') { return 0 }
