@@ -1,8 +1,8 @@
 ---
 id: CI6
 kind: issue
-state: open
-status_text: open
+state: resolved
+status_text: resolved (2026-12-31, task CI6)
 title: Launch-directory DACL block duplicated in two jobs
 date: 2026-12-31
 track: ci
@@ -20,3 +20,4 @@ updated: 2026-12-31
 - Observed: Two copies of the ADR 0042 launch-path invariant drift independently.
 - Expected: One shared implementation of the DACL restriction.
 - Needed: Extract to a composite action or a script under `scripts/`.
+- Resolved (2026-12-31, task CI6): extracted the launch-directory DACL block to `scripts/restrict-launch-dacl.ps1`; `unit_test`, `conformance`, and `stage-binaries` call it; gate self-test `ci-dacl-script-extracted`.
