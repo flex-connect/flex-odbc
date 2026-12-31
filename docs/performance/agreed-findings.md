@@ -506,10 +506,13 @@ scope, and the governing ADR/contract constraint.
   artifact, and passes `-Dll artifacts\flex_odbc_test.dll` to the mock run
   instead of building the test DLL itself, so the cache `build` saves for the
   same commit is visible to the restore. Stage 2
-  landed in #980/#984; Stage 3 remains open: collect 20 consecutive green
-  enforced runs across at least two runner images, then the owner decision for
-  required-check promotion (including the grill notes' open questions on
-  recording the runner image and requiring a demonstrated regression catch).
+  landed in #980/#984; Stage 3 landed 2026-12-31 by owner decision
+  (`DEF-2026-12-24-perf-ci-stage2-compare-enforce`): `Performance benchmark` is
+  a required status check on `main` after 20+ consecutive green enforced runs
+  since Stage 2; the machine tag records `os_build`/`cpu`, not the runner
+  image, so the two-runner-image condition was not separately verifiable, and
+  the owner did not require a runner-image tag key or a demonstrated regression
+  catch (grill G15 resolved).
   Spec: `docs/test-specs/phase-0/perf-ci-per-push.md`.
 - **Re-verified (2026-12-26):** fixed. `.github/workflows/ci.yml:969`
   `Performance benchmark`; `:1031` local `-Compare -Enforce -RequireMatch`;
