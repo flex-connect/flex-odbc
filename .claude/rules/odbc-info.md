@@ -83,7 +83,7 @@ paths:
   text and succeeds.
 - `SQLGetFunctions` is host-local and sends nothing to the sidecar. The single
   domain table in `sdk/src/odbc/functions.rs` is the SDK-defined `SQL_API_*`
-  ids; the supported column is 65 supported ids (93 exported symbols, 30 of
+  ids; the supported column is 67 supported ids (96 exported symbols, 31 of
   them wide forms that share ids with their ANSI forms), including the Driver
   Manager's always-supported `SQLDataSources` and `SQLDrivers` and
   `SQL_API_SQLBULKOPERATIONS = 24` (always true, including the ODBC 3.x bitmap

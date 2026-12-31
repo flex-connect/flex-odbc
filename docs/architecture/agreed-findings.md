@@ -45,7 +45,7 @@ These are findings, not a rewrite plan. Each is scoped to one reviewable change.
 | ID | Sev | Category | One line | Owning area |
 |---|---|---|---|---|
 | F26 | medium | adversarial input / performance | ANSI whole-character truncation re-encodes the growing prefix per character (O(n²)) on sidecar-controlled descriptor text | `sdk/src/odbc/ffi/strings.rs` |
-| F27 | low | guard that cannot fail / documented-rule violation | The export-surface guard cannot fail on the "N exported symbols" phrasing and does not scan `.claude/rules/`; counts already drift | `scripts/check-docs-export-surface.ps1`, `docs/developer/conformance-matrix.md`, `.claude/rules/odbc-info.md`, `.claude/rules/odbc-strings-wide.md` |
+| F27 | low | guard that cannot fail / documented-rule violation | Fixed: the export-surface guard matches "N exported symbols" and scans `.claude/rules/`; counts are 67/96/31 | `scripts/check-docs-export-surface.ps1`, `docs/developer/conformance-matrix.md`, `.claude/rules/odbc-info.md`, `.claude/rules/odbc-strings-wide.md` |
 | F28 | low | documented-rule violation | The normative wire rule still omits the `date`/`time` `Value` kinds (G1-X2 residual) | `.claude/rules/wire-protocol.md` |
 | F29 | high | transport error mapping / documented-rule violation | gRPC `DeadlineExceeded` maps to fatal `Protocol`, so a query timeout can shut down the session instead of returning `HYT00` | `sdk/src/ipc/grpc.rs`, `sdk/src/error.rs`, `sdk/src/odbc/response.rs`, `sdk/src/odbc/handles/channel.rs` |
 | F30 | medium | module boundaries / dependency cycles | Host modules form production dependency cycles (`oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `config`↔`odbc`/`setup_engine`, `trace`↔`odbc`) | `sdk/src/{oauth,odbc,platform,launcher,config,setup_engine,trace}` |
@@ -283,7 +283,7 @@ wire bullets. One drift class remains.
 - Classification: documented-rule violation (the guard is the documented
   surface check; the rule files are normative).
 - Counter-round: accepted (low).
-- Status: open (low).
+- Status: **fixed** (2026-12-31). `$ExportCountPattern` matches "N exported symbols"; `$CountFiles` enumerates `.claude/rules/*.md`; counts in `docs/developer/conformance-matrix.md`, `.claude/rules/odbc-info.md`, and `.claude/rules/odbc-strings-wide.md` are 67 supported ids, 96 exported symbols, 31 wide. Self-tests cover the phrasing and the rules scan path.
 
 ### F28 — low — normative wire rule still omits `date`/`time` `Value` kinds
 
