@@ -232,7 +232,7 @@ const PARAMETER_TEST_SUBMODULES: [&str; 11] = [
 
 const PARAMETER_MODULE_LINE_LIMIT: usize = 3000;
 
-const PARAMETER_TEST_NAMES: [&str; 116] = [
+const PARAMETER_TEST_NAMES: [&str; 118] = [
     "text_is_parsed_for_integer_and_bit_targets",
     "conversion_states_follow_the_reference_tables",
     "a_null_indicator_becomes_a_null_cell",
@@ -349,6 +349,8 @@ const PARAMETER_TEST_NAMES: [&str; 116] = [
     "conversion_diagnostics_do_not_echo_the_bound_text",
     "conversion_diagnostics_do_not_echo_the_bound_double",
     "conversion_diagnostics_do_not_echo_the_bound_bit_or_binary_text",
+    "integer_and_timestamp_reads_tolerate_unaligned_app_pointers",
+    "character_and_binary_bytes_tolerate_unaligned_app_pointers",
 ];
 
 // G7-8: test-harness/src/lib.rs splits into harness submodules.

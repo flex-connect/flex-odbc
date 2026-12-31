@@ -152,7 +152,7 @@ pub(crate) fn traced_alloc_env(
     }
     // SAFETY: the entrypoint wrote `*output_handle` on success and the pointer
     // was checked non-null above.
-    let handle = unsafe { *output_handle };
+    let handle = unsafe { output_handle.read_unaligned() };
     let Some(token) = handles::from_handle(handle) else {
         return return_code;
     };
