@@ -407,6 +407,19 @@ def _queue_in_band_retry(task: dict) -> bool:
     return (task.get("status") or "pending") == "pending" and int(task.get("attempts") or 0) > 0
 
 
+def _queue_group(task: dict) -> str:
+    """Dashboard status group. Only an explicit queue `blocked` status counts
+    as blocked; a pending task waiting on a dependency is still pending."""
+    status = task.get("status") or "pending"
+    if status == "claimed":
+        return "fixing"
+    if status == "blocked":
+        return "blocked"
+    if _queue_in_band_retry(task):
+        return "fixing"
+    return "pending"
+
+
 def _queue_status_label(task: dict) -> str:
     status = task.get("status") or "pending"
     stage = task.get("stage")
@@ -538,17 +551,6 @@ def build_backlog() -> dict:
             "first_seen": first_seen,
         }
 
-    def queue_group(task: dict) -> str:
-        status = task.get("status") or "pending"
-        if status == "claimed":
-            return "fixing"
-        if status == "blocked":
-            return "blocked"
-        if _queue_in_band_retry(task):
-            return "fixing"
-        deps = [d for d in (task.get("depends_on") or []) if isinstance(d, str)]
-        return "pending" if all(d in done_ids for d in deps) else "blocked"
-
     def covered_item_summaries(parent_id: str) -> list[dict]:
         summaries = []
         for child_id in children_by_parent.get(parent_id, []):
@@ -620,7 +622,7 @@ def build_backlog() -> dict:
                     "category": row.get("track") or "unknown",
                     "status": task.get("status") or "pending",
                     "status_label": _queue_status_label(task),
-                    "status_group": queue_group(task),
+                    "status_group": _queue_group(task),
                     "state": state,
                     "terminal": False,
                     "queue_status": task.get("status") or "pending",
@@ -762,7 +764,7 @@ def build_backlog() -> dict:
                 "category": category,
                 "status": task.get("status") or "pending",
                 "status_label": _queue_status_label(task),
-                "status_group": queue_group(task),
+                "status_group": _queue_group(task),
                 "state": task.get("status") or "pending",
                 "terminal": False,
                 "queue_status": task.get("status") or "pending",
@@ -1203,6 +1205,15 @@ def run_self_tests() -> int:
                     "goal": "Group T-9",
                     "closes": ["T-9"],
                 },
+                {
+                    "id": "dep-task",
+                    "title": "Dependent task",
+                    "status": "pending",
+                    "stage": "new",
+                    "attempts": 0,
+                    "goal": "Unrelated goal",
+                    "depends_on": ["open-task"],
+                },
             ],
         }
         (queue_dir / "tasks.json").write_text(json.dumps(tasks), encoding="utf-8")
@@ -1398,6 +1409,32 @@ def run_self_tests() -> int:
             == "Blocked · pr_open",
         )
         check(
+            "pending task with unmet dependency stays pending",
+            _queue_group(
+                {"status": "pending", "stage": "new", "attempts": 0, "depends_on": ["open-task"]}
+            )
+            == "pending",
+        )
+        check(
+            "explicit blocked task is blocked",
+            _queue_group({"status": "blocked", "stage": "pr_open", "attempts": 1}) == "blocked",
+        )
+        check(
+            "pending task with unmet dependency groups pending",
+            by_key["queue:dep-task"]["status_group"] == "pending",
+            by_key["queue:dep-task"]["status_group"],
+        )
+        check(
+            "pending task with unmet dependency keeps blocked_by",
+            by_key["queue:dep-task"]["blocked_by"] == ["open-task"]
+            and by_key["queue:dep-task"]["ready"] is False,
+            f"{by_key['queue:dep-task']['blocked_by']}/{by_key['queue:dep-task']['ready']}",
+        )
+        check(
+            "claimed task is fixing",
+            _queue_group({"status": "claimed", "stage": "pr_open", "attempts": 1}) == "fixing",
+        )
+        check(
             "tracking url",
             by_key["tracking:T-6"]["url"].endswith("docs/tracking/items/2026-12/T-6.md"),
         )
@@ -1419,7 +1456,7 @@ def run_self_tests() -> int:
         )
         check("tracking source count", backlog["sources"]["tracking"]["count"] == 3)
         check("tracking covered count", backlog["sources"]["tracking"]["covered"] == 3)
-        check("queue source count", backlog["sources"]["queue"]["count"] == 7)
+        check("queue source count", backlog["sources"]["queue"]["count"] == 8)
         check("no deferred source", "deferred" not in backlog["sources"])
         check("no issue source", "issues" not in backlog["sources"])
 
