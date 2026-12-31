@@ -1,7 +1,8 @@
 # 0043 — Dialect-neutral host SQL normalizer
 
-- **Status:** Proposed (owner direction 2026-12-27; owner approval of this ADR
-  pending)
+- **Status:** Proposed (owner direction 2026-12-27; owner decision 2026-12-30
+  removes `ScanRules` and the bracket-identifier scanner; owner approval of
+  this ADR pending)
 - **Date:** 2026-12-29
 - **Deciders:** project owner (direction, 2026-12-27), task architect (design)
 - **Related:** ADR 0022 (SQL normalization seam; decision 2 superseded here),
@@ -60,16 +61,23 @@ function names to the sidecar, which owns the data source's native names.
 ### 1. One dialect-neutral normalizer for every `SqlDialect` value
 
 `Normalizer::for_dialect` returns the same profile for `Tsql`, `Postgres`, and
-`Ansi`: one ODBC escape rewrite and `ScanRules { bracket_identifiers: false }`.
+`Ansi`: one ODBC escape rewrite.
 `Normalizer::name()` returns the configured `SqlDialect` key name (`"tsql"`,
 `"postgres"`, `"ansi"`) as a configuration label; it does not describe
 distinct behavior.
 
 The scanner tokenizes string literals, double-quoted identifiers, comments,
-and `?` markers; `[` is ordinary text for every profile. The engine's
-bracket-identifier scanner stays available for the scanner and `ScanRules`
-tests, but no normalizer profile and no production marker-count path enables
-it.
+and `?` markers; `[` is ordinary text for every profile. The scanner's only
+identifier quote char is `"`, matching the host's default
+`SQLGetInfo(SQL_IDENTIFIER_QUOTE_CHAR)` answer. The bracket-identifier scanner
+and `ScanRules` are removed (owner decision 2026-12-30). A driver that quotes
+identifiers with another character (for example SQL Server's `[name]`
+extension) is a documented limitation, not a host bug: the scanner does not
+call the sidecar for `SQL_IDENTIFIER_QUOTE_CHAR` and does not read a dynamic or
+sidecar-advertised quote char. `SQLGetInfo(SQL_IDENTIFIER_QUOTE_CHAR)` itself
+still resolves the per-driver `ODBCINST.INI` override, then a hello
+advertisement, then the host default `"` (ADR 0028); the scanner ignores that
+answer and always uses `"`.
 
 ### 2. Unescape recognized ODBC escape sequences only
 
@@ -116,10 +124,9 @@ profile; an unknown value stays a configuration error (`SQL_ERROR`/`IM001` on
 connect, no request). Removing the key is out of scope.
 
 `SQLNumParams` and the host `07002` marker check count `?` markers with the
-connection's `ScanRules`; with `bracket_identifiers: false` for every profile,
-`select [?] from t` counts one marker for every profile. The public
-`parameters::parameter_marker_count` helper uses `bracket_identifiers: false`
-and agrees with `SQLNumParams` and `07002`.
+host's fixed scan; `select [?] from t` counts one marker for every profile.
+The public `parameters::parameter_marker_count` helper uses the same scan and
+agrees with `SQLNumParams` and `07002`.
 
 Per-dialect output-difference tests become acceptance tests proving the key is
 accepted and the output is identical.
@@ -142,7 +149,9 @@ the conservative normalizer passes malformed escapes through.
 - The golden table `test-data/expected/sql-normalization.json` is revised to
   the dialect-neutral output: the `mappings`, `ansi`, and `passthrough`
   sections and the `fixtures.pairs` entries that encoded T-SQL rewrites or
-  Appendix E renames. The `engine` section stays the scanner-only golden.
+  Appendix E renames. The `engine` section stays the scanner-only golden; its
+  bracket rows are identity (`[` is ordinary text, ADR 0043 owner decision
+  2026-12-30).
 - Positive tests use ANSI standard SQL (`OFFSET M ROWS FETCH FIRST N ROWS
   ONLY`); negative tests assert non-ANSI syntax (`LIMIT N OFFSET M`, `TOP N`,
   `COUNT_BIG`, `[ident]`) passes through unchanged.
@@ -158,8 +167,8 @@ the conservative normalizer passes malformed escapes through.
   - the normalizer's own tests in `sdk/src/odbc/sql_normalize/{mod,mappings}.rs`;
   - `sdk/src/odbc/info.rs` (`native_sql_raw_mode_uses_the_bound_session`: the
     default key returns the input unchanged);
-  - `sdk/src/odbc/parameters.rs` (the helper uses `bracket_identifiers:
-    false`);
+  - `sdk/src/odbc/parameters.rs` (the helper uses the same `"`-only scan as
+    `SQLNumParams`);
   - `test-harness/tests/sql_normalization_seam.rs`,
     `test-harness/tests/sql_normalization_passthrough.rs`, and
     `test-harness/tests/statement_parameter_execution.rs` (`select 1 as [?]`
@@ -228,7 +237,9 @@ Document the silent behavior change for `SqlDialect=ansi` and
   rekeyed to the dialect-neutral normalized text.
 - `SQLNumParams` and the host `07002` check count `?` inside `[...]` as a
   marker for every profile; the mock and sample marker parsers drop bracket
-  skipping to match.
+  skipping to match. A driver that quotes identifiers with another character
+  is a documented limitation; captured SQL is ANSI/ODBC, so capture scenarios
+  use `"name"`, not `[name]`.
 - `SQL_ATTR_NOSCAN` deviation: `SQL_NOSCAN_ON` is forwarded to the sidecar;
   host normalization still unescapes. This is pre-existing and out of scope
   for F32; a follow-up tracks it.
@@ -253,6 +264,10 @@ Document the silent behavior change for `SqlDialect=ansi` and
 - **Keep the bracket-identifier rewrite for the `tsql` profile.** Rejected:
   the owner decision removes the T-SQL bracket rewrite; `[` is ordinary text
   for every profile.
+- **Read a dynamic or sidecar-advertised identifier quote char.** Rejected by
+  the owner (2026-12-30): the host uses the SQLGetInfo default `"` and does
+  not call the sidecar for `SQL_IDENTIFIER_QUOTE_CHAR`; a driver that quotes
+  identifiers with another character is a documented limitation.
 
 ## Follow-ups
 

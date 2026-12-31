@@ -219,13 +219,13 @@ fn parse_sidecar_env_requires_key_value_form_without_echoing_values() {
 #[test]
 fn split_setup_sql_splits_on_top_level_semicolons() {
     let text = "create table t (id int); insert into t values ('a;b'); \
--- comment ; here\nselect \"a;b\", [c;d] /* ; */ from t;  ; /* only ; comment */ ; select 1";
+-- comment ; here\nselect \"a;b\", [c] /* ; */ from t;  ; /* only ; comment */ ; select 1";
     assert_eq!(
         split_setup_sql(text),
         vec![
             "create table t (id int)".to_owned(),
             "insert into t values ('a;b')".to_owned(),
-            "-- comment ; here\nselect \"a;b\", [c;d] /* ; */ from t".to_owned(),
+            "-- comment ; here\nselect \"a;b\", [c] /* ; */ from t".to_owned(),
             "select 1".to_owned(),
         ]
     );
@@ -267,9 +267,10 @@ fn split_setup_sql_splits_on_top_level_semicolons() {
         split_setup_sql("select \"open; still"),
         vec!["select \"open; still".to_owned()]
     );
+    // Brackets are ordinary text, so a semicolon inside them splits.
     assert_eq!(
         split_setup_sql("select [open; still"),
-        vec!["select [open; still".to_owned()]
+        vec!["select [open".to_owned(), "still".to_owned()]
     );
     assert_eq!(
         split_setup_sql("select 1; select 2 /* open; still here"),

@@ -1,5 +1,10 @@
 # SQL normalization seam wire rule — operator-applied update (ADR 0022 stage 1)
 
+> **Superseded by `docs/agent-changes/dialect-neutral-normalizer-wire-rule.md`:**
+> the bracket-identifier sentence in the replacement below no longer applies
+> (ADR 0043 owner decision 2026-12-30: `[` is ordinary text for every profile).
+> Apply the dialect-neutral draft instead.
+
 - Target: `.claude/rules/wire-protocol.md` (the path-scoped wire-protocol rule).
   The lane cannot write `.claude/` (`scripts/queue-runner.ps1`, architect
   brief), so the operator applies this file.

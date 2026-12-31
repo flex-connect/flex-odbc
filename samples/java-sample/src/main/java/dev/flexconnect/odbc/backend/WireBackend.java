@@ -2200,12 +2200,12 @@ abstract class WireBackend implements SessionBackend {
     }
 
     /**
-     * Split an executed batch at semicolons outside literals, quoted or
-     * bracketed identifiers, comments, and {@code begin ... end} blocks. The
+     * Split an executed batch at semicolons outside literals, double-quoted
+     * identifiers, comments, and {@code begin ... end} blocks. The
      * {@code begin ... end} tracking keeps the modeled {@code create procedure}
-     * setup DDL in one statement.
+     * setup DDL in one statement. Brackets are ordinary text.
      */
-    private static List<String> splitStatements(String query) {
+    static List<String> splitStatements(String query) {
         List<String> statements = new ArrayList<>();
         int start = 0;
         int depth = 0;
@@ -2215,8 +2215,6 @@ abstract class WireBackend implements SessionBackend {
             char character = query.charAt(index);
             if (character == '\'' || character == '"') {
                 index = skipQuoted(query, index, character);
-            } else if (character == '[') {
-                index = skipBracketed(query, index);
             } else if (character == '-'
                     && index + 1 < length
                     && query.charAt(index + 1) == '-') {
@@ -2271,22 +2269,6 @@ abstract class WireBackend implements SessionBackend {
         while (index < query.length()) {
             if (query.charAt(index) == delimiter) {
                 if (index + 1 < query.length() && query.charAt(index + 1) == delimiter) {
-                    index += 2;
-                    continue;
-                }
-                return index + 1;
-            }
-            index++;
-        }
-        return query.length();
-    }
-
-    /** The index just past a bracketed identifier, with {@code ]]} escapes skipped. */
-    private static int skipBracketed(String query, int start) {
-        int index = start + 1;
-        while (index < query.length()) {
-            if (query.charAt(index) == ']') {
-                if (index + 1 < query.length() && query.charAt(index + 1) == ']') {
                     index += 2;
                     continue;
                 }
