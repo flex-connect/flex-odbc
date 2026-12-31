@@ -207,7 +207,7 @@ pub(in crate::odbc) fn browse_connect(
     connection_string: &str,
 ) -> BrowseConnectOutcome {
     if dbc.browse_active() {
-        return send_browse_connect_request(dbc, connection_string);
+        return continue_browse_connect(dbc, connection_string);
     }
 
     let env = dbc.env().clone();
@@ -256,6 +256,17 @@ pub(in crate::odbc) fn browse_connect(
         return BrowseConnectOutcome::Failed;
     }
 
+    // Auth resolution and capability gates run before binding and any
+    // request (ADR 0009 decision 9, 2026-12-30 amendment).
+    let capabilities = target_session.auth_capabilities();
+    let (request_string, auth) = match build_browse_auth(capabilities, forwarded) {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            let _ = finish_dbc(dbc.diags(), &env, dbc, Err(error));
+            return BrowseConnectOutcome::Failed;
+        }
+    };
+
     let current_session = env.session_for_dbc(dbc);
     let reusing_binding =
         Arc::ptr_eq(&current_session, &target_session) && dbc.connection_id().get() != 0;
@@ -282,7 +293,69 @@ pub(in crate::odbc) fn browse_connect(
         }
     }
     dbc.set_browse_active();
-    send_browse_connect_request(dbc, forwarded)
+    send_browse_connect_request(dbc, request_string, auth)
+}
+
+/// Resolve the browse request's redacted wire string and structured auth
+/// material from its input, matching the connect family inference and
+/// capability gates (ADR 0009 decision 9, 2026-12-30 amendment).
+fn build_browse_auth(
+    capabilities: auth::AuthCapabilities,
+    input: &str,
+) -> Result<(String, Option<AuthMaterial>), OdbcError> {
+    let wire_string = auth::wire_connection_string(input);
+    let Ok(parsed) = ConnectionString::parse(input) else {
+        // An unparseable string infers Anonymous and sends no material.
+        return Ok((wire_string, None));
+    };
+    let family = auth::infer_family(&parsed)?;
+    let integrated_unavailable =
+        family == auth::Family::Integrated && !capabilities.sends_integrated_auth();
+    let certificate_unavailable =
+        family == auth::Family::Certificate && !capabilities.sends_certificate_auth();
+    let oauth2_unavailable = family == auth::Family::OAuth2 && !capabilities.sends_auth_config();
+    if !capabilities.sends_connect_auth()
+        || integrated_unavailable
+        || certificate_unavailable
+        || oauth2_unavailable
+    {
+        if family.requires_auth_material() {
+            return Err(OdbcError::new(
+                SqlState::DriverDoesNotSupportFunction,
+                0,
+                format!(
+                    "The sidecar does not support {} authentication",
+                    family.name()
+                ),
+            ));
+        }
+        return Ok((wire_string, None));
+    }
+    let material = if family == auth::Family::Integrated {
+        // The browse completion mode allows interactive UI.
+        auth::integrated_material(true)
+    } else {
+        auth::build_validated_material(family, &parsed)?
+    };
+    Ok((wire_string, Some(material)))
+}
+
+/// Continue an active browse sequence: resolve auth before sending, and on a
+/// resolution or capability failure terminate the sequence and release the
+/// binding.
+fn continue_browse_connect(dbc: &Connection, input: &str) -> BrowseConnectOutcome {
+    let env = dbc.env().clone();
+    let session = env.session_for_dbc(dbc);
+    let capabilities = session.auth_capabilities();
+    let (request_string, auth) = match build_browse_auth(capabilities, input) {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            let _ = finish_dbc(dbc.diags(), &env, dbc, Err(error));
+            terminate_browse_binding(dbc);
+            return BrowseConnectOutcome::Failed;
+        }
+    };
+    send_browse_connect_request(dbc, request_string, auth)
 }
 
 /// Whether a first-call browse request names a `DSN` (non-blank) or `DRIVER`.
@@ -297,21 +370,21 @@ fn has_browse_keyword(connection_string: &str) -> bool {
 
 /// Send one `browse_connect` request on the existing connection binding and
 /// map its reply.
-fn send_browse_connect_request(dbc: &Connection, input: &str) -> BrowseConnectOutcome {
+fn send_browse_connect_request(
+    dbc: &Connection,
+    request_string: String,
+    auth: Option<AuthMaterial>,
+) -> BrowseConnectOutcome {
     let env = dbc.env().clone();
     let login_deadline = dbc.attributes().login_timeout();
     let session = env.session_for_dbc(dbc);
-    // Browse carries no structured auth material, so only the four OAuth2/
-    // certificate secrets are removed (ADR 0009 decision 9; residual
-    // `DEF-2026-12-24-browse-connect-pwd-residual`): `PWD`, `ApiKey`, and
-    // `AccessToken` stay.
-    let request_string = auth::browse_wire_connection_string(input);
     let result = env.request_with_connection_then(
         dbc,
         move |connection_id| {
             request::Body::BrowseConnect(BrowseConnectRequest {
                 connection_id,
                 in_connection_string: request_string,
+                auth,
             })
         },
         login_deadline,
@@ -2974,6 +3047,10 @@ mod tests {
         supports_transactions: AtomicBool,
         fail_txn_capable: AtomicBool,
         supports_browse_connect: AtomicBool,
+        auth_material: AtomicBool,
+        auth_config: AtomicBool,
+        auth_integrated: AtomicBool,
+        auth_certificate: AtomicBool,
     }
 
     struct KeyState {
@@ -2998,6 +3075,8 @@ mod tests {
         },
         BrowseConnect {
             connection_id: u64,
+            in_connection_string: String,
+            auth: Option<AuthMaterial>,
         },
         SetAttribute {
             connection_id: u64,
@@ -3059,6 +3138,20 @@ mod tests {
 
         fn connect_count(&self) -> usize {
             self.count(|frame| matches!(frame, Frame::Connect { .. }))
+        }
+
+        fn browse_requests(&self) -> Vec<(u64, String, Option<AuthMaterial>)> {
+            self.frames()
+                .into_iter()
+                .filter_map(|frame| match frame {
+                    Frame::BrowseConnect {
+                        connection_id,
+                        in_connection_string,
+                        auth,
+                    } => Some((connection_id, in_connection_string, auth)),
+                    _ => None,
+                })
+                .collect()
         }
 
         fn free_connect_ids(&self) -> Vec<u64> {
@@ -3169,6 +3262,16 @@ mod tests {
                                 .flags
                                 .supports_browse_connect
                                 .load(Ordering::SeqCst),
+                            supports_auth_material: self.flags.auth_material.load(Ordering::SeqCst),
+                            supports_auth_config: self.flags.auth_config.load(Ordering::SeqCst),
+                            supports_integrated_auth: self
+                                .flags
+                                .auth_integrated
+                                .load(Ordering::SeqCst),
+                            supports_certificate_auth: self
+                                .flags
+                                .auth_certificate
+                                .load(Ordering::SeqCst),
                             ..Default::default()
                         })
                     }
@@ -3213,7 +3316,13 @@ mod tests {
                     }
                     Some(request::Body::BrowseConnect(browse)) => {
                         let connection_id = browse.connection_id;
-                        state.frames.push(Frame::BrowseConnect { connection_id });
+                        let in_connection_string = browse.in_connection_string.clone();
+                        let auth = browse.auth.clone();
+                        state.frames.push(Frame::BrowseConnect {
+                            connection_id,
+                            in_connection_string,
+                            auth,
+                        });
                         response::Body::BrowseConnect(BrowseConnectResponse {
                             success: true,
                             complete: true,
@@ -3468,6 +3577,54 @@ mod tests {
                 &mut servers,
                 &mut probes,
             );
+            Self::with_parts(key, token, identity, roots, temp, servers, probes)
+        }
+
+        /// Both keys advertise browse and the selected auth capabilities
+        /// before the default environment's sidecar handshake runs.
+        fn new_with_browse_auth(
+            material: bool,
+            config: bool,
+            integrated: bool,
+            certificate: bool,
+        ) -> Self {
+            let (identity, roots, temp, token) = Self::base_parts();
+            let key = TestDriverKey::new();
+            let mut servers = Vec::new();
+            let mut probes = BTreeMap::new();
+            install_probe(
+                &key,
+                &identity,
+                &token,
+                ProbeSpec {
+                    name: "flex-odbc",
+                    base_id: 100,
+                    supports_transactions: false,
+                },
+                &mut servers,
+                &mut probes,
+            );
+            let alt = key.create_subkey("flex-odbc-alt");
+            install_probe(
+                &alt,
+                &identity,
+                &token,
+                ProbeSpec {
+                    name: "flex-odbc-alt",
+                    base_id: 200,
+                    supports_transactions: false,
+                },
+                &mut servers,
+                &mut probes,
+            );
+            for probe in probes.values() {
+                let flags = &probe.flags;
+                flags.supports_browse_connect.store(true, Ordering::SeqCst);
+                flags.auth_material.store(material, Ordering::SeqCst);
+                flags.auth_config.store(config, Ordering::SeqCst);
+                flags.auth_integrated.store(integrated, Ordering::SeqCst);
+                flags.auth_certificate.store(certificate, Ordering::SeqCst);
+            }
             Self::with_parts(key, token, identity, roots, temp, servers, probes)
         }
 
@@ -5291,6 +5448,281 @@ mod tests {
         assert!(!fixture.dbc.browse_active());
         assert_eq!(fixture.dbc.connection_id().get(), 0);
         assert_eq!(fixture.alt_probe().free_connect_ids(), vec![200]);
+    }
+
+    fn browse_fixture_with_auth(
+        material: bool,
+        config: bool,
+        integrated: bool,
+        certificate: bool,
+    ) -> KeyFixture {
+        KeyFixture::new_with_browse_auth(material, config, integrated, certificate)
+    }
+
+    #[test]
+    fn browse_connect_sends_redacted_wire_string_and_structured_auth() {
+        let fixture = browse_fixture_with_auth(true, true, true, true);
+        let outcome =
+            fixture.browse("DRIVER=flex-odbc-alt;DSN=mock;UID=alice;PWD=secret;Database=app;");
+        assert!(
+            matches!(
+                outcome,
+                BrowseConnectOutcome::Complete {
+                    return_code: SQL_SUCCESS,
+                    ..
+                }
+            ),
+            "{}",
+            fixture.diagnostic()
+        );
+        let requests = fixture.alt_probe().browse_requests();
+        assert_eq!(requests.len(), 1);
+        let (_, wire, auth) = &requests[0];
+        assert_eq!(
+            wire, "DRIVER=flex-odbc-alt;DSN=mock;UID=alice;Database=app;",
+            "the wire string drops PWD"
+        );
+        assert!(!wire.contains("secret"), "{wire}");
+        match auth.as_ref().and_then(|material| material.kind.as_ref()) {
+            Some(auth_material::Kind::Basic(basic)) => {
+                assert_eq!(basic.user, "alice");
+                assert_eq!(basic.password, "secret");
+            }
+            other => panic!("expected Basic material, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn browse_connect_unparseable_input_sends_no_material() {
+        let fixture = browse_fixture_with_auth(true, true, true, true);
+        let outcome = fixture
+            .browse("DRIVER=flex-odbc-alt;DSN=mock;bare segment;UID=user;PWD=secret;ApiKey=k;");
+        assert!(
+            matches!(outcome, BrowseConnectOutcome::Complete { .. }),
+            "{}",
+            fixture.diagnostic()
+        );
+        let requests = fixture.default_probe().browse_requests();
+        assert_eq!(requests.len(), 1);
+        let (_, wire, auth) = &requests[0];
+        assert_eq!(auth, &None, "a strict-parse failure sends no material");
+        for kept in ["DSN=mock", "bare segment", "UID=user"] {
+            assert!(wire.contains(kept), "{wire}");
+        }
+        for dropped in ["PWD", "ApiKey", "secret"] {
+            assert!(!wire.contains(dropped), "{wire}");
+        }
+    }
+
+    #[test]
+    fn browse_connect_material_family_without_material_bit_is_im001() {
+        for (input, family) in [
+            (
+                "DRIVER=flex-odbc-alt;DSN=mock;UID=alice;PWD=secret;",
+                "basic",
+            ),
+            ("DRIVER=flex-odbc-alt;DSN=mock;ApiKey=secret;", "api_key"),
+            (
+                "DRIVER=flex-odbc-alt;DSN=mock;AccessToken=secret;",
+                "bearer",
+            ),
+        ] {
+            let fixture = browse_fixture_with_auth(false, false, false, false);
+            let outcome = fixture.browse(input);
+            assert!(
+                matches!(outcome, BrowseConnectOutcome::Failed),
+                "{input}: {}",
+                fixture.diagnostic()
+            );
+            let diagnostic = fixture.diagnostic();
+            assert!(diagnostic.starts_with("IM001"), "{input}: {diagnostic}");
+            assert!(
+                diagnostic.contains(&format!(
+                    "The sidecar does not support {family} authentication"
+                )),
+                "{input}: {diagnostic}"
+            );
+            assert!(!diagnostic.contains("secret"), "{input}: {diagnostic}");
+            let probe = fixture.alt_probe();
+            assert!(probe.alloc_connect_ids().is_empty(), "{input}");
+            assert!(probe.browse_requests().is_empty(), "{input}");
+        }
+    }
+
+    #[test]
+    fn browse_connect_uid_only_and_anonymous_need_no_material_bit() {
+        for (input, keeps_uid) in [
+            ("DRIVER=flex-odbc-alt;DSN=mock;UID=alice;", true),
+            ("DRIVER=flex-odbc-alt;DSN=mock;", false),
+        ] {
+            let fixture = browse_fixture_with_auth(false, false, false, false);
+            let outcome = fixture.browse(input);
+            assert!(
+                matches!(outcome, BrowseConnectOutcome::Complete { .. }),
+                "{input}: {}",
+                fixture.diagnostic()
+            );
+            let requests = fixture.alt_probe().browse_requests();
+            assert_eq!(requests.len(), 1, "{input}");
+            let (_, wire, auth) = &requests[0];
+            assert_eq!(auth, &None, "{input}");
+            assert_eq!(wire.contains("UID=alice;"), keeps_uid, "{input}: {wire}");
+        }
+    }
+
+    #[test]
+    fn browse_connect_integrated_certificate_and_oauth2_bits_are_required() {
+        for (input, family, config, integrated, certificate) in [
+            (
+                "DRIVER=flex-odbc-alt;DSN=mock;Trusted_Connection=yes;",
+                "integrated",
+                true,
+                false,
+                true,
+            ),
+            (
+                r"DRIVER=flex-odbc-alt;DSN=mock;CertificateFile=C:\temp\client.pfx;",
+                "certificate",
+                true,
+                true,
+                false,
+            ),
+            (
+                "DRIVER=flex-odbc-alt;DSN=mock;OAuth2AccessToken=token;",
+                "oauth2",
+                false,
+                true,
+                true,
+            ),
+        ] {
+            let fixture = browse_fixture_with_auth(true, config, integrated, certificate);
+            let outcome = fixture.browse(input);
+            assert!(
+                matches!(outcome, BrowseConnectOutcome::Failed),
+                "{input}: {}",
+                fixture.diagnostic()
+            );
+            let diagnostic = fixture.diagnostic();
+            assert!(diagnostic.starts_with("IM001"), "{input}: {diagnostic}");
+            assert!(
+                diagnostic.contains(&format!(
+                    "The sidecar does not support {family} authentication"
+                )),
+                "{input}: {diagnostic}"
+            );
+            let probe = fixture.alt_probe();
+            assert!(probe.alloc_connect_ids().is_empty(), "{input}");
+            assert!(probe.browse_requests().is_empty(), "{input}");
+        }
+    }
+
+    #[test]
+    fn browse_connect_sends_all_material_families_when_bits_are_advertised() {
+        // Integrated: allow_ui is the browse completion mode (true).
+        {
+            let fixture = browse_fixture_with_auth(true, true, true, true);
+            let outcome = fixture.browse("DRIVER=flex-odbc-alt;DSN=mock;Trusted_Connection=yes;");
+            assert!(
+                matches!(outcome, BrowseConnectOutcome::Complete { .. }),
+                "{}",
+                fixture.diagnostic()
+            );
+            let requests = fixture.alt_probe().browse_requests();
+            match requests[0]
+                .2
+                .as_ref()
+                .and_then(|material| material.kind.as_ref())
+            {
+                Some(auth_material::Kind::Integrated(integrated)) => {
+                    assert!(integrated.allow_ui, "browse uses allow_ui = true");
+                }
+                other => panic!("expected Integrated material, got {other:?}"),
+            }
+        }
+        // Certificate.
+        {
+            let fixture = browse_fixture_with_auth(true, true, true, true);
+            let outcome = fixture
+                .browse(r"DRIVER=flex-odbc-alt;DSN=mock;CertificateFile=C:\temp\client.pfx;");
+            assert!(
+                matches!(outcome, BrowseConnectOutcome::Complete { .. }),
+                "{}",
+                fixture.diagnostic()
+            );
+            let requests = fixture.alt_probe().browse_requests();
+            match requests[0]
+                .2
+                .as_ref()
+                .and_then(|material| material.kind.as_ref())
+            {
+                Some(auth_material::Kind::Certificate(_)) => {}
+                other => panic!("expected Certificate material, got {other:?}"),
+            }
+        }
+        // OAuth2 from a literal token.
+        {
+            let fixture = browse_fixture_with_auth(true, true, true, true);
+            let outcome = fixture.browse("DRIVER=flex-odbc-alt;DSN=mock;OAuth2AccessToken=token;");
+            assert!(
+                matches!(outcome, BrowseConnectOutcome::Complete { .. }),
+                "{}",
+                fixture.diagnostic()
+            );
+            let requests = fixture.alt_probe().browse_requests();
+            match requests[0]
+                .2
+                .as_ref()
+                .and_then(|material| material.kind.as_ref())
+            {
+                Some(auth_material::Kind::Oauth2(oauth2)) => {
+                    assert_eq!(oauth2.access_token, "token");
+                    assert_eq!(oauth2.token_type, "Bearer");
+                }
+                other => panic!("expected OAuth2 material, got {other:?}"),
+            }
+        }
+        // Anonymous and UidOnly send material when the bit is advertised.
+        {
+            let fixture = browse_fixture_with_auth(true, true, true, true);
+            let outcome = fixture.browse("DRIVER=flex-odbc-alt;DSN=mock;UID=alice;");
+            assert!(
+                matches!(outcome, BrowseConnectOutcome::Complete { .. }),
+                "{}",
+                fixture.diagnostic()
+            );
+            let requests = fixture.alt_probe().browse_requests();
+            match requests[0]
+                .2
+                .as_ref()
+                .and_then(|material| material.kind.as_ref())
+            {
+                Some(auth_material::Kind::UidOnly(uid_only)) => {
+                    assert_eq!(uid_only.user, "alice");
+                }
+                other => panic!("expected UidOnly material, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn browse_connect_provider_only_oauth2_is_im001() {
+        let fixture = browse_fixture_with_auth(true, true, true, true);
+        let outcome = fixture.browse("DRIVER=flex-odbc-alt;DSN=mock;OAuth2ClientSecret=secret;");
+        assert!(
+            matches!(outcome, BrowseConnectOutcome::Failed),
+            "{}",
+            fixture.diagnostic()
+        );
+        let diagnostic = fixture.diagnostic();
+        assert!(diagnostic.starts_with("IM001"), "{diagnostic}");
+        assert!(
+            diagnostic.contains("the OAuth2 family requires OAuth2AccessToken"),
+            "{diagnostic}"
+        );
+        assert!(!diagnostic.contains("secret"), "{diagnostic}");
+        let probe = fixture.alt_probe();
+        assert!(probe.alloc_connect_ids().is_empty());
+        assert!(probe.browse_requests().is_empty());
     }
 
     // --- Cancellation during an idle-closed reopen (T2) ---

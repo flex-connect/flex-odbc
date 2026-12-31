@@ -101,6 +101,9 @@ pub fn zeroize_body(body: &mut request::Body) {
         }
         request::Body::BrowseConnect(request) => {
             request.in_connection_string.zeroize();
+            if let Some(auth) = request.auth.as_mut() {
+                zeroize_auth_material(auth);
+            }
         }
         request::Body::AuthConfig(request) => {
             request.connection_string.zeroize();
@@ -223,6 +226,7 @@ impl std::fmt::Debug for BrowseConnectRequest {
             .debug_struct("BrowseConnectRequest")
             .field("connection_id", &self.connection_id)
             .field("in_connection_string", &"<redacted>")
+            .field("auth", &self.auth)
             .finish()
     }
 }
@@ -331,13 +335,20 @@ mod tests {
         let message = BrowseConnectRequest {
             connection_id: 7,
             in_connection_string: "DSN=x;PWD=browse-connect-sentinel".to_owned(),
+            auth: Some(AuthMaterial {
+                kind: Some(auth_material::Kind::Basic(BasicAuth {
+                    user: "u".to_owned(),
+                    password: "browse-material-sentinel".to_owned(),
+                })),
+            }),
         };
         let rendered = format!("{message:?}");
         assert_eq!(
             rendered,
-            "BrowseConnectRequest { connection_id: 7, in_connection_string: \"<redacted>\" }"
+            "BrowseConnectRequest { connection_id: 7, in_connection_string: \"<redacted>\", auth: Some(AuthMaterial { kind: Some(Basic(BasicAuth { user: \"u\", password: \"<redacted>\" })) }) }"
         );
         assert!(!rendered.contains("browse-connect-sentinel"));
+        assert!(!rendered.contains("browse-material-sentinel"));
     }
 
     #[test]
@@ -479,12 +490,27 @@ mod tests {
         let mut browse = request::Body::BrowseConnect(BrowseConnectRequest {
             connection_id: 1,
             in_connection_string: "browse-secret".to_owned(),
+            auth: Some(AuthMaterial {
+                kind: Some(auth_material::Kind::Basic(BasicAuth {
+                    user: "u".to_owned(),
+                    password: "browse-material-secret".to_owned(),
+                })),
+            }),
         });
         zeroize_body(&mut browse);
         let request::Body::BrowseConnect(browse) = browse else {
             panic!("expected browse_connect");
         };
         assert!(browse.in_connection_string.is_empty());
+        match browse.auth.as_ref().and_then(|auth| auth.kind.as_ref()) {
+            Some(auth_material::Kind::Basic(basic)) => {
+                assert!(
+                    basic.password.is_empty(),
+                    "browse material password zeroized"
+                );
+            }
+            other => panic!("expected Basic material, got {other:?}"),
+        }
 
         let mut auth_config = request::Body::AuthConfig(AuthConfigRequest {
             connection_id: 1,
