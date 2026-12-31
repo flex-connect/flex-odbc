@@ -423,7 +423,7 @@ pub struct Environment {
     odbc_version: Mutex<SQLINTEGER>,
     odbc_version_set: AtomicBool,
     /// Connections allocated under this environment.
-    connections: Mutex<HashMap<usize, Weak<Connection>>>,
+    pub(super) connections: Mutex<HashMap<usize, Weak<Connection>>>,
     /// The default `flex-odbc` session, created at environment allocation.
     default_session: Arc<Session>,
     /// One session per resolved driver key, including the default once its
@@ -432,9 +432,8 @@ pub struct Environment {
     /// Establishes a sidecar client from a connection plan.
     connector: Arc<dyn SidecarConnector>,
     diags: DiagSink,
-    /// Whether a caught panic or recovered lock poison made this handle
-    /// unusable (G5-5).
-    poisoned: PoisonFlag,
+    /// Whether a caught panic or recovered lock poison made this handle unusable (G5-5).
+    pub(super) poisoned: PoisonFlag,
     /// The OAuth2 seams captured when the environment was allocated.
     seams: Seams,
 }
@@ -470,24 +469,6 @@ impl Environment {
             poisoned: PoisonFlag::default(),
             seams,
         }
-    }
-
-    /// Mark this environment and every live connection under it unusable after
-    /// a caught panic or recovered lock poison.
-    pub(crate) fn poison(&self) {
-        self.poisoned.poison();
-        let connections: Vec<Arc<Connection>> = lock(&self.connections)
-            .values()
-            .filter_map(|weak| weak.upgrade())
-            .collect();
-        for connection in connections {
-            connection.poison();
-        }
-    }
-
-    /// Whether this environment was poisoned.
-    pub(crate) fn is_poisoned(&self) -> bool {
-        self.poisoned.is_poisoned()
     }
 
     pub(crate) fn default_session(&self) -> Arc<Session> {
@@ -4681,19 +4662,16 @@ mod tests {
     #[test]
     fn freed_connection_marker_survives_until_the_last_deferred_disconnect_finishes() {
         let session = Session::create(false);
-
         session.begin_deferred_disconnect(7);
         session.begin_deferred_disconnect(7);
         session.mark_connection_freed(7);
         assert_eq!(session.freed_connection_count(), 1);
-
         session.finish_deferred_disconnect(7);
         assert_eq!(
             session.freed_connection_count(),
             1,
             "the freed marker is retained while a deferred disconnect remains"
         );
-
         session.finish_deferred_disconnect(7);
         assert_eq!(
             session.freed_connection_count(),

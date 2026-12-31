@@ -102,7 +102,7 @@ impl BookmarkRecordFields {
 /// A descriptor object with its own diagnostics and parent token.
 pub struct Descriptor {
     kind: DescriptorRole,
-    parent: DescriptorParent,
+    pub(super) parent: DescriptorParent,
     /// One record per descriptor column. A record owns the column metadata and,
     /// for an application descriptor, the application's binding.
     records: Mutex<Vec<DescriptorRecord>>,
@@ -115,7 +115,7 @@ pub struct Descriptor {
     diags: DiagSink,
     /// Whether a caught panic or recovered lock poison made this handle
     /// unusable (G5-5).
-    poisoned: super::PoisonFlag,
+    pub(super) poisoned: super::PoisonFlag,
 }
 /// Whether a successful record-field write is a type or type-attribute change
 /// that clears the record's effective `SQL_DESC_DATA_PTR` (the reference's
@@ -160,32 +160,6 @@ impl Descriptor {
             bookmark: Mutex::new(BookmarkRecordFields::default()),
             diags: DiagSink::new(),
             poisoned: super::PoisonFlag::default(),
-        }
-    }
-
-    /// Mark this descriptor alone unusable after a caught panic or recovered
-    /// lock poison.
-    ///
-    /// An implicit descriptor is poisoned together with its parent statement
-    /// through `HandleObject::poison`, which also clears the statement's
-    /// need-data and streamed-output state; this method never reaches the
-    /// parent, so `Statement::poison` can call it without recursing.
-    pub(crate) fn poison_own(&self) {
-        self.poisoned.poison();
-    }
-
-    /// Whether this descriptor was poisoned directly or through its parent
-    /// connection (explicit) or statement (implicit).
-    pub(crate) fn is_poisoned(&self) -> bool {
-        if self.poisoned.is_poisoned() {
-            return true;
-        }
-        match &self.parent {
-            DescriptorParent::Connection(dbc) => dbc.is_poisoned(),
-            // An implicit descriptor is poisoned together with its parent
-            // statement (and the statement with its connection), so the
-            // descriptor's own flag is the whole answer here.
-            DescriptorParent::Statement(_) => false,
         }
     }
 

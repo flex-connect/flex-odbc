@@ -1,6 +1,7 @@
 use super::*;
 use crate::error::DriverError;
 use crate::odbc::attributes;
+use crate::odbc::ffi::common::guard_with_handle_allow_poisoned;
 use crate::odbc::handles;
 
 /// Set the name of the cursor associated with the statement.

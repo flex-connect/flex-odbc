@@ -45,10 +45,9 @@ use super::catalog::{
     TablePrivilegesCall, TablesCall, Wide, read_filters, run_catalog,
 };
 use super::common::{
-    DbcCtx, DescCtx, ResolveFailure, StmtCtx, finish_dbc, guard_with_handle,
-    guard_with_handle_allow_poisoned, handle_operation, map_reply, operation_status,
-    operation_succeeded, request_attribute, request_failure, resolve_env, set_attribute_error,
-    write_attribute_output,
+    DbcCtx, DescCtx, ResolveFailure, StmtCtx, finish_dbc, guard_with_handle, handle_operation,
+    map_reply, operation_status, operation_succeeded, request_attribute, request_failure,
+    resolve_env, set_attribute_error, write_attribute_output,
 };
 use super::strings::{
     read_statement_bytes, read_statement_wide_units, read_string, read_wide_string,

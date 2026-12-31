@@ -876,19 +876,19 @@ struct DescribeParamCache {
 }
 
 pub struct Statement {
-    connection: Arc<Connection>,
+    pub(super) connection: Arc<Connection>,
     /// This statement's registry token.
     handle: StmtId,
     /// The statement lifecycle state (ODBC Appendix B S1-S10).
     state: Mutex<StmtState>,
     /// Application row descriptor.
-    ard: Arc<Descriptor>,
+    pub(super) ard: Arc<Descriptor>,
     /// Application parameter descriptor.
-    apd: Arc<Descriptor>,
+    pub(super) apd: Arc<Descriptor>,
     /// Implementation row descriptor.
-    ird: Arc<Descriptor>,
+    pub(super) ird: Arc<Descriptor>,
     /// Implementation parameter descriptor.
-    ipd: Arc<Descriptor>,
+    pub(super) ipd: Arc<Descriptor>,
     /// The registry tokens for the four implicit descriptors, or zero before
     /// the registry assigns them. They are read by `SQLGetStmtAttr` and removed
     /// from the registry when the statement goes away.
@@ -937,9 +937,8 @@ pub struct Statement {
     /// The statement-level asynchronous operation in flight, if any.
     async_op: Mutex<Option<AsyncOperation>>,
     diags: DiagSink,
-    /// Whether a caught panic or recovered lock poison made this handle
-    /// unusable (G5-5).
-    poisoned: super::PoisonFlag,
+    /// Whether a caught panic or recovered lock poison made this handle unusable (G5-5).
+    pub(super) poisoned: super::PoisonFlag,
 }
 
 /// Which in-flight state an [`InFlightGuard`] wraps.
@@ -1015,38 +1014,6 @@ impl Statement {
             diags: DiagSink::new(),
             poisoned: super::PoisonFlag::default(),
         }
-    }
-
-    /// Mark this statement and its four implicit descriptors unusable after a
-    /// caught panic or recovered lock poison.
-    ///
-    /// An active `SQL_NEED_DATA` sequence is cleared so the poisoned statement
-    /// can still be freed and the connection and environment need-data gates
-    /// do not stay blocked by it.
-    pub(crate) fn poison(&self) {
-        self.poisoned.poison();
-        self.ard.poison_own();
-        self.apd.poison_own();
-        self.ird.poison_own();
-        self.ipd.poison_own();
-        self.clear_data_at_execution();
-        self.discard_streamed();
-    }
-
-    /// Whether this statement or any of its implicit descriptors was poisoned.
-    pub(crate) fn is_poisoned(&self) -> bool {
-        self.own_or_connection_poisoned()
-            || self.ard.is_poisoned()
-            || self.apd.is_poisoned()
-            || self.ird.is_poisoned()
-            || self.ipd.is_poisoned()
-    }
-
-    /// Whether the statement itself or its parent connection was poisoned,
-    /// without consulting the implicit descriptors (which check their parent
-    /// statement, so this breaks the recursion).
-    pub(crate) fn own_or_connection_poisoned(&self) -> bool {
-        self.poisoned.is_poisoned() || self.connection.is_poisoned()
     }
 
     /// Whether this statement has an asynchronous operation in flight.
@@ -3459,7 +3426,6 @@ mod tests {
     #[test]
     fn bare_cursor_name_case_variants_are_duplicates() {
         let (first, first_id, second, second_id, connection) = connection_with_two_statements();
-
         assert_eq!(
             first.set_cursor_name(&connection, first_id, "CursorCase"),
             crate::odbc::SQL_SUCCESS
@@ -3476,7 +3442,6 @@ mod tests {
     #[test]
     fn identical_quoted_cursor_names_are_duplicates() {
         let (first, first_id, second, second_id, connection) = connection_with_two_statements();
-
         assert_eq!(
             first.set_cursor_name(&connection, first_id, "\"Foo\""),
             crate::odbc::SQL_SUCCESS
@@ -3493,7 +3458,6 @@ mod tests {
     #[test]
     fn quoted_and_bare_cursor_names_are_distinct() {
         let (first, first_id, second, second_id, connection) = connection_with_two_statements();
-
         assert_eq!(
             first.set_cursor_name(&connection, first_id, "\"Foo\""),
             crate::odbc::SQL_SUCCESS

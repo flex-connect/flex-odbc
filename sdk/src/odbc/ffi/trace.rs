@@ -638,8 +638,7 @@ mod tests {
         }
 
         // SQLAllocConnect uses `guard_with_handle` on the environment handle; a
-        // panic after the DBC allocation is rolled back, poisons the
-        // environment, and logs its HY000 diagnostic.
+        // panic rolls back the DBC, poisons the environment, and logs HY000.
         {
             let traced = Traced::new();
             traced.reset_trace();

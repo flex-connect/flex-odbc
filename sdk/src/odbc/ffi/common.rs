@@ -204,6 +204,13 @@ pub(super) fn guard_with_handle_allow_poisoned(
     }
 }
 
+/// Free a handle through the allow-poisoned firewall.
+pub(super) fn free_handle_guarded(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
+    guard_with_handle_allow_poisoned(handle_type, handle, || {
+        super::allocation::free_handle_impl(handle_type, handle)
+    })
+}
+
 /// A handle-resolution failure carrying the ODBC return code.
 pub(super) struct ResolveFailure(pub(super) SQLRETURN);
 

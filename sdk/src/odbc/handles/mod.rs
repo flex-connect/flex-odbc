@@ -21,6 +21,7 @@ mod env;
 mod finish;
 mod ids;
 mod info;
+mod poison;
 mod registry;
 mod statement;
 
