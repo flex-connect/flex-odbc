@@ -130,7 +130,7 @@ registered yet.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`).
 - **Status.** fixed (2026-12-31, task CI1).
 
-### CI6 — low — `CI-DUP` — `code-path` — open
+### CI6 — low — `CI-DUP` — `code-path` — fixed
 
 - **Evidence.** `.github/workflows/ci.yml:625-672` (Unit tests) and
   `:1076-1144` (Conformance) contain the same launch-directory DACL
@@ -141,9 +141,9 @@ registered yet.
   `scripts/`.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`, new action or
   script).
-- **Status.** open.
+- **Status.** fixed (2026-12-31, task CI6).
 
-### CI7 — low — `CI-DUP` — `code-path` — open
+### CI7 — low — `CI-DUP` — `code-path` — fixed
 
 - **Evidence.** Cargo dependency cache restore duplicated at
   `.github/workflows/ci.yml:371-379, 599-607, 879-887, 938-946, 1048-1056,
@@ -154,9 +154,9 @@ registered yet.
 - **Smallest proposed fix.** Extract `.github/actions/cargo-cache` and
   `.github/actions/install-rust` composite actions.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`, `.github/actions/`).
-- **Status.** open.
+- **Status.** fixed (2026-12-31, task CI6).
 
-### CI8 — low — `CI-DUP` — `code-path` — open
+### CI8 — low — `CI-DUP` — `code-path` — fixed
 
 - **Evidence.** Build (debug) builds `flex-odbc-rust-sample`
   (`.github/workflows/ci.yml:307-308`) and stages `rust-sidecar.exe` into the
@@ -168,9 +168,9 @@ registered yet.
 - **Smallest proposed fix.** Copy `artifacts\rust-sidecar.exe` to
   `target\debug\rust-sidecar.exe` instead of rebuilding.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`).
-- **Status.** open.
+- **Status.** fixed (2026-12-31, task CI6).
 
-### CI9 — low — `CI-CACHE` — `code-path` — open
+### CI9 — low — `CI-CACHE` — `code-path` — fixed
 
 - **Evidence.** `.github/workflows/ci.yml:230-231` runs `cargo install
   cargo-deny --locked --version 0.22.3` with no cache; Dependency scan takes
@@ -180,9 +180,9 @@ registered yet.
 - **Smallest proposed fix.** Cache the installed binary keyed by version, or
   use a prebuilt release download.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`).
-- **Status.** open.
+- **Status.** fixed (2026-12-31, task CI6).
 
-### CI10 — low — `CI-DUP` — `code-path` — open
+### CI10 — low — `CI-DUP` — `code-path` — fixed
 
 - **Evidence.** `.github/workflows/ci.yml:1227-1228` builds
   `tools/sqlserver-baseline/SqlServerBaseline.csproj` in `samples_csharp`; no
@@ -192,7 +192,7 @@ registered yet.
 - **Smallest proposed fix.** Remove the step, or document why the compile check
   belongs there.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`).
-- **Status.** open.
+- **Status.** fixed (2026-12-31, task CI6).
 
 ### CI11 — low — `CI-CRITICAL` — `code-path` — fixed
 
