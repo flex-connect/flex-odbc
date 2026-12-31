@@ -19,9 +19,13 @@ Matching:
 
   * a done queue task whose id or `closes` names the item links the task's PR
     (and records `- Task: <taskId>` when the task id differs from the item id);
-  * otherwise a merged PR whose title, body, or head branch names the item id
-    as a whole token links the PR; when several PRs match, the earliest merged
-    one wins.
+  * otherwise a merged PR whose title (case-sensitive) or head branch
+    (case-insensitive) names the item id as a whole token links the PR; when
+    several PRs match, the earliest merged one wins. The PR body is not
+    searched: short ids such as `G1` appear in unrelated prose.
+
+Items that already carry a `- PR:` line are left unchanged, even when the
+existing link is wrong; fix a wrong link by hand.
 
 The script rewrites the item files, regenerates the views with
 `scripts/update-tracking.ps1`, and validates with `scripts/check-tracking.ps1
@@ -53,6 +57,29 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'tracking\lib.ps1')
 . (Join-Path $PSScriptRoot 'tracking\check.ps1')
 
+function ConvertTo-BackfillPrEntry {
+    param($Pr)
+
+    $mergedAt = ''
+    if ($Pr.PSObject.Properties['mergedAt'] -and $null -ne $Pr.mergedAt) {
+        if ($Pr.mergedAt -is [datetime]) { $mergedAt = $Pr.mergedAt.ToUniversalTime().ToString('o') }
+        else { $mergedAt = [string]$Pr.mergedAt }
+    }
+    $state = ''
+    if ($Pr.PSObject.Properties['state'] -and $null -ne $Pr.state) { $state = ([string]$Pr.state).Trim().ToUpperInvariant() }
+    $title = ''
+    if ($Pr.PSObject.Properties['title'] -and $null -ne $Pr.title) { $title = [string]$Pr.title }
+    $head = ''
+    if ($Pr.PSObject.Properties['headRefName'] -and $null -ne $Pr.headRefName) { $head = [string]$Pr.headRefName }
+    return [pscustomobject]@{
+        Number      = [int]$Pr.number
+        Title       = $title
+        HeadRefName = $head
+        MergedAt    = $mergedAt
+        State       = $state
+    }
+}
+
 function Get-BackfillPrEntries {
     param([int[]]$Numbers, [string]$JsonPath)
 
@@ -62,30 +89,16 @@ function Get-BackfillPrEntries {
         $parsed = $raw | ConvertFrom-Json
         foreach ($p in @($parsed)) {
             if ($null -eq $p) { continue }
-            $entries.Add([pscustomobject]@{
-                    Number      = [int]$p.number
-                    Title       = [string]$p.title
-                    Body        = [string]$p.body
-                    HeadRefName = [string]$p.headRefName
-                    MergedAt    = [string]$p.mergedAt
-                    State       = [string]$p.state
-                })
+            $entries.Add((ConvertTo-BackfillPrEntry -Pr $p))
         }
     }
     foreach ($n in @($Numbers)) {
-        $json = & gh pr view $n --json number,title,body,headRefName,mergedAt,state 2>$null
+        $json = & gh pr view $n --json number,title,headRefName,mergedAt,state 2>$null
         if ($LASTEXITCODE -ne 0 -or -not $json) {
             throw ("gh pr view {0} failed" -f $n)
         }
         $p = ($json | Out-String) | ConvertFrom-Json
-        $entries.Add([pscustomobject]@{
-                Number      = [int]$p.number
-                Title       = [string]$p.title
-                Body        = [string]$p.body
-                HeadRefName = [string]$p.headRefName
-                MergedAt    = [string]$p.mergedAt
-                State       = [string]$p.state
-            })
+        $entries.Add((ConvertTo-BackfillPrEntry -Pr $p))
     }
     return @($entries | Where-Object { $_.Number -gt 0 -and ($_.State -eq '' -or $_.State -eq 'MERGED') })
 }
@@ -100,8 +113,10 @@ function Get-BackfillQueueMap {
         if ($null -eq $task) { continue }
         if ([string]$task.status -ne 'done') { continue }
         if (-not $task.PSObject.Properties['pr'] -or -not $task.pr) { continue }
+        # The queue stores the PR URL; accept a bare number or #number too.
         $prNumber = 0
-        if (-not [int]::TryParse(([string]$task.pr).TrimStart('#'), [ref]$prNumber) -or $prNumber -le 0) { continue }
+        if (([string]$task.pr).Trim() -match '(\d+)\s*$') { $prNumber = [int]$Matches[1] }
+        if ($prNumber -le 0) { continue }
         $taskId = [string]$task.id
         $ids = [System.Collections.Generic.List[string]]::new()
         if ($taskId) { $ids.Add($taskId) }
@@ -120,11 +135,15 @@ function Get-BackfillQueueMap {
 function Find-BackfillPrForItem {
     param([string]$ItemId, $PrEntries)
 
-    $pattern = '(?<![A-Za-z0-9_-])' + [regex]::Escape($ItemId) + '(?![A-Za-z0-9_-])'
+    # Whole-token match: not preceded by an id character, not followed by an
+    # alphanumeric (so G7-3 does not match G7-30) or by -<digit> (so G1 does
+    # not match G1-2), but a hyphenated id may be followed by -word in a
+    # branch name such as feat/g7-3-fixture-freeze.
+    $pattern = '(?<![A-Za-z0-9-])' + [regex]::Escape($ItemId) + '(?![A-Za-z0-9])(?!-\d)'
     $hits = @()
     foreach ($entry in @($PrEntries)) {
-        $haystack = @($entry.Title, $entry.Body, $entry.HeadRefName) -join "`n"
-        if ([regex]::IsMatch($haystack, $pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+        if ([regex]::IsMatch($entry.Title, $pattern) -or
+            [regex]::IsMatch($entry.HeadRefName, $pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
             $hits += $entry
         }
     }
@@ -150,9 +169,9 @@ function Invoke-TrackingPrLinkBackfill {
     $queueMap = @{}
     if ($FromQueue) {
         $resolvedQueue = Resolve-TrackingQueuePath -RepoRoot $RepoRoot -Explicit $QueuePath
-        if (-not $resolvedQueue) {
+        if (-not $resolvedQueue -or -not (Test-Path -LiteralPath $resolvedQueue)) {
             $result.Ok = $false
-            $result.Detail = 'queue file not found'
+            $result.Detail = 'queue file not found: ' + $(if ($resolvedQueue) { $resolvedQueue } else { $QueuePath })
             return $result
         }
         $queueMap = Get-BackfillQueueMap -Path $resolvedQueue
@@ -203,8 +222,10 @@ function Invoke-TrackingPrLinkBackfill {
     $openPath = Join-Path $RepoRoot 'docs\deferred\open.md'
     $archiveDir = Join-Path $RepoRoot 'docs\deferred\archive'
     $viewOriginals = @{}
+    $viewAbsent = @()
     foreach ($p in @($csvPath, $openPath)) {
         if (Test-Path -LiteralPath $p) { $viewOriginals[$p] = [System.IO.File]::ReadAllText($p) }
+        else { $viewAbsent += $p }
     }
     if (Test-Path -LiteralPath $archiveDir) {
         foreach ($f in @(Get-ChildItem -LiteralPath $archiveDir -Filter '*.md' -File)) {
@@ -214,6 +235,9 @@ function Invoke-TrackingPrLinkBackfill {
     $restore = {
         foreach ($p in $originals.Keys) { [System.IO.File]::WriteAllText($p, $originals[$p], $utf8) }
         foreach ($p in $viewOriginals.Keys) { [System.IO.File]::WriteAllText($p, $viewOriginals[$p], $utf8) }
+        foreach ($p in $viewAbsent) {
+            if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
+        }
         if (Test-Path -LiteralPath $archiveDir) {
             foreach ($f in @(Get-ChildItem -LiteralPath $archiveDir -Filter '*.md' -File)) {
                 if (-not $viewOriginals.ContainsKey($f.FullName)) { Remove-Item -LiteralPath $f.FullName -Force }
@@ -223,16 +247,32 @@ function Invoke-TrackingPrLinkBackfill {
     $updateScript = Join-Path $PSScriptRoot 'update-tracking.ps1'
     $checkScript = Join-Path $PSScriptRoot 'check-tracking.ps1'
     $global:LASTEXITCODE = 0
-    $updateOut = @(& $updateScript -Root $RepoRoot *>&1)
-    if ($LASTEXITCODE -ne 0) {
+    $updateOut = @()
+    $updateFailed = $false
+    try {
+        $updateOut = @(& $updateScript -Root $RepoRoot *>&1)
+        $updateFailed = $LASTEXITCODE -ne 0
+    } catch {
+        $updateOut = @($_.Exception.Message)
+        $updateFailed = $true
+    }
+    if ($updateFailed) {
         & $restore
         $result.Ok = $false
         $result.Detail = 'update-tracking failed: ' + ((@($updateOut | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
         return $result
     }
     $global:LASTEXITCODE = 0
-    $checkOut = @(& $checkScript -Root $RepoRoot -SkipQueue *>&1)
-    if ($LASTEXITCODE -ne 0) {
+    $checkOut = @()
+    $checkFailed = $false
+    try {
+        $checkOut = @(& $checkScript -Root $RepoRoot -SkipQueue *>&1)
+        $checkFailed = $LASTEXITCODE -ne 0
+    } catch {
+        $checkOut = @($_.Exception.Message)
+        $checkFailed = $true
+    }
+    if ($checkFailed) {
         & $restore
         $result.Ok = $false
         $result.Detail = 'check-tracking failed: ' + ((@($checkOut | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
@@ -286,28 +326,36 @@ $Body
         Write-Item $repo 'E-5' 'resolved' "- PR: #5`n- Resolved: 2026-12-30.`n- Evidence: done."
         Write-Item $repo 'F-6' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
         Write-Item $repo 'G-7' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
+        Write-Item $repo 'H-8' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
+        Write-Item $repo 'I-9' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
+        Write-Item $repo 'K-11' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
+        Write-Item $repo 'G1' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
         & (Join-Path $PSScriptRoot 'update-tracking.ps1') -Root $repo *>&1 | Out-Null
         $prs = @(
             [pscustomobject]@{ number = 10; title = 'Fix A-1 thing'; body = ''; headRefName = 'fix/a'; mergedAt = '2026-12-30T10:00:00Z'; state = 'MERGED' },
             [pscustomobject]@{ number = 12; title = 'Later B-2'; body = ''; headRefName = 'fix/b2'; mergedAt = '2026-12-30T12:00:00Z'; state = 'MERGED' },
             [pscustomobject]@{ number = 11; title = 'Earlier B-2'; body = ''; headRefName = 'fix/b1'; mergedAt = '2026-12-30T09:00:00Z'; state = 'MERGED' },
             [pscustomobject]@{ number = 13; title = 'Unrelated'; body = ''; headRefName = 'fix/F-6'; mergedAt = '2026-12-30T11:00:00Z'; state = 'MERGED' },
-            [pscustomobject]@{ number = 14; title = 'Open D-4'; body = ''; headRefName = 'fix/d'; mergedAt = ''; state = 'OPEN' }
+            [pscustomobject]@{ number = 14; title = 'Open D-4'; body = ''; headRefName = 'fix/d'; mergedAt = ''; state = 'OPEN' },
+            [pscustomobject]@{ number = 15; title = 'Unrelated'; body = ''; headRefName = 'feat/h-8-fixture-freeze'; mergedAt = '2026-12-30T13:00:00Z'; state = 'MERGED' },
+            [pscustomobject]@{ number = 16; title = 'Open I-9'; body = ''; headRefName = 'fix/i'; mergedAt = ''; state = 'OPEN' },
+            [pscustomobject]@{ number = 17; title = 'Fix G1-2 thing'; body = ''; headRefName = 'fix/g12'; mergedAt = '2026-12-30T14:00:00Z'; state = 'MERGED' },
+            [pscustomobject]@{ number = 18; title = 'Unrelated body'; body = 'Mentions K-11 only in prose.'; headRefName = 'fix/k'; mergedAt = '2026-12-30T15:00:00Z'; state = 'MERGED' }
         )
         $prJson = Join-Path $temp 'prs.json'
         [System.IO.File]::WriteAllText($prJson, ($prs | ConvertTo-Json -Depth 4), $utf8)
         $queue = @{ tasks = @(
-                @{ id = 'T-C'; status = 'done'; pr = 20; closes = @('C-3') }
+                @{ id = 'T-C'; status = 'done'; pr = 'https://github.com/flex-connect/flex-odbc/pull/20'; closes = @('C-3') }
             ) }
         $queuePath = Join-Path $temp 'tasks.json'
         [System.IO.File]::WriteAllText($queuePath, ($queue | ConvertTo-Json -Depth 4), $utf8)
 
         $dry = Invoke-TrackingPrLinkBackfill -RepoRoot $repo -PrJson $prJson -FromQueue -QueuePath $queuePath -DryRun -Today '2026-12-31'
-        Assert-Backfill ($dry.Ok -and $dry.Changed.Count -eq 4) 'backfill-dry-run' ("expected 4 planned changes, got {0}: {1}" -f $dry.Changed.Count, $dry.Detail)
+        Assert-Backfill ($dry.Ok -and $dry.Changed.Count -eq 5) 'backfill-dry-run' ("expected 5 planned changes, got {0}: {1}" -f $dry.Changed.Count, $dry.Detail)
         Assert-Backfill (-not ([System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\A-1.md')) -match '- PR:')) 'backfill-dry-run' 'dry run must not write files'
 
         $run = Invoke-TrackingPrLinkBackfill -RepoRoot $repo -PrJson $prJson -FromQueue -QueuePath $queuePath -Today '2026-12-31'
-        Assert-Backfill ($run.Ok -and $run.Changed.Count -eq 4) 'backfill-apply' ("expected 4 changes, got {0}: {1}" -f $run.Changed.Count, $run.Detail)
+        Assert-Backfill ($run.Ok -and $run.Changed.Count -eq 5) 'backfill-apply' ("expected 5 changes, got {0}: {1}" -f $run.Changed.Count, $run.Detail)
         $a = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\A-1.md'))
         Assert-Backfill ($a -match '(?m)^- PR: #10$' -and $a -match 'status_text: resolved \(2026-12-30, task A-1, PR #10\)' -and $a -match '(?m)^updated: 2026-12-31$') 'backfill-title-match' 'A-1 should link PR #10'
         $b = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\B-2.md'))
@@ -322,10 +370,20 @@ $Body
         Assert-Backfill ($f -match '(?m)^- PR: #13$') 'backfill-branch-match' 'F-6 should link PR #13 by branch name'
         $g = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\G-7.md'))
         Assert-Backfill ($g -notmatch '- PR:') 'backfill-unmatched-untouched' 'G-7 must stay untouched'
+        $h = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\H-8.md'))
+        Assert-Backfill ($h -match '(?m)^- PR: #15$') 'backfill-hyphen-branch-match' 'H-8 should link PR #15 by hyphenated branch name'
+        $i = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\I-9.md'))
+        Assert-Backfill ($i -notmatch '- PR:') 'backfill-open-pr-ignored' 'an open PR must not be linked'
+        $k = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\K-11.md'))
+        Assert-Backfill ($k -notmatch '- PR:') 'backfill-body-ignored' 'a PR body mention must not link'
+        $g1 = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\G1.md'))
+        Assert-Backfill ($g1 -notmatch '- PR:') 'backfill-short-id-boundary' 'G1 must not match G1-2'
         $csv = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items.csv'))
         Assert-Backfill ($csv -match '#10' -and $csv -match '#20') 'backfill-views' 'items.csv should carry the recorded PR links'
         $again = Invoke-TrackingPrLinkBackfill -RepoRoot $repo -PrJson $prJson -FromQueue -QueuePath $queuePath -Today '2026-12-31'
         Assert-Backfill ($again.Ok -and $again.Changed.Count -eq 0) 'backfill-idempotent' 'second run must change nothing'
+        $missingQueue = Invoke-TrackingPrLinkBackfill -RepoRoot $repo -FromQueue -QueuePath (Join-Path $temp 'missing.json') -Today '2026-12-31'
+        Assert-Backfill (-not $missingQueue.Ok) 'backfill-missing-queue' 'an explicit missing queue path must fail'
 
         $badRepo = Join-Path $temp 'bad'
         New-Item -ItemType Directory -Path $badRepo -Force | Out-Null
@@ -348,10 +406,13 @@ updated: 2026-12-30
         [System.IO.File]::WriteAllText((Join-Path $badDir 'BAD-1.md'), $badItem + "`n", $utf8)
         & (Join-Path $PSScriptRoot 'update-tracking.ps1') -Root $badRepo *>&1 | Out-Null
         $before = [System.IO.File]::ReadAllText((Join-Path $badDir 'A-1.md'))
+        $csvBefore = [System.IO.File]::ReadAllText((Join-Path $badRepo 'docs\tracking\items.csv'))
         $bad = Invoke-TrackingPrLinkBackfill -RepoRoot $badRepo -PrJson $prJson -Today '2026-12-31'
         Assert-Backfill (-not $bad.Ok) 'backfill-check-failure' 'a failing tracking check must fail the backfill'
         $after = [System.IO.File]::ReadAllText((Join-Path $badDir 'A-1.md'))
         Assert-Backfill ($after -eq $before) 'backfill-check-failure' 'a failed check must restore the item file'
+        $csvAfter = [System.IO.File]::ReadAllText((Join-Path $badRepo 'docs\tracking\items.csv'))
+        Assert-Backfill ($csvAfter -eq $csvBefore) 'backfill-check-failure' 'a failed check must restore the views'
     } finally {
         if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
     }

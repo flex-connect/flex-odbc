@@ -147,6 +147,9 @@ function Add-TrackingPrLink {
     for ($i = 0; $i -lt $fmLines.Count; $i++) {
         if ($fmLines[$i] -match '^status_text:\s*(.*)$') {
             $st = $Matches[1]
+            # status_text already naming a different PR means the item is
+            # linked elsewhere; do not add a second number.
+            if ($st -match 'PR #(\d+)' -and $Matches[1] -ne $PrNumber) { return $Text }
             if ($st -notmatch ('PR #' + $PrNumber + '\b')) {
                 $idx = $st.IndexOf(')')
                 if ($idx -ge 0) { $st = $st.Substring(0, $idx) + ', PR #' + $PrNumber + $st.Substring($idx) }
@@ -169,9 +172,12 @@ function Add-TrackingPrLink {
         if ($line -match '^- PR:') { $hasPr = $true }
         if ($line -match '^- Task:') { $hasTask = $true }
     }
+    # An item that already carries a PR link is left as it is: a second link
+    # would contradict the first, and status_text must not name two PRs.
+    if ($hasPr) { return $Text }
     $insert = @()
     if ($TaskId -and $ItemId -and $ItemId -ne $TaskId -and -not $hasTask) { $insert += ('- Task: ' + $TaskId) }
-    if (-not $hasPr) { $insert += ('- PR: #' + $PrNumber) }
+    $insert += ('- PR: #' + $PrNumber)
     $newBody = $body
     if ($insert.Count -gt 0) {
         $resIdx = -1

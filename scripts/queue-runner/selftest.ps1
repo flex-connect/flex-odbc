@@ -501,6 +501,8 @@ function Invoke-LaneWorktreeSelfTests {
         New-Item -ItemType Directory -Path $tempSub -Force | Out-Null
         Copy-Item -LiteralPath $savedRunnerPath -Destination (Join-Path $tempScripts 'queue-runner.ps1')
         Copy-Item -LiteralPath (Join-Path $savedScriptRoot 'harness-invocation.ps1') -Destination (Join-Path $tempScripts 'harness-invocation.ps1')
+        New-Item -ItemType Directory -Path (Join-Path $tempScripts 'tracking') -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $savedScriptRoot 'tracking\lib.ps1') -Destination (Join-Path $tempScripts 'tracking\lib.ps1')
         foreach ($file in (Get-ChildItem -LiteralPath (Join-Path $savedScriptRoot 'queue-runner') -Filter '*.ps1' -File)) {
             Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $tempSub $file.Name)
         }
@@ -925,6 +927,39 @@ function Invoke-RepairSelfTests {
         $prLinkMergeGuard = Test-ReviewerTreeUnchanged $prLinkTask $repo
         Assert-RpTrue ([bool]$prLinkMergeGuard.Ok) 'delivery-catchup-pr-link' ("a catch-up merge on the PR-link commit passes; got: $($prLinkMergeGuard.Reason)")
         Write-Host 'PASS delivery-catchup-pr-link'
+
+        # --- delivery-catchup-pr-link-non-descendant ------------------------
+        # A PR-link commit that does not descend from the reviewed snapshot is
+        # refused, directly and under a catch-up merge.
+        & git -C $repo fetch --quiet origin
+        & git -C $repo checkout -q -B fix/pr-link-bad origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-pr-link-non-descendant' 'git checkout -B fix/pr-link-bad failed'
+        New-RpCommit $repo 'pr-link-bad-reviewed.txt' 'reviewed' 'pr link bad reviewed change'
+        $prLinkBadReviewed = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $repo checkout -q -B fix/pr-link-bad-side origin/main
+        New-RpCommit $repo 'pr-link-bad.txt' 'link' 'Record PR #43 in tracking items'
+        $prLinkBadCommit = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $repo checkout -q -B fix/pr-link-bad $prLinkBadCommit
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-pr-link-non-descendant' 'git checkout -B fix/pr-link-bad at the side commit failed'
+        $prLinkBadTask = [pscustomobject]@{
+            id = 'plb'; branch = 'fix/pr-link-bad'
+            progress = @(
+                [pscustomobject]@{ event = 'reviewer-start'; tip = $prLinkBadReviewed; status = '' },
+                [pscustomobject]@{ event = 'pr-link'; detail = 'recorded PR #43'; commit = $prLinkBadCommit }
+            )
+        }
+        $prLinkBadGuard = Test-ReviewerTreeUnchanged $prLinkBadTask $repo
+        Assert-RpTrue (-not [bool]$prLinkBadGuard.Ok) 'delivery-catchup-pr-link-non-descendant' 'a non-descendant PR-link commit fails the guard'
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q main
+        New-RpCommit $other 'pr-link-bad-main.txt' 'main' 'pr link bad main advance'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-catchup-pr-link-non-descendant' 'git push main advance failed'
+        $prLinkBadMerge = Merge-OriginMainIntoBranch 'fix/pr-link-bad'
+        Assert-RpTrue ([bool]$prLinkBadMerge.Ok -and [bool]$prLinkBadMerge.Merged) 'delivery-catchup-pr-link-non-descendant' ("expected a clean catch-up merge; got Ok=$($prLinkBadMerge.Ok) Detail=$($prLinkBadMerge.Detail)")
+        $prLinkBadMergeGuard = Test-ReviewerTreeUnchanged $prLinkBadTask $repo
+        Assert-RpTrue (-not [bool]$prLinkBadMergeGuard.Ok) 'delivery-catchup-pr-link-non-descendant' 'a catch-up merge on a non-descendant PR-link commit fails the guard'
+        Write-Host 'PASS delivery-catchup-pr-link-non-descendant'
 
         # --- delivery-merge-refuses-main ------------------------------------
         $mainMerge = Merge-OriginMainIntoBranch 'main'
@@ -3271,6 +3306,7 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue (-not (Test-RunnerScriptChanged @('scripts/other.ps1'))) 'runner-script-reload' 'another scripts file does not reload'
     Assert-TlTrue (Test-RunnerScriptChanged @('scripts/harness-invocation.ps1')) 'runner-script-reload' 'the shared harness helper triggers a reload'
     Assert-TlTrue (Test-RunnerScriptChanged @('scripts\harness-invocation.ps1')) 'runner-script-reload' 'a backslash harness helper path is normalized'
+    Assert-TlTrue (Test-RunnerScriptChanged @('scripts/tracking/lib.ps1')) 'runner-script-reload' 'the shared tracking helper triggers a reload'
     Write-Host 'PASS runner-script-reload'
 
     # --- runner-script-hash ------------------------------------------------
@@ -3283,6 +3319,8 @@ function Invoke-ToolingSelfTests {
         New-Item -ItemType Directory -Path $tempSub -Force | Out-Null
         Copy-Item -LiteralPath $script:RunnerScriptPath -Destination (Join-Path $tempScripts 'queue-runner.ps1')
         Copy-Item -LiteralPath (Join-Path $script:ScriptRoot 'harness-invocation.ps1') -Destination (Join-Path $tempScripts 'harness-invocation.ps1')
+        New-Item -ItemType Directory -Path (Join-Path $tempScripts 'tracking') -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $script:ScriptRoot 'tracking\lib.ps1') -Destination (Join-Path $tempScripts 'tracking\lib.ps1')
         foreach ($file in (Get-ChildItem -LiteralPath (Join-Path $script:ScriptRoot 'queue-runner') -Filter '*.ps1' -File)) {
             Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $tempSub $file.Name)
         }
@@ -3304,6 +3342,9 @@ function Invoke-ToolingSelfTests {
         Add-Content -LiteralPath (Join-Path $tempScripts 'harness-invocation.ps1') -Value '# changed'
         $harnessHash = Get-RunnerScriptHash -ScriptRoot $tempScripts -EntryPath $tempEntry
         Assert-TlTrue ($harnessHash -ne $removedHash) 'runner-script-hash' 'modifying harness-invocation.ps1 changes the hash'
+        Add-Content -LiteralPath (Join-Path $tempScripts 'tracking\lib.ps1') -Value '# changed'
+        $trackingHash = Get-RunnerScriptHash -ScriptRoot $tempScripts -EntryPath $tempEntry
+        Assert-TlTrue ($trackingHash -ne $harnessHash) 'runner-script-hash' 'modifying tracking/lib.ps1 changes the hash'
     } finally {
         if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }
@@ -6740,6 +6781,80 @@ track: tooling
         Assert-FfEqual (@($dirty | Where-Object { $_ }).Count) 0 'tracking-pr-link-check-failure' 'the working tree is clean after the restore'
         Write-Host 'PASS tracking-pr-link-check-failure'
 
+        # An item that already carries a different PR link is left unchanged.
+        $prLinkExistingRepo = Join-Path $temp 'tracking-pr-link-existing'
+        New-Item -ItemType Directory -Path (Join-Path $prLinkExistingRepo 'docs\tracking\items\2026-12') -Force | Out-Null
+        & git -C $prLinkExistingRepo init -q -b main 2>$null
+        & git -C $prLinkExistingRepo config user.name 'selftest'
+        & git -C $prLinkExistingRepo config user.email 'selftest@example.invalid'
+        & git -C $prLinkExistingRepo config core.autocrlf false
+        $existingText = @"
+---
+id: T1
+kind: task
+state: resolved
+status_text: resolved (2026-12-31, task T1)
+title: existing link
+date: 2026-12-31
+track: tooling
+updated: 2026-12-31
+---
+
+- PR: #41
+- Resolved: 2026-12-31.
+"@
+        [System.IO.File]::WriteAllText((Join-Path $prLinkExistingRepo 'docs\tracking\items\2026-12\T1.md'), $existingText, $utf8NoBom)
+        & (Join-Path $script:ScriptRoot 'update-tracking.ps1') -Root $prLinkExistingRepo | Out-Null
+        & git -C $prLinkExistingRepo add -A
+        & git -C $prLinkExistingRepo commit -q -m 'tracking items'
+        $script:RepoRoot = $prLinkExistingRepo
+        Write-FfQueue @($prLinkQueueTask)
+        $existingLink = Update-TrackingPrLink 'T1' '42' -RepoRoot $prLinkExistingRepo -Today '2026-12-31'
+        $existingAfter = [System.IO.File]::ReadAllText((Join-Path $prLinkExistingRepo 'docs\tracking\items\2026-12\T1.md'))
+        Assert-FfTrue ((-not [bool]$existingLink.Committed) -and $existingAfter -eq $existingText) 'tracking-pr-link-existing-pr' 'an item with a different PR link is left unchanged'
+        Write-Host 'PASS tracking-pr-link-existing-pr'
+
+        # CRLF input and a status_text without parentheses still get the link.
+        $prLinkCrlfRepo = Join-Path $temp 'tracking-pr-link-crlf'
+        New-Item -ItemType Directory -Path (Join-Path $prLinkCrlfRepo 'docs\tracking\items\2026-12') -Force | Out-Null
+        & git -C $prLinkCrlfRepo init -q -b main 2>$null
+        & git -C $prLinkCrlfRepo config user.name 'selftest'
+        & git -C $prLinkCrlfRepo config user.email 'selftest@example.invalid'
+        & git -C $prLinkCrlfRepo config core.autocrlf false
+        $crlfText = "---`r`nid: T1`r`nkind: task`r`nstate: resolved`r`nstatus_text: resolved 2026-12-31`r`ntitle: crlf item`r`ndate: 2026-12-31`r`ntrack: tooling`r`nupdated: 2026-12-30`r`n---`r`n`r`n- Resolved: 2026-12-31.`r`n"
+        [System.IO.File]::WriteAllText((Join-Path $prLinkCrlfRepo 'docs\tracking\items\2026-12\T1.md'), $crlfText, $utf8NoBom)
+        & (Join-Path $script:ScriptRoot 'update-tracking.ps1') -Root $prLinkCrlfRepo | Out-Null
+        & git -C $prLinkCrlfRepo add -A
+        & git -C $prLinkCrlfRepo commit -q -m 'tracking items'
+        $script:RepoRoot = $prLinkCrlfRepo
+        Write-FfQueue @($prLinkQueueTask)
+        $crlfLink = Update-TrackingPrLink 'T1' '42' -RepoRoot $prLinkCrlfRepo -Today '2026-12-31'
+        $crlfAfter = [System.IO.File]::ReadAllText((Join-Path $prLinkCrlfRepo 'docs\tracking\items\2026-12\T1.md'))
+        Assert-FfTrue ([bool]$crlfLink.Committed) 'tracking-pr-link-crlf' ("expected a PR-link commit; got Detail=$($crlfLink.Detail)")
+        Assert-FfTrue ($crlfAfter -match '(?m)^- PR: #42$' -and $crlfAfter -match 'status_text: resolved 2026-12-31 \(PR #42\)' -and $crlfAfter -match '(?m)^updated: 2026-12-31$') 'tracking-pr-link-crlf' ("expected the link, parenthesized status_text, and updated date; got: $crlfAfter")
+        Write-Host 'PASS tracking-pr-link-crlf'
+
+        # A throwing update-tracking restores the files and skips the commit.
+        $prLinkThrowRepo = Join-Path $temp 'tracking-pr-link-throw'
+        New-Item -ItemType Directory -Path (Join-Path $prLinkThrowRepo 'docs\tracking\items\2026-12') -Force | Out-Null
+        & git -C $prLinkThrowRepo init -q -b main 2>$null
+        & git -C $prLinkThrowRepo config user.name 'selftest'
+        & git -C $prLinkThrowRepo config user.email 'selftest@example.invalid'
+        & git -C $prLinkThrowRepo config core.autocrlf false
+        [System.IO.File]::WriteAllText((Join-Path $prLinkThrowRepo 'docs\tracking\items\2026-12\T1.md'), $t1Text, $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $prLinkThrowRepo 'docs\tracking\items\2026-12\BROKEN.md'), "no frontmatter`n", $utf8NoBom)
+        & git -C $prLinkThrowRepo add -A
+        & git -C $prLinkThrowRepo commit -q -m 'tracking items'
+        $script:RepoRoot = $prLinkThrowRepo
+        Write-FfQueue @($prLinkQueueTask)
+        $throwLink = Update-TrackingPrLink 'T1' '42' -RepoRoot $prLinkThrowRepo -Today '2026-12-31'
+        Assert-FfTrue ((-not [bool]$throwLink.Committed) -and ([string]$throwLink.Detail) -match 'update-tracking failed') 'tracking-pr-link-update-throw' ("expected an update-tracking refusal; got Committed=$($throwLink.Committed) Detail=$($throwLink.Detail)")
+        $throwRestored = [System.IO.File]::ReadAllText((Join-Path $prLinkThrowRepo 'docs\tracking\items\2026-12\T1.md'))
+        Assert-FfEqual $throwRestored $t1Text 'tracking-pr-link-update-throw' 'the item file is restored after the throw'
+        $throwDirty = @(& git -C $prLinkThrowRepo status --porcelain)
+        Assert-FfEqual (@($throwDirty | Where-Object { $_ }).Count) 0 'tracking-pr-link-update-throw' 'the working tree is clean after the throw restore'
+        Write-Host 'PASS tracking-pr-link-update-throw'
+
         # --- runner behavior: Invoke-Delivery CODEOWNERS merge guard ---------
         # Hermetic fake gh on PATH records every call; the repo's origin/main
         # carries the protected CODEOWNERS base.
@@ -7243,6 +7358,7 @@ Start-Sleep -Seconds 30
     Assert-SpTrue (-not (Test-RunnerScriptChanged @('docs/x.md'))) 'split-reload-coverage' 'docs file does not reload'
     Assert-SpTrue (-not (Test-RunnerScriptChanged @())) 'split-reload-coverage' 'empty list does not reload'
     Assert-SpTrue (Test-RunnerScriptChanged @('scripts/harness-invocation.ps1')) 'split-reload-coverage' 'harness helper path triggers reload'
+    Assert-SpTrue (Test-RunnerScriptChanged @('scripts/tracking/lib.ps1')) 'split-reload-coverage' 'tracking helper path triggers reload'
     $hash = Get-RunnerScriptHash
     Assert-SpTrue ($hash -match '^[0-9A-Fa-f]{64}$') 'split-reload-coverage' 'the runner hash is 64 hex characters'
     $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-split-hash-' + [guid]::NewGuid().ToString('N'))
@@ -7252,6 +7368,8 @@ Start-Sleep -Seconds 30
         New-Item -ItemType Directory -Path $tempSub -Force | Out-Null
         Copy-Item -LiteralPath $entryPath -Destination (Join-Path $tempScripts 'queue-runner.ps1')
         Copy-Item -LiteralPath (Join-Path $scriptRoot 'harness-invocation.ps1') -Destination (Join-Path $tempScripts 'harness-invocation.ps1')
+        New-Item -ItemType Directory -Path (Join-Path $tempScripts 'tracking') -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $scriptRoot 'tracking\lib.ps1') -Destination (Join-Path $tempScripts 'tracking\lib.ps1')
         foreach ($file in (Get-ChildItem -LiteralPath $subDir -Filter '*.ps1' -File)) {
             Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $tempSub $file.Name)
         }

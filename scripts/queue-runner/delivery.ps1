@@ -1,6 +1,4 @@
 
-. (Join-Path (Split-Path -Parent $PSScriptRoot) 'tracking\lib.ps1')
-
 function Get-CheckVerdict($Rollup) {
     if ($null -eq $Rollup) {
         return [pscustomobject]@{ Ok = $false; Pending = @('no checks in rollup'); Failures = @() }
@@ -712,6 +710,10 @@ function Test-CatchUpBase([string]$Candidate, [string]$RecordedTip, [string]$Rem
             if ($LASTEXITCODE -ne 0) { return $false }
         }
         $latestFix = $fixes[$fixes.Count - 1]
+        if ($RecordedTip) {
+            & git -C $RepoRoot merge-base --is-ancestor $RecordedTip $latestFix 2>$null
+            if ($LASTEXITCODE -ne 0) { return $false }
+        }
         if ($Candidate -eq $latestFix) { return $true }
         if ($RemoteTip -and $RemoteTip -eq $Candidate) { return $true }
         return $false
@@ -2726,8 +2728,10 @@ function Update-TrackingPrLink {
     $openPath = Join-Path $RepoRoot 'docs\deferred\open.md'
     $archiveDir = Join-Path $RepoRoot 'docs\deferred\archive'
     $viewOriginals = @{}
+    $viewAbsent = @()
     foreach ($p in @($csvPath, $openPath)) {
         if (Test-Path -LiteralPath $p) { $viewOriginals[$p] = [System.IO.File]::ReadAllText($p) }
+        else { $viewAbsent += $p }
     }
     if (Test-Path -LiteralPath $archiveDir) {
         foreach ($f in @(Get-ChildItem -LiteralPath $archiveDir -Filter '*.md' -File)) {
@@ -2737,6 +2741,9 @@ function Update-TrackingPrLink {
     function Restore-TrackingFiles {
         foreach ($p in $originals.Keys) { [System.IO.File]::WriteAllText($p, $originals[$p], $utf8) }
         foreach ($p in $viewOriginals.Keys) { [System.IO.File]::WriteAllText($p, $viewOriginals[$p], $utf8) }
+        foreach ($p in $viewAbsent) {
+            if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
+        }
         if (Test-Path -LiteralPath $archiveDir) {
             foreach ($f in @(Get-ChildItem -LiteralPath $archiveDir -Filter '*.md' -File)) {
                 if (-not $viewOriginals.ContainsKey($f.FullName)) { Remove-Item -LiteralPath $f.FullName -Force }
@@ -2752,15 +2759,31 @@ function Update-TrackingPrLink {
         return $result
     }
     $global:LASTEXITCODE = 0
-    $updateOut = @(& $updateScript -Root $RepoRoot *>&1)
-    if ($LASTEXITCODE -ne 0) {
+    $updateOut = @()
+    $updateFailed = $false
+    try {
+        $updateOut = @(& $updateScript -Root $RepoRoot *>&1)
+        $updateFailed = $LASTEXITCODE -ne 0
+    } catch {
+        $updateOut = @($_.Exception.Message)
+        $updateFailed = $true
+    }
+    if ($updateFailed) {
         Restore-TrackingFiles
         $result.Detail = 'update-tracking failed; PR link not recorded: ' + ((@($updateOut | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
         return $result
     }
     $global:LASTEXITCODE = 0
-    $checkOut = @(& $checkScript -Root $RepoRoot -SkipQueue *>&1)
-    if ($LASTEXITCODE -ne 0) {
+    $checkOut = @()
+    $checkFailed = $false
+    try {
+        $checkOut = @(& $checkScript -Root $RepoRoot -SkipQueue *>&1)
+        $checkFailed = $LASTEXITCODE -ne 0
+    } catch {
+        $checkOut = @($_.Exception.Message)
+        $checkFailed = $true
+    }
+    if ($checkFailed) {
         Restore-TrackingFiles
         $result.Detail = 'check-tracking failed; PR link not recorded: ' + ((@($checkOut | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
         return $result
