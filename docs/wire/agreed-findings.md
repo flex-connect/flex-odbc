@@ -147,7 +147,7 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
 - **Scope.** One reviewable PR (two samples).
 - **Status.** resolved (2026-12-30, task V5). C# and Java `RequestRouter` now answer `GetTypeInfo` and `Bulk` with an `OperationResponse` `success=false`, `sql_state="HYC00"`, `Close=false` (matching the Rust router's unsupported operation), while the default/`BodyCase.None` path still returns `08001` "request had no body" with `Close=true`.
 
-### V6 — low — `V-DOC` — `code-path` — open
+### V6 — low — `V-DOC` — `code-path` — resolved
 
 - **Evidence.** `.claude/rules/wire-protocol.md:27-39,40-49,106-108,165-167`;
   `proto/driver.proto:78-85`; `proto/statement.proto:212-218`;
@@ -164,7 +164,15 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
   `GetTypeInfoRequest` to the rule lists, add `auth.proto`/`diagnostic.proto`
   to the domain-file list, and update the `service.proto` comment.
 - **Scope.** One reviewable PR (docs + proto comment).
-- **Status.** open.
+- **Status.** resolved (2026-12-31, task V6).
+  `docs/agent-changes/wire-protocol-domain-files.md` carries the exact
+  operator-applied wording for `.claude/rules/wire-protocol.md:170-175` (adds
+  `auth` and `diagnostic` to the domain-file list); the `get_type_info = 44`,
+  `end_tran = 45`, `bulk = 46`, and `GetTypeInfoRequest` list entries are
+  already carried by `docs/agent-changes/type-info-request-rule.md`,
+  `end-tran-forwarding-wire-rule.md`, and `bulk-operations-wire-rule.md`. The
+  `proto/service.proto:5-8` header comment now states that gRPC is the only
+  transport (ADR 0007 decision 6) and no longer mentions the pipe transport.
 
 ### V7 — low — `V-DOC` — `code-path` — resolved
 
