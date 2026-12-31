@@ -1,7 +1,6 @@
 id,kind,state,track,priority,effort,date,title,task,pr,plan,updated
 W43,issue,open,workflow,medium,M,2026-12-31,doc-consistency assertions live in the Rust test tier and read agent/developer markdown as test data,,,,2026-12-31
 G5-5,grooming,open,ffi,low,M,2026-12-27,`AssertUnwindSafe` and poison-recovering locks unchanged (hardening),,,PT-26,2026-12-27
-S1,issue,open,security,low,L,2026-12-27,Dismissed alerts #6 and #26 fall outside every approved-false-positive class; the current classifier would refuse both,,,PT-21,2026-12-27
 G7-16,grooming,deferred,workflow,medium,M,2026-12-27,"process-global test state forces single-threaded, flaky tests",,,PT-30,2026-12-31
 G7-20,grooming,deferred,workflow,medium,L,2026-12-27,each ODBC function forces edits across five layers and three languages,,,PT-22,2026-12-31
 DEF-2026-12-29-q3-queued-cancel-observable-race,def,deferred,cross-cutting,low,S,2026-12-29,Q3 queued-cancel tests poll state set before the queued marker is registered,,,,2026-12-29
@@ -156,6 +155,7 @@ Q15,issue,resolved,testing,low,M,2026-12-27,`tools/dm-proxy` is built in CI but 
 Q7,issue,resolved,testing,low,M,2026-12-27,Two `tools/perf` tests are `#[ignore]` and never run,,#1167,PT-30,2026-12-31
 Q8,issue,resolved,testing,low,M,2026-12-27,`TestRoot::drop` discards registry delete error,,#1043,PT-30,2026-12-31
 Q9,issue,resolved,testing,low,M,2026-12-27,Harness doc comment falsely says each test binary runs one test,,#1045,PT-30,2026-12-31
+S1,issue,resolved,security,low,L,2026-12-27,Dismissed alerts #6 and #26 fall outside every approved-false-positive class; the current classifier would refuse both,,#1205,PT-21,2026-12-31
 S12,issue,resolved,security,low,M,2026-12-27,"Reserved-name check omits `id_token`, so a sidecar can map `access_token` to `id_token`",,,PT-26,2026-12-28
 S13,issue,resolved,security,low,M,2026-12-27,"`read_material` reads the whole token, cert, or key file with no size cap",,,"PT-25, PT-26",2026-12-30
 S5,issue,resolved,security,low,L,2026-12-27,"The policy says CI runs ""the same scan"", but CI's `cargo deny check` omits `bans`",,#1161,PT-21,2026-12-31
