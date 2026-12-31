@@ -1,8 +1,8 @@
 ---
 id: DEF-2026-12-24-perf-ci-stage2-compare-enforce
 kind: def
-state: open
-status_text: open
+state: resolved
+status_text: resolved (2026-12-31, owner decision; Stage 3 required-check promotion)
 title: CI perf job Stage 2 compare/enforce landed; Stage 3 required-check promotion remains
 date: 2026-12-24
 track: ci
@@ -14,7 +14,7 @@ evidence: `.github/workflows/ci.yml:968-1072` (worktree; origin/main `2120401d` 
 action: collect 20 green enforced runs across ≥2 runner images; owner decision for the required-check promotion (Stage 3), including the grill open questions on recording the runner image and requiring a demonstrated regression catch
 summary: Stage 2 landed in `perf-ci-stage2` (#980/#984): runner-captured release baselines (`mock-release.json` is the DLL transport), merge-base `-Compare ... -Enforce -RequireMatch` in the non-required CI `perf` job, and all four provenance keys (`commit`, `cpu`, `dll_sha256`, `jar_sha256`) ignored in every comparison (value, presence, and absence; owner decision 2026-12-24); remaining: collect 20 green enforced runs across ≥2 runner images, then the owner decision for the required-check promotion (including the grill notes' open questions on recording the runner image and requiring a demonstrated regression catch).
 source: docs/deferred/archive/2026-12.md
-updated: 2026-12-27
+updated: 2026-12-31
 ---
 
 - Function: ci
@@ -23,3 +23,4 @@ updated: 2026-12-27
 - Expected: ADR 0016 §5/§8 Stage 2 — `-Compare <baseline> -Enforce -RequireMatch` on every push/PR (non-required), then Stage 3 promotion to a required check after 20 consecutive green enforced runs across at least two runner images (owner decision).
 - Needed: capture `local-release.json` and `mock-release.json` on the GitHub `windows-latest` runner (re-capture `local-release.json` for the #953 tag keys), add `-Compare ... -Enforce -RequireMatch` to the CI `perf` job (non-required), and collect 20 green enforced runs across ≥2 runner images before proposing Stage 3; owner decision for the required-check promotion.
 - Progress (2026-12-24, `perf-ci-stage2`): Stage 2 implemented — the `perf_release_capture` dispatch job in `perf-benchmark.yml` captures both release baselines on `windows-latest` (mock over the DLL transport, matching the CI job); the CI `perf` job resolves the merge-base baselines from `origin/main` and passes `-Compare <baseline> -Enforce -RequireMatch` for both runs, still non-required; `commit` is ignored in every comparison (`ALWAYS_UNMATCHED_TAG_KEYS`) while `--local` stays absolute and matches `cpu` (a different runner CPU model exits 4 and asks for a refresh). Follow-up (2026-12-24): the first enforced run on `main` (run 51664359145) landed on `AMD64 Family 25 Model 1` against the `Model 17` baseline and exited 4, so `cpu` is now ignored in every comparison too (`ALWAYS_UNMATCHED_TAG_KEYS = ["commit", "cpu"]`); `--local` still matches `os_build`, `logical_cores`, `ram_bytes`, `rustc`, and the workload keys. Identity-keys decision (owner decision 2026-12-24): the machine-tag identity keys (`commit`, `dll_sha256`, `jar_sha256`) are provenance only for both absolute and normalized comparisons, like `cpu`; all four are ignored in every comparison (value, presence, and absence), `NORMALIZED_UNMATCHED_TAG_KEYS` and the `normalized` matching parameter are removed, and `--local` stays absolute and matches every other key (`os_build`, `logical_cores`, `ram_bytes`, `rustc`, `cargo_profile`, and the workload keys). Stage 2 landed in #980/#984; remaining: collect 20 green enforced runs across ≥2 runner images, then the owner decision for Stage 3 required-check promotion (including the open grill questions on recording the runner image and requiring a demonstrated regression catch).
+- Resolved (2026-12-31, owner decision): Stage 3 landed — `Performance benchmark` is a required status check on `main` (owner decision 2026-12-31; only the `perf` job was promoted). Evidence: 20+ consecutive green enforced `perf` runs since Stage 2 landed (#992, 2026-12-24), all on `windows-latest` (`os_build` 26100); the machine tag records `os_build`/`cpu`, not the runner image, so the ≥2-runner-image condition was not separately verifiable. The owner promoted without adding a runner-image tag key or requiring a demonstrated regression catch (grill G15 resolved). ADR 0016 §5/§8 Stage 3, `docs/performance/agreed-findings.md` P4, and `docs/test-specs/phase-0/perf-ci-per-push.md` updated.
