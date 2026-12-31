@@ -2193,8 +2193,9 @@ cell the mock substitutes) and the binary-to-fixed-target round trip.
 | `bind_parameter_input_data_at_execution_undefined_pair` | `SQL_C_NUMERIC` | `SQL_TYPE_DATE` | 10 / 0 | indicator `SQL_DATA_AT_EXEC`, then a 19-byte `SQL_NUMERIC_STRUCT` | `SQL_ERROR` / `07006` at the final `SQLParamData`, no frame | host-local (SDK) |
 
 `SQLNumParams` is host-local and counts the `?` parameter markers in the text a
-successful prepare stored, skipping string literals, quoted and bracketed
-identifiers, and `--`/`/* */` comments; bindings do not change the count.
+successful prepare stored, skipping string literals, double-quoted identifiers,
+and `--`/`/* */` comments (`[` is ordinary text); bindings do not change the
+count.
 `SQLDescribeParam` is sidecar-backed: the host forwards a
 `describe_param` request and the sidecar parses the statement's markers. A
 successful `SQLExecDirect` keeps its execution state describable while the
@@ -2205,14 +2206,14 @@ parses a prepared statement's text. The function is `HY010` before any
 after a failed `SQLExecDirect`. The mock sidecar implements that parsing so the
 SDK and ABI tiers exercise the channel, and the three CSV samples parse markers
 the same way for the cross-implementation tier (string literals, double-quoted
-and bracketed identifiers, and `--`/`/* */` comments are skipped, so a `?`
-inside them is literal text) and substitute bound parameter values.
+identifiers, and `--`/`/* */` comments are skipped, so a `?` inside them is
+literal text; `[` is ordinary text) and substitute bound parameter values.
 
 The SQL Server capture in `docs/test-specs/phase-0/sql-prepare.md` confirms the
 marker rules the host, mock, and samples implement: `SQLNumParams` reports 1
 for `customer_id = ?`, 3 for three markers, and 0 when the only `?` is inside a
-string literal, a double-quoted or bracketed identifier, a `--` line comment, or
-a `/* */` block comment; `SQLDescribeParam` returns `07009` past the markers; a
+string literal, a double-quoted identifier, a `--` line comment, or a `/* */`
+block comment; `SQLDescribeParam` returns `07009` past the markers; a
 direct execute of a marker with nothing bound is `07002`; and a following
 `SQLNumParams` is `HY010` (the reference's "only after `SQLPrepare`" rule, which
 the Driver Manager screens). The host enforces the reference's
@@ -2727,9 +2728,9 @@ applies to execution errors the sidecar reports.
 - **`07002` (COUNT field incorrect).** The host enforces the reference's
   fewer-bound-than-markers direction locally before any round trip on
   `SQLExecDirect`/`SQLExecDirectW` and `SQLExecute`, including the array path:
-  it counts `?` markers in the normalized query with the connection's
-  `ScanRules` (literals, quoted/bracketed identifiers, and `--`/`/* */`
-  comments skipped) and compares against the distinct APD parameter numbers
+  it counts `?` markers in the normalized query with the same scan
+  `SQLNumParams` uses (literals, double-quoted identifiers, and `--`/`/* */`
+  comments skipped; `[` is ordinary text) and compares against the distinct APD parameter numbers
   (all kinds, including output-only and data-at-execution bindings; an
   output-only binding occupies a marker position, as in
   `{call usp_parameter_echo(?, ?)}`). When bound count < marker count the call

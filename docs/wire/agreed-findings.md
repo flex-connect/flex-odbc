@@ -147,7 +147,7 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
 - **Scope.** One reviewable PR (two samples).
 - **Status.** resolved (2026-12-30, task V5). C# and Java `RequestRouter` now answer `GetTypeInfo` and `Bulk` with an `OperationResponse` `success=false`, `sql_state="HYC00"`, `Close=false` (matching the Rust router's unsupported operation), while the default/`BodyCase.None` path still returns `08001` "request had no body" with `Close=true`.
 
-### V6 — low — `V-DOC` — `code-path` — open
+### V6 — low — `V-DOC` — `code-path` — resolved
 
 - **Evidence.** `.claude/rules/wire-protocol.md:27-39,40-49,106-108,165-167`;
   `proto/driver.proto:78-85`; `proto/statement.proto:212-218`;
@@ -164,9 +164,17 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
   `GetTypeInfoRequest` to the rule lists, add `auth.proto`/`diagnostic.proto`
   to the domain-file list, and update the `service.proto` comment.
 - **Scope.** One reviewable PR (docs + proto comment).
-- **Status.** open.
+- **Status.** resolved (2026-12-31, task V6).
+  `docs/agent-changes/wire-protocol-domain-files.md` carries the exact
+  operator-applied wording for `.claude/rules/wire-protocol.md:170-175` (adds
+  `auth` and `diagnostic` to the domain-file list); the `get_type_info = 44`,
+  `end_tran = 45`, `bulk = 46`, and `GetTypeInfoRequest` list entries are
+  already carried by `docs/agent-changes/type-info-request-rule.md`,
+  `end-tran-forwarding-wire-rule.md`, and `bulk-operations-wire-rule.md`. The
+  `proto/service.proto:5-8` header comment now states that gRPC is the only
+  transport (ADR 0007 decision 6) and no longer mentions the pipe transport.
 
-### V7 — low — `V-DOC` — `code-path` — open
+### V7 — low — `V-DOC` — `code-path` — resolved
 
 - **Evidence.** `.claude/rules/wire-results.md:44-50,57-58`;
   `proto/statement.proto:15-19,77-100,173-180`; `proto/connection.proto:80-87`;
@@ -185,9 +193,14 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
   `ExecuteRequest`/`ExecDirectRequest` and add the three diagnostics fields (or
   state the `EnumerateResponse` exception).
 - **Scope.** One reviewable PR (docs only).
-- **Status.** open.
+- **Status.** resolved (2026-12-31, task V7).
+  `docs/agent-changes/wire-results-rule-drift.md` carries the exact
+  operator-applied wording for `.claude/rules/wire-results.md:44-50,57-58`:
+  the scroll sentence names `ExecuteRequest`/`ExecDirectRequest`, the
+  diagnostics list adds `BrowseConnectResponse = 6`, `ParameterRowResult = 7`,
+  and `BulkRowResult = 4`, and it states the `EnumerateResponse` exception.
 
-### V8 — low — `V-DOC` — `code-path` — open
+### V8 — low — `V-DOC` — `code-path` — resolved
 
 - **Evidence.** `.claude/rules/wire-capabilities.md:55,73-87`;
   `sdk/src/sidecar.rs:51-53`; `sdk/src/odbc/connect.rs:1255-1257`;
@@ -206,9 +219,18 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
 - **Smallest proposed fix.** State the material+config gate and the
   unconditional connect redaction; note the browse four-key residual.
 - **Scope.** One reviewable PR (docs only).
-- **Status.** open.
+- **Status.** resolved (2026-12-31, task V8).
+  `docs/agent-changes/wire-capabilities-rule-drift.md` carries the exact
+  operator-applied wording for `.claude/rules/wire-capabilities.md:55,73-87,129,135-138`:
+  `auth_config = 35` is gated on `supports_auth_material && supports_auth_config`,
+  `wire_connection_string` drops all seven secret keys unconditionally
+  (`auth_config`, `connect`, and `browse_connect`), and the browse bullet names
+  `BrowseConnectRequest.auth = 3` with the same capability gates. The browse
+  four-key residual was resolved on 2026-12-30
+  (`DEF-2026-12-24-browse-connect-pwd-residual`); the rule text states the
+  current seven-key browse redaction instead of a residual.
 
-### V9 — low — `V-DOC` — `code-path` — open
+### V9 — low — `V-DOC` — `code-path` — resolved
 
 - **Evidence.** `.claude/rules/wire-protocol.md:45-46`;
   `.claude/rules/wire-results.md:69-70`; `.claude/rules/odbc-cursor.md`;
@@ -226,7 +248,15 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
   `SQL_POSITION` stays host-local while a lock-changing `SQL_POSITION` crosses
   as `SetPosOperation::Position`.
 - **Scope.** One reviewable PR (docs + proto comment).
-- **Status.** open.
+- **Status.** resolved (2026-12-31, task V9).
+  `docs/agent-changes/static-cursor-self-update-detection-rules.md` carries the
+  exact operator-applied wording for `.claude/rules/wire-protocol.md:44-46`
+  (the `set_pos` envelope entry) and `.claude/rules/wire-results.md:66-70`
+  (the positioned-updates bullet): a plain `SQL_POSITION` with
+  `SQL_LOCK_NO_CHANGE` stays host-local, while a lock-changing `SQL_POSITION`
+  with `SQL_LOCK_EXCLUSIVE` or `SQL_LOCK_UNLOCK` crosses as
+  `SET_POS_OPERATION_POSITION`. The `proto/statement.proto:115-119` comment on
+  `SetPosOperation` now states the same distinction.
 
 ### V10 — medium — `V-DOC` — `code-path` — resolved
 

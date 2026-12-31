@@ -1,20 +1,20 @@
 ---
 id: DEF-2026-12-21-longvarchar-200kb-capture-uses-text-type
 kind: def
-state: deferred
-status_text: open
+state: wontfix
+status_text: resolved (2026-12-30, won't-do: Trino metadata out of scope)
 title: 200 KB LONGVARCHAR query case captures SQL Server `text`/`varchar(max)` spellings
 date: 2026-12-21
 track: cross-cutting
 order: 30
 priority: low
 effort: S
-rationale: fixture-table portability landed (#972); only the Trino sidecar's missing LONGVARCHAR metadata and fixture seed remain
-evidence: `docs/deferred/archive/2026-12.md:576-609`, `docs/deferred/open.md:36-39`, #972 (`8964e0f3`), `docs/test-specs/phase-10/longvarchar-20kb.md`, `tools/sqlserver-baseline/QueryBaselines.cs:187-189`, `test-data/expected/longvarchar_20kb.csv`, `docs/compliance/compliance-map.md:121-122`
-action: Trino sidecar baseline or documented skip; seed `dbo.longvarchar_fixture`
-summary: the Trino sidecar trigger fired (its ANSI profile passes `varchar(max)`/`text` through and Trino rejects them); the fixture-table resolution landed in `fix/longvarchar-fixture-table`: the case is now `longvarchar_20kb` with pure ANSI query text `select long_text from longvarchar_fixture`, and the capture tool creates/drops `dbo.longvarchar_fixture (long_text text)` with one 20,000-byte `a` cell. The old SQL Server-spelled SQL stays as an ANSI pass-through fixture (`ansi_pass_longvarchar_tsql_spelling`). Remaining conditional: the Trino sidecar has no `LONGVARCHAR` type, so its metadata (`SQL_VARCHAR` 12) still differs from the captured `-1`/`2147483647`; that needs a Trino baseline or documented skip, and its fixture seed needs `dbo.longvarchar_fixture`.
+rationale: fixture-table portability landed (#972); the remaining Trino metadata and fixture-seed conditional belongs to the Trino sidecar repo, out of scope here
+evidence: #972 (`8964e0f3`), `docs/test-specs/phase-10/longvarchar-20kb.md`, `tools/sqlserver-baseline/QueryBaselines.cs:187-190`, `test-data/expected/longvarchar_20kb.csv`
+action: none; closed as won't-do (the Trino sidecar is a separate repo)
+summary: fixture-table portability landed (#972): `longvarchar_20kb` uses pure ANSI `select long_text from longvarchar_fixture`; the Trino metadata and fixture-seed conditional is the Trino repo's concern
 source: docs/deferred/archive/2026-12.md
-updated: 2026-12-27
+updated: 2026-12-30
 ---
 
 - Function: cross-cutting
@@ -50,3 +50,11 @@ updated: 2026-12-27
   `LONGVARCHAR` type, so its metadata (`SQL_VARCHAR` 12) still differs from
   the capture; that needs a Trino baseline or documented skip, and the Trino
   fixture seed needs `dbo.longvarchar_fixture`.
+- Resolved (2026-12-30, won't-do): the flex-odbc side is closed by #972
+  (`8964e0f3`): `longvarchar_20kb` uses pure ANSI query text
+  `select long_text from longvarchar_fixture`, the capture tool creates and
+  drops `dbo.longvarchar_fixture (long_text text)` with one 20,000-byte `a`
+  cell, and `ansi_pass_longvarchar_tsql_spelling` stays as the pass-through
+  fixture. The remaining Trino metadata (`SQL_VARCHAR` 12 vs captured `-1` /
+  `2147483647`) and fixture seed belong to the Trino sidecar repo, not
+  flex-odbc.

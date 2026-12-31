@@ -1,5 +1,11 @@
 # Java H2 arbitrary-SQL execution path (Phase 0, task `java-h2-arbitrary-sql`)
 
+> **Superseded for bracket handling by ADR 0043:** the host leaves a bracketed
+> identifier unchanged; `H2Backend` translates it to an ANSI double-quoted
+> identifier for H2, so the raw bracketed spelling executes instead of failing
+> with H2's SQLSTATE. The bracketed-spelling statements below record the
+> original design.
+
 `H2Backend` stops rejecting SQL the checked-in `QueryCatalog` does not
 recognise. The catalog stays the fast path for the fixture queries and for
 every catalog/metadata operation, but an ordinary-SQL catalog miss now executes

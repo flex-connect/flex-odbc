@@ -614,3 +614,46 @@ fn bench_entry_releases_cache_lock_before_report_line() {
         failures.join("\n  - ")
     );
 }
+
+/// Every mock report append goes through the locked helpers in
+/// `mock_sidecar/mod.rs`. A handler that reads `MOCK_SIDECAR_REPORT` or opens
+/// the report file itself bypasses `REPORT_LOCK` and can interleave its chunks
+/// with another line (FL3).
+#[test]
+fn mock_handler_report_appends_use_the_shared_report_helpers() {
+    let root = repo_root();
+    let handlers = root.join("test-harness/src/bin/mock_sidecar/handlers");
+    let entries = match std::fs::read_dir(&handlers) {
+        Ok(entries) => entries,
+        Err(error) => panic!("read {}: {error}", handlers.display()),
+    };
+    let mut failures = Vec::new();
+    for entry in entries {
+        let path = entry.expect("handler directory entry").path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("rs") {
+            continue;
+        }
+        let text = match read_normalized(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                failures.push(error);
+                continue;
+            }
+        };
+        for (index, line) in text.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            if code.contains("MOCK_SIDECAR_REPORT") || code.contains("OpenOptions") {
+                failures.push(format!(
+                    "{}:{}: report-file access must live in the locked mod.rs helper, not a handler",
+                    path.display(),
+                    index + 1
+                ));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "mock handler report-append contract failed:\n  - {}",
+        failures.join("\n  - ")
+    );
+}

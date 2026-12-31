@@ -1,5 +1,10 @@
 # Phase 11 — ADR: SQL normalization extension seam and sidecar opt-out (`11-adr-sql-normalization-seam`)
 
+> **Superseded for bracket handling by ADR 0043:** `ScanRules` and the
+> bracket-identifier scanner are removed; `[` is ordinary text for every
+> profile. The `ScanRules`/`bracket_identifiers` design below records the
+> original ADR 0022 stage-1 seam.
+
 Plan task: `11-adr-sql-normalization-seam` (Phase 11, lane 1, branch
 `feat/adr-sql-normalization-seam`). Findings: Grok 08 G8-8 (S2),
 `docs/architecture/agreed-findings.md:862-876`; S2 row `:712`; related G1-9

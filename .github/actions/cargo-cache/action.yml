@@ -1,0 +1,90 @@
+name: Cache Cargo
+description: Restore the Cargo dependency cache and one target profile cache; optionally save them.
+
+inputs:
+  save-deps:
+    description: Save the shared Cargo dependency cache instead of restoring only.
+    required: false
+    default: 'false'
+  save-target:
+    description: Save the selected target profile cache instead of restoring only.
+    required: false
+    default: 'false'
+  target:
+    description: Cargo profile directory to cache (debug or release).
+    required: false
+    default: 'debug'
+  test-dll:
+    description: Include target/test-dll in the debug target cache.
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    # The shared dependency cache is saved by Build (debug) only; every other
+    # job restores it, so a job that finishes first cannot spend minutes
+    # compressing a duplicate that the cache then rejects.
+    - name: Cache Cargo dependencies
+      if: ${{ inputs.save-deps == 'true' }}
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+        key: ${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-cargo-deps-
+
+    - name: Restore Cargo dependencies
+      if: ${{ inputs.save-deps != 'true' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+        key: ${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-cargo-deps-
+
+    # Debug-profile artifacts only; the release profile has its own cache.
+    - name: Cache Cargo debug target
+      if: ${{ inputs.target == 'debug' && inputs.save-target == 'true' }}
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: |
+          target/debug
+          ${{ inputs.test-dll == 'true' && 'target/test-dll' || '' }}
+        key: ${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-cargo-debug-
+
+    - name: Restore Cargo debug target
+      if: ${{ inputs.target == 'debug' && inputs.save-target != 'true' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: |
+          target/debug
+          ${{ inputs.test-dll == 'true' && 'target/test-dll' || '' }}
+        key: ${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-cargo-debug-
+
+    # Release-profile artifacts only; this profile has its own cache.
+    - name: Cache Cargo release target
+      if: ${{ inputs.target == 'release' && inputs.save-target == 'true' }}
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: target/release
+        key: ${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-cargo-release-
+
+    - name: Restore Cargo release target
+      if: ${{ inputs.target == 'release' && inputs.save-target != 'true' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: target/release
+        key: ${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-cargo-release-

@@ -692,18 +692,27 @@ unsafe fn write_fetch_outputs(plan: &FetchPlan<'_>, scratch: &mut FetchScratchGu
             statuses,
         );
         // SAFETY: the application supplied a SQLUSMALLINT array with at least
-        // `rowset_size` elements.
+        // `rowset_size` elements. Copying as bytes tolerates a destination
+        // that is not aligned for `SQLUSMALLINT`. A zero-length copy is
+        // skipped because `copy_nonoverlapping` still requires alignment.
         unsafe {
-            std::ptr::copy_nonoverlapping(
-                scratch.statuses.as_ptr(),
-                plan.status_pointer as *mut SQLUSMALLINT,
-                scratch.statuses.len(),
-            );
+            let count = scratch.statuses.len();
+            if count > 0 {
+                std::ptr::copy_nonoverlapping(
+                    scratch.statuses.as_ptr().cast::<u8>(),
+                    (plan.status_pointer as *mut SQLUSMALLINT).cast::<u8>(),
+                    count * std::mem::size_of::<SQLUSMALLINT>(),
+                );
+            }
         }
     }
     if plan.rows_fetched_pointer != 0 {
-        // SAFETY: the application supplied a writable SQLULEN.
-        unsafe { *(plan.rows_fetched_pointer as *mut SQLULEN) = scratch.outcomes.len() as SQLULEN };
+        // SAFETY: the application supplied a writable SQLULEN. The cell may
+        // be unaligned.
+        unsafe {
+            (plan.rows_fetched_pointer as *mut SQLULEN)
+                .write_unaligned(scratch.outcomes.len() as SQLULEN);
+        }
     }
 }
 
@@ -711,8 +720,9 @@ unsafe fn write_fetch_outputs(plan: &FetchPlan<'_>, scratch: &mut FetchScratchGu
 /// rows-fetched buffer.
 fn fetch_no_data(stmt: &handles::Statement, plan: &FetchPlan<'_>) -> SQLRETURN {
     if plan.rows_fetched_pointer != 0 {
-        // SAFETY: the application supplied a writable SQLULEN.
-        unsafe { *(plan.rows_fetched_pointer as *mut SQLULEN) = 0 };
+        // SAFETY: the application supplied a writable SQLULEN. The cell may
+        // be unaligned.
+        unsafe { (plan.rows_fetched_pointer as *mut SQLULEN).write_unaligned(0) };
     }
     stmt.diags().record_return(SQL_NO_DATA);
     SQL_NO_DATA

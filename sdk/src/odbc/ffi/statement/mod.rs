@@ -378,6 +378,7 @@ mod tests {
         exec_direct, invalid_statement_encoding, normalize_wide_statement, put_data_chunk,
     };
     use super::fetch::set_pos;
+    use super::unaligned::{connected_statement, free_connected_statement};
     use super::*;
     use crate::odbc::convert::types::{
         SQL_C_DATE, SQL_C_LONG, SQL_C_SHORT, SQL_C_SLONG, SQL_C_TIME, SQL_C_TIMESTAMP,
@@ -486,31 +487,6 @@ mod tests {
         assert_eq!(&buffer[..expected.len()], expected.as_slice());
         assert_eq!(buffer[expected.len()], 0);
         assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
-    }
-
-    /// A connected connection with one statement, so `SQLBindParameter` passes
-    /// its connection gate.
-    fn connected_statement() -> (handles::EnvId, handles::DbcId, handles::StmtId) {
-        let env = handles::alloc_env();
-        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
-        handles::get_dbc(dbc).expect("dbc").mark_connected();
-        let stmt = handles::alloc_stmt(dbc).expect("stmt");
-        (env, dbc, stmt)
-    }
-
-    fn free_connected_statement(env: handles::EnvId, dbc: handles::DbcId, stmt: handles::StmtId) {
-        assert_eq!(
-            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt.get())),
-            SQL_SUCCESS
-        );
-        assert_eq!(
-            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
-            SQL_SUCCESS
-        );
-        assert_eq!(
-            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
-            SQL_SUCCESS
-        );
     }
 
     #[test]
@@ -4468,3 +4444,6 @@ mod tests {
         free_connected_statement(env, dbc, stmt);
     }
 }
+
+#[cfg(test)]
+mod unaligned;

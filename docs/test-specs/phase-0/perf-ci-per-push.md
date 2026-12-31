@@ -8,7 +8,8 @@ drives (`tools/perf`, `scripts/perf.ps1`, the checked-in release baselines,
 and the test-trust-roots DLL) already exists; the original Stage 1 task was the
 CI wiring only, report-only. The Stage 2 revisions below record the
 compare/enforce wiring that landed in #980/#984 and the identity-keys rule;
-the job stays non-required and Stage 3 promotion remains open.
+the job was promoted to a required check on 2026-12-31 (Stage 3 revision
+below).
 
 This is a **tooling/CI fixture**, not an ODBC function capture, on the
 precedent of `docs/test-specs/phase-0/perf-mock-bench.md` and
@@ -53,9 +54,8 @@ enforces them, still non-required (ADR 0016 §8 Stage 2):
   keys. The mock comparison stays normalized by `mock.calibrate.cpu`. The
   identity-keys revision below folds `dll_sha256` and `jar_sha256` into the
   same always-ignored set.
-- The job stays non-required; promotion to a required check remains the owner
-  decision after 20 consecutive green enforced runs across at least two runner
-  images (ADR 0016 §5).
+- The job stayed non-required at Stage 2; promoted to a required check
+  2026-12-31 (Stage 3 revision below).
 
 **Revision (Stage 2 follow-up, 2026-12-24).** The first enforced run on `main`
 (run 51664359145) landed on a runner with `AMD64 Family 25 Model 1` while the
@@ -78,10 +78,8 @@ mock run is normalized, so this is a general consistency rule for absolute
 comparisons (a manual `--dll`/`--dm` run or a future absolute target); the
 `--local` comparison still matches `os_build`, `logical_cores`, `ram_bytes`,
 `rustc`, `cargo_profile`, and the workload keys. No workflow change. The job
-stays non-required; Stage 3 promotion remains the owner decision after 20
-consecutive green enforced runs across at least two runner images (ADR 0016
-§5), including the grill notes' open questions on recording the runner image
-and requiring a demonstrated regression catch. The fixture commit edits this
+stayed non-required at Stage 2; promoted to a required check 2026-12-31
+(Stage 3 revision below). The fixture commit edits this
 spec, the four perf specs, the ledger, and the DEF entry; the coder folds the
 digests into `ALWAYS_UNMATCHED_TAG_KEYS` in `tools/perf/src/report.rs` and
 updates the tests named in `perf-local.md`.
@@ -113,6 +111,16 @@ runs alongside the other test jobs instead of in parallel with `build`:
   reused on the same run rather than only on the next run's restore.
 - The job stays non-required; no other job changes.
 
+**Revision (Stage 3, 2026-12-31, owner decision).** `Performance benchmark` is
+promoted to a required status check on `main` (owner decision 2026-12-31; only
+the `perf` job was promoted). Evidence: 20+ consecutive green enforced `perf`
+runs since Stage 2 landed (#992, 2026-12-24), all on `windows-latest`
+(`os_build` 26100); the machine tag records `os_build`/`cpu`, not the runner
+image, so the ≥2-runner-image condition was not separately verifiable. The
+owner promoted without adding a runner-image tag key or requiring a
+demonstrated regression catch (grill G15 resolved). No workflow change; no
+other job's required status changes.
+
 ## Scope
 
 In scope:
@@ -124,15 +132,15 @@ In scope:
   in the fixture commit, not the implementation commit);
 - the Stage 2 revisions above (compare/enforce against the merge-base release
   baselines, the runner-captured DLL-transport mock baseline, and the
-  identity-keys rule), landed in #980/#984.
+  identity-keys rule), landed in #980/#984;
+- the Stage 3 revision above (promotion of `perf` to a required check, owner
+  decision 2026-12-31).
 
 Out of scope:
 
-- promotion of `perf` to a required check (Stage 3), branch-protection
-  changes, or CODEOWNERS changes (ADR 0016 §5 makes promotion an owner
-  decision after 20 consecutive green enforced runs across at least two runner
-  images); Stage 2 compare/enforce has landed and is recorded in the revisions
-  above;
+- branch-protection changes beyond the Stage 3 promotion of `perf`, or
+  CODEOWNERS changes; Stage 2 compare/enforce and Stage 3 promotion have
+  landed and are recorded in the revisions above;
 - renaming or changing any existing job, its guard, its steps, or its required
   status (the `perf` job itself is changed only as the Stage 2 revisions
   record);
@@ -151,13 +159,12 @@ Out of scope:
 - `docs/adr/0016-performance-benchmarking.md` §4 (the four provenance keys
   `commit`, `cpu`, `dll_sha256`, `jar_sha256` are ignored in every comparison),
   §5 ("Per push: `--local` and `--target mock --dll`"; "The gate runs
-  `--local` and `--target mock --dll <path>` separately"; "The CI `perf` job
-  starts non-required and is promoted to a required check only after 20
-  consecutive green enforced runs across at least two runner images"),
+  `--local` and `--target mock --dll <path>` separately"; the CI `perf` job
+  was promoted to a required check by owner decision 2026-12-31),
   §8 Stage 1 ("`scripts/perf.ps1` lands report-only. The CI `perf` job is
-  non-required and publishes the JSON report as an artifact."), and §8 Stage 2
+  non-required and publishes the JSON report as an artifact."), §8 Stage 2
   (the merge-base `-Compare ... -Enforce -RequireMatch` wiring and the
-  runner-captured release baselines; Stage 3 stays open).
+  runner-captured release baselines), and §8 Stage 3 (promoted 2026-12-31).
 - `docs/performance/agreed-findings.md` P4 ("add a per-push job that runs the
   two required modes, builds the test-trust-roots DLL for `--target mock
   --dll`, and uploads the reports; keep it non-required until P1 is settled";
@@ -283,7 +290,7 @@ Implementation notes the coder must preserve:
 - Both invocations pass `-Compare`, `-Enforce`, and `-RequireMatch` (Stage 2),
   so the wrapper passes `--compare`/`--enforce`/`--require-match`. The job is
   enforced against the merge-base release baselines (ADR 0016 §8 Stage 2) and
-  stays non-required (Stage 3 is the owner decision).
+  was promoted to a required check 2026-12-31 (Stage 3).
 - The release profile matches the checked-in baselines
   `tools/perf/baselines/local-release.json` and `mock-release.json`: both are
   runner-captured release-profile captures at 30 iterations and 5 warm-up
@@ -326,17 +333,19 @@ Implementation notes the coder must preserve:
   - `local.log` and `mock-dll.log`: the wrapper/tool stderr summary (stdout
     empty), written by `Tee-Object`.
 
-### Enforced and non-required
+### Enforced and required (Stage 3)
 
-- The `perf` job is non-required and is not added to branch protection; no
-  existing required check name changes and no CODEOWNERS change is part of
-  this task. Stage 2 (#980) landed the merge-base `-Compare ... -Enforce
+- The `perf` job was non-required at Stage 2 and was promoted to a required
+  check on `main` by owner decision 2026-12-31 (`Performance benchmark`); no
+  other job's required status changes and no CODEOWNERS change is part of this
+  task. Stage 2 (#980) landed the merge-base `-Compare ... -Enforce
   -RequireMatch` wiring and the runner-captured DLL baseline.
-- Promotion to a required check remains an owner decision under ADR 0016 §5
-  (20 consecutive green enforced runs across at least two runner images,
-  plus the owner's open questions on recording the runner image and requiring
-  a demonstrated regression catch). The P4 resolved line and the DEF entry
-  record this.
+- Evidence: 20+ consecutive green enforced `perf` runs since Stage 2 landed
+  (#992, 2026-12-24), all on `windows-latest` (`os_build` 26100); the machine
+  tag records `os_build`/`cpu`, not the runner image, so the ≥2-runner-image
+  condition was not separately verifiable. The owner promoted without adding a
+  runner-image tag key or requiring a demonstrated regression catch (grill G15
+  resolved). The P4 resolved line and the DEF entry record this.
 
 ### One-PR scope
 
@@ -366,8 +375,8 @@ Implementation notes the coder must preserve:
 | Non-zero exit from either benchmark | Exit 3 (a performance regression) or 4 (a machine-tag mismatch) throws a message naming the mode and reason; any other non-zero exit names the mode and exit code; the job fails; the upload step still runs. |
 | Upload step | Runs `if: always()`; uploads `perf-reports` with `local.json`, `mock-dll.json`, `baseline-*.json`, and the logs; a missing file warns (`if-no-files-found: warn`). |
 | Compare/enforce check | Both benchmark commands carry `-Compare <merge-base baseline> -Enforce -RequireMatch`; both reports carry a `comparison` object; the identity keys (`commit`, `cpu`, `dll_sha256`, `jar_sha256`) are ignored in every comparison; a matched regression re-runs only the regressed phases (up to 3 retries, 1 s cooldown, 120 s budget, calibrator never re-run) and records `retry: { attempts, phases }` when a retry ran. |
-| Non-required check | The `perf` job is not in branch protection and no existing required check name changes; Stage 3 promotion remains the owner decision. |
-| Existing checks | `Build`, `Unit tests`, `ABI tests`, `Conformance tests`, `Docs checks`, `Dependency scan`, `Driver Manager tier`, and every other existing job keep their keys, names, and required status; branch protection is untouched. |
+| Required check (Stage 3) | `Performance benchmark` is a required status check on `main` (owner decision 2026-12-31); no other required check name changes. |
+| Existing checks | `Build`, `Unit tests`, `ABI tests`, `Conformance tests`, `Docs checks`, `Dependency scan`, `Driver Manager tier`, and every other existing job keep their keys, names, and required status; no other branch-protection change. |
 | Timed calls | Unchanged from `perf-local.md`/`perf-mock.md`: every timed call `SQL_SUCCESS`; the job adds no ODBC behavior. |
 
 ### Timed calls (unchanged)
@@ -396,7 +405,7 @@ timed sample).
 - `ci_perf_job_runs_mock_dll_release` — the job reads `$scanRows` from the merge-base `target\perf\baseline-mock-release.json` (`scan_rows`) and runs `.\scripts\perf.ps1 -Target mock -Dll artifacts\flex_odbc_test.dll -Profile release -ScanRows $scanRows -Compare target\perf\baseline-mock-release.json -Enforce -RequireMatch -Out target\perf\mock-dll.json` as a separate invocation and tees to `target\perf\mock-dll.log`.
 - `ci_perf_job_fails_on_nonzero` — exit 3 (regression), exit 4 (machine-tag mismatch), or any other non-zero exit from either benchmark step fails that step with a named reason and the job; the upload step still runs.
 - `ci_perf_job_uploads_reports` — the `if: always()` upload publishes both JSON reports, the merge-base baseline copies (`baseline-*.json`), and logs as the `perf-reports` artifact with `if-no-files-found: warn`.
-- `ci_perf_job_enforced_nonrequired` — both benchmark commands pass `-Compare <merge-base baseline> -Enforce -RequireMatch`; the identity keys (`commit`, `cpu`, `dll_sha256`, `jar_sha256`) are ignored in every comparison; a matched regression re-runs only the regressed phases (up to 3 retries, 1 s cooldown, 120 s budget, calibrator never re-run) before exit 3; the job renames no existing job, changes no branch protection, and stays non-required until the Stage 3 evidence rule and owner decision.
+- `ci_perf_job_enforced_nonrequired` — both benchmark commands pass `-Compare <merge-base baseline> -Enforce -RequireMatch`; the identity keys (`commit`, `cpu`, `dll_sha256`, `jar_sha256`) are ignored in every comparison; a matched regression re-runs only the regressed phases (up to 3 retries, 1 s cooldown, 120 s budget, calibrator never re-run) before exit 3; the job renames no existing job; it was non-required at Stage 2 and was promoted to a required check on 2026-12-31 (Stage 3, owner decision).
 
 ## Verification plan
 
@@ -489,17 +498,18 @@ above verify the YAML contract before pushing.
 - The timed calls are unchanged happy paths already specified by
   `perf-local.md`/`perf-mock.md`; the reference is not decisive and there is no
   deviation to record.
-- Regression is frozen by the existing required checks (the `perf` job is
-  non-required and does not gate them), by the `tools/perf` unit and
-  integration tests named in `perf-local.md`, and by the contract grep.
+- Regression is frozen by the existing required checks (the `perf` job was
+  non-required at Stage 2 and is a required check since 2026-12-31), by the
+  `tools/perf` unit and integration tests named in `perf-local.md`, and by the
+  contract grep.
 - Stage 2 scenarios (`ci_perf_job_resolves_merge_base_baselines`,
   `ci_perf_job_runs_local_release`, `ci_perf_job_runs_mock_dll_release`,
   `ci_perf_job_fails_on_nonzero`, `ci_perf_job_uploads_reports`, and
   `ci_perf_job_enforced_nonrequired`) are host-only tooling too; the identity
   keys (`commit`, `cpu`, `dll_sha256`, `jar_sha256`) are ignored in every
   comparison and `mock-release.json` is the runner-captured DLL baseline
-  (`transport: "dll"`). Stage 3 (20 green enforced runs across >=2 runner
-  images and the owner decision) is open.
+  (`transport: "dll"`). Stage 3 landed 2026-12-31 by owner decision: the job is
+  a required check after 20+ consecutive green enforced runs since Stage 2.
 
 Per-scenario outcome:
 
@@ -514,7 +524,7 @@ Per-scenario outcome:
 | `ci_perf_job_runs_mock_dll_release` | host-only tooling (CI) | red: no `perf` job | **green** (`mock-dll.json` + `mock-dll.log`, `transport: "dll"`, `dll_sha256`, 28 phases, enforced against the merge-base DLL baseline) |
 | `ci_perf_job_fails_on_nonzero` | host-only tooling (CI) | red: no `perf` job | **green** (exit 3/4/other non-zero throws a named failure; upload still runs) |
 | `ci_perf_job_uploads_reports` | host-only tooling (CI) | red: no `perf` job | **green** (`perf-reports` artifact with both reports, `baseline-*.json`, and logs) |
-| `ci_perf_job_enforced_nonrequired` | host-only tooling (CI) | red: no `perf` job (then red: report-only Stage 1) | **green** (both commands pass `-Compare ... -Enforce -RequireMatch`; identity keys ignored; non-required; no existing job renamed; Stage 3 open) |
+| `ci_perf_job_enforced_nonrequired` | host-only tooling (CI) | red: no `perf` job (then red: report-only Stage 1) | **green** (both commands pass `-Compare ... -Enforce -RequireMatch`; identity keys ignored; non-required at Stage 2; promoted to a required check 2026-12-31; no existing job renamed) |
 | `check-agent-docs.ps1` | host-only tooling | green (no agent-facing path changes) | **green** |
 | `check-audit-deliverable.ps1 -Prefix P` | host-only tooling | green (P4 preserved, resolved line added) | **green** |
 | `check-secrets.ps1` | host-only tooling | green | **green** |
@@ -532,22 +542,23 @@ Per-scenario outcome:
   `perf_dm_nightly` at `ci.yml:555-622`; the nightly job now lives in
   `.github/workflows/perf-benchmark.yml`. The P4 ID, text, and count are not
   changed; only the resolved line is added.
-- **Stage 2 landed (#980/#984); Stage 3 is open.** The per-push job now passes
-  `-Compare <merge-base baseline> -Enforce -RequireMatch` against the
+- **Stage 2 landed (#980/#984); Stage 3 landed 2026-12-31.** The per-push job
+  passes `-Compare <merge-base baseline> -Enforce -RequireMatch` against the
   runner-captured baselines; `tools/perf/baselines/mock-release.json` is the
   DLL transport (`transport: "dll"`, `machine_tag.dll_sha256` of the test DLL)
   matching the job, and no separate `mock-dll-release.json` is added. Both
   baselines carry the #953 tag keys (`commit`, `scan_rows`, `environments`,
   `mock_mode`, ...), and the identity keys (`commit`, `cpu`, `dll_sha256`,
   `jar_sha256`) are ignored in every comparison (owner decision 2026-12-24).
-  Stage 3 promotion to a required check remains open: collect 20 consecutive
-  green enforced runs across at least two runner images, then the owner
-  decision (including the grill notes' open questions on recording the runner
-  image and requiring a demonstrated regression catch).
-- **Deferred item.** `DEF-2026-12-24-perf-ci-stage2-compare-enforce` stays open
-  for Stage 3: promote the per-push `perf` job to a required check after the
-  ADR 0016 §5 evidence rule (20 consecutive green enforced runs across at least
-  two runner images); owner decision.
+  Stage 3 promotion landed 2026-12-31 by owner decision: `Performance
+  benchmark` is a required status check on `main` after 20+ consecutive green
+  enforced runs since Stage 2; the machine tag records `os_build`/`cpu`, not
+  the runner image, so the ≥2-runner-image condition was not separately
+  verifiable, and the owner did not require a runner-image tag key or a
+  demonstrated regression catch (grill G15 resolved).
+- **Deferred item.** `DEF-2026-12-24-perf-ci-stage2-compare-enforce` is
+  resolved (2026-12-31, owner decision): the per-push `perf` job is a required
+  check on `main`.
 - **Directory creation before teeing.** The benchmark steps create
   `target\perf` before `Tee-Object` (mirroring the nightly job), because the
   tool's own parent-directory creation happens after the pipeline starts.

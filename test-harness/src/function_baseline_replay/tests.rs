@@ -618,6 +618,7 @@ fn replayable_scenarios_are_the_expected_set() {
         "prepare_many_parameter_markers",
         "prepare_marker_in_block_comment",
         "prepare_marker_in_line_comment",
+        "prepare_marker_in_quoted_identifiers",
         "prepare_marker_in_string_literal",
         "prepare_null_string",
         "prepare_on_disconnected_connection",

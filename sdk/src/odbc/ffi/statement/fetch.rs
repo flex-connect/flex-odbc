@@ -25,7 +25,11 @@ pub(super) unsafe fn read_row_status(
         return None;
     }
     // SAFETY: forwarded from the caller.
-    Some(unsafe { *(pointer as *const SQLUSMALLINT).add(row_number - 1) })
+    Some(unsafe {
+        (pointer as *const SQLUSMALLINT)
+            .add(row_number - 1)
+            .read_unaligned()
+    })
 }
 
 /// Write one `SQL_ATTR_ROW_STATUS_PTR` element for a 1-based rowset row.
@@ -265,7 +269,7 @@ fn collect_update_values(
             // SAFETY: SQLBindCol validated a non-zero indicator as a writable
             // SQLLEN, and the application keeps it valid while the binding is
             // live.
-            Some(unsafe { *(element.indicator as *const SQLLEN) })
+            Some(unsafe { (element.indicator as *const SQLLEN).read_unaligned() })
         };
         let column = &columns[number - 1];
         let column_size = SQLLEN::try_from(column.column_size).unwrap_or(SQLLEN::MAX);
@@ -1681,7 +1685,8 @@ pub unsafe extern "system" fn SQLNumResultCols(
                     return SQL_ERROR;
                 }
                 // SAFETY: the caller supplies a writable SQLSMALLINT output buffer.
-                unsafe { *column_count_ptr = count };
+                // Unaligned writes tolerate a buffer that is not naturally aligned.
+                unsafe { column_count_ptr.write_unaligned(count) };
                 SQL_SUCCESS
             })
         },
@@ -1926,21 +1931,23 @@ unsafe fn describe_col(
             .env()
             .sql_type_for_app(saturate_to_smallint(column.type_code));
         // SAFETY: checked non-null above.
-        unsafe { *data_type_ptr = data_type };
+        // Unaligned writes tolerate a buffer that is not naturally aligned.
+        unsafe { data_type_ptr.write_unaligned(data_type) };
     }
     if !column_size_ptr.is_null() {
         // SAFETY: checked non-null above.
         unsafe {
-            *column_size_ptr = SQLULEN::try_from(column.column_size).unwrap_or(SQLULEN::MAX);
+            column_size_ptr
+                .write_unaligned(SQLULEN::try_from(column.column_size).unwrap_or(SQLULEN::MAX));
         }
     }
     if !decimal_digits_ptr.is_null() {
         // SAFETY: checked non-null above.
-        unsafe { *decimal_digits_ptr = saturate_to_smallint(column.decimal_digits) };
+        unsafe { decimal_digits_ptr.write_unaligned(saturate_to_smallint(column.decimal_digits)) };
     }
     if !nullable_ptr.is_null() {
         // SAFETY: checked non-null above.
-        unsafe { *nullable_ptr = nullability };
+        unsafe { nullable_ptr.write_unaligned(nullability) };
     }
 
     if return_code == SQL_SUCCESS_WITH_INFO {
@@ -2108,7 +2115,8 @@ unsafe fn col_attribute<E: OdbcText>(
     if field_identifier == SQL_DESC_COUNT {
         if !numeric_attribute_ptr.is_null() {
             // SAFETY: checked non-null above.
-            unsafe { *numeric_attribute_ptr = SQLLEN::from(count) };
+            // Unaligned writes tolerate a buffer that is not naturally aligned.
+            unsafe { numeric_attribute_ptr.write_unaligned(SQLLEN::from(count)) };
         }
         return SQL_SUCCESS;
     }
@@ -2189,7 +2197,8 @@ unsafe fn col_attribute<E: OdbcText>(
     if let Some(value) = numeric {
         if !numeric_attribute_ptr.is_null() {
             // SAFETY: checked non-null above.
-            unsafe { *numeric_attribute_ptr = value };
+            // Unaligned writes tolerate a buffer that is not naturally aligned.
+            unsafe { numeric_attribute_ptr.write_unaligned(value) };
         }
         return SQL_SUCCESS;
     }
@@ -2261,14 +2270,16 @@ pub unsafe extern "system" fn SQLRowCount(
                     // reference requires SQL_NO_DATA and posts no diagnostic.
                     if !row_count_ptr.is_null() {
                         // SAFETY: the caller supplies a writable SQLLEN output buffer.
-                        unsafe { *row_count_ptr = 0 };
+                        // Unaligned writes tolerate a buffer that is not naturally aligned.
+                        unsafe { row_count_ptr.write_unaligned(0) };
                     }
                     stmt.diags().record_return(SQL_NO_DATA);
                     return SQL_NO_DATA;
                 }
                 if !row_count_ptr.is_null() {
                     // SAFETY: the caller supplies a writable SQLLEN output buffer.
-                    unsafe { *row_count_ptr = row_count };
+                    // Unaligned writes tolerate a buffer that is not naturally aligned.
+                    unsafe { row_count_ptr.write_unaligned(row_count) };
                 }
                 SQL_SUCCESS
             })

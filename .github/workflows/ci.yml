@@ -44,6 +44,7 @@ jobs:
   changes:
     name: Change detection
     runs-on: ubuntu-latest
+    timeout-minutes: 1
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
       scripts: ${{ steps.classify.outputs.scripts }}
@@ -63,6 +64,24 @@ jobs:
         run: |
           set -euo pipefail
 
+          # Rust tests read these files at runtime. Keep in sync with
+          # Get-RustSurfaceDocs in scripts/gate.ps1 and $rustDocs in
+          # scripts/queue-runner/triage.ps1.
+          rust_read_docs=(
+            'docs/developer/sidecar-guide.md'
+            'docs/developer/grpc-deployment.md'
+            'docs/adr/0003-odbc-object-model.md'
+            'docs/adr/0005-dsn-setup-dialog.md'
+            'docs/adr/0007-grpc-transport.md'
+            'docs/adr/0007-grpc-transport-grill-notes.md'
+            'docs/adr/0023-server-sdk-router.md'
+            'docs/agent-changes/gitattributes-agent-dir-normalize.md'
+            'docs/deferred.md'
+            'docs/deferred/open.md'
+            'AGENTS.md'
+            'CONTRIBUTING.md'
+          )
+
           docs_only=false
           if [ "$EVENT_NAME" = "pull_request" ]; then
             base="$PR_BASE"
@@ -75,7 +94,22 @@ jobs:
              && git diff --name-only -z --no-renames "$base" "$HEAD_SHA" > "$RUNNER_TEMP/changed-paths"; then
             docs_only=true
             while IFS= read -r -d '' path; do
+              rust_read=false
+              for doc in "${rust_read_docs[@]}"; do
+                if [ "$path" = "$doc" ]; then
+                  rust_read=true
+                  break
+                fi
+              done
+              if [ "$rust_read" = true ]; then
+                docs_only=false
+                break
+              fi
               case "$path" in
+                docs/deferred/archive/*)
+                  docs_only=false
+                  break
+                  ;;
                 docs/*) ;;
                 # Tooling and configuration are code even when they hold markdown.
                 .claude/* | CLAUDE.md | config/* | scripts/* | .github/*)
@@ -120,23 +154,17 @@ jobs:
           fi
           echo "scripts=$scripts" >> "$GITHUB_OUTPUT"
 
-  scripts_selftest:
-    name: Script self-tests
+  queue_runner_selftest:
+    name: Queue runner self-tests
     needs: changes
     # A failed change detection must not silently skip the self-tests: a
     # skipped required check counts as a pass for branch protection.
     if: ${{ !cancelled() && (needs.changes.outputs.scripts == 'true' || needs.changes.result != 'success') }}
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Install PSScriptAnalyzer
-        shell: pwsh
-        run: |
-          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
-            Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -AllowClobber
-          }
-      - name: Run script self-tests
+      - name: Run queue-runner self-tests
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -157,6 +185,31 @@ jobs:
             & .\scripts\queue-runner.ps1 @params
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+
+  scripts_selftest:
+    name: Script self-tests
+    needs: changes
+    # A failed change detection must not silently skip the self-tests: a
+    # skipped required check counts as a pass for branch protection.
+    if: ${{ !cancelled() && (needs.changes.outputs.scripts == 'true' || needs.changes.result != 'success') }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
+            Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -AllowClobber
+          }
+      - name: Run script self-tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # scripts/sample-conformance.ps1 -SelfTest is local-only: it needs
+          # target\debug\flex-odbc-test-harness.exe and flex-odbc-mock-sidecar.exe
+          # from `cargo build -p flex-odbc-test-harness`, which this job does not
+          # build; the sample-conformance jobs exercise the script against samples.
           foreach ($command in @(
               @('.\scripts\test.ps1', 'SelfTestJobTimeout'),
               @('.\scripts\replay-scenarios.ps1', 'SelfTest'),
@@ -171,8 +224,19 @@ jobs:
               @('.\scripts\test-dev-bundle.ps1', 'SelfTest'),
               @('.\scripts\check-backlog.ps1', 'SelfTest'),
               @('.\scripts\check-tracking.ps1', 'SelfTest'),
+              @('.\scripts\backfill-tracking-pr-links.ps1', 'SelfTest'),
               @('.\scripts\gate.ps1', 'SelfTest'),
-              @('.\scripts\cleanup-local.ps1', 'SelfTest'))) {
+              @('.\scripts\cleanup-local.ps1', 'SelfTest'),
+              @('.\scripts\build-sdk.ps1', 'SelfTest'),
+              @('.\scripts\dm-provisioning.ps1', 'SelfTest'),
+              @('.\scripts\test-dm.ps1', 'SelfTest'),
+              @('.\scripts\start-sidecar.ps1', 'SelfTest'),
+              @('.\scripts\check-adr-grill.ps1', 'SelfTest'),
+              @('.\scripts\check-agent-docs.ps1', 'SelfTest'),
+              @('.\scripts\check-audit-deliverable.ps1', 'SelfTest'),
+              @('.\scripts\check-docs-export-surface.ps1', 'SelfTest'),
+              @('.\scripts\check-rs-line-budget.ps1', 'SelfTest'),
+              @('.\scripts\check-secrets.ps1', 'SelfTest'))) {
             $params = @{ $command[1] = $true }
             & $command[0] @params
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -207,13 +271,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        uses: ./.github/actions/install-rust
+
+      - name: Cache cargo-deny
+        id: cargo-deny-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          toolchain: 1.100.1
+          path: ~/.cargo/bin/cargo-deny
+          key: ${{ runner.os }}-cargo-deny-0.22.3
 
       # Build from the pinned crate rather than adding a third-party action, so
       # the scan needs no Actions-allowlist change.
       - name: Install cargo-deny
+        if: steps.cargo-deny-cache.outputs.cache-hit != 'true'
         run: cargo install cargo-deny --locked --version 0.22.3
 
       - name: Dependency and supply-chain scan
@@ -237,34 +307,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        uses: ./.github/actions/install-rust
         with:
-          toolchain: 1.100.1
           components: rustfmt, clippy
 
-      # The shared dependency cache is saved by this job only; every other job
-      # restores it, so a job that finishes first cannot spend minutes
-      # compressing a duplicate that the cache then rejects.
-      - name: Cache Cargo dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      # The shared dependency cache and the debug target cache are saved by
+      # this job only; every other job restores them.
+      - name: Cache Cargo
+        uses: ./.github/actions/cargo-cache
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-deps-
-
-      # Debug-profile artifacts only; the release profile has its own cache.
-      - name: Cache Cargo debug target
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            target/debug
-            target/test-dll
-          key: ${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-debug-
+          save-deps: 'true'
+          save-target: 'true'
+          target: debug
+          test-dll: 'true'
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -303,7 +358,7 @@ jobs:
       # cross the paged-scan boundary without the tool's 1,000,000-row default,
       # and --skip-lob omits the two 120 MB LOB phases. Run the built binary
       # directly so cargo does not re-resolve features and rebuild. The
-      # crate's tests run in the `Unit tests` job.
+      # crate's tests run in the `Rust tests` job.
       - name: Smoke-test perf benchmark tool
         run: .\target\debug\flex-odbc-perf.exe --target mock --library --iterations 1 --warmup 0 --scan-rows 200 --environments 1 --skip-lob --out target\perf\smoke.json
 
@@ -349,29 +404,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: 1.100.1
+        uses: ./.github/actions/install-rust
 
-      # Restore-only: Build (debug) saves the shared dependency cache.
-      - name: Cache Cargo dependencies
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      # This job is the only saver of the release target cache.
+      - name: Cache Cargo
+        uses: ./.github/actions/cargo-cache
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-deps-
-
-      # Release-profile artifacts only; this job is the only saver.
-      - name: Cache Cargo release target
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: target/release
-          key: ${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-release-
+          save-target: 'true'
+          target: release
 
       # The SDK deliverable: the driver DLL, the setup DLL, and the setup
       # schema. A driver also needs a sidecar implementation, which a developer
@@ -424,9 +464,8 @@ jobs:
           path: artifacts
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        uses: ./.github/actions/install-rust
         with:
-          toolchain: 1.100.1
           components: rustfmt, clippy
 
       - name: Install .NET
@@ -562,7 +601,7 @@ jobs:
           if-no-files-found: error
 
   unit_test:
-    name: Unit tests
+    name: Rust tests
     needs: build_debug
     runs-on: windows-latest
     timeout-minutes: 30
@@ -578,84 +617,17 @@ jobs:
           path: artifacts
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: 1.100.1
+        uses: ./.github/actions/install-rust
 
-      - name: Cache Cargo dependencies
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - name: Cache Cargo
+        uses: ./.github/actions/cargo-cache
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-deps-
+          target: debug
 
-      - name: Cache Cargo debug target
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            target/debug
-          key: ${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-debug-
-
-      # The launch-path check walks the executable's immediate parent and every
-      # ancestor up to the volume root (ADR 0042). The runner workspace and
-      # temp tree inherit a broader DACL from the data volume, so pin the
-      # directories the launch-path tests walk to the accepted principals. The
-      # ACEs are inheritable so files and directories created after this step
-      # (cargo outputs, tempdirs) inherit the accepted principals instead of an
-      # empty DACL.
+      # Pin the launch directory chain the launch-path tests walk (ADR 0042).
       - name: Restrict the launch directory DACLs
         shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $full = [System.Security.AccessControl.FileSystemRights]::FullControl
-          $allow = [System.Security.AccessControl.AccessControlType]::Allow
-          $inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
-          $propagate = [System.Security.AccessControl.PropagationFlags]::None
-          $current = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-          $system = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18')
-          $admins = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
-          $workspace = (Get-Location).Path
-          $directories = [System.Collections.Generic.List[string]]::new()
-          function Add-DirectoryChain([string]$start) {
-            $cursor = $start
-            while ($cursor) {
-              if (-not $directories.Contains($cursor)) { [void]$directories.Add($cursor) }
-              $parent = Split-Path -Parent $cursor
-              if (-not $parent -or $parent -eq $cursor) { break }
-              $cursor = $parent
-            }
-          }
-          Add-DirectoryChain $workspace
-          Add-DirectoryChain (Join-Path $workspace "target\debug")
-          $volumeRoot = [System.IO.Path]::GetPathRoot($workspace)
-          if ($env:TEMP -and $env:TEMP.StartsWith($volumeRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
-            if (-not $directories.Contains($env:TEMP)) { [void]$directories.Add($env:TEMP) }
-          }
-          foreach ($path in $directories) {
-            if (-not (Test-Path -LiteralPath $path -PathType Container)) { continue }
-            $acl = Get-Acl -LiteralPath $path
-            $acl.SetAccessRuleProtection($true, $false)
-            foreach ($rule in @($acl.Access)) {
-              [void]$acl.RemoveAccessRule($rule)
-            }
-            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($current, $full, $inherit, $propagate, $allow))
-            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($system, $full, $inherit, $propagate, $allow))
-            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($admins, $full, $inherit, $propagate, $allow))
-            try {
-              Set-Acl -LiteralPath $path -AclObject $acl
-            } catch {
-              if ($path -eq $volumeRoot) {
-                Write-Host "skipping volume root $path`: $($_.Exception.Message)"
-              } else {
-                throw
-              }
-            }
-          }
+        run: .\scripts\restrict-launch-dacl.ps1
 
       - name: Workspace member coverage guard
         shell: pwsh
@@ -795,7 +767,8 @@ jobs:
               @{ Deliverable = 'docs/design-patterns/agreed-findings.md'; Prefix = 'DP' },
               @{ Deliverable = 'docs/concurrency/agreed-findings.md'; Prefix = 'T' },
               @{ Deliverable = 'docs/testing/agreed-findings.md'; Prefix = 'Q' },
-              @{ Deliverable = 'docs/wire/agreed-findings.md'; Prefix = 'V' })) {
+              @{ Deliverable = 'docs/wire/agreed-findings.md'; Prefix = 'V' },
+              @{ Deliverable = 'docs/ci/agreed-findings.md'; Prefix = 'CI' })) {
               .\scripts\check-audit-deliverable.ps1 -Deliverable $check.Deliverable -Prefix $check.Prefix -BaselineRef origin/main
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
@@ -858,29 +831,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: 1.100.1
+        uses: ./.github/actions/install-rust
 
-      - name: Cache Cargo dependencies
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - name: Cache Cargo
+        uses: ./.github/actions/cargo-cache
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-deps-
-
-      - name: Cache Cargo debug target
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            target/debug
-            target/test-dll
-          key: ${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-debug-
+          target: debug
+          test-dll: 'true'
 
       - name: Download debug binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -917,29 +874,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: 1.100.1
+        uses: ./.github/actions/install-rust
 
-      - name: Cache Cargo dependencies
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - name: Cache Cargo
+        uses: ./.github/actions/cargo-cache
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-deps-
-
-      - name: Cache Cargo debug target
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            target/debug
-            target/test-dll
-          key: ${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-debug-
+          target: debug
+          test-dll: 'true'
 
       - name: Download debug binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -1027,29 +968,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: 1.100.1
+        uses: ./.github/actions/install-rust
 
-      - name: Cache Cargo dependencies
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - name: Cache Cargo
+        uses: ./.github/actions/cargo-cache
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-deps-
-
-      - name: Cache Cargo debug target
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            target/debug
-            target/test-dll
-          key: ${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-debug-
+          target: debug
+          test-dll: 'true'
 
       - name: Build conformance test binaries
         run: cargo test -p flex-odbc-test-harness --no-run
@@ -1061,73 +986,7 @@ jobs:
       # principals before the tests launch them.
       - name: Restrict the built launch executables' DACLs
         shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          foreach ($path in @("target\debug\flex-odbc-stub-provider.exe", "target\debug\flex-odbc-mock-sidecar.exe")) {
-            $acl = Get-Acl -Path $path
-            $acl.SetAccessRuleProtection($true, $false)
-            foreach ($rule in @($acl.Access)) {
-              [void]$acl.RemoveAccessRule($rule)
-            }
-            $full = [System.Security.AccessControl.FileSystemRights]::FullControl
-            $allow = [System.Security.AccessControl.AccessControlType]::Allow
-            $current = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($current, $full, $allow))
-            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new([System.Security.Principal.SecurityIdentifier]::new('S-1-5-18'), $full, $allow))
-            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new([System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'), $full, $allow))
-            Set-Acl -Path $path -AclObject $acl
-          }
-          # The launch-path check also walks the executable's immediate parent
-          # and every ancestor up to the volume root (ADR 0042). The runner
-          # workspace inherits a broader DACL from the data volume, so pin the
-          # launch tree's directories to the same accepted principals. The ACEs
-          # are inheritable so files and directories created after this step
-          # (cargo outputs, tempdirs) inherit the accepted principals instead
-          # of an empty DACL.
-          $full = [System.Security.AccessControl.FileSystemRights]::FullControl
-          $allow = [System.Security.AccessControl.AccessControlType]::Allow
-          $inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
-          $propagate = [System.Security.AccessControl.PropagationFlags]::None
-          $current = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-          $system = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18')
-          $admins = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
-          $workspace = (Get-Location).Path
-          $directories = [System.Collections.Generic.List[string]]::new()
-          function Add-DirectoryChain([string]$start) {
-            $cursor = $start
-            while ($cursor) {
-              if (-not $directories.Contains($cursor)) { [void]$directories.Add($cursor) }
-              $parent = Split-Path -Parent $cursor
-              if (-not $parent -or $parent -eq $cursor) { break }
-              $cursor = $parent
-            }
-          }
-          Add-DirectoryChain $workspace
-          Add-DirectoryChain (Join-Path $workspace "target\debug")
-          $volumeRoot = [System.IO.Path]::GetPathRoot($workspace)
-          if ($env:TEMP -and $env:TEMP.StartsWith($volumeRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
-            if (-not $directories.Contains($env:TEMP)) { [void]$directories.Add($env:TEMP) }
-          }
-          foreach ($path in $directories) {
-            if (-not (Test-Path -LiteralPath $path -PathType Container)) { continue }
-            $acl = Get-Acl -LiteralPath $path
-            $acl.SetAccessRuleProtection($true, $false)
-            foreach ($rule in @($acl.Access)) {
-              [void]$acl.RemoveAccessRule($rule)
-            }
-            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($current, $full, $inherit, $propagate, $allow))
-            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($system, $full, $inherit, $propagate, $allow))
-            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($admins, $full, $inherit, $propagate, $allow))
-            try {
-              Set-Acl -LiteralPath $path -AclObject $acl
-            } catch {
-              if ($path -eq $volumeRoot) {
-                Write-Host "skipping volume root $path`: $($_.Exception.Message)"
-              } else {
-                throw
-              }
-            }
-          }
+        run: .\scripts\restrict-launch-dacl.ps1 -Executable 'target\debug\flex-odbc-stub-provider.exe','target\debug\flex-odbc-mock-sidecar.exe'
 
       - name: Harness and SDK conformance tests (mock sidecar)
         run: cargo test -p flex-odbc-test-harness -- --test-threads=1
@@ -1139,6 +998,7 @@ jobs:
     name: Rust sample
     needs: build_debug
     runs-on: windows-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -1149,35 +1009,25 @@ jobs:
           path: artifacts
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: 1.100.1
+        uses: ./.github/actions/install-rust
 
-      - name: Cache Cargo dependencies
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - name: Cache Cargo
+        uses: ./.github/actions/cargo-cache
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-deps-
+          target: debug
+          test-dll: 'true'
 
-      - name: Cache Cargo debug target
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            target/debug
-            target/test-dll
-          key: ${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-debug-
+      # Build (debug) already built rust-sidecar.exe and staged it in the
+      # debug artifact; place it where the sample tiers expect it.
+      - name: Stage the Rust sample sidecar
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path target\debug | Out-Null
+          Copy-Item artifacts\rust-sidecar.exe target\debug\rust-sidecar.exe -Force
 
       - name: Test Rust sample (unit)
         run: cargo test -p flex-odbc-rust-sample -- --test-threads=1
-
-      - name: Build Rust sample
-        run: cargo build -p flex-odbc-rust-sample
 
       # The reduced Rust starter's tier-alias use is the documented exception (ADR 0015 §8).
       - name: Cross-implementation host tiers over gRPC
@@ -1191,6 +1041,7 @@ jobs:
     name: C# sample
     needs: build_debug
     runs-on: windows-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -1210,9 +1061,6 @@ jobs:
       - name: Test C# sample
         run: dotnet test samples/csharp-sample/test/Sidecar.Tests.csproj --nologo
 
-      - name: Build the SQL Server baseline tool
-        run: dotnet build tools/sqlserver-baseline/SqlServerBaseline.csproj -c Release --nologo
-
       - name: Build C# sample
         run: dotnet build samples/csharp-sample/src/Sidecar.csproj -c Release --nologo
 
@@ -1229,6 +1077,7 @@ jobs:
     name: Java sample
     needs: build_debug
     runs-on: windows-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -1272,29 +1121,13 @@ jobs:
           fetch-depth: 0
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: 1.100.1
-
-      # Restore-only: Build (debug) saves the shared dependency cache.
-      - name: Cache Cargo dependencies
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-deps-
+        uses: ./.github/actions/install-rust
 
       # Restore-only: Build (release) saves the release target cache.
-      - name: Cache Cargo release target
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - name: Cache Cargo
+        uses: ./.github/actions/cargo-cache
         with:
-          path: target/release
-          key: ${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-release-
+          target: release
 
       # The ADR 0008 decision 11 test DLL carries the trust seam for --dll.
       # Build (debug) already built and staged it as flex_odbc_test.dll.

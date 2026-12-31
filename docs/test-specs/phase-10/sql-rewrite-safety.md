@@ -1,5 +1,9 @@
 # SQL rewrite safety (Phase 10, host-local SQL normalizer)
 
+> **Superseded for bracket handling by ADR 0043:** the scanner no longer
+> recognizes bracketed identifiers; `[` is ordinary text for every profile and
+> the bracket-context rules below record the original design.
+
 Plan task: `10-sql-rewrite-safety`. This slice is host-local SQL normalizer
 safety, not a new ODBC entrypoint. It has no SQL Server capture: it adds no
 baseline scenario and changes no `test-data/expected/function-baselines.json`,

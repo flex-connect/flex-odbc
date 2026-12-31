@@ -658,7 +658,7 @@ unsafe fn is_data_at_execution(binding: &ParameterBinding) -> bool {
         return false;
     }
     // SAFETY: forwarded from the caller.
-    let indicator = unsafe { *(binding.indicator as *const SQLLEN) };
+    let indicator = unsafe { (binding.indicator as *const SQLLEN).read_unaligned() };
     indicator == SQL_DATA_AT_EXEC || indicator <= SQL_LEN_DATA_AT_EXEC_OFFSET
 }
 
@@ -697,7 +697,7 @@ pub unsafe fn validate_streamed_parameters(
             false
         } else {
             // SAFETY: the caller guarantees every non-null indicator is readable.
-            let indicator = unsafe { *(binding.indicator as *const SQLLEN) };
+            let indicator = unsafe { (binding.indicator as *const SQLLEN).read_unaligned() };
             indicator == SQL_NULL_DATA
                 || indicator == SQL_DEFAULT_PARAM
                 || indicator == SQL_DATA_AT_EXEC
@@ -1030,7 +1030,7 @@ unsafe fn read_input(binding: &ParameterBinding) -> Result<Option<InputValue>, C
         local_indicator
     } else {
         // SAFETY: the caller guarantees a non-null indicator is readable.
-        unsafe { *(binding.indicator as *const SQLLEN) }
+        unsafe { (binding.indicator as *const SQLLEN).read_unaligned() }
     };
     if indicator == SQL_NULL_DATA {
         return Ok(None);
@@ -1081,11 +1081,11 @@ unsafe fn read_input(binding: &ParameterBinding) -> Result<Option<InputValue>, C
         }
         SQL_C_STINYINT | SQL_C_TINYINT => {
             // SAFETY: a fixed-size C target has its type's size.
-            InputValue::Integer(i64::from(unsafe { *pointer.cast::<i8>() }))
+            InputValue::Integer(i64::from(unsafe { read_unaligned::<i8>(pointer) }))
         }
         SQL_C_UTINYINT => {
             // SAFETY: a fixed-size C target has its type's size.
-            InputValue::Integer(i64::from(unsafe { *pointer }))
+            InputValue::Integer(i64::from(unsafe { read_unaligned::<u8>(pointer) }))
         }
         SQL_C_SSHORT | SQL_C_SHORT => {
             // SAFETY: a fixed-size C target has its type's size.
@@ -1121,7 +1121,7 @@ unsafe fn read_input(binding: &ParameterBinding) -> Result<Option<InputValue>, C
         }
         SQL_C_BIT => {
             // SAFETY: a fixed-size C target has its type's size.
-            InputValue::Bit(unsafe { *pointer } != 0)
+            InputValue::Bit(unsafe { read_unaligned::<u8>(pointer) } != 0)
         }
         SQL_C_TYPE_TIMESTAMP | SQL_C_TIMESTAMP => {
             // SAFETY: a fixed-size C target has its type's size.
@@ -1197,6 +1197,28 @@ unsafe fn read_input(binding: &ParameterBinding) -> Result<Option<InputValue>, C
 unsafe fn read_unaligned<T: Copy>(pointer: *const u8) -> T {
     // SAFETY: forwarded from the caller.
     unsafe { std::ptr::read_unaligned(pointer.cast::<T>()) }
+}
+
+/// Copy `len` bytes from an application pointer that may be unaligned.
+///
+/// A zero-length copy returns an empty `Vec` without forming a slice from
+/// `pointer` (`from_raw_parts` requires alignment even for length 0).
+///
+/// # Safety
+///
+/// The caller guarantees `pointer` is readable for `len` bytes.
+unsafe fn copy_app_bytes(pointer: *const u8, len: usize) -> Vec<u8> {
+    if len == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(len);
+    // SAFETY: the caller guarantees `len` readable bytes; the destination
+    // heap buffer is aligned.
+    unsafe {
+        std::ptr::copy_nonoverlapping(pointer, out.as_mut_ptr(), len);
+        out.set_len(len);
+    }
+    out
 }
 
 /// One converted parameter cell and any conversion warning the caller surfaces
@@ -1371,7 +1393,7 @@ pub unsafe fn write_output_parameters(
                 )));
             }
             // SAFETY: the binding contract makes the indicator writable.
-            unsafe { *indicator = SQL_NULL_DATA };
+            unsafe { indicator.write_unaligned(SQL_NULL_DATA) };
             continue;
         }
 
@@ -1415,7 +1437,7 @@ pub unsafe fn write_output_parameters(
                 }
                 if !indicator.is_null() {
                     // SAFETY: as above.
-                    unsafe { *indicator = bytes.len() as SQLLEN };
+                    unsafe { indicator.write_unaligned(bytes.len() as SQLLEN) };
                 }
                 false
             }
@@ -1464,7 +1486,7 @@ pub unsafe fn write_output_parameters(
                 if !indicator.is_null() {
                     // SAFETY: the indicator is writable under the binding
                     // contract.
-                    unsafe { *indicator = bytes.len() as SQLLEN };
+                    unsafe { indicator.write_unaligned(bytes.len() as SQLLEN) };
                 }
                 binding.value != 0 && copied < bytes.len()
             }
@@ -1501,7 +1523,7 @@ pub unsafe fn write_output_parameters(
             )));
         }
         // SAFETY: the binding contract makes the indicator writable.
-        unsafe { *(binding.indicator as *mut SQLLEN) = SQL_NULL_DATA };
+        unsafe { (binding.indicator as *mut SQLLEN).write_unaligned(SQL_NULL_DATA) };
     }
     Ok(warning)
 }
@@ -1552,7 +1574,7 @@ unsafe fn write_character_output(
     }
     if !indicator.is_null() {
         // SAFETY: the caller guarantees the indicator is writable.
-        unsafe { *indicator = encoded.len() as SQLLEN };
+        unsafe { indicator.write_unaligned(encoded.len() as SQLLEN) };
     }
     copied < encoded.len() || length < unit
 }

@@ -24,9 +24,9 @@ F30–F32 (medium), F33–F34 (low)**. Nothing is disputed.
   design-review are git-ignored snapshots; this file is the tracked deliverable.
 - Reconciliation: one cartographer counter-round re-verified F26–F28 in code
   (`file:line`), accepting all three, and confirmed the prior-finding statuses
-  (F15, F22–F25 fixed; G1-X2 still open; G8-30 still open design debt;
-  G8-7 was already fixed by #802/#806 and is closed). No finding was disputed,
-  so no second counter-round ran. The
+  (F15, F22–F25 fixed; G1-X2 still open; G8-30 was already resolved by
+  S1 + S6 + P1 + A5 and is closed; G8-7 was already fixed by #802/#806 and is
+  closed). No finding was disputed, so no second counter-round ran. The
   2026-12-27 Grok reconciliation re-verified every Grok-only finding at
   `b91f730c` (code identical to `64fbc701`); see the reconciliation section at
   the end. Nothing requires a human decision.
@@ -45,7 +45,7 @@ These are findings, not a rewrite plan. Each is scoped to one reviewable change.
 | ID | Sev | Category | One line | Owning area |
 |---|---|---|---|---|
 | F26 | medium | adversarial input / performance | ANSI whole-character truncation re-encodes the growing prefix per character (O(n²)) on sidecar-controlled descriptor text | `sdk/src/odbc/ffi/strings.rs` |
-| F27 | low | guard that cannot fail / documented-rule violation | The export-surface guard cannot fail on the "N exported symbols" phrasing and does not scan `.claude/rules/`; counts already drift | `scripts/check-docs-export-surface.ps1`, `docs/developer/conformance-matrix.md`, `.claude/rules/odbc-info.md`, `.claude/rules/odbc-strings-wide.md` |
+| F27 | low | guard that cannot fail / documented-rule violation | Fixed: the export-surface guard matches "N exported symbols" and scans `.claude/rules/`; counts are 67/96/31 | `scripts/check-docs-export-surface.ps1`, `docs/developer/conformance-matrix.md`, `.claude/rules/odbc-info.md`, `.claude/rules/odbc-strings-wide.md` |
 | F28 | low | documented-rule violation | The normative wire rule still omits the `date`/`time` `Value` kinds (G1-X2 residual) | `.claude/rules/wire-protocol.md` |
 | F29 | high | transport error mapping / documented-rule violation | gRPC `DeadlineExceeded` maps to fatal `Protocol`, so a query timeout can shut down the session instead of returning `HYT00` | `sdk/src/ipc/grpc.rs`, `sdk/src/error.rs`, `sdk/src/odbc/response.rs`, `sdk/src/odbc/handles/channel.rs` |
 | F30 | medium | module boundaries / dependency cycles | Host modules form production dependency cycles (`oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `config`↔`odbc`/`setup_engine`, `trace`↔`odbc`) | `sdk/src/{oauth,odbc,platform,launcher,config,setup_engine,trace}` |
@@ -283,7 +283,7 @@ wire bullets. One drift class remains.
 - Classification: documented-rule violation (the guard is the documented
   surface check; the rule files are normative).
 - Counter-round: accepted (low).
-- Status: open (low).
+- Status: **fixed** (2026-12-31, PR #1163). `$ExportCountPattern` matches "N exported symbols"; `$CountFiles` enumerates `.claude/rules/*.md`; counts in `docs/developer/conformance-matrix.md`, `.claude/rules/odbc-info.md`, and `.claude/rules/odbc-strings-wide.md` are 67 supported ids, 96 exported symbols, 31 wide. Self-tests cover the phrasing and the rules scan path.
 
 ### F28 — low — normative wire rule still omits `date`/`time` `Value` kinds
 
@@ -300,7 +300,10 @@ wire bullets. One drift class remains.
 - Classification: documented-rule violation. Operator-applied (a lane cannot
   write `.claude/`), same constraint as F15/G1-X2.
 - Counter-round: accepted (low).
-- Status: open (low). Residual of G1-X2.
+- Status: **fixed** (2026-12-31, task V7).
+  `docs/agent-changes/wire-protocol-date-time-kinds.md` carries the exact
+  operator-applied wording for `.claude/rules/wire-protocol.md:100-101` (adds
+  `date` and `time` to the `Value` kinds). Residual of G1-X2.
 
 ### F29 — high — gRPC `DeadlineExceeded` is treated as a fatal protocol error
 
@@ -740,8 +743,8 @@ Ranked by structural impact, not effort:
    `Value` kinds in `.claude/rules/wire-protocol.md:100-101`.
 
 Nothing above is roadmap-deferred; F12 stays rejected and F4/F20 stay
-withdrawn. G1-X2 remains open (low) with its residual raised as F28; G8-30
-remains open design debt; G8-7 is fixed (#802/#806).
+withdrawn. G1-X2 remains open (low) with its residual raised as F28; G8-30 is
+resolved by S1 + S6 + P1 + A5; G8-7 is fixed (#802/#806).
 
 Grok reconciliation additions (2026-12-27), ranked by structural impact:
 
@@ -1593,6 +1596,21 @@ in this intake.
   `test-harness/Cargo.toml:27-31` still depends on `flex-odbc`,
   `flex-odbc-rust-sample`, `flex-odbc-server`, and `flex-odbc-test-support`;
   depends on S1. Not refiled.
+- Resolution (2026-12-31): **resolved** by the four dependencies named in the
+  correction, all merged before the 2026-12-26 status note: S1 `StmtState`
+  (#802/#806, 2026-12-19), S6 sidecar client seam (ADR 0024 #793, #912,
+  2026-12-22), P1 catalog template (#796, 2026-12-19), A5 cursor ownership
+  (#799, 2026-12-19); DP8 (2026-12-30) moved fetch domain logic to
+  `sdk/src/odbc/stmt/fetch.rs`. Production code under `ffi/statement/` and
+  `odbc/stmt/` has no `REGISTRY` and no concrete `Sidecar`; `odbc::stmt::fetch`
+  tests drive `fetch_rowset` through `FakeSidecarClient`/`FakeSidecarConnector`
+  with no gRPC and no exported ABI call (`sdk/src/odbc/stmt/fetch.rs:1248-1337`).
+  `test-harness/Cargo.toml:27-31` keeps its deps by design: the rust sample is
+  the reference sidecar (`grpc_conformance.rs:30`), the server SDK builds the
+  mock sidecar, and `flex-odbc` supplies shared types/helpers. Residual:
+  `sdk/src/lib.rs:16` comment still holds, some statement tests still use a
+  live `TestServer` + concrete `Sidecar` (`ffi/statement/mod.rs`), and
+  catalog/exec entrypoints remain `unsafe fn` for raw pointer reads.
 
 ### G8-31 — low — lints don't enforce the conventions the code already follows
 

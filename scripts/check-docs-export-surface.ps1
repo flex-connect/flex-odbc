@@ -86,7 +86,7 @@ $BacktickPattern = '`([^`]+)`'
 $FunctionShapePattern = '^SQL[A-Z][a-z]'
 $NumberWord = '(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:-(?:one|two|three|four|five|six|seven|eight|nine))?'
 $NumberToken = '(?:\d+|' + $NumberWord + ')'
-$ExportCountPattern = '(?i)\b(' + $NumberToken + ')\s+(?:exported\s+)?(?:exports|entrypoints)\b'
+$ExportCountPattern = '(?i)\b(' + $NumberToken + ')\s+(?:exported\s+)?(?:exports|entrypoints|exported\s+symbols)\b'
 $WideCountPattern = '(?i)\b(' + $NumberToken + ')\s+wide\s'
 
 $SmallNumbers = @{
@@ -484,6 +484,14 @@ function Invoke-Scan {
             "README.md",
             "DEVELOPMENT.md"
         )
+        $rulesDir = Join-Path $Root ".claude\rules"
+        if (Test-Path -LiteralPath $rulesDir -PathType Container) {
+            $CountFiles += @(
+                Get-ChildItem -LiteralPath $rulesDir -Filter "*.md" -File |
+                    Sort-Object Name |
+                    ForEach-Object { Join-Path ".claude\rules" $_.Name }
+            )
+        }
         foreach ($relative in $CountFiles) {
             $path = Join-Path $Root $relative
             $lines = Read-DocLines $path
@@ -767,6 +775,28 @@ function Invoke-SelfTest {
         [System.IO.File]::WriteAllText((Join-Path $dir 'docs/roadmap.md'), 'four exports', [System.Text.UTF8Encoding]::new($false))
         $result = Invoke-Check $dir
         Assert-Case 'stated-count-mismatch' ($result.Code -eq 1 -and $result.Output -match "stated export count 'four' does not match the export list \(3\)") $result.Output
+
+        # F27: "N exported symbols" phrasing is matched
+        $export96 = ((@('SQLGetData', 'SQLBindCol', 'SQLBindParameter') + (1..93 | ForEach-Object { 'SQLGetData' })) -join "`n") + "`n"
+        $dir = New-BaseRepo $baseMatrix
+        [System.IO.File]::WriteAllText((Join-Path $dir 'sdk/abi-tests/exported-symbols.txt'), $export96, [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $dir 'README.md'), '95 exported symbols', [System.Text.UTF8Encoding]::new($false))
+        $result = Invoke-Check $dir
+        Assert-Case 'exported-symbols-phrasing-mismatch' ($result.Code -eq 1 -and $result.Output -match "stated export count '95' does not match the export list \(96\)") $result.Output
+
+        $dir = New-BaseRepo $baseMatrix
+        [System.IO.File]::WriteAllText((Join-Path $dir 'sdk/abi-tests/exported-symbols.txt'), $export96, [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $dir 'README.md'), '96 exported symbols', [System.Text.UTF8Encoding]::new($false))
+        $result = Invoke-Check $dir
+        Assert-Case 'exported-symbols-phrasing-match' ($result.Code -eq 0) $result.Output
+
+        # F27: stale count in .claude/rules/*.md is scanned
+        $dir = New-BaseRepo $baseMatrix
+        $rulesDir = Join-Path $dir '.claude/rules'
+        New-Item -ItemType Directory -Force -Path $rulesDir | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $rulesDir 'odbc-info.md'), 'four exported symbols', [System.Text.UTF8Encoding]::new($false))
+        $result = Invoke-Check $dir
+        Assert-Case 'rules-stated-count-mismatch' ($result.Code -eq 1 -and $result.Output -match "\.claude/rules/odbc-info\.md:1: stated export count 'four' does not match the export list \(3\)") $result.Output
     } finally {
         Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
     }

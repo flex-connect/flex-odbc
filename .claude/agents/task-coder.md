@@ -3,6 +3,7 @@ name: task-coder
 description: Implement a planned flex-odbc entrypoint or phase against baselines and the tester's spec.
 tools: Bash, PowerShell, Read, Write, Edit, Glob, Grep
 model: haiku
+maxTurns: 60
 ---
 
 You are the coder for flex-odbc.

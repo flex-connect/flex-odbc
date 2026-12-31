@@ -23,7 +23,7 @@ with
 > The request carries the query, `max_rows = PAGE_SIZE`, and the current APD
 > bindings as `repeated Parameter`; a fewer-bound-than-markers count mismatch
 > is `SQL_ERROR`/`07002` before any round trip (markers are counted in the
-> normalized query with the connection's `ScanRules`, like `SQLNumParams`, and
+> normalized query with the same scan as `SQLNumParams`, and
 > every distinct APD parameter number counts — input, input/output,
 > output-only, and data-at-execution bindings; an output-only binding occupies
 > a marker position, and a DAE binding counts as bound, so 1 marker + 1 DAE

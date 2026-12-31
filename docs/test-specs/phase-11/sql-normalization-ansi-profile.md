@@ -1,5 +1,10 @@
 # SQL normalization ANSI/ODBC profile (Phase 11)
 
+> **Superseded for bracket handling by ADR 0043:** `ScanRules` and the
+> bracket-identifier scanner are removed; `[` is ordinary text for every
+> profile. The `ScanRules`/`bracket_identifiers` design below records the
+> original ADR 0022 stage-1 seam.
+
 Task: `sql-normalization-ansi-profile` (ADR 0022 decision 2, decision 7).
 Branch: `feat/sql-normalization-ansi-profile`.
 

@@ -79,12 +79,13 @@ unsafe fn complete_async(
                 AsyncPoll::Running => {
                     // SAFETY: `async_ret_code_ptr` was checked non-null and is
                     // the application's writable `RETCODE` cell.
-                    unsafe { *async_ret_code_ptr = SQL_STILL_EXECUTING };
+                    // Unaligned writes tolerate a buffer that is not naturally aligned.
+                    unsafe { async_ret_code_ptr.write_unaligned(SQL_STILL_EXECUTING) };
                     SQL_SUCCESS
                 }
                 AsyncPoll::Done(return_code) => {
                     // SAFETY: as above.
-                    unsafe { *async_ret_code_ptr = return_code };
+                    unsafe { async_ret_code_ptr.write_unaligned(return_code) };
                     SQL_SUCCESS
                 }
             }
@@ -92,3 +93,7 @@ unsafe fn complete_async(
         _ => SQL_INVALID_HANDLE,
     }
 }
+
+#[cfg(test)]
+#[path = "tests/complete_async.rs"]
+mod tests;

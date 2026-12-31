@@ -3,16 +3,6 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
-### DEF-2026-12-30-nuget-maven-dependency-scan-gap — NuGet and Maven sample dependencies have no CI vulnerability or license scan — open
-- Function: security
-- Needed: NuGet and Maven sample dependencies have no CI vulnerability or license scan; Dependabot version updates cover them, and the GitHub security-updates setting needs operator confirmation.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-30-nuget-maven-dependency-scan-gap`
-
-### DEF-2026-12-29-sqlnumparams-bracketed-identifier-capture-deviation — SQLNumParams replay scenario prepare_marker_in_quoted_identifiers is a SQLSRV32 bracketed-identifier capture deviation — open
-- Function: SQLNumParams
-- Needed: SQLSRV32 treats the `?` inside `[name?column]` as identifier text and reports 0 markers; ADR 0043 decision 3 makes `[` ordinary text for every profile, so the host reports 1. The frozen baseline is unchanged; the scenario is in PENDING_REPLAY.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-29-sqlnumparams-bracketed-identifier-capture-deviation`
-
 ### DEF-2026-12-29-q3-queued-cancel-observable-race — Q3 queued-cancel tests poll state set before the queued marker is registered — open
 - Function: test-harness
 - Needed: The Q3 queued-cancel tests poll the executing flag or a cleared diagnostic, both set before `session.enqueue`; a preempted worker lets `SQLCancel` return `NoOperation` and the queued call proceeds. Closing the window needs a host-side post-enqueue observable or setting the state after enqueue.
@@ -32,13 +22,3 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: tooling
 - Needed: `docs/agent-changes/token-opt-followup.md` open questions 1-3 (cost model, large-prompt misses, provider burst), 9 (per-subagent usage), and 10 (priorities) need per-model usage data; PR #993 added `usage-model`/`usage-meta` logging and `scripts/queue-usage.ps1` reads it, but there is less than a week of post-change data. After a week of normal lane traffic, run `.\scripts\queue-usage.ps1 -Days 7` (and `-Json`), answer the questions, and record the answers in `docs/agent-changes/token-opt-followup.md`.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-26-token-opt-usage-open-questions`
-
-### DEF-2026-12-24-perf-ci-stage2-compare-enforce — CI perf job Stage 2 compare/enforce landed; Stage 3 required-check promotion remains — open
-- Function: ci
-- Needed: Stage 2 landed in `perf-ci-stage2` (#980/#984): runner-captured release baselines (`mock-release.json` is the DLL transport), merge-base `-Compare ... -Enforce -RequireMatch` in the non-required CI `perf` job, and all four provenance keys (`commit`, `cpu`, `dll_sha256`, `jar_sha256`) ignored in every comparison (value, presence, and absence; owner decision 2026-12-24); remaining: collect 20 green enforced runs across ≥2 runner images, then the owner decision for the required-check promotion (including the grill notes' open questions on recording the runner image and requiring a demonstrated regression catch).
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-24-perf-ci-stage2-compare-enforce`
-
-### DEF-2026-12-21-longvarchar-200kb-capture-uses-text-type — 200 KB LONGVARCHAR query case captures SQL Server `text`/`varchar(max)` spellings — open
-- Function: cross-cutting
-- Needed: the Trino sidecar trigger fired (its ANSI profile passes `varchar(max)`/`text` through and Trino rejects them); the fixture-table resolution landed in `fix/longvarchar-fixture-table`: the case is now `longvarchar_20kb` with pure ANSI query text `select long_text from longvarchar_fixture`, and the capture tool creates/drops `dbo.longvarchar_fixture (long_text text)` with one 20,000-byte `a` cell. The old SQL Server-spelled SQL stays as an ANSI pass-through fixture (`ansi_pass_longvarchar_tsql_spelling`). Remaining conditional: the Trino sidecar has no `LONGVARCHAR` type, so its metadata (`SQL_VARCHAR` 12) still differs from the captured `-1`/`2147483647`; that needs a Trino baseline or documented skip, and its fixture seed needs `dbo.longvarchar_fixture`.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-21-longvarchar-200kb-capture-uses-text-type`

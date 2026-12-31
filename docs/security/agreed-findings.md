@@ -12,11 +12,12 @@ the reconciliation section at the end.
 
 - Counts: **2 carried open (S1, S5), 1 closed this run (S2), 4 new (S6–S9),
   2 disputed at intake (S7 resolved 2026-12-30, S9 resolved 2026-12-30), 0
-  withdrawn, 0 rejected; 5 Grok-reconciliation findings (S10–S14: 1 open
-  (S14)).**
-  Cumulative: 14 S-series findings — 3 open (S1, S8, S14), 11 fixed
-  (S2, S3, S4, S5, S6, S7, S9, S10, S11, S12, S13). Header form: **14 accepted,
-  0 rejected, 0 disputed, 0 withdrawn.**
+  withdrawn, 0 rejected; 5 Grok-reconciliation findings (S10–S14: 0 open;
+  S14 accepted by owner decision 2026-12-31).**
+  Cumulative: 14 S-series findings — 1 open (S1), 12 fixed
+  (S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13), 1 accepted by owner
+  decision (S14). Header form: **14 accepted, 0 rejected, 0 disputed, 0
+  withdrawn.**
 - Owner decisions (2026-12-27): S7 — ADR 0042 replaces the admin-only-tree
   requirement: check the immediate-parent and ancestor directory DACLs with the
   accepted-principal rule (including `TrustedInstaller`), and hold the
@@ -25,6 +26,9 @@ the reconciliation section at the end.
   security-updates setting and record the residual gap. S1 — record #6 and #26
   as documented deviations; operator reads the dismissal metadata; do not widen
   the policy. S5 — run bare `cargo deny check` in CI.
+- Owner decision (2026-12-31): S14 — keep the current Dependabot minor/patch
+  auto-merge policy (owner decision 2026-12-10, PR #392); no workflow change;
+  record the decision and rationale in `docs/security-review.md`.
 - Audit date: 2026-12-26. Base commit: `64fbc701` (HEAD `b04edd78`, branch
   `chore/audit-2026-12-26`).
 - Inputs: `docs/security/security-map.md` (cartographer refresh) and
@@ -126,13 +130,13 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 | S5 | fixed (2026-12-30, task S5) | `.github/workflows/ci.yml:220` runs bare `cargo deny check`; `docs/security-review.md:37,46-48`; `deny.toml` no `[bans]`; `scripts/gate.ps1:1117` |
 | S6 | fixed (2026-12-29, task S6) | `sdk/src/oauth/device.rs:220-227,396-405` `valid_verification_uri` gates the launch on both URIs being `https://` with no whitespace or control character; tests `:1498-1788` |
 | S7 | fixed (2026-12-30, task S7) | `sdk/src/platform/security.rs:206-217` `check_launch_path_dacl_guard` checks path shape, executable reparse/final-path, file DACL, immediate parent (`PARENT_WRITE_MASK`, `:75`) and ancestors (`ANCESTOR_WRITE_MASK`, `:80`) and returns a `LaunchPathGuard` (`:182-192`) holding the executable and immediate-parent handles; `walk_dacl` (`:429`) skips inherit-only and non-access system ACEs; `SidBuffer` (`:738`) accepts `TrustedInstaller` (`is_accepted_sid`, `:758`); `check_launch_directory_dacl` (`:296`); `sdk/src/config.rs:782-838` `validate_launch_path`/`recheck_launch_path` return and drop the guard; `sdk/src/launcher.rs:1319-1331` `spawn` holds it across `spawn_child`; `sdk/src/platform/windows.rs:489` `handle_sha256` (re-exported at `sdk/src/platform.rs:48`); tests `security.rs:1126,1201,1263-1558,1636-1767`, `config.rs:3227-3340`, `launcher.rs:1759-1851`, `platform.rs:908-964` |
-| S8 | open (new) | `docs/security-review.md:50-53`; `.github/workflows/fuzz.yml:38-45` |
-| S9 | fixed (2026-12-30, task S9) | `.github/workflows/ci.yml:222-225` runs `cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml check advisories licenses sources`; `fuzz/Cargo.toml:5` `license = "Apache-2.0"`; `deny.toml:27-32` scopes an NCSA exception to `libfuzzer-sys`; residual NuGet/Maven gap `DEF-2026-12-30-nuget-maven-dependency-scan-gap` |
+| S8 | fixed (2026-12-31, task S8) | `docs/security-review.md:53-57` lists `protobuf`, `config`, and `sql_normalize`; `fuzz/Cargo.toml:52-73` defines the three targets; `.github/workflows/fuzz.yml:48-49` runs `protobuf` |
+| S9 | fixed (2026-12-30, task S9) | `.github/workflows/ci.yml:222-225` runs `cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml check advisories licenses sources`; `fuzz/Cargo.toml:5` `license = "Apache-2.0"`; `deny.toml:27-32` scopes an NCSA exception to `libfuzzer-sys`; residual NuGet/Maven gap `DEF-2026-12-30-nuget-maven-dependency-scan-gap` (closed won't-do 2026-12-31: operator confirmed Dependabot security updates enabled; no license scan) |
 | S10 | fixed (2026-12-28, task C5) | `sdk/src/ipc/grpc.rs:839` `map_status` maps `DeadlineExceeded` and tonic's timeout cancellation to `IpcError::Timeout`; tests `deadline_exceeded_maps_to_a_per_request_timeout` (`:2169`) and `a_server_expired_grpc_timeout_is_a_per_request_timeout` (`:1973`) |
 | S11 | fixed (2026-12-29, task S11) | `sdk/src/setup_engine/provider.rs:277-309` `invoke` holds `check_launch_path_dacl_guard` across `Command::spawn()` and checks `SetupProviderSha256`; `sdk/src/platform/security.rs:108-134` guard; `sdk/src/config.rs:74,94,145,709-712,830-862,1010-1017` pin; tests `config.rs:1647-1775`, `security.rs:757-788`, `provider.rs:781-887` |
 | S12 | fixed (2026-12-28) | `sdk/src/oauth/config.rs:122-163,1842`; fixtures `test-harness/tests/oauth_flows.rs`, `test-harness/tests/auth_wire.rs` |
 | S13 | fixed (2026-12-28) | `sdk/src/transport.rs:623-651,736`; tests `:1316-1472`; fixture `test-harness/tests/read_material_cap.rs` |
-| S14 | open (new) | `.github/workflows/dependabot-auto-merge.yml:20-33`; `.github/dependabot.yml:10-11` |
+| S14 | accepted by owner decision (2026-12-31, task S14) | `docs/security-review.md` "Dependency update policy"; `.github/workflows/dependabot-auto-merge.yml:20-33`; `.github/dependabot.yml:10-11,27-30,46-49` |
 
 ### S1 — low — two dismissed alerts fall outside every approved class
 
@@ -406,16 +410,23 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 
 ### S8 — low — policy fuzz-target list omits `sql_normalize`
 
-- Evidence: `docs/security-review.md:50-53` lists `protobuf` and `config`;
-  `.github/workflows/fuzz.yml:38-45` runs `protobuf`, `config`, and
-  `sql_normalize`; `fuzz/Cargo.toml` defines the three targets.
+- Evidence: `docs/security-review.md:53-56` listed `protobuf` and `config`;
+  `.github/workflows/fuzz.yml:48-49` runs `protobuf` only (the `config` and
+  `sql_normalize` targets need the Windows-only host crate); `fuzz/Cargo.toml`
+  defines the three targets.
 - Problem: the `sql_normalize` fuzz target added for G6-14 is not documented in
   the policy.
 - Smallest proposed fix: add `cargo +nightly fuzz run sql_normalize` to the
   policy list (drift correction).
-- Scope: one docs PR to `docs/security-review.md`. Status: **open**.
+- Scope: one docs PR to `docs/security-review.md`. Status: **fixed**
+  (2026-12-31, task S8) — `docs/security-review.md:53-57` lists `protobuf`,
+  `config`, and `sql_normalize`, matching `fuzz/Cargo.toml:52-73` and
+  `.github/workflows/fuzz.yml:48-49`.
 - Policy: violates "policy matches implementation" (drift). Operator-owned
   policy edit; not a code finding.
+- **Resolved (2026-12-31, task S8).** The policy fuzz-target list now includes
+  `cargo +nightly fuzz run sql_normalize` alongside `protobuf` and `config`,
+  matching the three targets in `fuzz/Cargo.toml`.
 
 ### S9 — low — detached `fuzz/Cargo.lock` and NuGet/Maven dependencies are not scanned
 
@@ -440,7 +451,8 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   and `deny.toml:27-32` scopes an NCSA exception to `libfuzzer-sys` (the
   fuzz-only cargo-fuzz runtime); the NuGet/Maven residual gap is recorded as
   `DEF-2026-12-30-nuget-maven-dependency-scan-gap` and the operator is asked to
-  confirm the Dependabot security-updates setting.
+  confirm the Dependabot security-updates setting (confirmed enabled
+  2026-12-31; the gap is closed won't-do with the no-license-scan residual).
 - Policy: judgment call (lens gap; map 7.4 records it as a gap).
 - **Decision (2026-12-27, owner).** Add `cargo deny --manifest-path
   fuzz/Cargo.toml --config deny.toml check advisories licenses sources` to the
@@ -455,6 +467,12 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   `deny.toml`; the fuzz crate declares its Apache-2.0 license and the
   `libfuzzer-sys` NCSA license is a crate-scoped exception; the NuGet/Maven
   residual gap is recorded as `DEF-2026-12-30-nuget-maven-dependency-scan-gap`.
+- **Follow-up (2026-12-31).** Operator confirmed the repository's Dependabot
+  security updates are enabled, so vulnerable NuGet and Maven sample
+  dependencies open Dependabot pull requests. No NuGet/Maven CI vulnerability or
+  license scan is added (owner decision 2026-12-27); the residual gap is the
+  absence of a license scan for the NuGet/Maven samples.
+  `DEF-2026-12-30-nuget-maven-dependency-scan-gap` is closed won't-do.
 
 ### S10 — high — gRPC `DeadlineExceeded` is mapped to fatal `IpcError::Protocol`
 
@@ -592,8 +610,9 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 - Evidence: `.github/workflows/dependabot-auto-merge.yml:20-33` (the
   `auto-merge` job runs `gh pr merge --auto --squash` for every Dependabot PR);
   `.github/dependabot.yml:10-11` (a green Dependabot PR enables auto-merge and
-  merges once required checks pass); `.github/dependabot.yml:27-30,46-49`
-  (major bumps ignored, so every Dependabot PR is minor or patch).
+  merges once required checks pass); `.github/dependabot.yml:27-30,46-49,64-67,82-85,100-103,118-121`
+  (major bumps ignored for Cargo, NuGet, and Maven; GitHub Actions majors stay
+  enabled at `:7-8,123-137`).
 - Problem: minor and patch dependency updates from Dependabot are auto-merged
   after required checks with no human review. Actions are pinned by SHA and
   `cargo deny` runs, which lowers the risk, but a compromised or malicious
@@ -601,8 +620,13 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 - Smallest proposed fix: require human review for dependency PRs, or restrict
   auto-merge to a narrower class (for example patch-only or a trusted
   allowlist); record the decision in the policy.
-- Scope: one CI/policy PR. Status: **open**.
+- Scope: one CI/policy PR. Status: **accepted by owner decision (2026-12-31,
+  task S14)** — no workflow change.
 - Policy: judgment call (supply-chain lens; review policy).
+- **Decision (2026-12-31, owner).** Keep the current Dependabot minor/patch
+  auto-merge policy (owner decision 2026-12-10, PR #392); no workflow change.
+  Record the decision and rationale in `docs/security-review.md`; close S14 as
+  accepted by decision.
 - From the Grok review reconciliation (Grok 2026-12-24 m9); re-verified at HEAD
   `ea76897d`.
 
@@ -766,8 +790,7 @@ below.
    weaken the audit trail the alert process depends on; decided 2026-12-27:
    record #6 and #26 as documented deviations; operator reads the dismissal
    metadata; do not widen the policy.
-2. **S8** — policy fuzz-target list drift; docs-only correction.
-3. **S2, S3, S4, S5, S6, S7, S9, S11** — fixed; no action. S5: CI runs bare
+2. **S2, S3, S4, S5, S6, S7, S8, S9, S11** — fixed; no action. S5: CI runs bare
    `cargo deny check` (`.github/workflows/ci.yml:220`), matching the policy
    and the local gate. S6: device-code URIs are
    validated as `https://` with no whitespace or control characters before
@@ -776,11 +799,12 @@ below.
    `TrustedInstaller`), refuses reparse points and non-fixed/UNC/device paths,
    and holds the executable and immediate-parent handles from recheck through
    `CreateProcessW` (ADR 0042; `sdk/src/platform/security.rs`,
-   `sdk/src/config.rs`, `sdk/src/launcher.rs`). S9: CI scans `fuzz/Cargo.toml`
-   with `cargo deny`; the NuGet/Maven residual gap is recorded as
-   `DEF-2026-12-30-nuget-maven-dependency-scan-gap`. S11: the setup provider
-   program is checked with the same guard (now including the parent and
-   ancestor check) across spawn and an optional `SetupProviderSha256` pin.
+   `sdk/src/config.rs`, `sdk/src/launcher.rs`). S8: the policy fuzz-target list
+   includes `sql_normalize` (`docs/security-review.md:53-57`). S9: CI scans
+   `fuzz/Cargo.toml` with `cargo deny`; the NuGet/Maven residual gap is
+   recorded as `DEF-2026-12-30-nuget-maven-dependency-scan-gap`. S11: the setup
+   provider program is checked with the same guard (now including the parent
+   and ancestor check) across spawn and an optional `SetupProviderSha256` pin.
 
 ## Deferred (operator)
 
@@ -1421,7 +1445,7 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
 | M3 | S11 | Medium | `SetupProvider` exe is spawned with no DACL or SHA-256 check | fixed (2026-12-29, task S11) |
 | m4 | S12 | Low | Token-response reserved-name check omits `id_token` | fixed |
 | m7 | S13 | Low | `read_material` reads token, cert, and key files with no size cap | fixed |
-| m9 | S14 | Low | Dependabot minor/patch updates auto-merge with no human review | open |
+| m9 | S14 | Low | Dependabot minor/patch updates auto-merge with no human review | accepted by owner decision (2026-12-31, task S14) |
 
 ### Ours-only findings (missed by Grok)
 
@@ -1432,7 +1456,7 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
 | S3 | Bearer token copied into a non-zeroized `String` and session metadata (fixed); Grok's §1.4 marks the area fixed without naming this finding. |
 | S4 | Rust shared server bearer compare was not constant-time (fixed); Grok's §1.6/m2 only notes the length early-return. |
 | S5 | Policy prose versus CI `cargo deny` scope (`bans` omitted); Grok does not review the policy/CI drift. Fixed 2026-12-30 (task S5): CI runs bare `cargo deny check`. |
-| S8 | Policy fuzz-target list omits `sql_normalize`; Grok notes the fuzz target exists but not the policy drift. |
+| S8 | Policy fuzz-target list omits `sql_normalize`; Grok notes the fuzz target exists but not the policy drift. Fixed 2026-12-31 (task S8): the policy list includes `sql_normalize`. |
 | S9 | Detached `fuzz/Cargo.lock` and NuGet/Maven dependencies have no vulnerability/license scan; Grok does not address this coverage gap. Fixed 2026-12-30 (task S9): CI scans `fuzz/Cargo.toml` with `cargo deny`; the NuGet/Maven residual gap is recorded as `DEF-2026-12-30-nuget-maven-dependency-scan-gap`. |
 | G6-18 | TOP rewrite duplicates OFFSET/FETCH/LIMIT (fixed); Grok does not mention the TOP rewrite. |
 
@@ -1540,8 +1564,9 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
 - **Evidence.** `.github/workflows/dependabot-auto-merge.yml:20-33` (the
   `auto-merge` job runs `gh pr merge --auto --squash` for every Dependabot PR);
   `.github/dependabot.yml:10-11` (a green Dependabot PR enables auto-merge and
-  merges once required checks pass); `.github/dependabot.yml:27-30,46-49`
-  (major bumps ignored, so every Dependabot PR is minor or patch).
+  merges once required checks pass); `.github/dependabot.yml:27-30,46-49,64-67,82-85,100-103,118-121`
+  (major bumps ignored for Cargo, NuGet, and Maven; GitHub Actions majors stay
+  enabled at `:7-8,123-137`).
 - **Trigger.** A Dependabot minor or patch update PR passes the required
   checks.
 - **Consequence.** The update merges with no human review. Actions are pinned
@@ -1553,8 +1578,9 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
   restrict auto-merge to a narrower class (for example patch-only or a trusted
   allowlist); record the decision in the policy.
 - **Scope.** One CI/policy PR.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 m9);
-  re-verified at HEAD `ea76897d`.
+- **Status.** accepted by owner decision (2026-12-31, task S14); rationale in
+  `docs/security-review.md` under "Dependency update policy". From the Grok
+  review reconciliation (Grok 2026-12-24 m9); re-verified at HEAD `ea76897d`.
 
 ### Suggested order (Grok reconciliation)
 
@@ -1563,7 +1589,8 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
 2. **S11** — medium; apply the launch DACL/hash check to `SetupProvider`.
 3. **S12** — low; add `id_token` to the reserved token-response names.
 4. **S13** — low; cap `read_material`.
-5. **S14** — low; decide the Dependabot auto-merge review policy.
+5. **S14** — low; decided 2026-12-31: keep the current Dependabot minor/patch
+   auto-merge policy; no workflow change.
 
 ### Disputes / uncertainties
 

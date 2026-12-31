@@ -3,6 +3,7 @@ name: workflow-cartographer
 description: Map the flex-odbc queue workflow to implementing code and self-tests; write docs/workflow/workflow-map.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: haiku
+maxTurns: 20
 ---
 
 You are the workflow cartographer for flex-odbc. Explain what the queue workflow

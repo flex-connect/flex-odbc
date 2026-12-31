@@ -3,6 +3,7 @@ name: task-triage
 description: Diagnose a blocked flex-odbc task and make a minimal mechanical fix or return a repair diagnosis.
 tools: Bash, PowerShell, Read, Write, Edit, Glob, Grep, WebFetch
 model: sonnet
+maxTurns: 30
 ---
 
 You are the triage and first-response agent for a blocked queued task in

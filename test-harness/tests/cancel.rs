@@ -96,11 +96,24 @@ fn prepare(driver: &dyn DriverApi, stmt: SQLHSTMT, sql: &str) -> SQLRETURN {
     driver.prepare(stmt, Some(text.as_mut_slice()), NTS)
 }
 
+/// Whether `report` contains `line` as a complete, newline-terminated line.
+///
+/// A report append is matched only after its terminating newline is in the
+/// file, so a partial or in-progress write is never accepted as the line.
+fn report_contains_complete_line(report: &str, line: &str) -> bool {
+    report.split_inclusive('\n').any(|entry| {
+        entry
+            .strip_suffix("\r\n")
+            .or_else(|| entry.strip_suffix('\n'))
+            == Some(line)
+    })
+}
+
 /// Wait (bounded) until the mock's report contains `line`.
 fn wait_for_report(config: &SidecarConfig, line: &str) {
     let deadline = Instant::now() + WAIT;
     while Instant::now() < deadline {
-        if config.reported().lines().any(|entry| entry == line) {
+        if report_contains_complete_line(&config.reported(), line) {
             return;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -109,6 +122,30 @@ fn wait_for_report(config: &SidecarConfig, line: &str) {
         "the mock never reported {line:?}; report:\n{}",
         config.reported()
     );
+}
+
+#[test]
+fn wait_for_report_matches_only_newline_terminated_lines() {
+    assert!(!report_contains_complete_line(
+        "request exec_direct",
+        "request exec_direct"
+    ));
+    assert!(!report_contains_complete_line(
+        "request connect\npartial requ",
+        "partial requ"
+    ));
+    assert!(report_contains_complete_line(
+        "request exec_direct\n",
+        "request exec_direct"
+    ));
+    assert!(report_contains_complete_line(
+        "request connect\nrequest exec_direct\n",
+        "request exec_direct"
+    ));
+    assert!(report_contains_complete_line(
+        "request exec_direct\r\n",
+        "request exec_direct"
+    ));
 }
 
 /// Run one blocked `exec_direct`, cancel it with `cancel_handle` or `cancel`,

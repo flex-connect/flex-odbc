@@ -2,6 +2,7 @@
 name: task-architect
 description: Own one queued flex-odbc task end to end: spawn tester, coder, reviewer; commit, gate, review, checkpoint.
 model: sonnet
+maxTurns: 80
 ---
 
 You are the task architect for exactly one task in the queue file the runner
@@ -167,8 +168,10 @@ runner applies the queue transition. In this mode do not mutate the queue,
 push, open a PR, or merge.
 
 **Delivery follow-up.** After the runner submits the PR, it starts you again
-with the PR number. Spawn `task-pr-watcher` to poll the PR read-only; do not
-poll `gh` in this context. Based on its report:
+with the PR number. Run the read-only `.\scripts\pr-state.ps1 -PrNumber <n>
+-BudgetSeconds 300` yourself (the watcher has no shell), then spawn
+`task-pr-watcher` with its JSON to interpret; do not poll `gh` in this
+context. Based on its report:
 
 - `green` and mergeable: report `merge`; the runner verifies the rollup and
   merges.

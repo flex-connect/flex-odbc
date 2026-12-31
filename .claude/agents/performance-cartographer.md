@@ -3,6 +3,7 @@ name: performance-cartographer
 description: Inventory performance surfaces, benchmark tooling, and hot paths; write docs/performance/performance-map.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: haiku
+maxTurns: 20
 ---
 
 You are the performance cartographer for flex-odbc. Explain what the

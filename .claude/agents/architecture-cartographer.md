@@ -3,6 +3,7 @@ name: architecture-cartographer
 description: Inventory the flex-odbc codebase module by module; write docs/architecture/code-map.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: haiku
+maxTurns: 20
 ---
 
 You are the architecture cartographer for flex-odbc. Explain what the code does and

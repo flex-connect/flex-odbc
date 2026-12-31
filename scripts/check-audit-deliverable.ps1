@@ -1,12 +1,12 @@
 # Offline guard: an audit deliverable must keep every prior finding ID.
 #
 # The document, architecture, security, workflow, memory, performance,
-# compliance, ffi, design-patterns, concurrency, test-quality, and
-# wire-protocol audits are cumulative. A repeated or scheduled run may update a
+# compliance, ffi, design-patterns, concurrency, test-quality, wire-protocol,
+# and ci audits are cumulative. A repeated or scheduled run may update a
 # finding's status and evidence, but it must not drop a finding the baseline
 # already recorded. This script extracts the finding IDs (`D<n>`, `F<n>`,
-# `S<n>`, `W<n>`, `M<n>`, `P<n>`, `C<n>`, `A<n>`, `DP<n>`, `T<n>`, `Q<n>`, or
-# `V<n>`) from a baseline ref or file and from the working-tree deliverable,
+# `S<n>`, `W<n>`, `M<n>`, `P<n>`, `C<n>`, `A<n>`, `DP<n>`, `T<n>`, `Q<n>`,
+# `V<n>`, or `CI<n>`) from a baseline ref or file and from the working-tree deliverable,
 # and exits 1 listing every baseline ID the new file lost.
 #
 # For the `P` prefix, the percentile tokens `P50`, `P95`, and `P99` are not
@@ -18,7 +18,7 @@
 # `-BaselinePath` for a snapshot a runner wrote before the audit.
 param(
     [string]$Deliverable = 'docs/architecture/doc-code-audit.md',
-    [ValidateSet('D', 'F', 'S', 'W', 'M', 'P', 'C', 'A', 'DP', 'T', 'Q', 'V')][string]$Prefix = 'D',
+    [ValidateSet('D', 'F', 'S', 'W', 'M', 'P', 'C', 'A', 'DP', 'T', 'Q', 'V', 'CI')][string]$Prefix = 'D',
     [string]$BaselineRef = 'HEAD',
     [string]$BaselinePath = '',
     [switch]$SelfTest,
@@ -75,7 +75,10 @@ if ($SelfTest) {
         @{ Name = 'test-quality-preserved'; Prefix = 'Q'; Baseline = "| Q1 | a |`n| Q2 | b |`n"; New = "| Q1 | a |`n| Q2 | b |`n| Q3 | c |`n"; Missing = @() },
         @{ Name = 'test-quality-missing'; Prefix = 'Q'; Baseline = "| Q1 | a |`n| Q2 | b |`n"; New = "| Q1 | a |`n"; Missing = @('Q2') },
         @{ Name = 'wire-protocol-preserved'; Prefix = 'V'; Baseline = "| V1 | a |`n| V2 | b |`n"; New = "| V1 | a |`n| V2 | b |`n| V3 | c |`n"; Missing = @() },
-        @{ Name = 'wire-protocol-missing'; Prefix = 'V'; Baseline = "| V1 | a |`n| V2 | b |`n"; New = "| V1 | a |`n"; Missing = @('V2') }
+        @{ Name = 'wire-protocol-missing'; Prefix = 'V'; Baseline = "| V1 | a |`n| V2 | b |`n"; New = "| V1 | a |`n"; Missing = @('V2') },
+        @{ Name = 'ci-preserved'; Prefix = 'CI'; Baseline = "| CI1 | a |`n| CI2 | b |`n"; New = "| CI1 | a |`n| CI2 | b |`n| CI3 | c |`n"; Missing = @() },
+        @{ Name = 'ci-missing'; Prefix = 'CI'; Baseline = "| CI1 | a |`n| CI2 | b |`n"; New = "| CI1 | a |`n"; Missing = @('CI2') },
+        @{ Name = 'ci-scoped'; Prefix = 'CI'; Baseline = "| CI1 | a |`n| C1 | b |`n| Q1 | c |`n"; New = "| CI1 | a |`n"; Missing = @() }
     )
     $failed = 0
     foreach ($case in $cases) {
