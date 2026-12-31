@@ -24,9 +24,9 @@ F30–F32 (medium), F33–F34 (low)**. Nothing is disputed.
   design-review are git-ignored snapshots; this file is the tracked deliverable.
 - Reconciliation: one cartographer counter-round re-verified F26–F28 in code
   (`file:line`), accepting all three, and confirmed the prior-finding statuses
-  (F15, F22–F25 fixed; G1-X2 still open; G8-30 still open design debt;
-  G8-7 was already fixed by #802/#806 and is closed). No finding was disputed,
-  so no second counter-round ran. The
+  (F15, F22–F25 fixed; G1-X2 still open; G8-30 was already resolved by
+  S1 + S6 + P1 + A5 and is closed; G8-7 was already fixed by #802/#806 and is
+  closed). No finding was disputed, so no second counter-round ran. The
   2026-12-27 Grok reconciliation re-verified every Grok-only finding at
   `b91f730c` (code identical to `64fbc701`); see the reconciliation section at
   the end. Nothing requires a human decision.
@@ -743,8 +743,8 @@ Ranked by structural impact, not effort:
    `Value` kinds in `.claude/rules/wire-protocol.md:100-101`.
 
 Nothing above is roadmap-deferred; F12 stays rejected and F4/F20 stay
-withdrawn. G1-X2 remains open (low) with its residual raised as F28; G8-30
-remains open design debt; G8-7 is fixed (#802/#806).
+withdrawn. G1-X2 remains open (low) with its residual raised as F28; G8-30 is
+resolved by S1 + S6 + P1 + A5; G8-7 is fixed (#802/#806).
 
 Grok reconciliation additions (2026-12-27), ranked by structural impact:
 
@@ -1596,6 +1596,21 @@ in this intake.
   `test-harness/Cargo.toml:27-31` still depends on `flex-odbc`,
   `flex-odbc-rust-sample`, `flex-odbc-server`, and `flex-odbc-test-support`;
   depends on S1. Not refiled.
+- Resolution (2026-12-31): **resolved** by the four dependencies named in the
+  correction, all merged before the 2026-12-26 status note: S1 `StmtState`
+  (#802/#806, 2026-12-19), S6 sidecar client seam (ADR 0024 #793, #912,
+  2026-12-22), P1 catalog template (#796, 2026-12-19), A5 cursor ownership
+  (#799, 2026-12-19); DP8 (2026-12-30) moved fetch domain logic to
+  `sdk/src/odbc/stmt/fetch.rs`. Production code under `ffi/statement/` and
+  `odbc/stmt/` has no `REGISTRY` and no concrete `Sidecar`; `odbc::stmt::fetch`
+  tests drive `fetch_rowset` through `FakeSidecarClient`/`FakeSidecarConnector`
+  with no gRPC and no exported ABI call (`sdk/src/odbc/stmt/fetch.rs:1248-1337`).
+  `test-harness/Cargo.toml:27-31` keeps its deps by design: the rust sample is
+  the reference sidecar (`grpc_conformance.rs:30`), the server SDK builds the
+  mock sidecar, and `flex-odbc` supplies shared types/helpers. Residual:
+  `sdk/src/lib.rs:16` comment still holds, some statement tests still use a
+  live `TestServer` + concrete `Sidecar` (`ffi/statement/mod.rs`), and
+  catalog/exec entrypoints remain `unsafe fn` for raw pointer reads.
 
 ### G8-31 — low — lints don't enforce the conventions the code already follows
 
