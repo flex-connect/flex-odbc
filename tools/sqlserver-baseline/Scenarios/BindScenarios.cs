@@ -256,7 +256,7 @@ internal static partial class Scenarios
         new("bind_col_default_wvarchar_deviation", 2, "flex", "portable", context =>
         {
             // The reference's default for SQL_WVARCHAR is SQL_C_WCHAR;
-            // SQLSRV32 binds ANSI text (docs/deferred.md).
+            // SQLSRV32 binds ANSI text (docs/tracking/items/).
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.ExecDirect(stmt, SelectNames);
             context.BindCol(stmt, 1, Odbc.SQL_C_DEFAULT, 64);
@@ -641,7 +641,7 @@ internal static partial class Scenarios
         {
             // SQL_C_TYPE_DATE 2023-01-15 to the ODBC 3.x SQL_TYPE_DATE target.
             // SQLSRV32 rejects the date/time SQL parameter targets with HYC00
-            // (driver limitation, docs/deferred.md), so the capture stops at
+            // (driver limitation, docs/tracking/items/), so the capture stops at
             // the failed bind: there is no value to execute.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.Prepare(stmt, ExecuteDateLookup);
@@ -653,7 +653,7 @@ internal static partial class Scenarios
         {
             // SQL_C_TYPE_TIME 10:30:00 to the ODBC 3.x SQL_TYPE_TIME target.
             // SQLSRV32 rejects it with HYC00 like SQL_TYPE_DATE
-            // (docs/deferred.md), so the capture stops at the failed bind.
+            // (docs/tracking/items/), so the capture stops at the failed bind.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.Prepare(stmt, ExecuteTimeLookup);
             context.BindParameter(
@@ -920,7 +920,7 @@ internal static partial class Scenarios
             // succeeds; SQL Server's fetch then also succeeds and writes an
             // empty indicator, while the reference's 07009 says the fetch is
             // an error. The host follows the reference, so the capture is
-            // reference-only (docs/deferred.md).
+            // reference-only (docs/tracking/items/).
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.BindCol(stmt, 2, Odbc.SQL_C_CHAR, 64);
             context.ExecDirect(stmt, SelectNames);

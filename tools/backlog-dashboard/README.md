@@ -105,8 +105,9 @@ returns the last scan report and the job status.
 `scripts/check-tracking.ps1` enforces the store and view invariants in the gate
 and CI: a non-terminal item whose `- Task:` names only done tasks fails, a
 `- PR:` naming a merged pull request fails, and a stale generated view fails.
-`docs/deferred.md` is an index only and carries no open-item counter.
-`scripts/check-backlog.ps1` keeps the deferred-view consistency checks.
+`docs/tracking/items/` is the canonical store; `docs/tracking/items.csv` is the
+generated view. `scripts/check-tracking.ps1` keeps the store and view
+consistency checks.
 
 ## Priority
 

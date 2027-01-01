@@ -2727,29 +2727,15 @@ function Update-TrackingPrLink {
     if ($changedItems.Count -eq 0) { return $result }
 
     $csvPath = Join-Path $RepoRoot 'docs\tracking\items.csv'
-    $openPath = Join-Path $RepoRoot 'docs\deferred\open.md'
-    $archiveDir = Join-Path $RepoRoot 'docs\deferred\archive'
     $viewOriginals = @{}
     $viewAbsent = @()
-    foreach ($p in @($csvPath, $openPath)) {
-        if (Test-Path -LiteralPath $p) { $viewOriginals[$p] = [System.IO.File]::ReadAllText($p) }
-        else { $viewAbsent += $p }
-    }
-    if (Test-Path -LiteralPath $archiveDir) {
-        foreach ($f in @(Get-ChildItem -LiteralPath $archiveDir -Filter '*.md' -File)) {
-            $viewOriginals[$f.FullName] = [System.IO.File]::ReadAllText($f.FullName)
-        }
-    }
+    if (Test-Path -LiteralPath $csvPath) { $viewOriginals[$csvPath] = [System.IO.File]::ReadAllText($csvPath) }
+    else { $viewAbsent += $csvPath }
     function Restore-TrackingFiles {
         foreach ($p in $originals.Keys) { [System.IO.File]::WriteAllText($p, $originals[$p], $utf8) }
         foreach ($p in $viewOriginals.Keys) { [System.IO.File]::WriteAllText($p, $viewOriginals[$p], $utf8) }
         foreach ($p in $viewAbsent) {
             if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
-        }
-        if (Test-Path -LiteralPath $archiveDir) {
-            foreach ($f in @(Get-ChildItem -LiteralPath $archiveDir -Filter '*.md' -File)) {
-                if (-not $viewOriginals.ContainsKey($f.FullName)) { Remove-Item -LiteralPath $f.FullName -Force }
-            }
         }
     }
 
@@ -2796,13 +2782,6 @@ function Update-TrackingPrLink {
     foreach ($p in $viewOriginals.Keys) {
         if ([System.IO.File]::ReadAllText($p) -ne $viewOriginals[$p]) {
             $changedPaths.Add(([System.IO.Path]::GetRelativePath($RepoRoot, $p) -replace '\\', '/'))
-        }
-    }
-    if (Test-Path -LiteralPath $archiveDir) {
-        foreach ($f in @(Get-ChildItem -LiteralPath $archiveDir -Filter '*.md' -File)) {
-            if (-not $viewOriginals.ContainsKey($f.FullName)) {
-                $changedPaths.Add(([System.IO.Path]::GetRelativePath($RepoRoot, $f.FullName) -replace '\\', '/'))
-            }
         }
     }
     if ($changedPaths.Count -eq 0) { return $result }

@@ -15,11 +15,10 @@ expectation, baseline, or spec to make code pass.
 
 Start by reading `CLAUDE.md`, the roadmap section for the task's phase
 (search the heading; do not read `docs/roadmap.md` whole), and the queue
-record. Search `docs/deferred/open.md` for the task's function name; read only
-the matching `###` items (Grep, then Read with offset and limit). Search
+record. Search `docs/tracking/items/` for the task's function name; read only
+the matching item files (Grep, then Read with offset and limit). Search
 `test-harness/src/function_baseline_replay.rs` for `PENDING_REPLAY`. Never
-read `docs/deferred/open.md`, `docs/deferred/archive/`, or
-`function_baseline_replay.rs` whole. Resume at the record's `stage`; do not
+read `docs/archive/deferred/` or `function_baseline_replay.rs` whole. Resume at the record's `stage`; do not
 redo a completed stage.
 
 Checkpoint the queue through the locked control command after every stage
@@ -49,7 +48,7 @@ Stage machine:
   phase, reference URL, and plan constraints. Wait for its handoff, review the
   tester's diff, and make the fixture commit (scenarios, captured JSON,
   `REQUIRED_SCENARIOS`, spec). Set `stage` to `fixture_committed`. If the
-  tester records a reference/capture deviation, keep it in `docs/deferred/open.md`;
+  tester records a reference/capture deviation, record it in `docs/tracking/items/<YYYY-MM>/<id>.md`;
   block only when the reference is genuinely ambiguous.
 - `fixture_committed` — spawn `task-coder` with the roadmap's coder brief and
   the spec path. Wait. Review the report, confirm the implementation is based
@@ -74,7 +73,7 @@ Stage machine:
   `review-fix-start` with `-Detail 'task-coder: <finding>'` (or
   `'architect: <finding>'` when you fix it yourself); after the fix commit and
   gate, checkpoint `review-fix-done` with `-Detail '<actor>: fixed <finding>;
-  gate <result>'`. Record deferrals in `docs/deferred/open.md`. Set `stage:
+  gate <result>'`. Record deferrals in `docs/tracking/items/<YYYY-MM>/<id>.md`. Set `stage:
   reviewed`.
 - `reviewed` — run the D3 gate once via `.\scripts\gate.ps1` if the reviewer
   has not, record the gate result in `notes`, set `stage: reviewed`, and stop.

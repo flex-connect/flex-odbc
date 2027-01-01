@@ -2,9 +2,10 @@
 #
 # The canonical store is `docs/tracking/items/<YYYY-MM>/<id>.md`: YAML-style
 # frontmatter between `---` lines, then the item body as markdown bullets.
-# Items are bucketed by month (the item's `date` month). Views are generated
-# from the store by `scripts/update-tracking.ps1` and verified by
-# `scripts/check-tracking.ps1`. Dot-source this file; it defines functions only.
+# Items are bucketed by month (the item's `date` month). The generated view is
+# `docs/tracking/items.csv`, written by `scripts/update-tracking.ps1` and
+# verified by `scripts/check-tracking.ps1`. Dot-source this file; it defines
+# functions only.
 
 $script:TrackingStates = @('open', 'pending', 'doing', 'deferred', 'blocked', 'disputed', 'accepted', 'resolved', 'wontfix')
 $script:TrackingTerminalStates = @('resolved', 'wontfix')
@@ -101,11 +102,6 @@ function Get-TrackingBodyField {
     return ''
 }
 
-function Get-TrackingFunction {
-    param($Item)
-    return (Get-TrackingBodyField -Body $Item.Body -Name 'Function')
-}
-
 function Get-TrackingTaskIds {
     param($Item)
     $raw = Get-TrackingBodyField -Body $Item.Body -Name 'Task'
@@ -199,20 +195,6 @@ function Add-TrackingPrLink {
     return $newText
 }
 
-function Get-TrackingStatusText {
-    param($Item)
-    if ($Item.StatusText) { return $Item.StatusText }
-    return $Item.State
-}
-
-function Get-TrackingSummary {
-    param($Item)
-    if ($Item.Summary) { return $Item.Summary }
-    $needed = Get-TrackingBodyField -Body $Item.Body -Name 'Needed'
-    if ($needed) { return $needed }
-    return $Item.Title
-}
-
 function ConvertTo-TrackingCsvField {
     param([string]$Text)
     if ($null -eq $Text) { return '' }
@@ -252,48 +234,6 @@ function Get-TrackingViews {
     }
     $views['docs/tracking/items.csv'] = $csv.ToString()
 
-    # open.md: non-terminal DEF items in the condensed format.
-    $open = [System.Text.StringBuilder]::new()
-    [void]$open.Append("# Deferred work — open items`n`n")
-    [void]$open.Append("Open items only. Full history and detail: ``docs/deferred/archive/YYYY-MM.md``.`n")
-    [void]$open.Append("Record new items in this file using the format in ``docs/deferred.md``.`n`n")
-    $openItems = @($all | Where-Object { $_.Kind -eq 'def' -and $script:TrackingTerminalStates -notcontains $_.State } |
-            Sort-Object @{ Expression = { $_.Date }; Descending = $true }, @{ Expression = { $_.Order }; Ascending = $true }, @{ Expression = { $_.Id }; Ascending = $true })
-    $openEntries = [System.Collections.Generic.List[string]]::new()
-    foreach ($item in $openItems) {
-        $month = $item.Date.Substring(0, 7)
-        $entry = @(
-            ("### {0} — {1} — {2}" -f $item.Id, $item.Title, (Get-TrackingStatusText -Item $item)),
-            ("- Function: {0}" -f (Get-TrackingFunction -Item $item)),
-            ("- Needed: {0}" -f (Get-TrackingSummary -Item $item)),
-            # The id-only Detail anchor is dashboard-only: backlog_scan.py
-            # resolves it to the GitHub heading slug in memory and validates
-            # the written id-only anchor, target path, and heading.
-            ("- Detail: ``docs/deferred/archive/{0}.md#{1}``" -f $month, $item.Id.ToLowerInvariant())
-        ) -join "`n"
-        $openEntries.Add($entry)
-    }
-    [void]$open.Append(($openEntries -join "`n`n"))
-    if ($openEntries.Count -gt 0) { [void]$open.Append("`n") }
-    $views['docs/deferred/open.md'] = $open.ToString()
-
-    # archive/YYYY-MM.md: every DEF item, grouped by item month.
-    $months = @($all | Where-Object { $_.Kind -eq 'def' } | ForEach-Object { $_.Date.Substring(0, 7) } | Sort-Object -Unique -Descending)
-    foreach ($month in $months) {
-        $monthItems = @($all | Where-Object { $_.Kind -eq 'def' -and $_.Date.Substring(0, 7) -eq $month } |
-                Sort-Object @{ Expression = { $_.Date }; Descending = $true }, @{ Expression = { $_.Order }; Ascending = $true }, @{ Expression = { $_.Id }; Ascending = $true })
-        $entries = [System.Collections.Generic.List[string]]::new()
-        foreach ($item in $monthItems) {
-            $entries.Add(("### {0} — {1} — {2}`n{3}" -f $item.Id, $item.Title, (Get-TrackingStatusText -Item $item), $item.Body))
-        }
-        $archive = [System.Text.StringBuilder]::new()
-        [void]$archive.Append("# Deferred work archive — $month`n`n")
-        [void]$archive.Append("Full record of deferred items, grouped by item date (newest first).`n`n")
-        [void]$archive.Append(($entries -join "`n`n"))
-        [void]$archive.Append("`n")
-        $views["docs/deferred/archive/$month.md"] = $archive.ToString()
-    }
-
     return $views
 }
 
@@ -306,16 +246,6 @@ function Write-TrackingViews {
         $dir = Split-Path -Parent $path
         if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
         [System.IO.File]::WriteAllText($path, $views[$relative])
-    }
-    # Remove generated files that no longer have a source item.
-    $archiveDir = Join-Path $Root 'docs/deferred/archive'
-    if (Test-Path -LiteralPath $archiveDir) {
-        foreach ($file in (Get-ChildItem -LiteralPath $archiveDir -Filter '*.md' -File)) {
-            $relative = 'docs/deferred/archive/' + $file.Name
-            if (-not $views.Contains($relative)) {
-                Remove-Item -LiteralPath $file.FullName -Force
-            }
-        }
     }
     return $views
 }
@@ -334,15 +264,6 @@ function Test-TrackingViews {
         $actual = [System.IO.File]::ReadAllText($path) -replace "`r`n", "`n"
         if ($actual -cne $views[$relative]) {
             $problems.Add("stale generated view: $relative (run .\scripts\update-tracking.ps1)")
-        }
-    }
-    $archiveDir = Join-Path $Root 'docs/deferred/archive'
-    if (Test-Path -LiteralPath $archiveDir) {
-        foreach ($file in (Get-ChildItem -LiteralPath $archiveDir -Filter '*.md' -File)) {
-            $relative = 'docs/deferred/archive/' + $file.Name
-            if (-not $views.Contains($relative)) {
-                $problems.Add("unexpected generated view: $relative (run .\scripts\update-tracking.ps1)")
-            }
         }
     }
     return $problems

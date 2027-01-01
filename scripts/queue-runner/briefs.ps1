@@ -360,7 +360,7 @@ Meaning:
   change tests, expectations, baselines, specs, the gate, or CodeQL policy.
 - skip: the task should stay blocked; its reason is recorded and it does not
   satisfy dependents.
-- defer: the issue is real but must be recorded in docs/deferred/open.md first.
+- defer: the issue is real but must be recorded in docs/tracking/items/<YYYY-MM>/<id>.md first.
 - escalate: an operator must decide; the task stays blocked and the lane
   keeps running.
 "@

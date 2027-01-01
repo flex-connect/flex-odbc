@@ -3,7 +3,7 @@
 Use this checklist when a change touches the FFI boundary, authentication,
 TLS, token handling, diagnostics, or any parser that consumes data from the
 application, the registry, or the sidecar. It is the reviewer companion to
-`docs/deferred.md`; the automated checks below do not replace the reading.
+`docs/tracking/items/`; the automated checks below do not replace the reading.
 
 ## Reviewer checklist
 
@@ -42,7 +42,7 @@ cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml check advisories l
 `deny.toml` is an allow list: only the licenses already present in the tree are
 accepted, so GPL/AGPL and any new copyleft license fail the check. A yanked or
 vulnerable crate is updated, never ignored; an unavoidable advisory is recorded
-in `docs/deferred.md` and ignored explicitly.
+in `docs/tracking/items/` and ignored explicitly.
 
 CI runs the same scans in the `Dependency scan` job on every pull request and
 push that changes more than documentation, and weekly on a schedule: the root

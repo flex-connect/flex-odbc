@@ -177,7 +177,7 @@ and the exact reviewer-run after command. A finding with no such contract is
 
 Never queue a disputed finding, a baseline refresh, a protocol or ADR change, a
 tooling-only benchmark change, or a finding that touches `.claude/`. Record those
-in the deliverable and in `docs/deferred.md` where the normal convention applies.
+in the deliverable and in `docs/tracking/items/<YYYY-MM>/<id>.md` where the normal convention applies.
 
 ## Triggering
 

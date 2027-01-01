@@ -219,29 +219,15 @@ function Invoke-TrackingPrLinkBackfill {
     }
 
     $csvPath = Join-Path $RepoRoot 'docs\tracking\items.csv'
-    $openPath = Join-Path $RepoRoot 'docs\deferred\open.md'
-    $archiveDir = Join-Path $RepoRoot 'docs\deferred\archive'
     $viewOriginals = @{}
     $viewAbsent = @()
-    foreach ($p in @($csvPath, $openPath)) {
-        if (Test-Path -LiteralPath $p) { $viewOriginals[$p] = [System.IO.File]::ReadAllText($p) }
-        else { $viewAbsent += $p }
-    }
-    if (Test-Path -LiteralPath $archiveDir) {
-        foreach ($f in @(Get-ChildItem -LiteralPath $archiveDir -Filter '*.md' -File)) {
-            $viewOriginals[$f.FullName] = [System.IO.File]::ReadAllText($f.FullName)
-        }
-    }
+    if (Test-Path -LiteralPath $csvPath) { $viewOriginals[$csvPath] = [System.IO.File]::ReadAllText($csvPath) }
+    else { $viewAbsent += $csvPath }
     $restore = {
         foreach ($p in $originals.Keys) { [System.IO.File]::WriteAllText($p, $originals[$p], $utf8) }
         foreach ($p in $viewOriginals.Keys) { [System.IO.File]::WriteAllText($p, $viewOriginals[$p], $utf8) }
         foreach ($p in $viewAbsent) {
             if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
-        }
-        if (Test-Path -LiteralPath $archiveDir) {
-            foreach ($f in @(Get-ChildItem -LiteralPath $archiveDir -Filter '*.md' -File)) {
-                if (-not $viewOriginals.ContainsKey($f.FullName)) { Remove-Item -LiteralPath $f.FullName -Force }
-            }
         }
     }
     $updateScript = Join-Path $PSScriptRoot 'update-tracking.ps1'

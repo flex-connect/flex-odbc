@@ -1330,7 +1330,7 @@ internal static partial class Scenarios
             // the general argument rule makes a required output pointer null an
             // error. The capture goes through the Driver Manager and returns
             // SQL_NEED_DATA instead, so this is a flex/dm reference gap
-            // (docs/deferred.md), not a host expectation.
+            // (docs/tracking/items/), not a host expectation.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.BindParameter(
                 stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, 10, 0,

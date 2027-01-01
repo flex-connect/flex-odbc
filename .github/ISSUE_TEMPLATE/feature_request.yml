@@ -7,7 +7,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Before filing, check the [roadmap](https://github.com/flex-connect/flex-odbc/blob/main/docs/roadmap.md), the [deferred log](https://github.com/flex-connect/flex-odbc/blob/main/docs/deferred.md), and the supported-entrypoint matrix in [docs/developer/odbc-support.md](https://github.com/flex-connect/flex-odbc/blob/main/docs/developer/odbc-support.md) for a matching entry.
+        Before filing, check the [roadmap](https://github.com/flex-connect/flex-odbc/blob/main/docs/roadmap.md), the [tracking items](https://github.com/flex-connect/flex-odbc/blob/main/docs/tracking/README.md), and the supported-entrypoint matrix in [docs/developer/odbc-support.md](https://github.com/flex-connect/flex-odbc/blob/main/docs/developer/odbc-support.md) for a matching entry.
   - type: textarea
     id: use-case
     attributes:
@@ -34,5 +34,5 @@ body:
     attributes:
       label: Before submitting
       options:
-        - label: I checked the roadmap, the deferred log, the supported-entrypoint matrix, and the open issues for a matching request.
+        - label: I checked the roadmap, the tracking items, the supported-entrypoint matrix, and the open issues for a matching request.
           required: true

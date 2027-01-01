@@ -200,7 +200,7 @@ function Invoke-SelfTest {
 
     $nonRiskySamples = @(
         'docs/ai-assisted-development.md',
-        'docs/deferred.md',
+        'docs/tracking/README.md',
         'docs/test-specs/phase-11/second-family-reviewer.md',
         'samples/csharp-sample/Program.cs',
         'test-harness/src/function_baseline_replay.rs',

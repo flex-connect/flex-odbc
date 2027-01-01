@@ -11,26 +11,25 @@ it is what turns two generated snapshots into verdicts on the canonical items.
 
 The deterministic scan (`tools/backlog-dashboard/backlog_scan.py`) runs before
 stage 1 and writes `.local/queue/backlog-scan.json`. Read it first: it lists
-every open DEF, its linked tasks, and mechanical findings (stale links, missing
-archive entries, duplicate ids, stale Detail anchors, roadmap drift). The scan
-is evidence, not a verdict.
+every open DEF, its linked tasks, and mechanical findings (stale links,
+duplicate ids, roadmap drift). The scan is evidence, not a verdict.
 
 The canonical store is `docs/tracking/items/<YYYY-MM>/<id>.md`; the model and field
-reference are in `docs/tracking/README.md`. `docs/deferred/open.md` and
-`docs/deferred/archive/YYYY-MM.md` are generated views — never edit them by
-hand.
+reference are in `docs/tracking/README.md`. `docs/tracking/items.csv` is the
+generated view — never edit it by hand. The old deferred views are archived
+under `docs/archive/deferred/`.
 
 ## Stage 1 — cartographer
 
 Spawn the `backlog-cartographer` agent with a brief like:
 
-> Refresh `docs/deferred/backlog-map.md` against the current tree at
+> Refresh `docs/tracking/backlog-map.md` against the current tree at
 > `<commit>`. Read the scan report, `docs/tracking/items/`,
-> `docs/deferred/open.md`, the archive, `docs/roadmap.md`, the queue, and the
-> code each item touches. Cover every non-terminal item and every mechanical
-> scan finding. Report gaps and open questions.
+> `docs/roadmap.md`, the queue, and the code each item touches. Cover every
+> non-terminal item and every mechanical scan finding. Report gaps and open
+> questions.
 
-It writes only `docs/deferred/backlog-map.md`, judges no verdict, and does not
+It writes only `docs/tracking/backlog-map.md`, judges no verdict, and does not
 commit or build.
 
 ## Stage 2 — evaluator
@@ -39,15 +38,15 @@ After stage 1 returns, spawn the `backlog-evaluator` agent. Before it opens the
 map, it does the cold-read pass its definition requires; the adjudicated
 candidates belong in the review.
 
-> Read `docs/deferred/backlog-map.md` and the scan report, verify every
+> Read `docs/tracking/backlog-map.md` and the scan report, verify every
 > non-terminal item against the current code, design, and git history, and
-> write `docs/deferred/backlog-review.md`. For each item give a state,
+> write `docs/tracking/backlog-review.md`. For each item give a state,
 > Priority, Effort, a one-line rationale, and evidence (file:line, commit, PR,
-> or archive reference). Also re-verify every prior verdict in
+> or item reference). Also re-verify every prior verdict in
 > `docs/tracking/items/` and report its current state in a "Prior verdicts"
 > section; never drop or renumber an id.
 
-It writes only `docs/deferred/backlog-review.md`. Do not let it restate the map
+It writes only `docs/tracking/backlog-review.md`. Do not let it restate the map
 or propose rewrites the roadmap has deferred.
 
 ## Stage 3 — reconciliation
@@ -85,12 +84,12 @@ yourself (this is architect work, not an agent output).
    - `action`: required for every non-terminal item; for `deferred`,
      `accepted`, `blocked`, and `disputed` it is the trigger or the question;
      for an actionable `open` item it names the task.
-   - `summary`: the one-line condensed `- Needed:` text for
-     `docs/deferred/open.md` when the body's `- Needed:` is longer.
+   - `summary`: the one-line condensed `- Needed:` text when the body's
+     `- Needed:` is longer.
    - `updated`: the audit date.
    - Keep the body's `- Task:` and `- PR:` bullets; they are the durable links.
-   - New grooming findings (stale roadmap row, duplicate archive entry, missing
-     archive entry, stale Detail anchor, queue hygiene, and so on) become new
+   - New grooming findings (stale roadmap row, duplicate id, queue hygiene,
+     and so on) become new
      `G<n>` items with `kind: grooming`, the next unused id, and a body with
      `- Evidence:` and `- Smallest action:`.
    - Do not put `|` inside a frontmatter value.
@@ -101,11 +100,9 @@ yourself (this is architect work, not an agent output).
    - actionable `open`: add the task with `scripts/queue-control.ps1 -AddTask`
      (add-only, under `.local/audit-queue/`), then add or update the item's
      `- Task: <id>` bullet to match.
-   - `G` findings: fix the roadmap row, archive entry, or Detail anchor when
-     the fix is mechanical and inside the write surface; otherwise record the
-     action.
-   - Run `.\scripts\update-tracking.ps1` to regenerate `docs/tracking/items.csv`,
-     `docs/deferred/open.md`, and `docs/deferred/archive/*.md`.
+   - `G` findings: fix the roadmap row when the fix is mechanical and inside
+     the write surface; otherwise record the action.
+   - Run `.\scripts\update-tracking.ps1` to regenerate `docs/tracking/items.csv`.
 7. Commit the item edits and the regenerated views on the current audit branch,
    with a message naming the round and the counts; do not push. When run
    through `scripts/backlog-audit.ps1`, leave the change uncommitted: the
@@ -126,7 +123,7 @@ Before writing:
 2. Re-verify every prior verdict against the current tree, using the
    evaluator's **Prior verdicts** section as the first pass and spot-checking
    its evidence. Mark an item `resolved` only with evidence (the body has a
-   `- Resolved (` bullet and the item is absent from `docs/deferred/open.md`).
+   `- Resolved (` bullet and the item's state is `resolved`).
    If it still reproduces, carry it forward with refreshed evidence. If it no
    longer reproduces and no fix is visible, keep the id and record the check
    you ran.
@@ -146,7 +143,6 @@ the wrapper commits the allowlisted paths on the audit branch; it never pushes.
 - The agents never edit implementation, tests, specs, baselines, scripts,
   `.claude/`, or `.github/`.
 - The write surface is `docs/tracking/items/*/*.md`, `docs/tracking/items.csv`,
-  `docs/deferred/open.md`, `docs/deferred/archive/*.md`, `docs/deferred.md`,
   and `docs/roadmap.md`. Any other change fails the wrapper.
 - The queue is add-only: `scripts/queue-control.ps1 -AddTask` under
   `.local/audit-queue/`. Never modify or remove an existing task. Never queue a

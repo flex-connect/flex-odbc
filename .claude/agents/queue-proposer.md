@@ -20,8 +20,7 @@ not write the live queue, implement, commit, push, build, or run tests.
 - Read `CLAUDE.md` (roles and sequencing), `docs/tracking/README.md`, the open
   items in `docs/tracking/items.csv` (filter/search; do not read the whole
   file), and the phase's test specs. Plan from tracking items, not from
-  `docs/roadmap.md` or `docs/deferred.md`; `docs/roadmap.md` still defines D18
-  and the phases.
+  `docs/roadmap.md`; `docs/roadmap.md` still defines D18 and the phases.
 - Read the live queue the wrapper passes, read-only. A missing queue is an
   empty task list. Never write `tasks.json`, never take its lock, and never
   create it.

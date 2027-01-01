@@ -1,6 +1,6 @@
 # Offline guard: documentation consistency checks moved out of the Rust tier.
 #
-# Scans the developer docs, ADRs, deferred ledger, agent docs, and design-pattern
+# Scans the developer docs, ADRs, tracking items, agent docs, and design-pattern
 # findings for the assertions that previously read docs from Rust tests, and
 # scans Rust sources for direct doc-read patterns. Findings print as
 # `path:line: message` and exit 1; a clean run prints a one-line summary and
@@ -220,32 +220,42 @@ function Test-Identifier {
 }
 
 function Test-DeferredEntry {
-    param([string]$Root, [string]$Id, [string]$HeadingMustContain, [string]$BodyMustContain)
+    param([string]$Root, [string]$Id, [string]$BodyMustContain)
 
-    $archiveRel = 'docs/deferred/archive/2026-12.md'
-    $archive = Read-RepoText -Root $Root -Relative $archiveRel
-    if ($null -eq $archive) { return }
-    $lines = Get-TextLines $archive
-    $index = -1
-    for ($i = 0; $i -lt $lines.Count; $i++) {
-        if ($lines[$i].Contains($Id)) { $index = $i; break }
-    }
-    if ($index -lt 0) {
-        Add-Finding -File $archiveRel -Line 1 -Message ("entry {0} not found" -f $Id)
+    $month = $Id.Substring(4, 7)
+    $itemRel = "docs/tracking/items/$month/$Id.md"
+    $item = Read-RepoText -Root $Root -Relative $itemRel
+    if ($null -eq $item) { return }
+    $lines = Get-TextLines $item
+    if ($lines.Count -lt 3 -or $lines[0].Trim() -ne '---') {
+        Add-Finding -File $itemRel -Line 1 -Message ("entry {0} has no frontmatter" -f $Id)
         return
     }
-    if ($HeadingMustContain -and -not $lines[$index].Contains($HeadingMustContain)) {
-        Add-Finding -File $archiveRel -Line ($index + 1) -Message ('entry {0} heading must contain `{1}`' -f $Id, $HeadingMustContain)
+    $end = -1
+    for ($i = 1; $i -lt $lines.Count; $i++) {
+        if ($lines[$i].Trim() -eq '---') { $end = $i; break }
+    }
+    if ($end -lt 0) {
+        Add-Finding -File $itemRel -Line 1 -Message ("entry {0} has no closing frontmatter delimiter" -f $Id)
+        return
+    }
+    $state = ''
+    $statusText = ''
+    for ($i = 1; $i -lt $end; $i++) {
+        if ($lines[$i] -match '^state:\s*(.*)$') { $state = $Matches[1].Trim() }
+        if ($lines[$i] -match '^status_text:\s*(.*)$') { $statusText = $Matches[1].Trim() }
+    }
+    if ($state -ne 'resolved') {
+        Add-Finding -File $itemRel -Line 1 -Message ('entry {0} state must be resolved' -f $Id)
+    }
+    if (-not $statusText.StartsWith('resolved', [System.StringComparison]::OrdinalIgnoreCase)) {
+        Add-Finding -File $itemRel -Line 1 -Message ('entry {0} status_text must start with resolved' -f $Id)
     }
     if ($BodyMustContain) {
-        $entry = New-Object System.Text.StringBuilder
-        for ($j = $index + 1; $j -lt $lines.Count; $j++) {
-            if ($lines[$j].StartsWith('### ', [System.StringComparison]::Ordinal) -or
-                $lines[$j].StartsWith('## ', [System.StringComparison]::Ordinal)) { break }
-            [void]$entry.Append($lines[$j]).Append("`n")
-        }
-        if (-not $entry.ToString().Contains($BodyMustContain)) {
-            Add-Finding -File $archiveRel -Line ($index + 1) -Message ('entry {0} must contain `{1}`' -f $Id, $BodyMustContain)
+        $body = ''
+        if ($end + 1 -lt $lines.Count) { $body = ($lines[($end + 1)..($lines.Count - 1)] -join "`n") }
+        if (-not $body.Contains($BodyMustContain)) {
+            Add-Finding -File $itemRel -Line 1 -Message ('entry {0} must contain `{1}`' -f $Id, $BodyMustContain)
         }
     }
 }
@@ -327,44 +337,9 @@ function Test-DocConsistency {
         }
     }
 
-    # Deferred ledger entries.
-    $openRel = 'docs/deferred/open.md'
-    $open = Read-RepoText -Root $Root -Relative $openRel
-    if ($null -ne $open) {
-        if ($open.Contains('DEF-2026-12-18-server-sdk-router-adr')) {
-            Add-Finding -File $openRel -Line 1 -Message 'DEF-2026-12-18-server-sdk-router-adr must be removed'
-        }
-        if ($open.Contains('DEF-2026-12-18-gitattributes-normalize')) {
-            Add-Finding -File $openRel -Line 1 -Message 'DEF-2026-12-18-gitattributes-normalize must be removed'
-        }
-    }
-    Test-DeferredEntry -Root $Root -Id 'DEF-2026-12-18-server-sdk-router-adr' -HeadingMustContain 'resolved (' -BodyMustContain 'Resolved:'
-    Test-DeferredEntry -Root $Root -Id 'DEF-2026-12-18-gitattributes-normalize' -HeadingMustContain 'resolved' -BodyMustContain 'docs/agent-changes/gitattributes-agent-dir-normalize.md'
-    $archiveRel = 'docs/deferred/archive/2026-12.md'
-    $archive = Read-RepoText -Root $Root -Relative $archiveRel
-    if ($null -ne $archive) {
-        $lines = Get-TextLines $archive
-        $index = -1
-        for ($i = 0; $i -lt $lines.Count; $i++) {
-            if ($lines[$i].Contains('DEF-2026-12-18-server-sdk-router-adr')) { $index = $i; break }
-        }
-        if ($index -ge 0 -and $lines[$index].TrimEnd().EndsWith('open')) {
-            Add-Finding -File $archiveRel -Line ($index + 1) -Message 'DEF-2026-12-18-server-sdk-router-adr heading must be `resolved (...)`'
-        }
-    }
-    $deferredRel = 'docs/deferred.md'
-    $deferred = Read-RepoText -Root $Root -Relative $deferredRel
-    if ($null -ne $deferred) {
-        $found = $false
-        foreach ($line in (Get-TextLines $deferred)) {
-            if ($line.Contains('2026-12') -and $line.Contains('docs/deferred/archive/2026-12.md')) {
-                $found = $true
-            }
-        }
-        if (-not $found) {
-            Add-Finding -File $deferredRel -Line 1 -Message 'the 2026-12 archive index row is missing'
-        }
-    }
+    # Resolved tracking items.
+    Test-DeferredEntry -Root $Root -Id 'DEF-2026-12-18-server-sdk-router-adr' -BodyMustContain 'Resolved:'
+    Test-DeferredEntry -Root $Root -Id 'DEF-2026-12-18-gitattributes-normalize' -BodyMustContain 'docs/agent-changes/gitattributes-agent-dir-normalize.md'
 
     # AGENTS.md and CONTRIBUTING.md.
     $agentsRel = 'AGENTS.md'
@@ -641,19 +616,32 @@ function Invoke-SelfTest {
                 '',
                 'The gate runs `--local` and `--target mock --dll <path>` separately.'
             ) -join "`n"
-            'docs/deferred/open.md' = "# Open deferred items`n`nNothing open."
-            'docs/deferred/archive/2026-12.md' = @(
-                '# Archive 2026-12',
+            'docs/tracking/items/2026-12/DEF-2026-12-18-server-sdk-router-adr.md' = @(
+                '---',
+                'id: DEF-2026-12-18-server-sdk-router-adr',
+                'kind: def',
+                'state: resolved',
+                'status_text: resolved (2026-12-18)',
+                'title: Server SDK router',
+                'date: 2026-12-18',
+                'track: cross-cutting',
+                '---',
                 '',
-                '### DEF-2026-12-18-server-sdk-router-adr resolved (2026-12-18)',
-                '',
-                'Resolved: router landed.',
-                '',
-                '### DEF-2026-12-18-gitattributes-normalize resolved (2026-12-18)',
-                '',
-                'Resolved: see `docs/agent-changes/gitattributes-agent-dir-normalize.md`.'
+                '- Resolved: router landed.'
             ) -join "`n"
-            'docs/deferred.md' = "| 2026-12 | [archive](docs/deferred/archive/2026-12.md) |"
+            'docs/tracking/items/2026-12/DEF-2026-12-18-gitattributes-normalize.md' = @(
+                '---',
+                'id: DEF-2026-12-18-gitattributes-normalize',
+                'kind: def',
+                'state: resolved',
+                'status_text: resolved (2026-12-18)',
+                'title: Gitattributes normalize',
+                'date: 2026-12-18',
+                'track: tooling',
+                '---',
+                '',
+                '- Resolved: see `docs/agent-changes/gitattributes-agent-dir-normalize.md`.'
+            ) -join "`n"
             'docs/agent-changes/gitattributes-agent-dir-normalize.md' = @(
                 '# Gitattributes normalize draft',
                 '',
@@ -740,24 +728,54 @@ function Invoke-SelfTest {
         Assert-Case 'adr23-status' ($result.Code -eq 1 -and $result.Output -match '0023-server-sdk-router\.md:1: Status must stay') $result.Output
 
         $files = New-CleanFiles
-        $files['docs/deferred/open.md'] = "# Open`n`nDEF-2026-12-18-server-sdk-router-adr"
+        $files['docs/tracking/items/2026-12/DEF-2026-12-18-server-sdk-router-adr.md'] = @(
+            '---',
+            'id: DEF-2026-12-18-server-sdk-router-adr',
+            'kind: def',
+            'state: open',
+            'status_text: open (2026-12-18)',
+            'title: Server SDK router',
+            'date: 2026-12-18',
+            'track: cross-cutting',
+            '---',
+            '',
+            '- Resolved: x'
+        ) -join "`n"
         $result = Invoke-Check (New-CaseRepo $files)
-        Assert-Case 'deferred-open' ($result.Code -eq 1 -and $result.Output -match 'open\.md:1: DEF-2026-12-18-server-sdk-router-adr must be removed') $result.Output
+        Assert-Case 'deferred-item-state' ($result.Code -eq 1 -and
+            $result.Output -match 'entry DEF-2026-12-18-server-sdk-router-adr state must be resolved' -and
+            $result.Output -match 'entry DEF-2026-12-18-server-sdk-router-adr status_text must start with resolved') $result.Output
 
         $files = New-CleanFiles
-        $files['docs/deferred/archive/2026-12.md'] = "# Archive`n`n### DEF-2026-12-18-server-sdk-router-adr resolved (2026-12-18) open`n`nResolved: x"
+        $files['docs/tracking/items/2026-12/DEF-2026-12-18-server-sdk-router-adr.md'] = @(
+            '---',
+            'id: DEF-2026-12-18-server-sdk-router-adr',
+            'kind: def',
+            'state: resolved',
+            'status_text: resolved (2026-12-18)',
+            'title: Server SDK router',
+            'date: 2026-12-18',
+            'track: cross-cutting',
+            '---',
+            '',
+            'No bullet.'
+        ) -join "`n"
         $result = Invoke-Check (New-CaseRepo $files)
-        Assert-Case 'deferred-archive-heading' ($result.Code -eq 1 -and $result.Output -match 'heading must be') $result.Output
+        Assert-Case 'deferred-item-resolved' ($result.Code -eq 1 -and $result.Output -match 'must contain `Resolved:`') $result.Output
 
         $files = New-CleanFiles
-        $files['docs/deferred/archive/2026-12.md'] = "# Archive`n`n### DEF-2026-12-18-server-sdk-router-adr resolved (2026-12-18)`n`nNo bullet."
+        $files['docs/tracking/items/2026-12/DEF-2026-12-18-server-sdk-router-adr.md'] = "No frontmatter."
         $result = Invoke-Check (New-CaseRepo $files)
-        Assert-Case 'deferred-archive-resolved' ($result.Code -eq 1 -and $result.Output -match 'must contain `Resolved:`') $result.Output
+        Assert-Case 'deferred-item-no-frontmatter' ($result.Code -eq 1 -and $result.Output -match 'entry DEF-2026-12-18-server-sdk-router-adr has no frontmatter') $result.Output
 
         $files = New-CleanFiles
-        $files['docs/deferred.md'] = "Nothing here."
+        $files['docs/tracking/items/2026-12/DEF-2026-12-18-server-sdk-router-adr.md'] = @(
+            '---',
+            'id: DEF-2026-12-18-server-sdk-router-adr',
+            'state: resolved'
+        ) -join "`n"
         $result = Invoke-Check (New-CaseRepo $files)
-        Assert-Case 'deferred-index' ($result.Code -eq 1 -and $result.Output -match 'archive index row is missing') $result.Output
+        Assert-Case 'deferred-item-no-closing-delimiter' ($result.Code -eq 1 -and $result.Output -match 'entry DEF-2026-12-18-server-sdk-router-adr has no closing frontmatter delimiter') $result.Output
 
         $files = New-CleanFiles
         $files['AGENTS.md'] = "No pointer."
@@ -886,24 +904,21 @@ function Invoke-SelfTest {
         Assert-Case 'grpc-deployment-no-section' ($result.Code -eq 1 -and $result.Output -match 'grpc-deployment\.md:1: `## Server side` section not found') $result.Output
 
         $files = New-CleanFiles
-        $files['docs/deferred/open.md'] = "# Open`n`nDEF-2026-12-18-gitattributes-normalize"
-        $result = Invoke-Check (New-CaseRepo $files)
-        Assert-Case 'deferred-open-gitattributes' ($result.Code -eq 1 -and $result.Output -match 'open\.md:1: DEF-2026-12-18-gitattributes-normalize must be removed') $result.Output
-
-        $files = New-CleanFiles
-        $files['docs/deferred/archive/2026-12.md'] = @(
-            '# Archive 2026-12',
+        $files['docs/tracking/items/2026-12/DEF-2026-12-18-gitattributes-normalize.md'] = @(
+            '---',
+            'id: DEF-2026-12-18-gitattributes-normalize',
+            'kind: def',
+            'state: resolved',
+            'status_text: resolved (2026-12-18)',
+            'title: Gitattributes normalize',
+            'date: 2026-12-18',
+            'track: tooling',
+            '---',
             '',
-            '### DEF-2026-12-18-server-sdk-router-adr resolved (2026-12-18)',
-            '',
-            'Resolved: router landed.',
-            '',
-            '### DEF-2026-12-18-gitattributes-normalize resolved (2026-12-18)',
-            '',
-            'Resolved: normalization done.'
+            '- Resolved: normalization done.'
         ) -join "`n"
         $result = Invoke-Check (New-CaseRepo $files)
-        Assert-Case 'deferred-archive-gitattributes-doc' ($result.Code -eq 1 -and $result.Output -match 'entry DEF-2026-12-18-gitattributes-normalize must contain `docs/agent-changes/gitattributes-agent-dir-normalize\.md`') $result.Output
+        Assert-Case 'deferred-item-gitattributes-doc' ($result.Code -eq 1 -and $result.Output -match 'entry DEF-2026-12-18-gitattributes-normalize must contain `docs/agent-changes/gitattributes-agent-dir-normalize\.md`') $result.Output
 
         $files = New-CleanFiles
         $files['sdk/src/lib.rs'] = "fn docs() { let _ = path.join(`"docs/developer/sidecar-guide.md`"); }"

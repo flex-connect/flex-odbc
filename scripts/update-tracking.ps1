@@ -3,11 +3,9 @@
 Regenerate the tracking views from the canonical item store.
 
 .DESCRIPTION
-Reads `docs/tracking/items/<YYYY-MM>/*.md` and writes the generated views:
+Reads `docs/tracking/items/<YYYY-MM>/*.md` and writes the generated view:
 
-  * `docs/tracking/items.csv` — one line per item;
-  * `docs/deferred/open.md` — non-terminal DEF items in the condensed format;
-  * `docs/deferred/archive/YYYY-MM.md` — every DEF item, grouped by month.
+  * `docs/tracking/items.csv` — one line per item.
 
 Generated files are never edited by hand. Edit the item file, then run this
 script. `scripts/check-tracking.ps1` fails when a view is stale.

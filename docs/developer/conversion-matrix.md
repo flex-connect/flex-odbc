@@ -520,7 +520,7 @@ These are settled product decisions; the code above is audited against them.
 | --- | --- | --- | --- | --- |
 | D1 | Character SQL -> interval C | Character table, "All C interval types": trailing-field truncation `01S07`, leading-field precision loss `22015`, invalid interval `22018`; Interval Literals: unspecified leading precision 2, seconds precision 6, sign outside quotes | Implemented: parser states `01S07`/`22015`/`22018`; default leading precision 2, seconds 6, ARD override; implied leading precision 2 makes `INTERVAL '163' YEAR` an invalid literal (`22018`), matching the captured `get_data_interval_overflow` (golden and green) | **no deviation** — implemented by `sql-parameter-conversion-fixes`; the capture matches the reference |
 | D2 | Interval SQL -> interval C / other C targets | Interval pages: any same-class interval SQL type converts to any same-class interval C type; `01S07`/`22015` rows | Implemented: non-NULL interval SQL cell carried as canonical ODBC interval literal text in `Value.text` with the column's interval `type_code`, parsed with the same interval parser (`22018`/`22015`/`01S07`); no proto change; NULL succeeds | **no deviation** — implemented by `sql-parameter-conversion-fixes` |
-| D3 | Exact numeric SQL -> single-field interval C | Numeric table, single-field interval row: success, `01S07`, `22015`; footnote [c] admits the exact numeric SQL types | `HYC00` by policy (2026-12-15); multi-field `07006` | **policy-declined** — already recorded in `docs/deferred.md` (2026-12-15) |
+| D3 | Exact numeric SQL -> single-field interval C | Numeric table, single-field interval row: success, `01S07`, `22015`; footnote [c] admits the exact numeric SQL types | `HYC00` by policy (2026-12-15); multi-field `07006` | **policy-declined** — already recorded in `docs/tracking/items/` (2026-12-15) |
 | D4 | `SQL_C_BINARY` from non-binary SQL sources | Each source page defines the pair; the byte layout is driver-defined | Implemented canonical images | **no deviation**; `.claude/rules/odbc-behavior.md` still says `HYC00` — documentation inconsistency, see below |
 | D5 | NULL + `SQL_C_GUID` on a non-GUID source | NULL rule: `SQL_NULL_DATA` before conversion | `SQL_SUCCESS`/`SQL_NULL_DATA` | **capture deviation** — SQL Server returns `07006`; host follows the reference; already a `PENDING_REPLAY` entry |
 | D6 | `SQL_C_DEFAULT` over `SQL_WVARCHAR` | Default C types: `SQL_C_WCHAR` | `SQL_C_WCHAR` | **capture deviation** — SQL Server returns `SQL_C_CHAR`; host follows the reference; recorded |
@@ -531,7 +531,7 @@ These are settled product decisions; the code above is audited against them.
 | D11 | `SQL_C_NUMERIC` C source | Numeric table defines the numeric/character/bit/single-field-interval pairs | Implemented: character `ok/22001`; exact `ok/01S07; 22003`; approximate `ok`; bit `ok/22001; 22003`; single-field interval `HYC00`; multi-field/other `07006` | **no deviation** — landed PR #701; the single-field interval `HYC00` is the frozen policy (D3) |
 | D12 | `SQL_C_GUID` C source | GUID table defines the six character targets and `SQL_GUID` | Implemented: character `ok/22001` (`22018` unreachable); `SQL_GUID` `ok`; other `07006` | **no deviation** — landed PR #703; host-local unit tests |
 | D13 | Interval C source | Year-Month/Day-Time tables define character, same-class interval, and single-field exact numeric | Implemented: character `ok/22001`; single-field exact `ok/22003`; same-class interval `ok/22015`; multi-field exact and cross-class/other `07006` | **no deviation** — landed PR #712; the same-class interval target is host-local rendered text (no wire interval variant) |
-| D14 | Character SQL -> temporal C with malformed text | Character table: `22018` for "not a valid ...-value" | `22007` for text that is not a valid literal at all; `22018` for a valid literal of the wrong kind | **defer** — already recorded in the phase-2 Conflicts section and `docs/deferred.md`; the SQLGetData SQLSTATE table has its own `22007` invalid-datetime state |
+| D14 | Character SQL -> temporal C with malformed text | Character table: `22018` for "not a valid ...-value" | `22007` for text that is not a valid literal at all; `22018` for a valid literal of the wrong kind | **defer** — already recorded in the phase-2 Conflicts section and `docs/tracking/items/`; the SQLGetData SQLSTATE table has its own `22007` invalid-datetime state |
 | D15 | Cross-class interval C -> interval SQL | Year-Month and Day-Time tables are class-local, so a cross-class pair is undefined (`07006`); the frozen spec's `interval_cross_class_target_is_07006` expects it | `07006`; `check_pair` confines an interval source to its own class | **no deviation** — fixed PR #712; `interval_cross_class_target_is_07006` is green |
 
 D8, D10, D1, and D2 are implemented by `sql-parameter-conversion-fixes`
@@ -584,12 +584,12 @@ reference-conformant and are the replay basis for Matrix 2.
 (the `SQLGetData` bullet) still say `SQL_C_BINARY` accepts a binary source only
 and reports `HYC00` for another source family. The code, the phase-2
 `SQL_C_BINARY from non-binary sources` contract, and this matrix implement the
-canonical images. `docs/deferred.md` D56 (2026-12-14 doc-audit round 4) is
+canonical images. The D56 finding (2026-12-14 doc-audit round 4) is
 resolved; its fix removed the "deferred" wording but left this clause. The
 `7-rules-doc-sweep` task is merged (PR #502) and its proposal
 `docs/agent-changes/rules-doc-sweep.md` already replaces both clauses; only the
 apply to `.claude/rules/odbc-behavior.md` remains. This audit may not edit
-`.claude/`, so it reports a proposed `docs/deferred.md` entry rather than
+`.claude/`, so it reports a proposed `docs/tracking/items/<YYYY-MM>/<id>.md` entry rather than
 editing the rules.
 
 ## Replay plan

@@ -55,10 +55,10 @@ docs/                      documentation tree; audience index in docs/README.md
   adr/                     architecture decision records (historical)
   agent-changes/           applyable agent-rulebook and workflow change proposals and records
   architecture/            architecture audit ledger (agreed-findings.md), doc-code audit, gRPC spike
+  archive/                 archived historical docs, including the old deferred store (deferred/)
   assets/                  diagram assets used by docs
   compliance/              ODBC 3.5 compliance audit ledger (agreed-findings.md)
   concurrency/             concurrency and thread-safety audit ledger (agreed-findings.md)
-  deferred/                generated deferred-work views (open.md, archive/YYYY-MM.md)
   design-patterns/         module design-patterns audit ledger (agreed-findings.md)
   developer/               sidecar implementer guides (sidecar-guide, matrices, deployment, demos, static analysis)
   ffi/                     FFI/ABI and panic-safety audit ledger (agreed-findings.md)
@@ -456,7 +456,7 @@ run against the mock's `auth-*` modes and the in-process `ScriptedTransport`,
 real network, browser, message box, or certificate store. `--test-threads=1`
 is required because the seams and the
 gateway config are process-global. The mock OIDC server is that scripted
-transport rather than a local HTTPS listener (see `docs/deferred.md`).
+transport rather than a local HTTPS listener (see `docs/tracking/items/`).
 
 The gRPC end-to-end tier needs the server SDK and `rcgen`, which are built
 unconditionally: `test-harness/tests/grpc_conformance.rs` is part of the normal
@@ -481,7 +481,7 @@ cancel/`HY008`, configuration validation and redaction, and server flag
 parsing. The tests mint their TLS material at run time; no private key is
 checked in. Mutual TLS is implemented (client CA required when configured) but
 its end-to-end handshake path is not part of this minimal run; see
-`docs/deferred.md`. The minimal handshake path is the cross-language
+`docs/tracking/items/`. The minimal handshake path is the cross-language
 conformance bar for these SDKs; the full lifecycle, query, function-replay,
 and parameter matrix stays on the Rust in-process tier above.
 
@@ -796,7 +796,7 @@ sidecar from stage 2.
   marker-count mismatch is `07002`. The
   SDK unit tests cover the remaining `ColumnSize` truncation and
   `SQL_DEFAULT_PARAM`. The mock and all three samples parse and substitute
-  markers; see `docs/deferred.md`.
+  markers; see `docs/tracking/items/`.
 - `statement_num_result_cols` covers the host-local `SQLNumResultCols` contract:
   the IRD count after a successful select, 0 after a successful non-query,
   `HY010` before execute and after `SQLCloseCursor`/`SQLFreeStmt(SQL_CLOSE)`,
@@ -884,7 +884,7 @@ Documentation-only pull requests skip the heavy jobs. The always-running
 `changes` job diffs the base against `HEAD` on `pull_request` and `before`
 against `sha` on `push` to `main`, and sets `docs_only` only when every changed
 path is under `docs/` or ends in `.md`. Rust-read docs (the
-`Get-RustSurfaceDocs` list and `docs/deferred/archive/*`), and paths under
+`Get-RustSurfaceDocs` list) and paths under
 `.claude/`, `config/`, `scripts/`, and `.github/` always count as code even
 when they hold markdown;
 an all-zero `before`, a diff that cannot be computed, and any other path also
@@ -974,7 +974,7 @@ layers as the Rust sample:
 The query baselines under `test-data/expected/` are SQL Server
 captures. `query-baselines.json` is the machine oracle the tests read where
 the ODBC reference is silent or explicitly driver-defined; a capture that
-contradicts the reference is a documented deviation in `docs/deferred.md`, not
+contradicts the reference is a documented deviation in `docs/tracking/items/<YYYY-MM>/<id>.md`, not
 an expectation. It is `schemaVersion: 2`: each column carries the
 `SQLDescribeCol` metadata (`typeCode`, `columnSize`, `decimalDigits`,
 `nullable`), a JSON `null` cell is `SQL_NULL_DATA`, and a case may set
@@ -997,7 +997,7 @@ diagnostic records, and handle state for a cataloged call sequence. To add an
 expectation, add a scenario to
 `tools/sqlserver-baseline/Scenarios/<Domain>Scenarios.cs` and re-capture; never
 hand-edit the generated JSON. `Catalog.cs` fixes the baseline order. The JSON is
-validated in CI by `cargo test -p flex-odbc-test-harness`. `docs/deferred.md`
+validated in CI by `cargo test -p flex-odbc-test-harness`. `docs/tracking/items/`
 records known differences between the capture and the current host behavior.
 
 Baseline commands:

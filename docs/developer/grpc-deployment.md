@@ -333,7 +333,7 @@ SidecarLaunchSha256       = <64 hex characters>   # optional
   draws a new port, mints fresh material, and respawns, bounded by the deadline
   and the attempt cap. A bounded 2 s readiness settle covers a listener that
   has not finished its TLS startup; any other handshake failure is fatal. There
-  is no system-store fallback (the settle is recorded in `docs/deferred.md`).
+  is no system-store fallback (the settle is recorded in `docs/tracking/items/`).
 - **Stderr capture and redaction.** Immediately after the spawn, on every
   attempt (independent of `SidecarIdleTimeoutMs`), the launcher pins the host
   module and starts a stderr reader thread and a mirror thread. The reader

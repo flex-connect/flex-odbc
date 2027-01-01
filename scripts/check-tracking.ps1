@@ -11,12 +11,11 @@ Runs in the gate and in CI. The docs checks need only the repository:
   * every non-terminal item carries a verdict: Priority (`high`/`medium`/`low`),
     Effort (`S`/`M`/`L`), rationale, evidence, and an action or trigger;
   * item ids are unique and the file name matches the id;
-  * the generated views (`docs/tracking/items.csv`,
-    `docs/deferred/open.md`, `docs/deferred/archive/*.md`) match the store;
+  * the generated view (`docs/tracking/items.csv`) matches the store;
     run `.\scripts\update-tracking.ps1` after editing an item;
   * with `-BaselineRef`, every item id present at that ref is still present
     (the cumulative-ledger guard; before the migration it reads the legacy
-    archive, open.md, and backlog-audit.md).
+    deferred archive, open.md, and backlog-audit.md at that ref).
 
 When the local queue is available (`.local/queue/tasks.json` in the checkout
 or in the primary checkout of a linked worktree), the queue checks also run.

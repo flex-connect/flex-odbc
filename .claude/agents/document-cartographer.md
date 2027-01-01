@@ -20,7 +20,7 @@ Scope (current-facing):
   "superseded" markers.
 - `docs/roadmap.md` — ledger rows, phase status, counts, and queue/role
   mechanics.
-- `docs/deferred.md` — current deferrals and their stated reasons.
+- `docs/tracking/items/` — current deferrals and their stated reasons.
 - `docs/developer/conformance-matrix.md` and `docs/developer/odbc-support.md` —
   export lists, wide counts, and supported/unsupported tables.
 - `docs/developer/grpc-deployment.md`, `docs/developer/sidecar-guide.md`,
@@ -42,8 +42,8 @@ with a one-line reason.
 Method:
 - Inventory with `git ls-files` (PowerShell) or Glob. Search headings and
   tables before reading; never read a file over ~300 lines whole. Use Grep and
-  Read with offset and limit. `docs/deferred.md` and `docs/roadmap.md` are
-  large: search headings, current sections, and status/ledger tables.
+  Read with offset and limit. `docs/roadmap.md` is large: search headings,
+  current sections, and status/ledger tables.
 - Extract normative claims only, not every sentence. Claim kinds: counts
   (exports, wide, functions, phases), named files/modules/functions, config
   keys and defaults, lifecycle/transport/ownership statements, SQLSTATE

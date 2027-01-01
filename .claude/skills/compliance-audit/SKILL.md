@@ -179,7 +179,7 @@ Accepted bounded code findings are queued by default when the audit runs
 through `scripts/audit.ps1`; `-NoQueue` prints the commands instead. Each task
 is one area, one PR, with a non-empty `touches`. Never queue a disputed
 finding, a capture refresh, a protocol/ADR change, or a finding that touches
-`.claude/`. Record those in the deliverable and in `docs/deferred.md` where the
+`.claude/`. Record those in the deliverable and in `docs/tracking/items/<YYYY-MM>/<id>.md` where the
 normal convention applies.
 
 ## Guardrails
@@ -192,7 +192,7 @@ normal convention applies.
 - Commit `agreed-findings.md` at the end of the audit (Stage 3 step 6); never
   commit the two snapshots, and never push.
 - `.claude/` writes are guarded in queue tasks. If the audit needs an agent
-  definition updated, record it in `docs/deferred.md` and leave the edit to an
+  definition updated, record it in `docs/tracking/items/<YYYY-MM>/<id>.md` and leave the edit to an
   interactive session.
 - If the user asks only for a direct read of the code, stop after stage 2 and
   say so; stage 3 is for actionable findings.

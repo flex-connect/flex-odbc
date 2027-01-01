@@ -141,7 +141,7 @@ paths:
   SELECT), `-1` for a non-empty SELECT, `-1` for a successful direct non-query,
   and `0` for a prepared non-query executed by `SQLExecute`. A prepared searched
   DML whose reply omits the count therefore caches `0` where the reference
-  expects `-1` (recorded deviation, `docs/deferred.md`). A prepared but not
+  expects `-1` (recorded deviation, `docs/tracking/items/`). A prepared but not
   executed statement, a never-executed or failed execute, and a statement whose
   executed cursor was closed with `SQLCloseCursor` or `SQLFreeStmt(SQL_CLOSE)`,
   is `SQL_ERROR`/`HY010`; a stale

@@ -8,7 +8,7 @@
 //!
 //! The replay tier covers the capture scenarios whose outcome matches flex.
 //! This file pins the reference behavior the capture contradicts (the
-//! documented deviations in `docs/deferred.md`) plus the fixed-bookmark and
+//! documented deviations in `docs/tracking/items/`) plus the fixed-bookmark and
 //! truncation paths the replayed scenarios do not assert directly.
 
 use std::ffi::c_void;

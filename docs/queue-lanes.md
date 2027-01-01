@@ -136,7 +136,7 @@ grant, custom CA and proxy, cancel-during-connect) repeats the same split:
 
 - lane 2 — one docs/contract task per follow-up, which owns the ADR
   amendment, the frozen spec under `docs/test-specs/phase-8/`, the phase
-  README index, this file, and the `docs/deferred/open.md` entry;
+  README index, this file, and the `docs/tracking/items/<YYYY-MM>/<id>.md` entry;
 - lane 1 — the matching implementation task, which owns `proto/`, `sdk/`, the
   mock, and the samples and must not edit `docs/`;
 - the lane-1 task `depends_on` the lane-2 contract, so the contract is `done`
@@ -548,8 +548,7 @@ history, and the architect writes a verdict — Priority
 (`high`/`medium`/`low`), Effort (`S`/`M`/`L`), a one-line rationale, evidence,
 and an action or trigger — onto every non-terminal item in
 `docs/tracking/items/` and adds grooming findings (`G<n>`) as items. The write
-surface is `docs/tracking/items/*/*.md`, `docs/tracking/items.csv`,
-`docs/deferred/open.md`, `docs/deferred/archive/*.md`, `docs/deferred.md`, and
+surface is `docs/tracking/items/*/*.md`, `docs/tracking/items.csv`, and
 `docs/roadmap.md`; the
 queue is add-only through `scripts/queue-control.ps1 -AddTask`. The wrapper
 snapshots the write surface, runs `scripts/check-tracking.ps1 -RequireAllOpen`,
@@ -561,8 +560,9 @@ dashboard's **Groom** button runs the scan, then this script, and shows the
 status and log.
 
 `docs/tracking/items/<YYYY-MM>/<id>.md` is the canonical store; `docs/tracking/README.md`
-is the model. `docs/deferred/open.md` and `docs/deferred/archive/*.md`
-are generated views: edit the item, then run `.\scripts\update-tracking.ps1`.
+is the model. `docs/tracking/items.csv` is the generated view: edit the item,
+then run `.\scripts\update-tracking.ps1`. The old deferred views are archived
+under `docs/archive/deferred/`.
 `scripts/check-tracking.ps1` enforces the store and view invariants in the
 gate and CI: prior ids preserved (`-BaselineRef`), valid verdicts and
 Priority/Effort on every non-terminal item, generated views current, and the
@@ -574,7 +574,6 @@ The handoff gate passes `-TaskId` for the current queue task, so live-queue
 and merged-PR checks cover only the items that task owns or changed. Unrelated
 rows closed by another lane or PR do not fail that task's gate. CI on `main`
 keeps the full docs check.
-`scripts/check-backlog.ps1` keeps the deferred-view consistency checks.
 
 ```powershell
 .\scripts\backlog-audit.ps1
@@ -584,9 +583,6 @@ keeps the full docs check.
 .\scripts\check-tracking.ps1
 .\scripts\check-tracking.ps1 -SkipQueue
 .\scripts\check-tracking.ps1 -SelfTest
-.\scripts\check-backlog.ps1
-.\scripts\check-backlog.ps1 -SkipQueue
-.\scripts\check-backlog.ps1 -SelfTest
 ```
 
 ### Queue monitor
@@ -1458,8 +1454,9 @@ event instead of spawning another child.
 - `skip` — keep the task blocked, set `last_error` to `triage skip: <reason>`,
   and record the verdict. A skipped task does not satisfy dependents.
 - `defer` — leave it blocked, record `triage defer: <reason>`, and print a
-  ready-to-paste `docs/deferred/open.md` entry (title, body, rationale) to stdout
-  and the attempt log. The runner does not edit `docs/deferred/open.md`.
+  ready-to-paste `docs/tracking/items/<YYYY-MM>/<id>.md` entry (title, body,
+  rationale) to stdout and the attempt log. The runner does not edit
+  `docs/tracking/items/`.
 - `escalate` — leave it blocked, record the verdict, and print an operator
   note. The lane keeps running on the other queued tasks; the escalated task
   stays blocked until an operator unblocks it with `-Unblock <id>`. An

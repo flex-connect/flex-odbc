@@ -10,7 +10,7 @@
 //! These tests pin the host-owned argument rules and APD/IPD state. The
 //! execution half — the APD snapshot, C-to-SQL conversion, and the wire
 //! `Parameter` entries — is covered in `statement_parameter_execution.rs`.
-//! The SQL Server capture of the functions is recorded in `docs/deferred.md`.
+//! The SQL Server capture of the functions is recorded in `docs/tracking/items/`.
 
 use flex_odbc::odbc::convert::types::{
     SQL_C_SLONG, SQL_INTEGER, SQL_TIME, SQL_TIMESTAMP, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP,

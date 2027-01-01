@@ -1,6 +1,6 @@
 # Tracking
 
-One canonical item store, generated views, and transient inlets.
+One canonical item store, a generated view, and transient inlets.
 
 ## Model
 
@@ -14,9 +14,9 @@ One canonical item store, generated views, and transient inlets.
   The item carries its state, verdict, and links. Git is the store; no external
   service is required to read or edit it.
 - **Views** are generated from the items and never edited by hand:
-  `docs/tracking/items.csv` (one line per item), `docs/deferred/open.md`
-  (non-terminal DEF items), and `docs/deferred/archive/YYYY-MM.md` (every DEF
-  item, grouped by month).
+  `docs/tracking/items.csv` (one line per item). The old deferred views
+  (`docs/deferred/open.md` and `docs/deferred/archive/YYYY-MM.md`) are
+  archived under `docs/archive/deferred/` and no longer generated.
 - **Sprint views** are transient: a dated plan under `.local/plans/` (for
   example the PT table) selects items for a wave. It is not tracked and never
   owns state.
@@ -46,8 +46,8 @@ effort: S
 rationale: one line
 evidence: `path:line`, ...
 action: what to do, or the trigger that reopens the decision
-summary: one-line condensed Needed for docs/deferred/open.md
-source: docs/deferred/archive/2026-12.md
+summary: one-line condensed Needed for the item
+source: operator note
 updated: 2026-12-27
 ---
 
@@ -71,7 +71,7 @@ Fields:
 - `state` (required): `open`, `pending`, `doing`, `deferred`, `blocked`,
   `disputed`, `accepted`, `resolved`, or `wontfix`. `resolved` and `wontfix`
   are terminal.
-- `status_text` (optional): the exact trailing text of the archive heading
+- `status_text` (optional): the human-readable status line
   (for example `resolved (2026-12-24, won't-do)`). It must agree with `state`:
   terminal states start with `resolved`/`implemented`/`superseded`/`retired`,
   `accepted` starts with `accepted`, and active states start with `open`.
@@ -84,9 +84,8 @@ Fields:
 - `priority` (`high`/`medium`/`low`), `effort` (`S`/`M`/`L`), `rationale`,
   `evidence`, `action`: the verdict. Every non-terminal item must carry all
   five. Terminal items may omit them.
-- `summary` (optional): the condensed `- Needed:` line for
-  `docs/deferred/open.md`; when omitted the generator uses the body's
-  `- Needed:` bullet.
+- `summary` (optional): the condensed `- Needed:` line; when omitted the
+  body's `- Needed:` bullet is used.
 - `source` (optional): the inlet that proposed the item.
 - `plan` (optional): the transient sprint/plan id that selects the item.
 - `updated` (optional): last edit date.
@@ -107,14 +106,14 @@ highest priority among the parent and its children.
 ## Workflow
 
 1. Edit or add an item under `docs/tracking/items/<YYYY-MM>/`.
-2. Run `.\scripts\update-tracking.ps1` to regenerate the views.
+2. Run `.\scripts\update-tracking.ps1` to regenerate the view.
 3. Run `.\scripts\check-tracking.ps1` (or `-SkipQueue` without a local queue).
-4. Commit the item and the regenerated views together.
+4. Commit the item and the regenerated view together.
 
 Close an item in the same PR that completes its linked task: set `state` to
 `resolved` or `wontfix`, update `status_text` (for example
 `resolved (2026-12-27, task <id>)`), add a `- Resolved (...)` bullet to the
-body, and regenerate the views. A grouped task closes its parent item and every
+body, and regenerate the view. A grouped task closes its parent item and every
 item in its `closes` array. The queue runner records the `- PR: #NNNN` link
 (and `PR #NNNN` in `status_text`) in the closed items after it opens the PR,
 because the PR number does not exist when the architect closes the items.

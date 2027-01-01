@@ -2818,14 +2818,14 @@ function Invoke-ToolingSelfTests {
         & git -C $subsumedRepo config user.name 'selftest'
         & git -C $subsumedRepo config user.email 'selftest@example.invalid'
         & git -C $subsumedRepo config core.autocrlf false
-        New-Item -ItemType Directory -Path (Join-Path $subsumedRepo 'docs/deferred') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $subsumedRepo 'docs/tracking/items/2026-12') -Force | Out-Null
         $subsumedBase = @(
             '# Deferred',
             '- Task: old-task',
             '- Needed: old text'
         ) -join "`n"
-        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/deferred/open.md') -Value $subsumedBase -Encoding utf8
-        & git -C $subsumedRepo add -- 'docs/deferred/open.md'
+        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md') -Value $subsumedBase -Encoding utf8
+        & git -C $subsumedRepo add -- 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md'
         & git -C $subsumedRepo commit -q -m 'base'
         & git -C $subsumedRepo remote add origin $subsumedRemote
         & git -C $subsumedRepo push --quiet -u origin HEAD:main
@@ -2841,8 +2841,8 @@ function Invoke-ToolingSelfTests {
             '# Deferred',
             '- Needed: raise or redesign the record cap if a real application needs every per-row detail'
         ) -join "`n"
-        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/deferred/open.md') -Value $subsumedDocs -Encoding utf8
-        & git -C $subsumedRepo add -- 'docs/deferred/open.md'
+        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md') -Value $subsumedDocs -Encoding utf8
+        & git -C $subsumedRepo add -- 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md'
         & git -C $subsumedRepo commit -q -m 'Docs: drop stale task link on entry'
         $subsumedDocsSha = ((& git -C $subsumedRepo rev-parse HEAD) | Select-Object -First 1).Trim()
         Set-Content -LiteralPath (Join-Path $subsumedRepo 'impl.txt') -Value 'impl' -Encoding utf8
@@ -2871,8 +2871,8 @@ function Invoke-ToolingSelfTests {
             '# Deferred',
             '- Needed: raise or redesign the record cap if a real application needs every per-row detail (follow-up)'
         ) -join "`n"
-        Set-Content -LiteralPath (Join-Path $subsumedOther 'docs/deferred/open.md') -Value $subsumedUpstream -Encoding utf8
-        & git -C $subsumedOther add -- 'docs/deferred/open.md'
+        Set-Content -LiteralPath (Join-Path $subsumedOther 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md') -Value $subsumedUpstream -Encoding utf8
+        & git -C $subsumedOther add -- 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md'
         & git -C $subsumedOther commit -q -m 'Docs: drop stale task link and extend follow-up'
         & git -C $subsumedOther push --quiet origin main
         Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git push main advance failed'
@@ -2890,8 +2890,8 @@ function Invoke-ToolingSelfTests {
             '# Deferred',
             '- Needed: raise'
         ) -join "`n"
-        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/deferred/open.md') -Value $subsumedShortDoc -Encoding utf8
-        & git -C $subsumedRepo add -- 'docs/deferred/open.md'
+        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md') -Value $subsumedShortDoc -Encoding utf8
+        & git -C $subsumedRepo add -- 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md'
         & git -C $subsumedRepo commit -q -m 'short prefix commit'
         $subsumedShortPrefix = ((& git -C $subsumedRepo rev-parse HEAD) | Select-Object -First 1).Trim()
         Assert-TlTrue (-not (Test-CommitUpstreamSubsumed $subsumedShortPrefix)) 'replay-upstream-subsumed' 'a short prefix line is not upstream-subsumed'
@@ -2905,10 +2905,10 @@ function Invoke-ToolingSelfTests {
             '',
             '| Month | Archive |',
             '|---|---|',
-            '| 2026-12 | `docs/deferred/archive/2026-12.md` |'
+            '| 2026-12 | `docs/tracking/items.csv` |'
         ) -join "`n"
-        Set-Content -LiteralPath (Join-Path $subsumedOther 'docs/deferred.md') -Value $rowUpstream -Encoding utf8
-        & git -C $subsumedOther add -- 'docs/deferred.md'
+        Set-Content -LiteralPath (Join-Path $subsumedOther 'docs/tracking/README.md') -Value $rowUpstream -Encoding utf8
+        & git -C $subsumedOther add -- 'docs/tracking/README.md'
         & git -C $subsumedOther commit -q -m 'Docs: drop the archive index Items column'
         & git -C $subsumedOther push --quiet origin main
         Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git push main row rewrite failed'
@@ -2920,22 +2920,22 @@ function Invoke-ToolingSelfTests {
             '',
             '| Month | Archive | Items |',
             '|---|---|---|',
-            '| 2026-12 | `docs/deferred/archive/2026-12.md` | 393 |'
+            '| 2026-12 | `docs/tracking/items.csv` | 393 |'
         ) -join "`n"
         $rowEdited = @(
             '# Deferred work',
             '',
             '| Month | Archive | Items |',
             '|---|---|---|',
-            '| 2026-12 | `docs/deferred/archive/2026-12.md` | 392 |'
+            '| 2026-12 | `docs/tracking/items.csv` | 392 |'
         ) -join "`n"
         & git -C $subsumedRepo checkout -q -B feat/rewritten-row $subsumedOriginalMain
         Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git checkout -B feat/rewritten-row failed'
-        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/deferred.md') -Value $rowOriginal -Encoding utf8
-        & git -C $subsumedRepo add -- 'docs/deferred.md'
+        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/tracking/README.md') -Value $rowOriginal -Encoding utf8
+        & git -C $subsumedRepo add -- 'docs/tracking/README.md'
         & git -C $subsumedRepo commit -q -m 'index base'
-        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/deferred.md') -Value $rowEdited -Encoding utf8
-        & git -C $subsumedRepo add -- 'docs/deferred.md'
+        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/tracking/README.md') -Value $rowEdited -Encoding utf8
+        & git -C $subsumedRepo add -- 'docs/tracking/README.md'
         & git -C $subsumedRepo commit -q -m 'docs(deferred): keep the pinned 2026-12 archive index count at 392'
         $rowCommit = ((& git -C $subsumedRepo rev-parse HEAD) | Select-Object -First 1).Trim()
         $script:RepoRoot = $subsumedRepo
@@ -2950,8 +2950,8 @@ function Invoke-ToolingSelfTests {
             '- Task: old-task',
             '- Needed: raise or redesign the record cap if a real application needs every per-row detail (follow-up) extra'
         ) -join "`n"
-        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/deferred/open.md') -Value $unrelatedDoc -Encoding utf8
-        & git -C $subsumedRepo add -- 'docs/deferred/open.md'
+        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md') -Value $unrelatedDoc -Encoding utf8
+        & git -C $subsumedRepo add -- 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md'
         & git -C $subsumedRepo commit -q -m 'unrelated prefix commit'
         $unrelatedPrefix = ((& git -C $subsumedRepo rev-parse HEAD) | Select-Object -First 1).Trim()
         Assert-TlTrue (-not (Test-CommitUpstreamSubsumed $unrelatedPrefix)) 'replay-upstream-subsumed' 'a main line prefixing only the added line is not upstream-subsumed'
@@ -2960,8 +2960,8 @@ function Invoke-ToolingSelfTests {
         # upstream-subsumed.
         & git -C $subsumedRepo checkout -q -B merge-side $subsumedOriginalMain
         Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git checkout -B merge-side failed'
-        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/deferred/open.md') -Value $subsumedUpstream -Encoding utf8
-        & git -C $subsumedRepo add -- 'docs/deferred/open.md'
+        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md') -Value $subsumedUpstream -Encoding utf8
+        & git -C $subsumedRepo add -- 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md'
         & git -C $subsumedRepo commit -q -m 'upstream docs rewrite on side'
         & git -C $subsumedRepo checkout -q -B merge-topic $subsumedOriginalMain
         Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git checkout -B merge-topic failed'
@@ -4082,13 +4082,13 @@ function Invoke-ToolingSelfTests {
     $scriptsReadmePlan = Get-TriageGatePlan @('scripts/gate.ps1', 'README.md')
     Assert-TlEqual ([string]$scriptsReadmePlan.Kind) 'full' 'triage-gate-scope' 'scripts with root markdown is full'
 
-    $scriptsRustDocPlan = Get-TriageGatePlan @('scripts/gate.ps1', 'docs/deferred/open.md')
+    $scriptsRustDocPlan = Get-TriageGatePlan @('scripts/gate.ps1', 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md')
     Assert-TlEqual ([string]$scriptsRustDocPlan.Kind) 'scripts' 'triage-gate-scope' 'scripts with a docs-only doc is scripts'
 
     $scriptsSdkPlan = Get-TriageGatePlan @('scripts/gate.ps1', 'sdk/src/lib.rs')
     Assert-TlEqual ([string]$scriptsSdkPlan.Kind) 'full' 'triage-gate-scope' 'scripts with a driver path is full'
 
-    $rustDocPlan = Get-TriageGatePlan @('docs/deferred/open.md')
+    $rustDocPlan = Get-TriageGatePlan @('docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md')
     Assert-TlEqual ([string]$rustDocPlan.Kind) 'docs' 'triage-gate-scope' 'a formerly Rust-read doc is docs-only'
 
     $gitattributesPlan = Get-TriageGatePlan @('docs/agent-changes/gitattributes-agent-dir-normalize.md')

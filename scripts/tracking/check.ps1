@@ -502,10 +502,10 @@ track: odbc
 
         # --- stale-view ------------------------------------------------------
         Update-Views
-        $openPath = Join-Path $repo 'docs\deferred\open.md'
-        [System.IO.File]::AppendAllText($openPath, "`nstale`n")
+        $csvPath = Join-Path $repo 'docs\tracking\items.csv'
+        [System.IO.File]::AppendAllText($csvPath, "`nstale`n")
         $result = Invoke-TrackingCheck -RepoRoot $repo -QueuePath $queuePath -SkipQueue $true -RequireAllOpen $false -BaselineRef ''
-        Assert-TrackingTrue (@($result.Errors | Where-Object { $_ -match 'stale generated view: docs/deferred/open.md' }).Count -eq 1) 'stale-view' 'a stale generated view is an error'
+        Assert-TrackingTrue (@($result.Errors | Where-Object { $_ -match 'stale generated view: docs/tracking/items.csv' }).Count -eq 1) 'stale-view' 'a stale generated view is an error'
         Write-Host 'PASS stale-view'
         Update-Views
 
