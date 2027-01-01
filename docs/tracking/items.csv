@@ -28,7 +28,7 @@ S10,issue,resolved,security,high,S,2026-12-27,"A gRPC `DeadlineExceeded` maps to
 W23,issue,resolved,workflow,high,L,2026-12-27,workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift,,#1076,"PT-06, PT-21",2026-12-31
 CI4,issue,resolved,ci,medium,S,2026-12-31,gate.ps1 never runs check-fixture-freeze.ps1,CI1,#1187,,2026-12-31
 CI5,issue,resolved,ci,medium,S,2026-12-31,Four CI jobs lack timeout-minutes,CI1,#1187,,2026-12-31
-DOC-2026-12-31-docs-cleanup,issue,resolved,docs,medium,L,2026-12-31,"docs/ cleanup campaign: archive roadmap and deferred, consolidate top-level docs, link Rust to specific ADRs",,,,2027-01-01
+DOC-2026-12-31-docs-cleanup,issue,resolved,docs,medium,L,2026-12-31,"docs/ cleanup campaign: archive roadmap and deferred, consolidate top-level docs, link Rust to specific ADRs",,#1221,,2027-01-01
 FL3,issue,resolved,flaky-tests,medium,S,2026-12-31,Flaky cancel_during_exec_direct times out waiting for the mock to report request exec_direct,,,,2026-12-31
 W43,issue,resolved,workflow,medium,M,2026-12-31,doc-consistency assertions live in the Rust test tier and read agent/developer markdown as test data,,#1206,,2027-01-01
 W40,issue,resolved,workflow,medium,S,2026-12-30,queue-monitor wakes every 60 seconds and re-reads refill-strategy.md on every refill pass; backlog-dashboard wrapper cannot choose its bind host,,,,2026-12-30
