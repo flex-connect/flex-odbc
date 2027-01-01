@@ -108,7 +108,7 @@ not write the live queue, implement, commit, push, build, or run tests.
   `touches`. The lane runs headless (`claude -p`), which cannot approve the
   harness's sensitive-path prompt, so the task could never complete. If a
   `.claude/` change is required, record the exact intended text in the task's
-  `notes` (or a `docs/agent-changes/` file) and do not emit a lane task for it.
+  `notes` and do not emit a lane task for it.
 - Never change `queue` or `branch` for a task whose status is not pending:
   keep its recorded lane and branch so an in-flight claim is not reassigned.
 - Never resurrect a `done` task and never propose deleting a `blocked` one.

@@ -1,7 +1,7 @@
 # SQLSetPos positioning rule — applyable proposal
 
 - Target: `.claude/rules/odbc-behavior.md`, the `SQLSetPos` bullet.
-- Status: proposed 2026-12-22 by task `sqlsetpos-positioning`.
+- Status: applied.
 - Contract: ADR 0010 decisions 13 and 15 and the SQLSetPos/SQLGetData
   references. Spec: `docs/test-specs/phase-9/sqlsetpos-positioning.md`. Host
   change: `sdk/src/odbc/ffi/statement/fetch.rs` and

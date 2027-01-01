@@ -33,8 +33,9 @@ paths:
   `auth_config = 35`, `get_special_columns = 36`, `refresh_auth = 37`,
   `set_attribute = 38`, `get_attribute = 39`, `free_cursor = 40`,
   `more_results = 41`, the capability-gated `set_pos = 42`, the setup engine's
-  capability-gated `enumerate = 43`, the capability-gated `browse_connect =
-  47`, the statement
+  capability-gated `enumerate = 43`, the capability-gated `get_type_info = 44`,
+  the capability-gated `end_tran = 45`, the capability-gated `bulk = 46`, the
+  capability-gated `browse_connect = 47`, the statement
   entries `prepare = 18`, `execute = 19`, `exec_direct = 20`, `fetch = 21`, and
   `free_stmt = 22`, and the out-of-band `cancel = 30` control entry. The host
   sends every envelope entry today: the lifecycle
@@ -42,10 +43,17 @@ paths:
   `disconnect`, `get_info`, the catalog requests, `describe_param`, the auth
   exchange (`auth_config`, `refresh_auth`), the attribute pass-through
   (`set_attribute`, `get_attribute`), `free_cursor`, `more_results`, `set_pos`
-  (only when the sidecar advertised `supports_set_pos`; `SQL_POSITION` never
-  crosses the wire), `enumerate` (only from the setup engine's explicit
-  probe, when the sidecar advertised `supports_enumeration`), and
-  `browse_connect` (only when the sidecar advertised
+  (only when the sidecar advertised `supports_set_pos`; a plain `SQL_POSITION`
+  with `SQL_LOCK_NO_CHANGE` stays host-local, while a lock-changing
+  `SQL_POSITION` with `SQL_LOCK_EXCLUSIVE` or `SQL_LOCK_UNLOCK` crosses as
+  `SET_POS_OPERATION_POSITION`), `enumerate` (only from the setup engine's
+  explicit probe, when the sidecar advertised `supports_enumeration`),
+  `get_type_info` (only when the sidecar advertised `supports_type_info`),
+  `end_tran` (only when the sidecar advertised `supports_transactions` and the
+  host autocommit mirror is not `On`), `bulk` (only when the sidecar advertised
+  `supports_bulk_operations` with `supports_static_cursor`; writes also need
+  `supports_set_pos`, by-bookmark operations also need `supports_bookmarks`),
+  and `browse_connect` (only when the sidecar advertised
   `supports_browse_connect`).
   The catalog requests (`GetTablesRequest` through
   `GetSpecialColumnsRequest`) carry their filter strings as
@@ -53,7 +61,11 @@ paths:
   pointer from a valid zero-length filter, plus `max_rows` and `max_bytes` for
   the first page;
   the reply is the existing `OperationResponse` `Result`/`Page` and later pages
-  use `fetch`. `DescribeParamRequest` names the statement and a 1-based
+  use `fetch`. `GetTypeInfoRequest { connection_id, statement_id, data_type,
+  max_rows, max_bytes }` carries the application's `DataType` unchanged (the
+  host does not apply `is_valid_sql_type` on this path); its reply is the
+  existing `OperationResponse` `Result`/`Page` and later pages use `fetch`.
+  `DescribeParamRequest` names the statement and a 1-based
   parameter number; the reply is `describe_param = 13` carrying
   `success`/`sql_state`/`error_message` and, on success, one
   `ParameterMetadata { data_type, column_size, decimal_digits, nullable }`. The
@@ -90,22 +102,45 @@ paths:
   `OperationResponse` in which a result set carries `result` plus its first
   bounded `page`, a row-count-only result carries `affected_rows` (or
   `affected_rows_unavailable`) with no result or page, and `status = NO_DATA`
-  means the batch is exhausted. The response
+  means the batch is exhausted. `EndTranRequest { connection_id, operation }`
+  carries `EndTranOperation` `END_TRAN_OPERATION_UNSPECIFIED = 0`,
+  `END_TRAN_OPERATION_COMMIT = 1`, `END_TRAN_OPERATION_ROLLBACK = 2`; the reply
+  is an `OperationResponse`. `BulkRequest { connection_id, statement_id,
+  operation, repeated BulkRow rows }` carries `BulkOperation`
+  `BULK_OPERATION_ADD`/`UPDATE_BY_BOOKMARK`/`DELETE_BY_BOOKMARK`/
+  `FETCH_BY_BOOKMARK`/`REFRESH_ROWS`/`UPDATE_ROWS`/`DELETE_ROWS` and `BulkRow
+  { bookmark, row_number, values }` (bookmark the 1-based snapshot position for
+  by-bookmark operations, row_number the 1-based absolute snapshot row for
+  multirow `SQLSetPos`, values the bound column values for
+  ADD/UPDATE_BY_BOOKMARK/UPDATE_ROWS); the reply is an `OperationResponse` with
+  `bulk_rows = 14` as `repeated BulkRowResult { success, sql_state,
+  error_message, diagnostics, row, bookmark }` in request order. The response
   carries `hello = 10`, `operation = 11`, `get_info = 12`,
   `describe_param = 13`, `auth_config = 14`, `refresh_auth = 15`,
   `attribute = 16`, `enumerate = 17`, `browse_connect = 18`, and `cancel = 30`.
+  `HelloResponse.get_info_values = 21` is `repeated GetInfoValue { uint32
+  info_type = 1; oneof value { string text = 2; uint64 number = 3; } }`;
+  `info_type` is the numeric ODBC InfoType id and the oneof arm is required
+  (`text: ""` and `number: 0` are valid).
+  `BrowseConnectRequest { connection_id, in_connection_string, auth }` and
+  `BrowseConnectResponse { success, sql_state, error_message, complete,
+  out_connection_string, diagnostics }` carry the browse sequence (`auth = 3`
+  is authoritative when present). `CancelRequest { target_request_id }` and
+  `CancelResponse { target_request_id, accepted, success, sql_state,
+  error_message }` carry the out-of-band cancel.
   `OperationResponse.result` carries `Result`/`Column`
   metadata and `OperationResponse.page` carries a bounded `Page`/`Row`/`Cell`
   batch with `has_more`. A `Cell` is `{ null = 1; reserved 2, 3; value = 4 }`:
   `null` is explicit, and a non-NULL cell carries a typed `Value` (integer,
-  decimal, double, bit, text, timestamp, or binary). The variant must belong to
+  decimal, double, bit, text, timestamp, date, time, or binary). The variant must belong to
   the SQL type family named by the column's `type_code`; a mismatch or malformed
   value is a protocol error (`SQL_ERROR`/`HY000`). Fields 2 (`indicator`) and 3
   (raw bytes) are reserved; field 3 must not be reused because `bytes` and a
   nested message share wire type 2, so an old decoder could silently read a
   typed value as text. Bulk reads are host-driven: every page-carrying request
   (`ExecuteRequest`, `ExecDirectRequest`, `FetchRequest`, `MoreResultsRequest`,
-  and the ten catalog requests) carries `max_rows` and `max_bytes`; the host
+  `GetTypeInfoRequest`, and the ten catalog requests) carries `max_rows` and
+  `max_bytes`; the host
   sends `max_rows = clamp(max(SQL_ATTR_ROW_ARRAY_SIZE, PAGE_SIZE), 1,
   PROTOCOL_MAX_ROWS)` (`PAGE_SIZE` 500 in `sdk/src/odbc/mod.rs`) and
   `max_bytes = HOST_PAGE_BYTES` (4,194,304), and a page is requested only when
@@ -169,10 +204,10 @@ paths:
   stdout.
 - The schema is the flat `proto/*.proto` set: `driver.proto` holds the
   versioned envelope and the other files hold domain messages (env, connection,
-  statement, result, page, row), all in package `dev.flexconnect.odbc`. Every
-  implementation generates its bindings at build time and none are checked in:
-  Rust via `crates/flex-odbc-proto/build.rs`, C# via `Grpc.Tools`, Java via
-  `protobuf-maven-plugin`.
+  statement, result, page, row, auth, diagnostic), all in package
+  `dev.flexconnect.odbc`. Every implementation generates its bindings at build
+  time and none are checked in: Rust via `crates/flex-odbc-proto/build.rs`, C#
+  via `Grpc.Tools`, Java via `protobuf-maven-plugin`.
 - Run the proto schema compatibility guard with
   `PROTO_COMPAT_BASE=main; cargo test -q -p flex-odbc-proto --test schema_compat`.
   The gate sets `PROTO_COMPAT_BASE` to the merge base and CI sets `origin/main`;

@@ -53,8 +53,7 @@ config/setup-schema.json   setup dialog schema staged beside the driver
 docs/                      documentation tree; audience index in docs/README.md
   README.md                documentation index by audience
   adr/                     architecture decision records (historical)
-  agent-changes/           applyable agent-rulebook and workflow change proposals and records
-  archive/                 archived historical docs: old deferred store (deferred/), roadmap, gRPC spike, review playbook, spec-precedence audit, and historical plans (ipc-spine, odbcinst-config, setup-dialog)
+  archive/                 archived historical docs: old deferred store (deferred/), roadmap, gRPC spike, review playbook, spec-precedence audit, agent-changes, and historical plans (ipc-spine, odbcinst-config, setup-dialog)
   assets/                  diagram assets used by docs
   audits/                  cumulative audit ledgers, one per domain (see audits/README.md)
   <domain>/                git-ignored audit snapshots (*-map.md, *-review.md) stay in their domain folders

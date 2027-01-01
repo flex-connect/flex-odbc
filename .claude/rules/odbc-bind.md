@@ -72,9 +72,14 @@ paths:
   at bind time. A `ParameterNumber` below
   1 is `07009`. `SQL_PARAM_INPUT`, `SQL_PARAM_INPUT_OUTPUT`, and
   `SQL_PARAM_OUTPUT` are implemented (ADR 0004); the ODBC 3.8 streamed kinds
-  (the Windows SDK values 8 and 16) bind (`SQL_SUCCESS`), a kind-8 input bound
-  buffer is `07007` at execute, and the unimplemented streaming slice is
-  `HYC00` at execute before any request; any other value is `HY105`. An unknown
+  (the Windows SDK values 8 and 16) bind (`SQL_SUCCESS`), map to wire
+  `input_output_type` 2/4, send no input and ignore the indicator for kind 16,
+  discard output when both pointers are null, and are `07007` at execute when a
+  kind-8 indicator is not `SQL_NULL_DATA`, `SQL_DEFAULT_PARAM`,
+  `SQL_DATA_AT_EXEC`, or `SQL_LEN_DATA_AT_EXEC(len)`; a kind-8
+  data-at-execution marker enters `SQL_NEED_DATA` and the final
+  data-at-execution `SQLParamData` returns the execute code; any other value is
+  `HY105`. An unknown
   `ValueType` is `HY003` (the C targets above, and the date/time C targets
   including the ODBC 2.x `SQL_C_DATE`/`SQL_C_TIME`/`SQL_C_TIMESTAMP`
   identifiers 9/10/11, bind successfully) and an invalid `ParameterType` is
@@ -105,12 +110,22 @@ paths:
   them as `repeated Parameter { number, sql_type, value, input_output_type }`,
   converting the C value to the bound SQL type (ADR 0004); `input_output_type`
   is 0 for input, 2 for input/output, and 4 for output, and an output-only
-  parameter carries its direction with no input value. An output-capable
-  binding requires `HelloResponse.supports_output_parameters` (else `HYC00`
-  before any request); a successful reply writes
-  `OperationResponse.output_parameters` back into the bound buffers with the
-  SQL-to-C matrix (a NULL or absent value sets `SQL_NULL_DATA` and leaves the
-  data buffer untouched; a warning is `SQL_SUCCESS_WITH_INFO`). Bindings
+  parameter carries its direction with no input value; a
+  `SQL_PARAM_OUTPUT_STREAM` binding with both pointers null discards the
+  output. An output-capable binding (including the streamed kinds) requires
+  `HelloResponse.supports_output_parameters` (else `HYC00` before any request
+  after the kind-8 `07007` check); without a streamed-kind binding, a successful
+  reply writes `OperationResponse.output_parameters` back into the bound buffers
+  with the SQL-to-C matrix (a NULL or absent value sets `SQL_NULL_DATA` and
+  leaves the data buffer untouched; a warning is `SQL_SUCCESS_WITH_INFO`); with
+  a streamed-kind binding, pending streamed outputs enter the streamed-output
+  phase, execute returns `SQL_PARAM_DATA_AVAILABLE` (101) when there is no
+  result set or warning (otherwise `SQL_SUCCESS`/`SQL_SUCCESS_WITH_INFO`), the
+  parameters are reported in ascending parameter order, an explicit NULL cell
+  is available, an absent record is skipped, bound kinds 2/4 write-back is
+  deferred to the final streamed `SQLParamData` and unchanged at execute, and
+  nothing is written on failure, cancel, close, drop, or discard; a parameter
+  array streams one phase per set with per-set deferred write-back. Bindings
   persist across executes until `SQL_RESET_PARAMS` clears the APD
   (`SQL_UNBIND` resets the ARD instead).
 - `SQLParamData` and `SQLPutData` drive data-at-execution (ANSI only). When a
@@ -130,7 +145,13 @@ paths:
   is reported is `HY010`. The final `SQLParamData` assembles the chunks and
   executes once, returning the execute code (`SQL_NO_DATA` for a zero-row
   searched DML); the sequence is cleared whether that execution succeeds or
-  fails. Column data-at-execution for `SQLBulkOperations` and `SQLSetPos` is
+  fails. During a streamed-output phase, `SQLParamData` reports each streamed
+  parameter's bound `ParameterValuePtr` token in ascending parameter order
+  (`SQL_PARAM_DATA_AVAILABLE`), clears the previous parameter's read state, and
+  the call after the last parameter completes the phase (`SQL_SUCCESS` or
+  `SQL_SUCCESS_WITH_INFO`, writing deferred bound kinds 2/4 outputs); a null
+  `ValuePtrPtr` is `HY009`, and a call with neither phase active (or after the
+  phase completes) is `HY010`. Column data-at-execution for `SQLBulkOperations` and `SQLSetPos` is
   implemented: the call returns `SQL_NEED_DATA`, `SQLParamData` reports the
   bound `TargetValuePtr` address row-major, `SQLPutData` supplies column
   chunks under the same rules, the final `SQLParamData` performs the
@@ -138,4 +159,12 @@ paths:
   is in `SQL_NEED_DATA`, every other statement,
   catalog, and descriptor entrypoint, `SQLSetConnectAttr`/`SQLSetConnectAttrW`,
   `SQLSetEnvAttr`, `SQLDisconnect`, and `SQLFreeHandle(SQL_HANDLE_STMT)` are
-  `HY010`.
+  `HY010`. While a streamed-output phase
+  is active, every function outside the reference's allowed list is `HY010`
+  before any request; `SQLParamData`, `SQLGetData` (parameter reads),
+  `SQLMoreResults`, `SQLCancel`/`SQLCancelHandle` (ending the phase with
+  `SQL_SUCCESS` and no request), `SQLCloseCursor`, `SQLFreeStmt` (`SQL_CLOSE`,
+  `SQL_DROP`, or `SQL_UNBIND`), `SQLFreeHandle(SQL_HANDLE_STMT)`,
+  `SQLDisconnect`, and the allowed read and descriptor entrypoints stay
+  available; closing, dropping, freeing, or disconnecting discards pending
+  outputs without writing bound buffers.

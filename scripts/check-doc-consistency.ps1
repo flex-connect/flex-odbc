@@ -416,7 +416,7 @@ function Test-DocConsistency {
     }
 
     # gitattributes operator draft.
-    $draftRel = 'docs/agent-changes/gitattributes-agent-dir-normalize.md'
+    $draftRel = 'docs/archive/agent-changes/gitattributes-agent-dir-normalize.md'
     $draft = Read-RepoText -Root $Root -Relative $draftRel
     if ($null -ne $draft) {
         foreach ($needle in @('git add --renormalize .claude', 'git checkout -- .claude', '.claude/', '18')) {
@@ -642,7 +642,7 @@ function Invoke-SelfTest {
                 '',
                 '- Resolved: see `docs/agent-changes/gitattributes-agent-dir-normalize.md`.'
             ) -join "`n"
-            'docs/agent-changes/gitattributes-agent-dir-normalize.md' = @(
+            'docs/archive/agent-changes/gitattributes-agent-dir-normalize.md' = @(
                 '# Gitattributes normalize draft',
                 '',
                 'Run `git add --renormalize .claude` then `git checkout -- .claude` for the 18 files under `.claude/`.'
@@ -814,7 +814,7 @@ function Invoke-SelfTest {
             $result.Output -match '0003-odbc-object-model\.md:1: section 4 must state that sub-domain FFI modules are allowed\r?\n') $result.Output
 
         $files = New-CleanFiles
-        $files['docs/agent-changes/gitattributes-agent-dir-normalize.md'] = "# Draft`n`n.gitattributes only."
+        $files['docs/archive/agent-changes/gitattributes-agent-dir-normalize.md'] = "# Draft`n`n.gitattributes only."
         $result = Invoke-Check (New-CaseRepo $files)
         Assert-Case 'gitattributes-draft' ($result.Code -eq 1 -and $result.Output -match 'operator draft missing') $result.Output
 

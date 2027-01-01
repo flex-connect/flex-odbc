@@ -64,8 +64,6 @@ Every `docs/` subfolder and its purpose; the full repository folder map is in
 [DEVELOPMENT.md](../DEVELOPMENT.md#repository-layout).
 
 - [adr/](./adr/) — architecture decision records (historical).
-- [agent-changes/](./agent-changes/) — applyable agent-rulebook and workflow
-  change proposals and records.
 - [audits/](./audits/) — cumulative audit ledgers, one per domain; see
   [audits/README.md](./audits/README.md).
 - [assets/](./assets/) — diagram assets used by docs.
@@ -74,7 +72,9 @@ Every `docs/` subfolder and its purpose; the full repository folder map is in
   (`archive/roadmap.md`), the gRPC
   runtime spike (`archive/grpc-runtime-spike.md`), the review playbook
   (`archive/complete_review_playbook.md`), the spec-precedence audit
-  (`archive/spec-precedence-audit.md`), and historical plans
+  (`archive/spec-precedence-audit.md`), the archived agent-rulebook and
+  workflow change proposals and records (`archive/agent-changes/`), and
+  historical plans
   (`archive/ipc-spine-fixes-plan.md`, `archive/odbcinst-config-plan.md`,
   `archive/setup-dialog-plan.md`); the canonical store is `tracking/`.
 - [developer/](./developer/) — sidecar implementer guides (sidecar guide,

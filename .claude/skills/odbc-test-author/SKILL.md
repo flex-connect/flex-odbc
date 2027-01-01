@@ -107,11 +107,13 @@ sweep on your own.
   deadline, or a helper such as `wait_for_lines`), and must kill and reap the
   child in a drop guard. An unbounded wait wedges the whole gate and leaves the
   test binary holding the build output.
+- A fix that only raises a timeout must name the race it closes; otherwise fix
+  the race.
 
 ## Classifying scenarios for replay
 
 Every `ScenarioDefinition` carries `replay` and `portability` values that
-decide how the harness treats it. `test-harness/src/function_baseline_replay.rs` replays
+decide how the harness treats it. `test-harness/src/function_baseline_replay/mod.rs` replays
 `replay == "flex" && portability == "portable"` scenarios only:
 
 - **`replay`**: `"flex"` when flex-odbc will exercise this behavior;
@@ -133,7 +135,7 @@ Enforcement is mechanical, not assumed — the harness tests fail otherwise:
 - Every flex/portable scenario must be replayed green or pending with a
   reason: `every_flex_portable_scenario_is_replayed_or_pending` and
   `pending_entries_name_real_flex_portable_scenarios` enforce the
-  `PENDING_REPLAY` table in `test-harness/src/function_baseline_replay.rs`.
+  `PENDING_REPLAY` table in `test-harness/src/function_baseline_replay/mod.rs`.
 - `replayable_scenarios_are_the_expected_set` pins the exact set that replays
   today. A new scenario whose calls are all mapped changes that set, so the
   test fails until you classify it deliberately:
@@ -161,10 +163,10 @@ knows which `PENDING_REPLAY` entries to move out when implementing.
    the Returns table, SQLSTATE table, and applicable argument rules verbatim
    into the spec's Reference digest.
 2. Search `docs/tracking/items/` for this function. Search
-   `test-harness/src/function_baseline_replay.rs` for `PENDING_REPLAY`. Read
+   `test-harness/src/function_baseline_replay/mod.rs` for `PENDING_REPLAY`. Read
    only the matching sections (`Grep` or `Select-String -Context`, then `Read`
    with `offset` and `limit`). Never read `docs/archive/` or
-   `function_baseline_replay.rs` whole.
+   `function_baseline_replay/mod.rs` whole.
 3. Search the matching file under `tools/sqlserver-baseline/Scenarios/`. Read
    only the scenarios you will change.
 4. Extract only this function's scenarios from

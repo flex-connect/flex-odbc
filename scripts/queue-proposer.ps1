@@ -130,7 +130,7 @@ function New-ProposalPath([string]$Path) {
 
 # Resolve the agent brief the proposer hands to `claude -p`. The post-rename
 # queue-proposer.md wins; the pre-rename queue-planner.md is the fallback so the
-# proposer keeps working until docs/agent-changes/queue-proposer-agent.md is
+# proposer keeps working until docs/archive/agent-changes/queue-proposer-agent.md is
 # applied. Missing both is a fail-fast error naming every candidate.
 function Resolve-ProposerBriefPath([string]$AgentDirectory) {
     $proposer = Join-Path $AgentDirectory 'queue-proposer.md'
@@ -141,7 +141,7 @@ function Resolve-ProposerBriefPath([string]$AgentDirectory) {
     if (Test-Path -LiteralPath $planner -PathType Leaf) {
         return (Resolve-Path -LiteralPath $planner).Path
     }
-    throw ("No queue proposer agent brief found. Expected '{0}' (post-rename) or '{1}' (pre-rename); apply docs/agent-changes/queue-proposer-agent.md or restore the planner brief." -f `
+    throw ("No queue proposer agent brief found. Expected '{0}' (post-rename) or '{1}' (pre-rename); apply docs/archive/agent-changes/queue-proposer-agent.md or restore the planner brief." -f `
             $proposer, $planner)
 }
 

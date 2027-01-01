@@ -46,15 +46,24 @@ paths:
   class_origin = 6 }` (`proto/diagnostic.proto`) rides as `repeated Diagnostic
   diagnostics` on every sql_state-bearing reply: `OperationResponse = 12`,
   `AttributeResponse = 8`, `CancelResponse = 6`, `DescribeParamResponse = 5`,
-  `GetInfoResponse = 6`, `AuthConfigResponse = 7`, and `RefreshAuthResponse =
-  4` (the `connect` reply is an `OperationResponse`). The legacy
+  `GetInfoResponse = 6`, `AuthConfigResponse = 7`, `RefreshAuthResponse = 4`,
+  `BrowseConnectResponse = 6`, `ParameterRowResult = 7`, and `BulkRowResult =
+  4` (the `connect` reply is an `OperationResponse`; `EnumerateResponse` has
+  `sql_state = 3` but no `diagnostics` field). The legacy
   `sql_state`/`error_message` stay the single-record fallback: when
   `diagnostics` is non-empty it replaces that fallback and is appended in list
   order; when empty the fallback is used. `class_origin` empty means derive
-  host-side; `row_number`/`column_number` 0 mean not associated. The host caps
-  the retained records at `MAX_RECORDS = 16`, evicting the oldest, and a
-  `push` never downgrades an existing `SQL_ERROR` to `SQL_SUCCESS_WITH_INFO`.
-- Scrollable cursors are additive: `PrepareRequest`/`ExecDirectRequest` carry
+  host-side; `row_number`/`column_number` 0 mean not associated. The host
+  orders retained records by row number first (`SQL_ROW_NUMBER_UNKNOWN` -2,
+  then `SQL_NO_ROW_NUMBER` -1/unset, then specific rows ascending), then within
+  a row by rank (error, class 02, warning, stable within a rank). The default
+  sink cap is `MAX_RECORDS = 16`; a fetch raises it after the last clear to
+  `min(rowset_size * (2 * bound_columns + 2), MAX_FETCH_RECORDS = 1_024)`
+  clamped to at least 16 (bound columns include a bookmark binding), and
+  `clear` resets it to 16. Eviction is unchanged: the newest warning before any
+  error (all-error FIFO), and a `push` never downgrades an existing
+  `SQL_ERROR` to `SQL_SUCCESS_WITH_INFO`.
+- Scrollable cursors are additive: `ExecuteRequest`/`ExecDirectRequest` carry
   `static_cursor` and `row_limit`, `FetchRequest` carries `start_row`,
   `bookmark` (the 1-based `SQL_FETCH_BOOKMARK` row; 0 means not a bookmark
   fetch), and `bookmark_offset` (the sidecar positions at
@@ -67,10 +76,17 @@ paths:
   `SetPosRequest { connection_id, statement_id, row_number (1-based absolute
   row), operation, lock_type, repeated SetPosValue { column, value } }` and is
   sent only when the sidecar advertised `supports_set_pos`; `SQL_POSITION`
-  never crosses the wire. The reply is an `OperationResponse`: a REFRESH
-  carries a one-row `Page`, UPDATE and DELETE carry `affected_rows = 1`, and
-  the sidecar mutates its static snapshot in place (a deleted row is
-  tombstoned so a later REFRESH of it is `HY109`).
+  stays host-local for `SQL_LOCK_NO_CHANGE`, while a `SQL_POSITION` with
+  `SQL_LOCK_EXCLUSIVE` or `SQL_LOCK_UNLOCK` crosses the wire when
+  `supports_set_pos` is advertised so the sidecar records the lock. The reply
+  is an `OperationResponse`: a lock-only position carries no changed cell and
+  the sidecar replies with a success `OperationResponse` whose page is ignored
+  (the host preserves row statuses); a REFRESH carries a one-row `Page`, UPDATE
+  and DELETE carry `affected_rows = 1`, and the sidecar mutates its static
+  snapshot in place (a deleted row is tombstoned so a later REFRESH of it is
+  `HY109`). The sidecar tracks per-row lock state in its static snapshot;
+  delete clears the lock, and a fresh snapshot after close/re-execute resets
+  locks.
 - SQL text is normalized host-side before it reaches the wire by one
   dialect-neutral normalizer for every `SqlDialect` value (`tsql` default;
   `postgres` and `ansi` are accepted and resolve to the same profile):

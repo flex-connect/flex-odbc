@@ -216,7 +216,7 @@ of the listed prefixes is non-risky and must not spawn
 | `proto/`, `crates/` | wire protocol and server |
 | scripts/queue-, `scripts/gate.ps1`, scripts/test | queue, gate, and test tooling |
 | `scripts/check-fixture-freeze.ps1`, `scripts/check-secrets.ps1`, `scripts/check-risky-diff.ps1` | fixture, secret, and risky-diff guards |
-| `.claude/`, `CLAUDE.md`, `docs/agent-changes/`, `docs/developer/security-review.md` | agent rulebook and security policy |
+| `.claude/`, `CLAUDE.md`, `docs/archive/agent-changes/`, `docs/developer/security-review.md` | agent rulebook and security policy |
 | `.github/workflows/`, `.github/CODEOWNERS` | CI and merge policy |
 | `test-data/expected/`, `tools/sqlserver-baseline/` | baselines and fixture |
 | `deny.toml`, `Cargo.toml`, `Cargo.lock`, `sdk/Cargo.toml`, `setup/Cargo.toml`, `test-harness/Cargo.toml` | supply chain |

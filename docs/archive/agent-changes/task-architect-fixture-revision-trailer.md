@@ -1,7 +1,7 @@
 # task-architect Fixture-Revision trailer rule — applyable proposal
 
 - Target: `.claude/agents/task-architect.md` (`blocked` bullet, lines 83-89)
-- Status: open (operator-applied).
+- Status: superseded.
 - Contract: `scripts/queue-runner/briefs.ps1` (the architect brief's
   `Iteration:` paragraph), `scripts/check-fixture-freeze.ps1`, and
   `docs/queue-lanes.md` (Fixture freeze and reviewer tree check).

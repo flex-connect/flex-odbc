@@ -6,7 +6,7 @@
 # second-family-reviewer`. Exits 1 when risky, 0 when non-risky.
 #
 # The prefix list is the single source of truth for the trigger; the two docs
-# (docs/developer/ai-assisted-development.md and docs/agent-changes/second-family-reviewer.md)
+# (docs/developer/ai-assisted-development.md and docs/archive/agent-changes/second-family-reviewer.md)
 # keep the human-readable table.
 #
 # -SelfTest runs hermetic matrix cases and doc-consistency cases (read via
@@ -36,7 +36,7 @@ $script:RiskyPrefixes = @(
     'sdk/src/transport.rs', 'sdk/src/config.rs', 'sdk/src/launcher.rs',
     'sdk/src/setup_engine/', 'sdk/src/platform.rs', 'sdk/src/platform/',
     'proto/', 'crates/', 'scripts/queue-', 'scripts/gate.ps1', 'scripts/test',
-    '.claude/', 'CLAUDE.md', 'docs/agent-changes/', 'docs/developer/security-review.md',
+    '.claude/', 'CLAUDE.md', 'docs/archive/agent-changes/', 'docs/developer/security-review.md',
     '.github/workflows/', '.github/CODEOWNERS', 'test-data/expected/',
     'tools/sqlserver-baseline/', 'deny.toml', 'Cargo.toml', 'Cargo.lock',
     'sdk/Cargo.toml', 'setup/Cargo.toml', 'test-harness/Cargo.toml',
@@ -214,7 +214,7 @@ function Invoke-SelfTest {
         'sdk/src/transport.rs', 'sdk/src/config.rs', 'sdk/src/launcher.rs',
         'sdk/src/setup_engine/', 'sdk/src/platform.rs', 'sdk/src/platform/',
         'proto/', 'crates/', 'scripts/queue-', 'scripts/gate.ps1', 'scripts/test',
-        '.claude/', 'CLAUDE.md', 'docs/agent-changes/', 'docs/developer/security-review.md',
+        '.claude/', 'CLAUDE.md', 'docs/archive/agent-changes/', 'docs/developer/security-review.md',
         '.github/workflows/', '.github/CODEOWNERS', 'test-data/expected/',
         'tools/sqlserver-baseline/', 'deny.toml', 'Cargo.toml', 'Cargo.lock',
         'sdk/Cargo.toml', 'setup/Cargo.toml', 'test-harness/Cargo.toml',
@@ -249,7 +249,7 @@ function Invoke-SelfTest {
         'scripts/test.ps1',
         '.claude/agents/task-architect.md',
         'CLAUDE.md',
-        'docs/agent-changes/second-family-reviewer.md',
+        'docs/archive/agent-changes/second-family-reviewer.md',
         'docs/developer/security-review.md',
         '.github/workflows/ci.yml',
         '.github/CODEOWNERS',
@@ -390,12 +390,12 @@ function Invoke-SelfTest {
 
     # --- docs-prefix-parity ------------------------------------------------
     $guidePath = Join-Path $RepoRoot 'docs/developer/ai-assisted-development.md'
-    $draftPath = Join-Path $RepoRoot 'docs/agent-changes/second-family-reviewer.md'
+    $draftPath = Join-Path $RepoRoot 'docs/archive/agent-changes/second-family-reviewer.md'
     $guide = if (Test-Path -LiteralPath $guidePath -PathType Leaf) { Get-Content -LiteralPath $guidePath -Raw } else { '' }
     $draft = if (Test-Path -LiteralPath $draftPath -PathType Leaf) { Get-Content -LiteralPath $draftPath -Raw } else { '' }
     $parityIssues = @()
     if (-not $guide) { $parityIssues += 'docs/developer/ai-assisted-development.md missing' }
-    if (-not $draft) { $parityIssues += 'docs/agent-changes/second-family-reviewer.md missing' }
+    if (-not $draft) { $parityIssues += 'docs/archive/agent-changes/second-family-reviewer.md missing' }
     $prefixes = @($script:RiskyPrefixes | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ } | Sort-Object -Unique)
     if ($prefixes.Count -eq 0) {
         $parityIssues += 'script prefix list is empty'
@@ -428,11 +428,11 @@ function Invoke-SelfTest {
         $w11Issues += 'guide missing'
     } else {
         $units = @(Get-ProseUnits $guide)
-        if ($guide -notmatch 'docs/agent-changes/second-family-reviewer\.md') {
-            $w11Issues += 'guide does not reference docs/agent-changes/second-family-reviewer.md'
+        if ($guide -notmatch 'docs/archive/agent-changes/second-family-reviewer\.md') {
+            $w11Issues += 'guide does not reference docs/archive/agent-changes/second-family-reviewer.md'
         }
-        if ($guide -notmatch 'docs/agent-changes/reviewer-readonly-hooks\.md') {
-            $w11Issues += 'guide does not reference docs/agent-changes/reviewer-readonly-hooks.md'
+        if ($guide -notmatch 'docs/archive/agent-changes/reviewer-readonly-hooks\.md') {
+            $w11Issues += 'guide does not reference docs/archive/agent-changes/reviewer-readonly-hooks.md'
         }
         $hookPath = Join-Path $RepoRoot '.claude/hooks/block-reviewer-writes.mjs'
         if (-not (Test-Path -LiteralPath $hookPath -PathType Leaf)) {

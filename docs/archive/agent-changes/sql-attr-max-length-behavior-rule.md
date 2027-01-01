@@ -2,8 +2,7 @@
 
 - Target: `.claude/rules/odbc-behavior.md`, the `SQLSetStmtAttr`/`SQLGetStmtAttr`,
   `SQLSetConnectAttr`/`SQLGetConnectAttr`, and `SQLGetInfo` bullets.
-- Status: proposed by task `sql-attr-max-length` (reviewer finding); the lane
-  cannot write `.claude/`.
+- Status: applied.
 - Contract: `docs/test-specs/phase-5/sql-attributes.md` ("SQL_ATTR_MAX_LENGTH
   semantics", "Asynchronous execution semantics") and
   `docs/test-specs/phase-4/sql-get-info.md` (`SQL_ASYNC_MODE`). Host change:

@@ -19,8 +19,8 @@ Start by reading `CLAUDE.md`, the phase entry in
 `docs/developer/phases.md`, and the queue record. Search
 `docs/tracking/items/` for the task's function name; read only the matching
 item files (Grep, then Read with offset and limit). Search
-`test-harness/src/function_baseline_replay.rs` for `PENDING_REPLAY`. Never
-read `docs/archive/` or `function_baseline_replay.rs` whole. Resume at the record's `stage`; do not
+`test-harness/src/function_baseline_replay/mod.rs` for `PENDING_REPLAY`. Never
+read `docs/archive/` or `function_baseline_replay/mod.rs` whole. Resume at the record's `stage`; do not
 redo a completed stage.
 
 Checkpoint the queue through the locked control command after every stage
@@ -181,8 +181,9 @@ context. Based on its report:
 - still pending at the watcher budget: report `pending`; the runner waits
   mechanically and may start you again.
 - failed or conflicting: report `repair` with the failing check or conflicting
-  paths as evidence. The runner blocks the task and starts you again in
-  recovery, where you can spawn `task-coder` or `task-triage`; the runner gates
+  paths as evidence. The runner routes the task to the architect repair brief
+  (one per distinct failure fingerprint, cap 3), where you can fix it yourself
+  or spawn `task-coder`, `task-tester`, or `task-reviewer`; the runner gates
   and pushes. Report `blocked` with evidence when the failure is substantive or
   the bounded repairs are exhausted.
 

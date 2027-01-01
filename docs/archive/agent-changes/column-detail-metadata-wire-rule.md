@@ -1,8 +1,7 @@
 # Wire-protocol `ColumnDetail` rule — applyable proposal
 
 - Target: `.claude/rules/wire-protocol.md` (the path-scoped wire-protocol rule)
-- Status: proposed 2026-12-21 by `column-detail-metadata` (ADR 0033); the lane
-  cannot write `.claude/`, so the operator applies it.
+- Status: applied.
 - Scope: one inserted bullet. No other rule text changes; do not reflow or
   renumber the surrounding bullets.
 

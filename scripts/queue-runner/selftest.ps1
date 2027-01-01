@@ -4091,7 +4091,7 @@ function Invoke-ToolingSelfTests {
     $rustDocPlan = Get-TriageGatePlan @('docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md')
     Assert-TlEqual ([string]$rustDocPlan.Kind) 'docs' 'triage-gate-scope' 'a formerly Rust-read doc is docs-only'
 
-    $gitattributesPlan = Get-TriageGatePlan @('docs/agent-changes/gitattributes-agent-dir-normalize.md')
+    $gitattributesPlan = Get-TriageGatePlan @('docs/archive/agent-changes/gitattributes-agent-dir-normalize.md')
     Assert-TlEqual ([string]$gitattributesPlan.Kind) 'docs' 'triage-gate-scope' 'a formerly Rust-read agent-changes doc is docs-only'
 
     $agentsPlan = Get-TriageGatePlan @('AGENTS.md')
