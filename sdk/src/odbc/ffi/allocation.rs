@@ -79,7 +79,7 @@ pub(super) unsafe fn alloc_handle_impl(
         return SQL_INVALID_HANDLE;
     }
     // SAFETY: checked non-null above.
-    unsafe { *output_handle = SQL_NULL_HANDLE };
+    unsafe { output_handle.write_unaligned(SQL_NULL_HANDLE) };
 
     match handle_type {
         SQL_HANDLE_ENV => {
@@ -99,7 +99,7 @@ pub(super) unsafe fn alloc_handle_impl(
             }
             rollback.commit();
             // SAFETY: checked non-null above.
-            unsafe { *output_handle = handles::to_handle(env_id.get()) };
+            unsafe { output_handle.write_unaligned(handles::to_handle(env_id.get())) };
             SQL_SUCCESS
         }
         SQL_HANDLE_DBC => {
@@ -109,7 +109,9 @@ pub(super) unsafe fn alloc_handle_impl(
             match alloc_connect(env_id, &env) {
                 Ok(allocated) => {
                     // SAFETY: checked non-null above.
-                    unsafe { *output_handle = handles::to_handle(allocated.id.get()) };
+                    unsafe {
+                        output_handle.write_unaligned(handles::to_handle(allocated.id.get()))
+                    };
                     finish(env.diags(), &env, Ok(allocated.outcome))
                 }
                 Err(error) => finish_alloc_connect_error(&env, error),
@@ -137,7 +139,7 @@ pub(super) unsafe fn alloc_handle_impl(
             match allocated {
                 Some(id) => {
                     // SAFETY: checked non-null above.
-                    unsafe { *output_handle = handles::to_handle(id) };
+                    unsafe { output_handle.write_unaligned(handles::to_handle(id)) };
                     SQL_SUCCESS
                 }
                 None => SQL_INVALID_HANDLE,
@@ -264,6 +266,10 @@ pub unsafe extern "system" fn SQLFreeHandle(
         move || format!("handle_type={handle_type}"),
     )
 }
+
+#[cfg(test)]
+#[path = "tests/allocation_unaligned.rs"]
+mod unaligned;
 
 #[cfg(test)]
 mod tests {

@@ -3,6 +3,8 @@ use crate::error::DriverError;
 use crate::odbc::attributes;
 use crate::odbc::handles;
 
+use super::super::strings::write_app_wide;
+
 /// Set the name of the cursor associated with the statement.
 ///
 /// This is host-local: the name is stored on the statement and no request is
@@ -235,11 +237,9 @@ unsafe fn write_wide_cursor_name(
     let copied = encoded.len().min(capacity);
 
     if buffer_length > 0 {
-        // SAFETY: the caller guarantees `buffer_length` writable units.
-        unsafe {
-            std::ptr::copy_nonoverlapping(encoded.as_ptr(), destination, copied);
-            *destination.add(copied) = 0;
-        }
+        // SAFETY: the caller guarantees `buffer_length` writable units. Byte
+        // copy plus `write_unaligned` tolerate an unaligned destination.
+        unsafe { write_app_wide(destination, &encoded, copied) };
     }
 
     if copied < encoded.len() {
@@ -294,8 +294,8 @@ pub unsafe extern "system" fn SQLGetCursorName(
                 let full_length =
                     name.chars().count().min(SQLSMALLINT::MAX as usize) as SQLSMALLINT;
                 if !name_length.is_null() {
-                    // SAFETY: checked non-null above.
-                    unsafe { *name_length = full_length };
+                    // SAFETY: checked non-null above; the cell may be unaligned.
+                    unsafe { name_length.write_unaligned(full_length) };
                 }
 
                 if cursor_name.is_null() {
@@ -367,8 +367,8 @@ pub unsafe extern "system" fn SQLGetCursorNameW(
                 let full_length =
                     name.encode_utf16().count().min(SQLSMALLINT::MAX as usize) as SQLSMALLINT;
                 if !name_length.is_null() {
-                    // SAFETY: checked non-null above.
-                    unsafe { *name_length = full_length };
+                    // SAFETY: checked non-null above; the cell may be unaligned.
+                    unsafe { name_length.write_unaligned(full_length) };
                 }
 
                 if cursor_name.is_null() {
