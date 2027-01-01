@@ -21,7 +21,9 @@ One canonical item store, a generated view, and transient inlets.
   example the PT table) selects items for a wave. It is not tracked and never
   owns state.
 - **GitHub issues** are an optional inlet and outlet mirror. They are never the
-  store: a local agent must be able to read and update tracking offline.
+  store: a local agent must be able to read and update tracking offline. The
+  architect is the only role that files GitHub issues, in a batch the user
+  approves.
 - **SQLite** (`.local/queue/backlog.sqlite`) is an optional local cache only;
   it is never authoritative.
 
@@ -105,10 +107,21 @@ highest priority among the parent and its children.
 
 ## Workflow
 
+Any role (tester, coder, reviewer, architect) may add an item; the architect
+curates the store.
+
 1. Edit or add an item under `docs/tracking/items/<YYYY-MM>/`.
 2. Run `.\scripts\update-tracking.ps1` to regenerate the view.
 3. Run `.\scripts\check-tracking.ps1` (or `-SkipQueue` without a local queue).
 4. Commit the item and the regenerated view together.
+
+Spec-vs-capture conflicts are recorded the same way. The ODBC reference decides
+behavior and SQLSTATEs; a capture is the oracle only where the reference is
+silent or explicitly driver-defined. A contradicting capture stays in the
+baseline as a documented deviation and may be an explicit `PENDING_REPLAY`
+entry, never the host expectation. Record the deviation and proceed; escalate
+only when the reference is genuinely ambiguous. Never change a capture or
+driver behavior to resolve an item silently.
 
 Close an item in the same PR that completes its linked task: set `state` to
 `resolved` or `wontfix`, update `status_text` (for example
@@ -126,7 +139,8 @@ its link in the closed items it names. Never edit a generated view directly.
 `.\scripts\backlog-audit.ps1` (or the dashboard's **Groom** button) runs the
 deterministic scan, then the `backlog-audit` skill. The audit writes verdicts
 onto the items and adds grooming findings as `G<n>` items; it never edits code
-and adds queue tasks only through `scripts/queue-control.ps1 -AddTask`.
+and adds queue tasks only through `scripts/queue-control.ps1 -AddTask`. Its
+commit contains only the item store and the generated view.
 `scripts/check-tracking.ps1` enforces the store and view invariants in the
 gate and CI, including the cumulative-ledger guard (`-BaselineRef`).
 
@@ -135,6 +149,11 @@ gate and CI, including the cumulative-ledger guard (`-BaselineRef`).
 `scripts/update-tracking.ps1` and `scripts/check-tracking.ps1` are thin entry
 points; the functions live in `scripts/tracking/` (`lib.ps1`, `update.ps1`,
 `check.ps1`).
+
+`scripts/check-tracking.ps1` fails when a `- PR:` names a merged PR and the
+item is non-terminal, and when a non-terminal item's `- Task:` names only done
+tasks. It warns when a done task mentions a non-terminal item that no open
+`- Task:` link covers.
 
 ```powershell
 .\scripts\update-tracking.ps1

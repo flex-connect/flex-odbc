@@ -41,7 +41,10 @@ Working on the flex-odbc repository itself:
 - [CONTRIBUTING.md](../CONTRIBUTING.md) — branch/PR process and code style.
 - [ai-assisted-development.md](./ai-assisted-development.md) — the agentic
   development workflow: roles, queue, boundaries, and blocked-task recovery.
-- [roadmap.md](./roadmap.md) — implementation roadmap and phase ledger.
+- [developer/phases.md](./developer/phases.md) — phase history and delivery
+  labels; [developer/agent-briefs.md](./developer/agent-briefs.md) — agent
+  spawn briefs; decisions D1–D21 are in
+  [adr/0045-development-decisions.md](./adr/0045-development-decisions.md).
 - [tracking/README.md](./tracking/README.md) — tracking item store and generated view.
 - [queue-lanes.md](./queue-lanes.md) — task queue lanes and control.
 - [strategic-direction.md](./strategic-direction.md) — next bets and data-source
@@ -67,7 +70,8 @@ Every `docs/` subfolder and its purpose; the full repository folder map is in
 - [concurrency/](./concurrency/) — concurrency and thread-safety audit ledger
   (`agreed-findings.md`).
 - [archive/](./archive/) — archived historical docs, including the old
-  deferred store (`archive/deferred/`); the canonical store is `tracking/`.
+  deferred store (`archive/deferred/`) and the archived roadmap
+  (`archive/roadmap.md`); the canonical store is `tracking/`.
 - [design-patterns/](./design-patterns/) — module design-patterns audit ledger
   (`agreed-findings.md`).
 - [developer/](./developer/) — sidecar implementer guides: sidecar guide,

@@ -480,7 +480,6 @@ function Invoke-Scan {
         $CountFiles = @(
             "docs\developer\conformance-matrix.md",
             "docs\developer\odbc-support.md",
-            "docs\roadmap.md",
             "README.md",
             "DEVELOPMENT.md"
         )
@@ -608,7 +607,6 @@ function Invoke-SelfTest {
             'sdk/src/lib.rs'                     = 'fn existing_test() {}'
             'test-data/expected/function-baselines.json' = '{"name": "existing_replay"}'
             'docs/developer/odbc-support.md' = "# ODBC support`n`n| Function | Status |`n|---|---|`n| ``SQLGetData`` | supported |`n`n## Not supported`n`n| Function | Reason |`n|---|---|`n| ``SQLBogus`` | not implemented |`n"
-            'docs/roadmap.md'                    = '# Roadmap'
             'README.md'                          = '# Readme'
             'DEVELOPMENT.md'                     = '# Development'
             'docs/test-specs/phase-11/repo-hygiene-checks.md' = '# Spec'
@@ -772,7 +770,7 @@ function Invoke-SelfTest {
 
         # existing check (c): stated count mismatch
         $dir = New-BaseRepo $baseMatrix
-        [System.IO.File]::WriteAllText((Join-Path $dir 'docs/roadmap.md'), 'four exports', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $dir 'README.md'), 'four exports', [System.Text.UTF8Encoding]::new($false))
         $result = Invoke-Check $dir
         Assert-Case 'stated-count-mismatch' ($result.Code -eq 1 -and $result.Output -match "stated export count 'four' does not match the export list \(3\)") $result.Output
 

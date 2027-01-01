@@ -10,13 +10,12 @@ We welcome contributions from the community! Please follow these guidelines when
 
 Use the GitHub issue forms to report a bug, ask a question, or request a
 feature; each form collects the details that make the report actionable. Check
-the [roadmap](./docs/roadmap.md) and [tracking items](./docs/tracking/README.md) first —
+the [tracking items](./docs/tracking/README.md) and [development decisions](./docs/adr/0045-development-decisions.md) first —
 they record what is implemented, planned, and deliberately deferred.
 
 Issues are the intake and discussion surface. Durable decisions and scheduled
-work live in the repository: a design decision belongs in `docs/adr/`, planned
-work in `docs/roadmap.md`, and a known issue that is being deferred in
-`docs/tracking/items/<YYYY-MM>/<id>.md`. When an issue is promoted into one of those, it is closed
+work live in the repository: a design decision belongs in `docs/adr/`, and
+planned or deferred work in `docs/tracking/items/<YYYY-MM>/<id>.md`. When an issue is promoted into one of those, it is closed
 with a pointer to the document that now tracks it.
 
 Do not open a public issue for a security vulnerability; follow

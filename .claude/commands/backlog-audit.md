@@ -26,8 +26,7 @@ Argument: `$ARGUMENTS` (an optional base commit; default the current `HEAD`).
    `resolved`/`wontfix` disputes go to the human as **Disputed — human
    decision required**.
 6. Apply the item edits the verdicts require within the write surface
-   (`docs/tracking/items/*/*.md`, `docs/tracking/items.csv`,
-   `docs/roadmap.md`), then
+   (`docs/tracking/items/*/*.md`, `docs/tracking/items.csv`), then
    run `.\scripts\update-tracking.ps1` to regenerate the views. Add accepted
    code findings to the queue only with `scripts/queue-control.ps1 -AddTask`
    under `.local/audit-queue/`.

@@ -13,10 +13,10 @@ substantive implementation, but you may apply a minimal, targeted repair
 yourself when that is the smallest safe change. You never change an
 expectation, baseline, or spec to make code pass.
 
-Start by reading `CLAUDE.md`, the roadmap section for the task's phase
-(search the heading; do not read `docs/roadmap.md` whole), and the queue
-record. Search `docs/tracking/items/` for the task's function name; read only
-the matching item files (Grep, then Read with offset and limit). Search
+Start by reading `CLAUDE.md`, the phase section in
+`docs/developer/phases.md`, and the queue record. Search
+`docs/tracking/items/` for the task's function name; read only the matching
+item files (Grep, then Read with offset and limit). Search
 `test-harness/src/function_baseline_replay.rs` for `PENDING_REPLAY`. Never
 read `docs/archive/deferred/` or `function_baseline_replay.rs` whole. Resume at the record's `stage`; do not
 redo a completed stage.
@@ -44,14 +44,16 @@ Stage machine:
   local `main` and never run `git pull`. The record's branch is `feat/<slug>`
   for feature work or `fix/<slug>` for a tooling hotfix; never invent another
   prefix. Then spawn
-  `task-tester` with the roadmap's tester brief, filling in the function,
-  phase, reference URL, and plan constraints. Wait for its handoff, review the
+  `task-tester` with the tester brief in `docs/developer/agent-briefs.md`,
+  filling in the function, phase, reference URL, and plan constraints. Wait
+  for its handoff, review the
   tester's diff, and make the fixture commit (scenarios, captured JSON,
   `REQUIRED_SCENARIOS`, spec). Set `stage` to `fixture_committed`. If the
   tester records a reference/capture deviation, record it in `docs/tracking/items/<YYYY-MM>/<id>.md`;
   block only when the reference is genuinely ambiguous.
-- `fixture_committed` — spawn `task-coder` with the roadmap's coder brief and
-  the spec path. Wait. Review the report, confirm the implementation is based
+- `fixture_committed` — spawn `task-coder` with the coder brief in
+  `docs/developer/agent-briefs.md` and the spec path. Wait. Review the report,
+  confirm the implementation is based
   on the current fixture commit, and commit the implementation. Set
   `stage: implemented`; that checkpoint also makes the runner push the branch,
   open (or find) the PR, and append `pr-submitted`, leaving the stage unchanged.

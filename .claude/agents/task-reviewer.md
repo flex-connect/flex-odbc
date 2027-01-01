@@ -24,7 +24,7 @@ file-writing cmdlets, `git add`/`commit`/`checkout`/`restore`/`stash`,
   spec's Reference digest does not replace that fetch.
 - Verify entrypoint wrappers follow ODBC names (minus the `SQL` prefix) and
   that no fully mapped 2.x alloc/free entrypoint was added. `SQLFreeStmt`
-  stays exported because only `SQL_DROP` is mapped (roadmap D10).
+  stays exported because only `SQL_DROP` is mapped (ADR 0045 D10).
 - Check wire neutrality when proto files move or change.
 - Do an adversarial pass before the checklist. For every new or changed guard,
   name an input that makes it fail and the test that exercises that failure; a
@@ -56,7 +56,7 @@ file-writing cmdlets, `git add`/`commit`/`checkout`/`restore`/`stash`,
   docs changed since that green tree, and otherwise runs fmt, clippy, and
   `test.ps1 -Parallel`; pass `-Sequential` to confirm a parallel failure. Use
   PowerShell on Windows (see `CLAUDE.md`). Review the task worktree and branch
-  the architect provides (roadmap D5). Skip the full gate only when the
+  the architect provides (ADR 0045 D5). Skip the full gate only when the
   architect states the coder's green `gate-done` covered the exact tree at the
   reviewed commit and no later commit changed it; after any review fix commit,
   run `gate.ps1` again before `reviewed` (it reuses the prior green Rust

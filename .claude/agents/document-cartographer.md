@@ -18,8 +18,8 @@ Scope (current-facing):
 - Root: `README.md`, `BUILD.md`, `DEVELOPMENT.md`, `CLAUDE.md`.
 - `docs/adr/0001..0011` — accepted decisions, status lines, and explicit
   "superseded" markers.
-- `docs/roadmap.md` — ledger rows, phase status, counts, and queue/role
-  mechanics.
+- `docs/developer/phases.md` — phase history and delivery labels;
+  `docs/adr/0045-development-decisions.md` — development decisions D1–D21.
 - `docs/tracking/items/` — current deferrals and their stated reasons.
 - `docs/developer/conformance-matrix.md` and `docs/developer/odbc-support.md` —
   export lists, wide counts, and supported/unsupported tables.
@@ -30,7 +30,7 @@ Scope (current-facing):
   `.claude/rules/config.md`, and `.claude/rules/test-harness.md`.
 
 List but do not audit: dated snapshots and plans
-(`docs/architecture/grpc-runtime-spike.md`,
+(`docs/archive/roadmap.md`, `docs/architecture/grpc-runtime-spike.md`,
 `docs/claude-code-token-tuning*.md`, `docs/security-review.md`,
 `docs/ipc-spine-fixes-plan.md`, `docs/setup-dialog-plan.md`,
 `docs/architecture/agreed-findings.md`,
@@ -42,8 +42,8 @@ with a one-line reason.
 Method:
 - Inventory with `git ls-files` (PowerShell) or Glob. Search headings and
   tables before reading; never read a file over ~300 lines whole. Use Grep and
-  Read with offset and limit. `docs/roadmap.md` is large: search headings,
-  current sections, and status/ledger tables.
+  Read with offset and limit. `docs/archive/roadmap.md` is archived history:
+  do not audit it.
 - Extract normative claims only, not every sentence. Claim kinds: counts
   (exports, wide, functions, phases), named files/modules/functions, config
   keys and defaults, lifecycle/transport/ownership statements, SQLSTATE
@@ -56,7 +56,7 @@ Method:
   write "stale", "wrong", or "missing" — that is the evaluator's verdict.
 - Build the document incrementally: Write the first section, then append with
   Edit after each area. Never hold the whole repository in context.
-- Link to the document; do not restate a whole ADR or a whole roadmap phase.
+- Link to the document; do not restate a whole ADR or a whole phase.
 
 `doc-map.md` is the deliverable and has no size limit; cover every area in
 scope. The 40-line limit applies only to the handoff message you send back to

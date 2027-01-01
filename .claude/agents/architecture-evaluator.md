@@ -54,8 +54,9 @@ raise, citing exact file:line. Anything you did not read goes under
 
 Evaluate against the project's own rules first, then against these
 anti-patterns:
-- CLAUDE.md, DEVELOPMENT.md, docs/adr/0001..0004, docs/roadmap.md,
-  docs/developer/conformance-matrix.md, and .claude/rules/*.md.
+- CLAUDE.md, DEVELOPMENT.md, docs/adr/0001..0004,
+  docs/adr/0045-development-decisions.md, docs/developer/conformance-matrix.md,
+  and .claude/rules/*.md.
 - Layering: ffi -> handles -> sidecar -> ipc; ADR 0003 ownership/placement;
   CLAUDE.md's OS-code rule: host-core OS-specific code stays in
   `sdk/src/platform.rs` and `sdk/src/ipc/`, with the setup-surface exception
@@ -82,7 +83,7 @@ and whether it violates a documented rule or is a judgment call. Rank by
 structural impact, not cosmetic preference. Do not demand generic OO patterns
 the repository's conventions do not require.
 
-Do not restate the code map. Do not propose rewrites the roadmap has deferred.
+Do not restate the code map. Do not propose rewrites the tracking items have deferred.
 Put claims you could not verify from code under "unverified", not under
 findings.
 
