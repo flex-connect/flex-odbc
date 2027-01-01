@@ -1,8 +1,8 @@
 ---
 id: DOC106-tracking-id-convention
 kind: issue
-state: doing
-status_text: open (2027-01-01)
+state: resolved
+status_text: resolved (2027-01-01, PR #1225)
 title: tracking item and audit finding IDs use category codes with a slug
 date: 2027-01-01
 track: docs
@@ -33,3 +33,5 @@ updated: 2027-01-01
   PR 3 renames the audit ledger finding IDs (465, including grooming findings)
   and updates `scripts/audit.ps1`,
   `scripts/check-audit-deliverable.ps1`, and `scripts/gate.ps1`.
+- PR: #1225
+- Resolved (2027-01-01, PR #1225): convention documented in `docs/tracking/README.md` and `docs/audits/README.md`; old-to-new mapping committed in `docs/tracking/id-migration-2027-01.md`; `scripts/backfill-tracking-pr-links.ps1` switch binding fixed and the one-time PR-link backfill applied. PR 2 and PR 3 rename the existing IDs.
