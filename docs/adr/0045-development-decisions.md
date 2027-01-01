@@ -203,7 +203,7 @@ disconnect, and `free_connect`; the two close paths' release scenarios
 connection is open (D1).
 
 Governing: `.claude/rules/odbc-info.md`, `DEVELOPMENT.md`,
-`docs/developer/conformance-matrix.md`.
+`docs/test-specs/phase-4/sql-get-info.md`.
 
 ### D18 — one ODBC function per branch and PR
 
@@ -221,7 +221,7 @@ Governing: `CLAUDE.md` (guardrails), `.claude/agents/queue-proposer.md`.
 
 ### D19 — one narrow vertical slice first, then horizontal expansion
 
-Historical strategy; the phases are complete; the full text is in
+Historical strategy, superseded by the delivery phases; the full text is in
 `docs/archive/roadmap.md`.
 
 ### D20 — multiple result sets use an additive `more_results` request

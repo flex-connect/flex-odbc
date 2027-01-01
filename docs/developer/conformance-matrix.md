@@ -6,7 +6,9 @@ test inventory at the time of writing. It records what the host implements and
 the direct-FFI or harness test that asserts it; it is not a second copy of the
 reference.
 
-Decision ids D1–D21 are in `docs/adr/0045-development-decisions.md`.
+Development decision ids D1–D21 are in
+`docs/adr/0045-development-decisions.md`; conversion-matrix decision ids
+(D1–D15) used below are in `docs/developer/conversion-matrix.md`.
 
 Legend:
 
