@@ -156,7 +156,7 @@ capability widening) are not implemented.
 - Transactions are autocommit-only; bulk operations, `SQLBrowseConnect`, and
   asynchronous execution are not implemented.
 - Open deferred items are tracked in
-  [docs/deferred/open.md](docs/deferred/open.md).
+  [docs/archive/deferred/open.md](docs/archive/deferred/open.md).
 
 ## [0.1.0] - 2026-12-15
 

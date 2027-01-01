@@ -1,6 +1,9 @@
 > **Archived 2026-12-31.** Superseded by the per-domain audit skills
 > (`.claude/skills/*-audit/SKILL.md`). This file keeps the original review
-> prompt playbook as historical record.
+> prompt playbook as historical record. Its premises are superseded: the driver
+> is 64-bit Windows only, gRPC is the only transport, SQL handling is a
+> conservative string normalizer with no AST or `sqlparser`, exports are
+> `extern "system"`, and handles are opaque tokens.
 
 # `flex-odbc` Complete Review Prompt Playbook
 

@@ -20,7 +20,7 @@ updated: 2026-12-27
   `.claude/`.
 - Needed: an operator applies full-repo line-ending normalization and the 18
   `.claude/` renormalizations; the lane cannot write `.claude/`.
-- Draft: `docs/agent-changes/gitattributes-agent-dir-normalize.md` (the
+- Draft: `docs/archive/agent-changes/gitattributes-agent-dir-normalize.md` (the
   operator commands for the 18 `.claude/` files in the primary checkout).
 - Resolved: #801 (`149ae8f5`) extended `.gitattributes` to `* text=auto eol=lf`
   plus explicit extension rules and normalized the tracked tree; `git ls-files

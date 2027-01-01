@@ -63,16 +63,24 @@ updated: 2026-12-27
 Fields:
 
 - `id` (required): stable, never reused. DEF ids are
-  `DEF-<YYYY-MM-DD>-<slug>`; grooming findings are `G<n>`; other kinds use a
-  short uppercase prefix. The file name is `<id>.md`.
-- `kind` (required): `def`, `grooming`, `task`, or `issue`. `issue` is a
-  tracked issue from any inlet (an accepted audit finding from a
+  `DEF-<YYYY-MM-DD>-<slug>`; grooming findings are `G<n>`, `G<n>-<m>`, or
+  `G<n>-X<m>`; other kinds use a short uppercase prefix. The file name is
+  `<id>.md`. The prefixes in use are `A` (FFI/ABI audit), `C` (compliance
+  audit), `CI` (CI audit), `DEF` (deferred item), `DOC` (docs campaign), `DP`
+  (design-patterns audit), `F` (architecture audit), `FL` (flaky test), `G`
+  (grooming), `M` (memory audit), `P` (performance audit), `Q` (test-quality
+  audit), `S` (security audit), `T` (concurrency audit), `V` (wire-protocol
+  audit), and `W` (workflow audit).
+- `kind` (required): `def`, `grooming`, `issue`, or the legacy `task` (kept for
+  older queue fixtures; no current item uses it). `issue` is a tracked issue
+  from any inlet (an accepted audit finding from a
   `docs/audits/*/agreed-findings.md` ledger, a GitHub issue, a scan finding, a grill
   question, or an operator note); `grooming` is a Grok-review grooming finding
-  (`G<n>` or `G<n>-<m>`).
+  (`G<n>`, `G<n>-<m>`, or `G<n>-X<m>`).
 - `state` (required): `open`, `pending`, `doing`, `deferred`, `blocked`,
-  `disputed`, `accepted`, `resolved`, or `wontfix`. `resolved` and `wontfix`
-  are terminal.
+  `disputed`, `accepted`, `resolved`, or `wontfix` (the checker accepts all
+  nine; current items use `resolved`, `wontfix`, `deferred`, `doing`, and
+  `open`). `resolved` and `wontfix` are terminal.
 - `status_text` (optional): the human-readable status line
   (for example `resolved (2026-12-24, won't-do)`). It must agree with `state`:
   terminal states start with `resolved`/`implemented`/`superseded`/`retired`,

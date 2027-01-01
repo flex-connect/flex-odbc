@@ -20,12 +20,12 @@ Decision ids D1–D21 are in `docs/adr/0045-development-decisions.md`.
 
 ODBC is a specification-heavy C ABI. A single function can hinge on a
 SQLSTATE, a `BufferLength` unit, a null-pointer rule, or the order in which two
-calls are legal. The driver currently exports 92 entrypoints, 30 of them wide
+calls are legal. The driver currently exports 96 entrypoints, 31 of them wide
 `SQL...W` forms, and each one has its own returns table and diagnostic rules.
 
 Three properties of the domain break a single-context, single-agent approach:
 
-- **Context.** The reference pages, baselines, specs, and code for 92 functions
+- **Context.** The reference pages, baselines, specs, and code for 96 functions
   do not fit in one window. A model that loses the spec starts guessing.
 - **Ground truth.** The Microsoft ODBC Programmer's Reference decides behavior;
   a SQL Server capture decides only where the reference is silent or explicitly
@@ -970,8 +970,8 @@ Rust or a test. It is the system around the model:
   delivery repair inside `task-coder`, for a native
   ODBC driver with three sidecar
   implementations (Rust, C#, Java).
-- **Built a durable, deterministic scheduler** (about 7,300 lines of
-  PowerShell) with two worktree lanes, dependency-aware selection, locked
+- **Built a durable, deterministic scheduler** (about 16,500 lines of
+  PowerShell, including its self-test) with two worktree lanes, dependency-aware selection, locked
   state transitions, leases, stage and task timeouts, bounded retries, CI
   waiting, coder delivery repair, architect-led recovery, and PR follow-up.
 - **Made correctness machine-checkable** by anchoring every function to a
@@ -994,11 +994,11 @@ Rust or a test. It is the system around the model:
   everything else (queued tasks not touching CODEOWNERS paths), no hand-edited
   baselines or queue state, no credential or captured-data leakage, and no
   permission laundering between agents.
-- **Documented the operating model** in `CLAUDE.md`, eighteen ADRs, path-scoped
-  rules, eight project skills, and this guide, so the workflow is reproducible
+- **Documented the operating model** in `CLAUDE.md`, forty-five ADRs, path-scoped
+  rules, sixteen project skills, and this guide, so the workflow is reproducible
   by someone other than its author.
 
-*Last updated: 2026-12-15.*
+*Last updated: 2027-01-01.*
 
 ## 14. Repository map
 

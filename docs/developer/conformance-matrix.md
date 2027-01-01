@@ -1,6 +1,6 @@
 # Conformance matrix: the 96 exports
 
-Compiled from `.claude/rules/odbc-behavior.md`, the per-function specs in
+Compiled from the per-area `.claude/rules/odbc-*.md` rules, the per-function specs in
 `docs/test-specs/`, the captured baselines in `test-data/expected/`, and the
 test inventory at the time of writing. It records what the host implements and
 the direct-FFI or harness test that asserts it; it is not a second copy of the
