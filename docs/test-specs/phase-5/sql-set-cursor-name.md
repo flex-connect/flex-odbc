@@ -211,7 +211,7 @@ Manager, as an application sees the call.
   case-sensitive must move both into `PENDING_REPLAY` with the reason
   "known capture/host deviation: SQLSRV32 compares quoted cursor names
   case-insensitively (3C000); the host follows the reference's case-sensitive
-  quoted-identifier rule (docs/deferred.md)".
+  quoted-identifier rule (docs/archive/deferred.md)".
 - Golden list: the five new scenarios are added to
   `replayable_scenarios_are_the_expected_set` in this fixture commit because
   all five replay green against the current host. Remove the two quoted
@@ -263,8 +263,8 @@ Manager, as an application sees the call.
   `PENDING_REPLAY` after the implementation. The driver does accept delimited
   names (the exact-duplicate and blank probes succeed), so it supports the
   delimiter syntax but not the case-sensitivity semantics. The open
-  `docs/deferred.md` item "Quoted cursor-name case sensitivity is not
-  implemented" tracks this. The tester does not edit `docs/deferred.md`; the
+  `docs/archive/deferred.md` item "Quoted cursor-name case sensitivity is not
+  implemented" tracks this. The tester does not edit `docs/archive/deferred.md`; the
   architect should confirm that entry and decide whether the two
   case-variant scenarios need a different capture target. This conflict is
   escalated, not resolved by the tester.

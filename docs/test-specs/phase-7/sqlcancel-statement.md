@@ -203,7 +203,7 @@ One line each; the parenthesized token is the required test location.
   survival via `live_connections()`. They do not claim to prove the absence of
   a frame from the mock's request report: `flex-odbc-server` intercepts
   `CancelRequest` before the mock handler, so `!reported("request cancel")` is
-  vacuous over gRPC (`docs/deferred.md`, 2026-12-08). The no-frame,
+  vacuous over gRPC (`docs/archive/deferred.md`, 2026-12-08). The no-frame,
   concurrent-cancel, and non-matching assertions are owned by the seam unit
   tests (`Sidecar::cancel`, `plan_cancel`, `try_cancel_slot` in
   `sdk/src/sidecar.rs` and `sdk/src/session.rs`). There is no `step_matches`
@@ -233,10 +233,10 @@ Do not edit these in the fixture commit; name them in the implementation.
   abandons the in-flight calls, the session stays usable), and state that
   `SQLCancelHandle(STMT)` sends the cancel when the target matches and the
   sidecar advertised support.
-- `docs/odbc-support.md`: the cancellation row moves from "statement cancel is
+- `docs/developer/odbc-support.md`: the cancellation row moves from "statement cancel is
   an advisory no-op" to statement cancel sending `CancelRequest` with `HY008`
   on the original call.
-- `docs/deferred.md`: the Rust, C#, and Java CSV backends stay non-interruptible;
+- `docs/archive/deferred.md`: the Rust, C#, and Java CSV backends stay non-interruptible;
   the server SDK makes the observable behavior `HY008` and discards the late
   result. Record that `.claude/rules/odbc-behavior.md` still describes statement
   cancel as a no-op and needs an interactive-session update.
@@ -346,10 +346,10 @@ One line each; the parenthesized token is the required test location.
 
 ### Docs the coder updates in the implementation commit
 
-- `docs/odbc-support.md` `SQLCancel`/`SQLCancelHandle` row: state that the
+- `docs/developer/odbc-support.md` `SQLCancel`/`SQLCancelHandle` row: state that the
   sample CSV backends now observe the per-call token and return `HY008`, while
   the observable behavior is unchanged.
-- `docs/deferred.md` 2026-12-09 entry "The Rust, C#, and Java CSV backends remain
+- `docs/archive/deferred.md` 2026-12-09 entry "The Rust, C#, and Java CSV backends remain
   non-interruptible under statement cancel": resolve it with this task and the
   implementation date (2026-12-11), noting that the backends now check the token.
 - `crates/flex-odbc-server/src/lib.rs` application-surface docs: add

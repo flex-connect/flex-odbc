@@ -1,7 +1,7 @@
 # Per-push benchmark CI job: the non-required `perf` job in `ci.yml` (Phase 0)
 
 This spec covers queued task `perf-ci-per-push`, the performance finding P4
-fixture (`docs/performance/agreed-findings.md`). It adds one job to
+fixture (`docs/audits/performance/agreed-findings.md`). It adds one job to
 `.github/workflows/ci.yml` that runs the two ADR 0016 §5 per-push benchmark
 modes and publishes their reports and logs as an artifact. The tooling it
 drives (`tools/perf`, `scripts/perf.ps1`, the checked-in release baselines,
@@ -17,7 +17,7 @@ precedent of `docs/test-specs/phase-0/perf-mock-bench.md` and
 no reference digest, no SQL Server scenario, no `ScenarioDefinition`, no
 `REQUIRED_SCENARIOS` change, no `test-data/expected/` baseline, and no
 `PENDING_REPLAY` work. The Stage 1 tester artifacts were this spec and the P4
-resolved line in `docs/performance/agreed-findings.md`; the Stage 2 revisions
+resolved line in `docs/audits/performance/agreed-findings.md`; the Stage 2 revisions
 touch this spec, the four perf specs, the ledger, the DEF entry, the two
 workflows, `tools/perf`, and the release baselines as recorded there. Nothing
 under `tools/sqlserver-baseline/`, `test-data/`, `sdk/`, `proto/`, `samples/`,
@@ -128,7 +128,7 @@ In scope:
 - one new top-level job `perf` in `.github/workflows/ci.yml`, named
   `Performance benchmark`, with the settled guard, runner, timeout, steps, and
   artifact upload below;
-- the P4 resolved status line in `docs/performance/agreed-findings.md` (added
+- the P4 resolved status line in `docs/audits/performance/agreed-findings.md` (added
   in the fixture commit, not the implementation commit);
 - the Stage 2 revisions above (compare/enforce against the merge-base release
   baselines, the runner-captured DLL-transport mock baseline, and the
@@ -165,7 +165,7 @@ Out of scope:
   non-required and publishes the JSON report as an artifact."), §8 Stage 2
   (the merge-base `-Compare ... -Enforce -RequireMatch` wiring and the
   runner-captured release baselines), and §8 Stage 3 (promoted 2026-12-31).
-- `docs/performance/agreed-findings.md` P4 ("add a per-push job that runs the
+- `docs/audits/performance/agreed-findings.md` P4 ("add a per-push job that runs the
   two required modes, builds the test-trust-roots DLL for `--target mock
   --dll`, and uploads the reports; keep it non-required until P1 is settled";
   acceptance is the job's green run, not a number; the Stage 2 line records
@@ -350,7 +350,7 @@ Implementation notes the coder must preserve:
 ### One-PR scope
 
 - The Stage 1 fixture commit (tester) contains this spec and the P4 resolved
-  line in `docs/performance/agreed-findings.md`; the implementation commit
+  line in `docs/audits/performance/agreed-findings.md`; the implementation commit
   (coder) edits `.github/workflows/ci.yml` only.
 - The Stage 2 and identity-keys revisions were implemented in #980/#984 (and
   the following implementation commit): the two workflows, the release
@@ -415,7 +415,7 @@ implementation's local checks:
 | Command | Expected |
 | --- | --- |
 | `.\scripts\check-agent-docs.ps1` | exit 0; the spec's paths and the unchanged job names agree with the tree. |
-| `.\scripts\check-audit-deliverable.ps1 -Deliverable docs/performance/agreed-findings.md -Prefix P -BaselineRef origin/main` | exit 0; every prior `P` finding ID is preserved (P4 gains its resolved line; no ID is removed or renumbered). |
+| `.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/performance/agreed-findings.md -Prefix P -BaselineRef origin/main` | exit 0; every prior `P` finding ID is preserved (P4 gains its resolved line; no ID is removed or renumbered). |
 | `.\scripts\check-secrets.ps1` | exit 0; no secret-like content in the spec or ledger line. |
 | YAML parse of `.github/workflows/ci.yml` (any YAML parser; GitHub also rejects invalid workflow YAML on push) | parses; one new `perf` job; no existing job renamed. |
 | Contract grep below (PowerShell, from the repository root) | exit 0; the `perf` job block has the settled shape, steps in order, the merge-base baseline step, exact enforced commands, and the artifact settings. |

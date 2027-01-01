@@ -251,10 +251,10 @@ SDK owns it so the application router stays transport-neutral.
 Update on implementation: `docs/adr/0007-grpc-transport.md` implementation
 status (Rust server SDK landed; C#/Java and deployment queued),
 `docs/adr/0008-grpc-auth.md` implementation status (Rust server side landed),
-the gRPC bullet in `docs/deferred.md`, `samples/rust-sample/README.md` (gRPC
+the gRPC bullet in `docs/archive/deferred.md`, `samples/rust-sample/README.md` (gRPC
 mode and flags), and `BUILD.md` (new crate, feature build/test commands).
 Record the sample's non-interruptible-handler cancel limitation in
-`docs/deferred.md`.
+`docs/archive/deferred.md`.
 
 ## Required tests
 

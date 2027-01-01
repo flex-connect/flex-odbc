@@ -375,7 +375,7 @@ The default gate's mock OIDC server is the in-process `ScriptedTransport` in
 - No real network and no real TLS in the default gate; the in-process
   `ScriptedTransport` binds no port and the harness installs no trust root. A
   real HTTPS listener and a provisioned test CA are a GH-runner-only tier
-  (ADR 0009 decision 10; `docs/deferred.md`). The trust and proxy policy is
+  (ADR 0009 decision 10; `docs/archive/deferred.md`). The trust and proxy policy is
   asserted at the seam: TLS is always `System`, and the proxy is
   system/none/explicit.
 - No real browser; only the `BrowserLauncher` seam.

@@ -525,7 +525,7 @@ In `sdk/abi-tests/tests/connect.rs` (the ABI DLL has no test seams; never prompt
   matches the actual shipped `SQLDriverConnect`/`SQLDriverConnectW` behavior
   (`test-harness/tests/connection_driver_connect_negative_buffer.rs`, #847)
   and the pending rule draft
-  `docs/agent-changes/driver-connect-negative-buffer-length-rule.md`: a
+  `docs/archive/agent-changes/driver-connect-negative-buffer-length-rule.md`: a
   negative `BufferLength` is no output buffer (no text, length set, no
   `01004`, normal return code, state unchanged), not `SQL_ERROR`. The host
   tests above assert that rule for `SQLBrowseConnect`/`SQLBrowseConnectW`.
@@ -550,10 +550,10 @@ In `sdk/abi-tests/tests/connect.rs` (the ABI DLL has no test seams; never prompt
 - **Browse PWD residual closed:** `DEF-2026-12-24-browse-connect-pwd-residual`
   is resolved by `BrowseConnectRequest.auth = 3` and
   `wire_connection_string` for `in_connection_string`. The architect updates
-  `docs/deferred/open.md` and the tracking item; no host expectation keeps
+  `docs/archive/deferred/open.md` and the tracking item; no host expectation keeps
   `PWD`, `ApiKey`, or `AccessToken` in the wire string.
 - Part 2's missing-UID prompt resolution is recorded in
   `docs/test-specs/phase-6/sql-driver-connect-prompt-modes.md`; the deferred
   open item `DEF-2026-12-22-sql-driver-connect-pwd-without-uid-non-prompt` is
-  closed and marked resolved in `docs/deferred/archive/2026-12.md` under task
+  closed and marked resolved in `docs/archive/deferred/archive/2026-12.md` under task
   `sql-browse-connect`.

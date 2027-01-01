@@ -15,7 +15,7 @@ oracle. It follows the phase-6 setup convention: no capture, no scenario, no
 `tools/sqlserver-baseline` or `test-data/expected` change.
 
 Normative sources, in order: the owner feedback (2026-12-20, digested below),
-ADR 0005 and `docs/setup-dialog-plan.md`, the frozen phase-6 specs
+ADR 0005 and `docs/archive/setup-dialog-plan.md`, the frozen phase-6 specs
 (`setup-configdsn-dialog.md`, `setup-dialog-property-controls.md`,
 `schema-enumeration.md`, `setup-test-button.md`), and the Win32 control
 references. The Microsoft ODBC Programmer's Reference is silent on dialog
@@ -25,7 +25,7 @@ applies and none is fetched.
 ## Reference
 
 - No ODBC function reference page applies. The setup dialog is driver-defined
-  (ADR 0005, `docs/setup-dialog-plan.md`); the Microsoft ODBC Programmer's
+  (ADR 0005, `docs/archive/setup-dialog-plan.md`); the Microsoft ODBC Programmer's
   Reference is silent on dialog layout, control styling, and status display.
 - Owner feedback (2026-12-20), verbatim below.
 - ADR 0005 §11 (testability), verbatim below.
@@ -506,8 +506,8 @@ Build the setup DLL and check the dialog in 64-bit ODBC Administrator:
 
 - No reference/capture conflict: the Microsoft ODBC Programmer's Reference is
   silent on dialog layout; the setup dialog is driver-defined (ADR 0005,
-  `docs/setup-dialog-plan.md`), and the owner feedback (2026-12-20) and the
-  frozen phase-6 specs govern. No `docs/deferred.md` entry is needed.
+  `docs/archive/setup-dialog-plan.md`), and the owner feedback (2026-12-20) and the
+  frozen phase-6 specs govern. No `docs/archive/deferred.md` entry is needed.
 - Spec reconciliation: `setup-dialog-property-controls.md` said "Every field
   also gets a `STATIC` label and, when `help` is present, a `STATIC` help line."
   This is reconciled with the 2026-12-08 amendment in

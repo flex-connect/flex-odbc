@@ -20,7 +20,7 @@ capture exists: ADR 0015 §2 and ADR 0018 §1/§3/§5/§7 are normative, and the
 CSV seam is the parity oracle. Nothing under `tools/sqlserver-baseline/`,
 `test-data/expected/`, `sdk/`, `proto/`, or `test-harness/` changes; no
 `ScenarioDefinition`, `REQUIRED_SCENARIOS`, `PENDING_REPLAY`, or
-`docs/deferred.md` entry is added.
+`docs/archive/deferred.md` entry is added.
 
 ## Reference
 
@@ -34,7 +34,7 @@ CSV seam is the parity oracle. Nothing under `tools/sqlserver-baseline/`,
   `java-h2-*` phase row).
 - Prior fixture: `docs/test-specs/phase-0/java-h2-bootstrap.md` (the class,
   database, and seed this slice extends).
-- Scheduling: `docs/deferred.md`, the "2026-12-13 — Java epic — scheduled"
+- Scheduling: `docs/archive/deferred.md`, the "2026-12-13 — Java epic — scheduled"
   entry (H2 implementing the seam with JDBC confined to the backend).
 
 ## Reference digest
@@ -297,7 +297,7 @@ acceptance commands pass.
   scenarios is **n/a** (not `flex`, not `portable`, not `dm`, not `server`);
   nothing enters the golden replay set or `PENDING_REPLAY`.
 - `REQUIRED_SCENARIOS` entries added or removed: none.
-- `PENDING_REPLAY` entries added or removed: none; no `docs/deferred.md` entry
+- `PENDING_REPLAY` entries added or removed: none; no `docs/archive/deferred.md` entry
   is written by this fixture.
 - Per-scenario outcome: scenarios 1-14 run green in process after
   implementation. Before implementation, `test-compile` fails only at the seam

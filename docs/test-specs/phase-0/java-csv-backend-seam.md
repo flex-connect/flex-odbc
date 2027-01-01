@@ -245,7 +245,7 @@ Acceptance commands; no other source change is required by these tests.
   15 scenarios is `n/a` (not `flex`, not `portable`, not `dm`, not `server`);
   nothing enters the golden replay set or `PENDING_REPLAY`.
 - `REQUIRED_SCENARIOS` entries added or removed: none.
-- `PENDING_REPLAY` entries added or removed: none; no `docs/deferred.md` entry
+- `PENDING_REPLAY` entries added or removed: none; no `docs/archive/deferred.md` entry
   is written by this fixture.
 - Per-scenario outcome: scenarios 1-2 are the seam/controller parity guard and
   scenarios 3-15 the catalog parity guard; after implementation all 15 run
@@ -291,7 +291,7 @@ commands pass.
   `setPos`, `describeParam`, or environment/authentication. Those remain
   wire-only on `SidecarBackend`; no seam method is added for them. This
   supersedes the prior fixture's note that prepared execution moved into this
-  slice. The task architect records this in `docs/deferred.md`; the tester
+  slice. The task architect records this in `docs/archive/deferred.md`; the tester
   does not edit that file.
 - **Full seam-based router dispatch is later.** `RequestRouter` and the
   handlers keep dispatching on `SidecarBackend`; only controller construction

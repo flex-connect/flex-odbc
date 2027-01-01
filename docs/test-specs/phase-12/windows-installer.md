@@ -9,7 +9,7 @@ assertion exists. The oracle is the installer contract below and the tests
 named in it. ADR 0025 is the frozen design and is normative over any capture;
 there are no captures for this phase. The Microsoft ODBC reference is
 normative for the driver-key values the installer writes; the host's
-configuration rules in `docs/grpc-deployment.md` are normative for the value
+configuration rules in `docs/developer/grpc-deployment.md` are normative for the value
 shapes.
 
 No `function-baselines.json` / `query-baselines.json` change, no
@@ -25,7 +25,7 @@ setup DLL, proto, mock, and samples are unchanged.
 | Build script | `scripts/build-installer.ps1` |
 | Test script | `scripts/test-installer.ps1` |
 | CI | `.github/workflows/ci.yml` installer build and test jobs |
-| Docs | `BUILD.md`, `docs/grpc-deployment.md`, `docs/odbc-support.md` (install note), `docs/roadmap.md` ledger |
+| Docs | `BUILD.md`, `docs/developer/grpc-deployment.md`, `docs/developer/odbc-support.md` (install note), `docs/archive/roadmap.md` ledger |
 
 ## Contract
 

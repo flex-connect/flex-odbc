@@ -800,7 +800,7 @@ brief.
   `StatisticsFn`, line 259) and `statistics_w_through_the_dll`.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.
-- `docs/conformance-matrix.md`: title "the 70 exports" -> "the 71 exports"
+- `docs/developer/conformance-matrix.md`: title "the 70 exports" -> "the 71 exports"
   (line 1); add a `SQLStatisticsW` row after `SQLStatistics` (line 82) with
   UTF-16LE filters, `SQLWCHAR`-counted `NameLength1..3`, `Unique`/`Reserved` as
   `SQLUSMALLINT` numerics forwarded verbatim, all three names as literal values
@@ -822,7 +822,7 @@ brief.
   -> `39` (line 175); the `ffi/statement.rs` description that names "the ANSI
   `SQLStatistics`" (line 93) -> "`SQLStatistics` (with its wide
   `SQLStatisticsW`)".
-- `docs/roadmap.md`: Phase 5 ledger line (line 731) — add `SQLStatisticsW` to
+- `docs/archive/roadmap.md`: Phase 5 ledger line (line 731) — add `SQLStatisticsW` to
   the landed wide list and change the remaining W-list from "the
   statistics/procedure/privilege catalog W forms" to "the
   procedure/privilege catalog W forms".
@@ -897,7 +897,7 @@ brief.
   unit counts; the UTF-16 decode itself is covered by
   `strings.rs::wide_non_ascii_round_trips`.
 - **A malformed but successful catalog reply is still `HY000`-deferred**
-  (`docs/deferred.md`, 2026-12-03, open). There is no mock mode for it; the
+  (`docs/archive/deferred.md`, 2026-12-03, open). There is no mock mode for it; the
   wide form inherits the ANSI gap and is not tested for it here.
 - **The `HY090` "maximum length exceeded" row is unreachable** through
   `SQLSMALLINT` lengths (resolved decision 2) and is not tested.

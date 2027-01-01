@@ -19,7 +19,7 @@ button; ADR 0005 §4 and the phase-4 plan govern the Test behavior, and the
 reference supplies only the surrounding `ConfigDSN` contract.
 
 Normative sources, in order: the ConfigDSN reference page (digested below),
-ADR 0005 §§4 and 11 (digested below), `docs/setup-dialog-plan.md` phase 4 and
+ADR 0005 §§4 and 11 (digested below), `docs/archive/setup-dialog-plan.md` phase 4 and
 the provider contract, then the frozen decisions below where those leave a
 detail open.
 
@@ -111,7 +111,7 @@ Verbatim from ADR 0005 §11 (testability):
 > - `scripts/test.ps1` stays hermetic and DM-free; the DM/`odbcad32` smoke is an
 >   opt-in tier.
 
-Verbatim from `docs/setup-dialog-plan.md` phase 4:
+Verbatim from `docs/archive/setup-dialog-plan.md` phase 4:
 
 > - Generic dialog Test button: on click only, run environment -> connect
 >   (`NOPROMPT`) -> free against the sidecar with the current values; show
@@ -470,9 +470,9 @@ Not referenced by `scripts/test.ps1` and not in CI.
   tester seam, the new test counts, `.\scripts\test-dm.ps1`, and the expanded
   manual smoke (add DSN, click Test, remove).
 - `BUILD.md`: only if a build/run command changes (none expected).
-- `docs/deferred.md` (architect, review stage): the Test button and the DM
+- `docs/archive/deferred.md` (architect, review stage): the Test button and the DM
   smoke are resolved; keep database/schema enumeration open.
-- `docs/adr/0005-dsn-setup-dialog.md` status and `docs/roadmap.md` ledger
+- `docs/adr/0005-dsn-setup-dialog.md` status and `docs/archive/roadmap.md` ledger
   (architect, review stage).
 - `.claude/rules/odbc-behavior.md`: no change; the setup dialog is not an ODBC
   entrypoint.

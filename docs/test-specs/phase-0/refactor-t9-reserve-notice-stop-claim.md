@@ -1,19 +1,19 @@
 # Channel reserve_notice process-stop claim (Phase 0, host/tooling)
 
 Plan task: `refactor-t9-reserve-notice-stop-claim`. Finding: accepted
-concurrency finding T9 (low) in `docs/concurrency/agreed-findings.md`
+concurrency finding T9 (low) in `docs/audits/concurrency/agreed-findings.md`
 (`:258-275`, "`Channel::reserve_notice` bypasses stop_claim").
 
 This is a **host/tooling** fixture, not an ODBC function capture. There is no
 ODBC reference URL and no Reference digest is needed: this is a
 behavior-preserving refactor with no ODBC reference. There is no SQL Server
 scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline
-JSON, no `PENDING_REPLAY` work, and no `docs/deferred/open.md` change. Nothing
+JSON, no `PENDING_REPLAY` work, and no `docs/archive/deferred/open.md` change. Nothing
 under `tools/sqlserver-baseline/`, `test-data/expected/`, `proto/`, `samples/`,
-`scripts/`, or `docs/deferred/open.md` changes. The tester changes only this
+`scripts/`, or `docs/archive/deferred/open.md` changes. The tester changes only this
 spec and `test-harness/tests/reserve_notice_stop_claim.rs`; the coder implements
 the fix and unit tests in `sdk/src/odbc/handles/channel.rs` and updates the T9
-status in `docs/concurrency/agreed-findings.md` only.
+status in `docs/audits/concurrency/agreed-findings.md` only.
 
 ## Scope
 
@@ -33,7 +33,7 @@ change):
    in-flight slot.
 2. **Implementation surface.** `sdk/src/odbc/handles/channel.rs` only, apart
    from this fixture/spec and the T9 status line in
-   `docs/concurrency/agreed-findings.md`. No new dependency and no public API
+   `docs/audits/concurrency/agreed-findings.md`. No new dependency and no public API
    change is required.
 
 Out of scope:
@@ -49,7 +49,7 @@ Out of scope:
   `finish_reopen`, `install`, idle-close, or any ODBC behavior.
 - No wire-protocol, server, mock, sample, export-list, or conformance change.
 - No existing test expectation, spec, baseline, or test-data change.
-- No change to `docs/deferred/open.md` (no DEF entries).
+- No change to `docs/archive/deferred/open.md` (no DEF entries).
 - No `.claude/` writes and no `Cargo.toml`/`Cargo.lock` change.
 
 ## Target contract
@@ -177,7 +177,7 @@ the `NoSession` / `Dead` / `Acquired` distinction.
 - Classification: not applicable to ODBC capture. Every test is a host-only
   tooling fixture (`replay: none`, `portability: host`). All run green in their
   own binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred/open.md`.
+  deviation entry in `docs/archive/deferred/open.md`.
 - Behavior regression is frozen by `channel::tests` and the full suite in the
   acceptance commands, which must stay green.
 

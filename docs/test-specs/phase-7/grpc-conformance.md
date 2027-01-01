@@ -548,7 +548,7 @@ unchanged) on `windows-latest` with checkout, the pinned Rust 1.100.1 toolchain
 The coder updates `BUILD.md` (feature commands), `DEVELOPMENT.md` (the new
 tier and its test file), ADR 0007/0008 implementation status (end-to-end
 conformance landed; C#/Java SDKs and deployment still queued), the gRPC bullet
-in `docs/deferred.md` (the end-to-end path and CI job now exist; list what
+in `docs/archive/deferred.md` (the end-to-end path and CI job now exist; list what
 remains), and the pipe-only claim in `sdk/src/ipc/mod.rs` if it no longer
 describes the code.
 
@@ -607,7 +607,7 @@ pipe frame bytes.
   reports `08001` with no session and no `hello`/`alloc_env` dispatched.
 - ADR 0007 §5 (reproduced above): one environment is one channel; a failed
   handshake creates no session and leaves nothing to reap.
-- `docs/deferred.md` (Phase 7 gRPC bullet): the C# and Java SDK runs prove the
+- `docs/archive/deferred.md` (Phase 7 gRPC bullet): the C# and Java SDK runs prove the
   minimal handshake/token/cancel/cleanup/bounds path but do not exercise the
   mTLS handshake or a rejected client certificate.
 
@@ -716,7 +716,7 @@ test method, and the Java `-Dtest` selects the new method.
 
 ### Docs
 
-`docs/deferred.md` (Phase 7 gRPC bullet): after the tests land, state that the
+`docs/archive/deferred.md` (Phase 7 gRPC bullet): after the tests land, state that the
 cross-language matrix now exercises the mTLS handshake and the two rejected
 certificate cases, and list what remains: the C#/Java runs still cover only the
 server-SDK surface (handshake/session/auth/cancel/cleanup/bounds), not the host

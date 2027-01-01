@@ -155,11 +155,11 @@ result installation.
     - `get_desc_field_w_header_defaults` - the reference types
       `SQL_DESC_ROWS_PROCESSED_PTR` as `SQLULEN *` with IRD/IPD R/W and a null
       default; SQLSRV32 returns HY091 on the IPD; the host follows the reference
-      (`docs/deferred.md`).
+      (`docs/archive/deferred.md`).
     - `get_desc_field_w_header_with_rec_number` - the reference says `RecNumber`
       is ignored for header fields; SQLSRV32 returns SQL_NO_DATA for ARD
       RecNumber 7 / `SQL_DESC_COUNT`; the host follows the reference and returns
-      the header value (`docs/deferred.md`).
+      the header value (`docs/archive/deferred.md`).
     Both names are removed from the golden array.
   - Both truncation scenarios follow the capture (see conflicts 1 and 2).
 - Assertions: `step_matches` (exact `result` JSON, exact return code, exact
@@ -193,7 +193,7 @@ result installation.
    writes the lone high surrogate for `SQL_DESC_NAME` "😀ab" with BufferLength 4
    (`01004`, text U+FFFD, `StringLengthPtr` 8). The reference specifies `01004`
    but is silent on surrogate boundaries, so the capture is the oracle, exactly
-   as resolved for `SQLNativeSqlW` and `SQLGetCursorNameW` in `docs/deferred.md`:
+   as resolved for `SQLNativeSqlW` and `SQLGetCursorNameW` in `docs/archive/deferred.md`:
    the host copies `floor((BufferLength - 2) / 2)` whole units and mirrors the
    captured unit-boundary split even when the last unit is a lone high
    surrogate. No `PENDING_REPLAY` entry. The queue goal's "pair-safe" wording is
@@ -206,7 +206,7 @@ result installation.
    `floor((BufferLength - 2) / 2)` whole units. This deliberately diverges from
    the `SQLColAttributeW`/`SQLGetInfoW` HY090-on-odd rule because those
    functions' SQLSTATE tables cover an invalid buffer length and this one's does
-   not. No `PENDING_REPLAY` entry; `docs/deferred.md` records the decision.
+   not. No `PENDING_REPLAY` entry; `docs/archive/deferred.md` records the decision.
 3. Units - **resolved, follow the reference and capture.** Byte counts, not
    SQLWCHAR units. See the replay plan.
 4. Descriptor diagnostics - **resolved in the reference's favor; the capture is a documented deviation (no `PENDING_REPLAY` change), per the ANSI spec's conflict 8.** The SQLSTATE paragraph states, verbatim: "an associated SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a *HandleType* of SQL_HANDLE_STMT and a *Handle* of *StatementHandle*." The host therefore clears and posts `SQLGetDescFieldW` diagnostics on the parent statement's diagnostic sink (`SQL_HANDLE_STMT`) for a descriptor associated with a statement — all four implicit descriptors (ARD/APD/IRD/IPD) — and the replay runner reads `SQL_HANDLE_STMT` on the owning statement for `ard`/`apd`/`ird`/`ipd`. An explicitly allocated descriptor that is not bound to any statement has no statement handle, so the host keeps posting on `SQL_HANDLE_DESC` there; that is the documented driver choice where the reference is ambiguous. SQLSRV32/odbc32 posted the captured SQLSTATEs on `SQL_HANDLE_DESC`; that capture stays frozen in the baseline as a documented deviation, never the host expectation. The two negative-argument SQLSTATEs carry Driver Manager message text but stay flex/portable to prove the direct-FFI path. The affected golden scenarios are `get_desc_field_w_ird_before_prepare`, `get_desc_field_w_ird_after_close_cursor`, `get_desc_field_w_negative_rec_number`, `get_desc_field_w_bookmark_rec_number_ird`, `get_desc_field_w_unknown_field_identifier`, `get_desc_field_w_negative_buffer_length`, `get_desc_field_w_odd_buffer_length`, `get_desc_field_w_character_truncation`, and `get_desc_field_w_truncation_across_surrogate` (implicit descriptors, SQLSTATE matched); they stay green once the host and the replay runner post/read `SQL_HANDLE_STMT`, and the capture JSON is unchanged because it records only the SQLSTATE value.
@@ -218,7 +218,7 @@ result installation.
    (captured in `get_desc_field_w_header_defaults`); that capture stays frozen
    in the baseline. The IRD default is uncaptured and is covered by the host
    unit test, not the replay; the reference classifies it R/W too. Recorded in
-   `docs/deferred.md`.
+   `docs/archive/deferred.md`.
 6. Header-field RecNumber - **resolved in the reference's favor; the capture is
    a documented deviation (PENDING_REPLAY).** The *RecNumber* argument rule
    states, verbatim: "If the *FieldIdentifier* argument indicates a header
@@ -232,4 +232,4 @@ result installation.
    in `get_desc_field_w_header_with_rec_number`); that capture stays frozen in
    the baseline. The negative-`RecNumber` rule is unaffected: the SQLSTATE
    table's "The *RecNumber* argument was less than 0." (07009) is explicit and
-   the host keeps that check. Recorded in `docs/deferred.md`.
+   the host keeps that check. Recorded in `docs/archive/deferred.md`.

@@ -10,21 +10,21 @@ repository docs are the authority.
 ## Scope
 
 Touches only `CLAUDE.md` and `docs/**` (the queue record's `touches`:
-`CLAUDE.md`, `docs/queue-lanes.md`, `docs/roadmap.md`,
-`docs/ai-assisted-development.md`, `docs/deferred.md`, `docs/deferred/`,
-`docs/agent-changes/`, `docs/test-specs/phase-11/`). Do not edit `.claude/`,
+`CLAUDE.md`, `docs/developer/queue-lanes.md`, `docs/archive/roadmap.md`,
+`docs/developer/ai-assisted-development.md`, `docs/archive/deferred.md`, `docs/archive/deferred/`,
+`docs/archive/agent-changes/`, `docs/test-specs/phase-11/`). Do not edit `.claude/`,
 `.github/`, `scripts/`, `test-data/`, `tools/`, or `DEVELOPMENT.md`. Do not
 commit. Rule, agent, settings, and hook changes are operator-applied drafts
-under `docs/agent-changes/`.
+under `docs/archive/agent-changes/`.
 
 Anchors below are against the branch base `cd4f5047` (the current tree). The
 coder re-checks every anchor before writing a draft.
 
 ## Contract
 
-### 1. Rule split draft (`docs/agent-changes/rules-split.md`)
+### 1. Rule split draft (`docs/archive/agent-changes/rules-split.md`)
 
-Write an operator-applied draft at `docs/agent-changes/rules-split.md`. Do not
+Write an operator-applied draft at `docs/archive/agent-changes/rules-split.md`. Do not
 edit `.claude/**`. The draft targets:
 
 - `.claude/rules/odbc-behavior.md` — split into per-area files and deleted;
@@ -32,7 +32,7 @@ edit `.claude/**`. The draft targets:
 - new `.claude/rules/config.md` — the moved `Configuration and lifecycle`
   section.
 
-The draft header follows `docs/agent-changes/wire-protocol-proto-guard.md`:
+The draft header follows `docs/archive/agent-changes/wire-protocol-proto-guard.md`:
 
 ```markdown
 # Rule split and config rule — applyable proposal
@@ -40,7 +40,7 @@ The draft header follows `docs/agent-changes/wire-protocol-proto-guard.md`:
 - Targets: `.claude/rules/odbc-behavior.md` (split and delete),
   `.claude/rules/wire-protocol.md` (paths), and new `.claude/rules/config.md`
 - Status: open (operator-applied).
-- Contract: `CLAUDE.md`, `docs/ai-assisted-development.md` §8, and the
+- Contract: `CLAUDE.md`, `docs/developer/ai-assisted-development.md` §8, and the
   per-area rule files below.
 - Why: `odbc-behavior.md` is one 46,801-byte section and `test-harness/**`
   loads both broad rules; split it by area with narrow `paths:`, drop
@@ -385,7 +385,7 @@ The coder updates `CLAUDE.md` (not the operator draft):
 - Add a one-line pointer after the wire-protocol paragraph: "Configuration
   discovery and lifecycle: `.claude/rules/config.md` (path-scoped; do not Read
   it separately)."
-- `docs/ai-assisted-development.md` §8 "Path-scoped rules" (lines 458-461):
+- `docs/developer/ai-assisted-development.md` §8 "Path-scoped rules" (lines 458-461):
   replace `.claude/rules/odbc-behavior.md` and `.claude/rules/wire-protocol.md`
   with "the path-scoped `.claude/rules/odbc-*.md`, `.claude/rules/config.md`,
   and `.claude/rules/wire-protocol.md` files".
@@ -396,7 +396,7 @@ Current `CLAUDE.md` is 22,473 bytes, 372 lines. Target: **≤ 10,240 bytes**
 (10 KB). Keep the `## Auto mode context` trust and sensitivity boundaries in
 `CLAUDE.md`; keep pointers so no normative content is lost. Do not edit
 `DEVELOPMENT.md` (not in `touches`); move trimmed content to
-`docs/ai-assisted-development.md` or rely on existing `DEVELOPMENT.md` content
+`docs/developer/ai-assisted-development.md` or rely on existing `DEVELOPMENT.md` content
 with a pointer.
 
 #### 2.1 Section budget
@@ -407,14 +407,14 @@ with a pointer.
 | Build, lint, test | 31-75 | 2,720 | Keep PowerShell 7, `--test-threads=1`, gate command, compact tier list; point to `DEVELOPMENT.md` for the full tier table | 1,100 |
 | Architecture and invariants | 77-102 | 1,570 | Keep verbatim | 1,600 |
 | Wire protocol | 104-108 | 300 | Keep pointer; update paths per §1.5 | 250 |
-| Specification precedence and test-first workflow | 110-135 | 1,570 | Keep reference URL, reference-decides, capture-oracle, ANSI/ODBC capture, skill pointer; move detail to `docs/ai-assisted-development.md` §5 | 700 |
-| Roles and role boundary | 137-153 | 1,030 | Keep 2-line summary + pointer to `docs/ai-assisted-development.md` §3 and `docs/roadmap.md` | 250 |
-| Agent sequencing and consultation | 155-176 | 1,330 | Keep one-function order, fixture freeze, 3-round bound; move detail to `docs/roadmap.md` Orchestration protocol | 450 |
-| Guardrails | 178-214 | 2,230 | Keep baseline hand-edit rule, D18 exception, D2/D4, worktree pointer, merge policy with CODEOWNERS, sample follow-up split; move worktree detail to `docs/queue-lanes.md` | 1,400 |
-| Task queue | 216-248 | 2,000 | Move verbatim to `docs/queue-lanes.md`; leave one-line pointer | 100 |
+| Specification precedence and test-first workflow | 110-135 | 1,570 | Keep reference URL, reference-decides, capture-oracle, ANSI/ODBC capture, skill pointer; move detail to `docs/developer/ai-assisted-development.md` §5 | 700 |
+| Roles and role boundary | 137-153 | 1,030 | Keep 2-line summary + pointer to `docs/developer/ai-assisted-development.md` §3 and `docs/archive/roadmap.md` | 250 |
+| Agent sequencing and consultation | 155-176 | 1,330 | Keep one-function order, fixture freeze, 3-round bound; move detail to `docs/archive/roadmap.md` Orchestration protocol | 450 |
+| Guardrails | 178-214 | 2,230 | Keep baseline hand-edit rule, D18 exception, D2/D4, worktree pointer, merge policy with CODEOWNERS, sample follow-up split; move worktree detail to `docs/developer/queue-lanes.md` | 1,400 |
+| Task queue | 216-248 | 2,000 | Move verbatim to `docs/developer/queue-lanes.md`; leave one-line pointer | 100 |
 | Configuration and lifecycle | 250-268 | 1,150 | Move verbatim to `.claude/rules/config.md` draft; leave one-line pointer | 100 |
-| Repository map | 270-284 | 900 | Move to `docs/ai-assisted-development.md`; leave one-line pointer to `DEVELOPMENT.md` | 100 |
-| Working conventions | 286-340 | 3,320 | Move verbatim to `docs/ai-assisted-development.md`; leave compact 6-line summary + pointer | 600 |
+| Repository map | 270-284 | 900 | Move to `docs/developer/ai-assisted-development.md`; leave one-line pointer to `DEVELOPMENT.md` | 100 |
+| Working conventions | 286-340 | 3,320 | Move verbatim to `docs/developer/ai-assisted-development.md`; leave compact 6-line summary + pointer | 600 |
 | Auto mode context | 342-372 | 1,870 | Keep verbatim; update the sensitive-data bullet per §5 | 1,900 |
 | **Total** | | **22,473** | | **≤ 10,050** |
 
@@ -424,26 +424,26 @@ The coder measures after editing and trims wording until
 #### 2.2 Moves
 
 - **Task queue** (lines 216-248): insert as a new `## Task queue` section in
-  `docs/queue-lanes.md` after the intro paragraph (after line 5, before
+  `docs/developer/queue-lanes.md` after the intro paragraph (after line 5, before
   `## Lane model` at line 7). Copy verbatim, except update the D18 sentence
   "One task is one function (D18) and one branch/PR" to "One task is one
   function (D18) and one branch/PR, except an intake batch of at most 5
   functions in one PR (§3)". In `CLAUDE.md`, replace the section with:
-  "Task queue state, roles, and timeouts: `docs/queue-lanes.md`."
+  "Task queue state, roles, and timeouts: `docs/developer/queue-lanes.md`."
 - **Configuration and lifecycle** (lines 250-268): move verbatim to the
   `.claude/rules/config.md` draft (§1.4). In `CLAUDE.md`, replace with the
   pointer in §1.5.
-- **Repository map** (lines 270-284): append to `docs/ai-assisted-development.md`
+- **Repository map** (lines 270-284): append to `docs/developer/ai-assisted-development.md`
   as `## 14. Repository map` (verbatim). In `CLAUDE.md`, replace with:
   "Repository map: `DEVELOPMENT.md` (layout) and
-  `docs/ai-assisted-development.md` §14 (Power BI and sample paths)."
+  `docs/developer/ai-assisted-development.md` §14 (Power BI and sample paths)."
 - **Working conventions** (lines 286-340): append to
-  `docs/ai-assisted-development.md` as `## 15. Working conventions` (verbatim).
+  `docs/developer/ai-assisted-development.md` as `## 15. Working conventions` (verbatim).
   In `CLAUDE.md`, keep a compact summary of the non-negotiables (PowerShell 7;
   never `Read` a file over ~300 lines whole; Rust edition 2024 and ODBC names;
   ADR 0003 placement and D16 flat tests; no mapped ODBC 2.x alloc/free exports;
   comments describe current behavior; expectations come from the reference and
-  capture) and a pointer to `docs/ai-assisted-development.md` §15.
+  capture) and a pointer to `docs/developer/ai-assisted-development.md` §15.
 - **Build, lint, test** (lines 31-75): keep the PowerShell 7 rule,
   `--test-threads=1`, the gate command, and a compact tier list (unit, ABI, SDK
   conformance, cross-implementation, C#, Java, CI-only). Point to
@@ -452,16 +452,16 @@ The coder measures after editing and trims wording until
 - **Specification precedence** (lines 110-135): keep the reference URL, the
   reference-decides rule, the capture-oracle rule, the ANSI/ODBC capture rule,
   and the `.claude/skills/odbc-test-author/SKILL.md` pointer; point to
-  `docs/ai-assisted-development.md` §5 for the digest and consultation detail.
+  `docs/developer/ai-assisted-development.md` §5 for the digest and consultation detail.
 - **Roles / role boundary** (lines 137-153): keep a 2-line summary and point to
-  `docs/ai-assisted-development.md` §3 and `docs/roadmap.md`.
+  `docs/developer/ai-assisted-development.md` §3 and `docs/archive/roadmap.md`.
 - **Agent sequencing** (lines 155-176): keep the one-function order, fixture
-  freeze, and 3-round bound; point to `docs/roadmap.md` Orchestration protocol
+  freeze, and 3-round bound; point to `docs/archive/roadmap.md` Orchestration protocol
   for the parallelism and consultation detail.
 - **Guardrails** (lines 178-214): keep the baseline hand-edit rule, D18
-  exception (§3), D2/D4, worktree pointer to `docs/queue-lanes.md`, merge policy
+  exception (§3), D2/D4, worktree pointer to `docs/developer/queue-lanes.md`, merge policy
   (§6), and sample follow-up split (§4). Move the detailed worktree rules to
-  `docs/queue-lanes.md` (already there) and keep a one-line pointer.
+  `docs/developer/queue-lanes.md` (already there) and keep a one-line pointer.
 
 #### 2.3 Verification
 
@@ -488,10 +488,10 @@ Replace the D18 guardrail bullet (lines 184-187) with:
   implementation commit) and its own reviewer pass. The fixture commit precedes
   implementation. Shared files change once per PR (D2). A minor bug in an
   already-landed function gets its own fix PR first; a major bug is recorded in
-  `docs/deferred/open.md`, filed, and deferred (D4).
+  `docs/archive/deferred/open.md`, filed, and deferred (D4).
 ```
 
-#### 3.2 `docs/roadmap.md` D2 and D18
+#### 3.2 `docs/archive/roadmap.md` D2 and D18
 
 In D2 (lines 272-282), add after the first sentence: "An intake batch may
 bundle at most 5 functions in one PR (D18 exception); each function keeps its
@@ -507,11 +507,11 @@ PR when they are one intake batch; each function gets its own commit pair
 (fixture commit then implementation commit) and its own reviewer pass. If work
 on the function reveals a minor defect in an already-implemented function, land
 a separate fix PR first and base the new function PR on it. A major defect is
-recorded in `docs/deferred/open.md`, filed as a GitHub issue in the next
+recorded in `docs/archive/deferred/open.md`, filed as a GitHub issue in the next
 approved batch (D4), and deferred rather than blocking the function.
 ```
 
-#### 3.3 `docs/ai-assisted-development.md`
+#### 3.3 `docs/developer/ai-assisted-development.md`
 
 - §8 "main is protected" (lines 427-429): replace "One function per branch and
   PR." with "One function per branch and PR; an intake batch may bundle at most
@@ -548,7 +548,7 @@ Add a new guardrail bullet after the D18 bullet:
   depend on the function task.
 ```
 
-#### 4.2 `docs/ai-assisted-development.md`
+#### 4.2 `docs/developer/ai-assisted-development.md`
 
 Insert after the paragraph ending "the brief wins." (line 200):
 
@@ -560,7 +560,7 @@ depend on the function task, so the C# and Java samples follow without widening
 the function PR.
 ```
 
-#### 4.3 `docs/roadmap.md`
+#### 4.3 `docs/archive/roadmap.md`
 
 - Definition of done item 4 (line 455): replace "Rust, C#, and Java sample
   dispatchers (all three implement protocol v1)." with "Rust sample dispatcher
@@ -603,7 +603,7 @@ Replace lines 367-370 with:
   by age.
 ```
 
-#### 5.2 `docs/ai-assisted-development.md` §8 "Public-repository hygiene"
+#### 5.2 `docs/developer/ai-assisted-development.md` §8 "Public-repository hygiene"
 
 Replace lines 455-457 with:
 
@@ -643,7 +643,7 @@ Replace lines 204-214 with:
   the branch/PR and continue with the next task rather than blocking.
 ```
 
-#### 6.2 `docs/ai-assisted-development.md` occurrences
+#### 6.2 `docs/developer/ai-assisted-development.md` occurrences
 
 Update every occurrence that says the agent squash-merges outside the queue or
 that no model ever merges so they agree with the new policy: no model merges
@@ -715,7 +715,7 @@ Keep the queue-role statements that remain true: line 77 (`task-architect`
 "never pushes or merges"), line 83 (`task-pr-watcher` "never edits, pushes, or
 merges"), and the §4.1 table's runner row (qualify it as the queue path).
 
-#### 6.3 `docs/queue-lanes.md` consistency
+#### 6.3 `docs/developer/queue-lanes.md` consistency
 
 In `## Branch and delivery` (lines 1032-1048), add after the delivery
 paragraph: "The runner auto-merges everything else (queued tasks not touching
@@ -729,16 +729,16 @@ out-of-queue PR on a rejected prefix has no owner.
 
 #### 7.1 Files and structure
 
-- `docs/deferred.md` — short index (target ≤ 4 KB). Keeps the path valid for
+- `docs/archive/deferred.md` — short index (target ≤ 4 KB). Keeps the path valid for
   existing references. Contains the title, a short explanation, the updated
   "How to record an item" format, and an index table of archive months with
   item counts and the open count.
-- `docs/deferred/open.md` — open items only, target **< 30,720 bytes** (30 KB).
+- `docs/archive/deferred/open.md` — open items only, target **< 30,720 bytes** (30 KB).
   Compact entries, newest first by item date, then original file order.
-- `docs/deferred/archive/YYYY-MM.md` — full original body of every item (open
+- `docs/archive/deferred/archive/YYYY-MM.md` — full original body of every item (open
   and archived), grouped by the item's heading date (`YYYY-MM`). All 349
   original items are dated 2026-12-01 through 2026-12-18, so the split creates
-  `docs/deferred/archive/2026-12.md`; future items go to their month file.
+  `docs/archive/deferred/archive/2026-12.md`; future items go to their month file.
   The archive is the full record; open items appear in both open.md (compact)
   and the archive (full).
 
@@ -790,7 +790,7 @@ neither ` — open` nor ` — resolved`. Classify:
   among the 261 ` — resolved` headings but records unfinished work.
 - **Archived**: `resolved...`, `implemented`, `retired`, `superseded`.
 - The template heading (line 14) is not an item; update the example in
-  `docs/deferred.md`.
+  `docs/archive/deferred.md`.
 
 The 13 non-matching real items:
 
@@ -819,15 +819,15 @@ The 13 non-matching real items:
   **263 archived** = 350 items. The archive month file has 350 `### DEF-`
   headings; `open.md` has 87 `### DEF-` headings. No open entry is lost.
 
-#### 7.5 `docs/deferred/open.md` format and condensation rule
+#### 7.5 `docs/archive/deferred/open.md` format and condensation rule
 
 Header:
 
 ```markdown
 # Deferred work — open items
 
-Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
-Record new items in this file using the format in `docs/deferred.md`.
+Open items only. Full history and detail: `docs/archive/deferred/archive/YYYY-MM.md`.
+Record new items in this file using the format in `docs/archive/deferred.md`.
 ```
 
 Each open item is exactly four lines:
@@ -836,7 +836,7 @@ Each open item is exactly four lines:
 ### DEF-2026-12-18-oauth-token-buffers — OAuth token/device response buffers and Basic client-secret copies are not zeroized — open
 - Function: security
 - Needed: wrap response bodies in `Zeroizing`, parse without retaining secret `Value` strings, make `ConsentGrant.code` a `Secret<String>`, and zeroize header strings.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-18-oauth-token-buffers`
+- Detail: `docs/archive/deferred/archive/2026-12.md#def-2026-12-18-oauth-token-buffers`
 ```
 
 The `- Detail:` anchor in the example is the lowercase ID, not GitHub's
@@ -852,14 +852,14 @@ per §7.2.
 - `- Detail:` the archive path and lowercase-ID anchor (dashboard-only per
   §7.2; the written anchor is validated in id-only form, and the dashboard
   resolves it to the GitHub heading slug in memory when linking).
-- Hard cap: `(Get-Item docs/deferred/open.md).Length` < 30,720. If the file is
+- Hard cap: `(Get-Item docs/archive/deferred/open.md).Length` < 30,720. If the file is
   over, shorten titles to 40 characters and `Needed` to 80 characters; if still
   over, drop the `Needed` line and keep the heading, `Function`, and `Detail`.
   The archive always holds the full text.
 
 #### 7.6 Archive month files
 
-`docs/deferred/archive/2026-12.md`:
+`docs/archive/deferred/archive/2026-12.md`:
 
 - Header: `# Deferred work archive — 2026-12` and a one-line note that this is
   the full record, grouped by item date.
@@ -870,23 +870,23 @@ per §7.2.
 - Order: newest first by item date, then original file order.
 - The new `.gitattributes` item (§7.8) is appended in date order.
 
-#### 7.7 `docs/deferred.md` index
+#### 7.7 `docs/archive/deferred.md` index
 
 Replace the file with a short index (≤ 4 KB):
 
 ```markdown
 # Deferred work
 
-Open items are in `docs/deferred/open.md`. Full history is in
-`docs/deferred/archive/YYYY-MM.md`, grouped by item date. This file is the
-index and the recording instructions; existing references to `docs/deferred.md`
+Open items are in `docs/archive/deferred/open.md`. Full history is in
+`docs/archive/deferred/archive/YYYY-MM.md`, grouped by item date. This file is the
+index and the recording instructions; existing references to `docs/archive/deferred.md`
 remain valid.
 
 ## How to record an item
 
 Any role (tester, coder, reviewer, architect) may add an item; the architect
 curates the log and is the only one who files GitHub issues, in a batch the
-user approves. Add a new open item to `docs/deferred/open.md` and its full
+user approves. Add a new open item to `docs/archive/deferred/open.md` and its full
 entry to the archive month file for the item's date. Use this format — a
 single `###` heading per item, newest first:
 
@@ -901,7 +901,7 @@ single `###` heading per item, newest first:
 
 The ID is stable and never reused. When an item is resolved, change its status
 to `resolved (...)` in the archive month file and remove it from
-`docs/deferred/open.md`; keep the ID. The archive month file is named by the
+`docs/archive/deferred/open.md`; keep the ID. The archive month file is named by the
 item's date (`YYYY-MM`), not the resolution date.
 
 Spec-vs-capture conflicts are recorded the same way. The ODBC reference decides
@@ -916,15 +916,15 @@ driver behavior to resolve an item silently.
 
 | Month | Archive | Items |
 |---|---|---|
-| 2026-12 | `docs/deferred/archive/2026-12.md` | 350 |
+| 2026-12 | `docs/archive/deferred/archive/2026-12.md` | 350 |
 
-Open items: 87 in `docs/deferred/open.md`.
+Open items: 87 in `docs/archive/deferred/open.md`.
 ```
 
 #### 7.8 New operator item for `.gitattributes` normalization
 
-Add to `docs/deferred/open.md` (compact) and
-`docs/deferred/archive/2026-12.md` (full):
+Add to `docs/archive/deferred/open.md` (compact) and
+`docs/archive/deferred/archive/2026-12.md` (full):
 
 ```markdown
 ### DEF-2026-12-18-gitattributes-normalize — Full-repo .gitattributes normalization — open
@@ -941,18 +941,18 @@ Add to `docs/deferred/open.md` (compact) and
 
 #### 7.9 Primary reference updates
 
-Replace `docs/deferred.md` with `docs/deferred/open.md` in the active
+Replace `docs/archive/deferred.md` with `docs/archive/deferred/open.md` in the active
 instructions and primary references:
 
 - `CLAUDE.md`: lines 128, 187.
-- `docs/queue-lanes.md`: lines 92, 853-854, 1087.
-- `docs/ai-assisted-development.md`: lines 142, 277, 500, 683.
-- `docs/roadmap.md`: lines 288, 314, 470, 528, 579, 599, 617, 871, 885, and
+- `docs/developer/queue-lanes.md`: lines 92, 853-854, 1087.
+- `docs/developer/ai-assisted-development.md`: lines 142, 277, 500, 683.
+- `docs/archive/roadmap.md`: lines 288, 314, 470, 528, 579, 599, 617, 871, 885, and
   the ledger table rows 927-937.
 
-`docs/deferred.md` remains the index and stays valid for existing references.
+`docs/archive/deferred.md` remains the index and stays valid for existing references.
 
-#### 7.10 `docs/agent-changes/task-architect-deferred-read.md` draft
+#### 7.10 `docs/archive/agent-changes/task-architect-deferred-read.md` draft
 
 Write an operator-applied draft targeting `.claude/agents/task-architect.md`
 lines 15-18. Header:
@@ -962,18 +962,18 @@ lines 15-18. Header:
 
 - Target: `.claude/agents/task-architect.md:15-18`
 - Status: open (operator-applied).
-- Contract: `docs/deferred/open.md`, `docs/deferred.md`, and
+- Contract: `docs/archive/deferred/open.md`, `docs/archive/deferred.md`, and
   `docs/claude-code-token-tuning.md` Part B item 1.
-- Why: the architect brief reads `docs/deferred.md` whole; search
-  `docs/deferred/open.md` for the function name and `PENDING_REPLAY` instead.
+- Why: the architect brief reads `docs/archive/deferred.md` whole; search
+  `docs/archive/deferred/open.md` for the function name and `PENDING_REPLAY` instead.
 ```
 
 Before (verbatim lines 15-18):
 
 ```markdown
 Start by reading `CLAUDE.md`, the roadmap section for the task's phase
-(search the heading; do not read `docs/roadmap.md` whole), the queue record,
-and `docs/deferred.md`. Resume at the record's `stage`; do not redo a
+(search the heading; do not read `docs/archive/roadmap.md` whole), the queue record,
+and `docs/archive/deferred.md`. Resume at the record's `stage`; do not redo a
 completed stage.
 ```
 
@@ -981,17 +981,17 @@ After:
 
 ```markdown
 Start by reading `CLAUDE.md`, the roadmap section for the task's phase
-(search the heading; do not read `docs/roadmap.md` whole), and the queue
-record. Search `docs/deferred/open.md` for the task's function name and for
+(search the heading; do not read `docs/archive/roadmap.md` whole), and the queue
+record. Search `docs/archive/deferred/open.md` for the task's function name and for
 `PENDING_REPLAY`; read only the matching `###` items (Grep, then Read with
-offset and limit). Never read `docs/deferred/open.md` or
-`docs/deferred/archive/` whole. Resume at the record's `stage`; do not redo a
+offset and limit). Never read `docs/archive/deferred/open.md` or
+`docs/archive/deferred/archive/` whole. Resume at the record's `stage`; do not redo a
 completed stage.
 ```
 
 Note in the draft that the proposed `queue-proposer.md` brief
-(`docs/agent-changes/queue-proposer-agent.md`) also names `docs/deferred.md`
-and should be updated to `docs/deferred/open.md` when the rename is applied.
+(`docs/archive/agent-changes/queue-proposer-agent.md`) also names `docs/archive/deferred.md`
+and should be updated to `docs/archive/deferred/open.md` when the rename is applied.
 
 ### 8. Verification and acceptance checklist
 
@@ -999,27 +999,27 @@ Run from the repository root in PowerShell 7:
 
 ```powershell
 (Get-Item CLAUDE.md).Length                         # <= 10240
-(Get-Item docs/deferred.md).Length                  # <= 4096
-(Get-Item docs/deferred/open.md).Length             # < 30720
-(Select-String -Path docs/deferred/open.md -Pattern '^### DEF-').Count   # 87
-(Select-String -Path docs/deferred/archive/*.md -Pattern '^### DEF-').Count  # 350
-$open = Select-String -Path docs/deferred/open.md -Pattern '^### (DEF-[^ ]+)' | ForEach-Object { $_.Matches[0].Groups[1].Value }
-$arch = Select-String -Path docs/deferred/archive/*.md -Pattern '^### (DEF-[^ ]+)' | ForEach-Object { $_.Matches[0].Groups[1].Value }
+(Get-Item docs/archive/deferred.md).Length                  # <= 4096
+(Get-Item docs/archive/deferred/open.md).Length             # < 30720
+(Select-String -Path docs/archive/deferred/open.md -Pattern '^### DEF-').Count   # 87
+(Select-String -Path docs/archive/deferred/archive/*.md -Pattern '^### DEF-').Count  # 350
+$open = Select-String -Path docs/archive/deferred/open.md -Pattern '^### (DEF-[^ ]+)' | ForEach-Object { $_.Matches[0].Groups[1].Value }
+$arch = Select-String -Path docs/archive/deferred/archive/*.md -Pattern '^### (DEF-[^ ]+)' | ForEach-Object { $_.Matches[0].Groups[1].Value }
 Compare-Object $open $arch | Where-Object SideIndicator -eq '<='   # must be empty
 Select-String -Path CLAUDE.md -Pattern 'captured baselines under'   # no match
 Select-String -Path CLAUDE.md -Pattern 'squash-merge once the gate and review are green, then remove'  # no match
 Select-String -Path CLAUDE.md -Pattern 'squash-merge'               # no match
-Select-String -Path CLAUDE.md,docs/ai-assisted-development.md -Pattern 'watches its checks and squash-merges'  # no match
-Select-String -Path CLAUDE.md,docs/ai-assisted-development.md -Pattern 'squash-merges unless the PR touches a CODEOWNERS path'  # no match
-Select-String -Path CLAUDE.md,docs/ai-assisted-development.md -Pattern 'squash-merges it once the gate and review are green'  # no match
-Select-String -Path CLAUDE.md,docs/ai-assisted-development.md -Pattern 'does not merge'  # present
-Select-String -Path CLAUDE.md,docs/ai-assisted-development.md -Pattern 'A human merges PRs that touch CODEOWNERS paths'  # present
-Select-String -Path CLAUDE.md,docs/ai-assisted-development.md -Pattern 'queued tasks not touching CODEOWNERS paths'  # present
+Select-String -Path CLAUDE.md,docs/developer/ai-assisted-development.md -Pattern 'watches its checks and squash-merges'  # no match
+Select-String -Path CLAUDE.md,docs/developer/ai-assisted-development.md -Pattern 'squash-merges unless the PR touches a CODEOWNERS path'  # no match
+Select-String -Path CLAUDE.md,docs/developer/ai-assisted-development.md -Pattern 'squash-merges it once the gate and review are green'  # no match
+Select-String -Path CLAUDE.md,docs/developer/ai-assisted-development.md -Pattern 'does not merge'  # present
+Select-String -Path CLAUDE.md,docs/developer/ai-assisted-development.md -Pattern 'A human merges PRs that touch CODEOWNERS paths'  # present
+Select-String -Path CLAUDE.md,docs/developer/ai-assisted-development.md -Pattern 'queued tasks not touching CODEOWNERS paths'  # present
 Select-String -Path CLAUDE.md -Pattern 'samples/`, and `test-harness/`'  # no match
 Select-String -Path CLAUDE.md -Pattern 'crates/flex-odbc-server/'        # present
-Select-String -Path docs/agent-changes/rules-split.md -Pattern 'sdk/abi-tests'  # present
-Select-String -Path docs/agent-changes/rules-split.md -Pattern 'crates/flex-odbc-server'  # present
-Select-String -Path docs/deferred.md -Pattern '^### DEF-2026'       # no match
+Select-String -Path docs/archive/agent-changes/rules-split.md -Pattern 'sdk/abi-tests'  # present
+Select-String -Path docs/archive/agent-changes/rules-split.md -Pattern 'crates/flex-odbc-server'  # present
+Select-String -Path docs/archive/deferred.md -Pattern '^### DEF-2026'       # no match
 .\scripts\check-agent-docs.ps1
 .\scripts\check-docs-export-surface.ps1
 .\scripts\gate.ps1 -Base origin/main
@@ -1027,11 +1027,11 @@ Select-String -Path docs/deferred.md -Pattern '^### DEF-2026'       # no match
 
 Acceptance checklist:
 
-- [ ] `docs/agent-changes/rules-split.md` has the six per-area files with the
+- [ ] `docs/archive/agent-changes/rules-split.md` has the six per-area files with the
       exact frontmatter and paths, the line-range partition, the
       `wire-protocol.md` before/after, the `config.md` draft, and the
       verification note.
-- [ ] `docs/agent-changes/task-architect-deferred-read.md` has the before/after
+- [ ] `docs/archive/agent-changes/task-architect-deferred-read.md` has the before/after
       anchor and the search-only instruction.
 - [ ] `CLAUDE.md` is ≤ 10,240 bytes; the Task queue and Configuration sections
       are moved; the Auto mode context trust/sensitivity boundaries remain;
@@ -1040,17 +1040,17 @@ Acceptance checklist:
       watches checks and does not merge; a human merges CODEOWNERS-path PRs;
       the runner auto-merges queued tasks not touching CODEOWNERS paths);
       pointers are valid.
-- [ ] `docs/queue-lanes.md` has the new `## Task queue` section and the
+- [ ] `docs/developer/queue-lanes.md` has the new `## Task queue` section and the
       deferred/merge-policy updates.
-- [ ] `docs/roadmap.md` has the D2/D18 exception, Definition of done item 4,
+- [ ] `docs/archive/roadmap.md` has the D2/D18 exception, Definition of done item 4,
       Orchestration protocol, coder brief sample events, and deferred
       references.
-- [ ] `docs/ai-assisted-development.md` has the D18 exception, sample follow-up
+- [ ] `docs/developer/ai-assisted-development.md` has the D18 exception, sample follow-up
       split, sensitive-data wording, merge-policy updates (same policy as
       `CLAUDE.md`), and the moved Repository map and Working conventions
       sections.
-- [ ] `docs/deferred.md` is a short index; `docs/deferred/open.md` has 87 open
-      items and is < 30,720 bytes; `docs/deferred/archive/2026-12.md` has 350
+- [ ] `docs/archive/deferred.md` is a short index; `docs/archive/deferred/open.md` has 87 open
+      items and is < 30,720 bytes; `docs/archive/deferred/archive/2026-12.md` has 350
       full items; every open ID is in the archive; the new `.gitattributes`
       item is present.
 - [ ] `.\scripts\check-agent-docs.ps1`, `.\scripts\check-docs-export-surface.ps1`,
@@ -1062,19 +1062,19 @@ Acceptance checklist:
 
 - `.claude/**` cannot be edited by the lane. The rule split, config rule, and
   task-architect deferred-read are operator-applied drafts under
-  `docs/agent-changes/`.
+  `docs/archive/agent-changes/`.
 - Ten existing drafts target `.claude/rules/odbc-behavior.md`; the operator
   must apply them before the split or rebase them onto the new per-area files.
 - `.github/PULL_REQUEST_TEMPLATE.md` wording is recorded for
   `11-repo-hygiene-checks`; `.github/` is not edited here.
 - `DEVELOPMENT.md` is not in `touches`; trimmed CLAUDE.md content moves to
-  `docs/ai-assisted-development.md` or relies on existing `DEVELOPMENT.md`
+  `docs/developer/ai-assisted-development.md` or relies on existing `DEVELOPMENT.md`
   content with a pointer.
-- The `docs/deferred.md` split changes line numbers for existing references;
+- The `docs/archive/deferred.md` split changes line numbers for existing references;
   the path stays valid as the index. The 716 existing references to
-  `docs/deferred.md` remain valid as a path, but line-number citations may
+  `docs/archive/deferred.md` remain valid as a path, but line-number citations may
   drift; the primary references in the four docs are updated.
-- `docs/deferred/open.md` stays under 30 KB by compact entries; full detail is
-  in `docs/deferred/archive/2026-12.md`.
-- `docs/queue-lanes.md` and `docs/ai-assisted-development.md` are scanned by
+- `docs/archive/deferred/open.md` stays under 30 KB by compact entries; full detail is
+  in `docs/archive/deferred/archive/2026-12.md`.
+- `docs/developer/queue-lanes.md` and `docs/developer/ai-assisted-development.md` are scanned by
   `scripts/check-agent-docs.ps1`; the moved text must pass the script.

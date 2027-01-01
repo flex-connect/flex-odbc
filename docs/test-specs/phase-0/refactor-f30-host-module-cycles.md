@@ -1,7 +1,7 @@
 # Host module production dependency cycles (Phase 0, tooling)
 
 Plan task: `refactor-f30-host-module-cycles`. Finding: accepted module-boundary
-finding F30 (medium) in `docs/architecture/agreed-findings.md` (`:358-402`,
+finding F30 (medium) in `docs/audits/architecture/agreed-findings.md` (`:358-402`,
 "F30 — medium — module dependency cycles inside the host crate") and
 `docs/tracking/items/2026-12/F30.md`.
 
@@ -10,12 +10,12 @@ reference URL and no Reference digest is needed: this is a behavior-preserving
 module-boundary refactor with no ODBC behavior, SQLSTATE, or wire-protocol
 change. There is no SQL Server scenario, no `ScenarioDefinition`, no
 `REQUIRED_SCENARIOS` change, no baseline JSON, no `PENDING_REPLAY` work, and no
-`docs/deferred/open.md` change (F30 is not a DEF entry). No `docs/tracking`
+`docs/archive/deferred/open.md` change (F30 is not a DEF entry). No `docs/tracking`
 change. Nothing under `tools/sqlserver-baseline/`, `test-data/expected/`,
-`proto/`, `samples/`, `scripts/`, or `docs/deferred/open.md` changes. The tester
+`proto/`, `samples/`, `scripts/`, or `docs/archive/deferred/open.md` changes. The tester
 changes only this spec and `test-harness/tests/host_module_cycles.rs`; the coder
 implements the refactor and updates the F30 status in
-`docs/architecture/agreed-findings.md` only.
+`docs/audits/architecture/agreed-findings.md` only.
 
 ## Base state (re-verified at `origin/main` `2c6cb2e0`)
 
@@ -81,7 +81,7 @@ ODBC behavior change):
    re-exports, and tests. All existing unit tests in `oauth`, `platform`, and
    `setup_engine` stay green. `sdk/src/lib.rs` declares the new neutral modules.
 5. **Docs.** The coder updates the F30 status in
-   `docs/architecture/agreed-findings.md` only: the F30 `- Status:` line and the
+   `docs/audits/architecture/agreed-findings.md` only: the F30 `- Status:` line and the
    matching summary-table row, following the F33/F34 status-update pattern.
 
 Out of scope:
@@ -90,7 +90,7 @@ Out of scope:
   change.
 - No new dependency and no `Cargo.toml`/`Cargo.lock` change.
 - No change to `proto/`, `samples/`, `scripts/`, `tools/sqlserver-baseline/`,
-  `test-data/expected/`, `docs/deferred/open.md`, or `docs/tracking`.
+  `test-data/expected/`, `docs/archive/deferred/open.md`, or `docs/tracking`.
 - No `.claude/` writes.
 - No requirement to remove the allowed downward edges (`oauth -> platform`) or
   the one-way edges from `odbc` or to `platform`/`trace`; only acyclicity and
@@ -173,7 +173,7 @@ shapes.
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred/open.md`.
+  deviation entry in `docs/archive/deferred/open.md`.
 
 Per-test outcome:
 

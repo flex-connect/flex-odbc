@@ -301,7 +301,7 @@ adding exactly `fetch_until_end`, `free_handle_stmt_with_open_cursor`,
 If the mock does not return six rows (or zero for the empty query), or the host
 does not return `HY010` for the never-executed statement, those scenarios must
 not be added to the golden list; they go to `PENDING_REPLAY` with the deviation
-reason and a `docs/deferred.md` entry instead.
+reason and a `docs/archive/deferred.md` entry instead.
 
 ### Phase 2 executed-no-result fixture commit (this commit)
 

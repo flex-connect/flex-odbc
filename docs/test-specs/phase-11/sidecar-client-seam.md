@@ -7,7 +7,7 @@ This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest is needed: ADR 0024 is a behavior-neutral
 host-internal refactor with no ODBC reference page. There is no SQL Server
 scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline
-JSON, no `PENDING_REPLAY` entry, and no `docs/deferred.md` deviation entry.
+JSON, no `PENDING_REPLAY` entry, and no `docs/archive/deferred.md` deviation entry.
 Nothing under `tools/sqlserver-baseline/` or `test-data/expected/` changes. The
 tester changes only this spec, `test-harness/tests/sidecar_client_seam.rs`,
 `test-harness/tests/handle_encapsulation.rs`, and
@@ -92,8 +92,8 @@ In scope (no wire, proto, C ABI, or ODBC behavior change):
    recorded plans), plus the named unit tests in "Required new tests".
 6. **Docs and deferred resolution.** Module docs in `sdk/src/sidecar.rs` and
    `sdk/src/odbc/handles/mod.rs`; resolve
-   `DEF-2026-12-18-sidecar-client-seam-adr` in `docs/deferred/open.md` and
-   `docs/deferred/archive/2026-12.md`, and update the `docs/deferred.md` open
+   `DEF-2026-12-18-sidecar-client-seam-adr` in `docs/archive/deferred/open.md` and
+   `docs/archive/deferred/archive/2026-12.md`, and update the `docs/archive/deferred.md` open
    count (see "Docs changes").
 
 Out of scope:
@@ -364,12 +364,12 @@ the test.
   registry as the handle table, explicit parent references, and `Weak` child
   maps.
 - Resolve `DEF-2026-12-18-sidecar-client-seam-adr`:
-  - In `docs/deferred/archive/2026-12.md`, change the S6 entry's heading status
+  - In `docs/archive/deferred/archive/2026-12.md`, change the S6 entry's heading status
     from `open` to `resolved (2026-12-22, sidecar-client-seam)` (or the landing
     date) and add a `- Resolved:` paragraph naming the seam, explicit parents,
     registry narrowing, and removal guard.
-  - Remove the S6 entry from `docs/deferred/open.md`.
-  - Update the open count in `docs/deferred.md` (currently 63 open items; the
+  - Remove the S6 entry from `docs/archive/deferred/open.md`.
+  - Update the open count in `docs/archive/deferred.md` (currently 63 open items; the
     archive index count is unchanged) and run `.\scripts\check-backlog.ps1`
     (or the docs check in `gate.ps1`) to confirm the counts and links.
 - The module-doc test checks only identifier mentions (`SidecarClient`,
@@ -451,7 +451,7 @@ encapsulation, and intent-method assertions stay.
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binaries after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred.md`.
+  deviation entry in `docs/archive/deferred.md`.
 - Behavior regression is frozen by the existing unit, ABI, SDK conformance, and
   golden suites in the acceptance commands, which must stay green.
 

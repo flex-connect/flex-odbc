@@ -9,7 +9,7 @@
 > remain in force where the new spec does not restate them.
 >
 > **Superseded (2026-12-20):** the inherited-stderr statements — the
-> `docs/grpc-deployment.md` quote below, the **Spawn** rule ("stdout and stderr
+> `docs/developer/grpc-deployment.md` quote below, the **Spawn** rule ("stdout and stderr
 > are inherited"), the `sdk/src/platform.rs` API contract for `spawn_child`,
 > the `spawn_child_inherits_the_standard_handles` platform-test line, and the
 > "Spawn contract" expected-outcome row — are superseded by
@@ -23,7 +23,7 @@ no SQL Server scenario, no baseline capture, no `REQUIRED_SCENARIOS` change, and
 no replay. The normative sources are:
 
 - ADR 0021 decisions 1–7 (`docs/adr/0021-sidecar-launch.md`).
-- `docs/grpc-deployment.md`, "Values", "Server side" (the server idle policy),
+- `docs/developer/grpc-deployment.md`, "Values", "Server side" (the server idle policy),
   and "Failure SQLSTATEs".
 - ADR 0007 decisions 5–7 (idle close, transparent reopen, deadlines) and ADR
   0008 decisions 5 and 10 (establish-time `08001`, no inherited-handle
@@ -74,7 +74,7 @@ boundaries):
 >   The host does not loop on respawn, so a crashing executable cannot become a
 >   fork bomb.
 
-Verbatim from `docs/grpc-deployment.md`, "Host-launched sidecar" (spawn and
+Verbatim from `docs/developer/grpc-deployment.md`, "Host-launched sidecar" (spawn and
 readiness):
 
 > - **Spawn and readiness.** The executable is quoted as the first command-line
@@ -557,6 +557,6 @@ then drops and deletes the registry tree and temp directory.
   `sdk/src/launcher.rs::spawn`). The host-exit tests are expected to pass
   without a production change. If they expose a real gap (for example, a
   nesting refusal under the test runner's job), record it in
-  `docs/deferred/open.md` and report it to the architect; do not weaken the
+  `docs/archive/deferred/open.md` and report it to the architect; do not weaken the
   test.
 - No capture, reference, or replay conflict exists.

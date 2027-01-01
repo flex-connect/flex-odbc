@@ -18,7 +18,7 @@ reference page to fetch, no SQL Server scenario, no baseline capture, no
   `parse_launch_timeout` - the host rules the script mirrors.
 - `BUILD.md`, the driver-value table and "To enable **launch mode**" - the
   operator-facing contract the script must produce.
-- `docs/grpc-deployment.md`, "Host-launched sidecar" - the value semantics.
+- `docs/developer/grpc-deployment.md`, "Host-launched sidecar" - the value semantics.
 
 ## Reference digest
 
@@ -407,6 +407,6 @@ one `self-test <name>: pass|fail - <detail>` line per case.
   (a PowerShell/CRT quoting limitation of the current hop, not of launch mode).
 - **`SidecarLaunchTimeoutMs=0`** disables the readiness deadline in the host
   (ADR 0021 decision 1); the script accepts and writes `0` and does not warn.
-- **`docs/deferred.md`**: no entry. There is no capture, reference, or replay
-  conflict; `BUILD.md` and `docs/grpc-deployment.md` are the coder's
+- **`docs/archive/deferred.md`**: no entry. There is no capture, reference, or replay
+  conflict; `BUILD.md` and `docs/developer/grpc-deployment.md` are the coder's
   documentation updates.

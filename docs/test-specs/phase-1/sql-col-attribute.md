@@ -524,7 +524,7 @@ sidecar and holds no object lock across I/O.
   IRD matches the capture, the 22 flex/portable scenarios should replay green
   and join the golden pin (79 -> 101). If any scenario deviates, do not delete a
   matched field: add it to `PENDING_REPLAY` with the deviation reason and record
-  it in `docs/deferred.md`.
+  it in `docs/archive/deferred.md`.
 
 Per-scenario outcome:
 
@@ -569,7 +569,7 @@ Per-scenario outcome:
   ANSI. The fixture records the captured values but matches only the return and
   (for truncation) the SQLSTATE; the host should implement the reference's ANSI
   byte count (11), and the truncated text is `"cus"`. Recorded in
-  `docs/deferred.md`. **Decision (architect): implement the reference's 11 and
+  `docs/archive/deferred.md`. **Decision (architect): implement the reference's 11 and
   `"cus"`; the captured 22 is not pinned, and the conformance test asserts 11.**
 - **BIT `SQL_DESC_NUM_PREC_RADIX` is 10.** The field's definition says 10 for
   exact numeric and 0 for non-numeric; SQL_BIT is described as "single bit

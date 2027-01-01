@@ -194,7 +194,7 @@ versions includes **SQLExecDirect**. From [Unicode](https://learn.microsoft.com/
 `SQLWCHAR`s and counts as two. This is the entrypoint convention; it is distinct
 from `SQL_C_WCHAR` **target buffers** (`SQLGetData`/`SQLBindCol`), whose
 `BufferLength` and indicator stay byte-counted per the earlier architect
-decision in `docs/deferred.md`.
+decision in `docs/archive/deferred.md`.
 
 ## Host behavior contract
 
@@ -488,7 +488,7 @@ The existing `wide_*` tests remain for the other input strings, which keep
   symbol. Add `ExecDirectWFn` and `exec_direct_w_through_the_dll`.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.
-- `docs/conformance-matrix.md`: title "the 38 exports" -> "the 39 exports"; add
+- `docs/developer/conformance-matrix.md`: title "the 38 exports" -> "the 39 exports"; add
   a `SQLExecDirectW` row (reference-derived; UTF-16LE `StatementText`,
   `SQLWCHAR`-counted `TextLength`, null text `HY009`, bad length `HY090`, shared
   sidecar mapping/`08S01`, open cursor replaced rather than `24000`, no output
@@ -500,7 +500,7 @@ The existing `wide_*` tests remain for the other input strings, which keep
   entrypoints remain".
 - `DEVELOPMENT.md`: "the 38 exports" -> 39 (line 175); the ABI row's test count
   `21` -> `22` (line 144). Unit-test counts do not change (no new unit tests).
-- `docs/roadmap.md`: the Phase 5 ledger line (line 713) gains the wide
+- `docs/archive/roadmap.md`: the Phase 5 ledger line (line 713) gains the wide
   `SQLExecDirectW` beside `SQLDriverConnectW` and `SQLConnectW`.
 - `sdk/src/odbc/ffi/mod.rs`: add `SQLExecDirectW` to the `statement` re-export
   list (line 33-36).
@@ -521,7 +521,7 @@ The existing `wide_*` tests remain for the other input strings, which keep
    The Unicode Function Arguments page names `SQLExecDirect` in the ANSI/Unicode
    list and gives `SQLExecDirectW` as the explicit count-of-characters example.
    This is not the `SQL_C_WCHAR` target-buffer byte convention in
-   `docs/deferred.md`.
+   `docs/archive/deferred.md`.
 2. **Null text: `HY009`, checked first.** A null `StatementText` is `HY009`
    regardless of `TextLength`; the entrypoint's null check precedes the length
    check and the shared reader. The reference marks `HY009` (DM), but the landed
@@ -572,7 +572,7 @@ The existing `wide_*` tests remain for the other input strings, which keep
    reply is `SQL_ERROR`/`HY000` on every entrypoint, per the wire rule's
    protocol-error state; `08001` remains only for a missing environment and
    establishing-connection failures, and `08S01` remains the transport state.
-   See `docs/architecture/agreed-findings.md` F4.
+   See `docs/audits/architecture/agreed-findings.md` F4.
 3. `SQL_NO_DATA` for searched DML needs an affected-row status on
    `OperationResponse`; confirm it remains deferred rather than approximated.
 

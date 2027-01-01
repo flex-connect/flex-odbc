@@ -763,7 +763,7 @@ transaction (a successful execute). "Diagnostic" is the first
 - `scripts/test.ps1`: **no edit needed.** It reads
   `sdk/abi-tests/exported-symbols.txt` through `Read-ExportList` (line 135)
   and compares set membership with the DLL export table.
-- `docs/conformance-matrix.md`: add an `SQLEndTran` row with the validation
+- `docs/developer/conformance-matrix.md`: add an `SQLEndTran` row with the validation
   order, the no-op contract, `08003`/`HY012`/`HY092`, and the ABI test name
   (the export count has since moved past the 82 -> 83 this spec first
   drafted; update it to the current count, not 83).
@@ -1302,6 +1302,6 @@ through the DLL.
   return `SQL_SUCCESS`. That cost is accepted.
 - **No SQL Server capture.** `test-data/expected/`, `REQUIRED_SCENARIOS`,
   `tools/sqlserver-baseline/`, and the golden replay set are unchanged.
-  `docs/deferred.md` gets no entry: there is no reference/capture deviation
+  `docs/archive/deferred.md` gets no entry: there is no reference/capture deviation
   (the isolation-InfoType deviation is recorded in the ADR and its follow-up
   task).

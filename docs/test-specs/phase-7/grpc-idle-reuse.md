@@ -222,11 +222,11 @@ cargo test -q -p flex-odbc-test-harness --test grpc_conformance -- --test-thread
 
 ## Conflicts / pending
 
-- `docs/deferred.md` still records "#22 is closed as option C: reuse and idle
+- `docs/archive/deferred.md` still records "#22 is closed as option C: reuse and idle
   shutdown are deferred" and "Idle channel reuse/shutdown is tracked in #22".
   This task reopens #22 under the settled design contract; the architect should
   update those entries when the slice lands. They are not a reference conflict.
-- `docs/sidecar-guide.md` §3 says "There is no reconnect: a closed or failed
+- `docs/developer/sidecar-guide.md` §3 says "There is no reconnect: a closed or failed
   channel makes later calls fail fast, and the application must allocate a new
   environment." Under this contract a *host-initiated idle close* is
   transparently re-established; a server-initiated close or transport failure

@@ -12,7 +12,7 @@ supported). Report-only; never gated.
 This is a **tooling** fixture, not an ODBC function capture. There is no SQL
 Server scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no
 `test-data/expected/` baseline, and no `PENDING_REPLAY` work. Nothing under
-`tools/sqlserver-baseline/`, `test-data/expected/`, `docs/deferred.md`, `sdk/`,
+`tools/sqlserver-baseline/`, `test-data/expected/`, `docs/archive/deferred.md`, `sdk/`,
 `proto/`, `test-harness/`, or `samples/` changes. The spec file is the only
 tester artifact; the coder implements it.
 
@@ -826,7 +826,7 @@ Acceptance matrix:
 
 - No `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no
   `test-data/expected/` baseline, no `PENDING_REPLAY` entry, and no
-  `docs/deferred.md` change: there is no captured ODBC behavior in this task.
+  `docs/archive/deferred.md` change: there is no captured ODBC behavior in this task.
 - Classification: every phase and every test is a host-only tooling fixture
   (`replay: none`, `portability: host`). All run green in their own binary after
   implementation. The checked-in `tools/perf/baselines/java-h2.json` is a

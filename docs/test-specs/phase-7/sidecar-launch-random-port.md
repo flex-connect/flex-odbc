@@ -14,7 +14,7 @@ no SQL Server scenario, no baseline capture, no `REQUIRED_SCENARIOS` change, and
 no replay. The normative sources are:
 
 - ADR 0021 decisions 1, 4, 6, 7, and 8 (`docs/adr/0021-sidecar-launch.md`).
-- `docs/grpc-deployment.md`, "Values", "Host-launched sidecar", and
+- `docs/developer/grpc-deployment.md`, "Values", "Host-launched sidecar", and
   "Failure SQLSTATEs".
 - ADR 0007 decisions 5-7 (idle close, transparent reopen, deadlines) and ADR
   0008 decisions 5 and 10 (establish-time `08001`, no inherited-handle
@@ -326,11 +326,11 @@ or a `pub(crate)` re-export in `handles`) so the setup path below shares it.
   before `serve_blocking`, append `format!("{}\n", bound.local_addr().port())`
   to the file (create/append, flush/close). A write failure prints to stderr
   and exits non-zero. This flag is test infrastructure only: it is not an
-  operator or sample flag and is not documented in `docs/grpc-deployment.md`.
+  operator or sample flag and is not documented in `docs/developer/grpc-deployment.md`.
 
 ### Documentation (the coder implements)
 
-- `docs/grpc-deployment.md`: the key table (`TransportEndpoint` required only
+- `docs/developer/grpc-deployment.md`: the key table (`TransportEndpoint` required only
   outside launch mode; `SidecarLaunchArgs` required in launch mode and must
   contain `{port}`; `TransportTlsServerName` default `127.0.0.1` in launch
   mode); the launch example without `TransportEndpoint` and with
@@ -350,7 +350,7 @@ or a `pub(crate)` re-export in `handles`) so the setup path below shares it.
   `SidecarLaunchArgs` must include `--bind 127.0.0.1:{port}` (after the Java
   `-jar ...`), that no `TransportEndpoint` is needed, and that the host chooses
   the port. Java's `java.exe` launch keeps the same rule.
-- `docs/deferred.md`: retitle the 2026-12-16 "Local launch mode: host-chosen
+- `docs/archive/deferred.md`: retitle the 2026-12-16 "Local launch mode: host-chosen
   random port" item to `— resolved (2026-12-16, 7-sidecar-launch-random-port)`
   with a one-line resolution note.
 
@@ -518,6 +518,6 @@ assertion.
   schema enumeration out of scope for this task, it must be deferred
   explicitly, because the setup dialog would otherwise report `08001` for a
   launch-mode key.
-- **`docs/deferred.md`** resolves the 2026-12-16 "Local launch mode:
+- **`docs/archive/deferred.md`** resolves the 2026-12-16 "Local launch mode:
   host-chosen random port" item; the coder updates it with the docs.
 - No capture, reference, or replay conflict exists.

@@ -7,7 +7,7 @@ This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest: ADR 0023 is a server-SDK refactor with no
 wire change and no ODBC behavior change. There is no SQL Server scenario, no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline JSON, no
-`PENDING_REPLAY` entry, and no `docs/deferred.md` deviation entry. Nothing
+`PENDING_REPLAY` entry, and no `docs/archive/deferred.md` deviation entry. Nothing
 under `tools/sqlserver-baseline/` or `test-data/expected/` changes. The tester
 changes only this spec and
 `crates/flex-odbc-server/tests/server_sdk_router.rs`. The coder implements the
@@ -54,8 +54,8 @@ In scope (no wire, proto, capability-bit, C ABI, or ODBC behavior change):
    `docs/developer/sidecar-guide.md` §12 and
    `docs/developer/grpc-deployment.md` §Server side; resolve
    `DEF-2026-12-18-server-sdk-router-adr` in
-   `docs/deferred/archive/2026-12.md`, remove it from `docs/deferred/open.md`,
-   and decrement the open count in `docs/deferred.md` from 60 to 59. ADR 0023
+   `docs/archive/deferred/archive/2026-12.md`, remove it from `docs/archive/deferred/open.md`,
+   and decrement the open count in `docs/archive/deferred.md` from 60 to 59. ADR 0023
    Status stays `Proposed`.
 
 Out of scope:
@@ -87,8 +87,8 @@ decisions with these recorded adaptations:
 | Sample hello advertises `supports_set_pos: true` | `CsvBackend` does not implement `SetPosBackend`; the sample registers no `SetPosBackend`, so `supports_set_pos` becomes false and `SQLSetPos` is derived into `unimplemented_functions` (15 entries total). |
 | Sample `Enumerate` arm returns `OperationResponse` `HYC00` | No `EnumerationBackend` is registered; the Router answers `EnumerateResponse { supported: false, success: false, sql_state: "", error_message: "", names: [], truncated: false }`. |
 | Sample `end_tran` arm returns `OperationResponse` `HYC00` | No `EndTranBackend` is registered; the Router answers `OperationResponse` `HYC00` naming `end_tran`. The sample test still checks `!success` and `HYC00`. |
-| `docs/sidecar-guide.md` §12 | Current path `docs/developer/sidecar-guide.md` §12 (`# 12. A tour of the Rust, C#, and Java samples`). |
-| `docs/grpc-deployment.md` §Server side | Current path `docs/developer/grpc-deployment.md` §Server side. |
+| `docs/developer/sidecar-guide.md` §12 | Current path `docs/developer/sidecar-guide.md` §12 (`# 12. A tour of the Rust, C#, and Java samples`). |
+| `docs/developer/grpc-deployment.md` §Server side | Current path `docs/developer/grpc-deployment.md` §Server side. |
 
 ## Capability traits
 
@@ -563,13 +563,13 @@ The old test name `enumerate_request_is_refused_as_unsupported` is removed.
   (`RouterBuilder`/`Capabilities`/`Shared`/`RouterSessionFactory`) on top of
   `SessionHandler`/`SessionFactory`, and that the idle policy still uses
   `ConnectionBackend::connected_count` through the Router.
-- `docs/deferred/archive/2026-12.md`: change the
+- `docs/archive/deferred/archive/2026-12.md`: change the
   `DEF-2026-12-18-server-sdk-router-adr` heading to `resolved (2026-12-22,
   server-sdk-router)` and add a `- Resolved:` bullet describing the landed
   capability traits, typed Router, sample migration, and docs updates.
-- `docs/deferred/open.md`: remove the `DEF-2026-12-18-server-sdk-router-adr`
+- `docs/archive/deferred/open.md`: remove the `DEF-2026-12-18-server-sdk-router-adr`
   entry.
-- `docs/deferred.md`: `Open items: 59 in docs/deferred/open.md.` (from 60); the
+- `docs/archive/deferred.md`: `Open items: 59 in docs/archive/deferred/open.md.` (from 60); the
   archive index row for 2026-12 stays 381.
 - `docs/adr/0023-server-sdk-router.md`: Status stays `Proposed`.
 
@@ -609,7 +609,7 @@ pre-refactor tree and fails there). It asserts:
   the Router and trait names; ADR 0023 Status stays Proposed.
 - `deferred_server_sdk_router_adr_is_resolved`: the archive heading is
   `resolved (...)`, the entry has a `Resolved:` bullet, `open.md` no longer
-  lists it, and `docs/deferred.md` says 59.
+  lists it, and `docs/archive/deferred.md` says 59.
 - `wire_protocol_and_stage_two_samples_are_unchanged`: `proto/driver.proto`
   still has 36 `Request.body` variants and 9 `Response.body` variants; the
   server's `PROTOCOL_VERSION` is 1 and the Router uses it; the sample's
@@ -652,4 +652,4 @@ captured SQL is added or changed.
 - `CancelToken::cancel` is made `pub(crate)` (or an equivalent crate-internal
   test helper is added) only so the token-forwarding unit test can trip the
   token; the public surface is unchanged.
-- No ODBC reference or capture applies; no `docs/deferred` deviation entry.
+- No ODBC reference or capture applies; no `docs/archive/deferred.md` deviation entry.

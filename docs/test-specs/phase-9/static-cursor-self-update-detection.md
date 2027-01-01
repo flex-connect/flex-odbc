@@ -595,8 +595,8 @@ transport survives.
 - `DEF-2026-12-22-sqlsetpos-follow-up-refresh-failure-tests` — closed by the
   mock failure knob and the host-local + ABI failure-branch tests.
 
-The architect/coder move these four entries from `docs/deferred/open.md` to
-`docs/deferred/archive/2026-12.md` (state `resolved (static-cursor-self-update-detection)`)
+The architect/coder move these four entries from `docs/archive/deferred/open.md` to
+`docs/archive/deferred/archive/2026-12.md` (state `resolved (static-cursor-self-update-detection)`)
 in the implementation commit; the tester does not edit the deferred log.
 
 ## ADR / rule follow-ups (operator action)
@@ -609,7 +609,7 @@ in the implementation commit; the tester does not edit the deferred log.
   The ADR text still names the older non-standard constants and says static
   own-change statuses are deferred; the architect records the amendment.
 - **Rules drafts.** The lane cannot edit `.claude/`. Drafts for the operator:
-  `docs/agent-changes/static-cursor-self-update-detection-rules.md`
+  `docs/archive/agent-changes/static-cursor-self-update-detection-rules.md`
   (`wire-protocol.md`: `SQL_POSITION` crosses the wire when it carries a
   non-`NO_CHANGE` lock; `odbc-behavior.md`: SQLSetPos lock acceptance,
   standard GetInfo masks, and static own-change fetch statuses).

@@ -214,7 +214,7 @@ the current tiers, unchanged (the counts above).
 - No capture conflict and no reference ambiguity: no SQL Server capture is
   involved, the reference leaves the transformation to the driver, and ADR 0017
   §2/§3 is the sole normative source for the catalog text. This fixture makes
-  no `docs/deferred.md` entry.
+  no `docs/archive/deferred.md` entry.
 - This task resolves, for Java, the 2026-12-02 open deferred entry "Sidecar
   query catalogs must accept host-rewritten SQL". The architect closes or
   updates it together with ADR 0015 §2/§8 and the sample-role table per the

@@ -166,7 +166,7 @@ and 9 pin behavior the reference already fixes.
 - `DEVELOPMENT.md`: the setup-registry paragraph names the `Default` special
   case (section written, no `[ODBC Data Sources]` entry) and the unit-test count
   is refreshed.
-- `docs/deferred.md`: mark the 2026-12-06 `SQLWriteDSNToIni` `Default` item
+- `docs/archive/deferred.md`: mark the 2026-12-06 `SQLWriteDSNToIni` `Default` item
   resolved by this task, and the 2026-12-04 DSN-level `ODBC.INI` override item
   resolved by `6-setup-dsn-resolution` (connect-time resolution), naming the
   landed implementation and spec.

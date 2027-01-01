@@ -957,7 +957,7 @@ unchanged, and no model, host, mock, or replay baseline changes.
   scenarios is **n/a** (not `flex`, not `portable`, not `dm`, not `server`);
   nothing enters the golden replay set or `PENDING_REPLAY`.
 - `REQUIRED_SCENARIOS` entries added or removed: none.
-- `PENDING_REPLAY` entries added or removed: none. `docs/deferred.md` has no
+- `PENDING_REPLAY` entries added or removed: none. `docs/archive/deferred.md` has no
   entry for this fixture; no capture or reference conflict exists.
 - `DEF-2026-12-23-java-catalog-identity-statistics-privileges` is closed by
   scenarios 32-38 in `CatalogIdentityTest` and `CatalogMetadataIdTest`; these

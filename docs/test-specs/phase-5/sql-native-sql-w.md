@@ -320,7 +320,7 @@ see Conflicts).
   does exactly that (`BufferLength` 10 on `SELECT '😀'` returns nine units
   ending in the lone high surrogate, `01004`, and 11 units), so the scenario is
   flex/portable and auto-pends only on the missing replay mapping. Recorded as
-  resolved in `docs/deferred.md`.
+  resolved in `docs/archive/deferred.md`.
 - **Wide invalid-handle behavior is DM-screened; the host gate is pinned
   host-locally.** Calling `SQLNativeSqlW` through the Windows Driver Manager
   with a disconnected-then-freed DBC, or a token it never issued,

@@ -5,8 +5,8 @@ Plan task: `11-large-file-splits`. Findings: Grok 07 G7-8 (H7).
 This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest is needed. There is no SQL Server
 scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline
-JSON, no `PENDING_REPLAY` work, and no `docs/deferred.md` change. Nothing under
-`tools/sqlserver-baseline/`, `test-data/expected/`, or `docs/deferred.md`
+JSON, no `PENDING_REPLAY` work, and no `docs/archive/deferred.md` change. Nothing under
+`tools/sqlserver-baseline/`, `test-data/expected/`, or `docs/archive/deferred.md`
 changes. The tester changes only this spec and
 `test-harness/tests/large_file_splits.rs`; the coder performs the four splits
 and updates the manifests and module declarations.
@@ -191,7 +191,7 @@ not pin the coder's group names beyond the required `statement_*.rs` /
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred.md`.
+  deviation entry in `docs/archive/deferred.md`.
 - Regression is frozen by
   `cargo test -q -p flex-odbc-test-harness --test large_file_splits -- --test-threads=1`
   plus the acceptance commands, which must stay green.
@@ -225,7 +225,7 @@ Plan task: `G7-8` (Phase 11 tooling, narrowed scope). This is a **tooling**
 fixture, not an ODBC function capture. There is no ODBC reference URL, no
 Reference digest, no SQL Server scenario, no `ScenarioDefinition`, no
 `REQUIRED_SCENARIOS` change, no baseline JSON, no `PENDING_REPLAY` work, and no
-`docs/deferred.md` change. The tester edits only this spec and
+`docs/archive/deferred.md` change. The tester edits only this spec and
 `test-harness/tests/large_file_splits.rs`; the coder performs the splits and
 dedupe. The existing four test contracts above stay in place and green.
 
@@ -457,7 +457,7 @@ parent. All counting strips Rust comments and string literals first.
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred.md`.
+  deviation entry in `docs/archive/deferred.md`.
 - Regression is frozen by
   `cargo test -q -p flex-odbc-test-harness --test large_file_splits -- --test-threads=1`
   plus the acceptance commands, which must stay green.

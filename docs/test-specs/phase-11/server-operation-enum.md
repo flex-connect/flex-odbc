@@ -6,8 +6,8 @@ This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest is needed: this is a behavior-neutral
 refactor with no ODBC reference. There is no SQL Server scenario, no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline JSON, no
-`PENDING_REPLAY` work, and no `docs/deferred.md` change. Nothing under
-`tools/sqlserver-baseline/`, `test-data/expected/`, or `docs/deferred.md`
+`PENDING_REPLAY` work, and no `docs/archive/deferred.md` change. Nothing under
+`tools/sqlserver-baseline/`, `test-data/expected/`, or `docs/archive/deferred.md`
 changes. The tester changes only this spec and
 `test-harness/tests/server_operation_enum.rs`; the coder implements the
 generated enum, the server API change, the C#/Java dispatcher changes, the
@@ -196,7 +196,7 @@ needed, strips C#/Java comments, and derives the 34 oneof field names from
 | `server_request_context_uses_the_generated_operation` | `crates/flex-odbc-server/src/authorization.rs` imports/uses `flex_odbc_proto::Operation`, does not define its own `enum Operation`, has `RequestContext.operation` of type `Operation` (not `&'static str`), has no `_ =>` wildcard in `request_context` or `governed_operation`, and keeps `operation={}` in `format_audit_line` rendering the operation via `as_str` or `Display`; `crates/flex-odbc-server/src/lib.rs` re-exports `Operation` |
 | `csharp_dispatcher_is_exhaustive` | `samples/csharp-sample/src/Server/GrpcService.cs` `GovernedOperation` has no `_ =>` arm, lists every `Request.BodyOneofCase` member derived from `proto/driver.proto` plus `None`, has string literals exactly equal to the 23 governed names, maps each governed case to its unchanged name, and returns null for exempt/`None` |
 | `java_dispatcher_is_exhaustive` | `samples/java-sample/src/main/java/dev/flexconnect/odbc/server/GrpcService.java` `governedOperation` has no `default` arm, lists every `Request.BodyCase` member derived from `proto/driver.proto` plus `BODY_NOT_SET`, has string literals exactly equal to the 23 governed names, maps each governed case to its unchanged name, and returns null for exempt/`BODY_NOT_SET` |
-| `adr_0007_section_4a_records_the_operation_enum` | `docs/adr/0007-grpc-transport.md` §4a mentions the generated `Operation` enum, records that the classification is generated from the proto oneof and exhaustive, no longer contains the old `operation name (the frozen` wording, records that the C# and Java dispatchers are exhaustive, and records the amendment inline; no `docs/adr/0007-grpc-transport-grill-notes.md` file exists |
+| `adr_0007_section_4a_records_the_operation_enum` | `docs/adr/0007-grpc-transport.md` §4a mentions the generated `Operation` enum, records that the classification is generated from the proto oneof and exhaustive, no longer contains the old `operation name (the frozen` wording, records that the C# and Java dispatchers are exhaustive, and records the amendment inline; no `docs/adr/grill-notes/0007-grpc-transport-grill-notes.md` file exists |
 
 The test does not pin the coder's chosen name for the renamed local
 classification enum, the exact `Display` implementation, or the exact
@@ -211,7 +211,7 @@ absence of a catch-all arm.
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred.md`.
+  deviation entry in `docs/archive/deferred.md`.
 - Behavior regression is frozen by the existing unit, ABI, SDK conformance,
   and golden suites in the acceptance commands, which must stay green.
 

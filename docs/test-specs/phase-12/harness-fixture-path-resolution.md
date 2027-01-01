@@ -8,8 +8,8 @@ This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest is needed: this is a behavior-neutral
 harness change with no ODBC reference. There is no SQL Server scenario, no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline JSON, no
-`PENDING_REPLAY` work, and no `docs/deferred.md` change. Nothing under
-`tools/sqlserver-baseline/`, `test-data/`, or `docs/deferred.md` changes. The
+`PENDING_REPLAY` work, and no `docs/archive/deferred.md` change. Nothing under
+`tools/sqlserver-baseline/`, `test-data/`, or `docs/archive/deferred.md` changes. The
 tester changes only this spec and
 `test-harness/tests/fixture_path_resolution.rs`; the coder implements the
 runtime resolution in `test-harness/src/` and updates `test-harness/README.md`.
@@ -50,7 +50,7 @@ Out of scope:
 
 - No wire, host, mock, or sample behavior change. No change to `sdk/`,
   `proto/`, `samples/`, `scripts/`, `test-data/`, or any baseline.
-- No change to `docs/deferred.md` or `docs/deferred/open.md`.
+- No change to `docs/archive/deferred.md` or `docs/archive/deferred/open.md`.
 - No new dependencies.
 - `target_dir()` keeps its dev-only behavior: `CARGO_TARGET_DIR` when set,
   otherwise `CARGO_MANIFEST_DIR/../target`; it is unaffected by
@@ -145,7 +145,7 @@ observes behavior through the public path functions and the copied binary.
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred.md`.
+  deviation entry in `docs/archive/deferred.md`.
 - Behavior regression is frozen by the existing unit, ABI, SDK conformance,
   and golden suites in the acceptance commands, which must stay green.
 

@@ -6,7 +6,7 @@ scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline
 JSON, no `PENDING_REPLAY` change, and no capture under `tools/sqlserver-baseline/`
 or `test-data/expected/`. It adds no ODBC entrypoint, return code, or SQLSTATE,
 so it has no reference digest and the coder fetches no reference page. The
-governing documents are `docs/performance/agreed-findings.md` (P5),
+governing documents are `docs/audits/performance/agreed-findings.md` (P5),
 `docs/test-specs/phase-2/sql-get-data-c-data-types.md` (the `SQLGetData`
 contract), `docs/test-specs/phase-0/perf-local.md` (the benchmark phase), and
 `.claude/rules/odbc-behavior.md` (`SQLGetData`).
@@ -150,8 +150,8 @@ before values are p95 1,170,700 / 1,894,800 / 1,281,100 ns and p50 641,200 /
   No tracked architecture doc changes.
 - No `.claude/` change: `.claude/rules/odbc-behavior.md` describes the
   `(column, target type)` read state, which the cache preserves. No
-  `docs/agent-changes/` proposal is needed.
-- No change to `docs/performance/agreed-findings.md` (the audit ledger records
+  `docs/archive/agent-changes/` proposal is needed.
+- No change to `docs/audits/performance/agreed-findings.md` (the audit ledger records
   outcomes) or `docs/test-specs/phase-2/sql-get-data-c-data-types.md` (it has no
   per-call re-encode wording).
 - One PR: `sdk/src/odbc/result_set.rs` (`ReadState`, `get_data`,
@@ -162,7 +162,7 @@ before values are p95 1,170,700 / 1,894,800 / 1,281,100 ns and p50 641,200 /
 ## Replay plan
 
 - No `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no baseline JSON, no
-  `PENDING_REPLAY` change, and no `docs/deferred.md` change: there is no captured
+  `PENDING_REPLAY` change, and no `docs/archive/deferred.md` change: there is no captured
   ODBC behavior. `replay`/`portability` classification does not apply.
 - The two existing `PENDING_REPLAY` entries (`get_data_read_state_column_switch`,
   `get_data_read_state_character_targets`) stay as they are and must still fail;

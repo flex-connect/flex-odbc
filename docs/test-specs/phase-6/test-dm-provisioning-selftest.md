@@ -16,7 +16,7 @@ N/A. `test-data/expected/*` and `REQUIRED_SCENARIOS` are untouched.
 
 ## Reference
 
-No ODBC reference. The contract is F24 (`docs/architecture/agreed-findings.md`
+No ODBC reference. The contract is F24 (`docs/audits/architecture/agreed-findings.md`
 lines 143-162) plus the current helpers in `scripts/dm-provisioning.ps1`.
 
 ## Reference digest
@@ -186,7 +186,7 @@ the commands above before merge and records which assertions could not execute.
 - None in the scripts. No reference call and no capture. The HKLM registration
   and exception-cleanup branches are out of scope for the unprivileged self-test
   by design (§2). Closing the deferred umbrella item is the architect's edit to
-  `docs/deferred.md`, not the tester's.
+  `docs/archive/deferred.md`, not the tester's.
 
 ## Historical provenance: F10 (unchanged)
 
@@ -197,4 +197,4 @@ then-new `[switch]$SelfTest` in `scripts/test-dm.ps1`, the throwaway HKCU
 (fresh, pre-existing, idempotent, no-collateral) plus the `finally` backstop.
 Those four cases still exist verbatim in the current nine (§6); this revision
 extends the contract with the shared F24 helper. F10's text remains in
-`docs/architecture/agreed-findings.md`.
+`docs/audits/architecture/agreed-findings.md`.

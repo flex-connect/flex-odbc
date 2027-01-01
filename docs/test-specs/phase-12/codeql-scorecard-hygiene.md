@@ -8,7 +8,7 @@ reference URL and no Reference digest is needed: the task extends the CodeQL
 workflow to GitHub Actions workflows, records the static-analysis coverage
 decision, and closes three deferred entries. There is no SQL Server scenario,
 no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline JSON, no
-`PENDING_REPLAY` work, and no new ODBC deviation entry in `docs/deferred.md`.
+`PENDING_REPLAY` work, and no new ODBC deviation entry in `docs/archive/deferred.md`.
 Nothing under `sdk/`, `proto/`, `samples/`, `test-data/`,
 `tools/sqlserver-baseline/`, or `scripts/` changes. The tester changes only
 this spec; the coder implements `.github/workflows/codeql.yml`, the new
@@ -25,8 +25,8 @@ acceptance checks green.
 |---|---|
 | Workflow | `.github/workflows/codeql.yml` |
 | Decision doc | `docs/developer/static-analysis.md` (new) |
-| Docs | `DEVELOPMENT.md`, `BUILD.md`, `docs/security-review.md`, `README.md` |
-| Deferred log | `docs/deferred.md`, `docs/deferred/open.md`, `docs/deferred/archive/2026-12.md` |
+| Docs | `DEVELOPMENT.md`, `BUILD.md`, `docs/developer/security-review.md`, `README.md` |
+| Deferred log | `docs/archive/deferred.md`, `docs/archive/deferred/open.md`, `docs/archive/deferred/archive/2026-12.md` |
 | Spec | `docs/test-specs/phase-12/codeql-scorecard-hygiene.md` (this file) |
 
 Out of scope:
@@ -35,12 +35,12 @@ Out of scope:
   `tools/sqlserver-baseline/`, or `scripts/`. No new script is added.
 - No change to `.github/workflows/ci.yml`, `scorecard.yml`, or any other
   workflow. No change to `.github/dependabot.yml` or any Actions allowlist.
-- No change to `docs/roadmap.md` (the architect updates the Phase 12 ledger
-  row) or to `docs/queue-lanes.md`.
+- No change to `docs/archive/roadmap.md` (the architect updates the Phase 12 ledger
+  row) or to `docs/developer/queue-lanes.md`.
 - No change to `.claude/` (agent instructions or rules).
 - No change to `docs/README.md`; the README index update is the root
   `README.md` only.
-- No new deferred entry. `docs/deferred.md` changes only the open-item count;
+- No new deferred entry. `docs/archive/deferred.md` changes only the open-item count;
   the archive index row (`381` items) is unchanged.
 
 ## Workflow contract: `.github/workflows/codeql.yml`
@@ -68,7 +68,7 @@ Keep everything except the header comment and the added job:
   `github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4`
   with `languages: rust` and `build-mode: none`, and
   `github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4`.
-  The check name `Analyze Rust` is referenced by `docs/queue-lanes.md` and
+  The check name `Analyze Rust` is referenced by `docs/developer/queue-lanes.md` and
   checked by `scripts/check-agent-docs.ps1`; do not rename the job id or its
   `name:`.
 
@@ -157,7 +157,7 @@ these facts:
   badge for project 18024 (`https://www.bestpractices.dev/projects/18024`)
   since #450; completing the bestpractices.dev self-assessment is external
   maintainer work.
-- Link back to `DEVELOPMENT.md`, `BUILD.md`, and `docs/security-review.md`.
+- Link back to `DEVELOPMENT.md`, `BUILD.md`, and `docs/developer/security-review.md`.
 
 ## Docs updates
 
@@ -172,10 +172,10 @@ these facts:
   (`build-mode: none`) and GitHub Actions workflows (buildless), keep the
   trigger and not-a-required-check facts and the `paths-ignore` note, and link
   `docs/developer/static-analysis.md`.
-- **`docs/security-review.md`** (around lines 55-57): update "The CodeQL
+- **`docs/developer/security-review.md`** (around lines 55-57): update "The CodeQL
   workflow analyzes Rust buildlessly (`build-mode: none`) ... see
-  `docs/deferred.md`." to describe Rust and GitHub Actions coverage and link
-  `docs/developer/static-analysis.md` (the "see `docs/deferred.md`" pointer is
+  `docs/archive/deferred.md`." to describe Rust and GitHub Actions coverage and link
+  `docs/developer/static-analysis.md` (the "see `docs/archive/deferred.md`" pointer is
   stale because the coverage item is closed).
 - **`README.md`** (developer documentation list, around lines 132-138): add a
   bullet for `docs/developer/static-analysis.md` in the same list style as the
@@ -185,16 +185,16 @@ these facts:
 
 ## Deferred log
 
-Follow `docs/deferred.md` ("How to record an item"): closing a linked task's
+Follow `docs/archive/deferred.md` ("How to record an item"): closing a linked task's
 items happens in the same PR that completes the task.
 
-- **`docs/deferred/open.md`**: remove these three entries (heading and
+- **`docs/archive/deferred/open.md`**: remove these three entries (heading and
   bullets, with their surrounding blank-line spacing) and nothing else:
   - `DEF-2026-12-19-static-analysis-coverage-codeql-rust-only`
   - `DEF-2026-12-11-scorecard-securitypolicyid-policy-detect`
   - `DEF-2026-12-11-scorecard-ciibestpracticesid-no-openssf`
   Every other entry, heading, and line stays unchanged.
-- **`docs/deferred/archive/2026-12.md`**: for each of the three headings,
+- **`docs/archive/deferred/archive/2026-12.md`**: for each of the three headings,
   change the trailing state `— open` to
   `— resolved (2026-12-22, codeql-scorecard-hygiene)` and append a
   `- Resolved:` bullet at the end of that entry (before the next `###`
@@ -209,7 +209,7 @@ items happens in the same PR that completes the task.
   - `DEF-2026-12-11-scorecard-ciibestpracticesid-no-openssf` — evidence: the
     README links the OpenSSF Best Practices badge for project 18024 since
     #450, with the questionnaire completion external to the repository.
-- **`docs/deferred.md`**: change `Open items: 64` to `Open items: 61`. No
+- **`docs/archive/deferred.md`**: change `Open items: 64` to `Open items: 61`. No
   other count changes (`| 2026-12 | ... | 381 |` is unchanged).
 
 ## Acceptance
@@ -223,12 +223,12 @@ From the repository root in PowerShell 7:
 python -c "import yaml, sys; yaml.safe_load(open(sys.argv[1], encoding='utf-8'))" .github/workflows/codeql.yml
 ```
 
-- `.\scripts\check-backlog.ps1 -SkipQueue` must pass: `docs/deferred.md`
-  reports 61 open items matching `docs/deferred/open.md`, no open item is
+- `.\scripts\check-backlog.ps1 -SkipQueue` must pass: `docs/archive/deferred.md`
+  reports 61 open items matching `docs/archive/deferred/open.md`, no open item is
   already resolved in the archive, and no open DEF id is duplicated. The three
-  closed ids must be absent from `docs/deferred/open.md` and present with
+  closed ids must be absent from `docs/archive/deferred/open.md` and present with
   `— resolved (2026-12-22, codeql-scorecard-hygiene)` and a `- Resolved:`
-  line in `docs/deferred/archive/2026-12.md`.
+  line in `docs/archive/deferred/archive/2026-12.md`.
 - `.\scripts\check-agent-docs.ps1` must pass (the quoted CI job name
   `Analyze Rust` still resolves to the `analyze` job in
   `.github/workflows/codeql.yml`).
@@ -264,7 +264,7 @@ python -c "import yaml, sys; yaml.safe_load(open(sys.argv[1], encoding='utf-8'))
 - Docs checks: `docs/developer/static-analysis.md` exists and states the
   coverage decision, revisit triggers, Code Quality rationale, Scorecard
   scope, Security-Policy evidence, and CII-Best-Practices evidence above;
-  `DEVELOPMENT.md`, `BUILD.md`, and `docs/security-review.md` describe Rust +
+  `DEVELOPMENT.md`, `BUILD.md`, and `docs/developer/security-review.md` describe Rust +
   Actions coverage and link it; `README.md` lists
   `./docs/developer/static-analysis.md` in its developer documentation list.
 - Diff scope: the coder's diff touches only the nine files in the Scope table
@@ -286,7 +286,7 @@ implementation): all acceptance checks pass.
   behavior in this task.
 - Classification: not applicable to tooling. Every check is a host-only
   tooling fixture (`replay: none`, `portability: host`). No SQL Server capture,
-  no baseline JSON, and no new ODBC deviation entry in `docs/deferred.md`.
+  no baseline JSON, and no new ODBC deviation entry in `docs/archive/deferred.md`.
 - Behavior regression is frozen by the existing suites in `gate.ps1`, which
   must stay green.
 

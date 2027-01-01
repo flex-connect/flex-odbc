@@ -7,7 +7,7 @@ This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL, no SQL Server scenario, no `ScenarioDefinition`, no
 `REQUIRED_SCENARIOS` change, no baseline JSON, and no `PENDING_REPLAY` work.
 Nothing under `tools/sqlserver-baseline/`, `test-data/expected/`, or
-`docs/deferred.md` changes. The tester changes only this spec and
+`docs/archive/deferred.md` changes. The tester changes only this spec and
 `test-harness/tests/workspace_lints.rs`; the coder changes the manifests
 (including the three standalone crates in W31), `clippy.toml`, and the source
 fallout.
@@ -267,7 +267,7 @@ later tasks add them.
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred.md`.
+  deviation entry in `docs/archive/deferred.md`.
 - Regression is frozen by
   `cargo test -p flex-odbc-test-harness --test workspace_lints -- --test-threads=1`
   plus the acceptance commands, which must stay green.

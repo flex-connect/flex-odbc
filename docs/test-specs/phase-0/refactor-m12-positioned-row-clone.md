@@ -1,7 +1,7 @@
 # Positioned row double clone removal (Phase 0, tooling)
 
 Plan task: `refactor-m12-positioned-row-clone`. Finding: accepted memory
-finding M12 (low) in `docs/memory/agreed-findings.md` (section "### M12", lines
+finding M12 (low) in `docs/audits/memory/agreed-findings.md` (section "### M12", lines
 496-516; the `M12` row at line 88 and the Grok reconciliation row at line
 1369).
 
@@ -10,14 +10,14 @@ reference URL and no Reference digest is needed: this is a behavior-preserving
 refactor with no ODBC behavior, SQLSTATE, diagnostic, or wire-protocol change.
 There is no SQL Server scenario, no `ScenarioDefinition`, no
 `REQUIRED_SCENARIOS` change, no baseline JSON, no `PENDING_REPLAY` work, no
-`docs/deferred/open.md` change, and no `.claude/` write. Nothing under
+`docs/archive/deferred/open.md` change, and no `.claude/` write. Nothing under
 `tools/sqlserver-baseline/`, `test-data/expected/`, `proto/`, `samples/`, or
 scripts changes. The tester changes only this spec and
 `test-harness/tests/positioned_row_clone.rs`; the coder implements the
 single-clone positioning in `sdk/src/odbc/result_set.rs` (and any in-crate
 caller signature adaptation it requires), adds the required in-crate unit
 tests there, and updates the M12 status lines in
-`docs/memory/agreed-findings.md` only.
+`docs/audits/memory/agreed-findings.md` only.
 
 ## Scope
 
@@ -59,7 +59,7 @@ change):
    as `current_row()`; the Rust signature of `take_positioned_row` may change
    only for sharing, never its observable result.
 4. **Update M12 memory status.** The `**Status:** open.` line in the M12
-   section (`docs/memory/agreed-findings.md:516`; `fixed (2026-12-28)` with
+   section (`docs/audits/memory/agreed-findings.md:516`; `fixed (2026-12-28)` with
    code location, unit tests, and fixture, matching the M8/M6/M11 pattern) and
    the ``| M12 | Minor 2 — static cursor row cloned twice | low | open |`` row
    in the Grok reconciliation table (line 1369). No other edit to that file.
@@ -78,7 +78,7 @@ Out of scope:
   positioned row requires internally.
 - No wire-protocol, sidecar, mock, sample, export-list, scenario, baseline,
   conformance, or dependency change; no change to `Cargo.toml`/`Cargo.lock`.
-- No change to `docs/deferred/open.md` (M12 is a memory finding, not a DEF
+- No change to `docs/archive/deferred/open.md` (M12 is a memory finding, not a DEF
   entry); no `.claude/` writes.
 
 ## Base state (re-verified at branch base `2d5ebe30`)
@@ -122,7 +122,7 @@ Out of scope:
   `mark_row_deleted`, and `next_rowset`; `:2946-3034` cover `finish`/M11 release.
   None counts allocations in `take_positioned_row`; the `current: Option<Row>`
   field is private to the module.
-- M12 status is `open` at `docs/memory/agreed-findings.md:516` and `:1369`.
+- M12 status is `open` at `docs/audits/memory/agreed-findings.md:516` and `:1369`.
 
 ## Target contract
 
@@ -255,7 +255,7 @@ unbounded wait.
   behavior in this task.
 - Classification: not applicable to ODBC capture. Every test is a host-only
   tooling test (`replay: none`, `portability: host`). No SQL Server capture, no
-  baseline JSON, no deviation entry in `docs/deferred/open.md`.
+  baseline JSON, no deviation entry in `docs/archive/deferred/open.md`.
 - Behavior regression is frozen by the existing result-set and cursor unit
   tests, the in-crate tests required above, and the full suite in the
   acceptance commands, which must stay green.
@@ -287,7 +287,7 @@ Per-test outcome:
   bound (at most 3 on the page-row path), the returned row's equality with the
   page/current row, and the observable cursor behavior are pinned. The public C
   ABI and the Cursor read signatures listed in Scope stay unchanged.
-- The coder updates the M12 status line (`docs/memory/agreed-findings.md:516`)
+- The coder updates the M12 status line (`docs/audits/memory/agreed-findings.md:516`)
   and the Grok reconciliation table row (`:1369`) in the implementation commit,
   and adds the in-crate tests; the tester edits neither `sdk/` nor the memory
-  file. No `docs/deferred/open.md` entry and no delivery-tracking change.
+  file. No `docs/archive/deferred/open.md` entry and no delivery-tracking change.

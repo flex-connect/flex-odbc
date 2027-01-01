@@ -16,7 +16,7 @@ pair to `HYC00`; D9 and D10 replaced both deferrals.
 
 There is no SQL Server capture and none is wanted: the capture tool never
 executes parameterized statements, so the Microsoft reference is the sole
-oracle. The `docs/deferred.md` entry that records binary parameter values as
+oracle. The `docs/archive/deferred.md` entry that records binary parameter values as
 `HYC00` in the mock and samples also means the success and truncation rows are
 host-local unit tests, not execute-against-mock cases.
 
@@ -257,7 +257,7 @@ spec and the GUID sibling.
   added the hex conversion, and D10 converted character-to-interval (`22015`/
   `22018`); the success value is `value::Kind::Binary`, which the wire already
   carries. The mock and samples answer `HYC00` for a binary parameter value
-  (`docs/deferred.md`), so success and truncation are host-local unit tests.
+  (`docs/archive/deferred.md`), so success and truncation are host-local unit tests.
 
 ## Pair matrix and SQLSTATE precedence
 
@@ -459,7 +459,7 @@ new test.
   conversion asserts `Err` and the expected `sql_state`; the NULL case asserts
   the `Cell` from `parameter_values` has `null == true` with no value.
 - **Mock observability:** none. The mock and samples answer `HYC00` for a
-  binary parameter value (`docs/deferred.md`), so an execute-against-mock
+  binary parameter value (`docs/archive/deferred.md`), so an execute-against-mock
   success case would observe the backend's `HYC00`, not the host conversion.
   All conversion rows are therefore host-local.
 - **Validation:** after the follow-up,
@@ -545,7 +545,7 @@ new test.
   statements, so no capture exists or is wanted; the Microsoft reference is
   the sole oracle. This fixture adds no scenario, no baseline, and no
   `REQUIRED_SCENARIOS` or `PENDING_REPLAY` entry.
-- **Mock and sample binary parameter values.** `docs/deferred.md` records that
+- **Mock and sample binary parameter values.** `docs/archive/deferred.md` records that
   the mock and samples answer `HYC00` for a binary parameter value. The
   conversion is therefore proven by host-local unit tests, not an
   execute-against-mock case. A mock/sample change to carry `value::Kind::Binary`

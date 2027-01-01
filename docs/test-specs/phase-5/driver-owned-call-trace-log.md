@@ -14,7 +14,7 @@ artifact.
 ## Reference
 
 - `docs/adr/0030-driver-owned-call-trace-log.md` (ADR 0030) and
-  `docs/adr/0030-driver-owned-call-trace-log-grill-notes.md` (the grill notes;
+  `docs/adr/grill-notes/0030-driver-owned-call-trace-log-grill-notes.md` (the grill notes;
   a review record, not normative; all 34 challenges are resolved and the
   amendments are in the ADR text quoted below).
 - ADR 0007 decision 1a (`docs/adr/0007-grpc-transport.md`): the resolved
@@ -25,12 +25,12 @@ artifact.
   redaction, and the environment as the weakest delivery channel.
 - ADR 0014 (`docs/adr/0014-file-dsns-savefile.md`): the host reads and writes
   no `.dsn` file.
-- ADR 0026 (`docs/adr/0026-sidecar-launch-stderr-diagnostics.md`): sidecar
+- ADR 0032 (`docs/adr/0032-sidecar-launch-stderr-diagnostics.md`): sidecar
   launch stderr diagnostics; the host diagnostic line and
   `FLEX_ODBC_TRACE_FILE`.
-- `docs/security-review.md`: the five-point reviewer checklist.
-- `docs/deferred/open.md` `DEF-2026-12-20-driver-owned-call-trace-log` and
-  `docs/deferred/archive/2026-12.md` (the reported gap).
+- `docs/developer/security-review.md`: the five-point reviewer checklist.
+- `docs/archive/deferred/open.md` `DEF-2026-12-20-driver-owned-call-trace-log` and
+  `docs/archive/deferred/archive/2026-12.md` (the reported gap).
 - The ODBC Programmer's Reference
   (https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference?view=sql-server-ver17):
   the reference defines no driver-owned trace; the Driver Manager `SQL.LOG`
@@ -300,7 +300,7 @@ Verbatim from the sources above. Do not paraphrase.
 >   rotation, `FLEX_ODBC_TRACE_FILE`, and the DM `SQL.LOG` relationship);
 >   `docs/developer/grpc-deployment.md`'s registry value table gains `TraceFile`
 >   and `TraceMaxBytes`; `docs/developer/sidecar-guide.md` notes the host call
->   trace alongside the sidecar stderr logs. `docs/deferred/open.md` removes
+>   trace alongside the sidecar stderr logs. `docs/archive/deferred/open.md` removes
 >   `DEF-2026-12-20-driver-owned-call-trace-log` and the archive entry is marked
 >   resolved.
 
@@ -1536,8 +1536,8 @@ The coder updates (not this tester):
   non-launch modes and are diagnostic-only.
 - `docs/developer/sidecar-guide.md`: note the host call trace alongside the
   sidecar stderr logs.
-- `docs/deferred/open.md`: remove `DEF-2026-12-20-driver-owned-call-trace-log`.
-- `docs/deferred/archive/2026-12.md`: mark the entry resolved.
+- `docs/archive/deferred/open.md`: remove `DEF-2026-12-20-driver-owned-call-trace-log`.
+- `docs/archive/deferred/archive/2026-12.md`: mark the entry resolved.
 - `sdk/src/trace.rs`, `sdk/src/config.rs`, `sdk/src/odbc/auth/echo.rs`,
   `sdk/src/odbc/handles/env.rs`, `sdk/src/odbc/ffi/`, and `sdk/src/platform/`
   module and function doc comments for the new trace configuration, redactor,
@@ -1551,7 +1551,7 @@ tester's only artifact.
 
 - **No ODBC reference or capture conflict.** The ODBC reference defines no
   driver-owned trace; this is a driver-defined diagnostic feature. No
-  `docs/deferred/open.md` entry is added; the existing
+  `docs/archive/deferred/open.md` entry is added; the existing
   `DEF-2026-12-20-driver-owned-call-trace-log` is removed by the coder per ADR
   0030 decision 5.
 - **ADR 0030 is Proposed.** The spec is authored against the accepted design

@@ -218,7 +218,7 @@ process-scoped and does not change the server collation.
   `flex-odbc-test-harness` CLI binary must embed an application manifest with
   `<activeCodePage>UTF-8</activeCodePage>` so the replay process runs with
   CP_ACP 65001, matching the capture. If the fix reveals a real capture/host
-  deviation, record it in `docs/deferred.md` and move the scenario to
+  deviation, record it in `docs/archive/deferred.md` and move the scenario to
   `PENDING_REPLAY` instead.
 - Assertions: `step_matches`. `match` includes `result` only for an explicitly
   set name (and for the null-buffer length); the generated-default scenarios
@@ -261,7 +261,7 @@ process-scoped and does not change the server collation.
   behavior at `BufferLength` 5/6/7 is a DM quirk and is not captured.
 - **Deferred entry:** `DEF-2026-12-05-multibyte-ansi-cursor-name-truncation-is`
   is resolved by this capture (archive updated; removed from
-  `docs/deferred/open.md`).
+  `docs/archive/deferred/open.md`).
 - **Pending replay dependency:** `get_cursor_name_ansi_multibyte_truncation`
   expects the coder's harness CP_ACP encoding fix and UTF-8 manifest in the
   harness CLI (see Replay plan); it is not a `PENDING_REPLAY` deviation.

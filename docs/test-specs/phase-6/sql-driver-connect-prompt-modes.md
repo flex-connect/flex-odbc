@@ -220,7 +220,7 @@ the driver-side check is a host choice mirroring the DM.
   complete and even for the new prompt triggers. The reference's HY092 is the
   Driver Manager's own check; the direct-FFI driver uses `IM008` per ADR 0005
   §7. Both are recorded in "Conflicts / pending"; the HY092 capture deviation
-  is in `docs/deferred.md`.
+  is in `docs/archive/deferred.md`.
 
 ### Missing-password prompt (ADR 0039 decision 1)
 
@@ -357,7 +357,7 @@ under `required_only`, default empty) to the engine's `RunOptions` and
 `#[serde(default)]`; the schema version stays 1 and the contract id
 `flex-odbc-setup/1` is unchanged). A provider ignores unknown flag fields and
 an absent `editable_keys` defaults to empty; document this compatibility rule
-in `docs/setup-dialog-plan.md`.
+in `docs/archive/setup-dialog-plan.md`.
 
 - The missing-password prompt sets `editable_keys = ["PWD"]` (the user ID is
   already supplied).
@@ -434,7 +434,7 @@ in `docs/setup-dialog-plan.md`.
 No proto message, field, capability bit, or `PROTOCOL_VERSION` change; no
 sidecar authentication-protocol change; no shipped sidecar sample change. The
 setup provider JSON's additive `flags.editable_keys` field is the only
-provider-contract change, documented in `docs/setup-dialog-plan.md`.
+provider-contract change, documented in `docs/archive/setup-dialog-plan.md`.
 
 ### Mock sidecar fail-once contract (fixture)
 
@@ -641,7 +641,7 @@ The ABI DLL is built without `test-seams`; these tests in
   a Driver Manager check that never reaches the driver, and the reference
   governs, so the capture is not an expectation. The
   `driver_connect_prompt_null_window` scenario is dropped and the deviation is
-  recorded in `docs/deferred.md` (observed DM HY024 vs reference HY092; needed:
+  recorded in `docs/archive/deferred.md` (observed DM HY024 vs reference HY092; needed:
   none — scenario dropped). The driver-side rule is unchanged: a null
   `WindowHandle` in any non-NOPROMPT mode is `SQL_ERROR`/`IM008` per ADR 0005
   §7, a host test (`driver_connect_prompt_null_window_im008` and its
@@ -661,8 +661,8 @@ The ABI DLL is built without `test-seams`; these tests in
   gap. Task `sql-browse-connect` resolves it: COMPLETE and COMPLETE_REQUIRED
   prompt for `PWD` present without `UID` under the conditions above (with a
   configured schema), while every other inference error stays non-prompt
-  `IM001`. The deferred item is closed in `docs/deferred/open.md` and marked
-  resolved in `docs/deferred/archive/2026-12.md` with task
+  `IM001`. The deferred item is closed in `docs/archive/deferred/open.md` and marked
+  resolved in `docs/archive/deferred/archive/2026-12.md` with task
   `sql-browse-connect`. The `28000` retry-once still does not run after the
   missing-UID prompt or for any other inference error because no connect
   attempt is made.

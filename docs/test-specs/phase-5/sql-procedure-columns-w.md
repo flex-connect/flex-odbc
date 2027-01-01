@@ -845,7 +845,7 @@ brief.
   `procedure_columns_w_through_the_dll`.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.
-- `docs/conformance-matrix.md`: title "the 77 exports" -> "the 78 exports"
+- `docs/developer/conformance-matrix.md`: title "the 77 exports" -> "the 78 exports"
   (line 1); remove "ANSI only." from the `SQLProcedureColumns` row (line 89)
   and add a `SQLProcedureColumnsW` row after it with UTF-16LE filters,
   `SQLWCHAR`-counted `NameLength1..4`, a literal catalog and pattern
@@ -872,7 +872,7 @@ brief.
   export list (line 82) and change the description that names "the ANSI
   `SQLProcedureColumns`" (line 96) to "`SQLProcedureColumns` (with its wide
   `SQLProcedureColumnsW`)".
-- `docs/roadmap.md`: Phase 5 ledger line (line 734) — add
+- `docs/archive/roadmap.md`: Phase 5 ledger line (line 734) — add
   `SQLProcedureColumnsW` to the landed wide list; the remaining W-list now
   names the descriptor record form (`SQLSetDescRecW`) and `SQLTablePrivilegesW`.
 - `sdk/src/odbc/ffi/mod.rs`: add `SQLProcedureColumnsW` to the `statement`
@@ -950,7 +950,7 @@ brief.
   columns beyond column 19. It remains reference-only, and the mock and the ABI
   test use the nineteen reference columns. Not a conflict.
 - **A malformed but successful catalog reply is still `HY000`-deferred**
-  (`docs/deferred.md`, 2026-12-03, open). There is no mock mode for it; the
+  (`docs/archive/deferred.md`, 2026-12-03, open). There is no mock mode for it; the
   wide form inherits the ANSI gap and is not tested for it here.
 - **The `HY090` "maximum length exceeded" row is unreachable** through
   `SQLSMALLINT` lengths (resolved decision 2) and is not tested.
@@ -959,6 +959,6 @@ brief.
   `COLUMN_TYPE`/`DATA_TYPE` values, and `PROCEDURE_TYPE`. The ABI test pins only
   the mock's sample catalog rows; no capture value is matched.
 - **The `.claude/rules` catalog-function lists are stale** after ANSI
-  `SQLProcedureColumns` (`docs/deferred.md`, 2026-12-06, open). The rule files
+  `SQLProcedureColumns` (`docs/archive/deferred.md`, 2026-12-06, open). The rule files
   are architect-owned; this spec records the needed update instead of editing
   them.

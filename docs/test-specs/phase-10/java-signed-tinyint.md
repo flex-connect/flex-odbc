@@ -35,7 +35,7 @@ developer docs named below. `tools/sqlserver-baseline/`,
 `test-data/expected/`, `proto/`, and `scripts/` are untouched. The architect
 records the resolution of
 `DEF-2026-12-15-java-h2-signed-tinyint-keeps-the-sql-sma` in
-`docs/deferred/`; this fixture does not edit it.
+`docs/archive/deferred/`; this fixture does not edit it.
 
 ## Reference
 
@@ -267,7 +267,7 @@ only host test that asserts the old cell rejection is
   signedness field on the wire cell, so the architect's union-range decision is
   the host contract. No capture contradicts it.
 - `DEF-2026-12-15-java-h2-signed-tinyint-keeps-the-sql-sma` is resolved by
-  this task; the architect updates `docs/deferred/` (this fixture does not).
+  this task; the architect updates `docs/archive/deferred/` (this fixture does not).
 - `docs/test-specs/phase-0/java-h2-metadata-shapes.md` and
   `docs/test-specs/phase-0/java-h2-arbitrary-sql.md` are revised to the new
   `TINYINT` mapping; see the fixture changes.

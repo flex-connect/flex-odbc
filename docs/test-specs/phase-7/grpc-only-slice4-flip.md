@@ -147,7 +147,7 @@ is `replay: n/a`, `portability: n/a`.
 | `ci_gate` | repository | `.github/workflows/ci.yml` | fold `grpc-fixtures` into `build-test`; strip features/`--grpc`/env from every job; drop the pipe waves | `build-test`, ABI, harness, samples, `grpc-conformance`, `grpc-mtls-conformance`, and DM all green |
 | `dm_tier_grpc` | repository | `scripts/test-dm.ps1` | mint PKI/token; start one TLS Rust sample; register the five gRPC values for `-Provision`; stop/reap in `finally` | `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` exits 0; no `SidecarCommand`; cleanup verified |
 | `build_sdk_register_grpc` | repository | `scripts/build-sdk.ps1` | `-Register` takes the endpoint/material and writes the five values; never `SidecarCommand`/`TransportType`/`IpcTimeoutMs` | default build stages as today; `-Register` writes the gRPC grammar or fails fast without an endpoint |
-| `frame_vector_retired` | repository | files listed under "Frame conformance vector retirement" | delete the vector, spec, codecs, and tests; record the removal in `docs/deferred.md` | no frame-vector consumer or file remains |
+| `frame_vector_retired` | repository | files listed under "Frame conformance vector retirement" | delete the vector, spec, codecs, and tests; record the removal in `docs/archive/deferred.md` | no frame-vector consumer or file remains |
 | `no_pipe_reference_audit` | repository | grep audit below | strip production and test-facility references | only the intended exceptions remain |
 | `no_baseline_change` | repository | `test-data/expected`, `tools/sqlserver-baseline`, replay tables | none | `git diff --stat test-data/expected tools/sqlserver-baseline` empty; `REQUIRED_SCENARIOS`, golden set, `PENDING_REPLAY` unchanged |
 
@@ -397,9 +397,9 @@ Delete these files and tests:
 - `samples/java-sample/src/main/java/dev/flexconnect/odbc/transport/FrameCodec.java`
   and `samples/java-sample/src/test/java/dev/flexconnect/odbc/transport/FrameCodecTest.java`.
 
-Record the retirement in `docs/deferred.md`: the vector described only the pipe
+Record the retirement in `docs/archive/deferred.md`: the vector described only the pipe
 codec and is removed with it; ADR 0007 remains the historical record and is not
-edited. Current-facing references in `DEVELOPMENT.md`, `docs/roadmap.md`, and the
+edited. Current-facing references in `DEVELOPMENT.md`, `docs/archive/roadmap.md`, and the
 sample READMEs are slice 5.
 
 ## Removal audit
@@ -422,8 +422,8 @@ The only intended remaining hits are:
   map), and the `scripts/test.ps1` audit/assertion text itself;
 - `--grpc` in the sample tests that assert it is rejected;
 - `docs/` (frozen historical specs/ADRs) and `samples/*/README.md`,
-  `BUILD.md`, `DEVELOPMENT.md`, `README.md`, `docs/roadmap.md`,
-  `docs/odbc-support.md`, and `docs/grpc-deployment.md` (slice 5).
+  `BUILD.md`, `DEVELOPMENT.md`, `README.md`, `docs/archive/roadmap.md`,
+  `docs/developer/odbc-support.md`, and `docs/developer/grpc-deployment.md` (slice 5).
 
 All other production, fixture, sample, script, and CI references are removed.
 
@@ -538,7 +538,7 @@ These are tier outcomes, not captured scenarios.
 
 ## Deferred / pending updates
 
-The coder updates `docs/deferred.md` (the architect owns the wording) for:
+The coder updates `docs/archive/deferred.md` (the architect owns the wording) for:
 
 - **Resolved: gRPC `cancel-hang` report line.** Slice 4 retires the pipe mock
   and deletes the ABI report-line test; no remaining test needs a cancel report

@@ -326,7 +326,7 @@ Captured detail the coder needs:
   source-length values for the NVARCHAR-to-`SQL_C_CHAR` conversion; the
   reference describes the converted length. The fixture leaves `result`
   unmatched on these steps so replay does not pin the discrepancy. See
-  `docs/deferred.md` and “Conflicts / pending”.
+  `docs/archive/deferred.md` and “Conflicts / pending”.
 - Every scenario's `connect` setup step returns `SQL_SUCCESS_WITH_INFO` with
   the SQL Server `01000` informational records; setup steps are skipped.
 
@@ -414,7 +414,7 @@ and `close_cursor_then_fetch` stay pending on `SQLFreeStmt`/`SQLCloseCursor`;
 
 If the mock cells or the host cursor state are wrong, the affected scenarios
 stay red and must go to `PENDING_REPLAY` with a deviation reason and a
-`docs/deferred.md` entry; do not add them to the golden list to make the suite
+`docs/archive/deferred.md` entry; do not add them to the golden list to make the suite
 pass.
 
 ## Conflicts / pending
@@ -428,7 +428,7 @@ pass.
 - **NVARCHAR-to-`SQL_C_CHAR` indicator discrepancy.** The reference says the
   indicator is the converted length before truncation (5 for `"Alice"`); the
   SQL Server driver reports 9 on the buffer-3 partial read, 10 on the
-  zero-length read, and 4 on the final call. Recorded in `docs/deferred.md`
+  zero-length read, and 4 on the final call. Recorded in `docs/archive/deferred.md`
   under “SQLGetData (Phase 2)”. The fixture leaves `result` unmatched on the
   truncated/zero-buffer steps, so the coder can follow the reference without
   failing replay; whether the host should mimic the SQL Server indicator is an
@@ -450,7 +450,7 @@ pass.
 ## Argument validation (this fixture commit)
 
 This commit pins the two argument-validation gaps recorded in
-`docs/deferred.md` (“SQLGetData argument-validation deviations”): NULL data with
+`docs/archive/deferred.md` (“SQLGetData argument-validation deviations”): NULL data with
 no indicator (`22002`) and a null character target (`HY009`). No new host or
 wire behavior is designed; the reference digest above is the normative source.
 
@@ -558,7 +558,7 @@ Driver Manager:
 
 ## ANSI SQL_C_CHAR part-read character boundaries (this fixture commit)
 
-Resolves the `docs/deferred.md` item of 2026-12-01, "SQLGetData partial reads
+Resolves the `docs/archive/deferred.md` item of 2026-12-01, "SQLGetData partial reads
 use CP_ACP byte offsets — open". `get_data` encodes the cell to the active code
 page and `write_character` copies `BufferLength - 1` raw bytes, so on a DBCS
 active code page a part-read boundary can fall between a lead byte and its
@@ -736,12 +736,12 @@ no DBCS expectation was guessed.
 - **Reference silence, not a conflict.** The reference defines truncation only
   in bytes and does not mention multibyte boundaries. The no-split rule is the
   task decision; it stays within step 5's `BufferLength - 1` upper bound. No
-  `docs/deferred.md` deviation entry is needed for the rule itself.
+  `docs/archive/deferred.md` deviation entry is needed for the rule itself.
 - **No DBCS capture.** The active ANSI code page on the capture machine is
   1252. If a DBCS environment later captures a split, compare that capture with
   this contract; do not change this fixture on the strength of a single-byte
   capture.
-- **Deferred item closure.** The `docs/deferred.md` item of 2026-12-01,
+- **Deferred item closure.** The `docs/archive/deferred.md` item of 2026-12-01,
   "SQLGetData partial reads use CP_ACP byte offsets — open", is resolved by
   this contract. The implementation commit marks it resolved.
 - **Out of scope.** `SQL_C_WCHAR` pair safety (already specified),
@@ -811,5 +811,5 @@ Captured detail the coder needs:
   executed-no-result sentence only for the SQL_PARAM_DATA_AVAILABLE case; the
   general executed-with-no-result state is `24000`. `HY010` remains the
   never-executed and prepared-not-executed case (`get_data_after_prepare`),
-  which the reference and the captures agree on. No `docs/deferred.md` entry.
+  which the reference and the captures agree on. No `docs/archive/deferred.md` entry.
 

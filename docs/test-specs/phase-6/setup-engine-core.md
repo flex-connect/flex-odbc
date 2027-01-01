@@ -11,7 +11,7 @@ stub-provider tests only. No `ConfigDSN`/`ConfigDSNW`, setup DLL, Win32 dialog,
 `SQLDriverConnect`, sidecar, FFI, proto, sample, capture, or baseline change.
 
 Normative sources, in order: ADR 0005 (`docs/adr/0005-dsn-setup-dialog.md`
-§§1, 4, 5, 8, 11), `docs/setup-dialog-plan.md` phase 1 and "Provider contract
+§§1, 4, 5, 8, 11), `docs/archive/setup-dialog-plan.md` phase 1 and "Provider contract
 (`flex-odbc-setup/1`)", and this spec. Where this spec fixes a detail the ADR
 leaves open, this spec is the frozen fixture for the slice.
 
@@ -66,14 +66,14 @@ Verbatim from ADR 0005 §8. Do not paraphrase.
 >   remove both on delete.
 > - Never write `PWD` or any schema property marked `secret`.
 
-Verbatim from `docs/setup-dialog-plan.md`, phase 1 deliverable. Do not
+Verbatim from `docs/archive/setup-dialog-plan.md`, phase 1 deliverable. Do not
 paraphrase.
 
 > - `sdk/src/setup/engine.rs`: mode matrix, completion logic, host validation,
 >   one retry on an invalid provider `ok`.
 > - A headless scripted driver for the generic dialog.
 
-Verbatim from `docs/setup-dialog-plan.md`, "Provider contract", re-invocation
+Verbatim from `docs/archive/setup-dialog-plan.md`, "Provider contract", re-invocation
 rule. Do not paraphrase.
 
 > - The provider validates first; the host re-validates and may re-invoke once
@@ -685,4 +685,4 @@ After implementation, update `DEVELOPMENT.md`: the `src/setup/` description
 (mode matrix, completion, host validation, provider retry, headless scripted
 dialog), the `test-harness/tests/setup_engine.rs` SDK-conformance row, and the
 `setup/` unit-test count (per-file counts included). Record any deferral in
-`docs/deferred.md`; never hand-edit a baseline.
+`docs/archive/deferred.md`; never hand-edit a baseline.

@@ -84,16 +84,16 @@ test pins that the host service interoperates with each configured real sidecar.
 
 ## Documentation updates (current-facing)
 
-- `docs/sidecar-guide.md`: add the `supports_enumeration` row to the §5
+- `docs/developer/sidecar-guide.md`: add the `supports_enumeration` row to the §5
   capability table and one enumeration subsection: the request/reply fields,
   the connection-scoped probe, the per-scope `supported` answer, the ordering,
   `max_items`/`truncated`, the no-probe-without-the-bit rule, and the sample
   matrix (Rust/C# CSV omit; Java serves `SCHEMAS`).
-- `docs/setup-dialog-plan.md`: retitle "Enumeration (ADR 0019, deferred)" to
+- `docs/archive/setup-dialog-plan.md`: retitle "Enumeration (ADR 0019, deferred)" to
   "Enumeration (ADR 0019)" and rewrite it as implemented; drop the "Nothing in
   this section is implemented yet … await project-owner sign-off" paragraph;
   drop the enumeration bullet from "Out of scope / deferred".
-- `docs/roadmap.md`: the out-of-scope bullet at the ADR 0019 paragraph says the
+- `docs/archive/roadmap.md`: the out-of-scope bullet at the ADR 0019 paragraph says the
   implementation is deferred and the ADR sign-off pending — update to
   implemented (keep the ADR 0020 `ConfigDriver` pending wording); update the
   follow-up table row at line ~616 and the Phase 6 ledger row so neither says
@@ -102,10 +102,10 @@ test pins that the host service interoperates with each configured real sidecar.
   matrix state that enumeration adoption is per sample (Rust/C# omit, Java
   serves schemas) and that the harness probe above runs when
   `FLEX_ODBC_CONFORMANCE_SIDECARS` is set.
-- `docs/deferred.md`: close the 2026-12-05 "Database/schema enumeration needs a
+- `docs/archive/deferred.md`: close the 2026-12-05 "Database/schema enumeration needs a
   wire probe" entry as resolved, naming the frozen spec, ADR 0019 (accepted
   2026-12-15), and the slices/PRs that landed it.
-- `docs/agent-changes/schema-enumeration-wire-rule.md`: the exact proposed
+- `docs/archive/agent-changes/schema-enumeration-wire-rule.md`: the exact proposed
   wording for `.claude/rules/wire-protocol.md`, following the existing
   proposal format (Target, Status, Apply step, Replacement text, Before).
   The proposal adds `enumerate = 43` to the `Request` envelope list and

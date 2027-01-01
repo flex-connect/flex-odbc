@@ -1019,7 +1019,7 @@ All tests use the mock sidecar and the existing fixture harness, like
   - `attributes_through_the_dll` (line 3573): the single-row row-number
     expectations stay; block cases are added in the new tests.
 - Documentation outside this fixture (architect/coder): the row-wise spec's
-  deferred list, `docs/deferred.md`'s row-wise/array entry (narrow it to array
+  deferred list, `docs/archive/deferred.md`'s row-wise/array entry (narrow it to array
   binding, now reference-derived), `.claude/rules/odbc-behavior.md`'s
   `SQLBindCol`/`SQLSetStmtAttr` paragraphs, and the Phase 5 ledger's deferred
   list.
@@ -1100,7 +1100,7 @@ deviation from a capture; the reference is the only oracle.
    records. This slice records the row SQLSTATE/message only; the row/column
    numbers are deferred and no test asserts them.
 6. **No capture.** The queue record mandates reference-derived behavior, so the
-   earlier `docs/deferred.md` request for a SQL Server capture of array binding
+   earlier `docs/archive/deferred.md` request for a SQL Server capture of array binding
    is superseded. The reference is the only oracle; no capture reconciliation
    is possible or required.
 

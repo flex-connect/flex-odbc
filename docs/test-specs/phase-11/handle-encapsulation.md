@@ -7,8 +7,8 @@ This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest is needed: this is a behavior-neutral
 refactor with no ODBC reference. There is no SQL Server scenario, no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline JSON, no
-`PENDING_REPLAY` work, and no `docs/deferred.md` change. Nothing under
-`tools/sqlserver-baseline/`, `test-data/expected/`, or `docs/deferred.md`
+`PENDING_REPLAY` work, and no `docs/archive/deferred.md` change. Nothing under
+`tools/sqlserver-baseline/`, `test-data/expected/`, or `docs/archive/deferred.md`
 changes. The tester changes only this spec and
 `test-harness/tests/handle_encapsulation.rs`; the coder implements the newtype
 module, the typed ids, the private fields, the intent methods, and the FFI and
@@ -87,7 +87,7 @@ Out of scope:
 - No visibility facade (owned by `11-visibility-facade`).
 - No new dependencies (the test uses `std` only).
 - No change to `scripts/`, `proto/`, `samples/`, `test-data/`,
-  `tools/sqlserver-baseline/`, or `docs/deferred.md`.
+  `tools/sqlserver-baseline/`, or `docs/archive/deferred.md`.
 
 ## Target layout
 
@@ -213,7 +213,7 @@ other private fields. It does not pin the registry's internal map key or the
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred.md`.
+  deviation entry in `docs/archive/deferred.md`.
 - Behavior regression is frozen by the existing unit, ABI, SDK conformance, and
   golden suites in the acceptance commands, which must stay green.
 

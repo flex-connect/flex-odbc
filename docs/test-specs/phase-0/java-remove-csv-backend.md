@@ -15,7 +15,7 @@ entrypoint, and no SQLSTATE surface or wire message changes. Nothing under
 `tools/sqlserver-baseline/`, `test-data/expected/`, `test-data/` baselines,
 `sdk/`, `proto/`, or `test-harness/` changes; no `ScenarioDefinition`,
 `REQUIRED_SCENARIOS`, or `PENDING_REPLAY` entry is added or removed. The
-architecture step records the removed evaluator in `docs/deferred.md`; that is a
+architecture step records the removed evaluator in `docs/archive/deferred.md`; that is a
 documentation update, not a replay change.
 
 ## Reference
@@ -208,7 +208,7 @@ removed `CsvBackendTest` report is stale; `H2WireBackendTest` replaces it).
   so none carries a `replay`/`portability` value. Classification for every
   scenario is **n/a**; nothing enters the golden replay set.
 - `REQUIRED_SCENARIOS` entries added or removed: none.
-- `PENDING_REPLAY` entries added or removed: none; no `docs/deferred.md` entry
+- `PENDING_REPLAY` entries added or removed: none; no `docs/archive/deferred.md` entry
   is written by this fixture.
 - Per-scenario outcome: before implementation, scenarios 1, 2, and 4 are red
   and the rest are green; after implementation, all 210 JUnit tests run green.

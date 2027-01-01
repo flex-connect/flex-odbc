@@ -12,7 +12,7 @@ freezes the declined resolution so the guard has a contract either way.
 
 Documentation only: no export, setup-engine request path, FFI, wire, proto,
 gate, or baseline change lands with this slice. The 2026-12-05
-`docs/deferred.md` entry stays open as the ADR tracker.
+`docs/archive/deferred.md` entry stays open as the ADR tracker.
 
 Scope: whether `flex_odbc_setup.dll` exports `ConfigDriver`, and if so its
 request surface (`ODBC_INSTALL_DRIVER`, `ODBC_REMOVE_DRIVER`, the
@@ -603,7 +603,7 @@ No `proto/`, sidecar, mock, sample, baseline, `flex_odbc.dll` export, or
   wire change.
 - No `function-baselines.json`, `query-baselines.json`, `test-data/expected/*`,
   `REQUIRED_SCENARIOS`, `PENDING_REPLAY`, or `tools/sqlserver-baseline` change.
-- No `.claude/` edit and no `docs/deferred.md` edit; the 2026-12-05 entry stays
+- No `.claude/` edit and no `docs/archive/deferred.md` edit; the 2026-12-05 entry stays
   open as the ADR tracker and lane 1 owns that file while its tasks are
   pending.
 

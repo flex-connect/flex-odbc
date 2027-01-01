@@ -3,33 +3,33 @@
 Plan task: `W11` (closes `W25`). Docs/script-only task. There is no ODBC
 entrypoint, no SQL Server capture, no `ScenarioDefinition`, no
 `REQUIRED_SCENARIOS` change, no baseline JSON, no `PENDING_REPLAY`, and no
-`docs/deferred/open.md` change. No ODBC reference URL or Reference digest is
+`docs/archive/deferred/open.md` change. No ODBC reference URL or Reference digest is
 needed.
 
 Tester owns this spec and the red test harness in
 `scripts/check-risky-diff.ps1` (self-test cases plus a stub implementation).
 The coder replaces the stub `$script:RiskyPrefixes = @()` list (keeping the
 self-test harness), implements the trigger, and edits
-`docs/ai-assisted-development.md`
-and `docs/agent-changes/second-family-reviewer.md`. Do not edit `.claude/`:
+`docs/developer/ai-assisted-development.md`
+and `docs/archive/agent-changes/second-family-reviewer.md`. Do not edit `.claude/`:
 the reviewer hook and agent drafts stay operator-applied. Do not edit
-`docs/workflow/agreed-findings.md` or `docs/tracking/items/`.
+`docs/audits/workflow/agreed-findings.md` or `docs/tracking/items/`.
 
 ## Reference
 
-- `docs/workflow/agreed-findings.md` W11 (lines 365-385): §4.1 names
+- `docs/audits/workflow/agreed-findings.md` W11 (lines 365-385): §4.1 names
   `block-reviewer-writes.mjs` and `second-family-reviewer` as applied; neither
   exists. Smallest fix: reword to say they are pending the operator-applied
   drafts (or apply the drafts). Architect chose reword.
-- `docs/workflow/agreed-findings.md` W25 (lines 605-625): the risky-path list
+- `docs/audits/workflow/agreed-findings.md` W25 (lines 605-625): the risky-path list
   misses security paths and the trigger is a hand-run PowerShell snippet.
   Smallest fix: add the missing prefixes to both lists and move the check into
   a script.
-- `docs/ai-assisted-development.md` §3, §3.1 (lines 62-240) and §4.1
+- `docs/developer/ai-assisted-development.md` §3, §3.1 (lines 62-240) and §4.1
   (lines 343-385).
-- Drafts: `docs/agent-changes/reviewer-readonly-hooks.md` (open,
+- Drafts: `docs/archive/agent-changes/reviewer-readonly-hooks.md` (open,
   operator-applied; creates `block-reviewer-writes.mjs`) and
-  `docs/agent-changes/second-family-reviewer.md` (open, operator-applied;
+  `docs/archive/agent-changes/second-family-reviewer.md` (open, operator-applied;
   creates the `second-family-reviewer` agent and its trigger).
 - Phase 11 spec: `docs/test-specs/phase-11/second-family-reviewer.md`
   (risky-path list, sample matrix, and Conflicts/pending).
@@ -40,9 +40,9 @@ In scope:
 
 - `scripts/check-risky-diff.ps1`: mechanical risky-path trigger script and its
   hermetic `-SelfTest` harness.
-- `docs/ai-assisted-development.md`: W11 wording (pending drafts) and W25
+- `docs/developer/ai-assisted-development.md`: W11 wording (pending drafts) and W25
   risky-path list + script invocation.
-- `docs/agent-changes/second-family-reviewer.md`: W25 risky-path list +
+- `docs/archive/agent-changes/second-family-reviewer.md`: W25 risky-path list +
   script reference in the check/verification section.
 - This spec.
 
@@ -54,11 +54,11 @@ Out of scope:
 
 ## W11 — describe the hook and role as pending the operator-applied drafts
 
-Expected behavior in `docs/ai-assisted-development.md`:
+Expected behavior in `docs/developer/ai-assisted-development.md`:
 
 - The guide references both drafts:
-  `docs/agent-changes/second-family-reviewer.md` and
-  `docs/agent-changes/reviewer-readonly-hooks.md`.
+  `docs/archive/agent-changes/second-family-reviewer.md` and
+  `docs/archive/agent-changes/reviewer-readonly-hooks.md`.
 - The guide describes the `block-reviewer-writes.mjs` hook as pending the
   operator-applied drafts (or once/when the drafts are applied), not as
   currently denying writes.
@@ -72,7 +72,7 @@ Expected behavior in `docs/ai-assisted-development.md`:
   the draft paths instead.
 
 Test: `scripts/check-risky-diff.ps1 -SelfTest` case `w11-pending-drafts`
-(assertions run against `docs/ai-assisted-development.md` via `-RepoRoot`).
+(assertions run against `docs/developer/ai-assisted-development.md` via `-RepoRoot`).
 
 ## W25 — full risky-path list and scripted trigger
 
@@ -100,7 +100,7 @@ Expected behavior in `scripts/check-risky-diff.ps1`:
     `sdk/src/launcher.rs`, `sdk/src/setup_engine/`, `sdk/src/platform.rs`,
     `sdk/src/platform/`, `proto/`, `crates/`, `scripts/queue-`,
     `scripts/gate.ps1`, `scripts/test`, `.claude/`, `CLAUDE.md`,
-    `docs/agent-changes/`, `docs/security-review.md`, `.github/workflows/`,
+    `docs/archive/agent-changes/`, `docs/developer/security-review.md`, `.github/workflows/`,
     `.github/CODEOWNERS`, `test-data/expected/`, `tools/sqlserver-baseline/`,
     `deny.toml`, `Cargo.toml`, `Cargo.lock`, `sdk/Cargo.toml`,
     `setup/Cargo.toml`, `test-harness/Cargo.toml`.
@@ -113,11 +113,11 @@ Expected behavior in `scripts/check-risky-diff.ps1`:
 
 Expected behavior in the two docs:
 
-- `docs/ai-assisted-development.md` risky-path table includes every prefix in
+- `docs/developer/ai-assisted-development.md` risky-path table includes every prefix in
   the script list (new rows for the 11 paths and the script). Its inline
   PowerShell snippet is replaced by an invocation of
   `scripts/check-risky-diff.ps1` (`-Base`/`-Head`, or `-Paths`/`-SelfTest`).
-- `docs/agent-changes/second-family-reviewer.md` §4 risky-path table includes
+- `docs/archive/agent-changes/second-family-reviewer.md` §4 risky-path table includes
   every prefix in the script list, and its §6 check/verification references
   `scripts/check-risky-diff.ps1` (with a flag such as `-SelfTest`, `-Paths`,
   `-Base`). Its operator-applied task-architect `implemented` bullet also
@@ -131,7 +131,7 @@ Sample matrix (hermetic `-SelfTest` case `risky-prefix-matrix`; the phase-11
 matrix with `sdk/abi-tests/tests/statement.rs` moved from non-risky to risky):
 
 - Non-risky (expected: no match, `do not spawn second-family-reviewer`, exit
-  0): `docs/ai-assisted-development.md`, `docs/deferred.md`,
+  0): `docs/developer/ai-assisted-development.md`, `docs/archive/deferred.md`,
   `docs/test-specs/phase-11/second-family-reviewer.md`,
   `samples/csharp-sample/Program.cs`,
   `test-harness/src/function_baseline_replay.rs`, `DEVELOPMENT.md`,
@@ -159,8 +159,8 @@ Tests (all in `scripts/check-risky-diff.ps1 -SelfTest`):
   throwaway git repo.
 - `docs-prefix-parity`: every prefix in the script's list appears as a listing
   token in the risky-path table/list section of both
-  `docs/ai-assisted-development.md` and
-  `docs/agent-changes/second-family-reviewer.md` (list must be non-empty;
+  `docs/developer/ai-assisted-development.md` and
+  `docs/archive/agent-changes/second-family-reviewer.md` (list must be non-empty;
   fenced code blocks ignored).
 - `w11-pending-drafts`: assertions in the W11 section above.
 - `w25-script-reference`: both docs reference `scripts/check-risky-diff.ps1`
@@ -200,6 +200,6 @@ no baseline fixture, and no `PENDING_REPLAY` entries.
   the readable table and must match the script list (enforced by
   `docs-prefix-parity`). If docs gain a prefix that the script lacks, extend
   the script list in the same change.
-- `docs/ai-assisted-development.md` and the draft are outside this spec's
+- `docs/developer/ai-assisted-development.md` and the draft are outside this spec's
   tester edits; the coder updates them, and the architect closes the tracking
   items.

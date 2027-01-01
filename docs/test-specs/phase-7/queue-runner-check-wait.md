@@ -129,7 +129,7 @@ Expected after implementation: six `PASS` lines, then
 ## Docs that must change with the implementation (coder/architect)
 
 - `scripts/queue-runner.ps1` header: document `-SelfTestCheckWait`.
-- `docs/queue-lanes.md`: document the queue-level `check_wait_minutes`
+- `docs/developer/queue-lanes.md`: document the queue-level `check_wait_minutes`
   (default `15`) and that delivery waits out registration and completion
   separately.
 

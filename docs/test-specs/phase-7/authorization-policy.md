@@ -1,6 +1,6 @@
 # Server-side authorization decision point (Phase 7)
 
-Task: `7-grpc-authorization-policy`. Branch: `feat/grpc-authorization-policy`. Frozen contract for the coder; the architect owns this file. No ODBC entrypoint and no SQL Server capture exist: `task-tester` adds no `tools/sqlserver-baseline/` scenario, no `REQUIRED_SCENARIOS` entry, no replay assertion, and no `test-data/expected/*` change. Normative sources, committed at `0a869e09`: ADR 0007 §4a, ADR 0008 decision 9, `docs/sidecar-guide.md` §5a. The oracle is the tests below.
+Task: `7-grpc-authorization-policy`. Branch: `feat/grpc-authorization-policy`. Frozen contract for the coder; the architect owns this file. No ODBC entrypoint and no SQL Server capture exist: `task-tester` adds no `tools/sqlserver-baseline/` scenario, no `REQUIRED_SCENARIOS` entry, no replay assertion, and no `test-data/expected/*` change. Normative sources, committed at `0a869e09`: ADR 0007 §4a, ADR 0008 decision 9, `docs/developer/sidecar-guide.md` §5a. The oracle is the tests below.
 
 ## Reference
 
@@ -142,4 +142,4 @@ Not applicable: no ODBC entrypoint, SQL Server scenario, `PENDING_REPLAY` entry,
 
 - ADR 0007 §4a listed four denial reply families; `refresh_auth` is governed but replies with `RefreshAuthResponse`. By the "ordinary reply shape" rule this spec denies it with `RefreshAuthResponse` (no `status`); the coder must not answer `refresh_auth` with an `OperationResponse`. Amended 2026-12-17 (`10-secrets-auth`): §4a now also names `EnumerateResponse`, the `set_pos`/`more_results`/`enumerate` governed entries, and the `body: None` `InvalidArgument` rule.
 - `free_cursor` postdates ADR §4a's exempt list; it is teardown and is exempt.
-- The `docs/deferred.md` entry "Data-source authorization policy and audit are sidecar-owned" (2026-12-07) stays open until this task lands; no host change.
+- The `docs/archive/deferred.md` entry "Data-source authorization policy and audit are sidecar-owned" (2026-12-07) stays open until this task lands; no host change.

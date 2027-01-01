@@ -567,7 +567,7 @@ in [`launch-executable-pin.md`](launch-executable-pin.md).
 - **`TransportTlsServerName` is unread in launch mode.** It supersedes ADR 0021
   decision 8's sentence that it still names the verification target; decision
   9's pin verifier does not check a name, and decision 1's read set excludes
-  it. No ODBC reference is involved, so no `docs/deferred.md` entry.
+  it. No ODBC reference is involved, so no `docs/archive/deferred.md` entry.
 - **`TransportIdleTimeoutMs` no longer closes a launched environment's
   channel.** The process idle stop bounds the child instead (ADR 0021 decision
   1); the ABI test is renamed accordingly.

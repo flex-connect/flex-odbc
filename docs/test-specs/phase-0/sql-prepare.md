@@ -661,7 +661,7 @@ siblings) in the same PR.
 - **Prepared-state metadata resolves three Phase 1 deferrals.**
   `num_result_cols_after_prepare`, `describe_col_after_prepare`, and
   `col_attribute_after_prepare` resolve the prepared-state items in
-  `docs/deferred.md`. The executed-state captures are unchanged.
+  `docs/archive/deferred.md`. The executed-state captures are unchanged.
 - **`SQL_NULLABLE_UNKNOWN` carriage.** The wire `Column` now carries the ODBC
   tri-state in `nullability = 6` (absent: derive 0/1 from `nullable`), and the
   prepared IRD stores it. Every captured prepared column is 0/1, so

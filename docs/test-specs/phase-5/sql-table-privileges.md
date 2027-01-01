@@ -511,7 +511,7 @@ Recompute counts from the tree; do not copy them from this brief.
   `SQL_FALSE`; identifier semantics and null `HY009` under `SQL_TRUE` per
   `docs/test-specs/phase-5/sql-attributes.md`; the `HY090`; the `24000` gate;
   the 7 columns; prepared-state clearing); update
-  the `SQLGetFunctions` and `SQLTables` bullets. `docs/roadmap.md`: the Phase 5
+  the `SQLGetFunctions` and `SQLTables` bullets. `docs/archive/roadmap.md`: the Phase 5
   row adds ANSI `SQLTablePrivileges` and leaves `SQLTablePrivilegesW` on the
   remaining W-list. `docs/handoff.md`: adjust the "Not implemented" list and
   the replay-count sentence.
@@ -544,5 +544,5 @@ Recompute counts from the tree; do not copy them from this brief.
   reference-only; no scenario matches row order.
 - **Pending replay dependency.** The 18 flex/portable scenarios stay
   auto-pending until the host entrypoint, replay mapping, mock, and sample
-  backends land. No explicit `PENDING_REPLAY` entry and no `docs/deferred.md`
+  backends land. No explicit `PENDING_REPLAY` entry and no `docs/archive/deferred.md`
   entry are added for them (the `SQLProcedures` fixture precedent).

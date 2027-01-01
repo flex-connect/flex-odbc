@@ -177,7 +177,7 @@ attribute's output width, and maps a failure's `sql_state`/`error_message` to
 ## Conflicts / pending
 - No reference/capture conflict. The reference is explicit and no capture
   exists; `SQL_ATTR_ROW_NUMBER` reports the positioned row and `24000` otherwise.
-- `docs/deferred.md` lists the former `SQL_SUCCESS`/0 host deviation as
+- `docs/archive/deferred.md` lists the former `SQL_SUCCESS`/0 host deviation as
   resolved; this spec records the reference behavior.
 - `SQLGetStmtAttrW` has the identical behavior; the wide spec's `24000` note is
   updated to match. The forwarded gets are identical in the wide form because

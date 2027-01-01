@@ -6,7 +6,7 @@ optional data seeding before the query or parameter tier (`--setup-sql`), and
 per-sidecar environment variables (`--sidecar-env`). It is harness tooling,
 not an ODBC entrypoint. There is no SQL Server capture, no `ScenarioDefinition`,
 no `REQUIRED_SCENARIOS` change, and no baseline edit. Nothing under
-`tools/sqlserver-baseline/`, `test-data/expected/`, or `docs/deferred.md`
+`tools/sqlserver-baseline/`, `test-data/expected/`, or `docs/archive/deferred.md`
 changes.
 
 ## Normative sources
@@ -329,7 +329,7 @@ cargo test -q -p flex-odbc-test-harness -- --test-threads=1
 ## Conflicts / pending
 
 - None. The contract is a tooling decision; no capture or ODBC reference
-  contradicts it, so no `docs/deferred.md` deviation is recorded.
+  contradicts it, so no `docs/archive/deferred.md` deviation is recorded.
 - Mock fixture note: the mock's single-statement `exec_direct` path accepts
   unmodeled SELECT text with a default page; the established mock rejection
   trigger is the `FAIL` marker (`select * from missing_table /* FAIL */`,

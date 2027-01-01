@@ -2276,7 +2276,7 @@ behavior must not change.
   `SQL_NULL_DATA` nor a data-at-execution marker) is `HY009`. The reference's
   `HY009` covers both null pointers and is otherwise silent, so this answer is
   host-defined and `bind_parameter_null_value_ordinary_indicator` stays
-  `PENDING_REPLAY` (recorded in `docs/deferred.md`).
+  `PENDING_REPLAY` (recorded in `docs/archive/deferred.md`).
 - `SQL_PARAM_OUTPUT` may bind `ParameterValuePtr` and `StrLen_or_IndPtr` **both**
   null; the output value is then discarded. The both-null case is the only
   `SQL_PARAM_OUTPUT` discard rule.
@@ -2947,7 +2947,7 @@ Deterministic multi-row modeling (mock and Java sample):
   arrays (`SQL_NEED_DATA` processed pointer, `SQLParamData` scalar token,
   per-set assembly).
 - **Slice 4:** docs (`docs/developer/sidecar-guide.md`,
-  `docs/developer/conformance-matrix.md`, `docs/compliance/agreed-findings.md`
+  `docs/developer/conformance-matrix.md`, `docs/audits/compliance/agreed-findings.md`
   C4-19, and the deferred closure owned by lane 2's
   `close-deferred-entries-lane1`).
 
@@ -3451,7 +3451,7 @@ only on `return`.
   sample, which model the same shapes. The two date/time capture deviations
   stay `PENDING_REPLAY`.
   The `SQL_TYPE_DATE`/`SQL_TYPE_TIME` bind rejection is a documented SQLSRV32
-  limitation (`docs/deferred.md`), not a host expectation.
+  limitation (`docs/archive/deferred.md`), not a host expectation.
   Reconciliation against the frozen matrix: the character-to-`SQL_INTEGER`
   `"3"` success, the approximate-to-approximate `3.0`, the approximate-to-exact
   truncation `3.4 → 3`, the float-to-`SQL_REAL`, the NULL binding, and the
@@ -3644,7 +3644,7 @@ only on `return`.
   full array path. The deferred entry
   `DEF-2026-12-17-parameter-arrays-are-single-row-an-apd-a` is closed by lane
   2's `close-deferred-entries-lane1`; this task does not edit
-  `docs/deferred/open.md` or `docs/deferred/archive/2026-12.md`.
+  `docs/archive/deferred/open.md` or `docs/archive/deferred/archive/2026-12.md`.
 - Assertions: direct return codes and `SQLSTATE`s; a successful conversion
   reaches the mock (a non-empty page, or the looked-up row for a scale-zero
   decimal), and a rejected conversion leaves the mock report file unchanged.
@@ -3686,7 +3686,7 @@ only on `return`.
   NULL, temporal, and procedure input/output and output write-back); eleven
   replay green against the mock and two (`bind_parameter_execute_date` and
   `bind_parameter_execute_time`) are `PENDING_REPLAY` for the SQLSRV32
-  capture deviation. Recorded in `docs/deferred.md`.
+  capture deviation. Recorded in `docs/archive/deferred.md`.
 - **SQLSRV32 rejects the date/time SQL parameter targets (closed documented
   capture limitation).** The captured
   `SQLBindParameter(SQL_C_TYPE_DATE → SQL_TYPE_DATE)` (91) and
@@ -3823,10 +3823,10 @@ only on `return`.
   null indicator. The capture agrees: `SQLSRV32` binds a null `StrLen_or_IndPtr`
   with a non-null value successfully (`bind_parameter_null_indicator`). The host
   accepts it, so the scenario is golden, the harness `PENDING_REPLAY` entry is
-  removed, and the `docs/deferred.md` entry is retired. The remaining
+  removed, and the `docs/archive/deferred.md` entry is retired. The remaining
   host-defined deviation is a null value pointer with an ordinary indicator
   (`bind_parameter_null_value_ordinary_indicator`), which stays
-  `PENDING_REPLAY`. A `docs/agent-changes/` proposal carries the updated
+  `PENDING_REPLAY`. A `docs/archive/agent-changes/` proposal carries the updated
   `.claude/rules/odbc-behavior.md` `SQLBindParameter` bullet.
 - **Output parameters are implemented; the streamed kinds implement the full
   streaming slice (revised 2026-12-23).** This slice makes
@@ -3878,7 +3878,7 @@ only on `return`.
   representable APD placeholder, and the value is unused. Both captured
   scenarios are golden, and the mapped `HY104` cases (`SQL_DECIMAL` scale and
   `SQL_VARCHAR` precision) remain unchanged. This closes the prior deviation;
-  the architect retires the matching `docs/deferred.md` entry.
+  the architect retires the matching `docs/archive/deferred.md` entry.
 - **Driver-Manager-screened SQLSTATEs.** `07009`, `HY009`, and `HY105` are marked
   "(DM)" in the reference. The Driver Manager screens them before the driver for
   DM callers; the host also enforces them directly so direct-FFI callers see the
@@ -3944,7 +3944,7 @@ only on `return`.
 - **Data-at-execution is implemented, not `HYC00` (frozen-row correction,
   2026-12-15).** `SQLParamData` and `SQLPutData` were exported and the
   data-at-execution input path landed in `feat/param-data-put-data`
-  (`docs/deferred.md`, 2026-12-12): an `SQL_PARAM_INPUT` binding with
+  (`docs/archive/deferred.md`, 2026-12-12): an `SQL_PARAM_INPUT` binding with
   `SQL_DATA_AT_EXEC` enters `SQL_NEED_DATA` at `SQLExecute`, sends no frame
   until the value is supplied, and executes on the final `SQLParamData`. The
   frozen matrix row `bind_parameter_input_data_at_execution_deferred` therefore
@@ -3955,7 +3955,7 @@ only on `return`.
 - **Binary-to-binary success is host-unit-tested (no mock change).** The mock's
   `parameter_literal` answers `HYC00` for a binary parameter value
   (`Some(value::Kind::Binary(_))`), and the mock and samples deliberately share
-  that behavior (`docs/deferred.md`, 2026-12-03). The task record forbids a mock
+  that behavior (`docs/archive/deferred.md`, 2026-12-03). The task record forbids a mock
   or sample change, so `SQL_C_BINARY -> SQL_BINARY`/`SQL_VARBINARY`/
   `SQL_LONGVARBINARY` success is covered by a host unit test in
   `sdk/src/odbc/convert/parameter.rs` (same byte value); the direct SDK test
@@ -3971,7 +3971,7 @@ only on `return`.
   conversion rows (see
   `docs/test-specs/phase-2/sql-get-data-c-data-types.md`). No output scenario in
   this slice uses the 2.x identifiers.
-- **Cross-implementation parameter gap.** The dated `docs/deferred.md` entry
+- **Cross-implementation parameter gap.** The dated `docs/archive/deferred.md` entry
   "No cross-implementation scenario binds a parameter — open" is addressed by
   this fixture and the `--parameters` tier; the architect closes it with the
   implementation. No reference conflict exists: the cases use only the
@@ -3988,7 +3988,7 @@ only on `return`.
   reference's `SQLSetStmtAttr` `01S02` row names `SQL_ATTR_ROW_ARRAY_SIZE`
   (and other attributes) for a substituted value; the repo's existing
   `SQL_ATTR_ROW_ARRAY_SIZE` cap is `HY024` (recorded at
-  `docs/deferred/archive/2026-12.md:1049-1065`). The ADR follows the repo
+  `docs/archive/deferred/archive/2026-12.md:1049-1065`). The ADR follows the repo
   convention: `SQL_ATTR_PARAMSET_SIZE` accepts `1..=65535`, rejects 0 and
   larger with `HY024` leaving the stored value unchanged; the descriptor
   `SQL_DESC_ARRAY_SIZE` keeps its 0-allowed behavior. This is a documented
@@ -4019,8 +4019,8 @@ only on `return`.
 - **Deferred entry closure is owned by lane 2's
   `close-deferred-entries-lane1`.** `DEF-2026-12-17-parameter-arrays-are-single-row-an-apd-a`
   is closed by lane 2's `close-deferred-entries-lane1` after this ADR lands;
-  this task does not edit `docs/deferred/open.md` or
-  `docs/deferred/archive/2026-12.md`.
+  this task does not edit `docs/archive/deferred/open.md` or
+  `docs/archive/deferred/archive/2026-12.md`.
 - **No SQL Server capture; the reference decides.** Parameter arrays are not
   captured: the tests are direct SDK conformance tests against the mock, and
   the reference decides behavior and SQLSTATEs. The mock is the backend; its

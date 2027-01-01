@@ -268,7 +268,7 @@ exactly):
   models widen to 128-bit; H2 (Java) rejects a value it cannot represent,
   never truncates; Java rejects an `unscaled_be` longer than 16 significant
   bytes.
-- Docs: `docs/sidecar-guide.md` §5/§7 and `docs/deferred.md` (the wide-decimal
+- Docs: `docs/developer/sidecar-guide.md` §5/§7 and `docs/archive/deferred.md` (the wide-decimal
   note is resolved here; the operator-owned rule update is recorded).
 
 ### Test matrix
@@ -674,7 +674,7 @@ wire contract above. `Match` is exact.
 - A non-minimal `unscaled_be` is accepted when the value fits `i128`; only an
   out-of-range value is rejected, so older/looser senders stay compatible.
 - The `.claude/rules/wire-protocol.md` update is operator-owned (the lane
-  cannot write `.claude/`); it is recorded in `docs/deferred.md`.
+  cannot write `.claude/`); it is recorded in `docs/archive/deferred.md`.
 
 ## Acceptance criteria
 

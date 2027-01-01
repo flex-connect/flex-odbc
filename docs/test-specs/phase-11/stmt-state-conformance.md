@@ -6,8 +6,8 @@ fourteen divergences recorded there as out of scope.
 This is a **host-only conformance fixture**, not a SQL Server capture. There is
 no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline JSON, and
 no `PENDING_REPLAY` entry. This follow-up records the resolved
-`SQLDescribeParam` timeout decision in `docs/deferred/` (the architect edits
-`docs/deferred/`). Nothing under
+`SQLDescribeParam` timeout decision in `docs/archive/deferred/` (the architect edits
+`docs/archive/deferred/`). Nothing under
 `tools/sqlserver-baseline/`, `test-data/expected/`, `sdk/`, `proto/`,
 `samples/`, or `scripts/` changes. The tester changes this spec,
 `test-harness/tests/stmt_state_conformance.rs`, and
@@ -303,7 +303,7 @@ Out of scope:
 - No driver implementation in this fixture; the coder implements the fixes.
 - No `ScenarioDefinition`, `REQUIRED_SCENARIOS`, baseline JSON, or
   `PENDING_REPLAY` change; the resolved `SQLDescribeParam` decision is recorded
-  in `docs/deferred/` by the architect.
+  in `docs/archive/deferred/` by the architect.
 - No change to `tools/sqlserver-baseline/`, `test-data/expected/`, `sdk/`,
   `proto/`, `samples/`, or `scripts/`.
 - No new dependencies.
@@ -395,7 +395,7 @@ returns.
 - Classification: every scenario is host-only tooling (`replay: none`,
   `portability: host`). All run in their own test binary against the mock
   sidecar; no SQL Server capture, no baseline JSON, no deviation entry in
-  `docs/deferred.md`.
+  `docs/archive/deferred.md`.
 - The existing unit, ABI, SDK conformance, and golden suites in the acceptance
   commands are the regression oracle and must stay green.
 
@@ -438,7 +438,7 @@ Per-scenario outcome:
   reports `HYT01` on expiry. Catalog functions keep
   `SQL_ATTR_QUERY_TIMEOUT`/`HYT00` (their reference pages list `HYT00`);
   `SQLGetInfo` stays on connection timeout/`HYT01`. The architect records the
-  decision in `docs/deferred/`.
+  decision in `docs/archive/deferred/`.
 - **`SQLGetDiagField` header fields (divergence 13).** The reference says
   header fields ignore `RecNumber` and that `SQL_DIAG_ROW_COUNT` and
   `SQL_DIAG_CURSOR_ROW_COUNT` on a non-statement handle are `SQL_ERROR`. The
@@ -474,4 +474,4 @@ Per-scenario outcome:
 - **`SQLSetConnectAttr` need-data gate.** The reference's `SQLSetConnectAttr`
   `HY010` covers a statement on the connection in `SQL_NEED_DATA`; the task's
   14 divergences did not list this entrypoint. Recorded as a follow-up in
-  `docs/deferred/open.md` (`DEF-2026-12-19-sqlsetconnectattr-need-data-gate`).
+  `docs/archive/deferred/open.md` (`DEF-2026-12-19-sqlsetconnectattr-need-data-gate`).

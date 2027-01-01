@@ -21,7 +21,7 @@ This extension (task `1-sql-row-count-nocount-prepared`) adds the prepared
 analogue of the NOCOUNT probe. A prepared searched DML executed under
 `SET NOCOUNT ON` must cache `-1`, but the wire could not distinguish a
 suppressed count from a count that does not apply, so the host cached the
-prepared non-query fallback `0` (recorded deviation in `docs/deferred.md`). The
+prepared non-query fallback `0` (recorded deviation in `docs/archive/deferred.md`). The
 extension adds the additive `OperationResponse.affected_rows_unavailable` wire
 flag, one captured scenario appended after `row_count_after_update_nocount`
 (`row_count_after_execute_update_nocount`), and a `PENDING_REPLAY` entry until
@@ -552,7 +552,7 @@ sidecar and holds no object lock across I/O.
   the `PENDING_REPLAY` entry must be removed in the same implementation commit
   and the scenario joins the golden pin. If it deviates, do not delete a
   matched field: keep it pending with the deviation reason and record it in
-  `docs/deferred.md`.
+  `docs/archive/deferred.md`.
 
 Per-scenario outcome:
 
@@ -573,20 +573,20 @@ Per-scenario outcome:
   for `where 1 = 0` while the non-empty SELECT and the non-query return `-1`.
   The host detects an empty initial result page at execute time and caches `0`.
   ADR 0003 section 6 and the roadmap are updated by the architect to match;
-  `docs/deferred.md` records the resolution.
+  `docs/archive/deferred.md` records the resolution.
 - **Null `RowCountPtr` is undefined and omitted.** The reference defines no
   behavior for a null output pointer; no scenario was added and the host guards
   the pointer.
 - **Searched-DML counts — captured and landed.** The reference and the capture
   agree (`2`/`1`/`2`, `0` after `SQL_NO_DATA`, `-1` with NOCOUNT). The six
   implementation-dependent scenarios have moved from `PENDING_REPLAY` to the
-  golden pin; the `docs/deferred.md` "SQLRowCount for searched DML needs the
+  golden pin; the `docs/archive/deferred.md` "SQLRowCount for searched DML needs the
   response status shape" item is resolved by the `affected_rows` wire contract.
 - **Prepared NOCOUNT — captured, implementation pending.** The capture returns
   `-1` for the prepared searched UPDATE under `SET NOCOUNT ON`, matching the
   reference's "not available" rule. The host currently caches the prepared
   non-query fallback `0` because the wire cannot distinguish a suppressed count
-  from a count that does not apply (the `docs/deferred.md` "Prepared searched
+  from a count that does not apply (the `docs/archive/deferred.md` "Prepared searched
   DML under SET NOCOUNT ON reports 0 instead of -1" item). The
   `affected_rows_unavailable` flag resolves it;
   `row_count_after_execute_update_nocount` is `PENDING_REPLAY` with the reason

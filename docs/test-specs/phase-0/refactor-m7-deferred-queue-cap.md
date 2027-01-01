@@ -1,7 +1,7 @@
 # Deferred teardown queue cap (Phase 0, tooling)
 
 Plan task: `refactor-m7-deferred-teardown-queue-cap`. Finding: accepted memory
-finding M7 (low) in `docs/memory/agreed-findings.md` (section "### M7", lines
+finding M7 (low) in `docs/audits/memory/agreed-findings.md` (section "### M7", lines
 335-357; summary row line 83; ledger row line 1411), tracked in
 `docs/tracking/items/2026-12/M7.md` (`state: open`).
 
@@ -12,15 +12,15 @@ change adds a host queue cap and reports a dropped notice through the existing
 reporter/diagnostic path; there is no wire, proto, SQLSTATE, diagnostic-template,
 or public ABI change. There is no SQL Server scenario, no `ScenarioDefinition`,
 no `REQUIRED_SCENARIOS` change, no baseline JSON, no `PENDING_REPLAY` work, no
-`docs/deferred/open.md` change, and no `.claude/` write. Nothing under
+`docs/archive/deferred/open.md` change, and no `.claude/` write. Nothing under
 `tools/sqlserver-baseline/`, `test-data/expected/`, `proto/`, `samples/`, or
 scripts changes.
 
 The tester changes only this spec and
 `test-harness/tests/deferred_queue_cap.rs` (new). The coder implements the cap
 and the required in-crate unit tests in `sdk/src/sidecar.rs` only. The one-PR
-scope excludes edits by the tester to `sdk/`, `docs/memory/agreed-findings.md`,
-`docs/tracking/`, `docs/deferred/open.md`, baselines, proto, samples, scripts,
+scope excludes edits by the tester to `sdk/`, `docs/audits/memory/agreed-findings.md`,
+`docs/tracking/`, `docs/archive/deferred/open.md`, baselines, proto, samples, scripts,
 and `.claude/`.
 
 ## Scope
@@ -65,7 +65,7 @@ In scope (one PR; `sdk/src/sidecar.rs` implementation only):
 7. **Implementation surface.** `sdk/src/sidecar.rs` only: the constant, the
    `Sidecar::notify` cap path, and the required unit tests (plus the M7 status
    text only if the architect asks for it; the tester edits neither
-   `docs/memory/agreed-findings.md` nor `docs/tracking/`).
+   `docs/audits/memory/agreed-findings.md` nor `docs/tracking/`).
 
 Out of scope:
 
@@ -80,7 +80,7 @@ Out of scope:
 - No wire, proto, mock, sample, export-list, SQLSTATE, diagnostic-template
   (existing success/failure text), or public C ABI change.
 - No ScenarioDefinition, `REQUIRED_SCENARIOS`, baseline JSON, golden list, or
-  `PENDING_REPLAY` change; no `docs/deferred/open.md` entry.
+  `PENDING_REPLAY` change; no `docs/archive/deferred/open.md` entry.
 - No new dependency; no change to `Cargo.toml`/`Cargo.lock`; no `.claude/`
   write.
 
@@ -268,7 +268,7 @@ in-crate unit tests above.
 - Classification: not applicable to ODBC capture. Every test is a host-only
   tooling test (`replay: none`, `portability: host`). No SQL Server capture, no
   `ScenarioDefinition`, no baseline JSON, no deviation entry in
-  `docs/deferred/open.md`.
+  `docs/archive/deferred/open.md`.
 - Behavior regression is frozen by `sidecar::tests` and the full suite in the
   acceptance commands, which must stay green.
 
@@ -286,10 +286,10 @@ Per-test outcome:
 - None. The ODBC reference is silent on the internal deferred-teardown queue
   cap (driver-defined), so there is no reference conflict and no capture
   dependency.
-- The M7 finding's `sidecar.rs` line references in `docs/memory/agreed-findings.md`
+- The M7 finding's `sidecar.rs` line references in `docs/audits/memory/agreed-findings.md`
   and `docs/tracking/items/2026-12/M7.md` are stale against branch base
   `3d15d46e` (recorded in Base state); the tester does not edit those files.
-  No `docs/deferred/open.md` entry and no delivery-tracking change.
+  No `docs/archive/deferred/open.md` entry and no delivery-tracking change.
 - The harness fixture holds the slot with a synchronous `SQLExecDirect` on a
   worker thread because the host async gate blocks statement calls while an
   async operation is in flight; the mock's `async-hold-exec-direct` mode holds

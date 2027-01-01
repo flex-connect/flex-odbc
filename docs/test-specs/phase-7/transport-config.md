@@ -17,7 +17,7 @@ The oracle is the host unit tests listed here.
 - `docs/adr/0007-grpc-transport.md` decision 1 (selector).
 - `docs/architecture/design-review.md` finding G4 (lines 102-120).
 - `docs/adr/0002-ipc-concurrency-cancellation.md` §7 (`ipc.mode` is pipe-only).
-- `docs/roadmap.md` D12.
+- `docs/archive/roadmap.md` D12.
 - SQLSTATE `IM001`: Microsoft ODBC Programmer's Reference, Appendix A, as
   already recorded verbatim in
   `docs/test-specs/phase-6/config-bad-driver-diagnostic.md` ("Reference digest").
@@ -284,7 +284,7 @@ they are setup-value fixtures, not transport tests.
 - `CLAUDE.md` configuration bullet (around lines 204-207): state the
   `transport.type` default, conditional command/mode, and that `grpc` selects
   no spawn and is not implemented.
-- `docs/roadmap.md` D12: record that `transport.type` is the selector and
+- `docs/archive/roadmap.md` D12: record that `transport.type` is the selector and
   `ipc.mode` remains pipe-only; grpc remains unimplemented.
 
 Do not change the sample `implementation.cmd` examples in `BUILD.md`: pipe is

@@ -463,7 +463,7 @@ installing it. This section is a **host protocol invariant**, not a SQL Server
 behavior: it adds no baseline scenario and needs no capture. The reference
 defines no SQLSTATE for a malformed backend message; its general-error `HY000`
 covers the host's decision, and the diagnostic text describes the cause. It
-pins the fix for the open `docs/deferred.md` item "Catalog reply hardening and
+pins the fix for the open `docs/archive/deferred.md` item "Catalog reply hardening and
 fetch-continuation coverage".
 
 ### Reference digest (verbatim)

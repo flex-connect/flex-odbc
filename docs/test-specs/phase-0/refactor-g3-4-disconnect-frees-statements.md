@@ -1,19 +1,19 @@
 # Disconnect frees all statements (G3-4; Phase 0, tooling/refactor)
 
 Plan task: `refactor-g3-4-disconnect-frees-statements`. Finding: accepted memory
-finding G3-4 in `docs/memory/agreed-findings.md` (`### G3-4`).
+finding G3-4 in `docs/audits/memory/agreed-findings.md` (`### G3-4`).
 
 This is a **host-local tooling** fixture, not an ODBC function capture. There is
 no ODBC reference URL and no Reference digest is needed: the change is
 documentation, a test-only mock counter, and a conformance test, with no
 wire-format change and no ODBC SQLSTATE/return-code change. There is no SQL
 Server scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no
-baseline JSON, no `PENDING_REPLAY` work, and no `docs/deferred/open.md` change.
+baseline JSON, no `PENDING_REPLAY` work, and no `docs/archive/deferred/open.md` change.
 Nothing under `tools/sqlserver-baseline/`, `test-data/expected/`, `samples/`,
-`scripts/`, or `docs/deferred/open.md` changes. The tester changes this spec and
+`scripts/`, or `docs/archive/deferred/open.md` changes. The tester changes this spec and
 `test-harness/tests/disconnect_frees_statements.rs`. The coder implements the
 proto/guide contract text, the test-only mock statement counter, and the G3-4
-status update in `docs/memory/agreed-findings.md`; the architect closes
+status update in `docs/audits/memory/agreed-findings.md`; the architect closes
 `docs/tracking/items/2026-12/G3-4.md` and regenerates the tracking views.
 
 ## Scope
@@ -167,7 +167,7 @@ list is empty). The coder's counter implementation makes both tests green.
   behavior in this task.
 - Classification for every test in this spec: host-only tooling
   (`replay: none`, `portability: host`). No SQL Server capture, no baseline
-  JSON, no `docs/deferred/open.md` deviation entry.
+  JSON, no `docs/archive/deferred/open.md` deviation entry.
 - Behavior regression is frozen by the existing `test-harness/tests/`
   connection/statement suites (`connection_release.rs`, `statement_free.rs`,
   `teardown_orphan_resend.rs`, `stmt_state_conformance.rs`) and the full suite
@@ -212,7 +212,7 @@ harness suite and `gate.ps1` must be green after implementation.
   mock's existing clears; the reached-though-ABI statement population is
   already empty.
 - No ODBC reference conflict, no capture dependency, no baseline change, and no
-  pending replay entry. No `docs/deferred/open.md` change.
+  pending replay entry. No `docs/archive/deferred/open.md` change.
 - The coder updates only the G3-4 status rows/sections in
-  `docs/memory/agreed-findings.md`; the architect closes
+  `docs/audits/memory/agreed-findings.md`; the architect closes
   `docs/tracking/items/2026-12/G3-4.md` and regenerates `docs/tracking/items.csv`.

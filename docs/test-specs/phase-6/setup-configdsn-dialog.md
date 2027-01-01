@@ -18,7 +18,7 @@ from the reference and the ADR; no capture, no scenario, and no
 untouched.
 
 Normative sources, in order: the ConfigDSN reference page and the ADR 0005 /
-`docs/setup-dialog-plan.md` phase 2 design (both digested below), then the
+`docs/archive/setup-dialog-plan.md` phase 2 design (both digested below), then the
 frozen decisions in this spec where the ADR leaves a detail open.
 
 ## Reference
@@ -113,7 +113,7 @@ Verbatim from ADR 0005 §11 (testability):
 >   scripted mode covers it in CI. No UI automation; one manual smoke through
 >   the 64-bit `odbcad32.exe`.
 
-Verbatim from `docs/setup-dialog-plan.md` phase 2 deliverables:
+Verbatim from `docs/archive/setup-dialog-plan.md` phase 2 deliverables:
 
 > - Generic Win32 dialog: tabs by group, scrolling, validation, masked secrets.
 > - Provider invocation for add/configure; host-owned remove confirmation.
@@ -123,7 +123,7 @@ requires only the overwrite prompt.
 
 ### Amendment 2026-12-08 — the Add name is read-only when supplied
 
-Resolves `docs/deferred.md` 2026-12-06. ADR 0005 §5 made the DSN Add name
+Resolves `docs/archive/deferred.md` 2026-12-06. ADR 0005 §5 made the DSN Add name
 field "editable, validated" without recording a deliberate deviation from the
 reference. The ConfigDSN reference is explicit: a DSN passed in
 `lpszAttributes` is displayed but is not changeable by the user. The reference
@@ -763,11 +763,11 @@ Not automated; skip cleanly when the driver is not registered.
   stub `--expect-hwnd` flag, and the manual smoke.
 - `BUILD.md`: no new build step; note only if the `windows-sys` features
   matter to a builder.
-- `docs/deferred.md` (architect, review stage): the non-null-`HWND` dialog
+- `docs/archive/deferred.md` (architect, review stage): the non-null-`HWND` dialog
   item and the phase-1e `hwnd` handoff item are resolved; keep the open
   `.claude/rules` staleness item.
 - `docs/adr/0005-dsn-setup-dialog.md` (architect, review stage): status notes
   phase 2b implemented; driver prompting still phase 3.
-- `docs/roadmap.md` ledger (architect, review stage).
+- `docs/archive/roadmap.md` ledger (architect, review stage).
 - `.claude/rules/odbc-behavior.md`: no change (the dialog is not an ODBC
   entrypoint); the existing staleness deferral stays.

@@ -15,7 +15,7 @@ coder implements `scripts/restrict-launch-dacl.ps1`,
 `.github/actions/cargo-cache/action.yml`,
 `.github/actions/stage-binaries/action.yml`, and `.github/workflows/ci.yml`.
 The tester does not edit implementation functions, ci.yml,
-`.github/actions/`, `docs/ci/agreed-findings.md`, `docs/tracking/items/`, or
+`.github/actions/`, `docs/audits/ci/agreed-findings.md`, `docs/tracking/items/`, or
 `.claude/`.
 
 ## Scope
@@ -35,7 +35,7 @@ In scope:
 Out of scope:
 
 - `sdk/`, `proto/`, `samples/`, `test-data/`, baselines, `.claude/**`,
-  `docs/ci/agreed-findings.md`, and `docs/tracking/items/` (architect-owned).
+  `docs/audits/ci/agreed-findings.md`, and `docs/tracking/items/` (architect-owned).
 - No other workflow file; no driver behavior.
 
 ## Sub-item texts
@@ -270,7 +270,7 @@ maps to one gate self-test ID:
 
 ## Conflicts / pending
 
-- `docs/ci/agreed-findings.md`, `docs/tracking/items/`, and `.claude/` are
+- `docs/audits/ci/agreed-findings.md`, `docs/tracking/items/`, and `.claude/` are
   architect-owned; the tester does not edit them.
 - No capture contradicts the ODBC reference because no ODBC reference,
   capture, or baseline applies to this task.

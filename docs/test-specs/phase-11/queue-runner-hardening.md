@@ -7,7 +7,7 @@ no SQL Server capture, no scenario or baseline change.
 
 None — tooling task. The task record, the existing repository scripts/docs, and
 the findings G7-3, G7-5, G7-12, G7-13, G7-16, G7-17, G7-22 in
-`docs/workflow/agreed-findings.md` are the authority.
+`docs/audits/workflow/agreed-findings.md` are the authority.
 
 ## Contract
 
@@ -451,21 +451,21 @@ JSON passed to the pure parser). Cover at least:
 
 Print `PASS <case>` / `FAIL <case>`; exit 0/1. No network, no build.
 
-**Docs.** `docs/queue-lanes.md` (PR follow-up / CI check wait) documents
+**Docs.** `docs/developer/queue-lanes.md` (PR follow-up / CI check wait) documents
 `scripts/pr-state.ps1`, its JSON schema, exit codes, and that `task-pr-watcher`
-uses it (or the architect runs it and passes the JSON). `docs/ai-assisted-development.md`
+uses it (or the architect runs it and passes the JSON). `docs/developer/ai-assisted-development.md`
 §10.2 adds `.\scripts\pr-state.ps1 -SelfTest`; §10.3 adds a PR-state row;
 §4.1 notes `task-pr-watcher` may run `scripts/pr-state.ps1` read-only.
 
-### 5. Operator-applied drafts under `docs/agent-changes/`
+### 5. Operator-applied drafts under `docs/archive/agent-changes/`
 
 Drafts are applyable proposals in the style of
-`docs/agent-changes/reviewer-duplicate-gate.md` and
-`docs/agent-changes/odbc-test-author-timeout-rule.md`: target files, status
+`docs/archive/agent-changes/reviewer-duplicate-gate.md` and
+`docs/archive/agent-changes/odbc-test-author-timeout-rule.md`: target files, status
 open (operator-applied), contract, before/after or full proposed content, apply
 steps, verification. Do not edit `.claude/**`.
 
-**`docs/agent-changes/settings-guardrails.md`** (new). Targets:
+**`docs/archive/agent-changes/settings-guardrails.md`** (new). Targets:
 `.claude/settings.json`, new `.claude/hooks/*.mjs`, `.claude/agents/*.md`
 frontmatter. Contract: G7-12, G7-13, G7-17. Content:
 
@@ -507,11 +507,11 @@ frontmatter. Contract: G7-12, G7-13, G7-17. Content:
 Apply steps: edit `.claude/settings.json`, add the hook files, update agent
 frontmatter; verify with `node --check` and sample payloads; restart sessions.
 
-**`docs/agent-changes/reviewer-readonly-hooks.md`** (new). Targets:
+**`docs/archive/agent-changes/reviewer-readonly-hooks.md`** (new). Targets:
 `.claude/settings.json`, new `.claude/hooks/block-reviewer-writes.mjs`,
 `.claude/agents/task-reviewer.md`, `.claude/agents/task-pr-watcher.md`.
 Contract: G7-22; `.claude/agents/task-reviewer.md:4`,
-`.claude/agents/task-pr-watcher.md:4`, `docs/ai-assisted-development.md` §4.1.
+`.claude/agents/task-pr-watcher.md:4`, `docs/developer/ai-assisted-development.md` §4.1.
 Content:
 
 - A `PreToolUse` hook keyed on agent type (`payload.agent_type` or
@@ -530,7 +530,7 @@ Content:
   frontmatter and body.
 - Apply steps and verification.
 
-**`docs/agent-changes/odbc-test-author-timeout-rule.md`** — already present.
+**`docs/archive/agent-changes/odbc-test-author-timeout-rule.md`** — already present.
 Verify it matches the requirement: it adds "A fix that only raises a timeout
 must name the race it closes; otherwise fix the race." to
 `.claude/skills/odbc-test-author/SKILL.md:103-107`. It matches G7-16; **unchanged**,
@@ -538,7 +538,7 @@ no revision needed.
 
 ### 6. Documentation updates
 
-**`docs/queue-lanes.md`.**
+**`docs/developer/queue-lanes.md`.**
 
 - Add a "Fixture freeze and reviewer tree check" section: the
   `scripts/check-fixture-freeze.ps1` modes, the `Fixture-Revision:` trailer,
@@ -553,25 +553,25 @@ no revision needed.
 - Add the `commit`, `tip`, and `status` checkpoint fields to the queue-control
   checkpoint docs.
 
-**`docs/ai-assisted-development.md`.**
+**`docs/developer/ai-assisted-development.md`.**
 
 - §10.2 commands: add `.\scripts\queue-runner.ps1 -SelfTestFixtureFreeze`,
   `.\scripts\check-fixture-freeze.ps1 -SelfTest`,
   `.\scripts\pr-state.ps1 -SelfTest`, `.\scripts\queue-proposer.ps1 -SelfTest`,
   and `.\scripts\test.ps1 -SelfTestJobTimeout`.
 - §10.3 source-of-truth map: add rows for fixture freeze
-  (`scripts/check-fixture-freeze.ps1`, `-SelfTest`, `docs/queue-lanes.md`),
+  (`scripts/check-fixture-freeze.ps1`, `-SelfTest`, `docs/developer/queue-lanes.md`),
   reviewer tree check (`Test-ReviewerTreeUnchanged`, `-SelfTestFixtureFreeze`,
-  `docs/queue-lanes.md`), PR state (`scripts/pr-state.ps1`, `-SelfTest`,
-  `docs/queue-lanes.md`), and script self-tests/analyzer (`scripts_selftest`,
-  `scripts/PSScriptAnalyzerSettings.psd1`, `docs/queue-lanes.md`).
+  `docs/developer/queue-lanes.md`), PR state (`scripts/pr-state.ps1`, `-SelfTest`,
+  `docs/developer/queue-lanes.md`), and script self-tests/analyzer (`scripts_selftest`,
+  `scripts/PSScriptAnalyzerSettings.psd1`, `docs/developer/queue-lanes.md`).
 - §10.4 change checklist: add "A new script has a `-SelfTest` and is covered by
   `scripts_selftest`; PSScriptAnalyzer is clean."
 - §4.1 boundary table: `task-pr-watcher` may run `scripts/pr-state.ps1`
   (read-only) or has no shell; `task-reviewer` is read-only via the hook.
 - §8 safety rails: mention the fixture freeze and reviewer tree check.
 
-Do not require edits to `docs/queue-progress.md`, `scripts/gate.ps1`, or other
+Do not require edits to `docs/developer/queue-progress.md`, `scripts/gate.ps1`, or other
 files outside the task's touches.
 
 ## Self-test additions
@@ -621,12 +621,12 @@ drafts are applyable and `.claude/**` is untouched.
 
 ## Conflicts / pending
 
-- `docs/agent-changes/odbc-test-author-timeout-rule.md` already exists and
+- `docs/archive/agent-changes/odbc-test-author-timeout-rule.md` already exists and
   matches G7-16; unchanged.
-- `docs/queue-progress.md` is outside the task's touches. The new progress
+- `docs/developer/queue-progress.md` is outside the task's touches. The new progress
   events (`fixture-freeze-blocked`, `reviewer-tree-violation`) and checkpoint
-  fields (`commit`, `tip`, `status`) are documented in `docs/queue-lanes.md` and
-  this spec; a follow-up can add them to `docs/queue-progress.md` if the
+  fields (`commit`, `tip`, `status`) are documented in `docs/developer/queue-lanes.md` and
+  this spec; a follow-up can add them to `docs/developer/queue-progress.md` if the
   architect expands touches.
 - `scripts/gate.ps1` is outside the task's touches. The new self-tests run in
   the CI `scripts_selftest` job; the local gate does not run them unless the

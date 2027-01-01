@@ -11,7 +11,7 @@ This is a **tooling** fixture, not an ODBC function capture, on the precedent of
 `docs/test-specs/phase-0/perf-mock.md` (its lines 9-14). There is no SQL Server
 scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline
 JSON, no `PENDING_REPLAY` work, and no change under `tools/sqlserver-baseline/`,
-`test-data/expected/`, `docs/deferred.md`, `sdk/`, `proto/`, `samples/`, or the
+`test-data/expected/`, `docs/archive/deferred.md`, `sdk/`, `proto/`, `samples/`, or the
 query baselines. The spec file is the tester's only artifact; the coder writes
 the mock, the perf server, and the tests below. This spec adds no ODBC
 entrypoint, return code, SQLSTATE, or wire message.
@@ -37,7 +37,7 @@ Out of scope (deliberate):
   (`direct_query_cases()`, ~line 1516), so it is not re-parsed in either mode.
 - no change to catalog replies (`get_tables`/`get_columns`/...), `get_info`,
   lifecycle, attributes, auth, cancel, or any fault mode;
-- no rewrite of `docs/sidecar-guide.md` (it states the binary's module comment
+- no rewrite of `docs/developer/sidecar-guide.md` (it states the binary's module comment
   is the full mode list);
 - no benchmark/report/CLI change and no `tools/perf/tests/mock_acceptance.rs`
   behavioral change; the perf crate's own `ok` path stays byte-for-byte as is.
@@ -276,7 +276,7 @@ run explicitly.
   `Result`/`Page`; bench-floor is the empty control).
 - `tools/perf/src/mock/` module/`server.rs` docs: note that `--serve` honors
   `MOCK_SIDECAR_MODE` (`ok` default, `bench`, `bench-floor`).
-- At most one clause in `docs/sidecar-guide.md` only if it enumerates the modes;
+- At most one clause in `docs/developer/sidecar-guide.md` only if it enumerates the modes;
   it points at the module comment as the full list, so no rewrite.
 
 ## Failure / negative table
@@ -296,7 +296,7 @@ run explicitly.
 ## Replay plan
 
 - No `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no baseline JSON, no
-  `PENDING_REPLAY` entry, and no `docs/deferred.md` change: there is no captured
+  `PENDING_REPLAY` entry, and no `docs/archive/deferred.md` change: there is no captured
   ODBC behavior added by this task.
 - Classification: every test above is a host-only tooling fixture
   (`replay: none`, `portability: host`). All run green in their own package

@@ -281,7 +281,7 @@ The detail fields are observable through `SQLGetDescFieldW`/`SQLColAttributeW`.
 No capture was changed and `test-data/expected/*` was regenerated only by
 appending the 25 scenarios. Items 1-3 and 9 repeat the established ANSI
 SQLGetDescRec deviations; items 4-8 follow the reference or the capture. The
-item-9 deviation is recorded in `docs/deferred.md` under SQLGetDescRec.
+item-9 deviation is recorded in `docs/archive/deferred.md` under SQLGetDescRec.
 
 1. `LengthPtr` on the IRD - **follow the established ANSI resolution
    (reference-first).** The reference maps `LengthPtr` to SQL_DESC_OCTET_LENGTH;

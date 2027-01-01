@@ -336,7 +336,7 @@ sidecar and holds no object lock across I/O.
   until the coder lands the HY009 policy and the null-output replay call.
 - The closing record for the null-output policy is
   `DEF-2026-12-02-sqlnumresultcols-with-a-null-columncount` (resolved by this
-  task; see `docs/deferred/archive/2026-12.md`); its host-local test is
+  task; see `docs/archive/deferred/archive/2026-12.md`); its host-local test is
   `test-harness/tests/statement_num_result_cols.rs`
   (`statement_num_result_cols`, null-output assertions: executed -> `HY009`,
   never-executed -> `HY010`). The test is red until the coder implements the
@@ -345,7 +345,7 @@ sidecar and holds no object lock across I/O.
   call, `num_result_cols_null_output_direct` should replay green and move to
   the golden pin. If it deviates, do not delete a matched field: add it to
   `PENDING_REPLAY` with the deviation reason and record it in
-  `docs/deferred.md`.
+  `docs/archive/deferred.md`.
 
 Per-scenario outcome:
 

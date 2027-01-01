@@ -749,7 +749,7 @@ brief.
   `ProceduresFn`, line 294) and `procedures_w_through_the_dll`.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.
-- `docs/conformance-matrix.md`: title "the 72 exports" -> "the 73 exports"
+- `docs/developer/conformance-matrix.md`: title "the 72 exports" -> "the 73 exports"
   (line 1); remove "ANSI only" from the `SQLProcedures` row (line 84) and add a
   `SQLProceduresW` row after it with UTF-16LE filters, `SQLWCHAR`-counted
   `NameLength1..3`, a literal catalog and pattern schema/procedure forwarded
@@ -772,7 +772,7 @@ brief.
   -> `50` (line 176); the `ffi/statement.rs` description that names "the ANSI
   `SQLProcedures`" (line 93) -> "`SQLProcedures` (with its wide
   `SQLProceduresW`)".
-- `docs/roadmap.md`: Phase 5 ledger line (line 731) — add `SQLProceduresW` to
+- `docs/archive/roadmap.md`: Phase 5 ledger line (line 731) — add `SQLProceduresW` to
   the landed wide list. The remaining W-list still names the descriptor record
   forms and the procedure/privilege catalog forms (`SQLProcedureColumnsW`,
   `SQLTablePrivilegesW`).
@@ -843,7 +843,7 @@ brief.
   the UTF-16 decode itself is covered by
   `strings.rs::wide_non_ascii_round_trips`.
 - **A malformed but successful catalog reply is still `HY000`-deferred**
-  (`docs/deferred.md`, 2026-12-03, open). There is no mock mode for it; the
+  (`docs/archive/deferred.md`, 2026-12-03, open). There is no mock mode for it; the
   wide form inherits the ANSI gap and is not tested for it here.
 - **The `HY090` "maximum length exceeded" row is unreachable** through
   `SQLSMALLINT` lengths (resolved decision 2) and is not tested.

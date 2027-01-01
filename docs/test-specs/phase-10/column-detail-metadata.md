@@ -884,7 +884,7 @@ involved). No open questions remain.
   commit with the reference digest, wire contract, per-entrypoint contract,
   fallback table, validation rule, test matrix, replay plan, slices, and
   resolved ADR 0033 decisions above.
-- Slice 0 changes no code, proto, baseline, `.claude/`, `docs/deferred/`, or
+- Slice 0 changes no code, proto, baseline, `.claude/`, `docs/archive/deferred/`, or
   `test-data/expected/*` file.
 - Slice 1 (follow-up) makes every Part 5 test pass, keeps every existing suite
   green with the mock default omitting detail fields, updates the guard files

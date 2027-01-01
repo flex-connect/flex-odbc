@@ -6,7 +6,7 @@ scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline
 JSON, no `PENDING_REPLAY`, and no capture under `tools/sqlserver-baseline/` or
 `test-data/expected/`. It adds no ODBC entrypoint, return code, or SQLSTATE, so
 it has no reference digest and the coder fetches no reference page. The
-governing documents are `docs/performance/agreed-findings.md` (P6),
+governing documents are `docs/audits/performance/agreed-findings.md` (P6),
 `docs/adr/0002-ipc-concurrency-cancellation.md` (bounded IPC),
 `docs/adr/0016-performance-benchmarking.md` (the benchmark), and
 `.claude/rules/wire-protocol.md` (`max_rows` carries the host page size).
@@ -106,12 +106,12 @@ missed. Known sites:
 ## Docs
 
 Update the stale "100 rows" statements where the file is writable from this
-branch: `DEVELOPMENT.md`, `docs/sidecar-guide.md`,
+branch: `DEVELOPMENT.md`, `docs/developer/sidecar-guide.md`,
 `docs/test-specs/phase-0/perf-mock.md`, and `test-harness/README.md`. ADR 0010
 and ADR 0016 describe `PAGE_SIZE` generically; change only a literal 100.
 `.claude/rules/wire-protocol.md` and `.claude/rules/odbc-behavior.md` say
 `PAGE_SIZE, 100` and a lane may not write under `.claude/`; record an applyable
-proposal under `docs/agent-changes/` (the established convention) instead of
+proposal under `docs/archive/agent-changes/` (the established convention) instead of
 editing them.
 
 ## Tests the coder must add or update (red first)
@@ -160,7 +160,7 @@ too noisy to hit the bound, say so with the numbers rather than loosening it.
 ## Replay plan
 
 - No `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no baseline JSON, no
-  `PENDING_REPLAY`, and no `docs/deferred.md` change: there is no captured ODBC
+  `PENDING_REPLAY`, and no `docs/archive/deferred.md` change: there is no captured ODBC
   behavior.
 - Every changed test is host-only tooling and runs green in its own binary; the
   cross-implementation and golden tiers are unaffected because the wire shape

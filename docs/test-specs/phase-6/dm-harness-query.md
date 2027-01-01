@@ -3,7 +3,7 @@
 Task: `6-dm-harness-query`. Branch: `feat/dm-harness-query`.
 
 Scope: second slice of the roadmap's required Driver Manager tier
-(`docs/roadmap.md`, "Driver Manager end-to-end testing"). It extends the
+(`docs/archive/roadmap.md`, "Driver Manager end-to-end testing"). It extends the
 opt-in `flex-odbc-test-harness --dm --dsn <name>` run from the connect
 lifecycle to the roadmap's flow: `SQLExecDirect` -> result-set metadata ->
 mixed `SQLBindCol` -> `SQLFetch` -> `SQLGetData`, plus NULL handling and
@@ -48,7 +48,7 @@ and the frozen decisions below. The prerequisite spec is
 - Hermetic tests under `test-harness/tests/` and/or `#[cfg(test)]` for the
   new pure helpers. They must never load `odbc32.dll` or touch the registry.
 - `DEVELOPMENT.md`: the DM tier now covers the query flow.
-- `docs/deferred.md`: every DM-only gap the run exposes, and the not-yet-wired
+- `docs/archive/deferred.md`: every DM-only gap the run exposes, and the not-yet-wired
   CI provisioning job stays open.
 
 ## Frozen decisions
@@ -122,7 +122,7 @@ Through the DM, for each query case:
 - `SQLGetData` on a bound column: the ODBC 2.x Driver Manager screens it with
   `SQL_ERROR`/`07009`; the ODBC 3.x DM reaches the driver, which reads the cell
   (the direct-ABI rule). Accept either, and print a `NOTE` for the 3.x path.
-  Record the observed behavior in `docs/deferred.md`.
+  Record the observed behavior in `docs/archive/deferred.md`.
 - NULL: `select cast(null as int) as nullable_value` with no binding returns
   one row; `SQLFetch` is `SQL_SUCCESS`, `SQLGetData(SQL_C_CHAR)` is
   `SQL_SUCCESS` with indicator `SQL_NULL_DATA`, and the next read of that
@@ -150,7 +150,7 @@ Through the DM, for each query case:
 
 - A behavior that differs from the direct-ABI rule is a DM-only gap. Print a
   `NOTE` beside the failing expectation, keep the run's exit code honest for
-  genuine coverage failures, and record the observation in `docs/deferred.md`
+  genuine coverage failures, and record the observation in `docs/archive/deferred.md`
   with the call, the observed return code/SQLSTATE, and the direct-ABI rule it
   differs from. Do not hide a gap by relaxing an expectation.
 - The known 2.x-DM bound-column `SQLGetData` `07009` is expected; the 3.x DM
@@ -394,20 +394,20 @@ Notes on the table:
 - Scenario 4 (null input): the reference does not define a null
   `InConnectionString`; the host rule is `08001`. If the DM screens it first
   with another SQLSTATE (`HY009` or `IM002`), accept that return, print a
-  `NOTE`, and record the observed state in `docs/deferred.md`. A `SKIP:` is
+  `NOTE`, and record the observed state in `docs/archive/deferred.md`. A `SKIP:` is
   never correct here: `SQLConnectW` already proved the DSN is registered, so a
   failure that leaves the probe unconnected is not a provisioning skip.
 - Scenario 1 (echo truncation): the reference's `01004` row is not marked
   (DM), but the Windows Driver Manager truncates its own copy of the echo and
   can return `SQL_SUCCESS_WITH_INFO` with no diagnostic record. Accept
   `01004` or no record, print a `NOTE` for the recordless path, and record the
-  observed state in `docs/deferred.md`. The lengths come from the captured
+  observed state in `docs/archive/deferred.md`. The lengths come from the captured
   completed echo, because the DM appends the DSN's driver keyword. The driver's
   own `01004` stays pinned by the ABI tier, so driver coverage is unchanged.
 - Scenario 6 (negative `BufferLength`): the reference row is (DM), so accept
   `SQL_ERROR`/`HY090` (DM-screened) or `SQL_ERROR` with no diagnostic and no
   text (driver-side ANSI parity). Print a `NOTE` when the driver-side path is
-  observed and record it in `docs/deferred.md`; do not relax the expectation to
+  observed and record it in `docs/archive/deferred.md`; do not relax the expectation to
   success. The driver validates the output buffer only after the connect
   succeeds, so on the driver-side path the driver's connection exists beneath
   the DM; the DM itself reports `SQL_ERROR` and keeps the app-level DBC closed,
@@ -416,7 +416,7 @@ Notes on the table:
 - Scenario 7 (zero `BufferLength`): the reference's truncation formula
   degenerates at zero; the host returns `SQL_SUCCESS`, writes no text, and
   reports the full count. Treat this as reference-silent, not a deviation; a
-  differing DM behavior is a `NOTE` plus `docs/deferred.md` entry. The
+  differing DM behavior is a `NOTE` plus `docs/archive/deferred.md` entry. The
   architect confirmed this expectation against `write_wide_output_string`,
   which returns `SQL_SUCCESS` (after writing the full length) when
   `BufferLength` is 0.
@@ -463,7 +463,7 @@ it adds no new mode, no new flag, no capture, no baseline scenario, and no
 driver change. It drives a second `SQLExecDirect` on a statement whose cursor is
 already positioned through `odbc32.dll`, where the DM (not the direct-ABI
 tiers) screens the call. It is a follow-up to the deferred item "The DM screens
-cursor sequencing before the driver" (`docs/deferred.md`, 2026-12-02), which
+cursor sequencing before the driver" (`docs/archive/deferred.md`, 2026-12-02), which
 stays open until this case lands.
 
 The direct-ABI host `SQLExecDirect` does not gate on an open cursor: it replaces
@@ -651,4 +651,4 @@ cross it. Do not assert the DM's diagnostic message text (DM-defined); only the
 - Row-wise/array binding, `SQLMoreResults`, prepared `SQLExecute`/parameter
   binding through the DM, and unixODBC.
 - The required CI job on a provisioned Windows runner; the open item in
-  `docs/deferred.md` stays open.
+  `docs/archive/deferred.md` stays open.

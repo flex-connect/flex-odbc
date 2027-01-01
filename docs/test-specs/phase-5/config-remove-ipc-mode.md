@@ -15,7 +15,7 @@ only artifact.
 
 - `docs/adr/0007-grpc-transport.md` decision 1 (transport selector).
 - `docs/adr/0002-ipc-concurrency-cancellation.md` §7 (`ipc.mode` is pipe-only).
-- `docs/roadmap.md` D12 (pipe is the only implemented transport).
+- `docs/archive/roadmap.md` D12 (pipe is the only implemented transport).
 - Frozen task goal (architect), quoted in "Reference digest".
 
 ## Reference digest
@@ -239,9 +239,9 @@ Architect (documentation):
 - `docs/adr/0002-ipc-concurrency-cancellation.md` §7.
 - `docs/adr/0007-grpc-transport.md` decision 1 (and its context and rejected-
   alternative references to `ipc.mode`).
-- `docs/grpc-deployment.md` (line 51).
-- `docs/roadmap.md` D12 (lines 301-313).
-- `docs/deferred.md` stale status line at line 2505 (`ipc.mode=pipe` remains the
+- `docs/developer/grpc-deployment.md` (line 51).
+- `docs/archive/roadmap.md` D12 (lines 301-313).
+- `docs/archive/deferred.md` stale status line at line 2505 (`ipc.mode=pipe` remains the
   pipe's own setting). The code-map observation at line 468 is a git-ignored
   refresh, not a tracked edit.
 

@@ -22,7 +22,7 @@ by this fixture.
 - Governing contract: ADR 0015 §2 (H2 conformance profile, metadata stays
   catalog-owned), `docs/adr/0015-sample-implementations-and-conformance-tiers.md`,
   and ADR 0018 §7 (the `java-h2-*` phase row), `docs/adr/0018-connection-factory-seam.md`.
-- Scheduling: `docs/deferred.md`, the "2026-12-13 — Java epic — scheduled"
+- Scheduling: `docs/archive/deferred.md`, the "2026-12-13 — Java epic — scheduled"
   entry (H2 implementing the seam with JDBC confined to the backend).
 - Prior fixture: `docs/test-specs/phase-0/java-csv-backend-seam.md` (the
   production seam and controller construction this backend will later join).
@@ -166,7 +166,7 @@ required by these tests.
   `dm`, not `server`); nothing enters the golden replay set or
   `PENDING_REPLAY`.
 - `REQUIRED_SCENARIOS` entries added or removed: none.
-- `PENDING_REPLAY` entries added or removed: none; no `docs/deferred.md` entry
+- `PENDING_REPLAY` entries added or removed: none; no `docs/archive/deferred.md` entry
   is written by this fixture.
 - Per-scenario outcome: scenarios 1-7 run green in process after
   implementation. Scenario 6's `loadFromEnvironmentRequiresTheVariable` is

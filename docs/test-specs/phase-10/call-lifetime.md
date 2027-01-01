@@ -439,7 +439,7 @@ The contract this slice adds:
    to end that connection's session state (statements, cursors, prepared text,
    attributes) on `disconnect`. `SQLFreeHandle(DBC)` then sends `free_connect`,
    which is idempotent and must succeed for a connection that is already
-   disconnected. `docs/sidecar-guide.md` §6 records this obligation beside the
+   disconnected. `docs/developer/sidecar-guide.md` §6 records this obligation beside the
    `disconnect`/`free_connect` rows.
 4. A failed `SQLDisconnect` notice is observable through the ODBC result (Part
    6 H1, `01002`/`SQL_SUCCESS_WITH_INFO`); a failed `free_stmt`/`free_connect`
@@ -899,8 +899,8 @@ final shape; if a name changes, the test changes with it. Every seam is an
   `SQLDisconnect` on an already-closed connection stays `SQL_ERROR`/`08003`;
   the direct-FFI host returns it. The spec's expected-outcomes table records
   both.
-- Part 5's documentation items (`docs/sidecar-guide.md` disconnect/teardown
-  obligation, `docs/odbc-support.md` `SQLCancel` row, ADR 0002 advisory
+- Part 5's documentation items (`docs/developer/sidecar-guide.md` disconnect/teardown
+  obligation, `docs/developer/odbc-support.md` `SQLCancel` row, ADR 0002 advisory
   sentences) are the coder's implementation-time edits; this fixture changes no
   docs beyond this spec.
 - This slice resolves `DEF-2026-12-16-a-deferred-teardown-notice-s-failed-writ`

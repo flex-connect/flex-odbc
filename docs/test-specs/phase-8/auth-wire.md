@@ -712,7 +712,7 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
   Secrets (`OAuth2ClientSecret`, literal access/refresh tokens) and
   `OAuth2Proxy` stay host-side. Additive proto fields 10-14 and the enum
   additions are gated by `supports_auth_config` with no version bump. This
-  reconciles `docs/security/agreed-findings.md` G6-2 (reserved cross-name
+  reconciles `docs/audits/security/agreed-findings.md` G6-2 (reserved cross-name
   token-response check) and G6-3 (accepted by design).
 - **Provider validation is fail-closed.** Every provided provider value is
   validated as `IM001` whenever the provider is consumed, even when a literal

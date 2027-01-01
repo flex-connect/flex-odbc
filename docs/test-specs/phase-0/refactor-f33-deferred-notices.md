@@ -1,19 +1,19 @@
 # Deferred teardown notice flush (Phase 0, tooling)
 
 Plan task: `refactor-f33-deferred-notices`. Finding: accepted concurrency
-finding F33 (low) in `docs/architecture/agreed-findings.md` (`:482-502`,
+finding F33 (low) in `docs/audits/architecture/agreed-findings.md` (`:482-502`,
 "F33 — low — deferred teardown notices wait for the next request").
 
 This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest is needed: this is a behavior-preserving
 refactor with no ODBC reference. There is no SQL Server scenario, no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline JSON, no
-`PENDING_REPLAY` work, and no `docs/deferred/open.md` change. Nothing under
+`PENDING_REPLAY` work, and no `docs/archive/deferred/open.md` change. Nothing under
 `tools/sqlserver-baseline/`, `test-data/expected/`, `sdk/src/session.rs`,
-`proto/`, `samples/`, `scripts/`, or `docs/deferred/open.md` changes. The
+`proto/`, `samples/`, `scripts/`, or `docs/archive/deferred/open.md` changes. The
 tester changes only this spec and `test-harness/tests/deferred_notice_flush.rs`;
 the coder implements the fix and unit tests in `sdk/src/sidecar.rs` and
-updates the F33 status in `docs/architecture/agreed-findings.md` only.
+updates the F33 status in `docs/audits/architecture/agreed-findings.md` only.
 
 ## Scope
 
@@ -37,7 +37,7 @@ change):
    "Conflicts / pending").
 3. **Implementation surface.** `sdk/src/sidecar.rs` only, apart from this
    fixture/spec and the F33 status line in
-   `docs/architecture/agreed-findings.md`. `sdk/src/session.rs` (`Slot`,
+   `docs/audits/architecture/agreed-findings.md`. `sdk/src/session.rs` (`Slot`,
    `SlotGuard`, `acquire_until`, `try_acquire`) is not changed. No new
    dependency and no public API change.
 
@@ -54,7 +54,7 @@ Out of scope:
   any ODBC behavior.
 - No existing test expectation, spec, baseline, or test-data change.
 - No wire-protocol, server, mock, sample, export-list, or conformance change.
-- No change to `docs/deferred/open.md` (no DEF entries).
+- No change to `docs/archive/deferred/open.md` (no DEF entries).
 - No `.claude/` writes and no `Cargo.toml`/`Cargo.lock` change.
 
 ## Target contract
@@ -167,7 +167,7 @@ the slot binding. It does not inspect the order of statements inside
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred/open.md`.
+  deviation entry in `docs/archive/deferred/open.md`.
 - Behavior regression is frozen by the existing `sidecar::tests` deferred-notice
   tests and the full suite in the acceptance commands, which must stay green.
 

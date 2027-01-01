@@ -2,11 +2,11 @@
 
 Plan task: `11-adr-sidecar-client-seam` (Phase 11, lane 1, branch
 `feat/adr-sidecar-client-seam`). Findings: Grok 08 G8-12 (S6), deferred item B6,
-`docs/architecture/agreed-findings.md:910-917`; S6 row `:716`.
+`docs/audits/architecture/agreed-findings.md:910-917`; S6 row `:716`.
 
 This is a **docs-only ADR task**. There is no ODBC entrypoint, no ODBC reference
 page, no SQL Server capture, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS`
-change, no baseline JSON, no `PENDING_REPLAY` work, and no `docs/deferred.md`
+change, no baseline JSON, no `PENDING_REPLAY` work, and no `docs/archive/deferred.md`
 deviation entry. The tester writes only this spec; the coder/architect writes
 the ADR, the grill notes, and the deferred entries. The ADR is design only; no
 implementation lands in this task.
@@ -14,7 +14,7 @@ implementation lands in this task.
 ## Authority
 
 - Task record `11-adr-sidecar-client-seam` (goal, notes, `touches`).
-- `docs/architecture/agreed-findings.md` G8-12 (`:910-917`), S6 (`:716`),
+- `docs/audits/architecture/agreed-findings.md` G8-12 (`:910-917`), S6 (`:716`),
   G8-30 (`:1125-1133`), and the queue mapping (`:1224`).
 - `docs/adr/0002-ipc-concurrency-cancellation.md`,
   `0003-odbc-object-model.md` (decision 1), `0007-grpc-transport.md`,
@@ -60,26 +60,26 @@ implementation lands in this task.
   (`SCRIPTED_*` statics, S7 context).
 - `.claude/skills/adr-grill/SKILL.md`, `.claude/rules/adr-process.md`,
   `scripts/check-adr-grill.ps1`, `scripts/gate.ps1`.
-- `docs/deferred.md`, `docs/deferred/open.md`,
-  `docs/deferred/archive/2026-12.md`.
-- `docs/adr/0015-0017-grill-notes.md`,
-  `docs/adr/0022-sql-normalization-seam-grill-notes.md`, and
-  `docs/adr/0023-server-sdk-router-grill-notes.md` (grill-notes format).
+- `docs/archive/deferred.md`, `docs/archive/deferred/open.md`,
+  `docs/archive/deferred/archive/2026-12.md`.
+- `docs/adr/grill-notes/0015-0017-grill-notes.md`,
+  `docs/adr/grill-notes/0022-sql-normalization-seam-grill-notes.md`, and
+  `docs/adr/grill-notes/0023-server-sdk-router-grill-notes.md` (grill-notes format).
 
 ## Scope
 
 Allowed edits for the ADR task:
 
 - `docs/adr/0024-<slug>.md` (new ADR);
-- `docs/adr/0024-<slug>-grill-notes.md` (new grill notes);
-- `docs/deferred/open.md` (S6 ADR-pending item);
-- `docs/deferred/archive/2026-12.md` (full archive entry);
-- `docs/deferred.md` (index counts only, if the item count changes).
+- `docs/adr/grill-notes/0024-<slug>-grill-notes.md` (new grill notes);
+- `docs/archive/deferred/open.md` (S6 ADR-pending item);
+- `docs/archive/deferred/archive/2026-12.md` (full archive entry);
+- `docs/archive/deferred.md` (index counts only, if the item count changes).
 
-Do not edit `docs/adr/` (other than the two new files), `docs/deferred/`
+Do not edit `docs/adr/` (other than the two new files), `docs/archive/deferred/`
 (other than the three files above), `sdk/`, `proto/`, `samples/`, `scripts/`,
 `test-data/`, `tools/`, `.claude/`, or `.github/`. Do not commit; the architect
-commits the fixture. The tester does not edit `docs/adr/` or `docs/deferred/`.
+commits the fixture. The tester does not edit `docs/adr/` or `docs/archive/deferred/`.
 
 ## Contract
 
@@ -98,7 +98,7 @@ commits the fixture. The tester does not edit `docs/adr/` or `docs/deferred/`.
   - `- **Related:** ...` (ADR 0002, ADR 0003, ADR 0007, ADR 0008, ADR 0010,
     ADR 0012, ADR 0015, ADR 0018, ADR 0019, ADR 0021, ADR 0023, G8-12/S6,
     G8-30, `sdk/src/sidecar.rs`, `sdk/src/odbc/handles/`, `sdk/src/odbc/ffi/`,
-    `test-harness`, `docs/deferred/open.md`);
+    `test-harness`, `docs/archive/deferred/open.md`);
   - `- **Amends:** ...` or `- **Supersedes:** ...` (exactly one; see §2.4) —
     the ADR must state whether it amends an accepted ADR or is standalone; if
     it amends, name the ADR and section (for example ADR 0003 decision 1); if
@@ -358,8 +358,8 @@ Follow `.claude/skills/adr-grill/SKILL.md` and `.claude/rules/adr-process.md`.
    question.
 5. Resolve and amend the ADR. Record each challenge as `resolved`, `partial`,
    or `open`; an `open` row states the owner question and ends with `?`.
-6. Write `docs/adr/0024-<slug>-grill-notes.md` following
-   `docs/adr/0015-0017-grill-notes.md`:
+6. Write `docs/adr/grill-notes/0024-<slug>-grill-notes.md` following
+   `docs/adr/grill-notes/0015-0017-grill-notes.md`:
    - `# ADR 0024 grill notes`;
    - the review-record note, Date/Scope;
    - `## Method` naming all three lenses (`reference`, `code-impact`,
@@ -375,8 +375,8 @@ Follow `.claude/skills/adr-grill/SKILL.md` and `.claude/rules/adr-process.md`.
 
 ### 4. Deferred update
 
-- `docs/deferred/open.md`: add or update the S6 item as ADR-pending, in the
-  compact four-line format from `docs/deferred.md`:
+- `docs/archive/deferred/open.md`: add or update the S6 item as ADR-pending, in the
+  compact four-line format from `docs/archive/deferred.md`:
   - heading `### DEF-<YYYY-MM-DD>-<slug> — <title> — open` (suggested ID
     `DEF-2026-12-18-sidecar-client-seam-adr`, matching the S2/S5 pattern
     `DEF-2026-12-18-sql-normalization-seam-adr` and
@@ -386,13 +386,13 @@ Follow `.claude/skills/adr-grill/SKILL.md` and `.claude/rules/adr-process.md`.
     `SidecarClient`/`SidecarConnector` seam, explicit parent handles, the
     registry narrowing, and the migration path; implementation follows the
     ADR);
-  - `- Detail: docs/deferred/archive/2026-12.md#<anchor>` (the anchor is the
+  - `- Detail: docs/archive/deferred/archive/2026-12.md#<anchor>` (the anchor is the
     lowercase ID, for example `#def-2026-12-18-sidecar-client-seam-adr`).
-- `docs/deferred/archive/2026-12.md`: add the full entry with the same ID and
+- `docs/archive/deferred/archive/2026-12.md`: add the full entry with the same ID and
   anchor, `Found by` (architect, while `11-adr-sidecar-client-seam`; G8-12 /
   S6; deferred item B6), `Observed`, `Expected`, and `Needed`; newest first by
   item date.
-- `docs/deferred.md`: update the index counts if the item count changes. The
+- `docs/archive/deferred.md`: update the index counts if the item count changes. The
   verified current counts are **352** archive items (`:42`) and **89** open
   items (`:44`); adding one item makes **353** / **90**. If updating an
   existing item, keep the counts. The index table and open count must match
@@ -420,12 +420,12 @@ Follow `.claude/skills/adr-grill/SKILL.md` and `.claude/rules/adr-process.md`.
       registry narrowing, the S1/P1/P2 dependency and migration path, the test
       seam and S7 relationship, the ADR relationship, consequences,
       alternatives, and follow-ups.
-- [ ] `docs/adr/0024-<slug>-grill-notes.md` exists, follows the
+- [ ] `docs/adr/grill-notes/0024-<slug>-grill-notes.md` exists, follows the
       `0015-0017-grill-notes.md` format, names all three lenses, and every
       challenge row has a `resolved`, `partial`, or `open` resolution.
 - [ ] `.\scripts\check-adr-grill.ps1 -BaselineRef origin/main` is green.
-- [ ] `docs/deferred/open.md` and `docs/deferred/archive/2026-12.md` record S6
-      as ADR-pending with a stable ID and matching anchor; `docs/deferred.md`
+- [ ] `docs/archive/deferred/open.md` and `docs/archive/deferred/archive/2026-12.md` record S6
+      as ADR-pending with a stable ID and matching anchor; `docs/archive/deferred.md`
       counts match (353 archive / 90 open if a new item is added).
 - [ ] `.\scripts\gate.ps1 -Base origin/main` is green (docs-only skip).
 - [ ] No file outside the allowed edits in §Scope is changed.
@@ -453,4 +453,4 @@ Follow `.claude/skills/adr-grill/SKILL.md` and `.claude/rules/adr-process.md`.
   The ODBC reference does not govern the host's internal trait design; the
   wire protocol and SQLSTATEs are unchanged.
 - **Tester scope.** The tester writes only this spec; the coder/architect
-  writes `docs/adr/` and `docs/deferred/`.
+  writes `docs/adr/` and `docs/archive/deferred/`.

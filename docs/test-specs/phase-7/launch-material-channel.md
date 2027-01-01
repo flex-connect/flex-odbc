@@ -486,7 +486,7 @@ unauthenticated rejection.
   server" gain the bare `--launch-material-stdin`, the mutual exclusion, and
   the framed payload format (three blocks, 4-byte little-endian length, 1 MiB
   cap, token legality, stderr error with no listener).
-- `docs/sidecar-guide.md`: the server-command flag reference (the §11
+- `docs/developer/sidecar-guide.md`: the server-command flag reference (the §11
   `--sidecar` bullets and the §13 "Honor the configured TLS listener" bullet)
   and the §10 launch example gain the same flag and payload summary, and state
   that the host still passes file flags until `7-launch-owned-material`.
@@ -505,5 +505,5 @@ unauthenticated rejection.
 - **The Rust PKCS#1 fixture** needs a test-only RSA generator; `rcgen` under
   the workspace's ring backend cannot generate RSA keys. `rsa` is added as a
   dev-dependency only.
-- No `docs/deferred.md` entry: there is no reference or capture conflict, and
+- No `docs/archive/deferred.md` entry: there is no reference or capture conflict, and
   no host behavior changes.

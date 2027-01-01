@@ -1773,7 +1773,7 @@ later disconnect), and an override does not relax that.
 - A sidecar that knows the database user must advertise the bit; the host
   fallback is the reference's inapplicable-default empty string, not a
   truthful value for a connected data source, and is recorded as a documented
-  deviation in `docs/deferred/open.md`.
+  deviation in `docs/archive/deferred/open.md`.
 - For the originating flex-odbc-trino sidecar the expected values are: JWT
   user-login token -> the token's `preferred_username`; JWT client-credentials
   -> the service-account user; Basic auth -> the authenticated user; Anonymous
@@ -2338,7 +2338,7 @@ the ODBCINST override's malformed-as-absent rule.
 (SQLGetInfo row: hello advertisement precedence); `docs/test-specs/phase-4/
 sql-get-info.md` (this contract, marked "effective with Slice 1 (ADR 0028)").
 The wire-protocol and ODBC-behavior rule updates are delivered as an
-operator-applied draft under `docs/agent-changes/` if the implementation lane
+operator-applied draft under `docs/archive/agent-changes/` if the implementation lane
 cannot write `.claude/`. No `test-data/expected` edit.
 
 Effective with Slice 1 (ADR 0031), the docs impact adds:
@@ -2348,7 +2348,7 @@ Effective with Slice 1 (ADR 0031), the docs impact adds:
 `SQL_KEYWORDS` cap); `BUILD.md` §`SQLGetInfo` overrides (the three new override
 names and `SQL_TXN_CAPABLE`); `sdk/src/odbc/info.rs` doc comments
 (`:282-285`, `:384-386`). No wire-protocol rule change (the wire is unchanged);
-no `docs/deferred/open.md` or archive edit in this task (lane 2 owns them).
+no `docs/archive/deferred/open.md` or archive edit in this task (lane 2 owns them).
 
 ## Scenarios
 
@@ -3061,7 +3061,7 @@ existing `catalog_matches_the_odbc_35_table` and
   recorded its own `"03.52"`. `get_info` matches only `["return"]`, and the
   client-simulator never compares `SQLGetInfo` text, so the scenario stays green
   with a `"03.50"` host; no `PENDING_REPLAY` entry is needed. Recorded in
-  `docs/deferred.md`.
+  `docs/archive/deferred.md`.
 - **InfoType 999: capture deviates from the reference.** SQLSRV32 returns
   `SQL_ERROR`/`HYC00`; the reference requires `HY096` because 999 is a literal
   value in the ODBC-reserved low block 0-999 (`SQL_INFO_LAST` is 114 and
@@ -3074,7 +3074,7 @@ existing `catalog_matches_the_odbc_35_table` and
   that a contradicting capture stays as a documented deviation, never the host
   expectation), so `get_info_reserved_undefined_info_type` is a permanent
   `PENDING_REPLAY` entry in `test-harness/src/function_baseline_replay.rs`.
-  Recorded in `docs/deferred.md`.
+  Recorded in `docs/archive/deferred.md`.
 - **InfoType 9999 is driver-specific, not reserved.** 9999 is in the
   driver-specific block 1000-9999 that begins at `SQL_INFO_DRIVER_START` (1000)
   in `um/sql.h`, so the reference's `HYC00` applies. The capture agrees and the
@@ -3103,7 +3103,7 @@ existing `catalog_matches_the_odbc_35_table` and
 - **DM `StringLengthPtr` wide-byte artifact.** Truncation, zero-buffer, and
   null-`InfoValuePtr` reads report 24 (UTF-16 bytes) where the reference wants
   12 (ANSI bytes). `result` is not matched; the host implements ANSI counts
-  (`test-harness/tests/connection_get_info.rs`). The `docs/deferred.md` entry
+  (`test-harness/tests/connection_get_info.rs`). The `docs/archive/deferred.md` entry
   is closed: the artifact is capture-only and never the host expectation.
 - **`SQL_ODBC_VER` is Driver Manager-only; the host answers the default.** The
   reference implements `SQL_ODBC_VER` only in the Driver Manager, and the
@@ -3115,7 +3115,7 @@ existing `catalog_matches_the_odbc_35_table` and
   and no diagnostic. Availability is the only change from the reference's
   open-connection rule: `SQL_ODBC_VER` answers on an allocated-but-never-
   connected DBC and after a later disconnect, while the other host-owned
-  values stay pre-connect only. Recorded in the `docs/deferred.md` entry
+  values stay pre-connect only. Recorded in the `docs/archive/deferred.md` entry
   "2026-12-08 — `SQL_ODBC_VER` requires an open connection".
 - **DM-screened paths are reference-only.** Through the DM, `08003` (before
   connect, after disconnect), `HY090` (negative buffer), and
@@ -3146,7 +3146,7 @@ existing `catalog_matches_the_odbc_35_table` and
   the select-list constraint. The host also reports
   `SQL_SQL_CONFORMANCE = SQL_SC_SQL92_ENTRY`. This is a deliberate,
   architect-approved deviation for folding; if it is retained it belongs in
-  `docs/deferred.md` (the architect files it), and the spec records the
+  `docs/archive/deferred.md` (the architect files it), and the spec records the
   tension rather than claiming strict Entry grouping. No capture or replay
   assertion depends on the value.
 - **`SQL_SQL_CONFORMANCE = SQL_SC_SQL92_ENTRY` and the dynamic SQL-92
@@ -3276,7 +3276,7 @@ existing `catalog_matches_the_odbc_35_table` and
   `HelloResponse.supports_user_name = true`, the host returns the reference's
   inapplicable-default empty string and sends no request; a sidecar that knows
   the database user must advertise the bit and answer `get_info` InfoType 47.
-  The fallback is recorded in `docs/deferred/open.md`
+  The fallback is recorded in `docs/archive/deferred/open.md`
   (`DEF-2026-12-22-sql-user-name-empty-fallback`). No SQL Server baseline
   scenario is added because a capture would record the capture login, not a
   portable expectation; the host unit and SDK conformance tests pin both

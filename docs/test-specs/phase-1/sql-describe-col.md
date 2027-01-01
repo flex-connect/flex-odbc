@@ -481,7 +481,7 @@ here.
   page. That mock change belongs to the implementation commit, like the
   `SQLNumResultCols` non-query and two-column additions. If any scenario
   deviates, do not delete a matched field: add it to `PENDING_REPLAY` with the
-  deviation reason and record it in `docs/deferred.md`.
+  deviation reason and record it in `docs/archive/deferred.md`.
 
 Per-scenario outcome:
 
@@ -552,7 +552,7 @@ Per-scenario outcome:
   The Java H2 arbitrary-SQL fallback is the unknown-nullability source
   (`ResultSetMetaData.columnNullableUnknown`), and the wire change above is
   additive with no `PROTOCOL_VERSION` bump. The 2026-12-02 entry in
-  `docs/deferred.md` is closed by this decision (the architect/main session
+  `docs/archive/deferred.md` is closed by this decision (the architect/main session
   updates it). The implementation slice reconciles the `SQL_DESC_NULLABLE`
   field mapping in `docs/test-specs/phase-1/sql-col-attribute.md` and
   `docs/test-specs/phase-5/sql-get-desc-field.md`, and the "never emitted" /
@@ -571,4 +571,4 @@ Per-scenario outcome:
   free it. The host's post-disconnect invalidation stays pinned by the direct-FFI
   descriptor conformance test. Two canonical full 116-scenario captures now
   complete without a crash and are byte-identical; see
-  `docs/test-specs/phase-1/descriptor-handles.md` and `docs/deferred.md`.
+  `docs/test-specs/phase-1/descriptor-handles.md` and `docs/archive/deferred.md`.

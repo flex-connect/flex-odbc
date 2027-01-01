@@ -1090,5 +1090,5 @@ green when implementing the profile).
 - The stage-1 `ansi_profile_passes_through` unit test asserts the old
   pass-through behavior and must be replaced by the coder with the golden
   test; no golden entry or capture conflict exists.
-- No SQL Server capture is involved; no `docs/deferred.md` change and no
+- No SQL Server capture is involved; no `docs/archive/deferred.md` change and no
   `PENDING_REPLAY` entry are required.

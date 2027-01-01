@@ -601,7 +601,7 @@ SQL Server capture changes for them. Async execution is host-local and maps
 polling onto the existing sidecar round trips without server streaming; the
 design is recorded in ADR 0002 §8 as amended (2026-12-24), with the accompanying
 grill notes in
-`docs/adr/0002-ipc-concurrency-cancellation-grill-notes.md` (see "Asynchronous
+`docs/adr/grill-notes/0002-ipc-concurrency-cancellation-grill-notes.md` (see "Asynchronous
 execution semantics").
 
 **`SQL_ATTR_METADATA_ID` (phase 5).** The attribute is a forwarded attribute in
@@ -632,7 +632,7 @@ The host answers these locally and sends no frame. Identifiers are the
 | `SQL_ATTR_MAX_LENGTH` (3) | The host's `SQLGetData` and `SQLFetch` conversion paths apply the byte cap to character/binary source columns before conversion (reference step order), the host answers any value directly with no data-source bounds, and the value has no sidecar behavior (moved from forwarded; see "SQL_ATTR_MAX_LENGTH semantics"). |
 | `SQL_ATTR_ASYNC_ENABLE` (4) | The host schedules the asynchronous worker and publishes the in-flight record; it owns the statement override and connection default, the effective-value inheritance, and the handle/connection gate (moved from forwarded; see "Asynchronous execution semantics"). |
 | `SQL_ATTR_RETRIEVE_DATA` (11) | The host's fetch path reads it to suppress bound-column retrieval. |
-| `SQL_ATTR_CURSOR_TYPE` (6), `SQL_ATTR_CURSOR_SCROLLABLE` (-1), `SQL_ATTR_CURSOR_SENSITIVITY` (-2), `SQL_ATTR_CONCURRENCY` (7) | The effective value shapes the host's static-snapshot request (ADR 0010 decision 2) and follows the consistency table; a `01S02` substitute is restored to the requested value when the cursor closes, and the sidecar cannot observe a host-local close (`docs/deferred.md`, 2026-12-07). |
+| `SQL_ATTR_CURSOR_TYPE` (6), `SQL_ATTR_CURSOR_SCROLLABLE` (-1), `SQL_ATTR_CURSOR_SENSITIVITY` (-2), `SQL_ATTR_CONCURRENCY` (7) | The effective value shapes the host's static-snapshot request (ADR 0010 decision 2) and follows the consistency table; a `01S02` substitute is restored to the requested value when the cursor closes, and the sidecar cannot observe a host-local close (`docs/archive/deferred.md`, 2026-12-07). |
 | `SQL_ATTR_ROW_BIND_TYPE` (5), `SQL_ATTR_ROW_BIND_OFFSET_PTR` (23), `SQL_ATTR_ROW_ARRAY_SIZE` (27) and `SQL_ROWSET_SIZE` (9), `SQL_ATTR_ROW_STATUS_PTR` (25), `SQL_ATTR_ROWS_FETCHED_PTR` (26) | Real ARD/IRD header state shared with `SQLSetDescField` and consumed by `SQLFetch`. |
 | `SQL_ATTR_APP_ROW_DESC` (10010), `SQL_ATTR_APP_PARAM_DESC` (10011), `SQL_ATTR_IMP_ROW_DESC` (10012), `SQL_ATTR_IMP_PARAM_DESC` (10013) | Descriptor handles owned by the host registry. |
 | `SQL_ATTR_ROW_NUMBER` (14) | The host's live cursor position. |
@@ -1064,7 +1064,7 @@ of this table exactly as full backends; the reduced Rust and C# starters return
 - Deadline: a connection attribute request uses the mirrored
   `SQL_ATTR_CONNECTION_TIMEOUT` (`None` when 0) (ADR 0012 decision 6). A missed
   deadline is `SQL_ERROR`/`HYT01` (the settled connection-timeout source in
-  `docs/deferred.md`, 2026-12-08); a transport failure is `SQL_ERROR`/`08S01`
+  `docs/archive/deferred.md`, 2026-12-08); a transport failure is `SQL_ERROR`/`08S01`
   with the sidecar shut down.
 - Status/SQLSTATE mapping (ADR 0012 decision 5): `success` with success/
   unspecified → `SQL_SUCCESS`; `SUCCESS_WITH_INFO` → `SQL_SUCCESS_WITH_INFO`
@@ -1260,7 +1260,7 @@ This slice implements statement-level asynchronous execution
 (`SQL_ASYNC_MODE` returns `SQL_AM_STATEMENT`) host-locally, with no wire
 protocol change. The design is recorded in ADR 0002 §8 as amended (2026-12-24),
 with the accompanying grill notes in
-`docs/adr/0002-ipc-concurrency-cancellation-grill-notes.md`: polling maps onto
+`docs/adr/grill-notes/0002-ipc-concurrency-cancellation-grill-notes.md`: polling maps onto
 the existing sidecar round trips without server streaming, the per-environment
 single data round-trip slot (ADR 0002) is preserved, and `SQLCancel` remains an
 out-of-band control request. No ADR amendment remains deferred.
@@ -1826,7 +1826,7 @@ both modes); the sidecar returns `HY009`, not the host.
     entry, or `PENDING_REPLAY` changes for this closure.
   - `DEF-2026-12-23-odbc-async-adr-0002-amendment` → ADR 0002 §8 as amended
     (2026-12-24) and the grill notes in
-    `docs/adr/0002-ipc-concurrency-cancellation-grill-notes.md`; the existing
+    `docs/adr/grill-notes/0002-ipc-concurrency-cancellation-grill-notes.md`; the existing
     async scenarios/tests listed above (`stmt_attr_async_enable_inherit_and_override`,
     `async_*`, `stmt_attr_forwarded_async_enable_on`,
     `stmt_attr_forwarded_unsupported`, `stmt_attr_forwarded_invalid_discrete`,
@@ -1918,7 +1918,7 @@ both modes); the sidecar returns `HY009`, not the host.
 - `set_concurrency_values` and `set_concurrency_lock` are a permanent capture
   deviation, never the host expectation: SQLSRV32 accepts both natively
   (`SQL_SUCCESS`, no `01S02`). They stay in `PENDING_REPLAY` with the
-  `docs/deferred.md` 2026-12-08 reason; no baseline or capture change is made
+  `docs/archive/deferred.md` 2026-12-08 reason; no baseline or capture change is made
   here.
 - The reference's `01S02` lifetime rule is the authority for
   `SQL_ATTR_MAX_ROWS` and `SQL_ATTR_KEYSET_SIZE`: the substitute is valid until
@@ -1956,7 +1956,7 @@ both modes); the sidecar returns `HY009`, not the host.
   scopes, so a transport failure is `08S01` and a malformed reply is `HY000`
   (ADR 0012 decision 5). A connection-attribute request that misses the
   mirrored `SQL_ATTR_CONNECTION_TIMEOUT` deadline is `HYT01`, the settled
-  connection-timeout source (`docs/deferred.md`, 2026-12-08); the
+  connection-timeout source (`docs/archive/deferred.md`, 2026-12-08); the
   `SQLSetConnectAttr` `SQL_ATTR_CONNECTION_TIMEOUT` description's `HYT00`
   sentence is the same documented deviation and does not change this row.
 - No connection-form capture/reference conflict: the values are driver-defined
@@ -2025,7 +2025,7 @@ both modes); the sidecar returns `HY009`, not the host.
   occupied single data round-trip slot returns `HY010`. No server streaming or
   protocol change is introduced. The host-local polling design is recorded in
   ADR 0002 §8 as amended (2026-12-24), with the accompanying grill notes in
-  `docs/adr/0002-ipc-concurrency-cancellation-grill-notes.md`; no amending ADR
+  `docs/adr/grill-notes/0002-ipc-concurrency-cancellation-grill-notes.md`; no amending ADR
   item remains open.
 - **Async-capable set is driver-defined.** The reference says whether a
   function executes synchronously or asynchronously is driver-specific, so
@@ -2382,7 +2382,7 @@ both modes); the sidecar returns `HY009`, not the host.
   `SQL_ATTR_QUERY_TIMEOUT` remains the request deadline (async requests keep
   it). The async design is recorded in ADR 0002 §8 as amended (2026-12-24),
   with the grill notes in
-  `docs/adr/0002-ipc-concurrency-cancellation-grill-notes.md`; no amending ADR
+  `docs/adr/grill-notes/0002-ipc-concurrency-cancellation-grill-notes.md`; no amending ADR
   item remains open, and no driver behavior is blocked on it.
 - `SQL_ATTR_KEYSET_SIZE` is host-owned (moved out of the forwarded set) so the
   host can observe its own cursor close: it stores the requested value, applies

@@ -750,7 +750,7 @@ through the architect.
   `diag_rec_iteration` are unchanged.
 - The Power BI Import fixture's `SQLForeignKeysW` probe is recorded in that
   fixture's `knownMissingFunctions`, not as a data-session replay step
-  (`docs/deferred.md`, 2026-12-02), so it does not enter the flex/portable set
+  (`docs/archive/deferred.md`, 2026-12-02), so it does not enter the flex/portable set
   with this change.
 - Assertions: direct `assert_eq!` in the ABI test for the return code, the
   `SQLNumResultCols`/`SQLDescribeCol`/`SQLFetch`/`SQLGetData`/`SQLRowCount`
@@ -797,7 +797,7 @@ brief.
   line 257), and add `foreign_keys_w_through_the_dll`.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.
-- `docs/conformance-matrix.md`: title "the 57 exports" -> "the 58 exports"
+- `docs/developer/conformance-matrix.md`: title "the 57 exports" -> "the 58 exports"
   (line 1); add a `SQLForeignKeysW` row after `SQLForeignKeys` (line 66) with
   UTF-16LE filters, `SQLWCHAR`-counted `NameLength1..6`, all six names as
   literal values (never patterns), both table names null as `HY009` and a
@@ -817,7 +817,7 @@ brief.
   counts (238 passed, 3 pending, 0 failed) are unchanged.
 - `DEVELOPMENT.md`: "the 57 exports" -> 58 (line 202); the ABI test row `35`
   -> `36` (line 171).
-- `docs/roadmap.md`: Phase 5 ledger line (line 730) — add `SQLForeignKeysW` to
+- `docs/archive/roadmap.md`: Phase 5 ledger line (line 730) — add `SQLForeignKeysW` to
   the landed wide list and remove it from the remaining W-list; keep the
   remaining wide entrypoints listed.
 - `sdk/src/odbc/ffi/mod.rs`: add `SQLForeignKeysW` to the `statement` re-export
@@ -841,7 +841,7 @@ brief.
   `get_foreign_keys` and expose the sample pair; the width is a host-boundary
   concern only.
 - `.claude/rules/odbc-behavior.md` and `.claude/rules/wire-protocol.md`:
-  **architect-owned.** `docs/deferred.md` (2026-12-05) records that the rule
+  **architect-owned.** `docs/archive/deferred.md` (2026-12-05) records that the rule
   files are stale after `SQLForeignKeys`; the wide slice does not make writes
   under `.claude/` a coder task. When permitted, the `SQLTables` bullet's "Only
   `SQLForeignKeys` remains" and the wide count/list need the ANSI + wide forms,
@@ -888,7 +888,7 @@ brief.
   unit counts; the UTF-16 decode itself is covered by
   `strings.rs::wide_non_ascii_round_trips`.
 - **A malformed but successful catalog reply is still `HY000`-deferred**
-  (`docs/deferred.md`, 2026-12-03, open). There is no mock mode for it; the
+  (`docs/archive/deferred.md`, 2026-12-03, open). There is no mock mode for it; the
   wide form inherits the ANSI gap and is not tested for it here.
 - **The `HY090` "maximum length exceeded" row is unreachable** through
   `SQLSMALLINT` lengths (resolved decision 2) and is not tested.

@@ -217,12 +217,12 @@ the lists below.
 - `extended_fetch_row_warning_status_success` matches only `return` and
   `sql_state`; the capture's row statuses ([ERROR, SUCCESS]) are driver-defined,
   so flex's `SQL_ROW_SUCCESS` rule is not asserted by the capture. The
-  host-only coverage is recorded in `docs/deferred.md`.
+  host-only coverage is recorded in `docs/archive/deferred.md`.
 - `extended_fetch_bookmark_invalid` replays green with the Phase 9 bookmark
   implementation (the mock advertises `supports_bookmarks`); the capture agrees
   (`HY111`). SQLSRV32 rejects every fixed-bookmark bind (`HY003`), so the
   successful fixed-bookmark `SQLExtendedFetch` path has no capture and stays
-  host-only coverage in `docs/deferred.md`.
+  host-only coverage in `docs/archive/deferred.md`.
 - **Addendum (task `per-row-diagnostic-ordering-beyond-01s01`).** The
   `extended_fetch` mapping has landed. This task adds no scenario and changes
   no replay classification: `extended_fetch_ard_array_size` and
@@ -253,7 +253,7 @@ the lists below.
   ([SQL_ROW_ERROR, SQL_ROW_SUCCESS]) and diagnostic detail are driver-defined;
   the scenario asserts the return and SQLSTATE only. The reference's
   `SQL_ROW_SUCCESS` rule for a per-row warning is host-only coverage recorded
-  in `docs/deferred.md`, with no fabricated baseline. The memory side effect
+  in `docs/archive/deferred.md`, with no fabricated baseline. The memory side effect
   the capture exposed (SQLSRV32 applies the bind offset to the indicator
   pointer and can write past a tightly sized buffer) is a capture-tool hazard,
   not driver behavior under test.

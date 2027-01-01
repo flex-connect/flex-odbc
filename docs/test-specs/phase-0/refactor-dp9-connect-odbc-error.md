@@ -2,7 +2,7 @@
 
 Plan task: `refactor-dp9-connect-odbc-error` (DP9 connect module family).
 Finding: accepted design finding DP9 (medium) in
-`docs/design-patterns/agreed-findings.md` (`:329-348`; Accepted summary row
+`docs/audits/design-patterns/agreed-findings.md` (`:329-348`; Accepted summary row
 `:50`; Grok-only findings row `:637`), tracked in
 `docs/tracking/items/2026-12/DP9.md`.
 
@@ -11,12 +11,12 @@ reference URL and no Reference digest is needed: this is a behavior-preserving
 error-model refactor with no ODBC behavior, SQLSTATE, wire-protocol, or
 diagnostic-text change. There is no SQL Server scenario, no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline JSON, no
-`PENDING_REPLAY` work, and no `docs/deferred/open.md` change, and no
+`PENDING_REPLAY` work, and no `docs/archive/deferred/open.md` change, and no
 `docs/tracking` change. Nothing under `tools/sqlserver-baseline/`,
 `test-data/expected/`, `proto/`, `samples/`, `scripts/`, or `.claude/`
 changes. The tester changes only this spec and
 `test-harness/tests/dp9_connect_odbc_error.rs`; the coder implements the
-refactor and updates the DP9 status in `docs/design-patterns/agreed-findings.md`;
+refactor and updates the DP9 status in `docs/audits/design-patterns/agreed-findings.md`;
 the architect closes `docs/tracking/items/2026-12/DP9.md` and regenerates
 `docs/tracking/items.csv`.
 
@@ -67,7 +67,7 @@ The FFI-edge error model already exists:
   `finish_session` (`:24`), and `finish_dbc` (`:37`), which post the error's
   diagnostic and apply `Fate::ShutdownTransport`.
 
-DP9 status is `open` at `docs/design-patterns/agreed-findings.md:347`
+DP9 status is `open` at `docs/audits/design-patterns/agreed-findings.md:347`
 (`- **Status.** open.`) and in the Grok-only findings table row at `:637`.
 
 ## Scope
@@ -99,7 +99,7 @@ fate/shutdown change):
 4. **Behavior preservation.** All existing unit, ABI, SDK conformance, and
    golden tests stay green.
 5. **Docs.** The coder updates the DP9 status in
-   `docs/design-patterns/agreed-findings.md` only: the `### DP9`
+   `docs/audits/design-patterns/agreed-findings.md` only: the `### DP9`
    `- **Status.**` line (`:347`) must no longer start with `open` and must
    mention fixed/partly fixed, and the Grok-only findings DP9 table row
    (`:637`) must no longer say `open`. The architect closes the tracking item
@@ -113,7 +113,7 @@ Out of scope:
   test-data, conformance, or sample change.
 - No new dependency and no `Cargo.toml`/`Cargo.lock` change.
 - No `tools/sqlserver-baseline/`, `test-data/expected/`, `proto/`, `samples/`,
-  `scripts/`, `docs/deferred/open.md`, `.claude/`, or `docs/tracking/` edit by
+  `scripts/`, `docs/archive/deferred/open.md`, `.claude/`, or `docs/tracking/` edit by
   the tester or coder.
 - No pin on helper names, the Ok type of `replay_autocommit_after_connect`,
   the exact `finish` variant per call site, or tracking-item closure.
@@ -174,7 +174,7 @@ in `gate.ps1` are the behavior regression oracle and must stay green.
 `test-harness/tests/dp9_connect_odbc_error.rs` is the executable form of this
 spec. It compiles on the current tree and is a red structural assertion
 fixture. It reads `sdk/src/odbc/connect.rs` and
-`docs/design-patterns/agreed-findings.md` relative to `CARGO_MANIFEST_DIR`'s
+`docs/audits/design-patterns/agreed-findings.md` relative to `CARGO_MANIFEST_DIR`'s
 parent, normalizes CRLF to LF, strips Rust comments and string-literal
 contents, removes `#[cfg(test)]` items for production scans, and tokenizes the
 cleaned source so formatting and line breaks do not matter. It parses `fn`
@@ -199,7 +199,7 @@ per call site, or tracking-item closure.
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred/open.md`.
+  deviation entry in `docs/archive/deferred/open.md`.
 
 Per-test outcome:
 
@@ -214,7 +214,7 @@ Per-test outcome:
 ## Conflicts / pending
 
 - None. DP9 is a behavior-preserving error-model refactor with no ODBC
-  reference conflict and no capture dependency. No `docs/deferred/open.md`
+  reference conflict and no capture dependency. No `docs/archive/deferred/open.md`
   entry is needed.
 - Base-state note: the `### DP9` evidence line in `agreed-findings.md` says
   `connect.rs` has 6 `Result<_, SQLRETURN>` signatures; at `920d9e27` there

@@ -4,7 +4,7 @@
 
 This is a gate/infrastructure task, not an ODBC function: there is no ODBC
 reference page, no SQL Server capture, and no baseline scenario. The source is
-`docs/architecture/agreed-findings.md` **F5** (and its sibling F7), which record
+`docs/audits/architecture/agreed-findings.md` **F5** (and its sibling F7), which record
 that the two export gates only assert that expected names are present.
 
 Task goal, verbatim from the queue:

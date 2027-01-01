@@ -16,7 +16,7 @@ behavior: no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no
   `docs/adr/0018-connection-factory-seam.md`.
 - Supporting decisions: ADR 0015 §2 (H2 profile, catalog-owned metadata,
   `java.sql` confined to the backend) and §7 (the seam was deferred to its own
-  ADR), and `docs/deferred.md` "2026-12-13 — Java epic" (seam first,
+  ADR), and `docs/archive/deferred.md` "2026-12-13 — Java epic" (seam first,
   interface-first, contract plus golden test).
 - The ODBC reference is not fetched for this task because ADR 0018 owns the
   behavior; the reference has no rule about a sample's internal Java API.
@@ -204,6 +204,6 @@ compiles). After implementation, both commands pass.
 ## Conflicts / pending
 
 - None. No SQL Server capture and no ODBC reference ambiguity are involved;
-  ADR 0018 is the sole normative source. No `docs/deferred.md` entry is added.
+  ADR 0018 is the sole normative source. No `docs/archive/deferred.md` entry is added.
 - `java.sql` stays out of the seam and `SidecarBackend`; the test keeps it
   that way and leaves JDBC to the later H2 slice.

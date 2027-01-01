@@ -1,18 +1,18 @@
 # Device-code verification URI scheme validation (Phase 0, host-local)
 
 Plan task: `S6`. Finding: accepted security finding S6 (medium) in
-`docs/security/agreed-findings.md` ("OAuth device-code
+`docs/audits/security/agreed-findings.md` ("OAuth device-code
 `verification_uri_complete` opened without scheme validation").
 
 This is a **host-local tooling** fixture, not an ODBC function capture. There
 is no ODBC reference URL and no Reference digest is needed. There is no SQL
 Server scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no
-baseline JSON, no `PENDING_REPLAY` work, and no `docs/deferred/open.md`
+baseline JSON, no `PENDING_REPLAY` work, and no `docs/archive/deferred/open.md`
 change. Nothing under `tools/sqlserver-baseline/`, `test-data/expected/`,
 `proto/`, `samples/`, `scripts/`, or `.claude/` changes. The tester changes
 only this spec; the coder implements the fix and its unit tests in
 `sdk/src/oauth/device.rs` and updates the S6 status in
-`docs/security/agreed-findings.md`. The existing `ScriptedTransport` has no
+`docs/audits/security/agreed-findings.md`. The existing `ScriptedTransport` has no
 non-https device-authorization mode, so the fixture commit is the spec only
 and the coder's unit tests in `sdk/src/oauth/device.rs` are the behavior
 oracle.
@@ -51,11 +51,11 @@ wire, server, config, or ODBC behavior change):
    unchanged.
 6. **Implementation surface.** `sdk/src/oauth/device.rs` (launch-time check
    and unit tests), plus the S6 status update in
-   `docs/security/agreed-findings.md` (cumulative status table, S6 section,
+   `docs/audits/security/agreed-findings.md` (cumulative status table, S6 section,
    Suggested order entry, Grok cross-reference row, and any other S6 mentions).
    No public API change, no new dependency, no `ScriptedTransport` mode
    change, no wire/proto/mock/sample/baseline change, no
-   `docs/deferred/open.md` change, no `.claude/` writes.
+   `docs/archive/deferred/open.md` change, no `.claude/` writes.
 
 Out of scope:
 
@@ -183,7 +183,7 @@ device-code conformance suite).
   tooling fixture (`replay: none`, `portability: host`). All run green in
   `cargo test -p flex-odbc --lib oauth::device` after implementation; no SQL
   Server capture, no baseline JSON, no deviation entry in
-  `docs/deferred/open.md`.
+  `docs/archive/deferred/open.md`.
 
 Per-scenario outcome:
 

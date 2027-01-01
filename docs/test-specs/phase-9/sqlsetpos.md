@@ -551,10 +551,10 @@ Export / ABI:
   tail is `SQLSetStmtAttr`, `SQLSetStmtAttrW`, `SQLGetStmtAttr`,
   `SQLGetStmtAttrW`, `SQLSetConnectAttr`, `SQLGetConnectAttrW`). The export list held 91 symbols before this slice, so
   the addition makes 92 (30 wide); the architect has already moved the stated
-  counts to 92 in `docs/odbc-support.md` line 4, `docs/conformance-matrix.md`
+  counts to 92 in `docs/developer/odbc-support.md` line 4, `docs/developer/conformance-matrix.md`
   line 1, and `README.md` line 20, and `scripts/check-docs-export-surface.ps1`
   checks them. The conformance-matrix `SQLSetPos` row
-  and the `docs/odbc-support.md` "Supported" row already exist.
+  and the `docs/developer/odbc-support.md` "Supported" row already exist.
 - `sdk/src/odbc/functions.rs`: change `SQL_API_SQLSETPOS = 68` from
   unsupported (`false`) to supported (`true`).
 - Constants to add to `sdk/src/odbc/mod.rs` (values from the Windows SDK
@@ -625,7 +625,7 @@ baseline:
   and the operation enum.
 
 ADR decision 13's remaining coder-owned surfaces (named by the existing
-`docs/conformance-matrix.md` `SQLSetPos` row; not authored here): the ABI test
+`docs/developer/conformance-matrix.md` `SQLSetPos` row; not authored here): the ABI test
 `set_pos_through_the_dll`, the `set_pos` handler and `supports_set_pos` flag in
 the Rust, C#, and Java CSV backends, and the sample dispatchers.
 
@@ -990,7 +990,7 @@ Slices 1/3 (`set_pos_static_lock_sensitivity_is_unspecified`).
    (`LOCK` when 6 + 11 else `READ_ONLY`, `01S02`; 26 without 11 substitutes
    `READ_ONLY` with `01S02`) and makes `ROWVER`/`VALUES` native with
    26 + 6 + 11. This supersedes the older
-   `docs/deferred.md`/`sql-fetch-scroll.md` note that flex substitutes
+   `docs/archive/deferred.md`/`sql-fetch-scroll.md` note that flex substitutes
    read-only because it supports neither; the reference-order deviation
    remains recorded.
 4. **Capability bit names.** Decision 13 writes `SQL_CA1_POSITION`/

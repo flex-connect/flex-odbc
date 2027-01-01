@@ -10,7 +10,7 @@ entrypoint. There is no SQL Server capture, no baseline scenario, no
 
 - `docs/adr/0015-sample-implementations-and-conformance-tiers.md` §1, §3, §4,
   §8.
-- `docs/adr/0015-0017-grill-notes.md`: "Acceptance bar and unattributed
+- `docs/adr/grill-notes/0015-0017-grill-notes.md`: "Acceptance bar and unattributed
   `HYC00`", "CLI consolidation", "Migration and compatibility".
 - `HelloResponse.unimplemented_functions` is already additive in
   `proto/driver.proto` (field 13, `repeated string`); the SDK already records it
@@ -323,7 +323,7 @@ cargo test -q -p flex-odbc-test-harness --test function_baseline_replay -- --tes
 
 - None. The reference decides `SQLGetFunctions` (host-owned driver support); the
   ADRs decide the declared-list, skip, stale, and CLI rules. No capture is
-  involved, so no deviation is recorded in `docs/deferred.md`.
+  involved, so no deviation is recorded in `docs/archive/deferred.md`.
 - The `--dll` end-to-end path is not pinned by this fixture because the test
   target does not build `flex_odbc.dll`; the hello read is transport-level and
   shared by both modes, and `scripts/sample-conformance.ps1` exercises it with
