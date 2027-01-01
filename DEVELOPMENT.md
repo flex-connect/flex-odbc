@@ -687,7 +687,7 @@ does not run it; reproduce a DM-tier CI failure locally with it.
 The performance audit (`/performance-audit`, `.\scripts\audit.ps1 -Kind
 performance`, ADR 0016) uses this tool report-only. It maps the hot paths and
 the benchmark's coverage, measures `--local` and `--target mock --library`, and
-records cumulative `P` findings in `docs/audits/performance/agreed-findings.md`. It
+records cumulative `PRF` findings in `docs/audits/performance/agreed-findings.md`. It
 never edits a baseline, never runs `-Enforce` or `-Dm`, and never spawns a
 sidecar from stage 2.
 
@@ -1307,8 +1307,8 @@ process on every machine:
 - `.claude/skills/architecture-audit/` and `.claude/skills/document-audit/` —
   each spawns a cartographer/evaluator pair, reconciles at most two
   counter-rounds, and writes a cumulative deliverable
-  (`docs/audits/architecture/agreed-findings.md` with `F` IDs,
-  `docs/audits/architecture/doc-code-audit.md` with `D` IDs). `scripts/audit.ps1
+  (`docs/audits/architecture/agreed-findings.md` with `ARC` IDs,
+  `docs/audits/architecture/doc-code-audit.md` with `DOC` IDs). `scripts/audit.ps1
   -Kind architecture|document` runs one locally with a snapshot/restore guard,
   commits the deliverable and doc edits when the guard passes, and queues
   accepted code findings by default (`-NoQueue` prints them);
@@ -1316,17 +1316,17 @@ process on every machine:
   `gate.ps1` runs it before the docs-only early return. The security, workflow,
   memory, performance, compliance, ffi, design-patterns, concurrency,
   test-quality, and wire-protocol audits use the same three-stage pattern:
-  their ledgers are `docs/audits/security/agreed-findings.md` (`S` IDs),
-  `docs/audits/workflow/agreed-findings.md` (`W` IDs),
-  `docs/audits/memory/agreed-findings.md` (`M` IDs),
-  `docs/audits/performance/agreed-findings.md` (`P` IDs),
-  `docs/audits/compliance/agreed-findings.md` (`C` IDs; the 2026-12-16 Grok intake
-  uses `C4-*`, new findings start at `C5`),
-  `docs/audits/ffi/agreed-findings.md` (`A` IDs; the 2026-12-16 Grok intake uses
-  `G5-*`), `docs/audits/design-patterns/agreed-findings.md` (`DP` IDs),
-  `docs/audits/concurrency/agreed-findings.md` (`T` IDs),
-  `docs/audits/testing/agreed-findings.md` (`Q` IDs), and
-  `docs/audits/wire/agreed-findings.md` (`V` IDs), selected with `-Kind`.
+  their ledgers are `docs/audits/security/agreed-findings.md` (`SEC` IDs),
+  `docs/audits/workflow/agreed-findings.md` (`WFL` IDs),
+  `docs/audits/memory/agreed-findings.md` (`MEM` IDs),
+  `docs/audits/performance/agreed-findings.md` (`PRF` IDs),
+  `docs/audits/compliance/agreed-findings.md` (`CMP` IDs; the 2026-12-16 Grok intake
+  is `CMP001`–`CMP024`, new findings continue from the next unused number),
+  `docs/audits/ffi/agreed-findings.md` (`FFI` IDs; the 2026-12-16 Grok intake is
+  `FFI008`–`FFI013`, `FFI018`–`FFI039`, `CON011`), `docs/audits/design-patterns/agreed-findings.md` (`DP` IDs),
+  `docs/audits/concurrency/agreed-findings.md` (`CON` IDs),
+  `docs/audits/testing/agreed-findings.md` (`TST` IDs), and
+  `docs/audits/wire/agreed-findings.md` (`WIR` IDs), selected with `-Kind`.
 - `.claude/skills/compliance-audit/` — ODBC 3.5 compliance and the
   error/diagnostics surface: handle state transitions, SQLSTATE mapping,
   `SQLGetDiagRec`/`SQLGetDiagField`, truncation, redaction, `HY000` fallbacks,
@@ -1358,7 +1358,7 @@ process on every machine:
   dependency files). The CI job stays the deterministic gate; the audit checks
   coverage and policy drift.
 - `.claude/skills/performance-audit/` — measures the SDK hot paths with the
-  report-only `flex-odbc-perf` tool, records `P` findings with the command,
+  report-only `flex-odbc-perf` tool, records `PRF` findings with the command,
   report, machine tag, and commit, and writes
   `docs/audits/performance/agreed-findings.md`. `scripts/audit.ps1 -Kind performance`
   runs it with a 180-minute default, and the evaluator is the one audit agent

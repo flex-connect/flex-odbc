@@ -64,7 +64,7 @@ Verify each candidate against these questions:
 
 Assign every finding:
 
-- an ID (`A1`, `A2`, ...), severity (high/medium/low), and category
+- an ID (`FFI001`, `FFI002`, ...), severity (high/medium/low), and category
   (`A-PANIC`, `A-PTR`, `A-HANDLE`, `A-ABI`, `A-LIFE`);
 - one evidence status: `code-path`, `existing-instrumentation`, or
   `unverified`;
@@ -76,9 +76,9 @@ A high or medium finding is never withdrawn or rejected by you. If a point
 cannot be settled, record it as **Disputed — human decision required** with
 both sides' evidence and the exact question for the human.
 
-Deduplicate against the other ledgers: if the architecture (`F`), memory (`M`),
-security (`S`), or concurrency (`T`) ledger already owns the concern, record it
-as `Owned by <ledger> <ID>` and do not mint a duplicate `A` ID.
+Deduplicate against the other ledgers: if the architecture (`ARC`), memory (`MEM`),
+security (`SEC`), or concurrency (`CON`) ledger already owns the concern, record it
+as `Owned by <ledger> <ID>` and do not mint a duplicate `FFI` ID.
 
 Prior findings: read the committed `docs/audits/ffi/agreed-findings.md` before
 evaluating. Re-verify every finding it records and report each in a **Prior
@@ -86,8 +86,8 @@ findings** section: ID, prior status, current status (`fixed` with evidence,
 `still open` with refreshed `file:line`, or `not-reproduced` with the check you
 ran), and whether the prior evidence still holds. Never renumber, reuse, or
 silently drop a prior finding ID; a high or medium finding you can no longer
-reproduce is `not-reproduced`, not withdrawn. New findings continue the `A`
-numbering from the highest ID in the deliverable, starting at `A1`.
+reproduce is `not-reproduced`, not withdrawn. New findings continue the `FFI`
+numbering from the highest number in the deliverable.
 
 Do not restate the map. Do not propose changing tests, specs, baselines,
 configuration, or policy. Do not propose a multi-PR rewrite.

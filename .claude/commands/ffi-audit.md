@@ -16,10 +16,10 @@ Argument: `$ARGUMENTS` (an optional base commit; default the current `HEAD`).
    It writes only `docs/ffi/ffi-review.md`.
 4. Reconcile yourself: read both snapshots, allow at most two counter-rounds,
    and write `docs/audits/ffi/agreed-findings.md` following the skill's reconciliation
-   rules. Re-verify every prior `G5-*` and `A` ID; never renumber, reuse, or
-   delete one. New findings start at `A1`. High or medium disputes go to the
+   rules. Re-verify every prior `FFI` ID; never renumber, reuse, or delete one.
+   New findings continue from the next unused `FFI` number. High or medium disputes go to the
    human as **Disputed — human decision required**.
-5. Run `.\scripts\check-audit-deliverable.ps1 -Prefix A -Deliverable
+5. Run `.\scripts\check-audit-deliverable.ps1 -Prefix FFI -Deliverable
    docs/audits/ffi/agreed-findings.md -BaselineRef HEAD` and relay its result.
 6. Do not commit or push. Report the base commit, finding counts by severity
    and evidence status, the top three findings, and any dispute the user must

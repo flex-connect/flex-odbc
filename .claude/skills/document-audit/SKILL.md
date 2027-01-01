@@ -50,7 +50,7 @@ restate the map or propose deferred rewrites.
 
 `doc-map.md` and `doc-review.md` are git-ignored snapshots. The tracked
 deliverable is `docs/audits/architecture/doc-code-audit.md`; it already holds the
-2026-12-09/10 D1–D23 audit. Preserve that history and append a new dated round.
+2026-12-09/10 DOC001–DOC023 audit. Preserve that history and append a new dated round.
 
 1. Send the evaluator's findings back to the cartographer for a counter-round:
    accept, reject, or dispute each with evidence, citing file:line.
@@ -104,7 +104,7 @@ unresolved finding.
 
 Before writing it:
 
-1. Read the committed deliverable and collect every finding ID (`D1`, `D2`,
+1. Read the committed deliverable and collect every finding ID (`DOC001`, `DOC002`,
    ...) with its status and evidence.
 2. Re-verify every open finding against the current tree, using the
    evaluator's **Prior findings** section as the first pass and spot-checking
@@ -124,7 +124,7 @@ Before writing it:
 
 If the existing deliverable cannot be parsed, stop and report; do not overwrite
 it. After the write, run
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/architecture/doc-code-audit.md -Prefix D -BaselineRef HEAD`;
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/architecture/doc-code-audit.md -Prefix DOC -BaselineRef HEAD`;
 it exits 1 listing every prior ID that disappeared. A repeated or scheduled
 run uses `.\scripts\audit.ps1 -Kind document`, which snapshots the deliverable,
 runs the audit, and restores the snapshot when the guard fails. When the guard

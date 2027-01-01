@@ -43,7 +43,7 @@ status (`fixed` with evidence, `still open` with refreshed file:line, or
 `not-reproduced` with the check you ran), and whether the prior evidence still
 holds. Never renumber, reuse, or silently drop a prior finding ID; a high or
 medium finding you can no longer reproduce is `not-reproduced`, not withdrawn.
-New findings continue the `F` numbering from the highest ID in the deliverable.
+New findings continue the `ARC` numbering from the highest number in the deliverable.
 
 Treat the map as the description of what exists: do not re-derive it. But do
 not trust it blindly — a missed module or a wrong location becomes a wrong
@@ -77,7 +77,7 @@ anti-patterns:
   anti-patterns (tautological, flaky, process-global env, unbounded waits).
 - Dead/unreachable code and naming drift from ODBC names.
 
-For each finding produce: ID (F1, F2, ...), severity (high/medium/low),
+For each finding produce: ID (ARC001, ARC002, ...), severity (high/medium/low),
 category, exact file:line evidence, the problem, the smallest proposed fix,
 and whether it violates a documented rule or is a judgment call. Rank by
 structural impact, not cosmetic preference. Do not demand generic OO patterns

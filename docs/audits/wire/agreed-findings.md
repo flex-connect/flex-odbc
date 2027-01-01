@@ -1,6 +1,6 @@
 # Wire-protocol audit — agreed findings
 
-Cumulative ledger of wire-protocol-audit findings (`V` IDs). The audit covers
+Cumulative ledger of wire-protocol-audit findings (`WIR` IDs). The audit covers
 proto field numbers and wire types, backward and forward compatibility,
 unknown fields and defaults, capability negotiation and version pinning, parity
 across the Rust, C#, and Java server SDKs and the mock, and drift between the
@@ -17,28 +17,28 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
 - Base commit: `2120401d` (worktree HEAD `3a542c71`; the diff since base is
   audit deliverables only).
 - Inputs: `docs/wire/wire-map.md` (cartographer), `docs/wire/wire-review.md`
-  (evaluator), and the prior ledger (no prior `V` IDs).
+  (evaluator), and the prior ledger (no prior `WIR` IDs).
 - Counts: **0 carried open, 0 closed this run, 11 new, 0 disputed.**
 
 ## Accepted
 
 | ID | Sev | Category | Evidence | One line | Owning area |
 |---|---|---|---|---|---|
-| V1 | medium | V-PROTO | code-path | `ApiKeyAuth.location = 3` removed without `reserved 3;` | `proto/auth.proto` |
-| V2 | medium | V-PARITY | code-path | server SDK reply shape omits `BrowseConnect` (Rust/C#/Java) and `AuthConfig` (C#/Java) | `crates/flex-odbc-server`, `samples/csharp-sample`, `samples/java-sample` |
-| V3 | medium | V-PARITY | code-path | cancel for a target not in flight returns `success=false` + SQLSTATE, contradicting ADR 0002 | `samples/csharp-sample`, `samples/java-sample`, `test-harness/src/bin/mock_sidecar` |
-| V4 | medium | V-PARITY | code-path | C#/Java server SDKs lack the one-data-request busy rule and release the in-flight entry on cancel | `samples/csharp-sample`, `samples/java-sample` |
-| V5 | low | V-PARITY | code-path | C#/Java `RequestRouter` default returns `08001` + close for unhandled `GetTypeInfo`/`Bulk` | `samples/csharp-sample`, `samples/java-sample` |
-| V6 | low | V-DOC | code-path | `wire-protocol.md` lists omit `get_type_info`/`end_tran`/`bulk`/`GetTypeInfoRequest`/`auth.proto`/`diagnostic.proto`; `service.proto` comment says pipe transport | `.claude/rules/wire-protocol.md`, `proto/service.proto` |
-| V7 | low | V-DOC | code-path | `wire-results.md` scroll-field and diagnostics lists drift from the proto | `.claude/rules/wire-results.md` |
-| V8 | low | V-DOC | code-path | `wire-capabilities.md` auth_config gate and redaction rule drift from code | `.claude/rules/wire-capabilities.md` |
-| V9 | low | V-DOC | code-path | `SQL_POSITION` "never crosses the wire" contradicted by lock-changing `SetPosOperation::Position` | `.claude/rules/wire-protocol.md`, `.claude/rules/wire-results.md`, `proto/statement.proto` |
-| V10 | medium | V-DOC | code-path | ADR 0041 proposed `supports_live_cursors = 19/26` collides with `supports_browse_connect = 19/26` | `docs/adr/0041-scrollable-cursor-concurrency.md` |
-| V11 | low | V-PARITY | code-path | Rust/C#/Java samples ignore `max_bytes` on page-carrying requests | `samples/rust-sample`, `samples/csharp-sample`, `samples/java-sample` |
+| WIR001 | medium | V-PROTO | code-path | `ApiKeyAuth.location = 3` removed without `reserved 3;` | `proto/auth.proto` |
+| WIR002 | medium | V-PARITY | code-path | server SDK reply shape omits `BrowseConnect` (Rust/C#/Java) and `AuthConfig` (C#/Java) | `crates/flex-odbc-server`, `samples/csharp-sample`, `samples/java-sample` |
+| WIR003 | medium | V-PARITY | code-path | cancel for a target not in flight returns `success=false` + SQLSTATE, contradicting ADR 0002 | `samples/csharp-sample`, `samples/java-sample`, `test-harness/src/bin/mock_sidecar` |
+| WIR004 | medium | V-PARITY | code-path | C#/Java server SDKs lack the one-data-request busy rule and release the in-flight entry on cancel | `samples/csharp-sample`, `samples/java-sample` |
+| WIR005 | low | V-PARITY | code-path | C#/Java `RequestRouter` default returns `08001` + close for unhandled `GetTypeInfo`/`Bulk` | `samples/csharp-sample`, `samples/java-sample` |
+| WIR006 | low | V-DOC | code-path | `wire-protocol.md` lists omit `get_type_info`/`end_tran`/`bulk`/`GetTypeInfoRequest`/`auth.proto`/`diagnostic.proto`; `service.proto` comment says pipe transport | `.claude/rules/wire-protocol.md`, `proto/service.proto` |
+| WIR007 | low | V-DOC | code-path | `wire-results.md` scroll-field and diagnostics lists drift from the proto | `.claude/rules/wire-results.md` |
+| WIR008 | low | V-DOC | code-path | `wire-capabilities.md` auth_config gate and redaction rule drift from code | `.claude/rules/wire-capabilities.md` |
+| WIR009 | low | V-DOC | code-path | `SQL_POSITION` "never crosses the wire" contradicted by lock-changing `SetPosOperation::Position` | `.claude/rules/wire-protocol.md`, `.claude/rules/wire-results.md`, `proto/statement.proto` |
+| WIR010 | medium | V-DOC | code-path | ADR 0041 proposed `supports_live_cursors = 19/26` collides with `supports_browse_connect = 19/26` | `docs/adr/0041-scrollable-cursor-concurrency.md` |
+| WIR011 | low | V-PARITY | code-path | Rust/C#/Java samples ignore `max_bytes` on page-carrying requests | `samples/rust-sample`, `samples/csharp-sample`, `samples/java-sample` |
 
 ## Accepted findings
 
-### V1 — medium — `V-PROTO` — `code-path` — resolved
+### WIR001 — medium — `V-PROTO` — `code-path` — resolved
 
 - **Evidence.** `proto/auth.proto:95-101` (`ApiKeyAuth` has only `name = 1`,
   `value = 2`; no `reserved 3;`); `crates/flex-odbc-proto/tests/schema_compat.rs:214-228,271-287`
@@ -54,9 +54,9 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
 - **Smallest proposed fix.** Add `reserved 3;` (and optionally
   `reserved "location";`) to `ApiKeyAuth` in `proto/auth.proto`.
 - **Scope.** One reviewable PR (proto only).
-- **Status.** resolved (2026-12-30, task V1). `ApiKeyAuth` in `proto/auth.proto` now reserves field 3 and name `"location"`, so a future field 3 cannot be read by an old decoder as the removed `ApiKeyLocation`.
+- **Status.** resolved (2026-12-30, task WIR001). `ApiKeyAuth` in `proto/auth.proto` now reserves field 3 and name `"location"`, so a future field 3 cannot be read by an old decoder as the removed `ApiKeyLocation`.
 
-### V2 — medium — `V-PARITY` — `code-path` — resolved
+### WIR002 — medium — `V-PARITY` — `code-path` — resolved
 
 - **Evidence.** `crates/flex-odbc-server/src/service.rs:289-301` (`reply_shape`
   omits `BrowseConnect`); `samples/csharp-sample/src/Server/GrpcService.cs:480-492`
@@ -78,9 +78,9 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
   `BrowseConnectResponse` arm to Rust `service.rs`; add `AuthConfig` and
   `BrowseConnect` to C#/Java `Shape`, `CancelledResponse`, and `DeniedResponse`.
 - **Scope.** One reviewable PR (server SDK + two samples).
-- **Status.** resolved (2026-12-30, task V2). Rust `service.rs` now has `ReplyShape::BrowseConnect` with a `BrowseConnectResponse` error arm, and C#/Java `GrpcService` add `AuthConfig` and `BrowseConnect` reply shapes with matching failure arms.
+- **Status.** resolved (2026-12-30, task WIR002). Rust `service.rs` now has `ReplyShape::BrowseConnect` with a `BrowseConnectResponse` error arm, and C#/Java `GrpcService` add `AuthConfig` and `BrowseConnect` reply shapes with matching failure arms.
 
-### V3 — medium — `V-PARITY` — `code-path` — resolved
+### WIR003 — medium — `V-PARITY` — `code-path` — resolved
 
 - **Evidence.** `samples/csharp-sample/src/Server/GrpcService.cs:162-182`;
   `samples/java-sample/src/main/java/dev/flexconnect/odbc/server/GrpcService.java:156-173`;
@@ -101,9 +101,9 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
   `Cancel` and the mock's non-matching branches; keep the `HY008`/`HY010`
   detail only if the ADR is amended.
 - **Scope.** One reviewable PR (two samples + mock).
-- **Status.** resolved (2026-12-29, task V3). C#/Java `Cancel` and the mock's non-matching cancel branches now return `accepted=true, success=true` with empty `sql_state`/`error_message` per ADR 0002 decision 5.
+- **Status.** resolved (2026-12-29, task WIR003). C#/Java `Cancel` and the mock's non-matching cancel branches now return `accepted=true, success=true` with empty `sql_state`/`error_message` per ADR 0002 decision 5.
 
-### V4 — medium — `V-PARITY` — `code-path` — resolved
+### WIR004 — medium — `V-PARITY` — `code-path` — resolved
 
 - **Evidence.** `samples/csharp-sample/src/Server/GrpcSession.cs:152-177`;
   `samples/java-sample/src/main/java/dev/flexconnect/odbc/server/GrpcSession.java:135-153`;
@@ -125,9 +125,9 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
   `RunCall`/`runCall` returns; have `Cancel` trip the token without removing
   the entry.
 - **Scope.** One reviewable PR (two samples).
-- **Status.** resolved (2026-12-29, task V4). C#/Java server SDKs now enforce one in-flight data request (`HY010` for a second, exempting `hello`, `free_stmt`, `disconnect`, `free_connect`, `free_env`) and keep the entry and data slot busy until the handler returns, including after a cancel or dropped client RPC.
+- **Status.** resolved (2026-12-29, task WIR004). C#/Java server SDKs now enforce one in-flight data request (`HY010` for a second, exempting `hello`, `free_stmt`, `disconnect`, `free_connect`, `free_env`) and keep the entry and data slot busy until the handler returns, including after a cancel or dropped client RPC.
 
-### V5 — low — `V-PARITY` — `code-path` — resolved
+### WIR005 — low — `V-PARITY` — `code-path` — resolved
 
 - **Evidence.** `samples/csharp-sample/src/Controller/RequestRouter.cs:400-405`;
   `samples/java-sample/src/main/java/dev/flexconnect/odbc/controller/RequestRouter.java:435-441`;
@@ -145,9 +145,9 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
   `HYC00` (or make the default return `HYC00` for any set body and keep `08001`
   only for `BodyCase.None`).
 - **Scope.** One reviewable PR (two samples).
-- **Status.** resolved (2026-12-30, task V5). C# and Java `RequestRouter` now answer `GetTypeInfo` and `Bulk` with an `OperationResponse` `success=false`, `sql_state="HYC00"`, `Close=false` (matching the Rust router's unsupported operation), while the default/`BodyCase.None` path still returns `08001` "request had no body" with `Close=true`.
+- **Status.** resolved (2026-12-30, task WIR005). C# and Java `RequestRouter` now answer `GetTypeInfo` and `Bulk` with an `OperationResponse` `success=false`, `sql_state="HYC00"`, `Close=false` (matching the Rust router's unsupported operation), while the default/`BodyCase.None` path still returns `08001` "request had no body" with `Close=true`.
 
-### V6 — low — `V-DOC` — `code-path` — resolved
+### WIR006 — low — `V-DOC` — `code-path` — resolved
 
 - **Evidence.** `.claude/rules/wire-protocol.md:27-39,40-49,106-108,165-167`;
   `proto/driver.proto:78-85`; `proto/statement.proto:212-218`;
@@ -164,7 +164,7 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
   `GetTypeInfoRequest` to the rule lists, add `auth.proto`/`diagnostic.proto`
   to the domain-file list, and update the `service.proto` comment.
 - **Scope.** One reviewable PR (docs + proto comment).
-- **Status.** resolved (2026-12-31, task V6).
+- **Status.** resolved (2026-12-31, task WIR006).
   `docs/agent-changes/wire-protocol-domain-files.md` carries the exact
   operator-applied wording for `.claude/rules/wire-protocol.md:170-175` (adds
   `auth` and `diagnostic` to the domain-file list); the `get_type_info = 44`,
@@ -174,7 +174,7 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
   `proto/service.proto:5-8` header comment now states that gRPC is the only
   transport (ADR 0007 decision 6) and no longer mentions the pipe transport.
 
-### V7 — low — `V-DOC` — `code-path` — resolved
+### WIR007 — low — `V-DOC` — `code-path` — resolved
 
 - **Evidence.** `.claude/rules/wire-results.md:44-50,57-58`;
   `proto/statement.proto:15-19,77-100,173-180`; `proto/connection.proto:80-87`;
@@ -193,14 +193,14 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
   `ExecuteRequest`/`ExecDirectRequest` and add the three diagnostics fields (or
   state the `EnumerateResponse` exception).
 - **Scope.** One reviewable PR (docs only).
-- **Status.** resolved (2026-12-31, task V7).
+- **Status.** resolved (2026-12-31, task WIR007).
   `docs/agent-changes/wire-results-rule-drift.md` carries the exact
   operator-applied wording for `.claude/rules/wire-results.md:44-50,57-58`:
   the scroll sentence names `ExecuteRequest`/`ExecDirectRequest`, the
   diagnostics list adds `BrowseConnectResponse = 6`, `ParameterRowResult = 7`,
   and `BulkRowResult = 4`, and it states the `EnumerateResponse` exception.
 
-### V8 — low — `V-DOC` — `code-path` — resolved
+### WIR008 — low — `V-DOC` — `code-path` — resolved
 
 - **Evidence.** `.claude/rules/wire-capabilities.md:55,73-87`;
   `sdk/src/sidecar.rs:51-53`; `sdk/src/odbc/connect.rs:1255-1257`;
@@ -214,12 +214,12 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
   unconditionally, and `browse_wire_connection_string` drops only four
   (retaining `PWD`/`ApiKey`/`AccessToken`).
 - **Problem.** The wire-capabilities rule drifts from the code. The underlying
-  redaction behavior and browse residual are owned by security G6-1; this
+  redaction behavior and browse residual are owned by security SEC049; this
   finding is the rule text.
 - **Smallest proposed fix.** State the material+config gate and the
   unconditional connect redaction; note the browse four-key residual.
 - **Scope.** One reviewable PR (docs only).
-- **Status.** resolved (2026-12-31, task V8).
+- **Status.** resolved (2026-12-31, task WIR008).
   `docs/agent-changes/wire-capabilities-rule-drift.md` carries the exact
   operator-applied wording for `.claude/rules/wire-capabilities.md:55,73-87,129,135-138`:
   `auth_config = 35` is gated on `supports_auth_material && supports_auth_config`,
@@ -227,10 +227,10 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
   (`auth_config`, `connect`, and `browse_connect`), and the browse bullet names
   `BrowseConnectRequest.auth = 3` with the same capability gates. The browse
   four-key residual was resolved on 2026-12-30
-  (`DEF-2026-12-24-browse-connect-pwd-residual`); the rule text states the
+  (`SEC046-browse-connect-pwd-residual`); the rule text states the
   current seven-key browse redaction instead of a residual.
 
-### V9 — low — `V-DOC` — `code-path` — resolved
+### WIR009 — low — `V-DOC` — `code-path` — resolved
 
 - **Evidence.** `.claude/rules/wire-protocol.md:45-46`;
   `.claude/rules/wire-results.md:69-70`; `.claude/rules/odbc-cursor.md`;
@@ -248,7 +248,7 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
   `SQL_POSITION` stays host-local while a lock-changing `SQL_POSITION` crosses
   as `SetPosOperation::Position`.
 - **Scope.** One reviewable PR (docs + proto comment).
-- **Status.** resolved (2026-12-31, task V9).
+- **Status.** resolved (2026-12-31, task WIR009).
   `docs/agent-changes/static-cursor-self-update-detection-rules.md` carries the
   exact operator-applied wording for `.claude/rules/wire-protocol.md:44-46`
   (the `set_pos` envelope entry) and `.claude/rules/wire-results.md:66-70`
@@ -258,7 +258,7 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
   `SET_POS_OPERATION_POSITION`. The `proto/statement.proto:115-119` comment on
   `SetPosOperation` now states the same distinction.
 
-### V10 — medium — `V-DOC` — `code-path` — resolved
+### WIR010 — medium — `V-DOC` — `code-path` — resolved
 
 - **Evidence.** `docs/adr/0041-scrollable-cursor-concurrency.md:60-61,265-267`;
   `proto/driver.proto:129,161`.
@@ -275,9 +275,9 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
 - **Smallest proposed fix.** Update ADR 0041's proposed field numbers to the
   next free (20/27) and note the `supports_browse_connect` occupancy.
 - **Scope.** One reviewable PR (docs only).
-- **Status.** resolved (2026-12-30, task V10). ADR 0041 now proposes `HelloRequest.supports_live_cursors = 20` and `HelloResponse.supports_live_cursors = 27` and notes the implemented `supports_browse_connect = 19/26` occupancy.
+- **Status.** resolved (2026-12-30, task WIR010). ADR 0041 now proposes `HelloRequest.supports_live_cursors = 20` and `HelloResponse.supports_live_cursors = 27` and notes the implemented `supports_browse_connect = 19/26` occupancy.
 
-### V11 — low — `V-PARITY` — `code-path` — resolved
+### WIR011 — low — `V-PARITY` — `code-path` — resolved
 
 - **Evidence.** `samples/rust-sample/src/backend/csv_backend.rs:723-725,784-789,813`;
   `samples/csharp-sample/src/Controller/RequestRouter.cs:130-313`;
@@ -295,7 +295,7 @@ roles. The two stage snapshots (`docs/wire/wire-map.md` and
 - **Smallest proposed fix.** Thread `max_bytes` into the sample page builders
   and stop at the encoded page length (or document the samples as row-only).
 - **Scope.** One reviewable PR (three samples).
-- **Status.** resolved (2026-12-30, task V11). The Rust, C#, and Java samples now bound each page by the encoded `Page` length as well as `max_rows`, matching the mock (`max_bytes = 0` disables the byte stop; one row is always returned).
+- **Status.** resolved (2026-12-30, task WIR011). The Rust, C#, and Java samples now bound each page by the encoded `Page` length as well as `max_rows`, matching the mock (`max_bytes = 0` disables the byte stop; one row is always returned).
 
 ## Disputed — human decision required
 
@@ -320,8 +320,8 @@ Cold-read candidates refuted in code (full list in `docs/wire/wire-review.md`):
   (`proto/connection.proto:45,70`): both varint wire type 0; no negative
   advertisement values.
 - `schema_compat.rs` does not require reserving a removed base field: guard gap
-  noted in V1; test change out of scope.
-- `proto/service.proto` stale pipe comment: included in V6.
+  noted in WIR001; test change out of scope.
+- `proto/service.proto` stale pipe comment: included in WIR006.
 - `wire-protocol.md:138-140` mock/Java declare nothing: mock default empty
   (`test-harness/src/bin/mock_sidecar/mod.rs:4706`); Java none.
 - `wire-protocol.md:171-174` schema guard skip: documented; CI sets
@@ -334,7 +334,7 @@ Cold-read candidates refuted in code (full list in `docs/wire/wire-review.md`):
   host always sends 1.
 - Rust Router `supports_browse_connect=false`: capability-gated; host returns
   `HYC00`; mock is browse-capable.
-- `EnumerateResponse` no diagnostics: included in V7.
+- `EnumerateResponse` no diagnostics: included in WIR007.
 - `BrowseConnectResponse.diagnostics` host consumer: verified
   `sdk/src/odbc/connect.rs:341-345`.
 
@@ -366,15 +366,15 @@ Cold-read candidates refuted in code (full list in `docs/wire/wire-review.md`):
 
 Ranked by compatibility risk:
 
-1. **V1** — reserve removed proto field 3 before any future reuse.
-2. **V2** — complete the server SDK reply-shape table (host-visible SQLSTATE
+1. **WIR001** — reserve removed proto field 3 before any future reuse.
+2. **WIR002** — complete the server SDK reply-shape table (host-visible SQLSTATE
    mapping on browse/auth error paths).
-3. **V3** — align C#/Java/mock cancel replies with ADR 0002.
-4. **V4** — add the one-data-request busy rule and late release to C#/Java.
-5. **V10** — fix the ADR 0041 field-number collision before implementation.
-6. **V11** — honor `max_bytes` in the three sample sidecars.
-7. **V5** — return `HYC00` for unhandled `GetTypeInfo`/`Bulk` in C#/Java.
-8. **V6**, **V7**, **V8**, **V9** — wire-rule and proto-comment drift.
+3. **WIR003** — align C#/Java/mock cancel replies with ADR 0002.
+4. **WIR004** — add the one-data-request busy rule and late release to C#/Java.
+5. **WIR010** — fix the ADR 0041 field-number collision before implementation.
+6. **WIR011** — honor `max_bytes` in the three sample sidecars.
+7. **WIR005** — return `HYC00` for unhandled `GetTypeInfo`/`Bulk` in C#/Java.
+8. **WIR006**, **WIR007**, **WIR008**, **WIR009** — wire-rule and proto-comment drift.
 
 ## Queue handoff
 
@@ -384,17 +384,17 @@ is one area, one PR, with a non-empty `touches`. Never queue a disputed
 finding, a protocol/ADR change, a baseline refresh, or a finding that touches
 `.claude/`.
 
-- Queueable code findings: **V2, V3, V4, V5, V11**.
-- Not queued: **V1** (proto change), **V10** (ADR change), **V6–V9**
+- Queueable code findings: **WIR002, WIR003, WIR004, WIR005, WIR011**.
+- Not queued: **WIR001** (proto change), **WIR010** (ADR change), **WIR006–WIR009**
   (`.claude/rules/` edits).
 
 ## Cumulative rule
 
 This ledger is append-only. A repeated or scheduled run must merge, not
-replace. Re-verify every prior `V` ID, mark it `fixed` only with evidence, and
-never renumber, reuse, or delete an ID. New findings continue the `V` numbering
+replace. Re-verify every prior `WIR` ID, mark it `fixed` only with evidence, and
+never renumber, reuse, or delete an ID. New findings continue the `WIR` numbering
 from the highest ID in this file.
 
 Run the audit with `.\scripts\audit.ps1 -Kind wire-protocol` or
 `/wire-protocol-audit`. The guard is
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/wire/agreed-findings.md -Prefix V -BaselineRef HEAD`.
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/wire/agreed-findings.md -Prefix WIR -BaselineRef HEAD`.

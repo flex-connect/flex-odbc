@@ -11,7 +11,7 @@ it is what turns two generated snapshots into verdicts on the canonical items.
 
 The deterministic scan (`tools/backlog-dashboard/backlog_scan.py`) runs before
 stage 1 and writes `.local/queue/backlog-scan.json`. Read it first: it lists
-every open DEF, its linked tasks, and mechanical findings (stale links,
+every open item, its linked tasks, and mechanical findings (stale links,
 duplicate ids). The scan is evidence, not a verdict.
 
 The canonical store is `docs/tracking/items/<YYYY-MM>/<id>.md`; the model and field
@@ -89,9 +89,9 @@ yourself (this is architect work, not an agent output).
    - `updated`: the audit date.
    - Keep the body's `- Task:` and `- PR:` bullets; they are the durable links.
    - New grooming findings (duplicate id, queue hygiene,
-     and so on) become new
-     `G<n>` items with `kind: grooming`, the next unused id, and a body with
-     `- Evidence:` and `- Smallest action:`.
+     and so on) become new items in their category with `kind: grooming`, the
+     next unused number in that category, and a body with `- Evidence:` and
+     `- Smallest action:`.
    - Do not put `|` inside a frontmatter value.
 6. Apply the edits the verdicts require, within the write surface only:
    - `resolved` / `wontfix`: set `state`, update `status_text` (for example
@@ -100,7 +100,7 @@ yourself (this is architect work, not an agent output).
    - actionable `open`: add the task with `scripts/queue-control.ps1 -AddTask`
      (add-only, under `.local/audit-queue/`), then add or update the item's
      `- Task: <id>` bullet to match.
-   - `G` findings: fix the item when the fix is mechanical and inside
+   - Grooming findings: fix the item when the fix is mechanical and inside
      the write surface; otherwise record the action.
    - Run `.\scripts\update-tracking.ps1` to regenerate `docs/tracking/items.csv`.
 7. Commit the item edits and the regenerated views on the current audit branch,
@@ -113,12 +113,12 @@ yourself (this is architect work, not an agent output).
 
 ## Cumulative store (repeated and scheduled runs)
 
-`docs/tracking/items/` is cumulative, keyed by DEF id and `G<n>`. A repeated or
+`docs/tracking/items/` is cumulative, keyed by category-code id. A repeated or
 scheduled run must merge, not replace.
 
 Before writing:
 
-1. Read the committed items and collect every DEF id and `G<n>` with its state,
+1. Read the committed items and collect every item id with its state,
    Priority, Effort, and evidence.
 2. Re-verify every prior verdict against the current tree, using the
    evaluator's **Prior verdicts** section as the first pass and spot-checking
@@ -127,7 +127,7 @@ Before writing:
    If it still reproduces, carry it forward with refreshed evidence. If it no
    longer reproduces and no fix is visible, keep the id and record the check
    you ran.
-3. Add this run's new grooming findings with the next unused `G` ids.
+3. Add this run's new grooming findings with the next unused number in their category.
 4. Never renumber, reuse, or delete an id. A prior item stays in the store with
    its state updated.
 

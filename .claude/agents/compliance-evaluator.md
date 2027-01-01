@@ -63,8 +63,8 @@ Verify each candidate against the reference:
 
 Assign every finding:
 
-- an ID (`C5`, `C6`, ...; never `C4`, which is the historical intake group
-  token), severity (high/medium/low), and category (`C-HANDLE`, `C-DIAG`,
+- an ID (`CMP025`, `CMP026`, ...; the 2026-12-16 intake is `CMP001`–
+  `CMP024`), severity (high/medium/low), and category (`C-HANDLE`, `C-DIAG`,
   `C-BUFFER`, `C-FETCH`, `C-INFO`, `C-SQL`);
 - one evidence status: `reference-conflict`, `reference-silent`,
   `capture-deviation`, or `unverified`;
@@ -75,9 +75,9 @@ A high or medium finding is never withdrawn or rejected by you. If a point
 cannot be settled, record it as **Disputed — human decision required** with
 both sides' evidence and the exact question for the human.
 
-Deduplicate against the other ledgers: if the architecture (`F`), memory (`M`),
-security (`S`), or wire (`V`) ledger already owns the concern, record it as
-`Owned by <ledger> <ID>` and do not mint a duplicate `C` ID.
+Deduplicate against the other ledgers: if the architecture (`ARC`), memory (`MEM`),
+security (`SEC`), or wire (`WIR`) ledger already owns the concern, record it as
+`Owned by <ledger> <ID>` and do not mint a duplicate `CMP` ID.
 
 Prior findings: read the committed `docs/audits/compliance/agreed-findings.md` before
 evaluating. Re-verify every finding it records and report each in a **Prior
@@ -85,8 +85,8 @@ findings** section: ID, prior status, current status (`fixed` with evidence,
 `still open` with refreshed `file:line`, or `not-reproduced` with the check you
 ran), and whether the prior evidence still holds. Never renumber, reuse, or
 silently drop a prior finding ID; a high or medium finding you can no longer
-reproduce is `not-reproduced`, not withdrawn. New findings continue the `C`
-numbering from the highest ID in the deliverable, starting at `C5`.
+reproduce is `not-reproduced`, not withdrawn. New findings continue the `CMP`
+numbering from the highest number in the deliverable.
 
 Do not restate the map. Do not propose changing tests, specs, baselines,
 configuration, or policy. Do not propose a multi-PR rewrite.

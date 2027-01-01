@@ -1,6 +1,6 @@
 # Workflow audit — agreed findings
 
-Cumulative ledger of workflow-audit findings (`W` IDs). The audit compares the
+Cumulative ledger of workflow-audit findings (`WFL` IDs). The audit compares the
 human-facing workflow documents (`docs/ai-assisted-development.md`,
 `docs/queue-lanes.md`, `docs/queue-progress.md`, `CLAUDE.md`, and the agent
 definitions) with the queue code and its self-tests in both directions. The
@@ -20,21 +20,21 @@ roles, opened by the operator.
   start)
 - Inputs: `docs/workflow/workflow-map.md` (stage-1 cartographer, 277 lines)
   and `docs/workflow/workflow-review.md` (stage-2 evaluator: 5 medium, 7 low
-  new; prior W1–W10 re-verified)
-- Reconciliation: one counter-round — the cartographer re-verified W11–W22 and
+  new; prior WFL001–WFL010 re-verified)
+- Reconciliation: one counter-round — the cartographer re-verified WFL011–WFL022 and
   accepted all twelve with line corrections; there were no disputes, so no
   evaluator rebuttal and no second round were needed
 - Counts: **12 accepted, 0 rejected, 0 disputed, 0 withdrawn** (12 new this
   run)
-- Cumulative: **0 carried open (W9 closed 2026-12-30 by task W9), 8 closed
-  this run (W1–W6, W8, W10; W5 closed with residual tracked as W9/W21), 12 new
-  (W11–W22), 0 disputed; W7 closed 2026-12-30 by task W7**
-- Prior G7 intake re-verified: G7-22, G7-1, G7-23 still open (see Grok review
+- Cumulative: **0 carried open (WFL009 closed 2026-12-30 by task WFL009), 8 closed
+  this run (WFL001–WFL006, WFL008, WFL010; WFL005 closed with residual tracked as WFL009/WFL021), 12 new
+  (WFL011–WFL022), 0 disputed; WFL007 closed 2026-12-30 by task WFL007**
+- Prior G7 intake re-verified: WFL056, WFL049, WFL057 still open (see Grok review
   intake)
 - Grok review reconciliation (2026-12-27): `.local/grok-reviews/07-agentic-ai-workflow-review.md`
   (Pass 7 re-run, reviewed `e8b723e2`) diffed by substance; 15 matched, 9
-  Grok-only added as W23–W31 (1 high, 2 medium, 6 low; 8 open, 1 fixed at
-  HEAD), 20 ours-only W findings; see the reconciliation section at the end
+  Grok-only added as WFL023–WFL031 (1 high, 2 medium, 6 low; 8 open, 1 fixed at
+  HEAD), 20 ours-only WFL findings; see the reconciliation section at the end
 
 This is run 2 of the workflow audit. The queue code and its self-tests were
 treated as the authority; this run changed no source, tests, specs, baselines,
@@ -49,7 +49,7 @@ through the normal roles; this task does not queue follow-ups.
 - Inputs: `docs/workflow/workflow-map.md` (stage-1 cartographer, 225 lines)
   and `docs/workflow/workflow-review.md` (stage-2 evaluator: 0 high, 5 medium,
   5 low)
-- Reconciliation: one counter-round — the cartographer re-verified W1–W10 and
+- Reconciliation: one counter-round — the cartographer re-verified WFL001–WFL010 and
   accepted all ten with line corrections; there were no disputes, so no
   evaluator rebuttal and no second round were needed
 - Counts: **10 accepted, 0 rejected, 0 disputed, 0 withdrawn** (10 new this
@@ -57,7 +57,7 @@ through the normal roles; this task does not queue follow-ups.
 - Intake (task `7-workflow-findings-intake-20261214`): every open finding was
   re-verified against `origin/main` (`856bb527`). **9 queued, 1 not queued**
   (0 not-reproduced, 0 decision). Each `Queued as` line names the task, branch,
-  and lane; W5 is operator-applied because its fix touches `.claude/`.
+  and lane; WFL005 is operator-applied because its fix touches `.claude/`.
 
 This is run 1 of the workflow audit. The queue code and its self-tests were
 treated as the authority; this run changed no source, tests, specs, baselines,
@@ -69,41 +69,41 @@ through the normal roles; this task does not queue follow-ups (the dependent
 
 | ID | Sev | Category | One line | Owning area |
 |---|---|---|---|---|
-| W1 | medium | trust boundary | the normal-mode architect is launched with an empty runner-side denylist | runner launch (`scripts/queue-runner.ps1`) |
-| W2 | medium | log/status mapping | 15 s / 30 s poll and the `[HH:mm:ss]` log line are stale; code is 10 s log4j | `docs/queue-progress.md`, `docs/queue-lanes.md` |
-| W3 | medium | documented rule unenforced | `repair` requires a clean merge and a failing merged tree, but the refusal checks neither | triage repair (`Get-ArchitectRepairRefusal`) |
-| W4 | medium | denylist gap | documented `git rebase`/`git merge` (and branch-rewrite) denials are missing from `--disallowedTools` | conflict-repair / PR-follow-up launch |
-| W5 | medium | stale command surface | coder/queue docs name `queue-runner -Checkpoint`/`-Unblock` and `queue-planner.ps1`, which do not exist | agent files, `.claude/commands/queue.md`, docs |
-| W6 | low | guard missing | `-Unblock` reopens a `done` task or clears a live `claimed` task | `scripts/queue-control.ps1` |
-| W7 | low | log/event completeness | one emitted event is undocumented, one documented event has no producer, and `blocked` producers are misattributed | event table + runner writers |
-| W8 | low | docs omission | the §10.2 validating-command list omits `-SelfTestRebalance` | `docs/ai-assisted-development.md` |
-| W9 | low | staging-record drift | the pending `.claude/` apply-record's "before" anchors are stale | `docs/agent-changes/queue-checkpoint-command.md` |
-| W10 | low | code inconsistency | the `tooling` refusal is not negation-aware, unlike `repair` | `Get-ToolingRepairRefusal` |
-| W11 | medium | role boundary | §4.1 names `block-reviewer-writes.mjs` and `second-family-reviewer` as applied; neither exists | `.claude/` hooks/agents, `docs/ai-assisted-development.md` |
-| W12 | medium | trust boundary | conflict-repair brief carries raw task JSON, bypassing `Remove-CredentialText` | `scripts/queue-runner/briefs.ps1` |
-| W13 | medium | budget / gate mapping | `Get-TriageGatePlan` docs-only mirror omits `CLAUDE.md` | `scripts/queue-runner/triage.ps1` |
-| W14 | medium | role boundary | `Get-PrFollowUpDeniedTools` misses `MultiEdit`/`NotebookEdit` and `git worktree` | `scripts/queue-runner/briefs.ps1` |
-| W15 | medium | documented mechanism absent | `Wait-ForChecks` has no general failed-run rerun | `scripts/queue-runner/delivery.ps1`, `docs/ai-assisted-development.md` |
-| W16 | low | status mapping | `Get-TaskDisplayState` shows `blocked (triaging)` for settled retry-exhausted/refused | `scripts/queue-runner/task-state.ps1` |
-| W17 | low | log/status mapping | `Get-EventLogFields` missing mappings for four events | `scripts/queue-runner/task-state.ps1` |
-| W18 | low | log format | `queue-progress.md` log example pads the stage; `Format-LogLine` pads only the actor | `docs/queue-progress.md`, `scripts/queue-runner/queue-store.ps1` |
-| W19 | low | guard documentation | `Test-ReviewerTreeUnchanged` accepts `operator-fixed`; `queue-lanes.md` documents only `triage-fix`/`review-fix-done` | `docs/queue-lanes.md` |
-| W20 | low | agent file vs code | `task-architect.md` follow-up says recovery; code routes to the architect repair brief | `.claude/agents/task-architect.md` |
-| W21 | low | stale statement | `queue-lanes.md:1518-1527` stale staging text | `docs/queue-lanes.md` |
-| W22 | low | role boundary | `Get-TriageFixRefusal` does not forbid the CodeQL dismissal policy | `scripts/queue-runner/triage.ps1` |
-| W23 | high | staging / doc lint | workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift | `docs/agent-changes/`, `scripts/check-agent-docs.ps1` |
-| W24 | medium | stale rule content | loaded ODBC rule was stale for `SQL_ATTR_MAX_LENGTH` and async (fixed by the rules split) | `.claude/rules/odbc-attributes.md`, `.claude/rules/wire-capabilities.md` |
-| W25 | medium | trust boundary | risky-path list for the second-family trigger misses security paths | `docs/ai-assisted-development.md`, `docs/agent-changes/second-family-reviewer.md` |
-| W26 | low | merge policy | CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1` | `.github/CODEOWNERS` |
-| W27 | low | docs drift | `CONTRIBUTING.md` tells contributors to use `.worktrees/lane<N>` | `CONTRIBUTING.md` |
-| W28 | low | docs drift | `CLAUDE.md` clippy command omits `--exclude flex-odbc-perf` | `CLAUDE.md`, `scripts/gate.ps1` |
-| W29 | low | docs drift | PR template and `task-reviewer.md` still say record deferrals in `docs/deferred.md` | `.github/PULL_REQUEST_TEMPLATE.md`, `.claude/agents/task-reviewer.md` |
-| W30 | low | guard gap | `Test-ReviewerTreeUnchanged` returns OK without checking working-tree status after a recorded fix | `scripts/queue-runner/delivery.ps1` |
-| W31 | low | lint coverage | `fuzz`, `installer/custom-action`, and `tools/dm-proxy` are outside the workspace lints | `Cargo.toml`, `installer/custom-action/Cargo.toml`, `tools/dm-proxy/Cargo.toml` |
+| WFL001 | medium | trust boundary | the normal-mode architect is launched with an empty runner-side denylist | runner launch (`scripts/queue-runner.ps1`) |
+| WFL002 | medium | log/status mapping | 15 s / 30 s poll and the `[HH:mm:ss]` log line are stale; code is 10 s log4j | `docs/queue-progress.md`, `docs/queue-lanes.md` |
+| WFL003 | medium | documented rule unenforced | `repair` requires a clean merge and a failing merged tree, but the refusal checks neither | triage repair (`Get-ArchitectRepairRefusal`) |
+| WFL004 | medium | denylist gap | documented `git rebase`/`git merge` (and branch-rewrite) denials are missing from `--disallowedTools` | conflict-repair / PR-follow-up launch |
+| WFL005 | medium | stale command surface | coder/queue docs name `queue-runner -Checkpoint`/`-Unblock` and `queue-planner.ps1`, which do not exist | agent files, `.claude/commands/queue.md`, docs |
+| WFL006 | low | guard missing | `-Unblock` reopens a `done` task or clears a live `claimed` task | `scripts/queue-control.ps1` |
+| WFL007 | low | log/event completeness | one emitted event is undocumented, one documented event has no producer, and `blocked` producers are misattributed | event table + runner writers |
+| WFL008 | low | docs omission | the §10.2 validating-command list omits `-SelfTestRebalance` | `docs/ai-assisted-development.md` |
+| WFL009 | low | staging-record drift | the pending `.claude/` apply-record's "before" anchors are stale | `docs/agent-changes/queue-checkpoint-command.md` |
+| WFL010 | low | code inconsistency | the `tooling` refusal is not negation-aware, unlike `repair` | `Get-ToolingRepairRefusal` |
+| WFL011 | medium | role boundary | §4.1 names `block-reviewer-writes.mjs` and `second-family-reviewer` as applied; neither exists | `.claude/` hooks/agents, `docs/ai-assisted-development.md` |
+| WFL012 | medium | trust boundary | conflict-repair brief carries raw task JSON, bypassing `Remove-CredentialText` | `scripts/queue-runner/briefs.ps1` |
+| WFL013 | medium | budget / gate mapping | `Get-TriageGatePlan` docs-only mirror omits `CLAUDE.md` | `scripts/queue-runner/triage.ps1` |
+| WFL014 | medium | role boundary | `Get-PrFollowUpDeniedTools` misses `MultiEdit`/`NotebookEdit` and `git worktree` | `scripts/queue-runner/briefs.ps1` |
+| WFL015 | medium | documented mechanism absent | `Wait-ForChecks` has no general failed-run rerun | `scripts/queue-runner/delivery.ps1`, `docs/ai-assisted-development.md` |
+| WFL016 | low | status mapping | `Get-TaskDisplayState` shows `blocked (triaging)` for settled retry-exhausted/refused | `scripts/queue-runner/task-state.ps1` |
+| WFL017 | low | log/status mapping | `Get-EventLogFields` missing mappings for four events | `scripts/queue-runner/task-state.ps1` |
+| WFL018 | low | log format | `queue-progress.md` log example pads the stage; `Format-LogLine` pads only the actor | `docs/queue-progress.md`, `scripts/queue-runner/queue-store.ps1` |
+| WFL019 | low | guard documentation | `Test-ReviewerTreeUnchanged` accepts `operator-fixed`; `queue-lanes.md` documents only `triage-fix`/`review-fix-done` | `docs/queue-lanes.md` |
+| WFL020 | low | agent file vs code | `task-architect.md` follow-up says recovery; code routes to the architect repair brief | `.claude/agents/task-architect.md` |
+| WFL021 | low | stale statement | `queue-lanes.md:1518-1527` stale staging text | `docs/queue-lanes.md` |
+| WFL022 | low | role boundary | `Get-TriageFixRefusal` does not forbid the CodeQL dismissal policy | `scripts/queue-runner/triage.ps1` |
+| WFL023 | high | staging / doc lint | workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift | `docs/agent-changes/`, `scripts/check-agent-docs.ps1` |
+| WFL024 | medium | stale rule content | loaded ODBC rule was stale for `SQL_ATTR_MAX_LENGTH` and async (fixed by the rules split) | `.claude/rules/odbc-attributes.md`, `.claude/rules/wire-capabilities.md` |
+| WFL025 | medium | trust boundary | risky-path list for the second-family trigger misses security paths | `docs/ai-assisted-development.md`, `docs/agent-changes/second-family-reviewer.md` |
+| WFL026 | low | merge policy | CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1` | `.github/CODEOWNERS` |
+| WFL027 | low | docs drift | `CONTRIBUTING.md` tells contributors to use `.worktrees/lane<N>` | `CONTRIBUTING.md` |
+| WFL028 | low | docs drift | `CLAUDE.md` clippy command omits `--exclude flex-odbc-perf` | `CLAUDE.md`, `scripts/gate.ps1` |
+| WFL029 | low | docs drift | PR template and `task-reviewer.md` still say record deferrals in `docs/deferred.md` | `.github/PULL_REQUEST_TEMPLATE.md`, `.claude/agents/task-reviewer.md` |
+| WFL030 | low | guard gap | `Test-ReviewerTreeUnchanged` returns OK without checking working-tree status after a recorded fix | `scripts/queue-runner/delivery.ps1` |
+| WFL031 | low | lint coverage | `fuzz`, `installer/custom-action`, and `tools/dm-proxy` are outside the workspace lints | `Cargo.toml`, `installer/custom-action/Cargo.toml`, `tools/dm-proxy/Cargo.toml` |
 
 ## Findings
 
-### W1 — medium — normal-mode architect launched with an empty denylist
+### WFL001 — medium — normal-mode architect launched with an empty denylist
 
 - Evidence: `scripts/queue-runner.ps1:7772` passes `@()` as the
   `DisallowedTools` argument for a normal task run, and `Invoke-Claude:1425-1428`
@@ -129,7 +129,7 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Queued as: `wf-w1-normal-mode-denylist` (branch `fix/normal-mode-denylist`,
   lane 1).
 
-### W2 — medium — stale poll interval and log line
+### WFL002 — medium — stale poll interval and log line
 
 - Evidence: `docs/queue-progress.md:190-192` says `Invoke-Claude` re-reads every
   15 seconds and prints `[HH:mm:ss] <event> - <detail>`; `:470` repeats the
@@ -152,7 +152,7 @@ through the normal roles; this task does not queue follow-ups (the dependent
   `scripts/queue-runner.ps1:776-801`; stale 15/30 s and `[HH:mm:ss]` absent).
 - Queued as: `wf-w2-poll-log-docs` (branch `feat/poll-log-docs`, lane 2).
 
-### W3 — medium — `repair` preconditions are documented but not enforced
+### WFL003 — medium — `repair` preconditions are documented but not enforced
 
 - Evidence: `docs/queue-lanes.md:802-805` says a `repair` verdict is "Allowed
   only when the task is blocked at `reviewed` or `pr_open`, its branch merges
@@ -179,7 +179,7 @@ through the normal roles; this task does not queue follow-ups (the dependent
   lane 1); the task enforces a machine-checkable failure signal and reconciles
   the doc sentence.
 
-### W4 — medium — documented denylist entries missing from `--disallowedTools`
+### WFL004 — medium — documented denylist entries missing from `--disallowedTools`
 
 - Evidence: `docs/queue-lanes.md:566-567` states the rule that `git rebase`,
   `git merge`, `git reset`, and `git push` are denied; `:722-723` says the
@@ -205,7 +205,7 @@ through the normal roles; this task does not queue follow-ups (the dependent
   `fix/denylist-rewrite-entries`, lane 1); the task takes the code-enforcement
   option.
 
-### W5 — medium — stale command surfaces name switches and scripts the tree lacks
+### WFL005 — medium — stale command surfaces name switches and scripts the tree lacks
 
 - Evidence: `.claude/agents/task-coder.md:40,47` tells the coder to run
   `.\scripts\queue-runner.ps1 -Checkpoint ...`; `.claude/commands/queue.md:16,19`
@@ -233,12 +233,12 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Status: fixed in `.claude/` (run 2 re-verified: `.claude/` has no
   `queue-runner.ps1 -Checkpoint`/`-Unblock`/`-AddTask` or `queue-planner.ps1`;
   `.claude/agents/queue-proposer.md` exists; `docs/ai-assisted-development.md:539`
-  shows `/queue next <lane>`). Residual stale staging text was tracked as W9
-  (closed 2026-12-30, task W9).
+  shows `/queue next <lane>`). Residual stale staging text was tracked as WFL009
+  (closed 2026-12-30, task WFL009).
 - Not queued - operator-applied: the fix touches `.claude/`, which a lane
   cannot write, and the finding cannot be split. Exact edits:
   - Applied the record `docs/agent-changes/queue-checkpoint-command.md`
-    (2026-12-24; anchors refreshed by task W9, 2026-12-30). It retargets
+    (2026-12-24; anchors refreshed by task WFL009, 2026-12-30). It retargets
     `task-coder.md`, `task-architect.md`, and `queue.md` at
     `queue-control.ps1`/`queue-proposer.ps1`, and fixes `queue.md`'s
     `queue-planner.ps1` and `queue-runner.ps1 -Unblock` lines.
@@ -249,12 +249,12 @@ through the normal roles; this task does not queue follow-ups (the dependent
     which is the direction `scripts/queue-proposer.ps1:7,358` already names. Do
     not repoint the script at `queue-planner.md`.
   - Order: the record and the two in-repo edits were applied in one operator
-    change (2026-12-24); W9 refreshed the record's anchors (2026-12-30).
+    change (2026-12-24); WFL009 refreshed the record's anchors (2026-12-30).
 - Grok cross-reference (2026-12-27): Grok 2026-12-24 M1 (matched; fixed at
   HEAD — `queue.md` and `task-coder.md` now name `queue-proposer.ps1` and
   `queue-control.ps1`; Grok reviewed `e8b723e2` before the fix).
 
-### W6 — low — `-Unblock` has no status or claim guard
+### WFL006 — low — `-Unblock` has no status or claim guard
 
 - Evidence: `docs/queue-lanes.md:307-308` describes `-Unblock` as "Retry a
   blocked task"; `docs/queue-progress.md:172-180` says only `-Unblock` returns
@@ -276,7 +276,7 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Queued as: `wf-w6-unblock-status-guard` (branch
   `fix/unblock-status-guard`, lane 1).
 
-### W7 — low — event table incomplete and a documented event has no writer
+### WFL007 — low — event table incomplete and a documented event has no writer
 
 - Evidence: `docs/queue-progress.md:67-105` and `docs/queue-lanes.md:867-870`.
   `pr-conflict-unverified` is emitted at `scripts/queue-runner.ps1:3527` but is
@@ -295,7 +295,7 @@ through the normal roles; this task does not queue follow-ups (the dependent
   or remove it from `docs/queue-lanes.md:867-870`.
 - Scope: one PR (event-table docs, plus an emit-or-remove decision in
   `scripts/queue-runner.ps1` if chosen).
-- Status: fixed (2026-12-30, task W7): `docs/queue-progress.md` adds the
+- Status: fixed (2026-12-30, task WFL007): `docs/queue-progress.md` adds the
   `sub-item-excluded` row (queue-control `-ExcludeSubItem`, operator/ready),
   the `implemented`/`reviewed` rows (architect `-Checkpoint` stage
   transitions), and the `codeowners-merge-refused`, `fixture-freeze-blocked`,
@@ -305,11 +305,11 @@ through the normal roles; this task does not queue follow-ups (the dependent
   reclaim, `Set-TaskFailure`, and the delivery failure path).
   `docs/queue-lanes.md` notes the legacy `runner-reloaded` boundary in the
   identical-delivery guard. No code change.
-- Queued as: task W7 (branch `feat/w7-event-table-residual`, lane 2); the task
+- Queued as: task WFL007 (branch `feat/w7-event-table-residual`, lane 2); the task
   chooses the docs-only reconcile (remove the writerless event) rather than
   adding a code writer.
 
-### W8 — low — §10.2 validating-command list omits `-SelfTestRebalance`
+### WFL008 — low — §10.2 validating-command list omits `-SelfTestRebalance`
 
 - Evidence: `docs/ai-assisted-development.md:524-533` lists the validating
   commands but omits `-SelfTestRebalance`; the switch exists at
@@ -323,7 +323,7 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Queued as: `wf-w8-selftest-rebalance-docs` (branch
   `feat/selftest-rebalance-docs`, lane 2).
 
-### W9 — low — the pending `.claude/` apply-record is itself stale
+### WFL009 — low — the pending `.claude/` apply-record is itself stale
 
 - Evidence: `docs/agent-changes/queue-checkpoint-command.md:96-109` (§2b) gives
   a "before" block for `.claude/agents/task-architect.md:70-71`, but that range
@@ -337,19 +337,19 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Smallest fix: refresh the "before" blocks and line anchors in the record when
   the operator applies it.
 - Scope: one docs-only PR (`docs/agent-changes/queue-checkpoint-command.md`).
-- Status: fixed (2026-12-30, task W9): the record is marked applied 2026-12-24
+- Status: fixed (2026-12-30, task WFL009): the record is marked applied 2026-12-24
   (PR #966, `f0b016e1`); §1, §2b, §3, and §4/§4b are marked already applied
   with refreshed anchors and current-tree text; `queue-proposer-agent.md` is
   marked applied.
-- Queued as: task W9 (branch `feat/w9-agent-changes-anchors-refresh`, lane 2).
-- Resolved (2026-12-30, task W9): `docs/agent-changes/queue-checkpoint-command.md`
+- Queued as: task WFL009 (branch `feat/w9-agent-changes-anchors-refresh`, lane 2).
+- Resolved (2026-12-30, task WFL009): `docs/agent-changes/queue-checkpoint-command.md`
   marks all sections applied with current anchors (`task-coder.md:40-43`,
   `task-architect.md:24-36` and `:91-95`, `queue.md:5-14` and `:18-33`,
   `document-audit/SKILL.md:151-154` and `:155-156`);
   `docs/agent-changes/queue-proposer-agent.md` is marked applied 2026-12-24.
   No code change.
 
-### W10 — low — `tooling` refusal is not negation-aware, unlike `repair`
+### WFL010 — low — `tooling` refusal is not negation-aware, unlike `repair`
 
 - Evidence: `docs/queue-lanes.md:822-825` promises negation-aware marker
   matching for `repair`; the `tooling` bullet (`:838-844`) is silent.
@@ -368,7 +368,7 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Queued as: `wf-w10-tooling-negation-aware` (branch
   `fix/tooling-negation-aware`, lane 1).
 
-### W11 — medium — §4.1 names `block-reviewer-writes.mjs` and `second-family-reviewer` as applied; neither exists
+### WFL011 — medium — §4.1 names `block-reviewer-writes.mjs` and `second-family-reviewer` as applied; neither exists
 
 - Evidence: `docs/ai-assisted-development.md:344-345` ("writes denied by the
   `block-reviewer-writes.mjs` hook"), `:86` (`second-family-reviewer` row),
@@ -385,16 +385,16 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Smallest fix: reword §4.1 to say the hook and `second-family-reviewer` are
   pending the operator-applied drafts, or apply the drafts.
 - Scope: one docs-only PR (or operator-applied `.claude/` drafts).
-- Status: fixed (2026-12-30, task W11): `docs/ai-assisted-development.md`
+- Status: fixed (2026-12-30, task WFL011): `docs/ai-assisted-development.md`
   §3/§3.1/§4.1 describe the `block-reviewer-writes.mjs` hook and
   `second-family-reviewer` as pending the operator-applied drafts; the
   risky-diff trigger is `scripts/check-risky-diff.ps1` with `-SelfTest`.
-  Related prior: G7-22, G7-1.
+  Related prior: WFL056, WFL049.
 - Grok cross-reference (2026-12-27): Grok 2026-12-24 H1 and M7 (matched; no
   `second-family-reviewer` or `block-reviewer-writes.mjs` in the tree; the
   reviewer and PR-watcher still have write-capable shells).
 
-### W12 — medium — conflict-repair brief carries raw task JSON, bypassing `Remove-CredentialText`
+### WFL012 — medium — conflict-repair brief carries raw task JSON, bypassing `Remove-CredentialText`
 
 - Evidence: `docs/ai-assisted-development.md:675` ("`Remove-CredentialText`
   scrubs keys, tokens, passwords, JWTs, and URL userinfo from errors, progress
@@ -405,11 +405,11 @@ through the normal roles; this task does not queue follow-ups (the dependent
   brief unscrubbed.
 - Smallest fix: use `Get-TaskCompact $Task` at `briefs.ps1:383`.
 - Scope: one PR in `scripts/queue-runner/briefs.ps1` plus a self-test.
-- Status: fixed (2026-12-30, task W12): `Build-ArchitectConflictRepairBrief`
+- Status: fixed (2026-12-30, task WFL012): `Build-ArchitectConflictRepairBrief`
   uses `Get-TaskCompact $Task`; self-test `repair-brief-credentials` in
   `scripts/queue-runner/selftest.ps1`.
 
-### W13 — medium — `Get-TriageGatePlan` docs-only mirror omits `CLAUDE.md`
+### WFL013 — medium — `Get-TriageGatePlan` docs-only mirror omits `CLAUDE.md`
 
 - Evidence: `docs/ai-assisted-development.md:673` ("docs 5 minutes, Java sample
   12 minutes, otherwise the full D3 gate with 20"); `scripts/queue-runner/triage.ps1:555-568`
@@ -420,11 +420,11 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Smallest fix: add `$path -eq 'CLAUDE.md'` to the non-docs condition at
   `triage.ps1:560-561`.
 - Scope: one PR in `scripts/queue-runner/triage.ps1` plus a self-test.
-- Status: fixed (2026-12-30, task W13): `Get-TriageGatePlan` treats
+- Status: fixed (2026-12-30, task WFL013): `Get-TriageGatePlan` treats
   `CLAUDE.md` as non-docs; self-test assertions in `triage-gate-scope` in
   `scripts/queue-runner/selftest.ps1`.
 
-### W14 — medium — `Get-PrFollowUpDeniedTools` misses `MultiEdit`/`NotebookEdit` and `git worktree`
+### WFL014 — medium — `Get-PrFollowUpDeniedTools` misses `MultiEdit`/`NotebookEdit` and `git worktree`
 
 - Evidence: `docs/ai-assisted-development.md:340` (task-pr-watcher read-only);
   `scripts/queue-runner/briefs.ps1:501` ("Do not edit, commit, push, merge,
@@ -438,11 +438,11 @@ through the normal roles; this task does not queue follow-ups (the dependent
   `'Bash(git worktree:*)', 'PowerShell(git worktree:*)'` to
   `Get-PrFollowUpDeniedTools`.
 - Scope: one PR in `scripts/queue-runner/briefs.ps1` plus a self-test.
-- Status: fixed (2026-12-30, task W12): `Get-PrFollowUpDeniedTools` denies
+- Status: fixed (2026-12-30, task WFL012): `Get-PrFollowUpDeniedTools` denies
   `MultiEdit`, `NotebookEdit`, and `git worktree`; self-test assertions in
   `pr-followup-parsing` in `scripts/queue-runner/selftest.ps1`.
 
-### W15 — medium — `Wait-ForChecks` has no general failed-run rerun
+### WFL015 — medium — `Wait-ForChecks` has no general failed-run rerun
 
 - Evidence: `docs/ai-assisted-development.md:667` ("reruns a failed run a
   limited number of times"); `scripts/queue-runner/delivery.ps1:1706-1837` has
@@ -454,11 +454,11 @@ through the normal roles; this task does not queue follow-ups (the dependent
   that run once; otherwise waits within bounded budgets", or add a bounded
   rerun.
 - Scope: one docs-only PR (or one PR in `delivery.ps1` plus a self-test).
-- Status: fixed (2026-12-30, task W15): `docs/ai-assisted-development.md` §9
+- Status: fixed (2026-12-30, task WFL015): `docs/ai-assisted-development.md` §9
   CI-flake row now says the runner dismisses a CodeQL-only failure and reruns
   that run once, otherwise waits within bounded budgets; no code change.
 
-### W16 — low — `Get-TaskDisplayState` shows `blocked (triaging)` for settled retry-exhausted/refused
+### WFL016 — low — `Get-TaskDisplayState` shows `blocked (triaging)` for settled retry-exhausted/refused
 
 - Evidence: `docs/queue-lanes.md:395-398` ("`blocked (triaging)` ... while
   triage/recovery is still in progress"); `scripts/queue-runner/task-state.ps1:26-28,36`
@@ -470,12 +470,12 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Smallest fix: add `^triage retry (budget exhausted|refused)` to the operator
   match in `Get-TaskDisplayState:26-28` and `:36`, or document the display.
 - Scope: one PR in `scripts/queue-runner/task-state.ps1` plus a self-test.
-- Status: fixed (2026-12-30, task W16): `Get-TaskDisplayState` matches
+- Status: fixed (2026-12-30, task WFL016): `Get-TaskDisplayState` matches
   `^triage retry (budget exhausted|refused)` in both `last_error` and the
   trailing `triage` progress event; self-test assertions in `display-state` in
   `scripts/queue-runner/selftest.ps1`.
 
-### W17 — low — `Get-EventLogFields` missing mappings for four events
+### WFL017 — low — `Get-EventLogFields` missing mappings for four events
 
 - Evidence: `docs/queue-progress.md:54-58` ("The status is an action or state
   ... not a duplicate of the message"); events at `:126,136,139`;
@@ -490,12 +490,12 @@ through the normal roles; this task does not queue follow-ups (the dependent
   `triage-invalid` → triage/triage, `repair-no-fix` → runner/blocked,
   `sub-item-excluded` → operator/ready).
 - Scope: one PR in `scripts/queue-runner/task-state.ps1` plus a self-test.
-- Status: fixed (2026-12-30, task W16): `Get-EventLogFields` maps
+- Status: fixed (2026-12-30, task WFL016): `Get-EventLogFields` maps
   `pr-conflict-unverified` (runner/pr), `triage-invalid` (triage/triage),
   `repair-no-fix` (runner/blocked), and `sub-item-excluded` (operator/ready);
   self-test assertions in `log-format` in `scripts/queue-runner/selftest.ps1`.
 
-### W18 — low — `queue-progress.md` log example pads the stage; `Format-LogLine` pads only the actor
+### WFL018 — low — `queue-progress.md` log example pads the stage; `Format-LogLine` pads only the actor
 
 - Evidence: `docs/queue-progress.md:37,51` (`task      -`); `:33-34` says the
   actor column is padded; `scripts/queue-runner/queue-store.ps1:35-43`
@@ -506,11 +506,11 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Smallest fix: change the example lines to `task -` and the comment to "actor
   padded".
 - Scope: one docs-only PR (plus the comment in `queue-store.ps1`).
-- Status: fixed (2026-12-30, task W18): `docs/queue-progress.md` example lines
+- Status: fixed (2026-12-30, task WFL018): `docs/queue-progress.md` example lines
   now show `task -` and the `Format-LogLine` comment says only the actor is
   padded; no behavior change.
 
-### W19 — low — `Test-ReviewerTreeUnchanged` accepts `operator-fixed`; `queue-lanes.md` documents only `triage-fix`/`review-fix-done`
+### WFL019 — low — `Test-ReviewerTreeUnchanged` accepts `operator-fixed`; `queue-lanes.md` documents only `triage-fix`/`review-fix-done`
 
 - Evidence: `docs/queue-lanes.md:1082-1104`; `scripts/queue-runner/delivery.ps1:2063`
   (`$eventName -eq 'review-fix-done' -or $eventName -eq 'operator-fixed'`);
@@ -520,11 +520,11 @@ through the normal roles; this task does not queue follow-ups (the dependent
   exception.
 - Smallest fix: add the `operator-fixed` case to `queue-lanes.md:1082-1104`.
 - Scope: one docs-only PR.
-- Status: fixed (2026-12-30, task W19): `docs/queue-lanes.md` documents the
+- Status: fixed (2026-12-30, task WFL019): `docs/queue-lanes.md` documents the
   `operator-fixed` exception in `Test-ReviewerTreeUnchanged`; no behavior
   change.
 
-### W20 — low — `task-architect.md` follow-up says recovery; code routes to the architect repair brief
+### WFL020 — low — `task-architect.md` follow-up says recovery; code routes to the architect repair brief
 
 - Evidence: `.claude/agents/task-architect.md:164-168` ("The runner blocks the
   task and starts you again in recovery"); `scripts/queue-runner/delivery.ps1:2288-2307`
@@ -539,27 +539,27 @@ through the normal roles; this task does not queue follow-ups (the dependent
   Operator-applied (`.claude/`).
 - Scope: one operator-applied `.claude/` edit (or a `docs/agent-changes`
   record).
-- Status: fixed (2026-12-31, task W20):
+- Status: fixed (2026-12-31, task WFL020):
   `docs/agent-changes/task-architect-repair-brief.md` carries the exact
   operator-applied wording for `.claude/agents/task-architect.md:177-181`; no
   behavior change.
 
-### W21 — low — `queue-lanes.md:1518-1527` stale staging text
+### WFL021 — low — `queue-lanes.md:1518-1527` stale staging text
 
 - Evidence: `docs/queue-lanes.md:1518-1527` says
   `.claude/agents/queue-proposer.md` is "proposed" and the lane-next edits are
   pending; `.claude/agents/queue-proposer.md` exists;
   `.claude/commands/queue.md:29-31` has lane next; `docs/queue-progress.md:528-529`
   says applied 2026-12-24.
-- Problem: stale staging text; residual of W5.
+- Problem: stale staging text; residual of WFL005.
 - Smallest fix: update `queue-lanes.md:1518-1527` to say the proposer file is
   applied and only the remaining drafts are pending.
 - Scope: one docs-only PR.
-- Status: fixed (2026-12-30, task W19): `docs/queue-lanes.md` says the
+- Status: fixed (2026-12-30, task WFL019): `docs/queue-lanes.md` says the
   `queue-proposer.md` rename and the lane-next/checkpoint edits are applied and
   only the remaining drafts are pending; no behavior change.
 
-### W22 — low — `Get-TriageFixRefusal` does not forbid the CodeQL dismissal policy
+### WFL022 — low — `Get-TriageFixRefusal` does not forbid the CodeQL dismissal policy
 
 - Evidence: `.claude/agents/task-triage.md:18-19` ("Do not change ... the CodeQL
   dismissal policy"); `docs/ai-assisted-development.md:338` (task-triage denied
@@ -574,11 +574,11 @@ through the normal roles; this task does not queue follow-ups (the dependent
   `triage.ps1:216` and to the §4.1 task-triage row.
 - Scope: one PR in `scripts/queue-runner/triage.ps1` plus a self-test and the
   §4.1 row.
-- Status: fixed (2026-12-30, task W22): `docs/security-review.md` is in the
+- Status: fixed (2026-12-30, task WFL022): `docs/security-review.md` is in the
   `Get-TriageFixRefusal` forbidden list and the §4.1 `task-triage` denied row;
   the `triage-fix-gate` self-test covers it.
 
-### W23 — high — workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift
+### WFL023 — high — workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift
 
 - Evidence: `docs/agent-changes/` holds 27 drafts still marked open/proposed,
   including `second-family-reviewer.md:7`, `reviewer-readonly-hooks.md:5`,
@@ -606,14 +606,14 @@ through the normal roles; this task does not queue follow-ups (the dependent
   regular operator time to apply drafts.
 - Scope: one PR in `scripts/check-agent-docs.ps1` plus a self-test and a
   backlog/docs note; the draft applications are operator-applied.
-- Status: fixed by task W23: `scripts/check-agent-docs.ps1` scans
+- Status: fixed by task WFL023: `scripts/check-agent-docs.ps1` scans
   `.claude/commands/` and `.claude/skills/`, warns when an open draft is older
   than the default 14 days (`-DraftMaxAgeDays`), always fails an oversized rule
   file (no dead pending-split warning), and keeps `$PendingOperatorChanges` as
   a residual for open drafts. From the Grok review reconciliation, Grok
   2026-12-24 H2; originally re-verified at HEAD `6561b2ee`.
 
-### W24 — medium — loaded ODBC rule was stale for `SQL_ATTR_MAX_LENGTH` and async
+### WFL024 — medium — loaded ODBC rule was stale for `SQL_ATTR_MAX_LENGTH` and async
 
 - Evidence: Grok cited `.claude/rules/odbc-behavior.md:545` (now deleted by the
   2026-12-25 rules split). At HEAD `.claude/rules/odbc-attributes.md:93-105`
@@ -631,7 +631,7 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Status: fixed (from the Grok review reconciliation, Grok 2026-12-24 M4;
   re-verified at HEAD `6561b2ee`).
 
-### W25 — medium — risky-path list for the second-family trigger misses security paths
+### WFL025 — medium — risky-path list for the second-family trigger misses security paths
 
 - Evidence: `docs/ai-assisted-development.md:190-205` (table) and `:215-226`
   (prefix list); `docs/agent-changes/second-family-reviewer.md:194-240`
@@ -650,12 +650,12 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Scope: one PR in `docs/ai-assisted-development.md` and
   `docs/agent-changes/second-family-reviewer.md` (operator-applied for
   `.claude/`), plus a script if chosen.
-- Status: fixed (2026-12-30, task W11): the missing security prefixes are in
+- Status: fixed (2026-12-30, task WFL011): the missing security prefixes are in
   both risky-path lists and `scripts/check-risky-diff.ps1` owns the trigger,
   with `-SelfTest` registered in `scripts/gate.ps1` and CI. From the Grok
   review reconciliation, Grok 2026-12-24 M9; re-verified at HEAD `6561b2ee`.
 
-### W26 — low — CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1`
+### WFL026 — low — CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1`
 
 - Evidence: `.github/CODEOWNERS:7` lists `scripts/queue-*.ps1 @xsgao-github`;
   the runner logic lives in `scripts/queue-runner/` (`briefs.ps1`,
@@ -666,12 +666,12 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Smallest fix: add `scripts/queue-runner/ @xsgao-github` to
   `.github/CODEOWNERS`.
 - Scope: one docs-only PR.
-- Status: fixed (2026-12-30, task G7-23): `.github/CODEOWNERS` lists
+- Status: fixed (2026-12-30, task WFL057): `.github/CODEOWNERS` lists
   `scripts/queue-runner/ @xsgao-github` and `delivery.ps1` refuses to
   auto-merge a PR touching a CODEOWNERS path. From the Grok review
   reconciliation, Grok 2026-12-24 m1; re-verified at HEAD `6561b2ee`.
 
-### W27 — low — `CONTRIBUTING.md` tells contributors to use `.worktrees/lane<N>`
+### WFL027 — low — `CONTRIBUTING.md` tells contributors to use `.worktrees/lane<N>`
 
 - Evidence: `CONTRIBUTING.md:26-29` says work in `.worktrees/lane<N>` and shows
   `git worktree add .worktrees/lane1 ...`; `CLAUDE.md:140-141` says
@@ -682,12 +682,12 @@ through the normal roles; this task does not queue follow-ups (the dependent
   name (for example `.worktrees/<slug>`) and note that `lane1`/`lane2` belong
   to the runner.
 - Scope: one docs-only PR.
-- Status: fixed (2026-12-30, task W27): `CONTRIBUTING.md` now points
+- Status: fixed (2026-12-30, task WFL027): `CONTRIBUTING.md` now points
   contributors at `.worktrees/<slug>` and notes that `.worktrees/lane1` and
   `.worktrees/lane2` belong to the runner. From the Grok review reconciliation,
   Grok 2026-12-24 m4; re-verified at HEAD `6561b2ee`.
 
-### W28 — low — `CLAUDE.md` clippy command omits `--exclude flex-odbc-perf`
+### WFL028 — low — `CLAUDE.md` clippy command omits `--exclude flex-odbc-perf`
 
 - Evidence: `CLAUDE.md:35-36` says the gate runs
   `cargo clippy --workspace --all-targets -- -D warnings`;
@@ -702,7 +702,7 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Status: open (from the Grok review reconciliation, Grok 2026-12-24 m5;
   re-verified at HEAD `6561b2ee`).
 
-### W29 — low — PR template and `task-reviewer.md` still say record deferrals in `docs/deferred.md`
+### WFL029 — low — PR template and `task-reviewer.md` still say record deferrals in `docs/deferred.md`
 
 - Evidence: `.github/PULL_REQUEST_TEMPLATE.md:10` says "Review findings are
   resolved or explicitly deferred in `docs/deferred.md`";
@@ -712,14 +712,14 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Problem: the write target is the index, not `docs/deferred/open.md`.
 - Smallest fix: change both references to `docs/deferred/open.md`.
 - Scope: one docs-only PR (the `.claude/` edit is operator-applied).
-- Status: fixed (2026-12-31, task W29): `.github/PULL_REQUEST_TEMPLATE.md:10`
+- Status: fixed (2026-12-31, task WFL029): `.github/PULL_REQUEST_TEMPLATE.md:10`
   now points at `docs/deferred/open.md`, and
   `docs/agent-changes/task-reviewer-deferred-path.md` carries the exact
   operator-applied wording for `.claude/agents/task-reviewer.md:46-47`. From
   the Grok review reconciliation, Grok 2026-12-24 m6; re-verified at HEAD
   `6561b2ee`.
 
-### W30 — low — `Test-ReviewerTreeUnchanged` returns OK without checking working-tree status after a recorded fix
+### WFL030 — low — `Test-ReviewerTreeUnchanged` returns OK without checking working-tree status after a recorded fix
 
 - Evidence: `scripts/queue-runner/delivery.ps1:2047-2061` returns `Ok = $true`
   for a `triage-fix` commit that is the branch tip and descends from the
@@ -734,7 +734,7 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Status: open (from the Grok review reconciliation, Grok 2026-12-24 m7;
   re-verified at HEAD `6561b2ee`).
 
-### W31 — low — `fuzz`, `installer/custom-action`, and `tools/dm-proxy` are outside the workspace lints
+### WFL031 — low — `fuzz`, `installer/custom-action`, and `tools/dm-proxy` are outside the workspace lints
 
 - Evidence: `Cargo.toml:15-17` excludes `fuzz`;
   `installer/custom-action/Cargo.toml:12` and `tools/dm-proxy/Cargo.toml:16`
@@ -749,7 +749,7 @@ through the normal roles; this task does not queue follow-ups (the dependent
 
 ## Disputed — human decision required
 
-None. The cartographer accepted all twelve new findings (W11–W22) in the first
+None. The cartographer accepted all twelve new findings (WFL011–WFL022) in the first
 counter-round; there were no disputes, so no evaluator rebuttal or second round
 was required.
 
@@ -788,10 +788,10 @@ candidates); they were not findings.
 ## Suggested order
 
 Ranked by risk to the workflow (a broken invariant or trust boundary first).
-Closed findings (W1–W6, W7, W8, W10–W15, W18, W19, W20, W21, W22, W25) are omitted; W5's residual W9 is closed.
+Closed findings (WFL001–WFL006, WFL007, WFL008, WFL010–WFL015, WFL018, WFL019, WFL020, WFL021, WFL022, WFL025) are omitted; WFL005's residual WFL009 is closed.
 
-1. W16 — display state says triaging after triage is settled.
-2. W17 — event-log mappings missing for four events.
+1. WFL016 — display state says triaging after triage is settled.
+2. WFL017 — event-log mappings missing for four events.
 
 ## Grok review intake (2026-12-18)
 
@@ -814,7 +814,7 @@ or configuration changed in this intake.
 | H5 | accepted (partial, medium) | `11-intake-batch-rule` |
 | H6 | accepted (partial, medium) | `11-workspace-lint-guardrails` |
 | H7 | accepted (partial, medium) | `11-abi-tests-split`, `11-mock-sidecar-split`, `11-convert-descriptor-split`, `11-rs-line-budget`, `11-ffi-statement-split`; `queue-runner.ps1` operator-applied |
-| M1 | already tracked — W5 | operator-applied |
+| M1 | already tracked — WFL005 | operator-applied |
 | M2 | already fixed; residual folded | `11-ci-gate-parity` |
 | M3 | accepted (medium) | `11-ci-gate-parity` |
 | M4 | accepted (medium) | operator-applied draft |
@@ -829,9 +829,9 @@ or configuration changed in this intake.
 | M14 | accepted (medium) | `11-baseline-trust-boundary` |
 | M15 | accepted (medium) | `11-reviewer-tree-verification`; hooks operator-applied |
 | M16 | accepted (medium) | `11-merge-policy-codeowners` |
-| Low | accepted (partial) | `11-low-docs-hygiene`, `11-gitattributes-normalize`; `deny.toml` bans = S5; pre-commit folded into M9 |
+| Low | accepted (partial) | `11-low-docs-hygiene`, `11-gitattributes-normalize`; `deny.toml` bans = SEC005; pre-commit folded into M9 |
 
-### G7-1 — critical — one model reviews its own work, and merges are automatic
+### WFL049 — critical — one model reviews its own work, and merges are automatic
 
 - Defect: the reviewer is the coder's twin model, merges are automatic, the
   docs disagree on whether an agent may merge its own PR, and
@@ -842,7 +842,7 @@ or configuration changed in this intake.
   (`is_known_c_type` omitted `SQL_C_LONG`/`SQL_C_SHORT`/`SQL_C_TINYINT`).
 - Correction: the runner spawns `task-architect`, not the reviewer, and the
   reviewer is `model: opus` in frontmatter; the "one model" claim is stale for
-  the agent files (see G7-10). Step 1 (different-family reviewer on risky
+  the agent files (see WFL109). Step 1 (different-family reviewer on risky
   diffs) is already recorded in `docs/deferred.md:2055-2068` and is blocked on
   an operator second-family preset; not tasked.
 - Disposition: accepted (partial, high). Steps 2–3 (CODEOWNERS plus required
@@ -852,7 +852,7 @@ or configuration changed in this intake.
 - Grok 2026-12-24: H1 (matched; no second-family reviewer live, CODEOWNERS
   PRs merge without approval; step 1 still deferred).
 
-### G7-2 — high — CI never runs the tests of three workspace crates
+### WFL105 — high — CI never runs the tests of three workspace crates
 
 - Defect: `.github/workflows/ci.yml` runs `cargo test -p flex-odbc --lib` and
   other `-p` lines; it never runs `crates/flex-odbc-server` (`src/tests.rs` 32,
@@ -866,7 +866,7 @@ or configuration changed in this intake.
   appears in neither list.
 - Disposition: accepted (high) → `11-ci-gate-parity`.
 
-### G7-3 — high — the frozen-fixture rule is not enforced on the main delivery path
+### WFL050 — high — the frozen-fixture rule is not enforced on the main delivery path
 
 - Defect: the coder can edit `test-data/expected/*`, `docs/test-specs/**`, or
   `PENDING_REPLAY` to make tests pass; the only defenses are prose, a PR
@@ -888,7 +888,7 @@ or configuration changed in this intake.
 - Grok 2026-12-24: M8 (matched; runner path fixed, `-PrBase` PR mode not run
   by CI or the gate).
 
-### G7-4 — high — agents load huge files at task start and on every domain read
+### WFL106 — high — agents load huge files at task start and on every domain read
 
 - Defect: `.claude/agents/task-architect.md:16` tells the architect to read
   `docs/deferred.md` (473,717 bytes); `.claude/rules/odbc-behavior.md` is
@@ -915,7 +915,7 @@ or configuration changed in this intake.
   2026-12-25, largest rule 12,032 B, `CLAUDE.md` 11,334 B, deferred-read
   applied, `.claude/rules/config.md` exists).
 
-### G7-5 — high — the queue runner, the only actor that pushes and merges, is untested in CI
+### WFL107 — high — the queue runner, the only actor that pushes and merges, is untested in CI
 
 - Defect: `scripts/queue-runner.ps1` is 483 KB, 8,712 lines, 204 functions,
   with 8 `-SelfTest*` switches; `queue-control.ps1` 46 KB; `queue-proposer.ps1`
@@ -925,10 +925,10 @@ or configuration changed in this intake.
   self-tests in `queue-proposer.ps1` and `queue-control.ps1` when `scripts/**`
   changes; `Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity
   Error,Warning` with a checked-in `PSScriptAnalyzerSettings.psd1`;
-  `scripts/queue-*.ps1` in CODEOWNERS (G7-1).
+  `scripts/queue-*.ps1` in CODEOWNERS (WFL049).
 - Disposition: accepted (high) → `11-queue-selftest-ci`.
 
-### G7-6 — high — "one ODBC function per PR" is the rule, but recent PRs are large bundles
+### WFL051 — high — "one ODBC function per PR" is the rule, but recent PRs are large bundles
 
 - Defect: `CLAUDE.md:183` (D18) vs PR #747 (82 files, +5,244/−430, 7
   commits), #749 (37 files, +3,369), #748 (31 files, +2,405), open #746
@@ -940,7 +940,7 @@ or configuration changed in this intake.
 - Disposition: accepted (partial, medium) → `11-intake-batch-rule` (docs-only).
 - Grok 2026-12-24: M10 (matched; intake-batch rule landed, no CI size check).
 
-### G7-7 — high — lint guardrails are narrow, and 6 of 11 crates do not opt in
+### WFL052 — high — lint guardrails are narrow, and 6 of 11 crates do not opt in
 
 - Defect: `Cargo.toml:26-32` sets only `unsafe_op_in_unsafe_fn` and
   `clippy::undocumented_unsafe_blocks`; six member manifests lack
@@ -959,11 +959,11 @@ or configuration changed in this intake.
   `allow-unwrap-in-tests`, `allow-expect-in-tests`, `allow-panic-in-tests`;
   crate-level allows with a reason where a crate cannot meet a lint yet.
 - Disposition: accepted (partial, medium) → `11-workspace-lint-guardrails`,
-  merged with G8-31 (E3) because both edit the root `[workspace.lints]` and
+  merged with ARC084 (E3) because both edit the root `[workspace.lints]` and
   `clippy.toml`.
-- Grok 2026-12-24: m10 (related; outside-workspace crates added as W31).
+- Grok 2026-12-24: m10 (related; outside-workspace crates added as WFL031).
 
-### G7-8 — high — very large source files fight the agent's read and edit tools
+### DP020 — high — very large source files fight the agent's read and edit tools
 
 - Defect: `sdk/src/odbc/ffi/statement.rs` 9,917 lines;
   `sdk/abi-tests/tests/statement.rs` 560 KB; `catalog.rs` 465 KB;
@@ -971,9 +971,9 @@ or configuration changed in this intake.
   `sdk/src/odbc/convert/parameter.rs` 253 KB; `test-harness/src/lib.rs`
   239 KB; `function_baseline_replay.rs` 226 KB;
   `sdk/src/odbc/descriptor.rs` 211 KB; `scripts/queue-runner.ps1` 483 KB.
-- Correction: splitting `ffi/statement.rs` is rejected by F12 (ADR 0003 §4,
+- Correction: splitting `ffi/statement.rs` is rejected by ARC012 (ADR 0003 §4,
   D16 allow a per-domain FFI module); the logic-extraction parts are tasked
-  separately (G8-14, G8-15, G8-24, G8-25). `queue-runner.ps1` is executed by
+  separately (ARC068, ARC069, ARC078, ARC079). `queue-runner.ps1` is executed by
   the lane runner while a task edits it, so its split is operator-applied with
   both lanes stopped.
 - Disposition: accepted (partial, medium) → `11-abi-tests-split`,
@@ -982,21 +982,21 @@ or configuration changed in this intake.
   operator-applied.
 - Grok 2026-12-24: M11 (matched; splits landed, `mock_sidecar/mod.rs` 10,372
   lines and other large files remain).
-- Status: resolved in narrowed scope (2026-12-28, task G7-8): catalog ABI tests
+- Status: resolved in narrowed scope (2026-12-28, task DP020): catalog ABI tests
   split by function, descriptor and parameter tests split by responsibility,
   test-harness and function-baseline replay split into module directories, and
   repeated ABI fixture setup deduplicated; remaining large files (including
   `ffi/statement.rs`, `mock_sidecar`, and `queue-runner.ps1`) stay deferred.
 
-### G7-9 — medium — the `/queue` command and the coder's checkpoint command are broken
+### WFL108 — medium — the `/queue` command and the coder's checkpoint command are broken
 
-- Already W5 (`docs/workflow/agreed-findings.md:146`); operator-applied via
+- Already WFL005 (`docs/workflow/agreed-findings.md:146`); operator-applied via
   the two pending `docs/agent-changes/` records (`queue-checkpoint-command.md`,
-  `queue-proposer-agent.md`). W9 refreshed the stale anchors (closed
+  `queue-proposer-agent.md`). WFL009 refreshed the stale anchors (closed
   2026-12-30). No new task.
-- Grok 2026-12-24: M1 (matched; fixed at HEAD via W5).
+- Grok 2026-12-24: M1 (matched; fixed at HEAD via WFL005).
 
-### G7-10 — medium — model-routing docs contradict the agent files and each other
+### WFL109 — medium — model-routing docs contradict the agent files and each other
 
 - Correction: already fixed in the agent frontmatter (`task-tester.md:5` is
   `sonnet`, `task-reviewer.md` `opus`, `task-coder.md` `sonnet`,
@@ -1004,16 +1004,16 @@ or configuration changed in this intake.
   `docs/ai-assisted-development.md` §3.1 matches. Residual:
   `docs/claude-code-token-tuning.md:9` still says "One model only".
 - Disposition: already fixed; the residual doc line is folded into
-  `11-ci-gate-parity`, and the G7-11 lint can compare the routing table with
+  `11-ci-gate-parity`, and the WFL110 lint can compare the routing table with
   the frontmatter.
 
-### G7-11 — medium — agent-facing docs drift, and nothing checks them
+### WFL110 — medium — agent-facing docs drift, and nothing checks them
 
 - Defect: `deny.toml:2` says "CI runs the `security` job" (the job is
-  `dependency_scan`); `docs/workflow/agreed-findings.md` W1 still says
+  `dependency_scan`); `docs/workflow/agreed-findings.md` WFL001 still says
   "Status: open" though `scripts/queue-runner.ps1:8640` passes
   `@(Get-BaseDeniedTools)`; `scripts/test.ps1` header says the default is
-  sequential while `scripts/gate.ps1:147` defaults to `-Parallel`; W5.
+  sequential while `scripts/gate.ps1:147` defaults to `-Parallel`; WFL005.
 - Fix shape: `scripts/check-agent-docs.ps1` scans `CLAUDE.md`,
   `.claude/**/*.md`, `docs/ai-assisted-development.md`, and `docs/queue-*.md`
   for script paths, `-FlagName` parameters (parsed with
@@ -1024,9 +1024,9 @@ or configuration changed in this intake.
 - Grok 2026-12-24: m3 (matched; fixed at HEAD — `architecture-evaluator.md:61`
   cites `sdk/src/setup_engine/dialog.rs`; the draft
   `architecture-evaluator-setup-path.md` is stale). H2 (related; doc lint
-  still hides drift, added as W23).
+  still hides drift, added as WFL023).
 
-### G7-12 — medium — the primary-checkout guard covers only Edit/Write and fails open
+### WFL053 — medium — the primary-checkout guard covers only Edit/Write and fails open
 
 - Defect: `.claude/settings.json:72` matcher `Edit|Write|MultiEdit|NotebookEdit`;
   `.claude/hooks/block-primary-checkout-edits.mjs` exits 0 on bad input,
@@ -1042,7 +1042,7 @@ or configuration changed in this intake.
 - Grok 2026-12-24: M5 (matched; still open — `settings-guardrails.md` open,
   hook still fails open).
 
-### G7-13 — medium — permission deny rules are prefix-based and the committed allow list is broad
+### WFL054 — medium — permission deny rules are prefix-based and the committed allow list is broad
 
 - Defect: `.claude/settings.json` denies only `git merge|rebase|reset|clean`
   and `gh issue create`; no `git push` deny; allows `PowerShell(cargo run:*)`,
@@ -1052,14 +1052,14 @@ or configuration changed in this intake.
   `git worktree remove --force:*`, `gh pr merge:*`, `gh api:*`,
   `Remove-Item -Recurse:*`; narrow `cargo run:*` to the harness and perf
   forms and `mvn:*` to `mvn -B -f samples/java-sample/pom.xml:*`.
-- Correction: prefix denies are bypassable; the hook from G7-12 should also
+- Correction: prefix denies are bypassable; the hook from WFL053 should also
   catch `git push` to `main` patterns.
 - Disposition: accepted (medium), operator-applied draft under
   `docs/agent-changes/`.
 - Grok 2026-12-24: M6 (matched; still open — deny list unchanged, no
   `git push` deny, broad `cargo run`/`mvn`/`dotnet run` allows).
 
-### G7-14 — medium — the proto compatibility guard silently skips in the local gate
+### WFL111 — medium — the proto compatibility guard silently skips in the local gate
 
 - Defect: `crates/flex-odbc-proto/tests/schema_compat.rs:314` prints
   "skipping the proto schema guard: PROTO_COMPAT_BASE is not set" and passes;
@@ -1071,7 +1071,7 @@ or configuration changed in this intake.
   `.claude/rules/wire-protocol.md` (operator draft).
 - Disposition: accepted (medium) → `11-ci-gate-parity`.
 
-### G7-15 — medium — the local gate and CI check different things
+### WFL112 — medium — the local gate and CI check different things
 
 - Defect: `scripts/gate.ps1` runs `check-audit-deliverable.ps1` for six
   ledgers and workspace tests through `test.ps1`; `scripts/test.ps1:588` runs
@@ -1084,7 +1084,7 @@ or configuration changed in this intake.
   and the local command for each.
 - Disposition: accepted (medium) → `11-ci-gate-parity`.
 
-### G7-16 — medium — process-global test state forces single-threaded, flaky tests
+### TST019 — medium — process-global test state forces single-threaded, flaky tests
 
 - Defect: `CLAUDE.md:38` requires `--test-threads=1`; recent flake and hang
   fixes #734, #736, #742, #743, #731.
@@ -1096,7 +1096,7 @@ or configuration changed in this intake.
 - Grok 2026-12-24: M12 (matched; `--test-threads=1` and deferred nextest
   remain).
 
-### G7-17 — medium — no fast in-loop feedback and no turn budgets
+### WFL055 — medium — no fast in-loop feedback and no turn budgets
 
 - Defect: `.claude/settings.json` has only `PreToolUse` hooks; no agent file
   sets `maxTurns` or `effort`; `.claude/agents/task-pr-watcher.md` polls `gh`
@@ -1112,14 +1112,14 @@ or configuration changed in this intake.
 - Grok 2026-12-24: M12 and m9 (matched; watcher polling fixed via
   `pr-state.ps1`; hooks/maxTurns still open; pre-commit folded here).
 
-### G7-18 — medium — fuzzing does not cover the SQL normalizer and escape rewriter
+### WFL113 — medium — fuzzing does not cover the SQL normalizer and escape rewriter
 
 - Correction: already fixed by #774 — `fuzz/fuzz_targets/sql_normalize.rs`
   exists, `.github/workflows/fuzz.yml` runs it (`-max_total_time=120
   -timeout=5`), and `MAX_ESCAPE_DEPTH = 64` bounds recursion
   (`sdk/src/odbc/sql_normalize/mappings.rs:33`). No task.
 
-### G7-19 — medium — path-scoped rules miss two code areas they govern
+### WFL114 — medium — path-scoped rules miss two code areas they govern
 
 - Defect: `.claude/rules/wire-protocol.md` paths omit
   `crates/flex-odbc-server/**`; `.claude/rules/odbc-behavior.md` paths omit
@@ -1130,13 +1130,13 @@ or configuration changed in this intake.
 - Grok 2026-12-24: M3 (matched; fixed at HEAD — `wire-protocol.md` includes
   `crates/flex-odbc-server/**`; ODBC rules include `sdk/abi-tests/**`).
 
-### G7-20 — medium — each ODBC function forces edits across five layers and three languages
+### ARC037 — medium — each ODBC function forces edits across five layers and three languages
 
 - Correction: cross-implementation conformance is by design (ADR 0015); the
   codegen half is deferred; the sample follow-up split is docs-only.
 - Disposition: accepted (partial, medium) → `11-sample-followup-doc`.
 
-### G7-21 — medium — the "never commit baselines" rule contradicts the committed tree
+### WFL115 — medium — the "never commit baselines" rule contradicts the committed tree
 
 - Defect: `CLAUDE.md:364` says captured baselines under `test-data/expected/`
   and `tools/sqlserver-baseline/` stay local and are never committed; the
@@ -1153,14 +1153,14 @@ or configuration changed in this intake.
   source that must not be flagged.
 - Disposition: accepted (medium) → `11-baseline-trust-boundary`.
 
-### G7-22 — medium — "read-only" roles have write-capable shells
+### WFL056 — medium — "read-only" roles have write-capable shells
 
 - Defect: `.claude/agents/task-reviewer.md:4` tools `Bash, PowerShell, Read,
   Glob, Grep, WebFetch`; `.claude/agents/task-pr-watcher.md:4` `Bash,
   PowerShell, Read, Grep`; `docs/ai-assisted-development.md` §4.1 says both
   "May write: Nothing (read-only)".
 - Fix shape: take the shell away from `task-pr-watcher` (use
-  `scripts/pr-state.ps1` from G7-17) or add a `PreToolUse` hook keyed on agent
+  `scripts/pr-state.ps1` from WFL055) or add a `PreToolUse` hook keyed on agent
   type; for `task-reviewer`, a hook denying `git (add|commit|checkout|restore|stash)`
   and file-writing cmdlets; the runner verifies the branch tip and
   `git status --porcelain` are unchanged after the reviewer returns.
@@ -1171,7 +1171,7 @@ or configuration changed in this intake.
   `task-pr-watcher.md:4` retain Bash/PowerShell; watcher now uses
   `pr-state.ps1`).
 
-### G7-23 — medium — no server-side protection for the agent rulebook and CI
+### WFL057 — medium — no server-side protection for the agent rulebook and CI
 
 - Defect: no `.github/CODEOWNERS`; PR #745 changed `.claude/agents/*` and
   merged; the runner refuses lane tasks that touch `.claude/` but interactive
@@ -1183,16 +1183,16 @@ or configuration changed in this intake.
   review on `main`; treat `CLAUDE.md` as tooling in the `changes` job.
 - Disposition: accepted (medium) → `11-merge-policy-codeowners`.
 - Grok 2026-12-24: H1 (matched; CODEOWNERS exists, merge check absent) and m1
-  (related; `scripts/queue-runner/` gap added as W26).
-- Status: fixed (2026-12-30, task G7-23): `.github/CODEOWNERS` covers the
-  listed surfaces plus `scripts/queue-runner/` (W26); `delivery.ps1` refuses
+  (related; `scripts/queue-runner/` gap added as WFL026).
+- Status: fixed (2026-12-30, task WFL057): `.github/CODEOWNERS` covers the
+  listed surfaces plus `scripts/queue-runner/` (WFL026); `delivery.ps1` refuses
   to auto-merge a PR touching a CODEOWNERS path and blocks it as an operator
   block for a human merge; `CLAUDE.md` is tooling in `ci.yml` and
   `gate.ps1`; the external **Require review from Code Owners** branch
   protection on `main` is recorded as operator-applied in
   `docs/ai-assisted-development.md` §8.
 
-### G7-24 — low — documentation and hygiene items
+### DOC110 — low — documentation and hygiene items
 
 - `AGENTS.md` pointer, `CONTRIBUTING.md` gate alignment, `.gitattributes`,
   and MSRV pin → `11-low-docs-hygiene`.
@@ -1201,10 +1201,10 @@ or configuration changed in this intake.
   CRLF files including 18 under `.claude/`, so full-repo normalization is
   recorded in `docs/deferred.md` as an operator item. MSRV is set to
   `rust-version = "1.100.1"` (the pinned toolchain).
-- `deny.toml` `[bans]` is already tracked as security ledger S5.
-- The pre-commit hook is low value; folded into G7-17 (PostToolUse rustfmt).
-- Grok 2026-12-24: m8 and m9 (matched; `deny.toml` `[bans]` still S5;
-  pre-commit still folded into G7-17).
+- `deny.toml` `[bans]` is already tracked as security ledger SEC005.
+- The pre-commit hook is low value; folded into WFL055 (PostToolUse rustfmt).
+- Grok 2026-12-24: m8 and m9 (matched; `deny.toml` `[bans]` still SEC005;
+  pre-commit still folded into WFL055).
 
 ### Accepted by design
 
@@ -1221,8 +1221,8 @@ or configuration changed in this intake.
 
 ### Already tracked
 
-- **M1** — W5 (`docs/workflow/agreed-findings.md:146`), operator-applied.
-- **Low `deny.toml` `[bans]`** — security ledger S5.
+- **M1** — WFL005 (`docs/workflow/agreed-findings.md:146`), operator-applied.
+- **Low `deny.toml` `[bans]`** — security ledger SEC005.
 
 ### Deferred
 
@@ -1252,7 +1252,7 @@ files.
   H7 (line budget), H3 (size budget), H5 (PR template).
 - `11-queue-runner-hardening` — H2, H4, M15 (runner half), M9 (script half)
   and the settings/hooks/timeout-rule drafts.
-- `11-workspace-lint-guardrails` — H6 and G8-31 (E3).
+- `11-workspace-lint-guardrails` — H6 and ARC084 (E3).
 - `11-large-file-splits` — H7 (ABI tests, mock sidecar, `convert/parameter`,
   `descriptor`).
 - `11-crate-surface` — Low items (`AGENTS.md`, `CONTRIBUTING.md`,
@@ -1262,10 +1262,10 @@ files.
 - `11-gitattributes-normalize` — Low `.gitattributes` full-repo normalization
   (lane 2, after `11-mechanical-sweeps` and `11-adr-sidecar-client-seam`); the
   18 agent-directory files are operator-applied from a draft.
-- Operator-applied: M1 (W5), M4, M5, M15 hooks, M9 hooks/maxTurns, M8
+- Operator-applied: M1 (WFL005), M4, M5, M15 hooks, M9 hooks/maxTurns, M8
   timeout rule, H3 rule-file edits, `queue-runner.ps1` split, the 18
   agent-directory `.gitattributes` renormalizations.
-- Not queued: M10, C1 step 1, M8 nextest, M13 codegen, `deny.toml` bans (S5),
+- Not queued: M10, C1 step 1, M8 nextest, M13 codegen, `deny.toml` bans (SEC005),
   pre-commit hook.
 
 Counts: **20 accepted** (some partial), **1 accepted by design**, **2 already
@@ -1274,15 +1274,15 @@ sub-claims corrected**.
 
 ### Grok intake re-verification (2026-12-26)
 
-- G7-22 still open: `.claude/agents/task-reviewer.md:4` and
+- WFL056 still open: `.claude/agents/task-reviewer.md:4` and
   `.claude/agents/task-pr-watcher.md:4` retain write-capable shells;
   `.claude/hooks/` has no `block-reviewer-writes.mjs`; draft
   `docs/agent-changes/reviewer-readonly-hooks.md:5` is `Status: open`.
-- G7-1 (C1 step 1) still open: `.claude/agents/second-family-reviewer.md` is
+- WFL049 (C1 step 1) still open: `.claude/agents/second-family-reviewer.md` is
   absent; draft `docs/agent-changes/second-family-reviewer.md:7` is
   `Status: open`; `docs/ai-assisted-development.md:165-167` says it is wired
   through the draft.
-- G7-23 still open (partial): `.github/CODEOWNERS` exists;
+- WFL057 still open (partial): `.github/CODEOWNERS` exists;
   `scripts/queue-runner/delivery.ps1:2343` merges without a CODEOWNERS check;
   branch protection is external and unverified.
 
@@ -1298,28 +1298,28 @@ configuration changed in this reconciliation.
 
 Counts: **15 matched** (H1, M1, M2, M3, M5, M6, M7, M8, M10, M11, M12, m2, m3,
 m8, m9), **9 Grok-only** (H2, M4, M9, m1, m4, m5, m6, m7, m10; added as
-W23–W31), **20 ours-only W findings** (W1–W4, W6–W10, W12–W22; plus G7 entries
+WFL023–WFL031), **20 ours-only WFL findings** (WFL001–WFL004, WFL006–WFL010, WFL012–WFL022; plus G7 entries
 are prior Grok intakes, not ours-only).
 
 ### Matched findings
 
 | Grok | Grok severity | Deliverable entry | Disposition / note |
 |---|---|---|---|
-| H1 | High | G7-1, G7-23, W11 (fixed) | No second-family reviewer live; CODEOWNERS PRs merge without approval; docs describe the draft as wired. |
-| M1 | Medium | W5, G7-9 (fixed at HEAD) | `queue.md` and `task-coder.md` now name `queue-proposer.ps1`/`queue-control.ps1`; Grok reviewed `e8b723e2` before the fix. |
-| M2 | Medium | G7-4 (fixed at HEAD) | Rules split applied 2026-12-25; largest rule 12,032 B; `CLAUDE.md` 11,334 B; deferred-read applied; `SKILL.md:158` fixed. |
-| M3 | Medium | G7-19 (fixed at HEAD) | `wire-protocol.md` includes `crates/flex-odbc-server/**`; ODBC rules include `sdk/abi-tests/**`. |
-| M5 | Medium | G7-12 (open) | Primary-checkout guard still Edit/Write only and fails open; `settings-guardrails.md` open. |
-| M6 | Medium | G7-13 (open) | Deny list unchanged; no `git push` deny; broad `cargo run`/`mvn`/`dotnet run` allows. |
-| M7 | Medium | G7-22, W11 (fixed) | `task-reviewer.md:4` and `task-pr-watcher.md:4` still have Bash/PowerShell; watcher now uses `pr-state.ps1`. |
-| M8 | Medium | G7-3 (partial) | Runner path fixed (`check-fixture-freeze.ps1 -FixtureCommit`); `-PrBase` mode not run by CI or gate. |
-| M10 | Medium | G7-6 (partial) | Intake-batch rule landed; no CI size check. |
-| M11 | Medium | G7-8 (partial) | `ffi/statement.rs`, ABI tests, `queue-runner.ps1` split; `mock_sidecar/mod.rs` 10,372 lines and others remain large. |
-| M12 | Medium | G7-16, G7-17 (partial) | Watcher polling fixed via `pr-state.ps1`; `--test-threads=1`, no PostToolUse/Stop hooks, no `maxTurns` remain. |
-| m2 | Low | G7-4 (fixed at HEAD) | `.claude/rules/config.md` exists; `CLAUDE.md` points to it. |
-| m3 | Low | G7-11 (fixed at HEAD) | `architecture-evaluator.md:61` cites `sdk/src/setup_engine/dialog.rs`; the draft `architecture-evaluator-setup-path.md` is stale. |
-| m8 | Low | G7-24 / security ledger S5 (open) | `deny.toml` has no `[bans]`; CI runs advisories/licenses/sources only. |
-| m9 | Low | G7-24 / G7-17 (folded) | No pre-commit hook; folded into PostToolUse rustfmt. |
+| H1 | High | WFL049, WFL057, WFL011 (fixed) | No second-family reviewer live; CODEOWNERS PRs merge without approval; docs describe the draft as wired. |
+| M1 | Medium | WFL005, WFL108 (fixed at HEAD) | `queue.md` and `task-coder.md` now name `queue-proposer.ps1`/`queue-control.ps1`; Grok reviewed `e8b723e2` before the fix. |
+| M2 | Medium | WFL106 (fixed at HEAD) | Rules split applied 2026-12-25; largest rule 12,032 B; `CLAUDE.md` 11,334 B; deferred-read applied; `SKILL.md:158` fixed. |
+| M3 | Medium | WFL114 (fixed at HEAD) | `wire-protocol.md` includes `crates/flex-odbc-server/**`; ODBC rules include `sdk/abi-tests/**`. |
+| M5 | Medium | WFL053 (open) | Primary-checkout guard still Edit/Write only and fails open; `settings-guardrails.md` open. |
+| M6 | Medium | WFL054 (open) | Deny list unchanged; no `git push` deny; broad `cargo run`/`mvn`/`dotnet run` allows. |
+| M7 | Medium | WFL056, WFL011 (fixed) | `task-reviewer.md:4` and `task-pr-watcher.md:4` still have Bash/PowerShell; watcher now uses `pr-state.ps1`. |
+| M8 | Medium | WFL050 (partial) | Runner path fixed (`check-fixture-freeze.ps1 -FixtureCommit`); `-PrBase` mode not run by CI or gate. |
+| M10 | Medium | WFL051 (partial) | Intake-batch rule landed; no CI size check. |
+| M11 | Medium | DP020 (partial) | `ffi/statement.rs`, ABI tests, `queue-runner.ps1` split; `mock_sidecar/mod.rs` 10,372 lines and others remain large. |
+| M12 | Medium | TST019, WFL055 (partial) | Watcher polling fixed via `pr-state.ps1`; `--test-threads=1`, no PostToolUse/Stop hooks, no `maxTurns` remain. |
+| m2 | Low | WFL106 (fixed at HEAD) | `.claude/rules/config.md` exists; `CLAUDE.md` points to it. |
+| m3 | Low | WFL110 (fixed at HEAD) | `architecture-evaluator.md:61` cites `sdk/src/setup_engine/dialog.rs`; the draft `architecture-evaluator-setup-path.md` is stale. |
+| m8 | Low | DOC110 / security ledger SEC005 (open) | `deny.toml` has no `[bans]`; CI runs advisories/licenses/sources only. |
+| m9 | Low | DOC110 / WFL055 (folded) | No pre-commit hook; folded into PostToolUse rustfmt. |
 
 Grok's progress table also confirms the status of the Dec 17 findings: H1 CI
 crate tests, H2 fixture freeze (queue path), H4 runner self-tests, M2 model
@@ -1328,55 +1328,55 @@ routing, M6 proto guard, M10 fuzz, M14 baseline wording, and the Low items
 H3/H7 are partly fixed (M2/M11); H5 is partly fixed (M10); H6 is mostly fixed;
 M3 is partly fixed (H2); M4/M5/M8/M9/M12/M15/M16 remain open or partly fixed
 (mapped to M5, M6, M12, M3, M7, H1); M13 is partly fixed; `deny.toml` `[bans]`
-and the pre-commit hook remain open. Grok does not address the W findings
-other than W5 and W11.
+and the pre-commit hook remain open. Grok does not address the WFL findings
+other than WFL005 and WFL011.
 
-### Grok-only findings (added as W23–W31)
+### Grok-only findings (added as WFL023–WFL031)
 
 | Grok | New ID | Severity | One line | Status |
 |---|---|---|---|---|
-| H2 | W23 | high | Workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift | fixed |
-| M4 | W24 | medium | Loaded ODBC rule was stale for `SQL_ATTR_MAX_LENGTH` and async | fixed |
-| M9 | W25 | medium | Risky-path list for the second-family trigger misses security paths | fixed |
-| m1 | W26 | low | CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1` | fixed |
-| m4 | W27 | low | `CONTRIBUTING.md` tells contributors to use `.worktrees/lane<N>` | fixed |
-| m5 | W28 | low | `CLAUDE.md` clippy command omits `--exclude flex-odbc-perf` | open |
-| m6 | W29 | low | PR template and `task-reviewer.md` still say record deferrals in `docs/deferred.md` | fixed |
-| m7 | W30 | low | `Test-ReviewerTreeUnchanged` returns OK without checking working-tree status after a recorded fix | open |
-| m10 | W31 | low | `fuzz`, `installer/custom-action`, and `tools/dm-proxy` are outside the workspace lints | open |
+| H2 | WFL023 | high | Workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift | fixed |
+| M4 | WFL024 | medium | Loaded ODBC rule was stale for `SQL_ATTR_MAX_LENGTH` and async | fixed |
+| M9 | WFL025 | medium | Risky-path list for the second-family trigger misses security paths | fixed |
+| m1 | WFL026 | low | CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1` | fixed |
+| m4 | WFL027 | low | `CONTRIBUTING.md` tells contributors to use `.worktrees/lane<N>` | fixed |
+| m5 | WFL028 | low | `CLAUDE.md` clippy command omits `--exclude flex-odbc-perf` | open |
+| m6 | WFL029 | low | PR template and `task-reviewer.md` still say record deferrals in `docs/deferred.md` | fixed |
+| m7 | WFL030 | low | `Test-ReviewerTreeUnchanged` returns OK without checking working-tree status after a recorded fix | open |
+| m10 | WFL031 | low | `fuzz`, `installer/custom-action`, and `tools/dm-proxy` are outside the workspace lints | open |
 
 ### Ours-only findings (not in the Grok 2026-12-24 review)
 
 | ID | Severity | One line | Grok mention |
 |---|---|---|---|
-| W1 | medium | Normal-mode architect launched with an empty denylist (fixed) | none — ours-only |
-| W2 | medium | Stale poll interval and log line (fixed) | none — ours-only |
-| W3 | medium | `repair` preconditions documented but not enforced (fixed) | none — ours-only |
-| W4 | medium | Documented denylist entries missing from `--disallowedTools` (fixed) | none — ours-only |
-| W6 | low | `-Unblock` has no status or claim guard (fixed) | none — ours-only |
-| W7 | low | Event table incomplete and a documented event has no writer (fixed) | none — ours-only |
-| W8 | low | §10.2 validating-command list omits `-SelfTestRebalance` (fixed) | none — ours-only |
-| W9 | low | Pending `.claude/` apply-record anchors are stale (fixed) | H2 notes the draft is open; not the stale anchors |
-| W10 | low | `tooling` refusal is not negation-aware (fixed) | none — ours-only |
-| W12 | medium | Conflict-repair brief carries raw task JSON, bypassing `Remove-CredentialText` (fixed) | none — ours-only |
-| W13 | medium | `Get-TriageGatePlan` docs-only mirror omits `CLAUDE.md` (fixed) | none — ours-only |
-| W14 | medium | `Get-PrFollowUpDeniedTools` misses `MultiEdit`/`NotebookEdit` and `git worktree` (fixed) | none — ours-only |
-| W15 | medium | `Wait-ForChecks` has no general failed-run rerun (fixed) | none — ours-only |
-| W16 | low | `Get-TaskDisplayState` shows `blocked (triaging)` for settled retry-exhausted/refused (open) | none — ours-only |
-| W17 | low | `Get-EventLogFields` missing mappings for four events (open) | none — ours-only |
-| W18 | low | `queue-progress.md` log example pads the stage; `Format-LogLine` pads only the actor (fixed) | none — ours-only |
-| W19 | low | `Test-ReviewerTreeUnchanged` accepts `operator-fixed`; `queue-lanes.md` documents only `triage-fix`/`review-fix-done` (fixed) | none — ours-only |
-| W20 | low | `task-architect.md` follow-up says recovery; code routes to the architect repair brief (fixed) | none — ours-only |
-| W21 | low | `queue-lanes.md:1518-1527` stale staging text (fixed) | none — ours-only |
-| W22 | low | `Get-TriageFixRefusal` does not forbid the CodeQL dismissal policy (fixed) | none — ours-only |
+| WFL001 | medium | Normal-mode architect launched with an empty denylist (fixed) | none — ours-only |
+| WFL002 | medium | Stale poll interval and log line (fixed) | none — ours-only |
+| WFL003 | medium | `repair` preconditions documented but not enforced (fixed) | none — ours-only |
+| WFL004 | medium | Documented denylist entries missing from `--disallowedTools` (fixed) | none — ours-only |
+| WFL006 | low | `-Unblock` has no status or claim guard (fixed) | none — ours-only |
+| WFL007 | low | Event table incomplete and a documented event has no writer (fixed) | none — ours-only |
+| WFL008 | low | §10.2 validating-command list omits `-SelfTestRebalance` (fixed) | none — ours-only |
+| WFL009 | low | Pending `.claude/` apply-record anchors are stale (fixed) | H2 notes the draft is open; not the stale anchors |
+| WFL010 | low | `tooling` refusal is not negation-aware (fixed) | none — ours-only |
+| WFL012 | medium | Conflict-repair brief carries raw task JSON, bypassing `Remove-CredentialText` (fixed) | none — ours-only |
+| WFL013 | medium | `Get-TriageGatePlan` docs-only mirror omits `CLAUDE.md` (fixed) | none — ours-only |
+| WFL014 | medium | `Get-PrFollowUpDeniedTools` misses `MultiEdit`/`NotebookEdit` and `git worktree` (fixed) | none — ours-only |
+| WFL015 | medium | `Wait-ForChecks` has no general failed-run rerun (fixed) | none — ours-only |
+| WFL016 | low | `Get-TaskDisplayState` shows `blocked (triaging)` for settled retry-exhausted/refused (open) | none — ours-only |
+| WFL017 | low | `Get-EventLogFields` missing mappings for four events (open) | none — ours-only |
+| WFL018 | low | `queue-progress.md` log example pads the stage; `Format-LogLine` pads only the actor (fixed) | none — ours-only |
+| WFL019 | low | `Test-ReviewerTreeUnchanged` accepts `operator-fixed`; `queue-lanes.md` documents only `triage-fix`/`review-fix-done` (fixed) | none — ours-only |
+| WFL020 | low | `task-architect.md` follow-up says recovery; code routes to the architect repair brief (fixed) | none — ours-only |
+| WFL021 | low | `queue-lanes.md:1518-1527` stale staging text (fixed) | none — ours-only |
+| WFL022 | low | `Get-TriageFixRefusal` does not forbid the CodeQL dismissal policy (fixed) | none — ours-only |
 
 G7 entries are prior Grok intakes, not ours-only. The new review's progress
 table confirms the G7 statuses listed above; it does not re-list the G7
 findings.
 
-### New findings (W23–W31)
+### New findings (WFL023–WFL031)
 
-#### W23 — H2 — High — workflow fixes sit in unapplied drafts; the doc lint hides drift
+#### WFL023 — H2 — High — workflow fixes sit in unapplied drafts; the doc lint hides drift
 
 - **Evidence.** `docs/agent-changes/` holds 27 drafts still marked
   open/proposed, including `second-family-reviewer.md:7`,
@@ -1411,7 +1411,7 @@ findings.
 - **Status.** open (partly fixed). From the Grok review reconciliation (Grok
   2026-12-24 H2); re-verified at HEAD `6561b2ee`.
 
-#### W24 — M4 — Medium — loaded ODBC rule was stale for `SQL_ATTR_MAX_LENGTH` and async
+#### WFL024 — M4 — Medium — loaded ODBC rule was stale for `SQL_ATTR_MAX_LENGTH` and async
 
 - **Evidence.** Grok cited `.claude/rules/odbc-behavior.md:545` (now deleted by
   the 2026-12-25 rules split). At HEAD `.claude/rules/odbc-attributes.md:93-105`
@@ -1431,7 +1431,7 @@ findings.
 - **Status.** fixed. From the Grok review reconciliation (Grok 2026-12-24 M4);
   re-verified at HEAD `6561b2ee`.
 
-#### W25 — M9 — Medium — risky-path list for the second-family trigger misses security paths
+#### WFL025 — M9 — Medium — risky-path list for the second-family trigger misses security paths
 
 - **Evidence.** `docs/ai-assisted-development.md:190-205` (table) and
   `:215-226` (prefix list); `docs/agent-changes/second-family-reviewer.md:194-240`
@@ -1455,7 +1455,7 @@ findings.
 - **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 M9);
   re-verified at HEAD `6561b2ee`.
 
-#### W26 — m1 — Low — CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1`
+#### WFL026 — m1 — Low — CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1`
 
 - **Evidence.** `.github/CODEOWNERS:7` lists `scripts/queue-*.ps1 @xsgao-github`;
   the runner logic lives in `scripts/queue-runner/` (`briefs.ps1`,
@@ -1469,12 +1469,12 @@ findings.
 - **Smallest proposed fix.** Add `scripts/queue-runner/ @xsgao-github` to
   `.github/CODEOWNERS`.
 - **Scope.** One docs-only PR.
-- **Status.** fixed (2026-12-30, task G7-23): `.github/CODEOWNERS` lists
+- **Status.** fixed (2026-12-30, task WFL057): `.github/CODEOWNERS` lists
   `scripts/queue-runner/ @xsgao-github` and `delivery.ps1` refuses to
   auto-merge a PR touching a CODEOWNERS path. From the Grok review
   reconciliation (Grok 2026-12-24 m1); re-verified at HEAD `6561b2ee`.
 
-#### W27 — m4 — Low — `CONTRIBUTING.md` tells contributors to use `.worktrees/lane<N>`
+#### WFL027 — m4 — Low — `CONTRIBUTING.md` tells contributors to use `.worktrees/lane<N>`
 
 - **Evidence.** `CONTRIBUTING.md:26-29` says work in `.worktrees/lane<N>` and
   shows `git worktree add .worktrees/lane1 ...`; `CLAUDE.md:140-141` says
@@ -1486,12 +1486,12 @@ findings.
   contributor-owned worktree name (for example `.worktrees/<slug>`) and note
   that `lane1`/`lane2` belong to the runner.
 - **Scope.** One docs-only PR.
-- **Status.** fixed (2026-12-30, task W27): `CONTRIBUTING.md` now points
+- **Status.** fixed (2026-12-30, task WFL027): `CONTRIBUTING.md` now points
   contributors at `.worktrees/<slug>` and notes that `.worktrees/lane1` and
   `.worktrees/lane2` belong to the runner. From the Grok review reconciliation
   (Grok 2026-12-24 m4); re-verified at HEAD `6561b2ee`.
 
-#### W28 — m5 — Low — `CLAUDE.md` clippy command omits `--exclude flex-odbc-perf`
+#### WFL028 — m5 — Low — `CLAUDE.md` clippy command omits `--exclude flex-odbc-perf`
 
 - **Evidence.** `CLAUDE.md:35-36` says the gate runs
   `cargo clippy --workspace --all-targets -- -D warnings`;
@@ -1508,7 +1508,7 @@ findings.
 - **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 m5);
   re-verified at HEAD `6561b2ee`.
 
-#### W29 — m6 — Low — PR template and `task-reviewer.md` still say record deferrals in `docs/deferred.md`
+#### WFL029 — m6 — Low — PR template and `task-reviewer.md` still say record deferrals in `docs/deferred.md`
 
 - **Evidence.** `.github/PULL_REQUEST_TEMPLATE.md:10` says "Review findings are
   resolved or explicitly deferred in `docs/deferred.md`";
@@ -1520,14 +1520,14 @@ findings.
 - **Problem.** The references predate the deferred-log split.
 - **Smallest proposed fix.** Change both references to `docs/deferred/open.md`.
 - **Scope.** One docs-only PR (the `.claude/` edit is operator-applied).
-- **Status.** fixed (2026-12-31, task W29): `.github/PULL_REQUEST_TEMPLATE.md:10`
+- **Status.** fixed (2026-12-31, task WFL029): `.github/PULL_REQUEST_TEMPLATE.md:10`
   now points at `docs/deferred/open.md`, and
   `docs/agent-changes/task-reviewer-deferred-path.md` carries the exact
   operator-applied wording for `.claude/agents/task-reviewer.md:46-47`. From
   the Grok review reconciliation (Grok 2026-12-24 m6); re-verified at HEAD
   `6561b2ee`.
 
-#### W30 — m7 — Low — `Test-ReviewerTreeUnchanged` returns OK without checking working-tree status after a recorded fix
+#### WFL030 — m7 — Low — `Test-ReviewerTreeUnchanged` returns OK without checking working-tree status after a recorded fix
 
 - **Evidence.** `scripts/queue-runner/delivery.ps1:2047-2061` returns
   `Ok = $true` for a `triage-fix` commit that is the branch tip and descends
@@ -1546,7 +1546,7 @@ findings.
 - **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 m7);
   re-verified at HEAD `6561b2ee`.
 
-#### W31 — m10 — Low — `fuzz`, `installer/custom-action`, and `tools/dm-proxy` are outside the workspace lints
+#### WFL031 — m10 — Low — `fuzz`, `installer/custom-action`, and `tools/dm-proxy` are outside the workspace lints
 
 - **Evidence.** `Cargo.toml:15-17` excludes `fuzz`;
   `installer/custom-action/Cargo.toml:12` and `tools/dm-proxy/Cargo.toml:16`
@@ -1564,11 +1564,11 @@ findings.
 
 ### Suggested order (Grok reconciliation)
 
-1. **W23** — high; apply the open drafts and stop the doc lint hiding drift.
-2. **W26** — low; add `scripts/queue-runner/` to CODEOWNERS.
-3. **W30** — low; check the working tree before the early `Ok = $true` returns.
-4. **W27–W29, W31** — low; docs and lint-coverage cleanup.
-5. **W24** — fixed at HEAD; mark the two drafts applied.
+1. **WFL023** — high; apply the open drafts and stop the doc lint hiding drift.
+2. **WFL026** — low; add `scripts/queue-runner/` to CODEOWNERS.
+3. **WFL030** — low; check the working tree before the early `Ok = $true` returns.
+4. **WFL027–WFL029, WFL031** — low; docs and lint-coverage cleanup.
+5. **WFL024** — fixed at HEAD; mark the two drafts applied.
 
 ### Disputes / uncertainties
 
@@ -1583,10 +1583,10 @@ findings.
 - M12's watcher-polling sub-claim is fixed at HEAD (`task-pr-watcher.md` now
   uses `scripts/pr-state.ps1`); the single-threaded tests, missing hooks, and
   missing `maxTurns` remain.
-- m3 is matched to G7-11 (agent-facing docs drift) and fixed at HEAD; the
+- m3 is matched to WFL110 (agent-facing docs drift) and fixed at HEAD; the
   draft `architecture-evaluator-setup-path.md` is stale and still open.
-- m6 is kept as a new finding (W29) rather than a G7-4 residual because the
+- m6 is kept as a new finding (WFL029) rather than a WFL106 residual because the
   PR template is not agent-facing and the stale text is a write target, not a
   read reference.
-- m10 is kept as a new finding (W31) rather than a G7-7 residual because G7-7
+- m10 is kept as a new finding (WFL031) rather than a WFL052 residual because WFL052
   covers workspace members only.

@@ -43,8 +43,7 @@ state (`resolved` with evidence, `still open` with refreshed file:line, or
 `not-reproduced` with the check you ran), and whether the prior evidence still
 holds. Never renumber, reuse, or silently drop a prior id; a high or medium
 Priority verdict you can no longer reproduce is `not-reproduced`, not
-withdrawn. New grooming findings continue the `G` numbering from the highest
-id in the store.
+withdrawn. New grooming findings take the next unused number in their category.
 
 Treat the map as the description of what exists: do not re-derive it. But do
 not trust it blindly — a missed module or a wrong location becomes a wrong
@@ -62,7 +61,7 @@ Evaluate against the project's own rules first:
   and is never the host expectation.
 
 For each non-terminal item and each grooming finding produce:
-- id (DEF id or `G<n>`), kind (`def` or `grooming`);
+- id (category-code item id), kind (`def` or `grooming`);
 - state: `open` (still valid, no action now), `resolved` (resolved; close the
   item), `wontfix` (won't do; say why), `open` with a task id (actionable;
   should be queued), `deferred` (act when a named trigger happens), `accepted`

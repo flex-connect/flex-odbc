@@ -476,11 +476,11 @@ function Test-DocConsistency {
         }
     }
 
-    # Design-pattern findings DP8/DP9.
+    # Design-pattern findings DP008/DP009.
     $findingsRel = 'docs/audits/design-patterns/agreed-findings.md'
     $findings = Read-RepoText -Root $Root -Relative $findingsRel
     if ($null -ne $findings) {
-        foreach ($id in @('DP8', 'DP9')) {
+        foreach ($id in @('DP008', 'DP009')) {
             $section = Get-HeadingSection -Text $findings -Prefix ("### " + $id)
             if ($section.Count -eq 0) {
                 Add-Finding -File $findingsRel -Line 1 -Message ("no `### {0}` section found" -f $id)
@@ -658,11 +658,11 @@ function Invoke-SelfTest {
             'docs/audits/design-patterns/agreed-findings.md' = @(
                 '# Agreed findings',
                 '',
-                '### DP8 - Statement fetch domain',
+                '### DP008 - Statement fetch domain',
                 '',
                 '- **Status.** fixed (2026-12-20).',
                 '',
-                '### DP9 - Connect ODBC error',
+                '### DP009 - Connect ODBC error',
                 '',
                 '- **Status.** fixed (2026-12-20).',
                 '',
@@ -670,8 +670,8 @@ function Invoke-SelfTest {
                 '',
                 '| Finding | Detail | Status |',
                 '| --- | --- | --- |',
-                '| DP8 | fetch | fixed |',
-                '| DP9 | connect | fixed |'
+                '| DP008 | fetch | fixed |',
+                '| DP009 | connect | fixed |'
             ) -join "`n"
             'AGENTS.md' = "# Agents`n`nSee CLAUDE.md."
             'CONTRIBUTING.md' = "Use pwsh 7, run gate.ps1, work in a worktree under .worktrees/."
@@ -867,19 +867,19 @@ function Invoke-SelfTest {
         Assert-Case 'dp-status' ($result.Code -eq 1 -and $result.Output -match 'status still starts with `open`') $result.Output
 
         $files = New-CleanFiles
-        $files['docs/audits/design-patterns/agreed-findings.md'] = $files['docs/audits/design-patterns/agreed-findings.md'].Replace('| DP9 | connect | fixed |', '| DP9 | connect | open |')
+        $files['docs/audits/design-patterns/agreed-findings.md'] = $files['docs/audits/design-patterns/agreed-findings.md'].Replace('| DP009 | connect | fixed |', '| DP009 | connect | open |')
         $result = Invoke-Check (New-CaseRepo $files)
-        Assert-Case 'dp-grok-row' ($result.Code -eq 1 -and $result.Output -match 'Grok-only findings DP9 row still says `open`') $result.Output
+        Assert-Case 'dp-grok-row' ($result.Code -eq 1 -and $result.Output -match 'Grok-only findings DP009 row still says `open`') $result.Output
 
         $files = New-CleanFiles
         $files['docs/audits/design-patterns/agreed-findings.md'] = @(
             '# Agreed findings',
             '',
-            '### DP8 - Statement fetch domain',
+            '### DP008 - Statement fetch domain',
             '',
             'No status yet.',
             '',
-            '### DP9 - Connect ODBC error',
+            '### DP009 - Connect ODBC error',
             '',
             'No status yet.',
             '',
@@ -891,10 +891,10 @@ function Invoke-SelfTest {
         ) -join "`n"
         $result = Invoke-Check (New-CaseRepo $files)
         Assert-Case 'dp-missing' ($result.Code -eq 1 -and
-            $result.Output -match 'the ### DP8 section has no - \*\*Status\.\*\* line' -and
-            $result.Output -match 'the ### DP9 section has no - \*\*Status\.\*\* line' -and
-            $result.Output -match 'no Grok-only findings table row for DP8 found' -and
-            $result.Output -match 'no Grok-only findings table row for DP9 found') $result.Output
+            $result.Output -match 'the ### DP008 section has no - \*\*Status\.\*\* line' -and
+            $result.Output -match 'the ### DP009 section has no - \*\*Status\.\*\* line' -and
+            $result.Output -match 'no Grok-only findings table row for DP008 found' -and
+            $result.Output -match 'no Grok-only findings table row for DP009 found') $result.Output
 
         $files = New-CleanFiles
         $files['docs/adr/0016-performance-benchmarking.md'] = "# ADR 0016`n`nThe gate runs --dll --local together."

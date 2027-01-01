@@ -2,28 +2,28 @@
 
 Current state (2026-12-27): second memory audit run complete and reconciled
 with the 2026-12-23 Grok review. Counts: **0 carried open, 5 closed this run
-(M1–M5), 4 new (M6–M9), 5 Grok-only added (M10–M14), 0 disputed, 0
-needs-measurement, 0 rejected, 0 withdrawn.** Cumulative: 14 M findings
-(M1–M14) — 9 open (M6–M14), 5 fixed (M1–M5). Header form: **14 accepted, 0
-rejected, 0 disputed, 0 withdrawn.** The 2026-12-16 Grok intake `G3-*`
-entries are re-verified separately: 10 fixed (G3-1, G3-2, G3-3, G3-4, G3-5,
-G3-6, G3-7, G3-X1, G3-X2, G3-X3), 0 still open.
+(MEM001–MEM005), 4 new (MEM006–MEM009), 5 Grok-only added (MEM010–MEM014), 0 disputed, 0
+needs-measurement, 0 rejected, 0 withdrawn.** Cumulative: 14 MEM findings
+(MEM001–MEM014) — 9 open (MEM006–MEM014), 5 fixed (MEM001–MEM005). Header form: **14 accepted, 0
+rejected, 0 disputed, 0 withdrawn.** The 2026-12-16 Grok intake
+entries are re-verified separately: 10 fixed (MEM023, MEM015, MEM016, MEM017, MEM024,
+MEM025, MEM026, MEM018, MEM027, MEM028), 0 still open.
 
 - Audit date: 2026-12-26. Base commit: `64fbc701` (HEAD `d33128b0`, branch
   `chore/audit-2026-12-26`; the five commits between are audit-doc commits
   only — `git diff --stat 64fbc701 HEAD -- sdk proto crates` is empty).
 - Inputs: `docs/memory/memory-map.md` (memory-cartographer refresh) and
-  `docs/memory/memory-review.md` (memory-evaluator, findings M6–M9 and the
+  `docs/memory/memory-review.md` (memory-evaluator, findings MEM006–MEM009 and the
   prior-finding re-verification). Both are git-ignored snapshots; this file is
   the tracked deliverable.
 - Grok reconciliation (2026-12-27): `.local/grok-reviews/03-memory-review.md`
   (Grok Pass 3 re-run, reviewed `main` `1b7ff536`, 2026-12-23) diffed by
-  substance against this deliverable. 15 ledger findings matched (M1–M5,
-  G3-1..G3-7, G3-X1..G3-X3), 5 Grok-only findings added as M10–M14, 4
-  ours-only findings (M6–M9). See "Grok review reconciliation (2026-12-27)".
-- Reconciliation: one cartographer counter-round re-verified M6–M9 and the
+  substance against this deliverable. 15 ledger findings matched (MEM001–MEM005,
+  MEM015–MEM018, MEM023–MEM028), 5 Grok-only findings added as MEM010–MEM014, 4
+  ours-only findings (MEM006–MEM009). See "Grok review reconciliation (2026-12-27)".
+- Reconciliation: one cartographer counter-round re-verified MEM006–MEM009 and the
   prior-finding statuses in code (`file:line`). It accepted all four new
-  findings and corrected one M6 citation: the `connect.rs:3738-3774` test never
+  findings and corrected one MEM006 citation: the `connect.rs:3738-3774` test never
   connects, so no test covers post-connect retention. No finding was disputed,
   withdrawn, or rejected; the optional second counter-round was not used.
 - Method: `.claude/skills/memory-audit/SKILL.md`. Run it interactively with
@@ -44,54 +44,54 @@ G3-6, G3-7, G3-X1, G3-X2, G3-X3), 0 still open.
   zeroization (security ledger), ownership-layer design shape (architecture
   ledger), and performance tuning.
 - Line numbers below are at base `64fbc701` / HEAD `d33128b0` unless noted.
-  The 2026-12-15 M1–M5 sections keep their original line numbers as the
+  The 2026-12-15 MEM001–MEM005 sections keep their original line numbers as the
   historical record and carry a 2026-12-26 status line; the 2026-12-16 Grok
   intake sections keep their 2026-12-16 line numbers and carry a 2026-12-26
-  status line. M10–M14 line numbers are at the 2026-12-27 reconciliation tree
+  status line. MEM010–MEM014 line numbers are at the 2026-12-27 reconciliation tree
   (`c2f79ff1`).
 
 ## Prior findings status (2026-12-26)
 
 | ID | Prior | Current | Evidence | Grok ref (2026-12-27) |
 |----|-------|---------|----------|------------------------|
-| M1 | low, open | **fixed** | `sdk/src/odbc/ffi/statement/exec.rs:2053-2057` rejects a chunk past `MAX_PARAMETER_BYTES`; `:2061-2071` rejects the running total past `MAX_MESSAGE_SIZE` before `append_chunk` (`:2076`); counters in `sdk/src/odbc/handles/statement.rs:494-514`. | progress M1–M5: fixed |
-| M2 | low, open | **fixed** | `MAX_ROW_ARRAY_SIZE = 65_535` (`sdk/src/odbc/attributes.rs:174`); `set_row_array_size` rejects above it (`:191-196`), paramset too (`:279-289`); `SQL_DESC_ARRAY_SIZE` rejects above it (`sdk/src/odbc/descriptor/mod.rs:1508-1510`); test `attributes.rs:1890`. | progress M1–M5: fixed |
-| M3 | low, open | **fixed** | `bind_column` rejects `> SQLSMALLINT::MAX` before growing (`sdk/src/odbc/descriptor/mod.rs:713-715`); `bind_parameter` same (`:966-968`); tests `:3198,3280`. Residual `set_field`/`set_desc_rec` growth is bounded by the ABI `SQLSMALLINT` (`sdk/src/odbc/ffi/statement/descriptor.rs:1188,893`), not a host cap. | progress M1–M5: fixed |
-| M4 | low, open | **fixed** | `impl Drop for Presenter` calls `dismiss` (`sdk/src/platform/windows.rs:856-860`); thread is module-pinned (`:774`). | progress M1–M5: fixed |
-| M5 | low, open | **fixed** | `std::fs::metadata(&path).ok()?.len()` checked against `MAX_ENTRY_BYTES` before `std::fs::read` (`sdk/src/platform/token_store.rs:56-60`, read at `:65`); test `:725-751`. | progress M1–M5: fixed |
-| G3-1 | medium, open | **fixed** | `Cursor::finish` clears `page.rows`, shrinks, and clears `read_state` (`sdk/src/odbc/result_set.rs:695-702`); test `:2822`. | progress 1.1: fixed; residual overlap M11 |
-| G3-2 | medium, open | **fixed** | Fatal `free_cursor` transport failure drops and closes the buffered cursor (`sdk/src/odbc/ffi/statement/mod.rs:317-336`); retryable failures keep it; unit test `sdk/src/odbc/ffi/statement/mod.rs:3350`. | task G3-2: fixed |
-| G3-3 | medium-high, open | **fixed** | Failed `free_stmt` notices are recorded on `Connection` (`sdk/src/odbc/handles/connection.rs:442-467`) and resent before the connection's next request by both helpers via `flush_teardown_orphans` (`sdk/src/odbc/handles/env.rs:1264-1348`); deferred failures record too (`sdk/src/odbc/ffi/statement/mod.rs:197-222`); unit tests `sdk/src/odbc/ffi/statement/mod.rs:3476,3533,3606,3672`, `sdk/src/odbc/handles/env.rs:3952-4301`; fixture `test-harness/tests/teardown_orphan_resend.rs` (9 tests). | task G3-3: fixed |
-| G3-4 | low, open | **fixed** | Contract comment on `DisconnectRequest`/`FreeConnectRequest` (`proto/connection.proto:24-37`); `docs/developer/sidecar-guide.md:111-127,860-861` states the host sends no per-statement `free_stmt` on disconnect and that `disconnect`/`free_connect` release all statement state; mock test-only counter (`test-harness/src/bin/mock_sidecar/mod.rs:1966-1978,2147-2197`; `handlers/dispatch.rs:163,686-695,723-746,2430-2437`) reports `statements <conn> opened=<N> open=<M>`; fixture `test-harness/tests/disconnect_frees_statements.rs` (2 tests, task G3-4). | Minor 7: fixed (task G3-4) |
-| G3-5 | medium, open | **fixed** | Consumed check precedes `value_from_cell` (`sdk/src/odbc/result_set.rs:1228-1238`); `advance` `mem::take`s the row (`:716`); block fetch moves `first_row` (`sdk/src/odbc/ffi/statement/fetch.rs:1647`); tests `result_set.rs:4787,4830`. | M3: partly fixed; residual in Measurement gap |
-| G3-6 | medium, open | **fixed** | `max_connections` (`crates/flex-odbc-server/src/server.rs:58`), stream/concurrency/keepalive limits (`:75-82`), TCP keepalive (`:96-101,137`), connected-session reaper (`:201-206`, `config.rs:243`); test `crates/flex-odbc-server/src/tests.rs:2699`. | progress 4.4: mostly fixed; residual M14 |
-| G3-7 | low, open | **fixed** | `RowCursor` is provider-backed with one buffered page and releases on exhaustion (`samples/rust-sample/src/model/row_cursor.rs:24-33,66-93,162-176`). | progress 2.5: fixed |
-| G3-X1 | medium-high, open | **fixed** | `Connection::release` records failed `disconnect`/`free_connect` orphans on the session keyed by connection id in failure order (`sdk/src/odbc/handles/connection.rs:540-620`; `sdk/src/odbc/handles/env.rs:157-221`) and `flush_teardown_orphans` resends them before the session's next request (`sdk/src/odbc/handles/env.rs:1264-1315`); unit tests `sdk/src/odbc/handles/connection.rs:1195-1768`, `sdk/src/odbc/handles/env.rs:3952-4301`; fixture `test-harness/tests/teardown_orphan_resend.rs` (9 tests). | task G3-3: fixed |
-| G3-X2 | medium, open | **fixed** | `hello` is gated by `begin_hello` (`crates/flex-odbc-server/src/service.rs:100-101`; `session.rs:293`). | progress G3-X2: fixed |
-| G3-X3 | medium, open | **fixed** | Accept creates a lazy slot, not a session (`crates/flex-odbc-server/src/server.rs:144`); config is `Arc::clone`d (`:148`); session created on first authorized call (`:110-114`). | progress G3-X3: fixed |
+| MEM001 | low, open | **fixed** | `sdk/src/odbc/ffi/statement/exec.rs:2053-2057` rejects a chunk past `MAX_PARAMETER_BYTES`; `:2061-2071` rejects the running total past `MAX_MESSAGE_SIZE` before `append_chunk` (`:2076`); counters in `sdk/src/odbc/handles/statement.rs:494-514`. | progress MEM001–MEM005: fixed |
+| MEM002 | low, open | **fixed** | `MAX_ROW_ARRAY_SIZE = 65_535` (`sdk/src/odbc/attributes.rs:174`); `set_row_array_size` rejects above it (`:191-196`), paramset too (`:279-289`); `SQL_DESC_ARRAY_SIZE` rejects above it (`sdk/src/odbc/descriptor/mod.rs:1508-1510`); test `attributes.rs:1890`. | progress MEM001–MEM005: fixed |
+| MEM003 | low, open | **fixed** | `bind_column` rejects `> SQLSMALLINT::MAX` before growing (`sdk/src/odbc/descriptor/mod.rs:713-715`); `bind_parameter` same (`:966-968`); tests `:3198,3280`. Residual `set_field`/`set_desc_rec` growth is bounded by the ABI `SQLSMALLINT` (`sdk/src/odbc/ffi/statement/descriptor.rs:1188,893`), not a host cap. | progress MEM001–MEM005: fixed |
+| MEM004 | low, open | **fixed** | `impl Drop for Presenter` calls `dismiss` (`sdk/src/platform/windows.rs:856-860`); thread is module-pinned (`:774`). | progress MEM001–MEM005: fixed |
+| MEM005 | low, open | **fixed** | `std::fs::metadata(&path).ok()?.len()` checked against `MAX_ENTRY_BYTES` before `std::fs::read` (`sdk/src/platform/token_store.rs:56-60`, read at `:65`); test `:725-751`. | progress MEM001–MEM005: fixed |
+| MEM023 | medium, open | **fixed** | `Cursor::finish` clears `page.rows`, shrinks, and clears `read_state` (`sdk/src/odbc/result_set.rs:695-702`); test `:2822`. | progress 1.1: fixed; residual overlap MEM011 |
+| MEM015 | medium, open | **fixed** | Fatal `free_cursor` transport failure drops and closes the buffered cursor (`sdk/src/odbc/ffi/statement/mod.rs:317-336`); retryable failures keep it; unit test `sdk/src/odbc/ffi/statement/mod.rs:3350`. | task MEM015: fixed |
+| MEM016 | medium-high, open | **fixed** | Failed `free_stmt` notices are recorded on `Connection` (`sdk/src/odbc/handles/connection.rs:442-467`) and resent before the connection's next request by both helpers via `flush_teardown_orphans` (`sdk/src/odbc/handles/env.rs:1264-1348`); deferred failures record too (`sdk/src/odbc/ffi/statement/mod.rs:197-222`); unit tests `sdk/src/odbc/ffi/statement/mod.rs:3476,3533,3606,3672`, `sdk/src/odbc/handles/env.rs:3952-4301`; fixture `test-harness/tests/teardown_orphan_resend.rs` (9 tests). | task MEM016: fixed |
+| MEM017 | low, open | **fixed** | Contract comment on `DisconnectRequest`/`FreeConnectRequest` (`proto/connection.proto:24-37`); `docs/developer/sidecar-guide.md:111-127,860-861` states the host sends no per-statement `free_stmt` on disconnect and that `disconnect`/`free_connect` release all statement state; mock test-only counter (`test-harness/src/bin/mock_sidecar/mod.rs:1966-1978,2147-2197`; `handlers/dispatch.rs:163,686-695,723-746,2430-2437`) reports `statements <conn> opened=<N> open=<M>`; fixture `test-harness/tests/disconnect_frees_statements.rs` (2 tests, task MEM017). | Minor 7: fixed (task MEM017) |
+| MEM024 | medium, open | **fixed** | Consumed check precedes `value_from_cell` (`sdk/src/odbc/result_set.rs:1228-1238`); `advance` `mem::take`s the row (`:716`); block fetch moves `first_row` (`sdk/src/odbc/ffi/statement/fetch.rs:1647`); tests `result_set.rs:4787,4830`. | MEM003: partly fixed; residual in Measurement gap |
+| MEM025 | medium, open | **fixed** | `max_connections` (`crates/flex-odbc-server/src/server.rs:58`), stream/concurrency/keepalive limits (`:75-82`), TCP keepalive (`:96-101,137`), connected-session reaper (`:201-206`, `config.rs:243`); test `crates/flex-odbc-server/src/tests.rs:2699`. | progress 4.4: mostly fixed; residual MEM014 |
+| MEM026 | low, open | **fixed** | `RowCursor` is provider-backed with one buffered page and releases on exhaustion (`samples/rust-sample/src/model/row_cursor.rs:24-33,66-93,162-176`). | progress 2.5: fixed |
+| MEM018 | medium-high, open | **fixed** | `Connection::release` records failed `disconnect`/`free_connect` orphans on the session keyed by connection id in failure order (`sdk/src/odbc/handles/connection.rs:540-620`; `sdk/src/odbc/handles/env.rs:157-221`) and `flush_teardown_orphans` resends them before the session's next request (`sdk/src/odbc/handles/env.rs:1264-1315`); unit tests `sdk/src/odbc/handles/connection.rs:1195-1768`, `sdk/src/odbc/handles/env.rs:3952-4301`; fixture `test-harness/tests/teardown_orphan_resend.rs` (9 tests). | task MEM016: fixed |
+| MEM027 | medium, open | **fixed** | `hello` is gated by `begin_hello` (`crates/flex-odbc-server/src/service.rs:100-101`; `session.rs:293`). | progress MEM027: fixed |
+| MEM028 | medium, open | **fixed** | Accept creates a lazy slot, not a session (`crates/flex-odbc-server/src/server.rs:144`); config is `Arc::clone`d (`:148`); session created on first authorized call (`:110-114`). | progress MEM028: fixed |
 
 ## Accepted
 
 | ID | Sev | Category | Proof | One line | Owning area |
 |----|-----|----------|-------|----------|-------------|
-| M1 | low | M-FFI | code-path | Data-at-execution chunks are bounded only per parameter (1 MiB); the 64 MiB total is checked only after every chunk is resident. | `odbc/handles/statement.rs`, `odbc/ffi/statement.rs`, `odbc/convert/parameter.rs` |
-| M2 | low | M-RESULT | code-path | The rowset size is unvalidated; the fetch path resizes a status array proportional to an app-supplied value, and an allocation failure aborts. | `odbc/attributes.rs`, `odbc/descriptor.rs`, `odbc/result_set.rs`, `odbc/ffi/statement.rs` |
-| M3 | low | M-HANDLE | code-path | A descriptor's record list grows to the app-supplied record index; `SQL_DESC_COUNT` is capped at `SQLSMALLINT::MAX` but the index-growth paths are not. | `odbc/descriptor.rs`, `odbc/ffi/statement.rs` |
-| M4 | low | M-HANDLE | code-path | The device-code prompt thread's `JoinHandle` is dropped without joining; there is no `Drop for Presenter`, so an unwind leaks the box and thread. | `platform.rs`, `oauth/device.rs` |
-| M5 | low | M-STATIC | code-path | The DPAPI token-store load reads a whole entry file with no byte cap before the bounds-checked parser rejects an oversized one. | `platform.rs`, `oauth/protected_store.rs` |
-| M6 | low | M-HANDLE | code-path | `Connection.pre_connect_attributes` grows per successful pre-connect forwarded set with no dedup or cap and is not cleared on connect. | `odbc/handles/connection.rs`, `odbc/ffi/connection.rs`, `odbc/connect.rs` |
-| M7 | low | M-TRANSPORT | code-path | `Sidecar.deferred` is an unbounded `VecDeque<DeferredNotice>`; teardowns racing one long query queue without a cap. | `sidecar.rs` |
-| M8 | low | M-HANDLE | code-path | The async worker thread is detached, never joined, and not module-pinned; it holds `Arc<Statement>` after the handle is freed. | `odbc/async_exec.rs`, `platform/windows.rs` |
-| M9 | low | M-STATIC | code-path | `read_material` reads a token/PEM file whole with no size cap before the parser rejects an oversized one. | `transport.rs` |
-| M10 | medium | M-RESULT | code-path | A fetch raises the statement diagnostic cap to `fetch_record_cap`, up to 262,140 records; they stay until the next statement call. | `odbc/diag.rs`, `odbc/ffi/statement/fetch.rs` |
-| M11 | low | M-RESULT | code-path | A page request is sent while the old page is still installed; the old page, wire buffer, and new page coexist until install. | `odbc/result_set.rs`, `odbc/ffi/statement/fetch.rs` |
-| M12 | low | M-RESULT | code-path | `take_positioned_row` clones the page row and then clones it again into `current`. | `odbc/result_set.rs` |
-| M13 | low | M-TRANSPORT | code-path | The server accept loop's `JoinSet` keeps finished connection tasks until shutdown because `join_next` runs only after the accept loop ends. | `crates/flex-odbc-server/src/server.rs` |
-| M14 | low | M-TRANSPORT | code-path | Pre-auth TCP connections are not capped by `max_connections`; the cap applies only when the first authorized call creates a session. | `crates/flex-odbc-server/src/server.rs`, `session.rs`, `service.rs` |
+| MEM001 | low | M-FFI | code-path | Data-at-execution chunks are bounded only per parameter (1 MiB); the 64 MiB total is checked only after every chunk is resident. | `odbc/handles/statement.rs`, `odbc/ffi/statement.rs`, `odbc/convert/parameter.rs` |
+| MEM002 | low | M-RESULT | code-path | The rowset size is unvalidated; the fetch path resizes a status array proportional to an app-supplied value, and an allocation failure aborts. | `odbc/attributes.rs`, `odbc/descriptor.rs`, `odbc/result_set.rs`, `odbc/ffi/statement.rs` |
+| MEM003 | low | M-HANDLE | code-path | A descriptor's record list grows to the app-supplied record index; `SQL_DESC_COUNT` is capped at `SQLSMALLINT::MAX` but the index-growth paths are not. | `odbc/descriptor.rs`, `odbc/ffi/statement.rs` |
+| MEM004 | low | M-HANDLE | code-path | The device-code prompt thread's `JoinHandle` is dropped without joining; there is no `Drop for Presenter`, so an unwind leaks the box and thread. | `platform.rs`, `oauth/device.rs` |
+| MEM005 | low | M-STATIC | code-path | The DPAPI token-store load reads a whole entry file with no byte cap before the bounds-checked parser rejects an oversized one. | `platform.rs`, `oauth/protected_store.rs` |
+| MEM006 | low | M-HANDLE | code-path | `Connection.pre_connect_attributes` grows per successful pre-connect forwarded set with no dedup or cap and is not cleared on connect. | `odbc/handles/connection.rs`, `odbc/ffi/connection.rs`, `odbc/connect.rs` |
+| MEM007 | low | M-TRANSPORT | code-path | `Sidecar.deferred` is an unbounded `VecDeque<DeferredNotice>`; teardowns racing one long query queue without a cap. | `sidecar.rs` |
+| MEM008 | low | M-HANDLE | code-path | The async worker thread is detached, never joined, and not module-pinned; it holds `Arc<Statement>` after the handle is freed. | `odbc/async_exec.rs`, `platform/windows.rs` |
+| MEM009 | low | M-STATIC | code-path | `read_material` reads a token/PEM file whole with no size cap before the parser rejects an oversized one. | `transport.rs` |
+| MEM010 | medium | M-RESULT | code-path | A fetch raises the statement diagnostic cap to `fetch_record_cap`, up to 262,140 records; they stay until the next statement call. | `odbc/diag.rs`, `odbc/ffi/statement/fetch.rs` |
+| MEM011 | low | M-RESULT | code-path | A page request is sent while the old page is still installed; the old page, wire buffer, and new page coexist until install. | `odbc/result_set.rs`, `odbc/ffi/statement/fetch.rs` |
+| MEM012 | low | M-RESULT | code-path | `take_positioned_row` clones the page row and then clones it again into `current`. | `odbc/result_set.rs` |
+| MEM013 | low | M-TRANSPORT | code-path | The server accept loop's `JoinSet` keeps finished connection tasks until shutdown because `join_next` runs only after the accept loop ends. | `crates/flex-odbc-server/src/server.rs` |
+| MEM014 | low | M-TRANSPORT | code-path | Pre-auth TCP connections are not capped by `max_connections`; the cap applies only when the first authorized call creates a session. | `crates/flex-odbc-server/src/server.rs`, `session.rs`, `service.rs` |
 
 ## Accepted findings
 
-### M1 — low — M-FFI — `code-path`
+### MEM001 — low — M-FFI — `code-path`
 
 **Evidence (allocation/retention edge).** `DataAtExecutionState` holds
 `assembled: Vec<Option<Vec<u8>>>` (one slot per data-at-execution parameter) and
@@ -136,7 +136,7 @@ rejects a chunk past `MAX_PARAMETER_BYTES` and a running total past
 (`sdk/src/odbc/ffi/statement/exec.rs:2053-2076`; counters
 `sdk/src/odbc/handles/statement.rs:494-514`; PR #711).
 
-### M2 — low — M-RESULT — `code-path`
+### MEM002 — low — M-RESULT — `code-path`
 
 **Evidence (allocation edge).** The rowset size is not validated against any
 host cap, and the fetch path allocates a status array proportional to it.
@@ -181,7 +181,7 @@ larger rowset/paramset size (`:191-196,279-289`) and `SQL_DESC_ARRAY_SIZE`
 rejects above it (`sdk/src/odbc/descriptor/mod.rs:1508-1510`); test
 `attributes.rs:1890`.
 
-### M3 — low — M-HANDLE — `code-path`
+### MEM003 — low — M-HANDLE — `code-path`
 
 **Evidence (allocation edge).** A descriptor's record list grows to the highest
 record index an application names, with no host cap beyond the ABI argument
@@ -224,7 +224,7 @@ and `bind_parameter` reject an index above `SQLSMALLINT::MAX` before growing
 residual `set_field`/`set_desc_rec` growth is bounded by the ABI
 `SQLSMALLINT` (`sdk/src/odbc/ffi/statement/descriptor.rs:1188,893`).
 
-### M4 — low — M-HANDLE — `code-path`
+### MEM004 — low — M-HANDLE — `code-path`
 
 **Evidence (retention edge).** The device-code prompt thread is neither joined
 nor closed on every path. `Presenter::present` spawns a `flex-odbc-device-code`
@@ -260,7 +260,7 @@ file, no behavior change on the normal path.
 Presenter` calls `dismiss` (`sdk/src/platform/windows.rs:856-860`); the thread
 is module-pinned (`:774`).
 
-### M5 — low — M-STATIC — `code-path`
+### MEM005 — low — M-STATIC — `code-path`
 
 **Evidence (allocation edge).** The DPAPI token-store load reads an entry file
 whole with no byte cap. `DpapiTokenStore::load` calls `std::fs::read(&path)`
@@ -295,7 +295,7 @@ existing corruption path. One file.
 before `std::fs::read` (`sdk/src/platform/token_store.rs:56-60,65`); test
 `:725-751`.
 
-### M6 — low — M-HANDLE — `code-path`
+### MEM006 — low — M-HANDLE — `code-path`
 
 **Evidence (allocation/retention edge).** `Connection.pre_connect_attributes:
 Mutex<Vec<(SQLINTEGER, set_attribute_request::Value)>>`
@@ -332,7 +332,7 @@ connect (`sdk/src/odbc/connect.rs:1112-1118`); unit tests
 `sdk/src/odbc/handles/connection.rs:992-1029`, `sdk/src/odbc/connect.rs:3538-3715`;
 fixture `test-harness/tests/preconnect_attr_cap.rs` (3 tests).
 
-### M7 — low — M-TRANSPORT — `code-path`
+### MEM007 — low — M-TRANSPORT — `code-path`
 
 **Evidence (allocation/retention edge).** `Sidecar.deferred:
 Mutex<VecDeque<DeferredNotice>>` (`sdk/src/sidecar.rs:226`). `notify` pushes a
@@ -362,7 +362,7 @@ reports the dropped notice as `IpcError::Protocol` naming the cap
 (`:2810-2909`) and `dropped_deferred_notice_records_08s01_on_the_environment`
 (`:2914-2964`); fixture `test-harness/tests/deferred_queue_cap.rs` (2 tests).
 
-### M8 — low — M-HANDLE — `code-path`
+### MEM008 — low — M-HANDLE — `code-path`
 
 **Evidence (lifetime edge).** `start_worker` spawns a `flex-odbc-async` thread
 and drops the `JoinHandle` (`sdk/src/odbc/async_exec.rs:107-124`); the worker
@@ -398,7 +398,7 @@ pin fails (`sdk/src/odbc/async_exec.rs:107-116`); the variant is
 `start_worker_keeps_the_in_flight_gate_before_pinning`); fixture
 `test-harness/tests/async_worker_pin.rs` (2 tests).
 
-### M9 — low — M-STATIC — `code-path`
+### MEM009 — low — M-STATIC — `code-path`
 
 **Evidence (allocation edge).** `read_material` calls `std::fs::read(path)`
 with no size check (`sdk/src/transport.rs:622-629`). Callers: token file
@@ -413,7 +413,7 @@ error and success return; nothing is retained after the plan is built.
 byte count asserted.
 
 **Problem.** A corrupt or oversized token/PEM file is read whole before the
-parser rejects it, the same class as M5 at a different site.
+parser rejects it, the same class as MEM005 at a different site.
 
 **Smallest fix (one PR).** Check `std::fs::metadata(path)?.len()` against a
 documented cap (for example 64 KiB for the token file, 1 MiB for PEM) before
@@ -427,7 +427,7 @@ per-material cap (token 64 KiB, PEM cert/key 1 MiB) with a strict `>` before
 `sdk/src/transport.rs:1316-1472`; fixture
 `test-harness/tests/read_material_cap.rs` (6 tests).
 
-### M10 — medium — M-RESULT — `code-path`
+### MEM010 — medium — M-RESULT — `code-path`
 
 **Provenance.** Grok review reconciliation (2026-12-27), Grok M4 ("One fetch
 can keep up to 262,140 diagnostic records on a statement"). Not present in the
@@ -468,10 +468,10 @@ unchanged eviction rule and row-status array; unit tests
 `fetch_cap_sink_retains_1024_and_evicts_by_rule`; fixture
 `test-harness/tests/fetch_diag_cap.rs` (4 tests).
 
-### M11 — low — M-RESULT — `code-path`
+### MEM011 — low — M-RESULT — `code-path`
 
 **Provenance.** Grok review reconciliation (2026-12-27), Grok Minor 1 ("Old
-and new page overlap during a fetch"). Residual of G3-1 (fixed).
+and new page overlap during a fetch"). Residual of MEM023 (fixed).
 
 **Evidence (allocation/retention edge).** `install_page` and
 `install_static_page` replace `self.page` only after the new page is decoded
@@ -507,7 +507,7 @@ row, the delivered count, and partial `SQLGetData` read state
 `sdk/src/odbc/ffi/statement/mod.rs:1989-2055`; fixture
 `test-harness/tests/forward_page_release.rs` (4 tests).
 
-### M12 — low — M-RESULT — `code-path`
+### MEM012 — low — M-RESULT — `code-path`
 
 **Provenance.** Grok review reconciliation (2026-12-27), Grok Minor 2 ("Static
 cursor rows are cloned twice").
@@ -538,7 +538,7 @@ through `install_rowset_current_shared` without another clone; unit tests
 behavior-preservation tests); fixture
 `test-harness/tests/positioned_row_clone.rs` (6 tests).
 
-### M13 — low — M-TRANSPORT — `code-path`
+### MEM013 — low — M-TRANSPORT — `code-path`
 
 **Provenance.** Grok review reconciliation (2026-12-27), Grok Minor 4 ("The
 server accept loop keeps finished connection tasks").
@@ -566,11 +566,11 @@ loop reaps finished connection tasks with `reap_finished_tasks`
 `join_next` select arm (`:134`) before the post-loop drain (`:163-164`); tests
 `crates/flex-odbc-server/src/tests.rs:992,1029`.
 
-### M14 — low — M-TRANSPORT — `code-path`
+### MEM014 — low — M-TRANSPORT — `code-path`
 
 **Provenance.** Grok review reconciliation (2026-12-27), Grok Minor 5
 ("Connections before auth are not capped by `max_connections`"). Residual of
-G3-6 (fixed).
+MEM025 (fixed).
 
 **Evidence (allocation edge).** The accept loop spawns a task for every TCP
 connection (`crates/flex-odbc-server/src/server.rs:133-151`) and creates a
@@ -609,9 +609,9 @@ launcher cap `:146-168`); tests
 None. Every candidate the map left open settled to a code-path release edge or a
 documented bound; no finding rests on residency, growth rate, peak bytes, queue
 depth, or a race, so none is a measurement task. The 2026-12-26 run added no
-measurement entry either: M6–M9 are control-flow/ownership mechanisms with
+measurement entry either: MEM006–MEM009 are control-flow/ownership mechanisms with
 cited allocation and release edges. The 2026-12-27 Grok reconciliation added
-M10–M14, also `code-path`; the remaining borrowed-view / UTF-16 cache work is
+MEM010–MEM014, also `code-path`; the remaining borrowed-view / UTF-16 cache work is
 still the Measurement gap item under the 2026-12-16 Grok intake. The absence of
 allocator/soak instrumentation is recorded under "Accepted by design /
 instrumentation gap" below, not as a finding.
@@ -619,7 +619,7 @@ instrumentation gap" below, not as a finding.
 ## Disputed — human decision required
 
 None. Every candidate settled from code; the stage-3 counter-round produced no
-dispute. The 2026-12-27 Grok reconciliation produced no dispute; the G3-5
+dispute. The 2026-12-27 Grok reconciliation produced no dispute; the MEM024
 status difference is a scope difference (safe subset fixed, residual in the
 Measurement gap), not a dispute.
 
@@ -705,7 +705,7 @@ run does not re-chase them.
 - **Diagnostics ring.** 16 records (`sdk/src/odbc/diag.rs:14`), replaced by `set`
   per operation; messages are host-formatted or one server message per reply, so
   the retained size is bounded by the reply cap. A fetch raises the cap to
-  `fetch_record_cap` (M10).
+  `fetch_record_cap` (MEM010).
 - **Setup provider threads.** On the no-job failure path the writer/reader
   detach after the child is reaped (`sdk/src/setup_engine/provider.rs:438-456`);
   they exit once the pipes close, and the response is capped at 1 MiB with a 30 s
@@ -742,7 +742,7 @@ run does not re-chase them.
   only; entries are process-lifetime and the idle thread holds `Weak<Entry>`.
 - **`TokenCache`/`DiscoveryCache`** 64 entries; **`DiagSink`** 16 records
   default, a fetch raises the cap to `fetch_record_cap` (up to 262,140 records,
-  M10); **`handles::REGISTRY`** bounded by live handles;
+  MEM010); **`handles::REGISTRY`** bounded by live handles;
   **`Session.pending`** bounded by concurrent callers; `ipc/grpc.rs` `in_flight`
   removed by `CallGuard`.
 - **`Cursor.deleted_rows`/`updated_rows`** bounded by snapshot rows;
@@ -762,60 +762,60 @@ run does not re-chase them.
   (`sdk/src/ipc/grpc.rs:539-563,620-633`).
 - **WinHTTP watchdog** joined by its scope (`sdk/src/platform/winhttp.rs:188-193`);
   setup provider threads accepted by design in the prior ledger; OAuth
-  interactive thread joined; device presenter pinned and dropped (M4 fixed).
+  interactive thread joined; device presenter pinned and dropped (MEM004 fixed).
 - **`read_setup_schema_file`/`read_bounded`** are capped
   (`sdk/src/config.rs:1153-1160`, `sdk/src/setup_engine/engine.rs:1086-1099`).
 
 ### Cross-references owned by other ledgers
 
 - **Bearer-token `AsciiMetadataValue` copy** (map open question 4,
-  `sdk/src/ipc/grpc.rs:245-252`) — **Owned by security S3**; the memory audit
-  adds no release-path or bound proof, so no `M` ID is minted.
+  `sdk/src/ipc/grpc.rs:245-252`) — **Owned by security SEC003**; the memory audit
+  adds no release-path or bound proof, so no `MEM` ID is minted.
 - **Secret copies into protobuf `String`s** (Grok Minor 8,
   `sdk/src/odbc/auth/material.rs:145-164`) — **Owned by the security ledger**;
-  the memory audit excludes secret zeroization, so no `M` ID is minted.
-- **Notification-only teardown timeout** — **Owned by architecture F1** (fixed,
+  the memory audit excludes secret zeroization, so no `MEM` ID is minted.
+- **Notification-only teardown timeout** — **Owned by architecture ARC001** (fixed,
   PR #307).
-- **Token/discovery cache caps** — **Owned by architecture F8** (fixed, PR #403);
+- **Token/discovery cache caps** — **Owned by architecture ARC008** (fixed, PR #403);
   the 64-entry/300 s and 64-entry/30-day bounds are re-verified at
   `sdk/src/oauth/cache.rs:422`, `sdk/src/oauth/discovery.rs:23,26,223`,
   `sdk/src/oauth/protected_store.rs:30,33`.
-- **Aggregate parameter request cap** — **Owned by architecture F13** (fixed,
-  `sdk/src/odbc/convert/parameter.rs:595-606`). M1 does **not** duplicate F13:
-  F13 proves the cap exists at request build; M1 proves the cap is applied only
+- **Aggregate parameter request cap** — **Owned by architecture ARC013** (fixed,
+  `sdk/src/odbc/convert/parameter.rs:595-606`). MEM001 does **not** duplicate ARC013:
+  ARC013 proves the cap exists at request build; MEM001 proves the cap is applied only
   after the data-at-execution chunks have accumulated.
 - **Test-seam / dead-code shape** — the unconditional `SCRIPTED_*` statics are
-  the architecture ledger's dead-code concern (F9, F22), not a memory concern.
+  the architecture ledger's dead-code concern (ARC009, ARC022), not a memory concern.
 
 ## Suggested order
 
-Ranked by leak and growth impact at 2026-12-26. M1–M5 are fixed and drop out
+Ranked by leak and growth impact at 2026-12-26. MEM001–MEM005 are fixed and drop out
 of the order.
 
-1. **G3-3 / G3-X1** (medium-high, fixed 2026-12-28, task G3-3) — fire-and-forget `free_stmt`,
+1. **MEM016 / MEM018** (medium-high, fixed 2026-12-28, task MEM016) — fire-and-forget `free_stmt`,
    `disconnect`, and `free_connect` leak a server cursor or a whole server
    connection until the channel closes; the orphan-list/resend fix is the
    largest leak in the ledger.
-2. **G3-2** (medium, fixed 2026-12-29, task G3-2) — `release_cursor`'s `Err`
+2. **MEM015** (medium, fixed 2026-12-29, task MEM015) — `release_cursor`'s `Err`
    arm drops a buffered page (≤64 MiB) after a fatal transport failure; one
    arm, one file.
-3. **G3-4** (low, fixed 2026-12-30, task G3-4) — document the
+3. **MEM017** (low, fixed 2026-12-30, task MEM017) — document the
    disconnect-frees-statements contract and add a conformance case.
-4. **M7** — the only unbounded host queue in the ledger; a cap and drop policy
+4. **MEM007** — the only unbounded host queue in the ledger; a cap and drop policy
    is one file.
-5. **M6** — pre-connect attribute retention grows per set and survives connect;
+5. **MEM006** — pre-connect attribute retention grows per set and survives connect;
    clearing after replay is one line.
-6. **M8** — a detached async worker holds `Arc<Statement>` and is not
+6. **MEM008** — a detached async worker holds `Arc<Statement>` and is not
    module-pinned; one `PinSite` variant.
-7. **M9** — a metadata size check before `read_material`; lowest impact because
+7. **MEM009** — a metadata size check before `read_material`; lowest impact because
    the files are operator-configured TLS/token material.
-8. **M10** (medium, fixed 2026-12-29, task M10) — lower the fetch diagnostic
+8. **MEM010** (medium, fixed 2026-12-29, task MEM010) — lower the fetch diagnostic
    record cap; one file.
-9. **M11** — clear consumed rows before a forward-only page request; one file.
-10. **M12** — remove the double clone in `take_positioned_row`; one file.
-11. **M13** — reap finished connection tasks in the server accept loop; one
+9. **MEM011** — clear consumed rows before a forward-only page request; one file.
+10. **MEM012** — remove the double clone in `take_positioned_row`; one file.
+11. **MEM013** — reap finished connection tasks in the server accept loop; one
     file.
-12. **M14** — cap pre-auth connections at the listener; one file.
+12. **MEM014** — cap pre-auth connections at the listener; one file.
 
 ## Grok review intake (2026-12-16)
 
@@ -826,7 +826,7 @@ reconciled on. Three independent verifier reports —
 `target/grok-reviews/verified/03-a.md` (1.1–1.3, 2.1–2.3), `03-b.md`
 (2.4–2.5, 3.1–3.5), `03-c.md` (§4, §5, §6) — checked the review against code;
 this section adjudicates their disagreements. Reconciliation date: 2026-12-16.
-Line numbers are current-tree. This section only appends; the M1–M5 sections
+Line numbers are current-tree. This section only appends; the MEM001–MEM005 sections
 above are untouched (see Ledger staleness).
 
 ### Verdict table
@@ -852,7 +852,7 @@ above are untouched (see Ledger staleness).
 | 4.4 | ACCEPT (medium) | `10-server-resource-bounds` (new) |
 | 4.5 | REFUTED — fix #1 is already implemented | — |
 
-### G3-1 — medium — `Cursor` keeps its page and encoded cell after `SQL_NO_DATA`
+### MEM023 — medium — `Cursor` keeps its page and encoded cell after `SQL_NO_DATA`
 
 **Defect.** `Cursor::finish` sets `exhausted`/`current = None` but leaves
 `self.page` (≤64 MiB) and `self.cursor.read_state.encoded` (≤2× one cell)
@@ -886,9 +886,9 @@ so the old page and the decode buffer never coexist. Host-only; no wire change.
 and clears `read_state` (`sdk/src/odbc/result_set.rs:695-702`); test `:2822`.
 
 **Grok cross-reference (2026-12-27):** Grok progress table 1.1 marks this
-fixed; the residual old/new page overlap is M11.
+fixed; the residual old/new page overlap is MEM011.
 
-### G3-2 — medium — `release_cursor` keeps the dead cursor's page after a fatal transport failure
+### MEM015 — medium — `release_cursor` keeps the dead cursor's page after a fatal transport failure
 
 **Defect.** On the `Err` arm of `release_cursor`, the statement's buffered page
 (≤64 MiB) is never taken; on a fatal transport failure the channel is already
@@ -914,16 +914,16 @@ test is `!error.transport_applied_fate()` (verifier A).
 `stmt.result` and `close_cursor()` before returning the diagnostic. One arm,
 one file; a dead-channel unit test pins it.
 
-**Status (2026-12-29):** fixed (task G3-2) — `release_cursor`'s `Err` arm
+**Status (2026-12-29):** fixed (task MEM015) — `release_cursor`'s `Err` arm
 drops and closes the buffered cursor when `!error.transport_applied_fate()`
 (`sdk/src/odbc/ffi/statement/mod.rs:317-336`); retryable failures keep it for
 retry; unit test `a_fatal_release_failure_drops_the_dead_cursor`
 (`sdk/src/odbc/ffi/statement/mod.rs:3350`).
 
 **Grok cross-reference (2026-12-27):** Grok M1 (same finding; fixed 2026-12-29,
-task G3-2).
+task MEM015).
 
-### G3-3 — medium-high — `SQLFreeHandle(STMT)` teardown is fire-and-forget, so server cursors leak
+### MEM016 — medium-high — `SQLFreeHandle(STMT)` teardown is fire-and-forget, so server cursors leak
 
 **Defect.** `notify_free_stmt` sends `FreeStmt` under a fixed 1 s deadline and
 discards the reply/error; the host then removes the token unconditionally.
@@ -936,7 +936,7 @@ whole result) until disconnect/session close.
 `sdk/src/odbc/ffi/statement.rs:7325-7329` (`SQLFreeStmt(SQL_DROP)` takes the
 same path).
 
-**Scope expansion.** `Connection::release` (G3-X1) is the same class and
+**Scope expansion.** `Connection::release` (MEM018) is the same class and
 larger. Host memory is clean; the leak is server-side and ends at channel
 close.
 
@@ -951,10 +951,10 @@ before delivery) hold. Severity medium-high, not high.
 
 **Fix shape.** Record failed statement frees on `Connection` and resend them
 before the connection's next request (or ride them on the next envelope); make
-`SQLDisconnect`/`FreeConnect` explicitly drop all statements (G3-4). Files:
+`SQLDisconnect`/`FreeConnect` explicitly drop all statements (MEM017). Files:
 `sdk/src/odbc/handles/connection.rs`, `ffi/statement.rs`, `handles/env.rs`.
 
-**Status (2026-12-28):** fixed (task G3-3) — `notify_free_stmt` records a
+**Status (2026-12-28):** fixed (task MEM016) — `notify_free_stmt` records a
 failed or failed-deferred `free_stmt` on its connection
 (`sdk/src/odbc/ffi/statement/mod.rs:197-222`;
 `sdk/src/odbc/handles/connection.rs:442-467`); both request helpers resend
@@ -967,7 +967,7 @@ pending statement frees before the connection's next request under
 **Grok cross-reference (2026-12-27):** Grok M2 (partly fixed; busy-slot
 deferral fixed, failed/timed-out notice still recorded only).
 
-### G3-4 — low — the "disconnect frees all statements" sidecar contract is implicit and untested
+### MEM017 — low — the "disconnect frees all statements" sidecar contract is implicit and untested
 
 **Defect.** The host drops statements and descriptors locally on disconnect and
 sends no per-statement `FreeStmt`; a third-party sidecar that frees statements
@@ -987,7 +987,7 @@ the tokens are already removed, so only a conformance case can detect it
 `docs/sidecar-guide.md`; add a conformance case (open N statements, disconnect,
 assert the sidecar's statement count is 0 via a test-only counter).
 
-**Status (2026-12-30):** fixed (task G3-4) — `proto/connection.proto:24-37`
+**Status (2026-12-30):** fixed (task MEM017) — `proto/connection.proto:24-37`
 carries the `DisconnectRequest`/`FreeConnectRequest` statement-release
 contract; `docs/developer/sidecar-guide.md:111-127,860-861` states the host
 sends no per-statement `free_stmt` on disconnect and that `disconnect` and
@@ -999,9 +999,9 @@ test-only counter (`test-harness/src/bin/mock_sidecar/mod.rs:1966-1978,2147-2197
 `test-harness/tests/disconnect_frees_statements.rs` (2 tests).
 
 **Grok cross-reference (2026-12-27):** Grok Minor 7 (fixed 2026-12-30, task
-G3-4).
+MEM017).
 
-### G3-5 — medium-high — the read path holds several copies of a text/LOB cell and decodes a consumed column
+### MEM024 — medium-high — the read path holds several copies of a text/LOB cell and decodes a consumed column
 
 **Defect.** One wide cell read through `SQLGetData(SQL_C_WCHAR)` is alive as
 page + `current` clone + `SqlValue::Text` clone + character-form clone + full
@@ -1041,7 +1041,7 @@ are a measurement task, not this intake (see Measurement gap).
 **Grok cross-reference (2026-12-27):** Grok M3 (partly fixed; the safe subset
 is fixed, the remaining cell clones are the Measurement gap item).
 
-### G3-6 — medium — the server has no connection/stream cap, no keepalive, and never reaps a connected session
+### MEM025 — medium — the server has no connection/stream cap, no keepalive, and never reaps a connected session
 
 **Defect.** Any TCP+TLS peer gets a session, each HTTP/2 stream can buffer a
 64 MiB message before the bearer token is checked, and a connected session
@@ -1057,9 +1057,9 @@ creates a session and increments `live`, no cap), `:192-201`
 connected), `:174-176` (64 MiB decode); `service.rs:180` (auth after decode);
 `config.rs:230-242` (`validate` checks credentials only, no `max_connections`).
 
-**Scope expansion.** `hello` bypasses the one-data-call gate (G3-X2); the
+**Scope expansion.** `hello` bypasses the one-data-call gate (MEM027); the
 session is created on TCP accept before TLS/auth and `config.clone()`
-duplicates the cert chain, key, CA, and token per connection (G3-X3);
+duplicates the cert chain, key, CA, and token per connection (MEM028);
 `idle_watch` busy-polls every 10 ms per connected session (CPU, not memory).
 
 **Severity.** Medium for a local sidecar; high for a remote deployment exposed
@@ -1078,9 +1078,9 @@ limits (`:75-82`), TCP keepalive (`:96-101,137`), connected-session reaper
 (`:201-206`, `config.rs:243`); test `crates/flex-odbc-server/src/tests.rs:2699`.
 
 **Grok cross-reference (2026-12-27):** Grok progress table 4.4 marks this
-mostly fixed; the residual pre-auth connection cap is M14.
+mostly fixed; the residual pre-auth connection cap is MEM014.
 
-### G3-7 — low — the Rust sample cursor materializes the whole result and never releases consumed rows
+### MEM026 — low — the Rust sample cursor materializes the whole result and never releases consumed rows
 
 **Defect.** `RowCursor { rows: Vec<DataRow>, next }` holds the whole result and
 `try_take_page` deep-clones each row into the page, so a sent page exists twice
@@ -1104,7 +1104,7 @@ buffered page and releases on exhaustion
 **Grok cross-reference (2026-12-27):** Grok progress table 2.5 marks this
 fixed.
 
-### G3-X1 — medium-high — `Connection::release` is a second fire-and-forget teardown that leaks a whole server connection
+### MEM018 — medium-high — `Connection::release` is a second fire-and-forget teardown that leaks a whole server connection
 
 **Defect.** `Connection::release` sends `Disconnect` and `FreeConnect` under the
 same fixed 1 s deadline and ignores both; the token is then freed. A lost pair
@@ -1113,14 +1113,14 @@ channel closes.
 
 **Evidence.** `sdk/src/odbc/handles/connection.rs:83-104` (both sends `let _`,
 `teardown_deadline`); called from `sdk/src/odbc/ffi/allocation.rs:129`. Same
-class as G3-3 and arguably worse; the review missed it (verifier B
+class as MEM016 and arguably worse; the review missed it (verifier B
 cross-cutting 1).
 
-**Fix shape.** Same orphan list/resend as G3-3; `Disconnect` frees all
-statements server-side (G3-4). Files: `handles/connection.rs`,
+**Fix shape.** Same orphan list/resend as MEM016; `Disconnect` frees all
+statements server-side (MEM017). Files: `handles/connection.rs`,
 `handles/env.rs`.
 
-**Status (2026-12-28):** fixed (task G3-3) — `Connection::release` keeps
+**Status (2026-12-28):** fixed (task MEM016) — `Connection::release` keeps
 disconnect-then-free_connect sequence and records failed or failed-deferred
 notices on the session keyed by the released connection id
 (`sdk/src/odbc/handles/connection.rs:540-620`;
@@ -1134,7 +1134,7 @@ pending teardown orphans before the session's next request under
 **Grok cross-reference (2026-12-27):** Grok M2 (partly fixed; same
 lost-teardown class).
 
-### G3-X2 — medium — the server `hello` call bypasses the one-data-call gate
+### MEM027 — medium — the server `hello` call bypasses the one-data-call gate
 
 **Defect.** `begin_call(request_id, !is_hello)` marks only non-`hello` calls as
 data, and the `Busy` check applies only to data calls, so an authenticated
@@ -1146,15 +1146,15 @@ client can issue unlimited concurrent `hello` RPCs; each holds a decoded
 (`data && ... Busy`). No hung backend is required (verifier C cross-cutting 1).
 
 **Fix shape.** Bound `hello` the same way (one in flight, or a small separate
-limit); fold into the G3-6 server-bounds change.
+limit); fold into the MEM025 server-bounds change.
 
 **Status (2026-12-26):** fixed — `hello` is gated by `begin_hello`
 (`crates/flex-odbc-server/src/service.rs:100-101`; `session.rs:293`).
 
-**Grok cross-reference (2026-12-27):** Grok progress table G3-X2 marks this
+**Grok cross-reference (2026-12-27):** Grok progress table MEM027 marks this
 fixed.
 
-### G3-X3 — medium — the server creates a session on TCP accept, before TLS and auth, and clones the config per connection
+### MEM028 — medium — the server creates a session on TCP accept, before TLS and auth, and clones the config per connection
 
 **Defect.** The accept loop creates a session and increments `live` before the
 TLS handshake and the bearer check, so a connection flood (including failed TLS
@@ -1168,13 +1168,13 @@ cross-cutting 2 and 3.
 
 **Fix shape.** Gate session creation behind the TLS handshake and the bearer
 check (or cap concurrent sessions); share the TLS/config by `Arc` instead of
-cloning. Fold into G3-6.
+cloning. Fold into MEM025.
 
 **Status (2026-12-26):** fixed — accept creates a lazy slot, not a session
 (`crates/flex-odbc-server/src/server.rs:144`); config is `Arc::clone`d
 (`:148`); session created on first authorized call (`:110-114`).
 
-**Grok cross-reference (2026-12-27):** Grok progress table G3-X3 marks this
+**Grok cross-reference (2026-12-27):** Grok progress table MEM028 marks this
 fixed.
 
 ### Accepted by design
@@ -1229,7 +1229,7 @@ fixed.
   `result_tx.send` returns `Err(CallOutcome)` and the reply is dropped
   (`service.rs:112`); queued calls run serially under the handler mutex, so the
   "480 × 64 MiB spike" cannot occur.
-- **3.2 (failure mode 2)** — refuted, see G3-3.
+- **3.2 (failure mode 2)** — refuted, see MEM016.
 - **4.1 (OOM number) and 4.2 (BLOB scenario)** — a 2.5 GB page and a 50 MB
   parameter are impossible: pages are capped by the 64 MiB decode limit and
   every parameter input by `MAX_PARAMETER_BYTES = 1 MiB`
@@ -1259,20 +1259,20 @@ fixed.
 
 ### Ledger staleness
 
-The header says "5 findings (M1–M5), all low, all open," but verifier B found
-M1–M5 all fixed on current `main`: M1 (data-at-exec 64 MiB total, #711), M2
-(`MAX_ROW_ARRAY_SIZE = 65535`), M3 (#719), M4 (`impl Drop for Presenter`), M5
-(`metadata().len()` check). The M1–M5 sections are not rewritten here (this
+The header says "5 findings (MEM001–MEM005), all low, all open," but verifier B found
+MEM001–MEM005 all fixed on current `main`: MEM001 (data-at-exec 64 MiB total, #711), MEM002
+(`MAX_ROW_ARRAY_SIZE = 65535`), MEM003 (#719), MEM004 (`impl Drop for Presenter`), MEM005
+(`metadata().len()` check). The MEM001–MEM005 sections are not rewritten here (this
 intake only appends); an operator should refresh their status. Any duplicate
 check must read code, not the header.
 
-**Resolved 2026-12-26:** the header and the M1–M5 status lines now record all
+**Resolved 2026-12-26:** the header and the MEM001–MEM005 status lines now record all
 five as fixed with current-tree evidence (see "Prior findings status
-(2026-12-26)"). The G3-* statuses are refreshed in the same table: G3-1, G3-3,
-G3-5, G3-6, G3-7, G3-X1, G3-X2, G3-X3 fixed; G3-2 fixed 2026-12-29, task
-G3-2; G3-4 fixed 2026-12-30, task G3-4 (G3-3 and G3-X1 fixed 2026-12-28, task
-G3-3); all G3-* findings are now fixed. The
-`10-call-lifetime` task that carried the G3-2/G3-3/G3-4/G3-X1 extend list is
+(2026-12-26)"). The intake statuses are refreshed in the same table: MEM023, MEM016,
+MEM024, MEM025, MEM026, MEM018, MEM027, MEM028 fixed; MEM015 fixed 2026-12-29, task
+MEM015; MEM017 fixed 2026-12-30, task MEM017 (MEM016 and MEM018 fixed 2026-12-28, task
+MEM016); all intake findings are now fixed. The
+`10-call-lifetime` task that carried the MEM015/MEM016/MEM017/MEM018 extend list is
 merged (PR #746), so those four were queued again in the 2026-12-26 queue
 intake below.
 
@@ -1287,7 +1287,7 @@ extend those four.
 **New task (proposal `target/queue/proposals/grok-03.json`).**
 
 - `10-server-resource-bounds` (lane 1, depends on `10-call-lifetime`) → 4.4,
-  G3-X2 (`hello` bypass), G3-X3 (session before TLS, config clone). It is kept
+  MEM027 (`hello` bypass), MEM028 (session before TLS, config clone). It is kept
   separate because it changes `crates/flex-odbc-server`, which
   `10-transport-runtime` does not touch (that task is host transport only); if
   the owner prefers to fold it into `10-transport-runtime`, add the same goal
@@ -1295,7 +1295,7 @@ extend those four.
 
 **Extend list (existing pending tasks; add the text and touches below).**
 
-- `10-call-lifetime` → 2.2 (already Part 2), 2.3, 3.2, 3.3, G3-X1
+- `10-call-lifetime` → 2.2 (already Part 2), 2.3, 3.2, 3.3, MEM018
   (`Connection::release`), the `SQLFreeStmt(SQL_DROP)` scope. Extra goal text:
   "Also stop losing teardown. `notify_free_stmt`
   (`sdk/src/odbc/ffi/statement.rs:109-129`) and `Connection::release`
@@ -1332,7 +1332,7 @@ extend those four.
   (`samples/rust-sample/src/model/row_cursor.rs:18-27`), and add a 'stream, do
   not materialize' line to `docs/sidecar-guide.md`." Extra touches:
   `sdk/src/odbc/result_set.rs`.
-- `10-read-path-cost` → 4.1 (safe subset) and G3-5 (decode-before-consumed).
+- `10-read-path-cost` → 4.1 (safe subset) and MEM024 (decode-before-consumed).
   Extra goal text: "In `get_data` move the consumed check before
   `value_from_cell` (`sdk/src/odbc/result_set.rs:844` vs `:856`) so a consumed
   column returns `SQL_NO_DATA` without decoding, and use `std::mem::take` for
@@ -1352,17 +1352,17 @@ Accepted code findings with `code-path` proof are queued as one task each under
 
 | ID | Disposition | Task / branch / lane |
 |---|---|---|
-| M6 | Queued | `memory-m6-pre-connect-attribute-retention` — `fix/memory-m6-pre-connect-attribute-retention` — lane 1 |
-| M7 | Queued | `memory-m7-deferred-teardown-queue-cap` — `fix/memory-m7-deferred-teardown-queue-cap` — lane 1 |
-| M8 | Queued | `memory-m8-async-worker-pin` — `fix/memory-m8-async-worker-pin` — lane 1 |
-| M9 | Queued | `memory-m9-read-material-size-cap` — `fix/memory-m9-read-material-size-cap` — lane 1 |
-| G3-2 | Fixed (2026-12-29, task G3-2) | `memory-g3-2-release-cursor-fatal-drop` — `fix/memory-g3-2-release-cursor-fatal-drop` — lane 1 |
-| G3-3, G3-X1 | Fixed (2026-12-28, task G3-3) | `memory-g3-teardown-resend` — `fix/memory-g3-teardown-resend` — lane 1 |
-| G3-4 | Fixed (2026-12-30, task G3-4) | `refactor-g3-4-disconnect-frees-statements` — `feat/g3-4-disconnect-contract` — lane 1 |
+| MEM006 | Queued | `memory-m6-pre-connect-attribute-retention` — `fix/memory-m6-pre-connect-attribute-retention` — lane 1 |
+| MEM007 | Queued | `memory-m7-deferred-teardown-queue-cap` — `fix/memory-m7-deferred-teardown-queue-cap` — lane 1 |
+| MEM008 | Queued | `memory-m8-async-worker-pin` — `fix/memory-m8-async-worker-pin` — lane 1 |
+| MEM009 | Queued | `memory-m9-read-material-size-cap` — `fix/memory-m9-read-material-size-cap` — lane 1 |
+| MEM015 | Fixed (2026-12-29, task MEM015) | `memory-g3-2-release-cursor-fatal-drop` — `fix/memory-g3-2-release-cursor-fatal-drop` — lane 1 |
+| MEM016, MEM018 | Fixed (2026-12-28, task MEM016) | `memory-g3-teardown-resend` — `fix/memory-g3-teardown-resend` — lane 1 |
+| MEM017 | Fixed (2026-12-30, task MEM017) | `refactor-g3-4-disconnect-frees-statements` — `feat/g3-4-disconnect-contract` — lane 1 |
 
-Counts: **4 queued, 3 fixed, 0 skipped.** M1–M5 are fixed and need no task.
-G3-3 and G3-X1 share one teardown-resend change (the prior intake grouped
-them the same way); G3-2 and G3-4 are separate fixes. No source, test, spec,
+Counts: **4 queued, 3 fixed, 0 skipped.** MEM001–MEM005 are fixed and need no task.
+MEM016 and MEM018 share one teardown-resend change (the prior intake grouped
+them the same way); MEM015 and MEM017 are separate fixes. No source, test, spec,
 baseline, or configuration changed in this task.
 
 ## Grok review reconciliation (2026-12-27)
@@ -1370,76 +1370,76 @@ baseline, or configuration changed in this task.
 **Provenance.** Grok's independent memory review
 `.local/grok-reviews/03-memory-review.md` (Pass 3 re-run, reviewed `main`
 `1b7ff536`, 2026-12-23) diffed by substance against this deliverable at
-`c2f79ff1`. Grok's own M1–M4 numbering is not this ledger's M IDs; the mapping
+`c2f79ff1`. Grok's own M1–M4 numbering is not this ledger's MEM IDs; the mapping
 is below. No source, test, spec, baseline, or other doc changed.
 
-**Counts.** Matched: 15 ledger findings (M1–M5, G3-1..G3-7, G3-X1..G3-X3) plus
+**Counts.** Matched: 15 ledger findings (MEM001–MEM005, MEM015–MEM018, MEM023–MEM028) plus
 4 accepted-by-design / cross-ledger / instrumentation-gap items. Grok-only:
-5 findings added as M10–M14. Ours-only: 4 findings (M6–M9).
+5 findings added as MEM010–MEM014. Ours-only: 4 findings (MEM006–MEM009).
 
 ### Matched findings
 
 | Grok item | Our ID | Disposition |
 |---|---|---|
-| M1 (`release_cursor` keeps page after fatal failure) | G3-2 | matched, fixed |
-| M2 (lost `free_stmt`/`disconnect`/`free_connect` not resent) | G3-3, G3-X1 | matched, still open |
-| M3 (text/binary cell copied 2–3 times) | G3-5 | matched; safe subset fixed, residual copies are the Measurement gap item |
+| M1 (`release_cursor` keeps page after fatal failure) | MEM015 | matched, fixed |
+| M2 (lost `free_stmt`/`disconnect`/`free_connect` not resent) | MEM016, MEM018 | matched, still open |
+| M3 (text/binary cell copied 2–3 times) | MEM024 | matched; safe subset fixed, residual copies are the Measurement gap item |
 | Minor 3 (data-at-execution values cloned) | Already tracked (4.2) | matched, bounded transient copy, no new task |
 | Minor 6 (sessions per driver key) | Accepted by design (`Environment.sessions`) | matched, bounded by installed driver keys |
-| Minor 7 (disconnect-frees-statements contract) | G3-4 | matched, fixed |
+| Minor 7 (disconnect-frees-statements contract) | MEM017 | matched, fixed |
 | Minor 8 (secrets copied into protobuf strings) | Cross-ledger (security) | matched, out of memory scope |
 | Minor 9 (no soak/leak CI job) | Instrumentation gap | matched, recorded not a finding |
-| Progress 1.1 | G3-1 | matched, fixed; residual overlap M11 |
-| Progress 1.2 | Accepted by design (diagnostics ring) | matched; fetch cap is M10 |
+| Progress 1.1 | MEM023 | matched, fixed; residual overlap MEM011 |
+| Progress 1.2 | Accepted by design (diagnostics ring) | matched; fetch cap is MEM010 |
 | Progress 1.3, 2.1, 3.1, 3.4 | Accepted by design / sound | matched |
 | Progress 2.2 | Already tracked (`10-call-lifetime`) | matched, fixed |
-| Progress 2.3 | G3-2 | matched, fixed |
+| Progress 2.3 | MEM015 | matched, fixed |
 | Progress 2.4 | Refuted | matched |
-| Progress 2.5 | G3-7 | matched, fixed |
-| Progress 3.2 | G3-3 | matched, still open |
-| Progress 3.3 | G3-4 | matched, fixed |
+| Progress 2.5 | MEM026 | matched, fixed |
+| Progress 3.2 | MEM016 | matched, still open |
+| Progress 3.3 | MEM017 | matched, fixed |
 | Progress 3.5 | Instrumentation gap | matched |
-| Progress 4.1 | G3-5 | matched, partly fixed |
+| Progress 4.1 | MEM024 | matched, partly fixed |
 | Progress 4.2 | Already tracked (`10-transport-runtime`) | matched, mostly fixed |
 | Progress 4.3 | Already tracked (`10-transport-runtime`) | matched, fixed |
-| Progress 4.4 | G3-6 | matched, fixed; residual pre-auth cap M14 |
+| Progress 4.4 | MEM025 | matched, fixed; residual pre-auth cap MEM014 |
 | Progress 4.5 | Refuted | matched |
-| Progress G3-X1 | G3-X1 | matched, still open |
-| Progress G3-X2 | G3-X2 | matched, fixed |
-| Progress G3-X3 | G3-X3 | matched, fixed |
-| Progress M1–M5 | M1–M5 | matched, fixed |
+| Progress MEM018 | MEM018 | matched, still open |
+| Progress MEM027 | MEM027 | matched, fixed |
+| Progress MEM028 | MEM028 | matched, fixed |
+| Progress MEM001–MEM005 | MEM001–MEM005 | matched, fixed |
 
 ### Grok-only findings (added)
 
 | New ID | Grok item | Severity | Status |
 |---|---|---|---|
-| M10 | M4 — fetch diagnostic cap up to 262,140 records | medium | fixed |
-| M11 | Minor 1 — old/new page overlap during fetch | low | fixed |
-| M12 | Minor 2 — static cursor row cloned twice | low | fixed |
-| M13 | Minor 4 — server `JoinSet` keeps finished tasks | low | fixed |
-| M14 | Minor 5 — pre-auth connections not capped | low | fixed |
+| MEM010 | MEM004 — fetch diagnostic cap up to 262,140 records | medium | fixed |
+| MEM011 | Minor 1 — old/new page overlap during fetch | low | fixed |
+| MEM012 | Minor 2 — static cursor row cloned twice | low | fixed |
+| MEM013 | Minor 4 — server `JoinSet` keeps finished tasks | low | fixed |
+| MEM014 | Minor 5 — pre-auth connections not capped | low | fixed |
 
 ### Ours-only findings (missed by Grok)
 
 | ID | Finding | Status |
 |---|---|---|
-| M6 | `Connection.pre_connect_attributes` grows per set and survives connect | fixed |
-| M7 | `Sidecar.deferred` is an unbounded `VecDeque` | fixed |
-| M8 | Detached async worker holds `Arc<Statement>` and is not module-pinned | fixed |
-| M9 | `read_material` reads token/PEM files whole with no size cap | fixed |
+| MEM006 | `Connection.pre_connect_attributes` grows per set and survives connect | fixed |
+| MEM007 | `Sidecar.deferred` is an unbounded `VecDeque` | fixed |
+| MEM008 | Detached async worker holds `Arc<Statement>` and is not module-pinned | fixed |
+| MEM009 | `read_material` reads token/PEM files whole with no size cap | fixed |
 
 ### Notes and corrections
 
-- **G3-5 status.** Our ledger marks G3-5 fixed for the safe subset (consumed
+- **MEM024 status.** Our ledger marks MEM024 fixed for the safe subset (consumed
   check before decode, `mem::take` of forward-only rows); Grok rates it
   "partly fixed" because the cell clones remain. The remaining borrowed-view /
   UTF-16 cache work is already the Measurement gap item, so no new ID is
-  minted and G3-5 stays fixed.
+  minted and MEM024 stays fixed.
 - **Diagnostic cap wording.** The 2026-12-26 "2026-12-26 additions" bullet
   said `DiagSink` "16 records / 262,140 bytes"; the code constant is 262,140
-  **records** (`MAX_FETCH_RECORDS`), now recorded as M10. The bullet is
+  **records** (`MAX_FETCH_RECORDS`), now recorded as MEM010. The bullet is
   corrected in place.
-- **Grok Minor 5 / M14** is a residual of G3-6 (fixed); **Grok Minor 1 / M11**
-  is a residual of G3-1 (fixed). Neither changes the prior status.
-- **Queue.** M10–M14 are not yet queued; the 2026-12-26 queue intake table
-  above is unchanged. Queue intake for M10–M14 follows owner review.
+- **Grok Minor 5 / MEM014** is a residual of MEM025 (fixed); **Grok Minor 1 / MEM011**
+  is a residual of MEM023 (fixed). Neither changes the prior status.
+- **Queue.** MEM010–MEM014 are not yet queued; the 2026-12-26 queue intake table
+  above is unchanged. Queue intake for MEM010–MEM014 follows owner review.

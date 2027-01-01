@@ -18,37 +18,38 @@ tracked deliverable and the docs the audit edited on the current branch after
 the guard passes. Review the commit before handing it off.
 
 .PARAMETER Kind
-`document` writes `docs/audits/architecture/doc-code-audit.md` with `D` finding IDs.
-`architecture` writes `docs/audits/architecture/agreed-findings.md` with `F` IDs.
-`security` writes `docs/audits/security/agreed-findings.md` with `S` IDs. It is
+`document` writes `docs/audits/architecture/doc-code-audit.md` with `DOC` finding IDs.
+`architecture` writes `docs/audits/architecture/agreed-findings.md` with `ARC` IDs.
+`security` writes `docs/audits/security/agreed-findings.md` with `SEC` IDs. It is
 read-only for source and policy; accepted findings follow the same `-Queue`
 behavior as the other code audits.
-`workflow` writes `docs/audits/workflow/agreed-findings.md` with `W` IDs. It is
+`workflow` writes `docs/audits/workflow/agreed-findings.md` with `WFL` IDs. It is
 read-only for source, tests, specs, baselines, configuration, and queue state,
 so it never adds findings to the queue regardless of `-Queue`.
-`memory` writes `docs/audits/memory/agreed-findings.md` with `M` IDs. It is read-only
+`memory` writes `docs/audits/memory/agreed-findings.md` with `MEM` IDs. It is read-only
 for source and never builds or tests; accepted findings follow the same
 `-Queue` behavior as the other code audits, and a `needs-measurement` entry is
 queued as a measurement task rather than a fix.
-`performance` writes `docs/audits/performance/agreed-findings.md` with `P` IDs. It is
+`performance` writes `docs/audits/performance/agreed-findings.md` with `PRF` IDs. It is
 read-only for tracked files except the cumulative ledger; the only other writes
 are report-only benchmark artifacts under `.local/perf/`. Accepted bounded code
 findings are queued with their measurement contract; tooling-only, baseline,
 protocol/ADR, and `.claude/` findings are not queued.
-`compliance` writes `docs/audits/compliance/agreed-findings.md` with `C` IDs (the
-2026-12-16 Grok intake uses `C4-*`; new findings start at `C5`). It covers
+`compliance` writes `docs/audits/compliance/agreed-findings.md` with `CMP` IDs (the
+2026-12-16 Grok intake is `CMP001`–`CMP024`; new findings continue from the
+next unused number). It covers
 ODBC 3.5 compliance and the error/diagnostics surface.
-`ffi` writes `docs/audits/ffi/agreed-findings.md` with `A` IDs (the 2026-12-16 Grok
-intake uses `G5-*`). It covers FFI, ABI, and panic safety.
+`ffi` writes `docs/audits/ffi/agreed-findings.md` with `FFI` IDs (the 2026-12-16 Grok
+intake is `FFI008`–`FFI013`, `FFI018`–`FFI039`, `CON011`). It covers FFI, ABI, and panic safety.
 `design-patterns` writes
 `docs/audits/design-patterns/agreed-findings.md` with `DP` IDs. It
 covers module-level design: cohesion, coupling, state, dispatch, errors, and
 domain placement.
-`concurrency` writes `docs/audits/concurrency/agreed-findings.md` with `T` IDs. It
+`concurrency` writes `docs/audits/concurrency/agreed-findings.md` with `CON` IDs. It
 covers locks, races, atomics, async tasks, and deadlocks.
-`test-quality` writes `docs/audits/testing/agreed-findings.md` with `Q` IDs. It
+`test-quality` writes `docs/audits/testing/agreed-findings.md` with `TST` IDs. It
 covers test assertions, flakiness, coverage, fixtures, tiers, and isolation.
-`wire-protocol` writes `docs/audits/wire/agreed-findings.md` with `V` IDs. It covers
+`wire-protocol` writes `docs/audits/wire/agreed-findings.md` with `WIR` IDs. It covers
 proto compatibility, capabilities, version pins, and server SDK parity.
 `backlog` delegates to `scripts/backlog-audit.ps1`: it runs the deterministic
 backlog scan, then the backlog-audit skill, and writes a verdict (Priority,
@@ -130,18 +131,18 @@ $script:RepoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)
 $script:ClaudePath = $auditClaudePath
 
 switch ($auditKind) {
-    'document' { $deliverable = 'docs\audits\architecture\doc-code-audit.md'; $prefix = 'D' }
-    'architecture' { $deliverable = 'docs\audits\architecture\agreed-findings.md'; $prefix = 'F' }
-    'security' { $deliverable = 'docs\audits\security\agreed-findings.md'; $prefix = 'S' }
-    'workflow' { $deliverable = 'docs\audits\workflow\agreed-findings.md'; $prefix = 'W' }
-    'memory' { $deliverable = 'docs\audits\memory\agreed-findings.md'; $prefix = 'M' }
-    'performance' { $deliverable = 'docs\audits\performance\agreed-findings.md'; $prefix = 'P' }
-    'compliance' { $deliverable = 'docs\audits\compliance\agreed-findings.md'; $prefix = 'C' }
-    'ffi' { $deliverable = 'docs\audits\ffi\agreed-findings.md'; $prefix = 'A' }
+    'document' { $deliverable = 'docs\audits\architecture\doc-code-audit.md'; $prefix = 'DOC' }
+    'architecture' { $deliverable = 'docs\audits\architecture\agreed-findings.md'; $prefix = 'ARC' }
+    'security' { $deliverable = 'docs\audits\security\agreed-findings.md'; $prefix = 'SEC' }
+    'workflow' { $deliverable = 'docs\audits\workflow\agreed-findings.md'; $prefix = 'WFL' }
+    'memory' { $deliverable = 'docs\audits\memory\agreed-findings.md'; $prefix = 'MEM' }
+    'performance' { $deliverable = 'docs\audits\performance\agreed-findings.md'; $prefix = 'PRF' }
+    'compliance' { $deliverable = 'docs\audits\compliance\agreed-findings.md'; $prefix = 'CMP' }
+    'ffi' { $deliverable = 'docs\audits\ffi\agreed-findings.md'; $prefix = 'FFI' }
     'design-patterns' { $deliverable = 'docs\audits\design-patterns\agreed-findings.md'; $prefix = 'DP' }
-    'concurrency' { $deliverable = 'docs\audits\concurrency\agreed-findings.md'; $prefix = 'T' }
-    'test-quality' { $deliverable = 'docs\audits\testing\agreed-findings.md'; $prefix = 'Q' }
-    'wire-protocol' { $deliverable = 'docs\audits\wire\agreed-findings.md'; $prefix = 'V' }
+    'concurrency' { $deliverable = 'docs\audits\concurrency\agreed-findings.md'; $prefix = 'CON' }
+    'test-quality' { $deliverable = 'docs\audits\testing\agreed-findings.md'; $prefix = 'TST' }
+    'wire-protocol' { $deliverable = 'docs\audits\wire\agreed-findings.md'; $prefix = 'WIR' }
 }
 $skill = "$auditKind-audit"
 $deliverablePath = Join-Path $script:RepoRoot $deliverable

@@ -2,15 +2,15 @@
 
 Current state (2026-12-27): the architecture audit ran against `origin/main` @
 `64fbc701` (#998; the tree is `b91f730c`, whose code is identical to the base —
-only docs differ). Carried from the 2026-12-14 ledger (F1–F25), **five findings
-were open** — F15 (medium) and F22–F25 (low) — and **all five closed this run**:
-the intervening work fixed F15's residual wire-direction text and F22–F25.
-Three new findings were evaluated: **F26 (medium), F27 (low), F28 (low)**.
-The 2026-12-27 Grok review reconciliation added **six findings: F29 (high),
-F30–F32 (medium), F33–F34 (low)**. Nothing is disputed.
+only docs differ). Carried from the 2026-12-14 ledger (ARC001–ARC025), **five findings
+were open** — ARC015 (medium) and ARC022–ARC025 (low) — and **all five closed this run**:
+the intervening work fixed ARC015's residual wire-direction text and ARC022–ARC025.
+Three new findings were evaluated: **ARC026 (medium), ARC027 (low), ARC028 (low)**.
+The 2026-12-27 Grok review reconciliation added **six findings: ARC029 (high),
+ARC030–ARC032 (medium), ARC033–ARC034 (low)**. Nothing is disputed.
 
-- Counts: **5 carried open** (F15, F22–F25), **5 closed this run** (F15,
-  F22–F25), **3 new** (F26–F28), **6 Grok-reconciliation new** (F29–F34),
+- Counts: **5 carried open** (ARC015, ARC022–ARC025), **5 closed this run** (ARC015,
+  ARC022–ARC025), **3 new** (ARC026–ARC028), **6 Grok-reconciliation new** (ARC029–ARC034),
   **0 disputed**, **0 withdrawn this run**. Cumulative: **22 fixed, 2
   withdrawn, 1 rejected, 9 accepted-open.**
 - Audit date: 2026-12-26; Grok reconciliation: 2026-12-27. Audit base:
@@ -19,13 +19,13 @@ F30–F32 (medium), F33–F34 (low)**. Nothing is disputed.
   re-verified at `4b2f09a0` (#611). Branch `chore/audit-2026-12-26`.
 - Inputs: `docs/architecture/code-map.md` (cartographer refresh at `64fbc701`,
   767 lines) and `docs/architecture/design-review.md` (evaluator; new findings
-  F26–F28), both re-checked against `b91f730c`; `.local/grok-reviews/01-architecture-review.md`
+  ARC026–ARC028), both re-checked against `b91f730c`; `.local/grok-reviews/01-architecture-review.md`
   (Grok, tree `1b7ff536`, 2026-12-23) for the reconciliation. The code-map and
   design-review are git-ignored snapshots; this file is the tracked deliverable.
-- Reconciliation: one cartographer counter-round re-verified F26–F28 in code
+- Reconciliation: one cartographer counter-round re-verified ARC026–ARC028 in code
   (`file:line`), accepting all three, and confirmed the prior-finding statuses
-  (F15, F22–F25 fixed; G1-X2 still open; G8-30 was already resolved by
-  S1 + S6 + P1 + A5 and is closed; G8-7 was already fixed by #802/#806 and is
+  (ARC015, ARC022–ARC025 fixed; ARC036 still open; ARC038 was already resolved by
+  S1 + S6 + P1 + A5 and is closed; DP021 was already fixed by #802/#806 and is
   closed). No finding was disputed, so no second counter-round ran. The
   2026-12-27 Grok reconciliation re-verified every Grok-only finding at
   `b91f730c` (code identical to `64fbc701`); see the reconciliation section at
@@ -44,29 +44,29 @@ These are findings, not a rewrite plan. Each is scoped to one reviewable change.
 
 | ID | Sev | Category | One line | Owning area |
 |---|---|---|---|---|
-| F26 | medium | adversarial input / performance | ANSI whole-character truncation re-encodes the growing prefix per character (O(n²)) on sidecar-controlled descriptor text | `sdk/src/odbc/ffi/strings.rs` |
-| F27 | low | guard that cannot fail / documented-rule violation | Fixed: the export-surface guard matches "N exported symbols" and scans `.claude/rules/`; counts are 67/96/31 | `scripts/check-docs-export-surface.ps1`, `docs/developer/conformance-matrix.md`, `.claude/rules/odbc-info.md`, `.claude/rules/odbc-strings-wide.md` |
-| F28 | low | documented-rule violation | The normative wire rule still omits the `date`/`time` `Value` kinds (G1-X2 residual) | `.claude/rules/wire-protocol.md` |
-| F29 | high | transport error mapping / documented-rule violation | gRPC `DeadlineExceeded` maps to fatal `Protocol`, so a query timeout can shut down the session instead of returning `HYT00` | `sdk/src/ipc/grpc.rs`, `sdk/src/error.rs`, `sdk/src/odbc/response.rs`, `sdk/src/odbc/handles/channel.rs` |
-| F30 | medium | module boundaries / dependency cycles | Host modules form production dependency cycles (`oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `config`↔`odbc`/`setup_engine`, `trace`↔`odbc`) | `sdk/src/{oauth,odbc,platform,launcher,config,setup_engine,trace}` |
-| F31 | medium | concurrency / latent race | `CursorGuard` takes the cursor out of `StmtState` and `restore_cursor` can overwrite a state change made during a fetch | `sdk/src/odbc/ffi/statement/fetch.rs`, `sdk/src/odbc/handles/statement.rs` |
-| F32 | medium | SQL normalization / design gap | The default `tsql` profile unwraps `{fn ...}` without Appendix E renames, so ODBC scalar function names reach the sidecar | `sdk/src/odbc/sql_normalize/mappings.rs`, `sdk/src/odbc/sql_normalize/mod.rs` |
-| F33 | low | teardown / deferred notice | Deferred teardown notices flush only when a later request or notice takes the slot; an idle session keeps them queued | `sdk/src/sidecar.rs` |
-| F34 | low | encapsulation / visibility | `Cursor.page`, `ResultSet.result`, and `TypeInfo` fields expose proto types as `pub` | `sdk/src/odbc/result_set.rs`, `sdk/src/odbc/type_info.rs` |
+| ARC026 | medium | adversarial input / performance | ANSI whole-character truncation re-encodes the growing prefix per character (O(n²)) on sidecar-controlled descriptor text | `sdk/src/odbc/ffi/strings.rs` |
+| ARC027 | low | guard that cannot fail / documented-rule violation | Fixed: the export-surface guard matches "N exported symbols" and scans `.claude/rules/`; counts are 67/96/31 | `scripts/check-docs-export-surface.ps1`, `docs/developer/conformance-matrix.md`, `.claude/rules/odbc-info.md`, `.claude/rules/odbc-strings-wide.md` |
+| ARC028 | low | documented-rule violation | The normative wire rule still omits the `date`/`time` `Value` kinds (ARC036 residual) | `.claude/rules/wire-protocol.md` |
+| ARC029 | high | transport error mapping / documented-rule violation | gRPC `DeadlineExceeded` maps to fatal `Protocol`, so a query timeout can shut down the session instead of returning `HYT00` | `sdk/src/ipc/grpc.rs`, `sdk/src/error.rs`, `sdk/src/odbc/response.rs`, `sdk/src/odbc/handles/channel.rs` |
+| ARC030 | medium | module boundaries / dependency cycles | Host modules form production dependency cycles (`oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `config`↔`odbc`/`setup_engine`, `trace`↔`odbc`) | `sdk/src/{oauth,odbc,platform,launcher,config,setup_engine,trace}` |
+| ARC031 | medium | concurrency / latent race | `CursorGuard` takes the cursor out of `StmtState` and `restore_cursor` can overwrite a state change made during a fetch | `sdk/src/odbc/ffi/statement/fetch.rs`, `sdk/src/odbc/handles/statement.rs` |
+| ARC032 | medium | SQL normalization / design gap | The default `tsql` profile unwraps `{fn ...}` without Appendix E renames, so ODBC scalar function names reach the sidecar | `sdk/src/odbc/sql_normalize/mappings.rs`, `sdk/src/odbc/sql_normalize/mod.rs` |
+| ARC033 | low | teardown / deferred notice | Deferred teardown notices flush only when a later request or notice takes the slot; an idle session keeps them queued | `sdk/src/sidecar.rs` |
+| ARC034 | low | encapsulation / visibility | `Cursor.page`, `ResultSet.result`, and `TypeInfo` fields expose proto types as `pub` | `sdk/src/odbc/result_set.rs`, `sdk/src/odbc/type_info.rs` |
 
 Closed this run (sections below, status updated):
 
 | ID | Sev | Category | One line | Owning area |
 |---|---|---|---|---|
-| F15 | medium | specification drift / documented-rule violation | Fixed: the wire rule now carries `input_output_type`; the residual guard gap is F27 | `.claude/rules/wire-protocol.md`, `scripts/check-docs-export-surface.ps1` |
-| F22 | low | dead-code suppression (judgment call) | Fixed: the module-wide `#![allow(dead_code)]` is gone | `sdk/src/platform/winhttp.rs` |
-| F23 | low | test-design correctness / documented-rule violation | Fixed: non-ASCII `ExecMode::Char` cases are rejected | `test-harness/src/query_baselines.rs` |
-| F24 | low | test coverage (judgment call) | Fixed: the shared DM provisioning helper has a mutating-path self-test | `scripts/dm-provisioning.ps1` |
-| F25 | low | comment convention / documented-rule violation | Fixed: the two cited Java comments no longer say "legacy" | `samples/java-sample/.../backend/SidecarBackend.java`, `.../backend/H2QueryFixtureCoverageTest.java` |
+| ARC015 | medium | specification drift / documented-rule violation | Fixed: the wire rule now carries `input_output_type`; the residual guard gap is ARC027 | `.claude/rules/wire-protocol.md`, `scripts/check-docs-export-surface.ps1` |
+| ARC022 | low | dead-code suppression (judgment call) | Fixed: the module-wide `#![allow(dead_code)]` is gone | `sdk/src/platform/winhttp.rs` |
+| ARC023 | low | test-design correctness / documented-rule violation | Fixed: non-ASCII `ExecMode::Char` cases are rejected | `test-harness/src/query_baselines.rs` |
+| ARC024 | low | test coverage (judgment call) | Fixed: the shared DM provisioning helper has a mutating-path self-test | `scripts/dm-provisioning.ps1` |
+| ARC025 | low | comment convention / documented-rule violation | Fixed: the two cited Java comments no longer say "legacy" | `samples/java-sample/.../backend/SidecarBackend.java`, `.../backend/H2QueryFixtureCoverageTest.java` |
 
-### F15 — medium — normative wire rule still omits the parameter direction (reduced by #611)
+### ARC015 — medium — normative wire rule still omits the parameter direction (reduced by #611)
 
-#611 (`4b2f09a0`, D54–D58) applied most of this finding in the main session:
+#611 (`4b2f09a0`, DOC054–DOC058) applied most of this finding in the main session:
 the export/function counts (now "64 supported ids (92 exported symbols, 30
 wide)"), the `SQLBindParameter` kinds (`SQL_PARAM_INPUT`/`_INPUT_OUTPUT`/
 `_OUTPUT` implemented; only the 3.8 streamed kinds `HYC00`; other values
@@ -101,13 +101,13 @@ wire bullets. One drift class remains.
 - Status: **fixed** (2026-12-26). `.claude/rules/wire-protocol.md:63,67` now
   carries `input_output_type` and `.claude/rules/wire-capabilities.md:26-29`
   covers `supports_output_parameters`; the directionless `Parameter` bullet no
-  longer exists. The residual export-guard gap is F27.
+  longer exists. The residual export-guard gap is ARC027.
 - Not queued — operator-applied (historical): the residual
   `.claude/rules/wire-protocol.md:53` edit was a sensitive deliverable, so no
-  lane task could apply it. The 2026-12-12 `docs/deferred.md` F15 entry should
+  lane task could apply it. The 2026-12-12 `docs/deferred.md` ARC015 entry should
   be narrowed when it is next touched.
 
-### F22 — low — module-wide dead-code suppression in production host code
+### ARC022 — low — module-wide dead-code suppression in production host code
 
 - Evidence: `sdk/src/platform/winhttp.rs:15` carries `#![allow(dead_code)]`
   covering the whole file; its rationale comment `:11-13` says it exists for
@@ -125,7 +125,7 @@ wire bullets. One drift class remains.
 - Queued as `arch-f22-winhttp-dead-code`, branch
   `feat/winhttp-scoped-dead-code`, lane 1 (closed).
 
-### F23 — low — harness ANSI execute path encodes UTF-8, not the active code page
+### ARC023 — low — harness ANSI execute path encodes UTF-8, not the active code page
 
 - Evidence: `test-harness/src/query_baseline_replay.rs:98` sends
   `case.sql.as_bytes()` for `ExecMode::Char`; the pattern recurs at
@@ -153,12 +153,12 @@ wire bullets. One drift class remains.
 - Queued as `arch-f23-harness-ansi-codepage`, branch
   `fix/harness-ansi-codepage`, lane 2 (closed).
 
-### F24 — low — shared DM provisioning helper lacks a mutating-path self-test
+### ARC024 — low — shared DM provisioning helper lacks a mutating-path self-test
 
 - Evidence: `scripts/dm-provisioning.ps1:91` (`New-DmRegistryProvisioning`),
   `:196` (`Remove-DmRegistryProvisioning`), and `:226-244`
   (`Test-DmRegistryProvisioningClean`) are now the single implementation behind
-  `scripts/test-dm.ps1` and `scripts/perf.ps1` (F19). The flags
+  `scripts/test-dm.ps1` and `scripts/perf.ps1` (ARC019). The flags
   `-RefusePreExisting`/`-DriverRegistration`/`-CreateUserDsn` are exercised only
   in the elevated tier (`scripts/test-dm.ps1:1256,1442`), and `-SelfTest`
   (`:1545-1548,1873,1926`) passes only `-EnsureIniRoot`.
@@ -176,7 +176,7 @@ wire bullets. One drift class remains.
 - Queued as `arch-f24-dm-provision-selftest`, branch
   `fix/dm-provisioning-selftest`, lane 1 (closed).
 
-### F25 — low — history wording in Java comments
+### ARC025 — low — history wording in Java comments
 
 - Evidence:
   `samples/java-sample/src/main/java/dev/flexconnect/odbc/backend/SidecarBackend.java:33`
@@ -199,7 +199,7 @@ wire bullets. One drift class remains.
 - Queued as `arch-f25-java-comment-wording`, branch
   `feat/java-comment-convention`, lane 2 (closed).
 
-### F26 — medium — quadratic ANSI whole-character truncation on sidecar-controlled descriptor text
+### ARC026 — medium — quadratic ANSI whole-character truncation on sidecar-controlled descriptor text
 
 - Evidence:
   - `sdk/src/odbc/ffi/strings.rs:252-266` (`write_output_string_whole_chars`):
@@ -241,12 +241,12 @@ wire bullets. One drift class remains.
   must not perform unbounded work on a sidecar reply; CLAUDE.md's
   "validate lengths before allocating" and the adversarial-input lens).
 - Counter-round: accepted (medium).
-- Status: **fixed** (2026-12-29, task F26). Both helpers now use the shared
+- Status: **fixed** (2026-12-29, task ARC026). Both helpers now use the shared
   `encode_whole_char_prefix` scan (each character encoded once, O(n)); the unit
   test `whole_char_writers_scan_long_multibyte_sources` covers long multi-byte
   sources.
 
-### F27 — low — export-surface guard cannot fail on the export count and does not scan `.claude/rules/`
+### ARC027 — low — export-surface guard cannot fail on the export count and does not scan `.claude/rules/`
 
 - Evidence:
   - `scripts/check-docs-export-surface.ps1:89`:
@@ -269,7 +269,7 @@ wire bullets. One drift class remains.
 - Problem: the guard is the documented surface check for the export list, but
   it cannot catch a wrong "N exported symbols" count, and it never reads the
   normative `.claude/rules/` files. The docs already disagree (95 vs 96) and
-  the rules are stale (93/30 vs 96/31). This is the residual of F15's guard
+  the rules are stale (93/30 vs 96/31). This is the residual of ARC015's guard
   gap.
 - Smallest fix: extend `$ExportCountPattern` to match `exported symbols`
   (e.g. `(?:exports|entrypoints|exported\s+symbols)`), add `.claude/rules/`
@@ -278,14 +278,14 @@ wire bullets. One drift class remains.
   `odbc-strings-wide.md:44`. Add a self-test case using the "N exported
   symbols" phrasing.
 - Scope: one PR in `scripts/check-docs-export-surface.ps1` plus the doc/rule
-  count corrections. The `.claude/rules/` edit is interactive-only, as F15
+  count corrections. The `.claude/rules/` edit is interactive-only, as ARC015
   noted.
 - Classification: documented-rule violation (the guard is the documented
   surface check; the rule files are normative).
 - Counter-round: accepted (low).
 - Status: **fixed** (2026-12-31, PR #1163). `$ExportCountPattern` matches "N exported symbols"; `$CountFiles` enumerates `.claude/rules/*.md`; counts in `docs/developer/conformance-matrix.md`, `.claude/rules/odbc-info.md`, and `.claude/rules/odbc-strings-wide.md` are 67 supported ids, 96 exported symbols, 31 wide. Self-tests cover the phrasing and the rules scan path.
 
-### F28 — low — normative wire rule still omits `date`/`time` `Value` kinds
+### ARC028 — low — normative wire rule still omits `date`/`time` `Value` kinds
 
 - Evidence: `.claude/rules/wire-protocol.md:100-101` says a non-NULL cell
   carries a typed `Value` "(integer, decimal, double, bit, text, timestamp, or
@@ -298,14 +298,14 @@ wire bullets. One drift class remains.
   `.claude/rules/wire-protocol.md:100-101`.
 - Scope: one docs-only change to `.claude/rules/wire-protocol.md`.
 - Classification: documented-rule violation. Operator-applied (a lane cannot
-  write `.claude/`), same constraint as F15/G1-X2.
+  write `.claude/`), same constraint as ARC015/ARC036.
 - Counter-round: accepted (low).
-- Status: **fixed** (2026-12-31, task V7).
+- Status: **fixed** (2026-12-31, task WIR007).
   `docs/agent-changes/wire-protocol-date-time-kinds.md` carries the exact
   operator-applied wording for `.claude/rules/wire-protocol.md:100-101` (adds
-  `date` and `time` to the `Value` kinds). Residual of G1-X2.
+  `date` and `time` to the `Value` kinds). Residual of ARC036.
 
-### F29 — high — gRPC `DeadlineExceeded` is treated as a fatal protocol error
+### ARC029 — high — gRPC `DeadlineExceeded` is treated as a fatal protocol error
 
 - Evidence:
   - `sdk/src/ipc/grpc.rs:683-700` (`with_deadline`) attaches the operation's
@@ -351,7 +351,7 @@ wire bullets. One drift class remains.
   mapping.
 - Counter-round: accepted (high) from the Grok review reconciliation (Grok H1);
   re-verified at `b91f730c`.
-- Status: **fixed** (2026-12-28, task C5). `map_status` maps
+- Status: **fixed** (2026-12-28, task CMP025). `map_status` maps
   `Code::DeadlineExceeded` and tonic's server timeout cancellation to
   `IpcError::Timeout { deadline_ms }` with the call's whole-millisecond budget
   (`sdk/src/ipc/grpc.rs`); `request_failure` posts the operation's timeout
@@ -359,7 +359,7 @@ wire bullets. One drift class remains.
   `deadline_exceeded_maps_to_a_per_request_timeout` and
   `a_server_expired_grpc_timeout_is_a_per_request_timeout`.
 
-### F30 — medium — module dependency cycles inside the host crate
+### ARC030 — medium — module dependency cycles inside the host crate
 
 - Evidence (production code only):
   - `oauth` → `odbc`: `sdk/src/oauth/browser.rs:17`, `oauth/config.rs:18`,
@@ -392,8 +392,8 @@ wire bullets. One drift class remains.
   `launcher` a small callback trait instead of `Channel`.
 - Scope: one PR per cycle group, or one module-boundary PR; overlaps the
   existing `11-connstr-neutral`, `11-auth-split`, `11-platform-split`,
-  `11-trace-facade`, and `11-adr-sidecar-client-seam` tasks (G8-2, G8-5, G8-6,
-  G8-12, G8-32).
+  `11-trace-facade`, and `11-adr-sidecar-client-seam` tasks (ARC057, ARC060, ARC061,
+  ARC066, ARC085).
 - Decision (2026-12-27, owner): still open; needs a follow-up task. The five
   named tasks are landed and closed and did not break the import cycles; queue
   a new module-boundary task (or one per cycle group) to move `AuthError`,
@@ -412,7 +412,7 @@ wire bullets. One drift class remains.
   seven host modules is acyclic, pinned by
   `test-harness/tests/host_module_cycles.rs`.
 
-### F31 — medium — a fetch holds the cursor outside the statement state
+### ARC031 — medium — a fetch holds the cursor outside the statement state
 
 - Evidence:
   - `sdk/src/odbc/ffi/statement/fetch.rs:1430-1462` (`CursorGuard`) takes the
@@ -437,7 +437,7 @@ wire bullets. One drift class remains.
   `restore_cursor` drop the cursor if the state changed while it was out.
 - Scope: one PR in `sdk/src/odbc/handles/statement.rs` and
   `sdk/src/odbc/ffi/statement/fetch.rs` plus a regression test; overlaps the
-  G8-7 `StmtState` design debt and G8-25 cursor ownership.
+  DP021 `StmtState` design debt and ARC079 cursor ownership.
 - Decision (2026-12-27, owner): confirmed bug/latent race; no test covers
   execute → fetch with the cursor out → an ODBC function that checks the open
   cursor. Current `StmtState` is `Allocated`, `Prepared { query, columns }`,
@@ -458,14 +458,14 @@ wire bullets. One drift class remains.
 - Classification: concurrency / latent race (judgment call).
 - Counter-round: accepted (medium, latent) from the Grok review reconciliation
   (Grok M4); re-verified at `b91f730c`.
-- Status: **fixed** (2026-12-29, task F31). `Executed` keeps a
+- Status: **fixed** (2026-12-29, task ARC031). `Executed` keeps a
   `cursor_checked_out` flag so `has_open_cursor` stays true during a fetch and
   `restore_cursor` only restores into the same generation and state;
   `Executing`/`Preparing` states gate calls to `HY010` while allowing cancel;
   `clear_data_at_execution`/`advance_data_at_execution` leave a checked-out
   cursor and generation untouched.
 
-### F32 — medium — the default T-SQL profile passes ODBC scalar function names through
+### ARC032 — medium — the default T-SQL profile passes ODBC scalar function names through
 
 - Evidence:
   - `sdk/src/odbc/sql_normalize/mod.rs:20-24` makes `SqlDialect::Tsql` the
@@ -488,8 +488,8 @@ wire bullets. One drift class remains.
 - Smallest fix: add the Appendix E renames and `TIMESTAMPADD`/`TIMESTAMPDIFF`
   handling to the `tsql` profile, or document that sidecar authors must handle
   ODBC function names.
-- Scope: one PR in `sdk/src/odbc/sql_normalize/` plus tests; overlaps G8-8
-  (normalization seam) and G1-9 (bracket rewriting).
+- Scope: one PR in `sdk/src/odbc/sql_normalize/` plus tests; overlaps ARC062
+  (normalization seam) and ARC052 (bracket rewriting).
 - Decision (2026-12-27, owner): the host normalizer is dialect-neutral:
   tokenize the query and unescape ODBC escape sequences only. Remove the
   dialect-specific parser and rewrites (T-SQL `TOP`, `COUNT_BIG`, bracket
@@ -502,13 +502,13 @@ wire bullets. One drift class remains.
 - Classification: SQL normalization / design gap (judgment call).
 - Counter-round: accepted (medium) from the Grok review reconciliation (Grok
   M5); re-verified at `b91f730c`.
-- Status: **fixed** (2026-12-29, task F32). The host normalizer is
+- Status: **fixed** (2026-12-29, task ARC032). The host normalizer is
   dialect-neutral (ADR 0043): one profile for every `SqlDialect` value, ODBC
   escape unescaping only; the T-SQL `TOP`/`COUNT_BIG`/bracket rewrites,
   `{fn CONVERT}` to `CAST`, and Appendix E renames are removed; exact-text
   consumers and docs are rekeyed.
 
-### F33 — low — deferred teardown notices wait for the next request
+### ARC033 — low — deferred teardown notices wait for the next request
 
 - Evidence:
   - `sdk/src/sidecar.rs:548-571` (`notify`) uses `try_acquire`; when the slot is
@@ -535,21 +535,21 @@ wire bullets. One drift class remains.
   while keeping the pre-frame flush; tests at `:2418`, `:2463`, `:2511` cover
   flush on release, FIFO order, and `08S01` reporting on failure.
 
-### F34 — low — public cursor and result fields expose proto types
+### ARC034 — low — public cursor and result fields expose proto types
 
 - Evidence:
   - `sdk/src/odbc/result_set.rs:407-409` `Cursor { pub page: Page, ... }`;
     `:987-991` `ResultSet { pub result: ResultMeta, ... }`.
   - `sdk/src/odbc/type_info.rs:41-44` `TypeInfo { pub result: ResultMeta, pub page: Page }`.
   - `sdk/src/odbc/descriptor/mod.rs:204` `pub diags: DiagSink` is a handle-object
-    public field covered by G8-4.
+    public field covered by ARC059.
 - Problem: `Cursor`, `ResultSet`, and `TypeInfo` expose proto types as `pub`
   fields. A wire change (columnar page, new value kind) reaches into cursor and
   descriptor code; the fields are part of the crate's public surface.
 - Smallest fix: make the fields private and expose intent methods, or record
   the ADR 0003 §3 decision in code comments if the fields must stay public.
 - Scope: one PR in `sdk/src/odbc/result_set.rs` and `sdk/src/odbc/type_info.rs`;
-  overlaps G1 1.1 (accepted by design) and G8-4 (handle encapsulation).
+  overlaps G1 1.1 (accepted by design) and ARC059 (handle encapsulation).
 - Classification: encapsulation / visibility (judgment call).
 - Counter-round: accepted (low) from the Grok review reconciliation (Grok Minor
   4); re-verified at `b91f730c`.
@@ -564,133 +564,133 @@ wire bullets. One drift class remains.
 
 `7-arch-findings-intake-r5-20261214` re-verified each accepted finding at
 `origin/main` (`68013557`) and mapped every accepted, actionable,
-still-reproducing one. F15's residual fix edits `.claude/rules/`, which a
-non-interactive lane cannot write, so it stays operator-applied. F22–F25 all
+still-reproducing one. ARC015's residual fix edits `.claude/rules/`, which a
+non-interactive lane cannot write, so it stays operator-applied. ARC022–ARC025 all
 reproduce and each became exactly one queue task.
 
 | ID | Disposition | Task / branch / lane |
 |---|---|---|
-| F22 | Queued | `arch-f22-winhttp-dead-code` — `feat/winhttp-scoped-dead-code` — lane 1 |
-| F23 | Queued | `arch-f23-harness-ansi-codepage` — `fix/harness-ansi-codepage` — lane 2 |
-| F24 | Queued | `arch-f24-dm-provision-selftest` — `fix/dm-provisioning-selftest` — lane 1 |
-| F25 | Queued | `arch-f25-java-comment-wording` — `feat/java-comment-convention` — lane 2 |
-| F15 | Not queued — operator-applied | residual rule-direction text in `docs/agent-changes/rules-doc-sweep.md` §16–§17 plus the `scripts/check-docs-export-surface.ps1:251-257` `.claude/rules/` scan |
+| ARC022 | Queued | `arch-f22-winhttp-dead-code` — `feat/winhttp-scoped-dead-code` — lane 1 |
+| ARC023 | Queued | `arch-f23-harness-ansi-codepage` — `fix/harness-ansi-codepage` — lane 2 |
+| ARC024 | Queued | `arch-f24-dm-provision-selftest` — `fix/dm-provisioning-selftest` — lane 1 |
+| ARC025 | Queued | `arch-f25-java-comment-wording` — `feat/java-comment-convention` — lane 2 |
+| ARC015 | Not queued — operator-applied | residual rule-direction text in `docs/agent-changes/rules-doc-sweep.md` §16–§17 plus the `scripts/check-docs-export-surface.ps1:251-257` `.claude/rules/` scan |
 
-Counts: **4 queued, 1 skipped** (F15, operator-applied sensitive deliverable).
+Counts: **4 queued, 1 skipped** (ARC015, operator-applied sensitive deliverable).
 All four tasks are pending on their lane with no `depends_on` edge and no
-cycle, confirmed with `queue-runner.ps1 -Status`. F25 sits on lane 2 because
+cycle, confirmed with `queue-runner.ps1 -Status`. ARC025 sits on lane 2 because
 lane 2 already owns the in-flight `samples/java-sample/` tasks
 (`java-h2-arbitrary-sql`, `java-catalog-identity`, `java-power-bi-gaps`,
 `java-power-bi-demo`), whose `touches` cover its two files, so
-`docs/queue-lanes.md` keeps them on the same lane; F23 is test-harness
+`docs/queue-lanes.md` keeps them on the same lane; ARC023 is test-harness
 test-device code, which the same file keeps on lane 2. No source, test, spec,
 baseline, or configuration changed in this task.
 
 ## Intake — queue mapping (2026-12-26)
 
-F26 is a bounded code finding in `sdk/src/odbc/ffi/strings.rs` and was queued
-as one task. F27's fix includes `.claude/rules/odbc-info.md` and
+ARC026 is a bounded code finding in `sdk/src/odbc/ffi/strings.rs` and was queued
+as one task. ARC027's fix includes `.claude/rules/odbc-info.md` and
 `.claude/rules/odbc-strings-wide.md` edits, which a non-interactive lane cannot
 write, so it is operator-applied (the guard-script change rides the same
-change). F28 is a docs-only `.claude/rules/wire-protocol.md` edit, also
+change). ARC028 is a docs-only `.claude/rules/wire-protocol.md` edit, also
 operator-applied.
 
 | ID | Disposition | Task / branch / lane |
 |---|---|---|
-| F26 | Queued | `arch-f26-ansi-whole-char-quadratic` — `fix/ansi-whole-char-quadratic` — lane 1 |
-| F27 | Not queued — operator-applied | guard pattern + `.claude/rules/` count corrections |
-| F28 | Not queued — operator-applied | `.claude/rules/wire-protocol.md:100-101` `date`/`time` kinds |
+| ARC026 | Queued | `arch-f26-ansi-whole-char-quadratic` — `fix/ansi-whole-char-quadratic` — lane 1 |
+| ARC027 | Not queued — operator-applied | guard pattern + `.claude/rules/` count corrections |
+| ARC028 | Not queued — operator-applied | `.claude/rules/wire-protocol.md:100-101` `date`/`time` kinds |
 
-Counts: **1 queued, 2 skipped** (F27, F28, operator-applied sensitive
+Counts: **1 queued, 2 skipped** (ARC027, ARC028, operator-applied sensitive
 deliverables). No source, test, spec, baseline, or configuration changed in
 this task.
 
-## Prior findings status (F1–F25)
+## Prior findings status (ARC001–ARC025)
 
 Every prior ID is re-verified against `b91f730c` (code identical to
 `64fbc701`). None regressed into a new finding, and no ID was renumbered,
-reused, or dropped. F15 and F22–F25 closed this run; F1–F14, F16–F21 remain
-fixed, F4/F20 withdrawn, F12 rejected.
+reused, or dropped. ARC015 and ARC022–ARC025 closed this run; ARC001–ARC014, ARC016–ARC021 remain
+fixed, ARC004/ARC020 withdrawn, ARC012 rejected.
 
 | ID | Status | Current evidence |
 |---|---|---|
-| F1 | fixed — PR #307 | `sdk/src/odbc/handles/mod.rs:59` `TEARDOWN_TIMEOUT = 1s`; used at `handles/connection.rs:404`, `ffi/statement/mod.rs:203`, `connect.rs:426,1061`, `ffi/env.rs:1131`. |
-| F2 | fixed — PR #310 | `sdk/src/odbc/diag.rs:581-594` `set_warning` sets `SQL_SUCCESS_WITH_INFO`. |
-| F3 | fixed — PR #308 | `sdk/src/error.rs:572-578` `transport_applied_fate` includes `Server`; `ipc/grpc.rs` maps `FailedPrecondition` and handler-panic `Internal` to `Server`. |
-| F4 | withdrawn (2026-12-09) | ADR 0002 advisory cancellation; not reopened (see non-filed drift). |
-| F5 | fixed — PR #309 | `sdk/src/platform.rs:87` `CommandSpec::parse_absolute`; sole production caller `setup_engine/provider.rs:241`. |
-| F6 | fixed — PR #315 | `sdk/abi-tests/tests/` now 20 files (was nine behavior files + `export_table.rs` + `common/`); per-test symbol rebinding remains. |
-| F7 | fixed — PR #402 | `odbc/auth/oauth_flow.rs` `ConnectCancel`; `platform/winhttp.rs:86-240` whole-exchange deadline + watchdog; `sidecar.rs:961` `ENV_HANDSHAKE_TIMEOUT = 30s`. |
-| F8 | fixed — PR #403 | `oauth/cache.rs:407` `MAX_ENTRIES`; `oauth/discovery.rs:27,198` `MAX_ENTRIES`. |
-| F9 | fixed — PR #405, #423 | No `allow(dead_code)` under `sdk/src/oauth/`. |
-| F10 | fixed — PR #399, #420 | `scripts/test-dm.ps1:84` dot-sources `dm-provisioning.ps1`; `-SelfTest` at `dm-provisioning.ps1:492`. |
-| F11 | fixed — PR #400, #422 | `.github/actions/stage-binaries/action.yml`, `.github/actions/sample-conformance/action.yml`; `ci.yml:719,763,893,930,962`. |
-| F12 | rejected (prior) | ADR 0003/D16; `ffi/statement/` is now split into submodules. Not refiled. |
-| F13 | fixed | `convert/parameter/mod.rs:765` budget `MAX_MESSAGE_SIZE - reserve`; `encoded_len` at `:804`; `array.rs:270`. |
-| F14 | fixed | `diag.rs:581-594` warning-only success records `SQL_SUCCESS_WITH_INFO`. |
-| F15 | **fixed** (2026-12-26) | `.claude/rules/wire-protocol.md:63,67` carries `input_output_type`; `wire-capabilities.md:26-29` covers `supports_output_parameters`. Residual guard gap is F27. |
-| F16 | fixed — PR #597 (`42f53dae8564`) | `odbc/connect.rs` imports no `ffi::` item in production (only the test module at `:1621`). |
-| F17 | fixed — PR #503 (`896db730`) | `connect.rs:1526` wrapper + `auth/oauth_flow.rs:175` engine (name collision only). |
-| F18 | fixed — PR #493 (`caa4a830`) | `setup/src/lib.rs` has no crate-level `allow(clippy::undocumented_unsafe_blocks)`. |
-| F19 | fixed — PR #601 (`e9dd7f6ac3a1`) | `scripts/dm-provisioning.ps1` is the single implementation; `test-dm.ps1:84` dot-sources it. |
-| F20 | withdrawn (2026-12-14) | Perf mock/sidecar mirroring is the phase-0 spec layout; not reopened (see Withdrawn). |
-| F21 | fixed — PR #603 (`90d7e93d24ed`) | `convert/to_c.rs:490,587-594` `default_c_type` maps interval SQL types. |
-| F22 | **fixed** (2026-12-26) | `sdk/src/platform/winhttp.rs:12-15` no module-wide `#![allow(dead_code)]`; comment states no allow is needed. |
-| F23 | **fixed** (2026-12-26) | `test-harness/src/query_baselines.rs:272-275` rejects non-ASCII `ExecMode::Char`; test `non_ascii_char_case_is_rejected` at `:782`. |
-| F24 | **fixed** (2026-12-26) | `scripts/dm-provisioning.ps1:307` `Invoke-DmRegistryProvisioningSelfTest` exercises create/refuse/clean; `-SelfTest` at `:492`. |
-| F25 | **fixed** (2026-12-26) | Cited sites `SidecarBackend.java:33` and `H2QueryFixtureCoverageTest.java:77` no longer contain "legacy"; six remaining "legacy" comments in `samples/` describe the current fallback fields (judgment call, not refiled). |
+| ARC001 | fixed — PR #307 | `sdk/src/odbc/handles/mod.rs:59` `TEARDOWN_TIMEOUT = 1s`; used at `handles/connection.rs:404`, `ffi/statement/mod.rs:203`, `connect.rs:426,1061`, `ffi/env.rs:1131`. |
+| ARC002 | fixed — PR #310 | `sdk/src/odbc/diag.rs:581-594` `set_warning` sets `SQL_SUCCESS_WITH_INFO`. |
+| ARC003 | fixed — PR #308 | `sdk/src/error.rs:572-578` `transport_applied_fate` includes `Server`; `ipc/grpc.rs` maps `FailedPrecondition` and handler-panic `Internal` to `Server`. |
+| ARC004 | withdrawn (2026-12-09) | ADR 0002 advisory cancellation; not reopened (see non-filed drift). |
+| ARC005 | fixed — PR #309 | `sdk/src/platform.rs:87` `CommandSpec::parse_absolute`; sole production caller `setup_engine/provider.rs:241`. |
+| ARC006 | fixed — PR #315 | `sdk/abi-tests/tests/` now 20 files (was nine behavior files + `export_table.rs` + `common/`); per-test symbol rebinding remains. |
+| ARC007 | fixed — PR #402 | `odbc/auth/oauth_flow.rs` `ConnectCancel`; `platform/winhttp.rs:86-240` whole-exchange deadline + watchdog; `sidecar.rs:961` `ENV_HANDSHAKE_TIMEOUT = 30s`. |
+| ARC008 | fixed — PR #403 | `oauth/cache.rs:407` `MAX_ENTRIES`; `oauth/discovery.rs:27,198` `MAX_ENTRIES`. |
+| ARC009 | fixed — PR #405, #423 | No `allow(dead_code)` under `sdk/src/oauth/`. |
+| ARC010 | fixed — PR #399, #420 | `scripts/test-dm.ps1:84` dot-sources `dm-provisioning.ps1`; `-SelfTest` at `dm-provisioning.ps1:492`. |
+| ARC011 | fixed — PR #400, #422 | `.github/actions/stage-binaries/action.yml`, `.github/actions/sample-conformance/action.yml`; `ci.yml:719,763,893,930,962`. |
+| ARC012 | rejected (prior) | ADR 0003/D16; `ffi/statement/` is now split into submodules. Not refiled. |
+| ARC013 | fixed | `convert/parameter/mod.rs:765` budget `MAX_MESSAGE_SIZE - reserve`; `encoded_len` at `:804`; `array.rs:270`. |
+| ARC014 | fixed | `diag.rs:581-594` warning-only success records `SQL_SUCCESS_WITH_INFO`. |
+| ARC015 | **fixed** (2026-12-26) | `.claude/rules/wire-protocol.md:63,67` carries `input_output_type`; `wire-capabilities.md:26-29` covers `supports_output_parameters`. Residual guard gap is ARC027. |
+| ARC016 | fixed — PR #597 (`42f53dae8564`) | `odbc/connect.rs` imports no `ffi::` item in production (only the test module at `:1621`). |
+| ARC017 | fixed — PR #503 (`896db730`) | `connect.rs:1526` wrapper + `auth/oauth_flow.rs:175` engine (name collision only). |
+| ARC018 | fixed — PR #493 (`caa4a830`) | `setup/src/lib.rs` has no crate-level `allow(clippy::undocumented_unsafe_blocks)`. |
+| ARC019 | fixed — PR #601 (`e9dd7f6ac3a1`) | `scripts/dm-provisioning.ps1` is the single implementation; `test-dm.ps1:84` dot-sources it. |
+| ARC020 | withdrawn (2026-12-14) | Perf mock/sidecar mirroring is the phase-0 spec layout; not reopened (see Withdrawn). |
+| ARC021 | fixed — PR #603 (`90d7e93d24ed`) | `convert/to_c.rs:490,587-594` `default_c_type` maps interval SQL types. |
+| ARC022 | **fixed** (2026-12-26) | `sdk/src/platform/winhttp.rs:12-15` no module-wide `#![allow(dead_code)]`; comment states no allow is needed. |
+| ARC023 | **fixed** (2026-12-26) | `test-harness/src/query_baselines.rs:272-275` rejects non-ASCII `ExecMode::Char`; test `non_ascii_char_case_is_rejected` at `:782`. |
+| ARC024 | **fixed** (2026-12-26) | `scripts/dm-provisioning.ps1:307` `Invoke-DmRegistryProvisioningSelfTest` exercises create/refuse/clean; `-SelfTest` at `:492`. |
+| ARC025 | **fixed** (2026-12-26) | Cited sites `SidecarBackend.java:33` and `H2QueryFixtureCoverageTest.java:77` no longer contain "legacy"; six remaining "legacy" comments in `samples/` describe the current fallback fields (judgment call, not refiled). |
 
 ### Historical IDs from the superseded ledger (do not reuse)
 
-The 2026-12-04 ledger used F13 and F14; both were fixed before the current
+The 2026-12-04 ledger used ARC013 and ARC014; both were fixed before the current
 ledger began. Their IDs stay retired so a reader never confuses a new finding
 with an old one. Both remain fixed (see the table above).
 
 ## Disputed — human decision required
 
-None this round. F26–F28 were accepted by the counter-round; F15 and F22–F25
+None this round. ARC026–ARC028 were accepted by the counter-round; ARC015 and ARC022–ARC025
 closed. No high or medium finding is disputed, so no human decision is
 required.
 
 ## Withdrawn (low, with evidence)
 
-- **F20 — duplicated perf phase scaffolding between the mock and sidecar
+- **ARC020 — duplicated perf phase scaffolding between the mock and sidecar
   workloads — withdrawn 2026-12-14 by the evaluator.** `docs/test-specs/phase-0/java-sidecar-perf-target.md:331-333`
   explicitly *suggests* "a `src/sidecar/` module mirroring `src/mock/` ...
   `workload.rs` (the 11 phases), and `PHASES`", and the implemented mirror
   matches that convention record. The two phase lists legitimately differ (16
   vs 11), and the shared helpers already live in the imported modules, so a
   dedup is a spec change first, not a defect.
-- **F4 — host-side statement-cancel no-op — withdrawn 2026-12-09.** Prior
+- **ARC004 — host-side statement-cancel no-op — withdrawn 2026-12-09.** Prior
   withdrawal stands: `docs/adr/0002-ipc-concurrency-cancellation.md:223` defines
-  cancellation as advisory (see F4 in the table).
+  cancellation as advisory (see ARC004 in the table).
 
 ## Rejected (non-actionable)
 
-None this round. F12 (prior) remains rejected for the reason in the table
+None this round. ARC012 (prior) remains rejected for the reason in the table
 above.
 
 ## Accepted by design (not findings)
 
 - **Advisory cancellation** — ADR 0002 §5 and the phase-7 implementation-status
   note; the host's statement-cancel no-op and the server's late-result discard
-  follow it (F4).
+  follow it (ARC004).
 - **Setup Win32 adapters beside the engine** — `sdk/src/setup_engine/dialog.rs`,
   `setup/src/confirm.rs`, and `setup/src/installer.rs` are the accepted
   exception to the `platform.rs` rule (ADR 0005 decision 13).
 - **Cross-language sample duplication** — accepted by the prior audit; the
   shared `crates/flex-odbc-server` prevents a second server implementation.
 - **`sdk/src/odbc/ffi/statement.rs` as one domain module** — ADR 0003/D16 allow
-  a per-domain module; prior F12 was rejected. F6 concerned the ABI *test* file.
+  a per-domain module; prior ARC012 was rejected. ARC006 concerned the ABI *test* file.
 - **Perf mock/sidecar mirroring layout** — the `src/sidecar/` module is the
   layout `docs/test-specs/phase-0/java-sidecar-perf-target.md:331-333`
-  suggests; F20 was withdrawn.
+  suggests; ARC020 was withdrawn.
 - **Registry/locking invariants** — re-verified: the registry is never held
   across an object lock or I/O, and fetch releases the result lock across the
   round trip.
 - **Documentation drift** — stale prose remains tracked in
   `docs/architecture/doc-code-audit.md` and `docs/deferred.md`; #611 corrected
-  the export-count text. They are not refiled here. F27 and F28 are the
+  the export-count text. They are not refiled here. ARC027 and ARC028 are the
   exceptions because the `.claude/rules` files are a normative, path-scoped
   contract, not ordinary prose. Grok 2026-12-23 Minor 7 (`sdk/src/lib.rs:3-5`
   still says "per-environment sidecar" after ADR 0034) and Minor 8
@@ -699,7 +699,7 @@ above.
   `docs/deferred.md`, so the document audit should pick them up.
 - **Protocol-error-is-fatal** — pinned by
   `docs/test-specs/phase-7/grpc-transport-client.md:80,102`; the
-  `Internal`-status consequence was resolved by F3. Grok 2026-12-23 H2
+  `Internal`-status consequence was resolved by ARC003. Grok 2026-12-23 H2
   (matched) recommends a reopenable `Broken` state for transport loss, not for
   protocol errors; the fatal mapping and no-reopen remain the decision.
 
@@ -716,16 +716,16 @@ above.
   `sdk/src/setup_engine/dialog.rs`; the earlier pre-rename path drift is fixed.
 - `scripts/check-docs-export-surface.ps1:89` does not match the "N exported
   symbols" phrasing and `:480-486` does not scan `.claude/rules/`; the guard
-  cannot catch the current count drift. This is F27.
-- `docs/deferred.md` D54–D58 and D77/D81 were marked resolved by #611; the
-  archived 2026-12-12 F15 entry still lists the four original drift classes and
+  cannot catch the current count drift. This is ARC027.
+- `docs/deferred.md` DOC054–DOC058 and DOC077/DOC081 were marked resolved by #611; the
+  archived 2026-12-12 ARC015 entry still lists the four original drift classes and
   should be narrowed to the residual wire bullet when next touched.
 - Two `acquire_oauth2` functions (`sdk/src/odbc/connect.rs:1526` wrapper and
   `sdk/src/odbc/auth/oauth_flow.rs:175` engine) share a name across layers — a
   grep hazard, not a defect; rename when next touched.
 - `docs/adr/0002-ipc-concurrency-cancellation.md:239` now says a statement
   cancel "is no longer an advisory no-op"; the earlier contradictory sentence
-  is gone. F4 stays withdrawn.
+  is gone. ARC004 stays withdrawn.
 - The earlier `.github/workflows/ci.yml` "only job on the nightly cron" prose
   drift is gone.
 
@@ -733,38 +733,38 @@ above.
 
 Ranked by structural impact, not effort:
 
-1. **F26** (medium, host hot path) — replace the prefix-clone loop in the two
+1. **ARC026** (medium, host hot path) — replace the prefix-clone loop in the two
    ANSI whole-character helpers with the O(n) per-character accumulate loop;
    add a long multi-byte unit test.
-2. **F27** (low, guard + docs) — make the export-count pattern match "exported
+2. **ARC027** (low, guard + docs) — make the export-count pattern match "exported
    symbols", add `.claude/rules/` to `$CountFiles`, and correct the stale
    counts; the `.claude/rules/` edit is interactive-only.
-3. **F28** (low, docs-only, interactive) — add `date` and `time` to the
+3. **ARC028** (low, docs-only, interactive) — add `date` and `time` to the
    `Value` kinds in `.claude/rules/wire-protocol.md:100-101`.
 
-Nothing above is roadmap-deferred; F12 stays rejected and F4/F20 stay
-withdrawn. G1-X2 remains open (low) with its residual raised as F28; G8-30 is
-resolved by S1 + S6 + P1 + A5; G8-7 is fixed (#802/#806).
+Nothing above is roadmap-deferred; ARC012 stays rejected and ARC004/ARC020 stay
+withdrawn. ARC036 remains open (low) with its residual raised as ARC028; ARC038 is
+resolved by S1 + S6 + P1 + A5; DP021 is fixed (#802/#806).
 
 Grok reconciliation additions (2026-12-27), ranked by structural impact:
 
-1. **F29** (high, transport) — map `Code::DeadlineExceeded` to a per-request
+1. **ARC029** (high, transport) — map `Code::DeadlineExceeded` to a per-request
    timeout so a query timeout cannot shut down the session; add a unit test.
-2. **F30** (medium, module boundaries) — still open; needs a follow-up task to
+2. **ARC030** (medium, module boundaries) — still open; needs a follow-up task to
    break the host dependency cycles with neutral types. The five named
    module-split tasks are landed and closed and did not break the cycles.
-3. **F31** (medium, latent race) — confirmed bug/latent race; keep `Executed`
+3. **ARC031** (medium, latent race) — confirmed bug/latent race; keep `Executed`
    (optional cursor), add `Executing` (and optional `Preparing`) states, and
    keep the cursor checked out in `Executed` so `has_open_cursor` stays true
    and `restore_cursor` cannot overwrite a state change during a fetch; add the
    regression test.
-4. **F32** (medium, SQL normalization) — host normalizer is dialect-neutral:
+4. **ARC032** (medium, SQL normalization) — host normalizer is dialect-neutral:
    tokenize and unescape ODBC escapes only; remove dialect-specific rewrites
    and function-name renames. Positive tests use ANSI standard SQL; negative
    tests assert non-ANSI syntax passes through unchanged.
-5. **F33** (low, teardown) — flush deferred notices without waiting for the
+5. **ARC033** (low, teardown) — flush deferred notices without waiting for the
    next request.
-6. **F34** (low, encapsulation) — make the `Cursor`/`ResultSet`/`TypeInfo` proto
+6. **ARC034** (low, encapsulation) — make the `Cursor`/`ResultSet`/`TypeInfo` proto
    fields private.
 
 ## Grok review intake (2026-12-16)
@@ -782,7 +782,7 @@ in this intake.
 |---|---|---|
 | 1.1 | accepted by design — ADR 0003 §3 | — |
 | 1.2 | accepted (low) | `10-transport-runtime` |
-| 1.3 | already tracked — F12 rejected | — |
+| 1.3 | already tracked — ARC012 rejected | — |
 | 2.1 | accepted (medium) | `10-call-lifetime` |
 | 2.2 | accepted (medium) | `10-wire-evolution` |
 | 2.3 | accepted by design / needs ADR | — |
@@ -799,9 +799,9 @@ in this intake.
 | 4.3 | accepted (medium); pull-only by design | `10-wire-evolution` |
 | 4.4 | accepted (low); guard only | `10-wire-evolution` |
 | X1 | accepted (high) — oversize request kills env | `10-wire-evolution` |
-| X2 | accepted (low) — normative rule drift; still open at 2026-12-26 (page size fixed; `Value` kinds residual raised as F28) | operator-applied |
+| X2 | accepted (low) — normative rule drift; still open at 2026-12-26 (page size fixed; `Value` kinds residual raised as ARC028) | operator-applied |
 
-### G1-1 — low — transport runs OAuth and creates SQLSTATEs
+### ARC035 — low — transport runs OAuth and creates SQLSTATEs
 
 - Defect: `Sidecar::request_with_refresh` owns the OAuth refresh/retry loop and
   synthesizes ODBC SQLSTATEs; `CancelOutcome::sql_state` does the same in
@@ -814,7 +814,7 @@ in this intake.
 - Scope expansion: the layering defect is in `session.rs` too, not only
   `sidecar.rs`; the refresh path re-arms the deadline at `sidecar.rs:383,412,495`.
 - Correction: no behaviour defect; the review's medium is low. The review's
-  "the DBC branch avoids this" claim is false and is corrected under G1-5.
+  "the DBC branch avoids this" claim is false and is corrected under ARC048.
 - Fix shape: `Sidecar` speaks envelopes only; move refresh/retry to
   `odbc::auth::RetryPolicy` called from `Environment::request_with_refresh`;
   clone only when `refresh.is_some() && supports_auth_refresh()`; move SQLSTATE
@@ -826,7 +826,7 @@ in this intake.
   `CallGuard` now records a transport-level `Internal` server failure, the ODBC
   layer maps it to `HY000`, and the guard test scans `ipc/grpc.rs` too.
 
-### G1-2 — medium — the execute path installs the IRD before the cursor can fail
+### ARC045 — medium — the execute path installs the IRD before the cursor can fail
 
 - Defect: `install_result` materializes the IRD, then calls
   `ResultSet::with_cursor`; a malformed static page leaves the rejected
@@ -848,7 +848,7 @@ in this intake.
   for a malformed page on a prepared statement. The full `StmtState` refactor
   stays design debt and is not tasked.
 
-### G1-3 — medium — diagnostics carry one record with no backend detail
+### ARC046 — medium — diagnostics carry one record with no backend detail
 
 - Defect: every reply carries one `sql_state`/`error_message`; native codes are
   always 0; `SQL_DIAG_ROW_NUMBER`, `SQL_DIAG_COLUMN_NUMBER`, and
@@ -869,7 +869,7 @@ in this intake.
   column, and class origin; answer the new fields; `push` preserves an
   already-`SQL_ERROR` code.
 
-### G1-4 — high — the deadline starts after the round-trip slot
+### ARC047 — high — the deadline starts after the round-trip slot
 
 - Defect: `request_as` takes the slot with a plain lock before `wait_for` arms
   `recv_timeout`, so the slot wait and the channel-reopen wait are unbounded;
@@ -884,7 +884,7 @@ in this intake.
   (`HYT00` on expiry); `try_acquire` for teardown notices with a deferred
   queue; bound `begin_reopen`.
 
-### G1-5 — high — cancel misses queued and need-data statements and rejects "finished first"
+### ARC048 — high — cancel misses queued and need-data statements and rejects "finished first"
 
 - Defect: (1) a statement queued on the slot is not in `in_flight`, so cancel is
   `NoOperation`/success and the statement then runs; (2) the statement branch
@@ -904,7 +904,7 @@ in this intake.
   drop both unconditional clears; server answers success when the target
   finished (or host treats `HY008` + not-in-flight as `Accepted`).
 
-### G1-6 — medium — the server never learns the deadline and keeps cancelled work
+### ARC049 — medium — the server never learns the deadline and keeps cancelled work
 
 - Defect: the host enforces the deadline only on its side; the server frees the
   data slot on cancel or host timeout while the blocking handler keeps running
@@ -919,7 +919,7 @@ in this intake.
 - Fix shape: tonic timeout from the ODBC deadline; keep the data slot busy
   until `run_call` returns; make `CancelToken` mandatory in `SessionHandler`.
 
-### G1-7 — medium — one runtime and a pipe-style thread chain per environment
+### ARC050 — medium — one runtime and a pipe-style thread chain per environment
 
 - Defect: each transport builds a multi-thread tokio runtime; the reader/writer
   threads and `request_id` routing remain from the pipe model; each request
@@ -932,7 +932,7 @@ in this intake.
 - Grok 2026-12-23: M3 (matched; the shared runtime landed, the writer/reader
   thread chain remains).
 
-### G1-8 — high — DECIMAL(38) cannot cross the wire
+### ARC051 — high — DECIMAL(38) cannot cross the wire
 
 - Defect: `DecimalValue.unscaled` is `sint64` (18 digits) while the host
   advertises DECIMAL precision 38 and renders 38-digit `SQL_C_NUMERIC`; the
@@ -950,7 +950,7 @@ in this intake.
   mock, C# and Java widen to 128-bit/big-integer (Java must reject, not
   truncate); gate with `supports_wide_decimal`.
 
-### G1-9 — medium — bracket rewriting hits every dialect
+### ARC052 — medium — bracket rewriting hits every dialect
 
 - Defect: the scanner treats any `[` as a bracket identifier and
   `normalize_core` rewrites every terminated bracket token, so `ARRAY[1,2]`
@@ -965,7 +965,7 @@ in this intake.
   identifier can appear) or an equivalent conservative rule; keep the existing
   `[ident]` goldens. Do not add a profile or raw branch.
 
-### G1-10 — medium — pages and requests have no byte budget
+### ARC053 — medium — pages and requests have no byte budget
 
 - Defect: fetch pages are a fixed 500 rows with no byte budget; `max_rows = 0`
   has no protocol bound; the parameter cap allows parameter bytes alone to
@@ -978,15 +978,15 @@ in this intake.
   `convert/parameter.rs:642-654`; `grpc.rs:365-370`; `sidecar.rs:945-956`.
 - Correction: pull-only is ADR 0002 §6 and stays; the 500-row page is a
   measured tuning constant (#727), not an ADR.
-  `docs/performance/agreed-findings.md:309-310` (P6) requires a wide-table page
+  `docs/performance/agreed-findings.md:309-310` (PRF006) requires a wide-table page
   to confirm the byte bound before a budget is added.
 - Fix shape: `uint32 max_bytes` on `FetchRequest`/`ExecuteRequest`/
   `ExecDirectRequest` (next free fields) plus a protocol default/max for
   `max_rows = 0`; size `max_rows` from the ARD; reserve envelope/query
   overhead so a host-built request can never exceed 64 MiB. The
-  oversize-request half is cross-cutting G1-X1.
+  oversize-request half is cross-cutting ARC055.
 
-### G1-11 — low — version pinning and an ad-hoc capability list
+### ARC054 — low — version pinning and an ad-hoc capability list
 
 - Defect: `protocol_version` is checked on every reply and every request (four
   host places), the two Hello messages have divergent number spaces
@@ -1006,7 +1006,7 @@ in this intake.
 - Grok 2026-12-23: Minor 6 (matched; the schema guard exists, and the version
   is still checked per reply).
 
-### G1-X1 — high — a host-built oversize request kills the environment
+### ARC055 — high — a host-built oversize request kills the environment
 
 - Defect: the aggregate parameter cap compares parameter bytes to
   `MAX_MESSAGE_SIZE` before the query and envelope are added; the resulting
@@ -1015,27 +1015,27 @@ in this intake.
 - Evidence: `convert/parameter.rs:642-654`; `ipc/grpc.rs:365-370`;
   `sidecar.rs:945-956`.
 - Impact: a large parameter set can make the driver unusable for every
-  connection under the HENV until the app reallocates it. The memory ledger M1
+  connection under the HENV until the app reallocates it. The memory ledger MEM001
   records the peak-memory side, not this fatal path.
 - Fix shape: reserve the envelope/query overhead (or check the final
   `Request::encoded_len` before enqueue) and return a request-level
-  `22001`/`HY000` without stopping the transport. Tasked with G1-10.
+  `22001`/`HY000` without stopping the transport. Tasked with ARC053.
 
-### G1-X2 — low — the normative wire rule is stale on page size and value kinds
+### ARC036 — low — the normative wire rule is stale on page size and value kinds
 
 - Defect: `.claude/rules/wire-protocol.md:87` says `PAGE_SIZE`, 100 rows; code
   is 500 since #727. `:80-81` lists the `Value` kinds without `date`/`time`
   (`proto/row.proto:8,9`). `docs/deferred.md:3992` also says "PAGE_SIZE (100)".
 - Impact: the path-scoped rule is the normative contract a coder or tester
-  follows; F15 already establishes that rule drift is a finding, and a lane
+  follows; ARC015 already establishes that rule drift is a finding, and a lane
   cannot write `.claude/`.
-- Disposition: operator-applied (same constraint as F15); no lane task. The
+- Disposition: operator-applied (same constraint as ARC015); no lane task. The
   edits are the two lines in the rule and the stale historical sentence in
   `deferred.md`.
 - Status at 2026-12-26: **still open (low)**. The page-size half is fixed
   (`.claude/rules/wire-protocol.md:110` `PAGE_SIZE` 500); the `Value` kinds
   still omit `date`/`time` (`:100-101` vs `proto/row.proto:31-32`), raised as
-  F28.
+  ARC028.
 
 ### Accepted by design
 
@@ -1045,7 +1045,7 @@ in this intake.
   Correction: `SqlValue` and `DescriptorRecord` are host models; the gap is
   only a result-set row/column layer. A `ColumnMeta`/`RowBatch` refactor
   reverses this decision and is not tasked. Grok 2026-12-23 M1 (matched); the
-  public-field sub-point is raised as F34.
+  public-field sub-point is raised as ARC034.
 - **2.3 transactions** — `docs/odbc-support.md:40` documents `SQLEndTran` as an
   autocommit-only no-op, and ADR 0012 §3 assigns autocommit policy to the
   sidecar (shipped sidecars reject `SQL_AUTOCOMMIT_OFF` with `HYC00`).
@@ -1070,7 +1070,7 @@ in this intake.
   (`:396-400`). Correction: in tonic 0.14.9 a message-size overflow is
   `OutOfRange`, not `Internal`; the fatal outcome is unchanged. The real gap is
   that an ordinary wide page or oversize request reaches the limit, tasked as
-  G1-10/G1-X1. Grok 2026-12-23 H2 (matched; recommends a reopenable `Broken`
+  ARC053/ARC055. Grok 2026-12-23 H2 (matched; recommends a reopenable `Broken`
   state for transport loss, not for protocol errors).
 - **X3 no wire kind for an unmappable backend type** — `proto/row.proto:18-21`
   makes the nine `Value` kinds the contract and a family mismatch a protocol
@@ -1079,7 +1079,7 @@ in this intake.
 
 ### Already tracked
 
-- **1.3 domain logic in `ffi/statement.rs`** — F12 was rejected (ADR 0003 §4
+- **1.3 domain logic in `ffi/statement.rs`** — ARC012 was rejected (ADR 0003 §4
   and D16 allow a per-domain FFI module);
   `docs/architecture/agreed-findings.md:226`. No new task.
 - **3.4 registry check-then-act** — `docs/deferred.md:5726` ("Parent teardown
@@ -1126,11 +1126,11 @@ concurrent same-HSTMT call ODBC forbids, and the direct path is `HY010`.
   prepared-path impact).
 - `10-transport-runtime` — 1.2 and 3.3 (and SQLSTATEs in `session.rs`).
 - `10-wire-evolution` — 4.1 (and `SqlValue`/mock/sample width, Java truncation).
-- `10-wire-evolution` — 4.3, 3.2 trigger, G1-X1 (and `max_rows = 0`).
+- `10-wire-evolution` — 4.3, 3.2 trigger, ARC055 (and `max_rows = 0`).
 - `10-wire-evolution` — 2.2 (and the `DiagSink` return-code split).
 - `pending SQL-rewrite grouping (topic 06)` — 4.2 (bracket false positive only).
 - `10-wire-evolution` — 4.4 (`buf breaking` only).
-- Operator-applied: G1-X2. Not queued: 1.1, 1.3, 2.3, 2.4, 3.1, 3.2
+- Operator-applied: ARC036. Not queued: 1.1, 1.3, 2.3, 2.4, 3.1, 3.2
   (mechanism), 3.4, X3.
 
 Counts: **13 accepted** (11 review findings + 2 cross-cutting), **6 accepted
@@ -1181,27 +1181,27 @@ in this intake.
 | A8 | accepted (low) | `11-mutex-ext` |
 | E1 | accepted (medium) | `11-odbc-error-model` |
 | E2 | accepted (medium), not standalone | — |
-| E3 | accepted (low) | `11-workspace-lint-guardrails` (merged with G7-7) |
+| E3 | accepted (low) | `11-workspace-lint-guardrails` (merged with WFL052) |
 | E4 | accepted (low) | `11-trace-facade` |
 | E5 | accepted (low), folded | `11-sqlstate-diag` / `11-odbc-error-model` |
 
-### G8-1 — high — `ffi/statement.rs` is a God module
+### ARC056 — high — `ffi/statement.rs` is a God module
 
 - Defect: `sdk/src/odbc/ffi/statement.rs` is 9,917 lines with 63 exported entry
   points; it holds execution, data-at-execution, three fetch engines, SetPos,
   eleven catalog flows, descriptors, and attributes; 171 of the crate's 267
   SQLSTATE literals; 9 `#[allow(clippy::too_many_arguments)]`.
-- Correction: F12 rejected splitting `ffi/statement.rs` (ADR 0003 §4, D16
+- Correction: ARC012 rejected splitting `ffi/statement.rs` (ADR 0003 §4, D16
   allow a per-domain FFI module); see `docs/architecture/agreed-findings.md:226,277`.
-  The logic-extraction parts are tasked separately (G8-14, G8-15, G8-24,
-  G8-25).
+  The logic-extraction parts are tasked separately (ARC068, ARC069, ARC078,
+  ARC079).
 - Re-evaluated 2026-12-18: ADR 0003 §4 forbids one module per function, not
-  one file per domain; `ffi/statement.rs` holds several sub-domains. The F12
+  one file per domain; `ffi/statement.rs` holds several sub-domains. The ARC012
   reading was overbroad.
 - Disposition: accepted (high) → `11-ffi-statement-split` (amends ADR 0003 §4,
   pure move after `11-ffi-hot-path`).
 
-### G8-2 — high — circular conceptual dependency: `odbc` ↔ `setup_engine`
+### ARC057 — high — circular conceptual dependency: `odbc` ↔ `setup_engine`
 
 - Defect: `sdk/src/odbc/auth.rs:28-29` imports
   `setup_engine::dsn::{ConnectionString, quote_value}` and
@@ -1221,7 +1221,7 @@ in this intake.
   `setup_engine::schema::Schema`, so keep the re-exports.
 - Disposition: accepted (high) → `11-connstr-neutral`.
 
-### G8-3 — medium — visibility is `pub` by default, so internals are a public API
+### ARC058 — medium — visibility is `pub` by default, so internals are a public API
 
 - Defect: `sdk/src/lib.rs` exposes `pub mod odbc; pub mod sidecar; pub mod ipc;
   pub mod transport; pub mod platform; pub mod setup_engine;`;
@@ -1242,7 +1242,7 @@ in this intake.
   `11-connstr-neutral`, `11-handle-encapsulation`, `11-auth-split`,
   `11-platform-split`).
 
-### G8-4 — medium — handle objects expose mutable state through public fields
+### ARC059 — medium — handle objects expose mutable state through public fields
 
 - Defect: `sdk/src/odbc/handles/statement.rs:592` `Statement { pub connection,
   pub result: Mutex<Option<ResultSet>>, pub ard/apd/ird/ipd: Arc<Descriptor>,
@@ -1264,7 +1264,7 @@ in this intake.
 - Grok 2026-12-23: Minor 3 (matched; `sdk/src/odbc/descriptor/mod.rs:204`
   `pub diags: DiagSink` is an additional handle-object site).
 
-### G8-5 — medium — `odbc/auth.rs` mixes five responsibilities
+### ARC060 — medium — `odbc/auth.rs` mixes five responsibilities
 
 - Defect: `sdk/src/odbc/auth.rs` is 4,555 lines (2,063 non-test): family
   inference, wire material, a second connection-string scanner (`Segment`,
@@ -1278,7 +1278,7 @@ in this intake.
 - Disposition: accepted (medium) → `11-auth-split` (depends on
   `11-connstr-neutral`).
 
-### G8-6 — medium — `platform.rs` is a grab-bag with twin `cfg` functions
+### ARC061 — medium — `platform.rs` is a grab-bag with twin `cfg` functions
 
 - Defect: `sdk/src/platform.rs` is 2,441 lines (1,903 non-test): the DPAPI
   token store, inline `pub mod registry`, ANSI code page (`decode_ansi`,
@@ -1295,7 +1295,7 @@ in this intake.
   13 stay accurate because the root path is unchanged.
 - Disposition: accepted (medium) → `11-platform-split`.
 
-### G8-7 — high — the statement lifecycle is flag soup, not a state machine
+### DP021 — high — the statement lifecycle is flag soup, not a state machine
 
 - Defect: nine fields (`executed`, `row_count`, `zero_row_searched_dml`,
   `prepared`, `prepared_query`, `direct_executed_query`, `prepared_columns`,
@@ -1305,7 +1305,7 @@ in this intake.
   `begin_catalog_call`; invalid states are representable and another thread
   (`SQLCancel`, `SQLGetDiagField` `SQL_DIAG_CURSOR_ROW_COUNT`) can see a
   half-done state.
-- Correction: G1-2 already recorded "The full `StmtState` refactor stays design
+- Correction: ARC045 already recorded "The full `StmtState` refactor stays design
   debt and is not tasked" (`docs/architecture/agreed-findings.md:412-413`).
   The review's own checklist ranks it #24 (high risk, after P2/P1/M4/A5).
 - Disposition: accepted (high), design debt, not tasked in this intake.
@@ -1320,7 +1320,7 @@ in this intake.
   2026-12-26 re-verification misread the post-refactor `StmtState` fields as
   the old flag soup.
 
-### G8-8 — high — SQL normalization has no extension seam
+### ARC062 — high — SQL normalization has no extension seam
 
 - Defect: `sdk/src/odbc/sql_normalize/mappings.rs` `map_escape` (318, an
   if-chain), `CONVERT_TYPES` (31), `top_rewrite` (92), `rewrite_count_big`
@@ -1336,7 +1336,7 @@ in this intake.
 - Disposition: accepted (partial, medium) → `11-adr-sql-normalization-seam`
   (ADR-only; decides the capability bit and the `Rewrite`/`Normalizer` seam).
 
-### G8-9 — medium — C and SQL type ids are raw `i16` checked by parallel lists
+### ARC063 — medium — C and SQL type ids are raw `i16` checked by parallel lists
 
 - Defect: `sdk/src/odbc/convert/types.rs` `is_known_c_type` (114, a 39-arm
   `matches!`), `is_known_parameter_c_type` (163), `normalize_output_c_type`
@@ -1348,7 +1348,7 @@ in this intake.
   `is_character`, `normalized`) and `enum SqlType`; delete the parallel lists.
 - Disposition: accepted (medium) → `11-ctype-enum`.
 
-### G8-10 — medium — telescoping `StatementAttributes::set*`
+### ARC064 — medium — telescoping `StatementAttributes::set*`
 
 - Defect: `sdk/src/odbc/attributes.rs` `set` (464) → `set_with_capability`
   (477) → `set_with_cursor_capabilities` (490) →
@@ -1357,9 +1357,9 @@ in this intake.
 - Fix shape: `CursorCapabilities { static_cursor, bookmarks, set_pos }`
   parameter object; one `set(attr, value, caps, cursor)`.
 - Disposition: accepted (medium) → `11-capabilities-value-object` (with
-  G8-17).
+  ARC071).
 
-### G8-11 — medium — kitchen-sink `Backend` trait and envelope-only server SDK
+### ARC065 — medium — kitchen-sink `Backend` trait and envelope-only server SDK
 
 - Defect: `samples/rust-sample/src/backend/mod.rs:22` `trait Backend` (~30
   methods, defaults returning `HYC00`); `samples/rust-sample/src/controller/mod.rs:73-373`
@@ -1368,7 +1368,7 @@ in this intake.
 - Correction: public SDK change; needs an ADR and versioning.
 - Disposition: accepted (medium) → `11-adr-server-sdk-router` (ADR-only).
 
-### G8-12 — medium — the ODBC domain depends on the concrete `Sidecar` and a global registry
+### ARC066 — medium — the ODBC domain depends on the concrete `Sidecar` and a global registry
 
 - Defect: `sdk/src/sidecar.rs:838-847` `TransportRuntime::connect` hard-codes
   `GrpcTransport::connect(plan)`; `handles/env.rs:644` `connect_plan`
@@ -1377,7 +1377,7 @@ in this intake.
 - Correction: large; depends on S1/P1/P2.
 - Disposition: accepted (medium) → `11-adr-sidecar-client-seam` (ADR-only).
 
-### G8-13 — medium — DIP through process-global test seams that ship in release
+### ARC067 — medium — DIP through process-global test seams that ship in release
 
 - Defect: 7 `static SCRIPTED_*: Mutex<Option<Arc<…>>>` slots:
   `oauth/browser.rs:277`, `oauth/device.rs` (2), `oauth/discovery.rs`,
@@ -1391,7 +1391,7 @@ in this intake.
 - Correction: 7 statics, not 8.
 - Disposition: accepted (low) → `11-test-seams-feature-gate` (low priority).
 
-### G8-14 — high — Template Method / Command for the eleven catalog entry points
+### ARC068 — high — Template Method / Command for the eleven catalog entry points
 
 - Defect: `ffi/statement.rs` `tables` (4930), `columns` (5141), `primary_keys`
   (5357, 164 lines), `statistics` (5601), `special_columns` (5843),
@@ -1401,9 +1401,9 @@ in this intake.
   `request(...)` in `handles/statement.rs:40-400`; ~1,500 lines.
 - Fix shape: `trait CatalogCall` + `run_catalog<C>`; fold the ten
   `*Filters::request`.
-- Disposition: accepted (medium) → `11-catalog-call-template` (with G8-15).
+- Disposition: accepted (medium) → `11-catalog-call-template` (with ARC069).
 
-### G8-15 — high — a handle-context extractor instead of a hand-written preamble
+### ARC069 — high — a handle-context extractor instead of a hand-written preamble
 
 - Defect: `ffi/statement.rs` `handles::from_handle(` 45×, `let Some(stmt) =
   handles::get_stmt(` 39×, `dbc.connected.load` 39×, `get_env(dbc.env)` 32×,
@@ -1411,9 +1411,9 @@ in this intake.
   `from_handle`, 7 `connected.load`.
 - Fix shape: `StmtCtx::resolve` / `DbcCtx::resolve` with `?` and one
   `finish()`.
-- Disposition: accepted (medium) → `11-catalog-call-template` (with G8-14).
+- Disposition: accepted (medium) → `11-catalog-call-template` (with ARC068).
 
-### G8-16 — medium — one generic reply mapper
+### ARC070 — medium — one generic reply mapper
 
 - Defect: `sdk/src/odbc/response.rs` `handle_operation_ref` + `operation_error`;
   `sdk/src/odbc/ffi/common.rs` `handle_attribute_reply` + `attribute_error` +
@@ -1422,7 +1422,7 @@ in this intake.
 - Fix shape: `trait StatusReply` + `map_reply<R: StatusReply>`.
 - Disposition: accepted (low) → `11-reply-mapper`.
 
-### G8-17 — medium — a capabilities Value Object instead of 12 atomics with setters
+### ARC071 — medium — a capabilities Value Object instead of 12 atomics with setters
 
 - Defect: `sdk/src/sidecar.rs:31-68` 12 `supports_*: AtomicBool` +
   `unimplemented_functions: Mutex<Vec<String>>`, ~24 `set_*`/getter methods at
@@ -1432,9 +1432,9 @@ in this intake.
 - Fix shape: `SidecarCapabilities` value object built once from
   `HelloResponse`; `unimplemented` as a `FunctionBitmap` via `functions::id`.
 - Disposition: accepted (low–medium) → `11-capabilities-value-object` (with
-  G8-10).
+  ARC064).
 
-### G8-18 — medium — make descriptor kinds and record bindings types, not doc comments
+### ARC072 — medium — make descriptor kinds and record bindings types, not doc comments
 
 - Defect: `sdk/src/odbc/descriptor.rs:918` `Descriptor { kind:
   Option<DescriptorKind>, parent: usize, … }` (`None` = explicit); runtime role
@@ -1446,7 +1446,7 @@ in this intake.
   Explicit }`, `require_writable`.
 - Disposition: accepted (low–medium) → `11-descriptor-record-binding`.
 
-### G8-19 — medium — an exhaustive `Operation` enum instead of stringly dispatch with wildcards
+### ARC073 — medium — an exhaustive `Operation` enum instead of stringly dispatch with wildcards
 
 - Defect: `crates/flex-odbc-server/src/authorization.rs:103`
   `governed_operation(..) -> Option<&'static str>` ending in `_ => return None`;
@@ -1461,7 +1461,7 @@ in this intake.
   Needs an ADR 0007 §4a amendment (server API change).
 - Disposition: accepted (partial, low) → `11-server-operation-enum`.
 
-### G8-20 — low — named-field table for `SQLGetTypeInfo` rows
+### ARC074 — low — named-field table for `SQLGetTypeInfo` rows
 
 - Defect: `sdk/src/odbc/type_info.rs:72-73` `#[allow(clippy::too_many_arguments)]
   fn basic(..)` with 14 positional arguments; `basic_types` (120, 295 lines).
@@ -1469,7 +1469,7 @@ in this intake.
   column_size, literal_prefix, ..TypeRow::CHARLIKE }, …]`.
 - Disposition: accepted (low) → `11-type-info-type-row`.
 
-### G8-21 — high — primitive obsession: SQLSTATE as string literals everywhere
+### ARC075 — high — primitive obsession: SQLSTATE as string literals everywhere
 
 - Defect: 267 `diags.set/push("XXXXX", …)` calls (`ffi/statement.rs` 171,
   `ffi/connection.rs` 40, `result_set.rs` 19, `connect.rs` 13, others); 58
@@ -1479,14 +1479,14 @@ in this intake.
   `DescriptorSetError::sql_state()`, `handle_request_failure(.., timeout_state,
   transport_state, ..)`; `diag.rs:235` `state_bytes` pads or truncates.
 - Correction: 62 codes counted by the verifier (the review says 58); the
-  `WireState` validation half is already tracked as C4-8/D2 deferred Part 6
+  `WireState` validation half is already tracked as CMP008/D2 deferred Part 6
   (`docs/deferred.md:60-70`).
 - Fix shape: `enum SqlState` (all codes) + `as_str()`; `DiagSink::set/push`
   take `impl Into<StateCode>`; replace the 267 literals mechanically.
   `WireState` stays with Part 6.
-- Disposition: accepted (medium) → `11-sqlstate-diag` (with G8-23).
+- Disposition: accepted (medium) → `11-sqlstate-diag` (with ARC077).
 
-### G8-22 — medium — primitive obsession: handle and wire ids are bare integers
+### ARC076 — medium — primitive obsession: handle and wire ids are bare integers
 
 - Defect: `Statement.connection: usize`, `Connection.env: usize`,
   `Descriptor.parent: usize`; `registry.rs` `alloc_dbc(env_id: usize,
@@ -1498,7 +1498,7 @@ in this intake.
   place.
 - Disposition: accepted (medium) → `11-handle-newtypes`.
 
-### G8-23 — medium — copy-paste diagnostics and messages
+### ARC077 — medium — copy-paste diagnostics and messages
 
 - Defect: "Invalid string or buffer length" 57× (statement.rs 44,
   connection.rs 9); "Sidecar communication failed" 30× (statement.rs 19);
@@ -1507,9 +1507,9 @@ in this intake.
   pair `"HYT01", "08S01"` 13×.
 - Fix shape: `OdbcError` constructors (`invalid_length`, `open_cursor`,
   `unexpected_reply`, `transport`), `DiagSink::truncated()`.
-- Disposition: accepted (medium) → `11-sqlstate-diag` (with G8-21).
+- Disposition: accepted (medium) → `11-sqlstate-diag` (with ARC075).
 
-### G8-24 — medium — long functions and deep nesting
+### ARC078 — medium — long functions and deep nesting
 
 - Defect: `ffi/statement.rs` `set_pos` 379 lines, `fetch_static` 352,
   `fetch_forward_only` 291 (nesting ~10), `SQLBindParameter` 211,
@@ -1522,7 +1522,7 @@ in this intake.
 - Disposition: accepted (medium) → `11-long-function-extraction` (after
   `11-cursor-ownership`; perf benchmark required).
 
-### G8-25 — medium — feature envy: fetch logic in the FFI pokes at `ResultSet` internals
+### ARC079 — medium — feature envy: fetch logic in the FFI pokes at `ResultSet` internals
 
 - Defect: `ffi/statement.rs` `fetch_static` (16 `.cursor.` field accesses, 8
   locks), `fetch_forward_only` (5 `.cursor.` accesses), `set_pos`;
@@ -1533,7 +1533,7 @@ in this intake.
 - Disposition: accepted (medium) → `11-cursor-ownership` (before
   `11-long-function-extraction`; perf benchmark required).
 
-### G8-26 — medium — duplicated establish/reopen error mapping, and sources lost in strings
+### ARC080 — medium — duplicated establish/reopen error mapping, and sources lost in strings
 
 - Defect: `handles/env.rs` `establish_sidecar` (121-169) and `reopen`
   (338-387) match the same `SidecarError::{Config, Launch, _}` arms;
@@ -1545,7 +1545,7 @@ in this intake.
   used by both; `#[error("…")] Launch(#[source] LaunchError)`.
 - Disposition: accepted (medium) → `11-establish-reopen-classify`.
 
-### G8-27 — low — boolean `wide` flag threaded through entry points
+### ARC081 — low — boolean `wide` flag threaded through entry points
 
 - Defect: `wide: bool` parameters: 12 in `ffi/statement.rs`, 3 in
   `ffi/connection.rs`, 1 in `ffi/common.rs` `write_attribute_output`.
@@ -1553,7 +1553,7 @@ in this intake.
   `unsafe fn tables<E: OdbcText>(..)`.
 - Disposition: accepted (low) → `11-wide-text-generic`.
 
-### G8-28 — low — poison recovery re-implemented next to the helper
+### ARC082 — low — poison recovery re-implemented next to the helper
 
 - Defect: `handles::lock()` exists (`handles/mod.rs`), but ~110 inline
   `.unwrap_or_else(|poisoned| poisoned.into_inner())` across 18 files (e.g.
@@ -1565,7 +1565,7 @@ in this intake.
   `Mutex::lock` outside that module.
 - Disposition: accepted (low) → `11-mutex-ext`.
 
-### G8-29 — high — four competing error conventions, and side effects in error mappers
+### ARC083 — high — four competing error conventions, and side effects in error mappers
 
 - Defect: (a) `thiserror` enums in `sdk/src/error.rs`; (b) `{ sql_state:
   &'static str, message: String }` structs (`ConvertError`, `AuthError`,
@@ -1583,7 +1583,7 @@ in this intake.
 - Disposition: accepted (medium) → `11-odbc-error-model` (after
   `11-sqlstate-diag` and `11-catalog-call-template`).
 
-### G8-30 — medium — core flows need the ABI plus gRPC to test
+### ARC038 — medium — core flows need the ABI plus gRPC to test
 
 - Defect: `sdk/src/lib.rs` says "Unit tests call the exported ABI directly";
   catalog, exec, and fetch logic sit inside `unsafe fn` in `ffi/statement.rs`
@@ -1600,7 +1600,7 @@ in this intake.
   correction, all merged before the 2026-12-26 status note: S1 `StmtState`
   (#802/#806, 2026-12-19), S6 sidecar client seam (ADR 0024 #793, #912,
   2026-12-22), P1 catalog template (#796, 2026-12-19), A5 cursor ownership
-  (#799, 2026-12-19); DP8 (2026-12-30) moved fetch domain logic to
+  (#799, 2026-12-19); DP008 (2026-12-30) moved fetch domain logic to
   `sdk/src/odbc/stmt/fetch.rs`. Production code under `ffi/statement/` and
   `odbc/stmt/` has no `REGISTRY` and no concrete `Sidecar`; `odbc::stmt::fetch`
   tests drive `fetch_rowset` through `FakeSidecarClient`/`FakeSidecarConnector`
@@ -1612,7 +1612,7 @@ in this intake.
   live `TestServer` + concrete `Sidecar` (`ffi/statement/mod.rs`), and
   catalog/exec entrypoints remain `unsafe fn` for raw pointer reads.
 
-### G8-31 — low — lints don't enforce the conventions the code already follows
+### ARC084 — low — lints don't enforce the conventions the code already follows
 
 - Defect: root `Cargo.toml` `[workspace.lints]` sets only
   `unsafe_op_in_unsafe_fn = "deny"` and `clippy::undocumented_unsafe_blocks =
@@ -1632,10 +1632,10 @@ in this intake.
   as `warn` still fail `scripts/gate.ps1:137` (`-D warnings`), so each is
   "fix or ratchet".
 - Disposition: accepted (low) → merged into `11-workspace-lint-guardrails`
-  (with G7-7); `unreachable_pub` lands with `11-visibility-facade`,
+  (with WFL052); `unreachable_pub` lands with `11-visibility-facade`,
   `too_many_lines` with `11-long-function-extraction`.
 
-### G8-32 — low — `eprintln!` as the diagnostic channel inside a host-loaded DLL
+### ARC085 — low — `eprintln!` as the diagnostic channel inside a host-loaded DLL
 
 - Defect: `handles/channel.rs:397` ("could not start the idle timer"),
   `ffi/allocation.rs`, `launcher.rs` (3), `setup_engine/provider.rs` (3).
@@ -1644,10 +1644,10 @@ in this intake.
   to ODBC tracing or an env-configured file.
 - Disposition: accepted (low) → `11-trace-facade`.
 
-### G8-33 — low — naming and API shape nits
+### ARC086 — low — naming and API shape nits
 
 - Defect: `handle_operation` vs `handle_operation_ref` differ only by
-  ownership; `set_with_all_cursor_capabilities` (G8-10); `narrow(value: i32) ->
+  ownership; `set_with_all_cursor_capabilities` (ARC064); `narrow(value: i32) ->
   SQLSMALLINT` (`ffi/statement.rs:4418`) hides a lossy conversion.
 - Fix shape: keep only `handle_operation(&OperationResponse)`; rename `narrow`
   → `saturate_to_smallint`.
@@ -1662,7 +1662,7 @@ None. Re-evaluated 2026-12-18: M1 (`ffi/statement.rs` split) moved to accepted
 
 ### Design debt (not tasked)
 
-- **S1 `StmtState` enum** — G1-2 already recorded it as design debt
+- **S1 `StmtState` enum** — ARC045 already recorded it as design debt
   (`docs/architecture/agreed-findings.md:412-413`); the review's checklist
   ranks it last (#24, high risk). An out-of-band multi-agent discussion
   (ODBC reference researcher, code mapper, design proposer) started
@@ -1686,20 +1686,20 @@ exhaustive; (5) A8 has 113 occurrences in 20 files; (6) E4 has 12 sites;
 
 ### Queue mapping
 
-- `11-workspace-lint-guardrails` — E3 (merged with G7-7).
+- `11-workspace-lint-guardrails` — E3 (merged with WFL052).
 - `11-large-file-splits` — H7 (ABI tests, mock sidecar, `convert/parameter`,
   `descriptor`).
 - `11-module-boundaries` — M2, M5, M6.
 - `11-server-operation-enum` — P6.
 - `11-handle-encapsulation` — A2, M4.
-- `11-crate-surface` — M3, S7, and G7-24 (Low).
+- `11-crate-surface` — M3, S7, and DOC110 (Low).
 - `11-domain-types` — S3, S4, P4, P5, P7.
 - `11-catalog-call-template` — P1, P2.
 - `11-sqlstate-diag` — A1, A3, E5, P3.
 - `11-odbc-error-model` — E1, A6.
 - `11-ffi-hot-path` — A5, A4.
 - `11-mechanical-sweeps` — A7, A8, E4.
-- `11-ffi-statement-split` — M1 (G8-1; re-evaluated; amends ADR 0003 §4).
+- `11-ffi-statement-split` — M1 (ARC056; re-evaluated; amends ADR 0003 §4).
 - `11-adr-sql-normalization-seam` — S2 (ADR-only; lane 1).
 - `11-adr-server-sdk-router` — S5 (ADR-only; lane 1).
 - `11-adr-sidecar-client-seam` — S6 (ADR-only; lane 1).
@@ -1721,8 +1721,8 @@ Grok-only finding was re-verified in code at `b91f730c`; the 53 commits between
 `1b7ff536` and `64fbc701` did not fix any of them. No source, test, spec,
 baseline, or configuration changed in this reconciliation.
 
-Counts: **10 matched**, **6 Grok-only** (added as F29–F34), **3 current open
-ours-only** (F26–F28), plus prior F1–F25 ours-only/related as listed below.
+Counts: **10 matched**, **6 Grok-only** (added as ARC029–ARC034), **3 current open
+ours-only** (ARC026–ARC028), plus prior ARC001–ARC025 ours-only/related as listed below.
 
 ### Matched findings
 
@@ -1730,25 +1730,25 @@ ours-only** (F26–F28), plus prior F1–F25 ours-only/related as listed below.
 |---|---|---|---|
 | C1 | Critical (intentional) | G1 3.1 (accepted by design) | One data request per session; ADR 0002 §1, ADR 0034 narrows to per session. |
 | H2 | High (intentional) | G1 3.2 (accepted by design) | Fatal transport error not reopened; ADR 0007 / phase-7 spec. Grok recommends a reopenable `Broken` state for transport loss. |
-| M1 | Medium (accepted by design) | G1 1.1 (accepted by design) | Wire types in cursor/descriptors; ADR 0003 §3. Public-field sub-point raised as F34. |
-| M3 | Medium (partly fixed) | G1-7 / 3.3 (accepted, tasked `10-transport-runtime`) | Shared runtime landed; writer/reader thread chain remains. |
+| M1 | Medium (accepted by design) | G1 1.1 (accepted by design) | Wire types in cursor/descriptors; ADR 0003 §3. Public-field sub-point raised as ARC034. |
+| M3 | Medium (partly fixed) | ARC050 / 3.3 (accepted, tasked `10-transport-runtime`) | Shared runtime landed; writer/reader thread chain remains. |
 | Minor 1 | Low | G1 3.4 (already tracked) | Parent teardown not atomic; `docs/deferred.md:5726`. |
-| Minor 3 | Low | G8-4 (accepted, `11-handle-encapsulation`) | `Descriptor.diags` at `descriptor/mod.rs:204` is an additional handle-object site. |
-| Minor 5 | Low | G1-1 (fixed, `refactor-g1-1-sqlstate-layer`) | `CallGuard` records a transport-level `Internal` server failure, mapped to `HY000` in the ODBC layer; guard test scans `sidecar.rs`/`session.rs`/`ipc/grpc.rs`. |
-| Minor 6 | Low | G1-11 / 4.4 (accepted; guard only) | Version still checked per reply; schema guard exists. |
+| Minor 3 | Low | ARC059 (accepted, `11-handle-encapsulation`) | `Descriptor.diags` at `descriptor/mod.rs:204` is an additional handle-object site. |
+| Minor 5 | Low | ARC035 (fixed, `refactor-g1-1-sqlstate-layer`) | `CallGuard` records a transport-level `Internal` server failure, mapped to `HY000` in the ODBC layer; guard test scans `sidecar.rs`/`session.rs`/`ipc/grpc.rs`. |
+| Minor 6 | Low | ARC054 / 4.4 (accepted; guard only) | Version still checked per reply; schema guard exists. |
 | Minor 7 | Low | Documentation drift (accepted by design, not refiled) | `sdk/src/lib.rs:3-5` still says "per-environment sidecar"; not currently in `doc-code-audit.md`/`docs/deferred.md`. |
 | Minor 8 | Low | Documentation drift (accepted by design, not refiled) | `proto/diagnostic.proto:3` package comment says `github.com/flex-connect/odbc`; not currently in `doc-code-audit.md`/`docs/deferred.md`. |
 
-### Grok-only findings (added as F29–F34)
+### Grok-only findings (added as ARC029–ARC034)
 
 | Grok | New ID | Severity | One line | Status |
 |---|---|---|---|---|
-| H1 | F29 | high | gRPC `DeadlineExceeded` maps to fatal `Protocol`; a query timeout can shut down the session instead of `HYT00` | fixed (2026-12-28, task C5) |
-| M2 | F30 | medium | Host module dependency cycles (`oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `config`↔`odbc`/`setup_engine`, `trace`↔`odbc`) | fixed — task `refactor-f30-host-module-cycles` |
-| M4 | F31 | medium | `CursorGuard` takes the cursor out of `StmtState`; `restore_cursor` can overwrite a state change during a fetch | fixed (2026-12-29, F31) |
-| M5 | F32 | medium | Default `tsql` profile unwraps `{fn ...}` without Appendix E renames; ODBC scalar function names reach the sidecar | fixed (2026-12-29, F32) |
-| Minor 2 | F33 | low | Deferred teardown notices flush only on the next request/notice; an idle session keeps them queued | fixed |
-| Minor 4 | F34 | low | `Cursor.page`, `ResultSet.result`, and `TypeInfo` fields expose proto types as `pub` | fixed — task `refactor-f34-proto-boundary` |
+| H1 | ARC029 | high | gRPC `DeadlineExceeded` maps to fatal `Protocol`; a query timeout can shut down the session instead of `HYT00` | fixed (2026-12-28, task CMP025) |
+| M2 | ARC030 | medium | Host module dependency cycles (`oauth`↔`odbc`, `platform`↔`oauth`, `launcher`↔`odbc`, `config`↔`odbc`/`setup_engine`, `trace`↔`odbc`) | fixed — task `refactor-f30-host-module-cycles` |
+| M4 | ARC031 | medium | `CursorGuard` takes the cursor out of `StmtState`; `restore_cursor` can overwrite a state change during a fetch | fixed (2026-12-29, ARC031) |
+| M5 | ARC032 | medium | Default `tsql` profile unwraps `{fn ...}` without Appendix E renames; ODBC scalar function names reach the sidecar | fixed (2026-12-29, ARC032) |
+| Minor 2 | ARC033 | low | Deferred teardown notices flush only on the next request/notice; an idle session keeps them queued | fixed |
+| Minor 4 | ARC034 | low | `Cursor.page`, `ResultSet.result`, and `TypeInfo` fields expose proto types as `pub` | fixed — task `refactor-f34-proto-boundary` |
 
 ### Ours-only findings (not in the Grok 2026-12-23 review)
 
@@ -1756,42 +1756,42 @@ Current open findings:
 
 | ID | Severity | One line | Grok mention |
 |---|---|---|---|
-| F26 | medium | Quadratic ANSI whole-character truncation on sidecar-controlled descriptor text | none — ours-only |
-| F27 | low | Export-surface guard cannot fail on "N exported symbols" and does not scan `.claude/rules/` | none — ours-only |
-| F28 | low | Normative wire rule omits `date`/`time` `Value` kinds | none — ours-only |
+| ARC026 | medium | Quadratic ANSI whole-character truncation on sidecar-controlled descriptor text | none — ours-only |
+| ARC027 | low | Export-surface guard cannot fail on "N exported symbols" and does not scan `.claude/rules/` | none — ours-only |
+| ARC028 | low | Normative wire rule omits `date`/`time` `Value` kinds | none — ours-only |
 
-Prior findings (F1–F25): all remain in the ledger with their existing statuses.
-Grok's progress table touches the substance of F2/F14 (2.2 diagnostics return
-code), F3 (H1/H2 gRPC status mapping), F4 (2.6 cancel / ADR 0002), F7 (1.2/2.5
-OAuth and deadline), F12 (1.3 `ffi/statement.rs` split), and F13 (G1-X1/H2
+Prior findings (ARC001–ARC025): all remain in the ledger with their existing statuses.
+Grok's progress table touches the substance of ARC002/ARC014 (2.2 diagnostics return
+code), ARC003 (H1/H2 gRPC status mapping), ARC004 (2.6 cancel / ADR 0002), ARC007 (1.2/2.5
+OAuth and deadline), ARC012 (1.3 `ffi/statement.rs` split), and ARC013 (ARC055/H2
 oversize request budget), but names none of them. The remaining prior findings
-are ours-only: F1, F5, F6, F8, F9, F10, F11, F15, F16, F17, F18, F19, F20, F21,
-F22, F23, F24, F25.
+are ours-only: ARC001, ARC005, ARC006, ARC008, ARC009, ARC010, ARC011, ARC015, ARC016, ARC017, ARC018, ARC019, ARC020, ARC021,
+ARC022, ARC023, ARC024, ARC025.
 
 G1/G8 entries are prior Grok intakes, not ours-only. The new review's progress
 table confirms the G1 statuses: 1.1 still open by design, 1.2 fixed, 1.3 partly
 fixed, 2.1 mostly fixed, 2.2 fixed, 2.3 fixed, 2.4 fixed, 2.5 fixed, 2.6 fixed,
 2.7 fixed with new gap H1, 3.1 still open by design, 3.2 partly fixed, 3.3
 partly fixed, 3.4 partly fixed, 4.1 fixed, 4.2 mostly fixed, 4.3 mostly fixed,
-4.4 partly fixed, G1-X1 fixed. The review does not re-list the G8 findings.
+4.4 partly fixed, ARC055 fixed. The review does not re-list the G8 findings.
 
 ### Disputes / uncertainties
 
-- No finding is disputed. H1 (F29) is the only new high finding; it contradicts
+- No finding is disputed. H1 (ARC029) is the only new high finding; it contradicts
   the normative wire rule's "a missed deadline cancels only that RPC and keeps
   the session usable" sentence and the phase-10 spec's note that `map_status`
   treats unknown statuses as fatal.
-- M2 (F30) overlaps existing module-split tasks (G8-2, G8-5, G8-6, G8-12,
-  G8-32); the new finding records the cycles as a whole, not a duplicate task.
+- M2 (ARC030) overlaps existing module-split tasks (ARC057, ARC060, ARC061, ARC066,
+  ARC085); the new finding records the cycles as a whole, not a duplicate task.
   Owner decision (2026-12-27): still open; needs a follow-up task.
-- M4 (F31) is latent today because cancel does not change cursor state; it
+- M4 (ARC031) is latent today because cancel does not change cursor state; it
   becomes live if a cancel path starts changing statement state during a fetch.
   Owner decision (2026-12-27): confirmed bug/latent race; keep `Executed`
   (optional cursor), add `Executing` (and optional `Preparing`) states, and
   keep the cursor checked out in `Executed` so `has_open_cursor` stays true and
   `restore_cursor` cannot overwrite a state change during a fetch; add the
   regression test.
-- M5 (F32) is a design gap, not a documented-rule violation: the sidecar guide
+- M5 (ARC032) is a design gap, not a documented-rule violation: the sidecar guide
   documents the `ansi` profile as the one with Appendix E mappings. Owner
   decision (2026-12-27): host normalizer is dialect-neutral — tokenize and
   unescape ODBC escapes only; remove dialect-specific rewrites and

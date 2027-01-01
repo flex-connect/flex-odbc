@@ -40,7 +40,7 @@ map, it does the cold-read pass its definition requires; the adjudicated
 candidates belong in the review.
 
 > Read `docs/ffi/ffi-map.md`, verify every candidate in code, and write
-> `docs/ffi/ffi-review.md`. Assign `A` IDs, severity, category, and one
+> `docs/ffi/ffi-review.md`. Assign `FFI` IDs, severity, category, and one
 > evidence status per finding. Cite exact `file:line`. Also re-verify every
 > prior finding in `docs/audits/ffi/agreed-findings.md` and report its current status
 > in a "Prior findings" section; never drop or renumber an ID.
@@ -130,20 +130,20 @@ architect work, not an agent output).
 ## Cumulative deliverable (repeated and scheduled runs)
 
 `docs/audits/ffi/agreed-findings.md` is an append-only ledger. It already holds the
-2026-12-16 Grok intake with `G5-*` IDs. A repeated or scheduled run must merge,
+2026-12-16 Grok intake as `FFI008`–`FFI013`, `FFI018`–`FFI039`, `CON011`. A repeated or scheduled run must merge,
 not replace.
 
 Before writing it:
 
-1. Read the committed deliverable and collect every finding ID (`G5-*` and
-   `A1`, `A2`, ...) with its status and evidence.
+1. Read the committed deliverable and collect every finding ID (`FFI001`,
+   `FFI002`, ...) with its status and evidence.
 2. Re-verify every open finding against the current tree, using the evaluator's
    **Prior findings** section as the first pass and spot-checking its evidence.
    Mark it `fixed` only with evidence (the commit, PR, or `file:line` that fixes
    it). If it still reproduces, carry it forward with refreshed `file:line`
    evidence. If it no longer reproduces and no fix is visible, mark it
    `not-reproduced` and keep the ID; never drop it.
-3. Add this run's new findings with the next unused `A` ID, starting at `A1`.
+3. Add this run's new findings with the next unused `FFI` number.
 4. Regenerate the cumulative tables from the full ledger. The header counts
    `N carried open, N closed this run, N new, N disputed`.
 5. Never renumber, reuse, or delete an ID. A prior finding's section stays in
@@ -151,7 +151,7 @@ Before writing it:
 
 If the existing deliverable cannot be parsed, stop and report; do not overwrite
 it. After the write, run
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/ffi/agreed-findings.md -Prefix A -BaselineRef HEAD`;
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/ffi/agreed-findings.md -Prefix FFI -BaselineRef HEAD`;
 it exits 1 listing every prior ID that disappeared. A repeated or scheduled
 run uses `.\scripts\audit.ps1 -Kind ffi`, which snapshots the deliverable, runs
 the audit, and restores the snapshot when the guard fails. When the guard

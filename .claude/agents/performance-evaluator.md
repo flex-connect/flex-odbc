@@ -80,8 +80,8 @@ command and output verbatim, mark the affected findings
   mock baseline; the checked-in `java-h2.json` is debug/library and carries no
   jar hash. A "slower than main" claim requires a paired merge-base run on the
   same machine and tag, or the checked-in baseline with a matching tag.
-- Write percentiles lowercase (`p50`, `p95`, `p99`). Uppercase `P<number>` is
-  reserved for finding IDs.
+- Write percentiles lowercase (`p50`, `p95`, `p99`). Finding IDs use the
+  `PRF` prefix.
 
 ## Lens and categories
 
@@ -139,14 +139,14 @@ Severity:
 
 ## Prior findings
 
-Read the committed ledger before evaluating. For every open `P` finding, run
+Read the committed ledger before evaluating. For every open `PRF` finding, run
 its exact command on the current commit and tag (three runs when it carries a
 numeric claim), and report in a **Prior findings** section: ID, prior status,
 current status (`fixed` with evidence, `still open` with refreshed numbers and
 `file:line`, or `not-reproducible` with the command and result), and whether
 the prior evidence still holds. If the phase or tooling changed, say so; never
 withdraw, renumber, reuse, or silently drop an ID. New findings continue the
-`P` numbering from the highest ID in the ledger.
+`PRF` numbering from the highest number in the ledger.
 
 ## Do not
 

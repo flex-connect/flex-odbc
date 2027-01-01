@@ -60,7 +60,7 @@ Verify each candidate against these questions:
 
 Assign every finding:
 
-- an ID (`V1`, `V2`, ...), severity (high/medium/low), and category
+- an ID (`WIR001`, `WIR002`, ...), severity (high/medium/low), and category
   (`V-PROTO`, `V-COMPAT`, `V-CAP`, `V-PARITY`, `V-DOC`);
 - one evidence status: `code-path`, `existing-instrumentation`, or
   `unverified`;
@@ -73,9 +73,9 @@ A deliberate wire choice recorded in an ADR or `.claude/rules/wire-*.md` is
 by you. If a point cannot be settled, record it as **Disputed — human decision
 required** with both sides' evidence and the exact question for the human.
 
-Deduplicate against the other ledgers: if the architecture (`F`), compliance
-(`C`), security (`S`), or design-patterns (`DP`) ledger already owns the
-concern, record it as `Owned by <ledger> <ID>` and do not mint a duplicate `V`
+Deduplicate against the other ledgers: if the architecture (`ARC`), compliance
+(`CMP`), security (`SEC`), or design-patterns (`DP`) ledger already owns the
+concern, record it as `Owned by <ledger> <ID>` and do not mint a duplicate `WIR`
 ID.
 
 Prior findings: read the committed `docs/audits/wire/agreed-findings.md` before
@@ -84,8 +84,8 @@ findings** section: ID, prior status, current status (`fixed` with evidence,
 `still open` with refreshed `file:line`, or `not-reproduced` with the check you
 ran), and whether the prior evidence still holds. Never renumber, reuse, or
 silently drop a prior finding ID; a high or medium finding you can no longer
-reproduce is `not-reproduced`, not withdrawn. New findings continue the `V`
-numbering from the highest ID in the deliverable.
+reproduce is `not-reproduced`, not withdrawn. New findings continue the `WIR`
+numbering from the highest number in the deliverable.
 
 Do not restate the map. Do not propose changing tests, specs, baselines,
 configuration, or policy. Do not propose a multi-PR rewrite.

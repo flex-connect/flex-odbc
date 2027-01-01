@@ -45,7 +45,7 @@ adjudicated candidates belong in the review.
 > `docs/performance/performance-review.md`. Every finding that asserts an effect
 > carries command, report, tag, commit, profile, phase, three-run median p95 and
 > spread, before number, expected effect, acceptance metric, and `file:line`.
-> Re-verify every prior `P` ID in a "Prior findings" section.
+> Re-verify every prior `PRF` ID in a "Prior findings" section.
 
 It writes only `docs/performance/performance-review.md` and the benchmark's
 `.local/perf/*.json` reports. Do not let it restate the map, edit code, edit a
@@ -141,7 +141,7 @@ scheduled run must merge, not replace.
 
 Before writing it:
 
-1. Read the committed deliverable and collect every `P` ID with its status and
+1. Read the committed deliverable and collect every `PRF` ID with its status and
    evidence.
 2. Re-verify every open finding against the current tree: run its exact command
    (three runs for a numeric claim), record the current median, spread, and
@@ -154,12 +154,12 @@ Before writing it:
    `N carried open, N closed this run, N new, N disputed`.
 5. Never renumber, reuse, or delete an ID. A prior finding's section stays in
    the file with its status updated.
-6. Write percentiles lowercase (`p50`, `p95`, `p99`); uppercase `P<number>` is
-   reserved for finding IDs.
+6. Write percentiles lowercase (`p50`, `p95`, `p99`); finding IDs use the
+   `PRF` prefix.
 
 If the existing deliverable cannot be parsed, stop and report; do not overwrite
 it. After the write, run
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/performance/agreed-findings.md -Prefix P -BaselineRef HEAD`;
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/performance/agreed-findings.md -Prefix PRF -BaselineRef HEAD`;
 it exits 1 listing every prior ID that disappeared. A repeated or scheduled run
 uses `.\scripts\audit.ps1 -Kind performance`, which snapshots the deliverable,
 runs the audit, and restores the snapshot when the guard fails. When the guard

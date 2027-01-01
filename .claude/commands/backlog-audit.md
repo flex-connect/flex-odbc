@@ -21,7 +21,7 @@ Argument: `$ARGUMENTS` (an optional base commit; default the current `HEAD`).
    Effort, rationale, and evidence.
 5. Reconcile yourself: read both snapshots, allow at most two counter-rounds,
    and write the verdicts onto the items in `docs/tracking/items/` following
-   the skill's reconciliation rules. Re-verify every prior DEF and `G` id;
+   the skill's reconciliation rules. Re-verify every prior item id;
    never renumber, reuse, or delete one. High or medium Priority disputes and
    `resolved`/`wontfix` disputes go to the human as **Disputed — human
    decision required**.

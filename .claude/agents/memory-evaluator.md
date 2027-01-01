@@ -65,7 +65,7 @@ Verify each candidate against these questions:
 
 Assign every finding:
 
-- an ID (`M1`, `M2`, ...), severity (high/medium/low), and category
+- an ID (`MEM001`, `MEM002`, ...), severity (high/medium/low), and category
   (`M-HANDLE`, `M-FFI`, `M-TRANSPORT`, `M-RESULT`, `M-CONVERT`, `M-STATIC`);
 - exactly one proof status:
   - `code-path` — the finding is about control flow and you cite the
@@ -86,10 +86,10 @@ A high or medium finding is accepted only with `code-path` or
 makes a candidate safe is recorded under **Bounded by design (not findings)**,
 not as a finding. Do not demand a multi-PR rewrite.
 
-Deduplicate against the other ledgers: if the architecture ledger (`F` IDs) or
-security ledger (`S` IDs) already owns the concern, record it as
-`Owned by architecture F<n>` or `Owned by security S<n>` and do not mint a
-duplicate `M` ID. The memory audit adds a claim only when it supplies a
+Deduplicate against the other ledgers: if the architecture ledger (`ARC` IDs) or
+security ledger (`SEC` IDs) already owns the concern, record it as
+`Owned by architecture ARC<n>` or `Owned by security SEC<n>` and do not mint a
+duplicate `MEM` ID. The memory audit adds a claim only when it supplies a
 release-path or bound proof the other ledger does not.
 
 Out of scope: third-party crate internals (tokio, tonic, rustls, ring, prost),
@@ -104,8 +104,8 @@ findings** section: ID, prior status, current status (`fixed` with evidence,
 `still open` with refreshed `file:line`, or `not-reproduced` with the check you
 ran), and whether the prior evidence still holds. Never renumber, reuse, or
 silently drop a prior finding ID; a high or medium finding you can no longer
-reproduce is `not-reproduced`, not withdrawn. New findings continue the `M`
-numbering from the highest ID in the deliverable.
+reproduce is `not-reproduced`, not withdrawn. New findings continue the `MEM`
+numbering from the highest number in the deliverable.
 
 A high or medium finding is never withdrawn or rejected by you. If a point
 cannot be settled, record it as **Disputed — human decision required** with both
