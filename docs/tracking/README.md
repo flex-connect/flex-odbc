@@ -87,7 +87,8 @@ Fields:
   ledger finding `ARC026` and a tracking item `ARC026-<slug>` are the same
   finding. New items take the lowest unused number in their category. The old
   `DEF-<date>-<slug>`, `DOC-<date>-<slug>`, `DOC<n>`, `G<n>`, `G<n>-<m>`,
-  `G<n>-X<m>`, `FL<n>`, and short audit prefixes are renamed in 2027-01; see
+  `G<n>-X<m>`, `FL<n>`, compliance round-based IDs (`C4-<n>`, `C<n>`,
+  `C14-1`), and short audit prefixes are renamed in 2027-01; see
   `docs/tracking/id-migration-2027-01.md`.
 - `kind` (required): `def`, `grooming`, `issue`, or the legacy `task` (kept for
   queue self-test fixtures; no current item uses it). `issue` is a tracked issue
@@ -98,8 +99,8 @@ Fields:
   every other item.
 - `state` (required): `open`, `pending`, `doing`, `deferred`, `blocked`,
   `disputed`, `accepted`, `resolved`, or `wontfix` (the checker accepts all
-  nine; current items use `resolved`, `wontfix`, `deferred`, `doing`, and
-  `open`). `resolved` and `wontfix` are terminal.
+  nine; current items use `resolved`, `wontfix`, `deferred`, and `doing`).
+  `resolved` and `wontfix` are terminal.
 - `status_text` (optional): the human-readable status line
   (for example `resolved (2026-12-24, won't-do)`). It must agree with `state`:
   terminal states start with `resolved`/`implemented`/`superseded`/`retired`,

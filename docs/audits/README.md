@@ -24,8 +24,8 @@ gate and CI.
 A finding ID is `<CODE><NNN>` (three-digit zero-padded; `DP` and `CI` are
 two-letter codes). A tracking item for a finding shares the number and adds a
 slug: `ARC026-ansi-truncation-reencode`; see
-[`docs/tracking/README.md`](../tracking/README.md). The old single-letter
-prefixes were renamed in 2027-01; see
+[`docs/tracking/README.md`](../tracking/README.md). The old prefixes were
+renamed in 2027-01 (`CI` and `DP` are unchanged); see
 [`docs/tracking/id-migration-2027-01.md`](../tracking/id-migration-2027-01.md).
 
 Generated audit snapshots (`*-map.md`, `*-review.md`, `code-map.md`,
