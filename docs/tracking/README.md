@@ -72,7 +72,7 @@ Fields:
   audit), `S` (security audit), `T` (concurrency audit), `V` (wire-protocol
   audit), and `W` (workflow audit).
 - `kind` (required): `def`, `grooming`, `issue`, or the legacy `task` (kept for
-  older queue fixtures; no current item uses it). `issue` is a tracked issue
+  queue self-test fixtures; no current item uses it). `issue` is a tracked issue
   from any inlet (an accepted audit finding from a
   `docs/audits/*/agreed-findings.md` ledger, a GitHub issue, a scan finding, a grill
   question, or an operator note); `grooming` is a Grok-review grooming finding

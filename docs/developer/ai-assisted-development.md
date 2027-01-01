@@ -971,9 +971,10 @@ Rust or a test. It is the system around the model:
   ODBC driver with three sidecar
   implementations (Rust, C#, Java).
 - **Built a durable, deterministic scheduler** (about 16,500 lines of
-  PowerShell, including its self-test) with two worktree lanes, dependency-aware selection, locked
-  state transitions, leases, stage and task timeouts, bounded retries, CI
-  waiting, coder delivery repair, architect-led recovery, and PR follow-up.
+  PowerShell, including its self-test) with two worktree lanes,
+  dependency-aware selection, locked state transitions, leases, stage and task
+  timeouts, bounded retries, CI waiting, coder delivery repair, architect-led
+  recovery, and PR follow-up.
 - **Made correctness machine-checkable** by anchoring every function to a
   verbatim Microsoft reference digest plus SQL Server captures, freezing the
   fixture before implementation, and refusing expectation changes that make
