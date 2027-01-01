@@ -85,9 +85,9 @@ Fields:
 
   The number is shared with the matching audit ledger (`docs/audits/`): a
   ledger finding `ARC026` and a tracking item `ARC026-<slug>` are the same
-  finding. New items take the next unused number in their category. The old
-  `DEF-<date>-<slug>`, `G<n>`, `G<n>-<m>`, `G<n>-X<m>`, `FL<n>`, and short
-  audit prefixes were renamed in 2027-01; see
+  finding. New items take the lowest unused number in their category. The old
+  `DEF-<date>-<slug>`, `DOC-<date>-<slug>`, `DOC<n>`, `G<n>`, `G<n>-<m>`,
+  `G<n>-X<m>`, `FL<n>`, and short audit prefixes are renamed in 2027-01; see
   `docs/tracking/id-migration-2027-01.md`.
 - `kind` (required): `def`, `grooming`, `issue`, or the legacy `task` (kept for
   queue self-test fixtures; no current item uses it). `issue` is a tracked issue

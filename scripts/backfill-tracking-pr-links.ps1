@@ -399,6 +399,35 @@ updated: 2026-12-30
         Assert-Backfill ($after -eq $before) 'backfill-check-failure' 'a failed check must restore the item file'
         $csvAfter = [System.IO.File]::ReadAllText((Join-Path $badRepo 'docs\tracking\items.csv'))
         Assert-Backfill ($csvAfter -eq $csvBefore) 'backfill-check-failure' 'a failed check must restore the views'
+
+        # --- top-level switch binding ---------------------------------------
+        $topRepo = Join-Path $temp 'top'
+        New-Item -ItemType Directory -Path $topRepo -Force | Out-Null
+        Write-Item $topRepo 'TOP-1' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
+        & (Join-Path $PSScriptRoot 'update-tracking.ps1') -Root $topRepo *>&1 | Out-Null
+        $topPrs = @(
+            [pscustomobject]@{ number = 30; title = 'Fix TOP-1 thing'; body = ''; headRefName = 'fix/top'; mergedAt = '2026-12-30T10:00:00Z'; state = 'MERGED' }
+        )
+        $topPrJson = Join-Path $temp 'top-prs.json'
+        [System.IO.File]::WriteAllText($topPrJson, ($topPrs | ConvertTo-Json -Depth 4), $utf8)
+        $topQueue = Join-Path $temp 'top-tasks.json'
+        [System.IO.File]::WriteAllText($topQueue, '{"version":1,"tasks":[]}', $utf8)
+        & $PSCommandPath -Root $topRepo -PrJson $topPrJson -FromQueue -QueuePath $topQueue -Today '2026-12-31' *>&1 | Out-Null
+        $topItem = [System.IO.File]::ReadAllText((Join-Path $topRepo 'docs\tracking\items\2026-12\TOP-1.md'))
+        Assert-Backfill ($topItem -match '(?m)^- PR: #30$') 'backfill-top-level-apply' 'top-level -FromQueue without -DryRun must write the PR link'
+
+        $topDryRepo = Join-Path $temp 'top-dry'
+        New-Item -ItemType Directory -Path $topDryRepo -Force | Out-Null
+        Write-Item $topDryRepo 'TOP-2' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
+        & (Join-Path $PSScriptRoot 'update-tracking.ps1') -Root $topDryRepo *>&1 | Out-Null
+        $topDryPrs = @(
+            [pscustomobject]@{ number = 31; title = 'Fix TOP-2 thing'; body = ''; headRefName = 'fix/top2'; mergedAt = '2026-12-30T10:00:00Z'; state = 'MERGED' }
+        )
+        $topDryPrJson = Join-Path $temp 'top-dry-prs.json'
+        [System.IO.File]::WriteAllText($topDryPrJson, ($topDryPrs | ConvertTo-Json -Depth 4), $utf8)
+        & $PSCommandPath -Root $topDryRepo -PrJson $topDryPrJson -FromQueue -QueuePath $topQueue -DryRun -Today '2026-12-31' *>&1 | Out-Null
+        $topDryItem = [System.IO.File]::ReadAllText((Join-Path $topDryRepo 'docs\tracking\items\2026-12\TOP-2.md'))
+        Assert-Backfill ($topDryItem -notmatch '- PR:') 'backfill-top-level-dry-run' 'top-level -DryRun must not write the PR link'
     } finally {
         if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
     }

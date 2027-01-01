@@ -5,8 +5,8 @@ category-code convention in `docs/tracking/README.md` and `docs/audits/README.md
 Old IDs remain in git history, PR titles, and archived docs; use this table to
 resolve them.
 
-- Tracking items: 611 renamed.
-- Audit ledger findings: 326 renamed.
+- Tracking items: 611 renamed (PR 2).
+- Audit ledger findings: 326 renamed (PR 3).
 
 ## Tracking items
 
@@ -960,4 +960,10 @@ Compliance round-based IDs were renumbered sequentially in ledger order:
 and the operator item `C14-1` -> `CMP034`.
 A bare `C4` in the ledger is a round reference, not a finding; it becomes
 "round 4" in prose.
+
+Items with the old non-category tracks (`odbc`, `cross-cutting`, `tooling`,
+`flaky-tests`) are recategorized by content. Six items already in a category
+move to a different one: `G7-20` workflow -> architecture, `G5-17` ffi ->
+concurrency, `G7-24` workflow -> docs, `G7-8` workflow -> design-patterns,
+`G8-7` architecture -> design-patterns, `G7-16` workflow -> testing.
 

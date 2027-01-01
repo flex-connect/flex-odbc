@@ -18,8 +18,9 @@ updated: 2027-01-01
 - Function: docs
 - Found by: operator, reviewing tracking item IDs
 - Observed: tracking item IDs use source/process prefixes (`DEF-<date>-<slug>`,
-  `G<n>`, `G<n>-<m>`, `FL<n>`, and short audit prefixes `A`, `C`, `CI`, `D`,
-  `DP`, `F`, `M`, `P`, `Q`, `S`, `T`, `V`, `W`) that do not say what category
+  `G<n>`, `G<n>-<m>`, `FL<n>`, `DOC-<date>-<slug>`, and short audit prefixes
+  `A`, `C`, `CI`, `D`, `DOC`, `DP`, `F`, `M`, `P`, `Q`, `S`, `T`, `V`, `W`)
+  that do not say what category
   the item belongs to.
 - Expected: every tracking item and audit ledger finding uses
   `<CODE><NNN>-<slug>` (ledger findings `<CODE><NNN>`) with one of 13 category
