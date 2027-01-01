@@ -7,7 +7,7 @@
 - **Related:** ADR 0021 (sidecar launch), ADR 0008 (TLS, token delivery, secret
   redaction, no inherited-handle bootstrap), ADR 0007 (gRPC-only transport,
   failure mapping), `docs/test-specs/phase-7/launch-failure-diagnostics.md`,
-  `docs/user/grpc-deployment.md`, `docs/developer/sidecar-guide.md`,
+  `docs/developer/grpc-deployment.md`, `docs/developer/sidecar-guide.md`,
   `sdk/src/launcher.rs`, `sdk/src/error.rs`, `sdk/src/platform.rs`,
   `sdk/src/trace.rs`
 - **Supersedes:** the stderr-inheritance clauses of ADR 0021 decision 3 step 2
@@ -263,8 +263,8 @@ case remains rebuilding the sidecar; the diagnostic now names the cause.
   the idle rules are unchanged.
 - `sdk/src/odbc/` and `sdk/src/setup_engine/`: no logic change; the Display
   flows through `error.to_string()` and the existing trace lines.
-- Docs: `docs/user/grpc-deployment.md` (`docs/grpc-deployment.md` is a
-  moved-page stub), `docs/developer/sidecar-guide.md`, `BUILD.md`, the
+- Docs: `docs/developer/grpc-deployment.md`, `docs/developer/sidecar-guide.md`,
+  `BUILD.md`, the
   `spawn_child` platform doc comment, and short superseded notes in the
   affected phase-7 specs.
 - Tests: the unit and ABI tests frozen in
@@ -346,5 +346,5 @@ sidecar change.
   diagnostic contract and required regression tests.
 - `sdk/src/launcher.rs`, `sdk/src/error.rs`, `sdk/src/platform.rs`,
   `sdk/src/platform/windows.rs`, `sdk/src/trace.rs` — the host launch path.
-- `docs/user/grpc-deployment.md` and `docs/developer/sidecar-guide.md` —
+- `docs/developer/grpc-deployment.md` and `docs/developer/sidecar-guide.md` —
   operator and sidecar documentation.

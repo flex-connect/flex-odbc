@@ -521,7 +521,7 @@ These are settled product decisions; the code above is audited against them.
 | D1 | Character SQL -> interval C | Character table, "All C interval types": trailing-field truncation `01S07`, leading-field precision loss `22015`, invalid interval `22018`; Interval Literals: unspecified leading precision 2, seconds precision 6, sign outside quotes | Implemented: parser states `01S07`/`22015`/`22018`; default leading precision 2, seconds 6, ARD override; implied leading precision 2 makes `INTERVAL '163' YEAR` an invalid literal (`22018`), matching the captured `get_data_interval_overflow` (golden and green) | **no deviation** — implemented by `sql-parameter-conversion-fixes`; the capture matches the reference |
 | D2 | Interval SQL -> interval C / other C targets | Interval pages: any same-class interval SQL type converts to any same-class interval C type; `01S07`/`22015` rows | Implemented: non-NULL interval SQL cell carried as canonical ODBC interval literal text in `Value.text` with the column's interval `type_code`, parsed with the same interval parser (`22018`/`22015`/`01S07`); no proto change; NULL succeeds | **no deviation** — implemented by `sql-parameter-conversion-fixes` |
 | D3 | Exact numeric SQL -> single-field interval C | Numeric table, single-field interval row: success, `01S07`, `22015`; footnote [c] admits the exact numeric SQL types | `HYC00` by policy (2026-12-15); multi-field `07006` | **policy-declined** — already recorded in `docs/tracking/items/` (2026-12-15) |
-| D4 | `SQL_C_BINARY` from non-binary SQL sources | Each source page defines the pair; the byte layout is driver-defined | Implemented canonical images | **no deviation**; `.claude/rules/odbc-behavior.md` still says `HYC00` — documentation inconsistency, see below |
+| D4 | `SQL_C_BINARY` from non-binary SQL sources | Each source page defines the pair; the byte layout is driver-defined | Implemented canonical images | **no deviation** — implemented canonical images; the per-area rules (`.claude/rules/odbc-bind.md`, `.claude/rules/odbc-get-data.md`) document the canonical images |
 | D5 | NULL + `SQL_C_GUID` on a non-GUID source | NULL rule: `SQL_NULL_DATA` before conversion | `SQL_SUCCESS`/`SQL_NULL_DATA` | **capture deviation** — SQL Server returns `07006`; host follows the reference; already a `PENDING_REPLAY` entry |
 | D6 | `SQL_C_DEFAULT` over `SQL_WVARCHAR` | Default C types: `SQL_C_WCHAR` | `SQL_C_WCHAR` | **capture deviation** — SQL Server returns `SQL_C_CHAR`; host follows the reference; recorded |
 | D7 | `SQL_C_DEFAULT` over `SQL_GUID` | Default C types: `SQL_C_GUID` | `SQL_C_GUID` | **reference-followed** — the former `get_data_default_guid_deviation` scenario was dropped with the vendor-construct scenarios (phase-0 `sql-normalization.md`); the row is host-local and the host follows the reference |
@@ -578,19 +578,14 @@ invalid); the scenario is golden and green. The captured `bind_parameter_*` succ
 paths (character, numeric, approximate, NULL, date-to-timestamp) are
 reference-conformant and are the replay basis for Matrix 2.
 
-### Documentation inconsistency found
+### Documentation inconsistency (resolved)
 
-`.claude/rules/odbc-behavior.md:316-317` (the `SQLBindCol` bullet) and `:621`
-(the `SQLGetData` bullet) still say `SQL_C_BINARY` accepts a binary source only
-and reports `HYC00` for another source family. The code, the phase-2
-`SQL_C_BINARY from non-binary sources` contract, and this matrix implement the
-canonical images. The D56 finding (2026-12-14 doc-audit round 4) is
-resolved; its fix removed the "deferred" wording but left this clause. The
-`7-rules-doc-sweep` task is merged (PR #502) and its proposal
-`docs/archive/agent-changes/rules-doc-sweep.md` already replaces both clauses; only the
-apply to `.claude/rules/odbc-behavior.md` remains. This audit may not edit
-`.claude/`, so it reports a proposed `docs/tracking/items/<YYYY-MM>/<id>.md` entry rather than
-editing the rules.
+The former `.claude/rules/odbc-behavior.md` clauses that said `SQL_C_BINARY`
+accepts a binary source only and reports `HYC00` for another source family were
+replaced by the per-area rules: `.claude/rules/odbc-bind.md` and
+`.claude/rules/odbc-get-data.md` now document the canonical images, matching
+the code, the phase-2 `SQL_C_BINARY from non-binary sources` contract, and this
+matrix.
 
 ## Replay plan
 

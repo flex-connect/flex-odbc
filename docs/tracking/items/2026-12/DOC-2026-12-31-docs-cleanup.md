@@ -34,6 +34,8 @@ updated: 2027-01-01
   - Step 7a merged (#1215): ADR index, grill-notes move, Rust doc refs.
   - Step 7b-1 merged (#1216): non-decision ADR sections extracted to
     `docs/adr/notes/`.
-  - Step 7b-2 in progress: code comments cite specific ADR decisions; docs
+  - Step 7b-2 merged (#1217): code comments cite specific ADR decisions; docs
     use per-session wording.
-  - Step 8 pending.
+  - Step 8 in progress: stale content, counts, and paths fixed in current-facing
+    docs; frozen-path edits (`docs/test-specs/README.md`,
+    `tools/sqlserver-baseline/Scenarios/*.cs` comments) deferred.

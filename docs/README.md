@@ -79,9 +79,10 @@ Every `docs/` subfolder and its purpose; the full repository folder map is in
   `archive/setup-dialog-plan.md`); the canonical store is `tracking/`.
 - [developer/](./developer/) — sidecar implementer guides (sidecar guide,
   conformance and conversion matrices, ODBC support, gRPC deployment, demos,
-  static analysis) and workflow/process guides (ai-assisted development,
-  queue lanes, queue progress, security review, strategic direction).
-- `<domain>/` (`architecture/`, `ci/`, `compliance/`, `concurrency/`,
+  [static analysis](./developer/static-analysis.md)) and workflow/process
+  guides (ai-assisted development, queue lanes, queue progress, security
+  review, strategic direction).
+- `<domain>/` (`architecture/`, `compliance/`, `concurrency/`,
   `design-patterns/`, `ffi/`, `memory/`, `performance/`, `security/`,
   `testing/`, `wire/`, `workflow/`) — git-ignored audit snapshots
   (`*-map.md`, `*-review.md`) stay in their domain folders; tracked ledgers

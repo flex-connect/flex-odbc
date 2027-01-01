@@ -7,8 +7,15 @@
 
 > **Note (2026-12-31):** this is a dated audit. `docs/deferred.md:NNNN` line
 > references point to the pre-split monolithic file and are historical; that
-> file is archived under `docs/archive/deferred/` and the line numbers are not
-> preserved. The canonical store is `docs/tracking/items/`.
+> file is archived as `docs/archive/deferred.md` and the line numbers are not
+> preserved. The canonical store is `docs/tracking/items/`. Code paths cited
+> below are the 2026-12-06 layout: `sdk/src/odbc/descriptor.rs` is now
+> `sdk/src/odbc/descriptor/`, `sdk/src/odbc/ffi/statement.rs` is now
+> `sdk/src/odbc/ffi/statement/`, and
+> `test-harness/src/function_baseline_replay.rs` is now
+> `test-harness/src/function_baseline_replay/policy.rs`. `PENDING_REPLAY` held
+> the 26 entries inventoried below on 2026-12-06; it has 74 entries as of
+> 2027-01-01.
 
 - **Status:** inventory complete; three follow-up fixes are queued as
   `7-spec-fix-*`, two more are proposed below, and the ambiguous items are

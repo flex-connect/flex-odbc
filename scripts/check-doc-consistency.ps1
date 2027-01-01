@@ -339,7 +339,7 @@ function Test-DocConsistency {
 
     # Resolved tracking items.
     Test-DeferredEntry -Root $Root -Id 'DEF-2026-12-18-server-sdk-router-adr' -BodyMustContain 'Resolved:'
-    Test-DeferredEntry -Root $Root -Id 'DEF-2026-12-18-gitattributes-normalize' -BodyMustContain 'docs/agent-changes/gitattributes-agent-dir-normalize.md'
+    Test-DeferredEntry -Root $Root -Id 'DEF-2026-12-18-gitattributes-normalize' -BodyMustContain 'docs/archive/agent-changes/gitattributes-agent-dir-normalize.md'
 
     # AGENTS.md and CONTRIBUTING.md.
     $agentsRel = 'AGENTS.md'
@@ -641,7 +641,7 @@ function Invoke-SelfTest {
                 'track: tooling',
                 '---',
                 '',
-                '- Resolved: see `docs/agent-changes/gitattributes-agent-dir-normalize.md`.'
+                '- Resolved: see `docs/archive/agent-changes/gitattributes-agent-dir-normalize.md`.'
             ) -join "`n"
             'docs/archive/agent-changes/gitattributes-agent-dir-normalize.md' = @(
                 '# Gitattributes normalize draft',
@@ -924,7 +924,7 @@ function Invoke-SelfTest {
             '- Resolved: normalization done.'
         ) -join "`n"
         $result = Invoke-Check (New-CaseRepo $files)
-        Assert-Case 'deferred-item-gitattributes-doc' ($result.Code -eq 1 -and $result.Output -match 'entry DEF-2026-12-18-gitattributes-normalize must contain `docs/agent-changes/gitattributes-agent-dir-normalize\.md`') $result.Output
+        Assert-Case 'deferred-item-gitattributes-doc' ($result.Code -eq 1 -and $result.Output -match 'entry DEF-2026-12-18-gitattributes-normalize must contain `docs/archive/agent-changes/gitattributes-agent-dir-normalize\.md`') $result.Output
 
         $files = New-CleanFiles
         $files['sdk/src/lib.rs'] = "fn docs() { let _ = path.join(`"docs/developer/sidecar-guide.md`"); }"
