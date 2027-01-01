@@ -6965,6 +6965,38 @@ updated: 2026-12-31
         Assert-FfEqual ([string]$r.Task.progress[-1].event) 'codeowners-merge-refused' 'codeowners-merge-guard-delivery-branch-weakened' 'the progress event is codeowners-merge-refused'
         Assert-FfEqual (@($r.Calls | Where-Object { $_ -match '^pr merge\b' }).Count) 0 'codeowners-merge-guard-delivery-branch-weakened' 'gh pr merge must not be called'
         Write-Host 'PASS codeowners-merge-guard-delivery-branch-weakened'
+
+        # --- runner behavior: release a branch held by another worktree ------
+        # A rebalanced task can leave its branch checked out in the source lane
+        # worktree; git refuses to check out a branch in two worktrees.
+        $releaseRepo = Join-Path $temp 'release-branch'
+        [void](New-FfRepo $releaseRepo)
+        $releaseHolder = Join-Path $temp 'release-branch-holder'
+        & git -C $releaseRepo checkout -q main
+        & git -C $releaseRepo worktree add -q $releaseHolder feat/ff
+        $released = @(Release-BranchFromOtherWorktrees 'feat/ff' -RepoRoot $releaseRepo)
+        Assert-FfEqual $released.Count 1 'release-branch-other-worktree' 'the other worktree is released'
+        Assert-FfEqual ([System.IO.Path]::GetFullPath($released[0])) ([System.IO.Path]::GetFullPath($releaseHolder)) 'release-branch-other-worktree' 'the released path is the holder worktree'
+        $holderHead = ([string](& git -C $releaseHolder rev-parse --abbrev-ref HEAD 2>$null)).Trim()
+        Assert-FfEqual $holderHead 'HEAD' 'release-branch-other-worktree' 'the holder worktree is detached'
+        & git -C $releaseRepo checkout -q feat/ff
+        Assert-FfEqual $LASTEXITCODE 0 'release-branch-other-worktree' 'the branch can now be checked out in this worktree'
+        Write-Host 'PASS release-branch-other-worktree'
+
+        # --- runner behavior: delivery releases a branch held elsewhere ------
+        # Invoke-Delivery must release the task branch from another worktree
+        # before checking it out in the lane worktree.
+        $releasedRepo = Join-Path $temp 'delivery-released-branch'
+        $releasedInfo = New-CodeOwnersDeliveryRepo $releasedRepo -MainCodeOwners $ownersMain -BranchAction 'keep'
+        $releasedHolder = Join-Path $temp 'delivery-released-holder'
+        & git -C $releasedRepo checkout -q main
+        & git -C $releasedRepo worktree add -q $releasedHolder feat/ff
+        $r = Invoke-CodeOwnersDeliveryCase 'delivery-released-branch' $releasedRepo $releasedInfo @('docs/queue-lanes.md')
+        Assert-FfTrue ([bool]$r.Delivery.Ok) 'delivery-released-branch' ("expected delivery to release the branch from the other worktree; got Ok=$($r.Delivery.Ok) Message=$($r.Delivery.Message)")
+        Assert-FfEqual ([string]$r.Task.status) 'done' 'delivery-released-branch' 'the task is done'
+        $releasedHolderHead = ([string](& git -C $releasedHolder rev-parse --abbrev-ref HEAD 2>$null)).Trim()
+        Assert-FfEqual $releasedHolderHead 'HEAD' 'delivery-released-branch' 'the other worktree is detached'
+        Write-Host 'PASS delivery-released-branch'
     } finally {
         $script:RepoRoot = $savedRepoRoot
         $QueuePath = $savedQueuePath
@@ -7066,7 +7098,8 @@ function Invoke-SplitSelfTests {
         )
         'lane-loop.ps1' = @(
             'Get-LaneStopPath', 'Get-GracefulStopDecision', 'Sync-LocalSettings',
-            'Use-LaneWorktree', 'Reset-StaleClaims', 'Block-Exhausted', 'Get-RunnableTask',
+            'Use-LaneWorktree', 'Release-BranchFromOtherWorktrees', 'Reset-StaleClaims',
+            'Block-Exhausted', 'Get-RunnableTask',
             'Get-StealableTask', 'Get-RunnerReloadDecision', 'Test-RunnerScriptChanged',
             'Sync-PrimaryMain', 'Sync-LaneEnvironment', 'Get-RunnerScriptHash'
         )
@@ -7173,7 +7206,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 269'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 270'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })

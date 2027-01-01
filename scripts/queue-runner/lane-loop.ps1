@@ -54,6 +54,40 @@ function Use-LaneWorktree([int]$Lane) {
     Sync-LocalSettings $primary $script:RepoRoot
 }
 
+# Detach any linked worktree that has $Branch checked out so this lane can
+# check it out. A rebalanced task can leave its branch checked out in the
+# source lane worktree, and git refuses to check out a branch in two
+# worktrees. The primary checkout (the first worktree) is operator-owned and
+# is never detached. Returns the paths of the worktrees that were released.
+function Release-BranchFromOtherWorktrees([string]$Branch, [string]$RepoRoot = $script:RepoRoot) {
+    if (-not $Branch) { return @() }
+    $released = [System.Collections.Generic.List[string]]::new()
+    $list = @(& git -C $RepoRoot worktree list --porcelain 2>$null)
+    if ($LASTEXITCODE -ne 0) { return @() }
+    $selfPath = [System.IO.Path]::GetFullPath($RepoRoot)
+    $path = $null
+    $index = 0
+    foreach ($line in $list) {
+        if ($line -match '^worktree (.+)$') {
+            $path = $Matches[1].Trim()
+            $index++
+        } elseif ($line -match '^branch refs/heads/(.+)$' -and $path) {
+            if ($Matches[1].Trim() -eq $Branch) {
+                $holder = $path
+                $holderFull = [System.IO.Path]::GetFullPath($holder)
+                if ($index -gt 1 -and $holderFull -ne $selfPath) {
+                    & git -C $holder checkout --quiet --detach 2>$null | Out-Null
+                    if ($LASTEXITCODE -eq 0) { $released.Add($holder) }
+                }
+            }
+            $path = $null
+        } elseif ([string]::IsNullOrWhiteSpace($line)) {
+            $path = $null
+        }
+    }
+    @($released)
+}
+
 # A lane with no runnable task of its own may move one runnable pending task
 # from the other lane. The move is allowed only when the candidate declares
 # `touches` and every other unfinished task in the source lane, and every
