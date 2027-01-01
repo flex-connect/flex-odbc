@@ -20,7 +20,7 @@
   change. The normalized SQL payload changes for every default connection (see
   Consequences). `HelloResponse.supports_raw_sql = 17` and the `SqlDialect`
   driver key stay.
-- **Grill:** required — [notes](0043-dialect-neutral-sql-normalizer-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0043-dialect-neutral-sql-normalizer-grill-notes.md)
 
 ## Context
 

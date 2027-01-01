@@ -30,7 +30,7 @@ updated: 2026-12-27
   no half-wired field.
 - Proposed: ADR 0028
   (`docs/adr/0028-hello-capability-advertisement.md`, grill notes
-  `docs/adr/0028-hello-capability-advertisement-grill-notes.md`) is Proposed
+  `docs/adr/grill-notes/0028-hello-capability-advertisement-grill-notes.md`) is Proposed
   (2026-12-20; PR #869, commit `c5d73bf4`):
   `HelloRequest.supports_get_info_advertisement = 15`,
   `HelloResponse.supports_get_info_advertisement = 20`, and

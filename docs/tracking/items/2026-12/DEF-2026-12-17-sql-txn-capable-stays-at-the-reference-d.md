@@ -21,7 +21,7 @@ updated: 2026-12-27
   `HelloResponse` — with an ADR. This slice deliberately leaves the value
   unchanged (spec Part 3).
 - Proposed: ADR 0027 (`docs/adr/0027-sql-txn-capable-forwarding.md`, grill
-  notes `docs/adr/0027-sql-txn-capable-forwarding-grill-notes.md`) is Proposed
+  notes `docs/adr/grill-notes/0027-sql-txn-capable-forwarding-grill-notes.md`) is Proposed
   (2026-12-20; PR #865, commit `076937f1`): one additive capability bit,
   `HelloResponse.supports_txn_capable = 19`, gates forwarding the connection's
   `SQL_TXN_CAPABLE` through the existing `get_info` request (`info_type = 46`,

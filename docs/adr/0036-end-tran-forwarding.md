@@ -78,7 +78,7 @@
   and only after the host advertised bit 17; a sidecar reporting `SQL_TC_NONE`
   (or withholding bit 19) never receives it and keeps the autocommit-only no-op,
   and the host handles its `SQL_AUTOCOMMIT_OFF` locally with `01S02`.
-- **Grill:** required — [notes](0036-end-tran-forwarding-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0036-end-tran-forwarding-grill-notes.md)
 
 ## Context
 

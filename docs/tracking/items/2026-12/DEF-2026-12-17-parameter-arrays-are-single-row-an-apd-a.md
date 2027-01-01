@@ -29,7 +29,7 @@ updated: 2026-12-27
   decision 3), so the reference's "ignored when no parameter is bound" rule is
   honored only for a descriptor-set `SQL_DESC_ARRAY_SIZE`.
 - Proposed: ADR 0029 (`docs/adr/0029-parameter-arrays.md`, grill notes
-  `docs/adr/0029-parameter-arrays-grill-notes.md`) is Proposed (2026-12-21;
+  `docs/adr/grill-notes/0029-parameter-arrays-grill-notes.md`) is Proposed (2026-12-21;
   PR #874, commit `0cf3d1c4`): `HelloRequest.supports_parameter_arrays = 16`,
   `HelloResponse.supports_parameter_arrays = 22`, `Parameter.values = 5`
   (`repeated Cell`), and `OperationResponse.parameter_rows = 13` (new

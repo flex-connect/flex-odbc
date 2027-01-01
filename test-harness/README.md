@@ -223,7 +223,7 @@ conformance suite (Cargo integration tests) that consumes the harness against
 the mock. Baseline handling is split the same way in both suites:
 `function_baselines.rs`/`query_baselines.rs`/`parameter_baselines.rs` load,
 validate, and compare the fixtures, while
-`function_baseline_replay.rs`/`query_baseline_replay.rs`/
+`function_baseline_replay/`/`query_baseline_replay.rs`/
 `parameter_baseline_replay.rs` execute them. The parameter runner reuses the
 query tier's fetch loop and row comparison.
 
@@ -428,7 +428,7 @@ recorded, it carries credentials).
 
 ### Replay
 
-`test-harness/src/function_baseline_replay.rs` turns captured scenarios back into the same calls
+`test-harness/src/function_baseline_replay/` turns captured scenarios back into the same calls
 against the driver and asserts them with the baseline matcher:
 
 - **Policy:** only `replay == "flex" && portability == "portable"` scenarios

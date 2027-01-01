@@ -75,7 +75,7 @@
   never receives `values` and the host keeps the `HYC00` gate for an array size
   above one with a bound parameter. The default when the bit is absent or
   false is the current single-row behavior.
-- **Grill:** required — [notes](0029-parameter-arrays-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0029-parameter-arrays-grill-notes.md)
 
 ## Context
 

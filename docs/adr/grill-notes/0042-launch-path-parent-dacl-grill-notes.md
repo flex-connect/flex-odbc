@@ -1,7 +1,7 @@
 # ADR 0042 grill notes
 
 Review record, not normative. The decisions are in
-[0042-launch-path-parent-dacl.md](0042-launch-path-parent-dacl.md).
+[0042-launch-path-parent-dacl.md](../0042-launch-path-parent-dacl.md).
 
 - **Date:** 2026-12-27
 - **Scope:** design only (ADR 0042); no code changes in the grilled draft.

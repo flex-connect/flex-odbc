@@ -409,7 +409,7 @@ pub const SQL_COLUMN_IGNORE: SQLLEN = -6;
 /// `SQLGetInfo` information types implemented by the host and the sidecar.
 ///
 /// `SQL_MAX_CONCURRENT_ACTIVITIES` and its ODBC 2.0 alias
-/// `SQL_ACTIVE_STATEMENTS` share one value (roadmap D17).
+/// `SQL_ACTIVE_STATEMENTS` share one value (ADR 0045 D17).
 pub const SQL_MAX_CONCURRENT_ACTIVITIES: SQLUSMALLINT = 1;
 pub const SQL_ACTIVE_STATEMENTS: SQLUSMALLINT = 1;
 pub const SQL_DATA_SOURCE_NAME: SQLUSMALLINT = 2;

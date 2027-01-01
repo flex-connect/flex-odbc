@@ -1,7 +1,7 @@
 # Offline guard: every ADR header carries a valid Status and Implementation line.
 #
 # Rules:
-#   - every docs/adr/NNNN-*.md (excluding *-grill-notes.md) has header lines
+#   - every docs/adr/NNNN-*.md (excluding docs/adr/grill-notes/NNNN-...-grill-notes.md) has header lines
 #     (before the first `##`) `- **Status:**` and `- **Implementation:**`;
 #   - Status starts with Proposed, Accepted, or Superseded (case-insensitive);
 #   - Implementation starts with implemented, partial, not implemented, no code,
@@ -185,6 +185,7 @@ function Invoke-SelfTest {
             'docs/adr/0004-four.md' = New-AdrText @('# ADR 0004', '', '- **Status:** Accepted', '- **Implementation:** no code — declined by the owner', '', '## Context')
             'docs/adr/0005-old.md' = New-AdrText @('# ADR 0005', '', '- **Status:** Superseded by ADR 0001', '- **Implementation:** superseded — ADR 0001', '', '## Context')
             'docs/adr/0005-old-grill-notes.md' = New-AdrText @('# Notes', '', 'No header here.')
+            'docs/adr/grill-notes/0005-old-grill-notes.md' = New-AdrText @('# Notes', '', 'No header here.')
         }
     }
 

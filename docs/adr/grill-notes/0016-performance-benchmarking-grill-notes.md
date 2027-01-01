@@ -5,7 +5,7 @@ Review record, not normative. The durable decisions belong in the ADR.
 Date: 2026-12-24. Scope: design only; no implementation was assessed.
 
 This grill covers the in-place amendment to
-[0016](0016-performance-benchmarking.md) §4, §5, and §8 (owner decision
+[0016](../0016-performance-benchmarking.md) §4, §5, and §8 (owner decision
 2026-12-24): the machine-tag identity keys (`commit`, `dll_sha256`,
 `jar_sha256`) are provenance only for **both** absolute and normalized
 comparisons, `cpu` is also always ignored, and the Stage 2 CI perf wiring is

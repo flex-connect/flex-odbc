@@ -56,7 +56,7 @@
   `proto/connection.proto:33-48`) with `info_type = 46` and the existing
   `GetInfoResponse.number` arm. No `PROTOCOL_VERSION` bump. The default when
   the bit is absent or false is `SQL_TC_NONE` (0), with no request sent.
-- **Grill:** required — [notes](0027-sql-txn-capable-forwarding-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0027-sql-txn-capable-forwarding-grill-notes.md)
 
 ## Context
 

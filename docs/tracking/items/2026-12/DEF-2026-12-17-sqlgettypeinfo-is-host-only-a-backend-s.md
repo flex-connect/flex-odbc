@@ -22,7 +22,7 @@ updated: 2026-12-27
   and later pages through `fetch`) plus a capability bit, and an ADR for the
   reply shape. This slice deliberately changes no protocol and adds no request.
 - Proposed: ADR 0026 (`docs/adr/0026-type-info-request.md`, grill notes
-  `docs/adr/0026-type-info-request-grill-notes.md`) is Proposed (2026-12-20;
+  `docs/adr/grill-notes/0026-type-info-request-grill-notes.md`) is Proposed (2026-12-20;
   PR #863, commit `3ab6e18b`): an additive capability-gated type-info request
   (`Request.get_type_info = 44`, `HelloRequest.supports_type_info = 13`,
   `HelloResponse.supports_type_info = 18`; the reply reuses

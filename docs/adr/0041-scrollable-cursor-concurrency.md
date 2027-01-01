@@ -4,7 +4,7 @@
 - **Implementation:** not implemented — keyset-driven, dynamic, and mixed cursors are not implemented; design only
 - **Date:** 2026-12-23
 - **Deciders:** project owner (direction and sign-off), task architect (design)
-- **Grill:** required — [notes](0041-scrollable-cursor-concurrency-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0041-scrollable-cursor-concurrency-grill-notes.md)
 - **Related:** ADR 0001 (one sidecar per environment), ADR 0002
   (per-environment serialization, deadlines, cancel), ADR 0003 (host code
   placement by object), ADR 0007 (gRPC transport, additive evolution), ADR 0010

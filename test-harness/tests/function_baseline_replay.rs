@@ -1,10 +1,10 @@
 //! SDK conformance: replay the captured function baselines against the mock.
 //!
-//! This is the coverage half of the replay policy (roadmap, orchestration
-//! protocol): every flex/portable scenario is either replayed green here, or
-//! pending with a reason. Classification itself (policy, pending entries,
-//! known calls) is unit-tested in
-//! `test-harness/src/function_baseline_replay.rs`.
+//! This is the coverage half of the replay policy
+//! (`.claude/skills/odbc-test-author/SKILL.md`): every flex/portable scenario
+//! is either replayed green here, or pending with a reason. Classification
+//! itself (policy, pending entries, known calls) is unit-tested in
+//! `test-harness/src/function_baseline_replay/`.
 
 #![allow(clippy::expect_used, clippy::panic, clippy::too_many_lines)]
 

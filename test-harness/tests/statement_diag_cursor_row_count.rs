@@ -151,7 +151,7 @@ fn static_cursor_reports_the_exact_row_count() {
     );
 
     // The cursor's effective count is clamped by SQL_ATTR_MAX_ROWS. One active
-    // statement is the SQL_MAX_CONCURRENT_ACTIVITIES contract (D17), so close
+    // statement is the SQL_MAX_CONCURRENT_ACTIVITIES contract (ADR 0045 D17), so close
     // this cursor before re-executing on the same statement.
     expect_success(close_cursor(stmt), "close static cursor");
     assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_ROWS, 3), SQL_SUCCESS);

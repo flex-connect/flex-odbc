@@ -21,7 +21,7 @@ Legend:
 A row that names only Replay relies on captured scenarios rather than a
 dedicated argument test. A Replay wildcard can include a scenario recorded in
 `PENDING_REPLAY` (the harness list in
-`test-harness/src/function_baseline_replay.rs` is the source of truth; examples
+`test-harness/src/function_baseline_replay/` is the source of truth; examples
 include `set_env_attr_invalid_attribute`, `connect_empty_connection_string`,
 `diag_rec_iteration`, `get_desc_field_character_truncation`,
 `get_desc_field_header_defaults`, `get_desc_field_header_with_rec_number`,

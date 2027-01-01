@@ -23,7 +23,7 @@
   is not rewritten in place.
 - **Wire impact:** none. No proto field, capability bit, or `PROTOCOL_VERSION`
   change; no sidecar, installer, or test-data change.
-- **Grill:** required — [notes](0032-sidecar-launch-stderr-diagnostics-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0032-sidecar-launch-stderr-diagnostics-grill-notes.md)
 
 ## Context
 

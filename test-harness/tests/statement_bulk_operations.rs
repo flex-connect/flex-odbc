@@ -305,7 +305,7 @@ fn bulk_operations_handle_and_connection_validation() {
     // Null handle.
     assert_eq!(bulk(std::ptr::null_mut(), SQL_ADD), SQL_INVALID_HANDLE);
 
-    // Disconnected connection invalidates the statement (D1).
+    // Disconnected connection invalidates the statement (ADR 0045 D1).
     let stale = statement(dbc);
     assert_eq!(disconnect(dbc), SQL_SUCCESS);
     assert_eq!(bulk(stale, SQL_FETCH_BY_BOOKMARK), SQL_INVALID_HANDLE);

@@ -1,7 +1,7 @@
 # ADR 0035 grill notes
 
 Review record, not normative. The ADR is
-[0035-sql-diag-class-origin.md](0035-sql-diag-class-origin.md).
+[0035-sql-diag-class-origin.md](../0035-sql-diag-class-origin.md).
 
 - **Date:** 2026-12-22
 - **Scope:** docs-only decision record (no implementation in this task)

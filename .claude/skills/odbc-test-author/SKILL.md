@@ -135,7 +135,7 @@ Enforcement is mechanical, not assumed — the harness tests fail otherwise:
 - Every flex/portable scenario must be replayed green or pending with a
   reason: `every_flex_portable_scenario_is_replayed_or_pending` and
   `pending_entries_name_real_flex_portable_scenarios` enforce the
-  `PENDING_REPLAY` table in `test-harness/src/function_baseline_replay/mod.rs`.
+  `PENDING_REPLAY` table in `test-harness/src/function_baseline_replay/policy.rs`.
 - `replayable_scenarios_are_the_expected_set` pins the exact set that replays
   today. A new scenario whose calls are all mapped changes that set, so the
   test fails until you classify it deliberately:
@@ -163,10 +163,10 @@ knows which `PENDING_REPLAY` entries to move out when implementing.
    the Returns table, SQLSTATE table, and applicable argument rules verbatim
    into the spec's Reference digest.
 2. Search `docs/tracking/items/` for this function. Search
-   `test-harness/src/function_baseline_replay/mod.rs` for `PENDING_REPLAY`. Read
+   `test-harness/src/function_baseline_replay/policy.rs` for `PENDING_REPLAY`. Read
    only the matching sections (`Grep` or `Select-String -Context`, then `Read`
    with `offset` and `limit`). Never read `docs/archive/` or
-   `function_baseline_replay/mod.rs` whole.
+   `function_baseline_replay/policy.rs` whole.
 3. Search the matching file under `tools/sqlserver-baseline/Scenarios/`. Read
    only the scenarios you will change.
 4. Extract only this function's scenarios from

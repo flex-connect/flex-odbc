@@ -56,7 +56,7 @@
   `hello`/`alloc_env`/`set_env_attr`/`alloc_connect`/`connect` sequence on its
   own channel; the existing frames are unchanged. An old sidecar serves a
   non-default key exactly as it serves the default key.
-- **Grill:** required — [notes](0034-multi-driver-key-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0034-multi-driver-key-grill-notes.md)
 
 ## Context
 

@@ -163,7 +163,7 @@ machine oracle the harness reads:
 
 Adding a flex/portable scenario also changes the harness's pinned replayable
 set (`replayable_scenarios_are_the_expected_set` in
-`test-harness/src/function_baseline_replay.rs`). Add the name there in the same
+`test-harness/src/function_baseline_replay/`). Add the name there in the same
 change. A scenario that cannot replay yet goes in `PENDING_REPLAY` with the
 reason the coverage test reports.
 

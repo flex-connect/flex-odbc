@@ -165,7 +165,7 @@ guide; each driver built on flex-odbc owns its own user documentation.
 - [DEVELOPMENT.md](./DEVELOPMENT.md) — repository layout, layers, and test strategy.
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — branch/PR process and code style.
 - [docs/developer/ai-assisted-development.md](./docs/developer/ai-assisted-development.md) — the agentic development workflow: roles, queue, boundaries, and blocked-task recovery.
-- [docs/adr/](./docs/adr/) — architecture decisions.
+- [docs/adr/README.md](./docs/adr/README.md) — architecture decisions.
 - [docs/developer/phases.md](./docs/developer/phases.md) — phase history and delivery labels; decisions D1–D21 are in [ADR 0045](./docs/adr/0045-development-decisions.md).
 
 **Project**

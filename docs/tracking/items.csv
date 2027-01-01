@@ -1,6 +1,6 @@
 id,kind,state,track,priority,effort,date,title,task,pr,plan,updated
 DOC-2027-01-01-second-family-reviewer,issue,open,workflow,medium,M,2027-01-01,"second-family cold-read reviewer proposal (new agent, task-architect wiring, risky-diff hook)",,,,2027-01-01
-DOC-2026-12-31-docs-cleanup,issue,doing,docs,medium,L,2026-12-31,"docs/ cleanup campaign: archive roadmap and deferred, consolidate top-level docs, link Rust to specific ADRs",,,,2026-12-31
+DOC-2026-12-31-docs-cleanup,issue,doing,docs,medium,L,2026-12-31,"docs/ cleanup campaign: archive roadmap and deferred, consolidate top-level docs, link Rust to specific ADRs",,,,2027-01-01
 G7-16,grooming,deferred,workflow,medium,M,2026-12-27,"process-global test state forces single-threaded, flaky tests",,,PT-30,2026-12-31
 G7-20,grooming,deferred,workflow,medium,L,2026-12-27,each ODBC function forces edits across five layers and three languages,,,PT-22,2026-12-31
 DEF-2026-12-26-token-opt-compaction-window,def,deferred,tooling,low,S,2026-12-26,compaction window 256000 -> 192000/160000 decision waits for a week of per-model usage data,,,,2026-12-27

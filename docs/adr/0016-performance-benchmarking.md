@@ -8,13 +8,13 @@
   `docs/performance/agreed-findings.md` P4,
   `docs/test-specs/phase-0/perf-ci-per-push.md`
 - **Amends:** §4, §5, and §8 amended in place by owner decision 2026-12-24
-  ([grill notes](0016-performance-benchmarking-grill-notes.md)); §1 and §6
+  ([grill notes](grill-notes/0016-performance-benchmarking-grill-notes.md)); §1 and §6
   amended in place by owner decision 2026-12-29 (Q6); §5 and §8 amended in
   place by owner decision 2026-12-31 (Stage 3 promotion)
 - **Wire impact:** none. The benchmark is a test tool. The mock's bench mode
   is a test-only process mode (an environment variable), not a protocol
   change.
-- **Grill:** required — [notes](0016-performance-benchmarking-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0016-performance-benchmarking-grill-notes.md)
 
 ## Context
 
@@ -392,7 +392,7 @@ nightly job in §5 and the "DM numbers are not gated" rule in §4.
 ## Follow-ups
 
 - This ADR incorporates the 2026-12-12 grill review
-  (`docs/adr/0015-0017-grill-notes.md`).
+  (`docs/adr/grill-notes/0015-0017-grill-notes.md`).
 - The perf-gate promotion and any tolerance change are owner decisions
   recorded in `docs/deferred.md`. Decision 9 records the 2026-12-16 nightly
   promotion.

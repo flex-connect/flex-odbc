@@ -22,7 +22,7 @@
   `PROTOCOL_VERSION` change. `Diagnostic.class_origin` stays a plain proto3
   string whose empty value means derive host-side; the decision governs only
   that derivation.
-- **Grill:** required — [notes](0035-sql-diag-class-origin-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0035-sql-diag-class-origin-grill-notes.md)
 
 ## Context
 

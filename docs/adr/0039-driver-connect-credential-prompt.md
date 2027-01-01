@@ -26,7 +26,7 @@
   sample change. The setup provider's JSON request gains one additive,
   defaulted `flags.editable_keys` string array; the contract id
   `flex-odbc-setup/1` and the schema version 1 are unchanged.
-- **Grill:** required — [notes](0039-driver-connect-credential-prompt-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0039-driver-connect-credential-prompt-grill-notes.md)
 
 ## Context
 

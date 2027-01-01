@@ -63,7 +63,7 @@
   The host sets request field 15 unconditionally (an old sidecar ignores it)
   and sends no new request; when the response bit is absent or false the host
   keeps its built-in capability defaults.
-- **Grill:** required — [notes](0028-hello-capability-advertisement-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0028-hello-capability-advertisement-grill-notes.md)
 
 ## Context
 

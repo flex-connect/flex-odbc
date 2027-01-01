@@ -12,7 +12,7 @@ rationale: docs/ still carries roadmap-era and pre-tracking files, duplicate top
 evidence: `docs/roadmap.md`, `docs/deferred.md`, `docs/architecture/`, `docs/README.md`, `.local/plans/2026-12-31-docs-cleanup-plan.md`
 action: Execute the docs cleanup plan step by step as out-of-band PRs: tracking/deferred paths, roadmap archive, architecture/audits, top-level stubs, agent-changes, test-specs, ADR/Rust linkage, and content fixes.
 source: operator note (2026-12-31)
-updated: 2026-12-31
+updated: 2027-01-01
 ---
 
 - Function: docs
@@ -28,3 +28,8 @@ updated: 2026-12-31
 - Needed: execute the plan in `.local/plans/2026-12-31-docs-cleanup-plan.md`
   one step per PR, with two research agents, one coder, and two reviewers per
   step.
+- Progress:
+  - Steps 1–5 merged (#1210–#1214).
+  - Step 6 (test-specs) skipped (frozen).
+  - Step 7a in progress (ADR index, grill-notes move, Rust doc refs).
+  - Step 7b and step 8 pending.

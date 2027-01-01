@@ -6,6 +6,7 @@ paths:
 
 ## ADR process
 
+- **Index.** `docs/adr/README.md` lists every ADR with its status, date, and implementation state.
 - **Numbering.** An ADR is `docs/adr/NNNN-<slug>.md` with the next free
   four-digit number. Never reuse or renumber an ADR. A changed decision is a
   new ADR that supersedes the old one; do not rewrite an accepted decision in
@@ -16,7 +17,7 @@ paths:
   `Wire impact`, and `Grill`. Status is `Proposed` until the owner approves
   it; the owner is the only one who moves it to `Accepted`.
 - **Grill line.** The header carries exactly one of:
-  - `- **Grill:** required — [notes](NNNN-<slug>-grill-notes.md)`
+  - `- **Grill:** required — [notes](grill-notes/NNNN-<slug>-grill-notes.md)`
   - `- **Grill:** not required — <reason>`
   A grill is required when the ADR changes the wire protocol, a proto field,
   or a capability bit; the public SDK or C ABI surface; a guarded invariant in
@@ -25,9 +26,9 @@ paths:
   an accepted ADR's decision. A small ADR that changes no decision records
   `not required` with a reason.
 - **Grill notes.** A required grill writes
-  `docs/adr/NNNN-<slug>-grill-notes.md` (or a group file
-  `NNNN-MMMM-grill-notes.md` in `docs/adr/` covering a range) following the
-  format of `docs/adr/0015-0017-grill-notes.md`: a `## Method` section naming at
+  `docs/adr/grill-notes/NNNN-<slug>-grill-notes.md` (or a group file
+  `NNNN-MMMM-grill-notes.md` in `docs/adr/grill-notes/` covering a range) following the
+  format of `docs/adr/grill-notes/0015-0017-grill-notes.md`: a `## Method` section naming at
   least two reviewer lenses (`reference`, `code-impact`, `adversarial`), and a
   challenge table whose rows are `| G<n> | Lens | Challenge | Resolution |
   Amendment |`. Every resolution starts with `resolved`, `partial`, or `open`;
