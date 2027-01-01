@@ -4265,14 +4265,14 @@ function Invoke-ToolingSelfTests {
             status = 'pending'; stage = 'new'; attempts = 0; last_error = ''
             touches = @('scripts/'); depends_on = @(); branch = 'feat/grouped-brief'
             pr = $null; notes = ''
-            closes = @('ARC921-alpha-issue', 'ARC922-beta-issue', 'ARC931-group-item', 'DEF-2026-12-01-missing-issue')
+            closes = @('ARC921-alpha-issue', 'ARC922-beta-issue', 'ARC931-group-item', 'ARC923-missing-issue')
         }
         $groupedContext = Get-ArchitectContext $groupedTask (Join-Path $groupedTemp 'tasks.json')
         $groupedBrief = Build-ArchitectBrief $groupedTask (Join-Path $groupedTemp 'tasks.json') 1
         Assert-TlTrue ($groupedContext -match 'Alpha sub-item body marker') 'grouped-task-brief-closes' 'the context carries the first sub-item entry'
         Assert-TlTrue ($groupedContext -match 'Beta sub-item body marker') 'grouped-task-brief-closes' 'the context carries the second sub-item entry'
         Assert-TlTrue ($groupedContext -match 'ARC931-group-item sub-item body marker') 'grouped-task-brief-closes' 'the context carries a non-DEF item entry'
-        Assert-TlTrue ($groupedContext -match 'DEF-2026-12-01-missing-issue') 'grouped-task-brief-closes' 'a missing sub-item id is still listed'
+        Assert-TlTrue ($groupedContext -match 'ARC923-missing-issue') 'grouped-task-brief-closes' 'a missing sub-item id is still listed'
         Assert-TlTrue ($groupedContext -match 'not found in docs/tracking/items') 'grouped-task-brief-closes' 'a missing sub-item is flagged'
         Assert-TlTrue ($groupedBrief -match 'Grouped task:') 'grouped-task-brief-closes' 'the brief names the grouped-task rule'
         Assert-TlTrue ($groupedBrief -match '-ExcludeSubItem') 'grouped-task-brief-closes' 'the brief names the exclusion command'

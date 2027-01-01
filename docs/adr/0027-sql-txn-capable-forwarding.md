@@ -17,7 +17,7 @@
   `WIR019-sql-txn-capable-stays-at-the-reference-d` and
   `WIR018-sidecar-hello-capability-advertisement-f`,
   `docs/tracking/items/2026-12/` (the entries' detail),
-  `docs/audits/compliance/agreed-findings.md` CMP002-autocommit-endtran-txn-capable/H2 and X1,
+  `docs/audits/compliance/agreed-findings.md` CMP002/H2 and X1,
   `docs/test-specs/phase-4/sql-get-info.md`,
   `docs/test-specs/phase-5/sql-end-tran.md`,
   `docs/test-specs/phase-10/type-binding-conformance.md`,
@@ -172,7 +172,7 @@ decision:
   truthful report for them, while the deferred entry notes that the samples'
   backends (H2, SQL Server) do support transactions and the report therefore
   understates the data source.
-- Compliance finding CMP002-autocommit-endtran-txn-capable/H2 records the disagreement between autocommit,
+- Compliance finding CMP002/H2 records the disagreement between autocommit,
   `SQLEndTran`, `SQL_TXN_CAPABLE`, and the `SQL_SC_SQL92_ENTRY` claim. Its
   two candidate designs (an autocommit-only host gate, or real transactions
   with an `EndTran` RPC and a transaction capability) both reverse ADR 0012
@@ -256,7 +256,7 @@ Its environment-scoped advertisement is limited to driver/implementation
 values the host would otherwise default, and that ADR owns the scope decision
 for every other value.
 
-**Relationship to the H2 transaction-policy ADR (CMP002-autocommit-endtran-txn-capable).** The H2 ADR owns the
+**Relationship to the H2 transaction-policy ADR (CMP002).** The H2 ADR owns the
 final transaction capability shape, including any execution capability (for
 example a `supports_transactions` bit gating autocommit OFF and `SQLEndTran`
 forwarding). It may redefine, extend, or reserve `supports_txn_capable`
@@ -359,7 +359,7 @@ No change is made to `SQL_SQL_CONFORMANCE`, `SQLEndTran`, `SQL_ATTR_AUTOCOMMIT`,
 The reference says an SQL-92 conformant driver never returns `SQL_TC_NONE`;
 the host advertises `SQL_SQL_CONFORMANCE = SQL_SC_SQL92_ENTRY`
 (`sdk/src/odbc/info.rs:642`) and, with the fallback, still returns
-`SQL_TC_NONE`. That contradiction is compliance CMP002-autocommit-endtran-txn-capable/H2. This ADR decides only
+`SQL_TC_NONE`. That contradiction is compliance CMP002/H2. This ADR decides only
 how the host obtains and reports `SQL_TXN_CAPABLE`; it does not decide
 transaction execution or the conformance claim. The fallback stays
 `SQL_TC_NONE` because the host has no transaction control (`SQLEndTran` is a
@@ -385,7 +385,7 @@ The sidecar contract follows from the bit's meaning:
   mode (`MOCK_SIDECAR_TXN_CAPABLE=1..4`) is an internal fixture that
   deliberately exercises the host forwarding path without changing the mock's
   attribute policy or InfoType 72; it is not a conforming deployment.
-- The H2 transaction-policy ADR (CMP002-autocommit-endtran-txn-capable, not yet queued) owns autocommit
+- The H2 transaction-policy ADR (CMP002, not yet queued) owns autocommit
   ownership, `SQLEndTran` forwarding or an `EndTran` RPC, the
   `SQL_SQL_CONFORMANCE` claim, and the companion transaction InfoTypes
   (`SQL_DEFAULT_TXN_ISOLATION` 26, `SQL_TXN_ISOLATION_OPTION` 72). When it
@@ -444,7 +444,7 @@ Moved to [notes/0027-sql-txn-capable-forwarding.md](notes/0027-sql-txn-capable-f
 - **Host fallback `SQL_TC_DML`/`SQL_TC_ALL` to satisfy the SQL-92 Entry
   claim.** Rejected: the host has no transaction control (`SQLEndTran` is a
   no-op; the sidecars refuse `SQL_AUTOCOMMIT_OFF`); claiming transactions
-  would be false; the SQL-92 claim is part of CMP002-autocommit-endtran-txn-capable/H2.
+  would be false; the SQL-92 claim is part of CMP002/H2.
 - **Keep `SQL_TC_NONE` and do not forward.** Rejected: the deferred entry; a
   transaction-capable sidecar cannot report its capability; the reference
   says the value describes the driver or data source.

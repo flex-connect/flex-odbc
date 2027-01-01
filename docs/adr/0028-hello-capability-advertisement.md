@@ -18,7 +18,7 @@
   scope limit on hello), `docs/tracking/items/`
   `WIR018-sidecar-hello-capability-advertisement-f`,
   `docs/tracking/items/2026-12/` (the entry's detail),
-  `docs/audits/compliance/agreed-findings.md` CMP002-autocommit-endtran-txn-capable/H2 and F6,
+  `docs/audits/compliance/agreed-findings.md` CMP002/H2 and F6,
   `docs/test-specs/phase-4/sql-get-info.md`,
   `docs/developer/sidecar-guide.md` §5–§6,
   `docs/developer/conformance-matrix.md`, `sdk/src/odbc/info.rs`,
@@ -548,7 +548,7 @@ the ODBCINST override's malformed-as-absent rule.
   independent gate for `SQL_TXN_CAPABLE`.
 - `SQL_TXN_CAPABLE` (46), `SQL_DEFAULT_TXN_ISOLATION` (26), and
   `SQL_TXN_ISOLATION_OPTION` (72) are not advertisable; a hello entry for them
-  is ignored. The H2 transaction-policy ADR (CMP002-autocommit-endtran-txn-capable) still owns the
+  is ignored. The H2 transaction-policy ADR (CMP002) still owns the
   `SQL_SQL_CONFORMANCE` claim, InfoTypes 26/72, and the final transaction
   capability shape.
 - ADR 0027's relationship paragraph asked this ADR to reuse or explicitly

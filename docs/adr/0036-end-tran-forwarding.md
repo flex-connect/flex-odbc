@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Implementation:** implemented — `sdk/src/odbc/handles/connection.rs`, `sdk/src/odbc/ffi/connection.rs`
-- **Date:** 2026-12-22 (revised 2026-12-29 — CMP002-autocommit-endtran-txn-capable: `SQL_TXN_CAPABLE` is the transaction gate)
+- **Date:** 2026-12-22 (revised 2026-12-29 — CMP002: `SQL_TXN_CAPABLE` is the transaction gate)
 - **Deciders:** project owner (direction and sign-off), task architect (design)
 - **Related:** ADR 0001 (one sidecar per environment), ADR 0002 (per-environment
   serialization, deadlines, cancel), ADR 0003 (host code placement by object),
@@ -19,7 +19,7 @@
   ADR 0029 (`HelloRequest.supports_parameter_arrays = 16` /
   `HelloResponse.supports_parameter_arrays = 22`, governed-request precedent),
   ADR 0031 (hello capability widening), `docs/audits/compliance/agreed-findings.md`
-  CMP002-autocommit-endtran-txn-capable/H2, `docs/tracking/items/`
+  CMP002/H2, `docs/tracking/items/`
   `WIR019-sql-txn-capable-stays-at-the-reference-d`,
   `docs/test-specs/phase-5/sql-end-tran.md`,
   `docs/test-specs/phase-4/sql-get-info.md` (H2 tension note),
@@ -51,7 +51,7 @@
   in ADR 0027 decision 3 and settles the H2 transaction-policy scope it left
   open (transaction execution, autocommit ownership, the `SQLEndTran` wire
   path, the `SQL_SQL_CONFORMANCE` interaction, and the companion InfoTypes).
-  This revision (2026-12-29, CMP002-autocommit-endtran-txn-capable owner decision) makes the sidecar's
+  This revision (2026-12-29, CMP002 owner decision) makes the sidecar's
   `SQL_TXN_CAPABLE` answer the transaction gate: `HelloResponse.supports_txn_capable
   = 19` remains the reporting gate for InfoType 46 and now also gates the host's
   transaction behavior, while `HelloResponse.supports_transactions = 23` is
@@ -128,12 +128,12 @@ ADR 0027 deliberately stopped at reporting: it said a real sidecar must not
 advertise a non-`NONE` `SQL_TXN_CAPABLE` until the H2 transaction-policy ADR
 forwarded transaction control, and delegated the final transaction capability
 shape (including any execution capability gating autocommit OFF and `SQLEndTran`
-forwarding) to that ADR. `docs/audits/compliance/agreed-findings.md` CMP002-autocommit-endtran-txn-capable/H2 records
+forwarding) to that ADR. `docs/audits/compliance/agreed-findings.md` CMP002/H2 records
 the contradiction: the host advertises `SQL_SC_SQL92_ENTRY` while its fallback
 `SQL_TXN_CAPABLE` is `SQL_TC_NONE`.
 
 Revision note (2026-12-29): the Slice 1 wire path and forwarding are
-implemented with the original bit-23 execution gate. The CMP002-autocommit-endtran-txn-capable owner decision
+implemented with the original bit-23 execution gate. The CMP002 owner decision
 revises that gate: the sidecar's `SQL_TXN_CAPABLE` answer drives autocommit and
 `SQLEndTran`, bit 23 is retained for wire compatibility only, and a
 `SQL_TC_NONE` sidecar gets the autocommit-only `01S02` host gate. The historical
@@ -784,7 +784,7 @@ request, attribute id, or `PROTOCOL_VERSION` changes.
   silently never send commit; ADR 0019/0007 require additive,
   capability-gated evolution.
 - **Gating execution on the separate `supports_transactions` bit (23).**
-  Rejected in the 2026-12-29 CMP002-autocommit-endtran-txn-capable revision: the owner decision is to ask the
+  Rejected in the 2026-12-29 CMP002 revision: the owner decision is to ask the
   sidecar `SQL_TXN_CAPABLE` and use it; gating on bit 23 allowed a
   `SQL_TC_NONE` connection to enter manual commit and made bit-19-only sidecars
   report 1–4 while `SQLEndTran` no-ops. Bit 23 is kept for wire compatibility

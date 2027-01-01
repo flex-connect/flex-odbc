@@ -199,7 +199,7 @@ roadmap amendment, tests and documentation).
   `WIR018-sidecar-hello-capability-advertisement-f` when the ADR is
   accepted; this task does not edit `docs/tracking/items/` or
   `docs/tracking/items/2026-12/`.
-- The H2 transaction-policy ADR (CMP002-autocommit-endtran-txn-capable) still owns `SQL_SQL_CONFORMANCE`,
+- The H2 transaction-policy ADR (CMP002) still owns `SQL_SQL_CONFORMANCE`,
   `SQL_DEFAULT_TXN_ISOLATION` (26), `SQL_TXN_ISOLATION_OPTION` (72), and the
   final transaction capability shape; it may redefine, extend, or reserve
   `supports_txn_capable`, with no second independent gate.

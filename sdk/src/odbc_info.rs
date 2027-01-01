@@ -353,7 +353,7 @@ const SQL92_RESERVED_KEYWORDS: &str = concat!(
 
 /// Honest connection-scoped host defaults for the folding and metadata
 /// information types that have a fixed answer under the ANSI sidecar contract
-/// (compliance finding CMP026-getinfo-types-format-default). They are neither host-owned, advertisable, nor
+/// (compliance finding CMP026). They are neither host-owned, advertisable, nor
 /// overridable, so they require an open connection like other connection-scoped
 /// values.
 pub(crate) fn host_default_value(info_type: SQLUSMALLINT) -> Option<InfoValue> {

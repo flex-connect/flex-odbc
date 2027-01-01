@@ -9,7 +9,7 @@ track: workflow
 priority: low
 effort: S
 rationale: the 2027-01 ID rename replaces `DEF-<date>-<slug>` with `<CODE><NNN>-<slug>`, but the local backlog dashboard still matches only the old DEF form.
-evidence: `tools/backlog-dashboard/backlog_scan.py:29` (`_DEF_ID_RE`), `tools/backlog-dashboard/backlog_scan.py:445` (`_age_days` parses the date from the DEF id), `tools/backlog-dashboard/backlog_scan.py:617` (open-task resolved-item warning)
+evidence: `tools/backlog-dashboard/backlog_scan.py:29` (`_DEF_ID_RE`), `tools/backlog-dashboard/backlog_scan.py:444` (`_age_days` parses the date from the DEF id), `tools/backlog-dashboard/backlog_scan.py:617` (open-task resolved-item warning)
 action: match the category-code item ID pattern in `backlog_scan.py`, derive item age from the frontmatter `date` field, and update the dashboard self-test fixtures.
 source: operator note (2027-01-01)
 updated: 2027-01-01

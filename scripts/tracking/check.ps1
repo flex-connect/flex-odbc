@@ -704,6 +704,22 @@ action: own action
         Assert-TrackingTrue (@($result.Errors | Where-Object { $_ -match "baseline item 'ARC922-beta-issue' is missing" }).Count -eq 1) 'baseline-missing' 'a dropped baseline item is an error'
         Write-Host 'PASS baseline-missing'
 
+        # --- baseline-renamed ------------------------------------------------
+        Set-ItemFile 'ARC922-beta-issue.md' $resolvedItem
+        Set-ItemFile 'OLD-1.md' ($openItem -replace 'id: ARC921-alpha-issue', 'id: OLD-1')
+        Update-Views
+        & git -C $repo add -A 2>$null | Out-Null
+        & git -C $repo commit --quiet -m 'pre-rename' 2>$null | Out-Null
+        $preRename = (& git -C $repo rev-parse HEAD 2>$null | Select-Object -First 1)
+        Remove-Item -LiteralPath (Get-ItemPath -Name 'OLD-1.md') -Force
+        $migrationPath = Join-Path $repo 'docs\tracking\id-migration-2027-01.md'
+        [System.IO.File]::WriteAllText($migrationPath, "| Old | New |`n| --- | --- |`n| ``OLD-1`` | ``ARC921-alpha-issue`` |`n", [System.Text.UTF8Encoding]::new($false))
+        Update-Views
+        $result = Invoke-TrackingCheck -RepoRoot $repo -QueuePath $queuePath -SkipQueue $true -RequireAllOpen $false -BaselineRef $preRename
+        Assert-TrackingTrue (@($result.Errors | Where-Object { $_ -match "baseline item 'OLD-1' is missing" }).Count -eq 0) 'baseline-renamed' ("a renamed baseline item must resolve through the migration map; got: " + ($result.Errors -join '; '))
+        Assert-TrackingTrue ($result.Errors.Count -eq 0) 'baseline-renamed' ("expected no errors, got: " + ($result.Errors -join '; '))
+        Write-Host 'PASS baseline-renamed'
+
         Write-Host 'all check-tracking self-tests passed'
     } finally {
         Remove-Item -LiteralPath $testDir -Recurse -Force -ErrorAction SilentlyContinue

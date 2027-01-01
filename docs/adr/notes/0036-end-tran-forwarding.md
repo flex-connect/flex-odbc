@@ -123,7 +123,7 @@ roadmap amendment, tests and documentation).
   and `end_tran = 45` contract; `docs/developer/odbc-support.md` updates
   `SQLEndTran`, `SQLSetConnectAttr`, and `SQLGetConnectAttr`; the
   `docs/developer/conformance-matrix.md` rows,
-  `docs/audits/compliance/agreed-findings.md` CMP002-autocommit-endtran-txn-capable status, and the tracking item are
+  `docs/audits/compliance/agreed-findings.md` CMP002 status, and the tracking item are
   updated;
   `docs/test-specs/phase-5/sql-end-tran.md` and the operator-applied
   `.claude/rules/odbc-connect.md` update remain for the operator if the lane
@@ -135,7 +135,7 @@ roadmap amendment, tests and documentation).
   phase-5 `sql-end-tran.md` update. No proto, host, mock, or sample change.
 - **Slice 1 (follow-up task `end-tran-forwarding`):** the additive wire change
   (proto, `build.rs`, server crate, proto tests), the host execution bit (its
-  bit-23 gate and local `HYC00` refusal are superseded by the CMP002-autocommit-endtran-txn-capable revision
+  bit-23 gate and local `HYC00` refusal are superseded by the CMP002 revision
   below), the local `SQL_AUTOCOMMIT_OFF` gate and tri-state autocommit mirror,
   the DBC and
   ENV `SQLEndTran` paths (including the `HY010` gate, `HY008`/`08007` mapping,
@@ -157,7 +157,7 @@ roadmap amendment, tests and documentation).
   them capability-aware or forwarded through `get_info` and reconciling the
   sidecar's `SQL_ATTR_TXN_ISOLATION` policy with the SQL-92 Entry requirement
   (`SQL_TXN_SERIALIZABLE`).
-- **CMP002-autocommit-endtran-txn-capable revision (2026-12-29, task `c4-2-end-tran-gate`):** replaces the
+- **CMP002 revision (2026-12-29, task `c4-2-end-tran-gate`):** replaces the
   bit-23 execution gate with the `SQL_TXN_CAPABLE` gate: shared value helper
   and error mapping, `01S02`/ON host-local autocommit gate, local getter,
   pre-connect 102 recording with post-connect resolution/replay, `SQLEndTran`
