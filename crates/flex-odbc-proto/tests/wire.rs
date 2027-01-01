@@ -986,7 +986,7 @@ fn hello_response_supports_txn_capable_bytes_are_pinned() {
 fn hello_response_supports_user_name_bytes_are_pinned() {
     // Field 24, varint: tag = (24 << 3) | 0 = 192 -> varint 0xC0 0x01. ADR
     // 0036 claims field 23 (`HelloResponse.supports_transactions`); field 24
-    // is the next free field.
+    // was the next free field when this ADR landed.
     let response = HelloResponse {
         supports_user_name: true,
         ..Default::default()

@@ -184,6 +184,7 @@ function Invoke-SelfTest {
             'docs/adr/0003-three.md' = New-AdrText @('# ADR 0003', '', '- **Status:** Proposed', '- **Implementation:** not implemented — deferred to a later task', '', '## Context')
             'docs/adr/0004-four.md' = New-AdrText @('# ADR 0004', '', '- **Status:** Accepted', '- **Implementation:** no code — declined by the owner', '', '## Context')
             'docs/adr/0005-old.md' = New-AdrText @('# ADR 0005', '', '- **Status:** Superseded by ADR 0001', '- **Implementation:** superseded — ADR 0001', '', '## Context')
+            'docs/adr/0005-old-grill-notes.md' = New-AdrText @('# Notes', '', 'No header here.')
             'docs/adr/grill-notes/0005-old-grill-notes.md' = New-AdrText @('# Notes', '', 'No header here.')
         }
     }

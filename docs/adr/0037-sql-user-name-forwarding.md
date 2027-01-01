@@ -339,8 +339,8 @@ failure, malformed, fallback).
     `HelloResponse.supports_user_name` field 24 (tag `(24 << 3) | 0 = 192`,
     varint `0xC0 0x01`; encoded `[0xC0, 0x01, 0x01]`), absent decodes false,
     the default reply adds no bytes; this ADR does not claim field 23 (ADR
-    0036 claims it as `HelloResponse.supports_transactions`), and field 24 is
-    the next free field; the
+    0036 claims it as `HelloResponse.supports_transactions`), and field 24 was
+    the next free field when this ADR landed; the
     schema compatibility guard (`PROTO_COMPAT_BASE=main; cargo test -q -p
     flex-odbc-proto --test schema_compat`) must pass.
   - Exhaustive `HelloResponse` literals gain `supports_user_name`:

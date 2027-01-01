@@ -166,7 +166,7 @@ knows which `PENDING_REPLAY` entries to move out when implementing.
    `test-harness/src/function_baseline_replay/policy.rs` for `PENDING_REPLAY`. Read
    only the matching sections (`Grep` or `Select-String -Context`, then `Read`
    with `offset` and `limit`). Never read `docs/archive/` or
-   `function_baseline_replay/mod.rs` whole.
+   `function_baseline_replay/policy.rs` whole.
 3. Search the matching file under `tools/sqlserver-baseline/Scenarios/`. Read
    only the scenarios you will change.
 4. Extract only this function's scenarios from

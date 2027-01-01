@@ -463,9 +463,10 @@ function Test-DocConsistency {
             }
         }
     }
-    $grillRel = 'docs/adr/grill-notes/0007-grpc-transport-grill-notes.md'
-    if (Test-Path -LiteralPath (Join-Path $Root $grillRel)) {
-        Add-Finding -File $grillRel -Line 1 -Message 'must not be created; ADR 0007 is grandfathered'
+    foreach ($grillRel in @('docs/adr/grill-notes/0007-grpc-transport-grill-notes.md', 'docs/adr/0007-grpc-transport-grill-notes.md')) {
+        if (Test-Path -LiteralPath (Join-Path $Root $grillRel)) {
+            Add-Finding -File $grillRel -Line 1 -Message 'must not be created; ADR 0007 is grandfathered'
+        }
     }
 
     # Design-pattern findings DP8/DP9.
@@ -847,6 +848,11 @@ function Invoke-SelfTest {
         $files['docs/adr/grill-notes/0007-grpc-transport-grill-notes.md'] = "# Notes"
         $result = Invoke-Check (New-CaseRepo $files)
         Assert-Case 'adr0007-grill-absent' ($result.Code -eq 1 -and $result.Output -match 'must not be created') $result.Output
+
+        $files = New-CleanFiles
+        $files['docs/adr/0007-grpc-transport-grill-notes.md'] = "# Notes"
+        $result = Invoke-Check (New-CaseRepo $files)
+        Assert-Case 'adr0007-grill-absent-old-path' ($result.Code -eq 1 -and $result.Output -match '0007-grpc-transport-grill-notes\.md:1: must not be created') $result.Output
 
         $files = New-CleanFiles
         $files['docs/audits/design-patterns/agreed-findings.md'] = $files['docs/audits/design-patterns/agreed-findings.md'].Replace('fixed (2026-12-20).', 'open (2026-12-20).')

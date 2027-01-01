@@ -12,8 +12,9 @@
 # ADRs that predate the rule (present at the baseline ref without a Grill
 # line) are grandfathered. A new or modified grill-notes file is validated
 # even when its ADR is grandfathered. A notes file moved from `docs/adr/` to
-# `docs/adr/grill-notes/` stays grandfathered when it existed at the old
-# baseline path and every ADR in its range is present at the baseline.
+# `docs/adr/grill-notes/` stays grandfathered only when it existed at the old
+# baseline path, its content equals the old baseline after normalizing `../`
+# link prefixes, and every ADR in its range is present at the baseline.
 #
 # It reads only the repository and git; no network and no build. Use
 # `-BaselineRef` for the branch point (the gate passes the merge base, CI
@@ -78,10 +79,10 @@ function Test-AdrHeader {
     }
     if ($value -match '\]\(([^)]+)\)') {
         $target = $Matches[1].Trim()
-        if ($target -notmatch '^(?:grill-notes/)?[0-9]{4}.*-grill-notes\.md$') {
+        if ($target -notmatch '^grill-notes/[0-9]{4}.*-grill-notes\.md$') {
             $findings.Add(("line {0}: Grill link must name a grill-notes file" -f $header.Line))
         } else {
-            $targetName = $target -replace '^grill-notes/', ''
+            $targetName = $target.Substring('grill-notes/'.Length)
             if ($NotesNames -notcontains $targetName) {
                 $findings.Add(("line {0}: Grill link {1} does not exist in docs/adr/grill-notes/" -f $header.Line, $target))
             } elseif ($NotesName -and ($targetName -ne $NotesName)) {
@@ -267,11 +268,17 @@ function Invoke-AdrGrillCheck {
                 continue
             }
             # A notes file moved from docs/adr/ to docs/adr/grill-notes/ stays
-            # grandfathered when it existed at the old baseline path and every
-            # ADR in its range is present at the baseline.
-            if ($null -ne $oldBaseline -and (Test-LegacyNotesGrandfathered -Root $Root -Ref $Baseline -Range $notesRanges[$name])) {
-                [void]$validatedNotes.Add($name)
-                continue
+            # grandfathered only when it existed at the old baseline path, its
+            # content equals the old baseline after normalizing `../` link
+            # prefixes, and every ADR in its range is present at the baseline.
+            if ($null -ne $oldBaseline) {
+                $normalizedNotes = (($notesText -replace "`r`n", "`n") -replace '\]\(\.\./', '](').Trim()
+                $normalizedOld = (($oldBaseline -replace "`r`n", "`n") -replace '\]\(\.\./', '](').Trim()
+                if ($normalizedNotes -eq $normalizedOld -and
+                    (Test-LegacyNotesGrandfathered -Root $Root -Ref $Baseline -Range $notesRanges[$name])) {
+                    [void]$validatedNotes.Add($name)
+                    continue
+                }
             }
             [void]$validatedNotes.Add($name)
             $notesValidated++
@@ -300,8 +307,10 @@ function Invoke-AdrGrillCheck {
         if ($header.Present -and $header.Value -match '^(?i)required\b') {
             if ($header.Value -match '\]\(([^)]+)\)') {
                 $target = $Matches[1].Trim()
-                $targetName = $target -replace '^grill-notes/', ''
-                if ($notesRanges.ContainsKey($targetName)) { $notesName = $targetName }
+                if ($target -match '^grill-notes/(.+)$') {
+                    $targetName = $Matches[1]
+                    if ($notesRanges.ContainsKey($targetName)) { $notesName = $targetName }
+                }
             }
             if (-not $notesName) {
                 foreach ($name in $notesNames) {
@@ -381,6 +390,7 @@ function Invoke-SelfTest {
     Assert-Findings 'header-required-no-notes' (Test-AdrHeader $requiredAdr '' @()) 'no docs/adr'
     Assert-Findings 'header-link-missing' (Test-AdrHeader $requiredAdr $notesName @('0022-other-grill-notes.md')) 'does not exist'
     Assert-Findings 'header-link-mismatch' (Test-AdrHeader $requiredAdr '0022-other-grill-notes.md' @($notesName, '0022-other-grill-notes.md')) 'does not match'
+    Assert-Findings 'header-link-unprefixed' (Test-AdrHeader ($requiredAdr -replace 'grill-notes/', '') $notesName @($notesName)) 'must name a grill-notes file'
 
     Assert-Findings 'notes-valid' (Test-GrillNotes $validNotes) ''
     Assert-Findings 'notes-no-method' (Test-GrillNotes ($validNotes -replace '## Method', '## Approach')) 'missing "## Method"'
@@ -428,6 +438,8 @@ function Invoke-SelfTest {
         $legacyNotes = (@(
                 '# ADR 0015-0017 grill notes',
                 '',
+                'Grill for [0015](0015-old.md).',
+                '',
                 '## Method',
                 '',
                 '- reference — checked the ODBC pages.',
@@ -459,6 +471,18 @@ function Invoke-SelfTest {
         $noBaseline = Invoke-AdrGrillCheck -Root $tempRoot -Baseline ''
         $noBaselineMessages = @($noBaseline.Findings | ForEach-Object { $_.Message })
         Assert-Findings 'scan-no-baseline-grandfathers' $noBaselineMessages ''
+        # A new invalid notes file is validated even when its ADR is new.
+        Set-Content -LiteralPath (Join-Path $notesDir '0025-bad-grill-notes.md') -Value "# Notes`n`nNo method." -NoNewline
+        Set-Content -LiteralPath (Join-Path $adrDir '0025-bad.md') -Value "# 0025 — Bad`n`n- **Grill:** required — [notes](grill-notes/0025-bad-grill-notes.md)`n`n## Context" -NoNewline
+        $badNotes = Invoke-AdrGrillCheck -Root $tempRoot -Baseline 'HEAD'
+        $badNotesMessages = @($badNotes.Findings | ForEach-Object { $_.Message })
+        Assert-Findings 'scan-new-invalid-notes-validated' $badNotesMessages 'missing "## Method"'
+        # A new ADR with an unprefixed Grill link fails.
+        Set-Content -LiteralPath (Join-Path $notesDir '0026-unprefixed-grill-notes.md') -Value $validNotes -NoNewline
+        Set-Content -LiteralPath (Join-Path $adrDir '0026-unprefixed.md') -Value "# 0026 — Unprefixed`n`n- **Grill:** required — [notes](0026-unprefixed-grill-notes.md)`n`n## Context" -NoNewline
+        $unprefixed = Invoke-AdrGrillCheck -Root $tempRoot -Baseline 'HEAD'
+        $unprefixedMessages = @($unprefixed.Findings | ForEach-Object { $_.Message })
+        Assert-Findings 'scan-new-adr-unprefixed-link' $unprefixedMessages 'must name a grill-notes file'
     } finally {
         Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -482,13 +506,43 @@ function Invoke-SelfTest {
         $movedMessages = @($moved.Findings | ForEach-Object { $_.Message })
         Assert-Findings 'scan-moved-notes-old-baseline-path' $movedMessages ''
         # Moved with its relative links updated: the legacy exemption skips
-        # Test-GrillNotes when every ADR in its range is present at baseline.
-        Set-Content -LiteralPath (Join-Path $legacyNotesDir '0015-0017-grill-notes.md') -Value ($legacyNotes -replace 'legacy status row', 'legacy status row updated') -NoNewline
+        # Test-GrillNotes when the normalized content equals the old baseline
+        # and every ADR in its range is present at baseline.
+        Set-Content -LiteralPath (Join-Path $legacyNotesDir '0015-0017-grill-notes.md') -Value ($legacyNotes -replace '\]\(0015-old\.md\)', '](../0015-old.md)') -NoNewline
         $exempt = Invoke-AdrGrillCheck -Root $legacyRoot -Baseline 'HEAD'
         $exemptMessages = @($exempt.Findings | ForEach-Object { $_.Message })
         Assert-Findings 'scan-moved-legacy-notes-exempt' $exemptMessages ''
+        # A substantive modification to a legacy note is validated and fails
+        # the 3-cell legacy format.
+        Set-Content -LiteralPath (Join-Path $legacyNotesDir '0015-0017-grill-notes.md') -Value (($legacyNotes -replace '\]\(0015-old\.md\)', '](../0015-old.md)') -replace 'legacy status row', 'legacy status row updated') -NoNewline
+        $modified = Invoke-AdrGrillCheck -Root $legacyRoot -Baseline 'HEAD'
+        $modifiedMessages = @($modified.Findings | ForEach-Object { $_.Message })
+        Assert-Findings 'scan-moved-legacy-notes-modified-validated' $modifiedMessages 'needs five cells'
     } finally {
         Remove-Item -LiteralPath $legacyRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    $absentRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-adr-grill-absent-' + [guid]::NewGuid().ToString('N'))
+    try {
+        $absentAdrDir = Join-Path $absentRoot 'docs/adr'
+        $absentNotesDir = Join-Path $absentAdrDir 'grill-notes'
+        New-Item -ItemType Directory -Force -Path $absentAdrDir | Out-Null
+        Set-Content -LiteralPath (Join-Path $absentAdrDir '0015-old.md') -Value "# 0015 — Old`n`n## Context" -NoNewline
+        Set-Content -LiteralPath (Join-Path $absentAdrDir '0016-old.md') -Value "# 0016 — Old`n`n## Context" -NoNewline
+        Set-Content -LiteralPath (Join-Path $absentAdrDir '0015-0017-grill-notes.md') -Value $legacyNotes -NoNewline
+        & git -C $absentRoot init -q 2>$null | Out-Null
+        & git -C $absentRoot add -A 2>$null | Out-Null
+        & git -C $absentRoot -c user.name=test -c user.email=test@example.com commit -q -m base 2>$null | Out-Null
+        # Moved with only its relative links updated, but ADR 0017 is absent at
+        # baseline: the legacy exemption does not apply and the note is validated.
+        New-Item -ItemType Directory -Force -Path $absentNotesDir | Out-Null
+        Move-Item -LiteralPath (Join-Path $absentAdrDir '0015-0017-grill-notes.md') -Destination (Join-Path $absentNotesDir '0015-0017-grill-notes.md')
+        Set-Content -LiteralPath (Join-Path $absentNotesDir '0015-0017-grill-notes.md') -Value ($legacyNotes -replace '\]\(0015-old\.md\)', '](../0015-old.md)') -NoNewline
+        $absent = Invoke-AdrGrillCheck -Root $absentRoot -Baseline 'HEAD'
+        $absentMessages = @($absent.Findings | ForEach-Object { $_.Message })
+        Assert-Findings 'scan-moved-legacy-notes-absent-adr-validated' $absentMessages 'needs five cells'
+    } finally {
+        Remove-Item -LiteralPath $absentRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
 
     if ($script:SelfTestFailed -gt 0) {
