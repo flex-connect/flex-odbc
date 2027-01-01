@@ -1,6 +1,7 @@
 use super::*;
 use crate::error::DriverError;
 use crate::odbc::attributes;
+use crate::odbc::ffi::common::guard_with_handle_allow_poisoned;
 use crate::odbc::handles;
 
 use super::super::strings::write_app_wide;
@@ -465,70 +466,76 @@ pub unsafe extern "system" fn SQLFreeStmt(
         SQL_HANDLE_STMT,
         statement_handle,
         || {
-            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(StmtCtx { stmt_id, stmt, dbc }) =
-                    StmtCtx::resolve_connected(statement_handle)
-                else {
-                    return SQL_INVALID_HANDLE;
-                };
-                clear_statement_diags(&stmt);
-                if let Some(return_code) = need_data_gate(&stmt) {
-                    return return_code;
-                }
-                if let Some(return_code) = executing_gate(&stmt) {
-                    return return_code;
-                }
-
-                match option {
-                    SQL_CLOSE => {
-                        // Closing discards any pending streamed outputs without
-                        // write-back, both with and without an open cursor.
-                        stmt.discard_streamed();
-                        // Closing an open cursor releases the sidecar cursor state and
-                        // discards pending results; a later SQLFetch finds no open
-                        // cursor (`HY010`). A prepared statement keeps its query and
-                        // returns to the prepared IRD. With no cursor open the option
-                        // has no effect and sends nothing.
-                        if !stmt.has_open_cursor() {
-                            return SQL_SUCCESS;
-                        }
-                        release_cursor(&stmt, &dbc, dbc.env(), stmt_id)
-                    }
-                    // Unbind the ordinary columns and reset SQL_DESC_COUNT to 0; the
-                    // bookmark record and its binding are kept. With nothing bound this
-                    // still succeeds.
-                    SQL_UNBIND => {
-                        stmt.effective_ard().clear_bindings();
-                        SQL_SUCCESS
-                    }
-                    // Release every parameter binding; with nothing bound this still
-                    // succeeds. `SQL_DESC_COUNT` of the APD returns to 0.
-                    SQL_RESET_PARAMS => {
-                        if let Some(return_code) = streamed_phase_gate(&stmt) {
-                            return return_code;
-                        }
-                        stmt.effective_apd().clear_parameters();
-                        stmt.ipd().clear_parameters();
-                        SQL_SUCCESS
-                    }
-                    SQL_DROP => {
-                        // Release the sidecar statement and invalidate the token.
-                        notify_free_stmt(&stmt);
-                        handles::free(SQL_HANDLE_STMT, statement_handle)
-                    }
-                    _ => {
-                        stmt.diags().set(
-                            SqlState::InvalidAttributeIdentifier,
-                            0,
-                            "Option type out of range",
-                        );
-                        SQL_ERROR
-                    }
-                }
-            })
+            let body = || free_stmt_impl(statement_handle, option);
+            if option == SQL_DROP {
+                guard_with_handle_allow_poisoned(SQL_HANDLE_STMT, statement_handle, body)
+            } else {
+                guard_with_handle(SQL_HANDLE_STMT, statement_handle, body)
+            }
         },
         move || format!("option={option}"),
     )
+}
+
+/// The body of `SQLFreeStmt`, shared by the poisoned-and-unpoisoned guards.
+fn free_stmt_impl(statement_handle: SQLHSTMT, option: SQLUSMALLINT) -> SQLRETURN {
+    let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve_connected(statement_handle) else {
+        return SQL_INVALID_HANDLE;
+    };
+    clear_statement_diags(&stmt);
+    if let Some(return_code) = need_data_gate(&stmt) {
+        return return_code;
+    }
+    if let Some(return_code) = executing_gate(&stmt) {
+        return return_code;
+    }
+
+    match option {
+        SQL_CLOSE => {
+            // Closing discards any pending streamed outputs without
+            // write-back, both with and without an open cursor.
+            stmt.discard_streamed();
+            // Closing an open cursor releases the sidecar cursor state and
+            // discards pending results; a later SQLFetch finds no open
+            // cursor (`HY010`). A prepared statement keeps its query and
+            // returns to the prepared IRD. With no cursor open the option
+            // has no effect and sends nothing.
+            if !stmt.has_open_cursor() {
+                return SQL_SUCCESS;
+            }
+            release_cursor(&stmt, &dbc, dbc.env(), stmt_id)
+        }
+        // Unbind the ordinary columns and reset SQL_DESC_COUNT to 0; the
+        // bookmark record and its binding are kept. With nothing bound this
+        // still succeeds.
+        SQL_UNBIND => {
+            stmt.effective_ard().clear_bindings();
+            SQL_SUCCESS
+        }
+        // Release every parameter binding; with nothing bound this still
+        // succeeds. `SQL_DESC_COUNT` of the APD returns to 0.
+        SQL_RESET_PARAMS => {
+            if let Some(return_code) = streamed_phase_gate(&stmt) {
+                return return_code;
+            }
+            stmt.effective_apd().clear_parameters();
+            stmt.ipd().clear_parameters();
+            SQL_SUCCESS
+        }
+        SQL_DROP => {
+            // Release the sidecar statement and invalidate the token.
+            notify_free_stmt(&stmt);
+            handles::free(SQL_HANDLE_STMT, statement_handle)
+        }
+        _ => {
+            stmt.diags().set(
+                SqlState::InvalidAttributeIdentifier,
+                0,
+                "Option type out of range",
+            );
+            SQL_ERROR
+        }
+    }
 }
 
 // -------------------------------------------------------------------------
@@ -1113,5 +1120,67 @@ unsafe fn get_stmt_attr(
             buffer_length,
             string_length_pointer,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::odbc::ffi::SQLFreeStmt;
+    use crate::odbc::handles;
+    use crate::odbc::*;
+
+    fn poisoned_statement(
+        need_data: bool,
+    ) -> (handles::EnvId, handles::DbcId, handles::StmtId, SQLHSTMT) {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        handles::get_dbc(dbc).expect("dbc").mark_connected();
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        if need_data {
+            statement.begin_data_at_execution(handles::DataAtExecutionState::new(
+                handles::DataAtExecutionTarget::Prepared,
+                Vec::new(),
+                vec![1],
+            ));
+        }
+        statement.poison();
+        let handle = handles::to_handle(stmt.get());
+        (env, dbc, stmt, handle)
+    }
+
+    fn free_connection(env: handles::EnvId, dbc: handles::DbcId) {
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn free_stmt_drop_frees_a_poisoned_statement() {
+        let (env, dbc, stmt, handle) = poisoned_statement(false);
+        // SAFETY: the statement handle is live.
+        assert_eq!(unsafe { SQLFreeStmt(handle, SQL_DROP) }, SQL_SUCCESS);
+        assert!(handles::get_stmt(stmt).is_none());
+        free_connection(env, dbc);
+    }
+
+    #[test]
+    fn free_stmt_drop_frees_a_poisoned_need_data_statement() {
+        let (env, dbc, stmt, handle) = poisoned_statement(true);
+        assert!(
+            !handles::get_stmt(stmt)
+                .expect("stmt")
+                .has_data_at_execution(),
+            "poison clears an active need-data sequence"
+        );
+        // SAFETY: the statement handle is live.
+        assert_eq!(unsafe { SQLFreeStmt(handle, SQL_DROP) }, SQL_SUCCESS);
+        assert!(handles::get_stmt(stmt).is_none());
+        free_connection(env, dbc);
     }
 }

@@ -14,7 +14,7 @@ use crate::sidecar::{CancelOutcome, CancelTarget};
 #[cfg(test)]
 use crate::sync::MutexExt;
 
-use super::common::{DbcCtx, DescCtx, EnvCtx, StmtCtx, guard_with_handle};
+use super::common::{DbcCtx, DescCtx, EnvCtx, StmtCtx, guard_with_handle_allow_poisoned};
 
 /// `SQLCancel`: cancel the statement's in-flight operation.
 ///
@@ -26,7 +26,7 @@ pub unsafe extern "system" fn SQLCancel(statement_handle: SQLHSTMT) -> SQLRETURN
         SQL_HANDLE_STMT,
         statement_handle,
         || {
-            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+            guard_with_handle_allow_poisoned(SQL_HANDLE_STMT, statement_handle, || {
                 cancel_handle_impl(SQL_HANDLE_STMT, statement_handle)
             })
         },
@@ -74,7 +74,7 @@ pub unsafe extern "system" fn SQLCancelHandle(
         handle_type,
         handle,
         || {
-            guard_with_handle(handle_type, handle, || {
+            guard_with_handle_allow_poisoned(handle_type, handle, || {
                 cancel_handle_impl(handle_type, handle)
             })
         },
@@ -1040,6 +1040,39 @@ mod tests {
             );
             assert_eq!(records[0].state_str(), "HY008", "{what} record");
         }
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_STMT, statement_handle),
+            SQL_SUCCESS
+        );
+        free_pair(env, dbc);
+    }
+
+    #[test]
+    fn cancel_succeeds_on_a_poisoned_handle() {
+        let (_key, env, dbc, statement_handle) = host_only_statement();
+        let stmt_id = handles::from_handle(statement_handle).expect("statement handle");
+        let stmt = handles::get_stmt(handles::StmtId::from(stmt_id)).expect("statement");
+        stmt.poison();
+
+        // SAFETY: the statement handle is live and the type matches.
+        assert_eq!(unsafe { SQLCancel(statement_handle) }, SQL_SUCCESS);
+        assert_eq!(
+            unsafe { SQLCancelHandle(SQL_HANDLE_STMT, statement_handle) },
+            SQL_SUCCESS
+        );
+
+        // A poisoned statement with an async operation in flight is still
+        // cancellable: the cancel is out of band and must not be gated.
+        assert!(stmt.begin_async(crate::odbc::async_exec::EntryFunction::SqlExecDirect));
+        // SAFETY: the statement handle is live and the type matches.
+        assert_eq!(unsafe { SQLCancel(statement_handle) }, SQL_SUCCESS);
+        stmt.finish_async(SQL_ERROR);
+
+        let dbc_object = dbc_object(dbc);
+        dbc_object.poison();
+        // SAFETY: the connection handle is live and the type matches.
+        assert_eq!(unsafe { SQLCancelHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
 
         assert_eq!(
             handles::free(SQL_HANDLE_STMT, statement_handle),

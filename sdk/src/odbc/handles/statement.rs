@@ -937,6 +937,7 @@ pub struct Statement {
     /// The statement-level asynchronous operation in flight, if any.
     async_op: Mutex<Option<AsyncOperation>>,
     diags: DiagSink,
+    poisoned: super::PoisonFlag,
 }
 
 /// Which in-flight state an [`InFlightGuard`] wraps.
@@ -1010,6 +1011,7 @@ impl Statement {
             closed_after_execute: AtomicBool::new(false),
             async_op: Mutex::new(None),
             diags: DiagSink::new(),
+            poisoned: super::PoisonFlag::default(),
         }
     }
 
@@ -1070,17 +1072,18 @@ impl Statement {
         AsyncPoll::Done(code)
     }
 
-    /// The connection this statement belongs to.
     pub(crate) fn connection(&self) -> &Arc<Connection> {
         &self.connection
     }
 
-    /// This statement's registry token.
+    pub(super) fn poison_flag(&self) -> &super::PoisonFlag {
+        &self.poisoned
+    }
+
     pub(crate) fn handle(&self) -> StmtId {
         self.handle
     }
 
-    /// The application row descriptor.
     pub fn ard(&self) -> &Arc<Descriptor> {
         &self.ard
     }
@@ -3423,7 +3426,6 @@ mod tests {
     #[test]
     fn bare_cursor_name_case_variants_are_duplicates() {
         let (first, first_id, second, second_id, connection) = connection_with_two_statements();
-
         assert_eq!(
             first.set_cursor_name(&connection, first_id, "CursorCase"),
             crate::odbc::SQL_SUCCESS
@@ -3440,7 +3442,6 @@ mod tests {
     #[test]
     fn identical_quoted_cursor_names_are_duplicates() {
         let (first, first_id, second, second_id, connection) = connection_with_two_statements();
-
         assert_eq!(
             first.set_cursor_name(&connection, first_id, "\"Foo\""),
             crate::odbc::SQL_SUCCESS
@@ -3457,7 +3458,6 @@ mod tests {
     #[test]
     fn quoted_and_bare_cursor_names_are_distinct() {
         let (first, first_id, second, second_id, connection) = connection_with_two_statements();
-
         assert_eq!(
             first.set_cursor_name(&connection, first_id, "\"Foo\""),
             crate::odbc::SQL_SUCCESS

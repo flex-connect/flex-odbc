@@ -27,7 +27,7 @@ use super::env::Environment;
 use super::finish_dbc;
 use super::ids::{DbcId, WireConnId};
 use super::statement::Statement;
-use super::{post_info_error, txn_capable_value};
+use super::{PoisonFlag, post_info_error, txn_capable_value};
 
 pub struct Connection {
     env: Arc<Environment>,
@@ -72,6 +72,9 @@ pub struct Connection {
     /// later connect attempt replaces it.
     identity: Mutex<ConnectionIdentity>,
     diags: DiagSink,
+    /// Whether a caught panic or recovered lock poison made this handle
+    /// unusable (G5-5).
+    poisoned: PoisonFlag,
 }
 
 /// The lifecycle state of a connection handle.
@@ -239,6 +242,7 @@ impl Connection {
             pre_connect_attributes: Mutex::new(Vec::new()),
             identity: Mutex::new(ConnectionIdentity::default()),
             diags: DiagSink::new(),
+            poisoned: PoisonFlag::default(),
         }
     }
 
@@ -436,6 +440,11 @@ impl Connection {
     /// Statements allocated under this connection.
     pub(crate) fn statements(&self) -> &Mutex<HashMap<usize, Weak<Statement>>> {
         &self.statements
+    }
+
+    /// The poison flag for this connection.
+    pub(super) fn poison_flag(&self) -> &PoisonFlag {
+        &self.poisoned
     }
 
     /// Record a statement id whose `free_stmt` teardown notice failed and
