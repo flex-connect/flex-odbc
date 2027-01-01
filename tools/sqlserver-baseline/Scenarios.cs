@@ -96,7 +96,7 @@ internal static partial class Scenarios
     // column. The ODBC escape literals ({d '...'}, {t '...'}) capture as
     // SQL_TYPE_TIMESTAMP (93) on this driver, which would not exercise the
     // date/time source families; the ANSI form passes through the host
-    // normalizer unchanged (docs/sidecar-guide.md §5b).
+    // normalizer unchanged (docs/developer/sidecar-guide.md §5b).
     private const string SelectDateValue =
         "select cast('2023-01-15' as date) as d";
     private const string SelectTimeValue =

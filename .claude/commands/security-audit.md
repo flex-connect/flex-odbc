@@ -5,7 +5,7 @@ description: Run the security audit. Usage: /security-audit [base commit]
 Run the `security-audit` skill exactly as written in
 `.claude/skills/security-audit/SKILL.md`. It is read-only for source and
 policy: it re-reviews every dismissed CodeQL alert against the policy, the
-dismissal comment, and the code, and it checks `docs/security-review.md`
+dismissal comment, and the code, and it checks `docs/developer/security-review.md`
 against the implementation and tests in both directions.
 
 Argument: `$ARGUMENTS` (the base commit; default `origin/main`).

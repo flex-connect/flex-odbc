@@ -11,7 +11,7 @@ The repository serves two audiences:
 
 flex-odbc does not ship an end-user driver of its own. The samples are reference sidecars and starting points; each driver built on flex-odbc owns its own installation, configuration, and end-user documentation.
 
-The repository is developed with a queue-driven multi-agent workflow. The operating model — roles, boundaries, allowed and denied actions, blocked-task recovery, and the validation checklist — is in [docs/ai-assisted-development.md](./docs/ai-assisted-development.md).
+The repository is developed with a queue-driven multi-agent workflow. The operating model — roles, boundaries, allowed and denied actions, blocked-task recovery, and the validation checklist — is in [docs/developer/ai-assisted-development.md](./docs/developer/ai-assisted-development.md).
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Rust](https://img.shields.io/badge/Rust-stable-orange.svg)](https://www.rust-lang.org/)
@@ -164,7 +164,7 @@ guide; each driver built on flex-odbc owns its own user documentation.
 - [BUILD.md](./BUILD.md) — prerequisites, building the driver, and running the tests.
 - [DEVELOPMENT.md](./DEVELOPMENT.md) — repository layout, layers, and test strategy.
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — branch/PR process and code style.
-- [docs/ai-assisted-development.md](./docs/ai-assisted-development.md) — the agentic development workflow: roles, queue, boundaries, and blocked-task recovery.
+- [docs/developer/ai-assisted-development.md](./docs/developer/ai-assisted-development.md) — the agentic development workflow: roles, queue, boundaries, and blocked-task recovery.
 - [docs/adr/](./docs/adr/) — architecture decisions.
 - [docs/developer/phases.md](./docs/developer/phases.md) — phase history and delivery labels; decisions D1–D21 are in [ADR 0045](./docs/adr/0045-development-decisions.md).
 

@@ -88,7 +88,7 @@ neutrality if proto files moved; and the ODBC reference for disputed
 behavior.
 When the diff touches the FFI boundary, authentication, TLS, token handling,
 diagnostics, configuration or registry parsing, samples, or dependencies,
-read docs/security-review.md and apply its five-point reviewer checklist: no
+read docs/developer/security-review.md and apply its five-point reviewer checklist: no
 secrets in logs, SQLSTATE text, or error strings; zeroize on token paths; TLS
 verification never disabled; validate lengths before allocating or reading;
 registry and configuration values untrusted. Report a security finding as its

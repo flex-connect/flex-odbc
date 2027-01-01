@@ -58,7 +58,7 @@ Also record explicitly:
   driver-defined.
 - The documented deviations already recorded in
   `docs/audits/compliance/agreed-findings.md`, `docs/tracking/items/`,
-  `docs/spec-precedence-audit.md`, and `docs/conformance-matrix.md`.
+  `docs/archive/spec-precedence-audit.md`, and `docs/developer/conformance-matrix.md`.
 - The test and capture inventory: which entrypoints have a baseline replay,
   which have only a unit test, and which have none.
 

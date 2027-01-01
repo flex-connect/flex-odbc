@@ -39,7 +39,7 @@ Working on the flex-odbc repository itself:
 - [DEVELOPMENT.md](../DEVELOPMENT.md) — repository layout, layers, and test
   strategy.
 - [CONTRIBUTING.md](../CONTRIBUTING.md) — branch/PR process and code style.
-- [ai-assisted-development.md](./ai-assisted-development.md) — the agentic
+- [developer/ai-assisted-development.md](./developer/ai-assisted-development.md) — the agentic
   development workflow: roles, queue, boundaries, and blocked-task recovery.
 - [developer/phases.md](./developer/phases.md) — phase history and delivery
   labels; [developer/agent-briefs.md](./developer/agent-briefs.md) — agent
@@ -47,8 +47,12 @@ Working on the flex-odbc repository itself:
   — per-entrypoint checklist; decisions D1–D21 are in
   [adr/0045-development-decisions.md](./adr/0045-development-decisions.md).
 - [tracking/README.md](./tracking/README.md) — tracking item store and generated view.
-- [queue-lanes.md](./queue-lanes.md) — task queue lanes and control.
-- [strategic-direction.md](./strategic-direction.md) — next bets and data-source
+- [developer/queue-lanes.md](./developer/queue-lanes.md) — task queue lanes and control.
+- [developer/queue-progress.md](./developer/queue-progress.md) — queue progress
+  event contract.
+- [developer/security-review.md](./developer/security-review.md) — reviewer
+  security checklist.
+- [developer/strategic-direction.md](./developer/strategic-direction.md) — next bets and data-source
   gap analysis.
 - [adr/](./adr/) — architecture decisions (historical records).
 - [test-specs/README.md](./test-specs/README.md) — frozen per-function test
@@ -65,13 +69,17 @@ Every `docs/` subfolder and its purpose; the full repository folder map is in
 - [audits/](./audits/) — cumulative audit ledgers, one per domain; see
   [audits/README.md](./audits/README.md).
 - [assets/](./assets/) — diagram assets used by docs.
-- [archive/](./archive/) — archived historical docs, including the old
-  deferred store (`archive/deferred/`), the archived roadmap
-  (`archive/roadmap.md`), and the archived gRPC runtime spike
-  (`archive/grpc-runtime-spike.md`); the canonical store is `tracking/`.
-- [developer/](./developer/) — sidecar implementer guides: sidecar guide,
+- [archive/](./archive/) — archived historical docs: the old deferred store
+  (`archive/deferred/`), the archived roadmap (`archive/roadmap.md`), the gRPC
+  runtime spike (`archive/grpc-runtime-spike.md`), the review playbook
+  (`archive/complete_review_playbook.md`), the spec-precedence audit
+  (`archive/spec-precedence-audit.md`), and historical plans
+  (`archive/ipc-spine-fixes-plan.md`, `archive/odbcinst-config-plan.md`,
+  `archive/setup-dialog-plan.md`); the canonical store is `tracking/`.
+- [developer/](./developer/) — sidecar implementer guides (sidecar guide,
   conformance and conversion matrices, ODBC support, gRPC deployment, demos,
-  and static analysis.
+  static analysis) and workflow/process guides (ai-assisted development,
+  queue lanes, queue progress, security review, strategic direction).
 - `<domain>/` (`architecture/`, `ci/`, `compliance/`, `concurrency/`,
   `design-patterns/`, `ffi/`, `memory/`, `performance/`, `security/`,
   `testing/`, `wire/`, `workflow/`) — git-ignored audit snapshots
@@ -83,16 +91,5 @@ Every `docs/` subfolder and its purpose; the full repository folder map is in
   (`items/<YYYY-MM>/<id>.md`) and generated `items.csv`; see
   [tracking/README.md](./tracking/README.md).
 
-Other top-level docs files: [complete_review_playbook.md](./complete_review_playbook.md)
-(review prompt playbook), [queue-progress.md](./queue-progress.md) (queue
-progress event contract), [security-review.md](./security-review.md) (reviewer
-security checklist), [spec-precedence-audit.md](./spec-precedence-audit.md)
-(capture-over-reference decisions), and historical plans
-(`ipc-spine-fixes-plan.md`, `odbcinst-config-plan.md`,
-`setup-dialog-plan.md`).
-
-The old top-level paths (`docs/odbc-support.md`, `docs/grpc-deployment.md`,
-`docs/java-power-bi-demo.md`, `docs/power-bi-connector-oauth-discovery.md`,
-`docs/sidecar-guide.md`, `docs/conformance-matrix.md`,
-`docs/conversion-matrix.md`, `docs/roadmap.md`, and `docs/deferred.md`) remain
-as short pointer stubs to the new paths.
+The remaining top-level pointer stubs are [docs/roadmap.md](./roadmap.md) and
+[docs/deferred.md](./deferred.md).

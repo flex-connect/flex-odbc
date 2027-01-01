@@ -41,4 +41,4 @@ For unattended or overnight work, the user runs
 `.\scripts\queue-runner.ps1 -QueueNumber <lane> -QueuePath '<absolute queue path>'`
 in a separate terminal (or a second session); that loop survives this session
 ending. Do not launch it as a background tool job from here. A lane runs in
-`.worktrees\lane<lane>`; see `docs/queue-lanes.md`.
+`.worktrees\lane<lane>`; see `docs/developer/queue-lanes.md`.

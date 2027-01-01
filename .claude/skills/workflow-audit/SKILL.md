@@ -6,8 +6,8 @@ description: Run the three-stage workflow audit; save docs/audits/workflow/agree
 # Workflow audit
 
 The workflow has two contracts: the human-facing documents
-(`docs/ai-assisted-development.md`, `docs/queue-lanes.md`,
-`docs/queue-progress.md`, `CLAUDE.md`, and the agent definitions) and the queue
+(`docs/developer/ai-assisted-development.md`, `docs/developer/queue-lanes.md`,
+`docs/developer/queue-progress.md`, `CLAUDE.md`, and the agent definitions) and the queue
 code plus its self-tests (`scripts/queue-runner.ps1`,
 `scripts/queue-control.ps1`, `scripts/queue-proposer.ps1`). The audit checks
 both directions: every documented rule, boundary, and invariant must have an
@@ -46,7 +46,7 @@ candidates belong in the review.
 
 > Read `docs/workflow/workflow-map.md`, verify findings in code, and write
 > `docs/workflow/workflow-review.md`. Find drift in both directions, verify
-> every invariant in `docs/ai-assisted-development.md` §10 and every role
+> every invariant in `docs/developer/ai-assisted-development.md` §10 and every role
 > boundary in §4.1, check the triage table, budgets, refusal conditions, log
 > format, and status mapping, and cite exact file:line. Also re-verify every
 > prior finding recorded in `docs/audits/workflow/agreed-findings.md` and report its

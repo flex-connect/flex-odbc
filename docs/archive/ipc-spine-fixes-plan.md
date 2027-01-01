@@ -1,6 +1,11 @@
+> **Archived 2026-12-31.** Historical plan for F1/F2, superseded by
+> [ADR 0002](../adr/0002-ipc-concurrency-cancellation.md) decisions 2 and 3
+> and [ADR 0007](../adr/0007-grpc-transport.md). This file keeps the original
+> plan record.
+
 # IPC spine fixes: F1 (bounded write) and F2 (terminate liveness)
 
-Status: in progress (2026-12-05). Source: `docs/architecture/agreed-findings.md`
+Status: in progress (2026-12-05). Source: `docs/audits/architecture/agreed-findings.md`
 F1 and F2. Contract: ADR 0002 decisions 2 and 3.
 
 ## F1 — the request deadline must cover the frame write
@@ -71,7 +76,7 @@ existing direct-child reaping test.
   F2.
 - Docs: ADR 0002 decision 2 and `.claude/rules/wire-protocol.md` drop the
   "a blocked write has no deadline" limitation; `docs/deferred.md` removes the
-  matching note; `docs/architecture/agreed-findings.md` marks F1/F2 resolved
+  matching note; `docs/audits/architecture/agreed-findings.md` marks F1/F2 resolved
   when merged.
 
 ## Out of scope

@@ -1,3 +1,7 @@
+> **Archived 2026-12-31.** Superseded by the per-domain audit skills
+> (`.claude/skills/*-audit/SKILL.md`). This file keeps the original review
+> prompt playbook as historical record.
+
 # `flex-odbc` Complete Review Prompt Playbook
 
 Run these prompts **one perspective at a time** in separate sessions (or sequential turns after clearing/compacting context) against `https://github.com/flex-connect/flex-odbc`. Keeping each pass focused produces sharper findings than bundling everything into a single prompt.

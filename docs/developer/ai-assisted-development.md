@@ -96,7 +96,7 @@ not touching CODEOWNERS paths).
 | `task-pr-watcher` (architect-dispatched) | Polls a submitted PR read-only — check states, mergeability, conflicts — and reports a strict JSON state to the architect. It never edits, pushes, or merges. | No |
 | `adr-griller` (architect-dispatched) | One independent read-only reviewer in an ADR grill, assigned one lens (`reference`, `code-impact`, or `adversarial`). Returns numbered challenges with evidence, then concedes or defends in one counter-round. It never edits, commits, pushes, or merges. | No |
 | `architecture-cartographer` / `architecture-evaluator` | Periodic architecture audit: inventory the code, evaluate anti-patterns, reconcile into one tracked findings file. | No |
-| `security-cartographer` / `security-evaluator` | Periodic security audit: re-review every dismissed CodeQL alert against the policy and the code, check `docs/security-review.md` against the implementation and tests in both directions, and reconcile into `docs/audits/security/agreed-findings.md`. Read-only for source and policy. | No |
+| `security-cartographer` / `security-evaluator` | Periodic security audit: re-review every dismissed CodeQL alert against the policy and the code, check `docs/developer/security-review.md` against the implementation and tests in both directions, and reconcile into `docs/audits/security/agreed-findings.md`. Read-only for source and policy. | No |
 | `workflow-cartographer` / `workflow-evaluator` | Periodic workflow audit: map every documented role, boundary, invariant, rule, stage, status, and log mapping to code and a self-test, find drift in both directions between this guide and the queue code, and reconcile into the cumulative ledger `docs/audits/workflow/agreed-findings.md`. Read-only for source, tests, specs, baselines, configuration, and queue state. | No |
 | `memory-cartographer` / `memory-evaluator` | Periodic memory audit: map every handle, FFI, transport, result-buffer, conversion, and static allocation to its owner, release paths, and bound; evaluate leaks, unbounded growth, and high-water with one proof status per finding; reconcile into the cumulative ledger `docs/audits/memory/agreed-findings.md`. Read-only for source; measurement is queued, never run. | No |
 | `performance-cartographer` / `performance-evaluator` | Periodic performance audit: map the hot paths and the benchmark protocol, measure report-only with `flex-odbc-perf`, and record only numbers a reproducible machine-tagged run supports. The evaluator is the narrow exception to the read-only audit rule: its only non-read commands are the declared benchmark runs, which write `.local/perf/*.json`; it never edits code or a baseline. | No |
@@ -212,7 +212,7 @@ of the listed prefixes is non-risky and must not spawn
 | `proto/`, `crates/` | wire protocol and server |
 | scripts/queue-, `scripts/gate.ps1`, scripts/test | queue, gate, and test tooling |
 | `scripts/check-fixture-freeze.ps1`, `scripts/check-secrets.ps1`, `scripts/check-risky-diff.ps1` | fixture, secret, and risky-diff guards |
-| `.claude/`, `CLAUDE.md`, `docs/agent-changes/`, `docs/security-review.md` | agent rulebook and security policy |
+| `.claude/`, `CLAUDE.md`, `docs/agent-changes/`, `docs/developer/security-review.md` | agent rulebook and security policy |
 | `.github/workflows/`, `.github/CODEOWNERS` | CI and merge policy |
 | `test-data/expected/`, `tools/sqlserver-baseline/` | baselines and fixture |
 | `deny.toml`, `Cargo.toml`, `Cargo.lock`, `sdk/Cargo.toml`, `setup/Cargo.toml`, `test-harness/Cargo.toml` | supply chain |
@@ -303,7 +303,7 @@ out-of-band PR, use `gh pr merge --squash --delete-branch`; never `--merge` or
 `--rebase`. A human merges PRs that touch CODEOWNERS paths; the runner
 still auto-merges everything else (queued tasks not touching CODEOWNERS paths).
 
-![Agent pipeline: human → queue → runner → model agents → CI](assets/agent-pipeline.svg)
+![Agent pipeline: human → queue → runner → model agents → CI](../assets/agent-pipeline.svg)
 
 Solid arrows are dispatch and forward progress; dotted arrows are
 communication and feedback. The runner connects to the model-agent group as a
@@ -346,7 +346,7 @@ the function PR.
 | Human operator | Anything, including `.claude/**`, settings, and policy | Anything | Yes | All `queue-control` commands | Nothing except changing a documented invariant without an ADR |
 | Runner | No code edits | `git`, `gh`, the gate, the test tiers | **Yes — the only actor under the task queue** | **Yes — the only actor** | Editing task code or bypassing the gate |
 | `task-architect` | Task branch code, tests, and docs | Tests, `gate.ps1`, `task-tester`/`task-coder`/`task-reviewer`/`task-triage`/`task-pr-watcher`, `second-family-reviewer` (once the operator-applied draft `docs/agent-changes/second-family-reviewer.md` is applied), and (for an ADR task) `adr-griller` | No | `queue-control -Checkpoint` only, per the brief | Push, PR, merge, specs/baselines, `.claude/**`; direct repair outside `scripts/`, `docs/`, and configuration (`sdk/`, `proto/`, the mock, and `samples/` go to `task-coder`) |
-| `task-triage` | Task branch code and tests, then commit | Narrow tests; no full gate (the runner gates) | No | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol, `docs/security-review.md` (CodeQL dismissal policy), `scripts/` outside the task's declared `touches`, and driver, mock, or sample code (mechanical/tooling diagnosis only) |
+| `task-triage` | Task branch code and tests, then commit | Narrow tests; no full gate (the runner gates) | No | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol, `docs/developer/security-review.md` (CodeQL dismissal policy), `scripts/` outside the task's declared `touches`, and driver, mock, or sample code (mechanical/tooling diagnosis only) |
 | `queue-repair` | Task branch code and tests in the monitor's scratch worktree, then commit | Tests and `gate.ps1` | No (the monitor updates the branch and unblocks) | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol, `.github/workflows/`, and killing processes |
 | `task-coder` (delivery repair) | Merge resolution; at most one fix commit on top | Resolve merge, `cargo fmt`, targeted `cargo check` | No (the runner pushes) | No | Amending a reviewed commit, substantive fixes, specs/baselines, `.claude/**` |
 | `task-pr-watcher` | Nothing (read-only) | No shell; the architect runs `scripts/pr-state.ps1` and passes the JSON | No | No | Any write, push, PR, or merge |
@@ -532,7 +532,7 @@ and attempt logs use a log4j-style line, `<HH:mm:ss> <actor (padded)>: <status>
 is padded and the status (`start`, `done`, `fix`, `pr`, `merged`, `total`, ...)
 sits immediately before the message. `runner: total` closes each attempt. The
 event slugs in the task record are unchanged; the runner maps them to the
-actor/status labels. See `docs/queue-progress.md` for the full mapping.
+actor/status labels. See `docs/developer/queue-progress.md` for the full mapping.
 
 ## 7. Running the workflow
 
@@ -761,7 +761,7 @@ This guide is a contract, not a snapshot. The code and its self-tests are the
 authority; when they disagree with this page, fix the page in the same change.
 The checklist below is how a reviewer checks that the workflow has not drifted.
 The workflow-audit skill applies that checklist mechanically and records drift
-in the cumulative ledger [docs/audits/workflow/agreed-findings.md](./audits/workflow/agreed-findings.md).
+in the cumulative ledger [docs/audits/workflow/agreed-findings.md](../audits/workflow/agreed-findings.md).
 
 ### 10.1 Invariants
 
@@ -826,20 +826,20 @@ Run these before merging a workflow change; all must exit 0.
 
 | Concept | Code | Self-tests | User-facing doc |
 |---|---|---|---|
-| Claims, lanes, delivery, merge | `scripts/queue-runner.ps1` (entry point) plus `scripts/queue-runner/` submodules (`queue-store.ps1`, `task-state.ps1`, `claude-invoke.ps1`, `lane-loop.ps1`, `delivery.ps1`, `triage.ps1`, `briefs.ps1`, `progress.ps1`, `selftest.ps1`) | `-SelfTestLaneWorktree`, `-SelfTestCheckWait`, `-SelfTestRepair`, `-SelfTestSplit` | `docs/queue-lanes.md` |
-| Locked queue mutations | `scripts/queue-control.ps1`, `Enter-QueueLock` | `queue-control.ps1 -SelfTest` | `docs/queue-lanes.md` locking contract |
-| Blocked-task recovery (`task-triage`, `task-architect`) | `Invoke-TriageTask`, `Build-TriageBrief`, `Build-ArchitectRecoveryBrief`, `Get-TriageOperatorSettlement`, `Test-TriageChildAborted`, `Invoke-TriageVerdict`, `Invoke-TriageFixVerdict`, `Invoke-ArchitectRepairRoute`, `Invoke-TriageFixGate`, `Get-TriageGatePlan`, `Format-TriageFixRefusalDetail` | `-SelfTestTriage` (`triage-brief-agent`, `triage-repair-brief-agent`, `triage-abandoned-verdict`, `triage-operator-settlement`, `triage-child-abort`), `-SelfTestTooling` (`triage-gate-scope`, `triage-gate-refusal-detail`) | `docs/queue-lanes.md` triage section |
-| Failure fingerprints and identical guard | `Get-CiFailureFingerprint`, `Get-IdenticalDeliveryBlock` | `-SelfTestTooling` | `docs/queue-progress.md` |
-| Repair budget and substantive guard | `Get-ArchitectRepairRefusal`, `Invoke-ArchitectRepairRoute` | `-SelfTestTooling` (`followup-repair-route`) | `docs/queue-lanes.md` |
-| PR follow-up (`task-architect`, `task-pr-watcher`) | `Invoke-ArchitectPrFollowUp`, `Build-ArchitectPrFollowUpBrief`, `ConvertFrom-PrFollowUpVerdict`, `Invoke-ArchitectRepairRoute` | `-SelfTestTriage` (`pr-followup-parsing`), `-SelfTestTooling` (`followup-repair-route`) | `docs/queue-lanes.md` delivery section |
-| Conflict and combined replay (`task-architect` starts `task-coder` delivery repair) | `Invoke-ArchitectConflictRepair`, `Build-ArchitectConflictRepairBrief`, `Get-CombinedReplayFixRefusal` | `-SelfTestRepair` (`repair-brief-agent`), `-SelfTestTooling` | `docs/queue-lanes.md` |
-| `.claude/` guard | `Get-SensitiveDeliverableReason`, pre-claim guard | `-SelfTestTooling`, `queue-control.ps1 -SelfTest` | `docs/queue-lanes.md` |
-| Security policy, dismissed CodeQL alerts, and the cumulative security ledger | `Get-CodeQlAlertLocationClass`, `Get-CodeQlDismissalDecision`, `Invoke-CodeQlAlertDismissal`, `scripts/codeql-alerts.ps1` | `-SelfTestTooling` (`delivery-codeql-dismissal`), `check-audit-deliverable.ps1 -Prefix S -SelfTest` | `docs/security-review.md`, `docs/queue-lanes.md` CodeQL section, `docs/audits/security/agreed-findings.md` |
+| Claims, lanes, delivery, merge | `scripts/queue-runner.ps1` (entry point) plus `scripts/queue-runner/` submodules (`queue-store.ps1`, `task-state.ps1`, `claude-invoke.ps1`, `lane-loop.ps1`, `delivery.ps1`, `triage.ps1`, `briefs.ps1`, `progress.ps1`, `selftest.ps1`) | `-SelfTestLaneWorktree`, `-SelfTestCheckWait`, `-SelfTestRepair`, `-SelfTestSplit` | `docs/developer/queue-lanes.md` |
+| Locked queue mutations | `scripts/queue-control.ps1`, `Enter-QueueLock` | `queue-control.ps1 -SelfTest` | `docs/developer/queue-lanes.md` locking contract |
+| Blocked-task recovery (`task-triage`, `task-architect`) | `Invoke-TriageTask`, `Build-TriageBrief`, `Build-ArchitectRecoveryBrief`, `Get-TriageOperatorSettlement`, `Test-TriageChildAborted`, `Invoke-TriageVerdict`, `Invoke-TriageFixVerdict`, `Invoke-ArchitectRepairRoute`, `Invoke-TriageFixGate`, `Get-TriageGatePlan`, `Format-TriageFixRefusalDetail` | `-SelfTestTriage` (`triage-brief-agent`, `triage-repair-brief-agent`, `triage-abandoned-verdict`, `triage-operator-settlement`, `triage-child-abort`), `-SelfTestTooling` (`triage-gate-scope`, `triage-gate-refusal-detail`) | `docs/developer/queue-lanes.md` triage section |
+| Failure fingerprints and identical guard | `Get-CiFailureFingerprint`, `Get-IdenticalDeliveryBlock` | `-SelfTestTooling` | `docs/developer/queue-progress.md` |
+| Repair budget and substantive guard | `Get-ArchitectRepairRefusal`, `Invoke-ArchitectRepairRoute` | `-SelfTestTooling` (`followup-repair-route`) | `docs/developer/queue-lanes.md` |
+| PR follow-up (`task-architect`, `task-pr-watcher`) | `Invoke-ArchitectPrFollowUp`, `Build-ArchitectPrFollowUpBrief`, `ConvertFrom-PrFollowUpVerdict`, `Invoke-ArchitectRepairRoute` | `-SelfTestTriage` (`pr-followup-parsing`), `-SelfTestTooling` (`followup-repair-route`) | `docs/developer/queue-lanes.md` delivery section |
+| Conflict and combined replay (`task-architect` starts `task-coder` delivery repair) | `Invoke-ArchitectConflictRepair`, `Build-ArchitectConflictRepairBrief`, `Get-CombinedReplayFixRefusal` | `-SelfTestRepair` (`repair-brief-agent`), `-SelfTestTooling` | `docs/developer/queue-lanes.md` |
+| `.claude/` guard | `Get-SensitiveDeliverableReason`, pre-claim guard | `-SelfTestTooling`, `queue-control.ps1 -SelfTest` | `docs/developer/queue-lanes.md` |
+| Security policy, dismissed CodeQL alerts, and the cumulative security ledger | `Get-CodeQlAlertLocationClass`, `Get-CodeQlDismissalDecision`, `Invoke-CodeQlAlertDismissal`, `scripts/codeql-alerts.ps1` | `-SelfTestTooling` (`delivery-codeql-dismissal`), `check-audit-deliverable.ps1 -Prefix S -SelfTest` | `docs/developer/security-review.md`, `docs/developer/queue-lanes.md` CodeQL section, `docs/audits/security/agreed-findings.md` |
 | Agent role boundaries | `.claude/agents/*`, runner briefs (direct repair limited to `scripts/`, `docs/`, and configuration; driver, mock, and sample code go to `task-coder`) | `-SelfTestTriage` (`triage-brief-agent`, `triage-repair-brief-agent`) | this guide, section 4.1 |
-| Workflow audit (docs to code and code to docs) | the functions in the rows above, plus `Format-LogLine`, `Get-EventLogFields`, `Get-ArchitectBlockReason`, `Add-QueueTaskRecord`, `Get-SafeTaskLogId` | `-SelfTestTooling`, `-SelfTestTriage`, `-SelfTestRepair`, `-SelfTestCheckWait`, `queue-control.ps1 -SelfTest`, `check-audit-deliverable.ps1 -Prefix W -SelfTest` | `docs/audits/workflow/agreed-findings.md`, `docs/queue-lanes.md`, `docs/queue-progress.md`, this guide |
+| Workflow audit (docs to code and code to docs) | the functions in the rows above, plus `Format-LogLine`, `Get-EventLogFields`, `Get-ArchitectBlockReason`, `Add-QueueTaskRecord`, `Get-SafeTaskLogId` | `-SelfTestTooling`, `-SelfTestTriage`, `-SelfTestRepair`, `-SelfTestCheckWait`, `queue-control.ps1 -SelfTest`, `check-audit-deliverable.ps1 -Prefix W -SelfTest` | `docs/audits/workflow/agreed-findings.md`, `docs/developer/queue-lanes.md`, `docs/developer/queue-progress.md`, this guide |
 | Performance audit (hot paths, benchmark protocol, and the cumulative ledger) | `tools/perf`, `scripts/perf.ps1`, `scripts/audit.ps1 -Kind performance` | `cargo test -p flex-odbc-perf`, `check-audit-deliverable.ps1 -Prefix P -SelfTest` | `docs/audits/performance/agreed-findings.md`, `DEVELOPMENT.md` performance benchmark section, ADR 0016 |
 | Memory audit (ownership, release paths, bounds, high-water) | `scripts/audit.ps1 -Kind memory`, `.claude/skills/memory-audit`, `memory-cartographer`, `memory-evaluator` | `check-audit-deliverable.ps1 -Prefix M -SelfTest`, `audit.ps1 -Kind memory -WhatIf` | `docs/audits/memory/agreed-findings.md`, `docs/agent-changes/memory-audit-tool.md`, `docs/memory/memory-map.md` (ignored snapshot) |
-| Backlog audit (grooming, verdicts, Priority/Effort) | `scripts/backlog-audit.ps1`, `scripts/audit.ps1 -Kind backlog`, `.claude/skills/backlog-audit`, `backlog-cartographer`, `backlog-evaluator`, `tools/backlog-dashboard/backlog_scan.py`, `scripts/update-tracking.ps1`, `scripts/check-tracking.ps1` | `check-tracking.ps1 -SelfTest`, `backlog_scan.py --self-test`, `backlog-audit.ps1 -WhatIf` | `docs/tracking/README.md`, `docs/tracking/items/`, `docs/queue-lanes.md` backlog audit section |
+| Backlog audit (grooming, verdicts, Priority/Effort) | `scripts/backlog-audit.ps1`, `scripts/audit.ps1 -Kind backlog`, `.claude/skills/backlog-audit`, `backlog-cartographer`, `backlog-evaluator`, `tools/backlog-dashboard/backlog_scan.py`, `scripts/update-tracking.ps1`, `scripts/check-tracking.ps1` | `check-tracking.ps1 -SelfTest`, `backlog_scan.py --self-test`, `backlog-audit.ps1 -WhatIf` | `docs/tracking/README.md`, `docs/tracking/items/`, `docs/developer/queue-lanes.md` backlog audit section |
 | Compliance audit (ODBC 3.5 and diagnostics) | `scripts/audit.ps1 -Kind compliance`, `.claude/skills/compliance-audit`, `compliance-cartographer`, `compliance-evaluator` | `check-audit-deliverable.ps1 -Prefix C -SelfTest`, `audit.ps1 -Kind compliance -WhatIf` | `docs/audits/compliance/agreed-findings.md`, `docs/compliance/compliance-map.md` (ignored snapshot) |
 | FFI, ABI, and panic-safety audit | `scripts/audit.ps1 -Kind ffi`, `.claude/skills/ffi-audit`, `ffi-cartographer`, `ffi-evaluator` | `check-audit-deliverable.ps1 -Prefix A -SelfTest`, `audit.ps1 -Kind ffi -WhatIf` | `docs/audits/ffi/agreed-findings.md`, `docs/ffi/ffi-map.md` (ignored snapshot) |
 | Design-patterns audit (module-level design) | `scripts/audit.ps1 -Kind design-patterns`, `.claude/skills/design-patterns-audit`, `design-patterns-cartographer`, `design-patterns-evaluator` | `check-audit-deliverable.ps1 -Prefix DP -SelfTest`, `audit.ps1 -Kind design-patterns -WhatIf` | `docs/audits/design-patterns/agreed-findings.md`, `docs/design-patterns/design-patterns-map.md` (ignored snapshot) |
@@ -848,10 +848,10 @@ Run these before merging a workflow change; all must exit 0.
 | Wire-protocol audit (compatibility, capabilities, parity) | `scripts/audit.ps1 -Kind wire-protocol`, `.claude/skills/wire-protocol-audit`, `wire-protocol-cartographer`, `wire-protocol-evaluator` | `check-audit-deliverable.ps1 -Prefix V -SelfTest`, `audit.ps1 -Kind wire-protocol -WhatIf` | `docs/audits/wire/agreed-findings.md`, `docs/wire/wire-map.md` (ignored snapshot) |
 | ADR grill (draft, three lenses, one counter-round, notes) | `.claude/skills/adr-grill/SKILL.md`, `.claude/agents/adr-griller.md`, `.claude/rules/adr-process.md`, `scripts/check-adr-grill.ps1` | `check-adr-grill.ps1 -SelfTest` | `docs/adr/0015-0017-grill-notes.md`, this guide section 5.2 |
 | Repo hygiene checks (secrets, export surface, Rust line budget, agent docs, code owners) | `scripts/check-secrets.ps1`, `scripts/check-docs-export-surface.ps1`, `scripts/check-rs-line-budget.ps1`, `scripts/check-agent-docs.ps1`, `.github/CODEOWNERS` | `.\scripts\check-secrets.ps1 -SelfTest`, `.\scripts\check-docs-export-surface.ps1 -SelfTest`, `.\scripts\check-rs-line-budget.ps1 -SelfTest`, `.\scripts\check-agent-docs.ps1 -SelfTest` | `docs/developer/conformance-matrix.md`, this guide section 8 |
-| Fixture freeze | `scripts/check-fixture-freeze.ps1` | `check-fixture-freeze.ps1 -SelfTest` | `docs/queue-lanes.md` fixture freeze section |
-| Reviewer tree check | `Test-ReviewerTreeUnchanged`, `Test-FixtureFreezeForTask` | `-SelfTestFixtureFreeze` | `docs/queue-lanes.md` fixture freeze section |
-| PR state | `scripts/pr-state.ps1` | `pr-state.ps1 -SelfTest` | `docs/queue-lanes.md` PR state helper |
-| Script self-tests and analyzer | `.github/workflows/ci.yml` `queue_runner_selftest` and `scripts_selftest`, `scripts/PSScriptAnalyzerSettings.psd1` | `queue_runner_selftest` and `scripts_selftest` jobs, `queue-proposer.ps1 -SelfTest`, `test.ps1 -SelfTestJobTimeout` | `docs/queue-lanes.md` script self-tests |
+| Fixture freeze | `scripts/check-fixture-freeze.ps1` | `check-fixture-freeze.ps1 -SelfTest` | `docs/developer/queue-lanes.md` fixture freeze section |
+| Reviewer tree check | `Test-ReviewerTreeUnchanged`, `Test-FixtureFreezeForTask` | `-SelfTestFixtureFreeze` | `docs/developer/queue-lanes.md` fixture freeze section |
+| PR state | `scripts/pr-state.ps1` | `pr-state.ps1 -SelfTest` | `docs/developer/queue-lanes.md` PR state helper |
+| Script self-tests and analyzer | `.github/workflows/ci.yml` `queue_runner_selftest` and `scripts_selftest`, `scripts/PSScriptAnalyzerSettings.psd1` | `queue_runner_selftest` and `scripts_selftest` jobs, `queue-proposer.ps1 -SelfTest`, `test.ps1 -SelfTestJobTimeout` | `docs/developer/queue-lanes.md` script self-tests |
 
 ### 10.4 Change checklist
 
@@ -861,7 +861,7 @@ Run these before merging a workflow change; all must exit 0.
       merge; a human merges PRs that touch CODEOWNERS paths; the runner still
       auto-merges everything else (queued tasks not touching CODEOWNERS paths).
 - [ ] Add or update a self-test for the new behavior, including a negative case.
-- [ ] Update `docs/queue-lanes.md`, `docs/queue-progress.md`, the agent file
+- [ ] Update `docs/developer/queue-lanes.md`, `docs/developer/queue-progress.md`, the agent file
       and runner brief if a role's write scope changed, and this guide's
       diagram or boundary table.
 - [ ] A new ADR carries a `Grill:` line; a required grill has its notes and
@@ -947,7 +947,7 @@ done.
     into a lane; apply the file, gate it, checkpoint `reviewed`, and mark it
     done.
 13. When you change the workflow, change the code, its self-test,
-    `docs/queue-lanes.md`/`docs/queue-progress.md`, and this guide in the same
+    `docs/developer/queue-lanes.md`/`docs/developer/queue-progress.md`, and this guide in the same
     PR; run section 10.2.
 14. Run the lane runners from the primary checkout on `main`; each lane uses
     its own worktree. Restart the lanes after merging a runner change.

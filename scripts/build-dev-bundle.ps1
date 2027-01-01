@@ -293,7 +293,7 @@ function Get-BundleReadme {
         '## More documentation',
         '',
         'See `docs/developer/sidecar-guide.md` and the flex-odbc repository docs:',
-        '`odbc-support.md`, `conversion-matrix.md`, `grpc-deployment.md`, and the',
+        '`docs/developer/odbc-support.md`, `docs/developer/conversion-matrix.md`, `docs/developer/grpc-deployment.md`, and the',
         'ADRs.',
         '',
         'The binaries are unsigned; Windows SmartScreen or Defender may warn on',
@@ -720,8 +720,8 @@ function Invoke-BundleSelfTest {
                     'SidecarLaunchArgs', 'FLEX_ODBC_DM_PROXY_TARGET_DLL',
                     'FLEX_ODBC_DM_PROXY_LOG', 'No compiler or Rust toolchain',
                     'samples/', 'reference source', 'no crates or workspace',
-                    'docs/developer/sidecar-guide.md', 'odbc-support.md',
-                    'conversion-matrix.md', 'grpc-deployment.md', 'ADR',
+                    'docs/developer/sidecar-guide.md', 'docs/developer/odbc-support.md',
+                    'docs/developer/conversion-matrix.md', 'docs/developer/grpc-deployment.md', 'ADR',
                     'release MSI', 'not bundled', 'unsigned')) {
                 if ($detail) { break }
                 if (-not $readme.Contains($needle)) { $detail = "README lacks '$needle'" }

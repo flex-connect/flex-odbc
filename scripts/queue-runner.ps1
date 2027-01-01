@@ -28,7 +28,7 @@ exits after one task. A run
 stops cleanly with a lane-scoped `lane<N>.stop` sentinel beside the queue file
 (written from another shell by `-StopAfterCurrent` or `-GracefullyStop`) or
 Ctrl+C: it finishes the in-flight task and its delivery before exiting. See
-docs/queue-lanes.md.
+docs/developer/queue-lanes.md.
 
 The queue lives under `.local/queue/` at the repository root: git-ignored,
 outside `target/` so `cargo clean` leaves it alone, and not under `.claude/`,
@@ -41,7 +41,7 @@ Progress is published through each task's optional `progress` array: the
 architect appends an event after every stage transition through
 `scripts/queue-control.ps1 -Checkpoint`, task-coder appends its sub-stage events
 the same way, and the runner prints new entries during its 10-second poll and
-appends its own delivery events. See docs/queue-progress.md.
+appends its own delivery events. See docs/developer/queue-progress.md.
 
 `-Progress` prints an offline timing report: every interval between consecutive
 progress events, the fixture/coder/review/delivery totals, and whether the
@@ -286,7 +286,7 @@ on another branch is left alone and logs once that a restart is due. OS
 environment variables of the lane window are still fixed at process start;
 restart the window to change them.
 
-The progress event contract is docs/queue-progress.md; the runner brief carries
+The progress event contract is docs/developer/queue-progress.md; the runner brief carries
 it to the task architect.
 
 The runner is split into this entry point (help, param block, state setup,
@@ -419,7 +419,7 @@ $script:ConflictRepairRaceRetries = 2
 #   open        - no recovery and a current context: a real failure still open.
 # A remediation that is not recorded in the progress log cannot be seen, so a
 # fixed defect without a progress event reports `retried`; the analysis table
-# in docs/queue-progress.md is authoritative for the historical delivery.
+# in docs/developer/queue-progress.md is authoritative for the historical delivery.
 $script:RetiredCheckContexts = @('build-test', 'rust-sample', 'csharp-sample', 'java-sample')
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $script:PrimaryRoot = Split-Path -Parent $PSScriptRoot

@@ -10,7 +10,7 @@
   `grpc` feature are removed and tonic is always built. The slice-5
   current-facing documentation pass remains. Deployment automation remains
   queued and not implemented. The deployment and operator guide is
-  [docs/grpc-deployment.md](../grpc-deployment.md). ADR 0008 fixes the
+  [docs/grpc-deployment.md](../developer/grpc-deployment.md). ADR 0008 fixes the
   authentication material and its configuration shape (decision 4 below).
 - **Implementation:** partial — `sdk/src/ipc/grpc.rs`, `crates/flex-odbc-server/src/lib.rs`; deployment automation is not implemented
 - **Date:** 2026-12-07
@@ -605,7 +605,7 @@ timeout mapping (`HYT00`, `HYT01`, or `08001` on the establish path).
   bit, or host change. The contract and cases are in
   `docs/test-specs/phase-7/authorization-policy.md`.
 - **Deployment guide, documented (`7-grpc-deployment-docs`):**
-  [docs/grpc-deployment.md](../grpc-deployment.md) is the operator reference:
+  [docs/grpc-deployment.md](../developer/grpc-deployment.md) is the operator reference:
   the gRPC-only build, property keys, loopback mTLS/token and remote mTLS
   examples, endpoint and trust-root rules, authentication-material
   provisioning, the `IM001`/`08001`/`08S01` mapping, timeouts and session

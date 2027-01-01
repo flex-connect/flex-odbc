@@ -54,11 +54,11 @@ docs/                      documentation tree; audience index in docs/README.md
   README.md                documentation index by audience
   adr/                     architecture decision records (historical)
   agent-changes/           applyable agent-rulebook and workflow change proposals and records
-  archive/                 archived historical docs, including the old deferred store (deferred/)
+  archive/                 archived historical docs: old deferred store (deferred/), roadmap, gRPC spike, review playbook, spec-precedence audit, and historical plans (ipc-spine, odbcinst-config, setup-dialog)
   assets/                  diagram assets used by docs
   audits/                  cumulative audit ledgers, one per domain (see audits/README.md)
   <domain>/                git-ignored audit snapshots (*-map.md, *-review.md) stay in their domain folders
-  developer/               sidecar implementer guides (sidecar-guide, matrices, deployment, demos, static analysis)
+  developer/               sidecar implementer guides (sidecar-guide, matrices, deployment, demos, static analysis) and workflow/process guides (ai-assisted-development, queue-lanes, queue-progress, security-review, strategic-direction)
   test-specs/              frozen per-function test specs, grouped by phase
   tracking/                canonical tracking items (items/<YYYY-MM>/<id>.md) and generated items.csv
 test-data/                 shared test fixtures: customers.csv, orders.csv, and expected/ captured baselines
@@ -1177,7 +1177,7 @@ dev-bundle binaries) and the GitHub Actions workflows (buildless) on pull
 requests and pushes to `main` that change more than documentation, and weekly,
 and uploads its SARIF to code scanning; neither job is a required check. The
 coverage decision is in `docs/developer/static-analysis.md`. The reviewer
-checklist is `docs/security-review.md`.
+checklist is `docs/developer/security-review.md`.
 
 The `Scorecard` workflow runs the OpenSSF Scorecard weekly and on
 branch-protection changes, uploads the SARIF result to code scanning, and
@@ -1383,9 +1383,9 @@ process on every machine:
   pass and never writes `tasks.json`; `scripts/queue-monitor.ps1` repairs
   settled blocked tasks and tops up a drained lane through that proposal path
   and the add-only apply.
-- `docs/queue-progress.md` — the progress-event contract between the task
+- `docs/developer/queue-progress.md` — the progress-event contract between the task
   architect and `scripts/queue-runner.ps1`.
-- `docs/queue-lanes.md` — the lane model, the shared absolute `-QueuePath` and
+- `docs/developer/queue-lanes.md` — the lane model, the shared absolute `-QueuePath` and
   queue lock, the branch-from-`origin/main` rule, and delivery without a local
   `main` checkout.
 

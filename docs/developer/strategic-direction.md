@@ -2,7 +2,7 @@
 
 This page records the options for what to build after the Java/Power BI
 milestone and the recommendation among them. It is a decision document, not a
-commitment: the tracking items in [`tracking/README.md`](./tracking/README.md)
+commitment: the tracking items in [`tracking/README.md`](../tracking/README.md)
 stay the implementation record, and each bet below becomes a queue task only
 once it is accepted.
 
@@ -10,10 +10,10 @@ once it is accepted.
 
 - The host exports 92 entrypoints against ODBC 3.5; phases 0–9 have landed and
   phases 6–7 are in progress with tracked deferred items
-  ([`phases.md`](./developer/phases.md), [`odbc-support.md`](./developer/odbc-support.md)).
+  ([`phases.md`](./phases.md), [`odbc-support.md`](./odbc-support.md)).
 - Power BI Desktop works end to end against the Rust host and the H2-backed Java
   sidecar, for both Import and DirectQuery
-  ([`java-power-bi-demo.md`](./developer/java-power-bi-demo.md)).
+  ([`java-power-bi-demo.md`](./java-power-bi-demo.md)).
 - Known framework gaps: `SQLEndTran` is an autocommit no-op, bulk operations and
   the multirow `SQLSetPos` row-operation array are out of scope, asynchronous
   execution is out of scope, and the supported platform is 64-bit Windows only
@@ -75,7 +75,7 @@ ODBC driver landscape changes year to year.
    tool (SSMS, Azure Data Studio, or DBeaver) against the current driver. This
    is cheap, finds SDK gaps such as the `SQLEndTran` and `SQLSetPos` holes while
    the code is fresh, and produces compatibility evidence for the README. Record
-   anything not fixed in [`tracking/items/`](./tracking/items/); do not turn it into a
+   anything not fixed in [`tracking/items/`](../tracking/items/); do not turn it into a
    certification project.
 2. **`flex-odbc-trino` on Windows, as the flagship.** A Java sidecar over the
    Trino JDBC driver, with the framework pinned by version. This is the

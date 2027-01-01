@@ -123,6 +123,10 @@ entry, never the host expectation. Record the deviation and proceed; escalate
 only when the reference is genuinely ambiguous. Never change a capture or
 driver behavior to resolve an item silently.
 
+- **(a)** The reference states a rule and the host follows a contradicting capture: flip the host to the reference, keep the capture as a documented deviation.
+- **(b)** The reference is silent or explicitly driver-defined (or the host already follows the reference and the capture is the deviation): no change, the capture stays.
+- **(c)** The reference text is genuinely ambiguous: record the exact question and the page text and decide before changing behavior.
+
 Close an item in the same PR that completes its linked task: set `state` to
 `resolved` or `wontfix`, update `status_text` (for example
 `resolved (2026-12-27, task <id>)`), add a `- Resolved (...)` bullet to the

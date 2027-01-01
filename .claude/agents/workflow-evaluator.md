@@ -50,12 +50,12 @@ Find drift in both directions:
   implementation, or an implementation that differs from the text;
 - an implementation guard or behavior (for example a refusal, a sanitizer, a
   retry cap, a pre-claim check, a pre-emptive reset) with no documented section;
-- a role boundary in an agent file that differs from `docs/ai-assisted-development.md`
+- a role boundary in an agent file that differs from `docs/developer/ai-assisted-development.md`
   §4.1, the runner brief, or the role table;
 - a stale statement that describes an earlier design: a waterfall process, a
   "read-only triage" claim, a superseded event slug, or a command that no longer
   exists;
-- a status or log mapping in `docs/queue-progress.md` / `docs/queue-lanes.md`
+- a status or log mapping in `docs/developer/queue-progress.md` / `docs/developer/queue-lanes.md`
   that does not match `Format-LogLine`, `Get-EventLogFields`, or
   `Get-TaskDisplayState` (report a document that names a function the tree does
   not contain);
@@ -63,7 +63,7 @@ Find drift in both directions:
   `Get-SafeTaskLogId`, or the log helpers.
 
 Verify explicitly:
-- every invariant in `docs/ai-assisted-development.md` §10.1 against the code
+- every invariant in `docs/developer/ai-assisted-development.md` §10.1 against the code
   and its self-test, one line each;
 - every role boundary in §4.1 against `.claude/agents/task-*.md`,
   `.claude/agents/queue-*.md`, and the runner briefs, including the
@@ -73,7 +73,7 @@ Verify explicitly:
   against `Invoke-TriageVerdict`, `Invoke-TriageFixVerdict`,
   `Get-TriageFixRefusal`, `Get-ArchitectRepairRefusal`, and
   `Get-ToolingRepairRefusal`;
-- the log format and event table in `docs/queue-progress.md` against
+- the log format and event table in `docs/developer/queue-progress.md` against
   `Format-LogLine` and `Get-EventLogFields`;
 - the identical-delivery guard and repair budget against
   `Get-CiFailureFingerprint`, `Get-IdenticalDeliveryBlock`, and

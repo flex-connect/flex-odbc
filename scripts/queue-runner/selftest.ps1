@@ -3195,8 +3195,8 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('sdk/a.rs') $true $true $true $false) -like '*not on the task branch*') 'triage-fix-gate' 'a commit on another branch is refused'
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('.github/workflows/ci.yml') $true $true) -like 'fix touches a forbidden path*return repair*') 'triage-fix-gate' 'a ci.yml fix is refused and points to repair'
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('.github/workflows/codeql.yml') $true $true) -like 'fix touches a forbidden path*return repair*') 'triage-fix-gate' 'another workflow fix is refused and points to repair'
-    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('docs/security-review.md') $true $true) -like 'fix touches a forbidden path: docs/security-review.md*') 'triage-fix-gate' 'a fix touching docs/security-review.md is refused'
-    Assert-TlEqual (Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('docs/queue-lanes.md') $true $true) '' 'triage-fix-gate' 'a fix touching a normal docs path is allowed'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('docs/developer/security-review.md') $true $true) -like 'fix touches a forbidden path: docs/developer/security-review.md*') 'triage-fix-gate' 'a fix touching docs/developer/security-review.md is refused'
+    Assert-TlEqual (Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('docs/developer/queue-lanes.md') $true $true) '' 'triage-fix-gate' 'a fix touching a normal docs path is allowed'
     # A triage fix may merge origin/main; upstream paths the merge brings in
     # unchanged are excluded from the forbidden-path and scripts/ checks.
     $mergePaths = @('scripts/check-adr-grill.ps1', 'docs/test-specs/x.md')
@@ -3207,7 +3207,7 @@ function Invoke-ToolingSelfTests {
     # A merge-resolution delete has an empty net diff but a non-empty FixPaths;
     # it must reach the forbidden-path check, not be refused as "changed no files".
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @() $true $true $true $true @('docs/test-specs/x.md')) -like 'fix touches a forbidden path: docs/test-specs/x.md*') 'triage-fix-gate' 'a merge-resolution delete of a forbidden path is refused by the forbidden-path check'
-    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' $mergePaths $true $true $true $true @('docs/security-review.md')) -like 'fix touches a forbidden path: docs/security-review.md*') 'triage-fix-gate' 'a fix whose FixPaths touches docs/security-review.md is refused'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' $mergePaths $true $true $true $true @('docs/developer/security-review.md')) -like 'fix touches a forbidden path: docs/developer/security-review.md*') 'triage-fix-gate' 'a fix whose FixPaths touches docs/developer/security-review.md is refused'
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @() $true $true $true $true @()) -like '*changed no files*') 'triage-fix-gate' 'an empty net diff and empty FixPaths is refused as changed no files'
     # A pure commit-message amend of the tip does not descend from the
     # pre-triage tip and changes no files, but its tree is identical, so the
@@ -3849,7 +3849,7 @@ function Invoke-ToolingSelfTests {
     Write-Host 'PASS delivery-codeql-dismissal'
 
     # --- tooling-repair helpers -------------------------------------------
-    Assert-TlTrue (Test-ToolingFixDiff @('scripts/queue-runner.ps1', 'docs/queue-lanes.md')) 'tooling-repair' 'scripts and docs are in scope'
+    Assert-TlTrue (Test-ToolingFixDiff @('scripts/queue-runner.ps1', 'docs/developer/queue-lanes.md')) 'tooling-repair' 'scripts and docs are in scope'
     Assert-TlTrue (-not (Test-ToolingFixDiff @('sdk/abi-tests/tests/statement.rs'))) 'tooling-repair' 'sdk paths are refused'
     Assert-TlTrue (-not (Test-ToolingFixDiff @('scripts/queue-runner.ps1', 'proto/driver.proto'))) 'tooling-repair' 'one outside path refuses the set'
     Assert-TlTrue (-not (Test-ToolingFixDiff @())) 'tooling-repair' 'an unreadable diff is refused'
@@ -4046,7 +4046,7 @@ function Invoke-ToolingSelfTests {
     # The triage fix gate is scoped to the changed paths: docs and Java pay a
     # shorter cap and run only the Java CI job's test step; everything else runs
     # the full D3 gate.
-    $docsPlan = Get-TriageGatePlan @('docs/queue-lanes.md', 'README.md')
+    $docsPlan = Get-TriageGatePlan @('docs/developer/queue-lanes.md', 'README.md')
     Assert-TlEqual ([string]$docsPlan.Kind) 'docs' 'triage-gate-scope' 'docs and a root markdown file are a docs change'
     Assert-TlEqual ([int]$docsPlan.TimeoutMinutes) 5 'triage-gate-scope' 'the docs cap is five minutes'
     Assert-TlTrue ([int]$docsPlan.TimeoutMinutes -lt 20) 'triage-gate-scope' 'the docs cap is below twenty'
@@ -4428,7 +4428,7 @@ function Invoke-ToolingSelfTests {
         Assert-TlTrue (Test-CodeOwnersPathMatch -Path $candidate -Patterns $ownerPatterns) 'codeowners-merge-guard-parse' "expected '$candidate' to match a CODEOWNERS pattern"
     }
     foreach ($candidate in @(
-            'docs/ai-assisted-development.md',
+            'docs/developer/ai-assisted-development.md',
             'README.md',
             'scripts/other.ps1',
             'scripts/queue-runner/delivery.ps1',
@@ -4455,17 +4455,17 @@ function Invoke-ToolingSelfTests {
             'deny.toml @xsgao-github',
             '.github/CODEOWNERS @xsgao-github'
         ))
-    $refused = Get-CodeOwnersMergeDecision -ChangedPaths @('docs/queue-lanes.md', 'scripts/queue-runner/delivery.ps1') -Patterns $guardPatterns
+    $refused = Get-CodeOwnersMergeDecision -ChangedPaths @('docs/developer/queue-lanes.md', 'scripts/queue-runner/delivery.ps1') -Patterns $guardPatterns
     Assert-TlTrue (-not [bool]$refused.AllowAutoMerge) 'codeowners-merge-guard-decision' 'a PR touching a CODEOWNERS path must not auto-merge'
     Assert-TlEqual (@($refused.MatchedPaths) -join ',') 'scripts/queue-runner/delivery.ps1' 'codeowners-merge-guard-decision' 'the matched path is reported'
     Assert-TlEqual ([string]$refused.Reason) 'CODEOWNERS path touched: scripts/queue-runner/delivery.ps1' 'codeowners-merge-guard-decision' 'the refusal reason names the matched path'
 
-    $allowed = Get-CodeOwnersMergeDecision -ChangedPaths @('docs/queue-lanes.md', 'docs/ai-assisted-development.md') -Patterns $guardPatterns
+    $allowed = Get-CodeOwnersMergeDecision -ChangedPaths @('docs/developer/queue-lanes.md', 'docs/developer/ai-assisted-development.md') -Patterns $guardPatterns
     Assert-TlTrue ([bool]$allowed.AllowAutoMerge) 'codeowners-merge-guard-decision' 'a PR touching no CODEOWNERS path is allowed to auto-merge'
     Assert-TlEqual (@($allowed.MatchedPaths).Count) 0 'codeowners-merge-guard-decision' 'no matched paths when allowed'
     Assert-TlEqual ([string]$allowed.Reason) '' 'codeowners-merge-guard-decision' 'the allowed decision has an empty reason'
 
-    $noPatterns = Get-CodeOwnersMergeDecision -ChangedPaths @('docs/queue-lanes.md') -Patterns @()
+    $noPatterns = Get-CodeOwnersMergeDecision -ChangedPaths @('docs/developer/queue-lanes.md') -Patterns @()
     Assert-TlTrue (-not [bool]$noPatterns.AllowAutoMerge) 'codeowners-merge-guard-decision' 'an empty pattern list refuses auto-merge'
     Assert-TlEqual ([string]$noPatterns.Reason) 'CODEOWNERS could not be read or has no patterns; refusing to auto-merge' 'codeowners-merge-guard-decision' 'the empty-pattern refusal names CODEOWNERS'
     $noPaths = Get-CodeOwnersMergeDecision -ChangedPaths @() -Patterns $guardPatterns
@@ -4492,16 +4492,16 @@ function Invoke-ToolingSelfTests {
         Assert-TlTrue (Test-CodeOwnersPathMatch -Path $runnerPath -Patterns $repoPatterns) 'w26-codeowners-runner-paths' ("expected '$runnerPath' to match CODEOWNERS")
     }
     Assert-TlTrue (Test-CodeOwnersPathMatch -Path 'scripts/queue-runner.ps1' -Patterns $repoPatterns) 'w26-codeowners-runner-paths' 'the existing scripts/queue-*.ps1 glob still matches scripts/queue-runner.ps1'
-    Assert-TlTrue (-not (Test-CodeOwnersPathMatch -Path 'docs/queue-lanes.md' -Patterns $repoPatterns)) 'w26-codeowners-runner-paths' 'a docs path is not CODEOWNERS-protected'
+    Assert-TlTrue (-not (Test-CodeOwnersPathMatch -Path 'docs/developer/queue-lanes.md' -Patterns $repoPatterns)) 'w26-codeowners-runner-paths' 'a docs path is not CODEOWNERS-protected'
     Write-Host 'PASS w26-codeowners-runner-paths'
 
     # --- codeowners-branch-protection-operator-applied ---------------------
     # The external branch-protection requirement is recorded as operator-applied
     # in the guide and the tracking items; W26 is closed by this task.
-    $guidePath = Join-Path $script:RepoRoot 'docs\ai-assisted-development.md'
+    $guidePath = Join-Path $script:RepoRoot 'docs\developer\ai-assisted-development.md'
     $guideText = if (Test-Path -LiteralPath $guidePath -PathType Leaf) { [string](Get-Content -LiteralPath $guidePath -Raw) } else { '' }
     $safetyMatch = [regex]::Match($guideText, '(?s)## 8\. Safety rails.*?(?=## 9\.)')
-    Assert-TlTrue $safetyMatch.Success 'codeowners-branch-protection-operator-applied' 'docs/ai-assisted-development.md must have a §8 Safety rails section'
+    Assert-TlTrue $safetyMatch.Success 'codeowners-branch-protection-operator-applied' 'docs/developer/ai-assisted-development.md must have a §8 Safety rails section'
     $safety = $safetyMatch.Value
     Assert-TlTrue ($safety.Contains('scripts/queue-runner/')) 'codeowners-branch-protection-operator-applied' '§8 CODEOWNERS surfaces must list scripts/queue-runner/'
     Assert-TlTrue ($safety.Contains('Require review from Code Owners')) 'codeowners-branch-protection-operator-applied' '§8 must name the Require review from Code Owners branch-protection rule'
@@ -5140,7 +5140,7 @@ function Invoke-TriageSelfTests {
         id = 'tool10'; status = 'blocked'; stage = 'reviewed'; attempts = 1
         claimed_at = $null; claimed_by_pid = $null; queue = 1
         title = 'unrelated task'; last_error = 'runner crash'
-    } @{ Action = 'tooling'; Reason = 'update the policy'; Evidence = 'change the CodeQL dismissal policy in docs/security-review.md' }
+    } @{ Action = 'tooling'; Reason = 'update the policy'; Evidence = 'change the CodeQL dismissal policy in docs/developer/security-review.md' }
     Assert-TrTrue ([string]$case.Task.last_error -like '*substantive item*') 'triage-tooling' 'a policy change is still refused'
 
     $case = Invoke-ToolingTriageCase @{
@@ -6992,7 +6992,7 @@ updated: 2026-12-31
 
         $refusalRepo = Join-Path $temp 'codeowners-refusal'
         $refusalInfo = New-CodeOwnersDeliveryRepo $refusalRepo -MainCodeOwners $ownersMain -BranchAction 'keep'
-        $r = Invoke-CodeOwnersDeliveryCase 'codeowners-refusal' $refusalRepo $refusalInfo @('docs/queue-lanes.md', 'scripts/queue-runner/delivery.ps1')
+        $r = Invoke-CodeOwnersDeliveryCase 'codeowners-refusal' $refusalRepo $refusalInfo @('docs/developer/queue-lanes.md', 'scripts/queue-runner/delivery.ps1')
         Assert-FfTrue (-not [bool]$r.Delivery.Ok) 'codeowners-merge-guard-delivery-refusal' ("expected a CODEOWNERS refusal; got Ok=$($r.Delivery.Ok) Message=$($r.Delivery.Message)")
         Assert-FfEqual ([string]$r.Delivery.Message) 'operator block: CODEOWNERS path touched: scripts/queue-runner/delivery.ps1' 'codeowners-merge-guard-delivery-refusal' 'the delivery message is the operator block'
         Assert-FfEqual ([string]$r.Task.status) 'blocked' 'codeowners-merge-guard-delivery-refusal' 'the task is blocked'
@@ -7005,7 +7005,7 @@ updated: 2026-12-31
 
         $allowedRepo = Join-Path $temp 'codeowners-allowed'
         $allowedInfo = New-CodeOwnersDeliveryRepo $allowedRepo -MainCodeOwners $ownersMain -BranchAction 'keep'
-        $r = Invoke-CodeOwnersDeliveryCase 'codeowners-allowed' $allowedRepo $allowedInfo @('docs/queue-lanes.md')
+        $r = Invoke-CodeOwnersDeliveryCase 'codeowners-allowed' $allowedRepo $allowedInfo @('docs/developer/queue-lanes.md')
         Assert-FfTrue ([bool]$r.Delivery.Ok) 'codeowners-merge-guard-delivery-allowed' ("expected an allowed delivery; got Ok=$($r.Delivery.Ok) Message=$($r.Delivery.Message)")
         Assert-FfEqual ([string]$r.Task.status) 'done' 'codeowners-merge-guard-delivery-allowed' 'the task is done'
         Assert-FfEqual ([string]$r.Task.stage) 'merged' 'codeowners-merge-guard-delivery-allowed' 'the task stage is merged'
@@ -7014,7 +7014,7 @@ updated: 2026-12-31
 
         $missingRepo = Join-Path $temp 'codeowners-origin-missing'
         $missingInfo = New-CodeOwnersDeliveryRepo $missingRepo -MainHasCodeOwners $false -BranchAction 'replace' -BranchCodeOwners $weakenedBranch
-        $r = Invoke-CodeOwnersDeliveryCase 'codeowners-origin-missing' $missingRepo $missingInfo @('docs/queue-lanes.md')
+        $r = Invoke-CodeOwnersDeliveryCase 'codeowners-origin-missing' $missingRepo $missingInfo @('docs/developer/queue-lanes.md')
         Assert-FfTrue (-not [bool]$r.Delivery.Ok) 'codeowners-merge-guard-delivery-origin-failclosed' ("missing origin/main CODEOWNERS must fail closed; got Ok=$($r.Delivery.Ok) Message=$($r.Delivery.Message)")
         Assert-FfEqual ([string]$r.Task.last_error) 'operator block: CODEOWNERS could not be read or has no patterns; refusing to auto-merge' 'codeowners-merge-guard-delivery-origin-failclosed' 'missing origin/main CODEOWNERS records the fail-closed operator block'
         Assert-FfEqual ([string]$r.Task.progress[-1].event) 'codeowners-merge-refused' 'codeowners-merge-guard-delivery-origin-failclosed' 'missing origin/main CODEOWNERS records codeowners-merge-refused'
@@ -7023,7 +7023,7 @@ updated: 2026-12-31
 
         $emptyRepo = Join-Path $temp 'codeowners-origin-empty'
         $emptyInfo = New-CodeOwnersDeliveryRepo $emptyRepo -MainHasCodeOwners $true -MainCodeOwners '' -BranchAction 'replace' -BranchCodeOwners $weakenedBranch
-        $r = Invoke-CodeOwnersDeliveryCase 'codeowners-origin-empty' $emptyRepo $emptyInfo @('docs/queue-lanes.md')
+        $r = Invoke-CodeOwnersDeliveryCase 'codeowners-origin-empty' $emptyRepo $emptyInfo @('docs/developer/queue-lanes.md')
         Assert-FfTrue (-not [bool]$r.Delivery.Ok) 'codeowners-merge-guard-delivery-origin-failclosed' ("empty origin/main CODEOWNERS must fail closed; got Ok=$($r.Delivery.Ok) Message=$($r.Delivery.Message)")
         Assert-FfEqual ([string]$r.Task.last_error) 'operator block: CODEOWNERS could not be read or has no patterns; refusing to auto-merge' 'codeowners-merge-guard-delivery-origin-failclosed' 'empty origin/main CODEOWNERS records the fail-closed operator block'
         Assert-FfEqual ([string]$r.Task.progress[-1].event) 'codeowners-merge-refused' 'codeowners-merge-guard-delivery-origin-failclosed' 'empty origin/main CODEOWNERS records codeowners-merge-refused'
@@ -7050,7 +7050,7 @@ updated: 2026-12-31
         $releasedHolder = Join-Path $temp 'delivery-released-holder'
         & git -C $releasedRepo checkout -q main
         & git -C $releasedRepo worktree add -q $releasedHolder feat/ff
-        $r = Invoke-CodeOwnersDeliveryCase 'delivery-released-branch' $releasedRepo $releasedInfo @('docs/queue-lanes.md')
+        $r = Invoke-CodeOwnersDeliveryCase 'delivery-released-branch' $releasedRepo $releasedInfo @('docs/developer/queue-lanes.md')
         Assert-FfTrue ([bool]$r.Delivery.Ok) 'delivery-released-branch' ("expected delivery to release the branch from the other worktree; got Ok=$($r.Delivery.Ok) Message=$($r.Delivery.Message)")
         Assert-FfEqual ([string]$r.Task.status) 'done' 'delivery-released-branch' 'the task is done'
         $releasedHolderHead = ([string](& git -C $releasedHolder rev-parse --abbrev-ref HEAD 2>$null)).Trim()

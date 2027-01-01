@@ -12,7 +12,7 @@
 
 ## Security
 
-Follow the reviewer checklist in `docs/security-review.md` when the change touches the FFI boundary, authentication, TLS, tokens, diagnostics, or a parser of application, registry, or sidecar input.
+Follow the reviewer checklist in `docs/developer/security-review.md` when the change touches the FFI boundary, authentication, TLS, tokens, diagnostics, or a parser of application, registry, or sidecar input.
 
 - [ ] Every new `unsafe` block has a `SAFETY` comment.
 - [ ] No secret reaches a log, SQLSTATE text, error string, or `Debug` output.

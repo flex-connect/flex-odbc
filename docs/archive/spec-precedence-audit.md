@@ -1,3 +1,8 @@
+> **Archived 2026-12-31.** Historical audit of capture-over-reference
+> decisions. The governing rule is in `CLAUDE.md` and
+> [tracking/README.md](../tracking/README.md); the (a)/(b)/(c) classification
+> was extracted there. This file keeps the per-item audit record.
+
 # Specification-precedence audit: capture-over-reference decisions
 
 > **Note (2026-12-31):** this is a dated audit. `docs/deferred.md:NNNN` line
