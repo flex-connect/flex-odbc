@@ -316,6 +316,12 @@ CI1-CI11 cases (existing, updated where needed):
   `docs/agent-changes/gitattributes-agent-dir-normalize.md`, `AGENTS.md`,
   `CONTRIBUTING.md`, `docs/developer/sidecar-guide.md`) to be docs-only and
   not Rust-surface.
+- Fixture revision: `scripts/queue-runner/selftest.ps1` `triage-gate-scope`
+  was updated so the formerly Rust-read docs are docs-only/scripts-only in
+  `Get-TriageGatePlan` (`scripts/gate.ps1` + `docs/deferred/open.md` is
+  `scripts`; `docs/deferred/open.md`,
+  `docs/agent-changes/gitattributes-agent-dir-normalize.md`, `AGENTS.md`, and
+  `CONTRIBUTING.md` are each `docs`).
 
 W43 cases (new/updated):
 
