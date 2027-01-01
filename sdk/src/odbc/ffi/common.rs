@@ -49,8 +49,11 @@ fn handle_is_live(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> bool {
         .is_some_and(|object| object.matches_type(handle_type))
 }
 
-/// The surviving parent of a handle the teardown body already freed.
-fn parent_of(object: &HandleObject) -> Option<(SQLSMALLINT, HandleObject)> {
+/// The surviving parent a freed handle already holds.
+///
+/// An implicit descriptor stores only its statement id. Resolving that id is a
+/// registry look-up, so `guard_with_handle_allow_poisoned` does it.
+fn held_parent(object: &HandleObject) -> Option<(SQLSMALLINT, HandleObject)> {
     match object {
         HandleObject::Env(_) => None,
         HandleObject::Dbc(dbc) => Some((SQL_HANDLE_ENV, HandleObject::Env(Arc::clone(dbc.env())))),
@@ -59,13 +62,19 @@ fn parent_of(object: &HandleObject) -> Option<(SQLSMALLINT, HandleObject)> {
             HandleObject::Dbc(Arc::clone(stmt.connection())),
         )),
         HandleObject::Desc(desc) => match desc.parent() {
-            handles::DescriptorParent::Statement(stmt_id) => {
-                handles::get_stmt(stmt_id).map(|stmt| (SQL_HANDLE_STMT, HandleObject::Stmt(stmt)))
-            }
+            handles::DescriptorParent::Statement(_) => None,
             handles::DescriptorParent::Connection(dbc) => {
                 Some((SQL_HANDLE_DBC, HandleObject::Dbc(dbc)))
             }
         },
+    }
+}
+
+/// The statement id of an implicit descriptor, if `object` is one.
+fn implicit_statement_id(object: &HandleObject) -> Option<handles::StmtId> {
+    match object {
+        HandleObject::Desc(desc) => desc.parent().statement(),
+        _ => None,
     }
 }
 
@@ -198,13 +207,22 @@ pub(super) fn guard_with_handle_allow_poisoned(
     // freed the handle, and the captured object still carries its parent.
     // When the handle is already gone, poison that surviving parent so a
     // panic or recovered lock poison during teardown cannot leave it usable.
+    // The statement look-up stays in this boundary: production registry
+    // look-ups are allowed only at the extractor and firewall sites.
+    let surviving_parent = |object: &HandleObject| {
+        if let Some(stmt_id) = implicit_statement_id(object) {
+            return handles::get_stmt(stmt_id)
+                .map(|stmt| (SQL_HANDLE_STMT, HandleObject::Stmt(stmt)));
+        }
+        held_parent(object)
+    };
     let poison_object = || {
         if let Some(object) = object.as_ref()
             && object.matches_type(handle_type)
         {
             object.poison();
             if !handle_is_live(handle_type, handle)
-                && let Some((_, parent)) = parent_of(object)
+                && let Some((_, parent)) = surviving_parent(object)
             {
                 parent.poison();
             }
@@ -237,7 +255,7 @@ pub(super) fn guard_with_handle_allow_poisoned(
                 )
             } else {
                 poison_object();
-                if let Some((parent_type, parent)) = object.as_ref().and_then(parent_of) {
+                if let Some((parent_type, parent)) = object.as_ref().and_then(surviving_parent) {
                     set_handle_diag(
                         parent_type,
                         &parent,
