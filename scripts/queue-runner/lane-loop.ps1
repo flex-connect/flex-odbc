@@ -58,32 +58,52 @@ function Use-LaneWorktree([int]$Lane) {
 # check it out. A rebalanced task can leave its branch checked out in the
 # source lane worktree, and git refuses to check out a branch in two
 # worktrees. The primary checkout (the first worktree) is operator-owned and
-# is never detached. Returns the paths of the worktrees that were released.
+# is never detached; the current worktree is left alone. A prunable holder
+# (its directory is gone) is pruned instead of detached. Returns the paths of
+# the worktrees that were released.
 function Release-BranchFromOtherWorktrees([string]$Branch, [string]$RepoRoot = $script:RepoRoot) {
     if (-not $Branch) { return @() }
     $released = [System.Collections.Generic.List[string]]::new()
     $list = @(& git -C $RepoRoot worktree list --porcelain 2>$null)
     if ($LASTEXITCODE -ne 0) { return @() }
-    $selfPath = [System.IO.Path]::GetFullPath($RepoRoot)
+    $selfPath = ([string](& git -C $RepoRoot rev-parse --show-toplevel 2>$null) | Select-Object -First 1).Trim()
+    if (-not $selfPath) { $selfPath = $RepoRoot }
+    $selfPath = ([System.IO.Path]::GetFullPath($selfPath)).TrimEnd('\', '/')
+    $entries = [System.Collections.Generic.List[object]]::new()
     $path = $null
-    $index = 0
+    $branch = ''
+    $prunable = $false
     foreach ($line in $list) {
         if ($line -match '^worktree (.+)$') {
             $path = $Matches[1].Trim()
-            $index++
+            $branch = ''
+            $prunable = $false
         } elseif ($line -match '^branch refs/heads/(.+)$' -and $path) {
-            if ($Matches[1].Trim() -eq $Branch) {
-                $holder = $path
-                $holderFull = [System.IO.Path]::GetFullPath($holder)
-                if ($index -gt 1 -and $holderFull -ne $selfPath) {
-                    & git -C $holder checkout --quiet --detach 2>$null | Out-Null
-                    if ($LASTEXITCODE -eq 0) { $released.Add($holder) }
-                }
-            }
-            $path = $null
-        } elseif ([string]::IsNullOrWhiteSpace($line)) {
+            $branch = $Matches[1].Trim()
+        } elseif ($line -match '^prunable\b' -and $path) {
+            $prunable = $true
+        } elseif ([string]::IsNullOrWhiteSpace($line) -and $path) {
+            $entries.Add([pscustomobject]@{ Path = $path; Branch = $branch; Prunable = $prunable })
             $path = $null
         }
+    }
+    if ($path) {
+        $entries.Add([pscustomobject]@{ Path = $path; Branch = $branch; Prunable = $prunable })
+    }
+    $index = 0
+    foreach ($entry in $entries) {
+        $index++
+        if ($entry.Branch -ne $Branch) { continue }
+        if ($index -le 1) { continue }
+        $holderFull = ([System.IO.Path]::GetFullPath($entry.Path)).TrimEnd('\', '/')
+        if ($holderFull -ieq $selfPath) { continue }
+        if ($entry.Prunable) {
+            & git -C $RepoRoot worktree prune 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { $released.Add($entry.Path) }
+            continue
+        }
+        & git -C $entry.Path checkout --quiet --detach 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { $released.Add($entry.Path) }
     }
     @($released)
 }

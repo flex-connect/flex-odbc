@@ -699,7 +699,6 @@ try {
             Invoke-TriageCycle
         }
 
-        $rebalancedFromLane = 0
         $lock = Enter-QueueLock
         try {
             $queue = Read-Queue
@@ -713,7 +712,6 @@ try {
                 $task = Get-StealableTask $queue $QueueNumber
                 if ($task) {
                     $fromLane = Get-TaskLane $task
-                    $rebalancedFromLane = $fromLane
                     $task.queue = $QueueNumber
                     Add-TaskProgressEvent $task 'rebalanced' ('moved from lane {0} to lane {1}: touches disjoint from the unfinished tasks there' -f $fromLane, $QueueNumber)
                     Write-Stamped ('rebalanced {0}: lane {1} -> {2}' -f $task.id, $fromLane, $QueueNumber)
@@ -780,9 +778,9 @@ try {
             $lock.Dispose()
         }
 
-        # A rebalanced task can leave its branch checked out in the source
-        # lane worktree; release it so this lane can check it out.
-        if ($rebalancedFromLane -gt 0 -and $task -and $task.branch) {
+        # A task's branch can be left checked out in another worktree (for
+        # example after a rebalance); release it so this lane can check it out.
+        if ($task -and $task.branch) {
             $released = @(Release-BranchFromOtherWorktrees ([string]$task.branch))
             if ($released.Count -gt 0) {
                 Write-Stamped ('released {0} from {1}' -f $task.branch, ($released -join ', '))

@@ -4572,6 +4572,112 @@ try {
     }
     Write-Host 'PASS save-queue-retry'
 
+    # --- release-branch-other-worktree -------------------------------------
+    # A rebalanced task can leave its branch checked out in the source lane
+    # worktree; git refuses to check out a branch in two worktrees. The helper
+    # detaches the other worktree, skips the primary checkout and the current
+    # worktree, prunes a prunable holder, and Invoke-Delivery releases the
+    # branch before checking it out.
+    $releaseTemp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-release-' + [guid]::NewGuid().ToString('N'))
+    $savedReleaseRoot = $script:RepoRoot
+    $savedReleaseQueue = $script:QueuePath
+    try {
+        $releaseRepo = Join-Path $releaseTemp 'repo'
+        New-Item -ItemType Directory -Path $releaseRepo -Force | Out-Null
+        & git -C $releaseRepo init -q -b main 2>$null
+        & git -C $releaseRepo config user.name 'selftest'
+        & git -C $releaseRepo config user.email 'selftest@example.invalid'
+        & git -C $releaseRepo config core.autocrlf false
+        Set-Content -LiteralPath (Join-Path $releaseRepo 'base.txt') -Value 'base' -Encoding utf8
+        & git -C $releaseRepo add -- base.txt
+        & git -C $releaseRepo commit -q -m 'base'
+        $releaseBase = ((& git -C $releaseRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        Set-Content -LiteralPath (Join-Path $releaseRepo 'fixture.txt') -Value 'fixture' -Encoding utf8
+        & git -C $releaseRepo add -- fixture.txt
+        & git -C $releaseRepo commit -q -m 'fixture commit'
+        $releaseFixture = ((& git -C $releaseRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $releaseRepo checkout -q -b feat/ff
+        Set-Content -LiteralPath (Join-Path $releaseRepo 'impl.txt') -Value 'impl' -Encoding utf8
+        & git -C $releaseRepo add -- impl.txt
+        & git -C $releaseRepo commit -q -m 'implementation'
+        $releaseHead = ((& git -C $releaseRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $releaseRepo checkout -q main
+
+        # A linked worktree holds the task branch.
+        $releaseHolder = Join-Path $releaseTemp 'holder'
+        & git -C $releaseRepo worktree add -q $releaseHolder feat/ff
+        $released = @(Release-BranchFromOtherWorktrees 'feat/ff' -RepoRoot $releaseRepo)
+        Assert-TlEqual $released.Count 1 'release-branch-other-worktree' 'the linked holder is released'
+        Assert-TlEqual ([System.IO.Path]::GetFullPath($released[0])) ([System.IO.Path]::GetFullPath($releaseHolder)) 'release-branch-other-worktree' 'the released path is the holder'
+        $holderHead = ([string](& git -C $releaseHolder rev-parse --abbrev-ref HEAD 2>$null)).Trim()
+        Assert-TlEqual $holderHead 'HEAD' 'release-branch-other-worktree' 'the holder is detached'
+
+        # The current worktree is never detached.
+        & git -C $releaseRepo checkout -q feat/ff
+        $released = @(Release-BranchFromOtherWorktrees 'feat/ff' -RepoRoot $releaseRepo)
+        Assert-TlEqual $released.Count 0 'release-branch-other-worktree' 'the current worktree is not released'
+        $currentHead = ([string](& git -C $releaseRepo rev-parse --abbrev-ref HEAD 2>$null)).Trim()
+        Assert-TlEqual $currentHead 'feat/ff' 'release-branch-other-worktree' 'the current worktree stays on the branch'
+
+        # The primary checkout is never detached: call from a linked worktree
+        # while the primary holds the branch.
+        $releaseCaller = Join-Path $releaseTemp 'caller'
+        & git -C $releaseRepo worktree add -q --detach $releaseCaller $releaseBase
+        $released = @(Release-BranchFromOtherWorktrees 'feat/ff' -RepoRoot $releaseCaller)
+        Assert-TlEqual $released.Count 0 'release-branch-other-worktree' 'the primary checkout is not released'
+        $primaryHead = ([string](& git -C $releaseRepo rev-parse --abbrev-ref HEAD 2>$null)).Trim()
+        Assert-TlEqual $primaryHead 'feat/ff' 'release-branch-other-worktree' 'the primary checkout stays on the branch'
+
+        # A prunable holder is pruned so the branch is released.
+        & git -C $releaseRepo checkout -q main
+        $pruneHolder = Join-Path $releaseTemp 'prune-holder'
+        & git -C $releaseRepo worktree add -q $pruneHolder feat/ff
+        Remove-Item -LiteralPath $pruneHolder -Recurse -Force
+        $released = @(Release-BranchFromOtherWorktrees 'feat/ff' -RepoRoot $releaseRepo)
+        Assert-TlEqual $released.Count 1 'release-branch-other-worktree' 'the prunable holder is released'
+        & git -C $releaseRepo checkout -q feat/ff
+        Assert-TlEqual $LASTEXITCODE 0 'release-branch-other-worktree' 'the branch can be checked out after pruning'
+
+        # A non-repository path is a no-op.
+        $notRepo = Join-Path $releaseTemp 'not-a-repo'
+        New-Item -ItemType Directory -Path $notRepo -Force | Out-Null
+        $released = @(Release-BranchFromOtherWorktrees 'feat/ff' -RepoRoot $notRepo)
+        Assert-TlEqual $released.Count 0 'release-branch-other-worktree' 'a non-repository path releases nothing'
+        Write-Host 'PASS release-branch-other-worktree'
+
+        # --- delivery-releases-branch-other-worktree ------------------------
+        # Invoke-Delivery must release the task branch from another worktree
+        # before checking it out in the lane worktree.
+        & git -C $releaseRepo checkout -q main
+        $deliveryHolder = Join-Path $releaseTemp 'delivery-holder'
+        & git -C $releaseRepo worktree add -q $deliveryHolder feat/ff
+        $releaseQueuePath = Join-Path $releaseTemp 'tasks.json'
+        $script:QueuePath = $releaseQueuePath
+        $script:RepoRoot = $releaseRepo
+        $releaseTask = [pscustomobject]@{
+            id = 'delivery-release'; title = 'delivery-release'; status = 'claimed'; stage = 'reviewed'
+            attempts = 1; queue = 1; branch = 'feat/ff'; claimed_at = '2026-12-12T00:00:00Z'; claimed_by_pid = 1234
+            last_error = $null; notes = ''
+            progress = @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $releaseFixture },
+                [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $releaseHead; status = '' }
+            )
+        }
+        $releaseQueue = [pscustomobject]@{ version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @($releaseTask) }
+        Set-Content -LiteralPath $releaseQueuePath -Value ($releaseQueue | ConvertTo-Json -Depth 12) -Encoding utf8
+        $delivery = Invoke-Delivery 'delivery-release'
+        Assert-TlTrue (([string]$delivery.Message) -notmatch 'git checkout .* failed') 'delivery-releases-branch-other-worktree' ("the checkout must not fail on the other worktree; got: $($delivery.Message)")
+        $deliveryHead = ([string](& git -C $releaseRepo rev-parse --abbrev-ref HEAD 2>$null)).Trim()
+        Assert-TlEqual $deliveryHead 'feat/ff' 'delivery-releases-branch-other-worktree' 'the lane worktree checked out the task branch'
+        $deliveryHolderHead = ([string](& git -C $deliveryHolder rev-parse --abbrev-ref HEAD 2>$null)).Trim()
+        Assert-TlEqual $deliveryHolderHead 'HEAD' 'delivery-releases-branch-other-worktree' 'the other worktree is detached'
+        Write-Host 'PASS delivery-releases-branch-other-worktree'
+    } finally {
+        $script:RepoRoot = $savedReleaseRoot
+        $script:QueuePath = $savedReleaseQueue
+        Remove-Item -LiteralPath $releaseTemp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
 }
 
 # Deterministic drain cases: the pure decision and the lane-scoped sentinel
@@ -6965,23 +7071,6 @@ updated: 2026-12-31
         Assert-FfEqual ([string]$r.Task.progress[-1].event) 'codeowners-merge-refused' 'codeowners-merge-guard-delivery-branch-weakened' 'the progress event is codeowners-merge-refused'
         Assert-FfEqual (@($r.Calls | Where-Object { $_ -match '^pr merge\b' }).Count) 0 'codeowners-merge-guard-delivery-branch-weakened' 'gh pr merge must not be called'
         Write-Host 'PASS codeowners-merge-guard-delivery-branch-weakened'
-
-        # --- runner behavior: release a branch held by another worktree ------
-        # A rebalanced task can leave its branch checked out in the source lane
-        # worktree; git refuses to check out a branch in two worktrees.
-        $releaseRepo = Join-Path $temp 'release-branch'
-        [void](New-FfRepo $releaseRepo)
-        $releaseHolder = Join-Path $temp 'release-branch-holder'
-        & git -C $releaseRepo checkout -q main
-        & git -C $releaseRepo worktree add -q $releaseHolder feat/ff
-        $released = @(Release-BranchFromOtherWorktrees 'feat/ff' -RepoRoot $releaseRepo)
-        Assert-FfEqual $released.Count 1 'release-branch-other-worktree' 'the other worktree is released'
-        Assert-FfEqual ([System.IO.Path]::GetFullPath($released[0])) ([System.IO.Path]::GetFullPath($releaseHolder)) 'release-branch-other-worktree' 'the released path is the holder worktree'
-        $holderHead = ([string](& git -C $releaseHolder rev-parse --abbrev-ref HEAD 2>$null)).Trim()
-        Assert-FfEqual $holderHead 'HEAD' 'release-branch-other-worktree' 'the holder worktree is detached'
-        & git -C $releaseRepo checkout -q feat/ff
-        Assert-FfEqual $LASTEXITCODE 0 'release-branch-other-worktree' 'the branch can now be checked out in this worktree'
-        Write-Host 'PASS release-branch-other-worktree'
 
         # --- runner behavior: delivery releases a branch held elsewhere ------
         # Invoke-Delivery must release the task branch from another worktree
