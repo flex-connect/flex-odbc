@@ -1,7 +1,7 @@
 # ADR 0029 grill notes
 
 Review record, not normative. The ADR is
-[0029-parameter-arrays.md](0029-parameter-arrays.md).
+[0029-parameter-arrays.md](../0029-parameter-arrays.md).
 
 - **Date:** 2026-12-21
 - **Scope:** design only (the ADR; no implementation in this task)

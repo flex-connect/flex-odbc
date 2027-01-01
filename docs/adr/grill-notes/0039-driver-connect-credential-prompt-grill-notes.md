@@ -1,6 +1,6 @@
 # ADR 0039 grill notes
 
-Grill for [ADR 0039](0039-driver-connect-credential-prompt.md)
+Grill for [ADR 0039](../0039-driver-connect-credential-prompt.md)
 (`SQLDriverConnect` COMPLETE/COMPLETE_REQUIRED credential prompting).
 
 ## Method

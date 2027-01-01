@@ -46,7 +46,7 @@
   default when the response bit is absent or false is the current host-local
   table, with no request. `HelloResponse` field 17 is not taken here; the
   pending ADR 0022 draft claims it for `supports_raw_sql = 17`.
-- **Grill:** required — [notes](0026-type-info-request-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0026-type-info-request-grill-notes.md)
 
 ## Context
 

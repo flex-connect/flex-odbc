@@ -182,7 +182,7 @@ fn statement_prepare() {
     assert_eq!(prepare_text(stmt, CUSTOMER_QUERY), SQL_ERROR);
     expect_sqlstate(stmt, "24000", "prepare over a fetched cursor");
 
-    // SQLDisconnect invalidates the live statement handle (D1).
+    // SQLDisconnect invalidates the live statement handle (ADR 0045 D1).
     expect_success(disconnect(dbc), "SQLDisconnect");
     assert_eq!(prepare_text(stmt, CUSTOMER_QUERY), SQL_INVALID_HANDLE);
 

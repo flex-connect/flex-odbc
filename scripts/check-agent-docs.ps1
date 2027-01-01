@@ -571,7 +571,7 @@ The `unit_tests` job runs.
 
         # placeholder tokens are skipped by the backticked-path rule
         $dir = New-CaseRepo @{
-            '.claude/skills/bar/SKILL.md' = 'See `docs/tracking/items/YYYY-MM/<id>.md` and `docs/adr/NNNN-MMMM-grill-notes.md`.'
+            '.claude/skills/bar/SKILL.md' = 'See `docs/tracking/items/YYYY-MM/<id>.md` and `docs/adr/grill-notes/NNNN-MMMM-grill-notes.md`.'
         }
         $result = Invoke-Check $dir
         Assert-Case 'placeholder-tokens' ($result.Code -eq 0) $result.Output

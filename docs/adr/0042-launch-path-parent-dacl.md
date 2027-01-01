@@ -4,7 +4,7 @@
 - **Implementation:** implemented — `scripts/restrict-launch-dacl.ps1`, `sdk/src/platform/security.rs`
 - **Date:** 2026-12-27
 - **Deciders:** project owner (direction and sign-off), task architect (design)
-- **Grill:** required — [notes](0042-launch-path-parent-dacl-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0042-launch-path-parent-dacl-grill-notes.md)
 - **Related:** ADR 0021 (optional host-side sidecar launch; decision 5 is
   amended here), ADR 0007 (gRPC-only transport), ADR 0008 (TLS and launch
   material), `docs/security/agreed-findings.md` S7 and S11,

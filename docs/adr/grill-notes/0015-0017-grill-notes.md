@@ -2,9 +2,9 @@
 
 Review record, not normative. The durable decisions belong in the ADRs; this
 file records what an adversarial review of
-[0015](0015-sample-implementations-and-conformance-tiers.md),
-[0016](0016-performance-benchmarking.md), and
-[0017](0017-host-sql-normalization.md) settled, what it left open, and the
+[0015](../0015-sample-implementations-and-conformance-tiers.md),
+[0016](../0016-performance-benchmarking.md), and
+[0017](../0017-host-sql-normalization.md) settled, what it left open, and the
 amendments the ADRs need before implementation starts. The three ADRs were
 merged in PR #516 (`83b29db9`) in their original form; none of the amendments
 below has landed yet.

@@ -9,7 +9,7 @@ An ADR is a decision record, not a design sketch. A high-impact ADR is grilled
 before it is accepted: three independent read-only reviewers attack it from
 different lenses, the author answers once, and the architect records what
 changed and what is still open. The durable decisions belong in the ADR; the
-review record belongs in `docs/adr/NNNN-...-grill-notes.md`.
+review record belongs in `docs/adr/grill-notes/NNNN-...-grill-notes.md`.
 
 The rule that decides when a grill is required is
 `.claude/rules/adr-process.md`.
@@ -32,7 +32,7 @@ A small ADR (a typo, a link, a clarification that changes no decision) records
 
 1. **Draft the ADR** at `docs/adr/NNNN-<slug>.md` with the next free number.
    Use the header fields in `.claude/rules/adr-process.md`, including
-   `- **Grill:** required — [notes](NNNN-<slug>-grill-notes.md)`.
+   `- **Grill:** required — [notes](grill-notes/NNNN-<slug>-grill-notes.md)`.
 2. **Spawn three `adr-griller` agents in parallel** (read-only fan-out), one
    per lens: `reference`, `code-impact`, and `adversarial`. Give each the ADR
    path, its lens, and the round (`first`). Do not let one reviewer see
@@ -52,9 +52,9 @@ A small ADR (a typo, a link, a clarification that changes no decision) records
      or timing remains, named in the row;
    - `open` — the owner must decide; the row states the question and ends
      with `?`.
-6. **Write the grill notes** at `docs/adr/NNNN-<slug>-grill-notes.md` (or a
-   group file `docs/adr/NNNN-MMMM-grill-notes.md` when one grill covers a
-   range). Follow the format of `docs/adr/0015-0017-grill-notes.md`:
+6. **Write the grill notes** at `docs/adr/grill-notes/NNNN-<slug>-grill-notes.md` (or a
+   group file `docs/adr/grill-notes/NNNN-MMMM-grill-notes.md` when one grill covers a
+   range). Follow the format of `docs/adr/grill-notes/0015-0017-grill-notes.md`:
 
    ```markdown
    # ADR NNNN grill notes

@@ -256,7 +256,7 @@ pub fn is_host_owned(info_type: SQLUSMALLINT) -> bool {
 /// The values the driver owns; these never cross the process boundary.
 fn host_value(info_type: SQLUSMALLINT) -> Option<InfoValue> {
     Some(match info_type {
-        // Roadmap D17: one activity, also reported under its ODBC 2.0 alias
+        // ADR 0045 D17: one activity, also reported under its ODBC 2.0 alias
         // `SQL_ACTIVE_STATEMENTS` (the same ABI value).
         SQL_MAX_CONCURRENT_ACTIVITIES => InfoValue::SmallInt(1),
         SQL_DRIVER_NAME => InfoValue::Text("flex_odbc.dll".to_owned()),

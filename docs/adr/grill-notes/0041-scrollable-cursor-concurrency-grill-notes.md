@@ -1,7 +1,7 @@
 # ADR 0041 grill notes
 
 Review record, not normative. The decisions are in
-[0041-scrollable-cursor-concurrency.md](0041-scrollable-cursor-concurrency.md).
+[0041-scrollable-cursor-concurrency.md](../0041-scrollable-cursor-concurrency.md).
 
 - **Date:** 2026-12-23
 - **Scope:** design only (ADR 0041); no code or proto changes in the grilled

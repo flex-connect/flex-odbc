@@ -18,7 +18,7 @@
   `docs/developer/grpc-deployment.md`, `docs/developer/sidecar-guide.md`
 - **Wire impact:** none. No proto field, capability bit, or `PROTOCOL_VERSION`
   change; no sidecar, installer, or test-data change.
-- **Grill:** required — [notes](0030-driver-owned-call-trace-log-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0030-driver-owned-call-trace-log-grill-notes.md)
 
 ## Context
 

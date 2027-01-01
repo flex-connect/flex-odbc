@@ -45,7 +45,7 @@
   entries for the three ids (they are outside its 61-id set) and keeps its
   built-in defaults. No new request; the hello request/response bits and
   `get_info_values` are unchanged.
-- **Grill:** required — [notes](0031-hello-capability-widening-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0031-hello-capability-widening-grill-notes.md)
 
 ## Context
 

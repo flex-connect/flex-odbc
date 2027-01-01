@@ -1,9 +1,9 @@
 # Offline guard: an ADR that requires a grill must carry its grill notes.
 #
 # Every ADR added since the baseline ref must declare a `Grill:` line in its
-# header: either `Grill: required — [notes](NNNN-...-grill-notes.md)` or
-# `Grill: not required — <reason>`. An ADR that requires a grill must have a
-# matching `docs/adr/NNNN-...-grill-notes.md` (or a group file
+# header: either `Grill: required — [notes](grill-notes/NNNN-...-grill-notes.md)`
+# or `Grill: not required — <reason>`. An ADR that requires a grill must have a
+# matching `docs/adr/grill-notes/NNNN-...-grill-notes.md` (or a group file
 # `NNNN-MMMM-grill-notes.md` covering its number) whose `## Method` section
 # names at least two reviewer lenses (reference, code-impact, adversarial) and
 # whose challenge table gives every challenge a resolution of `resolved`,
@@ -11,7 +11,9 @@
 #
 # ADRs that predate the rule (present at the baseline ref without a Grill
 # line) are grandfathered. A new or modified grill-notes file is validated
-# even when its ADR is grandfathered.
+# even when its ADR is grandfathered. A notes file moved from `docs/adr/` to
+# `docs/adr/grill-notes/` stays grandfathered when it existed at the old
+# baseline path and every ADR in its range is present at the baseline.
 #
 # It reads only the repository and git; no network and no build. Use
 # `-BaselineRef` for the branch point (the gate passes the merge base, CI
@@ -59,7 +61,7 @@ function Test-AdrHeader {
     $findings = New-Object System.Collections.Generic.List[string]
     $header = Get-GrillHeader $AdrText
     if (-not $header.Present) {
-        $findings.Add('missing Grill line in the header (add "Grill: required — [notes](NNNN-...-grill-notes.md)" or "Grill: not required — <reason>")')
+        $findings.Add('missing Grill line in the header (add "Grill: required — [notes](grill-notes/NNNN-...-grill-notes.md)" or "Grill: not required — <reason>")')
         return ,$findings
     }
     $value = $header.Value
@@ -76,16 +78,19 @@ function Test-AdrHeader {
     }
     if ($value -match '\]\(([^)]+)\)') {
         $target = $Matches[1].Trim()
-        if ($target -notmatch '^[0-9]{4}.*-grill-notes\.md$') {
+        if ($target -notmatch '^(?:grill-notes/)?[0-9]{4}.*-grill-notes\.md$') {
             $findings.Add(("line {0}: Grill link must name a grill-notes file" -f $header.Line))
-        } elseif ($NotesNames -notcontains $target) {
-            $findings.Add(("line {0}: Grill link {1} does not exist in docs/adr/" -f $header.Line, $target))
-        } elseif ($NotesName -and ($target -ne $NotesName)) {
-            $findings.Add(("line {0}: Grill link {1} does not match the notes file {2}" -f $header.Line, $target, $NotesName))
+        } else {
+            $targetName = $target -replace '^grill-notes/', ''
+            if ($NotesNames -notcontains $targetName) {
+                $findings.Add(("line {0}: Grill link {1} does not exist in docs/adr/grill-notes/" -f $header.Line, $target))
+            } elseif ($NotesName -and ($targetName -ne $NotesName)) {
+                $findings.Add(("line {0}: Grill link {1} does not match the notes file {2}" -f $header.Line, $target, $NotesName))
+            }
         }
     }
     if (-not $NotesName) {
-        $findings.Add(("line {0}: Grill: required but no docs/adr/NNNN-...-grill-notes.md covers this ADR" -f $header.Line))
+        $findings.Add(("line {0}: Grill: required but no docs/adr/grill-notes/NNNN-...-grill-notes.md covers this ADR" -f $header.Line))
     }
     return ,$findings
 }
@@ -180,10 +185,52 @@ function Get-BaselineText {
     return $stdout.GetAwaiter().GetResult()
 }
 
+function Get-BaselineAdrNumbers {
+    param([string]$Root, [string]$Ref)
+
+    if (-not $Ref) { return @() }
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = 'git'
+    foreach ($argument in @('-C', $Root, 'ls-tree', '--name-only', $Ref, 'docs/adr/')) {
+        $psi.ArgumentList.Add($argument)
+    }
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    $psi.CreateNoWindow = $true
+    $process = [System.Diagnostics.Process]::Start($psi)
+    $stdout = $process.StandardOutput.ReadToEndAsync()
+    $stderr = $process.StandardError.ReadToEndAsync()
+    $process.WaitForExit()
+    [void]$stderr.GetAwaiter().GetResult()
+    if ($process.ExitCode -ne 0) { return @() }
+    $numbers = New-Object System.Collections.Generic.HashSet[int]
+    foreach ($line in @($stdout.GetAwaiter().GetResult() -split "`r?`n")) {
+        $name = [System.IO.Path]::GetFileName($line.Trim())
+        if ($name -match '^(\d{4})-.*\.md$' -and $name -notlike '*-grill-notes.md') {
+            [void]$numbers.Add([int]$Matches[1])
+        }
+    }
+    return @($numbers)
+}
+
+function Test-LegacyNotesGrandfathered {
+    param([string]$Root, [string]$Ref, [object]$Range)
+
+    if ($null -eq $Range) { return $false }
+    $baselineNumbers = @(Get-BaselineAdrNumbers -Root $Root -Ref $Ref)
+    for ($number = $Range.Start; $number -le $Range.End; $number++) {
+        if ($baselineNumbers -notcontains $number) { return $false }
+    }
+    return $true
+}
+
 function Invoke-AdrGrillCheck {
     param([string]$Root, [string]$Baseline)
 
     $adrDir = Join-Path $Root 'docs/adr'
+    $notesDir = Join-Path $adrDir 'grill-notes'
     $findings = New-Object System.Collections.Generic.List[object]
     $checked = 0
     $notesValidated = 0
@@ -191,8 +238,9 @@ function Invoke-AdrGrillCheck {
         return [pscustomobject]@{ Findings = $findings; Checked = 0; NotesValidated = 0 }
     }
     $files = @(Get-ChildItem -LiteralPath $adrDir -File -Filter '*.md' | Sort-Object Name)
+    $notesFiles = @(Get-ChildItem -LiteralPath $notesDir -File -Filter '*.md' -ErrorAction SilentlyContinue | Sort-Object Name)
     $notesRanges = @{}
-    foreach ($file in $files) {
+    foreach ($file in $notesFiles) {
         $range = Get-GrillNotesRange $file.Name
         if ($null -ne $range) { $notesRanges[$file.Name] = $range }
     }
@@ -203,13 +251,28 @@ function Invoke-AdrGrillCheck {
     # when its ADR is grandfathered.
     if ($Baseline) {
         foreach ($name in $notesNames) {
-            $notesRelative = "docs/adr/$name"
-            $notesText = Get-Content -Raw -LiteralPath (Join-Path $adrDir $name)
+            $notesRelative = "docs/adr/grill-notes/$name"
+            $notesText = Get-Content -Raw -LiteralPath (Join-Path $notesDir $name)
             $notesBaseline = Get-BaselineText -Root $Root -Ref $Baseline -RelativePath $notesRelative
+            $oldBaseline = $null
+            if ($null -eq $notesBaseline) {
+                $oldBaseline = Get-BaselineText -Root $Root -Ref $Baseline -RelativePath "docs/adr/$name"
+                $notesBaseline = $oldBaseline
+            }
             # Compare with normalized line endings: git show returns the stored
             # LF bytes while a Windows checkout may hold CRLF.
             if ($null -ne $notesBaseline -and
-                (($notesBaseline -replace "`r`n", "`n").Trim() -eq ($notesText -replace "`r`n", "`n").Trim())) { continue }
+                (($notesBaseline -replace "`r`n", "`n").Trim() -eq ($notesText -replace "`r`n", "`n").Trim())) {
+                [void]$validatedNotes.Add($name)
+                continue
+            }
+            # A notes file moved from docs/adr/ to docs/adr/grill-notes/ stays
+            # grandfathered when it existed at the old baseline path and every
+            # ADR in its range is present at the baseline.
+            if ($null -ne $oldBaseline -and (Test-LegacyNotesGrandfathered -Root $Root -Ref $Baseline -Range $notesRanges[$name])) {
+                [void]$validatedNotes.Add($name)
+                continue
+            }
             [void]$validatedNotes.Add($name)
             $notesValidated++
             foreach ($message in (Test-GrillNotes $notesText)) {
@@ -237,7 +300,8 @@ function Invoke-AdrGrillCheck {
         if ($header.Present -and $header.Value -match '^(?i)required\b') {
             if ($header.Value -match '\]\(([^)]+)\)') {
                 $target = $Matches[1].Trim()
-                if ($notesRanges.ContainsKey($target)) { $notesName = $target }
+                $targetName = $target -replace '^grill-notes/', ''
+                if ($notesRanges.ContainsKey($targetName)) { $notesName = $targetName }
             }
             if (-not $notesName) {
                 foreach ($name in $notesNames) {
@@ -251,8 +315,8 @@ function Invoke-AdrGrillCheck {
         }
         if ($notesName -and -not $validatedNotes.Contains($notesName)) {
             [void]$validatedNotes.Add($notesName)
-            $notesRelative = "docs/adr/$notesName"
-            $notesText = Get-Content -Raw -LiteralPath (Join-Path $adrDir $notesName)
+            $notesRelative = "docs/adr/grill-notes/$notesName"
+            $notesText = Get-Content -Raw -LiteralPath (Join-Path $notesDir $notesName)
             $notesValidated++
             foreach ($message in (Test-GrillNotes $notesText)) {
                 $findings.Add([pscustomobject]@{ File = $notesRelative; Line = 1; Message = $message })
@@ -302,7 +366,7 @@ function Invoke-SelfTest {
             '# 0022 — Example',
             '',
             '- **Status:** Proposed',
-            '- **Grill:** required — [notes](0022-example-grill-notes.md)',
+            '- **Grill:** required — [notes](grill-notes/0022-example-grill-notes.md)',
             '',
             '## Context',
             '',
@@ -341,8 +405,9 @@ function Invoke-SelfTest {
     $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-adr-grill-' + [guid]::NewGuid().ToString('N'))
     try {
         $adrDir = Join-Path $tempRoot 'docs/adr'
-        New-Item -ItemType Directory -Force -Path $adrDir | Out-Null
-        Set-Content -LiteralPath (Join-Path $adrDir $notesName) -Value $validNotes -NoNewline
+        $notesDir = Join-Path $adrDir 'grill-notes'
+        New-Item -ItemType Directory -Force -Path $notesDir | Out-Null
+        Set-Content -LiteralPath (Join-Path $notesDir $notesName) -Value $validNotes -NoNewline
         Set-Content -LiteralPath (Join-Path $adrDir '0022-example.md') -Value $requiredAdr -NoNewline
         Set-Content -LiteralPath (Join-Path $adrDir '0001-old.md') -Value "# 0001 — Old`n`n## Context" -NoNewline
         & git -C $tempRoot init -q 2>$null | Out-Null
@@ -352,7 +417,7 @@ function Invoke-SelfTest {
         $cleanMessages = @($clean.Findings | ForEach-Object { $_.Message })
         Assert-Findings 'scan-clean-with-baseline' $cleanMessages ''
         # A working tree checked out with CRLF must still match an LF baseline.
-        Set-Content -LiteralPath (Join-Path $adrDir $notesName) -Value ($validNotes -replace "`n", "`r`n") -NoNewline
+        Set-Content -LiteralPath (Join-Path $notesDir $notesName) -Value ($validNotes -replace "`n", "`r`n") -NoNewline
         $crlf = Invoke-AdrGrillCheck -Root $tempRoot -Baseline 'HEAD'
         $crlfMessages = @($crlf.Findings | ForEach-Object { $_.Message })
         Assert-Findings 'scan-unchanged-notes-crlf-skipped' $crlfMessages ''
@@ -375,7 +440,7 @@ function Invoke-SelfTest {
                 '| G11 | resolved | legacy status row |'
             ) -join "`n")
         Set-Content -LiteralPath (Join-Path $adrDir '0015-old.md') -Value "# 0015 — Old`n`n## Context" -NoNewline
-        Set-Content -LiteralPath (Join-Path $adrDir '0015-0017-grill-notes.md') -Value $legacyNotes -NoNewline
+        Set-Content -LiteralPath (Join-Path $notesDir '0015-0017-grill-notes.md') -Value $legacyNotes -NoNewline
         & git -C $tempRoot add -A 2>$null | Out-Null
         & git -C $tempRoot -c user.name=test -c user.email=test@example.com commit -q -m unicode 2>$null | Out-Null
         $savedEncoding = [Console]::OutputEncoding
@@ -396,6 +461,34 @@ function Invoke-SelfTest {
         Assert-Findings 'scan-no-baseline-grandfathers' $noBaselineMessages ''
     } finally {
         Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    $legacyRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-adr-grill-legacy-' + [guid]::NewGuid().ToString('N'))
+    try {
+        $legacyAdrDir = Join-Path $legacyRoot 'docs/adr'
+        $legacyNotesDir = Join-Path $legacyAdrDir 'grill-notes'
+        New-Item -ItemType Directory -Force -Path $legacyAdrDir | Out-Null
+        Set-Content -LiteralPath (Join-Path $legacyAdrDir '0015-old.md') -Value "# 0015 — Old`n`n## Context" -NoNewline
+        Set-Content -LiteralPath (Join-Path $legacyAdrDir '0016-old.md') -Value "# 0016 — Old`n`n## Context" -NoNewline
+        Set-Content -LiteralPath (Join-Path $legacyAdrDir '0017-old.md') -Value "# 0017 — Old`n`n## Context" -NoNewline
+        Set-Content -LiteralPath (Join-Path $legacyAdrDir '0015-0017-grill-notes.md') -Value $legacyNotes -NoNewline
+        & git -C $legacyRoot init -q 2>$null | Out-Null
+        & git -C $legacyRoot add -A 2>$null | Out-Null
+        & git -C $legacyRoot -c user.name=test -c user.email=test@example.com commit -q -m base 2>$null | Out-Null
+        # Moved unchanged: the old-path baseline fallback keeps it grandfathered.
+        New-Item -ItemType Directory -Force -Path $legacyNotesDir | Out-Null
+        Move-Item -LiteralPath (Join-Path $legacyAdrDir '0015-0017-grill-notes.md') -Destination (Join-Path $legacyNotesDir '0015-0017-grill-notes.md')
+        $moved = Invoke-AdrGrillCheck -Root $legacyRoot -Baseline 'HEAD'
+        $movedMessages = @($moved.Findings | ForEach-Object { $_.Message })
+        Assert-Findings 'scan-moved-notes-old-baseline-path' $movedMessages ''
+        # Moved with its relative links updated: the legacy exemption skips
+        # Test-GrillNotes when every ADR in its range is present at baseline.
+        Set-Content -LiteralPath (Join-Path $legacyNotesDir '0015-0017-grill-notes.md') -Value ($legacyNotes -replace 'legacy status row', 'legacy status row updated') -NoNewline
+        $exempt = Invoke-AdrGrillCheck -Root $legacyRoot -Baseline 'HEAD'
+        $exemptMessages = @($exempt.Findings | ForEach-Object { $_.Message })
+        Assert-Findings 'scan-moved-legacy-notes-exempt' $exemptMessages ''
+    } finally {
+        Remove-Item -LiteralPath $legacyRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
 
     if ($script:SelfTestFailed -gt 0) {

@@ -13,7 +13,7 @@
 - **Related:** ADR 0017 (host SQL normalization), `docs/architecture/agreed-findings.md` G8-8 / S2 and G1-9, `docs/sidecar-guide.md` §5b, `proto/driver.proto` `HelloResponse`, `sdk/src/odbc/sql_normalize/`, `docs/deferred/open.md`
 - **Supersedes:** ADR 0017. The conservative rules (§2), the T-SQL/ODBC mapping table (§3), `SQLNativeSql` (§4), the protocol contract (§5), and the test corpus (§6) carry forward as restated below; §1 (unconditional normalization) and §7 (the stage plan) are replaced.
 - **Wire impact:** additive `HelloResponse` field 17 (`bool supports_raw_sql = 17`); field 12 stays reserved and is never reused; no `PROTOCOL_VERSION` bump; the default when the bit is absent is normalized strict ANSI/non-ODBC; `SQLNativeSql`/`SQLNativeSqlW` return the same text the host would put on the wire.
-- **Grill:** required — [notes](0022-sql-normalization-seam-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0022-sql-normalization-seam-grill-notes.md)
 
 ## Context
 

@@ -718,7 +718,7 @@ fn statement_bind_col() {
         SQL_INVALID_HANDLE
     );
 
-    // SQLDisconnect invalidates the connection's live statements (D1).
+    // SQLDisconnect invalidates the connection's live statements (ADR 0045 D1).
     expect_success(disconnect(dbc), "SQLDisconnect");
     assert_eq!(
         bind(

@@ -21,7 +21,7 @@
   `ConfigError::InvalidMaxCall` are removed from the stable `api` surface; the
   `sdk-internals` constants `DEFAULT_TRANSPORT_MAX_CALL` and
   `REGISTRY_TRANSPORT_MAX_CALL` are removed too.
-- **Grill:** required — [notes](0044-odbc-deadlines-only-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0044-odbc-deadlines-only-grill-notes.md)
 
 ## Context
 

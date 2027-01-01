@@ -1,5 +1,5 @@
 //! SDK conformance: `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)` release the
-//! sidecar cursor state (D17).
+//! sidecar cursor state (ADR 0045 D17).
 //!
 //! The SQL Server capture observes the slot release through a second
 //! statement's execute; the wire message itself is asserted here through the

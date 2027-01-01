@@ -169,7 +169,7 @@ prefetch.
 Recorded in ADR 0002 decision 8 (host-local statement-level polling with
 `SQL_ATTR_ASYNC_ENABLE`, `SQL_STILL_EXECUTING`, `SQLCompleteAsync`, and
 `SQL_ASYNC_MODE = SQL_AM_STATEMENT`; amendment landed 2026-12-24; grill notes
-`docs/adr/0002-ipc-concurrency-cancellation-grill-notes.md`) and ADR 0007 §5
+`docs/adr/grill-notes/0002-ipc-concurrency-cancellation-grill-notes.md`) and ADR 0007 §5
 (idle channel close and transparent reopen, #22).
 
 ### D16 — tests and the scenario catalog are divided by domain; scripts are pipeline orchestration

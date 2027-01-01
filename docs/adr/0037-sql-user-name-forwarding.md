@@ -37,7 +37,7 @@
   `GetInfoResponse.text` arm. No `PROTOCOL_VERSION` bump. The default when the
   bit is absent or false is the reference's inapplicable-default empty string,
   with no request sent.
-- **Grill:** required — [notes](0037-sql-user-name-forwarding-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0037-sql-user-name-forwarding-grill-notes.md)
 
 ## Context
 
@@ -338,8 +338,9 @@ failure, malformed, fallback).
   - Proto (`crates/flex-odbc-proto/tests/wire.rs`): pin
     `HelloResponse.supports_user_name` field 24 (tag `(24 << 3) | 0 = 192`,
     varint `0xC0 0x01`; encoded `[0xC0, 0x01, 0x01]`), absent decodes false,
-    the default reply adds no bytes; this ADR does not claim field 23 (the
-    pending ADR 0036 draft claims it), and field 24 is the next free field; the
+    the default reply adds no bytes; this ADR does not claim field 23 (ADR
+    0036 claims it as `HelloResponse.supports_transactions`), and field 24 is
+    the next free field; the
     schema compatibility guard (`PROTO_COMPAT_BASE=main; cargo test -q -p
     flex-odbc-proto --test schema_compat`) must pass.
   - Exhaustive `HelloResponse` literals gain `supports_user_name`:

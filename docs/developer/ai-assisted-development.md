@@ -465,9 +465,9 @@ architect runs `.claude/skills/adr-grill/SKILL.md`: draft the ADR, spawn three
 read-only `adr-griller` agents in parallel with distinct lenses (`reference`,
 `code-impact`, `adversarial`), answer every challenge, run one counter-round,
 resolve each challenge as `resolved`, `partial`, or `open`, amend the ADR, and
-write `docs/adr/NNNN-<slug>-grill-notes.md` (or a group file
-`NNNN-MMMM-grill-notes.md` in `docs/adr/`) following the format of
-`docs/adr/0015-0017-grill-notes.md`. A small ADR records
+write `docs/adr/grill-notes/NNNN-<slug>-grill-notes.md` (or a group file
+`NNNN-MMMM-grill-notes.md` in `docs/adr/grill-notes/`) following the format of
+`docs/adr/grill-notes/0015-0017-grill-notes.md`. A small ADR records
 `Grill: not required — <reason>` and runs no reviewers.
 
 The grill is advice, not approval: an `open` challenge states the owner
@@ -846,7 +846,7 @@ Run these before merging a workflow change; all must exit 0.
 | Concurrency audit (locks, races, async) | `scripts/audit.ps1 -Kind concurrency`, `.claude/skills/concurrency-audit`, `concurrency-cartographer`, `concurrency-evaluator` | `check-audit-deliverable.ps1 -Prefix T -SelfTest`, `audit.ps1 -Kind concurrency -WhatIf` | `docs/audits/concurrency/agreed-findings.md`, `docs/concurrency/concurrency-map.md` (ignored snapshot) |
 | Test-quality audit (assertions, flakiness, coverage) | `scripts/audit.ps1 -Kind test-quality`, `.claude/skills/test-quality-audit`, `test-quality-cartographer`, `test-quality-evaluator` | `check-audit-deliverable.ps1 -Prefix Q -SelfTest`, `audit.ps1 -Kind test-quality -WhatIf` | `docs/audits/testing/agreed-findings.md`, `docs/testing/test-quality-map.md` (ignored snapshot) |
 | Wire-protocol audit (compatibility, capabilities, parity) | `scripts/audit.ps1 -Kind wire-protocol`, `.claude/skills/wire-protocol-audit`, `wire-protocol-cartographer`, `wire-protocol-evaluator` | `check-audit-deliverable.ps1 -Prefix V -SelfTest`, `audit.ps1 -Kind wire-protocol -WhatIf` | `docs/audits/wire/agreed-findings.md`, `docs/wire/wire-map.md` (ignored snapshot) |
-| ADR grill (draft, three lenses, one counter-round, notes) | `.claude/skills/adr-grill/SKILL.md`, `.claude/agents/adr-griller.md`, `.claude/rules/adr-process.md`, `scripts/check-adr-grill.ps1` | `check-adr-grill.ps1 -SelfTest` | `docs/adr/0015-0017-grill-notes.md`, this guide section 5.2 |
+| ADR grill (draft, three lenses, one counter-round, notes) | `.claude/skills/adr-grill/SKILL.md`, `.claude/agents/adr-griller.md`, `.claude/rules/adr-process.md`, `scripts/check-adr-grill.ps1` | `check-adr-grill.ps1 -SelfTest` | `docs/adr/grill-notes/0015-0017-grill-notes.md`, this guide section 5.2 |
 | Repo hygiene checks (secrets, export surface, Rust line budget, agent docs, code owners) | `scripts/check-secrets.ps1`, `scripts/check-docs-export-surface.ps1`, `scripts/check-rs-line-budget.ps1`, `scripts/check-agent-docs.ps1`, `.github/CODEOWNERS` | `.\scripts\check-secrets.ps1 -SelfTest`, `.\scripts\check-docs-export-surface.ps1 -SelfTest`, `.\scripts\check-rs-line-budget.ps1 -SelfTest`, `.\scripts\check-agent-docs.ps1 -SelfTest` | `docs/developer/conformance-matrix.md`, this guide section 8 |
 | Fixture freeze | `scripts/check-fixture-freeze.ps1` | `check-fixture-freeze.ps1 -SelfTest` | `docs/developer/queue-lanes.md` fixture freeze section |
 | Reviewer tree check | `Test-ReviewerTreeUnchanged`, `Test-FixtureFreezeForTask` | `-SelfTestFixtureFreeze` | `docs/developer/queue-lanes.md` fixture freeze section |

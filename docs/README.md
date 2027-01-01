@@ -54,7 +54,7 @@ Working on the flex-odbc repository itself:
   security checklist.
 - [developer/strategic-direction.md](./developer/strategic-direction.md) — next bets and data-source
   gap analysis.
-- [adr/](./adr/) — architecture decisions (historical records).
+- [adr/README.md](./adr/README.md) — architecture decisions (historical records).
 - [test-specs/README.md](./test-specs/README.md) — frozen per-function test
   specs.
 
@@ -63,7 +63,7 @@ Working on the flex-odbc repository itself:
 Every `docs/` subfolder and its purpose; the full repository folder map is in
 [DEVELOPMENT.md](../DEVELOPMENT.md#repository-layout).
 
-- [adr/](./adr/) — architecture decision records (historical).
+- [adr/README.md](./adr/README.md) — architecture decision records (historical).
 - [audits/](./audits/) — cumulative audit ledgers, one per domain; see
   [audits/README.md](./audits/README.md).
 - [assets/](./assets/) — diagram assets used by docs.

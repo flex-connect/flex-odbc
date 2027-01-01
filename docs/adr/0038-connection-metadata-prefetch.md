@@ -62,7 +62,7 @@
   when both bits are true. On `connect` it carries the initial bundle; on later
   connection-scoped responses it carries deltas. Old hosts ignore the unknown
   field; old sidecars omit it.
-- **Grill:** required — [notes](0038-connection-metadata-prefetch-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0038-connection-metadata-prefetch-grill-notes.md)
 
 ## Context
 

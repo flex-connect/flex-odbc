@@ -295,7 +295,7 @@ flipped to the unconditional end state in stage 2:
 ## Follow-ups
 
 - This ADR incorporates the 2026-12-12 grill review
-  (`docs/adr/0015-0017-grill-notes.md`).
+  (`docs/adr/grill-notes/0015-0017-grill-notes.md`).
 - The normalizer landed before the Java H2 sample (owner direction). Stage 2
   (unconditional normalization, capability removed) is complete; no
   request-side `HelloRequest.supports_normalized_sql` mirror was added.

@@ -73,7 +73,7 @@
   after the host advertised bit 18; a sidecar without bit 25 never receives it
   and keeps the current behavior (`SQLBulkOperations` `HYC00`, multirow
   `SQLSetPos` `HYC00`).
-- **Grill:** required — [notes](0040-bulk-operations-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0040-bulk-operations-grill-notes.md)
 
 ## Context
 

@@ -6,7 +6,7 @@
   (gRPC-only); sidecar reuse and idle shutdown are closed as option C (#22).
   Amended 2026-12-24: §8 records the host-local statement-level asynchronous
   execution design (grill notes
-  `0002-ipc-concurrency-cancellation-grill-notes.md`); no other section
+  `grill-notes/0002-ipc-concurrency-cancellation-grill-notes.md`); no other section
   changes.
 - **Implementation:** partial — `sdk/src/ipc/`, `sdk/src/odbc/async_exec.rs`; notification mode is not implemented
 - **Date:** 2026-11-30
@@ -18,13 +18,13 @@
   (the host deadline is the ODBC attribute only; a `0` attribute has no host
   deadline); and amended in place 2026-12-24 (§8: statement-level asynchronous
   execution is host-local; grill notes
-  `0002-ipc-concurrency-cancellation-grill-notes.md`)
+  `grill-notes/0002-ipc-concurrency-cancellation-grill-notes.md`)
 - **Wire impact:** §4 added `CancelRequest`/`CancelResponse`, the
   `supports_cancel` hello bits, and the `Request`/`Response` body field 30; the
   2026-12-24 §8 amendment adds none — statement-level asynchronous execution
   runs over the existing unary `Sidecar.Call` with no new proto field, request
   name, capability bit, or RPC.
-- **Grill:** required — [notes](0002-ipc-concurrency-cancellation-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0002-ipc-concurrency-cancellation-grill-notes.md)
 
 ## Context
 

@@ -782,7 +782,7 @@ fn close_cursor_follows_the_captured_states() {
         assert_eq!(exec_direct(stmt, text.as_mut_ptr(), -3), SQL_SUCCESS);
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
-        // SQLDisconnect invalidates the connection's live statements (D1).
+        // SQLDisconnect invalidates the connection's live statements (ADR 0045 D1).
         assert_eq!(disconnect(dbc), SQL_SUCCESS);
         assert_eq!(close_cursor(stmt), SQL_INVALID_HANDLE);
 

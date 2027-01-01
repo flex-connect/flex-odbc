@@ -5,7 +5,7 @@
 //! calls against flex-odbc — the linked library or a built DLL — and asserts
 //! the outcomes with [`step_matches`].
 //!
-//! Replay policy (roadmap, orchestration protocol): only scenarios with
+//! Replay policy (`.claude/skills/odbc-test-author/SKILL.md`): only scenarios with
 //! `replay == "flex" && portability == "portable"` run. `portability == "dm"`
 //! captures are reference-only, because the Driver Manager screens those calls
 //! before the driver sees them; `replay == "capture-only"` captures assert

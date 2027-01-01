@@ -44,7 +44,7 @@
   governed operation, no `crates/flex-odbc-proto/build.rs` classification
   change, no new request or response message, and no `PROTOCOL_VERSION` bump.
   Old sidecars omit `detail`; old hosts ignore unknown field 7.
-- **Grill:** required — [notes](0033-column-detail-metadata-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0033-column-detail-metadata-grill-notes.md)
 
 ## Context
 

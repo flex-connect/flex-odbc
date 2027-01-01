@@ -165,7 +165,7 @@ fn statement_execute() {
     expect_sqlstate(stmt, "HY010", "execute after exec-direct");
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
-    // SQLDisconnect invalidates the live statement handle (D1).
+    // SQLDisconnect invalidates the live statement handle (ADR 0045 D1).
     expect_success(disconnect(dbc), "SQLDisconnect");
     assert_eq!(execute(stmt), SQL_INVALID_HANDLE);
 

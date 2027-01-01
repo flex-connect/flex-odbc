@@ -18,7 +18,7 @@
   connection-string credential fallback and make the redaction unconditional,
   with the matching decision 8 SQLSTATE row and the Alternatives/Consequences
   compatibility sentences updated (implemented by `structured-auth-mandatory`;
-  grill notes `0009-data-source-auth-grill-notes.md`); no other decision
+  grill notes `grill-notes/0009-data-source-auth-grill-notes.md`); no other decision
   changes. The tonic `AsciiMetadataValue` Zeroize limitation is resolved by
   the 2026-12-24 OOB fix (PR #987, commit `e74447dc`) and is not reopened. The
   remaining v1 limits are listed under [Implementation status](#implementation-status)
@@ -39,7 +39,7 @@
 - **Amended by:** amended in place 2026-12-24 (structured authentication is
   mandatory; decisions 3, 4, 8, and 9 and the Alternatives/Consequences
   compatibility sentences; grill notes
-  `0009-data-source-auth-grill-notes.md`); amended in place 2026-12-30
+  `grill-notes/0009-data-source-auth-grill-notes.md`); amended in place 2026-12-30
   (`browse-connect-structured-auth`: `BrowseConnectRequest.auth = 3` and
   `wire_connection_string` on browse; no decision change)
 - **Wire impact:** additive to protocol version 1. `ConnectRequest` and
@@ -63,7 +63,7 @@
   of the legacy string. The 2026-12-30 amendment adds
   `BrowseConnectRequest.auth = 3` (additive, no `PROTOCOL_VERSION` bump) and
   drops all seven secret keys from `BrowseConnectRequest.in_connection_string`.
-- **Grill:** required — [notes](0009-data-source-auth-grill-notes.md)
+- **Grill:** required — [notes](grill-notes/0009-data-source-auth-grill-notes.md)
 
 ## Context
 

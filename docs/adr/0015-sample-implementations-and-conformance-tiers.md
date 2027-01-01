@@ -284,7 +284,7 @@ replacement:
 ## Follow-ups
 
 - This ADR incorporates the 2026-12-12 grill review
-  (`docs/adr/0015-0017-grill-notes.md`).
+  (`docs/adr/grill-notes/0015-0017-grill-notes.md`).
 - The H2 execution floor, the Java default-flip timing, and the deferred
   `ConnectionFactory` ADR were settled by the owner on 2026-12-13 as one
   scheduled Java epic, recorded in `docs/deferred.md`. The `JAVA_PENDING`
