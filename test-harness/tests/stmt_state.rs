@@ -22,12 +22,13 @@ const OLD_STATE_FIELDS: [&str; 9] = [
     "data_at_execution",
 ];
 
-const IPC_METHODS: [&str; 5] = [
+const IPC_METHODS: [&str; 6] = [
     "request",
     "request_with_connection",
     "request_with_connection_then",
     "notify",
     "request_with_refresh",
+    "request_with_refresh_after_enqueue",
 ];
 
 fn repo_root() -> PathBuf {

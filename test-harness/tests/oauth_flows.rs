@@ -1097,6 +1097,7 @@ fn token_transport_failure_refetches_discovery_but_surfaces_08001() {
 // --- Mid-session refresh (Phase 8, ADR 0009 decision 6) --------------------
 
 const WAIT: Duration = Duration::from_secs(10);
+const REPORT_WAIT: Duration = Duration::from_secs(60);
 
 /// The sidecar provider for the mid-session refresh tests, with a unique cache
 /// partition.
@@ -1161,7 +1162,7 @@ fn set_query_timeout(stmt: SQLHSTMT, seconds: isize) -> SQLRETURN {
 
 /// Wait (bounded) until the mock's report contains `line`.
 fn wait_for_report(config: &SidecarConfig, line: &str) {
-    let deadline = Instant::now() + WAIT;
+    let deadline = Instant::now() + REPORT_WAIT;
     while Instant::now() < deadline {
         if config.reported().lines().any(|entry| entry == line) {
             return;

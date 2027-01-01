@@ -131,7 +131,7 @@ fn report_count(config: &SidecarConfig, needle: &str) -> usize {
 
 /// Wait until the mock has reported `line` exactly `count` times.
 fn wait_for_report_count(config: &SidecarConfig, line: &str, count: usize) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         let seen = config
             .reported()

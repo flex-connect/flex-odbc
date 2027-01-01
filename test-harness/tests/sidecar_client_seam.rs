@@ -2294,8 +2294,14 @@ fn ffi_extractor_and_no_domain_registry_lookups() {
 
     // Allowed look-up ranges in common.rs.
     let mut allowed: Vec<(usize, usize)> = Vec::new();
-    if let Some(range) = find_fn_body_range(&common_tokens, "guard_with_handle") {
-        allowed.push(range);
+    for helper in [
+        "guard_with_handle",
+        "guard_with_handle_allow_poisoned",
+        "poison_handle",
+    ] {
+        if let Some(range) = find_fn_body_range(&common_tokens, helper) {
+            allowed.push(range);
+        }
     }
     for type_name in ["StmtCtx", "DbcCtx", "DescCtx"] {
         if let Some(range) = impl_resolve_range(&common_tokens, type_name) {

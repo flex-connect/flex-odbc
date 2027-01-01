@@ -9,7 +9,10 @@ use crate::sidecar::env_handshake_deadline;
 #[cfg(test)]
 use crate::sidecar::{ENV_HANDSHAKE_TIMEOUT, ENV_HANDSHAKE_TIMEOUT_OVERRIDE};
 
-use super::common::{EnvCtx, guard, guard_with_handle, handle_operation, operation_succeeded};
+use super::common::{
+    EnvCtx, guard, guard_with_handle, guard_with_handle_allow_poisoned, handle_operation,
+    operation_succeeded,
+};
 
 /// Whether any live statement under any connection of the environment is in a
 /// data-at-execution (`SQL_NEED_DATA`) or streamed-output
@@ -294,7 +297,11 @@ pub unsafe extern "system" fn SQLFreeEnv(environment_handle: SQLHENV) -> SQLRETU
         environment_handle,
         // SAFETY: the handle is only used as an opaque token and never
         // dereferenced.
-        || guard(|| super::allocation::free_handle_impl(SQL_HANDLE_ENV, environment_handle)),
+        || {
+            guard_with_handle_allow_poisoned(SQL_HANDLE_ENV, environment_handle, || {
+                super::allocation::free_handle_impl(SQL_HANDLE_ENV, environment_handle)
+            })
+        },
         String::new,
     )
 }

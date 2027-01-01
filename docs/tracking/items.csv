@@ -1,8 +1,6 @@
 id,kind,state,track,priority,effort,date,title,task,pr,plan,updated
-G5-5,grooming,open,ffi,low,M,2026-12-27,`AssertUnwindSafe` and poison-recovering locks unchanged (hardening),,,PT-26,2026-12-27
 G7-16,grooming,deferred,workflow,medium,M,2026-12-27,"process-global test state forces single-threaded, flaky tests",,,PT-30,2026-12-31
 G7-20,grooming,deferred,workflow,medium,L,2026-12-27,each ODBC function forces edits across five layers and three languages,,,PT-22,2026-12-31
-DEF-2026-12-29-q3-queued-cancel-observable-race,def,deferred,cross-cutting,low,S,2026-12-29,Q3 queued-cancel tests poll state set before the queued marker is registered,,,,2026-12-29
 DEF-2026-12-26-token-opt-compaction-window,def,deferred,tooling,low,S,2026-12-26,compaction window 256000 -> 192000/160000 decision waits for a week of per-model usage data,,,,2026-12-27
 DEF-2026-12-26-token-opt-per-invocation-reasoning,def,deferred,tooling,low,S,2026-12-26,`CLAUDE_CODE_DISABLE_THINKING=1` trial on the `triage`/`pr-followup` labels waits for per-model usage data and preset verification,,,,2026-12-27
 DEF-2026-12-26-token-opt-usage-open-questions,def,deferred,tooling,low,S,2026-12-26,"token-optimization open questions 1-3, 9, and 10 wait for a week of per-model usage data",,,,2026-12-27
@@ -100,6 +98,7 @@ CI6,issue,resolved,ci,low,S,2026-12-31,Launch-directory DACL block duplicated in
 CI7,issue,resolved,ci,low,M,2026-12-31,Cargo cache restore duplicated 7x; Install Rust 10x,CI6,#1188,,2026-12-31
 CI8,issue,resolved,ci,low,S,2026-12-31,samples_rust rebuilds rust-sidecar.exe already in the debug artifact,CI6,#1188,,2026-12-31
 CI9,issue,resolved,ci,low,S,2026-12-31,"cargo-deny installed from source every run, no cache",CI6,#1188,,2026-12-31
+DEF-2026-12-29-q3-queued-cancel-observable-race,def,resolved,cross-cutting,low,S,2026-12-29,Q3 queued-cancel tests poll state set before the queued marker is registered,,,,2026-12-31
 DOC1,issue,resolved,docs,low,S,2026-12-28,"Repository folder layout is undocumented for several top-level and docs folders, slowing agent navigation",,#1133,,2026-12-31
 A1,issue,resolved,ffi,low,M,2026-12-27,dm-proxy's 57 exports have no `catch_unwind` firewall,,,PT-26,2026-12-28
 A2,issue,resolved,ffi,low,M,2026-12-27,"dm-proxy forwards every export through a variadic `fn(usize, ...) -> isize` transmute",,,PT-26,2026-12-28
@@ -128,6 +127,7 @@ G2-3,grooming,resolved,performance,low,M,2026-12-27,Cut the fixed per-call cost 
 G3-4,grooming,resolved,memory,low,M,2026-12-27,"the ""disconnect frees all statements"" sidecar contract is implicit and untested",G3-4,#1151,PT-08,2026-12-31
 G5-11,grooming,resolved,ffi,low,L,2026-12-27,"unaligned app-pointer UB in diagnostics, descriptor, fetch, exec, and strings writes",,,PT-18,2026-12-31
 G5-12,grooming,resolved,ffi,low,L,2026-12-27,parameter NUL scan runs to `MAX_PARAMETER_BYTES` regardless of `buffer_length`,,,PT-18,2026-12-29
+G5-5,grooming,resolved,ffi,low,M,2026-12-27,`AssertUnwindSafe` and poison-recovering locks unchanged (hardening),,,PT-26,2026-12-31
 G6-16,grooming,resolved,security,low,M,2026-12-27,ANSI double decode and lone-surrogate loss,,#1044,PT-25,2026-12-31
 G6-5,grooming,resolved,security,low,M,2026-12-27,secrets in non-zeroized buffers,,,PT-25,2026-12-28
 G7-24,grooming,resolved,workflow,low,L,2026-12-27,documentation and hygiene items,,,PT-21,2026-12-30

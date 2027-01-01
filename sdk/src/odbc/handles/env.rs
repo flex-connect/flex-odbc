@@ -1,5 +1,4 @@
 //! Environment handle.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -11,6 +10,12 @@ use flex_odbc_proto::{
     zeroize_body,
 };
 
+use super::channel::{Active, Channel, Reopen, ReopenClaim, Reservation};
+use super::connection::Connection;
+use super::finish_dbc;
+use super::ids::WireConnId;
+use super::info::{post_info_error, txn_capable_value};
+use super::{PoisonFlag, lock};
 use crate::config::{DriverConfig, RegistryLocation};
 use crate::error::{
     ConfigError, EstablishOutcome, IpcError, ReestablishError, SidecarError, TransportError,
@@ -35,13 +40,6 @@ use crate::sidecar::{
 };
 use crate::transport::GrpcClientPlan;
 
-use super::channel::{Active, Channel, Reopen, ReopenClaim, Reservation};
-use super::connection::Connection;
-use super::finish_dbc;
-use super::ids::WireConnId;
-use super::info::{post_info_error, txn_capable_value};
-use super::lock;
-
 /// A driver-configuration failure discovered while allocating an environment.
 ///
 /// The environment handle is still returned `SQL_SUCCESS`; the failure is
@@ -63,7 +61,7 @@ pub enum EnvReady {
 }
 
 /// The cancel target a request body addresses, if any.
-fn request_target(body: &request::Body) -> Option<CancelTarget> {
+pub(super) fn request_target(body: &request::Body) -> Option<CancelTarget> {
     InFlight::from_body(0, body, None).target()
 }
 
@@ -372,7 +370,7 @@ impl Session {
         self.capabilities().unimplemented_names()
     }
 
-    fn next_request_id(&self) -> u64 {
+    pub(super) fn next_request_id(&self) -> u64 {
         self.next_request_id.fetch_add(1, Ordering::Relaxed)
     }
 
@@ -432,6 +430,7 @@ pub struct Environment {
     /// Establishes a sidecar client from a connection plan.
     connector: Arc<dyn SidecarConnector>,
     diags: DiagSink,
+    poisoned: PoisonFlag,
     /// The OAuth2 seams captured when the environment was allocated.
     seams: Seams,
 }
@@ -464,6 +463,7 @@ impl Environment {
             sessions: Mutex::new(BTreeMap::new()),
             connector,
             diags: DiagSink::new(),
+            poisoned: PoisonFlag::default(),
             seams,
         }
     }
@@ -541,9 +541,12 @@ impl Environment {
         self.odbc_version_set.store(true, Ordering::Relaxed);
     }
 
-    /// Connections allocated under this environment.
     pub(crate) fn connections(&self) -> &Mutex<HashMap<usize, Weak<Connection>>> {
         &self.connections
+    }
+
+    pub(super) fn poison_flag(&self) -> &PoisonFlag {
+        &self.poisoned
     }
 
     /// The environment's diagnostic sink.
@@ -929,14 +932,14 @@ impl Environment {
     ///
     /// `None` is an ODBC timeout of `0`: the operation waits without a
     /// deadline, as the reference defines.
-    fn call_deadline_on(&self, deadline: Option<Duration>) -> CallDeadline {
+    pub(super) fn call_deadline_on(&self, deadline: Option<Duration>) -> CallDeadline {
         match deadline {
             Some(duration) => CallDeadline::after(duration),
             None => CallDeadline::unbounded(),
         }
     }
 
-    fn acquire_on(
+    pub(super) fn acquire_on(
         &self,
         session: &Arc<Session>,
         deadline: CallDeadline,
@@ -1365,7 +1368,11 @@ impl Environment {
     /// belong to `statement_owner` and are resent only before that connection's
     /// own request. Each resend is notification-only under the fixed teardown
     /// deadline and never fails the application request.
-    fn flush_teardown_orphans(&self, session: &Arc<Session>, statement_owner: Option<&Connection>) {
+    pub(super) fn flush_teardown_orphans(
+        &self,
+        session: &Arc<Session>,
+        statement_owner: Option<&Connection>,
+    ) {
         let deadline = Some(super::TEARDOWN_TIMEOUT);
         for (connection_id, kind) in session.pending_connection_teardowns() {
             let frame = match kind {
@@ -1449,58 +1456,6 @@ impl Environment {
             }
             self.record_teardown_failure("free_stmt", &outcome);
         }
-    }
-
-    /// Send one data request on the DBC's bound session, refreshing once on a
-    /// `28000` when both sides support it.
-    pub fn request_with_refresh(
-        &self,
-        dbc: &Connection,
-        build: impl FnOnce(u64) -> request::Body,
-        deadline: Option<Duration>,
-    ) -> Result<response::Body, IpcError> {
-        let session = self.session_for_dbc(dbc);
-        self.request_with_refresh_on(&session, dbc, build, deadline)
-    }
-
-    pub(crate) fn request_with_refresh_on(
-        &self,
-        session: &Arc<Session>,
-        dbc: &Connection,
-        build: impl FnOnce(u64) -> request::Body,
-        deadline: Option<Duration>,
-    ) -> Result<response::Body, IpcError> {
-        let deadline = self.call_deadline_on(deadline);
-        let connection_id = dbc.connection_id().get();
-        let mut body = build(connection_id);
-        let mut queued = request_target(&body).map(|target| session.enqueue_queued(target));
-        let active = match self.acquire_on(session, deadline) {
-            Ok(active) => active,
-            Err(error) => {
-                zeroize_body(&mut body);
-                return Err(error);
-            }
-        };
-        self.flush_teardown_orphans(session, Some(dbc));
-        let refresh = dbc.refresh_context();
-        let sidecar = &active.sidecar;
-        let send = |body: request::Body, internal: bool| {
-            let request_id = session.next_request_id();
-            if internal {
-                sidecar.request_internal(request_id, body, deadline, connection_id)
-            } else {
-                sidecar.request_until_queued(request_id, body, deadline, queued.take())
-            }
-        };
-        let (result, _cloned) = crate::odbc::auth::RetryPolicy::run(
-            connection_id,
-            refresh.as_deref(),
-            sidecar.capabilities().supports_auth_refresh,
-            body,
-            send,
-            || sidecar.shutdown(),
-        );
-        result
     }
 
     /// Send a cancel frame on `session` for the in-flight request `build` names.
@@ -4659,19 +4614,16 @@ mod tests {
     #[test]
     fn freed_connection_marker_survives_until_the_last_deferred_disconnect_finishes() {
         let session = Session::create(false);
-
         session.begin_deferred_disconnect(7);
         session.begin_deferred_disconnect(7);
         session.mark_connection_freed(7);
         assert_eq!(session.freed_connection_count(), 1);
-
         session.finish_deferred_disconnect(7);
         assert_eq!(
             session.freed_connection_count(),
             1,
             "the freed marker is retained while a deferred disconnect remains"
         );
-
         session.finish_deferred_disconnect(7);
         assert_eq!(
             session.freed_connection_count(),

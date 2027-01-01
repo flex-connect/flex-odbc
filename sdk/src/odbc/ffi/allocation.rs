@@ -6,7 +6,9 @@ use crate::odbc::handles;
 use crate::odbc::*;
 use crate::sidecar::env_handshake_deadline;
 
-use super::common::{DbcCtx, EnvCtx, StmtCtx, finish, guard_with_handle};
+use super::common::{
+    DbcCtx, EnvCtx, StmtCtx, finish, guard_with_handle, guard_with_handle_allow_poisoned,
+};
 use super::statement::{executing_gate, notify_free_stmt};
 
 #[cfg(test)]
@@ -97,6 +99,13 @@ pub(super) unsafe fn alloc_handle_impl(
                 ));
                 return SQL_ERROR;
             }
+            if crate::sync::poison_recovered() {
+                // Roll back the token and the sidecar session instead of
+                // publishing a handle the firewall will reject.
+                drop(rollback);
+                env.dissolve(env_handshake_deadline());
+                return SQL_ERROR;
+            }
             rollback.commit();
             // SAFETY: checked non-null above.
             unsafe { output_handle.write_unaligned(handles::to_handle(env_id.get())) };
@@ -108,6 +117,14 @@ pub(super) unsafe fn alloc_handle_impl(
             };
             match alloc_connect(env_id, &env) {
                 Ok(allocated) => {
+                    if crate::sync::poison_recovered() {
+                        // Roll back the token and the sidecar connection
+                        // instead of publishing a handle the firewall rejects.
+                        let handle = handles::to_handle(allocated.id.get());
+                        let _ = handles::free(SQL_HANDLE_DBC, handle);
+                        allocated.dbc.release();
+                        return SQL_ERROR;
+                    }
                     // SAFETY: checked non-null above.
                     unsafe {
                         output_handle.write_unaligned(handles::to_handle(allocated.id.get()))
@@ -138,6 +155,12 @@ pub(super) unsafe fn alloc_handle_impl(
             };
             match allocated {
                 Some(id) => {
+                    if crate::sync::poison_recovered() {
+                        // Roll back the token instead of publishing a handle
+                        // the firewall rejects.
+                        let _ = handles::free(handle_type, handles::to_handle(id));
+                        return SQL_ERROR;
+                    }
                     // SAFETY: checked non-null above.
                     unsafe { output_handle.write_unaligned(handles::to_handle(id)) };
                     SQL_SUCCESS
@@ -259,7 +282,7 @@ pub unsafe extern "system" fn SQLFreeHandle(
         handle_type,
         handle,
         || {
-            guard_with_handle(handle_type, handle, || {
+            guard_with_handle_allow_poisoned(handle_type, handle, || {
                 free_handle_impl(handle_type, handle)
             })
         },
@@ -471,6 +494,43 @@ mod tests {
         );
     }
 
+    /// A statement poisoned while in `SQL_NEED_DATA` clears the sequence, so
+    /// `SQLFreeHandle(SQL_HANDLE_STMT)` succeeds instead of returning `HY010`.
+    #[test]
+    fn free_handle_stmt_succeeds_on_a_poisoned_need_data_statement() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        statement.begin_data_at_execution(handles::DataAtExecutionState::new(
+            handles::DataAtExecutionTarget::Prepared,
+            Vec::new(),
+            vec![1],
+        ));
+        statement.poison();
+        assert!(
+            !statement.has_data_at_execution(),
+            "poison clears an active need-data sequence"
+        );
+
+        let handle = handles::to_handle(stmt.get());
+        // SAFETY: the statement handle is live.
+        assert_eq!(
+            unsafe { SQLFreeHandle(SQL_HANDLE_STMT, handle) },
+            SQL_SUCCESS
+        );
+        assert!(handles::get_stmt(stmt).is_none());
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+
     struct EstablishPanicReset;
     impl Drop for EstablishPanicReset {
         fn drop(&mut self) {
@@ -513,6 +573,94 @@ mod tests {
         // SAFETY: the environment handle is live.
         assert_eq!(
             unsafe { SQLFreeHandle(SQL_HANDLE_ENV, env_handle) },
+            SQL_SUCCESS
+        );
+    }
+
+    /// Poison `mutex` by panicking while holding its lock.
+    fn poison_mutex<T>(mutex: &std::sync::Mutex<T>) {
+        use crate::sync::MutexExt;
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _guard = mutex.lock_recover();
+                panic!("poison the lock");
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn alloc_handle_dbc_rolls_back_when_a_lock_poison_is_recovered() {
+        let (_temp, env_handle) = config_failed_environment();
+        let env = handles::get_env(handles::EnvId::from(env_id(env_handle))).expect("env");
+        let before = handles::live_handles();
+        poison_mutex(env.connections());
+
+        let mut dbc: SQLHANDLE = std::ptr::null_mut();
+        // SAFETY: `dbc` is writable and `env_handle` is live.
+        let return_code = unsafe { SQLAllocHandle(SQL_HANDLE_DBC, env_handle, &mut dbc) };
+        assert_eq!(return_code, SQL_ERROR);
+        assert!(dbc.is_null());
+        assert_eq!(handles::live_handles(), before);
+        assert!(env.is_poisoned());
+        assert_eq!(env.diags().records()[0].state_str(), "HY000");
+
+        // SAFETY: the environment handle is live.
+        assert_eq!(
+            unsafe { SQLFreeHandle(SQL_HANDLE_ENV, env_handle) },
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn alloc_handle_desc_rolls_back_when_a_lock_poison_is_recovered() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let dbc_object = handles::get_dbc(dbc).expect("dbc");
+        dbc_object.mark_connected();
+        let dbc_handle = handles::to_handle(dbc.get());
+        let before = handles::live_handles();
+        poison_mutex(dbc_object.descriptors());
+
+        let mut desc: SQLHANDLE = std::ptr::null_mut();
+        // SAFETY: `desc` is writable and `dbc_handle` is live.
+        let return_code = unsafe { SQLAllocHandle(SQL_HANDLE_DESC, dbc_handle, &mut desc) };
+        assert_eq!(return_code, SQL_ERROR);
+        assert!(desc.is_null());
+        assert_eq!(handles::live_handles(), before);
+        assert!(dbc_object.is_poisoned());
+        assert_eq!(dbc_object.diags().records()[0].state_str(), "HY000");
+
+        assert_eq!(handles::free(SQL_HANDLE_DBC, dbc_handle), SQL_SUCCESS);
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn alloc_handle_stmt_rolls_back_when_a_lock_poison_is_recovered() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let dbc_object = handles::get_dbc(dbc).expect("dbc");
+        dbc_object.mark_connected();
+        let dbc_handle = handles::to_handle(dbc.get());
+        let before = handles::live_handles();
+        poison_mutex(dbc_object.statements());
+
+        // The async gate reads `dbc.statements` before the body, so call the
+        // allocation body directly to exercise its rollback branch.
+        let mut stmt: SQLHANDLE = std::ptr::null_mut();
+        // SAFETY: `stmt` is writable and `dbc_handle` is live.
+        let return_code = unsafe { alloc_handle_impl(SQL_HANDLE_STMT, dbc_handle, &mut stmt) };
+        let _ = crate::sync::take_poison_recovered();
+        assert_eq!(return_code, SQL_ERROR);
+        assert!(stmt.is_null());
+        assert_eq!(handles::live_handles(), before);
+
+        assert_eq!(handles::free(SQL_HANDLE_DBC, dbc_handle), SQL_SUCCESS);
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
             SQL_SUCCESS
         );
     }
