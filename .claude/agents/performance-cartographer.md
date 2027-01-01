@@ -24,14 +24,16 @@ Scope and method:
   `scripts/perf.ps1`, `tools/perf/src/cli.rs`, and `tools/perf/src/main.rs`.
 - **Protocol and machine tag.** Record the warm-up, the fixed iteration count,
   the reported p50/p95/p99 and throughput, the tag fields, the profile, and the
-  mismatch semantics. State explicitly that the tag hashes no commit, jar, or
-  DLL and that there is no checked-in local or mock baseline. Read
-  `tools/perf/src/machine.rs`, `report.rs`, and ADR 0016 §4.
+  mismatch semantics. State explicitly that the tag's `commit`, `cpu`,
+  `dll_sha256`, and `jar_sha256` are provenance only and ignored in every
+  comparison, and that the checked-in baselines are machine-tagged
+  (`tools/perf/baselines/`). Read `tools/perf/src/machine.rs`, `report.rs`, and
+  ADR 0016 §4 and decision 9.
 - **Baseline and CI inventory.** List the checked-in baselines (read only the
   header of `tools/perf/baselines/java-h2.json`), their profile and transport,
   the CI jobs that build or run the benchmark, which jobs publish reports, and
   which are gated. Read `.github/workflows/ci.yml`,
-  `.github/workflows/perf-benchmark.yml`, and ADR 0016 §5.
+  `.github/workflows/perf-benchmark.yml`, and ADR 0016 §5 and decision 9.
 - **Phase catalog and coverage gaps.** List the `--local` and `--target mock`
   phases and what each covers, then the workloads the external guides ask for
   that no phase measures (block cursor with `SQL_ATTR_ROW_ARRAY_SIZE > 1`, LOB
@@ -45,9 +47,9 @@ Scope and method:
   `sdk/src/sidecar.rs`; link `proto/*.proto` and `.claude/rules/wire-*.md`
   rather than restating field rules.
 - **Threading and transport topology.** Record the runtime/channel ownership,
-  the one-request-in-flight-per-environment rule, the writer/reader split, and
-  the handle-registry lock and its release-before-I/O rule. Cite ADR 0001,
-  ADR 0002, and the code.
+  the one-request-in-flight-per-session rule (ADR 0002 as amended by ADR 0034
+  decision 2), the writer/reader split, and the handle-registry lock and its
+  release-before-I/O rule. Cite ADR 0001, ADR 0002, ADR 0034, and the code.
 - **Build and profile.** Record the workspace `[profile.release]` settings, the
   `panic = "unwind"` requirement of the FFI `catch_unwind` guard, the profile the
   benchmark runs under, and the mock `bench` / `bench-floor` modes. Read

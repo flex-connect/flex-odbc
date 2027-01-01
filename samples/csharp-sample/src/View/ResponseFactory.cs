@@ -223,14 +223,14 @@ public static class ResponseFactory
             // real store, file, or TLS client certificate.
             SupportsCertificateAuth = true,
             // The CSV fixture has no databases or schemas, so this starter
-            // omits the setup enumeration capability (ADR 0019).
+            // omits the setup enumeration capability (ADR 0019 decision 1).
             SupportsEnumeration = false,
             // Decimal values travel in the 128-bit unscaled_be wire form.
             SupportsWideDecimal = true,
-            // The CSV backend does not answer SQL_TXN_CAPABLE (ADR 0027).
+            // The CSV backend does not answer SQL_TXN_CAPABLE (ADR 0027 decision 1).
             SupportsTxnCapable = false,
             // The sample does not advertise SQLGetInfo capability values
-            // (ADR 0028 Slice 2 adopts).
+            // (ADR 0028 decision 8).
             SupportsGetInfoAdvertisement = false,
         };
         hello.UnimplementedFunctions.AddRange(UnimplementedFunctions);

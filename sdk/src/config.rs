@@ -92,9 +92,9 @@ const ODBCINST_INI: &str = r"SOFTWARE\ODBC\ODBCINST.INI";
 
 /// The raw authentication values from the driver key.
 ///
-/// Resolution into TLS material and a token happens at
-/// `SQLAllocHandle(ENV)`, because a file is read once then (ADR 0008
-/// decision 2). Empty values are absent and never stored.
+/// TLS material and a token are resolved at session establishment (the default
+/// session at `SQLAllocHandle(ENV)`); a file is read once per session (ADR 0008
+/// decision 2 as amended by ADR 0034 decision 2). Empty values are absent and never stored.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GrpcAuthKeys {
     /// PEM client certificate chain file.
@@ -1129,7 +1129,7 @@ fn read_registry(_location: &RegistryLocation) -> Result<RegistryValues, ConfigE
 /// ODBCINST.INI key (the `flex-odbc` fallback when absent or blank), the key's
 /// `SetupSchema` value names a version-1 JSON document, and the file is read
 /// with the setup engine's size bound. There is no DSN resolution and no
-/// sidecar. The path must be absolute, as the setup engine requires (ADR 0008);
+/// sidecar. The path must be absolute, as the setup engine requires (ADR 0008 decision 1);
 /// a relative value is rejected as unreadable and never resolved against the
 /// process CWD. A missing, unreadable, relative, or malformed schema is `None`.
 pub(crate) fn setup_schema_for_driver(identifier: Option<&str>) -> Option<Schema> {

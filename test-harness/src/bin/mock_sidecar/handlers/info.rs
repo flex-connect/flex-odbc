@@ -64,7 +64,7 @@ pub(crate) fn wide_decimal_advertised() -> bool {
     env_var("MOCK_SIDECAR_WIDE_DECIMAL").is_none_or(|value| value != "0")
 }
 
-/// Whether the mock advertises `HelloResponse.supports_type_info` (ADR 0026).
+/// Whether the mock advertises `HelloResponse.supports_type_info` (ADR 0026 decision 1).
 /// On by default; `MOCK_SIDECAR_TYPE_INFO=0` withholds it so the host-local
 /// fallback stays testable.
 pub(crate) fn type_info_advertised() -> bool {
@@ -72,33 +72,33 @@ pub(crate) fn type_info_advertised() -> bool {
 }
 
 /// Whether the mock advertises `HelloResponse.supports_get_info_advertisement`
-/// (ADR 0028). On by default with an empty value list;
+/// (ADR 0028 decision 1). On by default with an empty value list;
 /// `MOCK_SIDECAR_WITHHOLD_GET_INFO_VALUES=1` withholds the bit.
 pub(crate) fn get_info_advertised() -> bool {
     !env_flag("MOCK_SIDECAR_WITHHOLD_GET_INFO_VALUES")
 }
 
-/// Whether the mock advertises `HelloResponse.supports_txn_capable` (ADR 0027).
+/// Whether the mock advertises `HelloResponse.supports_txn_capable` (ADR 0027 decision 1).
 /// On by default; `MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE=1` withholds it.
 pub(crate) fn txn_capable_advertised() -> bool {
     !env_flag("MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE")
 }
 
 /// Whether the transaction fixture mode is enabled (`MOCK_SIDECAR_TRANSACTIONS=1`,
-/// ADR 0036). The mode only takes effect when the host also advertised
+/// ADR 0036 decision 7). The mode only takes effect when the host also advertised
 /// `HelloRequest.supports_transactions`.
 pub(crate) fn transactions_mode() -> bool {
     env_flag("MOCK_SIDECAR_TRANSACTIONS")
 }
 
 /// Whether the mock advertises `HelloResponse.supports_parameter_arrays`
-/// (ADR 0029). On by default; `MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS=1`
+/// (ADR 0029 decision 7). On by default; `MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS=1`
 /// withholds it so the host's `HYC00` gate stays testable.
 pub(crate) fn parameter_arrays_advertised() -> bool {
     !env_flag("MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS")
 }
 
-/// Whether the mock advertises `HelloResponse.supports_user_name` (ADR 0037).
+/// Whether the mock advertises `HelloResponse.supports_user_name` (ADR 0037 decision 1).
 /// On by default; `MOCK_SIDECAR_WITHHOLD_USER_NAME=1` withholds it so the host
 /// fallback stays testable.
 pub(crate) fn user_name_advertised() -> bool {
@@ -113,7 +113,7 @@ pub(crate) fn user_name_configured() -> bool {
 }
 
 /// Answer a connected `get_info` request for `SQL_USER_NAME` (InfoType 47)
-/// from the per-InfoType fixture switches (ADR 0037).
+/// from the per-InfoType fixture switches (ADR 0037 decision 2).
 pub(crate) fn user_name_reply(request_id: u64) -> Response {
     if let Some(state) = env_var("MOCK_SIDECAR_USER_NAME_FAIL_SQLSTATE") {
         let message = env_var("MOCK_SIDECAR_USER_NAME_FAIL_MESSAGE")
@@ -145,9 +145,9 @@ pub(crate) fn txn_capable_configured() -> bool {
 }
 
 /// Answer a connected `get_info` request for `SQL_TXN_CAPABLE` (InfoType 46)
-/// from the per-InfoType fixture switches (ADR 0027). `default_value` is
+/// from the per-InfoType fixture switches (ADR 0027 decision 2). `default_value` is
 /// `SQL_TC_DML` (1) in transaction mode and `SQL_TC_NONE` (0) otherwise
-/// (ADR 0036).
+/// (ADR 0036 decision 6).
 pub(crate) fn txn_capable_reply(request_id: u64, default_value: i64) -> Response {
     if let Some(state) = env_var("MOCK_SIDECAR_TXN_CAPABLE_FAIL_SQLSTATE") {
         let message = env_var("MOCK_SIDECAR_TXN_CAPABLE_FAIL_MESSAGE")
@@ -426,7 +426,7 @@ pub(crate) fn get_info_values_fixture() -> Result<Vec<GetInfoValue>, String> {
 }
 
 /// Whether any enumeration fixture variable opts the mock into advertising
-/// `HelloResponse.supports_enumeration` (ADR 0019).
+/// `HelloResponse.supports_enumeration` (ADR 0019 decision 1).
 pub(crate) fn enumeration_advertised() -> bool {
     [
         "MOCK_SIDECAR_ENUMERATE",
@@ -449,7 +449,7 @@ pub(crate) fn enumeration_scope(name: &str) -> Option<EnumerateScope> {
     }
 }
 
-/// Answer an `EnumerateRequest` from the fixture environment (ADR 0019).
+/// Answer an `EnumerateRequest` from the fixture environment (ADR 0019 decision 2).
 ///
 /// Unconfigured frames answer defensively; the no-probe tests never send one.
 pub(crate) fn enumerate_reply(request_id: u64, request: &EnumerateRequest) -> Response {

@@ -897,7 +897,7 @@ pub(crate) fn fetch_rowset(
             bound_columns,
         ));
     // A fetch that reaches the cursor clears the undefined-position marker
-    // even when it returns SQL_NO_DATA (ADR 0040).
+    // even when it returns SQL_NO_DATA (ADR 0040 decision 3).
     stmt.clear_bulk_position_undefined();
     if !contract.is_extended()
         && crate::odbc::async_exec::should_start(stmt, dbc)

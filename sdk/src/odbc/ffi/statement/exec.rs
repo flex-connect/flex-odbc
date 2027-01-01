@@ -58,7 +58,7 @@ fn begin_data_at_execution(
         return SQL_ERROR;
     }
     if let Some(execution) = array {
-        // The processed pointer is the set needing data (ADR 0029).
+        // The processed pointer is the set needing data (ADR 0029 decision 4).
         let first_set = data_at_execution[0].set;
         // SAFETY: the processed pointer, when non-null, is writable.
         unsafe { execution.array.write_processed(first_set) };
@@ -173,7 +173,7 @@ fn prepare_exec_direct(
     let bindings = apd.bound_parameters();
     // A descriptor-set array size above one with a bound parameter requires
     // the sidecar's parameter-array capability; with no bound parameter the
-    // size is ignored (ADR 0029).
+    // size is ignored (ADR 0029 decision 1).
     let array = array::array_execution(stmt, &apd, ipd, &bindings, dbc)?;
     // The streamed-kind rules run before the output-capability check and the
     // data-at-execution path: a kind-8 input bound buffer is 07007.
@@ -769,7 +769,7 @@ pub unsafe extern "system" fn SQLExecDirect(
                 };
                 crate::trace::note_text("statement_text", &crate::platform::decode_ansi(&bytes));
                 // Decode the validated CP_ACP bytes strictly and normalize
-                // once before the wire (ADR 0017 §2, §7, ADR 0022 §4). Invalid
+                // once before the wire (ADR 0017 §2, ADR 0022 §4). Invalid
                 // input is `22018` with no request in both modes.
                 let query = match normalize_ansi_statement(
                     &ctx.dbc.normalizer(),
@@ -834,7 +834,7 @@ pub unsafe extern "system" fn SQLExecDirectW(
                 };
                 crate::trace::note_text("statement_text", &String::from_utf16_lossy(&units));
                 // Normalize the validated code units and convert strictly to
-                // UTF-8 (ADR 0017 §2, §7, ADR 0022 §4). A lone surrogate is
+                // UTF-8 (ADR 0017 §2, ADR 0022 §4). A lone surrogate is
                 // `22018` with no request in both modes.
                 let query = match normalize_wide_statement(
                     &ctx.dbc.normalizer(),
@@ -1029,7 +1029,7 @@ pub unsafe extern "system" fn SQLPrepare(
                 crate::trace::note_text("statement_text", &crate::platform::decode_ansi(&bytes));
 
                 // Decode the validated CP_ACP bytes strictly and normalize once
-                // before the wire (ADR 0017 §2, §7, ADR 0022 §4). Invalid input
+                // before the wire (ADR 0017 §2, ADR 0022 §4). Invalid input
                 // is `22018` with no request in both modes.
                 let query = match normalize_ansi_statement(
                     &ctx.dbc.normalizer(),
@@ -1102,7 +1102,7 @@ pub unsafe extern "system" fn SQLPrepareW(
                 crate::trace::note_text("statement_text", &String::from_utf16_lossy(&units));
 
                 // Normalize the validated code units and convert strictly to
-                // UTF-8 (ADR 0017 §2, §7, ADR 0022 §4). A lone surrogate is
+                // UTF-8 (ADR 0017 §2, ADR 0022 §4). A lone surrogate is
                 // `22018` with no request in both modes.
                 let query = match normalize_wide_statement(
                     &ctx.dbc.normalizer(),
@@ -1227,7 +1227,7 @@ fn prepare_execute(
     let bindings = apd.bound_parameters();
     // A descriptor-set array size above one with a bound parameter requires
     // the sidecar's parameter-array capability; with no bound parameter the
-    // size is ignored (ADR 0029).
+    // size is ignored (ADR 0029 decision 1).
     let array = array::array_execution(stmt, &apd, ipd, &bindings, dbc)?;
     // The streamed-kind rules run before the output-capability check and
     // the data-at-execution path: a kind-8 input bound buffer is 07007.
@@ -1668,7 +1668,7 @@ pub unsafe extern "system" fn SQLParamData(
                         // SAFETY: the output pointer was checked non-null above.
                         unsafe { value_ptr_ptr.write_unaligned(token as SQLPOINTER) };
                         // For an array execute, the processed pointer is the set
-                        // needing data (ADR 0029).
+                        // needing data (ADR 0029 decision 4).
                         if let Some(Some((array, Some(set)))) = stmt.with_data_at_execution(|dae| {
                             dae.array_context()
                                 .map(|(array, _)| (array, dae.current_set()))

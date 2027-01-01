@@ -2447,7 +2447,7 @@ fn set_pos_update_across_page_boundary_positions_target_row() {
     teardown(env, dbc, stmt);
 }
 
-// ---- Multirow SQLSetPos (RowNumber = 0) and the SQL_ADD alias (ADR 0040) ----
+// ---- Multirow SQLSetPos (RowNumber = 0) and the SQL_ADD alias (ADR 0040 decisions 3 and 4) ----
 
 use flex_odbc::odbc::SQL_C_VARBOOKMARK;
 

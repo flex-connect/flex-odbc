@@ -520,7 +520,7 @@ pub(crate) fn capability_value(info_type: SQLUSMALLINT) -> Option<InfoValue> {
 const MAX_ADVERTISED_TEXT_BYTES: usize = 128;
 
 /// Whether `info_type` is in the 61-id advertisable set: every capability
-/// value except the four ids the hello advertisement excludes (ADR 0028).
+/// value except the four ids the hello advertisement excludes (ADR 0028 decision 3).
 pub(crate) fn advertisable_info_type(info_type: SQLUSMALLINT) -> bool {
     capability_value(info_type).is_some()
         && !matches!(

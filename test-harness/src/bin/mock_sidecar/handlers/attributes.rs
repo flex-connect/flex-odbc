@@ -226,7 +226,7 @@ pub(crate) enum ConnectionAttributeOutcome {
 
 /// Apply the forwarded set policy to one stored connection attribute.
 /// `transactions` is whether transaction mode is active for the session
-/// (ADR 0036).
+/// (ADR 0036 decision 3).
 pub(crate) fn set_connection_attribute_value(
     store: &mut ConnectionAttributeStore,
     attribute: i32,
@@ -542,7 +542,7 @@ pub(crate) fn get_attribute_reply(
     }
 }
 
-/// Answer one `end_tran` request (ADR 0036).
+/// Answer one `end_tran` request (ADR 0036 decision 2).
 pub(crate) fn end_tran_reply(
     request_id: u64,
     mode: Mode,

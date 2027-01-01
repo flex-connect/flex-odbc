@@ -54,10 +54,10 @@ message Request {
         // Mid-session access-token refresh (ADR 0009 decision 6). Sent only
         // when both peers advertised `supports_auth_refresh`.
         RefreshAuthRequest refresh_auth = 37;
-        // Out-of-band cancellation control (ADR 0002). Sent only when the
+        // Out-of-band cancellation control (ADR 0002 decision 4). Sent only when the
         // sidecar advertised `HelloResponse.supports_cancel`.
         CancelRequest cancel = 30;
-        // Attribute pass-through (ADR 0012). The raw ODBC SQL_ATTR_* identifier
+        // Attribute pass-through (ADR 0012 decision 3). The raw ODBC SQL_ATTR_* identifier
         // and value travel unchanged; the sidecar owns validation and storage.
         SetAttributeRequest set_attribute = 38;
         GetAttributeRequest get_attribute = 39;
@@ -73,13 +73,13 @@ message Request {
         // Sent only when the sidecar advertised
         // `HelloResponse.supports_enumeration`.
         EnumerateRequest enumerate = 43;
-        // Backend-owned SQL type catalog (ADR 0026). Sent only when the
+        // Backend-owned SQL type catalog (ADR 0026 decision 1). Sent only when the
         // sidecar advertised `HelloResponse.supports_type_info`.
         GetTypeInfoRequest get_type_info = 44;
-        // Commit or roll back a connection's transaction (ADR 0036). Sent only
+        // Commit or roll back a connection's transaction (ADR 0036 decision 2). Sent only
         // when the sidecar advertised `HelloResponse.supports_transactions`.
         EndTranRequest end_tran = 45;
-        // SQLBulkOperations and multirow SQLSetPos (ADR 0040). Sent only
+        // SQLBulkOperations and multirow SQLSetPos (ADR 0040 decision 2). Sent only
         // when the sidecar advertised HelloResponse.supports_bulk_operations
         // and supports_static_cursor.
         BulkRequest bulk = 46;
@@ -161,7 +161,7 @@ message HelloResponse {
     bool supports_browse_connect = 26; // the sidecar can serve BrowseConnectRequest (Phase 6)
 }
 
-// Out-of-band cancellation of one in-flight data request (ADR 0002).
+// Out-of-band cancellation of one in-flight data request (ADR 0002 decision 4).
 message CancelRequest {
     uint64 target_request_id = 1;
 }
@@ -230,7 +230,7 @@ enum OperationStatus {
     OPERATION_STATUS_ERROR = 4;
 }
 
-// One executed parameter set's outcome (ADR 0029). Present only on a
+// One executed parameter set's outcome (ADR 0029 decision 3). Present only on a
 // parameter-array execute reply, one record per set the sidecar executed, in
 // the order the sets were sent. `row_number` is the 1-based set number in the
 // request's value list (the wire set number); the host maps it to the

@@ -6,7 +6,7 @@
 //! read-only sharing and `FILE_FLAG_OPEN_REPARSE_POINT`; the check refuses a
 //! reparse point, a final path that differs from the configured path, and any
 //! write-granting access-allowed ACE for an unaccepted principal on the file,
-//! its immediate parent, or an ancestor up to the volume root (ADR 0042). The
+//! its immediate parent, or an ancestor up to the volume root (ADR 0042 decision 2). The
 //! accepted principals are the current user, Administrators, Local System, and
 //! TrustedInstaller, plus OWNER RIGHTS when the owner is one of those.
 

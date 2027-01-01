@@ -41,19 +41,21 @@ SQL that a replayed call carries — scenario step text and a query case's
 - Convert a SQL Server spelling to its ANSI/ODBC equivalent before capturing.
   For example: `SELECT TOP n` → `SELECT ... ORDER BY ... OFFSET 0 ROWS FETCH
   FIRST n ROWS ONLY`; `[identifier]` → `"identifier"`; `ISNULL(a, b)` →
-  `COALESCE(a, b)`; `GETDATE()` → `CURRENT_TIMESTAMP`. ADR 0017 §3 is the
-  concrete map of the rewrites the host itself performs; author the ANSI output
-  it defines, not the T-SQL input.
+  `COALESCE(a, b)`; `GETDATE()` → `CURRENT_TIMESTAMP`. ADR 0043 decision 2
+  defines the only rewrite the host itself performs (ODBC escape unescaping);
+  author the ANSI/ODBC form, not the T-SQL input.
 - ODBC escapes (`{d ...}`, `{t ...}`, `{ts ...}`, `{fn ...}`, `{oj ...}`) are
   the standard form for their constructs and are in scope; sidecars must accept
   them. Do not unwrap or spell around them.
 - Spell a type in its ANSI/ODBC form, not the server's. `BOOLEAN` is the ANSI
   name for ODBC `SQL_BIT`, and `TIMESTAMP` for `SQL_TIMESTAMP`; `SQL_BIT` is an
-  ODBC type code, not a SQL type name. Where the capture server has no ANSI
-  spelling — SQL Server has no `BOOLEAN`, and its `TIMESTAMP` is `ROWVERSION`
-  (binary) — use the ODBC escape: `{fn CONVERT(expr, SQL_BIT)}` normalizes to
-  `CAST(expr AS BOOLEAN)`, and `{ts '...'}` or `{fn CONVERT(expr,
-  SQL_TIMESTAMP)}` gives the timestamp form.
+  ODBC type code, not a SQL type name. `{ts '...'}` gives the timestamp form
+  (`TIMESTAMP '...'`). Where the capture server has no ANSI spelling — SQL
+  Server has no `BOOLEAN`, and its `TIMESTAMP` is `ROWVERSION` (binary) —
+  `{fn CONVERT(expr, SQL_BIT)}` unwraps to the non-ANSI `CONVERT(expr,
+  SQL_BIT)` (ADR 0043 decision 2), which is sidecar-owned; a boolean conversion
+  therefore has no portable capture form and is not captured (host unit test
+  plus mock-sidecar wire test, below).
 - A server type name is allowed only in capture-side setup/DDL (a table column
   cannot be declared with an escape) or where the server has no ANSI/ODBC
   spelling at all. Say why in the spec.

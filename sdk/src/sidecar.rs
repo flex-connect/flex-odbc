@@ -12,7 +12,7 @@
 //! [`SidecarClient`] trait (implemented by [`Sidecar`]) and establishes a
 //! client from a connection plan through [`SidecarConnector`]
 //! ([`GrpcSidecarConnector`] in production), so domain tests can inject a fake
-//! client without a transport (ADR 0024).
+//! client without a transport (ADR 0024 decision 4).
 
 use std::collections::{BTreeSet, VecDeque};
 #[cfg(test)]
@@ -172,13 +172,13 @@ impl SidecarCapabilities {
         self.supports_static_cursor && self.supports_bookmarks
     }
 
-    /// Effective bulk read capability (ADR 0040): a static snapshot plus the
+    /// Effective bulk read capability (ADR 0040 decision 1): a static snapshot plus the
     /// bulk-operations bit.
     pub fn bulk_read(&self) -> bool {
         self.supports_static_cursor && self.supports_bulk_operations
     }
 
-    /// Effective bulk write capability (ADR 0040): bulk read plus positioned
+    /// Effective bulk write capability (ADR 0040 decision 1): bulk read plus positioned
     /// updates.
     pub fn bulk_write(&self) -> bool {
         self.bulk_read() && self.supports_set_pos
@@ -814,7 +814,7 @@ impl Sidecar {
             } => {
                 // At most one cancel control request may be outstanding. A
                 // concurrent cancel is advisory: report success without a
-                // frame rather than blocking or queueing (ADR 0002).
+                // frame rather than blocking or queueing (ADR 0002 decision 4).
                 let Some(_cancel_slot) = self.session.try_cancel_slot() else {
                     return CancelOutcome::NoOperation;
                 };
@@ -1134,7 +1134,7 @@ impl Sidecar {
 /// The fixed host deadline for the environment's `hello` and `alloc_env`
 /// handshake, and for environment-level lifecycle requests that have no DBC
 /// attribute yet. No ODBC timeout attribute applies before a DBC exists
-/// (ADR 0007 decision 7).
+/// (ADR 0044 decision 1).
 pub(crate) const ENV_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[cfg(test)]
@@ -1779,7 +1779,7 @@ mod tests {
     #[test]
     fn sidecar_capabilities_copies_supports_transactions_independently() {
         // Bit 19 is the SQL_TXN_CAPABLE reporting and transaction gate
-        // (ADR 0036); bit 23 is retained for wire compatibility only.
+        // (ADR 0036 decision 1); bit 23 is retained for wire compatibility only.
         let execution_only = HelloResponse {
             supports_transactions: true,
             ..Default::default()

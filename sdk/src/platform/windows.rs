@@ -694,7 +694,7 @@ impl std::io::Write for DiscardingWriter {
         Ok(())
     }
 }
-/// Keep a spawned sidecar from outliving the host (ADR 0001 follow-up, #22).
+/// Keep a spawned sidecar from outliving the host (ADR 0021 decision 3).
 ///
 /// Windows: assign the child to one process-wide Job Object created with
 /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. The job handle is held for the life of

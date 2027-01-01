@@ -376,7 +376,7 @@ impl Descriptor {
         header.rows_processed_width = RowsProcessedWidth::Ulen;
     }
 
-    /// The width tag for `SQL_DESC_ROWS_PROCESSED_PTR` (ADR 0029).
+    /// The width tag for `SQL_DESC_ROWS_PROCESSED_PTR` (ADR 0029 decision 1).
     pub fn rows_processed_width(&self) -> RowsProcessedWidth {
         lock(&self.header).rows_processed_width
     }
@@ -1460,7 +1460,7 @@ impl Descriptor {
                 };
                 let mut header = lock(&self.header);
                 header.rows_processed_ptr = Some(*pointer);
-                // ADR 0029: the IPD field set through SQLSetDescField is
+                // ADR 0029 decision 1: the IPD field set through SQLSetDescField is
                 // SQLUINTEGER *; the IRD and application descriptors stay
                 // SQLULEN *.
                 header.rows_processed_width = if self.kind() == Some(DescriptorKind::Ipd) {
@@ -1805,7 +1805,7 @@ pub(crate) fn set_row_status_ptr(ird: &Descriptor, pointer: usize) {
 }
 
 /// Store `SQL_ATTR_ROW_OPERATION_PTR` in the statement's effective ARD header
-/// `SQL_DESC_ARRAY_STATUS_PTR` (ADR 0040); any address, including null, is
+/// `SQL_DESC_ARRAY_STATUS_PTR` (ADR 0040 decision 5); any address, including null, is
 /// accepted.
 pub(crate) fn set_row_operation_ptr(ard: &Descriptor, pointer: usize) {
     ard.set_array_status_ptr(pointer);
@@ -1818,7 +1818,7 @@ pub(crate) fn set_rows_fetched_ptr(ird: &Descriptor, pointer: usize) {
 }
 
 /// Validate and store `SQL_ATTR_PARAM_BIND_TYPE` in the statement's APD header
-/// `SQL_DESC_BIND_TYPE` (ADR 0029).
+/// `SQL_DESC_BIND_TYPE` (ADR 0029 decision 1).
 ///
 /// `SQL_PARAM_BIND_BY_COLUMN` (0) selects column-wise binding and any positive
 /// value is a row-wise element size; a negative value is `HY024` and leaves the
@@ -1855,13 +1855,13 @@ pub(crate) fn set_param_status_ptr(ipd: &Descriptor, pointer: usize) {
 }
 
 /// Store `SQL_ATTR_PARAMS_PROCESSED_PTR` in the statement's IPD header
-/// `SQL_DESC_ROWS_PROCESSED_PTR` at `SQLULEN *` width (ADR 0029).
+/// `SQL_DESC_ROWS_PROCESSED_PTR` at `SQLULEN *` width (ADR 0029 decision 1).
 pub(crate) fn set_param_processed_ptr(ipd: &Descriptor, pointer: usize) {
     ipd.set_rows_processed_ptr(pointer);
 }
 
 /// Validate and store `SQL_ATTR_PARAMSET_SIZE` in the statement's APD header
-/// `SQL_DESC_ARRAY_SIZE` (ADR 0029).
+/// `SQL_DESC_ARRAY_SIZE` (ADR 0029 decision 1).
 ///
 /// A value in `1..=MAX_ROW_ARRAY_SIZE` is honored; 0, a negative value, and a
 /// value above the host cap are `HY024` and leave the stored size unchanged. A

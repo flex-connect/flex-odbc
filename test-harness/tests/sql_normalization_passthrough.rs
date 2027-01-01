@@ -7,7 +7,7 @@
 //! SDK conformance: recognized T-SQL passes through the host unchanged.
 //!
 //! Every SQL-bearing entrypoint forwards the application text after unescaping
-//! ODBC escapes (ADR 0043); T-SQL spellings are not rewritten. There is no SQL
+//! ODBC escapes (ADR 0043 decision 2); T-SQL spellings are not rewritten. There is no SQL
 //! Server capture here: the spec in
 //! `docs/test-specs/phase-0/refactor-f32-dialect-neutral-normalizer.md` and the
 //! golden `passthrough` cases are the oracle.
@@ -359,7 +359,7 @@ fn restored_catalog_queries_convert_through_get_data_and_bind_col() {
 }
 
 /// `COUNT_BIG` is not rewritten: both the aggregate and analytic forms reach
-/// the mock unchanged (ADR 0043).
+/// the mock unchanged (ADR 0043 decision 2).
 #[test]
 fn exec_direct_passes_count_big_through_unchanged() {
     let sidecar = config();

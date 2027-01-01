@@ -135,9 +135,9 @@ material values removed.
 
 `TransportIdleTimeoutMs` bounds the host's idle close: with no request in
 flight and no connected connection, the channel closes after that interval and
-the next sidecar-backed call reopens it (ADR 0007 §5). A negative,
-non-numeric, or overflowing value is present-but-unusable configuration, so a
-connect entrypoint reports `IM001`.
+the next sidecar-backed call reopens it (ADR 0007 §5 as amended by ADR 0034
+decision 2). A negative, non-numeric, or overflowing value is
+present-but-unusable configuration, so a connect entrypoint reports `IM001`.
 
 The `SidecarLaunch*` values enable a host-launched sidecar (see
 [Host-launched sidecar](#host-launched-sidecar) below). They are not aliases
@@ -670,12 +670,12 @@ it). `--idle-timeout-ms 0` disables the idle close.
 - The client imposes an internal 1-second connect timeout so an unreachable
   endpoint fails fast. The 64 MiB message bound applies in both directions.
 - There is no cross-environment pooling. With no request in flight and no
-  connected connection, the host closes an idle channel after
-  `TransportIdleTimeoutMs` and reopens it transparently on the next
-  sidecar-backed call (ADR 0007 §5). `SQLFreeHandle(ENV)` sends `free_env`
-  only when the channel is open and closes it. A channel closed by the server
-  or lost to a transport failure is not reopened, so a later call on that
-  session fails fast.
+  connection bound to that session connected, the host closes an idle channel
+  after `TransportIdleTimeoutMs` and reopens it transparently on the next
+  sidecar-backed call (ADR 0007 §5 as amended by ADR 0034 decision 2).
+  `SQLFreeHandle(ENV)` sends `free_env` on every open session and closes every
+  channel. A channel closed by the server or lost to a transport failure is
+  not reopened, so a later call on that session fails fast.
 
 ## Failure SQLSTATEs
 

@@ -31,5 +31,9 @@ updated: 2027-01-01
 - Progress:
   - Steps 1–5 merged (#1210–#1214).
   - Step 6 (test-specs) skipped (frozen).
-  - Step 7a in progress (ADR index, grill-notes move, Rust doc refs).
-  - Step 7b and step 8 pending.
+  - Step 7a merged (#1215): ADR index, grill-notes move, Rust doc refs.
+  - Step 7b-1 merged (#1216): non-decision ADR sections extracted to
+    `docs/adr/notes/`.
+  - Step 7b-2 in progress: code comments cite specific ADR decisions; docs
+    use per-session wording.
+  - Step 8 pending.

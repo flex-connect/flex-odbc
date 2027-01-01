@@ -12,7 +12,7 @@
 //! and interval family boundaries, and the deferred/undefined precedence.
 //!
 //! The host converts the bound value in `SQLExecDirect`/`SQLExecute` before the
-//! execute request is sent (ADR 0004); the mocked sidecar observes only a
+//! execute request is sent (ADR 0004 decision 3); the mocked sidecar observes only a
 //! successfully converted value. The reference digest, the resolved conversion
 //! rules, and the expected states are in
 //! `docs/test-specs/phase-3/sql-bind-parameter.md`.

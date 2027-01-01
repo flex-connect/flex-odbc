@@ -90,16 +90,16 @@ Evaluate against the project's own rules first, then these categories:
 1. **Measurement integrity.** Protocol, tag, baseline, gating, and coverage: is
    the evidence reproducible, attributed, and free of a false-gate path?
 2. **Round trips and batching.** Page/batch size, execute-with-first-page,
-   prepared reuse, parameters in one call. Respect ADR 0002: no prefetch, no
-   server-initiated streaming, no background row push, and one request in flight
-   per environment.
+   prepared reuse, parameters in one call. Respect ADR 0002 as amended by
+   ADR 0034 decision 2: no prefetch, no server-initiated streaming, no
+   background row push, and one request in flight per session.
 3. **Serialization and decode.** Protobuf shape, per-cell allocation, zero-copy
    `bytes`, columnar versus row-of-structs. A protocol change is an ADR, not a
    finding to implement.
 4. **Fetch and conversion allocations.** `SQLFetch`, `SQLGetData`, `SQLBindCol`,
    block cursor, UTF-8/UTF-16 conversion, per-cell heap allocation, row clones.
 5. **Handles, locks, and runtime.** Registry locking, lock held across I/O,
-   per-environment serialization, one runtime, contention.
+   per-session serialization, one runtime, contention.
 6. **TLS, HTTP/2, and channels.** Channel reuse, window sizes, `tcp_nodelay`,
    message limits. Without a sidecar run these are code-only or unverifiable;
    never attribute a backend's time to the SDK.

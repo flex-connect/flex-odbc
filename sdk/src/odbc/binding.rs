@@ -14,7 +14,7 @@ use crate::odbc_types::{SQLLEN, SQLSMALLINT};
 /// 0; the reference makes the actual default driver-defined.
 pub const NUMERIC_SOURCE_PRECISION_DEFAULT: SQLLEN = 38;
 
-/// The width the host writes through `SQL_DESC_ROWS_PROCESSED_PTR` (ADR 0029).
+/// The width the host writes through `SQL_DESC_ROWS_PROCESSED_PTR` (ADR 0029 decision 1).
 ///
 /// The statement attribute `SQL_ATTR_PARAMS_PROCESSED_PTR` is `SQLULEN *` and
 /// the IRD `SQL_ATTR_ROWS_FETCHED_PTR` is `SQLULEN *`; the `SQLSetDescField`

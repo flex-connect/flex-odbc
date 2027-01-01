@@ -100,7 +100,7 @@ fn cancel_handle_impl(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN 
             });
             if in_connect {
                 // A connect with a matching sidecar round trip in flight goes
-                // through the ADR 0002 out-of-band path. With nothing in
+                // through the ADR 0002 decision 4 out-of-band path. With nothing in
                 // flight, the wait is host-side (consent or token acquisition)
                 // and only the connect's own signal can wake it.
                 if matches!(outcome, CancelOutcome::NoOperation) {

@@ -46,7 +46,7 @@ pub const DEFAULT_HTTP2_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEFAULT_CONNECTED_IDLE_TIMEOUT: Duration = Duration::from_secs(3600);
 
 /// Default per-call server deadline. `Duration::ZERO` disables it, so the
-/// client's ODBC attribute is the only deadline (ADR 0044).
+/// client's ODBC attribute is the only deadline (ADR 0044 decision 2).
 pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::ZERO;
 
 /// The server certificate material. Certificates and keys are unencrypted PEM.

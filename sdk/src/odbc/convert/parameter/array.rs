@@ -32,7 +32,7 @@ const CELL_FIELD_OVERHEAD: usize = 1 + 5;
 /// Encoded overhead of the `values` field itself (tag plus length prefix).
 const VALUES_FIELD_OVERHEAD: usize = 1 + 5;
 
-/// The APD/IPD header state a parameter-array execute reads (ADR 0029).
+/// The APD/IPD header state a parameter-array execute reads (ADR 0029 decision 1).
 #[derive(Debug, Clone, Copy)]
 pub struct ParameterArray {
     pub set_count: usize,
@@ -171,7 +171,7 @@ impl ParameterArray {
     }
 }
 
-/// Whether an operation-array entry skips its set (ADR 0029).
+/// Whether an operation-array entry skips its set (ADR 0029 decision 2).
 ///
 /// `SQL_PARAM_IGNORE` (1) collides with `SQL_ROW_DELETED` (1); both mean skip.
 fn is_ignored_operation(entry: SQLUSMALLINT) -> bool {

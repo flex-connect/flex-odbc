@@ -741,7 +741,7 @@ fn cancel_for_a_completed_request_reports_success() {
 
             // The reference: a cancel with no operation in progress "has no
             // effect", so a target that already finished is a successful,
-            // accepted cancel (ADR 0002 decision 5).
+            // accepted cancel (ADR 0002 decision 4).
             let cancelled = call(&mut client, cancel(2, 1), Some(TOKEN))
                 .await
                 .expect("cancel reply");

@@ -613,7 +613,7 @@ impl RowCount {
     }
 }
 
-/// The remaining parameter-array sets for `SQLMoreResults` (ADR 0029).
+/// The remaining parameter-array sets for `SQLMoreResults` (ADR 0029 decision 3).
 #[derive(Debug, Clone)]
 struct ArrayBatch {
     /// Original set numbers in ascending order, including the first set.
@@ -926,15 +926,15 @@ pub struct Statement {
     /// The `SQL_DIAG_ROW_COUNT` header field: the last execute's row count,
     /// reset to 0 at the start of every nondiagnostic statement call.
     diag_row_count: AtomicIsize,
-    /// The parameter-array sets remaining for `SQLMoreResults` (ADR 0029).
+    /// The parameter-array sets remaining for `SQLMoreResults` (ADR 0029 decision 3).
     array_batch: Mutex<Option<ArrayBatch>>,
     /// The ODBC 3.8 streamed-output parameter phase.
     streamed: Mutex<Option<StreamedState>>,
     /// Set after a wire-reaching `SQLBulkOperations` until the next fetch,
-    /// cursor close, execute, or prepare (ADR 0040).
+    /// cursor close, execute, or prepare (ADR 0040 decision 3).
     bulk_position_undefined: AtomicBool,
     /// Whether an executed statement's cursor was closed, so a later
-    /// `SQLBulkOperations` reports `24000` instead of `HY010` (ADR 0040 step 3).
+    /// `SQLBulkOperations` reports `24000` instead of `HY010` (ADR 0040 decision 3).
     closed_after_execute: AtomicBool,
     /// The statement-level asynchronous operation in flight, if any.
     async_op: Mutex<Option<AsyncOperation>>,
@@ -1473,13 +1473,13 @@ impl Statement {
     }
 
     /// Whether an executed statement's cursor was closed and no new execution
-    /// or prepare has reset it (ADR 0040 step 3).
+    /// or prepare has reset it (ADR 0040 decision 3).
     pub fn closed_after_execute(&self) -> bool {
         self.closed_after_execute.load(Ordering::Acquire)
     }
 
     /// Whether a wire-reaching bulk operation left the block position
-    /// undefined (ADR 0040).
+    /// undefined (ADR 0040 decision 3).
     pub fn bulk_position_undefined(&self) -> bool {
         self.bulk_position_undefined.load(Ordering::Acquire)
     }
@@ -2443,7 +2443,7 @@ impl Statement {
     }
 
     /// Tombstone `absolute` after a bulk delete without moving the current row
-    /// (ADR 0040).
+    /// (ADR 0040 decision 3).
     pub fn mark_cursor_row_deleted_in_place(&self, absolute: usize) {
         let mut state = lock(&self.state);
         let applied = match state.state.effective_mut() {

@@ -967,7 +967,7 @@ fn connect_forwarded_attempt(
 ) -> ConnectAttemptState {
     // A connect attempt starts from the autocommit-ON mirror; only a
     // successful replay can move it, and a failed connect resets it to On
-    // unless the replay outcome was unknown (ADR 0036).
+    // unless the replay outcome was unknown (ADR 0036 decision 3).
     dbc.attributes().reset_autocommit();
     let result = connect_forwarded_inner(
         dbc,
@@ -1455,7 +1455,7 @@ fn replay_pre_connect_attributes(
     for (attribute, value) in dbc.pre_connect_attributes() {
         // `SQL_ATTR_AUTOCOMMIT` is replayed after a successful connect, once
         // the sidecar's `SQL_TXN_CAPABLE` decides whether manual commit exists
-        // (ADR 0036).
+        // (ADR 0036 decision 3).
         if attribute == SQL_ATTR_AUTOCOMMIT {
             continue;
         }
@@ -1533,7 +1533,7 @@ fn recorded_pre_connect_autocommit(dbc: &Connection) -> Option<isize> {
 }
 
 /// Replay the recorded pre-connect `SQL_ATTR_AUTOCOMMIT` after a successful
-/// connect, under the sidecar's `SQL_TXN_CAPABLE` gate (ADR 0036).
+/// connect, under the sidecar's `SQL_TXN_CAPABLE` gate (ADR 0036 decision 1).
 ///
 /// `Ok(ReplayOutcome::Warning)` means a warning should be posted,
 /// `Ok(ReplayOutcome::Success)` a clean success. On `Err` the caller posts the

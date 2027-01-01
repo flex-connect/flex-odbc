@@ -176,7 +176,7 @@
 //! `MOCK_SIDECAR_TXN_CAPABLE_MALFORMED=<text|missing|out-of-range>` returns a
 //! malformed success reply.
 //!
-//! `MOCK_SIDECAR_TRANSACTIONS=1` enables transaction mode (ADR 0036) when the
+//! `MOCK_SIDECAR_TRANSACTIONS=1` enables transaction mode (ADR 0036 decision 7) when the
 //! host also advertised `HelloRequest.supports_transactions`: the hello reply
 //! sets `supports_transactions`, `SQL_TXN_CAPABLE` defaults to 1
 //! (`SQL_TC_DML`), `SQL_AUTOCOMMIT_OFF` is accepted and stored, a successful
@@ -1430,7 +1430,7 @@ const REPLAY_CASES: &[GoldenCase] = &[
     // The two aliased IRD-name reads in the descriptor replay. The projection is
     // the fixture `name` column (SQL_WVARCHAR, 64, not null); the capture records
     // no rows for the `where 1 = 0` execute. The dialect-neutral host leaves
-    // the bracketed identifier unchanged (ADR 0043).
+    // the bracketed identifier unchanged (ADR 0043 decision 1).
     GoldenCase {
         sql: "select name as [café😀] from customers where 1 = 0",
         columns: &[GoldenColumn {
@@ -1970,10 +1970,10 @@ struct Session {
     /// the datetime code family (ADR 0026 decision 4).
     odbc_version: i32,
     /// Whether the host advertised `HelloRequest.supports_parameter_arrays`.
-    /// A request carrying `Parameter.values` without it is `HY000` (ADR 0029).
+    /// A request carrying `Parameter.values` without it is `HY000` (ADR 0029 decision 5).
     host_supports_parameter_arrays: bool,
     /// Whether the host advertised `HelloRequest.supports_transactions`
-    /// (ADR 0036). Transaction mode is active only when this and
+    /// (ADR 0036 decision 1). Transaction mode is active only when this and
     /// `MOCK_SIDECAR_TRANSACTIONS` are both set.
     host_supports_transactions: bool,
     /// `MOCK_SIDECAR_MODE=connect-fail-once`: whether this process lifetime has
@@ -1995,7 +1995,7 @@ struct StatementTracker {
 
 /// The per-connection forwarded attribute store: integer/pointer values plus
 /// the one character-valued attribute. In transaction mode it also carries the
-/// open-transaction flag (ADR 0036); the autocommit flag lives in `integers`.
+/// open-transaction flag (ADR 0036 decision 3); the autocommit flag lives in `integers`.
 #[derive(Default)]
 struct ConnectionAttributeStore {
     integers: HashMap<i32, u64>,
@@ -2211,13 +2211,13 @@ impl Session {
     }
 
     /// Whether transaction mode is active for this session: the fixture mode
-    /// is on and the host advertised the request bit (ADR 0036).
+    /// is on and the host advertised the request bit (ADR 0036 decision 1).
     fn transactions_active(&self) -> bool {
         transactions_mode() && self.host_supports_transactions
     }
 
     /// A successful execute or exec-direct in manual-commit mode opens a
-    /// transaction (ADR 0036).
+    /// transaction (ADR 0036 decision 3).
     fn note_execution(&mut self, connection_id: u64, reply: &Response) {
         if !self.transactions_active() {
             return;

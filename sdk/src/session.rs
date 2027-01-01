@@ -9,7 +9,7 @@
 //!
 //! ## Dispatch
 //!
-//! One data request is outstanding per environment at a time. Responses are
+//! One data request is outstanding per session at a time. Responses are
 //! routed by `request_id`; a response whose id has no waiter is dropped,
 //! because its request already gave up and calls may complete out of order.
 //!
@@ -560,7 +560,8 @@ pub(crate) struct Session {
     pending: Pending,
     /// Set when the transport stops.
     dead: AtomicBool,
-    /// One data request in flight per environment (ADR 0002 decision 1).
+    /// One data request in flight per session (ADR 0002 decision 1 as amended
+    /// by ADR 0034 decision 2).
     slot: Slot,
     /// Data requests waiting for `slot`, so a cancel can trip a queued one
     /// before it writes its frame.
@@ -633,7 +634,7 @@ impl Session {
     /// The returned marker is tripped by [`Session::cancel_queued`] when a
     /// cancel targets the same handle before the request acquires the slot, so
     /// a queued call returns `HY008` without sending its frame (ADR 0002
-    /// decision 5).
+    /// decision 4).
     pub(crate) fn enqueue(&self, target: CancelTarget) -> QueuedRequest {
         self.queued.enqueue(target)
     }

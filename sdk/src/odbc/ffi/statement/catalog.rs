@@ -13,7 +13,7 @@ use super::*;
 /// When the sidecar advertised `HelloResponse.supports_type_info`, the call is
 /// sidecar-backed: the host forwards `data_type` unchanged in a
 /// `get_type_info` request and installs the backend's catalog reply verbatim
-/// (ADR 0026). Otherwise it is host-local: the driver builds its basic-type
+/// (ADR 0026 decision 5). Otherwise it is host-local: the driver builds its basic-type
 /// catalog result set and sends nothing to the sidecar. `SQL_ALL_TYPES`
 /// returns every basic type, one of the supported type codes returns that
 /// type's row, and a valid ODBC SQL type the driver does not support returns

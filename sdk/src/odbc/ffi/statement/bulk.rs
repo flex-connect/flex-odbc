@@ -180,7 +180,7 @@ struct BulkJob<'a> {
 }
 
 /// `SQLBulkOperations`: add, update, delete, or fetch rows by bookmark, or
-/// perform the multirow `SQLSetPos` row operations (ADR 0040).
+/// perform the multirow `SQLSetPos` row operations (ADR 0040 decisions 3 and 4).
 ///
 /// # Safety
 ///
@@ -1395,7 +1395,7 @@ fn bulk_return_code(outcomes: &[Option<RowMark>], top_warning: bool) -> SQLRETUR
     }
 }
 
-/// The ODBC 3.x compatibility alias `SQLSetPos(SQL_ADD)` (ADR 0040).
+/// The ODBC 3.x compatibility alias `SQLSetPos(SQL_ADD)` (ADR 0040 decision 1).
 ///
 /// # Safety
 ///
@@ -1618,7 +1618,7 @@ fn multirow_plan(
 }
 
 /// Multirow `SQLSetPos(RowNumber = 0)` for `SQL_REFRESH`, `SQL_UPDATE`, and
-/// `SQL_DELETE` (ADR 0040).
+/// `SQL_DELETE` (ADR 0040 decision 4).
 ///
 /// # Safety
 ///
@@ -1734,7 +1734,7 @@ fn set_pos_multirow_body(
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 /// `SQLBulkOperations`: perform bulk add, update, delete, or fetch by bookmark
-/// (ADR 0040). ANSI only; it carries no text.
+/// (ADR 0040 decision 3). ANSI only; it carries no text.
 pub unsafe extern "system" fn SQLBulkOperations(
     statement_handle: SQLHSTMT,
     operation: SQLUSMALLINT,

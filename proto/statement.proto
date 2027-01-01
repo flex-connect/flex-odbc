@@ -57,7 +57,7 @@ message Parameter {
     int32 sql_type = 2;
     Cell value = 3;
     int32 input_output_type = 4;
-    // Parameter-array value list (ADR 0029). Present only when the
+    // Parameter-array value list (ADR 0029 decision 2). Present only when the
     // statement's parameter-set size is above one, at least one parameter is
     // bound, and the sidecar advertised `supports_parameter_arrays`; `value`
     // is then absent. One cell per set to execute, in ascending set order;
@@ -143,7 +143,7 @@ message SetPosValue {
     Cell value = 2;
 }
 
-// SQLBulkOperations and multirow SQLSetPos operation (ADR 0040).
+// SQLBulkOperations and multirow SQLSetPos operation (ADR 0040 decision 2).
 enum BulkOperation {
     BULK_OPERATION_UNSPECIFIED = 0;
     BULK_OPERATION_ADD = 1;
@@ -208,7 +208,7 @@ message MoreResultsRequest {
     uint32 max_bytes = 4; // page byte budget; 0 = no limit
 }
 
-// SQLGetTypeInfo request (ADR 0026). `data_type` is the application's
+// SQLGetTypeInfo request (ADR 0026 decision 2). `data_type` is the application's
 // SQLSMALLINT DataType forwarded unchanged (0 = SQL_ALL_TYPES); the backend
 // owns validity (HY004) and the version code family.
 message GetTypeInfoRequest {

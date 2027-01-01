@@ -1,7 +1,7 @@
 //! flex-odbc: the ODBC driver host.
 //!
 //! `flex_odbc.dll` is a thin ODBC driver that hands the real work to a
-//! per-environment "sidecar" over a TLS gRPC channel carrying the protobuf
+//! per-driver-key-session "sidecar" over a TLS gRPC channel carrying the protobuf
 //! `Request`/`Response` envelope.
 //!
 //! Layers:

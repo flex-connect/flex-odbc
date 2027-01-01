@@ -940,9 +940,9 @@ fn statement_attributes_forwarded() {
         (SQL_SUCCESS, 1234)
     );
 
-    // The six parameter-array attributes are host-owned (ADR 0029), and
+    // The six parameter-array attributes are host-owned (ADR 0029 decision 1), and
     // `SQL_ATTR_ROW_OPERATION_PTR` is host-owned in the effective ARD header
-    // `SQL_DESC_ARRAY_STATUS_PTR` (ADR 0040): set/get round-trip including
+    // `SQL_DESC_ARRAY_STATUS_PTR` (ADR 0040 decision 5): set/get round-trip including
     // null with no sidecar frame.
     assert_eq!(set_attribute(stmt, SQL_ATTR_PARAMSET_SIZE, 3), SQL_SUCCESS);
     assert_eq!(get_ulen(stmt, SQL_ATTR_PARAMSET_SIZE), (SQL_SUCCESS, 3));
@@ -1723,7 +1723,7 @@ fn stmt_attr_use_bookmarks_round_trips() {
 }
 
 /// Scenario 48: `SQL_ATTR_ROW_OPERATION_PTR` is host-owned in the effective
-/// ARD header and works without any sidecar support (ADR 0040).
+/// ARD header and works without any sidecar support (ADR 0040 decision 5).
 #[test]
 fn set_stmt_attr_row_operation_ptr_host_owned() {
     let _config = SidecarConfig::new(std::path::Path::new(env!(

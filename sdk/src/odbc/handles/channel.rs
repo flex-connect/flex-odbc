@@ -1,6 +1,7 @@
-//! The environment's single gRPC channel and its idle close.
+//! The session's single gRPC channel and its idle close.
 //!
-//! One channel serves every connection under an environment (ADR 0007 §5).
+//! One channel serves every connection under a driver-key session (ADR 0007
+//! §5 as amended by ADR 0034 decision 2).
 //! When no request is in flight, no connection is connected, and
 //! `TransportIdleTimeoutMs` has elapsed since the last request completed, the
 //! idle thread closes the channel without sending `free_env`. A later

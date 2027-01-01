@@ -6,7 +6,7 @@
 //! SDK conformance: input parameters sent with `SQLExecDirect` / `SQLExecute`.
 //!
 //! The host reads the APD at execution, converts each C value to the binding's
-//! SQL type, and sends `repeated Parameter` entries with the request (ADR 0004).
+//! SQL type, and sends `repeated Parameter` entries with the request (ADR 0004 decision 3).
 //! The mock substitutes each marker with the value's SQL literal, so these
 //! tests observe the value end to end: a bound `3` filters the mock's
 //! parameterized customer lookup to `Carol`.

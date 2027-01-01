@@ -36,7 +36,7 @@ failure SQLSTATEs.
 | Data-source auth | Infers the credential family, carries bare credential values, runs OAuth2 and PKCE | Validates received material and applies the API-key name/placement; a UID-only or anonymous connect may still read `UID` from the redacted string |
 | Transport auth | TLS client, optional client certificate, bearer token metadata | TLS listener, optional mutual TLS, bearer token check |
 | Authorization | Never authorizes; forwards the sidecar's denial SQLSTATE | Decides each governed request (ADR 0007 §4a), denies with `42000`, audits to stderr |
-| Data transport | One channel per environment, request ids, deadlines, paging policy, cancel scheduling | gRPC service, one application session per channel |
+| Data transport | One channel per (environment, driver key) session, request ids, deadlines, paging policy, cancel scheduling | gRPC service, one application session per channel |
 | Result conversion | Converts typed cells to the application's C targets | Produces typed cells that match each column's SQL type family |
 | Database work | None | Connections, cursors, query execution, catalog semantics, SQLSTATEs |
 
@@ -50,12 +50,14 @@ accepts no external PEM trust-root key (`OAuth2CaFile`/`OAuth2CaCert` are
 rejected with `IM001`). TLS between the sidecar and the data source is owned by
 the sidecar and its backend, not by the SDK.
 
-# 3. One-session-per-environment lifecycle
+# 3. One-session-per-(environment, driver key) lifecycle
 
-The host opens exactly one TLS channel per ODBC environment at
-`SQLAllocHandle(SQL_HANDLE_ENV)`. The channel is opened lazily at environment
-allocation, not at `SQLConnect`. Who starts the sidecar process depends on the
-deployment mode (ADR 0021):
+The host keeps one sidecar session per (environment, driver key) and opens
+exactly one TLS channel per session (ADR 0034 decision 2). The default
+`flex-odbc` session is established at `SQLAllocHandle(SQL_HANDLE_ENV)`; a
+non-default driver key's session is established at its first connect. The
+channel is opened lazily at session establishment, not at `SQLConnect`. Who
+starts the sidecar process depends on the deployment mode (ADR 0021):
 
 - **Operator-started (the default).** The host is a pure gRPC client. The
   operator, a service manager, or the test harness starts the sidecar first and
@@ -67,7 +69,8 @@ deployment mode (ADR 0021):
   at the first environment allocation that needs it, choosing a free loopback
   port and dialing `https://127.0.0.1:<port>`. One launched process serves
   every environment and connection of that driver key in the host process;
-  each environment still keeps its own channel and `hello`/`alloc_env` session.
+  each (environment, driver key) session still keeps its own channel and
+  `hello`/`alloc_env` session.
   The host stops the process after `SidecarIdleTimeoutMs` with no connected
   connection and no request in flight under any sharing environment: a
   connected session holds it, `SQLFreeHandle(SQL_HANDLE_ENV)` does not stop it,
@@ -90,8 +93,8 @@ SQLFreeHandle(DBC)
   host -> sidecar   disconnect (only if still connected)
   host -> sidecar   free_connect
 SQLFreeHandle(ENV)
-  host -> sidecar   free_env
-  host closes the channel
+  host -> sidecar   free_env        (on every open session)
+  host closes every channel
 ```
 
 The initial `hello` and `alloc_env` handshake at `SQLAllocHandle(ENV)` uses a
@@ -101,13 +104,14 @@ mode the host first spawns the child on the chosen port and dials it; the
 process is already running in the operator-started mode.
 
 - `SQLDisconnect` sends `disconnect` and keeps the channel and sidecar session
-  open, so a later `SQLConnect` on the same environment reuses it.
+  open, so a later `SQLConnect` on the same session reuses it.
 - `SQLFreeHandle(DBC)` sends a best-effort `disconnect` when the connection is
   still open, then `free_connect`. A live statement or explicit descriptor
   handle makes the free `HY010` and sends nothing.
-- `SQLFreeHandle(ENV)` sends `free_env` and closes the channel. The reply and
-  any transport error are ignored because the environment is going away.
-  Freeing a parent with live children is `HY010` and sends nothing.
+- `SQLFreeHandle(ENV)` sends `free_env` on every open session and closes every
+  channel (an idle-closed session sends nothing). The reply and any transport
+  error are ignored because the environment is going away. Freeing a parent
+  with live children is `HY010` and sends nothing.
 
 The teardown notices are notification-only. The host does not wait for the
 data round-trip slot: a notice sent while the slot is busy is deferred and
@@ -154,18 +158,21 @@ carries both timeouts.
 
 The host applies a matching policy from its side. Outside launch mode,
 `TransportIdleTimeoutMs` is a driver-key `REG_SZ` decimal millisecond count read
-once at `SQLAllocHandle(SQL_HANDLE_ENV)`: absent or empty is 300000, `0`
-disables the host close, and an unusable value leaves the environment
-present-but-unusable so a connect entrypoint reports `IM001`. With no request in
-flight and no connected connection, the host closes the channel without sending
-`free_env`; the next sidecar-backed call reopens it, reruns `hello`/`alloc_env`,
-and re-allocates each disconnected connection, so environment and connection
-handles stay valid. Launch mode does not read `TransportIdleTimeoutMs`; the
-child's `SidecarIdleTimeoutMs` stop governs the process, and the next
-sidecar-backed call relaunches it on a new port with fresh material. A channel
-closed by the server or lost to a transport failure is not reopened: later
-calls fail fast and the application must allocate a new environment (ADR 0007
-§5).
+once per session at session establishment (the default session at
+`SQLAllocHandle(SQL_HANDLE_ENV)`, a non-default session at its first connect;
+ADR 0034 decision 2): absent or empty is 300000, `0` disables the host close,
+and an unusable value leaves the default session's environment
+present-but-unusable so a connect entrypoint reports `IM001` (a non-default
+session reports the defect on the connecting DBC). With no request in flight
+and no connection bound to that session connected, the host closes the
+session's channel without sending `free_env`; the next sidecar-backed call
+reopens it, reruns `hello`/`alloc_env`, and re-allocates each disconnected
+connection bound to that session, so environment and connection handles stay
+valid. Launch mode does not read `TransportIdleTimeoutMs`; the child's
+`SidecarIdleTimeoutMs` stop governs the process, and the next sidecar-backed
+call relaunches it on a new port with fresh material. A channel closed by the
+server or lost to a transport failure is not reopened: later calls fail fast
+and the application must allocate a new environment (ADR 0007 §5).
 
 # 4. The gRPC transport and the v1 envelope
 

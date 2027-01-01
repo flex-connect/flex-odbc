@@ -1774,7 +1774,7 @@ fn end_tran_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // ===== Forwarding (ADR 0036 Slice 1) =====
+    // ===== Forwarding (ADR 0036 decision 8) =====
     drop(_config);
 
     let get_connect_attr: Symbol<'_, GetAttrFn> =

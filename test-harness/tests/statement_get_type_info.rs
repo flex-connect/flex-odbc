@@ -5,7 +5,7 @@
 #![allow(clippy::undocumented_unsafe_blocks)]
 
 //! SDK conformance: the `SQLGetTypeInfo` catalog, host-local fallback and
-//! sidecar-backed (ADR 0026 Slice 1).
+//! sidecar-backed (ADR 0026 decision 8).
 //!
 //! The captured `get_type_info_*` scenarios replay through the golden suite and
 //! assert only the return code and SQLSTATE. This file pins the host-defined

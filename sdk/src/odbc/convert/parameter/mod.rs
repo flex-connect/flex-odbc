@@ -1,7 +1,7 @@
 //! Materializing `SQLBindParameter` input values for execute requests.
 //!
 //! The application binds a C type and an SQL type; the wire carries the
-//! SQL-typed value (ADR 0004). This module reads each bound application buffer,
+//! SQL-typed value (ADR 0004 decision 3). This module reads each bound application buffer,
 //! converts it to the binding's SQL type family, and returns one proto
 //! `Parameter` per bound number. A NULL binding becomes a NULL `Cell`; an
 //! unbound number is omitted from the request.

@@ -1,4 +1,4 @@
-//! SDK conformance: the additive static-cursor wire model (ADR 0010).
+//! SDK conformance: the additive static-cursor wire model (ADR 0010 decision 3).
 //!
 //! These tests drive the host through the FFI and observe the mock's report
 //! lines: capability negotiation both ways, `static_cursor`/`row_limit` on
