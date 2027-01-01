@@ -1,5 +1,10 @@
 # Specification-precedence audit: capture-over-reference decisions
 
+> **Note (2026-12-31):** this is a dated audit. `docs/deferred.md:NNNN` line
+> references point to the pre-archive file, now `docs/archive/deferred.md`
+> (line numbers shifted by the archive banner). The canonical store is
+> `docs/tracking/items/`.
+
 - **Status:** inventory complete; three follow-up fixes are queued as
   `7-spec-fix-*`, two more are proposed below, and the ambiguous items are
   tracked for a later decision. A1
@@ -13,9 +18,9 @@
   checked-in SQL Server capture is the oracle only where the reference is
   silent or explicitly leaves the behavior driver-defined. A contradicting
   capture is a documented deviation, never the host expectation
-  (`CLAUDE.md`, `docs/deferred.md` preamble, ADR 0006's 2026-12-06 superseding
+  (`CLAUDE.md`, `docs/archive/deferred.md` preamble, ADR 0006's 2026-12-06 superseding
   note).
-- **Sources read:** `docs/deferred.md` (by section), ADR 0006, the Phase 5
+- **Sources read:** `docs/archive/deferred.md` (by section), ADR 0006, the Phase 5
   test specs, `test-harness/src/function_baseline_replay.rs::PENDING_REPLAY`
   (all 26 entries), the host descriptor/row-count/info/truncation code, and
   the reference pages linked per row.
@@ -76,7 +81,7 @@ the capture as the deviation.
   ird_datetime_subtype, ird_after_prepared_close_cursor, ird_before_prepare,
   ird_after_close_cursor, negative_buffer_length}`;
   `set_desc_rec_implicit_apd_rec_zero`. These are the reference-first
-  resolutions recorded in `docs/deferred.md` (SQLGetDescField ANSI, SQLSetDescField,
+  resolutions recorded in `docs/archive/deferred.md` (SQLGetDescField ANSI, SQLSetDescField,
   SQLSetDescFieldW, SQLGetDescRec/W, SQLSetDescRec sections). Keep them pending
   until the capture is regenerated; do not "fix" the host back to the capture.
   The two `*_ird_before_prepare` entries are refined by A5: the diagnostic
@@ -126,11 +131,11 @@ No new task is needed for the (b) rows. The SQLGetInfo default-value and
   (`docs/deferred.md:1707-1722`).
 - **Cursor-name case sensitivity and DBCS cursor-name truncation.**
   Uncaptured or reference-silent gaps, already recorded as open in
-  `docs/deferred.md`; no host/capture precedence decision to audit.
+  `docs/archive/deferred.md`; no host/capture precedence decision to audit.
 - **ANSI `SQLNativeSql` byte-vs-character lengths.** Resolved in the
   reference's favor: the Unicode Function Arguments page defines
   count-of-characters as bytes (octets) for ANSI functions, so the host's byte
-  lengths are reference behavior and the 2026-12-05 `docs/deferred.md` entry is
+  lengths are reference behavior and the 2026-12-05 `docs/archive/deferred.md` entry is
   closed; no capture-over-reference issue
   (`docs/test-specs/phase-5/sql-native-sql.md`).
 

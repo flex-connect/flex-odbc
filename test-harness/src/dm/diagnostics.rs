@@ -5,7 +5,7 @@
 //! through `SQLGetDiagRec`/`SQLGetDiagField` in ANSI and wide form, and the
 //! disconnect/cleanup sequence is checked. The direct-ABI host rules are the
 //! reference; a Driver Manager behavior that differs is a DM-only gap, noted
-//! and recorded in `docs/deferred.md`.
+//! and recorded in `docs/tracking/items/`.
 
 use flex_odbc::odbc::{
     SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_INVALID_HANDLE, SQL_NO_DATA,

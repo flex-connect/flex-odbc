@@ -14,9 +14,9 @@ Argument: `$ARGUMENTS` (an optional base commit; default the current `HEAD`).
    `python tools/backlog-dashboard/backlog_scan.py --root . --queue <primary>/.local/queue/tasks.json --out <primary>/.local/queue/backlog-scan.json --base origin/main`.
    Report its summary.
 3. Spawn `backlog-cartographer` with the base commit and the scan report. It
-   writes only `docs/deferred/backlog-map.md` and judges no verdict.
+   writes only `docs/tracking/backlog-map.md` and judges no verdict.
 4. After it returns, spawn `backlog-evaluator` with the map, the scan report,
-   and the prior items. It writes only `docs/deferred/backlog-review.md` and
+   and the prior items. It writes only `docs/tracking/backlog-review.md` and
    gives every non-terminal item and grooming finding a state, Priority,
    Effort, rationale, and evidence.
 5. Reconcile yourself: read both snapshots, allow at most two counter-rounds,
@@ -27,7 +27,6 @@ Argument: `$ARGUMENTS` (an optional base commit; default the current `HEAD`).
    decision required**.
 6. Apply the item edits the verdicts require within the write surface
    (`docs/tracking/items/*/*.md`, `docs/tracking/items.csv`,
-   `docs/deferred/open.md`, `docs/deferred/archive/*.md`, `docs/deferred.md`,
    `docs/roadmap.md`), then
    run `.\scripts\update-tracking.ps1` to regenerate the views. Add accepted
    code findings to the queue only with `scripts/queue-control.ps1 -AddTask`

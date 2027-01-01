@@ -688,7 +688,7 @@ cargo deny check advisories licenses sources          # the CI job's subset
 
 The check is an allow list: only the licenses present in the tree are accepted,
 so a new copyleft license fails it. A yanked or vulnerable crate is updated; an
-unavoidable advisory is recorded in `docs/deferred.md`. The default gate stays
+unavoidable advisory is recorded in `docs/tracking/items/<YYYY-MM>/<id>.md`. The default gate stays
 offline and unchanged; `-Security` is opt-in.
 
 The `fuzz/` crate is outside the workspace and builds with `cargo-fuzz` on

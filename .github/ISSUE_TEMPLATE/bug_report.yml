@@ -7,7 +7,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Before filing, check the [roadmap](https://github.com/flex-connect/flex-odbc/blob/main/docs/roadmap.md) and the [deferred log](https://github.com/flex-connect/flex-odbc/blob/main/docs/deferred.md) for a matching entry.
+        Before filing, check the [roadmap](https://github.com/flex-connect/flex-odbc/blob/main/docs/roadmap.md) and the [tracking items](https://github.com/flex-connect/flex-odbc/blob/main/docs/tracking/README.md) for a matching entry.
 
         For a security vulnerability, do not open a public issue; follow [SECURITY.md](https://github.com/flex-connect/flex-odbc/blob/main/SECURITY.md).
   - type: textarea
@@ -54,7 +54,7 @@ body:
     attributes:
       label: Before submitting
       options:
-        - label: I checked the roadmap, the deferred log, and the open issues for a matching report.
+        - label: I checked the roadmap, the tracking items, and the open issues for a matching report.
           required: true
         - label: This report does not contain credentials, tokens, or other secrets.
           required: true

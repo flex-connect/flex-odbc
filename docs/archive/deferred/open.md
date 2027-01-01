@@ -1,3 +1,7 @@
+> **Archived 2026-12-31.** This file is a historical snapshot and is no longer
+> updated. The canonical store is `docs/tracking/items/`; see
+> `docs/tracking/README.md`.
+
 # Deferred work — open items
 
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.

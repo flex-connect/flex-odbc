@@ -68,7 +68,7 @@ deliverable is `docs/architecture/doc-code-audit.md`; it already holds the
 5. Apply the accepted **doc-behind** fixes yourself (this is architect work,
    not an agent output). Edit the document; do not touch code, tests, specs,
    baselines, or config. If the document is under `.claude/` or outside the
-   task's `touches`, record the finding and proposed edit in `docs/deferred.md`
+   task's `touches`, record the finding and proposed edit in `docs/tracking/items/<YYYY-MM>/<id>.md`
    instead — queue tasks cannot write `.claude/`.
 6. Write or refresh `docs/architecture/doc-code-audit.md` with:
    - header: date, `main` commit, inputs, and counts (`N carried open, N
@@ -158,7 +158,7 @@ For each accepted code finding:
 Never queue a disputed finding. Doc-behind fixes stay in the audit PR and are
 not queued. A code finding that is not a bounded, testable change (a design
 question, a cross-cutting rewrite, or an ODBC behavior change) belongs in
-`docs/deferred.md` or a GitHub issue, not the queue.
+`docs/tracking/items/<YYYY-MM>/<id>.md` or a GitHub issue, not the queue.
 
 ## Triggering
 

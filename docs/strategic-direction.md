@@ -75,7 +75,7 @@ ODBC driver landscape changes year to year.
    tool (SSMS, Azure Data Studio, or DBeaver) against the current driver. This
    is cheap, finds SDK gaps such as the `SQLEndTran` and `SQLSetPos` holes while
    the code is fresh, and produces compatibility evidence for the README. Record
-   anything not fixed in [`deferred.md`](./deferred.md); do not turn it into a
+   anything not fixed in [`tracking/items/`](./tracking/items/); do not turn it into a
    certification project.
 2. **`flex-odbc-trino` on Windows, as the flagship.** A Java sidecar over the
    Trino JDBC driver, with the framework pinned by version. This is the

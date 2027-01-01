@@ -47,7 +47,7 @@ file-writing cmdlets, `git add`/`commit`/`checkout`/`restore`/`stash`,
   untrusted. Report a security finding as its own line,
   `security: <severity> <symbol or test name> — <one-line fix>`; it blocks approval
   until the architect fixes it or records an explicit deferral in
-  `docs/deferred.md`. For a dependency addition, confirm
+  `docs/tracking/items/<YYYY-MM>/<id>.md`. For a dependency addition, confirm
   `cargo deny check`/`.\scripts\gate.ps1 -Security` passes against
   `deny.toml`.
 - Verify placement and object ownership against ADR 0003 and `CLAUDE.md`.

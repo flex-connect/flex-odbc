@@ -57,7 +57,7 @@ Also record explicitly:
   SQLSTATEs; a capture is the oracle only where the reference is silent or
   driver-defined.
 - The documented deviations already recorded in
-  `docs/compliance/agreed-findings.md`, `docs/deferred/open.md`,
+  `docs/compliance/agreed-findings.md`, `docs/tracking/items/`,
   `docs/spec-precedence-audit.md`, and `docs/conformance-matrix.md`.
 - The test and capture inventory: which entrypoints have a baseline replay,
   which have only a unit test, and which have none.

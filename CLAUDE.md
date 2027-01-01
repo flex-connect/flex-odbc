@@ -99,7 +99,7 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference
   read the JSON, never the CSV views.
 - A capture that contradicts the reference stays in the baseline as a documented
   deviation and may be an explicit `PENDING_REPLAY` entry, never the host
-  expectation; record it in `docs/deferred/open.md`.
+  expectation; record it in `docs/tracking/items/<YYYY-MM>/<id>.md`.
 - Captured SQL is ANSI/ODBC, not SQL Server dialect; a construct with
   no ANSI/ODBC form is not captured (unit test plus mock-sidecar wire test).
 - Tests come first: `.claude/skills/odbc-test-author/SKILL.md`; detail:
@@ -140,7 +140,7 @@ Guardrails:
   exception: at most 5 functions may share one PR when they are one intake
   batch; each function gets its own commit pair and reviewer pass. Shared files
   change once per PR (D2). A minor bug in an already-landed function gets its
-  own fix PR first; a major bug is recorded in `docs/deferred/open.md`, filed,
+  own fix PR first; a major bug is recorded in `docs/tracking/items/<YYYY-MM>/<id>.md`, filed,
   and deferred (D4).
 - Sample follow-up split: the coder lands the host, mock, tests, and Rust
   sample in the function PR. The runner queues per-sample follow-up tasks
@@ -177,7 +177,7 @@ Guardrails:
 - PowerShell 7 (`pwsh`) on Windows; label fences `powershell` or `bash`;
   run `cargo`, `dotnet`, `mvn` through PowerShell.
 - Never `Read` a file over ~300 lines whole; search first, then `Read` with
-  offset/limit. Never read `docs/deferred/archive/*.md`,
+  offset/limit. Never read `docs/archive/deferred/`,
   `test-data/expected/function-baselines.json` (~4.85 MB),
   `.local/queue/tasks.json` (~3.26 MB), or `docs/queue-lanes.md` (~88 KB)
   whole.

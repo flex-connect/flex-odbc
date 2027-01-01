@@ -40,7 +40,7 @@ You are the tester for flex-odbc. Follow
 - Run `dotnet build` / `dotnet run` with PowerShell, not the Bash tool.
 - The ODBC reference decides behavior and SQLSTATEs; a capture is the oracle
   only where the reference is silent or explicitly driver-defined. If a capture
-  contradicts the reference, record the deviation in `docs/deferred/open.md` and
+  contradicts the reference, record the deviation in `docs/tracking/items/<YYYY-MM>/<id>.md` and
   proceed (an explicit `PENDING_REPLAY` entry, never the host expectation);
   escalate only when the reference is genuinely ambiguous.
 - Return the skill's handoff report (40 lines or fewer).

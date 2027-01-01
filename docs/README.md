@@ -42,7 +42,7 @@ Working on the flex-odbc repository itself:
 - [ai-assisted-development.md](./ai-assisted-development.md) — the agentic
   development workflow: roles, queue, boundaries, and blocked-task recovery.
 - [roadmap.md](./roadmap.md) — implementation roadmap and phase ledger.
-- [deferred.md](./deferred.md) — deferred-work index.
+- [tracking/README.md](./tracking/README.md) — tracking item store and generated view.
 - [queue-lanes.md](./queue-lanes.md) — task queue lanes and control.
 - [strategic-direction.md](./strategic-direction.md) — next bets and data-source
   gap analysis.
@@ -66,8 +66,8 @@ Every `docs/` subfolder and its purpose; the full repository folder map is in
   (`agreed-findings.md`).
 - [concurrency/](./concurrency/) — concurrency and thread-safety audit ledger
   (`agreed-findings.md`).
-- [deferred/](./deferred/) — generated deferred-work views (`open.md`,
-  `archive/YYYY-MM.md`); edit the canonical items in `tracking/`.
+- [archive/](./archive/) — archived historical docs, including the old
+  deferred store (`archive/deferred/`); the canonical store is `tracking/`.
 - [design-patterns/](./design-patterns/) — module design-patterns audit ledger
   (`agreed-findings.md`).
 - [developer/](./developer/) — sidecar implementer guides: sidecar guide,

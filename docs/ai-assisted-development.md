@@ -82,7 +82,7 @@ not touching CODEOWNERS paths).
 | Role | Responsibility | May it edit implementation? |
 |---|---|---|
 | Scheduler (main session) | Reads the roadmap, chooses the next work, runs the queue proposer, applies its proposal through queue control, runs the queue runner, relays results. | No |
-| `queue-proposer` | Turns the roadmap ledger, deferred log, phase specs, and existing queue tasks into an ordered proposal of add/update/remove operations, grouping related items by root cause or shared component; never writes the live queue. | No |
+| `queue-proposer` | Turns the roadmap ledger, tracking items, phase specs, and existing queue tasks into an ordered proposal of add/update/remove operations, grouping related items by root cause or shared component; never writes the live queue. | No |
 | `task-architect` | Owns exactly one queued task end to end. Runs the tester, coder, and reviewer in order, commits the fixture and the implementation, records stages. It is the task's truth authority: it receives the runner's full context, may apply a minimal targeted repair itself (especially in a delivery repair; limited to `scripts/`, `docs/`, and configuration, while `sdk/`, `proto/`, the mock, and `samples/` go to `task-coder`), and may pass that context to its subagents. When the runner starts it in recovery or PR-follow-up mode, it spawns `task-triage`, `task-coder` (delivery repair), or `task-pr-watcher` and returns a verdict; it never pushes or merges. | Yes, minimally; substantive implementation goes to `task-coder` |
 | `task-tester` | Fetches the reference, writes the verbatim digest and spec, adds SQL Server baseline scenarios, captures, and writes the replay spec. | No |
 | `task-coder` | Implements the function and its tests against the frozen spec and baselines. | Yes |
@@ -167,9 +167,8 @@ Status: the operator created the three `deepseek-*` presets and the
 mapped them to the `haiku`, `sonnet`, `opus`, and `fable` aliases, and wired
 the agents to them. The six-ledger benchmark passed on 2026-12-19 under the
 `fable` alias (`11-second-family-reviewer`); the result is recorded in
-`docs/deferred/archive/2026-12.md` under
-`DEF-2026-12-16-openrouter-model-presets-for-the-review`, and the deferred
-entry is resolved. The `second-family-reviewer` is pending the
+`docs/tracking/items/2026-12/DEF-2026-12-16-openrouter-model-presets-for-the-review.md`,
+and the deferred entry is resolved. The `second-family-reviewer` is pending the
 operator-applied draft `docs/agent-changes/second-family-reviewer.md`; once
 applied, it is spawned only on risky diffs.
 
@@ -253,13 +252,13 @@ second-family-reviewer`). The sample matrix is in
   accepted ledger findings with at least one medium or higher; every accepted
   finding's cited `file:line` exists at `307f4781` and the architect confirms
   the defect.
-- Result: PASS (2026-12-19); recorded in `docs/deferred/archive/2026-12.md`
-  under `DEF-2026-12-16-openrouter-model-presets-for-the-review`.
+- Result: PASS (2026-12-19); recorded in
+  `docs/tracking/items/2026-12/DEF-2026-12-16-openrouter-model-presets-for-the-review.md`.
 
 ## 4. The pipeline
 
 ```
-roadmap / deferred log
+roadmap / tracking items
         |
         v
   queue-proposer -> .local/queue/proposals/*.json  (proposal, no lock)
@@ -417,7 +416,7 @@ The tester's output is the contract:
 Tests read the JSON baselines, never the generated CSV views. Nobody
 hand-edits a baseline to make a test pass; a wrong expectation is fixed by
 changing a scenario and re-capturing. If a capture contradicts the reference,
-the deviation is recorded in `docs/deferred/open.md` and may appear as an explicit
+the deviation is recorded in `docs/tracking/items/<YYYY-MM>/<id>.md` and may appear as an explicit
 `PENDING_REPLAY` entry, but it never silently becomes the host expectation.
 
 Once implementation starts, the fixture is frozen unless a real defect
@@ -707,7 +706,7 @@ triage child returns one action:
 | `retry` | Reset to `pending`, attempts zero, replay the delivery. | 2 per task; refused on an identical failure at an unchanged tip |
 | `repair` | Route to the architect repair brief (`pending` at stage `implemented`, one trailing `architect-repair` event); the same transition serves a PR follow-up `repair` after its mechanical check wait. | One per distinct fingerprint, hard cap 3; same fingerprint refused |
 | `tooling` | Queue one `fix/` task for the runner or its helpers; the original stays blocked until that fix merges. | 1 per task |
-| `skip` / `defer` / `escalate` | Keep the task blocked. `defer` prints a ready-to-paste `docs/deferred/open.md` entry; `escalate` records an operator note and the lane continues. | n/a |
+| `skip` / `defer` / `escalate` | Keep the task blocked. `defer` prints a ready-to-paste `docs/tracking/items/<YYYY-MM>/<id>.md` entry; `escalate` records an operator note and the lane continues. | n/a |
 
 An operator block (`operator block:`) is never triaged; only `-Unblock`
 returns it to the queue. A `.claude/` task is an operator block by design.
@@ -838,7 +837,7 @@ Run these before merging a workflow change; all must exit 0.
 | Workflow audit (docs to code and code to docs) | the functions in the rows above, plus `Format-LogLine`, `Get-EventLogFields`, `Get-ArchitectBlockReason`, `Add-QueueTaskRecord`, `Get-SafeTaskLogId` | `-SelfTestTooling`, `-SelfTestTriage`, `-SelfTestRepair`, `-SelfTestCheckWait`, `queue-control.ps1 -SelfTest`, `check-audit-deliverable.ps1 -Prefix W -SelfTest` | `docs/workflow/agreed-findings.md`, `docs/queue-lanes.md`, `docs/queue-progress.md`, this guide |
 | Performance audit (hot paths, benchmark protocol, and the cumulative ledger) | `tools/perf`, `scripts/perf.ps1`, `scripts/audit.ps1 -Kind performance` | `cargo test -p flex-odbc-perf`, `check-audit-deliverable.ps1 -Prefix P -SelfTest` | `docs/performance/agreed-findings.md`, `DEVELOPMENT.md` performance benchmark section, ADR 0016 |
 | Memory audit (ownership, release paths, bounds, high-water) | `scripts/audit.ps1 -Kind memory`, `.claude/skills/memory-audit`, `memory-cartographer`, `memory-evaluator` | `check-audit-deliverable.ps1 -Prefix M -SelfTest`, `audit.ps1 -Kind memory -WhatIf` | `docs/memory/agreed-findings.md`, `docs/agent-changes/memory-audit-tool.md`, `docs/memory/memory-map.md` (ignored snapshot) |
-| Backlog audit (grooming, verdicts, Priority/Effort) | `scripts/backlog-audit.ps1`, `scripts/audit.ps1 -Kind backlog`, `.claude/skills/backlog-audit`, `backlog-cartographer`, `backlog-evaluator`, `tools/backlog-dashboard/backlog_scan.py`, `scripts/update-tracking.ps1`, `scripts/check-tracking.ps1` | `check-tracking.ps1 -SelfTest`, `backlog_scan.py --self-test`, `backlog-audit.ps1 -WhatIf` | `docs/tracking/README.md`, `docs/tracking/items/`, `docs/deferred.md` Grooming section, `docs/queue-lanes.md` backlog audit section |
+| Backlog audit (grooming, verdicts, Priority/Effort) | `scripts/backlog-audit.ps1`, `scripts/audit.ps1 -Kind backlog`, `.claude/skills/backlog-audit`, `backlog-cartographer`, `backlog-evaluator`, `tools/backlog-dashboard/backlog_scan.py`, `scripts/update-tracking.ps1`, `scripts/check-tracking.ps1` | `check-tracking.ps1 -SelfTest`, `backlog_scan.py --self-test`, `backlog-audit.ps1 -WhatIf` | `docs/tracking/README.md`, `docs/tracking/items/`, `docs/queue-lanes.md` backlog audit section |
 | Compliance audit (ODBC 3.5 and diagnostics) | `scripts/audit.ps1 -Kind compliance`, `.claude/skills/compliance-audit`, `compliance-cartographer`, `compliance-evaluator` | `check-audit-deliverable.ps1 -Prefix C -SelfTest`, `audit.ps1 -Kind compliance -WhatIf` | `docs/compliance/agreed-findings.md`, `docs/compliance/compliance-map.md` (ignored snapshot) |
 | FFI, ABI, and panic-safety audit | `scripts/audit.ps1 -Kind ffi`, `.claude/skills/ffi-audit`, `ffi-cartographer`, `ffi-evaluator` | `check-audit-deliverable.ps1 -Prefix A -SelfTest`, `audit.ps1 -Kind ffi -WhatIf` | `docs/ffi/agreed-findings.md`, `docs/ffi/ffi-map.md` (ignored snapshot) |
 | Design-patterns audit (module-level design) | `scripts/audit.ps1 -Kind design-patterns`, `.claude/skills/design-patterns-audit`, `design-patterns-cartographer`, `design-patterns-evaluator` | `check-audit-deliverable.ps1 -Prefix DP -SelfTest`, `audit.ps1 -Kind design-patterns -WhatIf` | `docs/design-patterns/agreed-findings.md`, `docs/design-patterns/design-patterns-map.md` (ignored snapshot) |
@@ -935,7 +934,7 @@ done.
    decides; the capture fills the gaps.
 8. If you change behavior, update the current-facing docs. History belongs in
    the ADR and git, not in a code comment.
-9. If a finding is real but out of scope, record it in `docs/deferred/open.md`.
+9. If a finding is real but out of scope, record it in `docs/tracking/items/<YYYY-MM>/<id>.md`.
    Do not widen a PR to absorb it.
 10. If an agent is denied an action, ask. Do not route it around the permission
     boundary.

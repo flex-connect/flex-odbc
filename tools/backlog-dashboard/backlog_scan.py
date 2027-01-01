@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Deterministic backlog reconciliation scan for flex-odbc.
 
-Reads the deferred log (`docs/deferred/open.md`), the archive
-(`docs/deferred/archive/*.md`), the roadmap ledger, and the local task queue
-(`.local/queue/tasks.json`), and writes a JSON report. It is read-only except
-for the report file; it never edits the queue or `docs/`.
+Reads the tracking item store (`docs/tracking/items/<YYYY-MM>/*.md`), the
+roadmap ledger, and the local task queue (`.local/queue/tasks.json`), and
+writes a JSON report. It is read-only except for the report file; it never
+edits the queue or `docs/`.
 
 The dashboard imports this module; the backlog audit runs it as a CLI:
 
@@ -69,7 +69,7 @@ def _find_primary_root(start: Path) -> Path:
                 common = (here / common).resolve()
             candidate = common.parent
             if (candidate / ".local" / "queue").exists() or (
-                candidate / "docs" / "deferred" / "open.md"
+                candidate / "docs" / "tracking" / "items"
             ).exists():
                 return candidate
     except Exception:  # noqa: BLE001 - fall back to the script's checkout
@@ -135,35 +135,90 @@ def load_tasks(queue_path: Path) -> dict:
         return {"tasks": [], "updated_at": None, "error": str(exc)}
 
 
-def load_deferred(root: Path) -> dict:
-    path = root / "docs" / "deferred" / "open.md"
-    if not path.exists():
-        return {"items": [], "error": "docs/deferred/open.md not found"}
+_TERMINAL_STATES = {"resolved", "wontfix"}
+
+
+def _parse_tracking_item(path: Path) -> dict | None:
+    """Parse one tracking item file; return None when it is not an item."""
     try:
         text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    text = text.replace("\r\n", "\n")
+    lines = text.split("\n")
+    if len(lines) < 3 or lines[0].strip() != "---":
+        return None
+    end = -1
+    for i in range(1, len(lines)):
+        if lines[i].strip() == "---":
+            end = i
+            break
+    if end < 0:
+        return None
+    frontmatter: dict[str, str] = {}
+    for line in lines[1:end]:
+        if not line.strip():
+            continue
+        colon = line.find(":")
+        if colon < 1:
+            continue
+        frontmatter[line[:colon].strip().lower()] = line[colon + 1:].strip()
+    body_lines = lines[end + 1:]
+    start = 0
+    while start < len(body_lines) and not body_lines[start].strip():
+        start += 1
+    stop = len(body_lines) - 1
+    while stop >= start and not body_lines[stop].strip():
+        stop -= 1
+    body = "\n".join(body_lines[start:stop + 1]) if stop >= start else ""
+    fields: dict[str, str] = {}
+    for line in body_lines:
+        match = re.match(r"^- ([A-Za-z ]+):\s*(.*)$", line)
+        if match:
+            fields[match.group(1).strip().lower()] = match.group(2).strip()
+    state = frontmatter.get("status_text") or frontmatter.get("state", "")
+    return {
+        "id": frontmatter.get("id", ""),
+        "kind": frontmatter.get("kind", ""),
+        "state": state,
+        "raw_state": frontmatter.get("state", ""),
+        "title": frontmatter.get("title", ""),
+        "fields": fields,
+        "body": body,
+        "path": path,
+    }
+
+
+def _load_tracking_items(root: Path) -> list[dict]:
+    items_dir = root / "docs" / "tracking" / "items"
+    if not items_dir.is_dir():
+        return []
+    items: list[dict] = []
+    for path in sorted(items_dir.glob("*/*.md")):
+        item = _parse_tracking_item(path)
+        if item is not None and item["id"]:
+            items.append(item)
+    return items
+
+
+def load_deferred(root: Path) -> dict:
+    items_dir = root / "docs" / "tracking" / "items"
+    if not items_dir.is_dir():
+        return {"items": [], "error": "docs/tracking/items not found"}
+    try:
+        all_items = _load_tracking_items(root)
     except Exception as exc:  # noqa: BLE001
         return {"items": [], "error": str(exc)}
-    items = []
-    for block in re.split(r"(?m)^### ", text)[1:]:
-        lines = block.splitlines()
-        if not lines:
-            continue
-        head = lines[0].strip()
-        parts = head.split(" — ")
-        if len(parts) >= 3:
-            item_id = parts[0].strip()
-            state = parts[-1].strip()
-            title = " — ".join(parts[1:-1]).strip()
-        else:
-            item_id = parts[0].strip()
-            state = "open"
-            title = " — ".join(parts[1:]).strip()
-        fields = {}
-        for line in lines[1:]:
-            match = re.match(r"^- ([A-Za-z ]+):\s*(.*)$", line)
-            if match:
-                fields[match.group(1).strip().lower()] = match.group(2).strip()
-        items.append({"id": item_id, "title": title, "state": state, "fields": fields})
+    items = [
+        {
+            "id": item["id"],
+            "title": item["title"],
+            "state": item["state"],
+            "fields": item["fields"],
+        }
+        for item in all_items
+        if item["kind"] == "def" and item["raw_state"] not in _TERMINAL_STATES
+    ]
     _resolve_detail_anchors(root, items)
     return {"items": items, "error": None}
 
@@ -307,45 +362,21 @@ def reconcile_deferred(deferred_items: list[dict], tasks: list[dict]) -> None:
         item["reconciled"] = state in ("covered", "stale")
 
 
-def load_archive_entries(archive_dir: Path) -> list[dict]:
-    """Return every archive entry with its id, state, path, and body."""
+def load_archive_entries(root: Path) -> list[dict]:
+    """Return every DEF tracking item with its id, state, path, and body."""
     entries: list[dict] = []
-    if not archive_dir.is_dir():
-        return entries
-    for path in sorted(archive_dir.glob("*.md")):
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
+    for item in _load_tracking_items(root):
+        if item["kind"] != "def":
             continue
-        for block in re.split(r"(?m)^### ", text)[1:]:
-            lines = block.splitlines()
-            head = lines[0].strip() if lines else ""
-            parts = head.split(" — ")
-            if len(parts) >= 3:
-                item_id = parts[0].strip()
-                state = parts[-1].strip()
-            elif len(parts) == 2:
-                item_id = parts[0].strip()
-                state = "open"
-            else:
-                item_id = parts[0].strip()
-                state = "open"
-            entries.append(
-                {
-                    "id": item_id,
-                    "state": state,
-                    "path": path,
-                    "body": "\n".join(lines[1:]),
-                }
-            )
+        entries.append(
+            {
+                "id": item["id"],
+                "state": item["state"],
+                "path": item["path"],
+                "body": item["body"],
+            }
+        )
     return entries
-
-
-def _load_archive_status(archive_dir: Path) -> dict[str, str]:
-    status: dict[str, str] = {}
-    for entry in load_archive_entries(archive_dir):
-        status[entry["id"]] = entry["state"]
-    return status
 
 
 def _roadmap_ledger_rows(roadmap_path: Path) -> list[dict]:
@@ -481,8 +512,9 @@ def scan_backlog(
     """Run the deterministic reconciliation scan and write the local report."""
     now = _now()
     root = root.resolve()
-    deferred_path = root / "docs" / "deferred" / "open.md"
-    archive_dir = root / "docs" / "deferred" / "archive"
+    tracking_dir = root / "docs" / "tracking" / "items"
+    deferred_path = tracking_dir
+    archive_dir = tracking_dir
     roadmap_path = root / "docs" / "roadmap.md"
 
     tasks_data = load_tasks(queue_path)
@@ -490,7 +522,7 @@ def scan_backlog(
     deferred = load_deferred(root)
     items = deferred["items"]
     reconcile_deferred(items, tasks)
-    archive_entries = load_archive_entries(archive_dir)
+    archive_entries = load_archive_entries(root)
     archive = {entry["id"]: entry["state"] for entry in archive_entries}
     findings: list[dict] = []
 
@@ -543,7 +575,7 @@ def scan_backlog(
                 item["title"],
                 "Linked task(s) are done but the DEF is still open: "
                 + ", ".join(l["id"] for l in done_links)
-                + ". Close it in the archive and remove it from open.md, or record why it is a follow-up.",
+                + ". Close the item in docs/tracking/items/ and regenerate the views, or record why it is a follow-up.",
                 task_ids=[l["id"] for l in done_links],
             )
         for link in missing_links:
@@ -562,7 +594,7 @@ def scan_backlog(
                 "error",
                 item["id"],
                 item["title"],
-                f"The archive entry is '{archive_state}' but the item is still in open.md.",
+                f"The item status is '{archive_state}' but it is still non-terminal.",
             )
         if archive_state is None:
             add(
@@ -570,7 +602,7 @@ def scan_backlog(
                 "warning",
                 item["id"],
                 item["title"],
-                "The open item has no entry in docs/deferred/archive/*.md.",
+                "The open item has no entry in docs/tracking/items/.",
             )
         detail = item.get("detail_written")
         if detail is None:
@@ -604,8 +636,8 @@ def scan_backlog(
                     f"The Detail path '{path_part}' has no heading for '{def_id}'.",
                 )
 
-    # Archive integrity: duplicate ids, and non-resolved archive entries that
-    # are absent from open.md.
+    # Store integrity: duplicate ids, and non-terminal entries that are absent
+    # from the open DEF set.
     open_def_ids = {item["id"] for item in items}
     seen_archive: dict[str, int] = {}
     for entry in archive_entries:
@@ -617,7 +649,7 @@ def scan_backlog(
                 "error",
                 def_id,
                 def_id,
-                f"The DEF id appears {count} times in docs/deferred/archive/*.md.",
+                f"The DEF id appears {count} times in docs/tracking/items/.",
             )
     for entry in archive_entries:
         state = entry["state"].strip().lower()
@@ -629,7 +661,7 @@ def scan_backlog(
                 "warning",
                 entry["id"],
                 entry["id"],
-                f"The archive entry is '{entry['state']}' but the item is not in open.md.",
+                f"The item status is '{entry['state']}' but it is not a non-terminal DEF item.",
             )
 
     # Open tasks that reference a DEF id that is no longer open.
@@ -646,7 +678,7 @@ def scan_backlog(
                     "warning",
                     def_id,
                     task.get("title") or task["id"],
-                    f"Open task '{task['id']}' references a DEF that is already resolved in the archive.",
+                    f"Open task '{task['id']}' references a DEF that is already resolved in docs/tracking/items/.",
                     task_ids=[task["id"]],
                 )
 
@@ -754,7 +786,28 @@ def run_self_tests() -> int:
         root = Path(tmp)
         queue_dir = root / ".local" / "queue"
         queue_dir.mkdir(parents=True)
-        (root / "docs" / "deferred" / "archive").mkdir(parents=True)
+        items_dir = root / "docs" / "tracking" / "items" / "2026-12"
+        items_dir.mkdir(parents=True)
+
+        def write_item(item_id, state, status_text, title, body_lines):
+            text = "\n".join(
+                [
+                    "---",
+                    f"id: {item_id}",
+                    "kind: def",
+                    f"state: {state}",
+                    f"status_text: {status_text}",
+                    f"title: {title}",
+                    "date: 2026-12-01",
+                    "track: odbc",
+                    "---",
+                    "",
+                    *body_lines,
+                    "",
+                ]
+            )
+            (items_dir / f"{item_id}.md").write_text(text, encoding="utf-8")
+
         tasks = {
             "updated_at": "2026-12-21T00:00:00Z",
             "tasks": [
@@ -771,46 +824,56 @@ def run_self_tests() -> int:
             ],
         }
         (queue_dir / "tasks.json").write_text(json.dumps(tasks), encoding="utf-8")
-        (root / "docs" / "deferred" / "open.md").write_text(
-            "\n".join(
-                [
-                    "# Deferred",
-                    "",
-                    "### DEF-2026-12-01-alpha-issue — Alpha — open",
-                    "- Function: SQLAlpha",
-                    "- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-01-alpha-issue`",
-                    "",
-                    "### DEF-2026-12-01-beta-issue — Beta — open",
-                    "- Function: SQLBeta",
-                    "- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-01-beta-issue--beta--open`",
-                    "",
-                    "### DEF-2026-12-01-gamma-issue — Gamma — open",
-                    "- Function: SQLGamma",
-                    "- Task: field-task",
-                    "",
-                    "### DEF-2026-12-01-delta-issue — Delta — open",
-                    "- Function: SQLDelta",
-                    "- Task: ghost-task",
-                    "- Detail: `docs/deferred/archive/2025-01.md#def-2026-12-01-delta-issue`",
-                    "",
-                    "### DEF-2026-12-01-epsilon-issue — Epsilon — open",
-                    "- Function: SQLEpsilon",
-                    "- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-01-epsilon-issue`",
-                    "",
-                    "### DEF-2026-12-01-zeta-issue — Zeta — open",
-                    "- Function: SQLZeta",
-                    "",
-                    "### DEF-2026-12-01-candidate-task — Candidate — open",
-                    "- Function: SQLCandidate",
-                    "",
-                    "### DEF-2026-12-01-eta-issue — Eta — open",
-                    "- Function: SQLEta",
-                    "",
-                ]
-            ),
-            encoding="utf-8",
+        write_item(
+            "DEF-2026-12-01-alpha-issue", "open", "open", "Alpha",
+            [
+                "- Function: SQLAlpha",
+                "- Detail: `docs/tracking/archive.md#def-2026-12-01-alpha-issue`",
+            ],
         )
-        (root / "docs" / "deferred" / "archive" / "2026-12.md").write_text(
+        write_item(
+            "DEF-2026-12-01-beta-issue", "open", "open", "Beta",
+            [
+                "- Function: SQLBeta",
+                "- Detail: `docs/tracking/archive.md#def-2026-12-01-beta-issue--beta--open`",
+            ],
+        )
+        write_item(
+            "DEF-2026-12-01-gamma-issue", "open", "open", "Gamma",
+            ["- Function: SQLGamma", "- Task: field-task"],
+        )
+        write_item(
+            "DEF-2026-12-01-delta-issue", "open", "open", "Delta",
+            [
+                "- Function: SQLDelta",
+                "- Task: ghost-task",
+                "- Detail: `docs/tracking/archive-2025-01.md#def-2026-12-01-delta-issue`",
+            ],
+        )
+        write_item(
+            "DEF-2026-12-01-epsilon-issue", "open", "open", "Epsilon",
+            [
+                "- Function: SQLEpsilon",
+                "- Detail: `docs/tracking/archive.md#def-2026-12-01-epsilon-issue`",
+            ],
+        )
+        write_item(
+            "DEF-2026-12-01-zeta-issue", "resolved", "resolved (2026-12-02)", "Zeta",
+            ["- Function: SQLZeta"],
+        )
+        write_item(
+            "DEF-2026-12-01-candidate-task", "open", "open", "Candidate",
+            ["- Function: SQLCandidate"],
+        )
+        write_item(
+            "DEF-2026-12-01-eta-issue", "open", "open", "Eta",
+            ["- Function: SQLEta"],
+        )
+        write_item(
+            "DEF-2026-12-01-orphan-issue", "open", "open", "Orphan",
+            ["- Function: SQLOrphan"],
+        )
+        (root / "docs" / "tracking" / "archive.md").write_text(
             "### DEF-2026-12-01-alpha-issue — Alpha — open\n"
             "### DEF-2026-12-01-beta-issue — Beta — open\n"
             "### DEF-2026-12-01-gamma-issue — Gamma — open\n"
@@ -841,11 +904,8 @@ def run_self_tests() -> int:
         check(
             "finding kinds",
             kinds == [
-                "archive-open-not-in-open",
                 "candidate-link",
-                "missing-archive",
                 "missing-task",
-                "resolved-in-open",
                 "stale-def",
                 "stale-detail-anchor",
                 "stale-detail-anchor",
@@ -874,14 +934,14 @@ def run_self_tests() -> int:
             "alpha detail resolves in memory",
             alpha is not None
             and alpha["fields"].get("detail")
-            == "docs/deferred/archive/2026-12.md#def-2026-12-01-alpha-issue--alpha--open",
+            == "docs/tracking/archive.md#def-2026-12-01-alpha-issue--alpha--open",
             str(alpha),
         )
-        written_open = (root / "docs" / "deferred" / "open.md").read_text(encoding="utf-8")
+        written_item = (items_dir / "DEF-2026-12-01-alpha-issue.md").read_text(encoding="utf-8")
         check(
             "alpha written anchor stays id-only",
-            "- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-01-alpha-issue`"
-            in written_open,
+            "- Detail: `docs/tracking/archive.md#def-2026-12-01-alpha-issue`"
+            in written_item,
         )
         check("scan report written", (queue_dir / "backlog-scan.json").exists())
         check("base commit key present", "base_commit" in report)

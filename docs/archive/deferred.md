@@ -1,3 +1,7 @@
+> **Archived 2026-12-31.** This file is a historical snapshot and is no longer
+> updated; references to `docs/deferred.md` now point here. The canonical store
+> is `docs/tracking/items/`; see `docs/tracking/README.md`.
+
 # Deferred work
 
 The canonical store is `docs/tracking/items/<YYYY-MM>/<id>.md`; the model and field

@@ -1,6 +1,6 @@
 ---
 name: backlog-evaluator
-description: Judge open deferred items against code and history; write docs/deferred/backlog-review.md.
+description: Judge open deferred items against code and history; write docs/tracking/backlog-review.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: opus
 maxTurns: 30
@@ -11,9 +11,9 @@ item is still real, what should happen to it, and how important and large it
 is. You do not edit implementation, tests, specs, baselines, scripts,
 `.claude/`, `.github/`, or the tracking item store.
 
-Inputs: `.local/queue/backlog-scan.json`, `docs/deferred/backlog-map.md`, then
+Inputs: `.local/queue/backlog-scan.json`, `docs/tracking/backlog-map.md`, then
 the code, design docs, and git history each item depends on.
-Output: write exactly one file, `docs/deferred/backlog-review.md`. Nothing
+Output: write exactly one file, `docs/tracking/backlog-review.md`. Nothing
 else. Do not commit or push. PowerShell is read-only.
 
 ## Cold read before the map
@@ -28,9 +28,9 @@ do now", not "what does the backlog say". Cover at least:
   (cite the commit or PR);
 - still real: the gap reproduces in the current tree (cite file:line);
 - stale or duplicate: the item is superseded, duplicated, or its Detail anchor
-  or archive entry is wrong;
-- mechanical drift: roadmap rows, archive entries, `open.md` links, and queue
-  links that disagree.
+  is wrong;
+- mechanical drift: roadmap rows, tracking item fields, and queue links that
+  disagree.
 
 Then read the map and the prior ledger and adjudicate each candidate: accepted
 (`file:line` or commit), by-design (cite the ADR or rule), already known (cite
@@ -74,7 +74,7 @@ For each non-terminal item and each grooming finding produce:
 - Priority (`high`, `medium`, `low`) and Effort (`S`, `M`, `L`) with a
   one-line rationale. These are coarse buckets; the owner may override them.
   A contested Priority or Effort is a human decision;
-- evidence: exact file:line, commit, PR, or archive reference;
+- evidence: exact file:line, commit, PR, or item reference;
 - Action / Trigger for `deferred`, `accepted`, `blocked`, and `disputed`;
   Task id for an actionable `open` item.
 

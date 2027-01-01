@@ -145,7 +145,7 @@ pushes.
   the user decides. Record it under **Disputed — human decision required** and
   call it out in the report.
 - `.claude/` writes are guarded in queue tasks. If the audit needs an agent
-  definition updated, record it in `docs/deferred.md` and leave the edit to an
+  definition updated, record it in `docs/tracking/items/<YYYY-MM>/<id>.md` and leave the edit to an
   interactive session.
 - The audit never changes source, tests, specs, baselines, configuration, or
   policy. It produces the ledger and a report.

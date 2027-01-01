@@ -16,7 +16,7 @@ const MAX_LINES = 400;
 
 // Path fragments (forward-slash, lower-case) that hold large reference data.
 const DENY = [
-  '/docs/deferred/archive/',
+  '/docs/archive/deferred/',
   '/test-data/expected/',
   '/.local/queue/tasks.json',
   '/docs/queue-lanes.md',

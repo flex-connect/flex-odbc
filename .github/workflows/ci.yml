@@ -206,7 +206,6 @@ jobs:
               @('.\scripts\queue-monitor.ps1', 'SelfTest'),
               @('.\scripts\build-dev-bundle.ps1', 'SelfTest'),
               @('.\scripts\test-dev-bundle.ps1', 'SelfTest'),
-              @('.\scripts\check-backlog.ps1', 'SelfTest'),
               @('.\scripts\check-tracking.ps1', 'SelfTest'),
               @('.\scripts\backfill-tracking-pr-links.ps1', 'SelfTest'),
               @('.\scripts\gate.ps1', 'SelfTest'),
@@ -775,12 +774,6 @@ jobs:
         shell: pwsh
         run: |
           .\scripts\check-agent-docs.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Backlog consistency
-        shell: pwsh
-        run: |
-          .\scripts\check-backlog.ps1 -SkipQueue
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Tracking store

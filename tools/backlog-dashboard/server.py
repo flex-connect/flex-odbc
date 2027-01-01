@@ -1156,7 +1156,27 @@ def run_self_tests() -> int:
         root = Path(tmp)
         queue_dir = root / ".local" / "queue"
         queue_dir.mkdir(parents=True)
-        (root / "docs" / "deferred" / "archive").mkdir(parents=True)
+        items_dir = root / "docs" / "tracking" / "items" / "2026-12"
+        items_dir.mkdir(parents=True)
+
+        def write_item(item_id, state, status_text, title, body_lines):
+            text = "\n".join(
+                [
+                    "---",
+                    f"id: {item_id}",
+                    "kind: def",
+                    f"state: {state}",
+                    f"status_text: {status_text}",
+                    f"title: {title}",
+                    "date: 2026-12-01",
+                    "track: odbc",
+                    "---",
+                    "",
+                    *body_lines,
+                    "",
+                ]
+            )
+            (items_dir / f"{item_id}.md").write_text(text, encoding="utf-8")
 
         tasks = {
             "updated_at": "2026-12-21T00:00:00Z",
@@ -1229,48 +1249,34 @@ def run_self_tests() -> int:
             ],
         }
         (queue_dir / "tasks.json").write_text(json.dumps(tasks), encoding="utf-8")
-        (root / "docs" / "deferred" / "open.md").write_text(
-            "\n".join(
-                [
-                    "# Deferred",
-                    "",
-                    "### DEF-2026-12-01-alpha-issue — Alpha — open",
-                    "- Function: SQLAlpha",
-                    "",
-                    "### DEF-2026-12-01-beta-issue — Beta — open",
-                    "- Function: SQLBeta",
-                    "",
-                    "### DEF-2026-12-01-gamma-issue — Gamma — open",
-                    "- Function: SQLGamma",
-                    "- Task: field-task",
-                    "",
-                    "### DEF-2026-12-01-delta-issue — Delta — open",
-                    "- Function: SQLDelta",
-                    "- Task: ghost-task",
-                    "",
-                    "### DEF-2026-12-01-epsilon-issue — Epsilon — open",
-                    "- Function: SQLEpsilon",
-                    "",
-                    "### DEF-2026-12-01-zeta-issue — Zeta — open",
-                    "- Function: SQLZeta",
-                    "",
-                    "### DEF-2026-12-01-candidate-task — Candidate — open",
-                    "- Function: SQLCandidate",
-                    "",
-                ]
-            ),
-            encoding="utf-8",
+        write_item(
+            "DEF-2026-12-01-alpha-issue", "open", "open", "Alpha",
+            ["- Function: SQLAlpha"],
         )
-        (root / "docs" / "deferred" / "archive" / "2026-12.md").write_text(
-            "### DEF-2026-12-01-zeta-issue — Zeta — resolved (2026-12-02)\n",
-            encoding="utf-8",
+        write_item(
+            "DEF-2026-12-01-beta-issue", "open", "open", "Beta",
+            ["- Function: SQLBeta"],
         )
-        (root / "docs" / "deferred.md").write_text(
-            "# Deferred\n\n| Month | Archive |\n|---|---|\n"
-            "| 2026-12 | `docs/deferred/archive/2026-12.md` |\n",
-            encoding="utf-8",
+        write_item(
+            "DEF-2026-12-01-gamma-issue", "open", "open", "Gamma",
+            ["- Function: SQLGamma", "- Task: field-task"],
         )
-        (root / "docs" / "tracking").mkdir(parents=True)
+        write_item(
+            "DEF-2026-12-01-delta-issue", "open", "open", "Delta",
+            ["- Function: SQLDelta", "- Task: ghost-task"],
+        )
+        write_item(
+            "DEF-2026-12-01-epsilon-issue", "open", "open", "Epsilon",
+            ["- Function: SQLEpsilon"],
+        )
+        write_item(
+            "DEF-2026-12-01-zeta-issue", "resolved", "resolved (2026-12-02)", "Zeta",
+            ["- Function: SQLZeta"],
+        )
+        write_item(
+            "DEF-2026-12-01-candidate-task", "open", "open", "Candidate",
+            ["- Function: SQLCandidate"],
+        )
         (root / "docs" / "tracking" / "items.csv").write_text(
             "\n".join(
                 [
@@ -1318,25 +1324,18 @@ def run_self_tests() -> int:
 
         report = scan_backlog()
         summary = report["summary"]
-        check("open defs", summary["open_defs"] == 7, str(summary))
+        check("open defs", summary["open_defs"] == 6, str(summary))
         check("covered defs", summary["covered_defs"] == 3, str(summary))
         check("stale defs", summary["stale_defs"] == 1, str(summary))
         check("candidate links", summary["candidate_links"] == 1, str(summary))
-        check("unlinked defs", summary["unlinked_defs"] == 3, str(summary))
+        check("unlinked defs", summary["unlinked_defs"] == 2, str(summary))
         kinds = sorted(f["kind"] for f in report["findings"])
         check(
             "finding kinds",
             kinds
             == [
                 "candidate-link",
-                "missing-archive",
-                "missing-archive",
-                "missing-archive",
-                "missing-archive",
-                "missing-archive",
-                "missing-archive",
                 "missing-task",
-                "resolved-in-open",
                 "stale-def",
             ],
             str(kinds),

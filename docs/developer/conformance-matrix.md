@@ -237,7 +237,7 @@ the Java sample — over the same v1 envelope and the same
 
 The Rust sample's blocking `CsvBackend` is not interruptible; the SDK answers a
 cancelled call with `HY008` and discards the late result (recorded in
-`docs/deferred.md`). The routers' own `cancel` branch is the `HYC00` refusal for
+`docs/tracking/items/`). The routers' own `cancel` branch is the `HYC00` refusal for
 a transport that does not intercept it; the gRPC layer intercepts a real cancel
 before dispatch.
 
@@ -246,7 +246,7 @@ before dispatch.
 The rules were derived function by function from the Microsoft ODBC
 Programmer's Reference and are the normative summary. The following places
 differ from a strict reading or are not exercised by a capture; each is in
-`docs/deferred.md` with its reason:
+`docs/tracking/items/` with its reason:
 
 - `SQLSetEnvAttr` with an unknown attribute returns `HY092` where two captures
   recorded `HY011`; the difference is recorded, not changed. The
@@ -266,7 +266,7 @@ differ from a strict reading or are not exercised by a capture; each is in
   missing schema, or a schema without that user property remain non-prompt
   `IM001`. The former open item
   `DEF-2026-12-22-sql-driver-connect-pwd-without-uid-non-prompt` is resolved
-  in `docs/deferred/archive/2026-12.md` (ADR 0039).
+  in `docs/tracking/items/2026-12/DEF-2026-12-22-sql-driver-connect-pwd-without-uid-non-prompt.md` (ADR 0039).
 - The formerly deferred parameter conversions have landed: `SQL_C_DEFAULT`
   resolution (D8), character-to-binary (D9), `SQL_C_NUMERIC` input (D11),
   `SQL_C_GUID` input (D12), and interval C sources (D13). Only the

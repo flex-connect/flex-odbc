@@ -408,7 +408,7 @@
       <ul>
         <li><strong>Groom</strong> first runs the local reconciliation scan (no LLM, no mutation) and writes <code>.local/queue/backlog-scan.json</code>, then runs <code>scripts/backlog-audit.ps1</code> on demand: the backlog cartographer and evaluator compare the tracking item store, generated views, and queue against the current code, design, and git history, and write verdicts onto the items in <code>docs/tracking/items/</code>.</li>
         <li>The audit is cumulative: it keeps prior verdicts and evidence, re-verifies them, and records Priority and Effort for every open item. It never edits the queue; accepted code findings are queued separately with <code>scripts/queue-control.ps1 -AddTask</code>.</li>
-        <li><code>scripts/check-tracking.ps1</code> and <code>scripts/check-backlog.ps1</code> enforce the store, view, and deferred-log invariants in the gate and CI.</li>
+        <li><code>scripts/check-tracking.ps1</code> enforces the store and view invariants in the gate and CI.</li>
       </ul>
     </div>
   </details>

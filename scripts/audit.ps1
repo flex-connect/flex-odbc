@@ -246,10 +246,9 @@ if ($LASTEXITCODE -ne 0) {
 
 $postStatus = @(& git -C $script:RepoRoot status --porcelain)
 if ($auditKind -eq 'performance') {
-    # The performance audit may change only the cumulative ledger and, when a
-    # finding is deferred, the deferred log. A baseline, code, or configuration
-    # edit is a failure, not something to commit.
-    $allowed = @(($deliverable -replace '\\', '/'), 'docs/deferred.md')
+    # The performance audit may change only the cumulative ledger. A baseline,
+    # code, or configuration edit is a failure, not something to commit.
+    $allowed = @(($deliverable -replace '\\', '/'))
     $unexpected = @($postStatus | ForEach-Object { $_.Substring(3).Trim('"') } |
         Where-Object { $_ -and $_ -notin $allowed })
     if ($unexpected.Count -gt 0) {

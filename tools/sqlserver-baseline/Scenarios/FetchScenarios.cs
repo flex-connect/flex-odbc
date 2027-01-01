@@ -153,7 +153,7 @@ internal static partial class Scenarios
             context.ExecDirect(stmt, SelectRatings);
             context.Fetch(stmt);
             // The SQL Server text format for approximate numerics is not the
-            // shortest round-trip form (see docs/deferred.md); record it but
+            // shortest round-trip form (see docs/tracking/items/); record it but
             // match only the return.
             context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return"]);
             context.CloseCursor(stmt);
@@ -181,7 +181,7 @@ internal static partial class Scenarios
         {
             // VARCHAR(2) "US" -> wide character. The result is recorded but
             // only the return is matched: the WCHAR indicator's units are
-            // driver-specific (docs/deferred.md).
+            // driver-specific (docs/tracking/items/).
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.ExecDirect(stmt, SelectCountry);
             context.Fetch(stmt);
@@ -1062,7 +1062,7 @@ internal static partial class Scenarios
         new("get_data_default_wvarchar_deviation", 2, "flex", "portable", context =>
         {
             // The reference's default C type for SQL_WVARCHAR is SQL_C_WCHAR;
-            // SQLSRV32 returns SQL_C_CHAR (docs/deferred.md). The capture keeps
+            // SQLSRV32 returns SQL_C_CHAR (docs/tracking/items/). The capture keeps
             // the driver's ANSI bytes, so the host expectation stays pending.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.ExecDirect(stmt, SelectNames);
@@ -1243,7 +1243,7 @@ internal static partial class Scenarios
             // A character part read followed by a different character target:
             // SQLSRV32 continues the part ("ice"); the host restarts per
             // (column, target). Recorded as a capture deviation and pending
-            // (docs/deferred.md).
+            // (docs/tracking/items/).
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.ExecDirect(stmt, SelectNames);
             context.Fetch(stmt);

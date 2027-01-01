@@ -121,7 +121,7 @@ branch; it never pushes.
 - Commit `agreed-findings.md` at the end of the audit (Stage 3 step 6); never
   commit the two snapshots, and never push.
 - `.claude/` writes are guarded in queue tasks. If the audit needs an agent
-  definition updated, record it in `docs/deferred.md` and leave the edit to an
+  definition updated, record it in `docs/tracking/items/<YYYY-MM>/<id>.md` and leave the edit to an
   interactive session.
 - If the user asks only for a direct comparison of the two documents, stop
   after stage 2 and say so; stage 3 is for actionable findings.

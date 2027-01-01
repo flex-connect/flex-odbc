@@ -32,7 +32,7 @@ You are the coder for flex-odbc.
   through the architect. You may iterate up to 3 rounds with the tester and up
   to 3 rounds with the reviewer; after that the architect decides, and may
   block the task for human input. A capture that contradicts the reference is a
-  documented deviation in `docs/deferred.md`, never the expectation. Never edit
+  documented deviation in `docs/tracking/items/<YYYY-MM>/<id>.md`, never the expectation. Never edit
   the baseline yourself to make a test pass.
 - Work in the task worktree and branch the architect provides (roadmap D5);
   do not create or switch worktrees yourself. Do not rebase, replay,

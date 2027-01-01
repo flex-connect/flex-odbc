@@ -1162,7 +1162,7 @@ function Invoke-TriageVerdict([string]$TaskId, $Verdict, [string]$LogPath, [stri
     if ($abandoned) { return }
     if ($deferred) {
         $block = @(
-            ('--- docs/deferred/open.md entry for {0} ---' -f $TaskId),
+            ('--- docs/tracking/items/<YYYY-MM>/<id>.md entry for {0} ---' -f $TaskId),
             ('## {0}' -f $deferred.Title),
             '',
             $deferred.Body,
