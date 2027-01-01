@@ -71,24 +71,24 @@ function Release-BranchFromOtherWorktrees([string]$Branch, [string]$RepoRoot = $
     $selfPath = ([System.IO.Path]::GetFullPath($selfPath)).TrimEnd('\', '/')
     $entries = [System.Collections.Generic.List[object]]::new()
     $path = $null
-    $branch = ''
+    $entryBranch = ''
     $prunable = $false
     foreach ($line in $list) {
         if ($line -match '^worktree (.+)$') {
             $path = $Matches[1].Trim()
-            $branch = ''
+            $entryBranch = ''
             $prunable = $false
         } elseif ($line -match '^branch refs/heads/(.+)$' -and $path) {
-            $branch = $Matches[1].Trim()
+            $entryBranch = $Matches[1].Trim()
         } elseif ($line -match '^prunable\b' -and $path) {
             $prunable = $true
         } elseif ([string]::IsNullOrWhiteSpace($line) -and $path) {
-            $entries.Add([pscustomobject]@{ Path = $path; Branch = $branch; Prunable = $prunable })
+            $entries.Add([pscustomobject]@{ Path = $path; Branch = $entryBranch; Prunable = $prunable })
             $path = $null
         }
     }
     if ($path) {
-        $entries.Add([pscustomobject]@{ Path = $path; Branch = $branch; Prunable = $prunable })
+        $entries.Add([pscustomobject]@{ Path = $path; Branch = $entryBranch; Prunable = $prunable })
     }
     $index = 0
     foreach ($entry in $entries) {

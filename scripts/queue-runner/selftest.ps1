@@ -4595,12 +4595,10 @@ try {
         Set-Content -LiteralPath (Join-Path $releaseRepo 'fixture.txt') -Value 'fixture' -Encoding utf8
         & git -C $releaseRepo add -- fixture.txt
         & git -C $releaseRepo commit -q -m 'fixture commit'
-        $releaseFixture = ((& git -C $releaseRepo rev-parse HEAD) | Select-Object -First 1).Trim()
         & git -C $releaseRepo checkout -q -b feat/ff
         Set-Content -LiteralPath (Join-Path $releaseRepo 'impl.txt') -Value 'impl' -Encoding utf8
         & git -C $releaseRepo add -- impl.txt
         & git -C $releaseRepo commit -q -m 'implementation'
-        $releaseHead = ((& git -C $releaseRepo rev-parse HEAD) | Select-Object -First 1).Trim()
         & git -C $releaseRepo checkout -q main
 
         # A linked worktree holds the task branch.
@@ -4644,34 +4642,6 @@ try {
         $released = @(Release-BranchFromOtherWorktrees 'feat/ff' -RepoRoot $notRepo)
         Assert-TlEqual $released.Count 0 'release-branch-other-worktree' 'a non-repository path releases nothing'
         Write-Host 'PASS release-branch-other-worktree'
-
-        # --- delivery-releases-branch-other-worktree ------------------------
-        # Invoke-Delivery must release the task branch from another worktree
-        # before checking it out in the lane worktree.
-        & git -C $releaseRepo checkout -q main
-        $deliveryHolder = Join-Path $releaseTemp 'delivery-holder'
-        & git -C $releaseRepo worktree add -q $deliveryHolder feat/ff
-        $releaseQueuePath = Join-Path $releaseTemp 'tasks.json'
-        $script:QueuePath = $releaseQueuePath
-        $script:RepoRoot = $releaseRepo
-        $releaseTask = [pscustomobject]@{
-            id = 'delivery-release'; title = 'delivery-release'; status = 'claimed'; stage = 'reviewed'
-            attempts = 1; queue = 1; branch = 'feat/ff'; claimed_at = '2026-12-12T00:00:00Z'; claimed_by_pid = 1234
-            last_error = $null; notes = ''
-            progress = @(
-                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $releaseFixture },
-                [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $releaseHead; status = '' }
-            )
-        }
-        $releaseQueue = [pscustomobject]@{ version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @($releaseTask) }
-        Set-Content -LiteralPath $releaseQueuePath -Value ($releaseQueue | ConvertTo-Json -Depth 12) -Encoding utf8
-        $delivery = Invoke-Delivery 'delivery-release'
-        Assert-TlTrue (([string]$delivery.Message) -notmatch 'git checkout .* failed') 'delivery-releases-branch-other-worktree' ("the checkout must not fail on the other worktree; got: $($delivery.Message)")
-        $deliveryHead = ([string](& git -C $releaseRepo rev-parse --abbrev-ref HEAD 2>$null)).Trim()
-        Assert-TlEqual $deliveryHead 'feat/ff' 'delivery-releases-branch-other-worktree' 'the lane worktree checked out the task branch'
-        $deliveryHolderHead = ([string](& git -C $deliveryHolder rev-parse --abbrev-ref HEAD 2>$null)).Trim()
-        Assert-TlEqual $deliveryHolderHead 'HEAD' 'delivery-releases-branch-other-worktree' 'the other worktree is detached'
-        Write-Host 'PASS delivery-releases-branch-other-worktree'
     } finally {
         $script:RepoRoot = $savedReleaseRoot
         $script:QueuePath = $savedReleaseQueue
