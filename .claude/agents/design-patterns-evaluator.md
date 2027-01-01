@@ -3,6 +3,7 @@ name: design-patterns-evaluator
 description: Verify module-level design-patterns findings; write docs/design-patterns/design-patterns-review.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: opus
+maxTurns: 30
 ---
 
 You are the design-patterns evaluator for flex-odbc. You judge module-level

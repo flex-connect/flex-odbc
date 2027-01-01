@@ -1,5 +1,4 @@
 //! Environment handle.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -11,6 +10,12 @@ use flex_odbc_proto::{
     zeroize_body,
 };
 
+use super::channel::{Active, Channel, Reopen, ReopenClaim, Reservation};
+use super::connection::Connection;
+use super::finish_dbc;
+use super::ids::WireConnId;
+use super::info::{post_info_error, txn_capable_value};
+use super::{PoisonFlag, lock};
 use crate::config::{DriverConfig, RegistryLocation};
 use crate::error::{
     ConfigError, EstablishOutcome, IpcError, ReestablishError, SidecarError, TransportError,
@@ -34,13 +39,6 @@ use crate::sidecar::{
     SidecarCapabilities, SidecarClient, SidecarConnector, TeardownFailureReporter,
 };
 use crate::transport::GrpcClientPlan;
-
-use super::channel::{Active, Channel, Reopen, ReopenClaim, Reservation};
-use super::connection::Connection;
-use super::finish_dbc;
-use super::ids::WireConnId;
-use super::info::{post_info_error, txn_capable_value};
-use super::lock;
 
 /// A driver-configuration failure discovered while allocating an environment.
 ///
@@ -432,6 +430,7 @@ pub struct Environment {
     /// Establishes a sidecar client from a connection plan.
     connector: Arc<dyn SidecarConnector>,
     diags: DiagSink,
+    poisoned: PoisonFlag,
     /// The OAuth2 seams captured when the environment was allocated.
     seams: Seams,
 }
@@ -464,6 +463,7 @@ impl Environment {
             sessions: Mutex::new(BTreeMap::new()),
             connector,
             diags: DiagSink::new(),
+            poisoned: PoisonFlag::default(),
             seams,
         }
     }
@@ -541,9 +541,12 @@ impl Environment {
         self.odbc_version_set.store(true, Ordering::Relaxed);
     }
 
-    /// Connections allocated under this environment.
     pub(crate) fn connections(&self) -> &Mutex<HashMap<usize, Weak<Connection>>> {
         &self.connections
+    }
+
+    pub(super) fn poison_flag(&self) -> &PoisonFlag {
+        &self.poisoned
     }
 
     /// The environment's diagnostic sink.
@@ -4611,19 +4614,16 @@ mod tests {
     #[test]
     fn freed_connection_marker_survives_until_the_last_deferred_disconnect_finishes() {
         let session = Session::create(false);
-
         session.begin_deferred_disconnect(7);
         session.begin_deferred_disconnect(7);
         session.mark_connection_freed(7);
         assert_eq!(session.freed_connection_count(), 1);
-
         session.finish_deferred_disconnect(7);
         assert_eq!(
             session.freed_connection_count(),
             1,
             "the freed marker is retained while a deferred disconnect remains"
         );
-
         session.finish_deferred_disconnect(7);
         assert_eq!(
             session.freed_connection_count(),

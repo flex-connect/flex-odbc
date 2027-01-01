@@ -56,6 +56,12 @@ cargo +nightly fuzz run config         # ODBCINST-free config parsers
 cargo +nightly fuzz run sql_normalize  # SQL normalizer: arbitrary UTF-16 units, no panic or stack overflow
 ```
 
+Dependabot security updates are enabled for the repository (operator-confirmed
+2026-12-31), so vulnerable NuGet and Maven sample dependencies open Dependabot
+pull requests. There is no CI vulnerability or license scan for the NuGet and
+Maven samples (owner decision 2026-12-27); the residual no-license-scan gap is
+accepted.
+
 The CodeQL workflow analyzes Rust (`build-mode: none`) and GitHub Actions
 workflows (buildless) on pull requests and pushes to `main` that change more
 than documentation, and weekly; see `docs/developer/static-analysis.md` for the
@@ -80,3 +86,34 @@ attributable to the PR. A test is never weakened to silence the scanner.
 Any other rule or location is not covered. The per-alert audit trail is the
 `codeql-dismissed` progress event (alert number, rule, `path:line`) plus the
 GitHub dismissal comment naming the standing approval; this table is the policy.
+
+### Documented deviations
+
+Two dismissed alerts predate the 2026-12-12 test-only approval and sit outside
+the table above. They are recorded as documented deviations, not as approved
+classes; the table and the classifier are unchanged (owner decision
+2026-12-27; recorded 2026-12-31, task S1). Alert #6
+(`rust/cleartext-logging`, `sdk/src/odbc/auth.rs:1620`, dismissed 2026-12-11)
+was a test-only `panic!` inside `#[cfg(test)]`, now at
+`sdk/src/odbc/auth/infer.rs:491`; alert #26 (`rust/cleartext-logging`,
+`test-harness/src/bin/mock_sidecar.rs:8273`, dismissed 2026-12-11) was a
+test-only assertion inside `#[cfg(test)]`, and the file was split into
+`mock_sidecar/mod.rs` and `handlers/`. Both classify `ambiguous` in
+`scripts/queue-runner/delivery.ps1`; the dismissal metadata and full evidence
+are in `docs/security/agreed-findings.md` (S1).
+
+## Dependency update policy
+
+Dependabot minor and patch updates auto-merge after required checks with no
+human review. This is the owner decision of 2026-12-31, keeping the policy
+adopted 2026-12-10 (PR #392): `.github/dependabot.yml` ignores major bumps for
+Cargo, NuGet, and Maven, so those Dependabot pull requests are minor or patch
+updates; GitHub Actions majors stay enabled (`.github/dependabot.yml:7-8,123-137`)
+and auto-merge too. `.github/workflows/dependabot-auto-merge.yml` enables
+auto-merge for every Dependabot pull request; the squash merge still waits for
+the required checks.
+Actions are pinned by SHA and `cargo deny` runs on every pull request that
+changes more than documentation, which lowers the risk. The owner accepted the
+residual risk that a compromised or malicious minor/patch release can land
+without review rather than require human review or narrow auto-merge to
+patch-only or a trusted allowlist. No workflow change.

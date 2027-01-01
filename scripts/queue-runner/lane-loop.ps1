@@ -187,7 +187,8 @@ function Test-RunnerScriptChanged([string[]]$Paths) {
         $normalized = (([string]$path).Trim() -replace '\\', '/')
         if ($normalized -match '^scripts/queue-runner\.ps1$' -or
             $normalized -match '^scripts/queue-runner/.*\.ps1$' -or
-            $normalized -match '^scripts/harness-invocation\.ps1$') { return $true }
+            $normalized -match '^scripts/harness-invocation\.ps1$' -or
+            $normalized -match '^scripts/tracking/lib\.ps1$') { return $true }
     }
     $false
 }
@@ -294,6 +295,10 @@ function Get-RunnerScriptHash {
     if (-not (Test-Path -LiteralPath $harness -PathType Leaf)) {
         throw "runner harness helper not found: $harness"
     }
+    $trackingLib = Join-Path $ScriptRoot 'tracking\lib.ps1'
+    if (-not (Test-Path -LiteralPath $trackingLib -PathType Leaf)) {
+        throw "runner tracking helper not found: $trackingLib"
+    }
     $base = Split-Path -Parent $ScriptRoot
     $pathByRel = @{}
     $relList = New-Object System.Collections.Generic.List[string]
@@ -303,6 +308,9 @@ function Get-RunnerScriptHash {
     $harnessRel = ([System.IO.Path]::GetRelativePath($base, $harness) -replace '\\', '/')
     $pathByRel[$harnessRel] = $harness
     $relList.Add($harnessRel)
+    $trackingRel = ([System.IO.Path]::GetRelativePath($base, $trackingLib) -replace '\\', '/')
+    $pathByRel[$trackingRel] = $trackingLib
+    $relList.Add($trackingRel)
     foreach ($file in (Get-ChildItem -LiteralPath $subDir -Filter '*.ps1' -File)) {
         $rel = ([System.IO.Path]::GetRelativePath($base, $file.FullName) -replace '\\', '/')
         $pathByRel[$rel] = $file.FullName

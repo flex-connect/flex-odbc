@@ -4,7 +4,8 @@ Current state (2026-12-26): the second security audit run is complete. It
 audited base `64fbc701` (HEAD `b04edd78`, branch `chore/audit-2026-12-26`) and
 accepted **four new findings — S6–S9** (1 medium, 3 low), with **0 rejected,
 2 disputed scope questions (S7, S9), 0 withdrawn** this round. Prior findings
-S1–S5 were re-verified: S2, S3, S4 are fixed; S1 and S5 remain open. The
+S1–S5 were re-verified: S2, S3, S4 are fixed; S1 and S5 were open at that run
+(S5 fixed 2026-12-30; S1 closed 2026-12-31). The
 2026-12-27 Grok review reconciliation
 (`.local/grok-reviews/06-security-resilience-review.md`, Pass 6 re-run at
 `8bda09a2`) added **five findings — S10–S14** (1 high, 1 medium, 3 low); see
@@ -12,11 +13,12 @@ the reconciliation section at the end.
 
 - Counts: **2 carried open (S1, S5), 1 closed this run (S2), 4 new (S6–S9),
   2 disputed at intake (S7 resolved 2026-12-30, S9 resolved 2026-12-30), 0
-  withdrawn, 0 rejected; 5 Grok-reconciliation findings (S10–S14: 1 open
-  (S14)).**
-  Cumulative: 14 S-series findings — 2 open (S1, S14), 12 fixed
-  (S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13). Header form: **14 accepted,
-  0 rejected, 0 disputed, 0 withdrawn.**
+  withdrawn, 0 rejected; 5 Grok-reconciliation findings (S10–S14: 0 open;
+  S14 accepted by owner decision 2026-12-31).**
+  Cumulative: 14 S-series findings — 0 open, 13 fixed
+  (S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13), 1 accepted by
+  owner decision (S14). Header form: **14 accepted, 0 rejected, 0 disputed, 0
+  withdrawn.**
 - Owner decisions (2026-12-27): S7 — ADR 0042 replaces the admin-only-tree
   requirement: check the immediate-parent and ancestor directory DACLs with the
   accepted-principal rule (including `TrustedInstaller`), and hold the
@@ -25,6 +27,9 @@ the reconciliation section at the end.
   security-updates setting and record the residual gap. S1 — record #6 and #26
   as documented deviations; operator reads the dismissal metadata; do not widen
   the policy. S5 — run bare `cargo deny check` in CI.
+- Owner decision (2026-12-31): S14 — keep the current Dependabot minor/patch
+  auto-merge policy (owner decision 2026-12-10, PR #392); no workflow change;
+  record the decision and rationale in `docs/security-review.md`.
 - Audit date: 2026-12-26. Base commit: `64fbc701` (HEAD `b04edd78`, branch
   `chore/audit-2026-12-26`).
 - Inputs: `docs/security/security-map.md` (cartographer refresh) and
@@ -119,7 +124,7 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 
 | ID | Status | Evidence |
 |---|---|---|
-| S1 | open — decided 2026-12-27: documented deviations; docs task pending | `scripts/queue-runner/delivery.ps1:157-181,213-272`; `docs/security-review.md:70-78`; old paths stale |
+| S1 | fixed (2026-12-31, task S1) — documented deviations recorded | `docs/security-review.md` "Documented deviations"; `docs/security/agreed-findings.md` S1 record; classifier `scripts/queue-runner/delivery.ps1:157-181,213-272` |
 | S2 | fixed | `scripts/queue-runner/selftest.ps1:2932-2933`; loop `:2926-2937` |
 | S3 | fixed | `sdk/src/ipc/grpc.rs:386-403`; tests `grpc.rs:1566,1582` |
 | S4 | fixed | `crates/flex-odbc-server/src/config.rs:156-178`; tests `config.rs:364-389` |
@@ -127,12 +132,12 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 | S6 | fixed (2026-12-29, task S6) | `sdk/src/oauth/device.rs:220-227,396-405` `valid_verification_uri` gates the launch on both URIs being `https://` with no whitespace or control character; tests `:1498-1788` |
 | S7 | fixed (2026-12-30, task S7) | `sdk/src/platform/security.rs:206-217` `check_launch_path_dacl_guard` checks path shape, executable reparse/final-path, file DACL, immediate parent (`PARENT_WRITE_MASK`, `:75`) and ancestors (`ANCESTOR_WRITE_MASK`, `:80`) and returns a `LaunchPathGuard` (`:182-192`) holding the executable and immediate-parent handles; `walk_dacl` (`:429`) skips inherit-only and non-access system ACEs; `SidBuffer` (`:738`) accepts `TrustedInstaller` (`is_accepted_sid`, `:758`); `check_launch_directory_dacl` (`:296`); `sdk/src/config.rs:782-838` `validate_launch_path`/`recheck_launch_path` return and drop the guard; `sdk/src/launcher.rs:1319-1331` `spawn` holds it across `spawn_child`; `sdk/src/platform/windows.rs:489` `handle_sha256` (re-exported at `sdk/src/platform.rs:48`); tests `security.rs:1126,1201,1263-1558,1636-1767`, `config.rs:3227-3340`, `launcher.rs:1759-1851`, `platform.rs:908-964` |
 | S8 | fixed (2026-12-31, task S8) | `docs/security-review.md:53-57` lists `protobuf`, `config`, and `sql_normalize`; `fuzz/Cargo.toml:52-73` defines the three targets; `.github/workflows/fuzz.yml:48-49` runs `protobuf` |
-| S9 | fixed (2026-12-30, task S9) | `.github/workflows/ci.yml:222-225` runs `cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml check advisories licenses sources`; `fuzz/Cargo.toml:5` `license = "Apache-2.0"`; `deny.toml:27-32` scopes an NCSA exception to `libfuzzer-sys`; residual NuGet/Maven gap `DEF-2026-12-30-nuget-maven-dependency-scan-gap` |
+| S9 | fixed (2026-12-30, task S9) | `.github/workflows/ci.yml:222-225` runs `cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml check advisories licenses sources`; `fuzz/Cargo.toml:5` `license = "Apache-2.0"`; `deny.toml:27-32` scopes an NCSA exception to `libfuzzer-sys`; residual NuGet/Maven gap `DEF-2026-12-30-nuget-maven-dependency-scan-gap` (closed won't-do 2026-12-31: operator confirmed Dependabot security updates enabled; no license scan) |
 | S10 | fixed (2026-12-28, task C5) | `sdk/src/ipc/grpc.rs:839` `map_status` maps `DeadlineExceeded` and tonic's timeout cancellation to `IpcError::Timeout`; tests `deadline_exceeded_maps_to_a_per_request_timeout` (`:2169`) and `a_server_expired_grpc_timeout_is_a_per_request_timeout` (`:1973`) |
 | S11 | fixed (2026-12-29, task S11) | `sdk/src/setup_engine/provider.rs:277-309` `invoke` holds `check_launch_path_dacl_guard` across `Command::spawn()` and checks `SetupProviderSha256`; `sdk/src/platform/security.rs:108-134` guard; `sdk/src/config.rs:74,94,145,709-712,830-862,1010-1017` pin; tests `config.rs:1647-1775`, `security.rs:757-788`, `provider.rs:781-887` |
 | S12 | fixed (2026-12-28) | `sdk/src/oauth/config.rs:122-163,1842`; fixtures `test-harness/tests/oauth_flows.rs`, `test-harness/tests/auth_wire.rs` |
 | S13 | fixed (2026-12-28) | `sdk/src/transport.rs:623-651,736`; tests `:1316-1472`; fixture `test-harness/tests/read_material_cap.rs` |
-| S14 | open (new) | `.github/workflows/dependabot-auto-merge.yml:20-33`; `.github/dependabot.yml:10-11` |
+| S14 | accepted by owner decision (2026-12-31, task S14) | `docs/security-review.md` "Dependency update policy"; `.github/workflows/dependabot-auto-merge.yml:20-33`; `.github/dependabot.yml:10-11,27-30,46-49` |
 
 ### S1 — low — two dismissed alerts fall outside every approved class
 
@@ -186,7 +191,41 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   #6 classifies `ambiguous` (not `shipped`): `sdk/src/odbc/auth.rs` is 228
   lines, so line 1620 is past EOF (`delivery.ps1:176`); #26 is also `ambiguous`
   (`delivery.ps1:169`).
-- **Status (2026-12-27).** Decided — documented-deviation record pending.
+- **Documented deviations (2026-12-31, task S1).** Both alerts are recorded as
+  documented deviations under the 2026-12-27 owner decision; the policy table
+  is unchanged and no class is widened. Operator-supplied dismissal metadata
+  from `gh api repos/flex-connect/flex-odbc/code-scanning/alerts/{6,26}`
+  (2026-12-31):
+  - Alert #6: rule `rust/cleartext-logging`, path `sdk/src/odbc/auth.rs`,
+    line 1620, state `dismissed`, ref `refs/heads/main`, dismissed_by
+    `xsgao-github`, dismissed_at `2026-12-11T05:48:20Z`, dismissed_reason
+    `used in tests`, dismissed_comment "Test-only assertion, `#[cfg(test)]`
+    module, or mock fixture; no production log sink. Test assertions that a
+    secret is absent are retained."
+  - Alert #26: rule `rust/cleartext-logging`, path
+    `test-harness/src/bin/mock_sidecar.rs`, line 8273 (the earlier S1 record's
+    7727 was wrong), state `dismissed`, ref `refs/heads/main`, dismissed_by
+    `xsgao-github`, dismissed_at `2026-12-11T05:48:36Z`, dismissed_reason
+    `used in tests`, dismissed_comment "Test-only assertion, `#[cfg(test)]`
+    module, or mock fixture; no production log sink. Test assertions that a
+    secret is absent are retained."
+  - Both dismissals predate the 2026-12-12 approval of the test-only class by
+    one day.
+  - Current-tree evidence: #6's flagged test-only `panic!` moved to
+    `sdk/src/odbc/auth/infer.rs:491` inside `#[cfg(test)] mod tests` (starts
+    line 359) in the auth split (#785, `f5c75ce4`, 2026-12-18); the recorded
+    `sdk/src/odbc/auth.rs:1620` no longer exists (`auth.rs` is 153 lines at
+    this base, so line 1620 is past EOF and classifies `ambiguous`,
+    `delivery.ps1:176`). #26's `test-harness/src/bin/mock_sidecar.rs` no
+    longer exists (split into `mock_sidecar/mod.rs` and `handlers/` in #782,
+    `f1bef384`, 2026-12-18); the flagged line was a test-only assertion inside
+    `#[cfg(test)]`, and the path classifies `ambiguous` (`delivery.ps1:169`).
+  - Re-triage through the runner remains unachievable: it lists only
+    `state=open` alerts (`delivery.ps1:297`) and has no reopen path; if
+    reopened, both refuse and any refusal empties the whole dismissal set
+    (`delivery.ps1:268-271`).
+- **Status (2026-12-31, task S1).** Closed — documented deviations recorded in
+  this ledger and in `docs/security-review.md`; no policy widening.
 
 ### S2 — low — two refusal paths have no self-test
 
@@ -447,7 +486,8 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   and `deny.toml:27-32` scopes an NCSA exception to `libfuzzer-sys` (the
   fuzz-only cargo-fuzz runtime); the NuGet/Maven residual gap is recorded as
   `DEF-2026-12-30-nuget-maven-dependency-scan-gap` and the operator is asked to
-  confirm the Dependabot security-updates setting.
+  confirm the Dependabot security-updates setting (confirmed enabled
+  2026-12-31; the gap is closed won't-do with the no-license-scan residual).
 - Policy: judgment call (lens gap; map 7.4 records it as a gap).
 - **Decision (2026-12-27, owner).** Add `cargo deny --manifest-path
   fuzz/Cargo.toml --config deny.toml check advisories licenses sources` to the
@@ -462,6 +502,12 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
   `deny.toml`; the fuzz crate declares its Apache-2.0 license and the
   `libfuzzer-sys` NCSA license is a crate-scoped exception; the NuGet/Maven
   residual gap is recorded as `DEF-2026-12-30-nuget-maven-dependency-scan-gap`.
+- **Follow-up (2026-12-31).** Operator confirmed the repository's Dependabot
+  security updates are enabled, so vulnerable NuGet and Maven sample
+  dependencies open Dependabot pull requests. No NuGet/Maven CI vulnerability or
+  license scan is added (owner decision 2026-12-27); the residual gap is the
+  absence of a license scan for the NuGet/Maven samples.
+  `DEF-2026-12-30-nuget-maven-dependency-scan-gap` is closed won't-do.
 
 ### S10 — high — gRPC `DeadlineExceeded` is mapped to fatal `IpcError::Protocol`
 
@@ -599,8 +645,9 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 - Evidence: `.github/workflows/dependabot-auto-merge.yml:20-33` (the
   `auto-merge` job runs `gh pr merge --auto --squash` for every Dependabot PR);
   `.github/dependabot.yml:10-11` (a green Dependabot PR enables auto-merge and
-  merges once required checks pass); `.github/dependabot.yml:27-30,46-49`
-  (major bumps ignored, so every Dependabot PR is minor or patch).
+  merges once required checks pass); `.github/dependabot.yml:27-30,46-49,64-67,82-85,100-103,118-121`
+  (major bumps ignored for Cargo, NuGet, and Maven; GitHub Actions majors stay
+  enabled at `:7-8,123-137`).
 - Problem: minor and patch dependency updates from Dependabot are auto-merged
   after required checks with no human review. Actions are pinned by SHA and
   `cargo deny` runs, which lowers the risk, but a compromised or malicious
@@ -608,8 +655,13 @@ children. Line numbers in the S1–S5 sections below are refreshed to the
 - Smallest proposed fix: require human review for dependency PRs, or restrict
   auto-merge to a narrower class (for example patch-only or a trusted
   allowlist); record the decision in the policy.
-- Scope: one CI/policy PR. Status: **open**.
+- Scope: one CI/policy PR. Status: **accepted by owner decision (2026-12-31,
+  task S14)** — no workflow change.
 - Policy: judgment call (supply-chain lens; review policy).
+- **Decision (2026-12-31, owner).** Keep the current Dependabot minor/patch
+  auto-merge policy (owner decision 2026-12-10, PR #392); no workflow change.
+  Record the decision and rationale in `docs/security-review.md`; close S14 as
+  accepted by decision.
 - From the Grok review reconciliation (Grok 2026-12-24 m9); re-verified at HEAD
   `ea76897d`.
 
@@ -619,7 +671,7 @@ Re-verified at 2026-12-26 against base `64fbc701` / HEAD `b04edd78`:
 
 | ID | Prior status | Current status | Evidence |
 |---|---|---|---|
-| S1 | low, open | **still open** | `scripts/queue-runner/delivery.ps1:157-181,213-272`; `docs/security-review.md:70-78`; old paths stale |
+| S1 | low, open | **fixed** (2026-12-31, task S1) — documented deviations recorded | `docs/security-review.md` "Documented deviations"; `docs/security/agreed-findings.md` S1 record; classifier `scripts/queue-runner/delivery.ps1:157-181,213-272` |
 | S2 | low, open | **fixed** | `scripts/queue-runner/selftest.ps1:2932-2933`; loop `:2926-2937` |
 | S3 | low, closed by #595 | **fixed** | `sdk/src/ipc/grpc.rs:386-403`; tests `grpc.rs:1566,1582` |
 | S4 | low, closed by #604 | **fixed** | `crates/flex-odbc-server/src/config.rs:156-178`; tests `config.rs:364-389` |
@@ -769,10 +821,9 @@ Ranked by security impact (open findings first; fixed findings listed last).
 Grok-reconciliation findings S10–S14 are ranked in the reconciliation section
 below.
 
-1. **S1** — no live leak, but two dismissed alerts outside the standing policy
-   weaken the audit trail the alert process depends on; decided 2026-12-27:
-   record #6 and #26 as documented deviations; operator reads the dismissal
-   metadata; do not widen the policy.
+1. **S1** — closed 2026-12-31 (task S1): #6 and #26 are recorded as documented
+   deviations with the operator-supplied dismissal metadata; no policy
+   widening. No open findings remain.
 2. **S2, S3, S4, S5, S6, S7, S8, S9, S11** — fixed; no action. S5: CI runs bare
    `cargo deny check` (`.github/workflows/ci.yml:220`), matching the policy
    and the local gate. S6: device-code URIs are
@@ -1428,13 +1479,13 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
 | M3 | S11 | Medium | `SetupProvider` exe is spawned with no DACL or SHA-256 check | fixed (2026-12-29, task S11) |
 | m4 | S12 | Low | Token-response reserved-name check omits `id_token` | fixed |
 | m7 | S13 | Low | `read_material` reads token, cert, and key files with no size cap | fixed |
-| m9 | S14 | Low | Dependabot minor/patch updates auto-merge with no human review | open |
+| m9 | S14 | Low | Dependabot minor/patch updates auto-merge with no human review | accepted by owner decision (2026-12-31, task S14) |
 
 ### Ours-only findings (missed by Grok)
 
 | Deliverable entry | Ours-only finding |
 |---|---|
-| S1 | Two dismissed alerts (#6, #26) fall outside every approved class; Grok does not review the dismissed-alert ledger. |
+| S1 | Two dismissed alerts (#6, #26) fall outside every approved class; Grok does not review the dismissed-alert ledger. Closed 2026-12-31 (task S1): recorded as documented deviations with the operator-supplied dismissal metadata; no policy widening. |
 | S2 | Two CodeQL refusal paths have no self-test; Grok does not review the runner self-tests. |
 | S3 | Bearer token copied into a non-zeroized `String` and session metadata (fixed); Grok's §1.4 marks the area fixed without naming this finding. |
 | S4 | Rust shared server bearer compare was not constant-time (fixed); Grok's §1.6/m2 only notes the length early-return. |
@@ -1547,8 +1598,9 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
 - **Evidence.** `.github/workflows/dependabot-auto-merge.yml:20-33` (the
   `auto-merge` job runs `gh pr merge --auto --squash` for every Dependabot PR);
   `.github/dependabot.yml:10-11` (a green Dependabot PR enables auto-merge and
-  merges once required checks pass); `.github/dependabot.yml:27-30,46-49`
-  (major bumps ignored, so every Dependabot PR is minor or patch).
+  merges once required checks pass); `.github/dependabot.yml:27-30,46-49,64-67,82-85,100-103,118-121`
+  (major bumps ignored for Cargo, NuGet, and Maven; GitHub Actions majors stay
+  enabled at `:7-8,123-137`).
 - **Trigger.** A Dependabot minor or patch update PR passes the required
   checks.
 - **Consequence.** The update merges with no human review. Actions are pinned
@@ -1560,8 +1612,9 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
   restrict auto-merge to a narrower class (for example patch-only or a trusted
   allowlist); record the decision in the policy.
 - **Scope.** One CI/policy PR.
-- **Status.** open. From the Grok review reconciliation (Grok 2026-12-24 m9);
-  re-verified at HEAD `ea76897d`.
+- **Status.** accepted by owner decision (2026-12-31, task S14); rationale in
+  `docs/security-review.md` under "Dependency update policy". From the Grok
+  review reconciliation (Grok 2026-12-24 m9); re-verified at HEAD `ea76897d`.
 
 ### Suggested order (Grok reconciliation)
 
@@ -1570,7 +1623,8 @@ not address G6-18 (TOP rewrite) or S1–S5, S8, S9.
 2. **S11** — medium; apply the launch DACL/hash check to `SetupProvider`.
 3. **S12** — low; add `id_token` to the reserved token-response names.
 4. **S13** — low; cap `read_material`.
-5. **S14** — low; decide the Dependabot auto-merge review policy.
+5. **S14** — low; decided 2026-12-31: keep the current Dependabot minor/patch
+   auto-merge policy; no workflow change.
 
 ### Disputes / uncertainties
 

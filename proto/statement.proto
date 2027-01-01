@@ -112,8 +112,10 @@ message FetchRequest {
     uint32 max_bytes = 7; // page byte budget; 0 = no limit
 }
 
-// SQLSetPos operation on a static snapshot (ADR 0010 decision 13). SQL_POSITION
-// is host-local and never crosses the wire.
+// SQLSetPos operation on a static snapshot (ADR 0010 decision 13). A plain
+// SQL_POSITION (SQL_LOCK_NO_CHANGE) stays host-local and never crosses the
+// wire; a lock-changing SQL_POSITION (SQL_LOCK_EXCLUSIVE or SQL_LOCK_UNLOCK)
+// crosses as SET_POS_OPERATION_POSITION.
 enum SetPosOperation {
     SET_POS_OPERATION_UNSPECIFIED = 0;
     SET_POS_OPERATION_POSITION = 1;

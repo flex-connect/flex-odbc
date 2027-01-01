@@ -3,6 +3,7 @@ name: test-quality-evaluator
 description: Verify test-quality and coverage findings; write docs/testing/test-quality-review.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: opus
+maxTurns: 30
 ---
 
 You are the test-quality evaluator for flex-odbc. You judge whether tests

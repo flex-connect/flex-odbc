@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::{
     SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT,
-    SQL_INVALID_HANDLE, SQL_SUCCESS, SQLHANDLE, SQLRETURN,
+    SQL_INVALID_HANDLE, SQL_SUCCESS, SQLHANDLE, SQLRETURN, SQLSMALLINT,
 };
 use crate::sync::RwLockExt;
 
@@ -31,6 +31,17 @@ pub enum HandleObject {
 }
 
 impl HandleObject {
+    /// Whether this object is the handle type the caller named.
+    pub fn matches_type(&self, handle_type: SQLSMALLINT) -> bool {
+        matches!(
+            (handle_type, self),
+            (SQL_HANDLE_ENV, HandleObject::Env(_))
+                | (SQL_HANDLE_DBC, HandleObject::Dbc(_))
+                | (SQL_HANDLE_STMT, HandleObject::Stmt(_))
+                | (SQL_HANDLE_DESC, HandleObject::Desc(_))
+        )
+    }
+
     /// The diagnostics of the object this token resolves to.
     pub fn diags(&self) -> &DiagSink {
         match self {
@@ -38,6 +49,42 @@ impl HandleObject {
             HandleObject::Dbc(dbc) => dbc.diags(),
             HandleObject::Stmt(stmt) => stmt.diags(),
             HandleObject::Desc(desc) => desc.diags(),
+        }
+    }
+
+    /// Mark the object this token resolves to unusable after a caught panic or
+    /// recovered lock poison.
+    pub fn poison(&self) {
+        match self {
+            HandleObject::Env(env) => env.poison(),
+            HandleObject::Dbc(dbc) => dbc.poison(),
+            HandleObject::Stmt(stmt) => stmt.poison(),
+            HandleObject::Desc(desc) => {
+                desc.poison_own();
+                match desc.parent() {
+                    // An implicit descriptor belongs to a statement; poisoning
+                    // it poisons the statement and its sibling implicit
+                    // descriptors.
+                    DescriptorParent::Statement(stmt_id) => {
+                        if let Some(stmt) = get_stmt(stmt_id) {
+                            stmt.poison();
+                        }
+                    }
+                    // An explicit descriptor belongs to a connection; the
+                    // connection and its descriptors share one poison state.
+                    DescriptorParent::Connection(dbc) => dbc.poison(),
+                }
+            }
+        }
+    }
+
+    /// Whether the object this token resolves to was poisoned.
+    pub fn is_poisoned(&self) -> bool {
+        match self {
+            HandleObject::Env(env) => env.is_poisoned(),
+            HandleObject::Dbc(dbc) => dbc.is_poisoned(),
+            HandleObject::Stmt(stmt) => stmt.is_poisoned(),
+            HandleObject::Desc(desc) => desc.is_poisoned(),
         }
     }
 }

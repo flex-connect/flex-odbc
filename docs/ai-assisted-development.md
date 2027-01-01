@@ -348,12 +348,12 @@ the function PR.
 | `task-triage` | Task branch code and tests, then commit | Narrow tests; no full gate (the runner gates) | No | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol, `docs/security-review.md` (CodeQL dismissal policy), `scripts/` outside the task's declared `touches`, and driver, mock, or sample code (mechanical/tooling diagnosis only) |
 | `queue-repair` | Task branch code and tests in the monitor's scratch worktree, then commit | Tests and `gate.ps1` | No (the monitor updates the branch and unblocks) | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol, `.github/workflows/`, and killing processes |
 | `task-coder` (delivery repair) | Merge resolution; at most one fix commit on top | Resolve merge, `cargo fmt`, targeted `cargo check` | No (the runner pushes) | No | Amending a reviewed commit, substantive fixes, specs/baselines, `.claude/**` |
-| `task-pr-watcher` | Nothing (read-only) | `scripts/pr-state.ps1` (read-only) or no shell; `gh pr view`/`checks`/`diff` only if the operator keeps the shell | No | No | Any write, push, PR, or merge |
+| `task-pr-watcher` | Nothing (read-only) | No shell; the architect runs `scripts/pr-state.ps1` and passes the JSON | No | No | Any write, push, PR, or merge |
 | `adr-griller` | Nothing (read-only) | Reference fetch, read-only checks | No | No | Any write, commit, push, PR, or merge |
 | `task-tester` | Spec, fixture, scenarios, capture | Capture and baseline tools | No | No | Implementation code, hand-edited expectations |
 | `task-coder` | Implementation and its tests | Tests and the gate | No | No | Expectations, baselines, specs, push/PR/merge |
-| `task-reviewer` | Nothing (read-only) | Reference fetch, read-only checks; the `block-reviewer-writes.mjs` hook that denies shell writes is pending the operator-applied draft `docs/agent-changes/reviewer-readonly-hooks.md` | No | No | Any write |
-| `second-family-reviewer` | Nothing (read-only once applied) | Read-only checks; the `block-reviewer-writes.mjs` hook is pending the operator-applied drafts `docs/agent-changes/second-family-reviewer.md` and `docs/agent-changes/reviewer-readonly-hooks.md` | No | No | Any write |
+| `task-reviewer` | Nothing (read-only) | Reference fetch, read-only checks; the `block-reviewer-writes.mjs` hook (applied per `docs/agent-changes/reviewer-readonly-hooks.md`) denies shell writes | No | No | Any write |
+| `second-family-reviewer` | Nothing (read-only once applied) | Read-only checks; the reviewer read-only hook covers this agent once the operator-applied draft `docs/agent-changes/second-family-reviewer.md` is applied | No | No | Any write |
 | `queue-proposer` | One proposal file under `.local/queue/proposals/` | Roadmap/spec reads | No | No live queue writes | Implementation, applying its own proposal |
 
 The queue is mutated only through `scripts/queue-control.ps1` or the runner's
@@ -850,7 +850,7 @@ Run these before merging a workflow change; all must exit 0.
 | Fixture freeze | `scripts/check-fixture-freeze.ps1` | `check-fixture-freeze.ps1 -SelfTest` | `docs/queue-lanes.md` fixture freeze section |
 | Reviewer tree check | `Test-ReviewerTreeUnchanged`, `Test-FixtureFreezeForTask` | `-SelfTestFixtureFreeze` | `docs/queue-lanes.md` fixture freeze section |
 | PR state | `scripts/pr-state.ps1` | `pr-state.ps1 -SelfTest` | `docs/queue-lanes.md` PR state helper |
-| Script self-tests and analyzer | `.github/workflows/ci.yml` `scripts_selftest`, `scripts/PSScriptAnalyzerSettings.psd1` | `scripts_selftest` job, `queue-proposer.ps1 -SelfTest`, `test.ps1 -SelfTestJobTimeout` | `docs/queue-lanes.md` script self-tests |
+| Script self-tests and analyzer | `.github/workflows/ci.yml` `queue_runner_selftest` and `scripts_selftest`, `scripts/PSScriptAnalyzerSettings.psd1` | `queue_runner_selftest` and `scripts_selftest` jobs, `queue-proposer.ps1 -SelfTest`, `test.ps1 -SelfTestJobTimeout` | `docs/queue-lanes.md` script self-tests |
 
 ### 10.4 Change checklist
 
@@ -866,7 +866,7 @@ Run these before merging a workflow change; all must exit 0.
 - [ ] A new ADR carries a `Grill:` line; a required grill has its notes and
       passes `check-adr-grill.ps1`.
 - [ ] A new check has a `-SelfTest` and is wired into `docs_checks` and `gate.ps1`.
-- [ ] A new script has a `-SelfTest` and is covered by `scripts_selftest`;
+- [ ] A new script has a `-SelfTest` and is covered by `scripts_selftest` (or `queue_runner_selftest` for queue-runner switches);
       PSScriptAnalyzer is clean.
 - [ ] Run every self-test in 10.2 and `gate.ps1 -Base origin/main`.
 - [ ] Open a PR; do not push to `main`.

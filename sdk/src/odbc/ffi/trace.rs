@@ -152,7 +152,7 @@ pub(crate) fn traced_alloc_env(
     }
     // SAFETY: the entrypoint wrote `*output_handle` on success and the pointer
     // was checked non-null above.
-    let handle = unsafe { *output_handle };
+    let handle = unsafe { output_handle.read_unaligned() };
     let Some(token) = handles::from_handle(handle) else {
         return return_code;
     };
@@ -613,8 +613,8 @@ mod tests {
             assert!(!path.exists(), "a failed ENV allocation is not traced");
         }
 
-        // SQLFreeEnv and SQLFreeConnect use `guard` and have no diagnostic
-        // sink; the line is written with sqlstate=-.
+        // SQLFreeEnv and SQLFreeConnect use `guard_with_handle_allow_poisoned`;
+        // a panic poisons the handle and logs its HY000 diagnostic.
         {
             let traced = Traced::new();
             let dbc = traced.dbc();
@@ -626,7 +626,7 @@ mod tests {
             assert_eq!(rc, SQL_ERROR);
             let line = traced.last_line();
             assert_contains(&line, "SQLFreeConnect handle=dbc:");
-            assert_contains(&line, "rc=SQL_ERROR sqlstate=-");
+            assert_contains(&line, "rc=SQL_ERROR sqlstate=HY000");
 
             traced.reset_trace();
             // SAFETY: the environment handle is live.
@@ -634,11 +634,11 @@ mod tests {
             assert_eq!(rc, SQL_ERROR);
             let line = traced.last_line();
             assert_contains(&line, "SQLFreeEnv handle=env:");
-            assert_contains(&line, "rc=SQL_ERROR sqlstate=-");
+            assert_contains(&line, "rc=SQL_ERROR sqlstate=HY000");
         }
 
-        // SQLAllocConnect uses `guard`; a panic after the DBC allocation is
-        // rolled back and logged with sqlstate=-.
+        // SQLAllocConnect uses `guard_with_handle` on the environment handle; a
+        // panic rolls back the DBC, poisons the environment, and logs HY000.
         {
             let traced = Traced::new();
             traced.reset_trace();
@@ -651,7 +651,7 @@ mod tests {
             assert!(dbc.is_null());
             let line = traced.last_line();
             assert_contains(&line, "SQLAllocConnect handle=env:");
-            assert_contains(&line, "rc=SQL_ERROR sqlstate=-");
+            assert_contains(&line, "rc=SQL_ERROR sqlstate=HY000");
         }
     }
 

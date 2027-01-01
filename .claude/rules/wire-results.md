@@ -71,32 +71,30 @@ paths:
   carries a one-row `Page`, UPDATE and DELETE carry `affected_rows = 1`, and
   the sidecar mutates its static snapshot in place (a deleted row is
   tombstoned so a later REFRESH of it is `HY109`).
-- SQL text is normalized host-side before it reaches the wire by the
-  connection's `SqlDialect` profile (`tsql` default; `postgres` and `ansi`
-  are registered profiles, stage-1 pass-through with no rewrites):
+- SQL text is normalized host-side before it reaches the wire by one
+  dialect-neutral normalizer for every `SqlDialect` value (`tsql` default;
+  `postgres` and `ansi` are accepted and resolve to the same profile):
   `ExecDirectRequest.query` and `PrepareRequest.query` carry the normalized
-  ANSI subset in `docs/developer/sidecar-guide.md` §5b, not the application's
-  original text. `HelloResponse.supports_raw_sql = 17` is the sidecar opt-out:
-  when advertised, the host sends the application text unchanged (no rewrites,
-  no translator) while still validating encoding (ANSI entrypoints decode
-  `CP_ACP` once with `MB_ERR_INVALID_CHARS` and post `SQL_ERROR`/`22018` on
-  invalid input with no request; wide wire entrypoints convert with
-  `String::from_utf16` and post `SQL_ERROR`/`22018` on a lone surrogate with no
-  request). Absent/false (the proto3 default) means normalized; field 12 stays
-  reserved; there is no `PROTOCOL_VERSION` bump. `SQLNativeSql`/`SQLNativeSqlW`
-  return the text the host would put on the wire in both modes;
-  `SQLNativeSqlW` stays host-local and preserves lone surrogates. The
-  `SqlDialect` driver key, with a connection-string/DSN override, selects the
-  profile; an unknown value is a configuration error (`SQL_ERROR`/`IM001` on
-  connect with no request). `SQLNumParams` counts `?` markers with the
-  connection profile's preserved-construct rules. Normalized and raw SQL stay
-  a UTF-8 `string`. For the `tsql` profile, text the normalizer does not
-  recognize is forwarded unchanged; a `[` starts a bracketed identifier only
-  when the immediately preceding code unit is start-of-input, whitespace, or
-  one of `( , . ; + - * / % = < > ! & | ^ ~ { } :`; otherwise it is a subscript
-  and passes through unchanged (non-T-SQL profiles treat `[` as ordinary
-  text); recursive rewrites are capped at `MAX_ESCAPE_DEPTH` (64): the
-  outermost 64 apply and the 65th and deeper pass through verbatim; the TOP
-  rewrite is disqualified by a top-level `OFFSET`, `FETCH`, `LIMIT`, or a
-  second top-level `TOP` (and by a top-level `;`, `UNION`/`EXCEPT`/`INTERSECT`,
-  `OPTION`, or `FOR`).
+  ODBC-escape-unescaped text in `docs/developer/sidecar-guide.md` §5b, not the
+  application's original text. `HelloResponse.supports_raw_sql = 17` is the
+  sidecar opt-out: when advertised, the host sends the application text
+  unchanged (no unescaping, no translator) while still validating encoding
+  (ANSI entrypoints decode `CP_ACP` once with `MB_ERR_INVALID_CHARS` and post
+  `SQL_ERROR`/`22018` on invalid input with no request; wide wire entrypoints
+  convert with `String::from_utf16` and post `SQL_ERROR`/`22018` on a lone
+  surrogate with no request). Absent/false (the proto3 default) means
+  normalized; field 12 stays reserved; there is no `PROTOCOL_VERSION` bump.
+  `SQLNativeSql`/`SQLNativeSqlW` return the text the host would put on the
+  wire in both modes; `SQLNativeSqlW` stays host-local and preserves lone
+  surrogates. The `SqlDialect` driver key, with a connection-string/DSN
+  override, is accepted for compatibility; an unknown value is a configuration
+  error (`SQL_ERROR`/`IM001` on connect with no request). `SQLNumParams`
+  counts `?` markers with the host's fixed scan (string literals,
+  double-quoted identifiers, and comments skipped; `[` is ordinary text).
+  Normalized and raw SQL stay a UTF-8 `string`.
+  The normalizer unescapes `{d}`, `{t}`, `{ts}`, `{interval}`, `{oj}`, and
+  `{fn name(args)}` to `name(args)` (function name unchanged; no Appendix E
+  renames, no `{fn CONVERT}` to `CAST`); `{call}`, `{escape}`, `{guid}`,
+  unknown/malformed escapes, T-SQL `TOP`/`COUNT_BIG`, and `[ident]` pass
+  through unchanged; recursive escapes are capped at `MAX_ESCAPE_DEPTH` (64):
+  the outermost 64 apply and the 65th and deeper pass through verbatim.

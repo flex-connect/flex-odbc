@@ -2,7 +2,7 @@
 id: FL1
 kind: issue
 state: resolved
-status_text: resolved (2026-12-28, task FL1)
+status_text: resolved (2026-12-28, task FL1, PR #1051)
 title: Flaky launch_echoed_launch_material_is_redacted_in_the_diagnostic ABI test reports Timeout instead of NotReady
 date: 2026-12-28
 track: flaky-tests
@@ -11,7 +11,7 @@ effort: S
 rationale: The readiness deadline branch drops the child-exit result, so a child that exits at the deadline reports Timeout instead of NotReady.
 evidence: `sdk/src/launcher.rs:1087-1093`, `sdk/abi-tests/tests/launch.rs:631`
 action: When the readiness deadline expires after fail_launch, return DialFailure::ChildExited with the exit code and stderr tail if the child exited; return Deadline only for a live child. Add a deterministic unit test in sdk/src/launcher.rs.
-updated: 2026-12-28
+updated: 2026-12-31
 ---
 
 - Function: launcher readiness dial (flaky ABI test)
@@ -30,6 +30,7 @@ updated: 2026-12-28
 - Needed: Fix the deadline branch in `sdk/src/launcher.rs` and add a
   deterministic unit test covering the deadline-vs-child-exit race.
 - Task: FL1
+- PR: #1051
 - Resolved (2026-12-28, task FL1): the readiness deadline branch in
   `Entry::dial` now reaps the spawned child and returns
   `DialFailure::ChildExited` with its exit code and stderr tail when the child

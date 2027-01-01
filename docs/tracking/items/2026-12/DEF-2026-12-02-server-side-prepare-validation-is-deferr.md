@@ -2,13 +2,13 @@
 id: DEF-2026-12-02-server-side-prepare-validation-is-deferr
 kind: def
 state: resolved
-status_text: resolved (2026-12-24, accepted sidecar-deferred behavior)
+status_text: resolved (2026-12-24, accepted sidecar-deferred behavior, PR #960)
 title: Server-side prepare validation is deferred to SQLExecute
 date: 2026-12-02
 track: odbc
 order: 352
 source: docs/deferred/archive/2026-12.md
-updated: 2026-12-27
+updated: 2026-12-31
 ---
 
 - Function: SQLPrepare
@@ -29,6 +29,8 @@ updated: 2026-12-27
   prepare-time validation error; the `SQLExecute` PR surfaces the sidecar's
   deferred error. `prepare_invalid_sql` and `execute_prepared_invalid_sql` stay
   capture-only/server.
+- Task: sqlprepare-deferred-closeout
+- PR: #960
 - Resolved (2026-12-24, task `sqlprepare-deferred-closeout`): accepted
   sidecar-deferred behavior. `SQLPrepare` stores the query and installs the
   sidecar's result metadata with no host prepare-time validation; `SQLExecute`

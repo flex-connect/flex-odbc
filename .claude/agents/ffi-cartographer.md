@@ -3,6 +3,7 @@ name: ffi-cartographer
 description: Map flex-odbc exports, unsafe blocks, handles, ABI types, and lifetime edges; write docs/ffi/ffi-map.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: haiku
+maxTurns: 20
 ---
 
 You are the FFI cartographer for flex-odbc. Map every export, callback,

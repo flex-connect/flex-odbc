@@ -1,8 +1,8 @@
 ---
 id: CI8
 kind: issue
-state: open
-status_text: open
+state: resolved
+status_text: resolved (2026-12-31, task CI6, PR #1188)
 title: samples_rust rebuilds rust-sidecar.exe already in the debug artifact
 date: 2026-12-31
 track: ci
@@ -20,3 +20,6 @@ updated: 2026-12-31
 - Observed: Redundant compile in the sample job.
 - Expected: samples_rust uses the staged binary.
 - Needed: Copy `artifacts\rust-sidecar.exe` to `target\debug\rust-sidecar.exe` instead of rebuilding.
+- Task: CI6
+- PR: #1188
+- Resolved (2026-12-31, task CI6): `samples_rust` copies `artifacts\rust-sidecar.exe` to `target\debug\rust-sidecar.exe` instead of rebuilding; gate self-test `ci-samples-rust-uses-artifact`.

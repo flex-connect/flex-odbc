@@ -30,9 +30,55 @@
       "Bash(git commit:*)",
       "Bash(git fetch:*)",
       "Bash(git pull:*)",
+      "Bash(git checkout:*)",
       "Bash(git push origin feat/:*)",
       "Bash(git push -u origin feat/:*)",
-      "Bash(gh pr:*)",
+      "Bash(git push origin fix/:*)",
+      "Bash(git push -u origin fix/:*)",
+      "Bash(git worktree remove:*)",
+      "Bash(gh pr view:*)",
+      "Bash(gh pr list:*)",
+      "Bash(gh pr checks:*)",
+      "Bash(gh pr diff:*)",
+      "Bash(gh pr create:*)",
+      "Bash(gh pr merge:*)",
+      "Bash(gh pr comment:*)",
+      "Bash(gh pr ready:*)",
+      "Bash(cargo fmt:*)",
+      "Bash(cargo clippy:*)",
+      "Bash(cargo test:*)",
+      "Bash(cargo build:*)",
+      "Bash(cargo run -p flex-odbc-test-harness:*)",
+      "Bash(cargo run --bin flex-odbc-test-harness:*)",
+      "Bash(cargo run -p flex-odbc-perf:*)",
+      "Bash(cargo run --release -p flex-odbc-perf:*)",
+      "Bash(cargo check:*)",
+      "Bash(dotnet build:*)",
+      "Bash(dotnet test:*)",
+      "Bash(dotnet run --project tools/sqlserver-baseline:*)",
+      "Bash(dotnet restore:*)",
+      "Bash(mvn -B -f samples/java-sample/pom.xml:*)",
+      "Bash(docker ps:*)",
+      "Bash(docker inspect:*)",
+      "Bash(./scripts/test.ps1:*)",
+      "Bash(scripts/test.ps1:*)",
+      "Bash(./scripts/gate.ps1:*)",
+      "Bash(scripts/gate.ps1:*)",
+      "Bash(./scripts/pr-state.ps1:*)",
+      "Bash(scripts/pr-state.ps1:*)",
+      "Bash(./scripts/audit.ps1:*)",
+      "Bash(scripts/audit.ps1:*)",
+      "Bash(./scripts/check-audit-deliverable.ps1:*)",
+      "Bash(scripts/check-audit-deliverable.ps1:*)",
+      "Bash(./scripts/build-sdk.ps1:*)",
+      "Bash(./scripts/queue-runner.ps1:*)",
+      "Bash(scripts/queue-runner.ps1:*)",
+      "Bash(./scripts/queue-control.ps1:*)",
+      "Bash(scripts/queue-control.ps1:*)",
+      "Bash(./scripts/queue-proposer.ps1:*)",
+      "Bash(scripts/queue-proposer.ps1:*)",
+      "Bash(./scripts/queue-monitor.ps1:*)",
+      "Bash(scripts/queue-monitor.ps1:*)",
       "PowerShell(git status:*)",
       "PowerShell(git log:*)",
       "PowerShell(git diff:*)",
@@ -44,9 +90,11 @@
       "PowerShell(git commit:*)",
       "PowerShell(git fetch:*)",
       "PowerShell(git pull:*)",
+      "PowerShell(git checkout:*)",
       "PowerShell(git push origin feat/:*)",
       "PowerShell(git push -u origin feat/:*)",
-      "PowerShell(git push origin --delete:*)",
+      "PowerShell(git push origin fix/:*)",
+      "PowerShell(git push -u origin fix/:*)",
       "PowerShell(git worktree remove:*)",
       "PowerShell(gh pr view:*)",
       "PowerShell(gh pr list:*)",
@@ -56,19 +104,20 @@
       "PowerShell(gh pr merge:*)",
       "PowerShell(gh pr comment:*)",
       "PowerShell(gh pr ready:*)",
-      "Agent",
-      "Skill",
       "PowerShell(cargo fmt:*)",
       "PowerShell(cargo clippy:*)",
       "PowerShell(cargo test:*)",
       "PowerShell(cargo build:*)",
-      "PowerShell(cargo run:*)",
+      "PowerShell(cargo run -p flex-odbc-test-harness:*)",
+      "PowerShell(cargo run --bin flex-odbc-test-harness:*)",
+      "PowerShell(cargo run -p flex-odbc-perf:*)",
+      "PowerShell(cargo run --release -p flex-odbc-perf:*)",
       "PowerShell(cargo check:*)",
       "PowerShell(dotnet build:*)",
       "PowerShell(dotnet test:*)",
-      "PowerShell(dotnet run:*)",
+      "PowerShell(dotnet run --project tools\\sqlserver-baseline:*)",
       "PowerShell(dotnet restore:*)",
-      "PowerShell(mvn:*)",
+      "PowerShell(mvn -B -f samples/java-sample/pom.xml:*)",
       "PowerShell(docker ps:*)",
       "PowerShell(docker inspect:*)",
       "PowerShell(.\\scripts\\test.ps1:*)",
@@ -90,6 +139,8 @@
       "PowerShell(scripts\\queue-proposer.ps1:*)",
       "PowerShell(.\\scripts\\queue-monitor.ps1:*)",
       "PowerShell(scripts\\queue-monitor.ps1:*)",
+      "Agent",
+      "Skill",
       "WebFetch(domain:learn.microsoft.com)",
       "WebFetch(domain:docs.github.com)",
       "WebSearch"
@@ -99,12 +150,20 @@
       "Bash(git rebase:*)",
       "Bash(git reset:*)",
       "Bash(git clean:*)",
+      "Bash(git -C:*)",
+      "Bash(git worktree remove --force:*)",
       "Bash(gh issue create:*)",
+      "Bash(gh api:*)",
+      "Bash(Remove-Item -Recurse:*)",
       "PowerShell(git merge:*)",
       "PowerShell(git rebase:*)",
       "PowerShell(git reset:*)",
       "PowerShell(git clean:*)",
-      "PowerShell(gh issue create:*)"
+      "PowerShell(git -C:*)",
+      "PowerShell(git worktree remove --force:*)",
+      "PowerShell(gh issue create:*)",
+      "PowerShell(gh api:*)",
+      "PowerShell(Remove-Item -Recurse:*)"
     ]
   },
   "hooks": {
@@ -115,6 +174,16 @@
           {
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/block-primary-checkout-edits.mjs\"",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/block-primary-checkout-shell-writes.mjs\"",
             "timeout": 15
           }
         ]
@@ -135,6 +204,50 @@
           {
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/read-guard.mjs\"",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/block-reviewer-writes.mjs\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/rustfmt-edited-file.mjs\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/cargo-check-changed-crates.mjs\"",
+            "timeout": 600
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/check-toolchain.mjs\"",
             "timeout": 15
           }
         ]

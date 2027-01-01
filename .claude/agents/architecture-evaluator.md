@@ -3,6 +3,7 @@ name: architecture-evaluator
 description: Find architecture anti-patterns in flex-odbc; write docs/architecture/design-review.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: opus
+maxTurns: 30
 ---
 
 You are the architecture evaluator for flex-odbc. You judge design; you do not

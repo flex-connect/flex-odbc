@@ -55,7 +55,7 @@ impl ParameterArray {
             return 0;
         }
         // SAFETY: forwarded from the caller.
-        unsafe { *(self.bind_offset_ptr as *const isize) }
+        unsafe { (self.bind_offset_ptr as *const isize).read_unaligned() }
     }
 
     /// The original set numbers (1-based) that proceed, in ascending order.
@@ -377,7 +377,7 @@ pub unsafe fn data_at_execution_targets(
                 continue;
             }
             // SAFETY: the caller guarantees every non-null indicator is readable.
-            let indicator = unsafe { *(adjusted.indicator as *const SQLLEN) };
+            let indicator = unsafe { (adjusted.indicator as *const SQLLEN).read_unaligned() };
             if indicator == crate::odbc::SQL_DATA_AT_EXEC
                 || indicator <= crate::odbc::SQL_LEN_DATA_AT_EXEC_OFFSET
             {
@@ -411,7 +411,7 @@ pub unsafe fn validate_parameter_array_values(
             let adjusted = unsafe { array.binding_for_set(binding, set, offset) };
             if adjusted.indicator != 0 {
                 // SAFETY: the caller guarantees every non-null indicator is readable.
-                let indicator = unsafe { *(adjusted.indicator as *const SQLLEN) };
+                let indicator = unsafe { (adjusted.indicator as *const SQLLEN).read_unaligned() };
                 if indicator == crate::odbc::SQL_DATA_AT_EXEC
                     || indicator <= crate::odbc::SQL_LEN_DATA_AT_EXEC_OFFSET
                 {

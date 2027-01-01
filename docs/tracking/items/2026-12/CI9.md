@@ -1,8 +1,8 @@
 ---
 id: CI9
 kind: issue
-state: open
-status_text: open
+state: resolved
+status_text: resolved (2026-12-31, task CI6, PR #1188)
 title: cargo-deny installed from source every run, no cache
 date: 2026-12-31
 track: ci
@@ -20,3 +20,6 @@ updated: 2026-12-31
 - Observed: Every run recompiles cargo-deny.
 - Expected: Dependency scan restores a cached cargo-deny binary.
 - Needed: Cache the installed binary keyed by version, or use a prebuilt release download.
+- Task: CI6
+- PR: #1188
+- Resolved (2026-12-31, task CI6): `dependency_scan` caches `~/.cargo/bin/cargo-deny` keyed by `0.22.3` and skips the install on a cache hit; gate self-test `ci-cargo-deny-cache`.

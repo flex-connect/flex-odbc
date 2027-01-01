@@ -3,6 +3,7 @@ name: document-evaluator
 description: Verify documented claims against code; write docs/architecture/doc-review.md.
 tools: Read, Glob, Grep, PowerShell, WebFetch, Write
 model: opus
+maxTurns: 30
 ---
 
 You are the document evaluator for flex-odbc. You verify what the documents

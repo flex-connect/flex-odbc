@@ -25,13 +25,13 @@ use crate::sidecar::NotifyOutcome;
 
 use super::catalog::{Ansi, OdbcText, Wide};
 use super::common::{
-    DbcCtx, DescCtx, EnvCtx, ResolveFailure, StmtCtx, finish_connection_error, finish_dbc, guard,
-    guard_with_handle, map_reply, operation_succeeded, request_attribute, request_failure,
-    write_attribute_output,
+    DbcCtx, DescCtx, EnvCtx, ResolveFailure, StmtCtx, finish_connection_error, finish_dbc,
+    guard_with_handle, guard_with_handle_allow_poisoned, map_reply, operation_succeeded,
+    request_attribute, request_failure, write_attribute_output,
 };
 use super::strings::{
-    quote_value, read_bytes, read_string, read_wide_string, read_wide_units, write_output_string,
-    write_wide_output_string,
+    quote_value, read_bytes, read_string, read_wide_string, read_wide_units, write_app_wide,
+    write_output_string, write_wide_output_string,
 };
 
 fn with_dbc(handle: SQLHDBC, body: impl FnOnce(DbcCtx) -> SQLRETURN) -> SQLRETURN {
@@ -978,7 +978,7 @@ unsafe fn write_number(
     let width = value.numeric_width().unwrap_or(0) as SQLSMALLINT;
     if !length_pointer.is_null() {
         // SAFETY: checked non-null; the caller guarantees a writable cell.
-        unsafe { *length_pointer = width };
+        unsafe { length_pointer.write_unaligned(width) };
     }
     if !destination.is_null() {
         match value {
@@ -1171,7 +1171,6 @@ fn disconnect_observing(
         }
     }
 }
-
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRETURN {
     super::trace::traced_handle(
@@ -1179,7 +1178,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
         SQL_HANDLE_DBC,
         connection_handle,
         || {
-            guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+            guard_with_handle_allow_poisoned(SQL_HANDLE_DBC, connection_handle, || {
                 with_dbc(connection_handle, |cx| {
                     let DbcCtx { dbc_id, dbc } = cx;
                     dbc.diags().clear();
@@ -1225,7 +1224,8 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                     // an incomplete transaction's `25000` keeps the connection
                     // open (ADR 0036). Only a transaction-capable sidecar
                     // accepts `SQL_AUTOCOMMIT_OFF`, so the mirror is enough.
-                    let observing = dbc.attributes().autocommit() != AutocommitMirror::On;
+                    let observing =
+                        dbc.attributes().autocommit() != AutocommitMirror::On && !dbc.is_poisoned();
                     if observing {
                         return disconnect_observing(&dbc, &env, &session, teardown);
                     }
@@ -1369,7 +1369,7 @@ pub unsafe extern "system" fn SQLAllocConnect(
         // `connection_handle` pointer, and the environment handle is only used
         // as an opaque token.
         || {
-            guard(|| unsafe {
+            guard_with_handle(SQL_HANDLE_ENV, environment_handle, || unsafe {
                 // SAFETY: the application guarantees a null or writable
                 // `connection_handle` pointer, and the environment handle is
                 // only used as an opaque token.
@@ -1397,7 +1397,7 @@ pub unsafe extern "system" fn SQLFreeConnect(connection_handle: SQLHDBC) -> SQLR
         connection_handle,
         // SAFETY: the handle is only used as an opaque token and never
         // dereferenced.
-        || guard(|| super::allocation::free_handle_impl(SQL_HANDLE_DBC, connection_handle)),
+        || super::common::free_handle_guarded(SQL_HANDLE_DBC, connection_handle),
         String::new,
     )
 }
@@ -2211,15 +2211,12 @@ pub unsafe extern "system" fn SQLNativeSqlW(
 
                 let capacity = (buffer_length as usize).saturating_sub(1);
                 let copied = units.len().min(capacity);
-                // SAFETY: the caller guarantees `BufferLength` writable units; the
-                // copied prefix plus the terminator fit within that buffer.
-                unsafe {
-                    if copied > 0 {
-                        std::ptr::copy_nonoverlapping(units.as_ptr(), out_statement_text, copied);
-                    }
-                    if buffer_length > 0 {
-                        out_statement_text.add(copied).write_unaligned(0);
-                    }
+                if buffer_length > 0 {
+                    // SAFETY: the caller guarantees `BufferLength` writable
+                    // units; the copied prefix plus the terminator fit. Byte
+                    // copy plus `write_unaligned` tolerate an unaligned
+                    // `SQLWCHAR` destination.
+                    unsafe { write_app_wide(out_statement_text, &units, copied) };
                 }
 
                 if full_length >= buffer_length {

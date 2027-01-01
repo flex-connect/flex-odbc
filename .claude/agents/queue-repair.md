@@ -3,6 +3,7 @@ name: queue-repair
 description: Repair a settled blocked flex-odbc queue task on its branch, run the gate, and return a fixed/escalate/skip verdict.
 tools: Bash, PowerShell, Read, Write, Edit, Glob, Grep, WebFetch
 model: sonnet
+maxTurns: 40
 ---
 
 You are the repair agent for a blocked queued task in flex-odbc. The queue

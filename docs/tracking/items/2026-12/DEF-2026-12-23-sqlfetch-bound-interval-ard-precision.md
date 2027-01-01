@@ -2,13 +2,13 @@
 id: DEF-2026-12-23-sqlfetch-bound-interval-ard-precision
 kind: def
 state: resolved
-status_text: resolved (2026-12-24, task bound-column-ard-precision-overrides)
+status_text: resolved (2026-12-24, task bound-column-ard-precision-overrides, PR #955)
 title: SQLFetch bound-column interval conversion ignores the ARD precision overrides
 date: 2026-12-23
 track: odbc
 order: 18
 source: docs/deferred/archive/2026-12.md
-updated: 2026-12-27
+updated: 2026-12-31
 ---
 
 - Function: SQLFetch, SQLBindCol
@@ -23,3 +23,5 @@ updated: 2026-12-27
   (`docs/test-specs/phase-2/sql-get-data-c-data-types.md` D1).
 - Needed: read the ARD overrides in the bound-column conversion path and add
   host-local tests; no capture or replay change.
+- Task: bound-column-ard-precision-overrides
+- PR: #955

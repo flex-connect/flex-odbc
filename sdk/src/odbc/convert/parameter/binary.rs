@@ -41,9 +41,9 @@ pub(super) unsafe fn binary_bytes(
             // SAFETY: forwarded from the caller; a NUL-terminated buffer is
             // readable through its terminator, and the bound above keeps the
             // scan within the caller's `buffer_length`.
-            if unsafe { *pointer.add(length) } == 0 {
+            if unsafe { pointer.add(length).read_unaligned() } == 0 {
                 // SAFETY: `length` readable bytes precede the terminator.
-                return Ok(unsafe { std::slice::from_raw_parts(pointer, length) }.to_vec());
+                return Ok(unsafe { copy_app_bytes(pointer, length) });
             }
             length += 1;
         }
@@ -75,7 +75,7 @@ pub(super) unsafe fn binary_bytes(
     }
     // SAFETY: the caller guarantees `length` readable bytes, and the bound
     // buffer length covers them when the application supplied one.
-    Ok(unsafe { std::slice::from_raw_parts(pointer, length) }.to_vec())
+    Ok(unsafe { copy_app_bytes(pointer, length) })
 }
 /// Convert a `SQL_C_GUID` value to the binding's SQL type family. The C to
 /// SQL: GUID table defines the six character targets and `SQL_GUID`.

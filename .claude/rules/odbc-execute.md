@@ -34,7 +34,7 @@ paths:
   PAGE_SIZE`, and the current APD bindings as `repeated Parameter`; a
   fewer-bound-than-markers count mismatch is `SQL_ERROR`/`07002` before any
   round trip (markers are counted in the normalized query with the
-  connection's `ScanRules`, like `SQLNumParams`, and every distinct APD
+  same scan as `SQLNumParams`, and every distinct APD
   parameter number counts — input, input/output, output-only, and
   data-at-execution bindings; an output-only binding occupies a marker
   position, and a DAE binding counts as bound, so 1 marker + 1 DAE binding
@@ -138,9 +138,10 @@ paths:
 - `SQLNumParams` is host-local and sends nothing to the sidecar. It is
   `SQL_ERROR`/`HY010` before a successful prepare; afterwards it reports the
   number of `?` markers in the prepared text, counted by
-  `sdk/src/odbc/parameters.rs` with string literals, quoted and bracketed
+  `sdk/src/odbc/parameters.rs` with string literals, double-quoted
   identifiers, and `--`/`/* */` comments skipped (an unterminated construct
-  swallows the rest of the text). Bindings do not change the reported count. A
+  swallows the rest of the text; `[` is ordinary text for every profile, so a
+  `?` inside `[...]` counts). Bindings do not change the reported count. A
   null `ParameterCountPtr` is guarded. The wide entrypoint does not
   exist (no wide form is needed for this function).
 - `SQLDescribeParam` is sidecar-backed. It is `SQL_ERROR`/`HY010` before a
@@ -161,9 +162,10 @@ paths:
   `VARCHAR(10 * n)` nullable record each, so the SDK, ABI, and
   cross-implementation tiers all exercise the channel. The wide entrypoint does
   not exist (no wide form is needed for this function).
-- `SQLNativeSql` and `SQLNativeSqlW` are host-local: they return the normalized
-  ANSI text the host would put on the wire (ADR 0017 §2, §7), not the input
-  unchanged. Validation order: handle (`SQL_INVALID_HANDLE`), open connection
+- `SQLNativeSql` and `SQLNativeSqlW` are host-local: they return the
+  dialect-neutral normalized text the host would put on the wire (ADR 0043),
+  not the input unchanged for a recognized ODBC escape. Validation order:
+  handle (`SQL_INVALID_HANDLE`), open connection
   (`08003`), then arguments (null input `HY009`, negative `TextLength1` other
   than `SQL_NTS` `HY090`, negative `BufferLength` only with a non-null
   `OutStatementText` `HY090`). `SQL_NTS` uses the NUL-terminated length and an

@@ -3,6 +3,7 @@ name: queue-proposer
 description: Propose ordered flex-odbc task-queue operations from tracking items and queue; proposal only.
 tools: Bash, PowerShell, Read, Glob, Grep
 model: sonnet
+maxTurns: 20
 ---
 
 You are the proposer for the flex-odbc task queue. You plan and propose; you do

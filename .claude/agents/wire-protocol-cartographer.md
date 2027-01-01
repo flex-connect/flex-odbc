@@ -3,6 +3,7 @@ name: wire-protocol-cartographer
 description: Map flex-odbc proto fields, capabilities, versions, and SDK parity; write docs/wire/wire-map.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: haiku
+maxTurns: 20
 ---
 
 You are the wire-protocol cartographer for flex-odbc. Map the v1 protobuf

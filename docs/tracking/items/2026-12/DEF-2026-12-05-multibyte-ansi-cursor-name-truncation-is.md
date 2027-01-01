@@ -2,7 +2,7 @@
 id: DEF-2026-12-05-multibyte-ansi-cursor-name-truncation-is
 kind: def
 state: resolved
-status_text: resolved (2026-12-24, task sql-get-cursor-name-multibyte-ansi-capture)
+status_text: resolved (2026-12-24, task sql-get-cursor-name-multibyte-ansi-capture, PR #979)
 title: Multibyte ANSI cursor-name truncation is uncaptured
 date: 2026-12-05
 track: odbc
@@ -10,7 +10,7 @@ order: 321
 rationale: resolved by task sql-get-cursor-name-multibyte-ansi-capture; UTF-8 manifest capture and CP_ACP replay landed
 evidence: `docs/deferred/archive/2026-12.md:7238-7280`, queue task `sql-get-cursor-name-multibyte-ansi-capture` (done, PR #979)
 source: docs/deferred/archive/2026-12.md
-updated: 2026-12-27
+updated: 2026-12-31
 ---
 
 - Function: SQLGetCursorName
@@ -42,6 +42,8 @@ updated: 2026-12-27
   harness must also encode a captured non-ASCII ANSI name in `CP_ACP` before
   the scenario can replay (the mapping currently uses `str::as_bytes()`,
   UTF-8, while the host decodes `CP_ACP`).
+- Task: sql-get-cursor-name-multibyte-ansi-capture
+- PR: #979
 - Resolved (2026-12-24, sql-get-cursor-name-multibyte-ansi-capture): the baseline tool now embeds `app.manifest` with
   `<activeCodePage>UTF-8</activeCodePage>`, so its process `GetACP()` is 65001,
   and `--capture` records `activeCodePage` in `capturedWith`. Under ODBC Driver

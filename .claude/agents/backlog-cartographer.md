@@ -3,6 +3,7 @@ name: backlog-cartographer
 description: Inventory open deferred items and grooming findings; write docs/deferred/backlog-map.md.
 tools: Read, Glob, Grep, PowerShell, Write
 model: haiku
+maxTurns: 20
 ---
 
 You are the backlog cartographer for flex-odbc. Map what the backlog says and

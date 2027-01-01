@@ -772,31 +772,33 @@ unsafe fn get_desc_rec<E: OdbcText>(
     };
     if !type_pointer.is_null() {
         // SAFETY: checked non-null above; the output is a SQLSMALLINT.
-        unsafe { *type_pointer = numeric(SQL_DESC_TYPE) };
+        // Unaligned writes tolerate a buffer that is not naturally aligned.
+        unsafe { type_pointer.write_unaligned(numeric(SQL_DESC_TYPE)) };
     }
     if !sub_type_pointer.is_null() {
         // SAFETY: checked non-null above; the output is a SQLSMALLINT.
-        unsafe { *sub_type_pointer = numeric(SQL_DESC_DATETIME_INTERVAL_CODE) };
+        unsafe { sub_type_pointer.write_unaligned(numeric(SQL_DESC_DATETIME_INTERVAL_CODE)) };
     }
     if !length_pointer.is_null() {
         // SAFETY: checked non-null above; the output is a SQLLEN.
         unsafe {
-            *length_pointer = desc
-                .desc_rec_numeric(&record, SQL_DESC_OCTET_LENGTH)
-                .unwrap_or_default();
+            length_pointer.write_unaligned(
+                desc.desc_rec_numeric(&record, SQL_DESC_OCTET_LENGTH)
+                    .unwrap_or_default(),
+            );
         }
     }
     if !precision_pointer.is_null() {
         // SAFETY: checked non-null above; the output is a SQLSMALLINT.
-        unsafe { *precision_pointer = numeric(SQL_DESC_PRECISION) };
+        unsafe { precision_pointer.write_unaligned(numeric(SQL_DESC_PRECISION)) };
     }
     if !scale_pointer.is_null() {
         // SAFETY: checked non-null above; the output is a SQLSMALLINT.
-        unsafe { *scale_pointer = numeric(SQL_DESC_SCALE) };
+        unsafe { scale_pointer.write_unaligned(numeric(SQL_DESC_SCALE)) };
     }
     if !nullable_pointer.is_null() {
         // SAFETY: checked non-null above; the output is a SQLSMALLINT.
-        unsafe { *nullable_pointer = numeric(SQL_DESC_NULLABLE) };
+        unsafe { nullable_pointer.write_unaligned(numeric(SQL_DESC_NULLABLE)) };
     }
     return_code
 }
@@ -1049,6 +1051,15 @@ fn copy_desc(source_desc_handle: SQLHDESC, target_desc_handle: SQLHDESC) -> SQLR
     else {
         return SQL_INVALID_HANDLE;
     };
+    target.diags().clear();
+    if source.is_poisoned() {
+        target.diags().set(
+            SqlState::GeneralError,
+            0,
+            "Internal error: the handle is unusable after a caught panic or recovered lock poison",
+        );
+        return SQL_ERROR;
+    }
     reset_implicit_statement_row_count(&target);
     if let Some(return_code) = descriptor_active_phase_gate(&source) {
         return return_code;
@@ -1056,7 +1067,6 @@ fn copy_desc(source_desc_handle: SQLHDESC, target_desc_handle: SQLHDESC) -> SQLR
     if let Some(return_code) = descriptor_active_phase_gate(&target) {
         return return_code;
     }
-    target.diags().clear();
 
     // An IRD cannot be a copy target; the reference spells this out as HY016.
     if target.kind() == Some(DescriptorKind::Ird) {
