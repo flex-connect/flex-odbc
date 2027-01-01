@@ -138,7 +138,10 @@ fn get_type_info_sidecar(
     };
     let statement_id = WireStmtId::from(stmt_id).get();
     let data_type = i32::from(data_type);
-    match env.request_with_refresh(
+    // The preparing state is set only for the duration of the sidecar
+    // request; the reply handlers below install the catalog result.
+    let mut preparing = stmt.deferred_preparing_guard();
+    let reply = env.request_with_refresh_after_enqueue(
         dbc,
         |connection_id| {
             request::Body::GetTypeInfo(GetTypeInfoRequest {
@@ -150,7 +153,10 @@ fn get_type_info_sidecar(
             })
         },
         stmt.attributes().query_timeout(),
-    ) {
+        || preparing.activate(),
+    );
+    preparing.finish();
+    match reply {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             install_type_info_reply(stmt, dbc, &env, operation)
         }

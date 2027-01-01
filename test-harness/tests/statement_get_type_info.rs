@@ -257,7 +257,7 @@ fn report_count(config: &SidecarConfig, needle: &str) -> usize {
 }
 
 fn wait_for_report(config: &SidecarConfig, line: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if config.reported().lines().any(|entry| entry == line) {
             return;
@@ -286,15 +286,32 @@ fn release(path: &std::path::Path) {
     std::fs::write(path, b"release").expect("write release marker");
 }
 
-/// Wait until a planted statement diagnostic has been cleared. `SQLGetTypeInfo`
-/// clears the statement's diagnostics on entry, so the clearance marks a queued
-/// catalog call as started even though catalog calls set no executing state.
+/// Poll the statement's preparing gate until the queued `SQLGetTypeInfo` has
+/// entered its call. `SQLGetStmtAttr` is `SQL_ERROR`/`HY010` while a prepare is
+/// in progress, including while it waits for the environment's data slot. The
+/// preparing state is set after the queued marker is registered, so observing
+/// `HY010` means a cancel will trip the marker.
 fn wait_for_catalog_call_start(stmt: SQLHSTMT) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        let (_, state) = get_diag_rec(SQL_HANDLE_STMT, stmt, 1);
-        if state.is_none() {
-            return;
+        let mut value: SQLULEN = 0;
+        let mut length: SQLINTEGER = 0;
+        // SAFETY: the statement handle is live and the output buffer is a
+        // SQLULEN.
+        let return_code = unsafe {
+            SQLGetStmtAttr(
+                stmt,
+                SQL_ATTR_ROW_ARRAY_SIZE,
+                std::ptr::addr_of_mut!(value).cast(),
+                std::mem::size_of::<SQLULEN>() as SQLINTEGER,
+                &mut length,
+            )
+        };
+        if return_code == SQL_ERROR {
+            let (_, state) = get_diag_rec(SQL_HANDLE_STMT, stmt, 1);
+            if state.as_deref() == Some("HY010") {
+                return;
+            }
         }
         assert!(
             Instant::now() < deadline,
@@ -1463,16 +1480,6 @@ fn get_type_info_locally_tripped_cancel() {
         ),
         SQL_SUCCESS
     );
-    // Plant a host-local diagnostic on the statement so the test can observe
-    // `SQLGetTypeInfo` clearing it on entry; the invalid value leaves the
-    // prepared state unchanged.
-    assert_eq!(
-        set_attribute(second_stmt, SQL_ATTR_ROW_ARRAY_SIZE, 0),
-        SQL_ERROR,
-        "an invalid rowset size fails locally"
-    );
-    expect_state(second_stmt, "HY024", "planted local diagnostic");
-
     let first_token = first_stmt as usize;
     let first = std::thread::spawn(move || {
         tables(

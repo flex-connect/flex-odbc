@@ -51,7 +51,7 @@ fn connect(dbc: SQLHDBC) {
 
 /// Poll the mock's report until `count` lines contain `needle`.
 fn wait_for_report(config: &SidecarConfig, needle: &str, count: usize) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
         let seen = config
             .reported()
@@ -91,9 +91,11 @@ fn report_count(config: &SidecarConfig, needle: &str) -> usize {
 
 /// Poll the statement's executing gate until the queued execute has entered
 /// its call. `SQLGetStmtAttr` is `SQL_ERROR`/`HY010` while an execute is in
-/// progress, including while it waits for the environment's data slot.
+/// progress, including while it waits for the environment's data slot. The
+/// executing state is set after the queued marker is registered, so observing
+/// `HY010` means a cancel will trip the marker.
 fn wait_for_executing(stmt: SQLHSTMT) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let mut value: SQLULEN = 0;
         let mut length: SQLINTEGER = 0;
@@ -634,8 +636,9 @@ fn cancel_reaches_a_queued_statement_without_sending_it() {
             SQL_NTS.into(),
         )
     });
-    // Wait until the second call is executing and its queued marker is
-    // registered behind the first, then cancel it before releasing the slot.
+    // Wait until the second call is executing; the executing state is set
+    // after its queued marker is registered behind the first, so a cancel
+    // will trip the marker. Then cancel it before releasing the slot.
     wait_for_executing(second_stmt);
 
     assert_eq!(

@@ -23,7 +23,7 @@ use flex_odbc_test_harness::*;
 use flex_odbc_test_support::{EnvGuard, GrpcCommandServer};
 
 const MOCK: &str = env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar");
-const WAIT: Duration = Duration::from_secs(10);
+const WAIT: Duration = Duration::from_secs(60);
 
 fn mock_sidecar() -> String {
     format!("\"{MOCK}\"")

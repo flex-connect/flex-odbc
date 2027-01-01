@@ -18,6 +18,7 @@ mod channel;
 mod connection;
 mod descriptor;
 mod env;
+mod env_refresh;
 mod finish;
 mod ids;
 mod info;

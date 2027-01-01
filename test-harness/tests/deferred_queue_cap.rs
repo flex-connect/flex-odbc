@@ -22,7 +22,7 @@ use flex_odbc_test_harness::*;
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 // A failure ceiling, not a latency expectation: a loaded runner can stall a
 // freshly spawned mock child or its report write for more than a second.
-const WAIT: Duration = Duration::from_secs(10);
+const WAIT: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(5);
 
 /// `SidecarConfig` mutates process-global `MOCK_SIDECAR_*` variables, so tests
