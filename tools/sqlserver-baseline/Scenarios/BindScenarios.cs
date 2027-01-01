@@ -232,7 +232,7 @@ internal static partial class Scenarios
         }),
         new("bind_col_after_disconnect", 2, "flex", "portable", context =>
         {
-            // D1: SQLDisconnect invalidates the connection's live statements.
+            // ADR 0045 D1: SQLDisconnect invalidates the connection's live statements.
             (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
             context.Disconnect(dbc);
             context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 64, match: ["return", "sql_state"]);

@@ -83,7 +83,7 @@ internal static partial class Scenarios
         }),
         new("get_type_info_after_disconnect", 4, "flex", "portable", context =>
         {
-            // SQLDisconnect invalidates the connection's live statements (D1),
+            // SQLDisconnect invalidates the connection's live statements (ADR 0045 D1),
             // so the statement handle is no longer usable.
             (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
             context.Disconnect(dbc);
