@@ -1,6 +1,7 @@
 # 0027 — Forward SQL_TXN_CAPABLE through a capability-gated get_info request
 
 - **Status:** Proposed
+- **Implementation:** implemented — `sdk/src/odbc/info.rs`, `sdk/src/odbc/handles/connection.rs`
 - **Date:** 2026-12-20
 - **Deciders:** project owner (direction and sign-off), task architect (design)
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 (per-environment

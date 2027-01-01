@@ -4,6 +4,7 @@
   are implemented. The process-lifetime decisions (spawn at environment
   allocation, child ownership, the sidecar Job Object, and kill/reap) are
   superseded by ADR 0007 decision 6, which makes gRPC the only transport.
+- **Implementation:** implemented — `sdk/src/sidecar.rs`, `sdk/src/ipc/`
 - **Date:** 2026-11-30
 - **Deciders:** project owner
 - **Related:** #3 (ODBCINST.INI configuration), #4 (Linux/unixODBC)

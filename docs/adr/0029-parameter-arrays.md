@@ -1,6 +1,7 @@
 # 0029 — Parameter arrays and the multi-row execute wire shape
 
 - **Status:** Accepted
+- **Implementation:** implemented — `sdk/src/odbc/ffi/statement/exec.rs`, `sdk/src/odbc/parameters.rs`
 - **Date:** 2026-12-21
 - **Deciders:** project owner (direction and sign-off), task architect (design)
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 (per-environment

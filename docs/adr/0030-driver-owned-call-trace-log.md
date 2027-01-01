@@ -1,6 +1,7 @@
 # 0030 — Driver-owned ODBC call trace log
 
 - **Status:** Proposed
+- **Implementation:** implemented — `sdk/src/trace.rs`, `sdk/src/config.rs`
 - **Date:** 2026-12-21
 - **Deciders:** project owner (direction and sign-off), task architect (design)
 - **Related:** ADR 0007 (gRPC transport; decision 1a: the resolved

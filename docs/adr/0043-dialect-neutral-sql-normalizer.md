@@ -3,6 +3,7 @@
 - **Status:** Proposed (owner direction 2026-12-27; owner decision 2026-12-30
   removes `ScanRules` and the bracket-identifier scanner; owner approval of
   this ADR pending)
+- **Implementation:** implemented — `sdk/src/odbc/sql_normalize/`
 - **Date:** 2026-12-29
 - **Deciders:** project owner (direction, 2026-12-27), task architect (design)
 - **Related:** ADR 0022 (SQL normalization seam; decision 2 superseded here),

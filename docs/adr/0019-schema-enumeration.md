@@ -4,6 +4,7 @@
   accepted the four decisions across §1–§5 and the implementation gate. No wire
   or implementation change lands with this ADR; `docs/deferred.md` (2026-12-05)
   stays open as the implementation tracker.
+- **Implementation:** implemented — `sdk/src/odbc/enumerate.rs`, `sdk/src/setup_engine/enumerate.rs`
 - **Date:** 2026-12-14
 - **Deciders:** project owner (sign-off), task architect (design)
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 (IPC

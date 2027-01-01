@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-11); the integrated family is implemented and
   the certificate family is still deferred (see Implementation status)
+- **Implementation:** implemented — `sdk/src/odbc/auth/material.rs`, `sdk/src/odbc/auth.rs`
 - **Date:** 2026-12-09
 - **Deciders:** project owner (delegated to the task architect for queue task
   `8-auth-integrated-cert-adr`)

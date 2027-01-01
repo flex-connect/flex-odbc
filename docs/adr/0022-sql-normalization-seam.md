@@ -7,6 +7,7 @@
   branch, the mock/sample hello responses, the tests, and the
   `docs/sidecar-guide.md` §5b update; #879 landed the ANSI/ODBC profile. The
   PostgreSQL/ODBC profile and an injected parser/translator remain follow-ups.
+- **Implementation:** partial — `sdk/src/odbc/sql_normalize/`; decision 2 is superseded by ADR 0043
 - **Date:** 2026-12-18
 - **Deciders:** project owner (direction), task architect (design)
 - **Related:** ADR 0017 (host SQL normalization), `docs/architecture/agreed-findings.md` G8-8 / S2 and G1-9, `docs/sidecar-guide.md` §5b, `proto/driver.proto` `HelloResponse`, `sdk/src/odbc/sql_normalize/`, `docs/deferred/open.md`

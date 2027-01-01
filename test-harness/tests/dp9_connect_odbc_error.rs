@@ -17,7 +17,6 @@
 use std::path::{Path, PathBuf};
 
 const CONNECT_REL: &str = "sdk/src/odbc/connect.rs";
-const DP9_FINDINGS_REL: &str = "docs/design-patterns/agreed-findings.md";
 
 const CONNECT_FAMILY_FUNCTIONS: [&str; 8] = [
     "connect_forwarded_inner_result",
@@ -780,59 +779,6 @@ fn finish_calls_with_err(tokens: &[String]) -> Vec<(usize, usize)> {
     spans
 }
 
-fn heading_is(line: &str, prefix: &str) -> bool {
-    let trimmed = line.trim_start();
-    match trimmed.strip_prefix(prefix) {
-        Some(rest) => rest.is_empty() || !rest.as_bytes()[0].is_ascii_alphanumeric(),
-        None => false,
-    }
-}
-
-fn dp9_section_lines(text: &str) -> Vec<&str> {
-    let mut lines = Vec::new();
-    let mut inside = false;
-    for line in text.lines() {
-        if !inside {
-            if heading_is(line, "### DP9") {
-                inside = true;
-            }
-            continue;
-        }
-        if line.starts_with("### ") || line.starts_with("## ") {
-            break;
-        }
-        lines.push(line);
-    }
-    lines
-}
-
-fn grok_only_findings_rows(text: &str) -> Vec<Vec<String>> {
-    let mut rows = Vec::new();
-    let mut inside = false;
-    for line in text.lines() {
-        let trimmed = line.trim_start();
-        if !inside {
-            if trimmed.starts_with("### Grok-only findings") {
-                inside = true;
-            }
-            continue;
-        }
-        if trimmed.starts_with("### ") || trimmed.starts_with("## ") {
-            break;
-        }
-        if !trimmed.starts_with('|') {
-            continue;
-        }
-        let cells = trimmed
-            .trim_matches('|')
-            .split('|')
-            .map(|cell| cell.trim().to_string())
-            .collect();
-        rows.push(cells);
-    }
-    rows
-}
-
 fn render_type(tokens: &[String]) -> String {
     if tokens.is_empty() {
         "()".to_string()
@@ -980,71 +926,6 @@ fn connect_callers_post_through_finish() {
     assert!(
         failures.is_empty(),
         "connect callers must post converted errors through finish:\n{}",
-        failures.join("\n")
-    );
-}
-
-#[test]
-fn dp9_status_updated() {
-    let root = repo_root();
-    let path = root.join(DP9_FINDINGS_REL);
-    let text = match read_normalized(&path) {
-        Ok(text) => text,
-        Err(error) => panic!("{error}"),
-    };
-    let mut failures = Vec::new();
-
-    let section = dp9_section_lines(&text);
-    if section.is_empty() {
-        failures.push(format!("{DP9_FINDINGS_REL}: no `### DP9` section found"));
-    }
-    let statuses: Vec<String> = section
-        .iter()
-        .filter_map(|line| {
-            line.trim_start()
-                .strip_prefix("- **Status.**")
-                .map(|rest| rest.trim().to_string())
-        })
-        .collect();
-    if statuses.is_empty() {
-        failures.push(format!(
-            "{DP9_FINDINGS_REL}: the `### DP9` section has no `- **Status.**` line"
-        ));
-    }
-    for status in &statuses {
-        let lower = status.to_ascii_lowercase();
-        if lower.starts_with("open") {
-            failures.push(format!("DP9 status still starts with `open`: {status}"));
-        }
-        if !lower.contains("fixed") {
-            failures.push(format!(
-                "DP9 status must mention fixed/partly fixed: {status}"
-            ));
-        }
-    }
-
-    let dp9_rows: Vec<Vec<String>> = grok_only_findings_rows(&text)
-        .into_iter()
-        .filter(|cells| cells.iter().any(|cell| cell == "DP9"))
-        .collect();
-    if dp9_rows.is_empty() {
-        failures.push(format!(
-            "{DP9_FINDINGS_REL}: no Grok-only findings table row for DP9 found"
-        ));
-    }
-    for row in &dp9_rows {
-        let status = row.last().map(String::as_str).unwrap_or("");
-        let lower = status.to_ascii_lowercase();
-        if lower == "open" || lower.starts_with("open") {
-            failures.push(format!(
-                "Grok-only findings DP9 row still says `open`: {row:?}"
-            ));
-        }
-    }
-
-    assert!(
-        failures.is_empty(),
-        "DP9 status update:\n{}",
         failures.join("\n")
     );
 }

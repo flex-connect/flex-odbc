@@ -1,6 +1,7 @@
 # 0035 — `SQL_DIAG_CLASS_ORIGIN` for SQLSTATE class `HY`
 
 - **Status:** Accepted (2026-12-23, project-owner approval).
+- **Implementation:** implemented — `sdk/src/odbc/ffi/diagnostics.rs`
 - **Date:** 2026-12-22
 - **Deciders:** project owner (sign-off), task architect (design)
 - **Related:** [SQLGetDiagField function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdiagfield-function?view=sql-server-ver17),

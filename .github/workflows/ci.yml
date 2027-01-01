@@ -68,18 +68,6 @@ jobs:
           # Get-RustSurfaceDocs in scripts/gate.ps1 and $rustDocs in
           # scripts/queue-runner/triage.ps1.
           rust_read_docs=(
-            'docs/developer/sidecar-guide.md'
-            'docs/developer/grpc-deployment.md'
-            'docs/adr/0003-odbc-object-model.md'
-            'docs/adr/0005-dsn-setup-dialog.md'
-            'docs/adr/0007-grpc-transport.md'
-            'docs/adr/0007-grpc-transport-grill-notes.md'
-            'docs/adr/0023-server-sdk-router.md'
-            'docs/agent-changes/gitattributes-agent-dir-normalize.md'
-            'docs/deferred.md'
-            'docs/deferred/open.md'
-            'AGENTS.md'
-            'CONTRIBUTING.md'
           )
 
           docs_only=false
@@ -106,10 +94,6 @@ jobs:
                 break
               fi
               case "$path" in
-                docs/deferred/archive/*)
-                  docs_only=false
-                  break
-                  ;;
                 docs/*) ;;
                 # Tooling and configuration are code even when they hold markdown.
                 .claude/* | CLAUDE.md | config/* | scripts/* | .github/*)
@@ -236,7 +220,9 @@ jobs:
               @('.\scripts\check-audit-deliverable.ps1', 'SelfTest'),
               @('.\scripts\check-docs-export-surface.ps1', 'SelfTest'),
               @('.\scripts\check-rs-line-budget.ps1', 'SelfTest'),
-              @('.\scripts\check-secrets.ps1', 'SelfTest'))) {
+              @('.\scripts\check-secrets.ps1', 'SelfTest'),
+              @('.\scripts\check-doc-consistency.ps1', 'SelfTest'),
+              @('.\scripts\check-adr-status.ps1', 'SelfTest'))) {
             $params = @{ $command[1] = $true }
             & $command[0] @params
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -820,6 +806,18 @@ jobs:
         shell: pwsh
         run: |
           .\scripts\check-rs-line-budget.ps1 -BaselineRef origin/main
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Doc consistency
+        shell: pwsh
+        run: |
+          .\scripts\check-doc-consistency.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: ADR status
+        shell: pwsh
+        run: |
+          .\scripts\check-adr-status.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   client-simulator:

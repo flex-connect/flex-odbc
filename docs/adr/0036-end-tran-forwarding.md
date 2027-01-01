@@ -1,6 +1,7 @@
 # 0036 — `SQLEndTran` commit/rollback forwarding
 
 - **Status:** Proposed
+- **Implementation:** implemented — `sdk/src/odbc/handles/connection.rs`, `sdk/src/odbc/ffi/connection.rs`
 - **Date:** 2026-12-22 (revised 2026-12-29 — C4-2: `SQL_TXN_CAPABLE` is the transaction gate)
 - **Deciders:** project owner (direction and sign-off), task architect (design)
 - **Related:** ADR 0001 (one sidecar per environment), ADR 0002 (per-environment

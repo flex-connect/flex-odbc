@@ -12,6 +12,7 @@
   Decision 15 advertises `SQL_GD_BLOCK` and allows `SQLGetData` on a scrollable
   block rowset (task `block-cursor-sqlgetdata`).
   Decision 10 lists the remaining deferred cursor features.
+- **Implementation:** implemented — `sdk/src/odbc/ffi/statement/fetch.rs`, `sdk/src/odbc/handles/statement.rs`
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
   `9-scroll-fetch-adr`)

@@ -1,6 +1,7 @@
 # 0024 — Sidecar client seam and explicit handle parents
 
 - **Status:** Proposed
+- **Implementation:** implemented — `sdk/src/sidecar.rs`, `sdk/src/odbc/handles/`
 - **Date:** 2026-12-18
 - **Deciders:** project owner (direction), task architect (design)
 - **Related:** ADR 0002 (per-environment serialization and cancel), ADR 0003 (ODBC object model, decision 1), ADR 0007 (gRPC transport), ADR 0008 (gRPC auth), ADR 0009 (data-source auth), ADR 0010 (scroll fetch), ADR 0011 (integrated auth), ADR 0012 (attribute pass-through), ADR 0015 (sample implementations and conformance tiers), ADR 0018 (sample connection seam), ADR 0019 (schema enumeration), ADR 0021 (sidecar launch), ADR 0023 (server SDK router), `docs/architecture/agreed-findings.md` G8-12 / S6 and G8-30, `sdk/src/sidecar.rs`, `sdk/src/odbc/handles/`, `sdk/src/odbc/ffi/`, `test-harness`, `docs/deferred/open.md`

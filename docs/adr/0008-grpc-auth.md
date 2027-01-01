@@ -20,6 +20,7 @@
   certificate pair or a bearer token, is required (decision 2).
   The deployment and operator guide is
   [docs/grpc-deployment.md](../grpc-deployment.md).
+- **Implementation:** partial — `sdk/src/ipc/grpc.rs`, `crates/flex-odbc-server/src/authorization.rs`; deployment automation is operator-owned tooling
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
   `7-grpc-auth-adr`)

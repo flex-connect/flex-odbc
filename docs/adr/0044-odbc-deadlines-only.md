@@ -1,6 +1,7 @@
 # 0044 — ODBC deadlines only: remove the transport backstop
 
 - **Status:** Proposed (owner direction 2026-12-30)
+- **Implementation:** implemented — `sdk/src/session.rs`, `crates/flex-odbc-server/src/config.rs`
 - **Date:** 2026-12-30
 - **Deciders:** project owner (direction, 2026-12-30), task architect (design)
 - **Related:** ADR 0007 (gRPC transport; decision 7 amended here), ADR 0025

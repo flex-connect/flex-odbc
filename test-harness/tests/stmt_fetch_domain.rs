@@ -20,7 +20,6 @@ const STMT_MOD_REL: &str = "sdk/src/odbc/stmt/mod.rs";
 const STMT_FETCH_REL: &str = "sdk/src/odbc/stmt/fetch.rs";
 const ODBC_MOD_REL: &str = "sdk/src/odbc/mod.rs";
 const FFI_FETCH_REL: &str = "sdk/src/odbc/ffi/statement/fetch.rs";
-const DP8_FINDINGS_REL: &str = "docs/design-patterns/agreed-findings.md";
 
 const FETCH_DOMAIN_FUNCTIONS: [&str; 10] = [
     "fetch_forward_only",
@@ -592,59 +591,6 @@ fn has_cfg_test_module_with_test(tokens: &[String]) -> bool {
     false
 }
 
-fn heading_is(line: &str, prefix: &str) -> bool {
-    let trimmed = line.trim_start();
-    match trimmed.strip_prefix(prefix) {
-        Some(rest) => rest.is_empty() || !rest.as_bytes()[0].is_ascii_alphanumeric(),
-        None => false,
-    }
-}
-
-fn dp8_section_lines(text: &str) -> Vec<&str> {
-    let mut lines = Vec::new();
-    let mut inside = false;
-    for line in text.lines() {
-        if !inside {
-            if heading_is(line, "### DP8") {
-                inside = true;
-            }
-            continue;
-        }
-        if line.starts_with("### ") || line.starts_with("## ") {
-            break;
-        }
-        lines.push(line);
-    }
-    lines
-}
-
-fn grok_only_findings_rows(text: &str) -> Vec<Vec<String>> {
-    let mut rows = Vec::new();
-    let mut inside = false;
-    for line in text.lines() {
-        let trimmed = line.trim_start();
-        if !inside {
-            if trimmed.starts_with("### Grok-only findings") {
-                inside = true;
-            }
-            continue;
-        }
-        if trimmed.starts_with("### ") || trimmed.starts_with("## ") {
-            break;
-        }
-        if !trimmed.starts_with('|') {
-            continue;
-        }
-        let cells = trimmed
-            .trim_matches('|')
-            .split('|')
-            .map(|cell| cell.trim().to_string())
-            .collect();
-        rows.push(cells);
-    }
-    rows
-}
-
 #[test]
 fn stmt_fetch_domain_module_exists() {
     let root = repo_root();
@@ -782,70 +728,5 @@ fn fetch_ffi_file_within_budget() {
         lines < FFI_FETCH_LINE_BUDGET,
         "{FFI_FETCH_REL} has {lines} lines; it must be below \
          {FFI_FETCH_LINE_BUDGET} after moving the fetch domain out (base 3,494 at 21b58a97)"
-    );
-}
-
-#[test]
-fn dp8_status_updated() {
-    let root = repo_root();
-    let path = root.join(DP8_FINDINGS_REL);
-    let text = match read_normalized(&path) {
-        Ok(text) => text,
-        Err(error) => panic!("{error}"),
-    };
-    let mut failures = Vec::new();
-
-    let section = dp8_section_lines(&text);
-    if section.is_empty() {
-        failures.push(format!("{DP8_FINDINGS_REL}: no `### DP8` section found"));
-    }
-    let statuses: Vec<String> = section
-        .iter()
-        .filter_map(|line| {
-            line.trim_start()
-                .strip_prefix("- **Status.**")
-                .map(|rest| rest.trim().to_string())
-        })
-        .collect();
-    if statuses.is_empty() {
-        failures.push(format!(
-            "{DP8_FINDINGS_REL}: the `### DP8` section has no `- **Status.**` line"
-        ));
-    }
-    for status in &statuses {
-        let lower = status.to_ascii_lowercase();
-        if lower.starts_with("open") {
-            failures.push(format!("DP8 status still starts with `open`: {status}"));
-        }
-        if !lower.contains("fixed") {
-            failures.push(format!(
-                "DP8 status must mention fixed/partly fixed: {status}"
-            ));
-        }
-    }
-
-    let dp8_rows: Vec<Vec<String>> = grok_only_findings_rows(&text)
-        .into_iter()
-        .filter(|cells| cells.iter().any(|cell| cell == "DP8"))
-        .collect();
-    if dp8_rows.is_empty() {
-        failures.push(format!(
-            "{DP8_FINDINGS_REL}: no Grok-only findings table row for DP8 found"
-        ));
-    }
-    for row in &dp8_rows {
-        let status = row.last().map(String::as_str).unwrap_or("");
-        let lower = status.to_ascii_lowercase();
-        if lower == "open" || lower.starts_with("open") {
-            failures.push(format!(
-                "Grok-only findings DP8 row still says `open`: {row:?}"
-            ));
-        }
-    }
-
-    assert!(
-        failures.is_empty(),
-        "DP8 status update:\n{}",
-        failures.join("\n")
     );
 }

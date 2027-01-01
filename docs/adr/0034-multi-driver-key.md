@@ -1,6 +1,7 @@
 # 0034 — Per-connection driver-key resolution for multiple registered driver names
 
 - **Status:** Proposed
+- **Implementation:** implemented — `sdk/src/config.rs`, `sdk/src/odbc/connect.rs`
 - **Date:** 2026-12-21
 - **Deciders:** project owner (direction and sign-off), task architect (design)
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 (per-environment

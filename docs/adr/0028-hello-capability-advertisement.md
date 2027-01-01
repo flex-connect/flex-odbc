@@ -1,6 +1,7 @@
 # 0028 — Advertise environment-scoped SQLGetInfo capability values in the hello handshake
 
 - **Status:** Proposed
+- **Implementation:** implemented — `sdk/src/odbc/info.rs`, `sdk/src/sidecar.rs`
 - **Date:** 2026-12-20
 - **Deciders:** project owner (direction and sign-off), task architect (design)
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 (per-environment

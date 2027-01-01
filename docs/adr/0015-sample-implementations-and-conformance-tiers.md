@@ -1,6 +1,7 @@
 # 0015 — Sample implementations and conformance tiers
 
 - **Status:** accepted (2026-12-12, project-owner direction)
+- **Implementation:** implemented — `samples/java-sample/`, `scripts/test.ps1`
 - **Date:** 2026-12-12
 - **Deciders:** project owner (direction), task architect
 - **Wire impact:** additive. `HelloResponse` gains

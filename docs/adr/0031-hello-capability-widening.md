@@ -1,6 +1,7 @@
 # 0031 — Widen the hello capability advertisement to SQL_SUBQUERIES, SQL_UNION, and SQL_KEYWORDS
 
 - **Status:** Proposed
+- **Implementation:** implemented — `sdk/src/odbc/info.rs`, `sdk/src/odbc_info.rs`
 - **Date:** 2026-12-21
 - **Deciders:** project owner (direction and sign-off), task architect (design)
 - **Related:** ADR 0028 (hello capability advertisement: the advertisable set,
