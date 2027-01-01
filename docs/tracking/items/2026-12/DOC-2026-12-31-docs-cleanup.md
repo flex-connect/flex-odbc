@@ -36,6 +36,14 @@ updated: 2027-01-01
     `docs/adr/notes/`.
   - Step 7b-2 merged (#1217): code comments cite specific ADR decisions; docs
     use per-session wording.
-  - Step 8 in progress: stale content, counts, and paths fixed in current-facing
-    docs; frozen-path edits (`docs/test-specs/README.md`,
-    `tools/sqlserver-baseline/Scenarios/*.cs` comments) deferred.
+  - Step 8 merged (#1218): stale content, counts, and paths fixed in
+    current-facing docs.
+  - Deferred (frozen paths, need `Fixture-Revision:` trailer and owner
+    approval): `docs/test-specs/README.md:45,51` (`docs/roadmap.md#orchestration-protocol`
+    → `.claude/skills/odbc-test-author/SKILL.md`; `docs/deferred.md` →
+    `docs/tracking/README.md`), `tools/sqlserver-baseline/Scenarios/InfoScenarios.cs:52`
+    (`roadmap D17` → `ADR 0045 D17`), `PrepareScenarios.cs:197` (ADR 0043
+    decision 1), and D1/D17 comments in `Scenarios/*.cs`.
+  - Left as history: archived docs and ADR/audit `docs/deferred` references;
+    tracking item `source:` ledger paths (provenance; not emitted in
+    `items.csv`).
