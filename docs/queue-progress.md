@@ -6,6 +6,8 @@ hour shows nothing until it finishes. Progress is therefore published through
 the task record: the architect appends an event after each step, and the
 runner's 10-second poll prints every new event with a timestamp.
 
+Decision ids D1–D21 are in `docs/adr/0045-development-decisions.md`.
+
 ## Contract
 
 A task record may carry an optional `progress` array. A record without the

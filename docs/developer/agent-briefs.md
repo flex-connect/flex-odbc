@@ -12,7 +12,7 @@ only) are in `.claude/skills/odbc-test-author/SKILL.md`. Decision ids
 
 ```text
 Target: <function> (Phase <n>).
-Read the phase section in docs/developer/phases.md.
+Read the phase entry in docs/developer/phases.md.
 Read .claude/agents/task-tester.md and follow
 .claude/skills/odbc-test-author/SKILL.md exactly.
 Reference: <ODBC reference URL(s) for the function>. Fetch the page once and
@@ -34,7 +34,7 @@ No plan recap, logs, or diffs.
 
 ```text
 Target: <function> (Phase <n>).
-Read the phase section in docs/developer/phases.md.
+Read the phase entry in docs/developer/phases.md.
 Read .claude/agents/task-coder.md and the spec at
 docs/test-specs/<phase>/<function>.md, including its Reference digest.
 Extract only this function's scenarios from
@@ -78,7 +78,7 @@ and pass/fail; deferred items as {title, body, rationale}. No logs or diffs.
 
 ```text
 Review the diff for <function> (Phase <n>): <commit range>.
-Read the phase section in docs/developer/phases.md.
+Read the phase entry in docs/developer/phases.md.
 Read .claude/agents/task-reviewer.md and fetch the ODBC reference page(s)
 yourself: <ODBC reference URL(s) for the function>.
 Verify: the fixture commit precedes the implementation commit; no baseline

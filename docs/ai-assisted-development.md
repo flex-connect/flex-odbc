@@ -14,6 +14,8 @@ organization of narrowly scoped agents against a durable task queue, a captured
 test oracle, and a gate that decides whether anything ships. The model supplies
 speed and breadth. The process supplies memory, verification, and boundaries.
 
+Decision ids D1–D21 are in `docs/adr/0045-development-decisions.md`.
+
 ## 1. Why the naive approach fails
 
 ODBC is a specification-heavy C ABI. A single function can hinge on a

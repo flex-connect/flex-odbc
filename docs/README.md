@@ -43,7 +43,8 @@ Working on the flex-odbc repository itself:
   development workflow: roles, queue, boundaries, and blocked-task recovery.
 - [developer/phases.md](./developer/phases.md) — phase history and delivery
   labels; [developer/agent-briefs.md](./developer/agent-briefs.md) — agent
-  spawn briefs; decisions D1–D21 are in
+  spawn briefs; [developer/definition-of-done.md](./developer/definition-of-done.md)
+  — per-entrypoint checklist; decisions D1–D21 are in
   [adr/0045-development-decisions.md](./adr/0045-development-decisions.md).
 - [tracking/README.md](./tracking/README.md) — tracking item store and generated view.
 - [queue-lanes.md](./queue-lanes.md) — task queue lanes and control.
@@ -101,5 +102,6 @@ security checklist), [spec-precedence-audit.md](./spec-precedence-audit.md)
 
 The old top-level paths (`docs/odbc-support.md`, `docs/grpc-deployment.md`,
 `docs/java-power-bi-demo.md`, `docs/power-bi-connector-oauth-discovery.md`,
-`docs/sidecar-guide.md`, `docs/conformance-matrix.md`, and
-`docs/conversion-matrix.md`) remain as short pointer stubs to the new paths.
+`docs/sidecar-guide.md`, `docs/conformance-matrix.md`,
+`docs/conversion-matrix.md`, and `docs/roadmap.md`) remain as short pointer
+stubs to the new paths.

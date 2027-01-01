@@ -4,6 +4,8 @@ The task queue can run in two parallel lanes so a Phase 5 ODBC function and a
 Phase 6 setup or Driver Manager task make progress at the same time. A lane is
 a number on each task record; a lane runner claims only its own lane.
 
+Decision ids D1–D21 are in `docs/adr/0045-development-decisions.md`.
+
 ## Task queue
 
 `.local/queue/tasks.json` is local, git-ignored scheduler state under the

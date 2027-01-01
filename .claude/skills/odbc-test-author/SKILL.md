@@ -163,7 +163,7 @@ knows which `PENDING_REPLAY` entries to move out when implementing.
 2. Search `docs/tracking/items/` for this function. Search
    `test-harness/src/function_baseline_replay.rs` for `PENDING_REPLAY`. Read
    only the matching sections (`Grep` or `Select-String -Context`, then `Read`
-   with `offset` and `limit`). Never read `docs/archive/deferred/` or
+   with `offset` and `limit`). Never read `docs/archive/` or
    `function_baseline_replay.rs` whole.
 3. Search the matching file under `tools/sqlserver-baseline/Scenarios/`. Read
    only the scenarios you will change.

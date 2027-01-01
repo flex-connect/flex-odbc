@@ -6,6 +6,8 @@ test inventory at the time of writing. It records what the host implements and
 the direct-FFI or harness test that asserts it; it is not a second copy of the
 reference.
 
+Decision ids D1–D21 are in `docs/adr/0045-development-decisions.md`.
+
 Legend:
 
 - **ABI** — the domain files under `sdk/abi-tests/tests/` load the built DLL through the shared `tests/common/mod.rs` loader.

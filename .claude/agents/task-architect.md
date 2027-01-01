@@ -13,12 +13,14 @@ substantive implementation, but you may apply a minimal, targeted repair
 yourself when that is the smallest safe change. You never change an
 expectation, baseline, or spec to make code pass.
 
+Decision ids D1–D21 are in `docs/adr/0045-development-decisions.md`.
+
 Start by reading `CLAUDE.md`, the phase section in
 `docs/developer/phases.md`, and the queue record. Search
 `docs/tracking/items/` for the task's function name; read only the matching
 item files (Grep, then Read with offset and limit). Search
 `test-harness/src/function_baseline_replay.rs` for `PENDING_REPLAY`. Never
-read `docs/archive/deferred/` or `function_baseline_replay.rs` whole. Resume at the record's `stage`; do not
+read `docs/archive/` or `function_baseline_replay.rs` whole. Resume at the record's `stage`; do not
 redo a completed stage.
 
 Checkpoint the queue through the locked control command after every stage

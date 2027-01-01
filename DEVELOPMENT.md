@@ -1073,7 +1073,9 @@ DLLs and the config, then
 elevated runner, registers the driver under HKLM and the test DSN as a user
 DSN under HKCU, requires the run to pass, and verifies the cleanup. The E2E job
 runs the same script with `-ClientSimulator` to replay the Power BI fixture
-over the DM.
+over the DM. Extend the same tier to unixODBC when Linux support lands (#4):
+registration via `odbcinst.ini`, the 32-bit `SQLWCHAR` difference, and
+DM-specific behavior must be covered there as well.
 
 For a non-elevated local lane, run the script once with `-Persist` from an
 elevated shell to write a per-worktree persistent registration: the driver

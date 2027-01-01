@@ -6,6 +6,14 @@ they are not a current work plan. The full phase history and ledger are in
 `docs/archive/roadmap.md`; development decisions D1–D21 are in
 `docs/adr/0045-development-decisions.md`.
 
+Phase 0a has no spec directory. Phases 0–5 use the roadmap scope below, while
+`docs/test-specs/phase-0/` also holds later specs (Java, harness, CI).
+
+The archived roadmap's "Explicitly out of scope / future" and "Driver Manager
+end-to-end testing" sections are in `docs/archive/roadmap.md`. The still-open
+unixODBC Driver Manager extension requirement is in
+[DEVELOPMENT.md](../../DEVELOPMENT.md#test-strategy).
+
 ## Phases 0a–5
 
 | Phase | Scope | Depends on | Main risk |

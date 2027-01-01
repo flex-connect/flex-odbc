@@ -56,21 +56,21 @@ Governing: `CLAUDE.md` (agent sequencing and guardrails).
 
 ### D3 — every phase is gated
 
-Recorded in full in `CLAUDE.md` (Build, lint, test),
-`.claude/agents/task-architect.md`, and `.claude/agents/task-reviewer.md`: the
-gate is `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
--- -D warnings`, and `.\scripts\test.ps1`, plus the external-sidecar
-conformance tier when sidecars are configured. Run the gate once per commit:
-the reviewer does not repeat a full gate that the coder (or the architect)
-already ran green on the same tree when review changes nothing. Any review fix
-starts a new commit, so it gets a fresh full gate before `reviewed`.
+Recorded in `CLAUDE.md` (Build, lint, test),
+`.claude/agents/task-architect.md`, and `.claude/agents/task-reviewer.md`, and
+here: the gate is `cargo fmt --all -- --check`, `cargo clippy --workspace
+--all-targets -- -D warnings`, and `.\scripts\test.ps1`, plus the
+external-sidecar conformance tier when sidecars are configured. Run the gate
+once per commit: the reviewer does not repeat a full gate that the coder (or
+the architect) already ran green on the same tree when review changes nothing.
+Any review fix starts a new commit, so it gets a fresh full gate before
+`reviewed`.
 
 ### D4 — deferred findings
 
 Recorded in `CLAUDE.md` (guardrails) and `docs/tracking/README.md`: deferred
 findings are recorded in `docs/tracking/items/<YYYY-MM>/<id>.md` in the phase
-PR. The architect files them as GitHub issues only in a batch the user
-approves.
+PR; the architect files GitHub issues only in a batch the user approves.
 
 ### D5 — every agent works in its own worktree on its own branch
 
@@ -130,56 +130,47 @@ Governing: `.claude/rules/odbc-execute.md`, `.claude/rules/wire-protocol.md`.
 Recorded in `.claude/skills/odbc-test-author/SKILL.md` and
 `tools/sqlserver-baseline/README.md`: return code and SQLSTATE are asserted
 where portable; SQL Server message text and native errors are recorded but
-never asserted. Server-specific scenarios are `capture-only`.
+never asserted, and server-specific scenarios are `capture-only`.
 
 ### D10 — `SQLFreeStmt` options follow the capture
 
-Recorded in `docs/developer/conformance-matrix.md` (`SQLFreeStmt`): CLOSE,
-UNBIND, and RESET_PARAMS succeed; an unknown option is `SQL_ERROR`/`HY092`.
-`CLAUDE.md` and `docs/ai-assisted-development.md` record that `SQLFreeStmt`
-stays exported because only `SQL_DROP` is mapped.
+Recorded in `docs/developer/conformance-matrix.md` (`SQLFreeStmt`), `CLAUDE.md`,
+and `docs/ai-assisted-development.md`: `SQLFreeStmt` options follow the capture
+(CLOSE, UNBIND, and RESET_PARAMS succeed; an unknown option is
+`SQL_ERROR`/`HY092`), and `SQLFreeStmt` stays exported because only `SQL_DROP`
+is mapped.
 
 ### D11 — host serialization is a choice, not a Driver Manager rule
 
-Recorded in ADR 0002 decision 1: the Driver Manager enforces per-handle
-function-sequence rules (`HY010`) but explicitly permits out-of-band
-`SQLCancel`; different connection handles may run concurrently subject to the
-driver's thread-safety level. The host keeps one data request in flight per
-environment; cancellation is the only control exception (ADR 0002 decision 4).
+Recorded in ADR 0002 Driver Manager rules 6 and decision 1; cancellation is the
+only control exception (decision 4): host serialization is a choice, not a
+Driver Manager rule.
 
 ### D12 — gRPC over TLS is the only transport
 
-Recorded in ADR 0007 decisions 1, 1a, 4, 6, and 7: the transport is a TLS gRPC
-client built unconditionally and selected by the registry grammar rather than a
-`transport.type` key; `TransportEndpoint=https://host[:port]` and
-`ProtocolType=protobuf` are required, with `TransportTls*` material or a
-`TransportTokenFile`; `transport.type` and `ipc.mode` are not configuration
-keys and a stale `TransportType`, `SidecarCommand`, or `IpcTimeoutMs` is
-ignored; a loopback endpoint needs a client certificate and key pair or a
-token file, and a remote endpoint requires mutual TLS; requests carry deadlines
-derived from the ODBC attributes (`SQL_ATTR_LOGIN_TIMEOUT`,
-`SQL_ATTR_QUERY_TIMEOUT`, `SQL_ATTR_CONNECTION_TIMEOUT`), and the environment
-handshake is bounded by a fixed host constant. ADR 0008 records the
-authentication material.
+Recorded in ADR 0007 decisions 1a, 4, 6, and 7 (decision 1 is superseded by
+decision 6): gRPC over TLS is the only transport, with deadlines from the ODBC
+timeout attributes and authentication material per ADR 0008.
 
 ### D13 — cancellation is a single-slot, capability-negotiated control call
 
-Recorded in ADR 0002 decision 4: `CancelRequest`/`CancelResponse` and a
-worker-side cancel hook over gRPC, out of band from the data slot; general
+Recorded in ADR 0002 decision 4: cancellation is a single-slot,
+capability-negotiated control call out of band from the data slot; general
 multiplexing and per-connection concurrency are not adopted (ADR 0002, #1).
 
 ### D14 — fetch is pull/unary
 
-Recorded in ADR 0002 decision 6: the host sends a fetch request only when the
-application calls `SQLFetch`; no server streaming or prefetch.
+Recorded in ADR 0002 decision 6: fetch is pull/unary; the host sends a fetch
+request only when the application calls `SQLFetch`, with no server streaming or
+prefetch.
 
 ### D15 — statement-level async execution is implemented host-locally; idle reuse is implemented
 
-Recorded in ADR 0002 decision 8 (host-local statement-level polling,
-`SQL_ASYNC_MODE = SQL_AM_STATEMENT`, over the existing single data round-trip
-slot with no wire change; the amendment landed 2026-12-24) and ADR 0007 §5
-(the per-environment channel closes after an idle timeout and reopens
-transparently on the next call, #22).
+Recorded in ADR 0002 decision 8 (host-local statement-level polling with
+`SQL_ATTR_ASYNC_ENABLE`, `SQL_STILL_EXECUTING`, `SQLCompleteAsync`, and
+`SQL_ASYNC_MODE = SQL_AM_STATEMENT`; amendment landed 2026-12-24; grill notes
+`docs/adr/0002-ipc-concurrency-cancellation-grill-notes.md`) and ADR 0007 §5
+(idle channel close and transparent reopen, #22).
 
 ### D16 — tests and the scenario catalog are divided by domain; scripts are pipeline orchestration
 
@@ -212,7 +203,7 @@ disconnect, and `free_connect`; the two close paths' release scenarios
 connection is open (D1).
 
 Governing: `.claude/rules/odbc-info.md`, `DEVELOPMENT.md`,
-`.claude/rules/wire-protocol.md`.
+`docs/developer/conformance-matrix.md`.
 
 ### D18 — one ODBC function per branch and PR
 
@@ -230,7 +221,7 @@ Governing: `CLAUDE.md` (guardrails), `.claude/agents/queue-proposer.md`.
 
 ### D19 — one narrow vertical slice first, then horizontal expansion
 
-Historical strategy, superseded by the completed phases; the full text is in
+Historical strategy; the phases are complete; the full text is in
 `docs/archive/roadmap.md`.
 
 ### D20 — multiple result sets use an additive `more_results` request
@@ -247,7 +238,8 @@ D17 `free_cursor` precedent; pulling each set instead of returning a list in the
 execute reply keeps pages bounded and the message-size rule uniform (D14).
 
 Governing: `.claude/rules/wire-protocol.md`, `.claude/rules/odbc-execute.md`,
-`docs/developer/conformance-matrix.md` (`SQLMoreResults`), ADR 0023, ADR 0029.
+`docs/developer/conformance-matrix.md` (`SQLMoreResults`). Related: ADR 0023,
+ADR 0029.
 
 ### D21 — CI passes one pre-built command-line string to the harness
 
