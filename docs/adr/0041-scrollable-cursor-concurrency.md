@@ -12,7 +12,7 @@
   0012 (statement-attribute pass-through; `SQL_ATTR_SIMULATE_CURSOR` becomes
   host-owned), ADR 0015 (sample implementations and conformance tiers), ADR
   0040 (bulk operations and multirow `SQLSetPos`, in flight, PR #931;
-  `RowChange::ADDED` and own inserts meet it), `docs/deferred/open.md`
+  `RowChange::ADDED` and own inserts meet it), `docs/tracking/items/`
   `DEF-2026-12-07-keyset-driven-dynamic-and-mixed-cursors` and
   `DEF-2026-12-07-sensitive-updatable-cursors-and-sql-attr`,
   `docs/test-specs/phase-9/sql-fetch-scroll.md`,
@@ -887,7 +887,7 @@ types read-only (no `LOCK_CONCURRENCY`, no `OPT_*_CONCURRENCY`, no
 ### 9. Deferred and out of scope
 
 These deviations and deferred items are recorded in the phase-9 spec and
-section 11; none blocks the decisions above. No new `docs/deferred/open.md`
+section 11; none blocks the decisions above. No new `docs/tracking/items/`
 entry is added: own inserts belong to ADR 0040, static own-change detection is
 the existing open `DEF-2026-12-07-static-cursors-do-not-detect-their-own-c`,
 and the remaining items are permanent design deviations or follow-up slices of
@@ -921,55 +921,7 @@ this ADR (section 10):
 
 ### 10. Implementation follow-up
 
-This task is docs-only: it writes this ADR, the grill notes, the phase-9 spec
-update (the task's fixture commit), and resolves the two DEF entries by design
-(the task's implemented commit). Implementation is separate queued work:
-
-1. **Host + wire + mock (Slice 1).** Proto fields and enums; the two hello
-   bits; capability plumbing in `crates/flex-odbc-server/src/capability.rs`,
-   `router.rs` (`hello()`), and `tests.rs`, plus the exhaustive hello literals
-   in `sdk/src/sidecar.rs`, `sdk/src/ipc/grpc.rs`, and any test/helper literal
-   (`SidecarCapabilities`, `HelloResponse`); the new ODBC constants in
-   `sdk/src/odbc/mod.rs` (`SQL_SO_KEYSET_DRIVEN`/`DYNAMIC`/`MIXED`,
-   `SQL_SCCO_OPT_ROWVER`/`OPT_VALUES`,
-   `SQL_CA2_OPT_ROWVER_CONCURRENCY`/`OPT_VALUES_CONCURRENCY`,
-   `SQL_CA2_SENSITIVITY_ADDITIONS`/`DELETIONS`/`UPDATES`,
-   `SQL_SS_UPDATES`, `SQL_SS_DELETIONS`, `SQL_CA2_SIMULATE_UNIQUE`,
-   `SQL_SC_NON_UNIQUE`/`TRY_UNIQUE`/`UNIQUE`, and the `SQL_CA1_POS_*`/
-   `LOCK_NO_CHANGE` bits where absent); `CursorType`/`CursorCapabilities`/
-   `StatementAttributes` (types, implied changes, substitution, `MAX_KEYSET_SIZE`,
-   `HY107`, `SQL_ATTR_SIMULATE_CURSOR` host-owned and in `owns()`, the
-   static+LOCK sensitivity correction, `INSENSITIVE` setting `READ_ONLY`, the
-   `keyset_size == 0` open-cursor guard); the live fetch engine and status
-   mapping; `SetPosRequest` key addressing and conditional concurrency
-   (`01001`); `SQLGetInfo` values; the mock sidecar's live mode (in-memory
-   keys/versions/keysets), its `SIMULATE_CURSOR` branch (now unreachable from a
-   new host) and capability literal; conformance tests plus the phase-9 spec
-   scenarios; the phase-5 `sql-attributes.md` and phase-11
-   `server-sdk-router.md` expectations affected by the corrections.
-2. **Samples (Slice 2).** Rust, C#, and Java sample sidecars: row keys and
-   versions, keyset/dynamic/mixed over their in-memory data, conditional
-   `SetPos`, and the new hello bit; cross-implementation tests.
-3. **Static+LOCK correction tests (Slice 3).** Update every existing test and
-   spec expectation that changes: `INSENSITIVE` with `SQL_CONCUR_LOCK` reads
-   back `UNSPECIFIED` on sidecars that keep LOCK (static + 6 + 11 or live +
-   11; incapable sidecars keep `INSENSITIVE` on the read-only substitute);
-   `SQL_ATTR_CURSOR_SENSITIVITY = INSENSITIVE` resets concurrency to
-   `READ_ONLY`; static `ATTRIBUTES1` includes `SQL_CA1_POS_POSITION` with
-   static support; `SQL_ATTR_SIMULATE_CURSOR` succeeds on 6 + 11 sidecars;
-   `SQL_ATTR_KEYSET_SIZE = 0` on an open cursor keeps the installed size.
-4. **Docs.** `docs/developer/sidecar-guide.md` capability table and cursor
-   sections, `docs/developer/odbc-support.md`,
-   `docs/developer/conformance-matrix.md`, and the phase-9 spec's
-   permanent-deviation notes once the capability is implemented. Lanes cannot
-   edit `.claude/`; Slice 4 prepares operator-applied drafts under
-   `docs/agent-changes/` for the wire rule (new capability bits and field
-   shapes) and the ODBC behavior rule (cursor attributes, sensitivity matrix,
-   SQLGetInfo values), following `docs/agent-changes/bulk-operations-wire-rule.md`.
-
-The phase-9 spec update in this PR states the capability-gated behavior and
-names these slices; it does not change any shipped expectation for a sidecar
-without `supports_live_cursors` beyond the corrections listed in section 11.
+Moved to [notes/0041-scrollable-cursor-concurrency.md](notes/0041-scrollable-cursor-concurrency.md). The ADR is the decision record.
 
 ### 11. Behavior changes for sidecars without `supports_live_cursors` and recorded deviations
 
@@ -1082,8 +1034,4 @@ are driver-defined choices.
 
 ## Implementation status
 
-Design only (Status Proposed). No host, mock, sample, or proto code changes in
-this PR. The task's fixture commit updates the phase-9 spec
-(`sql-fetch-scroll.md`, `sqlsetpos.md`) with the capability-gated expectations
-and the follow-up slices; the task's implemented commit adds this ADR, the
-grill notes, and the `docs/deferred/` resolution.
+Moved to [notes/0041-scrollable-cursor-concurrency.md](notes/0041-scrollable-cursor-concurrency.md). The ADR is the decision record.

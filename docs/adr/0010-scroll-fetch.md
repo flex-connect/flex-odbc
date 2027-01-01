@@ -19,7 +19,7 @@
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 (IPC concurrency,
   deadlines, cancellation), ADR 0003 (ODBC object model), ADR 0004 (parameter
   values on the wire)
-- **Amends:** `docs/roadmap.md`. Scrollable fetch moves out of "Explicitly out
+- **Amends:** `docs/archive/roadmap.md`. Scrollable fetch moves out of "Explicitly out
   of scope / future" and becomes Phase 9; positioned updates and bookmarks stay
   out of scope.
 - **Wire impact:** additive to protocol version 1. `ExecuteRequest` and
@@ -42,7 +42,7 @@ the positioned row. `SQL_ATTR_CURSOR_TYPE` accepts only
 `SQL_SENSITIVITY_UNSPECIFIED`; a scrollable or sensitive request is `HYC00`.
 
 `SQLFetchScroll` and `SQLExtendedFetch` are not exported, and
-`docs/roadmap.md` lists scrollable fetch as out of scope. Applications and the
+`docs/archive/roadmap.md` lists scrollable fetch as out of scope. Applications and the
 Windows Driver Manager probe the cursor surface through `SQLGetInfo`
 (`SQL_SCROLL_OPTIONS`, `SQL_STATIC_CURSOR_ATTRIBUTES1/2`, and the other cursor
 attribute bitmasks); the current driver answers `HYC00`, so an application
@@ -140,7 +140,7 @@ concurrency" when the requested one is unsupported; it does not name a value
 for the case where no ordered alternative is supported, so read-only is the
 driver-defined fallback under that general rule. This is not a deviation from
 the reference; the SQLSRV32 capture's native acceptance of `VALUES` and
-`LOCK` is the documented capture deviation (`docs/deferred.md`).
+`LOCK` is the documented capture deviation (`docs/tracking/items/`).
 
 State gates follow the reference:
 
@@ -508,7 +508,7 @@ block-rowset `SQLGetData` contract.
 
 ### 10. Deferred
 
-Recorded in `docs/deferred.md`; none is required for the queued Phase 9 slices:
+Recorded in `docs/tracking/items/`; none is required for the queued Phase 9 slices:
 
 - Keyset-driven, dynamic, and mixed cursors, row identity/versions, and live
   change detection.
@@ -534,17 +534,7 @@ Recorded in `docs/deferred.md`; none is required for the queued Phase 9 slices:
 
 ### 11. Roadmap amendment
 
-`docs/roadmap.md` changes:
-
-- The "Explicitly out of scope / future" bullet keeps `SQLBulkOperations`
-  deferred; `SQLSetPos` lands with decision 13. Scrollable fetch
-  (`SQLFetchScroll`, `SQLExtendedFetch`) moves to Phase 9. Bookmarks moved from
-  out of scope to decision 12 (task `9-cursor-bookmarks`).
-- The ledger gains a Phase 9 row pointing at this ADR and the queued slices.
-- `docs/odbc-support.md` records `SQLFetchScroll` and `SQLExtendedFetch` as
-  designed but not yet exported, and notes that `SQLFetch` stays the
-  forward-only default.
-- `README.md` links this ADR from the documentation list.
+Moved to [notes/0010-scroll-fetch.md](notes/0010-scroll-fetch.md). The ADR is the decision record.
 
 ### 12. Bookmarks (amends decisions 1, 3, 4, 6-8)
 
@@ -685,7 +675,7 @@ Java CSV backends implement `set_pos` over their in-memory snapshots.
 **Deferred.** `SQL_ADD`/`SQLBulkOperations`, `RowNumber = 0` multirow with the
 row-operation array, data-at-execution columns, optimistic concurrency
 (`SQL_CONCUR_VALUES`/`SQL_CONCUR_ROWVER`), and position on a forward-only
-cursor. Recorded in `docs/deferred.md`.
+cursor. Recorded in `docs/tracking/items/`.
 
 ### 14. Bookmark descriptor record (amends decisions 10 and 12)
 
@@ -733,7 +723,7 @@ are driver-defined and reported from the written fields.
 **Deferred.** The generic reference rule that setting the type after
 `SQL_DESC_DATA_PTR` clears the data pointer and unbinds the record is
 descriptor-wide behavior, not specific to the bookmark record, and is
-unchanged. Recorded in `docs/deferred.md`.
+unchanged. Recorded in `docs/tracking/items/`.
 
 ### 15. Block SQLGetData on a scrollable rowset (amends decisions 5 and 8)
 
@@ -857,43 +847,4 @@ than 1 stays `HY109`; rowset size 1 is unchanged. No wire change.
 
 ## Implementation status
 
-- **Design accepted (this ADR).**
-- **Landed:**
-  - `9-scroll-fetch-spec` froze `docs/test-specs/phase-9/sql-fetch-scroll.md`
-    and `docs/test-specs/phase-9/sql-extended-fetch.md` with verbatim Reference
-    digests, the orientation matrix, rowset/status semantics, and SQLSTATEs.
-  - `9-scroll-cursor-wire` added the proto fields, the Rust codec, the host
-    cursor state, the mock, and all three samples, including capability
-    negotiation and conformance coverage for `start_row`/`row_count`. The
-    static snapshot applies to query and catalog result sets; forward-only
-    results keep the sequential page model. `SQLFetch` on a static cursor
-    requests the next absolute page.
-- **Landed, in order:**
-  - `9-sql-fetch-scroll` exports `SQLFetchScroll`, wires the cursor
-    attributes and `SQLGetInfo` values, updates the export table and
-    `docs/odbc-support.md`, and adds ABI/conformance tests.
-  - `9-sql-extended-fetch` exports `SQLExtendedFetch` with the 2.x output
-    buffers and error quirks, updates the export table, and adds tests.
-- **Bookmarks (decision 12), task `9-cursor-bookmarks`:** landed the bookmark
-  hello capability, `Row.bookmark`, `FetchRequest.bookmark`/
-  `bookmark_offset`, host-owned `SQL_ATTR_USE_BOOKMARKS`/
-  `SQL_ATTR_FETCH_BOOKMARK_PTR`, `SQLBindCol(0)`/`SQLGetData(0)`,
-  `SQL_FETCH_BOOKMARK` in both fetch entrypoints, the `SQLGetInfo` bookmark
-  bits, and the mock/sample support. A host-local catalog result set
-  (`SQLGetTypeInfo`) carries its 1-based row positions as bookmarks and
-  resolves a bookmark fetch from its buffered page without a request. The
-  fixed-bookmark and 2.x success paths that SQLSRV32 cannot capture are
-  covered host-only in `test-harness/tests/statement_bookmarks.rs`.
-- **Bookmark descriptor record (decision 14), task
-  `9-bookmark-descriptor-record`:** column 0 in the IRD and record 0 in an
-  implicit or explicitly allocated application descriptor are implemented
-  host-locally for `SQLDescribeCol`, `SQLColAttribute`,
-  `SQLGetDescField`/`SQLGetDescRec`, and `SQLSetDescField`/`SQLSetDescRec`;
-  no wire change. The frozen shape and the host-only coverage are in
-  `docs/test-specs/phase-9/sql-fetch-scroll.md`.
-- **Later fix (supersedes the deferred note in decisions 4 and 5):**
-  `2-sql-fetch-executed-no-result` resolves the `SQLFetch` `HY010`/`24000`
-  conflation. `SQLFetch` now reports `SQL_ERROR`/`24000` for an executed
-  statement with no result set and keeps `HY010` for a never-executed or
-  prepared-not-executed statement, matching the reference's rows.
-- **Deferred:** see decision 10 and `docs/deferred.md`.
+Moved to [notes/0010-scroll-fetch.md](notes/0010-scroll-fetch.md). The ADR is the decision record.

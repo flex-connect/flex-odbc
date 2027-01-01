@@ -4,7 +4,7 @@
 - **Implementation:** implemented — `crates/flex-odbc-server/src/router.rs`, `crates/flex-odbc-server/src/capability.rs`
 - **Date:** 2026-12-18
 - **Deciders:** project owner (direction), task architect (design)
-- **Related:** ADR 0002 (per-environment serialization and cancel), ADR 0007 (gRPC transport, decision 2 and §4a), ADR 0008 (gRPC auth), ADR 0012 (attribute pass-through), ADR 0015 (sample implementations and conformance tiers, §4 and §6), ADR 0018 (sample connection seam), ADR 0019 (enumeration), ADR 0021 (sidecar launch, decision 7), `docs/architecture/agreed-findings.md` G8-11 / S5, `crates/flex-odbc-server`, `crates/flex-odbc-proto`, the three samples, `docs/sidecar-guide.md` §12, `docs/grpc-deployment.md` §Server side, `docs/deferred/open.md`
+- **Related:** ADR 0002 (per-environment serialization and cancel), ADR 0007 (gRPC transport, decision 2 and §4a), ADR 0008 (gRPC auth), ADR 0012 (attribute pass-through), ADR 0015 (sample implementations and conformance tiers, §4 and §6), ADR 0018 (sample connection seam), ADR 0019 (enumeration), ADR 0021 (sidecar launch, decision 7), `docs/audits/architecture/agreed-findings.md` G8-11 / S5, `crates/flex-odbc-server`, `crates/flex-odbc-proto`, the three samples, `docs/developer/sidecar-guide.md` §12, `docs/developer/grpc-deployment.md` §Server side, `docs/tracking/items/`
 - **Amends:** ADR 0015 §6 (the sample's `SidecarBackend` is the implementer surface; the protocol adapter and controller stay as they are). ADR 0007 decision 2 is unchanged: the server SDK still receives a decoded `Request` and returns a decoded `Response` at the `SessionHandler` boundary, and the typed Router is an additional surface on that boundary. The wire protocol, the envelope, and the transport are unchanged; the amendment adds a typed dispatch layer and capability-split traits to the server SDK and replaces the Rust sample's kitchen-sink `Backend` trait and hand-written router.
 - **Wire impact:** none. No proto field, no capability bit, no `PROTOCOL_VERSION` bump. The `Request`/`Response` envelope and the generated `Operation` enum are unchanged; the typed Router is a server-side dispatch layer over the existing envelope.
 - **Grill:** required — [notes](grill-notes/0023-server-sdk-router-grill-notes.md)
@@ -94,11 +94,11 @@ The application surface is the problem (G8-11 / S5):
   `controller/RequestRouter.java:24` (`:28` `route`, 34 arms plus
   `BODY_NOT_SET`, `:45-427`, `:116-124` `Enumerate`). The Java sample also
   carries the ADR 0018 seam through `controller/SessionBackend.java`.
-- **Docs.** `docs/sidecar-guide.md` §12 (`:1198-1287`) documents the layering
+- **Docs.** `docs/developer/sidecar-guide.md` §12 (`:1198-1287`) documents the layering
   (`:1200-1206`), the Rust sample (`:1221-1227`), the `flex-odbc-server`
   surface (`:1229-1241`), the C#/Java samples (`:1243-1251`), the `Backend`
   surface list (`:1258-1266`), the add-a-backend steps (`:1268-1282`), and the
-  SDK guide link (`:1284-1287`). `docs/grpc-deployment.md` §Server side
+  SDK guide link (`:1284-1287`). `docs/developer/grpc-deployment.md` §Server side
   (`:449-490`) documents the Rust server SDK (`:451-453`), the flags
   (`:455-462`), the listener (`:478-483`), and the idle policy (`:485-489`).
 
@@ -411,7 +411,7 @@ pub struct RouterSessionFactory<F> { /* F: Fn() -> Result<Router, RouterError> +
 
 - **Additive change.** `crates/flex-odbc-server` is `publish = false`
   (`Cargo.toml:7`) and follows the workspace version, but it is the documented
-  public server SDK (`docs/sidecar-guide.md` §12, `docs/grpc-deployment.md`
+  public server SDK (`docs/developer/sidecar-guide.md` §12, `docs/developer/grpc-deployment.md`
   §Server side, `crates/flex-odbc-server/src/lib.rs`). The change adds the
   capability traits, `Router`, `RouterBuilder`, `Capabilities`, `Shared<B>`,
   `RouterError`, and `RouterSessionFactory`. The existing surface
@@ -473,56 +473,7 @@ pub struct RouterSessionFactory<F> { /* F: Fn() -> Result<Router, RouterError> +
 
 ### 5. Migration path
 
-- **Stage 1 — implementation follow-up.** Add the capability traits, `Router`,
-  `RouterBuilder`, `Capabilities`, `Shared<B>`, `RouterError`, and
-  `RouterSessionFactory` to `crates/flex-odbc-server`; keep
-  `SessionHandler`/`SessionFactory` unchanged. Add SDK unit tests: typed
-  dispatch for every `Request.body` variant, envelope-level decisions
-  (protocol version, missing body, hello, auth_config, refresh_auth,
-  enumerate, free_env close, cancel), capability derivation, `HYC00` for a
-  missing optional capability in the matching response shape, object safety,
-  `Shared<B>` sharing, poisoning and re-entrancy, the compatibility adapter,
-  the exhaustive-match drift guard, `connected_count` delegation and the
-  ADR 0021 idle-watcher behavior, `Router::close`/`free_env` idempotency, and
-  the direct-call cancel refusal. Migrate the Rust sample: replace `Backend`
-  and `RequestRouter` with the capability traits and `Router`. The sample's
-  trait mapping is: the hardcoded `auth_config` moves into an
-  `AuthConfigBackend` implementation returning `ResponseFactory::auth_config()`;
-  `CsvBackend::refresh_auth` implements `AuthRefreshBackend`; `CsvBackend`'s
-  catalog, attribute, and info methods implement
-  `CatalogBackend`/`AttributeBackend`/`InfoBackend`; `CsvBackend` does not
-  implement `SetPosBackend` or `EnumerationBackend`. Two intentional behavior
-  changes follow: (1) the sample does not register `SetPosBackend`, so
-  `supports_set_pos` becomes false and `SQLSetPos` is derived into
-  `unimplemented_functions`, correcting a false advertisement (the sample's
-  hello test is updated; the wire protocol is unchanged, and the sample's
-  hello capability bits change only where it advertised an unimplemented
-  capability; if the owner wants to keep the bit, the sample implements
-  `SetPosBackend`); (2) the sample's `Enumerate` arm returns the
-  `EnumerateResponse` shape, fixing the current `OperationResponse` shape
-  mismatch (the test is updated). The sample's direct-call cancel refusal is
-  preserved. Update `docs/sidecar-guide.md` §12 (`:1198-1287`) and
-  `docs/grpc-deployment.md` §Server side (`:449-490`).
-- **Stage 2 — follow-up.** Migrate the C# and Java samples to the
-  capability-split surface (or decide they stay sample-local); update their
-  docs and tests.
-- **Removal criterion.** The Rust sample's `Backend` trait and `RequestRouter`
-  are removed in the stage 1 sample migration. The C#/Java
-  `ISidecarBackend`/`SidecarBackend` and routers are removed when those
-  samples migrate (stage 2). The SDK's `SessionHandler`/`SessionFactory`
-  surface is not removed: it is the permanent low-level extension point the
-  Router implements unless a future ADR deprecates it.
-- **Test corpus.** SDK unit tests (typed dispatch, envelope decisions,
-  capability derivation, `HYC00`, object safety, `Shared<B>` sharing,
-  poisoning and re-entrancy, compatibility adapter, exhaustive match,
-  `connected_count`/idle watcher, `close`/`free_env` idempotency, direct-call
-  cancel refusal); Rust sample tests (the existing `grpc.rs` and controller
-  tests migrate to the Router with the same behavior, except the two
-  intentional changes above); the existing gRPC conformance tiers stay green
-  (no wire change); C#/Java tests unchanged in stage 1.
-- **Docs updates.** `docs/sidecar-guide.md` §12, `docs/grpc-deployment.md`
-  §Server side, and the amended ADR 0015 §6 (ADR 0007 decision 2 is
-  unchanged).
+Moved to [notes/0023-server-sdk-router.md](notes/0023-server-sdk-router.md). The ADR is the decision record.
 
 ### 6. Relationship to existing ADRs
 
@@ -614,11 +565,4 @@ pub struct RouterSessionFactory<F> { /* F: Fn() -> Result<Router, RouterError> +
 
 ## Follow-ups
 
-- Implementation task: the capability traits, `Router`, `RouterBuilder`,
-  `Capabilities`, `Shared<B>`, `RouterError`, `RouterSessionFactory`, SDK unit
-  tests, the Rust sample migration, the `Enumerate` shape fix, the
-  `supports_set_pos` correction, and the docs updates.
-- C#/Java sample migration (stage 2) or an owner decision to keep them
-  sample-local.
-- `docs/deferred/open.md`: S5 is ADR-pending until the implementation lands.
-- The owner approves this ADR; Status stays `Proposed` until then.
+Moved to [notes/0023-server-sdk-router.md](notes/0023-server-sdk-router.md). The ADR is the decision record.

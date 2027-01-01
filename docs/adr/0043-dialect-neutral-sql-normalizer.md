@@ -7,7 +7,7 @@
 - **Date:** 2026-12-29
 - **Deciders:** project owner (direction, 2026-12-27), task architect (design)
 - **Related:** ADR 0022 (SQL normalization seam; decision 2 superseded here),
-  ADR 0017 (host SQL normalization), `docs/architecture/agreed-findings.md`
+  ADR 0017 (host SQL normalization), `docs/audits/architecture/agreed-findings.md`
   F32, `docs/developer/sidecar-guide.md` §5b,
   `sdk/src/odbc/sql_normalize/`
 - **Supersedes:** ADR 0022 decision 2 (input dialect profiles), decision 1's
@@ -34,7 +34,7 @@ the function. The `ansi` profile applies Appendix E renames (`UCASE` to
 `CURTIME` to `CURRENT_TIME`, `NOW` to `CURRENT_TIMESTAMP`, `IFNULL` to
 `COALESCE`) and `{fn CONVERT(...)}` to `CAST(...)`.
 
-F32 (`docs/architecture/agreed-findings.md`) records that the default `tsql`
+F32 (`docs/audits/architecture/agreed-findings.md`) records that the default `tsql`
 profile leaves ODBC scalar function names for the sidecar: `{fn UCASE(x)}`
 reaches the sidecar as `UCASE(x)`. A sidecar for a non-ODBC backend must know
 ODBC function names unless the DSN sets `SqlDialect=ansi` or the sidecar opts
@@ -272,14 +272,4 @@ Document the silent behavior change for `SqlDialect=ansi` and
 
 ## Follow-ups
 
-- Implementation lands in the F32 task PR.
-- The operator applies the `.claude/rules/wire-results.md` and
-  `.claude/rules/odbc-execute.md` updates recorded in
-  `docs/agent-changes/dialect-neutral-normalizer-wire-rule.md`.
-- `docs/architecture/agreed-findings.md` F32 status becomes fixed, including
-  the M5 row; `docs/tracking/items/2026-12/F32.md` is closed and the views are
-  regenerated.
-- `SQL_ATTR_NOSCAN` suppression of escape unescaping (reference deviation) is
-  a follow-up.
-- `docs/developer/conformance-matrix.md` `SQLNumParams` and `SQLNativeSql`
-  rows are updated.
+Moved to [notes/0043-dialect-neutral-sql-normalizer.md](notes/0043-dialect-neutral-sql-normalizer.md). The ADR is the decision record.
