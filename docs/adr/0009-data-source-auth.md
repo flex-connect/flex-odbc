@@ -1397,7 +1397,7 @@ one-shot named-pipe callback are removed. No wire change.
   keeps the client secret, tokens, and proxy host-side. The residual SSRF
   exposure from a sidecar-configured endpoint/scope is accepted by design under
   the owner decision of 2026-12-17 (G6-3 in
-  `docs/security/agreed-findings.md`).
+  `docs/audits/security/agreed-findings.md`).
 - The host now performs network I/O during `SQLDriverConnect` (discovery,
   token requests) and may block on user consent. Both are bounded by the new
   timeouts, and NOPROMPT never prompts.
