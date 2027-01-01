@@ -1296,6 +1296,7 @@ fn catalog_entry_points_fold_onto_template() {
                 }
                 for forbidden in [
                     "request_with_refresh",
+                    "request_with_refresh_after_enqueue",
                     "install_catalog_reply",
                     "handle_request_failure",
                     "handle_statement_operation",
