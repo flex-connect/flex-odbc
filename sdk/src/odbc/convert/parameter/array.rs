@@ -171,7 +171,7 @@ impl ParameterArray {
     }
 }
 
-/// Whether an operation-array entry skips its set (ADR 0029 decision 1).
+/// Whether an operation-array entry skips its set (ADR 0029 decision 2).
 ///
 /// `SQL_PARAM_IGNORE` (1) collides with `SQL_ROW_DELETED` (1); both mean skip.
 fn is_ignored_operation(entry: SQLUSMALLINT) -> bool {

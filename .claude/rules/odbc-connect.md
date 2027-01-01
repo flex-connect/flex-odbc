@@ -42,7 +42,7 @@ paths:
   overengineer the host to defend against concurrent non-cancel calls on the
   same connection; a finding whose only trigger is such an interleaving is not a
   valid client case. The per-session serialization in this host is
-  deliberate (one data request, ADR 0002). Do not add locks "because ODBC
+  deliberate (one data request, ADR 0002 as amended by ADR 0034 decision 2). Do not add locks "because ODBC
   requires them", do not put the cancel path behind the data-channel mutex, and
   do not claim the DM serializes cross-handle calls.
 - `SQLCancel`/`SQLCancelHandle` are out-of-band cancellation entrypoints.

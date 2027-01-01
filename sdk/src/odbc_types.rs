@@ -364,7 +364,7 @@ pub const SQL_PARAM_ERROR: SQLUSMALLINT = 2;
 pub const SQL_PARAM_UNUSED: SQLUSMALLINT = 3;
 pub const SQL_PARAM_DIAG_UNAVAILABLE: SQLUSMALLINT = 4;
 
-/// Parameter operation array values (`SQL_ATTR_PARAM_OPERATION_PTR`, ADR 0029 decision 1).
+/// Parameter operation array values (`SQL_ATTR_PARAM_OPERATION_PTR`, ADR 0029 decision 2).
 pub const SQL_PARAM_PROCEED: SQLUSMALLINT = 0;
 pub const SQL_PARAM_IGNORE: SQLUSMALLINT = 1;
 /// Column-wise parameter binding (`SQL_ATTR_PARAM_BIND_TYPE`, ADR 0029 decision 1).

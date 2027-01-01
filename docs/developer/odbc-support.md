@@ -201,21 +201,23 @@ character argument.
 
 | Transport | Status | Notes |
 |---|---|---|
-| gRPC over TLS client | Supported (mandatory) | The only transport, built into the default driver with no feature gate. One channel per driver-key session; the version-1 `Request`/`Response` envelope over the unary `Sidecar.Call` RPC. Requires `ProtocolType=protobuf` and `TransportEndpoint=https://host[:port]`, plus mutual TLS (remote) or a loopback client certificate/token (`ODBCINST.INI`; ADR 0007, ADR 0008). |
+| gRPC over TLS client | Supported (mandatory) | The only transport, built into the default driver with no feature gate. One channel per (environment, driver key) session; the version-1 `Request`/`Response` envelope over the unary `Sidecar.Call` RPC. Requires `ProtocolType=protobuf` and `TransportEndpoint=https://host[:port]`, plus mutual TLS (remote) or a loopback client certificate/token (`ODBCINST.INI`; ADR 0007, ADR 0008). |
 | gRPC server SDK, Rust | Supported | The reference server SDK and end-to-end conformance. |
 | gRPC server SDK, C# and Java | Supported | The full protocol-v1 request matrix: handshake/`alloc_env`/`free_env`, connect/disconnect, statement lifecycle, fetch, catalog and `get_info`/`describe_param`, `auth_config`/`refresh_auth`, and out-of-band cancel, with token and mutual-TLS auth, the 64 MiB bound, and the bounded idle close. The harness runs the lifecycle, function-replay, and query tiers against both sample servers with the shared oracles; the C# and Java suites assert every request body and the bounds/auth/cancel behavior. Both servers load the configured certificate chain (leaf first) from the PEM and present its intermediates. |
 | Server-side authorization policy, Rust/C#/Java | Supported (server SDKs) | After transport authentication, a policy decides each governed request over the listener identity and request context. A deny answers the ordinary reply shape with `42000`; lifecycle, teardown, and cancel stay exempt. Every decision is audited to stderr without tokens, credentials, or the connection string. The host never authorizes and forwards `42000` unchanged (ADR 0007 §4a). No policy configured means allow all. |
 
-The host keeps one channel per driver-key session and applies an idle lifecycle to
-it. With no request in flight and no connected connection, the channel closes
-after `TransportIdleTimeoutMs` (driver-key `REG_SZ` or `REG_EXPAND_SZ` decimal milliseconds;
-absent or empty is 300000, `0` disables the close, and an unusable value makes
-the environment present-but-unusable so a connect entrypoint reports `IM001`).
-An idle close sends no `free_env`; the next sidecar-backed call reopens the
-channel, reruns `hello`/`alloc_env` with the retained configuration, and
-re-allocates each disconnected connection, so environment and connection
-handles stay valid. A server-side close or transport failure is not reopened
-(ADR 0007 §5 as amended by ADR 0034 decision 2). A zero ODBC timeout means
+The host keeps one channel per (environment, driver key) session and applies an
+idle lifecycle to it. With no request in flight and no connection bound to that
+session connected, the channel closes after `TransportIdleTimeoutMs` (driver-key
+`REG_SZ` or `REG_EXPAND_SZ` decimal milliseconds; absent or empty is 300000, `0`
+disables the close; an unusable value makes the default session's environment
+present-but-unusable so a connect entrypoint reports `IM001`, while a
+non-default session reports the defect on the connecting DBC; ADR 0034
+decision 2). An idle close sends no `free_env`; the next sidecar-backed call
+reopens the channel, reruns `hello`/`alloc_env` with the retained configuration,
+and re-allocates each disconnected connection bound to that session, so
+environment and connection handles stay valid. A server-side close or transport
+failure is not reopened (ADR 0007 §5 as amended by ADR 0034 decision 2). A zero ODBC timeout means
 "no deadline": the host applies no transport backstop, and keepalive detects
 a dead peer (ADR 0044). A stale `TransportMaxCallMs` value is ignored. Expiry
 of an ODBC deadline reports the operation's existing timeout SQLSTATE

@@ -378,7 +378,7 @@ pub(super) unsafe fn set_pos(
         return return_code;
     }
     // A wire-reaching `SQLBulkOperations` leaves the block position undefined
-    // until the next fetch, cursor close, execute, or prepare (ADR 0040 decision 4).
+    // until the next fetch, cursor close, execute, or prepare (ADR 0040 decision 3).
     if stmt.bulk_position_undefined() {
         stmt.diags().set(
             SqlState::InvalidCursorPosition,
@@ -394,7 +394,7 @@ pub(super) unsafe fn set_pos(
     };
 
     // The ODBC 3.x backward-compatibility alias for SQLBulkOperations(SQL_ADD)
-    // is routed before the positioned-rowset checks (ADR 0040 decision 1).
+    // is routed before the positioned-rowset checks (ADR 0040 decision 3).
     if operation == SQL_ADD {
         // SAFETY: forwarded from the caller; bound ARD buffers and output
         // arrays are the application's ODBC contract.

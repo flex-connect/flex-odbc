@@ -47,9 +47,9 @@ Scope and method:
   `sdk/src/sidecar.rs`; link `proto/*.proto` and `.claude/rules/wire-*.md`
   rather than restating field rules.
 - **Threading and transport topology.** Record the runtime/channel ownership,
-  the one-request-in-flight-per-environment rule, the writer/reader split, and
-  the handle-registry lock and its release-before-I/O rule. Cite ADR 0001,
-  ADR 0002, and the code.
+  the one-request-in-flight-per-session rule (ADR 0002 as amended by ADR 0034
+  decision 2), the writer/reader split, and the handle-registry lock and its
+  release-before-I/O rule. Cite ADR 0001, ADR 0002, ADR 0034, and the code.
 - **Build and profile.** Record the workspace `[profile.release]` settings, the
   `panic = "unwind"` requirement of the FFI `catch_unwind` guard, the profile the
   benchmark runs under, and the mock `bench` / `bench-floor` modes. Read

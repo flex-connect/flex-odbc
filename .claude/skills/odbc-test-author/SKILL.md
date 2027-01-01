@@ -49,11 +49,13 @@ SQL that a replayed call carries — scenario step text and a query case's
   them. Do not unwrap or spell around them.
 - Spell a type in its ANSI/ODBC form, not the server's. `BOOLEAN` is the ANSI
   name for ODBC `SQL_BIT`, and `TIMESTAMP` for `SQL_TIMESTAMP`; `SQL_BIT` is an
-  ODBC type code, not a SQL type name. Where the capture server has no ANSI
-  spelling — SQL Server has no `BOOLEAN`, and its `TIMESTAMP` is `ROWVERSION`
-  (binary) — `{fn CONVERT(expr, SQL_BIT)}` unwraps to `CONVERT(expr, SQL_BIT)`;
-  use `CAST(expr AS BOOLEAN)` directly. `{ts '...'}` or `{fn CONVERT(expr,
-  SQL_TIMESTAMP)}` gives the timestamp form.
+  ODBC type code, not a SQL type name. `{ts '...'}` gives the timestamp form
+  (`TIMESTAMP '...'`). Where the capture server has no ANSI spelling — SQL
+  Server has no `BOOLEAN`, and its `TIMESTAMP` is `ROWVERSION` (binary) —
+  `{fn CONVERT(expr, SQL_BIT)}` unwraps to the non-ANSI `CONVERT(expr,
+  SQL_BIT)` (ADR 0043 decision 2), which is sidecar-owned; a boolean conversion
+  therefore has no portable capture form and is not captured (host unit test
+  plus mock-sidecar wire test, below).
 - A server type name is allowed only in capture-side setup/DDL (a table column
   cannot be declared with an escape) or where the server has no ANSI/ODBC
   spelling at all. Say why in the spec.

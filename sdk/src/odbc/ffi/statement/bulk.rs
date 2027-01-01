@@ -180,7 +180,7 @@ struct BulkJob<'a> {
 }
 
 /// `SQLBulkOperations`: add, update, delete, or fetch rows by bookmark, or
-/// perform the multirow `SQLSetPos` row operations (ADR 0040 decision 4).
+/// perform the multirow `SQLSetPos` row operations (ADR 0040 decisions 3 and 4).
 ///
 /// # Safety
 ///

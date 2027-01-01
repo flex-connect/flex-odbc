@@ -250,7 +250,7 @@ impl MockState {
                         },
                         // Advertised by default; `MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS`
                         // withholds it so the host's HYC00 gate stays testable
-                        // (ADR 0029 decision 9).
+                        // (ADR 0029 decision 7).
                         supports_parameter_arrays: parameter_arrays_advertised(),
                         // Advertised by default; `MOCK_SIDECAR_WITHHOLD_USER_NAME=1`
                         // withholds it so the host fallback stays testable
@@ -620,7 +620,7 @@ impl MockState {
                         Some(_) => {
                             // In transaction mode an incomplete transaction
                             // with autocommit OFF keeps the connection and its
-                            // attribute store intact (ADR 0036 decision 3). The
+                            // attribute store intact (ADR 0036 decision 5). The
                             // `hang-disconnect` fixture is a slow normal
                             // disconnect: it holds the reply and then applies
                             // this same contract.

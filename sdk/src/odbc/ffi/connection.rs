@@ -1095,7 +1095,7 @@ pub unsafe extern "system" fn SQLGetFunctions(
 }
 
 /// The observing `SQLDisconnect` path for a connection in manual-commit mode
-/// (ADR 0036 decision 3): a successful `SQL_AUTOCOMMIT_OFF` means the sidecar is
+/// (ADR 0036 decision 5): a successful `SQL_AUTOCOMMIT_OFF` means the sidecar is
 /// transaction-capable, so send `disconnect` on the connection-scoped request
 /// path and let an incomplete transaction's `25000` keep the connection open.
 fn disconnect_observing(
@@ -1222,7 +1222,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
 
                     // A connection in manual-commit mode observes the reply so
                     // an incomplete transaction's `25000` keeps the connection
-                    // open (ADR 0036 decision 3). Only a transaction-capable sidecar
+                    // open (ADR 0036 decision 5). Only a transaction-capable sidecar
                     // accepts `SQL_AUTOCOMMIT_OFF`, so the mirror is enough.
                     let observing =
                         dbc.attributes().autocommit() != AutocommitMirror::On && !dbc.is_poisoned();
@@ -1282,7 +1282,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
 
 /// Commit or roll back all active operations on a connection or environment.
 ///
-/// The host consults the sidecar's `SQL_TXN_CAPABLE` (ADR 0036 decision 1): with
+/// The host consults the sidecar's `SQL_TXN_CAPABLE` (ADR 0036 decisions 1 and 4): with
 /// autocommit ON or `SQL_TC_NONE` the call is a host-local no-op; with manual
 /// commit and a transaction-capable sidecar (1-4) the commit or rollback is
 /// forwarded. The validation order is pinned by the test spec: handle

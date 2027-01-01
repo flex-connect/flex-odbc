@@ -931,7 +931,7 @@ pub struct Statement {
     /// The ODBC 3.8 streamed-output parameter phase.
     streamed: Mutex<Option<StreamedState>>,
     /// Set after a wire-reaching `SQLBulkOperations` until the next fetch,
-    /// cursor close, execute, or prepare (ADR 0040 decision 4).
+    /// cursor close, execute, or prepare (ADR 0040 decision 3).
     bulk_position_undefined: AtomicBool,
     /// Whether an executed statement's cursor was closed, so a later
     /// `SQLBulkOperations` reports `24000` instead of `HY010` (ADR 0040 decision 3).
@@ -1479,7 +1479,7 @@ impl Statement {
     }
 
     /// Whether a wire-reaching bulk operation left the block position
-    /// undefined (ADR 0040 decision 4).
+    /// undefined (ADR 0040 decision 3).
     pub fn bulk_position_undefined(&self) -> bool {
         self.bulk_position_undefined.load(Ordering::Acquire)
     }
