@@ -1,4 +1,4 @@
-//! P10/P14 pin tests: the release baselines and the ADR 0016 §5 sentence.
+//! P10/P14 pin tests: the release baselines.
 
 #![allow(clippy::expect_used, clippy::panic)]
 
@@ -268,33 +268,5 @@ fn release_baselines_are_valid() {
     assert!(
         release_vs_debug.phases.is_empty(),
         "release vs debug compares no phases"
-    );
-}
-
-#[test]
-fn adr_0016_names_dll_and_local_separately() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("docs")
-        .join("adr")
-        .join("0016-performance-benchmarking.md");
-    let text = fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    // The ADR marks the two modes as inline code; match the sentence with the
-    // markdown ticks removed.
-    let plain = collapsed.replace('`', "");
-    assert!(
-        plain.contains("The gate runs --local and --target mock --dll <path> separately."),
-        "ADR 0016 §5 names --local and --target mock --dll separately"
-    );
-    assert!(
-        !text.contains("--dll --local"),
-        "ADR 0016 has no --dll --local"
-    );
-    assert!(
-        !text.contains("--local --dll"),
-        "ADR 0016 has no --local --dll"
     );
 }

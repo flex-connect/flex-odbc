@@ -595,29 +595,17 @@ function Get-TriageGatePlan([string[]]$Paths) {
         return [pscustomobject]@{ Kind = 'full'; TimeoutMinutes = 20; Command = $gateCommand }
     }
     # Mirror scripts/gate.ps1 Test-DocsOnly: docs/ and *.md outside the tooling
-    # and configuration directories (including CLAUDE.md), minus docs files that
-    # Rust tests read and any path under a Rust-surface directory.
+    # and configuration directories (including CLAUDE.md), minus any path under
+    # a Rust-surface directory.
     $docsOnly = $true
     $rustSurfacePrefixes = @(
         'sdk/', 'crates/', 'proto/', 'test-harness/',
         'samples/rust-sample/', 'test-data/', 'config/'
     )
     $rustDocs = @(
-        'docs/developer/sidecar-guide.md',
-        'docs/developer/grpc-deployment.md',
-        'docs/adr/0003-odbc-object-model.md',
-        'docs/adr/0005-dsn-setup-dialog.md',
-        'docs/adr/0007-grpc-transport.md',
-        'docs/adr/0007-grpc-transport-grill-notes.md',
-        'docs/adr/0023-server-sdk-router.md',
-        'docs/agent-changes/gitattributes-agent-dir-normalize.md',
-        'docs/deferred.md',
-        'docs/deferred/open.md',
-        'AGENTS.md',
-        'CONTRIBUTING.md'
     )
     foreach ($path in $paths) {
-        if ($rustDocs -contains $path -or $path -like 'docs/deferred/archive/*') {
+        if ($rustDocs -contains $path) {
             $docsOnly = $false
             break
         }
@@ -657,7 +645,7 @@ function Get-TriageGatePlan([string[]]$Paths) {
             continue
         }
         if ($path -like 'docs/*') {
-            if ($rustDocs -contains $path -or $path -like 'docs/deferred/archive/*') {
+            if ($rustDocs -contains $path) {
                 $scriptsOnly = $false
                 break
             }

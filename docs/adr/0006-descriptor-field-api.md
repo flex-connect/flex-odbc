@@ -3,6 +3,7 @@
 - **Status:** Accepted; `SQLGetDescField` (ANSI and wide), `SQLSetDescField`
   (ANSI and wide), `SQLGetDescRec` (ANSI and wide), `SQLSetDescRec`, and
   `SQLCopyDesc` are implemented.
+- **Implementation:** implemented — `sdk/src/odbc/descriptor/`, `sdk/src/odbc/ffi/statement/descriptor.rs`
 - **Date:** 2026-12-05
 - **Deciders:** project owner (delegated to the task architect for queue task
   `5-sql-get-desc-field`)

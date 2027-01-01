@@ -34,9 +34,6 @@ const BINARY_PATTERNS: [&str; 19] = [
     "*.bin",
 ];
 
-const DRAFT_PATH: &str = "docs/agent-changes/gitattributes-agent-dir-normalize.md";
-const DEFERRED_ID: &str = "DEF-2026-12-18-gitattributes-normalize";
-
 fn repo_root() -> PathBuf {
     match PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent() {
         Some(parent) => parent.to_path_buf(),
@@ -93,17 +90,6 @@ fn has_text_rule(rules: &[Rule], pattern: &str) -> bool {
                 .iter()
                 .any(|attr| attr == "text" || attr == "text=auto")
     })
-}
-
-fn entry_section<'a>(text: &'a str, id: &str) -> Option<&'a str> {
-    let marker = format!("### {id}");
-    let start = text.find(&marker)?;
-    let rest = &text[start..];
-    let end = rest[marker.len()..]
-        .find("\n### ")
-        .map(|offset| marker.len() + offset)
-        .unwrap_or(rest.len());
-    Some(&rest[..end])
 }
 
 #[test]
@@ -192,80 +178,6 @@ fn tracked_text_files_outside_agent_dir_are_lf() {
     assert!(
         failures.is_empty(),
         "tracked text files outside .claude/ are not LF:\n{}",
-        failures.join("\n")
-    );
-}
-
-#[test]
-fn operator_draft_covers_agent_directory() {
-    let root = repo_root();
-    let path = root.join(DRAFT_PATH);
-    let text = match read_normalized(&path) {
-        Ok(text) => text,
-        Err(error) => panic!("{error}"),
-    };
-    let mut failures = Vec::new();
-    if !text.contains("git add --renormalize .claude") {
-        failures.push("missing exact `git add --renormalize .claude` command".to_string());
-    }
-    if !text.contains("git checkout -- .claude") {
-        failures.push("missing `git checkout -- .claude` working-tree rewrite".to_string());
-    }
-    if !text.contains(".claude/") {
-        failures.push("missing `.claude/` path".to_string());
-    }
-    if !text.contains("18") {
-        failures.push("missing the 18-file count".to_string());
-    }
-    assert!(
-        failures.is_empty(),
-        "operator draft:\n{}",
-        failures.join("\n")
-    );
-}
-
-#[test]
-fn deferred_entry_points_to_operator_draft() {
-    let root = repo_root();
-    let mut failures = Vec::new();
-
-    let open_path = root.join("docs/deferred/open.md");
-    match read_normalized(&open_path) {
-        Ok(text) => {
-            if entry_section(&text, DEFERRED_ID).is_some() {
-                failures.push(format!(
-                    "docs/deferred/open.md: `{DEFERRED_ID}` is resolved and must not stay open"
-                ));
-            }
-        }
-        Err(error) => failures.push(error),
-    }
-
-    let archive_path = root.join("docs/deferred/archive/2026-12.md");
-    match read_normalized(&archive_path) {
-        Ok(text) => match entry_section(&text, DEFERRED_ID) {
-            Some(section) => {
-                if !section.lines().next().unwrap_or("").contains("resolved") {
-                    failures.push(format!(
-                        "docs/deferred/archive/2026-12.md: `{DEFERRED_ID}` must be resolved"
-                    ));
-                }
-                if !section.contains(DRAFT_PATH) {
-                    failures.push(format!(
-                        "docs/deferred/archive/2026-12.md: `{DEFERRED_ID}` must point to `{DRAFT_PATH}`"
-                    ));
-                }
-            }
-            None => failures.push(format!(
-                "docs/deferred/archive/2026-12.md: missing `{DEFERRED_ID}` entry"
-            )),
-        },
-        Err(error) => failures.push(error),
-    }
-
-    assert!(
-        failures.is_empty(),
-        "deferred entry:\n{}",
         failures.join("\n")
     );
 }

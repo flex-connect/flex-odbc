@@ -2106,51 +2106,9 @@ fn environment_holds_seams_and_connect_uses_them() {
 }
 
 #[test]
-fn repo_hygiene_docs_and_gitattributes() {
+fn repo_hygiene_gitattributes() {
     let root = repo_root();
     let mut failures = Vec::new();
-
-    let agents_path = root.join("AGENTS.md");
-    match read_normalized(&agents_path) {
-        Ok(text) => {
-            if !text.contains("CLAUDE.md") {
-                failures.push("AGENTS.md must point to CLAUDE.md".to_string());
-            }
-            let lines = text.lines().count();
-            if lines > 20 {
-                failures.push(format!(
-                    "AGENTS.md must be a short pointer (found {lines} lines, expected at most 20)"
-                ));
-            }
-        }
-        Err(error) => failures.push(error),
-    }
-
-    let contributing_path = root.join("CONTRIBUTING.md");
-    match read_normalized(&contributing_path) {
-        Ok(text) => {
-            let lower = text.to_lowercase();
-            if !lower.contains("pwsh") {
-                failures.push("CONTRIBUTING.md must mention PowerShell 7 (`pwsh`)".to_string());
-            }
-            if !lower.contains("gate.ps1") {
-                failures.push("CONTRIBUTING.md must mention `gate.ps1`".to_string());
-            }
-            if !lower.contains("worktree") || !lower.contains(".worktrees") {
-                failures.push(
-                    "CONTRIBUTING.md must describe the worktree rule (`.worktrees/lane<N>`)"
-                        .to_string(),
-                );
-            }
-            if lower.contains("cargo test --workspace") {
-                failures.push(
-                    "CONTRIBUTING.md must not use the bash-style `cargo test --workspace` flow"
-                        .to_string(),
-                );
-            }
-        }
-        Err(error) => failures.push(error),
-    }
 
     let gitattributes_path = root.join(".gitattributes");
     match read_normalized(&gitattributes_path) {

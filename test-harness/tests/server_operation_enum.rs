@@ -763,21 +763,6 @@ fn c_like_string_literals(source: &str) -> Vec<String> {
     out
 }
 
-fn markdown_section<'a>(text: &'a str, heading_prefix: &str) -> Option<&'a str> {
-    let start = text.find(heading_prefix)?;
-    let after_start = &text[start..];
-    let body_start = match after_start.find('\n') {
-        Some(offset) => start + offset + 1,
-        None => text.len(),
-    };
-    let tail = &text[body_start..];
-    let end = match tail.find("\n### ") {
-        Some(offset) => body_start + offset,
-        None => text.len(),
-    };
-    Some(&text[start..end])
-}
-
 #[test]
 fn operation_enum_is_generated_from_the_request_oneof() {
     let root = repo_root();
@@ -1209,78 +1194,6 @@ fn java_dispatcher_is_exhaustive() {
     assert!(
         failures.is_empty(),
         "Java dispatcher:\n{}",
-        failures.join("\n")
-    );
-}
-
-#[test]
-fn adr_0007_section_4a_records_the_operation_enum() {
-    let root = repo_root();
-    let mut failures = Vec::new();
-
-    let adr_path = root.join("docs/adr/0007-grpc-transport.md");
-    match read_normalized(&adr_path) {
-        Ok(text) => {
-            let section = match markdown_section(&text, "### 4a.") {
-                Some(section) => section,
-                None => {
-                    failures
-                        .push("docs/adr/0007-grpc-transport.md: section 4a not found".to_string());
-                    ""
-                }
-            };
-            if !contains_identifier(section, "Operation") {
-                failures.push(
-                    "docs/adr/0007-grpc-transport.md §4a must mention the generated `Operation` enum"
-                        .to_string(),
-                );
-            }
-            let lower = section.to_ascii_lowercase();
-            if !lower.contains("generated") {
-                failures.push(
-                    "docs/adr/0007-grpc-transport.md §4a must record that the classification is generated from the proto oneof"
-                        .to_string(),
-                );
-            }
-            if !lower.contains("exhaustive") {
-                failures.push(
-                    "docs/adr/0007-grpc-transport.md §4a must record the exhaustive classification"
-                        .to_string(),
-                );
-            }
-            if section.contains("operation name (the frozen") {
-                failures.push(
-                    "docs/adr/0007-grpc-transport.md §4a must no longer describe the request context as carrying a string operation name"
-                        .to_string(),
-                );
-            }
-            if !section.contains("C#") || !section.contains("Java") {
-                failures.push(
-                    "docs/adr/0007-grpc-transport.md §4a must record that the C# and Java dispatchers are exhaustive"
-                        .to_string(),
-                );
-            }
-            if !section.contains("Amendment") {
-                failures.push(
-                    "docs/adr/0007-grpc-transport.md §4a must record the amendment inline"
-                        .to_string(),
-                );
-            }
-        }
-        Err(error) => failures.push(error),
-    }
-
-    let grill_notes = root.join("docs/adr/0007-grpc-transport-grill-notes.md");
-    if grill_notes.exists() {
-        failures.push(
-            "docs/adr/0007-grpc-transport-grill-notes.md must not be created; ADR 0007 is grandfathered"
-                .to_string(),
-        );
-    }
-
-    assert!(
-        failures.is_empty(),
-        "ADR 0007 §4a:\n{}",
         failures.join("\n")
     );
 }

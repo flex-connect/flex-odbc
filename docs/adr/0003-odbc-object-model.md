@@ -4,6 +4,7 @@
   Phase 1 metadata functions, column-wise `SQLBindCol`, row-wise/array binding,
   and the descriptor field API are implemented. Searched-DML row counts use
   `OperationResponse.affected_rows`.
+- **Implementation:** implemented — `sdk/src/odbc/handles/`, `sdk/src/odbc/descriptor/`
 - **Date:** 2026-12-02
 - **Deciders:** project owner
 - **Related:** ADR 0001 (sidecar lifecycle and envelope), ADR 0002 (IPC

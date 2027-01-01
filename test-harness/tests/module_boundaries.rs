@@ -1597,17 +1597,6 @@ fn platform_module_is_split_by_responsibility() {
         Err(error) => failures.push(error),
     }
 
-    for doc in ["CLAUDE.md", "docs/adr/0005-dsn-setup-dialog.md"] {
-        match read_normalized(&root.join(doc)) {
-            Ok(text) => {
-                if !text.contains("sdk/src/platform.rs") {
-                    failures.push(format!("{doc} must still contain `sdk/src/platform.rs`"));
-                }
-            }
-            Err(error) => failures.push(error),
-        }
-    }
-
     assert!(
         failures.is_empty(),
         "platform split:\n{}",

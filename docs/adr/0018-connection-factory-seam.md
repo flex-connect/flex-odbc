@@ -5,6 +5,7 @@
   state (2026-12-14):** the Java sample ships H2 only; `H2Backend` implements
   the seam and the package-private `WireBackend` carries its wire layer, with
   JDBC confined to `H2Backend`.
+- **Implementation:** implemented — `samples/java-sample/src/main/java/dev/flexconnect/odbc/backend/H2Backend.java`
 - **Date:** 2026-12-13
 - **Deciders:** project owner (direction), task architect
 - **Wire impact:** none. The seam is sample-owned code: it changes neither

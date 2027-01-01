@@ -1,6 +1,5 @@
 id,kind,state,track,priority,effort,date,title,task,pr,plan,updated
 FL3,issue,open,flaky-tests,medium,S,2026-12-31,Flaky cancel_during_exec_direct times out waiting for the mock to report request exec_direct,,,,2026-12-31
-W43,issue,open,workflow,medium,M,2026-12-31,doc-consistency assertions live in the Rust test tier and read agent/developer markdown as test data,,,,2026-12-31
 G5-11,grooming,open,ffi,low,L,2026-12-27,"unaligned app-pointer UB in diagnostics, descriptor, fetch, exec, and strings writes",,,PT-18,2026-12-27
 G5-5,grooming,open,ffi,low,M,2026-12-27,`AssertUnwindSafe` and poison-recovering locks unchanged (hardening),,,PT-26,2026-12-27
 S1,issue,open,security,low,L,2026-12-27,Dismissed alerts #6 and #26 fall outside every approved-false-positive class; the current classifier would refuse both,,,PT-21,2026-12-27
@@ -33,6 +32,7 @@ S10,issue,resolved,security,high,S,2026-12-27,"A gRPC `DeadlineExceeded` maps to
 W23,issue,resolved,workflow,high,L,2026-12-27,workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift,,#1076,"PT-06, PT-21",2026-12-31
 CI4,issue,resolved,ci,medium,S,2026-12-31,gate.ps1 never runs check-fixture-freeze.ps1,CI1,#1187,,2026-12-31
 CI5,issue,resolved,ci,medium,S,2026-12-31,Four CI jobs lack timeout-minutes,CI1,#1187,,2026-12-31
+W43,issue,resolved,workflow,medium,M,2026-12-31,doc-consistency assertions live in the Rust test tier and read agent/developer markdown as test data,,,,2026-12-31
 W40,issue,resolved,workflow,medium,S,2026-12-30,queue-monitor wakes every 60 seconds and re-reads refill-strategy.md on every refill pass; backlog-dashboard wrapper cannot choose its bind host,,,,2026-12-30
 W41,issue,resolved,workflow,medium,M,2026-12-30,delivery crash on an unpushed branch and triage workflow traps block a reviewed task,,,,2026-12-30
 W42,issue,resolved,workflow,medium,S,2026-12-30,reviewed checkpoint accepted without the implemented checkpoint,,,,2026-12-30

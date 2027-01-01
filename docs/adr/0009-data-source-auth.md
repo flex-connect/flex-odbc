@@ -23,6 +23,7 @@
   the 2026-12-24 OOB fix (PR #987, commit `e74447dc`) and is not reopened. The
   remaining v1 limits are listed under [Implementation status](#implementation-status)
   and in [docs/deferred.md](../deferred.md).
+- **Implementation:** implemented — `sdk/src/odbc/auth.rs`, `sdk/src/oauth/`
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
   `8-auth-adr`)

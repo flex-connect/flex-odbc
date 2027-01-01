@@ -99,25 +99,11 @@ function Get-ChangedPathsSinceTree {
 # not a docs-only skip. Keep in sync with the ci.yml changes job
 # rust_read_docs array and Get-TriageGatePlan in scripts/queue-runner/triage.ps1.
 function Get-RustSurfaceDocs {
-    return @(
-        'docs/developer/sidecar-guide.md',
-        'docs/developer/grpc-deployment.md',
-        'docs/adr/0003-odbc-object-model.md',
-        'docs/adr/0005-dsn-setup-dialog.md',
-        'docs/adr/0007-grpc-transport.md',
-        'docs/adr/0007-grpc-transport-grill-notes.md',
-        'docs/adr/0023-server-sdk-router.md',
-        'docs/agent-changes/gitattributes-agent-dir-normalize.md',
-        'docs/deferred.md',
-        'docs/deferred/open.md',
-        'AGENTS.md',
-        'CONTRIBUTING.md'
-    )
+    return @()
 }
 
 function Test-RustSurfaceDoc([string]$Normalized) {
-    if (@(Get-RustSurfaceDocs) -contains $Normalized) { return $true }
-    return [bool]($Normalized -like 'docs/deferred/archive/*')
+    return [bool](@(Get-RustSurfaceDocs) -contains $Normalized)
 }
 
 function Test-DocsOnly {
@@ -483,6 +469,8 @@ function Get-ScriptSelfTestPlan {
         [pscustomobject]@{ Script = 'scripts/check-docs-export-surface.ps1'; Switch = '-SelfTest' },
         [pscustomobject]@{ Script = 'scripts/check-rs-line-budget.ps1'; Switch = '-SelfTest' },
         [pscustomobject]@{ Script = 'scripts/check-secrets.ps1'; Switch = '-SelfTest' },
+        [pscustomobject]@{ Script = 'scripts/check-doc-consistency.ps1'; Switch = '-SelfTest' },
+        [pscustomobject]@{ Script = 'scripts/check-adr-status.ps1'; Switch = '-SelfTest' },
         [pscustomobject]@{ Script = 'tools/backlog-dashboard/backlog_scan.py'; Switch = '--self-test' },
         [pscustomobject]@{ Script = 'tools/backlog-dashboard/server.py'; Switch = '--self-test' }
     )
@@ -619,6 +607,26 @@ function Get-DocsCheckPlan {
                     Script         = 'scripts/check-fixture-freeze.ps1'
                     Args           = @('-PrBase', $MergeBase)
                     FailureMessage = 'a frozen fixture path was edited without a Fixture-Revision trailer'
+                })
+        }
+        [pscustomobject]@{
+            Name        = 'doc-consistency'
+            Label       = 'Checking doc consistency...'
+            Extra       = ''
+            Invocations = @([pscustomobject]@{
+                    Script         = 'scripts/check-doc-consistency.ps1'
+                    Args           = @()
+                    FailureMessage = 'documentation assertions drifted from the code'
+                })
+        }
+        [pscustomobject]@{
+            Name        = 'adr-status'
+            Label       = 'Checking ADR status headers...'
+            Extra       = ''
+            Invocations = @([pscustomobject]@{
+                    Script         = 'scripts/check-adr-status.ps1'
+                    Args           = @()
+                    FailureMessage = 'an ADR Status or Implementation header is invalid'
                 })
         }
     )
@@ -830,7 +838,7 @@ function Invoke-GateSelfTests {
             }
             if ($trim) { $entries += $trim }
         }
-        return $entries
+        return ,$entries
     }
 
     function Get-CiRustReadDocs([string]$ChangesBlock) {
@@ -846,13 +854,15 @@ function Invoke-GateSelfTests {
             if ($lines[$j] -match '^\s*\)\s*$') { break }
             $body += $lines[$j]
         }
-        return @(Get-QuotedArrayEntries ($body -join "`n"))
+        $docs = Get-QuotedArrayEntries ($body -join "`n")
+        return ,$docs
     }
 
     function Get-TriageRustDocs([string]$TriageText) {
         $m = [regex]::Match($TriageText, '(?ms)\$rustDocs\s*=\s*@\((.*?)\)')
         if (-not $m.Success) { return $null }
-        return @(Get-QuotedArrayEntries $m.Groups[1].Value)
+        $docs = Get-QuotedArrayEntries $m.Groups[1].Value
+        return ,$docs
     }
 
     function Test-DocsCheckInvocation([string]$CheckName, [string]$Script) {

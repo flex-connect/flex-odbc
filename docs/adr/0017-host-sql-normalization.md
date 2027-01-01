@@ -4,6 +4,7 @@
   (2026-12-13, stage 2 executed); amended (2026-12-13, interim host rejection of
   recognized T-SQL); amended (2026-12-15, interim rejection removed and §2
   pass-through restored)
+- **Implementation:** implemented — `sdk/src/odbc/sql_normalize/`
 - **Date:** 2026-12-12
 - **Deciders:** project owner (direction), task architect
 - **Wire impact:** `HelloResponse` field 12 (the former

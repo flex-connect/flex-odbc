@@ -1,6 +1,7 @@
 # 0026 — Additive sidecar type-info request and capability bit
 
 - **Status:** Proposed
+- **Implementation:** implemented — `sdk/src/odbc/ffi/statement/catalog.rs`, `crates/flex-odbc-server/src/capability.rs`
 - **Date:** 2026-12-20
 - **Deciders:** project owner (direction and sign-off), task architect (design)
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 (per-environment

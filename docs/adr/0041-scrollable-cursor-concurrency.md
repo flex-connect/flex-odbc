@@ -1,6 +1,7 @@
 # 0041 — Scrollable cursor concurrency: keyset-driven, dynamic, and mixed cursors, row identity/version, and updatable-cursor simulation
 
 - **Status:** Proposed
+- **Implementation:** not implemented — keyset-driven, dynamic, and mixed cursors are not implemented; design only
 - **Date:** 2026-12-23
 - **Deciders:** project owner (direction and sign-off), task architect (design)
 - **Grill:** required — [notes](0041-scrollable-cursor-concurrency-grill-notes.md)

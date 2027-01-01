@@ -4,6 +4,7 @@
   direction, returned values, host materialization, substitution in the mock
   and the three CSV samples, and data-at-execution input parameters
   (host-side chunk assembly, no wire change) implemented
+- **Implementation:** implemented — `sdk/src/odbc/parameters.rs`, `sdk/src/odbc/ffi/statement/exec.rs`
 - **Date:** 2026-12-03 (output parameters extended 2026-12-11)
 - **Deciders:** project owner
 - **Related:** ADR 0003 (query pipeline; parameter markers deferred there),

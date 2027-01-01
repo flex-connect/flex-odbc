@@ -1,6 +1,7 @@
 # ADR 0014: File DSNs, SAVEFILE, and save-password
 
 - **Status:** Accepted (2026-12-11)
+- **Implementation:** implemented — `sdk/src/odbc/auth/echo.rs`, `sdk/src/oauth/protected_store.rs`
 - **Date:** 2026-12-11
 - **Deciders:** project owner (delegated to the task architect for queue task
   `6-filedsn-savepassword-adr`)

@@ -12,6 +12,7 @@
   records the `CREATE_NO_WINDOW` spawn contract in decisions 3 and 6). The decisions below
   are the architect's recommended resolution, and the code, configuration, and
   documentation changes landed with those tasks.
+- **Implementation:** implemented — `sdk/src/launcher.rs`, `sdk/src/config.rs`
 - **Date:** 2026-12-15
 - **Deciders:** project owner (direction), task architect (design)
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 §2 and §5
