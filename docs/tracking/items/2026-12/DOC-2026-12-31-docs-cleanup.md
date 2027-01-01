@@ -1,0 +1,30 @@
+---
+id: DOC-2026-12-31-docs-cleanup
+kind: issue
+state: doing
+status_text: open (2026-12-31, docs cleanup campaign)
+title: docs/ cleanup campaign: archive roadmap and deferred, consolidate top-level docs, link Rust to specific ADRs
+date: 2026-12-31
+track: docs
+priority: medium
+effort: L
+rationale: docs/ still carries roadmap-era and pre-tracking files, duplicate top-level stubs, audit temp snapshots, and stale cross-references that slow navigation and contradict the tracking store.
+evidence: `docs/roadmap.md`, `docs/deferred.md`, `docs/architecture/`, `docs/README.md`, `.local/plans/2026-12-31-docs-cleanup-plan.md`
+action: Execute the docs cleanup plan step by step as out-of-band PRs: tracking/deferred paths, roadmap archive, architecture/audits, top-level stubs, agent-changes, test-specs, ADR/Rust linkage, and content fixes.
+source: operator note (2026-12-31)
+updated: 2026-12-31
+---
+
+- Function: docs
+- Found by: operator, while surveying docs/ for cleanup
+- Observed: `docs/roadmap.md` is roadmap-era; `docs/deferred/` and
+  `docs/deferred.md` are superseded by `docs/tracking/items/` and
+  `docs/tracking/items.csv`; seven top-level `docs/*.md` files are 3-line
+  redirect stubs; `docs/architecture/` holds git-ignored audit snapshots; ADRs
+  and Rust code reference broad docs instead of specific ADRs.
+- Expected: one target layout (`docs/README.md` plus `developer/`, `adr/`,
+  `tracking/`, `audits/`, `archive/`), with references pointing at the
+  canonical store and specific ADRs.
+- Needed: execute the plan in `.local/plans/2026-12-31-docs-cleanup-plan.md`
+  one step per PR, with two research agents, one coder, and two reviewers per
+  step.

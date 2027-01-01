@@ -22,14 +22,14 @@ Inputs:
 
 Scope and method:
 - For every non-terminal DEF item in `docs/tracking/items/`, record: id, title,
-  state, age, `- Function:` / `- Task:` / `- PR:` / `- Detail:` fields, the
+  state, age, `- Function:` / `- Task:` / `- PR:` fields, the
   item's state and body summary, the linked queue tasks and their status, and
   the code paths the item names (file:line where the behavior lives).
-- For every mechanical scan finding (stale link, duplicate id, stale Detail
-  anchor, roadmap drift, open task naming a resolved DEF, candidate link),
-  record the finding and the files involved.
-- Check the store for drift: duplicate ids, Detail anchors that do not
-  resolve, and non-terminal items whose state disagrees with `status_text`.
+- For every mechanical scan finding (stale link, duplicate id, roadmap drift,
+  open task naming a resolved DEF, candidate link), record the finding and the
+  files involved.
+- Check the store for drift: duplicate ids and non-terminal items whose state
+  disagrees with `status_text`.
 - Check `docs/roadmap.md` ledger rows against the branches and merged state.
 - Build the document incrementally: Write the first section, then append with
   Edit after each area. Never hold the whole repository in context.

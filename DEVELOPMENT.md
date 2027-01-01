@@ -884,7 +884,7 @@ Documentation-only pull requests skip the heavy jobs. The always-running
 `changes` job diffs the base against `HEAD` on `pull_request` and `before`
 against `sha` on `push` to `main`, and sets `docs_only` only when every changed
 path is under `docs/` or ends in `.md`. Rust-read docs (the
-`Get-RustSurfaceDocs` list), and paths under
+`Get-RustSurfaceDocs` list) and paths under
 `.claude/`, `config/`, `scripts/`, and `.github/` always count as code even
 when they hold markdown;
 an all-zero `before`, a diff that cannot be computed, and any other path also

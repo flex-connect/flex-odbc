@@ -27,8 +27,7 @@ do now", not "what does the backlog say". Cover at least:
 - resolved by a later change: the behavior changed since the item was filed
   (cite the commit or PR);
 - still real: the gap reproduces in the current tree (cite file:line);
-- stale or duplicate: the item is superseded, duplicated, or its Detail anchor
-  is wrong;
+- stale or duplicate: the item is superseded or duplicated;
 - mechanical drift: roadmap rows, tracking item fields, and queue links that
   disagree.
 

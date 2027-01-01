@@ -1,9 +1,9 @@
 # Specification-precedence audit: capture-over-reference decisions
 
 > **Note (2026-12-31):** this is a dated audit. `docs/deferred.md:NNNN` line
-> references point to the pre-archive file, now `docs/archive/deferred.md`
-> (line numbers shifted by the archive banner). The canonical store is
-> `docs/tracking/items/`.
+> references point to the pre-split monolithic file and are historical; that
+> file is archived under `docs/archive/deferred/` and the line numbers are not
+> preserved. The canonical store is `docs/tracking/items/`.
 
 - **Status:** inventory complete; three follow-up fixes are queued as
   `7-spec-fix-*`, two more are proposed below, and the ambiguous items are

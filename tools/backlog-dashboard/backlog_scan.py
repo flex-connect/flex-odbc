@@ -596,14 +596,6 @@ def scan_backlog(
                 item["title"],
                 f"The item status is '{archive_state}' but it is still non-terminal.",
             )
-        if archive_state is None:
-            add(
-                "missing-archive",
-                "warning",
-                item["id"],
-                item["title"],
-                "The open item has no entry in docs/tracking/items/.",
-            )
         detail = item.get("detail_written")
         if detail is None:
             detail = (item["fields"].get("detail") or "").strip().strip("`").strip()

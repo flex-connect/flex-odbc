@@ -1,6 +1,6 @@
 # Tracking
 
-One canonical item store, generated views, and transient inlets.
+One canonical item store, a generated view, and transient inlets.
 
 ## Model
 
@@ -47,7 +47,7 @@ rationale: one line
 evidence: `path:line`, ...
 action: what to do, or the trigger that reopens the decision
 summary: one-line condensed Needed for the item
-source: docs/tracking/items/2026-12/DEF-2026-12-01-example.md
+source: operator note
 updated: 2026-12-27
 ---
 
@@ -106,14 +106,14 @@ highest priority among the parent and its children.
 ## Workflow
 
 1. Edit or add an item under `docs/tracking/items/<YYYY-MM>/`.
-2. Run `.\scripts\update-tracking.ps1` to regenerate the views.
+2. Run `.\scripts\update-tracking.ps1` to regenerate the view.
 3. Run `.\scripts\check-tracking.ps1` (or `-SkipQueue` without a local queue).
-4. Commit the item and the regenerated views together.
+4. Commit the item and the regenerated view together.
 
 Close an item in the same PR that completes its linked task: set `state` to
 `resolved` or `wontfix`, update `status_text` (for example
 `resolved (2026-12-27, task <id>)`), add a `- Resolved (...)` bullet to the
-body, and regenerate the views. A grouped task closes its parent item and every
+body, and regenerate the view. A grouped task closes its parent item and every
 item in its `closes` array. The queue runner records the `- PR: #NNNN` link
 (and `PR #NNNN` in `status_text`) in the closed items after it opens the PR,
 because the PR number does not exist when the architect closes the items.

@@ -222,7 +222,8 @@ function Test-Identifier {
 function Test-DeferredEntry {
     param([string]$Root, [string]$Id, [string]$BodyMustContain)
 
-    $itemRel = "docs/tracking/items/2026-12/$Id.md"
+    $month = $Id.Substring(4, 7)
+    $itemRel = "docs/tracking/items/$month/$Id.md"
     $item = Read-RepoText -Root $Root -Relative $itemRel
     if ($null -eq $item) { return }
     $lines = Get-TextLines $item
@@ -761,6 +762,20 @@ function Invoke-SelfTest {
         ) -join "`n"
         $result = Invoke-Check (New-CaseRepo $files)
         Assert-Case 'deferred-item-resolved' ($result.Code -eq 1 -and $result.Output -match 'must contain `Resolved:`') $result.Output
+
+        $files = New-CleanFiles
+        $files['docs/tracking/items/2026-12/DEF-2026-12-18-server-sdk-router-adr.md'] = "No frontmatter."
+        $result = Invoke-Check (New-CaseRepo $files)
+        Assert-Case 'deferred-item-no-frontmatter' ($result.Code -eq 1 -and $result.Output -match 'entry DEF-2026-12-18-server-sdk-router-adr has no frontmatter') $result.Output
+
+        $files = New-CleanFiles
+        $files['docs/tracking/items/2026-12/DEF-2026-12-18-server-sdk-router-adr.md'] = @(
+            '---',
+            'id: DEF-2026-12-18-server-sdk-router-adr',
+            'state: resolved'
+        ) -join "`n"
+        $result = Invoke-Check (New-CaseRepo $files)
+        Assert-Case 'deferred-item-no-closing-delimiter' ($result.Code -eq 1 -and $result.Output -match 'entry DEF-2026-12-18-server-sdk-router-adr has no closing frontmatter delimiter') $result.Output
 
         $files = New-CleanFiles
         $files['AGENTS.md'] = "No pointer."

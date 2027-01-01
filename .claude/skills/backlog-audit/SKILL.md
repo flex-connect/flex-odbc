@@ -12,8 +12,7 @@ it is what turns two generated snapshots into verdicts on the canonical items.
 The deterministic scan (`tools/backlog-dashboard/backlog_scan.py`) runs before
 stage 1 and writes `.local/queue/backlog-scan.json`. Read it first: it lists
 every open DEF, its linked tasks, and mechanical findings (stale links,
-duplicate ids, stale Detail anchors, roadmap drift). The scan is evidence, not
-a verdict.
+duplicate ids, roadmap drift). The scan is evidence, not a verdict.
 
 The canonical store is `docs/tracking/items/<YYYY-MM>/<id>.md`; the model and field
 reference are in `docs/tracking/README.md`. `docs/tracking/items.csv` is the
@@ -89,8 +88,8 @@ yourself (this is architect work, not an agent output).
      `- Needed:` is longer.
    - `updated`: the audit date.
    - Keep the body's `- Task:` and `- PR:` bullets; they are the durable links.
-   - New grooming findings (stale roadmap row, duplicate id, stale Detail
-     anchor, queue hygiene, and so on) become new
+   - New grooming findings (stale roadmap row, duplicate id, queue hygiene,
+     and so on) become new
      `G<n>` items with `kind: grooming`, the next unused id, and a body with
      `- Evidence:` and `- Smallest action:`.
    - Do not put `|` inside a frontmatter value.
@@ -101,8 +100,8 @@ yourself (this is architect work, not an agent output).
    - actionable `open`: add the task with `scripts/queue-control.ps1 -AddTask`
      (add-only, under `.local/audit-queue/`), then add or update the item's
      `- Task: <id>` bullet to match.
-   - `G` findings: fix the roadmap row or Detail anchor when the fix is
-     mechanical and inside the write surface; otherwise record the action.
+   - `G` findings: fix the roadmap row when the fix is mechanical and inside
+     the write surface; otherwise record the action.
    - Run `.\scripts\update-tracking.ps1` to regenerate `docs/tracking/items.csv`.
 7. Commit the item edits and the regenerated views on the current audit branch,
    with a message naming the round and the counts; do not push. When run

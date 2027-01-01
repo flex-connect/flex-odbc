@@ -244,13 +244,18 @@ if ($LASTEXITCODE -ne 0) {
     throw ("{0} audit lost a prior finding; the deliverable was restored. Log: {1}" -f $auditKind, $script:LogPath)
 }
 
-$postStatus = @(& git -C $script:RepoRoot status --porcelain)
+$postStatus = @(& git -C $script:RepoRoot status --porcelain -uall)
 if ($auditKind -eq 'performance') {
-    # The performance audit may change only the cumulative ledger. A baseline,
-    # code, or configuration edit is a failure, not something to commit.
+    # The performance audit may change only the cumulative ledger and the
+    # tracking items it files. A baseline, code, or configuration edit is a
+    # failure, not something to commit.
     $allowed = @(($deliverable -replace '\\', '/'))
     $unexpected = @($postStatus | ForEach-Object { $_.Substring(3).Trim('"') } |
-        Where-Object { $_ -and $_ -notin $allowed })
+        Where-Object {
+            $_ -and $_ -notin $allowed -and
+            $_ -ne 'docs/tracking/items.csv' -and
+            $_ -notmatch '^docs/tracking/items/[^/]+/[^/]+\.md$'
+        })
     if ($unexpected.Count -gt 0) {
         Restore-Deliverable
         throw ("performance audit changed unexpected path(s): {0}. Nothing was committed. Log: {1}" -f ($unexpected -join ', '), $script:LogPath)

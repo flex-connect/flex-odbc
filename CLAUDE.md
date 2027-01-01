@@ -178,9 +178,8 @@ Guardrails:
   run `cargo`, `dotnet`, `mvn` through PowerShell.
 - Never `Read` a file over ~300 lines whole; search first, then `Read` with
   offset/limit. Never read `docs/archive/deferred/`,
-  `test-data/expected/function-baselines.json` (~4.85 MB),
-  `.local/queue/tasks.json` (~3.26 MB), or `docs/queue-lanes.md` (~88 KB)
-  whole.
+  `docs/tracking/items.csv`, `test-data/expected/function-baselines.json`,
+  `.local/queue/tasks.json`, or `docs/queue-lanes.md` whole.
 - Rust edition 2024; follow ODBC names (drop the `SQL` prefix); `cargo fmt` and
   `cargo clippy --workspace --all-targets -- -D warnings` must pass.
 - Place host code by object and domain (ADR 0003); tests stay flat and

@@ -6,7 +6,7 @@ Run the on-demand backlog audit with a cumulative-ledger guard.
 Runs the deterministic backlog scan, then one `claude -p` process that invokes
 the backlog-audit skill (backlog-cartographer, backlog-evaluator, and the
 architect reconciliation). The audit compares the tracking item store,
-generated views, roadmap, and queue against the current code, design, and git
+generated view, roadmap, and queue against the current code, design, and git
 history, and writes a verdict (Priority, Effort, rationale, evidence, and
 action) onto every non-terminal item in `docs/tracking/items/`.
 
@@ -330,8 +330,8 @@ if ($LASTEXITCODE -ne 0) {
     throw ("backlog audit broke a tracking invariant; the write surface was restored. Log: {0}" -f $logPath)
 }
 
-# 4. Write-surface allowlist: only the item store, generated views, index, and
-# roadmap may change.
+# 4. Write-surface allowlist: only the item store, generated view, and roadmap
+# may change.
 $allowed = @(
     'docs/tracking/items.csv',
     'docs/roadmap.md'
