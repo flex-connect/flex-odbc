@@ -244,7 +244,7 @@ internal static partial class Scenarios
         new("close_cursor_after_disconnect", 2, "flex", "portable", context =>
         {
             (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
-            // D1: SQLDisconnect invalidates the connection's live statements.
+            // ADR 0045 D1: SQLDisconnect invalidates the connection's live statements.
             context.Disconnect(dbc);
             context.CloseCursor(stmt, ["return", "sql_state"]);
         }),
@@ -588,7 +588,7 @@ internal static partial class Scenarios
         }),
         new("get_cursor_name_after_disconnect", 5, "flex", "portable", context =>
         {
-            // D1: SQLDisconnect invalidates the connection's live statements.
+            // ADR 0045 D1: SQLDisconnect invalidates the connection's live statements.
             (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
             context.SetCursorName(stmt, "disconnect_name");
             context.Disconnect(dbc);
@@ -950,7 +950,7 @@ internal static partial class Scenarios
         }),
         new("get_cursor_name_w_after_disconnect", 5, "flex", "portable", context =>
         {
-            // D1: SQLDisconnect invalidates the connection's live statements.
+            // ADR 0045 D1: SQLDisconnect invalidates the connection's live statements.
             (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
             context.SetCursorNameW(stmt, "disconnect_name");
             context.Disconnect(dbc);
@@ -1019,7 +1019,7 @@ internal static partial class Scenarios
         }),
         new("concurrency_limit_second_statement_busy", 5, "flex", "portable", context =>
         {
-            // D17: SQL_MAX_CONCURRENT_ACTIVITIES is 1, so a second statement
+            // ADR 0045 D17: SQL_MAX_CONCURRENT_ACTIVITIES is 1, so a second statement
             // cannot execute while the first has results pending. Freeing the
             // first statement sends free_stmt to the sidecar and releases the
             // connection; the close scenarios below cover the cursor-release
@@ -1033,7 +1033,7 @@ internal static partial class Scenarios
         }),
         new("concurrency_limit_close_cursor_releases", 5, "flex", "portable", context =>
         {
-            // D17: closing the cursor releases the connection's active-statement
+            // ADR 0045 D17: closing the cursor releases the connection's active-statement
             // slot, so a second statement can execute after SQLCloseCursor
             // instead of only after SQLFreeHandle(SQL_HANDLE_STMT).
             (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);

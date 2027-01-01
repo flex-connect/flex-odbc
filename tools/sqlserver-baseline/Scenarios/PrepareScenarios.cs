@@ -194,7 +194,7 @@ internal static partial class Scenarios
             // text, not markers: the count is 0. Captured SQL is ANSI/ODBC, so
             // the scenario uses `"name?column"`, not SQL Server's `[name?column]`.
             // Re-captured 2026-12-31: the baseline record now carries this ANSI
-            // SQL (ADR 0043); the earlier capture still had `[name?column]`.
+            // SQL (ADR 0043 decision 1); the earlier capture still had `[name?column]`.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.Prepare(
                 stmt,

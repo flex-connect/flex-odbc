@@ -183,7 +183,7 @@ internal static partial class Scenarios
         }),
         new("num_result_cols_after_disconnect", 1, "flex", "portable", context =>
         {
-            // D1: SQLDisconnect invalidates the connection's live statements.
+            // ADR 0045 D1: SQLDisconnect invalidates the connection's live statements.
             (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
             context.Disconnect(dbc);
             context.NumResultCols(stmt, out _, ["return", "sql_state"]);
@@ -252,7 +252,7 @@ internal static partial class Scenarios
         }),
         new("describe_col_after_disconnect", 1, "flex", "portable", context =>
         {
-            // D1: SQLDisconnect invalidates the connection's live statements.
+            // ADR 0045 D1: SQLDisconnect invalidates the connection's live statements.
             (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
             context.ExecDirect(stmt, SelectCustomerIds);
             context.Disconnect(dbc);
@@ -496,7 +496,7 @@ internal static partial class Scenarios
         }),
         new("col_attribute_after_disconnect", 1, "flex", "portable", context =>
         {
-            // D1: SQLDisconnect invalidates the connection's live statements.
+            // ADR 0045 D1: SQLDisconnect invalidates the connection's live statements.
             (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
             context.ExecDirect(stmt, SelectCustomerIds);
             context.Disconnect(dbc);
@@ -616,7 +616,7 @@ internal static partial class Scenarios
         }),
         new("row_count_after_disconnect", 1, "flex", "portable", context =>
         {
-            // D1: SQLDisconnect invalidates the connection's live statements.
+            // ADR 0045 D1: SQLDisconnect invalidates the connection's live statements.
             (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
             context.ExecDirect(stmt, SelectCustomerIds);
             context.Disconnect(dbc);

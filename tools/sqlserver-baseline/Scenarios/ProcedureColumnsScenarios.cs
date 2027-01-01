@@ -306,7 +306,7 @@ internal static partial class Scenarios
         }),
         new("sql_procedure_columns_after_disconnect", 5, "flex", "portable", context =>
         {
-            // D1: SQLDisconnect invalidates the connection's live statements.
+            // ADR 0045 D1: SQLDisconnect invalidates the connection's live statements.
             (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
             context.Disconnect(dbc);
             context.GetProcedureColumns(

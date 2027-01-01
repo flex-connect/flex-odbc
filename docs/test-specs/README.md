@@ -3,7 +3,7 @@
 This directory holds the durable tester → coder handoff artifact: one spec per
 entrypoint or behavior, written by the tester **before** implementation and
 committed with the fixture (scenario, captured JSON, `REQUIRED_SCENARIOS`) in
-the fixture commit of the phase PR (roadmap D2, orchestration protocol).
+the fixture commit of the function PR (ADR 0045 D2).
 
 Layout: `docs/test-specs/<phase>/<function-or-behavior>.md`.
 
@@ -42,13 +42,14 @@ Rules:
   rows); cite scenario/step or case ids, never invented values. The
   `test-data/expected/*.csv` files are generated human-readable views.
 - If a scenario cannot replay yet, say which `PENDING_REPLAY` entry covers it
-  and why (see the replay policy in `docs/roadmap.md#orchestration-protocol`).
+  and why (see the replay policy in `.claude/skills/odbc-test-author/SKILL.md`).
 - Driver-Manager-origin behavior (the DM screens a call before the driver sees
   it) must be called out, because the capture shows DM behavior the host adopts
   deliberately.
-- Pending timeout/cancel tests are noted here per DoD #10 until issue #1 lands.
-- A baseline that contradicts the reference is a documented deviation in
-  `docs/deferred.md` under the format there and may be an explicit
+- Timeout and cancellation status is recorded per DoD #10 (ADR 0002); no
+  pending-timeout note is added.
+- A baseline that contradicts the reference is a documented deviation recorded
+  in `docs/tracking/items/<YYYY-MM>/<id>.md` and may be an explicit
   `PENDING_REPLAY` entry, never the expected host behavior; the spec cites the
-  deferred item. The tester records the deviation and proceeds, escalating only
+  tracking item. The tester records the deviation and proceeds, escalating only
   when the reference is genuinely ambiguous.

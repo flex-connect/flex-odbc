@@ -49,7 +49,7 @@ internal static partial class Scenarios
         }),
         new("get_info_max_concurrent_activities", 4, "flex", "portable", context =>
         {
-            // SQLUSMALLINT per the reference. The host reports 1 (roadmap D17);
+            // SQLUSMALLINT per the reference. The host reports 1 (ADR 0045 D17);
             // the captured value is recorded but not asserted.
             (_, IntPtr dbc) = Setup(context);
             context.GetInfo(
