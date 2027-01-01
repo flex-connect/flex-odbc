@@ -3,7 +3,7 @@
 This document records the repository's static-analysis coverage decision:
 which CodeQL languages run, what is intentionally out of scope, and how the
 OpenSSF Scorecard checks relate to it. See `DEVELOPMENT.md` for the workflow
-inventory, `BUILD.md` for build prerequisites, and `docs/security-review.md`
+inventory, `BUILD.md` for build prerequisites, and `docs/developer/security-review.md`
 for the reviewer checklist.
 
 ## CodeQL coverage

@@ -13,6 +13,6 @@ canonical tracking store is [docs/tracking/items/](./tracking/items/) and
 ## Orchestration protocol
 
 The orchestration protocol is in
-[docs/ai-assisted-development.md](./ai-assisted-development.md) and
-[docs/queue-lanes.md](./queue-lanes.md). The replay policy is in
+[docs/developer/ai-assisted-development.md](./developer/ai-assisted-development.md) and
+[docs/developer/queue-lanes.md](./developer/queue-lanes.md). The replay policy is in
 `.claude/skills/odbc-test-author/SKILL.md`.

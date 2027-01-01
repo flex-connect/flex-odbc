@@ -163,7 +163,7 @@ The architect appends an entry after every stage transition and subagent
 spawn through `scripts/queue-control.ps1 -Checkpoint`. It updates only this
 task's record and never reorders or drops another task's entries. The queue is
 shared by two lane runners, so every write takes the queue lock; see
-`docs/queue-lanes.md`.
+`docs/developer/queue-lanes.md`.
 
 The queue monitor's mechanical pre-repair path (a replay-induced
 `fixture-freeze-blocked` block whose recorded SHAs map onto the tip, or a
@@ -312,7 +312,7 @@ sets `finished_at`, and appends a `done` progress event.
   returns no parseable verdict); the stdout and detail are also appended to
   that task's attempt log (`.local/queue/logs/<task>-attempt*.log`), or to
   `<task>-triage.log` in the same directory when no attempt log exists. See
-  `docs/queue-lanes.md`.
+  `docs/developer/queue-lanes.md`.
 - When an attempt ends, the runner prints exactly one summary line after the
   final outcome — after delivery when the architect reached `reviewed` or
   `pr_open`, otherwise after the done, blocked, timeout, exit, or stop line:

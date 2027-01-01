@@ -13,7 +13,7 @@ evidence:
    alert against the standing policy, the dismissal comment, and the code at the
    flagged location.
 2. Does the code match the human review document? Compare
-   `docs/security-review.md` with the implementation, its comments, and its
+   `docs/developer/security-review.md` with the implementation, its comments, and its
    tests, in both directions.
 3. Is the resilience surface sound? Check TLS verification and redirects,
    OAuth device-code and loopback URL validation, launch DACL/hash/argv
@@ -38,7 +38,7 @@ Spawn the `security-cartographer` agent with a brief like:
 
 > Refresh `docs/security/security-map.md` against the current tree at
 > `<commit>`. Extract the approved rule/path classes and approval dates from
-> `docs/security-review.md`, map their implementation in
+> `docs/developer/security-review.md`, map their implementation in
 > `scripts/queue-runner.ps1`, list every dismissed CodeQL alert with
 > `.\scripts\codeql-alerts.ps1 -State dismissed -Format Json`, read the code at
 > each dismissed location, and inventory the security, resilience, and

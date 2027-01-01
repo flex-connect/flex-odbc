@@ -9,7 +9,7 @@
 - **Deciders:** project owner (sign-off), task architect (design)
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 (IPC
   concurrency/cancellation), ADR 0005 (setup dialog), ADR 0007 (gRPC
-  transport), `docs/setup-dialog-plan.md`, `docs/roadmap.md` Phase 6,
+  transport), `docs/archive/setup-dialog-plan.md`, `docs/roadmap.md` Phase 6,
   `docs/deferred.md` (2026-12-05), `docs/test-specs/phase-6/schema-enumeration.md`
 - **Wire impact:** none in this slice. A later implementation slice would add
   one capability bit pair to the `hello` exchange and one connection-scoped

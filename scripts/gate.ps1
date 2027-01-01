@@ -970,7 +970,7 @@ function Invoke-GateSelfTests {
         return $steps
     }
 
-    Assert-Gate 'docs-only-docs' (Test-DocsOnly -Paths @('docs/queue-lanes.md', 'README.md')) 'docs and markdown must be docs-only'
+    Assert-Gate 'docs-only-docs' (Test-DocsOnly -Paths @('docs/developer/queue-lanes.md', 'README.md')) 'docs and markdown must be docs-only'
     Assert-Gate 'docs-only-code' (-not (Test-DocsOnly -Paths @('sdk/src/lib.rs'))) 'a Rust path is not docs-only'
     Assert-Gate 'docs-only-scripts' (-not (Test-DocsOnly -Paths @('scripts/gate.ps1'))) 'scripts are code even when they are not Rust'
     Assert-Gate 'docs-only-claude' (-not (Test-DocsOnly -Paths @('CLAUDE.md'))) 'CLAUDE.md is tooling, not a docs-only skip'
@@ -1010,13 +1010,13 @@ function Invoke-GateSelfTests {
 
     # --- path classification: scripts-only, Rust surface, scripts changed ---
     Assert-Gate 'scripts-only-single' (Test-ScriptsOnly -Paths @('scripts/foo.ps1')) 'a scripts path alone is scripts-only'
-    Assert-Gate 'scripts-only-with-docs' (Test-ScriptsOnly -Paths @('scripts/foo.ps1', 'docs/queue-lanes.md')) 'scripts plus a non-Rust doc is scripts-only'
+    Assert-Gate 'scripts-only-with-docs' (Test-ScriptsOnly -Paths @('scripts/foo.ps1', 'docs/developer/queue-lanes.md')) 'scripts plus a non-Rust doc is scripts-only'
     Assert-Gate 'scripts-only-root-markdown' (-not (Test-ScriptsOnly -Paths @('README.md'))) 'root markdown is not scripts-only'
     Assert-Gate 'scripts-only-claude' (-not (Test-ScriptsOnly -Paths @('CLAUDE.md'))) 'CLAUDE.md is not scripts-only'
     Assert-Gate 'scripts-only-sdk' (-not (Test-ScriptsOnly -Paths @('sdk/src/lib.rs'))) 'a Rust path is not scripts-only'
     Assert-Gate 'scripts-only-scripts-root-markdown' (-not (Test-ScriptsOnly -Paths @('scripts/foo.ps1', 'README.md'))) 'scripts with root markdown is not scripts-only'
     Assert-Gate 'scripts-only-rust-read-doc' (Test-ScriptsOnly -Paths @('scripts/foo.ps1', 'docs/tracking/items.csv')) 'scripts with a non-Rust-read doc is scripts-only'
-    Assert-Gate 'scripts-only-docs-only' (-not (Test-ScriptsOnly -Paths @('docs/queue-lanes.md'))) 'docs alone is not scripts-only'
+    Assert-Gate 'scripts-only-docs-only' (-not (Test-ScriptsOnly -Paths @('docs/developer/queue-lanes.md'))) 'docs alone is not scripts-only'
     Assert-Gate 'scripts-only-empty' (-not (Test-ScriptsOnly -Paths @())) 'an empty path list is not scripts-only'
 
     foreach ($surface in @(
@@ -1053,7 +1053,7 @@ function Invoke-GateSelfTests {
         Assert-Gate ("reuse-rust-surface-markdown-" + $surfaceMarkdown) ((-not $surfaceMarkdownDecision.Reuse) -and (-not $surfaceMarkdownDecision.SkipRust)) "$surfaceMarkdown changed since the green gate must force the full gate"
     }
     foreach ($nonSurface in @(
-            'docs/queue-lanes.md',
+            'docs/developer/queue-lanes.md',
             'docs/tracking/items.csv',
             'docs/tracking/README.md',
             'docs/developer/sidecar-guide.md',
@@ -1072,7 +1072,7 @@ function Invoke-GateSelfTests {
 
     Assert-Gate 'scripts-changed-single' (Test-ScriptsChanged -Paths @('scripts/gate.ps1')) 'a scripts path means scripts changed'
     Assert-Gate 'scripts-changed-mixed' (Test-ScriptsChanged -Paths @('docs/a.md', 'scripts/queue-runner/delivery.ps1')) 'a scripts path in a mixed list means scripts changed'
-    Assert-Gate 'scripts-changed-docs' (-not (Test-ScriptsChanged -Paths @('docs/queue-lanes.md'))) 'docs alone is not a scripts change'
+    Assert-Gate 'scripts-changed-docs' (-not (Test-ScriptsChanged -Paths @('docs/developer/queue-lanes.md'))) 'docs alone is not a scripts change'
     Assert-Gate 'scripts-changed-sdk' (-not (Test-ScriptsChanged -Paths @('sdk/src/lib.rs'))) 'a Rust path is not a scripts change'
     Assert-Gate 'scripts-changed-empty' (-not (Test-ScriptsChanged -Paths @())) 'an empty path list is not a scripts change'
 
@@ -1183,7 +1183,7 @@ function Invoke-GateSelfTests {
     }
 
     # --- script self-test plan ---
-    Assert-Gate 'script-plan-docs-null' ($null -eq (Get-ScriptSelfTestPlan -Paths @('docs/queue-lanes.md'))) 'docs-only changes need no script self-tests'
+    Assert-Gate 'script-plan-docs-null' ($null -eq (Get-ScriptSelfTestPlan -Paths @('docs/developer/queue-lanes.md'))) 'docs-only changes need no script self-tests'
     Assert-Gate 'script-plan-sdk-null' ($null -eq (Get-ScriptSelfTestPlan -Paths @('sdk/src/lib.rs'))) 'Rust-only changes need no script self-tests'
     Assert-Gate 'script-plan-empty-null' ($null -eq (Get-ScriptSelfTestPlan -Paths @())) 'an empty path list needs no script self-tests'
     $scriptPlan = Get-ScriptSelfTestPlan -Paths @('scripts/gate.ps1')
@@ -1318,7 +1318,7 @@ function Invoke-GateSelfTests {
 
     $rustReadClassificationOk = $true
     foreach ($docPath in @(
-            'docs/queue-lanes.md',
+            'docs/developer/queue-lanes.md',
             'docs/tracking/items.csv',
             'docs/audits/design-patterns/agreed-findings.md',
             'docs/adr/0016-performance-benchmarking.md')) {

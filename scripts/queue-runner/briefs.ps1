@@ -406,7 +406,7 @@ applies the queue transition from your verdict; do not mutate the queue, push,
 open a PR, or merge.
 
 Role boundary: a `fix` verdict may change only paths within the task's declared
-touches and docs/ (except docs/test-specs/ and docs/security-review.md). A
+touches and docs/ (except docs/test-specs/ and docs/developer/security-review.md). A
 scripts/ path outside the task's touches is refused: when the defect is in the
 queue runner's own tooling (scripts/queue-runner.ps1 or its helpers), return
 `tooling` instead. A .github/workflows/ change belongs to the architect/coder

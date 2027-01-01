@@ -213,7 +213,7 @@ function Get-TriageFixRefusal($Task, $Verdict, [string]$OldTip, [string]$NewTip,
     }
     # The gate result is verified by the runner on the committed tip, not
     # trusted from the child.
-    $forbidden = @('.claude/', 'test-data/expected/', 'docs/test-specs/', 'proto/', 'docs/security-review.md')
+    $forbidden = @('.claude/', 'test-data/expected/', 'docs/test-specs/', 'proto/', 'docs/developer/security-review.md')
     $taskTouches = @(Get-TaskTouches $Task)
     foreach ($path in $checkPaths) {
         $normalized = ([string]$path) -replace '\\', '/'
@@ -417,7 +417,7 @@ Scope:
         phase           = 0
         goal            = $goal
         reference_url   = ''
-        spec            = 'docs/queue-lanes.md'
+        spec            = 'docs/developer/queue-lanes.md'
         branch          = ('fix/tooling-{0}-{1}' -f $slug, $n)
         depends_on      = @()
         queue           = $Lane

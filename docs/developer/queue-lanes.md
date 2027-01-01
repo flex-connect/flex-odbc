@@ -858,7 +858,7 @@ a reason comment. The job must return no analyzer findings.
 `scripts_selftest` is a required check on `main`, added to branch protection
 after its first green run. The local gate runs the same queue-runner and
 script self-tests; run
-the commands in `docs/ai-assisted-development.md` §10.2 or the job's list
+the commands in `docs/developer/ai-assisted-development.md` §10.2 or the job's list
 directly.
 
 ## CI check wait
@@ -1097,7 +1097,7 @@ qualifying alert is dismissed with reason `used in tests` (or `false positive`
 for the perf-tool exception) and a comment naming the standing approval; each
 writes a `codeql-dismissed` progress event with the
 alert number, rule, and `path:line`. The approved rule/path classes are listed
-in `docs/security-review.md`; the per-alert audit trail is that progress event
+in `docs/developer/security-review.md`; the per-alert audit trail is that progress event
 plus the GitHub dismissal comment. Delivery then restarts the CodeQL analysis
 (`gh run rerun --failed`, falling back to a full rerun) and resumes the check
 wait instead of failing. A refusal, a failed listing or dismissal, or a failed

@@ -38,7 +38,7 @@ not write the live queue, implement, commit, push, build, or run tests.
   one root cause into several tasks, and do not bundle unrelated work. D18
   still governs the branch/PR boundary: one function per branch/PR, except an
   intake batch of at most 5 functions in one PR (D18 exception) or a single
-  root-cause fix that spans functions (`docs/queue-lanes.md`).
+  root-cause fix that spans functions (`docs/developer/queue-lanes.md`).
 - A small, simple fix that is related to a larger task should ride along with
   it (a free ride) instead of becoming its own task: it shares the larger
   task's branch, gate, and CI overhead. Fold it into the larger task's goal,
@@ -92,7 +92,7 @@ not write the live queue, implement, commit, push, build, or run tests.
   the field, or with `null` or `[]`, is valid; the runner creates the array on
   claim and the architect appends events through
   `scripts/queue-control.ps1 -Checkpoint`. Show it empty in the sample and
-  never hand-edit progress entries. See `docs/queue-progress.md`.
+  never hand-edit progress entries. See `docs/developer/queue-progress.md`.
 - Assign `queue` by dependency and file overlap, not by phase. The two lanes
   run concurrently, so two unfinished tasks that may be in flight together
   must declare disjoint `touches`; overlapping tasks belong on the same lane,

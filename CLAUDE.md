@@ -25,15 +25,14 @@ adapters: `sdk/src/setup_engine/dialog/win32.rs`, `setup/src/confirm.rs`,
 
 ## Build, lint, test
 
-Run from repo root in **PowerShell 7 (`pwsh`)**, not Git Bash (Git Bash
-resolves `link` to coreutils' `/usr/bin/link`, so the MSVC linker fails);
-subagents inherit this. Always pass `--test-threads=1`: conformance and config
+Run from repo root in **PowerShell 7 (`pwsh`)**, not Git Bash (its `link`
+breaks the MSVC linker); subagents inherit this. Always pass `--test-threads=1`: conformance and config
 tests mutate `FLEX_ODBC_ODBCINST_ROOT` and `MOCK_SIDECAR_*`.
 
 Before handoff, run `.\scripts\gate.ps1`.
 Skips Rust for docs-only or scripts-only diffs (`scripts/` plus non-Rust-read
 `docs/`, at least one `scripts/`), runs docs checks and script self-tests, and
-reuses a green Rust tier when only docs or scripts changed since it; `-Full`
+reuses a green Rust tier when only docs or scripts changed; `-Full`
 forces the full gate. Otherwise it runs `cargo fmt --all -- --check`,
 `cargo clippy --workspace --all-targets -- -D warnings`, and
 `.\scripts\test.ps1 -Parallel` (`-Sequential` for a parallel failure). Docs
@@ -51,7 +50,7 @@ Full table: `DEVELOPMENT.md`.
 
 DM-only failures: when a Driver Manager failure differs from direct FFI or a
 diagnostic is missing through `odbc32.dll`, trace the DM→driver calls with
-`tools/dm-proxy/` (see its README).
+`tools/dm-proxy/` (README).
 
 ## Architecture and invariants
 
@@ -103,7 +102,7 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference
 - Captured SQL is ANSI/ODBC, not SQL Server dialect; a construct with
   no ANSI/ODBC form is not captured (unit test plus mock-sidecar wire test).
 - Tests come first: `.claude/skills/odbc-test-author/SKILL.md`; detail:
-  `docs/ai-assisted-development.md` §5.
+  `docs/developer/ai-assisted-development.md` §5.
 
 ## Roles and role boundary
 
@@ -111,7 +110,7 @@ Roles: scheduler, `task-architect`, `queue-proposer`, `queue-repair`,
 `task-tester`, `task-coder`, `task-reviewer`, `task-triage`,
 `task-pr-watcher`, `adr-griller`. Every change
 under `sdk/`, `proto/`, the mock, and `samples/` is implemented by `task-coder`,
-not the architect. Detail: `docs/ai-assisted-development.md` §3,
+not the architect. Detail: `docs/developer/ai-assisted-development.md` §3,
 ADR 0045.
 
 ### Agent sequencing and consultation
@@ -124,8 +123,8 @@ ADR 0045.
   Never hand-edit the baseline.
 - Iteration is bounded: at most 3 rounds of coder↔tester spec/test revision and
   3 rounds of coder↔reviewer finding resolution; then the architect decides or
-  checkpoints `architect-blocked`. Detail: `docs/ai-assisted-development.md`
-  and `docs/queue-lanes.md`.
+  checkpoints `architect-blocked`. Detail: `docs/developer/ai-assisted-development.md`
+  and `docs/developer/queue-lanes.md`.
 
 Guardrails:
 
@@ -137,7 +136,7 @@ Guardrails:
   `tools/sqlserver-baseline/Scenarios/`) must carry a `Fixture-Revision:`
   trailer line; `scripts/check-fixture-freeze.ps1` enforces it.
 - One ODBC function per branch and PR (D18), one commit pair. Intake-batch
-  exception: at most 5 functions may share one PR when they are one intake
+  exception: at most 5 functions may share one PR when one intake
   batch; each function gets its own commit pair and reviewer pass. Shared files
   change once per PR (D2). A minor bug in an already-landed function gets its
   own fix PR first; a major bug is recorded in `docs/tracking/items/<YYYY-MM>/<id>.md`, filed,
@@ -146,15 +145,15 @@ Guardrails:
   sample in the function PR. The runner queues per-sample follow-up tasks
   `sample-csharp-<fn>` and `sample-java-<fn>` that depend on the function task.
 - Worktrees: every agent uses its own worktree and branch; see
-  `docs/queue-lanes.md` (D5). Never edit the primary checkout directly; create
+  `docs/developer/queue-lanes.md` (D5). Never edit the primary checkout directly; create
   a worktree under `.worktrees/<slug>` first. `.worktrees/lane1` and
   `.worktrees/lane2` belong to the runner. An agent that creates any other
   worktree removes it with `git worktree remove .worktrees/<slug>` and deletes
   its branch after its PR merges or closes.
 - The architect approves once the gate is green, review findings are resolved
   or explicitly deferred, and the branch is clean. Do not ask for a merge
-  go-ahead. Outside the queue, the agent that opened the PR watches its checks;
-  it does not merge. When the user explicitly asks an agent to merge an
+  go-ahead. Outside the queue, the opening agent watches its checks; it does
+  not merge. When the user explicitly asks an agent to merge an
   out-of-band PR, use `gh pr merge --squash --delete-branch`; never `--merge`
   or `--rebase`. A human merges PRs that touch CODEOWNERS paths. Under the task
   queue, the runner performs the mechanical push, PR, checks, and merge after
@@ -166,20 +165,20 @@ Guardrails:
 
 ## Task queue
 
-`docs/queue-lanes.md`.
+`docs/developer/queue-lanes.md`.
 
 ## Repository map
 
-`DEVELOPMENT.md`; `docs/ai-assisted-development.md` §14.
+`DEVELOPMENT.md`; `docs/developer/ai-assisted-development.md` §14.
 
-## Working conventions (detail: `docs/ai-assisted-development.md` §15)
+## Working conventions (detail: `docs/developer/ai-assisted-development.md` §15)
 
 - PowerShell 7 (`pwsh`) on Windows; label fences `powershell` or `bash`;
   run `cargo`, `dotnet`, `mvn` through PowerShell.
 - Never `Read` a file over ~300 lines whole; search first, then `Read` with
   offset/limit. Never read `docs/archive/`, `docs/tracking/items.csv`,
   `test-data/expected/function-baselines.json`,
-  `.local/queue/tasks.json`, or `docs/queue-lanes.md` whole.
+  `.local/queue/tasks.json`, or `docs/developer/queue-lanes.md` whole.
 - Rust edition 2024; follow ODBC names (drop the `SQL` prefix); `cargo fmt` and
   `cargo clippy --workspace --all-targets -- -D warnings` must pass.
 - Place host code by object and domain (ADR 0003); tests stay flat and

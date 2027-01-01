@@ -22,7 +22,7 @@ const DENY = [
   '/docs/tracking/items.csv',
   '/test-data/expected/',
   '/.local/queue/tasks.json',
-  '/docs/queue-lanes.md',
+  '/docs/developer/queue-lanes.md',
   '/docs/test-specs/',
 ];
 

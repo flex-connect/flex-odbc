@@ -19,7 +19,7 @@
   endpoint no longer requires mutual TLS — at least one client credential, a
   certificate pair or a bearer token, is required (decision 2).
   The deployment and operator guide is
-  [docs/grpc-deployment.md](../grpc-deployment.md).
+  [docs/developer/grpc-deployment.md](../developer/grpc-deployment.md).
 - **Implementation:** partial — `sdk/src/ipc/grpc.rs`, `crates/flex-odbc-server/src/authorization.rs`; deployment automation is operator-owned tooling
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
@@ -679,7 +679,7 @@ the only one besides the store:
   Rust sample (`--tls-cert --tls-key [--client-ca] [--token-file]
   [--idle-timeout-ms]`).
 - **Deployment guide, documented (`7-grpc-deployment-docs`).**
-  [docs/grpc-deployment.md](../grpc-deployment.md) records the operator
+  [docs/developer/grpc-deployment.md](../developer/grpc-deployment.md) records the operator
   surface: the gRPC-only build, key reference, loopback and remote examples,
   endpoint and system-trust rules, provisioning, the credential lifecycle and
   rotation runbook, failure SQLSTATEs, and the timeout/idle policy. ADR 0007

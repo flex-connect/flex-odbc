@@ -4,7 +4,7 @@
   `.claude/agents/task-architect.md`, and `.claude/hooks/block-reviewer-writes.mjs`
   (present since PR #1191, `ca2a4bb1`, applied `docs/agent-changes/reviewer-readonly-hooks.md`).
 - Status: open (operator-applied). A lane cannot write `.claude/**`.
-- Contract: `docs/ai-assisted-development.md` §3, §3.1, §4.1;
+- Contract: `docs/developer/ai-assisted-development.md` §3, §3.1, §4.1;
   `docs/workflow/agreed-findings.md` G7-1 (C1 step 1);
   `docs/deferred/archive/2026-12.md#def-2026-12-16-openrouter-model-presets-for-the-review`;
   `docs/test-specs/phase-11/second-family-reviewer.md`.
@@ -216,13 +216,13 @@ of the listed prefixes is non-risky and must not spawn
 | `proto/`, `crates/` | wire protocol and server |
 | scripts/queue-, `scripts/gate.ps1`, scripts/test | queue, gate, and test tooling |
 | `scripts/check-fixture-freeze.ps1`, `scripts/check-secrets.ps1`, `scripts/check-risky-diff.ps1` | fixture, secret, and risky-diff guards |
-| `.claude/`, `CLAUDE.md`, `docs/agent-changes/`, `docs/security-review.md` | agent rulebook and security policy |
+| `.claude/`, `CLAUDE.md`, `docs/agent-changes/`, `docs/developer/security-review.md` | agent rulebook and security policy |
 | `.github/workflows/`, `.github/CODEOWNERS` | CI and merge policy |
 | `test-data/expected/`, `tools/sqlserver-baseline/` | baselines and fixture |
 | `deny.toml`, `Cargo.toml`, `Cargo.lock`, `sdk/Cargo.toml`, `setup/Cargo.toml`, `test-harness/Cargo.toml` | supply chain |
 
 The check runs as `scripts/check-risky-diff.ps1` (also in
-`docs/ai-assisted-development.md` §3.1; the `.claude/agents/task-architect.md`
+`docs/developer/ai-assisted-development.md` §3.1; the `.claude/agents/task-architect.md`
 call at the `implemented` stage is operator-applied, not a lane edit):
 
 ```powershell
@@ -248,7 +248,7 @@ recorded in `docs/deferred/archive/2026-12.md` under
 Risky-path check against the sample matrix: run
 `.\scripts\check-risky-diff.ps1 -SelfTest` (expected: no match for every
 non-risky sample, at least one match for every risky sample; exit 0). The
-non-risky samples are `docs/ai-assisted-development.md`, `docs/deferred.md`,
+non-risky samples are `docs/developer/ai-assisted-development.md`, `docs/deferred.md`,
 `docs/test-specs/phase-11/second-family-reviewer.md`,
 `samples/csharp-sample/Program.cs`,
 `test-harness/src/function_baseline_replay.rs`, `DEVELOPMENT.md`, and

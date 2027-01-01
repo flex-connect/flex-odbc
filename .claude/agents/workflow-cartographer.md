@@ -18,10 +18,10 @@ Scope and method:
 - Inventory with `git ls-files` (PowerShell) or Glob. Do not read a file over
   ~300 lines whole; grep for declarations, sections, and function names, then
   read only the relevant ranges.
-- Read the human-facing contract: `docs/ai-assisted-development.md` (roles §3,
+- Read the human-facing contract: `docs/developer/ai-assisted-development.md` (roles §3,
   boundaries and permissions §4.1, stage ladder, queue memory §6, failure
-  handling §9, invariants §10), `docs/queue-lanes.md`,
-  `docs/queue-progress.md`, `CLAUDE.md`, and `.claude/commands/queue.md`.
+  handling §9, invariants §10), `docs/developer/queue-lanes.md`,
+  `docs/developer/queue-progress.md`, `CLAUDE.md`, and `.claude/commands/queue.md`.
 - Read the role contracts: `.claude/agents/task-architect.md`,
   `.claude/agents/task-tester.md`, `.claude/agents/task-coder.md`,
   `.claude/agents/task-reviewer.md`, `.claude/agents/task-triage.md`,

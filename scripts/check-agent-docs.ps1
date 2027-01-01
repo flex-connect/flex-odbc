@@ -2,7 +2,7 @@
 #
 # Scans CLAUDE.md, .claude/agents/*.md, .claude/rules/*.md,
 # .claude/commands/**/*.md, .claude/skills/**/*.md,
-# docs/ai-assisted-development.md, and docs/queue-*.md for:
+# docs/developer/ai-assisted-development.md, and docs/developer/queue-*.md for:
 #   1. scripts/*.ps1 paths that exist;
 #   2. -FlagName parameters declared by that script (or common parameters);
 #   3. backticked repo-relative paths that exist;
@@ -34,8 +34,8 @@ $PendingOperatorChanges = @(
     @{ File = '.claude/agents/architecture-evaluator.md'; Token = 'sdk/src/setup_engine/dialog.rs'; Draft = 'docs/agent-changes/architecture-evaluator-setup-path.md' },
     @{ File = '.claude/agents/task-architect.md'; Token = 'test-harness/src/function_baseline_replay.rs'; Draft = 'docs/agent-changes/task-architect-replay-path.md' },
     @{ File = '.claude/skills/odbc-test-author/SKILL.md'; Token = 'test-harness/src/function_baseline_replay.rs'; Draft = 'docs/agent-changes/task-architect-replay-path.md' },
-    @{ File = 'docs/queue-lanes.md'; Token = '.claude/agents/queue-proposer.md'; Draft = 'docs/agent-changes/queue-proposer-agent.md' },
-    @{ File = 'docs/queue-progress.md'; Token = '.claude/agents/queue-proposer.md'; Draft = 'docs/agent-changes/queue-proposer-agent.md' }
+    @{ File = 'docs/developer/queue-lanes.md'; Token = '.claude/agents/queue-proposer.md'; Draft = 'docs/agent-changes/queue-proposer-agent.md' },
+    @{ File = 'docs/developer/queue-progress.md'; Token = '.claude/agents/queue-proposer.md'; Draft = 'docs/agent-changes/queue-proposer-agent.md' }
 )
 
 function Add-Finding {
@@ -73,14 +73,14 @@ function Get-ScanFiles {
             $files.Add($relative)
         }
     }
-    $ai = Join-Path $Root 'docs/ai-assisted-development.md'
+    $ai = Join-Path $Root 'docs/developer/ai-assisted-development.md'
     if (Test-Path -LiteralPath $ai -PathType Leaf) {
-        $files.Add('docs/ai-assisted-development.md')
+        $files.Add('docs/developer/ai-assisted-development.md')
     }
-    $docs = Join-Path $Root 'docs'
+    $docs = Join-Path $Root 'docs/developer'
     if (Test-Path -LiteralPath $docs -PathType Container) {
         foreach ($item in Get-ChildItem -LiteralPath $docs -File -Filter 'queue-*.md') {
-            $files.Add(('docs/' + $item.Name))
+            $files.Add(('docs/developer/' + $item.Name))
         }
     }
     return ,@($files | Sort-Object)

@@ -13,7 +13,7 @@
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 (IPC
   concurrency/cancellation), ADR 0003 (object model), ADR 0013 (protected
   credential storage), ADR 0014 (file DSNs and `SAVEFILE`), issue #3,
-  `docs/setup-dialog-plan.md`, `docs/roadmap.md`, `docs/deferred.md`,
+  `docs/archive/setup-dialog-plan.md`, `docs/roadmap.md`, `docs/deferred.md`,
   `docs/architecture/design-review.md`
 - **Wire impact:** none in v1. Database/schema enumeration would add a future
   probe request (deferred).
@@ -110,7 +110,61 @@ out-of-process provider, discovered from the HKLM driver key value
   the sidecar, only on an explicit click. Nothing spawns a sidecar merely to
   render a dialog.
 
-The exact JSON shape is in `docs/setup-dialog-plan.md`.
+#### Provider contract (`flex-odbc-setup/1`)
+
+Request (stdin, UTF-8 JSON):
+
+```json
+{
+  "contract": "flex-odbc-setup/1",
+  "mode": "add",
+  "driver": "flex-odbc",
+  "dsn": "Sales",
+  "scope": "user",
+  "hwnd": "123456",
+  "schema": { "version": 1, "groups": [ { "name": "Connection", "properties": [ ] } ] },
+  "values": { "Server": "localhost" },
+  "secret_keys": ["PWD"],
+  "flags": { "test": true, "required_only": false, "editable_keys": ["PWD"] },
+  "retry": { "reason": "missing_required", "keys": ["Server"] }
+}
+```
+
+Response (stdout, UTF-8 JSON):
+
+```json
+{
+  "contract": "flex-odbc-setup/1",
+  "action": "ok",
+  "dsn": "Sales",
+  "values": { "Server": "localhost", "PWD": "secret" },
+  "diagnostics": [ { "severity": "error", "message": "..." } ]
+}
+```
+
+Rules:
+
+- One process per invocation; stdin is the request; stdout is the response and
+  nothing else; stderr is logged; exit 0 means a response was written.
+- Nonzero exit, malformed JSON, a wrong contract id, or a timeout is a dialog
+  failure (`IM008` for prompt, installer error for `ConfigDSN`).
+- `action` is `ok` or `cancel`; remove is host-owned and never sent. The
+  `enumerate` action is defined in ADR 0019 §5.
+- `flags.required_only` is true for `SQL_DRIVER_COMPLETE_REQUIRED`: the
+  provider's UI keeps required controls enabled and disables the rest, except
+  properties named in `flags.editable_keys`. It is false in every other mode.
+- `flags.editable_keys` is an additive, defaulted JSON array of schema property
+  keys that stay editable even when `required_only` is true. It is `["PWD"]`
+  on the missing-password prompt and `["PWD", "UID"]` (the schema user property
+  key when declared) on the sidecar `28000` retry prompt (ADR 0039); it is
+  empty for every other prompt. The
+  contract id `flex-odbc-setup/1` and the schema version 1 are unchanged.
+  **Compatibility rule:** a provider ignores unknown flag fields, and an absent
+  `editable_keys` defaults to an empty array, so older providers keep working
+  without the field.
+- The provider validates first; the host re-validates and may re-invoke once
+  with `retry`, then fails.
+- Properties and secrets never appear in argv or the command line.
 
 ### 5. Mode matrix
 

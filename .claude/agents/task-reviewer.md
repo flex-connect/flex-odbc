@@ -38,7 +38,7 @@ file-writing cmdlets, `git add`/`commit`/`checkout`/`restore`/`stash`,
   it against the header or proto mechanically (a test or script), not by eye,
   and confirm the gate that would catch the same drift is not filtered to a
   subset of the surface.
-- Read `docs/security-review.md` and apply its five-point checklist when the
+- Read `docs/developer/security-review.md` and apply its five-point checklist when the
   diff touches the FFI boundary, authentication, TLS, token handling,
   diagnostics, configuration or registry parsing, samples that carry
   credentials, or dependencies: no secrets in logs, SQLSTATE text, or error

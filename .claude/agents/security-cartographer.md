@@ -16,11 +16,11 @@ PowerShell is for read-only commands only.
 
 Scope and method:
 
-- Read `docs/security-review.md` for the reviewer checklist, the automated
+- Read `docs/developer/security-review.md` for the reviewer checklist, the automated
   checks, and the approved-false-positive table. Extract every approved
   rule/path class and its approval date, including the 2026-12-12 test-only
   approval and the 2026-12-13 perf-tool row. Also read the `CodeQL test-only
-  alerts` section of `docs/queue-lanes.md`. If a row named by the policy
+  alerts` section of `docs/developer/queue-lanes.md`. If a row named by the policy
   narrative is missing from the table, say so explicitly; do not invent rows or
   dates.
 - Map the implementation of each approved class in
@@ -38,7 +38,7 @@ Scope and method:
   the sink, the data it logs or emits, and whether it is a real secret,
   credential, token, password, connection string, or unredacted error. Quote
   the relevant lines with `path:line`.
-- Inventory the security surfaces named in `docs/security-review.md`: the FFI
+- Inventory the security surfaces named in `docs/developer/security-review.md`: the FFI
   boundary, authentication, TLS, token handling, diagnostics, registry and
   configuration parsing, samples that carry credentials, and dependencies. For
   each surface, list the code files, the tests, and the doc section, with

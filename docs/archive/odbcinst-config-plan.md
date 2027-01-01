@@ -1,3 +1,8 @@
+> **Archived 2026-12-31.** Historical plan for issue #3. The current contract
+> is [ADR 0007](../adr/0007-grpc-transport.md) decision 1a and `BUILD.md`; the
+> HKLM-only rationale was extracted to `.claude/rules/config.md`. This file
+> keeps the original plan.
+
 # ODBCINST.INI configuration — scope (issue #3)
 
 Status: complete (2026-12-08). Contract: issue #3 and this file. The

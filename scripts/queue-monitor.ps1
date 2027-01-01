@@ -1451,7 +1451,7 @@ function Invoke-MonitorSelfTests {
         Write-Host 'PASS verdict'
 
         # --- repair-paths ----------------------------------------------------
-        Assert-MonitorTrue (Test-MonitorRepairPaths @('scripts/queue-monitor.ps1', 'docs/queue-lanes.md')) 'repair-paths' 'normal paths are allowed'
+        Assert-MonitorTrue (Test-MonitorRepairPaths @('scripts/queue-monitor.ps1', 'docs/developer/queue-lanes.md')) 'repair-paths' 'normal paths are allowed'
         Assert-MonitorTrue (-not (Test-MonitorRepairPaths @('scripts/queue-monitor.ps1', '.claude/agents/queue-repair.md'))) 'repair-paths' '.claude/ is forbidden'
         Assert-MonitorTrue (-not (Test-MonitorRepairPaths @('test-data/expected/function-baselines.json'))) 'repair-paths' 'baselines are forbidden'
         Assert-MonitorTrue (-not (Test-MonitorRepairPaths @('docs/test-specs/phase-5/x.md'))) 'repair-paths' 'test specs are forbidden'
