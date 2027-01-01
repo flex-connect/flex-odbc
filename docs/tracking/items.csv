@@ -26,10 +26,11 @@ Q1,issue,resolved,testing,high,M,2026-12-27,Deadline tests assert elapsed bounds
 S10,issue,resolved,security,high,S,2026-12-27,"A gRPC `DeadlineExceeded` maps to fatal `IpcError::Protocol`, so a timed-out call shuts the session down",C5,#1066,PT-01,2026-12-31
 W23,issue,resolved,workflow,high,L,2026-12-27,workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift,,#1076,"PT-06, PT-21",2026-12-31
 DOC-2027-01-01-second-family-reviewer,issue,resolved,workflow,medium,M,2027-01-01,"second-family cold-read reviewer proposal (new agent, task-architect wiring, risky-diff hook)",,#1224,,2027-01-01
+DOC106-tracking-id-convention,issue,resolved,docs,medium,L,2027-01-01,tracking item and audit finding IDs use category codes with a slug,,#1225,,2027-01-01
 CI4,issue,resolved,ci,medium,S,2026-12-31,gate.ps1 never runs check-fixture-freeze.ps1,CI1,#1187,,2026-12-31
 CI5,issue,resolved,ci,medium,S,2026-12-31,Four CI jobs lack timeout-minutes,CI1,#1187,,2026-12-31
 DOC-2026-12-31-docs-cleanup,issue,resolved,docs,medium,L,2026-12-31,"docs/ cleanup campaign: archive roadmap and deferred, consolidate top-level docs, link Rust to specific ADRs",,#1221,,2027-01-01
-FL3,issue,resolved,flaky-tests,medium,S,2026-12-31,Flaky cancel_during_exec_direct times out waiting for the mock to report request exec_direct,,,,2026-12-31
+FL3,issue,resolved,flaky-tests,medium,S,2026-12-31,Flaky cancel_during_exec_direct times out waiting for the mock to report request exec_direct,,#1204,,2027-01-01
 W43,issue,resolved,workflow,medium,M,2026-12-31,doc-consistency assertions live in the Rust test tier and read agent/developer markdown as test data,,#1206,,2027-01-01
 W40,issue,resolved,workflow,medium,S,2026-12-30,queue-monitor wakes every 60 seconds and re-reads refill-strategy.md on every refill pass; backlog-dashboard wrapper cannot choose its bind host,,,,2026-12-30
 W41,issue,resolved,workflow,medium,M,2026-12-30,delivery crash on an unpushed branch and triage workflow traps block a reviewed task,,,,2026-12-30
@@ -101,7 +102,7 @@ CI6,issue,resolved,ci,low,S,2026-12-31,Launch-directory DACL block duplicated in
 CI7,issue,resolved,ci,low,M,2026-12-31,Cargo cache restore duplicated 7x; Install Rust 10x,CI6,#1188,,2026-12-31
 CI8,issue,resolved,ci,low,S,2026-12-31,samples_rust rebuilds rust-sidecar.exe already in the debug artifact,CI6,#1188,,2026-12-31
 CI9,issue,resolved,ci,low,S,2026-12-31,"cargo-deny installed from source every run, no cache",CI6,#1188,,2026-12-31
-DEF-2026-12-29-q3-queued-cancel-observable-race,def,resolved,cross-cutting,low,S,2026-12-29,Q3 queued-cancel tests poll state set before the queued marker is registered,,,,2026-12-31
+DEF-2026-12-29-q3-queued-cancel-observable-race,def,resolved,cross-cutting,low,S,2026-12-29,Q3 queued-cancel tests poll state set before the queued marker is registered,,#1189,,2027-01-01
 DOC1,issue,resolved,docs,low,S,2026-12-28,"Repository folder layout is undocumented for several top-level and docs folders, slowing agent navigation",,#1133,,2026-12-31
 A1,issue,resolved,ffi,low,M,2026-12-27,dm-proxy's 57 exports have no `catch_unwind` firewall,,,PT-26,2026-12-28
 A2,issue,resolved,ffi,low,M,2026-12-27,"dm-proxy forwards every export through a variadic `fn(usize, ...) -> isize` transmute",,,PT-26,2026-12-28
@@ -128,9 +129,9 @@ G1-1,grooming,resolved,architecture,low,S,2026-12-27,transport runs OAuth and cr
 G1-X2,grooming,resolved,architecture,low,M,2026-12-27,the normative wire rule is stale on page size and value kinds,,,PT-20,2026-12-30
 G2-3,grooming,resolved,performance,low,M,2026-12-27,Cut the fixed per-call cost of `SQLFetch` / `SQLGetData`,,#1156,PT-15,2026-12-31
 G3-4,grooming,resolved,memory,low,M,2026-12-27,"the ""disconnect frees all statements"" sidecar contract is implicit and untested",G3-4,#1151,PT-08,2026-12-31
-G5-11,grooming,resolved,ffi,low,L,2026-12-27,"unaligned app-pointer UB in diagnostics, descriptor, fetch, exec, and strings writes",,,PT-18,2026-12-31
+G5-11,grooming,resolved,ffi,low,L,2026-12-27,"unaligned app-pointer UB in diagnostics, descriptor, fetch, exec, and strings writes",,#1174,PT-18,2027-01-01
 G5-12,grooming,resolved,ffi,low,L,2026-12-27,parameter NUL scan runs to `MAX_PARAMETER_BYTES` regardless of `buffer_length`,,,PT-18,2026-12-29
-G5-5,grooming,resolved,ffi,low,M,2026-12-27,`AssertUnwindSafe` and poison-recovering locks unchanged (hardening),,,PT-26,2026-12-31
+G5-5,grooming,resolved,ffi,low,M,2026-12-27,`AssertUnwindSafe` and poison-recovering locks unchanged (hardening),,#1169,PT-26,2027-01-01
 G6-16,grooming,resolved,security,low,M,2026-12-27,ANSI double decode and lone-surrogate loss,,#1044,PT-25,2026-12-31
 G6-5,grooming,resolved,security,low,M,2026-12-27,secrets in non-zeroized buffers,,,PT-25,2026-12-28
 G7-24,grooming,resolved,workflow,low,L,2026-12-27,documentation and hygiene items,,,PT-21,2026-12-30
