@@ -64,7 +64,7 @@ Verify each candidate against these questions:
 
 Assign every finding:
 
-- an ID (`DP1`, `DP2`, ...), severity (high/medium/low), and category
+- an ID (`DP001`, `DP002`, ...), severity (high/medium/low), and category
   (`DP-COHESION`, `DP-COUPLING`, `DP-STATE`, `DP-DISPATCH`, `DP-ERROR`,
   `DP-DOMAIN`);
 - one evidence status: `code-path`, `existing-instrumentation`, or

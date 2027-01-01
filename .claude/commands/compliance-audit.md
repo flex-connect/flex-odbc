@@ -17,10 +17,10 @@ Argument: `$ARGUMENTS` (an optional base commit; default the current `HEAD`).
    ledger. It writes only `docs/compliance/compliance-review.md`.
 4. Reconcile yourself: read both snapshots, allow at most two counter-rounds,
    and write `docs/audits/compliance/agreed-findings.md` following the skill's
-   reconciliation rules. Re-verify every prior `C4-*` and `C` ID; never
-   renumber, reuse, or delete one. New findings start at `C5`. High or medium
+   reconciliation rules. Re-verify every prior `CMP` ID; never renumber, reuse,
+   or delete one. New findings continue from the next unused `CMP` number. High or medium
    disputes go to the human as **Disputed — human decision required**.
-5. Run `.\scripts\check-audit-deliverable.ps1 -Prefix C -Deliverable
+5. Run `.\scripts\check-audit-deliverable.ps1 -Prefix CMP -Deliverable
    docs/audits/compliance/agreed-findings.md -BaselineRef HEAD` and relay its result.
 6. Do not commit or push. Report the base commit, finding counts by severity
    and evidence status, the top three findings, and any dispute the user must

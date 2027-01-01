@@ -1,6 +1,6 @@
 # Concurrency audit — agreed findings
 
-Cumulative ledger of concurrency-audit findings (`T` IDs). The audit covers
+Cumulative ledger of concurrency-audit findings (`CON` IDs). The audit covers
 lock ordering, locks held across I/O, cancel/free/fetch races, `Send`/`Sync`,
 atomics and memory ordering, async cancellation, task lifetime, and blocking in
 async contexts.
@@ -19,13 +19,13 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   `docs/concurrency/concurrency-review.md` (evaluator), and the committed
   ledger below. No source, test, spec, baseline, or configuration changed.
 - Counts: **0 carried open, 0 closed this run, 10 new, 0 disputed.**
-- New this run: **T1** (medium, `T-LOCK`, OAuth shared-flight wait not
-  cancellable), **T2** (medium, `T-RACE`, cancel lost in the pre-publish
-  window), **T3** (medium, `T-RACE`, cancelled queued request not woken),
-  **T4**–**T10** (low).
-- Prior ledger: the committed deliverable recorded no prior `T` IDs; nothing
+- New this run: **CON001** (medium, `T-LOCK`, OAuth shared-flight wait not
+  cancellable), **CON002** (medium, `T-RACE`, cancel lost in the pre-publish
+  window), **CON003** (medium, `T-RACE`, cancelled queued request not woken),
+  **CON004**–**CON010** (low).
+- Prior ledger: the committed deliverable recorded no prior `CON` IDs; nothing
   to re-verify.
-- Rejected after review (2026-12-30): **T6** — not a valid ODBC client case;
+- Rejected after review (2026-12-30): **CON006** — not a valid ODBC client case;
   PR #1149 closed. Four rejected candidates that cited DM serialization
   (`gate_and_poll` `async_tag`/`poll_async`, `Connection::release`/
   `SQLDisconnect` double teardown, `SQLSetEnvAttr` ODBC_VERSION vs `alloc_dbc`,
@@ -36,17 +36,17 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
 
 | ID | Sev | Category | Evidence | One line | Owning area |
 |---|---|---|---|---|---|
-| T1 | medium | T-LOCK | code-path | OAuth shared-flight wait holds a per-key mutex across network/consent I/O and ignores cancel | `sdk/src/oauth` |
-| T2 | medium | T-RACE | code-path | Cancel during the pre-publish window (reopen, marker drop) is lost | `sdk/src/sidecar.rs`, `sdk/src/odbc/handles/env.rs`, `sdk/src/odbc/connect.rs` |
-| T3 | medium | T-RACE | code-path | `cancel_queued` sets the flag without waking the slot waiter | `sdk/src/session.rs`, `sdk/src/sidecar.rs` |
-| T4 | low | T-LOCK | code-path | `trace::WRITER_MUTEX` held across file I/O | `sdk/src/trace.rs` |
-| T5 | low | T-RACE | code-path | `restore_connections_on` vs concurrent DBC free leaks a sidecar connection | `sdk/src/odbc/handles/env.rs` |
-| T7 | low | T-RACE | needs-measurement | Java `scheduleIdleClose` `future[0]` publication race | `samples/java-sample` |
-| T8 | low | T-RACE | code-path | Mock `report_line`/`record_connection_string` append race | `test-harness/src/bin/mock_sidecar` |
-| T9 | low | T-RACE | code-path | `Channel::reserve_notice` bypasses `stop_claim` | `sdk/src/odbc/handles/channel.rs` |
-| T10 | low | T-RACE | code-path | `enumerate::establish` lacks the launcher `establishing` guard | `sdk/src/odbc/enumerate.rs` |
+| CON001 | medium | T-LOCK | code-path | OAuth shared-flight wait holds a per-key mutex across network/consent I/O and ignores cancel | `sdk/src/oauth` |
+| CON002 | medium | T-RACE | code-path | Cancel during the pre-publish window (reopen, marker drop) is lost | `sdk/src/sidecar.rs`, `sdk/src/odbc/handles/env.rs`, `sdk/src/odbc/connect.rs` |
+| CON003 | medium | T-RACE | code-path | `cancel_queued` sets the flag without waking the slot waiter | `sdk/src/session.rs`, `sdk/src/sidecar.rs` |
+| CON004 | low | T-LOCK | code-path | `trace::WRITER_MUTEX` held across file I/O | `sdk/src/trace.rs` |
+| CON005 | low | T-RACE | code-path | `restore_connections_on` vs concurrent DBC free leaks a sidecar connection | `sdk/src/odbc/handles/env.rs` |
+| CON007 | low | T-RACE | needs-measurement | Java `scheduleIdleClose` `future[0]` publication race | `samples/java-sample` |
+| CON008 | low | T-RACE | code-path | Mock `report_line`/`record_connection_string` append race | `test-harness/src/bin/mock_sidecar` |
+| CON009 | low | T-RACE | code-path | `Channel::reserve_notice` bypasses `stop_claim` | `sdk/src/odbc/handles/channel.rs` |
+| CON010 | low | T-RACE | code-path | `enumerate::establish` lacks the launcher `establishing` guard | `sdk/src/odbc/enumerate.rs` |
 
-### T1 — medium — `T-LOCK` — `code-path`
+### CON001 — medium — `T-LOCK` — `code-path`
 
 - **Evidence.** `sdk/src/oauth/cache.rs:234-235` (`TokenCache::acquire` locks
   the per-key `flight` mutex and holds it through `fresh()` at `:277`),
@@ -102,7 +102,7 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   `refresh_oauth2_waiter_cancel_returns_hy008_while_the_leader_refreshes`, and
   `test-harness/tests/oauth_flight_cancel.rs`.
 
-### T2 — medium — `T-RACE` — `code-path`
+### CON002 — medium — `T-RACE` — `code-path`
 
 - **Evidence.** `sdk/src/sidecar.rs:429-437,470-475`; `sdk/src/odbc/handles/env.rs:791-797,993-1011`;
   `sdk/src/odbc/connect.rs:936,1258,1418-1450,200-257`.
@@ -157,7 +157,7 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   `browse_connect_cancelled_during_the_reopen_sends_no_alloc_connect_or_browse_frame`,
   `cancel_waits_for_the_writer_lock_and_then_trips_the_queued_marker`.
 
-### T3 — medium — `T-RACE` — `code-path` — fixed
+### CON003 — medium — `T-RACE` — `code-path` — fixed
 
 - **Evidence.** `sdk/src/session.rs:337-361,531-541`; `sdk/src/sidecar.rs:429-436`.
 - **Interleaving.** Thread A holds the data slot (a long query/connect). Thread
@@ -179,7 +179,7 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   have `acquire_until` check the queued entry's cancelled flag in its wait
   loop (or wait on a combined condvar), returning `Cancelled` promptly.
 - **Scope.** One reviewable PR (`sdk/src/session.rs`, `sdk/src/sidecar.rs`).
-  Related to architecture G1-5 (fixed); this is a residual gap in that fix.
+  Related to architecture ARC048 (fixed); this is a residual gap in that fix.
 - **Status.** fixed (2026-12-29, task `feat/t3-cancel-queued-wakeup`) —
   `Session::cancel_queued` collects the matched queued flags, releases the
   entries lock, and stores them and notifies `Slot.available` under the slot
@@ -191,7 +191,7 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   `queued_cancel_wakes_the_slot_waiter_and_returns_cancelled_promptly`,
   `sidecar_cancel_wakes_a_queued_request_and_reports_success`.
 
-### T4 — low — `T-LOCK` — `code-path`
+### CON004 — low — `T-LOCK` — `code-path`
 
 - **Evidence.** `sdk/src/trace.rs:360,378-396`.
 - **Interleaving.** With tracing enabled, every traced call takes the
@@ -215,7 +215,7 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   (`:1254`), `writer_failures_are_ignored_and_callers_do_not_panic` (`:1222`),
   `disabled_or_empty_config_writes_nothing` (`:1006`).
 
-### T5 — low — `T-RACE` — `code-path`
+### CON005 — low — `T-RACE` — `code-path`
 
 - **Evidence.** `sdk/src/odbc/handles/env.rs:902,914,922`;
   `sdk/src/odbc/ffi/allocation.rs:217`; `sdk/src/odbc/handles/channel.rs:163-177`;
@@ -251,7 +251,7 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   `free_orphaned_restored_connections_frees_a_dbc_freed_after_restore`
   (`:3474`).
 
-### T7 — low — `T-RACE` — `needs-measurement`
+### CON007 — low — `T-RACE` — `needs-measurement`
 
 - **Evidence.** `samples/java-sample/src/main/java/dev/flexconnect/odbc/server/GrpcServer.java:249-265`.
 - **Interleaving.** `scheduleIdleClose` schedules the task
@@ -282,7 +282,7 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   `idleTaskCancelsItselfWhenItRunsBeforeTheFutureIsPublished`
   (`samples/java-sample/src/test/java/dev/flexconnect/odbc/server/GrpcServerTest.java:1095`).
 
-### T8 — low — `T-RACE` — `code-path`
+### CON008 — low — `T-RACE` — `code-path`
 
 - **Evidence.** `test-harness/src/bin/mock_sidecar/mod.rs:1908-1932,3881-3895`.
 - **Interleaving.** Concurrent mock handlers call
@@ -304,7 +304,7 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   `BENCH_CACHE` guard before `report_line` (`:3885-3902`); test
   `concurrent_report_lines_are_whole` (`:7774`).
 
-### T9 — low — `T-RACE` — `code-path`
+### CON009 — low — `T-RACE` — `code-path`
 
 - **Evidence.** `sdk/src/odbc/handles/channel.rs:163-177,395-404,420-450`.
 - **Interleaving.** The launcher idle loop calls `claim_process_stop` (sets
@@ -329,7 +329,7 @@ roles. The two stage snapshots (`docs/concurrency/concurrency-map.md` and
   `process_stop_close_never_runs_with_an_acquired_notice` (`:832`),
   `reservation_outcomes_distinguish_dead_host_only_and_idle_closed` (`:858`).
 
-### T10 — low — `T-RACE` — `code-path`
+### CON010 — low — `T-RACE` — `code-path`
 
 - **Evidence.** `sdk/src/odbc/enumerate.rs:131-194` (`connect_sidecar` at
   `:144`, handshake at `:166`, install at `:168`);
@@ -370,10 +370,10 @@ None.
 
 ## Rejected (non-actionable)
 
-- **T6** — low — `T-RACE` — Descriptor free vs
+- **CON006** — low — `T-RACE` — Descriptor free vs
   `SQLSetStmtAttr(APP_ROW_DESC/APP_PARAM_DESC)` associate race
   (`sdk/src/odbc/handles/registry.rs`, `sdk/src/odbc/ffi/statement/attributes.rs`).
-  Rejected 2026-12-30 (task T6; PR #1149 closed). The only trigger is two
+  Rejected 2026-12-30 (task CON006; PR #1149 closed). The only trigger is two
   threads calling `SQLSetStmtAttr(hstmt, SQL_ATTR_APP_ROW_DESC/APP_PARAM_DESC,
   hdesc)` and `SQLFreeHandle(SQL_HANDLE_DESC, hdesc)` concurrently on the same
   connection: `associate_app_descriptor` is called only from `set_app_descriptor`
@@ -453,7 +453,7 @@ each):
 - `Slot::acquire_until` ticket queue (`sdk/src/session.rs:337-361`): `abandon`
   removes the ticket and `notify_all`; `SlotGuard::drop` sets busy false and
   `notify_all`; `try_acquire` refuses when waiters exist. No lost wakeup on
-  slot release (the cancel wakeup is T3).
+  slot release (the cancel wakeup is CON003).
 - `Channel::idle_loop` lost wakeup (`sdk/src/odbc/handles/channel.rs:568-610`):
   checks `is_idle` under the data lock; `complete`/`connection_*` update under
   the same lock; no race.
@@ -487,11 +487,11 @@ each):
   `SQLSetEnvAttr(ENV)` and `SQLAllocHandle(DBC, ENV)` on the same environment
   handle, which violates the required ordering and is not
   `SQLCancel`/`SQLCancelHandle`; no internal host thread calls either path. The
-  direct-FFI parent/child race is owned by ffi G5-17.
+  direct-FFI parent/child race is owned by ffi CON011.
 - `SQLCancelHandle(DBC)` `in_connect` race
   (`sdk/src/odbc/ffi/cancel.rs:95-108`): advisory; the connect flow checks
   `is_cancelled` at `sdk/src/odbc/connect.rs:936,1258`; the remaining
-  pre-publish window is T2.
+  pre-publish window is CON002.
 - `SQLCancel` STMT `NoOperation` clears DAE/streamed
   (`sdk/src/odbc/ffi/cancel.rs:144-148`): per
   `.claude/rules/odbc-connect.md:65-69`; idempotent when not in DAE.
@@ -507,7 +507,7 @@ each):
   token and reports lines; no shared-state race.
 - `BENCH_CACHE` held across `build_bench_entry`/`report_line`
   (`test-harness/src/bin/mock_sidecar/mod.rs:3881-3895`): test-only; the
-  file-append race is T8.
+  file-append race is CON008.
 - Java `GrpcService.anyOf(...).join()`
   (`samples/java-sample/src/main/java/dev/flexconnect/odbc/server/GrpcService.java:107-124`):
   the RPC thread waits until the handler, cancel, or RPC-cancel future
@@ -623,7 +623,7 @@ each):
   channel lock; `finish_reopen` under lock.
 - `Environment::restore_connections_on`
   (`sdk/src/odbc/handles/env.rs:885-945`): snapshots connections under lock;
-  upgrades/checks outside; sends `AllocConnect` on the new sidecar (T5 for the
+  upgrades/checks outside; sends `AllocConnect` on the new sidecar (CON005 for the
   free race).
 - `Environment::request_with_refresh_on`
   (`sdk/src/odbc/handles/env.rs:1072-1102`): acquires channel Active, then
@@ -632,14 +632,14 @@ each):
   (`sdk/src/odbc/handles/env.rs:993-1011`): `then` runs while the slot is held;
   `then` marks connected + launcher call; no lock held by the slot guard.
 - `Environment::notify_on` (`sdk/src/odbc/handles/env.rs:1022-1046`):
-  `reserve_notice` (T9 for `stop_claim`); `sidecar.notify` try_acquire/defer.
+  `reserve_notice` (CON009 for `stop_claim`); `sidecar.notify` try_acquire/defer.
 - `Environment::cancel_on` (`sdk/src/odbc/handles/env.rs:1105-1116`):
   `channel.reserve` (no reopen); `sidecar.cancel`.
 - `Sidecar::request_as` (`sdk/src/sidecar.rs:407-518`): cleanup on all error
-  paths; queued marker dropped at 437 (T2); `acquire_until` timeout (T2);
+  paths; queued marker dropped at 437 (CON002); `acquire_until` timeout (CON002);
   `write_after` publish+send under the writer lock; `wait_bound`;
   `clear_in_flight_if`.
-- `Sidecar::cancel` (`sdk/src/sidecar.rs:662-680`): `cancel_queued` (T3
+- `Sidecar::cancel` (`sdk/src/sidecar.rs:662-680`): `cancel_queued` (CON003
   wakeup), `plan_cancel`, `try_cancel_slot`, `send_cancel`.
 - `Sidecar::send_cancel` (`sdk/src/sidecar.rs:690-726`): registers waiter,
   writes, waits, aborts on timeout/closed; no lock held across the wait.
@@ -662,7 +662,7 @@ each):
   recovered; guard released on drop.
 - `Slot::acquire_until`/`try_acquire`/`abandon`/`SlotGuard::drop`
   (`sdk/src/session.rs:337-415`): ticket queue; `notify_all` on release/abandon;
-  no lost wakeup on slot release (T3 for cancel wakeup).
+  no lost wakeup on slot release (CON003 for cancel wakeup).
 - `QueuedRequest::is_cancelled` Acquire / `cancel_queued` Release
   (`sdk/src/session.rs:204-206,536`): correct.
 - `ConnectCancel` (`sdk/src/oauth/mod.rs:82-142`): begin/finish/close/signal/
@@ -674,13 +674,13 @@ each):
   `Arc::strong_count > 1` retains active flights; no two mutexes for the same
   key.
 - `TokenCache::acquire`/`refresh_rejected` (`sdk/src/oauth/cache.rs:218-347`):
-  flight → entries; no entries → flight; T1 for the cancel latency.
+  flight → entries; no entries → flight; CON001 for the cancel latency.
 - `DiscoveryCache::acquire` (`sdk/src/oauth/discovery.rs:116-177`): leader
   fetch outside locks; followers wait on `flight.done`; `LeaderGuard` publishes
-  an error on unwind; T1 for the cancel latency.
+  an error on unwind; CON001 for the cancel latency.
 - `DiscoveryCache::store` (`sdk/src/oauth/discovery.rs:183-210`): entries lock;
   evicts oldest; no I/O under lock.
-- `trace::write_call_line` (`sdk/src/trace.rs:369-397`): T4 for the lock across
+- `trace::write_call_line` (`sdk/src/trace.rs:369-397`): CON004 for the lock across
   I/O.
 - `ffi/trace.rs` `traced_handle`/`traced_alloc_env`
   (`sdk/src/odbc/ffi/trace.rs:85-180`): body runs before `write_call_line`; no
@@ -688,53 +688,53 @@ each):
 - `ffi/common.rs` `guard`/`guard_with_handle`: panic caught; HY000 recorded;
   `gate_and_poll` before body.
 - `ffi/cancel.rs` `cancel_handle_impl` (`sdk/src/odbc/ffi/cancel.rs:86-179`):
-  DBC/STMT paths; T2 for the pre-publish window; T3 for the queued wakeup.
+  DBC/STMT paths; CON002 for the pre-publish window; CON003 for the queued wakeup.
 - `ffi/allocation.rs` `alloc_handle_impl`/`free_handle_impl`: parent/child
-  checks; concurrent parent free vs child alloc is ffi G5-17.
+  checks; concurrent parent free vs child alloc is ffi CON011.
 - `ffi/connection.rs` `SQLDisconnect`/`disconnect_observing`
-  (`sdk/src/odbc/ffi/connection.rs:1151-1329`): teardown; `take_connected`; T2
+  (`sdk/src/odbc/ffi/connection.rs:1151-1329`): teardown; `take_connected`; CON002
   for the cancel during reopen.
 - `ffi/statement/exec.rs` `run_exec_direct`/`prepare`/`run_execute`/
   `more_results`/`describe_param`: `begin_exec_direct`/`reset_execution` before
-  the request; idempotent on probe; T2 for the cancel during reopen.
+  the request; idempotent on probe; CON002 for the cancel during reopen.
 - `ffi/statement/fetch.rs` `fetch_rowset`: pre-mutations before `should_start`;
-  thread spawn happens-before; T2 for the cancel during reopen.
+  thread spawn happens-before; CON002 for the cancel during reopen.
 - `ffi/statement/attributes.rs` `set_app_descriptor`: the descriptor free race
-  is T6 (rejected: concurrent same-connection calls are not a valid ODBC
+  is CON006 (rejected: concurrent same-connection calls are not a valid ODBC
   client case).
-- `handles/registry.rs` `free`: the descriptor free race is T6 (rejected);
-  ffi G5-17 for the parent teardown window.
+- `handles/registry.rs` `free`: the descriptor free race is CON006 (rejected);
+  ffi CON011 for the parent teardown window.
 - `handles/statement.rs` `set_cursor_name`: lock order verified; no opposite
   order.
 - `handles/statement.rs` `reset_execution`/`mark_executed`/
   `streamed_param_data_step`: lock order verified.
 - `handles/connection.rs` `begin_connect`/`connect_cancel`:
-  `ConnectWindowGuard` clears on drop; T2 for the pre-publish window.
+  `ConnectWindowGuard` clears on drop; CON002 for the pre-publish window.
 - `handles/env.rs` `session_for_location`/`reopen`/`install_reopened_sidecar_on`/
-  `restore_connections_on`/`dissolve`/`Drop`: lock order verified; T5 for the
-  free race; T10 for the enumerate establish.
+  `restore_connections_on`/`dissolve`/`Drop`: lock order verified; CON005 for the
+  free race; CON010 for the enumerate establish.
 - `handles/channel.rs` `install`/`finish_reopen`/`begin_reopen_until`/`stop`/
   `stop_and_take`/`close_for_process_stop`/`idle_loop`/`ensure_thread`: lock
-  order verified; T9 for the `reserve_notice` vs `stop_claim`.
+  order verified; CON009 for the `reserve_notice` vs `stop_claim`.
 - `launcher.rs` `ensure_running`/`reap_exited`/`dial`/`child_has_exited`/
   `child_exit_failure`/`idle_loop`/`register_channel`/`connection_opened`/
-  `connection_closed`/`request_completed`/`release`: lock order verified; T10
+  `connection_closed`/`request_completed`/`release`: lock order verified; CON010
   for the enumerate establish.
 - `ipc/grpc.rs` `GrpcSender::send`/`GrpcReceiver::recv`/`GrpcAbort::abort`/
   `close`/`dispatch_loop`/`run_call`: lock order verified; by-design abort-all.
-- `session.rs` `Slot`/`Session`: lock order verified; T2/T3 for the cancel
+- `session.rs` `Slot`/`Session`: lock order verified; CON002/CON003 for the cancel
   windows.
 - `sidecar.rs` `request_as`/`cancel`/`send_cancel`/`notify`/`flush_deferred`/
-  `terminate`/`write_after`: lock order verified; T2/T3 for the cancel windows.
-- `oauth/cache.rs`/`discovery.rs`/`mod.rs`/`oauth_flow.rs`: T1 for the flight
+  `terminate`/`write_after`: lock order verified; CON002/CON003 for the cancel windows.
+- `oauth/cache.rs`/`discovery.rs`/`mod.rs`/`oauth_flow.rs`: CON001 for the flight
   wait; lock order verified.
-- `trace.rs`: T4.
+- `trace.rs`: CON004.
 - `platform/windows.rs`/`winhttp.rs`/`token_store.rs`: atomics/threads
   verified; by-design detach.
-- `samples/java-sample`: T7; `GrpcSession`/`GrpcService` verified.
+- `samples/java-sample`: CON007; `GrpcSession`/`GrpcService` verified.
 - `samples/csharp-sample`: `ConcurrentDictionary`/`Interlocked`; verified.
 - `samples/rust-sample`: `Shared<B>` per-session; verified.
-- `test-harness/mock_sidecar`: T8; `MockSession` serialized; verified.
+- `test-harness/mock_sidecar`: CON008; `MockSession` serialized; verified.
 - `crates/flex-odbc-server`: handler lock per-session; cancel out of band;
   `CancelSignal` pending by design; verified.
 - `crates/flex-odbc-test-support`: test-only; `--test-threads=1`; verified.
@@ -768,7 +768,7 @@ each):
   (`crates/flex-odbc-server/src/session.rs:464-472`): the result branch wins.
 - `Presenter::dismiss` detaches after 1 s
   (`sdk/src/platform/windows.rs:817-853`): a message box the user is looking at
-  must not block `SQLFreeHandle`; memory M4.
+  must not block `SQLFreeHandle`; memory MEM004.
 - `StderrCapture::finish` detaches after 2 s (`sdk/src/launcher.rs:564-581`):
   bounded drain; memory ledger.
 - `DriverConfigFixture` global lock, `EnvGuard`, and `SCRIPTED_*` test seams
@@ -788,14 +788,14 @@ each):
 
 - Registry `free` parent-child non-atomic window
   (`sdk/src/odbc/handles/registry.rs:292-386`; ENV `302-310`, DBC `314-331`,
-  STMT `335-348`) — **Owned by ffi G5-17** (still open). Also covers a
+  STMT `335-348`) — **Owned by ffi CON011** (still open). Also covers a
   concurrent double-free of the same handle (same `get`→check→remove
   non-atomicity).
 - Async ODBC worker detached/not joined
-  (`sdk/src/odbc/async_exec.rs:108-124`) — **Owned by memory M8** (low, open).
+  (`sdk/src/odbc/async_exec.rs:108-124`) — **Owned by memory MEM008** (low, open).
 - TokenCache/DiscoveryCache entry caps (`sdk/src/oauth/cache.rs:404-417`;
-  `sdk/src/oauth/discovery.rs:190-207`) — **Owned by architecture F8** (fixed).
-- `Presenter` dismiss detach — **Owned by memory M4** (fixed).
+  `sdk/src/oauth/discovery.rs:190-207`) — **Owned by architecture ARC008** (fixed).
+- `Presenter` dismiss detach — **Owned by memory MEM004** (fixed).
 - `GrpcAbort::close` bounded wait/detach (`sdk/src/ipc/grpc.rs:646-654`) —
   memory ledger notes the bounded wait; not a new `T`.
 
@@ -803,26 +803,26 @@ each):
 
 Ranked by deadlock and corruption impact:
 
-1. **T2** — cancel lost in the pre-publish window; affects every request path
+1. **CON002** — cancel lost in the pre-publish window; affects every request path
    and `SQLBrowseConnect` never checks cancel.
-2. **T3** — cancelled queued request hangs behind the slot holder (up to the
+2. **CON003** — cancelled queued request hangs behind the slot holder (up to the
    300 s backstop).
-3. **T1** — cancelled connect hangs behind another connection's shared-flight
+3. **CON001** — cancelled connect hangs behind another connection's shared-flight
    acquisition (up to 300 s interactive consent).
-4. **T9** — teardown notice lost during process stop; spurious `08S01`.
-5. **T5** — sidecar connection leak on reopen vs DBC free.
-6. **T10** — probe handshake can race the launcher idle stop.
-7. **T4** — trace mutex held across file I/O (head-of-line blocking).
-8. **T8** — mock report append race (test flakiness).
-9. **T7** — Java idle-task publication race (needs measurement).
+4. **CON009** — teardown notice lost during process stop; spurious `08S01`.
+5. **CON005** — sidecar connection leak on reopen vs DBC free.
+6. **CON010** — probe handshake can race the launcher idle stop.
+7. **CON004** — trace mutex held across file I/O (head-of-line blocking).
+8. **CON008** — mock report append race (test flakiness).
+9. **CON007** — Java idle-task publication race (needs measurement).
 
 ## Cumulative rule
 
 This ledger is append-only. A repeated or scheduled run must merge, not
-replace. Re-verify every prior `T` ID, mark it `fixed` only with evidence, and
-never renumber, reuse, or delete an ID. New findings continue the `T` numbering
+replace. Re-verify every prior `CON` ID, mark it `fixed` only with evidence, and
+never renumber, reuse, or delete an ID. New findings continue the `CON` numbering
 from the highest ID in this file.
 
 Run the audit with `.\scripts\audit.ps1 -Kind concurrency` or
 `/concurrency-audit`. The guard is
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/concurrency/agreed-findings.md -Prefix T -BaselineRef HEAD`.
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/concurrency/agreed-findings.md -Prefix CON -BaselineRef HEAD`.

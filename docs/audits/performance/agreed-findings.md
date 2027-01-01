@@ -1,6 +1,6 @@
 # Performance audit — agreed findings
 
-Cumulative ledger of performance-audit findings (`P` IDs). The audit maps the
+Cumulative ledger of performance-audit findings (`PRF` IDs). The audit maps the
 deliverable's hot paths and the benchmark that measures them, then records only
 what a reproducible report and a code cite support. It is not a tuning project
 and not a gate.
@@ -18,28 +18,28 @@ evidence and a measurement (or an explicit `unmeasured / operator-run` marker).
 
 Current state (2026-12-26): the second performance audit run is complete. It
 audited base `2120401d` (HEAD `27cb6b59`, branch `chore/audit-2026-12-26`) and
-accepted **three new findings — P16–P18** (2 medium, 1 low), with **0 rejected,
-0 disputed, 0 withdrawn** this round. Prior findings P1–P15 were re-verified:
-P1–P4 and P6–P14 remain fixed; P5 and P15 carried no Resolved line in the prior
+accepted **three new findings — PRF016–PRF018** (2 medium, 1 low), with **0 rejected,
+0 disputed, 0 withdrawn** this round. Prior findings PRF001–PRF015 were re-verified:
+PRF001–PRF004 and PRF006–PRF014 remain fixed; PRF005 and PRF015 carried no Resolved line in the prior
 ledger and are closed this run with evidence.
 
-- Counts: **0 carried open, 2 closed this run (P5, P15), 3 new (P16–P18),
-  0 disputed, 0 withdrawn, 0 rejected.** Cumulative: 18 P findings — 15 fixed
-  (P1–P15), 3 open (P16–P18). Header form: **18 accepted, 0 rejected,
+- Counts: **0 carried open, 2 closed this run (PRF005, PRF015), 3 new (PRF016–PRF018),
+  0 disputed, 0 withdrawn, 0 rejected.** Cumulative: 18 PRF findings — 15 fixed
+  (PRF001–PRF015), 3 open (PRF016–PRF018). Header form: **18 accepted, 0 rejected,
   0 disputed, 0 withdrawn.**
 - Reconciliation (2026-12-27): the Grok Pass 2 review
   (`.local/grok-reviews/02-performance-review.md`, commit `1b7ff536`) was
   reconciled against this ledger. Seven Grok-only findings were added as
-  **P19–P25** (2 high, 1 medium, 4 low); 13 Grok findings matched existing
-  entries; 13 P findings are ours-only. No prior ID or status changed.
-  Cumulative after reconciliation: **25 P findings — 15 fixed (P1–P15),
-  10 open (P16–P25). Header form: 25 accepted, 0 rejected, 0 disputed,
+  **PRF019–PRF025** (2 high, 1 medium, 4 low); 13 Grok findings matched existing
+  entries; 13 PRF findings are ours-only. No prior ID or status changed.
+  Cumulative after reconciliation: **25 PRF findings — 15 fixed (PRF001–PRF015),
+  10 open (PRF016–PRF025). Header form: 25 accepted, 0 rejected, 0 disputed,
   0 withdrawn.**
-- Owner decisions (2026-12-27): **P23** — keep `PAGE_ROWS = 2`; it is
+- Owner decisions (2026-12-27): **PRF023** — keep `PAGE_ROWS = 2`; it is
   intentional so small result sets exercise paging, and is documented as a
   conformance fixture choice. **2.2**, **4.2**, **4.1** — current design;
   prefetch, caller-thread gRPC, and per-connection concurrency are enhancement
-  findings (not reverts). **P25** — open enhancement finding:
+  findings (not reverts). **PRF025** — open enhancement finding:
   `SessionHandler::call` is synchronous, so `spawn_blocking` keeps the async
   runtime free; a dedicated worker pool is not low-effort and the server-side
   effect is unmeasured.
@@ -47,16 +47,16 @@ ledger and are closed this run with evidence.
   HEAD `27cb6b59`, branch `chore/audit-2026-12-26`). The measured tree is HEAD
   `27cb6b59`; base `2120401d` carries two perf-CI commits (#998, #999) not on
   this branch (`git diff --stat 2120401d HEAD -- tools/perf .github` is not
-  empty), so the measured tree lacks those two commits. The P4 "After Build"
+  empty), so the measured tree lacks those two commits. The PRF004 "After Build"
   note from base `2120401d` is carried forward below.
 - Inputs: `docs/performance/performance-map.md` (performance-cartographer
   refresh) and `docs/performance/performance-review.md` (performance-evaluator,
-  findings P16–P18 and the prior-finding re-verification). Both are git-ignored
+  findings PRF016–PRF018 and the prior-finding re-verification). Both are git-ignored
   snapshots; this file is the tracked deliverable.
-- Reconciliation: one cartographer counter-round re-verified P16–P18 and the
+- Reconciliation: one cartographer counter-round re-verified PRF016–PRF018 and the
   prior-finding statuses in code (`file:line`). It accepted all three new
-  findings with precision notes: P16's two-lock count applies to the `write_row`
-  fetch path (the bulk path takes one lock); P18's `exec.rs:568` is an indirect
+  findings with precision notes: PRF016's two-lock count applies to the `write_row`
+  fetch path (the bulk path takes one lock); PRF018's `exec.rs:568` is an indirect
   `supports_raw_sql()` call, not a direct `capabilities()` call. No finding was
   disputed, withdrawn, or rejected; the optional second counter-round was not
   used.
@@ -69,7 +69,7 @@ ledger and are closed this run with evidence.
   backend time (U-1/U-5/U-6), TLS/HTTP2 attribution (U-6), and the Driver
   Manager runs (U-3).
 - Line numbers below are at HEAD `27cb6b59` unless noted. The 2026-12-15
-  P1–P15 sections keep their original line numbers as the historical record and
+  PRF001–PRF015 sections keep their original line numbers as the historical record and
   carry a 2026-12-26 status line.
 
 ## Run header (2026-12-26)
@@ -80,7 +80,7 @@ ledger and are closed this run with evidence.
   `chore/audit-2026-12-26`).
 - Inputs: `docs/performance/performance-map.md` and
   `docs/performance/performance-review.md` (git-ignored snapshots).
-- Counts: **0 carried open, 2 closed this run (P5, P15), 3 new (P16–P18),
+- Counts: **0 carried open, 2 closed this run (PRF005, PRF015), 3 new (PRF016–PRF018),
   0 disputed.**
 - Profile: `debug` (`cargo_profile` in every report).
 - Machine tag (identical in all six reports; the mock reports add
@@ -131,7 +131,7 @@ cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 
   `java-h2.json` is debug/library and has no workflow consumer. No cross-tag,
   cross-profile, or cross-`--scan-rows` comparison is made.
 - Guard: `.\scripts\check-audit-deliverable.ps1 -Deliverable
-  docs/performance/agreed-findings.md -Prefix P -BaselineRef HEAD`.
+  docs/performance/agreed-findings.md -Prefix PRF -BaselineRef HEAD`.
 
 ## Prior run header (2026-12-15)
 
@@ -139,7 +139,7 @@ cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 
 - Base commit: `58d3b436cb562dd08c412dd7b16d5a87573a0185`
 - Inputs: `docs/performance/performance-map.md` (stage 1) and
   `docs/performance/performance-review.md` (stage 2), both git-ignored
-  snapshots. The committed ledger recorded no prior `P` findings.
+  snapshots. The committed ledger recorded no prior `PRF` findings.
 - Counts: **0 carried open, 0 closed this run, 14 new, 0 disputed.**
 - Profile: `debug` (`cargo_profile` in every report).
 - Machine tag (identical in all six reports; a `--local` report omits `target`
@@ -174,76 +174,76 @@ cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 
 ```
 
 - Guard: `.\scripts\check-audit-deliverable.ps1 -Deliverable
-  docs/performance/agreed-findings.md -Prefix P -BaselineRef HEAD`.
-- The tag hashes no commit, jar, or DLL (P3), so the run header records the
+  docs/performance/agreed-findings.md -Prefix PRF -BaselineRef HEAD`.
+- The tag hashes no commit, jar, or DLL (PRF003), so the run header records the
   commit and the profile explicitly.
 
 ## Prior findings status (2026-12-26)
 
 | ID | Prior | Current | Evidence |
 |---|---|---|---|
-| P1 | high, resolved 2026-12-23 | **fixed** | Default tolerance 200% (`tools/perf/src/report.rs:231`); discarded warm-up child (`tools/perf/src/lib.rs:54,93,103,109,149`); refreshed max local spread 1.50× (`local.info`), max mock 2.23× (`mock.info.dbms`, below the gate floor); all within 200%. |
-| P2 | high, resolved 2026-12-23 | **fixed** | Reports record `iterations`, `warmup`, `scan_rows`, `environments`, `mock_mode`; symmetric tag matching (`report.rs:271,295,447,472`); missing phase is an error (`report.rs:349,359,374`). |
-| P3 | high, resolved 2026-12-23; superseded 2026-12-24 | **fixed** | Tag records `commit` `27cb6b59...`; `ALWAYS_UNMATCHED_TAG_KEYS` (`report.rs:271`) makes `commit`, `cpu`, `dll_sha256`, `jar_sha256` provenance-only; mock tag records `target`/`transport`; no `dll_sha256` on the library transport. |
-| P4 | medium, resolved 2026-12-24 | **fixed** | `.github/workflows/ci.yml:969` `Performance benchmark`; `:1031` local `-Compare -Enforce -RequireMatch`; `:1052` mock `--dll` `-Compare -Enforce -RequireMatch`; `:1067` `perf-reports` artifact. Base `2120401d` adds the After Build change (see P4). |
-| P5 | medium, queued; no Resolved line in the prior ledger | **fixed (closed this run)** | `ReadState.encoded` (`sdk/src/odbc/result_set.rs:45`); continuation fast path (`:1210-1213`, `:1406-1423`); `write_character` (`:2594`); refreshed `local.getdata.char_parts` p50 140,900 ns, p95 151,800 ns, spread 1.05× (prior median p95 1,281,100 ns; 8.4× lower; acceptance ≤ 640,550 ns passes). |
-| P6 | medium, resolved 2026-12-17 | **fixed** | `PAGE_SIZE = 500` (`sdk/src/odbc/mod.rs:363`); `HOST_PAGE_BYTES = 4_194_304` (`:371`); refreshed `mock.scan.bindcol.page100` p50 1,154,000 ns / 100 = 11,540 ns/row vs `mock.scan.bindcol.call` p50 11,300 ns (+2.1%); `mock.fetch.page` p50 1,410,000 ns, p95 2,104,000 ns. |
-| P7 | medium, resolved 2026-12-24 | **fixed** | Phases `mock.scan.getdata.page100`/`mock.scan.bindcol.page100`; sample counts 8,000,000 / 10,000 / 1,000,000 / 10,000; `p50(bindcol.page100)/100` = 11,540 ns vs 11,300 ns (+2.1%, within 20%); `p50(getdata.page100)/100` = 17,987 ns vs 8 × 2,100 = 16,800 ns (+7.1%, within 20%). |
-| P8 | medium, resolved 2026-12-24 | **fixed** | `mock.block.fetch` p50 746,500 ns, p95 1,280,900 ns, spread 1.76×; `mock.block.fetch_scroll` p50 744,000 ns, p95 1,177,800 ns, spread 1.52×; per-row ratio to `mock.scan.bindcol.call` p50: (746,500/100)/11,300 = 0.66; p95: (1,280,900/100)/28,100 = 0.46. |
-| P9 | medium, resolved 2026-12-24 | **fixed** | `mock.execute.param` p50 775,700 ns, p95 1,361,300 ns, spread 1.53×; `mock.catalog.tables1000` p50 17,180,100 ns, p95 18,832,700 ns, spread 1.16×; `mock.columns200.fetch` p50 821,100 ns, p95 1,086,500 ns, spread 1.18×; LOB phases present. Parameter arrays remain uncovered (G2-2.4 known). |
-| P10 | medium, resolved 2026-12-24 | **fixed** | `scripts/perf.ps1:58,140-143,280-284` `-Profile`; `tools/perf/baselines/local-release.json` and `mock-release.json` exist; these runs are debug, so no release comparison is made. |
-| P11 | low, resolved 2026-12-24 | **fixed** | `scripts/perf.ps1:177-178,224-233,243,245,246,281,284` accepts `-Dll` with `-Target mock`, `-ScanRows`, `-Environments`, and `--locked`. |
-| P12 | low, resolved 2026-12-24 | **fixed** | `mock.getdata.small.steady` p50 879,900 ns / 50 = 17,598 ns/row vs 8 × 2,100 = 16,800 ns (+4.8%, within 20%); `mock.bindcol.small.steady` p50 554,200 ns / 50 = 11,084 ns/row vs 11,300 ns (-1.9%, within 20%). |
-| P13 | low, resolved 2026-12-24 | **fixed** | `fetch_bindings` reuse (`sdk/src/odbc/handles/statement.rs:1148-1165`); `FetchPlan` take/restore (`fetch.rs:65,116`); `Cursor::advance` `mem::take` (`result_set.rs:716`); first-row move (`fetch.rs:1647,2371,2493`); refreshed debug `mock.scan.bindcol.call` p50 11,300 ns, p95 28,100 ns, spread 1.01×; `local.bindcol.fetch` p50 12,600 ns, p95 12,900 ns, spread 1.05×. |
-| P14 | low, resolved 2026-12-24 | **fixed** | `docs/adr/0016-performance-benchmarking.md:190` reads "The gate runs `--local` and `--target mock --dll <path>` separately." |
-| P15 | medium, queued; no Resolved line in the prior ledger | **fixed (closed this run)** | `mock.convert.query` p50 37,476,000 ns, p95 51,503,700 ns, spread 1.31×; `mock.convert.page` p50 12,731,300 ns, p95 16,077,000 ns, spread 1.55×; phases exist (`tools/perf/src/mock/convert.rs:23`, `mock/mod.rs:47-48`). |
+| PRF001 | high, resolved 2026-12-23 | **fixed** | Default tolerance 200% (`tools/perf/src/report.rs:231`); discarded warm-up child (`tools/perf/src/lib.rs:54,93,103,109,149`); refreshed max local spread 1.50× (`local.info`), max mock 2.23× (`mock.info.dbms`, below the gate floor); all within 200%. |
+| PRF002 | high, resolved 2026-12-23 | **fixed** | Reports record `iterations`, `warmup`, `scan_rows`, `environments`, `mock_mode`; symmetric tag matching (`report.rs:271,295,447,472`); missing phase is an error (`report.rs:349,359,374`). |
+| PRF003 | high, resolved 2026-12-23; superseded 2026-12-24 | **fixed** | Tag records `commit` `27cb6b59...`; `ALWAYS_UNMATCHED_TAG_KEYS` (`report.rs:271`) makes `commit`, `cpu`, `dll_sha256`, `jar_sha256` provenance-only; mock tag records `target`/`transport`; no `dll_sha256` on the library transport. |
+| PRF004 | medium, resolved 2026-12-24 | **fixed** | `.github/workflows/ci.yml:969` `Performance benchmark`; `:1031` local `-Compare -Enforce -RequireMatch`; `:1052` mock `--dll` `-Compare -Enforce -RequireMatch`; `:1067` `perf-reports` artifact. Base `2120401d` adds the After Build change (see PRF004). |
+| PRF005 | medium, queued; no Resolved line in the prior ledger | **fixed (closed this run)** | `ReadState.encoded` (`sdk/src/odbc/result_set.rs:45`); continuation fast path (`:1210-1213`, `:1406-1423`); `write_character` (`:2594`); refreshed `local.getdata.char_parts` p50 140,900 ns, p95 151,800 ns, spread 1.05× (prior median p95 1,281,100 ns; 8.4× lower; acceptance ≤ 640,550 ns passes). |
+| PRF006 | medium, resolved 2026-12-17 | **fixed** | `PAGE_SIZE = 500` (`sdk/src/odbc/mod.rs:363`); `HOST_PAGE_BYTES = 4_194_304` (`:371`); refreshed `mock.scan.bindcol.page100` p50 1,154,000 ns / 100 = 11,540 ns/row vs `mock.scan.bindcol.call` p50 11,300 ns (+2.1%); `mock.fetch.page` p50 1,410,000 ns, p95 2,104,000 ns. |
+| PRF007 | medium, resolved 2026-12-24 | **fixed** | Phases `mock.scan.getdata.page100`/`mock.scan.bindcol.page100`; sample counts 8,000,000 / 10,000 / 1,000,000 / 10,000; `p50(bindcol.page100)/100` = 11,540 ns vs 11,300 ns (+2.1%, within 20%); `p50(getdata.page100)/100` = 17,987 ns vs 8 × 2,100 = 16,800 ns (+7.1%, within 20%). |
+| PRF008 | medium, resolved 2026-12-24 | **fixed** | `mock.block.fetch` p50 746,500 ns, p95 1,280,900 ns, spread 1.76×; `mock.block.fetch_scroll` p50 744,000 ns, p95 1,177,800 ns, spread 1.52×; per-row ratio to `mock.scan.bindcol.call` p50: (746,500/100)/11,300 = 0.66; p95: (1,280,900/100)/28,100 = 0.46. |
+| PRF009 | medium, resolved 2026-12-24 | **fixed** | `mock.execute.param` p50 775,700 ns, p95 1,361,300 ns, spread 1.53×; `mock.catalog.tables1000` p50 17,180,100 ns, p95 18,832,700 ns, spread 1.16×; `mock.columns200.fetch` p50 821,100 ns, p95 1,086,500 ns, spread 1.18×; LOB phases present. Parameter arrays remain uncovered (PRF029.4 known). |
+| PRF010 | medium, resolved 2026-12-24 | **fixed** | `scripts/perf.ps1:58,140-143,280-284` `-Profile`; `tools/perf/baselines/local-release.json` and `mock-release.json` exist; these runs are debug, so no release comparison is made. |
+| PRF011 | low, resolved 2026-12-24 | **fixed** | `scripts/perf.ps1:177-178,224-233,243,245,246,281,284` accepts `-Dll` with `-Target mock`, `-ScanRows`, `-Environments`, and `--locked`. |
+| PRF012 | low, resolved 2026-12-24 | **fixed** | `mock.getdata.small.steady` p50 879,900 ns / 50 = 17,598 ns/row vs 8 × 2,100 = 16,800 ns (+4.8%, within 20%); `mock.bindcol.small.steady` p50 554,200 ns / 50 = 11,084 ns/row vs 11,300 ns (-1.9%, within 20%). |
+| PRF013 | low, resolved 2026-12-24 | **fixed** | `fetch_bindings` reuse (`sdk/src/odbc/handles/statement.rs:1148-1165`); `FetchPlan` take/restore (`fetch.rs:65,116`); `Cursor::advance` `mem::take` (`result_set.rs:716`); first-row move (`fetch.rs:1647,2371,2493`); refreshed debug `mock.scan.bindcol.call` p50 11,300 ns, p95 28,100 ns, spread 1.01×; `local.bindcol.fetch` p50 12,600 ns, p95 12,900 ns, spread 1.05×. |
+| PRF014 | low, resolved 2026-12-24 | **fixed** | `docs/adr/0016-performance-benchmarking.md:190` reads "The gate runs `--local` and `--target mock --dll <path>` separately." |
+| PRF015 | medium, queued; no Resolved line in the prior ledger | **fixed (closed this run)** | `mock.convert.query` p50 37,476,000 ns, p95 51,503,700 ns, spread 1.31×; `mock.convert.page` p50 12,731,300 ns, p95 16,077,000 ns, spread 1.55×; phases exist (`tools/perf/src/mock/convert.rs:23`, `mock/mod.rs:47-48`). |
 
-G2 intake items re-verified: G2-1, G2-2, G2-3, G2-4, G2-X1..G2-X4 fixed;
-G2-3 closed by the one-lookup regression test and current-tree verification.
+G2 intake items re-verified: PRF028, PRF029, PRF026, PRF030, PRF031..PRF034 fixed;
+PRF026 closed by the one-lookup regression test and current-tree verification.
 
 ## Accepted
 
 | ID | Sev | Category | One line | Owning area |
 |---|---|---|---|---|
-| P1 | high | measurement integrity | The 50 % p95 tolerance sits inside the run-to-run noise. | benchmark comparison (`tools/perf`) |
-| P2 | high | measurement integrity | The comparison key omits every setting that changes the workload. | benchmark report and comparison (`tools/perf`) |
-| P3 | high | measurement integrity | The machine tag carries no commit, jar, or DLL identity. | benchmark machine tag (`tools/perf`) |
-| P4 | medium | benchmark coverage / tooling | The ADR-required per-push benchmark has no CI job. | CI (`.github/workflows/ci.yml`) |
-| P5 | medium | serialization and decode | Chunked `SQLGetData` re-decodes and re-encodes the whole value on every call. | `sdk/src/odbc/convert`, `sdk/src/odbc/result_set.rs` |
-| P6 | medium | round trips and batching | A 100-row page leaves a third of every scan row in the round trip. | `sdk/src/odbc/mod.rs`, the mock's duplicate constant |
-| P7 | medium | measurement integrity / tooling | The scan phases are not iteration samples and mix two statistics. | `tools/perf/src/mock/scan.rs` |
-| P8 | medium | benchmark coverage | No phase measures a block cursor or a positioned rowset. | `tools/perf` (a new mock phase) |
-| P9 | medium | benchmark coverage | LOB, wide-table, parameter-array, catalog-scale, and per-function paths have no phase. | `tools/perf` |
-| P10 | medium | build and profile | Every canonical run is the debug profile; no release evidence exists. | the benchmark wrapper and the baseline |
-| P11 | low | benchmark tooling | The operator wrapper cannot run the ADR-required DLL mode. | `scripts/perf.ps1` |
-| P12 | low | measurement integrity | The non-scan phases measure cold-cache work after an IPC reset. | `tools/perf` phase design |
-| P13 | low | fetch and conversion allocations | A single-row bound fetch clones the row twice and re-collects the bindings. | `sdk/src/odbc/ffi/statement.rs`, `sdk/src/odbc/descriptor.rs` |
-| P14 | low | benchmark tooling / documentation | ADR 0016 names a mode the CLI cannot express. | `docs/adr/0016-performance-benchmarking.md` |
-| P15 | medium | benchmark coverage | No phase measures the common non-default conversions or a realistic mixed-type fact query. | `tools/perf` (the two `mock.convert.*` phases) |
-| P16 | medium | fetch and conversion allocations | A bound fetch allocates a `DiagSink` per row. | `sdk/src/odbc/ffi/statement` (fetch/bulk), `sdk/src/odbc/diag.rs` |
-| P17 | medium | serialization and decode / fetch and conversion allocations | GUID→character rendering allocates per byte. | `sdk/src/odbc/convert/guid.rs` |
-| P18 | low | handles, locks, and runtime / fetch and conversion allocations | `Sidecar::capabilities()` clones the capability snapshot per call. | `sdk/src/sidecar.rs`, `sdk/src/odbc/handles/connection.rs` |
-| P19 | high | fetch and conversion allocations | Each cell is copied 2–3 times between the page and the application buffer. | `sdk/src/odbc/convert`, `sdk/src/odbc/result_set.rs`, `sdk/src/platform/windows.rs` |
-| P20 | high | round trips and batching | A static cursor requests a page on every fetch even when the rows are already buffered. | `sdk/src/odbc/ffi/statement/fetch.rs`, `sdk/src/odbc/result_set.rs` |
-| P21 | medium | fetch and conversion allocations | Static cursor rows are cloned twice per row. | `sdk/src/odbc/result_set.rs`, `sdk/src/odbc/ffi/statement/fetch.rs` |
-| P22 | low | serialization and decode | The request size is measured twice per request. | `sdk/src/sidecar.rs`, `sdk/src/ipc/grpc.rs` |
-| P23 | low | benchmark coverage / samples | The reference samples cap pages at 2 rows. | `samples/rust-sample/src/model/page_policy.rs` |
-| P24 | low | fetch and conversion allocations / samples | The Rust sample clones each page into `buffered`. | `samples/rust-sample/src/model/row_cursor.rs` |
-| P25 | low | handles, locks, and runtime | The server runs every call on the blocking pool. | `crates/flex-odbc-server/src/service.rs` |
+| PRF001 | high | measurement integrity | The 50 % p95 tolerance sits inside the run-to-run noise. | benchmark comparison (`tools/perf`) |
+| PRF002 | high | measurement integrity | The comparison key omits every setting that changes the workload. | benchmark report and comparison (`tools/perf`) |
+| PRF003 | high | measurement integrity | The machine tag carries no commit, jar, or DLL identity. | benchmark machine tag (`tools/perf`) |
+| PRF004 | medium | benchmark coverage / tooling | The ADR-required per-push benchmark has no CI job. | CI (`.github/workflows/ci.yml`) |
+| PRF005 | medium | serialization and decode | Chunked `SQLGetData` re-decodes and re-encodes the whole value on every call. | `sdk/src/odbc/convert`, `sdk/src/odbc/result_set.rs` |
+| PRF006 | medium | round trips and batching | A 100-row page leaves a third of every scan row in the round trip. | `sdk/src/odbc/mod.rs`, the mock's duplicate constant |
+| PRF007 | medium | measurement integrity / tooling | The scan phases are not iteration samples and mix two statistics. | `tools/perf/src/mock/scan.rs` |
+| PRF008 | medium | benchmark coverage | No phase measures a block cursor or a positioned rowset. | `tools/perf` (a new mock phase) |
+| PRF009 | medium | benchmark coverage | LOB, wide-table, parameter-array, catalog-scale, and per-function paths have no phase. | `tools/perf` |
+| PRF010 | medium | build and profile | Every canonical run is the debug profile; no release evidence exists. | the benchmark wrapper and the baseline |
+| PRF011 | low | benchmark tooling | The operator wrapper cannot run the ADR-required DLL mode. | `scripts/perf.ps1` |
+| PRF012 | low | measurement integrity | The non-scan phases measure cold-cache work after an IPC reset. | `tools/perf` phase design |
+| PRF013 | low | fetch and conversion allocations | A single-row bound fetch clones the row twice and re-collects the bindings. | `sdk/src/odbc/ffi/statement.rs`, `sdk/src/odbc/descriptor.rs` |
+| PRF014 | low | benchmark tooling / documentation | ADR 0016 names a mode the CLI cannot express. | `docs/adr/0016-performance-benchmarking.md` |
+| PRF015 | medium | benchmark coverage | No phase measures the common non-default conversions or a realistic mixed-type fact query. | `tools/perf` (the two `mock.convert.*` phases) |
+| PRF016 | medium | fetch and conversion allocations | A bound fetch allocates a `DiagSink` per row. | `sdk/src/odbc/ffi/statement` (fetch/bulk), `sdk/src/odbc/diag.rs` |
+| PRF017 | medium | serialization and decode / fetch and conversion allocations | GUID→character rendering allocates per byte. | `sdk/src/odbc/convert/guid.rs` |
+| PRF018 | low | handles, locks, and runtime / fetch and conversion allocations | `Sidecar::capabilities()` clones the capability snapshot per call. | `sdk/src/sidecar.rs`, `sdk/src/odbc/handles/connection.rs` |
+| PRF019 | high | fetch and conversion allocations | Each cell is copied 2–3 times between the page and the application buffer. | `sdk/src/odbc/convert`, `sdk/src/odbc/result_set.rs`, `sdk/src/platform/windows.rs` |
+| PRF020 | high | round trips and batching | A static cursor requests a page on every fetch even when the rows are already buffered. | `sdk/src/odbc/ffi/statement/fetch.rs`, `sdk/src/odbc/result_set.rs` |
+| PRF021 | medium | fetch and conversion allocations | Static cursor rows are cloned twice per row. | `sdk/src/odbc/result_set.rs`, `sdk/src/odbc/ffi/statement/fetch.rs` |
+| PRF022 | low | serialization and decode | The request size is measured twice per request. | `sdk/src/sidecar.rs`, `sdk/src/ipc/grpc.rs` |
+| PRF023 | low | benchmark coverage / samples | The reference samples cap pages at 2 rows. | `samples/rust-sample/src/model/page_policy.rs` |
+| PRF024 | low | fetch and conversion allocations / samples | The Rust sample clones each page into `buffered`. | `samples/rust-sample/src/model/row_cursor.rs` |
+| PRF025 | low | handles, locks, and runtime | The server runs every call on the blocking pool. | `crates/flex-odbc-server/src/service.rs` |
 
-**Queue disposition.** P5 and P6 are accepted bounded code findings with a
+**Queue disposition.** PRF005 and PRF006 are accepted bounded code findings with a
 before number, machine tag, commit, expected effect, acceptance metric, and
-exact after command; they are queued. P1–P4, P7–P12, and P14 are
+exact after command; they are queued. PRF001–PRF004, PRF007–PRF012, and PRF014 are
 measurement-integrity, benchmark-tooling, CI, baseline, or ADR changes, which
-the audit does not queue. P13 is a code finding; with the P10 release baseline
+the audit does not queue. PRF013 is a code finding; with the PRF010 release baseline
 in place it is queued as `perf-p13-bound-fetch-clones` and measured against the
-release p95 bound. P15 is a benchmark-coverage follow-up recorded
+release p95 bound. PRF015 is a benchmark-coverage follow-up recorded
 2026-12-16 with the same record fields and the operator one-clock rule; it is
-queued as `perf-p15-datatype-conversion`. P16 and P18 are accepted bounded code
+queued as `perf-p15-datatype-conversion`. PRF016 and PRF018 are accepted bounded code
 findings with a before number, machine tag, commit, expected effect, acceptance
 metric, and exact after command; they are queued as
-`perf-p16-bound-fetch-diagsink` and `perf-p18-capabilities-clone`. P17 is
-`operator-run` (no phase measures GUID→character) and is not queued. P19–P25
+`perf-p16-bound-fetch-diagsink` and `perf-p18-capabilities-clone`. PRF017 is
+`operator-run` (no phase measures GUID→character) and is not queued. PRF019–PRF025
 are recorded by the 2026-12-27 Grok reconciliation; none is queued by this
 reconciliation.
 
@@ -254,7 +254,7 @@ commit, runs, median p50/p95/spread), code evidence (`file:line`), the problem,
 the smallest proposed fix, the expected effect and acceptance metric, one-PR
 scope, and the governing ADR/contract constraint.
 
-### P1 — The 50 % p95 tolerance sits inside the run-to-run noise (high)
+### PRF001 — The 50 % p95 tolerance sits inside the run-to-run noise (high)
 
 - **Category:** measurement integrity. **Owning area:** benchmark comparison
   (`tools/perf`).
@@ -324,7 +324,7 @@ scope, and the governing ADR/contract constraint.
   (`local.info`), max mock 2.23× (`mock.info.dbms`, below the gate floor); all
   within 200%.
 
-### P2 — The comparison key omits every setting that changes the workload (high)
+### PRF002 — The comparison key omits every setting that changes the workload (high)
 
 - **Category:** measurement integrity. **Owning area:** benchmark report and
   comparison (`tools/perf`).
@@ -377,7 +377,7 @@ scope, and the governing ADR/contract constraint.
   `--scan-rows 1000000` run reports `matched: false` and
   `machine tag mismatch; comparison skipped`.
 
-### P3 — The machine tag carries no commit, jar, or DLL identity (high)
+### PRF003 — The machine tag carries no commit, jar, or DLL identity (high)
 
 - **Category:** measurement integrity. **Owning area:** benchmark machine tag.
 - **Measurement:** the tag above is the whole identity; commit `58d3b436`;
@@ -429,7 +429,7 @@ scope, and the governing ADR/contract constraint.
   `dll_sha256`, `jar_sha256` provenance-only; mock tag records
   `target`/`transport`; no `dll_sha256` on the library transport.
 
-### P4 — The ADR-required per-push benchmark has no CI job (medium)
+### PRF004 — The ADR-required per-push benchmark has no CI job (medium)
 
 - **Category:** benchmark coverage and tooling. **Owning area:** CI.
 - **Measurement:** no command applies. The only per-push CI touch of the
@@ -445,7 +445,7 @@ scope, and the governing ADR/contract constraint.
   this run is operator-run, and a regression can land without any job noticing.
 - **Smallest fix:** add a per-push job that runs the two required modes, builds
   the test-trust-roots DLL for `--target mock --dll`, and uploads the reports;
-  keep it non-required until P1 is settled.
+  keep it non-required until PRF001 is settled.
 - **Expected effect and acceptance:** the job exists and publishes both reports
   as artifacts on a pull request. Acceptance is the job's green run, not a
   number.
@@ -472,7 +472,7 @@ scope, and the governing ADR/contract constraint.
   owner decision under ADR 0016 §5 (20 consecutive green enforced runs across
   at least two runner images), and Stage 2 compare/enforce is not part of this
   task. Spec: `docs/test-specs/phase-0/perf-ci-per-push.md`.
-- **Stage 2 (2026-12-24, `perf-ci-stage2`, DEF-2026-12-24-perf-ci-stage2-compare-enforce):**
+- **Stage 2 (2026-12-24, `perf-ci-stage2`, CI024-perf-ci-stage2-compare-enforce):**
   the `perf` job now checks out with `fetch-depth: 0`, resolves the merge-base
   baselines from `origin/main` (`git merge-base HEAD origin/main` + `git show`
   into `target\perf\baseline-local-release.json` and
@@ -507,7 +507,7 @@ scope, and the governing ADR/contract constraint.
   instead of building the test DLL itself, so the cache `build` saves for the
   same commit is visible to the restore. Stage 2
   landed in #980/#984; Stage 3 landed 2026-12-31 by owner decision
-  (`DEF-2026-12-24-perf-ci-stage2-compare-enforce`): `Performance benchmark` is
+  (`CI024-perf-ci-stage2-compare-enforce`): `Performance benchmark` is
   a required status check on `main` after 20+ consecutive green enforced runs
   since Stage 2; the machine tag records `os_build`/`cpu`, not the runner
   image, so the two-runner-image condition was not separately verifiable, and
@@ -519,7 +519,7 @@ scope, and the governing ADR/contract constraint.
   `:1052` mock `--dll` `-Compare -Enforce -RequireMatch`; `:1067`
   `perf-reports` artifact. Base `2120401d` adds the After Build change above.
 
-### P5 — Chunked `SQLGetData` re-decodes and re-encodes the whole value on every call (medium)
+### PRF005 — Chunked `SQLGetData` re-decodes and re-encodes the whole value on every call (medium)
 
 - **Category:** serialization and decode; fetch and conversion allocations.
   **Owning area:** `sdk/src/odbc/convert` and `sdk/src/odbc/result_set.rs`.
@@ -564,7 +564,7 @@ scope, and the governing ADR/contract constraint.
   `local.getdata.char_parts` p50 140,900 ns, p95 151,800 ns, spread 1.05×
   (prior median p95 1,281,100 ns; 8.4× lower; acceptance ≤ 640,550 ns passes).
 
-### P6 — A 100-row page leaves a third of every scan row in the round trip (medium)
+### PRF006 — A 100-row page leaves a third of every scan row in the round trip (medium)
 
 - **Category:** round trips and batching. **Owning area:** `sdk/src/odbc/mod.rs`
   (`PAGE_SIZE`) and the mock's duplicate constant.
@@ -600,9 +600,9 @@ scope, and the governing ADR/contract constraint.
   (`test-harness/tests/statement_*.rs` catalog tests, `test-harness/src/bin/mock_sidecar.rs`,
   `test-harness/tests/query_fixture_schema.rs`).
 - **Constraint:** ADR 0002 (bounded IPC); the message stays under
-  `MAX_MESSAGE_SIZE` (`sdk/src/ipc/grpc.rs:45`). A wide-table page (P9) must
+  `MAX_MESSAGE_SIZE` (`sdk/src/ipc/grpc.rs:45`). A wide-table page (PRF009) must
   confirm the byte bound before a byte budget is added.
-- **Resolved (2026-12-17, `10-wire-evolution`):** the P9 LOB/wide phase
+- **Resolved (2026-12-17, `10-wire-evolution`):** the PRF009 LOB/wide phase
   (200 KB `LONGVARCHAR` rows, at least 600 rows) confirms a 500-row page
   exceeds the 64 MiB decode bound. Every page-carrying request now carries
   `max_bytes` (the host sends a 4 MiB budget), and the sidecar stops at the
@@ -615,7 +615,7 @@ scope, and the governing ADR/contract constraint.
   `mock.scan.bindcol.call` p50 11,300 ns (+2.1%); `mock.fetch.page` p50
   1,410,000 ns, p95 2,104,000 ns.
 
-### P7 — The scan phases are not iteration samples and mix two statistics (medium)
+### PRF007 — The scan phases are not iteration samples and mix two statistics (medium)
 
 - **Category:** measurement integrity / benchmark tooling. **Owning area:**
   `tools/perf/src/mock/scan.rs`.
@@ -663,7 +663,7 @@ scope, and the governing ADR/contract constraint.
   11,540 ns vs 11,300 ns (+2.1%, within 20%); `p50(getdata.page100)/100` =
   17,987 ns vs 8 × 2,100 = 16,800 ns (+7.1%, within 20%).
 
-### P8 — No phase measures a block cursor or a positioned rowset (medium)
+### PRF008 — No phase measures a block cursor or a positioned rowset (medium)
 
 - **Category:** benchmark coverage. **Owning area:** `tools/perf` (a new mock
   phase).
@@ -718,7 +718,7 @@ scope, and the governing ADR/contract constraint.
   1,177,800 ns, spread 1.52×; per-row ratio to `mock.scan.bindcol.call` p50:
   (746,500/100)/11,300 = 0.66; p95: (1,280,900/100)/28,100 = 0.46.
 
-### P9 — LOB, wide-table, parameter-array, catalog-scale, and per-function paths have no phase (medium)
+### PRF009 — LOB, wide-table, parameter-array, catalog-scale, and per-function paths have no phase (medium)
 
 - **Category:** benchmark coverage. **Owning area:** `tools/perf`.
 - **Measurement:** no command exists. The widest fixture is 10 columns
@@ -736,7 +736,7 @@ scope, and the governing ADR/contract constraint.
   §2, `:64-73`).
 - **Problem:** the phases that would decide whether a fix matters (a real LOB
   read, a 200-column row, a 1,000-row catalog, a parameterized execute) do not
-  exist, so P5's LOB cost and P6's page-size choice cannot be checked at scale.
+  exist, so PRF005's LOB cost and PRF006's page-size choice cannot be checked at scale.
 - **Smallest fix:** add one phase per family to the mock target: a 64 KB
   character LOB read in 4 KB chunks, a 200-column row fetch, a catalog reply of
   1,000 rows, and an `SQLExecute` with one bound parameter.
@@ -745,25 +745,25 @@ scope, and the governing ADR/contract constraint.
 - **One-PR scope:** `tools/perf/src/mock/*` (workload, result, server, client).
 - **Constraint:** none; the wire protocol already carries these shapes.
 - **Resolved (2026-12-24, `perf-mock-phases`):** the mock target gains three
-  P9 phases alongside the existing LOB coverage: `mock.execute.param` (prepare
+  PRF009 phases alongside the existing LOB coverage: `mock.execute.param` (prepare
   `select n from perf_small where n = ?`, one `SQL_PARAM_INPUT` `SQL_C_SLONG`
   parameter bound outside the clock, timed `SQLExecute`), `mock.catalog.tables1000`
   (`SQLTables` with `SchemaName = "perf_bulk"` draining a 1,000-row 5-column
   reply in two pages of 500 with bound `SQLFetch`), `mock.columns200.fetch`
   (`SQLFetch` plus 200 `SQLGetData` reads of `select * from perf_columns200`,
   columns `col_001`..`col_200` cycling the eight families), and
-  `mock.catalog.tables` stays the 1-row `perf_table` reply. P9's LOB family was
+  `mock.catalog.tables` stays the 1-row `perf_table` reply. PRF009's LOB family was
   already covered by `mock.lob.getdata.page`/`.call`; no new LOB phase is
   added. Each new phase gets a baseline on the audit tag (three-run median p95,
   debug, default command) recorded in the implementation commit; no speed
-  change. Spec: `docs/test-specs/phase-0/perf-mock.md` § P9 phases.
+  change. Spec: `docs/test-specs/phase-0/perf-mock.md` § PRF009 phases.
 - **Re-verified (2026-12-26):** fixed. `mock.execute.param` p50 775,700 ns, p95
   1,361,300 ns, spread 1.53×; `mock.catalog.tables1000` p50 17,180,100 ns, p95
   18,832,700 ns, spread 1.16×; `mock.columns200.fetch` p50 821,100 ns, p95
   1,086,500 ns, spread 1.18×; LOB phases present. Parameter arrays remain
-  uncovered (G2-2.4 known).
+  uncovered (PRF029.4 known).
 
-### P10 — Every canonical run is the debug profile; no release evidence exists (medium)
+### PRF010 — Every canonical run is the debug profile; no release evidence exists (medium)
 
 - **Category:** build and profile. **Owning area:** the benchmark wrapper and
   the baseline.
@@ -778,8 +778,8 @@ scope, and the governing ADR/contract constraint.
   (`Cargo.toml:56-61`) and never applies to a measured run.
 - **Problem:** host-side conversion and allocation shrink much more under
   optimization than a TLS round trip does, so a debug run overstates the
-  conversion share of every row. P5, P6, and P13 are ranked on debug numbers; in
-  release the IPC floor of P6 grows in relative importance and P13 may vanish.
+  conversion share of every row. PRF005, PRF006, and PRF013 are ranked on debug numbers; in
+  release the IPC floor of PRF006 grows in relative importance and PRF013 may vanish.
 - **Smallest fix:** add a `-Profile` parameter to `perf.ps1` that passes
   `--release`, and record one release baseline per target with its own tag.
 - **Expected effect:** the release report's tag differs in `cargo_profile`, so no
@@ -808,7 +808,7 @@ scope, and the governing ADR/contract constraint.
   4 environments); the existing debug baselines are unchanged. Acceptance:
   three consecutive release mock runs on the same tag give a median
   `mock.execute` p95 at most 620,250 ns (50% of the debug median 1,240,500 ns,
-  per P6); the coder records the measured release values. Measured
+  per PRF006); the coder records the measured release values. Measured
   (2026-12-24): the three consecutive release mock runs
   (`tools/perf/baselines/mock-release.json`, `target/perf/release-mock-2.json`,
   `target/perf/release-mock-3.json`) give `mock.execute` p95 229,100 / 345,200
@@ -816,7 +816,7 @@ scope, and the governing ADR/contract constraint.
   compare is `matched: false` with `comparison.phases: []`. Tests
   (`perf_script_profile`, `release_baselines_are_valid`) are specified in
   `docs/test-specs/phase-0/perf-local.md` and `perf-mock.md`. Follow-up: PR
-  #953 (`perf-measurement-integrity`, P1–P3) is not yet on `main`, so the
+  #953 (`perf-measurement-integrity`, PRF001–PRF003) is not yet on `main`, so the
   release baselines carry the current tag keys and need re-capture once
   symmetric tag matching lands, like the DM baselines.
 - **Re-verified (2026-12-26):** fixed. `scripts/perf.ps1:58,140-143,280-284`
@@ -824,7 +824,7 @@ scope, and the governing ADR/contract constraint.
   `mock-release.json` exist; these runs are debug, so no release comparison is
   made.
 
-### P11 — The operator wrapper cannot run the ADR-required DLL mode (low)
+### PRF011 — The operator wrapper cannot run the ADR-required DLL mode (low)
 
 - **Category:** benchmark tooling. **Owning area:** `scripts/perf.ps1`.
 - **Measurement:** no command applies. `perf.ps1` has no path to
@@ -857,7 +857,7 @@ scope, and the governing ADR/contract constraint.
   accepts `-Dll` with `-Target mock`, `-ScanRows`, `-Environments`, and
   `--locked`.
 
-### P12 — The non-scan phases measure cold-cache work after an IPC reset (low)
+### PRF012 — The non-scan phases measure cold-cache work after an IPC reset (low)
 
 - **Category:** measurement integrity. **Owning area:** `tools/perf` phase
   design.
@@ -914,7 +914,7 @@ scope, and the governing ADR/contract constraint.
   `mock.bindcol.small.steady` p50 554,200 ns / 50 = 11,084 ns/row vs 11,300 ns
   (-1.9%, within 20%).
 
-### P13 — A single-row bound fetch clones the row twice and re-collects the bindings (low)
+### PRF013 — A single-row bound fetch clones the row twice and re-collects the bindings (low)
 
 - **Category:** fetch and conversion allocations. **Owning area:**
   `sdk/src/odbc/ffi/statement.rs` and `sdk/src/odbc/descriptor.rs`.
@@ -939,7 +939,7 @@ scope, and the governing ADR/contract constraint.
   noise in debug. Decide it with a release A/B.
 - **Acceptance:** three release runs give a median p95 for
   `mock.scan.bindcol.call` at most 90 % of the release baseline with a spread at
-  most 1.1×. The release baseline does not exist yet (P10), so this finding is
+  most 1.1×. The release baseline does not exist yet (PRF010), so this finding is
   `operator-run` until it does.
 - **One-PR scope:** `sdk/src/odbc/ffi/statement.rs`,
   `sdk/src/odbc/result_set.rs`, `sdk/src/odbc/descriptor.rs`.
@@ -963,7 +963,7 @@ scope, and the governing ADR/contract constraint.
   `mock.scan.bindcol.call` p95 **3,800 / 3,800 / 3,800 ns** (median
   **3,800 ns**, spread **1.00×**, bound **≤ 4,320 ns**) and p50 **1,700 /
   1,700 / 1,700 ns**, against the release baseline p95 4,800 ns / p50 2,100 ns
-  at `0ec007dc` and the P10 original p95 3,200 ns at `11fe615e`; the phase
+  at `0ec007dc` and the PRF010 original p95 3,200 ns at `11fe615e`; the phase
   keeps 1,000,000 samples and `p50(bindcol.page100)/100` is 1,753 / 1,647 /
   1,728 ns, within 20 % of the 1,700 ns call p50. Machine tag: windows build
   26300, x86_64, AMD64 Family 25 Model 117 Stepping 2, 16 logical cores,
@@ -985,7 +985,7 @@ scope, and the governing ADR/contract constraint.
   `mock.scan.bindcol.call` p50 11,300 ns, p95 28,100 ns, spread 1.01×;
   `local.bindcol.fetch` p50 12,600 ns, p95 12,900 ns, spread 1.05×.
 
-### P14 — ADR 0016 names a mode the CLI cannot express (low)
+### PRF014 — ADR 0016 names a mode the CLI cannot express (low)
 
 - **Category:** benchmark tooling / documentation. **Owning area:**
   `docs/adr/0016-performance-benchmarking.md`.
@@ -995,7 +995,7 @@ scope, and the governing ADR/contract constraint.
 - **Code evidence:** `--local` rejects `--dll` (`tools/perf/src/cli.rs:232-234`),
   and `--target mock --dll` requires a path (`cli.rs:299-313`).
 - **Problem:** the ADR's per-push gate sentence is unimplementable as written,
-  which is one reason P4's job was never added.
+  which is one reason PRF004's job was never added.
 - **Smallest fix:** name `--target mock --dll <path>` and `--local` separately
   in that sentence.
 - **Expected effect and acceptance:** a docs-only change; the acceptance is a
@@ -1013,11 +1013,11 @@ scope, and the governing ADR/contract constraint.
 - **Re-verified (2026-12-26):** fixed. `docs/adr/0016-performance-benchmarking.md:190`
   reads "The gate runs `--local` and `--target mock --dll <path>` separately."
 
-### P15 — No phase measures the common non-default conversions or a mixed-type fact query (medium)
+### PRF015 — No phase measures the common non-default conversions or a mixed-type fact query (medium)
 
 - **Category:** benchmark coverage. **Owning area:** `tools/perf` (the two
   `mock.convert.*` phases).
-- **Recorded:** 2026-12-16, as the follow-up the P6 measurement named. The
+- **Recorded:** 2026-12-16, as the follow-up the PRF006 measurement named. The
   eight-type scan (`mock.scan.*`) binds each SQL type to a mostly natural C
   target, so it cannot show the cost of the common non-default conversions or
   of a realistic mixed-type fact query.
@@ -1026,7 +1026,7 @@ scope, and the governing ADR/contract constraint.
   `cpu="AMD64 Family 25 Model 117 Stepping 2, AuthenticAMD"`,
   `logical_cores=16`, `ram_bytes=51307216896`,
   `rustc="rustc 1.100.1 (20ddd0171 2026-11-25)"`, `cargo_profile=debug`,
-  `target=mock`, `transport=library`); branch base `12ba79db` ("P6: raise the
+  `target=mock`, `transport=library`); branch base `12ba79db` ("PRF006: raise the
   result page size from 100 rows", #727); 30 iterations, 5 warmup. Three
   consecutive runs of
   `cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out target/perf/datatype-baseline.json`.
@@ -1076,7 +1076,7 @@ scope, and the governing ADR/contract constraint.
   12,731,300 ns, p95 16,077,000 ns, spread 1.55×; phases exist
   (`tools/perf/src/mock/convert.rs:23`, `mock/mod.rs:47-48`).
 
-### P16 — A bound fetch allocates a `DiagSink` per row (medium)
+### PRF016 — A bound fetch allocates a `DiagSink` per row (medium)
 
 - **Category:** fetch and conversion allocations. **Owning area:**
   `sdk/src/odbc/ffi/statement` (fetch/bulk) and `sdk/src/odbc/diag.rs`.
@@ -1102,7 +1102,7 @@ scope, and the governing ADR/contract constraint.
   bulk path takes one (`records()` at `bulk.rs:875`).
 - **Problem:** every bound row pays one heap allocation, one deallocation, and
   two mutex locks for a diagnostic sink that is empty on the success path. The
-  ledger P13 after-change release measurement (release, library, `scan_rows`
+  ledger PRF013 after-change release measurement (release, library, `scan_rows`
   1,000,000, commit `a68fcc37`) records `mock.scan.bindcol.call` p50 1,700 ns,
   so the allocation is a visible share; in debug it is below the 1.01× noise.
   The checked-in `tools/perf/baselines/mock-release.json` is a different
@@ -1117,7 +1117,7 @@ scope, and the governing ADR/contract constraint.
 - **Acceptance metric:** a unit allocation-count test (like
   `sdk/src/odbc/convert/text.rs:572-581`) proving no `DiagSink` allocation per
   row, or a same-tag release A/B `mock.scan.bindcol.call` p50 ≤ 95% of the
-  release baseline (the ledger P13 after-change p50 1,700 ns → ≤ 1,615 ns)
+  release baseline (the ledger PRF013 after-change p50 1,700 ns → ≤ 1,615 ns)
   with spread ≤ 1.1×. After command (three consecutive runs on the same tag and
   profile):
   `cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out .local/perf/audit-mock-after.json`
@@ -1127,9 +1127,9 @@ scope, and the governing ADR/contract constraint.
   `.claude/rules/odbc-fetch.md`): per-row `01S01` ordering, `MAX_RECORDS` cap,
   `SQL_ROW_SUCCESS_WITH_INFO`; ADR 0010 decision 9 (only the rowset's first
   row is retained for `SQLGetData`). No wire change.
-- **Status.** fixed (2026-12-29, task `P16`).
+- **Status.** fixed (2026-12-29, task `PRF016`).
 
-### P17 — GUID→character rendering allocates per byte (medium)
+### PRF017 — GUID→character rendering allocates per byte (medium)
 
 - **Category:** serialization and decode; fetch and conversion allocations.
   **Owning area:** `sdk/src/odbc/convert/guid.rs`.
@@ -1142,7 +1142,7 @@ scope, and the governing ADR/contract constraint.
 - **Code evidence:** `render_text` (`sdk/src/odbc/convert/guid.rs:22-34`) calls
   `format!("{byte:02X}")` once per byte at `:31` — 16 temporary heap
   allocations per 36-character cell, plus the result `String` at `:26`. Same
-  class as G2-X2's `render_hex`, fixed at `text.rs:158-166`. Reachable from the
+  class as PRF032's `render_hex`, fixed at `text.rs:158-166`. Reachable from the
   character conversion path at `sdk/src/odbc/convert/text.rs:145-150` (binary
   cell with `SQL_GUID` column) and `sdk/src/odbc/convert/parameter/binary.rs:98`.
 - **Problem:** a GUID→`SQL_C_CHAR` cell is 36 bytes; the 16 temporary
@@ -1164,7 +1164,7 @@ scope, and the governing ADR/contract constraint.
   wire change.
 - **Status.** fixed (2026-12-28, task `refactor-p17-guid-render-alloc`).
 
-### P18 — `Sidecar::capabilities()` clones the capability snapshot per call (low)
+### PRF018 — `Sidecar::capabilities()` clones the capability snapshot per call (low)
 
 - **Category:** handles, locks, and runtime; fetch and conversion allocations.
   **Owning area:** `sdk/src/sidecar.rs` and
@@ -1208,18 +1208,18 @@ scope, and the governing ADR/contract constraint.
 - **Constraint:** capability bits are immutable after handshake
   (`SidecarCapabilities` built once at handshake, `sidecar.rs:111-113`; ADR
   0007). No wire change.
-- **Status.** fixed (2026-12-28, task `P18`).
+- **Status.** fixed (2026-12-28, task `PRF018`).
 
-### P19 — Each cell is copied 2–3 times between the page and the application buffer (high)
+### PRF019 — Each cell is copied 2–3 times between the page and the application buffer (high)
 
 - **Category:** fetch and conversion allocations. **Owning area:**
   `sdk/src/odbc/convert`, `sdk/src/odbc/result_set.rs`, and
   `sdk/src/platform/windows.rs`.
 - **Source:** Grok review reconciliation (2026-12-27), Grok H1. Previously
-  tracked under G2 intake 3.2 and P13/P5; P13 and P5 are fixed, and the
+  tracked under G2 intake 3.2 and PRF013/PRF005; PRF013 and PRF005 are fixed, and the
   remaining per-cell copy chain is open.
 - **Measurement:** unmeasured / operator-run. No phase isolates the per-cell
-  copy chain; the P15 `mock.convert.*` phases and `mock.scan.*` phases are the
+  copy chain; the PRF015 `mock.convert.*` phases and `mock.scan.*` phases are the
   benchmark. Grok ran no benchmark; its gain is an estimate from the code.
 - **Code evidence:** `value_from_cell` always returns an owned `SqlValue`
   (`sdk/src/odbc/convert/value.rs:35`), cloning text at `:102` and binary at
@@ -1257,7 +1257,7 @@ scope, and the governing ADR/contract constraint.
 - **Acceptance metric:** a unit allocation-count test (like
   `sdk/src/odbc/convert/text.rs:572-581`) proving the per-cell copy chain
   allocates O(1), or a same-tag release A/B on `mock.scan.bindcol.page`,
-  `mock.scan.getdata.page`, `mock.scan.getdata.call`, and the P15
+  `mock.scan.getdata.page`, `mock.scan.getdata.call`, and the PRF015
   `mock.convert.*` phases with an allocation count. After command (three
   consecutive runs on the same tag and profile):
   `cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out .local/perf/audit-mock-after.json`
@@ -1266,9 +1266,9 @@ scope, and the governing ADR/contract constraint.
 - **Constraint:** ODBC conversion matrix (`docs/conversion-matrix.md` Matrix 1)
   and the `SQLGetData` part-read contract (`.claude/rules/odbc-get-data.md`):
   indicators, `01004`, and consumed state must not change. No wire change.
-- **Status.** fixed (2026-12-29, task `P19`).
+- **Status.** fixed (2026-12-29, task `PRF019`).
 
-### P20 — A static cursor requests a page on every fetch even when the rows are already buffered (high)
+### PRF020 — A static cursor requests a page on every fetch even when the rows are already buffered (high)
 
 - **Category:** round trips and batching. **Owning area:**
   `sdk/src/odbc/ffi/statement/fetch.rs` and `sdk/src/odbc/result_set.rs`.
@@ -1303,7 +1303,7 @@ scope, and the governing ADR/contract constraint.
   `SQLSetPos(SQL_REFRESH)`. Keep the snapshot rules in ADR 0010 decision 3.
 - **Expected effect:** up to about 500× fewer round trips for a plain forward
   scan on a static cursor; no wire change.
-- **Acceptance metric:** a static-cursor scan phase (P8 asked for
+- **Acceptance metric:** a static-cursor scan phase (PRF008 asked for
   block/positioned phases; U-8 records the missing capability) comparing
   rows/s and round trips per 1,000 rows against forward-only, plus the
   existing `mock.block.fetch`/`mock.block.fetch_scroll` phases staying within
@@ -1312,9 +1312,9 @@ scope, and the governing ADR/contract constraint.
   `sdk/src/odbc/result_set.rs`.
 - **Constraint:** ADR 0010 decision 3 (snapshot rules) and decision 9 (one
   retained page); no wire change.
-- **Status.** fixed (2026-12-28, task `P20`).
+- **Status.** fixed (2026-12-28, task `PRF020`).
 
-### P21 — Static cursor rows are cloned twice per row (medium)
+### PRF021 — Static cursor rows are cloned twice per row (medium)
 
 - **Category:** fetch and conversion allocations. **Owning area:**
   `sdk/src/odbc/result_set.rs` and `sdk/src/odbc/ffi/statement/fetch.rs`.
@@ -1332,7 +1332,7 @@ scope, and the governing ADR/contract constraint.
   row. Grok's cites at `1b7ff536` were `result_set.rs:601-616`, `:806-811` and
   `fetch.rs:2148-2149`, `:2271-2272`; the lines shifted. Forward-only
   `advance` already takes the row with `std::mem::take`
-  (`result_set.rs:716`, P13).
+  (`result_set.rs:716`, PRF013).
 - **Problem:** a static cursor must keep its page, so it cannot move rows out
   like forward-only does, but it clones each row twice per fetch.
 - **Smallest fix:** change `RowsetStep::Row` to carry a borrowed row or an
@@ -1345,9 +1345,9 @@ scope, and the governing ADR/contract constraint.
   `sdk/src/odbc/ffi/statement/fetch.rs`.
 - **Constraint:** ADR 0010 decision 9 (only the rowset's first row is retained
   for `SQLGetData`); no wire change.
-- **Status.** fixed (2026-12-30, task `P21`).
+- **Status.** fixed (2026-12-30, task `PRF021`).
 
-### P22 — The request size is measured twice per request (low)
+### PRF022 — The request size is measured twice per request (low)
 
 - **Category:** serialization and decode. **Owning area:**
   `sdk/src/sidecar.rs` and `sdk/src/ipc/grpc.rs`.
@@ -1370,7 +1370,7 @@ scope, and the governing ADR/contract constraint.
   and the reply path; no wire change.
 - **Status.** fixed (2026-12-28, task `refactor-p22-request-size-twice`).
 
-### P23 — The reference samples cap pages at 2 rows (low)
+### PRF023 — The reference samples cap pages at 2 rows (low)
 
 - **Category:** benchmark coverage / samples. **Owning area:**
   `samples/rust-sample/src/model/page_policy.rs`.
@@ -1393,7 +1393,7 @@ scope, and the governing ADR/contract constraint.
   result sets exercise paging; document the 2-row cap as a conformance fixture
   choice. **Status:** decided — accepted by design (keep 2; document).
 
-### P24 — The Rust sample clones each page into `buffered` (low)
+### PRF024 — The Rust sample clones each page into `buffered` (low)
 
 - **Category:** fetch and conversion allocations / samples. **Owning area:**
   `samples/rust-sample/src/model/row_cursor.rs`.
@@ -1412,12 +1412,12 @@ scope, and the governing ADR/contract constraint.
 - **Constraint:** sample behavior; no wire change.
 - **Status.** fixed (2026-12-28, task `refactor-p24-rust-sample-rowcount`).
 
-### P25 — The server runs every call on the blocking pool (low)
+### PRF025 — The server runs every call on the blocking pool (low)
 
 - **Category:** handles, locks, and runtime. **Owning area:**
   `crates/flex-odbc-server/src/service.rs`.
 - **Source:** Grok review reconciliation (2026-12-27), Grok Minor 9.
-- **Measurement:** measured (2026-12-31, task `P25`):
+- **Measurement:** measured (2026-12-31, task `PRF025`):
   `cargo test -p flex-odbc-server --lib p25_measures_blocking_pool_dispatch_cost -- --nocapture --test-threads=1`,
   debug profile, 2000 iterations, median of three consecutive runs: dispatch
   p50 **5,500 ns** / p95 **35,000 ns** (p50 runs 33,600 / 5,500 / 5,000;
@@ -1447,7 +1447,7 @@ scope, and the governing ADR/contract constraint.
   worker would block it, and a dedicated worker pool is not a low-effort
   change. Server-side effect is unmeasured (U-5). **Status:** open —
   enhancement finding.
-- **Status.** measured (2026-12-31, task `P25`): no change — the dispatch
+- **Status.** measured (2026-12-31, task `PRF025`): no change — the dispatch
   cost is ~0.7% of `mock.execute` p50; `spawn_blocking` keeps the async
   runtime free for synchronous handlers; a dedicated worker pool is not
   justified.
@@ -1465,7 +1465,7 @@ None.
 - **R-1. Prefetch the next page while the application consumes the current
   one.** Rejected by ADR 0002 §1 (`docs/adr/0002-ipc-concurrency-cancellation.md:64-69`)
   and `sdk/src/session.rs:255`: one data request in flight per environment, no
-  server push, no background row push. P6 gets the same benefit by making each
+  server push, no background row push. PRF006 gets the same benefit by making each
   request larger, which the ADR allows.
 - **R-2. Allow more than one in-flight request per environment, or share one
   channel across environments.** Rejected by ADR 0002 §1 and by the
@@ -1492,7 +1492,7 @@ None.
   5 and `sdk/src/odbc/result_set.rs:1052-1059` define the current
   `HY109`/`HYC00` answers.
 - **R-8. Raise the 50 % tolerance or re-baseline from this audit.** Rejected as
-  an audit action: the audit may not edit a baseline or a tolerance. P1 carries
+  an audit action: the audit may not edit a baseline or a tolerance. PRF001 carries
   the measured spread as the evidence for a separate coder PR.
 
 ## Accepted by design (not findings)
@@ -1505,7 +1505,7 @@ None.
   ≈ 54,278,000 ns serial.
 - **A-2. No prefetch and no server-initiated streaming.** The next page is
   requested only when the buffered one reports `has_more`
-  (`sdk/src/odbc/ffi/statement.rs:2955-2963`, `:2980-2994`). P6 raises the page
+  (`sdk/src/odbc/ffi/statement.rs:2955-2963`, `:2980-2994`). PRF006 raises the page
   size, which stays inside this rule; it does not prefetch.
 - **A-3. `SQLGetData` holds the result-set lock for the whole read**
   (`sdk/src/odbc/ffi/statement.rs:3743`). The read is host-local and does no
@@ -1520,36 +1520,36 @@ None.
   (`sdk/src/odbc/ffi/common.rs:17-24`); removing it is rejected above.
 - **A-6. The mock advertises no optional capability**
   (`tools/perf/src/mock/server.rs:324-343`). The mock measures the forward-only
-  path on purpose; P8 and P9 record what that leaves unmeasured rather than
+  path on purpose; PRF008 and PRF009 record what that leaves unmeasured rather than
   treating it as a defect.
 
 ## Suggested order
 
 Ranked by measured impact and by what unblocks a trustworthy claim:
 
-1. **P1** — the tolerance sits inside the noise; every later number depends on
+1. **PRF001** — the tolerance sits inside the noise; every later number depends on
    fixing the comparison.
-2. **P2** — the comparison key can compare different workloads.
-3. **P3** — the tag cannot identify the artifact or commit.
-4. **P10** — release evidence changes the ranking of P5, P6, and P13.
-5. **P5** — the largest measured code win (1,281,100 ns p95, O(n²) on a LOB).
-6. **P6** — 27–30 % of the scan per-row cost is the fixed round trip.
-7. **P8, P9** — coverage that lets the block-cursor and LOB claims be measured.
-8. **P4** — the per-push CI job, after P1–P3 make its gate trustworthy.
-9. **P7, P11, P12, P14** — tooling and documentation that make the numbers
+2. **PRF002** — the comparison key can compare different workloads.
+3. **PRF003** — the tag cannot identify the artifact or commit.
+4. **PRF010** — release evidence changes the ranking of PRF005, PRF006, and PRF013.
+5. **PRF005** — the largest measured code win (1,281,100 ns p95, O(n²) on a LOB).
+6. **PRF006** — 27–30 % of the scan per-row cost is the fixed round trip.
+7. **PRF008, PRF009** — coverage that lets the block-cursor and LOB claims be measured.
+8. **PRF004** — the per-push CI job, after PRF001–PRF003 make its gate trustworthy.
+9. **PRF007, PRF011, PRF012, PRF014** — tooling and documentation that make the numbers
    readable and the wrapper complete.
-10. **P13** — low, inside the debug noise; decide with a release A/B after P10.
-11. **P16** — medium, measured per-row allocation on the bound fetch path;
+10. **PRF013** — low, inside the debug noise; decide with a release A/B after PRF010.
+11. **PRF016** — medium, measured per-row allocation on the bound fetch path;
     decide with a release A/B or the unit allocation-count test.
-12. **P17** — medium, 16 temporary allocations per GUID→character cell;
+12. **PRF017** — medium, 16 temporary allocations per GUID→character cell;
     unmeasured, fix with the unit allocation-count test.
-13. **P18** — low, per-call capability clone; zero allocation on the mock,
+13. **PRF018** — low, per-call capability clone; zero allocation on the mock,
     real-sidecar effect unmeasured.
-14. **P19** — high, per-cell copy chain; the largest host-side read-path cost.
-15. **P20** — high for static cursors; serve buffered rows without a round
+14. **PRF019** — high, per-cell copy chain; the largest host-side read-path cost.
+15. **PRF020** — high for static cursors; serve buffered rows without a round
     trip.
-16. **P21** — medium, static row clones; borrowed rows.
-17. **P22–P25** — low, double request-size measurement, sample page cap and
+16. **PRF021** — medium, static row clones; borrowed rows.
+17. **PRF022–PRF025** — low, double request-size measurement, sample page cap and
     page clone, server blocking-pool dispatch.
 
 ## Unmeasured / operator-run
@@ -1562,11 +1562,11 @@ up.
   (needs `samples/java-sample/target/java-sidecar.jar` and `test-data/`).
 - **U-2. `--target mock --dll` (the ADR-required per-push mode).**
   `cargo run --locked -q -p flex-odbc-perf -- --target mock --dll target/test-dll/debug/flex_odbc.dll --iterations 30 --warmup 5 --out target/perf/audit-mock-dll.json`
-  (needs a `test-trust-roots` DLL; no `perf.ps1` path, P11).
+  (needs a `test-trust-roots` DLL; no `perf.ps1` path, PRF011).
 - **U-3. Driver Manager runs.**
   `.\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup -Out target\perf\audit-mock-dm.json`
   (elevated 64-bit shell).
-- **U-4. Release-profile evidence (P10).**
+- **U-4. Release-profile evidence (PRF010).**
   `cargo run --locked --release -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --out target/perf/audit-local-release.json`
   and the mock equivalent; the tag records `cargo_profile: "release"`.
 - **U-5. Mock server mode control.**
@@ -1576,15 +1576,15 @@ up.
 - **U-6. TLS/HTTP2 and channel attribution.** Needs a sidecar run plus a network
   trace; without it, no TLS, HTTP/2 window, or channel number is attributed to
   the SDK.
-- **U-7. A paired page-size A/B for P6.** Requires the code change, so it is the
+- **U-7. A paired page-size A/B for PRF006.** Requires the code change, so it is the
   coder's acceptance run.
 - **U-8. `SQLSetPos` and the static/scroll cursor paths.** Not measurable in the
   mock, which advertises neither capability; needs a sidecar that advertises
   them.
-- **U-9. GUID→`SQL_C_CHAR` (P17).** No phase reads a GUID as `SQL_C_CHAR`; the
+- **U-9. GUID→`SQL_C_CHAR` (PRF017).** No phase reads a GUID as `SQL_C_CHAR`; the
   operator command is the canonical mock command after a GUID column is added
   to `mock.convert.*`.
-- **U-10. Real-sidecar capability clone (P18).** The mock declares no
+- **U-10. Real-sidecar capability clone (PRF018).** The mock declares no
   unimplemented functions, so the clone allocates nothing there; the operator
   command is the canonical mock command against a sidecar that declares
   unimplemented names.
@@ -1603,22 +1603,22 @@ up.
   estimate. A finding is accepted only when a verifier's `file:line` evidence
   was re-opened and the central claim confirmed here. It is tasked only when a
   measurement path exists (or the task adds one) and it is not by-design,
-  already tracked, or an ADR reversal. `G2-*` IDs are new and reuse no
-  `P`/`A`/`R`/`U` ID.
+  already tracked, or an ADR reversal. `PRF026`–`PRF034` IDs are new and reuse no
+  other ledger's ID.
 
 | Grok ID | Verdict | Task |
 |---|---|---|
 | 1.1 | Accepted, unmeasurable (microseconds, below the gate floor) | — |
 | 1.2 | Accepted, no action (the review recommends none) | — |
 | 1.3 | Accepted, unmeasurable (no large-payload phase) | — |
-| 2.1 | Accepted; partially tracked by P6, uncovered scope tasked | `10-wire-evolution` |
+| 2.1 | Accepted; partially tracked by PRF006, uncovered scope tasked | `10-wire-evolution` |
 | 2.2 | Needs an ADR (prefetch reverses ADR 0002 §6 / R-1 / A-2) | — |
 | 2.3 | Already tracked (R-6); title corrected | — |
 | 2.4 | Unmeasurable today (missing write-path feature) | — |
 | 2.5 | Accepted | `10-read-path-cost` |
 | 2.6 | Already tracked (U-6); mechanism corrected | — |
-| 3.1 | Already tracked (P13); severity corrected | — |
-| 3.2 | Already tracked (P13/P5); buffer size corrected | — |
+| 3.1 | Already tracked (PRF013); severity corrected | — |
+| 3.2 | Already tracked (PRF013/PRF005); buffer size corrected | — |
 | 3.3 | Accepted; uncovered (non-P13) scope tasked | `10-read-path-cost` |
 | 3.4 | Accepted | `10-read-path-cost` |
 | 4.1 | By design (A-1/R-2); its reversal needs an ADR | — |
@@ -1630,7 +1630,7 @@ up.
 | X3 | Accepted (uncached immutable forwarded reads), not tasked | — |
 | X4 | Accepted (environment-teardown stall); resolved by event-driven close | `perf-env-teardown-stall` |
 
-### G2-1 — high for LOB/wide, medium otherwise — Byte-budgeted pages and a non-fatal oversized-reply path
+### PRF028 — high for LOB/wide, medium otherwise — Byte-budgeted pages and a non-fatal oversized-reply path
 
 - **Defect.** The host asks for `PAGE_SIZE = 500` rows with no byte budget
   (`sdk/src/odbc/mod.rs:329`). A page of wide or LOB rows can exceed
@@ -1663,11 +1663,11 @@ up.
   oversized page. The fix must cover all 14 page-carrying requests **and** make
   an oversized-reply decode non-fatal on the host, so only the one request
   fails and the session stays usable for other connections.
-- **Tracked overlap.** P6's constraint already deferred the byte budget until a
-  wide-table page confirms it (`agreed-findings.md:308-310`), and P9 (the
+- **Tracked overlap.** PRF006's constraint already deferred the byte budget until a
+  wide-table page confirms it (`agreed-findings.md:308-310`), and PRF009 (the
   wide/LOB phase) is unqueued. The new scope is the fatal-channel consequence,
   the host-side guard, and the ten catalog requests; the task covers only that
-  uncovered part plus the P9 phase it needs.
+  uncovered part plus the PRF009 phase it needs.
 - **Fix shape.** Add `uint32 max_bytes` (0 = no limit) to every page-carrying
   request; the sidecar stops at whichever of `max_rows`/`max_bytes` comes
   first, always returns at least one row, and sets `has_more`. The host sends a
@@ -1675,8 +1675,8 @@ up.
   a distinct non-fatal `IpcError` and an operation-level SQLSTATE, without
   marking the transport dead. Document the rule in
   `.claude/rules/wire-protocol.md` beside the page-size rule (and correct the
-  stale "100 rows" there, see G2-X1).
-- **Measurement.** Add the P9 LOB/wide phase to `tools/perf` (rows of about
+  stale "100 rows" there, see PRF031).
+- **Measurement.** Add the PRF009 LOB/wide phase to `tools/perf` (rows of about
   200 KB `LONGVARCHAR`): before the change it reproduces the transport failure;
   after, it streams. Run
   `cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out target/perf/g2-page-bytes-after.json`;
@@ -1685,7 +1685,7 @@ up.
   pinned by a harness fault-injection test (an oversized reply is a clean
   per-request error and a second connection on the environment still works).
 
-### G2-2 — low — Cache `SQL_DBMS_NAME` and `SQL_DBMS_VER` per connection
+### PRF029 — low — Cache `SQL_DBMS_NAME` and `SQL_DBMS_VER` per connection
 
 - **Defect.** Every call to either InfoType forwards a `get_info` round trip
   and takes the environment data slot; every other InfoType is host-local.
@@ -1699,10 +1699,10 @@ up.
   `sdk/src/odbc/handles/connection.rs` holds no cache.
 - **Scope expansion.** The same class, more frequent, is the forwarded
   `SQLGetStmtAttr`/`SQLGetConnectAttr` read-back and `SQLDescribeParam`,
-  recorded separately as G2-X3. Attribute read-back remains uncached by design
+  recorded separately as PRF033. Attribute read-back remains uncached by design
   (ADR 0012): most attributes are mutable, so a cache would need an
   invalidation-on-set design. `SQLDescribeParam` is now cached per statement
-  (G2-X3).
+  (PRF033).
 - **Correction to the review.** The "BI calls these per query" premise is
   unverified (verifier B); treat the frequency as connect plus occasional
   metadata passes, which is still one RTT saved per repeat and frees the slot.
@@ -1716,7 +1716,7 @@ up.
   cleared on disconnect, and a harness test that two `SQLGetInfo` calls issue
   one `get_info` request (the mock can count requests).
 
-### G2-3 — low–medium — Cut the fixed per-call cost of `SQLFetch` / `SQLGetData`
+### PRF026 — low–medium — Cut the fixed per-call cost of `SQLFetch` / `SQLGetData`
 
 - **Defect.** Each `SQLGetData` takes the one process-wide registry mutex twice
   (with an `Arc` clone each), clears the diagnostic sink, locks
@@ -1733,10 +1733,10 @@ up.
   `sdk/src/odbc/result_set.rs:1418`.
 - **Tracked overlap.** 4.4 (A-4) records that the registry lock is released
   before object work and that the whole guard-and-lookup path is bounded by
-  ≤ 600 ns (`local.descriptor.set`). P13 names `bound_columns()` and the row
+  ≤ 600 ns (`local.descriptor.set`). PRF013 names `bound_columns()` and the row
   clone. The uncovered part is the `RwLock`/sharded registry, a single
   `get_stmt_and_dbc` lookup, one header snapshot, and reuse of the per-fetch
-  `Vec`s; the task covers only that and leaves the P13 row clone and
+  `Vec`s; the task covers only that and leaves the PRF013 row clone and
   `bound_columns` cache out.
 - **Correction to the review.** Medium overstates a measured ≤ 600 ns
   single-threaded path. The real value is multi-thread scaling, which no phase
@@ -1771,7 +1771,7 @@ up.
   24,500 ns (release baseline 2,500 ns); `mock.scan.getdata.call` p50 4,000 ns
   (release baseline 2,800 ns). No production code change.
 
-### G2-4 — low — Keep the `SQLGetData` part-read cache when `BufferLength` changes
+### PRF030 — low — Keep the `SQLGetData` part-read cache when `BufferLength` changes
 
 - **Defect.** The continuation fast path requires
   `state.validated_buffer_length == buffer_length`. An application that probes
@@ -1781,8 +1781,8 @@ up.
 - **Verified evidence.** `sdk/src/odbc/result_set.rs:826-828` (the
   `continuation` check), `:937,963` (`validated_buffer_length` writes),
   `ReadState` `:26-47`, `reset_read_position` `:407`.
-- **Tracked overlap.** P5 fixed the fixed-length cache (the review confirms it
-  landed); the changed-length fallback is the new content. This is P5 residue,
+- **Tracked overlap.** PRF005 fixed the fixed-length cache (the review confirms it
+  landed); the changed-length fallback is the new content. This is PRF005 residue,
   not a new P item.
 - **Fix shape.** Keep `state.encoded`; re-run only the whole-part validation
   when `buffer_length` changes and the source category is length-sensitive
@@ -1795,34 +1795,34 @@ up.
   indicator and `01004` warning unchanged. Run
   `cargo run --locked -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --out target/perf/g2-getdata-parts-after.json`.
 
-### G2-X1 — low — `wire-protocol.md` still documents the page size as 100 rows
+### PRF031 — low — `wire-protocol.md` still documents the page size as 100 rows
 
 - **Evidence.** `.claude/rules/wire-protocol.md:87` says "`PAGE_SIZE`, 100
-  rows"; `sdk/src/odbc/mod.rs:329` is 500 since P6. The review's 2.1 fix says to
-  document the byte rule beside the P6 page-size rule without noticing the rule
+  rows"; `sdk/src/odbc/mod.rs:329` is 500 since PRF006. The review's 2.1 fix says to
+  document the byte rule beside the PRF006 page-size rule without noticing the rule
   is stale.
 - **Fix and measurement.** Correct the sentence to 500 and add the `max_bytes`
-  rule; folded into the G2-1 PR (same file). Docs-only acceptance (the gate
+  rule; folded into the PRF028 PR (same file). Docs-only acceptance (the gate
   skips the Rust tier).
 
-### G2-X2 — low–medium — `render_hex` allocates a `String` per input byte; `render_decimal` allocates per cell
+### PRF032 — low–medium — `render_hex` allocates a `String` per input byte; `render_decimal` allocates per cell
 
 - **Evidence.** `sdk/src/odbc/convert/text.rs:158-164` builds
   `format!("{byte:02X}")` per byte, so a binary column read as `SQL_C_CHAR`
   costs one heap allocation per input byte — worse than the 3–4 copies of 3.2.
   `render_decimal` (`:241-261`) adds 2–4 allocations per decimal cell.
-- **Scope.** Not covered by P13, which is the bound-path row/cell clone; this
+- **Scope.** Not covered by PRF013, which is the bound-path row/cell clone; this
   is the conversion renderer on the `SQLGetData`/bound character path.
 - **Fix shape.** Write hex from a nibble table into a pre-sized `String`;
   render decimals into a reusable buffer.
-- **Measurement.** The P15 `mock.convert.*` phases exist (merged as
+- **Measurement.** The PRF015 `mock.convert.*` phases exist (merged as
   `perf-p15-datatype-conversion`); add a binary→`SQL_C_CHAR` target and a
   decimal→char target, then run
   `cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out target/perf/g2-render-after.json`.
   Acceptance is `mock.convert.page`/`query` p95 within the 50 % tolerance and
   allocations per cell down to O(1), proven by a unit allocation-count test.
 
-### G2-X3 — low — Immutable forwarded metadata is re-fetched on every call
+### PRF033 — low — Immutable forwarded metadata is re-fetched on every call
 
 - **Evidence.** `SQLGetStmtAttr`/`SQLGetConnectAttr` forward every non-host
   identifier (`sdk/src/odbc/ffi/statement/attributes.rs`,
@@ -1854,7 +1854,7 @@ up.
   `a_describe_param_cache_entry_is_reused_and_invalidated` unit test in
   `sdk/src/odbc/handles/statement.rs`.
 
-### G2-X4 — low — `SQLFreeHandle(ENV)` can block the caller for up to 100 ms
+### PRF034 — low — `SQLFreeHandle(ENV)` can block the caller for up to 100 ms
 
 - **Evidence (updated 2026-12-24, `perf-env-teardown-stall`).** The original
   cite is stale: `sdk/src/ipc/grpc.rs:458-460` is now the end of the dead check
@@ -1940,21 +1940,21 @@ up.
   "extra flow-control round trips" mechanism is wrong — `WINDOW_UPDATE` frames
   are asynchronous, so the effect is a bandwidth-delay-product cap, near zero
   on localhost.
-- **3.1. Row deep-clone on fetch.** P13 (`agreed-findings.md:479-509`) already
+- **3.1. Row deep-clone on fetch.** PRF013 (`agreed-findings.md:479-509`) already
   records the double clone (`sdk/src/odbc/result_set.rs:458-460,483`;
   `sdk/src/odbc/ffi/statement.rs:3004,3149`; `install_rowset_current`). The
-  review's High/#1 ranking is unproven: P13 records 5–15 % in debug and "small
-  in release", and P10 says no release baseline exists. Kept at P13's
+  review's High/#1 ranking is unproven: PRF013 records 5–15 % in debug and "small
+  in release", and PRF010 says no release baseline exists. Kept at PRF013's
   low / operator-run.
-- **3.2. Per-cell copies.** P13 names the per-cell clones
+- **3.2. Per-cell copies.** PRF013 names the per-cell clones
   (`sdk/src/odbc/convert/value.rs:90,115`; `text.rs:135`; `to_c.rs:219,289-306`)
-  and P5 covers the chunked re-encode (fixed). Correction: the inline fixed
+  and PRF005 covers the chunked re-encode (fixed). Correction: the inline fixed
   buffer must be at least 28 bytes, not 16 — `SQL_C_NUMERIC` is 19 and every
   `SQL_C_INTERVAL_*` is 28 (`sdk/src/odbc/convert/types.rs:222-235`).
 - **4.4. Process-wide registry mutex.** A-4 records that the lock is released
   before object work and the whole lookup path is bounded by ≤ 600 ns. The
   `RwLock`/sharding optimization is covered by `10-read-path-cost`
-  (G2-3).
+  (PRF026).
 
 ### Refuted / withdrawn
 
@@ -1999,7 +1999,7 @@ up.
 - **2.2. Prefetch the next page.** Reverses ADR 0002 §6 ("Fetch stays
   pull/unary; no prefetch, no server-initiated streaming",
   `docs/adr/0002-ipc-concurrency-cancellation.md:234-240`) and ledger R-1/A-2.
-  The page-boundary stall cost is already P6's; the prefetch gain also needs
+  The page-boundary stall cost is already PRF006's; the prefetch gain also needs
   reply-latency injection, which `tools/perf` does not have. Not tasked.
   **Decision (2026-12-27):** current design (ADR 0002 §6); refetching the next
   page is an enhancement finding (not a revert).
@@ -2020,13 +2020,13 @@ up.
 
 ### Queue mapping
 
-- `10-wire-evolution` → G2-1, G2-X1 (plus the catalog-request and
-  host-guard scope folded into G2-1).
-- `10-read-path-cost` → G2-2.
-- `10-read-path-cost` → G2-3, 4.4.
-- `10-read-path-cost` → G2-4.
-- `10-read-path-cost` → G2-X2.
-- `perf-env-teardown-stall` → G2-X4.
+- `10-wire-evolution` → PRF028, PRF031 (plus the catalog-request and
+  host-guard scope folded into PRF028).
+- `10-read-path-cost` → PRF029.
+- `10-read-path-cost` → PRF026, 4.4.
+- `10-read-path-cost` → PRF030.
+- `10-read-path-cost` → PRF032.
+- `perf-env-teardown-stall` → PRF034.
 
 Merge note (scheduler, 2026-12-16): the page/request byte budget was proposed twice, once from the architecture intake and once here; it is one task, `10-wire-evolution`, and this ledger's references were remapped to it. Its dependents in this intake remain `10-read-path-cost` and `10-read-path-cost`.
 
@@ -2042,12 +2042,12 @@ Consolidation note (scheduler, 2026-12-16): after the owner asked for fewer gate
 - **Method.** Findings were diffed by substance, not by ID. A Grok finding is
   matched when an existing ledger entry (P, A, R, U, or G2 intake) records the
   same defect or disposition; it is Grok-only when no ledger entry records it
-  as an open finding; a P finding is ours-only when Grok did not report it.
-  Line numbers in the new P19–P25 sections are at HEAD `38ce25a0`; Grok's
+  as an open finding; a PRF finding is ours-only when Grok did not report it.
+  Line numbers in the new PRF019–PRF025 sections are at HEAD `38ce25a0`; Grok's
   `1b7ff536` cites are noted where they differ.
-- **Counts.** 20 Grok findings: 13 matched, 7 Grok-only (P19–P25). 18 prior P
-  findings: 5 matched by Grok (P5, P6, P10, P13, P16), 13 ours-only (P1–P4,
-  P7–P9, P11, P12, P14, P15, P17, P18). No prior ID or status changed.
+- **Counts.** 20 Grok findings: 13 matched, 7 Grok-only (PRF019–PRF025). 18 prior P
+  findings: 5 matched by Grok (PRF005, PRF006, PRF010, PRF013, PRF016), 13 ours-only (PRF001–PRF004,
+  PRF007–PRF009, PRF011, PRF012, PRF014, PRF015, PRF017, PRF018). No prior ID or status changed.
 
 ### Matched findings
 
@@ -2056,69 +2056,69 @@ Consolidation note (scheduler, 2026-12-16): after the owner asked for fewer gate
 | C1 | A-1, R-2, G2 intake 4.1 | Accepted by design (ADR 0002 §1; ADR 0034 narrows to one session per environment and driver key). |
 | M1 | A-2, R-1, G2 intake 2.2 | By design / needs an ADR (ADR 0002 §6). |
 | M2 | R-6, G2 intake 2.3 | Rejected as a finding (protocol change is an ADR); shape documented. |
-| M4 | P16 | Matched; P16 open. |
-| M5 | G2-3 | Resolved; the one-lookup part is complete via `StmtCtx::resolve` (ADR 0024 replaced `get_stmt_and_dbc`), with the registry `RwLock`/`TokenHasher`, header snapshot, and scratch reuse verified. Grok adds the trace-wrapper lookup, bindings `Vec`, and cursor checkout locks. |
+| M4 | PRF016 | Matched; PRF016 open. |
+| M5 | PRF026 | Resolved; the one-lookup part is complete via `StmtCtx::resolve` (ADR 0024 replaced `get_stmt_and_dbc`), with the registry `RwLock`/`TokenHasher`, header snapshot, and scratch reuse verified. Grok adds the trace-wrapper lookup, bindings `Vec`, and cursor checkout locks. |
 | M6 | G2 intake 4.2 | Needs an ADR (ADR 0002 §3). |
 | Minor 1 | G2 intake 1.1 | Partly fixed; unmeasurable today. |
 | Minor 2 | G2 intake 1.3 | Mostly fixed; SQL text clones remain; unmeasurable today. |
 | Minor 4 | G2 intake 2.6, U-6 | Already tracked; mechanism corrected (BDP cap, not RTTs). |
-| Minor 5 | G2-X3 | Dispute: G2-X3 resolved in #967 (`d2911686`); Grok reviewed `1b7ff536` before the cache landed. |
-| Minor 6 | G2-X3 | By design (ADR 0012). |
-| Minor 10 | G2-X4 | Resolved; the 1 s `DISPATCH_CLOSE_WAIT` bound remains. |
-| Minor 11 | P10 | Fixed for canonical/per-push runs; the nightly DM workflow still builds debug and is out of scope (U-3). |
+| Minor 5 | PRF033 | Dispute: PRF033 resolved in #967 (`d2911686`); Grok reviewed `1b7ff536` before the cache landed. |
+| Minor 6 | PRF033 | By design (ADR 0012). |
+| Minor 10 | PRF034 | Resolved; the 1 s `DISPATCH_CLOSE_WAIT` bound remains. |
+| Minor 11 | PRF010 | Fixed for canonical/per-push runs; the nightly DM workflow still builds debug and is out of scope (U-3). |
 
-### Grok-only findings (added as P19–P25)
+### Grok-only findings (added as PRF019–PRF025)
 
-| Grok ID | New P ID | Severity | One line |
+| Grok ID | New PRF ID | Severity | One line |
 |---|---|---|---|
-| H1 | P19 | high | Each cell is copied 2–3 times between the page and the application buffer. |
-| H2 | P20 | high | A static cursor requests a page on every fetch even when the rows are already buffered. |
-| M3 | P21 | medium | Static cursor rows are cloned twice per row. |
-| Minor 3 | P22 | low | The request size is measured twice per request. |
-| Minor 7 | P23 | low | The reference samples cap pages at 2 rows. |
-| Minor 8 | P24 | low | The Rust sample clones each page into `buffered`. |
-| Minor 9 | P25 | low | The server runs every call on the blocking pool. |
+| H1 | PRF019 | high | Each cell is copied 2–3 times between the page and the application buffer. |
+| H2 | PRF020 | high | A static cursor requests a page on every fetch even when the rows are already buffered. |
+| M3 | PRF021 | medium | Static cursor rows are cloned twice per row. |
+| Minor 3 | PRF022 | low | The request size is measured twice per request. |
+| Minor 7 | PRF023 | low | The reference samples cap pages at 2 rows. |
+| Minor 8 | PRF024 | low | The Rust sample clones each page into `buffered`. |
+| Minor 9 | PRF025 | low | The server runs every call on the blocking pool. |
 
 ### Ours-only findings (missed by Grok)
 
-P1, P2, P3, P4, P7, P8, P9, P11, P12, P14, P15, P17, P18. P1–P4, P7, P9,
-P11, P12, and P14 are benchmark measurement, tooling, CI, or ADR findings
-outside Grok's code-review lens; P8 and P15 are benchmark-coverage findings
-Grok cites in recommendations but does not report; P17 (GUID→character
-per-byte allocation) and P18 (`Sidecar::capabilities()` clone) are host code
+PRF001, PRF002, PRF003, PRF004, PRF007, PRF008, PRF009, PRF011, PRF012, PRF014, PRF015, PRF017, PRF018. PRF001–PRF004, PRF007, PRF009,
+PRF011, PRF012, and PRF014 are benchmark measurement, tooling, CI, or ADR findings
+outside Grok's code-review lens; PRF008 and PRF015 are benchmark-coverage findings
+Grok cites in recommendations but does not report; PRF017 (GUID→character
+per-byte allocation) and PRF018 (`Sidecar::capabilities()` clone) are host code
 findings Grok did not report.
 
 ### Grok progress-table cross-check
 
 Grok's "Progress since Dec 16 review" table agrees with the ledger's G2 intake
 and resolutions: 1.1 partly fixed (G2 intake 1.1), 1.2 still open/no action
-(G2 intake 1.2), 1.3 mostly fixed (G2 intake 1.3), 2.1 fixed (P6, G2-1), 2.2
+(G2 intake 1.2), 1.3 mostly fixed (G2 intake 1.3), 2.1 fixed (PRF006, PRF028), 2.2
 still open by design (A-2, R-1, G2 intake 2.2), 2.3 still open (R-6, G2 intake
-2.3), 2.4 fixed (G2 intake 2.4; benchmark coverage remains P9), 2.5 fixed
-(G2-2), 2.6 still open (G2 intake 2.6, U-6), 3.1 fixed for forward-only and
-open for static (P13; static is P21), 3.2 still open (P13/P5 fixed; remaining
-per-cell copies are P19), 3.3 partly fixed (G2-3, M5), 3.4 fixed (G2-4), 4.1
+2.3), 2.4 fixed (G2 intake 2.4; benchmark coverage remains PRF009), 2.5 fixed
+(PRF029), 2.6 still open (G2 intake 2.6, U-6), 3.1 fixed for forward-only and
+open for static (PRF013; static is PRF021), 3.2 still open (PRF013/PRF005 fixed; remaining
+per-cell copies are PRF019), 3.3 partly fixed (PRF026, M5), 3.4 fixed (PRF030), 4.1
 still open by design (A-1, C1), 4.2 still open by design (G2 intake 4.2, M6),
-4.3 fixed (G2 intake 4.3), 4.4 fixed (A-4, G2-3), G2-X2 fixed (G2-X2), G2-X3
-still open (dispute: resolved in #967), G2-X4 changed (G2-X4 resolved).
+4.3 fixed (G2 intake 4.3), 4.4 fixed (A-4, PRF026), PRF032 fixed (PRF032), PRF033
+still open (dispute: resolved in #967), PRF034 changed (PRF034 resolved).
 
 ### Disputes and uncertainties
 
 - **Minor 5 (`SQLDescribeParam`).** Grok reports it still asks the sidecar on
-  every call at `1b7ff536`. The ledger's G2-X3 resolution landed in #967
+  every call at `1b7ff536`. The ledger's PRF033 resolution landed in #967
   (`d2911686`), after Grok's commit; the cache is present at
   `sdk/src/odbc/handles/statement.rs:801,1716-1744` and consulted at
   `sdk/src/odbc/ffi/statement/exec.rs:2954-3027`. No new finding.
-- **Minor 11 (debug profile).** P10 is fixed for the canonical and per-push
+- **Minor 11 (debug profile).** PRF010 is fixed for the canonical and per-push
   runs (`scripts/perf.ps1 -Profile release`, release baselines, CI perf job).
   The nightly DM workflow `.github/workflows/perf-benchmark.yml:74-78` still
   builds debug and runs `perf.ps1` without `-Profile release`; DM runs are out
   of scope (U-3). Grok's `:70-73` cite is stale.
-- **P19 fixed-buffer size.** Grok suggests `[u8; 19]`; the G2 intake 3.2
+- **PRF019 fixed-buffer size.** Grok suggests `[u8; 19]`; the G2 intake 3.2
   correction records 28 bytes as the largest fixed target
-  (`SQL_C_INTERVAL_*`, `sdk/src/odbc/convert/types.rs:218-231`). P19 records
+  (`SQL_C_INTERVAL_*`, `sdk/src/odbc/convert/types.rs:218-231`). PRF019 records
   28.
-- **P25 server-side.** Server-side time is out of scope for the host benchmark
-  (U-5); P25 is recorded as low and unmeasured.
+- **PRF025 server-side.** Server-side time is out of scope for the host benchmark
+  (U-5); PRF025 is recorded as low and unmeasured.
 
 

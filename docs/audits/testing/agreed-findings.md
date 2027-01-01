@@ -1,6 +1,6 @@
 # Test-quality audit — agreed findings
 
-Cumulative ledger of test-quality-audit findings (`Q` IDs). The audit covers
+Cumulative ledger of test-quality-audit findings (`TST` IDs). The audit covers
 tautological or assertion-free tests, flaky timing and process-global state,
 missing refusal and error-path coverage, baseline and `PENDING_REPLAY` drift,
 tier placement, duplication across tiers, and test isolation.
@@ -19,34 +19,34 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   `docs/testing/test-quality-review.md` (evaluator), and the committed ledger
   below. No source, test, spec, baseline, or configuration changed.
 - Counts: **0 carried open, 0 closed this run, 15 new, 0 disputed.**
-- New this run: **Q1** (high, `Q-FLAKE`, tight wall-clock upper bounds),
-  **Q2**–**Q6** (medium: 2 s `WAIT` bounds, fixed sleeps, idle-close negative
-  windows, pending-replay `is_err()` only, perf tests not in CI), **Q7**–**Q15**
+- New this run: **TST001** (high, `Q-FLAKE`, tight wall-clock upper bounds),
+  **TST002**–**TST006** (medium: 2 s `WAIT` bounds, fixed sleeps, idle-close negative
+  windows, pending-replay `is_err()` only, perf tests not in CI), **TST007**–**TST015**
   (low).
-- Prior ledger: the committed deliverable recorded no prior `Q` IDs; nothing
+- Prior ledger: the committed deliverable recorded no prior `TST` IDs; nothing
   to re-verify.
 
 ## Accepted
 
 | ID | Sev | Category | Evidence | One line | Owning area |
 |---|---|---|---|---|---|
-| Q1 | high | Q-FLAKE | code-path | Deadline tests assert elapsed bounds only 1–1.8x the deadline | `test-harness/tests`, `sdk/abi-tests/tests` |
-| Q2 | medium | Q-FLAKE | code-path | 2 s `WAIT` upper bounds on local fails-fast/cancel assertions | `test-harness/tests`, `test-harness/src/grpc_conformance.rs` |
-| Q3 | medium | Q-FLAKE | code-path | Fixed sleeps used as synchronization with mock or worker | `test-harness/tests`, `sdk/abi-tests/tests` |
-| Q4 | medium | Q-TAUT | code-path | Idle-close negative windows and reconnect race never prove a close | `test-harness/tests/grpc_idle_reuse.rs` |
-| Q5 | medium | Q-TAUT | code-path | `PENDING_REPLAY` test asserts only `is_err()`, not the deviation | `test-harness/tests/function_baseline_replay.rs` |
-| Q6 | medium | Q-TIER | code-path | `tools/perf` tests have no CI runner; clippy excludes the crate | `.github/workflows/ci.yml`, `scripts/gate.ps1` |
-| Q7 | low | Q-TAUT | code-path | Two `tools/perf` tests are `#[ignore]` and never run | `tools/perf/src/report.rs`, `tools/perf/tests/mock_acceptance.rs` |
-| Q8 | low | Q-ISOLATION | code-path | `TestRoot::drop` discards registry delete error | `test-harness/tests/setup_config_dsn.rs` |
-| Q9 | low | Q-ISOLATION | code-path | Harness doc comment falsely says each test binary runs one test | `test-harness/src/lib.rs` |
-| Q10 | low | Q-ISOLATION | code-path | OAuth tests remove `FLEX_ODBC_OAUTH_CACHE_ROOT` without restoring | `test-harness/tests/oauth_flows.rs` |
-| Q11 | low | Q-FLAKE | code-path | `replay-scenarios.ps1` waits for a scenario with no timeout | `scripts/replay-scenarios.ps1` |
-| Q12 | low | Q-TIER | code-path | `check-fixture-freeze.ps1 -PrBase` is not run in CI | `scripts/check-fixture-freeze.ps1`, `.github/workflows/ci.yml` |
-| Q13 | low | Q-TIER | code-path | Hermetic script self-tests are not in the CI self-test list | `.github/workflows/ci.yml`, `scripts/*.ps1` |
-| Q14 | low | Q-COVER | code-path | Comment claims a registry lock-count proof that does not exist | `test-harness/tests/fetch_call_cost.rs` |
-| Q15 | low | Q-COVER | code-path | `tools/dm-proxy` is built in CI but has no tests | `tools/dm-proxy` |
+| TST001 | high | Q-FLAKE | code-path | Deadline tests assert elapsed bounds only 1–1.8x the deadline | `test-harness/tests`, `sdk/abi-tests/tests` |
+| TST002 | medium | Q-FLAKE | code-path | 2 s `WAIT` upper bounds on local fails-fast/cancel assertions | `test-harness/tests`, `test-harness/src/grpc_conformance.rs` |
+| TST003 | medium | Q-FLAKE | code-path | Fixed sleeps used as synchronization with mock or worker | `test-harness/tests`, `sdk/abi-tests/tests` |
+| TST004 | medium | Q-TAUT | code-path | Idle-close negative windows and reconnect race never prove a close | `test-harness/tests/grpc_idle_reuse.rs` |
+| TST005 | medium | Q-TAUT | code-path | `PENDING_REPLAY` test asserts only `is_err()`, not the deviation | `test-harness/tests/function_baseline_replay.rs` |
+| TST006 | medium | Q-TIER | code-path | `tools/perf` tests have no CI runner; clippy excludes the crate | `.github/workflows/ci.yml`, `scripts/gate.ps1` |
+| TST007 | low | Q-TAUT | code-path | Two `tools/perf` tests are `#[ignore]` and never run | `tools/perf/src/report.rs`, `tools/perf/tests/mock_acceptance.rs` |
+| TST008 | low | Q-ISOLATION | code-path | `TestRoot::drop` discards registry delete error | `test-harness/tests/setup_config_dsn.rs` |
+| TST009 | low | Q-ISOLATION | code-path | Harness doc comment falsely says each test binary runs one test | `test-harness/src/lib.rs` |
+| TST010 | low | Q-ISOLATION | code-path | OAuth tests remove `FLEX_ODBC_OAUTH_CACHE_ROOT` without restoring | `test-harness/tests/oauth_flows.rs` |
+| TST011 | low | Q-FLAKE | code-path | `replay-scenarios.ps1` waits for a scenario with no timeout | `scripts/replay-scenarios.ps1` |
+| TST012 | low | Q-TIER | code-path | `check-fixture-freeze.ps1 -PrBase` is not run in CI | `scripts/check-fixture-freeze.ps1`, `.github/workflows/ci.yml` |
+| TST013 | low | Q-TIER | code-path | Hermetic script self-tests are not in the CI self-test list | `.github/workflows/ci.yml`, `scripts/*.ps1` |
+| TST014 | low | Q-COVER | code-path | Comment claims a registry lock-count proof that does not exist | `test-harness/tests/fetch_call_cost.rs` |
+| TST015 | low | Q-COVER | code-path | `tools/dm-proxy` is built in CI but has no tests | `tools/dm-proxy` |
 
-### Q1 — high — `Q-FLAKE` — `code-path` — resolved
+### TST001 — high — `Q-FLAKE` — `code-path` — resolved
 
 - **Evidence.** `test-harness/tests/ipc_deadline.rs:389` (`< 1800 ms` for a 1 s
   query timeout), `:452` (`< 1 s` for a 1 s teardown deadline), `:493`
@@ -77,10 +77,10 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   `test-harness/tests/grpc_conformance.rs`, `test-harness/tests/auth_wire.rs`,
   `test-harness/tests/oauth_flows.rs`, `sdk/abi-tests/tests/timeouts.rs`,
   `sdk/abi-tests/tests/launch.rs`).
-- **Status.** resolved (2026-12-29, task Q1). Elapsed bounds raised to 5-10x or
+- **Status.** resolved (2026-12-29, task TST001). Elapsed bounds raised to 5-10x or
   replaced with deterministic seams; SQLSTATE and return-code assertions kept.
 
-### Q2 — medium — `Q-FLAKE` — `code-path` — resolved
+### TST002 — medium — `Q-FLAKE` — `code-path` — resolved
 
 - **Evidence.** `test-harness/src/grpc_conformance.rs:55` (`WAIT` = 2 s);
   `test-harness/tests/transport_runtime.rs:123,160,216,261`;
@@ -98,12 +98,12 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   `test-harness/tests/grpc_conformance.rs`,
   `test-harness/tests/oauth_flows.rs`,
   `test-harness/tests/grpc_idle_reuse.rs`).
-- **Status.** resolved (2026-12-29, task Q2). `WAIT` raised from 2 s to 10 s
+- **Status.** resolved (2026-12-29, task TST002). `WAIT` raised from 2 s to 10 s
   in `test-harness/src/grpc_conformance.rs` and `test-harness/tests/oauth_flows.rs`;
   `join_bounded` in `transport_runtime.rs` now uses `WAIT`; SQLSTATE and
   return-code assertions kept.
 
-### Q3 — medium — `Q-FLAKE` — `code-path` — resolved
+### TST003 — medium — `Q-FLAKE` — `code-path` — resolved
 
 - **Evidence.** `test-harness/tests/ipc_deadline.rs:579` (`sleep(200 ms)`
   before cancelling a queued statement); `test-harness/tests/teardown_deadline.rs:249`
@@ -127,13 +127,13 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   `test-harness/tests/statement_get_type_info.rs`,
   `test-harness/tests/stmt_state_conformance.rs`,
   `sdk/abi-tests/tests/timeouts.rs`).
-- **Status.** resolved (2026-12-29, task Q3). Fixed sleeps replaced with
+- **Status.** resolved (2026-12-29, task TST003). Fixed sleeps replaced with
   `wait_for_report`/state polling and the mock's release-file protocol across
   the listed harness tests; `sdk/abi-tests/tests/timeouts.rs` already waits for
   the `async-hold entered exec_direct` report before freeing the spare
   statement, with only a poll interval left in the wait helpers.
 
-### Q4 — medium — `Q-TAUT` — `code-path` — resolved
+### TST004 — medium — `Q-TAUT` — `code-path` — resolved
 
 - **Evidence.** `test-harness/tests/grpc_idle_reuse.rs:112-122` (`stays_live`
   only checks `live_connections()` during a fixed window), `:178,206,242`
@@ -150,16 +150,16 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   for `live_connections() == 0`), and in the race test assert at least one
   cycle observed a close (or use a deterministic clock/seam).
 - **Scope.** One reviewable PR (`test-harness/tests/grpc_idle_reuse.rs`).
-- **Status.** resolved (2026-12-30, task Q4). The positive test waits for
+- **Status.** resolved (2026-12-30, task TST004). The positive test waits for
   `live_connections() == 0` after disconnect; each negative test waits for the
   close after removing its preventing condition (disconnect for the connected
   handle and in-flight request, a 50 ms control env for the zero timeout); the
   race test waits for a close in cycle 0 and asserts at least one cycle
   observed a close.
-- **Resolved.** task Q4, fixture commit `53985fa3`
+- **Resolved.** task TST004, fixture commit `53985fa3`
   (`test-harness/tests/grpc_idle_reuse.rs`).
 
-### Q5 — medium — `Q-TAUT` — `code-path` — resolved
+### TST005 — medium — `Q-TAUT` — `code-path` — resolved
 
 - **Evidence.** `test-harness/tests/function_baseline_replay.rs:105-128`
   (`explicit_pending_entries_still_fail_replay` asserts only
@@ -187,7 +187,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   its documented expected failure (SQLExecute, SQL_ERROR, HY000) until the mock
   procedure output and Java sample land.
 
-### Q6 — medium — `Q-TIER` — `code-path` — resolved
+### TST006 — medium — `Q-TIER` — `code-path` — resolved
 
 - **Evidence.** `.github/workflows/ci.yml:252` (clippy excludes
   `flex-odbc-perf`), `:561-578` (test jobs omit perf), `:968` (`perf` job runs
@@ -201,11 +201,11 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   --test-threads=1` step (or a dedicated job) and include perf in clippy.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`,
   `scripts/gate.ps1`).
-- **Status.** resolved (2026-12-29, task Q6). CI's `Unit tests` job runs
+- **Status.** resolved (2026-12-29, task TST006). CI's `Unit tests` job runs
   `cargo test -p flex-odbc-perf -- --test-threads=1`, and `scripts/gate.ps1`
   and the CI `Build (debug)` job's clippy pass include `flex-odbc-perf`.
 
-### Q7 — low — `Q-TAUT` — `code-path` — resolved
+### TST007 — low — `Q-TAUT` — `code-path` — resolved
 
 - **Evidence.** `tools/perf/src/report.rs:1569` (`#[ignore = "requires the
   checked-in Java/H2 baseline committed after implementation"]`);
@@ -213,7 +213,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   `cargo test -p flex-odbc-perf` (`.github/workflows/ci.yml:561-578,968`).
 - **Claim vs proof.** The two tests claim Java/H2 baseline and DLL-trust-roots
   parity; their assertions never execute in CI.
-- **Problem.** Even if Q6 adds `cargo test -p flex-odbc-perf`, these two tests
+- **Problem.** Even if TST006 adds `cargo test -p flex-odbc-perf`, these two tests
   remain unrun; the Java/H2 baseline and DLL-trust-roots parity assertions are
   unverified.
 - **Smallest proposed fix.** Add a CI step that runs them with the required
@@ -221,7 +221,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   DLL) or document them as manual.
 - **Scope.** One reviewable PR (`tools/perf/src/report.rs`,
   `tools/perf/tests/mock_acceptance.rs`, `.github/workflows/ci.yml`).
-- **Status.** resolved (2026-12-30, task Q7). Fixture commit `fef05ac5`
+- **Status.** resolved (2026-12-30, task TST007). Fixture commit `fef05ac5`
   removed the `#[ignore]` from `report.rs::java_h2_baseline_is_valid`, so CI's
   `Perf benchmark tests` step runs it, and made
   `mock_acceptance.rs::fetch_scan_rows` free the statement before
@@ -230,7 +230,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   `flex-odbc-debug-binaries` artifact from `Build (debug)` and runs the parity
   test with `FLEX_ODBC_DLL` pointed at `flex_odbc_test.dll`.
 
-### Q8 — low — `Q-ISOLATION` — `code-path` — resolved
+### TST008 — low — `Q-ISOLATION` — `code-path` — resolved
 
 - **Evidence.** `test-harness/tests/setup_config_dsn.rs:79-83`
   (`platform_registry::delete(...).unwrap_or(())` in `TestRoot::drop`).
@@ -244,7 +244,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
 - **Status.** resolved. `TestRoot::drop` panics with the path and Win32 error
   code on delete failure, and logs to stderr when already panicking.
 
-### Q9 — low — `Q-ISOLATION` — `code-path` — resolved
+### TST009 — low — `Q-ISOLATION` — `code-path` — resolved
 
 - **Evidence.** `test-harness/src/lib.rs:8-10` ("Each test binary runs a single
   test, so the process-global environment variables ... cannot race with
@@ -260,7 +260,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
 - **Status.** resolved. The harness doc comment now states that test binaries
   contain many tests and that isolation depends on `--test-threads=1`.
 
-### Q10 — low — `Q-ISOLATION` — `code-path` — resolved
+### TST010 — low — `Q-ISOLATION` — `code-path` — resolved
 
 - **Evidence.** `test-harness/tests/oauth_flows.rs:96,154`
   (`remove_var(OAUTH_CACHE_ROOT)` on drop), `:111` and `:126` (direct
@@ -276,7 +276,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
 - **Status.** resolved. `Seams` and `CacheRoot` now save the prior
   `FLEX_ODBC_OAUTH_CACHE_ROOT` via `EnvGuard` and restore it on drop.
 
-### Q11 — low — `Q-FLAKE` — `code-path` — resolved
+### TST011 — low — `Q-FLAKE` — `code-path` — resolved
 
 - **Evidence.** `scripts/replay-scenarios.ps1:120`
   (`$Run.Process.WaitForExit()` with no timeout); `Complete-Scenario`
@@ -294,7 +294,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   killed, the log header records exit 124 and the timeout, and the async pipe
   drains are bounded after the kill.
 
-### Q12 — low — `Q-TIER` — `code-path` — open
+### TST012 — low — `Q-TIER` — `code-path` — open
 
 - **Evidence.** `scripts/check-fixture-freeze.ps1:11,19,156` (`-PrBase` PR
   mode); `.github/workflows/ci.yml:159` (CI runs only `-SelfTest`);
@@ -309,7 +309,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`).
 - **Status.** open.
 
-### Q13 — low — `Q-TIER` — `code-path` — resolved
+### TST013 — low — `Q-TIER` — `code-path` — resolved
 
 - **Evidence.** `.github/workflows/ci.yml:164-189` (selected self-test list);
   hermetic switches not in that list: `scripts/build-sdk.ps1:55`,
@@ -337,7 +337,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   the Script self-tests job does not build; the sample-conformance jobs
   exercise the script against samples.
 
-### Q14 — low — `Q-COVER` — `code-path` — resolved
+### TST014 — low — `Q-COVER` — `code-path` — resolved
 
 - **Evidence.** `test-harness/tests/fetch_call_cost.rs:5-6` ("The registry lock
   count and the reused scratch buffers ... are proven by `sdk/` unit tests");
@@ -357,7 +357,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   that the registry lock is released before any round trip by construction; no
   unit test counts registry locks.
 
-### Q15 — low — `Q-COVER` — `code-path` — resolved
+### TST015 — low — `Q-COVER` — `code-path` — resolved
 
 - **Evidence.** `tools/dm-proxy/src/lib.rs:1-60` (no `#[test]`/`#[cfg(test)]`);
   `.github/workflows/ci.yml:285` (built in CI).
@@ -392,7 +392,7 @@ each):
 - `DEVELOPMENT.md:332-402` test counts are stale: doc drift; counts may
   include/exclude Theory/Parameterized cases.
 - `test-harness/tests/test_isolation.rs:17` proves only the fixture: specific
-  leakage findings are Q8 and Q10.
+  leakage findings are TST008 and TST010.
 - `scripts/test.ps1:305` `Invoke-ParallelEnvSelfTest` invocation unclear:
   called at `scripts/test.ps1:511` inside `Invoke-JobTimeoutSelfTest`.
 - 74 `PENDING_REPLAY` reasons cite `docs/deferred.md`: `docs/deferred.md`
@@ -403,7 +403,7 @@ each):
 - `test-harness/tests/setup_provider.rs:208,212` 200 ms override: assertion
   bound is 3 s; 200 ms is the configured timeout under test.
 - `tools/perf/tests/dm_script.rs:107` spawns 17 probes concurrently: no timing
-  assertion; independent probes; covered by Q6.
+  assertion; independent probes; covered by TST006.
 - `DEVELOPMENT.md:336` rust-sample counts: doc drift.
 
 ## Accepted by design (not findings)
@@ -502,25 +502,25 @@ ledgers were checked; none owns a test-quality concern raised here.
 
 Ranked by gate risk and coverage impact:
 
-1. **Q1** — high; tight deadline bounds can fail the gate under parallel load.
-2. **Q2** — medium; 2 s promptness bounds on local calls can flake the gate.
-3. **Q3** — medium; fixed sleeps can race or pass vacuously.
-4. **Q4** — medium; idle-close negative tests can pass when the close is broken.
-5. **Q5** — medium; pending-replay test can pass on a runner error.
-6. **Q6** — medium; perf crate tests and clippy are not in CI.
-7. **Q7** — low; two ignored perf tests never run.
-8. **Q11** — low; unbounded scenario wait can hang the CI job.
-9. **Q12** — low; frozen-path guard not in CI for non-queue PRs.
-10. **Q13** — low; hermetic script self-tests not in CI.
-11. **Q8** — low; registry cleanup error discarded.
-12. **Q10** — low; OAuth env var not restored.
-13. **Q9** — low; misleading harness doc comment.
-14. **Q14** — low; missing registry lock-count proof.
-15. **Q15** — low; `tools/dm-proxy` untested.
+1. **TST001** — high; tight deadline bounds can fail the gate under parallel load.
+2. **TST002** — medium; 2 s promptness bounds on local calls can flake the gate.
+3. **TST003** — medium; fixed sleeps can race or pass vacuously.
+4. **TST004** — medium; idle-close negative tests can pass when the close is broken.
+5. **TST005** — medium; pending-replay test can pass on a runner error.
+6. **TST006** — medium; perf crate tests and clippy are not in CI.
+7. **TST007** — low; two ignored perf tests never run.
+8. **TST011** — low; unbounded scenario wait can hang the CI job.
+9. **TST012** — low; frozen-path guard not in CI for non-queue PRs.
+10. **TST013** — low; hermetic script self-tests not in CI.
+11. **TST008** — low; registry cleanup error discarded.
+12. **TST010** — low; OAuth env var not restored.
+13. **TST009** — low; misleading harness doc comment.
+14. **TST014** — low; missing registry lock-count proof.
+15. **TST015** — low; `tools/dm-proxy` untested.
 
 ## Queue handoff
 
-Accepted bounded code findings Q1–Q15 are queued by the operator with
+Accepted bounded code findings TST001–TST015 are queued by the operator with
 `scripts/queue-control.ps1 -AddTask` (this run printed the commands and task
 JSON instead of editing `.local/queue/tasks.json`). Task IDs:
 `test-quality-q1-deadline-bounds`, `test-quality-q2-wait-bounds`,
@@ -539,10 +539,10 @@ JSON instead of editing `.local/queue/tasks.json`). Task IDs:
 ## Cumulative rule
 
 This ledger is append-only. A repeated or scheduled run must merge, not
-replace. Re-verify every prior `Q` ID, mark it `fixed` only with evidence, and
-never renumber, reuse, or delete an ID. New findings continue the `Q` numbering
+replace. Re-verify every prior `TST` ID, mark it `fixed` only with evidence, and
+never renumber, reuse, or delete an ID. New findings continue the `TST` numbering
 from the highest ID in this file.
 
 Run the audit with `.\scripts\audit.ps1 -Kind test-quality` or
 `/test-quality-audit`. The guard is
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/testing/agreed-findings.md -Prefix Q -BaselineRef HEAD`.
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/testing/agreed-findings.md -Prefix TST -BaselineRef HEAD`.

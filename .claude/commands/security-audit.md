@@ -12,7 +12,7 @@ Argument: `$ARGUMENTS` (the base commit; default `origin/main`).
 
 Do not edit code, tests, specs, baselines, configuration, or policy, and do not
 dismiss or un-dismiss an alert. Write the cumulative ledger
-`docs/audits/security/agreed-findings.md` with `S` finding IDs and keep every prior ID.
+`docs/audits/security/agreed-findings.md` with `SEC` finding IDs and keep every prior ID.
 Snapshots `docs/security/security-map.md` and `docs/security/security-review.md`
 are git-ignored and written only by the two agents.
 

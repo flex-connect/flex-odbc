@@ -114,10 +114,10 @@ findings** section: ID, prior status, current status (`fixed` with evidence,
 `still open` with refreshed `file:line`, or `not-reproduced` with the check you
 ran), and whether the prior evidence still holds. Never renumber, reuse, or
 silently drop a prior finding ID; a high or medium finding you can no longer
-reproduce is `not-reproduced`, not withdrawn. New findings continue the `S`
-numbering from the highest ID in the deliverable.
+reproduce is `not-reproduced`, not withdrawn. New findings continue the `SEC`
+numbering from the highest number in the deliverable.
 
-For each finding produce: ID (`S1`, `S2`, ...), severity (high/medium/low),
+For each finding produce: ID (`SEC001`, `SEC002`, ...), severity (high/medium/low),
 category, exact `file:line` evidence, the problem, the smallest proposed fix,
 and whether it violates documented policy or is a judgment call. A high or
 medium finding is never withdrawn or rejected by you. If a point cannot be

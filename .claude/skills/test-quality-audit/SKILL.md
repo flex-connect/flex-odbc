@@ -40,7 +40,7 @@ opens the map, it does the cold-read pass its definition requires; the
 adjudicated candidates belong in the review.
 
 > Read `docs/testing/test-quality-map.md`, verify every candidate in code, and
-> write `docs/testing/test-quality-review.md`. Assign `Q` IDs, severity,
+> write `docs/testing/test-quality-review.md`. Assign `TST` IDs, severity,
 > category, and one evidence status per finding. Cite exact `file:line`. Also
 > re-verify every prior finding in `docs/audits/testing/agreed-findings.md` and report
 > its current status in a "Prior findings" section; never drop or renumber an
@@ -132,12 +132,12 @@ The tracked deliverable is `docs/audits/testing/agreed-findings.md`; write it yo
 
 ## Cumulative deliverable (repeated and scheduled runs)
 
-`docs/audits/testing/agreed-findings.md` is an append-only ledger of `Q` findings. A
+`docs/audits/testing/agreed-findings.md` is an append-only ledger of `TST` findings. A
 repeated or scheduled run must merge, not replace.
 
 Before writing it:
 
-1. Read the committed deliverable and collect every finding ID (`Q1`, ...) with
+1. Read the committed deliverable and collect every finding ID (`TST001`, ...) with
    its status and evidence.
 2. Re-verify every open finding against the current tree, using the evaluator's
    **Prior findings** section as the first pass and spot-checking its evidence.
@@ -145,7 +145,7 @@ Before writing it:
    it). If it still reproduces, carry it forward with refreshed `file:line`
    evidence. If it no longer reproduces and no fix is visible, mark it
    `not-reproduced` and keep the ID; never drop it.
-3. Add this run's new findings with the next unused `Q` ID.
+3. Add this run's new findings with the next unused `TST` number.
 4. Regenerate the cumulative tables from the full ledger. The header counts
    `N carried open, N closed this run, N new, N disputed`.
 5. Never renumber, reuse, or delete an ID. A prior finding's section stays in
@@ -153,7 +153,7 @@ Before writing it:
 
 If the existing deliverable cannot be parsed, stop and report; do not overwrite
 it. After the write, run
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/testing/agreed-findings.md -Prefix Q -BaselineRef HEAD`;
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/testing/agreed-findings.md -Prefix TST -BaselineRef HEAD`;
 it exits 1 listing every prior ID that disappeared. A repeated or scheduled
 run uses `.\scripts\audit.ps1 -Kind test-quality`, which snapshots the
 deliverable, runs the audit, and restores the snapshot when the guard fails.

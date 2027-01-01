@@ -19,9 +19,9 @@ Argument: `$ARGUMENTS` (an optional base commit; default the current `HEAD`).
    and write `docs/audits/memory/agreed-findings.md` following the skill's
    reconciliation rules. Every finding carries a proof status; a
    `needs-measurement` entry names its exact command and threshold. Re-verify
-   every prior `M` ID; never renumber, reuse, or delete one. High or medium
+   every prior `MEM` ID; never renumber, reuse, or delete one. High or medium
    disputes go to the human as **Disputed — human decision required**.
-5. Run `.\scripts\check-audit-deliverable.ps1 -Prefix M -Deliverable
+5. Run `.\scripts\check-audit-deliverable.ps1 -Prefix MEM -Deliverable
    docs/audits/memory/agreed-findings.md -BaselineRef HEAD` and relay its result.
 6. Do not commit or push. Report the base commit, finding counts by severity
    and proof status, the top three findings, and any dispute the user must

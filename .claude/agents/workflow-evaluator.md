@@ -94,11 +94,11 @@ unclear, against the current tree. Report each in a "Prior findings" section:
 ID, prior status, current status (`fixed` with evidence, `still open` with
 refreshed `file:line`, or `not-reproduced` with the check you ran), and whether
 the prior evidence still holds. Never renumber, reuse, or silently drop a prior
-`W` ID; a high or medium finding you can no longer reproduce is
-`not-reproduced`, not withdrawn. New findings continue the `W` numbering from
-the highest ID in the deliverable.
+`WFL` ID; a high or medium finding you can no longer reproduce is
+`not-reproduced`, not withdrawn. New findings continue the `WFL` numbering from
+the highest number in the deliverable.
 
-For each finding produce: ID (`W1`, `W2`, ...), severity (high/medium/low),
+For each finding produce: ID (`WFL001`, `WFL002`, ...), severity (high/medium/low),
 category, exact `file:line` evidence for both the document and the code, the
 problem, the smallest proposed fix, and whether it violates a documented rule
 or is a judgment call. Rank by risk to the workflow (a broken invariant or a

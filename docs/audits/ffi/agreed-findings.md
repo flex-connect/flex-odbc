@@ -6,14 +6,14 @@ only). Inputs: `docs/ffi/ffi-map.md` (cartographer), `docs/ffi/ffi-review.md`
 (evaluator), and the committed ledger below. No source, test, spec, baseline,
 or configuration changed. The 2026-12-27 Grok review reconciliation
 (`.local/grok-reviews/05-ffi-abi-panic-safety-review.md`, Pass 5 re-run at
-`8bda09a2`) added **5 findings: A3–A4 (Medium), A5–A7 (Low)**; see the
+`8bda09a2`) added **5 findings: FFI003–FFI004 (Medium), FFI005–FFI007 (Low)**; see the
 reconciliation section at the end.
 
 - Counts: **7 carried open, 12 closed this run, 2 new, 0 disputed; 5
-  Grok-reconciliation findings (A3–A7: A3/A4/A5/A6/A7 fixed, 0 open).**
-- New this run: **A1** (low, `A-PANIC`, dm-proxy exports lack a panic
-  firewall), **A2** (low, `A-ABI`, dm-proxy variadic `forward_n` transmute).
-- Prior ledger: the 2026-12-16 Grok intake (`G5-1`..`G5-29`) is re-verified
+  Grok-reconciliation findings (FFI003–FFI007: FFI003/FFI004/FFI005/FFI006/FFI007 fixed, 0 open).**
+- New this run: **FFI001** (low, `A-PANIC`, dm-proxy exports lack a panic
+  firewall), **FFI002** (low, `A-ABI`, dm-proxy variadic `forward_n` transmute).
+- Prior ledger: the 2026-12-16 Grok intake (`FFI008`–`FFI013`, `FFI018`–`FFI039`, `CON011`) is re-verified
   below; 12 closed, 7 carried open, 7 sound, 1 by design, 2 refuted.
 
 ## Recurring FFI audit — 2026-12-26
@@ -22,15 +22,15 @@ reconciliation section at the end.
 
 | ID | Sev | Category | Evidence | one line | owning area |
 |---|---|---|---|---|---|
-| A1 | low | A-PANIC | code-path | dm-proxy's 57 exports have no `catch_unwind` firewall | `tools/dm-proxy` |
-| A2 | low | A-ABI | code-path | dm-proxy forwards every export through a variadic `fn(usize, ...) -> isize` transmute | `tools/dm-proxy` |
-| A3 | medium | A-LIFE | code-path | overlapping dialogs can leave the window class registered with a stale `WNDPROC` | `sdk/src/setup_engine/dialog.rs` |
-| A4 | medium | A-LIFE | code-path | setup provider pipe threads detach without a module pin when the job object is unavailable | `sdk/src/setup_engine/provider.rs` |
-| A5 | low | A-LIFE | code-path | failed `UnregisterClassW` result is ignored | `sdk/src/setup_engine/dialog.rs` |
-| A6 | low | A-LIFE | code-path | `dialog_module_handle` ignores `GetModuleHandleExW` failure | `sdk/src/setup_engine/dialog.rs` |
-| A7 | low | A-PTR | code-path | parameter array offsets use plain `+` (debug panic vs release wrap) | `sdk/src/odbc/convert/parameter/array.rs` |
+| FFI001 | low | A-PANIC | code-path | dm-proxy's 57 exports have no `catch_unwind` firewall | `tools/dm-proxy` |
+| FFI002 | low | A-ABI | code-path | dm-proxy forwards every export through a variadic `fn(usize, ...) -> isize` transmute | `tools/dm-proxy` |
+| FFI003 | medium | A-LIFE | code-path | overlapping dialogs can leave the window class registered with a stale `WNDPROC` | `sdk/src/setup_engine/dialog.rs` |
+| FFI004 | medium | A-LIFE | code-path | setup provider pipe threads detach without a module pin when the job object is unavailable | `sdk/src/setup_engine/provider.rs` |
+| FFI005 | low | A-LIFE | code-path | failed `UnregisterClassW` result is ignored | `sdk/src/setup_engine/dialog.rs` |
+| FFI006 | low | A-LIFE | code-path | `dialog_module_handle` ignores `GetModuleHandleExW` failure | `sdk/src/setup_engine/dialog.rs` |
+| FFI007 | low | A-PTR | code-path | parameter array offsets use plain `+` (debug panic vs release wrap) | `sdk/src/odbc/convert/parameter/array.rs` |
 
-### A1 — low — `A-PANIC` — `code-path` — fixed
+### FFI001 — low — `A-PANIC` — `code-path` — fixed
 
 - **Evidence.** `tools/dm-proxy/src/lib.rs:162-172` (`fwd!` emits
   `#[unsafe(no_mangle)] pub unsafe extern "system" fn ... -> isize` with no
@@ -44,7 +44,7 @@ reconciliation section at the end.
   Manager process and aborts it (UB/abort). Dev-only tool, so the blast radius
   is a developer's DM session.
 - **Problem.** All 57 dm-proxy exports lack a panic firewall. The host driver's
-  96 exports are guarded (G5-1); the setup DLL's two exports are guarded
+  96 exports are guarded (FFI018); the setup DLL's two exports are guarded
   (`setup/src/ffi.rs:28-62`); the installer custom actions are guarded
   (`installer/custom-action/src/lib.rs:496-641`). The dm-proxy is the only
   `extern "system"` export surface with no firewall.
@@ -54,7 +54,7 @@ reconciliation section at the end.
 - **Scope.** One reviewable PR.
 - **Status.** fixed (2026-12-28, task `refactor-a1-a2-dm-proxy-firewall`).
 
-### A2 — low — `A-ABI` — `code-path` — fixed
+### FFI002 — low — `A-ABI` — `code-path` — fixed
 
 - **Evidence.** `tools/dm-proxy/src/lib.rs:80-154` (`forward_n`), `:91`
   (`transmute` to `unsafe extern "system" fn(usize, ...) -> isize`), `:95-152`
@@ -82,39 +82,39 @@ Re-verified against the current tree. No ID renumbered, reused, or dropped.
 
 | ID | Prior status | Current status | Evidence |
 |---|---|---|---|
-| G5-1 | sound | still sound | 96/96 host exports guard-first (`ffi/common.rs:73-256`; `ffi/trace.rs:85-180`); `panic = "unwind"` unchanged. |
-| G5-2 | accepted-partial | still open (informational count) | Dialog path fixed (G5-3/G5-4/G5-13); remaining ~30 panic sites unchanged (`connect.rs`, `result_set.rs`, `launcher.rs`, `setup_engine/engine.rs`, `provider.rs`). |
-| G5-3 | accepted+tasked | fixed | `window_proc` wraps `dispatch_message` in `catch_unwind` (`dialog.rs:3222-3224`); #772 (`5c663bb2`). |
-| G5-4 | accepted+tasked | fixed | Panic path clears `GWLP_USERDATA` and destroys (`dialog.rs:3234-3237`); `DialogWindowGuard::cleanup` clears before destroy (`:1755-1756`); `clear_user_data_and_destroy` (`:1778-1802`); #772. |
-| G5-5 | accepted-partial (low) | fixed | Per-handle poison flag on ENV/DBC/STMT/DESC (statement poisons its implicit descriptors); poisoned-lock recovery is reported to the panic firewall, which poisons the handle and rejects later calls with `HY000`; `SQLFreeHandle`, `SQLFreeStmt(SQL_DROP)`, `SQLDisconnect`, and the diagnostic reads stay available; `AssertUnwindSafe` removed from `common.rs`; fixed 2026-12-31, task `G5-5`. |
-| G5-6 | accepted (informational) | still open (informational) | Recovery after `catch_unwind` at `common.rs:75-86` and `setup/src/ffi.rs:64-76`; `post_installer_error` (`installer.rs:120-131`) has no panic path beyond allocation abort. |
-| G5-7 | sound | still sound | `post_close` only `PostMessageW` (`platform/windows.rs:863-870`). |
-| G5-8 | sound | still sound | Null→empty, `SQL_NTS` only negative, 1 MiB cap (`ffi/strings.rs:9-116`; `setup/src/ffi.rs:144-230`). |
-| G5-9 | sound | still sound | Negative `BufferLength` rejected, NUL room, even wide buffers, surrogate back-off (`ffi/strings.rs:128-511`; `common.rs:374-436`). |
-| G5-10 | sound | still sound | Wrapping math, `write_unaligned` indicators, `HY107` before status array (`result_set.rs`, `statement.rs`, `connection.rs`). |
-| G5-11 | accepted (low) | fixed | App-pointer reads/writes use `write_unaligned`/`read_unaligned` (or byte copies into an aligned `Vec`) in diagnostics, descriptor, fetch, exec, strings, complete_async, result_set (`bind_offset` included), `convert/parameter`, bulk indicators, `SQLAllocHandle`/`traced_alloc_env` output handles, attribute string-length, SQLGetInfo numeric length, SQLNativeSqlW, SQLGetCursorName(W), SQLNumParams, and fetch rows-fetched/row-status; unit tests pass offset-1 pointers; fixed 2026-12-31, task `G5-11`, #1174. |
-| G5-12 | accepted-partial (low, optional) | fixed | `SQL_NTS` scan in `character_bytes`/`binary_bytes` capped at `min(buffer_length, MAX_PARAMETER_BYTES)` when `buffer_length > 0`, `HY090` within a bound with no terminator; fixed 2026-12-28, task `refactor-g5-12-nts-scan-cap`. |
-| G5-13 | accepted+tasked | fixed | `window_proc` takes `&*state_ptr` (`dialog.rs:3220`); `dispatch_message` takes `&DialogState` (`:3246-3252`); no second `&mut`; #772. |
-| G5-14 | accepted+tasked | fixed | `decode_driver_ansi`/`decode_driver_wide` are `unsafe fn` with `# Safety` (`setup/src/ffi.rs:198-230`); #772. |
-| G5-15 | informational | still open (informational) | `SQLSetDescRec` stores app pointers as `usize` (`statement/descriptor.rs:888-891`); no deref. |
-| G5-16 | sound | still sound | Monotonic tokens never dereferenced; typed lookup; `Arc` clone before lock release (`handles/registry.rs:47-156,292-386`). |
-| G5-17 | already tracked (medium) | fixed | Parent-child links moved into the registry under the handle-table lock: parent teardown checks children and removes the parent in one critical section, child allocation checks parent liveness and inserts the child plus parent link in one critical section; object child sets and diagnostics updated after the registry lock; the FFI window is closed (`free_handle_impl` calls `handles::free` first and releases/dissolves only on `SQL_SUCCESS`) and `SQLDisconnect` teardown is atomic (closed DBC set under the registry write lock rejects child alloc until reopened); fixed 2026-12-29, task `G5-17`. |
-| G5-18 | sound | still sound | 96 signatures match `sqltypes.h`; `SQLSetPos` now `SQLSETPOSIROW` (`statement/fetch.rs:1369-1374`); 64-bit gate unchanged. |
-| G5-19 | accepted+tasked | fixed | `SQLSetPos` `row_number: SQLSETPOSIROW` (`statement/fetch.rs:1371`); `set_pos` `SQLSETPOSIROW` (`:554-556`); internal `usize` (`:212,229`); #959 (`71aef748`). |
-| G5-20 | accepted+tasked | fixed | `fetch_forward_only` has no `#[unsafe(no_mangle)]` (`statement/fetch.rs:1467`); setup `.def` exports only `ConfigDSN`/`ConfigDSNW` (`setup/flex_odbc_setup.def:1-4`); `setup/Cargo.toml` `default-features = false`; `setup_exports.rs:230-243` asserts exact PE list; `export_table.rs:77-116` asserts exact host PE list; #772. |
-| G5-21 | by design | still by design | `SQLWCHAR = u16` (`odbc/mod.rs:28`); Windows-only target. |
-| G5-22 | accepted+tasked | fixed | `dialog_module_handle` uses `GetModuleHandleExW(FROM_ADDRESS|UNCHANGED_REFCOUNT)` (`dialog.rs:1638-1648`); per-module class name (`:1623-1627`); `ClassRegistration` unregisters owned class (`:1602-1620`); `register_dialog_class` (`:1663-1695`); #772. |
-| G5-23 | accepted+tasked | fixed for named sites; residual async worker owned by memory M8 | Pins: `Presenter` (`platform/windows.rs:774`), `Launcher` (`launcher.rs:720,1245`), `Transport` (`ipc/grpc.rs:185`); `dismiss` joins if finished else detaches but pinned (`windows.rs:823-853`); launcher idle thread pinned (`launcher.rs:720`); grpc dispatch task pinned via Transport. Async worker not pinned/joined: **Owned by memory M8** (`docs/memory/agreed-findings.md:340-366`, queued `memory-m8-async-worker-pin`). |
-| G5-24 | accepted+tasked | fixed | `WM_QUIT` re-post (`dialog.rs:2020-2022`); `-1` treated as error (`:2025-2027`); #772. |
-| G5-25 | accepted+tasked | fixed | `export_table.rs:77-116` exact PE list; `setup_exports.rs:230-243` exact setup list; CI runs `cargo test -p flex-odbc-abi-tests --test export_table` and full abi tests (`.github/workflows/ci.yml:770,776`); #772. |
-| G5-26 | refuted as CI | still refuted; headless variant fixed via G5-22 | No CI job needed; headless class test folded into G5-22 (fixed). |
-| G5-27 | refuted | still refuted | Miri needs nightly and cannot execute `windows-sys` paths; pinned toolchain unchanged. |
-| G5-28 | accepted+tasked | fixed | `EnvRollback` (`allocation.rs:45-66`, commit `:100`); `DbcRollback` (`connect.rs:683,708`); #772. |
-| G5-29 | accepted+tasked | fixed | `CallGuard` (`ipc/grpc.rs:708-724`) removes `in_flight` and records `HY000` on panic; `run_call` installs it at `:735`; #753 (`fdbaccda`). |
+| FFI018 | sound | still sound | 96/96 host exports guard-first (`ffi/common.rs:73-256`; `ffi/trace.rs:85-180`); `panic = "unwind"` unchanged. |
+| FFI008 | accepted-partial | still open (informational count) | Dialog path fixed (FFI019/FFI020/FFI025); remaining ~30 panic sites unchanged (`connect.rs`, `result_set.rs`, `launcher.rs`, `setup_engine/engine.rs`, `provider.rs`). |
+| FFI019 | accepted+tasked | fixed | `window_proc` wraps `dispatch_message` in `catch_unwind` (`dialog.rs:3222-3224`); #772 (`5c663bb2`). |
+| FFI020 | accepted+tasked | fixed | Panic path clears `GWLP_USERDATA` and destroys (`dialog.rs:3234-3237`); `DialogWindowGuard::cleanup` clears before destroy (`:1755-1756`); `clear_user_data_and_destroy` (`:1778-1802`); #772. |
+| FFI009 | accepted-partial (low) | fixed | Per-handle poison flag on ENV/DBC/STMT/DESC (statement poisons its implicit descriptors); poisoned-lock recovery is reported to the panic firewall, which poisons the handle and rejects later calls with `HY000`; `SQLFreeHandle`, `SQLFreeStmt(SQL_DROP)`, `SQLDisconnect`, and the diagnostic reads stay available; `AssertUnwindSafe` removed from `common.rs`; fixed 2026-12-31, task `FFI009`. |
+| FFI010 | accepted (informational) | still open (informational) | Recovery after `catch_unwind` at `common.rs:75-86` and `setup/src/ffi.rs:64-76`; `post_installer_error` (`installer.rs:120-131`) has no panic path beyond allocation abort. |
+| FFI021 | sound | still sound | `post_close` only `PostMessageW` (`platform/windows.rs:863-870`). |
+| FFI022 | sound | still sound | Null→empty, `SQL_NTS` only negative, 1 MiB cap (`ffi/strings.rs:9-116`; `setup/src/ffi.rs:144-230`). |
+| FFI023 | sound | still sound | Negative `BufferLength` rejected, NUL room, even wide buffers, surrogate back-off (`ffi/strings.rs:128-511`; `common.rs:374-436`). |
+| FFI024 | sound | still sound | Wrapping math, `write_unaligned` indicators, `HY107` before status array (`result_set.rs`, `statement.rs`, `connection.rs`). |
+| FFI011 | accepted (low) | fixed | App-pointer reads/writes use `write_unaligned`/`read_unaligned` (or byte copies into an aligned `Vec`) in diagnostics, descriptor, fetch, exec, strings, complete_async, result_set (`bind_offset` included), `convert/parameter`, bulk indicators, `SQLAllocHandle`/`traced_alloc_env` output handles, attribute string-length, SQLGetInfo numeric length, SQLNativeSqlW, SQLGetCursorName(W), SQLNumParams, and fetch rows-fetched/row-status; unit tests pass offset-1 pointers; fixed 2026-12-31, task `FFI011`, #1174. |
+| FFI012 | accepted-partial (low, optional) | fixed | `SQL_NTS` scan in `character_bytes`/`binary_bytes` capped at `min(buffer_length, MAX_PARAMETER_BYTES)` when `buffer_length > 0`, `HY090` within a bound with no terminator; fixed 2026-12-28, task `refactor-g5-12-nts-scan-cap`. |
+| FFI025 | accepted+tasked | fixed | `window_proc` takes `&*state_ptr` (`dialog.rs:3220`); `dispatch_message` takes `&DialogState` (`:3246-3252`); no second `&mut`; #772. |
+| FFI026 | accepted+tasked | fixed | `decode_driver_ansi`/`decode_driver_wide` are `unsafe fn` with `# Safety` (`setup/src/ffi.rs:198-230`); #772. |
+| FFI013 | informational | still open (informational) | `SQLSetDescRec` stores app pointers as `usize` (`statement/descriptor.rs:888-891`); no deref. |
+| FFI027 | sound | still sound | Monotonic tokens never dereferenced; typed lookup; `Arc` clone before lock release (`handles/registry.rs:47-156,292-386`). |
+| CON011 | already tracked (medium) | fixed | Parent-child links moved into the registry under the handle-table lock: parent teardown checks children and removes the parent in one critical section, child allocation checks parent liveness and inserts the child plus parent link in one critical section; object child sets and diagnostics updated after the registry lock; the FFI window is closed (`free_handle_impl` calls `handles::free` first and releases/dissolves only on `SQL_SUCCESS`) and `SQLDisconnect` teardown is atomic (closed DBC set under the registry write lock rejects child alloc until reopened); fixed 2026-12-29, task `CON011`. |
+| FFI028 | sound | still sound | 96 signatures match `sqltypes.h`; `SQLSetPos` now `SQLSETPOSIROW` (`statement/fetch.rs:1369-1374`); 64-bit gate unchanged. |
+| FFI029 | accepted+tasked | fixed | `SQLSetPos` `row_number: SQLSETPOSIROW` (`statement/fetch.rs:1371`); `set_pos` `SQLSETPOSIROW` (`:554-556`); internal `usize` (`:212,229`); #959 (`71aef748`). |
+| FFI030 | accepted+tasked | fixed | `fetch_forward_only` has no `#[unsafe(no_mangle)]` (`statement/fetch.rs:1467`); setup `.def` exports only `ConfigDSN`/`ConfigDSNW` (`setup/flex_odbc_setup.def:1-4`); `setup/Cargo.toml` `default-features = false`; `setup_exports.rs:230-243` asserts exact PE list; `export_table.rs:77-116` asserts exact host PE list; #772. |
+| FFI031 | by design | still by design | `SQLWCHAR = u16` (`odbc/mod.rs:28`); Windows-only target. |
+| FFI032 | accepted+tasked | fixed | `dialog_module_handle` uses `GetModuleHandleExW(FROM_ADDRESS|UNCHANGED_REFCOUNT)` (`dialog.rs:1638-1648`); per-module class name (`:1623-1627`); `ClassRegistration` unregisters owned class (`:1602-1620`); `register_dialog_class` (`:1663-1695`); #772. |
+| FFI033 | accepted+tasked | fixed for named sites; residual async worker owned by memory MEM008 | Pins: `Presenter` (`platform/windows.rs:774`), `Launcher` (`launcher.rs:720,1245`), `Transport` (`ipc/grpc.rs:185`); `dismiss` joins if finished else detaches but pinned (`windows.rs:823-853`); launcher idle thread pinned (`launcher.rs:720`); grpc dispatch task pinned via Transport. Async worker not pinned/joined: **Owned by memory MEM008** (`docs/memory/agreed-findings.md:340-366`, queued `memory-m8-async-worker-pin`). |
+| FFI034 | accepted+tasked | fixed | `WM_QUIT` re-post (`dialog.rs:2020-2022`); `-1` treated as error (`:2025-2027`); #772. |
+| FFI035 | accepted+tasked | fixed | `export_table.rs:77-116` exact PE list; `setup_exports.rs:230-243` exact setup list; CI runs `cargo test -p flex-odbc-abi-tests --test export_table` and full abi tests (`.github/workflows/ci.yml:770,776`); #772. |
+| FFI036 | refuted as CI | still refuted; headless variant fixed via FFI032 | No CI job needed; headless class test folded into FFI032 (fixed). |
+| FFI037 | refuted | still refuted | Miri needs nightly and cannot execute `windows-sys` paths; pinned toolchain unchanged. |
+| FFI038 | accepted+tasked | fixed | `EnvRollback` (`allocation.rs:45-66`, commit `:100`); `DbcRollback` (`connect.rs:683,708`); #772. |
+| FFI039 | accepted+tasked | fixed | `CallGuard` (`ipc/grpc.rs:708-724`) removes `in_flight` and records `HY000` on panic; `run_call` installs it at `:735`; #753 (`fdbaccda`). |
 
 ### Disputed — human decision required
 
-None. The cartographer accepted both A1 and A2 in the counter-round.
+None. The cartographer accepted both FFI001 and FFI002 in the counter-round.
 
 ### Withdrawn (low, with evidence)
 
@@ -130,11 +130,11 @@ Cold-read candidates refuted in code (full list in `docs/ffi/ffi-review.md`):
   no borrow held across the body; `alloc_handle_impl` checks null at
   `allocation.rs:78`.
 - `window_proc` pre-catch `GWLP_USERDATA`/`&*state_ptr` (`dialog.rs:3212,3220`):
-  non-panicking read, shared reference; G5-3/G5-4/G5-13 fixed.
+  non-panicking read, shared reference; FFI019/FFI020/FFI025 fixed.
 - `setup/src/ffi.rs` `finish` and installer recovery outside catch: no panic
-  path beyond allocation abort (G5-6 informational).
+  path beyond allocation abort (FFI010 informational).
 - `post_close` no `catch_unwind` (`platform/windows.rs:863-870`): only
-  `PostMessageW` (G5-7 sound).
+  `PostMessageW` (FFI021 sound).
 - `SQLGetDiagRec`/`SQLGetDiagField` buffer and cast candidates
   (`diagnostics.rs:146-727`): ODBC contract fixes the `SQLState` buffer at 6
   bytes; `capacity == 0` returns before `capacity - 1`; casts use
@@ -159,7 +159,7 @@ Cold-read candidates refuted in code (full list in `docs/ffi/ffi-review.md`):
 
 ### Accepted by design (not findings)
 
-- `SQLWCHAR = u16` (`odbc/mod.rs:28`): Windows-only target (G5-21).
+- `SQLWCHAR = u16` (`odbc/mod.rs:28`): Windows-only target (FFI031).
 - Async execute output pointers follow the ODBC async contract: the
   application keeps buffers valid until completion (`exec.rs:602-635,695-882,
   968-1153`).
@@ -170,14 +170,14 @@ Cold-read candidates refuted in code (full list in `docs/ffi/ffi-review.md`):
 - `SQLGetInfoW` byte-counted (`connection.rs:818-1050`): per
   `.claude/rules/odbc-strings-wide.md`.
 - `SQLSetDescRec` stores app pointers as `usize` (`statement/descriptor.rs:888-891`):
-  correct on Windows x64; provenance only (G5-15 informational).
+  correct on Windows x64; provenance only (FFI013 informational).
 
 ### Suggested order
 
-1. **A1** — dm-proxy panic firewall; the only `extern "system"` export surface
+1. **FFI001** — dm-proxy panic firewall; the only `extern "system"` export surface
    that can abort the DM process on a panic.
-2. **A2** — dm-proxy typed forwarding; removes the variadic-call UB in the same
-   file, so it can land with or immediately after A1.
+2. **FFI002** — dm-proxy typed forwarding; removes the variadic-call UB in the same
+   file, so it can land with or immediately after FFI001.
 
 Both are dev-only and low; neither blocks the host driver.
 
@@ -190,7 +190,7 @@ Both are dev-only and low; neither blocks the host driver.
   (2.1–2.8), and `05-c.md` (3.x, 4.x, Top-5, CI).
 - **Method.** A finding is ACCEPTED only when a verifier's `file:line` evidence
   was reopened here and the central claim confirmed. Severity is likelihood of
-  breaking a client or host process, not the review's ranking. `G5-*` IDs are
+  breaking a client or host process, not the review's ranking. `FFI008`–`FFI013`, `FFI018`–`FFI039`, and `CON011` IDs are
   new and reuse no other ledger's IDs.
 - **Dedupe.** `docs/deferred.md`, ADR 0020, `docs/odbc-support.md`, the four
   existing Grok intakes, and the pending `10-*` tasks. Nothing in Section 1–2
@@ -203,7 +203,7 @@ Both are dev-only and low; neither blocks the host driver.
 
 ### Accepted and tasked
 
-- **G5-3 — 1.3 — medium — `window_proc` has no panic firewall.** Covered by
+- **FFI019 — 1.3 — medium — `window_proc` has no panic firewall.** Covered by
   `10-ffi-abi-safety`. **Status (2026-12-26): fixed** — `window_proc` wraps
   `dispatch_message` in `catch_unwind` (`dialog.rs:3222-3224`); #772.
   `dialog.rs:1709` is an `unsafe extern "system" fn` with no `catch_unwind`;
@@ -215,7 +215,7 @@ Both are dev-only and low; neither blocks the host driver.
   `setup-test-button.md:267`, `schema-enumeration.md:270`) and "runtime within a
   runtime" is unreachable (`ipc/grpc.rs:87-90`, `sidecar.rs:803`). The gap is
   real and reachable (`connect.rs:748`, `config_dsn.rs:90`).
-- **G5-4 — 1.4 — medium — dangling `GWLP_USERDATA` on unwind.** Covered by
+- **FFI020 — 1.4 — medium — dangling `GWLP_USERDATA` on unwind.** Covered by
   `10-ffi-abi-safety`. **Status (2026-12-26): fixed** — panic path clears
   `GWLP_USERDATA` and destroys (`dialog.rs:3234-3237`);
   `DialogWindowGuard::cleanup` clears before destroy (`:1755-1756`);
@@ -229,8 +229,8 @@ Both are dev-only and low; neither blocks the host driver.
   **Correction:** High → Medium (no deterministic panic today). Compound: after a
   panic `ConfigDSN`'s `finish` posts an installer error while the window is alive
   (`setup/src/ffi.rs:69-79`) and the setup DLL unloads, leaving the orphan
-  `WNDPROC` stale (G5-22).
-- **G5-13 — 2.6 — low–medium — second `&mut DialogState`.** Covered by
+  `WNDPROC` stale (FFI032).
+- **FFI025 — 2.6 — low–medium — second `&mut DialogState`.** Covered by
   `10-ffi-abi-safety`. **Status (2026-12-26): fixed** — `window_proc` takes
   `&*state_ptr` (`dialog.rs:3220`); `dispatch_message` takes `&DialogState`
   (`:3246-3252`); no second `&mut`; #772.
@@ -239,10 +239,10 @@ Both are dev-only and low; neither blocks the host driver.
   synchronously (WM_DESTROY at `:1774-1776` writes through the second reference)
   and `submit` (`:1850-1879`) calls `MessageBoxW` while `&mut state` is live.
   Formal aliasing UB. **Correction:** Medium is high; the "optimizer caches
-  `state.done`" example is not a miscompile today. Fix with G5-3/G5-4:
+  `state.done`" example is not a miscompile today. Fix with FFI019/FFI020:
   `Box::into_raw` once, `Cell`/`RefCell` for re-entrant fields, `&DialogState`
   handlers, and no borrow across `DestroyWindow`/`MessageBoxW`.
-- **G5-14 — 2.7 — low — safe fns dereference app pointers.** Covered by
+- **FFI026 — 2.7 — low — safe fns dereference app pointers.** Covered by
   `10-ffi-abi-safety`. **Status (2026-12-26): fixed** — `decode_driver_ansi`/
   `decode_driver_wide` are `unsafe fn` with `# Safety` (`setup/src/ffi.rs:198-230`);
   #772.
@@ -250,7 +250,7 @@ Both are dev-only and low; neither blocks the host driver.
   `*const u8`/`*const u16` and calling `from_raw_parts`; their only callers are
   `unsafe fn run_ansi:101`/`run_wide:128`. Mark both `unsafe fn` with a
   `# Safety` section; no live bug.
-- **G5-19 — 4.2 — low–medium — `SQLSetPos` row width.** Covered by
+- **FFI029 — 4.2 — low–medium — `SQLSetPos` row width.** Covered by
   `10-ffi-abi-safety`; `SQLSETPOSIROW` is `SQLULEN` (`UINT64` on `_WIN64`) and
   the phase-9 spec's `SQLUSMALLINT` parenthetical is superseded.
   **Status (2026-12-26): fixed** — `SQLSetPos` `row_number: SQLSETPOSIROW`
@@ -265,7 +265,7 @@ Both are dev-only and low; neither blocks the host driver.
   valid wrong row when the rowset is ≥ 4 464. Real ABI defect, not "silent data
   corruption". Fix: `SQLULEN`/`SQLSETPOSIROW` end to end, `usize` internally,
   ABI test expects `HY107`.
-- **G5-20 — 4.3 — medium — stray export and the setup DLL surface.** Covered by
+- **FFI030 — 4.3 — medium — stray export and the setup DLL surface.** Covered by
   `10-ffi-abi-safety`. **Status (2026-12-26): fixed** — `fetch_forward_only`
   has no `#[unsafe(no_mangle)]` (`statement/fetch.rs:1467`); setup `.def`
   exports only `ConfigDSN`/`ConfigDSNW` (`setup/flex_odbc_setup.def:1-4`);
@@ -282,7 +282,7 @@ Both are dev-only and low; neither blocks the host driver.
   `test.ps1:633` filters to `Config*`, and `setup_exports.rs:128-160` only checks
   that those two resolve. CI runs `export_table`/abi tests (`ci.yml:344,346-350`),
   never `test.ps1`, so the setup table is unchecked in CI.
-- **G5-22 — 4.5 — high — window class under the EXE `HINSTANCE`.** Covered by
+- **FFI032 — 4.5 — high — window class under the EXE `HINSTANCE`.** Covered by
   `10-ffi-abi-safety`. **Status (2026-12-26): fixed** — `dialog_module_handle`
   uses `GetModuleHandleExW(FROM_ADDRESS|UNCHANGED_REFCOUNT)` (`dialog.rs:1638-1648`);
   per-module class name (`:1623-1627`); `ClassRegistration` unregisters the
@@ -301,15 +301,15 @@ Both are dev-only and low; neither blocks the host driver.
   two-DLL case.
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §4.5
   marks fixed with one gap: overlapping dialogs can leave the class registered
-  (M1, added as A3).
-- **G5-24 — 4.7 — low — `WM_QUIT` swallowed.** Covered by
+  (M1, added as FFI003).
+- **FFI034 — 4.7 — low — `WM_QUIT` swallowed.** Covered by
   `10-ffi-abi-safety`. **Status (2026-12-26): fixed** — `WM_QUIT` re-post
   (`dialog.rs:2020-2022`); `-1` treated as error (`:2025-2027`); #772.
   `dialog.rs:992-994`: `GetMessageW` then `if result <= 0 { break; }` consumes a
   `WM_QUIT` posted to the thread and treats `-1` as a normal exit. Fix:
   `if result == 0 { PostQuitMessage(message.wParam as i32); break; }`; treat `-1`
   as an error/cancel.
-- **G5-28 — cross-cutting (05-a) — medium — a caught panic in `SQLAllocHandle`
+- **FFI038 — cross-cutting (05-a) — medium — a caught panic in `SQLAllocHandle`
   leaks the environment.** Covered by `10-ffi-abi-safety`. **Status
   (2026-12-26): fixed** — `EnvRollback` (`allocation.rs:45-66`, commit `:100`);
   `DbcRollback` (`connect.rs:683,708`); #772.
@@ -319,14 +319,14 @@ Both are dev-only and low; neither blocks the host driver.
   in the registry with its channel/runtime/child. The `SQL_HANDLE_DBC` arm
   (`alloc_connect`) has the same shape. Fix: free the token on the panic/error
   path (scope guard or inner catch); test with a panicking establish seam.
-- **G5-23 — 4.6 — medium–high — threads outlive the DLL.** **Status
+- **FFI033 — 4.6 — medium–high — threads outlive the DLL.** **Status
   (2026-12-26): fixed for named sites; residual async worker owned by memory
-  M8** — pins: `Presenter` (`platform/windows.rs:774`), `Launcher`
+  MEM008** — pins: `Presenter` (`platform/windows.rs:774`), `Launcher`
   (`launcher.rs:720,1245`), `Transport` (`ipc/grpc.rs:185`); `dismiss` joins if
   finished else detaches but pinned (`windows.rs:823-853`); launcher idle thread
   pinned (`launcher.rs:720`); grpc dispatch task pinned via Transport. The async
   worker (`odbc/async_exec.rs:107-124`) is detached, not joined, and not
-  module-pinned: **Owned by memory M8** (`docs/memory/agreed-findings.md:340-366`,
+  module-pinned: **Owned by memory MEM008** (`docs/memory/agreed-findings.md:340-366`,
   queued `memory-m8-async-worker-pin`).
   `launcher.rs:301-313,822-858` (launch-mode idle thread, re-armed after the last
   env), `platform.rs:1835-1861` (`Presenter` thread), and
@@ -341,9 +341,9 @@ Both are dev-only and low; neither blocks the host driver.
   conditional. Extend `10-transport-runtime` (pin the module, join `Presenter`).
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 progress table §4.6
   marks mostly fixed; one new gap: setup provider detach path (M2, added as
-  A4). Grok considers the async worker covered by the transport pin; this
-  ledger keeps the residual owned by memory M8 (see Disputes).
-- **G5-29 — cross-cutting (05-a) — low — `run_call` panic degrades to a
+  FFI004). Grok considers the async worker covered by the transport pin; this
+  ledger keeps the residual owned by memory MEM008 (see Disputes).
+- **FFI039 — cross-cutting (05-a) — low — `run_call` panic degrades to a
   timeout.** **Status (2026-12-26): fixed** — `CallGuard` (`ipc/grpc.rs:708-724`)
   removes `in_flight` and records `HY000` on panic; `run_call` installs it at
   `:735`; #753 (`fdbaccda`).
@@ -354,7 +354,7 @@ Both are dev-only and low; neither blocks the host driver.
   crash. Extend `10-transport-runtime` (catch, always resolve).
 ### CI suggestions
 
-- **G5-25 — CI#1 — accepted.** Covered by `10-ffi-abi-safety`. **Status
+- **FFI035 — CI#1 — accepted.** Covered by `10-ffi-abi-safety`. **Status
   (2026-12-26): fixed** — `export_table.rs:77-116` exact PE list;
   `setup_exports.rs:230-243` exact setup list; CI runs
   `cargo test -p flex-odbc-abi-tests --test export_table` and full abi tests
@@ -362,21 +362,21 @@ Both are dev-only and low; neither blocks the host driver.
   `test.ps1:586-644` checks the driver (`SQL*`) and setup DLL (`Config*`);
   `export_table.rs:172` is the only export check CI runs (`ci.yml:344`). Drop
   the filters and add a setup-DLL PE table test to the abi tests — no new job
-  or Action change. Folded into G5-20.
-- **G5-26 — CI#2 — refuted as CI.** The headless register/unregister-class
+  or Action change. Folded into FFI030.
+- **FFI036 — CI#2 — refuted as CI.** The headless register/unregister-class
   variant is covered by `10-ffi-abi-safety`. Dialog-twice needs an interactive
   desktop; `windows-latest` is session 0 and `MessageBoxW` blocks. A headless
-  register/unregister-class variant is a Rust ABI test, folded into G5-22.
-  **Status (2026-12-26): still refuted; headless variant fixed via G5-22.**
-- **G5-27 — CI#3 — refuted.** Miri needs a nightly toolchain (the repo pins
+  register/unregister-class variant is a Rust ABI test, folded into FFI032.
+  **Status (2026-12-26): still refuted; headless variant fixed via FFI032.**
+- **FFI037 — CI#3 — refuted.** Miri needs a nightly toolchain (the repo pins
   1.100.1) and cannot execute `windows-sys` paths; a separate nightly job
   conflicts with pinned-toolchain reproducibility. **Status (2026-12-26): still
   refuted.**
 
 ### Hardening and informational (no task)
 
-- **G5-5 — 1.5 — accepted-partial (low).** **Status (2026-12-31): fixed (task
-  `G5-5`).** Each ENV/DBC/STMT/DESC handle carries a poison flag (a statement
+- **FFI009 — 1.5 — accepted-partial (low).** **Status (2026-12-31): fixed (task
+  `FFI009`).** Each ENV/DBC/STMT/DESC handle carries a poison flag (a statement
   also poisons its four implicit descriptors). `sync.rs` reports a recovered
   lock poison on the current thread, and the FFI panic firewall poisons the
   handle and rejects later calls with `HY000` instead of reusing possibly
@@ -387,16 +387,16 @@ Both are dev-only and low; neither blocks the host driver.
   poisons the statement on panic and keeps `AssertUnwindSafe` because its
   generic body is not `UnwindSafe`.
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 3 (matched;
-  fixed 2026-12-31, task `G5-5`).
-- **G5-6 — 1.6 — accepted (informational).** **Status (2026-12-26): still open
+  fixed 2026-12-31, task `FFI009`).
+- **FFI010 — 1.6 — accepted (informational).** **Status (2026-12-26): still open
   (informational).** `common.rs:75-86` and `setup/src/ffi.rs:69-79` run recovery
   after `catch_unwind`; `DiagSink::set` (`diag.rs:52-56`) can only fail by
   aborting on allocation. Structural, not reachable; an optional nested
   `catch_unwind`.
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 4 (matched;
   still open).
-- **G5-11 — 2.4 — accepted (low).** **Status (2026-12-31): fixed (task
-  `G5-11`, #1174).** App-pointer integer writes and reads go through
+- **FFI011 — 2.4 — accepted (low).** **Status (2026-12-31): fixed (task
+  `FFI011`, #1174).** App-pointer integer writes and reads go through
   `write_unaligned`/`read_unaligned`; slice copies from application buffers
   use byte `copy_nonoverlapping` into an aligned `Vec` so a zero-length
   `from_raw_parts` is never formed on a possibly unaligned pointer.
@@ -420,7 +420,7 @@ Both are dev-only and low; neither blocks the host driver.
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 1 (matched;
   fixed; Grok added `ffi/complete_async.rs` and `result_set.rs`, both
   covered).
-- **G5-12 — 2.5 — accepted-partial (low, optional).** **Status (2026-12-28):
+- **FFI012 — 2.5 — accepted-partial (low, optional).** **Status (2026-12-28):
   fixed (task `refactor-g5-12-nts-scan-cap`).** `convert/parameter/character.rs`
   and `binary.rs` now cap the `SQL_NTS` scan at
   `min(buffer_length, MAX_PARAMETER_BYTES)` when `buffer_length > 0` (a wide
@@ -433,15 +433,15 @@ Both are dev-only and low; neither blocks the host driver.
   against a conforming caller.
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 2 (matched;
   fixed).
-- **G5-15 — 2.8 — informational.** **Status (2026-12-26): still open
+- **FFI013 — 2.8 — informational.** **Status (2026-12-26): still open
   (informational).** `statement/descriptor.rs:888-891` stores app pointers as
   `usize`; correct on Windows x64, but provenance is lost for strict-provenance
   Miri. No action.
 
 ### Recorded elsewhere
 
-- **G5-17 — 3.2 — accepted (medium).** **Status (2026-12-29): fixed (task
-  `G5-17`).** `handles/registry.rs` now keeps parent-child links in the
+- **CON011 — 3.2 — accepted (medium).** **Status (2026-12-29): fixed (task
+  `CON011`).** `handles/registry.rs` now keeps parent-child links in the
   registry under the same `RwLock` as the handle table. `free` checks a
   parent's children and removes the parent under one write lock, and
   `alloc_dbc`/`alloc_stmt`/`alloc_desc` check parent liveness and insert the
@@ -459,11 +459,11 @@ Both are dev-only and low; neither blocks the host driver.
   Previously the child-check/remove window was
   `docs/deferred/archive/2026-12.md:4591-4595` ("Parent teardown is not
   locally atomic"; `:4584-4588` is the Rust sample cancel bullet); tracked at
-  `docs/tracking/items/2026-12/G5-17.md` and
+  `docs/tracking/items/2026-12/CON011.md` and
   `docs/architecture/agreed-findings.md` (Grok 3.4).
 - **Grok cross-reference (2026-12-27).** Grok 2026-12-24 Minor 5 (matched;
   fixed).
-- **G5-21 — 4.4 — by design.** **Status (2026-12-26): still by design.**
+- **FFI031 — 4.4 — by design.** **Status (2026-12-26): still by design.**
   `odbc/mod.rs:28` is `u16`; the repo targets 64-bit Windows (`CLAUDE.md:24-25`)
   and tracks unixODBC under #4 (`docs/roadmap.md:556-557`). **Correction:** the
   review's "unixODBC default is 2-byte" contradicts `CLAUDE.md:25` ("32-bit on
@@ -474,53 +474,53 @@ Both are dev-only and low; neither blocks the host driver.
 
 ### Confirmed sound surfaces
 
-- **G5-1 — 1.1 — sound.** **Status (2026-12-26): still sound.** 96/96 exports
+- **FFI018 — 1.1 — sound.** **Status (2026-12-26): still sound.** 96/96 exports
   guard-first (`ffi/common.rs:73-256`; `ffi/trace.rs:85-180`); pre-guard `match`
   only (`ffi/allocation.rs:20-26`); `panic = "unwind"` (`Cargo.toml:57-59`).
-- **G5-7 — 1.7 — sound.** **Status (2026-12-26): still sound.** `post_close`
+- **FFI021 — 1.7 — sound.** **Status (2026-12-26): still sound.** `post_close`
   only `PostMessageW` (`platform/windows.rs:863-870`); the runtime stays off
   workers (`grpc.rs:111-115,435-461`).
-- **G5-8 — 2.1 — sound.** **Status (2026-12-26): still sound.** Null→empty,
+- **FFI022 — 2.1 — sound.** **Status (2026-12-26): still sound.** Null→empty,
   `SQL_NTS` the only negative, 1 MiB cap before `from_raw_parts`
   (`ffi/strings.rs:9-116`; `setup/src/ffi.rs:144-230`).
-- **G5-9 — 2.2 — sound.** **Status (2026-12-26): still sound.** Negative
+- **FFI023 — 2.2 — sound.** **Status (2026-12-26): still sound.** Negative
   `BufferLength` rejected, NUL room, even wide buffers, surrogate back-off,
   `BufferLength = 1` guard (`ffi/strings.rs:128-511`; `common.rs:374-436`).
-- **G5-10 — 2.3 — sound by contract.** **Status (2026-12-26): still sound.**
+- **FFI024 — 2.3 — sound by contract.** **Status (2026-12-26): still sound.**
   Wrapping math, `write_unaligned` indicators, `HY107` before the status array
   (`result_set.rs:1470-1481`; `statement.rs:2621-2633`; `connection.rs:660-688`).
-- **G5-16 — 3.1 — sound.** **Status (2026-12-26): still sound.** Monotonic
+- **FFI027 — 3.1 — sound.** **Status (2026-12-26): still sound.** Monotonic
   tokens never dereferenced, typed lookup, `Arc` clone before lock release,
   `HY010`/`HY017` (`handles/registry.rs:47-156,292-386`).
-- **G5-18 — 4.1 — sound.** **Status (2026-12-26): still sound.** Types match
+- **FFI028 — 4.1 — sound.** **Status (2026-12-26): still sound.** Types match
   `sqltypes.h`, 64-bit gate, 96 signatures except `SQLSetPos` (`odbc/mod.rs:27-43`;
   `lib.rs:19-20`).
-- **G5-2 — 1.2 — accepted-partial.** **Status (2026-12-26): still open
+- **FFI008 — 1.2 — accepted-partial.** **Status (2026-12-26): still open
   (informational count).** The dialog path is covered by `10-ffi-abi-safety`
-  and fixed (G5-3/G5-4/G5-13); the remaining count is recorded only. ~30 panic
+  and fixed (FFI019/FFI020/FFI025); the remaining count is recorded only. ~30 panic
   sites, not "very few" (`connect.rs:167,207`, `result_set.rs:1009-1193`,
   `launcher.rs:138-858`, `setup_engine/engine.rs:389-848`, `provider.rs:402-417`);
-  "all reached from guarded exports" is false for the dialog path (G5-3); the
+  "all reached from guarded exports" is false for the dialog path (FFI019); the
   poisoning claim is correct (`handles/mod.rs:45`, `registry.rs:42-47`,
-  `grpc.rs:579`). The dialog part is tasked with G5-3/G5-4; the count is
+  `grpc.rs:579`). The dialog part is tasked with FFI019/FFI020; the count is
   recorded only.
 
 ### Queue mapping
 
 | Finding | Task |
 |---|---|
-| G5-3, G5-4, G5-13, G5-14, G5-19, G5-20, G5-22, G5-24, G5-28 | `10-ffi-abi-safety` — covered, fixed |
-| G5-2 (dialog path), G5-25, G5-26 (headless class test) | `10-ffi-abi-safety` — covered, fixed |
-| G5-23, G5-29 | `10-transport-runtime` (extend, lane 1) — fixed; G5-23 residual owned by memory M8 |
-| G5-5 | fixed (2026-12-31, task `G5-5`) — per-handle poison flag; lock-poison recovery reported to the panic firewall |
-| G5-6, G5-15 | no task — hardening/informational |
-| G5-11 | fixed (2026-12-31, task `G5-11`, #1174) — unaligned app-pointer reads/writes use `write_unaligned`/`read_unaligned` |
-| G5-12 | fixed (2026-12-28, task `refactor-g5-12-nts-scan-cap`) — `SQL_NTS` scan capped at `buffer_length` |
-| G5-17 | fixed (2026-12-29, task `G5-17`) — parent teardown and child allocation serialized under the registry lock; FFI window closed and `SQLDisconnect` teardown atomic |
-| G5-21 | by design — Windows-only |
-| G5-27 | refuted — no action |
-| G5-1, G5-7, G5-8, G5-9, G5-10, G5-16, G5-18 | sound — no action |
-| A1, A2 | fixed (2026-12-28, task `refactor-a1-a2-dm-proxy-firewall`) — dev-only `tools/dm-proxy` |
+| FFI019, FFI020, FFI025, FFI026, FFI029, FFI030, FFI032, FFI034, FFI038 | `10-ffi-abi-safety` — covered, fixed |
+| FFI008 (dialog path), FFI035, FFI036 (headless class test) | `10-ffi-abi-safety` — covered, fixed |
+| FFI033, FFI039 | `10-transport-runtime` (extend, lane 1) — fixed; FFI033 residual owned by memory MEM008 |
+| FFI009 | fixed (2026-12-31, task `FFI009`) — per-handle poison flag; lock-poison recovery reported to the panic firewall |
+| FFI010, FFI013 | no task — hardening/informational |
+| FFI011 | fixed (2026-12-31, task `FFI011`, #1174) — unaligned app-pointer reads/writes use `write_unaligned`/`read_unaligned` |
+| FFI012 | fixed (2026-12-28, task `refactor-g5-12-nts-scan-cap`) — `SQL_NTS` scan capped at `buffer_length` |
+| CON011 | fixed (2026-12-29, task `CON011`) — parent teardown and child allocation serialized under the registry lock; FFI window closed and `SQLDisconnect` teardown atomic |
+| FFI031 | by design — Windows-only |
+| FFI037 | refuted — no action |
+| FFI018, FFI021, FFI022, FFI023, FFI024, FFI027, FFI028 | sound — no action |
+| FFI001, FFI002 | fixed (2026-12-28, task `refactor-a1-a2-dm-proxy-firewall`) — dev-only `tools/dm-proxy` |
 
 - `10-ffi-abi-safety`: branch `feat/ffi-abi-safety`, spec
   `docs/test-specs/phase-10/ffi-abi-safety.md`; touches `dialog.rs`,
@@ -534,34 +534,34 @@ Both are dev-only and low; neither blocks the host driver.
 
 ### Suggested order
 
-1. **G5-22 + G5-3 + G5-4 + G5-13** — one `dialog.rs` change; the class
+1. **FFI032 + FFI019 + FFI020 + FFI025** — one `dialog.rs` change; the class
    lifetime is the reachable crash. **Fixed (#772).**
-2. **G5-20 + G5-25 + G5-19** — export surface and `SQLSetPos` width, with the
+2. **FFI030 + FFI035 + FFI029** — export surface and `SQLSetPos` width, with the
    ABI tests that make CI catch both. **Fixed (#772, #959).**
-3. **G5-28 + G5-24 + G5-14** — alloc leak, `WM_QUIT`, `unsafe fn` markers.
+3. **FFI038 + FFI034 + FFI026** — alloc leak, `WM_QUIT`, `unsafe fn` markers.
    **Fixed (#772).**
-4. **G5-23 + G5-29** in `10-transport-runtime` (pin, join, task firewall).
-   **Fixed (#753, #785); G5-23 residual owned by memory M8.**
-5. The hardening items (G5-5, G5-6, G5-11) last, as a separate
-   pointer-safety PR when the statement/binding work is quiet. **G5-5 fixed
-   (2026-12-31, task `G5-5`); G5-11 fixed (2026-12-31, task `G5-11`, #1174);
-   G5-6 still open; G5-12 fixed
+4. **FFI033 + FFI039** in `10-transport-runtime` (pin, join, task firewall).
+   **Fixed (#753, #785); FFI033 residual owned by memory MEM008.**
+5. The hardening items (FFI009, FFI010, FFI011) last, as a separate
+   pointer-safety PR when the statement/binding work is quiet. **FFI009 fixed
+   (2026-12-31, task `FFI009`); FFI011 fixed (2026-12-31, task `FFI011`, #1174);
+   FFI010 still open; FFI012 fixed
    (2026-12-28, task `refactor-g5-12-nts-scan-cap`).**
 
 ## Recurring FFI audit
 
 This ledger is now the cumulative deliverable of the `ffi-audit` skill
 (`.claude/skills/ffi-audit/SKILL.md`). The 2026-12-16 Grok intake above uses
-`G5-*` IDs; the recurring audit uses `A` IDs and never reuses a `G5` ID. It
+`FFI008`–`FFI013`, `FFI018`–`FFI039`, and `CON011` IDs; the recurring audit uses `FFI` IDs and never reuses an intake ID. It
 covers panic containment at every export and callback, raw pointer and slice
 validation, handle validity and use-after-free, ABI widths, calling
 conventions and the export table, and module-pin, thread-join, class-
 registration, and DLL-unload edges.
 
 Run it with `.\scripts\audit.ps1 -Kind ffi` or `/ffi-audit`. The guard is
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/ffi/agreed-findings.md -Prefix A -BaselineRef HEAD`.
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/ffi/agreed-findings.md -Prefix FFI -BaselineRef HEAD`.
 A repeated or scheduled run must merge, not replace: re-verify every prior
-`G5-*` and `A` finding, mark it `fixed` only with evidence, and never renumber,
+`FFI` finding, mark it `fixed` only with evidence, and never renumber,
 reuse, or delete an ID.
 
 ## Grok review reconciliation (2026-12-27)
@@ -575,55 +575,55 @@ by substance, not ID. Every Grok-only finding was re-verified in code at
 reconciliation.
 
 Counts: **7 matched** (Minors 1–6, Minor 10), **5 Grok-only** (M1, M2, Minors
-7–9; added as A3–A7), **1 ours-only finding** (A1; plus ledger entries Grok
+7–9; added as FFI003–FFI007), **1 ours-only finding** (FFI001; plus ledger entries Grok
 did not address, listed below).
 
 ### Matched findings
 
 | Grok | Grok severity | Deliverable entry | Disposition / note |
 |---|---|---|---|
-| Minor 1 | Low | G5-11 (fixed, `G5-11`) | Uneven alignment; Grok adds sites including `ffi/complete_async.rs` and `result_set.rs`; both covered. |
-| Minor 2 | Low | G5-12 (fixed, `refactor-g5-12-nts-scan-cap`) | `SQL_NTS` parameter scan capped at `BufferLength`. |
-| Minor 3 | Low | G5-5 (fixed, `G5-5`) | Poison recovery reuses state after a caught panic; per-handle poison flag, recovered lock poison poisons the handle. |
-| Minor 4 | Low | G5-6 (open, informational) | Panic recovery runs outside the firewall. |
-| Minor 5 | Low | G5-17 (fixed, `G5-17`) | Check-then-remove race in `free`; parent teardown and child allocation serialized under the registry lock; FFI window closed and `SQLDisconnect` teardown atomic. |
-| Minor 6 | Low | G5-21 (by design) | `SQLWCHAR` is `u16`. |
-| Minor 10 | Low | A2 (fixed, `refactor-a1-a2-dm-proxy-firewall`) | Dev-only dm-proxy variadic forwarding. |
+| Minor 1 | Low | FFI011 (fixed, `FFI011`) | Uneven alignment; Grok adds sites including `ffi/complete_async.rs` and `result_set.rs`; both covered. |
+| Minor 2 | Low | FFI012 (fixed, `refactor-g5-12-nts-scan-cap`) | `SQL_NTS` parameter scan capped at `BufferLength`. |
+| Minor 3 | Low | FFI009 (fixed, `FFI009`) | Poison recovery reuses state after a caught panic; per-handle poison flag, recovered lock poison poisons the handle. |
+| Minor 4 | Low | FFI010 (open, informational) | Panic recovery runs outside the firewall. |
+| Minor 5 | Low | CON011 (fixed, `CON011`) | Check-then-remove race in `free`; parent teardown and child allocation serialized under the registry lock; FFI window closed and `SQLDisconnect` teardown atomic. |
+| Minor 6 | Low | FFI031 (by design) | `SQLWCHAR` is `u16`. |
+| Minor 10 | Low | FFI002 (fixed, `refactor-a1-a2-dm-proxy-firewall`) | Dev-only dm-proxy variadic forwarding. |
 
 Grok's progress table also confirms the status of the Dec 16 findings:
-G5-3, G5-4, G5-13, G5-14, G5-19, G5-20, G5-24, G5-28, G5-29 fixed; G5-22
-fixed with gap M1 (A3); G5-23 mostly fixed with gap M2 (A4); G5-12 fixed
-(2026-12-28, task `refactor-g5-12-nts-scan-cap`); G5-17 fixed
-(2026-12-29, task `G5-17`; FFI window closed and `SQLDisconnect` teardown
-atomic); G5-5 fixed (2026-12-31, task `G5-5`; per-handle poison flag and
-lock-poison reporting to the panic firewall); G5-11 fixed (2026-12-31, task
-`G5-11`, #1174); G5-6, G5-21 still open;
-G5-1, G5-8, G5-9, G5-16, G5-18 sound;
-G5-10 sound by contract (Grok Minor 9 references the fetch path's `wrapping_*`
-math); G5-25 confirmed (both export tests run in CI). Grok does not address
-G5-2 (informational panic-site count), G5-7 (`post_close` sound), G5-15
-(informational `SQLSetDescRec` pointer provenance), G5-26 (refuted CI dialog
-test), or G5-27 (refuted Miri).
+FFI019, FFI020, FFI025, FFI026, FFI029, FFI030, FFI034, FFI038, FFI039 fixed; FFI032
+fixed with gap M1 (FFI003); FFI033 mostly fixed with gap M2 (FFI004); FFI012 fixed
+(2026-12-28, task `refactor-g5-12-nts-scan-cap`); CON011 fixed
+(2026-12-29, task `CON011`; FFI window closed and `SQLDisconnect` teardown
+atomic); FFI009 fixed (2026-12-31, task `FFI009`; per-handle poison flag and
+lock-poison reporting to the panic firewall); FFI011 fixed (2026-12-31, task
+`FFI011`, #1174); FFI010, FFI031 still open;
+FFI018, FFI022, FFI023, FFI027, FFI028 sound;
+FFI024 sound by contract (Grok Minor 9 references the fetch path's `wrapping_*`
+math); FFI035 confirmed (both export tests run in CI). Grok does not address
+FFI008 (informational panic-site count), FFI021 (`post_close` sound), FFI013
+(informational `SQLSetDescRec` pointer provenance), FFI036 (refuted CI dialog
+test), or FFI037 (refuted Miri).
 
-### Grok-only findings (added as A3–A7)
+### Grok-only findings (added as FFI003–FFI007)
 
 | Grok | New ID | Severity | One line | Status |
 |---|---|---|---|---|
-| M1 | A3 | Medium | Two dialogs of the same DLL open at once can leave the window class registered with a stale `WNDPROC` | fixed |
-| M2 | A4 | Medium | Setup provider pipe threads detach without a module pin when the job object is unavailable | fixed |
-| Minor 7 | A5 | Low | Failed `UnregisterClassW` result is ignored (part of M1) | fixed |
-| Minor 8 | A6 | Low | `dialog_module_handle` ignores `GetModuleHandleExW` failure | fixed |
-| Minor 9 | A7 | Low | Parameter array offsets use plain `+` (debug panic vs release wrap) | fixed |
+| M1 | FFI003 | Medium | Two dialogs of the same DLL open at once can leave the window class registered with a stale `WNDPROC` | fixed |
+| M2 | FFI004 | Medium | Setup provider pipe threads detach without a module pin when the job object is unavailable | fixed |
+| Minor 7 | FFI005 | Low | Failed `UnregisterClassW` result is ignored (part of M1) | fixed |
+| Minor 8 | FFI006 | Low | `dialog_module_handle` ignores `GetModuleHandleExW` failure | fixed |
+| Minor 9 | FFI007 | Low | Parameter array offsets use plain `+` (debug panic vs release wrap) | fixed |
 
 ### Ours-only findings (missed by Grok)
 
 | Deliverable entry | Ours-only finding |
 |---|---|
-| A1 | dm-proxy's 57 exports have no `catch_unwind` firewall; Grok's review does not mention the dm-proxy export surface. |
+| FFI001 | dm-proxy's 57 exports have no `catch_unwind` firewall; Grok's review does not mention the dm-proxy export surface. |
 
-### New findings (A3–A7)
+### New findings (FFI003–FFI007)
 
-#### A3 — M1 — Medium — overlapping dialogs can leave the window class registered
+#### FFI003 — M1 — Medium — overlapping dialogs can leave the window class registered
 
 - **Evidence.** `sdk/src/setup_engine/dialog.rs:1602-1620`
   (`ClassRegistration::unregister` unregisters only when `owned` is true),
@@ -647,10 +647,10 @@ test), or G5-27 (refuted Miri).
   close if an earlier unregister failed; or give each `run` its own class name
   (for example add a counter) so each run owns and removes its own class.
 - **Scope.** One reviewable PR.
-- **Status.** fixed (2026-12-29, task `A3`). From the Grok review
+- **Status.** fixed (2026-12-29, task `FFI003`). From the Grok review
   reconciliation (Grok 2026-12-24 M1); re-verified at HEAD `c5795686`.
 
-#### A4 — M2 — Medium — setup provider pipe threads detach without a module pin
+#### FFI004 — M2 — Medium — setup provider pipe threads detach without a module pin
 
 - **Evidence.** `sdk/src/setup_engine/provider.rs:321-327` (writer and reader
   threads run the pipe I/O), `:388-402` (on `TimedOut`, `TooLarge`, or
@@ -672,32 +672,32 @@ test), or G5-27 (refuted Miri).
   pipe threads (add a `PinSite::Provider`), or wait a short bound for the
   threads after killing the child and pin only if they are still running.
 - **Scope.** One reviewable PR.
-- **Status.** fixed (2026-12-29, task `A4`). From the Grok review
+- **Status.** fixed (2026-12-29, task `FFI004`). From the Grok review
   reconciliation (Grok 2026-12-24 M2); re-verified at HEAD `c5795686`.
 
-#### A5 — Minor 7 — Low — failed `UnregisterClassW` result is ignored
+#### FFI005 — Minor 7 — Low — failed `UnregisterClassW` result is ignored
 
 - **Evidence.** `sdk/src/setup_engine/dialog.rs:1611-1618`
   (`UnregisterClassW` result is not checked).
 - **Trigger.** `UnregisterClassW` fails, for example because another window
-  still uses the class (A3).
+  still uses the class (FFI003).
 - **Consequence.** A failed unregister is silent; the class remains registered
-  with a stale `WNDPROC` (part of A3).
+  with a stale `WNDPROC` (part of FFI003).
 - **Problem.** The return value is ignored.
 - **Smallest proposed fix.** Check the `UnregisterClassW` result and
-  retry/record the failure; fold into A3's class-lifetime fix.
-- **Scope.** One reviewable PR (with A3).
+  retry/record the failure; fold into FFI003's class-lifetime fix.
+- **Scope.** One reviewable PR (with FFI003).
 - **Status.** fixed (2026-12-28, task `refactor-a5-a6-dialog-handle`). From
   the Grok review reconciliation (Grok 2026-12-24 Minor 7); re-verified at
   HEAD `c5795686`.
 
-#### A6 — Minor 8 — Low — `dialog_module_handle` ignores `GetModuleHandleExW` failure
+#### FFI006 — Minor 8 — Low — `dialog_module_handle` ignores `GetModuleHandleExW` failure
 
 - **Evidence.** `sdk/src/setup_engine/dialog.rs:1638-1648` ignores the
   `GetModuleHandleExW` return; `module` stays null on failure.
 - **Trigger.** `GetModuleHandleExW` fails (very unlikely).
 - **Consequence.** `hinstance` stays null and the class would again be
-  registered in the EXE namespace (the old G5-22 Critical case).
+  registered in the EXE namespace (the old FFI032 Critical case).
 - **Problem.** The return value is not checked.
 - **Smallest proposed fix.** Check the return; on failure return an error or
   cancel instead of registering under a null module.
@@ -706,7 +706,7 @@ test), or G5-27 (refuted Miri).
   the Grok review reconciliation (Grok 2026-12-24 Minor 8); re-verified at
   HEAD `c5795686`.
 
-#### A7 — Minor 9 — Low — parameter array offsets use plain `+`
+#### FFI007 — Minor 9 — Low — parameter array offsets use plain `+`
 
 - **Evidence.** `sdk/src/odbc/convert/parameter/array.rs:131-135` computes
   `binding.value as isize + row * data_stride + offset` and the indicator
@@ -725,25 +725,25 @@ test), or G5-27 (refuted Miri).
 
 ### Suggested order (Grok reconciliation)
 
-1. **A3 + A5 + A6** — dialog class lifetime and module-handle check; one
+1. **FFI003 + FFI005 + FFI006** — dialog class lifetime and module-handle check; one
    `dialog.rs` change.
-2. **A4** — provider module pin; one `provider.rs` plus `PinSite` change.
-3. **A7** — parameter array wrapping math; one `array.rs` change.
+2. **FFI004** — provider module pin; one `provider.rs` plus `PinSite` change.
+3. **FFI007** — parameter array wrapping math; one `array.rs` change.
 
 ### Disputes / uncertainties
 
 - No finding is disputed.
-- G5-23 vs Grok: Grok's progress table marks §4.6 mostly fixed and says the
+- FFI033 vs Grok: Grok's progress table marks §4.6 mostly fixed and says the
   async worker starts only after a sidecar request and every transport pins
   first, so it considers the worker covered by the transport pin. This ledger
-  keeps the residual owned by memory M8 (detached, not joined, no direct pin);
+  keeps the residual owned by memory MEM008 (detached, not joined, no direct pin);
   no status change.
-- A5 is part of A3; A5 is fixed (retry and record `UnregisterClassW`) and A3
+- FFI005 is part of FFI003; FFI005 is fixed (retry and record `UnregisterClassW`) and FFI003
   is fixed (per-run window class name with independent unregister).
-- A6 is fixed; very unlikely to fail (Grok's words); kept Low.
-- A7: Grok cites `result_set.rs:2273-2274` for the fetch path's wrapping math;
+- FFI006 is fixed; very unlikely to fail (Grok's words); kept Low.
+- FFI007: Grok cites `result_set.rs:2273-2274` for the fetch path's wrapping math;
   at `c5795686` the wrapping math is at `result_set.rs:2302-2303`
-  (`result_set.rs` changed between `8bda09a2` and `2120401d`). A7 is fixed
+  (`result_set.rs` changed between `8bda09a2` and `2120401d`). FFI007 is fixed
   (wrapping math in `binding_for_set`).
 - M1 and M2 are Medium in Grok's scale; this ledger keeps Medium per the
   skill's definition (stale object after unload; missing guard on a rare path).

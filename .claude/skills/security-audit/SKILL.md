@@ -112,7 +112,7 @@ tracked deliverable is `docs/audits/security/agreed-findings.md`; write it yours
 `docs/audits/security/agreed-findings.md` is an append-only ledger of findings. A
 repeated or scheduled run must merge, not replace. Before writing it:
 
-1. Read the committed deliverable and collect every finding ID (`S1`, ...) with
+1. Read the committed deliverable and collect every finding ID (`SEC001`, ...) with
    its status and evidence.
 2. Re-verify every open finding against the current tree, using the evaluator's
    **Prior findings** section as the first pass and spot-checking its evidence.
@@ -128,7 +128,7 @@ repeated or scheduled run must merge, not replace. Before writing it:
 
 If the existing deliverable cannot be parsed, stop and report; do not overwrite
 it. After the write, run
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/security/agreed-findings.md -Prefix S -BaselineRef HEAD`;
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/security/agreed-findings.md -Prefix SEC -BaselineRef HEAD`;
 it exits 1 listing every prior ID that disappeared. A repeated or scheduled run
 uses `.\scripts\audit.ps1 -Kind security`, which snapshots the deliverable, runs
 the audit, and restores the snapshot when the guard fails. When the guard

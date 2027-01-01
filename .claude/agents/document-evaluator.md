@@ -70,8 +70,8 @@ Severity:
 - low — internal wording, a stale path in a non-current document, or a claim
   with no user impact.
 
-IDs: continue the `D` numbering from the highest ID in
-`docs/audits/architecture/doc-code-audit.md`. If the file is absent, start at `D1`.
+IDs: continue the `DOC` numbering from the highest number in
+`docs/audits/architecture/doc-code-audit.md`. If the file is absent, start at `DOC001`.
 Never reuse an ID and never renumber a prior finding.
 
 For each finding produce: ID, severity, classification, document file:line,

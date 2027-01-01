@@ -20,10 +20,10 @@ Argument: `$ARGUMENTS` (an optional base commit; default the current `HEAD`).
    edit.
 4. Reconcile yourself: read both snapshots, allow at most two counter-rounds,
    and write `docs/audits/performance/agreed-findings.md` following the skill's
-   reconciliation rules. Re-verify every prior `P` ID; never renumber, reuse, or
+   reconciliation rules. Re-verify every prior `PRF` ID; never renumber, reuse, or
    delete one. High or medium disputes go to the human as **Disputed — human
    decision required**.
-5. Run `.\scripts\check-audit-deliverable.ps1 -Prefix P -Deliverable
+5. Run `.\scripts\check-audit-deliverable.ps1 -Prefix PRF -Deliverable
    docs/audits/performance/agreed-findings.md -BaselineRef HEAD` and relay its result.
 6. Do not commit or push. Report the base commit, the measurement commands and
    machine tag, finding counts, the top three, and any dispute the user must

@@ -61,7 +61,7 @@ map, it does the cold-read pass its definition requires; the adjudicated
 candidates belong in the review.
 
 > Read `docs/memory/memory-map.md`, verify every candidate in code, and write
-> `docs/memory/memory-review.md`. Assign `M` IDs, severity, category, and one
+> `docs/memory/memory-review.md`. Assign `MEM` IDs, severity, category, and one
 > proof status per finding. Cite exact file:line for the allocation edge and
 > every release/skip edge or bound. Also re-verify every prior finding in
 > `docs/audits/memory/agreed-findings.md` and report its current status in a "Prior
@@ -95,8 +95,8 @@ one data request per environment, a bounded diagnostic ring) is recorded under
 **Bounded by design (not findings)**, not as a finding.
 
 When a candidate is already owned by another ledger, record it as a
-cross-reference — `Owned by architecture F<n>` or `Owned by security S<n>` — and
-do not mint a duplicate `M` ID. The memory audit adds a memory-specific claim
+cross-reference — `Owned by architecture ARC<n>` or `Owned by security SEC<n>` — and
+do not mint a duplicate `MEM` ID. The memory audit adds a memory-specific claim
 only when it supplies a release-path or bound proof the other ledger does not.
 
 ## Severity
@@ -174,12 +174,12 @@ architect work, not an agent output).
 
 ## Cumulative deliverable (repeated and scheduled runs)
 
-`docs/audits/memory/agreed-findings.md` is an append-only ledger of `M` findings. A
+`docs/audits/memory/agreed-findings.md` is an append-only ledger of `MEM` findings. A
 repeated or scheduled run must merge, not replace.
 
 Before writing it:
 
-1. Read the committed deliverable and collect every finding ID (`M1`, ...) with
+1. Read the committed deliverable and collect every finding ID (`MEM001`, ...) with
    its status, proof, and evidence.
 2. Re-verify every open finding against the current tree, using the evaluator's
    **Prior findings** section as the first pass and spot-checking its evidence.
@@ -195,7 +195,7 @@ Before writing it:
 
 If the existing deliverable cannot be parsed, stop and report; do not overwrite
 it. After the write, run
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/memory/agreed-findings.md -Prefix M -BaselineRef HEAD`;
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/memory/agreed-findings.md -Prefix MEM -BaselineRef HEAD`;
 it exits 1 listing every prior ID that disappeared. A repeated or scheduled
 run uses `.\scripts\audit.ps1 -Kind memory`, which snapshots the deliverable,
 runs the audit, and restores the snapshot when the guard fails. When the guard

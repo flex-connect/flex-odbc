@@ -18,10 +18,10 @@ registered yet.
   `scripts/check-audit-deliverable.ps1`, branch-protection required contexts,
   and `gh run view --json jobs` for nine recent `ci.yml` runs (2026-12-31).
 - Counts: **0 carried open, 0 closed this run, 11 new, 0 disputed.**
-- New this run: **CI1**–**CI3** (high: docs-only classification drift, Unit
+- New this run: **CI001**–**CI003** (high: docs-only classification drift, Unit
   tests critical-path dependency, perf tests inside the critical job),
-  **CI4**–**CI5** (medium: fixture-freeze missing from gate, missing job
-  timeouts), **CI6**–**CI11** (low: duplicated blocks, redundant rebuilds,
+  **CI004**–**CI005** (medium: fixture-freeze missing from gate, missing job
+  timeouts), **CI006**–**CI011** (low: duplicated blocks, redundant rebuilds,
   uncached tool install, near-critical script self-tests).
 - Prior ledger: none; this is the first CI-audit run.
 
@@ -29,19 +29,19 @@ registered yet.
 
 | ID | Sev | Category | Evidence | One line | Owning area |
 |---|---|---|---|---|---|
-| CI1 | high | CI-PARITY | code-path | `ci.yml` docs-only classification ignores Rust-read docs | `.github/workflows/ci.yml`, `scripts/gate.ps1` |
-| CI2 | high | CI-CRITICAL | code-path | Unit tests waits on Build (debug) only for a 9 s parity step | `.github/workflows/ci.yml` |
-| CI3 | high | CI-CRITICAL | code-path | `Perf benchmark tests` (204–236 s) runs inside the critical Unit tests job | `.github/workflows/ci.yml` |
-| CI4 | medium | CI-PARITY | code-path | `gate.ps1` never runs `check-fixture-freeze.ps1` | `scripts/gate.ps1` |
-| CI5 | medium | CI-TIMEOUT | code-path | Four jobs lack `timeout-minutes` | `.github/workflows/ci.yml` |
-| CI6 | low | CI-DUP | code-path | Launch-directory DACL block duplicated in two jobs | `.github/workflows/ci.yml` |
-| CI7 | low | CI-DUP | code-path | Cargo cache restore duplicated 7×; `Install Rust` 10× | `.github/workflows/ci.yml` |
-| CI8 | low | CI-DUP | code-path | `samples_rust` rebuilds `rust-sidecar.exe` already in the debug artifact | `.github/workflows/ci.yml` |
-| CI9 | low | CI-CACHE | code-path | `cargo-deny` installed from source every run, no cache | `.github/workflows/ci.yml` |
-| CI10 | low | CI-DUP | code-path | `samples_csharp` builds `tools/sqlserver-baseline`, unreferenced by sample tests | `.github/workflows/ci.yml` |
-| CI11 | low | CI-CRITICAL | code-path | Script self-tests (369 s) become near-critical after CI2/CI3 | `.github/workflows/ci.yml` |
+| CI001 | high | CI-PARITY | code-path | `ci.yml` docs-only classification ignores Rust-read docs | `.github/workflows/ci.yml`, `scripts/gate.ps1` |
+| CI002 | high | CI-CRITICAL | code-path | Unit tests waits on Build (debug) only for a 9 s parity step | `.github/workflows/ci.yml` |
+| CI003 | high | CI-CRITICAL | code-path | `Perf benchmark tests` (204–236 s) runs inside the critical Unit tests job | `.github/workflows/ci.yml` |
+| CI004 | medium | CI-PARITY | code-path | `gate.ps1` never runs `check-fixture-freeze.ps1` | `scripts/gate.ps1` |
+| CI005 | medium | CI-TIMEOUT | code-path | Four jobs lack `timeout-minutes` | `.github/workflows/ci.yml` |
+| CI006 | low | CI-DUP | code-path | Launch-directory DACL block duplicated in two jobs | `.github/workflows/ci.yml` |
+| CI007 | low | CI-DUP | code-path | Cargo cache restore duplicated 7×; `Install Rust` 10× | `.github/workflows/ci.yml` |
+| CI008 | low | CI-DUP | code-path | `samples_rust` rebuilds `rust-sidecar.exe` already in the debug artifact | `.github/workflows/ci.yml` |
+| CI009 | low | CI-CACHE | code-path | `cargo-deny` installed from source every run, no cache | `.github/workflows/ci.yml` |
+| CI010 | low | CI-DUP | code-path | `samples_csharp` builds `tools/sqlserver-baseline`, unreferenced by sample tests | `.github/workflows/ci.yml` |
+| CI011 | low | CI-CRITICAL | code-path | Script self-tests (369 s) become near-critical after CI002/CI003 | `.github/workflows/ci.yml` |
 
-### CI1 — high — `CI-PARITY` — `code-path` — fixed
+### CI001 — high — `CI-PARITY` — `code-path` — fixed
 
 - **Evidence.** `.github/workflows/ci.yml:66-92` treats every `docs/*` and
   `*.md` path as docs-only; `scripts/gate.ps1:98-117` (`Test-RustSurfaceDoc`)
@@ -62,9 +62,9 @@ registered yet.
   job's `docs_only` loop (or extract the list to one shared file both read).
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`, optionally
   `scripts/gate.ps1`).
-- **Status.** fixed (2026-12-31, task CI1).
+- **Status.** fixed (2026-12-31, task CI001).
 
-### CI2 — high — `CI-CRITICAL` — `code-path` — wontfix
+### CI002 — high — `CI-CRITICAL` — `code-path` — wontfix
 
 - **Evidence.** `.github/workflows/ci.yml:580` (`needs: build_debug`),
   `:591-595` (downloads debug binaries), `:741-744` (`Perf DLL transport
@@ -79,14 +79,14 @@ registered yet.
   the debug-binary download, and move `Perf DLL transport parity` to ABI tests
   (already stages `flex_odbc_test.dll`) or the perf job.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`).
-- **Status.** wontfix (2026-12-31, task CI1). `build_debug` is the only saver
+- **Status.** wontfix (2026-12-31, task CI001). `build_debug` is the only saver
   of the debug target cache (`cargo-debug-<Cargo.lock hash>`); a `needs:
   changes` job can start before that cache is saved and rebuild from scratch.
   The wait buys the warm cache and the debug artifact, not only the 9 s parity
   step. `unit_test` keeps `needs: build_debug`, the download, and the parity
   step.
 
-### CI3 — high — `CI-CRITICAL` — `code-path` — wontfix
+### CI003 — high — `CI-CRITICAL` — `code-path` — wontfix
 
 - **Evidence.** `.github/workflows/ci.yml:734-735` (`cargo test -p
   flex-odbc-perf -- --test-threads=1`). Step duration 204–236 s across four
@@ -99,12 +99,12 @@ registered yet.
   (needs `changes`, not `build_debug`), or split it into a parallel job with
   the host tests.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`).
-- **Status.** wontfix (2026-12-31, task CI1). The existing `perf` job
+- **Status.** wontfix (2026-12-31, task CI001). The existing `perf` job
   (`Performance benchmark`) is the measurement job; a separate `perf_tests`
   job with `needs: changes` would miss the debug target cache saved by
   `build_debug`. `Perf benchmark tests` stays in `unit_test`.
 
-### CI4 — medium — `CI-PARITY` — `code-path` — fixed
+### CI004 — medium — `CI-PARITY` — `code-path` — fixed
 
 - **Evidence.** `scripts/gate.ps1:459,1003` run only
   `check-fixture-freeze.ps1 -SelfTest`; the check itself runs only in CI
@@ -115,9 +115,9 @@ registered yet.
 - **Smallest proposed fix.** Add `check-fixture-freeze.ps1 -PrBase` (or the
   branch-point equivalent) to the gate's docs checks.
 - **Scope.** One reviewable PR (`scripts/gate.ps1`).
-- **Status.** fixed (2026-12-31, task CI1).
+- **Status.** fixed (2026-12-31, task CI001).
 
-### CI5 — medium — `CI-TIMEOUT` — `code-path` — fixed
+### CI005 — medium — `CI-TIMEOUT` — `code-path` — fixed
 
 - **Evidence.** `.github/workflows/ci.yml:44` (`changes`), `:1152`
   (`samples_rust`), `:1204` (`samples_csharp`), `:1242` (`samples_java`) have
@@ -128,9 +128,9 @@ registered yet.
 - **Smallest proposed fix.** Add `timeout-minutes` (10 for `changes`, 20–30 for
   the samples).
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`).
-- **Status.** fixed (2026-12-31, task CI1).
+- **Status.** fixed (2026-12-31, task CI001).
 
-### CI6 — low — `CI-DUP` — `code-path` — fixed
+### CI006 — low — `CI-DUP` — `code-path` — fixed
 
 - **Evidence.** `.github/workflows/ci.yml:625-672` (Unit tests) and
   `:1076-1144` (Conformance) contain the same launch-directory DACL
@@ -141,9 +141,9 @@ registered yet.
   `scripts/`.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`, new action or
   script).
-- **Status.** fixed (2026-12-31, task CI6).
+- **Status.** fixed (2026-12-31, task CI006).
 
-### CI7 — low — `CI-DUP` — `code-path` — fixed
+### CI007 — low — `CI-DUP` — `code-path` — fixed
 
 - **Evidence.** Cargo dependency cache restore duplicated at
   `.github/workflows/ci.yml:371-379, 599-607, 879-887, 938-946, 1048-1056,
@@ -154,9 +154,9 @@ registered yet.
 - **Smallest proposed fix.** Extract `.github/actions/cargo-cache` and
   `.github/actions/install-rust` composite actions.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`, `.github/actions/`).
-- **Status.** fixed (2026-12-31, task CI6).
+- **Status.** fixed (2026-12-31, task CI006).
 
-### CI8 — low — `CI-DUP` — `code-path` — fixed
+### CI008 — low — `CI-DUP` — `code-path` — fixed
 
 - **Evidence.** Build (debug) builds `flex-odbc-rust-sample`
   (`.github/workflows/ci.yml:307-308`) and stages `rust-sidecar.exe` into the
@@ -168,9 +168,9 @@ registered yet.
 - **Smallest proposed fix.** Copy `artifacts\rust-sidecar.exe` to
   `target\debug\rust-sidecar.exe` instead of rebuilding.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`).
-- **Status.** fixed (2026-12-31, task CI6).
+- **Status.** fixed (2026-12-31, task CI006).
 
-### CI9 — low — `CI-CACHE` — `code-path` — fixed
+### CI009 — low — `CI-CACHE` — `code-path` — fixed
 
 - **Evidence.** `.github/workflows/ci.yml:230-231` runs `cargo install
   cargo-deny --locked --version 0.22.3` with no cache; Dependency scan takes
@@ -180,9 +180,9 @@ registered yet.
 - **Smallest proposed fix.** Cache the installed binary keyed by version, or
   use a prebuilt release download.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`).
-- **Status.** fixed (2026-12-31, task CI6).
+- **Status.** fixed (2026-12-31, task CI006).
 
-### CI10 — low — `CI-DUP` — `code-path` — fixed
+### CI010 — low — `CI-DUP` — `code-path` — fixed
 
 - **Evidence.** `.github/workflows/ci.yml:1227-1228` builds
   `tools/sqlserver-baseline/SqlServerBaseline.csproj` in `samples_csharp`; no
@@ -192,16 +192,16 @@ registered yet.
 - **Smallest proposed fix.** Remove the step, or document why the compile check
   belongs there.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`).
-- **Status.** fixed (2026-12-31, task CI6).
+- **Status.** fixed (2026-12-31, task CI006).
 
-### CI11 — low — `CI-CRITICAL` — `code-path` — fixed
+### CI011 — low — `CI-CRITICAL` — `code-path` — fixed
 
 - **Evidence.** `.github/workflows/ci.yml:139-183` runs all script self-tests
   in one step (369 s) plus PSScriptAnalyzer (57 s); job total 401–551 s.
 - **Claim vs proof.** The self-tests are independent scripts.
-- **Problem.** After CI2 and CI3, Script self-tests (~456 s) is the second
+- **Problem.** After CI002 and CI003, Script self-tests (~456 s) is the second
   longest job and near the critical path.
 - **Smallest proposed fix.** Split queue-runner self-tests and script
   self-tests into two jobs.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`).
-- **Status.** fixed (2026-12-31, task CI1).
+- **Status.** fixed (2026-12-31, task CI001).

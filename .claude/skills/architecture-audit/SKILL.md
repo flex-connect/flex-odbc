@@ -83,12 +83,12 @@ is architect work, not an agent output).
 ## Cumulative deliverable (repeated and scheduled runs)
 
 `docs/audits/architecture/agreed-findings.md` is an append-only ledger of findings.
-It already records prior rounds (F1–F6 fixed or withdrawn, F7–F11 accepted,
-F12 rejected). A repeated or scheduled run must merge, not replace.
+It already records prior rounds (ARC001–ARC006 fixed or withdrawn, ARC007–ARC011 accepted,
+ARC012 rejected). A repeated or scheduled run must merge, not replace.
 
 Before writing it:
 
-1. Read the committed deliverable and collect every finding ID (`F1`, ...) with
+1. Read the committed deliverable and collect every finding ID (`ARC001`, ...) with
    its status and evidence.
 2. Re-verify every open finding against the current tree, using the
    evaluator's **Prior findings** section as the first pass and spot-checking
@@ -104,7 +104,7 @@ Before writing it:
 
 If the existing deliverable cannot be parsed, stop and report; do not overwrite
 it. After the write, run
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/architecture/agreed-findings.md -Prefix F -BaselineRef HEAD`;
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/architecture/agreed-findings.md -Prefix ARC -BaselineRef HEAD`;
 it exits 1 listing every prior ID that disappeared. A repeated or scheduled
 run uses `.\scripts\audit.ps1 -Kind architecture`, which snapshots the
 deliverable, runs the audit, and restores the snapshot when the guard fails.
