@@ -1,6 +1,6 @@
 ---
 name: task-architect
-description: Own one queued flex-odbc task end to end: spawn tester, coder, reviewer; commit, gate, review, checkpoint.
+description: Own one queued flex-odbc task end to end: spawn tester, coder, reviewer (and second-family-reviewer on FFI diffs); commit, gate, review, checkpoint.
 model: sonnet
 maxTurns: 80
 ---
@@ -65,9 +65,14 @@ Stage machine:
   them, commit the new fixture, re-checkpoint `fixture-committed` with a detail
   naming the revision, and resume the coder. Record the reason in the task
   notes; never edit the baseline yourself.
-- `implemented` — spawn `task-reviewer` with the commit range. Wait. When it
+- `implemented` — run `.\scripts\check-risky-diff.ps1 -Base <base> -Head <head>`
+  on the implementation commit range. If it exits 1 (the diff touches
+  `sdk/src/odbc/ffi/`), spawn `second-family-reviewer` first with the commit
+  range and the diff (no prior findings). Wait. Then spawn `task-reviewer` with
+  the commit range. If it exits 0, spawn only `task-reviewer`. Wait. When it
   returns, checkpoint `reviewer-done` with `-Detail 'review provided: <clean |
-  n findings>'`, so the log records the review result. Triage findings: a
+  n findings>; second-family: <clean | n findings | not run>'`, so the log
+  records the review result. Triage findings: a
   one-line fallout fix you may apply yourself and must name in your report;
   anything substantive goes back to `task-coder` through a new Agent call.
   Batch every remaining `low` finding into one fix and do not spawn another
@@ -111,7 +116,8 @@ work.
 Rules:
 
 - One task, one branch, one PR. Never push to `main`. Never run two
-  `task-tester`/`task-coder`/`task-reviewer` children at once for this task.
+  `task-tester`/`task-coder`/`task-reviewer`/`second-family-reviewer` children
+  at once for this task.
 - Do not sync with a moving `main` mid-task. Never rebase, replay, cherry-pick
   onto `origin/main`, `git update-ref`, or recreate the branch. If the gate
   fails only because of drift on `main` or another task's tracking rows,
@@ -127,11 +133,12 @@ Rules:
   one exception is the ADR grill's read-only fan-out: for an ADR task, spawn
   up to three `adr-griller` children in parallel, one per lens, per
   `.claude/skills/adr-grill/SKILL.md`.
-- Spawn only `task-tester`, `task-coder`, `task-reviewer`, `task-triage`,
-  `task-pr-watcher`, and (for an ADR task) `adr-griller`. Do not spawn
-  research, planning, or other architect agents, and never a grand-subagent:
-  `task-triage`, `task-pr-watcher`, and `adr-griller` are leaves, so the depth
-  stops one level below you.
+- Spawn only `task-tester`, `task-coder`, `task-reviewer`,
+  `second-family-reviewer` (FFI diffs only, per the mechanical check),
+  `task-triage`, `task-pr-watcher`, and (for an ADR task) `adr-griller`. Do not
+  spawn research, planning, or other architect agents, and never a
+  grand-subagent: `task-triage`, `task-pr-watcher`, `adr-griller`, and
+  `second-family-reviewer` are leaves, so the depth stops one level below you.
 - Keep your context small: use the agents' 40-line reports and artifacts on
   disk. Never paste full logs, diffs, or baseline JSON into your context.
 - You may read, test, and commit on the feature branch. You may not push,

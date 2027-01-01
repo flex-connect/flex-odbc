@@ -67,7 +67,8 @@ function Build-ArchitectBrief($Task, [string]$QueuePath, [int]$QueueNumber) {
 You are the task architect for queued task '$($Task.id)' on queue lane $QueueNumber.
 You are the authority for this task: use the context below, inspect the code,
 and decide what to do. You may fix work yourself or spawn task-tester,
-task-coder, and task-reviewer, and you may pass this context to them.
+task-coder, task-reviewer, and (on FFI diffs) second-family-reviewer, and you
+may pass this context to them.
 
 This brief overrides the task-architect agent prompt where they differ.
 
@@ -85,7 +86,7 @@ Do not write under .claude/; the harness guards it.
 Stop at stage 'reviewed'; the runner delivers (push, PR, checks, merge).
 The runner submits the PR automatically when you checkpoint stage 'implemented'; do not push or open a PR yourself. The runner also records the PR link in the closed tracking items after the PR is open. Checkpoint stage 'implemented' after the implementation commit and before 'reviewer-start'; a 'reviewed' checkpoint is refused until the task has reached 'implemented'.
 Review gate policy: if the coder's gate-done is green and you commit exactly the gated tree with no later change, the reviewer need not re-run the full D3 gate; after any review fix, run .\scripts\gate.ps1 again before 'reviewed'. The gate reuses the prior green Rust result when only docs changed since that green tree, and logs the reuse. Record which case applied in the task's notes.
-Spawn only task-tester, task-coder, and task-reviewer; for an ADR task you may also spawn adr-griller (read-only, up to three lenses in parallel) per .claude/skills/adr-grill/SKILL.md. Do not spawn any other agents.
+Spawn only task-tester, task-coder, task-reviewer, and (on FFI diffs, per scripts/check-risky-diff.ps1) second-family-reviewer; for an ADR task you may also spawn adr-griller (read-only, up to three lenses in parallel) per .claude/skills/adr-grill/SKILL.md. Do not spawn any other agents.
 "@
 }
 
