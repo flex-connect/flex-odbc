@@ -93,7 +93,7 @@ paths:
   `SQLAllocHandle(SQL_HANDLE_STMT)` and `SQLAllocHandle(SQL_HANDLE_DESC)`
   require an open connection (`SQL_ERROR`/`08003` otherwise).
 - `SQLDisconnect` invalidates a connection's live statement and explicit
-  descriptor handles (D1); a statement or descriptor call on one afterwards
+  descriptor handles (ADR 0045 D1); a statement or descriptor call on one afterwards
   returns `SQL_INVALID_HANDLE`. A statement in `SQL_NEED_DATA` on the
   connection is `SQL_ERROR`/`HY010` before any request. The `disconnect` notice
   is notification-only and never decides the host state: a sent or deferred

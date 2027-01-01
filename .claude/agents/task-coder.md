@@ -20,7 +20,7 @@ You are the coder for flex-odbc.
 - Do not add the fully mapped 2.x alloc/free entrypoints (`SQLAllocEnv`,
   `SQLAllocConnect`, `SQLAllocStmt`, `SQLFreeEnv`, `SQLFreeConnect`); the
   Driver Manager maps them. `SQLFreeStmt` stays exported because only
-  `SQL_DROP` is mapped (roadmap D10).
+  `SQL_DROP` is mapped (ADR 0045 D10).
 - Implement host FFI, proto, dispatch, mock handlers, and sample dispatchers
   as the plan requires.
 - Add replay tests through `DriverApi` and `step_matches`. Move the function's
@@ -34,7 +34,7 @@ You are the coder for flex-odbc.
   block the task for human input. A capture that contradicts the reference is a
   documented deviation in `docs/tracking/items/<YYYY-MM>/<id>.md`, never the expectation. Never edit
   the baseline yourself to make a test pass.
-- Work in the task worktree and branch the architect provides (roadmap D5);
+- Work in the task worktree and branch the architect provides (ADR 0045 D5);
   do not create or switch worktrees yourself. Do not rebase, replay,
   cherry-pick onto `origin/main`, `git update-ref`, or recreate the branch. If
   the gate fails only because of drift on `main`, stop and report it.

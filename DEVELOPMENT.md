@@ -1073,7 +1073,9 @@ DLLs and the config, then
 elevated runner, registers the driver under HKLM and the test DSN as a user
 DSN under HKCU, requires the run to pass, and verifies the cleanup. The E2E job
 runs the same script with `-ClientSimulator` to replay the Power BI fixture
-over the DM.
+over the DM. Extend the same tier to unixODBC when Linux support lands (#4):
+registration via `odbcinst.ini`, the 32-bit `SQLWCHAR` difference, and
+DM-specific behavior must be covered there as well.
 
 For a non-elevated local lane, run the script once with `-Persist` from an
 elevated shell to write a per-worktree persistent registration: the driver
@@ -1299,7 +1301,7 @@ process on every machine:
 - `.claude/settings.json` — shared `allow`/`deny` permissions (read-only git,
   cargo, dotnet, mvn, `scripts/*.ps1`, the Microsoft ODBC reference host).
 - `.claude/agents/*.md` — the tester, coder, and reviewer roles from
-  `docs/roadmap.md`, the task-queue architect and planner, the
+  `docs/developer/agent-briefs.md`, the task-queue architect and planner, the
   architect-dispatched `task-triage` and `task-pr-watcher` leaves, and the
   architecture-cartographer, architecture-evaluator, document-cartographer,
   document-evaluator, security-cartographer, security-evaluator,
@@ -1379,8 +1381,8 @@ process on every machine:
   evidence, and an action or trigger. `scripts/backlog-audit.ps1` (also
   `scripts/audit.ps1 -Kind backlog` and the dashboard's **Groom** button)
   snapshots the write surface, runs the audit, restores on a lost prior id or
-  broken invariant, commits only the item store, generated views, index, and
-  roadmap on the audit branch, and never pushes. `scripts/check-tracking.ps1`
+  broken invariant, commits only the item store and generated view on the
+  audit branch, and never pushes. `scripts/check-tracking.ps1`
   is the guard; `-RequireAllOpen` is wrapper-only. The store model and the
   generated views are described in `docs/tracking/README.md`.
 - `scripts/queue-runner.ps1` — the durable task runner, in one or two lanes:

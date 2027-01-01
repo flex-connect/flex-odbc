@@ -16,7 +16,7 @@ tests; PowerShell is for read-only commands only.
 Inputs:
 - `.local/queue/backlog-scan.json` (the deterministic scan report; read it
   first — it lists every open DEF, linked tasks, and mechanical findings);
-- `docs/tracking/items/`, `docs/tracking/README.md`, `docs/roadmap.md`;
+- `docs/tracking/items/`, `docs/tracking/README.md`;
 - the local queue (`.local/queue/tasks.json` in the primary checkout);
 - `git log` since the item's date, and the code each item names.
 
@@ -25,12 +25,11 @@ Scope and method:
   state, age, `- Function:` / `- Task:` / `- PR:` fields, the
   item's state and body summary, the linked queue tasks and their status, and
   the code paths the item names (file:line where the behavior lives).
-- For every mechanical scan finding (stale link, duplicate id, roadmap drift,
-  open task naming a resolved DEF, candidate link), record the finding and the
-  files involved.
+- For every mechanical scan finding (stale link, duplicate id, open task
+  naming a resolved DEF, candidate link), record the finding and the files
+  involved.
 - Check the store for drift: duplicate ids and non-terminal items whose state
   disagrees with `status_text`.
-- Check `docs/roadmap.md` ledger rows against the branches and merged state.
 - Build the document incrementally: Write the first section, then append with
   Edit after each area. Never hold the whole repository in context.
 - Never read a file over ~300 lines whole. Grep for declarations and read only

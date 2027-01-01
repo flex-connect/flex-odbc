@@ -31,7 +31,7 @@ paths:
   row is positioned, `SQLFetch` writes every ARD binding in column order with
   the `SQLGetData` conversion matrix (NULL data with no indicator is
   `22002`; character truncation is `SQL_SUCCESS_WITH_INFO`/`01004` with the
-  converted length). `SQLFetch` landed early in Phase 2 (roadmap D19), before
+  converted length). `SQLFetch` landed early in Phase 2 (ADR 0045 D19), before
   `SQLExecute`.
 - `SQLFetchScroll` positions and fetches a rowset over the static snapshot or
   the forward-only buffer. `SQL_FETCH_NEXT` is always available; `FIRST`,

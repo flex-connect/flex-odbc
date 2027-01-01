@@ -86,16 +86,15 @@ order:
 1. Runs the deterministic local reconciliation scan — no LLM and no mutation —
    and writes `.local/queue/backlog-scan.json`. It reports stale DEFs, missing
    tasks, resolved entries still in `open.md`, archive integrity findings
-   (missing archive entries, duplicate ids, stale Detail anchors), roadmap
-   ledger drift (an `in progress` branch that is merged into `origin/main`),
-   candidate links, and open issues referenced by a task.
+   (missing archive entries, duplicate ids, stale Detail anchors), candidate
+   links, and open issues referenced by a task.
 2. Runs `scripts/backlog-audit.ps1` in the background. The script runs the
    `backlog-audit` skill (cartographer, evaluator, and architect
    reconciliation), writes a verdict (Priority, Effort, rationale, and
    evidence) onto every non-terminal item in `docs/tracking/items/`, regenerates
-   the views, and commits only the item store, generated views, index, and
-   roadmap on the audit branch. It never pushes and never edits the queue
-   except through add-only `scripts/queue-control.ps1 -AddTask`.
+   the views, and commits only the item store and generated view on the audit
+   branch. It never pushes and never edits the queue except through add-only
+   `scripts/queue-control.ps1 -AddTask`.
 
 The dashboard shows a one-line status while it runs and the deliverable path
 when it finishes; the status file is `.local/queue/backlog-groom-status.json`

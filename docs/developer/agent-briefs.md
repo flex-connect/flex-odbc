@@ -1,0 +1,111 @@
+# Agent briefs (spawn prompts)
+
+The architect spawns each agent with a brief like the ones below. Fill in the
+`<placeholders>`; do not paraphrase away the constraints. Agents never
+commit — the architect makes the fixture and implementation commits (D2) from
+the handoff reports. The test-first rule ("Do not merge red tests or commit an
+`#[ignore]` placeholder") and the replay policy (the `origin` field is advisory
+only) are in `.claude/skills/odbc-test-author/SKILL.md`. Decision ids
+(D1–D21) are recorded in `docs/adr/0045-development-decisions.md`.
+
+**Tester** (before implementation):
+
+```text
+Target: <function> (Phase <n>).
+Read the phase entry in docs/developer/phases.md.
+Read .claude/agents/task-tester.md and follow
+.claude/skills/odbc-test-author/SKILL.md exactly.
+Reference: <ODBC reference URL(s) for the function>. Fetch the page once and
+write the spec's verbatim Reference digest (Returns, SQLSTATE, argument rules).
+Plan constraints: <the decisions that govern this function, e.g. D1/D8/D10>.
+Add scenarios to tools/sqlserver-baseline/Scenarios/<Domain>Scenarios.cs
+(append; Catalog order is fixed), capture with the baseline tool, update
+REQUIRED_SCENARIOS, classify every scenario per the skill's replay policy,
+and write docs/test-specs/<phase>/<function>.md. One line per scenario.
+Do not implement driver behavior. Do not commit. Stay available after the
+handoff for questions routed through the architect.
+Report the skill's handoff in 40 lines or fewer: files changed; commands and
+pass/fail; scenario names; spec path; per-scenario classification (golden
+list, PENDING_REPLAY entry, or auto-pending call); deferred/conflict items.
+No plan recap, logs, or diffs.
+```
+
+**Coder** (after the tester's report):
+
+```text
+Target: <function> (Phase <n>).
+Read the phase entry in docs/developer/phases.md.
+Read .claude/agents/task-coder.md and the spec at
+docs/test-specs/<phase>/<function>.md, including its Reference digest.
+Extract only this function's scenarios from
+test-data/expected/function-baselines.json (do not read the file whole).
+Fetch the ODBC reference page only if the digest and the captures leave a
+question open, and say so: <ODBC reference URL(s) for the function>.
+Plan constraints: <same decisions, plus any spine files allowed in this
+commit per D2>.
+Implement per the spec: ffi/ under guard_with_handle, proto messages and
+dispatch, mock handler with failure modes, the three sample dispatchers,
+export lists, the DriverApi surface, and the replay runner mapping. Move the
+function's scenarios out of PENDING_REPLAY in the same change and update the
+golden lists; the staleness test names anything left behind.
+If a captured step or the spec is ambiguous or looks wrong, stop and report
+the question instead of guessing; the architect will consult the tester and
+relay the answer. Do not edit the spec or baseline, and never change an
+expectation to make the implementation pass.
+Publish coder sub-stage progress through queue-control's locked checkpoint as
+each sub-stage completes. Pass `-QueuePath '<queue path>'` when running in a
+lane worktree:
+`.\scripts\queue-control.ps1 -Checkpoint <task-id> -Event <slug> -Detail '<one-line text>' -QueuePath '<queue path>'`.
+Slugs in order:
+`sdk-implemented`, `mock-implemented`, `sample-rust`, `gate-start`,
+`gate-done`; each marks completion, so the interval from the previous event is
+that sub-stage's duration. The coder lands the host, mock, tests, and the Rust
+sample in the function PR; the runner queues `sample-csharp-<fn>` and
+`sample-java-<fn>` follow-up tasks that depend on the function task, so the
+coder does not emit `sample-csharp` or `sample-java` in the function PR.
+Host-local functions skip the sample event; wide forms normally skip
+`mock-implemented` and the sample event. Write `gate-start` right before the D3
+gate and `gate-done` when it is green. Missing events are valid. Publish
+progress only through `-Checkpoint`; never print progress to stdout.
+While iterating, run only the affected tests quietly. Run the D3 gate once
+right before handoff (`.\scripts\gate.ps1`; fmt, clippy, and
+`.\scripts\test.ps1`, skipped when the diff is documentation-only) with
+PowerShell. Do not commit. Report in 40 lines or fewer: files changed; commands
+and pass/fail; deferred items as {title, body, rationale}. No logs or diffs.
+```
+
+**Reviewer** (after the coder's report):
+
+```text
+Review the diff for <function> (Phase <n>): <commit range>.
+Read the phase entry in docs/developer/phases.md.
+Read .claude/agents/task-reviewer.md and fetch the ODBC reference page(s)
+yourself: <ODBC reference URL(s) for the function>.
+Verify: the fixture commit precedes the implementation commit; no baseline
+was hand-edited; replay assertions come from captured Step data and
+step_matches; PENDING_REPLAY is consistent (every entry still fails); wire
+neutrality if proto files moved; and the ODBC reference for disputed
+behavior.
+When the diff touches the FFI boundary, authentication, TLS, token handling,
+diagnostics, configuration or registry parsing, samples, or dependencies,
+read docs/security-review.md and apply its five-point reviewer checklist: no
+secrets in logs, SQLSTATE text, or error strings; zeroize on token paths; TLS
+verification never disabled; validate lengths before allocating or reading;
+registry and configuration values untrusted. Report a security finding as its
+own line, `security: <severity> <file:line> — <one-line fix>`, and treat it as
+blocking until the architect fixes it or records an explicit deferral in
+docs/tracking/items/<YYYY-MM>/<id>.md. Dependency additions also run
+`cargo deny check` via `.\scripts\gate.ps1 -Security` against `deny.toml`.
+Run the D3 gate once with PowerShell (`.\scripts\gate.ps1`; not once per
+finding) and the replay CLI
+(--library --replay --sidecar "<mock>"); expected: <passed> passed,
+<pending> pending, 0 failed. Skip the full gate only when the architect says
+the coder's green gate covers this exact tree and you change nothing; after
+any fix you make, run the full gate yourself.
+Report in 40 lines or fewer. Findings only: severity, file:line, one-line
+fix (a security finding is prefixed `security:`). One line if every check
+passes. Do not edit, commit, push, or merge.
+```
+
+The architect triages the reviewer's findings, applies or defers fixes
+(`docs/tracking/items/<YYYY-MM>/<id>.md`), and records the phase completion.

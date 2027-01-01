@@ -48,7 +48,7 @@ Meaning:
   current, then make the minimal repair and commit it on the task branch.
   Verify your fix once with the narrowest test or check that proves it; do not
   run `cargo check --workspace` or `.\scripts\gate.ps1`. The runner runs the
-  full D3 gate on your committed tip and rejects the fix if it fails, so leave
+  full D3 gate (ADR 0045) on your committed tip and rejects the fix if it fails, so leave
   no uncommitted tracked changes and commit only the fix. Return `action=fix`
   with the new commit SHA and `gate="runner-verifies"`. The runner gates the
   committed tip and delivers it at stage `reviewed`. Do not use `fix` for a new fixture

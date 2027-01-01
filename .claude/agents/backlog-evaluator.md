@@ -28,8 +28,7 @@ do now", not "what does the backlog say". Cover at least:
   (cite the commit or PR);
 - still real: the gap reproduces in the current tree (cite file:line);
 - stale or duplicate: the item is superseded or duplicated;
-- mechanical drift: roadmap rows, tracking item fields, and queue links that
-  disagree.
+- mechanical drift: tracking item fields and queue links that disagree.
 
 Then read the map and the prior ledger and adjudicate each candidate: accepted
 (`file:line` or commit), by-design (cite the ADR or rule), already known (cite
@@ -55,7 +54,7 @@ or commit. Anything you did not read goes under "unverified", not under
 verdicts.
 
 Evaluate against the project's own rules first:
-- CLAUDE.md, DEVELOPMENT.md, docs/adr/*.md, docs/roadmap.md,
+- CLAUDE.md, DEVELOPMENT.md, docs/adr/*.md,
   docs/developer/conformance-matrix.md, and `.claude/rules/*.md`;
 - the ODBC reference decides behavior and SQLSTATEs; a capture is the oracle
   only where the reference is silent or explicitly driver-defined;
@@ -80,7 +79,7 @@ For each non-terminal item and each grooming finding produce:
 Rank by impact on correctness, conformance, and the user's ability to ship,
 not cosmetic preference. Do not demand generic OO patterns the repository's
 conventions do not require. Do not restate the map. Do not propose rewrites
-the roadmap has deferred. Put claims you could not verify from code under
+the tracking items have deferred. Put claims you could not verify from code under
 "unverified", not under verdicts.
 
 `backlog-review.md` is the deliverable: record every verdict that survives

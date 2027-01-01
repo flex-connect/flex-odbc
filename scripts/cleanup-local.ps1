@@ -316,7 +316,7 @@ function Get-MergedInfo([string]$Branch) {
 }
 
 # Ad-hoc agent worktrees live directly under .worktrees\<slug> beside the lane
-# worktrees. The agent that creates one owns its cleanup (roadmap D5): once its
+# worktrees. The agent that creates one owns its cleanup (ADR 0045 D5): once its
 # branch is merged and the tree is clean, cleanup-local removes the worktree so
 # the merged-branch prune can delete the branch too. Lane worktrees, protected
 # keep paths, the current worktree, and non-feat/fix branches are never

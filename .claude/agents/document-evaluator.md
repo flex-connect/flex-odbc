@@ -79,7 +79,7 @@ the claim, code evidence file:line, the problem, the proposed fix, and the
 scope (one reviewable PR). Say whether it violates a documented rule or is a
 judgment call. Rank by user impact, not cosmetic preference.
 
-Do not restate the map. Do not propose rewrites the roadmap has deferred. Do
+Do not restate the map. Do not propose rewrites the tracking items have deferred. Do
 not report a claim you did not read. The ODBC reference decides ODBC behavior
 where the repository documents are silent or ambiguous; cite the URL when you
 use it.

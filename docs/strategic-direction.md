@@ -2,15 +2,15 @@
 
 This page records the options for what to build after the Java/Power BI
 milestone and the recommendation among them. It is a decision document, not a
-commitment: the roadmap ledger in [`roadmap.md`](./roadmap.md) stays the
-implementation record, and each bet below becomes a queue task only once it is
-accepted.
+commitment: the tracking items in [`tracking/README.md`](./tracking/README.md)
+stay the implementation record, and each bet below becomes a queue task only
+once it is accepted.
 
 ## Where the project stands
 
 - The host exports 92 entrypoints against ODBC 3.5; phases 0–9 have landed and
   phases 6–7 are in progress with tracked deferred items
-  ([`roadmap.md`](./roadmap.md), [`odbc-support.md`](./developer/odbc-support.md)).
+  ([`phases.md`](./developer/phases.md), [`odbc-support.md`](./developer/odbc-support.md)).
 - Power BI Desktop works end to end against the Rust host and the H2-backed Java
   sidecar, for both Import and DirectQuery
   ([`java-power-bi-demo.md`](./developer/java-power-bi-demo.md)).

@@ -6,14 +6,13 @@ Run the on-demand backlog audit with a cumulative-ledger guard.
 Runs the deterministic backlog scan, then one `claude -p` process that invokes
 the backlog-audit skill (backlog-cartographer, backlog-evaluator, and the
 architect reconciliation). The audit compares the tracking item store,
-generated view, roadmap, and queue against the current code, design, and git
+generated view, and queue against the current code, design, and git
 history, and writes a verdict (Priority, Effort, rationale, evidence, and
 action) onto every non-terminal item in `docs/tracking/items/`.
 
 The wrapper snapshots the write surface before the run and restores it on a
 timeout, a nonzero exit, a lost prior id, or a broken invariant. The write
-surface is `docs/tracking/items/*/*.md`, `docs/tracking/items.csv`, and
-`docs/roadmap.md`. The
+surface is `docs/tracking/items/*/*.md` and `docs/tracking/items.csv`. The
 wrapper commits only those paths on the audit branch and never pushes.
 
 When the requested checkout is the primary checkout or is on `main`, the audit
@@ -30,7 +29,7 @@ The local queue file. Default: the primary checkout's
 `.local/queue/tasks.json`.
 
 .PARAMETER Base
-The base ref for roadmap drift and the new audit branch. Default:
+The base ref for the scan and the new audit branch. Default:
 `origin/main`.
 
 .PARAMETER TimeoutMinutes
@@ -235,7 +234,7 @@ $brief = @"
 Use the backlog-audit skill and follow it exactly.
 Base: $baseCommit ($resolvedBase). Store: docs/tracking/items/<YYYY-MM>/ (generated view: $deliverableRel). Scan report: $scanReportPath. Queue: $queuePath.
 The store is cumulative. Before editing, read the committed items, re-verify every prior verdict, and carry forward every prior DEF and G id with its state. Never delete, renumber, or reuse an id. Add this run's new grooming findings with the next unused G ids. If an existing item cannot be parsed, stop and report; do not overwrite it. After editing items, run .\scripts\update-tracking.ps1 to regenerate the views.
-Write surface: only docs/tracking/items/*/*.md, docs/tracking/items.csv, and docs/roadmap.md. Do not edit code, tests, specs, baselines, scripts, .claude/, or .github/.
+Write surface: only docs/tracking/items/*/*.md and docs/tracking/items.csv. Do not edit code, tests, specs, baselines, scripts, .claude/, or .github/.
 $queueLine
 Do not commit or push; this wrapper runs the guard and commits the allowlisted paths when it passes. It snapshots the write surface and runs scripts/check-tracking.ps1 -RequireAllOpen after you finish; a lost prior id or a broken invariant restores the snapshot and fails the run.
 "@
@@ -249,14 +248,9 @@ New-Item -ItemType Directory -Force -Path $queueDir | Out-Null
 $historyDir = Join-Path $primaryRoot ('.local\audit\history\backlog-' + (Get-Date).ToString('yyyyMMdd-HHmmss'))
 New-Item -ItemType Directory -Force -Path $historyDir | Out-Null
 $snapshotTracking = Join-Path $historyDir 'tracking'
-$snapshotRoadmap = Join-Path $historyDir 'roadmap.md'
 $hadTracking = Test-Path -LiteralPath (Join-Path $auditRoot 'docs\tracking')
 if ($hadTracking) {
     Copy-Item -LiteralPath (Join-Path $auditRoot 'docs\tracking') -Destination $snapshotTracking -Recurse
-}
-$hadRoadmap = Test-Path -LiteralPath (Join-Path $auditRoot 'docs\roadmap.md')
-if ($hadRoadmap) {
-    Copy-Item -LiteralPath (Join-Path $auditRoot 'docs\roadmap.md') -Destination $snapshotRoadmap
 }
 
 function Restore-WriteSurface {
@@ -266,12 +260,6 @@ function Restore-WriteSurface {
     }
     if ($hadTracking) {
         Copy-Item -LiteralPath $snapshotTracking -Destination $trackingTarget -Recurse
-    }
-    $roadmapTarget = Join-Path $auditRoot 'docs\roadmap.md'
-    if ($hadRoadmap) {
-        Copy-Item -LiteralPath $snapshotRoadmap -Destination $roadmapTarget -Force
-    } elseif (Test-Path -LiteralPath $roadmapTarget) {
-        Remove-Item -LiteralPath $roadmapTarget -Force
     }
     Write-RunnerLog ("restored the write surface from {0}" -f $historyDir) 'backlog-audit' 'restore'
 }
@@ -330,11 +318,10 @@ if ($LASTEXITCODE -ne 0) {
     throw ("backlog audit broke a tracking invariant; the write surface was restored. Log: {0}" -f $logPath)
 }
 
-# 4. Write-surface allowlist: only the item store, generated view, and roadmap
-# may change.
+# 4. Write-surface allowlist: only the item store and generated view may
+# change.
 $allowed = @(
-    'docs/tracking/items.csv',
-    'docs/roadmap.md'
+    'docs/tracking/items.csv'
 )
 $postStatus = @(& git -C $auditRoot status --porcelain -uall)
 $changedPaths = @()

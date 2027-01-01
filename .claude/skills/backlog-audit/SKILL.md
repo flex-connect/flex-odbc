@@ -12,7 +12,7 @@ it is what turns two generated snapshots into verdicts on the canonical items.
 The deterministic scan (`tools/backlog-dashboard/backlog_scan.py`) runs before
 stage 1 and writes `.local/queue/backlog-scan.json`. Read it first: it lists
 every open DEF, its linked tasks, and mechanical findings (stale links,
-duplicate ids, roadmap drift). The scan is evidence, not a verdict.
+duplicate ids). The scan is evidence, not a verdict.
 
 The canonical store is `docs/tracking/items/<YYYY-MM>/<id>.md`; the model and field
 reference are in `docs/tracking/README.md`. `docs/tracking/items.csv` is the
@@ -25,7 +25,7 @@ Spawn the `backlog-cartographer` agent with a brief like:
 
 > Refresh `docs/tracking/backlog-map.md` against the current tree at
 > `<commit>`. Read the scan report, `docs/tracking/items/`,
-> `docs/roadmap.md`, the queue, and the code each item touches. Cover every
+> the queue, and the code each item touches. Cover every
 > non-terminal item and every mechanical scan finding. Report gaps and open
 > questions.
 
@@ -47,7 +47,7 @@ candidates belong in the review.
 > section; never drop or renumber an id.
 
 It writes only `docs/tracking/backlog-review.md`. Do not let it restate the map
-or propose rewrites the roadmap has deferred.
+or propose rewrites the tracking items have deferred.
 
 ## Stage 3 — reconciliation
 
@@ -88,7 +88,7 @@ yourself (this is architect work, not an agent output).
      `- Needed:` is longer.
    - `updated`: the audit date.
    - Keep the body's `- Task:` and `- PR:` bullets; they are the durable links.
-   - New grooming findings (stale roadmap row, duplicate id, queue hygiene,
+   - New grooming findings (duplicate id, queue hygiene,
      and so on) become new
      `G<n>` items with `kind: grooming`, the next unused id, and a body with
      `- Evidence:` and `- Smallest action:`.
@@ -100,7 +100,7 @@ yourself (this is architect work, not an agent output).
    - actionable `open`: add the task with `scripts/queue-control.ps1 -AddTask`
      (add-only, under `.local/audit-queue/`), then add or update the item's
      `- Task: <id>` bullet to match.
-   - `G` findings: fix the roadmap row when the fix is mechanical and inside
+   - `G` findings: fix the item when the fix is mechanical and inside
      the write surface; otherwise record the action.
    - Run `.\scripts\update-tracking.ps1` to regenerate `docs/tracking/items.csv`.
 7. Commit the item edits and the regenerated views on the current audit branch,
@@ -142,8 +142,8 @@ the wrapper commits the allowlisted paths on the audit branch; it never pushes.
 
 - The agents never edit implementation, tests, specs, baselines, scripts,
   `.claude/`, or `.github/`.
-- The write surface is `docs/tracking/items/*/*.md`, `docs/tracking/items.csv`,
-  and `docs/roadmap.md`. Any other change fails the wrapper.
+- The write surface is `docs/tracking/items/*/*.md` and
+  `docs/tracking/items.csv`. Any other change fails the wrapper.
 - The queue is add-only: `scripts/queue-control.ps1 -AddTask` under
   `.local/audit-queue/`. Never modify or remove an existing task. Never queue a
   disputed finding.

@@ -90,8 +90,10 @@ sweep on your own.
   a `SQLWCHAR` surface for Phase 5). Test fixtures are also yours: the
   `REQUIRED_SCENARIOS` list, `docs/test-specs/`, and the query-case metadata in
   `test-data/expected/<case>.csv`.
-- Work in the task worktree and branch the architect provides (roadmap D5);
+- Work in the task worktree and branch the architect provides (ADR 0045 D5);
   do not create or switch worktrees yourself.
+- Do not merge red tests or commit an `#[ignore]` placeholder; when replay
+  depends on a later phase, record the pending assertion in the spec.
 - One scenario per behavior: success, boundary, error, sequence, handle state,
   disconnect, invalid handle.
 - Use `match` only for portable fields. Leave SQL Server message text and native
@@ -119,6 +121,9 @@ decide how the harness treats it. `test-harness/src/function_baseline_replay.rs`
   own; `"dm"` when the Driver Manager produces it before the driver sees the
   call (invalid handle, null output pointer, use after free) — those are
   reference-only and never replay; `"server"` for capture-only scenarios.
+
+The `origin` field is advisory only — its capture heuristic mislabels
+Driver-Manager diagnostics as `driver`.
 
 Enforcement is mechanical, not assumed — the harness tests fail otherwise:
 
@@ -158,7 +163,7 @@ knows which `PENDING_REPLAY` entries to move out when implementing.
 2. Search `docs/tracking/items/` for this function. Search
    `test-harness/src/function_baseline_replay.rs` for `PENDING_REPLAY`. Read
    only the matching sections (`Grep` or `Select-String -Context`, then `Read`
-   with `offset` and `limit`). Never read `docs/archive/deferred/` or
+   with `offset` and `limit`). Never read `docs/archive/` or
    `function_baseline_replay.rs` whole.
 3. Search the matching file under `tools/sqlserver-baseline/Scenarios/`. Read
    only the scenarios you will change.

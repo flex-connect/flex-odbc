@@ -6,6 +6,8 @@ hour shows nothing until it finishes. Progress is therefore published through
 the task record: the architect appends an event after each step, and the
 runner's 10-second poll prints every new event with a timestamp.
 
+Decision ids D1–D21 are in `docs/adr/0045-development-decisions.md`.
+
 ## Contract
 
 A task record may carry an optional `progress` array. A record without the
@@ -580,7 +582,7 @@ temp-file-plus-move keeps each read valid while the architect writes.
 `.claude/agents/task-architect.md`, `.claude/agents/queue-proposer.md`,
 `.claude/agents/task-coder.md`, and `.claude/commands/queue.md` are
 harness-guarded, so the runner brief in `scripts/queue-runner.ps1` and the
-coder brief in `docs/roadmap.md` carry the instruction to the agents, and this
+coder brief in `docs/developer/agent-briefs.md` carry the instruction to the agents, and this
 file is the contract. `docs/agent-changes/agent-progress-contract.md` records
 the 2026-12-11 change (the progress checkpoint, the coder sub-stage events, the
 lane/worktree rules, and the `/queue next <lane>` invocation);

@@ -92,7 +92,6 @@ ROOT = _find_primary_root()
 QUEUE_DIR = ROOT / ".local" / "queue"
 TASKS_PATH = QUEUE_DIR / "tasks.json"
 TRACKING_CSV_PATH = ROOT / "docs" / "tracking" / "items.csv"
-ROADMAP_PATH = ROOT / "docs" / "roadmap.md"
 META_PATH = QUEUE_DIR / "backlog-meta.json"
 SCAN_REPORT_PATH = QUEUE_DIR / "backlog-scan.json"
 GROOM_STATUS_PATH = QUEUE_DIR / "backlog-groom-status.json"
@@ -105,13 +104,12 @@ INDEX_PATH = Path(__file__).resolve().parent / "index.html"
 def _set_root(root: Path) -> None:
     """Point every data path at another checkout (used by --root and tests)."""
     global ROOT, QUEUE_DIR, TASKS_PATH, TRACKING_CSV_PATH
-    global ROADMAP_PATH, META_PATH, SCAN_REPORT_PATH
+    global META_PATH, SCAN_REPORT_PATH
     global GROOM_STATUS_PATH, GROOM_LOG_PATH, GROOM_OUT_PATH
     ROOT = root
     QUEUE_DIR = ROOT / ".local" / "queue"
     TASKS_PATH = QUEUE_DIR / "tasks.json"
     TRACKING_CSV_PATH = ROOT / "docs" / "tracking" / "items.csv"
-    ROADMAP_PATH = ROOT / "docs" / "roadmap.md"
     META_PATH = QUEUE_DIR / "backlog-meta.json"
     SCAN_REPORT_PATH = QUEUE_DIR / "backlog-scan.json"
     GROOM_STATUS_PATH = QUEUE_DIR / "backlog-groom-status.json"
@@ -1295,13 +1293,6 @@ def run_self_tests() -> int:
             + "\n",
             encoding="utf-8",
         )
-        (root / "docs" / "roadmap.md").write_text(
-            "## Ledger\n\n| Phase | Status | Branch | Deferred |\n"
-            "| --- | --- | --- | --- |\n"
-            "| 12 | in progress (`feat/x`) | `feat/x` | none |\n",
-            encoding="utf-8",
-        )
-
         _set_root(root)
         with _issues_lock:
             _issues_cache.update(at=time.time(), data=[], error=None)

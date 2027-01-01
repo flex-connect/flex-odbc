@@ -112,7 +112,7 @@ Roles: scheduler, `task-architect`, `queue-proposer`, `queue-repair`,
 `task-pr-watcher`, `adr-griller`. Every change
 under `sdk/`, `proto/`, the mock, and `samples/` is implemented by `task-coder`,
 not the architect. Detail: `docs/ai-assisted-development.md` §3,
-`docs/roadmap.md`.
+ADR 0045.
 
 ### Agent sequencing and consultation
 
@@ -124,8 +124,8 @@ not the architect. Detail: `docs/ai-assisted-development.md` §3,
   Never hand-edit the baseline.
 - Iteration is bounded: at most 3 rounds of coder↔tester spec/test revision and
   3 rounds of coder↔reviewer finding resolution; then the architect decides or
-  checkpoints `architect-blocked`. Detail: `docs/roadmap.md` Orchestration
-  protocol.
+  checkpoints `architect-blocked`. Detail: `docs/ai-assisted-development.md`
+  and `docs/queue-lanes.md`.
 
 Guardrails:
 
@@ -177,8 +177,8 @@ Guardrails:
 - PowerShell 7 (`pwsh`) on Windows; label fences `powershell` or `bash`;
   run `cargo`, `dotnet`, `mvn` through PowerShell.
 - Never `Read` a file over ~300 lines whole; search first, then `Read` with
-  offset/limit. Never read `docs/archive/deferred/`,
-  `docs/tracking/items.csv`, `test-data/expected/function-baselines.json`,
+  offset/limit. Never read `docs/archive/`, `docs/tracking/items.csv`,
+  `test-data/expected/function-baselines.json`,
   `.local/queue/tasks.json`, or `docs/queue-lanes.md` whole.
 - Rust edition 2024; follow ODBC names (drop the `SQL` prefix); `cargo fmt` and
   `cargo clippy --workspace --all-targets -- -D warnings` must pass.

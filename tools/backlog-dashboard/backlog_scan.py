@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Deterministic backlog reconciliation scan for flex-odbc.
 
-Reads the tracking item store (`docs/tracking/items/<YYYY-MM>/*.md`), the
-roadmap ledger, and the local task queue (`.local/queue/tasks.json`), and
-writes a JSON report. It is read-only except for the report file; it never
-edits the queue or `docs/`.
+Reads the tracking item store (`docs/tracking/items/<YYYY-MM>/*.md`) and the
+local task queue (`.local/queue/tasks.json`), and writes a JSON report. It is
+read-only except for the report file; it never edits the queue or `docs/`.
 
 The dashboard imports this module; the backlog audit runs it as a CLI:
 
@@ -379,50 +378,6 @@ def load_archive_entries(root: Path) -> list[dict]:
     return entries
 
 
-def _roadmap_ledger_rows(roadmap_path: Path) -> list[dict]:
-    try:
-        lines = roadmap_path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return []
-    rows = []
-    in_ledger = False
-    for line in lines:
-        if line.startswith("## Ledger"):
-            in_ledger = True
-            continue
-        if in_ledger and line.startswith("## "):
-            break
-        if not in_ledger or not line.strip().startswith("|"):
-            continue
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if len(cells) < 4 or not re.match(r"^\d+[a-z]?$", cells[0]):
-            continue
-        rows.append(
-            {
-                "phase": cells[0],
-                "status": cells[1],
-                "branch": cells[2],
-                "deferred": cells[3],
-            }
-        )
-    return rows
-
-
-def _branch_merged(root: Path, branch: str, base_ref: str) -> bool:
-    if not branch:
-        return False
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(root), "merge-base", "--is-ancestor", branch, base_ref],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        return proc.returncode == 0
-    except Exception:  # noqa: BLE001
-        return False
-
-
 def _base_commit(root: Path, base_ref: str) -> str | None:
     try:
         proc = subprocess.run(
@@ -515,7 +470,6 @@ def scan_backlog(
     tracking_dir = root / "docs" / "tracking" / "items"
     deferred_path = tracking_dir
     archive_dir = tracking_dir
-    roadmap_path = root / "docs" / "roadmap.md"
 
     tasks_data = load_tasks(queue_path)
     tasks = tasks_data["tasks"]
@@ -674,21 +628,6 @@ def scan_backlog(
                     task_ids=[task["id"]],
                 )
 
-    for row in _roadmap_ledger_rows(roadmap_path):
-        if "in progress" not in row["status"].lower():
-            continue
-        for branch in re.findall(r"`([^`]+)`", row["branch"]):
-            if branch == "main" or "/" not in branch:
-                continue
-            if _branch_merged(root, branch, base_ref):
-                add(
-                    "roadmap-drift",
-                    "warning",
-                    f"phase-{row['phase']}",
-                    f"Roadmap phase {row['phase']}",
-                    f"The ledger says 'in progress' on `{branch}`, but that branch is merged into {base_ref}.",
-                )
-
     if include_issues:
         if issues is None:
             issues, issue_error = load_issues(root)
@@ -721,7 +660,6 @@ def scan_backlog(
             "queue": str(queue_path),
             "deferred": str(deferred_path),
             "archive": str(archive_dir),
-            "roadmap": str(roadmap_path),
         },
         "summary": {
             "open_defs": len(items),
@@ -876,12 +814,6 @@ def run_self_tests() -> int:
             "### DEF-2026-12-01-orphan-issue — Orphan — open\n",
             encoding="utf-8",
         )
-        (root / "docs" / "roadmap.md").write_text(
-            "## Ledger\n\n| Phase | Status | Branch | Deferred |\n"
-            "| --- | --- | --- | --- |\n"
-            "| 12 | in progress (`feat/x`) | `feat/x` | none |\n",
-            encoding="utf-8",
-        )
         report = scan_backlog(
             root, queue_dir / "tasks.json", queue_dir / "backlog-scan.json",
             base_ref="HEAD", include_issues=False,
@@ -952,7 +884,7 @@ def main() -> int:
     parser.add_argument("--root", help="checkout root to read (default: primary checkout)")
     parser.add_argument("--queue", help="tasks.json path (default: <root>/.local/queue/tasks.json)")
     parser.add_argument("--out", help="report path (default: <root>/.local/queue/backlog-scan.json)")
-    parser.add_argument("--base", default="origin/main", help="base ref for roadmap drift (default: origin/main)")
+    parser.add_argument("--base", default="origin/main", help="base ref for the scan (default: origin/main)")
     parser.add_argument("--no-issues", action="store_true", help="skip the gh issue lookup (offline)")
     parser.add_argument("--self-test", action="store_true", help="run built-in tests and exit")
     args = parser.parse_args()

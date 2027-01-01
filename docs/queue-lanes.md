@@ -4,6 +4,8 @@ The task queue can run in two parallel lanes so a Phase 5 ODBC function and a
 Phase 6 setup or Driver Manager task make progress at the same time. A lane is
 a number on each task record; a lane runner claims only its own lane.
 
+Decision ids D1–D21 are in `docs/adr/0045-development-decisions.md`.
+
 ## Task queue
 
 `.local/queue/tasks.json` is local, git-ignored scheduler state under the
@@ -548,8 +550,7 @@ history, and the architect writes a verdict — Priority
 (`high`/`medium`/`low`), Effort (`S`/`M`/`L`), a one-line rationale, evidence,
 and an action or trigger — onto every non-terminal item in
 `docs/tracking/items/` and adds grooming findings (`G<n>`) as items. The write
-surface is `docs/tracking/items/*/*.md`, `docs/tracking/items.csv`, and
-`docs/roadmap.md`; the
+surface is `docs/tracking/items/*/*.md` and `docs/tracking/items.csv`; the
 queue is add-only through `scripts/queue-control.ps1 -AddTask`. The wrapper
 snapshots the write surface, runs `scripts/check-tracking.ps1 -RequireAllOpen`,
 restores the snapshot on a lost prior id or broken invariant, commits only the

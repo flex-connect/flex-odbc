@@ -14,6 +14,8 @@ organization of narrowly scoped agents against a durable task queue, a captured
 test oracle, and a gate that decides whether anything ships. The model supplies
 speed and breadth. The process supplies memory, verification, and boundaries.
 
+Decision ids D1–D21 are in `docs/adr/0045-development-decisions.md`.
+
 ## 1. Why the naive approach fails
 
 ODBC is a specification-heavy C ABI. A single function can hinge on a
@@ -81,8 +83,8 @@ not touching CODEOWNERS paths).
 
 | Role | Responsibility | May it edit implementation? |
 |---|---|---|
-| Scheduler (main session) | Reads the roadmap, chooses the next work, runs the queue proposer, applies its proposal through queue control, runs the queue runner, relays results. | No |
-| `queue-proposer` | Turns the roadmap ledger, tracking items, phase specs, and existing queue tasks into an ordered proposal of add/update/remove operations, grouping related items by root cause or shared component; never writes the live queue. | No |
+| Scheduler (main session) | Reads the tracking items and phases, chooses the next work, runs the queue proposer, applies its proposal through queue control, runs the queue runner, relays results. | No |
+| `queue-proposer` | Turns the tracking items, phase specs, and existing queue tasks into an ordered proposal of add/update/remove operations, grouping related items by root cause or shared component; never writes the live queue. | No |
 | `task-architect` | Owns exactly one queued task end to end. Runs the tester, coder, and reviewer in order, commits the fixture and the implementation, records stages. It is the task's truth authority: it receives the runner's full context, may apply a minimal targeted repair itself (especially in a delivery repair; limited to `scripts/`, `docs/`, and configuration, while `sdk/`, `proto/`, the mock, and `samples/` go to `task-coder`), and may pass that context to its subagents. When the runner starts it in recovery or PR-follow-up mode, it spawns `task-triage`, `task-coder` (delivery repair), or `task-pr-watcher` and returns a verdict; it never pushes or merges. | Yes, minimally; substantive implementation goes to `task-coder` |
 | `task-tester` | Fetches the reference, writes the verbatim digest and spec, adds SQL Server baseline scenarios, captures, and writes the replay spec. | No |
 | `task-coder` | Implements the function and its tests against the frozen spec and baselines. | Yes |
@@ -258,7 +260,7 @@ second-family-reviewer`). The sample matrix is in
 ## 4. The pipeline
 
 ```
-roadmap / tracking items
+tracking items / phase specs
         |
         v
   queue-proposer -> .local/queue/proposals/*.json  (proposal, no lock)
@@ -353,7 +355,7 @@ the function PR.
 | `task-coder` | Implementation and its tests | Tests and the gate | No | No | Expectations, baselines, specs, push/PR/merge |
 | `task-reviewer` | Nothing (read-only) | Reference fetch, read-only checks; the `block-reviewer-writes.mjs` hook (applied per `docs/agent-changes/reviewer-readonly-hooks.md`) denies shell writes | No | No | Any write |
 | `second-family-reviewer` | Nothing (read-only once applied) | Read-only checks; the reviewer read-only hook covers this agent once the operator-applied draft `docs/agent-changes/second-family-reviewer.md` is applied | No | No | Any write |
-| `queue-proposer` | One proposal file under `.local/queue/proposals/` | Roadmap/spec reads | No | No live queue writes | Implementation, applying its own proposal |
+| `queue-proposer` | One proposal file under `.local/queue/proposals/` | Tracking/spec reads | No | No live queue writes | Implementation, applying its own proposal |
 
 The queue is mutated only through `scripts/queue-control.ps1` or the runner's
 locked execution transitions. A denial from the permission system is a
@@ -898,7 +900,7 @@ Treat any of these as a bug, not a workaround opportunity:
 The point of the workflow is not to remove judgment. It is to spend judgment
 where it matters.
 
-- I set the roadmap and write or approve the ADRs. A guarded invariant changes
+- I set the direction and write or approve the ADRs. A guarded invariant changes
   only through that route.
 - I resolve genuine conflicts: reference versus capture, two ADRs that
   disagree, a trade-off the docs leave open. The architect poses the question
