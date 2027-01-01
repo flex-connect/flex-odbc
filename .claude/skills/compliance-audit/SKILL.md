@@ -1,6 +1,6 @@
 ---
 name: compliance-audit
-description: Run the three-stage ODBC compliance and diagnostics audit; update docs/compliance/agreed-findings.md.
+description: Run the three-stage ODBC compliance and diagnostics audit; update docs/audits/compliance/agreed-findings.md.
 ---
 
 # Compliance audit
@@ -50,7 +50,7 @@ candidates belong in the review.
 > `docs/compliance/compliance-review.md`. Assign `C` IDs, severity, category,
 > and one evidence status per finding. Cite the reference page and exact
 > `file:line`. Also re-verify every prior finding in
-> `docs/compliance/agreed-findings.md` and report its current status in a
+> `docs/audits/compliance/agreed-findings.md` and report its current status in a
 > "Prior findings" section; never drop or renumber an ID.
 
 It writes only `docs/compliance/compliance-review.md`. Do not let it restate
@@ -98,7 +98,7 @@ transactions, dialect normalization).
 ## Stage 3 — reconciliation
 
 `compliance-map.md` and `compliance-review.md` are git-ignored snapshots. The
-tracked deliverable is `docs/compliance/agreed-findings.md`; write it yourself
+tracked deliverable is `docs/audits/compliance/agreed-findings.md`; write it yourself
 (this is architect work, not an agent output).
 
 1. Send the evaluator's findings back to the cartographer for a counter-round:
@@ -116,7 +116,7 @@ tracked deliverable is `docs/compliance/agreed-findings.md`; write it yourself
 4. A low finding may be withdrawn only with new evidence, and the withdrawal is
    listed so a human can see it. Never move a disputed high or medium finding
    into the rejected section.
-5. Write `docs/compliance/agreed-findings.md` with:
+5. Write `docs/audits/compliance/agreed-findings.md` with:
    - header: date, `main` commit, inputs, and counts (`N carried open, N closed
      this run, N new, N disputed`);
    - **Accepted** table: `ID | Sev | Category | Evidence | one line | owning
@@ -133,7 +133,7 @@ tracked deliverable is `docs/compliance/agreed-findings.md`; write it yourself
    - **Accepted by design (not findings)** for deliberate choices and
      documented deviations;
    - **Suggested order**, ranked by client impact.
-6. Commit `docs/compliance/agreed-findings.md` on the current audit branch,
+6. Commit `docs/audits/compliance/agreed-findings.md` on the current audit branch,
    with a message naming the round and the finding range; do not push. When run
    through `scripts/audit.ps1`, leave the change uncommitted: the wrapper runs
    the guard first and commits it only when the guard passes.
@@ -143,7 +143,7 @@ tracked deliverable is `docs/compliance/agreed-findings.md`; write it yourself
 
 ## Cumulative deliverable (repeated and scheduled runs)
 
-`docs/compliance/agreed-findings.md` is an append-only ledger. It already holds
+`docs/audits/compliance/agreed-findings.md` is an append-only ledger. It already holds
 the 2026-12-16 Grok intake with `C4-*` IDs. A repeated or scheduled run must
 merge, not replace.
 
@@ -166,7 +166,7 @@ Before writing it:
 
 If the existing deliverable cannot be parsed, stop and report; do not overwrite
 it. After the write, run
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/compliance/agreed-findings.md -Prefix C -BaselineRef HEAD`;
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/compliance/agreed-findings.md -Prefix C -BaselineRef HEAD`;
 it exits 1 listing every prior ID that disappeared. A repeated or scheduled
 run uses `.\scripts\audit.ps1 -Kind compliance`, which snapshots the
 deliverable, runs the audit, and restores the snapshot when the guard fails.

@@ -30,11 +30,11 @@ Scope (current-facing):
   `.claude/rules/config.md`, and `.claude/rules/test-harness.md`.
 
 List but do not audit: dated snapshots and plans
-(`docs/archive/roadmap.md`, `docs/architecture/grpc-runtime-spike.md`,
+(`docs/archive/roadmap.md`, `docs/archive/grpc-runtime-spike.md`,
 `docs/claude-code-token-tuning*.md`, `docs/security-review.md`,
 `docs/ipc-spine-fixes-plan.md`, `docs/setup-dialog-plan.md`,
-`docs/architecture/agreed-findings.md`,
-`docs/architecture/doc-code-audit.md`), frozen test specs under
+`docs/audits/architecture/agreed-findings.md`,
+`docs/audits/architecture/doc-code-audit.md`), frozen test specs under
 `docs/test-specs/` (their own tests are the oracle), and generated baselines
 under `test-data/` and `tools/sqlserver-baseline/`. Put each in "Not audited"
 with a one-line reason.

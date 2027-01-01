@@ -1,6 +1,6 @@
 ---
 name: performance-audit
-description: Run the three-stage performance audit; save docs/performance/agreed-findings.md.
+description: Run the three-stage performance audit; save docs/audits/performance/agreed-findings.md.
 ---
 
 # Performance audit
@@ -88,7 +88,7 @@ cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 
 ## Stage 3 — reconciliation
 
 `performance-map.md` and `performance-review.md` are git-ignored snapshots. The
-tracked deliverable is `docs/performance/agreed-findings.md`; write it yourself
+tracked deliverable is `docs/audits/performance/agreed-findings.md`; write it yourself
 (this is architect work, not an agent output).
 
 1. Send the evaluator's findings back to the cartographer for a counter-round:
@@ -107,7 +107,7 @@ tracked deliverable is `docs/performance/agreed-findings.md`; write it yourself
 4. A low finding may be withdrawn only with new evidence, and the withdrawal is
    listed so a human can see it. Never move a disputed high or medium finding
    into the rejected section.
-5. Write `docs/performance/agreed-findings.md` with:
+5. Write `docs/audits/performance/agreed-findings.md` with:
    - header: date, base commit, inputs, the machine tag and profile, the
      benchmark command(s), and counts (`N carried open, N closed this run, N
      new, N disputed`);
@@ -136,7 +136,7 @@ tracked deliverable is `docs/performance/agreed-findings.md`; write it yourself
 
 ## Cumulative deliverable
 
-`docs/performance/agreed-findings.md` is an append-only ledger. A repeated or
+`docs/audits/performance/agreed-findings.md` is an append-only ledger. A repeated or
 scheduled run must merge, not replace.
 
 Before writing it:
@@ -159,7 +159,7 @@ Before writing it:
 
 If the existing deliverable cannot be parsed, stop and report; do not overwrite
 it. After the write, run
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/performance/agreed-findings.md -Prefix P -BaselineRef HEAD`;
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/performance/agreed-findings.md -Prefix P -BaselineRef HEAD`;
 it exits 1 listing every prior ID that disappeared. A repeated or scheduled run
 uses `.\scripts\audit.ps1 -Kind performance`, which snapshots the deliverable,
 runs the audit, and restores the snapshot when the guard fails. When the guard

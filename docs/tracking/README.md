@@ -5,7 +5,7 @@ One canonical item store, a generated view, and transient inlets.
 ## Model
 
 - **Inlets** are transient sources that propose candidates: the audit ledgers
-  (`docs/*/agreed-findings.md`), GitHub issues, the deterministic backlog scan
+  (`docs/audits/*/agreed-findings.md`), GitHub issues, the deterministic backlog scan
   (`tools/backlog-dashboard/backlog_scan.py`), ADR grill open questions, and
   operator notes. An inlet never owns an item's state. When an inlet finding is
   accepted, record it as an item and link the inlet in `source`.
@@ -67,7 +67,7 @@ Fields:
   short uppercase prefix. The file name is `<id>.md`.
 - `kind` (required): `def`, `grooming`, `task`, or `issue`. `issue` is a
   tracked issue from any inlet (an accepted audit finding from a
-  `docs/*/agreed-findings.md` ledger, a GitHub issue, a scan finding, a grill
+  `docs/audits/*/agreed-findings.md` ledger, a GitHub issue, a scan finding, a grill
   question, or an operator note); `grooming` is a Grok-review grooming finding
   (`G<n>` or `G<n>-<m>`).
 - `state` (required): `open`, `pending`, `doing`, `deferred`, `blocked`,

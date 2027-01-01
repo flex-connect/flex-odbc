@@ -32,7 +32,7 @@ the audit ID), or refuted (the check that killed it). Record the adjudicated
 list under **Cold-read candidates** in `doc-review.md`. Only accepted
 candidates become findings.
 
-Prior findings: if `docs/architecture/doc-code-audit.md` exists, read it
+Prior findings: if `docs/audits/architecture/doc-code-audit.md` exists, read it
 before evaluating. Re-verify every finding it records as open, and every
 finding whose status is unclear, against the current tree. Report each in a
 "Prior findings" section of `doc-review.md`: ID, prior status, current status
@@ -71,7 +71,7 @@ Severity:
   with no user impact.
 
 IDs: continue the `D` numbering from the highest ID in
-`docs/architecture/doc-code-audit.md`. If the file is absent, start at `D1`.
+`docs/audits/architecture/doc-code-audit.md`. If the file is absent, start at `D1`.
 Never reuse an ID and never renumber a prior finding.
 
 For each finding produce: ID, severity, classification, document file:line,

@@ -191,6 +191,7 @@ Rules every sidecar must honor:
 - Echo `request_id` exactly. The host validates the echoed id and the reply's
   `protocol_version`. A mismatch, or a reply with no body, is an envelope-level
   protocol failure: the host reports `08S01` and shuts the session down.
+  Replies may arrive in any order; the host routes each by `request_id`.
 - Set `protocol_version` to 1. The host rejects another version with `08S01`.
   The Rust server SDK rejects a request whose `protocol_version` is not 1 with
   `FailedPrecondition("unsupported protocol_version")` before dispatch, and
@@ -201,7 +202,15 @@ Rules every sidecar must honor:
   reply-shape error (`HY000`), not a transport failure.
 - The maximum encoded message size is 64 MiB in both directions. The Rust
   server SDK and both native samples configure the limit; the host checks a
-  request size before sending it.
+  request size before sending it. A gRPC size rejection is not a stable status
+  code: tonic 0.14.9 reports `OutOfRange` on the server and
+  `Internal: h2 protocol error` when the client encode limit trips, not
+  `RESOURCE_EXHAUSTED`; the host maps `ResourceExhausted` and the message text
+  `message length too large` (`sdk/src/ipc/grpc.rs:826,851-852`). Prost holds
+  an encoded copy, so each in-flight request or response costs about 2× its
+  payload: the one-data-request slot peaks at roughly 128 MiB for a pair of
+  64 MiB messages, and five concurrent calls would reach about 640 MiB if the
+  slot were relaxed.
 - TLS is mandatory. There is no plaintext mode. If a `TransportTokenFile` is
   configured, the host sends `authorization: Bearer <token>` metadata on every
   call, including the out-of-band cancel. A token must be a legal gRPC
@@ -216,6 +225,12 @@ Rules every sidecar must honor:
   frames or sidecar internals.
 - Do not put secrets in `error_message`. The host never logs a token, key
   bytes, or PEM contents, and a sidecar should follow the same rule.
+
+**Rejected alternative: grpcio.** The gRPC client wraps gRPC C-core (CMake and
+a C++ toolchain), its generated synchronous unary methods block and cannot be
+cancelled from another thread, and its message limits are channel defaults
+overridable per call. A cancellation-capable blocking seam still needs an
+async-to-blocking wrapper on top, so tonic/tokio is the transport (ADR 0007).
 
 The Rust server SDK applies resource bounds to the tonic `Server::builder()`:
 `max_concurrent_streams` (default 16), `concurrency_limit_per_connection`
@@ -232,7 +247,10 @@ The client imposes an internal one-second connect timeout so an unreachable
 endpoint fails fast. That internal bound is not an ODBC session deadline.
 
 Every channel in the process is driven by one multi-thread Tokio runtime with
-four worker threads, named `flex-odbc-grpc`. Closing a channel (`SQLFreeHandle`
+four worker threads, named `flex-odbc-grpc`. The client connects eagerly inside
+that runtime (`GrpcTransport::connect`, `sdk/src/ipc/grpc.rs:157-165`);
+`Endpoint::connect_lazy()` panics outside a runtime context (`there is no
+reactor running`). Closing a channel (`SQLFreeHandle`
 on the environment, or an idle close) ends that channel's dispatch task and
 drops the channel so the peer observes the connection close; the runtime itself
 is process-lifetime and is never shut down. The client applies HTTP/2 keepalive
@@ -1711,6 +1729,10 @@ required slot. A handler that scans rows clones the token into its work and
 checks `CancelToken::is_cancelled` between rows so a statement cancel stops it.
 `SessionReply.close` marks the reply to a `free_env`; the SDK then runs
 `SessionHandler::close` exactly once.
+
+Tonic 0.14 build facts: codegen is split into `tonic-prost` and
+`tonic-prost-build` (`tonic-build` has no `configure()` hook); the TLS features
+are `tls-ring` or `tls-aws-lc`, not a plain `tls`.
 
 The C# sample uses Kestrel and ASP.NET Core gRPC; `Backend/ISidecarBackend.cs`
 is the implementer surface and `Server/Grpc*.cs` is the server. It is the

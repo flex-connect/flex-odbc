@@ -35,7 +35,7 @@ ID), or refuted (the check that killed it). Record the adjudicated list under
 **Cold-read candidates** in `design-review.md`. Only accepted candidates become
 findings.
 
-Prior findings: if `docs/architecture/agreed-findings.md` exists, read it
+Prior findings: if `docs/audits/architecture/agreed-findings.md` exists, read it
 before evaluating. Re-verify every finding it records as open, and every
 finding whose status is unclear, against the current tree. Report each in a
 "Prior findings" section of `design-review.md`: ID, prior status, current

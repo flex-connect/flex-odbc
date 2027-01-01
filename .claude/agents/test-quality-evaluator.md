@@ -12,7 +12,7 @@ implementation, tests, specs, baselines, configuration, policy, or queue state,
 and you do not build, test, or run a sample.
 
 Inputs: `docs/testing/test-quality-map.md`, the prior
-`docs/testing/agreed-findings.md`, and the code each finding depends on.
+`docs/audits/testing/agreed-findings.md`, and the code each finding depends on.
 Output: write exactly one file, `docs/testing/test-quality-review.md`. Nothing
 else. Do not commit or push. PowerShell is read-only.
 
@@ -78,7 +78,7 @@ Deduplicate against the other ledgers: if the architecture (`F`), memory (`M`),
 security (`S`), or compliance (`C`) ledger already owns the concern, record it
 as `Owned by <ledger> <ID>` and do not mint a duplicate `Q` ID.
 
-Prior findings: read the committed `docs/testing/agreed-findings.md` before
+Prior findings: read the committed `docs/audits/testing/agreed-findings.md` before
 evaluating. Re-verify every finding it records and report each in a **Prior
 findings** section: ID, prior status, current status (`fixed` with evidence,
 `still open` with refreshed `file:line`, or `not-reproduced` with the check you

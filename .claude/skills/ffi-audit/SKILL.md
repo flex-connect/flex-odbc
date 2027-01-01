@@ -1,6 +1,6 @@
 ---
 name: ffi-audit
-description: Run the three-stage FFI, ABI, and panic-safety audit; update docs/ffi/agreed-findings.md.
+description: Run the three-stage FFI, ABI, and panic-safety audit; update docs/audits/ffi/agreed-findings.md.
 ---
 
 # FFI, ABI, and panic-safety audit
@@ -42,7 +42,7 @@ candidates belong in the review.
 > Read `docs/ffi/ffi-map.md`, verify every candidate in code, and write
 > `docs/ffi/ffi-review.md`. Assign `A` IDs, severity, category, and one
 > evidence status per finding. Cite exact `file:line`. Also re-verify every
-> prior finding in `docs/ffi/agreed-findings.md` and report its current status
+> prior finding in `docs/audits/ffi/agreed-findings.md` and report its current status
 > in a "Prior findings" section; never drop or renumber an ID.
 
 It writes only `docs/ffi/ffi-review.md`. Do not let it restate the map or
@@ -87,7 +87,7 @@ unload).
 ## Stage 3 — reconciliation
 
 `ffi-map.md` and `ffi-review.md` are git-ignored snapshots. The tracked
-deliverable is `docs/ffi/agreed-findings.md`; write it yourself (this is
+deliverable is `docs/audits/ffi/agreed-findings.md`; write it yourself (this is
 architect work, not an agent output).
 
 1. Send the evaluator's findings back to the cartographer for a counter-round:
@@ -104,7 +104,7 @@ architect work, not an agent output).
 4. A low finding may be withdrawn only with new evidence, and the withdrawal is
    listed so a human can see it. Never move a disputed high or medium finding
    into the rejected section.
-5. Write `docs/ffi/agreed-findings.md` with:
+5. Write `docs/audits/ffi/agreed-findings.md` with:
    - header: date, `main` commit, inputs, and counts (`N carried open, N closed
      this run, N new, N disputed`);
    - **Accepted** table: `ID | Sev | Category | Evidence | one line | owning
@@ -119,7 +119,7 @@ architect work, not an agent output).
    - **Rejected (non-actionable)** with the reason;
    - **Accepted by design (not findings)** for deliberate choices;
    - **Suggested order**, ranked by crash and UB impact.
-6. Commit `docs/ffi/agreed-findings.md` on the current audit branch, with a
+6. Commit `docs/audits/ffi/agreed-findings.md` on the current audit branch, with a
    message naming the round and the finding range; do not push. When run
    through `scripts/audit.ps1`, leave the change uncommitted: the wrapper runs
    the guard first and commits it only when the guard passes.
@@ -129,7 +129,7 @@ architect work, not an agent output).
 
 ## Cumulative deliverable (repeated and scheduled runs)
 
-`docs/ffi/agreed-findings.md` is an append-only ledger. It already holds the
+`docs/audits/ffi/agreed-findings.md` is an append-only ledger. It already holds the
 2026-12-16 Grok intake with `G5-*` IDs. A repeated or scheduled run must merge,
 not replace.
 
@@ -151,7 +151,7 @@ Before writing it:
 
 If the existing deliverable cannot be parsed, stop and report; do not overwrite
 it. After the write, run
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/ffi/agreed-findings.md -Prefix A -BaselineRef HEAD`;
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/ffi/agreed-findings.md -Prefix A -BaselineRef HEAD`;
 it exits 1 listing every prior ID that disappeared. A repeated or scheduled
 run uses `.\scripts\audit.ps1 -Kind ffi`, which snapshots the deliverable, runs
 the audit, and restores the snapshot when the guard fails. When the guard

@@ -24,7 +24,7 @@ Scope and method:
   `sdk/src/odbc/convert/*`, `sdk/src/odbc/descriptor/*`,
   `sdk/src/odbc/sql_normalize/*`, `sdk/src/error.rs`, `sdk/src/sidecar.rs`,
   `sdk/src/ipc/grpc.rs`, `proto/*.proto`, `crates/flex-odbc-server/src/*`,
-  `samples/*`, and `docs/compliance/agreed-findings.md`.
+  `samples/*`, and `docs/audits/compliance/agreed-findings.md`.
 - For every item record: exact `path:line`; the ODBC entrypoint or behavior;
   the reference page or section; the SQLSTATE(s) returned; the diagnostic
   record fields set; the buffer/truncation/encoding rule; and the existing
@@ -57,7 +57,7 @@ Also record explicitly:
   SQLSTATEs; a capture is the oracle only where the reference is silent or
   driver-defined.
 - The documented deviations already recorded in
-  `docs/compliance/agreed-findings.md`, `docs/tracking/items/`,
+  `docs/audits/compliance/agreed-findings.md`, `docs/tracking/items/`,
   `docs/spec-precedence-audit.md`, and `docs/conformance-matrix.md`.
 - The test and capture inventory: which entrypoints have a baseline replay,
   which have only a unit test, and which have none.

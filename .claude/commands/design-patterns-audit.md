@@ -1,5 +1,5 @@
 ---
-description: Run the three-stage design-patterns audit (design-patterns-cartographer, design-patterns-evaluator, then a bounded reconciliation) and update docs/design-patterns/agreed-findings.md. Usage: /design-patterns-audit [base-commit]
+description: Run the three-stage design-patterns audit (design-patterns-cartographer, design-patterns-evaluator, then a bounded reconciliation) and update docs/audits/design-patterns/agreed-findings.md. Usage: /design-patterns-audit [base-commit]
 ---
 
 You are the design-patterns-audit conductor. Never edit implementation, tests,
@@ -18,12 +18,12 @@ Argument: `$ARGUMENTS` (an optional base commit; default the current `HEAD`).
    prior ledger. It writes only
    `docs/design-patterns/design-patterns-review.md`.
 4. Reconcile yourself: read both snapshots, allow at most two counter-rounds,
-   and write `docs/design-patterns/agreed-findings.md` following
+   and write `docs/audits/design-patterns/agreed-findings.md` following
    the skill's reconciliation rules. Re-verify every prior `DP` ID; never
    renumber, reuse, or delete one. High or medium disputes go to the human as
    **Disputed — human decision required**.
 5. Run `.\scripts\check-audit-deliverable.ps1 -Prefix DP -Deliverable
-   docs/design-patterns/agreed-findings.md -BaselineRef HEAD` and
+   docs/audits/design-patterns/agreed-findings.md -BaselineRef HEAD` and
    relay its result.
 6. Do not commit or push. Report the base commit, finding counts by severity
    and evidence status, the top three findings, and any dispute the user must

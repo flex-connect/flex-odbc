@@ -29,7 +29,7 @@ Scope and method:
   `sdk/src/lib.rs`, `setup/src/*`, `setup/flex_odbc_setup.def`,
   `installer/custom-action/src/*`, `tools/dm-proxy/src/*`,
   `sdk/abi-tests/exported-symbols.txt`, `sdk/abi-tests/tests/*`, and
-  `docs/ffi/agreed-findings.md`.
+  `docs/audits/ffi/agreed-findings.md`.
 - For every item record: exact `path:line`; the export or callback signature;
   the guard (`guard`/`guard_with_handle`/`catch_unwind`); the raw-pointer or
   slice conversion; the handle cast or registry lookup; the ABI type width and

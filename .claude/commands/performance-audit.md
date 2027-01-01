@@ -1,5 +1,5 @@
 ---
-description: Run the three-stage performance audit (performance-cartographer, performance-evaluator, then a bounded reconciliation) and update docs/performance/agreed-findings.md. Usage: /performance-audit [base-commit]
+description: Run the three-stage performance audit (performance-cartographer, performance-evaluator, then a bounded reconciliation) and update docs/audits/performance/agreed-findings.md. Usage: /performance-audit [base-commit]
 ---
 
 You are the performance-audit conductor. Never edit tracked implementation,
@@ -19,12 +19,12 @@ Argument: `$ARGUMENTS` (an optional base commit; default the current `HEAD`).
    runs in the skill; it never runs a sidecar, `-Dm`, `-Enforce`, or a baseline
    edit.
 4. Reconcile yourself: read both snapshots, allow at most two counter-rounds,
-   and write `docs/performance/agreed-findings.md` following the skill's
+   and write `docs/audits/performance/agreed-findings.md` following the skill's
    reconciliation rules. Re-verify every prior `P` ID; never renumber, reuse, or
    delete one. High or medium disputes go to the human as **Disputed — human
    decision required**.
 5. Run `.\scripts\check-audit-deliverable.ps1 -Prefix P -Deliverable
-   docs/performance/agreed-findings.md -BaselineRef HEAD` and relay its result.
+   docs/audits/performance/agreed-findings.md -BaselineRef HEAD` and relay its result.
 6. Do not commit or push. Report the base commit, the measurement commands and
    machine tag, finding counts, the top three, and any dispute the user must
    decide.

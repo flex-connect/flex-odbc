@@ -1,6 +1,6 @@
 ---
 name: security-audit
-description: Run the three-stage security audit; save docs/security/agreed-findings.md.
+description: Run the three-stage security audit; save docs/audits/security/agreed-findings.md.
 ---
 
 # Security audit
@@ -57,7 +57,7 @@ candidates belong in the review.
 > policy table in code, and write `docs/security/security-review.md`. Compare
 > the policy with the implementation and self-tests in both directions, apply
 > the five-point checklist, the resilience lens, and the supply-chain lens,
-> and re-verify every prior finding in `docs/security/agreed-findings.md`. Cite
+> and re-verify every prior finding in `docs/audits/security/agreed-findings.md`. Cite
 > exact file:line.
 
 It writes only `docs/security/security-review.md`. Do not let it restate the map
@@ -68,7 +68,7 @@ absent, never silently dropped.
 ## Stage 3 — reconciliation
 
 `security-map.md` and `security-review.md` are git-ignored snapshots. The
-tracked deliverable is `docs/security/agreed-findings.md`; write it yourself
+tracked deliverable is `docs/audits/security/agreed-findings.md`; write it yourself
 (this is architect work, not an agent output).
 
 1. Send the evaluator's findings back to the cartographer for a counter-round:
@@ -86,7 +86,7 @@ tracked deliverable is `docs/security/agreed-findings.md`; write it yourself
 4. A low finding may be withdrawn only with new evidence, and the withdrawal is
    listed so a human can see it. Never move a disputed high or medium finding
    into the rejected section.
-5. Write `docs/security/agreed-findings.md` with:
+5. Write `docs/audits/security/agreed-findings.md` with:
    - header: date, base commit, inputs, and counts (`N accepted, N rejected,
      N disputed, N withdrawn`);
    - **Accepted** table: `ID | Sev | Category | one line | owning area`;
@@ -109,7 +109,7 @@ tracked deliverable is `docs/security/agreed-findings.md`; write it yourself
 
 ## Cumulative deliverable (repeated and scheduled runs)
 
-`docs/security/agreed-findings.md` is an append-only ledger of findings. A
+`docs/audits/security/agreed-findings.md` is an append-only ledger of findings. A
 repeated or scheduled run must merge, not replace. Before writing it:
 
 1. Read the committed deliverable and collect every finding ID (`S1`, ...) with
@@ -128,7 +128,7 @@ repeated or scheduled run must merge, not replace. Before writing it:
 
 If the existing deliverable cannot be parsed, stop and report; do not overwrite
 it. After the write, run
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/security/agreed-findings.md -Prefix S -BaselineRef HEAD`;
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/security/agreed-findings.md -Prefix S -BaselineRef HEAD`;
 it exits 1 listing every prior ID that disappeared. A repeated or scheduled run
 uses `.\scripts\audit.ps1 -Kind security`, which snapshots the deliverable, runs
 the audit, and restores the snapshot when the guard fails. When the guard

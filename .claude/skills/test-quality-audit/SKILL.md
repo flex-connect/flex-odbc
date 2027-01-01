@@ -1,6 +1,6 @@
 ---
 name: test-quality-audit
-description: Run the three-stage test-quality and coverage audit; update docs/testing/agreed-findings.md.
+description: Run the three-stage test-quality and coverage audit; update docs/audits/testing/agreed-findings.md.
 ---
 
 # Test-quality audit
@@ -42,7 +42,7 @@ adjudicated candidates belong in the review.
 > Read `docs/testing/test-quality-map.md`, verify every candidate in code, and
 > write `docs/testing/test-quality-review.md`. Assign `Q` IDs, severity,
 > category, and one evidence status per finding. Cite exact `file:line`. Also
-> re-verify every prior finding in `docs/testing/agreed-findings.md` and report
+> re-verify every prior finding in `docs/audits/testing/agreed-findings.md` and report
 > its current status in a "Prior findings" section; never drop or renumber an
 > ID.
 
@@ -89,7 +89,7 @@ and the assertion are both cited. A deliberate test-tier choice recorded in
 ## Stage 3 — reconciliation
 
 `test-quality-map.md` and `test-quality-review.md` are git-ignored snapshots.
-The tracked deliverable is `docs/testing/agreed-findings.md`; write it yourself
+The tracked deliverable is `docs/audits/testing/agreed-findings.md`; write it yourself
 (this is architect work, not an agent output).
 
 1. Send the evaluator's findings back to the cartographer for a counter-round:
@@ -106,7 +106,7 @@ The tracked deliverable is `docs/testing/agreed-findings.md`; write it yourself
 4. A low finding may be withdrawn only with new evidence, and the withdrawal is
    listed so a human can see it. Never move a disputed high or medium finding
    into the rejected section.
-5. Write `docs/testing/agreed-findings.md` with:
+5. Write `docs/audits/testing/agreed-findings.md` with:
    - header: date, `main` commit, inputs, and counts (`N carried open, N closed
      this run, N new, N disputed`);
    - **Accepted** table: `ID | Sev | Category | Evidence | one line | owning
@@ -122,7 +122,7 @@ The tracked deliverable is `docs/testing/agreed-findings.md`; write it yourself
    - **Rejected (non-actionable)** with the reason;
    - **Accepted by design (not findings)** for deliberate choices;
    - **Suggested order**, ranked by gate risk and coverage impact.
-6. Commit `docs/testing/agreed-findings.md` on the current audit branch, with a
+6. Commit `docs/audits/testing/agreed-findings.md` on the current audit branch, with a
    message naming the round and the finding range; do not push. When run
    through `scripts/audit.ps1`, leave the change uncommitted: the wrapper runs
    the guard first and commits it only when the guard passes.
@@ -132,7 +132,7 @@ The tracked deliverable is `docs/testing/agreed-findings.md`; write it yourself
 
 ## Cumulative deliverable (repeated and scheduled runs)
 
-`docs/testing/agreed-findings.md` is an append-only ledger of `Q` findings. A
+`docs/audits/testing/agreed-findings.md` is an append-only ledger of `Q` findings. A
 repeated or scheduled run must merge, not replace.
 
 Before writing it:
@@ -153,7 +153,7 @@ Before writing it:
 
 If the existing deliverable cannot be parsed, stop and report; do not overwrite
 it. After the write, run
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/testing/agreed-findings.md -Prefix Q -BaselineRef HEAD`;
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/testing/agreed-findings.md -Prefix Q -BaselineRef HEAD`;
 it exits 1 listing every prior ID that disappeared. A repeated or scheduled
 run uses `.\scripts\audit.ps1 -Kind test-quality`, which snapshots the
 deliverable, runs the audit, and restores the snapshot when the guard fails.

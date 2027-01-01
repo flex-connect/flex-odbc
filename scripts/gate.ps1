@@ -496,19 +496,19 @@ function Get-DocsCheckPlan {
     if (-not $MergeBase) { $MergeBase = 'HEAD' }
     $auditInvocations = @(
         foreach ($check in @(
-                @{ Deliverable = 'docs/architecture/doc-code-audit.md'; Prefix = 'D' },
-                @{ Deliverable = 'docs/architecture/agreed-findings.md'; Prefix = 'F' },
-                @{ Deliverable = 'docs/security/agreed-findings.md'; Prefix = 'S' },
-                @{ Deliverable = 'docs/workflow/agreed-findings.md'; Prefix = 'W' },
-                @{ Deliverable = 'docs/memory/agreed-findings.md'; Prefix = 'M' },
-                @{ Deliverable = 'docs/performance/agreed-findings.md'; Prefix = 'P' },
-                @{ Deliverable = 'docs/compliance/agreed-findings.md'; Prefix = 'C' },
-                @{ Deliverable = 'docs/ffi/agreed-findings.md'; Prefix = 'A' },
-                @{ Deliverable = 'docs/design-patterns/agreed-findings.md'; Prefix = 'DP' },
-                @{ Deliverable = 'docs/concurrency/agreed-findings.md'; Prefix = 'T' },
-                @{ Deliverable = 'docs/testing/agreed-findings.md'; Prefix = 'Q' },
-                @{ Deliverable = 'docs/wire/agreed-findings.md'; Prefix = 'V' },
-                @{ Deliverable = 'docs/ci/agreed-findings.md'; Prefix = 'CI' })) {
+                @{ Deliverable = 'docs/audits/architecture/doc-code-audit.md'; Prefix = 'D' },
+                @{ Deliverable = 'docs/audits/architecture/agreed-findings.md'; Prefix = 'F' },
+                @{ Deliverable = 'docs/audits/security/agreed-findings.md'; Prefix = 'S' },
+                @{ Deliverable = 'docs/audits/workflow/agreed-findings.md'; Prefix = 'W' },
+                @{ Deliverable = 'docs/audits/memory/agreed-findings.md'; Prefix = 'M' },
+                @{ Deliverable = 'docs/audits/performance/agreed-findings.md'; Prefix = 'P' },
+                @{ Deliverable = 'docs/audits/compliance/agreed-findings.md'; Prefix = 'C' },
+                @{ Deliverable = 'docs/audits/ffi/agreed-findings.md'; Prefix = 'A' },
+                @{ Deliverable = 'docs/audits/design-patterns/agreed-findings.md'; Prefix = 'DP' },
+                @{ Deliverable = 'docs/audits/concurrency/agreed-findings.md'; Prefix = 'T' },
+                @{ Deliverable = 'docs/audits/testing/agreed-findings.md'; Prefix = 'Q' },
+                @{ Deliverable = 'docs/audits/wire/agreed-findings.md'; Prefix = 'V' },
+                @{ Deliverable = 'docs/audits/ci/agreed-findings.md'; Prefix = 'CI' })) {
             [pscustomobject]@{
                 Script         = 'scripts/check-audit-deliverable.ps1'
                 Args           = @('-Deliverable', $check.Deliverable, '-Prefix', $check.Prefix, '-BaselineRef', $MergeBase)
@@ -1057,7 +1057,7 @@ function Invoke-GateSelfTests {
             'docs/tracking/items.csv',
             'docs/tracking/README.md',
             'docs/developer/sidecar-guide.md',
-            'docs/design-patterns/agreed-findings.md',
+            'docs/audits/design-patterns/agreed-findings.md',
             'docs/adr/0016-performance-benchmarking.md',
             'scripts/gate.ps1',
             'README.md',
@@ -1320,7 +1320,7 @@ function Invoke-GateSelfTests {
     foreach ($docPath in @(
             'docs/queue-lanes.md',
             'docs/tracking/items.csv',
-            'docs/design-patterns/agreed-findings.md',
+            'docs/audits/design-patterns/agreed-findings.md',
             'docs/adr/0016-performance-benchmarking.md')) {
         if ((Test-RustSurfaceDoc $docPath) -or (-not (Test-DocsOnly -Paths @($docPath)))) {
             $rustReadClassificationOk = $false

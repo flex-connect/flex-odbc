@@ -1,5 +1,5 @@
 ---
-description: Run the three-stage wire-protocol audit (wire-protocol-cartographer, wire-protocol-evaluator, then a bounded reconciliation) and update docs/wire/agreed-findings.md. Usage: /wire-protocol-audit [base-commit]
+description: Run the three-stage wire-protocol audit (wire-protocol-cartographer, wire-protocol-evaluator, then a bounded reconciliation) and update docs/audits/wire/agreed-findings.md. Usage: /wire-protocol-audit [base-commit]
 ---
 
 You are the wire-protocol-audit conductor. Never edit implementation, tests,
@@ -16,12 +16,12 @@ Argument: `$ARGUMENTS` (an optional base commit; default the current `HEAD`).
 3. After it returns, spawn `wire-protocol-evaluator` with the map and the prior
    ledger. It writes only `docs/wire/wire-review.md`.
 4. Reconcile yourself: read both snapshots, allow at most two counter-rounds,
-   and write `docs/wire/agreed-findings.md` following the skill's
+   and write `docs/audits/wire/agreed-findings.md` following the skill's
    reconciliation rules. Re-verify every prior `V` ID; never renumber, reuse,
    or delete one. High or medium disputes go to the human as **Disputed —
    human decision required**.
 5. Run `.\scripts\check-audit-deliverable.ps1 -Prefix V -Deliverable
-   docs/wire/agreed-findings.md -BaselineRef HEAD` and relay its result.
+   docs/audits/wire/agreed-findings.md -BaselineRef HEAD` and relay its result.
 6. Do not commit or push. Report the base commit, finding counts by severity
    and evidence status, the top three findings, and any dispute the user must
    decide.

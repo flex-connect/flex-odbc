@@ -469,7 +469,7 @@ function Test-DocConsistency {
     }
 
     # Design-pattern findings DP8/DP9.
-    $findingsRel = 'docs/design-patterns/agreed-findings.md'
+    $findingsRel = 'docs/audits/design-patterns/agreed-findings.md'
     $findings = Read-RepoText -Root $Root -Relative $findingsRel
     if ($null -ne $findings) {
         foreach ($id in @('DP8', 'DP9')) {
@@ -647,7 +647,7 @@ function Invoke-SelfTest {
                 '',
                 'Run `git add --renormalize .claude` then `git checkout -- .claude` for the 18 files under `.claude/`.'
             ) -join "`n"
-            'docs/design-patterns/agreed-findings.md' = @(
+            'docs/audits/design-patterns/agreed-findings.md' = @(
                 '# Agreed findings',
                 '',
                 '### DP8 - Statement fetch domain',
@@ -849,17 +849,17 @@ function Invoke-SelfTest {
         Assert-Case 'adr0007-grill-absent' ($result.Code -eq 1 -and $result.Output -match 'must not be created') $result.Output
 
         $files = New-CleanFiles
-        $files['docs/design-patterns/agreed-findings.md'] = $files['docs/design-patterns/agreed-findings.md'].Replace('fixed (2026-12-20).', 'open (2026-12-20).')
+        $files['docs/audits/design-patterns/agreed-findings.md'] = $files['docs/audits/design-patterns/agreed-findings.md'].Replace('fixed (2026-12-20).', 'open (2026-12-20).')
         $result = Invoke-Check (New-CaseRepo $files)
         Assert-Case 'dp-status' ($result.Code -eq 1 -and $result.Output -match 'status still starts with `open`') $result.Output
 
         $files = New-CleanFiles
-        $files['docs/design-patterns/agreed-findings.md'] = $files['docs/design-patterns/agreed-findings.md'].Replace('| DP9 | connect | fixed |', '| DP9 | connect | open |')
+        $files['docs/audits/design-patterns/agreed-findings.md'] = $files['docs/audits/design-patterns/agreed-findings.md'].Replace('| DP9 | connect | fixed |', '| DP9 | connect | open |')
         $result = Invoke-Check (New-CaseRepo $files)
         Assert-Case 'dp-grok-row' ($result.Code -eq 1 -and $result.Output -match 'Grok-only findings DP9 row still says `open`') $result.Output
 
         $files = New-CleanFiles
-        $files['docs/design-patterns/agreed-findings.md'] = @(
+        $files['docs/audits/design-patterns/agreed-findings.md'] = @(
             '# Agreed findings',
             '',
             '### DP8 - Statement fetch domain',

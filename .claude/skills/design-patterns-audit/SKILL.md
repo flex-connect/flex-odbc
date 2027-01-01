@@ -1,6 +1,6 @@
 ---
 name: design-patterns-audit
-description: Run the three-stage module-level design-patterns audit; update docs/design-patterns/agreed-findings.md.
+description: Run the three-stage module-level design-patterns audit; update docs/audits/design-patterns/agreed-findings.md.
 ---
 
 # Design-patterns audit
@@ -44,7 +44,7 @@ adjudicated candidates belong in the review.
 > code, and write `docs/design-patterns/design-patterns-review.md`. Assign `DP`
 > IDs, severity, category, and one evidence status per finding. Cite exact
 > `file:line` and the metric. Also re-verify every prior finding in
-> `docs/design-patterns/agreed-findings.md` and report its current
+> `docs/audits/design-patterns/agreed-findings.md` and report its current
 > status in a "Prior findings" section; never drop or renumber an ID.
 
 It writes only `docs/design-patterns/design-patterns-review.md`. Do not let it
@@ -90,7 +90,7 @@ duplication across tiers and samples).
 
 `design-patterns-map.md` and `design-patterns-review.md` are git-ignored
 snapshots. The tracked deliverable is
-`docs/design-patterns/agreed-findings.md`; write it yourself (this
+`docs/audits/design-patterns/agreed-findings.md`; write it yourself (this
 is architect work, not an agent output).
 
 1. Send the evaluator's findings back to the cartographer for a counter-round:
@@ -108,7 +108,7 @@ is architect work, not an agent output).
 4. A low finding may be withdrawn only with new evidence, and the withdrawal is
    listed so a human can see it. Never move a disputed high or medium finding
    into the rejected section.
-5. Write `docs/design-patterns/agreed-findings.md` with:
+5. Write `docs/audits/design-patterns/agreed-findings.md` with:
    - header: date, `main` commit, inputs, and counts (`N carried open, N closed
      this run, N new, N disputed`);
    - **Accepted** table: `ID | Sev | Category | Evidence | one line | owning
@@ -124,7 +124,7 @@ is architect work, not an agent output).
    - **Rejected (non-actionable)** with the reason;
    - **Accepted by design (not findings)** for deliberate choices;
    - **Suggested order**, ranked by maintainability payoff versus risk.
-6. Commit `docs/design-patterns/agreed-findings.md` on the current
+6. Commit `docs/audits/design-patterns/agreed-findings.md` on the current
    audit branch, with a message naming the round and the finding range; do not
    push. When run through `scripts/audit.ps1`, leave the change uncommitted:
    the wrapper runs the guard first and commits it only when the guard passes.
@@ -134,7 +134,7 @@ is architect work, not an agent output).
 
 ## Cumulative deliverable (repeated and scheduled runs)
 
-`docs/design-patterns/agreed-findings.md` is an append-only ledger
+`docs/audits/design-patterns/agreed-findings.md` is an append-only ledger
 of `DP` findings. A repeated or scheduled run must merge, not replace.
 
 Before writing it:
@@ -155,7 +155,7 @@ Before writing it:
 
 If the existing deliverable cannot be parsed, stop and report; do not overwrite
 it. After the write, run
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/design-patterns/agreed-findings.md -Prefix DP -BaselineRef HEAD`;
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/design-patterns/agreed-findings.md -Prefix DP -BaselineRef HEAD`;
 it exits 1 listing every prior ID that disappeared. A repeated or scheduled
 run uses `.\scripts\audit.ps1 -Kind design-patterns`, which snapshots the
 deliverable, runs the audit, and restores the snapshot when the guard fails.
@@ -178,7 +178,7 @@ normal convention applies.
 - No agent may withdraw or reject a high or medium finding; only the user
   decides. The dispute is recorded in the deliverable and reminded to the user
   in the report. It never blocks the task or its queue lane.
-- Commit `docs/design-patterns/agreed-findings.md` at the end of the audit (Stage 3
+- Commit `docs/audits/design-patterns/agreed-findings.md` at the end of the audit (Stage 3
   step 6); never commit the two snapshots, and never push.
 - `.claude/` writes are guarded in queue tasks. If the audit needs an agent
   definition updated, record it in `docs/tracking/items/<YYYY-MM>/<id>.md` and leave the edit to an
