@@ -97,6 +97,28 @@ if (pushToMain) {
   );
 }
 
+// .worktrees/lane1 and .worktrees/lane2 belong to the runner (CLAUDE.md
+// Worktrees). Checked from any cwd, including another lane worktree using a
+// relative path such as ../lane1.
+const laneWorktreePath = /(?:^|[\\/\s'"`])lane[12](?=[\\/'"`\s]|$)/i;
+const deletionVerb =
+  /\b(?:rm|rmdir|rd|del|Remove-Item|ri)\b|Directory\]::Delete|Directory::Delete/i;
+for (const segment of command.split(/[|;&\n]/)) {
+  const worktreeRemove = segment.match(/\bgit\b[^|;&\n]*\bworktree\s+remove\b/i);
+  if (worktreeRemove && laneWorktreePath.test(segment)) {
+    fail(
+      'removing a lane worktree (.worktrees/lane1 or .worktrees/lane2) is forbidden; ' +
+        'lane worktrees belong to the runner.',
+    );
+  }
+  if (deletionVerb.test(segment) && laneWorktreePath.test(segment)) {
+    fail(
+      'deleting a lane worktree (.worktrees/lane1 or .worktrees/lane2) is forbidden; ' +
+        'lane worktrees belong to the runner.',
+    );
+  }
+}
+
 const inPrimary = gitIsDirectory && samePath(repoRoot, primaryRoot);
 const mentionsPrimary = command
   .toLowerCase()
