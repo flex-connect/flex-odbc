@@ -413,7 +413,7 @@ if ($SelfTest) {
     exit 0
 }
 
-$outcome = Invoke-TrackingPrLinkBackfill -RepoRoot $Root -Pr $Pr -PrJson $PrJson -FromQueue ([bool]$FromQueue) -DryRun ([bool]$DryRun) -QueuePath $QueuePath -Today $Today
+$outcome = Invoke-TrackingPrLinkBackfill -RepoRoot $Root -Pr $Pr -PrJson $PrJson -FromQueue:$FromQueue -DryRun:$DryRun -QueuePath $QueuePath -Today $Today
 if (-not $outcome.Ok) {
     Write-Host ("backfill-tracking-pr-links: error: {0}" -f $outcome.Detail) -ForegroundColor Red
     exit 1

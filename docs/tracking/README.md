@@ -35,13 +35,13 @@ month; the checker fails when they disagree.
 
 ```markdown
 ---
-id: DEF-2026-12-26-token-opt-compaction-window
+id: WFL101-token-opt-compaction-window
 kind: def
 state: deferred
 status_text: open
 title: compaction window 256000 -> 192000/160000 decision waits for a week of per-model usage data
 date: 2026-12-26
-track: tooling
+track: workflow
 order: 1
 priority: low
 effort: S
@@ -62,21 +62,40 @@ updated: 2026-12-27
 
 Fields:
 
-- `id` (required): stable, never reused. DEF ids are
-  `DEF-<YYYY-MM-DD>-<slug>`; grooming findings are `G<n>`, `G<n>-<m>`, or
-  `G<n>-X<m>`; other kinds use a short uppercase prefix. The file name is
-  `<id>.md`. The prefixes in use are `A` (FFI/ABI audit), `C` (compliance
-  audit), `CI` (CI audit), `DEF` (deferred item), `DOC` (docs campaign), `DP`
-  (design-patterns audit), `F` (architecture audit), `FL` (flaky test), `G`
-  (grooming), `M` (memory audit), `P` (performance audit), `Q` (test-quality
-  audit), `S` (security audit), `T` (concurrency audit), `V` (wire-protocol
-  audit), and `W` (workflow audit).
+- `id` (required): stable, never reused. Format `<CODE><NNN>-<slug>`: a
+  category code, a three-digit zero-padded number, and a lowercase kebab-case
+  slug. `DP` and `CI` are two-letter codes; the rest are three letters. The
+  file name is `<id>.md`.
+
+  | Category (`track`) | Code | Example |
+  |---|---|---|
+  | architecture | `ARC` | `ARC026-ansi-truncation-reencode` |
+  | docs | `DOC` | `DOC103-repository-folder-layout` |
+  | ci | `CI` | `CI001-ci-docs-only-rust-read` |
+  | compliance | `CMP` | `CMP015-ansi-column-dbcs-split` |
+  | concurrency | `CON` | `CON001-oauth-shared-flight-mutex-io` |
+  | design-patterns | `DP` | `DP001-cursor-restore-generation` |
+  | ffi | `FFI` | `FFI001-dm-proxy-catch-unwind` |
+  | memory | `MEM` | `MEM006-preconnect-attributes-growth` |
+  | performance | `PRF` | `PRF016-bound-fetch-diagsink-per-row` |
+  | security | `SEC` | `SEC001-dismissed-alert-classifier-gap` |
+  | testing | `TST` | `TST001-deadline-test-elapsed-bounds` |
+  | wire | `WIR` | `WIR001-apikey-location-reserved-field` |
+  | workflow | `WFL` | `WFL007-event-log-doc-producer-drift` |
+
+  The number is shared with the matching audit ledger (`docs/audits/`): a
+  ledger finding `ARC026` and a tracking item `ARC026-<slug>` are the same
+  finding. New items take the next unused number in their category. The old
+  `DEF-<date>-<slug>`, `G<n>`, `G<n>-<m>`, `G<n>-X<m>`, `FL<n>`, and short
+  audit prefixes were renamed in 2027-01; see
+  `docs/tracking/id-migration-2027-01.md`.
 - `kind` (required): `def`, `grooming`, `issue`, or the legacy `task` (kept for
   queue self-test fixtures; no current item uses it). `issue` is a tracked issue
   from any inlet (an accepted audit finding from a
   `docs/audits/*/agreed-findings.md` ledger, a GitHub issue, a scan finding, a grill
-  question, or an operator note); `grooming` is a Grok-review grooming finding
-  (`G<n>`, `G<n>-<m>`, or `G<n>-X<m>`).
+  question, or an operator note); `grooming` is a Grok-review grooming finding.
+  `kind` records provenance only; the id uses the item's category code like
+  every other item.
 - `state` (required): `open`, `pending`, `doing`, `deferred`, `blocked`,
   `disputed`, `accepted`, `resolved`, or `wontfix` (the checker accepts all
   nine; current items use `resolved`, `wontfix`, `deferred`, `doing`, and
@@ -87,9 +106,11 @@ Fields:
   `accepted` starts with `accepted`, and active states start with `open`.
   When omitted, the view uses `state`.
 - `title` (required): one line.
-- `date` (required): item date, `YYYY-MM-DD`; for a DEF it matches the id.
-- `track` (required): lowercase slug (`odbc`, `docs`, `tooling`, `security`,
-  `ci`, `performance`, `cross-cutting`, `wire`, ...).
+- `date` (required): item date, `YYYY-MM-DD`.
+- `track` (required): the item's category, one of the 13 codes in the table
+  above (`architecture`, `docs`, `ci`, `compliance`, `concurrency`,
+  `design-patterns`, `ffi`, `memory`, `performance`, `security`, `testing`,
+  `wire`, `workflow`).
 - `order` (optional): archive order within the date; lower sorts first.
 - `priority` (`high`/`medium`/`low`), `effort` (`S`/`M`/`L`), `rationale`,
   `evidence`, `action`: the verdict. Every non-terminal item must carry all
@@ -158,7 +179,8 @@ its link in the closed items it names. Never edit a generated view directly.
 
 `.\scripts\backlog-audit.ps1` (or the dashboard's **Groom** button) runs the
 deterministic scan, then the `backlog-audit` skill. The audit writes verdicts
-onto the items and adds grooming findings as `G<n>` items; it never edits code
+onto the items and adds grooming findings as items with `kind: grooming`,
+categorized and numbered like any other item; it never edits code
 and adds queue tasks only through `scripts/queue-control.ps1 -AddTask`. Its
 commit contains only the item store and the generated view.
 `scripts/check-tracking.ps1` enforces the store and view invariants in the
