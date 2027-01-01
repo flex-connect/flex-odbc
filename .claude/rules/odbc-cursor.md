@@ -14,16 +14,18 @@ paths:
 ## ODBC scrollable cursors and positioned updates
 
 - `SQLSetPos` is ANSI only (the reference defines no wide form) and operates
-  on the open static snapshot: `SQL_POSITION` is host-local, while
-  `SQL_REFRESH`, `SQL_UPDATE`, and `SQL_DELETE` send
+  on the open static snapshot: `SQL_POSITION` with `SQL_LOCK_NO_CHANGE` is
+  host-local, while `SQL_REFRESH`, `SQL_UPDATE`, `SQL_DELETE`, and a
+  lock-changing `SQL_POSITION` (`SQL_LOCK_EXCLUSIVE`/`SQL_LOCK_UNLOCK`) send
   `SetPosRequest { connection_id, statement_id, row_number (1-based absolute
   row), operation, lock_type, repeated SetPosValue { column, value } }` only
-  when the sidecar advertised `supports_set_pos`; `SQL_POSITION` never crosses
-  the wire. It is exported and reported by `SQLGetFunctions` regardless of the
-  capability. Validation order: an unexecuted statement is `HY010` and an
-  executed statement with no open cursor is `24000`; an unknown
-  `Operation`/`LockType` is `HY092`; `SQL_LOCK_EXCLUSIVE`/`SQL_LOCK_UNLOCK` are
-  `HYC00`; `SQL_ADD` is the bulk-add alias when effective bulk write capability
+  when the sidecar advertised `supports_set_pos`. It is exported and reported
+  by `SQLGetFunctions` regardless of the capability. Validation order: an
+  unexecuted statement is `HY010` and an executed statement with no open
+  cursor is `24000`; an unknown `Operation`/`LockType` is `HY092`;
+  `SQL_LOCK_EXCLUSIVE`/`SQL_LOCK_UNLOCK` are valid locks with
+  `supports_set_pos` and `HYC00` without it (an invalid lock value outside
+  0/1/2 is still `HY092`); `SQL_ADD` is the bulk-add alias when effective bulk write capability
   is present (rowset size `N`, `RowNumber = 0` inserts all elements,
   `RowNumber = n` inserts element `n`, `n = rowset_size + 1` is the extra
   element, `n > rowset_size + 1` is `HY107`, `LockType` must be
@@ -38,7 +40,15 @@ paths:
   rowset is `HY107`; a target row that was not fetched, was deleted, or lies
   past the snapshot is `HY109` and its status element becomes `SQL_ROW_ERROR`;
   UPDATE/DELETE at the effective `SQL_CONCUR_READ_ONLY` is `HY092`; and
-  REFRESH/UPDATE/DELETE without the capability is `HYC00`. The row-operation
+  REFRESH/UPDATE/DELETE without the capability is `HYC00`. A lock applies to
+  the targeted row after the operation: `SQL_LOCK_EXCLUSIVE` marks it locked,
+  `SQL_LOCK_UNLOCK` clears the lock, `SQL_LOCK_NO_CHANGE` leaves it unchanged,
+  and deleting a row clears its lock. A lock-only `SQL_POSITION` positions the
+  cursor and preserves row statuses; a deleted, out-of-range, or unfetched
+  target with a lock request is `HY109` before any request. `SQL_ADD` requires
+  `SQL_LOCK_NO_CHANGE`, so a non-NO_CHANGE lock on `SQL_ADD` is `HY092` (valid
+  lock, wrong operation); multirow `SQLSetPos` with a non-NO_CHANGE lock is
+  `HYC00`. The row-operation
   array `SQL_ATTR_ROW_OPERATION_PTR` applies only to multirow
   `SQL_UPDATE`/`SQL_DELETE` (`SQL_ROW_IGNORE` excludes an element; a null
   pointer or any other value proceeds; `REFRESH_ROWS` targets all `N`), rows
@@ -70,7 +80,12 @@ paths:
   `SQL_ROW_ERROR`); a REFRESH reply installs its one-row `Page` and makes it
   the current row, and UPDATE/DELETE reply `affected_rows = 1`. Every operation
   positions the cursor on `RowNumber` (ADR 0010 decision 13), and UPDATE
-  refreshes the buffered row from the updated rowset element. A
+  refreshes the buffered row from the updated rowset element. When the
+  updated row lies beyond the buffered page, the host follows up with a
+  `SQL_REFRESH` request for that row; its failure mapping is empty page
+  `HY000`, `NoData` `HY109`, error mapped through the reply SQLSTATE,
+  unexpected reply `HY000`, transport `08S01` with the sidecar shut down,
+  timeout `HYT00`, cursor closed `HY010`. A
   sidecar rejection is mapped through the reply, an unexpected reply is
   `HY000`, and a transport failure is `08S01` with the sidecar shut down.
 - `SQLBulkOperations` is ANSI only (no wide form): `SQL_ADD`,

@@ -139,6 +139,12 @@ paths:
   `HYC00`/`HY024`/`HY092`); a failed forward leaves the host unchanged, and
   only a successful `SQL_ATTR_LOGIN_TIMEOUT`/`SQL_ATTR_CONNECTION_TIMEOUT` set
   updates the deadline mirror the host's own requests use.
+  `SQL_AUTOCOMMIT_OFF` is refused locally with `HYC00` when the effective
+  session has a sidecar that did not advertise `supports_transactions` (bit
+  23), and a host-only config-failed DBC skips that gate and keeps its existing
+  `08S01`; a successful forwarded set updates the tri-state autocommit mirror
+  (`On`/`Off`/`Unknown`, default `On`), a rejection leaves it unchanged, and a
+  timeout/cancel/transport/malformed outcome sets it `Unknown` (ADR 0036).
   A forward rejection is mapped from the reply, a transport failure is `08S01`
   with the sidecar shut down, a missed deadline is `HYT01`, and an unexpected
   reply is `HY000`; an illegal value is `HY024`, and a null handle is

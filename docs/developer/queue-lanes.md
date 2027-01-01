@@ -767,7 +767,7 @@ does two things per pass:
   in that pass's line, recorded against that lane's cooldown, and retried on a
   later pass only after the cooldown. The proposer path uses the proposer brief
   `.claude/agents/queue-proposer.md` (the rename in
-  `docs/agent-changes/queue-proposer-agent.md` is applied) and fails before
+  `docs/archive/agent-changes/queue-proposer-agent.md` is applied) and fails before
   starting `claude -p` when the brief is missing.
 
 ### Proposals
@@ -1158,7 +1158,7 @@ terminal state (`green`, `failed`, `conflict`, `closed`, `merged`), `3` when
 the budget expires while checks are still pending, `1` when `gh` fails or its
 output cannot be parsed, and `2` for invalid arguments. Exit code `3` still
 prints the pending JSON line. `task-pr-watcher` has no shell
-(`docs/agent-changes/reviewer-readonly-hooks.md`, applied in PR #1191); the
+(`docs/archive/agent-changes/reviewer-readonly-hooks.md`, applied in PR #1191); the
 architect runs the helper once and passes its JSON to the watcher.
 
 ## G3-3 runner reliability
@@ -1183,7 +1183,7 @@ forces the full gate.
 
 The G3-3 investigation, the five reliability changes landed from it, and the
 remaining open items are in
-`docs/agent-changes/g3-3-runner-reliability-followup.md`.
+`docs/archive/agent-changes/g3-3-runner-reliability-followup.md`.
 
 ## Fixture freeze and reviewer tree check
 
@@ -1558,7 +1558,7 @@ the harness denies the write, and `Edit(**)` does not override it. Queue intake
 stamps `sensitive_deliverable` and is still blocked by the runner's pre-claim
 guard with an `operator block:`. The queue planner and proposer are told never
 to schedule a `.claude/` deliverable; if the change is required, it goes in
-the task's `notes` (or `docs/agent-changes/`) for the main session to apply.
+the task's `notes` for the main session to apply.
 
 An invalid or missing verdict is recorded as a `triage-invalid` progress event
 with detail `triage invalid: ...` and changes no status, so a bad response
@@ -1735,13 +1735,13 @@ commit that touches a frozen path must carry a `Fixture-Revision:` trailer or
 the architect resumes the tester and re-checkpoints `fixture-committed`.
 
 `.claude/agents/queue-proposer.md` (the rename in
-`docs/agent-changes/queue-proposer-agent.md`, applied 2026-12-24),
+`docs/archive/agent-changes/queue-proposer-agent.md`, applied 2026-12-24),
 `.claude/agents/task-architect.md`, and `.claude/commands/queue.md` are
 harness-guarded. The proposer file carries the lane and `touches` rules; the
 progress, lane/worktree, and `/queue next <lane>` edits in
-`docs/agent-changes/agent-progress-contract.md` (applied 2026-12-11) and the
+`docs/archive/agent-changes/agent-progress-contract.md` (applied 2026-12-11) and the
 checkpoint, `-AddTask`, and `-Unblock` retargeting in
-`docs/agent-changes/queue-checkpoint-command.md` (applied 2026-12-24) are in
+`docs/archive/agent-changes/queue-checkpoint-command.md` (applied 2026-12-24) are in
 `.claude/`. Only the remaining drafts are pending; a main session applies them
 under `.claude/`. The runner briefs and this file carry the contract until
 then.

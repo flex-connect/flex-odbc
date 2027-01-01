@@ -1,7 +1,7 @@
 # task-reviewer deferred-path wording — applyable proposal
 
 - Target: `.claude/agents/task-reviewer.md:46-47`
-- Status: open (operator-applied).
+- Status: superseded.
 - Contract: new deferrals are recorded in `docs/deferred/open.md`;
   `docs/deferred.md` is the index and the recording instructions
   (`docs/deferred.md:1-8`, `CLAUDE.md:102,143`).

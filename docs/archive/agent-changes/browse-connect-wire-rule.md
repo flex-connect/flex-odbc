@@ -2,8 +2,7 @@
 
 - Target: `.claude/rules/wire-protocol.md` — the envelope-entry list and one
   new capability bullet.
-- Status: proposal for the operator (the implementation lane cannot write
-  `.claude/`).
+- Status: applied.
 - Scope: Phase 6 `SQLBrowseConnect`/`SQLBrowseConnectW` (`sql-browse-connect`).
   No `PROTOCOL_VERSION` bump; the change is additive and capability-gated:
   `BrowseConnectRequest { connection_id = 1, in_connection_string = 2 }` and

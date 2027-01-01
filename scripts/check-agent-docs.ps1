@@ -8,16 +8,13 @@
 #   3. backticked repo-relative paths that exist;
 #   4. quoted CI job names that exist in .github/workflows/*.yml.
 #
-# Open drafts in docs/agent-changes/*.md older than -DraftMaxAgeDays (default
-# 14 days) print a warning; warnings print before findings and do not fail the
-# check. Oversized rule files (over 15 KB) and CLAUDE.md (over 12 KB) are
-# always findings.
+# Oversized rule files (over 15 KB) and CLAUDE.md (over 12 KB) are always
+# findings.
 #
 # Findings print as `path:line: message` and exit 1; a clean run prints a
 # one-line summary and exits 0. -SelfTest runs hermetic cases in a temp repo.
 param(
     [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
-    [int]$DraftMaxAgeDays = 14,
     [switch]$SelfTest
 )
 
@@ -25,28 +22,10 @@ $ErrorActionPreference = 'Stop'
 
 $script:ScriptParamCache = @{}
 $script:Findings = New-Object System.Collections.Generic.List[object]
-$script:Warnings = New-Object System.Collections.Generic.List[string]
-
-$PendingOperatorChanges = @(
-    @{ File = '.claude/agents/task-coder.md'; Token = '-Checkpoint'; Draft = 'docs/agent-changes/queue-checkpoint-command.md' },
-    @{ File = '.claude/agents/task-coder.md'; Token = '-Event'; Draft = 'docs/agent-changes/queue-checkpoint-command.md' },
-    @{ File = '.claude/agents/task-coder.md'; Token = '-Detail'; Draft = 'docs/agent-changes/queue-checkpoint-command.md' },
-    @{ File = '.claude/agents/architecture-evaluator.md'; Token = 'sdk/src/setup_engine/dialog.rs'; Draft = 'docs/agent-changes/architecture-evaluator-setup-path.md' },
-    @{ File = '.claude/agents/task-architect.md'; Token = 'test-harness/src/function_baseline_replay.rs'; Draft = 'docs/agent-changes/task-architect-replay-path.md' },
-    @{ File = '.claude/skills/odbc-test-author/SKILL.md'; Token = 'test-harness/src/function_baseline_replay.rs'; Draft = 'docs/agent-changes/task-architect-replay-path.md' },
-    @{ File = 'docs/developer/queue-lanes.md'; Token = '.claude/agents/queue-proposer.md'; Draft = 'docs/agent-changes/queue-proposer-agent.md' },
-    @{ File = 'docs/developer/queue-progress.md'; Token = '.claude/agents/queue-proposer.md'; Draft = 'docs/agent-changes/queue-proposer-agent.md' }
-)
 
 function Add-Finding {
-    param([string]$File, [int]$Line, [string]$Message, [string]$Token)
+    param([string]$File, [int]$Line, [string]$Message)
 
-    foreach ($entry in $PendingOperatorChanges) {
-        if ($entry.File -ne $File) { continue }
-        if ($entry.Token -eq $Token -and (Test-Path -LiteralPath (Join-Path $RepoRoot $entry.Draft))) {
-            return
-        }
-    }
     $script:Findings.Add([pscustomobject]@{ File = $File; Line = $Line; Message = $Message })
 }
 
@@ -190,7 +169,7 @@ function Test-Flag {
     $info = Get-ScriptParameters -ScriptPath (Join-Path $RepoRoot $Script)
     $name = $Flag.Substring(1)
     if ($info.Params.Contains($name)) { return }
-    Add-Finding -File $File -Line $Line -Message ("unknown parameter {0} for {1}" -f $Flag, $Script) -Token $Flag
+    Add-Finding -File $File -Line $Line -Message ("unknown parameter {0} for {1}" -f $Flag, $Script)
 }
 
 function Test-BacktickedPath {
@@ -235,7 +214,7 @@ function Test-BacktickedPath {
     if (-not $hasShape) { return }
 
     if (-not (Test-Path -LiteralPath (Join-Path $RepoRoot $normalized))) {
-        Add-Finding -File $File -Line $Line -Message ("path not found: {0}" -f $normalized) -Token $normalized
+        Add-Finding -File $File -Line $Line -Message ("path not found: {0}" -f $normalized)
     }
 }
 
@@ -245,55 +224,6 @@ function Invoke-Scan {
     $scanFiles = Get-ScanFiles -Root $Root
     $workflowJobs = Get-WorkflowJobNames -Root $Root
 
-    # Open drafts in docs/agent-changes/: warn when one sits longer than
-    # -DraftMaxAgeDays. A Status line naming open/proposed/proposal is open;
-    # applied/superseded (without an open word) is closed. With no Status line
-    # a draft is open unless its first line mentions superseded.
-    $draftDir = Join-Path $Root 'docs/agent-changes'
-    if (Test-Path -LiteralPath $draftDir -PathType Container) {
-        foreach ($item in Get-ChildItem -LiteralPath $draftDir -File -Filter '*.md') {
-            $draftLines = @(Get-Content -LiteralPath $item.FullName -TotalCount 15)
-            $statusText = $null
-            foreach ($draftLine in $draftLines) {
-                if ($draftLine -match '^\s*(?:[-*]\s*)?(?:\*\*)?Status(?:\*\*)?\s*:\s*(.*)$') {
-                    $statusText = $Matches[1]
-                    break
-                }
-            }
-            $isOpen = $true
-            if ($null -ne $statusText) {
-                if ($statusText -match '(?i)\b(open|proposed|proposal)\b') {
-                    $isOpen = $true
-                } elseif ($statusText -match '(?i)\b(applied|superseded)\b') {
-                    $isOpen = $false
-                }
-            } else {
-                $firstLine = if ($draftLines.Count -gt 0) { $draftLines[0] } else { '' }
-                if ($firstLine -match '(?i)superseded') { $isOpen = $false }
-            }
-            if (-not $isOpen) { continue }
-
-            $relative = 'docs/agent-changes/' + $item.Name
-            $createdUtc = $null
-            try {
-                $epochs = @(& git -C $Root log --diff-filter=A --format=%ct -- $relative 2>$null)
-                $validEpochs = @($epochs | ForEach-Object { $_.ToString().Trim() } | Where-Object { $_ -match '^\d+$' })
-                if ($validEpochs.Count -gt 0) {
-                    $oldestEpoch = ($validEpochs | ForEach-Object { [int64]$_ } | Measure-Object -Minimum).Minimum
-                    $createdUtc = [DateTimeOffset]::FromUnixTimeSeconds([int64]$oldestEpoch).UtcDateTime
-                }
-            } catch {
-                $createdUtc = $null
-            }
-            if ($null -eq $createdUtc) {
-                $createdUtc = $item.LastWriteTimeUtc
-            }
-            $age = [int][Math]::Floor(([DateTime]::UtcNow - $createdUtc).TotalDays)
-            if ($age -gt $DraftMaxAgeDays) {
-                $script:Warnings.Add(("{0}:1: warning: open draft is {1} days old (threshold {2} days)" -f $relative, $age, $DraftMaxAgeDays))
-            }
-        }
-    }
     foreach ($relative in $scanFiles) {
         $fullPath = Join-Path $Root $relative
         $lines = @(Get-Content -LiteralPath $fullPath)
@@ -325,7 +255,7 @@ function Invoke-Scan {
                     $normalized = $normalized.Substring(2)
                 }
                 if (-not (Test-Path -LiteralPath (Join-Path $Root $normalized) -PathType Leaf)) {
-                    Add-Finding -File $relative -Line $lineNumber -Message ("script not found: {0}" -f $normalized) -Token $normalized
+                    Add-Finding -File $relative -Line $lineNumber -Message ("script not found: {0}" -f $normalized)
                     continue
                 }
 
@@ -388,7 +318,7 @@ function Invoke-Scan {
             foreach ($jobMatch in [regex]::Matches($line, '`([^`]+)`\s+jobs?\b')) {
                 $name = $jobMatch.Groups[1].Value
                 if (-not $workflowJobs.Contains($name)) {
-                    Add-Finding -File $relative -Line $lineNumber -Message ("unknown CI job: {0}" -f $name) -Token $name
+                    Add-Finding -File $relative -Line $lineNumber -Message ("unknown CI job: {0}" -f $name)
                 }
             }
         }
@@ -399,7 +329,7 @@ function Invoke-Scan {
     if (Test-Path -LiteralPath $claudePath -PathType Leaf) {
         $claudeBytes = (Get-Item -LiteralPath $claudePath).Length
         if ($claudeBytes -gt 12288) {
-            Add-Finding -File 'CLAUDE.md' -Line 1 -Message ("{0} bytes exceeds the 12 KB budget (12288 bytes)" -f $claudeBytes) -Token ''
+            Add-Finding -File 'CLAUDE.md' -Line 1 -Message ("{0} bytes exceeds the 12 KB budget (12288 bytes)" -f $claudeBytes)
         }
     }
     $rulesDir = Join-Path $Root '.claude/rules'
@@ -408,7 +338,7 @@ function Invoke-Scan {
             $ruleBytes = (Get-Item -LiteralPath $item.FullName).Length
             if ($ruleBytes -le 15360) { continue }
             $relative = '.claude/rules/' + $item.Name
-            Add-Finding -File $relative -Line 1 -Message ("{0} bytes exceeds the 15 KB rule-file budget (15360 bytes)" -f $ruleBytes) -Token ''
+            Add-Finding -File $relative -Line 1 -Message ("{0} bytes exceeds the 15 KB rule-file budget (15360 bytes)" -f $ruleBytes)
         }
     }
     return $scanFiles.Count
@@ -418,7 +348,6 @@ function Invoke-SelfTest {
     $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-agent-docs-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $tempRoot | Out-Null
     $pwshPath = (Get-Process -Id $PID).Path
-    $failed = 0
 
     function New-CaseRepo {
         param([hashtable]$Files)
@@ -435,26 +364,10 @@ function Invoke-SelfTest {
     }
 
     function Invoke-Check {
-        param([string]$Dir, [string[]]$Extra = @())
-        $invokeArgs = @('-NoProfile', '-NonInteractive', '-File', $PSCommandPath, '-RepoRoot', $Dir) + $Extra
+        param([string]$Dir)
+        $invokeArgs = @('-NoProfile', '-NonInteractive', '-File', $PSCommandPath, '-RepoRoot', $Dir)
         $output = & $pwshPath @invokeArgs 2>&1 | Out-String
         return [pscustomobject]@{ Code = $LASTEXITCODE; Output = $output }
-    }
-
-    function Add-CaseCommit {
-        param([string]$Dir, [int]$DaysAgo = 0, [string]$Message = 'case')
-        $stamp = [DateTimeOffset]::UtcNow.AddDays(-$DaysAgo).ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
-        $savedAuthor = $env:GIT_AUTHOR_DATE
-        $savedCommitter = $env:GIT_COMMITTER_DATE
-        try {
-            $env:GIT_AUTHOR_DATE = $stamp
-            $env:GIT_COMMITTER_DATE = $stamp
-            & git -C $Dir add -A 2>$null | Out-Null
-            & git -C $Dir -c user.name=selftest -c user.email=selftest@example.invalid commit -q -m $Message 2>$null | Out-Null
-        } finally {
-            $env:GIT_AUTHOR_DATE = $savedAuthor
-            $env:GIT_COMMITTER_DATE = $savedCommitter
-        }
     }
 
     function Write-ExactFile {
@@ -489,11 +402,6 @@ param(
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [switch]$Flag
-)
-'@
-    $plainRunner = @'
-param(
-    [switch]$Status
 )
 '@
 
@@ -603,32 +511,6 @@ The `unit_tests` job runs.
         $result = Invoke-Check $dir
         Assert-Case 'codeql-job' ($result.Code -eq 0) $result.Output
 
-        # allowlisted finding with draft present
-        $dir = New-CaseRepo @{
-            '.claude/agents/task-coder.md' = 'Run `.\scripts\queue-runner.ps1 -Checkpoint <task-id>`.'
-            'scripts/queue-runner.ps1' = $plainRunner
-            'docs/agent-changes/queue-checkpoint-command.md' = 'draft'
-        }
-        $result = Invoke-Check $dir
-        Assert-Case 'allowlisted-draft-present' ($result.Code -eq 0) $result.Output
-
-        # allowlisted finding with draft missing
-        $dir = New-CaseRepo @{
-            '.claude/agents/task-coder.md' = 'Run `.\scripts\queue-runner.ps1 -Checkpoint <task-id>`.'
-            'scripts/queue-runner.ps1' = $plainRunner
-        }
-        $result = Invoke-Check $dir
-        Assert-Case 'allowlisted-draft-missing' ($result.Code -eq 1 -and $result.Output -match 'unknown parameter -Checkpoint for scripts/queue-runner\.ps1') $result.Output
-
-        # allowlist suppresses only the matching token, not other flags on the line
-        $dir = New-CaseRepo @{
-            '.claude/agents/task-coder.md' = 'Run `.\scripts\queue-runner.ps1 -Checkpoint <task-id> -Bogus`.'
-            'scripts/queue-runner.ps1' = $plainRunner
-            'docs/agent-changes/queue-checkpoint-command.md' = 'draft'
-        }
-        $result = Invoke-Check $dir
-        Assert-Case 'allowlist-strict-token' ($result.Code -eq 1 -and $result.Output -match 'unknown parameter -Bogus for scripts/queue-runner\.ps1' -and $result.Output -notmatch '-Checkpoint') $result.Output
-
         # non-candidate relative fragment
         $dir = New-CaseRepo @{ 'CLAUDE.md' = 'See `convert/parameter.rs`.' }
         $result = Invoke-Check $dir
@@ -674,64 +556,6 @@ The `unit_tests` job runs.
         $result = Invoke-Check $dir
         Assert-Case 'flag-in-later-span' ($result.Code -eq 0) $result.Output
 
-        # open draft committed 30 days ago warns (default threshold 14 days)
-        $dir = New-CaseRepo @{
-            'docs/agent-changes/old.md' = "# Draft`n`n- Status: open (operator-applied).`n"
-        }
-        Add-CaseCommit $dir 30
-        $result = Invoke-Check $dir
-        Assert-Case 'draft-age-warn' ($result.Code -eq 0 -and $result.Output -match 'docs/agent-changes/old\.md:1: warning: open draft is \d+ days old \(threshold 14 days\)') $result.Output
-
-        # open draft committed 1 day ago does not warn
-        $dir = New-CaseRepo @{
-            'docs/agent-changes/fresh.md' = "# Draft`n`n- Status: open.`n"
-        }
-        Add-CaseCommit $dir 1
-        $result = Invoke-Check $dir
-        Assert-Case 'draft-age-fresh' ($result.Code -eq 0 -and $result.Output -notmatch 'warning:') $result.Output
-
-        # applied draft committed 30 days ago does not warn
-        $dir = New-CaseRepo @{
-            'docs/agent-changes/applied.md' = "# Draft`n`n- Status: applied 2026-12-01 by operator.`n"
-        }
-        Add-CaseCommit $dir 30
-        $result = Invoke-Check $dir
-        Assert-Case 'draft-age-applied' ($result.Code -eq 0 -and $result.Output -notmatch 'warning:') $result.Output
-
-        # superseded draft with no status line committed 30 days ago does not warn
-        $dir = New-CaseRepo @{
-            'docs/agent-changes/superseded.md' = "# Superseded`n`nBody.`n"
-        }
-        Add-CaseCommit $dir 30
-        $result = Invoke-Check $dir
-        Assert-Case 'draft-age-superseded' ($result.Code -eq 0 -and $result.Output -notmatch 'warning:') $result.Output
-
-        # draft with no status line and no superseded heading is open and warns
-        $dir = New-CaseRepo @{
-            'docs/agent-changes/no-status.md' = "# Operator-applied update`n`nBody.`n"
-        }
-        Add-CaseCommit $dir 30
-        $result = Invoke-Check $dir
-        Assert-Case 'draft-age-no-status' ($result.Code -eq 0 -and $result.Output -match 'docs/agent-changes/no-status\.md:1: warning: open draft is \d+ days old \(threshold 14 days\)') $result.Output
-
-        # proposed and proposal statuses are open and warn
-        $dir = New-CaseRepo @{
-            'docs/agent-changes/proposed.md' = "# Draft`n`n- Status: proposed 2026-12-21 by reviewer.`n"
-            'docs/agent-changes/proposal.md' = "# Draft`n`n- Status: proposal for the operator.`n"
-        }
-        Add-CaseCommit $dir 30
-        $result = Invoke-Check $dir
-        Assert-Case 'draft-age-proposed' ($result.Code -eq 0 -and $result.Output -match 'docs/agent-changes/proposed\.md:1: warning: open draft is \d+ days old \(threshold 14 days\)' -and $result.Output -match 'docs/agent-changes/proposal\.md:1: warning: open draft is \d+ days old \(threshold 14 days\)') $result.Output
-
-        # threshold is configurable via -DraftMaxAgeDays
-        $dir = New-CaseRepo @{
-            'docs/agent-changes/old.md' = "# Draft`n`n- Status: open.`n"
-        }
-        Add-CaseCommit $dir 5
-        $low = Invoke-Check $dir -Extra @('-DraftMaxAgeDays', '3')
-        $high = Invoke-Check $dir -Extra @('-DraftMaxAgeDays', '10')
-        Assert-Case 'draft-age-threshold' ($low.Code -eq 0 -and $low.Output -match 'docs/agent-changes/old\.md:1: warning: open draft is \d+ days old \(threshold 3 days\)' -and $high.Code -eq 0 -and $high.Output -notmatch 'warning:') ($low.Output + $high.Output)
-
         # .claude/commands/**/*.md is scanned
         $dir = New-CaseRepo @{ '.claude/commands/foo.md' = 'Run `.\scripts\missing.ps1`.' }
         $result = Invoke-Check $dir
@@ -768,29 +592,20 @@ The `unit_tests` job runs.
         $dir = New-CaseRepo @{}
         Write-ExactFile $dir '.claude/rules/big.md' 15360
         $result = Invoke-Check $dir
-        Assert-Case 'rule-15360' ($result.Code -eq 0 -and $result.Output -notmatch 'warning:') $result.Output
+        Assert-Case 'rule-15360' ($result.Code -eq 0) $result.Output
 
         # size budget: an oversized rule file fails even while odbc-behavior.md exists
         $dir = New-CaseRepo @{}
         Write-ExactFile $dir '.claude/rules/odbc-behavior.md' 100
         Write-ExactFile $dir '.claude/rules/big.md' 15361
         $result = Invoke-Check $dir
-        Assert-Case 'rule-15361-with-old-file' ($result.Code -eq 1 -and $result.Output -match '\.claude/rules/big\.md:1: 15361 bytes exceeds the 15 KB rule-file budget \(15360 bytes\)' -and $result.Output -notmatch 'warning:') $result.Output
+        Assert-Case 'rule-15361-with-old-file' ($result.Code -eq 1 -and $result.Output -match '\.claude/rules/big\.md:1: 15361 bytes exceeds the 15 KB rule-file budget \(15360 bytes\)') $result.Output
 
         # size budget: rule file at 15,361 bytes fails once the split is applied
         $dir = New-CaseRepo @{}
         Write-ExactFile $dir '.claude/rules/big.md' 15361
         $result = Invoke-Check $dir
-        Assert-Case 'rule-15361-split' ($result.Code -eq 1 -and $result.Output -match '\.claude/rules/big\.md:1: 15361 bytes exceeds the 15 KB rule-file budget \(15360 bytes\)' -and $result.Output -notmatch 'warning:') $result.Output
-
-        # size budget: a draft warning and a normal finding both print, warning first
-        $dir = New-CaseRepo @{
-            'docs/agent-changes/old.md' = "# Draft`n`n- Status: open.`n"
-        }
-        Write-ExactFile $dir 'CLAUDE.md' 12289
-        Add-CaseCommit $dir 30
-        $result = Invoke-Check $dir
-        Assert-Case 'warning-plus-finding' ($result.Code -eq 1 -and $result.Output -match 'docs/agent-changes/old\.md:1: warning: open draft is \d+ days old \(threshold 14 days\)' -and $result.Output -match 'CLAUDE\.md:1: 12289 bytes exceeds the 12 KB budget \(12288 bytes\)' -and $result.Output.IndexOf('warning:') -lt $result.Output.IndexOf('CLAUDE.md:1:')) $result.Output
+        Assert-Case 'rule-15361-split' ($result.Code -eq 1 -and $result.Output -match '\.claude/rules/big\.md:1: 15361 bytes exceeds the 15 KB rule-file budget \(15360 bytes\)') $result.Output
     } finally {
         Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -809,10 +624,6 @@ if ($SelfTest) {
 
 $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 $fileCount = Invoke-Scan -Root $RepoRoot
-$warnings = @($script:Warnings | Sort-Object -Unique)
-foreach ($warning in $warnings) {
-    Write-Output $warning
-}
 $unique = @($script:Findings | Sort-Object File, Line, Message -Unique)
 if ($unique.Count -gt 0) {
     foreach ($finding in $unique) {
@@ -820,9 +631,5 @@ if ($unique.Count -gt 0) {
     }
     exit 1
 }
-if ($warnings.Count -gt 0) {
-    Write-Host ("agent docs check passed ({0} files, {1} warnings)" -f $fileCount, $warnings.Count) -ForegroundColor Green
-} else {
-    Write-Host ("agent docs check passed ({0} files)" -f $fileCount) -ForegroundColor Green
-}
+Write-Host ("agent docs check passed ({0} files)" -f $fileCount) -ForegroundColor Green
 exit 0

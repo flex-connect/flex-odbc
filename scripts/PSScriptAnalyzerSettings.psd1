@@ -37,9 +37,8 @@
         # interactive confirmation without SupportsShouldProcess; the script is
         # outside this task's touches and the behavior is intentional.
         'PSShouldProcess',
-        # PSUseDeclaredVarsMoreThanAssignments: check-agent-docs.ps1's
-        # self-test initializes a `$failed` counter it never reads; the script
-        # is outside this task's touches and the finding is pre-existing.
+        # PSUseDeclaredVarsMoreThanAssignments: kept for pre-existing
+        # self-test counters in scripts outside this task's touches.
         'PSUseDeclaredVarsMoreThanAssignments'
     )
 }

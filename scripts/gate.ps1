@@ -977,7 +977,7 @@ function Invoke-GateSelfTests {
     Assert-Gate 'docs-only-empty' (-not (Test-DocsOnly -Paths @())) 'an empty path list is not docs-only'
     Assert-Gate 'docs-only-tracking-csv' (Test-DocsOnly -Paths @('docs/tracking/items.csv')) 'the tracking view is not Rust-read and is docs-only'
     Assert-Gate 'docs-only-tracking-readme' (Test-DocsOnly -Paths @('docs/tracking/README.md')) 'the tracking README is not Rust-read and is docs-only'
-    Assert-Gate 'docs-only-gitattributes-draft' (Test-DocsOnly -Paths @('docs/agent-changes/gitattributes-agent-dir-normalize.md')) 'the gitattributes draft is no longer Rust-read and is docs-only'
+    Assert-Gate 'docs-only-gitattributes-draft' (Test-DocsOnly -Paths @('docs/archive/agent-changes/gitattributes-agent-dir-normalize.md')) 'the gitattributes draft is no longer Rust-read and is docs-only'
     Assert-Gate 'docs-only-agents' (Test-DocsOnly -Paths @('AGENTS.md')) 'AGENTS.md is no longer read by Rust tests and is docs-only'
     Assert-Gate 'docs-only-contributing' (Test-DocsOnly -Paths @('CONTRIBUTING.md')) 'CONTRIBUTING.md is no longer read by Rust tests and is docs-only'
 

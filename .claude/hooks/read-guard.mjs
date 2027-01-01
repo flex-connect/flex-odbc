@@ -18,6 +18,7 @@ const MAX_LINES = 400;
 const DENY = [
   '/docs/archive/deferred/',
   '/docs/archive/roadmap.md',
+  '/docs/archive/agent-changes/',
   '/docs/audits/',
   '/docs/tracking/items.csv',
   '/test-data/expected/',

@@ -64,5 +64,11 @@ paths:
   and fetch/execute/page replacement reset the read. A consumed column —
   including a NULL cell — answers `SQL_NO_DATA` for every target. `SQLGetData`
   still reads a cell for a column that is also bound (the captured
-  bound-column `07009` is Driver-Manager-only). There is no `SQLGetDataW`;
+  bound-column `07009` is Driver-Manager-only). During a streamed-output phase,
+  `SQLGetData` reads the current streamed parameter by its 1-based ordinal with
+  the same matrix and read-state rules: `SQL_APD_TYPE` resolves the binding's C
+  type, `SQL_ARD_TYPE` and unknown targets are `HY003`, before the token is
+  `HY010`, a wrong ordinal is `07009`, a consumed parameter is `SQL_NO_DATA`, a
+  null target is `HY009`, and an explicit NULL cell reports `SQL_NULL_DATA`.
+  There is no `SQLGetDataW`;
   `SQL_C_WCHAR` is the wide result target.

@@ -587,7 +587,7 @@ and reports `HYC00` for another source family. The code, the phase-2
 canonical images. The D56 finding (2026-12-14 doc-audit round 4) is
 resolved; its fix removed the "deferred" wording but left this clause. The
 `7-rules-doc-sweep` task is merged (PR #502) and its proposal
-`docs/agent-changes/rules-doc-sweep.md` already replaces both clauses; only the
+`docs/archive/agent-changes/rules-doc-sweep.md` already replaces both clauses; only the
 apply to `.claude/rules/odbc-behavior.md` remains. This audit may not edit
 `.claude/`, so it reports a proposed `docs/tracking/items/<YYYY-MM>/<id>.md` entry rather than
 editing the rules.

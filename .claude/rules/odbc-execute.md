@@ -99,10 +99,14 @@ paths:
   again and stays `SQL_NO_DATA`). After a zero-row intermediate searched DML,
   `SQLRowCount` is the reference's `SQL_NO_DATA` (the captured
   `SQL_SUCCESS`/0 is a documented deviation). `SQLCloseCursor` and
-  `SQLFreeStmt(SQL_CLOSE)` discard the remaining sets through `free_cursor`. A
-  sidecar rejection is mapped through the reply, an unexpected reply is
-  `HY000`, and a transport failure is `08S01` with the sidecar shut down; a
-  stale or disconnected handle is `SQL_INVALID_HANDLE`.
+  `SQLFreeStmt(SQL_CLOSE)` discard the remaining sets through `free_cursor`.
+  With streamed outputs, a pending phase becomes active after the batch drains
+  and returns `SQL_PARAM_DATA_AVAILABLE`; during an active streamed phase
+  `SQLMoreResults` advances parameter-array sets host-locally, discards the
+  remaining streamed outputs at the end, and reports `SQL_NO_DATA`. A sidecar
+  rejection is mapped through the reply, an unexpected reply is `HY000`, and a
+  transport failure is `08S01` with the sidecar shut down; a stale or
+  disconnected handle is `SQL_INVALID_HANDLE`.
 - `SQLFreeStmt` validates the handle and connection state like `SQLExecDirect`
   (a stale handle or a disconnected connection is `SQL_INVALID_HANDLE`).
   `SQL_CLOSE` discards the buffered cursor so the next `SQLFetch` is `HY010`
@@ -110,9 +114,13 @@ paths:
   release the sidecar state first, while the no-cursor path sends nothing;
   closing an executed prepared statement
   returns it to the prepared state with its query and IRD restored, while a
-  directly executed statement becomes idle. `SQL_UNBIND` succeeds with nothing
-  bound; `SQL_RESET_PARAMS` clears every APD parameter binding and resets the
-  APD's `SQL_DESC_COUNT` to 0; an unknown option is `SQL_ERROR`/`HY092`.
+  directly executed statement becomes idle. During a streamed-output phase
+  `SQL_CLOSE`, `SQL_DROP`, and `SQL_UNBIND` are allowed: `SQL_CLOSE` and
+  `SQL_DROP` discard pending outputs (`SQL_CLOSE` still succeeds), `SQL_UNBIND`
+  leaves the phase active, and `SQL_RESET_PARAMS` is `HY010`. `SQL_UNBIND`
+  succeeds with nothing bound; `SQL_RESET_PARAMS` clears every APD parameter
+  binding and resets the APD's `SQL_DESC_COUNT` to 0; an unknown option is
+  `SQL_ERROR`/`HY092`.
   `SQL_DROP`
   sends the best-effort `free_stmt` notification and frees the local handle, so
   later calls are `SQL_INVALID_HANDLE`.
@@ -124,7 +132,9 @@ paths:
   sidecar shut down, and a missed query deadline is `HYT00`. With no cursor
   open it sends nothing and is `SQL_ERROR`/`24000` (unlike
   `SQLFreeStmt(SQL_CLOSE)`,
-  which succeeds), including in the prepared state; a stale handle or a
+  which succeeds), including in the prepared state; during a streamed-output
+  phase it is allowed and discards pending outputs, returning its normal code
+  (`SQL_SUCCESS` with an open cursor, otherwise `24000`); a stale handle or a
   disconnected connection is `SQL_INVALID_HANDLE`. Closing an executed prepared
   statement's cursor restores the prepared query and IRD, so a later
   `SQLExecute` re-runs it; a directly executed statement returns to idle and
@@ -134,7 +144,8 @@ paths:
   error are ignored for the return code, but a failed notice records `08S01` on
   the environment handle (and logs to stderr). A statement in `SQL_NEED_DATA`
   is `SQL_ERROR`/`HY010` and stays valid so the sequence can continue or be
-  cancelled.
+  cancelled; during a streamed-output phase the free is allowed and discards
+  pending outputs.
 - `SQLNumParams` is host-local and sends nothing to the sidecar. It is
   `SQL_ERROR`/`HY010` before a successful prepare; afterwards it reports the
   number of `?` markers in the prepared text, counted by

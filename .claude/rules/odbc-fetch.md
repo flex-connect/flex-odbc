@@ -44,8 +44,15 @@ paths:
   `SQL_FETCH_RESUME`, and any other non-NEXT orientation on a forward-only or
   non-scrollable cursor are `HY106`; an executed statement with no result set
   is `24000`; an overlap with the start of the result is `01S06`; `SQL_NO_DATA`
-  writes rows-fetched 0 and leaves the row statuses untouched. Bound-row and
-  transport SQLSTATEs are `SQLFetch`'s.
+  writes rows-fetched 0 and leaves the row statuses untouched. A static fetch
+  reports the cursor's own positioned changes: `SQL_ROW_UPDATED` for a row
+  updated by this cursor (current cells written into the bound buffers),
+  `SQL_ROW_DELETED` for a row deleted by this cursor (data buffers untouched,
+  `SQLGetData` on the row is `HY109`, counted as fetched). A conversion warning
+  or error keeps `SQL_SUCCESS_WITH_INFO`/`SQL_ERROR` precedence. `SQL_ROW_ADDED`
+  remains call-status only because inserted rows do not join the snapshot
+  (ADR 0040). A refresh or delete overrides a redisplayed stale update status.
+  Bound-row and transport SQLSTATEs are `SQLFetch`'s.
 - `SQLExtendedFetch` is the ODBC 2.x rowset entrypoint over the same
   positioning engine (ADR 0010 decision 7). `SQL_ROWSET_SIZE` and
   `SQL_ATTR_ROW_ARRAY_SIZE` both set the rowset size; the call's `RowCountPtr`
@@ -66,8 +73,12 @@ paths:
   handle or disconnected connection is `SQL_INVALID_HANDLE`. Closing with no
   open cursor has no effect on the count: `SQLFreeStmt(SQL_CLOSE)` succeeds and
   preserves a prepared count, while `SQLCloseCursor` reports `24000`. A null
-  `ColumnCountPtr` is not dereferenced (the captured behavior is
-  undefined/reference-only).
+  `ColumnCountPtr` is `SQL_ERROR`/`HY009` on direct FFI (the general ODBC
+  null-output rule; the reference is silent and lists no `HY009`), checked
+  after the state check so a never-executed statement with a null pointer is
+  `HY010`; the Driver Manager/SQL Server capture returns `SQL_SUCCESS` with no
+  write and stays a documented deviation (`num_result_cols_null_output`,
+  flex/dm).
 - `SQLDescribeCol` is host-local and reads the statement's IRD record; it sends
   nothing to the sidecar. It maps `name`/`type_code`/`column_size`/
   `decimal_digits`/`nullability` to `ColumnName`/`NameLengthPtr`, `DataTypePtr`,

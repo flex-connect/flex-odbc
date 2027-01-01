@@ -583,10 +583,10 @@ temp-file-plus-move keeps each read valid while the architect writes.
 `.claude/agents/task-coder.md`, and `.claude/commands/queue.md` are
 harness-guarded, so the runner brief in `scripts/queue-runner.ps1` and the
 coder brief in `docs/developer/agent-briefs.md` carry the instruction to the agents, and this
-file is the contract. `docs/agent-changes/agent-progress-contract.md` records
+file is the contract. `docs/archive/agent-changes/agent-progress-contract.md` records
 the 2026-12-11 change (the progress checkpoint, the coder sub-stage events, the
 lane/worktree rules, and the `/queue next <lane>` invocation);
-`docs/agent-changes/queue-checkpoint-command.md` supersedes its command-name
+`docs/archive/agent-changes/queue-checkpoint-command.md` supersedes its command-name
 sections and holds the checkpoint, `-AddTask`, and `-Unblock` retargeting; it
-and `docs/agent-changes/queue-proposer-agent.md` (the proposer rename) were
+and `docs/archive/agent-changes/queue-proposer-agent.md` (the proposer rename) were
 applied under `.claude/` on 2026-12-24.

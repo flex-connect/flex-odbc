@@ -3,8 +3,7 @@
 - Target: `.claude/rules/odbc-execute.md` — the `SQLExecDirect` and
   `SQLExecute` bullets; `.claude/rules/wire-protocol.md` — the parameter
   sentence in the envelope bullet.
-- Status: proposal for the operator (the implementation lane cannot write
-  `.claude/`).
+- Status: applied.
 - Scope: task `sqlprepare-deferred-closeout`
   (`DEF-2026-12-02-parameter-markers-are-captured-bind-exec`): the host now
   enforces the reference's fewer-bound-than-markers `07002` locally before any
