@@ -775,9 +775,25 @@ function Invoke-SelfTest {
         Assert-Case 'contributing-cargo' ($result.Code -eq 1 -and $result.Output -match 'must not use the bash-style') $result.Output
 
         $files = New-CleanFiles
+        $files['CONTRIBUTING.md'] = "Use PowerShell 7 and open a pull request."
+        $result = Invoke-Check (New-CaseRepo $files)
+        Assert-Case 'contributing-missing' ($result.Code -eq 1 -and
+            $result.Output -match 'CONTRIBUTING\.md:1: CONTRIBUTING\.md must mention PowerShell 7' -and
+            $result.Output -match 'CONTRIBUTING\.md:1: CONTRIBUTING\.md must mention `gate\.ps1`' -and
+            $result.Output -match 'CONTRIBUTING\.md:1: CONTRIBUTING\.md must describe the worktree rule') $result.Output
+
+        $files = New-CleanFiles
         $files['docs/adr/0003-odbc-object-model.md'] = "# ADR 0003`n`n### 4. Modules`n`nSub-domain FFI module per function is allowed."
         $result = Invoke-Check (New-CaseRepo $files)
         Assert-Case 'adr0003-negation' ($result.Code -eq 1 -and $result.Output -match 'no-module-per-function') $result.Output
+
+        $files = New-CleanFiles
+        $files['docs/adr/0003-odbc-object-model.md'] = "# ADR 0003`n`n### 4. Layout`n`nFFI code is organized by domain."
+        $result = Invoke-Check (New-CaseRepo $files)
+        Assert-Case 'adr0003-missing' ($result.Code -eq 1 -and
+            $result.Output -match '0003-odbc-object-model\.md:1: section 4 must state that sub-domain FFI modules are allowed \(missing "sub-domain"\)' -and
+            $result.Output -match '0003-odbc-object-model\.md:1: section 4 must mention modules' -and
+            $result.Output -match '0003-odbc-object-model\.md:1: section 4 must state that sub-domain FFI modules are allowed\r?\n') $result.Output
 
         $files = New-CleanFiles
         $files['docs/agent-changes/gitattributes-agent-dir-normalize.md'] = "# Draft`n`n.gitattributes only."
@@ -795,6 +811,21 @@ function Invoke-SelfTest {
         Assert-Case 'adr0007-section' ($result.Code -eq 1 -and $result.Output -match '0007-grpc-transport\.md:1:') $result.Output
 
         $files = New-CleanFiles
+        $files['docs/adr/0007-grpc-transport.md'] = "# ADR 0007`n`n### 4a. Old`n`nThe dispatchers cover every variant."
+        $result = Invoke-Check (New-CaseRepo $files)
+        Assert-Case 'adr0007-missing' ($result.Code -eq 1 -and
+            $result.Output -match 'must mention the generated `Operation` enum' -and
+            $result.Output -match 'must record that the classification is generated' -and
+            $result.Output -match 'must record the exhaustive classification' -and
+            $result.Output -match 'must record that the C# and Java dispatchers are exhaustive' -and
+            $result.Output -match 'must record the amendment inline') $result.Output
+
+        $files = New-CleanFiles
+        $files['docs/adr/0007-grpc-transport.md'] = "# ADR 0007`n`nNo 4a heading here."
+        $result = Invoke-Check (New-CaseRepo $files)
+        Assert-Case 'adr0007-no-section' ($result.Code -eq 1 -and $result.Output -match '0007-grpc-transport\.md:1: section 4a not found') $result.Output
+
+        $files = New-CleanFiles
         $files['docs/adr/0007-grpc-transport-grill-notes.md'] = "# Notes"
         $result = Invoke-Check (New-CaseRepo $files)
         Assert-Case 'adr0007-grill-absent' ($result.Code -eq 1 -and $result.Output -match 'must not be created') $result.Output
@@ -810,9 +841,69 @@ function Invoke-SelfTest {
         Assert-Case 'dp-grok-row' ($result.Code -eq 1 -and $result.Output -match 'Grok-only findings DP9 row still says `open`') $result.Output
 
         $files = New-CleanFiles
+        $files['docs/design-patterns/agreed-findings.md'] = @(
+            '# Agreed findings',
+            '',
+            '### DP8 - Statement fetch domain',
+            '',
+            'No status yet.',
+            '',
+            '### DP9 - Connect ODBC error',
+            '',
+            'No status yet.',
+            '',
+            '### Grok-only findings',
+            '',
+            '| Finding | Detail | Status |',
+            '| --- | --- | --- |',
+            '| FL1 | other | fixed |'
+        ) -join "`n"
+        $result = Invoke-Check (New-CaseRepo $files)
+        Assert-Case 'dp-missing' ($result.Code -eq 1 -and
+            $result.Output -match 'the ### DP8 section has no - \*\*Status\.\*\* line' -and
+            $result.Output -match 'the ### DP9 section has no - \*\*Status\.\*\* line' -and
+            $result.Output -match 'no Grok-only findings table row for DP8 found' -and
+            $result.Output -match 'no Grok-only findings table row for DP9 found') $result.Output
+
+        $files = New-CleanFiles
         $files['docs/adr/0016-performance-benchmarking.md'] = "# ADR 0016`n`nThe gate runs --dll --local together."
         $result = Invoke-Check (New-CaseRepo $files)
         Assert-Case 'adr0016' ($result.Code -eq 1 -and $result.Output -match 'ADR 0016 has no --dll --local') $result.Output
+
+        $files = New-CleanFiles
+        $files['docs/adr/0016-performance-benchmarking.md'] = "# ADR 0016`n`nThe gate runs --local only."
+        $result = Invoke-Check (New-CaseRepo $files)
+        Assert-Case 'adr0016-missing' ($result.Code -eq 1 -and $result.Output -match '0016-performance-benchmarking\.md:1: §5 names --local and --target mock --dll separately') $result.Output
+
+        $files = New-CleanFiles
+        $files['docs/developer/sidecar-guide.md'] = $files['docs/developer/sidecar-guide.md'].Replace('## 12. Server SDK router', '## Appendix')
+        $result = Invoke-Check (New-CaseRepo $files)
+        Assert-Case 'sidecar-guide-no-section12' ($result.Code -eq 1 -and $result.Output -match 'sidecar-guide\.md:1: section 12 not found') $result.Output
+
+        $files = New-CleanFiles
+        $files['docs/developer/grpc-deployment.md'] = $files['docs/developer/grpc-deployment.md'].Replace('## Server side', '## Client side')
+        $result = Invoke-Check (New-CaseRepo $files)
+        Assert-Case 'grpc-deployment-no-section' ($result.Code -eq 1 -and $result.Output -match 'grpc-deployment\.md:1: `## Server side` section not found') $result.Output
+
+        $files = New-CleanFiles
+        $files['docs/deferred/open.md'] = "# Open`n`nDEF-2026-12-18-gitattributes-normalize"
+        $result = Invoke-Check (New-CaseRepo $files)
+        Assert-Case 'deferred-open-gitattributes' ($result.Code -eq 1 -and $result.Output -match 'open\.md:1: DEF-2026-12-18-gitattributes-normalize must be removed') $result.Output
+
+        $files = New-CleanFiles
+        $files['docs/deferred/archive/2026-12.md'] = @(
+            '# Archive 2026-12',
+            '',
+            '### DEF-2026-12-18-server-sdk-router-adr resolved (2026-12-18)',
+            '',
+            'Resolved: router landed.',
+            '',
+            '### DEF-2026-12-18-gitattributes-normalize resolved (2026-12-18)',
+            '',
+            'Resolved: normalization done.'
+        ) -join "`n"
+        $result = Invoke-Check (New-CaseRepo $files)
+        Assert-Case 'deferred-archive-gitattributes-doc' ($result.Code -eq 1 -and $result.Output -match 'entry DEF-2026-12-18-gitattributes-normalize must contain `docs/agent-changes/gitattributes-agent-dir-normalize\.md`') $result.Output
 
         $files = New-CleanFiles
         $files['sdk/src/lib.rs'] = "fn docs() { let _ = path.join(`"docs/developer/sidecar-guide.md`"); }"

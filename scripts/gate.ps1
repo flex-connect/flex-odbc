@@ -1,9 +1,9 @@
 # Run the handoff gate: formatting, lint, and the full test script.
 #
 # A documentation-only change (only docs/ and *.md outside the tooling
-# directories, minus docs files that Rust tests read at runtime) skips all
-# three: it cannot change the Rust build or the test surface.
-# A scripts-only change (only scripts/ and non-Rust-read docs/, with at least
+# directories) skips all three: it cannot change the Rust build or the test
+# surface. The Rust-read doc list is empty; no Rust test reads docs.
+# A scripts-only change (only scripts/ and docs/, with at least
 # one scripts/ path) also skips the Rust build; it runs the docs checks and the
 # same script self-tests as the CI Script self-tests job. -Full forces the
 # complete gate.
@@ -15,8 +15,8 @@
 # After a green full gate, a later run whose only change since that green
 # tree is documentation or scripts reuses the earlier Rust result. The cache
 # records per-tier results under tiers.rust (with the older top-level fields
-# as a fallback); any Rust-surface path, including a Rust-read doc, forces
-# the full gate.
+# as a fallback); any Rust-surface path forces the full gate. The Rust-read doc
+# list is empty; no Rust test reads docs.
 #
 # When a queue task id is known (-TaskId, $env:FLEX_ODBC_QUEUE_TASK, or the
 # claimed task whose branch is checked out), the tracking check covers only
@@ -95,9 +95,10 @@ function Get-ChangedPathsSinceTree {
     return @($paths | Where-Object { $_ } | Sort-Object -Unique)
 }
 
-# Rust tests read these files at runtime. A change is a test-surface change,
-# not a docs-only skip. Keep in sync with the ci.yml changes job
-# rust_read_docs array and Get-TriageGatePlan in scripts/queue-runner/triage.ps1.
+# The Rust-read doc list is empty: no Rust test reads docs at runtime. A change
+# to a listed file would be a test-surface change, not a docs-only skip. Keep in
+# sync with the ci.yml changes job rust_read_docs array and Get-TriageGatePlan in
+# scripts/queue-runner/triage.ps1.
 function Get-RustSurfaceDocs {
     return @()
 }
@@ -112,8 +113,8 @@ function Test-DocsOnly {
     if ($Paths.Count -eq 0) { return $false }
     foreach ($path in $Paths) {
         $normalized = $path -replace '\\', '/'
-        # Any Rust-surface path, including markdown under a Rust directory or a
-        # Rust-read doc, forces the full gate.
+        # Any Rust-surface path, including markdown under a Rust directory,
+        # forces the full gate.
         if (Test-RustSurfacePath -Path $normalized) { return $false }
         if ($normalized -like 'docs/*') {
             continue
@@ -135,8 +136,8 @@ function Test-DocsOnly {
 }
 
 # A scripts-only change has at least one scripts/ path and every other path
-# under docs/ without a Rust-read doc. Root markdown and tooling paths other
-# than scripts/ are not scripts-only.
+# under docs/. Root markdown and tooling paths other than scripts/ are not
+# scripts-only.
 function Test-ScriptsOnly {
     param([string[]]$Paths)
 
