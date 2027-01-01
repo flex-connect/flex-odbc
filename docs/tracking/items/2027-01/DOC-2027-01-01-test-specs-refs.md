@@ -2,7 +2,7 @@
 id: DOC-2027-01-01-test-specs-refs
 kind: issue
 state: resolved
-status_text: resolved (2027-01-01, test-specs stale path references updated)
+status_text: resolved (2027-01-01, test-specs stale path references updated, PR #1223)
 title: docs/test-specs stale path references updated to the current docs layout
 date: 2027-01-01
 track: docs
@@ -36,3 +36,4 @@ updated: 2027-01-01
   `docs/developer/dm-proxy.md`, and deleted pipe-era specs) unchanged; left the
   `phase-7/grpc-only-slice*` names and the 8 ADR 0043-superseded specs (already
   bannered) unchanged.
+- PR: #1223
