@@ -2,7 +2,7 @@
 id: DOC-2027-01-01-second-family-reviewer
 kind: issue
 state: resolved
-status_text: resolved (2027-01-01, second-family reviewer applied for FFI diffs)
+status_text: resolved (2027-01-01, second-family reviewer applied for FFI diffs, PR #1224)
 title: second-family cold-read reviewer proposal (new agent, task-architect wiring, risky-diff hook)
 date: 2027-01-01
 track: workflow
@@ -30,3 +30,4 @@ updated: 2027-01-01
   to FFI changes only (`sdk/src/odbc/ffi/`): added the `fable`-alias agent,
   wired `task-architect` and the queue-runner brief, extended the read-only
   hook, and updated the guide and `scripts/check-risky-diff.ps1` self-tests.
+- PR: #1224

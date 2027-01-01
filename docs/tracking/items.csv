@@ -25,7 +25,7 @@ P20,issue,resolved,performance,high,S,2026-12-27,A static cursor requests a page
 Q1,issue,resolved,testing,high,M,2026-12-27,Deadline tests assert elapsed bounds only 1–1.8x the deadline,,#1071,PT-30,2026-12-31
 S10,issue,resolved,security,high,S,2026-12-27,"A gRPC `DeadlineExceeded` maps to fatal `IpcError::Protocol`, so a timed-out call shuts the session down",C5,#1066,PT-01,2026-12-31
 W23,issue,resolved,workflow,high,L,2026-12-27,workflow fixes sit in unapplied `docs/agent-changes/` drafts; the doc lint hides drift,,#1076,"PT-06, PT-21",2026-12-31
-DOC-2027-01-01-second-family-reviewer,issue,resolved,workflow,medium,M,2027-01-01,"second-family cold-read reviewer proposal (new agent, task-architect wiring, risky-diff hook)",,,,2027-01-01
+DOC-2027-01-01-second-family-reviewer,issue,resolved,workflow,medium,M,2027-01-01,"second-family cold-read reviewer proposal (new agent, task-architect wiring, risky-diff hook)",,#1224,,2027-01-01
 CI4,issue,resolved,ci,medium,S,2026-12-31,gate.ps1 never runs check-fixture-freeze.ps1,CI1,#1187,,2026-12-31
 CI5,issue,resolved,ci,medium,S,2026-12-31,Four CI jobs lack timeout-minutes,CI1,#1187,,2026-12-31
 DOC-2026-12-31-docs-cleanup,issue,resolved,docs,medium,L,2026-12-31,"docs/ cleanup campaign: archive roadmap and deferred, consolidate top-level docs, link Rust to specific ADRs",,#1221,,2027-01-01
