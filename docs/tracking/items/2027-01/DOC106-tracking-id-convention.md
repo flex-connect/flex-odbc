@@ -30,5 +30,6 @@ updated: 2027-01-01
 - Needed: PR 1 documents the convention, commits the old-to-new mapping, and
   fixes `backfill-tracking-pr-links.ps1` switch binding; PR 2 renames the 611
   tracking items and their references and tightens `scripts/tracking/check.ps1`;
-  PR 3 renames the 326 audit ledger findings and updates `scripts/audit.ps1`,
+  PR 3 renames the audit ledger finding IDs (465, including grooming findings)
+  and updates `scripts/audit.ps1`,
   `scripts/check-audit-deliverable.ps1`, and `scripts/gate.ps1`.
