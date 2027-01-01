@@ -1,5 +1,5 @@
 //! Statement domain: phase gates, reply mapping, catalog page mapping, and
-//! the fetch family moved out of the FFI statement modules (DP8).
+//! the fetch family moved out of the FFI statement modules (DP008-ffi-statement-domain-modules).
 
 pub(crate) mod fetch;
 

@@ -1,4 +1,4 @@
-//! Green behavior-preservation guard for the P21 static-cursor rowset clone
+//! Green behavior-preservation guard for the PRF021-static-cursor-row-double-clone static-cursor rowset clone
 //! spec (`docs/test-specs/phase-0/refactor-p21-static-cursor-row-clone.md`).
 //!
 //! A static rowset currently clones every page row through

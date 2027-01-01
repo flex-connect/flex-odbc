@@ -1,4 +1,4 @@
-# Code owners for the protected surfaces (G7-23).
+# Code owners for the protected surfaces (WFL057-no-server-side-rulebook-protection).
 # The operator enables "Require review from Code Owners" on main.
 .github/CODEOWNERS @xsgao-github
 .claude/ @xsgao-github

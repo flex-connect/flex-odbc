@@ -1382,7 +1382,7 @@ function Invoke-GateSelfTests {
         ($ciQueueSelfBlock -match '(?m)^    timeout-minutes:\s*\d+\s*$')
     Assert-Gate 'ci-selftest-jobs-split' ($scriptsSelfSplitOk -and $queueSelfOk) ("scripts_selftest split=$scriptsSelfSplitOk, queue_runner_selftest=$queueSelfOk")
 
-    # --- doc-consistency and ADR status checks (W43) ---
+    # --- doc-consistency and ADR status checks (WFL043-doc-consistency-rust-tests) ---
     $ciDocsBlock = [string](Get-CiYamlJobBlock $ciText 'docs_checks')
     Assert-Gate 'ci-docs-checks-run-doc-consistency' ($ciDocsBlock.Contains('.\scripts\check-doc-consistency.ps1')) 'docs_checks must run .\scripts\check-doc-consistency.ps1'
     Assert-Gate 'ci-docs-checks-run-adr-status' ($ciDocsBlock.Contains('.\scripts\check-adr-status.ps1')) 'docs_checks must run .\scripts\check-adr-status.ps1'
@@ -1407,7 +1407,7 @@ function Invoke-GateSelfTests {
         $stageBinariesText = Get-Content -Raw -LiteralPath $stageBinariesPath
     }
 
-    # CI6: one shared DACL script, called from ci.yml and stage-binaries.
+    # CI006-launch-dacl-block-duplicated: one shared DACL script, called from ci.yml and stage-binaries.
     $daclScriptPath = Join-Path $RepoRoot 'scripts\restrict-launch-dacl.ps1'
     $daclScriptOk = $false
     $daclScriptDetail = 'missing scripts/restrict-launch-dacl.ps1'
@@ -1442,7 +1442,7 @@ function Invoke-GateSelfTests {
     $daclInlineOk = ($ciText -notmatch 'SetAccessRuleProtection') -and ($stageBinariesText -notmatch 'SetAccessRuleProtection')
     Assert-Gate 'ci-dacl-script-extracted' ($daclScriptOk -and $daclUnitOk -and $daclConfOk -and $daclStageOk -and $daclInlineOk) ("script=$daclScriptOk ($daclScriptDetail); unit_test=$daclUnitOk conformance=$daclConfOk stage_binaries=$daclStageOk no_inline=$daclInlineOk")
 
-    # CI7: install-rust composite action.
+    # CI007-ci-cargo-cache-duplication: install-rust composite action.
     $installRustPath = Join-Path $RepoRoot '.github\actions\install-rust\action.yml'
     $installRustActionOk = $false
     if (Test-Path -LiteralPath $installRustPath) {
@@ -1475,7 +1475,7 @@ function Invoke-GateSelfTests {
     $installRustInlineOk = $ciText -notmatch 'dtolnay/rust-toolchain'
     Assert-Gate 'ci-install-rust-action' ($installRustActionOk -and ($installRustUses -eq 10) -and $installRustJobInputsOk -and $installRustInlineOk) ("action=$installRustActionOk uses=$installRustUses per_job=$installRustJobInputsOk ($installRustInputDetail) no_inline=$installRustInlineOk")
 
-    # CI7: cargo-cache composite action.
+    # CI007-ci-cargo-cache-duplication: cargo-cache composite action.
     $cargoCachePath = Join-Path $RepoRoot '.github\actions\cargo-cache\action.yml'
     $cargoCacheActionOk = $false
     if (Test-Path -LiteralPath $cargoCachePath) {
@@ -1565,7 +1565,7 @@ function Invoke-GateSelfTests {
     }
     Assert-Gate 'ci-cargo-cache-action' ($cargoCacheActionOk -and ($cargoCacheUses -eq 8) -and $cargoCacheJobInputsOk -and $cargoCacheInlineOk) ("action=$cargoCacheActionOk uses=$cargoCacheUses per_job=$cargoCacheJobInputsOk ($cargoCacheInputDetail) no_inline=$cargoCacheInlineOk")
 
-    # CI8: samples_rust uses the staged rust-sidecar.exe instead of rebuilding.
+    # CI008-rust-sample-rebuilds-sidecar: samples_rust uses the staged rust-sidecar.exe instead of rebuilding.
     $samplesRustBlock = [string](Get-CiYamlJobBlock $ciText 'samples_rust')
     $samplesRustOk = ($samplesRustBlock -notmatch 'Build Rust sample') -and
         ($samplesRustBlock -notmatch 'cargo\s+build\s+-p\s+flex-odbc-rust-sample') -and
@@ -1576,7 +1576,7 @@ function Invoke-GateSelfTests {
         $samplesRustBlock.Contains("sidecar-path: 'target\debug\rust-sidecar.exe'")
     Assert-Gate 'ci-samples-rust-uses-artifact' $samplesRustOk 'samples_rust must copy artifacts\rust-sidecar.exe to target\debug\rust-sidecar.exe and not run cargo build -p flex-odbc-rust-sample'
 
-    # CI9: dependency_scan caches the cargo-deny binary keyed by version.
+    # CI009-cargo-deny-source-install: dependency_scan caches the cargo-deny binary keyed by version.
     $dependencyScanBlock = [string](Get-CiYamlJobBlock $ciText 'dependency_scan')
     $cargoDenyCacheOk = ($dependencyScanBlock -match 'id:\s*cargo-deny-cache') -and
         ($dependencyScanBlock -match 'uses:\s*actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9') -and
@@ -1586,7 +1586,7 @@ function Invoke-GateSelfTests {
         $dependencyScanBlock.Contains('cargo install cargo-deny --locked --version 0.22.3')
     Assert-Gate 'ci-cargo-deny-cache' $cargoDenyCacheOk 'dependency_scan needs a cargo-deny-cache step keyed on 0.22.3 and the install step gated on cache-hit != true'
 
-    # CI10: samples_csharp no longer builds the SQL Server baseline tool.
+    # CI010-csharp-sample-baseline-build: samples_csharp no longer builds the SQL Server baseline tool.
     $samplesCsharpBlock = [string](Get-CiYamlJobBlock $ciText 'samples_csharp')
     $samplesCsharpOk = ($samplesCsharpBlock -notmatch 'Build the SQL Server baseline tool') -and
         ($samplesCsharpBlock -notmatch 'SqlServerBaseline\.csproj') -and
@@ -1622,12 +1622,12 @@ function Invoke-GateSelfTests {
         Remove-Item -LiteralPath (Join-Path $repo 'untracked.txt') -Force
         $queueDir = Join-Path $repo '.local\queue'
         New-Item -ItemType Directory -Path $queueDir -Force | Out-Null
-        & git -C $repo checkout -q -b feat/g3-3
+        & git -C $repo checkout -q -b feat/mem931-sample-issue
         $queue = @{
             version = 1
             tasks = @(
-                @{ id = 'G3-3'; branch = 'feat/g3-3'; status = 'claimed' },
-                @{ id = 'DP7'; branch = 'feat/dp7'; status = 'done' }
+                @{ id = 'MEM931-sample-issue'; branch = 'feat/mem931-sample-issue'; status = 'claimed' },
+                @{ id = 'DP931-sample-issue'; branch = 'feat/dp931-sample-issue'; status = 'done' }
             )
         } | ConvertTo-Json -Depth 5
         Set-Content -LiteralPath (Join-Path $queueDir 'tasks.json') -Value $queue -Encoding utf8
@@ -1635,12 +1635,12 @@ function Invoke-GateSelfTests {
         try {
             Remove-Item Env:FLEX_ODBC_QUEUE_TASK -ErrorAction SilentlyContinue
             $resolved = Resolve-GateTaskId -Explicit '' -RepoRoot $repo
-            Assert-Gate 'resolve-task-from-branch' ($resolved -eq 'G3-3') ("expected G3-3 from the claimed branch; got '$resolved'")
+            Assert-Gate 'resolve-task-from-branch' ($resolved -eq 'MEM931-sample-issue') ("expected MEM931-sample-issue from the claimed branch; got '$resolved'")
             $env:FLEX_ODBC_QUEUE_TASK = 'OTHER'
             $fromEnv = Resolve-GateTaskId -Explicit '' -RepoRoot $repo
             Assert-Gate 'resolve-task-from-env' ($fromEnv -eq 'OTHER') ("env wins over branch; got '$fromEnv'")
-            $explicit = Resolve-GateTaskId -Explicit 'DP7' -RepoRoot $repo
-            Assert-Gate 'resolve-task-explicit' ($explicit -eq 'DP7') ("explicit -TaskId wins; got '$explicit'")
+            $explicit = Resolve-GateTaskId -Explicit 'DP931-sample-issue' -RepoRoot $repo
+            Assert-Gate 'resolve-task-explicit' ($explicit -eq 'DP931-sample-issue') ("explicit -TaskId wins; got '$explicit'")
         } finally {
             if ($null -eq $savedTask) {
                 Remove-Item Env:FLEX_ODBC_QUEUE_TASK -ErrorAction SilentlyContinue

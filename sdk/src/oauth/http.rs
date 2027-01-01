@@ -132,7 +132,7 @@ pub(crate) trait HttpTransport: Send + Sync {
     ) -> Result<HttpResponse, HttpError>;
 
     /// Like [`HttpTransport::post_form`], but the blocking exchange observes a
-    /// host-side cancellation window and one whole-exchange `timeout` (F7).
+    /// host-side cancellation window and one whole-exchange `timeout` (ARC007).
     /// A transport that does not implement the abort seam falls back to
     /// [`HttpTransport::post_form`].
     fn post_form_with_cancel(
@@ -299,7 +299,7 @@ pub enum TokenMode {
     /// A success reply that also rotates the refresh token.
     RotatedRefresh,
     /// A token `POST` that stays blocked until the host-side cancel window is
-    /// signalled or the configured deadline passes (F7).
+    /// signalled or the configured deadline passes (ARC007).
     Stalled,
     /// The first device poll is `authorization_pending`, the second a token.
     DevicePendingThenSuccess,
@@ -450,7 +450,7 @@ impl ScriptedTransport {
 
     /// Run `callback` once, after the next token `POST` produces its reply and
     /// before the exchange returns it. A test uses it to signal the host-side
-    /// cancel window at a deterministic point (F7).
+    /// cancel window at a deterministic point (ARC007).
     pub fn after_token_post(mut self, callback: impl FnOnce() + Send + 'static) -> Self {
         self.after_token_post = Mutex::new(Some(Box::new(callback)));
         self
@@ -773,7 +773,7 @@ impl ScriptedTransport {
     }
 
     /// Keep a token `POST` blocked until the cancel window is signalled or the
-    /// one whole-exchange deadline passes (F7).
+    /// one whole-exchange deadline passes (ARC007).
     fn stall(
         &self,
         timeout: Duration,

@@ -138,7 +138,7 @@ roadmap amendment, tests and documentation).
 - The Slice 1 implementation task is queued separately; it is not part of
   this docs-only task. The C# and Java sample handlers follow as the standard
   `sample-csharp-sqlgettypeinfo` / `sample-java-sqlgettypeinfo` tasks.
-- The lane-2 docs task closes `DEF-2026-12-17-sqlgettypeinfo-is-host-only-a-backend-s`
+- The lane-2 docs task closes `WIR020-sqlgettypeinfo-is-host-only-a-backend-s`
   when the ADR is accepted; this task does not edit `docs/tracking/items/`
   or `docs/tracking/items/2026-12/`.
 - Slice 2 (fallback removal) is tracked after every supported sidecar

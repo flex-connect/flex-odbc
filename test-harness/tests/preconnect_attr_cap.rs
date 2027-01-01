@@ -1,4 +1,4 @@
-//! Red behavioral fixture for the M6 pre-connect attribute retention cap spec
+//! Red behavioral fixture for the MEM006-preconnect-attributes-growth pre-connect attribute retention cap spec
 //! (`docs/test-specs/phase-0/refactor-m6-preconnect-attr-cap.md`).
 //!
 //! The host records each successful forwarded `SQLSetConnectAttr` while the DBC

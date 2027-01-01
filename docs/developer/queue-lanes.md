@@ -810,7 +810,7 @@ active. Apply the proposal with queue-control, which takes the lock.
 A queue task's id is its tracking item id; do not invent a synthetic task id.
 When grooming, group related tracking items into one parent item and submit
 only the parent task. The parent carries an optional `closes` array of tracking
-item ids of any kind (for example `["F34", "G5-12"]`). The parent item and its
+item ids of any kind (for example `["ARC034-proto-types-public-fields", "FFI012-param-nul-scan-buffer-length"]`). The parent item and its
 `closes` children stay open in the tracking store until the task completes. The
 architect brief includes the full text of every listed
 `docs/tracking/items/<YYYY-MM>/<id>.md` item and requires the architect to hand

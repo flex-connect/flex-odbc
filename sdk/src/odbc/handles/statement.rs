@@ -695,7 +695,7 @@ use lifecycle::StmtState as StmtStateKind;
 
 /// The statement lifecycle state (ODBC Appendix B S1-S10) plus a generation
 /// that advances on every mutation, so a cursor checked out for I/O restores
-/// only into the state it was taken from (DP1).
+/// only into the state it was taken from (DP001-cursor-restore-generation).
 struct StmtState {
     state: StmtStateKind,
     generation: u64,

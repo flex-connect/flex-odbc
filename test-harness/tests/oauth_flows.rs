@@ -1668,7 +1668,7 @@ fn connect_cancel_during_a_stalled_token_exchange_is_hy008_on_the_dbc() {
 
 /// A device-code connect whose token poll stalls is the same host-side
 /// acquisition cancel: `HY008` on the DBC and no discovery re-fetch, even
-/// though the token endpoint came from discovery (F7).
+/// though the token endpoint came from discovery (ARC007).
 #[test]
 fn connect_cancel_during_a_stalled_device_poll_is_hy008_without_a_refetch() {
     let _seams = begin();

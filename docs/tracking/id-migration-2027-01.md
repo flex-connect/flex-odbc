@@ -2,7 +2,8 @@
 
 One-time rename of tracking item IDs and audit ledger finding IDs to the
 category-code convention in `docs/tracking/README.md` and `docs/audits/README.md`.
-Old IDs remain in git history, PR titles, and archived docs; use this table to
+Old IDs remain in git history, PR titles, archived docs, and historical item
+bodies (short old IDs in item prose are not rewritten); use this table to
 resolve them.
 
 - Tracking items: 611 renamed (PR 2).

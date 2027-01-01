@@ -73,7 +73,7 @@ pub struct Connection {
     identity: Mutex<ConnectionIdentity>,
     diags: DiagSink,
     /// Whether a caught panic or recovered lock poison made this handle
-    /// unusable (G5-5).
+    /// unusable (FFI009-assert-unwind-safe-poison-locks).
     poisoned: PoisonFlag,
 }
 
@@ -469,7 +469,7 @@ impl Connection {
     }
 
     /// Drop every pending statement-free orphan (disconnect/release frees all
-    /// server statements for the connection, G3-4).
+    /// server statements for the connection, MEM017-disconnect-frees-statements-contract).
     pub(crate) fn clear_pending_statement_frees(&self) {
         self.pending_statement_frees.lock_recover().clear();
     }

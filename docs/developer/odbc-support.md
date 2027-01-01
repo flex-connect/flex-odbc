@@ -77,7 +77,7 @@ from a literal `OAuth2AccessToken` with no `auth_config` exchange.
 `OAuth2ClientSecret`, `OAuth2RefreshToken`, `OAuth2AccessToken`,
 `CertificatePassword`, `PWD`, `ApiKey`, and `AccessToken` never cross the
 wire in any connection string (`auth_config`, `connect`, or `browse_connect`);
-the browse residual `DEF-2026-12-24-browse-connect-pwd-residual` is closed.
+the browse residual `SEC046-browse-connect-pwd-residual` is closed.
 
 ## Execute, fetch, and data retrieval
 

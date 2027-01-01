@@ -394,7 +394,7 @@ fn cancelled_wait() -> AuthError {
 }
 
 /// A device-flow URI may be opened only when it is `https://` and carries no
-/// whitespace or control character (S6).
+/// whitespace or control character (SEC006-device-code-uri-scheme-check).
 fn valid_verification_uri(uri: &str) -> bool {
     let bytes = uri.as_bytes();
     bytes.len() >= 8

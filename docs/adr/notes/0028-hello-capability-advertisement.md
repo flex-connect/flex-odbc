@@ -196,10 +196,10 @@ roadmap amendment, tests and documentation).
   docs-only task. It includes the mock fixture switches, the exhaustive
   literal updates, and the docs in decision 7.
 - The lane-2 docs task closes
-  `DEF-2026-12-15-sidecar-hello-capability-advertisement-f` when the ADR is
+  `WIR018-sidecar-hello-capability-advertisement-f` when the ADR is
   accepted; this task does not edit `docs/tracking/items/` or
   `docs/tracking/items/2026-12/`.
-- The H2 transaction-policy ADR (C4-2) still owns `SQL_SQL_CONFORMANCE`,
+- The H2 transaction-policy ADR (CMP002) still owns `SQL_SQL_CONFORMANCE`,
   `SQL_DEFAULT_TXN_ISOLATION` (26), `SQL_TXN_ISOLATION_OPTION` (72), and the
   final transaction capability shape; it may redefine, extend, or reserve
   `supports_txn_capable`, with no second independent gate.

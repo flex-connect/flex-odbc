@@ -7,12 +7,12 @@ roadmap amendment, tests and documentation).
 
 ## Follow-ups
 
-- Implementation lands in the F32 task PR.
+- Implementation lands in the ARC032-tsql-profile-fn-renames task PR.
 - The operator applies the `.claude/rules/wire-results.md` and
   `.claude/rules/odbc-execute.md` updates recorded in
   `docs/archive/agent-changes/dialect-neutral-normalizer-wire-rule.md`.
-- `docs/audits/architecture/agreed-findings.md` F32 status becomes fixed, including
-  the M5 row; `docs/tracking/items/2026-12/F32.md` is closed and the views are
+- `docs/audits/architecture/agreed-findings.md` ARC032 status becomes fixed, including
+  the MEM005 row; `docs/tracking/items/2026-12/ARC032-tsql-profile-fn-renames.md` is closed and the views are
   regenerated.
 - `SQL_ATTR_NOSCAN` suppression of escape unescaping (reference deviation) is
   a follow-up.

@@ -369,7 +369,7 @@ struct ConvertRow {
     indicators: Vec<isize>,
 }
 
-/// The sixteen P15 buffers from the spec's buffer table.
+/// The sixteen PRF015 buffers from the spec's buffer table.
 struct ConvertBuffers {
     order_id: [u8; 8],
     invoice_id: [u8; 24],

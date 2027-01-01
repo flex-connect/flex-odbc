@@ -32,24 +32,24 @@ pub const QUERY_SMALL_PARAM: &str = "select n from perf_small where n = ?";
 pub const QUERY_PAGES: &str = "select n from perf_pages";
 pub const QUERY_ROW: &str = "select n from perf_row";
 pub const QUERY_SCAN: &str = "select n from perf_scan";
-/// The P9 200-column row query.
+/// The PRF009 200-column row query.
 pub const QUERY_COLUMNS200: &str = "select * from perf_columns200";
 /// The internal cursor key for the bulk `SQLTables` catalog; not a client
 /// query (`result()` rejects it).
 pub const QUERY_BULK_CATALOG: &str = "select * from perf_bulk_catalog";
 
-/// The P9 LOB query: one `LONGVARCHAR` column of [`LOB_ROW_BYTES`] bytes per
+/// The PRF009 LOB query: one `LONGVARCHAR` column of [`LOB_ROW_BYTES`] bytes per
 /// row, so a row-count-only page would exceed the 64 MiB transport bound.
 pub const QUERY_LOB: &str = "select lob from perf_lob";
 
-/// The bytes in one P9 LOB value.
+/// The bytes in one PRF009 LOB value.
 pub const LOB_ROW_BYTES: usize = 200_000;
 
-/// The rows the P9 LOB query serves: the 600 the spec requires, so a
+/// The rows the PRF009 LOB query serves: the 600 the spec requires, so a
 /// byte-bounded run streams several pages.
 pub const LOB_ROWS: usize = 600;
 
-/// The P15 mixed-type fact query: one 500-row page of sixteen columns, each
+/// The PRF015 mixed-type fact query: one 500-row page of sixteen columns, each
 /// read with a non-default conversion target.
 pub const QUERY_CONVERT: &str = "select n * 1000003 + 7 as order_id, n * 7919 + 101 as invoice_id, n * 17 + 3 as quantity, mod(n - 1, 8) as warehouse_code, cast(n * 0.37 + 12.5 as decimal(12,2)) as unit_price, cast(n * 25000.19 + 0.99 as decimal(12,2)) as revenue, cast(null as integer) as promo_id, cast(date '2024-01-01' + (n - 1) * interval '1' day + (n + 510) * interval '1' minute as timestamp) as order_ts, date '2024-01-01' + n * interval '1' day as ship_date, time '06:00:00' + n * interval '1' second as delivery_time, status, country, category, notes, cast(n as varbinary(8)) as payload, cast(n * 0.13 as decimal(12,2)) as tax from perf_convert";
 
@@ -333,7 +333,7 @@ fn add_days(year: i32, month: u32, day: u32, days: u32) -> (i32, u32, u32) {
     (year, month, day)
 }
 
-/// One 1-based row of the P15 mixed-type fact query.
+/// One 1-based row of the PRF015 mixed-type fact query.
 fn convert_row(index: u64) -> Option<Vec<Cell>> {
     if index == 0 || index > PAGE_SIZE as u64 {
         return None;
@@ -380,7 +380,7 @@ fn convert_row(index: u64) -> Option<Vec<Cell>> {
     ])
 }
 
-/// The deterministic ASCII text of one P9 LOB value: exactly
+/// The deterministic ASCII text of one PRF009 LOB value: exactly
 /// [`LOB_ROW_BYTES`] bytes, prefixed with the row number.
 fn lob_text(index: u64) -> String {
     const CHUNK: &str = "flex-odbc-perf-lob-0123456789-";

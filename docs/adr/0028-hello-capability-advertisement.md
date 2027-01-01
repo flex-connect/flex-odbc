@@ -16,9 +16,9 @@
   `HelloResponse.supports_type_info = 18`), ADR 0027 (SQL_TXN_CAPABLE
   forwarding; `HelloResponse.supports_txn_capable = 19` and the environment-
   scope limit on hello), `docs/tracking/items/`
-  `DEF-2026-12-15-sidecar-hello-capability-advertisement-f`,
+  `WIR018-sidecar-hello-capability-advertisement-f`,
   `docs/tracking/items/2026-12/` (the entry's detail),
-  `docs/audits/compliance/agreed-findings.md` C4-2/H2 and F6,
+  `docs/audits/compliance/agreed-findings.md` CMP002/H2 and F6,
   `docs/test-specs/phase-4/sql-get-info.md`,
   `docs/developer/sidecar-guide.md` §5–§6,
   `docs/developer/conformance-matrix.md`, `sdk/src/odbc/info.rs`,
@@ -104,7 +104,7 @@ only the return code). The phase-4 spec's per-driver ODBCINST override
 the resolved driver key, host-locally, with no wire change.
 
 The deferred entry
-`DEF-2026-12-15-sidecar-hello-capability-advertisement-f` records the gap: the
+`WIR018-sidecar-hello-capability-advertisement-f` records the gap: the
 per-driver override corrects a host-owned value, but a sidecar cannot advertise
 the values it knows. flex-powerbi-connector section 3 asks the sidecar hello to
 carry capability values behind the override and ahead of the host built-in
@@ -548,7 +548,7 @@ the ODBCINST override's malformed-as-absent rule.
   independent gate for `SQL_TXN_CAPABLE`.
 - `SQL_TXN_CAPABLE` (46), `SQL_DEFAULT_TXN_ISOLATION` (26), and
   `SQL_TXN_ISOLATION_OPTION` (72) are not advertisable; a hello entry for them
-  is ignored. The H2 transaction-policy ADR (C4-2) still owns the
+  is ignored. The H2 transaction-policy ADR (CMP002) still owns the
   `SQL_SQL_CONFORMANCE` claim, InfoTypes 26/72, and the final transaction
   capability shape.
 - ADR 0027's relationship paragraph asked this ADR to reuse or explicitly

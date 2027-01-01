@@ -13,8 +13,8 @@
   host-owned), ADR 0015 (sample implementations and conformance tiers), ADR
   0040 (bulk operations and multirow `SQLSetPos`, in flight, PR #931;
   `RowChange::ADDED` and own inserts meet it), `docs/tracking/items/`
-  `DEF-2026-12-07-keyset-driven-dynamic-and-mixed-cursors` and
-  `DEF-2026-12-07-sensitive-updatable-cursors-and-sql-attr`,
+  `CMP104-keyset-driven-dynamic-and-mixed-cursors` and
+  `CMP107-sensitive-updatable-cursors-and-sql-attr`,
   `docs/test-specs/phase-9/sql-fetch-scroll.md`,
   `docs/test-specs/phase-9/sqlsetpos.md`, `proto/driver.proto`,
   `proto/statement.proto`, `proto/row.proto`, `proto/page.proto`,
@@ -123,11 +123,11 @@ ADR 0010 decisions 1-15 are implemented for forward-only and static cursors:
 
 Two deferred items record the gap:
 
-- `DEF-2026-12-07-keyset-driven-dynamic-and-mixed-cursors`: the ADR supports
+- `CMP104-keyset-driven-dynamic-and-mixed-cursors`: the ADR supports
   forward-only and static only; keyset, dynamic, and mixed cursors need row
   identity or row versions, delete/update detection, and a live re-fetch
   contract that neither the wire nor the samples have.
-- `DEF-2026-12-07-sensitive-updatable-cursors-and-sql-attr`: the driver
+- `CMP107-sensitive-updatable-cursors-and-sql-attr`: the driver
   supports only read-only, insensitive cursors; `SQL_SENSITIVITY_SENSITIVE`,
   the updatable concurrencies, and `SQL_ATTR_SIMULATE_CURSOR` are substituted
   or rejected; there is no positioned update/delete to simulate.
@@ -619,7 +619,7 @@ bounded by rowset size). The host keeps no rowset map.
 `ERROR`/`NOROW` (ADR 0010 decision 5). Positioned updates via `SQLSetPos`
 mutate the snapshot in place as today. Static own-change status detection
 (`SQL_ROW_UPDATED`/`SQL_ROW_DELETED`) remains deferred
-(`DEF-2026-12-07-static-cursors-do-not-detect-their-own-c`).
+(`CMP110-static-cursors-do-not-detect-their-own-c`).
 
 **Keyset-driven (and mixed inside the window).** Membership and order are
 fixed by the keyset; values are read live by key on each fetch and refresh.
@@ -889,7 +889,7 @@ types read-only (no `LOCK_CONCURRENCY`, no `OPT_*_CONCURRENCY`, no
 These deviations and deferred items are recorded in the phase-9 spec and
 section 11; none blocks the decisions above. No new `docs/tracking/items/`
 entry is added: own inserts belong to ADR 0040, static own-change detection is
-the existing open `DEF-2026-12-07-static-cursors-do-not-detect-their-own-c`,
+the existing open `CMP110-static-cursors-do-not-detect-their-own-c`,
 and the remaining items are permanent design deviations or follow-up slices of
 this ADR (section 10):
 
@@ -899,7 +899,7 @@ this ADR (section 10):
   (documented deviation: the reference's `HY106` row names forward-only or
   non-scrollable cursors), `Row.bookmark` is 0, `SQL_CA1_BOOKMARK` stays clear.
 - Static-cursor detection of its own updates/deletes/inserts
-  (`DEF-2026-12-07-static-cursors-do-not-detect-their-own-c`); static statuses
+  (`CMP110-static-cursors-do-not-detect-their-own-c`); static statuses
   stay `SUCCESS`/`SUCCESS_WITH_INFO`/`ERROR`/`NOROW`.
 - `SQL_ROW_ADDED`/`ROW_CHANGE_ADDED` from own inserts: `SQL_ADD` and
   `SQLBulkOperations` are ADR 0040's scope; this ADR reserves the value and
@@ -914,7 +914,7 @@ this ADR (section 10):
 - Exact row counts and `01S06` for mixed/dynamic when the sidecar cannot count
   cheaply; `Page.row_count = 0` and `SQL_ATTR_ROW_NUMBER` 0.
 - Per-row diagnostic ordering beyond `01S01`
-  (`DEF-2026-12-07-per-row-diagnostic-ordering-beyond-01s01`).
+  (`CMP105-per-row-diagnostic-ordering-beyond-01s01`).
 - A sidecar-side optimization for dynamic cursors beyond a deterministic
   re-evaluation (for example a selective index); the wire contract does not
   depend on it.

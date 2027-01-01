@@ -4,7 +4,7 @@
 - **Implementation:** implemented — `crates/flex-odbc-server/src/router.rs`, `crates/flex-odbc-server/src/capability.rs`
 - **Date:** 2026-12-18
 - **Deciders:** project owner (direction), task architect (design)
-- **Related:** ADR 0002 (per-environment serialization and cancel), ADR 0007 (gRPC transport, decision 2 and §4a), ADR 0008 (gRPC auth), ADR 0012 (attribute pass-through), ADR 0015 (sample implementations and conformance tiers, §4 and §6), ADR 0018 (sample connection seam), ADR 0019 (enumeration), ADR 0021 (sidecar launch, decision 7), `docs/audits/architecture/agreed-findings.md` G8-11 / S5, `crates/flex-odbc-server`, `crates/flex-odbc-proto`, the three samples, `docs/developer/sidecar-guide.md` §12, `docs/developer/grpc-deployment.md` §Server side, `docs/tracking/items/`
+- **Related:** ADR 0002 (per-environment serialization and cancel), ADR 0007 (gRPC transport, decision 2 and §4a), ADR 0008 (gRPC auth), ADR 0012 (attribute pass-through), ADR 0015 (sample implementations and conformance tiers, §4 and §6), ADR 0018 (sample connection seam), ADR 0019 (enumeration), ADR 0021 (sidecar launch, decision 7), `docs/audits/architecture/agreed-findings.md` ARC065 / S5, `crates/flex-odbc-server`, `crates/flex-odbc-proto`, the three samples, `docs/developer/sidecar-guide.md` §12, `docs/developer/grpc-deployment.md` §Server side, `docs/tracking/items/`
 - **Amends:** ADR 0015 §6 (the sample's `SidecarBackend` is the implementer surface; the protocol adapter and controller stay as they are). ADR 0007 decision 2 is unchanged: the server SDK still receives a decoded `Request` and returns a decoded `Response` at the `SessionHandler` boundary, and the typed Router is an additional surface on that boundary. The wire protocol, the envelope, and the transport are unchanged; the amendment adds a typed dispatch layer and capability-split traits to the server SDK and replaces the Rust sample's kitchen-sink `Backend` trait and hand-written router.
 - **Wire impact:** none. No proto field, no capability bit, no `PROTOCOL_VERSION` bump. The `Request`/`Response` envelope and the generated `Operation` enum are unchanged; the typed Router is a server-side dispatch layer over the existing envelope.
 - **Grill:** required — [notes](grill-notes/0023-server-sdk-router-grill-notes.md)
@@ -41,7 +41,7 @@ governed and 11 exempt entries (`:4-28`, `:31-43`); `Operation::of` (`:137`),
 `proto/driver.proto:26-75` is `Request.body`, `:82-93` `Response.body`, and
 `:112-131` `HelloResponse`.
 
-The application surface is the problem (G8-11 / S5):
+The application surface is the problem (ARC065 / S5):
 
 - **Kitchen-sink `Backend` trait.** `samples/rust-sample/src/backend/mod.rs:22`
   `trait Backend` has **36 methods** (28 required, 8 with defaults):

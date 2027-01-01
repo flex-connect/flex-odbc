@@ -1977,7 +1977,7 @@ fn authorization_deny_on_set_pos_returns_42000() {
 
 /// `SQL_UPDATE` positions the cursor on `RowNumber` and refreshes the buffered
 /// row: a following `SQLGetData` reads the new value without `SQL_REFRESH`
-/// (ADR 0010 decision 13, `DEF-2026-12-20-sqlsetpos-update-delete-do-not-position-the-row`).
+/// (ADR 0010 decision 13, `CMP171-sqlsetpos-update-delete-do-not-position-the-row`).
 #[test]
 fn set_pos_update_positions_on_row_and_refreshes_buffered_row() {
     let sidecar = SidecarConfig::new(std::path::Path::new(env!(

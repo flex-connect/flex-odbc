@@ -1979,14 +1979,14 @@ struct Session {
     /// `MOCK_SIDECAR_MODE=connect-fail-once`: whether this process lifetime has
     /// already returned its one failure reply.
     connect_fail_once_used: bool,
-    /// Test-only per-connection statement tracker (G3-4): distinct statement
+    /// Test-only per-connection statement tracker (MEM017-disconnect-frees-statements-contract): distinct statement
     /// ids seen since the connection's most recent successful `connect`, and
     /// those still open. It is never on the wire; a successful
     /// `disconnect`/`free_connect` reports its counts.
     statement_tracker: HashMap<u64, StatementTracker>,
 }
 
-/// Test-only statement population tracker for one connection (G3-4).
+/// Test-only statement population tracker for one connection (MEM017-disconnect-frees-statements-contract).
 #[derive(Default)]
 struct StatementTracker {
     opened: HashSet<u64>,

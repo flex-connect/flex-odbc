@@ -1,4 +1,4 @@
-//! The two P15 conversion phases: a full mixed-type fact query read with
+//! The two PRF015 conversion phases: a full mixed-type fact query read with
 //! non-default `SQLGetData` targets, and one page of bound conversion.
 //!
 //! Both phases allocate their own environment, connection, and statement
@@ -25,7 +25,7 @@ pub const PHASES: [&str; 2] = ["mock.convert.query", "mock.convert.page"];
 /// One `SQLBindCol`/`SQLGetData` target: column, C type, buffer, length.
 type Target = (u16, SQLSMALLINT, SQLPOINTER, SQLLEN);
 
-/// The sixteen P15 C-target buffers and their indicators.
+/// The sixteen PRF015 C-target buffers and their indicators.
 struct ConvertBuffers {
     order_id: [u8; 8],
     invoice_id: [u8; 24],

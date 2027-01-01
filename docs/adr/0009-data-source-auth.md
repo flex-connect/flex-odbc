@@ -529,7 +529,7 @@ sidecar advertises `supports_auth_config`.
 **Accepted residual: sidecar-authoritative provider trust.** The
 sidecar is admin-configured and trusted for OAuth2 provider settings; the host
 adds no same-origin, scope-subset, or app-endpoint-beside-app-secret rule
-(finding G6-3 accepted by design). The host still validates every provider
+(finding SEC051 accepted by design). The host still validates every provider
 value it consumes before any network request: a non-empty
 `authorization_endpoint`, `token_endpoint`, `device_authorization_endpoint`, or
 `discovery_url` must be an absolute `https` URL with a host, no user info, and
@@ -1157,7 +1157,7 @@ decision 6 and surface `28000` on the operation, not `08001` (see
   the connect). `browse_connect` uses the same `wire_connection_string` and
   carries credentials in `BrowseConnectRequest.auth = 3` (additive, no
   `PROTOCOL_VERSION` bump; implemented by `browse-connect-structured-auth`,
-  closing `DEF-2026-12-24-browse-connect-pwd-residual`). The
+  closing `SEC046-browse-connect-pwd-residual`). The
   application's `OutConnectionString` echo is unchanged. Neither the host nor
   the sidecar logs the received text, and no wire trace may print it.
 - **Launch trust.** Launch mode rejects a non-loopback `--bind` value
@@ -1396,7 +1396,7 @@ one-shot named-pipe callback are removed. No wire change.
   endpoints, loopback redirect, enum/flows membership, token-response map) and
   keeps the client secret, tokens, and proxy host-side. The residual SSRF
   exposure from a sidecar-configured endpoint/scope is accepted by design under
-  the owner decision of 2026-12-17 (G6-3 in
+  the owner decision of 2026-12-17 (SEC051 in
   `docs/audits/security/agreed-findings.md`).
 - The host now performs network I/O during `SQLDriverConnect` (discovery,
   token requests) and may block on user consent. Both are bounded by the new

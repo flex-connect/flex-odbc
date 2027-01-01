@@ -2824,8 +2824,8 @@ function Invoke-ToolingSelfTests {
             '- Task: old-task',
             '- Needed: old text'
         ) -join "`n"
-        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md') -Value $subsumedBase -Encoding utf8
-        & git -C $subsumedRepo add -- 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md'
+        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/tracking/items/2026-12/ARC921-alpha-issue.md') -Value $subsumedBase -Encoding utf8
+        & git -C $subsumedRepo add -- 'docs/tracking/items/2026-12/ARC921-alpha-issue.md'
         & git -C $subsumedRepo commit -q -m 'base'
         & git -C $subsumedRepo remote add origin $subsumedRemote
         & git -C $subsumedRepo push --quiet -u origin HEAD:main
@@ -2841,8 +2841,8 @@ function Invoke-ToolingSelfTests {
             '# Deferred',
             '- Needed: raise or redesign the record cap if a real application needs every per-row detail'
         ) -join "`n"
-        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md') -Value $subsumedDocs -Encoding utf8
-        & git -C $subsumedRepo add -- 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md'
+        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/tracking/items/2026-12/ARC921-alpha-issue.md') -Value $subsumedDocs -Encoding utf8
+        & git -C $subsumedRepo add -- 'docs/tracking/items/2026-12/ARC921-alpha-issue.md'
         & git -C $subsumedRepo commit -q -m 'Docs: drop stale task link on entry'
         $subsumedDocsSha = ((& git -C $subsumedRepo rev-parse HEAD) | Select-Object -First 1).Trim()
         Set-Content -LiteralPath (Join-Path $subsumedRepo 'impl.txt') -Value 'impl' -Encoding utf8
@@ -2871,8 +2871,8 @@ function Invoke-ToolingSelfTests {
             '# Deferred',
             '- Needed: raise or redesign the record cap if a real application needs every per-row detail (follow-up)'
         ) -join "`n"
-        Set-Content -LiteralPath (Join-Path $subsumedOther 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md') -Value $subsumedUpstream -Encoding utf8
-        & git -C $subsumedOther add -- 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md'
+        Set-Content -LiteralPath (Join-Path $subsumedOther 'docs/tracking/items/2026-12/ARC921-alpha-issue.md') -Value $subsumedUpstream -Encoding utf8
+        & git -C $subsumedOther add -- 'docs/tracking/items/2026-12/ARC921-alpha-issue.md'
         & git -C $subsumedOther commit -q -m 'Docs: drop stale task link and extend follow-up'
         & git -C $subsumedOther push --quiet origin main
         Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git push main advance failed'
@@ -2890,8 +2890,8 @@ function Invoke-ToolingSelfTests {
             '# Deferred',
             '- Needed: raise'
         ) -join "`n"
-        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md') -Value $subsumedShortDoc -Encoding utf8
-        & git -C $subsumedRepo add -- 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md'
+        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/tracking/items/2026-12/ARC921-alpha-issue.md') -Value $subsumedShortDoc -Encoding utf8
+        & git -C $subsumedRepo add -- 'docs/tracking/items/2026-12/ARC921-alpha-issue.md'
         & git -C $subsumedRepo commit -q -m 'short prefix commit'
         $subsumedShortPrefix = ((& git -C $subsumedRepo rev-parse HEAD) | Select-Object -First 1).Trim()
         Assert-TlTrue (-not (Test-CommitUpstreamSubsumed $subsumedShortPrefix)) 'replay-upstream-subsumed' 'a short prefix line is not upstream-subsumed'
@@ -2950,8 +2950,8 @@ function Invoke-ToolingSelfTests {
             '- Task: old-task',
             '- Needed: raise or redesign the record cap if a real application needs every per-row detail (follow-up) extra'
         ) -join "`n"
-        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md') -Value $unrelatedDoc -Encoding utf8
-        & git -C $subsumedRepo add -- 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md'
+        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/tracking/items/2026-12/ARC921-alpha-issue.md') -Value $unrelatedDoc -Encoding utf8
+        & git -C $subsumedRepo add -- 'docs/tracking/items/2026-12/ARC921-alpha-issue.md'
         & git -C $subsumedRepo commit -q -m 'unrelated prefix commit'
         $unrelatedPrefix = ((& git -C $subsumedRepo rev-parse HEAD) | Select-Object -First 1).Trim()
         Assert-TlTrue (-not (Test-CommitUpstreamSubsumed $unrelatedPrefix)) 'replay-upstream-subsumed' 'a main line prefixing only the added line is not upstream-subsumed'
@@ -2960,8 +2960,8 @@ function Invoke-ToolingSelfTests {
         # upstream-subsumed.
         & git -C $subsumedRepo checkout -q -B merge-side $subsumedOriginalMain
         Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git checkout -B merge-side failed'
-        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md') -Value $subsumedUpstream -Encoding utf8
-        & git -C $subsumedRepo add -- 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md'
+        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/tracking/items/2026-12/ARC921-alpha-issue.md') -Value $subsumedUpstream -Encoding utf8
+        & git -C $subsumedRepo add -- 'docs/tracking/items/2026-12/ARC921-alpha-issue.md'
         & git -C $subsumedRepo commit -q -m 'upstream docs rewrite on side'
         & git -C $subsumedRepo checkout -q -B merge-topic $subsumedOriginalMain
         Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git checkout -B merge-topic failed'
@@ -4082,13 +4082,13 @@ function Invoke-ToolingSelfTests {
     $scriptsReadmePlan = Get-TriageGatePlan @('scripts/gate.ps1', 'README.md')
     Assert-TlEqual ([string]$scriptsReadmePlan.Kind) 'full' 'triage-gate-scope' 'scripts with root markdown is full'
 
-    $scriptsRustDocPlan = Get-TriageGatePlan @('scripts/gate.ps1', 'docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md')
+    $scriptsRustDocPlan = Get-TriageGatePlan @('scripts/gate.ps1', 'docs/tracking/items/2026-12/ARC921-alpha-issue.md')
     Assert-TlEqual ([string]$scriptsRustDocPlan.Kind) 'scripts' 'triage-gate-scope' 'scripts with a docs-only doc is scripts'
 
     $scriptsSdkPlan = Get-TriageGatePlan @('scripts/gate.ps1', 'sdk/src/lib.rs')
     Assert-TlEqual ([string]$scriptsSdkPlan.Kind) 'full' 'triage-gate-scope' 'scripts with a driver path is full'
 
-    $rustDocPlan = Get-TriageGatePlan @('docs/tracking/items/2026-12/DEF-2026-12-01-alpha-issue.md')
+    $rustDocPlan = Get-TriageGatePlan @('docs/tracking/items/2026-12/ARC921-alpha-issue.md')
     Assert-TlEqual ([string]$rustDocPlan.Kind) 'docs' 'triage-gate-scope' 'a formerly Rust-read doc is docs-only'
 
     $gitattributesPlan = Get-TriageGatePlan @('docs/archive/agent-changes/gitattributes-agent-dir-normalize.md')
@@ -4227,9 +4227,9 @@ function Invoke-ToolingSelfTests {
     $groupedTemp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-grouped-brief-' + [guid]::NewGuid().ToString('N'))
     $groupedItems = Join-Path $groupedTemp 'docs\tracking\items\2026-12'
     New-Item -ItemType Directory -Path $groupedItems -Force | Out-Null
-    Set-Content -LiteralPath (Join-Path $groupedItems 'DEF-2026-12-01-alpha-issue.md') -Encoding utf8 -Value @(
+    Set-Content -LiteralPath (Join-Path $groupedItems 'ARC921-alpha-issue.md') -Encoding utf8 -Value @(
         '---'
-        'id: DEF-2026-12-01-alpha-issue'
+        'id: ARC921-alpha-issue'
         'kind: def'
         'state: open'
         'title: Alpha'
@@ -4237,9 +4237,9 @@ function Invoke-ToolingSelfTests {
         ''
         '- Alpha sub-item body marker.'
     )
-    Set-Content -LiteralPath (Join-Path $groupedItems 'DEF-2026-12-01-beta-issue.md') -Encoding utf8 -Value @(
+    Set-Content -LiteralPath (Join-Path $groupedItems 'ARC922-beta-issue.md') -Encoding utf8 -Value @(
         '---'
-        'id: DEF-2026-12-01-beta-issue'
+        'id: ARC922-beta-issue'
         'kind: def'
         'state: open'
         'title: Beta'
@@ -4247,15 +4247,15 @@ function Invoke-ToolingSelfTests {
         ''
         '- Beta sub-item body marker.'
     )
-    Set-Content -LiteralPath (Join-Path $groupedItems 'F34.md') -Encoding utf8 -Value @(
+    Set-Content -LiteralPath (Join-Path $groupedItems 'ARC931-group-item.md') -Encoding utf8 -Value @(
         '---'
-        'id: F34'
+        'id: ARC931-group-item'
         'kind: issue'
         'state: open'
-        'title: F34'
+        'title: ARC931-group-item'
         '---'
         ''
-        '- F34 sub-item body marker.'
+        '- ARC931-group-item sub-item body marker.'
     )
     $savedGroupedRepoRoot = $script:RepoRoot
     try {
@@ -4265,14 +4265,14 @@ function Invoke-ToolingSelfTests {
             status = 'pending'; stage = 'new'; attempts = 0; last_error = ''
             touches = @('scripts/'); depends_on = @(); branch = 'feat/grouped-brief'
             pr = $null; notes = ''
-            closes = @('DEF-2026-12-01-alpha-issue', 'DEF-2026-12-01-beta-issue', 'F34', 'DEF-2026-12-01-missing-issue')
+            closes = @('ARC921-alpha-issue', 'ARC922-beta-issue', 'ARC931-group-item', 'ARC923-missing-issue')
         }
         $groupedContext = Get-ArchitectContext $groupedTask (Join-Path $groupedTemp 'tasks.json')
         $groupedBrief = Build-ArchitectBrief $groupedTask (Join-Path $groupedTemp 'tasks.json') 1
         Assert-TlTrue ($groupedContext -match 'Alpha sub-item body marker') 'grouped-task-brief-closes' 'the context carries the first sub-item entry'
         Assert-TlTrue ($groupedContext -match 'Beta sub-item body marker') 'grouped-task-brief-closes' 'the context carries the second sub-item entry'
-        Assert-TlTrue ($groupedContext -match 'F34 sub-item body marker') 'grouped-task-brief-closes' 'the context carries a non-DEF item entry'
-        Assert-TlTrue ($groupedContext -match 'DEF-2026-12-01-missing-issue') 'grouped-task-brief-closes' 'a missing sub-item id is still listed'
+        Assert-TlTrue ($groupedContext -match 'ARC931-group-item sub-item body marker') 'grouped-task-brief-closes' 'the context carries a non-DEF item entry'
+        Assert-TlTrue ($groupedContext -match 'ARC923-missing-issue') 'grouped-task-brief-closes' 'a missing sub-item id is still listed'
         Assert-TlTrue ($groupedContext -match 'not found in docs/tracking/items') 'grouped-task-brief-closes' 'a missing sub-item is flagged'
         Assert-TlTrue ($groupedBrief -match 'Grouped task:') 'grouped-task-brief-closes' 'the brief names the grouped-task rule'
         Assert-TlTrue ($groupedBrief -match '-ExcludeSubItem') 'grouped-task-brief-closes' 'the brief names the exclusion command'
@@ -4477,7 +4477,7 @@ function Invoke-ToolingSelfTests {
     Write-Host 'PASS codeowners-merge-guard-decision'
 
     # --- w26-codeowners-runner-paths ---------------------------------------
-    # W26: the live CODEOWNERS covers scripts/queue-runner/ and every runner
+    # WFL026-codeowners-queue-runner-glob: the live CODEOWNERS covers scripts/queue-runner/ and every runner
     # script, while the existing queue-*.ps1 glob still covers the entry point.
     $repoCodeOwnersPath = Join-Path $script:RepoRoot '.github\CODEOWNERS'
     Assert-TlTrue (Test-Path -LiteralPath $repoCodeOwnersPath -PathType Leaf) 'w26-codeowners-runner-paths' ('.github/CODEOWNERS is missing at ' + $repoCodeOwnersPath)
@@ -4497,7 +4497,7 @@ function Invoke-ToolingSelfTests {
 
     # --- codeowners-branch-protection-operator-applied ---------------------
     # The external branch-protection requirement is recorded as operator-applied
-    # in the guide and the tracking items; W26 is closed by this task.
+    # in the guide and the tracking items; WFL026-codeowners-queue-runner-glob is closed by this task.
     $guidePath = Join-Path $script:RepoRoot 'docs\developer\ai-assisted-development.md'
     $guideText = if (Test-Path -LiteralPath $guidePath -PathType Leaf) { [string](Get-Content -LiteralPath $guidePath -Raw) } else { '' }
     $safetyMatch = [regex]::Match($guideText, '(?s)## 8\. Safety rails.*?(?=## 9\.)')
@@ -4507,21 +4507,21 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ($safety.Contains('Require review from Code Owners')) 'codeowners-branch-protection-operator-applied' '§8 must name the Require review from Code Owners branch-protection rule'
     Assert-TlTrue ($safety -match 'operator-applied') 'codeowners-branch-protection-operator-applied' '§8 must record the branch-protection requirement as operator-applied'
 
-    $w26Path = Join-Path $script:RepoRoot 'docs\tracking\items\2026-12\W26.md'
+    $w26Path = Join-Path $script:RepoRoot 'docs\tracking\items\2026-12\WFL026-codeowners-queue-runner-glob.md'
     $w26Text = if (Test-Path -LiteralPath $w26Path -PathType Leaf) { [string](Get-Content -LiteralPath $w26Path -Raw) } else { '' }
-    Assert-TlTrue ($w26Text -match '(?m)^state:\s*resolved\s*$') 'codeowners-branch-protection-operator-applied' 'W26 tracking item must be closed (state: resolved)'
-    Assert-TlTrue ($w26Text -match '(?m)^status_text:\s*resolved\b') 'codeowners-branch-protection-operator-applied' 'W26 status_text must start with resolved'
-    Assert-TlTrue ($w26Text -match 'scripts/queue-runner/') 'codeowners-branch-protection-operator-applied' 'W26 must record the scripts/queue-runner/ CODEOWNERS entry'
+    Assert-TlTrue ($w26Text -match '(?m)^state:\s*resolved\s*$') 'codeowners-branch-protection-operator-applied' 'WFL026-codeowners-queue-runner-glob tracking item must be closed (state: resolved)'
+    Assert-TlTrue ($w26Text -match '(?m)^status_text:\s*resolved\b') 'codeowners-branch-protection-operator-applied' 'WFL026-codeowners-queue-runner-glob status_text must start with resolved'
+    Assert-TlTrue ($w26Text -match 'scripts/queue-runner/') 'codeowners-branch-protection-operator-applied' 'WFL026-codeowners-queue-runner-glob must record the scripts/queue-runner/ CODEOWNERS entry'
 
-    $g723Path = Join-Path $script:RepoRoot 'docs\tracking\items\2026-12\G7-23.md'
+    $g723Path = Join-Path $script:RepoRoot 'docs\tracking\items\2026-12\WFL057-no-server-side-rulebook-protection.md'
     $g723Text = if (Test-Path -LiteralPath $g723Path -PathType Leaf) { [string](Get-Content -LiteralPath $g723Path -Raw) } else { '' }
-    Assert-TlTrue ($g723Text -match '(?m)^state:\s*resolved\s*$') 'codeowners-branch-protection-operator-applied' 'G7-23 tracking item must be closed (state: resolved)'
+    Assert-TlTrue ($g723Text -match '(?m)^state:\s*resolved\s*$') 'codeowners-branch-protection-operator-applied' 'WFL057-no-server-side-rulebook-protection tracking item must be closed (state: resolved)'
     $g723Status = [regex]::Match($g723Text, '(?m)^status_text:\s*(.*?)\s*$')
-    Assert-TlTrue $g723Status.Success 'codeowners-branch-protection-operator-applied' 'G7-23 must carry a status_text'
+    Assert-TlTrue $g723Status.Success 'codeowners-branch-protection-operator-applied' 'WFL057-no-server-side-rulebook-protection must carry a status_text'
     $g723StatusText = $g723Status.Groups[1].Value
-    Assert-TlTrue ($g723StatusText -match '^resolved\b') 'codeowners-branch-protection-operator-applied' ("G7-23 status_text must start with resolved; got '$g723StatusText'")
-    Assert-TlTrue ($g723StatusText -match 'operator-applied') 'codeowners-branch-protection-operator-applied' ("G7-23 status_text must record operator-applied; got '$g723StatusText'")
-    Assert-TlTrue ($g723StatusText -match '(?i)require review from code owners|branch protection') 'codeowners-branch-protection-operator-applied' ("G7-23 status_text must name the branch-protection requirement; got '$g723StatusText'")
+    Assert-TlTrue ($g723StatusText -match '^resolved\b') 'codeowners-branch-protection-operator-applied' ("WFL057-no-server-side-rulebook-protection status_text must start with resolved; got '$g723StatusText'")
+    Assert-TlTrue ($g723StatusText -match 'operator-applied') 'codeowners-branch-protection-operator-applied' ("WFL057-no-server-side-rulebook-protection status_text must record operator-applied; got '$g723StatusText'")
+    Assert-TlTrue ($g723StatusText -match '(?i)require review from code owners|branch protection') 'codeowners-branch-protection-operator-applied' ("WFL057-no-server-side-rulebook-protection status_text must name the branch-protection requirement; got '$g723StatusText'")
     Write-Host 'PASS codeowners-branch-protection-operator-applied'
 
     # --- save-queue-retry --------------------------------------------------
@@ -6738,13 +6738,13 @@ function Invoke-FixtureFreezeSelfTests {
         $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
         $t1Text = @"
 ---
-id: T1
+id: TST931-task-one
 kind: task
 state: resolved
-status_text: resolved (2026-12-31, task T1)
+status_text: resolved (2026-12-31, task TST931-task-one)
 title: closed parent item
 date: 2026-12-31
-track: tooling
+track: workflow
 updated: 2026-12-31
 ---
 
@@ -6753,13 +6753,13 @@ updated: 2026-12-31
 "@
         $t2Text = @"
 ---
-id: T2
+id: TST932-task-two
 kind: task
 state: resolved
-status_text: resolved (2026-12-31, task T1)
+status_text: resolved (2026-12-31, task TST931-task-one)
 title: closed child item
 date: 2026-12-31
-track: tooling
+track: workflow
 updated: 2026-12-31
 ---
 
@@ -6768,13 +6768,13 @@ updated: 2026-12-31
 "@
         $t3Text = @"
 ---
-id: T3
+id: TST933-task-three
 kind: task
 state: open
 status_text: open
 title: open item
 date: 2026-12-31
-track: tooling
+track: workflow
 priority: low
 effort: S
 rationale: still open
@@ -6792,33 +6792,33 @@ updated: 2026-12-31
         & git -C $prLinkTrackRepo config user.name 'selftest'
         & git -C $prLinkTrackRepo config user.email 'selftest@example.invalid'
         & git -C $prLinkTrackRepo config core.autocrlf false
-        [System.IO.File]::WriteAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12\T1.md'), $t1Text, $utf8NoBom)
-        [System.IO.File]::WriteAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12\T2.md'), $t2Text, $utf8NoBom)
-        [System.IO.File]::WriteAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12\T3.md'), $t3Text, $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12\TST931-task-one.md'), $t1Text, $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12\TST932-task-two.md'), $t2Text, $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12\TST933-task-three.md'), $t3Text, $utf8NoBom)
         & (Join-Path $script:ScriptRoot 'update-tracking.ps1') -Root $prLinkTrackRepo | Out-Null
         & git -C $prLinkTrackRepo add -A
         & git -C $prLinkTrackRepo commit -q -m 'tracking items'
         $script:RepoRoot = $prLinkTrackRepo
         $prLinkQueueTask = [pscustomobject]@{
-            id = 'T1'; title = 'T1'; status = 'claimed'; stage = 'reviewed'; attempts = 1; queue = 1
-            branch = 'feat/ff'; closes = @('T2'); claimed_at = '2026-12-31T00:00:00Z'; claimed_by_pid = 1234
+            id = 'TST931-task-one'; title = 'TST931-task-one'; status = 'claimed'; stage = 'reviewed'; attempts = 1; queue = 1
+            branch = 'feat/ff'; closes = @('TST932-task-two'); claimed_at = '2026-12-31T00:00:00Z'; claimed_by_pid = 1234
             last_error = $null; notes = ''; progress = @()
         }
         Write-FfQueue @($prLinkQueueTask)
-        $link = Update-TrackingPrLink 'T1' '42' -RepoRoot $prLinkTrackRepo -Today '2026-12-31'
+        $link = Update-TrackingPrLink 'TST931-task-one' '42' -RepoRoot $prLinkTrackRepo -Today '2026-12-31'
         Assert-FfTrue ([bool]$link.Committed) 'tracking-pr-link-commit' ("expected a PR-link commit; got Detail=$($link.Detail)")
         $linkHead = ((& git -C $prLinkTrackRepo rev-parse HEAD) | Select-Object -First 1).Trim()
         Assert-FfEqual ([string]$link.Commit) $linkHead 'tracking-pr-link-commit' 'the recorded commit is the branch tip'
-        $t1After = [System.IO.File]::ReadAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12\T1.md'))
-        $t2After = [System.IO.File]::ReadAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12\T2.md'))
-        $t3After = [System.IO.File]::ReadAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12\T3.md'))
-        Assert-FfTrue ($t1After -match '(?m)^- PR: #42$' -and $t1After -match 'status_text: resolved \(2026-12-31, task T1, PR #42\)') 'tracking-pr-link-item' ("expected the PR link in T1; got: $t1After")
+        $t1After = [System.IO.File]::ReadAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12\TST931-task-one.md'))
+        $t2After = [System.IO.File]::ReadAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12\TST932-task-two.md'))
+        $t3After = [System.IO.File]::ReadAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12\TST933-task-three.md'))
+        Assert-FfTrue ($t1After -match '(?m)^- PR: #42$' -and $t1After -match 'status_text: resolved \(2026-12-31, task TST931-task-one, PR #42\)') 'tracking-pr-link-item' ("expected the PR link in TST931-task-one; got: $t1After")
         Assert-FfTrue ($t1After.IndexOf('- PR: #42') -lt $t1After.IndexOf('- Resolved')) 'tracking-pr-link-order' 'the PR link sits before the Resolved bullet'
-        Assert-FfTrue ($t2After -match '(?m)^- Task: T1$' -and $t2After -match '(?m)^- PR: #42$') 'tracking-pr-link-child' ("expected the task and PR links in T2; got: $t2After")
+        Assert-FfTrue ($t2After -match '(?m)^- Task: TST931-task-one$' -and $t2After -match '(?m)^- PR: #42$') 'tracking-pr-link-child' ("expected the task and PR links in TST932-task-two; got: $t2After")
         Assert-FfTrue ($t3After -notmatch '(?m)^- PR:' -and $t3After -notmatch 'PR #42') 'tracking-pr-link-open-untouched' 'an open item is not linked'
         $csvAfter = [System.IO.File]::ReadAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items.csv'))
-        Assert-FfTrue ($csvAfter -match 'T1,.*#42') 'tracking-pr-link-view' 'the regenerated CSV carries the PR link'
-        $again = Update-TrackingPrLink 'T1' '42' -RepoRoot $prLinkTrackRepo -Today '2026-12-31'
+        Assert-FfTrue ($csvAfter -match 'TST931-task-one,.*#42') 'tracking-pr-link-view' 'the regenerated CSV carries the PR link'
+        $again = Update-TrackingPrLink 'TST931-task-one' '42' -RepoRoot $prLinkTrackRepo -Today '2026-12-31'
         Assert-FfTrue (-not [bool]$again.Committed) 'tracking-pr-link-idempotent' 'a second call makes no commit'
         Write-Host 'PASS tracking-pr-link'
 
@@ -6829,29 +6829,29 @@ updated: 2026-12-31
         & git -C $prLinkBadRepo config user.name 'selftest'
         & git -C $prLinkBadRepo config user.email 'selftest@example.invalid'
         & git -C $prLinkBadRepo config core.autocrlf false
-        [System.IO.File]::WriteAllText((Join-Path $prLinkBadRepo 'docs\tracking\items\2026-12\T1.md'), $t1Text, $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $prLinkBadRepo 'docs\tracking\items\2026-12\TST931-task-one.md'), $t1Text, $utf8NoBom)
         $badOpen = @"
 ---
-id: T4
+id: TST934-task-four
 kind: task
 state: open
 status_text: open
 title: broken open item
 date: 2026-12-31
-track: tooling
+track: workflow
 ---
 
 - Function: tooling
 "@
-        [System.IO.File]::WriteAllText((Join-Path $prLinkBadRepo 'docs\tracking\items\2026-12\T4.md'), $badOpen, $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $prLinkBadRepo 'docs\tracking\items\2026-12\TST934-task-four.md'), $badOpen, $utf8NoBom)
         & (Join-Path $script:ScriptRoot 'update-tracking.ps1') -Root $prLinkBadRepo | Out-Null
         & git -C $prLinkBadRepo add -A
         & git -C $prLinkBadRepo commit -q -m 'tracking items'
         $script:RepoRoot = $prLinkBadRepo
         Write-FfQueue @($prLinkQueueTask)
-        $badLink = Update-TrackingPrLink 'T1' '42' -RepoRoot $prLinkBadRepo -Today '2026-12-31'
+        $badLink = Update-TrackingPrLink 'TST931-task-one' '42' -RepoRoot $prLinkBadRepo -Today '2026-12-31'
         Assert-FfTrue ((-not [bool]$badLink.Committed) -and ([string]$badLink.Detail) -match 'check-tracking failed') 'tracking-pr-link-check-failure' ("expected a check-tracking refusal; got Committed=$($badLink.Committed) Detail=$($badLink.Detail)")
-        $t1Restored = [System.IO.File]::ReadAllText((Join-Path $prLinkBadRepo 'docs\tracking\items\2026-12\T1.md'))
+        $t1Restored = [System.IO.File]::ReadAllText((Join-Path $prLinkBadRepo 'docs\tracking\items\2026-12\TST931-task-one.md'))
         Assert-FfEqual $t1Restored $t1Text 'tracking-pr-link-check-failure' 'the item file is restored'
         $dirty = @(& git -C $prLinkBadRepo status --porcelain)
         Assert-FfEqual (@($dirty | Where-Object { $_ }).Count) 0 'tracking-pr-link-check-failure' 'the working tree is clean after the restore'
@@ -6866,27 +6866,27 @@ track: tooling
         & git -C $prLinkExistingRepo config core.autocrlf false
         $existingText = @"
 ---
-id: T1
+id: TST931-task-one
 kind: task
 state: resolved
-status_text: resolved (2026-12-31, task T1)
+status_text: resolved (2026-12-31, task TST931-task-one)
 title: existing link
 date: 2026-12-31
-track: tooling
+track: workflow
 updated: 2026-12-31
 ---
 
 - PR: #41
 - Resolved: 2026-12-31.
 "@
-        [System.IO.File]::WriteAllText((Join-Path $prLinkExistingRepo 'docs\tracking\items\2026-12\T1.md'), $existingText, $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $prLinkExistingRepo 'docs\tracking\items\2026-12\TST931-task-one.md'), $existingText, $utf8NoBom)
         & (Join-Path $script:ScriptRoot 'update-tracking.ps1') -Root $prLinkExistingRepo | Out-Null
         & git -C $prLinkExistingRepo add -A
         & git -C $prLinkExistingRepo commit -q -m 'tracking items'
         $script:RepoRoot = $prLinkExistingRepo
         Write-FfQueue @($prLinkQueueTask)
-        $existingLink = Update-TrackingPrLink 'T1' '42' -RepoRoot $prLinkExistingRepo -Today '2026-12-31'
-        $existingAfter = [System.IO.File]::ReadAllText((Join-Path $prLinkExistingRepo 'docs\tracking\items\2026-12\T1.md'))
+        $existingLink = Update-TrackingPrLink 'TST931-task-one' '42' -RepoRoot $prLinkExistingRepo -Today '2026-12-31'
+        $existingAfter = [System.IO.File]::ReadAllText((Join-Path $prLinkExistingRepo 'docs\tracking\items\2026-12\TST931-task-one.md'))
         Assert-FfTrue ((-not [bool]$existingLink.Committed) -and $existingAfter -eq $existingText) 'tracking-pr-link-existing-pr' 'an item with a different PR link is left unchanged'
         Write-Host 'PASS tracking-pr-link-existing-pr'
 
@@ -6897,15 +6897,15 @@ updated: 2026-12-31
         & git -C $prLinkCrlfRepo config user.name 'selftest'
         & git -C $prLinkCrlfRepo config user.email 'selftest@example.invalid'
         & git -C $prLinkCrlfRepo config core.autocrlf false
-        $crlfText = "---`r`nid: T1`r`nkind: task`r`nstate: resolved`r`nstatus_text: resolved 2026-12-31`r`ntitle: crlf item`r`ndate: 2026-12-31`r`ntrack: tooling`r`nupdated: 2026-12-30`r`n---`r`n`r`n- Resolved: 2026-12-31.`r`n"
-        [System.IO.File]::WriteAllText((Join-Path $prLinkCrlfRepo 'docs\tracking\items\2026-12\T1.md'), $crlfText, $utf8NoBom)
+        $crlfText = "---`r`nid: TST931-task-one`r`nkind: task`r`nstate: resolved`r`nstatus_text: resolved 2026-12-31`r`ntitle: crlf item`r`ndate: 2026-12-31`r`ntrack: workflow`r`nupdated: 2026-12-30`r`n---`r`n`r`n- Resolved: 2026-12-31.`r`n"
+        [System.IO.File]::WriteAllText((Join-Path $prLinkCrlfRepo 'docs\tracking\items\2026-12\TST931-task-one.md'), $crlfText, $utf8NoBom)
         & (Join-Path $script:ScriptRoot 'update-tracking.ps1') -Root $prLinkCrlfRepo | Out-Null
         & git -C $prLinkCrlfRepo add -A
         & git -C $prLinkCrlfRepo commit -q -m 'tracking items'
         $script:RepoRoot = $prLinkCrlfRepo
         Write-FfQueue @($prLinkQueueTask)
-        $crlfLink = Update-TrackingPrLink 'T1' '42' -RepoRoot $prLinkCrlfRepo -Today '2026-12-31'
-        $crlfAfter = [System.IO.File]::ReadAllText((Join-Path $prLinkCrlfRepo 'docs\tracking\items\2026-12\T1.md'))
+        $crlfLink = Update-TrackingPrLink 'TST931-task-one' '42' -RepoRoot $prLinkCrlfRepo -Today '2026-12-31'
+        $crlfAfter = [System.IO.File]::ReadAllText((Join-Path $prLinkCrlfRepo 'docs\tracking\items\2026-12\TST931-task-one.md'))
         Assert-FfTrue ([bool]$crlfLink.Committed) 'tracking-pr-link-crlf' ("expected a PR-link commit; got Detail=$($crlfLink.Detail)")
         Assert-FfTrue ($crlfAfter -match '(?m)^- PR: #42$' -and $crlfAfter -match 'status_text: resolved 2026-12-31 \(PR #42\)' -and $crlfAfter -match '(?m)^updated: 2026-12-31$') 'tracking-pr-link-crlf' ("expected the link, parenthesized status_text, and updated date; got: $crlfAfter")
         Write-Host 'PASS tracking-pr-link-crlf'
@@ -6917,15 +6917,15 @@ updated: 2026-12-31
         & git -C $prLinkThrowRepo config user.name 'selftest'
         & git -C $prLinkThrowRepo config user.email 'selftest@example.invalid'
         & git -C $prLinkThrowRepo config core.autocrlf false
-        [System.IO.File]::WriteAllText((Join-Path $prLinkThrowRepo 'docs\tracking\items\2026-12\T1.md'), $t1Text, $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $prLinkThrowRepo 'docs\tracking\items\2026-12\TST931-task-one.md'), $t1Text, $utf8NoBom)
         [System.IO.File]::WriteAllText((Join-Path $prLinkThrowRepo 'docs\tracking\items\2026-12\BROKEN.md'), "no frontmatter`n", $utf8NoBom)
         & git -C $prLinkThrowRepo add -A
         & git -C $prLinkThrowRepo commit -q -m 'tracking items'
         $script:RepoRoot = $prLinkThrowRepo
         Write-FfQueue @($prLinkQueueTask)
-        $throwLink = Update-TrackingPrLink 'T1' '42' -RepoRoot $prLinkThrowRepo -Today '2026-12-31'
+        $throwLink = Update-TrackingPrLink 'TST931-task-one' '42' -RepoRoot $prLinkThrowRepo -Today '2026-12-31'
         Assert-FfTrue ((-not [bool]$throwLink.Committed) -and ([string]$throwLink.Detail) -match 'update-tracking failed') 'tracking-pr-link-update-throw' ("expected an update-tracking refusal; got Committed=$($throwLink.Committed) Detail=$($throwLink.Detail)")
-        $throwRestored = [System.IO.File]::ReadAllText((Join-Path $prLinkThrowRepo 'docs\tracking\items\2026-12\T1.md'))
+        $throwRestored = [System.IO.File]::ReadAllText((Join-Path $prLinkThrowRepo 'docs\tracking\items\2026-12\TST931-task-one.md'))
         Assert-FfEqual $throwRestored $t1Text 'tracking-pr-link-update-throw' 'the item file is restored after the throw'
         $throwDirty = @(& git -C $prLinkThrowRepo status --porcelain)
         Assert-FfEqual (@($throwDirty | Where-Object { $_ }).Count) 0 'tracking-pr-link-update-throw' 'the working tree is clean after the throw restore'

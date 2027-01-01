@@ -58,7 +58,7 @@ during review.
 .\scripts\queue-control.ps1 -Done 5-sqlgetcursornamew
 .\scripts\queue-control.ps1 -Remove 5-sqlgetcursornamew
 .\scripts\queue-control.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
-.\scripts\queue-control.ps1 -ExcludeSubItem 5-sqlgetcursornamew -DefId DEF-2026-12-01-alpha-issue -Detail 'stays open as a follow-up'
+.\scripts\queue-control.ps1 -ExcludeSubItem 5-sqlgetcursornamew -DefId ARC921-alpha-issue -Detail 'stays open as a follow-up'
 .\scripts\queue-control.ps1 -SelfTest
 #>
 [CmdletBinding()]
@@ -480,15 +480,15 @@ function Invoke-QueueControlSelfTests {
         $closesQueuePath = Join-Path $testDir 'closes-tasks.json'
         $closesAdd = Join-Path $testDir 'closes-add.json'
         Write-QcJson $closesAdd ([pscustomobject]@{
-                id = 'F34'; title = 'Group'; branch = 'feat/f34'; queue = 1
-                touches = @('sdk/'); closes = @('G5-12', 'DEF-2026-12-01-alpha-issue')
+                id = 'ARC931-group-item'; title = 'Group'; branch = 'feat/f34'; queue = 1
+                touches = @('sdk/'); closes = @('FFI931-closes-item', 'ARC921-alpha-issue')
             })
         & $scriptPath -AddTask $closesAdd -QueuePath $closesQueuePath | Out-Null
         $queue = Read-QcQueue $closesQueuePath
-        $groupTask = Get-QcTask $queue 'F34'
+        $groupTask = Get-QcTask $queue 'ARC931-group-item'
         Assert-QcEqual (@($groupTask.closes).Count) 2 'closes-item-id' 'closes accepts tracking item ids of any kind'
-        Assert-QcEqual $groupTask.closes[0] 'G5-12' 'closes-item-id' 'the first closes id is kept'
-        Assert-QcEqual $groupTask.closes[1] 'DEF-2026-12-01-alpha-issue' 'closes-item-id' 'the DEF closes id is kept'
+        Assert-QcEqual $groupTask.closes[0] 'FFI931-closes-item' 'closes-item-id' 'the first closes id is kept'
+        Assert-QcEqual $groupTask.closes[1] 'ARC921-alpha-issue' 'closes-item-id' 'the second closes id is kept'
         $badCloses = Join-Path $testDir 'bad-closes.json'
         Write-QcJson $badCloses ([pscustomobject]@{
                 id = 'bad'; title = 'Bad'; branch = 'feat/bad'; queue = 1; closes = @('not an id')
@@ -748,19 +748,19 @@ function Invoke-QueueControlSelfTests {
                 version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @(
                     [pscustomobject]@{
                         id = 'group'; title = 'Group'; status = 'pending'; stage = 'new'; attempts = 0; queue = 1
-                        closes = @('DEF-2026-12-01-alpha-issue', 'F34', 'DEF-2026-12-01-beta-issue')
+                        closes = @('ARC921-alpha-issue', 'ARC931-group-item', 'ARC922-beta-issue')
                     }
                 )
             })
-        & $scriptPath -ExcludeSubItem 'group' -ItemId 'F34' -Detail 'follow-up' -QueuePath $closesQueue | Out-Null
+        & $scriptPath -ExcludeSubItem 'group' -ItemId 'ARC931-group-item' -Detail 'follow-up' -QueuePath $closesQueue | Out-Null
         $queue = Read-QcQueue $closesQueue
         $group = Get-QcTask $queue 'group'
         Assert-QcEqual (@($group.closes).Count) 2 'grouped-closes' '-ExcludeSubItem removes the named item from closes'
-        Assert-QcEqual $group.closes[0] 'DEF-2026-12-01-alpha-issue' 'grouped-closes' 'the first remaining closes id is kept'
-        Assert-QcEqual $group.closes[1] 'DEF-2026-12-01-beta-issue' 'grouped-closes' 'the second remaining closes id is kept'
+        Assert-QcEqual $group.closes[0] 'ARC921-alpha-issue' 'grouped-closes' 'the first remaining closes id is kept'
+        Assert-QcEqual $group.closes[1] 'ARC922-beta-issue' 'grouped-closes' 'the second remaining closes id is kept'
         Assert-QcEqual $group.progress[0].event 'sub-item-excluded' 'grouped-closes' 'the exclusion appends a progress event'
         $threw = $false
-        try { & $scriptPath -ExcludeSubItem 'group' -DefId 'F34' -QueuePath $closesQueue | Out-Null } catch { $threw = $true }
+        try { & $scriptPath -ExcludeSubItem 'group' -DefId 'ARC931-group-item' -QueuePath $closesQueue | Out-Null } catch { $threw = $true }
         Assert-QcTrue $threw 'grouped-closes' 'excluding an id not in closes is refused'
         Write-Host 'PASS grouped-closes'
 

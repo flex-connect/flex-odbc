@@ -72,13 +72,13 @@ roadmap amendment, tests and documentation).
   already exist at `:351-357`).
 - **Docs.** `docs/developer/sidecar-guide.md` §5–§6 (wire contract),
   `docs/developer/conformance-matrix.md` (parameter-array rows),
-  `docs/audits/compliance/agreed-findings.md` C4-19 (addressed),
+  `docs/audits/compliance/agreed-findings.md` CMP019 (addressed),
   `docs/test-specs/phase-3/sql-bind-parameter.md` (Slice 0 contract),
   `docs/test-specs/phase-10/type-binding-conformance.md` Part 4 4.7–4.10
   (gate disposition revised by the implementation task's Slice 0 fixture
   commit), `docs/test-specs/phase-5/sql-array-binding.md` (deferred list
   updated). The deferred entry
-  `DEF-2026-12-17-parameter-arrays-are-single-row-an-apd-a` is closed by lane
+  `CMP158-parameter-arrays-are-single-row-an-apd-a` is closed by lane
   2's `close-deferred-entries-lane1` after this ADR lands; this task does not
   edit `docs/tracking/items/` or `docs/tracking/items/2026-12/`.
 
@@ -116,7 +116,7 @@ roadmap amendment, tests and documentation).
   processed pointer, `SQLParamData` scalar token, per-set assembly).
 - **Slice 4 (docs).** Update `docs/developer/sidecar-guide.md`,
   `docs/developer/conformance-matrix.md`, `docs/audits/compliance/agreed-findings.md`
-  C4-19, and the deferred closure (lane 2's `close-deferred-entries-lane1`).
+  CMP019, and the deferred closure (lane 2's `close-deferred-entries-lane1`).
 
 ## Follow-ups
 

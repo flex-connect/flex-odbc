@@ -1,4 +1,4 @@
-//! Green behavior-preservation guard for the M10 fetch diagnostic cap spec
+//! Green behavior-preservation guard for the MEM010-fetch-diagnostic-cap-growth fetch diagnostic cap spec
 //! (`docs/test-specs/phase-0/refactor-m10-fetch-diag-cap.md`).
 //!
 //! The fix lowers `MAX_FETCH_RECORDS` to a fixed 1,024 records. That constant
@@ -266,7 +266,7 @@ fn fetch_scroll_rowset_retains_row_error_records_with_status_array() {
 /// records per failed row with the same row numbers and status array.
 ///
 /// The reference requires `01S01` first in each row group; the host emits the
-/// failed column's `07006` before `01S01` (documented deviation C4-10 in
+/// failed column's `07006` before `01S01` (documented deviation CMP010 in
 /// `docs/audits/compliance/agreed-findings.md`, same assertion as
 /// `test-harness/tests/statement_extended_fetch.rs`).
 #[test]

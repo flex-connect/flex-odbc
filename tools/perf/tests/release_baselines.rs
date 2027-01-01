@@ -1,4 +1,4 @@
-//! P10/P14 pin tests: the release baselines.
+//! PRF010/PRF014 pin tests: the release baselines.
 
 #![allow(clippy::expect_used, clippy::panic)]
 

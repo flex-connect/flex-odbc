@@ -1,11 +1,11 @@
-//! Red structural contract tests for the DP9 connect module-family spec
+//! Red structural contract tests for the DP009-domain-diagnostics-sqlreturn connect module-family spec
 //! (`docs/test-specs/phase-0/refactor-dp9-connect-odbc-error.md`).
 //!
 //! These read the repository tree relative to `CARGO_MANIFEST_DIR`'s parent
 //! and normalize CRLF to LF. Production scans strip Rust comments and
 //! string-literal contents and remove `#[cfg(test)]` items. They fail on the
 //! pre-refactor tree (the eight connect-family functions return
-//! `Result<_, SQLRETURN>`, post diagnostics in their own bodies, and DP9 is
+//! `Result<_, SQLRETURN>`, post diagnostics in their own bodies, and DP009-domain-diagnostics-sqlreturn is
 //! `open`) and pass once the family returns `Result<_, OdbcError>` and the
 //! callers post the converted errors through `finish`/`finish_dbc`/
 //! `finish_session`. The Ok type of `replay_autocommit_after_connect`, helper

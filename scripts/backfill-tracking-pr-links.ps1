@@ -22,7 +22,7 @@ Matching:
   * otherwise a merged PR whose title (case-sensitive) or head branch
     (case-insensitive) names the item id as a whole token links the PR; when
     several PRs match, the earliest merged one wins. The PR body is not
-    searched: short ids such as `G1` appear in unrelated prose.
+    searched: ids can appear in unrelated prose.
 
 Items that already carry a `- PR:` line are left unchanged, even when the
 existing link is wrong; fix a wrong link by hand.
@@ -136,9 +136,10 @@ function Find-BackfillPrForItem {
     param([string]$ItemId, $PrEntries)
 
     # Whole-token match: not preceded by an id character, not followed by an
-    # alphanumeric (so G7-3 does not match G7-30) or by -<digit> (so G1 does
-    # not match G1-2), but a hyphenated id may be followed by -word in a
-    # branch name such as feat/g7-3-fixture-freeze.
+    # alphanumeric (so WFL050-fixture-freeze-main-delivery does not match
+    # WFL050-fixture-freeze-main-delivery0) or by -<digit> (so ARC910-g-one
+    # does not match ARC910-g-one-2), but a hyphenated id may be followed by
+    # -word in a branch name such as feat/wfl050-fixture-freeze-main-delivery.
     $pattern = '(?<![A-Za-z0-9-])' + [regex]::Escape($ItemId) + '(?![A-Za-z0-9])(?!-\d)'
     $hits = @()
     foreach ($entry in @($PrEntries)) {
@@ -293,7 +294,7 @@ state: $State
 status_text: $status
 title: Item $Id
 date: 2026-12-30
-track: test
+track: testing
 updated: 2026-12-30
 ${verdict}---
 
@@ -305,65 +306,65 @@ $Body
         New-Item -ItemType Directory -Path $temp -Force | Out-Null
         $repo = Join-Path $temp 'repo'
         New-Item -ItemType Directory -Path $repo -Force | Out-Null
-        Write-Item $repo 'A-1' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
-        Write-Item $repo 'B-2' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
-        Write-Item $repo 'C-3' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
-        Write-Item $repo 'D-4' 'open' "- Evidence: pending."
-        Write-Item $repo 'E-5' 'resolved' "- PR: #5`n- Resolved: 2026-12-30.`n- Evidence: done."
-        Write-Item $repo 'F-6' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
-        Write-Item $repo 'G-7' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
-        Write-Item $repo 'H-8' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
-        Write-Item $repo 'I-9' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
-        Write-Item $repo 'K-11' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
-        Write-Item $repo 'G1' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
+        Write-Item $repo 'ARC901-a-one' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
+        Write-Item $repo 'ARC902-b-two' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
+        Write-Item $repo 'ARC903-c-three' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
+        Write-Item $repo 'ARC904-d-four' 'open' "- Evidence: pending."
+        Write-Item $repo 'ARC905-e-five' 'resolved' "- PR: #5`n- Resolved: 2026-12-30.`n- Evidence: done."
+        Write-Item $repo 'ARC906-f-six' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
+        Write-Item $repo 'ARC907-g-seven' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
+        Write-Item $repo 'ARC908-h-eight' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
+        Write-Item $repo 'ARC909-i-nine' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
+        Write-Item $repo 'ARC911-k-eleven' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
+        Write-Item $repo 'ARC910-g-one' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
         & (Join-Path $PSScriptRoot 'update-tracking.ps1') -Root $repo *>&1 | Out-Null
         $prs = @(
-            [pscustomobject]@{ number = 10; title = 'Fix A-1 thing'; body = ''; headRefName = 'fix/a'; mergedAt = '2026-12-30T10:00:00Z'; state = 'MERGED' },
-            [pscustomobject]@{ number = 12; title = 'Later B-2'; body = ''; headRefName = 'fix/b2'; mergedAt = '2026-12-30T12:00:00Z'; state = 'MERGED' },
-            [pscustomobject]@{ number = 11; title = 'Earlier B-2'; body = ''; headRefName = 'fix/b1'; mergedAt = '2026-12-30T09:00:00Z'; state = 'MERGED' },
-            [pscustomobject]@{ number = 13; title = 'Unrelated'; body = ''; headRefName = 'fix/F-6'; mergedAt = '2026-12-30T11:00:00Z'; state = 'MERGED' },
-            [pscustomobject]@{ number = 14; title = 'Open D-4'; body = ''; headRefName = 'fix/d'; mergedAt = ''; state = 'OPEN' },
-            [pscustomobject]@{ number = 15; title = 'Unrelated'; body = ''; headRefName = 'feat/h-8-fixture-freeze'; mergedAt = '2026-12-30T13:00:00Z'; state = 'MERGED' },
-            [pscustomobject]@{ number = 16; title = 'Open I-9'; body = ''; headRefName = 'fix/i'; mergedAt = ''; state = 'OPEN' },
-            [pscustomobject]@{ number = 17; title = 'Fix G1-2 thing'; body = ''; headRefName = 'fix/g12'; mergedAt = '2026-12-30T14:00:00Z'; state = 'MERGED' },
-            [pscustomobject]@{ number = 18; title = 'Unrelated body'; body = 'Mentions K-11 only in prose.'; headRefName = 'fix/k'; mergedAt = '2026-12-30T15:00:00Z'; state = 'MERGED' }
+            [pscustomobject]@{ number = 10; title = 'Fix ARC901-a-one thing'; body = ''; headRefName = 'fix/a'; mergedAt = '2026-12-30T10:00:00Z'; state = 'MERGED' },
+            [pscustomobject]@{ number = 12; title = 'Later ARC902-b-two'; body = ''; headRefName = 'fix/b2'; mergedAt = '2026-12-30T12:00:00Z'; state = 'MERGED' },
+            [pscustomobject]@{ number = 11; title = 'Earlier ARC902-b-two'; body = ''; headRefName = 'fix/b1'; mergedAt = '2026-12-30T09:00:00Z'; state = 'MERGED' },
+            [pscustomobject]@{ number = 13; title = 'Unrelated'; body = ''; headRefName = 'fix/ARC906-f-six'; mergedAt = '2026-12-30T11:00:00Z'; state = 'MERGED' },
+            [pscustomobject]@{ number = 14; title = 'Open ARC904-d-four'; body = ''; headRefName = 'fix/d'; mergedAt = ''; state = 'OPEN' },
+            [pscustomobject]@{ number = 15; title = 'Unrelated'; body = ''; headRefName = 'feat/arc908-h-eight-fixture-freeze'; mergedAt = '2026-12-30T13:00:00Z'; state = 'MERGED' },
+            [pscustomobject]@{ number = 16; title = 'Open ARC909-i-nine'; body = ''; headRefName = 'fix/i'; mergedAt = ''; state = 'OPEN' },
+            [pscustomobject]@{ number = 17; title = 'Fix ARC910-g-one-2 thing'; body = ''; headRefName = 'fix/g12'; mergedAt = '2026-12-30T14:00:00Z'; state = 'MERGED' },
+            [pscustomobject]@{ number = 18; title = 'Unrelated body'; body = 'Mentions ARC911-k-eleven only in prose.'; headRefName = 'fix/k'; mergedAt = '2026-12-30T15:00:00Z'; state = 'MERGED' }
         )
         $prJson = Join-Path $temp 'prs.json'
         [System.IO.File]::WriteAllText($prJson, ($prs | ConvertTo-Json -Depth 4), $utf8)
         $queue = @{ tasks = @(
-                @{ id = 'T-C'; status = 'done'; pr = 'https://github.com/flex-connect/flex-odbc/pull/20'; closes = @('C-3') }
+                @{ id = 'T-C'; status = 'done'; pr = 'https://github.com/flex-connect/flex-odbc/pull/20'; closes = @('ARC903-c-three') }
             ) }
         $queuePath = Join-Path $temp 'tasks.json'
         [System.IO.File]::WriteAllText($queuePath, ($queue | ConvertTo-Json -Depth 4), $utf8)
 
         $dry = Invoke-TrackingPrLinkBackfill -RepoRoot $repo -PrJson $prJson -FromQueue -QueuePath $queuePath -DryRun -Today '2026-12-31'
         Assert-Backfill ($dry.Ok -and $dry.Changed.Count -eq 5) 'backfill-dry-run' ("expected 5 planned changes, got {0}: {1}" -f $dry.Changed.Count, $dry.Detail)
-        Assert-Backfill (-not ([System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\A-1.md')) -match '- PR:')) 'backfill-dry-run' 'dry run must not write files'
+        Assert-Backfill (-not ([System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\ARC901-a-one.md')) -match '- PR:')) 'backfill-dry-run' 'dry run must not write files'
 
         $run = Invoke-TrackingPrLinkBackfill -RepoRoot $repo -PrJson $prJson -FromQueue -QueuePath $queuePath -Today '2026-12-31'
         Assert-Backfill ($run.Ok -and $run.Changed.Count -eq 5) 'backfill-apply' ("expected 5 changes, got {0}: {1}" -f $run.Changed.Count, $run.Detail)
-        $a = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\A-1.md'))
-        Assert-Backfill ($a -match '(?m)^- PR: #10$' -and $a -match 'status_text: resolved \(2026-12-30, task A-1, PR #10\)' -and $a -match '(?m)^updated: 2026-12-31$') 'backfill-title-match' 'A-1 should link PR #10'
-        $b = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\B-2.md'))
-        Assert-Backfill ($b -match '(?m)^- PR: #11$') 'backfill-earliest-merged' 'B-2 should link the earliest merged PR #11'
-        $c = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\C-3.md'))
-        Assert-Backfill ($c -match '(?m)^- Task: T-C$' -and $c -match '(?m)^- PR: #20$') 'backfill-queue-match' 'C-3 should link task T-C and PR #20'
-        $d = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\D-4.md'))
-        Assert-Backfill ($d -notmatch '- PR:') 'backfill-open-untouched' 'open item D-4 must stay untouched'
-        $e = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\E-5.md'))
-        Assert-Backfill ($e -match '(?m)^- PR: #5$' -and $e -notmatch '#10') 'backfill-existing-untouched' 'E-5 must keep its existing PR link'
-        $f = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\F-6.md'))
-        Assert-Backfill ($f -match '(?m)^- PR: #13$') 'backfill-branch-match' 'F-6 should link PR #13 by branch name'
-        $g = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\G-7.md'))
-        Assert-Backfill ($g -notmatch '- PR:') 'backfill-unmatched-untouched' 'G-7 must stay untouched'
-        $h = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\H-8.md'))
-        Assert-Backfill ($h -match '(?m)^- PR: #15$') 'backfill-hyphen-branch-match' 'H-8 should link PR #15 by hyphenated branch name'
-        $i = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\I-9.md'))
+        $a = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\ARC901-a-one.md'))
+        Assert-Backfill ($a -match '(?m)^- PR: #10$' -and $a -match 'status_text: resolved \(2026-12-30, task ARC901-a-one, PR #10\)' -and $a -match '(?m)^updated: 2026-12-31$') 'backfill-title-match' 'ARC901-a-one should link PR #10'
+        $b = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\ARC902-b-two.md'))
+        Assert-Backfill ($b -match '(?m)^- PR: #11$') 'backfill-earliest-merged' 'ARC902-b-two should link the earliest merged PR #11'
+        $c = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\ARC903-c-three.md'))
+        Assert-Backfill ($c -match '(?m)^- Task: T-C$' -and $c -match '(?m)^- PR: #20$') 'backfill-queue-match' 'ARC903-c-three should link task T-C and PR #20'
+        $d = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\ARC904-d-four.md'))
+        Assert-Backfill ($d -notmatch '- PR:') 'backfill-open-untouched' 'open item ARC904-d-four must stay untouched'
+        $e = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\ARC905-e-five.md'))
+        Assert-Backfill ($e -match '(?m)^- PR: #5$' -and $e -notmatch '#10') 'backfill-existing-untouched' 'ARC905-e-five must keep its existing PR link'
+        $f = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\ARC906-f-six.md'))
+        Assert-Backfill ($f -match '(?m)^- PR: #13$') 'backfill-branch-match' 'ARC906-f-six should link PR #13 by branch name'
+        $g = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\ARC907-g-seven.md'))
+        Assert-Backfill ($g -notmatch '- PR:') 'backfill-unmatched-untouched' 'ARC907-g-seven must stay untouched'
+        $h = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\ARC908-h-eight.md'))
+        Assert-Backfill ($h -match '(?m)^- PR: #15$') 'backfill-hyphen-branch-match' 'ARC908-h-eight should link PR #15 by hyphenated branch name'
+        $i = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\ARC909-i-nine.md'))
         Assert-Backfill ($i -notmatch '- PR:') 'backfill-open-pr-ignored' 'an open PR must not be linked'
-        $k = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\K-11.md'))
+        $k = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\ARC911-k-eleven.md'))
         Assert-Backfill ($k -notmatch '- PR:') 'backfill-body-ignored' 'a PR body mention must not link'
-        $g1 = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\G1.md'))
-        Assert-Backfill ($g1 -notmatch '- PR:') 'backfill-short-id-boundary' 'G1 must not match G1-2'
+        $g1 = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items\2026-12\ARC910-g-one.md'))
+        Assert-Backfill ($g1 -notmatch '- PR:') 'backfill-short-id-boundary' 'ARC910-g-one must not match ARC910-g-one-2'
         $csv = [System.IO.File]::ReadAllText((Join-Path $repo 'docs\tracking\items.csv'))
         Assert-Backfill ($csv -match '#10' -and $csv -match '#20') 'backfill-views' 'items.csv should carry the recorded PR links'
         $again = Invoke-TrackingPrLinkBackfill -RepoRoot $repo -PrJson $prJson -FromQueue -QueuePath $queuePath -Today '2026-12-31'
@@ -373,29 +374,29 @@ $Body
 
         $badRepo = Join-Path $temp 'bad'
         New-Item -ItemType Directory -Path $badRepo -Force | Out-Null
-        Write-Item $badRepo 'A-1' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
+        Write-Item $badRepo 'ARC901-a-one' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
         $badDir = Join-Path $badRepo 'docs\tracking\items\2026-12'
         $badItem = @"
 ---
-id: BAD-1
+id: ARC912-bad-one
 kind: task
 state: open
 status_text: open (2026-12-30)
 title: Missing verdict
 date: 2026-12-30
-track: test
+track: testing
 updated: 2026-12-30
 ---
 
 - Evidence: pending.
 "@
-        [System.IO.File]::WriteAllText((Join-Path $badDir 'BAD-1.md'), $badItem + "`n", $utf8)
+        [System.IO.File]::WriteAllText((Join-Path $badDir 'ARC912-bad-one.md'), $badItem + "`n", $utf8)
         & (Join-Path $PSScriptRoot 'update-tracking.ps1') -Root $badRepo *>&1 | Out-Null
-        $before = [System.IO.File]::ReadAllText((Join-Path $badDir 'A-1.md'))
+        $before = [System.IO.File]::ReadAllText((Join-Path $badDir 'ARC901-a-one.md'))
         $csvBefore = [System.IO.File]::ReadAllText((Join-Path $badRepo 'docs\tracking\items.csv'))
         $bad = Invoke-TrackingPrLinkBackfill -RepoRoot $badRepo -PrJson $prJson -Today '2026-12-31'
         Assert-Backfill (-not $bad.Ok) 'backfill-check-failure' 'a failing tracking check must fail the backfill'
-        $after = [System.IO.File]::ReadAllText((Join-Path $badDir 'A-1.md'))
+        $after = [System.IO.File]::ReadAllText((Join-Path $badDir 'ARC901-a-one.md'))
         Assert-Backfill ($after -eq $before) 'backfill-check-failure' 'a failed check must restore the item file'
         $csvAfter = [System.IO.File]::ReadAllText((Join-Path $badRepo 'docs\tracking\items.csv'))
         Assert-Backfill ($csvAfter -eq $csvBefore) 'backfill-check-failure' 'a failed check must restore the views'
@@ -403,30 +404,30 @@ updated: 2026-12-30
         # --- top-level switch binding ---------------------------------------
         $topRepo = Join-Path $temp 'top'
         New-Item -ItemType Directory -Path $topRepo -Force | Out-Null
-        Write-Item $topRepo 'TOP-1' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
+        Write-Item $topRepo 'ARC913-top-one' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
         & (Join-Path $PSScriptRoot 'update-tracking.ps1') -Root $topRepo *>&1 | Out-Null
         $topPrs = @(
-            [pscustomobject]@{ number = 30; title = 'Fix TOP-1 thing'; body = ''; headRefName = 'fix/top'; mergedAt = '2026-12-30T10:00:00Z'; state = 'MERGED' }
+            [pscustomobject]@{ number = 30; title = 'Fix ARC913-top-one thing'; body = ''; headRefName = 'fix/top'; mergedAt = '2026-12-30T10:00:00Z'; state = 'MERGED' }
         )
         $topPrJson = Join-Path $temp 'top-prs.json'
         [System.IO.File]::WriteAllText($topPrJson, ($topPrs | ConvertTo-Json -Depth 4), $utf8)
         $topQueue = Join-Path $temp 'top-tasks.json'
         [System.IO.File]::WriteAllText($topQueue, '{"version":1,"tasks":[]}', $utf8)
         & $PSCommandPath -Root $topRepo -PrJson $topPrJson -FromQueue -QueuePath $topQueue -Today '2026-12-31' *>&1 | Out-Null
-        $topItem = [System.IO.File]::ReadAllText((Join-Path $topRepo 'docs\tracking\items\2026-12\TOP-1.md'))
+        $topItem = [System.IO.File]::ReadAllText((Join-Path $topRepo 'docs\tracking\items\2026-12\ARC913-top-one.md'))
         Assert-Backfill ($topItem -match '(?m)^- PR: #30$') 'backfill-top-level-apply' 'top-level -FromQueue without -DryRun must write the PR link'
 
         $topDryRepo = Join-Path $temp 'top-dry'
         New-Item -ItemType Directory -Path $topDryRepo -Force | Out-Null
-        Write-Item $topDryRepo 'TOP-2' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
+        Write-Item $topDryRepo 'ARC914-top-two' 'resolved' "- Resolved: 2026-12-30.`n- Evidence: done."
         & (Join-Path $PSScriptRoot 'update-tracking.ps1') -Root $topDryRepo *>&1 | Out-Null
         $topDryPrs = @(
-            [pscustomobject]@{ number = 31; title = 'Fix TOP-2 thing'; body = ''; headRefName = 'fix/top2'; mergedAt = '2026-12-30T10:00:00Z'; state = 'MERGED' }
+            [pscustomobject]@{ number = 31; title = 'Fix ARC914-top-two thing'; body = ''; headRefName = 'fix/top2'; mergedAt = '2026-12-30T10:00:00Z'; state = 'MERGED' }
         )
         $topDryPrJson = Join-Path $temp 'top-dry-prs.json'
         [System.IO.File]::WriteAllText($topDryPrJson, ($topDryPrs | ConvertTo-Json -Depth 4), $utf8)
         & $PSCommandPath -Root $topDryRepo -PrJson $topDryPrJson -FromQueue -QueuePath $topQueue -DryRun -Today '2026-12-31' *>&1 | Out-Null
-        $topDryItem = [System.IO.File]::ReadAllText((Join-Path $topDryRepo 'docs\tracking\items\2026-12\TOP-2.md'))
+        $topDryItem = [System.IO.File]::ReadAllText((Join-Path $topDryRepo 'docs\tracking\items\2026-12\ARC914-top-two.md'))
         Assert-Backfill ($topDryItem -notmatch '- PR:') 'backfill-top-level-dry-run' 'top-level -DryRun must not write the PR link'
     } finally {
         if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }

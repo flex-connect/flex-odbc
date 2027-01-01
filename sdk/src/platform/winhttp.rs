@@ -87,7 +87,7 @@ const CANCEL_POLL: Duration = Duration::from_millis(10);
 /// handle when it passes, so resolution, connection, send, and receive cannot
 /// each consume the value and sum to roughly four times it. `cancel` is the
 /// host-side cancellation window the same watchdog observes; a signalled
-/// window closes the request as well (F7).
+/// window closes the request as well (ARC007).
 #[allow(clippy::too_many_lines)]
 pub(crate) fn https_request(
     method: &str,

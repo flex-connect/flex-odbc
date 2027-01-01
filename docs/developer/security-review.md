@@ -92,7 +92,7 @@ GitHub dismissal comment naming the standing approval; this table is the policy.
 Two dismissed alerts predate the 2026-12-12 test-only approval and sit outside
 the table above. They are recorded as documented deviations, not as approved
 classes; the table and the classifier are unchanged (owner decision
-2026-12-27; recorded 2026-12-31, task S1). Alert #6
+2026-12-27; recorded 2026-12-31, task SEC001). Alert #6
 (`rust/cleartext-logging`, `sdk/src/odbc/auth.rs:1620`, dismissed 2026-12-11)
 was a test-only `panic!` inside `#[cfg(test)]`, now at
 `sdk/src/odbc/auth/infer.rs:491`; alert #26 (`rust/cleartext-logging`,
@@ -100,7 +100,7 @@ was a test-only `panic!` inside `#[cfg(test)]`, now at
 test-only assertion inside `#[cfg(test)]`, and the file was split into
 `mock_sidecar/mod.rs` and `handlers/`. Both classify `ambiguous` in
 `scripts/queue-runner/delivery.ps1`; the dismissal metadata and full evidence
-are in `docs/audits/security/agreed-findings.md` (S1).
+are in `docs/audits/security/agreed-findings.md` (SEC001).
 
 ## Dependency update policy
 

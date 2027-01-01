@@ -165,12 +165,12 @@ roadmap amendment, tests and documentation).
   re-capture.
 - The queued `hello-capability-adr` task extends decision 1 and must not carry
   `SQL_TXN_CAPABLE` (or another data-source value) in `hello`.
-- The H2 transaction-policy ADR (C4-2) decides autocommit, `SQLEndTran`,
+- The H2 transaction-policy ADR (CMP002) decides autocommit, `SQLEndTran`,
   `SQL_SQL_CONFORMANCE`, InfoTypes 26/72, and the final transaction capability
   shape (it may redefine, extend, or reserve `supports_txn_capable`, with no
   second independent gate); sample transaction support and advertisement
   follow it.
 - The lane-2 docs task closes
-  `DEF-2026-12-17-sql-txn-capable-stays-at-the-reference-d` when the ADR is
+  `WIR019-sql-txn-capable-stays-at-the-reference-d` when the ADR is
   accepted; this task does not edit `docs/tracking/items/` or
   `docs/tracking/items/2026-12/`.

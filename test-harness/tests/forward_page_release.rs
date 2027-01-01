@@ -1,4 +1,4 @@
-//! Green behavior-preservation guard for the M11 forward-only page release
+//! Green behavior-preservation guard for the MEM011-page-request-old-page-coexist forward-only page release
 //! spec (`docs/test-specs/phase-0/refactor-m11-page-overlap.md`).
 //!
 //! The fix releases the consumed rows of a fully consumed forward-only page

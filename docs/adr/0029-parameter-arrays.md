@@ -21,9 +21,9 @@
   (`HelloRequest.supports_get_info_advertisement = 15`,
   `HelloResponse.supports_get_info_advertisement = 20`,
   `HelloResponse.get_info_values = 21`), `docs/tracking/items/`
-  `DEF-2026-12-17-parameter-arrays-are-single-row-an-apd-a`,
+  `CMP158-parameter-arrays-are-single-row-an-apd-a`,
   `docs/tracking/items/2026-12/` (the entry's detail),
-  `docs/audits/compliance/agreed-findings.md` C4-19,
+  `docs/audits/compliance/agreed-findings.md` CMP019,
   `docs/test-specs/phase-3/sql-bind-parameter.md`,
   `docs/test-specs/phase-10/type-binding-conformance.md` Part 4,
   `docs/test-specs/phase-5/sql-array-binding.md`,
@@ -233,12 +233,12 @@ reference says the attribute is ignored when no parameter is bound; the
 descriptor-set `SQL_DESC_ARRAY_SIZE` path honors the rule, the statement
 attribute path does not.
 
-`docs/tracking/items/` `DEF-2026-12-17-parameter-arrays-are-single-row-an-apd-a`
+`docs/tracking/items/` `CMP158-parameter-arrays-are-single-row-an-apd-a`
 (detail at `docs/tracking/items/2026-12/`) records the gap and asks
 for an ADR and wire support for a value list per parameter number, the
 processed-count pointer, the parameter status array, per-row diagnostics, and
 the `07002`/`HY000` rules for a partial array. `docs/audits/compliance/agreed-findings.md`
-C4-19 records that the APD descriptor gate accepts `SQL_DESC_ARRAY_SIZE`,
+CMP019 records that the APD descriptor gate accepts `SQL_DESC_ARRAY_SIZE`,
 `SQL_DESC_BIND_TYPE`, and `SQL_DESC_BIND_OFFSET_PTR` but execution never
 consults them, and that full multi-row parameter arrays reverse ADR 0012
 decision 3 and need an ADR. `docs/test-specs/phase-10/type-binding-conformance.md`

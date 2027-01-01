@@ -1,14 +1,14 @@
-//! Red structural contract tests for the DP8 statement fetch-domain spec
+//! Red structural contract tests for the DP008-ffi-statement-domain-modules statement fetch-domain spec
 //! (`docs/test-specs/phase-0/refactor-dp8-stmt-fetch.md`).
 //!
 //! These read the repository tree relative to `CARGO_MANIFEST_DIR`'s parent
 //! and normalize CRLF to LF. Production scans strip Rust comments and
 //! string-literal contents and remove `#[cfg(test)]` items. They fail on the
 //! pre-refactor tree (there is no `sdk/src/odbc/stmt/` module, the fetch domain
-//! functions still live in `sdk/src/odbc/ffi/statement/fetch.rs`, and DP8 is
+//! functions still live in `sdk/src/odbc/ffi/statement/fetch.rs`, and DP008-ffi-statement-domain-modules is
 //! `open`) and pass once the fetch family is moved to `sdk/src/odbc/stmt/fetch.rs`
 //! with the three FFI entrypoints kept as thin adapters, the FFI file is below
-//! 3,000 lines, and the DP8 status is updated. Internal helper names, the
+//! 3,000 lines, and the DP008-ffi-statement-domain-modules status is updated. Internal helper names, the
 //! typed-input struct name, and the `SqlOk` shape for multi-record errors are
 //! not pinned.
 

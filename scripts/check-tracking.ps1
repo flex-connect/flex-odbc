@@ -34,7 +34,7 @@ full docs check with `-SkipQueue`.
     error, and a `closes` entry that is not a tracking item id is an error;
   * a non-terminal item whose id is named in a done task's goal, notes, or
     title is a warning when no open `- Task:` link covers it;
-  * an open task that names a terminal DEF is a warning.
+  * an open task that names a terminal item is a warning.
 
 Use `-SkipQueue` to run only the docs checks (CI has no local queue).
 `-RequireAllOpen` is kept for the backlog-audit wrapper: it requires every
@@ -45,7 +45,7 @@ non-terminal item to carry a verdict (the default check already does).
 .\scripts\check-tracking.ps1 -SkipQueue
 .\scripts\check-tracking.ps1 -BaselineRef origin/main
 .\scripts\check-tracking.ps1 -SelfTest
-.\scripts\check-tracking.ps1 -TaskId G3-3 -BaselineRef origin/main
+.\scripts\check-tracking.ps1 -TaskId MEM016-stmt-free-teardown-cursor-leak -BaselineRef origin/main
 #>
 [CmdletBinding()]
 param(

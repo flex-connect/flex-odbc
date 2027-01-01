@@ -233,7 +233,7 @@ Queue: add accepted code findings with scripts/queue-control.ps1 -AddTask -Queue
 $brief = @"
 Use the backlog-audit skill and follow it exactly.
 Base: $baseCommit ($resolvedBase). Store: docs/tracking/items/<YYYY-MM>/ (generated view: $deliverableRel). Scan report: $scanReportPath. Queue: $queuePath.
-The store is cumulative. Before editing, read the committed items, re-verify every prior verdict, and carry forward every prior DEF and G id with its state. Never delete, renumber, or reuse an id. Add this run's new grooming findings with the next unused G ids. If an existing item cannot be parsed, stop and report; do not overwrite it. After editing items, run .\scripts\update-tracking.ps1 to regenerate the views.
+The store is cumulative. Before editing, read the committed items, re-verify every prior verdict, and carry forward every prior item id with its state. Never delete, renumber, or reuse an id. Add this run's new grooming findings with the next unused number in their category. If an existing item cannot be parsed, stop and report; do not overwrite it. After editing items, run .\scripts\update-tracking.ps1 to regenerate the views.
 Write surface: only docs/tracking/items/*/*.md and docs/tracking/items.csv. Do not edit code, tests, specs, baselines, scripts, .claude/, or .github/.
 $queueLine
 Do not commit or push; this wrapper runs the guard and commits the allowlisted paths when it passes. It snapshots the write surface and runs scripts/check-tracking.ps1 -RequireAllOpen after you finish; a lost prior id or a broken invariant restores the snapshot and fails the run.

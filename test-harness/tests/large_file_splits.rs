@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 const STATEMENT_TEST_COUNT: usize = 90;
 const CATALOG_TEST_COUNT: usize = 27;
 
-// G7-8 (Phase 11 narrowed scope): catalog ABI test split by function.
+// DP020-large-files-agent-tooling (Phase 11 narrowed scope): catalog ABI test split by function.
 const CATALOG_SPLIT: [(&str, &[&str]); 11] = [
     (
         "catalog_statistics.rs",
@@ -91,7 +91,7 @@ const CATALOG_TYPE_INFO_TESTS: [&str; 4] = [
     "get_type_info_w_sidecar_modes_through_the_dll",
 ];
 
-// G7-8: descriptor tests move under descriptor/tests/.
+// DP020-large-files-agent-tooling: descriptor tests move under descriptor/tests/.
 const DESCRIPTOR_TEST_SUBMODULES: [&str; 6] = [
     "materialize",
     "bindings",
@@ -215,7 +215,7 @@ const DESCRIPTOR_TEST_NAMES: [&str; 109] = [
     "datetime_interval_code_write_rederives_concise_type_for_datetime_and_interval_records",
 ];
 
-// G7-8: parameter tests move under parameter/tests/.
+// DP020-large-files-agent-tooling: parameter tests move under parameter/tests/.
 const PARAMETER_TEST_SUBMODULES: [&str; 11] = [
     "character",
     "numeric",
@@ -353,7 +353,7 @@ const PARAMETER_TEST_NAMES: [&str; 118] = [
     "character_and_binary_bytes_tolerate_unaligned_app_pointers",
 ];
 
-// G7-8: test-harness/src/lib.rs splits into harness submodules.
+// DP020-large-files-agent-tooling: test-harness/src/lib.rs splits into harness submodules.
 const HARNESS_SUBMODULES: [&str; 8] = [
     "connection",
     "sidecar",
@@ -519,7 +519,7 @@ const HARNESS_TEST_NAMES: [&str; 9] = [
     "retained_buffers_are_keyed_by_statement_and_column",
 ];
 
-// G7-8: function_baseline_replay.rs splits into a module directory.
+// DP020-large-files-agent-tooling: function_baseline_replay.rs splits into a module directory.
 const REPLAY_SUBMODULES: [&str; 5] = ["policy", "replay", "step", "codes", "tests"];
 
 const REPLAY_MODULE_LINE_LIMIT: usize = 3000;
@@ -558,7 +558,7 @@ const REPLAY_TEST_NAMES: [&str; 10] = [
     "replay_coverage_matches_the_pinned_replayable_set",
 ];
 
-// G7-8: statement_descriptor.rs, statement_attributes.rs, and connect.rs stay
+// DP020-large-files-agent-tooling: statement_descriptor.rs, statement_attributes.rs, and connect.rs stay
 // single files; only repetitive setup is consolidated.
 const STATEMENT_DESCRIPTOR_TEST_NAMES: [&str; 27] = [
     "bind_parameter_through_the_dll",

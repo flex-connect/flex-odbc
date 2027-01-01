@@ -59,7 +59,7 @@ pub unsafe extern "system" fn SQLCancel(statement_handle: SQLHSTMT) -> SQLRETURN
 /// decision 11).
 ///
 /// A connected DBC's mid-session OAuth2 acquisition is a second host-side
-/// window (F7). With no sidecar request in flight, the cancel signals that
+/// window (ARC007). With no sidecar request in flight, the cancel signals that
 /// window, returns `SQL_SUCCESS`, and touches no DBC diagnostic; the original
 /// operation returns `SQL_ERROR`/`HY008` and sends no `refresh_auth` frame or
 /// retry (ADR 0009 decision 6). Once the refresh or retry frame is in flight,
@@ -117,7 +117,7 @@ fn cancel_handle_impl(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN 
                 // flight, so the cancel signals that window instead of writing
                 // a frame. It returns `SQL_SUCCESS` and touches no DBC
                 // diagnostic: the original operation owns the `HY008` record
-                // (F7; ADR 0009 decisions 6 and 11).
+                // (ARC007; ADR 0009 decisions 6 and 11).
                 if matches!(outcome, CancelOutcome::NoOperation)
                     && dbc
                         .refresh_context()

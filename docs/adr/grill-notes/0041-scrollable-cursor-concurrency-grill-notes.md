@@ -84,7 +84,7 @@ G23-G43, and the one `new` reference challenge G44 from the counter-round).
 
 ## Amendments
 
-- 2026-12-30 (task V10): corrected the proposed capability field numbers from
+- 2026-12-30 (task WIR010): corrected the proposed capability field numbers from
   `HelloRequest.supports_live_cursors = 19` / `HelloResponse.supports_live_cursors = 26`
   to `20` / `27` because `supports_browse_connect = 19/26` is implemented
   (Phase 6). The ADR now uses 27 for the capability bit throughout; the
