@@ -1066,6 +1066,7 @@ function Invoke-ArchitectConflictRepair([string]$TaskId, [string]$PrNumber, [str
         $combine = [bool]$known.Available
         $current = ([string](& git -C $script:RepoRoot rev-parse --abbrev-ref HEAD 2>$null)).Trim()
         if ($current -ne $branch) {
+            [void](Release-BranchFromOtherWorktrees $branch)
             & git -C $script:RepoRoot checkout --quiet $branch 2>$null | Out-Null
             if ($LASTEXITCODE -ne 0) {
                 return [pscustomobject]@{ Ok = $false; Reason = ("git checkout {0} failed" -f $branch) }
@@ -1486,6 +1487,7 @@ function Merge-OriginMainIntoBranch([string]$Branch, [switch]$LeaveConflict) {
     }
     $current = ([string](& git -C $script:RepoRoot rev-parse --abbrev-ref HEAD 2>$null)).Trim()
     if ($current -ne $Branch) {
+        [void](Release-BranchFromOtherWorktrees $Branch)
         & git -C $script:RepoRoot checkout --quiet $Branch 2>$null | Out-Null
         if ($LASTEXITCODE -ne 0) {
             return [pscustomobject]@{ Ok = $false; Conflict = $false; Detail = ("git checkout {0} failed" -f $Branch); Paths = @(); Merged = $false }
@@ -2887,6 +2889,10 @@ function Invoke-Delivery([string]$TaskId) {
         if (-not $alreadyMerged) {
             $current = (git rev-parse --abbrev-ref HEAD).Trim()
             if ($current -ne $branch) {
+                $released = @(Release-BranchFromOtherWorktrees $branch)
+                if ($released.Count -gt 0) {
+                    Write-RunnerLog ('    released {0} from {1}' -f $branch, ($released -join ', '))
+                }
                 git checkout --quiet $branch
                 if ($LASTEXITCODE -ne 0) {
                     $holders = (@(& git -C $script:RepoRoot worktree list) -join '; ')

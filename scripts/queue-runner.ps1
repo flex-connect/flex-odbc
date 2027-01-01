@@ -778,6 +778,15 @@ try {
             $lock.Dispose()
         }
 
+        # A task's branch can be left checked out in another worktree (for
+        # example after a rebalance); release it so this lane can check it out.
+        if ($task -and $task.branch) {
+            $released = @(Release-BranchFromOtherWorktrees ([string]$task.branch))
+            if ($released.Count -gt 0) {
+                Write-Stamped ('released {0} from {1}' -f $task.branch, ($released -join ', '))
+            }
+        }
+
         if (-not $task) {
             $queue = Read-Queue
             $tasks = @(Get-Tasks $queue | Where-Object { (Get-TaskLane $_) -eq $QueueNumber })
