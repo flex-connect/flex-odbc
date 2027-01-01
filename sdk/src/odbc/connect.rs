@@ -2710,7 +2710,7 @@ mod tests {
         assert_eq!(fixture.connect_count(), 1);
     }
 
-    // --- The two OAuth2 acquisition arms share one acquisition helper (F17) ---
+    // --- The two OAuth2 acquisition arms share one acquisition helper (ARC017) ---
 
     fn oauth2_config_with_invalid_token_fields() -> AuthConfigResponse {
         AuthConfigResponse {
@@ -5725,7 +5725,7 @@ mod tests {
         assert!(probe.browse_requests().is_empty());
     }
 
-    // --- Cancellation during an idle-closed reopen (T2) ---
+    // --- Cancellation during an idle-closed reopen (CON002-cancel-pre-publish-window) ---
 
     fn reopen_plan() -> GrpcClientPlan {
         GrpcClientPlan {

@@ -1,4 +1,4 @@
-//! Proto-free domain types for result metadata and cell values (DP18).
+//! Proto-free domain types for result metadata and cell values (DP018-proto-types-leak-domain).
 //!
 //! Descriptor records and the conversion core operate on these types. The
 //! sidecar wire types in `flex_odbc_proto` stay at the edges (`result_set`

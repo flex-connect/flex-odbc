@@ -1,9 +1,9 @@
-//! Red behavioral fixture for the G3-3 / G3-X1 teardown orphan-resend spec
+//! Red behavioral fixture for the MEM016-stmt-free-teardown-cursor-leak / MEM018-connection-release-leak teardown orphan-resend spec
 //! (`docs/test-specs/phase-0/refactor-g3-3-teardown-orphan-resend.md`).
 //!
-//! G3-3: a failed `free_stmt` notification from `SQLFreeHandle(STMT)` or
+//! MEM016-stmt-free-teardown-cursor-leak: a failed `free_stmt` notification from `SQLFreeHandle(STMT)` or
 //! `SQLFreeStmt(SQL_DROP)` must be recorded on the connection and resent before
-//! the connection's next request. G3-X1: a failed `disconnect`/`free_connect`
+//! the connection's next request. MEM018-connection-release-leak: a failed `disconnect`/`free_connect`
 //! notification from `Connection::release` must be recorded on the session and
 //! resent before the next request on that session, in `disconnect` then
 //! `free_connect` order for the same connection.
@@ -86,7 +86,7 @@ fn finish(env: SQLHENV, dbc: SQLHDBC, stmt: SQLHSTMT) {
     expect_success(free_handle(SQL_HANDLE_ENV, env), "cleanup free ENV");
 }
 
-/// G3-3 red: `SQLFreeHandle(STMT)` fails its `free_stmt` notification; the
+/// MEM016-stmt-free-teardown-cursor-leak red: `SQLFreeHandle(STMT)` fails its `free_stmt` notification; the
 /// connection records the statement id and resends the same frame before its
 /// next request. The entrypoint still succeeds locally and posts `08S01` on
 /// the environment.
@@ -150,7 +150,7 @@ fn failed_free_stmt_is_resent_before_the_connections_next_request() {
     finish(env, dbc, next_stmt);
 }
 
-/// G3-3 red: when the resend also fails, the connection keeps the orphan for
+/// MEM016-stmt-free-teardown-cursor-leak red: when the resend also fails, the connection keeps the orphan for
 /// the following request.
 #[test]
 fn failed_free_stmt_resend_is_retained_for_the_next_request() {
@@ -189,7 +189,7 @@ fn failed_free_stmt_resend_is_retained_for_the_next_request() {
     finish(env, dbc, next_stmt);
 }
 
-/// G3-3 red: `SQLFreeStmt(SQL_DROP)` takes the same `notify_free_stmt` path,
+/// MEM016-stmt-free-teardown-cursor-leak red: `SQLFreeStmt(SQL_DROP)` takes the same `notify_free_stmt` path,
 /// so its failed frame is also recorded and resent.
 #[test]
 fn failed_sql_free_stmt_drop_is_resent_before_the_connections_next_request() {
@@ -248,7 +248,7 @@ fn failed_sql_free_stmt_drop_is_resent_before_the_connections_next_request() {
     finish(env, dbc, next_stmt);
 }
 
-/// G3-3 green guard: a successful `free_stmt` records no orphan and is not
+/// MEM016-stmt-free-teardown-cursor-leak green guard: a successful `free_stmt` records no orphan and is not
 /// resent before the next request.
 #[test]
 fn successful_free_stmt_is_not_resent() {
@@ -284,7 +284,7 @@ fn successful_free_stmt_is_not_resent() {
     finish(env, dbc, next_stmt);
 }
 
-/// G3-X1 red: `Connection::release` fails its `free_connect` notification; the
+/// MEM018-connection-release-leak red: `Connection::release` fails its `free_connect` notification; the
 /// session records the connection id and resends the frame before another
 /// connection's request on the same session. Local free still succeeds and
 /// posts `08S01` on the environment.
@@ -346,7 +346,7 @@ fn failed_free_connect_is_resent_before_the_next_request_on_the_session() {
     finish(env, second_dbc, stmt);
 }
 
-/// G3-X1 red: when the `free_connect` resend also fails, the session keeps the
+/// MEM018-connection-release-leak red: when the `free_connect` resend also fails, the session keeps the
 /// orphan for the following request.
 #[test]
 fn failed_free_connect_resend_is_retained_for_the_next_request() {
@@ -386,7 +386,7 @@ fn failed_free_connect_resend_is_retained_for_the_next_request() {
     finish(env, second_dbc, stmt);
 }
 
-/// G3-X1 red: both teardown notices fail for one connection; the session keeps
+/// MEM018-connection-release-leak red: both teardown notices fail for one connection; the session keeps
 /// both orphans and resends `disconnect` then `free_connect` before the next
 /// request on the session.
 #[test]
@@ -450,7 +450,7 @@ fn failed_disconnect_and_free_connect_are_resent_in_order() {
     finish(env, second_dbc, stmt);
 }
 
-/// G3-X1 green guard: a failed `disconnect` followed by a successful
+/// MEM018-connection-release-leak green guard: a failed `disconnect` followed by a successful
 /// `free_connect` leaves no orphan. The server connection is freed by
 /// `free_connect`, so the next request on the session resends neither notice;
 /// the initial failure still posts `08S01` and the local free still succeeds.
@@ -494,7 +494,7 @@ fn failed_disconnect_followed_by_successful_free_connect_leaves_no_resend() {
     finish(env, second_dbc, stmt);
 }
 
-/// G3-X1 green guard: a successful release sends `disconnect` and
+/// MEM018-connection-release-leak green guard: a successful release sends `disconnect` and
 /// `free_connect` once and the next request on the session resends nothing.
 #[test]
 fn successful_connection_release_is_not_resent() {

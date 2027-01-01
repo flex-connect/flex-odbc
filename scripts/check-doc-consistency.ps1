@@ -222,8 +222,15 @@ function Test-Identifier {
 function Test-DeferredEntry {
     param([string]$Root, [string]$Id, [string]$BodyMustContain)
 
-    $month = $Id.Substring(4, 7)
-    $itemRel = "docs/tracking/items/$month/$Id.md"
+    $itemRel = $null
+    $itemsRoot = Join-Path $Root 'docs/tracking/items'
+    if (Test-Path -LiteralPath $itemsRoot) {
+        foreach ($bucket in (Get-ChildItem -LiteralPath $itemsRoot -Directory | Sort-Object Name)) {
+            $candidate = "docs/tracking/items/$($bucket.Name)/$Id.md"
+            if (Test-Path -LiteralPath (Join-Path $Root $candidate)) { $itemRel = $candidate; break }
+        }
+    }
+    if (-not $itemRel) { return }
     $item = Read-RepoText -Root $Root -Relative $itemRel
     if ($null -eq $item) { return }
     $lines = Get-TextLines $item
@@ -338,8 +345,8 @@ function Test-DocConsistency {
     }
 
     # Resolved tracking items.
-    Test-DeferredEntry -Root $Root -Id 'DEF-2026-12-18-server-sdk-router-adr' -BodyMustContain 'Resolved:'
-    Test-DeferredEntry -Root $Root -Id 'DEF-2026-12-18-gitattributes-normalize' -BodyMustContain 'docs/archive/agent-changes/gitattributes-agent-dir-normalize.md'
+    Test-DeferredEntry -Root $Root -Id 'ARC041-server-sdk-router-adr' -BodyMustContain 'Resolved:'
+    Test-DeferredEntry -Root $Root -Id 'WFL098-gitattributes-normalize' -BodyMustContain 'docs/archive/agent-changes/gitattributes-agent-dir-normalize.md'
 
     # AGENTS.md and CONTRIBUTING.md.
     $agentsRel = 'AGENTS.md'
@@ -617,28 +624,28 @@ function Invoke-SelfTest {
                 '',
                 'The gate runs `--local` and `--target mock --dll <path>` separately.'
             ) -join "`n"
-            'docs/tracking/items/2026-12/DEF-2026-12-18-server-sdk-router-adr.md' = @(
+            'docs/tracking/items/2026-12/ARC041-server-sdk-router-adr.md' = @(
                 '---',
-                'id: DEF-2026-12-18-server-sdk-router-adr',
+                'id: ARC041-server-sdk-router-adr',
                 'kind: def',
                 'state: resolved',
                 'status_text: resolved (2026-12-18)',
                 'title: Server SDK router',
                 'date: 2026-12-18',
-                'track: cross-cutting',
+                'track: architecture',
                 '---',
                 '',
                 '- Resolved: router landed.'
             ) -join "`n"
-            'docs/tracking/items/2026-12/DEF-2026-12-18-gitattributes-normalize.md' = @(
+            'docs/tracking/items/2026-12/WFL098-gitattributes-normalize.md' = @(
                 '---',
-                'id: DEF-2026-12-18-gitattributes-normalize',
+                'id: WFL098-gitattributes-normalize',
                 'kind: def',
                 'state: resolved',
                 'status_text: resolved (2026-12-18)',
                 'title: Gitattributes normalize',
                 'date: 2026-12-18',
-                'track: tooling',
+                'track: workflow',
                 '---',
                 '',
                 '- Resolved: see `docs/archive/agent-changes/gitattributes-agent-dir-normalize.md`.'
@@ -729,34 +736,34 @@ function Invoke-SelfTest {
         Assert-Case 'adr23-status' ($result.Code -eq 1 -and $result.Output -match '0023-server-sdk-router\.md:1: Status must stay') $result.Output
 
         $files = New-CleanFiles
-        $files['docs/tracking/items/2026-12/DEF-2026-12-18-server-sdk-router-adr.md'] = @(
+        $files['docs/tracking/items/2026-12/ARC041-server-sdk-router-adr.md'] = @(
             '---',
-            'id: DEF-2026-12-18-server-sdk-router-adr',
+            'id: ARC041-server-sdk-router-adr',
             'kind: def',
             'state: open',
             'status_text: open (2026-12-18)',
             'title: Server SDK router',
             'date: 2026-12-18',
-            'track: cross-cutting',
+            'track: architecture',
             '---',
             '',
             '- Resolved: x'
         ) -join "`n"
         $result = Invoke-Check (New-CaseRepo $files)
         Assert-Case 'deferred-item-state' ($result.Code -eq 1 -and
-            $result.Output -match 'entry DEF-2026-12-18-server-sdk-router-adr state must be resolved' -and
-            $result.Output -match 'entry DEF-2026-12-18-server-sdk-router-adr status_text must start with resolved') $result.Output
+            $result.Output -match 'entry ARC041-server-sdk-router-adr state must be resolved' -and
+            $result.Output -match 'entry ARC041-server-sdk-router-adr status_text must start with resolved') $result.Output
 
         $files = New-CleanFiles
-        $files['docs/tracking/items/2026-12/DEF-2026-12-18-server-sdk-router-adr.md'] = @(
+        $files['docs/tracking/items/2026-12/ARC041-server-sdk-router-adr.md'] = @(
             '---',
-            'id: DEF-2026-12-18-server-sdk-router-adr',
+            'id: ARC041-server-sdk-router-adr',
             'kind: def',
             'state: resolved',
             'status_text: resolved (2026-12-18)',
             'title: Server SDK router',
             'date: 2026-12-18',
-            'track: cross-cutting',
+            'track: architecture',
             '---',
             '',
             'No bullet.'
@@ -765,18 +772,18 @@ function Invoke-SelfTest {
         Assert-Case 'deferred-item-resolved' ($result.Code -eq 1 -and $result.Output -match 'must contain `Resolved:`') $result.Output
 
         $files = New-CleanFiles
-        $files['docs/tracking/items/2026-12/DEF-2026-12-18-server-sdk-router-adr.md'] = "No frontmatter."
+        $files['docs/tracking/items/2026-12/ARC041-server-sdk-router-adr.md'] = "No frontmatter."
         $result = Invoke-Check (New-CaseRepo $files)
-        Assert-Case 'deferred-item-no-frontmatter' ($result.Code -eq 1 -and $result.Output -match 'entry DEF-2026-12-18-server-sdk-router-adr has no frontmatter') $result.Output
+        Assert-Case 'deferred-item-no-frontmatter' ($result.Code -eq 1 -and $result.Output -match 'entry ARC041-server-sdk-router-adr has no frontmatter') $result.Output
 
         $files = New-CleanFiles
-        $files['docs/tracking/items/2026-12/DEF-2026-12-18-server-sdk-router-adr.md'] = @(
+        $files['docs/tracking/items/2026-12/ARC041-server-sdk-router-adr.md'] = @(
             '---',
-            'id: DEF-2026-12-18-server-sdk-router-adr',
+            'id: ARC041-server-sdk-router-adr',
             'state: resolved'
         ) -join "`n"
         $result = Invoke-Check (New-CaseRepo $files)
-        Assert-Case 'deferred-item-no-closing-delimiter' ($result.Code -eq 1 -and $result.Output -match 'entry DEF-2026-12-18-server-sdk-router-adr has no closing frontmatter delimiter') $result.Output
+        Assert-Case 'deferred-item-no-closing-delimiter' ($result.Code -eq 1 -and $result.Output -match 'entry ARC041-server-sdk-router-adr has no closing frontmatter delimiter') $result.Output
 
         $files = New-CleanFiles
         $files['AGENTS.md'] = "No pointer."
@@ -880,7 +887,7 @@ function Invoke-SelfTest {
             '',
             '| Finding | Detail | Status |',
             '| --- | --- | --- |',
-            '| FL1 | other | fixed |'
+            '| TST016-launch-echoed-material-timeout | other | fixed |'
         ) -join "`n"
         $result = Invoke-Check (New-CaseRepo $files)
         Assert-Case 'dp-missing' ($result.Code -eq 1 -and
@@ -910,21 +917,21 @@ function Invoke-SelfTest {
         Assert-Case 'grpc-deployment-no-section' ($result.Code -eq 1 -and $result.Output -match 'grpc-deployment\.md:1: `## Server side` section not found') $result.Output
 
         $files = New-CleanFiles
-        $files['docs/tracking/items/2026-12/DEF-2026-12-18-gitattributes-normalize.md'] = @(
+        $files['docs/tracking/items/2026-12/WFL098-gitattributes-normalize.md'] = @(
             '---',
-            'id: DEF-2026-12-18-gitattributes-normalize',
+            'id: WFL098-gitattributes-normalize',
             'kind: def',
             'state: resolved',
             'status_text: resolved (2026-12-18)',
             'title: Gitattributes normalize',
             'date: 2026-12-18',
-            'track: tooling',
+            'track: workflow',
             '---',
             '',
             '- Resolved: normalization done.'
         ) -join "`n"
         $result = Invoke-Check (New-CaseRepo $files)
-        Assert-Case 'deferred-item-gitattributes-doc' ($result.Code -eq 1 -and $result.Output -match 'entry DEF-2026-12-18-gitattributes-normalize must contain `docs/archive/agent-changes/gitattributes-agent-dir-normalize\.md`') $result.Output
+        Assert-Case 'deferred-item-gitattributes-doc' ($result.Code -eq 1 -and $result.Output -match 'entry WFL098-gitattributes-normalize must contain `docs/archive/agent-changes/gitattributes-agent-dir-normalize\.md`') $result.Output
 
         $files = New-CleanFiles
         $files['sdk/src/lib.rs'] = "fn docs() { let _ = path.join(`"docs/developer/sidecar-guide.md`"); }"

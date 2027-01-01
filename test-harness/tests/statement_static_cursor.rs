@@ -900,7 +900,7 @@ fn get_info_static_cursor_bulk_bits() {
 
 /// A static cursor serves rows from its buffered page without sending a
 /// `FetchRequest` per row; it requests a page only when the row leaves the
-/// buffered page (P20, ADR 0010 decisions 3 and 9).
+/// buffered page (PRF020-static-cursor-redundant-page, ADR 0010 decisions 3 and 9).
 #[test]
 fn static_cursor_buffered_page_serves_rows_without_fetch_requests() {
     let config = SidecarConfig::new(std::path::Path::new(env!(

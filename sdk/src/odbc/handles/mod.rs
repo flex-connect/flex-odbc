@@ -67,7 +67,7 @@ use std::time::Duration;
 use crate::sync::MutexExt;
 
 /// Whether a handle is unusable after a caught panic or a recovered lock
-/// poison (G5-5).
+/// poison (FFI009-assert-unwind-safe-poison-locks).
 #[derive(Default)]
 pub(crate) struct PoisonFlag(AtomicBool);
 
@@ -88,7 +88,7 @@ impl PoisonFlag {
 ///
 /// No ODBC attribute applies: the application never observes these replies, and
 /// a user-set `SQL_ATTR_CONNECTION_TIMEOUT` of 0 must not make the notification
-/// unbounded (ADR 0044 decision 1; architecture finding F1).
+/// unbounded (ADR 0044 decision 1; architecture finding ARC001).
 pub(crate) const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Lock a mutex, recovering from poisoning instead of panicking across the FFI

@@ -1,4 +1,4 @@
-//! Poison state and propagation for handles (G5-5).
+//! Poison state and propagation for handles (FFI009-assert-unwind-safe-poison-locks).
 //!
 //! A caught panic or a recovered lock poison marks the handle unusable. The
 //! poison propagates down the parent chain: environment to connections,

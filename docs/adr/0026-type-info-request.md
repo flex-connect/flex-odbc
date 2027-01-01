@@ -14,7 +14,7 @@
   SDK router and its `Capabilities`/hello mapping), ADR 0024 (the pending
   client seam and `SidecarCapabilities`), Appendix D: SQL Data Types (the
   2.x and 3.x code families), `docs/tracking/items/`
-  `DEF-2026-12-17-sqlgettypeinfo-is-host-only-a-backend-s`,
+  `WIR020-sqlgettypeinfo-is-host-only-a-backend-s`,
   `docs/tracking/items/2026-12/` (the entry's detail),
   `docs/test-specs/phase-4/sql-get-type-info.md`,
   `docs/test-specs/phase-5/sql-get-type-info-w.md`,

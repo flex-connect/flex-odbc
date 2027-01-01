@@ -14,9 +14,9 @@
   `docs/test-specs/phase-5/sql-get-diag-field-record-fields.md`,
   `docs/test-specs/phase-10/wire-evolution.md` Part 3,
   `sdk/src/odbc/ffi/diagnostics.rs`,
-  `docs/deferred/open.md` `DEF-2026-12-16-sql-diag-class-origin-for-the-odbc-defin`
+  `docs/deferred/open.md` `DOC208-sql-diag-class-origin-for-the-odbc-defin`
 - **Amends:** none. This ADR resolves the ambiguity recorded in
-  `DEF-2026-12-16-sql-diag-class-origin-for-the-odbc-defin`; it changes no
+  `DOC208-sql-diag-class-origin-for-the-odbc-defin`; it changes no
   accepted ADR decision.
 - **Wire impact:** none. No proto field, message, capability bit, or
   `PROTOCOL_VERSION` change. `Diagnostic.class_origin` stays a plain proto3
@@ -81,7 +81,7 @@ the reference. Before this ADR it was recorded as a documented deviation in
 pending" and "Resolved / out of scope" item 2); the spec updates in this task
 now record the ADR 0035 decision with the implementation follow-up pending.
 The owner decision is tracked as
-`DEF-2026-12-16-sql-diag-class-origin-for-the-odbc-defin`. The host's timeout
+`DOC208-sql-diag-class-origin-for-the-odbc-defin`. The host's timeout
 mapping uses `HYT00` and `HYT01` (ADR 0002, ADR 0007), so the decision affects
 the class origin of the host's own timeout records as well as any sidecar
 `HY` state.
@@ -189,7 +189,7 @@ the class origin of the host's own timeout records as well as any sidecar
   and should be updated); `docs/developer/sidecar-guide.md` and
   `docs/developer/conformance-matrix.md` are updated where they state the old
   derivation.
-- **Deferred entry.** `DEF-2026-12-16-sql-diag-class-origin-for-the-odbc-defin`
+- **Deferred entry.** `DOC208-sql-diag-class-origin-for-the-odbc-defin`
   is resolved by this decision; the owner/lane 2 closes it in
   `docs/deferred/open.md` and `docs/deferred/archive/2026-12.md` (this task
   does not edit those files).

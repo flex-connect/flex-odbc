@@ -443,7 +443,7 @@ pub(crate) struct RefreshContext {
     issuer: String,
     current: Mutex<Secret<String>>,
     refresh_token: Mutex<Option<Secret<String>>>,
-    /// The host-side acquisition window a DBC cancel signals (F7). The
+    /// The host-side acquisition window a DBC cancel signals (ARC007). The
     /// blocking `POST` observes it, and it wraps the refresh frame; each of
     /// the frame and retry boundaries closes it atomically with the cancel
     /// check. `SQLCancelHandle(SQL_HANDLE_DBC, ...)` returns `SQL_SUCCESS`
@@ -704,7 +704,7 @@ impl RetryPolicy {
         // `refresh_auth` frame, so a DBC cancel that arrives anywhere before
         // the retry is observed. It needs no sidecar frame and no
         // `supports_cancel` bit; the original operation owns the `HY008`
-        // record (F7; ADR 0009 decisions 6 and 11).
+        // record (ARC007; ADR 0009 decisions 6 and 11).
         let window = context.begin_host_work();
 
         let refreshed = match refresh_oauth2(context) {
@@ -965,7 +965,7 @@ fn refresh_failure_message(error: &AuthError) -> String {
 /// or client-credentials flow. An `invalid_grant` evicts the cache entry.
 pub(crate) fn refresh_oauth2(context: &RefreshContext) -> Result<RefreshedToken, AuthError> {
     // A cancel that won before the token POST prevents the exchange entirely:
-    // the original operation owns `HY008` and nothing goes on the wire (F7).
+    // the original operation owns `HY008` and nothing goes on the wire (ARC007).
     if context.host_work_cancelled() {
         return Err(AuthError::timeout(
             "the OAuth2 access token refresh was canceled",
@@ -1446,7 +1446,7 @@ mod tests {
         assert_eq!(field("client_id"), Some("client"));
     }
 
-    // ---- F7: the host-side acquisition cancellation window ----
+    // ---- ARC007: the host-side acquisition cancellation window ----
 
     fn refresh_window_context(unique: &str, timeout_ms: u64) -> RefreshContext {
         let text =

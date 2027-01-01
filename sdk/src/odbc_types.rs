@@ -493,7 +493,7 @@ pub const SQL_MAX_STATEMENT_LEN: SQLUSMALLINT = 105;
 pub const SQL_SQL92_PREDICATES: SQLUSMALLINT = 160;
 
 /// `SQLGetInfo` information types with honest connection-scoped host defaults
-/// (compliance finding C6).
+/// (compliance finding CMP026-getinfo-types-format-default).
 pub const SQL_PROCEDURES: SQLUSMALLINT = 21;
 pub const SQL_DEFAULT_TXN_ISOLATION: SQLUSMALLINT = 26;
 pub const SQL_EXPRESSIONS_IN_ORDERBY: SQLUSMALLINT = 27;

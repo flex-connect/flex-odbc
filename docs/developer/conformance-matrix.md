@@ -268,8 +268,8 @@ differ from a strict reading or are not exercised by a capture; each is in
   `editable_keys = [schema_user_key, "PWD"]`); other inference errors, a
   missing schema, or a schema without that user property remain non-prompt
   `IM001`. The former open item
-  `DEF-2026-12-22-sql-driver-connect-pwd-without-uid-non-prompt` is resolved
-  in `docs/tracking/items/2026-12/DEF-2026-12-22-sql-driver-connect-pwd-without-uid-non-prompt.md` (ADR 0039).
+  `CMP174-sql-driver-connect-pwd-without-uid-non-prompt` is resolved
+  in `docs/tracking/items/2026-12/CMP174-sql-driver-connect-pwd-without-uid-non-prompt.md` (ADR 0039).
 - The formerly deferred parameter conversions have landed: `SQL_C_DEFAULT`
   resolution (D8), character-to-binary (D9), `SQL_C_NUMERIC` input (D11),
   `SQL_C_GUID` input (D12), and interval C sources (D13). Only the

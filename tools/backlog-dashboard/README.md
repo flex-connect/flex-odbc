@@ -127,7 +127,7 @@ Levels: **P0** Critical · **P1** High · **P2** Medium · **P3** Low.
 
 Each row shows the item's ID under the title with a **Copy** button (the
 expanded detail repeats it). The copied value is the tracking item ID (for
-example `C4-2` or `DEF-2026-12-26-token-opt-compaction-window`), which is also
+example `CMP002-autocommit-endtran-txn-capable` or `WFL101-token-opt-compaction-window`), which is also
 the queue task ID for queued items. Legacy queue tasks keep their synthetic
 task ID (for example `perf-calibration-phase`).
 

@@ -22,7 +22,7 @@ There is no SQL Server capture for this phase; the frozen host contract is
   seven secret keys; browse applies the same family inference and capability
   gates as connect (`allow_ui = true` for integrated, OAuth2 from a literal
   `OAuth2AccessToken` only with no `auth_config` exchange). Closes
-  `DEF-2026-12-24-browse-connect-pwd-residual`.
+  `SEC046-browse-connect-pwd-residual`.
 - **`8-auth-test-spec` — frozen.**
   `docs/test-specs/phase-8/README.md`, `auth-wire.md`, and `oauth-flows.md`
   name the required unit, ABI, and SDK-conformance cases.

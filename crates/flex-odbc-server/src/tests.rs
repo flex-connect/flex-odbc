@@ -3934,7 +3934,7 @@ fn auth_config_deadline_reports_hyt00_auth_config_reply() {
     });
 }
 
-// --- P25: per-call blocking-pool dispatch measurement ----------------------
+// --- PRF025-server-blocking-pool-calls: per-call blocking-pool dispatch measurement ----------------------
 
 /// A minimal server config for tests that drive `SidecarService` directly:
 /// no token, no policy, no call timeout, and no TLS identity.
@@ -3970,7 +3970,7 @@ fn percentiles(samples: &[u128]) -> (u128, u128) {
     (rank(50), rank(95))
 }
 
-/// P25 measurement: per-call cost of the full server dispatch (begin_call +
+/// PRF025-server-blocking-pool-calls measurement: per-call cost of the full server dispatch (begin_call +
 /// spawn_blocking + oneshot + select), of the handler call alone, and of a
 /// bare blocking-pool round-trip. No timing bounds are asserted: the printed
 /// p50/p95 numbers are the measurement, and only structural facts are checked.
@@ -4042,7 +4042,7 @@ fn p25_measures_blocking_pool_dispatch_cost() {
         ("spawn_blocking", blocking_samples.as_slice()),
     ] {
         let (p50, p95) = percentiles(samples);
-        eprintln!("P25 bench {label}: p50={p50} ns p95={p95} ns");
+        eprintln!("PRF025-server-blocking-pool-calls bench {label}: p50={p50} ns p95={p95} ns");
     }
 }
 
@@ -4065,7 +4065,7 @@ impl SessionHandler for ThreadProbeSession {
     }
 }
 
-/// P25 invariant: the synchronous handler runs on a blocking-pool thread, not
+/// PRF025-server-blocking-pool-calls invariant: the synchronous handler runs on a blocking-pool thread, not
 /// on the async worker thread that dispatched the call.
 #[test]
 fn handler_runs_on_a_blocking_pool_thread_not_the_async_worker() {

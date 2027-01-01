@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * The H2 starter's enumeration adoption (ADR 0019, slice 5): it advertises the
  * capability and serves {@code SCHEMAS}; {@code DATABASES} is the frozen
- * per-scope refusal (W4).
+ * per-scope refusal (WFL004).
  */
 class RequestRouterEnumerationTest {
     @Test

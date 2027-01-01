@@ -1299,7 +1299,7 @@ mod tests {
         assert_eq!(operation(&first), operation(&second));
     }
 
-    /// The P15 convert query serves one 500-row page and an empty next page,
+    /// The PRF015 convert query serves one 500-row page and an empty next page,
     /// and the existing queries still answer.
     #[test]
     fn server_convert_query() {

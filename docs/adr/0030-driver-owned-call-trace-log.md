@@ -10,7 +10,7 @@
   weakest delivery channel), ADR 0014 (the host reads and writes no `.dsn`),
   ADR 0026 (sidecar launch stderr diagnostics; the host diagnostic line and
   `FLEX_ODBC_TRACE_FILE`), `docs/security-review.md`,
-  `docs/deferred/open.md` `DEF-2026-12-20-driver-owned-call-trace-log`,
+  `docs/deferred/open.md` `CMP170-driver-owned-call-trace-log`,
   `docs/deferred/archive/2026-12.md` (the entry's detail),
   `sdk/src/trace.rs`, `sdk/src/config.rs`, `sdk/src/odbc/ffi/`,
   `sdk/src/odbc/auth/echo.rs`, `sdk/src/odbc/handles/env.rs`,
@@ -38,7 +38,7 @@ not the host's internal decisions, and is unavailable to direct-FFI callers
 
 The ODBC reference defines no driver-owned trace; it is a driver-defined
 diagnostic feature, and the DM trace is the standard tool. The open question
-(`DEF-2026-12-20-driver-owned-call-trace-log`) is whether flex-odbc should ship
+(`CMP170-driver-owned-call-trace-log`) is whether flex-odbc should ship
 an opt-in driver-owned call trace (switch, credential redaction, bounded file)
 or document `FLEX_ODBC_TRACE_FILE` and rely on the DM `SQL.LOG`.
 
@@ -292,7 +292,7 @@ risks below state this explicitly.
   `docs/developer/grpc-deployment.md`'s registry value table gains `TraceFile`
   and `TraceMaxBytes`; `docs/developer/sidecar-guide.md` notes the host call
   trace alongside the sidecar stderr logs. `docs/deferred/open.md` removes
-  `DEF-2026-12-20-driver-owned-call-trace-log` and the archive entry is marked
+  `CMP170-driver-owned-call-trace-log` and the archive entry is marked
   resolved.
 
 ### 6. Implementation boundaries and tests
@@ -389,7 +389,7 @@ application change, and there is no wire, SQLSTATE, or behavior change.
 - ADR 0026 — sidecar launch stderr diagnostics; the host diagnostic line and
   `FLEX_ODBC_TRACE_FILE`.
 - `docs/security-review.md` — the five-point reviewer checklist.
-- `docs/deferred/open.md` `DEF-2026-12-20-driver-owned-call-trace-log` and
+- `docs/deferred/open.md` `CMP170-driver-owned-call-trace-log` and
   `docs/deferred/archive/2026-12.md` — the reported gap.
 - `sdk/src/trace.rs`, `sdk/src/config.rs`, `sdk/src/odbc/ffi/`,
   `sdk/src/odbc/auth/echo.rs`, `sdk/src/odbc/handles/env.rs` — the host code.

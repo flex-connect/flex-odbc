@@ -4,7 +4,7 @@
 - **Implementation:** implemented — `sdk/src/sidecar.rs`, `sdk/src/odbc/handles/`
 - **Date:** 2026-12-18
 - **Deciders:** project owner (direction), task architect (design)
-- **Related:** ADR 0002 (per-environment serialization and cancel), ADR 0003 (ODBC object model, decision 1), ADR 0007 (gRPC transport), ADR 0008 (gRPC auth), ADR 0009 (data-source auth), ADR 0010 (scroll fetch), ADR 0011 (integrated auth), ADR 0012 (attribute pass-through), ADR 0015 (sample implementations and conformance tiers), ADR 0018 (sample connection seam), ADR 0019 (schema enumeration), ADR 0021 (sidecar launch), ADR 0023 (server SDK router), `docs/audits/architecture/agreed-findings.md` G8-12 / S6 and G8-30, `sdk/src/sidecar.rs`, `sdk/src/odbc/handles/`, `sdk/src/odbc/ffi/`, `test-harness`, `docs/tracking/items/`
+- **Related:** ADR 0002 (per-environment serialization and cancel), ADR 0003 (ODBC object model, decision 1), ADR 0007 (gRPC transport), ADR 0008 (gRPC auth), ADR 0009 (data-source auth), ADR 0010 (scroll fetch), ADR 0011 (integrated auth), ADR 0012 (attribute pass-through), ADR 0015 (sample implementations and conformance tiers), ADR 0018 (sample connection seam), ADR 0019 (schema enumeration), ADR 0021 (sidecar launch), ADR 0023 (server SDK router), `docs/audits/architecture/agreed-findings.md` ARC066 / S6 and ARC038-core-flows-abi-grpc-test, `sdk/src/sidecar.rs`, `sdk/src/odbc/handles/`, `sdk/src/odbc/ffi/`, `test-harness`, `docs/tracking/items/`
 - **Amends:** ADR 0003 decision 1 (children hold explicit parent references instead of parent tokens; the registry keeps identity and the handle table; parent-child tracking and `HY010` are unchanged). ADR 0007, ADR 0018, ADR 0021, and ADR 0023 are unchanged.
 - **Wire impact:** none. No proto field, no capability bit, no `PROTOCOL_VERSION` bump. The `Request`/`Response` envelope, the gRPC transport, and the sidecar protocol are unchanged.
 - **Grill:** required — [notes](grill-notes/0024-sidecar-client-seam-grill-notes.md)
@@ -12,7 +12,7 @@
 ## Context
 
 The ODBC domain depends on the concrete `Sidecar` type and on a process-global
-handle registry (G8-12 / S6). Both dependencies are verified in the current
+handle registry (ARC066 / S6). Both dependencies are verified in the current
 tree.
 
 ### Concrete `Sidecar` dependency
@@ -115,7 +115,7 @@ tree.
   `sdk/src/odbc/ffi/test_trust.rs`), `test-harness` mock sidecar
   (`test-harness/src/bin/mock_sidecar/mod.rs`, `MOCK_SIDECAR_*`), and
   `test-harness/Cargo.toml` depending on `flex-odbc` with `test-trust-roots`.
-- S7 `test-seams` feature gate (G8-13) is not yet implemented; the seven
+- S7 `test-seams` feature gate (ARC067) is not yet implemented; the seven
   `SCRIPTED_*` statics currently ship in release (`oauth/browser.rs:277`,
   `oauth/device.rs:606`, `:608`, `oauth/discovery.rs:474`,
   `oauth/http.rs:975`, `odbc/auth/seams.rs:46`, `setup_engine/engine.rs:214`
@@ -124,7 +124,7 @@ tree.
   extractor do not exist in the current tree (grep finds none); the seam
   lands after them.
 
-The G8-12 anchors are partly stale: the finding cites
+The ARC066 anchors are partly stale: the finding cites
 `sdk/src/sidecar.rs:838-847` for `TransportRuntime::connect`, but the current
 tree has `TransportRuntime` at `:914` and `connect` at `:950-956` (hard-coded
 `GrpcTransport::connect(plan)` at `:954`); the finding cites

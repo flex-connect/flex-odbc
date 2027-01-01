@@ -4,7 +4,7 @@
 //! value instead of propagating the panic across the FFI boundary, so every
 //! lock acquisition goes through these helpers. A recovered poison is reported
 //! on the current thread ([`take_poison_recovered`]) so the FFI firewall poisons
-//! the handle instead of reusing possibly inconsistent state (G5-5).
+//! the handle instead of reusing possibly inconsistent state (FFI009-assert-unwind-safe-poison-locks).
 
 use std::cell::Cell;
 use std::sync::{

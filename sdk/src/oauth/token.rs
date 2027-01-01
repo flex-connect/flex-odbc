@@ -150,7 +150,7 @@ fn apply_client_auth(
 /// map.
 ///
 /// `timeout` is one whole-exchange deadline: the transport bounds resolution,
-/// connection, send, and receive together, not each phase separately (F7).
+/// connection, send, and receive together, not each phase separately (ARC007).
 /// `cancel` is the host-side cancellation window the blocking request
 /// observes; a signalled window aborts the request instead of waiting for the
 /// deadline.

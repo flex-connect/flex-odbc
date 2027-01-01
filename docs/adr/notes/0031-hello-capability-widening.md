@@ -118,7 +118,7 @@ roadmap amendment, tests and documentation).
 - The Slice 1 implementation task is queued separately; it is not part of this
   docs-only task. It includes the doc-comment fix in `sdk/src/odbc/info.rs`
   and `BUILD.md`.
-- The H2 transaction-policy ADR (C4-2) still owns `SQL_SQL_CONFORMANCE`,
+- The H2 transaction-policy ADR (CMP002-autocommit-endtran-txn-capable) still owns `SQL_SQL_CONFORMANCE`,
   `SQL_DEFAULT_TXN_ISOLATION` (26), `SQL_TXN_ISOLATION_OPTION` (72), and the
   final transaction capability shape; it may also decide the host built-in
   defaults for `SQL_SUBQUERIES`/`SQL_UNION` under the SQL-92 Entry claim.

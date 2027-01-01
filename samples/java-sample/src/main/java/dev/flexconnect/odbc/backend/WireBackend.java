@@ -2166,7 +2166,7 @@ abstract class WireBackend implements SessionBackend {
             return ResponseFactory.enumerateFailure("08003", "connection not open");
         }
         if (scope != EnumerateScope.ENUMERATE_SCOPE_SCHEMAS) {
-            // DATABASES, UNSPECIFIED, or an unknown scope is the frozen W4
+            // DATABASES, UNSPECIFIED, or an unknown scope is the frozen WFL004
             // per-scope refusal: a normal answer, never a failure.
             return ResponseFactory.enumerateUnsupported();
         }

@@ -1823,7 +1823,7 @@ exit 0
             $script:ScriptRoot = $stubScripts
 
             # --- mechanical-replay-mapping (1, 3) -----------------------------
-            # Complete subject mapping on a settled blocked task (real F26/T2
+            # Complete subject mapping on a settled blocked task (real ARC026-ansi-truncation-reencode/CON002-cancel-pre-publish-window
             # shape: fixture-freeze-blocked followed by a trailing triage
             # event), with the triage escalate last_error and the stale fixture
             # commit in the guard event detail. MarkReady
@@ -2141,7 +2141,7 @@ Write-Output ("marked ready {0}" -f $MarkReady)
         }
 
         # --- repair-lock-* ---------------------------------------------------
-        # W35: per-task cross-process repair lock beside the queue. Lock path:
+        # WFL035-queue-monitor-repair-lock: per-task cross-process repair lock beside the queue. Lock path:
         # <QueuePath>.repair-<safe-id>.lock, JSON { pid, token, started_at }.
         # A held lock skips the candidate with "skipped <id> (repair lock held by
         # pid <pid>)"; a dead pid's lock is reclaimed; the lock is held across
@@ -2548,7 +2548,7 @@ Start-Sleep -Milliseconds 100
         }
 
         # --- repair-verify-* -------------------------------------------------
-        # W36: the dirty refusal after a repair must name the dirty paths, the
+        # WFL036-dirty-repair-refusal-hides-paths: the dirty refusal after a repair must name the dirty paths, the
         # repair commit, and the repair worktree, keep the worktree and temp
         # branch for inspection, and leave the task branch and queue untouched.
         # Hermetic: temp repos, a stub queue-control.ps1, and a stub

@@ -1,4 +1,4 @@
-//! The two P9 LOB phases. Each variant executes `select lob from perf_lob`
+//! The two PRF009 LOB phases. Each variant executes `select lob from perf_lob`
 //! once and streams every row with `SQLGetData`; the host's byte-bounded page
 //! keeps one page under the 64 MiB transport bound.
 

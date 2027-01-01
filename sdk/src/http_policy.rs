@@ -45,7 +45,7 @@ impl Default for HttpPolicy {
     }
 }
 
-/// A host-side cancellation window a blocking HTTP exchange observes (F7).
+/// A host-side cancellation window a blocking HTTP exchange observes (ARC007).
 ///
 /// The DBC's connect window and the mid-session acquisition window both
 /// implement it, so a production adapter can abort an in-flight request and a

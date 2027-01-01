@@ -1,4 +1,4 @@
-//! Green behavior-preservation guard for the M8 async worker pin spec
+//! Green behavior-preservation guard for the MEM008-detached-async-worker-thread async worker pin spec
 //! (`docs/test-specs/phase-0/refactor-m8-async-worker-pin.md`).
 //!
 //! The fix pins the host module before `start_worker` spawns the detached

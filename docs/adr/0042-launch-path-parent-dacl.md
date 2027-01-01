@@ -7,7 +7,7 @@
 - **Grill:** required — [notes](grill-notes/0042-launch-path-parent-dacl-grill-notes.md)
 - **Related:** ADR 0021 (optional host-side sidecar launch; decision 5 is
   amended here), ADR 0007 (gRPC-only transport), ADR 0008 (TLS and launch
-  material), `docs/audits/security/agreed-findings.md` S7 and S11,
+  material), `docs/audits/security/agreed-findings.md` SEC007 and SEC011,
   `docs/developer/grpc-deployment.md`, `sdk/src/config.rs`,
   `sdk/src/platform/security.rs`, `sdk/src/launcher.rs`,
   `sdk/src/platform.rs`, `sdk/src/setup_engine/provider.rs`,
@@ -30,7 +30,7 @@ System. `sdk/src/platform/security.rs` implements the walk; `sdk/src/config.rs`
 runs it from `validate_launch_path` and `recheck_launch_path`;
 `sdk/src/launcher.rs` rechecks immediately before `CreateProcessW`.
 
-Security finding S7 (`docs/audits/security/agreed-findings.md`) records the gap: a
+Security finding SEC007 (`docs/audits/security/agreed-findings.md`) records the gap: a
 writable parent folder allows replacing the executable with a file whose DACL
 passes (an attacker can set an ACE for the current user). Without a SHA-256
 pin the replacement runs; with a pin, a TOCTOU window remains between the
@@ -239,9 +239,9 @@ because `TrustedInstaller` is now accepted. `scripts/build-sdk.ps1`
 a pre-flight check, not a security boundary, and the host rechecks at load and
 spawn.
 
-S11 (`SetupProvider` executable DACL and optional SHA-256 pin) reuses the
+SEC011 (`SetupProvider` executable DACL and optional SHA-256 pin) reuses the
 guard-returning check in `sdk/src/setup_engine/provider.rs::invoke` and holds
-the guard across `Command::spawn()`. If S11 lands before this ADR, it records
+the guard across `Command::spawn()`. If SEC011 lands before this ADR, it records
 the TOCTOU gap until it adopts the guard.
 
 Tests: existing `tempfile::tempdir()` fixtures under the user profile pass the
@@ -303,7 +303,7 @@ No wire, proto, or capability change.
 
 ## References
 
-- `docs/audits/security/agreed-findings.md` S7, S11
+- `docs/audits/security/agreed-findings.md` SEC007, SEC011
 - `docs/adr/0021-sidecar-launch.md` decision 5
 - `sdk/src/config.rs` (`validate_launch_path`, `recheck_launch_path`)
 - `sdk/src/platform/security.rs` (`check_launch_path_dacl`, `walk_dacl`,

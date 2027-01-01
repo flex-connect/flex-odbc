@@ -1,4 +1,4 @@
-//! Green behavior-preservation guard for the M12 positioned-row double-clone
+//! Green behavior-preservation guard for the MEM012-positioned-row-double-clone positioned-row double-clone
 //! spec (`docs/test-specs/phase-0/refactor-m12-positioned-row-clone.md`).
 //!
 //! `take_positioned_row` clones the page row and then clones that clone into
@@ -75,7 +75,7 @@ fn static_result(rows: Vec<Row>, first_row: u64, row_count: u64, has_more: bool)
 }
 
 /// Match a row step without naming or binding the row payload field (the
-/// pinned `RowSource` enum after P21); page rows are verified through
+/// pinned `RowSource` enum after PRF021-static-cursor-row-double-clone); page rows are verified through
 /// `row_at`.
 fn expect_rowstep(step: &RowsetStep) -> (usize, usize) {
     match step {

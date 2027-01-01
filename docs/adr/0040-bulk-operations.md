@@ -18,9 +18,9 @@
   ADR 0036 (`HelloRequest.supports_transactions = 17` /
   `HelloResponse.supports_transactions = 23`, `Request.end_tran = 45`),
   ADR 0037 (`HelloResponse.supports_user_name = 24`),
-  `docs/tracking/items/` `DEF-2026-12-12-bulk-operations-are-out-of-v1`,
-  `DEF-2026-12-22-sqlgetinfo-ca1-bit-values`,
-  `DEF-2026-12-22-bulk-data-at-execution-need-data`,
+  `docs/tracking/items/` `CMP144-bulk-operations-are-out-of-v1`,
+  `CMP176-sqlgetinfo-ca1-bit-values`,
+  `CMP172-bulk-data-at-execution-need-data`,
   `docs/test-specs/phase-9/sqlsetpos.md`, `docs/test-specs/phase-10/`,
   `docs/developer/sidecar-guide.md`, `proto/driver.proto`,
   `proto/statement.proto`, `crates/flex-odbc-proto/build.rs`,
@@ -104,7 +104,7 @@ does not override `set_pos` (a pre-existing gap); the Java sample implements
 the Rust sample.
 
 `docs/tracking/items/` records
-`DEF-2026-12-12-bulk-operations-are-out-of-v1`: `SQLBulkOperations`,
+`CMP144-bulk-operations-are-out-of-v1`: `SQLBulkOperations`,
 `SQL_ADD`, `SQL_ATTR_ROW_OPERATION_PTR`, and the `RowNumber = 0` multirow form
 are unsupported; data-at-execution columns and optimistic concurrency stay
 deferred separately. `docs/archive/roadmap.md` keeps bulk operations in "Explicitly
@@ -241,7 +241,7 @@ baseline capture `SQL_STATIC_CURSOR_ATTRIBUTES1 = 0x8124F`, which includes
 constants in `sdk/src/odbc/mod.rs` are non-standard
 (0x20/0x80/0x100/0x200/0x400) and are pinned by the phase-9 spec and tests;
 they are recorded as a separate deferred fix
-(`DEF-2026-12-22-sqlgetinfo-ca1-bit-values`, which also verifies
+(`CMP176-sqlgetinfo-ca1-bit-values`, which also verifies
 `SQL_CA2_CRC_EXACT` against `um/sqlext.h`) rather than changed here.
 Forward-only and capability-less static cursors keep their current bits. No
 new `SQLGetInfo` bit is added for multirow `SQLSetPos`: the existing
@@ -631,9 +631,9 @@ is computed from `SidecarCapabilities`, so `domain_types.rs`'s guard stays).
 reply, and snapshot contract; `docs/developer/odbc-support.md`,
 `docs/developer/conformance-matrix.md`, `README.md` counts, `docs/archive/roadmap.md`
 (the Phase 9 note and the out-of-scope bullet), and `docs/tracking/items/`
-plus the archive (resolve `DEF-2026-12-12-bulk-operations-are-out-of-v1`; add
-`DEF-2026-12-22-sqlgetinfo-ca1-bit-values` and
-`DEF-2026-12-22-bulk-data-at-execution-need-data`) are updated. Operator
+plus the archive (resolve `CMP144-bulk-operations-are-out-of-v1`; add
+`CMP176-sqlgetinfo-ca1-bit-values` and
+`CMP172-bulk-data-at-execution-need-data`) are updated. Operator
 drafts under `docs/archive/agent-changes/` update `.claude/rules/wire-protocol.md` and
 `.claude/rules/odbc-behavior.md` for the new capability, request, and
 behavior.
@@ -676,7 +676,7 @@ beyond the snapshot.
   `SQLSetPos(SQL_UPDATE, RowNumber != 0)` follows the phase-9 spec flow. Only
   value-carrying operations inspect data-at-execution indicators. The wire
   shape is unchanged. Resolves
-  `DEF-2026-12-22-bulk-data-at-execution-need-data`.
+  `CMP172-bulk-data-at-execution-need-data`.
 - Optimistic concurrency (`SQL_CONCUR_VALUES`/`SQL_CONCUR_ROWVER`): the
   existing substitution to `SQL_CONCUR_LOCK` with `01S02`; no row-version or
   value comparison.
@@ -692,7 +692,7 @@ beyond the snapshot.
 - Pre-existing `SQL_CA1_POS_*`/`SQL_CA1_LOCK_NO_CHANGE` constants in
   `sdk/src/odbc/mod.rs` are non-standard (0x20/0x80/0x100/0x200/0x400) and
   pinned by the phase-9 spec and tests; recorded as
-  `DEF-2026-12-22-sqlgetinfo-ca1-bit-values` (also verify
+  `CMP176-sqlgetinfo-ca1-bit-values` (also verify
   `SQL_CA2_CRC_EXACT` against `um/sqlext.h`).
 
 ## Alternatives considered
@@ -744,8 +744,8 @@ beyond the snapshot.
   pass-through), ADR 0029 (parameter arrays), ADR 0036 (`SQLEndTran`
   forwarding), ADR 0037 (`SQL_USER_NAME` forwarding).
 - `docs/test-specs/phase-9/sqlsetpos.md`, `docs/test-specs/phase-10/`.
-- `docs/tracking/items/` `DEF-2026-12-12-bulk-operations-are-out-of-v1`,
-  `DEF-2026-12-22-sqlgetinfo-ca1-bit-values`.
+- `docs/tracking/items/` `CMP144-bulk-operations-are-out-of-v1`,
+  `CMP176-sqlgetinfo-ca1-bit-values`.
 
 ## Implementation status
 

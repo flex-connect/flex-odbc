@@ -1,4 +1,4 @@
-//! Structural contract tests for the DP4 internal `odbc` module-cycle spec
+//! Structural contract tests for the DP004-production-module-cycles internal `odbc` module-cycle spec
 //! (`docs/test-specs/phase-0/refactor-dp4-odbc-internal-scc.md`).
 //!
 //! These read `sdk/src/odbc/**/*.rs` directly, strip Rust comments,

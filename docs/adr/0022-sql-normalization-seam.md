@@ -10,7 +10,7 @@
 - **Implementation:** partial — `sdk/src/odbc/sql_normalize/`; decision 2 is superseded by ADR 0043
 - **Date:** 2026-12-18
 - **Deciders:** project owner (direction), task architect (design)
-- **Related:** ADR 0017 (host SQL normalization), `docs/audits/architecture/agreed-findings.md` G8-8 / S2 and G1-9, `docs/developer/sidecar-guide.md` §5b, `proto/driver.proto` `HelloResponse`, `sdk/src/odbc/sql_normalize/`, `docs/tracking/items/`
+- **Related:** ADR 0017 (host SQL normalization), `docs/audits/architecture/agreed-findings.md` ARC062 / S2 and ARC052, `docs/developer/sidecar-guide.md` §5b, `proto/driver.proto` `HelloResponse`, `sdk/src/odbc/sql_normalize/`, `docs/tracking/items/`
 - **Supersedes:** ADR 0017. The conservative rules (§2), the T-SQL/ODBC mapping table (§3), `SQLNativeSql` (§4), the protocol contract (§5), and the test corpus (§6) carry forward as restated below; §1 (unconditional normalization) and §7 (the stage plan) are replaced.
 - **Wire impact:** additive `HelloResponse` field 17 (`bool supports_raw_sql = 17`); field 12 stays reserved and is never reused; no `PROTOCOL_VERSION` bump; the default when the bit is absent is normalized strict ANSI/non-ODBC; `SQLNativeSql`/`SQLNativeSqlW` return the same text the host would put on the wire.
 - **Grill:** required — [notes](grill-notes/0022-sql-normalization-seam-grill-notes.md)
@@ -49,9 +49,9 @@ and `SQLPrepareW` (`:1035`); `ffi/connection.rs:1263` and `:1376` in
 `SQLNativeSql`/`SQLNativeSqlW`; imports at `statement.rs:35` and
 `connection.rs:17`.
 
-The design tension (G8-8 / S2): the host is dialect-agnostic, yet it
+The design tension (ARC062 / S2): the host is dialect-agnostic, yet it
 unconditionally applies T-SQL rewrites. The bracket rewrite in particular hits
-every dialect (G1-9): a PostgreSQL or ANSI application's `[` is treated as a
+every dialect (ARC052): a PostgreSQL or ANSI application's `[` is treated as a
 T-SQL delimited identifier. Stage 2 removed the capability bit, so a sidecar
 that wants raw text or its own dialect handling has no way to ask for it.
 
@@ -125,7 +125,7 @@ The input dialect is selected by a new driver-key value `SqlDialect`:
 - The default `tsql` profile's output is byte-identical to today's normalizer
   (a golden test proves it), so the mock and sample catalogs need no rekeying
   in stage 1.
-- G1-9 remains for the default `tsql` profile: a PostgreSQL/ANSI application
+- ARC052 remains for the default `tsql` profile: a PostgreSQL/ANSI application
   that does not set `SqlDialect` still gets the T-SQL bracket rewrite. A
   PostgreSQL/ANSI application selects `SqlDialect=postgres`/`ansi`, or the
   sidecar opts out with `supports_raw_sql`. Flipping the default is a separate
@@ -316,7 +316,7 @@ The follow-up implementation must satisfy:
   schema-qualified/`OVER`-windowed `COUNT_BIG`, empty argument list, words
   inside literals/comments/identifiers); pass-through cases; wide/ANSI encoding
   (`CP_ACP` strict decode, lone surrogates, `SQLNativeSqlW`); the depth cap;
-  bracket context (G1-9: `[...]` is a T-SQL/ODBC rewrite, not a shared scanner
+  bracket context (ARC052: `[...]` is a T-SQL/ODBC rewrite, not a shared scanner
   rule; a non-T-SQL profile leaves it unchanged).
 - The captured Power BI Import and DirectQuery corpus replayed through the
   normalizer. The capture corpus stays ANSI/ODBC; only the host output target
@@ -399,13 +399,13 @@ ADR 0017 is superseded; its sections carry forward as follows:
 - `docs/sidecar-guide.md` §5b and the wire rule carry the new contract (#876).
 - A sidecar that opts out receives raw application SQL and owns its own
   dialect handling; the host makes no guarantee about that text.
-- G1-9 remains for the default `tsql` profile until the default flips or the
+- ARC052 remains for the default `tsql` profile until the default flips or the
   application selects a non-T-SQL profile.
 
 ## Alternatives considered
 
 - **Status quo (unconditional T-SQL normalization).** Rejected: it forces
-  T-SQL rewrites on every dialect (G1-9) and gives a sidecar no opt-out.
+  T-SQL rewrites on every dialect (ARC052) and gives a sidecar no opt-out.
 - **Sidecar-owned T-SQL handling only.** Rejected: it duplicates the same work
   in every sidecar and leaves the dialect fragmented (ADR 0017).
 - **A full AST parser now.** Rejected: the conservative seam is sufficient for
@@ -436,6 +436,6 @@ ADR 0017 is superseded; its sections carry forward as follows:
   `docs/sidecar-guide.md` §5b update. #879 landed the ANSI/ODBC profile.
 - Remaining dialect profile tasks: the PostgreSQL/ODBC rewrite and an injected
   parser/translator implementation.
-- `docs/deferred/open.md`: `DEF-2026-12-18-sql-normalization-seam-adr` is
+- `docs/deferred/open.md`: `ARC043-sql-normalization-seam-adr` is
   resolved (2026-12-24).
 - The owner approved this ADR on 2026-12-24; Status is `Accepted`.

@@ -774,7 +774,7 @@ function Invoke-SelfTest {
         $result = Invoke-Check $dir
         Assert-Case 'stated-count-mismatch' ($result.Code -eq 1 -and $result.Output -match "stated export count 'four' does not match the export list \(3\)") $result.Output
 
-        # F27: "N exported symbols" phrasing is matched
+        # ARC027-export-surface-guard-gaps: "N exported symbols" phrasing is matched
         $export96 = ((@('SQLGetData', 'SQLBindCol', 'SQLBindParameter') + (1..93 | ForEach-Object { 'SQLGetData' })) -join "`n") + "`n"
         $dir = New-BaseRepo $baseMatrix
         [System.IO.File]::WriteAllText((Join-Path $dir 'sdk/abi-tests/exported-symbols.txt'), $export96, [System.Text.UTF8Encoding]::new($false))
@@ -788,7 +788,7 @@ function Invoke-SelfTest {
         $result = Invoke-Check $dir
         Assert-Case 'exported-symbols-phrasing-match' ($result.Code -eq 0) $result.Output
 
-        # F27: stale count in .claude/rules/*.md is scanned
+        # ARC027-export-surface-guard-gaps: stale count in .claude/rules/*.md is scanned
         $dir = New-BaseRepo $baseMatrix
         $rulesDir = Join-Path $dir '.claude/rules'
         New-Item -ItemType Directory -Force -Path $rulesDir | Out-Null

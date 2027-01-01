@@ -618,7 +618,7 @@ fn bench_entry_releases_cache_lock_before_report_line() {
 /// Every mock report append goes through the locked helpers in
 /// `mock_sidecar/mod.rs`. A handler that reads `MOCK_SIDECAR_REPORT` or opens
 /// the report file itself bypasses `REPORT_LOCK` and can interleave its chunks
-/// with another line (FL3).
+/// with another line (TST018-cancel-during-exec-direct-timeout).
 #[test]
 fn mock_handler_report_appends_use_the_shared_report_helpers() {
     let root = repo_root();

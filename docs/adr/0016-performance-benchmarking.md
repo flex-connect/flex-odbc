@@ -4,12 +4,12 @@
 - **Implementation:** implemented — `tools/perf/`, `scripts/test.ps1`
 - **Date:** 2026-12-12
 - **Deciders:** project owner (direction), task architect
-- **Related:** `DEF-2026-12-24-perf-ci-stage2-compare-enforce`,
-  `docs/audits/performance/agreed-findings.md` P4,
+- **Related:** `CI024-perf-ci-stage2-compare-enforce`,
+  `docs/audits/performance/agreed-findings.md` PRF004,
   `docs/test-specs/phase-0/perf-ci-per-push.md`
 - **Amends:** §4, §5, and §8 amended in place by owner decision 2026-12-24
   ([grill notes](grill-notes/0016-performance-benchmarking-grill-notes.md)); §1 and §6
-  amended in place by owner decision 2026-12-29 (Q6); §5 and §8 amended in
+  amended in place by owner decision 2026-12-29 (TST006); §5 and §8 amended in
   place by owner decision 2026-12-31 (Stage 3 promotion)
 - **Wire impact:** none. The benchmark is a test tool. The mock's bench mode
   is a test-only process mode (an environment variable), not a protocol
@@ -233,7 +233,7 @@ records `retry: { attempts, phases }` when a retry ran. The tolerance and the
 gate verdict are unchanged.
 
 The CI `perf` job was promoted to a required check by owner decision
-2026-12-31 (`DEF-2026-12-24-perf-ci-stage2-compare-enforce`) after 20+
+2026-12-31 (`CI024-perf-ci-stage2-compare-enforce`) after 20+
 consecutive green enforced runs since Stage 2 landed (2026-12-24); the machine
 tag records `os_build`/`cpu`, not the runner image, so the two-runner-image
 condition was not separately verifiable, and the owner did not require a
@@ -280,7 +280,7 @@ stable:
 - **Stage 2 — compare and enforce.** `-Compare` and `-Enforce` run on every
   push against the merge-base baseline with a matching machine tag; the job is
   still non-required and failures are visible in the report. Landed 2026-12-24
-  (`DEF-2026-12-24-perf-ci-stage2-compare-enforce`): the CI `perf` job passes
+  (`CI024-perf-ci-stage2-compare-enforce`): the CI `perf` job passes
   `-Compare <merge-base baseline> -Enforce -RequireMatch` for both `--local`
   and `--target mock --dll`, and the release baselines are captured on the
   `windows-latest` runner by the `perf_release_capture` dispatch job in
@@ -291,7 +291,7 @@ stable:
   absolute comparison is not tied to one artifact build. Implemented by task
   `perf-ci-stage2-enforce`.
 - **Stage 3 — required.** Promoted 2026-12-31 by owner decision
-  (`DEF-2026-12-24-perf-ci-stage2-compare-enforce`): `Performance benchmark` is
+  (`CI024-perf-ci-stage2-compare-enforce`): `Performance benchmark` is
   a required status check on `main`. The job had 20+ consecutive green enforced
   runs since Stage 2 landed (2026-12-24); the machine tag records `os_build`
   and `cpu`, not the runner image, so the two-runner-image condition was not

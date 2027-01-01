@@ -8,7 +8,7 @@
 - **Deciders:** project owner (direction, 2026-12-27), task architect (design)
 - **Related:** ADR 0022 (SQL normalization seam; decision 2 superseded here),
   ADR 0017 (host SQL normalization), `docs/audits/architecture/agreed-findings.md`
-  F32, `docs/developer/sidecar-guide.md` §5b,
+  ARC032-tsql-profile-fn-renames, `docs/developer/sidecar-guide.md` §5b,
   `sdk/src/odbc/sql_normalize/`
 - **Supersedes:** ADR 0022 decision 2 (input dialect profiles), decision 1's
   strict ANSI/non-ODBC target and escape-mapping parts, and the
@@ -34,7 +34,7 @@ the function. The `ansi` profile applies Appendix E renames (`UCASE` to
 `CURTIME` to `CURRENT_TIME`, `NOW` to `CURRENT_TIMESTAMP`, `IFNULL` to
 `COALESCE`) and `{fn CONVERT(...)}` to `CAST(...)`.
 
-F32 (`docs/audits/architecture/agreed-findings.md`) records that the default `tsql`
+ARC032-tsql-profile-fn-renames (`docs/audits/architecture/agreed-findings.md`) records that the default `tsql`
 profile leaves ODBC scalar function names for the sidecar: `{fn UCASE(x)}`
 reaches the sidecar as `UCASE(x)`. A sidecar for a non-ODBC backend must know
 ODBC function names unless the DSN sets `SqlDialect=ansi` or the sidecar opts
@@ -243,7 +243,7 @@ Document the silent behavior change for `SqlDialect=ansi` and
   use `"name"`, not `[name]`.
 - `SQL_ATTR_NOSCAN` deviation: `SQL_NOSCAN_ON` is forwarded to the sidecar;
   host normalization still unescapes. This is pre-existing and out of scope
-  for F32; a follow-up tracks it.
+  for ARC032-tsql-profile-fn-renames; a follow-up tracks it.
 - `SQL_*` type keywords are ODBC-specific and sidecar-owned.
 - The normalizer is smaller: the T-SQL `TOP`/`COUNT_BIG`/bracket rewrites,
   `CONVERT_TYPES`, `map_convert`, `ANSI_RENAMES`, `ANSI_IDENTITY_FUNCTIONS`,

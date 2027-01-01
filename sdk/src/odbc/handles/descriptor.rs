@@ -114,7 +114,7 @@ pub struct Descriptor {
     bookmark: Mutex<BookmarkRecordFields>,
     diags: DiagSink,
     /// Whether a caught panic or recovered lock poison made this handle
-    /// unusable (G5-5).
+    /// unusable (FFI009-assert-unwind-safe-poison-locks).
     poisoned: super::PoisonFlag,
 }
 /// Whether a successful record-field write is a type or type-attribute change

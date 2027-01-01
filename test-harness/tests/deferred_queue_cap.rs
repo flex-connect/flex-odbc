@@ -1,4 +1,4 @@
-//! Green behavior-preservation guard for the M7 deferred teardown queue cap
+//! Green behavior-preservation guard for the MEM007-deferred-notice-queue-unbounded deferred teardown queue cap
 //! spec (`docs/test-specs/phase-0/refactor-m7-deferred-queue-cap.md`).
 //!
 //! The fix caps `Sidecar.deferred` at `MAX_DEFERRED_NOTICES = 64` and reports a

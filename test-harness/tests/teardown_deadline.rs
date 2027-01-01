@@ -1,5 +1,5 @@
 //! SDK conformance: notification-only teardown takes a fixed host deadline
-//! (architecture finding F1; ADR 0007 decisions 6-7, ADR 0044 decision 1,
+//! (architecture finding ARC001; ADR 0007 decisions 6-7, ADR 0044 decision 1,
 //! `docs/test-specs/phase-7/teardown-deadline.md`).
 //!
 //! `SQLFreeStmt(SQL_DROP)` and `SQLFreeHandle(SQL_HANDLE_STMT)` send one

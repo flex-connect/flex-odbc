@@ -269,7 +269,7 @@ public final class ResponseFactory {
             .build();
     }
 
-    /** A per-scope enumeration refusal: the scope is not offered (W4). */
+    /** A per-scope enumeration refusal: the scope is not offered (WFL004). */
     public static EnumerateResponse enumerateUnsupported() {
         return EnumerateResponse.newBuilder()
             .setSupported(false)
@@ -288,7 +288,7 @@ public final class ResponseFactory {
             .build();
     }
 
-    /** A scope the backend offers but could not enumerate (W5). */
+    /** A scope the backend offers but could not enumerate (WFL005). */
     public static EnumerateResponse enumerateFailure(String sqlState, String message) {
         return EnumerateResponse.newBuilder()
             .setSupported(true)

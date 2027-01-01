@@ -658,7 +658,7 @@ impl MockState {
                                 {
                                     store.reset_transaction();
                                 }
-                                // Test-only counter (G3-4): the host sends no
+                                // Test-only counter (MEM017-disconnect-frees-statements-contract): the host sends no
                                 // per-statement free_stmt on disconnect, so
                                 // every statement is released here.
                                 let (opened, open) = session
@@ -695,7 +695,7 @@ impl MockState {
                 session.clear_active_connection(free.connection_id);
                 session.clear_statement_attributes_connection(free.connection_id);
                 session.clear_connection_attributes(free.connection_id);
-                // Test-only counter (G3-4): drop the connection's tracker with
+                // Test-only counter (MEM017-disconnect-frees-statements-contract): drop the connection's tracker with
                 // the connection record.
                 let (opened, open) = session.release_statements_on_free_connect(free.connection_id);
                 if matches!(
@@ -2365,7 +2365,7 @@ impl MockState {
             }
         };
 
-        // Test-only statement counter (G3-4): a successful connect resets the
+        // Test-only statement counter (MEM017-disconnect-frees-statements-contract): a successful connect resets the
         // connection's counts; a successful statement-scoped request records
         // its statement id while the connection is open.
         if reply_succeeded(&reply) {
@@ -2400,7 +2400,7 @@ impl MockState {
 }
 
 /// The `(connection_id, statement_id)` a successful statement-scoped request
-/// records in the test-only statement counter (G3-4). `free_stmt` and
+/// records in the test-only statement counter (MEM017-disconnect-frees-statements-contract). `free_stmt` and
 /// `free_cursor` are handled separately.
 fn statement_to_record(body: &request::Body) -> Option<(u64, u64)> {
     match body {
