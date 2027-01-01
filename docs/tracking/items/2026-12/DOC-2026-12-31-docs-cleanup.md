@@ -1,8 +1,8 @@
 ---
 id: DOC-2026-12-31-docs-cleanup
 kind: issue
-state: doing
-status_text: open (2026-12-31, docs cleanup campaign)
+state: resolved
+status_text: resolved (2027-01-01, docs cleanup campaign PRs #1210–#1220)
 title: docs/ cleanup campaign: archive roadmap and deferred, consolidate top-level docs, link Rust to specific ADRs
 date: 2026-12-31
 track: docs
@@ -47,3 +47,6 @@ updated: 2027-01-01
   - Left as history: archived docs and ADR/audit `docs/deferred` references;
     tracking item `source:` ledger paths (provenance; not emitted in
     `items.csv`).
+- Resolved (2027-01-01): all plan steps merged (#1210–#1220); step 6
+  (test-specs) skipped as frozen, with the README and scenario comment
+  reference fixes landed in #1220.
