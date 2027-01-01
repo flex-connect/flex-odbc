@@ -41,9 +41,9 @@ SQL that a replayed call carries — scenario step text and a query case's
 - Convert a SQL Server spelling to its ANSI/ODBC equivalent before capturing.
   For example: `SELECT TOP n` → `SELECT ... ORDER BY ... OFFSET 0 ROWS FETCH
   FIRST n ROWS ONLY`; `[identifier]` → `"identifier"`; `ISNULL(a, b)` →
-  `COALESCE(a, b)`; `GETDATE()` → `CURRENT_TIMESTAMP`. ADR 0017 §3 is the
-  concrete map of the rewrites the host itself performs; author the ANSI output
-  it defines, not the T-SQL input.
+  `COALESCE(a, b)`; `GETDATE()` → `CURRENT_TIMESTAMP`. ADR 0043 decision 2
+  defines the only rewrite the host itself performs (ODBC escape unescaping);
+  author the ANSI/ODBC form, not the T-SQL input.
 - ODBC escapes (`{d ...}`, `{t ...}`, `{ts ...}`, `{fn ...}`, `{oj ...}`) are
   the standard form for their constructs and are in scope; sidecars must accept
   them. Do not unwrap or spell around them.
@@ -51,8 +51,8 @@ SQL that a replayed call carries — scenario step text and a query case's
   name for ODBC `SQL_BIT`, and `TIMESTAMP` for `SQL_TIMESTAMP`; `SQL_BIT` is an
   ODBC type code, not a SQL type name. Where the capture server has no ANSI
   spelling — SQL Server has no `BOOLEAN`, and its `TIMESTAMP` is `ROWVERSION`
-  (binary) — use the ODBC escape: `{fn CONVERT(expr, SQL_BIT)}` normalizes to
-  `CAST(expr AS BOOLEAN)`, and `{ts '...'}` or `{fn CONVERT(expr,
+  (binary) — `{fn CONVERT(expr, SQL_BIT)}` unwraps to `CONVERT(expr, SQL_BIT)`;
+  use `CAST(expr AS BOOLEAN)` directly. `{ts '...'}` or `{fn CONVERT(expr,
   SQL_TIMESTAMP)}` gives the timestamp form.
 - A server type name is allowed only in capture-side setup/DDL (a table column
   cannot be declared with an escape) or where the server has no ANSI/ODBC

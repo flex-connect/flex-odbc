@@ -589,7 +589,7 @@ impl Cursor {
     }
 
     /// Replace buffered cells for `absolute` without changing the cursor's
-    /// current row number, position, or validity (ADR 0040 multirow
+    /// current row number, position, or validity (ADR 0040 decision 4 multirow
     /// `SQLSetPos`). A matching current row keeps its position.
     pub fn merge_rowset_row_in_place(&mut self, row: Row, absolute: usize) {
         if let Some(index) = absolute.checked_sub(self.first_row)
@@ -608,7 +608,7 @@ impl Cursor {
     }
 
     /// Tombstone `absolute` without repositioning or changing the current row
-    /// number (ADR 0040 multirow `SQLSetPos` delete). `SQL_ATTR_ROW_NUMBER`
+    /// number (ADR 0040 decision 4 multirow `SQLSetPos` delete). `SQL_ATTR_ROW_NUMBER`
     /// stays unchanged; a later `SQLGetData` on a deleted current row still
     /// reports `HY109`.
     pub fn mark_row_deleted_in_place(&mut self, absolute: usize) {

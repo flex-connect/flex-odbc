@@ -211,7 +211,7 @@ struct InFlightCall {
     token: CancelToken,
     /// Whether this call counts toward the one-data-request-in-flight rule.
     /// A hello is a handshake and the teardown notices are not data requests
-    /// (ADR 0002 decision 4), so those are exempt.
+    /// (ADR 0002 decision 5), so those are exempt.
     data: bool,
 }
 

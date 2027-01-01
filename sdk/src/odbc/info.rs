@@ -2,7 +2,7 @@
 //!
 //! This is the connection-information domain — the value table, the
 //! forwarding policy, and the error mapping — not a per-entrypoint object;
-//! the FFI adapter and the `Connection` handle stay thin (ADR 0003).
+//! the FFI adapter and the `Connection` handle stay thin (ADR 0003 decision 4).
 //!
 //! Host-owned values are answered without IPC. `SQL_DBMS_NAME` and
 //! `SQL_DBMS_VER` are backend-specific and cross the process boundary through
@@ -55,7 +55,7 @@ pub fn get_info(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, 
             // InfoType's classification, format, and availability are
             // unchanged. It is consulted before the hello advertisement, the
             // host-owned value, and the default, so it reaches every defined
-            // InfoType the driver answers (ADR 0028). The honest
+            // InfoType the driver answers (ADR 0028 decision 2). The honest
             // connection-scoped host defaults follow the host-owned values and
             // precede the reference default.
             Some(format) => Ok(dbc
@@ -101,7 +101,7 @@ fn forward_only_cursor_attributes2() -> SQLUINTEGER {
 }
 
 /// `SQL_STATIC_CURSOR_ATTRIBUTES1` for the sidecar's effective capabilities
-/// (ADR 0010 section 8, ADR 0040).
+/// (ADR 0010 section 8, ADR 0040 decision 1).
 fn static_cursor_attributes1(capabilities: &SidecarCapabilities) -> SQLUINTEGER {
     if !capabilities.supports_static_cursor {
         return 0;
@@ -217,7 +217,7 @@ fn cursor_value(dbc: &Connection, info_type: SQLUSMALLINT) -> Option<InfoValue> 
     })
 }
 
-/// The connection-scoped parameter-array values (ADR 0029).
+/// The connection-scoped parameter-array values (ADR 0029 decision 6).
 ///
 /// The host reports the batch mode when the connected sidecar advertised
 /// `supports_parameter_arrays` and the reference default 0 otherwise. They are
@@ -344,7 +344,7 @@ fn forward(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, InfoE
     }
 }
 
-/// Resolve `SQL_TXN_CAPABLE` (ADR 0027).
+/// Resolve `SQL_TXN_CAPABLE` (ADR 0027 decision 2).
 ///
 /// The per-driver override is consulted before the sidecar value and the
 /// fallback on every call. Without the sidecar's `supports_txn_capable` bit the
@@ -375,7 +375,7 @@ fn describe_parameter_value(dbc: &Connection) -> InfoValue {
     InfoValue::Text(if supported { "Y" } else { "N" }.to_owned())
 }
 
-/// Resolve `SQL_USER_NAME` (ADR 0037).
+/// Resolve `SQL_USER_NAME` (ADR 0037 decision 2).
 ///
 /// The per-driver override is consulted before the sidecar value and the
 /// fallback on every call. Without the sidecar's `supports_user_name` bit the

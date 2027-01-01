@@ -69,7 +69,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// A bidirectional, message-level session over one sidecar connection.
 ///
 /// The gRPC transport carries the `Request`/`Response` envelope over unary
-/// `Sidecar.Call` (ADR 0007).
+/// `Sidecar.Call` (ADR 0007 decision 2).
 pub trait SessionTransport: Send + 'static {
     /// Split into independently owned send and receive halves plus the abort
     /// action, so the sidecar's writer and reader threads never share a lock.

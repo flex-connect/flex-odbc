@@ -19,7 +19,7 @@ pub struct Column {
     pub detail: Option<ColumnDetail>,
 }
 
-/// Sidecar-supplied column detail metadata (ADR 0033).
+/// Sidecar-supplied column detail metadata (ADR 0033 decision 1).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ColumnDetail {
     pub type_name: Option<String>,

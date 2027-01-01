@@ -1,4 +1,4 @@
-//! The dialect-neutral ODBC escape unescaping layer (ADR 0043).
+//! The dialect-neutral ODBC escape unescaping layer (ADR 0043 decision 2).
 //!
 //! This composes with [`super::engine`]: one scan preserves string literals,
 //! double-quoted identifiers, comments, and `?` markers, and the escape

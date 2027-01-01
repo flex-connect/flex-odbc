@@ -192,7 +192,7 @@ pub const SQL_CA1_POS_POSITION: SQLUINTEGER = 0x200;
 pub const SQL_CA1_POS_UPDATE: SQLUINTEGER = 0x400;
 pub const SQL_CA1_POS_DELETE: SQLUINTEGER = 0x800;
 pub const SQL_CA1_POS_REFRESH: SQLUINTEGER = 0x1000;
-/// `SQLBulkOperations` static-cursor capability bits (ADR 0040).
+/// `SQLBulkOperations` static-cursor capability bits (ADR 0040 decision 1).
 pub const SQL_CA1_BULK_ADD: SQLUINTEGER = 0x0001_0000;
 pub const SQL_CA1_BULK_UPDATE_BY_BOOKMARK: SQLUINTEGER = 0x0002_0000;
 pub const SQL_CA1_BULK_DELETE_BY_BOOKMARK: SQLUINTEGER = 0x0004_0000;
@@ -353,45 +353,45 @@ pub const SQL_ROW_DELETED: SQLUSMALLINT = 1;
 pub const SQL_ROW_ADDED: SQLUSMALLINT = 4;
 
 /// `SQL_DIAG_ROW_NUMBER` / `SQL_DIAG_COLUMN_NUMBER` values meaning the row or
-/// column is unknown (ADR 0029 per-row diagnostics).
+/// column is unknown (ADR 0029 decision 4 per-row diagnostics).
 pub const SQL_ROW_NUMBER_UNKNOWN: SQLLEN = -2;
 pub const SQL_COLUMN_NUMBER_UNKNOWN: SQLINTEGER = -2;
 
-/// Parameter status array values (`SQL_ATTR_PARAM_STATUS_PTR`, ADR 0029).
+/// Parameter status array values (`SQL_ATTR_PARAM_STATUS_PTR`, ADR 0029 decision 4).
 pub const SQL_PARAM_SUCCESS: SQLUSMALLINT = 0;
 pub const SQL_PARAM_SUCCESS_WITH_INFO: SQLUSMALLINT = 1;
 pub const SQL_PARAM_ERROR: SQLUSMALLINT = 2;
 pub const SQL_PARAM_UNUSED: SQLUSMALLINT = 3;
 pub const SQL_PARAM_DIAG_UNAVAILABLE: SQLUSMALLINT = 4;
 
-/// Parameter operation array values (`SQL_ATTR_PARAM_OPERATION_PTR`, ADR 0029).
+/// Parameter operation array values (`SQL_ATTR_PARAM_OPERATION_PTR`, ADR 0029 decision 1).
 pub const SQL_PARAM_PROCEED: SQLUSMALLINT = 0;
 pub const SQL_PARAM_IGNORE: SQLUSMALLINT = 1;
-/// Column-wise parameter binding (`SQL_ATTR_PARAM_BIND_TYPE`, ADR 0029).
+/// Column-wise parameter binding (`SQL_ATTR_PARAM_BIND_TYPE`, ADR 0029 decision 1).
 pub const SQL_PARAM_BIND_BY_COLUMN: SQLULEN = 0;
 
-/// `SQLGetInfo` `SQL_PARAM_ARRAY_ROW_COUNTS` values (ADR 0029).
+/// `SQLGetInfo` `SQL_PARAM_ARRAY_ROW_COUNTS` values (ADR 0029 decision 6).
 pub const SQL_PARC_BATCH: SQLUINTEGER = 1;
 pub const SQL_PARC_NO_BATCH: SQLUINTEGER = 2;
-/// `SQLGetInfo` `SQL_PARAM_ARRAY_SELECTS` values (ADR 0029).
+/// `SQLGetInfo` `SQL_PARAM_ARRAY_SELECTS` values (ADR 0029 decision 6).
 pub const SQL_PAS_BATCH: SQLUINTEGER = 1;
 pub const SQL_PAS_NO_BATCH: SQLUINTEGER = 2;
 pub const SQL_PAS_NO_SELECT: SQLUINTEGER = 3;
 
-/// `SQLSetPos` operations (ADR 0010 decision 13, ADR 0040).
+/// `SQLSetPos` operations (ADR 0010 decision 13, ADR 0040 decision 1).
 pub const SQL_POSITION: SQLUSMALLINT = 0;
 pub const SQL_REFRESH: SQLUSMALLINT = 1;
 pub const SQL_UPDATE: SQLUSMALLINT = 2;
 pub const SQL_DELETE: SQLUSMALLINT = 3;
 /// `SQLSetPos(SQL_ADD)` is the ODBC 3.x compatibility alias for
-/// `SQLBulkOperations(SQL_ADD)` (ADR 0040).
+/// `SQLBulkOperations(SQL_ADD)` (ADR 0040 decision 1).
 pub const SQL_ADD: SQLUSMALLINT = 4;
 /// `SQLBulkOperations` operations beyond `SQL_ADD`.
 pub const SQL_UPDATE_BY_BOOKMARK: SQLUSMALLINT = 5;
 pub const SQL_DELETE_BY_BOOKMARK: SQLUSMALLINT = 6;
 pub const SQL_FETCH_BY_BOOKMARK: SQLUSMALLINT = 7;
 
-/// Row operation array values (`SQL_ATTR_ROW_OPERATION_PTR`, ADR 0040).
+/// Row operation array values (`SQL_ATTR_ROW_OPERATION_PTR`, ADR 0040 decision 5).
 pub const SQL_ROW_PROCEED: SQLUSMALLINT = 0;
 pub const SQL_ROW_IGNORE: SQLUSMALLINT = 1;
 
@@ -473,7 +473,7 @@ pub const SQL_TIMEDATE_DIFF_INTERVALS: SQLUSMALLINT = 110;
 pub const SQL_ORDER_BY_COLUMNS_IN_SELECT: SQLUSMALLINT = 90;
 pub const SQL_SQL_CONFORMANCE: SQLUSMALLINT = 118;
 pub const SQL_ODBC_INTERFACE_CONFORMANCE: SQLUSMALLINT = 152;
-/// `SQLGetInfo` parameter-array row-count and select modes (ADR 0029).
+/// `SQLGetInfo` parameter-array row-count and select modes (ADR 0029 decision 6).
 pub const SQL_PARAM_ARRAY_ROW_COUNTS: SQLUSMALLINT = 153;
 pub const SQL_PARAM_ARRAY_SELECTS: SQLUSMALLINT = 154;
 pub const SQL_CATALOG_NAME: SQLUSMALLINT = 10003;

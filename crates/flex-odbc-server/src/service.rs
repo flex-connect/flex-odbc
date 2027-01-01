@@ -169,7 +169,7 @@ impl SidecarService {
             ));
         }
         // A handshake and the notification-only lifecycle frames are not data
-        // requests (ADR 0002 decision 4), so they must not queue behind the
+        // requests (ADR 0002 decision 5), so they must not queue behind the
         // one-data-request rule; the handler mutex still serializes them.
         let is_data = !matches!(
             request.body,
@@ -292,7 +292,7 @@ impl SidecarService {
 
     fn cancel(&self, request_id: u64, target_request_id: u64) -> Response {
         // A cancel always reports success: with nothing in flight it "has no
-        // effect" (ADR 0002 decision 5), including a target that already
+        // effect" (ADR 0002 decision 4), including a target that already
         // finished. The slot records the trip when the target is still live.
         self.slot.cancel(target_request_id);
         Response {

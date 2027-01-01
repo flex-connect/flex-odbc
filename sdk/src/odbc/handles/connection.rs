@@ -692,7 +692,7 @@ impl Connection {
     /// no-op success. Otherwise (manual commit and a transaction-capable
     /// sidecar, 1-4) the commit or rollback is forwarded as `end_tran` on the
     /// connection-scoped request path under `SQL_ATTR_CONNECTION_TIMEOUT`
-    /// (ADR 0036).
+    /// (ADR 0036 decision 4).
     pub fn end_tran(&self, completion_type: SQLSMALLINT) -> SQLRETURN {
         if completion_type != SQL_COMMIT && completion_type != SQL_ROLLBACK {
             self.diags.set(
@@ -749,7 +749,7 @@ impl Connection {
     }
 
     /// Send `end_tran` for a manual-commit connection and map the reply with
-    /// the dedicated ADR 0036 mapping.
+    /// the dedicated ADR 0036 decision 4 mapping.
     fn forward_end_tran(&self, completion_type: SQLSMALLINT) -> SQLRETURN {
         let operation = if completion_type == SQL_COMMIT {
             EndTranOperation::Commit

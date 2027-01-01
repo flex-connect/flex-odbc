@@ -36,7 +36,7 @@ failure SQLSTATEs.
 | Data-source auth | Infers the credential family, carries bare credential values, runs OAuth2 and PKCE | Validates received material and applies the API-key name/placement; a UID-only or anonymous connect may still read `UID` from the redacted string |
 | Transport auth | TLS client, optional client certificate, bearer token metadata | TLS listener, optional mutual TLS, bearer token check |
 | Authorization | Never authorizes; forwards the sidecar's denial SQLSTATE | Decides each governed request (ADR 0007 §4a), denies with `42000`, audits to stderr |
-| Data transport | One channel per environment, request ids, deadlines, paging policy, cancel scheduling | gRPC service, one application session per channel |
+| Data transport | One channel per driver-key session, request ids, deadlines, paging policy, cancel scheduling | gRPC service, one application session per channel |
 | Result conversion | Converts typed cells to the application's C targets | Produces typed cells that match each column's SQL type family |
 | Database work | None | Connections, cursors, query execution, catalog semantics, SQLSTATEs |
 

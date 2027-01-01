@@ -1110,7 +1110,7 @@ impl Environment {
                     dbc.set_connection_id(WireConnId::from(operation.connection_id));
                     dbc.clear_pending_statement_frees();
                     // A transparent reopen re-allocates the connection
-                    // autocommit-ON with no transaction (ADR 0036).
+                    // autocommit-ON with no transaction (ADR 0036 decision 3).
                     dbc.attributes().reset_autocommit();
                     // A reopened session is a new server-side connection; the
                     // per-connection cached values (DBMS name/version,
@@ -1552,7 +1552,7 @@ impl Environment {
     /// the live DBCs are snapshotted in ascending handle-id order and each
     /// eligible connection (connected, transaction-capable, autocommit mirror
     /// `Off` or `Unknown`) receives one `end_tran` request sequentially on its
-    /// own connection-scoped path (ADR 0036). With no eligible connection the
+    /// own connection-scoped path (ADR 0036 decision 4). With no eligible connection the
     /// call is the shipped local no-op success.
     pub fn end_tran(&self, completion_type: SQLSMALLINT) -> SQLRETURN {
         if completion_type != SQL_COMMIT && completion_type != SQL_ROLLBACK {
@@ -2616,7 +2616,7 @@ mod tests {
         let warning = std::fs::read_to_string(&warning_path).unwrap_or_default();
         assert!(
             warning.contains("SQLAllocHandle(ENV) failed"),
-            "the launch failure still emits the ADR 0026 diagnostic line"
+            "the launch failure still emits the ADR 0032 decision 4 diagnostic line"
         );
 
         // An `alloc_env` rejection rolls back the environment and writes no
@@ -4056,7 +4056,7 @@ mod tests {
         session.shutdown();
     }
 
-    // --- SQLEndTran environment fan-out (ADR 0036) ---
+    // --- SQLEndTran environment fan-out (ADR 0036 decision 4) ---
 
     fn transaction_env(
         supports_txn_capable: bool,

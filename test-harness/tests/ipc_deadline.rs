@@ -4,7 +4,7 @@
 #![allow(clippy::too_many_lines)]
 
 //! SDK conformance tests for attribute-derived per-request deadlines (ADR 0002
-//! decisions 2 and 3, ADR 0007 decisions 6-7).
+//! decisions 2 and 3, ADR 0007 decisions 6-7, ADR 0044 decision 1).
 //!
 //! A SQL Server capture cannot express a hung sidecar, so these scenarios live
 //! here with the mock's `hang`, `hang-<operation>`, and `slow` fault modes. A

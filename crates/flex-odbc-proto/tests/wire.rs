@@ -1122,7 +1122,7 @@ fn hello_response_get_info_advertisement_bytes_are_pinned() {
 
     // Field 17 (supports_raw_sql) and field 20 are distinct wire tags; field
     // 18 is supports_type_info (ADR 0026) and field 19 is
-    // supports_txn_capable (ADR 0027).
+    // supports_txn_capable (ADR 0027 decision 1).
     let both = HelloResponse {
         supports_raw_sql: true,
         supports_get_info_advertisement: true,

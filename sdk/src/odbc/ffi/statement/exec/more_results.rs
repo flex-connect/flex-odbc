@@ -102,7 +102,7 @@ pub(super) fn run_more_results(command: MoreResultsCommand) -> SQLRETURN {
             executing.finish();
             let return_code = handle_statement_operation(stmt, &operation);
             // An error batch item belongs to the next parameter-array set
-            // (ADR 0029).
+            // (ADR 0029 decision 3).
             if let Some(set) = stmt.advance_array_batch() {
                 stmt.diags().associate_row(set as i64);
             }

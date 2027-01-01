@@ -3,7 +3,7 @@
 //! The table below is the single source of truth for which `SQL_API_*`
 //! identifiers the ODBC SDK defines and which of them this driver supports.
 //! The FFI adapter only marshals the answer into the shape the caller selected;
-//! it owns no policy (ADR 0003).
+//! it owns no policy (ADR 0003 decision 4).
 //!
 //! The supported column is the driver's real surface: every exported
 //! entrypoint (including `SQLGetFunctions`) plus the two always-supported

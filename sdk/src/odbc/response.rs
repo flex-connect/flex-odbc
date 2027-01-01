@@ -178,7 +178,7 @@ pub(in crate::odbc) fn map_reply<R: StatusReply>(diags: &DiagSink, reply: &R) ->
     }
 }
 
-/// Map an `end_tran` reply onto an ODBC return code and diagnostics (ADR 0036).
+/// Map an `end_tran` reply onto an ODBC return code and diagnostics (ADR 0036 decision 4).
 ///
 /// This is a dedicated mapping, not the shared [`map_reply`]: `SUCCESS` is
 /// `SQL_SUCCESS`, `SUCCESS_WITH_INFO` is a warning (default `01000`), `ERROR`

@@ -13,7 +13,7 @@ const SQL_CODE_TIME: i64 = 2;
 const SQL_CODE_TIMESTAMP: i64 = 3;
 
 /// A driver-specific type code the distinct-table mode publishes alongside
-/// the ODBC rows (ADR 0026 Slice 1 test plan).
+/// the ODBC rows (ADR 0026 decision 8).
 pub(crate) const DRIVER_SPECIFIC_TYPE: i32 = 5000;
 /// Extra driver-specific rows the distinct-table mode adds above one page.
 const DISTINCT_ROWS: usize = 520;

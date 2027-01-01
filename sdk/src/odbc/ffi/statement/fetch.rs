@@ -353,7 +353,7 @@ fn collect_update_values(
     Ok(UpdateCollection { values, dae })
 }
 
-/// Validate and run `SQLSetPos` (ADR 0010 decision 13).
+/// Validate and run `SQLSetPos` (ADR 0010 decision 13, ADR 0040).
 ///
 /// Validation order: open cursor, operation, lock, positioned rowset, rowset
 /// bounds, target-row status, concurrency, capability, and update values.
@@ -378,7 +378,7 @@ pub(super) unsafe fn set_pos(
         return return_code;
     }
     // A wire-reaching `SQLBulkOperations` leaves the block position undefined
-    // until the next fetch, cursor close, execute, or prepare (ADR 0040).
+    // until the next fetch, cursor close, execute, or prepare (ADR 0040 decision 4).
     if stmt.bulk_position_undefined() {
         stmt.diags().set(
             SqlState::InvalidCursorPosition,
@@ -394,7 +394,7 @@ pub(super) unsafe fn set_pos(
     };
 
     // The ODBC 3.x backward-compatibility alias for SQLBulkOperations(SQL_ADD)
-    // is routed before the positioned-rowset checks (ADR 0040).
+    // is routed before the positioned-rowset checks (ADR 0040 decision 1).
     if operation == SQL_ADD {
         // SAFETY: forwarded from the caller; bound ARD buffers and output
         // arrays are the application's ODBC contract.
@@ -1181,7 +1181,7 @@ unsafe fn set_pos_update_row(
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 /// `SQLSetPos`: position, refresh, update, or delete one row of a static
-/// snapshot cursor (ADR 0010 decision 13). ANSI only; it carries no text.
+/// snapshot cursor (ADR 0010 decision 13, ADR 0040). ANSI only; it carries no text.
 pub unsafe extern "system" fn SQLSetPos(
     statement_handle: SQLHSTMT,
     row_number: SQLSETPOSIROW,

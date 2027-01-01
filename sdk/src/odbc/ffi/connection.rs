@@ -1095,7 +1095,7 @@ pub unsafe extern "system" fn SQLGetFunctions(
 }
 
 /// The observing `SQLDisconnect` path for a connection in manual-commit mode
-/// (ADR 0036): a successful `SQL_AUTOCOMMIT_OFF` means the sidecar is
+/// (ADR 0036 decision 3): a successful `SQL_AUTOCOMMIT_OFF` means the sidecar is
 /// transaction-capable, so send `disconnect` on the connection-scoped request
 /// path and let an incomplete transaction's `25000` keep the connection open.
 fn disconnect_observing(
@@ -1222,7 +1222,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
 
                     // A connection in manual-commit mode observes the reply so
                     // an incomplete transaction's `25000` keeps the connection
-                    // open (ADR 0036). Only a transaction-capable sidecar
+                    // open (ADR 0036 decision 3). Only a transaction-capable sidecar
                     // accepts `SQL_AUTOCOMMIT_OFF`, so the mirror is enough.
                     let observing =
                         dbc.attributes().autocommit() != AutocommitMirror::On && !dbc.is_poisoned();
@@ -1282,7 +1282,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
 
 /// Commit or roll back all active operations on a connection or environment.
 ///
-/// The host consults the sidecar's `SQL_TXN_CAPABLE` (ADR 0036): with
+/// The host consults the sidecar's `SQL_TXN_CAPABLE` (ADR 0036 decision 1): with
 /// autocommit ON or `SQL_TC_NONE` the call is a host-local no-op; with manual
 /// commit and a transaction-capable sidecar (1-4) the commit or rollback is
 /// forwarded. The validation order is pinned by the test spec: handle
@@ -1527,7 +1527,7 @@ pub unsafe extern "system" fn SQLSetConnectAttrW(
 }
 
 /// Whether the connection's effective session has a sidecar, so the
-/// `SQL_TXN_CAPABLE` gate on `SQL_ATTR_AUTOCOMMIT` applies (ADR 0036). A
+/// `SQL_TXN_CAPABLE` gate on `SQL_ATTR_AUTOCOMMIT` applies (ADR 0036 decision 3). A
 /// host-only environment has no session, so the existing no-transport mapping
 /// applies.
 fn has_sidecar_session(dbc: &Connection) -> bool {
@@ -1536,7 +1536,7 @@ fn has_sidecar_session(dbc: &Connection) -> bool {
 }
 
 /// Answer `SQL_ATTR_AUTOCOMMIT` locally under the sidecar's `SQL_TXN_CAPABLE`
-/// gate (ADR 0036). Returns `Some(return_code)` when the call was answered
+/// gate (ADR 0036 decision 3). Returns `Some(return_code)` when the call was answered
 /// without a `set_attribute` frame, or `None` when the value must be forwarded
 /// (a transaction-capable sidecar after connect).
 fn gate_autocommit(dbc: &Connection, value: isize) -> Option<SQLRETURN> {
@@ -1679,7 +1679,7 @@ unsafe fn set_connect_attr<E: OdbcText>(
         return return_code;
     }
     // `SQL_ATTR_AUTOCOMMIT` is gated by the sidecar's `SQL_TXN_CAPABLE`
-    // (ADR 0036): a sidecar without transactions keeps autocommit ON with
+    // (ADR 0036 decision 3): a sidecar without transactions keeps autocommit ON with
     // `01S02` on an OFF request, while a transaction-capable sidecar receives
     // the raw value (or a recorded value replays after connect).
     if attribute == SQL_ATTR_AUTOCOMMIT
@@ -1906,7 +1906,7 @@ unsafe fn get_connect_attr<E: OdbcText>(
             );
             return SQL_ERROR;
         }
-        // `SQL_ATTR_AUTOCOMMIT` is answered from `SQL_TXN_CAPABLE` (ADR 0036):
+        // `SQL_ATTR_AUTOCOMMIT` is answered from `SQL_TXN_CAPABLE` (ADR 0036 decision 3):
         // autocommit is ON before connect and whenever the sidecar reports
         // `SQL_TC_NONE`; a transaction-capable sidecar is asked for the value.
         let autocommit = if attribute == SQL_ATTR_AUTOCOMMIT && has_sidecar_session(&dbc) {
@@ -1991,7 +1991,7 @@ fn native_sql_mode(dbc: &Connection) -> Mode {
 /// `SQLNativeSql`: return the SQL text the host would put on the wire.
 ///
 /// The validated `CP_ACP` bytes are decoded strictly, normalized, and
-/// re-encoded to the active code page for the output buffer (ADR 0017 §7).
+/// re-encoded to the active code page for the output buffer (ADR 0017 §2).
 /// Invalid `CP_ACP` input is `SQL_ERROR`/`22018` and writes neither
 /// `OutStatementText` nor `TextLength2Ptr`. Validation order: the handle
 /// (`SQL_INVALID_HANDLE`), the open connection (`08003`), then the arguments
@@ -2059,7 +2059,7 @@ pub unsafe extern "system" fn SQLNativeSql(
                 crate::trace::note_text("in_statement_text", &crate::platform::decode_ansi(&text));
                 // Return the text the host would put on the wire: the normalized ANSI
                 // form of the application's CP_ACP bytes, or the raw text when the
-                // sidecar opted out (ADR 0017 §2, §7, ADR 0022 §4). Invalid input is
+                // sidecar opted out (ADR 0017 §2, ADR 0022 §4). Invalid input is
                 // `22018` in both modes and writes neither output nor length.
                 let mode = native_sql_mode(&dbc);
                 let text = match dbc.normalizer().normalize_ansi(&text, mode) {
@@ -2120,7 +2120,7 @@ pub unsafe extern "system" fn SQLNativeSql(
 /// `SQLNativeSqlW`: return the SQL text the host would put on the wire,
 /// counting `SQLWCHAR` (16-bit) units.
 ///
-/// The validated units are normalized to ANSI (ADR 0017 §7) without
+/// The validated units are normalized to ANSI (ADR 0017 §2) without
 /// round-tripping through UTF-8, so a lone surrogate survives end to end.
 /// `TextLength1` and `BufferLength` are unit counts; `TextLength2Ptr` is
 /// the untruncated unit count of the returned text. Validation order: the
@@ -2194,7 +2194,7 @@ pub unsafe extern "system" fn SQLNativeSqlW(
                 crate::trace::note_text("in_statement_text", &String::from_utf16_lossy(&units));
                 // Return the units the host would put on the wire: the normalized ANSI
                 // form of the application's units, or the raw units when the sidecar
-                // opted out (ADR 0017 §2, §7, ADR 0022 §4). Normalization preserves
+                // opted out (ADR 0017 §2, ADR 0022 §4). Normalization preserves
                 // lone surrogates in both modes.
                 let mode = native_sql_mode(&dbc);
                 let units = dbc.normalizer().normalize_units(&units, mode);

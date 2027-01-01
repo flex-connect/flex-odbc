@@ -1107,7 +1107,7 @@ fn cli_lifecycle_and_query_waves_pass() {
     // A base invocation is the unified run; the in-process CSV server is a
     // reduced starter, so the lifecycle passes as step 0 while the replay tier
     // fails overall. Only the lifecycle is asserted here, so filter the replay
-    // to one scenario; the full wave is covered by function_baseline_replay.rs.
+    // to one scenario; the full wave is covered by function_baseline_replay/.
     let (_, output) = run_cli(&["--library", "--scenario", "get_data_by_column"]);
     assert!(
         output.contains("PASS  grpc lifecycle"),

@@ -746,7 +746,7 @@ fn seconds_deadline(seconds: isize) -> Option<Duration> {
 }
 
 /// The host's read-only mirror of the sidecar-owned `SQL_ATTR_AUTOCOMMIT`
-/// value (ADR 0036).
+/// value (ADR 0036 decision 3).
 ///
 /// The sidecar owns the attribute policy and read-back; the host keeps this
 /// tri-state only to decide whether `SQLEndTran` crosses the wire and whether
@@ -781,10 +781,10 @@ impl AutocommitMirror {
 ///
 /// Every connection attribute except `SQL_ATTR_CONNECTION_DEAD` and the
 /// character `SQL_ATTR_CURRENT_CATALOG` ABI is forwarded to the sidecar, which
-/// owns the per-connection store and policy (ADR 0012). The host keeps only
+/// owns the per-connection store and policy (ADR 0012 decision 3). The host keeps only
 /// the deadlines its own requests derive from a successful forwarded
 /// `SQL_ATTR_LOGIN_TIMEOUT`/`SQL_ATTR_CONNECTION_TIMEOUT` set, and the
-/// read-only autocommit mirror (ADR 0036).
+/// read-only autocommit mirror (ADR 0036 decision 3).
 pub struct ConnectionAttributes {
     login_timeout: AtomicIsize,
     connection_timeout: AtomicIsize,

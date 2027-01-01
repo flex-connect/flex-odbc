@@ -93,7 +93,7 @@ fn sidecar_capabilities() {
     config.clear_mode();
     assert!(!read_supports_raw_sql());
 
-    // `supports_type_info` is advertised by default (ADR 0026) and withheld by
+    // `supports_type_info` is advertised by default (ADR 0026 decision 1) and withheld by
     // `MOCK_SIDECAR_TYPE_INFO=0`.
     assert!(read_supports_type_info());
     config.set_env("MOCK_SIDECAR_TYPE_INFO", "0");

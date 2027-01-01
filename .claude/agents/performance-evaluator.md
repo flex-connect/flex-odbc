@@ -99,7 +99,7 @@ Evaluate against the project's own rules first, then these categories:
 4. **Fetch and conversion allocations.** `SQLFetch`, `SQLGetData`, `SQLBindCol`,
    block cursor, UTF-8/UTF-16 conversion, per-cell heap allocation, row clones.
 5. **Handles, locks, and runtime.** Registry locking, lock held across I/O,
-   per-environment serialization, one runtime, contention.
+   per-session serialization, one runtime, contention.
 6. **TLS, HTTP/2, and channels.** Channel reuse, window sizes, `tcp_nodelay`,
    message limits. Without a sidecar run these are code-only or unverifiable;
    never attribute a backend's time to the SDK.

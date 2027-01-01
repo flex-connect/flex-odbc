@@ -237,7 +237,7 @@ pub(crate) fn global_cache() -> &'static DiscoveryCache {
     CACHE.get_or_init(DiscoveryCache::new)
 }
 
-/// The discovery point metadata is fetched from (ADR 0009 decision 6, §2).
+/// The discovery point metadata is fetched from (ADR 0009 decision 6).
 ///
 /// An explicit discovery URL is fetched exactly as supplied; otherwise an
 /// issuer-derived `<issuer>/.well-known/openid-configuration` is fetched. The

@@ -1,4 +1,4 @@
-/// Test doubles for the sidecar client/connector seam (ADR 0024).
+/// Test doubles for the sidecar client/connector seam (ADR 0024 decision 4).
 pub(crate) use inner::*;
 
 #[cfg(test)]

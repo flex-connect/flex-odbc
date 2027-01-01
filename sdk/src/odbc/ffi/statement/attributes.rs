@@ -716,7 +716,7 @@ fn forward_get_attribute(
     })
 }
 
-/// The parameter-array attributes live in the APD/IPD headers (ADR 0029),
+/// The parameter-array attributes live in the APD/IPD headers (ADR 0029 decision 1),
 /// sharing the descriptor header store with `SQLSetDescField`. The set-time
 /// capability gate on `SQL_ATTR_PARAMSET_SIZE` above one is the reference's
 /// support probe. Returns `None` when the attribute is not one of the six.

@@ -255,7 +255,7 @@ fn malformed_integrated_reply_reports_hy000_via_diag_rec() {
 fn integrated_transport_break_reports_08001_via_diag_rec() {
     // The existing `close` handshake-failure mode leaves a host-only
     // environment; an integrated connect on it cannot reach the sidecar
-    // (ADR 0002 §3, ADR 0007).
+    // (ADR 0007 decisions 3 and 7).
     with_mock_env("close", &[], |library| {
         let handles = alloc_pair(library);
         assert_eq!(

@@ -4,7 +4,7 @@
 //! and argument materialization) on the caller's thread, then hands a typed
 //! command to [`run_or_start`]. When async is enabled and no operation is in
 //! flight, a worker thread runs the command's request step to completion. The
-//! worker takes the existing per-environment data round-trip slot and
+//! worker takes the existing per-session data round-trip slot and
 //! publishes the existing in-flight record, so cancellation and deadlines are
 //! unchanged. When no worker starts, the request step runs synchronously on
 //! the caller's thread.

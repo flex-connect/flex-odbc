@@ -43,7 +43,7 @@ impl MockState {
         report_line(&format!("request {}", request_name(&body)));
 
         // A function the mock advertises as unimplemented answers its mapped
-        // request with SQL_ERROR/HYC00 before the normal handling (ADR 0015).
+        // request with SQL_ERROR/HYC00 before the normal handling (ADR 0015 decision 4).
         let declared_functions = env_list("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS");
         if !declared_functions.is_empty()
             && let Some(reply) = unimplemented_reply(request_id, &body, &declared_functions)
@@ -212,7 +212,7 @@ impl MockState {
                         supports_output_parameters: !matches!(mode, Mode::NoOutputParameters),
                         // Both `set-pos` and `bulk` mutate the static snapshot;
                         // `bulk` can withhold set-pos to test the read-only
-                        // effective-bulk-write path (ADR 0040).
+                        // effective-bulk-write path (ADR 0040 decision 1).
                         supports_set_pos: matches!(mode, Mode::SetPos)
                             || (matches!(mode, Mode::Bulk)
                                 && !env_flag("MOCK_SIDECAR_BULK_NO_SET_POS")),
@@ -228,20 +228,20 @@ impl MockState {
                         supports_raw_sql: mode.raw_sql_advertised(),
                         // Advertised by default; `MOCK_SIDECAR_TYPE_INFO=0`
                         // withholds it so the host-local fallback stays
-                        // testable (ADR 0026).
+                        // testable (ADR 0026 decision 1).
                         supports_type_info: type_info_advertised(),
                         // Advertised by default; `MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE=1`
                         // withholds it so the host fallback stays testable
-                        // (ADR 0027).
+                        // (ADR 0027 decision 1).
                         supports_txn_capable: txn_capable_advertised(),
                         // Transaction execution is advertised only when the
                         // fixture mode is on and the host advertised the
-                        // request bit (ADR 0036).
+                        // request bit (ADR 0036 decision 1).
                         supports_transactions: transactions_mode()
                             && hello_request.supports_transactions,
                         // Advertised by default with an empty list; the
                         // request bit and the withhold switch gate the list
-                        // (ADR 0028).
+                        // (ADR 0028 decision 1).
                         supports_get_info_advertisement: advertise_get_info,
                         get_info_values: if advertise_get_info {
                             self.get_info_values.clone()
@@ -250,13 +250,13 @@ impl MockState {
                         },
                         // Advertised by default; `MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS`
                         // withholds it so the host's HYC00 gate stays testable
-                        // (ADR 0029).
+                        // (ADR 0029 decision 9).
                         supports_parameter_arrays: parameter_arrays_advertised(),
                         // Advertised by default; `MOCK_SIDECAR_WITHHOLD_USER_NAME=1`
                         // withholds it so the host fallback stays testable
-                        // (ADR 0037).
+                        // (ADR 0037 decision 1).
                         supports_user_name: user_name_advertised(),
-                        // Advertised only when a test opts in (ADR 0015).
+                        // Advertised only when a test opts in (ADR 0015 decision 4).
                         unimplemented_functions: env_list("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS"),
                     }),
                 )
@@ -620,7 +620,7 @@ impl MockState {
                         Some(_) => {
                             // In transaction mode an incomplete transaction
                             // with autocommit OFF keeps the connection and its
-                            // attribute store intact (ADR 0036). The
+                            // attribute store intact (ADR 0036 decision 3). The
                             // `hang-disconnect` fixture is a slow normal
                             // disconnect: it holds the reply and then applies
                             // this same contract.
@@ -2305,7 +2305,7 @@ impl MockState {
             // The server SDK intercepts a matching cancel before this handler
             // and answers the held call with HY008. These branches cover a
             // direct-frame client: a non-matching cancel is acknowledged with
-            // `success = true` and no SQLSTATE (ADR 0002 decision 5).
+            // `success = true` and no SQLSTATE (ADR 0002 decision 4).
             request::Body::Cancel(cancel) => {
                 if mode.is_cancel_hang() {
                     match held_connect {

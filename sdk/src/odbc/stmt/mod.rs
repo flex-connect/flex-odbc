@@ -34,7 +34,7 @@ pub(crate) fn handle_statement_operation(
 /// (9/10/11) and approximate-numeric `COLUMN_SIZE` is the binary precision
 /// (`SQL_REAL` 24, `SQL_FLOAT`/`SQL_DOUBLE` 53). Under `SQL_OV_ODBC3` the
 /// sidecar's `COLUMN_SIZE` passes through unchanged. `SQLGetTypeInfo` is
-/// backend-owned (ADR 0026): the sidecar publishes the effective ODBC version
+/// backend-owned (ADR 0026 decision 4): the sidecar publishes the effective ODBC version
 /// family and the host does not remap its rows. A result without a `DATA_TYPE`
 /// column is untouched.
 pub(crate) fn map_catalog_page(env: &handles::Environment, columns: &[&str], page: &mut Page) {

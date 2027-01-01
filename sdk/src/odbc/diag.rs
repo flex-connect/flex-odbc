@@ -795,7 +795,7 @@ impl DiagSink {
 
     /// Associate every unassociated record with `row_number` (the original
     /// parameter-set number) and `SQL_COLUMN_NUMBER_UNKNOWN`, as
-    /// `SQLMoreResults` does for an error batch item (ADR 0029).
+    /// `SQLMoreResults` does for an error batch item (ADR 0029 decision 4).
     pub fn associate_row(&self, row_number: i64) {
         let mut state = self.lock();
         for record in &mut state.records {

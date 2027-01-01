@@ -21,7 +21,7 @@ pub(crate) enum BatchResult {
     Result { result: ResultMeta, page: Page },
     /// A row-count-only result; `unavailable` is a suppressed count.
     Count { affected: u64, unavailable: bool },
-    /// A failed parameter-array set (ADR 0029): `more_results` maps it through
+    /// A failed parameter-array set (ADR 0029 decision 3): `more_results` maps it through
     /// the reply and the host associates the diagnostic with the set.
     Error {
         sql_state: String,
@@ -110,7 +110,7 @@ fn skip_quoted(bytes: &[u8], start: usize, delimiter: u8) -> usize {
 }
 
 pub(crate) fn dml_reply(normalized: &str) -> Option<DmlReply> {
-    // The parameter-array DML model (ADR 0029): customer ids 1..=6 exist and
+    // The parameter-array DML model (ADR 0029 decision 7): customer ids 1..=6 exist and
     // affect one row; any other literal (including NULL) affects none.
     if let Some(literal) =
         normalized.strip_prefix("update customers set name = name where customer_id = ")
@@ -811,7 +811,7 @@ pub(crate) fn substitute_parameters(
         return Ok(query.to_owned());
     }
     // Only input-capable parameters supply a value or take part in the marker
-    // count; an output-only binding carries no input value (ADR 0004).
+    // count; an output-only binding carries no input value (ADR 0004 decision 2).
     let input_parameters: Vec<&Parameter> = parameters
         .iter()
         .filter(|parameter| is_input_capable(parameter))
@@ -1333,14 +1333,14 @@ const WARN_DIAGNOSTIC_COUNT: usize = 20;
 /// The host's `MAX_ROW_ARRAY_SIZE`: the largest parameter-set count.
 const MAX_PARAMETER_SETS: usize = 65_535;
 
-/// Whether any parameter carries a non-empty `values` list (ADR 0029).
+/// Whether any parameter carries a non-empty `values` list (ADR 0029 decision 2).
 pub(crate) fn is_parameter_array(parameters: &[Parameter]) -> bool {
     parameters
         .iter()
         .any(|parameter| !parameter.values.is_empty())
 }
 
-/// Validate a parameter-array request before executing any set (ADR 0029).
+/// Validate a parameter-array request before executing any set (ADR 0029 decision 5).
 fn validate_parameter_array(
     session: &Session,
     parameters: &[Parameter],
@@ -1417,7 +1417,7 @@ fn validate_parameter_array(
 }
 
 /// Check the parameter-number count against the `?` marker count before
-/// executing any set (ADR 0029). The count is per parameter number, not per
+/// executing any set (ADR 0029 decision 5). The count is per parameter number, not per
 /// set; a mismatch is `07002`.
 fn validate_array_marker_count(
     query: &str,
@@ -2126,7 +2126,7 @@ pub(crate) fn parameter_array_response(
     Some(response(request_id, response::Body::Operation(operation)))
 }
 
-/// A failed operation for a parameter-array batch item (ADR 0029).
+/// A failed operation for a parameter-array batch item (ADR 0029 decision 3).
 pub(crate) fn error_operation(
     request_id: u64,
     connection_id: u64,

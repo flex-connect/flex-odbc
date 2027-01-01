@@ -331,7 +331,7 @@ pub fn build_material(
             ResolvedAuth::OAuth2 {
                 access_token,
                 token_type: "Bearer".to_owned(),
-                // A pre-acquired token's expiry is unknown (ADR 0009 §5).
+                // A pre-acquired token's expiry is unknown (ADR 0009 decision 4).
                 expires_at_unix_seconds: 0,
                 // Scope and issuer come from the sidecar provider; a direct
                 // build has no provider metadata.
