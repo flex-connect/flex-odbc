@@ -1,5 +1,4 @@
 //! Environment handle.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -11,6 +10,12 @@ use flex_odbc_proto::{
     zeroize_body,
 };
 
+use super::channel::{Active, Channel, Reopen, ReopenClaim, Reservation};
+use super::connection::Connection;
+use super::finish_dbc;
+use super::ids::WireConnId;
+use super::info::{post_info_error, txn_capable_value};
+use super::{PoisonFlag, lock};
 use crate::config::{DriverConfig, RegistryLocation};
 use crate::error::{
     ConfigError, EstablishOutcome, IpcError, ReestablishError, SidecarError, TransportError,
@@ -34,13 +39,6 @@ use crate::sidecar::{
     SidecarCapabilities, SidecarClient, SidecarConnector, TeardownFailureReporter,
 };
 use crate::transport::GrpcClientPlan;
-
-use super::channel::{Active, Channel, Reopen, ReopenClaim, Reservation};
-use super::connection::Connection;
-use super::finish_dbc;
-use super::ids::WireConnId;
-use super::info::{post_info_error, txn_capable_value};
-use super::{PoisonFlag, lock};
 
 /// A driver-configuration failure discovered while allocating an environment.
 ///
@@ -423,7 +421,7 @@ pub struct Environment {
     odbc_version: Mutex<SQLINTEGER>,
     odbc_version_set: AtomicBool,
     /// Connections allocated under this environment.
-    pub(super) connections: Mutex<HashMap<usize, Weak<Connection>>>,
+    connections: Mutex<HashMap<usize, Weak<Connection>>>,
     /// The default `flex-odbc` session, created at environment allocation.
     default_session: Arc<Session>,
     /// One session per resolved driver key, including the default once its
@@ -432,8 +430,7 @@ pub struct Environment {
     /// Establishes a sidecar client from a connection plan.
     connector: Arc<dyn SidecarConnector>,
     diags: DiagSink,
-    /// Whether a caught panic or recovered lock poison made this handle unusable (G5-5).
-    pub(super) poisoned: PoisonFlag,
+    poisoned: PoisonFlag,
     /// The OAuth2 seams captured when the environment was allocated.
     seams: Seams,
 }
@@ -544,9 +541,12 @@ impl Environment {
         self.odbc_version_set.store(true, Ordering::Relaxed);
     }
 
-    /// Connections allocated under this environment.
     pub(crate) fn connections(&self) -> &Mutex<HashMap<usize, Weak<Connection>>> {
         &self.connections
+    }
+
+    pub(super) fn poison_flag(&self) -> &PoisonFlag {
+        &self.poisoned
     }
 
     /// The environment's diagnostic sink.

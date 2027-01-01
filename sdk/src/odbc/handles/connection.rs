@@ -30,7 +30,7 @@ use super::statement::Statement;
 use super::{PoisonFlag, post_info_error, txn_capable_value};
 
 pub struct Connection {
-    pub(super) env: Arc<Environment>,
+    env: Arc<Environment>,
     /// This connection's registry token.
     handle: DbcId,
     /// The connection lifecycle state: connection id, open/browse state,
@@ -38,7 +38,7 @@ pub struct Connection {
     /// override, all behind one lock so transitions are observed atomically.
     lifecycle: Mutex<ConnectionLifecycle>,
     /// Statements allocated under this connection.
-    pub(super) statements: Mutex<HashMap<usize, Weak<Statement>>>,
+    statements: Mutex<HashMap<usize, Weak<Statement>>>,
     /// Statement ids whose `free_stmt` teardown notice failed (directly or
     /// from a failed deferred write) and must be resent before this
     /// connection's next forwarded request, in recorded order, unique.
@@ -74,7 +74,7 @@ pub struct Connection {
     diags: DiagSink,
     /// Whether a caught panic or recovered lock poison made this handle
     /// unusable (G5-5).
-    pub(super) poisoned: PoisonFlag,
+    poisoned: PoisonFlag,
 }
 
 /// The lifecycle state of a connection handle.
@@ -440,6 +440,11 @@ impl Connection {
     /// Statements allocated under this connection.
     pub(crate) fn statements(&self) -> &Mutex<HashMap<usize, Weak<Statement>>> {
         &self.statements
+    }
+
+    /// The poison flag for this connection.
+    pub(super) fn poison_flag(&self) -> &PoisonFlag {
+        &self.poisoned
     }
 
     /// Record a statement id whose `free_stmt` teardown notice failed and

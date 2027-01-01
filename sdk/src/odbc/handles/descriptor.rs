@@ -102,7 +102,7 @@ impl BookmarkRecordFields {
 /// A descriptor object with its own diagnostics and parent token.
 pub struct Descriptor {
     kind: DescriptorRole,
-    pub(super) parent: DescriptorParent,
+    parent: DescriptorParent,
     /// One record per descriptor column. A record owns the column metadata and,
     /// for an application descriptor, the application's binding.
     records: Mutex<Vec<DescriptorRecord>>,
@@ -115,7 +115,7 @@ pub struct Descriptor {
     diags: DiagSink,
     /// Whether a caught panic or recovered lock poison made this handle
     /// unusable (G5-5).
-    pub(super) poisoned: super::PoisonFlag,
+    poisoned: super::PoisonFlag,
 }
 /// Whether a successful record-field write is a type or type-attribute change
 /// that clears the record's effective `SQL_DESC_DATA_PTR` (the reference's
@@ -179,6 +179,11 @@ impl Descriptor {
     /// connection for an explicit one.
     pub(crate) fn parent(&self) -> DescriptorParent {
         self.parent.clone()
+    }
+
+    /// The poison flag for this descriptor.
+    pub(super) fn poison_flag(&self) -> &super::PoisonFlag {
+        &self.poisoned
     }
 
     /// `SQL_DESC_ALLOC_TYPE`: automatic for an implicit descriptor, user for an

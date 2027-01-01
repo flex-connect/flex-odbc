@@ -19,8 +19,8 @@ impl Environment {
     /// Mark this environment and every live connection under it unusable after
     /// a caught panic or recovered lock poison.
     pub(crate) fn poison(&self) {
-        self.poisoned.poison();
-        let connections: Vec<Arc<Connection>> = lock(&self.connections)
+        self.poison_flag().poison();
+        let connections: Vec<Arc<Connection>> = lock(self.connections())
             .values()
             .filter_map(|weak| weak.upgrade())
             .collect();
@@ -31,7 +31,7 @@ impl Environment {
 
     /// Whether this environment was poisoned.
     pub(crate) fn is_poisoned(&self) -> bool {
-        self.poisoned.is_poisoned()
+        self.poison_flag().is_poisoned()
     }
 }
 
@@ -42,9 +42,9 @@ impl Connection {
     /// Poisoning each statement clears an active `SQL_NEED_DATA` sequence so
     /// the statement, connection, and environment can still be freed.
     pub(crate) fn poison(&self) {
-        self.poisoned.poison();
+        self.poison_flag().poison();
         let statements: Vec<Arc<Statement>> = self
-            .statements
+            .statements()
             .lock_recover()
             .values()
             .filter_map(|weak| weak.upgrade())
@@ -56,7 +56,7 @@ impl Connection {
 
     /// Whether this connection or its environment was poisoned.
     pub(crate) fn is_poisoned(&self) -> bool {
-        self.poisoned.is_poisoned() || self.env.is_poisoned()
+        self.poison_flag().is_poisoned() || self.env().is_poisoned()
     }
 }
 
@@ -68,11 +68,11 @@ impl Statement {
     /// can still be freed and the connection and environment need-data gates
     /// do not stay blocked by it.
     pub(crate) fn poison(&self) {
-        self.poisoned.poison();
-        self.ard.poison_own();
-        self.apd.poison_own();
-        self.ird.poison_own();
-        self.ipd.poison_own();
+        self.poison_flag().poison();
+        self.ard().poison_own();
+        self.apd().poison_own();
+        self.ird().poison_own();
+        self.ipd().poison_own();
         self.clear_data_at_execution();
         self.discard_streamed();
     }
@@ -80,17 +80,17 @@ impl Statement {
     /// Whether this statement or any of its implicit descriptors was poisoned.
     pub(crate) fn is_poisoned(&self) -> bool {
         self.own_or_connection_poisoned()
-            || self.ard.is_poisoned()
-            || self.apd.is_poisoned()
-            || self.ird.is_poisoned()
-            || self.ipd.is_poisoned()
+            || self.ard().is_poisoned()
+            || self.apd().is_poisoned()
+            || self.ird().is_poisoned()
+            || self.ipd().is_poisoned()
     }
 
     /// Whether the statement itself or its parent connection was poisoned,
     /// without consulting the implicit descriptors (which check their parent
     /// statement, so this breaks the recursion).
     pub(crate) fn own_or_connection_poisoned(&self) -> bool {
-        self.poisoned.is_poisoned() || self.connection.is_poisoned()
+        self.poison_flag().is_poisoned() || self.connection().is_poisoned()
     }
 }
 
@@ -103,16 +103,16 @@ impl Descriptor {
     /// need-data and streamed-output state; this method never reaches the
     /// parent, so `Statement::poison` can call it without recursing.
     pub(crate) fn poison_own(&self) {
-        self.poisoned.poison();
+        self.poison_flag().poison();
     }
 
     /// Whether this descriptor was poisoned directly or through its parent
     /// connection (explicit) or statement (implicit).
     pub(crate) fn is_poisoned(&self) -> bool {
-        if self.poisoned.is_poisoned() {
+        if self.poison_flag().is_poisoned() {
             return true;
         }
-        match &self.parent {
+        match self.parent() {
             DescriptorParent::Connection(dbc) => dbc.is_poisoned(),
             // An implicit descriptor is poisoned together with its parent
             // statement (and the statement with its connection), so the

@@ -876,19 +876,19 @@ struct DescribeParamCache {
 }
 
 pub struct Statement {
-    pub(super) connection: Arc<Connection>,
+    connection: Arc<Connection>,
     /// This statement's registry token.
     handle: StmtId,
     /// The statement lifecycle state (ODBC Appendix B S1-S10).
     state: Mutex<StmtState>,
     /// Application row descriptor.
-    pub(super) ard: Arc<Descriptor>,
+    ard: Arc<Descriptor>,
     /// Application parameter descriptor.
-    pub(super) apd: Arc<Descriptor>,
+    apd: Arc<Descriptor>,
     /// Implementation row descriptor.
-    pub(super) ird: Arc<Descriptor>,
+    ird: Arc<Descriptor>,
     /// Implementation parameter descriptor.
-    pub(super) ipd: Arc<Descriptor>,
+    ipd: Arc<Descriptor>,
     /// The registry tokens for the four implicit descriptors, or zero before
     /// the registry assigns them. They are read by `SQLGetStmtAttr` and removed
     /// from the registry when the statement goes away.
@@ -937,8 +937,7 @@ pub struct Statement {
     /// The statement-level asynchronous operation in flight, if any.
     async_op: Mutex<Option<AsyncOperation>>,
     diags: DiagSink,
-    /// Whether a caught panic or recovered lock poison made this handle unusable (G5-5).
-    pub(super) poisoned: super::PoisonFlag,
+    poisoned: super::PoisonFlag,
 }
 
 /// Which in-flight state an [`InFlightGuard`] wraps.
@@ -1073,17 +1072,18 @@ impl Statement {
         AsyncPoll::Done(code)
     }
 
-    /// The connection this statement belongs to.
     pub(crate) fn connection(&self) -> &Arc<Connection> {
         &self.connection
     }
 
-    /// This statement's registry token.
+    pub(super) fn poison_flag(&self) -> &super::PoisonFlag {
+        &self.poisoned
+    }
+
     pub(crate) fn handle(&self) -> StmtId {
         self.handle
     }
 
-    /// The application row descriptor.
     pub fn ard(&self) -> &Arc<Descriptor> {
         &self.ard
     }
