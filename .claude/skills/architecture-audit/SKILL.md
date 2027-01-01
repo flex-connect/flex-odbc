@@ -1,6 +1,6 @@
 ---
 name: architecture-audit
-description: Run the three-stage architecture audit; save docs/architecture/agreed-findings.md.
+description: Run the three-stage architecture audit; save docs/audits/architecture/agreed-findings.md.
 ---
 
 # Architecture audit
@@ -29,7 +29,7 @@ adjudicated candidates belong in the review.
 > `docs/architecture/design-review.md`. Evaluate against the project rules
 > first, then the anti-pattern list in your definition. Cite exact file:line.
 > Also re-verify every prior finding recorded in
-> `docs/architecture/agreed-findings.md` and report its current status in a
+> `docs/audits/architecture/agreed-findings.md` and report its current status in a
 > "Prior findings" section; never drop or renumber an ID.
 
 It writes only `docs/architecture/design-review.md`. Do not let it restate the
@@ -38,7 +38,7 @@ map or propose deferred rewrites.
 ## Stage 3 — reconciliation
 
 `code-map.md` and `design-review.md` are git-ignored snapshots. The tracked
-deliverable is `docs/architecture/agreed-findings.md`; write it yourself (this
+deliverable is `docs/audits/architecture/agreed-findings.md`; write it yourself (this
 is architect work, not an agent output).
 
 1. Send the evaluator's findings back to the cartographer for a counter-round:
@@ -58,7 +58,7 @@ is architect work, not an agent output).
 4. A low finding may be withdrawn only with new evidence, and the withdrawal
    is listed so a human can see it. Never move a disputed high or medium
    finding into the rejected section.
-5. Write `docs/architecture/agreed-findings.md` with:
+5. Write `docs/audits/architecture/agreed-findings.md` with:
    - header: date, `main` commit, inputs, and counts (`N accepted, N rejected,
      N disputed, N withdrawn`);
    - **Accepted** table: `ID | Sev | Category | one line | owning area`;
@@ -73,7 +73,7 @@ is architect work, not an agent output).
    - **Rejected (non-actionable)** with the reason;
    - **Accepted by design (not findings)** for deliberate choices;
    - **Suggested order**, ranked by structural impact.
-6. Commit `docs/architecture/agreed-findings.md` on the current audit branch,
+6. Commit `docs/audits/architecture/agreed-findings.md` on the current audit branch,
    with a message naming the round and the finding range; do not push. When run
    through `scripts/audit.ps1`, leave the change uncommitted: the wrapper runs
    the guard first and commits it only when the guard passes.
@@ -82,7 +82,7 @@ is architect work, not an agent output).
 
 ## Cumulative deliverable (repeated and scheduled runs)
 
-`docs/architecture/agreed-findings.md` is an append-only ledger of findings.
+`docs/audits/architecture/agreed-findings.md` is an append-only ledger of findings.
 It already records prior rounds (F1–F6 fixed or withdrawn, F7–F11 accepted,
 F12 rejected). A repeated or scheduled run must merge, not replace.
 
@@ -104,7 +104,7 @@ Before writing it:
 
 If the existing deliverable cannot be parsed, stop and report; do not overwrite
 it. After the write, run
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/architecture/agreed-findings.md -Prefix F -BaselineRef HEAD`;
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/architecture/agreed-findings.md -Prefix F -BaselineRef HEAD`;
 it exits 1 listing every prior ID that disappeared. A repeated or scheduled
 run uses `.\scripts\audit.ps1 -Kind architecture`, which snapshots the
 deliverable, runs the audit, and restores the snapshot when the guard fails.

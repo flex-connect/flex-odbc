@@ -1,6 +1,6 @@
 ---
 name: workflow-audit
-description: Run the three-stage workflow audit; save docs/workflow/agreed-findings.md.
+description: Run the three-stage workflow audit; save docs/audits/workflow/agreed-findings.md.
 ---
 
 # Workflow audit
@@ -49,7 +49,7 @@ candidates belong in the review.
 > every invariant in `docs/ai-assisted-development.md` §10 and every role
 > boundary in §4.1, check the triage table, budgets, refusal conditions, log
 > format, and status mapping, and cite exact file:line. Also re-verify every
-> prior finding recorded in `docs/workflow/agreed-findings.md` and report its
+> prior finding recorded in `docs/audits/workflow/agreed-findings.md` and report its
 > current status in a "Prior findings" section; never drop or renumber an ID.
 
 It writes only `docs/workflow/workflow-review.md`. Do not let it restate the
@@ -58,7 +58,7 @@ map or propose rewrites outside the repository's normal task flow.
 ## Stage 3 — reconciliation
 
 `workflow-map.md` and `workflow-review.md` are git-ignored snapshots. The
-tracked deliverable is `docs/workflow/agreed-findings.md`; write it yourself
+tracked deliverable is `docs/audits/workflow/agreed-findings.md`; write it yourself
 (this is architect work, not an agent output).
 
 1. Send the evaluator's findings back to the cartographer for a counter-round:
@@ -78,7 +78,7 @@ tracked deliverable is `docs/workflow/agreed-findings.md`; write it yourself
 4. A low finding may be withdrawn only with new evidence, and the withdrawal is
    listed so a human can see it. Never move a disputed high or medium finding
    into the rejected section.
-5. Write `docs/workflow/agreed-findings.md` with:
+5. Write `docs/audits/workflow/agreed-findings.md` with:
    - header: date, `main` commit, inputs, and counts (`N accepted, N rejected,
      N disputed, N withdrawn`);
    - **Accepted** table: `ID | Sev | Category | one line | owning area`;
@@ -93,7 +93,7 @@ tracked deliverable is `docs/workflow/agreed-findings.md`; write it yourself
    - **Rejected (non-actionable)** with the reason;
    - **Accepted by design (not findings)** for deliberate choices;
    - **Suggested order**, ranked by risk to the workflow.
-6. Commit `docs/workflow/agreed-findings.md` on the current audit branch, with
+6. Commit `docs/audits/workflow/agreed-findings.md` on the current audit branch, with
    a message naming the round and the finding range; do not push. When run
    through `scripts/audit.ps1`, leave the change uncommitted: the wrapper runs
    the guard first and commits it only when the guard passes.
@@ -103,7 +103,7 @@ tracked deliverable is `docs/workflow/agreed-findings.md`; write it yourself
 
 ## Cumulative deliverable (repeated and scheduled runs)
 
-`docs/workflow/agreed-findings.md` is an append-only ledger of `W` findings. A
+`docs/audits/workflow/agreed-findings.md` is an append-only ledger of `W` findings. A
 repeated or scheduled run must merge, not replace.
 
 Before writing it:
@@ -124,7 +124,7 @@ Before writing it:
 
 If the existing deliverable cannot be parsed, stop and report; do not overwrite
 it. After the write, run
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/workflow/agreed-findings.md -Prefix W -BaselineRef HEAD`;
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/workflow/agreed-findings.md -Prefix W -BaselineRef HEAD`;
 it exits 1 listing every prior ID that disappeared. A repeated or scheduled run
 uses `.\scripts\audit.ps1 -Kind workflow`, which snapshots the deliverable, runs
 the audit, and restores the snapshot when the guard fails. When the guard

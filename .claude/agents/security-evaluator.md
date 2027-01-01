@@ -108,7 +108,7 @@ Record each point as verified (with `file:line` and the test or job) or as a
 finding. A gap that the CI job already covers is not a finding; a gap the CI
 job does not cover is.
 
-Prior findings: read the committed `docs/security/agreed-findings.md` before
+Prior findings: read the committed `docs/audits/security/agreed-findings.md` before
 evaluating. Re-verify every finding it records and report each in a **Prior
 findings** section: ID, prior status, current status (`fixed` with evidence,
 `still open` with refreshed `file:line`, or `not-reproduced` with the check you

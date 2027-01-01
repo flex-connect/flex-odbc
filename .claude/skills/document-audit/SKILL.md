@@ -1,6 +1,6 @@
 ---
 name: document-audit
-description: Run the three-stage documentation audit; record findings in docs/architecture/doc-code-audit.md.
+description: Run the three-stage documentation audit; record findings in docs/audits/architecture/doc-code-audit.md.
 ---
 
 # Document audit
@@ -40,7 +40,7 @@ candidates belong in the review.
 > code-deviation, ambiguous, historical, accurate, or unverified. Cite exact
 > file:line. For doc-behind, give the exact doc edit; for code-deviation, give
 > the smallest code fix and owning area. Also re-verify every prior finding
-> recorded in `docs/architecture/doc-code-audit.md` and report its current
+> recorded in `docs/audits/architecture/doc-code-audit.md` and report its current
 > status in a "Prior findings" section; never drop or renumber an ID.
 
 It writes only `docs/architecture/doc-review.md` (git-ignored). Do not let it
@@ -49,7 +49,7 @@ restate the map or propose deferred rewrites.
 ## Stage 3 — reconciliation and deliverable
 
 `doc-map.md` and `doc-review.md` are git-ignored snapshots. The tracked
-deliverable is `docs/architecture/doc-code-audit.md`; it already holds the
+deliverable is `docs/audits/architecture/doc-code-audit.md`; it already holds the
 2026-12-09/10 D1–D23 audit. Preserve that history and append a new dated round.
 
 1. Send the evaluator's findings back to the cartographer for a counter-round:
@@ -70,7 +70,7 @@ deliverable is `docs/architecture/doc-code-audit.md`; it already holds the
    baselines, or config. If the document is under `.claude/` or outside the
    task's `touches`, record the finding and proposed edit in `docs/tracking/items/<YYYY-MM>/<id>.md`
    instead — queue tasks cannot write `.claude/`.
-6. Write or refresh `docs/architecture/doc-code-audit.md` with:
+6. Write or refresh `docs/audits/architecture/doc-code-audit.md` with:
    - header: date, `main` commit, inputs, and counts (`N carried open, N
      closed this run, N new, N disputed, N historical`, split by doc-behind
      and code issue);
@@ -98,7 +98,7 @@ deliverable is `docs/architecture/doc-code-audit.md`; it already holds the
 
 ## Cumulative deliverable (repeated and scheduled runs)
 
-`docs/architecture/doc-code-audit.md` is an append-only ledger of findings, not
+`docs/audits/architecture/doc-code-audit.md` is an append-only ledger of findings, not
 a per-run snapshot. A repeated or scheduled run must never overwrite an
 unresolved finding.
 
@@ -124,7 +124,7 @@ Before writing it:
 
 If the existing deliverable cannot be parsed, stop and report; do not overwrite
 it. After the write, run
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/architecture/doc-code-audit.md -Prefix D -BaselineRef HEAD`;
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/architecture/doc-code-audit.md -Prefix D -BaselineRef HEAD`;
 it exits 1 listing every prior ID that disappeared. A repeated or scheduled
 run uses `.\scripts\audit.ps1 -Kind document`, which snapshots the deliverable,
 runs the audit, and restores the snapshot when the guard fails. When the guard

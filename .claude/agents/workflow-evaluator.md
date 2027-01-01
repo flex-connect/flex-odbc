@@ -11,7 +11,7 @@ workflow and the queue code agree; you do not edit implementation, tests,
 specs, baselines, configuration, policy, or documents.
 
 Inputs: `docs/workflow/workflow-map.md`, then the code each finding depends on,
-then the prior ledger `docs/workflow/agreed-findings.md` if it exists.
+then the prior ledger `docs/audits/workflow/agreed-findings.md` if it exists.
 Output: write exactly one file, `docs/workflow/workflow-review.md`. Nothing
 else. Do not commit or push. PowerShell is read-only.
 
@@ -88,7 +88,7 @@ Verify explicitly:
 - the `.claude/` guard against `Get-SensitiveDeliverableReason`, the pre-claim
   guard, and `queue-control.ps1` intake validation.
 
-Prior findings: read `docs/workflow/agreed-findings.md` before evaluating.
+Prior findings: read `docs/audits/workflow/agreed-findings.md` before evaluating.
 Re-verify every finding it records as open, and every finding whose status is
 unclear, against the current tree. Report each in a "Prior findings" section:
 ID, prior status, current status (`fixed` with evidence, `still open` with

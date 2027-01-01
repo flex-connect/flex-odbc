@@ -94,14 +94,19 @@ SQL.LOG
 # test-quality-cartographer and test-quality-evaluator agents, the
 # wire-protocol-cartographer and wire-protocol-evaluator agents, or the
 # backlog-cartographer and backlog-evaluator agents); only the actionable
-# deliverables (docs/architecture/agreed-findings.md,
-# docs/architecture/doc-code-audit.md, docs/security/agreed-findings.md,
-# docs/workflow/agreed-findings.md, docs/memory/agreed-findings.md,
-# docs/performance/agreed-findings.md, docs/compliance/agreed-findings.md,
-# docs/ffi/agreed-findings.md,
-# docs/design-patterns/agreed-findings.md,
-# docs/concurrency/agreed-findings.md, docs/testing/agreed-findings.md,
-# docs/wire/agreed-findings.md, and docs/tracking/items/) are
+# deliverables (docs/audits/architecture/agreed-findings.md,
+# docs/audits/architecture/doc-code-audit.md,
+# docs/audits/security/agreed-findings.md,
+# docs/audits/workflow/agreed-findings.md,
+# docs/audits/memory/agreed-findings.md,
+# docs/audits/performance/agreed-findings.md,
+# docs/audits/compliance/agreed-findings.md,
+# docs/audits/ffi/agreed-findings.md,
+# docs/audits/design-patterns/agreed-findings.md,
+# docs/audits/concurrency/agreed-findings.md,
+# docs/audits/testing/agreed-findings.md,
+# docs/audits/wire/agreed-findings.md,
+# docs/audits/ci/agreed-findings.md, and docs/tracking/items/) are
 # tracked.
 docs/architecture/code-map.md
 docs/architecture/design-review.md

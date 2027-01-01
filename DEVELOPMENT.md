@@ -54,22 +54,13 @@ docs/                      documentation tree; audience index in docs/README.md
   README.md                documentation index by audience
   adr/                     architecture decision records (historical)
   agent-changes/           applyable agent-rulebook and workflow change proposals and records
-  architecture/            architecture audit ledger (agreed-findings.md), doc-code audit, gRPC spike
   archive/                 archived historical docs, including the old deferred store (deferred/)
   assets/                  diagram assets used by docs
-  compliance/              ODBC 3.5 compliance audit ledger (agreed-findings.md)
-  concurrency/             concurrency and thread-safety audit ledger (agreed-findings.md)
-  design-patterns/         module design-patterns audit ledger (agreed-findings.md)
+  audits/                  cumulative audit ledgers, one per domain (see audits/README.md)
+  <domain>/                git-ignored audit snapshots (*-map.md, *-review.md) stay in their domain folders
   developer/               sidecar implementer guides (sidecar-guide, matrices, deployment, demos, static analysis)
-  ffi/                     FFI/ABI and panic-safety audit ledger (agreed-findings.md)
-  memory/                  memory and lifetime audit ledger (agreed-findings.md)
-  performance/             performance audit ledger (agreed-findings.md)
-  security/                security audit ledger (agreed-findings.md)
   test-specs/              frozen per-function test specs, grouped by phase
-  testing/                 test-quality audit ledger (agreed-findings.md)
   tracking/                canonical tracking items (items/<YYYY-MM>/<id>.md) and generated items.csv
-  wire/                    wire-protocol audit ledger (agreed-findings.md)
-  workflow/                queue-workflow audit ledger (agreed-findings.md)
 test-data/                 shared test fixtures: customers.csv, orders.csv, and expected/ captured baselines
   expected/                captured function/query/parameter baselines (JSON) and query result CSVs
 installer/                 WiX MSI definition (flex-odbc.wxs), assets, and custom-action crate
@@ -697,7 +688,7 @@ does not run it; reproduce a DM-tier CI failure locally with it.
 The performance audit (`/performance-audit`, `.\scripts\audit.ps1 -Kind
 performance`, ADR 0016) uses this tool report-only. It maps the hot paths and
 the benchmark's coverage, measures `--local` and `--target mock --library`, and
-records cumulative `P` findings in `docs/performance/agreed-findings.md`. It
+records cumulative `P` findings in `docs/audits/performance/agreed-findings.md`. It
 never edits a baseline, never runs `-Enforce` or `-Dm`, and never spawns a
 sidecar from stage 2.
 
@@ -1317,8 +1308,8 @@ process on every machine:
 - `.claude/skills/architecture-audit/` and `.claude/skills/document-audit/` —
   each spawns a cartographer/evaluator pair, reconciles at most two
   counter-rounds, and writes a cumulative deliverable
-  (`docs/architecture/agreed-findings.md` with `F` IDs,
-  `docs/architecture/doc-code-audit.md` with `D` IDs). `scripts/audit.ps1
+  (`docs/audits/architecture/agreed-findings.md` with `F` IDs,
+  `docs/audits/architecture/doc-code-audit.md` with `D` IDs). `scripts/audit.ps1
   -Kind architecture|document` runs one locally with a snapshot/restore guard,
   commits the deliverable and doc edits when the guard passes, and queues
   accepted code findings by default (`-NoQueue` prints them);
@@ -1326,17 +1317,17 @@ process on every machine:
   `gate.ps1` runs it before the docs-only early return. The security, workflow,
   memory, performance, compliance, ffi, design-patterns, concurrency,
   test-quality, and wire-protocol audits use the same three-stage pattern:
-  their ledgers are `docs/security/agreed-findings.md` (`S` IDs),
-  `docs/workflow/agreed-findings.md` (`W` IDs),
-  `docs/memory/agreed-findings.md` (`M` IDs),
-  `docs/performance/agreed-findings.md` (`P` IDs),
-  `docs/compliance/agreed-findings.md` (`C` IDs; the 2026-12-16 Grok intake
+  their ledgers are `docs/audits/security/agreed-findings.md` (`S` IDs),
+  `docs/audits/workflow/agreed-findings.md` (`W` IDs),
+  `docs/audits/memory/agreed-findings.md` (`M` IDs),
+  `docs/audits/performance/agreed-findings.md` (`P` IDs),
+  `docs/audits/compliance/agreed-findings.md` (`C` IDs; the 2026-12-16 Grok intake
   uses `C4-*`, new findings start at `C5`),
-  `docs/ffi/agreed-findings.md` (`A` IDs; the 2026-12-16 Grok intake uses
-  `G5-*`), `docs/design-patterns/agreed-findings.md` (`DP` IDs),
-  `docs/concurrency/agreed-findings.md` (`T` IDs),
-  `docs/testing/agreed-findings.md` (`Q` IDs), and
-  `docs/wire/agreed-findings.md` (`V` IDs), selected with `-Kind`.
+  `docs/audits/ffi/agreed-findings.md` (`A` IDs; the 2026-12-16 Grok intake uses
+  `G5-*`), `docs/audits/design-patterns/agreed-findings.md` (`DP` IDs),
+  `docs/audits/concurrency/agreed-findings.md` (`T` IDs),
+  `docs/audits/testing/agreed-findings.md` (`Q` IDs), and
+  `docs/audits/wire/agreed-findings.md` (`V` IDs), selected with `-Kind`.
 - `.claude/skills/compliance-audit/` — ODBC 3.5 compliance and the
   error/diagnostics surface: handle state transitions, SQLSTATE mapping,
   `SQLGetDiagRec`/`SQLGetDiagField`, truncation, redaction, `HY000` fallbacks,
@@ -1370,7 +1361,7 @@ process on every machine:
 - `.claude/skills/performance-audit/` — measures the SDK hot paths with the
   report-only `flex-odbc-perf` tool, records `P` findings with the command,
   report, machine tag, and commit, and writes
-  `docs/performance/agreed-findings.md`. `scripts/audit.ps1 -Kind performance`
+  `docs/audits/performance/agreed-findings.md`. `scripts/audit.ps1 -Kind performance`
   runs it with a 180-minute default, and the evaluator is the one audit agent
   allowed to build and run the benchmark; it never edits code or a baseline.
 - `.claude/skills/backlog-audit/` — runs the deterministic scan

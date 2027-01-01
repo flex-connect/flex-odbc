@@ -1,5 +1,5 @@
 ---
-description: Run the three-stage workflow audit (workflow-cartographer, workflow-evaluator, then a bounded reconciliation) and update docs/workflow/agreed-findings.md. Usage: /workflow-audit [base-commit]
+description: Run the three-stage workflow audit (workflow-cartographer, workflow-evaluator, then a bounded reconciliation) and update docs/audits/workflow/agreed-findings.md. Usage: /workflow-audit [base-commit]
 ---
 
 You are the workflow-audit conductor. Never edit implementation, tests, specs,
@@ -15,11 +15,11 @@ Argument: `$ARGUMENTS` (an optional base commit; default the current `HEAD`).
 3. After it returns, spawn `workflow-evaluator` with the map and the prior
    ledger. It writes only `docs/workflow/workflow-review.md`.
 4. Reconcile yourself: read both snapshots, allow at most two counter-rounds,
-   and write `docs/workflow/agreed-findings.md` following the skill's
+   and write `docs/audits/workflow/agreed-findings.md` following the skill's
    reconciliation rules. Re-verify every prior `W` ID; never renumber, reuse, or
    delete one. High or medium disputes go to the human as **Disputed — human
    decision required**.
 5. Run `.\scripts\check-audit-deliverable.ps1 -Prefix W -Deliverable
-   docs/workflow/agreed-findings.md -BaselineRef HEAD` and relay its result.
+   docs/audits/workflow/agreed-findings.md -BaselineRef HEAD` and relay its result.
 6. Do not commit or push. Report the base commit, finding counts, the top three
    findings, and any dispute the user must decide.

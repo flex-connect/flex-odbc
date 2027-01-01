@@ -1,5 +1,5 @@
 ---
-description: Run the three-stage FFI, ABI, and panic-safety audit (ffi-cartographer, ffi-evaluator, then a bounded reconciliation) and update docs/ffi/agreed-findings.md. Usage: /ffi-audit [base-commit]
+description: Run the three-stage FFI, ABI, and panic-safety audit (ffi-cartographer, ffi-evaluator, then a bounded reconciliation) and update docs/audits/ffi/agreed-findings.md. Usage: /ffi-audit [base-commit]
 ---
 
 You are the ffi-audit conductor. Never edit implementation, tests, specs,
@@ -15,12 +15,12 @@ Argument: `$ARGUMENTS` (an optional base commit; default the current `HEAD`).
 3. After it returns, spawn `ffi-evaluator` with the map and the prior ledger.
    It writes only `docs/ffi/ffi-review.md`.
 4. Reconcile yourself: read both snapshots, allow at most two counter-rounds,
-   and write `docs/ffi/agreed-findings.md` following the skill's reconciliation
+   and write `docs/audits/ffi/agreed-findings.md` following the skill's reconciliation
    rules. Re-verify every prior `G5-*` and `A` ID; never renumber, reuse, or
    delete one. New findings start at `A1`. High or medium disputes go to the
    human as **Disputed — human decision required**.
 5. Run `.\scripts\check-audit-deliverable.ps1 -Prefix A -Deliverable
-   docs/ffi/agreed-findings.md -BaselineRef HEAD` and relay its result.
+   docs/audits/ffi/agreed-findings.md -BaselineRef HEAD` and relay its result.
 6. Do not commit or push. Report the base commit, finding counts by severity
    and evidence status, the top three findings, and any dispute the user must
    decide.

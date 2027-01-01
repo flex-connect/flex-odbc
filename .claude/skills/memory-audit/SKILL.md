@@ -1,6 +1,6 @@
 ---
 name: memory-audit
-description: Run the three-stage memory audit; save docs/memory/agreed-findings.md.
+description: Run the three-stage memory audit; save docs/audits/memory/agreed-findings.md.
 ---
 
 # Memory audit
@@ -64,7 +64,7 @@ candidates belong in the review.
 > `docs/memory/memory-review.md`. Assign `M` IDs, severity, category, and one
 > proof status per finding. Cite exact file:line for the allocation edge and
 > every release/skip edge or bound. Also re-verify every prior finding in
-> `docs/memory/agreed-findings.md` and report its current status in a "Prior
+> `docs/audits/memory/agreed-findings.md` and report its current status in a "Prior
 > findings" section; never drop or renumber an ID.
 
 It writes only `docs/memory/memory-review.md`. Do not let it restate the map or
@@ -125,7 +125,7 @@ fetch, get-data), `M-CONVERT` (encoding and conversion scratch), `M-STATIC`
 ## Stage 3 — reconciliation
 
 `memory-map.md` and `memory-review.md` are git-ignored snapshots. The tracked
-deliverable is `docs/memory/agreed-findings.md`; write it yourself (this is
+deliverable is `docs/audits/memory/agreed-findings.md`; write it yourself (this is
 architect work, not an agent output).
 
 1. Send the evaluator's findings back to the cartographer for a counter-round:
@@ -143,7 +143,7 @@ architect work, not an agent output).
 4. A low finding may be withdrawn only with new evidence, and the withdrawal is
    listed so a human can see it. Never move a disputed high or medium finding
    into the rejected section.
-5. Write `docs/memory/agreed-findings.md` with:
+5. Write `docs/audits/memory/agreed-findings.md` with:
    - header: date, `main` commit, inputs, and counts (`N accepted, N rejected,
      N disputed, N withdrawn`), plus `N needs-measurement`;
    - **Accepted** table: `ID | Sev | Category | Proof | one line | owning
@@ -162,7 +162,7 @@ architect work, not an agent output).
    - **Accepted by design (not findings)** for deliberate choices and
      cross-references to architecture/security IDs;
    - **Suggested order**, ranked by leak and growth impact.
-6. Commit `docs/memory/agreed-findings.md` on the current audit branch, with a
+6. Commit `docs/audits/memory/agreed-findings.md` on the current audit branch, with a
    message naming the round and the finding range; do not push. When run
    through `scripts/audit.ps1`, leave the change uncommitted: the wrapper runs
    the guard first and commits it only when the guard passes.
@@ -174,7 +174,7 @@ architect work, not an agent output).
 
 ## Cumulative deliverable (repeated and scheduled runs)
 
-`docs/memory/agreed-findings.md` is an append-only ledger of `M` findings. A
+`docs/audits/memory/agreed-findings.md` is an append-only ledger of `M` findings. A
 repeated or scheduled run must merge, not replace.
 
 Before writing it:
@@ -195,7 +195,7 @@ Before writing it:
 
 If the existing deliverable cannot be parsed, stop and report; do not overwrite
 it. After the write, run
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/memory/agreed-findings.md -Prefix M -BaselineRef HEAD`;
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/memory/agreed-findings.md -Prefix M -BaselineRef HEAD`;
 it exits 1 listing every prior ID that disappeared. A repeated or scheduled
 run uses `.\scripts\audit.ps1 -Kind memory`, which snapshots the deliverable,
 runs the audit, and restores the snapshot when the guard fails. When the guard

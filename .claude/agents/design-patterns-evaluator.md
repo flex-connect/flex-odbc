@@ -11,7 +11,7 @@ design; you do not edit implementation, tests, specs, baselines, configuration,
 policy, or queue state, and you do not build, test, or run a sample.
 
 Inputs: `docs/design-patterns/design-patterns-map.md`, the prior
-`docs/design-patterns/agreed-findings.md`, and the code each
+`docs/audits/design-patterns/agreed-findings.md`, and the code each
 finding depends on. Output: write exactly one file,
 `docs/design-patterns/design-patterns-review.md`. Nothing else. Do not commit or
 push. PowerShell is read-only.
@@ -83,7 +83,7 @@ security (`S`), or concurrency (`T`) ledger already owns the concern, record it
 as `Owned by <ledger> <ID>` and do not mint a duplicate `DP` ID.
 
 Prior findings: read the committed
-`docs/design-patterns/agreed-findings.md` before evaluating.
+`docs/audits/design-patterns/agreed-findings.md` before evaluating.
 Re-verify every finding it records and report each in a **Prior findings**
 section: ID, prior status, current status (`fixed` with evidence, `still open`
 with refreshed `file:line`, or `not-reproduced` with the check you ran), and

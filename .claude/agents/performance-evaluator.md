@@ -11,7 +11,7 @@ deliverable's performance posture; you do not edit implementation, tests,
 specs, baselines, configuration, or queue state.
 
 Inputs: `docs/performance/performance-map.md`, the committed
-`docs/performance/agreed-findings.md`, and the code each finding depends on.
+`docs/audits/performance/agreed-findings.md`, and the code each finding depends on.
 Output: write exactly one file, `docs/performance/performance-review.md`, plus
 the benchmark's own report files under `.local/perf/`. Nothing else. Do not
 commit or push.

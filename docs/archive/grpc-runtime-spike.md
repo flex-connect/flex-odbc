@@ -1,3 +1,9 @@
+> **Archived 2026-12-31.** Historical spike evidence for
+> [ADR 0007](../adr/0007-grpc-transport.md). Still-applicable technical facts
+> were extracted to [sidecar-guide.md](../developer/sidecar-guide.md); this
+> file keeps the dated evidence, build timings, resolved versions, and
+> deferred items.
+
 # gRPC runtime spike: blocking SessionTransport bridge
 
 - **Status:** Complete (2026-12-07). Evidence for

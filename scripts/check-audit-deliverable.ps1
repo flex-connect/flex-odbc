@@ -17,7 +17,7 @@
 # `-BaselineRef` for a committed baseline (the gate passes the branch point) or
 # `-BaselinePath` for a snapshot a runner wrote before the audit.
 param(
-    [string]$Deliverable = 'docs/architecture/doc-code-audit.md',
+    [string]$Deliverable = 'docs/audits/architecture/doc-code-audit.md',
     [ValidateSet('D', 'F', 'S', 'W', 'M', 'P', 'C', 'A', 'DP', 'T', 'Q', 'V', 'CI')][string]$Prefix = 'D',
     [string]$BaselineRef = 'HEAD',
     [string]$BaselinePath = '',

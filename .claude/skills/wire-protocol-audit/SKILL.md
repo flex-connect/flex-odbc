@@ -1,6 +1,6 @@
 ---
 name: wire-protocol-audit
-description: Run the three-stage wire-protocol compatibility audit; update docs/wire/agreed-findings.md.
+description: Run the three-stage wire-protocol compatibility audit; update docs/audits/wire/agreed-findings.md.
 ---
 
 # Wire-protocol audit
@@ -43,7 +43,7 @@ adjudicated candidates belong in the review.
 > Read `docs/wire/wire-map.md`, verify every candidate in code, and write
 > `docs/wire/wire-review.md`. Assign `V` IDs, severity, category, and one
 > evidence status per finding. Cite exact `file:line`. Also re-verify every
-> prior finding in `docs/wire/agreed-findings.md` and report its current status
+> prior finding in `docs/audits/wire/agreed-findings.md` and report its current status
 > in a "Prior findings" section; never drop or renumber an ID.
 
 It writes only `docs/wire/wire-review.md`. Do not let it restate the map or
@@ -89,7 +89,7 @@ A deliberate wire choice recorded in an ADR or `.claude/rules/wire-*.md` is
 ## Stage 3 — reconciliation
 
 `wire-map.md` and `wire-review.md` are git-ignored snapshots. The tracked
-deliverable is `docs/wire/agreed-findings.md`; write it yourself (this is
+deliverable is `docs/audits/wire/agreed-findings.md`; write it yourself (this is
 architect work, not an agent output).
 
 1. Send the evaluator's findings back to the cartographer for a counter-round:
@@ -106,7 +106,7 @@ architect work, not an agent output).
 4. A low finding may be withdrawn only with new evidence, and the withdrawal is
    listed so a human can see it. Never move a disputed high or medium finding
    into the rejected section.
-5. Write `docs/wire/agreed-findings.md` with:
+5. Write `docs/audits/wire/agreed-findings.md` with:
    - header: date, `main` commit, inputs, and counts (`N carried open, N closed
      this run, N new, N disputed`);
    - **Accepted** table: `ID | Sev | Category | Evidence | one line | owning
@@ -122,7 +122,7 @@ architect work, not an agent output).
    - **Rejected (non-actionable)** with the reason;
    - **Accepted by design (not findings)** for deliberate choices;
    - **Suggested order**, ranked by compatibility risk.
-6. Commit `docs/wire/agreed-findings.md` on the current audit branch, with a
+6. Commit `docs/audits/wire/agreed-findings.md` on the current audit branch, with a
    message naming the round and the finding range; do not push. When run
    through `scripts/audit.ps1`, leave the change uncommitted: the wrapper runs
    the guard first and commits it only when the guard passes.
@@ -132,7 +132,7 @@ architect work, not an agent output).
 
 ## Cumulative deliverable (repeated and scheduled runs)
 
-`docs/wire/agreed-findings.md` is an append-only ledger of `V` findings. A
+`docs/audits/wire/agreed-findings.md` is an append-only ledger of `V` findings. A
 repeated or scheduled run must merge, not replace.
 
 Before writing it:
@@ -153,7 +153,7 @@ Before writing it:
 
 If the existing deliverable cannot be parsed, stop and report; do not overwrite
 it. After the write, run
-`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/wire/agreed-findings.md -Prefix V -BaselineRef HEAD`;
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/wire/agreed-findings.md -Prefix V -BaselineRef HEAD`;
 it exits 1 listing every prior ID that disappeared. A repeated or scheduled
 run uses `.\scripts\audit.ps1 -Kind wire-protocol`, which snapshots the
 deliverable, runs the audit, and restores the snapshot when the guard fails.

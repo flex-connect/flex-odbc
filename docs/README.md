@@ -62,35 +62,21 @@ Every `docs/` subfolder and its purpose; the full repository folder map is in
 - [adr/](./adr/) — architecture decision records (historical).
 - [agent-changes/](./agent-changes/) — applyable agent-rulebook and workflow
   change proposals and records.
-- [architecture/](./architecture/) — architecture audit ledger
-  (`agreed-findings.md`), doc-code audit, and gRPC runtime spike.
+- [audits/](./audits/) — cumulative audit ledgers, one per domain; see
+  [audits/README.md](./audits/README.md).
 - [assets/](./assets/) — diagram assets used by docs.
-- [ci/](./ci/) — CI audit ledger (`agreed-findings.md`).
-- [compliance/](./compliance/) — ODBC 3.5 compliance audit ledger
-  (`agreed-findings.md`).
-- [concurrency/](./concurrency/) — concurrency and thread-safety audit ledger
-  (`agreed-findings.md`).
 - [archive/](./archive/) — archived historical docs, including the old
-  deferred store (`archive/deferred/`) and the archived roadmap
-  (`archive/roadmap.md`); the canonical store is `tracking/`.
-- [design-patterns/](./design-patterns/) — module design-patterns audit ledger
-  (`agreed-findings.md`).
+  deferred store (`archive/deferred/`), the archived roadmap
+  (`archive/roadmap.md`), and the archived gRPC runtime spike
+  (`archive/grpc-runtime-spike.md`); the canonical store is `tracking/`.
 - [developer/](./developer/) — sidecar implementer guides: sidecar guide,
   conformance and conversion matrices, ODBC support, gRPC deployment, demos,
   and static analysis.
-- [ffi/](./ffi/) — FFI/ABI and panic-safety audit ledger (`agreed-findings.md`).
-- [memory/](./memory/) — memory and lifetime audit ledger (`agreed-findings.md`).
-- [performance/](./performance/) — performance audit ledger
-  (`agreed-findings.md`).
-- [security/](./security/) — security audit ledger (`agreed-findings.md`).
 - [test-specs/](./test-specs/) — frozen per-function test specs, grouped by
   phase.
-- [testing/](./testing/) — test-quality audit ledger (`agreed-findings.md`).
 - [tracking/](./tracking/) — canonical tracking items
   (`items/<YYYY-MM>/<id>.md`) and generated `items.csv`; see
   [tracking/README.md](./tracking/README.md).
-- [wire/](./wire/) — wire-protocol audit ledger (`agreed-findings.md`).
-- [workflow/](./workflow/) — queue-workflow audit ledger (`agreed-findings.md`).
 
 Other top-level docs files: [complete_review_playbook.md](./complete_review_playbook.md)
 (review prompt playbook), [queue-progress.md](./queue-progress.md) (queue

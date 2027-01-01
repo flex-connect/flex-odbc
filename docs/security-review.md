@@ -100,7 +100,7 @@ was a test-only `panic!` inside `#[cfg(test)]`, now at
 test-only assertion inside `#[cfg(test)]`, and the file was split into
 `mock_sidecar/mod.rs` and `handlers/`. Both classify `ambiguous` in
 `scripts/queue-runner/delivery.ps1`; the dismissal metadata and full evidence
-are in `docs/security/agreed-findings.md` (S1).
+are in `docs/audits/security/agreed-findings.md` (S1).
 
 ## Dependency update policy
 

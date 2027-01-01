@@ -12,7 +12,7 @@ configuration, policy, or queue state, and you do not build, test, or run a
 sample.
 
 Inputs: `docs/compliance/compliance-map.md`, the prior
-`docs/compliance/agreed-findings.md`, and the code each finding depends on.
+`docs/audits/compliance/agreed-findings.md`, and the code each finding depends on.
 Output: write exactly one file, `docs/compliance/compliance-review.md`.
 Nothing else. Do not commit or push. PowerShell is read-only.
 
@@ -79,7 +79,7 @@ Deduplicate against the other ledgers: if the architecture (`F`), memory (`M`),
 security (`S`), or wire (`V`) ledger already owns the concern, record it as
 `Owned by <ledger> <ID>` and do not mint a duplicate `C` ID.
 
-Prior findings: read the committed `docs/compliance/agreed-findings.md` before
+Prior findings: read the committed `docs/audits/compliance/agreed-findings.md` before
 evaluating. Re-verify every finding it records and report each in a **Prior
 findings** section: ID, prior status, current status (`fixed` with evidence,
 `still open` with refreshed `file:line`, or `not-reproduced` with the check you

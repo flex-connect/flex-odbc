@@ -1,5 +1,5 @@
 ---
-description: Run the three-stage ODBC compliance and diagnostics audit (compliance-cartographer, compliance-evaluator, then a bounded reconciliation) and update docs/compliance/agreed-findings.md. Usage: /compliance-audit [base-commit]
+description: Run the three-stage ODBC compliance and diagnostics audit (compliance-cartographer, compliance-evaluator, then a bounded reconciliation) and update docs/audits/compliance/agreed-findings.md. Usage: /compliance-audit [base-commit]
 ---
 
 You are the compliance-audit conductor. Never edit implementation, tests,
@@ -16,12 +16,12 @@ Argument: `$ARGUMENTS` (an optional base commit; default the current `HEAD`).
 3. After it returns, spawn `compliance-evaluator` with the map and the prior
    ledger. It writes only `docs/compliance/compliance-review.md`.
 4. Reconcile yourself: read both snapshots, allow at most two counter-rounds,
-   and write `docs/compliance/agreed-findings.md` following the skill's
+   and write `docs/audits/compliance/agreed-findings.md` following the skill's
    reconciliation rules. Re-verify every prior `C4-*` and `C` ID; never
    renumber, reuse, or delete one. New findings start at `C5`. High or medium
    disputes go to the human as **Disputed — human decision required**.
 5. Run `.\scripts\check-audit-deliverable.ps1 -Prefix C -Deliverable
-   docs/compliance/agreed-findings.md -BaselineRef HEAD` and relay its result.
+   docs/audits/compliance/agreed-findings.md -BaselineRef HEAD` and relay its result.
 6. Do not commit or push. Report the base commit, finding counts by severity
    and evidence status, the top three findings, and any dispute the user must
    decide.
