@@ -1,6 +1,7 @@
 # 0040 — `SQLBulkOperations` and multirow `SQLSetPos`
 
 - **Status:** Proposed
+- **Implementation:** implemented — `sdk/src/odbc/ffi/statement/bulk.rs`, `sdk/src/odbc/ffi/statement/mod.rs`
 - **Date:** 2026-12-22
 - **Deciders:** project owner (direction and sign-off), task architect (design)
 - **Related:** ADR 0001 (one sidecar per environment), ADR 0002 (per-environment

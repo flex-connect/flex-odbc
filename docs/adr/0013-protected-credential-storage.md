@@ -1,6 +1,7 @@
 # ADR 0013: Protected credential storage and encrypted client secrets
 
 - **Status:** Accepted (2026-12-11)
+- **Implementation:** implemented — `sdk/src/secret.rs`, `sdk/src/redact.rs`, `sdk/src/oauth/protected_store.rs`
 - **Date:** 2026-12-11
 - **Deciders:** project owner (delegated to the task architect for queue task
   `8-oauth-encrypted-secrets-adr`)

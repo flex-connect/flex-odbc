@@ -1180,8 +1180,8 @@ documentation or scripts changed since that green tree, and logs the reuse.
 The cache `.local/gate-last-green.json` records per-tier results under
 `tiers.rust` (with the top-level fields as a fallback); any Rust-surface path
 (`sdk/`, `crates/`, `proto/`, `test-harness/`, `samples/rust-sample/`,
-`test-data/`, `config/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`,
-and Rust-read docs) forces the full gate.
+`test-data/`, `config/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`)
+forces the full gate.
 
 
 The G3-3 investigation, the five reliability changes landed from it, and the

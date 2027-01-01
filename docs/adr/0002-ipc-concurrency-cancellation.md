@@ -8,6 +8,7 @@
   execution design (grill notes
   `0002-ipc-concurrency-cancellation-grill-notes.md`); no other section
   changes.
+- **Implementation:** partial — `sdk/src/ipc/`, `sdk/src/odbc/async_exec.rs`; notification mode is not implemented
 - **Date:** 2026-11-30
 - **Deciders:** project owner
 - **Related:** #1 (timeouts and cancellation), #22 (sidecar reuse and idle shutdown), #4 (Linux/unixODBC)

@@ -1,6 +1,7 @@
 # 0023 — Typed server SDK router and capability-split backend traits
 
 - **Status:** Proposed
+- **Implementation:** implemented — `crates/flex-odbc-server/src/router.rs`, `crates/flex-odbc-server/src/capability.rs`
 - **Date:** 2026-12-18
 - **Deciders:** project owner (direction), task architect (design)
 - **Related:** ADR 0002 (per-environment serialization and cancel), ADR 0007 (gRPC transport, decision 2 and §4a), ADR 0008 (gRPC auth), ADR 0012 (attribute pass-through), ADR 0015 (sample implementations and conformance tiers, §4 and §6), ADR 0018 (sample connection seam), ADR 0019 (enumeration), ADR 0021 (sidecar launch, decision 7), `docs/architecture/agreed-findings.md` G8-11 / S5, `crates/flex-odbc-server`, `crates/flex-odbc-proto`, the three samples, `docs/sidecar-guide.md` §12, `docs/grpc-deployment.md` §Server side, `docs/deferred/open.md`

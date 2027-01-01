@@ -1,6 +1,7 @@
 # 0039 — SQLDriverConnect COMPLETE/COMPLETE_REQUIRED credential prompting
 
 - **Status:** Proposed
+- **Implementation:** implemented — `sdk/src/odbc/setup_glue.rs`, `sdk/src/odbc/connect.rs`
 - **Date:** 2026-12-22
 - **Deciders:** project owner (direction and sign-off), task architect (design)
 - **Related:** ADR 0005 (setup dialog and `SQLDriverConnect` prompting;

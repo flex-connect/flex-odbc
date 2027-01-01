@@ -1,6 +1,7 @@
 # 0016 — Performance benchmarking
 
 - **Status:** accepted (2026-12-12, project-owner direction)
+- **Implementation:** implemented — `tools/perf/`, `scripts/test.ps1`
 - **Date:** 2026-12-12
 - **Deciders:** project owner (direction), task architect
 - **Related:** `DEF-2026-12-24-perf-ci-stage2-compare-enforce`,

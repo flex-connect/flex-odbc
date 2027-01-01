@@ -5,6 +5,7 @@
   developer tools (test harness, test data, sample implementations) ship as a
   separate developer bundle rather than in the MSI. The decisions below are the
   architect's recommended resolution for owner sign-off.
+- **Implementation:** implemented — `installer/flex-odbc.wxs`, `scripts/build-dev-bundle.ps1`
 - **Date:** 2026-12-19
 - **Deciders:** project owner (direction and sign-off), task architect (design)
 - **Related:** ADR 0005 (DSN setup dialog), ADR 0007 (gRPC transport and

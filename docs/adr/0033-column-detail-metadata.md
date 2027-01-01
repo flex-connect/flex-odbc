@@ -1,6 +1,7 @@
 # 0033 — Additive column detail metadata on the result wire
 
 - **Status:** Proposed
+- **Implementation:** implemented — `sdk/src/odbc/descriptor/field.rs`, `proto/result.proto`
 - **Date:** 2026-12-21
 - **Deciders:** project owner (direction and sign-off), task architect (design)
 - **Related:** ADR 0003 (ODBC object model; descriptors), ADR 0006

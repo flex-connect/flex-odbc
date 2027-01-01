@@ -1,6 +1,7 @@
 # 0012 — Attribute pass-through to the sidecar
 
 - **Status:** accepted (2026-12-11, project-owner direction)
+- **Implementation:** implemented — `sdk/src/odbc/attributes.rs`, `sdk/src/odbc/handles/connection.rs`
 - **Date:** 2026-12-11
 - **Deciders:** project owner (direction), task architect
 - **Wire impact:** two request entries and one response entry on the

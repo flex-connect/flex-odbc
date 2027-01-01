@@ -1,6 +1,7 @@
 # 0032 — Sidecar launch stderr diagnostics
 
 - **Status:** Proposed
+- **Implementation:** implemented — `sdk/src/launcher.rs`, `sdk/src/error.rs`
 - **Date:** 2026-12-20
 - **Deciders:** project owner (direction), task architect (design)
 - **Related:** ADR 0021 (sidecar launch), ADR 0008 (TLS, token delivery, secret

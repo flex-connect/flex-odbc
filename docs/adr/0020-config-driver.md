@@ -5,6 +5,7 @@
   project-owner sign-off. No export, setup-engine implementation, or wire change
   lands with this ADR; `docs/deferred.md` (2026-12-05) stays open as the
   implementation tracker.
+- **Implementation:** no code — `ConfigDriver` was declined; the setup DLL exports only `ConfigDSN` and `ConfigDSNW`
 - **Date:** 2026-12-14
 - **Deciders:** project owner (sign-off), task architect (design)
 - **Related:** ADR 0005 (DSN setup dialog and v1 scope), ADR 0014 decision 7

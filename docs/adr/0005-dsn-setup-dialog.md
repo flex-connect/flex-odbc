@@ -7,6 +7,7 @@
   a DSN, per the `ConfigDSN` reference. Amended 2026-12-11: §2, §7, §8, §12,
   Alternatives considered, and Follow-ups point to ADR 0013 (save-password)
   and ADR 0014 (file DSNs and `SAVEFILE`); no other decision changes.
+- **Implementation:** implemented — `sdk/src/setup_engine/`, `setup/src/config_dsn.rs`
 - **Date:** 2026-12-05
 - **Deciders:** project owner
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 (IPC

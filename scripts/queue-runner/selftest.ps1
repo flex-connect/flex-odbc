@@ -4083,22 +4083,22 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual ([string]$scriptsReadmePlan.Kind) 'full' 'triage-gate-scope' 'scripts with root markdown is full'
 
     $scriptsRustDocPlan = Get-TriageGatePlan @('scripts/gate.ps1', 'docs/deferred/open.md')
-    Assert-TlEqual ([string]$scriptsRustDocPlan.Kind) 'full' 'triage-gate-scope' 'scripts with a Rust-read doc is full'
+    Assert-TlEqual ([string]$scriptsRustDocPlan.Kind) 'scripts' 'triage-gate-scope' 'scripts with a docs-only doc is scripts'
 
     $scriptsSdkPlan = Get-TriageGatePlan @('scripts/gate.ps1', 'sdk/src/lib.rs')
     Assert-TlEqual ([string]$scriptsSdkPlan.Kind) 'full' 'triage-gate-scope' 'scripts with a driver path is full'
 
     $rustDocPlan = Get-TriageGatePlan @('docs/deferred/open.md')
-    Assert-TlEqual ([string]$rustDocPlan.Kind) 'full' 'triage-gate-scope' 'a Rust-read doc is a full change'
+    Assert-TlEqual ([string]$rustDocPlan.Kind) 'docs' 'triage-gate-scope' 'a formerly Rust-read doc is docs-only'
 
     $gitattributesPlan = Get-TriageGatePlan @('docs/agent-changes/gitattributes-agent-dir-normalize.md')
-    Assert-TlEqual ([string]$gitattributesPlan.Kind) 'full' 'triage-gate-scope' 'a Rust-read agent-changes doc is a full change'
+    Assert-TlEqual ([string]$gitattributesPlan.Kind) 'docs' 'triage-gate-scope' 'a formerly Rust-read agent-changes doc is docs-only'
 
     $agentsPlan = Get-TriageGatePlan @('AGENTS.md')
-    Assert-TlEqual ([string]$agentsPlan.Kind) 'full' 'triage-gate-scope' 'AGENTS.md is a full change'
+    Assert-TlEqual ([string]$agentsPlan.Kind) 'docs' 'triage-gate-scope' 'AGENTS.md is docs-only'
 
     $contributingPlan = Get-TriageGatePlan @('CONTRIBUTING.md')
-    Assert-TlEqual ([string]$contributingPlan.Kind) 'full' 'triage-gate-scope' 'CONTRIBUTING.md is a full change'
+    Assert-TlEqual ([string]$contributingPlan.Kind) 'docs' 'triage-gate-scope' 'CONTRIBUTING.md is docs-only'
 
     $claudePlan = Get-TriageGatePlan @('CLAUDE.md')
     Assert-TlEqual ([string]$claudePlan.Kind) 'full' 'triage-gate-scope' 'CLAUDE.md is a full change'

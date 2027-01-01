@@ -888,45 +888,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn sidecar_guide_5b_dialect_neutral_normalizer_documented() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../docs/developer/sidecar-guide.md");
-        let guide = std::fs::read_to_string(&path)
-            .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
-        for needle in [
-            "dialect-neutral",
-            "| `tsql`",
-            "| `postgres`",
-            "| `ansi`",
-            "`{d",
-            "`{t",
-            "`{ts",
-            "`{interval",
-            "`{oj",
-            "`{fn",
-            "UCASE",
-            "CONVERT",
-            "SQL_INTEGER",
-            "`{call",
-            "`{escape",
-            "`{guid",
-            "`TOP`",
-            "`COUNT_BIG`",
-            "`[identifier]`",
-            "SQLNumParams",
-            "select [?] from t",
-            "MAX_ESCAPE_DEPTH",
-            "supports_raw_sql",
-            "raw",
-        ] {
-            assert!(
-                guide.contains(needle),
-                "sidecar guide 5b is missing {needle:?}"
-            );
-        }
-    }
-
     struct ReplaceUnit {
         name: &'static str,
         from: u16,

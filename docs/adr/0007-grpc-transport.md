@@ -12,6 +12,7 @@
   queued and not implemented. The deployment and operator guide is
   [docs/grpc-deployment.md](../grpc-deployment.md). ADR 0008 fixes the
   authentication material and its configuration shape (decision 4 below).
+- **Implementation:** partial — `sdk/src/ipc/grpc.rs`, `crates/flex-odbc-server/src/lib.rs`; deployment automation is not implemented
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
   `7-grpc-adr`)
