@@ -5,7 +5,7 @@
 - **Date:** 2026-12-12
 - **Deciders:** project owner (direction), task architect
 - **Related:** `DEF-2026-12-24-perf-ci-stage2-compare-enforce`,
-  `docs/performance/agreed-findings.md` P4,
+  `docs/audits/performance/agreed-findings.md` P4,
   `docs/test-specs/phase-0/perf-ci-per-push.md`
 - **Amends:** §4, §5, and §8 amended in place by owner decision 2026-12-24
   ([grill notes](grill-notes/0016-performance-benchmarking-grill-notes.md)); §1 and §6

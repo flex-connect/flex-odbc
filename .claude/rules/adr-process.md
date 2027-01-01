@@ -34,6 +34,9 @@ paths:
   Amendment |`. Every resolution starts with `resolved`, `partial`, or `open`;
   an `open` row states the owner question and ends with `?`. The procedure is
   `.claude/skills/adr-grill/SKILL.md`.
+- **Companion notes.** Non-decision sections live in
+  `docs/adr/notes/NNNN-<slug>.md`; the ADR keeps the heading with a pointer.
+  Decisions stay in the ADR; never split a decision across files.
 - **Check.** Run `.\scripts\check-adr-grill.ps1 -BaselineRef origin/main`
   before committing an ADR. The gate and the `Docs checks` CI job run the same
   check. ADRs that predate this rule (present and unchanged at the baseline

@@ -18,7 +18,7 @@
   ADR 0036 (`HelloRequest.supports_transactions = 17` /
   `HelloResponse.supports_transactions = 23`, `Request.end_tran = 45`),
   ADR 0037 (`HelloResponse.supports_user_name = 24`),
-  `docs/deferred/open.md` `DEF-2026-12-12-bulk-operations-are-out-of-v1`,
+  `docs/tracking/items/` `DEF-2026-12-12-bulk-operations-are-out-of-v1`,
   `DEF-2026-12-22-sqlgetinfo-ca1-bit-values`,
   `DEF-2026-12-22-bulk-data-at-execution-need-data`,
   `docs/test-specs/phase-9/sqlsetpos.md`, `docs/test-specs/phase-10/`,
@@ -103,11 +103,11 @@ does not override `set_pos` (a pre-existing gap); the Java sample implements
 (`StarterGapFor("SQLSetPos")`), the same advertised-but-unimplemented gap as
 the Rust sample.
 
-`docs/deferred/open.md` records
+`docs/tracking/items/` records
 `DEF-2026-12-12-bulk-operations-are-out-of-v1`: `SQLBulkOperations`,
 `SQL_ADD`, `SQL_ATTR_ROW_OPERATION_PTR`, and the `RowNumber = 0` multirow form
 are unsupported; data-at-execution columns and optimistic concurrency stay
-deferred separately. `docs/roadmap.md` keeps bulk operations in "Explicitly
+deferred separately. `docs/archive/roadmap.md` keeps bulk operations in "Explicitly
 out of scope / future".
 
 ### Reference semantics
@@ -629,12 +629,12 @@ is computed from `SidecarCapabilities`, so `domain_types.rs`'s guard stays).
 
 `docs/developer/sidecar-guide.md` documents the new capability, request,
 reply, and snapshot contract; `docs/developer/odbc-support.md`,
-`docs/developer/conformance-matrix.md`, `README.md` counts, `docs/roadmap.md`
-(the Phase 9 note and the out-of-scope bullet), and `docs/deferred/open.md`
+`docs/developer/conformance-matrix.md`, `README.md` counts, `docs/archive/roadmap.md`
+(the Phase 9 note and the out-of-scope bullet), and `docs/tracking/items/`
 plus the archive (resolve `DEF-2026-12-12-bulk-operations-are-out-of-v1`; add
 `DEF-2026-12-22-sqlgetinfo-ca1-bit-values` and
 `DEF-2026-12-22-bulk-data-at-execution-need-data`) are updated. Operator
-drafts under `docs/agent-changes/` update `.claude/rules/wire-protocol.md` and
+drafts under `docs/archive/agent-changes/` update `.claude/rules/wire-protocol.md` and
 `.claude/rules/odbc-behavior.md` for the new capability, request, and
 behavior.
 
@@ -744,10 +744,9 @@ beyond the snapshot.
   pass-through), ADR 0029 (parameter arrays), ADR 0036 (`SQLEndTran`
   forwarding), ADR 0037 (`SQL_USER_NAME` forwarding).
 - `docs/test-specs/phase-9/sqlsetpos.md`, `docs/test-specs/phase-10/`.
-- `docs/deferred/open.md` `DEF-2026-12-12-bulk-operations-are-out-of-v1`,
+- `docs/tracking/items/` `DEF-2026-12-12-bulk-operations-are-out-of-v1`,
   `DEF-2026-12-22-sqlgetinfo-ca1-bit-values`.
 
 ## Implementation status
 
-Proposed. Implementation follows the tester's phase-10 spec and fixture
-commit; the ADR is amended if the grill changes a decision.
+Moved to [notes/0040-bulk-operations.md](notes/0040-bulk-operations.md). The ADR is the decision record.
