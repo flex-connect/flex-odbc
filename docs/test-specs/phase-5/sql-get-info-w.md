@@ -634,7 +634,7 @@ None required. The byte-counted writer is already covered by
   `get_info_w_through_the_dll`.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.
-- `docs/conformance-matrix.md`: title "the 44 exports" -> "the 45 exports"
+- `docs/developer/conformance-matrix.md`: title "the 44 exports" -> "the 45 exports"
   (line 1); add a `SQLGetInfoW` row after `SQLGetInfo` (line 53) with UTF-16LE
   character values, **byte-counted even** `BufferLength` and byte
   `StringLengthPtr` (26 for `SQL_DRIVER_NAME`, 40 for `SQL_DBMS_NAME`),
@@ -652,7 +652,7 @@ None required. The byte-counted writer is already covered by
 - `DEVELOPMENT.md`: "the 44 exports" -> 45 (line 175); the ABI test row `27`
   -> `28` (line 144); optionally mention `SQLGetInfoW` beside `SQLGetInfo`
   (line 58).
-- `docs/roadmap.md`: Phase 5 ledger line (line 713) — add `SQLGetInfoW` to the
+- `docs/archive/roadmap.md`: Phase 5 ledger line (line 713) — add `SQLGetInfoW` to the
   landed wide list; keep "the remaining wide entrypoints remain".
 - `sdk/src/odbc/ffi/mod.rs`: add `SQLGetInfoW` to the `connection` re-export
   (line 28).

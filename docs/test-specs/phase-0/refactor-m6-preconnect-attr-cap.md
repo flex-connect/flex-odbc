@@ -1,20 +1,20 @@
 # Pre-connect attribute retention cap (Phase 0, tooling)
 
 Plan task: `refactor-m6-preconnect-attr-cap`. Finding: accepted memory finding
-M6 (low) in `docs/memory/agreed-findings.md` (section "### M6").
+M6 (low) in `docs/audits/memory/agreed-findings.md` (section "### M6").
 
 This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest is needed: this is a behavior-preserving
 refactor with no ODBC behavior, SQLSTATE, or wire-protocol change. There is no
 SQL Server scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no
-baseline JSON, no `PENDING_REPLAY` work, and no `docs/deferred/open.md` change.
+baseline JSON, no `PENDING_REPLAY` work, and no `docs/archive/deferred/open.md` change.
 Nothing under `tools/sqlserver-baseline/`, `test-data/expected/`, `proto/`,
-`samples/`, `scripts/`, or `docs/deferred/open.md` changes from the tester. The
+`samples/`, `scripts/`, or `docs/archive/deferred/open.md` changes from the tester. The
 tester changes only this spec and
 `test-harness/tests/preconnect_attr_cap.rs`; the coder implements the dedup in
 `sdk/src/odbc/handles/connection.rs`, adds unit tests there and in
 `sdk/src/odbc/connect.rs`, and updates the M6 status in
-`docs/memory/agreed-findings.md` only.
+`docs/audits/memory/agreed-findings.md` only.
 
 ## Scope
 
@@ -38,7 +38,7 @@ change):
 3. **Implementation surface.** `sdk/src/odbc/handles/connection.rs`
    (`record_pre_connect_attribute`; whole file may carry the change and unit
    tests), `sdk/src/odbc/connect.rs` (unit tests only; no runtime behavior
-   change), and the M6 status in `docs/memory/agreed-findings.md`: the
+   change), and the M6 status in `docs/audits/memory/agreed-findings.md`: the
    `**Status:** open.` line in the M6 section and the
    `| M6 | Connection.pre_connect_attributes grows per set and survives connect | open |`
    row in the "Ours-only findings (missed by Grok)" table, following the M9
@@ -55,7 +55,7 @@ Out of scope:
 - No change to the forwarded `SQLSetConnectAttr` policy, the recorded value
   type, wire messages, mock, samples, baseline, capture, or conformance data.
 - No new dependency; no change to `Cargo.toml`/`Cargo.lock`.
-- No change to `docs/deferred/open.md` (no DEF entries).
+- No change to `docs/archive/deferred/open.md` (no DEF entries).
 - No `.claude/` writes.
 
 ## Base state (re-verified at `origin/main` `7d2dc991`)
@@ -200,7 +200,7 @@ and environment guard.
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred/open.md`.
+  deviation entry in `docs/archive/deferred/open.md`.
 - Behavior regression is frozen by `connect::tests`,
   `handles::connection::tests`, and the full suite in the acceptance commands,
   which must stay green.

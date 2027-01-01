@@ -1017,7 +1017,7 @@ release DLL in place and would exercise the unwired host.
 - No capture conflict: no SQL Server capture is involved, and the reference
   explicitly leaves the transformation to the driver ("as modified by the
   driver"), so ADR 0017 is the sole normative source for what normalization
-  does. No deviation is recorded in `docs/deferred.md`.
+  does. No deviation is recorded in `docs/archive/deferred.md`.
 - Task `0-drop-normalized-capability` (ADR 0017 §7 stage 2) removed the raw
   branch and the capability bit, so unconditional normalization is the final
   contract.
@@ -1116,7 +1116,7 @@ tests no longer exist.
 - No capture conflict and no reference ambiguity: no SQL Server capture is
   involved, the reference leaves the wire text to the driver, and ADR 0017
   §2/§7 is the sole normative source for the normalized text. Nothing is
-  recorded in `docs/deferred.md`.
+  recorded in `docs/archive/deferred.md`.
 
 ## Mock normalized fixtures (task `0-normalized-dual-mode-fixtures`)
 
@@ -1419,7 +1419,7 @@ release DLL.
 - No capture conflict and no reference ambiguity: no SQL Server capture is
   involved; the reference leaves the wire text to the driver, and ADR 0017
   §3 is the sole normative source for each normalized text. Nothing is
-  recorded in `docs/deferred.md`.
+  recorded in `docs/archive/deferred.md`.
 - The normalized texts were taken from the host normalizer itself (the mapping
   module), not guessed: the two catalog texts and the six rewritten fragments
   were checked byte for byte, and the guard recomputes them with
@@ -1429,7 +1429,7 @@ release DLL.
   dual-mode run" replaces it. That is a plan-currency change, not a deviation.
 - Task `0-drop-normalized-capability` removes the advertisement and the
   harness's dual-mode control and raw wave (ADR 0017 §7 stage 2). The sample
-  catalogs and `docs/sidecar-guide.md` remain separate consumers.
+  catalogs and `docs/developer/sidecar-guide.md` remain separate consumers.
 
 ## Pass-through restored (task `0-restore-passthrough`)
 
@@ -1717,7 +1717,7 @@ green. Outcomes:
 - No capture conflict: no captured SQL Server behavior contradicts the
   reference. The reference leaves the text transformation to the driver ("as
   modified by the driver"), so ADR 0017 §2/§3/§7 is the sole normative source
-  and nothing is recorded in `docs/deferred.md`.
+  and nothing is recorded in `docs/archive/deferred.md`.
 - `put_data_insert_multi_chunk_verified` still uses a `#` temp table, but it is
   `capture-only`/`server`, is not one of the 25 replayed scenarios, and is
   untouched by this task.
@@ -1982,7 +1982,7 @@ cases above until the coder's commit.
   its `bigint` result; `SQLNativeSql` leaves the transformation to the driver
   ("as modified by the driver"), so ADR 0017 §3 and the normative rules above
   are the sole source for the ANSI form. Nothing is recorded in
-  `docs/deferred.md`.
+  `docs/archive/deferred.md`.
 - The analytic `COUNT_BIG(...) OVER (...)` form stays unchanged: wrapping the
   aggregate in `CAST(... AS BIGINT)` would move `OVER` off the aggregate.
   Rule 4 is the contract; the reference's separate analytic syntax is why the

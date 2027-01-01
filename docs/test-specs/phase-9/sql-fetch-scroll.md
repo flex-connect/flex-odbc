@@ -629,7 +629,7 @@ is golden (ADR decision 15).
 ### PENDING_REPLAY: permanent capture deviations
 
 The captured value is SQLSRV32's behavior, not flex's, so these stay pending
-after Phase 9 and are recorded in `docs/deferred.md`. These reasons stay valid
+after Phase 9 and are recorded in `docs/archive/deferred.md`. These reasons stay valid
 for a no-live sidecar (`supports_live_cursors` absent); ADR 0041 does not
 change the no-live expectation of these scenarios:
 
@@ -694,7 +694,7 @@ unchanged by ADR 0041):
 Their names are added to the expected replayable set in
 `test-harness/src/function_baseline_replay.rs`.
 
-## Deviations to record in `docs/deferred.md`
+## Deviations to record in `docs/archive/deferred.md`
 
 1. `get_cursor_attrs_defaults`: SQLSRV32's default
    `SQL_ATTR_CURSOR_SENSITIVITY` is 1; the reference says
@@ -729,14 +729,14 @@ Their names are added to the expected replayable set in
    `ROWVER`/`VALUES` substitute `LOCK` when 6 + 11 (unchanged from ADR 0010
    decision 13), else `READ_ONLY`. With `supports_live_cursors = 26` and
    6 + 11, `ROWVER`/`VALUES` are accepted natively. The deviation from the
-   reference's partner-first order remains open in `docs/deferred.md`; the
+   reference's partner-first order remains open in `docs/archive/deferred.md`; the
    no-live expected values above are unchanged.
 
 ## Coverage gaps (host-only, no capture)
 
 - `supports_static_cursor = false` (ADR 0010 decisions 1-2): no SQL Server
   capture can produce a sidecar that does not advertise static cursors.
-  Deferred host-only coverage in `docs/deferred.md`; do not invent a capture.
+  Deferred host-only coverage in `docs/archive/deferred.md`; do not invent a capture.
 - The bound `customer_id` read-back pins the first row of each rowset. For a
   rowset above 1 the capture helper records one column-wise buffer, so the
   remaining rows are asserted by `rowsFetched`/`rowStatus`, not by id.
@@ -1359,7 +1359,7 @@ Recorded deviations:
 ### Implementation follow-up (ADR 0041 section 10)
 
 This spec revision is the task's **fixture commit**; the ADR, the grill notes,
-and the `docs/deferred/` DEF resolution land in the task's implemented commit.
+and the `docs/archive/deferred/` DEF resolution land in the task's implemented commit.
 No behavior is implemented by this change. Implementation is separate queued
 work in four slices:
 
@@ -1391,10 +1391,10 @@ work in four slices:
    cursor sections, `docs/developer/odbc-support.md`,
    `docs/developer/conformance-matrix.md`, and the phase-9 permanent-deviation
    notes once the capability is implemented. Lanes cannot edit `.claude/`;
-   Slice 4 prepares operator-applied drafts under `docs/agent-changes/` for
+   Slice 4 prepares operator-applied drafts under `docs/archive/agent-changes/` for
    the wire rule (new capability bits and field shapes) and the ODBC behavior
    rule (cursor attributes, sensitivity matrix, `SQLGetInfo` values),
-   following `docs/agent-changes/bulk-operations-wire-rule.md`.
+   following `docs/archive/agent-changes/bulk-operations-wire-rule.md`.
 
 ---
 
@@ -1409,7 +1409,7 @@ SQLSRV32 has no scenario here, and the fixture is this spec only. Do not add a
 `function-baselines.json` entry for any scenario below. Every scenario is
 host-only, no capture.
 
-This section specifies the behavior behind the open `docs/deferred.md` entry
+This section specifies the behavior behind the open `docs/archive/deferred.md` entry
 "2026-12-07 — `SQL_ATTR_RETRIEVE_DATA = SQL_RD_OFF` is accepted but not
 honored".
 
@@ -1664,14 +1664,14 @@ whether bound-column data conversion/writes happen after positioning.
 
 ### Conflicts / pending
 
-- The open `docs/deferred.md` entry (2026-12-07) says "suppress bound-column
+- The open `docs/archive/deferred.md` entry (2026-12-07) says "suppress bound-column
   writes and `SQLGetData` read state for `SQL_RD_OFF`". The reference
   suppresses only `SQLFetch`/`SQLFetchScroll` data retrieval and is silent on
   `SQLGetData`, so this spec pins `SQLGetData` as still reading the positioned
   row. The architect should reconcile the deferred entry's wording when it is
   closed.
 - No capture deviation and no `PENDING_REPLAY` entry. If a future SQL Server
-  capture contradicts the reference, record it in `docs/deferred.md` and keep
+  capture contradicts the reference, record it in `docs/archive/deferred.md` and keep
   this spec's host expectation.
 
 ---
@@ -2036,7 +2036,7 @@ the flex mask values are pinned by the SDK test.
   with `-1`. This is not a deviation; the host follows the capture.
 - **Static mask non-CRC bits.** SQLSRV32's static attributes-2 mask is
   `0x1F81`; flex's is `0x1881`. This is the existing capability-gated
-  difference recorded in "Deviations to record in `docs/deferred.md`" item 6,
+  difference recorded in "Deviations to record in `docs/archive/deferred.md`" item 6,
   not a new deviation. The CRC bits agree (`CRC_EXACT` set, `CRC_APPROXIMATE`
   clear for static; both clear for forward-only).
 - **Non-statement handle is reference-only through the DM.** The Driver
@@ -2404,7 +2404,7 @@ clears `SQL_DESC_DATA_PTR` and unbinds the record (SQLSetDescField "Sequence of
 Setting Descriptor Fields" step 3) is not implemented by this slice. It is
 pre-existing generic descriptor behavior and applies to every ARD record, not
 just the bookmark; this task leaves it unchanged. The architect records it in
-`docs/deferred.md`.
+`docs/archive/deferred.md`.
 
 #### Host-only coverage
 
@@ -2820,7 +2820,7 @@ code pass.
   only for a column past the result set (and `HYC00` when the driver does not
   support bookmarks). SQLGetData and SQLExtendedFetch define `07009` for a
   column-0 binding with `SQL_UB_OFF`. Decision 12 uses `07009`; SQLSRV32
-  accepts the bind. Recorded in `docs/deferred.md`.
+  accepts the bind. Recorded in `docs/archive/deferred.md`.
 - **Wrong column-0 C target.** The SQLBindCol `07006` row is `(DM)`; decision
   12 returns `07006` at bind, while SQLSRV32 returns `HY003`. SQLGetData
   defines `HY003` for a non-bookmark target on column 0; SQLSRV32 returns
@@ -2884,7 +2884,7 @@ operationalizes the reference's cross-row diagnostic ordering, the per-row
 `SQL_DIAG_ROW_NUMBER` a fetch reports, and a fetch-scoped raise of the
 diagnostic record cap. It resolves
 `DEF-2026-12-07-per-row-diagnostic-ordering-beyond-01s01` (the archive entry
-becomes resolved and the item leaves `docs/deferred/open.md`).
+becomes resolved and the item leaves `docs/archive/deferred/open.md`).
 
 This is a **reference-derived, host-local** change: no protocol field, no
 `ScenarioDefinition`, no SQL Server capture, and no change to

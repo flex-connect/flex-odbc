@@ -1,21 +1,21 @@
 # Reserved token-response name `id_token` (Phase 0, tooling)
 
 Plan task: `refactor-s12-id-token-reserved`. Finding: accepted security finding
-S12 (low) in `docs/security/agreed-findings.md` ("Reserved-name check omits
+S12 (low) in `docs/audits/security/agreed-findings.md` ("Reserved-name check omits
 `id_token`, so a sidecar can map `access_token` to `id_token`").
 
 This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest is needed: this is a behavior-preserving
 refactor with no ODBC reference. There is no SQL Server scenario, no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline JSON, no
-`PENDING_REPLAY` work, and no `docs/deferred/open.md` change. Nothing under
+`PENDING_REPLAY` work, and no `docs/archive/deferred/open.md` change. Nothing under
 `tools/sqlserver-baseline/`, `test-data/expected/`, `sdk/` (by the tester),
 `proto/`, `samples/`, or `scripts/` changes from the tester. The tester changes
 only this spec and two existing validation matrices in
 `test-harness/tests/oauth_flows.rs` and `test-harness/tests/auth_wire.rs`; the
 coder implements the reserved-name fix in `sdk/src/oauth/config.rs`, extends
 its unit matrix, and updates the S12 status in
-`docs/security/agreed-findings.md` only.
+`docs/audits/security/agreed-findings.md` only.
 
 ## Scope
 
@@ -46,7 +46,7 @@ behavior change):
    behavior and `IM001` mapping.
 5. **Implementation surface.** `sdk/src/oauth/config.rs` (implementation and
    unit tests), plus the S12 status update in
-   `docs/security/agreed-findings.md`. No public API change is required, no
+   `docs/audits/security/agreed-findings.md`. No public API change is required, no
    new dependency, no wire/proto change, no ODBC behavior change.
 
 Out of scope:
@@ -56,7 +56,7 @@ Out of scope:
   the `IM001` classification.
 - No wire-protocol, sidecar, mock, baseline, capture, or conformance change.
 - No new dependency; no change to `Cargo.toml`/`Cargo.lock`.
-- No change to `docs/deferred/open.md` (no DEF entries).
+- No change to `docs/archive/deferred/open.md` (no DEF entries).
 - No `.claude/` writes.
 
 ## Target contract
@@ -143,7 +143,7 @@ helper name or diagnostic wording.
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred/open.md`.
+  deviation entry in `docs/archive/deferred/open.md`.
 - Behavior regression is frozen by the existing oauth config unit tests, the
   unchanged matrix cases, and the full suite in the acceptance commands, which
   must stay green.

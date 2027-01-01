@@ -722,7 +722,7 @@ token paths; no token copied into a longer-lived `String`). The prost
 ## Part 4a — OAuth token-buffer zeroization (DEF-2026-12-18-oauth-token-buffers)
 
 Closes `DEF-2026-12-18-oauth-token-buffers` (recorded in
-`docs/deferred/archive/2026-12.md` and `docs/deferred/open.md`; the architect
+`docs/archive/deferred/archive/2026-12.md` and `docs/archive/deferred/open.md`; the architect
 closes the deferred entry). Host-only security hardening: no SQL Server baseline
 scenarios and no capture; `test-data/expected/*`,
 `tools/sqlserver-baseline/`, `REQUIRED_SCENARIOS`, and the baseline JSON files
@@ -837,7 +837,7 @@ than that):
 `sdk/src/odbc/auth.rs` (test-support `DiscoveryTransport` constructor ripple),
 `sdk/src/odbc/auth/oauth_flow.rs` (`ConsentGrant.code` consumer and test
 constructor), `sdk/src/platform/winhttp.rs`. No wire, proto, or baseline
-change. `docs/deferred/open.md` and `docs/deferred/archive/2026-12.md` are
+change. `docs/archive/deferred/open.md` and `docs/archive/deferred/archive/2026-12.md` are
 architect-owned; the architect closes `DEF-2026-12-18-oauth-token-buffers`.
 
 ### Security-review checklist points
@@ -883,7 +883,7 @@ is not part of this task.
 ### Files the coder may touch
 
 `sdk/src/launcher.rs`, `sdk/src/error.rs` (and tests in those modules).
-`docs/deferred.md` is the architect's.
+`docs/archive/deferred.md` is the architect's.
 
 ### Security-review checklist points
 
@@ -1145,7 +1145,7 @@ an ADR decision, or the frozen contract above. `Match` is exact unless stated.
 
 ## Accepted limitations / deferrals
 
-The architect records these rows in `docs/deferred.md` and files them in the
+The architect records these rows in `docs/archive/deferred.md` and files them in the
 next approved batch.
 
 | # | Item | Status | Owner / note |
@@ -1154,7 +1154,7 @@ next approved batch.
 | 2 | Server principal is the fixed listener string; no mTLS peer identity | accepted | ADR 0007 §4a: deployments needing per-caller identity run one listener per principal. |
 | 3 | The session-lifetime `AsciiMetadataValue` cannot be zeroized | resolved | 2026-12-24 OOB fix: the header bytes are backed by a `Zeroizing<Vec<u8>>` owner via `Bytes::from_owner`, so they are wiped when the last clone drops; `set_sensitive(true)` stays set. |
 | 4 | `browse_connect` keeps `PWD`, `ApiKey`, `AccessToken` in `BrowseConnectRequest.in_connection_string` | resolved by this wire change (`DEF-2026-12-24-browse-connect-pwd-residual`) | `BrowseConnectRequest.auth = 3` and `wire_connection_string` drop all seven keys on browse; the architect removes the open deferred entry and tracking item. |
-| 5 | `.claude/rules/wire-protocol.md` still describes the raw connection string on `auth_config`/`connect` | open (operator draft ready) | Operator-owned file (the lane cannot write `.claude/`); the replacement text is in `docs/agent-changes/structured-auth-wire-rule.md` for the operator to apply. |
+| 5 | `.claude/rules/wire-protocol.md` still describes the raw connection string on `auth_config`/`connect` | open (operator draft ready) | Operator-owned file (the lane cannot write `.claude/`); the replacement text is in `docs/archive/agent-changes/structured-auth-wire-rule.md` for the operator to apply. |
 | 6 | End-to-end 30x no-resend over a real HTTPS listener | resolved (2026-12-24, real-tls-307-no-resend-tier) | Landed `winhttp_does_not_follow_a_307` in `sdk/src/platform/winhttp.rs` (ignored by default, gate `FLEX_ODBC_REAL_TLS=1`): mints a test CA with `rcgen`, installs it in `Cert:\LocalMachine\Root`, serves a real loopback HTTPS listener answering 307, and asserts one request and one body sentinel; the GH-runner-only `TLS 307 tests` step in the `Unit tests` job runs it with an `if: always()` CA-cleanup step. The default gate still proves the status mapping and the option setting at the seam. The oauth-flows real-TLS/proxy cases remain a separate deferred follow-up. |
 
 ## Conflicts / pending

@@ -147,7 +147,7 @@ harness, and script files.
 ### Slice 1 — freeze the contract (this commit)
 
 Docs only: this spec; ADR 0007 decisions 6 and 7 and status; ADR 0002 §2/§7
-amendment notes; a `docs/deferred.md` entry recording the split. No code. The
+amendment notes; a `docs/archive/deferred.md` entry recording the split. No code. The
 D3 gate is unchanged and green.
 
 Acceptance: the timeout table above is normative, and the registry grammar is
@@ -222,8 +222,8 @@ cross-implementation tiers pass over gRPC only.
 
 ### Slice 5 — current-facing documentation
 
-Update `BUILD.md`, `DEVELOPMENT.md`, `README.md`, `docs/grpc-deployment.md`,
-`docs/odbc-support.md`, `docs/roadmap.md`, `docs/deferred.md`, ADR 0002/0007
+Update `BUILD.md`, `DEVELOPMENT.md`, `README.md`, `docs/developer/grpc-deployment.md`,
+`docs/developer/odbc-support.md`, `docs/archive/roadmap.md`, `docs/archive/deferred.md`, ADR 0002/0007
 status, `test-harness/README.md`, and the three sample READMEs to describe the
 gRPC-only driver. Remove every `TransportType`, `SidecarCommand`,
 `IpcTimeoutMs`, pipe, Job Object, and frame-vector reference. The sidecar

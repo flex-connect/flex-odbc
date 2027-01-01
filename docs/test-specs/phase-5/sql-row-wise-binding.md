@@ -804,12 +804,12 @@ Focus the arithmetic on a small helper (for example on the ARD header or a
   by this fixture; `.claude/rules/odbc-behavior.md`'s `SQLBindCol` and
   `SQLSetStmtAttr` paragraphs still say row-wise/offsets are deferred and
   need the architect/coder wording update outside this fixture.
-- `docs/deferred.md` entries "SQLBindCol before execute and the ARD field API
+- `docs/archive/deferred.md` entries "SQLBindCol before execute and the ARD field API
   are not captured" and "Row-wise and array binding are not captured" describe
   row-wise/offset as unresolved; the architect should mark the row-wise part
   resolved (reference-derived) and keep array binding, rows-fetched/status
   pointers, APD offsets, and explicit descriptor assignment open.
-- `docs/roadmap.md` Phase 5 ledger's deferred list still says
+- `docs/archive/roadmap.md` Phase 5 ledger's deferred list still says
   "row-wise/array binding"; the architect should narrow it to array binding.
 
 ## Classification
@@ -871,7 +871,7 @@ deviation from a capture; the reference is the only oracle.
    shared-header cross-check is an internal unit test, not an ABI test, because
    `SQL_ATTR_APP_ROW_DESC` stays `HYC00`; it uses legal values only.
 5. **No capture.** The queue record mandates reference-derived behavior, so
-   `docs/deferred.md`'s request for a SQL Server capture of row-wise/array
+   `docs/archive/deferred.md`'s request for a SQL Server capture of row-wise/array
    behavior is superseded for the row-wise/offset slice; array binding and the
    row-status/rows-fetched pointers stay deferred.
 

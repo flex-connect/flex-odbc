@@ -899,7 +899,7 @@ host-local ARD state), so no mock reply is needed for the new steps.
 
 - **Out-of-range bind** (including the pre-execute fetch form) and the
   **bound-column SQLGetData** are resolved by the architect decisions above and
-  recorded in `docs/deferred.md`; no further action is needed before
+  recorded in `docs/archive/deferred.md`; no further action is needed before
   implementation.
 - **Deferred C targets.** The five captured targets bind successfully but
   their conversions are not implemented; capture the fetch conversions when
@@ -922,9 +922,9 @@ host-local ARD state), so no mock reply is needed for the new steps.
   capture's fetch step matches only `return`, so there is no capture
   contradiction and no baseline change; the scenario is left as captured.
 - **Deferred entry resolved.** `DEF-2026-12-17-sqlbindcol-cannot-keep-an-indicator-only`
-  in `docs/deferred/open.md` is resolved by this task; the implementation
+  in `docs/archive/deferred/open.md` is resolved by this task; the implementation
   commit should close it (and the phase-10 note in
   `docs/test-specs/phase-10/type-binding-conformance.md`).
 - **Deferred entry resolved.** `DEF-2026-12-19-null-data-writes-the-separate-length-buffer`
-  in `docs/deferred/open.md` is resolved by this task (D4 separate fix PR); the
+  in `docs/archive/deferred/open.md` is resolved by this task (D4 separate fix PR); the
   implementation commit should close it.

@@ -320,7 +320,7 @@ no SQLSTATE.
 - No capture conflict and no reference ambiguity: no SQL Server capture is
   involved, the reference leaves the transformation to the driver, and
   ADR 0017 §2/§3 is the sole normative source for the catalog text. No
-  `docs/deferred.md` entry is needed.
+  `docs/archive/deferred.md` entry is needed.
 - The capability bit was removed by `0-drop-normalized-capability`
   (ADR 0017 §7 stage 2): the starter sets no `supports_normalized_sql` field and
   field 12 is reserved.
@@ -544,7 +544,7 @@ non-zero and is not acceptance (C1).
   and Java obligation. This follows §1 (the SDK obligation is tested against
   the mock) and §8's "no longer implies that every sample implements every
   function". No baseline, `PENDING_REPLAY`, or attribution change is made.
-  The architect records the ADR wording follow-up in `docs/deferred.md`.
+  The architect records the ADR wording follow-up in `docs/archive/deferred.md`.
 - The task record's `notes` line still names a `--replay` acceptance; it is
   superseded by this decision.
 

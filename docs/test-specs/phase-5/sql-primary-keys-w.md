@@ -664,7 +664,7 @@ through the architect.
   `diag_rec_iteration` are unchanged.
 - The Power BI Import fixture's `SQLPrimaryKeysW` probe is recorded in that
   fixture's `knownMissingFunctions`, not as a data-session replay step
-  (`docs/deferred.md`, 2026-12-02), so it does not enter the flex/portable set
+  (`docs/archive/deferred.md`, 2026-12-02), so it does not enter the flex/portable set
   with this change.
 - Assertions: direct `assert_eq!` in the ABI test for the return code, the
   `SQLNumResultCols`/`SQLDescribeCol`/`SQLFetch`/`SQLGetData`/`SQLRowCount`
@@ -686,7 +686,7 @@ brief.
   `PrimaryKeysFn`, line 255) and `primary_keys_w_through_the_dll`.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.
-- `docs/conformance-matrix.md`: title "the 55 exports" -> "the 56 exports"
+- `docs/developer/conformance-matrix.md`: title "the 55 exports" -> "the 56 exports"
   (line 1); add a `SQLPrimaryKeysW` row after `SQLPrimaryKeys` (line 64) with
   UTF-16LE filters, `SQLWCHAR`-counted `NameLength1..3`, all three names as
   literal values (never patterns), a null `TableName` as `HY009` and a null
@@ -705,7 +705,7 @@ brief.
   counts (225 passed, 3 pending, 0 failed) are unchanged.
 - `DEVELOPMENT.md`: "the 55 exports" -> 56 (line 202); the ABI test row `34`
   -> `35` (line 171).
-- `docs/roadmap.md`: Phase 5 ledger line (line 728) — add `SQLPrimaryKeysW` to
+- `docs/archive/roadmap.md`: Phase 5 ledger line (line 728) — add `SQLPrimaryKeysW` to
   the landed wide list and remove it from the remaining W-list; keep the
   remaining wide entrypoints listed.
 - `sdk/src/odbc/ffi/mod.rs`: add `SQLPrimaryKeysW` to the `statement` re-export
@@ -769,7 +769,7 @@ brief.
   unit counts; the UTF-16 decode itself is covered by
   `strings.rs::wide_non_ascii_round_trips`.
 - **A malformed but successful catalog reply is still `HY000`-deferred**
-  (`docs/deferred.md`, 2026-12-03, open). There is no mock mode for it; the
+  (`docs/archive/deferred.md`, 2026-12-03, open). There is no mock mode for it; the
   wide form inherits the ANSI gap and is not tested for it here.
 - **The `HY090` "maximum length exceeded" row is unreachable** through
   `SQLSMALLINT` lengths (resolved decision 2) and is not tested.

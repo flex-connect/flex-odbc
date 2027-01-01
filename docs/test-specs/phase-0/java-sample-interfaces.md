@@ -22,7 +22,7 @@ changes. Nothing under `tools/sqlserver-baseline/`, `test-data/expected/`,
   profile: metadata stays catalog-owned, no `java.sql` types),
   `docs/adr/0015-sample-implementations-and-conformance-tiers.md`.
 - Supporting decision: ADR 0018 §2 (type rules) and §7 (phasing), and
-  `docs/deferred.md` "2026-12-13 — Java epic" (the interface slice follows the
+  `docs/archive/deferred.md` "2026-12-13 — Java epic" (the interface slice follows the
   seam slice).
 - The Microsoft ODBC reference is not fetched for this task because ADR 0018
   owns the behavior; the reference has no rule about a sample's internal Java
@@ -256,7 +256,7 @@ commands pass.
 - `InfoValue` settles the sample-owned `SQLGetInfo` result type ADR 0018 §5
   leaves to this slice; the seam never exposes the proto `GetInfoResponse`.
 - No SQL Server capture and no ODBC reference ambiguity are involved; ADR 0018
-  and ADR 0015 §2 are the normative sources. No `docs/deferred.md` entry is
+  and ADR 0015 §2 are the normative sources. No `docs/archive/deferred.md` entry is
   added.
 - `java.sql` stays out of the seam and `SidecarBackend`; JDBC remains confined
   to the later H2 backend.

@@ -13,7 +13,7 @@ and no SQL Server oracle. This spec adds no `ScenarioDefinition`, no
 `tools/sqlserver-baseline` stays untouched.
 
 Normative sources, in order: ADR 0005 §3–§5 and §8, the phase-2 deliverables in
-`docs/setup-dialog-plan.md`, the frozen dialog fixture
+`docs/archive/setup-dialog-plan.md`, the frozen dialog fixture
 `docs/test-specs/phase-6/setup-configdsn-dialog.md` §A/§B (which pins the
 mapping except for the Int style superseded below), and the Win32
 control-style references for the concrete control styles. This spec freezes the
@@ -23,7 +23,7 @@ mode, confirmation, or provider contract.
 ## Reference
 
 - `docs/adr/0005-dsn-setup-dialog.md` (local) §3, §4, §5, §8, Security
-- `docs/setup-dialog-plan.md` (local) Phase 2 deliverables
+- `docs/archive/setup-dialog-plan.md` (local) Phase 2 deliverables
 - `docs/test-specs/phase-6/setup-configdsn-dialog.md` (local, frozen) §A.2, §B
 - https://learn.microsoft.com/en-us/windows/win32/controls/edit-control-styles
 - https://learn.microsoft.com/en-us/windows/win32/controls/button-styles
@@ -68,7 +68,7 @@ Verbatim from ADR 0005 Security:
 > - No secret persistence. `PWD` and `secret` properties are not written to the
 >   registry.
 
-Verbatim from `docs/setup-dialog-plan.md` Phase 2 deliverables:
+Verbatim from `docs/archive/setup-dialog-plan.md` Phase 2 deliverables:
 
 > - Generic Win32 dialog: tabs by group, scrolling, validation, masked secrets.
 
@@ -379,7 +379,7 @@ of that name would persist a second, conflicting description under the DSN key.
   (including a negative below a negative `min`) is `OutOfBounds`. No `EN_CHANGE`
   handler or edit subclass is added; submit-time validation is shared with the
   headless engine and is unit-testable without a window. The matching
-  `docs/deferred.md` entry (2026-12-07, `ES_NUMBER` ...) is closed by this
+  `docs/archive/deferred.md` entry (2026-12-07, `ES_NUMBER` ...) is closed by this
   change, which landed in PR #345 (commit `124159e`).
 - **Resolved decision: secret enum.** `secret: true` on an `enum` property is
   now rejected at schema validation with `SchemaError::SecretNotAllowed`,
@@ -389,7 +389,7 @@ of that name would persist a second, conflicting description under the DSN key.
   control (a `CBS_DROPDOWNLIST` cannot mask its selection), and the value is a
   choice from a declared closed list, not free text. The schema is
   flex-odbc-specific, so the ODBC reference is silent and this decision is
-  local (ADR 0005 §3). The matching `docs/deferred.md` entry (2026-12-07, "A
+  local (ADR 0005 §3). The matching `docs/archive/deferred.md` entry (2026-12-07, "A
   schema-valid secret enum renders as an unmasked dropdown" — open) is closed by
   this change; the architect closes that entry.
 
@@ -413,7 +413,7 @@ of that name would persist a second, conflicting description under the DSN key.
 - Align the `control_kind` doc comment in `sdk/src/setup/dialog.rs` (it
   currently says "Schema validation already rejects `secret` on Int and Bool")
   to name Int, Bool, and Enum, and update the declarative-schema note in
-  `docs/setup-dialog-plan.md` (the Phase 1 `schema.rs` deliverable) to record
+  `docs/archive/setup-dialog-plan.md` (the Phase 1 `schema.rs` deliverable) to record
   that `secret` is rejected for Int, Bool, and Enum.
 - Numeric validation tests: an in-range negative is accepted; a pasted non-digit
   is `InvalidType`; a negative below a negative `min` is `OutOfBounds`;

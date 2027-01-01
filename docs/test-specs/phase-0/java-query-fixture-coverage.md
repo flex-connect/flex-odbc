@@ -14,7 +14,7 @@ This is sample-internal, behind the sample seam. No ODBC entrypoint, wire
 message, or SQLSTATE surface changes. Nothing under `tools/sqlserver-baseline/`,
 `test-data/expected/`, `sdk/`, `proto/`, or `test-harness/` changes; no
 `ScenarioDefinition`, `REQUIRED_SCENARIOS`, or `PENDING_REPLAY` entry is added.
-The `docs/deferred.md` entries record the pinned CI bar (see "Acceptance
+The `docs/archive/deferred.md` entries record the pinned CI bar (see "Acceptance
 commands") and the H2-only CSV gap.
 
 ## Reference
@@ -186,7 +186,7 @@ select '<literal of exactly 300 lowercase chars = "abcdefghij" repeated 30 times
   enters the golden replay set or `PENDING_REPLAY`.
 - `REQUIRED_SCENARIOS` entries added or removed: none.
 - `PENDING_REPLAY` entries added or removed: none. The architect records the
-  pinned CI bar in `docs/deferred.md`; the fixture itself adds no deferral.
+  pinned CI bar in `docs/archive/deferred.md`; the fixture itself adds no deferral.
 - Mock/harness/sdk/proto/test-data changes: none. The mock `GOLDEN_CASES`
   mirror and `golden_queries_against_the_mock` already cover all ten cases
   from `query-fixture-portable-sql`; this slice does not reopen them.

@@ -11,14 +11,14 @@ Methods are named after the ODBC entrypoint without the `SQL` prefix
 `decode_driver_ansi`, `decode_driver_wide`).
 
 Findings covered: G5-3, G5-4, G5-13, G5-14, G5-19, G5-20, G5-22, G5-24, G5-25,
-G5-26, G5-28, and the dialog path of G5-2 (`docs/ffi/agreed-findings.md`).
+G5-26, G5-28, and the dialog path of G5-2 (`docs/audits/ffi/agreed-findings.md`).
 
 ## Reference
 
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetpos-function?view=sql-server-ver17
 - ADR 0020 `docs/adr/0020-config-driver.md` (decision 1 and Context)
 - ADR 0005 `docs/adr/0005-dsn-setup-dialog.md` (decision 13)
-- `docs/ffi/agreed-findings.md` (findings and ledger line 76)
+- `docs/audits/ffi/agreed-findings.md` (findings and ledger line 76)
 - Win32 API documentation for `GWLP_USERDATA`, `RegisterClassW`,
   `UnregisterClassW`, `GetModuleHandleExW`, `GetMessageW`, `PostQuitMessage`,
   and `CreateWindowExW`.
@@ -77,7 +77,7 @@ Applicable argument rules (verbatim):
 ### `SQLSETPOSIROW` width (Windows SDK evidence)
 
 The Syntax block above declares `RowNumber` as `SQLSETPOSIROW`.
-`docs/ffi/agreed-findings.md` ledger line 76 records the Windows SDK
+`docs/audits/ffi/agreed-findings.md` ledger line 76 records the Windows SDK
 verification: "`sqlext.h` uses `SQLSETPOSIROW` = `SQLULEN` (`UINT64` on
 `_WIN64`)". In the Windows SDK, `sqlext.h` declares
 `typedef SQLULEN SQLSETPOSIROW;` and `sqltypes.h` declares `SQLULEN` as
@@ -114,7 +114,7 @@ exported. The driver's export surface is
 - ADR 0005 decision 13: the Win32 adapters live beside the setup engine in
   `sdk/src/setup_engine/dialog.rs`, `setup/src/confirm.rs`, and
   `setup/src/installer.rs`.
-- `docs/ffi/agreed-findings.md`: G5-3, G5-4, G5-13, G5-14, G5-19, G5-20,
+- `docs/audits/ffi/agreed-findings.md`: G5-3, G5-4, G5-13, G5-14, G5-19, G5-20,
   G5-22, G5-24, G5-25, G5-26, G5-28, and the dialog path of G5-2; ledger line
   76 (`SQLSETPOSIROW` = `SQLULEN` = `UINT64` on `_WIN64`); the suggested
   implementation order (G5-22 + 3 + 4 + 13; G5-20 + 25 + 19; G5-28 + 24 + 14).
@@ -515,7 +515,7 @@ reset guard).
 
 ## Docs updates
 
-- `docs/ffi/agreed-findings.md`: mark G5-3, G5-4, G5-13, G5-14, G5-19, G5-20,
+- `docs/audits/ffi/agreed-findings.md`: mark G5-3, G5-4, G5-13, G5-14, G5-19, G5-20,
   G5-22, G5-24, G5-25, G5-26, G5-28 and the dialog path of G5-2 as covered by
   `10-ffi-abi-safety`; update the queue mapping so no dialog/ABI finding remains
   listed as open for this task. Record that `SQLSETPOSIROW` is `SQLULEN`
@@ -577,7 +577,7 @@ reset guard).
   response expresses these. No baseline scenario or query case is added.
 - `docs/test-specs/phase-9/sqlsetpos.md` line 241 says `SQLSETPOSIROW` is
   `SQLUSMALLINT`. The Windows SDK (`sqlext.h`/`sqltypes.h`, recorded in
-  `docs/ffi/agreed-findings.md` ledger line 76) and the SQLSetPos reference
+  `docs/audits/ffi/agreed-findings.md` ledger line 76) and the SQLSetPos reference
   Syntax block say `SQLSETPOSIROW` is `SQLULEN` (`UINT64` on `_WIN64`). This
   spec supersedes the parenthetical; the phase-9 behavior and SQLSTATEs are
   unchanged.

@@ -21,7 +21,7 @@ reference and the ADR; no capture or `REQUIRED_SCENARIOS` change.
 Normative sources, in order: the ConfigDSN, SQLValidDSN, SQLGetConfigMode, and
 SQLInstallerError/SQLPostInstallerError reference pages (below), ADR 0005
 (`docs/adr/0005-dsn-setup-dialog.md`) §§1, 4, 5, 8, 9, 10, 11, and
-`docs/setup-dialog-plan.md` phase 2. Where this spec fixes a detail the ADR
+`docs/archive/setup-dialog-plan.md` phase 2. Where this spec fixes a detail the ADR
 leaves open, this spec is the frozen fixture for the slice.
 
 ## Reference
@@ -214,7 +214,7 @@ Verbatim from ADR 0005 §11, testability bullets.
 > - `scripts/test.ps1` stays hermetic and DM-free; the DM/`odbcad32` smoke is an
 >   opt-in tier.
 
-Verbatim from `docs/setup-dialog-plan.md`, phase 2 deliverables.
+Verbatim from `docs/archive/setup-dialog-plan.md`, phase 2 deliverables.
 
 > - New workspace member `setup/` (cdylib) exporting `ConfigDSN` and
 >   `ConfigDSNW`; a setup ABI test loads both.
@@ -502,7 +502,7 @@ registry grammar, the backslash to keys). Other attribute values are
 schema-typed: commas and semicolons in values (for example a `Server=host,port`
 value) are not rejected. The ConfigDSN page's "should not contain" sentence is
 advisory for values; SQLValidDSN is the normative name rule. Record this
-reading in `docs/deferred.md` if a reviewer disputes it; do not silently widen
+reading in `docs/archive/deferred.md` if a reviewer disputes it; do not silently widen
 the name rule to values.
 
 ### D. Request path and error precedence
@@ -758,7 +758,7 @@ notes gain the setup DLL command, the test-tier table gains
 `setup_config_dsn.rs` and the ABI setup test, and the unit-test counts gain the
 setup crate's per-file counts. Update `BUILD.md` with
 `cargo build --release -p flex-odbc-setup` and the staged DLL beside
-`flex_odbc.dll`. Record in `docs/deferred.md`: the SQLValidDSN character item
+`flex_odbc.dll`. Record in `docs/archive/deferred.md`: the SQLValidDSN character item
 is resolved by this slice; the non-null-`HWND` dialog remains
 `6-setup-configdsn-dialog`; and the `.claude/rules` staleness item remains.
 Never hand-edit a baseline.

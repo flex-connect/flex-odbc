@@ -183,7 +183,7 @@ counts**, not bytes. A non-BMP character encoded as a surrogate pair is two
 `SQLWCHAR`s and counts as two. This is the entrypoint convention; it is distinct
 from `SQL_C_WCHAR` **target buffers** (`SQLGetData`/`SQLBindCol`), whose
 `BufferLength` and indicator stay byte-counted per the earlier architect
-decision in `docs/deferred.md`.
+decision in `docs/archive/deferred.md`.
 
 ### Comments (applicable)
 
@@ -547,7 +547,7 @@ The existing `wide_*` tests remain for the other input strings, which keep
   symbol. Add `PrepareWFn` and `prepare_w_through_the_dll`.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.
-- `docs/conformance-matrix.md`: title "the 39 exports" -> "the 40 exports"
+- `docs/developer/conformance-matrix.md`: title "the 39 exports" -> "the 40 exports"
   (line 1); add a `SQLPrepareW` row beside `SQLExecDirectW` (line 36):
   UTF-16LE `StatementText`, `SQLWCHAR`-counted `TextLength`, null text `HY009`
   (checked before the length), bad length `HY090`, an open cursor `24000` before
@@ -562,7 +562,7 @@ The existing `wide_*` tests remain for the other input strings, which keep
   wide entrypoints remain".
 - `DEVELOPMENT.md`: "the 39 exports" -> 40 (line 175); the ABI row's test count
   `22` -> `23` (line 144). Unit-test counts do not change (no new unit tests).
-- `docs/roadmap.md`: the Phase 5 ledger line (line 713) gains the wide
+- `docs/archive/roadmap.md`: the Phase 5 ledger line (line 713) gains the wide
   `SQLPrepareW` beside `SQLDriverConnectW`, `SQLConnectW`, and `SQLExecDirectW`.
 - `sdk/src/odbc/ffi/mod.rs`: add `SQLPrepareW` to the `statement` re-export list
   (lines 32-37; `SQLPrepare` is already there).
@@ -583,7 +583,7 @@ The existing `wide_*` tests remain for the other input strings, which keep
    The Unicode Function Arguments page lists `SQLPrepare` and defines
    count-of-characters as WCHAR for Unicode functions; the page's explicit
    `SQLExecDirectW` example is the same convention. This is not the
-   `SQL_C_WCHAR` target-buffer byte convention in `docs/deferred.md`.
+   `SQL_C_WCHAR` target-buffer byte convention in `docs/archive/deferred.md`.
 2. **Null text: `HY009`, checked first.** A null `StatementText` is `HY009`
    regardless of `TextLength`; the entrypoint's null check precedes the length
    check and the shared reader. The reference marks it (DM), but the landed ANSI

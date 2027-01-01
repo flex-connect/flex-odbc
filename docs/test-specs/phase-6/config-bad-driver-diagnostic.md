@@ -406,7 +406,7 @@ This is a coverage gap, not a reference/capture conflict.
   note "Confirm whether the DM or only a direct caller observes the record" is
   answered here as: only the direct caller is tested.
 - **DSN-level `ODBC.INI` overrides.** Still deferred for the reason in
-  `docs/odbcinst-config-plan.md`; this change only moves where an existing
+  `docs/archive/odbcinst-config-plan.md`; this change only moves where an existing
   config failure is reported.
 - **Setup/installer DLL registration.** Unchanged and out of scope.
 - **Successful-path behavior.** No byte changes; the existing success tests are
@@ -691,7 +691,7 @@ For each case the harness must:
 
 The exact wording of the summary and `PASS` lines is the coder's; the fields
 above are required so `scripts/test-dm.ps1` can apply its `-RequireRun`
-`PASS`/`SKIP` policy and the observation can be copied to `docs/deferred.md`.
+`PASS`/`SKIP` policy and the observation can be copied to `docs/archive/deferred.md`.
 
 ### Surfaces the coder changes
 
@@ -718,7 +718,7 @@ above are required so `scripts/test-dm.ps1` can apply its `-RequireRun`
   `scripts/test.ps1` stays hermetic and
   DM-free. Running the observations by default keeps the
   `dm-tier` gate green without a workflow edit.
-- `docs/deferred.md`: update the existing 2026-12-06 "The DM path for a
+- `docs/archive/deferred.md`: update the existing 2026-12-06 "The DM path for a
   config-failure diagnostic is untested" entry (do not add a duplicate) with
   the observed chains: date, command, shape, entrypoint, each record's
   state/native/message, classification, and teardown result. State that the
@@ -751,7 +751,7 @@ above are required so `scripts/test-dm.ps1` can apply its `-RequireRun`
   entrypoints, so the observation accepts either and records it.
 - If the observed DM chain contradicts the frozen direct-FFI contract (for
   example the DM never surfaces the host record, or connect unexpectedly
-  succeeds), record the deviation in `docs/deferred.md`; do not change the
+  succeeds), record the deviation in `docs/archive/deferred.md`; do not change the
   direct-FFI `IM002`/`IM001` states to match an unverified substitution. The
   architect decides any follow-up.
 
@@ -763,7 +763,7 @@ registry execution require approval), so no chain is recorded here yet. The
 CI `ABI tests` job runs
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` on every
 code-bearing pull request (the `dm-tier` gate depends on that job) and prints
-the four chains; copy them into the 2026-12-06 `docs/deferred.md` entry when
+the four chains; copy them into the 2026-12-06 `docs/archive/deferred.md` entry when
 the job log is available. The chain and its pass-through vs
 dm-substituted classification are recorded output, not a frozen expectation.
 
@@ -782,5 +782,5 @@ authoritative confirming run is the most recent code-bearing `ABI tests` job:
 PR #435,
 https://github.com/flex-connect/flex-odbc/actions/runs/48861140547/job/150255099671,
 which ran `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` on
-`windows-latest`. The 2026-12-06 `docs/deferred.md` entry carries the run link
+`windows-latest`. The 2026-12-06 `docs/archive/deferred.md` entry carries the run link
 and stays open until the four chains are copied from the job log.

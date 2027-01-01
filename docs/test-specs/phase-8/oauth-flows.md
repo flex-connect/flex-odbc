@@ -467,7 +467,7 @@ The default gate's mock OIDC server is the in-process `ScriptedTransport` in
 **Real TLS and real proxy tier (GH-runner only).** The default gate stays
 hermetic and uses `ScriptedTransport`; it never installs a trust root and never
 opens a real TLS connection. A real transport test runs only on a GH runner
-that provisions a test CA (per `docs/deferred.md`): the runner generates the
+that provisions a test CA (per `docs/archive/deferred.md`): the runner generates the
 CA, installs it in the machine Root store for the duration of the test, serves
 discovery and token endpoints from a real HTTPS listener, and runs a local
 CONNECT proxy. The cases assert the listener validates through the system
@@ -838,7 +838,7 @@ the mock sidecar and mock OIDC server:
   expressible through `WINHTTP_OPTION_PROXY` and the
   `WINHTTP_ACCESS_TYPE_*` session types.
 - **Real TLS needs a provisioned test CA.** The default gate is hermetic and
-  installs no trust root (see `docs/deferred.md`). The WinHTTP 307 no-resend
+  installs no trust root (see `docs/archive/deferred.md`). The WinHTTP 307 no-resend
   real-TLS tier landed under task `real-tls-307-no-resend-tier`
   (`winhttp_does_not_follow_a_307` in `docs/test-specs/phase-10/secrets-auth.md`,
   gate `FLEX_ODBC_REAL_TLS=1`, ignored in the default gate). The OAuth-flow

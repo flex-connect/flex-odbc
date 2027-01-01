@@ -123,14 +123,14 @@ deferred prose is **removed**, not annotated as "still deferred".
 - `docs/adr/0007-grpc-transport.md` §3 — remove the backstop sentence at
   `:235-237`; keep the preceding "cancel unblocks `recv`" contract and the
   session-death list.
-- `docs/deferred.md` — delete the "ADR 0008 §6 `ABORT_GRACE` backstop is open"
+- `docs/archive/deferred.md` — delete the "ADR 0008 §6 `ABORT_GRACE` backstop is open"
   entry (`:3180-3185`) and remove it from the Phase 7 gRPC remaining-work list.
-- `docs/grpc-deployment.md` — replace the `ABORT_GRACE` bullet at `:248-251`
+- `docs/developer/grpc-deployment.md` — replace the `ABORT_GRACE` bullet at `:248-251`
   with the deterministic `recv`-return statement.
-- `docs/architecture/doc-code-audit.md` — change the ADR 0008 decision-6 row
+- `docs/audits/architecture/doc-code-audit.md` — change the ADR 0008 decision-6 row
   (`:150`) from "deferred (documented)" to the retired/no-code-required verdict
   with current evidence, and update the summary row (`:34`).
-- `docs/roadmap.md` — remove `ABORT_GRACE` from the remaining-work lists at
+- `docs/archive/roadmap.md` — remove `ABORT_GRACE` from the remaining-work lists at
   `:484`, `:495`, and the Phase 7 deferred ledger at `:783`.
 
 Residual references to reconcile for the same consistency rule (the architect
@@ -143,7 +143,7 @@ After the change, `grep` for `ABORT_GRACE` across `docs/` must return only
 genuine historical records that are not normative requirements (for example the
 rejected `ipc.abort.grace.ms` alternative in ADR 0008 "Alternatives
 considered"). No normative text may require a five-second watchdog or a
-channel-teardown backstop. The ADRs, the deployment guide, `docs/deferred.md`,
+channel-teardown backstop. The ADRs, the deployment guide, `docs/archive/deferred.md`,
 the architecture audit, and the roadmap must agree that v1 relies on the
 `IpcError::Aborted` sentinel and that the branch is retired.
 

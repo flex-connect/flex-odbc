@@ -313,14 +313,14 @@ not move; 12 is the new tri-state nullability coverage.
   The mapping therefore uses REAL 24 and FLOAT/DOUBLE 53 bits, consistent with
   the capture; display size stays host-derived (REAL 14, FLOAT/DOUBLE 24).
   The mapping and expectations are unchanged.
-- The 2026-12-14 `docs/deferred.md` entry "Java arbitrary-SQL metadata is
+- The 2026-12-14 `docs/archive/deferred.md` entry "Java arbitrary-SQL metadata is
   JDBC-shaped — partially resolved (display-size shaping open)" is closed by
   this display-size task. The architect updates that entry at the
-  implementation commit; this spec leaves `docs/deferred.md` untouched.
+  implementation commit; this spec leaves `docs/archive/deferred.md` untouched.
 - SQL Server's `describe_col_time` capture reports `SQL_SS_TIME2` (-154), a
   driver-specific native type with no ANSI/ODBC spelling; the reference
   defines `SQL_TYPE_TIME` (92) and the sample emits 92. Already recorded in
-  `docs/deferred.md` (2026-12-15, capture deviation); no new entry.
+  `docs/archive/deferred.md` (2026-12-15, capture deviation); no new entry.
 - H2 `TINYINT` is signed; ODBC `SQL_TINYINT` (-6) is signed (`-128..=127`) or
   unsigned (`0..=255`) per the reference. Phase 10 `java-signed-tinyint`
   (`docs/test-specs/phase-10/java-signed-tinyint.md`) widens the host cell and
@@ -328,7 +328,7 @@ not move; 12 is the new tri-state nullability coverage.
   `SQL_TINYINT` (-6), size 3, decimal digits 0; scenarios 1 and 6 expect the
   `-6/3/0` shape. The deferred entry
   `DEF-2026-12-15-java-h2-signed-tinyint-keeps-the-sql-sma` is resolved by
-  that task; the architect updates `docs/deferred/`.
+  that task; the architect updates `docs/archive/deferred/`.
 - H2 has no wide character type, so the fallback cannot produce -8/-9/-10;
   the catalog still reports -9 for recognised fixture queries.
 - Display size is host-derived and not asserted. `datetime_length` gives

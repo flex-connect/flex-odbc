@@ -3,7 +3,7 @@
 Plan task: `longvarchar-200kb-fixture` (original case), revised by the
 `fix/longvarchar-fixture-table` follow-up. Resolves the fixture gap recorded as
 `DEF-2026-12-16-no-200-kb-longvarchar-query-case-for-the` in
-`docs/deferred/open.md` (`docs/deferred/archive/2026-12.md` lines 926-942):
+`docs/archive/deferred/open.md` (`docs/archive/deferred/archive/2026-12.md` lines 926-942):
 the Part 2 wire-evolution cross-impl row asks that the three samples run the
 query tier with a long `LONGVARCHAR` case, but no such `test-data/expected`
 query case existed.
@@ -92,7 +92,7 @@ columnSize 0. The `text` column therefore supplies the captured
 `SQL_LONGVARCHAR` metadata, while the query text stays portable ANSI. The
 capture deviation (SQL Server `text` reports `SQL_LONGVARCHAR`; the
 SQL-standard spelling has no `SQL_LONGVARCHAR` form) is recorded in
-`docs/deferred/open.md` as
+`docs/archive/deferred/open.md` as
 `DEF-2026-12-21-longvarchar-200kb-capture-uses-text-type`; the ODBC reference
 does not pin a driver-defined column size, so the capture is the oracle for
 the column metadata.
@@ -221,7 +221,7 @@ equals the mock case SQL byte for byte.
   truncates and `varchar(max)` reports `SQL_VARCHAR` 12 with size 0, so the
   fixture table uses a `text` column for the captured `SQL_LONGVARCHAR` (-1,
   2147483647, nullable true); the query text is portable ANSI. Recorded in
-  `docs/deferred/open.md` as
+  `docs/archive/deferred/open.md` as
   `DEF-2026-12-21-longvarchar-200kb-capture-uses-text-type`.
 - Trino metadata: Trino has no `LONGVARCHAR` type and maps unbounded `varchar`
   to `SQL_VARCHAR` (12), so the captured `-1` / `2147483647` metadata still

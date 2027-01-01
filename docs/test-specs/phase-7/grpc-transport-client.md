@@ -5,7 +5,7 @@ Frozen contract for the coder; the architect owns this file.
 
 There is no ODBC entrypoint and no SQL Server capture. The normative sources
 are ADR 0007 §2, §3, and §5, the runtime spike's transport constraints, and
-`docs/architecture/grpc-runtime-spike.md`. No `function-baselines.json` /
+`docs/archive/grpc-runtime-spike.md`. No `function-baselines.json` /
 `query-baselines.json` change, no `REQUIRED_SCENARIOS` change, no export-table
 change. The oracle is the host unit tests listed below.
 

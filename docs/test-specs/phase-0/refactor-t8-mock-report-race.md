@@ -1,19 +1,19 @@
 # Mock report append race (Phase 0, tooling)
 
 Plan task: `refactor-t8-mock-report-race`. Finding: accepted concurrency
-finding T8 (low) in `docs/concurrency/agreed-findings.md` (`:236-251`, "Mock
+finding T8 (low) in `docs/audits/concurrency/agreed-findings.md` (`:236-251`, "Mock
 `report_line`/`record_connection_string` append race").
 
 This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest is needed: this is a behavior-preserving
 refactor with no ODBC reference. There is no SQL Server scenario, no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline JSON, no
-`PENDING_REPLAY` work, and no `docs/deferred/open.md` change. Nothing under
+`PENDING_REPLAY` work, and no `docs/archive/deferred/open.md` change. Nothing under
 `tools/sqlserver-baseline/`, `test-data/expected/`, `sdk/`, `proto/`,
-`samples/`, `scripts/`, or `docs/deferred/open.md` changes. The tester changes
+`samples/`, `scripts/`, or `docs/archive/deferred/open.md` changes. The tester changes
 only this spec and `test-harness/tests/mock_report_race.rs`; the coder
 implements the fix and unit tests in `test-harness/src/bin/mock_sidecar/mod.rs`
-and updates the T8 status in `docs/concurrency/agreed-findings.md` only.
+and updates the T8 status in `docs/audits/concurrency/agreed-findings.md` only.
 
 ## Scope
 
@@ -35,7 +35,7 @@ change):
    only the guard must be released before `report_line`.
 3. **Implementation surface.** `test-harness/src/bin/mock_sidecar/mod.rs` only,
    apart from this fixture/spec and the T8 status line in
-   `docs/concurrency/agreed-findings.md`. No new dependency and no public API
+   `docs/audits/concurrency/agreed-findings.md`. No new dependency and no public API
    change is required.
 
 Out of scope:
@@ -51,7 +51,7 @@ Out of scope:
 - No wire-protocol, server, mock-response, ODBC behavior, baseline, capture, or
   conformance change.
 - No new dependency; no change to `Cargo.toml`/`Cargo.lock`.
-- No change to `docs/deferred/open.md` (no DEF entries).
+- No change to `docs/archive/deferred/open.md` (no DEF entries).
 - No `.claude/` writes.
 
 ## Target contract
@@ -148,7 +148,7 @@ process-global synchronization guard held before it, and that the
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred/open.md`.
+  deviation entry in `docs/archive/deferred/open.md`.
 - Behavior regression is frozen by the existing mock sidecar tests and the full
   suite in the acceptance commands, which must stay green.
 

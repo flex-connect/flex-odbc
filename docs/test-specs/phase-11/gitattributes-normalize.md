@@ -7,8 +7,8 @@ This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest is needed: this is a line-ending and
 repository-hygiene change with no ODBC reference. There is no SQL Server
 scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline
-JSON, no `PENDING_REPLAY` work, and no `docs/deferred.md` change. Nothing under
-`tools/sqlserver-baseline/`, `test-data/expected/`, or `docs/deferred.md`
+JSON, no `PENDING_REPLAY` work, and no `docs/archive/deferred.md` change. Nothing under
+`tools/sqlserver-baseline/`, `test-data/expected/`, or `docs/archive/deferred.md`
 changes. The tester changes only this spec and
 `test-harness/tests/gitattributes_normalize.rs`; the coder extends
 `.gitattributes`, writes the operator draft, updates the two deferred entries
@@ -38,16 +38,16 @@ wire-protocol, or baseline change):
    below after the `.gitattributes` change. No `.csv` view or baseline is
    byte-compared, so no exclusions are needed (see "Measured current tree").
 4. **Operator draft for `.claude/`.** Write
-   `docs/agent-changes/gitattributes-agent-dir-normalize.md` covering the 18
+   `docs/archive/agent-changes/gitattributes-agent-dir-normalize.md` covering the 18
    CRLF files under `.claude/` in the primary checkout, with the exact
    `git add --renormalize .claude` command and the working-tree rewrite
    `git checkout -- .claude`.
 5. **Deferred entry pointer.** Update
-   `DEF-2026-12-18-gitattributes-normalize` in `docs/deferred/open.md` and
-   `docs/deferred/archive/2026-12.md` to point to the operator draft, keeping
+   `DEF-2026-12-18-gitattributes-normalize` in `docs/archive/deferred/open.md` and
+   `docs/archive/deferred/archive/2026-12.md` to point to the operator draft, keeping
    the entry open until the operator applies it. Once the operator applies the
-   draft, the entry is closed in `docs/deferred/open.md` and marked resolved in
-   `docs/deferred/archive/2026-12.md` (#848).
+   draft, the entry is closed in `docs/archive/deferred/open.md` and marked resolved in
+   `docs/archive/deferred/archive/2026-12.md` (#848).
 6. **Existing test update.** Update
    `test-harness/tests/crate_surface.rs::repo_hygiene_docs_and_gitattributes`,
    which currently asserts `.gitattributes` contains only
@@ -59,7 +59,7 @@ Out of scope:
 - No logic, behavior, SQLSTATE, wire-protocol, or baseline change. Existing
   unit, ABI, SDK conformance, and golden suites are the behavior oracle.
 - No change to `scripts/`, `proto/`, `samples/`, `test-data/`,
-  `tools/sqlserver-baseline/`, or `docs/deferred.md`.
+  `tools/sqlserver-baseline/`, or `docs/archive/deferred.md`.
 - No new dependencies (the test uses `std` only).
 - The tester does not implement `.gitattributes`, the operator draft, the
   deferred-entry edits, or the `crate_surface.rs` update.
@@ -93,7 +93,7 @@ Out of scope:
   `tools/sqlserver-baseline/Program.cs` writes LF JSON
   (`Replace("\r\n", "\n")` and `json + "\n"`). No `.csv` view or baseline is
   byte-compared, so no exclusions are needed.
-- `docs/deferred/open.md` and `docs/deferred/archive/2026-12.md` both carry
+- `docs/archive/deferred/open.md` and `docs/archive/deferred/archive/2026-12.md` both carry
   `DEF-2026-12-18-gitattributes-normalize` as open.
 
 ## Target layout
@@ -118,7 +118,7 @@ between tokens is normalized):
 
 ### 2. Operator draft
 
-`docs/agent-changes/gitattributes-agent-dir-normalize.md` exists and covers the
+`docs/archive/agent-changes/gitattributes-agent-dir-normalize.md` exists and covers the
 18 CRLF files under `.claude/` in the primary checkout. It contains the exact
 commands:
 
@@ -140,9 +140,9 @@ It does not recommend `git rm --cached -r .claude && git reset --hard`, because
 ### 3. Deferred entry
 
 `DEF-2026-12-18-gitattributes-normalize` is closed in
-`docs/deferred/open.md` and marked resolved in
-`docs/deferred/archive/2026-12.md` once the operator applies the draft (#848);
-the archive entry points to `docs/agent-changes/gitattributes-agent-dir-normalize.md`.
+`docs/archive/deferred/open.md` and marked resolved in
+`docs/archive/deferred/archive/2026-12.md` once the operator applies the draft (#848);
+the archive entry points to `docs/archive/agent-changes/gitattributes-agent-dir-normalize.md`.
 
 ### 4. Existing `crate_surface.rs` assertion
 
@@ -196,8 +196,8 @@ tracked-file guard invokes `git -C <root> ls-files --eol` through
 | --- | --- |
 | `gitattributes_normalizes_text_and_keeps_binaries_untouched` | `.gitattributes` exists; contains `* text=auto eol=lf`; has an explicit LF rule (`text` or `text=auto` plus `eol=lf`) for each of `.ps1`, `.rs`, `.md`, `.java`, `.cs`, `.json`, `.toml`, `.yml`, `.proto`, `.py`, `.txt`, `.csv`; has `binary` rules for `fuzz/corpus/protobuf/*` and the common binary extensions; does not mark `fuzz/corpus/config/*` binary |
 | `tracked_text_files_outside_agent_dir_are_lf` | `git ls-files --eol` reports no `crlf` or `mixed` index/worktree line endings for tracked text files outside `.claude/` (binary `-text` files and `.claude/` paths are skipped); at least one tracked text file is checked |
-| `operator_draft_covers_agent_directory` | `docs/agent-changes/gitattributes-agent-dir-normalize.md` exists, mentions `.claude/` and the 18-file count, and contains `git add --renormalize .claude` and `git checkout -- .claude` |
-| `deferred_entry_points_to_operator_draft` | `DEF-2026-12-18-gitattributes-normalize` is absent from `docs/deferred/open.md`, and the `docs/deferred/archive/2026-12.md` entry is marked resolved and references `docs/agent-changes/gitattributes-agent-dir-normalize.md` |
+| `operator_draft_covers_agent_directory` | `docs/archive/agent-changes/gitattributes-agent-dir-normalize.md` exists, mentions `.claude/` and the 18-file count, and contains `git add --renormalize .claude` and `git checkout -- .claude` |
+| `deferred_entry_points_to_operator_draft` | `DEF-2026-12-18-gitattributes-normalize` is absent from `docs/archive/deferred/open.md`, and the `docs/archive/deferred/archive/2026-12.md` entry is marked resolved and references `docs/archive/agent-changes/gitattributes-agent-dir-normalize.md` |
 
 The test does not pin comment text, rule order, or the exact wording of the
 operator draft beyond the required commands, path, and 18-file count.
@@ -210,7 +210,7 @@ operator draft beyond the required commands, path, and 18-file count.
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred.md`.
+  deviation entry in `docs/archive/deferred.md`.
 - Behavior regression is frozen by the existing unit, ABI, SDK conformance, and
   golden suites in the acceptance commands, which must stay green.
 
@@ -220,7 +220,7 @@ Per-scenario outcome:
 | --- | --- | --- | --- |
 | `gitattributes_normalizes_text_and_keeps_binaries_untouched` | host-only tooling | red: `.gitattributes` has only `*.ps1 text eol=lf`; no `* text=auto eol=lf`, explicit extension rules, or binary rules | **green** |
 | `tracked_text_files_outside_agent_dir_are_lf` | host-only tooling | green guard: all 1022 tracked text files in the lane are `i/lf w/lf`; the binary protobuf file is skipped | **green** |
-| `operator_draft_covers_agent_directory` | host-only tooling | red: `docs/agent-changes/gitattributes-agent-dir-normalize.md` is absent | **green** |
+| `operator_draft_covers_agent_directory` | host-only tooling | red: `docs/archive/agent-changes/gitattributes-agent-dir-normalize.md` is absent | **green** |
 | `deferred_entry_points_to_operator_draft` | host-only tooling | red: the open and archive entries do not reference the operator draft | **green** (resolved in archive; closed in open.md) |
 
 ## Conflicts / pending
@@ -246,12 +246,12 @@ Per-scenario outcome:
   human-readable views; `QueryBaselines.cs` and `Program.cs` write LF. No
   `.csv` view or baseline is byte-compared, so no exclusions are needed.
 - **Deferred entry decision.** The coder updates
-  `DEF-2026-12-18-gitattributes-normalize` in `docs/deferred/open.md` and
-  `docs/deferred/archive/2026-12.md` to point to
-  `docs/agent-changes/gitattributes-agent-dir-normalize.md`, keeping the entry
+  `DEF-2026-12-18-gitattributes-normalize` in `docs/archive/deferred/open.md` and
+  `docs/archive/deferred/archive/2026-12.md` to point to
+  `docs/archive/agent-changes/gitattributes-agent-dir-normalize.md`, keeping the entry
   open until the operator applies the draft. The operator applied the draft and
   #848 closed the entry, so the test now asserts the resolved state.
-  `docs/deferred.md` is unchanged.
+  `docs/archive/deferred.md` is unchanged.
 - **Existing `crate_surface.rs` assertion.** Extending `.gitattributes` breaks
   `test-harness/tests/crate_surface.rs::repo_hygiene_docs_and_gitattributes`,
   which asserts `.gitattributes` contains only `*.ps1 text eol=lf`. The coder

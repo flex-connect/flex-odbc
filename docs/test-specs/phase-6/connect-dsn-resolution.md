@@ -594,7 +594,7 @@ is unchanged. The per-scenario outcomes below are unchanged.
   `DRIVER` suppresses the lookup regardless of keyword order. The Driver
   Manager's own "whichever appears first" choice is outside the driver ABI
   (the DM has already constructed `InConnectionString`), so the DM path is
-  unchanged. Recorded as resolved in `docs/deferred.md`.
+  unchanged. Recorded as resolved in `docs/archive/deferred.md`.
 - Phase 3b items (prompting, `IM008`, `SQL_NO_DATA` on cancel,
   `NOPROMPT` missing-required `08001`) are owned by
   `sql-driver-connect-prompt-modes.md`; the capture scenarios here do not

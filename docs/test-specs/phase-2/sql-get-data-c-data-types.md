@@ -342,7 +342,7 @@ the 3.x identifiers because that is what the fixture's scenarios use.
 
 ## SQL_C_WCHAR part-read pair safety (Phase 5)
 
-Resolves the `docs/deferred.md` item of 2026-12-02, "SQL_C_WCHAR part reads can
+Resolves the `docs/archive/deferred.md` item of 2026-12-02, "SQL_C_WCHAR part reads can
 split a surrogate pair — open". The defect is that `get_data` encodes to
 UTF-16LE and `write_character` copies whole 2-byte units, so a part-read buffer
 boundary can end after the high surrogate of a non-BMP code point and the next
@@ -500,7 +500,7 @@ Captured detail the coder needs:
 - `get_data_null_repeated` confirms the second read is `SQL_NO_DATA`, matching
   the reference. The fixture-commit host returned `SQL_NULL_DATA` again; the
   follow-up fix consumes a NULL read and the scenario now replays green (see
-  `docs/deferred.md`).
+  `docs/archive/deferred.md`).
 
 ## Replay plan
 
@@ -557,7 +557,7 @@ Per-scenario outcome:
 | `get_data_wvarchar_wchar_truncation` | flex / portable | auto-pending on `SQL_C_WCHAR` | **green**; enters the golden set |
 | `get_data_timestamp_targets` | flex / portable | auto-pending on `SQL_C_TYPE_TIMESTAMP`/`SQL_C_TYPE_DATE`/`SQL_C_SLONG` | **green**; enters the golden set |
 | `get_data_null_targets` | flex / portable | auto-pending on `SQL_C_SLONG`/`SQL_C_WCHAR` | **green**; enters the golden set |
-| `get_data_null_repeated` | flex / portable | auto-pending on `SQL_C_SLONG` | **green**; the follow-up fix consumes the NULL column and the scenario is in the golden set (`docs/deferred.md`) |
+| `get_data_null_repeated` | flex / portable | auto-pending on `SQL_C_SLONG` | **green**; the follow-up fix consumes the NULL column and the scenario is in the golden set (`docs/archive/deferred.md`) |
 | `describe_col_timestamp` | flex / portable | auto-pending on the `SQLDescribeCol` call | stays pending until the Phase 1 metadata entrypoint replays |
 | `describe_col_bit` | flex / portable | auto-pending on the `SQLDescribeCol` call | stays pending until the Phase 1 metadata entrypoint replays |
 | `describe_col_double` | flex / portable | auto-pending on the `SQLDescribeCol` call | stays pending until the Phase 1 metadata entrypoint replays |
@@ -617,7 +617,7 @@ fractional digits.
 - **`SQL_C_WCHAR` indicator units.** The SQL-to-C Character table says the
   `SQL_C_WCHAR` indicator is a length in characters; the SQL Server capture
   reports UTF-16 byte counts (2 for `"1"`, 4 for `"US"`, 10 for `"Alice"`).
-  Recorded in `docs/deferred.md`; the fixture records the captured value and
+  Recorded in `docs/archive/deferred.md`; the fixture records the captured value and
   matches only the return. **Decision (architect): bytes**, matching
   `SQLGetData`'s byte-oriented `BufferLength` and the SQL Server capture; the
   appendix "characters" wording is not adopted.
@@ -625,11 +625,11 @@ fractional digits.
   and during iteration the second row (`3.8`) produced
   `"3.7999999999999998"`; the format is SQL Server-specific and is not the
   shortest round-trip form. The SQL-to-C Numeric table defines range and
-  truncation but not the text format. Recorded in `docs/deferred.md`; the
+  truncation but not the text format. Recorded in `docs/archive/deferred.md`; the
   fixture records the text but matches only the return.
 - **Repeated NULL read.** `get_data_null_repeated` shows SQL Server returns
   `SQL_NO_DATA` on the second read (reference steps 1-2). The current host
-  returns `SQL_NULL_DATA` again; `docs/deferred.md` tracks the fix. The
+  returns `SQL_NULL_DATA` again; `docs/archive/deferred.md` tracks the fix. The
   fixture matches the second step's return only.
 - **`rating` is `SQL_FLOAT` (6), not `SQL_DOUBLE` (8).** The fixture schema
   declares `FLOAT`; the SQL Server driver describes it as `SQL_FLOAT` with
@@ -658,9 +658,9 @@ fractional digits.
   reference defines truncation only in bytes and is silent on surrogate
   boundaries; no SQL Server capture covers a non-BMP value and this task adds
   none. The "SQL_C_WCHAR part-read pair safety (Phase 5)" contract above is the
-  task decision. It resolves the `docs/deferred.md` 2026-12-02 item
+  task decision. It resolves the `docs/archive/deferred.md` 2026-12-02 item
   "SQL_C_WCHAR part reads can split a surrogate pair — open"; the architect
-  updates `docs/deferred.md`. The baseline, CSVs, `REQUIRED_SCENARIOS`, the
+  updates `docs/archive/deferred.md`. The baseline, CSVs, `REQUIRED_SCENARIOS`, the
   golden replay set, and `PENDING_REPLAY` are unchanged.
 - **Invalid temporal text: SQLGetData `22007` vs SQL-to-C Character `22018`.**
   The SQLGetData SQLSTATE table's `22007` covers a character column returned to
@@ -669,10 +669,10 @@ fractional digits.
   appendix names `22018` for the same case. The two pages conflict; the
   SQLGetData-specific `22007` is kept (malformed or out-of-range text is
   `22007`; a valid literal of the wrong temporal kind is `22018`). Recorded as
-  a resolved reference conflict in `docs/deferred.md`; no behavior change
+  a resolved reference conflict in `docs/archive/deferred.md`; no behavior change
   unless the reference is clarified.
 - **ODBC 2.x datetime C targets — resolved by contract.** The dated
-  `docs/deferred.md` 2026-12-15 entry "ODBC 2.x C identifiers bind but the
+  `docs/archive/deferred.md` 2026-12-15 entry "ODBC 2.x C identifiers bind but the
   SQL-to-C output path does not alias them" is resolved by the "ODBC 2.x
   datetime C identifiers" section below: the output path aliases 9/10/11 to
   91/92/93 with identical layouts and conversion rows, and `is_known_c_type`
@@ -954,8 +954,8 @@ Per-scenario classification:
 | `bind_col_null_new_targets` | flex / portable | **green**; added to the golden set | stays green |
 | `get_data_read_state_fixed` | flex / portable | **green**; added to the golden set | stays green |
 | `get_data_default_targets` | flex / portable | `PENDING_REPLAY` — `SQL_C_DEFAULT` conversion not implemented (HYC00) | **green**; remove the entry |
-| `get_data_default_wvarchar_deviation` | flex / portable | `PENDING_REPLAY` — capture deviation (SQL_C_CHAR vs SQL_C_WCHAR) | stays `PENDING_REPLAY` with the deviation reason (`docs/deferred.md`) |
-| `get_data_default_guid_deviation` | flex / portable | dropped with the vendor-construct scenarios (phase-0 `sql-normalization.md`) | host-local row; the host follows the reference (`docs/deferred.md`) |
+| `get_data_default_wvarchar_deviation` | flex / portable | `PENDING_REPLAY` — capture deviation (SQL_C_CHAR vs SQL_C_WCHAR) | stays `PENDING_REPLAY` with the deviation reason (`docs/archive/deferred.md`) |
+| `get_data_default_guid_deviation` | flex / portable | dropped with the vendor-construct scenarios (phase-0 `sql-normalization.md`) | host-local row; the host follows the reference (`docs/archive/deferred.md`) |
 | `get_data_numeric_target` | flex / portable | `PENDING_REPLAY` — `SQL_C_NUMERIC` not implemented (HYC00) | **green**; remove the entry |
 | `get_data_binary_target` | flex / portable | `PENDING_REPLAY` — `SQL_C_BINARY` not implemented (HYC00) | **green**; remove the entry |
 | `get_data_binary_to_character` | flex / portable | `PENDING_REPLAY` — BINARY → character not implemented | **green**; remove the entry |
@@ -967,11 +967,11 @@ Per-scenario classification:
 | `get_data_char_to_numeric_invalid` | flex / portable | `PENDING_REPLAY` — character → numeric not implemented | **green**; remove the entry |
 | `get_data_char_to_temporal` | flex / portable | `PENDING_REPLAY` — character → temporal not implemented | **green**; remove the entry |
 | `get_data_char_to_temporal_invalid` | flex / portable | `PENDING_REPLAY` — character → temporal not implemented | **green**; remove the entry |
-| `get_data_null_new_targets` | flex / portable | `PENDING_REPLAY` — capture deviation: SQLSRV32 validates `SQL_C_GUID` against the INTEGER source before the NULL check and returns `07006`; the host handles NULL first and returns `SQL_SUCCESS` | stays `PENDING_REPLAY` with the deviation reason (`docs/deferred.md`) |
-| `get_data_read_state_column_switch` | flex / portable | `PENDING_REPLAY` — capture deviation (SQLSRV32 07009 vs ANY_ORDER reset) | stays `PENDING_REPLAY` with the deviation reason (`docs/deferred.md`) |
-| `get_data_read_state_character_targets` | flex / portable | `PENDING_REPLAY` — capture deviation (cross-target continuation) | stays `PENDING_REPLAY` with the deviation reason (`docs/deferred.md`) |
+| `get_data_null_new_targets` | flex / portable | `PENDING_REPLAY` — capture deviation: SQLSRV32 validates `SQL_C_GUID` against the INTEGER source before the NULL check and returns `07006`; the host handles NULL first and returns `SQL_SUCCESS` | stays `PENDING_REPLAY` with the deviation reason (`docs/archive/deferred.md`) |
+| `get_data_read_state_column_switch` | flex / portable | `PENDING_REPLAY` — capture deviation (SQLSRV32 07009 vs ANY_ORDER reset) | stays `PENDING_REPLAY` with the deviation reason (`docs/archive/deferred.md`) |
+| `get_data_read_state_character_targets` | flex / portable | `PENDING_REPLAY` — capture deviation (cross-target continuation) | stays `PENDING_REPLAY` with the deviation reason (`docs/archive/deferred.md`) |
 | `bind_col_default_target` | flex / portable | `PENDING_REPLAY` — `SQL_C_DEFAULT` fetch conversion not implemented | **green**; remove the entry |
-| `bind_col_default_wvarchar_deviation` | flex / portable | `PENDING_REPLAY` — capture deviation | stays `PENDING_REPLAY` with the deviation reason (`docs/deferred.md`) |
+| `bind_col_default_wvarchar_deviation` | flex / portable | `PENDING_REPLAY` — capture deviation | stays `PENDING_REPLAY` with the deviation reason (`docs/archive/deferred.md`) |
 | `bind_col_numeric_target` | flex / portable | `PENDING_REPLAY` — `SQL_C_NUMERIC` fetch conversion not implemented | **green**; remove the entry |
 | `bind_col_binary_target` | flex / portable | `PENDING_REPLAY` — `SQL_C_BINARY` fetch conversion not implemented | **green**; remove the entry |
 | `bind_col_binary_to_char` | flex / portable | `PENDING_REPLAY` — BINARY → character not implemented | **green**; remove the entry |
@@ -1021,32 +1021,32 @@ in `sdk/src/odbc/convert/to_c.rs` (added by the coder).
   `SQL_C_WCHAR`; SQLSRV32 resolves `SQL_C_DEFAULT` to ANSI `SQL_C_CHAR`
   (`get_data_default_wvarchar_deviation`, `bind_col_default_wvarchar_deviation`).
   The host follows the reference; accepted as a permanent documented deviation
-  in `docs/deferred.md`.
+  in `docs/archive/deferred.md`.
 - **`uniqueidentifier` default C type.** The appendix maps `SQL_GUID` to
   `SQL_C_GUID`; SQLSRV32 resolves `SQL_C_DEFAULT` to the 36-character
   `SQL_C_CHAR` text. The former `get_data_default_guid_deviation` scenario was
   dropped with the vendor-construct scenarios (phase-0 `sql-normalization.md`),
   so the row is host-local; the host follows the reference and the deviation is
-  accepted as permanent in `docs/deferred.md`.
+  accepted as permanent in `docs/archive/deferred.md`.
 - **Character part read across targets.** SQLSRV32 continues a `SQL_C_CHAR`
   part read when the next call uses `SQL_C_WCHAR` (`get_data_read_state_character_targets`
   returns `"ice"`); the reference keys the unread part by the call's
   `TargetType`, and the host restarts per (column, target). Accepted as a
-  permanent documented deviation in `docs/deferred.md`.
+  permanent documented deviation in `docs/archive/deferred.md`.
 - **Returning to an earlier column.** SQLSRV32 returns `07009` on a return to
   column 1 after reading column 2 (it does not advertise `SQL_GD_ANY_ORDER`);
   the host advertises `SQL_GD_ANY_ORDER` and follows the reference's
   column-switch reset (`get_data_read_state_column_switch`). Accepted as a
-  permanent documented deviation in `docs/deferred.md`.
+  permanent documented deviation in `docs/archive/deferred.md`.
 - **NULL with `SQL_C_GUID` on a non-GUID source.** SQLSRV32 validates the
   `SQL_C_GUID` target against the INTEGER source before the NULL check and
   returns `07006` (`get_data_null_new_targets`); the reference handles NULL
   data first, so the host returns `SQL_SUCCESS` with `SQL_NULL_DATA`. Accepted
-  as a permanent documented deviation in `docs/deferred.md`.
+  as a permanent documented deviation in `docs/archive/deferred.md`.
 
 ## Character source → SQL_C_NUMERIC full precision (Phase 2, host-local)
 
-Resolves the `docs/deferred.md` item of 2026-12-11, "Character to
+Resolves the `docs/archive/deferred.md` item of 2026-12-11, "Character to
 SQL_C_NUMERIC rejects more than 19 digits — open". This is a host-local
 conversion fix with a unit-test-only contract. No baseline scenario exercises a
 character magnitude longer than 19 digits, so the SQL Server capture is not the
@@ -1206,12 +1206,12 @@ scale byte is 0 always, and sign is byte 2.
   added because no `ScenarioDefinition` exists for this contract.
 - Validation: `cargo test -q -p flex-odbc --lib` (PowerShell) covers the
   `numeric` module tests.
-- Close-out: the architect updates `docs/deferred.md` to mark the 2026-12-11
+- Close-out: the architect updates `docs/archive/deferred.md` to mark the 2026-12-11
   open item resolved; the tester does not edit it.
 
 ## Character source → temporal targets: mismatched kinds (Phase 2, host-local)
 
-Resolves the `docs/deferred.md` item of 2026-12-11, "Mismatched date/time text to
+Resolves the `docs/archive/deferred.md` item of 2026-12-11, "Mismatched date/time text to
 a temporal struct succeeds with defaults — open". This is a host-local
 conversion fix with a unit-test-only contract. No baseline scenario exercises a
 mismatched temporal literal, so a SQL Server capture is not the oracle and this
@@ -1392,7 +1392,7 @@ helper, not printed.
   added because no `ScenarioDefinition` exists for this contract.
 - Validation: `cargo test -q -p flex-odbc --lib -- odbc::convert::temporal --
   --test-threads=1` (PowerShell) covers the `temporal` module tests.
-- Close-out: the architect/coder updates `docs/deferred.md` to mark the
+- Close-out: the architect/coder updates `docs/archive/deferred.md` to mark the
   2026-12-11 "Mismatched date/time text ..." item resolved; the tester does not
   edit it.
 
@@ -1402,7 +1402,7 @@ helper, not printed.
   The SQLGetData SQLSTATE table names `22007` (invalid datetime format) when a
   character column bound to a date, time, or timestamp structure holds an
   invalid value; the Character table names `22018` ("not a valid ...-value")
-  for the same case. This is the existing `docs/deferred.md` entry of
+  for the same case. This is the existing `docs/archive/deferred.md` entry of
   2026-12-11. The contract keeps `22007` for a malformed literal (the
   SQLGetData-specific answer, unchanged) and uses `22018` for a valid literal
   of the wrong target kind (the Character table agrees on that case). No
@@ -1661,7 +1661,7 @@ untouched. A `07006` row means SQL_ERROR/`07006` with no output.
 - Validation: `cargo test -q -p flex-odbc --lib -- odbc::convert::interval`
   (PowerShell), plus the existing `odbc::convert` tests.
 - Close-out: the 2026-12-15 policy deviation (exact numeric to single-field
-  interval C targets is `HYC00`) is recorded in `docs/deferred.md`; no baseline
+  interval C targets is `HYC00`) is recorded in `docs/archive/deferred.md`; no baseline
   or replay change.
 
 ### Conflicts / pending
@@ -1675,7 +1675,7 @@ untouched. A `07006` row means SQL_ERROR/`07006` with no output.
   SQL_ERROR/`HYC00` with no output. The `HYC00` SQLSTATE definition is qualified
   to "the SQL data type of the column was mapped to a driver-specific SQL data
   type", so this is a documented policy deviation, not a reference-mandated
-  outcome. Recorded in `docs/deferred.md` (2026-12-15); it supersedes the
+  outcome. Recorded in `docs/archive/deferred.md` (2026-12-15); it supersedes the
   2026-12-12 `2-exact-numeric-interval-22015` resolution. SQL Server has no
   interval column, so the host-local unit-test contract is the whole oracle.
 - **Multi-field targets.** Resolved in "Exact numeric source → multi-field
@@ -1919,7 +1919,7 @@ target buffer and the indicator are untouched.
   added because no `ScenarioDefinition` exists.
 - Validation: `cargo test -q -p flex-odbc --lib -- odbc::convert::interval`
   (PowerShell), plus the existing `odbc::convert` tests.
-- Close-out: the architect records any `docs/deferred.md` follow-up; the tester
+- Close-out: the architect records any `docs/archive/deferred.md` follow-up; the tester
   does not edit it.
 
 ### Conflicts / pending
@@ -2149,7 +2149,7 @@ order stays insertion-only. One line per scenario:
   the golden set.
 
 The queries are ANSI `CAST` expressions, which pass through the host normalizer
-unchanged (docs/sidecar-guide.md §5b):
+unchanged (docs/developer/sidecar-guide.md §5b):
 
 - `select cast('2023-01-15' as date) as d`
 - `select cast('10:30:00' as time(0)) as t`
@@ -2424,7 +2424,7 @@ architect's canonical-image decision define the expected values.
    buffer's `BufferLength` follows the same rules (a character source part-reads
    with `01004`; the other families reject an undersized buffer with `22003`).
 8. **Status line.** This is a frozen contract; the host still returns `HYC00`
-   for these pairs until the implementation task lands (`docs/deferred.md`
+   for these pairs until the implementation task lands (`docs/archive/deferred.md`
    2026-12-11 "SQL_C_BINARY accepts only the binary source family"). This
    section is the target behavior, not the current behavior.
 
@@ -2494,7 +2494,7 @@ warning; the indicator is the image length in bytes.
   added because no `ScenarioDefinition` exists for this contract.
 - Validation: `cargo test -q -p flex-odbc --lib -- odbc::convert::to_c`
   (PowerShell), plus the existing `odbc::convert` tests.
-- Close-out: the architect records the `docs/deferred.md` follow-up (the
+- Close-out: the architect records the `docs/archive/deferred.md` follow-up (the
   2026-12-11 "SQL_C_BINARY accepts only the binary source family" entry closes
   when the implementation lands); the tester does not edit it.
 
@@ -2508,7 +2508,7 @@ warning; the indicator is the image length in bytes.
   the 28-byte `SQL_INTERVAL_STRUCT` image is documented for completeness and
   not tested.
 - **Current behavior is `HYC00`.** The host still returns `HYC00` for these
-  pairs until the implementation task lands (`docs/deferred.md` 2026-12-11).
+  pairs until the implementation task lands (`docs/archive/deferred.md` 2026-12-11).
   The unit tests above are the target contract; they are red until the coder
   implements it.
 - **Character-source part read.** The character source returns the full bytes
@@ -2892,13 +2892,13 @@ image in native little-endian order, byte-identical to the 91/92/93 result.
   added because no `ScenarioDefinition` exists for this contract.
 - Validation: `cargo test -q -p flex-odbc --lib -- odbc::convert::to_c` and the
   existing `odbc::convert::temporal` tests (PowerShell).
-- Close-out: this resolves the dated `docs/deferred.md` 2026-12-15 entry "ODBC
+- Close-out: this resolves the dated `docs/archive/deferred.md` 2026-12-15 entry "ODBC
   2.x C identifiers bind but the SQL-to-C output path does not alias them";
-  the architect marks it resolved. The tester does not edit `docs/deferred.md`.
+  the architect marks it resolved. The tester does not edit `docs/archive/deferred.md`.
 
 ### Conflicts / pending
 
-- **Resolves the dated deferral.** The `docs/deferred.md` 2026-12-15 entry
+- **Resolves the dated deferral.** The `docs/archive/deferred.md` 2026-12-15 entry
   "ODBC 2.x C identifiers bind but the SQL-to-C output path does not alias
   them" is resolved by this slice: the output path aliases 9/10/11 to 91/92/93
   and `is_known_c_type` is unchanged. The architect closes the entry.
@@ -2918,7 +2918,7 @@ image in native little-endian order, byte-identical to the 91/92/93 result.
 
 ## Conversion diagnostics redaction on the result-set path (Phase 2, host-local)
 
-Resolves the result-set half of the `docs/deferred.md` item
+Resolves the result-set half of the `docs/archive/deferred.md` item
 DEF-2026-12-15-conversion-error-messages-echo-the-bound (the parameter half
 landed in #707). This is a host-local diagnostic fix with a unit-test-only
 contract. No baseline scenario asserts a host diagnostic message, so a SQL
@@ -3085,9 +3085,9 @@ pinned.
   added because no `ScenarioDefinition` exists for this contract.
 - Validation: `cargo test -q -p flex-odbc --lib -- odbc::convert` (PowerShell)
   covers the `interval`, `numeric`, `temporal`, and `value` module tests.
-- Close-out: this resolves the result-set half of the dated `docs/deferred.md`
+- Close-out: this resolves the result-set half of the dated `docs/archive/deferred.md`
   entry DEF-2026-12-15-conversion-error-messages-echo-the-bound; the architect
-  marks it resolved. The tester does not edit `docs/deferred.md`.
+  marks it resolved. The tester does not edit `docs/archive/deferred.md`.
 
 ### Conflicts / pending
 

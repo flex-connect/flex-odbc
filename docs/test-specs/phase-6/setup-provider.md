@@ -10,7 +10,7 @@ and doc comment in `sdk/src/setup/mod.rs`, and the stub provider binary
 `ConfigDSN`, no sidecar, FFI, proto, sample, capture, or baseline change.
 
 Normative sources, in order: ADR 0005 (`docs/adr/0005-dsn-setup-dialog.md`
-§§4, 9, Security), `docs/setup-dialog-plan.md` phase 1 and "Provider contract
+§§4, 9, Security), `docs/archive/setup-dialog-plan.md` phase 1 and "Provider contract
 (`flex-odbc-setup/1`)", and this spec. Where this spec fixes a detail the ADR
 leaves open, this spec is the frozen fixture for the slice.
 
@@ -55,7 +55,7 @@ Verbatim from ADR 0005, "Security". Do not paraphrase.
 >   provider process so it cannot outlive the host, and treat malformed output as
 >   a dialog failure.
 
-Verbatim from `docs/setup-dialog-plan.md`, "Provider contract". Do not
+Verbatim from `docs/archive/setup-dialog-plan.md`, "Provider contract". Do not
 paraphrase.
 
 > Rules:
@@ -440,4 +440,4 @@ Update `DEVELOPMENT.md` after implementation: the setup module description
 (provider contract and process supervision), the harness tree
 (`src/bin/stub_setup_provider.rs`), a `test-harness/tests/setup_provider.rs`
 test-tier row, and the unit-test count. Record any deferral in
-`docs/deferred.md`; do not hand-edit baselines.
+`docs/archive/deferred.md`; do not hand-edit baselines.

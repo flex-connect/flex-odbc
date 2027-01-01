@@ -16,7 +16,7 @@ In scope:
   dispatch task), plus the unit tests below.
 - `docs/test-specs/phase-0/perf-env-teardown.md` (this spec) and the G2-X4
   evidence/disposition and queue-mapping update in
-  `docs/performance/agreed-findings.md`.
+  `docs/audits/performance/agreed-findings.md`.
 
 Out of scope:
 
@@ -31,14 +31,14 @@ Out of scope:
   behavior, or changing the per-call task spawn or `dispatch_loop`'s request
   handling;
 - changing `Sidecar`, `Session`, or `SessionAbort` public behavior;
-- opening or updating any `PENDING_REPLAY` entry or `docs/deferred.md` entry
+- opening or updating any `PENDING_REPLAY` entry or `docs/archive/deferred.md` entry
   (there is no captured ODBC behavior).
 
 ## Normative sources
 
 - The architect's task goal for `perf-env-teardown-stall` (this spec is its
   fixture).
-- `docs/performance/agreed-findings.md` G2-X4 (the finding; its original
+- `docs/audits/performance/agreed-findings.md` G2-X4 (the finding; its original
   evidence is stale), the P4 resolved-line format, and the Queue mapping.
 - `docs/adr/0002-ipc-concurrency-cancellation.md`: §1 bounded per-request
   waiting (`:84-90`), §2 the per-request deadline and its teardown rule
@@ -61,7 +61,7 @@ ANSI/ODBC SQL rule does not apply and there is no SQL Server capture question.
 
 All line numbers are for the fixture worktree commit `7f3e8094`.
 
-- **The stale finding cite.** `docs/performance/agreed-findings.md` G2-X4
+- **The stale finding cite.** `docs/audits/performance/agreed-findings.md` G2-X4
   (originally `:1119-1125`) cites
   `sdk/src/ipc/grpc.rs:458-460` calling `runtime.shutdown_timeout` with a
   100 ms budget. Those lines are now the end of the dead check and the
@@ -254,7 +254,7 @@ Measured `mock.env.handshake` (30 samples per run):
 
 ## G2-X4 update requirements
 
-`docs/performance/agreed-findings.md`:
+`docs/audits/performance/agreed-findings.md`:
 
 - Replace G2-X4's stale Evidence bullet (`grpc.rs:458-460`
   `runtime.shutdown_timeout` 100 ms) with the current code evidence: the
@@ -297,7 +297,7 @@ Verification of this fixture commit:
 
 ```powershell
 .\scripts\check-agent-docs.ps1
-.\scripts\check-audit-deliverable.ps1 -Deliverable docs/performance/agreed-findings.md -Prefix P -BaselineRef HEAD
+.\scripts\check-audit-deliverable.ps1 -Deliverable docs/audits/performance/agreed-findings.md -Prefix P -BaselineRef HEAD
 .\scripts\check-secrets.ps1
 ```
 

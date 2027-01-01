@@ -676,7 +676,7 @@ choice; the behavior above is the contract.
   above and `col_attribute_w_through_the_dll`.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.
-- `docs/conformance-matrix.md`: title "the 42 exports" -> "the 43 exports"
+- `docs/developer/conformance-matrix.md`: title "the 42 exports" -> "the 43 exports"
   (line 1); add a `SQLColAttributeW` row beside `SQLColAttribute` (line 50) with
   UTF-16LE `CharacterAttributePtr`, **byte-counted even** `BufferLength` and
   byte `StringLengthPtr` (22 for `customer_id`), numeric fields ignoring the
@@ -692,7 +692,7 @@ choice; the behavior above is the contract.
   unchanged.
 - `DEVELOPMENT.md`: "the 42 exports" -> 43 (line 175); the ABI test row
   `25` -> `26` (line 144).
-- `docs/roadmap.md`: Phase 5 ledger line (line 713) — add `SQLColAttributeW` to
+- `docs/archive/roadmap.md`: Phase 5 ledger line (line 713) — add `SQLColAttributeW` to
   the landed wide list; keep "the remaining wide entrypoints remain".
 - `sdk/src/odbc/ffi/mod.rs`: add `SQLColAttributeW` to the `statement` re-export
   list (line 33).

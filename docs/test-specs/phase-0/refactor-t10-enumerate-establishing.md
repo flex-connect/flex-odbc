@@ -1,7 +1,7 @@
 # enumerate::establish launcher establishing guard (Phase 0, host/tooling)
 
 Plan task: `refactor-t10-enumerate-establishing`. Finding: accepted
-concurrency finding T10 (low) in `docs/concurrency/agreed-findings.md`
+concurrency finding T10 (low) in `docs/audits/concurrency/agreed-findings.md`
 (`:289-309`, "`enumerate::establish` lacks the launcher `establishing` guard");
 tracking item `docs/tracking/items/2026-12/T10.md`.
 
@@ -9,13 +9,13 @@ This is a **host/tooling** fixture, not an ODBC function capture. There is no
 ODBC reference URL and no Reference digest is needed: this is a
 behavior-preserving refactor with no ODBC reference. There is no SQL Server
 scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline
-JSON, no `PENDING_REPLAY` work, and no `docs/deferred/open.md` change. Nothing
+JSON, no `PENDING_REPLAY` work, and no `docs/archive/deferred/open.md` change. Nothing
 under `tools/sqlserver-baseline/`, `test-data/expected/`, `proto/`, `samples/`,
-`scripts/`, or `docs/deferred/open.md` changes. The tester changes only this
+`scripts/`, or `docs/archive/deferred/open.md` changes. The tester changes only this
 spec and `test-harness/tests/enumerate_establishing_guard.rs`; the coder
 implements the fix and unit tests in `sdk/src/odbc/enumerate.rs` (and
 `launcher::tests` for the idle-stop-deferred behavior), updates the T10 status
-in `docs/concurrency/agreed-findings.md`, closes
+in `docs/audits/concurrency/agreed-findings.md`, closes
 `docs/tracking/items/2026-12/T10.md`, and regenerates the tracking views
 (`items.csv`) with `.\scripts\update-tracking.ps1`.
 
@@ -41,7 +41,7 @@ change):
    through `install_probe_session`.
 2. **Implementation surface.** `sdk/src/odbc/enumerate.rs` only, apart from this
    fixture/spec, the coder's unit tests, the T10 status line in
-   `docs/concurrency/agreed-findings.md`, and the T10 tracking item plus its
+   `docs/audits/concurrency/agreed-findings.md`, and the T10 tracking item plus its
    generated views. No new dependency and no public API change is required.
 
 Out of scope:
@@ -55,7 +55,7 @@ Out of scope:
 - No change to the `plan.launch` shape or launch lifecycle.
 - No wire-protocol, server, mock, sample, export-list, or conformance change.
 - No existing test expectation, spec, baseline, or test-data change.
-- No change to `docs/deferred/open.md` (no DEF entries).
+- No change to `docs/archive/deferred/open.md` (no DEF entries).
 - No `.claude/` writes and no `Cargo.toml`/`Cargo.lock` change.
 
 ## Target contract
@@ -174,7 +174,7 @@ launcher idle-stop guard/drop semantics stay intact.
 - Classification: not applicable to ODBC capture. Every test is a host-only
   tooling fixture (`replay: none`, `portability: host`). All run green in their
   own binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred/open.md`.
+  deviation entry in `docs/archive/deferred/open.md`.
 - Behavior regression is frozen by `enumerate::tests`, `launcher::tests`, and
   the full suite in the acceptance commands, which must stay green.
 

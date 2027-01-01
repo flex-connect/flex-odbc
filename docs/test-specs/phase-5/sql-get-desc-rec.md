@@ -269,7 +269,7 @@ or are host rules, and item 9 records the bookmark-record capture deviation.
    SQLPrepare and keeps it after an executed prepared statement's cursor is
    closed, so those record reads succeed (SQL_SUCCESS) even though the Returns
    prose would allow SQL_NO_DATA; there is no conflict-2 HY007 case here. This
-   matches the recorded SQLGetDescField decision (`docs/deferred.md`,
+   matches the recorded SQLGetDescField decision (`docs/archive/deferred.md`,
    2026-12-05). `get_desc_rec_ird_after_prepared_close_cursor` is still an
    explicit `PENDING_REPLAY` entry for the item-1 `LengthPtr` deviation.
 7. Unknown non-null descriptor handles - **host rule.** They cannot be
@@ -289,4 +289,4 @@ or are host rules, and item 9 records the bookmark-record capture deviation.
    14); the APD record 0 stays 07009 and an explicitly allocated descriptor
    record 0 is accepted. `get_desc_rec_bookmark_rec_number_application` and
    its wide twin are explicit `PENDING_REPLAY` entries; the deviation is
-   recorded in `docs/deferred.md`.
+   recorded in `docs/archive/deferred.md`.

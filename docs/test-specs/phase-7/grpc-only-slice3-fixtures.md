@@ -401,7 +401,7 @@ preserves.
   produce the `request cancel` report line because the server SDK intercepts the
   cancel before the handler. Restoring parity needs a cancel observer on
   `flex-odbc-server`; it is out of scope for this slice. Record it in
-  `docs/deferred.md` with the exclusion table as the reason.
+  `docs/archive/deferred.md` with the exclusion table as the reason.
 - **One child per environment.** The fixture spawns one child per accepted
   connection, so the pid invariant depends on the host using one TCP connection
   per channel. The first green `process_lifecycle` run confirms it; if it fails,

@@ -8,7 +8,7 @@ change. The normative sources are:
 
 - ADR 0021 decision 7, "A connected session counts as server activity"
   (`docs/adr/0021-sidecar-launch.md`).
-- `docs/grpc-deployment.md`, "The server SDK's idle policy".
+- `docs/developer/grpc-deployment.md`, "The server SDK's idle policy".
 - `docs/test-specs/phase-7/grpc-server-sdks-csharp-java.md` §2 (listener and
   per-channel session).
 

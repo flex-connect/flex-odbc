@@ -986,7 +986,7 @@ count):
   `wide_attributes_through_the_dll` (one sectioned test).
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.
-- `docs/conformance-matrix.md`: title "the 48 exports" -> "the 52 exports"
+- `docs/developer/conformance-matrix.md`: title "the 48 exports" -> "the 52 exports"
   (line 1); add four rows after the ANSI attribute rows (lines 66-69) with the
   byte-counted catalog rule, the integer widths, the `24000`/`HY011` gates,
   the error maps, and the ABI test name; extend the no-capture note (line 96
@@ -996,7 +996,7 @@ count):
   entrypoints" -> sixteen.
 - `DEVELOPMENT.md`: the ABI test count 31 -> 32 (line 147, one combined test);
   "the 48 exports" -> 52 (line 178).
-- `docs/roadmap.md`: Phase 5 ledger line — add the four to the landed wide
+- `docs/archive/roadmap.md`: Phase 5 ledger line — add the four to the landed wide
   list and update the trailing clause: after this block the wide attribute
   forms have landed, so name the remaining reference W-list functions (e.g.
   `SQLGetCursorNameW`/`SQLSetCursorNameW`, `SQLNativeSqlW`, the descriptor
@@ -1013,7 +1013,7 @@ count):
   `.claude/` are denied to the implementation roles; the rule-file update
   (four wide entrypoints, the character-only `SQL_ATTR_CURRENT_CATALOG` byte
   rule, and the connection pass-through split) is recorded as residual
-  staleness in `docs/deferred.md` (2026-12-11) and applied separately.
+  staleness in `docs/archive/deferred.md` (2026-12-11) and applied separately.
 
 For the connection pass-through slice (`5-sql-connect-attr-sidecar-passthrough`,
 no new proto message):

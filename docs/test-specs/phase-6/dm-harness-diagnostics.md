@@ -3,7 +3,7 @@
 Task: `6-dm-harness-diagnostics`. Branch: `feat/dm-harness-diagnostics`.
 
 Scope: third and final slice of the roadmap's required Driver Manager tier
-(`docs/roadmap.md`, "Driver Manager end-to-end testing"). It completes the
+(`docs/archive/roadmap.md`, "Driver Manager end-to-end testing"). It completes the
 opt-in `flex-odbc-test-harness --dm --dsn <name>` run with diagnostics
 (`SQLGetDiagRec`/`SQLGetDiagField`, ANSI and wide) and disconnect/cleanup
 sequence coverage through `odbc32.dll`, and records the DM-only gaps the run
@@ -19,7 +19,7 @@ mock-sidecar, or `tools/sqlserver-baseline` change; no task-tester.
 Normative sources, in order: the roadmap DM section, the reference pages below,
 the frozen decisions in `docs/test-specs/phase-6/dm-harness-mode.md` and
 `dm-harness-query.md` (this task supersedes only their diagnostics/cleanup
-out-of-scope boundaries), and the existing DM evidence in `docs/deferred.md`.
+out-of-scope boundaries), and the existing DM evidence in `docs/archive/deferred.md`.
 
 ## Reference digest
 
@@ -122,7 +122,7 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfreehandle-functi
   `odbc32.dll` or touch the registry.
 - `DEVELOPMENT.md`: the DM tier now covers diagnostics and the disconnect/
   cleanup sequence.
-- `docs/deferred.md`: every DM-only gap the run exposes, and the still-open
+- `docs/archive/deferred.md`: every DM-only gap the run exposes, and the still-open
   required-CI item.
 
 ## Frozen decisions
@@ -208,7 +208,7 @@ Walk the records instead of assuming the count:
   `SQLGetDiagField(SQL_HANDLE_DBC, SQL_NULL_HANDLE, 0, SQL_DIAG_NUMBER, ...)`
   return `SQL_INVALID_HANDLE`. Use only a null handle; never call any function
   on a freed or stale non-null handle (the DM does not validate it, and
-  `docs/deferred.md` records access violations on that path).
+  `docs/archive/deferred.md` records access violations on that path).
 
 ### Disconnect and cleanup coverage
 
@@ -241,7 +241,7 @@ check a freed handle.
 
 - A DM behavior that differs from the direct-ABI host rule is a DM-only gap.
   Print a `NOTE` beside the check, keep the run's exit code honest for genuine
-  reference violations, and record the observation in `docs/deferred.md` with
+  reference violations, and record the observation in `docs/archive/deferred.md` with
   the call, the observed return code/SQLSTATE, and the direct-ABI rule it
   differs from. Do not hide a gap by relaxing an expectation.
 - Known candidates to record:
@@ -257,7 +257,7 @@ check a freed handle.
   - A DM-added or reordered record on the driver-error handle (if observed).
   - The config-failure diagnostic path stays open: the standard provisioned run
     points at a healthy driver config, so it cannot exercise a driver whose
-    `driver.properties` is missing. Leave the existing `docs/deferred.md` item
+    `driver.properties` is missing. Leave the existing `docs/archive/deferred.md` item
     open and say so in the tier documentation.
   - The wide-entrypoint gap is covered here by the `SQLGetDiagRecW`/
     `SQLGetDiagFieldW` checks; record that when it was previously open.
@@ -279,7 +279,7 @@ check a freed handle.
   a live DBC `HY010`, free a childless connected DBC `HY010`, free the DBC with
   a live statement `HY010`, second disconnect `08003`); CI still does not run
   the tier.
-- `docs/deferred.md`: the DM-only gaps observed, and the still-open
+- `docs/archive/deferred.md`: the DM-only gaps observed, and the still-open
   required-CI item.
 
 ## Acceptance
@@ -296,13 +296,13 @@ check a freed handle.
 - Hermetic unit/CLI tests run without `odbc32.dll` or the registry.
 - If the local permission layer blocks `test-dm.ps1 -Provision`, verify the
   skip path and the hermetic tests, statically review the DM expectations
-  against this spec, and record the blocked validation in `docs/deferred.md`
+  against this spec, and record the blocked validation in `docs/archive/deferred.md`
   (the precedent from `6-dm-harness-mode` and `6-dm-harness-query`).
 
 ## Out of scope
 
 - The DM 3.x classification path and the 2.x timestamp C-type remap
-  (`docs/deferred.md`).
+  (`docs/archive/deferred.md`).
 - Catalog functions (`SQLTables`/`SQLColumns`/`SQLGetTypeInfo`/`SQLGetInfo`)
   through the DM; the other tiers cover them.
 - Row-wise/array binding, `SQLMoreResults`, prepared `SQLExecute`/parameter
@@ -324,6 +324,6 @@ https://github.com/flex-connect/flex-odbc/actions/runs/48890256568/job/150356942
 which runs `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` on
 `windows-latest`; it prints one `PASS` line per diagnostics and cleanup check,
 plus the childless connected-DBC `NOTE` with its observed SQLSTATE. The
-2026-12-07 `docs/deferred.md` entry carries the run link and stays open until
+2026-12-07 `docs/archive/deferred.md` entry carries the run link and stays open until
 those lines are copied from the job log. Until then the expectations below
 remain reference-derived recorded output, not observations.

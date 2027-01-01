@@ -630,7 +630,7 @@ single code unit `0xD800`.
   choice is a host decision (see "Reference silence on statement-text
   encoding" and "Host decisions").
 - The `.claude/rules/wire-protocol.md` edit is operator-owned; the lane cannot
-  write `.claude/`. The required edits are recorded in `docs/deferred.md`
+  write `.claude/`. The required edits are recorded in `docs/archive/deferred.md`
   (2026-12-18).
-- ADR 0017 §2/§3 and `docs/sidecar-guide.md` §5b are amended in this fixture
+- ADR 0017 §2/§3 and `docs/developer/sidecar-guide.md` §5b are amended in this fixture
   commit to match the rules above.

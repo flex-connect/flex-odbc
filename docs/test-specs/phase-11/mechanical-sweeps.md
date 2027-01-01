@@ -7,8 +7,8 @@ This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest is needed: this is a behavior-neutral
 refactor with no ODBC reference. There is no SQL Server scenario, no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline JSON, no
-`PENDING_REPLAY` work, and no `docs/deferred.md` change. Nothing under
-`tools/sqlserver-baseline/`, `test-data/expected/`, or `docs/deferred.md`
+`PENDING_REPLAY` work, and no `docs/archive/deferred.md` change. Nothing under
+`tools/sqlserver-baseline/`, `test-data/expected/`, or `docs/archive/deferred.md`
 changes. The tester changes only this spec and
 `test-harness/tests/mechanical_sweeps.rs`; the coder implements the generic
 `OdbcText` trait, `crate::sync::MutexExt`, and the `crate::trace` facade.
@@ -65,7 +65,7 @@ Out of scope:
   unit, ABI, SDK conformance, and golden suites are the behavior oracle and
   must stay green.
 - No change to `scripts/`, `proto/`, `samples/`, `test-data/`,
-  `tools/sqlserver-baseline/`, or `docs/deferred.md`.
+  `tools/sqlserver-baseline/`, or `docs/archive/deferred.md`.
 - No new dependencies (the test uses `std` only).
 - The two `wide: bool` occurrences in `sdk/src/odbc/ffi/catalog.rs` (the
   `RawArgs` field and `RawArgs::new` parameter) are not required to be removed:
@@ -260,7 +260,7 @@ file-writing API, or the message text.
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred.md`.
+  deviation entry in `docs/archive/deferred.md`.
 - Behavior regression is frozen by the existing unit, ABI, SDK conformance, and
   golden suites in the acceptance commands, which must stay green.
 

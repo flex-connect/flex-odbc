@@ -570,18 +570,18 @@ sidecar; the getter and the OUTPUT_NTS/CP_MATCH setters never do.
   the Driver Manager. The host also serves direct-FFI callers, so it returns the
   documented `SQL_TRUE`; this stores no state and is independent of the setter
   policy above.
-- Resolved by this task: the setter gap recorded in `docs/deferred.md` (every
+- Resolved by this task: the setter gap recorded in `docs/archive/deferred.md` (every
   `SQL_ATTR_OUTPUT_NTS` set returning `HY092`) becomes the setter policy above.
   `SQL_TRUE` is `SQL_SUCCESS`, `SQL_FALSE` is `HYC00`, other values are
   `HY024`, and the getter's fixed `SQL_TRUE` is independent and unchanged.
-  The `docs/deferred.md` open entry can be marked resolved after the coder
+  The `docs/archive/deferred.md` open entry can be marked resolved after the coder
   lands the behavior.
 - Resolved by this task: the getter/setter `SQL_ATTR_CP_MATCH` asymmetry
-  recorded in `docs/deferred.md` (2026-12-10) is decided to `HYC00` for both
+  recorded in `docs/archive/deferred.md` (2026-12-10) is decided to `HYC00` for both
   entrypoints, per "`SQL_ATTR_CP_MATCH` on the setter and getter (decided)".
   The setter's `HY092` fall-through stays for attributes not valid for the
   ODBC 3.5 version (an undeclared id, a connection attribute, and the ODBC 3.8
-  `SQL_ATTR_CONNECTION_POOLING`). The `docs/deferred.md` open entry can be
+  `SQL_ATTR_CONNECTION_POOLING`). The `docs/archive/deferred.md` open entry can be
   marked resolved after the coder lands the setter arm.
 - The setter's `HY092` row is marked "(DM)" in full; the `HYC00` row's
   "(DM)" marker scopes only its second sentence (`SQL_ATTR_OUTPUT_NTS`/
@@ -589,7 +589,7 @@ sidecar; the getter and the OUTPUT_NTS/CP_MATCH setters never do.
   outcome. The host reproduces the `HY092` identifier for direct-FFI callers
   and the `HYC00` valid-but-unsupported state for `SQL_ATTR_CP_MATCH`. No
   capture contradicts these mappings, so no `PENDING_REPLAY` entry applies.
-- The `docs/deferred.md` `SQLSetEnvAttr` unknown-attribute deviation (captured
+- The `docs/archive/deferred.md` `SQLSetEnvAttr` unknown-attribute deviation (captured
   `HY011` vs host `HY092`) is Driver-Manager behavior and is unchanged; no
   scenario here replays it.
 - `HY010` (not yet set) is `(DM)` and is not produced; the host defaults to

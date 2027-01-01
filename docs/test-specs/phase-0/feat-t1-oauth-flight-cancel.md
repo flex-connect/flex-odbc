@@ -1,15 +1,15 @@
 # OAuth shared-flight cancellation (Phase 0, host/tooling)
 
 Plan task: `feat-t1-oauth-flight-cancel`. Finding: accepted concurrency finding
-T1 (medium) in `docs/concurrency/agreed-findings.md` (`:44-56`, "OAuth
+T1 (medium) in `docs/audits/concurrency/agreed-findings.md` (`:44-56`, "OAuth
 shared-flight wait holds a per-key mutex across network/consent I/O and
 ignores cancel"); tracking item `docs/tracking/items/2026-12/T1.md`.
 
 This is a **host/tooling** fixture, not an ODBC function capture. There is no
 SQL Server scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change,
-no baseline JSON, no `PENDING_REPLAY` work, and no `docs/deferred/open.md`
+no baseline JSON, no `PENDING_REPLAY` work, and no `docs/archive/deferred/open.md`
 change. Nothing under `tools/sqlserver-baseline/`, `test-data/expected/`,
-`proto/`, `samples/`, `scripts/`, or `docs/deferred/open.md` changes. The
+`proto/`, `samples/`, `scripts/`, or `docs/archive/deferred/open.md` changes. The
 tester changes only this spec and
 `test-harness/tests/oauth_flight_cancel.rs`; the coder implements the fix and
 the unit tests in `sdk/src/oauth/cache.rs`, `sdk/src/oauth/discovery.rs`,
@@ -76,7 +76,7 @@ Out of scope:
 - No new dependency, no public SDK export, no `Cargo.toml`/`Cargo.lock`
   change, no `.claude/` write.
 - No existing test expectation, spec, baseline, or test-data change.
-- No change to `docs/deferred/open.md`.
+- No change to `docs/archive/deferred/open.md`.
 
 ## Target contract
 
@@ -254,7 +254,7 @@ existing single-flight/panic-release behavior stay intact.
 - Classification: not applicable to ODBC capture. Every test is a host-only
   tooling fixture (`replay: none`, `portability: host`). All run green in
   their own binary after implementation. No SQL Server capture, no baseline
-  JSON, no deviation entry in `docs/deferred/open.md`.
+  JSON, no deviation entry in `docs/archive/deferred/open.md`.
 - Behavior regression is frozen by the coder's `oauth::cache::tests`,
   `oauth::discovery::tests`, `odbc::auth::oauth_flow::tests`, and the full
   suite in the acceptance commands, which must stay green.
@@ -287,6 +287,6 @@ Per-test outcome:
   on a cancelled waiter with the leader still completing and publishing);
   the structural tests alone do not execute the concurrency.
 - Per repo workflow, the coder updates T1's status in
-  `docs/concurrency/agreed-findings.md` and closes
+  `docs/audits/concurrency/agreed-findings.md` and closes
   `docs/tracking/items/2026-12/T1.md` (regenerating tracking views); the
   tester makes no change to those files.

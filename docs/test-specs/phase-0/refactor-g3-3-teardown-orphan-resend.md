@@ -2,15 +2,15 @@
 
 Plan tasks: `refactor-g3-3-teardown-orphan-resend` (G3-3 and G3-X1). Findings:
 accepted memory findings G3-3 and G3-X1 in
-`docs/memory/agreed-findings.md` (`### G3-3`, `### G3-X1`).
+`docs/audits/memory/agreed-findings.md` (`### G3-3`, `### G3-X1`).
 
 This is a **host-local tooling** fixture, not an ODBC function capture. There is
 no ODBC reference URL and no Reference digest is needed: the change is
 host-local, with no wire, proto, server, or ODBC SQLSTATE/return-code change.
 There is no SQL Server scenario, no `ScenarioDefinition`, no
 `REQUIRED_SCENARIOS` change, no baseline JSON, no `PENDING_REPLAY` work, and no
-`docs/deferred/open.md` change. Nothing under `tools/sqlserver-baseline/`,
-`test-data/expected/`, `proto/`, `samples/`, `scripts/`, or `docs/deferred/open.md`
+`docs/archive/deferred/open.md` change. Nothing under `tools/sqlserver-baseline/`,
+`test-data/expected/`, `proto/`, `samples/`, `scripts/`, or `docs/archive/deferred/open.md`
 changes. The tester changes this spec,
 `test-harness/tests/teardown_orphan_resend.rs`, and the test-double mock
 (`test-harness/src/bin/mock_sidecar/mod.rs`: one combined fault mode
@@ -21,7 +21,7 @@ tests in `sdk/src/odbc/handles/connection.rs`, `sdk/src/odbc/handles/env.rs`,
 `notify_free_stmt`), and `sdk/src/odbc/ffi/allocation.rs` as needed, extends
 `sdk/src/sidecar_test_support.rs` if the fake client needs a queued notify
 outcome, and updates the G3-3 and G3-X1 status in
-`docs/memory/agreed-findings.md` only.
+`docs/audits/memory/agreed-findings.md` only.
 
 ## Scope
 
@@ -73,7 +73,7 @@ Out of scope:
 - No change to the deferred queue's FIFO behavior, `NotifyOutcome` variants,
   the `Reservation`/process-stop contract, or `SQLFreeHandle(ENV)`/shutdown.
 - No new dependency, no `Cargo.toml`/`Cargo.lock` change, no `.claude/` write,
-  no existing test/expectation/baseline/test-data change, no `docs/deferred/open.md`
+  no existing test/expectation/baseline/test-data change, no `docs/archive/deferred/open.md`
   change.
 
 ## Base state (re-verified at `origin/main` `7e182720`)
@@ -405,7 +405,7 @@ supersession); they are new tests written with the implementation.
   behavior in this task.
 - Classification for every test in this spec: host-only tooling
   (`replay: none`, `portability: host`). No SQL Server capture, no baseline
-  JSON, no `docs/deferred/open.md` deviation entry.
+  JSON, no `docs/archive/deferred/open.md` deviation entry.
 - Behavior regression is frozen by the existing `handles::connection::tests`,
   `handles::env::tests`, `ffi::statement::tests`, `sidecar::tests`,
   `test-harness/tests/statement_free.rs`,
@@ -447,6 +447,6 @@ Per-test outcome:
   `Connection::release` orphan list; the task covers `Connection::release`
   (G3-X1) and statement-free notifications (G3-3) only.
 - No ODBC reference conflict, no capture dependency, no baseline change, and no
-  pending replay entry. No `docs/deferred/open.md` change.
+  pending replay entry. No `docs/archive/deferred/open.md` change.
 - The coder updates only the G3-3 and G3-X1 status rows/sections in
-  `docs/memory/agreed-findings.md`; G3-4's proto/docs stay untouched.
+  `docs/audits/memory/agreed-findings.md`; G3-4's proto/docs stay untouched.

@@ -78,7 +78,7 @@ a `dbo` schema seeded from `test-data/customers.csv` (6 rows) and
 The `{ts ...}` escape is ODBC SQL, not a second dialect: the capture executes it
 on the SQL Server ODBC driver, and the host normalizer rewrites it to the ANSI
 `TIMESTAMP '...'` literal that H2 accepts. The `scalar_edge_values` adaptation is
-recorded in `docs/deferred.md`.
+recorded in `docs/archive/deferred.md`.
 
 ## Exact SQL per changed case
 
@@ -191,7 +191,7 @@ coder updates the mock mirror, `--test mock_bench` and
   SQL Server capture is the oracle. The `scalar_edge_values` capture delta
   (`ts_value` non-nullable) and the `unicode_wchar`/`wide_text` `columnSize`
   values come from the recapture and are mirrored by the mock, not contested;
-  see `docs/deferred.md`.
+  see `docs/archive/deferred.md`.
 - H2 regular mode rejects `DATETIME` and T-SQL `OPTION`/`REPLICATE`; the cases
   now avoid them. `BIT` and `DOUBLE PRECISION` are common and preserve the
   captured types.

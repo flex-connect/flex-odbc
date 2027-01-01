@@ -1054,8 +1054,8 @@ ignores; filtering happens before building `BulkRequest`.
 - Docs: `docs/developer/sidecar-guide.md` (capability, request, reply,
   snapshot contract); `docs/developer/odbc-support.md`,
   `docs/developer/conformance-matrix.md`, `README.md` counts,
-  `docs/roadmap.md` (Phase 9 note and out-of-scope bullet);
-  `docs/deferred/open.md` + archive (resolve
+  `docs/archive/roadmap.md` (Phase 9 note and out-of-scope bullet);
+  `docs/archive/deferred/open.md` + archive (resolve
   `DEF-2026-12-12-bulk-operations-are-out-of-v1`; add
   `DEF-2026-12-22-sqlgetinfo-ca1-bit-values` and
   `DEF-2026-12-22-bulk-data-at-execution-need-data`; the follow-up task
@@ -1063,7 +1063,7 @@ ignores; filtering happens before building `BulkRequest`.
   `DEF-2026-12-22-bulk-data-at-execution-need-data` with the column
   data-at-execution flow and `DEF-2026-12-23-sqlsetenvattr-streamed-phase-gate`
   with the environment phase gate, and amends ADR 0040 decision 8 and its grill
-  notes). Operator drafts under `docs/agent-changes/` update
+  notes). Operator drafts under `docs/archive/agent-changes/` update
   `.claude/rules/wire-protocol.md` and `.claude/rules/odbc-behavior.md`.
 
 ### 7. Memory and bounds
@@ -1141,8 +1141,8 @@ the host tests replace the old `HYC00` assertions (no wire shape change).
   gains a Rust function name only if a new long function is added.
 - **Docs**: the list in §6 at `docs/developer/sidecar-guide.md`,
   `odbc-support.md` (93 entrypoints), `conformance-matrix.md`, `README.md`,
-  `roadmap.md`, `docs/deferred/open.md` + archive; operator drafts under
-  `docs/agent-changes/` for `.claude/rules/wire-protocol.md` and
+  `roadmap.md`, `docs/archive/deferred/open.md` + archive; operator drafts under
+  `docs/archive/agent-changes/` for `.claude/rules/wire-protocol.md` and
   `.claude/rules/odbc-behavior.md`.
 
 ## Scenarios

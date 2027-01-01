@@ -162,7 +162,7 @@ SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_ERROR, SQL\_INVALID\_HANDLE, or SQL
   dialog (`SQL_DRIVER_NOPROMPT`). A non-NOPROMPT mode with a null window is the
   `IM008` row; the same page's `HY092` row names only `SQL_DRIVER_PROMPT`. The
   host applies `IM008` to every non-NOPROMPT mode (ADR 0005 §7; recorded as a
-  resolved reference tension in `docs/deferred.md`, 2026-12-06).
+  resolved reference tension in `docs/archive/deferred.md`, 2026-12-06).
 - An invalid `DriverCompletion` is `HY110`; the page marks it (DM), so the host
   must enforce it for direct-FFI callers.
 - When the user cancels a driver dialog, `SQLDriverConnect` returns
@@ -249,9 +249,9 @@ placement: none of these may change. New rows are marked **(new)** and live in
 
 ## Conflicts / pending
 
-- None. No capture contradicts the reference; no `docs/deferred.md` entry is
+- None. No capture contradicts the reference; no `docs/archive/deferred.md` entry is
   added by this task. The only reference tension (PROMPT + null window: `HY092`
   row versus `IM008` row) is already resolved in favour of the driver-side
-  `IM008` rule (ADR 0005 §7; `docs/deferred.md`, 2026-12-06).
+  `IM008` rule (ADR 0005 §7; `docs/archive/deferred.md`, 2026-12-06).
 - Row 4 (missing environment) remains a defensive branch with no public
   entrypoint reach; it is carried by code review during the move, not by a test.

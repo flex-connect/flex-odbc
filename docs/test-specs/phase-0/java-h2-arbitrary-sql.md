@@ -26,7 +26,7 @@ arbitrary fallback. Nothing under `tools/sqlserver-baseline/`,
 `test-data/expected/`, `sdk/`, `proto/`, or `test-harness/` changes; no
 `ScenarioDefinition`, `REQUIRED_SCENARIOS`, or `PENDING_REPLAY` entry is added.
 The architect records the ADR-narrowing scope decision and the residual
-JDBC-shaped metadata in `docs/deferred.md`, and closes the open "H2 wire
+JDBC-shaped metadata in `docs/archive/deferred.md`, and closes the open "H2 wire
 execution does not serve the ODBC escapes" item this slice resolves.
 
 ## Reference
@@ -374,7 +374,7 @@ classes pass.
   scenarios is **n/a** (not `flex`, not `portable`, not `dm`, not `server`);
   nothing enters the golden replay set or `PENDING_REPLAY`.
 - `REQUIRED_SCENARIOS` entries added or removed: none.
-- `PENDING_REPLAY` entries added or removed: none. `docs/deferred.md` records
+- `PENDING_REPLAY` entries added or removed: none. `docs/archive/deferred.md` records
   the JDBC-shaped metadata residual for `java-power-bi-gaps` and closes the
   open "H2 wire execution does not serve the ODBC escapes" item.
 - Per-scenario outcome: after implementation, all 16 run green. Before

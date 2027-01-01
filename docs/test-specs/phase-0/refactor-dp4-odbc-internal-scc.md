@@ -8,12 +8,12 @@ reference URL and no Reference digest is needed: this is a behavior-preserving
 module-boundary refactor with no ODBC behavior, SQLSTATE, or wire-protocol
 change. There is no SQL Server scenario, no `ScenarioDefinition`, no
 `REQUIRED_SCENARIOS` change, no baseline JSON, no `PENDING_REPLAY` work, and no
-`docs/deferred/open.md` change. No `docs/tracking` change. Nothing under
+`docs/archive/deferred/open.md` change. No `docs/tracking` change. Nothing under
 `tools/sqlserver-baseline/`, `test-data/expected/`, `proto/`, `samples/`,
-`scripts/`, `docs/deferred/open.md`, or `Cargo.toml`/`Cargo.lock` changes. The
+`scripts/`, `docs/archive/deferred/open.md`, or `Cargo.toml`/`Cargo.lock` changes. The
 tester changes only this spec and `test-harness/tests/odbc_internal_cycles.rs`;
 the coder implements the refactor and updates the DP4 status in
-`docs/design-patterns/agreed-findings.md`; the architect closes the tracking
+`docs/audits/design-patterns/agreed-findings.md`; the architect closes the tracking
 item and regenerates `docs/tracking/items.csv`.
 
 ## Base state (re-verified at `origin/main` `de583abe`)
@@ -69,7 +69,7 @@ In scope (behavior-preserving host-local module-boundary refactor under
 3. **Behavior preservation.** All existing unit tests in `odbc` stay green;
    keep the moved types' behavior, re-exports, and tests.
 4. **Docs.** The coder updates the DP4 status in
-   `docs/design-patterns/agreed-findings.md` only.
+   `docs/audits/design-patterns/agreed-findings.md` only.
 
 Out of scope:
 
@@ -77,7 +77,7 @@ Out of scope:
   change.
 - No new dependency and no `Cargo.toml`/`Cargo.lock` change.
 - No change to `proto/`, `samples/`, `scripts/`, `tools/sqlserver-baseline/`,
-  `test-data/expected/`, `docs/deferred/open.md`, `docs/tracking/`, or
+  `test-data/expected/`, `docs/archive/deferred/open.md`, `docs/tracking/`, or
   `.claude/`.
 - The `connect <-> setup_glue` internal `odbc` cycle (`connect.rs:42-46`,
   `setup_glue.rs:8-12`) is not part of the eight-module SCC; it is a follow-up
@@ -166,7 +166,7 @@ names, file layout, formatting, or re-export shapes.
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred/open.md`.
+  deviation entry in `docs/archive/deferred/open.md`.
 
 Per-test outcome:
 

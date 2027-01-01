@@ -7,8 +7,8 @@ This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest is needed: this is a behavior-neutral
 refactor and hygiene change with no ODBC reference. There is no SQL Server
 scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline
-JSON, no `PENDING_REPLAY` work, and no `docs/deferred.md` change. Nothing under
-`tools/sqlserver-baseline/`, `test-data/expected/`, or `docs/deferred.md`
+JSON, no `PENDING_REPLAY` work, and no `docs/archive/deferred.md` change. Nothing under
+`tools/sqlserver-baseline/`, `test-data/expected/`, or `docs/archive/deferred.md`
 changes. The tester changes only this spec,
 `test-harness/tests/crate_surface.rs`, and
 `test-harness/tests/module_boundaries.rs`; the coder implements the manifests,
@@ -124,7 +124,7 @@ Out of scope:
 - No change to `scripts/`, `proto/`, or `test-data/`. Lint-only changes in
   `samples/rust-sample` (and any other workspace member) required by the MSRV
   bump and `unreachable_pub` are allowed; no behavior change.
-- No change to `docs/deferred.md` or `docs/deferred/open.md`; the full-repo
+- No change to `docs/archive/deferred.md` or `docs/archive/deferred/open.md`; the full-repo
   `.gitattributes` normalization stays deferred
   (`DEF-2026-12-18-gitattributes-normalize`).
 - No new dependencies (the test uses `std` only).
@@ -307,7 +307,7 @@ seven modules reachable under `sdk-internals`.
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred.md`.
+  deviation entry in `docs/archive/deferred.md`.
 - Behavior regression is frozen by the existing unit, ABI, SDK conformance,
   and golden suites in the acceptance commands, which must stay green.
 
@@ -332,12 +332,12 @@ Per-scenario outcome:
   `.ps1` file is already LF in this worktree (`i/lf w/lf`), so adding
   `.gitattributes` with `*.ps1 text eol=lf` is a no-op for renormalization.
   The test still asserts the file contains only that pattern.
-- **Full-repo normalization stays deferred.** `docs/deferred/open.md`
+- **Full-repo normalization stays deferred.** `docs/archive/deferred/open.md`
   `DEF-2026-12-18-gitattributes-normalize` (detail in
-  `docs/deferred/archive/2026-12.md`) records the 343 CRLF files including 18
+  `docs/archive/deferred/archive/2026-12.md`) records the 343 CRLF files including 18
   under `.claude/`; the lane cannot write `.claude/`, so the operator applies
-  full-repo normalization. This task does not change `docs/deferred.md` or
-  `docs/deferred/open.md`.
+  full-repo normalization. This task does not change `docs/archive/deferred.md` or
+  `docs/archive/deferred/open.md`.
 - **`unreachable_pub` and the internal module container.** The brief suggests
   `#[cfg_attr(not(feature = "sdk-internals"), allow(unreachable_pub))]` on the
   internal module container as one way to keep the feature-off build

@@ -9,7 +9,7 @@ non-default `SQLBindCol` target for every column (the bound-page phase).
 This is a **tooling** fixture, not an ODBC function capture. There is no SQL
 Server scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no
 baseline JSON, no `PENDING_REPLAY` work, and no change under
-`tools/sqlserver-baseline/`, `test-data/expected/`, `docs/deferred.md`,
+`tools/sqlserver-baseline/`, `test-data/expected/`, `docs/archive/deferred.md`,
 `sdk/`, `proto/`, `samples/`, or the conformance mock (`test-harness/`). It adds
 no ODBC entrypoint, return code, or SQLSTATE. The tester artifact is this spec
 (plus the `perf-mock.md` and `perf-dm-nightly.md` phase-count updates); the
@@ -41,7 +41,7 @@ code.
 - The architect's settled plan for `perf-p15-datatype-conversion` (two phases,
   one sample per iteration, a 500-row query, the column shape, the named
   conversions, the acceptance runs).
-- `docs/conversion-matrix.md` **Matrix 1** (SQL source → C target): the
+- `docs/developer/conversion-matrix.md` **Matrix 1** (SQL source → C target): the
   authoritative host conversion matrix. Every chosen pair below is `ok`; the
   buffer table states the `01004`/`22003`/`22018` conditions the buffers avoid.
 - `docs/test-specs/phase-0/perf-mock.md`: the mock target, the sidecar
@@ -534,7 +534,7 @@ the local acceptance regression independent of runner speed (#725)"), so
 `git merge-base HEAD main` in the lane reports `becf6c49`; `origin/main` is the
 base that matters and the P15 record names `12ba79db`.
 
-The architect's P15 record in `docs/performance/agreed-findings.md` must carry
+The architect's P15 record in `docs/audits/performance/agreed-findings.md` must carry
 the document's per-finding fields: measurement (the command above, the report
 path, the machine tag, the commit, the three runs, and the median p50/p95 and
 spread for both new phases), code evidence (`tools/perf/src/mock/convert.rs`,
@@ -543,12 +543,12 @@ non-default conversion or a mixed-type fact query), the smallest fix (the two
 phases and the query), the expected effect and acceptance metric (new phases
 green with one sample per iteration; existing phases within the operator 3×
 p95 allowance), the one-PR scope, and the governing ADR/contract (ADR 0016;
-`docs/conversion-matrix.md` Matrix 1).
+`docs/developer/conversion-matrix.md` Matrix 1).
 
 ## Replay plan
 
 - No `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no baseline JSON, no
-  `PENDING_REPLAY` entry, and no `docs/deferred.md` change: there is no
+  `PENDING_REPLAY` entry, and no `docs/archive/deferred.md` change: there is no
   captured ODBC behavior in this task.
 - Classification: every phase and every test is host-only tooling
   (`replay: none`, `portability: host`). All run green in their own binary

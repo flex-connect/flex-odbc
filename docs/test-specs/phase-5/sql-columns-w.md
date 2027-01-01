@@ -652,7 +652,7 @@ through the architect.
   `diag_rec_iteration` are unchanged.
 - The Power BI Import fixture's `SQLColumnsW` probe is recorded in that
   fixture's `knownMissingFunctions`, not as a data-session replay step
-  (`docs/deferred.md`, 2026-12-02), so it does not enter the flex/portable set
+  (`docs/archive/deferred.md`, 2026-12-02), so it does not enter the flex/portable set
   with this change.
 - Assertions: direct `assert_eq!` in the ABI test for the return code, the
   `SQLNumResultCols`/`SQLFetch`/`SQLGetData`/`SQLRowCount` result shape, the
@@ -670,7 +670,7 @@ through the architect.
   `columns_w_through_the_dll`.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.
-- `docs/conformance-matrix.md`: title "the 46 exports" -> "the 47 exports"
+- `docs/developer/conformance-matrix.md`: title "the 46 exports" -> "the 47 exports"
   (line 1); add a `SQLColumnsW` row after `SQLColumns` (line 59) with UTF-16LE
   filters, `SQLWCHAR`-counted `NameLength1..4`, `CatalogName` as a literal
   (never a pattern) and the three pattern filters, a null pointer as the
@@ -687,7 +687,7 @@ through the architect.
 - `DEVELOPMENT.md`: "the 46 exports" -> 47 (line 176); the ABI test row `29`
   -> `30` (line 144); mention `SQLColumnsW` beside `SQLColumns` in the module
   notes if listed.
-- `docs/roadmap.md`: Phase 5 ledger line (line 713) — add `SQLColumnsW` to the
+- `docs/archive/roadmap.md`: Phase 5 ledger line (line 713) — add `SQLColumnsW` to the
   landed wide list; keep "the remaining wide entrypoints remain".
 - `sdk/src/odbc/ffi/mod.rs`: add `SQLColumnsW` to the `statement` re-export
   list.
@@ -743,7 +743,7 @@ through the architect.
   round-tripping. The ABI test asserts ASCII text and unit counts; the UTF-16
   decode itself is covered by `strings.rs::wide_non_ascii_round_trips`.
 - **A malformed but successful catalog reply is still `HY000`-deferred**
-  (`docs/deferred.md`, 2026-12-03, open). There is no mock mode for it; the
+  (`docs/archive/deferred.md`, 2026-12-03, open). There is no mock mode for it; the
   wide form inherits the ANSI gap and is not tested for it here.
 - **The `HY090` "maximum length exceeded" row is unreachable** through
   `SQLSMALLINT` lengths (resolved decision 2) and is not tested.

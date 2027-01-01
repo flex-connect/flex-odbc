@@ -7,7 +7,7 @@ architect owns this file.
 There is no ODBC entrypoint and no SQL Server capture. `task-tester` is not
 applicable: no baseline scenario, `REQUIRED_SCENARIOS` change, or replay
 assertion exists. The normative sources are ADR 0008 §2, §5, and §9, and
-`docs/grpc-deployment.md` ("Certificates and keys", "Failure SQLSTATEs"). The
+`docs/developer/grpc-deployment.md` ("Certificates and keys", "Failure SQLSTATEs"). The
 oracle is the host tests below.
 
 No `function-baselines.json` / `query-baselines.json` change, no
@@ -121,7 +121,7 @@ certificate/key mismatch) and use `tempfile`.
 
 ## Documentation to update (architect-owned in the fixture commit)
 
-- `docs/grpc-deployment.md`: "Certificates and keys" says a mismatched pair
+- `docs/developer/grpc-deployment.md`: "Certificates and keys" says a mismatched pair
   is detected at the handshake and is `08001`; change it to local detection at
   `SQLAllocHandle(ENV)` with `IM001`. Move cert/key mismatch from the `08001`
   row of "Failure SQLSTATEs" to the `IM001` row.
@@ -129,7 +129,7 @@ certificate/key mismatch) and use `tempfile`.
   allocation and a mismatch is `IM001`; §5 is already correct. Decision 9
   keeps encrypted keys, the certificate store, provisioning, and rotation
   automation deferred.
-- `docs/deferred.md`: mark the 2026-12-07 "certificate/private-key mismatch is
+- `docs/archive/deferred.md`: mark the 2026-12-07 "certificate/private-key mismatch is
   detected only at the TLS handshake" entry resolved by this task; keep
   encrypted private keys and passphrase sourcing open as needing an ADR
   decision, and keep rotation automation deferred.

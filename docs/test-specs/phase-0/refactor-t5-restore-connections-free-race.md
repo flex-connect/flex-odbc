@@ -1,7 +1,7 @@
 # restore_connections_on concurrent DBC free (Phase 0, host/tooling)
 
 Plan task: `refactor-t5-restore-connections-free-race`. Finding: accepted
-concurrency finding T5 (low) in `docs/concurrency/agreed-findings.md`
+concurrency finding T5 (low) in `docs/audits/concurrency/agreed-findings.md`
 (`:213-234`, "`restore_connections_on` vs concurrent DBC free leaks a sidecar
 connection").
 
@@ -9,13 +9,13 @@ This is a **host/tooling** fixture, not an ODBC function capture. There is no
 ODBC reference URL and no Reference digest is needed: this is a host-internal
 concurrency fix with no ODBC behavior change. There is no SQL Server scenario,
 no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline JSON, no
-`PENDING_REPLAY` work, and no `docs/deferred/open.md` change. Nothing under
+`PENDING_REPLAY` work, and no `docs/archive/deferred/open.md` change. Nothing under
 `tools/sqlserver-baseline/`, `test-data/expected/`, `proto/`, `samples/`,
-`scripts/`, or `docs/deferred/open.md` changes. The tester changes only this
+`scripts/`, or `docs/archive/deferred/open.md` changes. The tester changes only this
 spec and the red unit tests in the `mod tests` block of
 `sdk/src/odbc/handles/env.rs`; the coder implements the fix and unit tests in
 `sdk/src/odbc/handles/env.rs` and updates the T5 status in
-`docs/concurrency/agreed-findings.md` and
+`docs/audits/concurrency/agreed-findings.md` and
 `docs/tracking/items/2026-12/T5.md` in the implementation commit.
 
 ## Scope
@@ -34,7 +34,7 @@ behavior change):
    sidecar connection is never freed and leaks until the session closes.
 2. **Implementation surface.** `sdk/src/odbc/handles/env.rs` only, apart from
    this fixture/spec and the T5 status lines in
-   `docs/concurrency/agreed-findings.md` and
+   `docs/audits/concurrency/agreed-findings.md` and
    `docs/tracking/items/2026-12/T5.md`. No new dependency and no public API
    change is required.
 
@@ -47,7 +47,7 @@ Out of scope:
 - No change to `install_reopened_sidecar_on`'s handshake, install, or failure
   rollback sequence.
 - No existing test expectation, spec, baseline, or test-data change.
-- No change to `docs/deferred/open.md` (no DEF entries).
+- No change to `docs/archive/deferred/open.md` (no DEF entries).
 - No `.claude/` writes and no `Cargo.toml`/`Cargo.lock` change.
 
 ## Target contract
@@ -152,7 +152,7 @@ when the DBC was freed concurrently, and no `FreeConnect` when it is live.
 - Classification: not applicable to ODBC capture. Every test is a host-only
   tooling fixture (`replay: none`, `portability: host`). All run green after
   implementation. No SQL Server capture, no baseline JSON, no deviation entry
-  in `docs/deferred/open.md`.
+  in `docs/archive/deferred/open.md`.
 - Behavior regression is frozen by `handles::env::tests` and the full suite in
   the acceptance commands, which must stay green.
 

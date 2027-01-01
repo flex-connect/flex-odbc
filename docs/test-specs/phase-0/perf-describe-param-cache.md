@@ -7,7 +7,7 @@ JSON, no `PENDING_REPLAY` change, and no capture under
 `tools/sqlserver-baseline/` or `test-data/expected/`. It adds no ODBC
 entrypoint, return code, or SQLSTATE and does not change the wire message
 (`DescribeParamRequest` / `describe_param = 13` stay as they are). The governing
-documents are `docs/performance/agreed-findings.md` (G2-X3, `:1139-1150`, and
+documents are `docs/audits/performance/agreed-findings.md` (G2-X3, `:1139-1150`, and
 the G2-X2 scope-expansion note at `:1034-1037`),
 `.claude/rules/odbc-behavior.md` (`SQLDescribeParam`),
 `docs/test-specs/phase-0/sql-prepare.md` (the SQLDescribeParam contract), and
@@ -235,7 +235,7 @@ behavior-preservation contract above.
 
 ## Docs and one-PR scope
 
-- `docs/performance/agreed-findings.md`: update the G2-X3 evidence and
+- `docs/audits/performance/agreed-findings.md`: update the G2-X3 evidence and
   disposition (`:1139-1150`) to record the per-statement cache keyed by
   parameter number, the generation-based invalidation in `mark_prepared`,
   `clear_prepared`, `close_cursor`, `begin_exec_direct`, and the catalog reset,
@@ -258,18 +258,18 @@ behavior-preservation contract above.
   first call sending `DescribeParamRequest`, and
   `.claude/rules/wire-protocol.md` still describes `describe_param` as a host
   request; the cache is host-local and the wire message is unchanged. No
-  `docs/agent-changes/` proposal is needed. (The deferred
+  `docs/archive/agent-changes/` proposal is needed. (The deferred
   `DEF-2026-12-22-describe-param-timeout-wire-rule` is about the rule's timeout
   group, not the cache, and stays open.)
 - No `proto/`, mock-sidecar handler, sample, script,
   `sdk/abi-tests/exported-symbols.txt`, `test-data/expected/`,
-  `tools/sqlserver-baseline/`, `REQUIRED_SCENARIOS`, or `docs/deferred.md`
+  `tools/sqlserver-baseline/`, `REQUIRED_SCENARIOS`, or `docs/archive/deferred.md`
   change.
 
 ## Replay plan
 
 - No `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no baseline JSON, no
-  `PENDING_REPLAY` change, and no `docs/deferred.md` change: there is no
+  `PENDING_REPLAY` change, and no `docs/archive/deferred.md` change: there is no
   captured ODBC behavior in this task and `replay`/`portability` classification
   does not apply.
 - Classification: every new or revised test is host-only tooling

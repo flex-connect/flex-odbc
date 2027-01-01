@@ -141,7 +141,7 @@ and build fake tasks with no queue file and no network.
   `ConvertFrom-PrFollowUpVerdict` parses `substantive` as a bool and as
   `true|yes|1|false|no|0` and still returns the last verdict.
 - `triage-gate-scope` — `Get-TriageGatePlan` returns `docs`/5 for
-  `docs/queue-lanes.md` + `README.md`, `java`/12 for a
+  `docs/developer/queue-lanes.md` + `README.md`, `java`/12 for a
   `samples/java-sample/...` path with the `mvn -B -f samples/java-sample/pom.xml verify`
   command, `full`/20 for an `sdk/` path, `full`/20 for a mixed docs+java list,
   and `full`/20 for an empty list; every scoped timeout is below 20.
@@ -187,11 +187,11 @@ skipped.
 
 ## Docs the coder updates
 
-- `docs/queue-lanes.md`: the PR follow-up section (a `repair` verdict runs the
+- `docs/developer/queue-lanes.md`: the PR follow-up section (a `repair` verdict runs the
   mechanical wait, then routes to the repair brief with the one-per-fingerprint
   budget and hard cap 3); the triage `fix` gate (path-scoped, 5/12/20 minutes,
   full SHA in the refusal detail); the triage/repair role boundary.
-- `docs/ai-assisted-development.md`: the triage/repair role boundary, the
+- `docs/developer/ai-assisted-development.md`: the triage/repair role boundary, the
   follow-up `repair` route, and the self-test coverage table rows.
 - The `scripts/queue-runner.ps1` header comment that describes
   `-SelfTestTooling` / `-SelfTestTriage` coverage.
@@ -205,7 +205,7 @@ skipped.
 - No new budget, no change to `Get-ArchitectRepairRefusal`'s conditions, and no
   change to `conflict_repair_attempts` or the CodeQL dismissal policy.
 - No SQL Server capture, no baseline, no `PENDING_REPLAY` entry, and no
-  `docs/deferred.md` change: this is host-only tooling with no ODBC behavior.
+  `docs/archive/deferred.md` change: this is host-only tooling with no ODBC behavior.
 
 ## Conflicts / pending
 

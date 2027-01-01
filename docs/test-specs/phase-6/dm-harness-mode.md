@@ -3,14 +3,14 @@
 Task: `6-dm-harness-mode`. Branch: `feat/dm-harness-mode`.
 
 Scope: the first slice of the roadmap's required Driver Manager tier
-(`docs/roadmap.md`, "Driver Manager end-to-end testing"): an opt-in
+(`docs/archive/roadmap.md`, "Driver Manager end-to-end testing"): an opt-in
 `--dm` mode on `flex-odbc-test-harness` that drives environment/connection
 lifecycle through `odbc32.dll`, and the script that provisions or reuses a
 registered driver and test DSN. `scripts/test.ps1` stays hermetic and DM-free.
 
 This fixture is host-internal: there is no SQL Server oracle and no new driver
 behavior. The architect writes the contract from the roadmap, the ODBC Driver
-Manager pages, and the existing DM evidence in `docs/deferred.md`. No capture,
+Manager pages, and the existing DM evidence in `docs/archive/deferred.md`. No capture,
 scenario, `REQUIRED_SCENARIOS`, baseline, `PENDING_REPLAY`, mock-sidecar, or
 `tools/sqlserver-baseline` change; no task-tester.
 
@@ -34,7 +34,7 @@ frozen decisions below.
   message when unprovisioned.
 - Hermetic tests: CLI validation and the skip/fail SQLSTATE classification.
 - `DEVELOPMENT.md`: the opt-in DM tier commands and its hermetic/CI status.
-- `docs/deferred.md`: any DM-only gap the run exposes, and the not-yet-wired CI
+- `docs/archive/deferred.md`: any DM-only gap the run exposes, and the not-yet-wired CI
   provisioning job.
 
 ## Frozen decisions
@@ -88,7 +88,7 @@ provisioned:
 
 Every other error is a failure, including `IM004`/`IM005`/`IM006` (the DM found
 the driver and the driver or its configuration failed) and any sidecar or
-transport error. Record such a gap in `docs/deferred.md`; do not widen the skip
+transport error. Record such a gap in `docs/archive/deferred.md`; do not widen the skip
 set to hide it.
 
 ### Script
@@ -142,7 +142,7 @@ The real DM pass path is validated by the architect and reviewer with
 - `SQLGetDiagRec`/`SQLGetDiagField` coverage and disconnect diagnostics — task
   `6-dm-harness-diagnostics`.
 - The required CI job on a provisioned Windows runner; record it in
-  `docs/deferred.md` until wired.
+  `docs/archive/deferred.md` until wired.
 - The deferred DM 3.x classification path and the DM-screened HY024/HY092
-  conflict already recorded in `docs/deferred.md`; this lifecycle does not
+  conflict already recorded in `docs/archive/deferred.md`; this lifecycle does not
   change them.

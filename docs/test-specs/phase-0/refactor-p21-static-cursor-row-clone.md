@@ -2,7 +2,7 @@
 
 Plan task: `P21` — "Static cursor rows are cloned twice per row" (task
 `P21`, branch `feat/p21-static-cursor-row-clone`). Finding:
-`docs/performance/agreed-findings.md` section "### P21", lines 1314-1344;
+`docs/audits/performance/agreed-findings.md` section "### P21", lines 1314-1344;
 tracking item `docs/tracking/items/2026-12/P21.md`.
 
 This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
@@ -10,7 +10,7 @@ reference URL and no Reference digest is needed: this is a
 behavior-preserving refactor with no ODBC behavior, SQLSTATE, diagnostic, or
 wire-protocol change. There is no SQL Server scenario, no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline JSON, no
-`PENDING_REPLAY` work, no `docs/deferred/open.md` change, and no `.claude/`
+`PENDING_REPLAY` work, no `docs/archive/deferred/open.md` change, and no `.claude/`
 write. Nothing under `tools/sqlserver-baseline/`, `test-data/expected/`,
 `proto/`, `samples/`, or scripts changes. The tester changes only this spec,
 `test-harness/tests/static_rowset_clone.rs`, and
@@ -18,7 +18,7 @@ write. Nothing under `tools/sqlserver-baseline/`, `test-data/expected/`,
 single-first-row-copy static rowset in `sdk/src/odbc/result_set.rs` and
 `sdk/src/odbc/ffi/statement/fetch.rs`, adds the required in-crate unit tests
 in `sdk/src/odbc/result_set.rs`, and updates the P21 status in
-`docs/performance/agreed-findings.md` and the P21 tracking item.
+`docs/audits/performance/agreed-findings.md` and the P21 tracking item.
 
 ## Scope
 
@@ -66,7 +66,7 @@ change):
    and 9 (host retains one page and only the rowset's first row for
    `SQLGetData`, `:484-507`) hold.
 5. **Update P21 status.** Add the `- **Status.** fixed (<date>, task `P21`)`
-   line to the P21 section in `docs/performance/agreed-findings.md` after the
+   line to the P21 section in `docs/audits/performance/agreed-findings.md` after the
    Constraint bullet (`:1344`), matching the P20 pattern (`:1312`); the P21
    summary table row (`:228`) and the Grok-only row (`:2041`) have no status
    column and stay unchanged, as for P20/M12. Close
@@ -87,7 +87,7 @@ Out of scope:
   or cursor open/close semantics.
 - No wire-protocol, sidecar, mock, sample, export-list, scenario, baseline,
   conformance, or dependency change; no change to `Cargo.toml`/`Cargo.lock`.
-- No change to `docs/deferred/open.md`; no `.claude/` writes.
+- No change to `docs/archive/deferred/open.md`; no `.claude/` writes.
 
 ## Base state (re-verified at branch base `64384d34`)
 
@@ -156,7 +156,7 @@ Out of scope:
   `expect_rowstep_row` destructures `RowsetStep::Row { row, number, index }`
   and calls `assert_row(&row, expected)` through `AsRow` (implemented for
   `Row` and `Arc<Row>` only).
-- `docs/performance/agreed-findings.md:1314-1344` — P21 section, no status
+- `docs/audits/performance/agreed-findings.md:1314-1344` — P21 section, no status
   line; summary table P21 row `:228`; Grok-only row `:2041`.
   `docs/tracking/items/2026-12/P21.md:1-47` — `state: open`,
   `status_text: open`, `updated: 2026-12-27`.
@@ -349,7 +349,7 @@ unbounded wait.
   behavior in this task.
 - Classification: not applicable to ODBC capture. Every test is a host-only
   tooling test (`replay: none`, `portability: host`). No SQL Server capture, no
-  baseline JSON, no deviation entry in `docs/deferred/open.md`.
+  baseline JSON, no deviation entry in `docs/archive/deferred/open.md`.
 - Behavior regression is frozen by the existing result-set and cursor unit
   tests, the in-crate tests required above, the harness fixture, and the full
   suite in the acceptance commands, which must stay green.
@@ -394,6 +394,6 @@ Per-test outcome:
   The coder must keep the red allocation bound, the returned
   rows/numbers/indexes, the first-row current rule, and all observable cursor
   behavior listed in Scope.
-- No ODBC reference conflict, no capture dependency, no `docs/deferred/open.md`
+- No ODBC reference conflict, no capture dependency, no `docs/archive/deferred/open.md`
   entry, and no delivery-tracking change beyond the P21 status and tracking
   item closure described in Scope.

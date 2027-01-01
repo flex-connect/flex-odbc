@@ -90,7 +90,7 @@ Do not add a second job that repeats the same server builds and harness runs.
 
 ### 3. Records
 
-- `docs/deferred.md`, Phase 7 gRPC bullet: replace the stale claim that the C#
+- `docs/archive/deferred.md`, Phase 7 gRPC bullet: replace the stale claim that the C#
   and Java runs cover only the server-SDK surface and that no host-to-C#/Java
   run exists. State that the host lifecycle, function-replay, and query tiers
   run against both sample gRPC servers in `scripts/test.ps1` and in the
@@ -168,7 +168,7 @@ records.
   waves for all three commands; the `csharp-sample` and `java-sample` CI jobs
   run the base lifecycle plus both golden waves in DLL mode through
   `.github/actions/sample-conformance`. No CI change is required.
-- The stale record is `docs/odbc-support.md:164` ("minimal
+- The stale record is `docs/developer/odbc-support.md:164` ("minimal
   handshake/`alloc_env`/`free_env` path ... full matrix pending"); the roadmap
   and deferred log repeat it.
 
@@ -216,19 +216,19 @@ records.
      `samples/java-sample/src/test/java/dev/flexconnect/odbc/server/GrpcServerTest.java`.
 
 3. **Records.**
-   - `docs/odbc-support.md`: the C# and Java server SDK row becomes Supported
+   - `docs/developer/odbc-support.md`: the C# and Java server SDK row becomes Supported
      for the full protocol-v1 matrix, naming the harness tiers and the shared
      oracles; remove "matrix pending".
-   - `docs/roadmap.md`: remove the C#/Java full matrix from the remaining gRPC
+   - `docs/archive/roadmap.md`: remove the C#/Java full matrix from the remaining gRPC
      work (authorization policy remains) in the prose and the follow-up table.
-   - `docs/deferred.md` Phase 7 gRPC bullet: state that the full request matrix
+   - `docs/archive/deferred.md` Phase 7 gRPC bullet: state that the full request matrix
      and the bounds/idle/plaintext parity tests run in both samples; keep
      deployment automation, authorization policy, and C# intermediate-chain
      loading as the remaining gaps.
-   - `docs/conformance-matrix.md`: add a "Cross-language server matrix" section
+   - `docs/developer/conformance-matrix.md`: add a "Cross-language server matrix" section
      listing the protocol-v1 request families and the per-language test of
      record; it does not restate the export rows.
-   - `docs/sidecar-guide.md`: replace any "minimal C#/Java" wording with the
+   - `docs/developer/sidecar-guide.md`: replace any "minimal C#/Java" wording with the
      full matrix and the commands that run it.
 
 ### Required matrix

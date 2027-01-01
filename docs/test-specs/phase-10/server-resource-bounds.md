@@ -27,9 +27,9 @@ project decisions and findings below.
   channel, deadlines and keepalive).
 - ADR 0008 §2, §5, §7 (authentication before dispatch, no session before
   authentication, secret redaction).
-- `docs/memory/agreed-findings.md` G3-6, G3-X2, G3-X3.
-- `docs/security/agreed-findings.md` G6-9, G6-10, G6-11, G6-12.
-- `docs/sidecar-guide.md` §3 (session lifecycle and idle policy), §4 (gRPC
+- `docs/audits/memory/agreed-findings.md` G3-6, G3-X2, G3-X3.
+- `docs/audits/security/agreed-findings.md` G6-9, G6-10, G6-11, G6-12.
+- `docs/developer/sidecar-guide.md` §3 (session lifecycle and idle policy), §4 (gRPC
   transport and v1 envelope), §9 (deadlines and cancellation).
 
 ## Decision sources

@@ -2,11 +2,11 @@
 
 Plan task: `11-adr-server-sdk-router` (Phase 11, lane 1, branch
 `feat/adr-server-sdk-router`). Findings: Grok 08 G8-11 (S5), deferred item B5,
-`docs/architecture/agreed-findings.md:901-908`; S5 row `:715`.
+`docs/audits/architecture/agreed-findings.md:901-908`; S5 row `:715`.
 
 This is a **docs-only ADR task**. There is no ODBC entrypoint, no ODBC reference
 page, no SQL Server capture, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS`
-change, no baseline JSON, no `PENDING_REPLAY` work, and no `docs/deferred.md`
+change, no baseline JSON, no `PENDING_REPLAY` work, and no `docs/archive/deferred.md`
 deviation entry. The tester writes only this spec; the coder/architect writes
 the ADR, the grill notes, and the deferred entries. The ADR is design only; no
 implementation lands in this task.
@@ -14,15 +14,15 @@ implementation lands in this task.
 ## Authority
 
 - Task record `11-adr-server-sdk-router` (goal, notes, `touches`).
-- `docs/architecture/agreed-findings.md` G8-11 (`:901-908`) and S5 (`:715`).
+- `docs/audits/architecture/agreed-findings.md` G8-11 (`:901-908`) and S5 (`:715`).
 - `docs/adr/0007-grpc-transport.md` (decision 2 `:205-207`, decision 4a
   `:302-375`, implementation status `:575-609`), `0008-grpc-auth.md`,
   `0012-attribute-passthrough.md`,
   `0015-sample-implementations-and-conformance-tiers.md` (§4 `:127-147`, §6
   `:182-190`), `0018-connection-factory-seam.md`, `0021-sidecar-launch.md`
   (decision 7), and `0022-sql-normalization-seam.md` (format model).
-- `docs/sidecar-guide.md` §12 (`:1198-1287`).
-- `docs/grpc-deployment.md` §Server side (`:449-490`).
+- `docs/developer/sidecar-guide.md` §12 (`:1198-1287`).
+- `docs/developer/grpc-deployment.md` §Server side (`:449-490`).
 - `crates/flex-odbc-server/src/lib.rs` (`:32`, `:43-54`), `session.rs` (`:13`,
   `:29`, `:45`, `:65`, `:504`), `service.rs` (`:61`, `:85`, `:90`, `:99-108`,
   `:198-200`, `:274-286`, `:291-354`), `authorization.rs` (`:135`, `:148`),
@@ -39,25 +39,25 @@ implementation lands in this task.
   `controller/SessionBackend.java`.
 - `.claude/skills/adr-grill/SKILL.md`, `.claude/rules/adr-process.md`,
   `scripts/check-adr-grill.ps1`.
-- `docs/deferred.md`, `docs/deferred/open.md`,
-  `docs/deferred/archive/2026-12.md`.
-- `docs/adr/0015-0017-grill-notes.md` and
-  `docs/adr/0022-sql-normalization-seam-grill-notes.md` (grill-notes format).
+- `docs/archive/deferred.md`, `docs/archive/deferred/open.md`,
+  `docs/archive/deferred/archive/2026-12.md`.
+- `docs/adr/grill-notes/0015-0017-grill-notes.md` and
+  `docs/adr/grill-notes/0022-sql-normalization-seam-grill-notes.md` (grill-notes format).
 
 ## Scope
 
 Allowed edits for the ADR task:
 
 - `docs/adr/0023-<slug>.md` (new ADR);
-- `docs/adr/0023-<slug>-grill-notes.md` (new grill notes);
-- `docs/deferred/open.md` (S5 ADR-pending item);
-- `docs/deferred/archive/2026-12.md` (full archive entry);
-- `docs/deferred.md` (index counts only, if the item count changes).
+- `docs/adr/grill-notes/0023-<slug>-grill-notes.md` (new grill notes);
+- `docs/archive/deferred/open.md` (S5 ADR-pending item);
+- `docs/archive/deferred/archive/2026-12.md` (full archive entry);
+- `docs/archive/deferred.md` (index counts only, if the item count changes).
 
-Do not edit `docs/adr/` (other than the two new files), `docs/deferred/`
+Do not edit `docs/adr/` (other than the two new files), `docs/archive/deferred/`
 (other than the three files above), `sdk/`, `proto/`, `samples/`, `scripts/`,
 `test-data/`, `tools/`, `.claude/`, or `.github/`. Do not commit; the architect
-commits the fixture. The tester does not edit `docs/adr/` or `docs/deferred/`.
+commits the fixture. The tester does not edit `docs/adr/` or `docs/archive/deferred/`.
 
 ## Contract
 
@@ -75,7 +75,7 @@ commits the fixture. The tester does not edit `docs/adr/` or `docs/deferred/`.
   - `- **Deciders:** project owner (direction), task architect (design)`;
   - `- **Related:** ...` (ADR 0007, ADR 0008, ADR 0012, ADR 0015, ADR 0018,
     ADR 0021, G8-11/S5, `crates/flex-odbc-server`, the three samples,
-    `docs/sidecar-guide.md` §12, `docs/grpc-deployment.md`);
+    `docs/developer/sidecar-guide.md` §12, `docs/developer/grpc-deployment.md`);
   - `- **Amends:** ...` or `- **Supersedes:** ...` (exactly one; see §2.7) —
     the ADR must state whether it amends an accepted ADR or is standalone; if
     it amends, name the ADR and section (for example ADR 0007 decision 2 or
@@ -153,10 +153,10 @@ counts:
   `RequestRouter`, `:28` `route`, `:45-420` 34 `case` arms plus `BODY_NOT_SET`,
   `:116-124` `Enumerate`. The Java sample also has the ADR 0018 seam
   (`controller/SessionBackend.java`).
-- **Docs:** `docs/sidecar-guide.md` §12 (`:1198-1287`): layering (`:1200-1206`),
+- **Docs:** `docs/developer/sidecar-guide.md` §12 (`:1198-1287`): layering (`:1200-1206`),
   Rust sample (`:1221-1227`), `flex-odbc-server` surface (`:1229-1241`),
   C#/Java (`:1243-1251`), `Backend` surface list (`:1258-1266`), add-a-backend
-  steps (`:1268-1282`), SDK guide link (`:1284-1287`). `docs/grpc-deployment.md`
+  steps (`:1268-1282`), SDK guide link (`:1284-1287`). `docs/developer/grpc-deployment.md`
   §Server side (`:449-490`): Rust server SDK (`:451-453`), flags (`:455-462`),
   listener (`:478-483`), idle policy (`:485-489`).
 
@@ -254,8 +254,8 @@ Define the capability-split traits:
   capabilities, object safety, compatibility adapter), sample tests (Rust,
   C#/Java if migrated), and cross-implementation conformance (the existing
   gRPC conformance tiers stay green; no wire change).
-- Docs updates: `docs/sidecar-guide.md` §12 (`:1198-1287`),
-  `docs/grpc-deployment.md` §Server side (`:449-490`), and any amended ADR
+- Docs updates: `docs/developer/sidecar-guide.md` §12 (`:1198-1287`),
+  `docs/developer/grpc-deployment.md` §Server side (`:449-490`), and any amended ADR
   (ADR 0007 decision 2 / ADR 0015 §6 if amended).
 - State that the implementation is a follow-up task; this ADR is design only.
 
@@ -296,8 +296,8 @@ Follow `.claude/skills/adr-grill/SKILL.md` and `.claude/rules/adr-process.md`.
    question.
 5. Resolve and amend the ADR. Record each challenge as `resolved`, `partial`,
    or `open`; an `open` row states the owner question and ends with `?`.
-6. Write `docs/adr/0023-<slug>-grill-notes.md` following
-   `docs/adr/0015-0017-grill-notes.md`:
+6. Write `docs/adr/grill-notes/0023-<slug>-grill-notes.md` following
+   `docs/adr/grill-notes/0015-0017-grill-notes.md`:
    - `# ADR 0023 grill notes`;
    - the review-record note, Date/Scope;
    - `## Method` naming all three lenses (`reference`, `code-impact`,
@@ -313,8 +313,8 @@ Follow `.claude/skills/adr-grill/SKILL.md` and `.claude/rules/adr-process.md`.
 
 ### 4. Deferred update
 
-- `docs/deferred/open.md`: add or update the S5 item as ADR-pending, in the
-  compact four-line format from `docs/deferred.md`:
+- `docs/archive/deferred/open.md`: add or update the S5 item as ADR-pending, in the
+  compact four-line format from `docs/archive/deferred.md`:
   - heading `### DEF-<YYYY-MM-DD>-<slug> — <title> — open` (suggested ID
     `DEF-2026-12-18-server-sdk-router-adr`, matching the S2 pattern
     `DEF-2026-12-18-sql-normalization-seam-adr`);
@@ -322,13 +322,13 @@ Follow `.claude/skills/adr-grill/SKILL.md` and `.claude/rules/adr-process.md`.
   - `- Needed: ...` stating S5 is ADR-pending (ADR 0023 decides the typed
     Router, capability-split traits, versioning, and migration; implementation
     follows the ADR);
-  - `- Detail: docs/deferred/archive/2026-12.md#<anchor>` (the anchor is the
+  - `- Detail: docs/archive/deferred/archive/2026-12.md#<anchor>` (the anchor is the
     lowercase ID, for example `#def-2026-12-18-server-sdk-router-adr`).
-- `docs/deferred/archive/2026-12.md`: add the full entry with the same ID and
+- `docs/archive/deferred/archive/2026-12.md`: add the full entry with the same ID and
   anchor, `Found by` (architect, while `11-adr-server-sdk-router`; G8-11 / S5;
   deferred item B5), `Observed`, `Expected`, and `Needed`; newest first by
   item date.
-- `docs/deferred.md`: update the index counts if the item count changes. The
+- `docs/archive/deferred.md`: update the index counts if the item count changes. The
   verified current counts are **351** archive items (`:42`) and **88** open
   items (`:44`); adding one item makes **352** / **89**. If updating an
   existing item, keep the counts. The index table and open count must match
@@ -355,12 +355,12 @@ Follow `.claude/skills/adr-grill/SKILL.md` and `.claude/rules/adr-process.md`.
       capability-split traits, public SDK versioning/compatibility, envelope-
       only boundary, migration path, ADR relationship, consequences,
       alternatives, and follow-ups.
-- [ ] `docs/adr/0023-<slug>-grill-notes.md` exists, follows the
+- [ ] `docs/adr/grill-notes/0023-<slug>-grill-notes.md` exists, follows the
       `0015-0017-grill-notes.md` format, names all three lenses, and every
       challenge row has a `resolved`, `partial`, or `open` resolution.
 - [ ] `.\scripts\check-adr-grill.ps1 -BaselineRef origin/main` is green.
-- [ ] `docs/deferred/open.md` and `docs/deferred/archive/2026-12.md` record S5
-      as ADR-pending with a stable ID and matching anchor; `docs/deferred.md`
+- [ ] `docs/archive/deferred/open.md` and `docs/archive/deferred/archive/2026-12.md` record S5
+      as ADR-pending with a stable ID and matching anchor; `docs/archive/deferred.md`
       counts match (352 archive / 89 open if a new item is added).
 - [ ] `.\scripts\gate.ps1 -Base origin/main` is green (docs-only skip).
 - [ ] No file outside the allowed edits in §Scope is changed.
@@ -385,4 +385,4 @@ Follow `.claude/skills/adr-grill/SKILL.md` and `.claude/rules/adr-process.md`.
   The ODBC reference does not govern the server SDK's internal trait design;
   the wire protocol and SQLSTATEs are unchanged.
 - **Tester scope.** The tester writes only this spec; the coder/architect
-  writes `docs/adr/` and `docs/deferred/`.
+  writes `docs/adr/` and `docs/archive/deferred/`.

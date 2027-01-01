@@ -34,14 +34,14 @@ In scope:
 - `scripts/check-doc-consistency.ps1` and `scripts/check-adr-status.ps1`.
 - `scripts/queue-runner/triage.ps1` `$rustDocs` and `Get-TriageGatePlan`.
 - `docs/adr/*.md` header `- **Implementation:**` lines.
-- `docs/queue-lanes.md` Rust-surface description.
+- `docs/developer/queue-lanes.md` Rust-surface description.
 - `docs/tracking/items/2026-12/W43.md` closure.
 - This spec.
 
 Out of scope:
 
 - `sdk/`, `proto/`, `samples/`, `test-data/`, baselines, `.claude/**`,
-  `docs/ci/agreed-findings.md`, and `docs/tracking/items/` edits outside W43's
+  `docs/audits/ci/agreed-findings.md`, and `docs/tracking/items/` edits outside W43's
   closure (architect-owned).
 - No other workflow file.
 
@@ -105,9 +105,9 @@ Out of scope:
 
 - Evidence: Rust unit/integration tests read `docs/developer/sidecar-guide.md`,
   `docs/developer/grpc-deployment.md`, `docs/adr/*`, `AGENTS.md`,
-  `CONTRIBUTING.md`, `docs/deferred.md`, `docs/deferred/open.md`,
-  `docs/deferred/archive/2026-12.md`, `docs/agent-changes/gitattributes-agent-dir-normalize.md`,
-  `docs/design-patterns/agreed-findings.md`, and
+  `CONTRIBUTING.md`, `docs/archive/deferred.md`, `docs/archive/deferred/open.md`,
+  `docs/archive/deferred/archive/2026-12.md`, `docs/archive/agent-changes/gitattributes-agent-dir-normalize.md`,
+  `docs/audits/design-patterns/agreed-findings.md`, and
   `docs/adr/0016-performance-benchmarking.md` as test data.
 - Observed: CI must classify those docs as Rust-surface (`rust_read_docs`), so
   a doc-only edit runs the full Rust tier; ADR implementation status is not
@@ -123,22 +123,22 @@ Out of scope:
 
 - In `.github/workflows/ci.yml` `changes` job `Classify changed paths` step,
   `rust_read_docs=()` is an empty bash array (kept, empty).
-- The `docs_only` while loop no longer special-cases `docs/deferred/archive/*`
+- The `docs_only` while loop no longer special-cases `docs/archive/deferred/archive/*`
   or any `rust_read_docs` entries: the `rust_read_docs` loop remains (over the
-  empty array) and the `docs/deferred/archive/*` case is removed.
+  empty array) and the `docs/archive/deferred/archive/*` case is removed.
 - In `scripts/gate.ps1`, `Get-RustSurfaceDocs` returns `@()`.
   `Test-RustSurfaceDoc` checks only `@(Get-RustSurfaceDocs) -contains
-  $Normalized` (no `docs/deferred/archive/*` wildcard).
+  $Normalized` (no `docs/archive/deferred/archive/*` wildcard).
 - In `scripts/queue-runner/triage.ps1`, `Get-TriageGatePlan` sets `$rustDocs =
-  @()` and drops the `docs/deferred/archive/*` condition in both the docs-only
+  @()` and drops the `docs/archive/deferred/archive/*` condition in both the docs-only
   and scripts-only loops.
-- `docs/queue-lanes.md` line ~1184 drops "and Rust-read docs" from the
+- `docs/developer/queue-lanes.md` line ~1184 drops "and Rust-read docs" from the
   Rust-surface path list.
 - The gate self-test asserts `Get-RustSurfaceDocs` is present and has count 0,
   ci.yml `rust_read_docs` is empty, triage.ps1 `$rustDocs` is empty, and the
-  ci.yml `changes` block has no `docs/deferred/archive/*`; and that
-  `docs/queue-lanes.md`, `docs/deferred/archive/2026-12.md`,
-  `docs/design-patterns/agreed-findings.md`, and
+  ci.yml `changes` block has no `docs/archive/deferred/archive/*`; and that
+  `docs/developer/queue-lanes.md`, `docs/archive/deferred/archive/2026-12.md`,
+  `docs/audits/design-patterns/agreed-findings.md`, and
   `docs/adr/0016-performance-benchmarking.md` are `Test-DocsOnly` true and
   `Test-RustSurfaceDoc` false.
 
@@ -210,13 +210,13 @@ Moved assertions (Rust location -> new check script assertion):
 | Rust location | `check-doc-consistency.ps1` assertion |
 |---|---|
 | `sdk/src/odbc/sql_normalize/mod.rs` `sidecar_guide_5b_dialect_neutral_normalizer_documented` | `docs/developer/sidecar-guide.md` contains all 24 needles: `dialect-neutral`, `` | `tsql` ``, `` | `postgres` ``, `` | `ansi` ``, `` `{d ``, `` `{t ``, `` `{ts ``, `` `{interval ``, `` `{oj ``, `` `{fn ``, `UCASE`, `CONVERT`, `SQL_INTEGER`, `` `{call ``, `` `{escape ``, `` `{guid ``, `` `TOP` ``, `` `COUNT_BIG` ``, `` `[identifier]` ``, `SQLNumParams`, `select [?] from t`, `MAX_ESCAPE_DEPTH`, `supports_raw_sql`, `raw`. |
-| `crates/flex-odbc-server/tests/server_sdk_router.rs` `check_docs` / `check_deferred` | sidecar-guide §12 (`# 12.`/`## 12.` to `# 13.`/`## 13.`) contains `Router`, `RouterBuilder`, `Capabilities`, `Shared`, `RouterSessionFactory`, `RouterError`, `EnvironmentBackend`, `ConnectionBackend`, `StatementBackend`, `CatalogBackend`, `AttributeBackend`, `InfoBackend`, `SetPosBackend`, `AuthRefreshBackend`, `EnumerationBackend`, `AuthConfigBackend`, `TypeInfoBackend`, `EndTranBackend`, `SessionHandler`, `SessionFactory`; `docs/developer/grpc-deployment.md` `## Server side` section contains `Router`, `RouterBuilder`, `Capabilities`, `Shared`, `RouterSessionFactory`, `EnvironmentBackend`, `ConnectionBackend`, `StatementBackend`, `SessionHandler`, `SessionFactory`; `docs/adr/0023-server-sdk-router.md` first 12 lines contain `- **Status:** Proposed`; `docs/deferred/open.md` has no `DEF-2026-12-18-server-sdk-router-adr`; `docs/deferred/archive/2026-12.md` entry heading contains `resolved (` and does not end with `open`, and the entry has `Resolved:`; `docs/deferred.md` has a line containing `2026-12` and `docs/deferred/archive/2026-12.md`. |
+| `crates/flex-odbc-server/tests/server_sdk_router.rs` `check_docs` / `check_deferred` | sidecar-guide §12 (`# 12.`/`## 12.` to `# 13.`/`## 13.`) contains `Router`, `RouterBuilder`, `Capabilities`, `Shared`, `RouterSessionFactory`, `RouterError`, `EnvironmentBackend`, `ConnectionBackend`, `StatementBackend`, `CatalogBackend`, `AttributeBackend`, `InfoBackend`, `SetPosBackend`, `AuthRefreshBackend`, `EnumerationBackend`, `AuthConfigBackend`, `TypeInfoBackend`, `EndTranBackend`, `SessionHandler`, `SessionFactory`; `docs/developer/grpc-deployment.md` `## Server side` section contains `Router`, `RouterBuilder`, `Capabilities`, `Shared`, `RouterSessionFactory`, `EnvironmentBackend`, `ConnectionBackend`, `StatementBackend`, `SessionHandler`, `SessionFactory`; `docs/adr/0023-server-sdk-router.md` first 12 lines contain `- **Status:** Proposed`; `docs/archive/deferred/open.md` has no `DEF-2026-12-18-server-sdk-router-adr`; `docs/archive/deferred/archive/2026-12.md` entry heading contains `resolved (` and does not end with `open`, and the entry has `Resolved:`; `docs/archive/deferred.md` has a line containing `2026-12` and `docs/archive/deferred/archive/2026-12.md`. |
 | `test-harness/tests/crate_surface.rs` `repo_hygiene_docs_and_gitattributes` | `AGENTS.md` contains `CLAUDE.md` and has at most 20 lines; `CONTRIBUTING.md` lower-case contains `pwsh`, `gate.ps1`, `worktree`, and `.worktrees`, and does not contain `cargo test --workspace`. The `.gitattributes` assertions stay in Rust. |
 | `test-harness/tests/ffi_statement_split.rs` `adr_0003_allows_sub_domain_ffi_modules` | ADR 0003 §4 normalized words contain `sub domain` or `subdomain`, `module`, an allows word (`allowed`/`permitted`/`may be`/`can be`), and negate `module per function`/`per function module` (same 80-character before/after negation logic). |
-| `test-harness/tests/gitattributes_normalize.rs` | `docs/agent-changes/gitattributes-agent-dir-normalize.md` contains `git add --renormalize .claude`, `git checkout -- .claude`, `.claude/`, and `18`; `docs/deferred/open.md` has no `DEF-2026-12-18-gitattributes-normalize`; `docs/deferred/archive/2026-12.md` entry heading contains `resolved` and the entry contains `docs/agent-changes/gitattributes-agent-dir-normalize.md`. |
+| `test-harness/tests/gitattributes_normalize.rs` | `docs/archive/agent-changes/gitattributes-agent-dir-normalize.md` contains `git add --renormalize .claude`, `git checkout -- .claude`, `.claude/`, and `18`; `docs/archive/deferred/open.md` has no `DEF-2026-12-18-gitattributes-normalize`; `docs/archive/deferred/archive/2026-12.md` entry heading contains `resolved` and the entry contains `docs/archive/agent-changes/gitattributes-agent-dir-normalize.md`. |
 | `test-harness/tests/module_boundaries.rs` | `CLAUDE.md` and `docs/adr/0005-dsn-setup-dialog.md` contain `sdk/src/platform.rs`. |
-| `test-harness/tests/server_operation_enum.rs` `adr_0007_section_4a_records_the_operation_enum` | ADR 0007 `### 4a.` section contains identifier `Operation`, lower-case contains `generated` and `exhaustive`, does not contain `operation name (the frozen`, contains `C#` and `Java`, and contains `Amendment`; `docs/adr/0007-grpc-transport-grill-notes.md` must not exist. |
-| `test-harness/tests/dp9_connect_odbc_error.rs` `dp9_status_updated` and `test-harness/tests/stmt_fetch_domain.rs` `dp8_status_updated` | `docs/design-patterns/agreed-findings.md` `### DP8` / `### DP9` section has `- **Status.**` lines, none starts with `open`, each contains `fixed`; the `### Grok-only findings` table has a row with cell `DP8` / `DP9` whose last cell does not start with `open`. |
+| `test-harness/tests/server_operation_enum.rs` `adr_0007_section_4a_records_the_operation_enum` | ADR 0007 `### 4a.` section contains identifier `Operation`, lower-case contains `generated` and `exhaustive`, does not contain `operation name (the frozen`, contains `C#` and `Java`, and contains `Amendment`; `docs/adr/grill-notes/0007-grpc-transport-grill-notes.md` must not exist. |
+| `test-harness/tests/dp9_connect_odbc_error.rs` `dp9_status_updated` and `test-harness/tests/stmt_fetch_domain.rs` `dp8_status_updated` | `docs/audits/design-patterns/agreed-findings.md` `### DP8` / `### DP9` section has `- **Status.**` lines, none starts with `open`, each contains `fixed`; the `### Grok-only findings` table has a row with cell `DP8` / `DP9` whose last cell does not start with `open`. |
 | `tools/perf/tests/release_baselines.rs` `adr_0016_names_dll_and_local_separately` | ADR 0016 collapsed whitespace with backticks removed contains `The gate runs --local and --target mock --dll <path> separately.`; the text has no `--dll --local` and no `--local --dll`. |
 
 Structural guard in `check-doc-consistency.ps1`: scan `.rs` files under
@@ -252,7 +252,7 @@ findings, one-line summary exit 0).
 #### Wiring and lists
 
 - `.github/workflows/ci.yml`: `changes` `rust_read_docs=()`, no
-  `docs/deferred/archive/*` case; `docs_checks` has two new steps invoking
+  `docs/archive/deferred/archive/*` case; `docs_checks` has two new steps invoking
   `.\scripts\check-doc-consistency.ps1` and `.\scripts\check-adr-status.ps1`;
   `scripts_selftest` adds `@('.\scripts\check-doc-consistency.ps1', 'SelfTest')`
   and `@('.\scripts\check-adr-status.ps1', 'SelfTest')`.
@@ -264,7 +264,7 @@ findings, one-line summary exit 0).
   commands, count 30.
 - `scripts/queue-runner/triage.ps1`: `$rustDocs = @()` and no archive wildcard
   in `Get-TriageGatePlan`.
-- `docs/queue-lanes.md` line ~1184 drops "and Rust-read docs".
+- `docs/developer/queue-lanes.md` line ~1184 drops "and Rust-read docs".
 - W43 closure in the same PR: `docs/tracking/items/2026-12/W43.md` state
   `resolved`, status_text `resolved (2026-12-31, task W43)`, a
   `- Resolved (2026-12-31, task W43): ...` bullet, then run
@@ -284,10 +284,10 @@ CI1-CI11 cases (existing, updated where needed):
 - `ci-docs-only-rust-read-docs-parity`: `Get-RustSurfaceDocs` (guarded with
   `Get-Command` so the red run fails cleanly) is present with count 0; ci.yml
   `changes` job `rust_read_docs` array is empty; triage.ps1 `$rustDocs` is
-  empty; ci.yml `changes` job has no `docs/deferred/archive/*`.
-- `ci-docs-only-rust-read-doc-classification`: `docs/queue-lanes.md`,
-  `docs/deferred/archive/2026-12.md`,
-  `docs/design-patterns/agreed-findings.md`, and
+  empty; ci.yml `changes` job has no `docs/archive/deferred/archive/*`.
+- `ci-docs-only-rust-read-doc-classification`: `docs/developer/queue-lanes.md`,
+  `docs/archive/deferred/archive/2026-12.md`,
+  `docs/audits/design-patterns/agreed-findings.md`, and
   `docs/adr/0016-performance-benchmarking.md` are `Test-DocsOnly` true and
   `Test-RustSurfaceDoc` false.
 - `ci-unit-tests-keep-build-debug`: `unit_test` block has `name: Rust tests`,
@@ -311,16 +311,16 @@ CI1-CI11 cases (existing, updated where needed):
   `-PrBase abc` and a failure message; `docs-check-plan-count` is 11 and the
   names list includes `fixture-freeze`.
 - Updated docs-only/reuse/scripts-only/rust-surface cases now expect the
-  formerly Rust-read docs (`docs/deferred/open.md`,
-  `docs/deferred/archive/2026-12.md`,
-  `docs/agent-changes/gitattributes-agent-dir-normalize.md`, `AGENTS.md`,
+  formerly Rust-read docs (`docs/archive/deferred/open.md`,
+  `docs/archive/deferred/archive/2026-12.md`,
+  `docs/archive/agent-changes/gitattributes-agent-dir-normalize.md`, `AGENTS.md`,
   `CONTRIBUTING.md`, `docs/developer/sidecar-guide.md`) to be docs-only and
   not Rust-surface.
 - Fixture revision: `scripts/queue-runner/selftest.ps1` `triage-gate-scope`
   was updated so the formerly Rust-read docs are docs-only/scripts-only in
-  `Get-TriageGatePlan` (`scripts/gate.ps1` + `docs/deferred/open.md` is
-  `scripts`; `docs/deferred/open.md`,
-  `docs/agent-changes/gitattributes-agent-dir-normalize.md`, `AGENTS.md`, and
+  `Get-TriageGatePlan` (`scripts/gate.ps1` + `docs/archive/deferred/open.md` is
+  `scripts`; `docs/archive/deferred/open.md`,
+  `docs/archive/agent-changes/gitattributes-agent-dir-normalize.md`, `AGENTS.md`, and
   `CONTRIBUTING.md` are each `docs`).
 
 W43 cases (new/updated):
@@ -350,7 +350,7 @@ W43 cases (new/updated):
 
 Red before implementation: `Get-RustSurfaceDocs`, ci.yml `rust_read_docs`, and
 triage.ps1 `$rustDocs` have 12 entries; ci.yml handles
-`docs/deferred/archive/*`; `Test-RustSurfaceDoc` treats the archive wildcard as
+`docs/archive/deferred/archive/*`; `Test-RustSurfaceDoc` treats the archive wildcard as
 Rust-surface; both new scripts are absent; `Get-DocsCheckPlan` has 9 entries
 and no `doc-consistency`/`adr-status`; `Get-ScriptSelfTestPlan` has 28 commands;
 ci.yml lacks both docs-check steps and both self-test commands; the Rust tests
@@ -406,7 +406,7 @@ requirement maps to gate self-tests:
 - W43's `docs/tracking/items/2026-12/W43.md` closure is coder-owned in the
   same PR (the tester does not edit tracking items), with
   `.\scripts\update-tracking.ps1` run and no `- PR:` line.
-- `docs/ci/agreed-findings.md`, `docs/tracking/items/`, ADRs, and `.claude/`
+- `docs/audits/ci/agreed-findings.md`, `docs/tracking/items/`, ADRs, and `.claude/`
   are architect/coder-owned; the tester does not edit them.
 - No capture contradicts the ODBC reference because no ODBC reference,
   capture, or baseline applies to this task.

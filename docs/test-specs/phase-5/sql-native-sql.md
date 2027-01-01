@@ -174,7 +174,7 @@ bypassing the DM.
 - The function page says "characters", but the ODBC Unicode Function Arguments
   page defines count-of-characters as bytes (octets) for ANSI functions, DBCS
   and MBCS characters included. The host's ANSI byte counts are therefore the
-  reference behavior, not a deviation; the 2026-12-05 `docs/deferred.md` entry
+  reference behavior, not a deviation; the 2026-12-05 `docs/archive/deferred.md` entry
   ("ANSI SQLNativeSql lengths are bytes, not the reference's characters") is
   resolved by that definition and should be closed with no driver change.
 - The capture host runs a single-byte active code page ('中' encodes to '?' and

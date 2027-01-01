@@ -489,7 +489,7 @@ specs (`docs/test-specs/phase-10/sql-bulk-operations.md`,
 | `param_data_unknown_length` | flex / portable | pending on `SQLParamData`/`SQLPutData` (auto); green after implementation |
 | `param_data_two_parameters_order` | flex / portable | pending on `SQLParamData`/`SQLPutData` (auto); green after implementation |
 | `param_data_prepared_path` | flex / portable | pending on `SQLParamData`/`SQLPutData` (auto); green after implementation |
-| `param_data_null_value_ptr` | flex / dm | not replayed (DM output-pointer screening); reference gap recorded in `docs/deferred.md` |
+| `param_data_null_value_ptr` | flex / dm | not replayed (DM output-pointer screening); reference gap recorded in `docs/archive/deferred.md` |
 | `param_data_zero_row_searched_dml` | flex / portable | pending on `SQLParamData`/`SQLPutData` (auto); green after implementation |
 | `param_data_wrong_state` | flex / portable | pending on `SQLParamData`/`SQLPutData` (auto); green after implementation |
 | `put_data_null_value` | flex / portable | pending on `SQLParamData`/`SQLPutData` (auto); green after implementation |
@@ -503,7 +503,7 @@ specs (`docs/test-specs/phase-10/sql-bulk-operations.md`,
 - **`PENDING_REPLAY` entries this spec adds:** `put_data_null_then_data`, with
   the reason "capture deviation: the second SQLPutData after a SQL_NULL_DATA
   chunk returns SQL_NEED_DATA on SQLSRV32; the reference defines HY020, which
-  the host follows (docs/deferred.md)". The host returns `HY020`; the scenario
+  the host follows (docs/archive/deferred.md)". The host returns `HY020`; the scenario
   stays pending against the captured `SQL_NEED_DATA` as the accepted capture
   deviation until a re-capture. All other new scenarios are pending through
   the call-coverage rule, not an explicit entry.
@@ -579,13 +579,13 @@ specs (`docs/test-specs/phase-10/sql-bulk-operations.md`,
   pointer rule makes it `HY009`. The SQLSRV32 capture returns `SQL_NEED_DATA`
   for `param_data_null_value_ptr`. Because the page is silent, this is a
   reference gap, not a contradiction; the scenario is flex/dm and is not
-  replayed. Recorded in `docs/deferred.md`.
+  replayed. Recorded in `docs/archive/deferred.md`.
 - **`SQL_NULL_DATA` then data — capture contradiction (flex/portable).**
   SQLPutData defines `HY020` when `SQLPutData` is called more than once since
   `SQL_NEED_DATA` and one call carried `SQL_NULL_DATA`. SQLSRV32 returns
   `SQL_NEED_DATA` for the second call. The reference decides, so the host
   returns `HY020`; `put_data_null_then_data` is explicit `PENDING_REPLAY` and
-  recorded in `docs/deferred.md`. No other scenario is affected.
+  recorded in `docs/archive/deferred.md`. No other scenario is affected.
 - **Reference/spec silent on the token lifetime.** The page says the final
   `SQLParamData` leaves `*ValuePtrPtr` undefined; the scenarios assert a token
   only on the `SQL_NEED_DATA` calls, never on the final call.

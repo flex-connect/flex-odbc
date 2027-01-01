@@ -157,7 +157,7 @@ count-of-characters, i.e. **`SQLWCHAR` (16-bit word) counts**. A non-BMP
 character encoded as a surrogate pair is two `SQLWCHAR`s and counts as two. This
 is the entrypoint convention; it is distinct from `SQL_C_WCHAR` **target
 buffers** (`SQLGetData`/`SQLBindCol`), whose `BufferLength` and indicator stay
-byte-counted per the earlier architect decision in `docs/deferred.md`.
+byte-counted per the earlier architect decision in `docs/archive/deferred.md`.
 
 ### Driver Manager guidelines (applicable)
 
@@ -395,7 +395,7 @@ route the change through the architect as a new fixture commit.
   test.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.
-- `docs/conformance-matrix.md`: title "the 37 exports" -> "the 38 exports"; add
+- `docs/developer/conformance-matrix.md`: title "the 37 exports" -> "the 38 exports"; add
   a `SQLConnectW` row (reference-derived, ABI `connect_w_through_the_dll`,
   UTF-16LE `ServerName`/`UserName`/`Authentication`, `SQLWCHAR`-counted
   `NameLength1/2/3`, `IM002`/`HY090`/`08002`/`08001`, no output arguments) and
@@ -407,7 +407,7 @@ route the change through the architect as a new fixture commit.
 - `DEVELOPMENT.md`: "the 37 exports" -> 38; the ABI row's test count `20` ->
   21; the harness connect paragraph gains the wide `SQLConnectW` direct-FFI
   coverage. Unit-test counts do not change (no new unit tests).
-- `docs/roadmap.md`: Phase 5 ledger line gains the wide `SQLConnectW` beside the
+- `docs/archive/roadmap.md`: Phase 5 ledger line gains the wide `SQLConnectW` beside the
   wide `SQLDriverConnectW`.
 - `sdk/src/odbc/ffi/mod.rs`: add `SQLConnectW` to the `connection` re-export
   list beside `SQLConnect`.
@@ -427,7 +427,7 @@ route the change through the architect as a new fixture commit.
    `SQLWCHAR` (16-bit word) counts. The function page says each is "in
    characters"; the Unicode Function Arguments page defines that as WCHAR for
    Unicode functions, and `SQLConnect` is in that page's ANSI/Unicode list. This
-   is not the `SQL_C_WCHAR` target-buffer byte convention in `docs/deferred.md`.
+   is not the `SQL_C_WCHAR` target-buffer byte convention in `docs/archive/deferred.md`.
 2. **Null / empty `ServerName`: ANSI parity, `IM002`.** The reference's
    Driver Manager guidelines resolve a null `ServerName` to the default DSN or
    `IM002` before the driver sees it. Direct-FFI callers and the ABI tests

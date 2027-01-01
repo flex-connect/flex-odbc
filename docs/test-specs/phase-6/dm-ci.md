@@ -2,7 +2,7 @@
 
 Task: `6-dm-ci`. Branch: `feat/dm-ci`.
 
-Scope: the roadmap's required Driver Manager tier (`docs/roadmap.md`, "Driver
+Scope: the roadmap's required Driver Manager tier (`docs/archive/roadmap.md`, "Driver
 Manager end-to-end testing (required)"). The opt-in `.\scripts\test-dm.ps1
 -Provision` run now executes on every push to `main` and every pull request as
 a named CI job on a GitHub-hosted Windows runner. The local D3 gate
@@ -12,7 +12,7 @@ This fixture is host-internal: there is no SQL Server capture and no driver
 behavior change. No scenario, `REQUIRED_SCENARIOS`, baseline,
 `PENDING_REPLAY`, mock-sidecar, or `tools/sqlserver-baseline` change; no
 task-tester. The oracle is the roadmap's DM section, the deferred item's
-acceptance (`docs/deferred.md`), the existing `scripts/test-dm.ps1`
+acceptance (`docs/archive/deferred.md`), the existing `scripts/test-dm.ps1`
 provisioning/cleanup contract, and the frozen decisions below.
 
 ## Decision: hosted runner, system-scope driver and user-scope DSN
@@ -81,7 +81,7 @@ runner or a pre-provisioned DSN. Record this choice in the task notes.
   system-scope driver registration (HKLM) with a user-scope DSN (HKCU), the
   hosted `windows-latest` runner, and that `scripts/test.ps1` remains the
   hermetic local gate.
-- `docs/deferred.md`: the "No CI job runs the DM lifecycle" item is resolved by
+- `docs/archive/deferred.md`: the "No CI job runs the DM lifecycle" item is resolved by
   this task; the diagnostics/cleanup "provisioned run is pending" item records
   that the required CI job is the confirming run, whose first result is the
   pull request's own `dm-tier` check. Do not claim the runtime expectations are
@@ -102,7 +102,7 @@ runner or a pre-provisioned DSN. Record this choice in the task notes.
   run where the permission layer allows one).
 - If the local permission layer blocks `-Provision`, verify the skip and
   `-RequireRun` paths, statically review the provisioning/cleanup contract, and
-  record the blocked local run in `docs/deferred.md` (the precedent from the
+  record the blocked local run in `docs/archive/deferred.md` (the precedent from the
   earlier DM tier tasks). The pull request's own `dm-tier` check is the
   provisioned run.
 

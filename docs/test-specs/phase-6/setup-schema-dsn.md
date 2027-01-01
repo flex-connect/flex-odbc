@@ -8,7 +8,7 @@ only. No UI, registry, provider, engine, FFI, proto, sample, capture, or
 baseline change.
 
 Normative sources, in order: ADR 0005 (`docs/adr/0005-dsn-setup-dialog.md`),
-`docs/setup-dialog-plan.md` phase 1, and this spec. Where this spec fixes a
+`docs/archive/setup-dialog-plan.md` phase 1, and this spec. Where this spec fixes a
 detail the ADR leaves open, this spec is the frozen fixture for the slice.
 
 ## Reference
@@ -156,7 +156,7 @@ pub struct DsnError { /* thiserror */ }
 ## Schema JSON (version 1)
 
 The exact document shape, matching the provider request example in
-`docs/setup-dialog-plan.md`:
+`docs/archive/setup-dialog-plan.md`:
 
 ```json
 {

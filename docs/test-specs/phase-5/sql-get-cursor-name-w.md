@@ -278,7 +278,7 @@ an application sees the wide call.
   splits a straddling pair: `ab😀cd` with `BufferLength` 4 writes `"ab"` plus
   the lone high surrogate and returns `01004` with 6 units, and the result
   match is unchanged. Precedent: `SQLGetData` `SQL_C_WCHAR` part reads also
-  split and are tracked open in `docs/deferred.md`. The lone surrogate decodes
+  split and are tracked open in `docs/archive/deferred.md`. The lone surrogate decodes
   lossily to U+FFFD in the replay text, which is what the captured result
   records.
 - The zero `BufferLength` capture is consistent with the reference's
@@ -295,7 +295,7 @@ an application sees the wide call.
   result. This mirrors the existing `close_cursor_after_disconnect` scenario.
 - The `HY090` buffer-length cases carry the Driver Manager's message and are
   reference-only (`dm`); direct-FFI callers may differ.
-- The deferred ANSI multibyte-truncation item (`docs/deferred.md`,
+- The deferred ANSI multibyte-truncation item (`docs/archive/deferred.md`,
   SQLGetCursorName) remains open for the ANSI form. The wide path now has an
   oracle for a non-ASCII truncation (`non_ascii_truncated`), which pins
   whole-unit truncation and unit counting.

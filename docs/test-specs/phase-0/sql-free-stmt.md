@@ -232,7 +232,7 @@ these seven scenarios replay green and join the golden pin (27 -> 34):
 `free_stmt_close_then_fetch`, `free_stmt_unbind`, `free_stmt_reset_params`,
 `free_stmt_invalid_option`, `free_stmt_after_disconnect`. If any one deviates,
 do not delete a matched field: add it to `PENDING_REPLAY` with the deviation
-reason and record it in `docs/deferred.md`.
+reason and record it in `docs/archive/deferred.md`.
 
 ### `SQL_DROP` sidecar release
 
@@ -288,7 +288,7 @@ binding (and the fetch binding).
 - **Pending on implementation, not a deviation.** The seven flex/portable
   `free_stmt_*` scenarios stay auto-pending until the coder adds the replay
   mapping and the `SQLFreeStmt` entrypoint; no `PENDING_REPLAY` entry or
-  `docs/deferred.md` item is needed for them.
+  `docs/archive/deferred.md` item is needed for them.
 - **No timeout/cancel test.** `SQLFreeStmt` does not cross the transport except
   for the best-effort `SQL_DROP` free, which ignores transport errors; request
   deadlines and cancellation remain deferred to #1 (ADR 0002).

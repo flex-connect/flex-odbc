@@ -465,6 +465,6 @@ Per-scenario replay outcome:
   no table, query, or existing catalog capture.
 - **Pending replay dependency.** The 17 flex/portable scenarios stay
   auto-pending until the host entrypoint, replay mapping, mock, and sample
-  backends land. No explicit `PENDING_REPLAY` entry and no `docs/deferred.md`
+  backends land. No explicit `PENDING_REPLAY` entry and no `docs/archive/deferred.md`
   entry are added for them (the `SQLPrimaryKeys`/`SQLForeignKeys`/
   `SQLStatistics` fixture precedent).

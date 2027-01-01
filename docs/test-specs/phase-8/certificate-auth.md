@@ -802,7 +802,7 @@ use a short `SQL_ATTR_LOGIN_TIMEOUT`.
 - Every test named in §12 exists and passes with `--test-threads=1` where
   process-global environment is mutated. The no-cancel `HYC00` path has no §12
   ABI/SDK test by design; it remains the generic `plan_cancel` host unit test
-  and the open `docs/deferred.md` infrastructure entry (§10 note).
+  and the open `docs/archive/deferred.md` infrastructure entry (§10 note).
 - No baseline scenario, no `REQUIRED_SCENARIOS` change, no
   `function-baselines.json`/`query-baselines.json` change, and no
   `test-data/expected/*` edit.

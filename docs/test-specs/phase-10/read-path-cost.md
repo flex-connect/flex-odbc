@@ -181,12 +181,12 @@ truncation. A Unicode `BufferLength` must be even (odd is `HY090`).
 
 ## Decision sources
 
-- `docs/performance/agreed-findings.md` P5 (registry lock and per-fetch
+- `docs/audits/performance/agreed-findings.md` P5 (registry lock and per-fetch
   allocation), P13 (bound-column cache; out of scope), P15 (part-read
   validation), G2-2 (DBMS info cache), G2-3 (fixed per-call read cost),
   G2-4 (part-read cache on a length change), G2-X2 (hex/decimal render
   allocations), G2-X3 (attribute caching; out of scope).
-- `docs/security/agreed-findings.md` G6-13 (unbounded diagnostic text).
+- `docs/audits/security/agreed-findings.md` G6-13 (unbounded diagnostic text).
 - ADR 0002 (one data request in flight per environment; the registry lock is
   released before object locks or I/O), ADR 0003 (method on the owning object
   plus a thin FFI adapter), ADR 0016 (the benchmark is report-only).

@@ -113,12 +113,12 @@ Print `PASS <case>` / `FAIL <case>`; exit 0/1. No network, no build.
 **CI step.** Add a `Secret scan` step to the `docs_checks` job (section 7):
 `.\scripts\check-secrets.ps1`; `if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`.
 
-### 2. C type coverage in `docs/conformance-matrix.md` and `scripts/check-docs-export-surface.ps1`
+### 2. C type coverage in `docs/developer/conformance-matrix.md` and `scripts/check-docs-export-surface.ps1`
 
-The current `docs/conformance-matrix.md` has 90 export rows with a non-empty
+The current `docs/developer/conformance-matrix.md` has 90 export rows with a non-empty
 `Test of record` cell but no `(function, C type)` table; the conversion cells
-live in `docs/conversion-matrix.md` (not in `touches`). Add a
-`## C type coverage` section to `docs/conformance-matrix.md` with this table:
+live in `docs/developer/conversion-matrix.md` (not in `touches`). Add a
+`## C type coverage` section to `docs/developer/conformance-matrix.md` with this table:
 
 ```markdown
 | Function | C type | Status | Test of record / evidence |
@@ -140,12 +140,12 @@ Use the conversion matrix's group labels verbatim. One row per
 
 `Status` is `supported` or `unsupported`. A group is `supported` when at least
 one SQL source/target family converts to/from it; the per-family cells and
-their SQLSTATEs stay in `docs/conversion-matrix.md`. `SQLBindParameter` /
+their SQLSTATEs stay in `docs/developer/conversion-matrix.md`. `SQLBindParameter` /
 `SQL_C_DEFAULT` is `unsupported` (`HYC00` for every SQL target). Every
 `supported` row names at least one exact test ID (no wildcard, no file path
 only); every `unsupported` row names a SQLSTATE or an existing spec path.
 Recommended rows (the coder may use any exact existing test ID from the
-corresponding row-basis proof in `docs/conversion-matrix.md`):
+corresponding row-basis proof in `docs/developer/conversion-matrix.md`):
 
 | Function | C type | Status | Test of record / evidence |
 |---|---|---|---|
@@ -217,7 +217,7 @@ add a sibling; the touches list has no new conformance script). Add
     `01004`) or a backticked existing spec path; otherwise `path:line:
     unsupported cell <Function>/<C type> has no evidence`.
 - Require every one of the 41 `(Function, C type)` pairs above; a missing pair
-  → `docs/conformance-matrix.md:1: missing C type coverage row for
+  → `docs/developer/conformance-matrix.md:1: missing C type coverage row for
   <Function>/<C type>`; a duplicate → `path:line: duplicate C type coverage
   row for <Function>/<C type>`. Extra valid rows are allowed.
 - Test-ID search set: `sdk/src/**/*.rs`, `sdk/abi-tests/tests/**/*.rs`,
@@ -233,7 +233,7 @@ coverage row count.
 
 **`-SelfTest`.** Hermetic temp repo with a minimal export list
 (`SQLGetData`, `SQLBindCol`, `SQLBindParameter`), the Export table, the C type
-coverage table, `docs/odbc-support.md` with a `## Not supported` section, the
+coverage table, `docs/developer/odbc-support.md` with a `## Not supported` section, the
 three count files, a test file with `fn existing_test() {}`, and a baseline
 JSON with `"name": "existing_replay"`. Cover at least: clean table; supported
 row with a missing test ID; supported row with an empty test cell; supported
@@ -310,7 +310,7 @@ Add a size budget to the existing script; keep the four existing rules and the
     `path:1: warning: <N> bytes exceeds the 15 KB rule-file budget (15360
     bytes); the rule split is pending`; exit 0 if there are no findings;
   - when `.claude/rules/odbc-behavior.md` is absent (the operator applied
-    `docs/agent-changes/rules-split.md`, which deletes it and adds the six
+    `docs/archive/agent-changes/rules-split.md`, which deletes it and adds the six
     per-area files) → finding:
     `path:1: <N> bytes exceeds the 15 KB rule-file budget (15360 bytes)`;
     exit 1.
@@ -361,7 +361,7 @@ this line:
 Operator step: enable "Require review from Code Owners" on the main branch protection rule (Settings -> Branches -> main -> Require review from Code Owners).
 ```
 
-Also record it in `docs/ai-assisted-development.md` §8 (section 8 below).
+Also record it in `docs/developer/ai-assisted-development.md` §8 (section 8 below).
 
 ### 6. `ci.yml` `changes` job and `.github/PULL_REQUEST_TEMPLATE.md`
 
@@ -410,7 +410,7 @@ throw on non-zero exit:
 The existing `agent-docs` stage runs the extended `check-agent-docs.ps1`.
 All four run for docs-only diffs because they precede the early return.
 
-### 8. `docs/ai-assisted-development.md` updates
+### 8. `docs/developer/ai-assisted-development.md` updates
 
 - §8 "main is protected" (lines 480-483): after the D18 sentence, add:
   "`.github/CODEOWNERS` names the protected surfaces (`.claude/`, `CLAUDE.md`,
@@ -425,7 +425,7 @@ All four run for docs-only diffs because they precede the early return.
   `scripts/check-secrets.ps1`, `scripts/check-docs-export-surface.ps1`,
   `scripts/check-rs-line-budget.ps1`, `scripts/check-agent-docs.ps1`, and
   `.github/CODEOWNERS`, with the four `-SelfTest` commands and the docs
-  `docs/conformance-matrix.md` and this guide section 8.
+  `docs/developer/conformance-matrix.md` and this guide section 8.
 - §10.4 change checklist: add "A new check has a `-SelfTest` and is wired into
   `docs_checks` and `gate.ps1`."
 
@@ -464,7 +464,7 @@ records the operator step.
   is 10,325. The other five above-threshold files are `auth.rs` 5,243,
   `setup_engine/dialog.rs` 4,748, `convert/parameter/mod.rs` 4,538,
   `descriptor/mod.rs` 4,398, and `result_set.rs` 3,609.
-- The rule split is operator-applied (`docs/agent-changes/rules-split.md`).
+- The rule split is operator-applied (`docs/archive/agent-changes/rules-split.md`).
   `.claude/rules/odbc-behavior.md` is 46,801 bytes, so the size budget warns
   until the operator deletes it and adds the six per-area files; then it flips
   to fail. The lane cannot edit `.claude/**`.
@@ -472,11 +472,11 @@ records the operator step.
   repository history. If the operator prefers a team handle, replace it. The
   operator must enable "Require review from Code Owners" on `main`; the
   repository change cannot toggle branch protection.
-- `docs/conformance-matrix.md` has no `(function, C type)` table today; the
-  conversion cells live in `docs/conversion-matrix.md`, which is not in
-  `touches`. The spec adds the table to `docs/conformance-matrix.md` and leaves
-  `docs/conversion-matrix.md` unchanged. If the architect prefers the table in
-  `docs/conversion-matrix.md`, expand `touches`.
+- `docs/developer/conformance-matrix.md` has no `(function, C type)` table today; the
+  conversion cells live in `docs/developer/conversion-matrix.md`, which is not in
+  `touches`. The spec adds the table to `docs/developer/conformance-matrix.md` and leaves
+  `docs/developer/conversion-matrix.md` unchanged. If the architect prefers the table in
+  `docs/developer/conversion-matrix.md`, expand `touches`.
 - `fuzz/corpus/config/connection-string` contains
   `DSN=flex-odbc Test;UID=user;PWD={pa}}ss}` and is a tracked test corpus, not
   a raw capture. The raw-capture pattern requires an extension or a `.dsn`/
@@ -486,15 +486,15 @@ records the operator step.
 - `tools/sqlserver-baseline/` has six `Password=|PWD=` hits in C# source
   (`Docker.cs:73,75,77,79`, `ScenarioContext.cs:415`, `Sql.cs:18`); the scan
   set excludes that directory.
-- `docs/queue-lanes.md` is not in `touches`; the CODEOWNERS operator step is
-  recorded in `docs/ai-assisted-development.md` and the PR body. If the
-  architect wants it in `docs/queue-lanes.md`, expand `touches`.
+- `docs/developer/queue-lanes.md` is not in `touches`; the CODEOWNERS operator step is
+  recorded in `docs/developer/ai-assisted-development.md` and the PR body. If the
+  architect wants it in `docs/developer/queue-lanes.md`, expand `touches`.
 - `scripts/check-docs-export-surface.ps1` has no `-SelfTest` today; the spec
   adds one. The `docs_checks` `Docs export surface` step runs the script
   without `-SelfTest`; the self-test is a local/verification command.
 - Treating `CLAUDE.md` as tooling in `ci.yml` `changes` and `gate.ps1`
   `Test-DocsOnly` means a `CLAUDE.md`-only diff runs the full code jobs and
   fmt/clippy/test. This is the intended parity with the agent directory.
-- `docs/ai-assisted-development.md` is scanned by `check-agent-docs.ps1`; the
+- `docs/developer/ai-assisted-development.md` is scanned by `check-agent-docs.ps1`; the
   new backticked script paths and `-SelfTest` flags must exist when the doc
   edit lands.

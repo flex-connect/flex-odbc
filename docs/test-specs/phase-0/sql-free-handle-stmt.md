@@ -101,5 +101,5 @@ entrypoint's return code only.
   frees, matching the reference's success path and its statement that pending
   results are deleted.
 - `free_handle_stmt_with_open_cursor` stays pending until `SQLExecDirect` and
-  `SQLFetch` land; it is not a deviation and needs no `docs/deferred.md`
+  `SQLFetch` land; it is not a deviation and needs no `docs/archive/deferred.md`
   entry.

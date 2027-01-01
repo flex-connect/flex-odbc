@@ -25,11 +25,10 @@ change, and no replay. The normative sources are:
 
 - the task contract below;
 - ADR 0032 (`docs/adr/0032-sidecar-launch-stderr-diagnostics.md`) and
-  `docs/adr/0032-sidecar-launch-stderr-diagnostics-grill-notes.md`;
+  `docs/adr/grill-notes/0032-sidecar-launch-stderr-diagnostics-grill-notes.md`;
 - ADR 0021 decisions 3, 4, 5, and 9 (`docs/adr/0021-sidecar-launch.md`);
-- `docs/user/grpc-deployment.md`, "Host-launched sidecar" (spawn, readiness,
-  failure mapping) and "Failure SQLSTATEs" (`docs/grpc-deployment.md` is a
-  moved-page stub pointing there; do not edit it);
+- `docs/developer/grpc-deployment.md`, "Host-launched sidecar" (spawn, readiness,
+  failure mapping) and "Failure SQLSTATEs";
 - `docs/developer/sidecar-guide.md` launch-mode section and `BUILD.md` launch
   mode;
 - the current host code: `sdk/src/launcher.rs`, `sdk/src/error.rs`,
@@ -82,7 +81,7 @@ Deliverables, verbatim:
 >    the bounded tail keeps the newest bytes and strips control characters; the
 >    host-minted token never appears in a failure diagnostic.
 > 4. Update the docs that describe inherited stderr
->    (`docs/developer/sidecar-guide.md`, `docs/user/grpc-deployment.md`,
+>    (`docs/developer/sidecar-guide.md`, `docs/developer/grpc-deployment.md`,
 >    `BUILD.md` as applicable), and note that an older sidecar built before
 >    #739 exits with the `--launch-material-stdin` message, which the new
 >    diagnostic now surfaces.
@@ -289,7 +288,7 @@ Deliverables, verbatim:
 >   pipe. A host that redirects stderr owns the sidecar's log destination; the
 >   driver adds no log file.
 
-### `docs/user/grpc-deployment.md`, "Host-launched sidecar" (verbatim)
+### `docs/developer/grpc-deployment.md`, "Host-launched sidecar" (verbatim)
 
 > - **The host owns the material.** At each spawn the host mints a random
 >   32-byte bearer token, an ephemeral self-signed server certificate (SAN
@@ -317,7 +316,7 @@ Deliverables, verbatim:
 >   material, and respawns, bounded by the deadline and the attempt cap. A
 >   bounded 2 s readiness settle covers a listener that has not finished its TLS
 >   startup; any other handshake failure is fatal. There is no system-store
->   fallback (the settle is recorded in `docs/deferred.md`).
+>   fallback (the settle is recorded in `docs/archive/deferred.md`).
 
 > - **Failure mapping.** A crash or early exit of a live process is `08S01` and is
 >   not respawned under that environment; a new environment may launch a
@@ -790,7 +789,7 @@ The coder updates (not this tester):
 
 - `docs/adr/0032-sidecar-launch-stderr-diagnostics.md` is committed at
   `1255f5df` (with its grill notes); do not edit it. ADR 0021 is not edited.
-- `docs/user/grpc-deployment.md`: "Host-launched sidecar" (spawn/readiness:
+- `docs/developer/grpc-deployment.md`: "Host-launched sidecar" (spawn/readiness:
   stdout inherited, stderr captured through a pipe drained by a reader thread,
   one shared 2 s drain budget per finish with detach-at-bound and residual
   thread/read-end lifetime, `pin_module` before the threads on every spawn;
@@ -813,7 +812,7 @@ The coder updates (not this tester):
   surfaced in the diagnostic).
 - `BUILD.md`: launch-mode paragraphs (stderr capture/mirror and the
   older-sidecar note).
-- `docs/grpc-deployment.md` is a moved-page stub; do not edit it.
+- `docs/developer/grpc-deployment.md` is the current page.
 - `sdk/src/platform/windows.rs` `spawn_child` doc comment (stdout inherited,
   stderr piped) and the new `host_stderr_mirror`/`child_exit_code` docs.
 
@@ -845,7 +844,7 @@ task, bodies not rewritten):
 ## Conflicts / pending
 
 - No ODBC reference or capture conflict: this is host process diagnostics,
-  not an ODBC entrypoint. No `docs/deferred/open.md` entry is added.
+  not an ODBC entrypoint. No `docs/archive/deferred/open.md` entry is added.
 - ADR 0032 is committed (`1255f5df`); the ADR 0021 quotes above are historical
   verbatim text. The inherited-stderr clauses of ADR 0021 are superseded by
   ADR 0032 and are not edited.

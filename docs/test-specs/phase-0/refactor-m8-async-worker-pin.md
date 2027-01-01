@@ -1,7 +1,7 @@
 # Async worker module pin (Phase 0, tooling)
 
 Plan task: `refactor-m8-async-worker-pin`. Finding: accepted memory finding M8
-(low) in `docs/memory/agreed-findings.md` (section "### M8", lines 359-385;
+(low) in `docs/audits/memory/agreed-findings.md` (section "### M8", lines 359-385;
 the `M8` row at line 84 and the "Ours-only findings (missed by Grok)" row at
 line 1361).
 
@@ -9,13 +9,13 @@ This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest is needed: this is a behavior-preserving
 refactor with no ODBC behavior, SQLSTATE, or wire-protocol change. There is no
 SQL Server scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no
-baseline JSON, no `PENDING_REPLAY` work, and no `docs/deferred/open.md` change.
+baseline JSON, no `PENDING_REPLAY` work, and no `docs/archive/deferred/open.md` change.
 Nothing under `tools/sqlserver-baseline/`, `test-data/expected/`, `proto/`,
-`samples/`, `scripts/`, or `docs/deferred/open.md` changes. The tester changes
+`samples/`, `scripts/`, or `docs/archive/deferred/open.md` changes. The tester changes
 only this spec and `test-harness/tests/async_worker_pin.rs`; the coder implements
 the pin in `sdk/src/platform/windows.rs` and `sdk/src/odbc/async_exec.rs`, adds
 the required unit tests in `sdk/src/odbc/async_exec.rs`, and updates the M8
-status lines in `docs/memory/agreed-findings.md` only.
+status lines in `docs/audits/memory/agreed-findings.md` only.
 
 ## Scope
 
@@ -43,7 +43,7 @@ change):
 4. **Implementation surface.** `sdk/src/platform/windows.rs` (`PinSite` enum;
    the bit value `4` is the example, any unused bit is acceptable),
    `sdk/src/odbc/async_exec.rs` (the pin call plus the required unit tests),
-   and the M8 status in `docs/memory/agreed-findings.md`: the `**Status:** open.`
+   and the M8 status in `docs/audits/memory/agreed-findings.md`: the `**Status:** open.`
    line in the M8 section (the M9/M6 fixed-status pattern: `fixed (2026-12-28)`
    with code location, unit tests, and fixture) and the
    ``| M8 | Detached async worker holds `Arc<Statement>` and is not module-pinned | open |``
@@ -61,7 +61,7 @@ Out of scope:
 - No new dependency; no change to `Cargo.toml`/`Cargo.lock`.
 - No wire-protocol, sidecar, mock, sample, export-list, scenario, baseline, or
   conformance change.
-- No change to `docs/deferred/open.md` (M8 is a memory finding, not a DEF
+- No change to `docs/archive/deferred/open.md` (M8 is a memory finding, not a DEF
   entry); no `.claude/` writes.
 
 ## Base state (re-verified at branch base `b17367c9`)
@@ -192,7 +192,7 @@ for their whole body because `SidecarConfig` mutates process-global
   behavior in this task.
 - Classification: not applicable to ODBC capture. Every test is a host-only
   tooling test (`replay: none`, `portability: host`). No SQL Server capture, no
-  baseline JSON, no deviation entry in `docs/deferred/open.md`.
+  baseline JSON, no deviation entry in `docs/archive/deferred/open.md`.
 - Behavior regression is frozen by `odbc::async_exec::tests` and the full
   suite in the acceptance commands, which must stay green.
 
@@ -213,5 +213,5 @@ Per-test outcome:
 - The pin-failure arm has no fault-injection seam; it is verified by review,
   not by a forced-failure test.
 - The coder updates the M8 status line and the "Ours-only findings" table row
-  in `docs/memory/agreed-findings.md` in the same PR (M9/M6 fixed-status
-  pattern). No `docs/deferred/open.md` entry and no delivery-tracking change.
+  in `docs/audits/memory/agreed-findings.md` in the same PR (M9/M6 fixed-status
+  pattern). No `docs/archive/deferred/open.md` entry and no delivery-tracking change.

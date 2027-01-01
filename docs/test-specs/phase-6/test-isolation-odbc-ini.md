@@ -31,7 +31,7 @@ untouched.
 - None. No ODBC function semantics change. The contract is the existing
   test-only override documented at `sdk/src/setup/registry.rs`
   (`ODBCINI_ROOT_ENV`, both scopes mapped beneath the injected `HKCU` root) and
-  the deferred item `docs/deferred.md` § "2026-12-06 — Direct-FFI and
+  the deferred item `docs/archive/deferred.md` § "2026-12-06 — Direct-FFI and
   conformance connect tests read the real ODBC.INI — open".
 
 ## Reference digest
@@ -227,7 +227,7 @@ poisoned registry.
 - None. No reference/capture conflict: there is no reference call and no
   capture. The change closes the open deferred item "2026-12-06 — Direct-FFI
   and conformance connect tests read the real ODBC.INI"; the architect updates
-  `docs/deferred.md`, not the tester.
+  `docs/archive/deferred.md`, not the tester.
 - The follow-up deferred item "2026-12-08 — Two DSN-seeding Fixture structs
   restore a deleted ODBC.INI root" is closed by the frozen field order and the
-  two regression tests; the architect updates `docs/deferred.md`.
+  two regression tests; the architect updates `docs/archive/deferred.md`.

@@ -14,7 +14,7 @@ This is sample-only. No ODBC reference page is fetched and no SQL Server
 capture exists: ADR 0015 §2, ADR 0017 §3, and ADR 0018 §5 are normative.
 Nothing under `tools/sqlserver-baseline/`, `test-data/expected/`, `sdk/`,
 `proto/`, or `test-harness/` changes; no `ScenarioDefinition`,
-`REQUIRED_SCENARIOS`, `PENDING_REPLAY`, or `docs/deferred.md` entry is added.
+`REQUIRED_SCENARIOS`, `PENDING_REPLAY`, or `docs/archive/deferred.md` entry is added.
 
 ## Reference
 
@@ -31,7 +31,7 @@ Nothing under `tools/sqlserver-baseline/`, `test-data/expected/`, `sdk/`,
 - Prior fixtures: `docs/test-specs/phase-0/java-h2-query-path.md` (the
   normalized ANSI path and seam page shape this slice extends) and
   `docs/test-specs/phase-0/java-h2-bootstrap.md` (the database and seed).
-- Scheduling: `docs/deferred.md`, the "2026-12-13 — Java epic — scheduled"
+- Scheduling: `docs/archive/deferred.md`, the "2026-12-13 — Java epic — scheduled"
   entry (procedures and the sidecar-owned escapes).
 
 ## Reference digest
@@ -204,7 +204,7 @@ commands pass.
   scenarios is **n/a** (not `flex`, not `portable`, not `dm`, not `server`);
   nothing enters the golden replay set or `PENDING_REPLAY`.
 - `REQUIRED_SCENARIOS` entries added or removed: none.
-- `PENDING_REPLAY` entries added or removed: none; no `docs/deferred.md` entry
+- `PENDING_REPLAY` entries added or removed: none; no `docs/archive/deferred.md` entry
   is written by this fixture.
 - Per-scenario outcome: all 11 are in-process JUnit tests with no replay
   classification. Before implementation, scenarios 2, 5, and 8 pass (they pin

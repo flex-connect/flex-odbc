@@ -1,20 +1,20 @@
 # Forward-only page overlap release (Phase 0, tooling)
 
 Plan task: `refactor-m11-page-overlap`. Finding: accepted memory finding M11
-(low) in `docs/memory/agreed-findings.md` (section "### M11", lines 457-484;
+(low) in `docs/audits/memory/agreed-findings.md` (section "### M11", lines 457-484;
 the `M11` row at line 87 and the Grok reconciliation row at line 1358).
 
 This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest is needed: this is a behavior-preserving
 refactor with no ODBC behavior, SQLSTATE, or wire-protocol change. There is no
 SQL Server scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no
-baseline JSON, no `PENDING_REPLAY` work, no `docs/deferred/open.md` change, and
+baseline JSON, no `PENDING_REPLAY` work, no `docs/archive/deferred/open.md` change, and
 no `.claude/` write. Nothing under `tools/sqlserver-baseline/`,
 `test-data/expected/`, `proto/`, `samples/`, or scripts changes. The tester
 changes only this spec and `test-harness/tests/forward_page_release.rs`; the
 coder implements the release in `sdk/src/odbc/result_set.rs` and
 `sdk/src/odbc/ffi/statement/fetch.rs`, adds the required in-crate unit tests
-there, and updates the M11 status lines in `docs/memory/agreed-findings.md`
+there, and updates the M11 status lines in `docs/audits/memory/agreed-findings.md`
 only.
 
 ## Scope
@@ -49,7 +49,7 @@ change):
    `sdk/src/odbc/ffi/statement/fetch.rs` (`fetch_forward_only` calls the release
    after `needs_page` returns `Some(start)` and before `request_forward_page`;
    plus the required behavior-preservation unit tests), and the M11 status in
-   `docs/memory/agreed-findings.md`: the `**Status:** open.` line in the M11
+   `docs/audits/memory/agreed-findings.md`: the `**Status:** open.` line in the M11
    section (line 484; `fixed (2026-12-28)` with code location, unit tests, and
    fixture, matching the M8/M6 pattern) and the
    ``| M11 | Minor 1 — old/new page overlap during fetch | low | open |`` row in
@@ -74,7 +74,7 @@ Out of scope:
 - No wire-protocol, sidecar, mock, sample, export-list, scenario, baseline, or
   conformance change.
 - No new dependency; no change to `Cargo.toml`/`Cargo.lock`.
-- No change to `docs/deferred/open.md` (M11 is a memory finding, not a DEF
+- No change to `docs/archive/deferred/open.md` (M11 is a memory finding, not a DEF
   entry); no `.claude/` writes.
 
 ## Base state (re-verified at branch base `44cc1935`)
@@ -108,7 +108,7 @@ Out of scope:
 - Existing mock-only forward-only boundary coverage:
   `test-harness/tests/statement_fetch.rs:126-246` and
   `test-harness/tests/fetch_call_cost.rs` use the mock's `fetch-batches` mode.
-- M11 status is `open` at `docs/memory/agreed-findings.md:484` and `:1358`.
+- M11 status is `open` at `docs/audits/memory/agreed-findings.md:484` and `:1358`.
 
 ## Target contract
 
@@ -233,7 +233,7 @@ dependency is added, no wait is unbounded, and no internal helper is pinned.
   behavior in this task.
 - Classification: not applicable to ODBC capture. Every test is a host-only
   tooling test (`replay: none`, `portability: host`). No SQL Server capture, no
-  baseline JSON, no deviation entry in `docs/deferred/open.md`.
+  baseline JSON, no deviation entry in `docs/archive/deferred/open.md`.
 - Behavior regression is frozen by the existing fetch and cursor unit tests,
   the in-crate tests required above, and the full suite in the acceptance
   commands, which must stay green.
@@ -262,5 +262,5 @@ Per-test outcome:
   the behavior (empty row buffer with capacity 0 before the request, preserved
   page metadata/current row, unchanged observable fetch results) is pinned.
 - The coder updates the M11 status line and the Grok reconciliation table row
-  in `docs/memory/agreed-findings.md` in the same PR. No
-  `docs/deferred/open.md` entry and no delivery-tracking change.
+  in `docs/audits/memory/agreed-findings.md` in the same PR. No
+  `docs/archive/deferred/open.md` entry and no delivery-tracking change.

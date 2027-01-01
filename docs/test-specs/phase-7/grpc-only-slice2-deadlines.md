@@ -300,11 +300,11 @@ The open deferred item, "Catalog/info deadline SQLSTATE: `HYT01` vs
 
 The frozen §3.2 table and ADR 0007 decisions 6-7 are not edited; this section
 adds the omitted `HYT00` sentence and the `SQLGetInfo`/`SQLTables` evidence that
-the deferred item asked for. `docs/deferred.md` records the resolution.
+the deferred item asked for. `docs/archive/deferred.md` records the resolution.
 
 ## Resolution: notification-only frees take a fixed teardown bound
 
-Architecture finding F1 (`docs/architecture/agreed-findings.md`) resolves the
+Architecture finding F1 (`docs/audits/architecture/agreed-findings.md`) resolves the
 best-effort teardown row without editing the frozen §3.2 table or ADR 0007
 decision 7. Two rules separate notification-only frees from user operations:
 
@@ -333,7 +333,7 @@ fixed 1 s bound is a host decision, not a reference-imposed value.
 
 The host's existing `SQLDisconnect` mapping posts `08S01`, not the reference's
 `HYT01`, for this expiry. That deviation predates this task and is recorded by
-the architect in `docs/deferred.md`; the teardown fixture pins the current
+the architect in `docs/archive/deferred.md`; the teardown fixture pins the current
 `08S01` so a change stays deliberate.
 
 ## Conflicts / pending

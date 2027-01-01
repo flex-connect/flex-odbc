@@ -1,7 +1,7 @@
 # Fetch diagnostic cap (Phase 0, tooling)
 
 Plan task: `refactor-m10-fetch-diag-cap`. Finding: accepted memory finding
-M10 (medium) in `docs/memory/agreed-findings.md` (section "### M10", lines
+M10 (medium) in `docs/audits/memory/agreed-findings.md` (section "### M10", lines
 424-455; summary row line 86; Grok-only findings row line 1391), tracked in
 `docs/tracking/items/2026-12/M10.md`.
 
@@ -11,7 +11,7 @@ per-fetch diagnostic retention cap is **driver-defined**, so there is no
 reference URL and no Reference digest. The change has no ODBC behavior,
 SQLSTATE, diagnostic text, or wire-protocol change. There is no SQL Server
 scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline
-JSON, no `PENDING_REPLAY` work, no `docs/deferred/open.md` change, and no
+JSON, no `PENDING_REPLAY` work, no `docs/archive/deferred/open.md` change, and no
 `.claude/` write. Nothing under `tools/sqlserver-baseline/`,
 `test-data/expected/`, `proto/`, `samples/`, or scripts changes.
 
@@ -20,7 +20,7 @@ the stale spec references in `docs/test-specs/phase-9/sql-fetch-scroll.md` and
 `docs/test-specs/phase-10/diagnostic-completeness.md`. The coder implements the
 cap in `sdk/src/odbc/diag.rs`, updates the existing cap unit test and adds the
 required in-crate unit tests there, and updates the M10 status lines in
-`docs/memory/agreed-findings.md` only.
+`docs/audits/memory/agreed-findings.md` only.
 
 ## Scope
 
@@ -66,7 +66,7 @@ below 1,024; bounded retention for larger rowsets):
 8. **Implementation surface.** `sdk/src/odbc/diag.rs` for the constant and its
    unit tests, `sdk/src/odbc/mod.rs` to drop the now-unused
    `MAX_ROW_ARRAY_SIZE` re-export, plus the M10 status lines in
-   `docs/memory/agreed-findings.md`
+   `docs/audits/memory/agreed-findings.md`
    (`### M10` `**Status:** open.` at line 455 and the
    `| M10 | M4 — fetch diagnostic cap up to 262,140 records | medium | open |`
    row at line 1391). No public C ABI, wire, proto, or dependency change.
@@ -83,9 +83,9 @@ Out of scope:
   1,024 (for example rowset 20 with 1 bound column, cap 80: 3.x retains 20
   records, extended retains 40, mixed outcomes retain 11).
 - No ScenarioDefinition, `REQUIRED_SCENARIOS`, baseline JSON, golden list, or
-  `PENDING_REPLAY` change; no `docs/deferred/open.md` entry (M10 is a memory
+  `PENDING_REPLAY` change; no `docs/archive/deferred/open.md` entry (M10 is a memory
   finding, not a DEF entry).
-- No change to `docs/agent-changes/phase-10-part-6-diagnostics-rules.md`
+- No change to `docs/archive/agent-changes/phase-10-part-6-diagnostics-rules.md`
   (historical change record) or to `docs/tracking/`.
 - No new dependency; no change to `Cargo.toml`/`Cargo.lock`; no `.claude/`
   write.
@@ -130,7 +130,7 @@ Out of scope:
   `extended_fetch_second_rowset_restarts_row_numbers`, `:391`
   `fetch_scroll_large_rowset_retains_row_error_records`, `:451`
   `fetch_scroll_large_rowset_mixed_outcomes`.
-- M10 status is `open` at `docs/memory/agreed-findings.md:455` and `:1391`.
+- M10 status is `open` at `docs/audits/memory/agreed-findings.md:455` and `:1391`.
 
 ## Target contract
 
@@ -251,7 +251,7 @@ and add no dependency; no unbounded wait.
 - Classification: not applicable to ODBC capture. Every test is a host-only
   tooling test (`replay: none`, `portability: host`). No SQL Server capture, no
   `ScenarioDefinition`, no baseline JSON, no deviation entry in
-  `docs/deferred/open.md`.
+  `docs/archive/deferred/open.md`.
 - Behavior regression is frozen by the existing diagnostic, fetch, and
   conformance unit/ABI tests and the full suite in the acceptance commands,
   which must stay green.
@@ -275,10 +275,10 @@ Per-test outcome:
 - The tester updates the stale `262_140` references in
   `docs/test-specs/phase-9/sql-fetch-scroll.md` and
   `docs/test-specs/phase-10/diagnostic-completeness.md` in the fixture commit.
-  `docs/agent-changes/phase-10-part-6-diagnostics-rules.md:61,158` also names
+  `docs/archive/agent-changes/phase-10-part-6-diagnostics-rules.md:61,158` also names
   262140 as a historical agent-change record and is left untouched.
-- The coder updates the M10 status lines (`docs/memory/agreed-findings.md:455`
+- The coder updates the M10 status lines (`docs/audits/memory/agreed-findings.md:455`
   and `:1391`) in the implementation commit and adds/updates the in-crate
-  tests; the tester edits neither `sdk/`, `docs/memory/agreed-findings.md`,
-  `docs/tracking/`, nor `.claude/`. No `docs/deferred/open.md` entry and no
+  tests; the tester edits neither `sdk/`, `docs/audits/memory/agreed-findings.md`,
+  `docs/tracking/`, nor `.claude/`. No `docs/archive/deferred/open.md` entry and no
   delivery-tracking change.

@@ -9,7 +9,7 @@ no replay. The normative sources are:
 - `docs/adr/0021-sidecar-launch.md` decisions 1, 3, 4, 5, and 9.
 - `docs/adr/0008-grpc-auth.md` decision 12.
 - `docs/test-specs/phase-7/launch-owned-material.md`.
-- `docs/deferred/archive/2026-12.md#def-2026-12-17-launch-executable-signature-pin`.
+- `docs/archive/deferred/archive/2026-12.md#def-2026-12-17-launch-executable-signature-pin`.
 
 ## Reference digest
 
@@ -435,13 +435,13 @@ struct LaunchSpec {
   adds the optional executable SHA-256 pin; Authenticode remains out of scope.
   The ADR is not rewritten here (ADR process: a changed decision is a new ADR
   or an amendment; the architect owns that). No ODBC reference is involved, so
-  no `docs/deferred.md` entry.
+  no `docs/archive/deferred.md` entry.
 - **ADR 0021 decision 1's read set gains `SidecarLaunchSha256`.** The ADR lists
   five values; this change adds the optional pin to the launch read set. The
   verbatim historical quotes above are unchanged; the amendment is recorded in
   Design decisions.
 - **The deferred entry is resolved by this change.** `DEF-2026-12-17-launch-executable-signature-pin`
-  is in `docs/deferred/archive/2026-12.md`; lane 2 owns `docs/deferred/`, so
+  is in `docs/archive/deferred/archive/2026-12.md`; lane 2 owns `docs/archive/deferred/`, so
   this spec does not edit it.
 - **The per-child SPKI pin remains not a driver-key value.** `SidecarLaunchSha256`
   is a distinct executable-file pin; ADR 0021 decision 9 and ADR 0008 decision
@@ -453,10 +453,10 @@ struct LaunchSpec {
 ## Documentation
 
 The coder adds the following exact wording to `BUILD.md` and
-`docs/user/grpc-deployment.md` (the target of the `docs/grpc-deployment.md`
-redirect stub).
+`docs/developer/grpc-deployment.md` (formerly reached through the
+`docs/grpc-deployment.md` redirect stub).
 
-### `docs/user/grpc-deployment.md`
+### `docs/developer/grpc-deployment.md`
 
 Add this row to the Values table after the `SidecarIdleTimeoutMs` row:
 

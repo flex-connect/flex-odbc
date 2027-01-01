@@ -1,7 +1,7 @@
 # Proto-boundary visibility for cursor and result metadata (Phase 0, tooling)
 
 Plan task: `refactor-f34-proto-boundary`. Finding: accepted encapsulation
-finding F34 (low) in `docs/architecture/agreed-findings.md` (`:509-527`,
+finding F34 (low) in `docs/audits/architecture/agreed-findings.md` (`:509-527`,
 "F34 — low — public cursor and result fields expose proto types").
 
 This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
@@ -9,16 +9,16 @@ reference URL and no Reference digest is needed: this is a behavior-preserving
 visibility refactor with no ODBC behavior, SQLSTATE, or wire-protocol change.
 There is no SQL Server scenario, no `ScenarioDefinition`, no
 `REQUIRED_SCENARIOS` change, no baseline JSON, no `PENDING_REPLAY` work, and no
-`docs/deferred/open.md` change (F34 is not a DEF entry; closes is empty). No
+`docs/archive/deferred/open.md` change (F34 is not a DEF entry; closes is empty). No
 `docs/tracking` change. Nothing under `tools/sqlserver-baseline/`,
 `test-data/expected/`, `proto/`, `samples/`, `scripts/`, or
-`docs/deferred/open.md` changes. The tester changes only this spec and
+`docs/archive/deferred/open.md` changes. The tester changes only this spec and
 `test-harness/tests/proto_boundary.rs`; the coder implements the visibility
 refactor and unit tests in `sdk/src/odbc/result_set.rs`,
 `sdk/src/odbc/type_info.rs`, `sdk/src/odbc/ffi/statement/catalog.rs`,
 `sdk/src/odbc/ffi/statement/fetch.rs`, `sdk/src/odbc/ffi/statement/mod.rs`, and
 `sdk/src/odbc/handles/statement.rs`, and updates the F34 status in
-`docs/architecture/agreed-findings.md` only.
+`docs/audits/architecture/agreed-findings.md` only.
 
 ## Base state (re-verified at `origin/main` `a43cac88`)
 
@@ -75,7 +75,7 @@ behavior change):
    `result_set.column_names()`; that is expected. Its exact signature is not
    pinned beyond the caller calls.
 4. **Docs.** The coder updates the F34 status in
-   `docs/architecture/agreed-findings.md` only: the `- Status: open (low).` line
+   `docs/audits/architecture/agreed-findings.md` only: the `- Status: open (low).` line
    in the F34 section and the `| Minor 4 | F34 | low | ... | open |` row in the
    Grok-only table (`:1695`), following the F33 status-update pattern
    (`fixed` plus the task reference).
@@ -87,7 +87,7 @@ Out of scope:
 - No new dependency and no `Cargo.toml`/`Cargo.lock` change.
 - No change to `sdk/src/odbc/domain.rs`, `sdk/src/odbc/descriptor/`, or any
   other file outside the listed coder files.
-- No change to `docs/tracking` or `docs/deferred/open.md` (no DEF entries; the
+- No change to `docs/tracking` or `docs/archive/deferred/open.md` (no DEF entries; the
   runner/operator closes the tracking item separately).
 - No `.claude/` writes.
 
@@ -195,7 +195,7 @@ types (`Vec`/`Column`, `Iterator`/`str`, `usize`/`Option`/`i32`, `bool`,
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred/open.md`.
+  deviation entry in `docs/archive/deferred/open.md`.
 - Behavior regression is frozen by `result_set::tests`, `type_info::tests`,
   and the full suite in the acceptance commands, which must stay green.
 

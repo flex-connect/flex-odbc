@@ -462,7 +462,7 @@ stop and route the change through the architect.
 - Every existing `diag_rec_*` scenario keeps its outcome:
   `diag_rec_iteration` stays in `PENDING_REPLAY` for its known
   capture/host deviation (`HY011` vs `HY092` on the invalid-attribute setup
-  step, `docs/deferred.md`); its `diag_rec_1` (`SQL_SUCCESS`/`HY011`) and
+  step, `docs/archive/deferred.md`); its `diag_rec_1` (`SQL_SUCCESS`/`HY011`) and
   `diag_rec_2` (`SQL_NO_DATA`) steps are unaffected. `SQLGetDiagRecW` does not
   change the capture or the host result.
 - `PENDING_REPLAY` entries this spec adds or removes: none.
@@ -483,7 +483,7 @@ stop and route the change through the architect.
   `GetDiagRecWFn` and `get_diag_rec_w_through_the_dll`.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.
-- `docs/conformance-matrix.md`: title "the 40 exports" -> "the 41 exports"
+- `docs/developer/conformance-matrix.md`: title "the 40 exports" -> "the 41 exports"
   (line 1); add a `SQLGetDiagRecW` row beside `SQLGetDiagRec` (line 56) with
   UTF-16LE `SqlState`/`MessageText`, `SQLWCHAR`-counted
   `BufferLength`/`TextLengthPtr`, the 6-unit state buffer, pair-safe truncation
@@ -500,7 +500,7 @@ stop and route the change through the architect.
   The replay counts (213 passed, 3 pending, 0 failed) are unchanged.
 - `DEVELOPMENT.md`: "the 40 exports" -> 41 (line 175); the ABI test row
   `23` -> `24` (line 144).
-- `docs/roadmap.md`: Phase 5 ledger line (line 713) — add `SQLGetDiagRecW` to
+- `docs/archive/roadmap.md`: Phase 5 ledger line (line 713) — add `SQLGetDiagRecW` to
   the landed wide list; keep "the remaining wide entrypoints remain".
 - `sdk/src/odbc/ffi/mod.rs`: `pub use diagnostics::{SQLGetDiagField,
   SQLGetDiagRec, SQLGetDiagRecW};` (line 30).
@@ -525,7 +525,7 @@ stop and route the change through the architect.
 - **`01004` is not posted.** The page says SQLGetDiagRec "does not post
   diagnostic records for itself" and "No diagnostic records were generated" for
   `SQL_SUCCESS_WITH_INFO`; the landed ANSI host posts none. The task brief's
-  "truncation ... with `01004`" and the existing `docs/conformance-matrix.md`
+  "truncation ... with `01004`" and the existing `docs/developer/conformance-matrix.md`
   ANSI row's "truncation `01004`" are inconsistent with the reference. The wide
   form must return `SQL_SUCCESS_WITH_INFO` with no new record. The matrix ANSI
   row is corrected in the same PR (decided 2026-12-03); no capture or host

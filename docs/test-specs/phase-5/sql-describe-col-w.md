@@ -537,7 +537,7 @@ stop and route the change through the architect.
   `describe_col_w_through_the_dll`.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.
-- `docs/conformance-matrix.md`: title "the 41 exports" -> "the 42 exports"
+- `docs/developer/conformance-matrix.md`: title "the 41 exports" -> "the 42 exports"
   (line 1); add a `SQLDescribeColW` row beside `SQLDescribeCol` (line 48) with
   UTF-16LE `ColumnName`, `SQLWCHAR`-counted `BufferLength`/`NameLengthPtr`, the
   full unit count in `NameLengthPtr`, `ColumnSizePtr` staying a character count,
@@ -552,7 +552,7 @@ stop and route the change through the architect.
   (213 passed, 3 pending, 0 failed) are unchanged.
 - `DEVELOPMENT.md`: "the 41 exports" -> 42 (line 175); the ABI test row
   `24` -> `25` (line 144).
-- `docs/roadmap.md`: Phase 5 ledger line (line 713) — add `SQLDescribeColW` to
+- `docs/archive/roadmap.md`: Phase 5 ledger line (line 713) — add `SQLDescribeColW` to
   the landed wide list; keep "the remaining wide entrypoints remain".
 - `sdk/src/odbc/ffi/mod.rs`: add `SQLDescribeColW` to the `statement` re-export
   list (lines 32-37).

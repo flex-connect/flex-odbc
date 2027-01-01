@@ -1,6 +1,6 @@
 # Java Power BI demo guide (Phase 0, task `java-power-bi-demo`)
 
-Documentation-only task. The coder writes `docs/java-power-bi-demo.md` and adds
+Documentation-only task. The coder writes `docs/developer/java-power-bi-demo.md` and adds
 one link to `samples/java-sample/README.md`; that guide and link are the
 deliverable. This spec is the fixture: it pins every command, environment
 variable, driver-key value, expected result, and troubleshooting entry the
@@ -18,7 +18,7 @@ root, and expands no `{cert}`/`{key}`/`{token}`.
 
 | File | Owner | Change |
 |---|---|---|
-| `docs/java-power-bi-demo.md` | coder | New demo guide, sections in the order below |
+| `docs/developer/java-power-bi-demo.md` | coder | New demo guide, sections in the order below |
 | `samples/java-sample/README.md` | coder | Add one Power BI demo link at the pinned placement |
 | `docs/test-specs/phase-0/java-power-bi-demo.md` | tester | This fixture |
 
@@ -35,14 +35,14 @@ to the sample.
 | Build commands, jar path, manifest main class, JDK 21 prerequisite | `samples/java-sample/README.md:3-25`, `samples/java-sample/pom.xml:79-80,150-151` |
 | Sidecar CLI flags, defaults, required TLS/credential, banner, backend env var | `samples/java-sample/README.md:27-56`, `samples/java-sample/src/main/java/dev/flexconnect/odbc/server/GrpcOptions.java:24-29,99-117,121-160,193-216` |
 | Backend selection exit 2 | `samples/java-sample/src/main/java/dev/flexconnect/odbc/Main.java:12-23` |
-| Host starts the sidecar only in opt-in launch mode; operator-started is the default | `docs/adr/0021-sidecar-launch.md` decisions 1, 3, 8, 9; `docs/grpc-deployment.md` § "Host-launched sidecar"; `BUILD.md:91-104,179-190`, `samples/java-sample/README.md:28-30` |
-| Driver-key values, trust from the system store outside launch mode, launch-mode pinning, `IM002`/`IM001` | `BUILD.md:72-112`, `docs/grpc-deployment.md` § "Configuration", "Trust roots and private CAs" |
+| Host starts the sidecar only in opt-in launch mode; operator-started is the default | `docs/adr/0021-sidecar-launch.md` decisions 1, 3, 8, 9; `docs/developer/grpc-deployment.md` § "Host-launched sidecar"; `BUILD.md:91-104,179-190`, `samples/java-sample/README.md:28-30` |
+| Driver-key values, trust from the system store outside launch mode, launch-mode pinning, `IM002`/`IM001` | `BUILD.md:72-112`, `docs/developer/grpc-deployment.md` § "Configuration", "Trust roots and private CAs" |
 | Manual registry fallback | `BUILD.md:123-137` |
 | `-Register` build, driver key, `ODBC Drivers`, user env, user DSN | `scripts/build-sdk.ps1:27-143,152-243` |
-| TLS minting recipe, system-store import, token rules, token RNG | `docs/grpc-deployment.md` § "Provisioning authentication material" |
-| Lifecycle and failure SQLSTATE mapping | `docs/grpc-deployment.md` § "Credential lifecycle and rotation", "Failure SQLSTATEs" |
+| TLS minting recipe, system-store import, token rules, token RNG | `docs/developer/grpc-deployment.md` § "Provisioning authentication material" |
+| Lifecycle and failure SQLSTATE mapping | `docs/developer/grpc-deployment.md` § "Credential lifecycle and rotation", "Failure SQLSTATEs" |
 | Fixture rows, columns, catalog/schema, H2 behavior | `test-data/customers.csv`, `test-data/orders.csv`, `samples/java-sample/README.md:76-82`, `docs/test-specs/phase-0/java-catalog-identity.md:483-537` |
-| Power BI Import and DirectQuery behavior | `docs/test-specs/phase-4/power-bi-import-trace.md:3-5`, `docs/test-specs/phase-4/power-bi-directquery-trace.md:3-8`, `docs/roadmap.md:573-584` |
+| Power BI Import and DirectQuery behavior | `docs/test-specs/phase-4/power-bi-import-trace.md:3-5`, `docs/test-specs/phase-4/power-bi-directquery-trace.md:3-8`, `docs/archive/roadmap.md:573-584` |
 | Docs-only gate | `scripts/gate.ps1:1-6,58-70` |
 
 ## Fixed facts
@@ -163,7 +163,7 @@ environment.
 
 Mint a minimal local PKI and a bearer token with this copy-runnable PowerShell
 sequence. It is the PowerShell-safe form of the recipe in
-`docs/grpc-deployment.md:206-223,257-263` (the docs recipe's Bash `<(...)`
+`docs/developer/grpc-deployment.md:206-223,257-263` (the docs recipe's Bash `<(...)`
 process substitution cannot run in PowerShell). Mint **outside the clone**: the
 CA private key and the bearer token must never enter the public repository, and
 `.gitignore` has no rule for them. `$demo` is a per-user temp directory that the
@@ -254,7 +254,7 @@ the sidecar process and its session live.
 
 ## Required guide outline
 
-`docs/java-power-bi-demo.md` must contain these sections in this order:
+`docs/developer/java-power-bi-demo.md` must contain these sections in this order:
 
 1. **Prerequisites** — 64-bit Windows and Power BI Desktop, JDK 21, Maven,
    PowerShell, elevated shell for HKLM/system-store steps, Git for Windows
@@ -322,7 +322,7 @@ In `samples/java-sample/README.md`, add exactly one link line after the
 introductory paragraph (after line 9) and before `## Build` (line 16):
 
 ```markdown
-A step-by-step Power BI Desktop demo is in [docs/java-power-bi-demo.md](../../docs/java-power-bi-demo.md).
+A step-by-step Power BI Desktop demo is in [docs/developer/java-power-bi-demo.md](../../docs/developer/java-power-bi-demo.md).
 ```
 
 Do not restructure the README or duplicate the guide's content there.
@@ -363,15 +363,15 @@ Do not restructure the README or duplicate the guide's content there.
 | R4 | Set `FLEX_ODBC_SAMPLE_BACKEND=csv` and start with valid cert/key/token | Stderr `unknown FLEX_ODBC_SAMPLE_BACKEND value: csv`; exit 2 |
 | R5 | Start with an unreadable token path | Stderr `could not read <path>`; exit 2 |
 | R6 | Mint the CA/server cert/token as the guide says and start the sidecar with the guide's exact flags and `FLEX_ODBC_SAMPLE_DATA` | Stderr `java-sidecar: grpc listening on 127.0.0.1:8443`; the process stays up |
-| R7 | Do not import the CA, then connect through the DM or harness | Connect fails `08001`; after importing the root and reconnecting, it succeeds. If not feasible, review `docs/grpc-deployment.md:383-395` |
-| R8 | Connect, then stop the sidecar and make another call | `08S01`; a restarted sidecar plus reconnect works. If not feasible, review `docs/grpc-deployment.md:373-395` |
+| R7 | Do not import the CA, then connect through the DM or harness | Connect fails `08001`; after importing the root and reconnecting, it succeeds. If not feasible, review `docs/developer/grpc-deployment.md:383-395` |
+| R8 | Connect, then stop the sidecar and make another call | `08S01`; a restarted sidecar plus reconnect works. If not feasible, review `docs/developer/grpc-deployment.md:373-395` |
 | R9 | Read `HKLM:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc` | Values match the table above; the ignored names above are absent. Operator-started: `TransportEndpoint` is present and `TransportTokenFile` points at `$env:TEMP\flex-odbc-powerbi-demo\sidecar.token`. Launch mode: no `TransportEndpoint`, and `SidecarLaunchExecutable` is present with `SidecarLaunchArgs` holding the jar arguments (no `--bind`, no `{port}`) |
 | R10 | Read `HKCU:\SOFTWARE\ODBC\ODBC.INI\flex-odbc-java` | `DSN=flex-odbc-java`, `Driver=flex-odbc`, no catalog/database value; present in `ODBC Data Sources` |
-| R11 | Compare `docs/java-power-bi-demo.md` and the README | All eleven sections in order (including the launch-mode alternative); the troubleshooting matrix is present and distinguishes the two modes; the README link is exactly one line at the pinned placement; no Power BI machine-run claim |
+| R11 | Compare `docs/developer/java-power-bi-demo.md` and the README | All eleven sections in order (including the launch-mode alternative); the troubleshooting matrix is present and distinguishes the two modes; the README link is exactly one line at the pinned placement; no Power BI machine-run claim |
 
 Elevated HKLM and `Cert:\LocalMachine\Root` steps may be reviewed against the
 cited source (`BUILD.md`, `scripts/build-sdk.ps1`,
-`docs/grpc-deployment.md`) instead of run in the lane. A reviewer without
+`docs/developer/grpc-deployment.md`) instead of run in the lane. A reviewer without
 `java`/`openssl` permission records those checks as source-verified, not run.
 
 ### Operator-run Power BI Desktop checklist
@@ -421,7 +421,7 @@ or HKLM change was made. Those checks are **source-verified**:
 `GrpcOptions.java:99-160` (required flags, exit 2), `GrpcOptions.java:142-143`
 (the banner), `Main.java:12-23` (backend exit 2),
 `GrpcServer.java:74-79,126-159` (address format and bind failure),
-`pom.xml:150-151` (manifest main), and `docs/grpc-deployment.md:206-223`
+`pom.xml:150-151` (manifest main), and `docs/developer/grpc-deployment.md:206-223`
 (minting recipe) and `:257-263` (token RNG). The jar manifest itself was not
 read.
 
@@ -429,7 +429,7 @@ read.
 
 - This is a documentation-only fixture: no capture, no
   `test-data/expected/*` change, no SQL Server baseline, no harness scenario,
-  no `REQUIRED_SCENARIOS` change, and no `docs/deferred.md` entry.
+  no `REQUIRED_SCENARIOS` change, and no `docs/archive/deferred.md` entry.
 - The change is docs-only per `scripts/gate.ps1:1-6,58-70`: a diff limited to
   `docs/` and `*.md` outside the tooling directories skips the Rust gate.
 - Reviewer D3 case: a documentation-only diff has no coder gate to inherit, so

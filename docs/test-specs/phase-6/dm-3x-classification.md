@@ -3,7 +3,7 @@
 Task: `6-dm-3x-exec-direct-fault`. Branch: `feat/dm-3x-exec-direct-fault`.
 
 Scope: retest the 2026-12-02 deferred item "The DM's 3.x path faults at
-SQLExecDirect before the driver is entered" (`docs/deferred.md`) on the
+SQLExecDirect before the driver is entered" (`docs/archive/deferred.md`) on the
 current, 3.x-classified connection that the opt-in
 `flex-odbc-test-harness --dm --dsn <name>` run opens through `odbc32.dll`.
 PR #194 landed the host-owned pre-connect `SQLGetInfo(SQL_DRIVER_ODBC_VER)`
@@ -269,11 +269,11 @@ only place checks 1-3 execute end to end. The coder's local gate is
   It never widens the pre-connect `SQLGetInfo` answer or the skip set to make
   the run pass.
 
-### Applied `docs/deferred.md` resolution (PR #258)
+### Applied `docs/archive/deferred.md` resolution (PR #258)
 
 The confirming provisioned `dm-tier` run passed in PR #258 (merged
 2026-12-08), so the item "The DM's 3.x path faults at SQLExecDirect before the
-driver is entered" is recorded in `docs/deferred.md` as resolved (retest pinned
+driver is entered" is recorded in `docs/archive/deferred.md` as resolved (retest pinned
 by the provisioned DM tier). The recorded outcome: every provisioned run
 classifies flex-odbc as ODBC 3.x, `SQL_C_TYPE_TIMESTAMP` (93) reaches the
 driver unchanged (the 2.x rewrite to 11 and `HY003` no longer occur), and the

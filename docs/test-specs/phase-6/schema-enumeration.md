@@ -7,7 +7,7 @@ dialog seam, the provider exchange, the capability-absent and
 provider-cannot-enumerate outcomes, the failure/fallback states, and the named
 host and setup-engine tests that the later implementation slices must satisfy.
 No implementation, proto, sample, mock, capture, or baseline change lands with
-this slice. The 2026-12-05 `docs/deferred.md` entry stays open as the
+this slice. The 2026-12-05 `docs/archive/deferred.md` entry stays open as the
 implementation tracker.
 
 Scope: an optional, sidecar-backed probe that lists databases or schemas as a
@@ -20,7 +20,7 @@ no `tools/sqlserver-baseline` change.
 
 Normative sources, in order: ADR 0019 (the four open decisions and the
 invariant), ADR 0005 §§3–4 and 11 (schema-only render, no sidecar on render,
-Test is an explicit click), and `docs/setup-dialog-plan.md` (provider contract,
+Test is an explicit click), and `docs/archive/setup-dialog-plan.md` (provider contract,
 no-spawn-on-render). The ODBC reference defines no database/schema enumeration
 function, so it supplies no behavior here; where ADR 0019 leaves a detail open,
 this spec fixes it and marks the choice as local.
@@ -643,5 +643,5 @@ like every other request so the no-probe tests can assert a zero count.
   `unimplemented_functions`, and field 14 is `supports_certificate_auth`; none
   is reused.
 - No reference/capture conflict: ODBC defines no enumeration function, so ADR
-  0019 governs the behavior. The 2026-12-05 `docs/deferred.md` entry stays open
+  0019 governs the behavior. The 2026-12-05 `docs/archive/deferred.md` entry stays open
   for the implementation and is not closed by this slice.

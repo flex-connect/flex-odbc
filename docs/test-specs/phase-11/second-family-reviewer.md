@@ -16,12 +16,12 @@ alias.
 
 ## Scope
 
-Touches only `docs/agent-changes/`, `docs/ai-assisted-development.md`,
-`docs/deferred.md`, `docs/deferred/open.md`,
-`docs/deferred/archive/2026-12.md`, and `docs/test-specs/phase-11/`. Do not
+Touches only `docs/archive/agent-changes/`, `docs/developer/ai-assisted-development.md`,
+`docs/archive/deferred.md`, `docs/archive/deferred/open.md`,
+`docs/archive/deferred/archive/2026-12.md`, and `docs/test-specs/phase-11/`. Do not
 edit `.claude/`, `.github/`, `scripts/`, `sdk/`, `proto/`, `samples/`,
 `test-data/`, `tools/`, or `DEVELOPMENT.md`. Do not commit. Every `.claude/`
-edit is an operator-applied draft under `docs/agent-changes/`.
+edit is an operator-applied draft under `docs/archive/agent-changes/`.
 
 Anchors below are against the branch base `da882813` (the current tree). The
 coder re-checks every anchor before writing a draft.
@@ -50,7 +50,7 @@ table, pass/fail) to the coder.
   agent-workflow ledger and the G7 intake is the most recent adjudication.
 - **Source review (alternative):** the `architecture-evaluator` stage-2
   cold-read pass (`.claude/agents/architecture-evaluator.md`), scored against
-  `docs/architecture/agreed-findings.md`. The architect names which one was
+  `docs/audits/architecture/agreed-findings.md`. The architect names which one was
   run; the primary is recommended.
 - **Spawn:** the architect spawns the evaluator with the `fable` model
   override (the Agent tool's model parameter), not by editing the agent file.
@@ -67,9 +67,9 @@ The architect adjudicates every finding the candidate reports (the accepted
 findings in its review; the candidate's own refuted cold-read candidates are
 not findings and are not scored) against both ledgers:
 
-- `docs/workflow/agreed-findings.md` — W1–W10 and the 2026-12-18 G7 intake
+- `docs/audits/workflow/agreed-findings.md` — W1–W10 and the 2026-12-18 G7 intake
   G7-1..G7-24;
-- `docs/architecture/agreed-findings.md` — F1–F25 and the 2026-12-18 G8 intake
+- `docs/audits/architecture/agreed-findings.md` — F1–F25 and the 2026-12-18 G8 intake
   G8-1..G8-33.
 
 Each candidate finding gets exactly one disposition:
@@ -113,7 +113,7 @@ Fail otherwise.
 
 The coder records the architect's measured result in the archive entry
 `DEF-2026-12-16-openrouter-model-presets-for-the-review`
-(`docs/deferred/archive/2026-12.md`), with:
+(`docs/archive/deferred/archive/2026-12.md`), with:
 
 - candidate, source review, benchmark tree, and date;
 - counts `T`, `A`, `R`, `K`, `N` and precision `A / (A + R)`;
@@ -128,27 +128,27 @@ The coder records the architect's measured result in the archive entry
 
 - the pass/fail result.
 
-The coder updates `docs/deferred/open.md` and `docs/deferred.md` per §4.
+The coder updates `docs/archive/deferred/open.md` and `docs/archive/deferred.md` per §4.
 
 ### 2. Deliverables on pass
 
-#### 2.1 New agent draft `docs/agent-changes/second-family-reviewer.md`
+#### 2.1 New agent draft `docs/archive/agent-changes/second-family-reviewer.md`
 
-Write an operator-applied draft at `docs/agent-changes/second-family-reviewer.md`.
+Write an operator-applied draft at `docs/archive/agent-changes/second-family-reviewer.md`.
 Do not edit `.claude/**`. The draft header follows
-`docs/agent-changes/reviewer-readonly-hooks.md`:
+`docs/archive/agent-changes/reviewer-readonly-hooks.md`:
 
 ```markdown
 # Second-family cold-read reviewer — applyable proposal
 
 - Targets: new `.claude/agents/second-family-reviewer.md`,
   `.claude/agents/task-architect.md`, and (if
-  `docs/agent-changes/reviewer-readonly-hooks.md` is applied) the new
+  `docs/archive/agent-changes/reviewer-readonly-hooks.md` is applied) the new
   `.claude/hooks/block-reviewer-writes.mjs`.
 - Status: open (operator-applied). A lane cannot write `.claude/**`.
-- Contract: `docs/ai-assisted-development.md` §3, §3.1, §4.1;
-  `docs/workflow/agreed-findings.md` G7-1 (C1 step 1);
-  `docs/deferred/archive/2026-12.md#def-2026-12-16-openrouter-model-presets-for-the-review`;
+- Contract: `docs/developer/ai-assisted-development.md` §3, §3.1, §4.1;
+  `docs/audits/workflow/agreed-findings.md` G7-1 (C1 step 1);
+  `docs/archive/deferred/archive/2026-12.md#def-2026-12-16-openrouter-model-presets-for-the-review`;
   `docs/test-specs/phase-11/second-family-reviewer.md`.
 - Why: the cold-read proposer and the ADR-anchored adjudicator share one model
   family's priors. The six-ledger benchmark passed on 2026-12-19 under the
@@ -224,7 +224,7 @@ description: Use by the task-queue scheduler to own exactly one queued flex-odbc
   `review-fix-start` with `-Detail 'task-coder: <finding>'` (or
   `'architect: <finding>'` when you fix it yourself); after the fix commit and
   gate, checkpoint `review-fix-done` with `-Detail '<actor>: fixed <finding>;
-  gate <result>'`. Record deferrals in `docs/deferred.md`. Set `stage:
+  gate <result>'`. Record deferrals in `docs/archive/deferred.md`. Set `stage:
   reviewed`.
 ```
 
@@ -233,7 +233,7 @@ After:
 ```markdown
 - `implemented` — run the mechanical risky-path check on the commit range
   (`git diff --name-only <base>..<head>` against the list in
-  `docs/ai-assisted-development.md` §3.1). If any changed path matches, spawn
+  `docs/developer/ai-assisted-development.md` §3.1). If any changed path matches, spawn
   `second-family-reviewer` first with the commit range and the diff (no prior
   findings in the brief), wait, then spawn `task-reviewer` with the commit
   range; triage both reports. If no path matches, do not spawn
@@ -247,7 +247,7 @@ After:
   with `-Detail 'task-coder: <finding>'` (or `'architect: <finding>'` when you
   fix it yourself); after the fix commit and gate, checkpoint `review-fix-done`
   with `-Detail '<actor>: fixed <finding>; gate <result>'`. Record deferrals in
-  `docs/deferred.md`. Set `stage: reviewed`.
+  `docs/archive/deferred.md`. Set `stage: reviewed`.
 ```
 
 **One-child rule (lines 97-98).** Before:
@@ -288,7 +288,7 @@ After:
 
 #### 2.3 Hook edit (conditional on `reviewer-readonly-hooks.md`)
 
-`docs/agent-changes/reviewer-readonly-hooks.md` is open; the hook file
+`docs/archive/agent-changes/reviewer-readonly-hooks.md` is open; the hook file
 `.claude/hooks/block-reviewer-writes.mjs` does not exist in the tree yet. The
 new draft includes this edit to the hook, to be applied after (or together
 with) `reviewer-readonly-hooks.md`:
@@ -343,12 +343,12 @@ of the listed prefixes is non-risky and must not spawn
 | `sdk/src/platform.rs`, `sdk/src/platform/` | OS-specific host code |
 | `proto/`, `crates/` | wire protocol and server |
 | `scripts/queue-`, `scripts/gate.ps1`, `scripts/test` | queue, gate, and test tooling |
-| `.claude/`, `CLAUDE.md`, `docs/agent-changes/`, `docs/security-review.md` | agent rulebook and security policy |
+| `.claude/`, `CLAUDE.md`, `docs/archive/agent-changes/`, `docs/developer/security-review.md` | agent rulebook and security policy |
 | `.github/workflows/`, `.github/CODEOWNERS` | CI and merge policy |
 | `test-data/expected/`, `tools/sqlserver-baseline/` | baselines and fixture |
 | `deny.toml`, `Cargo.toml`, `Cargo.lock`, `sdk/Cargo.toml`, `setup/Cargo.toml`, `test-harness/Cargo.toml` | supply chain |
 
-The check (in `docs/ai-assisted-development.md` §3.1 and referenced by the
+The check (in `docs/developer/ai-assisted-development.md` §3.1 and referenced by the
 architect file):
 
 ```powershell
@@ -359,7 +359,7 @@ $riskyPrefixes = @(
   'sdk/src/transport.rs', 'sdk/src/config.rs', 'sdk/src/launcher.rs',
   'sdk/src/setup_engine/', 'sdk/src/platform.rs', 'sdk/src/platform/',
   'proto/', 'crates/', 'scripts/queue-', 'scripts/gate.ps1', 'scripts/test',
-  '.claude/', 'CLAUDE.md', 'docs/agent-changes/', 'docs/security-review.md',
+  '.claude/', 'CLAUDE.md', 'docs/archive/agent-changes/', 'docs/developer/security-review.md',
   '.github/workflows/', '.github/CODEOWNERS', 'test-data/expected/',
   'tools/sqlserver-baseline/', 'deny.toml', 'Cargo.toml', 'Cargo.lock',
   'sdk/Cargo.toml', 'setup/Cargo.toml', 'test-harness/Cargo.toml'
@@ -379,8 +379,8 @@ a documented command in the guide and the architect file, not a new script.
 
 Non-risky samples (expected: no match, no spawn):
 
-- `docs/ai-assisted-development.md`
-- `docs/deferred.md`
+- `docs/developer/ai-assisted-development.md`
+- `docs/archive/deferred.md`
 - `docs/test-specs/phase-11/second-family-reviewer.md`
 - `sdk/abi-tests/tests/statement.rs`
 - `samples/csharp-sample/Program.cs`
@@ -412,8 +412,8 @@ Risky samples (expected: match, spawn):
 - `scripts/test.ps1`
 - `.claude/agents/task-architect.md`
 - `CLAUDE.md`
-- `docs/agent-changes/second-family-reviewer.md`
-- `docs/security-review.md`
+- `docs/archive/agent-changes/second-family-reviewer.md`
+- `docs/developer/security-review.md`
 - `.github/workflows/ci.yml`
 - `.github/CODEOWNERS`
 - `test-data/expected/function-baselines.json`
@@ -433,7 +433,7 @@ function Test-RiskyPath([string]$Path) {
   }
   return $false
 }
-$nonRisky = @('docs/ai-assisted-development.md', 'docs/deferred.md',
+$nonRisky = @('docs/developer/ai-assisted-development.md', 'docs/archive/deferred.md',
   'docs/test-specs/phase-11/second-family-reviewer.md',
   'sdk/abi-tests/tests/statement.rs', 'samples/csharp-sample/Program.cs',
   'test-harness/src/function_baseline_replay.rs', 'DEVELOPMENT.md', 'README.md')
@@ -446,7 +446,7 @@ $risky = @('sdk/src/odbc/ffi/statement.rs', 'sdk/src/odbc/handles/mod.rs',
   'crates/flex-odbc-proto/src/lib.rs', 'crates/flex-odbc-server/src/lib.rs',
   'scripts/queue-runner.ps1', 'scripts/queue-control.ps1', 'scripts/gate.ps1',
   'scripts/test.ps1', '.claude/agents/task-architect.md', 'CLAUDE.md',
-  'docs/agent-changes/second-family-reviewer.md', 'docs/security-review.md',
+  'docs/archive/agent-changes/second-family-reviewer.md', 'docs/developer/security-review.md',
   '.github/workflows/ci.yml', '.github/CODEOWNERS',
   'test-data/expected/function-baselines.json',
   'tools/sqlserver-baseline/Scenarios/StatementScenarios.cs', 'deny.toml',
@@ -461,21 +461,21 @@ if ($bad.Count -eq 0 -and $missed.Count -eq 0) { 'PASS' } else { 'FAIL' }
 - Record the benchmark result and the rejected candidate in the archive entry
   `DEF-2026-12-16-openrouter-model-presets-for-the-review` (full scoring table
   and counts, per §1.4); keep the entry open.
-- Update the `docs/deferred/open.md` entry's `- Needed:` line to name the
+- Update the `docs/archive/deferred/open.md` entry's `- Needed:` line to name the
   rejected candidate and the next alternative (`z-ai/glm-5.3-flash` or
   `mistralai/mistral-5-nano`).
-- Do not write `docs/agent-changes/second-family-reviewer.md`; do not add the
+- Do not write `docs/archive/agent-changes/second-family-reviewer.md`; do not add the
   `second-family-reviewer` role rows, the `fable` role, the risky-path
-  subsection, or the pipeline line to `docs/ai-assisted-development.md`.
-- Update the `docs/ai-assisted-development.md` §3.1 status line to record the
+  subsection, or the pipeline line to `docs/developer/ai-assisted-development.md`.
+- Update the `docs/developer/ai-assisted-development.md` §3.1 status line to record the
   failed benchmark, the rejected candidate, and the alternatives; the
   second-family reviewer is not wired.
-- `docs/deferred.md` index counts stay 90 open / 353 archive.
+- `docs/archive/deferred.md` index counts stay 90 open / 353 archive.
 - The guide and the deferred log must agree on the result and the candidate.
 
 ### 4. Guide and deferred updates
 
-#### 4.1 `docs/ai-assisted-development.md`
+#### 4.1 `docs/developer/ai-assisted-development.md`
 
 On pass:
 
@@ -518,29 +518,29 @@ On fail:
   or omitted; the status line records the rejected candidate either way.
 
 Do not backtick `.claude/agents/second-family-reviewer.md` or
-`.claude/hooks/block-reviewer-writes.mjs` in `docs/ai-assisted-development.md`:
+`.claude/hooks/block-reviewer-writes.mjs` in `docs/developer/ai-assisted-development.md`:
 they do not exist until the operator applies the drafts, and
 `scripts/check-agent-docs.ps1` flags backticked nonexistent paths. Refer to the
-draft path `docs/agent-changes/second-family-reviewer.md` instead. The draft
+draft path `docs/archive/agent-changes/second-family-reviewer.md` instead. The draft
 itself may backtick the target paths.
 
 #### 4.2 Deferred log
 
-Per `docs/deferred.md` "How to record an item":
+Per `docs/archive/deferred.md` "How to record an item":
 
-- **Archive** (`docs/deferred/archive/2026-12.md`): append the benchmark
+- **Archive** (`docs/archive/deferred/archive/2026-12.md`): append the benchmark
   result and scoring table to the entry
   `DEF-2026-12-16-openrouter-model-presets-for-the-review`.
   - On pass: change the heading status from `— open` to
     `— resolved (2026-12-19, 11-second-family-reviewer)`.
   - On fail: keep `— open`; update the `Needed` line to name the rejected
     candidate and the next alternative.
-- **Open** (`docs/deferred/open.md`):
+- **Open** (`docs/archive/deferred/open.md`):
   - On pass: remove the four-line entry (heading, `Function`, `Needed`,
     `Detail`).
   - On fail: keep the entry; update the `- Needed:` line to name the rejected
     candidate and the next alternative.
-- **Index** (`docs/deferred.md`):
+- **Index** (`docs/archive/deferred.md`):
   - On pass: "Open items: 90" → "Open items: 89"; the archive item count stays
     353.
   - On fail: counts stay 90 open / 353 archive.
@@ -553,13 +553,13 @@ candidate, and the task id.
 Run from the repository root in PowerShell 7:
 
 ```powershell
-(Select-String -Path docs/deferred/open.md -Pattern '^### DEF-').Count   # 89 on pass, 90 on fail
-(Select-String -Path docs/deferred/archive/*.md -Pattern '^### DEF-').Count  # 353
-Select-String -Path docs/deferred/archive/2026-12.md -Pattern 'DEF-2026-12-16-openrouter-model-presets-for-the-review' -Context 0,30
-Select-String -Path docs/ai-assisted-development.md -Pattern 'fable|second-family-reviewer|minimax-m4-review'
-Select-String -Path docs/agent-changes/second-family-reviewer.md -Pattern 'model: fable'  # on pass
-Select-String -Path docs/agent-changes/second-family-reviewer.md -Pattern '@preset/'  # no match in the agent definition block
-Select-String -Path docs/ai-assisted-development.md -Pattern '\.claude/agents/second-family-reviewer\.md'  # no match
+(Select-String -Path docs/archive/deferred/open.md -Pattern '^### DEF-').Count   # 89 on pass, 90 on fail
+(Select-String -Path docs/archive/deferred/archive/*.md -Pattern '^### DEF-').Count  # 353
+Select-String -Path docs/archive/deferred/archive/2026-12.md -Pattern 'DEF-2026-12-16-openrouter-model-presets-for-the-review' -Context 0,30
+Select-String -Path docs/developer/ai-assisted-development.md -Pattern 'fable|second-family-reviewer|minimax-m4-review'
+Select-String -Path docs/archive/agent-changes/second-family-reviewer.md -Pattern 'model: fable'  # on pass
+Select-String -Path docs/archive/agent-changes/second-family-reviewer.md -Pattern '@preset/'  # no match in the agent definition block
+Select-String -Path docs/developer/ai-assisted-development.md -Pattern '\.claude/agents/second-family-reviewer\.md'  # no match
 .\scripts\check-agent-docs.ps1
 .\scripts\check-docs-export-surface.ps1
 .\scripts\gate.ps1 -Base origin/main
@@ -567,16 +567,16 @@ Select-String -Path docs/ai-assisted-development.md -Pattern '\.claude/agents/se
 
 Acceptance checklist:
 
-- [ ] Docs-only diff: only `docs/agent-changes/`,
-      `docs/ai-assisted-development.md`, `docs/deferred.md`,
-      `docs/deferred/open.md`, `docs/deferred/archive/2026-12.md`, and
+- [ ] Docs-only diff: only `docs/archive/agent-changes/`,
+      `docs/developer/ai-assisted-development.md`, `docs/archive/deferred.md`,
+      `docs/archive/deferred/open.md`, `docs/archive/deferred/archive/2026-12.md`, and
       `docs/test-specs/phase-11/second-family-reviewer.md` are changed; no
       `.claude/`, `.github/`, `scripts/`, `sdk/`, `proto/`, `samples/`,
       `test-data/`, `tools/`, or `DEVELOPMENT.md` edits.
 - [ ] The benchmark result is recorded with its scoring (counts, precision,
       matched ledger IDs, per-finding table, pass/fail) in the archive entry;
       the guide §3.1 status line and the deferred log agree.
-- [ ] On pass: `docs/agent-changes/second-family-reviewer.md` has the new
+- [ ] On pass: `docs/archive/agent-changes/second-family-reviewer.md` has the new
       agent definition (`model: fable`, read-only tools, cold-read/adversarial
       instructions), the `task-architect.md` before/after edits (risky-path
       check, spawn rule, one-child rule, spawn-only rule), the conditional
@@ -601,16 +601,16 @@ Acceptance checklist:
 
 ## Conflicts / pending
 
-- The queue record's `touches` lists `docs/deferred.md` but not
-  `docs/deferred/`; the deferred-log rules require editing
-  `docs/deferred/open.md` and `docs/deferred/archive/2026-12.md` to record the
+- The queue record's `touches` lists `docs/archive/deferred.md` but not
+  `docs/archive/deferred/`; the deferred-log rules require editing
+  `docs/archive/deferred/open.md` and `docs/archive/deferred/archive/2026-12.md` to record the
   benchmark result and resolve or update the entry. The architect should expand
-  `touches` to include `docs/deferred/` (or accept the edit).
+  `touches` to include `docs/archive/deferred/` (or accept the edit).
 - The benchmark is run by the architect; the coder cannot run it. The spec
   defines both the pass and fail branches; the architect must pass the measured
   result to the coder before the coder writes the draft. If the result is
   missing, the coder asks the architect through the normal channel.
-- `docs/agent-changes/reviewer-readonly-hooks.md` is open and
+- `docs/archive/agent-changes/reviewer-readonly-hooks.md` is open and
   `.claude/hooks/block-reviewer-writes.mjs` does not exist in the tree yet; the
   hook edit in §2.3 is conditional on that draft. If the new draft is applied
   without it, the new agent's `tools:` list still omits `Write`/`Edit`, but the
@@ -619,13 +619,13 @@ Acceptance checklist:
   `.claude/hooks/block-reviewer-writes.mjs` (they do not exist until the
   operator applies the drafts); `scripts/check-agent-docs.ps1` flags backticked
   nonexistent paths. Refer to the draft path
-  `docs/agent-changes/second-family-reviewer.md` instead.
+  `docs/archive/agent-changes/second-family-reviewer.md` instead.
 - The §3.1 table's "Preset" column names `minimax-m4-review`, consistent with
   the existing `deepseek-*` rows; the agent definition uses only `model: fable`.
   If the architect prefers not to name the preset in the guide, use "operator
   preset (mapped to `fable`)" instead.
-- This task's own diff touches `docs/agent-changes/` (risky) and
-  `docs/ai-assisted-development.md` (non-risky); the second-family reviewer is
+- This task's own diff touches `docs/archive/agent-changes/` (risky) and
+  `docs/developer/ai-assisted-development.md` (non-risky); the second-family reviewer is
   not yet wired, so it is not spawned for this task. The risky-path check test
   matrix includes a non-risky docs-only diff and a risky draft diff.
 - The check is a documented command, not a new script, because this task's

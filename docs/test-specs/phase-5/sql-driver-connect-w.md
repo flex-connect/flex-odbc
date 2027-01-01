@@ -141,7 +141,7 @@ counts**: `StringLength1`, `BufferLength`, and `StringLength2Ptr`. A non-BMP
 character encoded as a surrogate pair is two `SQLWCHAR`s and counts as two.
 This is the entrypoint convention; it is distinct from `SQL_C_WCHAR` **target
 buffers** (`SQLGetData`/`SQLBindCol`), whose `BufferLength` and indicator stay
-byte-counted per the earlier architect decision in `docs/deferred.md`.
+byte-counted per the earlier architect decision in `docs/archive/deferred.md`.
 
 `SQLDriverConnect` is named in that page's list of functions that support both
 ANSI and Unicode versions. The octet exception in the quote is for functions
@@ -209,7 +209,7 @@ Validation and call order, checked in this order:
      negative length for their other callers; the connect entrypoints handle it
      themselves (architect decision, 2026-12-20).
 6. **Ignore** `WindowHandle` and `DriverCompletion`, as the ANSI entrypoint does
-   (the existing deferred entry in `docs/deferred.md`: prompting and connection
+   (the existing deferred entry in `docs/archive/deferred.md`: prompting and connection
    completion are out of scope, so every completion value behaves as
    `SQL_DRIVER_NOPROMPT`).
 
@@ -394,7 +394,7 @@ Mirror the ANSI tests by name and shape:
   symbol automatically.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.
-- `docs/conformance-matrix.md`: title "the 36 exports" -> "the 37 exports"; add
+- `docs/developer/conformance-matrix.md`: title "the 36 exports" -> "the 37 exports"; add
   a `SQLDriverConnectW` row (reference-derived, ABI
   `driver_connect_w_through_the_dll`) and note the no-capture status.
 - `docs/handoff.md`: "Implemented surface: 36 exports" -> 37 with
@@ -410,7 +410,7 @@ Mirror the ANSI tests by name and shape:
   `assert_eq!(set_bits, 38)`; update the comment "36 exported entrypoints plus
   the two DM functions" to say 37 exported symbols over 36 supported ids (the
   W symbol shares id 41, so the bitmap is unchanged).
-- `docs/roadmap.md`: update the Phase 5 ledger line and the "wide entrypoints
+- `docs/archive/roadmap.md`: update the Phase 5 ledger line and the "wide entrypoints
   remain" wording if the coder records this landing.
 
 ## Resolved decisions / deferred
@@ -426,7 +426,7 @@ this spec.
    UNICODE functions", and `SQLDriverConnect` is in that page's ANSI/Unicode
    function list. The octet exception is for functions like `SQLGetInfoW` whose
    length can refer to nonstring data. This is not the `SQL_C_WCHAR`
-   target-buffer byte convention in `docs/deferred.md`; that decision is about C
+   target-buffer byte convention in `docs/archive/deferred.md`; that decision is about C
    data buffers, not entrypoint length arguments.
 2. **Null input: ANSI parity, no `HY009`.** A null `InConnectionString` is an
    empty string and returns `08001`. The `SQLDriverConnect` SQLSTATE table has

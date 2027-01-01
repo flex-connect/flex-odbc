@@ -6,7 +6,7 @@ fixtures. Two are sample-owned and one is a fixture defect:
 
 1. **Row-value decimal scale.** `H2Backend.toCell` emits
    `DecimalValue(unscaled, BigDecimal.scale())`, while the wire contract
-   (`docs/sidecar-guide.md` §7) requires a decimal cell's `scale` to equal the
+   (`docs/developer/sidecar-guide.md` §7) requires a decimal cell's `scale` to equal the
    column's `decimal_digits`, in `0..=38`. H2's `SUM` over a double-precision
    expression returns a `DECIMAL` whose value can have a negative scale
    (`10` as `1E+1`) while the descriptor's `decimal_digits` is `0`, so the host
@@ -31,7 +31,7 @@ reference capture.
 ## Reference
 
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqltables-function?view=sql-server-ver17
-- `docs/sidecar-guide.md` §7 (the decimal `scale`/`decimal_digits` wire rule)
+- `docs/developer/sidecar-guide.md` §7 (the decimal `scale`/`decimal_digits` wire rule)
 - `docs/test-specs/phase-4/power-bi-directquery-trace.md` (the DirectQuery
   fixture, its query model, and the synthesized-parameter deviation)
 - `docs/test-specs/phase-0/java-catalog-identity.md` (the catalog identity and
@@ -179,7 +179,7 @@ capability claim.
   re-typed: it stays a DECIMAL as H2 reports it, and the host's
   `SQLGetData(SQL_C_DOUBLE)` conversion then succeeds. Every non-NULL decimal
   cell's wire `scale` equals its column's `decimal_digits`, in `0..=38`
-  (`docs/sidecar-guide.md` §7); the value stays exact and is never rounded. The
+  (`docs/developer/sidecar-guide.md` §7); the value stays exact and is never rounded. The
   only remaining non-representable case is a value whose own scale exceeds 38
   (the wire maximum), which stays a sample-error `HY000`.
 - **SQL_ALL_CATALOGS.** `TableCatalog.rows("%", "", "", <TableType>)` returns
@@ -220,7 +220,7 @@ The implementation is the coder's; this fixture pins the behavior only.
 3. **Fixture.** `test-data/power-bi/direct-query/power-bi-directquery.json`
    step `349-fetch` loses its `expect` block (the step stays). Update
    `tools/client-simulator/tests/replay_direct.rs` to the new counts, and the
-   phase-4 spec and `docs/deferred.md` prose. The reason is recorded under
+   phase-4 spec and `docs/archive/deferred.md` prose. The reason is recorded under
    **Deviations** in the phase-4 spec: a parameterized statement's trailing
    fetch return is unasserted when it depends on bound values the trace does
    not record; the step still executes.
@@ -409,7 +409,7 @@ unchanged. The evidence on this branch does not support that:
 
 The actual cause is H2's type inference for `SUM` over a double-precision
 expression, which the sample's decimal normalization already covers. No host
-change and no `docs/deferred.md` host-normalizer entry are warranted; the
+change and no `docs/archive/deferred.md` host-normalizer entry are warranted; the
 brief's proposed entry would misdirect a lane-1 task. The architect should
 confirm this correction.
 

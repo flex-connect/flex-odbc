@@ -861,8 +861,8 @@ Numbers recomputed from the tree on this branch; do not copy them from the
 brief. The tree currently has **85** exports in
 `sdk/abi-tests/exported-symbols.txt` (29 of them wide); after
 `SQLSpecialColumnsW` it is **86** exports (30 wide). `README.md` (line 17) was
-updated to 85/29 by the ANSI PR; `docs/roadmap.md` (line 11),
-`docs/odbc-support.md` (line 4), `docs/conformance-matrix.md` (line 1),
+updated to 85/29 by the ANSI PR; `docs/archive/roadmap.md` (line 11),
+`docs/developer/odbc-support.md` (line 4), `docs/developer/conformance-matrix.md` (line 1),
 `docs/handoff.md` (line 29), and `DEVELOPMENT.md` (line 267) still say 84
 because the ANSI `SQLSpecialColumns` landed without its doc row and count;
 this PR corrects them while adding the wide form.
@@ -878,7 +878,7 @@ this PR corrects them while adding the wide form.
 - `scripts/test.ps1`: **no change**; it reads the shared export list.
 - `README.md`: line 17 "85 exported entrypoints ... 29 wide `SQL...W` forms"
   -> 86 and 30.
-- `docs/conformance-matrix.md`: title "the 84 exports" -> "the 86 exports"
+- `docs/developer/conformance-matrix.md`: title "the 84 exports" -> "the 86 exports"
   (line 1); the function table jumps from `SQLForeignKeysW` (line 86) to
   `SQLStatistics` (line 87), so add a `SQLSpecialColumns` row before
   `SQLStatistics` and a `SQLSpecialColumnsW` row after it (the ANSI row was
@@ -904,10 +904,10 @@ this PR corrects them while adding the wide form.
   `special_columns_catalog*` to the sample model list (line 145-148). The ABI
   test row says 60 (line 227) but the tree already has 89 `#[test]` functions
   across the ABI test files; correct it to 90 after the wide test.
-- `docs/roadmap.md`: "The DLL exports 84 entrypoints" -> 86 (line 11); Phase 5
+- `docs/archive/roadmap.md`: "The DLL exports 84 entrypoints" -> 86 (line 11); Phase 5
   ledger line (line 774) — add `SQLSpecialColumns` and `SQLSpecialColumnsW` to
   the landed ANSI/wide lists.
-- `docs/odbc-support.md`: line 4 "exports 84 entrypoints" -> 86; line 87 —
+- `docs/developer/odbc-support.md`: line 4 "exports 84 entrypoints" -> 86; line 87 —
   change `SQLSpecialColumns` to `SQLSpecialColumns`, `SQLSpecialColumnsW` and
   note UTF-16LE filters with `SQLWCHAR`-counted lengths.
 - `sdk/src/odbc/ffi/mod.rs`: add `SQLSpecialColumnsW` to the `statement`
@@ -954,11 +954,11 @@ this PR corrects them while adding the wide form.
   documents the function once on the ANSI page; the W boundary is defined by
   the Unicode Function Arguments page. This is a documentation-availability
   issue, not a reference/capture conflict.
-- **This PR closes the stale-count/list part of the open `docs/deferred.md`
+- **This PR closes the stale-count/list part of the open `docs/archive/deferred.md`
   entry "2026-12-08 — Review fallout: stale export counts/lists and the
   untested mock failure mode" (line 2955).** The sweep above corrects
-  `README.md`, `docs/roadmap.md`, `docs/odbc-support.md`,
-  `docs/conformance-matrix.md`, `docs/handoff.md`, and `DEVELOPMENT.md`, and
+  `README.md`, `docs/archive/roadmap.md`, `docs/developer/odbc-support.md`,
+  `docs/developer/conformance-matrix.md`, `docs/handoff.md`, and `DEVELOPMENT.md`, and
   the ANSI rows/lists are added at the same time. ABI test step 20 also
   exercises the mock's `special-columns-fail` mode through the DLL, covering
   the entry's operation-reply mapping gap at the ABI tier. The
@@ -1003,7 +1003,7 @@ this PR corrects them while adding the wide form.
   unit counts; the UTF-16 decode itself is covered by
   `strings.rs::wide_non_ascii_round_trips`.
 - **A malformed but successful catalog reply is still `HY000`-deferred**
-  (`docs/deferred.md`, 2026-12-03, open). There is no mock mode for it; the
+  (`docs/archive/deferred.md`, 2026-12-03, open). There is no mock mode for it; the
   wide form inherits the ANSI gap and is not tested for it here.
 - **The `HY090` "maximum length exceeded" row is unreachable** through
   `SQLSMALLINT` lengths (resolved decision 2) and is not tested.

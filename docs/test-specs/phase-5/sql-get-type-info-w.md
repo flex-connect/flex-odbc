@@ -649,7 +649,7 @@ new helper, the fixture is frozen: stop and route it through the architect.
 - The Power BI Import fixture probes `SQLGetTypeInfo` (ANSI) in that fixture's
   `knownMissingFunctions`
   (`test-data/power-bi/import/power-bi-import.json` line 17), not as a
-  data-session replay step (`docs/deferred.md`, 2026-12-02), so the wide form
+  data-session replay step (`docs/archive/deferred.md`, 2026-12-02), so the wide form
   does not enter the flex/portable set with this change. When `SQLGetTypeInfo`
   is available to the simulator, that fixture entry stays a known-missing
   probe until the simulator's wide/ANSI mapping is extended; this spec does
@@ -719,7 +719,7 @@ agree, verified by counting rather than by trusting this paragraph.
   (identical to `GetTypeInfoFn`) and `get_type_info_w_through_the_dll`.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.
-- `docs/conformance-matrix.md`: title "the 46 exports" -> "the 47 exports"
+- `docs/developer/conformance-matrix.md`: title "the 46 exports" -> "the 47 exports"
   (line 1); add a `SQLGetTypeInfoW` row after `SQLGetTypeInfo` (line 56) with:
   no wide arguments (identical `(SQLHSTMT, SQLSMALLINT)` signature), the
   identical 19-column result set with `SQL_VARCHAR` character columns, the
@@ -745,7 +745,7 @@ agree, verified by counting rather than by trusting this paragraph.
 - `DEVELOPMENT.md`: "the 46 exports" -> 47 (line 176); the ABI test row `29`
   -> `30` (line 145); mention `SQLGetTypeInfoW` beside `SQLGetTypeInfo` in the
   module notes (lines 51-53 and the `odbc/type_info.rs` sentence at 58-63).
-- `docs/roadmap.md`: Phase 5 ledger line (line 713) — add `SQLGetTypeInfoW` to
+- `docs/archive/roadmap.md`: Phase 5 ledger line (line 713) — add `SQLGetTypeInfoW` to
   the landed wide list. **Scope correction:** `SQLGetTypeInfoW` is the last wide
   **catalog/metadata** function, NOT the last wide export overall; the
   reference's W-list also includes `SQLSetStmtAttrW`, `SQLGetStmtAttrW`,

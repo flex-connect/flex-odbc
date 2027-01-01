@@ -220,7 +220,7 @@ landed; deployment queued), ADR 0008 status (server side in all three
 languages), `samples/csharp-sample/README.md` and
 `samples/java-sample/README.md` (gRPC mode and flags), `BUILD.md` and
 `DEVELOPMENT.md` (gRPC sample commands, dependencies, test counts), and
-`docs/deferred.md` (what the minimal conformance run does not cover, and
+`docs/archive/deferred.md` (what the minimal conformance run does not cover, and
 deployment).
 
 ## Gate

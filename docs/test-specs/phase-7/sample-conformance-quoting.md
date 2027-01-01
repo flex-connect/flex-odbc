@@ -125,10 +125,10 @@ the fix must not depend on the caller's mode.
   partly stale: the `Start-Process -ArgumentList` description does not match
   current main (the composite action calls the script, which uses `&`). The
   remaining defect is the `Legacy` first parse.
-- `docs/deferred.md` entry `2026-12-06 — Sample-job conformance quoting is not
+- `docs/archive/deferred.md` entry `2026-12-06 — Sample-job conformance quoting is not
   workspace-space-safe` is to be resolved by the implementation.
-- The CI section of `docs/roadmap.md` should record the rule. The architect owns
-  that edit and the `docs/deferred.md` resolution; this spec does not change
+- The CI section of `docs/archive/roadmap.md` should record the rule. The architect owns
+  that edit and the `docs/archive/deferred.md` resolution; this spec does not change
   either file.
 - Windows PowerShell 5.1 has no `$PSNativeCommandArgumentPassing`, and
   `scripts/test.ps1` already invokes `powershell` for one check, so a 5.1 host

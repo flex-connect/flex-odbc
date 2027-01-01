@@ -12,7 +12,7 @@ This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest is needed: the bundle is packaging and
 distribution only. There is no SQL Server scenario, no `ScenarioDefinition`,
 no `REQUIRED_SCENARIOS` change, no baseline JSON, no `PENDING_REPLAY` work,
-and no new ODBC deviation entry in `docs/deferred.md`. Nothing under
+and no new ODBC deviation entry in `docs/archive/deferred.md`. Nothing under
 `tools/sqlserver-baseline/`, `test-data/`, `sdk/`, or `proto/` changes.
 
 ## Facts at the branch base
@@ -82,8 +82,8 @@ Out of scope (must not change):
   by this task (see Docs contract).
 - `docs/test-specs/phase-12/release-workflow.md` (historical spec that still
   mentions `flex_odbc_test.dll`) is not edited by this task.
-- `docs/queue-lanes.md` already lists both `-SelfTest` commands; no change.
-- `docs/deferred` changes only if a deferred entry changes (none known).
+- `docs/developer/queue-lanes.md` already lists both `-SelfTest` commands; no change.
+- `docs/archive/deferred.md` changes only if a deferred entry changes (none known).
 - No project or build files in the bundle: no `Cargo.toml`, `crates/`,
   `build.rs`, `pom.xml`, `*.csproj`, `checkstyle.xml`, `.editorconfig`,
   `*.sln`, `*.props`, `*.targets`, or build outputs. Sample sources under

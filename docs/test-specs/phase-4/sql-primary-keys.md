@@ -449,7 +449,7 @@ brief.
   `.claude/rules/odbc-behavior.md`: the `SQLGetFunctions` bullet (38 supported
   ids / 54 exported symbols → 39 / 55) and the `SQLTables` bullet ("Only
   `SQLPrimaryKeys`/`SQLForeignKeys` remain" → "Only `SQLForeignKeys`
-  remains"). `docs/roadmap.md`: the Phase 4 row (five catalog/info functions →
+  remains"). `docs/archive/roadmap.md`: the Phase 4 row (five catalog/info functions →
   six; `SQLPrimaryKeys` lands, `SQLForeignKeys` remains) and the Phase 5
   remaining W-list already names `SQLPrimaryKeysW`.
   `docs/handoff.md`: remove `SQLPrimaryKeys` from the "Not implemented" list and
@@ -486,5 +486,5 @@ brief.
   `SQLColumns` and is pinned by `sql_primary_keys_table_wildcard`.
 - **Pending replay dependency.** The twelve flex/portable scenarios stay
   auto-pending until the host entrypoint, replay mapping, mock, and sample
-  backends land. No explicit `PENDING_REPLAY` entry and no `docs/deferred.md`
+  backends land. No explicit `PENDING_REPLAY` entry and no `docs/archive/deferred.md`
   entry are added for them (matching the `SQLColumns` fixture precedent).

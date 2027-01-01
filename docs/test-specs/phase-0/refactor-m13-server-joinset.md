@@ -1,19 +1,19 @@
 # Server accept-loop JoinSet reap (Phase 0, tooling)
 
 Plan task: `refactor-m13-server-joinset`. Finding: accepted memory finding
-M13 (low) in `docs/memory/agreed-findings.md` (Grok Minor 4, "The server
+M13 (low) in `docs/audits/memory/agreed-findings.md` (Grok Minor 4, "The server
 accept loop keeps finished connection tasks").
 
 This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest is needed: this is a behavior-preserving
 refactor with no ODBC reference. There is no SQL Server scenario, no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline JSON, no
-`PENDING_REPLAY` work, and no `docs/deferred.md` change. Nothing under
+`PENDING_REPLAY` work, and no `docs/archive/deferred.md` change. Nothing under
 `tools/sqlserver-baseline/`, `test-data/expected/`, `sdk/`, `proto/`,
-`samples/`, `scripts/`, or `docs/deferred.md` changes. The tester changes only
+`samples/`, `scripts/`, or `docs/archive/deferred.md` changes. The tester changes only
 this spec and `test-harness/tests/server_joinset.rs`; the coder implements the
 accept-loop reap in `crates/flex-odbc-server/src/server.rs`, adds the required
-tests, and updates the M13 status in `docs/memory/agreed-findings.md` only.
+tests, and updates the M13 status in `docs/audits/memory/agreed-findings.md` only.
 
 ## Scope
 
@@ -32,7 +32,7 @@ change):
    new connections.
 2. **Implementation surface.** `crates/flex-odbc-server/src/server.rs` only,
    apart from tests and the M13 status line in
-   `docs/memory/agreed-findings.md`. No new dependency and no public API change
+   `docs/audits/memory/agreed-findings.md`. No new dependency and no public API change
    is required.
 3. **Behavior unchanged.** Same accept path, same per-connection task spawn
    and `serve_connection` arguments, same TCP keepalive handling, same
@@ -48,7 +48,7 @@ Out of scope:
 - No ODBC behavior, SQLSTATE, baseline, capture, or conformance mock change.
 - No new dependency; no change to `Cargo.toml`/`Cargo.lock`.
 - No change to connection caps (M14 is separate) or session lifecycle.
-- No change to `docs/deferred.md` or `docs/memory/agreed-findings.md` other
+- No change to `docs/archive/deferred.md` or `docs/audits/memory/agreed-findings.md` other
   than the M13 status update by the coder.
 - No `.claude/` writes.
 
@@ -137,7 +137,7 @@ other formatting beyond the preserved accept/spawn/shutdown/drain calls.
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred.md`.
+  deviation entry in `docs/archive/deferred.md`.
 - Behavior regression is frozen by the existing server tests and the full
   suite in the acceptance commands, which must stay green.
 

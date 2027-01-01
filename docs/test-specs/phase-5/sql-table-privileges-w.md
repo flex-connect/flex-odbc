@@ -765,7 +765,7 @@ brief.
   `table_privileges_w_through_the_dll`.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.
-- `docs/conformance-matrix.md`: title "the 79 exports" -> "the 80 exports"
+- `docs/developer/conformance-matrix.md`: title "the 79 exports" -> "the 80 exports"
   (line 1); add a `SQLTablePrivilegesW` row after `SQLTablePrivileges` (line
   91) with UTF-16LE filters, `SQLWCHAR`-counted `NameLength1..3`, a literal
   catalog and pattern schema/table forwarded verbatim, all three names nullable
@@ -788,7 +788,7 @@ brief.
 - `DEVELOPMENT.md`: "the 79 exports" -> 80 (line 213); the ABI test row `55`
   -> `56` (line 181); add `SQLTablePrivilegesW` to the `ffi/statement.rs`
   export list (line 82).
-- `docs/roadmap.md`: Phase 5 ledger line (line 746) — add
+- `docs/archive/roadmap.md`: Phase 5 ledger line (line 746) — add
   `SQLTablePrivilegesW` to the landed wide list; the remaining W-list now names
   the descriptor record form (`SQLSetDescRecW`) and `SQLColumnPrivilegesW`.
 - `sdk/src/odbc/ffi/mod.rs`: add `SQLTablePrivilegesW` to the `statement`
@@ -814,7 +814,7 @@ brief.
   width is a host-boundary concern only.
 - `.claude/rules/odbc-behavior.md` and `.claude/rules/wire-protocol.md`:
   **architect-owned.** The rules are already stale after the ANSI slice
-  (`docs/deferred.md`, 2026-12-06, open). When permitted, add the
+  (`docs/archive/deferred.md`, 2026-12-06, open). When permitted, add the
   `SQLTablePrivileges` bullet and the `SQLTablePrivilegesW` wide-count/list
   entry, and add `get_table_privileges = 33` to the wire-protocol envelope
   list.
@@ -864,7 +864,7 @@ brief.
   `SQLProcedureColumns` precedent). The reference permits driver-defined
   metadata, so this is not a capture/reference conflict.
 - **A malformed but successful catalog reply is still `HY000`-deferred**
-  (`docs/deferred.md`, 2026-12-03, open). There is no mock mode for it; the
+  (`docs/archive/deferred.md`, 2026-12-03, open). There is no mock mode for it; the
   wide form inherits the ANSI gap and is not tested for it here.
 - **The `HY090` "maximum length exceeded" row is unreachable** through
   `SQLSMALLINT` lengths (resolved decision 2) and is not tested.
@@ -873,6 +873,6 @@ brief.
   system-object rows. The ABI test pins only the mock's sample catalog rows; no
   capture value is matched.
 - **The `.claude/rules` catalog-function lists are stale** after ANSI
-  `SQLTablePrivileges` (`docs/deferred.md`, 2026-12-06, open). The rule files
+  `SQLTablePrivileges` (`docs/archive/deferred.md`, 2026-12-06, open). The rule files
   are architect-owned; this spec records the needed update instead of editing
   them.

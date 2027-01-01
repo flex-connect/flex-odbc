@@ -8,7 +8,7 @@ engine mode matrix, `ConfigDSN` export, sidecar, FFI, proto, sample, capture, or
 baseline change.
 
 Normative sources, in order: ADR 0005 (`docs/adr/0005-dsn-setup-dialog.md`
-§§8–9), `docs/setup-dialog-plan.md` phase 1, and this spec. Where this spec
+§§8–9), `docs/archive/setup-dialog-plan.md` phase 1, and this spec. Where this spec
 fixes a detail the ADR leaves open, this spec is the frozen fixture for the
 slice.
 
@@ -313,4 +313,4 @@ Every test that mutates process environment uses `--test-threads=1` and an
 After implementation, update `DEVELOPMENT.md` (configuration discovery now
 reads the resolved ODBCINST.INI key and the optional setup values; the
 `ODBC.INI` registry layer and `FLEX_ODBC_ODBCINI_ROOT`; the unit-test count).
-Record any deferral in `docs/deferred.md`; do not hand-edit baselines.
+Record any deferral in `docs/archive/deferred.md`; do not hand-edit baselines.

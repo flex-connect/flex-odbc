@@ -8,7 +8,7 @@ This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest is needed: the release workflow is
 packaging and distribution only. There is no SQL Server scenario, no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline JSON, no
-`PENDING_REPLAY` work, and no new ODBC deviation entry in `docs/deferred.md`.
+`PENDING_REPLAY` work, and no new ODBC deviation entry in `docs/archive/deferred.md`.
 Nothing under `tools/sqlserver-baseline/`, `test-data/`, `sdk/`, `proto/`,
 `samples/`, or `scripts/` changes. The tester changes only this spec; the coder
 implements `.github/workflows/release.yml`, the ADR amendment, and the docs
@@ -37,15 +37,15 @@ Out of scope:
   base64 signing blob in the repository. Release signing stays operator-owned.
 - No new third-party action. Use only the pinned actions already in `ci.yml`
   and the preinstalled `gh` CLI.
-- `docs/grpc-deployment.md` stays a redirect stub to
-  `docs/developer/grpc-deployment.md`; it is not expanded.
-- `docs/queue-lanes.md` is unchanged (no new script or self-test).
-- `docs/deferred.md`, `docs/deferred/open.md`, and
-  `docs/deferred/archive/2026-12.md` are unchanged (no new deferred entry).
-- `docs/roadmap.md` is unchanged by this task; the architect updates the
+- `docs/grpc-deployment.md` was a redirect stub to
+  `docs/developer/grpc-deployment.md`; it has since been removed.
+- `docs/developer/queue-lanes.md` is unchanged (no new script or self-test).
+- `docs/archive/deferred.md`, `docs/archive/deferred/open.md`, and
+  `docs/archive/deferred/archive/2026-12.md` are unchanged (no new deferred entry).
+- `docs/archive/roadmap.md` is unchanged by this task; the architect updates the
   Phase 12 ledger row when the phase completes.
-- `docs/developer/sidecar-guide.md`, `docs/odbc-support.md`, and
-  `docs/sidecar-guide.md` are unchanged.
+- `docs/developer/sidecar-guide.md`, `docs/developer/odbc-support.md`, and
+  `docs/developer/sidecar-guide.md` are unchanged.
 
 ## Workflow contract: `.github/workflows/release.yml`
 
@@ -340,15 +340,15 @@ matching the existing decision 8 amendment style):
 
 ### Redirect stub and unchanged docs
 
-- `docs/grpc-deployment.md` is a redirect stub to
-  `docs/developer/grpc-deployment.md`; it is not expanded. The task record's
+- `docs/grpc-deployment.md` was a redirect stub to
+  `docs/developer/grpc-deployment.md`; it has since been removed. The task record's
   "docs/grpc-deployment.md" wording is resolved by updating the real guide
   `docs/developer/grpc-deployment.md` (see Conflicts).
-- `docs/queue-lanes.md` is unchanged: no new script or self-test is added.
-- `docs/deferred.md`, `docs/deferred/open.md`, and
-  `docs/deferred/archive/2026-12.md` are unchanged: no new deferred entry is
+- `docs/developer/queue-lanes.md` is unchanged: no new script or self-test is added.
+- `docs/archive/deferred.md`, `docs/archive/deferred/open.md`, and
+  `docs/archive/deferred/archive/2026-12.md` are unchanged: no new deferred entry is
   needed.
-- `docs/roadmap.md` is unchanged by this task; the architect updates the
+- `docs/archive/roadmap.md` is unchanged by this task; the architect updates the
   Phase 12 ledger row when the phase completes.
 
 ## Acceptance
@@ -398,7 +398,7 @@ matches this spec.
   behavior in this task.
 - Classification: not applicable to tooling. Every check is a host-only
   tooling fixture (`replay: none`, `portability: host`). No SQL Server capture,
-  no baseline JSON, and no new ODBC deviation entry in `docs/deferred.md`.
+  no baseline JSON, and no new ODBC deviation entry in `docs/archive/deferred.md`.
 - Behavior regression is frozen by the existing suites in `gate.ps1`, which
   must stay green.
 
@@ -419,11 +419,11 @@ Per-check outcome:
 
 - **`docs/grpc-deployment.md` stub vs `docs/developer/grpc-deployment.md`.** The
   task record says "Document the release procedure in BUILD.md and
-  docs/grpc-deployment.md", but `docs/grpc-deployment.md` is a redirect stub
+  docs/grpc-deployment.md", but `docs/grpc-deployment.md` was a redirect stub
   to `docs/developer/grpc-deployment.md` (the dev-bundle-build spec pinned that the
-  stub is not expanded). Pinned: the real update goes in
+  stub is not expanded; it has since been removed). Pinned: the real update goes in
   `docs/developer/grpc-deployment.md` (`## Release`); `docs/grpc-deployment.md`
-  stays unchanged.
+  stayed unchanged.
 - **Signing secret design.** Pinned: `SIGNING_PFX_BASE64` (base64-encoded PFX)
   and optional `SIGNING_PFX_PASSWORD`; absent PFX -> unsigned build with no
   failure; the workflow imports the PFX into `Cert:\CurrentUser\My` and signs
@@ -440,7 +440,7 @@ Per-check outcome:
   `target\test-dll\debug\flex_odbc.dll`. The installer test's upgrade MSI is
   not staged as a release asset.
 - **No check script / no `ci.yml` change.** Pinned: no new script, no
-  `ci.yml` change, no `docs/queue-lanes.md` change, no PSScriptAnalyzer
+  `ci.yml` change, no `docs/developer/queue-lanes.md` change, no PSScriptAnalyzer
   requirement, and no hermetic check script. The acceptance checks are the
   existing gate/checks plus the YAML parse check and the structural review.
 - **CODEOWNERS path.** `.github/workflows/` is owned by `@xsgao-github`
@@ -449,8 +449,8 @@ Per-check outcome:
   place with `**Amendment (2026-12-20).**` notes; the header
   `Grill: not required — <reason>` line stays unchanged; no grill-notes file
   is created; `check-adr-grill.ps1` stays green.
-- **Deferred item.** None. `docs/deferred.md`, `docs/deferred/open.md`, and
-  `docs/deferred/archive/2026-12.md` are unchanged.
+- **Deferred item.** None. `docs/archive/deferred.md`, `docs/archive/deferred/open.md`, and
+  `docs/archive/deferred/archive/2026-12.md` are unchanged.
 - **Pre-release tags.** Not supported: the version must be numeric `x.y.z` or
   `x.y.z.w`, matching `build-installer.ps1` and `build-dev-bundle.ps1`; tags
   such as `v1.2.3-beta` fail version derivation.
@@ -469,6 +469,6 @@ Per-check outcome:
 - **`actions/download-artifact`.** The `publish` job uses the first-party
   `actions/download-artifact` pinned to the `ci.yml` SHA; no third-party
   release action is added. `gh` is the preinstalled runner CLI.
-- **Ledger.** `docs/roadmap.md` is not changed by this task; the architect
+- **Ledger.** `docs/archive/roadmap.md` is not changed by this task; the architect
   updates the Phase 12 ledger row when the phase completes.
 - No ODBC reference or capture conflict applies; this is a tooling contract.

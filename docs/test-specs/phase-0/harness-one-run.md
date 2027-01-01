@@ -6,7 +6,7 @@ selector, stable per-tier `SUMMARY` lines, and the CI parity guard. It is
 harness and CI tooling, not an ODBC entrypoint. There is no SQL Server capture,
 no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, and no baseline edit.
 Nothing under `tools/sqlserver-baseline/`, `test-data/expected/`, or
-`docs/deferred.md` changes.
+`docs/archive/deferred.md` changes.
 
 ## Normative sources
 
@@ -162,7 +162,7 @@ the strict mock sidecar built (`cargo build -p flex-odbc-test-harness`).
 ## Conflicts / pending
 
 - None. The contract is a tooling decision, and no capture contradicts it; the
-  reference is silent on harness CLI shape, so no `docs/deferred.md` deviation
+  reference is silent on harness CLI shape, so no `docs/archive/deferred.md` deviation
   is recorded.
 - The parity script and the CI edit are implemented by the coder; the spec and
   `test-harness/tests/one_run_cli.rs` are the fixture.

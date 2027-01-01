@@ -115,19 +115,19 @@ slice asserts through `SQLGetDiagRec`.
 
 ## Decision sources
 
-- `docs/architecture/agreed-findings.md` §G1-1 and the Grok table row 3.3:
+- `docs/audits/architecture/agreed-findings.md` §G1-1 and the Grok table row 3.3:
   `Sidecar` runs OAuth and synthesizes ODBC SQLSTATEs; the refresh/retry loop
   moves to `odbc::auth::RetryPolicy` called from
   `Environment::request_with_refresh`; clone the body only when
   `refresh.is_some() && supports_auth_refresh()`.
-- `docs/memory/agreed-findings.md` §4.2 (the unconditional `body.clone` is
+- `docs/audits/memory/agreed-findings.md` §4.2 (the unconditional `body.clone` is
   covered here; the residual `request.clone()` is a bounded transient) and
   §4.3 (one process-wide runtime, which reverses ADR 0007's per-transport
   runtime wording).
-- `docs/security/agreed-findings.md` §G6-10: no h2/TCP keepalive and `None`
+- `docs/audits/security/agreed-findings.md` §G6-10: no h2/TCP keepalive and `None`
   deadlines wait forever; the host half lands here as keepalive. ADR 0044
   removed the transport backstop deadline this slice originally added.
-- `docs/ffi/agreed-findings.md` §G5-23 (threads outlive the DLL: pin the
+- `docs/audits/ffi/agreed-findings.md` §G5-23 (threads outlive the DLL: pin the
   module, join `Presenter`) and §G5-29 (`run_call` panic degrades to a
   timeout: catch and always resolve).
 - ADR 0003 §4: the FFI layer stays thin; domain behavior lives on the owning

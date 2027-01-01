@@ -918,14 +918,14 @@ HY092 `SQL_DIAG_CLASS_ORIGIN` assertion changes from `"ODBC 3.0"` to
 - `docs/developer/conformance-matrix.md`: update the `SQLGetDiagField` and
   `SQLGetDiagFieldW` rows (112-113) with the new fields, derivations, the
   defined-but-undefined rule, and the new tests.
-- `docs/compliance/agreed-findings.md`: update C4-9's status to resolved by
+- `docs/audits/compliance/agreed-findings.md`: update C4-9's status to resolved by
   `sql-get-diag-field-record-fields` with the spec and tests.
-- `docs/deferred/open.md` and `docs/deferred/archive/2026-12.md`: close
+- `docs/archive/deferred/open.md` and `docs/archive/deferred/archive/2026-12.md`: close
   `DEF-2026-12-16-phase-10-part-6-diagnostic-completeness` in the same PR
   (status `resolved (2026-12-21, sql-get-diag-field-record-fields)`, remove it
   from `open.md`); leave `DEF-2026-12-16-sql-diag-class-origin-for-the-odbc-defin`
   open and untouched.
-- `docs/agent-changes/sql-get-diag-field-record-fields-rule.md`: operator-applied
+- `docs/archive/agent-changes/sql-get-diag-field-record-fields-rule.md`: operator-applied
   draft for the diagnostics bullet in `.claude/rules/odbc-behavior.md`.
 
 ## Replay plan

@@ -6,11 +6,11 @@ Owner-approved 2026-12-18 (Grok 07 A8 follow-up).
 This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL, no Reference digest, no SQL Server scenario, no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline JSON, no
-`PENDING_REPLAY` work, and no `docs/deferred.md` change. Nothing under
-`tools/sqlserver-baseline/`, `test-data/expected/`, or `docs/deferred.md`
+`PENDING_REPLAY` work, and no `docs/archive/deferred.md` change. Nothing under
+`tools/sqlserver-baseline/`, `test-data/expected/`, or `docs/archive/deferred.md`
 changes. The tester changes only this spec; the coder performs the split and
 updates `scripts/queue-runner.ps1`, `scripts/queue-runner/`,
-`docs/queue-lanes.md`, and `docs/ai-assisted-development.md`.
+`docs/developer/queue-lanes.md`, and `docs/developer/ai-assisted-development.md`.
 
 ## Scope
 
@@ -29,7 +29,7 @@ In scope (pure move, no logic or behavior change):
 4. Add a deterministic structural verification (`-SelfTestSplit`) that asserts
    function coverage, submodule purity, the entry-point contract, the
    dot-source contract, and reload coverage.
-5. Update `docs/queue-lanes.md` and `docs/ai-assisted-development.md` for the
+5. Update `docs/developer/queue-lanes.md` and `docs/developer/ai-assisted-development.md` for the
    new layout.
 
 Out of scope:
@@ -41,7 +41,7 @@ Out of scope:
   `scripts/gate.ps1`, `scripts/PSScriptAnalyzerSettings.psd1`, or
   `.github/workflows/ci.yml`.
 - No change to `tools/sqlserver-baseline/`, `test-data/expected/`, or
-  `docs/deferred.md`.
+  `docs/archive/deferred.md`.
 - No line-budget assertion (owned by `11-rs-line-budget`).
 
 ## Target layout
@@ -237,7 +237,7 @@ expiry.
 
 ## Documentation updates
 
-- `docs/queue-lanes.md`:
+- `docs/developer/queue-lanes.md`:
   - In "Commands" / "Runner", describe the new layout: `scripts/queue-runner.ps1`
     is the entry point (help, param block, state setup, dot-sources,
     `Invoke-QueueRunnerMain`, guard); the nine submodules under
@@ -253,13 +253,13 @@ expiry.
   - In the reload paragraph (around line 1046), change "changed
     `scripts/queue-runner.ps1`" to "changed `scripts/queue-runner.ps1` or any
     `scripts/queue-runner/*.ps1` submodule".
-- `docs/ai-assisted-development.md`:
+- `docs/developer/ai-assisted-development.md`:
   - §10.2 commands: add `.\scripts\queue-runner.ps1 -SelfTestSplit`.
   - §10.3 source-of-truth map: update the "Claims, lanes, delivery, merge" row
     to point at `scripts/queue-runner.ps1` (entry point) plus
     `scripts/queue-runner/` submodules and mention `-SelfTestSplit`.
   - Mention the entry-point/submodule layout in the runner commands section.
-- Do not edit `docs/queue-progress.md` or unrelated sections.
+- Do not edit `docs/developer/queue-progress.md` or unrelated sections.
 
 ## Acceptance
 
@@ -289,12 +289,12 @@ Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity Error,Warning -Settings s
 
 All must be green. `git diff --stat` must show only
 `scripts/queue-runner.ps1`, `scripts/queue-runner/*.ps1`,
-`docs/queue-lanes.md`, `docs/ai-assisted-development.md`, and this spec.
+`docs/developer/queue-lanes.md`, `docs/developer/ai-assisted-development.md`, and this spec.
 
 ## Replay plan
 
 - No `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no `PENDING_REPLAY`
-  entry, no baseline JSON, and no `docs/deferred.md` change: there is no
+  entry, no baseline JSON, and no `docs/archive/deferred.md` change: there is no
   captured ODBC behavior in this task.
 - Classification: not applicable to tooling. Every check is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green after
@@ -314,7 +314,7 @@ Per-scenario outcome:
 
 ## Conflicts / pending
 
-- **Roadmap section absent.** `docs/roadmap.md` in this worktree has no Phase
+- **Roadmap section absent.** `docs/archive/roadmap.md` in this worktree has no Phase
   11 section (the phase table ends at Phase 5 and the ledger at Phase 9); the
   task record in `.local/queue/tasks.json` and the architect brief are the
   authority. No roadmap edit is in scope.
@@ -335,7 +335,7 @@ Per-scenario outcome:
   an exclusion.
 - **`audit.ps1` has no `-SelfTest`.** Its dot-source smoke check is
   `.\scripts\audit.ps1 -Kind memory -WhatIf` (as in
-  `docs/ai-assisted-development.md` §10.3).
+  `docs/developer/ai-assisted-development.md` §10.3).
 - **`queue-feeder.ps1 -SelfTest`.** The brief's item 7 list omits it, but item
   5 requires the dot-sourcing scripts' self-tests to pass; it is included in
   the acceptance commands.
@@ -343,7 +343,7 @@ Per-scenario outcome:
   restarts them after merge. The reload path covers submodule changes, but a
   running lane still needs the operator restart to load the new layout the
   first time (the old runner only hashes the entry script and only recognizes
-  `scripts/queue-runner.ps1`). Document this in `docs/queue-lanes.md`.
+  `scripts/queue-runner.ps1`). Document this in `docs/developer/queue-lanes.md`.
 - **Frozen new function names.** `Get-RunnerScriptHash` and
   `Invoke-SplitSelfTests` are new functions in the expected 218-name set. If
   the coder implements the hash inline or names the self-test function

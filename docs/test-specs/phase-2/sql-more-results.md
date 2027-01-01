@@ -17,7 +17,7 @@ pending on the unlanded entrypoint (the replay classifier reports an automatic
 pending for `SQLMoreResults` until it is mapped) except
 `more_results_zero_row_searched_dml`, which also carries an explicit
 `PENDING_REPLAY` entry for the reference deviation recorded in
-`docs/deferred.md`.
+`docs/archive/deferred.md`.
 
 ## Reference
 
@@ -308,7 +308,7 @@ Captured (unmatched) detail:
   `more_results_zero_row_searched_dml` with the reason
   "after SQLMoreResults positions on a zero-row intermediate searched DML,
   SQLSRV32 reports SQLRowCount SQL_SUCCESS/0; the reference says SQL_NO_DATA,
-  which the host follows (docs/deferred.md)". The coder keeps this entry when
+  which the host follows (docs/archive/deferred.md)". The coder keeps this entry when
   `SQLMoreResults` lands (the deviation remains); the host returns
   `SQL_NO_DATA` from `SQLRowCount` for that state and never matches the
   capture, so the scenario stays pending as the accepted capture deviation.
@@ -344,7 +344,7 @@ Per-scenario outcome:
 
 - **Zero-row intermediate `SQLRowCount` is a reference deviation.** The
   capture returns `SQL_SUCCESS`/0 where the reference says `SQL_NO_DATA`; it is
-  recorded in `docs/deferred.md` and the scenario stays in `PENDING_REPLAY`.
+  recorded in `docs/archive/deferred.md` and the scenario stays in `PENDING_REPLAY`.
   The host follows the reference. The `SQLMoreResults` return for the same
   result (`SQL_SUCCESS`, not `SQL_NO_DATA`) matches the reference.
 - **Idle, prepared-not-executed, and after-close states are `SQL_NO_DATA`.**

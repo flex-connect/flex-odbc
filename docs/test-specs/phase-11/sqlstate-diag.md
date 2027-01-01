@@ -7,8 +7,8 @@ This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest is needed: this is a behavior-neutral
 refactor with no ODBC reference. There is no SQL Server scenario, no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline JSON, no
-`PENDING_REPLAY` work, and no `docs/deferred.md` change. Nothing under
-`tools/sqlserver-baseline/`, `test-data/expected/`, or `docs/deferred.md`
+`PENDING_REPLAY` work, and no `docs/archive/deferred.md` change. Nothing under
+`tools/sqlserver-baseline/`, `test-data/expected/`, or `docs/archive/deferred.md`
 changes. The tester changes only this spec and
 `test-harness/tests/sqlstate_diag.rs`; the coder adds `enum SqlState` and
 `StateCode`, changes `DiagSink::set`/`push` to take `impl Into<StateCode>`,
@@ -83,14 +83,14 @@ Out of scope:
 - **`WireState` validation is deferred to Part 6 (C4-8/D2).** Do not add
   `WireState` validation in this task. The deferred item is
   `DEF-2026-12-16-phase-10-part-6-diagnostic-completeness` in
-  `docs/deferred/open.md` (the brief's `docs/deferred.md:60-70` reference is
-  stale: `docs/deferred.md` is 45 lines and the detail lives in
-  `docs/deferred/open.md` and `docs/compliance/agreed-findings.md` C4-8).
+  `docs/archive/deferred/open.md` (the brief's `docs/archive/deferred.md:60-70` reference is
+  stale: `docs/archive/deferred.md` is 45 lines and the detail lives in
+  `docs/archive/deferred/open.md` and `docs/audits/compliance/agreed-findings.md` C4-8).
 - No logic, behavior, SQLSTATE, wire-protocol, or baseline change. The existing
   unit, ABI, SDK conformance, and golden suites are the behavior oracle and
   must stay green.
 - No change to `scripts/`, `proto/`, `samples/`, `test-data/`,
-  `tools/sqlserver-baseline/`, or `docs/deferred.md`.
+  `tools/sqlserver-baseline/`, or `docs/archive/deferred.md`.
 - No new dependencies (the test uses `std` only).
 
 ## Target layout
@@ -215,7 +215,7 @@ names beyond the listed ones.
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred.md`.
+  deviation entry in `docs/archive/deferred.md`.
 - Behavior regression is frozen by the existing unit, ABI, SDK conformance, and
   golden suites in the acceptance commands, which must stay green.
 
@@ -238,10 +238,10 @@ Per-scenario outcome:
 - **Message counts.** The review's counts (57/30/26/19/14/13) are from an
   earlier tree; the re-derived non-test counts are in Scope. The test asserts
   the duplication is gone, not the exact review numbers.
-- **`docs/deferred.md:60-70` is stale.** `docs/deferred.md` is 45 lines; the
+- **`docs/archive/deferred.md:60-70` is stale.** `docs/archive/deferred.md` is 45 lines; the
   deferred Part 6 item is
   `DEF-2026-12-16-phase-10-part-6-diagnostic-completeness` in
-  `docs/deferred/open.md` and `docs/compliance/agreed-findings.md` C4-8.
+  `docs/archive/deferred/open.md` and `docs/audits/compliance/agreed-findings.md` C4-8.
   `WireState` validation stays out of scope.
 - **No ODBC reference or capture conflict applies.** This is a tooling
   contract; the existing SQLSTATE tests are the behavior oracle.

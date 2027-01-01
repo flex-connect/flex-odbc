@@ -23,7 +23,7 @@ This is a **tooling fixture**, not an ODBC function capture. There is no SQL
 Server scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no
 `test-data/expected/` baseline, and no `PENDING_REPLAY` work. The tester
 artifacts are exactly this spec, the ADR 0016 amendment, and one
-`docs/deferred.md` entry. The coder implements the crate, `scripts/perf.ps1`,
+`docs/archive/deferred.md` entry. The coder implements the crate, `scripts/perf.ps1`,
 and `.github/workflows/perf-benchmark.yml`. Nothing under `sdk/`, `proto/`,
 `test-harness/`, `samples/`, `test-data/`, or `tools/sqlserver-baseline/`
 changes, and no existing required check name changes.

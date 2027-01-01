@@ -1261,7 +1261,7 @@ in `test-harness/tests/statement_bind_parameter.rs` (updated existing cases),
   Manager returns `SQL_ERROR`/`HY105` "Invalid parameter type" before the
   driver sees the call, whereas the reference defines the kinds and the host
   now implements the full streaming slice. The deviation is recorded in
-  `docs/deferred/archive/2026-12.md`, the scenario stays `PENDING_REPLAY` in
+  `docs/archive/deferred/archive/2026-12.md`, the scenario stays `PENDING_REPLAY` in
   `test-harness/src/function_baseline_replay.rs` with its updated reason, and
   it remains in `REQUIRED_SCENARIOS` (`test-harness/src/function_baselines.rs`).
   This fixture changes none of the baseline files, `Scenarios/`, or
@@ -1276,7 +1276,7 @@ in `test-harness/tests/statement_bind_parameter.rs` (updated existing cases),
   recovers (pinned by `sql_param_data_token_pointer_and_phase_errors`). No
   capture or `PENDING_REPLAY` change here; the `flex`/`dm` scenario stays
   non-replay in `docs/test-specs/phase-3/sql-param-data-put-data.md`.
-- **Deferred-open entry to retire.** `docs/deferred/open.md`
+- **Deferred-open entry to retire.** `docs/archive/deferred/open.md`
   (`DEF-2026-12-02-output-parameters-and-data-at-execution`) still describes the
   streaming slice as open. The coder/architect should retire or narrow it once
   the implementation lands; this fixture does not edit it.

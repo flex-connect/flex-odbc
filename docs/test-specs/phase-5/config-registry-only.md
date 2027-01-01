@@ -102,9 +102,9 @@ Verbatim from the sources above. Do not paraphrase.
 > path (verify; it does not). `config/driver.properties` is deleted;
 > `config/setup-schema.json` stays.
 > 9. Docs. The architect is amending ADR 0001/0002/0005/0007/0008, BUILD.md,
-> DEVELOPMENT.md, README.md, CLAUDE.md, docs/grpc-deployment.md,
-> docs/odbcinst-config-plan.md, docs/setup-dialog-plan.md, and
-> docs/deferred.md. `samples/rust-sample/README.md` is the coder's.
+> DEVELOPMENT.md, README.md, CLAUDE.md, docs/developer/grpc-deployment.md,
+> docs/archive/odbcinst-config-plan.md, docs/archive/setup-dialog-plan.md, and
+> docs/archive/deferred.md. `samples/rust-sample/README.md` is the coder's.
 
 ### ADR 0007 decision 1
 
@@ -690,8 +690,8 @@ Architect (documentation):
 - `BUILD.md` (lines 72-81, 127), `DEVELOPMENT.md` (lines 42, 66, 366),
   `README.md` (the transport note, lines 38-44), `CLAUDE.md` (lines 55,
   205-206),
-  `docs/grpc-deployment.md` (line 44), `docs/odbcinst-config-plan.md`,
-  `docs/setup-dialog-plan.md` (line 201), `docs/deferred.md`.
+  `docs/developer/grpc-deployment.md` (line 44), `docs/archive/odbcinst-config-plan.md`,
+  `docs/archive/setup-dialog-plan.md` (line 201), `docs/archive/deferred.md`.
 - Outside the frozen list: `docs/handoff.md` (line 99) and
   `docs/architecture/code-map.md` also name `FLEX_ODBC_CONFIG`; the architect
   can refresh them separately.

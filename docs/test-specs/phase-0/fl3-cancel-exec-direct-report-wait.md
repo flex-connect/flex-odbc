@@ -5,7 +5,7 @@ test-harness fix, not an ODBC function implementation.
 
 There is no ODBC reference URL, no Reference digest, no `ScenarioDefinition`,
 no `REQUIRED_SCENARIOS` change, no baseline JSON, no `PENDING_REPLAY` work, and
-no `docs/deferred/open.md` change. The tester changes only this spec,
+no `docs/archive/deferred/open.md` change. The tester changes only this spec,
 `test-harness/tests/cancel.rs`, `test-harness/tests/mock_report_race.rs`, and
 the `mod tests` block of `test-harness/src/bin/mock_sidecar/mod.rs`; the coder
 implements the production fix and commits.

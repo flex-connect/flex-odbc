@@ -187,7 +187,7 @@ also Driver Manager text.
   undefined behavior rather than a defined SQLSTATE. The catalog instead pins
   the two defined invalid-parent cases (a valid environment handle and a null
   handle), both `SQL_INVALID_HANDLE`. Recommend recording the capture
-  limitation in `docs/deferred.md`; no driver behavior changes.
+  limitation in `docs/archive/deferred.md`; no driver behavior changes.
 - **Driver-Manager origin of `SQL_INVALID_HANDLE`.** The capture heuristic
   labels the invalid-parent allocation `origin: "dm"` (advisory only).
   `disconnect_with_live_desc` is `flex/portable` because disconnect is a host

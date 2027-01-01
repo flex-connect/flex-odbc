@@ -7,7 +7,7 @@ and the mock-vs-real-driver lifecycle gate in `run_ok_path`. It is harness
 tooling, not an ODBC entrypoint. There is no SQL Server capture, no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, and no baseline edit.
 Nothing under `tools/sqlserver-baseline/`, `test-data/expected/`, or
-`docs/deferred.md` changes.
+`docs/archive/deferred.md` changes.
 
 ## Normative sources
 
@@ -444,7 +444,7 @@ cargo test -q -p flex-odbc-test-harness -- --test-threads=1
 ## Conflicts / pending
 
 - None. The contract is a tooling decision; no capture or ODBC reference
-  contradicts it, so no `docs/deferred.md` deviation is recorded.
+  contradicts it, so no `docs/archive/deferred.md` deviation is recorded.
 - The coder implements the harness API, CLI, and README documentation; the spec
   and `test-harness/tests/harness_real_driver_connection.rs` plus the
   `Expectations { mock: true }` literal updates are the fixture.

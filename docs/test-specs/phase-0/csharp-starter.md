@@ -27,7 +27,7 @@ deleted; the CSV backend is the sample's only backend.
   only; `--allow-unsupported` without `--replay` is accepted and has no effect.
 - `docs/test-specs/phase-0/rust-starter.md` — the parallel, already-merged
   starter and the behavior template. Its C1/C2/C3/C4 dispositions apply here.
-- `docs/deferred.md` item "2026-12-12 — ADR 0015 starter tier wording conflicts
+- `docs/archive/deferred.md` item "2026-12-12 — ADR 0015 starter tier wording conflicts
   with the skip rule": the starter gate is lifecycle plus
   `--queries --case customer_types --case longvarchar_20kb`; the full function-replay wave is the mock
   and Java obligation. `0-csharp-starter` follows that reading.
@@ -348,7 +348,7 @@ no SQLSTATE.
 - No capture conflict and no reference ambiguity: no SQL Server capture is
   involved, the reference leaves the transformation to the driver, and
   ADR 0017 §2/§3 is the sole normative source for the catalog text. No
-  `docs/deferred.md` entry is needed.
+  `docs/archive/deferred.md` entry is needed.
 - The capability bit was removed by `0-drop-normalized-capability`
   (ADR 0017 §7 stage 2): the starter sets no `SupportsNormalizedSql` field and
   field 12 is reserved.
@@ -710,7 +710,7 @@ nullable). Rows ordered by `customer_id`: `(1, Alice, US, 2023-01-15 10:30:00,
 - Docs that still claim the ODBC backend: `BUILD.md:442-443,458`;
   `DEVELOPMENT.md:238-240,381,759-766`;
   `samples/csharp-sample/README.md:6-9,29-33,40,65-68,94-101,111-118`;
-  `docs/sidecar-guide.md:825-836,898-912`;
+  `docs/developer/sidecar-guide.md:825-836,898-912`;
   `docs/test-specs/phase-2/query-tier.md:379-532,589-595` (the `--odbc`
   cursor/metadata contract) and `docs/test-specs/phase-5/sql-attributes.md:684,958`
   (references to the pruned policy tests); `docs/test-specs/phase-0/rust-starter.md:252`
@@ -726,12 +726,12 @@ nullable). Rows ordered by `customer_id`: `(1, Alice, US, 2023-01-15 10:30:00,
 - `samples/csharp-sample/README.md`: remove `--odbc`/`OdbcBackend` from the
   intro, usage block, run notes, layer tour, and the harness example (use
   `--queries --case customer_types --case longvarchar_20kb`).
-- `docs/sidecar-guide.md:825-836`: the golden replay runs against the mock and
+- `docs/developer/sidecar-guide.md:825-836`: the golden replay runs against the mock and
   the Java sample, not "unchanged against the C# and Java samples"; the C#
   starter is lifecycle plus `--queries --case customer_types --case longvarchar_20kb`. Update the
   full-matrix claim (Java and the C# server suite exercise the retained
   surface; catalog/execute/set_pos/attributes are declared gaps).
-- `docs/sidecar-guide.md:898-912`: the C# sample is CSV-only and the `Backend`
+- `docs/developer/sidecar-guide.md:898-912`: the C# sample is CSV-only and the `Backend`
   list is the starter's retained surface; note that it declares the catalog,
   attribute, execute, and set_pos gaps rather than implementing them.
 - `docs/test-specs/phase-2/query-tier.md:379-532,589-595`: mark the `--odbc`
@@ -772,11 +772,11 @@ is expected non-zero and is not acceptance (C1).
 
 ### C1 — ADR 0015 §4 vs §8: a HYC00 starter cannot pass the full function wave
 
-- The disposition recorded in `docs/deferred.md` for `0-rust-starter` applies
+- The disposition recorded in `docs/archive/deferred.md` for `0-rust-starter` applies
   verbatim: the function-replay tier gates the mock and Java only; a starter is
   gated on lifecycle plus its selected query case. The task record's `--replay`
   acceptance note is superseded. This spec changes no baseline,
-  `PENDING_REPLAY`, or attribution entry. No new `docs/deferred.md` item is
+  `PENDING_REPLAY`, or attribution entry. No new `docs/archive/deferred.md` item is
   needed.
 
 ### C2 — `--parameters` cannot run against the reduced starter
@@ -801,7 +801,7 @@ is expected non-zero and is not acceptance (C1).
   first `]` and first `*/`; it does not honor the `]]` escape or nested block
   comments. The plan requires parity with `sdk/src/odbc/parameters.rs`, so the
   retained scan is brought to the host/Rust algorithm. This is a sample
-  alignment, not a SQL Server capture deviation; no `docs/deferred.md` item is
+  alignment, not a SQL Server capture deviation; no `docs/archive/deferred.md` item is
   recorded.
 
 ### C5 — advertised capability bits outlive their handlers

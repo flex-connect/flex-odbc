@@ -83,12 +83,12 @@ Add a job with id `docs_checks`:
 - Steps, each `shell: pwsh`:
   - the six audit ledger checks against `origin/main` (one loop step or six
     steps), with these exact pairs:
-    - `docs/architecture/doc-code-audit.md` / `D`
-    - `docs/architecture/agreed-findings.md` / `F`
-    - `docs/security/agreed-findings.md` / `S`
-    - `docs/workflow/agreed-findings.md` / `W`
-    - `docs/memory/agreed-findings.md` / `M`
-    - `docs/performance/agreed-findings.md` / `P`
+    - `docs/audits/architecture/doc-code-audit.md` / `D`
+    - `docs/audits/architecture/agreed-findings.md` / `F`
+    - `docs/audits/security/agreed-findings.md` / `S`
+    - `docs/audits/workflow/agreed-findings.md` / `W`
+    - `docs/audits/memory/agreed-findings.md` / `M`
+    - `docs/audits/performance/agreed-findings.md` / `P`
     Command: `.\scripts\check-audit-deliverable.ps1 -Deliverable <path> -Prefix <P> -BaselineRef origin/main`.
   - `.\scripts\check-docs-export-surface.ps1`
   - `.\scripts\check-agent-docs.ps1`
@@ -107,12 +107,12 @@ and `[switch]$SelfTest`. `$ErrorActionPreference = 'Stop'`.
 - `CLAUDE.md`
 - `.claude/agents/*.md`
 - `.claude/rules/*.md`
-- `docs/ai-assisted-development.md`
-- `docs/queue-*.md` (currently `docs/queue-lanes.md`, `docs/queue-progress.md`)
+- `docs/developer/ai-assisted-development.md`
+- `docs/queue-*.md` (currently `docs/developer/queue-lanes.md`, `docs/developer/queue-progress.md`)
 
-Not scanned: `docs/agent-changes/**`, `.claude/commands/**`,
-`.claude/skills/**`, `docs/test-specs/**`, `docs/deferred.md`,
-`docs/workflow/agreed-findings.md`, `deny.toml`,
+Not scanned: `docs/archive/agent-changes/**`, `.claude/commands/**`,
+`.claude/skills/**`, `docs/test-specs/**`, `docs/archive/deferred.md`,
+`docs/audits/workflow/agreed-findings.md`, `deny.toml`,
 `docs/claude-code-token-tuning.md`.
 
 **Rule 1 — script paths.** Match `(?:\.\\)?scripts[\\/][A-Za-z0-9_.-]+\.ps1`
@@ -166,10 +166,10 @@ not a job id or `name:` value in any workflow, report
 **Pending operator allowlist.** `$PendingOperatorChanges` entries are
 `File` + `Token` + `Draft`:
 
-- `.claude/agents/task-coder.md` / `-Checkpoint` / `docs/agent-changes/queue-checkpoint-command.md`
-- `.claude/agents/architecture-evaluator.md` / `sdk/src/setup/dialog.rs` / `docs/agent-changes/architecture-evaluator-setup-path.md`
-- `docs/queue-lanes.md` / `.claude/agents/queue-proposer.md` / `docs/agent-changes/queue-proposer-agent.md`
-- `docs/queue-progress.md` / `.claude/agents/queue-proposer.md` / `docs/agent-changes/queue-proposer-agent.md`
+- `.claude/agents/task-coder.md` / `-Checkpoint` / `docs/archive/agent-changes/queue-checkpoint-command.md`
+- `.claude/agents/architecture-evaluator.md` / `sdk/src/setup/dialog.rs` / `docs/archive/agent-changes/architecture-evaluator-setup-path.md`
+- `docs/developer/queue-lanes.md` / `.claude/agents/queue-proposer.md` / `docs/archive/agent-changes/queue-proposer-agent.md`
+- `docs/developer/queue-progress.md` / `.claude/agents/queue-proposer.md` / `docs/archive/agent-changes/queue-proposer-agent.md`
 
 An entry suppresses a finding only when the scanned file and token match and
 the draft file exists under `$RepoRoot`. If the draft is missing, the finding
@@ -195,7 +195,7 @@ path. Print `PASS <case>` / `FAIL <case>`; exit 0/1. No network, no build.
 
 - `deny.toml:2`: change `security` to `dependency_scan`:
   `# \`.\scripts\gate.ps1 -Security\`; CI runs the \`dependency_scan\` job.`
-- `docs/workflow/agreed-findings.md` W1 (line 75): change
+- `docs/audits/workflow/agreed-findings.md` W1 (line 75): change
   `- Status: open (new, W1).` to
   `- Status: resolved (fixed; \`scripts/queue-runner.ps1:8871\` passes \`@(Get-BaseDeniedTools)\`, defined at \`:3894\`, with self-test \`normal-mode-denylist\` at \`:7691\`).`
   Keep the `Queued as:` line. The task record's `:8640` is stale; the current
@@ -230,11 +230,11 @@ tiers and the local command for each, matching `ci.yml`:
 
 `- CI-only tiers: Driver Manager — \`.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup\`; E2E replay — \`.\scripts\replay-scenarios.ps1 -Parallel\` (DM-backed: \`.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup -ClientSimulator\`).`
 
-### 7. Operator-applied drafts under `docs/agent-changes/`
+### 7. Operator-applied drafts under `docs/archive/agent-changes/`
 
 Do not edit `.claude/**`. Record the drafts only.
 
-- **`docs/agent-changes/queue-checkpoint-command.md`** — refresh anchors and
+- **`docs/archive/agent-changes/queue-checkpoint-command.md`** — refresh anchors and
   before/after blocks against the current tree:
   - opening paragraph `:5-10`: before block uses `.local/queue/tasks.json` and
     `.local/queue/logs/` (not `target/queue/...`); after block keeps
@@ -253,7 +253,7 @@ Do not edit `.claude/**`. Record the drafts only.
     matches lines 155-156;
   - update the verification note date to 2026-12-18 and state the anchors were
     re-checked against the current tree. Status stays open.
-- **`docs/agent-changes/queue-proposer-agent.md`** — refresh:
+- **`docs/archive/agent-changes/queue-proposer-agent.md`** — refresh:
   - in the new `queue-proposer.md` content, change `target/queue/proposals/` to
     `.local/queue/proposals/`;
   - replace the "Write exactly one proposal file at the path the wrapper gives"
@@ -264,7 +264,7 @@ Do not edit `.claude/**`. Record the drafts only.
   - update the status/verification note with the 2026-12-18 refresh. Keep the
     apply step (create `queue-proposer.md`, delete `queue-planner.md`, apply
     `queue-checkpoint-command.md` in the same change).
-- **New `docs/agent-changes/wire-protocol-proto-guard.md`** — target
+- **New `docs/archive/agent-changes/wire-protocol-proto-guard.md`** — target
   `.claude/rules/wire-protocol.md`; status open (operator-applied); contract
   `crates/flex-odbc-proto/tests/schema_compat.rs`, `scripts/gate.ps1`,
   `.github/workflows/ci.yml`. Before/after verbatim blocks add one bullet after
@@ -273,7 +273,7 @@ Do not edit `.claude/**`. Record the drafts only.
   and a note that the gate sets `PROTO_COMPAT_BASE` to the merge base and CI
   sets `origin/main`; without the variable the test prints a skip note and
   passes.
-- **New `docs/agent-changes/odbc-test-author-timeout-rule.md`** — target
+- **New `docs/archive/agent-changes/odbc-test-author-timeout-rule.md`** — target
   `.claude/skills/odbc-test-author/SKILL.md`; status open (operator-applied);
   contract `.claude/skills/odbc-test-author/SKILL.md:103-107`. Before/after
   verbatim blocks add the rule "A fix that only raises a timeout must name the
@@ -289,12 +289,12 @@ Run from the repository root in PowerShell 7:
 .\scripts\check-agent-docs.ps1
 .\scripts\check-docs-export-surface.ps1
 foreach ($c in @(
-    @{ D = 'docs/architecture/doc-code-audit.md'; P = 'D' },
-    @{ D = 'docs/architecture/agreed-findings.md'; P = 'F' },
-    @{ D = 'docs/security/agreed-findings.md'; P = 'S' },
-    @{ D = 'docs/workflow/agreed-findings.md'; P = 'W' },
-    @{ D = 'docs/memory/agreed-findings.md'; P = 'M' },
-    @{ D = 'docs/performance/agreed-findings.md'; P = 'P' })) {
+    @{ D = 'docs/audits/architecture/doc-code-audit.md'; P = 'D' },
+    @{ D = 'docs/audits/architecture/agreed-findings.md'; P = 'F' },
+    @{ D = 'docs/audits/security/agreed-findings.md'; P = 'S' },
+    @{ D = 'docs/audits/workflow/agreed-findings.md'; P = 'W' },
+    @{ D = 'docs/audits/memory/agreed-findings.md'; P = 'M' },
+    @{ D = 'docs/audits/performance/agreed-findings.md'; P = 'P' })) {
     .\scripts\check-audit-deliverable.ps1 -Deliverable $c.D -Prefix $c.P -BaselineRef origin/main
 }
 .\scripts\test.ps1 -SelfTestJobTimeout
@@ -318,23 +318,23 @@ drafts match the current anchors and the wrapper contract.
   (`architecture-evaluator-setup-path.md`), and the missing
   `.claude/agents/queue-proposer.md` (`queue-proposer-agent.md`). When the
   operator applies the drafts, the entries become unused and can be removed.
-- `docs/queue-lanes.md:709` `Analyze Rust` is a job in `codeql.yml`, not
+- `docs/developer/queue-lanes.md:709` `Analyze Rust` is a job in `codeql.yml`, not
   `ci.yml`. The check accepts job ids/names from all `.github/workflows/*.yml`
   to avoid a false positive. If strict `ci.yml`-only is required, allowlist
   `Analyze Rust` or reword the sentence.
-- `docs/queue-progress.md:247` `setup/fixture/coder/review/delivery` is a
+- `docs/developer/queue-progress.md:247` `setup/fixture/coder/review/delivery` is a
   slash-separated stage list, not a path; the path-shape rule skips it.
-- `docs/queue-progress.md:358-361,400` historical job ids (`build-test`,
+- `docs/developer/queue-progress.md:358-361,400` historical job ids (`build-test`,
   `rust-sample`, `csharp-sample`, `java-sample`) are followed by "job ids" or
   "contexts", not "job"/"jobs", so the job-name rule does not match them.
-- `docs/ai-assisted-development.md` is in the scan set but has no current
+- `docs/developer/ai-assisted-development.md` is in the scan set but has no current
   findings. Its W5-related stale items (`queue-planner` at line 114,
   `/queue next` at line 371) are tied to the pending operator drafts and are
   not changed here. If the architect wants `/queue next <lane>` fixed in this
   task, it is a one-line edit in a touched file.
 - `docs/claude-code-token-tuning.md` and `deny.toml` are not in the scan set;
   their fixes are manual.
-- `docs/workflow/agreed-findings.md` W1's task-record line `:8640` is stale;
+- `docs/audits/workflow/agreed-findings.md` W1's task-record line `:8640` is stale;
   current anchors are `scripts/queue-runner.ps1:8871` (normal-mode call),
   `:3894` (`Get-BaseDeniedTools`), `:7691` (self-test).
 - `docs_checks` must be added to branch protection as a required check by the
@@ -343,8 +343,8 @@ drafts match the current anchors and the wrapper contract.
   implemented in `scripts/test.ps1`'s `Invoke-ParallelJobs` `$runner`
   scriptblock. If the coder prefers an `-Env` parameter on `Invoke-Process`,
   the architect must expand `touches`.
-- `docs/agent-changes/queue-checkpoint-command.md` §2 is already applied; the
+- `docs/archive/agent-changes/queue-checkpoint-command.md` §2 is already applied; the
   draft keeps it as a no-op note with corrected anchors.
-- `docs/agent-changes/queue-proposer-agent.md`'s new `queue-proposer.md`
+- `docs/archive/agent-changes/queue-proposer-agent.md`'s new `queue-proposer.md`
   content contradicts `scripts/queue-proposer.ps1`'s "Do NOT write any file"
   brief; the spec requires aligning it to the wrapper contract.

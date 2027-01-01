@@ -291,7 +291,7 @@ executed" from "executed with no result set" host-side, and both must return
 `24000`. The mock sidecar's `exec_direct` always returns a demo result page for
 SQL it does not recognize, so such a scenario could not replay green without a
 harness/mock capability change, which is outside a baseline-only fixture
-commit. The existing `docs/deferred.md` item on `SQLFetch`/`SQLGetData`
+commit. The existing `docs/archive/deferred.md` item on `SQLFetch`/`SQLGetData`
 conflating the two states owns that distinction; `SQLCloseCursor` collapses
 them by design.
 
@@ -366,7 +366,7 @@ Captured (unmatched) detail:
   explicit pending grows by two and no Phase 2 outcome changes.
 - If a close scenario stops matching the capture after the release lands, do not
   delete a matched field: add it to `PENDING_REPLAY` with the deviation reason
-  and record it in `docs/deferred.md`.
+  and record it in `docs/archive/deferred.md`.
 
 Per-scenario outcome:
 
@@ -405,7 +405,7 @@ Per-scenario outcome:
   `ScenarioContext.Origin` labels every `SQL_INVALID_HANDLE` as `dm`. The
   scenario is deliberately flex/portable per D1 and the `SQLFreeStmt`
   precedent, so it replays and pins the host's local invalidation check.
-- **The D19 wire-neutral close is superseded.** The open `docs/deferred.md`
+- **The D19 wire-neutral close is superseded.** The open `docs/archive/deferred.md`
   items "SQL_CLOSE and SQLCloseCursor do not release sidecar cursor state" and
   "The sidecar static snapshot is not released on cursor close" are resolved by
   the D17 `FreeCursorRequest` in this fixture commit. The host sends it only

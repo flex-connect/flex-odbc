@@ -17,17 +17,17 @@ requires symmetric tag equality and rejects a phase missing from either side.
 This is a **tooling** fixture, not an ODBC function capture. There is no SQL
 Server scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, and no
 `PENDING_REPLAY` work. Nothing under `tools/sqlserver-baseline/`,
-`test-data/expected/`, `docs/deferred.md`, `sdk/`, `proto/`, `test-harness/`,
+`test-data/expected/`, `docs/archive/deferred.md`, `sdk/`, `proto/`, `test-harness/`,
 or `samples/` changes. The tester artifacts for the measurement-integrity
 revision are this spec, `perf-mock.md`, and the P1/P2/P3 resolved lines in
-`docs/performance/agreed-findings.md`. No new baseline JSON is checked in; the
+`docs/audits/performance/agreed-findings.md`. No new baseline JSON is checked in; the
 coder raises `tools/perf/baselines/java-h2.json`'s `tolerance_percent` from
 50.0 to 200.0.
 
 **Revision (P10/P11/P14, performance findings).** This spec now also carries
 the `scripts/perf.ps1 -Profile` contract, the release-baseline contract, and
 the P11/P14 pinning tests. The fixture commit edits this file,
-`perf-mock.md`, and `docs/performance/agreed-findings.md` only; the coder's
+`perf-mock.md`, and `docs/audits/performance/agreed-findings.md` only; the coder's
 implementation commit edits `scripts/perf.ps1` and adds tests and the release
 baselines. P11 and P14 were already satisfied by PR #812 (commit e79a7873);
 only P10 needs implementation.
@@ -47,7 +47,7 @@ implementation commit edits `tools/perf/src/report.rs` only: the
 and `tag_matches`, and the unit tests named below. No ODBC reference fetch
 applies: the benchmark tag-matching rule is host tooling, the ODBC Programmer's
 Reference is silent on it, and there is no SQL Server scenario, capture,
-`REQUIRED_SCENARIOS` change, or `PENDING_REPLAY` work. No `docs/deferred.md`
+`REQUIRED_SCENARIOS` change, or `PENDING_REPLAY` work. No `docs/archive/deferred.md`
 entry: there is no capture/reference deviation.
 
 **Revision (perf-ci-stage2, DEF-2026-12-24-perf-ci-stage2-compare-enforce).**
@@ -63,7 +63,7 @@ are captured on the `windows-latest` runner by the `perf_release_capture`
 dispatch job in `perf-benchmark.yml` and committed through a reviewed PR. This
 revision edits this file, `perf-mock.md`, `perf-dm-nightly.md`,
 `java-sidecar-perf-target.md`, `perf-ci-per-push.md`,
-`docs/performance/agreed-findings.md`, `docs/adr/0016-performance-benchmarking.md`,
+`docs/audits/performance/agreed-findings.md`, `docs/adr/0016-performance-benchmarking.md`,
 `tools/perf/src/report.rs`, `tools/perf/src/machine.rs`,
 `tools/perf/tests/local_acceptance.rs`, `tools/perf/tests/release_baselines.rs`,
 the two workflows, and the release baselines.
@@ -80,7 +80,7 @@ remains absolute and matches `os_build`, `logical_cores`, `ram_bytes`, `rustc`,
 and the workload keys; the 200% default tolerance absorbs the CPU model
 difference. This revision edits this file, `perf-mock.md`, `perf-dm-nightly.md`,
 `java-sidecar-perf-target.md`, `perf-ci-per-push.md`,
-`docs/performance/agreed-findings.md`, `docs/adr/0016-performance-benchmarking.md`,
+`docs/audits/performance/agreed-findings.md`, `docs/adr/0016-performance-benchmarking.md`,
 `tools/perf/src/report.rs`, `tools/perf/src/machine.rs`, and
 `tools/perf/tests/local_acceptance.rs`.
 
@@ -99,7 +99,7 @@ other key symmetrically. An absolute comparison (an empty calibrator list,
 artifact digests and the 200% default tolerance absorbs the runner CPU model
 difference. The fixture commit edits this file, `perf-dm-nightly.md`,
 `perf-mock.md`, `java-sidecar-perf-target.md`, `perf-ci-per-push.md`,
-`docs/performance/agreed-findings.md`, and the DEF entry (`docs/deferred/`).
+`docs/audits/performance/agreed-findings.md`, and the DEF entry (`docs/archive/deferred/`).
 The coder's implementation commit edits `tools/perf/src/report.rs`,
 `tools/perf/src/machine.rs`, `tools/perf/tests/local_acceptance.rs`, and
 `tools/perf/tests/release_baselines.rs`: it folds the digests into
@@ -917,7 +917,7 @@ warm-up process run before the recorded run:
   regressions with `--enforce` (exit 0). The coder records the measured
   three-run spreads and the per-phase tolerances used in this spec's P1
   acceptance evidence or in the P1 resolved line in
-  `docs/performance/agreed-findings.md`.
+  `docs/audits/performance/agreed-findings.md`.
 
 ## `scripts/perf.ps1`
 
@@ -1209,7 +1209,7 @@ Acceptance matrix:
 - Classification: not applicable to tooling. Every test and every phase is a
   host-only tooling fixture (`replay: none`, `portability: host`). All run
   green in their own binary after implementation. No SQL Server capture, no
-  new baseline JSON, no deviation entry in `docs/deferred.md`. The only
+  new baseline JSON, no deviation entry in `docs/archive/deferred.md`. The only
   checked-in fixture edit is `tools/perf/baselines/java-h2.json`'s
   `tolerance_percent` (50.0 → 200.0); temp comparison baselines live under
   each test's `tempfile` directory, never `test-data/expected/`.

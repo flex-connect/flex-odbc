@@ -1,23 +1,23 @@
 # Read-material size cap (Phase 0, tooling)
 
 Plan task: `refactor-m9-read-material-cap`. Findings: accepted memory finding
-M9 (low) in `docs/memory/agreed-findings.md` ("`read_material` reads a
+M9 (low) in `docs/audits/memory/agreed-findings.md` ("`read_material` reads a
 token/PEM file whole with no size cap before the parser rejects an oversized
 one") and accepted security finding S13 (low) in
-`docs/security/agreed-findings.md` ("`read_material` reads the whole token,
+`docs/audits/security/agreed-findings.md` ("`read_material` reads the whole token,
 cert, or key file with no size cap").
 
 This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest is needed: this is a behavior-preserving
 refactor with no ODBC reference. There is no SQL Server scenario, no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline JSON, no
-`PENDING_REPLAY` work, and no `docs/deferred/open.md` change. Nothing under
+`PENDING_REPLAY` work, and no `docs/archive/deferred/open.md` change. Nothing under
 `tools/sqlserver-baseline/`, `test-data/expected/`, `sdk/` (by the tester),
 `proto/`, `samples/`, or `scripts/` changes from the tester. The tester changes
 only this spec and `test-harness/tests/read_material_cap.rs`; the coder
 implements the cap in `sdk/src/transport.rs`, adds unit tests there, and
-updates the M9 status in `docs/memory/agreed-findings.md` and the S13 status in
-`docs/security/agreed-findings.md` only.
+updates the M9 status in `docs/audits/memory/agreed-findings.md` and the S13 status in
+`docs/audits/security/agreed-findings.md` only.
 
 ## Scope
 
@@ -49,7 +49,7 @@ change):
    example a missing file).
 6. **Implementation surface.** `sdk/src/transport.rs` (implementation and
    unit tests), plus the M9 and S13 status updates in
-   `docs/memory/agreed-findings.md` and `docs/security/agreed-findings.md`. The
+   `docs/audits/memory/agreed-findings.md` and `docs/audits/security/agreed-findings.md`. The
    internal signature of `read_material` and any cap constants or helpers are
    not pinned; one file for implementation. No public API change is required,
    no new dependency, no wire/proto change, no ODBC behavior change.
@@ -62,7 +62,7 @@ Out of scope:
   the `IM001`/`IM002` classification.
 - No wire-protocol, sidecar, mock, baseline, capture, or conformance change.
 - No new dependency; no change to `Cargo.toml`/`Cargo.lock`.
-- No change to `docs/deferred/open.md` (no DEF entries).
+- No change to `docs/archive/deferred/open.md` (no DEF entries).
 - No `.claude/` writes.
 
 ## Target contract
@@ -156,7 +156,7 @@ cap constant names, or the `std::io::ErrorKind` of the oversized error.
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred/open.md`.
+  deviation entry in `docs/archive/deferred/open.md`.
 - Behavior regression is frozen by the existing transport/config tests and the
   full suite in the acceptance commands, which must stay green.
 

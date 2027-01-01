@@ -30,7 +30,7 @@ visibility list, not a skip: it is added empty and never suppresses a scenario.
   scenario count; coverage tests assert the replayable set, the acceptance run
   asserts the pass/pending/failed counts) and "Java-only deviations" (the
   `JAVA_PENDING` visibility list).
-- `docs/deferred.md` 2026-12-14 "Java query wave covers the extended fixture
+- `docs/archive/deferred.md` 2026-12-14 "Java query wave covers the extended fixture
   locally; the required CI bar stays pinned" (the pinned `case:` list this
   slice removes) and 2026-12-13 "Java epic" (the strict zero-skip scope).
 - Prior fixtures: `docs/test-specs/phase-0/harness-one-run.md` (the unified run,
@@ -55,7 +55,7 @@ Verbatim from ADR 0015 §1, the owner direction and the role table row:
 The expanded strict acceptance bar — every replayable function scenario plus
 the extended query fixture, its parameter cases, and lifecycle step 0 with zero
 skips, the H2 backend and default, and the `JAVA_PENDING` policy — is the
-follow-on Java epic's definition of done (recorded in `docs/deferred.md`).
+follow-on Java epic's definition of done (recorded in `docs/archive/deferred.md`).
 Until that epic lands, the required Java job keeps its current strict tiers and
 stays green; only enforcement of the expanded bar is deferred.
 ```
@@ -280,7 +280,7 @@ The CI `samples_java` job runs the same strict acceptance through
 - **No reference/capture conflict.** The digest owns the acceptance bar and the
   `JAVA_PENDING` policy; the flag spelling, message fragments, and script input
   names are tooling decisions pinned above. No capture is the oracle and no
-  `docs/deferred.md` deviation is required.
+  `docs/archive/deferred.md` deviation is required.
 - **The Java CSV evaluator gap is out of scope.** The 2026-12-14 deferred entry
   for the CSV `QueryEvaluator` is independent: the required job runs the H2
   backend (the shipped default, ADR 0015 §8), whose catalog serves all ten

@@ -3,7 +3,7 @@
 Plan task: `G7-23` (closes `W26`). Workflow/scripts-only task. There is no
 ODBC entrypoint, no SQL Server capture, no `ScenarioDefinition`, no
 `REQUIRED_SCENARIOS` change, no baseline JSON, no `PENDING_REPLAY`, and no
-`docs/deferred/open.md` change. No ODBC reference URL or Reference digest is
+`docs/archive/deferred/open.md` change. No ODBC reference URL or Reference digest is
 needed.
 
 Tester owns this spec and the red test harness in
@@ -11,24 +11,24 @@ Tester owns this spec and the red test harness in
 the split-function-coverage mapping). The coder implements the functions in
 `scripts/queue-runner/delivery.ps1`, adds `scripts/queue-runner/` to
 `.github/CODEOWNERS`, and records the operator-applied branch-protection
-requirement in `docs/ai-assisted-development.md`. The architect closes the
+requirement in `docs/developer/ai-assisted-development.md`. The architect closes the
 tracking items (`docs/tracking/items/2026-12/W26.md`,
 `docs/tracking/items/2026-12/G7-23.md`) and updates
-`docs/workflow/agreed-findings.md`. The tester does not edit
-`docs/workflow/agreed-findings.md`, `docs/tracking/items/`, or `.claude/`.
+`docs/audits/workflow/agreed-findings.md`. The tester does not edit
+`docs/audits/workflow/agreed-findings.md`, `docs/tracking/items/`, or `.claude/`.
 
 ## Reference
 
-- `docs/workflow/agreed-findings.md` G7-23 (lines 1149-1161): no server-side
+- `docs/audits/workflow/agreed-findings.md` G7-23 (lines 1149-1161): no server-side
   protection for the agent rulebook and CI; fix shape includes
   `.github/CODEOWNERS`, requiring code-owner review on `main`, and the runner
   merge guard.
-- `docs/workflow/agreed-findings.md` W26 (lines 635-647): `scripts/queue-*.ps1`
+- `docs/audits/workflow/agreed-findings.md` W26 (lines 635-647): `scripts/queue-*.ps1`
   does not cover `scripts/queue-runner/*.ps1`.
-- `docs/queue-lanes.md` lines 1658-1663: the runner auto-merges everything else
+- `docs/developer/queue-lanes.md` lines 1658-1663: the runner auto-merges everything else
   (queued tasks not touching CODEOWNERS paths); a PR that touches a CODEOWNERS
   path waits for a human merge.
-- `docs/ai-assisted-development.md` §8 (lines 602-635): `main` protection,
+- `docs/developer/ai-assisted-development.md` §8 (lines 602-635): `main` protection,
   CODEOWNERS surfaces, the operator enables **Require review from Code Owners**
   on `main`, and the merge condition.
 - Pattern precedent: `docs/test-specs/phase-0/w11-w25-second-family-reviewer-docs.md`.
@@ -48,7 +48,7 @@ effort: M
 rationale: CODEOWNERS `scripts/queue-*.ps1` does not cover `scripts/queue-runner/*.ps1`
 evidence: `.github/CODEOWNERS`
 action: add `scripts/queue-runner/ @xsgao-github` to `.github/CODEOWNERS`.
-source: docs/workflow/agreed-findings.md
+source: docs/audits/workflow/agreed-findings.md
 plan: PT-20
 updated: 2026-12-27
 ```
@@ -74,7 +74,7 @@ In scope:
 - `scripts/queue-runner/selftest.ps1`: the red cases and the
   split-function-coverage mapping.
 - `.github/CODEOWNERS`: the `scripts/queue-runner/ @xsgao-github` entry.
-- `docs/ai-assisted-development.md`: operator-applied branch-protection
+- `docs/developer/ai-assisted-development.md`: operator-applied branch-protection
   wording and the `scripts/queue-runner/` surface.
 - Tracking items (architect): close W26 and record the operator-applied
   branch-protection requirement in G7-23.
@@ -189,12 +189,12 @@ Delivery behavior (`Invoke-Delivery` in `scripts/queue-runner/delivery.ps1`):
 - The parsed live patterns match `scripts/queue-runner/delivery.ps1` and every
   current `scripts/queue-runner/*.ps1` file.
 - The existing `scripts/queue-*.ps1` glob still matches
-  `scripts/queue-runner.ps1`; a docs path such as `docs/queue-lanes.md` is not
+  `scripts/queue-runner.ps1`; a docs path such as `docs/developer/queue-lanes.md` is not
   matched.
 
 ### 4. Operator-applied branch-protection requirement
 
-- `docs/ai-assisted-development.md` §8 (`## 8. Safety rails` through the next
+- `docs/developer/ai-assisted-development.md` §8 (`## 8. Safety rails` through the next
   `## ` heading):
   - lists `scripts/queue-runner/` among the CODEOWNERS surfaces;
   - names the **Require review from Code Owners** branch-protection rule on
@@ -207,7 +207,7 @@ Delivery behavior (`Invoke-Delivery` in `scripts/queue-runner/delivery.ps1`):
   `status_text` starting with `resolved` and naming `operator-applied` plus
   the branch-protection requirement (`Require review from Code Owners` or
   `branch protection`).
-- `docs/workflow/agreed-findings.md` G7-23 and W26 (architect): recorded as
+- `docs/audits/workflow/agreed-findings.md` G7-23 and W26 (architect): recorded as
   fixed/closed; not asserted by the selftest.
 
 ## Tests
@@ -238,7 +238,7 @@ preferred.
 - `w26-codeowners-runner-paths`: the live `.github/CODEOWNERS` has
   `scripts/queue-runner/`, matches `scripts/queue-runner/delivery.ps1` and
   every current `scripts/queue-runner/*.ps1`; `scripts/queue-runner.ps1`
-  matches; `docs/queue-lanes.md` does not.
+  matches; `docs/developer/queue-lanes.md` does not.
 - `codeowners-branch-protection-operator-applied`: the guide §8 records
   `scripts/queue-runner/`, **Require review from Code Owners**, and
   `operator-applied`; W26 is resolved; G7-23 is resolved with a `status_text`
@@ -250,7 +250,7 @@ preferred.
   records the `codeowners-merge-refused` progress event with the reason, and
   the fake `gh` records no `pr merge` call.
 - `codeowners-merge-guard-delivery-allowed`: `Invoke-Delivery` on a
-  non-matching diff (`docs/queue-lanes.md`) reaches `gh pr merge` (recorded by
+  non-matching diff (`docs/developer/queue-lanes.md`) reaches `gh pr merge` (recorded by
   the fake `gh`), marks the task `done` at stage `merged`.
 - `codeowners-merge-guard-delivery-origin-failclosed`: with `origin/main`
   missing `.github/CODEOWNERS`, or an empty file, `Invoke-Delivery` fails
@@ -308,7 +308,7 @@ the architect closes the tracking items.
 
 ## Conflicts / pending
 
-- The tracking items and `docs/workflow/agreed-findings.md` are architect-owned;
+- The tracking items and `docs/audits/workflow/agreed-findings.md` are architect-owned;
   the tester does not edit them. `codeowners-branch-protection-operator-applied`
   stays red until the architect closes W26 and G7-23 and the coder updates the
   guide.

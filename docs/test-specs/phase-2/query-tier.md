@@ -382,13 +382,13 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll --quer
 > `OdbcBackend` stack and the `--odbc` flag were removed. The C# sample is now
 > a CSV starter that answers one `customer_types` query and `HYC00` elsewhere.
 > This section remains the historical contract for the deleted backend, and the
-> `docs/deferred.md` “`--odbc` does not materialize batch result sets” gap is
+> `docs/archive/deferred.md` “`--odbc` does not materialize batch result sets” gap is
 > closed with it.
 
 `OdbcBackend` runs against a real DSN and is selected with `--odbc`. It keeps
 buffered cursor state keyed by `(connection_id, statement_id)` so a result set
 larger than one host page loses no row and stops at the true end. The sample
-contract is the sidecar rule in `docs/sidecar-guide.md` §7: the backend must
+contract is the sidecar rule in `docs/developer/sidecar-guide.md` §7: the backend must
 return at most `max_rows` rows and must set `has_more` exactly (it may return
 fewer before the end, but not more). The SQLFetch digest above is the ODBC
 frame for advancing the cursor; the sample `Fetch` is the page pull behind it.
@@ -425,7 +425,7 @@ Cursor state and page size:
 - The reader is disposed when a page reports `has_more = false` (exhaustion),
   when a new execution replaces it, and when state is released. Disposal is
   idempotent, and no reader or buffered row survives a release.
-- This contract supersedes the `docs/deferred.md` entry “2026-12-01 — C#
+- This contract supersedes the `docs/archive/deferred.md` entry “2026-12-01 — C#
   OdbcBackend consumes a lookahead row to set has_more”; that entry is
   resolved.
 
@@ -470,10 +470,10 @@ over 6–7 rows), and `--odbc` needs a real DSN, so the tier does not drive
 
 `OdbcBackend` reports the executed reader's real column metadata and typed
 cells, replacing the placeholder `VARCHAR(0)`/`nullable = true` descriptors and
-text-only values (`docs/deferred.md` "2026-12-01 — C# OdbcBackend ExecDirect
+text-only values (`docs/archive/deferred.md` "2026-12-01 — C# OdbcBackend ExecDirect
 uses placeholder column metadata"). There is no wire or proto change: the typed
 `Value` variants and the type-family rule already exist
-(`docs/sidecar-guide.md` §7). The change is the reader schema mapping in the
+(`docs/developer/sidecar-guide.md` §7). The change is the reader schema mapping in the
 sample.
 
 ### Metadata per column
@@ -593,10 +593,10 @@ The xunit suite is `OdbcBackend`'s coverage: CI runs it in `build-test`
 Resolved by this work (mark the existing entry `resolved` in the implementing
 PR):
 
-- `docs/deferred.md` “2026-12-01 — Query tier and CSV backend are the next
+- `docs/archive/deferred.md` “2026-12-01 — Query tier and CSV backend are the next
   Phase 2 work — resolved”: the query tier drives `query_cases()`/`compare_rows`
   against the samples, and the samples read the fixture CSVs.
-- `docs/deferred.md` “2026-12-01 — C# OdbcBackend ExecDirect uses placeholder
+- `docs/archive/deferred.md` “2026-12-01 — C# OdbcBackend ExecDirect uses placeholder
   column metadata — resolved”: task 2-csharp-odbc-backend-metadata maps the
   reader schema and typed cells per “OdbcBackend metadata contract (`--odbc`)”
   above. The `--odbc` backend was later removed by the phase-0 C# starter

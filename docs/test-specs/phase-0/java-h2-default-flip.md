@@ -16,7 +16,7 @@ an ODBC entrypoint, and no SQLSTATE surface or wire message changes. ADR 0015
 rest, and the CSV seam is the parity oracle. Nothing under `tools/sqlserver-baseline/`,
 `test-data/expected/`, `sdk/`, `proto/`, or `test-harness/` changes; no
 `ScenarioDefinition`, `REQUIRED_SCENARIOS`, `PENDING_REPLAY`, or
-`docs/deferred.md` entry is added.
+`docs/archive/deferred.md` entry is added.
 
 ## Reference
 
@@ -31,7 +31,7 @@ rest, and the CSV seam is the parity oracle. Nothing under `tools/sqlserver-base
   (the `java-h2-default-flip` phase row).
 - Prior fixtures: `docs/test-specs/phase-0/java-csv-backend-seam.md`,
   `java-h2-query-path.md`, and `java-h2-procedures-escapes.md`.
-- Scheduling: `docs/deferred.md`, "2026-12-14 — Java seam does not yet carry
+- Scheduling: `docs/archive/deferred.md`, "2026-12-14 — Java seam does not yet carry
   wire control operations" and "2026-12-13 — Java epic — scheduled".
 
 ## Reference digest
@@ -72,7 +72,7 @@ Verbatim from ADR 0015 §8, the Java H2 dispatch bullet:
 
 ```text
 - **Java H2 dispatch.** The H2 backend and the default flip are the follow-on
-  Java epic's work, recorded in `docs/deferred.md`. The epic's acceptance run
+  Java epic's work, recorded in `docs/archive/deferred.md`. The epic's acceptance run
   covers every replayable function scenario plus the query fixture, its
   parameter cases, and lifecycle step 0 with zero skips, and H2 executes the
   host-normalized ANSI text as §2 describes. Until the epic lands, the Java
@@ -326,7 +326,7 @@ commands pass.
   scenarios is **n/a** (not `flex`, not `portable`, not `dm`, not `server`);
   nothing enters the golden replay set or `PENDING_REPLAY`.
 - `REQUIRED_SCENARIOS` entries added or removed: none.
-- `PENDING_REPLAY` entries added or removed: none; no `docs/deferred.md` entry
+- `PENDING_REPLAY` entries added or removed: none; no `docs/archive/deferred.md` entry
   is written by this fixture.
 - Per-scenario outcome: before implementation, `test-compile` fails only on the
   missing symbols above, so all 14 are red; after implementation, all 14 run

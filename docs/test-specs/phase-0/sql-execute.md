@@ -290,7 +290,7 @@ Expected mock result after the coder PR: **172 passed, 4 pending, 0 failed**
 `execute_after_exec_direct_then_prepare`, `execute_with_open_cursor_fetched`,
 and `execute_null_handle` remain reference-only. If a scenario is red against
 the mock, add it to `PENDING_REPLAY` with the deviation reason and record the
-deviation in `docs/deferred.md`; do not delete a `match` field to make it pass.
+deviation in `docs/archive/deferred.md`; do not delete a `match` field to make it pass.
 
 The close-cursor metadata scenarios are the contract for restoring the
 prepared IRD; `row_count_after_execute_non_query` depends on the open row-count
@@ -318,7 +318,7 @@ decision below.
   capture — a successful prepared non-query `SQLExecute` reports 0, and a
   successful direct non-query stays -1. The host sets 0 when `SQLExecute`
   succeeds with no page; the `SQLExecDirect` rule is unchanged. The fixture
-  pins the captured 0 as flex/portable; `docs/deferred.md` records the
+  pins the captured 0 as flex/portable; `docs/archive/deferred.md` records the
   resolution. Do not change the capture.
 - **`execute_empty_string_prepared` does not surface a deferred server
   error.** The plan expected one; both prepare and execute return
@@ -334,7 +334,7 @@ decision below.
   stale handle is `SQL_INVALID_HANDLE`.
 - **Close-cursor IRD resolution.** `num_result_cols_after_execute_close`,
   `describe_col_after_execute_close`, and `col_attribute_after_execute_close`
-  resolve the `docs/deferred.md` "Closing an executed prepared statement's
+  resolve the `docs/archive/deferred.md` "Closing an executed prepared statement's
   cursor must restore the prepared IRD" item: closing the executed cursor
   returns the statement to the prepared state and the prepared IRD is
   available. The host must restore the prepared IRD on close rather than leave

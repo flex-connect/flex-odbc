@@ -387,7 +387,7 @@ Rules, in order:
   reference's cross-row ordering and a fetch-scoped record cap are implemented
   by task `per-row-diagnostic-ordering-beyond-01s01`:
   `DEF-2026-12-07-per-row-diagnostic-ordering-beyond-01s01` is **resolved** in
-  `docs/deferred/archive/2026-12.md` and removed from `docs/deferred/open.md`.
+  `docs/archive/deferred/archive/2026-12.md` and removed from `docs/archive/deferred/open.md`.
   Fetch per-row records carry the 1-based rowset element in
   `SQL_DIAG_ROW_NUMBER` (including `01S01`; `SQL_DIAG_COLUMN_NUMBER` stays -1,
   deferred), and the fetch path raises its sink cap after the last diagnostics
@@ -924,13 +924,13 @@ No DM change is required. The message prefix is visible through `odbc32.dll`
 
 ## Docs updates (coder)
 
-- `docs/compliance/agreed-findings.md`: update C4-8, C4-10, C4-11, C4-12, and
+- `docs/audits/compliance/agreed-findings.md`: update C4-8, C4-10, C4-11, C4-12, and
   C4-14 to resolved by `phase-10-part-6-diagnostics` with this spec and the
   named tests (C4-14 records B1 already satisfied by #817 and verified here;
   C4-11 records `cancel.rs` unchanged by ADR 0002 and `SQLSetEnvAttr` kept at
   `08S01`). Update the task ledger lines around `10-wire-evolution` (D2, D4,
   D5, D6) to note the Part 6 completion and D3 landed separately.
-- `docs/deferred/archive/2026-12.md`: update
+- `docs/archive/deferred/archive/2026-12.md`: update
   `DEF-2026-12-16-phase-10-part-6-diagnostic-completeness` to record that D3
   landed in `sql-get-diag-field-record-fields` and D2/D4/D5/D6 are now
   resolved by this spec (B1 already resolved by `10-statement-text-cap`/#817);
@@ -938,7 +938,7 @@ No DM change is required. The message prefix is visible through `odbc32.dll`
   by task `per-row-diagnostic-ordering-beyond-01s01` (cross-row row-number
   ordering, fetch row numbers, configurable fetch cap; see the phase-9 spec
   section above).
-- `docs/deferred/open.md`: no Part 6 completeness entry is open;
+- `docs/archive/deferred/open.md`: no Part 6 completeness entry is open;
   `DEF-2026-12-07-per-row-diagnostic-ordering-beyond-01s01` was removed when
   task `per-row-diagnostic-ordering-beyond-01s01` resolved it.
 - `docs/developer/conformance-matrix.md`: update rows 111-114
@@ -957,9 +957,9 @@ No DM change is required. The message prefix is visible through `odbc32.dll`
   `docs/test-specs/phase-5/sql-get-diag-field-w.md` (where they restate the
   message text or truncation rules): add a short note pointing at this spec
   for the D6 prefix and whole-character ANSI truncation, and D2 sanitization.
-- `docs/agent-changes/phase-10-part-6-diagnostics-rules.md` (new operator
+- `docs/archive/agent-changes/phase-10-part-6-diagnostics-rules.md` (new operator
   draft; the lane cannot write `.claude/`): follow
-  `docs/agent-changes/sql-get-diag-field-record-fields-rule.md`. Two targets:
+  `docs/archive/agent-changes/sql-get-diag-field-record-fields-rule.md`. Two targets:
   1. `.claude/rules/odbc-behavior.md`, the diagnostics bullet (last bullet).
      Replace it so it states: SQLSTATE is sanitized to five `[0-9A-Z]` bytes
      with the class matching severity (`HY000`/`01000` fallback, raw value

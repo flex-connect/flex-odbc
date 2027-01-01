@@ -1,7 +1,7 @@
 # Statement fetch domain out of FFI (Phase 0, tooling)
 
 Plan task: `refactor-dp8-stmt-fetch` (DP8 fetch family). Finding: accepted design
-finding DP8 (medium) in `docs/design-patterns/agreed-findings.md` (`:293-322`;
+finding DP8 (medium) in `docs/audits/design-patterns/agreed-findings.md` (`:293-322`;
 Accepted summary row `:49`; Grok-only findings row `:631`), tracked in
 `docs/tracking/items/2026-12/DP8.md`.
 
@@ -10,11 +10,11 @@ reference URL and no Reference digest is needed: this is a behavior-preserving
 module-boundary refactor with no ODBC behavior, SQLSTATE, or wire-protocol
 change. There is no SQL Server scenario, no `ScenarioDefinition`, no
 `REQUIRED_SCENARIOS` change, no baseline JSON, no `PENDING_REPLAY` work, and no
-`docs/deferred/open.md` change. Nothing under `tools/sqlserver-baseline/`,
+`docs/archive/deferred/open.md` change. Nothing under `tools/sqlserver-baseline/`,
 `test-data/expected/`, `proto/`, `samples/`, `scripts/`, or `.claude/` changes.
 The tester changes only this spec and
 `test-harness/tests/stmt_fetch_domain.rs`; the coder implements the refactor
-and updates the DP8 status in `docs/design-patterns/agreed-findings.md`; the
+and updates the DP8 status in `docs/audits/design-patterns/agreed-findings.md`; the
 architect closes `docs/tracking/items/2026-12/DP8.md` and regenerates
 `docs/tracking/items.csv`.
 
@@ -52,7 +52,7 @@ architect closes `docs/tracking/items/2026-12/DP8.md` and regenerates
   (`:24`) and `FakeSidecarConnector` (`:245`); `sdk/src/sidecar.rs:3749-3750`
   declares `pub(crate) mod test_support`, and `sdk/src/sidecar_seam_tests.rs`
   (444 lines) is declared at `sdk/src/sidecar.rs:3753-3754`.
-- DP8 status is `open` at `docs/design-patterns/agreed-findings.md:317`
+- DP8 status is `open` at `docs/audits/design-patterns/agreed-findings.md:317`
   (`- **Status.** open.`) and in the Grok-only findings table row at `:631`.
 
 ## Scope
@@ -94,7 +94,7 @@ ODBC behavior change):
    golden tests stay green. No wire, proto, SQLSTATE, diagnostic text, or
    dependency change.
 7. **Docs.** The coder updates the DP8 status in
-   `docs/design-patterns/agreed-findings.md` only: the `- **Status.**` line in
+   `docs/audits/design-patterns/agreed-findings.md` only: the `- **Status.**` line in
    `### DP8` (`:317`) must no longer start with `open` and must mention
    fixed/partly fixed, and the Grok-only findings table row (`:631`) must no
    longer say `open`. The architect closes the tracking item and regenerates
@@ -111,7 +111,7 @@ Out of scope:
   test-data, conformance, or sample change.
 - No new dependency and no `Cargo.toml`/`Cargo.lock` change.
 - No `tools/sqlserver-baseline/`, `test-data/expected/`, `proto/`, `samples/`,
-  `scripts/`, `docs/deferred/open.md`, `.claude/`, or `docs/tracking/` edit by
+  `scripts/`, `docs/archive/deferred/open.md`, `.claude/`, or `docs/tracking/` edit by
   the tester or coder.
 - No pin on the typed-input struct name, internal helper names, exact fetch
   test names, or the `SqlOk` representation of multi-record errors (for example
@@ -220,7 +220,7 @@ structural fixture tests above are unchanged.
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred/open.md`.
+  deviation entry in `docs/archive/deferred/open.md`.
 - Behavior regression is frozen by the existing unit, ABI, SDK conformance, and
   golden suites in the acceptance commands, which must stay green.
 

@@ -2,19 +2,19 @@
 
 Plan task: `refactor-t4-trace-writer-io` (tracking item
 `docs/tracking/items/2026-12/T4.md`). Finding: accepted concurrency finding T4
-(low) in `docs/concurrency/agreed-findings.md` (`:146-162`,
+(low) in `docs/audits/concurrency/agreed-findings.md` (`:146-162`,
 "`trace::WRITER_MUTEX` held across file I/O").
 
 This is a **host/tooling** fixture, not an ODBC function capture. There is no
 ODBC reference URL and no Reference digest is needed: this is a
 behavior-preserving refactor with no ODBC reference. There is no SQL Server
 scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline
-JSON, no `PENDING_REPLAY` work, and no `docs/deferred/open.md` change. Nothing
+JSON, no `PENDING_REPLAY` work, and no `docs/archive/deferred/open.md` change. Nothing
 under `tools/sqlserver-baseline/`, `test-data/expected/`, `proto/`, `samples/`,
-`scripts/`, or `docs/deferred/open.md` changes. The tester changes only this
+`scripts/`, or `docs/archive/deferred/open.md` changes. The tester changes only this
 spec and `test-harness/tests/trace_writer_io.rs`; the coder implements the fix
 and unit tests in `sdk/src/trace.rs` and updates the T4 status in
-`docs/concurrency/agreed-findings.md` only.
+`docs/audits/concurrency/agreed-findings.md` only.
 
 ## Scope
 
@@ -36,7 +36,7 @@ change):
    (`sdk/abi-tests/tests/call_trace.rs`) and the in-crate trace-reading test
    helpers (`sdk/src/odbc/ffi/trace.rs`, `sdk/src/odbc/handles/env.rs`). Apart
    from this fixture/spec and the T4 status line in
-   `docs/concurrency/agreed-findings.md`. No new dependency and no public API
+   `docs/audits/concurrency/agreed-findings.md`. No new dependency and no public API
    change is required.
 
 Out of scope:
@@ -62,7 +62,7 @@ Out of scope:
   existing `test-trust-roots` feature and is listed in `TEST_SEAM_EXPORTS`; a
   release DLL must not export it.
 - No wire-protocol, server, mock, sample, export-list, or conformance change.
-- No change to `docs/deferred/open.md` (no DEF entries).
+- No change to `docs/archive/deferred/open.md` (no DEF entries).
 - No `.claude/` writes and no `Cargo.toml`/`Cargo.lock` change.
 
 ## Target contract
@@ -249,7 +249,7 @@ remains present.
 - Classification: not applicable to ODBC capture. Every test is a host-only
   tooling fixture (`replay: none`, `portability: host`). All run green in their
   own binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred/open.md`.
+  deviation entry in `docs/archive/deferred/open.md`.
 - Behavior regression is frozen by `trace::tests` and the full suite in the
   acceptance commands, which must stay green.
 

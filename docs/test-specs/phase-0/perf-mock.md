@@ -30,13 +30,13 @@ Server scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no
 new baseline JSON, no `PENDING_REPLAY` work, and no change under
 `tools/sqlserver-baseline/`, `test-data/expected/`, `sdk/`, `proto/`,
 `samples/`, or the conformance mock (`test-harness/`). The original
-`0-perf-mock` fixture changed no `docs/deferred.md`; the `perf-mock-phases`
+`0-perf-mock` fixture changed no `docs/archive/deferred.md`; the `perf-mock-phases`
 revision adds one deferred item for the DM baseline refresh. The tester
 artifacts for the measurement-integrity revision are this spec,
 `perf-local.md`, and the P1/P2/P3 resolved lines in
-`docs/performance/agreed-findings.md`; the `perf-mock-phases` tester artifacts
+`docs/audits/performance/agreed-findings.md`; the `perf-mock-phases` tester artifacts
 are this spec, `perf-local.md`, `perf-dm-nightly.md`, the P7/P8/P9/P12
-resolved lines in `docs/performance/agreed-findings.md`, and the deferred
+resolved lines in `docs/audits/performance/agreed-findings.md`, and the deferred
 item. The coder implements the spec; this spec does not implement it.
 
 ## Scope
@@ -84,7 +84,7 @@ crate still builds it; the shared report/tag/comparison rules live in
   report comparison key, the artifact identity keys, and the comparison and
   test requirements below.
 - The settled contract for task `perf-mock-phases`: performance findings P7,
-  P8, P9, and P12 in `docs/performance/agreed-findings.md` (the 28-phase order,
+  P8, P9, and P12 in `docs/audits/performance/agreed-findings.md` (the 28-phase order,
   the scan `page100` measurement and arithmetic, the steady-state small
   phases, the block-cursor phases, the remaining P9 families, and the deferred
   DM baseline refresh).
@@ -100,7 +100,7 @@ crate still builds it; the shared report/tag/comparison rules live in
 - `docs/adr/0002` (per-environment single data round trip and bounded IPC) and
   `docs/adr/0004` (parameter conversion and binding): the serialization and
   parameter rules the new phases exercise.
-- `docs/conversion-matrix.md`: the SQL/C conversion targets used by the
+- `docs/developer/conversion-matrix.md`: the SQL/C conversion targets used by the
   200-column row and the steady/block phases.
 - `docs/test-specs/phase-0/perf-local.md`: the crate, CLI, report schema,
   machine tag, comparison, percentile, and report-only conventions this task
@@ -1836,9 +1836,9 @@ Acceptance matrix:
 ## Replay plan
 
 - No `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no new baseline JSON,
-  no `PENDING_REPLAY` entry, and no `docs/deferred.md` change: there is no
+  no `PENDING_REPLAY` entry, and no `docs/archive/deferred.md` change: there is no
   captured ODBC behavior in this task. `perf-mock-phases` adds one deferred
-  item to `docs/deferred/open.md` and `docs/deferred/archive/2026-12.md`
+  item to `docs/archive/deferred/open.md` and `docs/archive/deferred/archive/2026-12.md`
   (`DEF-2026-12-24-perf-mock-dm-baseline-stale`, the DM baseline refresh).
 - Classification: every phase and every test is a host-only tooling fixture
   (`replay: none`, `portability: host`). All run green in their own binary
@@ -1897,7 +1897,7 @@ Per-scenario outcome:
   must reject a DLL without the seam with a clear `test trust seam absent`
   error. `DllTrustRootsGuard::install_for` already produces that message; the
   perf crate calls it before any phase and exits 1 on failure. Do not edit
-  `docs/deferred.md`. With the measurement-integrity warm-up process run, the
+  `docs/archive/deferred.md`. With the measurement-integrity warm-up process run, the
   warm-up child fails first with this error and the parent propagates the
   child's stderr (same exit 1, no report).
 - **SDK fact: `supports_cancel` cannot be advertised false.** The brief asks
@@ -2062,13 +2062,13 @@ no baseline JSON, no `PENDING_REPLAY` change, and no change under
 `tools/sqlserver-baseline/` or `test-data/expected/`. It adds no ODBC
 entrypoint, return code, or SQLSTATE, so it has no reference digest and the
 coder fetches no reference page. The governing documents are
-`docs/performance/agreed-findings.md` (P13),
+`docs/audits/performance/agreed-findings.md` (P13),
 `.claude/rules/odbc-behavior.md` (`SQLFetch`/block/`SQLSetPos`/bookmarks), and
 this file (the mock phases and release baseline).
 
 ### Finding, verified against the current tree
 
-The P13 record (`docs/performance/agreed-findings.md:658-688`) was measured at
+The P13 record (`docs/audits/performance/agreed-findings.md:658-688`) was measured at
 commit `58d3b436`. Its row-clone evidence is stale: `Cursor::advance`
 (`sdk/src/odbc/result_set.rs:705`) already takes the page row with
 `std::mem::take`, `next_rowset` (`:848`) moves `self.current.take()`,
@@ -2203,7 +2203,7 @@ bound is missed, report and do not loosen the bound.
 
 ### Docs and one-PR scope
 
-- `docs/performance/agreed-findings.md`: update the P13 status line/record with
+- `docs/audits/performance/agreed-findings.md`: update the P13 status line/record with
   the resolved paragraph (measured three-run p95/p50 values, baseline 4,800 /
   2,100 ns at `0ec007dc` and P10 original 3,200 ns at `11fe615e`, implementation
   commit, machine tag, verified code evidence, and the new unit test), and
@@ -2217,12 +2217,12 @@ bound is missed, report and do not loosen the bound.
   `sdk/src/odbc/ffi/statement/mod.rs`.
 - No `tools/perf` change, no baseline hand-edit, no `test-data/expected/`
   change, no `sdk/abi-tests` change, no `.claude/` change, and no
-  `docs/deferred.md` / `docs/deferred/open.md` change.
+  `docs/archive/deferred.md` / `docs/archive/deferred/open.md` change.
 
 ### Replay plan
 
 - No `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no baseline JSON, no
-  `PENDING_REPLAY` change, no `docs/deferred.md` change: there is no captured
+  `PENDING_REPLAY` change, no `docs/archive/deferred.md` change: there is no captured
   ODBC behavior in this task and `replay`/`portability` classification does not
   apply.
 - Classification: the new unit test and every affected test are host-only
@@ -2239,7 +2239,7 @@ function capture: there is no SQL Server scenario, no `ScenarioDefinition`, no
 no change under `tools/sqlserver-baseline/` or `test-data/expected/`. It adds
 no ODBC entrypoint, return code, or SQLSTATE, so it has no reference digest and
 the coder fetches no reference page. The governing documents are
-`docs/performance/agreed-findings.md` (G2-3),
+`docs/audits/performance/agreed-findings.md` (G2-3),
 `docs/test-specs/phase-10/read-path-cost.md` Part 1, and this section.
 
 ### Finding, verified against the current tree
@@ -2343,7 +2343,7 @@ not loosen or add a bound, and do not gate the merge on the numbers.
   commit stays docs-only).
 - `sdk/src/odbc/ffi/statement/mod.rs`: the new unit test only. No production
   code change expected.
-- `docs/performance/agreed-findings.md`: the coder updates the G2-3 status and
+- `docs/audits/performance/agreed-findings.md`: the coder updates the G2-3 status and
   record (verified current-tree evidence, the new unit test, the two reported
   p50 values, and the note that ADR 0024 replaced `get_stmt_and_dbc` with
   `StmtCtx::resolve`).
@@ -2352,12 +2352,12 @@ not loosen or add a bound, and do not gate the merge on the numbers.
 - No `docs/test-specs/phase-10/read-path-cost.md` change, no `tools/perf`
   change, no baseline hand-edit, no `test-data/expected/` change, no
   `tools/sqlserver-baseline/` change, no `sdk/abi-tests` change, no `.claude/`
-  change, and no `docs/deferred.md` / `docs/deferred/open.md` change.
+  change, and no `docs/archive/deferred.md` / `docs/archive/deferred/open.md` change.
 
 ### Replay plan
 
 - No `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no baseline JSON, no
-  `PENDING_REPLAY` change, no `docs/deferred.md` change: there is no captured
+  `PENDING_REPLAY` change, no `docs/archive/deferred.md` change: there is no captured
   ODBC behavior in this task and scenario `replay`/`portability` classification
   does not apply.
 - Classification: the new unit test and every affected test are host-only

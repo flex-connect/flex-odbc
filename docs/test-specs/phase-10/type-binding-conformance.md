@@ -1,7 +1,7 @@
 # Type binding conformance (phase-10)
 
 Five host-owned conformance fixes in one change set, from
-`docs/compliance/agreed-findings.md` C4-17 (B4), C4-18 (F1), C4-19 (F2),
+`docs/audits/compliance/agreed-findings.md` C4-17 (B4), C4-18 (F1), C4-19 (F2),
 C4-22 (F5), and C4-23 (F6):
 
 1. **F1 (Critical)** — accept `SQL_C_LONG` (4), `SQL_C_SHORT` (5), and

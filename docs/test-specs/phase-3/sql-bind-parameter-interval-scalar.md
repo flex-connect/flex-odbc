@@ -847,7 +847,7 @@ exist for an interval target (see the descriptor section).
   is 26, the same numeric identifier as the `SQL_DESC_ROWS_PROCESSED_PTR`
   header. The host treats 26 as that header everywhere
   (`sdk/src/odbc/mod.rs:276`), and the 2026-12-06 SQLSetDescField entry in
-  `docs/deferred.md` leaves the record field unimplemented. The follow-up must
+  `docs/archive/deferred.md` leaves the record field unimplemented. The follow-up must
   resolve 26 kind-aware — record 0 keeps the header meaning and a parameter
   record (>= 1) returns the interval leading precision — for the IPD read-back
   case above. This is a recorded implementation constraint, not an open
@@ -1153,4 +1153,4 @@ C to SQL: Numeric table is `07006`.
 - **Identifier-26 collision.** `SQL_DESC_DATETIME_INTERVAL_PRECISION` shares 26
   with `SQL_DESC_ROWS_PROCESSED_PTR`; the follow-up must resolve it kind-aware
   for the IPD read-back (see the descriptor section and the 2026-12-06
-  SQLSetDescField entry in `docs/deferred.md`).
+  SQLSetDescField entry in `docs/archive/deferred.md`).

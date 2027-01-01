@@ -894,7 +894,7 @@ change. No new helper is expected.
   `get_diag_field_w_through_the_dll`.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.
-- `docs/conformance-matrix.md`: title "the 43 exports" -> "the 44 exports"
+- `docs/developer/conformance-matrix.md`: title "the 43 exports" -> "the 44 exports"
   (line 1); add a `SQLGetDiagFieldW` row after `SQLGetDiagField` (line 60) with
   UTF-16LE `SQLSTATE`/`MESSAGE_TEXT`, **byte-counted even** `BufferLength` and
   byte `StringLengthPtr` (10 for `SQLSTATE`, 2 x units for a message), header
@@ -916,7 +916,7 @@ change. No new helper is expected.
   unchanged.
 - `DEVELOPMENT.md`: "the 43 exports" -> 44 (line 175); the ABI test row
   `26` -> `27` (line 144).
-- `docs/roadmap.md`: Phase 5 ledger line (line 713) — add `SQLGetDiagFieldW` to
+- `docs/archive/roadmap.md`: Phase 5 ledger line (line 713) — add `SQLGetDiagFieldW` to
   the landed wide list; keep "the remaining wide entrypoints remain".
 - `sdk/src/odbc/ffi/mod.rs`: add `SQLGetDiagFieldW` to the `diagnostics`
   re-export (line 30).

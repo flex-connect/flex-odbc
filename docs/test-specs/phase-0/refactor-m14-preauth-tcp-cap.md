@@ -1,21 +1,21 @@
 # Server pre-auth TCP connection cap (Phase 0, tooling)
 
 Plan task: `refactor-m14-preauth-tcp-cap`. Finding: accepted memory finding
-M14 (low) in `docs/memory/agreed-findings.md` (Grok Minor 5, "Pre-auth TCP
+M14 (low) in `docs/audits/memory/agreed-findings.md` (Grok Minor 5, "Pre-auth TCP
 connections are not capped by `max_connections`").
 
 This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest is needed: this is a behavior-preserving
 refactor with no ODBC reference. There is no SQL Server scenario, no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline JSON, no
-`PENDING_REPLAY` work, and no `docs/deferred.md` change. Nothing under
+`PENDING_REPLAY` work, and no `docs/archive/deferred.md` change. Nothing under
 `tools/sqlserver-baseline/`, `test-data/expected/`, `sdk/`, `proto/`,
-`samples/`, `scripts/`, or `docs/deferred.md` changes. The tester changes only
+`samples/`, `scripts/`, or `docs/archive/deferred.md` changes. The tester changes only
 this spec and `test-harness/tests/server_preauth_cap.rs`; the coder implements
 the cap in `crates/flex-odbc-server/src/server.rs` and
 `crates/flex-odbc-server/src/session.rs`, adds the required tests in
 `crates/flex-odbc-server/src/tests.rs`, and updates the M14 status in
-`docs/memory/agreed-findings.md` only.
+`docs/audits/memory/agreed-findings.md` only.
 
 ## Scope
 
@@ -54,7 +54,7 @@ change):
 6. **Implementation surface.** `crates/flex-odbc-server/src/server.rs`,
    `crates/flex-odbc-server/src/session.rs`, tests in
    `crates/flex-odbc-server/src/tests.rs`, and the M14 status in
-   `docs/memory/agreed-findings.md` only. No public API change is required, no
+   `docs/audits/memory/agreed-findings.md` only. No public API change is required, no
    new dependency, no wire/proto change, no ODBC behavior change.
 
 Out of scope:
@@ -64,7 +64,7 @@ Out of scope:
 - No new dependency; no change to `Cargo.toml`/`Cargo.lock`.
 - No change to the live-session cap semantics, session lifecycle, or
   `BoundServer::local_addr`/`live_connections`/`serve_blocking`.
-- No change to `docs/deferred.md` or `docs/memory/agreed-findings.md` other
+- No change to `docs/archive/deferred.md` or `docs/audits/memory/agreed-findings.md` other
   than the M14 status update by the coder.
 - No `.claude/` writes.
 
@@ -162,7 +162,7 @@ helper names, or the accept-loop structure.
 - Classification: not applicable to tooling. Every test is a host-only tooling
   fixture (`replay: none`, `portability: host`). All run green in their own
   binary after implementation. No SQL Server capture, no baseline JSON, no
-  deviation entry in `docs/deferred.md`.
+  deviation entry in `docs/archive/deferred.md`.
 - Behavior regression is frozen by the existing server tests and the full
   suite in the acceptance commands, which must stay green.
 

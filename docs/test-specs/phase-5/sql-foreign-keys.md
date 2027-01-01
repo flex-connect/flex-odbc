@@ -539,7 +539,7 @@ brief.
   clearing); the `SQLGetFunctions` bullet (39 supported ids / 56 exported
   symbols → 40 / 57); and the `SQLTables` bullet ("Only `SQLForeignKeys`
   remains" → the ANSI function lands and only `SQLForeignKeysW` remains).
-  `docs/roadmap.md`: the Phase 5 row adds the ANSI `SQLForeignKeys` to the
+  `docs/archive/roadmap.md`: the Phase 5 row adds the ANSI `SQLForeignKeys` to the
   landed list and leaves `SQLForeignKeysW` on the remaining W-list.
   `docs/handoff.md`: remove `SQLForeignKeys` from the "Not implemented" list
   and adjust the replay-count sentence.
@@ -571,5 +571,5 @@ brief.
   still follows it; no scenario matches order.
 - **Pending replay dependency.** The 13 flex/portable scenarios stay
   auto-pending until the host entrypoint, replay mapping, mock, and sample
-  backends land. No explicit `PENDING_REPLAY` entry and no `docs/deferred.md`
+  backends land. No explicit `PENDING_REPLAY` entry and no `docs/archive/deferred.md`
   entry are added for them (matching the `SQLPrimaryKeys` fixture precedent).
