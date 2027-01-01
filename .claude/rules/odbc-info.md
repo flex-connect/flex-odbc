@@ -38,7 +38,8 @@ paths:
   (`HelloResponse.supports_get_info_advertisement`/`get_info_values`, ADR 0028;
   malformed, duplicated, or non-advertisable entries ignored) > host built-in
   default; the advertisement is installed with the channel, survives an idle
-  close, and is replaced on reopen, and `SQLGetInfoW` shares the path. The host
+  close, is replaced on reopen, and is unchanged by a failed establish or
+  reopen; `SQLGetInfoW` shares the path. The host
   validates once at channel install: only the 61 advertisable capability ids,
   format variant match, Y/N exact `"Y"`/`"N"`, text at most 128 UTF-8 bytes,
   C-width fit, four `SQL_MAX_*_NAME_LEN` <= 128, and a duplicate id

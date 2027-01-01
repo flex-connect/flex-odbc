@@ -38,5 +38,6 @@ Status of the 79 archived files:
   `docs/tracking/items/2027-01/DOC-2027-01-01-second-family-reviewer.md`:
   `second-family-reviewer.md`.
 
-Internal references inside the archived drafts are historical and were not
-rewritten.
+The 24 extracted drafts keep their original `Status:` line; the list above is
+the record that their content now lives in `.claude/`. Internal references
+inside the archived drafts are historical and were not rewritten.

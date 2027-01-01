@@ -144,19 +144,19 @@ paths:
   in case-insensitive ascending order and the host preserves that order
   (dropping exact duplicates and capping at `max_items`, setting `truncated`
   when it drops any). A sidecar without the bit never receives a probe.
-- `SQLGetInfo` capability advertisement is negotiated by capability, not a
+- `SQLGetInfo` capability advertisement is capability-negotiated, not a
   protocol version bump: `HelloRequest.supports_get_info_advertisement = 15`
   says the host can read an advertisement and
   `HelloResponse.supports_get_info_advertisement = 20` says the sidecar
   advertises values. The host sets the request bit unconditionally; the
   sidecar populates `HelloResponse.get_info_values = 21` only when it is true,
   and sets the response bit even with an empty list. The host
-  reads the list only when the response bit is true and ignores it in full
-  when false or absent. Precedence is per-driver ODBCINST
+  reads the list only when the response bit is true; false or absent ignores
+  it. Precedence is per-driver ODBCINST
   `SqlGetInfo.<InfoTypeName>` override > hello advertisement > host built-in
   default > connector-side override; `SQL_TXN_CAPABLE` (46) and other
   non-advertisable ids are unchanged.
-- `SQL_TXN_CAPABLE` forwarding is negotiated by capability, not a protocol
+- `SQL_TXN_CAPABLE` forwarding is capability-negotiated, not a protocol
   version bump: `HelloResponse.supports_txn_capable = 19` says the sidecar
   answers `get_info` InfoType 46 with the connection's true value. The host
   sets no `HelloRequest` bit and sends InfoType 46 only when the connected
@@ -199,7 +199,7 @@ paths:
   send the browse request and `HelloResponse.supports_browse_connect = 26` says
   the sidecar serves an iterative browse sequence. `Request.browse_connect =
   47` carries `BrowseConnectRequest` (`auth = 3`, authoritative when present,
-  additive without a protocol version bump); the reply is
+  additive); the reply is
   `BrowseConnectResponse` (`browse_connect = 18`). The host sends it only with
   the response bit; without it `SQLBrowseConnect`/`SQLBrowseConnectW`
   return `HYC00` before any browse request while remaining exported;

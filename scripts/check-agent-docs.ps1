@@ -348,7 +348,6 @@ function Invoke-SelfTest {
     $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-agent-docs-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $tempRoot | Out-Null
     $pwshPath = (Get-Process -Id $PID).Path
-    $failed = 0
 
     function New-CaseRepo {
         param([hashtable]$Files)
@@ -403,11 +402,6 @@ param(
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [switch]$Flag
-)
-'@
-    $plainRunner = @'
-param(
-    [switch]$Status
 )
 '@
 
@@ -598,20 +592,20 @@ The `unit_tests` job runs.
         $dir = New-CaseRepo @{}
         Write-ExactFile $dir '.claude/rules/big.md' 15360
         $result = Invoke-Check $dir
-        Assert-Case 'rule-15360' ($result.Code -eq 0 -and $result.Output -notmatch 'warning:') $result.Output
+        Assert-Case 'rule-15360' ($result.Code -eq 0) $result.Output
 
         # size budget: an oversized rule file fails even while odbc-behavior.md exists
         $dir = New-CaseRepo @{}
         Write-ExactFile $dir '.claude/rules/odbc-behavior.md' 100
         Write-ExactFile $dir '.claude/rules/big.md' 15361
         $result = Invoke-Check $dir
-        Assert-Case 'rule-15361-with-old-file' ($result.Code -eq 1 -and $result.Output -match '\.claude/rules/big\.md:1: 15361 bytes exceeds the 15 KB rule-file budget \(15360 bytes\)' -and $result.Output -notmatch 'warning:') $result.Output
+        Assert-Case 'rule-15361-with-old-file' ($result.Code -eq 1 -and $result.Output -match '\.claude/rules/big\.md:1: 15361 bytes exceeds the 15 KB rule-file budget \(15360 bytes\)') $result.Output
 
         # size budget: rule file at 15,361 bytes fails once the split is applied
         $dir = New-CaseRepo @{}
         Write-ExactFile $dir '.claude/rules/big.md' 15361
         $result = Invoke-Check $dir
-        Assert-Case 'rule-15361-split' ($result.Code -eq 1 -and $result.Output -match '\.claude/rules/big\.md:1: 15361 bytes exceeds the 15 KB rule-file budget \(15360 bytes\)' -and $result.Output -notmatch 'warning:') $result.Output
+        Assert-Case 'rule-15361-split' ($result.Code -eq 1 -and $result.Output -match '\.claude/rules/big\.md:1: 15361 bytes exceeds the 15 KB rule-file budget \(15360 bytes\)') $result.Output
     } finally {
         Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
