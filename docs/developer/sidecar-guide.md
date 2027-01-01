@@ -191,6 +191,7 @@ Rules every sidecar must honor:
 - Echo `request_id` exactly. The host validates the echoed id and the reply's
   `protocol_version`. A mismatch, or a reply with no body, is an envelope-level
   protocol failure: the host reports `08S01` and shuts the session down.
+  Replies may arrive in any order; the host routes each by `request_id`.
 - Set `protocol_version` to 1. The host rejects another version with `08S01`.
   The Rust server SDK rejects a request whose `protocol_version` is not 1 with
   `FailedPrecondition("unsupported protocol_version")` before dispatch, and

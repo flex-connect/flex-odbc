@@ -72,6 +72,11 @@ Every `docs/` subfolder and its purpose; the full repository folder map is in
 - [developer/](./developer/) — sidecar implementer guides: sidecar guide,
   conformance and conversion matrices, ODBC support, gRPC deployment, demos,
   and static analysis.
+- `<domain>/` (`architecture/`, `ci/`, `compliance/`, `concurrency/`,
+  `design-patterns/`, `ffi/`, `memory/`, `performance/`, `security/`,
+  `testing/`, `wire/`, `workflow/`) — git-ignored audit snapshots
+  (`*-map.md`, `*-review.md`) stay in their domain folders; tracked ledgers
+  live in `audits/`.
 - [test-specs/](./test-specs/) — frozen per-function test specs, grouped by
   phase.
 - [tracking/](./tracking/) — canonical tracking items
@@ -89,5 +94,5 @@ security checklist), [spec-precedence-audit.md](./spec-precedence-audit.md)
 The old top-level paths (`docs/odbc-support.md`, `docs/grpc-deployment.md`,
 `docs/java-power-bi-demo.md`, `docs/power-bi-connector-oauth-discovery.md`,
 `docs/sidecar-guide.md`, `docs/conformance-matrix.md`,
-`docs/conversion-matrix.md`, and `docs/roadmap.md`) remain as short pointer
-stubs to the new paths.
+`docs/conversion-matrix.md`, `docs/roadmap.md`, and `docs/deferred.md`) remain
+as short pointer stubs to the new paths.

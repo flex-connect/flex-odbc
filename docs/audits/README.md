@@ -23,5 +23,7 @@ gate and CI.
 
 Generated audit snapshots (`*-map.md`, `*-review.md`, `code-map.md`,
 `design-review.md`, `doc-map.md`, `doc-review.md`) stay in their domain
-folders (`docs/architecture/`, `docs/<domain>/`) and are git-ignored; they are
-not tracked and are refreshed by the cartographer and evaluator agents.
+folders (`docs/architecture/`, `docs/<domain>/`), and backlog snapshots
+(`backlog-map.md`, `backlog-review.md`) stay in `docs/tracking/`; all are
+git-ignored, not tracked, and refreshed by the cartographer and evaluator
+agents.
