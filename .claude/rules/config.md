@@ -20,8 +20,9 @@ paths:
 
 - Discovery: the resolved `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<driver>` key is the
   only source. `HKLM` only, never `HKCU`: a user-writable driver key would be
-  an execution path (issue #3). There is no `driver.properties` and no `FLEX_ODBC_CONFIG`. A
-  test/deployment override, `FLEX_ODBC_ODBCINST_ROOT`, names a registry path
+  an execution path (issue #3). There is no `driver.properties` and no
+  `FLEX_ODBC_CONFIG`. A test/deployment override, `FLEX_ODBC_ODBCINST_ROOT`,
+  names a registry path
   relative to `HKCU`; production never sets it. The process CWD is never
   searched.
 - Discovery yields a TLS gRPC client configuration: `ProtocolType=protobuf`

@@ -24,7 +24,7 @@ Scope (current-facing):
 - `docs/developer/conformance-matrix.md` and `docs/developer/odbc-support.md` —
   export lists, wide counts, and supported/unsupported tables.
 - `docs/developer/grpc-deployment.md`, `docs/developer/sidecar-guide.md`,
-  `docs/archive/odbcinst-config-plan.md`, `docs/developer/ai-assisted-development.md`,
+  `docs/developer/ai-assisted-development.md`,
   `docs/developer/queue-lanes.md`, `docs/developer/queue-progress.md`.
 - `.claude/rules/odbc-*.md`, `.claude/rules/wire-*.md`,
   `.claude/rules/config.md`, and `.claude/rules/test-harness.md`.
@@ -32,7 +32,8 @@ Scope (current-facing):
 List but do not audit: dated snapshots and plans
 (`docs/archive/roadmap.md`, `docs/archive/grpc-runtime-spike.md`,
 `docs/claude-code-token-tuning*.md`, `docs/developer/security-review.md`,
-`docs/archive/ipc-spine-fixes-plan.md`, `docs/archive/setup-dialog-plan.md`,
+`docs/archive/ipc-spine-fixes-plan.md`, `docs/archive/odbcinst-config-plan.md`,
+`docs/archive/setup-dialog-plan.md`,
 `docs/audits/architecture/agreed-findings.md`,
 `docs/audits/architecture/doc-code-audit.md`), frozen test specs under
 `docs/test-specs/` (their own tests are the oracle), and generated baselines

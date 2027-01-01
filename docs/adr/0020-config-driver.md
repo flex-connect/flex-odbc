@@ -10,7 +10,7 @@
 - **Deciders:** project owner (sign-off), task architect (design)
 - **Related:** ADR 0005 (DSN setup dialog and v1 scope), ADR 0014 decision 7
   (`ConfigDriver` not decided there), ADR 0007 (gRPC transport and
-  registry-only discovery), `docs/setup-dialog-plan.md`, `docs/roadmap.md`
+  registry-only discovery), `docs/archive/setup-dialog-plan.md`, `docs/roadmap.md`
   Phase 6, `docs/deferred.md` (2026-12-05),
   `docs/test-specs/phase-6/config-driver.md`
 - **Amends:** none. If accepted, this ADR resolves the `ConfigDriver`

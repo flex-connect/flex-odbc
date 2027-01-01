@@ -70,7 +70,8 @@ Every `docs/` subfolder and its purpose; the full repository folder map is in
   [audits/README.md](./audits/README.md).
 - [assets/](./assets/) — diagram assets used by docs.
 - [archive/](./archive/) — archived historical docs: the old deferred store
-  (`archive/deferred/`), the archived roadmap (`archive/roadmap.md`), the gRPC
+  (`archive/deferred.md`, `archive/deferred/`), the archived roadmap
+  (`archive/roadmap.md`), the gRPC
   runtime spike (`archive/grpc-runtime-spike.md`), the review playbook
   (`archive/complete_review_playbook.md`), the spec-precedence audit
   (`archive/spec-precedence-audit.md`), and historical plans

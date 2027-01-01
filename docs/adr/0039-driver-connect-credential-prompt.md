@@ -9,7 +9,7 @@
   ADR 0011 (integrated and certificate authentication), ADR 0013
   (save-password), ADR 0014 (file DSNs and `SAVEFILE`), ADR 0019/0020 (setup
   engine and provider contract), `docs/test-specs/phase-6/sql-driver-connect-prompt-modes.md`,
-  `docs/developer/conformance-matrix.md`, `docs/setup-dialog-plan.md`,
+  `docs/developer/conformance-matrix.md`, `docs/archive/setup-dialog-plan.md`,
   `sdk/src/odbc/setup_glue.rs`, `sdk/src/odbc/connect.rs`,
   `sdk/src/odbc/ffi/connection.rs`, `sdk/src/setup_engine/`,
   `config/setup-schema.json`, `test-harness/src/bin/mock_sidecar/`,
@@ -156,7 +156,7 @@ under `required_only`, default empty) to the engine's `RunOptions` and
 `DialogPlan` and to the provider request's `SetupFlags` (JSON array of
 strings, `#[serde(default)]`; the schema version stays 1 and the contract id
 `flex-odbc-setup/1` is unchanged). Document the unknown-field compatibility
-rule in `docs/setup-dialog-plan.md`: a provider ignores unknown flag fields and
+rule in `docs/archive/setup-dialog-plan.md`: a provider ignores unknown flag fields and
 an absent `editable_keys` defaults to empty.
 
 - The missing-password prompt sets `editable_keys = ["PWD"]` (the user ID is
@@ -192,7 +192,7 @@ an absent `editable_keys` defaults to empty.
 No proto message, field, capability bit, or `PROTOCOL_VERSION` change; no
 sidecar authentication-protocol change; no shipped sidecar sample change. The
 setup provider JSON's additive `flags.editable_keys` field is the only
-provider-contract change, documented in `docs/setup-dialog-plan.md`.
+provider-contract change, documented in `docs/archive/setup-dialog-plan.md`.
 
 ## Consequences
 

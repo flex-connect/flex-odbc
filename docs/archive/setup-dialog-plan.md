@@ -1,7 +1,9 @@
 > **Archived 2026-12-31.** Historical plan for
 > [ADR 0005](../adr/0005-dsn-setup-dialog.md); the `flex-odbc-setup/1` contract
-> was extracted to ADR 0005 §4. Enumeration is in [ADR 0019](../adr/0019-schema-enumeration.md);
-> the `28000` retry prompt is in [ADR 0039](../adr/0039-driver-connect-credential-prompt.md).
+> was extracted to ADR 0005 §4. Enumeration is in
+> [ADR 0019](../adr/0019-schema-enumeration.md); the `28000` retry prompt is in
+> [ADR 0039](../adr/0039-driver-connect-credential-prompt.md). This file keeps
+> the dated phase plan and evidence.
 
 # Setup dialog and SQLDriverConnect prompting — implementation plan
 

@@ -13,7 +13,7 @@
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 (IPC
   concurrency/cancellation), ADR 0003 (object model), ADR 0013 (protected
   credential storage), ADR 0014 (file DSNs and `SAVEFILE`), issue #3,
-  `docs/setup-dialog-plan.md`, `docs/roadmap.md`, `docs/deferred.md`,
+  `docs/archive/setup-dialog-plan.md`, `docs/roadmap.md`, `docs/deferred.md`,
   `docs/architecture/design-review.md`
 - **Wire impact:** none in v1. Database/schema enumeration would add a future
   probe request (deferred).
@@ -148,7 +148,8 @@ Rules:
   nothing else; stderr is logged; exit 0 means a response was written.
 - Nonzero exit, malformed JSON, a wrong contract id, or a timeout is a dialog
   failure (`IM008` for prompt, installer error for `ConfigDSN`).
-- `action` is `ok` or `cancel`; remove is host-owned and never sent.
+- `action` is `ok` or `cancel`; remove is host-owned and never sent. The
+  `enumerate` action is defined in ADR 0019 §5.
 - `flags.required_only` is true for `SQL_DRIVER_COMPLETE_REQUIRED`: the
   provider's UI keeps required controls enabled and disables the rest, except
   properties named in `flags.editable_keys`. It is false in every other mode.
