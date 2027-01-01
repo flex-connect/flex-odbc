@@ -16,17 +16,17 @@ try {
 }
 
 const agent = payload.agent_type ?? payload.agent_name ?? '';
-if (agent !== 'task-reviewer') process.exit(0);
+if (agent !== 'task-reviewer' && agent !== 'second-family-reviewer') process.exit(0);
 
 const tool = payload.tool_name ?? '';
 if (['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(tool)) {
-  deny(`task-reviewer is read-only; ${tool} is not allowed.`);
+  deny(`${agent} is read-only; ${tool} is not allowed.`);
 }
 
 if (tool === 'Bash' || tool === 'PowerShell') {
   const command = payload.tool_input?.command;
   if (typeof command !== 'string' || command.length === 0) {
-    deny('task-reviewer shell command is missing.');
+    deny(`${agent} shell command is missing.`);
   }
   const patterns = [
     {
@@ -56,7 +56,7 @@ if (tool === 'Bash' || tool === 'PowerShell') {
   ];
   for (const pattern of patterns) {
     if (pattern.test(command)) {
-      deny(`task-reviewer is read-only; ${pattern.name} is not allowed.`);
+      deny(`${agent} is read-only; ${pattern.name} is not allowed.`);
     }
   }
 }

@@ -1,16 +1,16 @@
 ---
 id: DOC-2027-01-01-second-family-reviewer
 kind: issue
-state: open
-status_text: open (2027-01-01, archived draft)
+state: resolved
+status_text: resolved (2027-01-01, second-family reviewer applied for FFI diffs)
 title: second-family cold-read reviewer proposal (new agent, task-architect wiring, risky-diff hook)
 date: 2027-01-01
 track: workflow
 priority: medium
 effort: M
-rationale: the cold-read proposer and the ADR-anchored adjudicator share one model family's priors; a second-family reviewer on risky diffs was proposed but not applied.
+rationale: the cold-read proposer and the ADR-anchored adjudicator share one model family's priors; a second-family reviewer on FFI diffs was proposed and applied on 2027-01-01.
 evidence: `docs/archive/agent-changes/second-family-reviewer.md`
-action: apply the archived draft: add `.claude/agents/second-family-reviewer.md`, wire it into `.claude/agents/task-architect.md` on risky diffs, and extend `.claude/hooks/block-reviewer-writes.mjs`; restart lane shells and interactive sessions.
+action: applied: added `.claude/agents/second-family-reviewer.md`, wired it into `.claude/agents/task-architect.md` on FFI diffs, extended `.claude/hooks/block-reviewer-writes.mjs`, and narrowed `scripts/check-risky-diff.ps1` to `sdk/src/odbc/ffi/`; restart lane shells and interactive sessions.
 source: docs/archive/agent-changes/second-family-reviewer.md
 updated: 2027-01-01
 ---
@@ -26,3 +26,7 @@ updated: 2027-01-01
 - Needed: apply the archived draft (new `.claude/agents/second-family-reviewer.md`,
   the four `task-architect.md` edits, the conditional hook edit, and a lane
   restart), or record why it is declined.
+- Resolved (2027-01-01): applied the archived draft with the trigger narrowed
+  to FFI changes only (`sdk/src/odbc/ffi/`): added the `fable`-alias agent,
+  wired `task-architect` and the queue-runner brief, extended the read-only
+  hook, and updated the guide and `scripts/check-risky-diff.ps1` self-tests.

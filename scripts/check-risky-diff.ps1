@@ -1,13 +1,15 @@
-# Mechanical risky-path trigger for the second-family reviewer.
+# Mechanical FFI-path trigger for the second-family reviewer.
 #
 # Classifies the changed paths of a commit range (-Base..-Head) or an explicit
-# path list (-Paths) against the risky-path prefixes below. Prints each
-# matching risky path, then `spawn second-family-reviewer` or `do not spawn
-# second-family-reviewer`. Exits 1 when risky, 0 when non-risky.
+# path list (-Paths) against the FFI prefix below. Prints each matching path,
+# then `spawn second-family-reviewer` or `do not spawn second-family-reviewer`.
+# Exits 1 when the diff touches `sdk/src/odbc/ffi/`, 0 otherwise.
 #
-# The prefix list is the single source of truth for the trigger; the two docs
-# (docs/developer/ai-assisted-development.md and docs/archive/agent-changes/second-family-reviewer.md)
-# keep the human-readable table.
+# The prefix list is the single source of truth for the trigger; the guide
+# (docs/developer/ai-assisted-development.md) keeps the human-readable table.
+# The archived draft docs/archive/agent-changes/second-family-reviewer.md
+# proposed a broader 46-prefix list; on 2027-01-01 the operator narrowed the
+# trigger to FFI changes only.
 #
 # -SelfTest runs hermetic matrix cases and doc-consistency cases (read via
 # -RepoRoot).
@@ -27,24 +29,10 @@ foreach ($gitEnvName in @('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COM
     Remove-Item -Path "Env:$gitEnvName" -ErrorAction SilentlyContinue
 }
 
-# Single source of truth for the risky-path prefixes (46 entries). The two
-# docs keep the human-readable table; docs-prefix-parity enforces parity.
+# Single source of truth for the trigger prefix (1 entry: FFI changes only).
+# The guide keeps the human-readable table; docs-prefix-parity enforces parity.
 $script:RiskyPrefixes = @(
-    'sdk/src/odbc/ffi/', 'sdk/src/odbc/handles/', 'sdk/src/odbc/auth.rs',
-    'sdk/src/odbc/connect.rs', 'sdk/src/odbc/diag.rs', 'sdk/src/odbc/convert/',
-    'sdk/src/odbc/result_set.rs', 'sdk/src/ipc/', 'sdk/src/sidecar.rs',
-    'sdk/src/transport.rs', 'sdk/src/config.rs', 'sdk/src/launcher.rs',
-    'sdk/src/setup_engine/', 'sdk/src/platform.rs', 'sdk/src/platform/',
-    'proto/', 'crates/', 'scripts/queue-', 'scripts/gate.ps1', 'scripts/test',
-    '.claude/', 'CLAUDE.md', 'docs/archive/agent-changes/', 'docs/developer/security-review.md',
-    '.github/workflows/', '.github/CODEOWNERS', 'test-data/expected/',
-    'tools/sqlserver-baseline/', 'deny.toml', 'Cargo.toml', 'Cargo.lock',
-    'sdk/Cargo.toml', 'setup/Cargo.toml', 'test-harness/Cargo.toml',
-    'sdk/src/oauth/', 'sdk/src/secret.rs', 'sdk/src/session.rs',
-    'sdk/src/connstr.rs', 'sdk/src/odbc/descriptor/',
-    'sdk/src/odbc/sql_normalize/', 'sdk/src/odbc/parameters.rs', 'setup/',
-    'sdk/abi-tests/', 'scripts/check-fixture-freeze.ps1',
-    'scripts/check-secrets.ps1', 'scripts/check-risky-diff.ps1'
+    'sdk/src/odbc/ffi/'
 )
 
 function Test-RiskyPath {
@@ -205,75 +193,26 @@ function Invoke-SelfTest {
         'samples/csharp-sample/Program.cs',
         'test-harness/src/function_baseline_replay/',
         'DEVELOPMENT.md',
-        'README.md'
-    )
-    $requiredPrefixes = @(
-        'sdk/src/odbc/ffi/', 'sdk/src/odbc/handles/', 'sdk/src/odbc/auth.rs',
-        'sdk/src/odbc/connect.rs', 'sdk/src/odbc/diag.rs', 'sdk/src/odbc/convert/',
-        'sdk/src/odbc/result_set.rs', 'sdk/src/ipc/', 'sdk/src/sidecar.rs',
-        'sdk/src/transport.rs', 'sdk/src/config.rs', 'sdk/src/launcher.rs',
-        'sdk/src/setup_engine/', 'sdk/src/platform.rs', 'sdk/src/platform/',
-        'proto/', 'crates/', 'scripts/queue-', 'scripts/gate.ps1', 'scripts/test',
-        '.claude/', 'CLAUDE.md', 'docs/archive/agent-changes/', 'docs/developer/security-review.md',
-        '.github/workflows/', '.github/CODEOWNERS', 'test-data/expected/',
-        'tools/sqlserver-baseline/', 'deny.toml', 'Cargo.toml', 'Cargo.lock',
-        'sdk/Cargo.toml', 'setup/Cargo.toml', 'test-harness/Cargo.toml',
-        'sdk/src/oauth/', 'sdk/src/secret.rs', 'sdk/src/session.rs',
-        'sdk/src/connstr.rs', 'sdk/src/odbc/descriptor/',
-        'sdk/src/odbc/sql_normalize/', 'sdk/src/odbc/parameters.rs', 'setup/',
-        'sdk/abi-tests/', 'scripts/check-fixture-freeze.ps1',
-        'scripts/check-secrets.ps1', 'scripts/check-risky-diff.ps1'
-    )
-    $riskySamples = @(
-        'sdk/src/odbc/ffi/statement.rs',
+        'README.md',
         'sdk/src/odbc/handles/mod.rs',
-        'sdk/src/odbc/auth.rs',
         'sdk/src/odbc/connect.rs',
-        'sdk/src/odbc/diag.rs',
-        'sdk/src/odbc/convert/parameter/mod.rs',
-        'sdk/src/odbc/result_set.rs',
         'sdk/src/ipc/mod.rs',
         'sdk/src/sidecar.rs',
-        'sdk/src/transport.rs',
-        'sdk/src/config.rs',
-        'sdk/src/launcher.rs',
-        'sdk/src/setup_engine/dialog.rs',
-        'sdk/src/platform.rs',
-        'sdk/src/platform/windows.rs',
         'proto/statement.proto',
         'crates/flex-odbc-proto/src/lib.rs',
-        'crates/flex-odbc-server/src/lib.rs',
-        'scripts/queue-runner.ps1',
-        'scripts/queue-control.ps1',
-        'scripts/gate.ps1',
-        'scripts/test.ps1',
         '.claude/agents/task-architect.md',
-        'CLAUDE.md',
-        'docs/archive/agent-changes/second-family-reviewer.md',
-        'docs/developer/security-review.md',
-        '.github/workflows/ci.yml',
-        '.github/CODEOWNERS',
-        'test-data/expected/function-baselines.json',
-        'tools/sqlserver-baseline/Scenarios/StatementScenarios.cs',
-        'deny.toml',
-        'Cargo.toml',
-        'Cargo.lock',
-        'sdk/Cargo.toml',
-        'setup/Cargo.toml',
-        'test-harness/Cargo.toml',
-        'sdk/src/oauth/device.rs',
-        'sdk/src/secret.rs',
-        'sdk/src/session.rs',
-        'sdk/src/connstr.rs',
-        'sdk/src/odbc/descriptor/field.rs',
-        'sdk/src/odbc/sql_normalize/engine.rs',
-        'sdk/src/odbc/parameters.rs',
-        'setup/src/installer.rs',
-        'sdk/abi-tests/tests/connect.rs',
-        'sdk/abi-tests/tests/statement.rs',
-        'scripts/check-fixture-freeze.ps1',
-        'scripts/check-secrets.ps1',
-        'scripts/check-risky-diff.ps1'
+        'scripts/check-risky-diff.ps1',
+        'sdk/abi-tests/tests/connect.rs'
+    )
+    $requiredPrefixes = @(
+        'sdk/src/odbc/ffi/'
+    )
+    $riskySamples = @(
+        'sdk/src/odbc/ffi/mod.rs',
+        'sdk/src/odbc/ffi/statement/mod.rs',
+        'sdk/src/odbc/ffi/statement/exec.rs',
+        'sdk/src/odbc/ffi/connection.rs',
+        'sdk/src/odbc/ffi/strings.rs'
     )
 
     function Assert-Case {
@@ -312,12 +251,12 @@ function Invoke-SelfTest {
     Assert-Case 'risky-prefix-matrix' ($missingPrefixes.Count -eq 0 -and $missed.Count -eq 0 -and $bad.Count -eq 0) ($matrixDetail -join '; ')
 
     # CLI classification through -Paths (hermetic).
-    $riskyCli = Invoke-RiskyDiffScript @('-Paths', 'sdk/src/oauth/device.rs')
-    $nonRiskyCli = Invoke-RiskyDiffScript @('-Paths', 'docs/developer/ai-assisted-development.md')
+    $riskyCli = Invoke-RiskyDiffScript @('-Paths', 'sdk/src/odbc/ffi/statement/mod.rs')
+    $nonRiskyCli = Invoke-RiskyDiffScript @('-Paths', 'sdk/src/oauth/device.rs')
     $cliIssues = @()
     if (-not ($riskyCli.Code -eq 1 -and
             $riskyCli.Output -match '(?m)^spawn second-family-reviewer\s*$' -and
-            $riskyCli.Output -match 'sdk/src/oauth/device\.rs')) {
+            $riskyCli.Output -match 'sdk/src/odbc/ffi/statement/mod\.rs')) {
         $cliIssues += ("risky -Paths exit {0} output {1}" -f $riskyCli.Code, ($riskyCli.Output.Trim() -replace '\s+', ' '))
     }
     if (-not ($nonRiskyCli.Code -eq 0 -and
@@ -354,18 +293,18 @@ function Invoke-SelfTest {
         $riskyRepo = Join-Path $tempRoot 'risky'
         Initialize-TestRepo $riskyRepo
         $baseSha = Add-TestCommit $riskyRepo 'docs/base.md' 'base'
-        $riskyHead = Add-TestCommit $riskyRepo 'sdk/src/oauth/device.rs' 'risky change'
+        $riskyHead = Add-TestCommit $riskyRepo 'sdk/src/odbc/ffi/statement/mod.rs' 'FFI change'
         $riskResult = Invoke-RiskyDiffScript @('-Base', $baseSha, '-Head', $riskyHead, '-RepoRoot', $riskyRepo)
         if (-not ($riskResult.Code -eq 1 -and
                 $riskResult.Output -match '(?m)^spawn second-family-reviewer\s*$' -and
-                $riskResult.Output -match 'sdk/src/oauth/device\.rs')) {
+                $riskResult.Output -match 'sdk/src/odbc/ffi/statement/mod\.rs')) {
             $diffIssues += ("risky range exit {0} output {1}" -f $riskResult.Code, ($riskResult.Output.Trim() -replace '\s+', ' '))
         }
 
         $calmRepo = Join-Path $tempRoot 'calm'
         Initialize-TestRepo $calmRepo
         $calmBase = Add-TestCommit $calmRepo 'docs/base.md' 'base'
-        $calmHead = Add-TestCommit $calmRepo 'docs/notes.md' 'docs change'
+        $calmHead = Add-TestCommit $calmRepo 'sdk/src/oauth/device.rs' 'non-FFI change'
         $calmResult = Invoke-RiskyDiffScript @('-Base', $calmBase, '-Head', $calmHead, '-RepoRoot', $calmRepo)
         if (-not ($calmResult.Code -eq 0 -and
                 $calmResult.Output -match '(?m)^do not spawn second-family-reviewer\s*$')) {
@@ -421,7 +360,7 @@ function Invoke-SelfTest {
     }
     Assert-Case 'docs-prefix-parity' ($parityIssues.Count -eq 0) ($parityIssues -join '; ')
 
-    # --- w11-pending-drafts ------------------------------------------------
+    # --- w11-applied-drafts ------------------------------------------------
     $w11Issues = @()
     $pendingPattern = '(?i)(?:\bpending\b|\bnot yet\b|\bawaiting\b|\buntil\b|\bonce\b|\bwhen applied\b|\bafter the operator\b|\bnot applied\b|\bnot wired\b)'
     if (-not $guide) {
@@ -437,28 +376,57 @@ function Invoke-SelfTest {
         $hookPath = Join-Path $RepoRoot '.claude/hooks/block-reviewer-writes.mjs'
         if (-not (Test-Path -LiteralPath $hookPath -PathType Leaf)) {
             $w11Issues += 'block-reviewer-writes.mjs hook is missing'
+        } else {
+            $hookText = Get-Content -LiteralPath $hookPath -Raw
+            if ($hookText -notmatch 'second-family-reviewer') {
+                $w11Issues += 'block-reviewer-writes.mjs hook does not cover second-family-reviewer'
+            }
+        }
+        $agentPath = Join-Path $RepoRoot '.claude/agents/second-family-reviewer.md'
+        if (-not (Test-Path -LiteralPath $agentPath -PathType Leaf)) {
+            $w11Issues += '.claude/agents/second-family-reviewer.md is missing'
+        } else {
+            $agentText = Get-Content -LiteralPath $agentPath -Raw
+            if ($agentText -notmatch '(?m)^model:\s*fable\s*$') {
+                $w11Issues += 'second-family-reviewer agent does not use the fable alias'
+            }
+            if ($agentText -match '@preset/|minimax') {
+                $w11Issues += 'second-family-reviewer agent names a preset id instead of the alias'
+            }
+        }
+        $architectPath = Join-Path $RepoRoot '.claude/agents/task-architect.md'
+        if (-not (Test-Path -LiteralPath $architectPath -PathType Leaf)) {
+            $w11Issues += 'task-architect.md is missing'
+        } else {
+            $architectText = Get-Content -LiteralPath $architectPath -Raw
+            if ($architectText -notmatch 'second-family-reviewer') {
+                $w11Issues += 'task-architect.md does not spawn second-family-reviewer'
+            }
+            if ($architectText -notmatch 'check-risky-diff\.ps1') {
+                $w11Issues += 'task-architect.md does not call scripts/check-risky-diff.ps1'
+            }
+        }
+        $rolePending = @($units | Where-Object { $_ -match 'second-family-reviewer' -and $_ -match $pendingPattern })
+        if ($rolePending.Count -gt 0) {
+            $w11Issues += 'guide still describes second-family-reviewer as pending'
+        }
+        $roleApplied = @($units | Where-Object { $_ -match 'second-family-reviewer' -and $_ -match '(?i)\b(?:applied|wired|spawned)\b' -and $_ -notmatch $pendingPattern })
+        if ($roleApplied.Count -eq 0) {
+            $w11Issues += 'guide does not describe second-family-reviewer as applied'
         }
         $hookPending = @($units | Where-Object { $_ -match 'block-reviewer-writes\.mjs' -and $_ -match $pendingPattern })
         if ($hookPending.Count -gt 0) {
-            $w11Issues += 'guide still describes the block-reviewer-writes.mjs hook as pending the operator-applied draft'
+            $w11Issues += 'guide still describes the block-reviewer-writes.mjs hook as pending'
         }
-        $rolePending = @($units | Where-Object { $_ -match 'second-family-reviewer' -and $_ -match $pendingPattern })
-        if ($rolePending.Count -eq 0) {
-            $w11Issues += 'guide does not describe second-family-reviewer as pending the operator-applied drafts'
+        $hookApplied = @($units | Where-Object { $_ -match 'block-reviewer-writes\.mjs' -and $_ -match '(?i)\bden(?:y|ies|ied)\b' -and $_ -notmatch $pendingPattern })
+        if ($hookApplied.Count -eq 0) {
+            $w11Issues += 'guide does not say the block-reviewer-writes.mjs hook denies writes'
         }
-        $wiredClaim = @($units | Where-Object { $_ -match 'second-family-reviewer' -and $_ -match '(?i)\bis wired\b' -and $_ -notmatch $pendingPattern })
-        if ($wiredClaim.Count -gt 0) {
-            $w11Issues += 'guide still says second-family-reviewer is wired'
-        }
-        $deniedClaim = @($units | Where-Object { $_ -match 'block-reviewer-writes\.mjs' -and $_ -match '(?i)writes\s+(?:are\s+|is\s+)?denied by' -and $_ -notmatch $pendingPattern })
-        if ($deniedClaim.Count -gt 0) {
-            $w11Issues += 'guide still says writes are denied by the block-reviewer-writes.mjs hook'
-        }
-        if ($guide -match '`\.claude/agents/second-family-reviewer\.md`') {
-            $w11Issues += 'guide backticks nonexistent path .claude/agents/second-family-reviewer.md'
+        if ($guide -notmatch '`\.claude/agents/second-family-reviewer\.md`') {
+            $w11Issues += 'guide does not reference .claude/agents/second-family-reviewer.md'
         }
     }
-    Assert-Case 'w11-pending-drafts' ($w11Issues.Count -eq 0) ($w11Issues -join '; ')
+    Assert-Case 'w11-applied-drafts' ($w11Issues.Count -eq 0) ($w11Issues -join '; ')
 
     # --- w25-script-reference ----------------------------------------------
     $w25Issues = @()
