@@ -92,10 +92,9 @@ const ODBCINST_INI: &str = r"SOFTWARE\ODBC\ODBCINST.INI";
 
 /// The raw authentication values from the driver key.
 ///
-/// Resolution into TLS material and a token happens at session establishment
-/// (the default session at `SQLAllocHandle(ENV)`), because a file is read once
-/// per session (ADR 0008 decision 2 as amended by ADR 0034 decision 2). Empty
-/// values are absent and never stored.
+/// TLS material and a token are resolved at session establishment (the default
+/// session at `SQLAllocHandle(ENV)`); a file is read once per session (ADR 0008
+/// decision 2 as amended by ADR 0034 decision 2). Empty values are absent and never stored.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GrpcAuthKeys {
     /// PEM client certificate chain file.
