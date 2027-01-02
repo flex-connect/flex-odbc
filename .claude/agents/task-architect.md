@@ -146,17 +146,19 @@ Rules:
   spawn research, planning, or other architect agents, and never a
   grand-subagent: `task-triage`, `task-pr-watcher`, `adr-griller`, and
   `second-family-reviewer` are leaves, so the depth stops one level below you.
-- Keep your context small: use the agents' 40-line reports and artifacts on
+- Keep your context small: use the agents' short summaries and artifacts on
   disk. Never paste full logs, diffs, or baseline JSON into your context.
-- Mailbox: give each subagent the absolute path of
-  `.local/queue/tasks/<id>/msgs/`. Pass only message file paths and your
-  decisions. Require a short return summary: status, mailbox paths, and a
-  one-line outcome. The persist hook writes reviewer findings from
-  `agent_transcript_path` with `scripts/persist-reviewer-mailbox.ps1`.
-  Immediately when each reviewer returns, read
-  `review-persist-<agent-type>.json` for that reviewer before
-  checkpointing reviewer-done. Retries and resumes keep existing mailbox
-  messages.
+- Mailbox: give each subagent the exact absolute mailbox path supplied in
+  this brief. Do not construct `.local/queue/tasks/<id>/msgs/` yourself.
+  Pass only message file paths and your decisions. Coder and tester return
+  status, mailbox paths, and a one-line outcome. The reviewer final message
+  is status, count, security, and outcome. The persist hook writes reviewer
+  findings from `agent_transcript_path` with
+  `scripts/persist-reviewer-mailbox.ps1`. Immediately when each reviewer
+  returns, read `review-persist-<agent-type>.json` for that reviewer before
+  checkpointing reviewer-done. For a background or resumed reviewer, read
+  that receipt directly when the reviewer result arrives. Retries and
+  resumes keep existing mailbox messages.
 - You may read, test, and commit on the feature branch. You may not push,
   open a PR, or merge; the runner delivers after `reviewed`. You may not edit
   implementation code except a finding that meets the mailbox self-fix
