@@ -8,7 +8,7 @@ session, and workflow proposals are tracked in `docs/tracking/items/`.
 
 Status of the 81 archived files:
 
-- 39 closed records (applied, resolved, or investigation records).
+- 39 closed records (applied or investigation records).
 - 10 non-open records (no `Status:` line or a non-open status), including
   `six-ledger-benchmark.md` and `model-preset-rollout.md`.
 - 5 applied-but-marked-open drafts, now marked `applied`:
@@ -35,9 +35,10 @@ Status of the 81 archived files:
   `type-info-request-rule.md`, `wire-capabilities-rule-drift.md`,
   `wire-protocol-date-time-kinds.md`, `wire-protocol-domain-files.md`,
   `wire-results-rule-drift.md`.
-- 1 pending proposal tracked as
-  `docs/tracking/items/2027-01/DOC-2027-01-01-second-family-reviewer.md`:
-  `second-family-reviewer.md`.
+- 1 proposal tracked as
+  `docs/tracking/items/2027-01/WFL044-second-family-reviewer.md`:
+  `second-family-reviewer.md` (resolved 2027-01-01, applied for FFI diffs,
+  PR #1224).
 
 The 24 extracted drafts keep their original `Status:` line; the list above is
 the record that their content now lives in `.claude/`. Internal references

@@ -24,6 +24,7 @@ WFL050-fixture-freeze-main-delivery,grooming,resolved,workflow,high,L,2026-12-27
 WFL051-one-function-per-pr-bundles,grooming,resolved,workflow,high,L,2026-12-27,"""one ODBC function per PR"" is the rule, but recent PRs are large bundles",,#1118,PT-21,2026-12-31
 WFL052-lint-guardrails-crate-opt-in,grooming,resolved,workflow,high,M,2026-12-27,"lint guardrails are narrow, and 6 of 11 crates do not opt in",,#1120,PT-20,2026-12-31
 CI028-ci-speedup-step3,issue,resolved,ci,medium,M,2027-01-02,CI speedup step 3: run test binaries in parallel processes,,#1242,,2027-01-02
+DOC225-docs-cleanup-readmes,issue,resolved,docs,medium,L,2027-01-02,"READMEs are lengthy, duplicated, and carry stale facts",,#1243,,2027-01-02
 CI025-perf-benchmark-tests-speedup,issue,resolved,ci,medium,M,2027-01-01,Perf benchmark tests take 204-236 s; shrink test datasets and iterations,,#1229,,2027-01-01
 CI026-ci-speedup-step1,issue,resolved,ci,medium,M,2027-01-01,CI speedup step 1: reuse the release perf artifact and merge debug Rust builds,,#1237,,2027-01-02
 CI027-ci-speedup-step2,issue,resolved,ci,medium,M,2027-01-01,"CI speedup step 2: line-tables-only debug, cheaper waits, and dedup tests",,#1239,,2027-01-02
