@@ -38,8 +38,9 @@ updated: 2027-01-02
 - Related: WFL117
 - Source PR: #1236
 - Resolved (2027-01-02): claim-time mailbox init clears leftovers for a
-  reused id, manual `-Done` and `-Remove` run mailbox cleanup, mailbox and
-  log ids disambiguate trailing-dot and reserved Windows device names,
+  reused id, manual `-Done` and `-Remove` run mailbox cleanup, mailbox ids
+  disambiguate trailing-dot and reserved Windows device names while log ids
+  normalize to a safe name,
   finding severity is validated as `low`/`medium`/`high`/`critical`, and
   message files carry separate `attempt`, `round`, and `in_reply_to` fields
   with tighter `size` definitions.

@@ -14,8 +14,8 @@ The runner creates the per-task mailbox folder
 `.local/queue/tasks/<id>/msgs/` at claim and removes the per-task folder at
 done; manual `-Done` and `-Remove` run the same per-task mailbox cleanup. Retries and resumes keep existing messages, but a reused task id starts
 fresh: a claim whose task record lacks `mailbox_initialized` clears leftover
-messages. Mailbox and log ids disambiguate trailing-dot ids (`task.` vs
-`task`) and reserved Windows device names (case-insensitive `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, including names with an extension such as `CON.txt`); all-dots ids are rejected. Briefs give the absolute
+messages. Mailbox ids disambiguate trailing-dot ids (`task.` vs
+`task`) and reserved Windows device names (case-insensitive `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, including names with an extension such as `CON.txt`); all-dots ids are rejected. Log ids are normalized to a safe name with no trailing dot and not a reserved Windows device name. Briefs give the absolute
 mailbox path. Subagents write small structured message files there instead of
 pasting full text into the next agent's prompt. Each file is immutable and
 named `NNNN-<from>-<type>.md`. Each message file carries `from`, `to`,

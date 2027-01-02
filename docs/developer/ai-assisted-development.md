@@ -379,8 +379,8 @@ spec/reference conflict).
 **Per-task mailbox.** The runner creates `.local/queue/tasks/<id>/msgs/` at
 claim and removes it at done; manual `-Done` and `-Remove` run the same per-task mailbox cleanup. Retries and resumes keep messages, but a reused
 task id starts fresh: a claim whose task record lacks `mailbox_initialized`
-clears leftover messages. Mailbox and log ids disambiguate trailing-dot ids
-(`task.` vs `task`) and reserved Windows device names (case-insensitive `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, including names with an extension such as `CON.txt`); all-dots ids are rejected. Briefs give
+clears leftover messages. Mailbox ids disambiguate trailing-dot ids
+(`task.` vs `task`) and reserved Windows device names (case-insensitive `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, including names with an extension such as `CON.txt`); all-dots ids are rejected. Log ids are normalized to a safe name with no trailing dot and not a reserved Windows device name. Briefs give
 the absolute path. Subagents write immutable `NNNN-<from>-<type>.md` files
 with `from`, `to`, `type` (`spec-defect`, `revision`, `finding`, `fix`,
 `decision`), `refs` (file:line and commit), and the separate optional fields

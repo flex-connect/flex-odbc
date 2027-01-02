@@ -692,7 +692,7 @@ function Write-TaskMailboxMessage {
         if (@('low', 'medium', 'high', 'critical') -cnotcontains $Severity) {
             throw 'finding messages require severity low|medium|high|critical'
         }
-        if (@('trivial', 'small', 'normal') -cnotcontains $Size) { throw 'finding messages require size trivial|small|normal' }
+        if (@('trivial', 'small', 'normal') -notcontains $Size) { throw 'finding messages require size trivial|small|normal' }
     }
 
     $next = 1
