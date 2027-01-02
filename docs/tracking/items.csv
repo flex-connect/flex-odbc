@@ -1,5 +1,5 @@
 id,kind,state,track,priority,effort,date,title,task,pr,plan,updated
-CI033-ci-speedup-followups,issue,open,ci,low,S,2027-01-02,"CI speedup follow-ups: overlap Rust tests tail steps, combine Build (debug) setup DLL build, investigate flex_odbc_server flake",,,,2027-01-02
+CI033-ci-speedup-followups,issue,open,ci,low,S,2027-01-02,"CI speedup follow-ups: overlap Rust tests tail steps, combine Build (debug) setup DLL build, investigate flex_odbc_server flake",,#1248,,2027-01-02
 WFL118-mailbox-deferred-followups,issue,open,workflow,low,M,2027-01-02,"mailbox follow-ups for reused ids, manual cleanup, Windows id collisions, severity, and message fields",,,,2027-01-02
 WFL117-coder-tester-reviewer-mailbox,issue,open,workflow,low,M,2027-01-01,"coder, tester, and reviewer exchange messages through the architect's context; use a file-based per-task mailbox instead",,,,2027-01-02
 ARC037-odbc-function-five-layer-edits,grooming,deferred,architecture,medium,L,2026-12-27,each ODBC function forces edits across five layers and three languages,,,PT-22,2026-12-31
