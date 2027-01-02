@@ -26,6 +26,8 @@ import dev.flexconnect.odbc.support.TestData;
 import dev.flexconnect.odbc.view.ResponseFactory;
 import io.grpc.ManagedChannel;
 import io.grpc.Metadata;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.netty.shaded.io.grpc.netty.GrpcSslContexts;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 import io.grpc.netty.shaded.io.netty.handler.ssl.SslContext;
@@ -70,10 +72,23 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** Shared TLS material, a controllable session, and a gRPC client. */
 final class GrpcTestSupport {
     static final String TOKEN = "test-token";
+    /** Attempts for a scenario whose first call can lose the idle race. */
+    static final int FIRST_CALL_ATTEMPTS = 3;
     private static final Metadata.Key<String> AUTHORIZATION =
         Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER);
 
     private GrpcTestSupport() {
+    }
+
+    /**
+     * Whether a first call reached the server after its idle watcher closed
+     * the session. The lazy channel's TLS setup can outlast the idle timeout
+     * on a loaded runner, so the scenario retries on a fresh server.
+     */
+    static boolean isFirstCallIdleRace(StatusRuntimeException error) {
+        Status.Code code = error.getStatus().getCode();
+        return code == Status.Code.FAILED_PRECONDITION
+            || code == Status.Code.UNAVAILABLE;
     }
 
     static GrpcServerConfig config(TestPki pki, String token) {

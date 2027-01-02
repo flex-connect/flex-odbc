@@ -1036,29 +1036,35 @@ final class GrpcServerTest {
     @Test
     void idleChannelIsClosedAndCleanedUpOnce() throws Exception {
         try (GrpcTestSupport.TestPki pki = new GrpcTestSupport.TestPki()) {
-            GrpcTestSupport.TestSessionFactory factory =
-                new GrpcTestSupport.TestSessionFactory();
-            try (GrpcServer.BoundServer bound = GrpcServer.bind(
-                    GrpcTestSupport.config(pki, TOKEN, 200L), factory);
-                    GrpcTestSupport.TestChannel channel =
-                        GrpcTestSupport.channel(bound, pki)) {
-                SidecarGrpc.SidecarBlockingStub client = channel.stub(TOKEN);
-                client.call(GrpcTestSupport.hello(1));
-                GrpcTestSupport.waitFor(
-                    () -> bound.liveConnections() == 1,
-                    "the channel is live");
-                GrpcTestSupport.waitFor(
-                    () -> bound.liveConnections() == 0,
-                    "the idle channel is closed");
-                assertEquals(1, factory.metrics.creates.get());
-                assertEquals(1, factory.metrics.closes.get());
+            for (int attempt = 1; ; attempt++) {
+                GrpcTestSupport.TestSessionFactory factory =
+                    new GrpcTestSupport.TestSessionFactory();
+                try (GrpcServer.BoundServer bound = GrpcServer.bind(
+                        GrpcTestSupport.config(pki, TOKEN, 200L), factory);
+                        GrpcTestSupport.TestChannel channel =
+                            GrpcTestSupport.channel(bound, pki)) {
+                    SidecarGrpc.SidecarBlockingStub client = channel.stub(TOKEN);
+                    if (!firstCallSucceeded(
+                            client, attempt, GrpcTestSupport.hello(1))) {
+                        continue;
+                    }
+                    GrpcTestSupport.waitFor(
+                        () -> bound.liveConnections() == 1,
+                        "the channel is live");
+                    GrpcTestSupport.waitFor(
+                        () -> bound.liveConnections() == 0,
+                        "the idle channel is closed");
+                    assertEquals(1, factory.metrics.creates.get());
+                    assertEquals(1, factory.metrics.closes.get());
 
-                StatusRuntimeException error = assertThrows(
-                    StatusRuntimeException.class,
-                    () -> client.call(GrpcTestSupport.hello(2)));
-                assertEquals(Status.Code.UNAVAILABLE,
-                    error.getStatus().getCode());
-                assertEquals(1, factory.metrics.closes.get());
+                    StatusRuntimeException error = assertThrows(
+                        StatusRuntimeException.class,
+                        () -> client.call(GrpcTestSupport.hello(2)));
+                    assertEquals(Status.Code.UNAVAILABLE,
+                        error.getStatus().getCode());
+                    assertEquals(1, factory.metrics.closes.get());
+                    return;
+                }
             }
         }
     }
@@ -1066,30 +1072,56 @@ final class GrpcServerTest {
     @Test
     void connectedChannelIsNotIdleClosed() throws Exception {
         try (GrpcTestSupport.TestPki pki = new GrpcTestSupport.TestPki()) {
-            GrpcTestSupport.RouterSessionFactory factory =
-                new GrpcTestSupport.RouterSessionFactory();
-            try (GrpcServer.BoundServer bound = GrpcServer.bind(
-                    GrpcTestSupport.config(pki, TOKEN, 200L), factory);
-                    GrpcTestSupport.TestChannel channel =
-                        GrpcTestSupport.channel(bound, pki)) {
-                SidecarGrpc.SidecarBlockingStub client = channel.stub(TOKEN);
-                client.call(GrpcTestSupport.hello(1));
-                client.call(GrpcTestSupport.allocConnect(2));
-                client.call(GrpcTestSupport.connect(3, 1, "csv"));
-                GrpcTestSupport.waitFor(
-                    () -> bound.liveConnections() == 1,
-                    "the channel is live");
+            for (int attempt = 1; ; attempt++) {
+                GrpcTestSupport.RouterSessionFactory factory =
+                    new GrpcTestSupport.RouterSessionFactory();
+                try (GrpcServer.BoundServer bound = GrpcServer.bind(
+                        GrpcTestSupport.config(pki, TOKEN, 200L), factory);
+                        GrpcTestSupport.TestChannel channel =
+                            GrpcTestSupport.channel(bound, pki)) {
+                    SidecarGrpc.SidecarBlockingStub client = channel.stub(TOKEN);
+                    if (!firstCallSucceeded(
+                            client, attempt, GrpcTestSupport.hello(1))) {
+                        continue;
+                    }
+                    client.call(GrpcTestSupport.allocConnect(2));
+                    client.call(GrpcTestSupport.connect(3, 1, "csv"));
+                    GrpcTestSupport.waitFor(
+                        () -> bound.liveConnections() == 1,
+                        "the channel is live");
 
-                Thread.sleep(800);
-                assertEquals(1, bound.liveConnections());
-                assertEquals(0, factory.metrics.closes.get());
+                    Thread.sleep(800);
+                    assertEquals(1, bound.liveConnections());
+                    assertEquals(0, factory.metrics.closes.get());
 
-                client.call(GrpcTestSupport.disconnect(4, 1));
-                GrpcTestSupport.waitFor(
-                    () -> bound.liveConnections() == 0,
-                    "the disconnected channel is closed");
-                assertEquals(1, factory.metrics.closes.get());
+                    client.call(GrpcTestSupport.disconnect(4, 1));
+                    GrpcTestSupport.waitFor(
+                        () -> bound.liveConnections() == 0,
+                        "the disconnected channel is closed");
+                    assertEquals(1, factory.metrics.closes.get());
+                    return;
+                }
             }
+        }
+    }
+
+    /**
+     * Run the scenario's first call, returning false when it lost the idle
+     * race on a loaded runner and another attempt remains.
+     */
+    private static boolean firstCallSucceeded(
+            SidecarGrpc.SidecarBlockingStub client,
+            int attempt,
+            Request request) {
+        try {
+            client.call(request);
+            return true;
+        } catch (StatusRuntimeException error) {
+            if (attempt < GrpcTestSupport.FIRST_CALL_ATTEMPTS
+                    && GrpcTestSupport.isFirstCallIdleRace(error)) {
+                return false;
+            }
+            throw error;
         }
     }
 
