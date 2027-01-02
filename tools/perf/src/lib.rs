@@ -125,26 +125,6 @@ fn warmup_needed(parsed: &Parsed, is_child: bool) -> bool {
 /// Scanning skips the value of every value-taking flag, so a value that spells
 /// a stripped flag (for example `--dll --out`) is preserved as a value.
 fn warmup_args(args: &[OsString]) -> Vec<OsString> {
-    fn takes_value(flag: &str) -> bool {
-        matches!(
-            flag,
-            "--target"
-                | "--sidecar"
-                | "--dll"
-                | "--dsn"
-                | "--iterations"
-                | "--warmup"
-                | "--scan-rows"
-                | "--environments"
-                | "--out"
-                | "--compare"
-                | "--tls-cert"
-                | "--tls-key"
-                | "--bind"
-                | "--token-file"
-        )
-    }
-
     let mut stripped = Vec::with_capacity(args.len());
     let mut index = 0;
     while index < args.len() {
@@ -159,7 +139,7 @@ fn warmup_args(args: &[OsString]) -> Vec<OsString> {
         }
         stripped.push(args[index].clone());
         index += 1;
-        if takes_value(flag.as_ref())
+        if cli::flag_takes_value(flag.as_ref())
             && let Some(value) = args.get(index)
         {
             stripped.push(value.clone());
@@ -415,6 +395,40 @@ mod tests {
             error.contains("--require-match may appear only once"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn cli_value_flag_classification() {
+        for flag in [
+            "--target",
+            "--sidecar",
+            "--dll",
+            "--dsn",
+            "--iterations",
+            "--warmup",
+            "--scan-rows",
+            "--environments",
+            "--out",
+            "--compare",
+            "--tls-cert",
+            "--tls-key",
+            "--bind",
+            "--token-file",
+        ] {
+            assert!(cli::flag_takes_value(flag), "{flag} takes a value");
+        }
+        for flag in [
+            "--local",
+            "--library",
+            "--dm",
+            "--enforce",
+            "--require-match",
+            "--skip-lob",
+            "--serve",
+            "--help",
+        ] {
+            assert!(!cli::flag_takes_value(flag), "{flag} takes no value");
+        }
     }
 
     #[test]

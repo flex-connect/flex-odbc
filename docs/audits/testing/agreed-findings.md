@@ -203,7 +203,7 @@ roles. The two stage snapshots (`docs/testing/test-quality-map.md` and
   `scripts/gate.ps1`).
 - **Status.** resolved (2026-12-29, task TST006). CI's `Unit tests` job runs
   `cargo test -p flex-odbc-perf -- --test-threads=1`, and `scripts/gate.ps1`
-  and the CI `Build (debug)` job's clippy pass include `flex-odbc-perf`.
+  and the CI `Lint` job's clippy pass include `flex-odbc-perf`.
 
 ### TST007 — low — `Q-TAUT` — `code-path` — resolved
 

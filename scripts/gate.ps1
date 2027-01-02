@@ -1658,7 +1658,7 @@ function Invoke-GateSelfTests {
     $ciLintIfOk = $ciLintIfMatch.Success -and $ciDebugIfMatch.Success -and
         ($ciLintIfMatch.Groups[1].Value -eq $ciDebugIfMatch.Groups[1].Value)
     $ciLintRunnerOk = $ciLintBlock -match '(?m)^    runs-on:\s*windows-latest\s*$'
-    $ciLintTimeoutOk = $ciLintBlock -match '(?m)^    timeout-minutes:\s*20\s*$'
+    $ciLintTimeoutOk = $ciLintBlock -match '(?m)^    timeout-minutes:\s*30\s*$'
     $ciLintCheckoutOk = $ciLintBlock -match 'uses:\s*actions/checkout@'
     $ciLintInstallRustUse = [string](Get-CiActionUseBlock $ciLintBlock './.github/actions/install-rust')
     $ciLintComponentsOk = ($ciLintInstallRustUse.Length -gt 0) -and
@@ -1672,8 +1672,8 @@ function Invoke-GateSelfTests {
         ($null -eq (Get-CiActionWithValue $ciLintCacheUse 'test-dll'))
     $ciLintWorkspaceFmtOk = $ciLintBlock -match '(?m)^\s*run:\s*cargo fmt --all -- --check\s*$'
     $ciLintWorkspaceClippyOk = $ciLintBlock -match '(?m)^\s*run:\s*cargo clippy --workspace --all-targets -- -D warnings\s*$'
-    $ciLintCustomFmtOk = $ciLintBlock.Contains('cargo fmt --manifest-path installer\custom-action\Cargo.toml -- --check')
-    $ciLintCustomClippyOk = $ciLintBlock.Contains('cargo clippy --manifest-path installer\custom-action\Cargo.toml -- -D warnings')
+    $ciLintCustomFmtOk = $ciLintBlock -match '(?m)^\s*run:\s*cargo fmt --manifest-path installer\\custom-action\\Cargo\.toml -- --check\s*$'
+    $ciLintCustomClippyOk = $ciLintBlock -match '(?m)^\s*run:\s*cargo clippy --manifest-path installer\\custom-action\\Cargo\.toml -- -D warnings\s*$'
     $ciLintNoInlineOk = ($ciLintBlock -notmatch 'actions/cache') -and
         ($ciLintBlock -notmatch 'dtolnay/rust-toolchain')
     $ciLintDebugInstallRustUse = [string](Get-CiActionUseBlock $ciLintDebugBlock './.github/actions/install-rust')
@@ -1684,10 +1684,19 @@ function Invoke-GateSelfTests {
         ($ciLintInstallerBlock -notmatch 'cargo\s+fmt\b') -and
         ($ciLintInstallerBlock -notmatch 'cargo\s+clippy\b') -and
         ($null -eq (Get-CiActionWithValue $ciLintInstallerInstallRustUse 'components'))
+    $ciLintOtherJobsCleanOk = $true
+    foreach ($ciLintJobName in $ciJobNames) {
+        if ($ciLintJobName -eq 'lint') { continue }
+        $ciLintJobBlock = [string](Get-CiYamlJobBlock $ciText $ciLintJobName)
+        if ($ciLintJobBlock -match '\bcargo\s+(?:fmt|clippy)\b') {
+            $ciLintOtherJobsCleanOk = $false
+        }
+    }
     Assert-Gate 'ci-lint-job' ($ciLintNameOk -and $ciLintNeedsOk -and $ciLintIfOk -and $ciLintRunnerOk -and
         $ciLintTimeoutOk -and $ciLintCheckoutOk -and $ciLintComponentsOk -and $ciLintCacheOk -and
         $ciLintWorkspaceFmtOk -and $ciLintWorkspaceClippyOk -and $ciLintCustomFmtOk -and
-        $ciLintCustomClippyOk -and $ciLintNoInlineOk -and $ciLintConsumersCleanOk) ("name=$ciLintNameOk needs=$ciLintNeedsOk if=$ciLintIfOk runner=$ciLintRunnerOk timeout=$ciLintTimeoutOk checkout=$ciLintCheckoutOk components=$ciLintComponentsOk cache=$ciLintCacheOk fmt=$ciLintWorkspaceFmtOk clippy=$ciLintWorkspaceClippyOk custom_fmt=$ciLintCustomFmtOk custom_clippy=$ciLintCustomClippyOk no_inline=$ciLintNoInlineOk consumers_clean=$ciLintConsumersCleanOk")
+        $ciLintCustomClippyOk -and $ciLintNoInlineOk -and $ciLintConsumersCleanOk -and
+        $ciLintOtherJobsCleanOk) ("name=$ciLintNameOk needs=$ciLintNeedsOk if=$ciLintIfOk runner=$ciLintRunnerOk timeout=$ciLintTimeoutOk checkout=$ciLintCheckoutOk components=$ciLintComponentsOk cache=$ciLintCacheOk fmt=$ciLintWorkspaceFmtOk clippy=$ciLintWorkspaceClippyOk custom_fmt=$ciLintCustomFmtOk custom_clippy=$ciLintCustomClippyOk no_inline=$ciLintNoInlineOk consumers_clean=$ciLintConsumersCleanOk other_jobs_clean=$ciLintOtherJobsCleanOk")
 
     # CI008-rust-sample-rebuilds-sidecar: samples_rust uses the staged rust-sidecar.exe instead of rebuilding.
     $samplesRustBlock = [string](Get-CiYamlJobBlock $ciText 'samples_rust')
@@ -1921,6 +1930,11 @@ try {
             if ($LASTEXITCODE -ne 0) {
                 throw "cargo fmt failed with exit code $LASTEXITCODE"
             }
+            Write-Host "Running cargo fmt (custom action)..." -ForegroundColor Cyan
+            cargo fmt --manifest-path installer\custom-action\Cargo.toml -- --check
+            if ($LASTEXITCODE -ne 0) {
+                throw "cargo fmt (custom action) failed with exit code $LASTEXITCODE"
+            }
         } finally {
             Write-StageTiming 'fmt' $fmtTimer
         }
@@ -1934,6 +1948,11 @@ try {
             cargo clippy --workspace --all-targets -- -D warnings
             if ($LASTEXITCODE -ne 0) {
                 throw "cargo clippy failed with exit code $LASTEXITCODE"
+            }
+            Write-Host "Running cargo clippy (custom action)..." -ForegroundColor Cyan
+            cargo clippy --manifest-path installer\custom-action\Cargo.toml -- -D warnings
+            if ($LASTEXITCODE -ne 0) {
+                throw "cargo clippy (custom action) failed with exit code $LASTEXITCODE"
             }
         } finally {
             Write-StageTiming 'clippy' $clippyTimer

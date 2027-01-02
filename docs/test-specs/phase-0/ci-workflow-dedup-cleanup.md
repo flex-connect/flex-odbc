@@ -227,7 +227,7 @@ by the tester. Hermetic: reads repository files only.
   jobs uses `actions/cache` inline (`dependency_scan`'s CI9 cache step is
   allowed).
 - `ci-lint-job` (CI029): `lint` (`Lint`) needs `changes`, uses the same `if`
-  as `build_debug`, runs on `windows-latest` with `timeout-minutes: 20`,
+  as `build_debug`, runs on `windows-latest` with `timeout-minutes: 30`,
   checks out the repository, installs Rust with
   `components: rustfmt, clippy`, restores the debug cargo cache
   (`target: debug`, no save or `test-dll` input), runs
@@ -236,8 +236,8 @@ by the tester. Hermetic: reads repository files only.
   `cargo fmt --manifest-path installer\custom-action\Cargo.toml -- --check`,
   and `cargo clippy --manifest-path installer\custom-action\Cargo.toml -- -D warnings`,
   and uses neither inline `actions/cache` nor `dtolnay/rust-toolchain`;
-  `build_debug` and `installer_build` have no `cargo fmt`/`cargo clippy` step
-  and pass no `components`.
+  no job other than `lint` runs `cargo fmt` or `cargo clippy`, and
+  `build_debug` and `installer_build` pass no `components`.
 - `ci-samples-rust-uses-artifact`: `samples_rust` has no `Build Rust sample`
   step and no `cargo build -p flex-odbc-rust-sample`; it copies
   `artifacts\rust-sidecar.exe` to `target\debug\rust-sidecar.exe` and keeps
