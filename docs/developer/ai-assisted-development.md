@@ -390,9 +390,7 @@ with `from`, `to`, `type` (`spec-defect`, `revision`, `finding`, `fix`,
 - `small`: a localized change in one file or function, with no public API or wire change.
 - `normal`: everything else: multiple files, or a behavior, public API, or wire change.
 
-The architect passes only message paths and decisions. The architect decides
-who fixes each finding and records `fixed by architect in <sha>` or `sent to
-coder` in the mailbox. The reviewer stays read-only and never applies fixes:
+The architect passes only message paths and decisions. The architect decides who fixes each finding and records `fixed by architect in <sha>` or `sent to coder` in the mailbox. The reviewer stays read-only and never applies fixes:
 it puts full `mailbox` finding blocks in an earlier assistant message and
 ends with a short summary (`status: clean|findings`, `count`, `security`,
 `outcome`). A SubagentStop hook persists the blocks with

@@ -5095,7 +5095,7 @@ function Invoke-ToolingSelfTests {
         foreach ($field in @('attempt', 'round', 'in_reply_to')) {
             Assert-TlTrue ($docText -match ('\b' + $field + '\b')) 'mailbox-docs-followups' ("$docName names the message field $field")
         }
-        Assert-TlTrue ($docText -match '(?i)\bseverity\b[^\n]{0,120}\blower\b[^\n]{0,40}\bmedium\b[^\n]{0,40}\bhigh\b[^\n]{0,40}\bcritical\b[^\n]{0,80}lowercase') 'mailbox-docs-followups' ("$docName requires lowercase severity low|medium|high|critical")
+        Assert-TlTrue ($docText -match '(?i)\bseverity\b[^\n]{0,120}\blow\b[^\n]{0,40}\bmedium\b[^\n]{0,40}\bhigh\b[^\n]{0,40}\bcritical\b[^\n]{0,80}lowercase') 'mailbox-docs-followups' ("$docName requires lowercase severity low|medium|high|critical")
         Assert-TlTrue ($docText -match '(?i)\btrivial\b[^\n]{0,120}one[- ]or[- ]two[- ]line[^\n]{0,120}no (behavior|functional) change') 'mailbox-docs-followups' ("$docName defines trivial as one or two lines with no behavior change")
         Assert-TlTrue ($docText -match '(?i)\bsmall\b[^\n]{0,120}(one file|single file)[^\n]{0,120}(API|wire)') 'mailbox-docs-followups' ("$docName defines small as localized to one file or function with no API or wire change")
         Assert-TlTrue ($docText -match '(?i)\bnormal\b[^\n]{0,120}(multiple files|everything else)') 'mailbox-docs-followups' ("$docName defines normal as multiple files or everything else")
@@ -8011,6 +8011,7 @@ function Invoke-SplitSelfTests {
             'Get-LeaseMinutes', 'ConvertTo-UtcDateTime', 'Get-ClaudePath', 'Enter-QueueLock',
             'Get-TaskAttemptLogPath', 'Get-TriageLogPath', 'Get-RepoHeadAndStatus',
             'Get-TaskMailboxId', 'Get-TaskMailboxDirectory', 'Initialize-TaskMailbox',
+            'Initialize-TaskMailboxForClaim',
             'Get-TaskMailboxMessageTypes', 'ConvertTo-TaskMailboxToken',
             'Write-TaskMailboxMessage', 'ConvertFrom-TaskMailboxMessage',
             'Save-ReviewerMailboxFindings', 'ConvertFrom-TaskMailboxText',
@@ -8150,7 +8151,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 285'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 286'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })
