@@ -102,9 +102,6 @@ the reviewer's findings through mailbox files; pass the message path, not
 the full text.
 ```
 
-The current committed architect file still needs the remaining edits in
-`Remaining .claude edits` below.
-
 ## task-coder.md
 
 Replace this exact text:
@@ -311,11 +308,11 @@ reviewer finishes. A resumed reviewer may return through `SendMessage`.
 In those cases the architect reads `review-persist-<agent-type>.json`
 directly when the reviewer result arrives.
 
-## Remaining .claude edits
+## Applied .claude edits
 
 The owner applied these `.claude/agents/task-architect.md` edits on the
-branch. No further `.claude` file change is required for this round. Do not
-grant the reviewer `Write`. The text below is the applied replacement.
+branch. No further `.claude` file change is required. Do not grant the
+reviewer `Write`. The text below is the applied replacement.
 
 Replace this exact text:
 

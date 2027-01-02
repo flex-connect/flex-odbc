@@ -15,6 +15,17 @@ function Write-ParentContext([string]$Message) {
     [Console]::Out.WriteLine($payload)
 }
 
+function Get-AgentResponseKind($Response) {
+    if ($null -eq $Response) { return 'unknown' }
+    if ($Response -is [string]) { return 'text' }
+    if ($Response.PSObject.Properties['status']) {
+        $status = [string]$Response.status
+        if ($status -eq 'async_launched' -or $status -eq 'remote_launched') { return 'background' }
+    }
+    if ($Response.PSObject.Properties['content']) { return 'text' }
+    return 'unknown'
+}
+
 function Get-AgentResponseText($Response) {
     if ($null -eq $Response) { return '' }
     if ($Response -is [string]) { return $Response }
@@ -83,22 +94,32 @@ if ($status -eq 'async_launched' -or $status -eq 'remote_launched') { exit 0 }
 $resultText = Get-AgentResponseText $response
 . (Join-Path $PSScriptRoot 'queue-runner\queue-store.ps1')
 
+$responseKind = Get-AgentResponseKind $response
+
 $receipt = $null
 if ($agentId) {
     $receipt = Read-ReviewerMailboxPersistReceipt $taskId $queuePath $spawned $agentId
-}
-if (-not $receipt) {
-    $receipt = Read-ReviewerMailboxPersistReceipt $taskId $queuePath $spawned ''
-    if ($receipt -and $agentId -and [string]$receipt.agent_id -and [string]$receipt.agent_id -ne $agentId) {
-        $receipt = $null
+    if (-not $receipt) {
+        $typeReceipt = Read-ReviewerMailboxPersistReceipt $taskId $queuePath $spawned ''
+        # A type-only receipt counts only when it names this reviewer. An empty
+        # agent_id cannot be tied to the current Agent response.
+        if ($typeReceipt -and [string]$typeReceipt.agent_id -eq $agentId) {
+            $receipt = $typeReceipt
+        }
     }
+} else {
+    # Legacy string responses have no agent id. The type-only receipt is the
+    # only available record.
+    $receipt = Read-ReviewerMailboxPersistReceipt $taskId $queuePath $spawned ''
 }
 
 $summaryOk = $true
-try {
-    [void](ConvertFrom-ReviewerSummary $resultText)
-} catch {
-    $summaryOk = $false
+if ($responseKind -eq 'text') {
+    try {
+        [void](ConvertFrom-ReviewerSummary $resultText)
+    } catch {
+        $summaryOk = $false
+    }
 }
 
 if (-not $receipt) {
@@ -109,6 +130,10 @@ $receiptStatus = [string]$receipt.status
 if ($receiptStatus -eq 'pending' -or $receiptStatus -eq 'failed' -or ($receiptStatus -ne 'clean' -and $receiptStatus -ne 'findings')) {
     $detail = [string]$receipt.detail
     Write-ParentContext ("Mailbox persist receipt for {0} is {1}. {2} This is not a clean review. Do not checkpoint reviewer-done." -f $spawned, $receiptStatus, $detail)
+    exit 0
+}
+if ($responseKind -ne 'text') {
+    Write-ParentContext ("Agent response shape for {0} is unrecognized, so the final summary could not be checked. This is not a clean review. Do not checkpoint reviewer-done." -f $spawned)
     exit 0
 }
 if (-not $summaryOk) {

@@ -4394,6 +4394,29 @@ function Invoke-ToolingSelfTests {
         Assert-TlTrue ($mailboxConflictBrief -match ('\b' + $field + '\b')) 'mailbox-brief' ("the conflict repair brief names the message field $field")
     }
     Assert-TlTrue ($mailboxConflictBrief -match '(?i)3[- ]round') 'mailbox-brief' 'the conflict repair brief keeps the 3-round limit'
+    $savedBriefQueuePath = $script:QueuePath
+    try {
+        $script:QueuePath = ''
+        $noMailboxTask = [pscustomobject]@{
+            id = ''; title = 'brief'; goal = 'goal'; phase = 0
+            status = 'claimed'; stage = 'implemented'; attempts = 1; last_error = ''
+            touches = @('scripts/'); depends_on = @(); branch = 'fix/no-mailbox'
+            pr = $null; notes = ''
+        }
+        $noMailboxBriefs = @(
+            (Build-ArchitectBrief $noMailboxTask '' 1),
+            (Build-ArchitectRepairBrief $noMailboxTask '' 1),
+            (Build-ArchitectRecoveryBrief $noMailboxTask '' ''),
+            (Build-ArchitectConflictRepairBrief $noMailboxTask '77' @('sdk/src/lib.rs') 'abc1234' '' $false '')
+        )
+        foreach ($noMailboxBrief in $noMailboxBriefs) {
+            Assert-TlTrue ($noMailboxBrief -match 'no mailbox path is available') 'mailbox-brief' 'a brief with no mailbox says the path is unavailable'
+            Assert-TlTrue ($noMailboxBrief -match 'Do not invent or construct a mailbox path') 'mailbox-brief' 'a brief with no mailbox does not invent a path'
+            Assert-TlTrue ($noMailboxBrief -notmatch 'tasks[\\/][^\\/\s''"]+[\\/]msgs') 'mailbox-brief' 'a brief with no mailbox does not name a made-up mailbox folder'
+        }
+    } finally {
+        $script:QueuePath = $savedBriefQueuePath
+    }
     Write-Host 'PASS mailbox-brief'
 
     # --- mailbox-hook ------------------------------------------------------
@@ -4681,6 +4704,93 @@ function Invoke-ToolingSelfTests {
         $backgroundOut = $backgroundAlert | & $hookExe -NoProfile -File $alertScript
         Assert-TlTrue (-not (($backgroundOut | Out-String) -match 'not a clean review')) 'mailbox-hook' 'a background launch does not treat a pending receipt as a finished review'
 
+        $typeOnlyPath = Get-ReviewerMailboxPersistReceiptPath 'task-x' $primaryQueue 'task-reviewer' ''
+        $savedTypeOnly = Get-Content -LiteralPath $typeOnlyPath -Raw
+        $emptyIdReceipt = @{
+            status = 'clean'
+            agent_id = ''
+            agent_type = 'task-reviewer'
+            finding_count = 0
+            detail = ''
+            written_at = [DateTime]::UtcNow.ToString('o')
+        } | ConvertTo-Json -Compress
+        [System.IO.File]::WriteAllText($typeOnlyPath, $emptyIdReceipt)
+        $emptyIdAlert = @{
+            hook_event_name = 'PostToolUse'
+            tool_name = 'Agent'
+            agent_type = 'task-architect'
+            tool_input = @{ subagent_type = 'task-reviewer' }
+            tool_response = @{
+                status = 'completed'
+                agentId = 'rev-clean'
+                content = @(@{ type = 'text'; text = $cleanSummary })
+            }
+        } | ConvertTo-Json -Compress -Depth 6
+        $idOnlyPath = Get-ReviewerMailboxPersistReceiptPath 'task-x' $primaryQueue 'task-reviewer' 'rev-clean'
+        $savedIdReceipt = $null
+        if (Test-Path -LiteralPath $idOnlyPath) {
+            $savedIdReceipt = Get-Content -LiteralPath $idOnlyPath -Raw
+            Remove-Item -LiteralPath $idOnlyPath -Force
+        }
+        try {
+            $emptyIdOut = $emptyIdAlert | & $hookExe -NoProfile -File $alertScript
+            Assert-TlTrue (($emptyIdOut | Out-String) -match 'receipt .* is missing') 'mailbox-hook' 'a type-only receipt with an empty agent id is not tied to the current reviewer'
+        } finally {
+            [System.IO.File]::WriteAllText($typeOnlyPath, $savedTypeOnly)
+            if ($null -ne $savedIdReceipt) { [System.IO.File]::WriteAllText($idOnlyPath, $savedIdReceipt) }
+        }
+
+        $legacyReceipt = @{
+            status = 'clean'
+            agent_id = ''
+            agent_type = 'task-reviewer'
+            finding_count = 0
+            detail = ''
+            written_at = [DateTime]::UtcNow.ToString('o')
+        } | ConvertTo-Json -Compress
+        $savedTypeOnly = Get-Content -LiteralPath $typeOnlyPath -Raw
+        [System.IO.File]::WriteAllText($typeOnlyPath, $legacyReceipt)
+        $legacyAlert = @{
+            hook_event_name = 'PostToolUse'
+            tool_name = 'Agent'
+            agent_type = 'task-architect'
+            tool_input = @{ subagent_type = 'task-reviewer' }
+            tool_response = $cleanSummary
+        } | ConvertTo-Json -Compress -Depth 5
+        try {
+            $legacyOut = $legacyAlert | & $hookExe -NoProfile -File $alertScript
+            Assert-TlTrue (-not (($legacyOut | Out-String) -match 'not a clean review')) 'mailbox-hook' 'a legacy string response can use the type-only receipt'
+        } finally {
+            [System.IO.File]::WriteAllText($typeOnlyPath, $savedTypeOnly)
+        }
+
+        $unknownAlert = @{
+            hook_event_name = 'PostToolUse'
+            tool_name = 'Agent'
+            agent_type = 'task-architect'
+            tool_input = @{ subagent_type = 'task-reviewer' }
+            tool_response = @{
+                status = 'completed'
+                agentId = 'rev-clean'
+                unexpected = 'shape'
+            }
+        } | ConvertTo-Json -Compress -Depth 6
+        $unknownOut = $unknownAlert | & $hookExe -NoProfile -File $alertScript
+        $unknownText = $unknownOut | Out-String
+        Assert-TlTrue ($unknownText -match 'unrecognized') 'mailbox-hook' 'an unrecognized Agent response shape is reported as unrecognized'
+        Assert-TlTrue ($unknownText -notmatch 'not a valid status, count, security, outcome summary') 'mailbox-hook' 'an unrecognized Agent response shape is not reported as an invalid summary'
+
+        if (Test-Path -LiteralPath $idOnlyPath) { Remove-Item -LiteralPath $idOnlyPath -Force }
+        $savedTypeOnly = Get-Content -LiteralPath $typeOnlyPath -Raw
+        Remove-Item -LiteralPath $typeOnlyPath -Force
+        try {
+            $unknownMissingOut = $unknownAlert | & $hookExe -NoProfile -File $alertScript
+            Assert-TlTrue (($unknownMissingOut | Out-String) -match 'receipt .* is missing') 'mailbox-hook' 'an unrecognized shape still reports a missing receipt'
+        } finally {
+            [System.IO.File]::WriteAllText($typeOnlyPath, $savedTypeOnly)
+            if ($null -ne $savedIdReceipt) { [System.IO.File]::WriteAllText($idOnlyPath, $savedIdReceipt) }
+        }
+
         $metaSummary = "status: findings`ncount: 1`nsecurity: none`noutcome: one low finding"
         $metaBlock = $findingBlock -replace 'sdk/src/lib.rs:12', 'sdk/src/lib.rs:77'
         $metaTranscript = Join-Path $hookTemp 'meta.jsonl'
@@ -4733,6 +4843,9 @@ function Invoke-ToolingSelfTests {
     $mailboxDevDoc = Get-Content -LiteralPath (Join-Path $script:RepoRoot 'docs\developer\ai-assisted-development.md') -Raw
     $mailboxAgentDoc = Get-Content -LiteralPath (Join-Path $script:RepoRoot 'docs\developer\agent-briefs.md') -Raw
     $mailboxOperatorDoc = Get-Content -LiteralPath (Join-Path $script:RepoRoot 'docs\developer\wfl117-mailbox-agent-docs.md') -Raw
+    Assert-TlTrue ($mailboxOperatorDoc -notmatch 'still needs the remaining edits') 'mailbox-docs' 'the operator draft does not say the architect file still needs edits'
+    Assert-TlTrue ($mailboxOperatorDoc -notmatch 'Remaining \.claude edits') 'mailbox-docs' 'the operator draft does not keep a remaining-edits section'
+    Assert-TlTrue ($mailboxOperatorDoc -match 'Applied \.claude edits') 'mailbox-docs' 'the operator draft records the applied architect edits'
     foreach ($docPair in @(@('ai-assisted-development.md', $mailboxDevDoc), @('agent-briefs.md', $mailboxAgentDoc), @('wfl117-mailbox-agent-docs.md', $mailboxOperatorDoc))) {
         $docName = $docPair[0]
         $docText = $docPair[1]

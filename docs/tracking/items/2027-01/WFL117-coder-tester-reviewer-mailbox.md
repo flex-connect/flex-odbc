@@ -2,7 +2,7 @@
 id: WFL117-coder-tester-reviewer-mailbox
 kind: issue
 state: open
-status_text: open (2027-01-02, mailbox runner and docs landed in PR #1236; after measurement still open)
+status_text: open (2027-01-02, mailbox runner and docs landed in PR #1236; after measurement still open; deferred follow-ups moved to WFL118)
 title: coder, tester, and reviewer exchange messages through the architect's context; use a file-based per-task mailbox instead
 date: 2027-01-01
 track: workflow
@@ -80,14 +80,6 @@ updated: 2027-01-02
   first tasks run under the mailbox workflow and compare the architect
   prompt-token share against the 69.1% baseline (Dec 28-31, 1,064M of
   3,298M).
-- Follow-up: add separate `attempt`, `round`, and `in_reply_to` fields and
-  tighter `size` definitions. The existing `refs` field already links
-  commits and replies.
 - Operator follow-up: the mailbox agent docs and hooks are applied. Keep
   `block-reviewer-writes.mjs` denying reviewer writes.
-- Follow-up: reused-id leftovers. A reused task id can keep an old mailbox
-  folder if cleanup did not run.
-- Follow-up: manual `-Done` and `-Remove` cleanup. Those paths do not yet
-  share the done-path mailbox cleanup.
-- Follow-up: unusual task ID collisions after mailbox-id sanitizing.
-- Follow-up: stricter severity validation on finding messages.
+- Related: WFL118 holds the deferred mailbox follow-ups.
