@@ -576,29 +576,193 @@ function Get-TriageLogPath([string]$TaskId) {
     Join-Path (Get-LogDirectory) ("{0}-triage.log" -f (Get-SafeTaskLogId $TaskId))
 }
 
-# Per-task mailbox folder: <queue dir>/tasks/<safe id>/msgs. The runner
-# creates it at claim and removes the per-task folder at done.
+# Mailbox folder ids stay unique after sanitizing. A changed id keeps the
+# sanitized slug and adds an 8-hex SHA-256 suffix of the original id.
+function Get-TaskMailboxId([string]$TaskId) {
+    if (-not $TaskId) { return '' }
+    $safeId = Get-SafeTaskLogId $TaskId
+    if (-not $safeId -or $safeId -match '^\.+$') { return '' }
+    if ($safeId -ceq $TaskId) { return $safeId }
+    $hasher = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $hasher.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($TaskId))
+    } finally {
+        $hasher.Dispose()
+    }
+    $suffix = ([System.BitConverter]::ToString($hash) -replace '-', '').Substring(0, 8).ToLowerInvariant()
+    '{0}-{1}' -f $safeId, $suffix
+}
+
+# Per-task mailbox folder: <queue dir>/tasks/<mailbox id>/msgs. The runner
+# creates it at claim and removes the per-task folder at done. The returned
+# path is absolute so a worktree subagent can open it.
 function Get-TaskMailboxDirectory([string]$TaskId, [string]$QueueFile = '') {
     if (-not $TaskId) { return '' }
     if (-not $QueueFile) { $QueueFile = $QueuePath }
     if (-not $QueueFile) { return '' }
-    $safeId = Get-SafeTaskLogId $TaskId
+    $mailboxId = Get-TaskMailboxId $TaskId
     # Reject any all-dots id ('.', '..', '...'): Win32 strips trailing dots,
     # so an all-dots id resolves to the queue directory and callers remove
-    # tasks/<safe id> recursively, deleting queue state.
-    if (-not $safeId -or $safeId -match '^\.+$') { return '' }
-    Join-Path (Split-Path -Parent $QueueFile) ('tasks\{0}\msgs' -f $safeId)
+    # tasks/<mailbox id> recursively, deleting queue state.
+    if (-not $mailboxId) { return '' }
+    $dir = Join-Path (Split-Path -Parent $QueueFile) ('tasks\{0}\msgs' -f $mailboxId)
+    [System.IO.Path]::GetFullPath($dir)
 }
 
-function Initialize-TaskMailbox([string]$TaskId, [string]$QueueFile = '') {
+# Create the mailbox folder. Existing messages stay in place so a retry or
+# resume keeps the prior exchange. Pass -Fresh on the first claim of a new
+# task to drop leftovers from a failed cleanup of a reused id.
+function Initialize-TaskMailbox([string]$TaskId, [string]$QueueFile = '', [switch]$Fresh) {
     $dir = Get-TaskMailboxDirectory $TaskId $QueueFile
     if (-not $dir) { return '' }
-    $taskDir = Split-Path -Parent $dir
-    if (Test-Path -LiteralPath $taskDir) {
-        Remove-Item -LiteralPath $taskDir -Recurse -Force
+    if ($Fresh) {
+        $taskDir = Split-Path -Parent $dir
+        if (Test-Path -LiteralPath $taskDir) {
+            Remove-Item -LiteralPath $taskDir -Recurse -Force
+        }
     }
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $dir
+}
+
+function Get-TaskMailboxMessageTypes {
+    @('spec-defect', 'revision', 'finding', 'fix', 'decision')
+}
+
+function ConvertTo-TaskMailboxToken([string]$Value) {
+    if (-not $Value) { return '' }
+    ($Value -replace '[^A-Za-z0-9_.-]', '-').Trim('-')
+}
+
+# Write one immutable mailbox file. The name is NNNN-<from>-<type>.md and is
+# never reused or overwritten.
+function Write-TaskMailboxMessage {
+    param(
+        [Parameter(Mandatory = $true)][string]$TaskId,
+        [Parameter(Mandatory = $true)][string]$From,
+        [Parameter(Mandatory = $true)][string]$To,
+        [Parameter(Mandatory = $true)][string]$Type,
+        [string]$Refs = '',
+        [string]$Body = '',
+        [string]$Severity = '',
+        [string]$Size = '',
+        [string]$QueueFile = ''
+    )
+
+    $dir = Initialize-TaskMailbox $TaskId $QueueFile
+    if (-not $dir) { throw "mailbox id is empty or unsafe: $TaskId" }
+    $fromToken = ConvertTo-TaskMailboxToken $From
+    $typeToken = ConvertTo-TaskMailboxToken $Type
+    if (-not $fromToken -or -not $typeToken) { throw 'mailbox from and type are required' }
+    if ((Get-TaskMailboxMessageTypes) -notcontains $Type) { throw "unknown mailbox type: $Type" }
+    if (-not $To) { throw 'mailbox to is required' }
+    if ($Type -eq 'finding') {
+        if (-not $Severity) { throw 'finding messages require severity' }
+        if (@('trivial', 'small', 'normal') -notcontains $Size) { throw 'finding messages require size trivial|small|normal' }
+    }
+
+    $next = 1
+    $existing = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue)
+    foreach ($file in $existing) {
+        if ($file.Name -match '^(\d{4})-') {
+            $n = [int]$Matches[1]
+            if ($n -ge $next) { $next = $n + 1 }
+        }
+    }
+    if ($next -gt 9999) { throw 'mailbox message sequence exhausted' }
+
+    $name = '{0:D4}-{1}-{2}.md' -f $next, $fromToken, $typeToken
+    $path = Join-Path $dir $name
+    $full = [System.IO.Path]::GetFullPath($path)
+    $root = [System.IO.Path]::GetFullPath($dir)
+    $prefix = $root.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    if (-not $full.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw 'mailbox write escaped the task folder'
+    }
+    if (Test-Path -LiteralPath $full) { throw "mailbox file already exists: $name" }
+
+    $lines = @(
+        ('from: {0}' -f $From)
+        ('to: {0}' -f $To)
+        ('type: {0}' -f $Type)
+        ('refs: {0}' -f $Refs)
+    )
+    if ($Severity) { $lines += ('severity: {0}' -f $Severity) }
+    if ($Size) { $lines += ('size: {0}' -f $Size) }
+    $text = (($lines + @('', $Body)) -join "`n")
+    $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes($text)
+    $stream = [System.IO.File]::Open($full, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+    try {
+        $stream.Write($bytes, 0, $bytes.Length)
+    } finally {
+        $stream.Dispose()
+    }
+    $full
+}
+
+function ConvertFrom-TaskMailboxMessage([string]$Path) {
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $null }
+    $raw = [System.IO.File]::ReadAllText($Path)
+    $raw = $raw -replace "`r`n", "`n"
+    $parts = $raw -split "`n`n", 2
+    $header = $parts[0]
+    $body = if ($parts.Count -gt 1) { $parts[1] } else { '' }
+    $fields = @{
+        from = ''; to = ''; type = ''; refs = ''; severity = ''; size = ''; body = $body; path = $Path
+    }
+    foreach ($line in ($header -split "`n")) {
+        if ($line -match '^(from|to|type|refs|severity|size):\s*(.*)$') {
+            $fields[$Matches[1]] = $Matches[2]
+        }
+    }
+    [pscustomobject]$fields
+}
+
+# Persist reviewer findings from structured ```mailbox fences. The reviewer
+# stays read-only; this helper is the write path.
+function Save-ReviewerMailboxFindings {
+    param(
+        [Parameter(Mandatory = $true)][string]$TaskId,
+        [Parameter(Mandatory = $true)][string]$Report,
+        [string]$QueueFile = ''
+    )
+
+    if (-not (Get-TaskMailboxDirectory $TaskId $QueueFile)) {
+        throw "mailbox id is empty or unsafe: $TaskId"
+    }
+    $written = New-Object System.Collections.Generic.List[string]
+    $pattern = '(?s)```mailbox\s*\n(.*?)```'
+    $found = [regex]::Matches($Report, $pattern)
+    if ($found.Count -eq 0) { throw 'reviewer report has no mailbox finding block' }
+    foreach ($match in $found) {
+        $block = $match.Groups[1].Value -replace "`r`n", "`n"
+        $parsed = ConvertFrom-TaskMailboxText $block
+        if ($parsed.type -ne 'finding') { throw 'reviewer mailbox block must have type finding' }
+        if ($parsed.from -and $parsed.from -ne 'task-reviewer' -and $parsed.from -ne 'second-family-reviewer') {
+            throw 'reviewer mailbox block from must be task-reviewer or second-family-reviewer'
+        }
+        $from = if ($parsed.from) { $parsed.from } else { 'task-reviewer' }
+        $to = if ($parsed.to) { $parsed.to } else { 'task-architect' }
+        $path = Write-TaskMailboxMessage -TaskId $TaskId -From $from -To $to -Type 'finding' -Refs $parsed.refs -Body $parsed.body -Severity $parsed.severity -Size $parsed.size -QueueFile $QueueFile
+        $written.Add($path)
+    }
+    @($written)
+}
+
+function ConvertFrom-TaskMailboxText([string]$Text) {
+    $raw = if ($Text) { $Text -replace "`r`n", "`n" } else { '' }
+    $parts = $raw -split "`n`n", 2
+    $header = $parts[0]
+    $body = if ($parts.Count -gt 1) { $parts[1].Trim() } else { '' }
+    $fields = @{
+        from = ''; to = ''; type = ''; refs = ''; severity = ''; size = ''; body = $body
+    }
+    foreach ($line in ($header -split "`n")) {
+        if ($line -match '^(from|to|type|refs|severity|size):\s*(.*)$') {
+            $fields[$Matches[1]] = $Matches[2].Trim()
+        }
+    }
+    [pscustomobject]$fields
 }
 
 function Clear-TaskMailbox([string]$TaskId, [string]$QueueFile = '') {

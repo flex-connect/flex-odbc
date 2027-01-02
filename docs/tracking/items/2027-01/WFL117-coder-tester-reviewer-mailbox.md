@@ -1,8 +1,8 @@
 ---
 id: WFL117-coder-tester-reviewer-mailbox
 kind: issue
-state: resolved
-status_text: resolved (2027-01-02, per-task mailbox folder, message format, runner claim/done lifecycle, briefs, docs, and selftests, PR #1236)
+state: open
+status_text: open (2027-01-02, mailbox runner and docs landed in PR #1236; operator agent docs and after measurement still open)
 title: coder, tester, and reviewer exchange messages through the architect's context; use a file-based per-task mailbox instead
 date: 2027-01-01
 track: workflow
@@ -57,37 +57,30 @@ updated: 2027-01-02
 - Non-goal: true peer-to-peer messaging (the Claude Code experimental agent
   teams mode), because it would bypass the architect checkpoint.
 - PR: #1236
-- Resolved (2027-01-02): defined the per-task mailbox
+- Progress (2027-01-02): defined the per-task mailbox
   `.local/queue/tasks/<id>/msgs/` and the structured message format (`from`,
-  `to`, `type`: `spec-defect` | `revision` | `finding` | `fix`, `refs`
-  `file:line` and `commit:<sha>`, `severity` and `size`: `trivial` | `small` |
-  `normal` on findings) in `docs/developer/ai-assisted-development.md` §5.1
-  and `docs/developer/agent-briefs.md`. Added `Get-TaskMailboxDirectory`,
-  `Initialize-TaskMailbox`, and `Clear-TaskMailbox` to
+  `to`, `type`: `spec-defect` | `revision` | `finding` | `fix` | `decision`,
+  `refs` `file:line` and `commit:<sha>`, `severity` and `size`: `trivial` |
+  `small` | `normal` on findings) in `docs/developer/ai-assisted-development.md`
+  §5.1 and `docs/developer/agent-briefs.md`. Added mailbox helpers to
   `scripts/queue-runner/queue-store.ps1`; the runner creates the folder at
-  claim (`scripts/queue-runner.ps1`) and removes it at done
-  (`scripts/queue-runner/delivery.ps1`). Added the mailbox instructions and
-  the reviewer-fix ownership rule to `Build-ArchitectBrief`,
-  `Build-ArchitectRepairBrief`, `Build-ArchitectRecoveryBrief`, and
-  `Build-ArchitectConflictRepairBrief` in `scripts/queue-runner/briefs.ps1` and to
-  the Tester, Coder, and Reviewer brief templates. Added selftests
-  `mailbox-folder`, `mailbox-brief`, and `mailbox-docs` in
-  `scripts/queue-runner/selftest.ps1`; the D3 gate is green. The selftests
-  cover the mailbox helpers directly; the claim and done call sites
-  (`Initialize-TaskMailbox` in `scripts/queue-runner.ps1` and
-  `Clear-TaskMailbox` in `scripts/queue-runner/delivery.ps1`) are not
-  hermetically tested, and that gap is noted in `selftest.ps1`.
+  claim and removes it at done. Retries and resumes keep messages. Reviewer
+  findings persist through `scripts/persist-reviewer-mailbox.ps1` so the
+  reviewer stays read-only. Briefs carry the mailbox instructions and the
+  reviewer-fix ownership rule. Selftests cover folder lifecycle, persist
+  allow/deny, briefs, and docs. The item stays open: `.claude/agents/` and
+  the persist hook are operator-only, and the after measurement has not run.
 - Measurement (2027-01-02): before, from the WFL104 usage-model analysis for
   Dec 28-31, the main agent (architect) used 69.1% of prompt tokens (1,064M
-  usage-total vs 3,298M usage-model prompt tokens). After: not yet measurable
-  because no task has run under the mailbox workflow; measure architect prompt
-  tokens per task from `usage-model` logs after the first tasks run under it.
+  usage-total vs 3,298M usage-model prompt tokens). That 69.1% figure is the
+  before baseline only. After: not yet measurable because no task has run
+  under the mailbox workflow; measure architect prompt tokens per task from
+  `usage-model` logs after the first tasks run under it.
 - Follow-up: take the after measurement from `usage-model` logs after the
   first tasks run under the mailbox workflow and compare the architect
   prompt-token share against the 69.1% baseline (Dec 28-31, 1,064M of
   3,298M).
-- Operator follow-up: apply the intended agent-doc text under
-  `.claude/agents/` recorded in the task notes, and allow `task-reviewer`
-  mailbox writes in `.claude/hooks/block-reviewer-writes.mjs` (it currently
-  denies all `Write`/`Edit` and file-writing cmdlets for `task-reviewer`; the
-  lane cannot touch `.claude/`).
+- Operator follow-up: apply `docs/developer/wfl117-mailbox-agent-docs.md` to
+  `.claude/agents/task-architect.md`, `task-coder.md`, `task-tester.md`, and
+  `task-reviewer.md`. Keep `block-reviewer-writes.mjs` denying reviewer
+  writes. Add a SubagentStop persist hook. See the PR #1236 Operator steps.

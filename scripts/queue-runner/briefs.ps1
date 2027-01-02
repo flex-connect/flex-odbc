@@ -7,7 +7,12 @@ function Build-ArchitectRepairBrief($Task, [string]$QueuePath, [int]$QueueNumber
     $stage = [string]$Task.stage
     $context = Get-ArchitectContext $Task $QueuePath -MaxEntries 40 -Tail 80
     $mailbox = Get-TaskMailboxDirectory ([string]$Task.id) $QueuePath
-    if (-not $mailbox) { $mailbox = '.local/queue/tasks/{0}/msgs/' -f (Get-SafeTaskLogId ([string]$Task.id)) }
+    if (-not $mailbox) {
+        $fallbackId = Get-TaskMailboxId ([string]$Task.id)
+        if (-not $fallbackId) { $fallbackId = 'task' }
+        $root = if ($script:RepoRoot) { $script:RepoRoot } else { (Get-Location).Path }
+        $mailbox = [System.IO.Path]::GetFullPath((Join-Path $root ('.local\queue\tasks\{0}\msgs' -f $fallbackId)))
+    }
     @"
 You are the task architect and the authority for queued task '$($Task.id)' on
 queue lane $QueueNumber. This is a delivery repair, not the normal fixture flow:
@@ -24,7 +29,7 @@ and configuration (including .github/workflows/). A fix under sdk/, proto/, test
 or samples/ is implemented by task-coder; task-triage is a leaf for
 mechanical/tooling diagnosis, never for driver, mock, or sample code.
 
-Mailbox: the runner creates $mailbox at claim and removes it at done. Subagents write small structured message files there (from, to, type: spec-defect|revision|finding|fix, refs file:line and commit; findings also carry severity and size: trivial|small|normal). Pass only the message file path and your decision to the next agent, not the full text. The reviewer never applies fixes; you decide who fixes each finding and record it in the mailbox (fixed by architect in <sha> or sent to coder). Fix a finding yourself only when severity is Low, the change is one or two lines, it changes no behavior (typos, names, comments, doc wording), and it touches no frozen fixture path, unsafe, FFI, or wire code; everything else goes to the coder with the message file path. Frozen-file changes still need the tester route and a Fixture-Revision trailer; the 3-round limit stays.
+Mailbox: the runner creates $mailbox at claim and removes it at done. Retries and resumes keep existing messages. Give subagents this absolute mailbox path. Message files are immutable NNNN-<from>-<type>.md files with from, to, type: spec-defect|revision|finding|fix|decision, and refs file:line and commit; findings also carry severity and size: trivial|small|normal. Pass only the message file path and your decision to the next agent, not the full text. Require a short return summary: status, mailbox paths, and a one-line outcome. The reviewer never applies fixes and does not write the mailbox; persist its structured mailbox findings with .\scripts\persist-reviewer-mailbox.ps1. You decide who fixes each finding and write a decision message (fixed by architect in <sha> or sent to coder). Fix a finding yourself only when severity is Low, the change is one or two lines, it changes no behavior (typos, names, comments, doc wording), and it touches no frozen fixture path, unsafe, FFI, or wire code; everything else goes to the coder with the message file path. Frozen-file changes still need the tester route and a Fixture-Revision trailer; the 3-round limit stays.
 
 $context
 
@@ -68,7 +73,12 @@ marker.
 function Build-ArchitectBrief($Task, [string]$QueuePath, [int]$QueueNumber) {
     $context = Get-ArchitectContext $Task $QueuePath
     $mailbox = Get-TaskMailboxDirectory ([string]$Task.id) $QueuePath
-    if (-not $mailbox) { $mailbox = '.local/queue/tasks/{0}/msgs/' -f (Get-SafeTaskLogId ([string]$Task.id)) }
+    if (-not $mailbox) {
+        $fallbackId = Get-TaskMailboxId ([string]$Task.id)
+        if (-not $fallbackId) { $fallbackId = 'task' }
+        $root = if ($script:RepoRoot) { $script:RepoRoot } else { (Get-Location).Path }
+        $mailbox = [System.IO.Path]::GetFullPath((Join-Path $root ('.local\queue\tasks\{0}\msgs' -f $fallbackId)))
+    }
     @"
 You are the task architect for queued task '$($Task.id)' on queue lane $QueueNumber.
 You are the authority for this task: use the context below, inspect the code,
@@ -85,7 +95,7 @@ Run that from $script:RepoRoot. It takes the shared queue lock and updates only 
 Grouped task: every tracking item id in the task record's closes array is a sub-item this task must fix. Hand each sub-item's full item text (shown in the context above) to task-tester, task-coder, and task-reviewer; task-tester must add a spec/test case per sub-item and state each sub-item's test in the spec's replay plan; task-reviewer must verify every sub-item against the diff, tests, and item closure. Before checkpointing 'reviewer-start', every sub-item must be closed in docs/tracking/items/<YYYY-MM>/<id>.md (set state to resolved or wontfix, update status_text, add a - Resolved bullet) and the views regenerated with .\scripts\update-tracking.ps1; the task's own item (the task id) must be closed the same way. Do not add a - PR: line or a PR number to status_text: the PR does not exist yet when you close the items; the runner records the PR link in the closed items after it opens the PR. If you commit a docs-only tracking closure after 'reviewer-start', checkpoint 'review-fix-done' with -Detail 'architect: tracking closure; gate <result>' after that commit so the runner records the commit and the reviewer-tree guard accepts the tip; a 'reviewed' checkpoint whose tip moved after 'reviewer-start' without a review-fix-done or triage-fix event is refused. If a sub-item is explicitly excluded during implementation, remove it from closes with: .\scripts\queue-control.ps1 -ExcludeSubItem '$($Task.id)' -QueuePath '$QueuePath' -DefId <item-id> -Detail '<reason>' and record the reason in notes; never close the task with a sub-item silently dropped.
 Create or resume the feature branch without checking out local main: git fetch origin, then git checkout -b '$($Task.branch)' origin/main (or git checkout '$($Task.branch)' if it already exists). Never run git checkout main or git pull in this worktree. Do not rebase, replay, cherry-pick onto origin/main, git update-ref, or recreate the branch. If the gate fails only because of drift on main or another task's tracking rows, checkpoint stage 'reviewed' with -Notes recording the gate result and the drift ('drift on main/tracking rows; runner merges origin/main at delivery'), then stop; the runner merges origin/main at delivery.
 Publish progress after every stage transition and subagent spawn through scripts/queue-control.ps1 -Checkpoint; it also refreshes claimed_at in the same locked write.
-Mailbox: the runner creates $mailbox at claim and removes it at done. Subagents write small structured message files there (from, to, type: spec-defect|revision|finding|fix, refs file:line and commit; findings also carry severity and size: trivial|small|normal). Pass only the message file path and your decision to the next agent, not the full text. The reviewer never applies fixes; you decide who fixes each finding and record it in the mailbox (fixed by architect in <sha> or sent to coder). Fix a finding yourself only when severity is Low, the change is one or two lines, it changes no behavior (typos, names, comments, doc wording), and it touches no frozen fixture path, unsafe, FFI, or wire code; everything else goes to the coder with the message file path. Frozen-file changes still need the tester route and a Fixture-Revision trailer; the 3-round limit stays.
+Mailbox: the runner creates $mailbox at claim and removes it at done. Retries and resumes keep existing messages. Give subagents this absolute mailbox path. Message files are immutable NNNN-<from>-<type>.md files with from, to, type: spec-defect|revision|finding|fix|decision, and refs file:line and commit; findings also carry severity and size: trivial|small|normal. Pass only the message file path and your decision to the next agent, not the full text. Require a short return summary: status, mailbox paths, and a one-line outcome. The reviewer never applies fixes and does not write the mailbox; persist its structured mailbox findings with .\scripts\persist-reviewer-mailbox.ps1. You decide who fixes each finding and write a decision message (fixed by architect in <sha> or sent to coder). Fix a finding yourself only when severity is Low, the change is one or two lines, it changes no behavior (typos, names, comments, doc wording), and it touches no frozen fixture path, unsafe, FFI, or wire code; everything else goes to the coder with the message file path. Frozen-file changes still need the tester route and a Fixture-Revision trailer; the 3-round limit stays.
 Checkpoint 'reviewer-done' when the reviewer returns; checkpoint 'review-fix-start' and 'review-fix-done' around any review fix, naming the fixer (task-coder or architect) and the gate result.
 If the coder raises a spec/test defect, resume task-tester; the tester may revise the spec/test code and scenarios. Commit the revised fixture, re-checkpoint 'fixture-committed', then resume the coder.
 Iteration: allow at most 3 rounds of coder<->tester spec/test revision and at most 3 rounds of coder<->reviewer finding resolution. After 3, you decide. Batch every remaining low finding into one fix and do not spawn another reviewer pass when only low findings remain. Re-review only when a medium or higher finding, or a security finding, remains. Reviewers cite the symbol, function, or test name, not a bare line number. A correction you can make is not a human decision: a field-number collision with main, a stale field or name in the frozen spec or ADR, or another mechanical wire/doc defect is yours to resolve - resume task-tester to revise the spec/test contract and commit the revised fixture, re-checkpoint 'fixture-committed', and resume the coder; a documentation-only correction that changes no test contract you may commit yourself with the reason in -Notes. scripts/check-fixture-freeze.ps1 enforces the trailer rule: any commit after the recorded fixture commit that touches a frozen path (docs/test-specs/, test-data/expected/, tools/sqlserver-baseline/Scenarios/) must carry a commit-message line matching ^Fixture-Revision:[ \t]*\S; otherwise resume task-tester to revise the spec/test contract and re-checkpoint 'fixture-committed' (a documentation-only correction you commit yourself must include the Fixture-Revision trailer). Reserve 'architect-blocked' for a genuine owner decision (an ADR sign-off, an unresolved trade-off, a spec/reference conflict): checkpoint it with -Detail 'needs human input: <one-line question>' and stop; the runner turns it into an operator block and moves the lane to its next runnable task.
@@ -378,7 +388,12 @@ function Build-ArchitectRecoveryBrief($Task, [string]$LogPath) {
     $context = Get-RecoveryContext $Task $LogPath
     $contract = Get-TriageVerdictContract
     $mailbox = Get-TaskMailboxDirectory ([string]$Task.id)
-    if (-not $mailbox) { $mailbox = '.local/queue/tasks/{0}/msgs/' -f (Get-SafeTaskLogId ([string]$Task.id)) }
+    if (-not $mailbox) {
+        $fallbackId = Get-TaskMailboxId ([string]$Task.id)
+        if (-not $fallbackId) { $fallbackId = 'task' }
+        $root = if ($script:RepoRoot) { $script:RepoRoot } else { (Get-Location).Path }
+        $mailbox = [System.IO.Path]::GetFullPath((Join-Path $root ('.local\queue\tasks\{0}\msgs' -f $fallbackId)))
+    }
     @"
 You are the task architect in blocked-task recovery mode for a blocked queued
 task. This brief overrides the task-architect agent prompt where they differ.
@@ -395,7 +410,7 @@ and configuration (including .github/workflows/). A fix under sdk/, proto/, test
 or samples/ is implemented by task-coder; task-triage is a leaf for
 mechanical/tooling diagnosis, never for driver, mock, or sample code.
 
-Mailbox: the runner creates $mailbox at claim and removes it at done. Subagents write small structured message files there (from, to, type: spec-defect|revision|finding|fix, refs file:line and commit; findings also carry severity and size: trivial|small|normal). Pass only the message file path and your decision to the next agent, not the full text. The reviewer never applies fixes; you decide who fixes each finding and record it in the mailbox (fixed by architect in <sha> or sent to coder). Fix a finding yourself only when severity is Low, the change is one or two lines, it changes no behavior (typos, names, comments, doc wording), and it touches no frozen fixture path, unsafe, FFI, or wire code; everything else goes to the coder with the message file path. Frozen-file changes still need the tester route and a Fixture-Revision trailer; the 3-round limit stays.
+Mailbox: the runner creates $mailbox at claim and removes it at done. Retries and resumes keep existing messages. Give subagents this absolute mailbox path. Message files are immutable NNNN-<from>-<type>.md files with from, to, type: spec-defect|revision|finding|fix|decision, and refs file:line and commit; findings also carry severity and size: trivial|small|normal. Pass only the message file path and your decision to the next agent, not the full text. Require a short return summary: status, mailbox paths, and a one-line outcome. The reviewer never applies fixes and does not write the mailbox; persist its structured mailbox findings with .\scripts\persist-reviewer-mailbox.ps1. You decide who fixes each finding and write a decision message (fixed by architect in <sha> or sent to coder). Fix a finding yourself only when severity is Low, the change is one or two lines, it changes no behavior (typos, names, comments, doc wording), and it touches no frozen fixture path, unsafe, FFI, or wire code; everything else goes to the coder with the message file path. Frozen-file changes still need the tester route and a Fixture-Revision trailer; the 3-round limit stays.
 
 $contract
 
@@ -441,7 +456,12 @@ function Build-ArchitectConflictRepairBrief($Task, [string]$PrNumber, [string[]]
     $pathText = if (@($Paths).Count -gt 0) { @($Paths) -join ', ' } else { '(none reported)' }
     $taskJson = Get-TaskCompact $Task
     $mailbox = Get-TaskMailboxDirectory ([string]$Task.id)
-    if (-not $mailbox) { $mailbox = '.local/queue/tasks/{0}/msgs/' -f (Get-SafeTaskLogId ([string]$Task.id)) }
+    if (-not $mailbox) {
+        $fallbackId = Get-TaskMailboxId ([string]$Task.id)
+        if (-not $fallbackId) { $fallbackId = 'task' }
+        $root = if ($script:RepoRoot) { $script:RepoRoot } else { (Get-Location).Path }
+        $mailbox = [System.IO.Path]::GetFullPath((Join-Path $root ('.local\queue\tasks\{0}\msgs' -f $fallbackId)))
+    }
     $combinedSection = ''
     if ($Combine) {
         $combinedSection = @"
@@ -487,7 +507,7 @@ If the conflict is substantive (a spec, baseline, or protocol change), or you
 cannot resolve it without dropping reviewed code, stop, do not push, and exit
 with a non-zero status and a one-line reason.
 
-Mailbox: the runner creates $mailbox at claim and removes it at done. Subagents write small structured message files there (from, to, type: spec-defect|revision|finding|fix, refs file:line and commit; findings also carry severity and size: trivial|small|normal). Pass only the message file path and your decision to the next agent, not the full text. The reviewer never applies fixes; you decide who fixes each finding and record it in the mailbox (fixed by architect in <sha> or sent to coder). Fix a finding yourself only when severity is Low, the change is one or two lines, it changes no behavior (typos, names, comments, doc wording), and it touches no frozen fixture path, unsafe, FFI, or wire code; everything else goes to the coder with the message file path. Frozen-file changes still need the tester route and a Fixture-Revision trailer; the 3-round limit stays.
+Mailbox: the runner creates $mailbox at claim and removes it at done. Retries and resumes keep existing messages. Give subagents this absolute mailbox path. Message files are immutable NNNN-<from>-<type>.md files with from, to, type: spec-defect|revision|finding|fix|decision, and refs file:line and commit; findings also carry severity and size: trivial|small|normal. Pass only the message file path and your decision to the next agent, not the full text. Require a short return summary: status, mailbox paths, and a one-line outcome. The reviewer never applies fixes and does not write the mailbox; persist its structured mailbox findings with .\scripts\persist-reviewer-mailbox.ps1. You decide who fixes each finding and write a decision message (fixed by architect in <sha> or sent to coder). Fix a finding yourself only when severity is Low, the change is one or two lines, it changes no behavior (typos, names, comments, doc wording), and it touches no frozen fixture path, unsafe, FFI, or wire code; everything else goes to the coder with the message file path. Frozen-file changes still need the tester route and a Fixture-Revision trailer; the 3-round limit stays.
 
 $combinedSection
 

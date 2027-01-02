@@ -3446,27 +3446,75 @@ function Invoke-ToolingSelfTests {
     try {
         $script:QueuePath = Join-Path $mailboxTemp 'tasks.json'
         $expectedMailbox = [System.IO.Path]::GetFullPath((Join-Path $mailboxTemp 'tasks\task-x\msgs'))
-        Assert-TlEqual ([System.IO.Path]::GetFullPath((Get-TaskMailboxDirectory 'task-x'))) $expectedMailbox 'mailbox-folder' 'Get-TaskMailboxDirectory returns the per-task msgs folder'
+        Assert-TlEqual (Get-TaskMailboxDirectory 'task-x') $expectedMailbox 'mailbox-folder' 'Get-TaskMailboxDirectory returns the absolute per-task msgs folder'
+        Assert-TlTrue ([System.IO.Path]::IsPathRooted((Get-TaskMailboxDirectory 'task-x'))) 'mailbox-folder' 'the mailbox path is absolute'
         Assert-TlEqual (Get-TaskMailboxDirectory '') '' 'mailbox-folder' 'an empty task id has no mailbox folder'
         foreach ($dotId in @('.', '..', '...')) {
             Assert-TlEqual (Get-TaskMailboxDirectory $dotId) '' 'mailbox-folder' ("the all-dots task id '$dotId' has no mailbox folder")
         }
-        $safeMailbox = [System.IO.Path]::GetFullPath((Join-Path $mailboxTemp ('tasks\' + (Get-SafeTaskLogId 'fix/a b') + '\msgs')))
-        Assert-TlEqual ([System.IO.Path]::GetFullPath((Get-TaskMailboxDirectory 'fix/a b'))) $safeMailbox 'mailbox-folder' 'a task id is sanitized like Get-SafeTaskLogId'
+        $slashId = Get-TaskMailboxDirectory 'fix/a b'
+        $plainId = Get-TaskMailboxDirectory 'fix-a-b'
+        Assert-TlTrue ($slashId -ne $plainId) 'mailbox-folder' 'sanitized ids that collide as log ids get distinct mailbox folders'
+        Assert-TlTrue ($slashId -match [regex]::Escape((Get-TaskMailboxId 'fix/a b'))) 'mailbox-folder' 'a changed task id uses the mailbox id suffix'
         $initPath = Initialize-TaskMailbox 'task-x'
-        Assert-TlEqual ([System.IO.Path]::GetFullPath($initPath)) $expectedMailbox 'mailbox-folder' 'Initialize-TaskMailbox returns the msgs folder'
+        Assert-TlEqual $initPath $expectedMailbox 'mailbox-folder' 'Initialize-TaskMailbox returns the msgs folder'
         Assert-TlTrue (Test-Path -LiteralPath $initPath) 'mailbox-folder' 'Initialize-TaskMailbox creates the msgs folder'
         $staleFile = Join-Path $initPath 'stale-msg.md'
         Set-Content -LiteralPath $staleFile -Value 'stale' -Encoding utf8
         Initialize-TaskMailbox 'task-x' | Out-Null
-        Assert-TlTrue (-not (Test-Path -LiteralPath $staleFile)) 'mailbox-folder' 'a second Initialize-TaskMailbox clears stale messages'
+        Assert-TlTrue (Test-Path -LiteralPath $staleFile) 'mailbox-folder' 'a second Initialize-TaskMailbox keeps messages for retry and resume'
+        Initialize-TaskMailbox 'task-x' -Fresh | Out-Null
+        Assert-TlTrue (-not (Test-Path -LiteralPath $staleFile)) 'mailbox-folder' 'Initialize-TaskMailbox -Fresh clears leftovers on a first claim'
+        $msgPath = Write-TaskMailboxMessage -TaskId 'task-x' -From 'task-coder' -To 'task-tester' -Type 'spec-defect' -Refs 'spec.md:1 commit:abc' -Body 'need a revision'
+        Assert-TlTrue (Test-Path -LiteralPath $msgPath) 'mailbox-folder' 'Write-TaskMailboxMessage creates an immutable message file'
+        Assert-TlTrue ((Split-Path -Leaf $msgPath) -eq '0001-task-coder-spec-defect.md') 'mailbox-folder' 'the first message uses the immutable NNNN-from-type name'
+        $msgPath2 = Write-TaskMailboxMessage -TaskId 'task-x' -From 'task-tester' -To 'task-coder' -Type 'revision' -Refs 'spec.md:1 commit:def' -Body 'revised'
+        Assert-TlTrue ((Split-Path -Leaf $msgPath2) -eq '0002-task-tester-revision.md') 'mailbox-folder' 'the next message gets the next sequence number'
+        $parsed = ConvertFrom-TaskMailboxMessage $msgPath
+        Assert-TlEqual $parsed.type 'spec-defect' 'mailbox-folder' 'ConvertFrom-TaskMailboxMessage reads the type field'
+        $decisionPath = Write-TaskMailboxMessage -TaskId 'task-x' -From 'task-architect' -To 'task-coder' -Type 'decision' -Refs $msgPath -Body 'sent to coder'
+        Assert-TlTrue ((Split-Path -Leaf $decisionPath) -eq '0003-task-architect-decision.md') 'mailbox-folder' 'a decision message uses the decision type'
+        $findingReport = @(
+            '```mailbox'
+            'from: task-reviewer'
+            'to: task-architect'
+            'type: finding'
+            'refs: sdk/src/lib.rs:12 commit:abc1234'
+            'severity: low'
+            'size: trivial'
+            ''
+            'rename the local'
+            '```'
+        ) -join "`n"
+        $persisted = @(Save-ReviewerMailboxFindings -TaskId 'task-x' -Report $findingReport)
+        Assert-TlEqual $persisted.Count 1 'mailbox-folder' 'Save-ReviewerMailboxFindings writes one finding file'
+        Assert-TlTrue (Test-Path -LiteralPath $persisted[0]) 'mailbox-folder' 'the persisted finding file exists'
+        $denied = $false
+        try { [void](Save-ReviewerMailboxFindings -TaskId '..' -Report $findingReport) } catch { $denied = $true }
+        Assert-TlTrue $denied 'mailbox-folder' 'Save-ReviewerMailboxFindings denies an unsafe task id'
+        $denied = $false
+        try { [void](Save-ReviewerMailboxFindings -TaskId 'task-x' -Report 'no mailbox block') } catch { $denied = $true }
+        Assert-TlTrue $denied 'mailbox-folder' 'Save-ReviewerMailboxFindings denies a report with no mailbox block'
+        $denied = $false
+        $coderFinding = "from: task-coder`nto: task-architect`ntype: finding`nrefs: a:1`nseverity: low`nsize: trivial`n`nno"
+        $coderReport = '```mailbox' + "`n" + $coderFinding + "`n" + '```'
+        try { [void](Save-ReviewerMailboxFindings -TaskId 'task-x' -Report $coderReport) } catch { $denied = $true }
+        Assert-TlTrue $denied 'mailbox-folder' 'Save-ReviewerMailboxFindings denies a finding that is not from the reviewer'
+        $clearedTaskDir = Split-Path -Parent (Get-TaskMailboxDirectory 'task-x')
         Clear-TaskMailbox 'task-x'
-        Assert-TlTrue (-not (Test-Path -LiteralPath (Join-Path $mailboxTemp 'tasks\task-x'))) 'mailbox-folder' 'Clear-TaskMailbox removes the per-task folder'
+        Assert-TlTrue (-not (Test-Path -LiteralPath $clearedTaskDir)) 'mailbox-folder' 'Clear-TaskMailbox removes the per-task folder'
         Assert-TlTrue (Test-Path -LiteralPath $mailboxTemp) 'mailbox-folder' 'Clear-TaskMailbox leaves the queue directory intact'
         Set-Content -LiteralPath $script:QueuePath -Value '{}' -Encoding utf8
         Clear-TaskMailbox '..'
         Assert-TlTrue (Test-Path -LiteralPath $mailboxTemp) 'mailbox-folder' "Clear-TaskMailbox '..' leaves the queue directory intact"
         Assert-TlTrue (Test-Path -LiteralPath $script:QueuePath) 'mailbox-folder' "Clear-TaskMailbox '..' leaves the queue file intact"
+        $hook = Join-Path $script:RepoRoot '.claude\hooks\block-reviewer-writes.mjs'
+        $denyPayload = '{"agent_type":"task-reviewer","tool_name":"Write","tool_input":{"file_path":"mailbox.md","content":"x"}}'
+        $denyPayload | & node $hook | Out-Null
+        Assert-TlTrue ($LASTEXITCODE -eq 2) 'mailbox-folder' 'the reviewer write hook denies Write'
+        $allowPayload = '{"agent_type":"task-coder","tool_name":"Write","tool_input":{"file_path":"mailbox.md","content":"x"}}'
+        $allowPayload | & node $hook | Out-Null
+        Assert-TlTrue ($LASTEXITCODE -eq 0) 'mailbox-folder' 'the reviewer write hook allows a non-reviewer Write'
     } finally {
         $script:QueuePath = $savedMailboxQueuePath
         Remove-Item -LiteralPath $mailboxTemp -Recurse -Force -ErrorAction SilentlyContinue
@@ -4271,9 +4319,12 @@ function Invoke-ToolingSelfTests {
     foreach ($field in @('from', 'to', 'type', 'refs', 'size')) {
         Assert-TlTrue ($mailboxBrief -match ('\b' + $field + '\b')) 'mailbox-brief' ("the brief names the message field $field")
     }
-    foreach ($kind in @('spec-defect', 'revision', 'finding', 'fix')) {
+    foreach ($kind in @('spec-defect', 'revision', 'finding', 'fix', 'decision')) {
         Assert-TlTrue ($mailboxBrief -match $kind) 'mailbox-brief' ("the brief names message type $kind")
     }
+    Assert-TlTrue ($mailboxBrief -match '(?i)absolute') 'mailbox-brief' 'the brief names the absolute mailbox path'
+    Assert-TlTrue ($mailboxBrief -match 'persist-reviewer-mailbox') 'mailbox-brief' 'the brief names the reviewer persist helper'
+    Assert-TlTrue ($mailboxBrief -match '(?i)short return summary') 'mailbox-brief' 'the brief requires a short return summary'
     foreach ($size in @('trivial', 'small', 'normal')) {
         Assert-TlTrue ($mailboxBrief -match ('\b' + $size + '\b')) 'mailbox-brief' ("the brief names finding size $size")
     }
@@ -4327,14 +4378,15 @@ function Invoke-ToolingSelfTests {
     # --- mailbox-docs ------------------------------------------------------
     $mailboxDevDoc = Get-Content -LiteralPath (Join-Path $script:RepoRoot 'docs\developer\ai-assisted-development.md') -Raw
     $mailboxAgentDoc = Get-Content -LiteralPath (Join-Path $script:RepoRoot 'docs\developer\agent-briefs.md') -Raw
-    foreach ($docPair in @(@('ai-assisted-development.md', $mailboxDevDoc), @('agent-briefs.md', $mailboxAgentDoc))) {
+    $mailboxOperatorDoc = Get-Content -LiteralPath (Join-Path $script:RepoRoot 'docs\developer\wfl117-mailbox-agent-docs.md') -Raw
+    foreach ($docPair in @(@('ai-assisted-development.md', $mailboxDevDoc), @('agent-briefs.md', $mailboxAgentDoc), @('wfl117-mailbox-agent-docs.md', $mailboxOperatorDoc))) {
         $docName = $docPair[0]
         $docText = $docPair[1]
         Assert-TlTrue ($docText -match '\.local[\\/]queue[\\/]tasks[\\/]<id>[\\/]msgs') 'mailbox-docs' ("$docName defines the mailbox folder .local/queue/tasks/<id>/msgs/")
         foreach ($field in @('from', 'to', 'type', 'refs')) {
             Assert-TlTrue ($docText -match ('\b' + $field + '\b')) 'mailbox-docs' ("$docName names the message field $field")
         }
-        foreach ($kind in @('spec-defect', 'revision', 'finding', 'fix')) {
+        foreach ($kind in @('spec-defect', 'revision', 'finding', 'fix', 'decision')) {
             Assert-TlTrue ($docText -match $kind) 'mailbox-docs' ("$docName names message type $kind")
         }
         Assert-TlTrue ($docText -match '(?i)\bsize\b') 'mailbox-docs' ("$docName names the finding size field")
@@ -4353,6 +4405,24 @@ function Invoke-ToolingSelfTests {
         Assert-TlTrue ($docText -match '(?i)\bFFI\b') 'mailbox-docs' ("$docName excludes FFI code from self-fix")
         Assert-TlTrue ($docText -match '(?i)\bwire\b') 'mailbox-docs' ("$docName excludes wire code from self-fix")
         Assert-TlTrue ($docText -match '(?i)3[- ]round') 'mailbox-docs' ("$docName keeps the 3-round limit")
+        Assert-TlTrue ($docText -match '(?i)immutable') 'mailbox-docs' ("$docName requires immutable message files")
+        Assert-TlTrue ($docText -match '(?i)short summary|short return summary') 'mailbox-docs' ("$docName requires a short return summary")
+        Assert-TlTrue ($docText -match 'persist-reviewer-mailbox') 'mailbox-docs' ("$docName names the reviewer persist helper")
+    }
+    Assert-TlTrue ($mailboxDevDoc -notmatch 'who relays the discussion') 'mailbox-docs' 'ai-assisted-development.md drops the relay wording'
+    Assert-TlTrue ($mailboxAgentDoc -notmatch 'relay the answer') 'mailbox-docs' 'agent-briefs.md drops the relay wording'
+    foreach ($agentFile in @('task-architect.md', 'task-coder.md', 'task-tester.md', 'task-reviewer.md')) {
+        $agentPath = Join-Path $script:RepoRoot (Join-Path '.claude\agents' $agentFile)
+        Assert-TlTrue (Test-Path -LiteralPath $agentPath) 'mailbox-docs' ("$agentFile exists")
+        $agentText = Get-Content -LiteralPath $agentPath -Raw
+        Assert-TlTrue ($mailboxOperatorDoc -match [regex]::Escape($agentFile)) 'mailbox-docs' ("the operator draft covers $agentFile")
+        if ($agentText -match 'persist-reviewer-mailbox|task mailbox|Mailbox:') {
+            Assert-TlTrue ($agentText -notmatch 'one-line fallout') 'mailbox-docs' ("$agentFile drops the one-line fallout fix")
+            Assert-TlTrue ($agentText -notmatch 'relay the questions') 'mailbox-docs' ("$agentFile drops the relay wording")
+            Assert-TlTrue ($agentText -match 'persist-reviewer-mailbox') 'mailbox-docs' ("$agentFile names the reviewer persist helper")
+        } else {
+            Assert-TlTrue ($true) 'mailbox-docs' ("$agentFile stays operator-owned until the draft is applied")
+        }
     }
     Write-Host 'PASS mailbox-docs'
 
@@ -7274,7 +7344,11 @@ function Invoke-SplitSelfTests {
             'Get-StageTimeout', 'Get-CheckWaitMinutes', 'Get-ConflictRepairAttempts',
             'Get-LeaseMinutes', 'ConvertTo-UtcDateTime', 'Get-ClaudePath', 'Enter-QueueLock',
             'Get-TaskAttemptLogPath', 'Get-TriageLogPath', 'Get-RepoHeadAndStatus',
-            'Get-TaskMailboxDirectory', 'Initialize-TaskMailbox', 'Clear-TaskMailbox'
+            'Get-TaskMailboxId', 'Get-TaskMailboxDirectory', 'Initialize-TaskMailbox',
+            'Get-TaskMailboxMessageTypes', 'ConvertTo-TaskMailboxToken',
+            'Write-TaskMailboxMessage', 'ConvertFrom-TaskMailboxMessage',
+            'Save-ReviewerMailboxFindings', 'ConvertFrom-TaskMailboxText',
+            'Clear-TaskMailbox'
         )
         'task-state.ps1' = @(
             'Get-ArchitectBlockReason', 'Format-ArchitectBlockReason', 'Get-TaskDisplayState',
@@ -7401,7 +7475,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 270'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 277'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })

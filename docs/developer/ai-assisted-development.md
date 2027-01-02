@@ -335,7 +335,7 @@ the function PR.
 | `adr-griller` | Nothing (read-only) | Reference fetch, read-only checks | No | No | Any write, commit, push, PR, or merge |
 | `task-tester` | Spec, fixture, scenarios, capture; mailbox messages | Capture and baseline tools | No | No | Implementation code, hand-edited expectations |
 | `task-coder` | Implementation and its tests; mailbox messages | Tests and the gate | No | No | Expectations, baselines, specs, push/PR/merge |
-| `task-reviewer` | Mailbox messages only; no repo edits | Reference fetch, read-only checks; the `block-reviewer-writes.mjs` hook (applied per `docs/archive/agent-changes/reviewer-readonly-hooks.md`) denies shell writes | No | No | Any repo write or edit |
+| `task-reviewer` | Nothing (read-only); findings persist through `scripts/persist-reviewer-mailbox.ps1` | Reference fetch, read-only checks; the `block-reviewer-writes.mjs` hook (applied per `docs/archive/agent-changes/reviewer-readonly-hooks.md`) denies shell writes | No | No | Any write, including mailbox files |
 | `second-family-reviewer` | Nothing (read-only) | Read-only checks; the `block-reviewer-writes.mjs` hook denies its writes | No | No | Any write |
 | `queue-proposer` | One proposal file under `.local/queue/proposals/` | Tracking/spec reads | No | No live queue writes | Implementation, applying its own proposal |
 
@@ -414,8 +414,8 @@ and a visible fixture commit, never the coder.
 ### 5.1 Iteration and disagreement
 
 The workflow is deliberately not a waterfall. The coder may question the
-tester's spec/test code and the reviewer's findings through the architect, who
-relays the discussion:
+tester's spec/test code and the reviewer's findings by writing a mailbox
+message; the architect passes the message path, not the full text:
 
 - at most **3 rounds** of coder↔tester spec/test revision;
 - at most **3 rounds** of coder↔reviewer finding resolution.
@@ -433,21 +433,28 @@ genuine owner decision (an ADR sign-off, an unresolved trade-off, a
 spec/reference conflict).
 
 **Per-task mailbox.** The runner creates `.local/queue/tasks/<id>/msgs/` at
-claim and removes the per-task folder at done. Subagents write small
-structured message files there instead of pasting full text into the next
-agent's prompt. A message file carries `from`, `to`, `type` (`spec-defect`,
-`revision`, `finding`, or `fix`), and `refs` (file:line and commit); findings
-also carry `severity` and `size` (`trivial`, `small`, or `normal`). The
-architect passes only the message file paths and its decisions to the next
-agent. The reviewer never applies fixes: it writes findings, and the
-architect decides who fixes each finding and records the outcome in the
-mailbox, either `fixed by architect in <sha>` or `sent to coder`. The
-architect fixes a finding itself only when severity is Low, the change is
-one or two lines, it changes no behavior (typos, names, comments, doc wording),
-and it touches no frozen fixture path, unsafe, FFI, or wire code; everything
-else goes to the coder with the message file path. Frozen-file changes still
-need the tester route and a `Fixture-Revision:` trailer; the 3-round limit
-stays.
+claim and removes the per-task folder at done. Retries and resumes keep the
+existing messages; only the first claim of a new task starts empty. Briefs
+give the absolute mailbox path so a lane-worktree subagent can open it.
+Subagents write small structured message files there instead of pasting full
+text into the next agent's prompt. Each file is immutable and named
+`NNNN-<from>-<type>.md`. A message file carries `from`, `to`, `type`
+(`spec-defect`, `revision`, `finding`, `fix`, or `decision`), and `refs`
+(file:line and commit); findings also carry `severity` and `size`
+(`trivial`, `small`, or `normal`). The architect writes `decision` messages.
+The architect passes only the message file paths and its decisions to the
+next agent. Each subagent returns a short summary: status, mailbox paths,
+and a one-line outcome. The reviewer never applies fixes and stays
+read-only: it returns structured `mailbox` finding blocks, and
+`scripts/persist-reviewer-mailbox.ps1` writes those findings into the
+mailbox. The architect decides who fixes each finding and records the
+outcome in the mailbox, either `fixed by architect in <sha>` or
+`sent to coder`. The architect fixes a finding itself only when severity is
+Low, the change is one or two lines, it changes no behavior (typos, names,
+comments, doc wording), and it touches no frozen fixture path, unsafe, FFI,
+or wire code; everything else goes to the coder with the message file path.
+Frozen-file changes still need the tester route and a `Fixture-Revision:`
+trailer; the 3-round limit stays.
 
 ### 5.2 Decision records (ADRs)
 

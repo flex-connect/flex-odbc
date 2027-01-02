@@ -778,12 +778,35 @@ try {
             $lock.Dispose()
         }
 
-        # A fresh claim starts an empty per-task mailbox.
+        # Keep mailbox messages across retries and resumes. Only the first
+        # claim of a new task starts empty, and that claim drops leftovers
+        # from a failed cleanup of a reused id.
         if ($task) {
             try {
-                [void](Initialize-TaskMailbox ([string]$task.id))
+                $freshMailbox = ([int]$task.attempts -eq 1 -and ([string]$task.stage -eq 'new' -or -not $task.stage))
+                if ($freshMailbox) {
+                    [void](Initialize-TaskMailbox ([string]$task.id) -Fresh)
+                } else {
+                    [void](Initialize-TaskMailbox ([string]$task.id))
+                }
             } catch {
-                Write-Stamped ('mailbox init failed for {0}: {1}' -f $task.id, $_.Exception.Message)
+                $mailboxError = 'mailbox init failed for {0}: {1}' -f $task.id, $_.Exception.Message
+                Write-Stamped $mailboxError
+                try {
+                    $lock = Enter-QueueLock
+                    try {
+                        $queue = Read-Queue
+                        $claimed = Find-Task $queue ([string]$task.id)
+                        if ($claimed) {
+                            Add-TaskProgressEvent $claimed 'mailbox-init-failed' $mailboxError
+                            Save-Queue $queue
+                        }
+                    } finally {
+                        $lock.Dispose()
+                    }
+                } catch {
+                    Write-Stamped ('mailbox init failure was not recorded for {0}: {1}' -f $task.id, $_.Exception.Message)
+                }
             }
         }
 
