@@ -1,8 +1,8 @@
 ---
 id: DOC225-docs-cleanup-readmes
 kind: issue
-state: open
-status_text: open (2027-01-02, PR pending)
+state: resolved
+status_text: resolved (2027-01-02, PR #1243)
 title: READMEs are lengthy, duplicated, and carry stale facts
 date: 2027-01-02
 track: docs
@@ -27,3 +27,7 @@ updated: 2027-01-02
 - Needed: trim and correct the READMEs; move SQL Server baseline detail to
   `tools/sqlserver-baseline/README.md`; update the `grpc-deployment.md`
   server-side CLI synopsis; leave `docs/test-specs/**` untouched.
+- PR: #1243
+- Resolved (2027-01-02, PR #1243): READMEs trimmed and corrected; shared detail
+  linked to canonical developer docs; `grpc-deployment.md` synopsis updated;
+  `docs/README.md` Folders deduplicated.
