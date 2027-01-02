@@ -323,6 +323,10 @@ scope, and the governing ADR/contract constraint.
   (`tools/perf/src/lib.rs:54,93,103,109,149`); refreshed max local spread 1.50×
   (`local.info`), max mock 2.23× (`mock.info.dbms`, below the gate floor); all
   within 200%.
+- **Note (2027-01-01, CI speedup step 2):** the `--local` warm-up child now
+  also strips `--iterations`/`--warmup` and runs `--iterations 1 --warmup 0`,
+  matching the mock child's cheap warm-up; recorded runs and tolerances are
+  unchanged.
 
 ### PRF002 — The comparison key omits every setting that changes the workload (high)
 
@@ -518,6 +522,9 @@ scope, and the governing ADR/contract constraint.
   `Performance benchmark`; `:1031` local `-Compare -Enforce -RequireMatch`;
   `:1052` mock `--dll` `-Compare -Enforce -RequireMatch`; `:1067`
   `perf-reports` artifact. Base `2120401d` adds the After Build change above.
+  Note (2027-01-01, CI speedup step 2): the `--local` warm-up child also runs
+  `--iterations 1 --warmup 0`; the recorded workload, baselines, and tolerance
+  are unchanged.
 
 ### PRF005 — Chunked `SQLGetData` re-decodes and re-encodes the whole value on every call (medium)
 

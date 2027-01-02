@@ -122,15 +122,17 @@ const WARMUP_SCAN_ROWS: &str = "1000";
 
 /// Strip the flags the warm-up child must not receive: `--out <path>`,
 /// `--compare <path>`, `--enforce`, `--require-match`, `--scan-rows <N>`, and
-/// `--skip-lob`. For `--target mock`, also strip `--iterations <N>` and
-/// `--warmup <N>` and append `--skip-lob --scan-rows 1000 --iterations 1
-/// --warmup 0` so the warm-up touches every phase once without paying for the
-/// full scan, LOB, or iteration workload; the recorded run still measures the
-/// full workload.
+/// `--skip-lob`. For `--target mock` and `--local`, also strip
+/// `--iterations <N>` and `--warmup <N>` and append `--iterations 1
+/// --warmup 0`; for `--target mock` also append `--skip-lob --scan-rows 1000`
+/// so the warm-up touches every phase once without paying for the full scan,
+/// LOB, or iteration workload. The recorded run still measures the full
+/// workload.
 fn warmup_args(args: &[OsString]) -> Vec<OsString> {
     let mock_target = args
         .windows(2)
         .any(|pair| pair[0].to_string_lossy() == "--target" && pair[1].to_string_lossy() == "mock");
+    let local_target = args.iter().any(|arg| arg.to_string_lossy() == "--local");
     let mut stripped = Vec::with_capacity(args.len());
     let mut index = 0;
     while index < args.len() {
@@ -139,7 +141,7 @@ fn warmup_args(args: &[OsString]) -> Vec<OsString> {
             "--out" | "--compare" | "--scan-rows" => {
                 index += 2;
             }
-            "--iterations" | "--warmup" if mock_target => {
+            "--iterations" | "--warmup" if mock_target || local_target => {
                 index += 2;
             }
             "--enforce" | "--require-match" | "--skip-lob" => {
@@ -155,6 +157,8 @@ fn warmup_args(args: &[OsString]) -> Vec<OsString> {
         stripped.push(OsString::from("--skip-lob"));
         stripped.push(OsString::from("--scan-rows"));
         stripped.push(OsString::from(WARMUP_SCAN_ROWS));
+    }
+    if mock_target || local_target {
         stripped.push(OsString::from("--iterations"));
         stripped.push(OsString::from("1"));
         stripped.push(OsString::from("--warmup"));
@@ -474,7 +478,19 @@ mod tests {
         );
         assert_eq!(
             warmup_args(&os(&["--local", "--out", "x.json", "--enforce"])),
-            os(&["--local"])
+            os(&["--local", "--iterations", "1", "--warmup", "0"])
+        );
+        assert_eq!(
+            warmup_args(&os(&[
+                "--local",
+                "--iterations",
+                "30",
+                "--warmup",
+                "5",
+                "--out",
+                "x.json"
+            ])),
+            os(&["--local", "--iterations", "1", "--warmup", "0"])
         );
         assert_eq!(
             warmup_args(&os(&[

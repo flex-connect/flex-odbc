@@ -423,13 +423,13 @@ assertion.
 - `launch_readiness_timeout_fails_allocation` — args bind a different fixed port with a `{port}` in the port-file path; `SidecarLaunchTimeoutMs=1000`: `SQLAllocHandle(ENV)` is `SQL_ERROR` with a null handle, elapsed ≥ 1000 ms and < 10 s; the fixed port closes within 5 s (the child is terminated).
 - `launch_early_exit_fails_allocation_promptly` — the mock exits before binding (missing cert/key), 30 s deadline: allocation is `SQL_ERROR`, null handle, elapsed < 5 s; no port line.
 - `launch_shared_process_serves_two_environments_once` — two environments connect; the port file has exactly one line.
-- `launch_idle_stop_after_last_disconnect` — `SidecarIdleTimeoutMs=2000`: connect, disconnect; the port is open at +500 ms and closes within 15 s.
-- `launch_connected_but_idle_holds_channel_and_process` — `TransportIdleTimeoutMs=1000`, `SidecarIdleTimeoutMs=800`: connect, wait 2.5 s; the port is open and a statement executes; disconnect; the port closes within 15 s.
+- `launch_idle_stop_after_last_disconnect` — `SidecarIdleTimeoutMs=1500`: connect, disconnect; the port is open at +400 ms and closes within 15 s.
+- `launch_connected_but_idle_holds_channel_and_process` — `TransportIdleTimeoutMs=1000`, `SidecarIdleTimeoutMs=800`: connect, wait 1.6 s; the port is open and a statement executes; disconnect; the port closes within 15 s.
 - `launch_relaunch_after_idle_stop_reopens_the_channel` — after the idle stop, `SQLConnect` on the existing DBC succeeds; the port file has a second line with a different port, and that port is listening; a second environment shares it (still two lines); both stop after the last free.
 - `launch_relaunch_missing_executable_is_im001` — copy the mock, launch, idle stop, rename the executable, reconnect: `SQL_ERROR`/`IM001`.
-- `launch_env_free_does_not_stop_the_child` — `SidecarIdleTimeoutMs=5000`: free the DBC and ENV; the port is open at +200 ms and closes within 20 s.
+- `launch_env_free_does_not_stop_the_child` — `SidecarIdleTimeoutMs=1500`: free the DBC and ENV; the port is open at +200 ms and closes within 20 s.
 - `launch_crash_is_not_respawned_under_the_environment` — `MOCK_SIDECAR_MODE=die-after-connect`: connect, execute fails `08S01`; the first port stays closed; a new environment appends a second, different port and succeeds.
-- `launch_zero_idle_timeout_keeps_the_child` — `TransportIdleTimeoutMs=500`, `SidecarIdleTimeoutMs=0`: connect, disconnect, wait 3 s; the port is still open.
+- `launch_zero_idle_timeout_keeps_the_child` — `TransportIdleTimeoutMs=500`, `SidecarIdleTimeoutMs=0`: connect, disconnect, wait 1 s; the port is still open.
 - `launch_ignores_a_configured_endpoint` — for each of `TransportEndpoint=https://203.0.113.10:443` and `"not an endpoint"`, a fresh fixture (unique driver key) sets the value and connects: `SQL_SUCCESS`, and the port file's port is listening (the configured endpoint is never dialed).
 - `launch_default_verification_name_is_the_dial_host` — clear `TransportTlsServerName` with `fixture.set("TransportTlsServerName", "")`; connect succeeds (the minted certificate is valid for `127.0.0.1`).
 

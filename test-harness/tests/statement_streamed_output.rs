@@ -198,8 +198,14 @@ fn bind_streamed_integer(stmt: SQLHSTMT, number: SQLUSMALLINT, token: &mut i32) 
     token_address
 }
 
-fn bind_integer_input(stmt: SQLHSTMT, number: SQLUSMALLINT, value: &mut i32) {
-    let mut indicator: SQLLEN = 4;
+fn bind_integer_input(
+    stmt: SQLHSTMT,
+    number: SQLUSMALLINT,
+    value: &mut i32,
+    indicator: &mut SQLLEN,
+) {
+    // The indicator buffer must outlive the binding, so the caller owns it.
+    *indicator = 4;
     assert_eq!(
         bind_parameter(
             stmt,
@@ -211,7 +217,7 @@ fn bind_integer_input(stmt: SQLHSTMT, number: SQLUSMALLINT, value: &mut i32) {
             0,
             std::ptr::from_mut(value).cast(),
             4,
-            &mut indicator,
+            std::ptr::from_mut(indicator),
         ),
         SQL_SUCCESS,
         "bind input {number}: {}",
@@ -474,7 +480,8 @@ fn streamed_output_executes_and_returns_sql_param_data_available() {
     );
 
     let mut input: i32 = 3;
-    bind_integer_input(stmt, 1, &mut input);
+    let mut input_indicator: SQLLEN = 4;
+    bind_integer_input(stmt, 1, &mut input, &mut input_indicator);
     let mut token: i32 = 0;
     let token_address = bind_streamed_integer(stmt, 2, &mut token);
 
@@ -621,7 +628,8 @@ fn streamed_input_output_null_input_executes_and_streams_output() {
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
     let mut input_2: i32 = 0;
-    bind_integer_input(stmt, 2, &mut input_2);
+    let mut input_indicator: SQLLEN = 4;
+    bind_integer_input(stmt, 2, &mut input_2, &mut input_indicator);
 
     assert_eq!(
         execute(stmt),
@@ -670,7 +678,8 @@ fn streamed_input_output_default_parameter_is_07s01() {
     // The echo call has two markers; bind the second input so the host-local
     // fewer-bindings `07002` check does not preempt the default-parameter rule.
     let mut input_2: i32 = 0;
-    bind_integer_input(stmt, 2, &mut input_2);
+    let mut input_indicator: SQLLEN = 4;
+    bind_integer_input(stmt, 2, &mut input_2, &mut input_indicator);
     let before = config.reported();
     assert_eq!(execute(stmt), SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "07S01", "kind 8 SQL_DEFAULT_PARAM");
@@ -706,7 +715,8 @@ fn streamed_output_ignores_its_indicator_and_sends_no_input() {
             diagnostics(SQL_HANDLE_STMT, stmt)
         );
         let mut input: i32 = 3;
-        bind_integer_input(stmt, 1, &mut input);
+        let mut input_indicator: SQLLEN = 4;
+        bind_integer_input(stmt, 1, &mut input, &mut input_indicator);
         let mut token: i32 = 0;
         let token_address = std::ptr::from_mut(&mut token) as usize;
         let mut indicator_storage: SQLLEN = indicator_value.unwrap_or(0);
@@ -796,7 +806,8 @@ fn exec_direct_returns_the_streamed_execute_code() {
     let (return_code, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
     assert_eq!(return_code, SQL_SUCCESS);
     let mut input: i32 = 3;
-    bind_integer_input(stmt, 1, &mut input);
+    let mut input_indicator: SQLLEN = 4;
+    bind_integer_input(stmt, 1, &mut input, &mut input_indicator);
     let mut token: i32 = 0;
     let token_address = bind_streamed_integer(stmt, 2, &mut token);
 
@@ -2112,7 +2123,8 @@ fn streamed_phase_gate_matrix() {
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
     let mut input: i32 = 3;
-    bind_integer_input(stmt, 1, &mut input);
+    let mut input_indicator: SQLLEN = 4;
+    bind_integer_input(stmt, 1, &mut input, &mut input_indicator);
     let mut token: i32 = 0;
     let token_address = bind_streamed_integer(stmt, 2, &mut token);
     assert_eq!(

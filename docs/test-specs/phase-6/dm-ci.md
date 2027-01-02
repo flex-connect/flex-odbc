@@ -44,8 +44,8 @@ runner or a pre-provisioned DSN. Record this choice in the task notes.
 1. `actions/checkout@v4`.
 2. Install Rust 1.100.1 (`dtolnay/rust-toolchain@v1`), matching the other jobs.
 3. Cache Cargo with the existing
-   `${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}` key and restore
-   prefix.
+   `${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}`
+   key and restore prefix.
 4. Precondition: assert the runner is elevated, then fail when an ODBC
    registration already exists (HKLM driver key and `ODBC Drivers` value; HKCU
    `ODBC Data Sources` value and DSN key). The run must exercise `-Provision`

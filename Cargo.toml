@@ -80,3 +80,8 @@ base64 = "0.23"
 panic = "unwind"
 lto = "thin"
 codegen-units = 1
+
+[profile.dev]
+# Line tables keep backtraces usable while cutting debug-info link time and the
+# cached target size; `profile.test` inherits `dev`.
+debug = "line-tables-only"

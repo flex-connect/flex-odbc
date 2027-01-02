@@ -151,8 +151,10 @@ Out of scope:
   (`flex-odbc-debug-binaries`), and the `Perf DLL transport parity` step
   (`FLEX_ODBC_DLL: ${{ github.workspace }}\artifacts\flex_odbc_test.dll`,
   `cargo test -p flex-odbc-perf --test mock_acceptance dll_transport_parity -- --ignored --test-threads=1`).
-- Rationale: `build_debug` is the only saver of the debug target cache
-  (`cargo-debug-<Cargo.lock hash>`); a `needs: changes` job can start before
+- Rationale (note 2027-01-01: the cache key now hashes `Cargo.lock`, every
+  `Cargo.toml`, and `rust-toolchain.toml`): `build_debug` is the only saver of
+  the debug target cache (`cargo-debug-<lock/manifest/toolchain hash>`); a
+  `needs: changes` job can start before
   that cache is saved and rebuild from scratch. The wait buys the warm cache
   and the debug artifact, not only the 9 s parity step.
 

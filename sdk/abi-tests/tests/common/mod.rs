@@ -1097,23 +1097,35 @@ pub fn seed_user_dsn_for(name: &str, driver: &str, values: &BTreeMap<String, Str
         .unwrap_or_else(|error| panic!("seed DSN {name}: {error:?}"));
 }
 
-/// Wait, bounded, until the mock sidecar's report contains `line`.
-pub fn wait_for_report(path: &Path, line: &str, timeout: Duration) {
+/// Count the whole lines equal to `line` in the mock sidecar's report.
+pub fn report_count(path: &Path, line: &str) -> usize {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|entry| *entry == line)
+        .count()
+}
+
+/// Wait, bounded, until the mock sidecar's report contains at least `count`
+/// lines equal to `line`.
+pub fn wait_for_report_count(path: &Path, line: &str, count: usize, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     loop {
-        if std::fs::read_to_string(path)
-            .ok()
-            .is_some_and(|text| text.lines().any(|entry| entry == line))
-        {
+        if report_count(path, line) >= count {
             return;
         }
         assert!(
             Instant::now() < deadline,
-            "the mock never reported {line:?}; report: {:?}",
+            "the mock never reported {line:?} {count} time(s); report: {:?}",
             std::fs::read_to_string(path).unwrap_or_default()
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Wait, bounded, until the mock sidecar's report contains `line`.
+pub fn wait_for_report(path: &Path, line: &str, timeout: Duration) {
+    wait_for_report_count(path, line, 1, timeout);
 }
 
 /// Read a `SQLULEN`-width statement attribute through the real DLL.

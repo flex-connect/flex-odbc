@@ -131,15 +131,15 @@ Out of scope:
     `actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9`; otherwise
     `actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9`; path
     `~/.cargo/registry` and `~/.cargo/git`, key
-    `${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}`,
+    `${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}`,
     restore-keys `${{ runner.os }}-cargo-deps-`.
   - Debug target cache when `target == 'debug'`: path `target/debug` plus
     `target/test-dll` when `test-dll == 'true'`, key
-    `${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock') }}`,
+    `${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}`,
     restore-keys `${{ runner.os }}-cargo-debug-`; uses `actions/cache` when
     `save-target == 'true'`, otherwise `actions/cache/restore`.
   - Release target cache when `target == 'release'`: path `target/release`, key
-    `${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}`,
+    `${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}`,
     restore-keys `${{ runner.os }}-cargo-release-`; uses `actions/cache` when
     `save-target == 'true'`, otherwise `actions/cache/restore`.
 - `ci.yml` has 10 `./.github/actions/install-rust` uses:

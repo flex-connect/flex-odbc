@@ -1150,6 +1150,7 @@ fn get_type_info_w_sidecar_modes_through_the_dll() {
             ),
             SQL_SUCCESS
         );
+        let released_before = report_count(&report, "hold released get_type_info");
         let started = Instant::now();
         assert_eq!((get_type_info_w)(stmt, 0), SQL_ERROR);
         assert!(
@@ -1166,7 +1167,12 @@ fn get_type_info_w_sidecar_modes_through_the_dll() {
             diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
             *b"HY010"
         );
-        std::thread::sleep(Duration::from_secs(2));
+        wait_for_report_count(
+            &report,
+            "hold released get_type_info",
+            released_before + 1,
+            Duration::from_secs(10),
+        );
         env_guard.remove("MOCK_SIDECAR_MODE");
         close_env(*free, *disconnect, env, dbc, stmt);
 
@@ -1176,6 +1182,7 @@ fn get_type_info_w_sidecar_modes_through_the_dll() {
         let mut prepared = b"select credit_limit from customers order by customer_id\0".to_vec();
         assert_eq!(prepare(stmt, prepared.as_mut_ptr(), -3), SQL_SUCCESS);
         let before = type_info_requests();
+        let released_before = report_count(&report, "hold released get_type_info");
         let stmt_token = stmt as usize;
         let thread = std::thread::spawn(move || {
             let loaded = common::library();
@@ -1194,7 +1201,12 @@ fn get_type_info_w_sidecar_modes_through_the_dll() {
             diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
             *b"HY008"
         );
-        std::thread::sleep(Duration::from_millis(800));
+        wait_for_report_count(
+            &report,
+            "hold released get_type_info",
+            released_before + 1,
+            Duration::from_secs(10),
+        );
         assert_eq!(execute(stmt), SQL_ERROR);
         assert_eq!(
             diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),

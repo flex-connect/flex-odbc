@@ -235,6 +235,13 @@ Build (release) also calls `build-sdk.ps1 -SkipSample` because Build (debug)
 already stages `rust-sidecar.exe`. The workload, phase names, baselines, and
 the 200% tolerance are unchanged.
 
+Runtime reduction (2027-01-01, CI speedup step 2): the `--local` warm-up child
+also runs `--iterations 1 --warmup 0`, so a local run does not pay for the
+recorded iteration count twice; the mock child keeps `--skip-lob --scan-rows
+1000 --iterations 1 --warmup 0`, and the sidecar child is unchanged. The
+recorded workload, phase names, baselines, and the 200% tolerance are
+unchanged.
+
 Single-phase retry (2026-12-24): when a matched comparison reports a regressed
 phase, the tool re-runs only that phase on a fresh connection before failing —
 up to 3 retries per phase, a 1 s cooldown before each retry, and a 120 s total
