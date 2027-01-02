@@ -1,8 +1,8 @@
 ---
 id: WFL118-mailbox-deferred-followups
 kind: issue
-state: open
-status_text: open (2027-01-02, deferred from WFL117; not implemented in PR #1236)
+state: resolved
+status_text: resolved (2027-01-02, reused-id cleanup, manual -Done/-Remove cleanup, Windows id disambiguation, strict severity, and attempt/round/in_reply_to fields implemented)
 title: mailbox follow-ups for reused ids, manual cleanup, Windows id collisions, severity, and message fields
 date: 2027-01-02
 track: workflow
@@ -37,3 +37,9 @@ updated: 2027-01-02
   and `in_reply_to` fields and tighter `size` definitions.
 - Related: WFL117
 - Source PR: #1236
+- Resolved (2027-01-02): claim-time mailbox init clears leftovers for a
+  reused id, manual `-Done` and `-Remove` run mailbox cleanup, mailbox and
+  log ids disambiguate trailing-dot and reserved Windows device names,
+  finding severity is validated as `low`/`medium`/`high`/`critical`, and
+  message files carry separate `attempt`, `round`, and `in_reply_to` fields
+  with tighter `size` definitions.
