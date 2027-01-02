@@ -169,6 +169,8 @@ Out of scope:
   `target\debug\rust-sidecar.exe`.
 - Keeps `cargo test -p flex-odbc-rust-sample -- --test-threads=1` and
   `sidecar-path: 'target\debug\rust-sidecar.exe'`.
+- CI028 left the `samples_rust` test command unchanged; the shared test-binary
+  runner covers `unit_test`, `abi_test`, and `conformance`.
 
 ### CI9 — dependency_scan caches cargo-deny
 

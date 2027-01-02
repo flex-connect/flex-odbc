@@ -207,9 +207,14 @@ asserts them.
 
 The conformance tests set process-global environment variables that started
 sidecars inherit (`FLEX_ODBC_ODBCINST_ROOT`, `MOCK_SIDECAR_*`,
-`FLEX_ODBC_SAMPLE_DATA`), so run the workspace with `--test-threads=1`.
-Commands for every tier are in [BUILD.md](./BUILD.md#testing); sample tests are
-in [BUILD.md](./BUILD.md#sample-tests).
+`FLEX_ODBC_SAMPLE_DATA`), so every test binary runs with `--test-threads=1`.
+`scripts/run-test-binaries.ps1` runs the compiled test binaries as separate
+processes: a parallel wave (default `-Throttle 3`; use 2 when lane runners share
+the machine), then a serial tail for the deadline- and timing-sensitive
+binaries, then reports failures after all jobs finish. CI and the local gate
+both call this runner. Commands for every tier are in
+[BUILD.md](./BUILD.md#testing); sample tests are in
+[BUILD.md](./BUILD.md#sample-tests).
 
 The performance benchmark (`tools/perf`, package `flex-odbc-perf`, ADR 0016)
 is described in [BUILD.md](./BUILD.md#performance-benchmark).
