@@ -256,6 +256,23 @@
         ]
       }
     ],
+    "SubagentStop": [
+      {
+        "matcher": "task-reviewer|second-family-reviewer",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh",
+            "args": [
+              "-NoProfile",
+              "-File",
+              "${CLAUDE_PROJECT_DIR}/scripts/persist-reviewer-mailbox-hook.ps1"
+            ],
+            "timeout": 30
+          }
+        ]
+      }
+    ],
     "SessionStart": [
       {
         "hooks": [

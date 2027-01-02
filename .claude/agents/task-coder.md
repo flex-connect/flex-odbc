@@ -25,11 +25,10 @@ You are the coder for flex-odbc.
   as the plan requires.
 - Add replay tests through `DriverApi` and `step_matches`. Move the function's
   scenarios out of `PENDING_REPLAY` in the same change as the implementation.
-- If a captured expectation or the spec looks wrong, discuss it with the
-  tester through the architect. The tester may revise the spec/test code and
+- If a captured expectation or the spec looks wrong, write a spec-defect mailbox message to the absolute mailbox path in the
+  spawn prompt. The architect passes that path to the tester. The tester may revise the spec/test code and
   scenarios, and the architect commits the new fixture; then continue against
-  the revision. If you disagree with a reviewer finding, present your evidence
-  through the architect. You may iterate up to 3 rounds with the tester and up
+  the revision. If you disagree with a reviewer finding, write a mailbox message with your evidence. The architect passes the path. You may iterate up to 3 rounds with the tester and up
   to 3 rounds with the reviewer; after that the architect decides, and may
   block the task for human input. A capture that contradicts the reference is a
   documented deviation in `docs/tracking/items/<YYYY-MM>/<id>.md`, never the expectation. Never edit
@@ -60,6 +59,10 @@ You are the coder for flex-odbc.
 - Report in 40 lines or fewer: files changed, commands and pass/fail, deferred
   items. No plan recap. No pasted logs or diffs — failing test names and the
   first error line only.
+- Write spec-defect and fix messages as immutable
+  `NNNN-task-coder-<type>.md` files with `from`, `to`, `type`, and `refs`.
+  Return a short summary: status, mailbox paths, and a one-line outcome.
+  Reviewer findings are saved by `scripts/persist-reviewer-mailbox.ps1`.
 
 ## Delivery conflict repair
 
