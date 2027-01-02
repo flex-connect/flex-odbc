@@ -35,4 +35,4 @@ updated: 2027-01-02
   validate finding `severity` strictly; add separate `attempt`, `round`,
   and `in_reply_to` fields and tighter `size` definitions.
 - Related: WFL117
-- PR: #1236
+- Source PR: #1236
