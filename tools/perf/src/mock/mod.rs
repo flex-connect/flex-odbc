@@ -216,7 +216,7 @@ pub fn run(options: &Options) -> Result<u8, String> {
                         )
                     })?
                 },
-                std::thread::sleep,
+                |_| std::thread::sleep(crate::retry::cooldown()),
                 crate::retry::RETRY_BUDGET,
             )?;
             (phases, Some(comparison), retry)

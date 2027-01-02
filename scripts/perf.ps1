@@ -33,6 +33,9 @@
     `-ScanRows N` (mock only) bounds the mock scan instead of the tool's
     1000000-row default; it is passed through as `--scan-rows`.
 
+    `-SkipLob` (mock only) omits the two LOB phases instead of running the
+    LOB workload; it is passed through as `--skip-lob`.
+
     `-Environments N` (mock or java/h2, not local) sets the parallel
     environment count; it is passed through as `--environments <N>`.
 
@@ -58,6 +61,7 @@ param(
     [string]$Profile = "debug",
     [int]$ScanRows,
     [int]$Environments,
+    [switch]$SkipLob,
     [string]$Target = "local",
     [string]$Sidecar = "java -jar samples/java-sample/target/java-sidecar.jar",
     [string]$SampleData,
@@ -156,6 +160,9 @@ if ($PSBoundParameters.ContainsKey("Environments")) {
         Write-UsageError "-Environments must be at least 1"
     }
 }
+if ($SkipLob -and $Target -ne "mock") {
+    Write-UsageError "-SkipLob is valid only with -Target mock"
+}
 if ($Target -eq "java/h2" -and [string]::IsNullOrWhiteSpace($Sidecar)) {
     Write-UsageError "-Sidecar must not be empty for -Target java/h2"
 }
@@ -244,6 +251,7 @@ elseif ($Target -eq "mock") {
     else { $toolArguments += '--library' }
     if ($PSBoundParameters.ContainsKey("ScanRows")) { $toolArguments += @('--scan-rows', "$ScanRows") }
     if ($PSBoundParameters.ContainsKey("Environments")) { $toolArguments += @('--environments', "$Environments") }
+    if ($SkipLob) { $toolArguments += '--skip-lob' }
 }
 else {
     $env:FLEX_ODBC_SAMPLE_DATA = $SampleData

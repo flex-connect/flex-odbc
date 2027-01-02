@@ -12,6 +12,12 @@
 //! [`MAX_RETRIES`] times, and the whole loop stops once it has spent
 //! [`RETRY_BUDGET`] re-running phases, so a run where many phases regressed
 //! cannot turn a gate failure into a job timeout.
+//!
+//! The pause between retries is [`COOLDOWN`] unless the test-only
+//! `FLEX_ODBC_PERF_RETRY_COOLDOWN_MS` environment variable overrides it with a
+//! non-negative integer millisecond count (unset, invalid, or negative values
+//! keep [`COOLDOWN`]). Benchmark tests set it to `0` so retry coverage does not
+//! pay the pause; a recorded run leaves it unset.
 
 use std::time::{Duration, Instant};
 
@@ -24,8 +30,28 @@ pub(crate) const MAX_RETRIES: usize = 3;
 /// The pause before each retry, letting transient runner load settle.
 pub(crate) const COOLDOWN: Duration = Duration::from_secs(1);
 
+/// The test-only environment variable overriding [`COOLDOWN`] in milliseconds.
+const COOLDOWN_ENV: &str = "FLEX_ODBC_PERF_RETRY_COOLDOWN_MS";
+
 /// The total time the retry loop may spend re-running phases.
 pub(crate) const RETRY_BUDGET: Duration = Duration::from_secs(120);
+
+/// The configured pause before each retry.
+///
+/// Reads the test-only `FLEX_ODBC_PERF_RETRY_COOLDOWN_MS` environment variable;
+/// unset, invalid, or negative values return [`COOLDOWN`].
+pub(crate) fn cooldown() -> Duration {
+    let value = std::env::var(COOLDOWN_ENV).ok();
+    cooldown_from_value(value.as_deref())
+}
+
+/// Parse a `FLEX_ODBC_PERF_RETRY_COOLDOWN_MS` value into a cooldown. Only a
+/// non-negative integer millisecond count overrides [`COOLDOWN`].
+fn cooldown_from_value(value: Option<&str>) -> Duration {
+    value
+        .and_then(|text| text.parse::<u64>().ok())
+        .map_or(COOLDOWN, Duration::from_millis)
+}
 
 /// Compare `phases` against `baseline`, re-running only the regressed phases
 /// (each up to [`MAX_RETRIES`] times, within `budget`) and replacing their
@@ -413,6 +439,16 @@ mod tests {
         )
         .expect_err("an unexpected phase is an error");
         assert!(error.contains("unexpected phase b"), "{error}");
+    }
+
+    #[test]
+    fn cooldown_honours_a_non_negative_millisecond_override() {
+        assert_eq!(cooldown_from_value(None), COOLDOWN);
+        assert_eq!(cooldown_from_value(Some("0")), Duration::ZERO);
+        assert_eq!(cooldown_from_value(Some("250")), Duration::from_millis(250));
+        assert_eq!(cooldown_from_value(Some("")), COOLDOWN);
+        assert_eq!(cooldown_from_value(Some("abc")), COOLDOWN);
+        assert_eq!(cooldown_from_value(Some("-5")), COOLDOWN);
     }
 
     #[test]
