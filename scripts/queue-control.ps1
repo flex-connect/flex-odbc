@@ -883,6 +883,66 @@ function Invoke-QueueControlSelfTests {
         Assert-QcTrue ((@($task.progress) | Where-Object { $_.event -eq 'done' }).Count -eq 1) 'done' '-Done saves the progress event'
         Write-Host 'PASS done'
 
+        # --- done-mailbox-cleanup -------------------------------------------
+        # Manual -Done and -Remove run the same per-task mailbox cleanup as the
+        # runner's done path: the task folder goes, the queue stays intact.
+        $cleanQueue = Join-Path $testDir 'cleanup.json'
+        Write-QcJson $cleanQueue ([pscustomobject]@{
+                version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @(
+                    [pscustomobject]@{ id = 'done-clean'; title = 'd'; status = 'pending'; stage = 'new'; attempts = 0; queue = 1 },
+                    [pscustomobject]@{ id = 'remove-clean'; title = 'r'; status = 'pending'; stage = 'new'; attempts = 0; queue = 1 },
+                    [pscustomobject]@{ id = 'keep-clean'; title = 'k'; status = 'pending'; stage = 'new'; attempts = 0; queue = 1 }
+                )
+            })
+        $doneMailbox = Join-Path $testDir 'tasks\done-clean\msgs'
+        $removeMailbox = Join-Path $testDir 'tasks\remove-clean\msgs'
+        $keepMailbox = Join-Path $testDir 'tasks\keep-clean\msgs'
+        foreach ($mb in @($doneMailbox, $removeMailbox, $keepMailbox)) {
+            New-Item -ItemType Directory -Force -Path $mb | Out-Null
+            Set-Content -LiteralPath (Join-Path $mb '0001-task-coder-spec-defect.md') -Value 'x' -Encoding utf8
+        }
+        $cleanQueueDir = Split-Path -Parent $cleanQueue
+        & $scriptPath -Done 'done-clean' -QueuePath $cleanQueue | Out-Null
+        Assert-QcTrue (-not (Test-Path -LiteralPath (Split-Path -Parent $doneMailbox))) 'done-mailbox-cleanup' '-Done removes the per-task mailbox folder'
+        Assert-QcTrue (Test-Path -LiteralPath $cleanQueue) 'done-mailbox-cleanup' '-Done leaves the queue file intact'
+        Assert-QcTrue (Test-Path -LiteralPath $cleanQueueDir) 'done-mailbox-cleanup' '-Done leaves the queue directory intact'
+        Assert-QcTrue (Test-Path -LiteralPath $keepMailbox) 'done-mailbox-cleanup' '-Done removes only the completed task mailbox'
+        $queue = Read-QcQueue $cleanQueue
+        $doneTask = Get-QcTask $queue 'done-clean'
+        Assert-QcEqual $doneTask.status 'done' 'done-mailbox-cleanup' '-Done still marks the task done'
+        Write-Host 'PASS done-mailbox-cleanup'
+
+        # --- remove-mailbox-cleanup -----------------------------------------
+        & $scriptPath -Remove 'remove-clean' -QueuePath $cleanQueue | Out-Null
+        Assert-QcTrue (-not (Test-Path -LiteralPath (Split-Path -Parent $removeMailbox))) 'remove-mailbox-cleanup' '-Remove removes the per-task mailbox folder'
+        Assert-QcTrue (Test-Path -LiteralPath $cleanQueue) 'remove-mailbox-cleanup' '-Remove leaves the queue file intact'
+        Assert-QcTrue (Test-Path -LiteralPath $cleanQueueDir) 'remove-mailbox-cleanup' '-Remove leaves the queue directory intact'
+        Assert-QcTrue (Test-Path -LiteralPath $keepMailbox) 'remove-mailbox-cleanup' '-Remove removes only the removed task mailbox'
+        $queue = Read-QcQueue $cleanQueue
+        Assert-QcEqual $null (Get-QcTask $queue 'remove-clean') 'remove-mailbox-cleanup' '-Remove still drops the task record'
+        Assert-QcTrue ($null -ne (Get-QcTask $queue 'done-clean')) 'remove-mailbox-cleanup' '-Remove keeps the other task records'
+        Assert-QcTrue (Test-Path -LiteralPath (Split-Path -Parent $keepMailbox)) 'remove-mailbox-cleanup' 'the remaining task mailbox folder stays'
+        Write-Host 'PASS remove-mailbox-cleanup'
+
+        # --- remove-claimed-mailbox -----------------------------------------
+        # A refused -Remove must leave both the queue file and the mailbox.
+        $claimedMbQueue = Join-Path $testDir 'claimed-mb.json'
+        Write-QcJson $claimedMbQueue ([pscustomobject]@{
+                version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @(
+                    [pscustomobject]@{ id = 'claimed-mb'; title = 'c'; status = 'claimed'; stage = 'implemented'; attempts = 1; queue = 1 }
+                )
+            })
+        $claimedMbMailbox = Join-Path $testDir 'tasks\claimed-mb\msgs'
+        New-Item -ItemType Directory -Force -Path $claimedMbMailbox | Out-Null
+        Set-Content -LiteralPath (Join-Path $claimedMbMailbox '0001-task-coder-spec-defect.md') -Value 'x' -Encoding utf8
+        $bytes = Get-QcBytes $claimedMbQueue
+        $threw = $false
+        try { & $scriptPath -Remove 'claimed-mb' -QueuePath $claimedMbQueue | Out-Null } catch { $threw = $true }
+        Assert-QcTrue $threw 'remove-claimed-mailbox' 'removing a claimed task is still refused'
+        Assert-QcTrue (Test-Path -LiteralPath (Split-Path -Parent $claimedMbMailbox)) 'remove-claimed-mailbox' 'a refused -Remove keeps the mailbox folder'
+        Assert-QcTrue (Test-QcBytesEqual (Get-QcBytes $claimedMbQueue) $bytes) 'remove-claimed-mailbox' 'a refused -Remove writes nothing'
+        Write-Host 'PASS remove-claimed-mailbox'
+
         # --- unblock-status-guard -------------------------------------------
         $guardQueue = Join-Path $testDir 'unblock-guard.json'
         Write-QcJson $guardQueue ([pscustomobject]@{

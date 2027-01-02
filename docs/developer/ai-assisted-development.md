@@ -377,23 +377,32 @@ genuine owner decision (an ADR sign-off, an unresolved trade-off, a
 spec/reference conflict).
 
 **Per-task mailbox.** The runner creates `.local/queue/tasks/<id>/msgs/` at
-claim and removes it at done; retries and resumes keep messages. Briefs give
+claim and removes it at done; manual `-Done` and `-Remove` run the same per-task mailbox cleanup. Retries and resumes keep messages, but a reused
+task id starts fresh: a claim whose task record lacks `mailbox_initialized`
+clears leftover messages. Mailbox and log ids disambiguate trailing-dot ids
+(`task.` vs `task`) and reserved Windows device names (case-insensitive `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, including names with an extension such as `CON.txt`); all-dots ids are rejected. Briefs give
 the absolute path. Subagents write immutable `NNNN-<from>-<type>.md` files
 with `from`, `to`, `type` (`spec-defect`, `revision`, `finding`, `fix`,
-`decision`), `refs` (file:line and commit), and for findings `severity` and
-`size` (`trivial`, `small`, `normal`). The architect passes only message
-paths and decisions. The architect decides who fixes each finding and
-records `fixed by architect in <sha>` or `sent to coder` in the mailbox. The
-reviewer stays read-only and never applies fixes: it puts full `mailbox`
-finding blocks in an earlier assistant message and ends with a short summary
-(`status: clean|findings`, `count`, `security`, `outcome`). A SubagentStop
-hook persists the blocks with `scripts/queue-runner/persist-reviewer-mailbox.ps1`;
-the architect reads `review-persist-<agent-type>.json` before `reviewer-done`
-(missing, pending, or failed is not clean). The architect fixes a finding
-itself only when severity is Low, the change is one or two lines, and it
-changes no behavior; it touches no frozen fixture path, unsafe, FFI, or wire
-code; otherwise the coder fixes it. Frozen-file changes still need the tester
-route and a `Fixture-Revision:` trailer; the 3-round limit stays.
+`decision`), `refs` (file:line and commit), and the separate optional fields
+`attempt` (attempt number), `round` (iteration round), and `in_reply_to`
+(file name of the message being answered). Findings carry `severity`, which must be one of `low`, `medium`, `high`, or `critical` (lowercase only; any other or missing severity is rejected), and `size`, defined tightly:
+- `trivial`: one or two lines with no behavior change (typo, name, comment, doc wording).
+- `small`: a localized change in one file or function, with no public API or wire change.
+- `normal`: everything else: multiple files, or a behavior, public API, or wire change.
+
+The architect passes only message paths and decisions. The architect decides
+who fixes each finding and records `fixed by architect in <sha>` or `sent to
+coder` in the mailbox. The reviewer stays read-only and never applies fixes:
+it puts full `mailbox` finding blocks in an earlier assistant message and
+ends with a short summary (`status: clean|findings`, `count`, `security`,
+`outcome`). A SubagentStop hook persists the blocks with
+`scripts/queue-runner/persist-reviewer-mailbox.ps1`; the architect reads
+`review-persist-<agent-type>.json` before `reviewer-done` (missing, pending,
+or failed is not clean). The architect fixes a finding itself only when
+severity is Low, the change is one or two lines, and it changes no behavior;
+it touches no frozen fixture path, unsafe, FFI, or wire code; otherwise the
+coder fixes it. Frozen-file changes still need the tester route and a
+`Fixture-Revision:` trailer; the 3-round limit stays.
 
 ### 5.2 Decision records (ADRs)
 

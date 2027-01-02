@@ -12,13 +12,22 @@ only) are in `.claude/skills/odbc-test-author/SKILL.md`. Decision ids
 
 The runner creates the per-task mailbox folder
 `.local/queue/tasks/<id>/msgs/` at claim and removes the per-task folder at
-done. Retries and resumes keep existing messages. Briefs give the absolute
+done; manual `-Done` and `-Remove` run the same per-task mailbox cleanup. Retries and resumes keep existing messages, but a reused task id starts
+fresh: a claim whose task record lacks `mailbox_initialized` clears leftover
+messages. Mailbox and log ids disambiguate trailing-dot ids (`task.` vs
+`task`) and reserved Windows device names (case-insensitive `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, including names with an extension such as `CON.txt`); all-dots ids are rejected. Briefs give the absolute
 mailbox path. Subagents write small structured message files there instead of
 pasting full text into the next agent's prompt. Each file is immutable and
 named `NNNN-<from>-<type>.md`. Each message file carries `from`, `to`,
-`type` (`spec-defect`, `revision`, `finding`, `fix`, or `decision`), and
-`refs` (file:line and commit); findings also carry `severity` and `size`
-(`trivial`, `small`, or `normal`). The architect writes `decision` messages
+`type` (`spec-defect`, `revision`, `finding`, `fix`, or `decision`), `refs`
+(file:line and commit), and the separate optional fields `attempt` (attempt
+number), `round` (iteration round), and `in_reply_to` (file name of the
+message being answered); findings also carry `severity`, which must be one of `low`, `medium`, `high`, or `critical` (lowercase only; any other or missing severity is rejected), and `size`, defined tightly:
+- `trivial`: one or two lines with no behavior change (typo, name, comment, doc wording).
+- `small`: a localized change in one file or function, with no public API or wire change.
+- `normal`: everything else: multiple files, or a behavior, public API, or wire change.
+
+The architect writes `decision` messages
 and passes only the message file paths and its decisions to the next agent.
 Coder and tester return status, mailbox paths, and a one-line outcome.
 The reviewer final message is status, count, security, and outcome.
