@@ -168,7 +168,9 @@ Out of scope:
   guard`, and `TLS 307 tests` now run concurrently in one `pwsh` tail step
   after `Unit tests` and `Assert an elevated runner`, before `Remove any
   leftover test CA`; each child gets only its own process environment
-  (`FLEX_ODBC_DLL`, `PROTO_COMPAT_BASE`, `FLEX_ODBC_REAL_TLS`).
+  (`FLEX_ODBC_DLL`, `PROTO_COMPAT_BASE`, `FLEX_ODBC_REAL_TLS`), with every
+  `$env:` assignment inside the child block that runs its command and none in
+  the parent shell.
 - Rationale (note 2027-01-01: the cache key now hashes `Cargo.lock`, every
   `Cargo.toml`, and `rust-toolchain.toml`; note 2027-01-02 CI032: the debug
   key is `cargo-debug-<lock/manifest/toolchain hash>-<source hash>` over
