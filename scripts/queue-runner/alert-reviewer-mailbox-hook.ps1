@@ -92,7 +92,7 @@ if ($response -and $response -isnot [string]) {
 if ($status -eq 'async_launched' -or $status -eq 'remote_launched') { exit 0 }
 
 $resultText = Get-AgentResponseText $response
-. (Join-Path $PSScriptRoot 'queue-runner\queue-store.ps1')
+. (Join-Path $PSScriptRoot 'queue-store.ps1')
 
 $responseKind = Get-AgentResponseKind $response
 

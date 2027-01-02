@@ -154,7 +154,7 @@ Rules:
   status, mailbox paths, and a one-line outcome. The reviewer final message
   is status, count, security, and outcome. The persist hook writes reviewer
   findings from `agent_transcript_path` with
-  `scripts/persist-reviewer-mailbox.ps1`. Immediately when each reviewer
+  `scripts/queue-runner/persist-reviewer-mailbox.ps1`. Immediately when each reviewer
   returns, read `review-persist-<agent-type>.json` for that reviewer before
   checkpointing reviewer-done. For a background or resumed reviewer, read
   that receipt directly when the reviewer result arrives. Retries and

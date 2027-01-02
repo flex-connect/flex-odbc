@@ -335,7 +335,7 @@ the function PR.
 | `adr-griller` | Nothing (read-only) | Reference fetch, read-only checks | No | No | Any write, commit, push, PR, or merge |
 | `task-tester` | Spec, fixture, scenarios, capture; mailbox messages | Capture and baseline tools | No | No | Implementation code, hand-edited expectations |
 | `task-coder` | Implementation and its tests; mailbox messages | Tests and the gate | No | No | Expectations, baselines, specs, push/PR/merge |
-| `task-reviewer` | Nothing (read-only); findings persist through `scripts/persist-reviewer-mailbox.ps1` | Reference fetch, read-only checks; the `block-reviewer-writes.mjs` hook (applied per `docs/archive/agent-changes/reviewer-readonly-hooks.md`) denies shell writes | No | No | Any write, including mailbox files |
+| `task-reviewer` | Nothing (read-only); findings persist through `scripts/queue-runner/persist-reviewer-mailbox.ps1` | Reference fetch, read-only checks; the `block-reviewer-writes.mjs` hook (applied per `docs/archive/agent-changes/reviewer-readonly-hooks.md`) denies shell writes | No | No | Any write, including mailbox files |
 | `second-family-reviewer` | Nothing (read-only) | Read-only checks; the `block-reviewer-writes.mjs` hook denies its writes | No | No | Any write |
 | `queue-proposer` | One proposal file under `.local/queue/proposals/` | Tracking/spec reads | No | No live queue writes | Implementation, applying its own proposal |
 
@@ -433,47 +433,23 @@ genuine owner decision (an ADR sign-off, an unresolved trade-off, a
 spec/reference conflict).
 
 **Per-task mailbox.** The runner creates `.local/queue/tasks/<id>/msgs/` at
-claim and removes the per-task folder at done. Retries and resumes keep the
-existing messages; only the first claim of a new task starts empty. Briefs
-give the absolute mailbox path so a lane-worktree subagent can open it.
-Subagents write small structured message files there instead of pasting full
-text into the next agent's prompt. Each file is immutable and named
-`NNNN-<from>-<type>.md`. A message file carries `from`, `to`, `type`
-(`spec-defect`, `revision`, `finding`, `fix`, or `decision`), and `refs`
-(file:line and commit); findings also carry `severity` and `size`
-(`trivial`, `small`, or `normal`). The architect writes `decision` messages.
-The architect passes only the message file paths and its decisions to the
-next agent, and gives each subagent the exact absolute mailbox path from
-the architect brief. Coder and tester return status, mailbox paths, and a
-one-line outcome. The reviewer final message is status, count, security,
-and outcome. An identical finding reported again keeps its original
-mailbox file path. Mailbox cleanup at done runs inside the queue lock.
-The reviewer never applies fixes and stays
-read-only. Full `mailbox` finding blocks go in an earlier assistant
-message. A later tool call does not start a new review round. The final
-message is a separate short summary: `status: clean` or `status: findings`,
-`count: <n>` (`0` on a clean review), `security: none` or
-`security: <severity> <file:line>`, and `outcome: <one line>`.
-A SubagentStop hook reads `agent_transcript_path` (not the parent
-`transcript_path`) and `scripts/persist-reviewer-mailbox.ps1` writes the
-findings. SubagentStop `additionalContext` goes to the subagent, so a
-parent `Agent` PostToolUse hook reports a missing, pending, or failed
-receipt to the architect, and also reports an invalid reviewer summary.
-A completed Agent `tool_response` is an object with `status`, `agentId`,
-and `content`. A background launch returns `status: async_launched`
-before the review finishes. A resumed reviewer may return through
-`SendMessage` rather than a completed Agent call. In those cases the
-architect reads the receipt directly when the reviewer result arrives.
-Immediately when each reviewer returns, and before `reviewer-done`, the
-architect reads `review-persist-<agent-type>.json` for that reviewer. A
-missing, pending, or failed receipt is not a clean review. The architect decides who fixes each finding and records the
-outcome in the mailbox, either `fixed by architect in <sha>` or
-`sent to coder`. The architect fixes a finding itself only when severity is
-Low, the change is one or two lines, it changes no behavior (typos, names,
-comments, doc wording), and it touches no frozen fixture path, unsafe, FFI,
-or wire code; everything else goes to the coder with the message file path.
-Frozen-file changes still need the tester route and a `Fixture-Revision:`
-trailer; the 3-round limit stays.
+claim and removes it at done; retries and resumes keep messages. Briefs give
+the absolute path. Subagents write immutable `NNNN-<from>-<type>.md` files
+with `from`, `to`, `type` (`spec-defect`, `revision`, `finding`, `fix`,
+`decision`), `refs` (file:line and commit), and for findings `severity` and
+`size` (`trivial`, `small`, `normal`). The architect passes only message
+paths and decisions. The architect decides who fixes each finding and
+records `fixed by architect in <sha>` or `sent to coder` in the mailbox. The
+reviewer stays read-only and never applies fixes: it puts full `mailbox`
+finding blocks in an earlier assistant message and ends with a short summary
+(`status: clean|findings`, `count`, `security`, `outcome`). A SubagentStop
+hook persists the blocks with `scripts/queue-runner/persist-reviewer-mailbox.ps1`;
+the architect reads `review-persist-<agent-type>.json` before `reviewer-done`
+(missing, pending, or failed is not clean). The architect fixes a finding
+itself only when severity is Low, the change is one or two lines, and it
+changes no behavior; it touches no frozen fixture path, unsafe, FFI, or wire
+code; otherwise the coder fixes it. Frozen-file changes still need the tester
+route and a `Fixture-Revision:` trailer; the 3-round limit stays.
 
 ### 5.2 Decision records (ADRs)
 

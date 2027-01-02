@@ -50,7 +50,7 @@ try {
 }
 if ($queue.Skip) { exit 0 }
 
-. (Join-Path $PSScriptRoot 'queue-runner\queue-store.ps1')
+. (Join-Path $PSScriptRoot 'queue-store.ps1')
 
 $eventName = [string]$hook.hook_event_name
 $agentId = [string]$hook.agent_id

@@ -2,8 +2,8 @@
 # mailbox. The reviewer stays read-only. A SubagentStop hook or a manual
 # caller runs this script with the current-round finding text.
 #
-#   .\scripts\persist-reviewer-mailbox.ps1 -TaskId <id> -QueuePath <absolute tasks.json> -ReportPath <file>
-#   .\scripts\persist-reviewer-mailbox.ps1 -TaskId <id> -QueuePath <absolute tasks.json> -Report <text>
+#   .\scripts\queue-runner\persist-reviewer-mailbox.ps1 -TaskId <id> -QueuePath <absolute tasks.json> -ReportPath <file>
+#   .\scripts\queue-runner\persist-reviewer-mailbox.ps1 -TaskId <id> -QueuePath <absolute tasks.json> -Report <text>
 #
 # -QueuePath is required. The script never defaults to the current worktree.
 param(
@@ -26,7 +26,7 @@ if (-not [System.IO.Path]::IsPathRooted($QueuePath)) {
 }
 $QueuePath = [System.IO.Path]::GetFullPath($QueuePath)
 
-. (Join-Path $PSScriptRoot 'queue-runner\queue-store.ps1')
+. (Join-Path $PSScriptRoot 'queue-store.ps1')
 
 if (-not $Report) {
     if ($ReportPath) {

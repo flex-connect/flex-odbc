@@ -30,7 +30,7 @@ short summary with this exact shape: `status: clean` or `status: findings`,
 `count: <n>` (`0` on a clean review), `security: none` or
 `security: <severity> <file:line>`, and `outcome: <one line>`. The
 SubagentStop hook reads `agent_transcript_path` and
-`scripts/persist-reviewer-mailbox.ps1` writes those findings. Immediately
+`scripts/queue-runner/persist-reviewer-mailbox.ps1` writes those findings. Immediately
 when each reviewer returns, and before `reviewer-done`, read
 `review-persist-<agent-type>.json` for that reviewer. A missing, pending,
 or failed receipt is not a clean review. The architect decides who fixes each finding and records the

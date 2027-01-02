@@ -253,7 +253,7 @@
             "args": [
               "-NoProfile",
               "-File",
-              "${CLAUDE_PROJECT_DIR}/scripts/alert-reviewer-mailbox-hook.ps1"
+              "${CLAUDE_PROJECT_DIR}/scripts/queue-runner/alert-reviewer-mailbox-hook.ps1"
             ],
             "timeout": 15
           }
@@ -281,7 +281,7 @@
             "args": [
               "-NoProfile",
               "-File",
-              "${CLAUDE_PROJECT_DIR}/scripts/persist-reviewer-mailbox-hook.ps1"
+              "${CLAUDE_PROJECT_DIR}/scripts/queue-runner/persist-reviewer-mailbox-hook.ps1"
             ],
             "timeout": 30
           }
@@ -298,7 +298,7 @@
             "args": [
               "-NoProfile",
               "-File",
-              "${CLAUDE_PROJECT_DIR}/scripts/persist-reviewer-mailbox-hook.ps1"
+              "${CLAUDE_PROJECT_DIR}/scripts/queue-runner/persist-reviewer-mailbox-hook.ps1"
             ],
             "timeout": 30
           }

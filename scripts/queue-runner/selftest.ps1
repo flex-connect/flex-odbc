@@ -4463,7 +4463,7 @@ function Invoke-ToolingSelfTests {
             last_assistant_message = $summary
         } | ConvertTo-Json -Compress
         $hookExe = (Get-Process -Id $PID).Path
-        $hookScript = Join-Path $script:RepoRoot 'scripts\persist-reviewer-mailbox-hook.ps1'
+        $hookScript = Join-Path $script:RepoRoot 'scripts\queue-runner\persist-reviewer-mailbox-hook.ps1'
         Push-Location $worktreeDir
         try {
             $hookInput | & $hookExe -NoProfile -File $hookScript | Out-Null
@@ -4648,7 +4648,7 @@ function Invoke-ToolingSelfTests {
         Assert-TlEqual $pending.status 'pending' 'mailbox-hook' 'the latest reviewer receipt is pending until stop'
         Assert-TlEqual $pending.agent_id 'rev-pending' 'mailbox-hook' 'the pending receipt names the current reviewer'
 
-        $alertScript = Join-Path $script:RepoRoot 'scripts\alert-reviewer-mailbox-hook.ps1'
+        $alertScript = Join-Path $script:RepoRoot 'scripts\queue-runner\alert-reviewer-mailbox-hook.ps1'
         $alertInput = @{
             hook_event_name = 'PostToolUse'
             tool_name = 'Agent'
@@ -4842,11 +4842,8 @@ function Invoke-ToolingSelfTests {
     # --- mailbox-docs ------------------------------------------------------
     $mailboxDevDoc = Get-Content -LiteralPath (Join-Path $script:RepoRoot 'docs\developer\ai-assisted-development.md') -Raw
     $mailboxAgentDoc = Get-Content -LiteralPath (Join-Path $script:RepoRoot 'docs\developer\agent-briefs.md') -Raw
-    $mailboxOperatorDoc = Get-Content -LiteralPath (Join-Path $script:RepoRoot 'docs\developer\wfl117-mailbox-agent-docs.md') -Raw
-    Assert-TlTrue ($mailboxOperatorDoc -notmatch 'still needs the remaining edits') 'mailbox-docs' 'the operator draft does not say the architect file still needs edits'
-    Assert-TlTrue ($mailboxOperatorDoc -notmatch 'Remaining \.claude edits') 'mailbox-docs' 'the operator draft does not keep a remaining-edits section'
-    Assert-TlTrue ($mailboxOperatorDoc -match 'Applied \.claude edits') 'mailbox-docs' 'the operator draft records the applied architect edits'
-    foreach ($docPair in @(@('ai-assisted-development.md', $mailboxDevDoc), @('agent-briefs.md', $mailboxAgentDoc), @('wfl117-mailbox-agent-docs.md', $mailboxOperatorDoc))) {
+    Assert-TlTrue (-not (Test-Path -LiteralPath (Join-Path $script:RepoRoot 'docs\developer\wfl117-mailbox-agent-docs.md'))) 'mailbox-docs' 'the separate operator draft is removed'
+    foreach ($docPair in @(@('ai-assisted-development.md', $mailboxDevDoc), @('agent-briefs.md', $mailboxAgentDoc))) {
         $docName = $docPair[0]
         $docText = $docPair[1]
         Assert-TlTrue ($docText -match '\.local[\\/]queue[\\/]tasks[\\/]<id>[\\/]msgs') 'mailbox-docs' ("$docName defines the mailbox folder .local/queue/tasks/<id>/msgs/")
@@ -4882,7 +4879,6 @@ function Invoke-ToolingSelfTests {
         $agentPath = Join-Path $script:RepoRoot (Join-Path '.claude\agents' $agentFile)
         Assert-TlTrue (Test-Path -LiteralPath $agentPath) 'mailbox-docs' ("$agentFile exists")
         $agentText = Get-Content -LiteralPath $agentPath -Raw
-        Assert-TlTrue ($mailboxOperatorDoc -match [regex]::Escape($agentFile)) 'mailbox-docs' ("the operator draft covers $agentFile")
         Assert-TlTrue ($agentText -match '(?i)mailbox') 'mailbox-docs' ("$agentFile names the mailbox")
         if ($agentFile -eq 'task-architect.md') {
             Assert-TlTrue ($agentText -match '(?i)exact absolute mailbox path') 'mailbox-docs' 'task-architect.md uses the mailbox path from the brief'
@@ -7946,7 +7942,13 @@ function Invoke-SplitSelfTests {
     $subDir = Join-Path $scriptRoot 'queue-runner'
     $entryAst = Get-SpAst $entryPath
     $entryFuncs = @(Get-SpTopLevelFunctions $entryAst)
-    $subFiles = @(Get-ChildItem -LiteralPath $subDir -Filter '*.ps1' -File | Sort-Object Name)
+    # Standalone entry scripts live beside the submodules but are not
+    # dot-sourced by queue-runner.ps1.
+    $standaloneScripts = @('alert-reviewer-mailbox-hook.ps1', 'persist-reviewer-mailbox-hook.ps1', 'persist-reviewer-mailbox.ps1')
+    foreach ($standalone in $standaloneScripts) {
+        Assert-SpTrue (Test-Path -LiteralPath (Join-Path $subDir $standalone)) 'split-function-coverage' ("standalone script $standalone exists")
+    }
+    $subFiles = @(Get-ChildItem -LiteralPath $subDir -Filter '*.ps1' -File | Where-Object { $standaloneScripts -notcontains $_.Name } | Sort-Object Name)
 
     # --- split-function-coverage -------------------------------------------
     Assert-SpEqual ($entryFuncs -join ',') 'Invoke-QueueRunnerMain' 'split-function-coverage' 'the entry point defines only Invoke-QueueRunnerMain'

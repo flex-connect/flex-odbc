@@ -65,7 +65,7 @@ updated: 2027-01-02
   §5.1 and `docs/developer/agent-briefs.md`. Added mailbox helpers to
   `scripts/queue-runner/queue-store.ps1`; the runner creates the folder at
   claim and removes it at done. Retries and resumes keep messages. Reviewer
-  findings persist through `scripts/persist-reviewer-mailbox.ps1` so the
+  findings persist through `scripts/queue-runner/persist-reviewer-mailbox.ps1` so the
   reviewer stays read-only. Briefs carry the mailbox instructions and the
   reviewer-fix ownership rule. Selftests cover folder lifecycle, persist
   allow/deny, briefs, and docs. The item stays open: `.claude/agents/` and
