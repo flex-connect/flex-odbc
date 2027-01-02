@@ -591,7 +591,19 @@ function Get-TargetUsingProcesses([string]$WorktreePath) {
 
 function Invoke-SelfTest {
     $root = Join-Path ([IO.Path]::GetTempPath()) ('cleanup-local-selftest-' + [Guid]::NewGuid().ToString('N'))
+    # Commit identity and line endings come from the environment so the
+    # throwaway worktree repo needs no git config spawns.
+    $gitEnv = @{
+        GIT_AUTHOR_NAME = 'selftest'; GIT_AUTHOR_EMAIL = 'selftest@example.invalid'
+        GIT_COMMITTER_NAME = 'selftest'; GIT_COMMITTER_EMAIL = 'selftest@example.invalid'
+        GIT_CONFIG_COUNT = '1'; GIT_CONFIG_KEY_0 = 'core.autocrlf'; GIT_CONFIG_VALUE_0 = 'false'
+    }
+    $savedGitEnv = @{}
     try {
+        foreach ($name in $gitEnv.Keys) {
+            $savedGitEnv[$name] = [Environment]::GetEnvironmentVariable($name)
+            [Environment]::SetEnvironmentVariable($name, $gitEnv[$name])
+        }
         $build = Join-Path $root 'target\debug\build'
         function New-TestHashDir {
             param([string]$Package, [string]$Hash, [string]$Key, [datetime]$Stamp, [int]$Bytes, [switch]$NoKey)
@@ -735,9 +747,6 @@ function Invoke-SelfTest {
         $wtRepo = Join-Path $root 'wt-repo'
         New-Item -ItemType Directory -Force -Path $wtRepo | Out-Null
         & git -C $wtRepo init -q -b main 2>$null
-        & git -C $wtRepo config user.name 'selftest'
-        & git -C $wtRepo config user.email 'selftest@example.invalid'
-        & git -C $wtRepo config core.autocrlf false
         Set-Content -LiteralPath (Join-Path $wtRepo 'base.txt') -Value 'base' -Encoding utf8
         & git -C $wtRepo add -- base.txt
         & git -C $wtRepo commit -q -m 'base'
@@ -798,7 +807,13 @@ function Invoke-SelfTest {
         }
         Write-Host 'cleanup-local self-test passed.'
     } finally {
-        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+        try {
+            Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+        } finally {
+            foreach ($name in $savedGitEnv.Keys) {
+                [Environment]::SetEnvironmentVariable($name, $savedGitEnv[$name])
+            }
+        }
     }
 }
 

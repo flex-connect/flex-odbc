@@ -495,6 +495,7 @@ foreach ($token in @('actions/checkout@', 'toolchain: 1.100.1',
     if ($i -le $last) { throw "perf step order wrong at: $token" }
     $last = $i
 }
+# CI031 keeps the 'Script self-tests' job name (now invoking the shared runner).
 foreach ($existing in @('Change detection', 'Script self-tests', 'Dependency scan', 'Build',
     'Installer build', 'Installer test', 'Developer bundle build', 'Unit tests', 'Docs checks',
     'E2E tests', 'ABI tests', 'Conformance tests', 'Rust sample', 'C# sample', 'Java sample')) {

@@ -55,7 +55,8 @@ The entry point keeps, in this order:
    layout; help text may change, function bodies may not.
 2. `[CmdletBinding()] param(...)` with every existing parameter plus
    `[switch]$SelfTestSplit`. The param block stays in the entry point because
-   the CI `scripts_selftest` job parses it for `-SelfTest*` switches. The 21
+   the shared runner `scripts/run-script-selftests.ps1` parses it for
+   `-SelfTest*` switches. The 21
    parameters are: `QueuePath`, `ClaudePath`, `QueueNumber`,
    `SelfTestCheckWait`, `SelfTestRebalance`, `SelfTestLaneWorktree`,
    `SelfTestRepair`, `SelfTestTooling`, `SelfTestTriage`,
@@ -212,10 +213,10 @@ submodule functions above minus `Get-RunnerScriptHash` and
   `Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity Error,Warning -Settings scripts/PSScriptAnalyzerSettings.psd1`
   returns no findings. Do not edit `scripts/PSScriptAnalyzerSettings.psd1`; fix
   any new finding in the split code.
-- The CI `scripts_selftest` job parses the entry point's param block for
-  `-SelfTest*` switches and runs every one it finds, so `-SelfTestSplit` runs
-  automatically without editing `.github/workflows/ci.yml`. The job's required
-  list still names the original nine switches.
+- The shared runner `scripts/run-script-selftests.ps1` parses the entry point's
+  param block for `-SelfTest*` switches and runs every one it finds, so
+  `-SelfTestSplit` runs automatically without editing `.github/workflows/ci.yml`.
+  Its required list names all ten switches, including `-SelfTestSplit`.
 
 ## Structural verification: `-SelfTestSplit`
 
@@ -324,11 +325,9 @@ Per-scenario outcome:
   9,321 / 216.
 - **Tenth self-test switch.** The brief says "all 9 `-SelfTest*` switches"; the
   spec adds a tenth, `-SelfTestSplit`, per the structural-verification
-  requirement. The CI job's required list in `.github/workflows/ci.yml` still
-  names the original nine; its discovery loop parses the param block and runs
-  every `-SelfTest*` switch, so `-SelfTestSplit` runs without editing `ci.yml`.
-  Adding it to the required list is a separate `ci.yml` change outside this
-  task's touches.
+  requirement. The CI job now invokes the shared runner (CI031) with
+  `-QueueRunnerOnly`; the runner parses the param block, requires all ten
+  switches including `-SelfTestSplit`, and runs each in its own process.
 - **Analyzer settings outside touches.** `scripts/PSScriptAnalyzerSettings.psd1`
   is outside the task touches; the split must be analyzer-clean under the
   existing settings. If a new finding appears, fix the code rather than adding

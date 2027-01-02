@@ -346,13 +346,24 @@ function Get-RegistryStateText {
 # created itself, then reports the residue.
 function Invoke-DmRegistryProvisioningSelfTest {
     param(
-        [string]$BasePath = "HKCU:\SOFTWARE\FlexOdbcTests\TestDmProvisioningSelfTest",
+        [string]$BasePath = "",
+        [string]$RootKey = "",
         [string]$DriverName = "flex-odbc",
         [string]$DsnName = "flex-odbc SelfTest"
     )
 
+    if (-not $RootKey) {
+        if ($BasePath) {
+            $RootKey = Split-Path -Parent $BasePath
+        } else {
+            $RootKey = "HKCU:\SOFTWARE\FlexOdbcTests-$PID-$([guid]::NewGuid().ToString('N'))"
+        }
+    }
+    if (-not $BasePath) {
+        $BasePath = Join-Path $RootKey "TestDmProvisioningSelfTest-$PID-$([guid]::NewGuid().ToString('N'))"
+    }
     $results = [System.Collections.Generic.List[object]]::new()
-    $flexTestsKey = "HKCU:\SOFTWARE\FlexOdbcTests"
+    $flexTestsKey = $RootKey
     $baseExistedBefore = Test-Path -LiteralPath $BasePath
     $flexTestsExistedBefore = Test-Path -LiteralPath $flexTestsKey
 
@@ -570,7 +581,16 @@ function Invoke-DmRegistryProvisioningSelfTest {
             Remove-Item -Path $BasePath -Force -ErrorAction SilentlyContinue
         }
         if (-not $flexTestsExistedBefore -and (Test-Path -LiteralPath $flexTestsKey)) {
-            Remove-Item -Path $flexTestsKey -Force -ErrorAction SilentlyContinue
+            # Only remove the shared parent when this run created it and no
+            # sibling self-test or provisioning left children or values; a
+            # sibling may remove the parent between Test-Path and Get-Item.
+            $children = @(Get-ChildItem -LiteralPath $flexTestsKey -ErrorAction SilentlyContinue)
+            $values = @()
+            $parentItem = Get-Item -LiteralPath $flexTestsKey -ErrorAction SilentlyContinue
+            if ($null -ne $parentItem) { $values = @($parentItem.GetValueNames()) }
+            if ($children.Count -eq 0 -and $values.Count -eq 0) {
+                Remove-Item -Path $flexTestsKey -Force -ErrorAction SilentlyContinue
+            }
         }
 
         $basePresent = Test-Path -LiteralPath $BasePath

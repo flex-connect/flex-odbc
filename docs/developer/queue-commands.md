@@ -520,20 +520,31 @@ The CI jobs `queue_runner_selftest` (name `Queue runner self-tests`) and
 `scripts_selftest` (name `Script self-tests`, kept as a required check) run
 in parallel on `windows-latest` with PowerShell 7 when the `changes` job
 reports `scripts=true`: a pull request or push that touches `scripts/*`, and
-the weekly schedule. `queue_runner_selftest` discovers
-every `-SelfTest*` switch declared in `scripts/queue-runner.ps1`'s param block
-(including `-SelfTestSplit`) and requires `-SelfTestFixtureFreeze` among them,
-then runs every switch. `scripts_selftest` runs
-`scripts/test.ps1 -SelfTestJobTimeout`, `scripts/queue-proposer.ps1 -SelfTest`,
-`scripts/queue-control.ps1 -SelfTest`, `scripts/check-fixture-freeze.ps1
--SelfTest`, `scripts/pr-state.ps1 -SelfTest`,
-`scripts/build-dev-bundle.ps1 -SelfTest`, and
-`scripts/test-dev-bundle.ps1 -SelfTest`. It installs PSScriptAnalyzer
-when absent and runs `Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity
-Error,Warning -Settings scripts/PSScriptAnalyzerSettings.psd1`; the settings
-file sets `Severity = @('Error','Warning')` and lists each excluded rule with
-a reason comment. The job must return no analyzer findings.
+the weekly schedule. Both invoke the shared runner
+`scripts/run-script-selftests.ps1`, which is the single source of truth for
+the command list and queue-runner switches. Its `-Plan` mode exposes the plan
+JSON. `queue_runner_selftest` runs `scripts/run-script-selftests.ps1
+-QueueRunnerOnly`, which discovers every `-SelfTest*` switch declared in
+`scripts/queue-runner.ps1`'s param block (including `-SelfTestSplit`), requires
+all ten switches, and runs each in its own `pwsh -NoProfile -NonInteractive
+-File` process. `scripts_selftest` installs PSScriptAnalyzer when absent and
+runs `scripts/run-script-selftests.ps1 -ScriptsOnly`, which runs 31 commands:
+29 PowerShell commands (28 script self-tests plus the runner's own `-SelfTest`)
+and the two python self-tests, plus PSScriptAnalyzer as a concurrent job in the
+same wave.
 
-`scripts_selftest` is a required check on `main`. The local gate runs the same
-queue-runner and script self-tests; run the commands in
-`docs/developer/ai-assisted-development.md` §10.2 or the job's list directly.
+The runner defaults to `-Throttle 3` (`-Sequential` forces 1), bounds each job
+with a timeout and kills its process tree, writes per-job logs under
+`.local/script-selftest-logs/<stamp>-<PID>-<guid>`, runs every job even after a failure,
+reports every failure, and exits non-zero if any job failed. PSScriptAnalyzer
+runs as a separate process with `Invoke-ScriptAnalyzer -Path scripts -Recurse
+-Severity Error,Warning -Settings scripts/PSScriptAnalyzerSettings.psd1`; the
+local gate skips it with a message when the module is absent. The settings
+file sets `Severity = @('Error','Warning')` and lists each excluded rule with
+a reason comment. The analyzer job must return no findings.
+
+`scripts_selftest` is a required check on `main`. The local gate calls the
+same runner (plan derived from the runner's `-Plan` JSON, so the gate plan and
+runner command list cannot drift) and honours `-Sequential` by forcing
+throttle 1. Run `.\scripts\run-script-selftests.ps1` directly for the full
+local wave; the commands are listed in `docs/developer/ai-assisted-development.md` §10.2.

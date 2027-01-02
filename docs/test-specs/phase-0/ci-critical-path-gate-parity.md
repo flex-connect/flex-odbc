@@ -98,8 +98,10 @@ Out of scope:
   one step (369 s) plus PSScriptAnalyzer (57 s); job total 401-551 s.
 - Observed: After CI2 and CI3, Script self-tests (~456 s) is the second longest
   job and near the critical path.
-- Expected: Script self-tests split into two parallel jobs.
-- Needed: Split queue-runner self-tests and script self-tests into two jobs.
+- Expected: Script self-tests split into two parallel jobs, each running its
+  self-tests in a throttled parallel wave through the shared runner.
+- Needed: Split queue-runner self-tests and script self-tests into two jobs and
+  run their independent commands through `scripts/run-script-selftests.ps1`.
 
 ### W43 — Doc-consistency assertions live in the Rust tier; ADR status untraced
 
@@ -177,7 +179,7 @@ Out of scope:
 - Add a `fixture-freeze` entry to `Get-DocsCheckPlan` in `scripts/gate.ps1`
   invoking `scripts/check-fixture-freeze.ps1` with args `@('-PrBase', $MergeBase)`
   and a failure message.
-- The gate self-test `docs-check-plan-count` is 11 (see W43), the expected
+- The gate self-test `docs-check-plan-count` is 10 (see W43), the expected
   names include `fixture-freeze`, and `Get-DocsCheckPlan -MergeBase 'abc'`
   includes `fixture-freeze` with `-PrBase abc`.
 
@@ -191,18 +193,26 @@ Out of scope:
 ### CI11 — Script self-tests split into two parallel jobs
 
 - Split `scripts_selftest` into two jobs:
-  - `queue_runner_selftest` (name `Queue runner self-tests`) runs the
-    queue-runner `-SelfTest*` switch discovery, required-switch check, and
-    loop.
+  - `queue_runner_selftest` (name `Queue runner self-tests`) runs
+    `scripts/run-script-selftests.ps1 -QueueRunnerOnly`: the runner discovers
+    the queue-runner `-SelfTest*` switches, checks all ten required switches,
+    and runs each switch as its own process.
   - `scripts_selftest` (name `Script self-tests`, kept — it is a required
-    check) keeps the script self-test commands, python self-tests, and
-    PSScriptAnalyzer.
+    check) installs PSScriptAnalyzer and runs
+    `scripts/run-script-selftests.ps1 -ScriptsOnly`: 31 commands (29 PowerShell
+    commands — 28 script self-tests plus the runner's own `-SelfTest` — and 2
+    python self-tests) plus PSScriptAnalyzer concurrently in the same throttle-3
+    wave.
 - Both `needs: changes`, both use
   `if: ${{ !cancelled() && (needs.changes.outputs.scripts == 'true' || needs.changes.result != 'success') }}`,
   `runs-on: windows-latest`, `timeout-minutes: 10` (or 20 for `scripts_selftest`,
   existing), checkout.
-- Update the `gate.ps1` `Get-ScriptSelfTestPlan` comment to name both jobs
-  (the plan still runs both sets; the command count is now 30, see W43).
+- The runner is the single source of truth for the commands and required
+  queue-runner switches (`-Plan` JSON); `gate.ps1` `Get-ScriptSelfTestPlan`
+  derives its plan from it (31 commands, see W43). `gate.ps1 -SelfTest`
+  compares the runner plan directly against the hardcoded expected switch
+  list and command list, requiring exact counts and no missing or extra
+  entries.
 
 ### W43 — Doc-consistency and ADR status scripts
 
@@ -268,7 +278,7 @@ findings, one-line summary exit 0).
   `Test-RustSurfaceDoc` drops the archive wildcard; `Get-DocsCheckPlan` gains
   entries `doc-consistency` (`scripts/check-doc-consistency.ps1`, no args,
   failure message) and `adr-status` (`scripts/check-adr-status.ps1`, no args,
-  failure message), count 11; `Get-ScriptSelfTestPlan` gains both `-SelfTest`
+  failure message), count 10; `Get-ScriptSelfTestPlan` gains both `-SelfTest`
   commands, count 30.
 - `scripts/queue-runner/triage.ps1`: `$rustDocs = @()` and no archive wildcard
   in `Get-TriageGatePlan`.
@@ -310,15 +320,16 @@ CI1-CI11 cases (existing, updated where needed):
   `timeout-minutes: <int>`; `changes` is 1; `samples_rust`/`samples_csharp`/
   `samples_java` are 5; `queue_runner_selftest` is 10.
 - `ci-selftest-jobs-split`: `scripts_selftest` has no
-  `queue-runner.ps1`/`-SelfTestCheckWait`, keeps `Run script self-tests`/
-  `PSScriptAnalyzer`/`check-secrets.ps1`/python self-tests;
-  `queue_runner_selftest` exists with `queue-runner.ps1`,
-  `-SelfTestCheckWait`, `-SelfTestFixtureFreeze`, `needs: changes`, the
-  `scripts == 'true'`/`result != 'success'` `if`, `timeout-minutes`;
-  `name: Script self-tests` still exists.
+  `queue-runner.ps1`/`-SelfTestCheckWait`, keeps `Run script self-tests`/the
+  PSScriptAnalyzer install step, invokes `.\scripts\run-script-selftests.ps1
+  -ScriptsOnly`, and keeps `name: Script self-tests`, `needs: changes`, the
+  `scripts == 'true'`/`result != 'success'` `if`, and
+  `timeout-minutes: 20`; `queue_runner_selftest` invokes the runner with
+  `-QueueRunnerOnly`, requires at least ten runner switches, and keeps
+  `needs: changes`, the `if`, and `timeout-minutes`.
 - `gate-docs-check-fixture-freeze`: `Get-DocsCheckPlan -MergeBase 'abc'`
   includes `fixture-freeze` invoking `scripts/check-fixture-freeze.ps1` with
-  `-PrBase abc` and a failure message; `docs-check-plan-count` is 11 and the
+  `-PrBase abc` and a failure message; `docs-check-plan-count` is 10 and the
   names list includes `fixture-freeze`.
 - Updated docs-only/reuse/scripts-only/rust-surface cases now expect the
   formerly Rust-read docs (`docs/archive/deferred/open.md`,
@@ -340,19 +351,22 @@ W43 cases (new/updated):
   a failure message.
 - `gate-docs-check-adr-status`: `Get-DocsCheckPlan -MergeBase 'abc'` includes
   `adr-status` invoking `scripts/check-adr-status.ps1` with a failure message.
-- `docs-check-plan-count`: 11; `docs-check-plan-doc-consistency` and
+- `docs-check-plan-count`: 10; `docs-check-plan-doc-consistency` and
   `docs-check-plan-adr-status` names present.
-- `script-plan-command-count`: 30; `script-plan-commands` expects
-  `scripts/check-doc-consistency.ps1 -SelfTest` and
-  `scripts/check-adr-status.ps1 -SelfTest`.
+- `script-plan-command-count`: 31; `script-plan-commands` expects
+  `scripts/check-doc-consistency.ps1 -SelfTest`,
+  `scripts/check-adr-status.ps1 -SelfTest`, and
+  `scripts/run-script-selftests.ps1 -SelfTest`; `script-plan-runner-parity`
+  compares the runner's `-Plan` output directly against the hardcoded expected
+  switch and command lists (exact counts, no missing or extra entries).
 - `ci-docs-checks-run-doc-consistency`: ci.yml `docs_checks` block contains
   `.\scripts\check-doc-consistency.ps1`.
 - `ci-docs-checks-run-adr-status`: ci.yml `docs_checks` block contains
   `.\scripts\check-adr-status.ps1`.
-- `ci-selftest-runs-doc-consistency`: ci.yml `scripts_selftest` block contains
-  `.\scripts\check-doc-consistency.ps1` paired with `SelfTest`.
-- `ci-selftest-runs-adr-status`: ci.yml `scripts_selftest` block contains
-  `.\scripts\check-adr-status.ps1` paired with `SelfTest`.
+- `ci-selftest-runs-doc-consistency`: ci.yml `scripts_selftest` invokes the
+  runner, whose plan contains `scripts/check-doc-consistency.ps1 -SelfTest`.
+- `ci-selftest-runs-adr-status`: ci.yml `scripts_selftest` invokes the
+  runner, whose plan contains `scripts/check-adr-status.ps1 -SelfTest`.
 - `doc-consistency-scripts-exist`: `scripts/check-doc-consistency.ps1` and
   `scripts/check-adr-status.ps1` exist.
 - `doc-consistency-no-rust-doc-reads`: no `.rs` file under `sdk/`, `crates/`,
@@ -362,8 +376,9 @@ Red before implementation: `Get-RustSurfaceDocs`, ci.yml `rust_read_docs`, and
 triage.ps1 `$rustDocs` have 12 entries; ci.yml handles
 `docs/archive/deferred/archive/*`; `Test-RustSurfaceDoc` treats the archive wildcard as
 Rust-surface; both new scripts are absent; `Get-DocsCheckPlan` has 9 entries
-and no `doc-consistency`/`adr-status`; `Get-ScriptSelfTestPlan` has 28 commands;
-ci.yml lacks both docs-check steps and both self-test commands; the Rust tests
+and no `doc-consistency`/`adr-status`; `Get-ScriptSelfTestPlan` has 28 commands
+(31 after CI031 adds the shared runner and `-SelfTestSplit`); ci.yml lacks both
+docs-check steps and both self-test commands; the Rust tests
 still contain the doc-read patterns. `ci-unit-tests-keep-build-debug` is green
 before and after: it guards the reverted CI2/CI3 state.
 
@@ -380,11 +395,11 @@ requirement maps to gate self-tests:
 | CI2/CI3 — `unit_test` keeps `needs: build_debug`, the debug artifact download, the perf benchmark tests, and the parity step; no `perf_tests` job | `ci-unit-tests-keep-build-debug` | `.\scripts\gate.ps1 -SelfTest` |
 | CI4 — `Get-DocsCheckPlan` includes `fixture-freeze` with `-PrBase $MergeBase` | `gate-docs-check-fixture-freeze` | `.\scripts\gate.ps1 -SelfTest` |
 | CI5 — every job sets `timeout-minutes`; `changes` 1; sample jobs 5; `queue_runner_selftest` 10 | `ci-jobs-timeout-minutes` | `.\scripts\gate.ps1 -SelfTest` |
-| CI11 — queue-runner self-tests split into `queue_runner_selftest`; `scripts_selftest` keeps script/python/PSScriptAnalyzer | `ci-selftest-jobs-split` | `.\scripts\gate.ps1 -SelfTest` |
-| CI4/W43 — docs check plan has 11 entries including `doc-consistency` and `adr-status` with failure messages | `docs-check-plan-count`, `docs-check-plan-doc-consistency`, `docs-check-plan-adr-status`, `gate-docs-check-doc-consistency`, `gate-docs-check-adr-status` | `.\scripts\gate.ps1 -SelfTest` |
-| W43 — script self-test plan has 30 commands including both new `-SelfTest` scripts | `script-plan-command-count`, `script-plan-commands` | `.\scripts\gate.ps1 -SelfTest` |
+| CI11 — queue-runner self-tests split into `queue_runner_selftest`; `scripts_selftest` runs the shared runner with script/python/PSScriptAnalyzer | `ci-selftest-jobs-split`, `ci-selftest-runs-test-runner` | `.\scripts\gate.ps1 -SelfTest` |
+| CI4/W43 — docs check plan has 10 entries including `doc-consistency` and `adr-status` with failure messages | `docs-check-plan-count`, `docs-check-plan-doc-consistency`, `docs-check-plan-adr-status`, `gate-docs-check-doc-consistency`, `gate-docs-check-adr-status` | `.\scripts\gate.ps1 -SelfTest` |
+| W43/CI031 — script self-test plan has 31 commands including both new `-SelfTest` scripts and the runner; runner plan matches the hardcoded expected switch and command lists | `script-plan-command-count`, `script-plan-commands`, `script-plan-runner-parity`, `script-plan-queue-switches` | `.\scripts\gate.ps1 -SelfTest` |
 | W43 — ci.yml `docs_checks` runs both new scripts | `ci-docs-checks-run-doc-consistency`, `ci-docs-checks-run-adr-status` | `.\scripts\gate.ps1 -SelfTest` |
-| W43 — ci.yml `scripts_selftest` runs both new `-SelfTest` commands | `ci-selftest-runs-doc-consistency`, `ci-selftest-runs-adr-status` | `.\scripts\gate.ps1 -SelfTest` |
+| W43/CI031 — ci.yml `scripts_selftest` invokes the runner whose plan runs both new `-SelfTest` commands | `ci-selftest-runs-doc-consistency`, `ci-selftest-runs-adr-status` | `.\scripts\gate.ps1 -SelfTest` |
 | W43 — both new scripts exist | `doc-consistency-scripts-exist` | `.\scripts\gate.ps1 -SelfTest` |
 | W43 — no Rust test reads docs directly | `doc-consistency-no-rust-doc-reads` | `.\scripts\gate.ps1 -SelfTest` |
 | W43 — moved assertions pass under the new scripts | `.\scripts\check-doc-consistency.ps1`, `.\scripts\check-adr-status.ps1` | each script exits 0 clean |
@@ -412,7 +427,7 @@ requirement maps to gate self-tests:
 - CI11's `Get-ScriptSelfTestPlan` comment update and W43's `Get-DocsCheckPlan`
   / `Get-RustSurfaceDocs` / `Test-RustSurfaceDoc` / `Get-ScriptSelfTestPlan`
   changes are in implementation functions and are left to the coder; the
-  self-test command count is 30 and the docs check count is 11.
+  self-test command count is 30 and the docs check count is 10.
 - W43's `docs/tracking/items/2026-12/W43.md` closure is coder-owned in the
   same PR (the tester does not edit tracking items), with
   `.\scripts\update-tracking.ps1` run and no `- PR:` line.

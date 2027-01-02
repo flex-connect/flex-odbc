@@ -152,23 +152,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $tokens = $null; $errors = $null
-          $ast = [System.Management.Automation.Language.Parser]::ParseFile(
-            (Join-Path $PWD 'scripts\queue-runner.ps1'), [ref]$tokens, [ref]$errors)
-          $switches = @($ast.ParamBlock.Parameters |
-            Where-Object { $_.Name.VariablePath.UserPath -match '^SelfTest' } |
-            ForEach-Object { '-' + $_.Name.VariablePath.UserPath })
-          foreach ($required in @('-SelfTestCheckWait', '-SelfTestRebalance',
-              '-SelfTestLaneWorktree', '-SelfTestRepair', '-SelfTestTooling',
-              '-SelfTestTriage', '-SelfTestGracefulStop', '-SelfTestProcessReap',
-              '-SelfTestFixtureFreeze')) {
-            if ($switches -notcontains $required) { throw "missing $required" }
-          }
-          foreach ($switch in $switches) {
-            $params = @{ $switch.TrimStart('-') = $true }
-            & .\scripts\queue-runner.ps1 @params
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+          .\scripts\run-script-selftests.ps1 -QueueRunnerOnly
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   scripts_selftest:
     name: Script self-tests
@@ -194,52 +179,8 @@ jobs:
           # target\debug\flex-odbc-test-harness.exe and flex-odbc-mock-sidecar.exe
           # from `cargo build -p flex-odbc-test-harness`, which this job does not
           # build; the sample-conformance jobs exercise the script against samples.
-          foreach ($command in @(
-              @('.\scripts\test.ps1', 'SelfTestJobTimeout'),
-              @('.\scripts\run-test-binaries.ps1', 'SelfTest'),
-              @('.\scripts\replay-scenarios.ps1', 'SelfTest'),
-              @('.\scripts\queue-proposer.ps1', 'SelfTest'),
-              @('.\scripts\queue-control.ps1', 'SelfTest'),
-              @('.\scripts\check-fixture-freeze.ps1', 'SelfTest'),
-              @('.\scripts\check-risky-diff.ps1', 'SelfTest'),
-              @('.\scripts\pr-state.ps1', 'SelfTest'),
-              @('.\scripts\queue-usage.ps1', 'SelfTest'),
-              @('.\scripts\queue-monitor.ps1', 'SelfTest'),
-              @('.\scripts\build-dev-bundle.ps1', 'SelfTest'),
-              @('.\scripts\test-dev-bundle.ps1', 'SelfTest'),
-              @('.\scripts\check-tracking.ps1', 'SelfTest'),
-              @('.\scripts\backfill-tracking-pr-links.ps1', 'SelfTest'),
-              @('.\scripts\gate.ps1', 'SelfTest'),
-              @('.\scripts\cleanup-local.ps1', 'SelfTest'),
-              @('.\scripts\build-sdk.ps1', 'SelfTest'),
-              @('.\scripts\dm-provisioning.ps1', 'SelfTest'),
-              @('.\scripts\test-dm.ps1', 'SelfTest'),
-              @('.\scripts\start-sidecar.ps1', 'SelfTest'),
-              @('.\scripts\check-adr-grill.ps1', 'SelfTest'),
-              @('.\scripts\check-agent-docs.ps1', 'SelfTest'),
-              @('.\scripts\check-audit-deliverable.ps1', 'SelfTest'),
-              @('.\scripts\check-docs-export-surface.ps1', 'SelfTest'),
-              @('.\scripts\check-rs-line-budget.ps1', 'SelfTest'),
-              @('.\scripts\check-secrets.ps1', 'SelfTest'),
-              @('.\scripts\check-doc-consistency.ps1', 'SelfTest'),
-              @('.\scripts\check-adr-status.ps1', 'SelfTest'))) {
-            $params = @{ $command[1] = $true }
-            & $command[0] @params
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          python tools/backlog-dashboard/backlog_scan.py --self-test
+          .\scripts\run-script-selftests.ps1 -ScriptsOnly
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/backlog-dashboard/server.py --self-test
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: PSScriptAnalyzer
-        shell: pwsh
-        run: |
-          $findings = @(Invoke-ScriptAnalyzer -Path scripts -Recurse `
-            -Severity Error,Warning -Settings scripts/PSScriptAnalyzerSettings.psd1)
-          if ($findings.Count -gt 0) {
-            $findings | Format-Table -AutoSize | Out-String | Write-Host
-            exit 1
-          }
 
   dependency_scan:
     name: Dependency scan

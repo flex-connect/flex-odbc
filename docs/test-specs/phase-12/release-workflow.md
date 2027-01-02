@@ -379,7 +379,8 @@ python -c "import yaml, sys; yaml.safe_load(open(sys.argv[1], encoding='utf-8'))
   error. If PyYAML is unavailable, use any available YAML parser; the check is
   that the file parses as YAML.
 - No new script is added, so no PSScriptAnalyzer run is required beyond the
-  existing CI `Script self-tests` job. No hermetic check script is pinned.
+  existing CI `Script self-tests` job (running the shared
+  `scripts/run-script-selftests.ps1` wave). No hermetic check script is pinned.
 - The coder must also verify the workflow against this spec's structural
   contract (triggers, permissions, concurrency, pinned SHAs, version
   derivation, signing secrets and cleanup, build/test steps, asset names,

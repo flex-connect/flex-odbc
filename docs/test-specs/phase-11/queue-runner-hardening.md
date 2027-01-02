@@ -278,7 +278,9 @@ any changed path matches `scripts/*` (or `scripts/**`). Computation:
   scripts_selftest:
     name: Script self-tests
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.scripts == 'true' }}
+    # A failed change detection must not silently skip the self-tests: a
+    # skipped required check counts as a pass for branch protection.
+    if: ${{ !cancelled() && (needs.changes.outputs.scripts == 'true' || needs.changes.result != 'success') }}
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -293,51 +295,17 @@ any changed path matches `scripts/*` (or `scripts/**`). Computation:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $tokens = $null; $errors = $null
-          $ast = [System.Management.Automation.Language.Parser]::ParseFile(
-            (Join-Path $PWD 'scripts\queue-runner.ps1'), [ref]$tokens, [ref]$errors)
-          $switches = @($ast.ParamBlock.Parameters |
-            Where-Object { $_.Name.VariablePath.UserPath -match '^SelfTest' } |
-            ForEach-Object { '-' + $_.Name.VariablePath.UserPath })
-          foreach ($required in @('-SelfTestCheckWait', '-SelfTestRebalance',
-              '-SelfTestLaneWorktree', '-SelfTestRepair', '-SelfTestTooling',
-              '-SelfTestTriage', '-SelfTestGracefulStop', '-SelfTestProcessReap',
-              '-SelfTestFixtureFreeze')) {
-            if ($switches -notcontains $required) { throw "missing $required" }
-          }
-          foreach ($switch in $switches) {
-            $params = @{ $switch.TrimStart('-') = $true }
-            & .\scripts\queue-runner.ps1 @params
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          foreach ($command in @(
-              @('.\scripts\test.ps1', 'SelfTestJobTimeout'),
-              @('.\scripts\queue-proposer.ps1', 'SelfTest'),
-              @('.\scripts\queue-control.ps1', 'SelfTest'),
-              @('.\scripts\check-fixture-freeze.ps1', 'SelfTest'),
-              @('.\scripts\pr-state.ps1', 'SelfTest'))) {
-            $params = @{ $command[1] = $true }
-            & $command[0] @params
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-      - name: PSScriptAnalyzer
-        shell: pwsh
-        run: |
-          $findings = @(Invoke-ScriptAnalyzer -Path scripts -Recurse `
-            -Severity Error,Warning -Settings scripts/PSScriptAnalyzerSettings.psd1)
-          if ($findings.Count -gt 0) {
-            $findings | Format-Table -AutoSize | Out-String | Write-Host
-            exit 1
-          }
+          .\scripts\run-script-selftests.ps1 -ScriptsOnly
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 ```
 
-The discovery parses the `queue-runner.ps1` param block and runs every
-`-SelfTest*` switch; the required list guards against a renamed or dropped
-switch. The explicit extra commands cover `test.ps1`, `queue-proposer.ps1`,
-`queue-control.ps1`, `check-fixture-freeze.ps1`, and `pr-state.ps1`.
-PowerShell does not bind a string variable whose value starts with `-` as a
-named switch (it becomes a positional argument), so the job uses hashtable
-splatting (`@{ <name> = $true }` with `@params`).
+The shared runner `scripts/run-script-selftests.ps1` (CI031) parses the
+`queue-runner.ps1` param block, checks the required switches (all ten,
+including `-SelfTestSplit`), and runs every command and PSScriptAnalyzer as
+separate processes in one throttle-3 wave. `queue_runner_selftest` invokes the
+runner with `-QueueRunnerOnly`; `scripts_selftest` invokes it with
+`-ScriptsOnly`. The runner aggregates failures and exits non-zero if any job
+fails; per-job logs land under `.local/script-selftest-logs/<stamp>-<PID>-<guid>`.
 
 **`scripts/PSScriptAnalyzerSettings.psd1`.** New file:
 
@@ -615,8 +583,9 @@ commit; the CI rule requires a scenario change or a `# query:` line; the runner
 blocks on a fixture-freeze or reviewer-tree violation in both the post-architect
 and resumed delivery-stage paths; `queue-control.ps1 -Checkpoint` records
 `commit` at `fixture-committed`/`fixture_committed` and `tip`/`status` at
-`reviewer-start`; `scripts_selftest` runs every `-SelfTest*` switch and the
-analyzer; `pr-state.ps1` prints the exact watcher JSON and exit codes; the three
+`reviewer-start`; `queue_runner_selftest` runs every `-SelfTest*` switch and
+`scripts_selftest` runs the script self-test commands and the analyzer;
+`pr-state.ps1` prints the exact watcher JSON and exit codes; the three
 drafts are applyable and `.claude/**` is untouched.
 
 ## Conflicts / pending
@@ -628,9 +597,10 @@ drafts are applyable and `.claude/**` is untouched.
   fields (`commit`, `tip`, `status`) are documented in `docs/developer/queue-lanes.md` and
   this spec; a follow-up can add them to `docs/developer/queue-progress.md` if the
   architect expands touches.
-- `scripts/gate.ps1` is outside the task's touches. The new self-tests run in
-  the CI `scripts_selftest` job; the local gate does not run them unless the
-  architect expands touches.
+- `scripts/gate.ps1` was outside the original W43 touches. CI031 later wired
+  the local gate to the shared `scripts/run-script-selftests.ps1` runner, so
+  the gate now runs these self-tests and asserts the runner plan in
+  `gate.ps1 -SelfTest`.
 - PSScriptAnalyzer is not installed by default on `windows-latest`; the job
   installs it with `Install-Module -Scope CurrentUser -Force`. The exact
   `ExcludeRules` list depends on the analyzer baseline; the coder must run the

@@ -400,87 +400,88 @@ function Resolve-GateTaskId {
     return ''
 }
 
-# Parse the queue-runner -SelfTest* switches from a script's param block and
+# Ask the shared runner for its plan (command list, queue-runner switches,
+# required switches) so the gate cannot drift from CI. The runner is the single
+# source of truth; it validates the queue-runner -SelfTest* param block.
+function Get-SelfTestRunnerPlan {
+    param(
+        [string]$QueueRunnerPath = '',
+        [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot)
+    )
+
+    if (-not $script:SelfTestRunnerPlanCache) {
+        $script:SelfTestRunnerPlanCache = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
+    }
+    $rootKey = try { [System.IO.Path]::GetFullPath($RepoRoot) } catch { $RepoRoot }
+    $runnerKey = try {
+        if ($QueueRunnerPath) {
+            if ([System.IO.Path]::IsPathRooted($QueueRunnerPath)) {
+                [System.IO.Path]::GetFullPath($QueueRunnerPath)
+            } else {
+                [System.IO.Path]::GetFullPath((Join-Path $rootKey $QueueRunnerPath))
+            }
+        } else { '' }
+    } catch { $QueueRunnerPath }
+    $cacheKey = "$rootKey|$runnerKey"
+    if ($script:SelfTestRunnerPlanCache.ContainsKey($cacheKey)) {
+        return $script:SelfTestRunnerPlanCache[$cacheKey]
+    }
+    $runnerPath = Join-Path $PSScriptRoot 'run-script-selftests.ps1'
+    $pwsh = (Get-Process -Id $PID).Path
+    $arguments = @('-NoProfile', '-NonInteractive', '-File', $runnerPath, '-Plan', '-RepoRoot', $rootKey)
+    if ($QueueRunnerPath) { $arguments += @('-QueueRunnerPath', $QueueRunnerPath) }
+    $started = Start-GateChildProcess -FilePath $pwsh -ArgumentList $arguments -WorkingDirectory $rootKey
+    try {
+        if (-not $started.Process.WaitForExit(30000)) {
+            try { $started.Process.Kill($true) } catch { }
+            throw 'script self-test plan generation timed out after 30000 ms'
+        }
+        $stdout = [string]$started.Stdout.GetAwaiter().GetResult()
+        $stderr = [string]$started.Stderr.GetAwaiter().GetResult()
+        if ($started.Process.ExitCode -ne 0) {
+            throw (($stdout + "`n" + $stderr).Trim())
+        }
+        $plan = ($stdout | ConvertFrom-Json)
+    } finally {
+        try { $started.Process.Dispose() } catch { }
+    }
+    $script:SelfTestRunnerPlanCache[$cacheKey] = $plan
+    return $plan
+}
+
+# Parse the queue-runner -SelfTest* switches through the shared runner and
 # throw when a required switch is missing. Takes the script path so the
 # missing-switch guard can be self-tested against a temporary file.
 function Get-QueueRunnerSelfTestSwitches {
-    param([string]$QueueRunnerPath)
-
-    $tokens = $null
-    $errors = $null
-    $ast = [System.Management.Automation.Language.Parser]::ParseFile($QueueRunnerPath, [ref]$tokens, [ref]$errors)
-    $switches = @()
-    if ($null -ne $ast -and $null -ne $ast.ParamBlock) {
-        $switches = @($ast.ParamBlock.Parameters |
-            Where-Object { $_.Name.VariablePath.UserPath -match '^SelfTest' } |
-            ForEach-Object { '-' + $_.Name.VariablePath.UserPath })
-    }
-    $requiredSwitches = @(
-        '-SelfTestCheckWait', '-SelfTestRebalance', '-SelfTestLaneWorktree',
-        '-SelfTestRepair', '-SelfTestTooling', '-SelfTestTriage',
-        '-SelfTestGracefulStop', '-SelfTestProcessReap', '-SelfTestFixtureFreeze'
+    param(
+        [string]$QueueRunnerPath,
+        [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot)
     )
-    foreach ($required in $requiredSwitches) {
-        if ($switches -notcontains $required) {
-            throw "$QueueRunnerPath is missing the $required switch"
-        }
-    }
+
+    $plan = Get-SelfTestRunnerPlan -QueueRunnerPath $QueueRunnerPath -RepoRoot $RepoRoot
     return [pscustomobject]@{
-        Switches = $switches
-        Required = $requiredSwitches
+        Switches = @($plan.QueueRunnerSwitches)
+        Required = @($plan.RequiredQueueRunnerSwitches)
     }
 }
 
 # When any scripts/ path changed, mirror the CI Queue runner self-tests and
-# Script self-tests jobs: every queue-runner -SelfTest* switch parsed from its
-# param block, the script self-test commands, and PSScriptAnalyzer when the
-# module is installed.
+# Script self-tests jobs: the shared runner's queue-runner switches, script
+# self-test commands, and PSScriptAnalyzer flag.
 function Get-ScriptSelfTestPlan {
     param([string[]]$Paths)
 
     if (-not (Test-ScriptsChanged -Paths $Paths)) { return $null }
-    $queueRunner = Join-Path $PSScriptRoot 'queue-runner.ps1'
-    $parsed = Get-QueueRunnerSelfTestSwitches -QueueRunnerPath $queueRunner
-    $switches = @($parsed.Switches)
-    $requiredSwitches = @($parsed.Required)
-    $commands = @(
-        [pscustomobject]@{ Script = 'scripts/test.ps1'; Switch = '-SelfTestJobTimeout' },
-        [pscustomobject]@{ Script = 'scripts/run-test-binaries.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/replay-scenarios.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/queue-proposer.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/queue-control.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/check-fixture-freeze.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/check-risky-diff.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/pr-state.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/queue-usage.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/queue-monitor.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/build-dev-bundle.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/test-dev-bundle.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/check-tracking.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/backfill-tracking-pr-links.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/gate.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/cleanup-local.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/build-sdk.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/dm-provisioning.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/test-dm.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/start-sidecar.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/check-adr-grill.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/check-agent-docs.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/check-audit-deliverable.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/check-docs-export-surface.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/check-rs-line-budget.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/check-secrets.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/check-doc-consistency.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'scripts/check-adr-status.ps1'; Switch = '-SelfTest' },
-        [pscustomobject]@{ Script = 'tools/backlog-dashboard/backlog_scan.py'; Switch = '--self-test' },
-        [pscustomobject]@{ Script = 'tools/backlog-dashboard/server.py'; Switch = '--self-test' }
-    )
+    $plan = Get-SelfTestRunnerPlan -RepoRoot (Split-Path -Parent $PSScriptRoot)
+    $commands = @($plan.Commands | ForEach-Object {
+            [pscustomobject]@{ Script = [string]$_.Script; Switch = [string]$_.Switch }
+        })
     return [pscustomobject]@{
         Run                          = $true
-        QueueRunnerSwitches          = $switches
-        RequiredQueueRunnerSwitches  = $requiredSwitches
+        QueueRunnerSwitches          = @($plan.QueueRunnerSwitches)
+        RequiredQueueRunnerSwitches  = @($plan.RequiredQueueRunnerSwitches)
         Commands                     = $commands
-        RunPSScriptAnalyzer          = $true
+        RunPSScriptAnalyzer          = [bool]$plan.RunPSScriptAnalyzer
     }
 }
 
@@ -720,55 +721,22 @@ function Invoke-ScriptSelfTests {
     param(
         $Plan,
         [string]$RepoRoot,
-        [string]$ScriptDir
+        [string]$ScriptDir,
+        [int]$Throttle = 3,
+        [switch]$Sequential
     )
 
-    foreach ($switchName in @($Plan.QueueRunnerSwitches)) {
-        Write-Host "Running queue-runner $switchName self-test..." -ForegroundColor Cyan
-        $params = @{}
-        $params[$switchName.TrimStart('-')] = $true
-        & (Join-Path $ScriptDir 'queue-runner.ps1') @params
-        if ($LASTEXITCODE -ne 0) {
-            $code = $LASTEXITCODE
-            Write-Host "scripts/queue-runner.ps1 $switchName self-test failed with exit code $code" -ForegroundColor Red
-            exit $code
-        }
-    }
-    foreach ($command in @($Plan.Commands)) {
-        $scriptPath = Join-Path $RepoRoot $command.Script
-        Write-Host "Running $($command.Script) $($command.Switch)..." -ForegroundColor Cyan
-        if ($command.Script -like '*.py') {
-            $python = Get-Command python -ErrorAction SilentlyContinue
-            if (-not $python) {
-                throw "python is required for the $($command.Script) self-test"
-            }
-            & $python.Source $scriptPath $command.Switch
-        } else {
-            $params = @{}
-            $params[$command.Switch.TrimStart('-')] = $true
-            & $scriptPath @params
-        }
-        if ($LASTEXITCODE -ne 0) {
-            $code = $LASTEXITCODE
-            Write-Host "$($command.Script) $($command.Switch) self-test failed with exit code $code" -ForegroundColor Red
-            exit $code
-        }
-    }
-    if ($Plan.RunPSScriptAnalyzer) {
-        $module = Get-Module -ListAvailable -Name PSScriptAnalyzer -ErrorAction SilentlyContinue
-        if (-not $module) {
-            Write-Host 'PSScriptAnalyzer is not installed; skipping the script analyzer check.' -ForegroundColor Yellow
-        } else {
-            Write-Host 'Running PSScriptAnalyzer...' -ForegroundColor Cyan
-            Import-Module PSScriptAnalyzer -ErrorAction Stop
-            $settings = Join-Path $ScriptDir 'PSScriptAnalyzerSettings.psd1'
-            $findings = @(Invoke-ScriptAnalyzer -Path (Join-Path $RepoRoot 'scripts') -Recurse -Severity Error, Warning -Settings $settings)
-            if ($findings.Count -gt 0) {
-                $findings | Format-Table -AutoSize | Out-String | Write-Host
-                Write-Host "PSScriptAnalyzer reported $($findings.Count) finding(s)" -ForegroundColor Red
-                exit 1
-            }
-        }
+    $runnerPath = Join-Path $ScriptDir 'run-script-selftests.ps1'
+    $pwsh = (Get-Process -Id $PID).Path
+    $arguments = @('-NoProfile', '-NonInteractive', '-File', $runnerPath,
+        '-RepoRoot', $RepoRoot, '-Throttle', [string]$Throttle)
+    if ($Sequential) { $arguments += '-Sequential' }
+    if (-not [bool]$Plan.RunPSScriptAnalyzer) { $arguments += '-SkipPSScriptAnalyzer' }
+    & $pwsh @arguments
+    if ($LASTEXITCODE -ne 0) {
+        $code = $LASTEXITCODE
+        Write-Host "script self-tests failed with exit code $code" -ForegroundColor Red
+        exit $code
     }
 }
 
@@ -1194,12 +1162,21 @@ function Invoke-GateSelfTests {
     $requiredSwitches = @(
         '-SelfTestCheckWait', '-SelfTestRebalance', '-SelfTestLaneWorktree',
         '-SelfTestRepair', '-SelfTestTooling', '-SelfTestTriage',
-        '-SelfTestGracefulStop', '-SelfTestProcessReap', '-SelfTestFixtureFreeze'
+        '-SelfTestGracefulStop', '-SelfTestProcessReap', '-SelfTestFixtureFreeze',
+        '-SelfTestSplit'
     )
     if ($null -ne $scriptPlan) {
         $planSwitches = @($scriptPlan.RequiredQueueRunnerSwitches)
+        $planAllSwitches = @($scriptPlan.QueueRunnerSwitches)
         $missingSwitches = @($requiredSwitches | Where-Object { $planSwitches -notcontains $_ })
-        Assert-Gate 'script-plan-queue-switches' ($missingSwitches.Count -eq 0) ("missing runner switches: " + ($missingSwitches -join ', '))
+        $extraSwitches = @($planSwitches | Where-Object { $requiredSwitches -notcontains $_ })
+        $extraAllSwitches = @($planAllSwitches | Where-Object { $requiredSwitches -notcontains $_ })
+        Assert-Gate 'script-plan-queue-switches' (
+            $planSwitches.Count -eq $requiredSwitches.Count -and
+            $planAllSwitches.Count -eq $requiredSwitches.Count -and
+            $missingSwitches.Count -eq 0 -and $extraSwitches.Count -eq 0 -and
+            $extraAllSwitches.Count -eq 0
+        ) ("missing runner switches: " + ($missingSwitches -join ', ') + "; extra: " + ($extraSwitches -join ', ') + "; all=$($planAllSwitches.Count) required=$($planSwitches.Count)")
         $expectedCommands = @(
             @{ Script = 'scripts/test.ps1'; Switch = '-SelfTestJobTimeout' },
             @{ Script = 'scripts/run-test-binaries.ps1'; Switch = '-SelfTest' },
@@ -1230,7 +1207,8 @@ function Invoke-GateSelfTests {
             @{ Script = 'scripts/check-doc-consistency.ps1'; Switch = '-SelfTest' },
             @{ Script = 'scripts/check-adr-status.ps1'; Switch = '-SelfTest' },
             @{ Script = 'tools/backlog-dashboard/backlog_scan.py'; Switch = '--self-test' },
-            @{ Script = 'tools/backlog-dashboard/server.py'; Switch = '--self-test' }
+            @{ Script = 'tools/backlog-dashboard/server.py'; Switch = '--self-test' },
+            @{ Script = 'scripts/run-script-selftests.ps1'; Switch = '-SelfTest' }
         )
         $planCommands = @($scriptPlan.Commands)
         $missingCommands = @($expectedCommands | Where-Object {
@@ -1240,8 +1218,27 @@ function Invoke-GateSelfTests {
                     }))
             })
         Assert-Gate 'script-plan-commands' ($missingCommands.Count -eq 0) ("missing commands: " + (($missingCommands | ForEach-Object { "$($_.Script) $($_.Switch)" }) -join ', '))
-        Assert-Gate 'script-plan-command-count' ($planCommands.Count -eq 30) ("expected 30 script self-test commands; got $($planCommands.Count)")
+        Assert-Gate 'script-plan-command-count' ($planCommands.Count -eq 31) ("expected 31 script self-test commands; got $($planCommands.Count)")
         Assert-Gate 'script-plan-psscriptanalyzer' ([bool]$scriptPlan.RunPSScriptAnalyzer) 'the script self-test plan must run PSScriptAnalyzer'
+        $runnerPlan = Get-SelfTestRunnerPlan -RepoRoot $RepoRoot
+        $runnerSwitchList = @($runnerPlan.QueueRunnerSwitches)
+        $runnerRequiredSwitchList = @($runnerPlan.RequiredQueueRunnerSwitches)
+        $expectedCommandList = @($expectedCommands | ForEach-Object { "$($_.Script)|$($_.Switch)" })
+        $runnerCommandList = @($runnerPlan.Commands | ForEach-Object { "$([string]$_.Script)|$([string]$_.Switch)" })
+        $runnerMissingCommands = @($expectedCommandList | Where-Object { $runnerCommandList -notcontains $_ })
+        $runnerExtraCommands = @($runnerCommandList | Where-Object { $expectedCommandList -notcontains $_ })
+        $runnerMissingSwitches = @($requiredSwitches | Where-Object { $runnerSwitchList -notcontains $_ })
+        $runnerExtraSwitches = @($runnerSwitchList | Where-Object { $requiredSwitches -notcontains $_ })
+        $runnerRequiredMissing = @($requiredSwitches | Where-Object { $runnerRequiredSwitchList -notcontains $_ })
+        Assert-Gate 'script-plan-runner-parity' (
+            $runnerSwitchList.Count -eq $requiredSwitches.Count -and
+            $runnerRequiredSwitchList.Count -eq $requiredSwitches.Count -and
+            $runnerMissingSwitches.Count -eq 0 -and $runnerExtraSwitches.Count -eq 0 -and
+            $runnerRequiredMissing.Count -eq 0 -and
+            $runnerCommandList.Count -eq $expectedCommandList.Count -and
+            $runnerMissingCommands.Count -eq 0 -and $runnerExtraCommands.Count -eq 0 -and
+            [bool]$runnerPlan.RunPSScriptAnalyzer
+        ) "runner switches=$($runnerSwitchList -join ','); missing switches=$($runnerMissingSwitches -join ','); extra switches=$($runnerExtraSwitches -join ','); runner commands=$($runnerCommandList.Count), expected=$($expectedCommandList.Count); missing commands=$($runnerMissingCommands -join ','); extra commands=$($runnerExtraCommands -join ',')"
     }
     $badRunner = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-bad-runner-' + [guid]::NewGuid().ToString('N') + '.ps1')
     try {
@@ -1385,9 +1382,17 @@ function Invoke-GateSelfTests {
         $ciAbiBlock.Contains('.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup')
     Assert-Gate 'ci-abi-uses-test-runner' ($abiReleaseExportOk -and $abiRunnerOk) ("release export table=$abiReleaseExportOk; runner=$abiRunnerOk (runner index=$abiRunnerIndex, dm index=$abiDmIndex)")
 
-    $ciSelfRunnerOk = $ciScriptsSelfBlock.Contains('.\scripts\run-test-binaries.ps1') -and
-        ($ciScriptsSelfBlock -match "run-test-binaries\.ps1'\s*,\s*'SelfTest'")
-    Assert-Gate 'ci-selftest-runs-test-runner' $ciSelfRunnerOk 'scripts_selftest must run .\scripts\run-test-binaries.ps1 with SelfTest'
+    $ciRunnerPlan = Get-SelfTestRunnerPlan -RepoRoot $RepoRoot
+    $ciRunnerCommands = @($ciRunnerPlan.Commands)
+    function Test-CiRunnerCommand([string]$Script, [string]$Switch) {
+        return [bool](@($ciRunnerCommands | Where-Object {
+                    ([string]$_.Script -replace '\\', '/') -eq $Script -and [string]$_.Switch -eq $Switch
+                }))
+    }
+    $ciSelfRunnerOk = $ciScriptsSelfBlock.Contains('.\scripts\run-script-selftests.ps1') -and
+        ($ciScriptsSelfBlock -match '-ScriptsOnly') -and
+        (Test-CiRunnerCommand 'scripts/run-test-binaries.ps1' '-SelfTest')
+    Assert-Gate 'ci-selftest-runs-test-runner' $ciSelfRunnerOk 'scripts_selftest must invoke scripts/run-script-selftests.ps1 -ScriptsOnly, whose plan runs scripts/run-test-binaries.ps1 -SelfTest'
 
     $testRunnerPath = Join-Path $RepoRoot 'scripts\run-test-binaries.ps1'
     $testRunnerText = ''
@@ -1445,15 +1450,18 @@ function Invoke-GateSelfTests {
     $scriptsSelfSplitOk = ($ciScriptsSelfBlock -notmatch 'queue-runner\.ps1') -and
         ($ciScriptsSelfBlock -notmatch '-SelfTestCheckWait') -and
         $ciScriptsSelfBlock.Contains('Run script self-tests') -and
-        $ciScriptsSelfBlock.Contains('PSScriptAnalyzer') -and
-        $ciScriptsSelfBlock.Contains('check-secrets.ps1') -and
-        $ciScriptsSelfBlock.Contains('backlog-dashboard/backlog_scan.py --self-test') -and
-        $ciScriptsSelfBlock.Contains('backlog-dashboard/server.py --self-test') -and
-        ($ciScriptsSelfBlock -match '(?m)^    name:\s*Script self-tests\s*$')
+        $ciScriptsSelfBlock.Contains('Install PSScriptAnalyzer') -and
+        $ciScriptsSelfBlock.Contains('.\scripts\run-script-selftests.ps1') -and
+        ($ciScriptsSelfBlock -match '-ScriptsOnly') -and
+        ($ciScriptsSelfBlock -match '(?m)^    name:\s*Script self-tests\s*$') -and
+        ($ciScriptsSelfBlock -match '(?m)^    needs:\s*changes\s*$') -and
+        ($ciScriptsSelfBlock -match "needs\.changes\.outputs\.scripts == 'true'") -and
+        ($ciScriptsSelfBlock -match "needs\.changes\.result != 'success'") -and
+        ($ciScriptsSelfBlock -match '(?m)^    timeout-minutes:\s*20\s*$')
     $queueSelfOk = (-not [string]::IsNullOrEmpty($ciQueueSelfBlock)) -and
-        $ciQueueSelfBlock.Contains('queue-runner.ps1') -and
-        $ciQueueSelfBlock.Contains('-SelfTestCheckWait') -and
-        $ciQueueSelfBlock.Contains('-SelfTestFixtureFreeze') -and
+        $ciQueueSelfBlock.Contains('.\scripts\run-script-selftests.ps1') -and
+        ($ciQueueSelfBlock -match '-QueueRunnerOnly') -and
+        (@($ciRunnerPlan.QueueRunnerSwitches).Count -ge 10) -and
         ($ciQueueSelfBlock -match '(?m)^    needs:\s*changes\s*$') -and
         ($ciQueueSelfBlock -match "needs\.changes\.outputs\.scripts == 'true'") -and
         ($ciQueueSelfBlock -match "needs\.changes\.result != 'success'") -and
@@ -1464,12 +1472,12 @@ function Invoke-GateSelfTests {
     $ciDocsBlock = [string](Get-CiYamlJobBlock $ciText 'docs_checks')
     Assert-Gate 'ci-docs-checks-run-doc-consistency' ($ciDocsBlock.Contains('.\scripts\check-doc-consistency.ps1')) 'docs_checks must run .\scripts\check-doc-consistency.ps1'
     Assert-Gate 'ci-docs-checks-run-adr-status' ($ciDocsBlock.Contains('.\scripts\check-adr-status.ps1')) 'docs_checks must run .\scripts\check-adr-status.ps1'
-    $ciSelfDocConsistencyOk = $ciScriptsSelfBlock.Contains('.\scripts\check-doc-consistency.ps1') -and
-        ($ciScriptsSelfBlock -match "check-doc-consistency\.ps1'\s*,\s*'SelfTest'")
-    $ciSelfAdrStatusOk = $ciScriptsSelfBlock.Contains('.\scripts\check-adr-status.ps1') -and
-        ($ciScriptsSelfBlock -match "check-adr-status\.ps1'\s*,\s*'SelfTest'")
-    Assert-Gate 'ci-selftest-runs-doc-consistency' $ciSelfDocConsistencyOk 'scripts_selftest must run .\scripts\check-doc-consistency.ps1 with SelfTest'
-    Assert-Gate 'ci-selftest-runs-adr-status' $ciSelfAdrStatusOk 'scripts_selftest must run .\scripts\check-adr-status.ps1 with SelfTest'
+    $ciSelfDocConsistencyOk = $ciScriptsSelfBlock.Contains('.\scripts\run-script-selftests.ps1') -and
+        (Test-CiRunnerCommand 'scripts/check-doc-consistency.ps1' '-SelfTest')
+    $ciSelfAdrStatusOk = $ciScriptsSelfBlock.Contains('.\scripts\run-script-selftests.ps1') -and
+        (Test-CiRunnerCommand 'scripts/check-adr-status.ps1' '-SelfTest')
+    Assert-Gate 'ci-selftest-runs-doc-consistency' $ciSelfDocConsistencyOk 'scripts_selftest must invoke the runner, whose plan runs scripts/check-doc-consistency.ps1 -SelfTest'
+    Assert-Gate 'ci-selftest-runs-adr-status' $ciSelfAdrStatusOk 'scripts_selftest must invoke the runner, whose plan runs scripts/check-adr-status.ps1 -SelfTest'
 
     $docsConsistencyScript = Join-Path $RepoRoot 'scripts\check-doc-consistency.ps1'
     $adrStatusScript = Join-Path $RepoRoot 'scripts\check-adr-status.ps1'
@@ -1911,7 +1919,7 @@ try {
         $docsFailure = Wait-DocsChecks -States $docsStates
         if ($docsFailure) { throw $docsFailure }
         if ($null -ne $scriptPlan) {
-            Invoke-ScriptSelfTests -Plan $scriptPlan -RepoRoot $RepoRoot -ScriptDir $PSScriptRoot
+            Invoke-ScriptSelfTests -Plan $scriptPlan -RepoRoot $RepoRoot -ScriptDir $PSScriptRoot -Throttle $Throttle -Sequential:$Sequential
         }
         $cacheOutcome = Update-DocsOnlyGateCache -Reuse $reuse -Cache $cache -RepoRoot $RepoRoot -Commit $headCommit -Tree $workTree -Sequential ([bool]$Sequential)
         if ($cacheOutcome -eq 'no-tree') {
@@ -1990,7 +1998,7 @@ try {
     }
 
     if ($null -ne $scriptPlan) {
-        Invoke-ScriptSelfTests -Plan $scriptPlan -RepoRoot $RepoRoot -ScriptDir $PSScriptRoot
+        Invoke-ScriptSelfTests -Plan $scriptPlan -RepoRoot $RepoRoot -ScriptDir $PSScriptRoot -Throttle $Throttle -Sequential:$Sequential
     }
 
     $afterTree = Get-WorkingTreeId $RepoRoot

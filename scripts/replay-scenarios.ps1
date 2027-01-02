@@ -188,7 +188,7 @@ function Invoke-ReplayScenarioSelfTest {
                 }
                 $childPid = [int]((Get-Content -LiteralPath $pidFile -Raw).Trim())
                 $timer = [System.Diagnostics.Stopwatch]::StartNew()
-                $result = Complete-Scenario -Run $run -TimeoutSeconds 2
+                $result = Complete-Scenario -Run $run -TimeoutSeconds 1
                 $timer.Stop()
                 if ($result.ExitCode -ne 124) {
                     throw "expected exit 124, got $($result.ExitCode)"
@@ -196,7 +196,7 @@ function Invoke-ReplayScenarioSelfTest {
                 if (Test-ProcessAlive $childPid) {
                     throw "child $childPid is still alive after the timeout"
                 }
-                $expected = "# client-simulator scenario 'selftest-timeout' exit 124 (timeout after 2s)"
+                $expected = "# client-simulator scenario 'selftest-timeout' exit 124 (timeout after 1s)"
                 $text = if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw } else { '' }
                 if (-not $text.Contains($expected)) {
                     throw "the log does not name the scenario and the timeout: '$text'"
@@ -264,7 +264,7 @@ function Invoke-ReplayScenarioSelfTest {
                 $childPid = [int]((Get-Content -LiteralPath $childPidFile -Raw).Trim())
                 $grandPid = [int]((Get-Content -LiteralPath $grandPidFile -Raw).Trim())
                 $timer = [System.Diagnostics.Stopwatch]::StartNew()
-                $result = Complete-Scenario -Run $run -TimeoutSeconds 2
+                $result = Complete-Scenario -Run $run -TimeoutSeconds 1
                 $timer.Stop()
                 if ($result.ExitCode -ne 124) {
                     throw "expected exit 124, got $($result.ExitCode)"
