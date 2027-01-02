@@ -21,12 +21,8 @@ gate and CI.
 | Wire protocol | [wire/agreed-findings.md](./wire/agreed-findings.md) | `WIR` |
 | Workflow | [workflow/agreed-findings.md](./workflow/agreed-findings.md) | `WFL` |
 
-A finding ID is `<CODE><NNN>` (three-digit zero-padded; `DP` and `CI` are
-two-letter codes). A tracking item for a finding shares the number and adds a
-slug: `ARC026-ansi-truncation-reencode`; see
-[`docs/tracking/README.md`](../tracking/README.md). The old prefixes were
-renamed in 2027-01 (`CI` and `DP` are unchanged); see
-[`docs/tracking/id-migration-2027-01.md`](../tracking/id-migration-2027-01.md).
+A finding ID is `<CODE><NNN>`; a tracking item shares the number and adds a
+slug. ID rules are in [`docs/tracking/README.md`](../tracking/README.md).
 
 Generated audit snapshots (`*-map.md`, `*-review.md`, `code-map.md`,
 `design-review.md`, `doc-map.md`, `doc-review.md`) stay in their domain

@@ -30,15 +30,10 @@ configuration, and end-user documentation.
 - [developer/strategic-direction.md](./developer/strategic-direction.md) — next bets and data-source gap analysis.
 - [developer/agent-briefs.md](./developer/agent-briefs.md) — agent spawn briefs.
 - [developer/definition-of-done.md](./developer/definition-of-done.md) — per-entrypoint checklist.
-- [archive/phases.md](./archive/phases.md) — phase history and delivery labels.
-- [adr/0045-development-decisions.md](./adr/0045-development-decisions.md) — development decisions D1–D21.
-- [adr/README.md](./adr/README.md) — architecture decisions (historical).
-- [tracking/README.md](./tracking/README.md) — tracking item store.
-- [test-specs/README.md](./test-specs/README.md) — frozen test specs.
 
 ## Folders
 
-- [adr/](./adr/) — architecture decision records.
+- [adr/README.md](./adr/README.md) — architecture decision records: index, status, implementation state.
 - [audits/README.md](./audits/README.md) — cumulative audit ledgers.
 - [assets/](./assets/) — diagram assets.
 - [archive/](./archive/) — archived historical docs and plans; the canonical tracking store is `tracking/`.

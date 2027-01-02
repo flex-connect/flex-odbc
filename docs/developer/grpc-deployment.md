@@ -610,7 +610,9 @@ default. The Rust sample is shown here:
 ```text
 rust-sidecar --tls-cert <PEM> --tls-key <PEM>
     [--bind <ADDR>] [--client-ca <PEM>] [--token-file <PATH>]
-    [--idle-timeout-ms <N>]
+    [--idle-timeout-ms <N>] [--principal <NAME>]
+rust-sidecar --launch-material-stdin [--bind <ADDR>]
+    [--idle-timeout-ms <N>] [--principal <NAME>]
 ```
 
 The C# (`CSharpSidecar.dll ...`) and Java (`java-sidecar.jar ...`) samples take
@@ -618,6 +620,8 @@ the same flags; see their READMEs for the language-specific build commands.
 
 - `--bind` defaults to `127.0.0.1:8443`; `127.0.0.1:0` asks the OS for an
   ephemeral port and prints the bound address on stderr.
+- `--principal <NAME>` sets `ServerConfig.principal` (default `sidecar`), the
+  client population passed to the server-side authorization policy.
 - `--tls-cert`/`--tls-key` are required, unless `--launch-material-stdin`
   supplies the certificate and key. At least one of `--client-ca`
   (mutual TLS) or `--token-file` (bearer token) is required; there is no

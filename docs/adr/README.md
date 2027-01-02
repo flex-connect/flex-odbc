@@ -6,21 +6,9 @@ Each ADR is `NNNN-<slug>.md`; numbers are never reused. The process rule is
 
 ## Conventions
 
-- **Status** is owner-set: `Proposed` until the owner approves it, then
-  `Accepted`. A changed decision is a new ADR that supersedes the old one.
-- **Implementation** records the code state, not the decision state.
-- **Grill notes** live in [`grill-notes/`](./grill-notes/); a group file
-  `NNNN-MMMM-grill-notes.md` covers a range of ADRs.
-- **Companion notes** live in [`notes/`](./notes/); non-decision material
-  (implementation status, staged slices, effect lists, follow-ups, migration,
-  roadmap amendment, tests and documentation) is extracted there, and the ADR
-  keeps a pointer heading. The ADR is the decision record.
-- Decisions D1–D21 are in [ADR 0045](./0045-development-decisions.md).
-- Checks: `scripts/check-adr-grill.ps1 -BaselineRef origin/main` and
-  `scripts/check-adr-status.ps1`.
-- 17 ADRs are `Proposed` with `Implementation: implemented` (0023, 0024, 0025,
-  0026, 0027, 0028, 0030, 0031, 0032, 0033, 0034, 0036, 0037, 0039, 0040, 0043,
-  0044); owner approval is the only missing piece.
+Decisions D1–D21 are in [ADR 0045](./0045-development-decisions.md).
+`Implementation` records the code state, not the decision state, and
+`scripts/check-adr-status.ps1` validates the header lines.
 
 ## Index
 
