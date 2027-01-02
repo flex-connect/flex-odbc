@@ -1499,11 +1499,11 @@ function Invoke-GateSelfTests {
             $cargoCacheLegacyOk -and
             $cargoCacheText.Contains('~/.cargo/registry') -and
             $cargoCacheText.Contains('~/.cargo/git') -and
-            ($cargoCacheText -match 'key:\s*["'']?\$\{\{\s*runner\.os\s*\}\}-cargo-deps-\$\{\{\s*hashFiles\(["'']\*\*/Cargo\.lock["'']\)\s*\}\}["'']?') -and
+            ($cargoCacheText -match 'key:\s*["'']?\$\{\{\s*runner\.os\s*\}\}-cargo-deps-\$\{\{\s*hashFiles\(["'']\*\*/Cargo\.lock["''],\s*["'']\*\*/Cargo\.toml["''],\s*["'']rust-toolchain\.toml["'']\)\s*\}\}["'']?') -and
             ($cargoCacheText -match 'restore-keys:\s*(?:\|\s*\r?\n\s*)?\$\{\{\s*runner\.os\s*\}\}-cargo-deps-') -and
-            ($cargoCacheText -match 'key:\s*["'']?\$\{\{\s*runner\.os\s*\}\}-cargo-debug-\$\{\{\s*hashFiles\(["'']\*\*/Cargo\.lock["'']\)\s*\}\}["'']?') -and
+            ($cargoCacheText -match 'key:\s*["'']?\$\{\{\s*runner\.os\s*\}\}-cargo-debug-\$\{\{\s*hashFiles\(["'']\*\*/Cargo\.lock["''],\s*["'']\*\*/Cargo\.toml["''],\s*["'']rust-toolchain\.toml["'']\)\s*\}\}["'']?') -and
             ($cargoCacheText -match 'restore-keys:\s*(?:\|\s*\r?\n\s*)?\$\{\{\s*runner\.os\s*\}\}-cargo-debug-') -and
-            ($cargoCacheText -match 'key:\s*["'']?\$\{\{\s*runner\.os\s*\}\}-cargo-release-\$\{\{\s*hashFiles\(["'']\*\*/Cargo\.lock["'']\)\s*\}\}["'']?') -and
+            ($cargoCacheText -match 'key:\s*["'']?\$\{\{\s*runner\.os\s*\}\}-cargo-release-\$\{\{\s*hashFiles\(["'']\*\*/Cargo\.lock["''],\s*["'']\*\*/Cargo\.toml["''],\s*["'']rust-toolchain\.toml["'']\)\s*\}\}["'']?') -and
             ($cargoCacheText -match 'restore-keys:\s*(?:\|\s*\r?\n\s*)?\$\{\{\s*runner\.os\s*\}\}-cargo-release-') -and
             $cargoCacheText.Contains('target/debug') -and
             $cargoCacheText.Contains('target/test-dll') -and

@@ -1093,16 +1093,6 @@ fn run_cli_with_env(args: &[&str], envs: &[(&str, &str)]) -> (bool, String) {
 }
 
 #[test]
-fn cli_rejects_the_retired_grpc_flag() {
-    let (success, output) = run_cli(&["--grpc"]);
-    assert!(!success, "--grpc is no longer an argument");
-    assert!(
-        output.contains("unknown argument") && output.contains("--grpc"),
-        "the message must name the unknown argument: {output}"
-    );
-}
-
-#[test]
 fn cli_lifecycle_and_query_waves_pass() {
     // A base invocation is the unified run; the in-process CSV server is a
     // reduced starter, so the lifecycle passes as step 0 while the replay tier

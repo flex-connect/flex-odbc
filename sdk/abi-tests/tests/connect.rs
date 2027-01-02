@@ -2420,12 +2420,18 @@ fn end_tran_through_the_dll() {
             assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
             assert_eq!(exec_customers(stmt), SQL_SUCCESS);
             assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+            let released_before = report_count(&report, "hold released end_tran");
             assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_ERROR);
             assert_eq!(
                 diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
                 *b"HYT01"
             );
-            std::thread::sleep(std::time::Duration::from_millis(2500));
+            wait_for_report_count(
+                &report,
+                "hold released end_tran",
+                released_before + 1,
+                Duration::from_secs(10),
+            );
             assert_eq!(get_dbms_name(dbc), SQL_SUCCESS);
             assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
             assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
@@ -2445,6 +2451,7 @@ fn end_tran_through_the_dll() {
             assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
             let end_before = frames("request end_tran");
+            let released_before = report_count(&report, "hold released end_tran");
             let end_tran_fn = *end_tran;
             let dbc_token = dbc as usize;
             let handle = std::thread::spawn(move || {
@@ -2464,7 +2471,12 @@ fn end_tran_through_the_dll() {
                 diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
                 *b"HY008"
             );
-            std::thread::sleep(std::time::Duration::from_millis(1000));
+            wait_for_report_count(
+                &report,
+                "hold released end_tran",
+                released_before + 1,
+                Duration::from_secs(10),
+            );
             assert_eq!(
                 get_autocommit(dbc),
                 (SQL_SUCCESS, SQL_AUTOCOMMIT_OFF as u32)
@@ -2779,12 +2791,18 @@ fn end_tran_through_the_dll() {
                 ),
                 SQL_SUCCESS
             );
+            let released_before = report_count(&report, "hold released disconnect");
             assert_eq!(disconnect(dbc), SQL_ERROR);
             assert_eq!(
                 diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
                 *b"HYT01"
             );
-            std::thread::sleep(std::time::Duration::from_millis(2500));
+            wait_for_report_count(
+                &report,
+                "hold released disconnect",
+                released_before + 1,
+                Duration::from_secs(10),
+            );
             assert_eq!(
                 set_connect_attr(dbc, SQL_ATTR_CONNECTION_TIMEOUT, 10usize as *mut c_void, 0),
                 SQL_SUCCESS

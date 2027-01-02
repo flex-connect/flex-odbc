@@ -20,7 +20,7 @@ use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Bound on a child's startup, generous enough for a JVM or .NET runtime.
@@ -210,7 +210,13 @@ fn decode_line(line: &[u8]) -> String {
     }
 }
 
-/// Freshly minted material for one fixture.
+/// Cached self-signed certificate and key, minted once per test process. The
+/// RCGen key generation dominates fixture startup and every child trusts the
+/// same freshly written files, so reuse the PKI and mint only the token per
+/// fixture.
+static IDENTITY: OnceLock<(String, String)> = OnceLock::new();
+
+/// Material for one fixture: the shared certificate/key plus a unique token.
 pub(crate) struct Material {
     pub(crate) cert_pem: String,
     pub(crate) key_pem: String,
@@ -219,15 +225,19 @@ pub(crate) struct Material {
 
 impl Material {
     pub(crate) fn generate() -> Self {
-        let rcgen::CertifiedKey { cert, signing_key } = rcgen::generate_simple_self_signed(vec![
-            "localhost".to_owned(),
-            "127.0.0.1".to_owned(),
-        ])
-        .expect("mint the test certificate");
+        let (cert_pem, key_pem) = IDENTITY.get_or_init(|| {
+            let rcgen::CertifiedKey { cert, signing_key } =
+                rcgen::generate_simple_self_signed(vec![
+                    "localhost".to_owned(),
+                    "127.0.0.1".to_owned(),
+                ])
+                .expect("mint the test certificate");
+            (cert.pem(), signing_key.serialize_pem())
+        });
         let unique = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
         Self {
-            cert_pem: cert.pem(),
-            key_pem: signing_key.serialize_pem(),
+            cert_pem: cert_pem.clone(),
+            key_pem: key_pem.clone(),
             token: format!("grpc-fixture-{}-{unique}", std::process::id()),
         }
     }

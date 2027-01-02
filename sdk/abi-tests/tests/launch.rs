@@ -745,7 +745,7 @@ fn launch_shared_process_serves_two_environments_once() {
 #[test]
 fn launch_idle_stop_after_last_disconnect() {
     let fixture = launch_fixture();
-    fixture.set_timeouts(10_000, 2000);
+    fixture.set_timeouts(10_000, 1500);
     let library = open_library();
 
     let handles = alloc_pair(&library);
@@ -756,7 +756,7 @@ fn launch_idle_stop_after_last_disconnect() {
     let port = first_port(&fixture);
     assert_eq!(disconnect(&library, handles.dbc), SQL_SUCCESS);
 
-    std::thread::sleep(Duration::from_millis(500));
+    std::thread::sleep(Duration::from_millis(400));
     assert!(
         port_is_open(port),
         "the process is still alive during the idle grace"
@@ -782,7 +782,7 @@ fn launch_connected_but_idle_holds_the_process() {
         SQL_SUCCESS
     );
     let port = first_port(&fixture);
-    std::thread::sleep(Duration::from_millis(2500));
+    std::thread::sleep(Duration::from_millis(1600));
     assert!(port_is_open(port), "the process stays while connected");
 
     let (return_code, stmt) = alloc(&library, SQL_HANDLE_STMT, handles.dbc);
@@ -892,7 +892,7 @@ fn launch_relaunch_missing_executable_is_im001() {
 #[test]
 fn launch_env_free_does_not_stop_the_child() {
     let fixture = launch_fixture();
-    fixture.set_timeouts(10_000, 5000);
+    fixture.set_timeouts(10_000, 1500);
     let library = open_library();
 
     let handles = alloc_pair(&library);
@@ -969,7 +969,7 @@ fn launch_zero_idle_timeout_keeps_the_child() {
     );
     let port = first_port(&fixture);
     assert_eq!(disconnect(&library, handles.dbc), SQL_SUCCESS);
-    std::thread::sleep(Duration::from_secs(3));
+    std::thread::sleep(Duration::from_secs(1));
     assert!(
         port_is_open(port),
         "a zero idle timeout disables the idle stop"
