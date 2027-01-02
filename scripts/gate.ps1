@@ -1397,17 +1397,22 @@ function Invoke-GateSelfTests {
     # serially at throttle 1. The runner keeps no maintained target lists, and
     # every job gets its own FLEX_ODBC_OAUTH_CACHE_ROOT.
     $runnerForbidden = @(
-        'SerialTailTargets', 'SlowFirstTargets', 'AuthCacheRootTargets',
+        'SerialTail', 'SlowFirst', 'AuthCacheRootTargets',
         'Select-SerialTailBinaries', 'Assert-AuthCacheRootTargets',
-        'Get-OrderedParallelBinaries', '-SerialTail'
+        'Get-OrderedParallelBinaries'
     )
-    $runnerAbsentOk = (@($runnerForbidden | Where-Object { $testRunnerText.Contains($_) }).Count -eq 0)
+    $runnerAbsentOk = (@($runnerForbidden | Where-Object {
+                $testRunnerText.IndexOf($_, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+            }).Count -eq 0)
+    $retryHelperMatch = [regex]::Match($testRunnerText, '(?s)function\s+Invoke-BinaryWaveWithRetry\b.*?(?=\r?\nfunction\s)')
+    $retryHelperText = if ($retryHelperMatch.Success) { $retryHelperMatch.Value } else { '' }
     $runnerWiringOk = ($testRunnerText -match '\[int\]\$Throttle\s*=\s*3') -and
         ($testRunnerText -match '\[switch\]\$SelfTest') -and
         ($testRunnerText -match 'function Assert-NoDocTests') -and
-        $testRunnerText.Contains("environment['FLEX_ODBC_OAUTH_CACHE_ROOT'] = `$cacheRoot") -and
-        $testRunnerText.Contains('PASS (serial retry)') -and
-        ($testRunnerText -match 'Invoke-BinaryWave -Jobs \$retryJobs -Throttle 1') -and
+        ($testRunnerText -match '(?m)\$\w+\[[''"]FLEX_ODBC_OAUTH_CACHE_ROOT[''"]\]\s*=\s*\$\w+') -and
+        ($testRunnerText -match 'PASS \(serial retry\)') -and
+        ($retryHelperText -match 'Invoke-BinaryWave\b') -and
+        ($retryHelperText -match '-Throttle\s+1\b') -and
         ($testScriptText -match '\[int\]\$Throttle\s*=\s*3') -and
         $testScriptText.Contains('run-test-binaries.ps1') -and
         $testScriptText.Contains('PackageTimeoutSeconds') -and

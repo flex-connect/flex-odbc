@@ -378,14 +378,19 @@ mod tests {
 
     struct Root {
         dir: tempfile::TempDir,
+        prior_cache_root: Option<std::ffi::OsString>,
     }
 
     impl Root {
         fn new() -> Self {
             let dir = tempfile::tempdir().expect("cache root");
+            let prior_cache_root = std::env::var_os(CACHE_ROOT_ENV);
             // SAFETY: the crate's tests run with `--test-threads=1`.
             unsafe { std::env::set_var(CACHE_ROOT_ENV, dir.path()) };
-            Self { dir }
+            Self {
+                dir,
+                prior_cache_root,
+            }
         }
 
         fn path(&self) -> &Path {
@@ -405,7 +410,12 @@ mod tests {
     impl Drop for Root {
         fn drop(&mut self) {
             // SAFETY: as in `Root::new`.
-            unsafe { std::env::remove_var(CACHE_ROOT_ENV) };
+            unsafe {
+                match self.prior_cache_root.take() {
+                    Some(value) => std::env::set_var(CACHE_ROOT_ENV, value),
+                    None => std::env::remove_var(CACHE_ROOT_ENV),
+                }
+            }
         }
     }
 
@@ -571,16 +581,22 @@ mod tests {
         let directory = tempfile::tempdir().expect("directory");
         let file = directory.path().join("not-a-directory");
         std::fs::write(&file, b"a regular file").expect("write file");
-        // SAFETY: the crate's tests run with `--test-threads=1`.
-        unsafe { std::env::set_var(CACHE_ROOT_ENV, &file) };
-        struct Restore;
+        let prior_cache_root = std::env::var_os(CACHE_ROOT_ENV);
+        struct Restore(Option<std::ffi::OsString>);
         impl Drop for Restore {
             fn drop(&mut self) {
                 // SAFETY: as above.
-                unsafe { std::env::remove_var(CACHE_ROOT_ENV) };
+                unsafe {
+                    match self.0.take() {
+                        Some(value) => std::env::set_var(CACHE_ROOT_ENV, value),
+                        None => std::env::remove_var(CACHE_ROOT_ENV),
+                    }
+                }
             }
         }
-        let _restore = Restore;
+        let _restore = Restore(prior_cache_root);
+        // SAFETY: the crate's tests run with `--test-threads=1`.
+        unsafe { std::env::set_var(CACHE_ROOT_ENV, &file) };
 
         let cache = TokenCache::with_store(Arc::new(DpapiTokenStore::new()));
         let key = key(Flow::AuthorizationCode);

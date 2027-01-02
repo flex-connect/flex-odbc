@@ -436,11 +436,15 @@ function Get-BinaryJobEnvironment {
     if ([string]::IsNullOrWhiteSpace($OAuthCacheRoot)) {
         throw 'New-BinaryJob requires a non-empty -OAuthCacheRoot.'
     }
-    if (-not [System.IO.Path]::IsPathRooted($OAuthCacheRoot)) {
+    if (-not [System.IO.Path]::IsPathFullyQualified($OAuthCacheRoot)) {
         throw "OAuthCacheRoot '$OAuthCacheRoot' must be an absolute path."
     }
     if ([string]::IsNullOrWhiteSpace($LogBase)) {
         throw 'New-BinaryJob requires a non-empty LogBase for its OAuth cache root.'
+    }
+    if ($LogBase -eq '.' -or $LogBase.Contains('..') -or
+        $LogBase.IndexOfAny([System.IO.Path]::GetInvalidFileNameChars()) -ge 0) {
+        throw "LogBase '$LogBase' must be a single path segment without path separators or '..'."
     }
     $cacheRoot = Join-Path ([System.IO.Path]::GetFullPath($OAuthCacheRoot)) $LogBase
     New-Item -ItemType Directory -Force -Path $cacheRoot | Out-Null
@@ -475,6 +479,35 @@ function New-BinaryJob {
         Env              = $environment
         LogBase          = $base
     }
+}
+
+function New-RetryBinaryJob {
+    # Build a fresh retry job for a failed binary: same binary and env, a
+    # unique LogBase ending in '--retry', and a fresh OAuth cache root.
+    param(
+        [Parameter(Mandatory)]$Failure,
+        [Parameter(Mandatory)]$OriginalJob,
+        [Parameter(Mandatory)][hashtable]$Context
+    )
+    $failureName = [string]$Failure.Name
+    $binary = $Context.BinariesByName[$failureName]
+    if ($null -eq $binary) {
+        throw "retry binary '$failureName' was not found among the discovered test binaries"
+    }
+    $common = $Context.Common
+    $base = "$($OriginalJob.LogBase)--retry"
+    $used = $Context.UsedLogBases
+    if ($null -ne $used) {
+        $candidate = $base
+        $suffix = 1
+        while ($used.Contains($candidate)) {
+            $candidate = "$base-$suffix"
+            $suffix++
+        }
+        [void]$used.Add($candidate)
+        $base = $candidate
+    }
+    return New-BinaryJob -Binary $binary @common -LogBase $base
 }
 
 function Stop-ProcessTreeFromFile {
@@ -670,13 +703,17 @@ function Invoke-BinaryWaveWithRetry {
 
     $retryByName = @{}
     if ($failedByName.Count -gt 0) {
+        # Retry in deterministic name order, not first-wave completion order.
+        $failedNames = [string[]]@($failedByName.Keys)
+        [System.Array]::Sort($failedNames, [System.StringComparer]::Ordinal)
         $retryJobs = @()
-        foreach ($result in $waveResults) {
-            if (-not $failedByName.ContainsKey([string]$result.Name)) { continue }
-            $originalJob = $jobByName[[string]$result.Name]
+        foreach ($failedName in $failedNames) {
+            $result = $failedByName[$failedName]
+            $originalJob = $jobByName[$failedName]
             $retryJobs += (& $NewRetryJob $result $originalJob $RetryContext)
         }
         if ($retryJobs.Count -gt 0) {
+            # The retry wave stays quiet; the merge below labels each attempt.
             $retryResults = @(Invoke-BinaryWave -Jobs $retryJobs -Throttle 1 -LogRoot $LogRoot `
                     -HelperPath $HelperPath -StrippedNames $StrippedNames `
                     -BackstopGraceSeconds $BackstopGraceSeconds -Quiet)
@@ -742,6 +779,9 @@ function Invoke-TestBins {
         [string]$LogRoot,
         [string]$RepoRoot
     )
+    if (@($Package).Count -eq 0) {
+        throw '-Package requires at least one workspace package.'
+    }
     $workspacePackages = @(Get-WorkspacePackages -RepoRoot $RepoRoot)
     $byName = @{}
     $manifestPackageMap = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -750,9 +790,6 @@ function Invoke-TestBins {
         $byName[$workspacePackage.Name] = $workspacePackage
         $manifestPackageMap[$workspacePackage.ManifestPath] = $workspacePackage.Name
         $allRoots += $workspacePackage.Root
-    }
-    if (@($Package).Count -eq 0) {
-        throw '-Package requires at least one workspace package.'
     }
     $selectedPackages = @()
     $selectedNames = @()
@@ -798,13 +835,17 @@ function Invoke-TestBins {
             $jobs += New-BinaryJob -Binary $binary @common
             $binariesByName["$($binary.Package)/$($binary.Target)"] = $binary
         }
+        $usedLogBases = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($job in $jobs) { [void]$usedLogBases.Add([string]$job.LogBase) }
         $retryFactory = {
             param($failure, $originalJob, $context)
-            $binary = $context.BinariesByName[$failure.Name]
-            $jobCommon = $context.Common
-            return New-BinaryJob -Binary $binary @jobCommon -LogBase ("$($originalJob.LogBase)--retry")
+            New-RetryBinaryJob -Failure $failure -OriginalJob $originalJob -Context $context
         }
-        $retryContext = @{ Common = $common; BinariesByName = $binariesByName }
+        $retryContext = @{
+            Common         = $common
+            BinariesByName = $binariesByName
+            UsedLogBases   = $usedLogBases
+        }
 
         $results = @(Invoke-BinaryWaveWithRetry -Jobs $jobs -NewRetryJob $retryFactory `
                 -RetryContext $retryContext -Throttle $Throttle -LogRoot $LogRoot `
@@ -876,6 +917,17 @@ function Invoke-RunnerSelfTest {
             $discovered[1].Package -eq 'fake-b' -and
             $discovered[1].Target -eq 'beta'
         ) "expected two unique binaries fake-a/alpha and fake-b/beta; got $(($discovered | ForEach-Object { "$($_.Package)/$($_.Target)" }) -join ', ')"
+
+        $emptyPackageMessage = ''
+        try {
+            $null = Invoke-TestBins -Package @() -Target @() -Env @{} -PackageEnv @{} -Throttle 3 `
+                -PackageTimeoutSeconds 10 -HarnessTimeoutSeconds 10 -LogRoot '' -RepoRoot $tempFull
+        } catch {
+            $emptyPackageMessage = [string]$_.Exception.Message
+        }
+        Assert-RunnerCase 'empty-package-throws' (
+            $emptyPackageMessage.Contains('-Package requires at least one workspace package.')
+        ) "message='$emptyPackageMessage'"
 
         # --- package-root working directory and --test-threads=1 ---
         $jobA = New-BinaryJob -Binary $discovered[0] -OAuthCacheRoot (Join-Path $tempFull 'oauth')
@@ -967,6 +1019,51 @@ $data | ConvertTo-Json | Set-Content -LiteralPath $env:PROBE_OUT
             (Test-Path -LiteralPath $retryCacheJob.Env['FLEX_ODBC_OAUTH_CACHE_ROOT'])
         ) "first=$($firstCacheJob.Env['FLEX_ODBC_OAUTH_CACHE_ROOT']); retry=$($retryCacheJob.Env['FLEX_ODBC_OAUTH_CACHE_ROOT'])"
 
+        $factoryBinaryByName = @{ 'flex-odbc/flex_odbc' = $arbitraryBinaries[0] }
+        $factoryCommon = @{
+            GlobalEnv             = @{ FLEX_ODBC_DLL = 'explicit.dll' }
+            PackageEnv            = @{ 'flex-odbc' = @{ FLEX_ODBC_REAL_TLS = '1' } }
+            PackageTimeoutSeconds = 900
+            HarnessTimeoutSeconds = 1200
+            OAuthCacheRoot        = (Join-Path $tempFull 'retry-factory-oauth')
+        }
+        $factoryOriginal = New-BinaryJob -Binary $arbitraryBinaries[0] @factoryCommon
+        $factoryUsed = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        [void]$factoryUsed.Add([string]$factoryOriginal.LogBase)
+        $factoryContext = @{
+            Common         = $factoryCommon
+            BinariesByName = $factoryBinaryByName
+            UsedLogBases   = $factoryUsed
+        }
+        $factoryFailure = [pscustomobject]@{ Name = 'flex-odbc/flex_odbc' }
+        $factoryRetry = New-RetryBinaryJob -Failure $factoryFailure -OriginalJob $factoryOriginal -Context $factoryContext
+        Assert-RunnerCase 'retry-factory' (
+            $factoryRetry.Name -eq $factoryOriginal.Name -and
+            $factoryRetry.FilePath -eq $arbitraryBinaries[0].Executable -and
+            $factoryRetry.Package -eq $factoryOriginal.Package -and
+            $factoryRetry.Target -eq $factoryOriginal.Target -and
+            $factoryRetry.LogBase -eq ($factoryOriginal.LogBase + '--retry') -and
+            $factoryRetry.Env['FLEX_ODBC_DLL'] -eq 'explicit.dll' -and
+            $factoryRetry.Env['FLEX_ODBC_REAL_TLS'] -eq '1' -and
+            $factoryRetry.Env['FLEX_ODBC_OAUTH_CACHE_ROOT'] -ne $factoryOriginal.Env['FLEX_ODBC_OAUTH_CACHE_ROOT'] -and
+            (Test-Path -LiteralPath $factoryRetry.Env['FLEX_ODBC_OAUTH_CACHE_ROOT'])
+        ) "original=$($factoryOriginal.LogBase)/$($factoryOriginal.Env['FLEX_ODBC_OAUTH_CACHE_ROOT']); retry=$($factoryRetry.LogBase)/$($factoryRetry.Env['FLEX_ODBC_OAUTH_CACHE_ROOT'])"
+
+        $collisionUsed = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        [void]$collisionUsed.Add([string]$factoryOriginal.LogBase)
+        [void]$collisionUsed.Add("$($factoryOriginal.LogBase)--retry")
+        $collisionContext = @{
+            Common         = $factoryCommon
+            BinariesByName = $factoryBinaryByName
+            UsedLogBases   = $collisionUsed
+        }
+        $collisionRetry = New-RetryBinaryJob -Failure $factoryFailure -OriginalJob $factoryOriginal -Context $collisionContext
+        Assert-RunnerCase 'retry-logbase-collision' (
+            $collisionRetry.LogBase -eq ("$($factoryOriginal.LogBase)--retry-1") -and
+            $collisionRetry.Env['FLEX_ODBC_OAUTH_CACHE_ROOT'] -ne $factoryRetry.Env['FLEX_ODBC_OAUTH_CACHE_ROOT'] -and
+            (Test-Path -LiteralPath $collisionRetry.Env['FLEX_ODBC_OAUTH_CACHE_ROOT'])
+        ) "collision retry logbase=$($collisionRetry.LogBase); root=$($collisionRetry.Env['FLEX_ODBC_OAUTH_CACHE_ROOT'])"
+
         $emptyRootThrew = $false
         try {
             $null = New-BinaryJob -Binary $arbitraryBinaries[0] -OAuthCacheRoot ''
@@ -979,8 +1076,29 @@ $data | ConvertTo-Json | Set-Content -LiteralPath $env:PROBE_OUT
         } catch {
             $relativeRootThrew = ([string]$_.Exception.Message).Contains('absolute')
         }
-        Assert-RunnerCase 'oauth-cache-root-required' ($emptyRootThrew -and $relativeRootThrew) `
-            "empty threw=$emptyRootThrew; relative threw=$relativeRootThrew"
+        $driveRelativeRootThrew = $false
+        try {
+            $null = New-BinaryJob -Binary $arbitraryBinaries[0] -OAuthCacheRoot 'C:foo'
+        } catch {
+            $driveRelativeRootThrew = ([string]$_.Exception.Message).Contains('absolute')
+        }
+        Assert-RunnerCase 'oauth-cache-root-required' ($emptyRootThrew -and $relativeRootThrew -and $driveRelativeRootThrew) `
+            "empty threw=$emptyRootThrew; relative threw=$relativeRootThrew; C:foo threw=$driveRelativeRootThrew"
+
+        $badLogBases = @('..\escape', 'sub/dir', 'a..b')
+        $badBaseResults = @()
+        foreach ($badBase in $badLogBases) {
+            $badBaseThrew = $false
+            try {
+                $null = New-BinaryJob -Binary $arbitraryBinaries[0] `
+                    -OAuthCacheRoot (Join-Path $tempFull 'oauth-jobs') -LogBase $badBase
+            } catch {
+                $badBaseThrew = ([string]$_.Exception.Message).Contains('LogBase')
+            }
+            $badBaseResults += "$badBase=$badBaseThrew"
+        }
+        Assert-RunnerCase 'log-base-validation' (@($badBaseResults | Where-Object { $_ -like '*=False' }).Count -eq 0) `
+            "log bases: $($badBaseResults -join '; ')"
 
         $env:FLEX_ODBC_DLL = 'parent-dll.dll'
         $env:FLEX_ODBC_SETUP_DLL = 'parent-setup.dll'
@@ -1055,6 +1173,14 @@ $data | ConvertTo-Json | Set-Content -LiteralPath $env:PROBE_OUT
                         ForEach-Object { $_.ToString() }) -join "`n")
             return [pscustomobject]@{ Results = $results; Text = $text; Retried = @($context.Retried) }
         }
+
+        $emptyRetryContext = @{ Retried = [System.Collections.ArrayList]::new() }
+        $emptyWaveResults = @(Invoke-BinaryWaveWithRetry -Jobs @() -NewRetryJob $retryFactory `
+                -RetryContext $emptyRetryContext -Throttle 3 -LogRoot (Join-Path $tempFull 'empty-logs') `
+                -HelperPath $HarnessInvocation -StrippedNames $script:StrippedEnvironmentNames -Quiet)
+        Assert-RunnerCase 'empty-job-list' (
+            $emptyWaveResults.Count -eq 0 -and $emptyRetryContext.Retried.Count -eq 0
+        ) "results=$($emptyWaveResults.Count); retried=$($emptyRetryContext.Retried.Count)"
 
         $retryPassScript = Join-Path $tempFull 'retry-pass.ps1'
         Set-Content -LiteralPath $retryPassScript -Value @'
@@ -1162,15 +1288,11 @@ exit 0
         }
         $serialRun = Invoke-RunnerRetryCase -Jobs $serialJobs -LogRoot (Join-Path $tempFull 'serial-logs')
         $events = @(if (Test-Path -LiteralPath $serialEvents) { Get-Content -LiteralPath $serialEvents })
-        $serialOk = $false
-        if ($events.Count -eq 4) {
-            $enter0 = [regex]::Match([string]$events[0], '^enter (.+)$')
-            $enter2 = [regex]::Match([string]$events[2], '^enter (.+)$')
-            $serialOk = $enter0.Success -and $enter2.Success -and
-                ([string]$events[1] -eq ("exit " + $enter0.Groups[1].Value)) -and
-                ([string]$events[3] -eq ("exit " + $enter2.Groups[1].Value)) -and
-                ($enter0.Groups[1].Value -ne $enter2.Groups[1].Value)
-        }
+        $serialOk = $events.Count -eq 4 -and
+            ([string]$events[0] -eq 'enter first') -and
+            ([string]$events[1] -eq 'exit first') -and
+            ([string]$events[2] -eq 'enter second') -and
+            ([string]$events[3] -eq 'exit second')
         Assert-RunnerCase 'retry-is-serial' (
             $serialRun.Results.Count -eq 2 -and $serialOk -and
             @($serialRun.Results | Where-Object { $_.ExitCode -eq 0 -and $_.Retried -eq $true }).Count -eq 2
