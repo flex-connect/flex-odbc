@@ -313,9 +313,9 @@ directly when the reviewer result arrives.
 
 ## Remaining .claude edits
 
-The owner already applied the earlier mailbox snippets. These remaining
-edits are against the current committed `.claude/agents/task-architect.md`
-only. Do not grant the reviewer `Write`.
+The owner applied these `.claude/agents/task-architect.md` edits on the
+branch. No further `.claude` file change is required for this round. Do not
+grant the reviewer `Write`. The text below is the applied replacement.
 
 Replace this exact text:
 

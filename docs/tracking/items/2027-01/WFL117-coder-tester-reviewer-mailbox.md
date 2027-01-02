@@ -83,8 +83,7 @@ updated: 2027-01-02
 - Follow-up: add separate `attempt`, `round`, and `in_reply_to` fields and
   tighter `size` definitions. The existing `refs` field already links
   commits and replies.
-- Operator follow-up: apply the remaining `.claude/agents/task-architect.md`
-  edits in `docs/developer/wfl117-mailbox-agent-docs.md`. Keep
+- Operator follow-up: the mailbox agent docs and hooks are applied. Keep
   `block-reviewer-writes.mjs` denying reviewer writes.
 - Follow-up: reused-id leftovers. A reused task id can keep an old mailbox
   folder if cleanup did not run.

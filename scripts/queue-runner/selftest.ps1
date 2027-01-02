@@ -4771,7 +4771,13 @@ function Invoke-ToolingSelfTests {
         $agentText = Get-Content -LiteralPath $agentPath -Raw
         Assert-TlTrue ($mailboxOperatorDoc -match [regex]::Escape($agentFile)) 'mailbox-docs' ("the operator draft covers $agentFile")
         Assert-TlTrue ($agentText -match '(?i)mailbox') 'mailbox-docs' ("$agentFile names the mailbox")
-        Assert-TlTrue ($agentText -match '(?i)short summary|short return summary') 'mailbox-docs' ("$agentFile requires a short summary")
+        if ($agentFile -eq 'task-architect.md') {
+            Assert-TlTrue ($agentText -match '(?i)exact absolute mailbox path') 'mailbox-docs' 'task-architect.md uses the mailbox path from the brief'
+            Assert-TlTrue ($agentText -match '(?i)status, count, security, and outcome') 'mailbox-docs' 'task-architect.md requires the reviewer summary fields'
+            Assert-TlTrue ($agentText -notmatch '40-line reports') 'mailbox-docs' 'task-architect.md drops the old 40-line report wording'
+        } else {
+            Assert-TlTrue ($agentText -match '(?i)short summary|short return summary') 'mailbox-docs' ("$agentFile requires a short summary")
+        }
         if ($agentFile -eq 'task-architect.md') {
             Assert-TlTrue ($agentText -notmatch 'one-line fallout') 'mailbox-docs' 'task-architect.md drops the one-line fallout fix'
             Assert-TlTrue ($agentText -notmatch 'relay the questions') 'mailbox-docs' 'task-architect.md drops the relay wording'
