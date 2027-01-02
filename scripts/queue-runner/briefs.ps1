@@ -377,6 +377,8 @@ Meaning:
 function Build-ArchitectRecoveryBrief($Task, [string]$LogPath) {
     $context = Get-RecoveryContext $Task $LogPath
     $contract = Get-TriageVerdictContract
+    $mailbox = Get-TaskMailboxDirectory ([string]$Task.id)
+    if (-not $mailbox) { $mailbox = '.local/queue/tasks/{0}/msgs/' -f (Get-SafeTaskLogId ([string]$Task.id)) }
     @"
 You are the task architect in blocked-task recovery mode for a blocked queued
 task. This brief overrides the task-architect agent prompt where they differ.
@@ -392,6 +394,8 @@ Role boundary: direct architect/triage repair is limited to scripts/, docs/,
 and configuration (including .github/workflows/). A fix under sdk/, proto/, test-harness/src/bin/ (the mock),
 or samples/ is implemented by task-coder; task-triage is a leaf for
 mechanical/tooling diagnosis, never for driver, mock, or sample code.
+
+Mailbox: the runner creates $mailbox at claim and removes it at done. Subagents write small structured message files there (from, to, type: spec-defect|revision|finding|fix, refs file:line and commit; findings also carry severity and size: trivial|small|normal). Pass only the message file path and your decision to the next agent, not the full text. The reviewer never applies fixes; you decide who fixes each finding and record it in the mailbox (fixed by architect in <sha> or sent to coder). Fix a finding yourself only when severity is Low, the change is one or two lines, it changes no behavior (typos, names, comments, doc wording), and it touches no frozen fixture path, unsafe, FFI, or wire code; everything else goes to the coder with the message file path. Frozen-file changes still need the tester route and a Fixture-Revision trailer; the 3-round limit stays.
 
 $contract
 
@@ -436,6 +440,8 @@ function Build-ArchitectConflictRepairBrief($Task, [string]$PrNumber, [string[]]
     $branch = [string]$Task.branch
     $pathText = if (@($Paths).Count -gt 0) { @($Paths) -join ', ' } else { '(none reported)' }
     $taskJson = Get-TaskCompact $Task
+    $mailbox = Get-TaskMailboxDirectory ([string]$Task.id)
+    if (-not $mailbox) { $mailbox = '.local/queue/tasks/{0}/msgs/' -f (Get-SafeTaskLogId ([string]$Task.id)) }
     $combinedSection = ''
     if ($Combine) {
         $combinedSection = @"
@@ -480,6 +486,8 @@ reviewed code; keep the reviewed slice content plus main's changes.
 If the conflict is substantive (a spec, baseline, or protocol change), or you
 cannot resolve it without dropping reviewed code, stop, do not push, and exit
 with a non-zero status and a one-line reason.
+
+Mailbox: the runner creates $mailbox at claim and removes it at done. Subagents write small structured message files there (from, to, type: spec-defect|revision|finding|fix, refs file:line and commit; findings also carry severity and size: trivial|small|normal). Pass only the message file path and your decision to the next agent, not the full text. The reviewer never applies fixes; you decide who fixes each finding and record it in the mailbox (fixed by architect in <sha> or sent to coder). Fix a finding yourself only when severity is Low, the change is one or two lines, it changes no behavior (typos, names, comments, doc wording), and it touches no frozen fixture path, unsafe, FFI, or wire code; everything else goes to the coder with the message file path. Frozen-file changes still need the tester route and a Fixture-Revision trailer; the 3-round limit stays.
 
 $combinedSection
 

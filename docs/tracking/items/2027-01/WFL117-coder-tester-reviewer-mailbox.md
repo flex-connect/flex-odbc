@@ -80,6 +80,10 @@ updated: 2027-01-02
   usage-total vs 3,298M usage-model prompt tokens). After: not yet measurable
   because no task has run under the mailbox workflow; measure architect prompt
   tokens per task from `usage-model` logs after the first tasks run under it.
+- Follow-up: take the after measurement from `usage-model` logs after the
+  first tasks run under the mailbox workflow and compare the architect
+  prompt-token share against the 69.1% baseline (Dec 28-31, 1,064M of
+  3,298M).
 - Operator follow-up: apply the intended agent-doc text under
   `.claude/agents/` recorded in the task notes, and allow `task-reviewer`
   mailbox writes in `.claude/hooks/block-reviewer-writes.mjs` (it currently

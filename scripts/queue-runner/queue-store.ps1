@@ -582,7 +582,11 @@ function Get-TaskMailboxDirectory([string]$TaskId, [string]$QueueFile = '') {
     if (-not $TaskId) { return '' }
     if (-not $QueueFile) { $QueueFile = $QueuePath }
     if (-not $QueueFile) { return '' }
-    Join-Path (Split-Path -Parent $QueueFile) ('tasks\{0}\msgs' -f (Get-SafeTaskLogId $TaskId))
+    $safeId = Get-SafeTaskLogId $TaskId
+    # Reject '.' and '..' (and an empty id): the callers remove the parent
+    # tasks/<safe id> folder recursively, so those would delete queue state.
+    if (-not $safeId -or $safeId -eq '.' -or $safeId -eq '..') { return '' }
+    Join-Path (Split-Path -Parent $QueueFile) ('tasks\{0}\msgs' -f $safeId)
 }
 
 function Initialize-TaskMailbox([string]$TaskId, [string]$QueueFile = '') {

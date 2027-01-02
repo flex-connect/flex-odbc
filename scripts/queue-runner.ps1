@@ -780,7 +780,11 @@ try {
 
         # A fresh claim starts an empty per-task mailbox.
         if ($task) {
-            [void](Initialize-TaskMailbox ([string]$task.id))
+            try {
+                [void](Initialize-TaskMailbox ([string]$task.id))
+            } catch {
+                Write-Stamped ('mailbox init failed for {0}: {1}' -f $task.id, $_.Exception.Message)
+            }
         }
 
         # A task's branch can be left checked out in another worktree (for
