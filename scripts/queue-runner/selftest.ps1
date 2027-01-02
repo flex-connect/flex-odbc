@@ -3464,6 +3464,13 @@ function Invoke-ToolingSelfTests {
         $script:QueuePath = $savedMailboxQueuePath
         Remove-Item -LiteralPath $mailboxTemp -Recurse -Force -ErrorAction SilentlyContinue
     }
+    # The helpers above are covered directly. The runner call sites are not
+    # hermetically tested: Initialize-TaskMailbox at claim
+    # (scripts/queue-runner.ps1, the claim path after the queue lock) and
+    # Clear-TaskMailbox at done (scripts/queue-runner/delivery.ps1, the merged
+    # delivery path) run only inside the full runner/delivery loops. Verifying
+    # them would need those loops to run end to end, so this gap is documented
+    # rather than asserted on source text.
     Write-Host 'PASS mailbox-folder'
 
     # --- log-format ---------------------------------------------------------
@@ -4295,6 +4302,7 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ($mailboxRepairBrief -match '(?i)\bunsafe\b') 'mailbox-brief' 'the repair brief excludes unsafe code from self-fix'
     Assert-TlTrue ($mailboxRepairBrief -match '(?i)\bFFI\b') 'mailbox-brief' 'the repair brief excludes FFI code from self-fix'
     Assert-TlTrue ($mailboxRepairBrief -match '(?i)\bwire\b') 'mailbox-brief' 'the repair brief excludes wire code from self-fix'
+    Assert-TlTrue ($mailboxRepairBrief -match '(?i)3[- ]round') 'mailbox-brief' 'the repair brief keeps the 3-round limit'
     Write-Host 'PASS mailbox-brief'
 
     # --- mailbox-docs ------------------------------------------------------

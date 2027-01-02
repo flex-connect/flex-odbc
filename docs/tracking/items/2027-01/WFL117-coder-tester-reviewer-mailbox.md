@@ -70,7 +70,11 @@ updated: 2027-01-02
   `Build-ArchitectRepairBrief` in `scripts/queue-runner/briefs.ps1` and to
   the Tester, Coder, and Reviewer brief templates. Added selftests
   `mailbox-folder`, `mailbox-brief`, and `mailbox-docs` in
-  `scripts/queue-runner/selftest.ps1`; the D3 gate is green.
+  `scripts/queue-runner/selftest.ps1`; the D3 gate is green. The selftests
+  cover the mailbox helpers directly; the claim and done call sites
+  (`Initialize-TaskMailbox` in `scripts/queue-runner.ps1` and
+  `Clear-TaskMailbox` in `scripts/queue-runner/delivery.ps1`) are not
+  hermetically tested, and that gap is noted in `selftest.ps1`.
 - Measurement (2027-01-02): before, from the WFL104 usage-model analysis for
   Dec 28-31, the main agent (architect) used 69.1% of prompt tokens (1,064M
   usage-total vs 3,298M usage-model prompt tokens). After: not yet measurable
