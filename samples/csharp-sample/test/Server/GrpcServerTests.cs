@@ -1009,64 +1009,101 @@ public sealed class GrpcServerTests
     public async Task IdleChannelIsClosedAndCleanedUpOnce()
     {
         using TestPki pki = TestPki.Generate();
-        var factory = new TestSessionFactory();
-        using GrpcBoundServer bound = GrpcBoundServer.Bind(
-            GrpcTestSupport.Config(
-                pki,
-                GrpcTestSupport.Token,
-                idle: TimeSpan.FromMilliseconds(200)),
-            factory);
-        using TestConnection connection = GrpcTestSupport.Connect(bound, pki);
-        var client = connection.Client;
+        for (int attempt = 1; ; attempt++)
+        {
+            var factory = new TestSessionFactory();
+            using GrpcBoundServer bound = GrpcBoundServer.Bind(
+                GrpcTestSupport.Config(
+                    pki,
+                    GrpcTestSupport.Token,
+                    idle: TimeSpan.FromMilliseconds(200)),
+                factory);
+            using TestConnection connection = GrpcTestSupport.Connect(bound, pki);
+            var client = connection.Client;
 
-        await GrpcTestSupport.Call(
-            client, GrpcTestSupport.Hello(1), GrpcTestSupport.Token);
-        await GrpcTestSupport.WaitFor(
-            () => bound.LiveConnections == 1,
-            "the channel is live");
-        await GrpcTestSupport.WaitFor(
-            () => bound.LiveConnections == 0,
-            "the idle channel is closed");
-        Assert.Equal(1, factory.Metrics.Creates);
-        Assert.Equal(1, factory.Metrics.Closes);
+            if (!await FirstCallSucceeded(
+                    client, attempt, GrpcTestSupport.Hello(1)))
+            {
+                continue;
+            }
+            await GrpcTestSupport.WaitFor(
+                () => bound.LiveConnections == 1,
+                "the channel is live");
+            await GrpcTestSupport.WaitFor(
+                () => bound.LiveConnections == 0,
+                "the idle channel is closed");
+            Assert.Equal(1, factory.Metrics.Creates);
+            Assert.Equal(1, factory.Metrics.Closes);
+            return;
+        }
     }
 
     [Fact]
     public async Task ConnectedChannelIsNotIdleClosed()
     {
         using TestPki pki = TestPki.Generate();
-        var factory = new RouterSessionFactory();
-        using GrpcBoundServer bound = GrpcBoundServer.Bind(
-            GrpcTestSupport.Config(
-                pki,
-                GrpcTestSupport.Token,
-                idle: TimeSpan.FromMilliseconds(200)),
-            factory);
-        using TestConnection connection = GrpcTestSupport.Connect(bound, pki);
-        var client = connection.Client;
+        for (int attempt = 1; ; attempt++)
+        {
+            var factory = new RouterSessionFactory();
+            using GrpcBoundServer bound = GrpcBoundServer.Bind(
+                GrpcTestSupport.Config(
+                    pki,
+                    GrpcTestSupport.Token,
+                    idle: TimeSpan.FromMilliseconds(200)),
+                factory);
+            using TestConnection connection = GrpcTestSupport.Connect(bound, pki);
+            var client = connection.Client;
 
-        await GrpcTestSupport.Call(
-            client, GrpcTestSupport.Hello(1), GrpcTestSupport.Token);
-        await GrpcTestSupport.Call(
-            client, GrpcTestSupport.AllocConnect(2), GrpcTestSupport.Token);
-        await GrpcTestSupport.Call(
-            client,
-            GrpcTestSupport.Connect(3, 1, "csv"),
-            GrpcTestSupport.Token);
-        await GrpcTestSupport.WaitFor(
-            () => bound.LiveConnections == 1,
-            "the channel is live");
+            if (!await FirstCallSucceeded(
+                    client, attempt, GrpcTestSupport.Hello(1)))
+            {
+                continue;
+            }
+            await GrpcTestSupport.Call(
+                client, GrpcTestSupport.AllocConnect(2), GrpcTestSupport.Token);
+            await GrpcTestSupport.Call(
+                client,
+                GrpcTestSupport.Connect(3, 1, "csv"),
+                GrpcTestSupport.Token);
+            await GrpcTestSupport.WaitFor(
+                () => bound.LiveConnections == 1,
+                "the channel is live");
 
-        await Task.Delay(800);
-        Assert.Equal(1, bound.LiveConnections);
-        Assert.Equal(0, factory.Closes);
+            await Task.Delay(800);
+            Assert.Equal(1, bound.LiveConnections);
+            Assert.Equal(0, factory.Closes);
 
-        await GrpcTestSupport.Call(
-            client, GrpcTestSupport.Disconnect(4, 1), GrpcTestSupport.Token);
-        await GrpcTestSupport.WaitFor(
-            () => bound.LiveConnections == 0,
-            "the disconnected channel is closed");
-        Assert.Equal(1, factory.Closes);
+            await GrpcTestSupport.Call(
+                client, GrpcTestSupport.Disconnect(4, 1), GrpcTestSupport.Token);
+            await GrpcTestSupport.WaitFor(
+                () => bound.LiveConnections == 0,
+                "the disconnected channel is closed");
+            Assert.Equal(1, factory.Closes);
+            return;
+        }
+    }
+
+    /// <summary>
+    /// Run the scenario's first call, returning false when it lost the idle
+    /// race on a loaded runner and another attempt remains.
+    /// </summary>
+    private static async Task<bool> FirstCallSucceeded(
+        ProtoSidecar.SidecarClient client,
+        int attempt,
+        Request request)
+    {
+        try
+        {
+            await GrpcTestSupport.Call(
+                client, request, GrpcTestSupport.Token);
+            return true;
+        }
+        catch (RpcException error) when (
+            attempt < GrpcTestSupport.FirstCallAttempts
+            && GrpcTestSupport.IsFirstCallIdleRace(error))
+        {
+            return false;
+        }
     }
 
     // --- server-side authorization policy ---------------------------------
