@@ -1393,12 +1393,30 @@ function Invoke-GateSelfTests {
     $testRunnerText = ''
     if (Test-Path -LiteralPath $testRunnerPath) { $testRunnerText = Get-Content -Raw -LiteralPath $testRunnerPath }
     $testScriptText = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot 'scripts\test.ps1')
-    $requiredTailTargets = @('flex_odbc', 'launch', 'multi_driver_key', 'teardown_deadline', 'async_execution', 'launch_material_channel')
-    $tailTargetsOk = (@($requiredTailTargets | Where-Object { $testRunnerText -notmatch ("['`"]" + [regex]::Escape($_) + "['`"]") }).Count -eq 0)
+    # Serial-tail selection rule: known-flaky timing and tight elapsed-time
+    # bounds run serially; generous 60 s waits stay in the parallel wave.
+    # Every timing-sensitive target must stay in the runner's serial-tail list.
+    $requiredTailTargets = @(
+        'flex_odbc',
+        'launch', 'timeouts', 'connect', 'catalog_type_info', 'statement_attributes',
+        'auth_abi', 'auth_certificate_abi', 'auth_integrated_abi', 'multi_driver_key',
+        'teardown_deadline', 'ipc_deadline', 'cancel', 'grpc_conformance',
+        'grpc_idle_reuse', 'transport_runtime', 'oauth_flows', 'auth_wire',
+        'server_bounds', 'server_preauth_cap', 'setup_provider',
+        'setup_schema_enumeration', 'connection_browse_connect',
+        'statement_get_type_info', 'statement_more_results', 'statement_set_pos',
+        'stmt_state_conformance', 'async_execution', 'launch_material_channel'
+    )
+    $tailBlockMatch = [regex]::Match($testRunnerText, '(?s)\$script:SerialTailTargets\s*=\s*\[ordered\]@\{(.*?)\r?\n\}')
+    $tailBlock = if ($tailBlockMatch.Success) { $tailBlockMatch.Groups[1].Value } else { '' }
+    $tailTargetsOk = ($tailBlock.Length -gt 0) -and
+        (@($requiredTailTargets | Where-Object { $tailBlock -notmatch ("['`"]" + [regex]::Escape($_) + "['`"]") }).Count -eq 0)
     $runnerWiringOk = ($testRunnerText -match '\[int\]\$Throttle\s*=\s*3') -and
         ($testRunnerText -match '\[switch\]\$SelfTest') -and
         ($testRunnerText -match 'function Assert-NoDocTests') -and
+        ($testRunnerText -match 'function Assert-AuthCacheRootTargets') -and
         ($testRunnerText -match 'function Select-SerialTailBinaries') -and
+        $testRunnerText.Contains('Serial-tail selection rule:') -and
         ($testScriptText -match '\[int\]\$Throttle\s*=\s*3') -and
         $testScriptText.Contains('run-test-binaries.ps1') -and
         $testScriptText.Contains('PackageTimeoutSeconds') -and

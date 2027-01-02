@@ -82,7 +82,9 @@ function Get-BoundedReadResult {
 # and any positive value kills the whole process tree on expiry, appends one
 # `[timeout] <JobName>: killed after <n>s (process tree)` line to the log, and
 # returns 124 so a wedged job fails the gate instead of blocking it. `-JobName`
-# defaults to the log file's base name.
+# defaults to the log file's base name. `-PidFile` records the child's PID as
+# soon as it starts so a caller that loses its helper runspace can still kill
+# the process tree.
 function Invoke-Process {
     param(
         [Parameter(Mandatory)][string]$FilePath,
@@ -90,7 +92,8 @@ function Invoke-Process {
         [string]$WorkingDirectory,
         [Parameter(Mandatory)][string]$LogFile,
         [int]$TimeoutSeconds = 0,
-        [string]$JobName
+        [string]$JobName,
+        [string]$PidFile = ''
     )
 
     if (-not $JobName) {
@@ -115,6 +118,9 @@ function Invoke-Process {
     $process = New-Object System.Diagnostics.Process
     $process.StartInfo = $startInfo
     [void]$process.Start()
+    if ($PidFile) {
+        [System.IO.File]::WriteAllText($PidFile, [string]$process.Id)
+    }
     # Drain both pipes concurrently so a large stream cannot block the child,
     # then write stdout followed by stderr to the one log file.
     $stdoutTask = $process.StandardOutput.ReadToEndAsync()

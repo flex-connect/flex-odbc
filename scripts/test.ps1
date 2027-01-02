@@ -411,12 +411,16 @@ function Invoke-TestTiers {
         HarnessTimeoutSeconds = $harnessTimeout
         RepoRoot              = $RepoRoot
     }
-    # The local run pins the test DLL for every job (the same process-wide
-    # value `test.ps1` sets before the suite); the runner strips inherited
-    # FLEX_ODBC_DLL unless it is passed explicitly.
+    # The local run pins the test DLLs for every job (the same process-wide
+    # values `test.ps1` sets before the suite); the runner strips inherited
+    # FLEX_ODBC_DLL and FLEX_ODBC_SETUP_DLL unless they are passed explicitly.
+    $runnerEnv = @{}
     $dll = [Environment]::GetEnvironmentVariable('FLEX_ODBC_DLL')
-    if ($dll) {
-        $runnerArguments.Env = @{ FLEX_ODBC_DLL = $dll }
+    if ($dll) { $runnerEnv['FLEX_ODBC_DLL'] = $dll }
+    $setupDll = [Environment]::GetEnvironmentVariable('FLEX_ODBC_SETUP_DLL')
+    if ($setupDll) { $runnerEnv['FLEX_ODBC_SETUP_DLL'] = $setupDll }
+    if ($runnerEnv.Count -gt 0) {
+        $runnerArguments.Env = $runnerEnv
     }
     $protoBase = [Environment]::GetEnvironmentVariable('PROTO_COMPAT_BASE')
     if ($protoBase) {

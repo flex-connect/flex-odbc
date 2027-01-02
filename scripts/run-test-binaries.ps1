@@ -13,6 +13,12 @@
 # (throttle 1). Failure is reported after every job finishes; a timed-out job
 # is killed as a process tree and exits 124.
 #
+# Serial-tail selection rule: binaries with known-flaky timing or tight
+# elapsed-time bounds run one at a time after the parallel wave; binaries with
+# generous internal waits (60 s) stay parallel. Add new timing-sensitive
+# targets to $script:SerialTailTargets; scripts/gate.ps1 checks the full
+# required set.
+#
 # Environment scoping: FLEX_ODBC_DLL, FLEX_ODBC_SETUP_DLL, PROTO_COMPAT_BASE,
 # FLEX_ODBC_REAL_TLS, and FLEX_ODBC_OAUTH_CACHE_ROOT are removed from every
 # child unless explicitly passed for that job through -Env or -PackageEnv. The
@@ -71,12 +77,16 @@ $script:SlowFirstTargets = @(
 )
 
 # Binaries that create or read the OAuth token store get a per-binary
-# FLEX_ODBC_OAUTH_CACHE_ROOT so concurrent processes cannot share state.
-$script:AuthCacheRootTargets = @(
-    'auth_abi', 'auth_certificate_abi', 'auth_integrated_abi', 'oauth_abi',
-    'auth_wire', 'oauth_flows', 'oauth_device_code', 'oauth_flight_cancel',
-    'auth_certificate', 'auth_integrated', 'mock_default_auth'
-)
+# FLEX_ODBC_OAUTH_CACHE_ROOT so concurrent processes cannot share state. Keys
+# are workspace package names, like $script:SerialTailTargets; a listed name
+# must exist among the discovered binaries of a full (unfiltered) package run.
+$script:AuthCacheRootTargets = [ordered]@{
+    'flex-odbc-abi-tests'    = @('auth_abi', 'auth_certificate_abi', 'auth_integrated_abi', 'oauth_abi')
+    'flex-odbc-test-harness' = @(
+        'auth_wire', 'oauth_flows', 'oauth_device_code', 'oauth_flight_cancel',
+        'auth_certificate', 'auth_integrated', 'mock_default_auth'
+    )
+}
 
 # Inherited values that must not leak into a child unless explicitly passed.
 $script:StrippedEnvironmentNames = @(
@@ -205,54 +215,150 @@ function Get-DiscoveredTestBinaries {
     return @(ConvertFrom-CargoArtifactLines -Lines $lines -ManifestPackageMap $ManifestPackageMap)
 }
 
+function Get-DocAttributeContent {
+    # Decode a #[doc = "..."] / #![doc = "..."] value into logical lines.
+    param([string]$Value)
+    if (-not $Value) { return @() }
+    if ($Value.StartsWith('r')) {
+        $index = 1
+        $hashes = ''
+        while ($index -lt $Value.Length -and $Value[$index] -eq '#') {
+            $hashes += '#'
+            $index++
+        }
+        if ($index -lt $Value.Length -and $Value[$index] -eq '"') {
+            $openLength = $index + 1
+            $suffix = '"' + $hashes
+            if ($Value.Length -ge ($openLength + $suffix.Length) -and $Value.EndsWith($suffix)) {
+                $raw = $Value.Substring($openLength, $Value.Length - $openLength - $suffix.Length)
+                return @($raw -split "`r?`n")
+            }
+        }
+    }
+    $stringMatch = [regex]::Match($Value, '^"(?<str>(?:\\.|[^"\\])*)"$')
+    if ($stringMatch.Success) {
+        $decoded = ''
+        try {
+            $decoded = [regex]::Unescape($stringMatch.Groups['str'].Value)
+        } catch {
+            $decoded = $stringMatch.Groups['str'].Value
+        }
+        return @($decoded -split "`r?`n")
+    }
+    return @()
+}
+
+function Test-DocContentLine {
+    param(
+        [hashtable]$State,
+        [string]$Content,
+        [int]$LineNumber,
+        [string]$FilePath
+    )
+    $trimmedContent = $Content.TrimStart()
+    if ($State.InFence) {
+        $closePattern = '^' + [regex]::Escape([string]$State.FenceChar) + '{' + [int]$State.FenceLength + ',}\s*$'
+        if ($trimmedContent -match $closePattern) {
+            $State.InFence = $false
+            $State.FenceChar = ''
+            $State.FenceLength = 0
+        }
+        $State.PreviousDocBlank = $false
+        return
+    }
+    $fenceMatch = [regex]::Match($trimmedContent, '^(?<fence>`{3,}|~{3,})(?<info>.*)$')
+    if ($fenceMatch.Success) {
+        $fence = $fenceMatch.Groups['fence'].Value
+        $info = $fenceMatch.Groups['info'].Value.Trim()
+        $token = ''
+        if ($info) { $token = ($info -split '\s+')[0] }
+        if ($token -eq '' -or $token -match '^(?i)(rust\b|rust,|no_run\b|ignore\b|should_panic\b|compile_fail\b|edition\d{4}|rs\b)') {
+            [void]$State.Findings.Add([pscustomobject]@{ File = $FilePath; Line = $LineNumber })
+        }
+        $State.InFence = $true
+        $State.FenceChar = $fence.Substring(0, 1)
+        $State.FenceLength = $fence.Length
+        $State.PreviousDocBlank = $false
+        return
+    }
+    if ($State.PreviousDocBlank -and $Content -match '^ {4,}\S') {
+        [void]$State.Findings.Add([pscustomobject]@{ File = $FilePath; Line = $LineNumber })
+        $State.PreviousDocBlank = $false
+        return
+    }
+    $State.PreviousDocBlank = ($Content.Trim() -eq '')
+}
+
 function Get-DocTestFindings {
-    # Cheap doc-test guard: scan the selected package sources for rustdoc code
-    # blocks (fenced or indented in ///, //! or /** */ comments). The binary
-    # runner does not execute doc tests, so a future doc test must fail loudly.
+    # Cheap doc-test guard: scan package src trees (lib/bin targets and their
+    # modules) for rustdoc code blocks (``` or ~~~ fences of any length, or
+    # indented blocks) in ///, //!, /** */, /*! */, or #[doc = "..."] comments.
+    # Integration tests/, benches/, examples/, and build.rs are skipped because
+    # rustdoc does not run doc tests there. This source scan is a heuristic: it
+    # does not evaluate cfg or macro-generated documentation.
     param(
         [string]$PackageRoot,
         [string[]]$SkipRoots = @()
     )
-    $findings = @()
+    $findings = [System.Collections.ArrayList]::new()
     if (-not $PackageRoot -or -not (Test-Path -LiteralPath $PackageRoot)) { return $findings }
     $rootFull = ([System.IO.Path]::GetFullPath($PackageRoot)).TrimEnd('\')
     $skipFull = @()
     foreach ($skip in $SkipRoots) {
-        if ($skip) { $skipFull += (([System.IO.Path]::GetFullPath($skip)).TrimEnd('\') + '\') }
+        if (-not $skip) { continue }
+        $skipPath = ([System.IO.Path]::GetFullPath($skip)).TrimEnd('\')
+        if ($skipPath -eq $rootFull) { continue }
+        # A parent package root is in SkipRoots when a nested package is
+        # selected alone; never let it skip the selected nested root.
+        if ($rootFull.StartsWith($skipPath + '\', [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+        $skipFull += ($skipPath + '\')
     }
     $files = @(Get-ChildItem -LiteralPath $rootFull -Recurse -File -Filter '*.rs' -ErrorAction SilentlyContinue)
     foreach ($file in $files) {
         $full = [System.IO.Path]::GetFullPath($file.FullName)
         $relative = $full.Substring($rootFull.Length).TrimStart('\')
+        # Match the package's own src tree and a selected nested package's src
+        # tree (`nested\src\...`), while tests/, benches/, and examples/ skip.
+        if ($relative -notmatch '(^|\\)src(\\|$)') { continue }
         if ($relative -match '(^|\\)(target|\.git|node_modules)(\\|$)') { continue }
         $skip = $false
         foreach ($prefix in $skipFull) {
             if ($full.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) { $skip = $true; break }
         }
         if ($skip) { continue }
+        $state = @{
+            InFence          = $false
+            FenceChar        = ''
+            FenceLength      = 0
+            PreviousDocBlank = $false
+            Findings         = [System.Collections.ArrayList]::new()
+        }
         $lineNumber = 0
         $inBlockDoc = $false
-        $inFence = $false
-        $previousDocBlank = $false
         foreach ($line in @(Get-Content -LiteralPath $full)) {
             $lineNumber++
             $trimmed = $line.TrimStart()
-            $isDoc = $false
-            $content = ''
             if ($inBlockDoc) {
-                $isDoc = $true
+                $content = $line
                 $endIndex = $line.IndexOf('*/')
                 if ($endIndex -ge 0) {
                     $content = $line.Substring(0, $endIndex)
                     $inBlockDoc = $false
-                } else {
-                    $content = $line
                 }
                 $content = $content.TrimStart()
                 if ($content.StartsWith('*')) { $content = $content.Substring(1) }
                 if ($content.StartsWith(' ')) { $content = $content.Substring(1) }
-            } elseif ($trimmed.StartsWith('/**')) {
-                $isDoc = $true
+                Test-DocContentLine -State $state -Content $content -LineNumber $lineNumber -FilePath $full
+                continue
+            }
+            if ($trimmed.StartsWith('/**/') -or $trimmed.StartsWith('/*!*/')) {
+                $state.InFence = $false
+                $state.FenceChar = ''
+                $state.FenceLength = 0
+                $state.PreviousDocBlank = $false
+                continue
+            }
+            if ($trimmed.StartsWith('/**') -or $trimmed.StartsWith('/*!')) {
                 $body = $trimmed.Substring(3)
                 $endIndex = $body.IndexOf('*/')
                 if ($endIndex -ge 0) {
@@ -261,43 +367,32 @@ function Get-DocTestFindings {
                     $content = $body
                     $inBlockDoc = $true
                 }
-            } elseif ($trimmed.StartsWith('///')) {
-                $isDoc = $true
-                $content = $trimmed.Substring(3)
-            } elseif ($trimmed.StartsWith('//!')) {
-                $isDoc = $true
-                $content = $trimmed.Substring(3)
-            }
-            if (-not $isDoc) {
-                $inFence = $false
-                $previousDocBlank = $false
+                if ($content.StartsWith(' ')) { $content = $content.Substring(1) }
+                Test-DocContentLine -State $state -Content $content -LineNumber $lineNumber -FilePath $full
                 continue
             }
-            $trimmedContent = $content.TrimStart()
-            if ($inFence) {
-                if ($trimmedContent -match '^```+\s*$') { $inFence = $false }
-                $previousDocBlank = $false
+            if (($trimmed.StartsWith('///') -and -not $trimmed.StartsWith('////')) -or $trimmed.StartsWith('//!')) {
+                $content = $trimmed.Substring(3)
+                if ($content.StartsWith(' ')) { $content = $content.Substring(1) }
+                Test-DocContentLine -State $state -Content $content -LineNumber $lineNumber -FilePath $full
                 continue
             }
-            if ($trimmedContent.StartsWith('```')) {
-                $info = $trimmedContent.Substring(3).Trim()
-                $token = ''
-                if ($info) { $token = ($info -split '\s+')[0] }
-                if ($token -eq '' -or $token -match '^(?i)(rust\b|rust,|no_run\b|ignore\b|should_panic\b|compile_fail\b|edition\d{4}|rs\b)') {
-                    $findings += [pscustomobject]@{ File = $full; Line = $lineNumber }
+            $docAttr = [regex]::Match($trimmed, '^#!?\[\s*doc\s*=\s*(?<value>.*)\]\s*$')
+            if ($docAttr.Success) {
+                $attrLines = @(Get-DocAttributeContent -Value $docAttr.Groups['value'].Value.Trim())
+                if ($attrLines.Count -gt 0) {
+                    foreach ($attrLine in $attrLines) {
+                        Test-DocContentLine -State $state -Content $attrLine -LineNumber $lineNumber -FilePath $full
+                    }
+                    continue
                 }
-                $inFence = $true
-                $previousDocBlank = $false
-                continue
             }
-            $indented = if ($content.StartsWith(' ')) { $content.Substring(1) } else { $content }
-            if ($previousDocBlank -and $indented -match '^ {4,}\S') {
-                $findings += [pscustomobject]@{ File = $full; Line = $lineNumber }
-                $previousDocBlank = $false
-                continue
-            }
-            $previousDocBlank = ($content.Trim() -eq '')
+            $state.InFence = $false
+            $state.FenceChar = ''
+            $state.FenceLength = 0
+            $state.PreviousDocBlank = $false
         }
+        foreach ($finding in $state.Findings) { [void]$findings.Add($finding) }
     }
     return $findings
 }
@@ -307,9 +402,41 @@ function Assert-NoDocTests {
         [string[]]$PackageRoots,
         [string[]]$SkipRoots = @()
     )
-    $findings = @()
+    $normalizedRoots = @()
     foreach ($root in $PackageRoots) {
-        $findings += @(Get-DocTestFindings -PackageRoot $root -SkipRoots $SkipRoots)
+        if (-not $root) { continue }
+        $full = ([System.IO.Path]::GetFullPath($root)).TrimEnd('\')
+        if ($normalizedRoots -notcontains $full) { $normalizedRoots += $full }
+    }
+    # Scan the outermost selected roots only; a selected nested package is
+    # already covered by its parent's recursive scan, so dedupe it here.
+    $sortedRoots = @($normalizedRoots | Sort-Object { $_.Length })
+    $effectiveRoots = @()
+    foreach ($root in $sortedRoots) {
+        $nested = $false
+        foreach ($existing in $effectiveRoots) {
+            if ($root -eq $existing -or $root.StartsWith($existing + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+                $nested = $true
+                break
+            }
+        }
+        if (-not $nested) { $effectiveRoots += $root }
+    }
+    $normalizedSkip = @()
+    foreach ($skip in $SkipRoots) {
+        if (-not $skip) { continue }
+        $full = ([System.IO.Path]::GetFullPath($skip)).TrimEnd('\')
+        if ($normalizedSkip -notcontains $full) { $normalizedSkip += $full }
+    }
+    $seen = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $findings = @()
+    foreach ($root in $effectiveRoots) {
+        foreach ($finding in @(Get-DocTestFindings -PackageRoot $root -SkipRoots $normalizedSkip)) {
+            $key = "$($finding.File):$($finding.Line)"
+            if ($seen.ContainsKey($key)) { continue }
+            $seen[$key] = $true
+            $findings += $finding
+        }
     }
     if ($findings.Count -gt 0) {
         $locations = @($findings | ForEach-Object { "$($_.File):$($_.Line)" }) -join ', '
@@ -317,11 +444,34 @@ function Assert-NoDocTests {
     }
 }
 
+function Assert-AuthCacheRootTargets {
+    param(
+        [array]$Binaries,
+        [string[]]$Packages,
+        [switch]$AllowSubset
+    )
+    $selected = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($name in $Packages) { $selected[$name] = $true }
+    $byKey = @{}
+    foreach ($binary in @($Binaries)) { $byKey["$($binary.Package):$($binary.Target)"] = $binary }
+    foreach ($packageName in @($script:AuthCacheRootTargets.Keys)) {
+        if (-not $selected.ContainsKey($packageName)) { continue }
+        foreach ($targetName in @($script:AuthCacheRootTargets[$packageName])) {
+            $key = "$($packageName):$($targetName)"
+            if (-not $byKey.ContainsKey($key)) {
+                if ($AllowSubset) { continue }
+                throw "auth/oauth target '$targetName' for package '$packageName' was not found among the discovered test binaries"
+            }
+        }
+    }
+}
+
 function Select-SerialTailBinaries {
     param(
         [array]$Binaries,
         [string[]]$Packages,
-        [AllowNull()][string[]]$SerialTailOverride = $null
+        [AllowNull()][string[]]$SerialTailOverride = $null,
+        [switch]$AllowSubset
     )
     $selected = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($name in $Packages) { $selected[$name] = $true }
@@ -357,6 +507,7 @@ function Select-SerialTailBinaries {
     foreach ($entry in $entries) {
         $key = "$($entry.Package):$($entry.Target)"
         if (-not $byKey.ContainsKey($key)) {
+            if ($AllowSubset) { continue }
             throw "serial-tail target '$($entry.Target)' for package '$($entry.Package)' was not found among the discovered test binaries"
         }
         if ($tailKeys.ContainsKey($key)) { continue }
@@ -411,7 +562,7 @@ function Get-BinaryJobEnvironment {
             }
         }
     }
-    if ($script:AuthCacheRootTargets -contains $Target) {
+    if ($script:AuthCacheRootTargets.Contains($Package) -and (@($script:AuthCacheRootTargets[$Package]) -contains $Target)) {
         $cacheRoot = Join-Path $OAuthCacheRoot $LogBase
         New-Item -ItemType Directory -Force -Path $cacheRoot | Out-Null
         $environment['FLEX_ODBC_OAUTH_CACHE_ROOT'] = $cacheRoot
@@ -446,6 +597,37 @@ function New-BinaryJob {
     }
 }
 
+function Stop-ProcessTreeFromFile {
+    param([string]$PidFile)
+    if (-not $PidFile -or -not (Test-Path -LiteralPath $PidFile)) { return }
+    $childProcessId = 0
+    try {
+        $raw = (Get-Content -LiteralPath $PidFile -Raw).Trim()
+        if (-not [int]::TryParse($raw, [ref]$childProcessId) -or $childProcessId -le 0) { return }
+        $process = [System.Diagnostics.Process]::GetProcessById($childProcessId)
+        $process.Kill($true)
+        $process.WaitForExit()
+    } catch {
+        # The child exited between the backstop check and the kill.
+    }
+}
+
+function Add-TimeoutLogLine {
+    param(
+        [string]$LogFile,
+        [string]$Name,
+        [int]$TimeoutSeconds
+    )
+    $line = "[timeout] {0}: killed after {1}s (process tree)" -f $Name, $TimeoutSeconds
+    $existing = ''
+    if (Test-Path -LiteralPath $LogFile) {
+        try { $existing = [System.IO.File]::ReadAllText($LogFile) } catch { $existing = '' }
+    }
+    if ($existing -match [regex]::Escape($line)) { return }
+    if ($existing -and -not $existing.EndsWith("`n")) { $existing += "`r`n" }
+    [System.IO.File]::WriteAllText($LogFile, $existing + $line)
+}
+
 function Invoke-BinaryWave {
     # Run each job as its own process at most $Throttle at a time. A timed-out
     # job is killed as a process tree by Invoke-Process and reported as 124.
@@ -456,6 +638,7 @@ function Invoke-BinaryWave {
         [Parameter(Mandatory)][string]$LogRoot,
         [Parameter(Mandatory)][string]$HelperPath,
         [string[]]$StrippedNames = @(),
+        [int]$BackstopGraceSeconds = 30,
         [switch]$Quiet
     )
     if ($Throttle -lt 1) { $Throttle = 1 }
@@ -463,7 +646,7 @@ function Invoke-BinaryWave {
     New-Item -ItemType Directory -Force -Path $LogRoot | Out-Null
 
     $runner = {
-        param($Job, $ExitFile, $LogFile, $HelperPath, $StrippedNames)
+        param($Job, $ExitFile, $LogFile, $PidFile, $HelperPath, $StrippedNames)
         . $HelperPath
         foreach ($name in @($StrippedNames)) {
             Remove-Item -Path "Env:$name" -ErrorAction SilentlyContinue
@@ -479,7 +662,7 @@ function Invoke-BinaryWave {
         try {
             $code = Invoke-Process -FilePath $Job.FilePath -Arguments @($Job.Args) `
                 -WorkingDirectory $Job.WorkingDirectory -LogFile $LogFile `
-                -TimeoutSeconds $timeout -JobName $Job.Name
+                -TimeoutSeconds $timeout -JobName $Job.Name -PidFile $PidFile
         } catch {
             Set-Content -Path $LogFile -Value $_
         }
@@ -505,14 +688,16 @@ function Invoke-BinaryWave {
             $usedLogBases[$uniqueBase] = $true
             $logFile = Join-Path $LogRoot ($uniqueBase + '.log')
             $exitFile = Join-Path $LogRoot ($uniqueBase + '.exit')
+            $pidFile = Join-Path $LogRoot ($uniqueBase + '.pid')
             $timeout = 0
             if ($null -ne $job.TimeoutSeconds) { $timeout = [int]$job.TimeoutSeconds }
-            $processJob = Start-Job -ScriptBlock $runner -ArgumentList $job, $exitFile, $logFile, $HelperPath, $StrippedNames
+            $processJob = Start-Job -ScriptBlock $runner -ArgumentList $job, $exitFile, $logFile, $pidFile, $HelperPath, $StrippedNames
             $running += [pscustomobject]@{
                 Name    = [string]$job.Name
                 Job     = $processJob
                 Log     = $logFile
                 Exit    = $exitFile
+                PidFile = $pidFile
                 Start   = [DateTime]::UtcNow
                 Timeout = $timeout
             }
@@ -547,14 +732,19 @@ function Invoke-BinaryWave {
                 }
             }
         }
-        # Backstop for a wedged helper: stop it, name it, record 124.
+        # Backstop for a wedged helper: kill the child process tree (recorded
+        # in the pid file), stop the helper runspace, append the timeout line,
+        # and record 124.
         foreach ($item in @($running)) {
             if ($item.Timeout -le 0) { continue }
             $seconds = ([DateTime]::UtcNow - $item.Start).TotalSeconds
-            if ($seconds -lt ($item.Timeout + 30)) { continue }
+            if ($seconds -lt ($item.Timeout + $BackstopGraceSeconds)) { continue }
             $jobId = $item.Job.Id
+            Stop-ProcessTreeFromFile -PidFile $item.PidFile
             Stop-Job -Job $item.Job -ErrorAction SilentlyContinue
+            $null = Wait-Job -Job $item.Job -Timeout 5
             Remove-Job -Job $item.Job -Force -ErrorAction SilentlyContinue
+            Add-TimeoutLogLine -LogFile $item.Log -Name $item.Name -TimeoutSeconds ([int]$item.Timeout)
             $results += [pscustomobject]@{
                 Name     = $item.Name
                 ExitCode = 124
@@ -613,7 +803,10 @@ function Invoke-TestBins {
         throw ("no test binaries were discovered for: " + ($selectedNames -join ', '))
     }
     Assert-NoDocTests -PackageRoots $selectedRoots -SkipRoots $skipRoots
-    $schedule = Select-SerialTailBinaries -Binaries $discovered -Packages $selectedNames -SerialTailOverride $SerialTail
+    $allowSubset = @($Target).Count -gt 0
+    Assert-AuthCacheRootTargets -Binaries $discovered -Packages $selectedNames -AllowSubset:$allowSubset
+    $schedule = Select-SerialTailBinaries -Binaries $discovered -Packages $selectedNames `
+        -SerialTailOverride $SerialTail -AllowSubset:$allowSubset
 
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     if (-not $LogRoot) {
@@ -648,18 +841,18 @@ function Invoke-TestBins {
         $results += @(Invoke-BinaryWave -Jobs $tailJobs -Throttle 1 -LogRoot $LogRoot `
                 -HelperPath $HarnessInvocation -StrippedNames $script:StrippedEnvironmentNames)
 
+        Write-Host "Logs: $LogRoot" -ForegroundColor DarkGray
         $failed = @($results | Where-Object { $_.ExitCode -ne 0 })
         if ($failed.Count -gt 0) {
             foreach ($failure in $failed) {
                 Write-Host ''
-                Write-Host "--- $($failure.Name) (exit $($failure.ExitCode)) ---" -ForegroundColor Red
+                Write-Host "--- $($failure.Name) (exit $($failure.ExitCode); log: $($failure.Log)) ---" -ForegroundColor Red
                 if (Test-Path -LiteralPath $failure.Log) {
                     Get-Content -LiteralPath $failure.Log -Tail 80 | ForEach-Object { Write-Host $_ }
                 }
             }
             throw ("test binaries failed: {0}" -f (($failed | ForEach-Object { $_.Name }) -join ', '))
         }
-        Write-Host "Logs: $LogRoot" -ForegroundColor DarkGray
         return $results
     } finally {
         Remove-Item -LiteralPath $oauthRoot -Recurse -Force -ErrorAction SilentlyContinue
@@ -791,20 +984,28 @@ $data | ConvertTo-Json | Set-Content -LiteralPath $env:PROBE_OUT
             $missingThrew = ([string]$_.Exception.Message).Contains('launch_material_channel')
         }
         Assert-RunnerCase 'serial-tail-missing-target-throws' $missingThrew 'a renamed or missing serial-tail target must fail'
+        $subsetSchedule = Select-SerialTailBinaries -Binaries $missingTail -Packages $tailPackages `
+            -SerialTailOverride $null -AllowSubset
+        Assert-RunnerCase 'serial-tail-target-subset' (
+            $subsetSchedule.Tail.Count -eq ($expectedTailCount - 1)
+        ) "expected $($expectedTailCount - 1) tail targets with one filtered out; got $($subsetSchedule.Tail.Count)"
 
         # --- env scoping and per-binary OAuth cache roots ---
         $authJobs = @()
-        $allAuthTargets = @($script:AuthCacheRootTargets)
-        foreach ($targetName in $allAuthTargets) {
-            $packageName = if ($targetName -in @('auth_abi', 'auth_certificate_abi', 'auth_integrated_abi', 'oauth_abi')) { 'flex-odbc-abi-tests' } else { 'flex-odbc-test-harness' }
-            $authJob = New-BinaryJob -Binary ([pscustomobject]@{
-                    Package = $packageName; Target = $targetName; Executable = "C:\fake\$targetName.exe"
-                    ManifestPath = "C:\fake\$packageName\Cargo.toml"; WorkingDirectory = "C:\fake\$packageName"
-                }) -GlobalEnv @{ FLEX_ODBC_DLL = 'explicit.dll' } `
-                -PackageEnv @{ 'flex-odbc-abi-tests' = @{ FLEX_ODBC_SETUP_DLL = 'explicit-setup.dll' } } `
-                -OAuthCacheRoot (Join-Path $tempFull 'oauth-jobs')
-            $authJobs += $authJob
+        $authPairs = @()
+        foreach ($packageName in @($script:AuthCacheRootTargets.Keys)) {
+            foreach ($targetName in @($script:AuthCacheRootTargets[$packageName])) {
+                $authPairs += [pscustomobject]@{ Package = $packageName; Target = $targetName }
+                $authJob = New-BinaryJob -Binary ([pscustomobject]@{
+                        Package = $packageName; Target = $targetName; Executable = "C:\fake\$targetName.exe"
+                        ManifestPath = "C:\fake\$packageName\Cargo.toml"; WorkingDirectory = "C:\fake\$packageName"
+                    }) -GlobalEnv @{ FLEX_ODBC_DLL = 'explicit.dll' } `
+                    -PackageEnv @{ 'flex-odbc-abi-tests' = @{ FLEX_ODBC_SETUP_DLL = 'explicit-setup.dll' } } `
+                    -OAuthCacheRoot (Join-Path $tempFull 'oauth-jobs')
+                $authJobs += $authJob
+            }
         }
+        $allAuthTargets = @($authPairs | ForEach-Object { $_.Target })
         $cacheRoots = @($authJobs | ForEach-Object { $_.Env['FLEX_ODBC_OAUTH_CACHE_ROOT'] })
         $uniqueRoots = @($cacheRoots | Sort-Object -Unique)
         $allRootsSet = (@($cacheRoots | Where-Object { $_ -and (Test-Path -LiteralPath $_) }).Count -eq $allAuthTargets.Count)
@@ -826,6 +1027,28 @@ $data | ConvertTo-Json | Set-Content -LiteralPath $env:PROBE_OUT
             -not $harnessAuthJob.Env.ContainsKey('FLEX_ODBC_SETUP_DLL') -and
             -not $nonAuthJob.Env.ContainsKey('FLEX_ODBC_OAUTH_CACHE_ROOT')
         ) "auth cache roots set=$allRootsSet unique=$($uniqueRoots.Count)/$($allAuthTargets.Count)"
+
+        $authBinaries = @($authPairs | ForEach-Object {
+                [pscustomobject]@{
+                    Package = $_.Package; Target = $_.Target; Executable = "C:\fake\$($_.Target).exe"
+                    ManifestPath = "C:\fake\$($_.Package)\Cargo.toml"; WorkingDirectory = "C:\fake\$($_.Package)"
+                }
+            })
+        $missingAuth = @($authBinaries | Where-Object { $_.Target -ne 'mock_default_auth' })
+        $missingAuthThrew = $false
+        try {
+            Assert-AuthCacheRootTargets -Binaries $missingAuth -Packages @('flex-odbc-test-harness')
+        } catch {
+            $missingAuthThrew = ([string]$_.Exception.Message).Contains('mock_default_auth')
+        }
+        $subsetAuthThrew = $false
+        try {
+            Assert-AuthCacheRootTargets -Binaries $missingAuth -Packages @('flex-odbc-test-harness') -AllowSubset
+        } catch {
+            $subsetAuthThrew = $true
+        }
+        Assert-RunnerCase 'auth-cache-membership' ($missingAuthThrew -and -not $subsetAuthThrew) `
+            "missing auth target threw=$missingAuthThrew; subset threw=$subsetAuthThrew"
 
         $env:FLEX_ODBC_DLL = 'parent-dll.dll'
         $env:FLEX_ODBC_SETUP_DLL = 'parent-setup.dll'
@@ -908,6 +1131,55 @@ Start-Sleep -Seconds 30
             -not $sleepChildAlive
         ) "results=$($timeoutResults | ForEach-Object { "$($_.Name)=$($_.ExitCode)" } | Join-String -Separator ', '); logHasTimeout=$($timeoutLog.Contains('[timeout] selftest/timeout'))"
 
+        # --- backstop: kill child tree and log timeout when helper wedges ---
+        $fakeHelper = Join-Path $tempFull 'wedged-helper.ps1'
+        $fakeHelperBody = @'
+function Invoke-Process {
+    param(
+        [Parameter(Mandatory)][string]$FilePath,
+        [string[]]$Arguments = @(),
+        [string]$WorkingDirectory,
+        [Parameter(Mandatory)][string]$LogFile,
+        [int]$TimeoutSeconds = 0,
+        [string]$JobName,
+        [string]$PidFile = ''
+    )
+    $child = Start-Process -FilePath $FilePath -ArgumentList ($Arguments -join ' ') -PassThru -WindowStyle Hidden
+    if ($PidFile) { Set-Content -LiteralPath $PidFile -Value $child.Id }
+    Start-Sleep -Seconds 30
+    return 0
+}
+'@
+        Set-Content -LiteralPath $fakeHelper -Value $fakeHelperBody -Encoding utf8
+        $backstopChildPidFile = Join-Path $tempFull 'backstop-child.pid'
+        $backstopJob = @{
+            Name = 'selftest/backstop'; Package = 'fake-a'; Target = 'alpha'
+            FilePath = $pwshPath; Args = @('-NoProfile', '-NonInteractive', '-File', $sleepScript)
+            WorkingDirectory = $pkgA; TimeoutSeconds = 1
+            Env = @{ SLEEP_PID_FILE = $backstopChildPidFile }; LogBase = 'selftest--backstop'
+        }
+        $backstopResults = @(Invoke-BinaryWave -Jobs @($backstopJob) -Throttle 1 `
+                -LogRoot (Join-Path $tempFull 'backstop-logs') -HelperPath $fakeHelper `
+                -StrippedNames $script:StrippedEnvironmentNames -BackstopGraceSeconds 1 -Quiet)
+        $backstopResult = $backstopResults | Select-Object -First 1
+        $backstopLog = if ($backstopResult -and (Test-Path -LiteralPath $backstopResult.Log)) {
+            Get-Content -LiteralPath $backstopResult.Log -Raw
+        } else { '' }
+        $backstopChildAlive = $false
+        if (Test-Path -LiteralPath $backstopChildPidFile) {
+            $backstopChildPid = [int]((Get-Content -LiteralPath $backstopChildPidFile -Raw).Trim())
+            $backstopChildAlive = Test-ProcessAlive $backstopChildPid
+            if ($backstopChildAlive) {
+                try { Stop-Process -Id $backstopChildPid -Force } catch { }
+            }
+        }
+        Assert-RunnerCase 'backstop-kills-tree' (
+            $backstopResults.Count -eq 1 -and
+            $null -ne $backstopResult -and $backstopResult.ExitCode -eq 124 -and
+            $backstopLog.Contains('[timeout] selftest/backstop: killed after 1s (process tree)') -and
+            -not $backstopChildAlive
+        ) "results=$($backstopResults | ForEach-Object { "$($_.Name)=$($_.ExitCode)" } | Join-String -Separator ', '); childAlive=$backstopChildAlive; logHasTimeout=$($backstopLog.Contains('[timeout] selftest/backstop'))"
+
         # --- doc-test guard ---
         $cleanRoot = Join-Path $tempFull 'doc-clean'
         New-Item -ItemType Directory -Force -Path (Join-Path $cleanRoot 'src') | Out-Null
@@ -950,23 +1222,95 @@ pub fn x() {}
 '@ -Encoding utf8
         $indentedThrew = $false
         try { Assert-NoDocTests -PackageRoots @($indentedRoot) } catch { $indentedThrew = $true }
-        $skipRoot = Join-Path $tempFull 'doc-skip'
-        New-Item -ItemType Directory -Force -Path $skipRoot | Out-Null
-        Set-Content -LiteralPath (Join-Path $skipRoot 'lib.rs') -Value @'
+
+        $attrRoot = Join-Path $tempFull 'doc-attr'
+        New-Item -ItemType Directory -Force -Path (Join-Path $attrRoot 'src') | Out-Null
+        Set-Content -LiteralPath (Join-Path $attrRoot 'src\lib.rs') -Value @'
+#[doc = "Example:\n```\nlet x = 1;\n```"]
+pub fn x() {}
+'@ -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $attrRoot 'src\raw.rs') -Value @'
+#![doc = r#"~~~"#]
+'@ -Encoding utf8
+        $attrMessage = ''
+        try { Assert-NoDocTests -PackageRoots @($attrRoot) } catch { $attrMessage = [string]$_.Exception.Message }
+        $innerBlockRoot = Join-Path $tempFull 'doc-inner-block'
+        New-Item -ItemType Directory -Force -Path (Join-Path $innerBlockRoot 'src') | Out-Null
+        Set-Content -LiteralPath (Join-Path $innerBlockRoot 'src\lib.rs') -Value @'
+/*!
+~~~rust
+let x = 1;
+~~~
+*/
+pub fn x() {}
+'@ -Encoding utf8
+        $innerBlockThrew = $false
+        try { Assert-NoDocTests -PackageRoots @($innerBlockRoot) } catch { $innerBlockThrew = $true }
+        $fourRoot = Join-Path $tempFull 'doc-four'
+        New-Item -ItemType Directory -Force -Path (Join-Path $fourRoot 'src') | Out-Null
+        Set-Content -LiteralPath (Join-Path $fourRoot 'src\lib.rs') -Value @'
+/// ````
+/// let x = 1;
+/// ````
+pub fn x() {}
+'@ -Encoding utf8
+        $fourThrew = $false
+        try { Assert-NoDocTests -PackageRoots @($fourRoot) } catch { $fourThrew = $true }
+        $testsRoot = Join-Path $tempFull 'doc-tests-dir'
+        New-Item -ItemType Directory -Force -Path (Join-Path $testsRoot 'tests') | Out-Null
+        Set-Content -LiteralPath (Join-Path $testsRoot 'tests\integration.rs') -Value @'
 /// ```
 /// let x = 1;
 /// ```
 pub fn x() {}
 '@ -Encoding utf8
-        $skipThrew = $false
-        try { Assert-NoDocTests -PackageRoots @($cleanRoot, $skipRoot) -SkipRoots @($skipRoot) } catch { $skipThrew = $true }
+        $testsIgnoredThrew = $false
+        try { Assert-NoDocTests -PackageRoots @($testsRoot) } catch { $testsIgnoredThrew = $true }
         Assert-RunnerCase 'doc-test-guard' (
             -not $cleanThrew -and
             $fenceMessage.Contains('doc test') -and $fenceMessage.Contains('lib.rs') -and
             -not $jsonThrew -and
             $indentedThrew -and
-            -not $skipThrew
-        ) "clean=$cleanThrew fence='$fenceMessage' json=$jsonThrew indented=$indentedThrew skip=$skipThrew"
+            $attrMessage.Contains('lib.rs') -and $attrMessage.Contains('raw.rs') -and
+            $innerBlockThrew -and
+            $fourThrew -and
+            -not $testsIgnoredThrew
+        ) "clean=$cleanThrew fence='$fenceMessage' json=$jsonThrew indented=$indentedThrew attr='$attrMessage' innerBlock=$innerBlockThrew four=$fourThrew testsDir=$testsIgnoredThrew"
+
+        $nestedRoot = Join-Path $tempFull 'doc-nested\sdk'
+        $nestedChild = Join-Path $nestedRoot 'abi-tests'
+        New-Item -ItemType Directory -Force -Path (Join-Path $nestedRoot 'src'), (Join-Path $nestedChild 'src') | Out-Null
+        Set-Content -LiteralPath (Join-Path $nestedRoot 'src\lib.rs') -Value '/// Clean parent.' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $nestedChild 'src\lib.rs') -Value @'
+/// ```
+/// let x = 1;
+/// ```
+pub fn x() {}
+'@ -Encoding utf8
+        $nestedChildMessage = ''
+        try {
+            Assert-NoDocTests -PackageRoots @($nestedChild) -SkipRoots @($nestedRoot)
+        } catch {
+            $nestedChildMessage = [string]$_.Exception.Message
+        }
+        $nestedSkipThrew = $false
+        try {
+            Assert-NoDocTests -PackageRoots @($nestedRoot) -SkipRoots @($nestedChild)
+        } catch {
+            $nestedSkipThrew = $true
+        }
+        $nestedBothMessage = ''
+        try {
+            Assert-NoDocTests -PackageRoots @($nestedRoot, $nestedChild) -SkipRoots @()
+        } catch {
+            $nestedBothMessage = [string]$_.Exception.Message
+        }
+        $nestedOccurrences = ([regex]::Matches($nestedBothMessage, [regex]::Escape($nestedChild + '\src\lib.rs:'))).Count
+        Assert-RunnerCase 'doc-test-nested-roots' (
+            $nestedChildMessage.Contains('abi-tests') -and
+            -not $nestedSkipThrew -and
+            $nestedOccurrences -eq 1
+        ) "childSelected='$nestedChildMessage' parentSkipChildThrew=$nestedSkipThrew occurrences=$nestedOccurrences message='$nestedBothMessage'"
     } finally {
         foreach ($name in @($savedEnvironment.Keys)) {
             $prior = $savedEnvironment[$name]

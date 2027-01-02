@@ -16,7 +16,7 @@ The `test` job (lines 210-247) currently runs `flex-odbc --lib`,
 `flex-odbc-server`, `flex-odbc-setup`, and `flex-odbc-test-support` (118 tests:
 server 80, setup 22, test-support 16), with `--test-threads=1`.
 
-Accept either form:
+Accept any form:
 
 - **A — three steps:** add
   `cargo test -p flex-odbc-server -- --test-threads=1`,
@@ -31,7 +31,7 @@ Accept either form:
   replaces the six sequential package test steps; each test binary still runs
   with `--test-threads=1` in its own process.
 
-In both forms keep the `Proto schema compatibility guard` step with
+In every form keep the `Proto schema compatibility guard` step with
 `PROTO_COMPAT_BASE: origin/main`.
 
 Add a guard step to the `test` job, before the test steps (or with
