@@ -32,7 +32,9 @@ Accept any form:
   with `--test-threads=1` in its own process.
 
 In every form keep the `Proto schema compatibility guard` step with
-`PROTO_COMPAT_BASE: origin/main`.
+`PROTO_COMPAT_BASE: origin/main`. CI033: it runs as one child of the combined
+concurrent `pwsh` tail step, with `PROTO_COMPAT_BASE = 'origin/main'` set in
+that child process.
 
 Add a guard step to the `test` job, before the test steps (or with
 `if: ${{ !cancelled() }}`), `shell: pwsh`, that:

@@ -255,9 +255,16 @@ Cross-implementation conformance uses the harness CLI (`test-harness`):
 - `flex-odbc-test-harness` runs the lifecycle against every command in
   `FLEX_ODBC_CONFORMANCE_SIDECARS` (or repeated `--sidecar` arguments), either
   through the linked library (`--library`) or a built DLL (`--dll <path>`).
-- CI's `build_debug` job builds the debug harness CLI, mock sidecar,
-  `rust-sidecar.exe`, `client-simulator.exe`, and debug perf tool in one cargo
-  invocation, plus dm-proxy, and uploads `flex-odbc-debug-binaries`;
+- CI's `build_debug` job keeps the debug setup DLL in its own
+  `cargo build -p flex-odbc-setup` invocation (the combination with the other
+  debug packages was investigated and rejected because cargo feature
+  unification would change the setup DLL exports), builds the test harness,
+  mock sidecar, Rust sample sidecar, client simulator, and debug perf tool in
+  one cargo invocation (plus the test DLL and dm-proxy), and uploads
+  `flex-odbc-debug-binaries`; the `Rust tests` job runs the perf DLL transport
+  parity, proto schema compatibility guard, and TLS 307 checks concurrently in
+  one step after the unit test wave with each child in its own process
+  environment;
   `build_release` runs `build-sdk.ps1 -SkipSample`, builds the release perf
   tool with `--locked`, builds the installer custom action once, and uploads
   `flex-odbc-release-binaries` and `flex-odbc-perf-release` (the `perf` job

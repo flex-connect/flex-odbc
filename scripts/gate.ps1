@@ -939,6 +939,30 @@ function Invoke-GateSelfTests {
         return $steps
     }
 
+    function Get-CiJobStepBlocks([string]$Text) {
+        if (-not $Text) { return @() }
+        $steps = @()
+        $current = $null
+        foreach ($line in ($Text -split "`r?`n")) {
+            if ($line -match '^ {6}- ') {
+                if ($null -ne $current) { $steps += ($current -join "`n") }
+                $current = @($line)
+                continue
+            }
+            if ($null -eq $current) { continue }
+            $current += $line
+        }
+        if ($null -ne $current) { $steps += ($current -join "`n") }
+        return $steps
+    }
+
+    function Find-CiStepIndex([object[]]$Steps, [string]$Needle) {
+        for ($i = 0; $i -lt $Steps.Count; $i++) {
+            if (([string]$Steps[$i]).Contains($Needle)) { return $i }
+        }
+        return -1
+    }
+
     Assert-Gate 'docs-only-docs' (Test-DocsOnly -Paths @('docs/developer/queue-lanes.md', 'README.md')) 'docs and markdown must be docs-only'
     Assert-Gate 'docs-only-code' (-not (Test-DocsOnly -Paths @('sdk/src/lib.rs'))) 'a Rust path is not docs-only'
     Assert-Gate 'docs-only-scripts' (-not (Test-DocsOnly -Paths @('scripts/gate.ps1'))) 'scripts are code even when they are not Rust'
@@ -1364,13 +1388,129 @@ function Invoke-GateSelfTests {
         ($unitStageIndex -ge 0) -and ($unitDaclIndex -gt $unitStageIndex) -and
         $ciUnitBlock.Contains('restrict-launch-dacl.ps1') -and
         $ciUnitBlock.Contains('Proto schema compatibility guard') -and
-        $ciUnitBlock.Contains('PROTO_COMPAT_BASE: origin/main') -and
+        ($ciUnitBlock -match 'PROTO_COMPAT_BASE\s*[:=]\s*[''"]?origin/main') -and
         $ciUnitBlock.Contains('cargo test -p flex-odbc-proto --test schema_compat -- --test-threads=1') -and
         $ciUnitBlock.Contains('Assert an elevated runner') -and
-        $ciUnitBlock.Contains('FLEX_ODBC_REAL_TLS: "1"') -and
+        ($ciUnitBlock -match 'FLEX_ODBC_REAL_TLS\s*[:=]\s*[''"]?1') -and
         $ciUnitBlock.Contains('Remove any leftover test CA')
     $noPerfTestsJob = [string]::IsNullOrEmpty($ciPerfBlock)
     Assert-Gate 'ci-unit-tests-keep-build-debug' ($unitNameOk -and $unitNeedsOk -and $unitDownloadOk -and $unitRunnerOk -and $unitNoSequentialOk -and $unitPerfOk -and $unitKeepStepsOk -and $noPerfTestsJob) ("unit_test name Rust tests=$unitNameOk, needs build_debug=$unitNeedsOk, downloads debug binaries=$unitDownloadOk, runner packages=$unitRunnerOk, no sequential package commands=$unitNoSequentialOk, perf parity=$unitPerfOk, kept steps=$unitKeepStepsOk (guard tested=$unitGuardTestedOk excluded=$unitGuardExcludedOk stage=$unitStageIndex dacl=$unitDaclIndex), no perf_tests job=$noPerfTestsJob")
+
+    # CI033-ci-speedup-followups: the three tail commands (perf DLL parity,
+    # proto schema compatibility, TLS 307) run concurrently in one PowerShell
+    # step after Unit tests and the elevated-runner assert and before the CA
+    # cleanup. Each child gets its own environment; the step fails if any child
+    # exits non-zero. No step-level env mapping is allowed.
+    $unitStepBlocks = @(Get-CiJobStepBlocks $ciUnitBlock)
+    $unitTestsStepIndex = Find-CiStepIndex $unitStepBlocks 'name: Unit tests'
+    $elevatedStepIndex = Find-CiStepIndex $unitStepBlocks 'name: Assert an elevated runner'
+    $caCleanupStepIndex = Find-CiStepIndex $unitStepBlocks 'name: Remove any leftover test CA'
+    $unitPerfCmd = 'cargo test -p flex-odbc-perf --test mock_acceptance dll_transport_parity -- --ignored --test-threads=1'
+    $unitProtoCmd = 'cargo test -p flex-odbc-proto --test schema_compat -- --test-threads=1'
+    $unitTlsCmd = 'cargo test -p flex-odbc --lib winhttp_does_not_follow_a_307 -- --ignored --test-threads=1'
+    $unitPerfStepIndex = Find-CiStepIndex $unitStepBlocks $unitPerfCmd
+    $unitProtoStepIndex = Find-CiStepIndex $unitStepBlocks $unitProtoCmd
+    $unitTlsStepIndex = Find-CiStepIndex $unitStepBlocks $unitTlsCmd
+    $tailSameStepOk = ($unitPerfStepIndex -ge 0) -and
+        ($unitPerfStepIndex -eq $unitProtoStepIndex) -and
+        ($unitPerfStepIndex -eq $unitTlsStepIndex)
+    $tailOrderOk = ($unitTestsStepIndex -ge 0) -and ($elevatedStepIndex -gt $unitTestsStepIndex) -and
+        $tailSameStepOk -and ($unitPerfStepIndex -gt $elevatedStepIndex) -and
+        ($caCleanupStepIndex -gt $unitPerfStepIndex)
+    $tailText = ''
+    if ($tailSameStepOk) { $tailText = [string]$unitStepBlocks[$unitPerfStepIndex] }
+    $tailShellOk = $tailText -match '(?m)^ {8}shell:\s*pwsh\s*$'
+    $tailNoStepEnvOk = $tailText -notmatch '(?m)^ {8}env:\s*\r?$'
+    $tailLabelsOk = $tailText.Contains('Perf DLL transport parity') -and
+        $tailText.Contains('Proto schema compatibility guard') -and
+        $tailText.Contains('TLS 307 tests')
+    $tailEnvOk = $tailText.Contains('FLEX_ODBC_DLL') -and
+        $tailText.Contains('artifacts\flex_odbc_test.dll') -and
+        $tailText.Contains('PROTO_COMPAT_BASE') -and
+        $tailText.Contains('origin/main') -and
+        ($tailText -match 'FLEX_ODBC_REAL_TLS\s*=\s*[''"]?1\b')
+    # Per-child env isolation (review finding 0003): every $env: assignment
+    # must sit inside a Start-Job/Start-Process child block, never in the
+    # parent shell, and the child block that runs each command must carry that
+    # command's variable. A Start-Process -Environment implementation has no
+    # $env: assignments and passes this check via the zero-assignment branch.
+    $tailLines = @($tailText -split "`r?`n")
+    $tailChildBlocks = @()
+    $tailCurrentLines = @()
+    $tailInChild = $false
+    $tailDepth = 0
+    $tailBaseDepth = 0
+    foreach ($tailLine in $tailLines) {
+        $tailLaunches = $tailLine -match '\bStart-Job\b|\bStart-Process\b'
+        $tailOpens = ([regex]::Matches($tailLine, '\{')).Count
+        $tailCloses = ([regex]::Matches($tailLine, '\}')).Count
+        if (-not $tailInChild) {
+            if ($tailLaunches -and ($tailOpens -gt 0)) {
+                $tailCurrentLines = @($tailLine)
+                $tailBaseDepth = $tailDepth
+                $tailDepth += $tailOpens - $tailCloses
+                if ($tailDepth -gt $tailBaseDepth) { $tailInChild = $true }
+                else {
+                    $tailChildBlocks += ($tailCurrentLines -join "`n")
+                    $tailCurrentLines = @()
+                }
+            } else {
+                $tailDepth += $tailOpens - $tailCloses
+            }
+            continue
+        }
+        $tailCurrentLines += $tailLine
+        $tailDepth += $tailOpens - $tailCloses
+        if ($tailDepth -le $tailBaseDepth) {
+            $tailChildBlocks += ($tailCurrentLines -join "`n")
+            $tailCurrentLines = @()
+            $tailInChild = $false
+        }
+    }
+    if ($tailCurrentLines.Count -gt 0) { $tailChildBlocks += ($tailCurrentLines -join "`n") }
+    $tailEnvAssignments = @()
+    $tailEnvOutsideChild = @()
+    foreach ($tailLine in $tailLines) {
+        $tailEnvMatch = [regex]::Match($tailLine, '\$\{?env:([A-Za-z0-9_]+)\}?\s*=')
+        if (-not $tailEnvMatch.Success) { continue }
+        $tailEnvVar = $tailEnvMatch.Groups[1].Value
+        $tailEnvAssignments += $tailEnvVar
+        $tailInAnyChild = $false
+        foreach ($tailChildBlock in $tailChildBlocks) {
+            if ($tailChildBlock.Contains($tailLine.Trim())) { $tailInAnyChild = $true; break }
+        }
+        if (-not $tailInAnyChild) { $tailEnvOutsideChild += $tailEnvVar }
+    }
+    $tailEnvPairOk = $true
+    if ($tailEnvAssignments.Count -gt 0) {
+        $tailEnvTargets = @(
+            @{ Cmd = $unitPerfCmd; Var = 'FLEX_ODBC_DLL' },
+            @{ Cmd = $unitProtoCmd; Var = 'PROTO_COMPAT_BASE' },
+            @{ Cmd = $unitTlsCmd; Var = 'FLEX_ODBC_REAL_TLS' }
+        )
+        foreach ($tailTarget in $tailEnvTargets) {
+            $tailTargetBlock = $null
+            foreach ($tailChildBlock in $tailChildBlocks) {
+                if ($tailChildBlock.Contains($tailTarget.Cmd)) { $tailTargetBlock = $tailChildBlock; break }
+            }
+            if ($null -eq $tailTargetBlock) { $tailEnvPairOk = $false; break }
+            if ($tailTargetBlock -notmatch ('\$\{?env:' + $tailTarget.Var + '\}?\s*=')) { $tailEnvPairOk = $false; break }
+        }
+        $tailEnvSetOk = ($tailEnvAssignments.Count -eq 3) -and
+            (@($tailEnvAssignments | Where-Object { $_ -notin @('FLEX_ODBC_DLL', 'PROTO_COMPAT_BASE', 'FLEX_ODBC_REAL_TLS') }).Count -eq 0) -and
+            (@($tailEnvAssignments | Group-Object | Where-Object { $_.Count -ne 1 }).Count -eq 0)
+    } else {
+        $tailEnvSetOk = $true
+    }
+    $tailEnvIsolationOk = ($tailEnvOutsideChild.Count -eq 0) -and $tailEnvSetOk -and $tailEnvPairOk
+    $tailLaunchOk = (($tailText -match '\bStart-Process\b') -and ($tailText -match '-PassThru\b') -and ($tailText -notmatch '\s-Wait\b')) -or
+        ($tailText -match '\bStart-Job\b')
+    $tailWaitOk = $tailText -match '\bWait-Process\b|\bWait-Job\b|\bWaitForExit\s*\(|\bReceive-Job\b'
+    $tailExitOk = ($tailText -match '\.ExitCode\b|\$LASTEXITCODE\b') -and
+        ($tailText -match '\bexit\s+[1-9]\b|\bthrow\b')
+    $tailOverlapOk = $tailSameStepOk -and $tailOrderOk -and $tailShellOk -and $tailNoStepEnvOk -and
+        $tailLabelsOk -and $tailEnvOk -and $tailEnvIsolationOk -and $tailLaunchOk -and $tailWaitOk -and $tailExitOk
+    Assert-Gate 'ci-unit-tests-tail-overlap' $tailOverlapOk ("unit_test tail commands must run concurrently in one pwsh step after Unit tests and the elevated assert, before CA cleanup, with per-child env isolation and any-failure exit; sameStep=$tailSameStepOk (perf=$unitPerfStepIndex proto=$unitProtoStepIndex tls=$unitTlsStepIndex) order=$tailOrderOk (unit=$unitTestsStepIndex elevated=$elevatedStepIndex ca=$caCleanupStepIndex) shell=$tailShellOk noStepEnv=$tailNoStepEnvOk labels=$tailLabelsOk env=$tailEnvOk envIsolation=$tailEnvIsolationOk (assignments=$($tailEnvAssignments -join ',') outsideChild=$($tailEnvOutsideChild -join ',') pair=$tailEnvPairOk set=$tailEnvSetOk childBlocks=$($tailChildBlocks.Count)) launch=$tailLaunchOk wait=$tailWaitOk exit=$tailExitOk")
 
     $ciConformanceBlock = [string](Get-CiYamlJobBlock $ciText 'conformance')
     $conformanceRunnerOk = $ciConformanceBlock.Contains('cargo test -p flex-odbc-test-harness --no-run') -and
@@ -1778,14 +1918,62 @@ function Invoke-GateSelfTests {
         ($ciReleaseBlock -notmatch '(?m)^\s*run:\s*\.\\scripts\\build-sdk\.ps1\s*$')
     Assert-Gate 'ci-build-release-skip-sample' $releaseSkipSampleOk 'build_release must call build-sdk.ps1 -SkipSample'
 
-    $debugSingleBuildOk =
-        $ciDebugBlock.Contains('run: cargo build -p flex-odbc-test-harness -p flex-odbc-perf -p flex-odbc-rust-sample -p client-simulator') -and
+    # CI033-ci-speedup-followups (revised after review finding 0002):
+    # flex-odbc-setup must stay in its own cargo invocation. Combining it with
+    # the harness/perf/sample/client-simulator invocation unifies flex-odbc
+    # features (default/driver-exports, sdk-internals, test-seams,
+    # test-trust-roots) into the setup DLL, whose exports must stay ConfigDSN
+    # and ConfigDSNW (setup/flex_odbc_setup.def,
+    # sdk/abi-tests/tests/setup_exports.rs). The harness, perf tool, Rust
+    # sample, and client simulator stay in one four-package invocation. The
+    # test DLL and dm-proxy builds and the staged artifact set stay as they
+    # were.
+    $debugBuildLines = @([regex]::Matches($ciDebugBlock, '(?m)^\s*run:\s*(cargo build[^\r\n]*)$') | ForEach-Object { $_.Groups[1].Value.Trim() })
+    $debugFourPackages = @('flex-odbc-test-harness', 'flex-odbc-perf', 'flex-odbc-rust-sample', 'client-simulator')
+    $debugSetupBuildLines = @($debugBuildLines | Where-Object { $_ -match '-p\s+flex-odbc-setup\b' })
+    $debugCombinedBuildLines = @($debugBuildLines | Where-Object {
+            $buildLineText = $_
+            @($debugFourPackages | Where-Object { $buildLineText -match ("-p\s+" + [regex]::Escape($_) + '\b') }).Count -gt 0
+        })
+    $debugSetupOk = ($debugSetupBuildLines.Count -eq 1) -and
+        ([string]$debugSetupBuildLines[0] -eq 'cargo build -p flex-odbc-setup')
+    $debugCombinedOk = $false
+    if ($debugCombinedBuildLines.Count -eq 1) {
+        $debugCombinedLine = [string]$debugCombinedBuildLines[0]
+        $debugCombinedFound = @([regex]::Matches($debugCombinedLine, '(?:^|\s)-p\s+(\S+)') | ForEach-Object { $_.Groups[1].Value })
+        $debugCombinedOk = ($debugCombinedLine -match '^cargo build(?:\s+-p\s+\S+)+$') -and
+            ($debugCombinedFound.Count -eq $debugFourPackages.Count) -and
+            (@($debugFourPackages | Where-Object { $debugCombinedFound -notcontains $_ }).Count -eq 0) -and
+            ($debugCombinedFound -notcontains 'flex-odbc-setup')
+    }
+    $debugNoCombinedSetupOk = @($debugBuildLines | Where-Object {
+            $linePackages = @([regex]::Matches($_, '(?:^|\s)-p\s+(\S+)') | ForEach-Object { $_.Groups[1].Value })
+            ($linePackages -contains 'flex-odbc-setup') -and
+            (@($linePackages | Where-Object { $_ -ne 'flex-odbc-setup' }).Count -gt 0)
+        }).Count -eq 0
+    $debugOtherBuildsOk = ($debugBuildLines.Count -eq 4) -and
+        ($debugBuildLines -contains 'cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll') -and
+        ($debugBuildLines -contains 'cargo build -p flex-odbc-setup') -and
+        ($debugBuildLines -contains 'cargo build --release --manifest-path tools\dm-proxy\Cargo.toml')
+    $debugStagingOk = $ciDebugBlock.Contains('(Join-Path $debug "flex-odbc-test-harness.exe")') -and
+        $ciDebugBlock.Contains('(Join-Path $debug "flex-odbc-mock-sidecar.exe")') -and
+        $ciDebugBlock.Contains('(Join-Path $debug "rust-sidecar.exe")') -and
+        $ciDebugBlock.Contains('(Join-Path $debug "client-simulator.exe")') -and
+        $ciDebugBlock.Contains('"target\test-dll\debug\flex_odbc.dll"') -and
+        $ciDebugBlock.Contains('"flex_odbc_test.dll"') -and
+        $ciDebugBlock.Contains('Join-Path $debug "flex_odbc_setup.dll"') -and
+        $ciDebugBlock.Contains('"flex_odbc_setup_debug.dll"') -and
+        $ciDebugBlock.Contains('"tools\dm-proxy\target\release\flex_odbc_dm_proxy.dll"') -and
+        $ciDebugBlock.Contains('Copy-Item $dmProxy $artifacts') -and
+        $ciDebugBlock.Contains('name: flex-odbc-debug-binaries') -and
+        ($ciDebugBlock -match '(?m)^\s*path:\s*artifacts\s*$')
+    $debugSingleBuildOk = $debugSetupOk -and $debugCombinedOk -and $debugNoCombinedSetupOk -and
+        $debugOtherBuildsOk -and $debugStagingOk -and
+        ($ciDebugBlock -notmatch 'Build Rust sample sidecar') -and
         ($ciDebugBlock -notmatch '(?m)cargo build -p flex-odbc-test-harness -p flex-odbc-perf\s*$') -and
         ($ciDebugBlock -notmatch '(?m)run:\s*cargo build -p flex-odbc-rust-sample\s*$') -and
-        ($ciDebugBlock -notmatch '(?m)run:\s*cargo build -p client-simulator\s*$') -and
-        ($ciDebugBlock -notmatch 'Build Rust sample sidecar') -and
-        $ciDebugBlock.Contains('(Join-Path $debug "client-simulator.exe")')
-    Assert-Gate 'ci-build-debug-single-rust-build' $debugSingleBuildOk 'build_debug must build the harness, perf tool, Rust sample, and client simulator in one cargo invocation with no separate build and stage client-simulator.exe'
+        ($ciDebugBlock -notmatch '(?m)run:\s*cargo build -p client-simulator\s*$')
+    Assert-Gate 'ci-build-debug-single-rust-build' $debugSingleBuildOk ("build_debug must keep flex-odbc-setup as its own 'cargo build -p flex-odbc-setup' invocation, build harness/perf/Rust sample/client simulator in one four-package cargo invocation, never combine flex-odbc-setup into that invocation, keep the test DLL and dm-proxy builds (four cargo build lines total), and keep the staged artifacts unchanged; setup=$debugSetupOk combined=$debugCombinedOk noCombinedSetup=$debugNoCombinedSetupOk otherBuilds=$debugOtherBuildsOk (buildLines=$($debugBuildLines.Count)) staging=$debugStagingOk")
 
     # CI032-ci-speedup-e2e-installer-cache: E2E reuses the debug artifact and
     # runs no Rust toolchain; installer_build reuses the release custom action.
@@ -1817,6 +2005,34 @@ function Invoke-GateSelfTests {
         $ciLintInstallerBlock.Contains('.\scripts\build-installer.ps1 -SkipBuild -Version $next -SkipCustomAction -SkipToolRestore') -and
         $ciLintInstallerBlock.Contains('actions/setup-dotnet@')
     Assert-Gate 'ci-installer-build-reuses-artifacts' $installerReuseOk 'installer_build must stage the release custom action, pass -SkipCustomAction/-SkipToolRestore, and run no Rust toolchain'
+
+    # CI033-ci-speedup-followups: the item closes with the flex_odbc_server
+    # flake either fixed or documented (evidence, candidate test, cause or
+    # hypothesis), and the resolution records the tail overlap and the
+    # separate setup build (the combined build was investigated and rejected
+    # because feature unification changes the setup DLL exports).
+    $ci033ItemPath = Join-Path $RepoRoot 'docs\tracking\items\2027-01\CI033-ci-speedup-followups.md'
+    $ci033ItemText = ''
+    if (Test-Path -LiteralPath $ci033ItemPath) { $ci033ItemText = Get-Content -Raw -LiteralPath $ci033ItemPath }
+    $ci033FlakeMatch = [regex]::Match($ci033ItemText, '(?ms)^- Flake:.*?(?=^- |\z)')
+    $ci033FlakeText = if ($ci033FlakeMatch.Success) { $ci033FlakeMatch.Value } else { '' }
+    $ci033ResolvedMatch = [regex]::Match($ci033ItemText, '(?ms)^- Resolved \([^)]*\):.*?(?=^- |\z)')
+    $ci033ResolvedText = if ($ci033ResolvedMatch.Success) { $ci033ResolvedMatch.Value } else { '' }
+    $ci033StateOk = ($ci033ItemText -match '(?m)^state:\s*resolved\s*$') -and
+        ($ci033ItemText -match '(?m)^status_text:\s*resolved\b')
+    $ci033FlakeOk = ($ci033FlakeText -match 'flex_odbc_server') -and
+        $ci033FlakeText.Contains('connected_session_activity_resets_the_connected_idle_timer') -and
+        ($ci033FlakeText -match 'exit 101') -and
+        ($ci033FlakeText -match 'serial retry') -and
+        ($ci033FlakeText -match 'cause|hypothesis') -and
+        ($ci033FlakeText -match '\bdocumented\b|\bfixed\b')
+    $ci033ResolvedOk = ($ci033ResolvedText -match 'tail') -and
+        $ci033ResolvedText.Contains('flex-odbc-setup') -and
+        $ci033ResolvedText.Contains('concurrent') -and
+        ($ci033ResolvedText -match 'rejected') -and
+        ($ci033ResolvedText -match 'feature')
+    $ci033ClosureOk = $ci033StateOk -and $ci033FlakeOk -and $ci033ResolvedOk
+    Assert-Gate 'ci033-server-flake-documented' $ci033ClosureOk ("CI033 item must be resolved with a '- Flake:' record for flex_odbc_server (evidence exit 101/serial retry, candidate test connected_session_activity_resets_the_connected_idle_timer, cause or hypothesis, documented or fixed) and a '- Resolved (date):' record naming the concurrent tail overlap, flex-odbc-setup kept separate because combining it was rejected for feature unification; state=$ci033StateOk flake=$ci033FlakeOk resolved=$ci033ResolvedOk")
 
     $replayScriptText = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot 'scripts\replay-scenarios.ps1')
     $testDmScriptText = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot 'scripts\test-dm.ps1')
