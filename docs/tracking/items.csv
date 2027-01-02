@@ -102,7 +102,7 @@ WIR003-cancel-not-in-flight-contract,issue,resolved,wire,medium,M,2026-12-27,"ca
 WIR004-sdk-one-data-request-busy,issue,resolved,wire,medium,M,2026-12-27,C#/Java server SDKs lack the one-data-request busy rule and release the in-flight entry on cancel,,#1102,PT-31,2026-12-31
 WIR010-live-cursors-field-collision,issue,resolved,wire,medium,M,2026-12-27,ADR 0041 proposed `supports_live_cursors = 19/26` collides with `supports_browse_connect = 19/26`,,#1125,PT-31,2026-12-31
 CI024-perf-ci-stage2-compare-enforce,def,resolved,ci,medium,M,2026-12-24,CI perf job Stage 2 compare/enforce landed; Stage 3 required-check promotion remains,,,,2026-12-31
-WFL118-mailbox-deferred-followups,issue,resolved,workflow,low,M,2027-01-02,"mailbox follow-ups for reused ids, manual cleanup, Windows id collisions, severity, and message fields",,,,2027-01-02
+WFL118-mailbox-deferred-followups,issue,resolved,workflow,low,M,2027-01-02,"mailbox follow-ups for reused ids, manual cleanup, Windows id collisions, severity, and message fields",,#1251,,2027-01-02
 DOC105-test-specs-refs,issue,resolved,docs,low,M,2027-01-01,docs/test-specs stale path references updated to the current docs layout,,#1223,,2027-01-01
 WFL116-backlog-dashboard-category-id-scan,issue,resolved,workflow,low,S,2027-01-01,backlog dashboard scan does not recognize category-code item IDs,,#1233,,2027-01-02
 WFL117-coder-tester-reviewer-mailbox,issue,resolved,workflow,low,M,2027-01-01,"coder, tester, and reviewer exchange messages through the architect's context; use a file-based per-task mailbox instead",,,,2027-01-02
