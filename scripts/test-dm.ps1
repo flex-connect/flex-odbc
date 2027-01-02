@@ -1947,7 +1947,7 @@ function Invoke-DmSelfTest {
         # only thing to catch here.
         try {
             $helperBase = Join-Path $flexTestsKey "TestDmProvisioningSelfTest-$PID-$([guid]::NewGuid().ToString('N'))"
-            $helperResults = @(Invoke-DmRegistryProvisioningSelfTest -BasePath $helperBase)
+            $helperResults = @(Invoke-DmRegistryProvisioningSelfTest -BasePath $helperBase -RootKey $flexTestsKey)
             foreach ($result in $helperResults) {
                 $results.Add($result)
             }

@@ -7,7 +7,7 @@
 # self-tests through `python`) from the repository root, at most -Throttle at a
 # time (-Sequential forces 1). PSScriptAnalyzer runs as its own job in the same
 # wave when the module is installed; otherwise it is skipped. Each job writes
-# `.local/script-selftest-logs/<stamp>/<job>.log`; a timed-out job is killed as
+# `.local/script-selftest-logs/<stamp>-<PID>-<guid>/<job>.log`; a timed-out job is killed as
 # a process tree and reported as exit 124. Every job still runs on failure and
 # all failures are reported before a non-zero exit.
 #
@@ -224,15 +224,9 @@ function New-UniqueLogDirectory {
         [void][System.IO.Directory]::CreateDirectory($BaseRoot)
     }
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    for ($attempt = 0; $attempt -lt 10; $attempt++) {
-        $suffix = if ($attempt -eq 0) { '' } else { '-' + [guid]::NewGuid().ToString('N').Substring(0, 8) }
-        $candidate = Join-Path $BaseRoot ("{0}-{1}{2}" -f $stamp, $PID, $suffix)
-        try {
-            New-Item -ItemType Directory -Path $candidate -ErrorAction Stop | Out-Null
-            return $candidate
-        } catch { }
-    }
-    throw "could not create a unique log directory under $BaseRoot"
+    $candidate = Join-Path $BaseRoot ("{0}-{1}-{2}" -f $stamp, $PID, [guid]::NewGuid().ToString('N').Substring(0, 8))
+    [void][System.IO.Directory]::CreateDirectory($candidate)
+    return $candidate
 }
 
 function Close-SelfTestState {
@@ -283,22 +277,34 @@ function Start-SelfTestProcess {
     $jobHandle = $null
     try {
         $jobHandle = New-FlexJobObject
-        [void](Add-ProcessToFlexJobObject $jobHandle $process)
+        if (-not (Add-ProcessToFlexJobObject $jobHandle $process)) {
+            try { [void][FlexOdbcJobObject]::CloseHandle($jobHandle) } catch { }
+            $jobHandle = $null
+        }
     } catch {
         if ($null -ne $jobHandle) {
             try { [void][FlexOdbcJobObject]::CloseHandle($jobHandle) } catch { }
         }
         $jobHandle = $null
     }
-    $state = [pscustomobject]@{
-        Process          = $process
-        Stdout           = $process.StandardOutput.ReadToEndAsync()
-        Stderr           = $process.StandardError.ReadToEndAsync()
-        JobHandle        = $jobHandle
-        LogFile          = $LogFile
-        Job              = $Job
-        Started          = [System.Diagnostics.Stopwatch]::StartNew()
-        EffectiveTimeout = [int]$Job.TimeoutSeconds
+    try {
+        $state = [pscustomobject]@{
+            Process          = $process
+            Stdout           = $process.StandardOutput.ReadToEndAsync()
+            Stderr           = $process.StandardError.ReadToEndAsync()
+            JobHandle        = $jobHandle
+            LogFile          = $LogFile
+            Job              = $Job
+            Started          = [System.Diagnostics.Stopwatch]::StartNew()
+            EffectiveTimeout = [int]$Job.TimeoutSeconds
+        }
+    } catch {
+        try { $process.Kill($true) } catch { }
+        if ($null -ne $jobHandle) {
+            try { [void][FlexOdbcJobObject]::CloseHandle($jobHandle) } catch { }
+        }
+        try { $process.Dispose() } catch { }
+        throw
     }
     return $state
 }
@@ -310,11 +316,15 @@ function Complete-SelfTestProcess {
     param($State, [bool]$TimedOut, [int]$ExitCode)
 
     if ($null -ne $State.Process) {
+        $jobMissing = $null -eq $State.JobHandle
         try {
             if (-not $State.Process.HasExited) {
                 try { $State.Process.Kill($true) } catch {
                     try { Stop-Process -Id $State.Process.Id -Force -ErrorAction SilentlyContinue } catch { }
                 }
+            } elseif ($jobMissing) {
+                # Without a job object, fall back to Kill($true) at completion.
+                try { $State.Process.Kill($true) } catch { }
             }
         } catch { }
     }
@@ -678,10 +688,10 @@ Start-Sleep -Seconds 30
         Set-Content -LiteralPath $timeoutScript -Encoding utf8 -Value $timeoutScriptText
         $timeoutJob = New-SelfTestJob -Name 'timeout' -FilePath $psPath `
             -Arguments @('-NoProfile', '-NonInteractive', '-File', $timeoutScript) `
-            -WorkingDirectory $tempRoot -LogBase 'timeout' -JobTimeoutSeconds 3
+            -WorkingDirectory $tempRoot -LogBase 'timeout' -JobTimeoutSeconds 5
         $timeoutTimer = [System.Diagnostics.Stopwatch]::StartNew()
         $timeoutResults = @(Invoke-SelfTestWave -Jobs @($timeoutJob) -Throttle 1 `
-                -LogDirectory (Join-Path $tempRoot 'timeout-logs') -TimeoutSeconds 3 -Quiet)
+                -LogDirectory (Join-Path $tempRoot 'timeout-logs') -TimeoutSeconds 5 -Quiet)
         $timeoutTimer.Stop()
         $timeoutResult = $timeoutResults | Select-Object -First 1
         $reaped = $false
@@ -705,7 +715,7 @@ Start-Sleep -Seconds 30
             $timeoutResults.Count -eq 1 -and $null -ne $timeoutResult -and
             $timeoutResult.TimedOut -and $timeoutResult.ExitCode -eq 124 -and
             (Test-Path -LiteralPath $childPid) -and
-            $timeoutLog.Contains('[timeout] timeout: killed after 3s (process tree)') -and
+            $timeoutLog.Contains('[timeout] timeout: killed after 5s (process tree)') -and
             $reaped
         ) "results=$($timeoutResults | ForEach-Object { "$($_.Name)=$($_.ExitCode)" } | Join-String -Separator ', '); reaped=$reaped; log='$timeoutLog'"
         Assert-RunnerCase 'timeout-prompt' ($timeoutTimer.Elapsed.TotalSeconds -lt 15) `

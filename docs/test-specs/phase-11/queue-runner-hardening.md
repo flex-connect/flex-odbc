@@ -305,7 +305,7 @@ including `-SelfTestSplit`), and runs every command and PSScriptAnalyzer as
 separate processes in one throttle-3 wave. `queue_runner_selftest` invokes the
 runner with `-QueueRunnerOnly`; `scripts_selftest` invokes it with
 `-ScriptsOnly`. The runner aggregates failures and exits non-zero if any job
-fails; per-job logs land under `.local/script-selftest-logs/<stamp>`.
+fails; per-job logs land under `.local/script-selftest-logs/<stamp>-<PID>-<guid>`.
 
 **`scripts/PSScriptAnalyzerSettings.psd1`.** New file:
 
@@ -583,8 +583,9 @@ commit; the CI rule requires a scenario change or a `# query:` line; the runner
 blocks on a fixture-freeze or reviewer-tree violation in both the post-architect
 and resumed delivery-stage paths; `queue-control.ps1 -Checkpoint` records
 `commit` at `fixture-committed`/`fixture_committed` and `tip`/`status` at
-`reviewer-start`; `scripts_selftest` runs every `-SelfTest*` switch and the
-analyzer; `pr-state.ps1` prints the exact watcher JSON and exit codes; the three
+`reviewer-start`; `queue_runner_selftest` runs every `-SelfTest*` switch and
+`scripts_selftest` runs the script self-test commands and the analyzer;
+`pr-state.ps1` prints the exact watcher JSON and exit codes; the three
 drafts are applyable and `.claude/**` is untouched.
 
 ## Conflicts / pending

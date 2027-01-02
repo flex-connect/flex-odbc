@@ -2953,9 +2953,14 @@ exit 0
         $script:MonitorRepairState = @{}
         $script:FeederLastAttempt = @{}
         $script:FeederBackoff = @{}
-        if (Test-Path -LiteralPath $testDir) { Remove-Item -Recurse -Force $testDir }
-        foreach ($name in $savedGitEnv.Keys) {
-            [Environment]::SetEnvironmentVariable($name, $savedGitEnv[$name])
+        try {
+            if (Test-Path -LiteralPath $testDir) {
+                Remove-Item -LiteralPath $testDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        } finally {
+            foreach ($name in $savedGitEnv.Keys) {
+                [Environment]::SetEnvironmentVariable($name, $savedGitEnv[$name])
+            }
         }
     }
     Write-Host 'all queue-monitor self-tests passed'

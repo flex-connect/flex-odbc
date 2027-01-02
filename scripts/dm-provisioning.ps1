@@ -347,15 +347,23 @@ function Get-RegistryStateText {
 function Invoke-DmRegistryProvisioningSelfTest {
     param(
         [string]$BasePath = "",
+        [string]$RootKey = "",
         [string]$DriverName = "flex-odbc",
         [string]$DsnName = "flex-odbc SelfTest"
     )
 
+    if (-not $RootKey) {
+        if ($BasePath) {
+            $RootKey = Split-Path -Parent $BasePath
+        } else {
+            $RootKey = "HKCU:\SOFTWARE\FlexOdbcTests-$PID-$([guid]::NewGuid().ToString('N'))"
+        }
+    }
     if (-not $BasePath) {
-        $BasePath = "HKCU:\SOFTWARE\FlexOdbcTests\TestDmProvisioningSelfTest-$PID-$([guid]::NewGuid().ToString('N'))"
+        $BasePath = Join-Path $RootKey "TestDmProvisioningSelfTest-$PID-$([guid]::NewGuid().ToString('N'))"
     }
     $results = [System.Collections.Generic.List[object]]::new()
-    $flexTestsKey = "HKCU:\SOFTWARE\FlexOdbcTests"
+    $flexTestsKey = $RootKey
     $baseExistedBefore = Test-Path -LiteralPath $BasePath
     $flexTestsExistedBefore = Test-Path -LiteralPath $flexTestsKey
 

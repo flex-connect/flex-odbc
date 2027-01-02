@@ -413,7 +413,15 @@ function Get-SelfTestRunnerPlan {
         $script:SelfTestRunnerPlanCache = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
     }
     $rootKey = try { [System.IO.Path]::GetFullPath($RepoRoot) } catch { $RepoRoot }
-    $runnerKey = try { if ($QueueRunnerPath) { [System.IO.Path]::GetFullPath($QueueRunnerPath) } else { '' } } catch { $QueueRunnerPath }
+    $runnerKey = try {
+        if ($QueueRunnerPath) {
+            if ([System.IO.Path]::IsPathRooted($QueueRunnerPath)) {
+                [System.IO.Path]::GetFullPath($QueueRunnerPath)
+            } else {
+                [System.IO.Path]::GetFullPath((Join-Path $rootKey $QueueRunnerPath))
+            }
+        } else { '' }
+    } catch { $QueueRunnerPath }
     $cacheKey = "$rootKey|$runnerKey"
     if ($script:SelfTestRunnerPlanCache.ContainsKey($cacheKey)) {
         return $script:SelfTestRunnerPlanCache[$cacheKey]
@@ -422,11 +430,14 @@ function Get-SelfTestRunnerPlan {
     $pwsh = (Get-Process -Id $PID).Path
     $arguments = @('-NoProfile', '-NonInteractive', '-File', $runnerPath, '-Plan', '-RepoRoot', $RepoRoot)
     if ($QueueRunnerPath) { $arguments += @('-QueueRunnerPath', $QueueRunnerPath) }
-    $output = @(& $pwsh @arguments 2>&1)
-    if ($LASTEXITCODE -ne 0) {
-        throw ([string](($output | ForEach-Object { [string]$_ }) -join "`n"))
+    $started = Start-GateChildProcess -FilePath $pwsh -ArgumentList $arguments -WorkingDirectory $rootKey
+    $started.Process.WaitForExit()
+    $stdout = [string]$started.Stdout.GetAwaiter().GetResult()
+    $stderr = [string]$started.Stderr.GetAwaiter().GetResult()
+    if ($started.Process.ExitCode -ne 0) {
+        throw (($stdout + "`n" + $stderr).Trim())
     }
-    $plan = ((($output | ForEach-Object { [string]$_ }) -join "`n") | ConvertFrom-Json)
+    $plan = ($stdout | ConvertFrom-Json)
     $script:SelfTestRunnerPlanCache[$cacheKey] = $plan
     return $plan
 }

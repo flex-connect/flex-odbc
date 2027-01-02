@@ -347,6 +347,9 @@ param(
 
 #requires -Version 7
 
+# Derived from the bound -SelfTest* switches instead of a second hardcoded list.
+$script:SelfTestSwitchesRequested = @($PSBoundParameters.Keys | Where-Object { $_ -match '^SelfTest\w+$' })
+
 $ErrorActionPreference = 'Stop'
 # A caller (for example an agent harness) may export GIT_DIR or GIT_WORK_TREE;
 # git -C would then ignore -C and operate on the caller's repository instead of
@@ -454,165 +457,129 @@ $script:ClaudePath = $ClaudePath
 # Self-tests create throwaway git repos. Commit identity and line endings come
 # from the environment so the repos need no git config spawns; restore the
 # prior values when the self-test exits.
-$selfTestRun = $SelfTestCheckWait -or $SelfTestRebalance -or $SelfTestLaneWorktree -or
-    $SelfTestRepair -or $SelfTestTooling -or $SelfTestTriage -or
-    $SelfTestGracefulStop -or $SelfTestProcessReap -or $SelfTestFixtureFreeze -or
-    $SelfTestSplit
-$savedSelfTestGitEnv = @{}
+$selfTestRun = @($script:SelfTestSwitchesRequested).Count -gt 0
 if ($selfTestRun) {
-    $selfTestGitEnv = @{
-        GIT_AUTHOR_NAME = 'selftest'; GIT_AUTHOR_EMAIL = 'selftest@example.invalid'
-        GIT_COMMITTER_NAME = 'selftest'; GIT_COMMITTER_EMAIL = 'selftest@example.invalid'
-        GIT_CONFIG_COUNT = '1'; GIT_CONFIG_KEY_0 = 'core.autocrlf'; GIT_CONFIG_VALUE_0 = 'false'
-    }
-    foreach ($name in $selfTestGitEnv.Keys) {
-        $savedSelfTestGitEnv[$name] = [Environment]::GetEnvironmentVariable($name)
-        [Environment]::SetEnvironmentVariable($name, $selfTestGitEnv[$name])
-    }
-}
-
-if ($SelfTestCheckWait) {
+    $savedSelfTestGitEnv = @{}
     try {
-        Invoke-CheckWaitSelfTests
-        Write-Host 'all check-wait self-tests passed'
-        exit 0
-    } catch {
-        Write-Host $_.Exception.Message
-        exit 1
-    } finally {
-        foreach ($name in $savedSelfTestGitEnv.Keys) {
-            [Environment]::SetEnvironmentVariable($name, $savedSelfTestGitEnv[$name])
+        $selfTestGitEnv = @{
+            GIT_AUTHOR_NAME = 'selftest'; GIT_AUTHOR_EMAIL = 'selftest@example.invalid'
+            GIT_COMMITTER_NAME = 'selftest'; GIT_COMMITTER_EMAIL = 'selftest@example.invalid'
+            GIT_CONFIG_COUNT = '1'; GIT_CONFIG_KEY_0 = 'core.autocrlf'; GIT_CONFIG_VALUE_0 = 'false'
         }
-    }
-}
-
-if ($SelfTestRebalance) {
-    try {
-        Invoke-RebalanceSelfTests
-        Write-Host 'all rebalance self-tests passed'
-        exit 0
-    } catch {
-        Write-Host $_.Exception.Message
-        exit 1
-    } finally {
-        foreach ($name in $savedSelfTestGitEnv.Keys) {
-            [Environment]::SetEnvironmentVariable($name, $savedSelfTestGitEnv[$name])
+        foreach ($name in $selfTestGitEnv.Keys) {
+            $savedSelfTestGitEnv[$name] = [Environment]::GetEnvironmentVariable($name)
+            [Environment]::SetEnvironmentVariable($name, $selfTestGitEnv[$name])
         }
-    }
-}
 
-if ($SelfTestLaneWorktree) {
-    try {
-        Invoke-LaneWorktreeSelfTests
-        Write-Host 'all lane-worktree self-tests passed'
-        exit 0
-    } catch {
-        Write-Host $_.Exception.Message
-        exit 1
-    } finally {
-        foreach ($name in $savedSelfTestGitEnv.Keys) {
-            [Environment]::SetEnvironmentVariable($name, $savedSelfTestGitEnv[$name])
+        if ($SelfTestCheckWait) {
+            try {
+                Invoke-CheckWaitSelfTests
+                Write-Host 'all check-wait self-tests passed'
+                exit 0
+            } catch {
+                Write-Host $_.Exception.Message
+                exit 1
+            }
         }
-    }
-}
 
-if ($SelfTestRepair) {
-    try {
-        Invoke-RepairSelfTests
-        Write-Host 'all repair self-tests passed'
-        exit 0
-    } catch {
-        Write-Host $_.Exception.Message
-        exit 1
-    } finally {
-        foreach ($name in $savedSelfTestGitEnv.Keys) {
-            [Environment]::SetEnvironmentVariable($name, $savedSelfTestGitEnv[$name])
+        if ($SelfTestRebalance) {
+            try {
+                Invoke-RebalanceSelfTests
+                Write-Host 'all rebalance self-tests passed'
+                exit 0
+            } catch {
+                Write-Host $_.Exception.Message
+                exit 1
+            }
         }
-    }
-}
 
-if ($SelfTestTooling) {
-    try {
-        Invoke-ToolingSelfTests
-        Write-Host 'all tooling self-tests passed'
-        exit 0
-    } catch {
-        Write-Host $_.Exception.Message
-        exit 1
-    } finally {
-        foreach ($name in $savedSelfTestGitEnv.Keys) {
-            [Environment]::SetEnvironmentVariable($name, $savedSelfTestGitEnv[$name])
+        if ($SelfTestLaneWorktree) {
+            try {
+                Invoke-LaneWorktreeSelfTests
+                Write-Host 'all lane-worktree self-tests passed'
+                exit 0
+            } catch {
+                Write-Host $_.Exception.Message
+                exit 1
+            }
         }
-    }
-}
 
-if ($SelfTestGracefulStop) {
-    try {
-        Invoke-GracefulStopSelfTests
-        Write-Host 'all graceful-stop self-tests passed'
-        exit 0
-    } catch {
-        Write-Host $_.Exception.Message
-        exit 1
-    } finally {
-        foreach ($name in $savedSelfTestGitEnv.Keys) {
-            [Environment]::SetEnvironmentVariable($name, $savedSelfTestGitEnv[$name])
+        if ($SelfTestRepair) {
+            try {
+                Invoke-RepairSelfTests
+                Write-Host 'all repair self-tests passed'
+                exit 0
+            } catch {
+                Write-Host $_.Exception.Message
+                exit 1
+            }
         }
-    }
-}
 
-if ($SelfTestProcessReap) {
-    try {
-        Invoke-ProcessReapSelfTests
-        Write-Host 'all process-reap self-tests passed'
-        exit 0
-    } catch {
-        Write-Host $_.Exception.Message
-        exit 1
-    } finally {
-        foreach ($name in $savedSelfTestGitEnv.Keys) {
-            [Environment]::SetEnvironmentVariable($name, $savedSelfTestGitEnv[$name])
+        if ($SelfTestTooling) {
+            try {
+                Invoke-ToolingSelfTests
+                Write-Host 'all tooling self-tests passed'
+                exit 0
+            } catch {
+                Write-Host $_.Exception.Message
+                exit 1
+            }
         }
-    }
-}
 
-if ($SelfTestFixtureFreeze) {
-    try {
-        Invoke-FixtureFreezeSelfTests
-        Write-Host 'all fixture-freeze self-tests passed'
-        exit 0
-    } catch {
-        Write-Host $_.Exception.Message
-        exit 1
-    } finally {
-        foreach ($name in $savedSelfTestGitEnv.Keys) {
-            [Environment]::SetEnvironmentVariable($name, $savedSelfTestGitEnv[$name])
+        if ($SelfTestGracefulStop) {
+            try {
+                Invoke-GracefulStopSelfTests
+                Write-Host 'all graceful-stop self-tests passed'
+                exit 0
+            } catch {
+                Write-Host $_.Exception.Message
+                exit 1
+            }
         }
-    }
-}
 
-if ($SelfTestSplit) {
-    try {
-        Invoke-SplitSelfTests
-        Write-Host 'all split self-tests passed'
-        exit 0
-    } catch {
-        Write-Host $_.Exception.Message
-        exit 1
-    } finally {
-        foreach ($name in $savedSelfTestGitEnv.Keys) {
-            [Environment]::SetEnvironmentVariable($name, $savedSelfTestGitEnv[$name])
+        if ($SelfTestProcessReap) {
+            try {
+                Invoke-ProcessReapSelfTests
+                Write-Host 'all process-reap self-tests passed'
+                exit 0
+            } catch {
+                Write-Host $_.Exception.Message
+                exit 1
+            }
         }
-    }
-}
-if ($SelfTestTriage) {
-    try {
-        Invoke-TriageSelfTests
-        Write-Host 'all triage self-tests passed'
-        exit 0
-    } catch {
-        Write-Host $_.Exception.Message
-        exit 1
+
+        if ($SelfTestFixtureFreeze) {
+            try {
+                Invoke-FixtureFreezeSelfTests
+                Write-Host 'all fixture-freeze self-tests passed'
+                exit 0
+            } catch {
+                Write-Host $_.Exception.Message
+                exit 1
+            }
+        }
+
+        if ($SelfTestSplit) {
+            try {
+                Invoke-SplitSelfTests
+                Write-Host 'all split self-tests passed'
+                exit 0
+            } catch {
+                Write-Host $_.Exception.Message
+                exit 1
+            }
+        }
+
+        if ($SelfTestTriage) {
+            try {
+                Invoke-TriageSelfTests
+                Write-Host 'all triage self-tests passed'
+                exit 0
+            } catch {
+                Write-Host $_.Exception.Message
+                exit 1
+            }
+        }
     } finally {
         foreach ($name in $savedSelfTestGitEnv.Keys) {
             [Environment]::SetEnvironmentVariable($name, $savedSelfTestGitEnv[$name])

@@ -325,11 +325,9 @@ Per-scenario outcome:
   9,321 / 216.
 - **Tenth self-test switch.** The brief says "all 9 `-SelfTest*` switches"; the
   spec adds a tenth, `-SelfTestSplit`, per the structural-verification
-  requirement. The CI job's required list in `.github/workflows/ci.yml` still
-  names the original nine; its discovery loop parses the param block and runs
-  every `-SelfTest*` switch, so `-SelfTestSplit` runs without editing `ci.yml`.
-  Adding it to the required list is a separate `ci.yml` change outside this
-  task's touches.
+  requirement. The CI job now invokes the shared runner (CI031) with
+  `-QueueRunnerOnly`; the runner parses the param block, requires all ten
+  switches including `-SelfTestSplit`, and runs each in its own process.
 - **Analyzer settings outside touches.** `scripts/PSScriptAnalyzerSettings.psd1`
   is outside the task touches; the split must be analyzer-clean under the
   existing settings. If a new finding appears, fix the code rather than adding

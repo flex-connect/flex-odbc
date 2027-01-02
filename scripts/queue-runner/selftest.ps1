@@ -7740,8 +7740,12 @@ function Invoke-SplitSelfTests {
                 # before the bounded timeout starts.
                 $readyTimer = [System.Diagnostics.Stopwatch]::StartNew()
                 while (-not (Test-Path -LiteralPath $ReadyPath)) {
-                    if ($proc.HasExited) { throw "child pwsh exited before writing readiness file after $TimeoutMs ms timeout" }
-                    if ($readyTimer.ElapsedMilliseconds -ge 60000) { throw "child pwsh did not become ready after 60000 ms" }
+                    if ($proc.HasExited) { throw "child pwsh exited before writing readiness file" }
+                    if ($readyTimer.ElapsedMilliseconds -ge 60000) {
+                        try { $proc.Kill($true) } catch { try { $proc.Kill() } catch { } }
+                        try { [void]$proc.WaitForExit(5000) } catch { }
+                        throw "child pwsh did not become ready after 60000 ms"
+                    }
                     Start-Sleep -Milliseconds 25
                 }
             }
@@ -7754,10 +7758,14 @@ function Invoke-SplitSelfTests {
                 }
             }
             $proc.WaitForExit()
+            $stdout = ''
+            if ($stdoutTask.Wait(5000)) { try { $stdout = $stdoutTask.GetAwaiter().GetResult() } catch { } }
+            $stderr = ''
+            if ($stderrTask.Wait(5000)) { try { $stderr = $stderrTask.GetAwaiter().GetResult() } catch { } }
             return [pscustomobject]@{
                 ExitCode = $proc.ExitCode
-                Stdout = $stdoutTask.GetAwaiter().GetResult()
-                Stderr = $stderrTask.GetAwaiter().GetResult()
+                Stdout = $stdout
+                Stderr = $stderr
             }
         } finally {
             $proc.Dispose()
@@ -8178,14 +8186,26 @@ Start-Sleep -Seconds 10
     $mainFunc = $entryAst.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Invoke-QueueRunnerMain' } | Select-Object -First 1
     Assert-SpTrue ($null -ne $mainFunc) 'split-selftest-switches' 'Invoke-QueueRunnerMain is defined'
     $dispatch = @{}
-    foreach ($stmt in $mainFunc.Body.EndBlock.Statements) {
-        if ($stmt -is [System.Management.Automation.Language.IfStatementAst]) {
-            $cond = $stmt.Clauses[0].Item1.Extent.Text.Trim()
-            if ($cond -match '^\$SelfTest\w+$') {
-                $dispatch[$cond.Substring(1)] = $stmt.Clauses[0].Item2.Extent.Text
+    $walkDispatch = $null
+    $walkDispatch = {
+        param($statements)
+        foreach ($stmt in @($statements)) {
+            if ($stmt -is [System.Management.Automation.Language.IfStatementAst]) {
+                $cond = $stmt.Clauses[0].Item1.Extent.Text.Trim()
+                if ($cond -cmatch '^\$SelfTest[A-Z]\w*$') {
+                    $dispatch[$cond.Substring(1)] = $stmt.Clauses[0].Item2.Extent.Text
+                }
+                foreach ($clause in $stmt.Clauses) { & $walkDispatch $clause.Item2.Statements }
+                if ($stmt.ElseClause) { & $walkDispatch $stmt.ElseClause.Statements }
+            } elseif ($stmt -is [System.Management.Automation.Language.TryStatementAst]) {
+                & $walkDispatch $stmt.Body.Statements
+                foreach ($catchClause in $stmt.CatchClauses) { & $walkDispatch $catchClause.Body.Statements }
+                if ($stmt.Finally) { & $walkDispatch $stmt.Finally.Statements }
             }
         }
     }
+    & $walkDispatch $mainFunc.Body.EndBlock.Statements
+    Assert-SpEqual $dispatch.Count 10 'split-selftest-switches' 'the entry point dispatches exactly ten SelfTest switches'
     $expectedDispatch = @{
         SelfTestCheckWait = 'Invoke-CheckWaitSelfTests'
         SelfTestRebalance = 'Invoke-RebalanceSelfTests'
