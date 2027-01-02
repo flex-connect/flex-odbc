@@ -787,7 +787,7 @@ Run these before merging a workflow change; all must exit 0.
 | Fixture freeze | `scripts/check-fixture-freeze.ps1` | `check-fixture-freeze.ps1 -SelfTest` | `docs/developer/queue-triage.md` fixture freeze section |
 | Reviewer tree check | `Test-ReviewerTreeUnchanged`, `Test-FixtureFreezeForTask` | `-SelfTestFixtureFreeze` | `docs/developer/queue-triage.md` fixture freeze section |
 | PR state | `scripts/pr-state.ps1` | `pr-state.ps1 -SelfTest` | `docs/developer/queue-lanes.md` PR state helper |
-| Script self-tests and analyzer | `.github/workflows/ci.yml` `queue_runner_selftest` and `scripts_selftest`, `scripts/PSScriptAnalyzerSettings.psd1` | `queue_runner_selftest` and `scripts_selftest` jobs, `queue-proposer.ps1 -SelfTest`, `test.ps1 -SelfTestJobTimeout` | `docs/developer/queue-commands.md` script self-tests |
+| Script self-tests and analyzer | `.github/workflows/ci.yml` `queue_runner_selftest` and `scripts_selftest`, `scripts/run-script-selftests.ps1`, `scripts/PSScriptAnalyzerSettings.psd1` | `.\scripts\run-script-selftests.ps1`, `.\scripts\run-script-selftests.ps1 -SelfTest`, `queue-proposer.ps1 -SelfTest`, `test.ps1 -SelfTestJobTimeout` | `docs/developer/queue-commands.md` script self-tests |
 
 ### 10.4 Change checklist
 
@@ -802,7 +802,7 @@ Run these before merging a workflow change; all must exit 0.
 - [ ] A new ADR carries a `Grill:` line; a required grill has its notes and
       passes `check-adr-grill.ps1`.
 - [ ] A new check has a `-SelfTest` and is wired into `docs_checks` and `gate.ps1`.
-- [ ] A new script has a `-SelfTest` and is covered by `scripts_selftest` (or `queue_runner_selftest` for queue-runner switches);
+- [ ] A new script has a `-SelfTest` and is listed in `scripts/run-script-selftests.ps1` for `scripts_selftest` (or is a `-SelfTest*` switch on `scripts/queue-runner.ps1` for `queue_runner_selftest`, which the runner discovers);
       PSScriptAnalyzer is clean.
 - [ ] Run every self-test in 10.2 and `gate.ps1 -Base origin/main`.
 - [ ] Open a PR; do not push to `main`.

@@ -603,8 +603,6 @@ function Invoke-RepairSelfTests {
         Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-setup' 'git init failed'
         # The replay cherry-picks without -c, so the throwaway repo carries its
         # own identity instead of depending on the host's global config.
-        & git -C $repo config user.name test
-        & git -C $repo config user.email test@example.com
         New-RpCommit $repo 'README.md' 'test' 'init'
         & git -C $repo remote add origin $remote
         & git -C $repo push --quiet -u origin HEAD:main
@@ -1288,8 +1286,6 @@ function Invoke-RepairSelfTests {
         $noOrigin = Join-Path $temp 'no-origin'
         New-Item -ItemType Directory -Path $noOrigin -Force | Out-Null
         & git -C $noOrigin init -q -b main
-        & git -C $noOrigin config user.name test
-        & git -C $noOrigin config user.email test@example.com
         New-RpCommit $noOrigin 'README.md' 'base' 'init'
         & git -C $noOrigin checkout -q -b feat/no-origin
         $savedRepoRootForNoOrigin = $script:RepoRoot
@@ -1821,8 +1817,6 @@ function Invoke-RepairSelfTests {
         $noOriginRepo = Join-Path $temp 'no-origin'
         & git init --quiet $noOriginRepo
         Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-merge-check' 'git init no-origin failed'
-        & git -C $noOriginRepo config user.name test
-        & git -C $noOriginRepo config user.email test@example.com
         New-RpCommit $noOriginRepo 'a.txt' 'a' 'no origin init'
         $script:RepoRoot = $noOriginRepo
         $fetchFail = Get-ReplayMergeCheck 'main'
@@ -1838,8 +1832,6 @@ function Invoke-RepairSelfTests {
         Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-merge-check' 'git init --bare stale-origin failed'
         & git init --quiet $staleRepo
         Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-merge-check' 'git init stale-origin failed'
-        & git -C $staleRepo config user.name test
-        & git -C $staleRepo config user.email test@example.com
         & git -C $staleRepo symbolic-ref HEAD refs/heads/main
         New-RpCommit $staleRepo 'a.txt' 'a' 'stale origin init'
         & git -C $staleRepo remote add origin $staleRemote
@@ -1862,8 +1854,6 @@ function Invoke-RepairSelfTests {
         Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-merge-check' 'git init --bare no-main failed'
         & git init --quiet $noMainRepo
         Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-merge-check' 'git init no-main failed'
-        & git -C $noMainRepo config user.name test
-        & git -C $noMainRepo config user.email test@example.com
         New-RpCommit $noMainRepo 'a.txt' 'a' 'no main init'
         & git -C $noMainRepo checkout -q -b topic
         & git -C $noMainRepo remote add origin $noMainRemote
@@ -2548,9 +2538,6 @@ function Invoke-ToolingSelfTests {
     try {
         New-Item -ItemType Directory -Path $conflictRepo -Force | Out-Null
         & git -C $conflictRepo init -q -b main 2>$null
-        & git -C $conflictRepo config user.name 'selftest'
-        & git -C $conflictRepo config user.email 'selftest@example.invalid'
-        & git -C $conflictRepo config core.autocrlf false
         New-Item -ItemType Directory -Path (Join-Path $conflictRepo 'docs') -Force | Out-Null
         Set-Content -LiteralPath (Join-Path $conflictRepo 'docs/é.md') -Value 'base' -Encoding utf8
         & git -C $conflictRepo add -- 'docs/é.md'
@@ -2773,9 +2760,6 @@ function Invoke-ToolingSelfTests {
     try {
         New-Item -ItemType Directory -Path $crRepo -Force | Out-Null
         & git -C $crRepo init -q -b main 2>$null
-        & git -C $crRepo config user.name 'selftest'
-        & git -C $crRepo config user.email 'selftest@example.invalid'
-        & git -C $crRepo config core.autocrlf false
         Set-Content -LiteralPath (Join-Path $crRepo 'base.txt') -Value 'base' -Encoding utf8
         & git -C $crRepo add -- base.txt
         & git -C $crRepo commit -q -m 'base'
@@ -2815,9 +2799,6 @@ function Invoke-ToolingSelfTests {
         & git --git-dir $subsumedRemote symbolic-ref HEAD refs/heads/main
         & git init --quiet $subsumedRepo
         Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git init failed'
-        & git -C $subsumedRepo config user.name 'selftest'
-        & git -C $subsumedRepo config user.email 'selftest@example.invalid'
-        & git -C $subsumedRepo config core.autocrlf false
         New-Item -ItemType Directory -Path (Join-Path $subsumedRepo 'docs/tracking/items/2026-12') -Force | Out-Null
         $subsumedBase = @(
             '# Deferred',
@@ -2863,9 +2844,6 @@ function Invoke-ToolingSelfTests {
 
         & git clone --quiet $subsumedRemote $subsumedOther
         Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git clone failed'
-        & git -C $subsumedOther config user.name 'selftest'
-        & git -C $subsumedOther config user.email 'selftest@example.invalid'
-        & git -C $subsumedOther config core.autocrlf false
         & git -C $subsumedOther checkout -q main
         $subsumedUpstream = @(
             '# Deferred',
@@ -3059,9 +3037,6 @@ function Invoke-ToolingSelfTests {
         & git --git-dir $rtRemote symbolic-ref HEAD refs/heads/main
         & git init --quiet $rtRepo
         Assert-TlEqual $LASTEXITCODE 0 'replay-reviewed-tip' 'git init failed'
-        & git -C $rtRepo config user.name 'selftest'
-        & git -C $rtRepo config user.email 'selftest@example.invalid'
-        & git -C $rtRepo config core.autocrlf false
         Set-Content -LiteralPath (Join-Path $rtRepo 'base.txt') -Value 'base' -Encoding utf8
         & git -C $rtRepo add -- base.txt
         & git -C $rtRepo commit -q -m 'base'
@@ -3083,9 +3058,6 @@ function Invoke-ToolingSelfTests {
 
         & git clone --quiet $rtRemote $rtOther
         Assert-TlEqual $LASTEXITCODE 0 'replay-reviewed-tip' 'git clone failed'
-        & git -C $rtOther config user.name 'selftest'
-        & git -C $rtOther config user.email 'selftest@example.invalid'
-        & git -C $rtOther config core.autocrlf false
         & git -C $rtOther checkout -q main
         Set-Content -LiteralPath (Join-Path $rtOther 'main.txt') -Value 'main' -Encoding utf8
         & git -C $rtOther add -- main.txt
@@ -4992,9 +4964,6 @@ function Invoke-ToolingSelfTests {
         $prefixRepo = Join-Path $prefixTemp 'repo'
         New-Item -ItemType Directory -Path $prefixRepo -Force | Out-Null
         & git -C $prefixRepo init -q -b main 2>$null
-        & git -C $prefixRepo config user.name 'selftest'
-        & git -C $prefixRepo config user.email 'selftest@example.invalid'
-        & git -C $prefixRepo config core.autocrlf false
         Set-Content -LiteralPath (Join-Path $prefixRepo 'base.txt') -Value 'base' -Encoding utf8
         & git -C $prefixRepo add -- base.txt
         & git -C $prefixRepo commit -q -m 'base'
@@ -5275,9 +5244,6 @@ try {
         $releaseRepo = Join-Path $releaseTemp 'repo'
         New-Item -ItemType Directory -Path $releaseRepo -Force | Out-Null
         & git -C $releaseRepo init -q -b main 2>$null
-        & git -C $releaseRepo config user.name 'selftest'
-        & git -C $releaseRepo config user.email 'selftest@example.invalid'
-        & git -C $releaseRepo config core.autocrlf false
         Set-Content -LiteralPath (Join-Path $releaseRepo 'base.txt') -Value 'base' -Encoding utf8
         & git -C $releaseRepo add -- base.txt
         & git -C $releaseRepo commit -q -m 'base'
@@ -5931,9 +5897,6 @@ Done.
         Add-Content -LiteralPath (Join-Path $fixDir '.git/info/exclude') -Value 'tasks.json*'
         Add-Content -LiteralPath (Join-Path $fixDir '.git/info/exclude') -Value 'gate-ok.ps1'
         Add-Content -LiteralPath (Join-Path $fixDir '.git/info/exclude') -Value 'gate-fail.ps1'
-        & git -C $fixDir config user.email 'selftest@example.invalid'
-        & git -C $fixDir config user.name 'selftest'
-        & git -C $fixDir config core.autocrlf false
         & git -C $fixDir checkout -q -b 'feat/fix' 2>$null
         Set-Content -LiteralPath (Join-Path $fixDir 'file.txt') -Value 'one' -NoNewline
         & git -C $fixDir add file.txt
@@ -6097,9 +6060,6 @@ Done.
     function Initialize-OwnRepo([string]$Path) {
         New-Item -ItemType Directory -Path $Path -Force | Out-Null
         & git -C $Path init -q -b main 2>$null
-        & git -C $Path config user.name 'selftest'
-        & git -C $Path config user.email 'selftest@example.invalid'
-        & git -C $Path config core.autocrlf false
         Set-Content -LiteralPath (Join-Path $Path 'base.txt') -Value 'base' -Encoding utf8
         & git -C $Path add -- base.txt
         & git -C $Path commit -q -m 'base'
@@ -6592,9 +6552,6 @@ Done.
     try {
         New-Item -ItemType Directory -Force -Path $settleDir | Out-Null
         & git -C $settleDir init -q -b main 2>$null
-        & git -C $settleDir config user.name 'selftest'
-        & git -C $settleDir config user.email 'selftest@example.invalid'
-        & git -C $settleDir config core.autocrlf false
         Set-Content -LiteralPath (Join-Path $settleDir 'base.txt') -Value 'base' -Encoding utf8
         & git -C $settleDir add -- base.txt
         & git -C $settleDir commit -q -m 'base'
@@ -6712,9 +6669,6 @@ function Invoke-FixtureFreezeSelfTests {
     function New-FfRepo([string]$Path, [switch]$Violation) {
         New-Item -ItemType Directory -Path $Path -Force | Out-Null
         & git -C $Path init -q -b main 2>$null
-        & git -C $Path config user.name 'selftest'
-        & git -C $Path config user.email 'selftest@example.invalid'
-        & git -C $Path config core.autocrlf false
         Set-Content -LiteralPath (Join-Path $Path 'base.txt') -Value 'base' -Encoding utf8
         & git -C $Path add -- base.txt
         & git -C $Path commit -q -m 'base'
@@ -6767,9 +6721,6 @@ function Invoke-FixtureFreezeSelfTests {
         & git init --bare -q $origin 2>$null
         New-Item -ItemType Directory -Path $Path -Force | Out-Null
         & git -C $Path init -q -b main 2>$null
-        & git -C $Path config user.name 'selftest'
-        & git -C $Path config user.email 'selftest@example.invalid'
-        & git -C $Path config core.autocrlf false
         Set-Content -LiteralPath (Join-Path $Path 'base.txt') -Value 'base' -Encoding utf8
         if ($MainHasCodeOwners) {
             New-Item -ItemType Directory -Path (Join-Path $Path '.github') -Force | Out-Null
@@ -7479,9 +7430,6 @@ updated: 2026-12-31
         $prLinkTrackRepo = Join-Path $temp 'tracking-pr-link'
         New-Item -ItemType Directory -Path (Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12') -Force | Out-Null
         & git -C $prLinkTrackRepo init -q -b main 2>$null
-        & git -C $prLinkTrackRepo config user.name 'selftest'
-        & git -C $prLinkTrackRepo config user.email 'selftest@example.invalid'
-        & git -C $prLinkTrackRepo config core.autocrlf false
         [System.IO.File]::WriteAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12\TST931-task-one.md'), $t1Text, $utf8NoBom)
         [System.IO.File]::WriteAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12\TST932-task-two.md'), $t2Text, $utf8NoBom)
         [System.IO.File]::WriteAllText((Join-Path $prLinkTrackRepo 'docs\tracking\items\2026-12\TST933-task-three.md'), $t3Text, $utf8NoBom)
@@ -7516,9 +7464,6 @@ updated: 2026-12-31
         $prLinkBadRepo = Join-Path $temp 'tracking-pr-link-bad'
         New-Item -ItemType Directory -Path (Join-Path $prLinkBadRepo 'docs\tracking\items\2026-12') -Force | Out-Null
         & git -C $prLinkBadRepo init -q -b main 2>$null
-        & git -C $prLinkBadRepo config user.name 'selftest'
-        & git -C $prLinkBadRepo config user.email 'selftest@example.invalid'
-        & git -C $prLinkBadRepo config core.autocrlf false
         [System.IO.File]::WriteAllText((Join-Path $prLinkBadRepo 'docs\tracking\items\2026-12\TST931-task-one.md'), $t1Text, $utf8NoBom)
         $badOpen = @"
 ---
@@ -7551,9 +7496,6 @@ track: workflow
         $prLinkExistingRepo = Join-Path $temp 'tracking-pr-link-existing'
         New-Item -ItemType Directory -Path (Join-Path $prLinkExistingRepo 'docs\tracking\items\2026-12') -Force | Out-Null
         & git -C $prLinkExistingRepo init -q -b main 2>$null
-        & git -C $prLinkExistingRepo config user.name 'selftest'
-        & git -C $prLinkExistingRepo config user.email 'selftest@example.invalid'
-        & git -C $prLinkExistingRepo config core.autocrlf false
         $existingText = @"
 ---
 id: TST931-task-one
@@ -7584,9 +7526,6 @@ updated: 2026-12-31
         $prLinkCrlfRepo = Join-Path $temp 'tracking-pr-link-crlf'
         New-Item -ItemType Directory -Path (Join-Path $prLinkCrlfRepo 'docs\tracking\items\2026-12') -Force | Out-Null
         & git -C $prLinkCrlfRepo init -q -b main 2>$null
-        & git -C $prLinkCrlfRepo config user.name 'selftest'
-        & git -C $prLinkCrlfRepo config user.email 'selftest@example.invalid'
-        & git -C $prLinkCrlfRepo config core.autocrlf false
         $crlfText = "---`r`nid: TST931-task-one`r`nkind: task`r`nstate: resolved`r`nstatus_text: resolved 2026-12-31`r`ntitle: crlf item`r`ndate: 2026-12-31`r`ntrack: workflow`r`nupdated: 2026-12-30`r`n---`r`n`r`n- Resolved: 2026-12-31.`r`n"
         [System.IO.File]::WriteAllText((Join-Path $prLinkCrlfRepo 'docs\tracking\items\2026-12\TST931-task-one.md'), $crlfText, $utf8NoBom)
         & (Join-Path $script:ScriptRoot 'update-tracking.ps1') -Root $prLinkCrlfRepo | Out-Null
@@ -7604,9 +7543,6 @@ updated: 2026-12-31
         $prLinkThrowRepo = Join-Path $temp 'tracking-pr-link-throw'
         New-Item -ItemType Directory -Path (Join-Path $prLinkThrowRepo 'docs\tracking\items\2026-12') -Force | Out-Null
         & git -C $prLinkThrowRepo init -q -b main 2>$null
-        & git -C $prLinkThrowRepo config user.name 'selftest'
-        & git -C $prLinkThrowRepo config user.email 'selftest@example.invalid'
-        & git -C $prLinkThrowRepo config core.autocrlf false
         [System.IO.File]::WriteAllText((Join-Path $prLinkThrowRepo 'docs\tracking\items\2026-12\TST931-task-one.md'), $t1Text, $utf8NoBom)
         [System.IO.File]::WriteAllText((Join-Path $prLinkThrowRepo 'docs\tracking\items\2026-12\BROKEN.md'), "no frontmatter`n", $utf8NoBom)
         & git -C $prLinkThrowRepo add -A
@@ -8121,12 +8057,12 @@ exit 0
         $sleepPidEscaped = $sleepPidPath.Replace("'", "''")
         $sleepScript = @"
 `$PID | Set-Content -LiteralPath '$sleepPidEscaped'
-Start-Sleep -Seconds 30
+Start-Sleep -Seconds 10
 "@
         Set-Content -LiteralPath $sleepChild -Value $sleepScript -Encoding utf8
         $timeoutMessage = ''
         try {
-            Invoke-SpBoundedChild $pwshPath @('-NoProfile', '-NonInteractive', '-File', $sleepChild) 8000 | Out-Null
+            Invoke-SpBoundedChild $pwshPath @('-NoProfile', '-NonInteractive', '-File', $sleepChild) 4000 | Out-Null
         } catch {
             $timeoutMessage = $_.Exception.Message
         }

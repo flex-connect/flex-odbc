@@ -696,7 +696,15 @@ function Invoke-SelfTest {
     function Invoke-Check {
         param([string]$Dir)
         $invokeArgs = @('-NoProfile', '-NonInteractive', '-File', $PSCommandPath, '-RepoRoot', $Dir)
-        $output = & $pwshPath @invokeArgs 2>&1 | Out-String
+        # Hidden or redirected launches get an OEM console code page; force
+        # UTF-8 so the child's non-ASCII diagnostics round-trip intact.
+        $savedEncoding = [Console]::OutputEncoding
+        try {
+            [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+            $output = & $pwshPath @invokeArgs 2>&1 | Out-String
+        } finally {
+            [Console]::OutputEncoding = $savedEncoding
+        }
         return [pscustomobject]@{ Code = $LASTEXITCODE; Output = $output }
     }
 

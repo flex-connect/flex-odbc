@@ -27,6 +27,7 @@ WFL052-lint-guardrails-crate-opt-in,grooming,resolved,workflow,high,M,2026-12-27
 CI028-ci-speedup-step3,issue,resolved,ci,medium,M,2027-01-02,CI speedup step 3: run test binaries in parallel processes,,#1242,,2027-01-02
 CI029-ci-speedup-lint-warmup,issue,resolved,ci,medium,M,2027-01-02,CI speedup: move lint into a dedicated Lint job and restore full perf warm-up,,#1244,,2027-01-02
 CI030-ci-speedup-drop-test-lists,issue,resolved,ci,medium,S,2027-01-02,CI speedup: drop maintained test target lists in favor of one wave plus serial retry,,#1245,,2027-01-02
+CI031-ci-speedup-script-selftests,issue,resolved,ci,medium,M,2027-01-02,CI speedup: parallelize script and queue-runner self-tests with a shared runner,,,,2027-01-02
 DOC225-docs-cleanup-readmes,issue,resolved,docs,medium,L,2027-01-02,"READMEs are lengthy, duplicated, and carry stale facts",,#1243,,2027-01-02
 CI025-perf-benchmark-tests-speedup,issue,resolved,ci,medium,M,2027-01-01,Perf benchmark tests take 204-236 s; shrink test datasets and iterations,,#1229,,2027-01-01
 CI026-ci-speedup-step1,issue,resolved,ci,medium,M,2027-01-01,CI speedup step 1: reuse the release perf artifact and merge debug Rust builds,,#1237,,2027-01-02

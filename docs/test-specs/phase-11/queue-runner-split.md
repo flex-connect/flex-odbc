@@ -55,7 +55,8 @@ The entry point keeps, in this order:
    layout; help text may change, function bodies may not.
 2. `[CmdletBinding()] param(...)` with every existing parameter plus
    `[switch]$SelfTestSplit`. The param block stays in the entry point because
-   the CI `scripts_selftest` job parses it for `-SelfTest*` switches. The 21
+   the shared runner `scripts/run-script-selftests.ps1` parses it for
+   `-SelfTest*` switches. The 21
    parameters are: `QueuePath`, `ClaudePath`, `QueueNumber`,
    `SelfTestCheckWait`, `SelfTestRebalance`, `SelfTestLaneWorktree`,
    `SelfTestRepair`, `SelfTestTooling`, `SelfTestTriage`,
@@ -212,10 +213,10 @@ submodule functions above minus `Get-RunnerScriptHash` and
   `Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity Error,Warning -Settings scripts/PSScriptAnalyzerSettings.psd1`
   returns no findings. Do not edit `scripts/PSScriptAnalyzerSettings.psd1`; fix
   any new finding in the split code.
-- The CI `scripts_selftest` job parses the entry point's param block for
-  `-SelfTest*` switches and runs every one it finds, so `-SelfTestSplit` runs
-  automatically without editing `.github/workflows/ci.yml`. The job's required
-  list still names the original nine switches.
+- The shared runner `scripts/run-script-selftests.ps1` parses the entry point's
+  param block for `-SelfTest*` switches and runs every one it finds, so
+  `-SelfTestSplit` runs automatically without editing `.github/workflows/ci.yml`.
+  Its required list names all ten switches, including `-SelfTestSplit`.
 
 ## Structural verification: `-SelfTestSplit`
 

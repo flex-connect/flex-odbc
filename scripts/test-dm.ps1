@@ -1495,7 +1495,7 @@ function Invoke-SetupSmoke {
 # ODBC.INI tree or HKLM, and asserts the real trees are unchanged.
 function Invoke-DmSelfTest {
     $results = [System.Collections.Generic.List[object]]::new()
-    $selfTestBase = "HKCU:\SOFTWARE\FlexOdbcTests\TestDmSelfTest"
+    $selfTestBase = "HKCU:\SOFTWARE\FlexOdbcTests\TestDmSelfTest-$PID-$([guid]::NewGuid().ToString('N'))"
     $flexTestsKey = "HKCU:\SOFTWARE\FlexOdbcTests"
     $baseExistedBefore = Test-Path $selfTestBase
     $flexTestsExistedBefore = Test-Path $flexTestsKey
@@ -1665,7 +1665,7 @@ function Invoke-DmSelfTest {
     try {
         $runId = [guid]::NewGuid().ToString("N")
         $runIds.Add($runId)
-        $key = "HKCU:\SOFTWARE\FlexOdbcTests\TestDmSelfTest\$runId"
+        $key = Join-Path $selfTestBase $runId
         $runDirectory = Join-Path ([IO.Path]::GetTempPath()) ("flex-odbc-dm-selftest-" + [guid]::NewGuid().ToString("N"))
         New-Item -Path $key -Force | Out-Null
         New-Item -ItemType Directory -Force -Path $runDirectory | Out-Null
@@ -1811,7 +1811,7 @@ function Invoke-DmSelfTest {
         # (a) fresh: an absent throwaway root is created and then fully removed.
         $runId = [guid]::NewGuid().ToString("N")
         $runIds.Add($runId)
-        $runKey = "HKCU:\SOFTWARE\FlexOdbcTests\TestDmSelfTest\$runId"
+        $runKey = Join-Path $selfTestBase $runId
         $root = Join-Path $runKey "ODBC.INI"
         $parents = @($runKey, $selfTestBase, $flexTestsKey)
         $tracked = @($root) + $parents
@@ -1870,7 +1870,7 @@ function Invoke-DmSelfTest {
         # (b) pre-existing: an existing root and Sentinel value survive intact.
         $runId = [guid]::NewGuid().ToString("N")
         $runIds.Add($runId)
-        $runKey = "HKCU:\SOFTWARE\FlexOdbcTests\TestDmSelfTest\$runId"
+        $runKey = Join-Path $selfTestBase $runId
         $root = Join-Path $runKey "ODBC.INI"
         $parents = @($runKey, $selfTestBase, $flexTestsKey)
         try {
@@ -1946,7 +1946,8 @@ function Invoke-DmSelfTest {
         # order. The helper owns its own cleanup, so an unexpected throw is the
         # only thing to catch here.
         try {
-            $helperResults = @(Invoke-DmRegistryProvisioningSelfTest -BasePath "HKCU:\SOFTWARE\FlexOdbcTests\TestDmProvisioningSelfTest")
+            $helperBase = "HKCU:\SOFTWARE\FlexOdbcTests\TestDmProvisioningSelfTest-$PID-$([guid]::NewGuid().ToString('N'))"
+            $helperResults = @(Invoke-DmRegistryProvisioningSelfTest -BasePath $helperBase)
             foreach ($result in $helperResults) {
                 $results.Add($result)
             }
@@ -1958,7 +1959,7 @@ function Invoke-DmSelfTest {
     finally {
         # Backstop: a failed case cannot leak its throwaway tree.
         foreach ($runId in $runIds) {
-            $runKey = "HKCU:\SOFTWARE\FlexOdbcTests\TestDmSelfTest\$runId"
+            $runKey = Join-Path $selfTestBase $runId
             if (Test-Path $runKey) {
                 Remove-Item -Path $runKey -Recurse -Force -ErrorAction SilentlyContinue
             }
@@ -1968,7 +1969,13 @@ function Invoke-DmSelfTest {
             Remove-Item -Path $selfTestBase -Force -ErrorAction SilentlyContinue
         }
         if (-not $flexTestsExistedBefore -and (Test-Path $flexTestsKey)) {
-            Remove-Item -Path $flexTestsKey -Force -ErrorAction SilentlyContinue
+            # Only remove the shared parent when this run created it and no
+            # sibling self-test or provisioning left children or values.
+            $children = @(Get-ChildItem -LiteralPath $flexTestsKey -ErrorAction SilentlyContinue)
+            $values = @((Get-Item -LiteralPath $flexTestsKey).GetValueNames())
+            if ($children.Count -eq 0 -and $values.Count -eq 0) {
+                Remove-Item -Path $flexTestsKey -Force -ErrorAction SilentlyContinue
+            }
         }
     }
 

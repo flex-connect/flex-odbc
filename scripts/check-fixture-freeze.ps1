@@ -351,19 +351,28 @@ function Invoke-FixtureFreezeSelfTests {
     $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-freeze-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $temp -Force | Out-Null
     $script:FixtureFreezeFailures = 0
+    # Commit identity and line endings come from the environment so each
+    # throwaway repo needs no git config spawns. Restored in the finally below.
+    $gitEnv = @{
+        GIT_AUTHOR_NAME = 'selftest'; GIT_AUTHOR_EMAIL = 'selftest@example.invalid'
+        GIT_COMMITTER_NAME = 'selftest'; GIT_COMMITTER_EMAIL = 'selftest@example.invalid'
+        GIT_CONFIG_COUNT = '1'; GIT_CONFIG_KEY_0 = 'core.autocrlf'; GIT_CONFIG_VALUE_0 = 'false'
+    }
+    $savedGitEnv = @{}
+    foreach ($name in $gitEnv.Keys) {
+        $savedGitEnv[$name] = [Environment]::GetEnvironmentVariable($name)
+        [Environment]::SetEnvironmentVariable($name, $gitEnv[$name])
+    }
 
     function New-TestRepo([string]$Name) {
         $repo = Join-Path $temp $Name
         New-Item -ItemType Directory -Path $repo -Force | Out-Null
         & git -C $repo init -q -b main 2>$null
         if ($LASTEXITCODE -ne 0) { throw "git init failed for $Name" }
-        & git -C $repo config user.name 'selftest'
-        & git -C $repo config user.email 'selftest@example.invalid'
-        & git -C $repo config core.autocrlf false
         return $repo
     }
 
-    function Add-TestCommit([string]$Repo, [string]$File, [string]$Content, [string]$Message, [string[]]$ExtraMessage = @()) {
+    function Add-TestCommit([string]$Repo, [string]$File, [string]$Content, [string]$Message, [string[]]$ExtraMessage = @(), [switch]$NoSha) {
         $full = Join-Path $Repo $File
         $dir = Split-Path -Parent $full
         if ($dir -and -not (Test-Path -LiteralPath $dir)) {
@@ -376,6 +385,7 @@ function Invoke-FixtureFreezeSelfTests {
         foreach ($line in $ExtraMessage) { $commitArgs += @('-m', $line) }
         $commitOutput = @(& git @commitArgs 2>&1)
         if ($LASTEXITCODE -ne 0) { throw "git commit failed for ${File}: $($commitOutput -join ' ')" }
+        if ($NoSha) { return '' }
         return ((& git -C $Repo rev-parse HEAD) | Select-Object -First 1).Trim()
     }
 
@@ -402,43 +412,43 @@ function Invoke-FixtureFreezeSelfTests {
         # --- clean ----------------------------------------------------------
         $repo = New-TestRepo 'clean'
         $fixture = Add-TestCommit $repo 'sdk/fixture.txt' 'fixture' 'fixture commit'
-        Add-TestCommit $repo 'sdk/x.rs' 'fn main() {}' 'implementation' | Out-Null
+        Add-TestCommit $repo 'sdk/x.rs' 'fn main() {}' 'implementation' -NoSha
         $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
         Assert-Case 'clean' ($r.Code -eq 0 -and ($r.Output -join "`n") -match 'fixture freeze passed \(1 files checked\)') ("exit $($r.Code): $($r.Output -join ' | ')")
 
         # --- freeze-violation ----------------------------------------------
         $repo = New-TestRepo 'violation'
         $fixture = Add-TestCommit $repo 'sdk/fixture.txt' 'fixture' 'fixture commit'
-        Add-TestCommit $repo 'test-data/expected/function-baselines.json' '{}' 'baseline change' | Out-Null
+        Add-TestCommit $repo 'test-data/expected/function-baselines.json' '{}' 'baseline change' -NoSha
         $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
         Assert-Case 'freeze-violation' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'test-data/expected/function-baselines\.json changed after fixture commit') ("exit $($r.Code): $($r.Output -join ' | ')")
 
         # --- trailer-exemption ---------------------------------------------
         $repo = New-TestRepo 'trailer'
         $fixture = Add-TestCommit $repo 'sdk/fixture.txt' 'fixture' 'fixture commit'
-        Add-TestCommit $repo 'test-data/expected/function-baselines.json' '{}' 'recapture' @('Fixture-Revision: recapture after spec fix') | Out-Null
+        Add-TestCommit $repo 'test-data/expected/function-baselines.json' '{}' 'recapture' @('Fixture-Revision: recapture after spec fix') -NoSha
         $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
         Assert-Case 'trailer-exemption' ($r.Code -eq 0) ("exit $($r.Code): $($r.Output -join ' | ')")
 
         # --- trailer-other-commit ------------------------------------------
         $repo = New-TestRepo 'trailer-other'
         $fixture = Add-TestCommit $repo 'sdk/fixture.txt' 'fixture' 'fixture commit'
-        Add-TestCommit $repo 'sdk/other.rs' 'x' 'other' @('Fixture-Revision: unrelated') | Out-Null
-        Add-TestCommit $repo 'test-data/expected/function-baselines.json' '{}' 'baseline change' | Out-Null
+        Add-TestCommit $repo 'sdk/other.rs' 'x' 'other' @('Fixture-Revision: unrelated') -NoSha
+        Add-TestCommit $repo 'test-data/expected/function-baselines.json' '{}' 'baseline change' -NoSha
         $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
         Assert-Case 'trailer-other-commit' ($r.Code -eq 1) ("exit $($r.Code): $($r.Output -join ' | ')")
 
         # --- spec-change ----------------------------------------------------
         $repo = New-TestRepo 'spec'
         $fixture = Add-TestCommit $repo 'sdk/fixture.txt' 'fixture' 'fixture commit'
-        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# spec' 'spec change' | Out-Null
+        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# spec' 'spec change' -NoSha
         $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
         Assert-Case 'spec-change' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'docs/test-specs/phase-1/x\.md') ("exit $($r.Code): $($r.Output -join ' | ')")
 
         # --- scenario-change ------------------------------------------------
         $repo = New-TestRepo 'scenario'
         $fixture = Add-TestCommit $repo 'sdk/fixture.txt' 'fixture' 'fixture commit'
-        Add-TestCommit $repo 'tools/sqlserver-baseline/Scenarios/Foo.cs' 'class Foo {}' 'scenario change' | Out-Null
+        Add-TestCommit $repo 'tools/sqlserver-baseline/Scenarios/Foo.cs' 'class Foo {}' 'scenario change' -NoSha
         $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
         Assert-Case 'scenario-change' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'tools/sqlserver-baseline/Scenarios/Foo\.cs') ("exit $($r.Code): $($r.Output -join ' | ')")
 
@@ -452,20 +462,20 @@ function Invoke-FixtureFreezeSelfTests {
 
         # --- not-ancestor ---------------------------------------------------
         $repo = New-TestRepo 'not-ancestor'
-        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' | Out-Null
+        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' -NoSha
         & git -C $repo checkout -q -b other
         $fixture = Add-TestCommit $repo 'sdk/fixture.txt' 'fixture' 'fixture commit'
         & git -C $repo checkout -q main
-        Add-TestCommit $repo 'sdk/main.rs' 'main' 'main change' | Out-Null
+        Add-TestCommit $repo 'sdk/main.rs' 'main' 'main change' -NoSha
         $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
         Assert-Case 'not-ancestor' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'is not an ancestor of HEAD') ("exit $($r.Code): $($r.Output -join ' | ')")
 
         # --- rebased-equivalent --------------------------------------------
         $repo = New-TestRepo 'rebased-equivalent'
-        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' | Out-Null
+        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' -NoSha
         & git -C $repo checkout -q -b feat/ff
         $fixture = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# fixture spec' 'fixture commit'
-        Add-TestCommit $repo 'sdk/impl.rs' 'impl' 'implementation' | Out-Null
+        Add-TestCommit $repo 'sdk/impl.rs' 'impl' 'implementation' -NoSha
         $oldTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
         & git -C $repo checkout -q main
         $mainTip = Add-TestCommit $repo 'sdk/main.rs' 'main' 'main change'
@@ -481,7 +491,7 @@ function Invoke-FixtureFreezeSelfTests {
         Assert-Case 'rebased-equivalent' ($r.Code -eq 0 -and ($r.Output -join "`n") -match 'remapped fixture commit') ("exit $($r.Code): $($r.Output -join ' | ')")
 
         # --- rebased-changed-without-trailer --------------------------------
-        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# changed spec' 'spec change' | Out-Null
+        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# changed spec' 'spec change' -NoSha
         $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
         Assert-Case 'rebased-changed-without-trailer' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'docs/test-specs/phase-1/x\.md changed after fixture commit') ("exit $($r.Code): $($r.Output -join ' | ')")
 
@@ -490,17 +500,17 @@ function Invoke-FixtureFreezeSelfTests {
         # carries different frozen content (a frozen edit moved before the
         # fixture commit).
         $repo = New-TestRepo 'patch-id-frozen-content'
-        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' 'base' 'base spec' | Out-Null
-        Add-TestCommit $repo 'docs/test-specs/phase-1/y.md' 'base' 'base other spec' | Out-Null
+        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' 'base' 'base spec' -NoSha
+        Add-TestCommit $repo 'docs/test-specs/phase-1/y.md' 'base' 'base other spec' -NoSha
         & git -C $repo checkout -q -b feat/ff
-        Add-TestCommit $repo 'docs/test-specs/phase-1/y.md' 'pre' 'pre-fixture frozen edit' | Out-Null
+        Add-TestCommit $repo 'docs/test-specs/phase-1/y.md' 'pre' 'pre-fixture frozen edit' -NoSha
         $fixture = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' 'fixture' 'fixture commit'
         & git -C $repo checkout -q main
         $mainTip = Add-TestCommit $repo 'sdk/main.rs' 'main' 'main change'
         & git -C $repo update-ref refs/remotes/origin/main $mainTip
         & git -C $repo checkout -q -B feat/ff main
-        Add-TestCommit $repo 'docs/test-specs/phase-1/y.md' 'other' 'rewritten pre-fixture frozen edit' | Out-Null
-        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' 'fixture' 'fixture commit' | Out-Null
+        Add-TestCommit $repo 'docs/test-specs/phase-1/y.md' 'other' 'rewritten pre-fixture frozen edit' -NoSha
+        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' 'fixture' 'fixture commit' -NoSha
         $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
         Assert-Case 'patch-id-frozen-content' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'is not an ancestor of HEAD') ("exit $($r.Code): $($r.Output -join ' | ')")
 
@@ -508,8 +518,8 @@ function Invoke-FixtureFreezeSelfTests {
         # A legitimate rewrite onto main that changed a different frozen file
         # keeps the fixture frozen content plus main's change; it remaps.
         $repo = New-TestRepo 'patch-id-main-frozen-change'
-        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' 'base' 'base spec' | Out-Null
-        Add-TestCommit $repo 'docs/test-specs/phase-1/y.md' 'base' 'base other spec' | Out-Null
+        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' 'base' 'base spec' -NoSha
+        Add-TestCommit $repo 'docs/test-specs/phase-1/y.md' 'base' 'base other spec' -NoSha
         & git -C $repo checkout -q -b feat/ff
         $fixture = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' 'fixture' 'fixture commit'
         & git -C $repo checkout -q main
@@ -525,7 +535,7 @@ function Invoke-FixtureFreezeSelfTests {
         # A rewrite that resolves a frozen-file conflict by keeping the fixture
         # side is not equivalent to the clean merge; the remap fails closed.
         $repo = New-TestRepo 'patch-id-frozen-conflict'
-        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' 'base' 'base spec' | Out-Null
+        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' 'base' 'base spec' -NoSha
         & git -C $repo checkout -q -b feat/ff
         $fixture = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' 'fixture' 'fixture commit'
         & git -C $repo checkout -q main
@@ -542,7 +552,7 @@ function Invoke-FixtureFreezeSelfTests {
         # --- content-equivalent ---------------------------------------------
         # Same frozen delta, extra non-frozen files so patch-id does not match.
         $repo = New-TestRepo 'content-equivalent'
-        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' | Out-Null
+        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' -NoSha
         & git -C $repo checkout -q -b feat/ff
         $fixture = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# fixture spec' 'fixture commit'
         & git -C $repo checkout -q main
@@ -564,7 +574,7 @@ function Invoke-FixtureFreezeSelfTests {
         # A later commit restores the fixture frozen tree after an extra frozen
         # edit. Parent frozen signatures differ, so the remap must fail closed.
         $repo = New-TestRepo 'content-revert'
-        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' | Out-Null
+        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' -NoSha
         & git -C $repo checkout -q -b feat/ff
         $fixture = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# fixture spec' 'fixture commit'
         & git -C $repo checkout -q main
@@ -586,7 +596,7 @@ function Invoke-FixtureFreezeSelfTests {
 
         # --- patch-id-ambiguous ---------------------------------------------
         $repo = New-TestRepo 'patch-id-ambiguous'
-        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' | Out-Null
+        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' -NoSha
         & git -C $repo checkout -q -b feat/ff
         $fixture = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# fixture spec' 'fixture commit'
         & git -C $repo checkout -q main
@@ -606,12 +616,12 @@ function Invoke-FixtureFreezeSelfTests {
         # The runner passes the task branch tip so the guard does not depend on
         # which branch the lane worktree has checked out.
         $repo = New-TestRepo 'head-ref'
-        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' | Out-Null
+        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' -NoSha
         & git -C $repo checkout -q -b feat/ff
         $fixture = Add-TestCommit $repo 'sdk/fixture.txt' 'fixture' 'fixture commit'
-        Add-TestCommit $repo 'sdk/impl.rs' 'impl' 'implementation' | Out-Null
+        Add-TestCommit $repo 'sdk/impl.rs' 'impl' 'implementation' -NoSha
         & git -C $repo checkout -q main
-        Add-TestCommit $repo 'sdk/main.rs' 'main' 'main change' | Out-Null
+        Add-TestCommit $repo 'sdk/main.rs' 'main' 'main change' -NoSha
         $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-Head', 'feat/ff', '-RepoRoot', $repo)
         Assert-Case 'head-ref' ($r.Code -eq 0 -and ($r.Output -join "`n") -match 'fixture freeze passed \(1 files checked\)') ("exit $($r.Code): $($r.Output -join ' | ')")
         $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
@@ -619,7 +629,7 @@ function Invoke-FixtureFreezeSelfTests {
         $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-Head', 'no-such-ref', '-RepoRoot', $repo)
         Assert-Case 'head-ref-unresolvable' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'is not an ancestor of no-such-ref') ("exit $($r.Code): $($r.Output -join ' | ')")
         & git -C $repo checkout -q feat/ff
-        Add-TestCommit $repo 'test-data/expected/function-baselines.json' '{}' 'baseline change' | Out-Null
+        Add-TestCommit $repo 'test-data/expected/function-baselines.json' '{}' 'baseline change' -NoSha
         $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-Head', 'feat/ff', '-RepoRoot', $repo)
         Assert-Case 'head-ref-violation' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'test-data/expected/function-baselines\.json changed after fixture commit') ("exit $($r.Code): $($r.Output -join ' | ')")
 
@@ -627,10 +637,10 @@ function Invoke-FixtureFreezeSelfTests {
         # A merge of origin/main brings upstream frozen-path changes into the
         # range; they are not the task's fixture revisions and need no trailer.
         $repo = New-TestRepo 'upstream-merge'
-        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' | Out-Null
+        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' -NoSha
         & git -C $repo checkout -q -b feat/ff
         $fixture = Add-TestCommit $repo 'sdk/fixture.txt' 'fixture' 'fixture commit'
-        Add-TestCommit $repo 'sdk/impl.rs' 'impl' 'implementation' | Out-Null
+        Add-TestCommit $repo 'sdk/impl.rs' 'impl' 'implementation' -NoSha
         & git -C $repo checkout -q main
         $mainTip = Add-TestCommit $repo 'docs/test-specs/phase-7/x.md' '# upstream spec' 'upstream spec change'
         & git -C $repo update-ref refs/remotes/origin/main $mainTip
@@ -645,7 +655,7 @@ function Invoke-FixtureFreezeSelfTests {
         # cleanly. The merge entry differs from both parents but equals the
         # clean merge result, so it is not a task fixture revision.
         $repo = New-TestRepo 'upstream-merge-clean-shared'
-        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' "a`nb`nc" 'base spec' | Out-Null
+        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' "a`nb`nc" 'base spec' -NoSha
         & git -C $repo checkout -q -b feat/ff
         $fixture = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' "a`nb`nc`nfeat" 'fixture commit'
         & git -C $repo checkout -q main
@@ -658,13 +668,13 @@ function Invoke-FixtureFreezeSelfTests {
         Assert-Case 'upstream-merge-clean-shared' ($r.Code -eq 0) ("exit $($r.Code): $($r.Output -join ' | ')")
 
         # --- upstream-merge-own-violation -----------------------------------
-        Add-TestCommit $repo 'docs/test-specs/phase-4/spec.md' '# own spec' 'own spec change' | Out-Null
+        Add-TestCommit $repo 'docs/test-specs/phase-4/spec.md' '# own spec' 'own spec change' -NoSha
         $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
         Assert-Case 'upstream-merge-own-violation' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'docs/test-specs/phase-4/spec\.md changed after fixture commit' -and ($r.Output -join "`n") -notmatch 'phase-7/x\.md') ("exit $($r.Code): $($r.Output -join ' | ')")
 
         # --- upstream-merge-own-trailer -------------------------------------
         $repo = New-TestRepo 'upstream-merge-trailer'
-        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' | Out-Null
+        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' -NoSha
         & git -C $repo checkout -q -b feat/ff
         $fixture = Add-TestCommit $repo 'sdk/fixture.txt' 'fixture' 'fixture commit'
         & git -C $repo checkout -q main
@@ -673,7 +683,7 @@ function Invoke-FixtureFreezeSelfTests {
         & git -C $repo checkout -q feat/ff
         & git -C $repo merge -q --no-edit main 2>$null
         if ($LASTEXITCODE -ne 0) { throw 'upstream-merge-trailer: git merge failed' }
-        Add-TestCommit $repo 'docs/test-specs/phase-4/spec.md' '# own spec' 'own spec change' @('Fixture-Revision: spec correction') | Out-Null
+        Add-TestCommit $repo 'docs/test-specs/phase-4/spec.md' '# own spec' 'own spec change' @('Fixture-Revision: spec correction') -NoSha
         $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
         Assert-Case 'upstream-merge-own-trailer' ($r.Code -eq 0) ("exit $($r.Code): $($r.Output -join ' | ')")
 
@@ -681,10 +691,10 @@ function Invoke-FixtureFreezeSelfTests {
         # A merge resolution that changes a frozen path is the task's own
         # change and still needs a trailer.
         $repo = New-TestRepo 'upstream-merge-conflict'
-        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# base' 'base' | Out-Null
+        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# base' 'base' -NoSha
         & git -C $repo checkout -q -b feat/ff
         $fixture = Add-TestCommit $repo 'sdk/fixture.txt' 'fixture' 'fixture commit'
-        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# feat' 'feat spec change' @('Fixture-Revision: feat spec change') | Out-Null
+        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# feat' 'feat spec change' @('Fixture-Revision: feat spec change') -NoSha
         & git -C $repo checkout -q main
         $mainTip = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# main' 'main spec change'
         & git -C $repo update-ref refs/remotes/origin/main $mainTip
@@ -702,7 +712,7 @@ function Invoke-FixtureFreezeSelfTests {
         # Resolving a conflict by taking main's whole file drops the task's
         # fixture change; it is not a clean merge and still needs a trailer.
         $repo = New-TestRepo 'upstream-merge-take-main'
-        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# base' 'base' | Out-Null
+        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# base' 'base' -NoSha
         & git -C $repo checkout -q -b feat/ff
         $fixture = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# feat' 'fixture commit'
         & git -C $repo checkout -q main
@@ -723,12 +733,12 @@ function Invoke-FixtureFreezeSelfTests {
         # not touch the frozen path and the merge takes the upstream entry
         # unchanged. The frozen path is upstream content, not a task revision.
         $repo = New-TestRepo 'upstream-merge-conflict-other-path'
-        Add-TestCommit $repo 'docs/tracking/items.csv' "id,state`nA,open" 'base items' | Out-Null
+        Add-TestCommit $repo 'docs/tracking/items.csv' "id,state`nA,open" 'base items' -NoSha
         & git -C $repo checkout -q -b feat/ff
         $fixture = Add-TestCommit $repo 'sdk/fixture.txt' 'fixture' 'fixture commit'
-        Add-TestCommit $repo 'docs/tracking/items.csv' "id,state`nA,open`nB,open" 'branch items' | Out-Null
+        Add-TestCommit $repo 'docs/tracking/items.csv' "id,state`nA,open`nB,open" 'branch items' -NoSha
         & git -C $repo checkout -q main
-        Add-TestCommit $repo 'docs/tracking/items.csv' "id,state`nA,resolved" 'main items' | Out-Null
+        Add-TestCommit $repo 'docs/tracking/items.csv' "id,state`nA,resolved" 'main items' -NoSha
         $mainTip = Add-TestCommit $repo 'docs/test-specs/phase-7/x.md' '# upstream spec' 'upstream spec change'
         & git -C $repo update-ref refs/remotes/origin/main $mainTip
         & git -C $repo checkout -q feat/ff
@@ -746,13 +756,13 @@ function Invoke-FixtureFreezeSelfTests {
         # the frozen path and the merge resolution takes upstream's entry,
         # dropping it. That is the task's own change and still needs a trailer.
         $repo = New-TestRepo 'upstream-merge-conflict-other-path-take-main'
-        Add-TestCommit $repo 'docs/tracking/items.csv' "id,state`nA,open" 'base items' | Out-Null
-        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# base' 'base spec' | Out-Null
+        Add-TestCommit $repo 'docs/tracking/items.csv' "id,state`nA,open" 'base items' -NoSha
+        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# base' 'base spec' -NoSha
         & git -C $repo checkout -q -b feat/ff
         $fixture = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# feat' 'fixture commit'
-        Add-TestCommit $repo 'docs/tracking/items.csv' "id,state`nA,open`nB,open" 'branch items' | Out-Null
+        Add-TestCommit $repo 'docs/tracking/items.csv' "id,state`nA,open`nB,open" 'branch items' -NoSha
         & git -C $repo checkout -q main
-        Add-TestCommit $repo 'docs/tracking/items.csv' "id,state`nA,resolved" 'main items' | Out-Null
+        Add-TestCommit $repo 'docs/tracking/items.csv' "id,state`nA,resolved" 'main items' -NoSha
         $mainTip = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# main' 'main spec change'
         & git -C $repo update-ref refs/remotes/origin/main $mainTip
         & git -C $repo checkout -q feat/ff
@@ -771,12 +781,12 @@ function Invoke-FixtureFreezeSelfTests {
         # edits it relative to the upstream parent. That is the task's own
         # change and still needs a trailer.
         $repo = New-TestRepo 'upstream-merge-conflict-other-path-edit'
-        Add-TestCommit $repo 'docs/tracking/items.csv' "id,state`nA,open" 'base items' | Out-Null
+        Add-TestCommit $repo 'docs/tracking/items.csv' "id,state`nA,open" 'base items' -NoSha
         & git -C $repo checkout -q -b feat/ff
         $fixture = Add-TestCommit $repo 'sdk/fixture.txt' 'fixture' 'fixture commit'
-        Add-TestCommit $repo 'docs/tracking/items.csv' "id,state`nA,open`nB,open" 'branch items' | Out-Null
+        Add-TestCommit $repo 'docs/tracking/items.csv' "id,state`nA,open`nB,open" 'branch items' -NoSha
         & git -C $repo checkout -q main
-        Add-TestCommit $repo 'docs/tracking/items.csv' "id,state`nA,resolved" 'main items' | Out-Null
+        Add-TestCommit $repo 'docs/tracking/items.csv' "id,state`nA,resolved" 'main items' -NoSha
         $mainTip = Add-TestCommit $repo 'docs/test-specs/phase-7/x.md' '# upstream spec' 'upstream spec change'
         & git -C $repo update-ref refs/remotes/origin/main $mainTip
         & git -C $repo checkout -q feat/ff
@@ -793,11 +803,11 @@ function Invoke-FixtureFreezeSelfTests {
         # --- upstream-merge-no-origin ---------------------------------------
         # Without origin/main nothing is excluded (fail closed).
         $repo = New-TestRepo 'upstream-merge-no-origin'
-        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' | Out-Null
+        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' -NoSha
         & git -C $repo checkout -q -b feat/ff
         $fixture = Add-TestCommit $repo 'sdk/fixture.txt' 'fixture' 'fixture commit'
         & git -C $repo checkout -q main
-        Add-TestCommit $repo 'docs/test-specs/phase-7/x.md' '# upstream spec' 'upstream spec change' | Out-Null
+        Add-TestCommit $repo 'docs/test-specs/phase-7/x.md' '# upstream spec' 'upstream spec change' -NoSha
         & git -C $repo checkout -q feat/ff
         & git -C $repo merge -q --no-edit main 2>$null
         if ($LASTEXITCODE -ne 0) { throw 'upstream-merge-no-origin: git merge failed' }
@@ -814,7 +824,7 @@ function Invoke-FixtureFreezeSelfTests {
         $repo = New-TestRepo 'pr-json-only'
         $base = Add-TestCommit $repo 'sdk/base.txt' 'base' 'base'
         & git -C $repo checkout -q -b pr
-        Add-TestCommit $repo 'test-data/expected/function-baselines.json' '{}' 'baseline change' | Out-Null
+        Add-TestCommit $repo 'test-data/expected/function-baselines.json' '{}' 'baseline change' -NoSha
         $r = Invoke-Freeze @('-PrBase', $base, '-RepoRoot', $repo)
         Assert-Case 'ci-json-only' ($r.Code -eq 1 -and ($r.Output -join "`n") -match "test-data/expected/\*\.json changed without a scenario change") ("exit $($r.Code): $($r.Output -join ' | ')")
 
@@ -822,8 +832,8 @@ function Invoke-FixtureFreezeSelfTests {
         $repo = New-TestRepo 'pr-json-scenario'
         $base = Add-TestCommit $repo 'sdk/base.txt' 'base' 'base'
         & git -C $repo checkout -q -b pr
-        Add-TestCommit $repo 'test-data/expected/function-baselines.json' '{}' 'baseline change' | Out-Null
-        Add-TestCommit $repo 'tools/sqlserver-baseline/Scenarios/Foo.cs' 'class Foo {}' 'scenario change' | Out-Null
+        Add-TestCommit $repo 'test-data/expected/function-baselines.json' '{}' 'baseline change' -NoSha
+        Add-TestCommit $repo 'tools/sqlserver-baseline/Scenarios/Foo.cs' 'class Foo {}' 'scenario change' -NoSha
         $r = Invoke-Freeze @('-PrBase', $base, '-RepoRoot', $repo)
         Assert-Case 'ci-json-scenario' ($r.Code -eq 0) ("exit $($r.Code): $($r.Output -join ' | ')")
 
@@ -831,8 +841,8 @@ function Invoke-FixtureFreezeSelfTests {
         $repo = New-TestRepo 'pr-json-query'
         $base = Add-TestCommit $repo 'sdk/base.txt' 'base' 'base'
         & git -C $repo checkout -q -b pr
-        Add-TestCommit $repo 'test-data/expected/function-baselines.json' '{}' 'baseline change' | Out-Null
-        Add-TestCommit $repo 'test-data/expected/query.csv' "# query: SELECT 1`nvalue`n1" 'query change' | Out-Null
+        Add-TestCommit $repo 'test-data/expected/function-baselines.json' '{}' 'baseline change' -NoSha
+        Add-TestCommit $repo 'test-data/expected/query.csv' "# query: SELECT 1`nvalue`n1" 'query change' -NoSha
         $r = Invoke-Freeze @('-PrBase', $base, '-RepoRoot', $repo)
         Assert-Case 'ci-json-query-line' ($r.Code -eq 0) ("exit $($r.Code): $($r.Output -join ' | ')")
 
@@ -840,8 +850,8 @@ function Invoke-FixtureFreezeSelfTests {
         $repo = New-TestRepo 'pr-json-csv-row'
         $base = Add-TestCommit $repo 'test-data/expected/query.csv' "value`n1" 'base csv'
         & git -C $repo checkout -q -b pr
-        Add-TestCommit $repo 'test-data/expected/function-baselines.json' '{}' 'baseline change' | Out-Null
-        Add-TestCommit $repo 'test-data/expected/query.csv' "value`n2" 'csv row change' | Out-Null
+        Add-TestCommit $repo 'test-data/expected/function-baselines.json' '{}' 'baseline change' -NoSha
+        Add-TestCommit $repo 'test-data/expected/query.csv' "value`n2" 'csv row change' -NoSha
         $r = Invoke-Freeze @('-PrBase', $base, '-RepoRoot', $repo)
         Assert-Case 'ci-json-csv-row' ($r.Code -eq 1) ("exit $($r.Code): $($r.Output -join ' | ')")
 
@@ -849,7 +859,7 @@ function Invoke-FixtureFreezeSelfTests {
         $repo = New-TestRepo 'pr-csv-only'
         $base = Add-TestCommit $repo 'test-data/expected/query.csv' "value`n1" 'base csv'
         & git -C $repo checkout -q -b pr
-        Add-TestCommit $repo 'test-data/expected/query.csv' "value`n2" 'csv row change' | Out-Null
+        Add-TestCommit $repo 'test-data/expected/query.csv' "value`n2" 'csv row change' -NoSha
         $r = Invoke-Freeze @('-PrBase', $base, '-RepoRoot', $repo)
         Assert-Case 'ci-csv-only' ($r.Code -eq 0) ("exit $($r.Code): $($r.Output -join ' | ')")
 
@@ -898,6 +908,9 @@ function Invoke-FixtureFreezeSelfTests {
     } finally {
         if (Test-Path -LiteralPath $temp) {
             Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        foreach ($name in $savedGitEnv.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $savedGitEnv[$name])
         }
     }
 }

@@ -423,7 +423,8 @@ Build jobs (`.github/workflows/ci.yml`):
 
 `scripts_selftest` continues to run both
 `.\scripts\build-dev-bundle.ps1 -SelfTest` and
-`.\scripts\test-dev-bundle.ps1 -SelfTest`.
+`.\scripts\test-dev-bundle.ps1 -SelfTest` through the shared runner
+`scripts/run-script-selftests.ps1` command list.
 
 ## ADR 0025 decision 8 amendment
 

@@ -451,6 +451,26 @@ function Invoke-QueueRunnerMain {
 $script:RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 $script:ClaudePath = $ClaudePath
 
+# Self-tests create throwaway git repos. Commit identity and line endings come
+# from the environment so the repos need no git config spawns; restore the
+# prior values when the self-test exits.
+$selfTestRun = $SelfTestCheckWait -or $SelfTestRebalance -or $SelfTestLaneWorktree -or
+    $SelfTestRepair -or $SelfTestTooling -or $SelfTestTriage -or
+    $SelfTestGracefulStop -or $SelfTestProcessReap -or $SelfTestFixtureFreeze -or
+    $SelfTestSplit
+$savedSelfTestGitEnv = @{}
+if ($selfTestRun) {
+    $selfTestGitEnv = @{
+        GIT_AUTHOR_NAME = 'selftest'; GIT_AUTHOR_EMAIL = 'selftest@example.invalid'
+        GIT_COMMITTER_NAME = 'selftest'; GIT_COMMITTER_EMAIL = 'selftest@example.invalid'
+        GIT_CONFIG_COUNT = '1'; GIT_CONFIG_KEY_0 = 'core.autocrlf'; GIT_CONFIG_VALUE_0 = 'false'
+    }
+    foreach ($name in $selfTestGitEnv.Keys) {
+        $savedSelfTestGitEnv[$name] = [Environment]::GetEnvironmentVariable($name)
+        [Environment]::SetEnvironmentVariable($name, $selfTestGitEnv[$name])
+    }
+}
+
 if ($SelfTestCheckWait) {
     try {
         Invoke-CheckWaitSelfTests
@@ -459,6 +479,10 @@ if ($SelfTestCheckWait) {
     } catch {
         Write-Host $_.Exception.Message
         exit 1
+    } finally {
+        foreach ($name in $savedSelfTestGitEnv.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $savedSelfTestGitEnv[$name])
+        }
     }
 }
 
@@ -470,6 +494,10 @@ if ($SelfTestRebalance) {
     } catch {
         Write-Host $_.Exception.Message
         exit 1
+    } finally {
+        foreach ($name in $savedSelfTestGitEnv.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $savedSelfTestGitEnv[$name])
+        }
     }
 }
 
@@ -481,6 +509,10 @@ if ($SelfTestLaneWorktree) {
     } catch {
         Write-Host $_.Exception.Message
         exit 1
+    } finally {
+        foreach ($name in $savedSelfTestGitEnv.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $savedSelfTestGitEnv[$name])
+        }
     }
 }
 
@@ -492,6 +524,10 @@ if ($SelfTestRepair) {
     } catch {
         Write-Host $_.Exception.Message
         exit 1
+    } finally {
+        foreach ($name in $savedSelfTestGitEnv.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $savedSelfTestGitEnv[$name])
+        }
     }
 }
 
@@ -503,6 +539,10 @@ if ($SelfTestTooling) {
     } catch {
         Write-Host $_.Exception.Message
         exit 1
+    } finally {
+        foreach ($name in $savedSelfTestGitEnv.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $savedSelfTestGitEnv[$name])
+        }
     }
 }
 
@@ -514,6 +554,10 @@ if ($SelfTestGracefulStop) {
     } catch {
         Write-Host $_.Exception.Message
         exit 1
+    } finally {
+        foreach ($name in $savedSelfTestGitEnv.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $savedSelfTestGitEnv[$name])
+        }
     }
 }
 
@@ -525,6 +569,10 @@ if ($SelfTestProcessReap) {
     } catch {
         Write-Host $_.Exception.Message
         exit 1
+    } finally {
+        foreach ($name in $savedSelfTestGitEnv.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $savedSelfTestGitEnv[$name])
+        }
     }
 }
 
@@ -536,6 +584,10 @@ if ($SelfTestFixtureFreeze) {
     } catch {
         Write-Host $_.Exception.Message
         exit 1
+    } finally {
+        foreach ($name in $savedSelfTestGitEnv.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $savedSelfTestGitEnv[$name])
+        }
     }
 }
 
@@ -547,6 +599,10 @@ if ($SelfTestSplit) {
     } catch {
         Write-Host $_.Exception.Message
         exit 1
+    } finally {
+        foreach ($name in $savedSelfTestGitEnv.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $savedSelfTestGitEnv[$name])
+        }
     }
 }
 if ($SelfTestTriage) {
@@ -557,6 +613,10 @@ if ($SelfTestTriage) {
     } catch {
         Write-Host $_.Exception.Message
         exit 1
+    } finally {
+        foreach ($name in $savedSelfTestGitEnv.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $savedSelfTestGitEnv[$name])
+        }
     }
 }
 

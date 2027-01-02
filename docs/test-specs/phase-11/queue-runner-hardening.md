@@ -293,51 +293,17 @@ any changed path matches `scripts/*` (or `scripts/**`). Computation:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $tokens = $null; $errors = $null
-          $ast = [System.Management.Automation.Language.Parser]::ParseFile(
-            (Join-Path $PWD 'scripts\queue-runner.ps1'), [ref]$tokens, [ref]$errors)
-          $switches = @($ast.ParamBlock.Parameters |
-            Where-Object { $_.Name.VariablePath.UserPath -match '^SelfTest' } |
-            ForEach-Object { '-' + $_.Name.VariablePath.UserPath })
-          foreach ($required in @('-SelfTestCheckWait', '-SelfTestRebalance',
-              '-SelfTestLaneWorktree', '-SelfTestRepair', '-SelfTestTooling',
-              '-SelfTestTriage', '-SelfTestGracefulStop', '-SelfTestProcessReap',
-              '-SelfTestFixtureFreeze')) {
-            if ($switches -notcontains $required) { throw "missing $required" }
-          }
-          foreach ($switch in $switches) {
-            $params = @{ $switch.TrimStart('-') = $true }
-            & .\scripts\queue-runner.ps1 @params
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          foreach ($command in @(
-              @('.\scripts\test.ps1', 'SelfTestJobTimeout'),
-              @('.\scripts\queue-proposer.ps1', 'SelfTest'),
-              @('.\scripts\queue-control.ps1', 'SelfTest'),
-              @('.\scripts\check-fixture-freeze.ps1', 'SelfTest'),
-              @('.\scripts\pr-state.ps1', 'SelfTest'))) {
-            $params = @{ $command[1] = $true }
-            & $command[0] @params
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-      - name: PSScriptAnalyzer
-        shell: pwsh
-        run: |
-          $findings = @(Invoke-ScriptAnalyzer -Path scripts -Recurse `
-            -Severity Error,Warning -Settings scripts/PSScriptAnalyzerSettings.psd1)
-          if ($findings.Count -gt 0) {
-            $findings | Format-Table -AutoSize | Out-String | Write-Host
-            exit 1
-          }
+          .\scripts\run-script-selftests.ps1 -ScriptsOnly
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 ```
 
-The discovery parses the `queue-runner.ps1` param block and runs every
-`-SelfTest*` switch; the required list guards against a renamed or dropped
-switch. The explicit extra commands cover `test.ps1`, `queue-proposer.ps1`,
-`queue-control.ps1`, `check-fixture-freeze.ps1`, and `pr-state.ps1`.
-PowerShell does not bind a string variable whose value starts with `-` as a
-named switch (it becomes a positional argument), so the job uses hashtable
-splatting (`@{ <name> = $true }` with `@params`).
+The shared runner `scripts/run-script-selftests.ps1` (CI031) parses the
+`queue-runner.ps1` param block, checks the required switches (all ten,
+including `-SelfTestSplit`), and runs every command and PSScriptAnalyzer as
+separate processes in one throttle-3 wave. `queue_runner_selftest` invokes the
+runner with `-QueueRunnerOnly`; `scripts_selftest` invokes it with
+`-ScriptsOnly`. The runner aggregates failures and exits non-zero if any job
+fails; per-job logs land under `.local/script-selftest-logs/<stamp>`.
 
 **`scripts/PSScriptAnalyzerSettings.psd1`.** New file:
 

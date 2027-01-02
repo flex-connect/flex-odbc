@@ -346,11 +346,14 @@ function Get-RegistryStateText {
 # created itself, then reports the residue.
 function Invoke-DmRegistryProvisioningSelfTest {
     param(
-        [string]$BasePath = "HKCU:\SOFTWARE\FlexOdbcTests\TestDmProvisioningSelfTest",
+        [string]$BasePath = "",
         [string]$DriverName = "flex-odbc",
         [string]$DsnName = "flex-odbc SelfTest"
     )
 
+    if (-not $BasePath) {
+        $BasePath = "HKCU:\SOFTWARE\FlexOdbcTests\TestDmProvisioningSelfTest-$PID-$([guid]::NewGuid().ToString('N'))"
+    }
     $results = [System.Collections.Generic.List[object]]::new()
     $flexTestsKey = "HKCU:\SOFTWARE\FlexOdbcTests"
     $baseExistedBefore = Test-Path -LiteralPath $BasePath
@@ -570,7 +573,13 @@ function Invoke-DmRegistryProvisioningSelfTest {
             Remove-Item -Path $BasePath -Force -ErrorAction SilentlyContinue
         }
         if (-not $flexTestsExistedBefore -and (Test-Path -LiteralPath $flexTestsKey)) {
-            Remove-Item -Path $flexTestsKey -Force -ErrorAction SilentlyContinue
+            # Only remove the shared parent when this run created it and no
+            # sibling self-test or provisioning left children or values.
+            $children = @(Get-ChildItem -LiteralPath $flexTestsKey -ErrorAction SilentlyContinue)
+            $values = @((Get-Item -LiteralPath $flexTestsKey).GetValueNames())
+            if ($children.Count -eq 0 -and $values.Count -eq 0) {
+                Remove-Item -Path $flexTestsKey -Force -ErrorAction SilentlyContinue
+            }
         }
 
         $basePresent = Test-Path -LiteralPath $BasePath

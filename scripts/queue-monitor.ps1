@@ -1380,6 +1380,18 @@ function Invoke-MonitorSelfTests {
     $script:MonitorRepairState = @{}
     $script:FeederLastAttempt = @{}
     $script:FeederBackoff = @{}
+    # Commit identity and line endings come from the environment so each
+    # throwaway repo needs no git config spawns. Restored in the finally below.
+    $gitEnv = @{
+        GIT_AUTHOR_NAME = 'monitor'; GIT_AUTHOR_EMAIL = 'monitor@example.invalid'
+        GIT_COMMITTER_NAME = 'monitor'; GIT_COMMITTER_EMAIL = 'monitor@example.invalid'
+        GIT_CONFIG_COUNT = '1'; GIT_CONFIG_KEY_0 = 'core.autocrlf'; GIT_CONFIG_VALUE_0 = 'false'
+    }
+    $savedGitEnv = @{}
+    foreach ($name in $gitEnv.Keys) {
+        $savedGitEnv[$name] = [Environment]::GetEnvironmentVariable($name)
+        [Environment]::SetEnvironmentVariable($name, $gitEnv[$name])
+    }
     try {
         # --- managed-lanes ---------------------------------------------------
         $both = @(Get-MonitorManagedLanes 0)
@@ -1644,19 +1656,15 @@ if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -P
         $repo = Join-Path $testDir 'repo'
         New-Item -ItemType Directory -Force -Path $repo | Out-Null
         & git -C $repo init -q -b main 2>$null | Out-Null
-        & git -C $repo config user.email 'monitor@example.invalid' 2>$null | Out-Null
-        & git -C $repo config user.name 'monitor' 2>$null | Out-Null
         Set-Content -LiteralPath (Join-Path $repo 'file.txt') -Value 'base' -Encoding utf8
         & git -C $repo add file.txt 2>$null | Out-Null
         & git -C $repo commit -q -m 'base' 2>$null | Out-Null
-        & git -C $repo branch feat/x 2>$null | Out-Null
         $lanePath = Join-Path $repo '.worktrees\lane1'
-        & git -C $repo worktree add -q $lanePath feat/x 2>$null | Out-Null
+        & git -C $repo worktree add -q -b feat/x $lanePath 2>$null | Out-Null
         $repairPath = Join-Path $repo '.worktrees\repair'
         & git -C $repo worktree add -q -b repair/tmp $repairPath feat/x 2>$null | Out-Null
         Set-Content -LiteralPath (Join-Path $repairPath 'file.txt') -Value 'fixed' -Encoding utf8
-        & git -C $repairPath add file.txt 2>$null | Out-Null
-        & git -C $repairPath commit -q -m 'fix' 2>$null | Out-Null
+        & git -C $repairPath commit -q -am 'fix' 2>$null | Out-Null
         $fixCommit = Get-MonitorGitText $repairPath @('rev-parse', 'HEAD')
         $baseTip = Get-MonitorGitText $repo @('rev-parse', 'refs/heads/feat/x')
         $worktree = [pscustomobject]@{ Path = $repairPath; Branch = 'feat/x'; TempBranch = 'repair/tmp'; OnTaskBranch = $false; BaseTip = $baseTip }
@@ -1712,7 +1720,7 @@ exit 0
         # the raw guard message stays in the progress event detail.
         $settledError = 'triage escalate: operator must re-run -MarkReady with the current tip'
 
-        function Add-MechCommit([string]$Repo, [string]$Message, [string]$RelPath, [string]$Content) {
+        function Add-MechCommit([string]$Repo, [string]$Message, [string]$RelPath, [string]$Content, [switch]$NoSha) {
             $full = Join-Path $Repo $RelPath
             $dir = Split-Path -Parent $full
             if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
@@ -1720,15 +1728,13 @@ exit 0
             & git -C $Repo add -- $RelPath 2>$null | Out-Null
             & git -C $Repo commit -q -m $Message 2>$null | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "git commit failed in $Repo ('$Message')" }
+            if ($NoSha) { return '' }
             ([string](& git -C $Repo rev-parse HEAD 2>$null | Select-Object -First 1)).Trim()
         }
 
         function New-MechRepo([string]$Repo) {
             New-Item -ItemType Directory -Path $Repo -Force | Out-Null
             & git -C $Repo init -q -b main 2>$null | Out-Null
-            & git -C $Repo config user.name 'monitor' 2>$null | Out-Null
-            & git -C $Repo config user.email 'monitor@example.invalid' 2>$null | Out-Null
-            & git -C $Repo config core.autocrlf false 2>$null | Out-Null
             $bare = $Repo + '-origin.git'
             & git init -q --bare $bare 2>$null | Out-Null
             & git -C $Repo remote add origin $bare 2>$null | Out-Null
@@ -1736,7 +1742,6 @@ exit 0
             & git -C $Repo add -- base.txt 2>$null | Out-Null
             & git -C $Repo commit -q -m 'base' 2>$null | Out-Null
             & git -C $Repo push -q -u origin main 2>$null | Out-Null
-            ([string](& git -C $Repo rev-parse HEAD 2>$null | Select-Object -First 1)).Trim()
         }
 
         # A task branch replayed onto a newer origin/main: the recorded SHAs
@@ -1921,8 +1926,8 @@ exit 0
             & git -C $repoMissing push -q origin main 2>$null | Out-Null
             & git -C $repoMissing update-ref refs/remotes/origin/main $missUpstream 2>$null | Out-Null
             & git -C $repoMissing checkout -q -B feat/replay $missUpstream 2>$null | Out-Null
-            [void](Add-MechCommit $repoMissing 'fixture: new spec' 'docs/test-specs/phase-0/spec.md' 'spec v2')
-            [void](Add-MechCommit $repoMissing 'implementation' 'sdk/impl.txt' 'impl')
+            [void](Add-MechCommit $repoMissing 'fixture: new spec' 'docs/test-specs/phase-0/spec.md' 'spec v2' -NoSha)
+            [void](Add-MechCommit $repoMissing 'implementation' 'sdk/impl.txt' 'impl' -NoSha)
             $missTip = Add-MechCommit $repoMissing 'review fix' 'sdk/fix.txt' 'fix'
             $missError = 'fixture freeze: fixture commit {0} is not an ancestor of {1}' -f $missFixtureOld, $missTip
             $taskMissing = New-MechTask 'mq-missing' 'feat/replay' $settledError @(
@@ -1956,9 +1961,9 @@ exit 0
             & git -C $repoAmbiguous push -q origin main 2>$null | Out-Null
             & git -C $repoAmbiguous update-ref refs/remotes/origin/main $ambUpstream 2>$null | Out-Null
             & git -C $repoAmbiguous checkout -q -B feat/replay $ambUpstream 2>$null | Out-Null
-            [void](Add-MechCommit $repoAmbiguous 'fixture: add spec' 'docs/test-specs/phase-0/spec.md' 'spec v2')
-            [void](Add-MechCommit $repoAmbiguous 'fixture: add spec' 'docs/test-specs/phase-0/spec-2.md' 'spec 2')
-            [void](Add-MechCommit $repoAmbiguous 'implementation' 'sdk/impl.txt' 'impl')
+            [void](Add-MechCommit $repoAmbiguous 'fixture: add spec' 'docs/test-specs/phase-0/spec.md' 'spec v2' -NoSha)
+            [void](Add-MechCommit $repoAmbiguous 'fixture: add spec' 'docs/test-specs/phase-0/spec-2.md' 'spec 2' -NoSha)
+            [void](Add-MechCommit $repoAmbiguous 'implementation' 'sdk/impl.txt' 'impl' -NoSha)
             $ambTip = Add-MechCommit $repoAmbiguous 'review fix' 'sdk/fix.txt' 'fix'
             $ambError = 'fixture freeze: fixture commit {0} is not an ancestor of {1}' -f $ambFixtureOld, $ambTip
             $taskAmbiguous = New-MechTask 'mq-ambiguous' 'feat/replay' $settledError @(
@@ -2257,7 +2262,7 @@ exit 0
             $heldRepo = Join-Path $lockRoot 'repo-held'
             [void](New-MechRepo $heldRepo)
             & git -C $heldRepo checkout -q -b feat/held 2>$null | Out-Null
-            [void](Add-MechCommit $heldRepo 'held branch commit' 'sdk/held.txt' 'held')
+            [void](Add-MechCommit $heldRepo 'held branch commit' 'sdk/held.txt' 'held' -NoSha)
             $heldTask = New-LockTask 'mq-lockheld' 'feat/held' 'triage escalate: needs operator' @(
                 [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'triage'; detail = 'triage escalate: needs operator' }
             )
@@ -2341,7 +2346,7 @@ exit 0
             $failRepo = Join-Path $lockRoot 'repo-lock-fail'
             [void](New-MechRepo $failRepo)
             & git -C $failRepo checkout -q -b feat/fail 2>$null | Out-Null
-            [void](Add-MechCommit $failRepo 'fail branch commit' 'sdk/fail.txt' 'fail')
+            [void](Add-MechCommit $failRepo 'fail branch commit' 'sdk/fail.txt' 'fail' -NoSha)
             $failTask = New-LockTask 'mq-lockfail' 'feat/fail' 'triage escalate: needs operator' @(
                 [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'triage'; detail = 'triage escalate: needs operator' }
             )
@@ -2361,7 +2366,7 @@ exit 0
             $staleRepo = Join-Path $lockRoot 'repo-lock-stale'
             [void](New-MechRepo $staleRepo)
             & git -C $staleRepo checkout -q -b feat/stale 2>$null | Out-Null
-            [void](Add-MechCommit $staleRepo 'stale branch commit' 'sdk/stale.txt' 'stale')
+            [void](Add-MechCommit $staleRepo 'stale branch commit' 'sdk/stale.txt' 'stale' -NoSha)
             $staleTask = New-LockTask 'mq-lockstale' 'feat/stale' 'triage escalate: needs operator' @(
                 [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'triage'; detail = 'triage escalate: needs operator' }
             )
@@ -2412,7 +2417,7 @@ exit 0
             $oldLiveRepo = Join-Path $lockRoot 'repo-lock-live-old'
             [void](New-MechRepo $oldLiveRepo)
             & git -C $oldLiveRepo checkout -q -b feat/liveold 2>$null | Out-Null
-            [void](Add-MechCommit $oldLiveRepo 'live old branch commit' 'sdk/liveold.txt' 'liveold')
+            [void](Add-MechCommit $oldLiveRepo 'live old branch commit' 'sdk/liveold.txt' 'liveold' -NoSha)
             $oldLiveTask = New-LockTask 'mq-lockliveold' 'feat/liveold' 'triage escalate: needs operator' @(
                 [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'triage'; detail = 'triage escalate: needs operator' }
             )
@@ -2436,7 +2441,7 @@ exit 0
             $unreadRepo = Join-Path $lockRoot 'repo-lock-unreadable'
             [void](New-MechRepo $unreadRepo)
             & git -C $unreadRepo checkout -q -b feat/unread 2>$null | Out-Null
-            [void](Add-MechCommit $unreadRepo 'unread branch commit' 'sdk/unread.txt' 'unread')
+            [void](Add-MechCommit $unreadRepo 'unread branch commit' 'sdk/unread.txt' 'unread' -NoSha)
             $unreadTask = New-LockTask 'mq-lockunread' 'feat/unread' 'triage escalate: needs operator' @(
                 [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'triage'; detail = 'triage escalate: needs operator' }
             )
@@ -2460,7 +2465,7 @@ exit 0
             $exclRepo = Join-Path $lockRoot 'repo-lock-exclusive'
             [void](New-MechRepo $exclRepo)
             & git -C $exclRepo checkout -q -b feat/excl 2>$null | Out-Null
-            [void](Add-MechCommit $exclRepo 'exclusive branch commit' 'sdk/excl.txt' 'excl')
+            [void](Add-MechCommit $exclRepo 'exclusive branch commit' 'sdk/excl.txt' 'excl' -NoSha)
             $exclTask = New-LockTask 'mq-lockexcl' 'feat/excl' 'triage escalate: needs operator' @(
                 [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'triage'; detail = 'triage escalate: needs operator' }
             )
@@ -2605,11 +2610,11 @@ exit 0
         function New-VerifyRepo([string]$Repo, [string]$Branch, [bool]$TrackedBrief) {
             [void](New-MechRepo $Repo)
             if ($TrackedBrief) {
-                [void](Add-MechCommit $Repo 'add repair agent brief' '.claude/agents/queue-repair.md' 'queue-repair agent brief')
+                [void](Add-MechCommit $Repo 'add repair agent brief' '.claude/agents/queue-repair.md' 'queue-repair agent brief' -NoSha)
             }
             & git -C $Repo checkout -q -b $Branch 2>$null | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "could not create branch $Branch in $Repo" }
-            [void](Add-MechCommit $Repo 'task work' 'sdk/work.txt' 'work')
+            [void](Add-MechCommit $Repo 'task work' 'sdk/work.txt' 'work' -NoSha)
             & git -C $Repo checkout -q main 2>$null | Out-Null
         }
 
@@ -2949,6 +2954,9 @@ exit 0
         $script:FeederLastAttempt = @{}
         $script:FeederBackoff = @{}
         if (Test-Path -LiteralPath $testDir) { Remove-Item -Recurse -Force $testDir }
+        foreach ($name in $savedGitEnv.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $savedGitEnv[$name])
+        }
     }
     Write-Host 'all queue-monitor self-tests passed'
 }

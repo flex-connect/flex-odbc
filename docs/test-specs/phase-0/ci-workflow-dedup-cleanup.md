@@ -302,7 +302,8 @@ maps to one gate self-test ID:
 - `.\scripts\gate.ps1 -SelfTest` — the new test IDs fail before
   implementation and pass after; all existing IDs stay green.
 - `.\scripts\gate.ps1` — full local gate; a docs/scripts diff skips the Rust
-  tiers and runs the docs checks and script self-tests.
+  tiers and runs the docs checks and the script self-tests through the shared
+  runner `scripts/run-script-selftests.ps1`.
 - `.\scripts\PSScriptAnalyzerSettings.psd1` findings — the new
   `scripts/restrict-launch-dacl.ps1` passes PSScriptAnalyzer.
 
