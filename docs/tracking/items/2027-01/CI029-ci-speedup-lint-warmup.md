@@ -2,7 +2,7 @@
 id: CI029-ci-speedup-lint-warmup
 kind: issue
 state: resolved
-status_text: resolved (2027-01-02)
+status_text: resolved (2027-01-02, PR #1244)
 title: CI speedup: move lint into a dedicated Lint job and restore full perf warm-up
 date: 2027-01-02
 track: ci
@@ -22,3 +22,4 @@ updated: 2027-01-02
 - Needed: add the `lint` job and remove lint steps/components from `build_debug` and `installer_build`; rewrite `warmup_args` to be position-aware and preserve all other flags; update gate self-tests, specs, ADR 0016, performance audit notes, and tracking.
 - Resolved (2027-01-02): `lint` (`Lint`) needs `changes`, runs on `windows-latest` with `timeout-minutes: 30` for cold-cache clippy, installs `rustfmt, clippy`, restores only the debug cargo cache, and runs workspace and custom-action fmt and clippy; `build_debug` and `installer_build` no longer install those components or run lint steps; `warmup_args` preserves the recorded workload and strips only `--out`, `--compare`, `--enforce`, and `--require-match` without stripping flag-like values; gate self-tests, specs, ADR 0016/grill notes, and performance audit notes updated. The perf job keeps `timeout-minutes: 45`; full warm-up roughly doubles benchmark work from about 54 s, still well inside the timeout.
 - Operator step: add `Lint` to the branch-protection required status checks on `main`.
+- PR: #1244
