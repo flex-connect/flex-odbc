@@ -3439,6 +3439,33 @@ function Invoke-ToolingSelfTests {
     }
     Write-Host 'PASS task-log-path'
 
+    # --- mailbox-folder ----------------------------------------------------
+    $mailboxTemp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-mailbox-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $mailboxTemp | Out-Null
+    $savedMailboxQueuePath = $script:QueuePath
+    try {
+        $script:QueuePath = Join-Path $mailboxTemp 'tasks.json'
+        $expectedMailbox = [System.IO.Path]::GetFullPath((Join-Path $mailboxTemp 'tasks\task-x\msgs'))
+        Assert-TlEqual ([System.IO.Path]::GetFullPath((Get-TaskMailboxDirectory 'task-x'))) $expectedMailbox 'mailbox-folder' 'Get-TaskMailboxDirectory returns the per-task msgs folder'
+        Assert-TlEqual (Get-TaskMailboxDirectory '') '' 'mailbox-folder' 'an empty task id has no mailbox folder'
+        $safeMailbox = [System.IO.Path]::GetFullPath((Join-Path $mailboxTemp ('tasks\' + (Get-SafeTaskLogId 'fix/a b') + '\msgs')))
+        Assert-TlEqual ([System.IO.Path]::GetFullPath((Get-TaskMailboxDirectory 'fix/a b'))) $safeMailbox 'mailbox-folder' 'a task id is sanitized like Get-SafeTaskLogId'
+        $initPath = Initialize-TaskMailbox 'task-x'
+        Assert-TlEqual ([System.IO.Path]::GetFullPath($initPath)) $expectedMailbox 'mailbox-folder' 'Initialize-TaskMailbox returns the msgs folder'
+        Assert-TlTrue (Test-Path -LiteralPath $initPath) 'mailbox-folder' 'Initialize-TaskMailbox creates the msgs folder'
+        $staleFile = Join-Path $initPath 'stale-msg.md'
+        Set-Content -LiteralPath $staleFile -Value 'stale' -Encoding utf8
+        Initialize-TaskMailbox 'task-x' | Out-Null
+        Assert-TlTrue (-not (Test-Path -LiteralPath $staleFile)) 'mailbox-folder' 'a second Initialize-TaskMailbox clears stale messages'
+        Clear-TaskMailbox 'task-x'
+        Assert-TlTrue (-not (Test-Path -LiteralPath (Join-Path $mailboxTemp 'tasks\task-x'))) 'mailbox-folder' 'Clear-TaskMailbox removes the per-task folder'
+        Assert-TlTrue (Test-Path -LiteralPath $mailboxTemp) 'mailbox-folder' 'Clear-TaskMailbox leaves the queue directory intact'
+    } finally {
+        $script:QueuePath = $savedMailboxQueuePath
+        Remove-Item -LiteralPath $mailboxTemp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host 'PASS mailbox-folder'
+
     # --- log-format ---------------------------------------------------------
     $expectedLog = "14:02:32 " + 'architect'.PadRight(9) + ": start - start"
     Assert-TlEqual (Format-LogLine 'architect' 'start' 'start' '14:02:32') $expectedLog 'log-format' 'the log4j line shape is stable'
@@ -4220,6 +4247,87 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue (-not (Test-ReviewNeedsRereview @('', '   '))) 'empty-no-rereview' 'empty findings do not need re-review'
     Assert-TlTrue (Test-ReviewNeedsRereview @('unclassified finding')) 'unknown-needs-rereview' 'an unknown severity still needs re-review'
     Write-Host 'PASS architect-brief-fixture-revision'
+
+    # --- mailbox-brief -----------------------------------------------------
+    # The architect brief and the repair brief point at the per-task mailbox
+    # and state the message format, reviewer-fix ownership, and self-fix limits.
+    $mailboxBriefQueue = Join-Path ([System.IO.Path]::GetTempPath()) 'flex-odbc-brief-tasks.json'
+    $mailboxBrief = Build-ArchitectBrief $briefTask $mailboxBriefQueue 1
+    Assert-TlTrue ($mailboxBrief -match 'tasks[\\/][^\\/\s''"]+[\\/]msgs') 'mailbox-brief' 'the brief names the per-task mailbox folder'
+    foreach ($field in @('from', 'to', 'type', 'refs', 'size')) {
+        Assert-TlTrue ($mailboxBrief -match ('\b' + $field + '\b')) 'mailbox-brief' ("the brief names the message field $field")
+    }
+    foreach ($kind in @('spec-defect', 'revision', 'finding', 'fix')) {
+        Assert-TlTrue ($mailboxBrief -match $kind) 'mailbox-brief' ("the brief names message type $kind")
+    }
+    foreach ($size in @('trivial', 'small', 'normal')) {
+        Assert-TlTrue ($mailboxBrief -match ('\b' + $size + '\b')) 'mailbox-brief' ("the brief names finding size $size")
+    }
+    Assert-TlTrue ($mailboxBrief -match '(?i)reviewer\b[^\n]{0,80}\bnever (applies|apply|makes|make|edits|edit|fixes|fix)') 'mailbox-brief' 'the brief says the reviewer never applies fixes'
+    Assert-TlTrue ($mailboxBrief -match '(?i)fixed by architect in') 'mailbox-brief' 'the brief uses fixed by architect in <sha>'
+    Assert-TlTrue ($mailboxBrief -match '(?i)sent to coder') 'mailbox-brief' 'the brief uses sent to coder'
+    Assert-TlTrue ($mailboxBrief -match '(?i)\bLow\b') 'mailbox-brief' 'the brief limits self-fix to Low severity'
+    Assert-TlTrue ($mailboxBrief -match '(?i)one[- ]or[- ]two[- ]line') 'mailbox-brief' 'the brief limits self-fix to a one- or two-line change'
+    Assert-TlTrue ($mailboxBrief -match '(?i)no behavior change|changes? no behavior') 'mailbox-brief' 'the brief limits self-fix to no behavior change'
+    Assert-TlTrue ($mailboxBrief -match '(?i)frozen (fixture|path)') 'mailbox-brief' 'the brief excludes frozen fixture paths from self-fix'
+    Assert-TlTrue ($mailboxBrief -match '(?i)\bunsafe\b') 'mailbox-brief' 'the brief excludes unsafe code from self-fix'
+    Assert-TlTrue ($mailboxBrief -match '(?i)\bFFI\b') 'mailbox-brief' 'the brief excludes FFI code from self-fix'
+    Assert-TlTrue ($mailboxBrief -match '(?i)\bwire\b') 'mailbox-brief' 'the brief excludes wire code from self-fix'
+    Assert-TlTrue ($mailboxBrief -match '(?i)3[- ]round') 'mailbox-brief' 'the brief keeps the 3-round limit'
+    $mailboxRepairBrief = Build-ArchitectRepairBrief $briefTask $mailboxBriefQueue 1
+    Assert-TlTrue ($mailboxRepairBrief -match 'tasks[\\/][^\\/\s''"]+[\\/]msgs') 'mailbox-brief' 'the repair brief names the per-task mailbox folder'
+    foreach ($field in @('from', 'to', 'type', 'refs', 'size')) {
+        Assert-TlTrue ($mailboxRepairBrief -match ('\b' + $field + '\b')) 'mailbox-brief' ("the repair brief names the message field $field")
+    }
+    foreach ($kind in @('spec-defect', 'revision', 'finding', 'fix')) {
+        Assert-TlTrue ($mailboxRepairBrief -match $kind) 'mailbox-brief' ("the repair brief names message type $kind")
+    }
+    foreach ($size in @('trivial', 'small', 'normal')) {
+        Assert-TlTrue ($mailboxRepairBrief -match ('\b' + $size + '\b')) 'mailbox-brief' ("the repair brief names finding size $size")
+    }
+    Assert-TlTrue ($mailboxRepairBrief -match '(?i)reviewer\b[^\n]{0,80}\bnever (applies|apply|makes|make|edits|edit|fixes|fix)') 'mailbox-brief' 'the repair brief says the reviewer never applies fixes'
+    Assert-TlTrue ($mailboxRepairBrief -match '(?i)fixed by architect in') 'mailbox-brief' 'the repair brief uses fixed by architect in <sha>'
+    Assert-TlTrue ($mailboxRepairBrief -match '(?i)sent to coder') 'mailbox-brief' 'the repair brief uses sent to coder'
+    Assert-TlTrue ($mailboxRepairBrief -match '(?i)\bLow\b') 'mailbox-brief' 'the repair brief limits self-fix to Low severity'
+    Assert-TlTrue ($mailboxRepairBrief -match '(?i)one[- ]or[- ]two[- ]line') 'mailbox-brief' 'the repair brief limits self-fix to a one- or two-line change'
+    Assert-TlTrue ($mailboxRepairBrief -match '(?i)no behavior change|changes? no behavior') 'mailbox-brief' 'the repair brief limits self-fix to no behavior change'
+    Assert-TlTrue ($mailboxRepairBrief -match '(?i)frozen (fixture|path)') 'mailbox-brief' 'the repair brief excludes frozen fixture paths from self-fix'
+    Assert-TlTrue ($mailboxRepairBrief -match '(?i)\bunsafe\b') 'mailbox-brief' 'the repair brief excludes unsafe code from self-fix'
+    Assert-TlTrue ($mailboxRepairBrief -match '(?i)\bFFI\b') 'mailbox-brief' 'the repair brief excludes FFI code from self-fix'
+    Assert-TlTrue ($mailboxRepairBrief -match '(?i)\bwire\b') 'mailbox-brief' 'the repair brief excludes wire code from self-fix'
+    Write-Host 'PASS mailbox-brief'
+
+    # --- mailbox-docs ------------------------------------------------------
+    $mailboxDevDoc = Get-Content -LiteralPath (Join-Path $script:RepoRoot 'docs\developer\ai-assisted-development.md') -Raw
+    $mailboxAgentDoc = Get-Content -LiteralPath (Join-Path $script:RepoRoot 'docs\developer\agent-briefs.md') -Raw
+    foreach ($docPair in @(@('ai-assisted-development.md', $mailboxDevDoc), @('agent-briefs.md', $mailboxAgentDoc))) {
+        $docName = $docPair[0]
+        $docText = $docPair[1]
+        Assert-TlTrue ($docText -match '\.local[\\/]queue[\\/]tasks[\\/]<id>[\\/]msgs') 'mailbox-docs' ("$docName defines the mailbox folder .local/queue/tasks/<id>/msgs/")
+        foreach ($field in @('from', 'to', 'type', 'refs')) {
+            Assert-TlTrue ($docText -match ('\b' + $field + '\b')) 'mailbox-docs' ("$docName names the message field $field")
+        }
+        foreach ($kind in @('spec-defect', 'revision', 'finding', 'fix')) {
+            Assert-TlTrue ($docText -match $kind) 'mailbox-docs' ("$docName names message type $kind")
+        }
+        Assert-TlTrue ($docText -match '(?i)\bsize\b') 'mailbox-docs' ("$docName names the finding size field")
+        foreach ($size in @('trivial', 'small', 'normal')) {
+            Assert-TlTrue ($docText -match ('\b' + $size + '\b')) 'mailbox-docs' ("$docName names finding size $size")
+        }
+        Assert-TlTrue ($docText -match '(?i)reviewer\b[^\n]{0,80}\bnever (applies|apply|makes|make|edits|edit|fixes|fix)') 'mailbox-docs' ("$docName says the reviewer never applies fixes")
+        Assert-TlTrue ($docText -match '(?i)architect (decides|chooses) who fixes') 'mailbox-docs' ("$docName says the architect decides who fixes each finding")
+        Assert-TlTrue ($docText -match '(?i)fixed by architect in') 'mailbox-docs' ("$docName uses fixed by architect in <sha>")
+        Assert-TlTrue ($docText -match '(?i)sent to coder') 'mailbox-docs' ("$docName uses sent to coder")
+        Assert-TlTrue ($docText -match '(?i)\bLow\b') 'mailbox-docs' ("$docName restricts self-fix to Low")
+        Assert-TlTrue ($docText -match '(?i)one[- ]or[- ]two[- ]line') 'mailbox-docs' ("$docName restricts self-fix to one or two lines")
+        Assert-TlTrue ($docText -match '(?i)no behavior change|changes? no behavior') 'mailbox-docs' ("$docName restricts self-fix to no behavior change")
+        Assert-TlTrue ($docText -match '(?i)frozen (fixture|path)') 'mailbox-docs' ("$docName excludes frozen fixture paths from self-fix")
+        Assert-TlTrue ($docText -match '(?i)\bunsafe\b') 'mailbox-docs' ("$docName excludes unsafe code from self-fix")
+        Assert-TlTrue ($docText -match '(?i)\bFFI\b') 'mailbox-docs' ("$docName excludes FFI code from self-fix")
+        Assert-TlTrue ($docText -match '(?i)\bwire\b') 'mailbox-docs' ("$docName excludes wire code from self-fix")
+        Assert-TlTrue ($docText -match '(?i)3[- ]round') 'mailbox-docs' ("$docName keeps the 3-round limit")
+    }
+    Write-Host 'PASS mailbox-docs'
 
     # --- grouped-task-brief-closes -----------------------------------------
     # A task with a closes array gets each tracking item's full text in the
@@ -7138,7 +7246,8 @@ function Invoke-SplitSelfTests {
             'Test-TouchesDisjoint', 'Test-TaskRunnable', 'Get-MaxAttempts', 'Get-TaskTimeout',
             'Get-StageTimeout', 'Get-CheckWaitMinutes', 'Get-ConflictRepairAttempts',
             'Get-LeaseMinutes', 'ConvertTo-UtcDateTime', 'Get-ClaudePath', 'Enter-QueueLock',
-            'Get-TaskAttemptLogPath', 'Get-TriageLogPath', 'Get-RepoHeadAndStatus'
+            'Get-TaskAttemptLogPath', 'Get-TriageLogPath', 'Get-RepoHeadAndStatus',
+            'Get-TaskMailboxDirectory', 'Initialize-TaskMailbox', 'Clear-TaskMailbox'
         )
         'task-state.ps1' = @(
             'Get-ArchitectBlockReason', 'Format-ArchitectBlockReason', 'Get-TaskDisplayState',
