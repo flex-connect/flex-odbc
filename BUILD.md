@@ -147,10 +147,13 @@ no sidecar, sample data, DSN, or 32-bit binary.
 
 The script builds the release driver and setup DLLs unless `-SkipBuild` is
 passed, stages the payload, builds the Rust validation custom action in
-`installer/custom-action`, runs `wix build`, and writes the MSI and its SHA-256
-file. The version is the workspace `Cargo.toml` version unless `-Version`
-overrides it. `-SignThumbprint <thumbprint>` or `-SignPfx <pfx>` signs the MSI
-with `signtool`; `-SignPfx` accepts only an unprotected PFX (a password on the
+`installer/custom-action` unless `-SkipCustomAction` is passed (which requires
+`target\installer-custom-action\release\flex_odbc_installer_ca.dll` to exist),
+runs `dotnet tool restore` unless `-SkipToolRestore` is passed, runs
+`wix build`, and writes the MSI and its SHA-256 file. The version is the
+workspace `Cargo.toml` version unless `-Version` overrides it.
+`-SignThumbprint <thumbprint>` or `-SignPfx <pfx>` signs the MSI with
+`signtool`; `-SignPfx` accepts only an unprotected PFX (a password on the
 command line would be visible to other processes).
 
 The installer writes the same driver key as `.\scripts\build-sdk.ps1 -Register`
@@ -406,6 +409,8 @@ Other tiers (sample tests are in [Sample tests](#sample-tests)):
 .\scripts\replay-scenarios.ps1 -Parallel                          # E2E replay (CI-only)
 .\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup       # Driver Manager (CI-only)
 .\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup -ClientSimulator  # DM-backed E2E replay
+# -SkipBuild reuses staged target\debug binaries (client-simulator.exe, flex-odbc-mock-sidecar.exe,
+# flex-odbc-test-harness.exe) instead of running cargo; CI's E2E job stages the debug artifact.
 .\scripts\run-test-binaries.ps1 -Package flex-odbc-test-harness   # conformance binaries in processes
 cargo test -p client-simulator -- --test-threads=1                # client simulator crate
 cargo test -p flex-odbc-test-harness                              # baseline JSON validation

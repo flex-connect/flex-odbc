@@ -1331,7 +1331,7 @@ function Invoke-GateSelfTests {
     $unitNeedsOk = $ciUnitBlock -match '(?m)^    needs:\s*build_debug\s*$'
     $unitDownloadOk = $ciUnitBlock.Contains('Download debug binaries') -and
         $ciUnitBlock.Contains('flex-odbc-debug-binaries')
-    $unitPackages = @('flex-odbc', 'flex-odbc-proto', 'flex-odbc-server', 'flex-odbc-setup', 'flex-odbc-test-support', 'flex-odbc-perf')
+    $unitPackages = @('flex-odbc', 'flex-odbc-proto', 'flex-odbc-server', 'flex-odbc-setup', 'flex-odbc-test-support', 'flex-odbc-perf', 'client-simulator')
     $unitRunnerMatch = [regex]::Match($ciUnitBlock, '(?m)^\s*run:\s*\.\\scripts\\run-test-binaries\.ps1 -Package (.+)$')
     $unitRunnerOk = $unitRunnerMatch.Success -and
         (@($unitPackages | Where-Object { -not $unitRunnerMatch.Groups[1].Value.Contains("'$_'") }).Count -eq 0)
@@ -1341,15 +1341,27 @@ function Invoke-GateSelfTests {
         'cargo test -p flex-odbc-server -- --test-threads=1',
         'cargo test -p flex-odbc-setup -- --test-threads=1',
         'cargo test -p flex-odbc-test-support -- --test-threads=1',
-        'cargo test -p flex-odbc-perf -- --test-threads=1'
+        'cargo test -p flex-odbc-perf -- --test-threads=1',
+        'cargo test -p client-simulator -- --test-threads=1'
     )
     $unitNoSequentialOk = (@($unitSequentialCommands | Where-Object { $ciUnitBlock.Contains($_) }).Count -eq 0)
     $unitPerfOk = $ciUnitBlock.Contains('Perf DLL transport parity') -and
         $ciUnitBlock.Contains('FLEX_ODBC_DLL') -and
         $ciUnitBlock.Contains('artifacts\flex_odbc_test.dll') -and
         $ciUnitBlock.Contains('cargo test -p flex-odbc-perf --test mock_acceptance dll_transport_parity -- --ignored --test-threads=1')
+    $unitStageIndex = $ciUnitBlock.IndexOf('Stage test binaries')
+    $unitDaclIndex = $ciUnitBlock.IndexOf('restrict-launch-dacl.ps1')
+    $unitGuardTestedOk = $ciUnitBlock.Contains("`$tested = @('flex-odbc', 'flex-odbc-proto', 'flex-odbc-server', 'flex-odbc-setup', 'flex-odbc-test-support', 'flex-odbc-perf', 'client-simulator')")
+    $unitGuardExcludedOk = $ciUnitBlock.Contains("`$excluded = @('flex-odbc-abi-tests', 'flex-odbc-test-harness', 'flex-odbc-rust-sample')")
     $unitKeepStepsOk = $ciUnitBlock.Contains('fetch-depth: 0') -and
         $ciUnitBlock.Contains('Workspace member coverage guard') -and
+        $unitGuardTestedOk -and $unitGuardExcludedOk -and
+        $ciUnitBlock.Contains('Stage test binaries') -and
+        $ciUnitBlock.Contains('artifacts\flex-odbc-mock-sidecar.exe') -and
+        $ciUnitBlock.Contains('target\debug\flex-odbc-mock-sidecar.exe') -and
+        $ciUnitBlock.Contains('artifacts\flex_odbc_test.dll') -and
+        $ciUnitBlock.Contains('target\test-dll\debug\flex_odbc.dll') -and
+        ($unitStageIndex -ge 0) -and ($unitDaclIndex -gt $unitStageIndex) -and
         $ciUnitBlock.Contains('restrict-launch-dacl.ps1') -and
         $ciUnitBlock.Contains('Proto schema compatibility guard') -and
         $ciUnitBlock.Contains('PROTO_COMPAT_BASE: origin/main') -and
@@ -1358,7 +1370,7 @@ function Invoke-GateSelfTests {
         $ciUnitBlock.Contains('FLEX_ODBC_REAL_TLS: "1"') -and
         $ciUnitBlock.Contains('Remove any leftover test CA')
     $noPerfTestsJob = [string]::IsNullOrEmpty($ciPerfBlock)
-    Assert-Gate 'ci-unit-tests-keep-build-debug' ($unitNameOk -and $unitNeedsOk -and $unitDownloadOk -and $unitRunnerOk -and $unitNoSequentialOk -and $unitPerfOk -and $unitKeepStepsOk -and $noPerfTestsJob) ("unit_test name Rust tests=$unitNameOk, needs build_debug=$unitNeedsOk, downloads debug binaries=$unitDownloadOk, runner packages=$unitRunnerOk, no sequential package commands=$unitNoSequentialOk, perf parity=$unitPerfOk, kept steps=$unitKeepStepsOk, no perf_tests job=$noPerfTestsJob")
+    Assert-Gate 'ci-unit-tests-keep-build-debug' ($unitNameOk -and $unitNeedsOk -and $unitDownloadOk -and $unitRunnerOk -and $unitNoSequentialOk -and $unitPerfOk -and $unitKeepStepsOk -and $noPerfTestsJob) ("unit_test name Rust tests=$unitNameOk, needs build_debug=$unitNeedsOk, downloads debug binaries=$unitDownloadOk, runner packages=$unitRunnerOk, no sequential package commands=$unitNoSequentialOk, perf parity=$unitPerfOk, kept steps=$unitKeepStepsOk (guard tested=$unitGuardTestedOk excluded=$unitGuardExcludedOk stage=$unitStageIndex dacl=$unitDaclIndex), no perf_tests job=$noPerfTestsJob")
 
     $ciConformanceBlock = [string](Get-CiYamlJobBlock $ciText 'conformance')
     $conformanceRunnerOk = $ciConformanceBlock.Contains('cargo test -p flex-odbc-test-harness --no-run') -and
@@ -1544,8 +1556,8 @@ function Invoke-GateSelfTests {
     $installRustJobInputsOk = $true
     $installRustInputDetail = ''
     foreach ($job in @(
-            'dependency_scan', 'lint', 'build_debug', 'build_release', 'installer_build', 'unit_test',
-            'client-simulator', 'abi_test', 'conformance', 'samples_rust', 'perf')) {
+            'dependency_scan', 'lint', 'build_debug', 'build_release', 'unit_test',
+            'abi_test', 'conformance', 'samples_rust', 'perf')) {
         $block = [string](Get-CiYamlJobBlock $ciText $job)
         $use = Get-CiActionUseBlock $block './.github/actions/install-rust'
         if (-not $use) { $installRustJobInputsOk = $false; $installRustInputDetail = "missing use in $job"; break }
@@ -1559,7 +1571,7 @@ function Invoke-GateSelfTests {
         }
     }
     $installRustInlineOk = $ciText -notmatch 'dtolnay/rust-toolchain'
-    Assert-Gate 'ci-install-rust-action' ($installRustActionOk -and ($installRustUses -eq 11) -and $installRustJobInputsOk -and $installRustInlineOk) ("action=$installRustActionOk uses=$installRustUses per_job=$installRustJobInputsOk ($installRustInputDetail) no_inline=$installRustInlineOk")
+    Assert-Gate 'ci-install-rust-action' ($installRustActionOk -and ($installRustUses -eq 9) -and $installRustJobInputsOk -and $installRustInlineOk) ("action=$installRustActionOk uses=$installRustUses per_job=$installRustJobInputsOk ($installRustInputDetail) no_inline=$installRustInlineOk")
 
     # CI007-ci-cargo-cache-duplication: cargo-cache composite action.
     $cargoCachePath = Join-Path $RepoRoot '.github\actions\cargo-cache\action.yml'
@@ -1587,8 +1599,10 @@ function Invoke-GateSelfTests {
             $cargoCacheText.Contains('~/.cargo/git') -and
             ($cargoCacheText -match 'key:\s*["'']?\$\{\{\s*runner\.os\s*\}\}-cargo-deps-\$\{\{\s*hashFiles\(["'']\*\*/Cargo\.lock["''],\s*["'']\*\*/Cargo\.toml["''],\s*["'']rust-toolchain\.toml["'']\)\s*\}\}["'']?') -and
             ($cargoCacheText -match 'restore-keys:\s*(?:\|\s*\r?\n\s*)?\$\{\{\s*runner\.os\s*\}\}-cargo-deps-') -and
-            ($cargoCacheText -match 'key:\s*["'']?\$\{\{\s*runner\.os\s*\}\}-cargo-debug-\$\{\{\s*hashFiles\(["'']\*\*/Cargo\.lock["''],\s*["'']\*\*/Cargo\.toml["''],\s*["'']rust-toolchain\.toml["'']\)\s*\}\}["'']?') -and
-            ($cargoCacheText -match 'restore-keys:\s*(?:\|\s*\r?\n\s*)?\$\{\{\s*runner\.os\s*\}\}-cargo-debug-') -and
+            ($cargoCacheText -match 'key:\s*["'']?\$\{\{\s*runner\.os\s*\}\}-cargo-debug-v2-\$\{\{\s*hashFiles\(["'']\*\*/Cargo\.lock["''],\s*["'']\*\*/Cargo\.toml["''],\s*["'']rust-toolchain\.toml["'']\)\s*\}\}-\$\{\{\s*hashFiles\(["'']sdk/\*\*/\*\.rs["''],\s*["'']crates/\*\*/\*\.rs["''],\s*["'']setup/\*\*/\*\.rs["''],\s*["'']test-harness/\*\*/\*\.rs["''],\s*["'']samples/\*\*/\*\.rs["''],\s*["'']tools/client-simulator/\*\*/\*\.rs["''],\s*["'']tools/perf/\*\*/\*\.rs["''],\s*["'']proto/\*\*/\*\.proto["''],\s*["'']config/setup-schema\.json["''],\s*["'']sdk/abi-tests/exported-symbols\.txt["''],\s*["'']tools/client-simulator/power-bi/direct-query/direct-query-cases\.json["''],\s*["'']test-data/expected/sql-normalization\.json["''],\s*["'']setup/flex_odbc_setup\.def["''],\s*["'']test-harness/app\.manifest["''],\s*["'']\*\*/build\.rs["'']\)\s*\}\}["'']?') -and
+            ($cargoCacheText -notmatch 'hashFiles\([^)]*["'']\*\*/\*\.rs["'']') -and
+            ($cargoCacheText -notmatch '["'']tools/\*\*/\*\.rs["'']') -and
+            ($cargoCacheText -match 'restore-keys:\s*(?:\|\s*\r?\n\s*)?\$\{\{\s*runner\.os\s*\}\}-cargo-debug-v2-') -and
             ($cargoCacheText -match 'key:\s*["'']?\$\{\{\s*runner\.os\s*\}\}-cargo-release-\$\{\{\s*hashFiles\(["'']\*\*/Cargo\.lock["''],\s*["'']\*\*/Cargo\.toml["''],\s*["'']rust-toolchain\.toml["'']\)\s*\}\}["'']?') -and
             ($cargoCacheText -match 'restore-keys:\s*(?:\|\s*\r?\n\s*)?\$\{\{\s*runner\.os\s*\}\}-cargo-release-') -and
             $cargoCacheText.Contains('target/debug') -and
@@ -1622,10 +1636,9 @@ function Invoke-GateSelfTests {
     $cargoCacheInlineOk = $true
     foreach ($spec in @(
             @{ Job = 'build_debug'; SaveDeps = 'true'; SaveTarget = 'true'; Target = 'debug'; TestDll = 'true' },
-            @{ Job = 'lint'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = $null },
+            @{ Job = 'lint'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = 'true' },
             @{ Job = 'build_release'; SaveDeps = $null; SaveTarget = 'true'; Target = 'release'; TestDll = $null },
-            @{ Job = 'unit_test'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = $null },
-            @{ Job = 'client-simulator'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = 'true' },
+            @{ Job = 'unit_test'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = 'true' },
             @{ Job = 'abi_test'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = 'true' },
             @{ Job = 'conformance'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = 'true' },
             @{ Job = 'samples_rust'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = 'true' })) {
@@ -1649,7 +1662,7 @@ function Invoke-GateSelfTests {
             break
         }
     }
-    Assert-Gate 'ci-cargo-cache-action' ($cargoCacheActionOk -and ($cargoCacheUses -eq 8) -and $cargoCacheJobInputsOk -and $cargoCacheInlineOk) ("action=$cargoCacheActionOk uses=$cargoCacheUses per_job=$cargoCacheJobInputsOk ($cargoCacheInputDetail) no_inline=$cargoCacheInlineOk")
+    Assert-Gate 'ci-cargo-cache-action' ($cargoCacheActionOk -and ($cargoCacheUses -eq 7) -and $cargoCacheJobInputsOk -and $cargoCacheInlineOk) ("action=$cargoCacheActionOk uses=$cargoCacheUses per_job=$cargoCacheJobInputsOk ($cargoCacheInputDetail) no_inline=$cargoCacheInlineOk")
 
     # CI029-ci-speedup-lint: dedicated Lint job owns workspace and custom-action formatting and clippy.
     $ciLintBlock = [string](Get-CiYamlJobBlock $ciText 'lint')
@@ -1673,7 +1686,7 @@ function Invoke-GateSelfTests {
         ($null -eq (Get-CiActionWithValue $ciLintCacheUse 'save')) -and
         ($null -eq (Get-CiActionWithValue $ciLintCacheUse 'save-deps')) -and
         ($null -eq (Get-CiActionWithValue $ciLintCacheUse 'save-target')) -and
-        ($null -eq (Get-CiActionWithValue $ciLintCacheUse 'test-dll'))
+        ((Get-CiActionWithValue $ciLintCacheUse 'test-dll') -eq 'true')
     $ciLintWorkspaceFmtOk = $ciLintBlock -match '(?m)^\s*run:\s*cargo fmt --all -- --check\s*$'
     $ciLintWorkspaceClippyOk = $ciLintBlock -match '(?m)^\s*run:\s*cargo clippy --workspace --all-targets -- -D warnings\s*$'
     $ciLintCustomFmtOk = $ciLintBlock -match '(?m)^\s*run:\s*cargo fmt --manifest-path installer\\custom-action\\Cargo\.toml -- --check\s*$'
@@ -1682,12 +1695,15 @@ function Invoke-GateSelfTests {
         ($ciLintBlock -notmatch 'dtolnay/rust-toolchain')
     $ciLintDebugInstallRustUse = [string](Get-CiActionUseBlock $ciLintDebugBlock './.github/actions/install-rust')
     $ciLintInstallerInstallRustUse = [string](Get-CiActionUseBlock $ciLintInstallerBlock './.github/actions/install-rust')
+    $ciLintInstallerNoRustOk = ($null -eq (Get-CiActionUseBlock $ciLintInstallerBlock './.github/actions/install-rust')) -and
+        ($ciLintInstallerBlock -cnotmatch '\bcargo\s+(?:build|run|test|fmt|clippy|install)\b')
     $ciLintConsumersCleanOk = ($ciLintDebugBlock -notmatch 'cargo\s+fmt\b') -and
         ($ciLintDebugBlock -notmatch 'cargo\s+clippy\b') -and
         ($null -eq (Get-CiActionWithValue $ciLintDebugInstallRustUse 'components')) -and
         ($ciLintInstallerBlock -notmatch 'cargo\s+fmt\b') -and
         ($ciLintInstallerBlock -notmatch 'cargo\s+clippy\b') -and
-        ($null -eq (Get-CiActionWithValue $ciLintInstallerInstallRustUse 'components'))
+        ($null -eq (Get-CiActionWithValue $ciLintInstallerInstallRustUse 'components')) -and
+        $ciLintInstallerNoRustOk
     $ciLintOtherJobsCleanOk = $true
     foreach ($ciLintJobName in $ciJobNames) {
         if ($ciLintJobName -eq 'lint') { continue }
@@ -1763,11 +1779,53 @@ function Invoke-GateSelfTests {
     Assert-Gate 'ci-build-release-skip-sample' $releaseSkipSampleOk 'build_release must call build-sdk.ps1 -SkipSample'
 
     $debugSingleBuildOk =
-        $ciDebugBlock.Contains('run: cargo build -p flex-odbc-test-harness -p flex-odbc-perf -p flex-odbc-rust-sample') -and
+        $ciDebugBlock.Contains('run: cargo build -p flex-odbc-test-harness -p flex-odbc-perf -p flex-odbc-rust-sample -p client-simulator') -and
         ($ciDebugBlock -notmatch '(?m)cargo build -p flex-odbc-test-harness -p flex-odbc-perf\s*$') -and
         ($ciDebugBlock -notmatch '(?m)run:\s*cargo build -p flex-odbc-rust-sample\s*$') -and
-        ($ciDebugBlock -notmatch 'Build Rust sample sidecar')
-    Assert-Gate 'ci-build-debug-single-rust-build' $debugSingleBuildOk 'build_debug must build the harness, perf tool, and Rust sample in one cargo invocation with no separate rust-sample build'
+        ($ciDebugBlock -notmatch '(?m)run:\s*cargo build -p client-simulator\s*$') -and
+        ($ciDebugBlock -notmatch 'Build Rust sample sidecar') -and
+        $ciDebugBlock.Contains('(Join-Path $debug "client-simulator.exe")')
+    Assert-Gate 'ci-build-debug-single-rust-build' $debugSingleBuildOk 'build_debug must build the harness, perf tool, Rust sample, and client simulator in one cargo invocation with no separate build and stage client-simulator.exe'
+
+    # CI032-ci-speedup-e2e-installer-cache: E2E reuses the debug artifact and
+    # runs no Rust toolchain; installer_build reuses the release custom action.
+    $ciE2eBlock = [string](Get-CiYamlJobBlock $ciText 'client-simulator')
+    $e2eNoRustOk = ($null -eq (Get-CiActionUseBlock $ciE2eBlock './.github/actions/install-rust')) -and
+        ($null -eq (Get-CiActionUseBlock $ciE2eBlock './.github/actions/cargo-cache')) -and
+        ($ciE2eBlock -cnotmatch '\bcargo\s+(?:build|run|test|fmt|clippy|install)\b') -and
+        ($ciE2eBlock -notmatch 'actions/cache') -and
+        ($ciE2eBlock -notmatch 'dtolnay/rust-toolchain')
+    $e2eSkipBuildOk = $ciE2eBlock.Contains('.\scripts\replay-scenarios.ps1 -Parallel -SkipBuild') -and
+        $ciE2eBlock.Contains('.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup -ClientSimulator -SkipBuild') -and
+        ($ciE2eBlock -match '(?m)^\s+needs:\s*\[build_debug,\s*build_release\]\s*$') -and
+        $ciE2eBlock.Contains('name: flex-odbc-debug-binaries') -and
+        $ciE2eBlock.Contains('name: flex-odbc-release-binaries') -and
+        ($null -ne (Get-CiActionUseBlock $ciE2eBlock './.github/actions/stage-binaries'))
+    Assert-Gate 'ci-e2e-no-rust' ($e2eNoRustOk -and $e2eSkipBuildOk) ("no_rust=$e2eNoRustOk skip_build=$e2eSkipBuildOk")
+
+    $stageClientSimulatorOk = $stageBinariesText.Contains('Copy-Item "artifacts\client-simulator.exe" "target\debug\"')
+    Assert-Gate 'ci-stage-binaries-client-simulator' $stageClientSimulatorOk 'stage-binaries must copy artifacts\client-simulator.exe to target\debug\'
+
+    $releaseCustomActionOk = $ciReleaseBlock.Contains('cargo build --release --locked --manifest-path installer\custom-action\Cargo.toml --target-dir target\installer-custom-action') -and
+        $ciReleaseBlock.Contains('target\installer-custom-action\release\flex_odbc_installer_ca.dll')
+    Assert-Gate 'ci-build-release-installer-custom-action' $releaseCustomActionOk 'build_release must build the installer custom action once and stage flex_odbc_installer_ca.dll'
+
+    $installerReuseOk = ($null -eq (Get-CiActionUseBlock $ciLintInstallerBlock './.github/actions/install-rust')) -and
+        ($ciLintInstallerBlock -cnotmatch '\bcargo\s+(?:build|run|test|fmt|clippy|install)\b') -and
+        $ciLintInstallerBlock.Contains('Copy-Item artifacts\flex_odbc_installer_ca.dll target\installer-custom-action\release\flex_odbc_installer_ca.dll -Force') -and
+        $ciLintInstallerBlock.Contains('.\scripts\build-installer.ps1 -SkipBuild -SkipCustomAction') -and
+        $ciLintInstallerBlock.Contains('.\scripts\build-installer.ps1 -SkipBuild -Version $next -SkipCustomAction -SkipToolRestore') -and
+        $ciLintInstallerBlock.Contains('actions/setup-dotnet@')
+    Assert-Gate 'ci-installer-build-reuses-artifacts' $installerReuseOk 'installer_build must stage the release custom action, pass -SkipCustomAction/-SkipToolRestore, and run no Rust toolchain'
+
+    $replayScriptText = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot 'scripts\replay-scenarios.ps1')
+    $testDmScriptText = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot 'scripts\test-dm.ps1')
+    $buildInstallerScriptText = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot 'scripts\build-installer.ps1')
+    $scriptSwitchesOk = ($replayScriptText -match '\[switch\]\$SkipBuild\b') -and
+        ($testDmScriptText -match '\[switch\]\$SkipBuild\b') -and
+        ($buildInstallerScriptText -match '\[switch\]\$SkipCustomAction\b') -and
+        ($buildInstallerScriptText -match '\[switch\]\$SkipToolRestore\b')
+    Assert-Gate 'ci-script-skip-build-switches' $scriptSwitchesOk 'replay-scenarios.ps1 and test-dm.ps1 must declare -SkipBuild; build-installer.ps1 must declare -SkipCustomAction and -SkipToolRestore'
 
     $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-gate-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $temp -Force | Out-Null

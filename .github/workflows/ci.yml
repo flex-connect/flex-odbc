@@ -236,11 +236,13 @@ jobs:
           components: rustfmt, clippy
 
       # Restore-only: Build (debug) saves the shared dependency and debug
-      # target caches for the other jobs.
+      # target caches for the other jobs. test-dll keeps the path list (and so
+      # the cache version) identical to Build (debug).
       - name: Cache Cargo
         uses: ./.github/actions/cargo-cache
         with:
           target: debug
+          test-dll: 'true'
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -289,12 +291,13 @@ jobs:
         run: cargo build -p flex-odbc-setup
 
       # The crate's bins are the harness, the mock sidecar, and the stub setup
-      # provider; the Rust sample sidecar ships in the debug artifact for the
-      # sample and E2E jobs. ADR 0016 decision 6: build the benchmark crate in
-      # the same invocation so all packages share one feature union and the
-      # tonic/tokio stack compiles once.
-      - name: Build test-harness, perf benchmark, and Rust sample sidecar
-        run: cargo build -p flex-odbc-test-harness -p flex-odbc-perf -p flex-odbc-rust-sample
+      # provider; the Rust sample sidecar and client simulator ship in the
+      # debug artifact for the sample and E2E jobs. ADR 0016 decision 6: build
+      # the benchmark crate in the same invocation so all packages share one
+      # feature union and the tonic/tokio stack compiles once. The client
+      # simulator adds only sdk-internals to the harness's feature set.
+      - name: Build test-harness, perf benchmark, Rust sample sidecar, and client simulator
+        run: cargo build -p flex-odbc-test-harness -p flex-odbc-perf -p flex-odbc-rust-sample -p client-simulator
 
       # The Driver Manager call tracer ships in the debug artifact for the
       # developer bundle; tools/dm-proxy is a standalone workspace.
@@ -320,7 +323,8 @@ jobs:
           foreach ($file in @(
               (Join-Path $debug "flex-odbc-test-harness.exe"),
               (Join-Path $debug "flex-odbc-mock-sidecar.exe"),
-              (Join-Path $debug "rust-sidecar.exe"))) {
+              (Join-Path $debug "rust-sidecar.exe"),
+              (Join-Path $debug "client-simulator.exe"))) {
               if (-not (Test-Path $file)) { throw "missing build artifact: $file" }
               Copy-Item $file $artifacts
           }
@@ -378,6 +382,11 @@ jobs:
       - name: Build release perf benchmark tool
         run: cargo build --release --locked -p flex-odbc-perf
 
+      # The installer custom action is a standalone workspace; build it once
+      # here so Installer build reuses the DLL instead of compiling it twice.
+      - name: Build installer custom action
+        run: cargo build --release --locked --manifest-path installer\custom-action\Cargo.toml --target-dir target\installer-custom-action
+
       - name: Stage binaries
         shell: pwsh
         run: |
@@ -388,7 +397,8 @@ jobs:
           foreach ($file in @(
               (Join-Path $release "flex_odbc.dll"),
               (Join-Path $release "flex_odbc_setup.dll"),
-              (Join-Path $release "config\setup-schema.json"))) {
+              (Join-Path $release "config\setup-schema.json"),
+              (Join-Path "${{ github.workspace }}" "target\installer-custom-action\release\flex_odbc_installer_ca.dll"))) {
               if (-not (Test-Path $file)) { throw "missing build artifact: $file" }
               Copy-Item $file $artifacts
           }
@@ -426,9 +436,6 @@ jobs:
           name: flex-odbc-release-binaries
           path: artifacts
 
-      - name: Install Rust
-        uses: ./.github/actions/install-rust
-
       - name: Install .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
@@ -438,13 +445,14 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path target\release | Out-Null
+          New-Item -ItemType Directory -Force -Path target\release, target\installer-custom-action\release | Out-Null
           Copy-Item artifacts\flex_odbc.dll target\release\flex_odbc.dll -Force
           Copy-Item artifacts\flex_odbc_setup.dll target\release\flex_odbc_setup.dll -Force
+          Copy-Item artifacts\flex_odbc_installer_ca.dll target\installer-custom-action\release\flex_odbc_installer_ca.dll -Force
 
       - name: Build installer
         shell: pwsh
-        run: .\scripts\build-installer.ps1 -SkipBuild
+        run: .\scripts\build-installer.ps1 -SkipBuild -SkipCustomAction
 
       - name: Build upgrade installer
         shell: pwsh
@@ -456,7 +464,7 @@ jobs:
           $parts = $version.Split('.')
           $parts[$parts.Length - 1] = [string]([int]$parts[$parts.Length - 1] + 1)
           $next = $parts -join '.'
-          .\scripts\build-installer.ps1 -SkipBuild -Version $next
+          .\scripts\build-installer.ps1 -SkipBuild -Version $next -SkipCustomAction -SkipToolRestore
 
       - name: Upload installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -574,10 +582,24 @@ jobs:
       - name: Install Rust
         uses: ./.github/actions/install-rust
 
+      # test-dll keeps the path list (and so the cache version) identical to
+      # Build (debug), which saves the shared debug target cache.
       - name: Cache Cargo
         uses: ./.github/actions/cargo-cache
         with:
           target: debug
+          test-dll: 'true'
+
+      # Stage the mock sidecar and test DLL the client-simulator tests load.
+      # The shared runner strips inherited FLEX_ODBC_DLL, so the DLL must sit
+      # at the default target\test-dll\debug path.
+      - name: Stage test binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path target\debug, target\test-dll\debug | Out-Null
+          Copy-Item artifacts\flex-odbc-mock-sidecar.exe target\debug\flex-odbc-mock-sidecar.exe -Force
+          Copy-Item artifacts\flex_odbc_test.dll target\test-dll\debug\flex_odbc.dll -Force
 
       # Pin the launch directory chain the launch-path tests walk (ADR 0042).
       - name: Restrict the launch directory DACLs
@@ -605,8 +627,8 @@ jobs:
               if (-not $nameMatch.Success) { throw "workspace member has no [package] name: $memberPath" }
               $members += $nameMatch.Groups[1].Value
           }
-          $tested = @('flex-odbc', 'flex-odbc-proto', 'flex-odbc-server', 'flex-odbc-setup', 'flex-odbc-test-support', 'flex-odbc-perf')
-          $excluded = @('flex-odbc-abi-tests', 'flex-odbc-test-harness', 'client-simulator', 'flex-odbc-rust-sample')
+          $tested = @('flex-odbc', 'flex-odbc-proto', 'flex-odbc-server', 'flex-odbc-setup', 'flex-odbc-test-support', 'flex-odbc-perf', 'client-simulator')
+          $excluded = @('flex-odbc-abi-tests', 'flex-odbc-test-harness', 'flex-odbc-rust-sample')
           $errors = @()
           foreach ($name in $members) {
               if (($tested -notcontains $name) -and ($excluded -notcontains $name)) {
@@ -629,11 +651,12 @@ jobs:
           Write-Host "Workspace members covered: $($members.Count) ($($tested.Count) tested, $($excluded.Count) excluded)."
 
       # These tiers compile from source and do not load the release DLL. The
+      # client-simulator tests use the staged mock sidecar and test DLL. The
       # shared runner runs each test binary in its own process (one wave
       # throttled to 3, then a serial retry of failed binaries) with
       # --test-threads=1 inside.
       - name: Unit tests
-        run: .\scripts\run-test-binaries.ps1 -Package 'flex-odbc','flex-odbc-proto','flex-odbc-server','flex-odbc-setup','flex-odbc-test-support','flex-odbc-perf'
+        run: .\scripts\run-test-binaries.ps1 -Package 'flex-odbc','flex-odbc-proto','flex-odbc-server','flex-odbc-setup','flex-odbc-test-support','flex-odbc-perf','client-simulator'
 
       # Report::java_h2_baseline_is_valid runs in the flex-odbc-perf lib test.
       # The remaining ignored perf test is the DLL-trust-roots parity check;
@@ -779,15 +802,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Install Rust
-        uses: ./.github/actions/install-rust
-
-      - name: Cache Cargo
-        uses: ./.github/actions/cargo-cache
-        with:
-          target: debug
-          test-dll: 'true'
-
       - name: Download debug binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -803,16 +817,13 @@ jobs:
       - name: Stage downloaded binaries
         uses: ./.github/actions/stage-binaries
 
-      - name: Client simulator tests
-        run: cargo test -p client-simulator -- --test-threads=1
-
       - name: Scenario replays
         shell: pwsh
-        run: .\scripts\replay-scenarios.ps1 -Parallel
+        run: .\scripts\replay-scenarios.ps1 -Parallel -SkipBuild
 
       - name: E2E replay over the Driver Manager
         shell: pwsh
-        run: .\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup -ClientSimulator
+        run: .\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup -ClientSimulator -SkipBuild
 
   abi_test:
     name: ABI tests

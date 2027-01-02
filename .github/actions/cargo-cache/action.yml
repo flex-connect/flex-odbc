@@ -48,6 +48,12 @@ runs:
           ${{ runner.os }}-cargo-deps-
 
     # Debug-profile artifacts only; the release profile has its own cache.
+    # The debug key also hashes the Rust sources and build inputs so each
+    # source revision gets its own cache entry: downstream jobs restore the
+    # exact build saved by Build (debug) instead of rebuilding changed crates.
+    # The restore-keys prefix still falls back to the previous cache for an
+    # incremental build in Build (debug). The patterns name source roots
+    # explicitly: `**/*.rs` would also match generated files under target/.
     - name: Cache Cargo debug target
       if: ${{ inputs.target == 'debug' && inputs.save-target == 'true' }}
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -55,9 +61,9 @@ runs:
         path: |
           target/debug
           ${{ inputs.test-dll == 'true' && 'target/test-dll' || '' }}
-        key: ${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}
+        key: ${{ runner.os }}-cargo-debug-v2-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}-${{ hashFiles('sdk/**/*.rs', 'crates/**/*.rs', 'setup/**/*.rs', 'test-harness/**/*.rs', 'samples/**/*.rs', 'tools/client-simulator/**/*.rs', 'tools/perf/**/*.rs', 'proto/**/*.proto', 'config/setup-schema.json', 'sdk/abi-tests/exported-symbols.txt', 'tools/client-simulator/power-bi/direct-query/direct-query-cases.json', 'test-data/expected/sql-normalization.json', 'setup/flex_odbc_setup.def', 'test-harness/app.manifest', '**/build.rs') }}
         restore-keys: |
-          ${{ runner.os }}-cargo-debug-
+          ${{ runner.os }}-cargo-debug-v2-
 
     - name: Restore Cargo debug target
       if: ${{ inputs.target == 'debug' && inputs.save-target != 'true' }}
@@ -66,9 +72,9 @@ runs:
         path: |
           target/debug
           ${{ inputs.test-dll == 'true' && 'target/test-dll' || '' }}
-        key: ${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}
+        key: ${{ runner.os }}-cargo-debug-v2-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}-${{ hashFiles('sdk/**/*.rs', 'crates/**/*.rs', 'setup/**/*.rs', 'test-harness/**/*.rs', 'samples/**/*.rs', 'tools/client-simulator/**/*.rs', 'tools/perf/**/*.rs', 'proto/**/*.proto', 'config/setup-schema.json', 'sdk/abi-tests/exported-symbols.txt', 'tools/client-simulator/power-bi/direct-query/direct-query-cases.json', 'test-data/expected/sql-normalization.json', 'setup/flex_odbc_setup.def', 'test-harness/app.manifest', '**/build.rs') }}
         restore-keys: |
-          ${{ runner.os }}-cargo-debug-
+          ${{ runner.os }}-cargo-debug-v2-
 
     # Release-profile artifacts only; this profile has its own cache.
     - name: Cache Cargo release target

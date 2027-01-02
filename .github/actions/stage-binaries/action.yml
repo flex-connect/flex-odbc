@@ -15,6 +15,7 @@ runs:
         Copy-Item "artifacts\flex-odbc-test-harness.exe" "target\debug\"
         Copy-Item "artifacts\flex-odbc-mock-sidecar.exe" "target\debug\"
         Copy-Item "artifacts\rust-sidecar.exe" "target\debug\"
+        Copy-Item "artifacts\client-simulator.exe" "target\debug\"
         # The Driver Manager tier registers and injects the test DLL.
         Copy-Item "artifacts\flex_odbc_test.dll" "target\test-dll\debug\flex_odbc.dll"
 

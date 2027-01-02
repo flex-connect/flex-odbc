@@ -8,10 +8,13 @@
 #   .\scripts\replay-scenarios.ps1 -Scenario power-bi-import
 #   .\scripts\replay-scenarios.ps1 -Manifest .\tools\client-simulator\power-bi\scenarios.json
 #   .\scripts\replay-scenarios.ps1 -ScenarioTimeoutSeconds 600
+#   .\scripts\replay-scenarios.ps1 -Parallel -SkipBuild  # reuse staged binaries
 #
 # Builds the simulator and the mock once, writes one log per scenario under
 # .local\client-simulator\, and exits non-zero if any replay fails. Each replay
 # runs with --summary --strict, so a DIFF fails the scenario as well.
+# `-SkipBuild` skips the cargo build and requires the staged
+# target\debug\client-simulator.exe and target\debug\flex-odbc-mock-sidecar.exe.
 #
 # `-ScenarioTimeoutSeconds` bounds each scenario (positive, default 300 s). On
 # expiry the whole process tree is killed, the log header records exit 124 and
@@ -23,6 +26,8 @@ param(
     [string]$Manifest = '',
     [ValidateRange(1, 2147483)]
     [int]$ScenarioTimeoutSeconds = 300,
+    # Reuse the staged simulator and mock sidecar instead of running cargo.
+    [switch]$SkipBuild,
     # Acceptance self-test for the per-scenario timeout (no build, no sidecar,
     # no manifest). Hermetic: a throwaway directory under the temp path.
     [switch]$SelfTest
@@ -38,6 +43,26 @@ $LogDirectory = Join-Path $RepoRoot '.local\client-simulator'
 function Fail([string]$Message) {
     Write-Host "FAIL: $Message" -ForegroundColor Red
     exit 1
+}
+
+# Return the first missing staged binary message, or $null when both exist.
+# -SkipBuild names the staged artifact; the default build path reports a
+# missing output after cargo.
+function Get-MissingStagedBinary {
+    param(
+        [string]$SimulatorPath,
+        [string]$SidecarPath,
+        [switch]$SkipBuild
+    )
+    foreach ($path in @($SimulatorPath, $SidecarPath)) {
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            if ($SkipBuild) {
+                return "$path is missing; -SkipBuild requires the staged artifact (run without -SkipBuild or stage it first)"
+            }
+            return "$path is missing after the build"
+        }
+    }
+    return $null
 }
 
 # Read an async pipe drain within a budget. A descendant that inherited a
@@ -451,6 +476,66 @@ function Invoke-ReplayScenarioSelfTest {
                 $readerErr.Dispose()
             }
         }
+
+        # 8. -SkipBuild missing: the helper names the staged artifact and the
+        #    script exits non-zero before any cargo build when the staged
+        #    binaries are absent.
+        Invoke-Case 'skip-build-missing' {
+            $caseDir = Join-Path $dir 'skip-build-missing'
+            $scriptsDir = Join-Path $caseDir 'scripts'
+            New-Item -ItemType Directory -Force -Path $scriptsDir | Out-Null
+            $scriptCopy = Join-Path $scriptsDir 'replay-scenarios.ps1'
+            Copy-Item -LiteralPath $PSCommandPath -Destination $scriptCopy
+            $manifest = Join-Path $caseDir 'scenarios.json'
+            Set-Content -LiteralPath $manifest -Encoding utf8 -Value '{"scenarios":[{"name":"selftest"}]}'
+            $simulator = Join-Path $caseDir 'target\debug\client-simulator.exe'
+            $sidecar = Join-Path $caseDir 'target\debug\flex-odbc-mock-sidecar.exe'
+            $message = Get-MissingStagedBinary -SimulatorPath $simulator -SidecarPath $sidecar -SkipBuild
+            if (-not $message -or -not $message.Contains($simulator) -or -not $message.Contains('-SkipBuild')) {
+                throw "the helper message does not name the staged artifact and -SkipBuild: '$message'"
+            }
+            $log = Join-Path $caseDir 'scenario.log'
+            $run = $null
+            try {
+                $run = Start-SelfTestRun -Name 'selftest-skip-build-missing' -FilePath $pwshPath `
+                    -Arguments @('-NoProfile', '-NonInteractive', '-File', $scriptCopy, '-SkipBuild', '-Manifest', $manifest) `
+                    -Log $log -WorkingDirectory $caseDir
+                $result = Complete-Scenario -Run $run -TimeoutSeconds 30
+                if ($result.ExitCode -eq 0) {
+                    throw 'the script accepted -SkipBuild with missing staged binaries'
+                }
+                $text = if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw } else { '' }
+                if (-not $text.Contains('client-simulator.exe') -or -not $text.Contains('-SkipBuild')) {
+                    throw "the failure does not name the staged artifact and -SkipBuild: '$text'"
+                }
+            } finally {
+                if ($null -ne $run -and $null -ne $run.Process) {
+                    try { if (-not $run.Process.HasExited) { $run.Process.Kill($true) } } catch {}
+                    try { $run.Process.Dispose() } catch {}
+                }
+            }
+        }
+
+        # 9. -SkipBuild present: the helper accepts existing staged binaries and
+        #    the default path still reports a missing output after the build.
+        Invoke-Case 'skip-build-present' {
+            $caseDir = Join-Path $dir 'skip-build-present'
+            $debugDir = Join-Path $caseDir 'target\debug'
+            New-Item -ItemType Directory -Force -Path $debugDir | Out-Null
+            $simulator = Join-Path $debugDir 'client-simulator.exe'
+            $sidecar = Join-Path $debugDir 'flex-odbc-mock-sidecar.exe'
+            Set-Content -LiteralPath $simulator -Value ''
+            Set-Content -LiteralPath $sidecar -Value ''
+            $message = Get-MissingStagedBinary -SimulatorPath $simulator -SidecarPath $sidecar -SkipBuild
+            if ($null -ne $message) {
+                throw "the helper rejected existing staged binaries: '$message'"
+            }
+            $missing = Join-Path $debugDir 'absent.exe'
+            $defaultMessage = Get-MissingStagedBinary -SimulatorPath $missing -SidecarPath $sidecar
+            if (-not $defaultMessage -or -not $defaultMessage.Contains('missing after the build')) {
+                throw "the default path message is wrong: '$defaultMessage'"
+            }
+        }
     } finally {
         Stop-PidFile (Join-Path $dir 'timeout\child.pid')
         Stop-PidFile (Join-Path $dir 'tree\child.pid')
@@ -499,20 +584,21 @@ if ($Scenario) {
     $names = @($Scenario)
 }
 
-Push-Location $RepoRoot
-try {
-    & cargo build -q -p client-simulator -p flex-odbc-test-harness
-    if ($LASTEXITCODE -ne 0) {
-        Fail "cargo build failed with exit code $LASTEXITCODE"
+if (-not $SkipBuild) {
+    Push-Location $RepoRoot
+    try {
+        & cargo build -q -p client-simulator -p flex-odbc-test-harness
+        if ($LASTEXITCODE -ne 0) {
+            Fail "cargo build failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        Pop-Location
     }
-} finally {
-    Pop-Location
 }
 
-foreach ($path in @($Simulator, $Sidecar)) {
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-        Fail "$path is missing after the build"
-    }
+$missingBinary = Get-MissingStagedBinary -SimulatorPath $Simulator -SidecarPath $Sidecar -SkipBuild:$SkipBuild
+if ($missingBinary) {
+    Fail $missingBinary
 }
 
 New-Item -ItemType Directory -Force -Path $LogDirectory | Out-Null

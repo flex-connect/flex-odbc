@@ -398,15 +398,24 @@ Build jobs (`.github/workflows/ci.yml`):
 - `lint` (`Lint`) runs workspace and custom-action formatting and lint.
 - `build_debug` (`Build (debug)`) builds the test DLL
   (`cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll`),
-  the debug setup DLL, the debug harness/mock/rust-sidecar and debug perf tool
-  (one cargo invocation), and the dm-proxy, and uploads
+  the debug setup DLL, the debug harness/mock/rust-sidecar/client-simulator and
+  debug perf tool (one cargo invocation), and the dm-proxy, and uploads
   `flex-odbc-debug-binaries`.
 - `build_release` (`Build (release)`) runs `build-sdk.ps1 -SkipSample` for the
-  release DLLs/setup DLL/schema and builds the release perf benchmark tool
-  (`cargo build --release --locked -p flex-odbc-perf`), uploading
-  `flex-odbc-release-binaries` and `flex-odbc-perf-release` (CI speedup step
+  release DLLs/setup DLL/schema, builds the release perf benchmark tool
+  (`cargo build --release --locked -p flex-odbc-perf`), and builds the
+  installer custom action once
+  (`cargo build --release --locked --manifest-path installer\custom-action\Cargo.toml --target-dir target\installer-custom-action`),
+  uploading `flex-odbc-release-binaries` (including
+  `flex_odbc_installer_ca.dll`) and `flex-odbc-perf-release` (CI speedup step
   1: the `perf` job downloads the release tool artifact instead of restoring a
   release target cache).
+- CI032: `installer_build` installs no Rust and runs no cargo; it stages
+  `artifacts\flex_odbc_installer_ca.dll` and calls `build-installer.ps1` with
+  `-SkipBuild -SkipCustomAction` (and `-SkipToolRestore` for the upgrade MSI).
+  The `client-simulator` (`E2E tests`) job installs no Rust and runs no cargo;
+  it stages the debug artifact and calls `replay-scenarios.ps1 -Parallel -SkipBuild`
+  and `test-dm.ps1 -Provision -RequireRun -VerifyCleanup -ClientSimulator -SkipBuild`.
 - The debug setup DLL and the Driver Manager call tracer are built only for
   `dev_bundle`; no other job consumes them.
 

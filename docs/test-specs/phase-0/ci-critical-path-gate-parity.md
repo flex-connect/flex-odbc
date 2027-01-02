@@ -154,14 +154,21 @@ Out of scope:
   (`FLEX_ODBC_DLL: ${{ github.workspace }}\artifacts\flex_odbc_test.dll`,
   `cargo test -p flex-odbc-perf --test mock_acceptance dll_transport_parity -- --ignored --test-threads=1`).
 - CI028 update: the package test binaries (including `flex-odbc-perf`) run in
-  `.\scripts\run-test-binaries.ps1 -Package 'flex-odbc','flex-odbc-proto','flex-odbc-server','flex-odbc-setup','flex-odbc-test-support','flex-odbc-perf'`
-  instead of six sequential `cargo test` steps; the workspace guard, DACL step,
+  `.\scripts\run-test-binaries.ps1 -Package 'flex-odbc','flex-odbc-proto','flex-odbc-server','flex-odbc-setup','flex-odbc-test-support','flex-odbc-perf','client-simulator'`
+  instead of the six sequential `cargo test` steps (plus the separate
+  `client-simulator` step); the workspace guard, DACL step,
   perf parity step, proto schema guard, elevated-runner assert, TLS 307 step,
   and CA cleanup stay.
+- CI032 update: `client-simulator` moves from the excluded list to the tested
+  list; `unit_test` stages `artifacts\flex-odbc-mock-sidecar.exe` to
+  `target\debug\flex-odbc-mock-sidecar.exe` and `artifacts\flex_odbc_test.dll`
+  to `target\test-dll\debug\flex_odbc.dll` before the DACL step, so the
+  client-simulator tests load the staged binaries without a cargo rebuild.
 - Rationale (note 2027-01-01: the cache key now hashes `Cargo.lock`, every
-  `Cargo.toml`, and `rust-toolchain.toml`): `build_debug` is the only saver of
-  the debug target cache (`cargo-debug-<lock/manifest/toolchain hash>`); a
-  `needs: changes` job can start before
+  `Cargo.toml`, and `rust-toolchain.toml`; note 2027-01-02 CI032: the debug
+  key is `cargo-debug-v2-<lock/manifest/toolchain hash>-<source hash>` over
+  explicit source roots): `build_debug` is the only saver of the debug target
+  cache; a `needs: changes` job can start before
   that cache is saved and rebuild from scratch. The wait buys the warm cache
   and the debug artifact, not only the 9 s parity step.
 

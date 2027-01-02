@@ -1,7 +1,7 @@
 # 64-bit ODBC Driver Manager tier. scripts/test.ps1 stays hermetic and does not
-# reference this script; CI's `abi-test` job runs it on a GitHub-hosted
-# `windows-latest` runner, and the `e2e` job runs it with -ClientSimulator to
-# replay the Power BI fixture over the Driver Manager.
+# reference this script; CI's `abi_test` job runs it on a GitHub-hosted
+# `windows-latest` runner, and the `client-simulator` job (E2E tests) runs it
+# with -ClientSimulator to replay the Power BI fixture over the Driver Manager.
 #
 # Default: run the harness DM lifecycle and query coverage through odbc32.dll
 # (cargo builds the harness when it is stale) against the DLLs staged by
@@ -25,7 +25,12 @@
 #   .\scripts\test-dm.ps1 -RequireRun     # a skip or a harness SKIP/no-PASS is a failure
 #   .\scripts\test-dm.ps1 -VerifyCleanup  # assert this invocation left nothing behind
 #   .\scripts\test-dm.ps1 -SetupSmoke     # interactive odbcad32 Test-button smoke
+#   .\scripts\test-dm.ps1 -SkipBuild      # run the staged harness/client-simulator directly
 #   .\scripts\test-dm.ps1 -SelfTest       # unprivileged self-test of the provisioning/state path
+#
+# -SkipBuild runs target\debug\flex-odbc-test-harness.exe and
+# target\debug\client-simulator.exe directly instead of `cargo run -q -p ...`;
+# both must already be staged. The default builds them through cargo.
 #
 # -Persist writes a persistent, per-worktree registration once from an elevated
 # shell: it mints a ~365-day self-signed localhost/127.0.0.1 certificate, its
@@ -74,6 +79,7 @@ param(
     [switch]$VerifyCleanup,
     [switch]$ClientSimulator,
     [switch]$SetupSmoke,
+    [switch]$SkipBuild,
     [string]$DriverName = "flex-odbc",
     [string]$DsnName = "flex-odbc Test"
 )
@@ -328,7 +334,7 @@ function New-TlsMaterial {
 function Start-GrpcSidecar {
     param($Material, [int]$Port = 0)
     if (-not (Test-Path $Sidecar)) {
-        throw "the mock sidecar $Sidecar is missing; run cargo build -p flex-odbc-test-harness to build it."
+        throw "the mock sidecar $Sidecar is missing; run cargo build -p flex-odbc-test-harness to build it, or stage target\debug\flex-odbc-mock-sidecar.exe for -SkipBuild."
     }
 
     if ($Port -le 0) {
@@ -440,6 +446,30 @@ function Set-DriverValues {
     New-ItemProperty -Path $KeyPath -Name "SetupSchema" -Value $StagedSchema -PropertyType String -Force | Out-Null
 }
 
+# Resolve how to run a workspace binary: `cargo run -q -p <package> -- <args>`
+# by default, or the staged target\debug executable under -SkipBuild. Throws a
+# clear message when -SkipBuild names a missing staged binary.
+function Resolve-ToolInvocation {
+    param(
+        [string]$Package,
+        [string]$ExecutableName,
+        [string[]]$Arguments,
+        [switch]$SkipBuild,
+        [string]$Root = $RepoRoot
+    )
+    if ($SkipBuild) {
+        $path = Join-Path $Root "target\debug\$ExecutableName"
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw "-SkipBuild requires the staged $ExecutableName at $path; build it or run without -SkipBuild."
+        }
+        return [pscustomobject]@{ FilePath = $path; Arguments = @($Arguments) }
+    }
+    return [pscustomobject]@{
+        FilePath  = 'cargo'
+        Arguments = @('run', '-q', '-p', $Package, '--') + @($Arguments)
+    }
+}
+
 # Run the harness once and echo its report. The caller applies the skip /
 # PASS / exit-code policy.
 function Invoke-Harness {
@@ -451,9 +481,12 @@ function Invoke-Harness {
         $trustDll = if ($script:TrustDll) { $script:TrustDll } else { $Dll }
         $arguments += @("--test-trust-dll", $trustDll, "--test-trust-roots", $script:TrustRoots)
     }
+    $invocation = Resolve-ToolInvocation -Package 'flex-odbc-test-harness' `
+        -ExecutableName 'flex-odbc-test-harness.exe' -Arguments $arguments -SkipBuild:$SkipBuild
+    $commandArguments = @($invocation.Arguments)
     Push-Location $RepoRoot
     try {
-        $output = @(& cargo run -q -p flex-odbc-test-harness -- @arguments 2>&1)
+        $output = @(& $invocation.FilePath @commandArguments 2>&1)
         $code = $LASTEXITCODE
     }
     finally {
@@ -524,9 +557,12 @@ function Invoke-ClientSimulator {
         $trustDll = if ($script:TrustDll) { $script:TrustDll } else { $Dll }
         $arguments += @("--test-trust-dll", $trustDll, "--test-trust-roots", $script:TrustRoots)
     }
+    $invocation = Resolve-ToolInvocation -Package 'client-simulator' `
+        -ExecutableName 'client-simulator.exe' -Arguments $arguments -SkipBuild:$SkipBuild
+    $commandArguments = @($invocation.Arguments)
     Push-Location $RepoRoot
     try {
-        $output = @(& cargo run -q -p client-simulator -- @arguments 2>&1)
+        $output = @(& $invocation.FilePath @commandArguments 2>&1)
         $code = $LASTEXITCODE
     }
     finally {
@@ -629,7 +665,7 @@ $DsnKey = Join-Path $IniRoot $DsnName
 function Test-StagedSetup {
     foreach ($path in @($Dll, $SetupDll, $StagedSchema)) {
         if (-not (Test-Path $path)) {
-            Skip "the staged setup is missing $path; run .\scripts\build-sdk.ps1 first."
+            Skip "the staged setup is missing $path; run .\scripts\build-sdk.ps1 first, or stage the artifact (CI's E2E job does this for -SkipBuild)."
         }
     }
 }
@@ -719,7 +755,7 @@ function Resolve-PersistentContext {
             throw "the persisted file $path is missing; run -Unpersist then -Persist."
         }
     }
-    $buildGuidance = "cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll; cargo build -p flex-odbc-test-harness; .\scripts\build-sdk.ps1"
+    $buildGuidance = "cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll; cargo build -p flex-odbc-test-harness; cargo build -p client-simulator; .\scripts\build-sdk.ps1"
     foreach ($path in @($state.dll, $state.setupDll, $state.setupSchema)) {
         if (-not (Test-Path $path)) {
             throw "the persisted staged artifact $path is missing; run: $buildGuidance"
@@ -784,7 +820,7 @@ function Invoke-Persist {
         Fail "-Persist requires an elevated 64-bit PowerShell."
     }
     Assert-DriverName $DriverName
-    $buildGuidance = "cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll; cargo build -p flex-odbc-test-harness; .\scripts\build-sdk.ps1"
+    $buildGuidance = "cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll; cargo build -p flex-odbc-test-harness; cargo build -p client-simulator; .\scripts\build-sdk.ps1"
     if (-not (Test-Path $TestDll)) {
         Fail "-Persist requires the feature-enabled test DLL $TestDll; run: $buildGuidance"
     }
@@ -1229,9 +1265,13 @@ function Assert-ParameterContract {
         if ($RequireRun) { $conflicts += "-RequireRun" }
         if ($VerifyCleanup) { $conflicts += "-VerifyCleanup" }
         if ($ClientSimulator) { $conflicts += "-ClientSimulator" }
+        if ($SkipBuild) { $conflicts += "-SkipBuild" }
         if ($conflicts.Count -gt 0) {
             Fail "$mode cannot be combined with $($conflicts -join ', '); it is a provisioning-only mode."
         }
+    }
+    if ($SetupSmoke -and $SkipBuild) {
+        Fail "-SetupSmoke cannot be combined with -SkipBuild; the interactive smoke does not run the harness or client simulator."
     }
 }
 
@@ -1657,6 +1697,61 @@ function Invoke-DmSelfTest {
     }
     catch {
         $results.Add([pscustomobject]@{ Name = "endpoint-parse"; Status = "fail"; Detail = $_.Exception.Message })
+    }
+
+    # (g2) tool-invocation: the default runs cargo; -SkipBuild runs the staged
+    # executable directly and rejects a missing one with a clear message.
+    $runDirectory = $null
+    try {
+        $defaultInvocation = Resolve-ToolInvocation -Package 'flex-odbc-test-harness' `
+            -ExecutableName 'flex-odbc-test-harness.exe' -Arguments @('--dm', '--dsn', 'x') -Root $selfTestBase
+        if ($defaultInvocation.FilePath -ne 'cargo') {
+            throw "the default invocation used '$($defaultInvocation.FilePath)', expected cargo"
+        }
+        $expectedDefault = @('run', '-q', '-p', 'flex-odbc-test-harness', '--', '--dm', '--dsn', 'x')
+        if (($defaultInvocation.Arguments -join '|') -ne ($expectedDefault -join '|')) {
+            throw "the default arguments were '$($defaultInvocation.Arguments -join ' ')', expected '$($expectedDefault -join ' ')'"
+        }
+        $runDirectory = Join-Path ([IO.Path]::GetTempPath()) ("flex-odbc-dm-selftest-" + [guid]::NewGuid().ToString("N"))
+        $debugDir = Join-Path $runDirectory 'target\debug'
+        New-Item -ItemType Directory -Force -Path $debugDir | Out-Null
+        $harnessPath = Join-Path $debugDir 'flex-odbc-test-harness.exe'
+        $simulatorPath = Join-Path $debugDir 'client-simulator.exe'
+        Set-Content -LiteralPath $harnessPath -Value ''
+        Set-Content -LiteralPath $simulatorPath -Value ''
+        $stagedHarness = Resolve-ToolInvocation -Package 'flex-odbc-test-harness' `
+            -ExecutableName 'flex-odbc-test-harness.exe' -Arguments @('--dm') -SkipBuild -Root $runDirectory
+        if ($stagedHarness.FilePath -ne $harnessPath) {
+            throw "the -SkipBuild harness path was '$($stagedHarness.FilePath)', expected '$harnessPath'"
+        }
+        if (($stagedHarness.Arguments -join '|') -ne '--dm') {
+            throw "the -SkipBuild harness arguments were '$($stagedHarness.Arguments -join ' ')', expected '--dm'"
+        }
+        $stagedSimulator = Resolve-ToolInvocation -Package 'client-simulator' `
+            -ExecutableName 'client-simulator.exe' -Arguments @('replay') -SkipBuild -Root $runDirectory
+        if ($stagedSimulator.FilePath -ne $simulatorPath) {
+            throw "the -SkipBuild simulator path was '$($stagedSimulator.FilePath)', expected '$simulatorPath'"
+        }
+        $missingPath = Join-Path $debugDir 'absent.exe'
+        $missingMessage = ''
+        try {
+            $null = Resolve-ToolInvocation -Package 'client-simulator' `
+                -ExecutableName 'absent.exe' -Arguments @('replay') -SkipBuild -Root $runDirectory
+        }
+        catch {
+            $missingMessage = $_.Exception.Message
+        }
+        if (-not $missingMessage.Contains('-SkipBuild') -or -not $missingMessage.Contains($missingPath)) {
+            throw "the missing-binary message did not name -SkipBuild and ${missingPath}: '$missingMessage'"
+        }
+        Remove-Item -Path $runDirectory -Recurse -Force
+        $results.Add([pscustomobject]@{ Name = "tool-invocation"; Status = "pass"; Detail = $null })
+    }
+    catch {
+        $results.Add([pscustomobject]@{ Name = "tool-invocation"; Status = "fail"; Detail = $_.Exception.Message })
+        if ($runDirectory) {
+            Remove-Item -Path $runDirectory -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 
     # (h) persistent-run-context: a fake driver key under the throwaway
