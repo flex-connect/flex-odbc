@@ -2002,8 +2002,7 @@ mod tests {
         };
 
         // A date target fails every integer row; each failed row posts its
-        // `07006` error, then the `01S01` group marker. 513 rows produce 1,026
-        // records, just over the 1,024-record fetch cap.
+        // `07006` error, then the `01S01` marker; 513 rows give 1,026 records.
         let mut dates = [0u8; 513 * 6];
         let mut indicators: [SQLLEN; 513] = [0; 513];
         // SAFETY: the bound arrays outlive the fetch and are sized for the
