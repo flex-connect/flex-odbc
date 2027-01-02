@@ -111,6 +111,10 @@
    this follow-up. Is disabling thinking on the `triage`/`pr-followup` labels
    the right first trial (it would hit the architect)? What quality metric
    gates it?
+   Answer (2027-01-01): Close the trial. Thinking on triage and pr-followup
+   is about $0.07/day. The env var only omits the `thinking` param while the
+   standard preset sets reasoning medium, so thinking most likely stays on.
+   Scripting those runs targets about $0.25/day.
 5. Rules split: is the current 11-file ODBC + 3-file wire partition the best
    split under the 15 KB budget, or would per-function rules or a rule index
    load less unrelated context?
